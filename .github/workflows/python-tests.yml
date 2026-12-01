@@ -140,8 +140,8 @@ jobs:
         # 一方で本 workflow は 3.11 のみだったため、 3.12/3.13 で起きる
         # 退行 (typing / std lib 変更 / deprecation) が PyPI release 直前まで
         # 見えなかった。 OSS public で CI minute 無制限のため
-        # (memory: feedback_ci_matrix_no_reduction.md) 全 3 系列を回す。
-        python-version: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/dev' && '["3.13"]' || '["3.11", "3.12", "3.13"]') }}
+        # (memory: feedback_ci_matrix_no_reduction.md) 全サポート系列を回す。
+        python-version: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/dev' && '["3.13"]' || '["3.11", "3.12", "3.13", "3.14"]') }}
 
     steps:
     - uses: actions/checkout@v6.1.0
@@ -300,6 +300,28 @@ jobs:
         python -c "import nltk; nltk.download('averaged_perceptron_tagger_eng', quiet=True); nltk.download('cmudict', quiet=True)"
       env:
         PYTHONUTF8: '1'
+
+    - name: Smoke test the Python 3.14 distribution wheel
+      if: matrix.python-version == '3.14'
+      shell: bash
+      run: |
+        python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/piper-wheel" ./src/python_run
+        python - <<'PY'
+        import os
+        import pathlib
+        import subprocess
+        import sys
+        import venv
+
+        temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+        wheel, = (temp / "piper-wheel").glob("piper_plus-*.whl")
+        env = temp / "piper-wheel-venv"
+        venv.create(env, with_pip=True)
+        executable = env / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+        subprocess.run([str(executable), "-m", "pip", "install", f"{wheel}[cpu,http]"], check=True, cwd=temp)
+        subprocess.run([str(executable), "-c", "import onnxruntime, pyopenjtalk, piper_plus; assert 'CPUExecutionProvider' in onnxruntime.get_available_providers()"], check=True, cwd=temp)
+        subprocess.run([str(executable), "-m", "piper_plus", "--help"], check=True, cwd=temp)
+        PY
 
     - name: Run runtime phonemization tests
       run: |

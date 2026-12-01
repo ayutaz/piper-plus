@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Python: extend the runtime, training (Unix CPU tests), and G2P CI matrices to CPython 3.14 while retaining 3.11–3.13. Validate the CPU/HTTP runtime wheel in a clean 3.14 environment on all three runner OSes (#967). The Docker default, PyTorch/CUDA pins, and minimum Python version are unchanged; Python 3.15 and free-threaded Python remain outside this change.
+
 ### Changed
 
 - Browser (`piper-plus` npm 0.9.0): depend on `@piper-plus/g2p` `^0.5.0` instead of `^0.4.2`, now that 0.5.0 is on npm. The release preparation kept `^0.4.2` because its lockfile could not point at an unpublished version; a fresh install of `^0.4.2` stays on 0.4.x.
