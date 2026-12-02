@@ -45,6 +45,23 @@ env:
   ONNXRUNTIME_VERSION: "1.20.0"
 
 jobs:
+  download-ort-android:
+    name: Download Android ONNX Runtime once
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download and verify official Maven Central AAR
+        run: |
+          curl --fail --show-error --location --retry 8 --retry-delay 5 --retry-max-time 180 --retry-all-errors \
+            -o onnxruntime-android.aar \
+            "https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${ONNXRUNTIME_VERSION}/onnxruntime-android-${ONNXRUNTIME_VERSION}.aar"
+          echo "07a8f71ef890afed8c6087a56220e6d558a492804276ee2dd7cb7f6262242027  onnxruntime-android.aar" | sha256sum -c -
+      - uses: actions/upload-artifact@v4.6.2
+        with:
+          name: ort-android-aar-${{ env.ONNXRUNTIME_VERSION }}
+          path: onnxruntime-android.aar
+          if-no-files-found: error
+
   # Issue #494: the piper-plus-g2p AAR's JNI wrapper (libpiper_plus_g2p_jni.so)
   # has libpiper_plus.so as an IMPORTED dependency under
   # `android/piper-plus-g2p/src/main/jniLibs/<ABI>/`. Without this job, the
@@ -55,6 +72,7 @@ jobs:
   # one Maven Central will ship.
   build-android-shared-libs:
     name: Build libpiper_plus.so (${{ matrix.abi }})
+    needs: download-ort-android
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -74,11 +92,16 @@ jobs:
           ndk-version: r26c
 
       - name: Download ONNX Runtime Android
+        uses: actions/download-artifact@v4.3.0
+        with:
+          name: ort-android-aar-${{ env.ONNXRUNTIME_VERSION }}
+          path: ort-aar
+
+      - name: Extract ONNX Runtime Android
         run: |
-          curl --fail --show-error --location --retry 5 --retry-delay 2 --retry-all-errors \
-            -o onnxruntime-android.aar \
-            "https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${ONNXRUNTIME_VERSION}/onnxruntime-android-${ONNXRUNTIME_VERSION}.aar"
-          echo "07a8f71ef890afed8c6087a56220e6d558a492804276ee2dd7cb7f6262242027  onnxruntime-android.aar" | sha256sum -c -
+          # One verified download is shared by all ABI matrix jobs; this avoids
+          # concurrent Maven Central requests triggering HTTP 429 responses.
+          cp ort-aar/onnxruntime-android.aar .
           unzip -q onnxruntime-android.aar -d onnxruntime-android
           mkdir -p ort-android/lib ort-android/include
           cp "onnxruntime-android/jni/${{ matrix.abi }}/libonnxruntime.so" ort-android/lib/
