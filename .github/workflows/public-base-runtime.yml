@@ -104,9 +104,8 @@ jobs:
       - name: Build Go CLI and install ONNX Runtime
         if: matrix.runtime == 'go'
         run: |
-          curl -fsSL https://github.com/microsoft/onnxruntime/releases/download/v1.24.4/onnxruntime-linux-x64-1.24.4.tgz -o /tmp/ort.tgz
-          tar -xzf /tmp/ort.tgz -C /tmp
-          echo 'ONNX_RUNTIME_SHARED_LIBRARY_PATH=/tmp/onnxruntime-linux-x64-1.24.4/lib/libonnxruntime.so' >> "$GITHUB_ENV"
+          bash scripts/install_onnxruntime_nuget.sh 1.24.4 linux-x64 /tmp/onnxruntime
+          echo 'ONNX_RUNTIME_SHARED_LIBRARY_PATH=/tmp/onnxruntime/lib/libonnxruntime.so' >> "$GITHUB_ENV"
           cd src/go
           go test ./piperplus -run '^TestLoadConfig_' -count=1
           go build -o /tmp/piper-plus-go ./cmd/piper-plus

@@ -96,12 +96,10 @@ jobs:
           # Check if ONNX Runtime is already cached
           if [ ! -f "/usr/local/lib/libonnxruntime.so" ]; then
             echo "Installing ONNX Runtime..."
-            wget https://github.com/microsoft/onnxruntime/releases/download/v1.20.0/onnxruntime-linux-x64-1.20.0.tgz
-            tar -xzf onnxruntime-linux-x64-1.20.0.tgz
-            sudo cp -r onnxruntime-linux-x64-1.20.0/lib/* /usr/local/lib/
-            sudo cp -r onnxruntime-linux-x64-1.20.0/include/* /usr/local/include/
+            bash scripts/install_onnxruntime_nuget.sh 1.20.0 linux-x64 /tmp/onnxruntime
+            sudo cp -r /tmp/onnxruntime/lib/. /usr/local/lib/
+            sudo cp -r /tmp/onnxruntime/include/. /usr/local/include/
             sudo ldconfig
-            rm -rf onnxruntime-linux-x64-1.20.0*
           else
             echo "Using cached ONNX Runtime"
             sudo ldconfig
@@ -121,11 +119,9 @@ jobs:
             sudo mkdir -p /usr/local/lib /usr/local/include
 
             # Only support arm64 (Apple Silicon)
-            wget https://github.com/microsoft/onnxruntime/releases/download/v1.20.0/onnxruntime-osx-arm64-1.20.0.tgz
-            tar -xzf onnxruntime-osx-arm64-1.20.0.tgz
-            sudo cp -r onnxruntime-osx-arm64-1.20.0/lib/* /usr/local/lib/
-            sudo cp -r onnxruntime-osx-arm64-1.20.0/include/* /usr/local/include/
-            rm -rf onnxruntime-osx-arm64-1.20.0*
+            bash scripts/install_onnxruntime_nuget.sh 1.20.0 osx-arm64 /tmp/onnxruntime
+            sudo cp -r /tmp/onnxruntime/lib/. /usr/local/lib/
+            sudo cp -r /tmp/onnxruntime/include/. /usr/local/include/
           else
             echo "Using cached ONNX Runtime"
           fi
