@@ -965,8 +965,9 @@ jobs:
 
       - name: Download ONNX Runtime Android
         run: |
-          curl -L -o onnxruntime-android.aar \
-            "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${ONNXRUNTIME_VERSION}/onnxruntime-android-${ONNXRUNTIME_VERSION}.aar"
+          curl --fail --show-error --location --retry 5 --retry-delay 2 --retry-all-errors \
+            -o onnxruntime-android.aar \
+            "https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${ONNXRUNTIME_VERSION}/onnxruntime-android-${ONNXRUNTIME_VERSION}.aar"
           unzip -q onnxruntime-android.aar -d onnxruntime-android
           # Prepare ORT directory structure for CMake
           mkdir -p ort-android/lib ort-android/include

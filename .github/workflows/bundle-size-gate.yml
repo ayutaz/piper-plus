@@ -75,8 +75,10 @@ jobs:
 
       - name: Download ONNX Runtime Android
         run: |
-          curl -L -o onnxruntime-android.aar \
-            "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${ONNXRUNTIME_VERSION}/onnxruntime-android-${ONNXRUNTIME_VERSION}.aar"
+          curl --fail --show-error --location --retry 5 --retry-delay 2 --retry-all-errors \
+            -o onnxruntime-android.aar \
+            "https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${ONNXRUNTIME_VERSION}/onnxruntime-android-${ONNXRUNTIME_VERSION}.aar"
+          echo "07a8f71ef890afed8c6087a56220e6d558a492804276ee2dd7cb7f6262242027  onnxruntime-android.aar" | sha256sum -c -
           unzip -q onnxruntime-android.aar -d onnxruntime-android
           mkdir -p ort-android/lib ort-android/include
           cp "onnxruntime-android/jni/${{ matrix.abi }}/libonnxruntime.so" ort-android/lib/

@@ -69,7 +69,8 @@ jobs:
         if: steps.cache-ort.outputs.cache-hit != 'true'
         run: |
           mkdir -p ort-android
-          curl -sfL "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${{ env.ONNXRUNTIME_VERSION }}/onnxruntime-android-${{ env.ONNXRUNTIME_VERSION }}.aar" -o /tmp/ort.aar
+          curl --fail --show-error --location --retry 5 --retry-delay 2 --retry-all-errors \
+            "https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${{ env.ONNXRUNTIME_VERSION }}/onnxruntime-android-${{ env.ONNXRUNTIME_VERSION }}.aar" -o /tmp/ort.aar
           (cd ort-android && unzip -o /tmp/ort.aar "jni/${{ matrix.abi }}/*" -d .)
           mkdir -p ort-android/lib ort-android/include
           cp ort-android/jni/${{ matrix.abi }}/libonnxruntime.so ort-android/lib/
