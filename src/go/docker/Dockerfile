@@ -35,8 +35,6 @@ RUN CGO_ENABLED=1 \
 # ============================================================
 FROM debian:trixie-slim
 
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates libstdc++6 wget unzip \
     && rm -rf /var/lib/apt/lists/*
@@ -55,11 +53,12 @@ RUN set -eux \
        esac \
     && ORT_PACKAGE="microsoft.ml.onnxruntime.${ORT_VERSION}.nupkg" \
     && wget -q "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ORT_VERSION}/${ORT_PACKAGE}" -O "/tmp/${ORT_PACKAGE}" \
-    && echo "${ORT_SHA512}  /tmp/${ORT_PACKAGE}" | sha512sum -c - \
+    && echo "${ORT_SHA512}  /tmp/${ORT_PACKAGE}" > /tmp/ort.sha512 \
+    && sha512sum -c /tmp/ort.sha512 \
     && unzip -p "/tmp/${ORT_PACKAGE}" "runtimes/${ORT_RID}/native/libonnxruntime.so" > /usr/lib/libonnxruntime.so \
     && test -s /usr/lib/libonnxruntime.so \
     && ln -sf libonnxruntime.so /usr/lib/libonnxruntime.so.1 \
-    && rm -f "/tmp/${ORT_PACKAGE}" \
+    && rm -f "/tmp/${ORT_PACKAGE}" /tmp/ort.sha512 \
     && ldconfig
 
 # Copy the Go binary and OpenJTalk dictionary from the build stage
