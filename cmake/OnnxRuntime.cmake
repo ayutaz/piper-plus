@@ -52,6 +52,14 @@ elseif(NOT DEFINED ONNXRUNTIME_DIR)
     set(ONNXRUNTIME_NUGET_RID "linux-x64")
   endif()
   set(ONNXRUNTIME_DIR "${CMAKE_CURRENT_BINARY_DIR}/ort")
+  if(APPLE)
+    set(ONNXRUNTIME_INSTALL_SYMLINK_COMMAND
+      COMMAND ${CMAKE_COMMAND} -E create_symlink
+        "libonnxruntime.dylib"
+        "${ONNXRUNTIME_DIR}/lib/libonnxruntime.${ONNXRUNTIME_VERSION}.dylib")
+  else()
+    set(ONNXRUNTIME_INSTALL_SYMLINK_COMMAND)
+  endif()
 
   include(ExternalProject)
   ExternalProject_Add(
@@ -64,6 +72,7 @@ elseif(NOT DEFINED ONNXRUNTIME_DIR)
     BUILD_COMMAND ""
     INSTALL_COMMAND ${CMAKE_COMMAND} -E copy_directory <SOURCE_DIR>/runtimes/${ONNXRUNTIME_NUGET_RID}/native ${ONNXRUNTIME_DIR}/lib
     COMMAND ${CMAKE_COMMAND} -E copy_directory <SOURCE_DIR>/build/native/include ${ONNXRUNTIME_DIR}/include
+    ${ONNXRUNTIME_INSTALL_SYMLINK_COMMAND}
   )
   add_dependencies(piper_common onnxruntime_external)
   if(TARGET piper)

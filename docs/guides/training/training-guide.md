@@ -59,7 +59,7 @@ Choices must be made at each step, including:
 - Fine-tuning an existing piper-plus checkpoint (for example the public
   [`zs-v1` base](https://huggingface.co/ayousanz/piper-plus-base/tree/3620ed788667cb76f08bd6cf2db8152c1f4c8bd1/releases/zs-v1))
   or training from scratch
-- Exporting to [onnx](https://github.com/microsoft/onnxruntime/) or PyTorch
+- Exporting to [ONNX Runtime](https://onnxruntime.ai/docs/) or PyTorch
 
 ## Getting Started
 

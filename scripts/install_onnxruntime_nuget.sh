@@ -32,3 +32,11 @@ mkdir -p "$destination/lib" "$destination/include"
 (cd "$tmp_root" && cmake -E tar xf "$package")
 cp -R "$tmp_root/runtimes/$rid/native/." "$destination/lib/"
 cp -R "$tmp_root/build/native/include/." "$destination/include/"
+
+# The macOS NuGet payload is named libonnxruntime.dylib, while its install
+# name is versioned (for example @rpath/libonnxruntime.1.20.0.dylib). Keep the
+# unversioned package filename and add the versioned symlink expected by the
+# linker and the test runners.
+if [[ "$rid" == osx-* && -f "$destination/lib/libonnxruntime.dylib" ]]; then
+  ln -sf "libonnxruntime.dylib" "$destination/lib/libonnxruntime.${version}.dylib"
+fi

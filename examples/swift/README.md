@@ -181,4 +181,4 @@ See [`docs/guides/platform/ios-integration.md` § Troubleshooting](../../docs/gu
 - [Cross-runtime iOS Integration Guide](../../docs/guides/platform/ios-integration.md) — Dart / Flutter / Godot / Swift
 - [iOS Specification](../../docs/reference/ios-shared-lib.md) — design rationale
 - [piper-plus Package.swift](../../Package.swift) — the SwiftPM manifest at the repo root
-- [ORT SwiftPM Package](https://github.com/microsoft/onnxruntime-swift-package-manager) — Microsoft official ORT for Swift
+- [ORT SwiftPM installation](https://onnxruntime.ai/docs/install/) — Microsoft official ORT installation guidance for Swift/iOS

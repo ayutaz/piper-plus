@@ -73,7 +73,7 @@ jobs:
           path: |
             /usr/local/lib/libonnxruntime*
             /usr/local/include/onnxruntime*
-          key: ${{ inputs.cache-key-prefix }}-linux-onnxruntime-1.20.0-v3
+          key: ${{ inputs.cache-key-prefix }}-linux-onnxruntime-1.20.0-v4
 
       # Cache for macOS dependencies
       - name: Cache macOS dependencies
@@ -83,7 +83,7 @@ jobs:
           path: |
             /usr/local/lib/libonnxruntime*
             /usr/local/include/onnxruntime*
-          key: ${{ inputs.cache-key-prefix }}-macos-${{ runner.arch }}-onnxruntime-1.20.0-v3
+          key: ${{ inputs.cache-key-prefix }}-macos-${{ runner.arch }}-onnxruntime-1.20.0-v4
 
       # Install dependencies
       - name: Install dependencies (Ubuntu)
