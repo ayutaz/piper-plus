@@ -96,6 +96,7 @@ jobs:
           (cd /tmp/onnxruntime && cmake -E tar xf /tmp/onnxruntime.nupkg)
           sudo cp -r /tmp/onnxruntime/runtimes/linux-x64/native/. /usr/local/lib/
           sudo cp -r /tmp/onnxruntime/build/native/include/. /usr/local/include/
+          sudo ln -sf libonnxruntime.so /usr/local/lib/libonnxruntime.so.1
           sudo ldconfig
 
       - name: Refresh dynamic linker cache

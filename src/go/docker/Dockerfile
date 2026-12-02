@@ -58,6 +58,7 @@ RUN set -eux \
     && echo "${ORT_SHA512}  /tmp/${ORT_PACKAGE}" | sha512sum -c - \
     && unzip -p "/tmp/${ORT_PACKAGE}" "runtimes/${ORT_RID}/native/libonnxruntime.so" > /usr/lib/libonnxruntime.so \
     && test -s /usr/lib/libonnxruntime.so \
+    && ln -sf libonnxruntime.so /usr/lib/libonnxruntime.so.1 \
     && rm -f "/tmp/${ORT_PACKAGE}" \
     && ldconfig
 

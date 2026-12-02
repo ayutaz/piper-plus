@@ -57,6 +57,11 @@ elseif(NOT DEFINED ONNXRUNTIME_DIR)
       COMMAND ${CMAKE_COMMAND} -E create_symlink
         "libonnxruntime.dylib"
         "${ONNXRUNTIME_DIR}/lib/libonnxruntime.${ONNXRUNTIME_VERSION}.dylib")
+  elseif(UNIX)
+    set(ONNXRUNTIME_INSTALL_SYMLINK_COMMAND
+      COMMAND ${CMAKE_COMMAND} -E create_symlink
+        "libonnxruntime.so"
+        "${ONNXRUNTIME_DIR}/lib/libonnxruntime.so.1")
   else()
     set(ONNXRUNTIME_INSTALL_SYMLINK_COMMAND)
   endif()

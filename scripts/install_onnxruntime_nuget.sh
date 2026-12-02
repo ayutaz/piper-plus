@@ -40,3 +40,9 @@ cp -R "$tmp_root/build/native/include/." "$destination/include/"
 if [[ "$rid" == osx-* && -f "$destination/lib/libonnxruntime.dylib" ]]; then
   ln -sf "libonnxruntime.dylib" "$destination/lib/libonnxruntime.${version}.dylib"
 fi
+
+# Linux consumers commonly resolve the SONAME `libonnxruntime.so.1`, while
+# the NuGet payload keeps only the unversioned file name.
+if [[ "$rid" == linux-* && -f "$destination/lib/libonnxruntime.so" ]]; then
+  ln -sf "libonnxruntime.so" "$destination/lib/libonnxruntime.so.1"
+fi
