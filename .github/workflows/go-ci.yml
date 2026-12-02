@@ -169,7 +169,8 @@ jobs:
       - name: Download ONNX Runtime
         run: |
           if [ ! -f onnxruntime/lib/libonnxruntime.so ]; then
-            bash ../scripts/install_onnxruntime_nuget.sh "${ORT_VERSION}" linux-x64 onnxruntime
+            bash "${GITHUB_WORKSPACE}/scripts/install_onnxruntime_nuget.sh" \
+              "${ORT_VERSION}" linux-x64 "${GITHUB_WORKSPACE}/onnxruntime"
           fi
         working-directory: .
       # campplus_parity_test.go skips without PIPER_PLUS_CAMPPLUS_ONNX; the
