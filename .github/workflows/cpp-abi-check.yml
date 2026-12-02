@@ -88,9 +88,14 @@ jobs:
       - name: Install ONNX Runtime
         if: steps.cache-ort.outputs.cache-hit != 'true'
         run: |
-          bash scripts/install_onnxruntime_nuget.sh 1.20.0 linux-x64 /tmp/onnxruntime
-          sudo cp -r /tmp/onnxruntime/lib/. /usr/local/lib/
-          sudo cp -r /tmp/onnxruntime/include/. /usr/local/include/
+          curl --fail --silent --show-error --location \
+            https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.20.0/microsoft.ml.onnxruntime.1.20.0.nupkg \
+            --output /tmp/onnxruntime.nupkg
+          echo "f12216976b3762ddb49c98c18ed7447553684465a6cef9e02d115707dcaa0daa6c226c7692071e44466a29211c9404e4388996f441cb357d26064cc6cb304321  /tmp/onnxruntime.nupkg" | sha512sum -c -
+          mkdir -p /tmp/onnxruntime
+          (cd /tmp/onnxruntime && cmake -E tar xf /tmp/onnxruntime.nupkg)
+          sudo cp -r /tmp/onnxruntime/runtimes/linux-x64/native/. /usr/local/lib/
+          sudo cp -r /tmp/onnxruntime/build/native/include/. /usr/local/include/
           sudo ldconfig
 
       - name: Refresh dynamic linker cache
