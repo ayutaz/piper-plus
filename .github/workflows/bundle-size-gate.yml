@@ -52,10 +52,7 @@ jobs:
     steps:
       - name: Download and verify official Maven Central AAR
         run: |
-          curl --fail --show-error --location --retry 8 --retry-delay 5 --retry-max-time 180 --retry-all-errors \
-            -o onnxruntime-android.aar \
-            "https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${ONNXRUNTIME_VERSION}/onnxruntime-android-${ONNXRUNTIME_VERSION}.aar"
-          echo "07a8f71ef890afed8c6087a56220e6d558a492804276ee2dd7cb7f6262242027  onnxruntime-android.aar" | sha256sum -c -
+          bash scripts/download_ort_android.sh "${ONNXRUNTIME_VERSION}" onnxruntime-android.aar
       - uses: actions/upload-artifact@v4.6.2
         with:
           name: ort-android-aar-${{ env.ONNXRUNTIME_VERSION }}
