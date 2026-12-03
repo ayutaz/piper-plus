@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Python SSML synthesis now validates the UTF-8 input limit and cumulative explicit pauses, normalizes invalid numeric attributes, and preflights streaming SSML before sending WAV headers. Plain HTTP synthesis remains unchanged, malformed XML keeps visible-text fallback, and empty SSML does not create phoneme noise.
+
 - Benchmark (`scripts/benchmark.py`): `--text` now measures the normal Python streaming synthesis path. The historical default remains the fixed 22-phoneme ONNX-only measurement, while text mode reports model load, cold and warm first-audio latency, full synthesis latency, audio duration, and per-model peak memory.
 
 - CI (ONNX Runtime artifacts): switch native, Go, Android/Kotlin, parity, and iOS build jobs from unavailable GitHub release archives to the official Microsoft NuGet packages with pinned SHA-512 verification; existing runtime versions remain unchanged.
