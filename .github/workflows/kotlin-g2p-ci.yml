@@ -71,6 +71,9 @@ jobs:
   # build can pin an exact set of artifacts independently.
   # ---------------------------------------------------------------------------
   build-native:
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -105,6 +108,10 @@ jobs:
 
       - name: Download ONNX Runtime Android
         if: steps.cache-ort-android.outputs.cache-hit != 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.event_name == 'pull_request' && github.token || '' }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           mkdir -p ort-android
           bash scripts/download_ort_android.sh "${{ env.ONNXRUNTIME_VERSION }}" /tmp/ort.aar
