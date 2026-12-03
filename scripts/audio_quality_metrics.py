@@ -107,7 +107,10 @@ class DiffEntry:
             sign = "+" if self.delta > 0 else ""
             d = f"{sign}{self.delta:.3f}"
         flag = " ⚠️" if self.regression else ""
-        return f"| `{self.id}` | {self.metric} | {b} | {c} | {d} (≥{self.threshold}){flag} |"
+        threshold = (
+            "" if self.metric in QUALITY_METRIC_KEYS else f" (≥{self.threshold})"
+        )
+        return f"| `{self.id}` | {self.metric} | {b} | {c} | {d}{threshold}{flag} |"
 
 
 @dataclass
@@ -116,6 +119,7 @@ class DiffReport:
     regressions: int = 0
     samples_checked: int = 0
     missing_baseline: bool = False
+    schema_version: int = 1
 
 
 def load_manifest(path: Path) -> list[dict]:
@@ -551,9 +555,9 @@ def cmd_compute(args: argparse.Namespace) -> int:
     }
     for sample in samples:
         wav_path = args.synthesized / f"{sample['id']}.wav"
-        expected_rate = metadata_samples.get(str(sample["id"]), {}).get(
-            "sample_rate", args.sample_rate
-        )
+        expected_rate = metadata_samples.get(str(sample["id"]), {}).get("sample_rate")
+        if expected_rate is None:
+            expected_rate = args.sample_rate
         wav_stats = _wav_stats(wav_path, int(expected_rate))
         asr = {"status": "not_run", "transcript_raw": ""}
         if wav_stats.get("status") == "missing_audio":
@@ -620,16 +624,24 @@ def cmd_compute(args: argparse.Namespace) -> int:
         args.bencher_json.write_text(
             json.dumps(to_bencher_json(rows), indent=2) + "\n", encoding="utf-8"
         )
+    audio_failures = {
+        row.quality.get("status")
+        for row in rows
+        if row.quality is not None
+        and row.quality.get("status") in {"missing_audio", "audio_error", "empty_audio"}
+    }
     failures = {
         row.asr.get("status")
         for row in rows
         if row.asr is not None
         and row.asr.get("status") in {"missing_asr", "asr_failed"}
     }
-    if failures and not args.allow_missing_deps:
+    if audio_failures or (failures and not args.allow_missing_deps):
         print(
-            f"ASR evaluation incomplete ({', '.join(sorted(failures))}); "
-            "use --allow-missing-deps to keep the report informational.",
+            "Audio evaluation incomplete"
+            + (f" ({', '.join(sorted(audio_failures))})" if audio_failures else "")
+            + (f"; ASR ({', '.join(sorted(failures))})" if failures else "")
+            + ("; use --allow-missing-deps for ASR-only gaps." if failures else ""),
             file=sys.stderr,
         )
         return 1
@@ -684,6 +696,8 @@ def threshold_for(metric: str, thresholds: dict[str, float]) -> float:
 def compute_diff(
     metrics: list[MetricsRow],
     baseline: dict,
+    *,
+    schema_version: int = 1,
 ) -> DiffReport:
     """Build a DiffReport for every (sample, metric) pair.
 
@@ -695,6 +709,7 @@ def compute_diff(
     thresholds = baseline.get("thresholds", {})
     lookup = baseline_lookup(baseline)
     report = DiffReport()
+    report.schema_version = schema_version
     has_any_baseline = bool(lookup)
     report.missing_baseline = not has_any_baseline
     for row in metrics:
@@ -752,7 +767,7 @@ def compute_diff(
     return report
 
 
-def render_markdown(report: DiffReport) -> str:
+def render_markdown(report: DiffReport, metrics: list[MetricsRow] | None = None) -> str:
     lines = [
         "## Audio MOS Proxy (informational tier)",
         "",
@@ -768,7 +783,32 @@ def render_markdown(report: DiffReport) -> str:
     lines.append("| Sample | Metric | Baseline | Current | Δ (threshold) |")
     lines.append("|--------|--------|----------|---------|---------------|")
     for row in report.rows:
+        if report.schema_version >= 2 and row.baseline is None and row.current is None:
+            continue
         lines.append(row.render())
+    if metrics:
+        details = []
+        regression_ids = {row.id for row in report.rows if row.regression}
+        for metric_row in metrics:
+            asr = metric_row.asr or {}
+            if metric_row.id not in regression_ids and asr.get("status") in {
+                "recognized",
+                "no_speech",
+            }:
+                continue
+            if not asr:
+                continue
+            details.append(
+                f"- `{metric_row.id}` status={asr.get('status', 'unknown')}; "
+                f"Expected: `{asr.get('expected_text_raw', '')}`; "
+                f"Recognized: `{asr.get('transcript_raw', '')}`; "
+                f"edit_distance={asr.get('edit_distance')}, "
+                f"insertions={asr.get('insertions')}, "
+                f"deletions={asr.get('deletions')}, "
+                f"substitutions={asr.get('substitutions')}"
+            )
+        if details:
+            lines.extend(["", "### Recognizer details", "", *details])
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -845,8 +885,10 @@ def cmd_diff(args: argparse.Namespace) -> int:
     ]
     baseline = load_baseline(args.baseline)
     validate_comparison_provenance(raw, baseline)
-    report = compute_diff(rows, baseline)
-    md = render_markdown(report)
+    report = compute_diff(
+        rows, baseline, schema_version=int(raw.get("schema_version", 1))
+    )
+    md = render_markdown(report, rows)
     args.output.write_text(md, encoding="utf-8")
     print(md)
     if args.fail_on_regression and report.regressions > 0:

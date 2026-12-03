@@ -152,6 +152,106 @@ def test_render_markdown_includes_header(aqm, baseline):
     assert "Samples checked: **2**" in md
 
 
+def test_render_markdown_v2_shows_asr_details_and_omits_blank_metrics(aqm):
+    row = aqm.MetricsRow(
+        id="en-001",
+        language="en",
+        category="short",
+        wer=1.0,
+        quality={"duration_sec": 0.5, "sample_rate": 22050},
+        asr={
+            "status": "recognized",
+            "expected_text_raw": "Hello.",
+            "transcript_raw": "Wrong.",
+            "insertions": 0,
+            "deletions": 0,
+            "substitutions": 1,
+            "edit_distance": 1,
+            "wer": 1.0,
+            "cer": None,
+        },
+    )
+    report = aqm.compute_diff(
+        [row],
+        {
+            "schema_version": 2,
+            "thresholds": {"wer_max_increase": 0.05},
+            "samples": [{"id": "en-001", "metrics": {"wer": 0.0}}],
+        },
+        schema_version=2,
+    )
+    md = aqm.render_markdown(report, [row])
+    assert "Expected: `Hello.`" in md
+    assert "Recognized: `Wrong.`" in md
+    assert "edit_distance=1" in md
+    assert "duration_sec" in md
+    assert "pesq_wb" not in md
+    assert "duration_sec" in md and "(≥0.0)" not in md
+
+
+def test_compute_requires_audio_integrity_even_when_asr_missing(aqm, tmp_path):
+    manifest = tmp_path / "manifest.json"
+    synthesized = tmp_path / "synthesized"
+    synthesized.mkdir()
+    manifest.write_text(
+        json.dumps({"samples": [{"id": "en-001", "language": "en", "text": "Hello."}]})
+    )
+    output = tmp_path / "metrics.json"
+    args = aqm.build_parser().parse_args(
+        [
+            "compute",
+            "--manifest",
+            str(manifest),
+            "--synthesized",
+            str(synthesized),
+            "--output",
+            str(output),
+            "--languages",
+            "en",
+            "--allow-missing-deps",
+        ]
+    )
+    assert args.func(args) == 1
+    data = json.loads(output.read_text(encoding="utf-8"))
+    assert data["samples"][0]["quality"]["status"] == "missing_audio"
+
+
+def test_compute_sample_rate_null_metadata_falls_back(aqm, tmp_path):
+    manifest = tmp_path / "manifest.json"
+    synthesized = tmp_path / "synthesized"
+    synthesized.mkdir()
+    manifest.write_text(
+        json.dumps({"samples": [{"id": "en-001", "language": "en", "text": "Hello."}]})
+    )
+    with wave.open(str(synthesized / "en-001.wav"), "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(22050)
+        wav_file.writeframes(b"\x01\x00" * 2205)
+    (synthesized / "synthesis.json").write_text(
+        json.dumps({"samples": [{"id": "en-001", "sample_rate": None}]})
+    )
+    output = tmp_path / "metrics.json"
+    args = aqm.build_parser().parse_args(
+        [
+            "compute",
+            "--manifest",
+            str(manifest),
+            "--synthesized",
+            str(synthesized),
+            "--output",
+            str(output),
+            "--languages",
+            "en",
+            "--allow-missing-deps",
+        ]
+    )
+    assert args.func(args) == 0
+    assert json.loads(output.read_text(encoding="utf-8"))["samples"][0]["quality"][
+        "sample_rate_ok"
+    ]
+
+
 def test_to_bencher_json_skips_missing_metrics(aqm):
     rows = [
         aqm.MetricsRow(
@@ -495,7 +595,7 @@ def test_compute_cli_emits_quality_and_missing_asr_status(aqm, tmp_path):
             "--allow-missing-deps",
         ]
     )
-    assert args.func(args) == 0
+    assert args.func(args) == 1
     data = json.loads(output.read_text(encoding="utf-8"))
     rows = {row["id"]: row for row in data["samples"]}
     assert rows["ja-001"]["quality"]["status"] == "silent"
