@@ -7,6 +7,8 @@ and Rust (engine.rs) engine implementations.
 import itertools
 import logging
 import os
+import platform
+import sys
 import time
 from pathlib import Path
 
@@ -35,6 +37,14 @@ def _next_temp_seq() -> int:
 # VITS is a small model (15-75MB); more than 4 intra-op threads
 # adds synchronization overhead that exceeds the parallelism benefit.
 MAX_INTRA_THREADS = 4
+MAX_MACOS_ARM64_INTRA_THREADS = 8
+
+
+def _get_env_intra_thread_limit() -> int:
+    """Return the explicit CPU thread limit for the current platform."""
+    if sys.platform == "darwin" and platform.machine().lower() in {"arm64", "aarch64"}:
+        return MAX_MACOS_ARM64_INTRA_THREADS
+    return MAX_INTRA_THREADS
 
 
 def _get_logical_core_count() -> int:
@@ -54,6 +64,7 @@ def create_session_options(
     *,
     intra_op_threads: int | None = None,
     inter_op_threads: int = 1,
+    device: str = "cpu",
 ) -> onnxruntime.SessionOptions:
     """Create an optimized SessionOptions for VITS inference.
 
@@ -73,6 +84,8 @@ def create_session_options(
             precedence over both this argument and the auto-detection.
         inter_op_threads: Inter-op thread count (default 1).  VITS has
             a linear graph with no parallel sub-graphs, so 1 is optimal.
+        device: Execution device. The macOS arm64 explicit thread opt-in
+            applies to CPU sessions only.
     """
     opts = onnxruntime.SessionOptions()
 
@@ -87,7 +100,10 @@ def create_session_options(
     env_threads = os.environ.get("PIPER_PLUS_INTRA_THREADS")
     if env_threads is not None:
         try:
-            opts.intra_op_num_threads = max(1, min(int(env_threads), MAX_INTRA_THREADS))
+            max_threads = (
+                _get_env_intra_thread_limit() if device == "cpu" else MAX_INTRA_THREADS
+            )
+            opts.intra_op_num_threads = max(1, min(int(env_threads), max_threads))
         except ValueError:
             _LOGGER.warning(
                 "Ignoring invalid PIPER_PLUS_INTRA_THREADS=%r; using auto-detected thread count",
@@ -181,6 +197,7 @@ def create_session_with_cache(
     opts = create_session_options(
         intra_op_threads=intra_op_threads,
         inter_op_threads=inter_op_threads,
+        device=device,
     )
     providers = get_providers(device)
 

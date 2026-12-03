@@ -236,13 +236,14 @@ This document covers user-facing dictionary, model, and inference settings. Vari
 
 ### PIPER_PLUS_INTRA_THREADS
 
-- **Description**: Explicitly set the number of ONNX Runtime intra-op threads (clamped to 1–4). When not set, uses `min(max(logical_cores // 2, 1), 4)`, respecting process CPU affinity where available.
-- **Used by**: Python inference scripts/API and C# `SessionFactory`
-- **Use cases**: Tuning performance with Docker `--cpus` constraints, manual thread control
+- **Description**: Explicitly set the number of ONNX Runtime CPU intra-op threads. Values are clamped to 1–4 on most platforms. On macOS arm64, explicit values are clamped to 1–8 to support Apple Silicon tuning. Automatic selection remains `min(max(logical_cores // 2, 1), 4)` on every platform, respecting process CPU affinity where available.
+- **Used by**: Python inference scripts/API and C# `SessionFactory`. The 1–8 macOS arm64 limit applies to Python CPU inference only.
+- **Use cases**: Tuning performance on Apple Silicon or with Docker `--cpus` constraints, manual thread control
 - **Example**:
 
   ```bash
-  export PIPER_PLUS_INTRA_THREADS=2
+  # macOS arm64 only: the measured M-series CPU setting
+  export PIPER_PLUS_INTRA_THREADS=8
   ```
 
 ### PIPER_PLUS_G2P_PARALLELISM
