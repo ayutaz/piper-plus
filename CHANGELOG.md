@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Benchmark (`scripts/benchmark.py`): `--text` now measures the normal Python streaming synthesis path. The historical default remains the fixed 22-phoneme ONNX-only measurement, while text mode reports model load, cold and warm first-audio latency, full synthesis latency, audio duration, and per-model peak memory.
+
 - CI (ONNX Runtime artifacts): switch native, Go, Android/Kotlin, parity, and iOS build jobs from unavailable GitHub release archives to the official Microsoft NuGet packages with pinned SHA-512 verification; existing runtime versions remain unchanged.
 
 - Go (`src/go/v0.3.2`): `piper-plus --version` printed a hard-coded `v0.2.0`, also from v0.3.0 and v0.3.1. It now prints the version that `go install github.com/ayutaz/piper-plus/src/go/cmd/piper-plus@vX.Y.Z` records in the binary, or the one `make build` passes with `-X main.version`, and `(devel)` for other builds. `make build` and `make install` had failed with `main.version: cannot set with -X: not a var of type string`, because the `--version` flag itself was a bool named `version`. The Makefile also took the nearest tag of any package from `git describe` (such as `csharp-v0.6.1`); it now uses the latest `src/go/v*` tag.

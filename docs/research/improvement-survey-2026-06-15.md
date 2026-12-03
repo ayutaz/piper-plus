@@ -151,7 +151,7 @@
 
 【統合元: 06-03 + 06-15 共通】
 
-- **F5-TTS:** 335.8M params、 16-32 NFE、 別 Vocos vocoder、 看板 RTF 0.15 は明確に GPU (RTX 3090) 値。 piper-plus の single-pass CPU/on-device (end-to-end 〜27ms) と根本的に相反。 ただし **phonemizer-independent / alignment-free 設計** は多言語 code-switching の G2P 課題に対する方向性として参考になる。
+- **F5-TTS:** 335.8M params、 16-32 NFE、 別 Vocos vocoder、 看板 RTF 0.15 は明確に GPU (RTX 3090) 値。 piper-plus の single-pass CPU/on-device（過去のONNX-onlyモデル推論 P50 〜27ms、G2P・ロード・I/Oを除外）と根本的に相反。 ただし **phonemizer-independent / alignment-free 設計** は多言語 code-switching の G2P 課題に対する方向性として参考になる。
 - **XTTS v2 (467M):** GPU 4GB 要、 piper-plus の CPU エッジ路線と相反。
 - **CosyVoice 2:** LLM-based、 GB 規模、 同じく off-concept。
 - 出典: [F5-TTS arXiv 2410.06885](https://arxiv.org/pdf/2410.06885) (ACL 2025)
@@ -371,7 +371,7 @@ end-to-end MB-iSTFT-VITS2 に decoder として統合しても CPU RTF/MOS は�
 
 - **Phase 4 確定 (2 ラウンド調査):**
   - 多話者多言語 flow-matching TTS の公開ベンチ複数登場 (Matxa-TTS Catalan 47 話者 / 27h、 Indigenous 3 言語、 F5-TTS 95Kh、 Voicebox 6 言語 60Kh)。 VITS 比でヘッドルーム共通報告 (clarity / intonation 改善)。
-  - **しかし piper-plus の 6lang/571 話者/CPU 27ms 条件には届かない**: Matxa-TTS 最適化後でも RTF 0.09 (Xeon Platinum 8480+ 56C/20 thread)、 piper-plus 想定の Xeon E5-2650 v4 (12C) では 4-5x slowdown 想定。
+  - **しかし piper-plus の 6lang/571 話者/CPU の過去のONNX-onlyモデル推論 P50 27ms 条件には届かない**: Matxa-TTS 最適化後でも RTF 0.09 (Xeon Platinum 8480+ 56C/20 thread)、 piper-plus 想定の Xeon E5-2650 v4 (12C) では 4-5x slowdown 想定。
   - **Matcha duration predictor は話者埋め込み欠如**で 571 話者では致命的、 VITS DP 流用が前提で transplant コスト大。
   - **Shallow Flow Matching** (arXiv 2505.12226) で NFE 60% 削減 + UTMOS/WER/SIM 改善 → 中期注目。
 - **主要 1 次ソース:** [Matxa-TTS CPU 最適化 (BSC)](https://medium.com/@mllopart.bsc/optimizing-a-multi-speaker-tts-model-for-faster-cpu-inference-part-1-165908627829) / [alphacephei Matcha notes](https://alphacephei.com/nsh/2025/01/03/matcha-tts-notes.html) / [Shallow Flow Matching arXiv 2505.12226](https://arxiv.org/abs/2505.12226)
@@ -422,7 +422,7 @@ end-to-end MB-iSTFT-VITS2 に decoder として統合しても CPU RTF/MOS は�
   - **普及率 (caniuse 2026-02 時点)**: desktop ~87% / mobile ~71% (Firefox stable は default-off で global ~82%、 2026-06-15 時点で再測定推奨)
   - **ORT Web WebGPU EP**: WASM 比で大規模モデル 10-19x 高速 (SAM encoder 19x / MiniLM batch=32 で 17.82x)、 軽量モデルではアドバンテージ縮小
 - **主要 1 次ソース:** [gpuweb Implementation Status](https://github.com/gpuweb/gpuweb/wiki/Implementation-Status) / [WebKit Safari 26](https://webkit.org/blog/16993/news-from-wwdc25-web-technology-coming-this-fall-in-safari-26-beta/) / [Mozilla Gfx Firefox 141](https://mozillagfx.wordpress.com/2025/07/15/shipping-webgpu-on-windows-in-firefox-141/) / [ORT Web WebGPU](https://onnxruntime.ai/docs/tutorials/web/ep-webgpu.html)
-- **piper-plus への含意:** WASM ランタイムは「全主要ブラウザに WebGPU EP fallback path を追加可能」段階に到達。 ただし VITS decoder は短文中心 (~25 phoneme/27ms p50) で軽量、 ORT 公式が「lightweight model は WASM EP 推奨」とする領域。 導入は MB-iSTFT decoder の長文 streaming や ECAPA-TDNN encoder batch 推論パスから段階的に opt-in 化。 **WASM EP を canonical default、 WebGPU EP は opt-in accel** として位置付け。 **B-8 / B-9 の方針が確定**。
+- **piper-plus への含意:** WASM ランタイムは「全主要ブラウザに WebGPU EP fallback path を追加可能」段階に到達。 ただし VITS decoder は短文中心（22 dummy phoneme IDs / 27ms p50のONNX-onlyモデル推論、G2P・ロード・I/Oを除外）で軽量、 ORT 公式が「lightweight model は WASM EP 推奨」とする領域。 導入は MB-iSTFT decoder の長文 streaming や ECAPA-TDNN encoder batch 推論パスから段階的に opt-in 化。 **WASM EP を canonical default、 WebGPU EP は opt-in accel** として位置付け。 **B-8 / B-9 の方針が確定**。
 
 ### G-D. 多言語データ系 (06-15 由来)
 
@@ -519,7 +519,7 @@ Track 11 (条件付き刷新):        A-6                → ECAPA2 は #222 (CA
 | 注釈: ※ VI/TL = G2P-only | — | — | G-D8: VI/TL は commercial-friendly audio 不足のため acoustic model 配布なし |
 | Decoder 系統 | MB-iSTFT-VITS2 のみ | + ZSE-VITS prosody predictor | + iSTFTNet2-MB or Matcha-TTS or StyleTTS2 の勝者 |
 | ONNX 配布サイズ (medium) | ~67MB (FP16) | ~17MB (INT8) | ~10MB (INT4 weight-only、 Conv 系は B-5 で品質検証) / ~12MB (BitTTS 1.58-bit、 acoustic model のみ量子化・速度効果なし) |
-| CPU RTF (Xeon E5-2650 v4 / 25 phoneme 英文) | 27ms (canonical) | 25ms 程度 | 15〜25ms (iSTFTNet2-MB 採用時の試算、 G-A1 IRREDUCIBLE → PoC 検証必須) |
+| CPU ONNX-only model inference latency (Xeon E5-2650 v4 / 22 dummy phoneme IDs; G2P・ロード・I/Oを除外) | 27ms (historical canonical) | 25ms 程度 | 15〜25ms (iSTFTNet2-MB 採用時の試算、 G-A1 IRREDUCIBLE → PoC 検証必須) |
 | Open WebUI / LibreChat drop-in | 部分対応 | 100% contract 準拠 | voice marketplace 公式リスト掲載 |
 | モバイル RTF (Snapdragon 8 Gen 2) | 未測定 | <0.1 (XNNPACK + INT8) | <0.05 (NNAPI + INT4) |
 | HF Spaces デモ | 既存 Gradio WebUI | OpenAI compat 互換 demo | voice cloning / multilingual showcase |
