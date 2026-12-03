@@ -3,6 +3,8 @@ import itertools
 import json
 import logging
 import os
+import platform
+import sys
 import wave
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -34,6 +36,17 @@ from .util import audio_float_to_int16
 
 
 _LOGGER = logging.getLogger(__name__)
+
+_MAX_INTRA_THREADS = 4
+_MAX_MACOS_ARM64_INTRA_THREADS = 8
+
+
+def _get_env_intra_thread_limit() -> int:
+    """Return the explicit CPU thread limit for the current platform."""
+    if sys.platform == "darwin" and platform.machine().lower() in {"arm64", "aarch64"}:
+        return _MAX_MACOS_ARM64_INTRA_THREADS
+    return _MAX_INTRA_THREADS
+
 
 # Languages written in Latin script; one of them reads all Latin text.
 _LATIN_LANGUAGES = frozenset({"en", "es", "fr", "pt", "sv"})
@@ -284,7 +297,10 @@ def _load_session_inline(
     intra_threads: int | None = None
     if env_threads is not None:
         try:
-            intra_threads = max(1, min(int(env_threads), 4))
+            max_threads = (
+                _get_env_intra_thread_limit() if not use_cuda else _MAX_INTRA_THREADS
+            )
+            intra_threads = max(1, min(int(env_threads), max_threads))
         except ValueError:
             _LOGGER.warning(
                 "Ignoring invalid PIPER_PLUS_INTRA_THREADS=%r; using auto-detected thread count",

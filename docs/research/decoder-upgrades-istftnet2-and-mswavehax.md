@@ -59,7 +59,7 @@ from torch.nn import Conv1d, ConvTranspose1d, functional as F
 | メトリック | 値 |
 |-----------|----|
 | Decoder 単体 CPU 推論 (100 phoneme p50) | **76.2ms** (vs HiFi-GAN 168.2ms = **2.21x 高速**) |
-| End-to-end Latency P50 (canonical: Xeon E5-2650 v4 / 25 phoneme 英文 / warmup 5 + 30 runs) | **27ms** |
+| ONNX-only inference Latency P50 (historical canonical: Xeon E5-2650 v4 / 22 dummy phoneme IDs / warmup 5 + 30 runs; excludes G2P, model loading, and I/O) | **27ms** |
 | 7 ランタイム互換 | 出力 shape `[B, 1, T]` 維持で C# / Rust / Go / WASM / C++ 変更不要 |
 
 ### 1.3 「枠組み」と「中身」の分離

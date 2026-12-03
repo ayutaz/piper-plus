@@ -4,6 +4,13 @@
 Measures RTF (Real-Time Factor), model size, peak memory, cold/warm latency,
 language count, and parameter count for one or more ONNX models.
 
+With no ``--text`` argument, the benchmark uses a fixed 22-ID phoneme input
+for a comparable ONNX-only measurement. With ``--text``, it uses the normal
+Python streaming synthesis path and reports model load, cold first audio,
+warm first-audio P50/P95, full synthesis P50/P95, audio duration, and peak
+memory. Text comparisons over multiple models run each model in a child
+process so peak memory is measured per model.
+
 Usage:
     # Single model (JSON output to stdout)
     uv run python scripts/benchmark.py --model model.onnx --config config.json
@@ -27,13 +34,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import platform
-import resource
 import statistics
+import subprocess
 import sys
 import time
 from pathlib import Path
+
+
+try:
+    import resource
+except ImportError:  # pragma: no cover - Windows
+    resource = None  # type: ignore[assignment]
 
 import numpy as np
 import onnxruntime as ort
@@ -117,6 +131,8 @@ def _get_peak_memory_mb() -> float:
     unavailable.
     """
     try:
+        if resource is None:
+            raise RuntimeError("resource module unavailable")
         usage = resource.getrusage(resource.RUSAGE_SELF)
         max_rss = usage.ru_maxrss
         if sys.platform == "darwin":
@@ -130,7 +146,9 @@ def _get_peak_memory_mb() -> float:
     try:
         import psutil  # noqa: PLC0415
 
-        return psutil.Process().memory_info().rss / (1024 * 1024)
+        memory_info = psutil.Process().memory_info()
+        peak_wset = getattr(memory_info, "peak_wset", None)
+        return (peak_wset or memory_info.rss) / (1024 * 1024)
     except ImportError:
         return -1.0
 
@@ -202,6 +220,142 @@ def _run_inference(
     return audio
 
 
+def _load_text_voice(model_path: str, config_path: str, threads: int | None = None):
+    """Load the normal Python inference voice lazily for text benchmarks."""
+    # Keep the ONNX-only benchmark path independent from Python G2P imports.
+    from piper_plus import PiperVoice  # noqa: PLC0415
+
+    previous_threads = os.environ.get("PIPER_PLUS_INTRA_THREADS")
+    if threads is not None:
+        os.environ["PIPER_PLUS_INTRA_THREADS"] = str(threads)
+    try:
+        return PiperVoice.load(model_path, config_path=config_path)
+    finally:
+        if threads is not None:
+            if previous_threads is None:
+                os.environ.pop("PIPER_PLUS_INTRA_THREADS", None)
+            else:
+                os.environ["PIPER_PLUS_INTRA_THREADS"] = previous_threads
+
+
+def _synthesize_text_once(
+    voice,
+    text: str,
+    *,
+    language_id: int = 0,
+    speaker_id: int = 0,
+) -> dict[str, float | int]:
+    """Synthesize one text input and measure first audio and full completion."""
+    started = time.perf_counter()
+    chunks = iter(
+        voice.synthesize_stream_raw(
+            text,
+            language_id=language_id,
+            speaker_id=speaker_id,
+        )
+    )
+    try:
+        first_chunk = next(chunks)
+    except StopIteration as exc:
+        raise ValueError("text synthesis produced no audio") from exc
+
+    first_audio_ms = (time.perf_counter() - started) * 1000.0
+    audio_bytes = len(first_chunk)
+    for chunk in chunks:
+        audio_bytes += len(chunk)
+    latency_ms = (time.perf_counter() - started) * 1000.0
+    if audio_bytes % 2 == 1 or audio_bytes == 0:
+        raise ValueError("text synthesis produced unaligned PCM audio")
+
+    return {
+        "first_audio_ms": first_audio_ms,
+        "latency_ms": latency_ms,
+        "audio_samples": audio_bytes // 2,
+        "sample_rate": int(voice.config.sample_rate),
+    }
+
+
+def _benchmark_text_model(
+    model_path: str,
+    config_path: str,
+    text: str,
+    *,
+    n_warmup: int,
+    n_runs: int,
+    language_id: int,
+    speaker_id: int,
+    threads: int | None,
+) -> dict[str, float | int]:
+    """Benchmark the normal text-to-audio streaming path."""
+    if n_runs < 1:
+        raise ValueError("n_runs must be at least 1 for text benchmarks")
+    cold_start = time.perf_counter()
+    voice = _load_text_voice(model_path, config_path, threads=threads)
+    model_load_ms = (time.perf_counter() - cold_start) * 1000.0
+
+    first = _synthesize_text_once(
+        voice,
+        text,
+        language_id=language_id,
+        speaker_id=speaker_id,
+    )
+    cold_start_ms = (time.perf_counter() - cold_start) * 1000.0
+
+    for _ in range(n_warmup):
+        _synthesize_text_once(
+            voice,
+            text,
+            language_id=language_id,
+            speaker_id=speaker_id,
+        )
+
+    measurements = [
+        _synthesize_text_once(
+            voice,
+            text,
+            language_id=language_id,
+            speaker_id=speaker_id,
+        )
+        for _ in range(n_runs)
+    ]
+
+    latencies = [float(row["latency_ms"]) for row in measurements]
+    first_audio_latencies = [float(row["first_audio_ms"]) for row in measurements]
+    durations = [
+        int(row["audio_samples"]) / int(row["sample_rate"]) for row in measurements
+    ]
+    latencies_sorted = sorted(latencies)
+    p50 = statistics.median(latencies)
+    p95_idx = min(
+        math.ceil(len(latencies_sorted) * 0.95) - 1, len(latencies_sorted) - 1
+    )
+    p95 = latencies_sorted[p95_idx]
+    first_audio_sorted = sorted(first_audio_latencies)
+    first_audio_p50 = statistics.median(first_audio_latencies)
+    first_audio_p95_idx = min(
+        math.ceil(len(first_audio_sorted) * 0.95) - 1, len(first_audio_sorted) - 1
+    )
+    duration_s = statistics.median(durations)
+    rtf = (
+        statistics.mean(latencies) / 1000.0 / duration_s if duration_s else float("inf")
+    )
+
+    return {
+        "input_mode": "text",
+        "model_load_ms": model_load_ms,
+        "cold_start_ms": cold_start_ms,
+        "cold_first_audio_ms": model_load_ms + float(first["first_audio_ms"]),
+        "first_audio_ms": float(first["first_audio_ms"]),
+        "first_audio_p50_ms": first_audio_p50,
+        "first_audio_p95_ms": first_audio_sorted[first_audio_p95_idx],
+        "latency_p50_ms": p50,
+        "latency_p95_ms": p95,
+        "rtf": rtf,
+        "audio_duration_s": duration_s,
+        "sample_rate": int(first["sample_rate"]),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Core benchmark
 # ---------------------------------------------------------------------------
@@ -244,6 +398,45 @@ def benchmark_model(
 
     # Language count
     lang_count = _get_language_count(config)
+
+    if text is not None:
+        text_metrics = _benchmark_text_model(
+            model_path,
+            config_path,
+            text,
+            n_warmup=n_warmup,
+            n_runs=n_runs,
+            language_id=language_id,
+            speaker_id=speaker_id,
+            threads=threads,
+        )
+        result: dict = {
+            "model": os.path.basename(model_path),
+            "model_size_mb": round(model_size_mb, 1),
+            "languages": lang_count,
+            "test_language": language,
+            "test_text": text,
+            "memory_scope": "current_process",
+            "n_warmup": n_warmup,
+            "n_runs": n_runs,
+            "system": _get_system_info(),
+        }
+        result.update(
+            {
+                key: (
+                    round(value, 6)
+                    if key == "audio_duration_s" and isinstance(value, float)
+                    else round(value, 4)
+                    if isinstance(value, float)
+                    else value
+                )
+                for key, value in text_metrics.items()
+            }
+        )
+        result["peak_memory_mb"] = round(_get_peak_memory_mb(), 1)
+        if params_m is not None:
+            result["parameters_m"] = round(params_m, 1)
+        return result
 
     # Phoneme IDs — use dummy array (avoids heavy G2P dependencies)
     phoneme_ids = DUMMY_PHONEME_IDS
@@ -297,6 +490,7 @@ def benchmark_model(
 
     result: dict = {
         "model": os.path.basename(model_path),
+        "input_mode": "phoneme_ids",
         "model_size_mb": round(model_size_mb, 1),
         "languages": lang_count,
         "rtf": round(rtf, 4),
@@ -331,6 +525,11 @@ _METRIC_LABELS = [
     ("languages", "Languages"),
     ("rtf", "RTF"),
     ("cold_start_ms", "Cold Start"),
+    ("model_load_ms", "Model Load"),
+    ("cold_first_audio_ms", "Cold First Audio"),
+    ("first_audio_ms", "First Audio"),
+    ("first_audio_p50_ms", "Warm First Audio P50"),
+    ("first_audio_p95_ms", "Warm First Audio P95"),
     ("latency_p50_ms", "Latency P50"),
     ("latency_p95_ms", "Latency P95"),
     ("peak_memory_mb", "Peak Memory"),
@@ -342,6 +541,11 @@ _METRIC_UNITS = {
     "model_size_mb": "MB",
     "parameters_m": "M",
     "cold_start_ms": "ms",
+    "model_load_ms": "ms",
+    "cold_first_audio_ms": "ms",
+    "first_audio_ms": "ms",
+    "first_audio_p50_ms": "ms",
+    "first_audio_p95_ms": "ms",
     "latency_p50_ms": "ms",
     "latency_p95_ms": "ms",
     "peak_memory_mb": "MB",
@@ -497,6 +701,45 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def _run_text_benchmark_isolated(
+    model_path: str,
+    config_path: str,
+    args: argparse.Namespace,
+) -> dict:
+    """Run one text benchmark in a fresh process for an accurate RSS value."""
+    command = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--model",
+        model_path,
+        "--config",
+        config_path,
+        "--language",
+        args.language,
+        "--text",
+        args.text,
+        "--n-warmup",
+        str(args.n_warmup),
+        "--n-runs",
+        str(args.n_runs),
+        "--speaker-id",
+        str(args.speaker_id),
+        "--format",
+        "json",
+    ]
+    if args.threads is not None:
+        command.extend(["--threads", str(args.threads)])
+
+    completed = subprocess.run(command, capture_output=True, text=True, check=False)
+    if completed.returncode != 0:
+        raise RuntimeError(
+            f"text benchmark failed for {model_path}: {completed.stderr.strip()}"
+        )
+    result = json.loads(completed.stdout)
+    result["memory_scope"] = "isolated_process"
+    return result
+
+
 def main(argv: list[str] | None = None) -> None:
     """Entry point."""
     args = parse_args(argv)
@@ -512,16 +755,19 @@ def main(argv: list[str] | None = None) -> None:
     results: list[dict] = []
     for model_path, config_path in pairs:
         print(f"Benchmarking: {model_path} ...", file=sys.stderr)
-        result = benchmark_model(
-            model_path,
-            config_path,
-            language=args.language,
-            text=args.text,
-            n_warmup=args.n_warmup,
-            n_runs=args.n_runs,
-            speaker_id=args.speaker_id,
-            threads=args.threads,
-        )
+        if args.text is not None and len(pairs) > 1:
+            result = _run_text_benchmark_isolated(model_path, config_path, args)
+        else:
+            result = benchmark_model(
+                model_path,
+                config_path,
+                language=args.language,
+                text=args.text,
+                n_warmup=args.n_warmup,
+                n_runs=args.n_runs,
+                speaker_id=args.speaker_id,
+                threads=args.threads,
+            )
         results.append(result)
 
     # Format output
