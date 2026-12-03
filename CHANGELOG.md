@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- CI Audio MOS Proxy now runs real baseline-versus-candidate audio evaluation only through `workflow_dispatch`, using pinned Tsukuyomi-zs-v1 and Whisper assets with same-run provenance. Pull requests retain cheap contract tests, and generated WAVs are not uploaded.
+
 - Python CPU inference now accepts an explicit `PIPER_PLUS_INTRA_THREADS` value up to 8 on macOS arm64. Automatic selection and non-macOS or non-CPU sessions remain capped at 4.
 
 - Browser (`piper-plus` npm 0.9.0): depend on `@piper-plus/g2p` `^0.5.0` instead of `^0.4.2`, now that 0.5.0 is on npm. The release preparation kept `^0.4.2` because its lockfile could not point at an unpublished version; a fresh install of `^0.4.2` stays on 0.4.x.

@@ -1,107 +1,244 @@
-# Audio MOS Proxy (informational tier)
-# =====================================
-# PESQ-WB / STOI / UTMOS22 / Whisper WER の 4 指標を PR ごとに計算し、
-# baseline JSON との diff を sticky comment で投稿する gate。 最初の 4 週間
-# は informational (continue-on-error: true) で稼働し、 false positive 率
-# が < 5% で安定したら blocker 昇格を maintainer が判定する。
-#
-# 本 workflow は **意図的に bootstrap 段階で空 baseline / stub metrics** を
-# 許容する。 初回 dev push が green を確立した後、 maintainer が手動で
-# tests/fixtures/audio-mos-baseline.json を populate する手順:
-#   1. dev で `synthesize` + `compute` を手動実行
-#   2. /tmp/metrics.json を tests/fixtures/audio-mos-baseline.json にコピー
-#   3. samples / generated_at / model.sha256 を埋めてコミット
-#
-# 関連: docs/proposals/ci-expansion-2026-05.md Top 10 #1 (M2.1 / PR #511 実装完了)。
-
 name: Audio MOS Proxy
+
+# Automatic runs execute only the cheap contract tests. A real audio report is
+# started explicitly so model downloads, Whisper inference, and runner time do
+# not surprise every pull request. The manual report compares a trusted dev
+# checkout with the dispatched candidate on the same Linux runner.
 
 on:
   pull_request:
     branches: [dev]
     paths:
-      - 'src/python_run/**'
-      - 'src/python/piper_train/**'
-      - 'tests/fixtures/audio-corpus/**'
-      - 'tests/fixtures/audio-mos-baseline.json'
-      - 'scripts/audio_quality_metrics.py'
       - '.github/workflows/audio-mos-proxy.yml'
-  # A push to dev runs on the same paths as a pull request. It ran on every
-  # push, but the metrics read only these files (and are stubs until the
-  # baseline is recorded).
+      - 'docs/benchmark-mos.md'
+      - 'docs/spec/continue-on-error-allowlist.toml'
+      - 'docs/spec/model-sha256-manifest.toml'
+      - 'scripts/audio_quality_metrics.py'
+      - 'tests/scripts/test_audio_quality_metrics.py'
+      - 'tests/scripts/test_audio_mos_proxy_workflow.py'
+      - 'tests/fixtures/audio-corpus/manifest.json'
   push:
     branches: [dev]
     paths:
-      - 'src/python_run/**'
-      - 'src/python/piper_train/**'
-      - 'tests/fixtures/audio-corpus/**'
-      - 'tests/fixtures/audio-mos-baseline.json'
-      - 'scripts/audio_quality_metrics.py'
       - '.github/workflows/audio-mos-proxy.yml'
+      - 'docs/benchmark-mos.md'
+      - 'docs/spec/continue-on-error-allowlist.toml'
+      - 'docs/spec/model-sha256-manifest.toml'
+      - 'scripts/audio_quality_metrics.py'
+      - 'tests/scripts/test_audio_quality_metrics.py'
+      - 'tests/scripts/test_audio_mos_proxy_workflow.py'
+      - 'tests/fixtures/audio-corpus/manifest.json'
   workflow_dispatch:
-
-concurrency:
-  group: audio-mos-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+    inputs:
+      candidate_ref:
+        description: 'Candidate branch, tag, or commit. Empty uses the dispatched ref.'
+        required: false
+        default: ''
+      baseline_ref:
+        description: 'Trusted baseline branch, tag, or commit.'
+        required: true
+        default: dev
 
 permissions:
   contents: read
-  pull-requests: write
+
+concurrency:
+  group: audio-mos-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  mos-proxy:
+  contract:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    # informational tier: failures are reported in the sticky comment but do
-    # not fail the PR. Promotion to blocker is a maintainer-gated change to
-    # this line.
-    continue-on-error: true
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: actions/setup-python@v6.2.0
+      - uses: astral-sh/setup-uv@v6.8.0
         with:
-          python-version: "3.13"
+          python-version: '3.13'
+      - name: Run Audio MOS contract tests
+        run: >-
+          uv run --no-project --with pytest --with PyYAML
+          python -m pytest
+          tests/scripts/test_audio_quality_metrics.py
+          tests/scripts/test_audio_mos_proxy_workflow.py
+          -q --override-ini=addopts=
 
-      - name: Stub metrics (bootstrap path)
-        # While tests/fixtures/audio-mos-baseline.json has empty `samples`,
-        # we skip the heavy synth/inference path and emit zero-filled metrics
-        # so the diff renders a "first measurement" table. Once the baseline
-        # has been populated by a maintainer, replace this step with the
-        # synthesize → compute pair documented in the ticket.
-        run: |
-          python scripts/audio_quality_metrics.py synthesize-stubs \
-            --output /tmp/metrics.json \
-            --bencher-json /tmp/bencher.json
-
-      - name: Diff vs baseline
-        run: |
-          python scripts/audio_quality_metrics.py diff \
-            --metrics /tmp/metrics.json \
-            --baseline tests/fixtures/audio-mos-baseline.json \
-            --output /tmp/diff.md
-
-      # Fork PRs get a read-only GITHUB_TOKEN, so the comment would fail there
-      # (continue-on-error would keep the job green but mark the step failed):
-      # it is skipped on forks, and they read the report in the job summary
-      # (pre-commit hook fork-pr-comment-guard).
-      - name: Write report to job summary
-        if: github.event_name == 'pull_request'
-        run: cat /tmp/diff.md >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Post sticky comment
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: marocchino/sticky-pull-request-comment@v2.9.4
+  audio-mos:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PIPER_PLUS_DISABLE_CACHE: '1'
+      PYTHONUTF8: '1'
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@v6.1.0
         with:
-          header: audio-mos-proxy
-          path: /tmp/diff.md
+          ref: ${{ inputs.candidate_ref || github.ref }}
+          persist-credentials: false
 
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4.6.2
+      - name: Resolve candidate commit
+        id: candidate
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout trusted baseline
+        uses: actions/checkout@v6.1.0
+        with:
+          ref: ${{ inputs.baseline_ref }}
+          path: baseline
+          persist-credentials: false
+
+      - name: Resolve baseline commit
+        id: baseline
+        working-directory: baseline
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Install candidate inference dependencies
+        uses: astral-sh/setup-uv@v6.8.0
+        with:
+          python-version: '3.13'
+      - name: Create isolated runtime environment
+        run: |
+          uv venv /tmp/audio-mos-env
+          uv pip install --python /tmp/audio-mos-env/bin/python \
+            -e 'src/python_run[cpu]' soundfile
+          /tmp/audio-mos-env/bin/python -c "import nltk; nltk.download('averaged_perceptron_tagger_eng', quiet=True); nltk.download('cmudict', quiet=True)"
+
+      - name: Download pinned fixed-voice model
+        env:
+          MODEL_REVISION: 93c1fb6d67c29accc9ddf52326bb4582b1b52a3d
+          MODEL_URL: https://huggingface.co/ayousanz/piper-plus-tsukuyomi-chan/resolve/93c1fb6d67c29accc9ddf52326bb4582b1b52a3d/releases/zs-v1/tsukuyomi.onnx
+          CONFIG_URL: https://huggingface.co/ayousanz/piper-plus-tsukuyomi-chan/resolve/93c1fb6d67c29accc9ddf52326bb4582b1b52a3d/releases/zs-v1/tsukuyomi.onnx.json
+          MODEL_SHA256: 5fcef335c2bd69a4d2b5512e46d971427a653bf252097e2fb73618e7a584f331
+          CONFIG_SHA256: 055a837f6b77294789f8600ec0d0d6183b128e99023dca20f20f7f662b881b8b
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/audio-mos-model
+          curl --fail --location --retry 3 "$MODEL_URL" -o /tmp/audio-mos-model/tsukuyomi.onnx
+          curl --fail --location --retry 3 "$CONFIG_URL" -o /tmp/audio-mos-model/tsukuyomi.onnx.json
+          echo "$MODEL_SHA256  /tmp/audio-mos-model/tsukuyomi.onnx" | sha256sum --check
+          echo "$CONFIG_SHA256  /tmp/audio-mos-model/tsukuyomi.onnx.json" | sha256sum --check
+
+      - name: Build pinned whisper.cpp
+        env:
+          WHISPER_COMMIT: 96ec4d9823e9d0211944172da35f9f29134af990
+          WHISPER_MODEL_REVISION: f281eb45af861ab5e5297d23694b7d46e090c02c
+          WHISPER_MODEL_SHA256: 422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none --no-checkout https://github.com/ggml-org/whisper.cpp.git /tmp/whisper.cpp
+          git -C /tmp/whisper.cpp checkout --detach "$WHISPER_COMMIT"
+          test "$(git -C /tmp/whisper.cpp rev-parse HEAD)" = "$WHISPER_COMMIT"
+          cmake -S /tmp/whisper.cpp -B /tmp/whisper-build -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON
+          cmake --build /tmp/whisper-build --config Release --target whisper-cli -j2
+          curl --fail --location --retry 3 \
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/$WHISPER_MODEL_REVISION/ggml-base-q5_1.bin" \
+            -o /tmp/whisper-base-q5_1.bin
+          echo "$WHISPER_MODEL_SHA256  /tmp/whisper-base-q5_1.bin" | sha256sum --check
+
+      - name: Synthesize trusted baseline with candidate evaluator
+        env:
+          PYTHONPATH: ${{ github.workspace }}/baseline/src/python_run
+          BASELINE_SHA: ${{ steps.baseline.outputs.sha }}
+        run: |
+          set -euo pipefail
+          /tmp/audio-mos-env/bin/python scripts/audio_quality_metrics.py synthesize \
+            --manifest tests/fixtures/audio-corpus/manifest.json \
+            --model /tmp/audio-mos-model/tsukuyomi.onnx \
+            --config /tmp/audio-mos-model/tsukuyomi.onnx.json \
+            --output-dir /tmp/audio-mos-baseline \
+            --runtime-revision "$BASELINE_SHA" \
+            --languages ja,en
+
+      - name: Synthesize candidate with candidate evaluator
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src/python_run
+          CANDIDATE_SHA: ${{ steps.candidate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          /tmp/audio-mos-env/bin/python scripts/audio_quality_metrics.py synthesize \
+            --manifest tests/fixtures/audio-corpus/manifest.json \
+            --model /tmp/audio-mos-model/tsukuyomi.onnx \
+            --config /tmp/audio-mos-model/tsukuyomi.onnx.json \
+            --output-dir /tmp/audio-mos-candidate \
+            --runtime-revision "$CANDIDATE_SHA" \
+            --languages ja,en
+
+      - name: Compute trusted baseline metrics
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src/python_run
+          BASELINE_SHA: ${{ steps.baseline.outputs.sha }}
+        run: |
+          set -euo pipefail
+          /tmp/audio-mos-env/bin/python scripts/audio_quality_metrics.py compute \
+            --manifest tests/fixtures/audio-corpus/manifest.json \
+            --synthesized /tmp/audio-mos-baseline \
+            --output /tmp/audio-mos-baseline.json \
+            --runtime-revision "$BASELINE_SHA" \
+            --whisper-cli /tmp/whisper-build/bin/whisper-cli \
+            --whisper-model /tmp/whisper-base-q5_1.bin \
+            --whisper-revision 96ec4d9823e9d0211944172da35f9f29134af990 \
+            --languages ja,en \
+            --bencher-json /tmp/audio-mos-baseline-bencher.json
+
+      - name: Compute candidate metrics
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src/python_run
+          CANDIDATE_SHA: ${{ steps.candidate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          /tmp/audio-mos-env/bin/python scripts/audio_quality_metrics.py compute \
+            --manifest tests/fixtures/audio-corpus/manifest.json \
+            --synthesized /tmp/audio-mos-candidate \
+            --output /tmp/audio-mos-candidate.json \
+            --runtime-revision "$CANDIDATE_SHA" \
+            --whisper-cli /tmp/whisper-build/bin/whisper-cli \
+            --whisper-model /tmp/whisper-base-q5_1.bin \
+            --whisper-revision 96ec4d9823e9d0211944172da35f9f29134af990 \
+            --languages ja,en \
+            --bencher-json /tmp/audio-mos-candidate-bencher.json
+
+      - name: Compare candidate with same-run baseline
+        run: |
+          set -euo pipefail
+          /tmp/audio-mos-env/bin/python scripts/audio_quality_metrics.py diff \
+            --metrics /tmp/audio-mos-candidate.json \
+            --baseline /tmp/audio-mos-baseline.json \
+            --output /tmp/audio-mos-diff.md
+          cat /tmp/audio-mos-diff.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Write provenance
+        env:
+          BASELINE_SHA: ${{ steps.baseline.outputs.sha }}
+          CANDIDATE_SHA: ${{ steps.candidate.outputs.sha }}
+          WHISPER_COMMIT: 96ec4d9823e9d0211944172da35f9f29134af990
+          WHISPER_MODEL_REVISION: f281eb45af861ab5e5297d23694b7d46e090c02c
+          WHISPER_MODEL_SHA256: 422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898
+          MODEL_REVISION: 93c1fb6d67c29accc9ddf52326bb4582b1b52a3d
+          MODEL_SHA256: 5fcef335c2bd69a4d2b5512e46d971427a653bf252097e2fb73618e7a584f331
+          CONFIG_SHA256: 055a837f6b77294789f8600ec0d0d6183b128e99023dca20f20f7f662b881b8b
+        run: |
+          /tmp/audio-mos-env/bin/python -c 'import json,os; json.dump({"baseline_sha":os.environ["BASELINE_SHA"],"candidate_sha":os.environ["CANDIDATE_SHA"],"whisper_cpp_commit":os.environ["WHISPER_COMMIT"],"whisper_model_sha256":"422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898","model":"tsukuyomi-zs-v1","model_revision":"93c1fb6d67c29accc9ddf52326bb4582b1b52a3d","model_sha256":"5fcef335c2bd69a4d2b5512e46d971427a653bf252097e2fb73618e7a584f331","config_sha256":"055a837f6b77294789f8600ec0d0d6183b128e99023dca20f7f662b881b8b","credit":"Piper Plus:つくよみちゃん","terms":"https://huggingface.co/ayousanz/piper-plus-tsukuyomi-chan"},open("/tmp/audio-mos-provenance.json","w"),ensure_ascii=False,indent=2)'
+
+      - name: Add resolved Whisper model provenance
+        env:
+          WHISPER_MODEL_REVISION: f281eb45af861ab5e5297d23694b7d46e090c02c
+          WHISPER_MODEL_SHA256: 422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898
+        run: |
+          /tmp/audio-mos-env/bin/python -c 'import json,os; p=json.load(open("/tmp/audio-mos-provenance.json")); p.update({"whisper_model_revision":os.environ["WHISPER_MODEL_REVISION"],"whisper_model_sha256":os.environ["WHISPER_MODEL_SHA256"]}); json.dump(p,open("/tmp/audio-mos-provenance.json","w"),ensure_ascii=False,indent=2)'
+
+      - name: Upload metrics report only
         if: always()
+        uses: actions/upload-artifact@v4.6.2
         with:
           name: audio-mos-${{ github.run_id }}
           path: |
-            /tmp/metrics.json
-            /tmp/bencher.json
-            /tmp/diff.md
-          retention-days: 90
+            /tmp/audio-mos-baseline.json
+            /tmp/audio-mos-candidate.json
+            /tmp/audio-mos-baseline-bencher.json
+            /tmp/audio-mos-candidate-bencher.json
+            /tmp/audio-mos-diff.md
+            /tmp/audio-mos-provenance.json
+          if-no-files-found: warn
+          retention-days: 30
