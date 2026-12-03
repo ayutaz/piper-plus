@@ -27,6 +27,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
 
@@ -236,14 +237,21 @@ def process_ssml(text: str) -> list[SynthesisSegment]:
         )
 
     try:
-        ssml_segments = SSMLParser.parse(text)
+        root = ET.fromstring(text)  # noqa: S314
+        parsed: list[SSMLSegment] = []
+        SSMLParser._walk(root, 1.0, parsed)
     except RecursionError as exc:
         raise SSMLInputError("SSML nesting is too deep") from exc
-    except (ValueError, OverflowError):
-        # Preserve the parser's documented malformed-XML behavior even when
-        # an invalid numeric attribute raises before the canonical fallback.
+    except (ET.ParseError, ValueError, OverflowError):
+        # Preserve malformed-XML behavior without a backtracking regex.
         visible = _strip_ssml_tags(text).strip()
-        ssml_segments = [SSMLSegment(text=visible)]
+        ssml_segments = [SSMLSegment(text=visible if visible else text)]
+    else:
+        ssml_segments = [
+            segment
+            for segment in parsed
+            if segment.text.strip() or segment.break_ms > 0
+        ]
 
     result: list[SynthesisSegment] = []
     total_break_ms = 0
