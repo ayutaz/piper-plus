@@ -66,17 +66,17 @@ jobs:
         run: |
           mkdir -p ort-android
           # Download AAR and extract JNI library for target ABI
-          curl -sfL "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${{ env.ONNXRUNTIME_VERSION }}/onnxruntime-android-${{ env.ONNXRUNTIME_VERSION }}.aar" \
+          curl --fail --show-error --location --retry 5 --retry-delay 2 --retry-all-errors \
+            "https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${{ env.ONNXRUNTIME_VERSION }}/onnxruntime-android-${{ env.ONNXRUNTIME_VERSION }}.aar" \
             -o /tmp/ort.aar
           cd ort-android
           unzip -o /tmp/ort.aar "jni/${{ matrix.abi }}/*" -d .
           mkdir -p lib include
           cp jni/${{ matrix.abi }}/libonnxruntime.so lib/
 
-          # Download headers separately (from Linux x64 release)
-          curl -sfL "https://github.com/microsoft/onnxruntime/releases/download/v${{ env.ONNXRUNTIME_VERSION }}/onnxruntime-linux-x64-${{ env.ONNXRUNTIME_VERSION }}.tgz" \
-            -o /tmp/ort-headers.tgz
-          tar -xzf /tmp/ort-headers.tgz --strip-components=1 -C . "onnxruntime-linux-x64-${{ env.ONNXRUNTIME_VERSION }}/include"
+          # Download headers separately from the matching official NuGet package.
+          bash ../scripts/install_onnxruntime_nuget.sh "${{ env.ONNXRUNTIME_VERSION }}" linux-x64 /tmp/ort-headers
+          cp -R /tmp/ort-headers/include/. include/
 
       - name: Configure CMake
         run: |

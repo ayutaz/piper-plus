@@ -83,17 +83,21 @@ jobs:
           path: |
             /usr/local/lib/libonnxruntime*
             /usr/local/include/onnxruntime
-          key: ort-linux-x64-1.20.0
+          key: ort-linux-x64-1.20.0-v4
 
       - name: Install ONNX Runtime
         if: steps.cache-ort.outputs.cache-hit != 'true'
         run: |
-          wget -q https://github.com/microsoft/onnxruntime/releases/download/v1.20.0/onnxruntime-linux-x64-1.20.0.tgz
-          tar -xzf onnxruntime-linux-x64-1.20.0.tgz
-          sudo cp -r onnxruntime-linux-x64-1.20.0/lib/* /usr/local/lib/
-          sudo cp -r onnxruntime-linux-x64-1.20.0/include/* /usr/local/include/
+          curl --fail --silent --show-error --location \
+            https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.20.0/microsoft.ml.onnxruntime.1.20.0.nupkg \
+            --output /tmp/onnxruntime.nupkg
+          echo "f12216976b3762ddb49c98c18ed7447553684465a6cef9e02d115707dcaa0daa6c226c7692071e44466a29211c9404e4388996f441cb357d26064cc6cb304321  /tmp/onnxruntime.nupkg" | sha512sum -c -
+          mkdir -p /tmp/onnxruntime
+          (cd /tmp/onnxruntime && cmake -E tar xf /tmp/onnxruntime.nupkg)
+          sudo cp -r /tmp/onnxruntime/runtimes/linux-x64/native/. /usr/local/lib/
+          sudo cp -r /tmp/onnxruntime/build/native/include/. /usr/local/include/
+          sudo ln -sf libonnxruntime.so /usr/local/lib/libonnxruntime.so.1
           sudo ldconfig
-          rm -rf onnxruntime-linux-x64-1.20.0*
 
       - name: Refresh dynamic linker cache
         run: sudo ldconfig

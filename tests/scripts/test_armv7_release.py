@@ -120,6 +120,32 @@ def test_eigen_uses_verified_upstream_dependency_commit():
     assert 'test "$(git -C "$work/eigen" rev-parse HEAD)" = "$eigen_commit"' in script
 
 
+def test_armv7_fallback_is_pr_only_and_verifies_first_party_assets():
+    script = (ROOT / "scripts/build_ort_armv7.sh").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github/workflows/build-linux-armv7.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "PIPER_PLUS_ARMV7_RELEASE_FALLBACK" in script
+    assert "https://api.github.com/repos/microsoft/onnxruntime/commits/$commit" in script
+    assert "404|410" in script
+    assert "f042c01dfa5d46521d9fca2aafdb8b9fa7a1accd78b3358b952283adc5760c26" in script
+    assert "f13c3170021f582a8345cdfe2969a8e10587ec4a53c088dd80f0a8d447a08aa4" in script
+    assert "https://github.com/ayutaz/piper-plus/.github/workflows/cosign-release-artifacts.yml@refs/tags/v2.1.0" in script
+    assert "https://token.actions.githubusercontent.com" in script
+    assert "https://rekor.sigstore.dev" in script
+    assert "--certificate-github-workflow-sha 8b0a1c0b07a42730ddc6a08f8b73cd9f51b1a3b8" in script
+    assert "microsoft.ml.onnxruntime.1.20.0.nupkg" in script
+    assert "f12216976b3762ddb49c98c18ed7447553684465a6cef9e02d115707dcaa0daa6c226c7692071e44466a29211c9404e4388996f441cb357d26064cc6cb304321" in script
+    assert "unzip -p \"$nupkg\" '*.nuspec'" in script
+    assert "commit=\"c4fb724e810bb496165b9015c77f402727392933\"" in script
+    assert "build/native/include/*.h" in script
+    assert "LICENSE ThirdPartyNotices.txt" in script
+    assert "piper-plus/bin/piper-plus" not in script
+    assert "github.event_name == 'pull_request' && '1' || '0'" in workflow
+    assert "sigstore/cosign-installer@v3.10.1" in workflow
+    assert "steps.build-sdk.outputs.used_fallback != 'true'" in workflow
+
+
 def test_model_fetch_uses_published_config_and_verifies_bytes(tmp_path, monkeypatch):
     """Execute the CI downloader against the published model file layout."""
     workflow = yaml.safe_load(
