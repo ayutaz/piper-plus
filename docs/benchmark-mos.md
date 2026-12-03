@@ -57,6 +57,43 @@ gh workflow run audio-mos-proxy.yml \
 The workflow records both resolved Git commits in its provenance artifact, so a
 later report can be reproduced even when either branch has moved.
 
+The evaluator commands used by the manual job can also be run locally after
+placing the pinned model, config, Whisper CLI, and Whisper model in the paths
+shown below:
+
+```bash
+export PIPER_PLUS_DISABLE_CACHE=1
+export BASELINE_SHA="$(git -C baseline rev-parse HEAD)"
+export CANDIDATE_SHA="$(git rev-parse HEAD)"
+
+PYTHONPATH="$PWD/baseline/src/python_run" python scripts/audio_quality_metrics.py synthesize \
+  --manifest tests/fixtures/audio-corpus/manifest.json \
+  --model /tmp/audio-mos-model/tsukuyomi.onnx \
+  --config /tmp/audio-mos-model/tsukuyomi.onnx.json \
+  --output-dir /tmp/audio-mos-baseline --runtime-revision "$BASELINE_SHA" --languages ja,en
+
+PYTHONPATH="$PWD/src/python_run" python scripts/audio_quality_metrics.py synthesize \
+  --manifest tests/fixtures/audio-corpus/manifest.json \
+  --model /tmp/audio-mos-model/tsukuyomi.onnx \
+  --config /tmp/audio-mos-model/tsukuyomi.onnx.json \
+  --output-dir /tmp/audio-mos-candidate --runtime-revision "$CANDIDATE_SHA" --languages ja,en
+
+python scripts/audio_quality_metrics.py compute \
+  --manifest tests/fixtures/audio-corpus/manifest.json \
+  --synthesized /tmp/audio-mos-candidate \
+  --output /tmp/audio-mos-candidate.json \
+  --runtime-revision "$CANDIDATE_SHA" \
+  --whisper-cli /tmp/whisper-build/bin/whisper-cli \
+  --whisper-model /tmp/whisper-base-q5_1.bin \
+  --whisper-revision 96ec4d9823e9d0211944172da35f9f29134af990 \
+  --languages ja,en --bencher-json /tmp/audio-mos-candidate-bencher.json
+
+python scripts/audio_quality_metrics.py diff \
+  --metrics /tmp/audio-mos-candidate.json \
+  --baseline /tmp/audio-mos-baseline.json \
+  --output /tmp/audio-mos-diff.md
+```
+
 ## Components
 
 ### `generate_samples.py`

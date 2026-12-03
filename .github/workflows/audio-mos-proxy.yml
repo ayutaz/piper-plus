@@ -140,6 +140,7 @@ jobs:
       - name: Synthesize trusted baseline with candidate evaluator
         env:
           PYTHONPATH: ${{ github.workspace }}/baseline/src/python_run
+          BASELINE_SHA: ${{ steps.baseline.outputs.sha }}
         run: |
           set -euo pipefail
           /tmp/audio-mos-env/bin/python scripts/audio_quality_metrics.py synthesize \
@@ -147,11 +148,13 @@ jobs:
             --model /tmp/audio-mos-model/tsukuyomi.onnx \
             --config /tmp/audio-mos-model/tsukuyomi.onnx.json \
             --output-dir /tmp/audio-mos-baseline \
+            --runtime-revision "$BASELINE_SHA" \
             --languages ja,en
 
       - name: Synthesize candidate with candidate evaluator
         env:
           PYTHONPATH: ${{ github.workspace }}/src/python_run
+          CANDIDATE_SHA: ${{ steps.candidate.outputs.sha }}
         run: |
           set -euo pipefail
           /tmp/audio-mos-env/bin/python scripts/audio_quality_metrics.py synthesize \
@@ -159,17 +162,20 @@ jobs:
             --model /tmp/audio-mos-model/tsukuyomi.onnx \
             --config /tmp/audio-mos-model/tsukuyomi.onnx.json \
             --output-dir /tmp/audio-mos-candidate \
+            --runtime-revision "$CANDIDATE_SHA" \
             --languages ja,en
 
       - name: Compute trusted baseline metrics
         env:
           PYTHONPATH: ${{ github.workspace }}/src/python_run
+          BASELINE_SHA: ${{ steps.baseline.outputs.sha }}
         run: |
           set -euo pipefail
           /tmp/audio-mos-env/bin/python scripts/audio_quality_metrics.py compute \
             --manifest tests/fixtures/audio-corpus/manifest.json \
             --synthesized /tmp/audio-mos-baseline \
             --output /tmp/audio-mos-baseline.json \
+            --runtime-revision "$BASELINE_SHA" \
             --whisper-cli /tmp/whisper-build/bin/whisper-cli \
             --whisper-model /tmp/whisper-base-q5_1.bin \
             --whisper-revision 96ec4d9823e9d0211944172da35f9f29134af990 \
@@ -179,12 +185,14 @@ jobs:
       - name: Compute candidate metrics
         env:
           PYTHONPATH: ${{ github.workspace }}/src/python_run
+          CANDIDATE_SHA: ${{ steps.candidate.outputs.sha }}
         run: |
           set -euo pipefail
           /tmp/audio-mos-env/bin/python scripts/audio_quality_metrics.py compute \
             --manifest tests/fixtures/audio-corpus/manifest.json \
             --synthesized /tmp/audio-mos-candidate \
             --output /tmp/audio-mos-candidate.json \
+            --runtime-revision "$CANDIDATE_SHA" \
             --whisper-cli /tmp/whisper-build/bin/whisper-cli \
             --whisper-model /tmp/whisper-base-q5_1.bin \
             --whisper-revision 96ec4d9823e9d0211944172da35f9f29134af990 \
