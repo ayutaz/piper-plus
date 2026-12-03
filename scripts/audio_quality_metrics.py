@@ -108,7 +108,9 @@ class DiffEntry:
             d = f"{sign}{self.delta:.3f}"
         flag = " ⚠️" if self.regression else ""
         threshold = (
-            "" if self.metric in QUALITY_METRIC_KEYS else f" (≥{self.threshold})"
+            ""
+            if self.metric in QUALITY_METRIC_KEYS and self.metric != "cer"
+            else f" (≥{self.threshold})"
         )
         return f"| `{self.id}` | {self.metric} | {b} | {c} | {d}{threshold}{flag} |"
 
@@ -767,6 +769,10 @@ def compute_diff(
     return report
 
 
+def _markdown_text(value: Any) -> str:
+    return str(value).replace("`", "\\`").replace("\r", " ").replace("\n", " ")
+
+
 def render_markdown(report: DiffReport, metrics: list[MetricsRow] | None = None) -> str:
     lines = [
         "## Audio MOS Proxy (informational tier)",
@@ -791,17 +797,17 @@ def render_markdown(report: DiffReport, metrics: list[MetricsRow] | None = None)
         regression_ids = {row.id for row in report.rows if row.regression}
         for metric_row in metrics:
             asr = metric_row.asr or {}
-            if metric_row.id not in regression_ids and asr.get("status") in {
-                "recognized",
-                "no_speech",
-            }:
+            if (
+                metric_row.id not in regression_ids
+                and asr.get("status") == "recognized"
+            ):
                 continue
             if not asr:
                 continue
             details.append(
-                f"- `{metric_row.id}` status={asr.get('status', 'unknown')}; "
-                f"Expected: `{asr.get('expected_text_raw', '')}`; "
-                f"Recognized: `{asr.get('transcript_raw', '')}`; "
+                f"- `{metric_row.id}` status={asr.get('status', 'unknown')}, "
+                f"Expected: `{_markdown_text(asr.get('expected_text_raw', ''))}`, "
+                f"Recognized: `{_markdown_text(asr.get('transcript_raw', ''))}`, "
                 f"edit_distance={asr.get('edit_distance')}, "
                 f"insertions={asr.get('insertions')}, "
                 f"deletions={asr.get('deletions')}, "

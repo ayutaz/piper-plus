@@ -189,6 +189,27 @@ def test_render_markdown_v2_shows_asr_details_and_omits_blank_metrics(aqm):
     assert "duration_sec" in md and "(≥0.0)" not in md
 
 
+def test_render_markdown_surfaces_no_speech_and_escapes_text(aqm):
+    row = aqm.MetricsRow(
+        id="en-001",
+        language="en",
+        category="short",
+        asr={
+            "status": "no_speech",
+            "expected_text_raw": "A `quoted` line\nnext",
+            "transcript_raw": "",
+            "edit_distance": 3,
+            "insertions": 0,
+            "deletions": 3,
+            "substitutions": 0,
+        },
+    )
+    md = aqm.render_markdown(aqm.DiffReport(), [row])
+    assert "status=no_speech" in md
+    assert "A \\`quoted\\` line next" in md
+    assert ";" not in md
+
+
 def test_compute_requires_audio_integrity_even_when_asr_missing(aqm, tmp_path):
     manifest = tmp_path / "manifest.json"
     synthesized = tmp_path / "synthesized"
