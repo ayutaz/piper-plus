@@ -914,6 +914,9 @@ class PiperVoice:
         language_map = self.config.language_id_map or {}
         language_by_id = {value: key for key, value in language_map.items()}
         context_language = language_by_id.get(language_id)
+        explicit_han_language = (
+            context_language if context_language in {"ja", "zh"} else None
+        )
         output_parts: list[bytes] = []
 
         for segment in segments:
@@ -923,10 +926,14 @@ class PiperVoice:
                     context_language = "ja"
                 elif UnicodeLanguageDetector._RE_HANGUL.search(segment_text):
                     context_language = "ko"
-                is_han_fragment = bool(
-                    UnicodeLanguageDetector._RE_CJK.search(segment_text)
-                ) and not bool(UnicodeLanguageDetector._RE_LATIN.search(segment_text))
-                language_hint = context_language if is_han_fragment else None
+                has_han = bool(UnicodeLanguageDetector._RE_CJK.search(segment_text))
+                language_hint = (
+                    explicit_han_language
+                    if has_han and explicit_han_language is not None
+                    else context_language
+                    if has_han and context_language in {"ja", "zh"}
+                    else None
+                )
                 if language_hint is not None:
                     phonemes = phonemize_one(segment_text, language_hint=language_hint)
                 else:

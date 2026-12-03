@@ -188,6 +188,64 @@ class TestSynthesizeStreamRawSentenceSplit:
         assert phonemizer.call_args_list[1].args == ("世界。",)
         assert phonemizer.call_args_list[1].kwargs == {"language_hint": "ja"}
 
+    def test_ssml_explicit_chinese_hint_wins_after_kana(self):
+        voice = _make_mock_voice()
+        voice.config.language_id_map = {"ja": 0, "zh": 2}
+        phonemizer = MagicMock(side_effect=lambda text, language_hint=None: ["a"])
+        voice._phonemize_one_factory = MagicMock(return_value=phonemizer)
+        voice.synthesize_ids_to_raw = MagicMock(return_value=b"\x01\x00")
+
+        list(
+            voice.synthesize_stream_raw(
+                '<speak>こんにちは<break time="1ms"/>世界。</speak>', language_id=2
+            )
+        )
+
+        assert phonemizer.call_args_list[1].kwargs == {"language_hint": "zh"}
+
+    def test_ssml_han_fragment_with_latin_keeps_explicit_japanese_hint(self):
+        voice = _make_mock_voice()
+        phonemizer = MagicMock(side_effect=lambda text, language_hint=None: ["a"])
+        voice._phonemize_one_factory = MagicMock(return_value=phonemizer)
+        voice.synthesize_ids_to_raw = MagicMock(return_value=b"\x01\x00")
+
+        list(
+            voice.synthesize_stream_raw(
+                '<speak>こんにちは<break time="1ms"/>世界Hello</speak>', language_id=0
+            )
+        )
+
+        assert phonemizer.call_args_list[1].kwargs == {"language_hint": "ja"}
+
+    def test_ssml_break_only_emits_pause_without_inference(self):
+        voice = _make_mock_voice()
+        voice.synthesize_ids_to_raw = MagicMock(return_value=b"\x01\x00")
+
+        chunks = list(
+            voice.synthesize_stream_raw(
+                '<speak><break time="500ms"/></speak>', language_id=1
+            )
+        )
+
+        assert chunks == [b"\x00\x00" * 11025]
+        voice.synthesize_ids_to_raw.assert_not_called()
+
+    def test_ssml_sentence_silence_is_added_once_per_document(self):
+        voice = _make_mock_voice()
+        voice._phonemize_one_factory = MagicMock(return_value=lambda text: ["a"])
+        voice.synthesize_ids_to_raw = MagicMock(return_value=b"\x01\x00" * 10)
+
+        chunks = list(
+            voice.synthesize_stream_raw(
+                '<speak>Hello<break time="1ms"/>world.</speak>',
+                language_id=1,
+                sentence_silence=0.1,
+            )
+        )
+
+        assert len(chunks) == 1
+        assert len(chunks[0]) == 20 + 44 + 20 + 4410
+
 
 class TestPhonemizeReturnsPerSentence:
     """``phonemize`` is the layer that performs the sentence split."""
