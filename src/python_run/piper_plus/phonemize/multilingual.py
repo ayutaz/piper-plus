@@ -179,7 +179,12 @@ class UnicodeLanguageDetector:
         # (i.e. genuine code-switching context, not a Swedish-only model).
         self._detect_swedish = self._has_sv and len(self._latin_languages) >= 2
 
-    def detect_char(self, ch: str, context_has_kana: bool = False) -> str | None:  # noqa: PLR0911
+    def detect_char(
+        self,
+        ch: str,
+        context_has_kana: bool = False,
+        han_language: str | None = None,
+    ) -> str | None:  # noqa: PLR0911
         """Detect language for a single character.
 
         Parameters
@@ -205,8 +210,13 @@ class UnicodeLanguageDetector:
         # CJK ideographs → JA or ZH depending on context
         if self._RE_CJK.match(ch):
             if self._has_ja and self._has_zh:
-                # Disambiguate: if context has kana, it's Japanese
-                return "ja" if context_has_kana else "zh"
+                # Disambiguate: if context has kana, it's Japanese. SSML can
+                # also carry an explicit language hint across a break.
+                if context_has_kana:
+                    return "ja"
+                if han_language in {"ja", "zh"}:
+                    return han_language
+                return "zh"
             if self._has_ja:
                 return "ja"
             if self._has_zh:
@@ -244,7 +254,9 @@ class UnicodeLanguageDetector:
 
 
 def _segment_text_multilingual(
-    text: str, detector: UnicodeLanguageDetector
+    text: str,
+    detector: UnicodeLanguageDetector,
+    han_language: str | None = None,
 ) -> list[tuple[str, str]]:
     """Split text into (language, segment) pairs using Unicode detection.
 
@@ -274,7 +286,11 @@ def _segment_text_multilingual(
     current_chars: list[str] = []
 
     for ch in text:
-        lang = detector.detect_char(ch, context_has_kana=context_has_kana)
+        lang = detector.detect_char(
+            ch,
+            context_has_kana=context_has_kana,
+            han_language=han_language,
+        )
 
         if lang is not None and lang != current_lang and current_lang is not None:
             segments.append((current_lang, "".join(current_chars)))
@@ -452,7 +468,7 @@ class MultilingualPhonemizer:
         """Return the list of supported languages."""
         return self._languages
 
-    def phonemize(self, text: str) -> list[str]:
+    def phonemize(self, text: str, language_hint: str | None = None) -> list[str]:
         """Phonemize mixed-language text. Returns tokens after map_sequence.
 
         Special case: an English segment adjacent to a Chinese segment
@@ -464,7 +480,9 @@ class MultilingualPhonemizer:
         (:func:`piper_plus.text_sanitize.strip_control_chars`).
         """
         text = strip_control_chars(text)
-        segments = _segment_text_multilingual(text, self._detector)
+        segments = _segment_text_multilingual(
+            text, self._detector, han_language=language_hint
+        )
         if not segments:
             return []
 

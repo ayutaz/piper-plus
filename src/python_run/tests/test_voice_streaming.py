@@ -11,6 +11,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 import numpy as np
+
 from piper_plus.config import PhonemeType, PiperConfig
 from piper_plus.voice import PiperVoice
 
@@ -100,6 +101,92 @@ class TestSynthesizeStreamRawSentenceSplit:
 
         chunks = list(voice.synthesize_stream_raw("   "))
         assert chunks == []
+
+    def test_ssml_break_emits_one_chunk_with_exact_pause(self):
+        voice = _make_mock_voice()
+        voice._phonemize_one_factory = MagicMock(return_value=lambda text: ["a"])
+        voice.synthesize_ids_to_raw = MagicMock(
+            side_effect=[b"\x01\x00" * 10, b"\x02\x00" * 20]
+        )
+
+        chunks = list(
+            voice.synthesize_stream_raw(
+                '<speak>Hello<break time="500ms"/>world.</speak>',
+                language_id=1,
+                noise_scale=0.0,
+                noise_w=0.0,
+            )
+        )
+
+        assert len(chunks) == 1
+        assert chunks[0] == b"\x01\x00" * 10 + b"\x00\x00" * 11025 + b"\x02\x00" * 20
+        assert voice.synthesize_ids_to_raw.call_count == 2
+
+    def test_ssml_break_uses_configured_sample_rate(self):
+        voice = _make_mock_voice(sample_rate=24000)
+        voice._phonemize_one_factory = MagicMock(return_value=lambda text: ["a"])
+        voice.synthesize_ids_to_raw = MagicMock(return_value=b"\x01\x00" * 10)
+
+        chunks = list(
+            voice.synthesize_stream_raw(
+                '<speak>Hello<break time="500ms"/>world.</speak>', language_id=1
+            )
+        )
+
+        assert len(chunks[0]) == 10 * 2 + 12000 * 2 + 10 * 2
+
+    def test_ssml_prosody_rate_multiplies_base_length_scale(self):
+        voice = _make_mock_voice()
+        voice._phonemize_one_factory = MagicMock(return_value=lambda text: ["a"])
+        voice.synthesize_ids_to_raw = MagicMock(return_value=b"\x01\x00")
+
+        list(
+            voice.synthesize_stream_raw(
+                '<speak><prosody rate="slow">Hello</prosody></speak>',
+                language_id=1,
+                length_scale=0.8,
+            )
+        )
+
+        assert voice.synthesize_ids_to_raw.call_args.kwargs["length_scale"] == 1.0
+
+    def test_empty_ssml_emits_one_empty_chunk_without_inference(self):
+        voice = _make_mock_voice()
+        voice.synthesize_ids_to_raw = MagicMock(return_value=b"\x01\x00")
+
+        chunks = list(voice.synthesize_stream_raw("<speak></speak>", language_id=1))
+
+        assert chunks == [b""]
+        voice.synthesize_ids_to_raw.assert_not_called()
+
+    def test_ssml_namespace_and_whitespace_are_parsed_once(self):
+        voice = _make_mock_voice()
+        phonemizer = MagicMock(return_value=["a"])
+        voice._phonemize_one_factory = MagicMock(return_value=phonemizer)
+        voice.synthesize_ids_to_raw = MagicMock(return_value=b"\x01\x00")
+
+        chunks = list(
+            voice.synthesize_stream_raw(
+                '<speak\n xmlns="urn:test">Hello world.</speak>', language_id=1
+            )
+        )
+
+        assert len(chunks) == 1
+        phonemizer.assert_called_once_with("Hello world.")
+
+    def test_ssml_han_fragment_keeps_japanese_context(self):
+        voice = _make_mock_voice()
+        phonemizer = MagicMock(side_effect=lambda text, language_hint=None: ["a"])
+        voice._phonemize_one_factory = MagicMock(return_value=phonemizer)
+        voice.synthesize_ids_to_raw = MagicMock(return_value=b"\x01\x00")
+        list(
+            voice.synthesize_stream_raw(
+                '<speak>こんにちは<break time="1ms"/>世界。</speak>', language_id=0
+            )
+        )
+        assert phonemizer.call_args_list[0].args == ("こんにちは",)
+        assert phonemizer.call_args_list[1].args == ("世界。",)
+        assert phonemizer.call_args_list[1].kwargs == {"language_hint": "ja"}
 
 
 class TestPhonemizeReturnsPerSentence:
