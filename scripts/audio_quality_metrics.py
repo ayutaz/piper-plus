@@ -561,7 +561,6 @@ def cmd_compute(args: argparse.Namespace) -> int:
         if expected_rate is None:
             expected_rate = args.sample_rate
         wav_stats = _wav_stats(wav_path, int(expected_rate))
-        asr = {"status": "not_run", "transcript_raw": ""}
         if wav_stats.get("status") == "missing_audio":
             asr = {"status": "missing_audio", "transcript_raw": ""}
         elif wav_stats.get("status") in {"audio_error", "empty_audio"}:
