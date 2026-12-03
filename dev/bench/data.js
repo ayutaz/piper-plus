@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1794510811718,
+  "lastUpdate": 1796273930282,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -2046,6 +2046,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 226.9,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "46cd6e060112d85d4a870f43e811c791f08e8d01",
+          "message": "perf(python): tune Apple Silicon threads and benchmark real text (#983)\n\nAllow up to eight explicit intra-op threads for Python CPU inference on macOS arm64. Keep the automatic cap at four.\n\nMake the benchmark's --text option measure real Python streaming synthesis and preserve the fixed phoneme-ID CI baseline.\n\nUpdate the benchmark documentation, session contract, and documentation audit snapshot.",
+          "timestamp": "2026-12-03T13:57:45+09:00",
+          "tree_id": "78254f99e31462593786cc3b4499d0aa303a72a7",
+          "url": "https://github.com/ayutaz/piper-plus/commit/46cd6e060112d85d4a870f43e811c791f08e8d01"
+        },
+        "date": 1796273928562,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0539,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 13.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 14.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 1306.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 228.5,
             "unit": "MB"
           },
           {
