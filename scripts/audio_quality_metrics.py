@@ -1,25 +1,26 @@
 #!/usr/bin/env python3
 """Audio MOS proxy — PESQ-WB / STOI / UTMOS22 / Whisper WER (M2.1).
 
-`piper-plus` の合成音声が PR ごとに user-visible regression を起こしていないか
-を 4 指標 (PESQ-WB / STOI / UTMOS22 / Whisper WER) で informational tier に
-計測する CLI。 ``audio-mos-proxy.yml`` workflow から呼ばれ、 baseline JSON
-との diff を sticky comment 用 markdown に出力する。
+`piper-plus` の合成音声が PR ごとに user-visible regression を起こしていないかを
+決定的な合成、WAV技術指標、whisper.cpp の CER/WER で informational tier に計測する
+CLI。 ``audio-mos-proxy.yml`` workflow から呼ばれ、baseline JSONとの diff を sticky
+comment 用 markdown に出力する。PESQ-WB / STOI / UTMOS22 は旧baseline schemaの
+比較キーとして読み書きできる。
 
 サブコマンド (フェーズ単位で分割):
 
 * ``synthesize``  — manifest の text を順次 piper-plus で合成し、 WAV を吐く。
-* ``compute``     — 合成 WAV と reference WAV から 4 指標を計算し、
-                    metrics.json + Bencher Adapter 互換 JSON を出力する。
+* ``compute``     — 合成 WAV の技術指標と、任意のローカル whisper.cpp による
+                    CER/WERを計算し、metrics.json + Bencher Adapter互換JSONを出力する。
 * ``diff``        — metrics.json と baseline JSON を比較し、 threshold 超過
                     sample を markdown に出力する。
 * ``synthesize-stubs`` — テスト時に WAV を合成せず metrics.json に zeros を入れる
                          dry-run。 informational tier の初回 PR で workflow
                          を green にするための bootstrap。
 
-重い依存 (``pesq`` / ``pystoi`` / ``torch`` / ``openai-whisper``) は ``compute``
-コマンドの実行時に遅延 import する。 import 失敗時は ``--allow-missing-deps``
-で skip 可能にし、 baseline 値を NaN として記録する (informational tier 専用)。
+ASRはローカルのwhisper.cpp CLIと重みを使う。実行できない場合は状態を
+``missing_asr`` / ``asr_failed`` として記録し、``--allow-missing-deps`` 指定時だけ
+informationalな未測定結果として終了する。
 
 設計の根拠: ``docs/proposals/ci-expansion-2026-05.md`` Top 10 #1 (M2.1 / PR #511 実装完了)。
 """
@@ -27,9 +28,16 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
+import re
+import subprocess
 import sys
+import tempfile
+import time
+import unicodedata
+import wave
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -40,6 +48,17 @@ DEFAULT_MANIFEST = REPO_ROOT / "tests/fixtures/audio-corpus/manifest.json"
 DEFAULT_BASELINE = REPO_ROOT / "tests/fixtures/audio-mos-baseline.json"
 
 METRIC_KEYS = ("pesq_wb", "stoi", "utmos22", "wer")
+QUALITY_METRIC_KEYS = (
+    "cer",
+    "duration_sec",
+    "sample_rate",
+    "rms_db",
+    "peak_db",
+    "silence_ratio",
+    "pcm_saturation_fraction",
+)
+DEFAULT_LANGUAGES = ("ja", "en")
+EXPECTED_SAMPLE_RATE = 22050
 
 
 @dataclass
@@ -51,14 +70,21 @@ class MetricsRow:
     stoi: float | None = None
     utmos22: float | None = None
     wer: float | None = None
+    quality: dict[str, Any] | None = None
+    asr: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "id": self.id,
             "language": self.language,
             "category": self.category,
             "metrics": {k: getattr(self, k) for k in METRIC_KEYS},
         }
+        if self.quality is not None:
+            result["quality"] = self.quality
+        if self.asr is not None:
+            result["asr"] = self.asr
+        return result
 
 
 @dataclass
@@ -101,10 +127,524 @@ def load_baseline(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def baseline_lookup(baseline: dict) -> dict[str, dict[str, float]]:
-    out: dict[str, dict[str, float]] = {}
+def validate_comparison_provenance(current: dict, baseline: dict) -> None:
+    """Reject silently incomparable corpus or recognizer settings."""
+    current_prov = current.get("provenance", {})
+    baseline_prov = baseline.get("provenance", {})
+    for key in ("manifest_sha256", "languages"):
+        current_value = current_prov.get(key)
+        baseline_value = baseline_prov.get(key)
+        if (
+            current_value is not None
+            and baseline_value is not None
+            and current_value != baseline_value
+        ):
+            raise ValueError(f"comparison provenance mismatch: {key}")
+    current_whisper = current_prov.get("whisper_cpp", {})
+    baseline_whisper = baseline_prov.get("whisper_cpp", {})
+    for key in ("model_sha256", "revision", "language_mode"):
+        current_value = current_whisper.get(key)
+        baseline_value = baseline_whisper.get(key)
+        if (
+            current_value is not None
+            and baseline_value is not None
+            and current_value != baseline_value
+        ):
+            raise ValueError(f"comparison ASR provenance mismatch: whisper_cpp.{key}")
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def select_languages(samples: list[dict], languages: list[str]) -> list[dict]:
+    """Select manifest rows while preserving manifest order."""
+    sample_ids = [str(row.get("id", "")) for row in samples]
+    if any(
+        not sample_id or "/" in sample_id or "\\" in sample_id
+        for sample_id in sample_ids
+    ):
+        raise ValueError("manifest sample IDs must be non-empty path-safe strings")
+    if len(set(sample_ids)) != len(sample_ids):
+        raise ValueError("manifest sample IDs must be unique")
+    if any(not expected_spoken_text(row).strip() for row in samples):
+        raise ValueError(
+            "manifest samples must contain non-empty text or expected_text"
+        )
+    allowed = set(languages)
+    unknown = sorted(allowed - {row.get("language") for row in samples})
+    if unknown:
+        raise ValueError(f"languages not present in manifest: {', '.join(unknown)}")
+    selected = [row for row in samples if row.get("language") in allowed]
+    if not selected:
+        raise ValueError("language selection produced no manifest samples")
+    return selected
+
+
+def normalize_expected_text(text: str, language: str) -> str:
+    """Normalize expected spoken text without an ASR or language model."""
+    text = re.sub(r"<break\b[^>]*/?>", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"</?speak\b[^>]*>", " ", text, flags=re.IGNORECASE)
+    text = unicodedata.normalize("NFKC", text).casefold()
+    if language == "ja":
+        return "".join(
+            ch
+            for ch in text
+            if not ch.isspace() and not unicodedata.category(ch).startswith("P")
+        )
+    text = "".join(
+        " " if unicodedata.category(ch).startswith("P") else ch for ch in text
+    )
+    return " ".join(text.split())
+
+
+def expected_spoken_text(sample: dict) -> str:
+    """Return the explicit spoken transcript or the SSML-stripped source text."""
+    return str(sample.get("expected_text", sample.get("text", "")))
+
+
+def _edit_counts(reference: list[str], hypothesis: list[str]) -> dict[str, int]:
+    """Return Levenshtein insertion, deletion, substitution and total counts."""
+    rows = [[0] * (len(hypothesis) + 1) for _ in range(len(reference) + 1)]
+    operations = [["equal"] * (len(hypothesis) + 1) for _ in range(len(reference) + 1)]
+    for i in range(1, len(reference) + 1):
+        rows[i][0] = i
+        operations[i][0] = "delete"
+    for j in range(1, len(hypothesis) + 1):
+        rows[0][j] = j
+        operations[0][j] = "insert"
+    for i, ref_token in enumerate(reference, start=1):
+        for j, hyp_token in enumerate(hypothesis, start=1):
+            if ref_token == hyp_token:
+                rows[i][j] = rows[i - 1][j - 1]
+                operations[i][j] = "equal"
+                continue
+            candidates = [
+                (rows[i - 1][j] + 1, "delete"),
+                (rows[i][j - 1] + 1, "insert"),
+                (rows[i - 1][j - 1] + 1, "substitute"),
+            ]
+            rows[i][j], operations[i][j] = min(candidates, key=lambda item: item[0])
+    counts = {"insertions": 0, "deletions": 0, "substitutions": 0}
+    i, j = len(reference), len(hypothesis)
+    while i or j:
+        operation = operations[i][j]
+        if operation == "insert":
+            counts["insertions"] += 1
+            j -= 1
+        elif operation == "delete":
+            counts["deletions"] += 1
+            i -= 1
+        elif operation == "substitute":
+            counts["substitutions"] += 1
+            i -= 1
+            j -= 1
+        else:
+            i -= 1
+            j -= 1
+    counts["edit_distance"] = sum(counts.values())
+    return counts
+
+
+def _tokenize_asr(text: str, language: str) -> list[str]:
+    normalized = normalize_expected_text(text, language)
+    return list(normalized) if language == "ja" else normalized.split()
+
+
+def _wav_stats(path: Path, expected_sample_rate: int) -> dict[str, Any]:
+    """Read technical WAV metrics and distinguish invalid, silent, and valid audio."""
+    if not path.exists():
+        return {"status": "missing_audio", "path": str(path)}
+    try:
+        with wave.open(str(path), "rb") as wav:
+            sample_rate = wav.getframerate()
+            channels = wav.getnchannels()
+            width = wav.getsampwidth()
+            frame_count = wav.getnframes()
+            frames = wav.readframes(frame_count)
+    except (OSError, EOFError, wave.Error) as exc:
+        return {"status": "audio_error", "error": str(exc), "path": str(path)}
+    if channels != 1 or width != 2:
+        return {
+            "status": "audio_error",
+            "error": f"expected mono 16-bit WAV, got channels={channels}, width={width}",
+            "sample_rate": sample_rate,
+        }
+    if len(frames) != frame_count * channels * width:
+        return {
+            "status": "audio_error",
+            "error": "WAV payload is shorter than its declared frame count",
+            "sample_rate": sample_rate,
+        }
+    import array
+
+    samples = array.array("h")
+    samples.frombytes(frames)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    values = [sample / 32768.0 for sample in samples]
+    if not values:
+        return {
+            "status": "empty_audio",
+            "error": "WAV contains no frames",
+            "sample_rate": sample_rate,
+        }
+    peak = max(abs(value) for value in values)
+    rms = math.sqrt(sum(value * value for value in values) / len(values))
+    frame_length = max(1, int(sample_rate * 0.01))
+    silent_frames = 0
+    total_frames = 0
+    for offset in range(0, len(values), frame_length):
+        frame = values[offset : offset + frame_length]
+        frame_rms = math.sqrt(sum(value * value for value in frame) / len(frame))
+        silent_frames += int(frame_rms < 10 ** (-40 / 20))
+        total_frames += 1
+    return {
+        "status": "silent" if peak == 0 else "valid",
+        "duration_sec": len(values) / sample_rate,
+        "sample_rate": sample_rate,
+        "sample_rate_ok": sample_rate == expected_sample_rate,
+        "rms_db": None if rms == 0 else 20 * math.log10(rms),
+        "peak_db": None if peak == 0 else 20 * math.log10(peak),
+        "silence_ratio": silent_frames / total_frames,
+        "pcm_saturation_fraction": sum(abs(sample) >= 32767 for sample in samples)
+        / len(samples),
+    }
+
+
+def _whisper_transcript(payload: dict) -> str:
+    if not isinstance(payload, dict):
+        raise ValueError("whisper JSON root must be an object")
+    segments = payload.get("transcription")
+    if isinstance(segments, list):
+        texts = []
+        for segment in segments:
+            if not isinstance(segment, dict) or not isinstance(
+                segment.get("text"), str
+            ):
+                raise ValueError(
+                    "whisper transcription segments must contain string text"
+                )
+            texts.append(segment["text"])
+        return "".join(texts).strip()
+    if isinstance(payload.get("text"), str):
+        return payload["text"].strip()
+    raise ValueError("whisper JSON has no transcription list or text field")
+
+
+def run_whisper_cpp(
+    wav_path: Path,
+    *,
+    language: str,
+    whisper_cli: Path,
+    whisper_model: Path,
+) -> dict[str, Any]:
+    """Run whisper.cpp without passing the expected transcript to the recognizer."""
+    if not whisper_cli.exists() or not whisper_model.exists():
+        return {
+            "status": "missing_asr",
+            "error": "whisper CLI or model is missing",
+            "transcript_raw": "",
+        }
+    try:
+        whisper_cli = whisper_cli.resolve(strict=True)
+        whisper_model = whisper_model.resolve(strict=True)
+        with tempfile.TemporaryDirectory(prefix="piper-whisper-") as temp_dir:
+            output_prefix = Path(temp_dir) / "result"
+            command = [
+                str(whisper_cli),
+                "-m",
+                str(whisper_model),
+                "-f",
+                str(wav_path),
+                "-l",
+                language,
+                "-oj",
+                "-of",
+                str(output_prefix),
+                "-nt",
+                "--no-gpu",
+                "--no-fallback",
+            ]
+            completed = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=120,
+            )
+            if completed.returncode != 0:
+                return {
+                    "status": "asr_failed",
+                    "error": completed.stderr.strip()
+                    or f"whisper exit {completed.returncode}",
+                    "transcript_raw": "",
+                }
+            json_path = Path(f"{output_prefix}.json")
+            if json_path.exists():
+                payload = json.loads(json_path.read_text(encoding="utf-8"))
+            else:
+                payload = json.loads(completed.stdout)
+            transcript = _whisper_transcript(payload)
+            return {
+                "status": "no_speech" if not transcript else "recognized",
+                "transcript_raw": transcript,
+            }
+    except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        return {"status": "asr_failed", "error": str(exc), "transcript_raw": ""}
+
+
+def _asr_metrics(
+    sample: dict, wav_stats: dict[str, Any], asr: dict[str, Any]
+) -> dict[str, Any]:
+    expected_raw = expected_spoken_text(sample)
+    language = str(sample["language"])
+    expected_normalized = normalize_expected_text(expected_raw, language)
+    transcript_raw = str(asr.get("transcript_raw", ""))
+    transcript_normalized = normalize_expected_text(transcript_raw, language)
+    reference_tokens = _tokenize_asr(expected_raw, language)
+    hypothesis_tokens = _tokenize_asr(transcript_raw, language)
+    result = {
+        **asr,
+        "expected_text_raw": expected_raw,
+        "expected_text_normalized": expected_normalized,
+        "transcript_normalized": transcript_normalized,
+        "language": language,
+        "annotation": sample.get("expected_text_note"),
+        "audio_status": wav_stats.get("status"),
+    }
+    if asr.get("status") in {"recognized", "no_speech"}:
+        counts = _edit_counts(reference_tokens, hypothesis_tokens)
+        denominator = max(len(reference_tokens), 1)
+        result.update(
+            {
+                **counts,
+                "cer": counts["edit_distance"] / denominator
+                if language == "ja"
+                else None,
+                "wer": counts["edit_distance"] / denominator
+                if language != "ja"
+                else None,
+            }
+        )
+    else:
+        result.update(
+            {
+                "insertions": None,
+                "deletions": None,
+                "substitutions": None,
+                "edit_distance": None,
+                "cer": None,
+                "wer": None,
+            }
+        )
+    return result
+
+
+def _git_revision() -> str | None:
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False
+        )
+    except OSError:
+        return None
+    return completed.stdout.strip() if completed.returncode == 0 else None
+
+
+def _parse_languages(raw: str | None) -> list[str]:
+    languages = [
+        part.strip() for part in (raw or ",".join(DEFAULT_LANGUAGES)).split(",")
+    ]
+    languages = [language for language in languages if language]
+    if not languages:
+        raise ValueError("at least one language is required")
+    return languages
+
+
+def cmd_synthesize(args: argparse.Namespace) -> int:
+    samples = select_languages(
+        load_manifest(args.manifest), _parse_languages(args.languages)
+    )
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    from piper_plus import PiperVoice  # noqa: PLC0415
+
+    voice = PiperVoice.load(args.model, config_path=args.config)
+    language_ids = voice.config.language_id_map or {}
+    selected_languages = _parse_languages(args.languages)
+    if language_ids and any(
+        language not in language_ids for language in selected_languages
+    ):
+        missing = [
+            language for language in selected_languages if language not in language_ids
+        ]
+        raise ValueError(f"model config has no language IDs for: {', '.join(missing)}")
+    records = []
+    started = time.perf_counter()
+    for sample in samples:
+        language = str(sample["language"])
+        output_path = args.output_dir / f"{sample['id']}.wav"
+        language_id = language_ids.get(language, 0)
+        with wave.open(str(output_path), "wb") as wav_file:
+            voice.synthesize(
+                str(sample["text"]),
+                wav_file,
+                speaker_id=sample.get("speaker_id"),
+                length_scale=1.0,
+                noise_scale=0.0,
+                noise_w=0.0,
+                language_id=language_id,
+            )
+        stats = _wav_stats(output_path, voice.config.sample_rate)
+        records.append(
+            {
+                "id": sample["id"],
+                "language": language,
+                "category": sample.get("category", ""),
+                "path": output_path.name,
+                "duration_sec": stats.get("duration_sec"),
+                "sample_rate": stats.get("sample_rate"),
+            }
+        )
+    metadata = {
+        "schema_version": 2,
+        "manifest": str(args.manifest),
+        "manifest_sha256": sha256_file(args.manifest),
+        "model": {"path": str(args.model), "sha256": sha256_file(args.model)},
+        "config": {"path": str(args.config), "sha256": sha256_file(args.config)},
+        "evaluator_revision": _git_revision(),
+        "runtime_revision": args.runtime_revision,
+        "languages": selected_languages,
+        "deterministic_inference": {
+            "noise_scale": 0.0,
+            "noise_w": 0.0,
+            "length_scale": 1.0,
+        },
+        "elapsed_sec": time.perf_counter() - started,
+        "samples": records,
+    }
+    (args.output_dir / "synthesis.json").write_text(
+        json.dumps(metadata, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    print(f"Synthesized {len(records)} samples to {args.output_dir}")
+    return 0
+
+
+def cmd_compute(args: argparse.Namespace) -> int:
+    samples = select_languages(
+        load_manifest(args.manifest), _parse_languages(args.languages)
+    )
+    whisper_cli = args.whisper_cli
+    whisper_model = args.whisper_model
+    rows = []
+    synthesis_metadata = {}
+    metadata_path = args.synthesized / "synthesis.json"
+    if metadata_path.exists():
+        synthesis_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata_samples = {
+        str(record["id"]): record
+        for record in synthesis_metadata.get("samples", [])
+        if isinstance(record, dict) and "id" in record
+    }
+    for sample in samples:
+        wav_path = args.synthesized / f"{sample['id']}.wav"
+        expected_rate = metadata_samples.get(str(sample["id"]), {}).get(
+            "sample_rate", args.sample_rate
+        )
+        wav_stats = _wav_stats(wav_path, int(expected_rate))
+        asr = {"status": "not_run", "transcript_raw": ""}
+        if wav_stats.get("status") == "missing_audio":
+            asr = {"status": "missing_audio", "transcript_raw": ""}
+        elif wav_stats.get("status") in {"audio_error", "empty_audio"}:
+            asr = {
+                "status": "audio_error",
+                "transcript_raw": "",
+                "error": wav_stats.get("error"),
+            }
+        elif wav_stats.get("status") == "silent":
+            asr = {"status": "no_speech", "transcript_raw": ""}
+        elif whisper_cli is not None and whisper_model is not None:
+            asr = run_whisper_cpp(
+                wav_path,
+                language=str(sample["language"]),
+                whisper_cli=whisper_cli,
+                whisper_model=whisper_model,
+            )
+        else:
+            asr = {"status": "missing_asr", "transcript_raw": ""}
+        asr_metrics = _asr_metrics(sample, wav_stats, asr)
+        rows.append(
+            MetricsRow(
+                id=str(sample["id"]),
+                language=str(sample["language"]),
+                category=str(sample.get("category", "")),
+                wer=asr_metrics.get("wer"),
+                quality=wav_stats,
+                asr=asr_metrics,
+            )
+        )
+    provenance = {
+        "manifest": str(args.manifest),
+        "manifest_sha256": sha256_file(args.manifest),
+        "evaluator_revision": _git_revision(),
+        "runtime_revision": args.runtime_revision,
+        "sample_rate_expected": args.sample_rate,
+        "languages": _parse_languages(args.languages),
+    }
+    if synthesis_metadata:
+        provenance["synthesis"] = synthesis_metadata
+    if whisper_cli is not None and whisper_model is not None:
+        provenance["whisper_cpp"] = {
+            "cli": str(whisper_cli),
+            "cli_sha256": sha256_file(whisper_cli) if whisper_cli.exists() else None,
+            "model": str(whisper_model),
+            "model_sha256": sha256_file(whisper_model)
+            if whisper_model.exists()
+            else None,
+            "revision": args.whisper_revision,
+            "language_mode": "per-sample explicit language",
+        }
+    payload = {
+        "schema_version": 2,
+        "provenance": provenance,
+        "samples": [row.to_dict() for row in rows],
+    }
+    args.output.write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+    if args.bencher_json:
+        args.bencher_json.write_text(
+            json.dumps(to_bencher_json(rows), indent=2) + "\n", encoding="utf-8"
+        )
+    failures = {
+        row.asr.get("status")
+        for row in rows
+        if row.asr is not None
+        and row.asr.get("status") in {"missing_asr", "asr_failed"}
+    }
+    if failures and not args.allow_missing_deps:
+        print(
+            f"ASR evaluation incomplete ({', '.join(sorted(failures))}); "
+            "use --allow-missing-deps to keep the report informational.",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"Computed {len(rows)} samples to {args.output}")
+    return 0
+
+
+def baseline_lookup(baseline: dict) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
     for entry in baseline.get("samples", []):
-        out[entry["id"]] = entry.get("metrics", {})
+        out[entry["id"]] = {
+            "metrics": entry.get("metrics", {}),
+            "quality": entry.get("quality", {}),
+            "asr": entry.get("asr", {}),
+        }
     return out
 
 
@@ -117,23 +657,28 @@ def is_regression(metric: str, delta: float, thresholds: dict[str, float]) -> bo
         "pesq_wb": "pesq_wb_min_drop",
         "stoi": "stoi_min_drop",
         "utmos22": "utmos22_min_drop",
+        "cer": "cer_max_increase",
     }
     key = threshold_map.get(metric)
     if key is None:
         return False
+    if metric == "cer":
+        return delta >= thresholds.get(key, 0.05)
     return -delta >= thresholds.get(key, 0.0)
 
 
 def threshold_for(metric: str, thresholds: dict[str, float]) -> float:
-    return thresholds.get(
-        {
-            "pesq_wb": "pesq_wb_min_drop",
-            "stoi": "stoi_min_drop",
-            "utmos22": "utmos22_min_drop",
-            "wer": "wer_max_increase",
-        }[metric],
-        0.0,
-    )
+    threshold_keys = {
+        "pesq_wb": "pesq_wb_min_drop",
+        "stoi": "stoi_min_drop",
+        "utmos22": "utmos22_min_drop",
+        "wer": "wer_max_increase",
+        "cer": "cer_max_increase",
+    }
+    key = threshold_keys.get(metric)
+    if key is None:
+        return 0.0
+    return thresholds.get(key, 0.05 if metric in {"wer", "cer"} else 0.0)
 
 
 def compute_diff(
@@ -155,9 +700,25 @@ def compute_diff(
     for row in metrics:
         report.samples_checked += 1
         ref = lookup.get(row.id, {})
-        for metric in METRIC_KEYS:
-            current = getattr(row, metric)
-            base = ref.get(metric)
+        metric_values = {metric: getattr(row, metric) for metric in METRIC_KEYS}
+        if row.quality is not None:
+            metric_values.update(
+                {
+                    "cer": (row.asr or {}).get("cer"),
+                    **{
+                        metric: row.quality.get(metric)
+                        for metric in QUALITY_METRIC_KEYS
+                        if metric != "cer"
+                    },
+                }
+            )
+        baseline_values = {
+            **ref.get("metrics", {}),
+            **ref.get("quality", {}),
+            "cer": ref.get("asr", {}).get("cer"),
+        }
+        for metric, current in metric_values.items():
+            base = baseline_values.get(metric)
             if current is None or base is None:
                 report.rows.append(
                     DiffEntry(
@@ -167,7 +728,7 @@ def compute_diff(
                         current=current,
                         delta=None,
                         threshold=threshold_for(metric, thresholds),
-                        direction="drop" if metric != "wer" else "increase",
+                        direction="increase" if metric in {"wer", "cer"} else "drop",
                         regression=False,
                     )
                 )
@@ -184,7 +745,7 @@ def compute_diff(
                     current=current,
                     delta=delta,
                     threshold=threshold_for(metric, thresholds),
-                    direction="drop" if metric != "wer" else "increase",
+                    direction="increase" if metric in {"wer", "cer"} else "drop",
                     regression=regression,
                 )
             )
@@ -215,8 +776,17 @@ def to_bencher_json(metrics: list[MetricsRow]) -> dict[str, Any]:
     """Bencher Adapter "custom" JSON format — one benchmark per (sample, metric)."""
     benchmarks: dict[str, dict[str, dict[str, float]]] = {}
     for row in metrics:
-        for metric in METRIC_KEYS:
-            value = getattr(row, metric)
+        values = {metric: getattr(row, metric) for metric in METRIC_KEYS}
+        if row.quality is not None:
+            values.update(
+                {
+                    metric: row.quality.get(metric)
+                    for metric in QUALITY_METRIC_KEYS
+                    if metric != "cer"
+                }
+            )
+            values["cer"] = (row.asr or {}).get("cer")
+        for metric, value in values.items():
             if value is None or (isinstance(value, float) and math.isnan(value)):
                 continue
             key = f"{row.id}.{metric}"
@@ -268,10 +838,13 @@ def cmd_diff(args: argparse.Namespace) -> int:
             language=s.get("language", ""),
             category=s.get("category", ""),
             **{k: s.get("metrics", {}).get(k) for k in METRIC_KEYS},
+            quality=s.get("quality"),
+            asr=s.get("asr"),
         )
         for s in raw.get("samples", [])
     ]
     baseline = load_baseline(args.baseline)
+    validate_comparison_provenance(raw, baseline)
     report = compute_diff(rows, baseline)
     md = render_markdown(report)
     args.output.write_text(md, encoding="utf-8")
@@ -279,24 +852,6 @@ def cmd_diff(args: argparse.Namespace) -> int:
     if args.fail_on_regression and report.regressions > 0:
         return 1
     return 0
-
-
-def cmd_synthesize(args: argparse.Namespace) -> int:  # pragma: no cover (CI)
-    print(
-        "synthesize subcommand intentionally left as a CI-only path; "
-        "run audio-mos-proxy.yml or call piper-plus inference directly.",
-        file=sys.stderr,
-    )
-    return 2
-
-
-def cmd_compute(args: argparse.Namespace) -> int:  # pragma: no cover (CI)
-    print(
-        "compute subcommand requires pesq / pystoi / torch / openai-whisper; "
-        "this is exercised by audio-mos-proxy.yml on CI, not in unit tests.",
-        file=sys.stderr,
-    )
-    return 2
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -309,6 +864,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     s.add_argument("--output-dir", type=Path, required=True)
     s.add_argument("--model", type=Path, required=True)
+    s.add_argument("--config", type=Path, required=True)
+    s.add_argument("--languages", default=",".join(DEFAULT_LANGUAGES))
+    s.add_argument("--runtime-revision", default=None)
     s.set_defaults(func=cmd_synthesize)
 
     ss = sub.add_parser("synthesize-stubs")
@@ -318,9 +876,15 @@ def build_parser() -> argparse.ArgumentParser:
     ss.set_defaults(func=cmd_synthesize_stubs)
 
     c = sub.add_parser("compute")
+    c.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     c.add_argument("--synthesized", type=Path, required=True)
-    c.add_argument("--reference", type=Path, required=True)
     c.add_argument("--output", type=Path, required=True)
+    c.add_argument("--languages", default=",".join(DEFAULT_LANGUAGES))
+    c.add_argument("--sample-rate", type=int, default=EXPECTED_SAMPLE_RATE)
+    c.add_argument("--whisper-cli", type=Path, default=None)
+    c.add_argument("--whisper-model", type=Path, default=None)
+    c.add_argument("--whisper-revision", default=None)
+    c.add_argument("--runtime-revision", default=None)
     c.add_argument("--bencher-json", type=Path, default=None)
     c.add_argument("--allow-missing-deps", action="store_true")
     c.set_defaults(func=cmd_compute)
