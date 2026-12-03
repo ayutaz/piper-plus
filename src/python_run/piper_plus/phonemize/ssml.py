@@ -43,6 +43,20 @@ class SSMLInputError(ValueError):
     """A user-visible SSML input error that HTTP callers can map to 400."""
 
 
+def _strip_ssml_tags(text: str) -> str:
+    """Remove tag-like spans with a linear scan for malformed-XML fallback."""
+    visible: list[str] = []
+    in_tag = False
+    for char in text:
+        if char == "<":
+            in_tag = True
+        elif char == ">" and in_tag:
+            in_tag = False
+        elif not in_tag:
+            visible.append(char)
+    return "".join(visible)
+
+
 # Try importing the canonical parser from the G2P package.  If it is not
 # installed (the runtime package does not list it as a hard dependency),
 # fall back to a minimal re-implementation that covers the same SSML
@@ -89,7 +103,7 @@ except ImportError:
             try:
                 root = ET.fromstring(ssml_text)  # noqa: S314
             except ET.ParseError:
-                stripped = re.sub(r"<[^>]*>", "", ssml_text).strip()
+                stripped = _strip_ssml_tags(ssml_text).strip()
                 return [SSMLSegment(text=stripped if stripped else ssml_text)]
             segments: list = []
             SSMLParser._walk(root, 1.0, segments)
@@ -224,7 +238,7 @@ def process_ssml(text: str) -> list[SynthesisSegment]:
     except (ValueError, OverflowError):
         # Preserve the parser's documented malformed-XML behavior even when
         # an invalid numeric attribute raises before the canonical fallback.
-        visible = re.sub(r"<[^>]*>", "", text).strip()
+        visible = _strip_ssml_tags(text).strip()
         ssml_segments = [SSMLSegment(text=visible)]
 
     result: list[SynthesisSegment] = []

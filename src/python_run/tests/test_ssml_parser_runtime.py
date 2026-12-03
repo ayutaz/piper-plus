@@ -52,6 +52,16 @@ def test_malformed_ssml_falls_back_to_visible_text():
     assert segments[0].phoneme_text == "Hello"
 
 
+def test_numeric_parser_exception_uses_linear_visible_text_fallback(monkeypatch):
+    def raise_overflow(_text):
+        raise OverflowError("numeric attribute overflow")
+
+    monkeypatch.setattr(SSMLParser, "parse", staticmethod(raise_overflow))
+    segments = process_ssml("<speak>Hello <broken>")
+    assert len(segments) == 1
+    assert segments[0].phoneme_text == "Hello"
+
+
 def test_is_ssml_is_available_from_runtime_parser():
     assert SSMLParser.is_ssml("  <speak>Hello</speak>")
     assert not SSMLParser.is_ssml("Hello")
