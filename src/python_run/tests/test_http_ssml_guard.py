@@ -58,6 +58,19 @@ def test_streaming_ssml_prefetches_one_pcm_chunk_and_parses_once(monkeypatch):
     voice.synthesize_stream_raw.assert_called_once()
 
 
+def test_non_streaming_ssml_input_error_returns_400_before_wav(monkeypatch):
+    voice, client = _client()
+    voice.synthesize.side_effect = http_server.SSMLInputError("bad SSML")
+    monkeypatch.setattr(http_server.SSMLParser, "is_ssml", lambda _text: True)
+
+    response = client.post("/", content="<speak><broken>")
+
+    assert response.status_code == 400
+    assert response.json()["error"] == "bad SSML"
+    assert not response.headers.get("content-type", "").startswith("audio/wav")
+    voice.synthesize.assert_called_once()
+
+
 def test_ssml_detection_uses_control_sanitized_text(monkeypatch):
     _voice, client = _client()
     seen: list[str] = []

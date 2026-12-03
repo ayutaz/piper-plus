@@ -375,6 +375,12 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
         def _do_synth() -> bytes:
             with io.BytesIO() as wav_io:
                 with wave.open(wav_io, "wb") as wav_file:
+                    # Preconfigure the writer so an SSMLInputError raised
+                    # before PiperVoice writes frames cannot be masked by
+                    # wave.Wave_write.close() while unwinding the context.
+                    wav_file.setframerate(voice.config.sample_rate)
+                    wav_file.setsampwidth(2)
+                    wav_file.setnchannels(1)
                     voice.synthesize(
                         body_text,
                         wav_file,
