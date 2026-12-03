@@ -46,14 +46,18 @@ class SSMLInputError(ValueError):
 def _strip_ssml_tags(text: str) -> str:
     """Remove tag-like spans with a linear scan for malformed-XML fallback."""
     visible: list[str] = []
-    in_tag = False
-    for char in text:
-        if char == "<":
-            in_tag = True
-        elif char == ">" and in_tag:
-            in_tag = False
-        elif not in_tag:
-            visible.append(char)
+    offset = 0
+    while offset < len(text):
+        opener = text.find("<", offset)
+        if opener < 0:
+            visible.append(text[offset:])
+            break
+        visible.append(text[offset:opener])
+        closer = text.find(">", opener + 1)
+        if closer < 0:
+            visible.append(text[opener:])
+            break
+        offset = closer + 1
     return "".join(visible)
 
 

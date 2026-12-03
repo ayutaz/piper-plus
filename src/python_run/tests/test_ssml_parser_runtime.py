@@ -6,7 +6,12 @@ import math
 
 import pytest
 
-from piper_plus.phonemize.ssml import SSMLInputError, SSMLParser, process_ssml
+from piper_plus.phonemize.ssml import (
+    SSMLInputError,
+    SSMLParser,
+    _strip_ssml_tags,
+    process_ssml,
+)
 
 
 def test_process_ssml_enforces_utf8_byte_limit():
@@ -60,6 +65,10 @@ def test_numeric_parser_exception_uses_linear_visible_text_fallback(monkeypatch)
     segments = process_ssml("<speak>Hello <broken>")
     assert len(segments) == 1
     assert segments[0].phoneme_text == "Hello"
+
+
+def test_malformed_fallback_preserves_unmatched_literal_tail():
+    assert _strip_ssml_tags("<speak>Hello <broken").strip() == "Hello <broken"
 
 
 def test_is_ssml_is_available_from_runtime_parser():
