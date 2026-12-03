@@ -69,8 +69,12 @@ if(TARGET piper)
   )
 
   target_include_directories(piper PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ort_compat
     ${FMT_DIR}/include
     ${SPDLOG_DIR}/include
+  )
+  target_include_directories(test_piper PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ort_compat
   )
 
   # Add ONNX Runtime include directory for Windows

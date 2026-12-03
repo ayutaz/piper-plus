@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-11-13T09:23:26Z",
+  "generated_at": "2026-12-02T06:38:25Z",
   "totals": {
     "executable": 236,
     "needs_placeholder": 7,
@@ -5176,12 +5176,12 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "ce85914543aaca38fc834343c88c847c761153be"
+      "hash_sha1": "2c6e5af71ae39cc88fdb1af48b017059f58b9f9a"
     },
     {
       "file": "docs/reference/ios-shared-lib.md",
-      "line_start": 56,
-      "line_end": 82,
+      "line_start": 55,
+      "line_end": 81,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -5195,8 +5195,8 @@
     },
     {
       "file": "docs/reference/ios-shared-lib.md",
-      "line_start": 128,
-      "line_end": 167,
+      "line_start": 127,
+      "line_end": 166,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -5206,12 +5206,12 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "c4173c8f702f087361472df6d2d8539fb86d71ee"
+      "hash_sha1": "d035a7c62362a1b5c70468ef2506558a4a5c22d1"
     },
     {
       "file": "docs/reference/ios-shared-lib.md",
-      "line_start": 182,
-      "line_end": 186,
+      "line_start": 181,
+      "line_end": 185,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -5223,8 +5223,8 @@
     },
     {
       "file": "docs/reference/ios-shared-lib.md",
-      "line_start": 192,
-      "line_end": 194,
+      "line_start": 191,
+      "line_end": 193,
       "language_raw": "markdown",
       "language": "unknown",
       "category": "skip_warranted",
@@ -5234,7 +5234,7 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "ab38e9edda3a4de4fba4013441def5b9ca916ca0"
+      "hash_sha1": "36f7b13967a401844c778234e979c86b01c3efb1"
     },
     {
       "file": "docs/reference/kotlin-g2p-design.md",
@@ -6720,8 +6720,8 @@
     },
     {
       "file": "docs/research/decoder-upgrades-istftnet2-and-mswavehax.md",
-      "line_start": 428,
-      "line_end": 437,
+      "line_start": 427,
+      "line_end": 436,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",

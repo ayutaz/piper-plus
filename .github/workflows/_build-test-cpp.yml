@@ -56,12 +56,10 @@ jobs:
             build-essential cmake ccache wget
 
           # Install ONNX Runtime
-          wget -q https://github.com/microsoft/onnxruntime/releases/download/v1.20.0/onnxruntime-linux-x64-1.20.0.tgz
-          tar -xzf onnxruntime-linux-x64-1.20.0.tgz
-          sudo cp -r onnxruntime-linux-x64-1.20.0/lib/* /usr/local/lib/
-          sudo cp -r onnxruntime-linux-x64-1.20.0/include/* /usr/local/include/
+          bash scripts/install_onnxruntime_nuget.sh 1.20.0 linux-x64 /tmp/onnxruntime
+          sudo cp -r /tmp/onnxruntime/lib/. /usr/local/lib/
+          sudo cp -r /tmp/onnxruntime/include/. /usr/local/include/
           sudo ldconfig
-          rm -rf onnxruntime-linux-x64-1.20.0*
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
@@ -81,28 +79,25 @@ jobs:
 
           if [[ $(uname -m) == "arm64" ]]; then
             echo "Installing ONNX Runtime for Apple Silicon..."
-            wget -q https://github.com/microsoft/onnxruntime/releases/download/v1.20.0/onnxruntime-osx-arm64-1.20.0.tgz
-            tar -xzf onnxruntime-osx-arm64-1.20.0.tgz
-            sudo cp -r onnxruntime-osx-arm64-1.20.0/lib/* /usr/local/lib/ 2>/dev/null || true
-            sudo cp -r onnxruntime-osx-arm64-1.20.0/include/* /usr/local/include/ 2>/dev/null || true
-            rm -rf onnxruntime-osx-arm64-1.20.0*
+            bash scripts/install_onnxruntime_nuget.sh 1.20.0 osx-arm64 /tmp/onnxruntime
           else
             echo "Installing ONNX Runtime for Intel Mac..."
-            wget -q https://github.com/microsoft/onnxruntime/releases/download/v1.20.0/onnxruntime-osx-x86_64-1.20.0.tgz
-            tar -xzf onnxruntime-osx-x86_64-1.20.0.tgz
-            sudo cp -r onnxruntime-osx-x86_64-1.20.0/lib/* /usr/local/lib/ 2>/dev/null || true
-            sudo cp -r onnxruntime-osx-x86_64-1.20.0/include/* /usr/local/include/ 2>/dev/null || true
-            rm -rf onnxruntime-osx-x86_64-1.20.0*
+            bash scripts/install_onnxruntime_nuget.sh 1.20.0 osx-x64 /tmp/onnxruntime
           fi
+          sudo cp -r /tmp/onnxruntime/lib/. /usr/local/lib/
+          sudo cp -r /tmp/onnxruntime/include/. /usr/local/include/
 
       - name: Install dependencies (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           # cmake is pre-installed on windows-latest runner
-          Invoke-WebRequest -Uri https://github.com/microsoft/onnxruntime/releases/download/v1.20.0/onnxruntime-win-x64-1.20.0.zip -OutFile onnxruntime-win-x64-1.20.0.zip
-          Expand-Archive -Path onnxruntime-win-x64-1.20.0.zip -DestinationPath .
-          echo "ONNXRUNTIME_ROOT_PATH=$PWD/onnxruntime-win-x64-1.20.0" >> $env:GITHUB_ENV
+          $package = "microsoft.ml.onnxruntime.1.20.0.nupkg"
+          $url = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.20.0/$package"
+          Invoke-WebRequest -Uri $url -OutFile $package
+          if ((Get-FileHash $package -Algorithm SHA512).Hash.ToLower() -ne "f12216976b3762ddb49c98c18ed7447553684465a6cef9e02d115707dcaa0daa6c226c7692071e44466a29211c9404e4388996f441cb357d26064cc6cb304321") { throw "ONNX Runtime package hash mismatch" }
+          Expand-Archive -Path $package -DestinationPath onnxruntime-nuget
+          echo "ONNXRUNTIME_ROOT_PATH=$PWD/onnxruntime-nuget" >> $env:GITHUB_ENV
 
       # ── Build cache ───────────────────────────────────────────
       - name: Setup build cache
