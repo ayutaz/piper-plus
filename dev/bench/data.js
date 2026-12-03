@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796273930282,
+  "lastUpdate": 1796287969985,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -2100,6 +2100,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 228.5,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "fc577f960b060d71532109686a726337cf1ae42e",
+          "message": "fix(python): render SSML breaks and prosody (#985)\n\nRender Python SSML text, pauses, and prosody through the standard PiperVoice audio path. Preserve language context across segments and return one chunk for each SSML document.\n\nValidate SSML before HTTP sends a WAV header. Harden XML parsing and malformed markup fallback, and verify pause duration, multilingual routing, and plain-text regression behavior.",
+          "timestamp": "2026-12-03T17:51:43+09:00",
+          "tree_id": "98a6f7ec0002787e75c497b63e93274b65673db1",
+          "url": "https://github.com/ayutaz/piper-plus/commit/fc577f960b060d71532109686a726337cf1ae42e"
+        },
+        "date": 1796287968221,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0834,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 21.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 21.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 1688.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 226.2,
             "unit": "MB"
           },
           {
