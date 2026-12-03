@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 import pytest
+from defusedxml.common import DefusedXmlException
 
 from piper_plus.phonemize.ssml import (
     SSMLInputError,
@@ -69,6 +70,17 @@ def test_numeric_parser_exception_uses_linear_visible_text_fallback(monkeypatch)
 
 def test_malformed_fallback_preserves_unmatched_literal_tail():
     assert _strip_ssml_tags("<speak>Hello <broken").strip() == "Hello <broken"
+
+
+def test_defused_xml_exception_fails_closed(monkeypatch):
+    from piper_plus.phonemize import ssml as runtime_ssml
+
+    def reject(_text, **_kwargs):
+        raise DefusedXmlException("blocked")
+
+    monkeypatch.setattr(runtime_ssml.DefusedET, "fromstring", reject)
+    with pytest.raises(SSMLInputError, match="forbidden XML"):
+        process_ssml("<speak>Hello</speak>")
 
 
 def test_is_ssml_is_available_from_runtime_parser():

@@ -27,8 +27,10 @@ from __future__ import annotations
 import logging
 import math
 import re
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+
+import defusedxml.ElementTree as DefusedET
+from defusedxml.common import DefusedXmlException
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -70,7 +72,6 @@ try:
     from piper_plus_g2p.ssml import SSMLParser, SSMLSegment  # noqa: F401
 except ImportError:
     import re
-    import xml.etree.ElementTree as ET
     from dataclasses import dataclass as _dataclass
 
     @_dataclass
@@ -106,8 +107,13 @@ except ImportError:
             if not SSMLParser.is_ssml(ssml_text):
                 return [SSMLSegment(text=ssml_text)]
             try:
-                root = ET.fromstring(ssml_text)  # noqa: S314
-            except ET.ParseError:
+                root = DefusedET.fromstring(
+                    ssml_text,
+                    forbid_dtd=True,
+                    forbid_entities=True,
+                    forbid_external=True,
+                )
+            except DefusedET.ParseError:
                 stripped = _strip_ssml_tags(ssml_text).strip()
                 return [SSMLSegment(text=stripped if stripped else ssml_text)]
             segments: list = []
@@ -237,12 +243,19 @@ def process_ssml(text: str) -> list[SynthesisSegment]:
         )
 
     try:
-        root = ET.fromstring(text)  # noqa: S314
+        root = DefusedET.fromstring(
+            text,
+            forbid_dtd=True,
+            forbid_entities=True,
+            forbid_external=True,
+        )
         parsed: list[SSMLSegment] = []
         SSMLParser._walk(root, 1.0, parsed)
     except RecursionError as exc:
         raise SSMLInputError("SSML nesting is too deep") from exc
-    except (ET.ParseError, ValueError, OverflowError):
+    except DefusedXmlException as exc:
+        raise SSMLInputError("SSML contains forbidden XML constructs") from exc
+    except (DefusedET.ParseError, ValueError, OverflowError):
         # Preserve malformed-XML behavior without a backtracking regex.
         visible = _strip_ssml_tags(text).strip()
         ssml_segments = [SSMLSegment(text=visible if visible else text)]
