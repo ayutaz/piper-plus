@@ -49,10 +49,13 @@ workflow ref and provide the trusted baseline explicitly:
 
 ```bash
 gh workflow run audio-mos-proxy.yml \
-  --ref feat/audio-quality-ci \
-  -f candidate_ref=feat/audio-quality-ci \
+  --ref dev \
+  -f candidate_ref=dev \
   -f baseline_ref=dev
 ```
+
+For a candidate branch, replace both `--ref` and `candidate_ref` with its
+durable branch or tag name.
 
 The workflow records both resolved Git commits in its provenance artifact, so a
 later report can be reproduced even when either branch has moved.
@@ -68,15 +71,25 @@ export CANDIDATE_SHA="$(git rev-parse HEAD)"
 
 PYTHONPATH="$PWD/baseline/src/python_run" python scripts/audio_quality_metrics.py synthesize \
   --manifest tests/fixtures/audio-corpus/manifest.json \
-  --model /tmp/audio-mos-model/tsukuyomi.onnx \
-  --config /tmp/audio-mos-model/tsukuyomi.onnx.json \
+  --model /tmp/piper-plus-audio-mos-model/tsukuyomi.onnx \
+  --config /tmp/piper-plus-audio-mos-model/tsukuyomi.onnx.json \
   --output-dir /tmp/audio-mos-baseline --runtime-revision "$BASELINE_SHA" --languages ja,en
 
 PYTHONPATH="$PWD/src/python_run" python scripts/audio_quality_metrics.py synthesize \
   --manifest tests/fixtures/audio-corpus/manifest.json \
-  --model /tmp/audio-mos-model/tsukuyomi.onnx \
-  --config /tmp/audio-mos-model/tsukuyomi.onnx.json \
+  --model /tmp/piper-plus-audio-mos-model/tsukuyomi.onnx \
+  --config /tmp/piper-plus-audio-mos-model/tsukuyomi.onnx.json \
   --output-dir /tmp/audio-mos-candidate --runtime-revision "$CANDIDATE_SHA" --languages ja,en
+
+python scripts/audio_quality_metrics.py compute \
+  --manifest tests/fixtures/audio-corpus/manifest.json \
+  --synthesized /tmp/audio-mos-baseline \
+  --output /tmp/audio-mos-baseline.json \
+  --runtime-revision "$BASELINE_SHA" \
+  --whisper-cli /tmp/whisper-build/bin/whisper-cli \
+  --whisper-model /tmp/whisper-base-q5_1.bin \
+  --whisper-revision 96ec4d9823e9d0211944172da35f9f29134af990 \
+  --languages ja,en --bencher-json /tmp/audio-mos-baseline-bencher.json
 
 python scripts/audio_quality_metrics.py compute \
   --manifest tests/fixtures/audio-corpus/manifest.json \

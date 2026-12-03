@@ -1,15 +1,15 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-02T06:38:25Z",
+  "generated_at": "2026-05-19T00:00:00Z",
   "totals": {
-    "executable": 236,
+    "executable": 238,
     "needs_placeholder": 7,
     "skip_warranted": 236,
-    "total": 479
+    "total": 481
   },
   "by_language": {
     "bash": {
-      "executable": 173,
+      "executable": 175,
       "needs_placeholder": 7,
       "skip_warranted": 44
     },
@@ -62,8 +62,34 @@
     },
     {
       "file": "docs/benchmark-mos.md",
-      "line_start": 109,
-      "line_end": 134,
+      "line_start": 50,
+      "line_end": 55,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "00dd4f81f8a4f9feaa8cab136615f0d097ac0179"
+    },
+    {
+      "file": "docs/benchmark-mos.md",
+      "line_start": 67,
+      "line_end": 108,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "1d393d18b287ddf40b6b6b87bef06b43ebe9f40f"
+    },
+    {
+      "file": "docs/benchmark-mos.md",
+      "line_start": 198,
+      "line_end": 223,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -77,8 +103,8 @@
     },
     {
       "file": "docs/benchmark-mos.md",
-      "line_start": 138,
-      "line_end": 146,
+      "line_start": 227,
+      "line_end": 235,
       "language_raw": "bash",
       "language": "bash",
       "category": "skip_warranted",
@@ -92,8 +118,8 @@
     },
     {
       "file": "docs/benchmark-mos.md",
-      "line_start": 150,
-      "line_end": 160,
+      "line_start": 239,
+      "line_end": 249,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -105,8 +131,8 @@
     },
     {
       "file": "docs/benchmark-mos.md",
-      "line_start": 164,
-      "line_end": 170,
+      "line_start": 253,
+      "line_end": 259,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -118,8 +144,8 @@
     },
     {
       "file": "docs/benchmark-mos.md",
-      "line_start": 177,
-      "line_end": 196,
+      "line_start": 266,
+      "line_end": 285,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
