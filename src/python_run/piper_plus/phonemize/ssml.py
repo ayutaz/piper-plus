@@ -25,10 +25,23 @@ Usage at synthesis time::
 from __future__ import annotations
 
 import logging
+import math
+import re
 from dataclasses import dataclass
 
 
 _LOGGER = logging.getLogger(__name__)
+
+_MAX_SSML_BYTES = 100_000
+_MAX_TOTAL_BREAK_MS = 60_000
+# Match the public Python API's length_scale upper bound and prevent a
+# finite-but-extreme SSML rate from creating an unbounded synthesis request.
+_MAX_SSML_RATE = 5.0
+
+
+class SSMLInputError(ValueError):
+    """A user-visible SSML input error that HTTP callers can map to 400."""
+
 
 # Try importing the canonical parser from the G2P package.  If it is not
 # installed (the runtime package does not list it as a hard dependency),
@@ -149,7 +162,7 @@ except ImportError:
                 return 1.0
 
 
-__all__ = ["SynthesisSegment", "process_ssml"]
+__all__ = ["SSMLInputError", "SSMLParser", "SynthesisSegment", "process_ssml"]
 
 
 @dataclass
@@ -192,16 +205,67 @@ def process_ssml(text: str) -> list[SynthesisSegment]:
         the text to phonemize, a ``length_scale`` derived from SSML
         ``<prosody rate>``, and a post-segment silence duration.
     """
-    ssml_segments = SSMLParser.parse(text)
+    if not SSMLParser.is_ssml(text):
+        return [SynthesisSegment(phoneme_text=text)]
+
+    try:
+        text_bytes = len(text.encode("utf-8"))
+    except UnicodeError as exc:
+        raise SSMLInputError("SSML input is not valid UTF-8 text") from exc
+    if text_bytes > _MAX_SSML_BYTES:
+        raise SSMLInputError(
+            f"SSML input too large: {text_bytes} bytes (max: {_MAX_SSML_BYTES})"
+        )
+
+    try:
+        ssml_segments = SSMLParser.parse(text)
+    except RecursionError as exc:
+        raise SSMLInputError("SSML nesting is too deep") from exc
+    except (ValueError, OverflowError):
+        # Preserve the parser's documented malformed-XML behavior even when
+        # an invalid numeric attribute raises before the canonical fallback.
+        visible = re.sub(r"<[^>]*>", "", text).strip()
+        ssml_segments = [SSMLSegment(text=visible)]
 
     result: list[SynthesisSegment] = []
+    total_break_ms = 0
     for seg in ssml_segments:
+        break_ms = _finite_nonnegative_break_ms(seg.break_ms)
+        total_break_ms += break_ms
+        if total_break_ms > _MAX_TOTAL_BREAK_MS:
+            raise SSMLInputError(
+                "SSML explicit pauses exceed the 60 second aggregate limit"
+            )
         result.append(
             SynthesisSegment(
                 phoneme_text=seg.text,
-                length_scale=seg.rate,
-                silence_ms=seg.break_ms,
+                length_scale=_finite_positive_rate(seg.rate),
+                silence_ms=break_ms,
             )
         )
 
-    return result
+    # Keep the parser contract's empty-result replacement. The synthesis
+    # caller recognizes this empty text segment and emits no phoneme noise.
+    return result or [SynthesisSegment(phoneme_text="")]
+
+
+def _finite_nonnegative_break_ms(value: object) -> int:
+    """Normalize malformed break values to the parser's zero-ms fallback."""
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if not math.isfinite(numeric) or numeric < 0:
+        return 0
+    return int(numeric)
+
+
+def _finite_positive_rate(value: object) -> float:
+    """Normalize malformed rates to the parser's neutral 1.0 multiplier."""
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 1.0
+    if not math.isfinite(numeric) or numeric <= 0:
+        return 1.0
+    return min(numeric, _MAX_SSML_RATE)

@@ -34,6 +34,8 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 from . import PiperVoice
 from .download import ensure_voice_exists, find_voice, get_voices, print_model_notice
+from .phonemize.ssml import SSMLInputError, SSMLParser
+from .text_sanitize import strip_control_chars
 from .timing import timing_to_json, timing_to_tsv
 
 
@@ -309,6 +311,11 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
         if not body_text:
             return _error_response(400, "No text provided")
 
+        ssml_text = strip_control_chars(body_text)
+        is_ssml = SSMLParser.is_ssml(ssml_text)
+        if is_ssml:
+            body_text = ssml_text
+
         resolved_language_id = _resolve_language_id(voice, language_id, language)
         is_streaming = _parse_bool_flag(streaming)
 
@@ -326,6 +333,28 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
 
         if is_streaming:
             sample_rate = voice.config.sample_rate
+
+            if is_ssml:
+
+                def _prefetch_ssml() -> bytes:
+                    stream = iter(
+                        voice.synthesize_stream_raw(
+                            body_text,
+                            **per_request_kwargs,
+                            language_id=resolved_language_id,
+                        )
+                    )
+                    return next(stream, b"")
+
+                try:
+                    ssml_chunk = await run_in_threadpool(_prefetch_ssml)
+                except SSMLInputError as exc:
+                    return _error_response(400, str(exc))
+
+                return StreamingResponse(
+                    iter((_build_streaming_wav_header(sample_rate), ssml_chunk)),
+                    media_type="audio/wav",
+                )
 
             def _iter_wav():
                 try:
@@ -354,7 +383,10 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
                     )
                 return wav_io.getvalue()
 
-        wav_bytes = await run_in_threadpool(_do_synth)
+        try:
+            wav_bytes = await run_in_threadpool(_do_synth)
+        except SSMLInputError as exc:
+            return _error_response(400, str(exc))
         return Response(content=wav_bytes, media_type="audio/wav")
 
     @app.api_route("/api/phoneme-timing", methods=["GET", "POST"])
