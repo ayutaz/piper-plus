@@ -18,6 +18,45 @@ pipeline has three stages:
 MOS itself is collected from human evaluators via the HTML survey; the
 objective metrics are sanity checks, not a substitute for MOS.
 
+## Audio MOS Proxy CI
+
+`Audio MOS Proxy` runs inexpensive contract tests on pull requests and pushes.
+A real report is started with `workflow_dispatch` because it downloads a fixed
+voice and Whisper model and performs CPU inference. The manual run checks out
+the trusted baseline (default `dev`) and the candidate ref on the same Ubuntu
+runner, then invokes the candidate evaluator with the baseline and candidate
+runtimes separately. It compares fresh same-run metrics instead of using the
+empty local fixture as a release baseline.
+
+The manual report uses the pinned `tsukuyomi-zs-v1` model at revision
+`93c1fb6d67c29accc9ddf52326bb4582b1b52a3d`. The ONNX and config SHA-256 values
+come from [`docs/spec/model-sha256-manifest.toml`](spec/model-sha256-manifest.toml).
+It builds `whisper.cpp` at commit
+`96ec4d9823e9d0211944172da35f9f29134af990` and verifies the pinned
+`ggml-base-q5_1.bin` at revision
+`f281eb45af861ab5e5297d23694b7d46e090c02c` before transcription. The generated voice is the
+unofficial Tsukuyomi-chan model. Audio use requires the credit
+`Piper Plus:つくよみちゃん` and the [model terms](https://huggingface.co/ayousanz/piper-plus-tsukuyomi-chan).
+
+The job uploads metrics JSON, Bencher-compatible JSON, Markdown, and provenance
+only. Generated WAV directories remain on the runner and are not published as
+workflow artifacts. Runtime failures fail the manual job. Metric regressions
+are included in the report for review and do not turn the informational report
+into an automatic release gate.
+
+To start the real report from the command line, use the candidate branch as the
+workflow ref and provide the trusted baseline explicitly:
+
+```bash
+gh workflow run audio-mos-proxy.yml \
+  --ref feat/audio-quality-ci \
+  -f candidate_ref=feat/audio-quality-ci \
+  -f baseline_ref=dev
+```
+
+The workflow records both resolved Git commits in its provenance artifact, so a
+later report can be reproduced even when either branch has moved.
+
 ## Components
 
 ### `generate_samples.py`
