@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- CI: extend the Rust Python bindings wheel build and installed CPU fixture smoke tests to CPython 3.11–3.14 on Linux, Windows and macOS; verify the renamed-package stub with the candidate runtime on 3.14 (#988). Declare NumPy for the native binding's array API. CUDA and deprecated phonemizer support are outside this change.
+
 - Python: extend the runtime, training (Unix CPU tests), and G2P CI matrices to CPython 3.14 while retaining 3.11–3.13. Validate the CPU/HTTP runtime wheel in a clean 3.14 environment on all three runner OSes (#967). The Docker default, PyTorch/CUDA pins, and minimum Python version are unchanged; Python 3.15 and free-threaded Python remain outside this change.
 
 ### Changed
