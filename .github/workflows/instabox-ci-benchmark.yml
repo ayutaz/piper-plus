@@ -1,0 +1,44 @@
+name: Experimental InstaBox CI benchmark
+
+# Only run on explicit requests. Creating this branch or editing the
+# workflow does not queue an InstaBox job before the GitHub App is installed.
+# The workflow is not on the default branch, so use the push trigger first:
+# change .github/ci/instabox-benchmark.trigger on this experiment branch.
+on:
+  workflow_dispatch:
+  push:
+    branches: [experiment/instabox-ci-benchmark]
+    paths:
+      - '.github/ci/instabox-benchmark.trigger'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: instabox-ci-benchmark
+  cancel-in-progress: false
+
+jobs:
+  # Both jobs use the existing C++ test pipeline and the same commit.
+  # Ubuntu 24.04 is explicit because InstaBox uses that runner image.
+  # The existing ccache key is shared by Linux runners; record cache hits
+  # when comparing timings and distinguish cold from warm runs.
+  github-cpp:
+    name: GitHub-hosted baseline
+    if: github.ref == 'refs/heads/experiment/instabox-ci-benchmark'
+    uses: ./.github/workflows/_build-test-cpp.yml
+    with:
+      os-matrix: '["ubuntu-24.04"]'
+      build-type-matrix: '["Release"]'
+      run-integration-tests: true
+      timeout-minutes: 45
+
+  instabox-cpp:
+    name: InstaBox Free candidate
+    if: github.ref == 'refs/heads/experiment/instabox-ci-benchmark'
+    uses: ./.github/workflows/_build-test-cpp.yml
+    with:
+      os-matrix: '["instabox-medium"]'
+      build-type-matrix: '["Release"]'
+      run-integration-tests: true
+      timeout-minutes: 45
