@@ -98,7 +98,8 @@ Model config doesn't exist
 2. **Using wrong model type**
    - Ensure you're using a Japanese model (ja_JP-*.onnx)
    - For Python inference (`infer_onnx`), the Phonemizer registry selects the G2P backend via `--language` (ja→pyopenjtalk, en→the bundled `g2p-en` backend)
-   - For the C++ CLI and preprocessing, `phoneme_type` in `config.json` is still used to choose how text is phonemized
+   - The C++ CLI uses `phoneme_type` in `config.json` to choose how text is phonemized
+   - Preprocessing (`piper_train.preprocess`) does not take `phoneme_type` from a `config.json`: it derives the type from `--language` and writes it to the `config.json` in `--output-dir` (an existing `config.json` there with another phoneme set stops preprocessing)
    - Ensure config.json has the correct `"phoneme_type"`: `"openjtalk"` for Japanese models, `"multilingual"` for multilingual models
 
 ### "Failed to download dictionary" Error
