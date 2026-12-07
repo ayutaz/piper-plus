@@ -3344,16 +3344,6 @@ wheels = [
 ]
 
 [[package]]
-name = "piper-phonemize"
-version = "1.1.0"
-source = { registry = "https://pypi.org/simple" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/38/23/64a9fae86b5aedd3a3b0aab942f41237aebe74e2d28e3364880d1bfa7e47/piper_phonemize-1.1.0-cp311-cp311-macosx_10_14_x86_64.whl", hash = "sha256:d4b9265213ab53275d52318c18226c30c1cde5ab6d829f73c6ae6b8deb49e612", size = 16031645, upload-time = "2024-03-11T20:39:26.736Z" },
-    { url = "https://files.pythonhosted.org/packages/d2/d0/04c99158daa29bad5f6e7f981cdc423556b77d2194f744b319094142651b/piper_phonemize-1.1.0-cp311-cp311-macosx_13_0_x86_64.whl", hash = "sha256:a021b6e49e26e14246579d01264353880f261be66c03ab7cb353d28ed49a59a2", size = 16062184, upload-time = "2024-03-11T20:39:30.167Z" },
-    { url = "https://files.pythonhosted.org/packages/6e/8b/df9da36b29664db0883beb0d2c36b7b4bf6e683fef16dea2195742525b99/piper_phonemize-1.1.0-cp312-cp312-macosx_13_0_x86_64.whl", hash = "sha256:9c5401dc49ca868f988d88d48e592ec39a10e3fedde994c884854a6c0f44f634", size = 16061014, upload-time = "2024-03-11T20:39:33.494Z" },
-]
-
-[[package]]
 name = "piper-plus"
 source = { editable = "src/python_run" }
 dependencies = [
@@ -3549,9 +3539,6 @@ multilingual = [
     { name = "g2pk2" },
     { name = "pypinyin" },
 ]
-preprocess = [
-    { name = "piper-phonemize", marker = "python_full_version < '3.13' and platform_machine == 'x86_64' and sys_platform == 'darwin'" },
-]
 test = [
     { name = "coverage", extra = ["toml"] },
     { name = "mypy" },
@@ -3650,7 +3637,6 @@ requires-dist = [
     { name = "onnxruntime-gpu", marker = "extra == 'inference-gpu'", specifier = ">=1.20.1,<1.26" },
     { name = "onnxscript", specifier = ">=0.7.1" },
     { name = "onnxsim-prebuilt", marker = "extra == 'train'" },
-    { name = "piper-phonemize", marker = "python_full_version < '3.13' and platform_machine == 'x86_64' and sys_platform == 'darwin' and extra == 'preprocess'", specifier = ">=1.1.0" },
     { name = "piper-plus", editable = "src/python_run" },
     { name = "piper-plus", extras = ["cpu"], marker = "extra == 'inference'", editable = "src/python_run" },
     { name = "piper-plus", extras = ["gpu"], marker = "extra == 'inference-gpu'", editable = "src/python_run" },
@@ -3707,7 +3693,7 @@ requires-dist = [
     { name = "wandb", specifier = ">=0.28.1" },
     { name = "wandb", marker = "extra == 'train'", specifier = ">=0.28.1" },
 ]
-provides-extras = ["preprocess", "inference", "inference-gpu", "multilingual", "train", "dev", "test"]
+provides-extras = ["inference", "inference-gpu", "multilingual", "train", "dev", "test"]
 
 [package.metadata.requires-dev]
 cpu = [
