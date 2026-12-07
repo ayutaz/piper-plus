@@ -101,3 +101,16 @@ def test_missing_artifact_root_is_rejected(tmp_path):
         [sys.executable, str(CHECKER), str(tmp_path / "missing")], check=False
     )
     assert result.returncode != 0
+
+
+def test_empty_artifact_root_is_rejected(tmp_path):
+    # A broken packaging step leaves an empty directory; that must not pass as clean.
+    (tmp_path / "bin").mkdir()
+    result = subprocess.run(
+        [sys.executable, str(CHECKER), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "no files" in result.stderr.lower()

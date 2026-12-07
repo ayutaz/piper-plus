@@ -17,9 +17,13 @@ def main():
     if not args.root.is_dir():
         parser.error(f"Artifact root is not a directory: {args.root}")
 
+    paths = list(args.root.rglob("*"))
+    if not any(path.is_file() for path in paths):
+        print(f"Artifact root has no files: {args.root}", file=sys.stderr)
+        return 1
     violations = sorted(
         str(path.relative_to(args.root))
-        for path in args.root.rglob("*")
+        for path in paths
         if LEGACY_NAME.search(path.name)
     )
     if violations:
