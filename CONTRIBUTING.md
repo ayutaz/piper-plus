@@ -211,8 +211,8 @@ piper-plus is designed for commercial and embedded use. GPL dependencies would i
 
 CI enforces the espeak-ng Policy on what ships.
 `scripts/check_no_espeak_artifacts.py` fails the native C++ release packages
-built by `build-piper.yml` (Linux, macOS, Windows) and `build-linux-armv7.yml`
-when they contain a file named after eSpeak NG or `piper_phonemize`.
+built by `build-piper.yml` (Linux, macOS, Windows), `build-linux-armv7.yml`
+and the root `Dockerfile` (Linux ARM64, `/build/install`) when they contain a file named after eSpeak NG or `piper_phonemize`.
 `scripts/check_wasm_no_espeak.py` fails the GitHub Pages build when a file
 named after eSpeak or a text file that loads eSpeak NG reaches the bundle, and
 `src/wasm/openjtalk-web/test/js/test-npm-package.js` applies the same rules to
