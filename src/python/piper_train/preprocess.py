@@ -15,46 +15,7 @@ from enum import StrEnum
 from multiprocessing import JoinableQueue, Process, Queue
 from pathlib import Path
 
-
-try:
-    from piper_phonemize import (
-        get_codepoints_map,
-        get_espeak_map,
-        get_max_phonemes,
-        phoneme_ids_codepoints,
-        phoneme_ids_espeak,
-        phonemize_codepoints,
-        phonemize_espeak,
-        tashkeel_run,
-    )
-
-    _PIPER_PHONEMIZE_AVAILABLE = True
-except ImportError:
-    _PIPER_PHONEMIZE_AVAILABLE = False
 from tqdm import tqdm
-
-
-try:
-    from piper_phonemize import (  # noqa: PLC0415
-        get_codepoints_map,
-        get_espeak_map,
-        get_max_phonemes,
-        phoneme_ids_codepoints,
-        phoneme_ids_espeak,
-        phonemize_codepoints,
-        phonemize_espeak,
-        tashkeel_run,
-    )
-except ImportError:
-    # piper_phonemize is not available on Windows; only needed for espeak languages
-    get_codepoints_map = None
-    get_espeak_map = None
-    get_max_phonemes = None
-    phoneme_ids_codepoints = None
-    phoneme_ids_espeak = None
-    phonemize_codepoints = None
-    phonemize_espeak = None
-    tashkeel_run = None
 
 # piper_plus_g2p: G2P and encoding
 from piper_plus_g2p.custom_dict import CustomDictionary
@@ -77,12 +38,6 @@ _HAS_SIGALRM = hasattr(signal, "SIGALRM")
 
 
 class PhonemeType(StrEnum):
-    ESPEAK = "espeak"
-    """Phonemes come from espeak-ng"""
-
-    TEXT = "text"
-    """Phonemes come from text itself"""
-
     OPENJTALK = "openjtalk"
     """Phonemes come from pyopenjtalk for Japanese"""
 
@@ -90,7 +45,317 @@ class PhonemeType(StrEnum):
     """Phonemes come from bilingual phonemizer (JA+EN)"""
 
     MULTILINGUAL = "multilingual"
-    """Phonemes come from multilingual phonemizer (N languages)"""
+    """Phonemes come from multilingual phonemizer (N languages, or one
+    non-Japanese language on the shared multilingual symbol set)"""
+
+
+# -----------------------------------------------------------------------------
+# Language selection (Issue #995)
+#
+# Preprocessing uses the native G2P (piper_plus_g2p) only. The eSpeak and
+# codepoint workers of upstream Piper were removed: no
+# piper-plus runtime loads a config whose phoneme_type is "espeak" or "text".
+# -----------------------------------------------------------------------------
+
+
+class LanguageError(ValueError):
+    """``--language`` / ``--phoneme-type`` / output directory not usable."""
+
+
+_MIGRATION_HINT = (
+    "piper-plus preprocesses with its native G2P only (Issue #995); no "
+    "piper-plus runtime loads a config with phoneme_type 'espeak' or 'text'. "
+    "Drop --phoneme-type and pass a native --language (ja, ja-en, en, zh, es, "
+    "fr, pt, sv, or 3+ of ja/en/zh/ko/es/fr/pt/sv joined with '-') to build a "
+    "new dataset. Models and datasets made with eSpeak phonemes keep their own "
+    "phoneme IDs: keep using them with upstream Piper or piper-plus v1.x; "
+    "their IDs cannot be reused with the native G2P."
+)
+
+_LEGACY_PHONEME_TYPES = ("espeak", "text")
+
+# Languages a 3+ language combination may contain (MultilingualPhonemizer).
+COMPOSITE_LANGUAGES = ("ja", "en", "zh", "ko", "es", "fr", "pt", "sv")
+
+# Languages preprocessed alone on the shared multilingual symbol set.
+NATIVE_SINGLE_LANGUAGES = ("en", "zh", "es", "fr", "pt", "sv")
+
+# Languages the runtime segments text into for a multilingual model
+# (piper_plus.voice.PiperVoice._multilingual_languages): Swedish is added
+# when the model's language_id_map has it.
+_RUNTIME_LANGUAGES = ("ja", "en", "zh", "es", "fr", "pt")
+_LATIN_LANGUAGES = frozenset({"en", "es", "fr", "pt", "sv"})
+
+# Locale spellings (old eSpeak voices, BCP-47, POSIX) of the same G2P.
+# Keys are lowercase with '-' (see _normalize_language).
+_LANGUAGE_ALIASES = {
+    "ja-jp": "ja",
+    "en-us": "en",
+    "zh-cn": "zh",
+    "cmn": "zh",
+    "fr-fr": "fr",
+    "pt-br": "pt",
+    "sv-se": "sv",
+}
+
+_LANGUAGE_NAMES = {
+    "ja": "Japanese",
+    "en": "English",
+    "zh": "Chinese",
+    "ko": "Korean",
+    "es": "Spanish",
+    "fr": "French",
+    "pt": "Portuguese",
+    "sv": "Swedish",
+}
+
+_KOREAN_REFUSAL = (
+    "Korean single-language preprocessing is not supported: the Korean G2P "
+    "needs the optional g2pk2 + python-mecab-ko backend, and the runtimes do "
+    "not segment Hangul for multilingual models, so a model trained this way "
+    "could not be used. 'ko' stays available inside a 3+ language combination."
+)
+_EU_PORTUGUESE_REFUSAL = (
+    "European Portuguese (pt-PT) single-language preprocessing is not "
+    "supported: the runtimes cannot select the European dialect from a model "
+    "config and read 'pt' as Brazilian Portuguese, so training and inference "
+    "would disagree. Use 'pt' (Brazilian Portuguese)."
+)
+_ENGLISH_REFUSAL = (
+    "Unsupported locale {language!r}: the native English G2P (g2p_en) "
+    "implements US English only. Use 'en' (alias 'en-us')."
+)
+_SPANISH_REFUSAL = (
+    "Unsupported locale {language!r}: the native Spanish G2P implements Latin "
+    "American pronunciation (seseo) only; Castilian distinción is not "
+    "supported. Use 'es'."
+)
+
+
+@dataclass(frozen=True)
+class LanguagePlan:
+    """How ``--language`` is phonemized and described in ``config.json``."""
+
+    phoneme_type: PhonemeType
+    language_code: str
+    """Canonical code written to ``language.code`` / ``espeak.voice``."""
+
+    phoneme_id_map: dict[str, list[int]]
+    lang_parts: tuple[str, ...] | None = None
+    """Languages of ``language_id_map`` (multilingual / single native)."""
+
+    language_id_map: dict[str, int] | None = None
+    phonemizer_languages: list[str] | None = None
+    """Single native language: languages the phonemizer segments into."""
+
+    default_latin_language: str | None = None
+    """Single native language: language that reads Latin-script text."""
+
+
+def _normalize_language(language: str) -> str:
+    return language.strip().lower().replace("_", "-")
+
+
+def _unsupported(language: str, part: str | None = None) -> LanguageError:
+    where = f" in {language!r}" if part is not None else ""
+    return LanguageError(
+        f"Unsupported language {part if part is not None else language!r}{where}. "
+        f"Supported: 'ja', 'ja-en', single {', '.join(NATIVE_SINGLE_LANGUAGES)}, "
+        f"or 3+ of {', '.join(COMPOSITE_LANGUAGES)} joined with '-'."
+    )
+
+
+def _refuse_two_part(language: str, base: str, region: str) -> LanguageError:
+    if base == "pt" and region == "pt":
+        return LanguageError(_EU_PORTUGUESE_REFUSAL)
+    if region in COMPOSITE_LANGUAGES and region != base:
+        return LanguageError(
+            f"Two-language combination {language!r} is not supported: use "
+            "'ja-en' (bilingual) or a combination of 3 or more languages."
+        )
+    if base == "ko":
+        return LanguageError(_KOREAN_REFUSAL)
+    if base == "en":
+        return LanguageError(_ENGLISH_REFUSAL.format(language=language))
+    if base == "es":
+        return LanguageError(_SPANISH_REFUSAL.format(language=language))
+    if base in COMPOSITE_LANGUAGES:
+        return LanguageError(
+            f"Unsupported locale {language!r}: the native "
+            f"{_LANGUAGE_NAMES[base]} G2P has no regional variants. "
+            f"Use {base!r}."
+        )
+    return _unsupported(language)
+
+
+def _plan_for(language: str) -> LanguagePlan:
+    code = _normalize_language(language)
+    code = _LANGUAGE_ALIASES.get(code, code)
+
+    if code == "ja":
+        return LanguagePlan(
+            phoneme_type=PhonemeType.OPENJTALK,
+            language_code="ja",
+            phoneme_id_map=get_phoneme_id_map("ja"),
+        )
+    if code == "ja-en":
+        return LanguagePlan(
+            phoneme_type=PhonemeType.BILINGUAL,
+            language_code="ja-en",
+            phoneme_id_map=get_phoneme_id_map("ja-en"),
+            language_id_map={"ja": 0, "en": 1},
+        )
+    if code == "ko":
+        raise LanguageError(_KOREAN_REFUSAL)
+    if code in NATIVE_SINGLE_LANGUAGES:
+        return LanguagePlan(
+            phoneme_type=PhonemeType.MULTILINGUAL,
+            language_code=code,
+            # The shared map of the 3+ language path: there is no built-in
+            # single-language map for these languages.
+            phoneme_id_map=get_phoneme_id_map("multilingual"),
+            lang_parts=(code,),
+            language_id_map={code: 0},
+            phonemizer_languages=list(_RUNTIME_LANGUAGES)
+            + (["sv"] if code == "sv" else []),
+            default_latin_language=code if code in _LATIN_LANGUAGES else "en",
+        )
+
+    parts = code.split("-")
+    if len(parts) == 2:
+        raise _refuse_two_part(language, *parts)
+    if len(parts) >= 3:
+        for part in parts:
+            if part not in COMPOSITE_LANGUAGES:
+                raise _unsupported(language, part)
+        duplicates = sorted({p for p in parts if parts.count(p) > 1})
+        if duplicates:
+            raise LanguageError(
+                f"Language(s) {duplicates} listed more than once in {language!r}."
+            )
+        return LanguagePlan(
+            phoneme_type=PhonemeType.MULTILINGUAL,
+            language_code=code,
+            phoneme_id_map=get_phoneme_id_map("-".join(sorted(parts))),
+            lang_parts=tuple(parts),
+            language_id_map={lang: idx for idx, lang in enumerate(parts)},
+        )
+    raise _unsupported(language)
+
+
+def resolve_language(language: str, phoneme_type: str | None = None) -> LanguagePlan:
+    """Resolve ``--language`` (and an optional ``--phoneme-type``).
+
+    The phoneme type follows from the language. An explicit native phoneme
+    type that disagrees is ignored with a warning (the language always
+    selected it); the removed eSpeak / codepoint types raise
+    :class:`LanguageError` with a migration hint.
+    """
+    if phoneme_type is not None and str(phoneme_type) in _LEGACY_PHONEME_TYPES:
+        raise LanguageError(
+            f"--phoneme-type {phoneme_type} was removed. {_MIGRATION_HINT}"
+        )
+    plan = _plan_for(language)
+    if phoneme_type is not None:
+        try:
+            requested = PhonemeType(phoneme_type)
+        except ValueError as exc:
+            raise LanguageError(f"Unknown --phoneme-type {phoneme_type!r}.") from exc
+        if requested != plan.phoneme_type:
+            _LOGGER.warning(
+                "--phoneme-type %s ignored: --language %s uses %s",
+                requested.value,
+                plan.language_code,
+                plan.phoneme_type.value,
+            )
+    return plan
+
+
+def build_config(
+    plan: LanguagePlan,
+    *,
+    dataset_name: str,
+    audio_quality: str,
+    sample_rate: int,
+    num_speakers: int,
+    speaker_id_map: dict[str, int],
+) -> dict:
+    """``config.json`` for *plan* (same keys and order as before #995)."""
+    has_japanese = plan.phoneme_type in (
+        PhonemeType.OPENJTALK,
+        PhonemeType.BILINGUAL,
+    ) or (plan.lang_parts is not None and "ja" in plan.lang_parts)
+    return {
+        "dataset": dataset_name,
+        "audio": {
+            "sample_rate": sample_rate,
+            "quality": audio_quality,
+        },
+        # Model-config compatibility only (upstream Piper configs carry it);
+        # nothing reads it as an eSpeak voice.
+        "espeak": {
+            "voice": plan.language_code,
+        },
+        "language": {
+            "code": plan.language_code,
+        },
+        "inference": {"noise_scale": 0.4, "length_scale": 1, "noise_w": 0.5},
+        "phoneme_type": plan.phoneme_type.value,
+        "phoneme_map": {},
+        "phoneme_id_map": plan.phoneme_id_map,
+        "num_symbols": len(plan.phoneme_id_map),
+        "num_speakers": num_speakers,
+        "speaker_id_map": speaker_id_map,
+        "piper_version": _VERSION,
+        **(
+            {
+                "num_languages": len(plan.language_id_map),
+                "language_id_map": dict(plan.language_id_map),
+            }
+            if plan.language_id_map is not None
+            else {}
+        ),
+        # Prosody (A1/A2/A3) information when Japanese is in the language set
+        **(
+            {
+                "prosody_num_symbols": 11,
+                "prosody_id_map": {str(i): [i] for i in range(11)},
+            }
+            if has_japanese
+            else {}
+        ),
+    }
+
+
+def check_output_dir(output_dir: Path, config: dict) -> None:
+    """Refuse to add to a dataset made with another phoneme set.
+
+    ``dataset.jsonl`` is opened in append mode; IDs of another phoneme set
+    (an eSpeak dataset in particular) must not be mixed with these.
+    """
+    existing_path = Path(output_dir) / "config.json"
+    if not existing_path.exists():
+        return
+    try:
+        existing = json.loads(existing_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise LanguageError(f"Cannot read existing {existing_path}: {exc}") from exc
+    existing_type = existing.get("phoneme_type")
+    if existing_type in _LEGACY_PHONEME_TYPES:
+        raise LanguageError(
+            f"{existing_path} was preprocessed with phoneme_type "
+            f"{existing_type!r}; native phoneme IDs must not be appended to it. "
+            f"Use a new --output-dir. {_MIGRATION_HINT}"
+        )
+    if (
+        existing_type != config["phoneme_type"]
+        or existing.get("phoneme_id_map") != config["phoneme_id_map"]
+    ):
+        raise LanguageError(
+            f"{existing_path} was preprocessed with another phoneme set "
+            f"(phoneme_type {existing_type!r}, {len(existing.get('phoneme_id_map') or {})}"
+            f" symbols); dataset.jsonl is appended to, so use a new --output-dir."
+        )
 
 
 def main() -> None:
@@ -103,7 +368,13 @@ def main() -> None:
         required=True,
         help="Directory to write output files for training",
     )
-    parser.add_argument("--language", required=True, help="eSpeak-ng voice")
+    parser.add_argument(
+        "--language",
+        required=True,
+        help="Native G2P language: ja, ja-en, a single en/zh/es/fr/pt/sv "
+        "(locale aliases such as en-us, pt-br, cmn accepted), or 3+ of "
+        "ja/en/zh/ko/es/fr/pt/sv joined with '-'",
+    )
     parser.add_argument(
         "--sample-rate",
         type=int,
@@ -123,9 +394,10 @@ def main() -> None:
     )
     parser.add_argument(
         "--phoneme-type",
-        choices=list(PhonemeType),
-        default=PhonemeType.ESPEAK,
-        help="Type of phonemes to use (default: espeak)",
+        choices=[t.value for t in PhonemeType] + list(_LEGACY_PHONEME_TYPES),
+        default=None,
+        help="Optional; follows from --language. 'espeak' and 'text' were "
+        "removed (Issue #995) and are refused.",
     )
     parser.add_argument(
         "--text-casing",
@@ -144,7 +416,8 @@ def main() -> None:
     parser.add_argument(
         "--tashkeel",
         action="store_true",
-        help="Diacritize Arabic text with libtashkeel",
+        help="Removed (Issue #995): Arabic diacritization belonged to the "
+        "eSpeak path; refused.",
     )
     parser.add_argument(
         "--skip-audio", action="store_true", help="Don't preprocess audio"
@@ -185,6 +458,16 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    if args.tashkeel:
+        parser.error(
+            "--tashkeel was removed: Arabic diacritization belonged to the "
+            f"eSpeak path. {_MIGRATION_HINT}"
+        )
+    try:
+        plan = resolve_language(args.language, args.phoneme_type)
+    except LanguageError as exc:
+        parser.error(str(exc))
+
     if args.single_speaker and (args.speaker_id is not None):
         _LOGGER.fatal("--single-speaker and --speaker-id cannot both be provided")
         return
@@ -207,41 +490,19 @@ def main() -> None:
     else:
         _LOGGER.info("Using Silero ONNX VAD (--no-energy-vad)")
 
-    # Ensure enum
-    args.phoneme_type = PhonemeType(args.phoneme_type)
-
-    # 日本語の場合は自動的に OPENJTALK を使用し、ID マップを設定
-    japanese_id_map = None
-    bilingual_id_map = None
-    multilingual_id_map = None
-    lang_parts = args.language.split("-")
-    if len(lang_parts) >= 3:
-        # Multilingual mode: 3+ languages (e.g., ja-en-zh-ko)
-        args.phoneme_type = PhonemeType.MULTILINGUAL
-        multilingual_id_map = get_phoneme_id_map("-".join(sorted(lang_parts)))
-        args.phoneme_id_map = multilingual_id_map
-        args.lang_parts = lang_parts
-        _LOGGER.info(
-            "Using multilingual (%s) phonemization (%s symbols)",
-            args.language,
-            len(multilingual_id_map),
-        )
-    elif args.language == "ja-en":
-        args.phoneme_type = PhonemeType.BILINGUAL
-        bilingual_id_map = get_phoneme_id_map("ja-en")
-        args.phoneme_id_map = bilingual_id_map
-        _LOGGER.info(
-            "Using bilingual (JA+EN) phonemization (%s symbols)",
-            len(bilingual_id_map),
-        )
-    elif args.language == "ja":
-        args.phoneme_type = PhonemeType.OPENJTALK
-        japanese_id_map = get_phoneme_id_map("ja")
-        args.phoneme_id_map = japanese_id_map  # 子プロセスへ渡すため
-        _LOGGER.info(
-            "Using pyopenjtalk for Japanese phonemization (%s symbols)",
-            len(japanese_id_map),
-        )
+    # Plain attributes (picklable) for the worker processes
+    args.phoneme_type = plan.phoneme_type
+    args.phoneme_id_map = plan.phoneme_id_map
+    if plan.lang_parts is not None:
+        args.lang_parts = list(plan.lang_parts)
+    args.phonemizer_languages = plan.phonemizer_languages
+    args.default_latin_language = plan.default_latin_language
+    _LOGGER.info(
+        "Using %s phonemization for %s (%s symbols)",
+        plan.phoneme_type.value,
+        plan.language_code,
+        len(plan.phoneme_id_map),
+    )
 
     # Convert to paths and create output directories
     args.input_dir = Path(args.input_dir)
@@ -289,89 +550,21 @@ def main() -> None:
     audio_quality = args.audio_quality or args.output_dir.name
     dataset_name = args.dataset_name or args.output_dir.parent.name
 
+    config = build_config(
+        plan,
+        dataset_name=dataset_name,
+        audio_quality=audio_quality,
+        sample_rate=args.sample_rate,
+        num_speakers=len(speaker_counts),
+        speaker_id_map=speaker_ids,
+    )
+    try:
+        check_output_dir(args.output_dir, config)
+    except LanguageError as exc:
+        parser.error(str(exc))
+
     with open(args.output_dir / "config.json", "w", encoding="utf-8") as config_file:
-        json.dump(
-            {
-                "dataset": dataset_name,
-                "audio": {
-                    "sample_rate": args.sample_rate,
-                    "quality": audio_quality,
-                },
-                "espeak": {
-                    "voice": args.language,
-                },
-                "language": {
-                    "code": args.language,
-                },
-                "inference": {"noise_scale": 0.4, "length_scale": 1, "noise_w": 0.5},
-                "phoneme_type": args.phoneme_type.value,
-                "phoneme_map": {},
-                "phoneme_id_map": (
-                    multilingual_id_map
-                    if multilingual_id_map is not None
-                    else (
-                        bilingual_id_map
-                        if bilingual_id_map is not None
-                        else (
-                            get_codepoints_map()[args.language]
-                            if args.phoneme_type == PhonemeType.TEXT
-                            else (
-                                japanese_id_map
-                                if japanese_id_map is not None
-                                else get_espeak_map()
-                            )
-                        )
-                    )
-                ),
-                "num_symbols": (
-                    len(multilingual_id_map)
-                    if multilingual_id_map is not None
-                    else (
-                        len(bilingual_id_map)
-                        if bilingual_id_map is not None
-                        else (
-                            len(japanese_id_map)
-                            if japanese_id_map is not None
-                            else get_max_phonemes()
-                        )
-                    )
-                ),
-                "num_speakers": len(speaker_counts),
-                "speaker_id_map": speaker_ids,
-                "piper_version": _VERSION,
-                # Multi-language support
-                **(
-                    {
-                        "num_languages": len(lang_parts),
-                        "language_id_map": {
-                            lang: idx for idx, lang in enumerate(lang_parts)
-                        },
-                    }
-                    if multilingual_id_map is not None
-                    else (
-                        {
-                            "num_languages": 2,
-                            "language_id_map": {"ja": 0, "en": 1},
-                        }
-                        if bilingual_id_map is not None
-                        else {}
-                    )
-                ),
-                # Add prosody information for Japanese, bilingual, or multilingual
-                **(
-                    {
-                        "prosody_num_symbols": 11,
-                        "prosody_id_map": {str(i): [i] for i in range(11)},
-                    }
-                    if args.language in ("ja", "ja-en")
-                    or (multilingual_id_map is not None and "ja" in lang_parts)
-                    else {}
-                ),
-            },
-            config_file,
-            ensure_ascii=True,
-            indent=4,
-        )
+        json.dump(config, config_file, ensure_ascii=True, indent=4)
     _LOGGER.info("Wrote dataset config")
 
     if (args.max_workers is None) or (args.max_workers < 1):
@@ -379,7 +572,7 @@ def main() -> None:
 
     assert args.max_workers is not None
 
-    batch_size = int(num_utterances / (args.max_workers * 2))
+    batch_size = max(1, num_utterances // (args.max_workers * 2))
     queue_in: Queue[Iterable[Utterance]] = JoinableQueue()
     queue_out: Queue[Utterance | None] = Queue()
 
@@ -388,12 +581,8 @@ def main() -> None:
         target = phonemize_batch_multilingual
     elif args.phoneme_type == PhonemeType.BILINGUAL:
         target = phonemize_batch_bilingual
-    elif args.phoneme_type == PhonemeType.TEXT:
-        target = phonemize_batch_text
-    elif args.phoneme_type == PhonemeType.OPENJTALK:
-        target = phonemize_batch_openjtalk
     else:
-        target = phonemize_batch_espeak
+        target = phonemize_batch_openjtalk
 
     processes = [
         Process(target=target, args=(args, queue_in, queue_out))
@@ -516,150 +705,6 @@ def _cache_audio(
             silence_detector,
             args.sample_rate,
         )
-
-
-def phonemize_batch_espeak(
-    args: argparse.Namespace, queue_in: JoinableQueue, queue_out: Queue
-):
-    try:
-        # Suppress C-level warnings from pyopenjtalk/OpenJTalk to keep output clean
-        if not getattr(args, "debug", False):
-            devnull_fd = os.open(os.devnull, os.O_RDWR)
-            os.dup2(devnull_fd, 2)
-
-        casing = get_text_casing(args.text_casing)
-        silence_detector = (
-            make_silence_detector() if not getattr(args, "energy_vad", True) else None
-        )
-
-        # Timeout
-        timeout_sec = getattr(args, "timeout_seconds", 0)
-
-        def _timeout_handler(signum, frame):
-            raise TimeoutError()
-
-        if timeout_sec > 0 and _HAS_SIGALRM:
-            signal.signal(signal.SIGALRM, _timeout_handler)
-        elif timeout_sec > 0 and not _HAS_SIGALRM:
-            _LOGGER.warning(
-                "Timeouts requested (timeout_seconds=%d) but SIGALRM is not available "
-                "on this platform; timeouts will not be enforced in this worker.",
-                timeout_sec,
-            )
-
-        while True:
-            utt_batch = queue_in.get()
-            if utt_batch is None:
-                break
-
-            for utt in utt_batch:
-                try:
-                    if args.tashkeel:
-                        utt.text = tashkeel_run(utt.text)
-
-                    if timeout_sec > 0 and _HAS_SIGALRM:
-                        signal.alarm(timeout_sec)
-                    _LOGGER.debug(utt)
-                    all_phonemes = phonemize_espeak(casing(utt.text), args.language)
-
-                    # Flatten
-                    utt.phonemes = [
-                        phoneme
-                        for sentence_phonemes in all_phonemes
-                        for phoneme in sentence_phonemes
-                    ]
-                    utt.phoneme_ids = phoneme_ids_espeak(
-                        utt.phonemes,
-                        missing_phonemes=utt.missing_phonemes,
-                    )
-                    if not args.skip_audio:
-                        utt.audio_norm_path, utt.audio_spec_path = _cache_audio(
-                            args, utt, silence_detector
-                        )
-                    queue_out.put(utt)
-                    if timeout_sec > 0 and _HAS_SIGALRM:
-                        signal.alarm(0)
-                except TimeoutError:
-                    _LOGGER.error("Skipping utterance due to timeout: %s", utt)
-                    queue_out.put(None)
-                except Exception:
-                    _LOGGER.exception("Failed to process utterance: %s", utt)
-                    queue_out.put(None)
-
-            queue_in.task_done()
-    except Exception:
-        _LOGGER.exception("phonemize_batch_espeak")
-
-
-def phonemize_batch_text(
-    args: argparse.Namespace, queue_in: JoinableQueue, queue_out: Queue
-):
-    try:
-        if not getattr(args, "debug", False):
-            devnull_fd = os.open(os.devnull, os.O_RDWR)
-            os.dup2(devnull_fd, 2)
-
-        casing = get_text_casing(args.text_casing)
-        silence_detector = (
-            make_silence_detector() if not getattr(args, "energy_vad", True) else None
-        )
-
-        timeout_sec = getattr(args, "timeout_seconds", 0)
-
-        def _timeout_handler(signum, frame):
-            raise TimeoutError()
-
-        if timeout_sec > 0 and _HAS_SIGALRM:
-            signal.signal(signal.SIGALRM, _timeout_handler)
-        elif timeout_sec > 0 and not _HAS_SIGALRM:
-            _LOGGER.warning(
-                "Timeouts requested (timeout_seconds=%d) but SIGALRM is not available "
-                "on this platform; timeouts will not be enforced in this worker.",
-                timeout_sec,
-            )
-
-        while True:
-            utt_batch = queue_in.get()
-            if utt_batch is None:
-                break
-
-            for utt in utt_batch:
-                try:
-                    if args.tashkeel:
-                        utt.text = tashkeel_run(utt.text)
-
-                    if timeout_sec > 0 and _HAS_SIGALRM:
-                        signal.alarm(timeout_sec)
-                    _LOGGER.debug(utt)
-                    all_phonemes = phonemize_codepoints(casing(utt.text))
-                    # Flatten
-                    utt.phonemes = [
-                        phoneme
-                        for sentence_phonemes in all_phonemes
-                        for phoneme in sentence_phonemes
-                    ]
-                    utt.phoneme_ids = phoneme_ids_codepoints(
-                        args.language,
-                        utt.phonemes,
-                        missing_phonemes=utt.missing_phonemes,
-                    )
-                    if not args.skip_audio:
-                        utt.audio_norm_path, utt.audio_spec_path = _cache_audio(
-                            args, utt, silence_detector
-                        )
-                    queue_out.put(utt)
-                    if timeout_sec > 0 and _HAS_SIGALRM:
-                        signal.alarm(0)
-                except TimeoutError:
-                    _LOGGER.error("Skipping utterance due to timeout: %s", utt)
-                    queue_out.put(None)
-                except Exception:
-                    _LOGGER.exception("Failed to process utterance: %s", utt)
-                    queue_out.put(None)
-
-            queue_in.task_done()
-    except Exception:
-        _LOGGER.exception("phonemize_batch_text")
 
 
 def phonemize_batch_openjtalk(
@@ -950,9 +995,18 @@ def _phonemize_batch_multilingual_impl(
 def phonemize_batch_multilingual(
     args: argparse.Namespace, queue_in: JoinableQueue, queue_out: Queue
 ):
-    """Multilingual (N languages) phonemization using piper_plus_g2p MultilingualPhonemizer."""
-    lang_parts = getattr(args, "lang_parts", args.language.split("-"))
-    phonemizer = MultilingualPhonemizer(lang_parts)
+    """Multilingual (N languages, or one native language) phonemization
+    using piper_plus_g2p MultilingualPhonemizer."""
+    if getattr(args, "phonemizer_languages", None):
+        # Single native language: segment like the runtime does and read
+        # Latin-script text with this language's rules.
+        phonemizer = MultilingualPhonemizer(
+            args.phonemizer_languages,
+            default_latin_language=args.default_latin_language,
+        )
+    else:
+        lang_parts = getattr(args, "lang_parts", args.language.split("-"))
+        phonemizer = MultilingualPhonemizer(lang_parts)
     _phonemize_batch_multilingual_impl(
         args, queue_in, queue_out, phonemizer, "multilingual"
     )
