@@ -24,6 +24,7 @@ import math
 import struct
 import subprocess
 import sys
+import types
 import wave
 from pathlib import Path
 
@@ -151,20 +152,46 @@ def _runtime_ids_in_training_layout(
     return ids
 
 
-def _runtime_voice(config: dict):
-    """A ``piper_plus`` voice built from a preprocess ``config.json``.
+@pytest.fixture
+def runtime_voice():
+    """Build a ``piper_plus`` voice from a preprocess ``config.json``.
 
     ``src/python/tests`` runs without the runtime package installed in CI, so
-    fall back to the source tree. Phonemization never touches the ONNX session.
+    fall back to the source tree. Other tests in the same process may have put
+    a stub ``piper_plus`` in ``sys.modules`` (test_wyoming_handler.py): the
+    real package replaces it for this test (the voice imports submodules
+    lazily) and the previous entries are restored afterwards.
+    Phonemization never touches the ONNX session.
     """
+
+    def is_runtime(name: str) -> bool:
+        return name == "piper_plus" or name.startswith("piper_plus.")
+
+    saved = {n: m for n, m in sys.modules.items() if is_runtime(n)}
+    real = isinstance(saved.get("piper_plus"), types.ModuleType) and hasattr(
+        saved["piper_plus"], "__path__"
+    )
+    if not real:
+        for name in saved:
+            del sys.modules[name]
     try:
-        from piper_plus.config import PiperConfig  # noqa: PLC0415
-        from piper_plus.voice import PiperVoice  # noqa: PLC0415
-    except ImportError:
-        sys.path.insert(0, str(REPO_ROOT / "src" / "python_run"))
-        from piper_plus.config import PiperConfig  # noqa: PLC0415
-        from piper_plus.voice import PiperVoice  # noqa: PLC0415
-    return PiperVoice(session=None, config=PiperConfig.from_dict(config))  # type: ignore[arg-type]
+        try:
+            from piper_plus.config import PiperConfig  # noqa: PLC0415
+            from piper_plus.voice import PiperVoice  # noqa: PLC0415
+        except ImportError:
+            sys.path.insert(0, str(REPO_ROOT / "src" / "python_run"))
+            from piper_plus.config import PiperConfig  # noqa: PLC0415
+            from piper_plus.voice import PiperVoice  # noqa: PLC0415
+
+        def build(config: dict):
+            return PiperVoice(session=None, config=PiperConfig.from_dict(config))  # type: ignore[arg-type]
+
+        yield build
+    finally:
+        if not real:
+            for name in [n for n in sys.modules if is_runtime(n)]:
+                del sys.modules[name]
+            sys.modules.update(saved)
 
 
 def _write_sine_wav(path: Path, seconds: float = 0.6, rate: int = 22050) -> None:
@@ -338,7 +365,7 @@ def test_mismatching_phoneme_type_warns_and_language_wins(caplog):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("language", ["en", "es", "sv"])
-def test_single_language_config(language):
+def test_single_language_config(language, runtime_voice):
     plan = preprocess.resolve_language(language)
     config = preprocess.build_config(
         plan,
@@ -361,7 +388,7 @@ def test_single_language_config(language):
     assert config["num_languages"] == 1
     # Prosody config is written only when Japanese is in the language set.
     assert "prosody_num_symbols" not in config
-    runtime_config = _runtime_voice(config).config
+    runtime_config = runtime_voice(config).config
     assert runtime_config.phoneme_type.value == "multilingual"
     assert runtime_config.num_symbols == len(id_map)
 
@@ -444,7 +471,7 @@ def test_existing_outputs_match_golden(tmp_path, language):
 
 @pytest.mark.integration
 @pytest.mark.parametrize("language", sorted(NATIVE_TEXTS))
-def test_single_language_preprocess(tmp_path, language):
+def test_single_language_preprocess(tmp_path, language, runtime_voice):
     texts = NATIVE_TEXTS[language]
     config, rows = _preprocess_texts(tmp_path, language, texts)
     assert config["phoneme_type"] == "multilingual"
@@ -452,7 +479,7 @@ def test_single_language_preprocess(tmp_path, language):
     assert len(rows) == len(texts)
 
     id_map = config["phoneme_id_map"]
-    voice = _runtime_voice(config)
+    voice = runtime_voice(config)
     for row in rows:
         ids = row["phoneme_ids"]
         assert row["language_id"] == 0
