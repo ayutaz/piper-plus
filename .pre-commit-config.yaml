@@ -474,7 +474,7 @@ repos:
         name: no legacy `import piper` / `from piper import` (v2.0 rename gate)
         entry: uv run --no-sync python scripts/check_no_legacy_piper_imports.py
         language: system
-        files: ^(.*\.py|docs/design/piper\-plus\-module\-rename\-v2\.md|scripts/check_no_legacy_piper_imports\.py)$
+        files: ^(.*\.py|docs/design/piper\-plus\-module\-rename\-v2\.md|docs/migration/piper\-phonemize\-retirement\.md|scripts/check_no_legacy_piper_imports\.py)$
         pass_filenames: true
 
       # SSML subset 仕様 byte-for-byte 三方向 drift gate。
