@@ -238,7 +238,7 @@ These values are rejected with an error:
 
 If `--phoneme-type openjtalk`, `bilingual`, or `multilingual` disagrees with the type that `--language` selects, preprocessing logs a warning and uses the type from `--language`.
 
-> **Inference note:** for a single-language `es`, `fr`, `pt`, or `sv` model, pass the language (`language_id` 0) at inference time. Without it the Python runtime reads Latin-script text as English (the existing runtime default).
+> **Inference note:** always pass the language when you run a single-language model. `piper_train.infer_onnx` defaults to `--language ja`, so pass `--language en` (or `zh`, `es`, `fr`, `pt`, `sv`). With the `piper_plus` runtime, pass `language_id=0` (`PiperVoice.synthesize()` / `synthesize_stream_raw()`, or `?language_id=0` on the HTTP server); the `piper-plus` CLI text mode has no language option. Without the language, an `es`, `fr`, `pt`, or `sv` model reads Latin-script text as English (the existing runtime default).
 
 To pre-process a multi-speaker dataset, remove the `--single-speaker` flag and ensure that your dataset has the 3 columns: `id|speaker|text`
 Verify the number of speakers in the generated `config.json` file before proceeding.
@@ -247,7 +247,7 @@ Verify the number of speakers in the generated `config.json` file before proceed
 
 `piper_train.preprocess` no longer has the eSpeak path (`--phoneme-type espeak`, formerly the default) or the codepoint path (`--phoneme-type text`), and `--tashkeel` (Arabic diacritization for the eSpeak path; Arabic is not supported) is removed. These options now stop with an error message. No piper-plus runtime loads a config whose `phoneme_type` is `espeak` or `text`.
 
-- To keep training an existing eSpeak-based model or dataset, use upstream Piper or a piper-plus v1.x environment.
+- To keep training an existing eSpeak-based model or dataset, use upstream Piper or an environment with piper-plus v2.1.0 or earlier, which still has the eSpeak path. Its `preprocess` extra installs `piper-phonemize` only on macOS x86_64 with CPython 3.11 / 3.12 (see the environment marker in `pyproject.toml`).
 - To switch to the piper-plus G2P, preprocess again from `metadata.csv`. Because `dataset.jsonl` is opened in append mode, preprocessing stops with an error when the output directory already has a `config.json` whose `phoneme_type` is `espeak` / `text`, or whose `phoneme_type` / `phoneme_id_map` differs from the current run, so old eSpeak ids and new ids are never mixed. Use a new output directory.
 - `scripts/prepare_single_speaker_finetune.py` also stops when the input dataset's or the base's `config.json` has `phoneme_type` `espeak` / `text`, instead of silently remapping old eSpeak phonemes to new ids by matching token strings.
 
@@ -935,7 +935,7 @@ uv run python -m piper_train.preprocess \
   --max-workers 45
 ```
 
-Using `--language ja` enables pyopenjtalk-based phonemization via the Phonemizer registry, which handles Japanese accent and prosody more accurately than espeak-ng.
+Using `--language ja` enables pyopenjtalk-based phonemization via the Phonemizer registry, which handles Japanese accent and prosody.
 
 For single-speaker datasets, add `--single-speaker`.
 

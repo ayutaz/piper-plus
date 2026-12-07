@@ -68,8 +68,9 @@ _MIGRATION_HINT = (
     "Drop --phoneme-type and pass a native --language (ja, ja-en, en, zh, es, "
     "fr, pt, sv, or 3+ of ja/en/zh/ko/es/fr/pt/sv joined with '-') to build a "
     "new dataset. Models and datasets made with eSpeak phonemes keep their own "
-    "phoneme IDs: keep using them with upstream Piper or piper-plus v1.x; "
-    "their IDs cannot be reused with the native G2P."
+    "phoneme IDs: keep using them with upstream Piper or piper-plus v2.1.0 "
+    "or earlier (which still has the eSpeak path); their IDs cannot be "
+    "reused with the native G2P."
 )
 
 _LEGACY_PHONEME_TYPES = ("espeak", "text")
