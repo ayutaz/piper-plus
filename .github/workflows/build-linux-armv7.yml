@@ -63,6 +63,9 @@ jobs:
           # Only pull the verified first-party recovery asset for PR checks.
           # Release workflow_call builds must remain source builds.
           PIPER_PLUS_ARMV7_RELEASE_FALLBACK: ${{ github.event_name == 'pull_request' && '1' || '0' }}
+          # Read-only token: lets the pinned-commit API check see the real
+          # 404 instead of the shared-runner rate limit (HTTP 403).
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf ninja-build

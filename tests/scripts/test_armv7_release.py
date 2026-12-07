@@ -3,6 +3,8 @@
 import hashlib
 import io
 import json
+import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -193,3 +195,77 @@ def test_model_fetch_uses_published_config_and_verifies_bytes(tmp_path, monkeypa
     payloads["config.json"] = b"tampered config"
     with pytest.raises(AssertionError):
         exec(compile(code, "ARMv7 model fetch", "exec"), {})
+
+
+def _run_commit_check(tmp_path, status, token):
+    """Run the real confirm_pinned_commit_unavailable() against a fake curl."""
+    script = ROOT / "scripts/build_ort_armv7.sh"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    args_log = tmp_path / "curl-args"
+    fake_curl = bin_dir / "curl"
+    body = '{"message": "Not Found"}' if status in (404, 410) else '{"message": "rate limit"}'
+    fake_curl.write_text(
+        "#!/usr/bin/env bash\n"
+        f'printf "%s\\n" "$@" > "{args_log.as_posix()}"\n'
+        'out=""; prev=""\n'
+        'for a in "$@"; do [ "$prev" = "--output" ] && out="$a"; prev="$a"; done\n'
+        f"printf '%s' '{body}' > \"$out\"\n"
+        f"printf '{status}'\n",
+        encoding="utf-8",
+    )
+    fake_curl.chmod(0o755)
+    posix_bin = bin_dir.as_posix()
+    bash = shutil.which("bash")
+    if os.name == "nt":
+        # Same Git Bash convention as test_release_publish_enforcement.py.
+        bash = "C:/Program Files/Git/bin/bash.exe"
+        posix_bin = "/" + posix_bin[0].lower() + posix_bin[2:]
+    assert bash and Path(bash).is_file(), "Bash is required for this test"
+    env = dict(os.environ)
+    env.pop("GITHUB_TOKEN", None)
+    env["PATH"] = posix_bin + os.pathsep + env["PATH"]
+    if token is not None:
+        env["GITHUB_TOKEN"] = token
+    runner = (
+        "set -euo pipefail\n"
+        f"work={tmp_path.as_posix()}\n"
+        "commit=c4fb724e810bb496165b9015c77f402727392933\n"
+        f"eval \"$(sed -n '/^confirm_pinned_commit_unavailable()/,/^}}/p' '{script.as_posix()}')\"\n"
+        "confirm_pinned_commit_unavailable\n"
+    )
+    result = subprocess.run(
+        [bash, "-c", f'export PATH="{posix_bin}:$PATH"\n' + runner], env=env, capture_output=True, encoding="utf-8", check=False
+    )
+    args = args_log.read_text(encoding="utf-8").splitlines() if args_log.exists() else []
+    return result, args
+
+
+def test_commit_check_authenticates_with_github_token(tmp_path):
+    # Unauthenticated API calls from shared Actions runners hit the rate limit
+    # (HTTP 403) before the real 404 can be observed (PR #992 run 47735717569).
+    result, args = _run_commit_check(tmp_path, 404, "test-token")
+    assert result.returncode == 0, result.stderr
+    assert "Authorization: Bearer test-token" in args
+
+
+def test_commit_check_without_token_sends_no_authorization_header(tmp_path):
+    result, args = _run_commit_check(tmp_path, 404, None)
+    assert result.returncode == 0, result.stderr
+    assert not any(a.startswith("Authorization:") for a in args)
+
+
+@pytest.mark.parametrize("status", [200, 401, 403, 429, 500])
+def test_commit_check_still_refuses_fallback_for_non_404(tmp_path, status):
+    result, _ = _run_commit_check(tmp_path, status, "test-token")
+    assert result.returncode != 0
+    assert f"returned HTTP {status}; refusing fallback" in result.stderr
+
+
+def test_armv7_workflow_passes_read_only_token_to_commit_check():
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/build-linux-armv7.yml").read_text(encoding="utf-8")
+    )
+    steps = [s for job in workflow["jobs"].values() for s in job.get("steps", [])]
+    build = next(s for s in steps if s.get("id") == "build-sdk")
+    assert build["env"]["GITHUB_TOKEN"] == "${{ github.token }}"

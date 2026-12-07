@@ -18,11 +18,19 @@ release_fallback_enabled() {
 
 confirm_pinned_commit_unavailable() {
   local body status
+  local -a auth=()
   body="$work/github-commit-response.json"
+  # Unauthenticated calls from shared Actions runners are rate limited (403)
+  # before the real 404 can be seen. A read-only token only changes the quota;
+  # anything other than 404/410 "Not Found" still refuses the fallback.
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    auth=(--header "Authorization: Bearer $GITHUB_TOKEN")
+  fi
   status=$(curl --silent --show-error --location --retry 2 \
     --connect-timeout 10 --max-time 45 \
     --header 'Accept: application/vnd.github+json' \
     --header 'User-Agent: piper-plus-armv7-build' \
+    ${auth[@]+"${auth[@]}"} \
     --output "$body" --write-out '%{http_code}' \
     "https://api.github.com/repos/microsoft/onnxruntime/commits/$commit" || true)
   case "$status" in
