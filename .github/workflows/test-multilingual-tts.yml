@@ -118,12 +118,6 @@ jobs:
             echo "DYLD_LIBRARY_PATH=${{ github.workspace }}/piper-plus/lib:${DYLD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           fi
 
-          # Set espeak data path
-          if [ -d "${{ github.workspace }}/piper-plus/share/espeak-ng-data" ]; then
-            export ESPEAK_DATA_PATH="${{ github.workspace }}/piper-plus/share/espeak-ng-data"
-            echo "ESPEAK_DATA_PATH=${{ github.workspace }}/piper-plus/share/espeak-ng-data" >> "$GITHUB_ENV"
-          fi
-
           # Verify binaries and libraries
           echo "Checking piper-plus binary..."
           which piper-plus || echo "piper-plus not in PATH"

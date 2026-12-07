@@ -15,6 +15,7 @@ on:
       - 'CMakeLists.txt'
       - 'src/cpp/**'
       - 'scripts/build_ort_armv7.sh'
+      - 'scripts/check_no_espeak_artifacts.py'
       - 'scripts/fix_config_pua.py'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'src/wasm/openjtalk-web/test/browser/models.json'
@@ -63,6 +64,9 @@ jobs:
           # Only pull the verified first-party recovery asset for PR checks.
           # Release workflow_call builds must remain source builds.
           PIPER_PLUS_ARMV7_RELEASE_FALLBACK: ${{ github.event_name == 'pull_request' && '1' || '0' }}
+          # Read-only token: lets the pinned-commit API check see the real
+          # 404 instead of the shared-runner rate limit (HTTP 403).
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf ninja-build
@@ -112,7 +116,7 @@ jobs:
             bash -euo pipefail -c '
               apt-get update
               apt-get install -y build-essential cmake git pkg-config \
-                libicu-dev libespeak-ng-dev ninja-build ccache
+                libicu-dev ninja-build ccache
               cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -GNinja \
                 -DONNXRUNTIME_DIR=/workspace/ort-armv7
               cmake --build build --parallel 1
@@ -124,12 +128,12 @@ jobs:
                 --config armv7-smoke/model.onnx.json --language ja \
                 --output_file armv7-smoke/output.wav
               test -s armv7-smoke/output.wav
-              if [ -d /usr/share/espeak-ng-data ]; then
-                cp -r /usr/share/espeak-ng-data dist/piper-plus/share/
-              fi
               cd dist
               tar czf piper-plus-cpp-linux-armv7.tar.gz piper-plus/
             '
+
+      - name: Verify native release artifacts
+        run: python3 scripts/check_no_espeak_artifacts.py dist/piper-plus
 
       - name: Verify actual synthesized waveform
         shell: python
