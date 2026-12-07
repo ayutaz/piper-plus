@@ -303,6 +303,58 @@ describe("files フィールドバリデーション", () => {
 });
 
 // ---------------------------------------------------------------------------
+// 3b. 実際の tarball に eSpeak 資産が無い (#997)
+// ---------------------------------------------------------------------------
+
+describe("npm pack の中身に eSpeak 資産・参照が無い (#997)", () => {
+  // Same rules as scripts/check_wasm_no_espeak.py (the Pages bundle gate):
+  // a file named after eSpeak, or text that loads the eSpeak NG library,
+  // its asset directory, its CDN package, or the removed demo pages.
+  const NAME = /espeak/i;
+  const LOADS = [/espeakng/i, /espeak-ng[/@]/i, /piper-espeak/i];
+  const TEXT = /\.(?:[cm]?js|ts|json|html?|css|md|txt)$/i;
+
+  function packedPaths() {
+    const out = execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], {
+      cwd: PROJECT_ROOT,
+      encoding: "utf8",
+      shell: process.platform === "win32",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    // npm 11 prints [ { files } ]; npm 12 prints { "<name>": { files } }.
+    const payload = JSON.parse(out);
+    const entry = Array.isArray(payload) ? payload[0] : Object.values(payload)[0];
+    return entry.files.map((f) => f.path);
+  }
+
+  const paths = packedPaths();
+
+  it("tarball にファイルがある", () => {
+    assert.ok(paths.includes("package.json"), `unexpected pack list: ${paths.join(", ")}`);
+  });
+
+  it("eSpeak の名前を持つファイルを含まない", () => {
+    assert.deepEqual(
+      paths.filter((p) => NAME.test(p)),
+      []
+    );
+  });
+
+  it("同梱テキストが eSpeak NG を読み込まない", () => {
+    const offending = [];
+    for (const p of paths.filter((p) => TEXT.test(p))) {
+      const text = readFileSync(join(PROJECT_ROOT, p), "utf-8");
+      for (const re of LOADS) {
+        if (re.test(text)) {
+          offending.push(`${p}: ${re}`);
+        }
+      }
+    }
+    assert.deepEqual(offending, []);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 4. パッケージサイズ見積もり
 // ---------------------------------------------------------------------------
 

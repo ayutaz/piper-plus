@@ -12,6 +12,7 @@ on:
       - '.github/workflows/deploy-webassembly-demo.yml'
       - 'scripts/verify_pages_assets.py'
       - 'scripts/check_deploy_json_imports.py'
+      - 'scripts/check_wasm_no_espeak.py'
       - 'test/models/multilingual-test-medium.onnx'
   workflow_dispatch:
     inputs:
@@ -112,7 +113,7 @@ jobs:
             fi
           }
 
-          # Copy WebAssembly artifacts (only rust-wasm, exclude legacy espeak-ng)
+          # Copy WebAssembly artifacts (only the Rust WASM build)
           if [ -d "src/wasm/openjtalk-web/dist/rust-wasm" ]; then
             mkdir -p deploy/dist
             cp -r src/wasm/openjtalk-web/dist/rust-wasm deploy/dist/
@@ -227,7 +228,7 @@ jobs:
             ls -laR deploy/src/
           fi
 
-          # Copy @piper-plus/g2p package (needed by src/index.js and piper-espeak-english.html)
+          # Copy @piper-plus/g2p package (needed by src/index.js)
           if [ -d "src/wasm/g2p/src" ]; then
             mkdir -p deploy/g2p/src
             cp -r src/wasm/g2p/src/* deploy/g2p/src/
@@ -340,6 +341,15 @@ jobs:
         # script imports only re / sys / pathlib, so adding one would buy
         # nothing. Every runner ships python3.
         run: python3 scripts/check_deploy_json_imports.py deploy
+
+      - name: Pre-deploy gate -- no eSpeak assets or references
+        # The browser runtime phonemizes with the Rust WASM G2P and
+        # @piper-plus/g2p. Before #997 this job copied
+        # test/multilingual-demo/* wholesale and so published two unlinked
+        # piper-espeak-*.html pages next to a tracked eSpeak NG (GPL) build.
+        # Fail the build if any file named after eSpeak, or any text that
+        # loads eSpeak NG, reaches the bundle again.
+        run: python3 scripts/check_wasm_no_espeak.py deploy
 
       - name: Validate import maps in deployed HTML
         run: |

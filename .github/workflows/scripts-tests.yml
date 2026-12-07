@@ -54,7 +54,7 @@ jobs:
         # them skip without it.
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e "src/python/g2p[all]" -e "src/python[test,inference]" -e src/python_run PyYAML requests onnx packaging huggingface-hub markdown-it-py
+          python -m pip install -e "src/python/g2p[all]" -e "src/python[test,inference]" -e src/python_run PyYAML requests onnx packaging huggingface-hub markdown-it-py nbformat
 
       - name: Run tests/scripts
         # pytest.ini's addopts add coverage flags for src/python; tests/scripts
