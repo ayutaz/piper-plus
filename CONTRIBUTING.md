@@ -217,6 +217,11 @@ and the root `Dockerfile` (Linux ARM64, `/build/install`) when they contain a fi
 named after eSpeak or a text file that loads eSpeak NG reaches the bundle, and
 `src/wasm/openjtalk-web/test/js/test-npm-package.js` applies the same rules to
 the `npm pack` file list.
+On the Python side, `scripts/check_no_legacy_piper_imports.py` (pre-commit
+`no-legacy-piper-imports`) fails when a `.py` file imports the retired
+`piper_phonemize`, which bundles eSpeak NG, and
+`tests/scripts/test_piper_phonemize_retirement.py` fails when `piper-phonemize`
+returns to the root `pyproject.toml` or `uv.lock` (Issue #996).
 
 Python English inference uses a private, pinned copy of the Apache-2.0
 `g2p-en` backend with the original MIT number-normalizer notice. Do not restore

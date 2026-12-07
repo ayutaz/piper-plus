@@ -94,9 +94,10 @@ Run the `build_monotonic_align.sh` script in the `src/python` directory to build
 
 `piper_train.preprocess` does not use espeak-ng or `piper-phonemize`
 (Issue #995): it no longer has an eSpeak or codepoint path, so neither needs to
-be installed for preprocessing. The `piper-phonemize` dependency (macOS x86_64
-with CPython 3.11/3.12 only) and the bundled `piper_phonemize` package are
-still present until Issue #996 removes them. Japanese uses pyopenjtalk, and the
+be installed for preprocessing. The root `preprocess` extra that installed
+PyPI `piper-phonemize` and the bundled `piper_phonemize` package were removed
+in Issue #996 (see [piper-phonemize retirement](../../migration/piper-phonemize-retirement.md)).
+Japanese uses pyopenjtalk, and the
 other languages use the piper-plus G2P selected by `--language` (see
 [Pre-processing](#pre-processing)). At inference time the bundled
 English G2P backend (the `g2p-en` 2.1.0 source, with its Apache-2.0 and
@@ -247,7 +248,7 @@ Verify the number of speakers in the generated `config.json` file before proceed
 
 `piper_train.preprocess` no longer has the eSpeak path (`--phoneme-type espeak`, formerly the default) or the codepoint path (`--phoneme-type text`), and `--tashkeel` (Arabic diacritization for the eSpeak path; Arabic is not supported) is removed. These options now stop with an error message. No piper-plus runtime loads a config whose `phoneme_type` is `espeak` or `text`.
 
-- To keep training an existing eSpeak-based model or dataset, use upstream Piper or an environment with piper-plus v2.1.0 or earlier, which still has the eSpeak path. Its `preprocess` extra installs `piper-phonemize` only on macOS x86_64 with CPython 3.11 / 3.12 (see the environment marker in `pyproject.toml`).
+- To keep training an existing eSpeak-based model or dataset, use upstream Piper or an environment with piper-plus v2.1.0 or earlier, which still has the eSpeak path. In those versions the `preprocess` extra installs `piper-phonemize` only on macOS x86_64 with CPython 3.11 / 3.12 (see the environment marker in that version's `pyproject.toml`); the extra no longer exists after Issue #996.
 - To switch to the piper-plus G2P, preprocess again from `metadata.csv`. Because `dataset.jsonl` is opened in append mode, preprocessing stops with an error when the output directory already has a `config.json` whose `phoneme_type` is `espeak` / `text`, or whose `phoneme_type` / `phoneme_id_map` differs from the current run, so old eSpeak ids and new ids are never mixed. Use a new output directory.
 - `scripts/prepare_single_speaker_finetune.py` also stops when the input dataset's or the base's `config.json` has `phoneme_type` `espeak` / `text`, instead of silently remapping old eSpeak phonemes to new ids by matching token strings.
 
