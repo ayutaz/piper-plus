@@ -32,6 +32,9 @@ import pytest
 
 
 pytest.importorskip("pyopenjtalk", reason="pyopenjtalk required for preprocess")
+# preprocess imports f0_extraction, which needs torch; the Windows CI job
+# installs no torch.
+pytest.importorskip("torch", reason="torch required to import preprocess")
 
 from piper_plus_g2p.encode.id_maps import get_phoneme_id_map  # noqa: E402
 from piper_plus_g2p.encode.pua import map_token  # noqa: E402
