@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796287969985,
+  "lastUpdate": 1796651438065,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -2154,6 +2154,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 226.2,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "07a96cb02dcdda1152de34f10f793574f3c2e703",
+          "message": "refactor(training): replace eSpeak preprocessing with native G2P (#1001)\n\n* test(training): pin preprocess outputs before removing eSpeak paths\n\nThe golden fixture was produced by dev 120c7ede so the ja / ja-en / 3+ language outputs are proven unchanged, and the new tests describe native single-language preprocessing, refused languages and the legacy-dataset guards (Refs #995).\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n\n* refactor(training): preprocess with native G2P only\n\nNo piper-plus runtime loads espeak/text configs, so the piper_phonemize workers are replaced by native single-language preprocessing on the shared multilingual map, with explicit errors for unsupported languages, legacy phoneme types and datasets made with another phoneme set (Refs #995).\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n\n* docs(training): document native-only preprocessing and migration\n\nUsers of --phoneme-type espeak/text need the new language table and a migration path for eSpeak-trained data (Refs #995).\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n\n* test(training): keep runtime voice import isolated from test stubs\n\nAnother test module replaces sys.modules['piper_plus'] with a MagicMock, so the runtime parity checks now import the real package in a fixture and restore the stub afterwards.\n\n* test(docs): refresh doc-examples audit snapshot for the training guide\n\nThe training guide gained the language table and migration section, which shifts its code block line numbers and changes the --language example hash.\n\n* test(training): skip preprocess tests where torch is not installed\n\npreprocess imports f0_extraction, which needs torch, and the Windows python-tests job installs no torch, so collection failed there.\n\n* test(training): allow the preprocess test skip on Windows CI\n\nThe Windows python-tests job installs no torch, so the new preprocess test module skips there like the other torch-dependent modules; Linux and macOS still run it.\n\n* refactor(training): mark the language error path as non-returning\n\nCodeQL reported that plan may be uninitialized because it cannot see that parser.error exits; a bare raise after it makes the flow explicit.\n\n* docs(training): finish documenting native preprocessing for new languages and inference\n\nRefs #995\n\n---------\n\nCo-authored-by: Claude <noreply@anthropic.com>",
+          "timestamp": "2026-12-07T22:31:14+09:00",
+          "tree_id": "c9a806e079cbb2ac1170937c8bf6900235ad8604",
+          "url": "https://github.com/ayutaz/piper-plus/commit/07a96cb02dcdda1152de34f10f793574f3c2e703"
+        },
+        "date": 1796651435706,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0851,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 21.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 24.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 1735.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 227.7,
             "unit": "MB"
           },
           {
