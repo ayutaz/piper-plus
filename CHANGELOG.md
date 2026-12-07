@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Notebook (`notebooks/finetune.ipynb`): stop installing `espeak-ng` with apt; nothing in the notebook used it (#993). The notebook preprocesses with the pinned `v2.0.0` source, where only `PRIMARY_LANGUAGE = "ja"` is phonemized with the piper-plus G2P (OpenJTalk); any other language took the eSpeak path, whose `piper_phonemize` is not installed on Colab, and failed with `TypeError` inside preprocessing. The settings cell now stops with an error for languages other than `ja`, and the introduction says the notebook supports Japanese only. `build-essential` stays for the `monotonic_align` build. A new test (`tests/scripts/test_finetune_notebook_preprocess.py`) checks that no cell installs eSpeak NG or `piper-phonemize`, that the preprocess call passes `--language` and none of the removed `--phoneme-type` / `--tashkeel` options, and that the notebook is valid nbformat 4.
+
 - Python SSML synthesis now validates the UTF-8 input limit and cumulative explicit pauses, normalizes invalid numeric attributes, and preflights streaming SSML before sending WAV headers. Plain HTTP synthesis remains unchanged, malformed XML keeps visible-text fallback, and empty SSML does not create phoneme noise.
 
 - Benchmark (`scripts/benchmark.py`): `--text` now measures the normal Python streaming synthesis path. The historical default remains the fixed 22-phoneme ONNX-only measurement, while text mode reports model load, cold and warm first-audio latency, full synthesis latency, audio duration, and per-model peak memory.
