@@ -76,7 +76,7 @@ jobs:
 
       - name: Install wasm-pack
         # prebuilt binary を取得 (cargo install wasm-pack --locked は
-        # ~5 分かかる)。wasm-build.yml の wasm-test job と同じ pin。
+        # ~5 分かかる)。rust-tests.yml の wasm-pack と同じ pin (taiki-e/install-action、#991)。
         #
         # version: 'latest' は 2026-07-10 に jetli/wasm-pack-action@v0.4.0 の
         # resolver が v0.15.0 → v0.9.1 (2020 release) を返す regression が

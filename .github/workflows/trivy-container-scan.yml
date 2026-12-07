@@ -244,7 +244,7 @@ jobs:
       - uses: actions/checkout@v6.1.0
 
       # 重 image (CUDA / ML stack / apt full) を build できるよう
-      # ~14-15GB の空き容量を確保。 jlumbroso/free-disk-space は
+      # ~14-15GB の空き容量を確保。 lumbroso-commons/free-disk-space (旧 jlumbroso) は
       # /usr/share/dotnet / android SDK / ghc / haskell / boost / aspnet
       # を削除し、 swap も無効化することで maximum disk を解放。
       - name: Free disk space (aggressive)

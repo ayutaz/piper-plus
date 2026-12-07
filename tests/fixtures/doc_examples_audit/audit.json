@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-05-19T00:00:00Z",
+  "generated_at": "2026-12-07T08:18:12Z",
   "totals": {
     "executable": 238,
     "needs_placeholder": 7,
@@ -5685,7 +5685,7 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "cdcbe9978c6fd1600292486f5a0a9c0f69c6122d"
+      "hash_sha1": "652218379128925c4a8a656dc16e92a460bdd92f"
     },
     {
       "file": "docs/reference/swift-g2p.md",
