@@ -15,6 +15,7 @@ on:
       - 'CMakeLists.txt'
       - 'src/cpp/**'
       - 'scripts/build_ort_armv7.sh'
+      - 'scripts/check_no_espeak_artifacts.py'
       - 'scripts/fix_config_pua.py'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'src/wasm/openjtalk-web/test/browser/models.json'
