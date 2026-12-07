@@ -70,6 +70,7 @@ CI は anchor なしを fail にはしません。 ただし strict CI で `--st
 - [Python 2.0.2 の provider と WebUI 環境](provider-environments.md) — v2.0.2 から CPU/GPU の ORT を `[cpu]` / `[gpu]` extra で明示的に選ぶ
 - [Python 英語G2Pのライセンス対応](python-g2p-license.md) — `piper-plus==2.0.2` / `piper-plus-g2p==0.3.1` での Distance 依存の除去と既存配布物との差
 - [v2.1 → v2.2](v2.1-to-v2.2.md) (仮称、リリース時に確定) — 学習用前処理 `piper_train.preprocess` の eSpeak / codepoint 経路の廃止と単言語 native 前処理 (Issue #995)
+- [piper-phonemize の廃止](piper-phonemize-retirement.md) — 同梱 `piper-phonemize` と wheel CI の削除 (#996)。公開済みの配布物は変更しない
 
 ## 関連 doc
 

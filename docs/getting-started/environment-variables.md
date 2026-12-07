@@ -196,9 +196,8 @@ This document covers user-facing dictionary, model, and inference settings. Vari
 
 ### ESPEAK_DATA_PATH
 
-- **Description**: Path to espeak-ng data directory
-- **Status**: **Legacy** — piper-plus does not use eSpeak-ng for phonemization. The runtimes and, since Issue #995, the training preprocessor (`piper_train.preprocess`) use the in-house G2P stack. Only the bundled `piper_phonemize` package (`src/piper_phonemize_bundled/`) still sets this variable to its own espeak-ng data; no piper-plus code path calls that package, and Issue #996 removes it.
-- **Legacy note**: Historically required by upstream `piper`.
+- **Description**: Path to an espeak-ng data directory (upstream `piper` only)
+- **Status**: **Retired** — no piper-plus runtime, G2P package or training script reads this variable. Every runtime phonemizes with the in-house G2P, and the bundled `piper-phonemize` package was removed in #996. Setting it has no effect. See [piper-phonemize retirement](../migration/piper-phonemize-retirement.md).
 
 ### PIPER_PLUS_GPU_DEVICE_ID
 
@@ -267,15 +266,8 @@ This document covers user-facing dictionary, model, and inference settings. Vari
 
 ### PIPER_PLUS_PHONEMIZE_DEBUG
 
-- **Description**: Enable debug output for the legacy bundled piper-phonemize module
-- **Status**: **Legacy** — only recognized by `src/piper_phonemize_bundled/`. `preprocess.py` no longer uses that package (its eSpeak-based phoneme types were removed in Issue #995); the package stays until Issue #996 removes it. Not available in the main Python inference path (`src/python_run/`) or any other runtime.
-- **Used by**: Direct use of the bundled `piper_phonemize` package only
-- **Values**: Any non-empty value enables debug output
-- **Example**:
-
-  ```bash
-  export PIPER_PLUS_PHONEMIZE_DEBUG=1
-  ```
+- **Description**: Enabled debug output of the bundled `piper-phonemize` module
+- **Status**: **Retired** — only the bundled `piper-phonemize` package read this variable, and that package was removed in #996. No runtime or training script reads it; setting it has no effect. See [piper-phonemize retirement](../migration/piper-phonemize-retirement.md).
 
 ### LD_LIBRARY_PATH (Linux)
 
