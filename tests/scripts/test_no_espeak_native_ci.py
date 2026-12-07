@@ -15,7 +15,10 @@ WORKFLOWS = [
     "build-linux-armv7.yml",
     "test-multilingual-tts.yml",
 ]
-LEGACY = re.compile(r"espeak[-_]ng|libespeak|ESPEAK_(?:NG_DATA|DATA_PATH)|piper_phonemize_external", re.I)
+LEGACY = re.compile(
+    r"espeak[-_]ng|libespeak|ESPEAK_(?:NG_DATA|DATA_PATH)|piper_phonemize_external",
+    re.I,
+)
 
 
 def steps(path):
@@ -41,7 +44,9 @@ def test_native_workflows_do_not_acquire_or_copy_legacy_assets(workflow):
 
 def test_arm64_checks_native_package_for_legacy_dependencies():
     path = ROOT / ".github/workflows/test-arm64-multilingual.yml"
-    check = next(step for step in steps(path) if step.get("name") == "Verify no eSpeak NG dependency")
+    check = next(
+        step for step in steps(path) if step.get("name") == "Verify no eSpeak NG dependency"
+    )
     run = check["run"]
     assert "ldd" in run
     assert "not found" in run
@@ -87,9 +92,7 @@ def test_legacy_artifact_is_rejected(tmp_path, name):
 def test_native_artifact_is_accepted(tmp_path):
     (tmp_path / "piper-plus").write_bytes(b"fixture")
     (tmp_path / "libonnxruntime.so").write_bytes(b"fixture")
-    result = subprocess.run(
-        [sys.executable, str(CHECKER), str(tmp_path)], check=False
-    )
+    result = subprocess.run([sys.executable, str(CHECKER), str(tmp_path)], check=False)
     assert result.returncode == 0
 
 

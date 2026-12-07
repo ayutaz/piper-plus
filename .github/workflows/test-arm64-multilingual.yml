@@ -133,28 +133,26 @@ jobs:
               fi
             "
 
-      - name: Test espeak-ng functionality
+      - name: Verify no eSpeak NG dependency
         run: |
           docker run --rm \
             --platform linux/arm64 \
             --security-opt seccomp=unconfined \
             piper-arm64-multilingual:latest \
-            bash -c "
-              echo '=== Testing espeak-ng availability ==='
-
-              # Check if espeak-ng library is linked
-              ldd /build/install/bin/piper-plus | grep -q espeak && \
-                echo '✅ espeak-ng library linked' || \
-                echo '❌ espeak-ng library not found'
-
-              # Check espeak-ng data
-              if [ -d /build/install/share/espeak-ng-data ]; then
-                echo '✅ espeak-ng data found'
-                ls -la /build/install/share/espeak-ng-data/
-              else
-                echo '⚠️ espeak-ng data not found'
+            bash -euo pipefail -c '
+              export LD_LIBRARY_PATH=/build/install/lib
+              dependencies=$(ldd /build/install/bin/piper-plus)
+              printf "%s\n" "$dependencies"
+              if grep -Eiq "espeak|piper[_-]phonemize|not found" <<< "$dependencies"; then
+                echo "Unexpected legacy or unresolved runtime dependency" >&2
+                exit 1
               fi
-            "
+              legacy=$(find /build/install \( -iname "*espeak*" -o -iname "*piper_phonemize*" -o -iname "*piper-phonemize*" \) -print)
+              if [ -n "$legacy" ]; then
+                printf "%s\n" "$legacy" >&2
+                exit 1
+              fi
+            '
 
       - name: Upload multilingual test outputs
         uses: actions/upload-artifact@v4.6.2

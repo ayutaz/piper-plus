@@ -289,38 +289,15 @@ jobs:
             fi
           fi
 
-          # Copy espeak-ng data
-          if [ -d "build/ei/share/espeak-ng-data" ]; then
-            cp -r build/ei/share/espeak-ng-data dist/piper-plus/share/
-          elif [ -d "build/p/src/piper_phonemize_external-build/install/share/espeak-ng-data" ]; then
-            cp -r build/p/src/piper_phonemize_external-build/install/share/espeak-ng-data dist/piper-plus/share/
-          elif [ -d "build/pi/share/espeak-ng-data" ]; then
-            cp -r build/pi/share/espeak-ng-data dist/piper-plus/share/
-          fi
-
           # Copy libraries
           if [ "${{ runner.os }}" = "Linux" ]; then
             # Copy main libraries
             find build -name "*.so*" -type f -exec cp {} dist/piper-plus/lib/ \; 2>/dev/null || true
-            # Check specific paths
-            if [ -d "build/pi/lib" ]; then
-              cp build/pi/lib/*.so* dist/piper-plus/lib/ 2>/dev/null || true
-            fi
-            if [ -d "build/p/src/piper_phonemize_external-build/install/lib" ]; then
-              cp build/p/src/piper_phonemize_external-build/install/lib/*.so* dist/piper-plus/lib/ 2>/dev/null || true
-            fi
             # Copy ONNX Runtime from system install location (installed by build step)
             cp /usr/local/lib/libonnxruntime*.so* dist/piper-plus/lib/ 2>/dev/null || true
           elif [ "${{ runner.os }}" = "macOS" ]; then
             # Copy main libraries
             find build -name "*.dylib" -type f -exec cp {} dist/piper-plus/lib/ \; 2>/dev/null || true
-            # Check specific paths
-            if [ -d "build/pi/lib" ]; then
-              cp build/pi/lib/*.dylib dist/piper-plus/lib/ 2>/dev/null || true
-            fi
-            if [ -d "build/p/src/piper_phonemize_external-build/install/lib" ]; then
-              cp build/p/src/piper_phonemize_external-build/install/lib/*.dylib dist/piper-plus/lib/ 2>/dev/null || true
-            fi
             # Copy ONNX Runtime from system install location (installed by build step)
             cp /usr/local/lib/libonnxruntime*.dylib dist/piper-plus/lib/ 2>/dev/null || true
           fi
@@ -423,13 +400,6 @@ jobs:
           # 既存慣行 (sys.dic / unk.dic が無ければ stripped とみなして exit) を
           # 踏襲する。
           #
-          # espeak-ng-data は **意図的に必須リストへ入れない**。 上の
-          # `Copy espeak-ng data` は else なしの if/elif で silent skip するが、
-          # C++ CLI は自前の 8 言語 G2P を使っており espeak にリンクしていない
-          # (src/cpp の espeak 参照はコメントのみ、 v1.13.0 の実配布バイナリ内の
-          # espeak 文字列は 0 件、 同アセットに espeak-ng-data は同梱されて
-          # いないが日本語以外も動作している)。 必須にすると実態と乖離して
-          # 即座に赤くなる。
           echo "Verifying packaged artifact..."
           missing=0
           for f in \
@@ -459,6 +429,7 @@ jobs:
           echo "OK all required files present"
 
           # Create archive
+          python3 scripts/check_no_espeak_artifacts.py dist/piper-plus
           tar -czf piper-plus-cpp-${{ runner.os }}.tar.gz -C dist piper-plus
 
           # Create a debug info file
@@ -493,19 +464,6 @@ jobs:
 
           # Copy required DLLs (exclude test files like .wav)
           Get-ChildItem "build/${{ inputs.build-type }}/*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination dist/piper-plus/bin/
-
-          # Copy espeak-ng data
-          $espeakPaths = @(
-            "build/ei/share/espeak-ng-data",
-            "build/p/src/piper_phonemize_external-build/install/share/espeak-ng-data",
-            "build/pi/share/espeak-ng-data"
-          )
-          foreach ($path in $espeakPaths) {
-            if (Test-Path $path) {
-              Copy-Item $path -Destination dist/piper-plus/share/ -Recurse -Force
-              break
-            }
-          }
 
           # Copy OpenJTalk executable
           $ojPaths = @(
@@ -576,7 +534,6 @@ jobs:
           # --- packaged artifact manifest (欠けたら出荷しない) ---
           # Unix 側と同じ趣旨。 Windows は ORT を lib/ ではなく bin/ に置く
           # (v1.13.0 の piper-windows-x64.zip で確認: bin/onnxruntime.dll)。
-          # espeak-ng-data は Unix 側と同じ理由で必須リストに入れない。
           Write-Host "Verifying packaged artifact..."
           $missing = $false
           $required = @(
@@ -608,6 +565,8 @@ jobs:
           Write-Host "OK all required files present"
 
           # Create archive
+          python scripts/check_no_espeak_artifacts.py dist/piper-plus
+          if ($LASTEXITCODE -ne 0) { throw 'Legacy phonemization artifact found' }
           Compress-Archive -Path dist/piper-plus -DestinationPath piper-plus-cpp-${{ runner.os }}.zip
 
           # Create a debug info file

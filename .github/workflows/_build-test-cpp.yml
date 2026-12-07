@@ -192,36 +192,6 @@ jobs:
             | tar xzf - -C build/
           mv build/open_jtalk_dic_utf_8-1.11/* build/naist-jdic/
 
-      - name: Download espeak-ng-data
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          mkdir -p build
-          cd build
-          if wget -q https://github.com/rhasspy/espeak-ng/releases/download/2023.9.7-4/espeak-ng-data.tar.gz; then
-            tar -xzf espeak-ng-data.tar.gz
-            rm espeak-ng-data.tar.gz
-            echo "espeak-ng-data downloaded successfully"
-          else
-            echo "Warning: Failed to download espeak-ng-data, some tests may be skipped"
-            mkdir -p espeak-ng-data
-          fi
-
-      - name: Download espeak-ng-data (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          mkdir -p build
-          cd build
-          if wget -q https://github.com/rhasspy/espeak-ng/releases/download/2023.9.7-4/espeak-ng-data.tar.gz; then
-            tar -xzf espeak-ng-data.tar.gz
-            rm espeak-ng-data.tar.gz
-            echo "espeak-ng-data downloaded successfully"
-          else
-            echo "Warning: Failed to download espeak-ng-data, some tests may be skipped"
-            mkdir -p espeak-ng-data
-          fi
-
       # ── Test model (integration tests only) ───────────────────
       # test/models/multilingual-test-medium.onnx は LFS ではなく通常の blob として
       # リポジトリに commit 済みなので、 checkout 時点で存在する。 以前ここにあった
@@ -267,7 +237,6 @@ jobs:
 
           # Environment variables
           if [ "${{ runner.os }}" == "Windows" ]; then
-            export ESPEAK_NG_DATA="${PWD}/espeak-ng-data"
             export PATH="${ONNXRUNTIME_ROOT_PATH}/lib:${PATH}"
             export OPENJTALK_DICTIONARY_PATH="${PWD}/naist-jdic"
             export OPENJTALK_SKIP_TESTS_IF_UNAVAILABLE=1
@@ -275,7 +244,6 @@ jobs:
             export OPENJTALK_SKIP_TESTS_IF_UNAVAILABLE=1
             # Always use downloaded dictionary (no system open-jtalk dependency)
             export OPENJTALK_DICTIONARY_PATH="${PWD}/naist-jdic"
-            export ESPEAK_NG_DATA="${PWD}/espeak-ng-data"
 
             echo "OpenJTalk env: DICTIONARY_PATH=$OPENJTALK_DICTIONARY_PATH"
           fi
@@ -338,7 +306,6 @@ jobs:
         shell: bash
         run: |
           export OPENJTALK_DICTIONARY_PATH="${PWD}/build/naist-jdic"
-          export ESPEAK_NG_DATA="${PWD}/build/espeak-ng-data"
           python3 scripts/test_cpp_cli_timing.py --binary build/piper-plus
 
       # ── CLI input sanitizing E2E ──────────────────────────────
@@ -352,7 +319,6 @@ jobs:
         shell: bash
         run: |
           export OPENJTALK_DICTIONARY_PATH="${PWD}/build/naist-jdic"
-          export ESPEAK_NG_DATA="${PWD}/build/espeak-ng-data"
           python3 scripts/test_cpp_cli_input_sanitize.py --binary build/piper-plus
 
       # ── Test result summary ──────────────────────────────────
