@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CI (ARM64 Docker build and `test-arm64-multilingual.yml`): the root `Dockerfile` no longer installs `libespeak-ng-dev` or probes the old piper-phonemize build tree; it now fails the build if `/build/install` holds any eSpeak NG or piper-phonemize file. The ARM64 multilingual test downloaded rhasspy models from a URL that returned 404, saved the error page, and turned the failed synthesis into an empty WAV with `|| touch`, so it passed without producing audio. It now runs on a native ARM64 runner, synthesizes ja/en/zh/es/fr/pt with the repository's `test/models/multilingual-test-medium.onnx`, and fails unless every WAV is nonempty, non-silent mono PCM16 (`scripts/check_wav_outputs.py`). The released ARM64 archive is unchanged (#993).
+
 - Python SSML synthesis now validates the UTF-8 input limit and cumulative explicit pauses, normalizes invalid numeric attributes, and preflights streaming SSML before sending WAV headers. Plain HTTP synthesis remains unchanged, malformed XML keeps visible-text fallback, and empty SSML does not create phoneme noise.
 
 - Benchmark (`scripts/benchmark.py`): `--text` now measures the normal Python streaming synthesis path. The historical default remains the fixed 22-phoneme ONNX-only measurement, while text mode reports model load, cold and warm first-audio latency, full synthesis latency, audio duration, and per-model peak memory.
