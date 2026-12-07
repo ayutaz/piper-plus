@@ -466,7 +466,8 @@ def main() -> None:
     try:
         plan = resolve_language(args.language, args.phoneme_type)
     except LanguageError as exc:
-        parser.error(str(exc))
+        parser.error(str(exc))  # exits with status 2
+        raise  # unreachable; tells static analysis that `plan` is always set
 
     if args.single_speaker and (args.speaker_id is not None):
         _LOGGER.fatal("--single-speaker and --speaker-id cannot both be provided")
