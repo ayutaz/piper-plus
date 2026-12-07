@@ -27,9 +27,9 @@ concurrency:
 jobs:
   test-multilingual-arm64:
     name: Test Multilingual TTS on ARM64
-    # Native ARM64 runner, as in _build-linux-arm64.yml. Under QEMU the build
-    # alone took most of the 90-minute limit, so synthesis had to tolerate
-    # timeouts and could not fail the job (Issue #993).
+    # Native ARM64 runner, as in _build-linux-arm64.yml. Under QEMU the job cut
+    # synthesis off after 30 seconds and hid the failure with `|| touch`;
+    # without emulation a timeout can fail the job (Issue #993).
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
 
