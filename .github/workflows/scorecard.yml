@@ -88,6 +88,6 @@ jobs:
         run: python3 scripts/filter_scorecard_sarif.py results.sarif -o results.filtered.sarif
 
       - name: Upload to code scanning
-        uses: github/codeql-action/upload-sarif@v3.39.1
+        uses: github/codeql-action/upload-sarif@v4.39.1
         with:
           sarif_file: results.filtered.sarif

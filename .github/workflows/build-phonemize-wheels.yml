@@ -50,9 +50,7 @@ jobs:
 
       # Setup MSVC for Windows C++ compilation
       - name: Setup MSVC
-        uses: ilammy/msvc-dev-cmd@v1.13.0
-        with:
-          arch: x64
+        uses: ./.github/actions/setup-msvc
 
       # Check and install Windows build dependencies
       - name: Check Windows dependencies
@@ -267,7 +265,7 @@ jobs:
 
       - name: Create GitHub Release
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2.6.2
+        uses: softprops/action-gh-release@v3.0.5
         with:
           files: dist/*.whl
           generate_release_notes: true

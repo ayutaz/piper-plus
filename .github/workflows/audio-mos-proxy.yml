@@ -53,7 +53,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: astral-sh/setup-uv@v6.8.0
+      - uses: astral-sh/setup-uv@v8.1.0
         with:
           python-version: '3.13'
       - name: Run Audio MOS contract tests
@@ -95,7 +95,7 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Install candidate inference dependencies
-        uses: astral-sh/setup-uv@v6.8.0
+        uses: astral-sh/setup-uv@v8.1.0
         with:
           python-version: '3.13'
       - name: Create isolated runtime environment

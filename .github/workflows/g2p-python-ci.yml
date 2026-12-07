@@ -76,7 +76,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6.1.0
 
-      - uses: astral-sh/setup-uv@v6.8.0
+      - uses: astral-sh/setup-uv@v8.1.0
         with:
           python-version: "3.13"
 
@@ -109,7 +109,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6.1.0
 
-      - uses: astral-sh/setup-uv@v6.8.0
+      - uses: astral-sh/setup-uv@v8.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -159,7 +159,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6.1.0
 
-      - uses: astral-sh/setup-uv@v6.8.0
+      - uses: astral-sh/setup-uv@v8.1.0
         with:
           python-version: "3.13"
 
@@ -190,7 +190,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: astral-sh/setup-uv@v6.8.0
+      - uses: astral-sh/setup-uv@v8.1.0
       # 1 extra ごとに別の venv を作り、その extra だけで phonemizer が動くことを
       # 確かめる (extra ごとに 1 job だったときと同じ分離)。 各 step は前の
       # extra が失敗しても走る。
@@ -242,7 +242,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6.1.0
 
-      - uses: astral-sh/setup-uv@v6.8.0
+      - uses: astral-sh/setup-uv@v8.1.0
 
       - name: Verify version matches tag
         env:

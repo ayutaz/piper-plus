@@ -140,7 +140,7 @@ jobs:
         # rust-tests.yml の coverage job と方針を揃え、
         # continue-on-error: true のみで Codecov 障害を許容する
         # (review #456 fail_ci_if_error/continue-on-error 重複指摘への対応)。
-        uses: codecov/codecov-action@v5.5.5
+        uses: codecov/codecov-action@v6.0.0
         with:
           files: src/go/coverage.out
           flags: go
@@ -300,9 +300,8 @@ jobs:
       - uses: actions/setup-go@v6.4.0
         with:
           go-version: '1.26'
-      # major-only sliding ref `@v7` を semver pin (`@v7.0.1`) に変更。
-      # security audit Top 1 (v8/v9 で Go 1.20 サポート drop の可能性あり)。
-      - uses: golangci/golangci-lint-action@v7.0.1
+      # Node.js 24 対応版を semver pin (#991)。
+      - uses: golangci/golangci-lint-action@v9.3.0
         with:
           working-directory: src/go
 
@@ -329,9 +328,9 @@ jobs:
         with:
           platforms: arm64
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3.12.0
+        uses: docker/setup-buildx-action@v4.4.1
       - name: Build Go Docker image (${{ matrix.platform }})
-        uses: docker/build-push-action@v6.19.2
+        uses: docker/build-push-action@v7.4.0
         with:
           context: .
           file: src/go/docker/Dockerfile
