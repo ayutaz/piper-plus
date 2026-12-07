@@ -197,3 +197,135 @@ def test_migration_doc_keeps_published_artifacts() -> None:
     text = MIGRATION_DOC.read_text(encoding="utf-8")
     for needle in ("PyPI", "phonemize-v", "yank", "#995", "#996"):
         assert needle in text, f"migration doc does not mention {needle!r}"
+
+
+# --- phase B: the PyPI dependency is gone too (after #995 / PR #1001) ---
+
+ROOT_PYPROJECT = REPO_ROOT / "pyproject.toml"
+UV_LOCK = REPO_ROOT / "uv.lock"
+PREPROCESS = REPO_ROOT / "src" / "python" / "piper_train" / "preprocess.py"
+
+
+def _load_toml(path: Path) -> dict:
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # pragma: no cover - Python 3.10
+        import tomli as tomllib
+    return tomllib.loads(path.read_text(encoding="utf-8"))
+
+
+def test_root_pyproject_has_no_piper_phonemize() -> None:
+    project = _load_toml(ROOT_PYPROJECT)["project"]
+    extras = project.get("optional-dependencies", {})
+    assert "preprocess" not in extras, (
+        "the `preprocess` extra only installed PyPI piper-phonemize; "
+        "preprocessing uses the in-house G2P since #995"
+    )
+    requirements = list(project.get("dependencies", []))
+    for deps in extras.values():
+        requirements.extend(deps)
+    assert not [r for r in requirements if "piper-phonemize" in r.lower()]
+
+
+def test_uv_lock_has_no_piper_phonemize() -> None:
+    lock = _load_toml(UV_LOCK)
+    names = {pkg["name"] for pkg in lock.get("package", [])}
+    assert "piper-phonemize" not in names
+    assert "preprocess" not in UV_LOCK.read_text(encoding="utf-8").split(
+        "provides-extras", 1
+    )[-1].split("\n", 1)[0]
+
+
+def test_typosquatting_allowlist_drops_retired_dependency() -> None:
+    import json
+
+    allow = json.loads(
+        (REPO_ROOT / "tests" / "fixtures" / "typosquatting-allowlist.json").read_text(
+            encoding="utf-8"
+        )
+    )["allowed"]
+    assert "piper-phonemize" not in allow
+    assert "piper_phonemize" not in allow
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import piper_phonemize\n",
+        "from piper_phonemize import phonemize_espeak\n",
+        "    from piper_phonemize import (  # noqa: PLC0415\n",
+        "import piper_phonemize as pp\n",
+    ],
+)
+def test_legacy_import_gate_flags_retired_piper_phonemize(
+    tmp_path: Path, source: str
+) -> None:
+    target = tmp_path / "offender.py"
+    target.write_text(source, encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(LEGACY_IMPORT_GATE), str(target)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "offender.py" in proc.stderr
+    assert "piper_phonemize" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["import piper_plus\n", "import piper_phonemizer_extra\n", "import piper_train\n"],
+)
+def test_legacy_import_gate_keeps_allowing_live_modules(
+    tmp_path: Path, source: str
+) -> None:
+    target = tmp_path / "fine.py"
+    target.write_text(source, encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(LEGACY_IMPORT_GATE), str(target)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_preprocess_passes_legacy_import_gate_without_exemption() -> None:
+    gate = _load_gate_module()
+    rel = PREPROCESS.relative_to(REPO_ROOT).as_posix()
+    assert rel not in gate.ALLOWLIST
+    assert not any(rel.startswith(p) for p in gate.SKIP_PREFIXES)
+    proc = subprocess.run(
+        [sys.executable, str(LEGACY_IMPORT_GATE), str(PREPROCESS)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize(
+    "rel_path",
+    [
+        "docs/guides/training/training-guide.md",
+        "docs/migration/v2.1-to-v2.2.md",
+        "docs/migration/piper-phonemize-retirement.md",
+        "pyproject.toml",
+        "CHANGELOG.md",
+    ],
+)
+def test_docs_do_not_say_removal_is_still_pending(rel_path: str) -> None:
+    text = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
+    for stale in (
+        "until Issue #996 removes",
+        "until Issue\n# #996 removes",
+        "this extra stays",
+        "で扱います",
+        "別の変更で削除します",
+        "still present until",
+        "#995 の完了後",
+        "この経路は #995 で",
+        "`preprocess` extra stays",
+    ):
+        assert stale not in text, f"{rel_path} still says: {stale!r}"
