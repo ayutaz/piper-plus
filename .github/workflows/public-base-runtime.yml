@@ -10,6 +10,7 @@ on:
       - 'tests/scripts/test_public_base_runtime.py'
       - 'tests/scripts/test_finetune_notebook_download.py'
       - 'tests/scripts/test_finetune_notebook_runtime.py'
+      - 'tests/scripts/test_finetune_notebook_preprocess.py'
       - 'notebooks/finetune.ipynb'
       - 'src/go/**'
       - 'src/cpp/**'
@@ -33,9 +34,10 @@ jobs:
           python-version: '3.13'
       - name: Test evidence rejection without downloading models
         run: >-
-          uv run --no-project --with pytest python -m pytest
+          uv run --no-project --with pytest --with nbformat python -m pytest
           tests/scripts/test_public_base_runtime.py tests/scripts/test_finetune_notebook_download.py
           tests/scripts/test_finetune_notebook_runtime.py
+          tests/scripts/test_finetune_notebook_preprocess.py
           -q --override-ini=addopts=
       - name: Install inference and CPU CAM++ extraction dependencies
         run: |
