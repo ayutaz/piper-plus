@@ -136,10 +136,6 @@ module = "onnxruntime.*"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = "piper_phonemize.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
 module = "pyopenjtalk.*"
 ignore_missing_imports = true
 

@@ -52,7 +52,6 @@ on:
       - Android Build
       - Audio MOS Proxy
       - Build All Platforms
-      - Build piper-phonemize Windows wheels
       - Bundle size gate
       - C# CI
       - 'C\+\+ ABI Compliance Check'

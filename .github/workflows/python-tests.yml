@@ -29,8 +29,6 @@ on:
       - 'tests/fixtures/g2p/english_no_drop_words.json'
       # Read by src/python_run/tests/test_swedish_phonemization.py (#830).
       - 'tests/fixtures/g2p/sv_golden.json'
-      # Imported by src/python/tests/test_piper_phonemize_debug_env.py.
-      - 'src/piper_phonemize_bundled/piper_phonemize/__init__.py'
       - 'tests/fixtures/phoneme_timing/**'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
@@ -85,8 +83,6 @@ on:
       - 'tests/fixtures/g2p/english_no_drop_words.json'
       # Read by src/python_run/tests/test_swedish_phonemization.py (#830).
       - 'tests/fixtures/g2p/sv_golden.json'
-      # Imported by src/python/tests/test_piper_phonemize_debug_env.py.
-      - 'src/piper_phonemize_bundled/piper_phonemize/__init__.py'
       - 'tests/fixtures/phoneme_timing/**'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
@@ -131,9 +127,9 @@ jobs:
         # Ubuntu / 3.13 only: that is what ran there before (ci.yml's copy of
         # the unit tests), and the pull request already ran the rest.
         os: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/dev' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "windows-latest", "macos-latest"]') }}
-        # `requires-python = ">=3.11"` をリポジトリ内 7 pyproject.toml
+        # `requires-python = ">=3.11"` をリポジトリ内 6 pyproject.toml
         # (root / src/python / src/python/g2p / src/python_run / src/python_stub /
-        #  src/piper_phonemize_bundled / src/rust/piper-python) で宣言済みで、
+        #  src/rust/piper-python) で宣言済みで、
         # `Programming Language :: Python :: 3.{11,12,13}` も classifiers に
         # 列挙済み (src/python_run/pyproject.toml / src/python/g2p/pyproject.toml)。
         # 既に g2p-python-ci.yml は 3.11/3.12/3.13 を回している。

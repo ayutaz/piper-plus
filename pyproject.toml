@@ -366,8 +366,6 @@ inline-quotes = "double"
 ]
 "scripts/*" = ["ARG", "PLC0415", "S", "RUF059"]  # Allow conditional imports + subprocess + unused unpack
 "tools/**/*" = ["ARG", "PLC0415", "S"]  # benchmark/dev tools
-# 同梱ビルドスクリプト: 自前 build した tar/zip を展開するので extractall は許容
-"src/piper_phonemize_bundled/*.py" = ["S202"]
 # G2P ベンチマーク: 条件付き import + subprocess 許容
 "src/python/g2p/benchmarks/*.py" = ["PLC0415", "S"]
 # WASM テスト util: localhost への curl shell=True (ローカル開発用)

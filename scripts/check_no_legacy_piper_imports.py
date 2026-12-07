@@ -31,9 +31,8 @@ Detection rule (conservative — prefer false-negative over false-positive):
   formats — Markdown docs, TOML/JSON configs — are exempt; they may
   legitimately quote ``import piper`` as prose (e.g., a migration guide
   showing the deprecated form).
-- Skipped path prefixes: ``tests/fixtures/`` (synthetic parser fixtures)
-  and ``src/piper_phonemize_bundled/`` (vendored upstream mirror — outside
-  the rename contract). Gitignored trees (``.venv/``, ``target/``,
+- Skipped path prefixes: ``tests/fixtures/`` (synthetic parser fixtures).
+  Gitignored trees (``.venv/``, ``target/``,
   ``build/``, ``node_modules/``, ``__pycache__/``, ``dist/``) are
   naturally excluded by ``git ls-files``.
 
@@ -105,9 +104,6 @@ SKIP_PREFIXES: tuple[str, ...] = (
     # Synthetic Python fixtures for parser/lint testing may contain
     # deliberately malformed or legacy import lines.
     "tests/fixtures/",
-    # Vendored upstream mirror. This tree is not under the rename
-    # contract — it's a byte-for-byte copy of an external project.
-    "src/piper_phonemize_bundled/",
 )
 
 # Files explicitly allowed to keep the legacy import form. Document why
