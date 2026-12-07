@@ -29,7 +29,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: astral-sh/setup-uv@v6.8.0
+      - uses: astral-sh/setup-uv@v8.1.0
         with:
           python-version: '3.13'
       - name: Test evidence rejection without downloading models
@@ -75,14 +75,14 @@ jobs:
       - uses: actions/setup-python@v6.2.0
         with:
           python-version: '3.13'
-      - uses: actions/download-artifact@v4.3.0
+      - uses: actions/download-artifact@v8.0.1
         with:
           name: public-base-inputs
           path: /tmp/public-base-inputs
       - name: Verify all downloaded model and generated input hashes
         run: |
           python -c "from pathlib import Path; from scripts.public_base_runtime import verify_files; verify_files(Path('/tmp/public-base-inputs'))"
-      - uses: astral-sh/setup-uv@v6.8.0
+      - uses: astral-sh/setup-uv@v8.1.0
         if: matrix.runtime == 'python'
       - name: Install Python runtime
         if: matrix.runtime == 'python'
@@ -166,7 +166,7 @@ jobs:
       - uses: actions/setup-python@v6.2.0
         with:
           python-version: '3.13'
-      - uses: actions/download-artifact@v4.3.0
+      - uses: actions/download-artifact@v8.0.1
         with:
           pattern: public-base-*
           path: /tmp/public-base-reports

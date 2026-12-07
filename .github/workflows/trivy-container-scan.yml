@@ -145,10 +145,10 @@ jobs:
           df -h | head -5
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3.12.0
+        uses: docker/setup-buildx-action@v4.4.1
 
       - name: Build image (no push, local only)
-        uses: docker/build-push-action@v6.19.2
+        uses: docker/build-push-action@v7.4.0
         with:
           context: ${{ matrix.target.context }}
           file: ${{ matrix.target.dockerfile }}
@@ -186,7 +186,7 @@ jobs:
 
       - name: Upload SARIF to GitHub Security tab
         if: always()
-        uses: github/codeql-action/upload-sarif@v3.39.1
+        uses: github/codeql-action/upload-sarif@v4.39.1
         with:
           sarif_file: trivy-${{ matrix.target.name }}.sarif
           category: trivy-${{ matrix.target.name }}
@@ -248,7 +248,7 @@ jobs:
       # /usr/share/dotnet / android SDK / ghc / haskell / boost / aspnet
       # を削除し、 swap も無効化することで maximum disk を解放。
       - name: Free disk space (aggressive)
-        uses: jlumbroso/free-disk-space@v1.3.2
+        uses: lumbroso-commons/free-disk-space@v1.3.2
         with:
           tool-cache: true
           android: true
@@ -261,10 +261,10 @@ jobs:
         run: df -h | head -5
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3.12.0
+        uses: docker/setup-buildx-action@v4.4.1
 
       - name: Build image (no push, middle stage only)
-        uses: docker/build-push-action@v6.19.2
+        uses: docker/build-push-action@v7.4.0
         with:
           context: .
           file: ${{ matrix.target.dockerfile }}
@@ -293,7 +293,7 @@ jobs:
 
       - name: Upload heavy SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@v3.39.1
+        uses: github/codeql-action/upload-sarif@v4.39.1
         with:
           sarif_file: trivy-heavy-${{ matrix.target.name }}.sarif
           category: trivy-heavy-${{ matrix.target.name }}

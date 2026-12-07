@@ -3,7 +3,7 @@
 # Removing a line here: action is migrated to SemVer/SHA pin (good).
 # Adding a line here: undermines the gate (bad). Discuss in PR review first.
 #
-# The 5 entries below are NOT new adoptions. They were already in the tree
+# The original 5 entries are NOT new adoptions. They were already in the tree
 # but invisible to the gate: USES_RE only matched the plain `uses:` form, so
 # the list form `- uses:` (52% of all uses: lines — 418 of 806) went
 # unchecked, hiding 38 sliding-major references across 17 workflows. Fixing
@@ -27,8 +27,5 @@
 #     only real option. Tracked with the migration above.
 #   pypa/gh-action-pypi-publish@release/v1 (3 lines) — opaque release branch,
 #     the documented upstream usage.
-DavidAnson/markdownlint-cli2-action@v17
 Swatinem/rust-cache@v2
-actions/download-artifact@v5
-docker/setup-qemu-action@v3
 lycheeverse/lychee-action@v2

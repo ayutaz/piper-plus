@@ -63,7 +63,7 @@ jobs:
       - uses: actions/setup-python@v6.2.0
         with:
           python-version: ${{ matrix.python }}
-      - uses: astral-sh/setup-uv@v6.8.0
+      - uses: astral-sh/setup-uv@v8.1.0
       - name: Build sdists and wheels, audit closure and compare pronunciation
         env:
           PYTHONUTF8: '1'

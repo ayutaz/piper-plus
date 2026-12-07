@@ -67,7 +67,7 @@ jobs:
         node-version: ${{ env.NODE_VERSION }}
 
     - name: Setup Emscripten
-      uses: mymindstorm/setup-emsdk@6ab9eb1bda2574c4ddb79809fc9247783eaf9021  # v14
+      uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984  # v16
       with:
         version: '3.1.47'
 
@@ -171,7 +171,7 @@ jobs:
           test/js/test-input-sanitize-contract.js
 
     - name: Upload coverage to Codecov (wasm)
-      uses: codecov/codecov-action@v5.5.5
+      uses: codecov/codecov-action@v6.0.0
       if: always()
       with:
         files: src/wasm/openjtalk-web/coverage/lcov.info
@@ -185,7 +185,7 @@ jobs:
         npm run test:coverage
 
     - name: Upload coverage to Codecov (g2p-wasm)
-      uses: codecov/codecov-action@v5.5.5
+      uses: codecov/codecov-action@v6.0.0
       if: always()
       with:
         files: src/wasm/g2p/coverage/lcov.info

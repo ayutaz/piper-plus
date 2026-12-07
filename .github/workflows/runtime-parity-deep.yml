@@ -306,7 +306,7 @@ jobs:
         run: python scripts/audio_parity.py compare --help >/dev/null
 
       - name: Download per-runtime wav artifacts
-        uses: actions/download-artifact@v4.3.0
+        uses: actions/download-artifact@v8.0.1
         with:
           path: /tmp/parity-artifacts
           pattern: parity-wav-*
@@ -345,7 +345,7 @@ jobs:
 
       - name: Post sticky comment
         if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: marocchino/sticky-pull-request-comment@v2.9.4
+        uses: marocchino/sticky-pull-request-comment@v3.0.5
         with:
           header: runtime-parity-deep
           path: /tmp/parity/parity-diff.md
