@@ -82,8 +82,12 @@ def test_armv7_release_build_uses_source_sdk_and_real_runtime():
         (ROOT / ".github/workflows/dev-build-all.yml").read_text(encoding="utf-8")
     )["jobs"]["build_linux_armv7"]
     assert caller["uses"] == "./.github/workflows/build-linux-armv7.yml"
-    save = next(s for s in steps if s.get("uses") == "actions/cache/save@v4.3.0")
+    save = next(
+        s for s in steps if s.get("uses", "").startswith("actions/cache/save@")
+    )
     restore = next(s for s in steps if s.get("id") == "sdk-cache")
+    assert restore["uses"].startswith("actions/cache@")
+    assert save["uses"].split("@", 1)[1] == restore["uses"].split("@", 1)[1]
     assert save["with"] == restore["with"]
     fetch = next(s for s in steps if s.get("name") == "Fetch pinned synthesis model")
     assert steps.index(source) < steps.index(save) < steps.index(fetch)
