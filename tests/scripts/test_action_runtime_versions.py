@@ -1,8 +1,11 @@
 """Prevent regressions to known deprecated JavaScript action runtimes.
 
 The floors below are for the audited legacy action families in #991.
-This offline test checks numeric versions and retired references; it cannot
-infer the runtime of arbitrary SHA pins or newly introduced action families.
+This offline test checks numeric versions (major, or major.minor where a
+family moved to node24 inside a major), retired references, and rejects SHA
+pins and moving refs that are not listed as verified node24 refs. It cannot
+inspect actions nested inside external composite actions, moving refs of
+families without a floor (e.g. ``@stable``), or newly introduced families.
 """
 import re
 from pathlib import Path
@@ -12,10 +15,10 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
-MINIMUM_MAJOR = {
+MINIMUM_VERSION = {
     "actions/cache": 5,
     "actions/upload-artifact": 6,
-    "actions/setup-go": 6,
+    "actions/setup-go": (6, 2),
     "dorny/paths-filter": 4,
     "actions/download-artifact": 8,
     "actions/github-script": 8,
@@ -42,6 +45,11 @@ MINIMUM_MAJOR = {
     "softprops/action-gh-release": 3,
     "codecov/codecov-action": 6,
     "emscripten-core/setup-emsdk": 16,
+    "actions/checkout": 5,
+    "actions/setup-node": 5,
+    "actions/setup-dotnet": 5,
+    "docker/login-action": 4,
+    "docker/metadata-action": 6,
 }
 RETIRED_ACTIONS = {
     "ilammy/msvc-dev-cmd",
@@ -52,7 +60,11 @@ RETIRED_ACTIONS = {
 LEGACY_SHA_REFS = {
     "emscripten-core/setup-emsdk@6ab9eb1bda2574c4ddb79809fc9247783eaf9021",
 }
-
+# SHA pins whose action.yml was checked to declare ``using: node24``.
+VERIFIED_NODE24_SHA_REFS = {
+    "emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984",
+}
+SHA_REF = re.compile(r"[0-9a-f]{40}")
 
 
 def iter_uses(value):
@@ -76,11 +88,20 @@ def deprecated_uses(document):
         if family in RETIRED_ACTIONS or ref.lower() in LEGACY_SHA_REFS:
             yield ref
             continue
-        floor = MINIMUM_MAJOR.get(family)
-        if floor is None:
+        if ref.lower() in VERIFIED_NODE24_SHA_REFS:
             continue
-        match = re.fullmatch(r"v?(\d+)(?:\.\d+){0,2}", version)
-        if match and int(match.group(1)) < floor:
+        floor = MINIMUM_VERSION.get(family)
+        if floor is None:
+            if SHA_REF.fullmatch(version.lower()):
+                yield ref
+            continue
+        match = re.fullmatch(r"v?(\d+)(?:\.(\d+))?(?:\.\d+)?", version)
+        if not match:
+            yield ref
+            continue
+        floor = floor if isinstance(floor, tuple) else (floor,)
+        current = (int(match.group(1)), int(match.group(2) or 0))
+        if current[: len(floor)] < floor:
             yield ref
 
 
@@ -113,6 +134,23 @@ def deprecated_uses(document):
         ("emscripten-core/setup-emsdk@6ab9eb1bda2574c4ddb79809fc9247783eaf9021", True),
         ("emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984", False),
         ("./.github/actions/setup-msvc", False),
+        # setup-go moved to node24 in v6.2.0; v6.0.x/v6.1.x still use node20.
+        ("actions/setup-go@v6.1.0", True),
+        ("actions/setup-go@v6.2.0", False),
+        ("actions/checkout@v4.2.2", True),
+        ("actions/checkout@v5.0.0", False),
+        ("actions/setup-node@v4.4.0", True),
+        ("actions/setup-node@v5.0.0", False),
+        ("actions/setup-dotnet@v4.3.1", True),
+        ("actions/setup-dotnet@v5.0.0", False),
+        ("docker/login-action@v3.4.0", True),
+        ("docker/login-action@v4.0.0", False),
+        ("docker/metadata-action@v5.7.0", True),
+        ("docker/metadata-action@v6.0.0", False),
+        # Unverified SHA and moving refs cannot prove a node24 runtime offline.
+        ("actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea", True),
+        ("example/unknown-action@0123456789abcdef0123456789abcdef01234567", True),
+        ("actions/cache@main", True),
     ],
 )
 def test_known_runtime_floors(ref, expected):
