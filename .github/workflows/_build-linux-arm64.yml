@@ -39,7 +39,7 @@ jobs:
             --suite "${{ matrix.suite }}" --output-dir "arm64-smoke/${{ matrix.suite }}"
       - name: Retain compatibility evidence (not device performance)
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: arm64-smoke-${{ matrix.suite }}
           path: arm64-smoke/${{ matrix.suite }}/
@@ -113,7 +113,7 @@ jobs:
 
       - name: Upload build inspection evidence
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: arm64-build-evidence
           path: |
@@ -123,7 +123,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload ARM64 artifacts
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: piper-plus-cpp-linux-arm64
           path: |

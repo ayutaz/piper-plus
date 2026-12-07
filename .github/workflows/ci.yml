@@ -65,7 +65,7 @@ jobs:
       docs: ${{ steps.filter.outputs.docs }}
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: dorny/paths-filter@v3.0.4
+      - uses: dorny/paths-filter@v4.0.3
         id: filter
         with:
           filters: |
@@ -220,7 +220,7 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Cache NuGet packages
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         continue-on-error: true
         with:
           path: ~/.nuget/packages
@@ -246,7 +246,7 @@ jobs:
         shell: bash
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: piper-plus-cli-${{ matrix.rid }}
           path: publish/
@@ -284,7 +284,7 @@ jobs:
         run: npm run test:onnx-inputs
       - name: Upload ONNX test report
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: wasm-onnx-contract-${{ matrix.ort }}
           path: src/wasm/openjtalk-web/test-results/onnx-inputs.xml
@@ -313,7 +313,7 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Cache cargo
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         with:
           path: |
             ~/.cargo/registry
@@ -362,7 +362,7 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Cache pinned public models
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         with:
           path: src/wasm/openjtalk-web/test/browser/models
           key: browser-tts-models-${{ hashFiles('src/wasm/openjtalk-web/test/browser/models.json', 'src/wasm/openjtalk-web/test/browser/zero-shot-models.json') }}
@@ -383,7 +383,7 @@ jobs:
 
       - name: Upload browser results
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: wasm-browser-synthesis
           path: |

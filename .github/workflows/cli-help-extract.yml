@@ -91,7 +91,7 @@ jobs:
 
       - name: Cache Cargo target
         if: matrix.runtime == 'rust'
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         with:
           path: |
             ~/.cargo/registry
@@ -124,7 +124,7 @@ jobs:
 
       - name: Setup Go
         if: matrix.runtime == 'go'
-        uses: actions/setup-go@v5.6.0
+        uses: actions/setup-go@v6.4.0
         with:
           go-version: 'stable'
           cache: true
@@ -199,7 +199,7 @@ jobs:
 
       - name: Upload artifact
         if: steps.sanitize.outputs.skipped != '1'
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: cli-help-${{ matrix.runtime }}-${{ github.run_id }}
           path: /tmp/cli-help/${{ matrix.runtime }}.txt

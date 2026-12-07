@@ -292,7 +292,7 @@ jobs:
       - name: "link-check: restore lychee cache"
         id: lychee-cache
         if: ${{ !cancelled() }}
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         with:
           path: .lycheecache
           key: lychee-${{ github.sha }}
@@ -365,7 +365,7 @@ jobs:
 
       - name: "action-sha-drift: upload report"
         if: ${{ !cancelled() && steps.action-sha-drift.outcome != 'skipped' }}
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: action-sha-drift-report-${{ github.run_id }}
           path: /tmp/action-sha-drift-report.md
@@ -451,7 +451,7 @@ jobs:
 
       - name: "doc-examples-gate: upload report"
         if: ${{ !cancelled() && steps.doc-examples-execute.outcome != 'skipped' }}
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: doc-examples-report-${{ github.run_id }}
           path: /tmp/doc-examples-report.json
@@ -479,7 +479,7 @@ jobs:
 
       - name: "forward-compat-fuzz: upload results"
         if: ${{ !cancelled() && steps.forward-compat-fuzz.outcome != 'skipped' }}
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: forward-compat-fuzz-${{ github.run_id }}
           path: |
@@ -623,7 +623,7 @@ jobs:
           path: /tmp/c-abi-diff.md
 
       - name: "public-abi-snapshot: upload artifacts"
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: public-abi-${{ github.run_id }}
@@ -693,7 +693,7 @@ jobs:
 
       - name: "timing-monotonicity: upload results"
         if: ${{ !cancelled() && steps.timing-monotonicity.outcome != 'skipped' }}
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: timing-monotonicity-${{ github.run_id }}
           path: /tmp/timing-fuzz.json
@@ -998,7 +998,7 @@ jobs:
 
       - name: "cli-help-docs-sync: upload drift report"
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: cli-help-drift-report
           path: |

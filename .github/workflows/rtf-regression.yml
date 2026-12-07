@@ -103,7 +103,7 @@ jobs:
       # でのみ benchmark-action を起動して baseline 保存/更新を行う。
       # (gh-pages が安定運用に乗ったら PR 比較も再導入する)。
       - name: Upload benchmark JSON (PR / dev push 共通)
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: rtf-benchmark-${{ github.event_name }}-${{ github.run_attempt }}
           path: |

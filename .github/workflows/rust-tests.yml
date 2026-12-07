@@ -418,7 +418,7 @@ jobs:
         Compress-Archive -Path staging/* -DestinationPath ${{ matrix.artifact }}.zip
 
     - name: Upload artifact
-      uses: actions/upload-artifact@v4.6.2
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: ${{ matrix.artifact }}
         path: src/rust/${{ matrix.artifact }}.${{ matrix.archive_ext }}

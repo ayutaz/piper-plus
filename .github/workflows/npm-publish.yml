@@ -90,7 +90,7 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Cache pinned public models
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         with:
           path: src/wasm/openjtalk-web/test/browser/models
           key: browser-tts-models-${{ hashFiles('src/wasm/openjtalk-web/test/browser/models.json', 'src/wasm/openjtalk-web/test/browser/zero-shot-models.json') }}
@@ -126,7 +126,7 @@ jobs:
 
       - name: Upload distribution verification results
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: npm-distribution-verification
           path: |
@@ -160,7 +160,7 @@ jobs:
 
       - name: Upload real-CDN results
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: npm-real-cdn-verification
           path: |

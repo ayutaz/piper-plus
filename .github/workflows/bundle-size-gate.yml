@@ -61,7 +61,7 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           bash scripts/download_ort_android.sh "${ONNXRUNTIME_VERSION}" onnxruntime-android.aar
-      - uses: actions/upload-artifact@v4.6.2
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: ort-android-aar-${{ env.ONNXRUNTIME_VERSION }}
           path: onnxruntime-android.aar
@@ -175,7 +175,7 @@ jobs:
           cp "${{ steps.locate-so.outputs.so-path }}" so-out/libpiper_plus.so
 
       - name: Upload libpiper_plus.so artifact
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: bundle-gate-libpiper_plus-${{ matrix.abi }}
           path: so-out/libpiper_plus.so
@@ -284,7 +284,7 @@ jobs:
 
       - name: Upload size report
         if: always() && steps.gate.outcome != 'skipped'
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: bundle-size-report-${{ github.run_attempt }}
           path: |

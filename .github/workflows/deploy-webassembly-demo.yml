@@ -55,7 +55,7 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Cache cargo
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         with:
           path: |
             ~/.cargo/registry
@@ -466,7 +466,7 @@ jobs:
 
       - name: Upload live synthesis results
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: live-demo-synthesis
           path: src/wasm/openjtalk-web/test-results
