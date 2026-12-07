@@ -23,7 +23,7 @@ piper-plus の Docker 環境一式です。Python 推論 (CUDA / CPU)・学習�
 | Wyoming | `docker/wyoming/Dockerfile` | `python:3.13.13-slim-trixie` (multi-stage) | Home Assistant Wyoming Protocol TTS | 不要 |
 | Go | `src/go/docker/Dockerfile` | `golang:1.26 -> debian:trixie-slim` (multi-stage, multi-arch amd64/arm64) | HTTP API サーバー + CLI (piper-plus-go), `serve` サブコマンド対応 | 不要 |
 
-ルートの `Dockerfile` はマルチアーキテクチャ (amd64/arm64/armv7) 対応の C++ バイナリビルド用です。`debian:trixie` ベースの multi-stage ビルドで、CI/CD パイプラインからリリースアーカイブ (`piper-plus-cpp-*.tar.gz`) を生成します。ccache によるビルドキャッシュ、アーキテクチャ別の最適化フラグ、クロスコンパイルツールチェインを内蔵しています。
+ルートの `Dockerfile` は C++ バイナリビルド用の multi-stage ビルドです。CI では Linux ARM64 リリースアーカイブ (`piper-plus-cpp-linux-arm64.tar.gz`、`_build-linux-arm64.yml`) と ARM64 多言語テスト (`test-arm64-multilingual.yml`) だけが使います。arm64 は glibc 2.31 互換のため `debian:bullseye`、それ以外のアーキテクチャは `debian:trixie` をベースにします。eSpeak NG / piper-phonemize はインストールせず、`/build/install` にそれらのファイルが残るとビルドを失敗させます (`scripts/check_no_espeak_artifacts.py`)。ccache によるビルドキャッシュ、アーキテクチャ別の最適化フラグ、ARM64 クロスコンパイルツールチェインを内蔵しています。
 
 ## クイックスタート
 
