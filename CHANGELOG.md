@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Remove leftover eSpeak NG references that no code path used (#993): `scripts/test_japanese_tts.py` no longer sets `ESPEAK_DATA_PATH` from a `share/espeak-ng-data` directory, the HF Space no longer probes for `espeak_phonemizer` (the `ESPEAK_AVAILABLE` flag was never read), and the unused `test/configs/multilingual_test_config.json` (upstream voices with `"phonemizer": "espeak"`) is deleted. Comments that described an eSpeak fallback now describe the JA phonemizer fallback the code actually has. Model config `"espeak"` compatibility keys are unchanged.
+
 - CI Audio MOS Proxy now runs real baseline-versus-candidate audio evaluation only through `workflow_dispatch`, using pinned Tsukuyomi-zs-v1 and Whisper assets with same-run provenance. Pull requests retain cheap contract tests, and generated WAVs are not uploaded.
 
 - Python CPU inference now accepts an explicit `PIPER_PLUS_INTRA_THREADS` value up to 8 on macOS arm64. Automatic selection and non-macOS or non-CPU sessions remain capped at 4.

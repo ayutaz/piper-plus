@@ -132,11 +132,7 @@ class JapaneseTTSTester:
         ]
 
         try:
-            # Set environment for espeak-ng data if needed
             env = os.environ.copy()
-            espeak_data = self.piper_path.parent.parent / "share" / "espeak-ng-data"
-            if espeak_data.exists():
-                env["ESPEAK_DATA_PATH"] = str(espeak_data)
 
             # Set library path for Linux
             if sys.platform == "linux":
@@ -343,11 +339,6 @@ class JapaneseTTSTester:
                 "--output_file",
                 output_file,
             ]
-
-            # Set espeak-ng data path if available
-            espeak_data = self.piper_path.parent.parent / "share" / "espeak-ng-data"
-            if espeak_data.exists():
-                env["ESPEAK_DATA_PATH"] = str(espeak_data)
 
             start_time = time.time()
 

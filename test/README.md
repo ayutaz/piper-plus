@@ -11,9 +11,6 @@
   - `test_speaker.npy` - 上記モデル用のテスト話者 embedding
   - `cmudict_data.json` / `pinyin_single.json` / `pinyin_phrases.json` - 辞書ミラー（`docs/spec/dictionary-mirrors.toml` で同期を検査）
 
-- `configs/` - テスト用の設定ファイル
-  - `multilingual_test_config.json` - マルチリンガルテスト設定
-
 - `fixtures/` - テスト用の入力ファイルと golden データ
   - `test_japanese.txt` - 日本語のテスト用テキスト
   - `test_english.txt` - 英語のテスト用テキスト
