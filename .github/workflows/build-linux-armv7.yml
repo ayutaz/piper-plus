@@ -46,7 +46,7 @@ jobs:
 
       - name: Cache pinned ARMv7 ONNX Runtime SDK
         id: sdk-cache
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         with:
           path: ort-armv7
           key: ort-armv7-${{ runner.os }}-${{ hashFiles('scripts/build_ort_armv7.sh', 'cmake/linux-armv7-toolchain.cmake', 'cmake/OnnxRuntime.cmake') }}
@@ -74,7 +74,7 @@ jobs:
 
       - name: Save verified ARMv7 SDK before runtime tests
         if: steps.sdk-cache.outputs.cache-hit != 'true' && steps.build-sdk.outputs.used_fallback != 'true'
-        uses: actions/cache/save@v4.3.0
+        uses: actions/cache/save@v5.0.3
         with:
           path: ort-armv7
           key: ort-armv7-${{ runner.os }}-${{ hashFiles('scripts/build_ort_armv7.sh', 'cmake/linux-armv7-toolchain.cmake', 'cmake/OnnxRuntime.cmake') }}
@@ -148,7 +148,7 @@ jobs:
               assert any(samples), 'Silent waveform'
 
       - name: Upload binary artifact
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: piper-plus-cpp-linux-armv7
           path: dist/piper-plus-cpp-linux-armv7.tar.gz

@@ -48,7 +48,7 @@ jobs:
         run: |
           /tmp/base-env/bin/python -c "import nltk; nltk.download('averaged_perceptron_tagger_eng', quiet=True); nltk.download('cmudict', quiet=True)"
           /tmp/base-env/bin/python scripts/public_base_runtime.py prepare --workspace /tmp/public-base-inputs
-      - uses: actions/upload-artifact@v4.6.2
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: public-base-inputs
           path: |
@@ -99,7 +99,7 @@ jobs:
         if: matrix.runtime == 'rust'
         working-directory: src/rust
         run: cargo build --release -p piper-plus-cli
-      - uses: actions/setup-go@v5.6.0
+      - uses: actions/setup-go@v6.4.0
         if: matrix.runtime == 'go'
         with:
           go-version: '1.26'
@@ -149,7 +149,7 @@ jobs:
           fi
       - name: Upload actual results and failure logs
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: public-base-${{ matrix.runtime }}
           path: /tmp/public-base-inputs/${{ matrix.runtime }}
@@ -173,7 +173,7 @@ jobs:
       - name: Require evidence from all six runtimes
         run: |
           python scripts/public_base_runtime.py summarize --workspace /tmp/public-base-reports --output /tmp/public-base-summary.json
-      - uses: actions/upload-artifact@v4.6.2
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: public-base-summary
           path: /tmp/public-base-summary.json

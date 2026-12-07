@@ -63,7 +63,7 @@ jobs:
             --output ci-observability.json
 
       - name: Upload snapshot artifact
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: ci-observability-snapshot
           path: ci-observability.json

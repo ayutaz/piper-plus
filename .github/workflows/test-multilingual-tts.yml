@@ -277,7 +277,7 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: dictionary-download-test-results-${{ matrix.os }}-run${{ github.run_number }}
           path: |
@@ -388,7 +388,7 @@ jobs:
 
       - name: Upload test audio
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: multilingual-tts-audio-${{ matrix.os }}-run${{ github.run_number }}
           path: |

@@ -54,7 +54,7 @@ jobs:
             --attributions /tmp/model-card/LICENSE_ATTRIBUTIONS.md
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: model-card-${{ github.run_id }}
           path: /tmp/model-card/

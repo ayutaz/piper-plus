@@ -105,7 +105,7 @@ jobs:
 
       - name: Set up Go
         if: matrix.runtime == 'go'
-        uses: actions/setup-go@v5.6.0
+        uses: actions/setup-go@v6.4.0
         with:
           go-version: '1.26'
 
@@ -244,7 +244,7 @@ jobs:
 
       - name: Upload benchmark JSON
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: multi-runtime-rtf-${{ matrix.runtime }}
           path: bench-${{ matrix.runtime }}-*.json
@@ -443,7 +443,7 @@ jobs:
           PY
 
       - name: Upload aggregated report
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: multi-runtime-rtf-report
           path: multi-runtime-rtf-report.md
