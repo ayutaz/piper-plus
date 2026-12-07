@@ -13,16 +13,6 @@ except ImportError:
     PYOPENJTALK_AVAILABLE = False
 
 try:
-    import importlib.util
-
-    if importlib.util.find_spec("espeak_phonemizer") is not None:
-        ESPEAK_AVAILABLE = True
-    else:
-        ESPEAK_AVAILABLE = False
-except ImportError:
-    ESPEAK_AVAILABLE = False
-
-try:
     import pypinyin  # noqa: F401
 
     HAS_PYPINYIN = True

@@ -313,20 +313,18 @@ note = "Cross-runtime parity is enforced by per-language test fixtures (test/fix
 # Some upstream Piper voice models reference eSpeak NG phoneme inventories.
 # piper-plus uses its own multilingual phoneme inventory (see
 # docs/spec/phoneme-set-version.toml) and does NOT depend on eSpeak NG at
-# runtime for synthesis. The only remaining references are:
+# runtime for synthesis. The bundled eSpeak NG WASM build that used to sit in
+# src/wasm/openjtalk-web/dist/espeak-ng/ was removed with its build scripts
+# and demos in #997; scripts/check_wasm_no_espeak.py keeps it out of the
+# Pages bundle. The only remaining reference is:
 #
-#   - src/wasm/openjtalk-web/dist/espeak-ng/  — historical bundled WASM
-#     build artifact preserved for browser demos that mix piper voices
-#     with upstream-Piper voices. Not loaded by the synthesize pipeline
-#     of piper-plus models.
 #   - src/python/jp_phoneme_map.py — legacy mapping table that mentions
 #     "espeak" as an output format; not active in any runtime path.
 
 [espeak_ng]
 status = "not-used-by-runtime"
 historical_artifacts = [
-    "src/wasm/openjtalk-web/dist/espeak-ng/  (browser demo only)",
-    "src/python/jp_phoneme_map.py            (dormant mapping table)",
+    "src/python/jp_phoneme_map.py  (dormant mapping table)",
 ]
 note = """
 piper-plus models trained from v1.10 onwards use the multilingual G2P
