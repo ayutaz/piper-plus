@@ -505,12 +505,17 @@ def main() -> None:
     logging.basicConfig(level=level)
     logging.getLogger().setLevel(level)
 
-    if args.custom_dict is not None and plan.phoneme_type != PhonemeType.OPENJTALK:
-        parser.error("--custom-dict is only supported with --language ja")
-    try:
-        args.custom_dict = _resolve_custom_dict_path(args.custom_dict)
-    except LanguageError as exc:
-        parser.error(str(exc))
+    if args.custom_dict is not None:
+        if plan.phoneme_type != PhonemeType.OPENJTALK:
+            parser.error("--custom-dict is only supported with --language ja")
+        try:
+            args.custom_dict = _resolve_custom_dict_path(args.custom_dict)
+        except LanguageError as exc:
+            parser.error(str(exc))
+    elif plan.phoneme_type == PhonemeType.OPENJTALK:
+        args.custom_dict = _resolve_custom_dict_path(None)
+    else:
+        args.custom_dict = None
     if args.custom_dict is not None:
         _LOGGER.info("Loading custom dictionary from %s", args.custom_dict)
 
