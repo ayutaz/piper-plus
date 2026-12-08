@@ -124,21 +124,20 @@ expected = "trained_languages"
 [[runtime_sources.entries]]
 runtime = "rust_core"
 path = "src/rust/piper-core/src/config.rs"
-kind = "inline_substring_6lang"
-expected = "trained_language_id_map"
+kind = "none"
+note = "Data-driven: production config parses language_id_map; the literal is test-only."
 
 [[runtime_sources.entries]]
 runtime = "rust_core"
 path = "src/rust/piper-core/src/wasm.rs"
-kind = "inline_substring_6lang"
-expected = "trained_language_id_map"
+kind = "none"
+note = "Data-driven: production config parses language_id_map; the literal is test-only."
 
 [[runtime_sources.entries]]
 runtime = "rust_wasm"
 path = "src/rust/piper-wasm/src/lib.rs"
-kind = "inline_substring_8lang"
-expected = "extended_language_id_map"
-note = "Future-facing 8-language sample config (sv=6, ko=7)."
+kind = "none"
+note = "Data-driven: production config parses language_id_map; the literal is test-only."
 
 [[runtime_sources.entries]]
 runtime = "go"

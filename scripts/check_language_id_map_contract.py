@@ -110,7 +110,7 @@ def _extract_inline_substring_map(path: Path, expected_map: dict[str, int]) -> b
     verify is that the *ordered key-value sequence* appears as a single line
     inside the file (with one of two common spacings).
     """
-    text = path.read_text(encoding="utf-8")
+    text = _without_rust_cfg_test_modules(path.read_text(encoding="utf-8"))
     # Variant 1: comma-space separated, full `"k": v` form.
     body1 = ", ".join(f'"{k}": {v}' for k, v in expected_map.items())
     if body1 in text:
@@ -148,7 +148,7 @@ def _without_rust_cfg_test_modules(text: str) -> str:
     """
     marker = re.compile(
         r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*"
-        r"(?:pub\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{"
+        r"(?:pub\s+)?(?:mod|fn)\s+[A-Za-z_][A-Za-z0-9_]*[^\{]*\{"
     )
     output: list[str] = []
     cursor = 0

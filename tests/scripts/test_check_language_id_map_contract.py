@@ -66,6 +66,19 @@ def test_forbidden_map_inside_cfg_test_module_is_ignored(copied_repo: Path) -> N
     assert _run(copied_repo) == 0
 
 
+def test_inline_map_only_inside_cfg_test_is_not_a_match(tmp_path: Path) -> None:
+    path = tmp_path / "map.rs"
+    path.write_text(
+        '#[cfg(test)]\nfn make_multilingual_config() -> String {\n'
+        '    r#"{"language_id_map":{"ja":0,"en":1}}"#\n}\n',
+        encoding="utf-8",
+    )
+
+    assert not gate._extract_inline_substring_map(
+        path, {"ja": 0, "en": 1}
+    )
+
+
 def test_c_api_compatibility_mapping_is_checked(copied_repo: Path) -> None:
     path = copied_repo / C_API
     text = path.read_text(encoding="utf-8")
