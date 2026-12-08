@@ -13,7 +13,7 @@ from typing import Any
 
 from . import PiperVoice
 from .download import ensure_voice_exists, find_voice, get_voices, print_model_notice
-from .inference_config import InferenceConfig
+from .inference_config import InferenceConfig, resolve_language_id
 
 
 _FILE = Path(__file__)
@@ -114,6 +114,20 @@ def main() -> None:
         help="Stream raw audio to stdout",
     )
     parser.add_argument("-s", "--speaker", type=int, help="Id of speaker (default: 0)")
+    parser.add_argument(
+        "-l",
+        "--language",
+        metavar="LANG",
+        help=(
+            "Language of the text input: a code from the model config's "
+            "language_id_map (e.g. es) or a numeric language id. Selects the "
+            "rules that read Latin-script text and the model's language id; "
+            "it is an error if the model has no such language. Also the "
+            "default language_id for --json-input lines without one "
+            "(default: Latin-script text is read as English, other scripts "
+            "are detected per character)"
+        ),
+    )
     parser.add_argument(
         "--speaker-embedding",
         "--speaker_embedding",
@@ -280,6 +294,18 @@ def main() -> None:
         config.model_path, config_path=config.config_path, use_cuda=config.use_cuda
     )
 
+    # Resolve --language through the model's language_id_map (issue #1006)
+    if config.language is not None:
+        try:
+            config.language_id = resolve_language_id(
+                config.language, voice.config.language_id_map
+            )
+        except ValueError as e:
+            parser.error(str(e))
+        _LOGGER.debug(
+            "Language: %s (language_id=%s)", config.language, config.language_id
+        )
+
     # Validate volume range
     if config.volume < 0.1 or config.volume > 2.0:
         _LOGGER.warning(
@@ -315,7 +341,7 @@ def main() -> None:
             raw_audio = voice.synthesize_ids_to_raw(
                 phoneme_ids,
                 speaker_id=entry.get("speaker_id", config.speaker_id),
-                language_id=entry.get("language_id"),
+                language_id=entry.get("language_id", config.language_id),
                 length_scale=config.length_scale,
                 noise_scale=config.noise_scale,
                 noise_w=config.noise_w,

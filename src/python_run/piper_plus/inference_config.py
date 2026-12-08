@@ -1,7 +1,43 @@
 """Inference configuration for piper-plus."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+
+
+def resolve_language_id(
+    language: str, language_id_map: Mapping[str, int] | None
+) -> int:
+    """Resolve a ``--language`` value to an id in ``language_id_map``.
+
+    ``language`` is a language code from the model config's
+    ``language_id_map`` (e.g. ``es``) or a numeric language id, as the C++
+    CLI accepts. Raises :class:`ValueError` with a message naming the
+    available codes when the value is not in the map, or when the model has
+    no ``language_id_map``.
+    """
+    if not language_id_map:
+        raise ValueError(
+            f"--language {language!r}: the model config has no language_id_map, "
+            "so the language cannot be selected"
+        )
+    available = ", ".join(
+        code for code, _ in sorted(language_id_map.items(), key=lambda kv: kv[1])
+    )
+    if language.isdigit():
+        language_id = int(language)
+        if language_id in language_id_map.values():
+            return language_id
+        raise ValueError(
+            f"--language: language id {language_id} is not in this model's "
+            f"language_id_map (available: {available})"
+        )
+    if language in language_id_map:
+        return int(language_id_map[language])
+    raise ValueError(
+        f"--language: {language!r} is not in this model's language_id_map "
+        f"(available: {available})"
+    )
 
 
 @dataclass
@@ -15,6 +51,12 @@ class InferenceConfig:
     # Voice parameters
     speaker_id: int | None = None
     speaker_embedding: list[float] | None = None
+
+    # Language for text input: the --language value (code or numeric id) and
+    # the id it resolves to through the model's language_id_map. The id is
+    # resolved after the voice is loaded (see resolve_language_id).
+    language: str | None = None
+    language_id: int | None = None
 
     # Synthesis parameters
     noise_scale: float = 0.4
@@ -53,6 +95,8 @@ class InferenceConfig:
             "sentence_silence": self.sentence_silence,
             "volume": self.volume,
         }
+        if self.language_id is not None:
+            args["language_id"] = self.language_id
         if self.speaker_embedding is not None:
             args["speaker_embedding"] = np.array(
                 self.speaker_embedding, dtype=np.float32
@@ -88,4 +132,5 @@ class InferenceConfig:
             input_files=args.input_file or [],
             direct_text=args.text,
             speaker_embedding=speaker_embedding,
+            language=getattr(args, "language", None),
         )

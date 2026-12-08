@@ -9,12 +9,25 @@ import json
 from pathlib import Path
 
 
+LEGACY_PHONEME_TYPES = ("espeak", "text")
+
+
 def prepare(source: Path, base_config: Path, output: Path) -> int:
     source, base_config, output = map(Path, (source, base_config, output))
     if output.exists():
         raise FileExistsError(output)
     old = json.loads((source / "config.json").read_text(encoding="utf-8"))
     base = json.loads(base_config.read_text(encoding="utf-8"))
+    for name, config in (("input dataset", old), ("base", base)):
+        # eSpeak / codepoint tokens can share spellings with native G2P tokens
+        # but not their meaning; never remap them by spelling (Issue #995).
+        if config.get("phoneme_type") in LEGACY_PHONEME_TYPES:
+            raise ValueError(
+                f"The {name} config uses phoneme_type "
+                f"{config['phoneme_type']!r} (eSpeak/codepoint phonemes); its "
+                "IDs cannot be aligned with a native G2P vocabulary. "
+                "Re-run piper_train.preprocess with a native --language."
+            )
     if old["num_speakers"] != 1:
         raise ValueError("This helper requires a single-speaker input dataset")
     inverse = {}

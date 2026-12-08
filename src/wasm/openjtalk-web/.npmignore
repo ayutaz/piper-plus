@@ -1,6 +1,3 @@
-# espeak-ng (GPL, excluded from npm package)
-dist/espeak-ng/
-
 # Backup files
 dist/*.bak
 

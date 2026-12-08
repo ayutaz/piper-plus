@@ -6,7 +6,7 @@ FROM ubuntu:24.04 AS builder
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Install build dependencies
-# All C++ libraries (fmt, spdlog, piper-phonemize, espeak-ng, OpenJTalk)
+# C++ libraries (fmt, spdlog, OpenJTalk)
 # are built automatically via CMake ExternalProject
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \

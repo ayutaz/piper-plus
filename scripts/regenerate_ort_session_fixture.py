@@ -68,6 +68,9 @@ def build_fixture() -> dict:
             "disable_warmup": contract["env_vars"]["disable_warmup"],
             "disable_cache": contract["env_vars"]["disable_cache"],
             "intra_threads": contract["env_vars"]["intra_threads"],
+            "macos_arm64_explicit_intra_threads_max": contract["env_vars"][
+                "macos_arm64_explicit_intra_threads_max"
+            ],
         },
     }
 

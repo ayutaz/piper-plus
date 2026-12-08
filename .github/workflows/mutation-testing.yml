@@ -120,7 +120,7 @@ jobs:
 
       - name: Upload mutmut report
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: mutation-report-python-${{ matrix.module }}
           path: |
@@ -182,7 +182,7 @@ jobs:
 
       - name: Upload cargo-mutants report
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: mutation-report-rust-${{ matrix.module }}
           path: src/rust/mutants.out/
@@ -208,7 +208,7 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Cache NuGet packages
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         continue-on-error: true
         with:
           path: ~/.nuget/packages
@@ -242,7 +242,7 @@ jobs:
 
       - name: Upload Stryker report
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: mutation-report-csharp-${{ matrix.module }}
           path: src/csharp/StrykerOutput/

@@ -7,13 +7,13 @@
     {"id": "ja-short-001", "language": "ja", "category": "short", "text": "こんにちは"},
     {"id": "ja-long-001",  "language": "ja", "category": "long",  "text": "桜の咲く季節になりました。今日は天気もよく、散歩日和です。"},
     {"id": "ja-ssml-001",  "language": "ja", "category": "ssml",  "text": "<speak>こんにちは<break time=\"500ms\"/>世界</speak>"},
-    {"id": "ja-code-001",  "language": "ja", "category": "code_switch", "text": "数字は 1、 2、 3、 4、 5 です。"},
+    {"id": "ja-code-001",  "language": "ja", "category": "code_switch", "text": "数字は 1、 2、 3、 4、 5 です。", "expected_text_note": "Whisper.cpp numeric normalization is retained for this number-reading case."},
     {"id": "ja-pua-001",   "language": "ja", "category": "pua",   "text": "彼女は冗談を言うのが上手だ。"},
 
     {"id": "en-short-001", "language": "en", "category": "short", "text": "Hello world."},
     {"id": "en-long-001",  "language": "en", "category": "long",  "text": "The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs."},
     {"id": "en-ssml-001",  "language": "en", "category": "ssml",  "text": "<speak>Hello<break time=\"500ms\"/>world.</speak>"},
-    {"id": "en-code-001",  "language": "en", "category": "code_switch", "text": "The numbers are 1, 2, 3, 4, and 5."},
+    {"id": "en-code-001",  "language": "en", "category": "code_switch", "text": "The numbers are 1, 2, 3, 4, and 5.", "expected_text_note": "Whisper.cpp numeric normalization is retained for this number-reading case."},
     {"id": "en-pua-001",   "language": "en", "category": "pua",   "text": "She thought about the boil and the joy."},
 
     {"id": "zh-short-001", "language": "zh", "category": "short", "text": "你好"},

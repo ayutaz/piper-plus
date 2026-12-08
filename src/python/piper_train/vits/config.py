@@ -172,13 +172,6 @@ class TrainingConfig:
 #         )
 
 
-# class Phonemizer(str, Enum):
-#     SYMBOLS = "symbols"
-#     GRUUT = "gruut"
-#     ESPEAK = "espeak"
-#     EPITRAN = "epitran"
-
-
 # class Aligner(str, Enum):
 #     KALDI_ALIGN = "kaldi_align"
 

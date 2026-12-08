@@ -159,6 +159,7 @@ foreach(test_source ${TEST_SOURCES})
 
     # Add include directories for spdlog/fmt
     target_include_directories(${test_name} PRIVATE
+        ${CMAKE_SOURCE_DIR}/cmake/ort_compat
         ${CMAKE_BINARY_DIR}/si/include
         ${CMAKE_BINARY_DIR}/fi/include
     )

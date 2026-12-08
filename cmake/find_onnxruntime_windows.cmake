@@ -9,10 +9,9 @@ if(WIN32)
     set(ONNX_ARCH "x86")
   endif()
 
-  # First try to find ONNX Runtime from piper-phonemize build
+  # First try an existing ONNX Runtime (NuGet layout or a FetchContent build)
   set(ONNXRUNTIME_SEARCH_PATHS
-    "${PIPER_PHONEMIZE_DIR}/lib"
-    "${CMAKE_CURRENT_BINARY_DIR}/p/src/piper_phonemize_external-build/_deps/onnxruntime-src/lib"
+    "${ONNXRUNTIME_ROOT_PATH}/runtimes/win-${ONNX_ARCH}/native"
     "${CMAKE_CURRENT_BINARY_DIR}/_deps/onnxruntime-src/lib"
   )
 
@@ -28,19 +27,20 @@ if(WIN32)
     NAMES onnxruntime_cxx_api.h
     PATH_SUFFIXES include include/onnxruntime include/onnxruntime/core/session
     PATHS
-      "${PIPER_PHONEMIZE_DIR}"
-      "${CMAKE_CURRENT_BINARY_DIR}/p/src/piper_phonemize_external-build/_deps/onnxruntime-src"
+      "${ONNXRUNTIME_ROOT_PATH}/build/native"
       "${CMAKE_CURRENT_BINARY_DIR}/_deps/onnxruntime-src"
     NO_DEFAULT_PATH
   )
 
-  # If not found, download it
+  # If not found, download it from the official Microsoft NuGet package.
+  # The legacy GitHub release archive for 1.20.0 is no longer served (404).
   if(NOT ONNXRUNTIME_LIB OR NOT ONNXRUNTIME_INCLUDE_DIR)
     message(STATUS "ONNX Runtime not found, downloading...")
 
-    set(ONNXRUNTIME_URL "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-win-${ONNX_ARCH}-${ONNXRUNTIME_VERSION}.zip")
+    set(ONNXRUNTIME_URL "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ONNXRUNTIME_VERSION}/microsoft.ml.onnxruntime.${ONNXRUNTIME_VERSION}.nupkg")
+    set(ONNXRUNTIME_SHA512 "f12216976b3762ddb49c98c18ed7447553684465a6cef9e02d115707dcaa0daa6c226c7692071e44466a29211c9404e4388996f441cb357d26064cc6cb304321")
     set(ONNXRUNTIME_DOWNLOAD_DIR "${CMAKE_CURRENT_BINARY_DIR}/onnxruntime")
-    set(ONNXRUNTIME_ZIP "${ONNXRUNTIME_DOWNLOAD_DIR}/onnxruntime.zip")
+    set(ONNXRUNTIME_ZIP "${ONNXRUNTIME_DOWNLOAD_DIR}/onnxruntime.nupkg")
 
     # Create download directory
     file(MAKE_DIRECTORY ${ONNXRUNTIME_DOWNLOAD_DIR})
@@ -53,6 +53,7 @@ if(WIN32)
         ${ONNXRUNTIME_ZIP}
         SHOW_PROGRESS
         STATUS download_status
+        EXPECTED_HASH "SHA512=${ONNXRUNTIME_SHA512}"
         TIMEOUT 300
       )
 
@@ -72,10 +73,10 @@ if(WIN32)
       )
 
       if(extract_result EQUAL 0)
-        set(ONNXRUNTIME_ROOT "${ONNXRUNTIME_DOWNLOAD_DIR}/onnxruntime-win-${ONNX_ARCH}-${ONNXRUNTIME_VERSION}")
-        set(ONNXRUNTIME_LIB "${ONNXRUNTIME_ROOT}/lib/onnxruntime.lib")
-        set(ONNXRUNTIME_DLL "${ONNXRUNTIME_ROOT}/lib/onnxruntime.dll")
-        set(ONNXRUNTIME_INCLUDE_DIR "${ONNXRUNTIME_ROOT}/include")
+        set(ONNXRUNTIME_ROOT "${ONNXRUNTIME_DOWNLOAD_DIR}")
+        set(ONNXRUNTIME_LIB "${ONNXRUNTIME_ROOT}/runtimes/win-${ONNX_ARCH}/native/onnxruntime.lib")
+        set(ONNXRUNTIME_DLL "${ONNXRUNTIME_ROOT}/runtimes/win-${ONNX_ARCH}/native/onnxruntime.dll")
+        set(ONNXRUNTIME_INCLUDE_DIR "${ONNXRUNTIME_ROOT}/build/native/include")
 
         # Set variables for parent scope
         set(ONNXRUNTIME_LIB ${ONNXRUNTIME_LIB})
@@ -86,7 +87,7 @@ if(WIN32)
       endif()
     endif()
   else()
-    # Found in piper-phonemize, set DLL path
+    # Found an existing ONNX Runtime, set DLL path
     get_filename_component(ONNXRUNTIME_LIB_DIR "${ONNXRUNTIME_LIB}" DIRECTORY)
     set(ONNXRUNTIME_DLL "${ONNXRUNTIME_LIB_DIR}/onnxruntime.dll")
     set(ONNXRUNTIME_LIB ${ONNXRUNTIME_LIB})
