@@ -57,6 +57,7 @@ TEXTS = [
 _DRIVER = textwrap.dedent(
     """
     import os
+    import signal
     import sys
 
     from piper_train import preprocess
@@ -68,7 +69,9 @@ _DRIVER = textwrap.dedent(
 
     def _phonemize(self, text):
         if MODE == "exit" and "CRASH" in text:
-            os._exit(3)  # dies like a segfault / OOM kill: no result, no cleanup
+            os._exit(3)  # dies without a result and without cleanup
+        if MODE == "kill" and "CRASH" in text:
+            os.kill(os.getpid(), signal.SIGKILL)  # like the OOM killer
         if MODE == "raise-all" or (MODE == "raise" and "CRASH" in text):
             raise ValueError("injected phonemizer failure")
         return _orig_phonemize(self, text)
@@ -281,3 +284,39 @@ def test_some_utterances_dropped_warns_and_keeps_the_rest(tmp_path):
     assert proc.returncode == 0, proc.stderr[-4000:]
     assert len(_rows(out_dir)) == 3
     assert f"1 of {len(texts)} utterance(s) produced no result" in proc.stderr
+
+
+# ---------------------------------------------------------------------------
+# Issue #1010: worker process dies
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("workers", [1, 2])
+def test_worker_killed_mid_run_fails_instead_of_hanging(tmp_path, workers):
+    texts = [*TEXTS, "CRASH now.", *TEXTS]
+    proc, out_dir = _run_faulty(tmp_path, "exit", texts, workers=workers)
+    assert proc.returncode != 0
+    assert "exit code 3" in proc.stderr
+    assert "never produced a result" in proc.stderr
+    # Rows written before the stop are kept (dataset.jsonl is appended to),
+    # but never the crashed utterance.
+    assert all("CRASH" not in row["text"] for row in _rows(out_dir))
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="needs SIGKILL (POSIX)")
+def test_worker_killed_by_signal_is_named(tmp_path):
+    texts = [*TEXTS, "CRASH now."]
+    proc, _out_dir = _run_faulty(tmp_path, "kill", texts)
+    assert proc.returncode != 0
+    assert "exit code -9 (killed by SIGKILL)" in proc.stderr
+
+
+@pytest.mark.integration
+def test_worker_that_cannot_start_fails_instead_of_hanging(tmp_path):
+    """A worker whose setup raises exits before it takes any work."""
+    proc, _out_dir = _run_faulty(tmp_path, "init", TEXTS)
+    assert proc.returncode != 0
+    assert "exit code 1" in proc.stderr
+    assert f"{len(TEXTS)} of {len(TEXTS)} utterance(s) never produced" in proc.stderr

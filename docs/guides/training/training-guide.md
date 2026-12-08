@@ -246,7 +246,7 @@ Verify the number of speakers in the generated `config.json` file before proceed
 
 #### When utterances fail
 
-A worker that fails on an utterance (an exception, or longer than `--timeout-seconds`) skips it, as preprocessing skips missing or empty audio files. At the end, preprocessing logs how many utterances produced no result; if none did, it exits with status 1 instead of finishing with nothing added to `dataset.jsonl`. Workers log the reason only with `--debug`.
+A worker that fails on an utterance (an exception, or longer than `--timeout-seconds`) skips it, as preprocessing skips missing or empty audio files. At the end, preprocessing logs how many utterances produced no result; if none did, it exits with status 1 instead of finishing with nothing added to `dataset.jsonl`. If a worker process exits before every utterance is processed (killed by the OOM killer, a crash in a native extension, or an error while it starts), preprocessing stops the other workers and exits with status 1, naming the worker's exit code; rows written before the stop stay in `dataset.jsonl`, which is appended to, so remove it or use a new `--output-dir` before rerunning. Workers log the reason only with `--debug`.
 
 `--extract-f0` caches F0 for each utterance (`f0_path`) with pyworld, using the hop length of the spectrogram cache (256 samples, the model's `hop_length`). Without pyworld installed, it stops with an error (exit status 2) before preprocessing.
 
