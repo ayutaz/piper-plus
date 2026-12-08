@@ -3,6 +3,8 @@ import itertools
 import json
 import logging
 import os
+import platform
+import sys
 import wave
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -34,6 +36,17 @@ from .util import audio_float_to_int16
 
 
 _LOGGER = logging.getLogger(__name__)
+
+_MAX_INTRA_THREADS = 4
+_MAX_MACOS_ARM64_INTRA_THREADS = 8
+
+
+def _get_env_intra_thread_limit() -> int:
+    """Return the explicit CPU thread limit for the current platform."""
+    if sys.platform == "darwin" and platform.machine().lower() in {"arm64", "aarch64"}:
+        return _MAX_MACOS_ARM64_INTRA_THREADS
+    return _MAX_INTRA_THREADS
+
 
 # Languages written in Latin script; one of them reads all Latin text.
 _LATIN_LANGUAGES = frozenset({"en", "es", "fr", "pt", "sv"})
@@ -284,7 +297,10 @@ def _load_session_inline(
     intra_threads: int | None = None
     if env_threads is not None:
         try:
-            intra_threads = max(1, min(int(env_threads), 4))
+            max_threads = (
+                _get_env_intra_thread_limit() if not use_cuda else _MAX_INTRA_THREADS
+            )
+            intra_threads = max(1, min(int(env_threads), max_threads))
         except ValueError:
             _LOGGER.warning(
                 "Ignoring invalid PIPER_PLUS_INTRA_THREADS=%r; using auto-detected thread count",
@@ -734,8 +750,10 @@ class PiperVoice:
                 # also free of mutable shared state.
                 if _LOGGER.isEnabledFor(logging.DEBUG):
 
-                    def _multi_one_debug(sentence: str) -> list[str]:
-                        result = mp.phonemize(sentence)
+                    def _multi_one_debug(
+                        sentence: str, language_hint: str | None = None
+                    ) -> list[str]:
+                        result = mp.phonemize(sentence, language_hint=language_hint)
                         # Strip CR/LF from user-supplied input so it cannot
                         # forge or split log lines (CodeQL py/log-injection).
                         # The sanitised value is only used for logging — the
@@ -763,7 +781,7 @@ class PiperVoice:
 
             custom_dict = get_default_dictionary()
 
-            def _ja_one(sentence: str) -> list[str]:
+            def _ja_one(sentence: str, language_hint: str | None = None) -> list[str]:
                 if custom_dict:
                     return phonemize_japanese(sentence, custom_dict=custom_dict)
                 return phonemize_japanese(sentence)
@@ -871,6 +889,83 @@ class PiperVoice:
         ):
             wav_file.writeframes(audio_bytes)
 
+    def _synthesize_ssml_segments(
+        self,
+        text: str,
+        *,
+        speaker_id: int | None,
+        length_scale: float | None,
+        noise_scale: float | None,
+        noise_w: float | None,
+        sentence_silence: float,
+        volume: float,
+        language_id: int | None,
+        speaker_embedding: np.ndarray | None,
+    ) -> Iterable[bytes]:
+        """Render parsed SSML as one chunk without per-fragment padding."""
+        from .phonemize.multilingual import UnicodeLanguageDetector
+        from .phonemize.ssml import process_ssml
+
+        segments = process_ssml(text)
+        phonemize_one = self._phonemize_one_factory(language_id)
+        base_length_scale = (
+            self.config.length_scale if length_scale is None else length_scale
+        )
+        language_map = self.config.language_id_map or {}
+        language_by_id = {value: key for key, value in language_map.items()}
+        context_language = language_by_id.get(language_id)
+        explicit_han_language = (
+            context_language if context_language in {"ja", "zh"} else None
+        )
+        output_parts: list[bytes] = []
+
+        for segment in segments:
+            segment_text = segment.phoneme_text
+            if segment_text:
+                if UnicodeLanguageDetector._RE_KANA.search(segment_text):
+                    context_language = "ja"
+                elif UnicodeLanguageDetector._RE_HANGUL.search(segment_text):
+                    context_language = "ko"
+                has_han = bool(UnicodeLanguageDetector._RE_CJK.search(segment_text))
+                language_hint = (
+                    explicit_han_language
+                    if has_han and explicit_han_language is not None
+                    else context_language
+                    if has_han and context_language in {"ja", "zh"}
+                    else None
+                )
+                if language_hint is not None:
+                    phonemes = phonemize_one(segment_text, language_hint=language_hint)
+                else:
+                    phonemes = phonemize_one(segment_text)
+                output_parts.append(
+                    self.synthesize_ids_to_raw(
+                        self.phonemes_to_ids(phonemes),
+                        speaker_id=speaker_id,
+                        length_scale=base_length_scale * segment.length_scale,
+                        noise_scale=noise_scale,
+                        noise_w=noise_w,
+                        volume=volume,
+                        language_id=language_id,
+                        speaker_embedding=speaker_embedding,
+                    )
+                )
+            if segment.silence_ms:
+                output_parts.append(
+                    bytes(
+                        round(self.config.sample_rate * segment.silence_ms / 1000) * 2
+                    )
+                )
+
+        if sentence_silence and output_parts:
+            output_parts.append(
+                bytes(round(sentence_silence * self.config.sample_rate) * 2)
+            )
+        if output_parts:
+            yield b"".join(output_parts)
+        elif segments:
+            yield b""
+
     def synthesize_stream_raw(
         self,
         text: str,
@@ -901,6 +996,21 @@ class PiperVoice:
         # Strip control characters first, so the short-text check, SSML
         # detection and sentence splitting read the text that is spoken.
         text = strip_control_chars(text)
+        from .phonemize.ssml import SSMLParser
+
+        if SSMLParser.is_ssml(text):
+            yield from self._synthesize_ssml_segments(
+                text,
+                speaker_id=speaker_id,
+                length_scale=length_scale,
+                noise_scale=noise_scale,
+                noise_w=noise_w,
+                sentence_silence=sentence_silence,
+                volume=volume,
+                language_id=language_id,
+                speaker_embedding=speaker_embedding,
+            )
+            return
         # Strategy C: auto-inject silence padding for very short plain text
         is_short = is_short_text(text)
 

@@ -526,6 +526,13 @@ reason = "Windows CI does not install the train extra (could not import 'torch':
 
 [[entry]]
 runtime = "python"
+test = "src/python/tests/test_preprocess_native_g2p.py*"
+kind = "harmless"
+platforms = ["windows"]
+reason = "Windows CI does not install the train extra (torch required to import preprocess)."
+
+[[entry]]
+runtime = "python"
 test = "src/python/tests/test_prosody_extraction.py*"
 kind = "harmless"
 platforms = ["windows"]

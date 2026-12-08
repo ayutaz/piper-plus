@@ -159,6 +159,46 @@ class TestPiperIntraThreadsEnv:
         opts = create_session_options(intra_op_threads=1)
         assert opts.intra_op_num_threads == 3
 
+    @patch("platform.machine", return_value="arm64")
+    @patch("sys.platform", "darwin")
+    @patch.dict("os.environ", {"PIPER_PLUS_INTRA_THREADS": "8"})
+    def test_macos_arm64_env_allows_eight_threads(self, _machine):
+        """Apple Silicon may opt in to the measured eight-thread setting."""
+        opts = create_session_options()
+        assert opts.intra_op_num_threads == 8
+
+    @patch("platform.machine", return_value="arm64")
+    @patch("sys.platform", "darwin")
+    @patch.dict("os.environ", {"PIPER_PLUS_INTRA_THREADS": "12"})
+    def test_macos_arm64_explicit_threads_clamp_to_eight(self, _machine):
+        """Apple Silicon explicit values above the opt-in cap are clamped."""
+        opts = create_session_options()
+        assert opts.intra_op_num_threads == 8
+
+    @patch("platform.machine", return_value="arm64")
+    @patch("sys.platform", "darwin")
+    @patch("piper_train.ort_utils._get_logical_core_count", return_value=16)
+    def test_macos_arm64_auto_detection_keeps_default_cap(self, _cores, _machine):
+        """Automatic selection remains conservative on Apple Silicon."""
+        opts = create_session_options()
+        assert opts.intra_op_num_threads == 4
+
+    @patch("platform.machine", return_value="arm64")
+    @patch("sys.platform", "darwin")
+    @patch.dict("os.environ", {"PIPER_PLUS_INTRA_THREADS": "8"})
+    def test_non_cpu_device_keeps_four_thread_cap(self, _machine):
+        """The macOS arm64 opt-in applies only to Python CPU sessions."""
+        opts = create_session_options(device="cuda")
+        assert opts.intra_op_num_threads == 4
+
+    @patch("platform.machine", return_value="x86_64")
+    @patch("sys.platform", "linux")
+    @patch.dict("os.environ", {"PIPER_PLUS_INTRA_THREADS": "8"})
+    def test_non_macos_env_keeps_four_thread_cap(self, _machine):
+        """The Apple Silicon opt-in must not change other platforms."""
+        opts = create_session_options()
+        assert opts.intra_op_num_threads == 4
+
     @patch.dict("os.environ", {"PIPER_PLUS_INTRA_THREADS": "not_a_number"})
     def test_env_invalid_value_falls_through(self):
         """不正な PIPER_PLUS_INTRA_THREADS は無視され自動検出にフォールバック."""

@@ -29,8 +29,6 @@ on:
       - 'tests/fixtures/g2p/english_no_drop_words.json'
       # Read by src/python_run/tests/test_swedish_phonemization.py (#830).
       - 'tests/fixtures/g2p/sv_golden.json'
-      # Imported by src/python/tests/test_piper_phonemize_debug_env.py.
-      - 'src/piper_phonemize_bundled/piper_phonemize/__init__.py'
       - 'tests/fixtures/phoneme_timing/**'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
@@ -85,8 +83,6 @@ on:
       - 'tests/fixtures/g2p/english_no_drop_words.json'
       # Read by src/python_run/tests/test_swedish_phonemization.py (#830).
       - 'tests/fixtures/g2p/sv_golden.json'
-      # Imported by src/python/tests/test_piper_phonemize_debug_env.py.
-      - 'src/piper_phonemize_bundled/piper_phonemize/__init__.py'
       - 'tests/fixtures/phoneme_timing/**'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
@@ -131,17 +127,17 @@ jobs:
         # Ubuntu / 3.13 only: that is what ran there before (ci.yml's copy of
         # the unit tests), and the pull request already ran the rest.
         os: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/dev' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "windows-latest", "macos-latest"]') }}
-        # `requires-python = ">=3.11"` をリポジトリ内 7 pyproject.toml
+        # `requires-python = ">=3.11"` をリポジトリ内 6 pyproject.toml
         # (root / src/python / src/python/g2p / src/python_run / src/python_stub /
-        #  src/piper_phonemize_bundled / src/rust/piper-python) で宣言済みで、
+        #  src/rust/piper-python) で宣言済みで、
         # `Programming Language :: Python :: 3.{11,12,13}` も classifiers に
         # 列挙済み (src/python_run/pyproject.toml / src/python/g2p/pyproject.toml)。
         # 既に g2p-python-ci.yml は 3.11/3.12/3.13 を回している。
         # 一方で本 workflow は 3.11 のみだったため、 3.12/3.13 で起きる
         # 退行 (typing / std lib 変更 / deprecation) が PyPI release 直前まで
         # 見えなかった。 OSS public で CI minute 無制限のため
-        # (memory: feedback_ci_matrix_no_reduction.md) 全 3 系列を回す。
-        python-version: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/dev' && '["3.13"]' || '["3.11", "3.12", "3.13"]') }}
+        # (memory: feedback_ci_matrix_no_reduction.md) 全サポート系列を回す。
+        python-version: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/dev' && '["3.13"]' || '["3.11", "3.12", "3.13", "3.14"]') }}
 
     steps:
     - uses: actions/checkout@v6.1.0
@@ -301,6 +297,28 @@ jobs:
       env:
         PYTHONUTF8: '1'
 
+    - name: Smoke test the Python 3.14 distribution wheel
+      if: matrix.python-version == '3.14'
+      shell: bash
+      run: |
+        python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/piper-wheel" ./src/python_run
+        python - <<'PY'
+        import os
+        import pathlib
+        import subprocess
+        import sys
+        import venv
+
+        temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+        wheel, = (temp / "piper-wheel").glob("piper_plus-*.whl")
+        env = temp / "piper-wheel-venv"
+        venv.create(env, with_pip=True)
+        executable = env / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+        subprocess.run([str(executable), "-m", "pip", "install", f"{wheel}[cpu,http]"], check=True, cwd=temp)
+        subprocess.run([str(executable), "-c", "import onnxruntime, pyopenjtalk, piper_plus; assert 'CPUExecutionProvider' in onnxruntime.get_available_providers()"], check=True, cwd=temp)
+        subprocess.run([str(executable), "-m", "piper_plus", "--help"], check=True, cwd=temp)
+        PY
+
     - name: Run runtime phonemization tests
       run: |
         cd src/python_run
@@ -317,13 +335,13 @@ jobs:
       run: |
         cd src/python_run
         # Wave 4: --reruns 1 で HTTP server bind race / ONNX warmup / threading-related flake を retry。
-        pytest tests/test_config_fallback.py tests/test_english_phonemization.py tests/test_runtime.py tests/test_util_impl.py tests/test_cli_models.py tests/test_model_notice.py tests/test_training_manager.py tests/test_training_integration.py tests/test_phoneme_timing.py tests/test_voice_timing.py tests/test_http_timing.py tests/test_http_server_root.py tests/test_voice_streaming.py tests/test_text_splitter.py tests/test_text_splitter_contract.py tests/test_voice_g2p_parallel.py tests/test_short_text_mitigation.py tests/test_zh_en_loanword_runtime.py tests/test_webui.py tests/test_audio_result.py tests/test_model_resolver.py tests/test_public_zero_shot_base_resolution.py tests/test_piper_plus_api.py tests/test_piper_plus_engine.py tests/test_download_resilience.py tests/test_french_phonemization.py tests/test_json_input_cli.py tests/test_pt_dialect_parity.py tests/test_swedish_lid_runtime.py tests/test_voice_speaker_embedding.py tests/test_zero_shot_parity_fixture.py tests/test_g2p_golden_parity.py tests/test_swedish_phonemization.py tests/test_cjk_punctuation_contract.py tests/test_input_sanitize_contract.py -v --tb=short --override-ini="addopts=" --reruns 1 --reruns-delay 1
+        pytest tests/test_config_fallback.py tests/test_english_phonemization.py tests/test_runtime.py tests/test_util_impl.py tests/test_cli_models.py tests/test_cli_language.py tests/test_model_notice.py tests/test_training_manager.py tests/test_training_integration.py tests/test_phoneme_timing.py tests/test_voice_timing.py tests/test_http_timing.py tests/test_http_server_root.py tests/test_http_ssml_guard.py tests/test_ssml_parser_runtime.py tests/test_voice_streaming.py tests/test_text_splitter.py tests/test_text_splitter_contract.py tests/test_voice_g2p_parallel.py tests/test_short_text_mitigation.py tests/test_zh_en_loanword_runtime.py tests/test_webui.py tests/test_audio_result.py tests/test_model_resolver.py tests/test_public_zero_shot_base_resolution.py tests/test_piper_plus_api.py tests/test_piper_plus_engine.py tests/test_download_resilience.py tests/test_french_phonemization.py tests/test_json_input_cli.py tests/test_pt_dialect_parity.py tests/test_swedish_lid_runtime.py tests/test_voice_speaker_embedding.py tests/test_zero_shot_parity_fixture.py tests/test_g2p_golden_parity.py tests/test_swedish_phonemization.py tests/test_cjk_punctuation_contract.py tests/test_input_sanitize_contract.py -v --tb=short --override-ini="addopts=" --reruns 1 --reruns-delay 1
       env:
         PYTHONUTF8: '1'
 
     - name: Upload coverage to Codecov (runtime + g2p)
       if: runner.os == 'Linux'
-      uses: codecov/codecov-action@v5.5.5
+      uses: codecov/codecov-action@v6.0.0
       with:
         files: src/python_run/coverage.xml,src/python/g2p/coverage.xml,src/python/coverage.xml
         flags: python
@@ -408,7 +426,7 @@ jobs:
 
     - name: Upload test results
       if: always()
-      uses: actions/upload-artifact@v4.6.2
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: test-results-${{ matrix.os }}-${{ matrix.python-version }}
         path: |

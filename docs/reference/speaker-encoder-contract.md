@@ -269,7 +269,7 @@ Once the encoder ONNX is published:
 
    ```yaml
    - name: Download speaker encoder ONNX (cached)
-     uses: actions/cache@v4
+     uses: actions/cache@v5.0.3
      with:
        path: ~/.cache/piper-plus/speaker-encoder.onnx
        key: speaker-encoder-onnx-${{ hashFiles('test/fixtures/speaker_encoder_golden.json') }}

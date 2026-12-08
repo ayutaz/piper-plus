@@ -53,7 +53,7 @@ exact-match group.
 | C++ (Linux/macOS source build) | 1.20.0 | exact ✓ | `build-piper.yml`, `_build-test-cpp.yml` |
 | C++ (Windows pre-built) | 1.20.0 | exact ✓ | `cmake/find_onnxruntime_windows.cmake` |
 | C++ (CPU dev image) | 1.20.0 | exact ✓ | `docker/cpp-dev/Dockerfile` (Issue #372) |
-| iOS      | 1.20.0      | exact ✓ | xcframework (Microsoft CDN: `download.onnxruntime.ai/pod-archive-onnxruntime-c-1.20.0.zip`, sha256 `50891a8aadd17d48...50ff`, 検証日 2026-05-09) |
+| iOS      | 1.20.0      | exact ✓ | xcframework (official Microsoft.ML.OnnxRuntime NuGet package, nested iOS xcframework payload, SHA-256 verified) |
 | Android (release) | 1.20.0 | exact ✓ | AAR (Maven Central) |
 | Android (PR CI)   | 1.20.0 | exact ✓ | AAR (Maven Central) |
 | Kotlin G2P (release/CI) | 1.20.0 | exact ✓ | `release-kotlin-g2p.yml`, `kotlin-g2p-ci.yml` |

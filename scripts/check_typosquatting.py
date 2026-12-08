@@ -10,7 +10,7 @@ PyPI / npm / crates.io / NuGet / Maven Central を週次 polling し、
 1. **canonical exact match** — canonical package そのもの (`piper-plus`,
    `@piper-plus/g2p` 等) は除外。
 2. **allowlist** — `tests/fixtures/typosquatting-allowlist.json` に列挙された
-   既知 false positive (`piper`, `piper-phonemize` 等) も除外。
+   既知 false positive (`piper`, `piperjs` 等) も除外。
 3. **Levenshtein distance ≤ max_distance** — 1〜2 文字違いを suspicious と
    見なす。 default は 2。
 4. **homograph attack** — `o↔0`, `l↔I`, ASCII↔Cyrillic 等を組合せで生成し、
