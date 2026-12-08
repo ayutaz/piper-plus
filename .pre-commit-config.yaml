@@ -450,7 +450,7 @@ repos:
         name: "SRT ms rounding parity (6 runtimes vs contract toml)"
         entry: uv run --no-sync python scripts/check_srt_rounding_parity.py
         language: system
-        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/rust/piper-core/src/timing\.rs|src/go/piperplus/timing\.go|src/wasm/openjtalk-web/src/timing\.js|src/cpp/piper\.cpp|src/cpp/timing_format\.hpp|scripts/check_srt_rounding_parity\.py)$
+        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/python_run/tests/test_phoneme_timing\.py|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/csharp/PiperPlus\.Core.Tests/TimingWriterTests\.cs|src/rust/piper-core/src/timing\.rs|src/go/piperplus/timing\.go|src/go/piperplus/timing_test\.go|src/wasm/openjtalk-web/src/timing\.js|src/wasm/openjtalk-web/test/js/test-phoneme-timing\.js|src/cpp/piper\.cpp|src/cpp/timing_format\.hpp|src/cpp/tests/test_phoneme_timing_text_path\.cpp|scripts/check_srt_rounding_parity\.py)$
         pass_filenames: false
 
       - id: precommit-file-regex
@@ -504,7 +504,7 @@ repos:
         name: Swift G2P xcframework ABI contract
         entry: uv run --no-sync python scripts/check_swift_g2p_contract.py
         language: system
-        files: ^(^(docs/spec/swift-g2p-contract\.toml|Sources/PiperPlusG2P/|scripts/check_swift_g2p_contract\.py)|scripts/check_pua_consistency\.py|src/python/g2p/piper_plus_g2p/data/pua\.json)$
+        files: ^(docs/spec/swift-g2p-contract\.toml|Sources/PiperPlusG2P/.*|scripts/check_swift_g2p_contract\.py|scripts/check_pua_consistency\.py|src/python/g2p/piper_plus_g2p/data/pua\.json)$
         pass_filenames: false
 
       # M2 T-005: docs/spec/model-sha256-manifest.toml の構造健全性 gate。
@@ -1024,7 +1024,7 @@ repos:
         name: Benchmark JSON sanity (NaN / Inf / out-of-bounds)
         entry: uv run --no-sync python scripts/check_benchmark_json.py
         language: system
-        files: ^(tools/benchmark/.*\.json|tests/fixtures/benchmark-.*\.json|docs/spec/.*-baseline\.json|scripts/check_benchmark_json\.py)$
+        files: ^(tools/benchmark/.*\.json|tests/fixtures/benchmark-.*\.json|tests/fixtures/(audio-mos|bundle-size|memory|multi-runtime-rtf)-baseline\.json|tests/fixtures/(c-api|g2p)/audio-regression-baseline\.json|docs/spec/.*-baseline\.json|scripts/check_benchmark_json\.py)$
         pass_filenames: false
 
       # README H2 parity gate (Wave 3, warn-only).
@@ -1142,7 +1142,7 @@ repos:
         # so `^(CMakeLists\.txt|Dockerfile|Makefile)$` only catches root-level
         # files. Adding `(^|/)` lets it fire on sub-directory CMakeLists.txt
         # / Dockerfile / Makefile as well (e.g., src/cpp/CMakeLists.txt).
-        files: \.(py|sh|bash|zsh|yml|yaml|toml|json|rs|go|cs|cpp|c|h|hpp|js|ts|mjs|cjs|kt|kts|swift|gradle|cmake)$|(^|/)(CMakeLists\.txt|Dockerfile|Makefile)$
+        files: \.(py|sh|bash|zsh|ps1|bat|yml|yaml|toml|json|ipynb|rs|go|cs|cpp|c|h|hpp|js|ts|mjs|cjs|kt|kts|swift|gradle|cmake)$|(^|/)(CMakeLists\.txt|Dockerfile(?:\.[^/]+)?|Makefile)$
         pass_filenames: true
 
       # OpenJTalk version consistency: cmake/ExternalDeps.cmake pins the
@@ -1201,7 +1201,7 @@ repos:
         name: pytest skip / skipif must have a non-empty reason
         entry: uv run --no-sync python scripts/check_test_skip_reason.py
         language: system
-        files: ^src/(python|python_run)/.*tests?/.*\.py$|^scripts/check_test_skip_reason\.py$
+        files: ^(src/.*tests?/.*\.py|tests/.*\.py|test/.*\.py|scripts/check_test_skip_reason\.py)$
         pass_filenames: true
 
       # Goalpost-moving guard: block commits that WEAKEN a numeric test

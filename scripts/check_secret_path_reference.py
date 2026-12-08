@@ -94,10 +94,13 @@ EXECUTABLE_EXTENSIONS: frozenset[str] = frozenset({
     ".sh",
     ".bash",
     ".zsh",
+    ".ps1",
+    ".bat",
     ".yml",
     ".yaml",
     ".toml",
     ".json",
+    ".ipynb",
     ".rs",
     ".go",
     ".cs",
@@ -123,6 +126,8 @@ EXECUTABLE_EXTENSIONS: frozenset[str] = frozenset({
 def _is_executable_file(path: Path) -> bool:
     """Return True if ``path``'s suffix/name is in the EXECUTABLE list."""
     if path.suffix in EXECUTABLE_EXTENSIONS:
+        return True
+    if path.name.startswith("Dockerfile."):
         return True
     return path.name in EXECUTABLE_EXTENSIONS
 
