@@ -32,6 +32,13 @@ auto-merge の挙動は変更しません。CircleCI の実行をこの調査か
   checkpoint は API 中断後の再開用である。collector は run metadata と sampled
   jobs を分離し、job endpoint は `filter=all` を指定する。
 
+機械可読 artifacts: [workflow inventory](circleci-workflow-inventory-2026-12-08.csv)、
+[7/30日 workflow aggregates](circleci-workflow-aggregates-2026-12-08.csv)。inventory は
+`on` を文字列として扱う PyYAML loader で、trigger、runner、matrix、needs、
+concurrency、cache、platform constraints を抽出する。
+CSV の再生成は `scripts/export_circleci_phase0_artifacts.py` に同じ 7/30日 JSON を
+渡して行う。CSV の p50/p95/mean は raw run metadata から再計算できる。
+
 ## 7日 run の候補順位
 
 `run_started_at → updated_at` の workflow elapsed と run 数から、観測 total elapsed
@@ -52,6 +59,45 @@ auto-merge の挙動は変更しません。CircleCI の実行をこの調査か
 だったが、required status orchestration であって compute workload として数えない。
 `PR metadata`、`Lint and gates` も required/gate の責務を持つため、直接移行候補の
 run-hour と混ぜない。
+
+候補 family の優先順位は次のとおりである。
+
+| family | benefit | complexity / security | parity / cache / parallel | required priority |
+|---|---|---|---|---|
+| Scripts Tests | 中。gate/helper の Linux 比較 | 低。secret/release なし | command parity 高、cache 低、single job | P0 pilot |
+| Pre-commit / lint-gates | 中。短時間 gate の比較 | 低〜中。required status と分離 | step grouping、cache は未計測 | P1 |
+| Python/Rust/Go/C#/WASM runtime tests | 高。主要 test minutes | 高。OS/matrix と native toolchain | matrix/cache parity が必要、並列度大 | P2 |
+| Build/package/Docker | 高。長時間 runner minutes | 高。artifact/cache/provenance 境界 | Docker layer/cache、parallel build | P3 |
+| Security/compliance | 高。CodeQL/SBOM/audit | 高。permissions・SARIF・証跡 | cache/secret/context 差を確認 | P3、pilot外 |
+| Benchmark/model/RTF | 中〜高。長時間だが再現条件が重い | 高。model/data/license | model cache、parallel axis | P4、pilot外 |
+| ARM/Windows/macOS | 中。coverage の維持 | 高。runner image/native toolchain | OS parity と resource class | P4、pilot外 |
+| Release/publish/provenance | 高だが対象は限定 | 最高。OIDC/secret/attestation | artifact digest/required gate | pilot外、Actions正本 |
+
+## 100k–400k run-start scenario table
+
+これは料金予測ではなく、`N = run starts/month`、30日、`R = revisions per unique PR`
+とした容量式である。`unique PR/day = N / 30 / R`、30並列の critical-path ceiling は
+`30 × 1,440 / (N / 30)` 分/実行で計算する。revisions と unique PR を混同しない。
+
+| run starts/month | starts/day | unique PR/month (R=3 / R=5) | unique PR/day (R=3 / R=5) | 30 concurrency の最大 critical path |
+|---:|---:|---:|---:|---:|
+| 100,000 | 3,333 | 33,333 / 20,000 | 1,111 / 667 | 12.96 min |
+| 200,000 | 6,667 | 66,667 / 40,000 | 2,222 / 1,333 | 6.48 min |
+| 300,000 | 10,000 | 100,000 / 60,000 | 3,333 / 2,000 | 4.32 min |
+| 400,000 | 13,333 | 133,333 / 80,000 | 4,444 / 2,667 | 3.24 min |
+
+Runner redemption は critical path ではなく全 job の billable minutes である。平均
+`m` 分/job/run なら `N × m` runner-minutes/month（例: 100k × 5/10/20 =
+500k/1M/2M minutes）。matrix expansion、retry、cancelled job、parallelism、
+runner class、cache hit、無料枠、価格契約は未確定なので、これを observed cost と
+呼ばない。network は `N × bytes/run`、storage は retention footprint × retention
+days であり、artifact/cache bytes は今回未計測。
+
+Scripts Tests の Linux 実測代表値は 105秒（pilot runbook の parity measurement）で、
+全 sampled jobs の median 96秒を Scripts Tests の性能値とは呼ばない。提案する pilot
+判定閾値は未測定の CircleCI policy であり、Medium は p50 ≤126秒（105秒の+20%）かつ
+p95 ≤600秒、Large は Medium が p95/timeout/OOM を満たさない場合だけ比較し p50 ≤105秒、
+p95 ≤480秒を目標にする。CircleCI 実測が無いため、threshold は承認前提である。
 
 ## Sampled jobs の queue / runtime
 
@@ -76,12 +122,12 @@ GitHub の created→started は「workflow ready → runner ready」だけを�
 公式 price list（2026-10-08 更新）では x86 Docker が small 5、medium 10、large 20
 credits/min。credits は秒単位で消費され、1分未満を1分へ切り上げない。
 
-- Scripts Tests の sampled runtime p50 96 s を単一 CircleCI job と仮定した場合:
-  small 約8 credits、medium 約16、large 約32。install/cache/image 差は未計測。
+- Scripts Tests の Linux representative runtime 105 s を単一 CircleCI job と仮定した場合:
+  small 約9 credits、medium 約18、large 約35。install/cache/image 差は未計測。
 - GHA `Scripts Tests` 130 workflow runsを同じ1 jobへ単純写像した場合:
-  p50 96 s → small 約1,040、medium 約2,080、large 約4,160 credits/7日。
-  これは migration cost の見積りではなく、matrix/取消し/trigger 差を無視した
-  上限寄りの scenario である。
+  105 s → small 約1,138、medium 約2,275、large 約4,550 credits/7日。
+  これは migration cost の見積りでも上限でもなく、matrix/取消し/trigger、retry、
+  CircleCI queue/cache 差を無視した illustrative scenario である。
 - Free organization の included allotment は network 1 GB、storage 2 GB-month。
   network/storage 超過と self-hosted runner の network は別料金要素で、cloud Docker
   の network bytes が0 creditsでも bytes の計測自体は必要。cache hit/miss、image
@@ -113,8 +159,8 @@ plan settings、billing は確認できない。
 
 未計測・未確定:
 
-- 30日 run metadata の date-split 収集は別 checkpoint で進行中。30日 jobs 全件は
-  API budget 上できないため、7日代表 sample と混同しない。収集完了値は
+- 30日 run metadata の date-split 収集は完了した。30日 jobs 全件は API budget 上
+  できないため、7日代表 sample と混同しない。収集完了値は
   2026-11-09T00:00:00Z–2026-12-08T23:59:59Z の 11,892 runs、115 workflows、
   API errors 0 である（12月8日は取得時点までの partial day）。
 - CircleCI Linux 実測、同一 SHA checkout、test count/skip、credit/network/storage、
