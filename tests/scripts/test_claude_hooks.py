@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -119,6 +121,55 @@ def _json_out(proc: subprocess.CompletedProcess[str]) -> dict | None:
     return json.loads(out) if out else None
 
 
+def _path_key(value: str | Path) -> str:
+    """Compare native Windows and Git Bash spellings of the same path."""
+    path = str(value).replace("\\", "/")
+    drive = re.match(r"^([A-Za-z]):(.*)$", path)
+    if drive:
+        path = f"/{drive.group(1).lower()}{drive.group(2)}"
+    return posixpath.normpath(path).casefold()
+
+
+def _same_path(actual: str, expected: str | Path) -> bool:
+    return _path_key(actual) == _path_key(expected)
+
+
+def _endswith_path(actual: str, expected: str | Path) -> bool:
+    normalized = actual.replace("\\", "/").casefold()
+    return any(normalized.endswith(form) for form in _path_forms(expected))
+
+
+def _path_forms(value: str | Path) -> set[str]:
+    raw = str(value).replace("\\", "/").casefold()
+    forms = {raw, _path_key(value)}
+    drive = re.match(r"^([a-z]):(.*)$", raw)
+    if drive:
+        forms.add(f"{drive.group(1)}{drive.group(2)}")
+    posix_drive = re.match(r"^/([a-z])/(.*)$", raw)
+    if posix_drive:
+        forms.add(f"{posix_drive.group(1)}:/{posix_drive.group(2)}")
+        forms.add(f"{posix_drive.group(1)}/{posix_drive.group(2)}")
+    return forms
+
+
+def _contains_path(text: str, expected: str | Path) -> bool:
+    normalized = text.replace("\\", "/").casefold()
+    return any(form in normalized for form in _path_forms(expected))
+
+
+@pytest.mark.parametrize(
+    ("actual", "expected"),
+    [
+        (r"C:\Users\runner\repo\wt", "/c/Users/runner/repo/wt"),
+        ("C:/Users/runner/repo/wt", r"C:\Users\runner\repo\wt"),
+    ],
+)
+def test_path_comparison_accepts_windows_and_git_bash_spellings(actual, expected):
+    assert _same_path(actual, expected)
+    assert _endswith_path(f"uv run {actual}", expected)
+    assert _contains_path(f"checkout: {actual}", expected)
+
+
 # --------------------------------------------------------------------------
 # stop-warn-uncommitted.sh
 # --------------------------------------------------------------------------
@@ -143,7 +194,7 @@ def test_stop_warns_about_changes_in_the_worktree_it_runs_in(repos):
     assert out is not None, f"worktree change was missed: {proc.stdout!r} {proc.stderr!r}"
     assert out["decision"] == "block"
     assert "wt_change.txt" in out["reason"]
-    assert str(wt) in out["reason"]
+    assert _contains_path(out["reason"], wt)
 
 
 def test_stop_ignores_main_checkout_changes_when_working_in_a_worktree(repos):
@@ -214,7 +265,10 @@ def fake_uv(tmp_path: Path) -> tuple[dict[str, str], Path]:
     bindir.mkdir()
     log = tmp_path / "uv.log"
     uv = bindir / "uv"
-    uv.write_text('#!/usr/bin/env bash\nprintf \'%s\\t%s\\n\' "$PWD" "$*" >> "$UV_LOG"\n')
+    uv.write_text(
+        '#!/usr/bin/env bash\nprintf \'%s\\t%s\\n\' "$PWD" "$*" >> "$UV_LOG"\n',
+        newline="\n",
+    )
     uv.chmod(0o755)
     env = {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", "UV_LOG": str(log)}
     return env, log
@@ -252,8 +306,8 @@ def test_ruff_runs_in_the_worktree_that_holds_the_file(repos, fake_uv):
     calls = _uv_calls(log)
     assert calls, "ruff was not run"
     for pwd, args in calls:
-        assert pwd == str(wt), f"ran in {pwd}, not in the worktree"
-        assert args.endswith(str(target))
+        assert _same_path(pwd, wt), f"ran in {pwd}, not in the worktree"
+        assert _endswith_path(args, target)
 
 
 def test_ruff_resolves_a_relative_path_against_cwd_not_the_main_checkout(repos, fake_uv):
@@ -267,8 +321,8 @@ def test_ruff_resolves_a_relative_path_against_cwd_not_the_main_checkout(repos, 
     calls = _uv_calls(log)
     assert calls, "ruff was not run"
     for pwd, args in calls:
-        assert pwd == str(wt)
-        assert args.endswith(str(target)), f"formatted the wrong file: {args}"
+        assert _same_path(pwd, wt)
+        assert _endswith_path(args, target), f"formatted the wrong file: {args}"
 
 
 def test_ruff_runs_in_the_main_checkout_for_its_files(repos, fake_uv):
@@ -279,8 +333,8 @@ def test_ruff_runs_in_the_main_checkout_for_its_files(repos, fake_uv):
     run_hook(RUFF, _edit_payload(str(target), wt), project_dir=main, extra_env=env)
 
     calls = _uv_calls(log)
-    assert [c[0] for c in calls] == [str(main), str(main)]
-    assert all(args.endswith(str(target)) for _pwd, args in calls)
+    assert [_path_key(c[0]) for c in calls] == [_path_key(main), _path_key(main)]
+    assert all(_endswith_path(args, target) for _pwd, args in calls)
 
 
 @pytest.mark.parametrize("rel", ["src/python/notes.md", "scripts/foo.py"])
