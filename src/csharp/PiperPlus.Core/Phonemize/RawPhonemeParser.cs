@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using PiperPlus.Core.Mapping;
@@ -38,9 +39,17 @@ public static class RawPhonemeParser
     /// <list type="number">
     ///   <item>Direct lookup in <paramref name="phonemeIdMap"/> (handles single-char
     ///         tokens and pre-mapped PUA characters).</item>
+    ///   <item><c>"pau"</c> (OpenJTalk's pause) is read as <c>"_"</c>.</item>
     ///   <item>PUA mapping via <see cref="OpenJTalkToPiperMapping.TokenToChar"/>
-    ///         (handles multi-character names such as <c>"a:"</c> or <c>"N_ng"</c>).</item>
-    ///   <item>If neither resolves, the token is skipped with a warning log.</item>
+    ///         (handles multi-character names such as <c>"a:"</c> or <c>"N_ng"</c>),
+    ///         when the model has that PUA symbol.</item>
+    ///   <item>Otherwise a token of several codepoints is split, with a warning,
+    ///         and each codepoint is looked up on its own; a codepoint the
+    ///         model lacks is skipped with a warning. The PUA table holds every
+    ///         language's tokens, so a 6lang model given <c>"iː"</c> (the Swedish
+    ///         U+E059) reads <c>"i"</c> and <c>"ː"</c>, as its English G2P emits
+    ///         them. Same rule as the C++ <c>parsePhonemeString()</c> (Issue #1011,
+    ///         #1014).</item>
     /// </list>
     /// </para>
     /// </summary>
@@ -73,31 +82,92 @@ public static class RawPhonemeParser
             //    and pre-encoded PUA characters ("\uE000" etc.) passed directly.
             if (phonemeIdMap.TryGetValue(token, out var ids))
             {
-                foreach (var id in ids)
-                {
-                    result.Add(id);
-                }
-
+                AddAll(result, ids);
                 continue;
             }
 
-            // 2. Multi-char token -> PUA mapping (e.g. "a:" -> '\uE000', "N_m" -> '\uE019')
+            // 2. OpenJTalk's pause marker.
+            if (token == "pau" && phonemeIdMap.TryGetValue("_", out var padIds))
+            {
+                AddAll(result, padIds);
+                continue;
+            }
+
+            // 3. Multi-char token -> PUA mapping (e.g. "a:" -> '\uE000', "N_m" -> '\uE019'),
+            //    when the model has that PUA symbol.
             //    MapToken returns a cached string (no allocation) when the token is known.
             var mapped = OpenJTalkToPiperMapping.MapToken(token);
-            if (!ReferenceEquals(mapped, token) && phonemeIdMap.TryGetValue(mapped, out var puaIds))
+            bool isPuaToken = !ReferenceEquals(mapped, token);
+            if (isPuaToken && phonemeIdMap.TryGetValue(mapped, out var puaIds))
             {
-                foreach (var id in puaIds)
-                {
-                    result.Add(id);
-                }
-
+                AddAll(result, puaIds);
                 continue;
             }
 
-            // 3. Unknown token -- warn and skip.
-            logger.LogWarning("Raw phoneme parser: unknown token '{Token}' (skipped)", token);
+            // 4. Split into codepoints and look each up, rather than drop the token.
+            //    pua.json matches tokens of every language ("iː" is the Swedish
+            //    U+E059), so a model without that symbol gets the characters.
+            int codepointCount = CountCodepoints(token);
+            if (codepointCount == 1)
+            {
+                logger.LogWarning("Raw phoneme parser: unknown token '{Token}' (skipped)", token);
+                continue;
+            }
+
+            if (isPuaToken)
+            {
+                logger.LogWarning(
+                    "Raw phoneme parser: phoneme '{Token}' (U+{Codepoint:X4}) is not in the model's " +
+                    "phoneme_id_map; reading it as {Count} separate symbols",
+                    token,
+                    (int)mapped[0],
+                    codepointCount);
+            }
+            else
+            {
+                logger.LogWarning(
+                    "Raw phoneme parser: phoneme '{Token}' is not a known multi-character phoneme; " +
+                    "reading it as {Count} separate symbols",
+                    token,
+                    codepointCount);
+            }
+
+            foreach (Rune rune in token.EnumerateRunes())
+            {
+                string symbol = rune.ToString();
+                if (phonemeIdMap.TryGetValue(symbol, out var runeIds))
+                {
+                    AddAll(result, runeIds);
+                }
+                else
+                {
+                    logger.LogWarning(
+                        "Raw phoneme parser: unknown symbol '{Symbol}' in '{Token}' (skipped)",
+                        symbol,
+                        token);
+                }
+            }
         }
 
         return result.ToArray();
+    }
+
+    private static void AddAll(List<long> result, int[] ids)
+    {
+        foreach (var id in ids)
+        {
+            result.Add(id);
+        }
+    }
+
+    private static int CountCodepoints(string token)
+    {
+        int count = 0;
+        foreach (Rune _ in token.EnumerateRunes())
+        {
+            count++;
+        }
+
+        return count;
     }
 }
