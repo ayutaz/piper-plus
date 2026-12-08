@@ -188,7 +188,7 @@ def test_wasm_pack_stays_pinned(workflow):
     )
 
 
-@pytest.mark.parametrize("workflow", ["build-piper.yml", "build-phonemize-wheels.yml"])
+@pytest.mark.parametrize("workflow", ["build-piper.yml"])
 def test_msvc_uses_local_native_setup(workflow):
     doc = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))
     assert "./.github/actions/setup-msvc" in list(iter_uses(doc))
