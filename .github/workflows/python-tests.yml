@@ -179,17 +179,18 @@ jobs:
         python -m pip install --upgrade pip setuptools wheel
         pip install --no-cache-dir uv
         cd src/python
-        # Windows では training / inference テストを実行しない (下記 "Run unit tests (Windows)"
-        # で `-m "unit and not training and not benchmark and not inference"` で除外済み) ため、
-        # train extras (PyTorch + Lightning 等) はインストール不要。
-        # 加えて Python 3.13 では PyTorch 等の wheel 可用性が wheel cache に依存しがちで、
-        # Windows × 3.13 で source build に落ちると失敗しやすい。 [test,inference] に絞る:
-        # - test: pytest / coverage / mypy 等の test 基盤
-        # - inference: onnxruntime + soundfile (piper_plus.engine が `import onnxruntime`
-        #   を最上位で行うため、 unit テストでも collection 時に必要。 PyTorch は含まない)
-        # それでも torch を直接 import するテストファイルは下記 "Run unit tests (Windows)"
-        # の `--ignore` で collection 自体をスキップする。
-        uv pip install --system -e "g2p[all]" -e ".[test,inference]"
+        # Keep the Windows unit subset small, but install the CPU training
+        # runtime needed by test_compile_resume_order.py. That test imports
+        # torch at module scope and must run on every Windows job instead of
+        # becoming a collection-time skip. Other heavyweight training files
+        # remain explicitly ignored below.
+        uv pip install --system `
+          -e "g2p[all]" -e ".[test,inference]" `
+          "pytorch-lightning>=2.4.0" "torchmetrics>=1.9.0" `
+          "tensorboard>=2.21.0" "librosa>=0.11.0" "soundfile>=0.12"
+        uv pip install --system --only-binary=:all: `
+          --index-url https://download.pytorch.org/whl/cpu `
+          "torch==2.11.0" "torchaudio==2.11.0"
 
     - name: Install Python dependencies (Unix)
       if: runner.os != 'Windows'
@@ -215,11 +216,9 @@ jobs:
       shell: pwsh
       run: |
         cd src/python
-        # Windows では PyTorch を入れない (上記 "Install Python dependencies (Windows)" 参照)。
-        # 下記テストファイルは module top-level で `import torch` するため、
-        # マーカーで除外する前の pytest collection 段階で ImportError を起こす。
-        # collection 時点で `--ignore` してスキップする (実質的に
-        # `-m "not training and not inference"` と同じ集合を除外)。
+        # Only the explicitly heavyweight export / parity / WavLM files stay
+        # ignored. test_compile_resume_order.py is intentionally collected and
+        # executed with the CPU training dependencies installed above.
         pytest tests/ -v --tb=short -m "unit and not training and not benchmark and not inference" `
           --no-cov `
           --ignore=tests/test_export_onnx.py `
