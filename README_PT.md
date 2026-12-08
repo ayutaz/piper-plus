@@ -44,7 +44,7 @@ Sistema neural de texto para fala (TTS) rápido e de alta qualidade. Utiliza a a
 ## Benchmark
 
 > **Ambiente de medição**: Intel Xeon E5-2650 v4 @ 2.20GHz / 48 núcleos / Linux x86_64 / Python 3.12 / ONNX Runtime 1.24
-> **Texto de teste**: "Hello, how are you doing today?" (inglês, 25 fonemas)
+> **Entrada**: 22 IDs de fonemas fixos (tabela histórica somente ONNX)
 > **Parâmetros de medição**: 5 execuções de aquecimento / 30 execuções medidas (intra-op threads = auto)
 > **Modelos utilizados**:
 >
@@ -52,7 +52,7 @@ Sistema neural de texto para fala (TTS) rápido e de alta qualidade. Utiliza a a
 > - Piper original: `en_US-lessac-medium` (rhasspy/piper-voices v1.0.0)
 > - sherpa-onnx: `vits-piper-en_US-amy-low` (release k2-fsa)
 >
-> **Reprodução**: `uv run python scripts/benchmark.py --model <model.onnx> --config <config.json> --language en --text "Hello, how are you doing today?" --n-warmup 5 --n-runs 30 --format markdown`
+> **Reprodução**: `uv run python scripts/benchmark.py --model <model.onnx> --config <config.json> --language en --n-warmup 5 --n-runs 30 --format markdown`. Esta tabela mede a inferência ONNX com 22 IDs de fonemas fixos. Para modelos compatíveis com o runtime Python do Piper Plus, adicione `--text "Hello, how are you doing today?"` para medir o caminho de texto real. O modo de texto informa separadamente o carregamento do modelo, o primeiro áudio, P50/P95 aquecidos, a duração do áudio e o pico de memória.
 
 | Sistema | RTF ↓ | Latency P50 (ms) | Tamanho (MB) | RAM (MB) | Inicialização (ms) | Parâmetros | Idiomas | Licença |
 |---------|-------|------------------|-----------|---------|-------------|----------|--------|----------|
@@ -63,7 +63,7 @@ Sistema neural de texto para fala (TTS) rápido e de alta qualidade. Utiliza a a
 | Kokoro-82M † | 0.12 | — | 320 | 450 | 800 | — | 1 | Apache-2.0 |
 | eSpeak-NG † | 0.001 | — | 2 | 15 | 10 | — | 100+ | GPL-3.0 |
 
-> **Nota**: RTF (Real-Time Factor) — quanto menor, mais rápido. `Latency P50` é a mediana de uma inferência única e mede diretamente a "responsividade real". Com o decodificador unificado MB-iSTFT, o piper-plus alcança a menor Latency P50, de 27 ms (-23% em relação aos 35 ms do Piper original e -49% em relação aos 53 ms do sherpa-onnx), com um modelo de apenas 38 MB, entre os menores. Em comparação com a versão anterior do piper-plus baseada em HiFi-GAN (P50 de 43,3 ms), a melhoria é de -38%.
+> **Nota**: RTF (Real-Time Factor) — quanto menor, mais rápido. A `Latency P50` da tabela é a mediana de uma inferência ONNX com 22 IDs de fonemas fixos, e não a latência de ponta a ponta para texto real. Com o decodificador unificado MB-iSTFT, o piper-plus alcança a menor Latency P50, de 27 ms (-23% em relação aos 35 ms do Piper original e -49% em relação aos 53 ms do sherpa-onnx), com um modelo de apenas 38 MB, entre os menores. Em comparação com a versão anterior do piper-plus baseada em HiFi-GAN (P50 de 43,3 ms), a melhoria é de -38%.
 >
 > As linhas marcadas com **†** não foram medidas novamente neste PR (`piper1-gpl` usa a mesma arquitetura e o mesmo formato ONNX do Piper original, portanto deve ficar próximo da linha do Piper original; `Kokoro-82M` tem outra arquitetura e `eSpeak-NG` é uma CLI não neural, de modo que nenhum dos dois se encaixa no contrato de tensores do `scripts/benchmark.py` e exigiriam um harness separado). Esses valores são da medição anterior (Apple M2 Max).
 

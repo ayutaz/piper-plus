@@ -65,7 +65,7 @@ jobs:
           cargo test --locked --manifest-path src/rust/Cargo.toml -p piper-plus --features onnx --lib segments::tests
           cargo test --locked --manifest-path src/rust/Cargo.toml -p piper-plus-cli
           echo "CLI=$PWD/src/rust/target/debug/piper-plus-cli" >> "$GITHUB_ENV"
-      - uses: actions/setup-go@v5.6.0
+      - uses: actions/setup-go@v6.4.0
         if: matrix.runtime == 'go'
         with:
           go-version-file: src/go/go.mod

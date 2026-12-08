@@ -66,7 +66,7 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: actions/dependency-review-action@v4.9.0
+      - uses: actions/dependency-review-action@v5.0.1
         with:
           fail-on-severity: high
           comment-summary-in-pr: on-failure
@@ -183,7 +183,7 @@ jobs:
       # 緑になる (silent false-negative)。 pin は他 workflow と同じ v6.8.0。
       # `with: python-version:` は付けない (uv が独自に interpreter を用意して
       # 上の setup-python と二重化するため。 PATH 上の 3.13 を拾わせる)。
-      - uses: astral-sh/setup-uv@v6.8.0
+      - uses: astral-sh/setup-uv@v8.1.0
       - name: Install pip-audit
         run: pip install pip-audit
       - name: Check dependency security floors
@@ -355,7 +355,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: actions/setup-go@v5.6.0
+      - uses: actions/setup-go@v6.4.0
         with:
           go-version: "1.26"
           cache-dependency-path: src/go/go.sum
@@ -460,7 +460,7 @@ jobs:
           severity: "CRITICAL,HIGH"
           ignore-unfixed: true
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3.12.0
+        uses: docker/setup-buildx-action@v4.4.1
       # python-inference は CUDA base で、 build 中に runner の disk を圧迫する
       # (trivy-container-scan.yml の scan job と同じ軽量 cleanup)。
       - name: Free up disk space (light cleanup)

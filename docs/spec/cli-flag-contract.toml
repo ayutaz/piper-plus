@@ -21,7 +21,7 @@
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-05-13"
+last_updated = "2026-12-08"
 canonical_source = "scripts/check_cli_flag_parity.py"
 applies_to = ["python_runtime", "python_train", "rust", "go", "csharp", "cpp"]
 forward_compat_policy = "strict"
@@ -83,6 +83,15 @@ runtimes = "common"
 
 [[flags]]
 flag = "phoneme-silence"
+runtimes = "common"
+
+# Text-input language. Python runtime added it in #1006; the other CLIs had
+# it already. All five resolve the code through the model's language_id_map
+# (C++ and Python also accept a numeric id). Note the substring match is weak
+# for this name ("language" appears in unrelated code); the Python CLI's
+# behaviour is pinned by src/python_run/tests/test_cli_language.py.
+[[flags]]
+flag = "language"
 runtimes = "common"
 
 [[flags]]

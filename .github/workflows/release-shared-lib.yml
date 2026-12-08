@@ -183,7 +183,7 @@ jobs:
       - name: Upload artifact
         # PR では smoke build のみで artifact は捨てる (release 用ではない)。
         if: steps.skip_check.outputs.skip != 'true' && github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: ${{ matrix.artifact }}
           path: ${{ github.workspace }}/${{ matrix.artifact }}.${{ matrix.archive_ext }}
@@ -221,7 +221,7 @@ jobs:
           CUDA_VISIBLE_DEVICES="" uv run python "${FIXTURE_DIR}/build_fixture.py"
           ls -la "${FIXTURE_DIR}"
       - name: Upload fixture
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: mb-istft-speaker-embedding-fixture
           path: ${{ env.FIXTURE_DIR }}/model.onnx*
@@ -312,21 +312,20 @@ jobs:
           fi
           echo "Version: $TAG"
 
-      - name: Download ONNX Runtime iOS (Microsoft CDN)
+      - name: Download ONNX Runtime iOS (official Microsoft NuGet)
         env:
-          # ORT 1.20.0 sha256 (verified 2026-05-09, Content-Length: 44,218,716)
-          # Source: https://download.onnxruntime.ai/pod-archive-onnxruntime-c-1.20.0.zip
-          # Note: This zip is shared with CocoaPods/SPM — Microsoft breaking it
-          # would also break those channels, providing a strong invariant.
-          # See docs/reference/ios-shared-lib.md §2.1 for details.
-          ORT_IOS_SHA256: "50891a8aadd17d4811acb05ed151ba6c394129bb3ab14e843b0fc83a48d450ff"
+          # Official Microsoft.ML.OnnxRuntime 1.20.0 package hashes.
+          ORT_NUGET_SHA512: "f12216976b3762ddb49c98c18ed7447553684465a6cef9e02d115707dcaa0daa6c226c7692071e44466a29211c9404e4388996f441cb357d26064cc6cb304321"
+          ORT_IOS_SHA256: "d92cacf2ec95cddff5b4b87695b7772563cba0de6cfa28c81627ed2a8f9c399c"
         run: |
           set -euo pipefail
-          PRIMARY_URL="https://download.onnxruntime.ai/pod-archive-onnxruntime-c-${ONNXRUNTIME_VERSION}.zip"
+          NUGET_URL="https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ONNXRUNTIME_VERSION}/microsoft.ml.onnxruntime.${ONNXRUNTIME_VERSION}.nupkg"
 
-          curl -L --fail --retry 3 -o onnxruntime-ios.zip "${PRIMARY_URL}"
+          curl -L --fail --retry 3 -o onnxruntime.nupkg "${NUGET_URL}"
+          echo "${ORT_NUGET_SHA512}  onnxruntime.nupkg" | sha512sum -c -
+          unzip -p onnxruntime.nupkg runtimes/ios/native/onnxruntime.xcframework.zip > onnxruntime-ios.zip
 
-          # sha256 verification (reproducibility + supply chain minimum)
+          # Verify the nested official xcframework archive.
           ACTUAL_SHA256=$(shasum -a 256 onnxruntime-ios.zip | awk '{print $1}')
           echo "Expected sha256: ${ORT_IOS_SHA256}"
           echo "Actual   sha256: ${ACTUAL_SHA256}"
@@ -526,7 +525,7 @@ jobs:
           fi
 
       - name: Upload slice artifact (for xcframework assembly)
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: piper-plus-slice-${{ matrix.slice }}
           path: slice-out
@@ -553,7 +552,7 @@ jobs:
 
       - name: Upload M1-compat artifact (device slice only)
         if: matrix.slice == 'ios-arm64'
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: libpiper_plus-ios-arm64
           path: libpiper_plus-ios-arm64.tar.gz
@@ -649,7 +648,7 @@ jobs:
           shasum -a 256 libpiper_plus-ios.xcframework.zip
 
       - name: Upload xcframework artifact
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: libpiper_plus-ios-xcframework
           path: libpiper_plus-ios.xcframework.zip
@@ -703,7 +702,7 @@ jobs:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache cargo registry
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         with:
           path: |
             ~/.cargo/registry
@@ -714,7 +713,7 @@ jobs:
             g2p-apple-${{ matrix.slice }}-
 
       - name: Cache cbindgen
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         id: cbindgen-cache
         with:
           path: ~/.cargo/bin/cbindgen
@@ -819,7 +818,7 @@ jobs:
           ls -la g2p-slice-out/lib g2p-slice-out/include
 
       - name: Upload G2P slice artifact
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: piper-plus-g2p-slice-${{ matrix.slice }}
           path: src/rust/g2p-slice-out/
@@ -919,7 +918,7 @@ jobs:
           shasum -a 256 libpiper_plus_g2p-apple.xcframework.zip
 
       - name: Upload xcframework artifact
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: libpiper_plus_g2p-apple-xcframework
           path: libpiper_plus_g2p-apple.xcframework.zip
@@ -966,8 +965,9 @@ jobs:
 
       - name: Download ONNX Runtime Android
         run: |
-          curl -L -o onnxruntime-android.aar \
-            "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${ONNXRUNTIME_VERSION}/onnxruntime-android-${ONNXRUNTIME_VERSION}.aar"
+          curl --fail --show-error --location --retry 5 --retry-delay 2 --retry-all-errors \
+            -o onnxruntime-android.aar \
+            "https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${ONNXRUNTIME_VERSION}/onnxruntime-android-${ONNXRUNTIME_VERSION}.aar"
           unzip -q onnxruntime-android.aar -d onnxruntime-android
           # Prepare ORT directory structure for CMake
           mkdir -p ort-android/lib ort-android/include
@@ -1075,7 +1075,7 @@ jobs:
           tar -czf "${{ github.workspace }}/libpiper_plus-android-${{ matrix.abi }}.tar.gz" .
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: libpiper_plus-android-${{ matrix.abi }}
           path: libpiper_plus-android-${{ matrix.abi }}.tar.gz
@@ -1292,7 +1292,7 @@ jobs:
             artifacts/**/*.zip
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2.6.2
+        uses: softprops/action-gh-release@v3.0.5
         with:
           files: |
             artifacts/**/*.tar.gz

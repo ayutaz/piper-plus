@@ -28,7 +28,7 @@ with ONNX Runtime inference via [yalue/onnxruntime_go](https://github.com/yalue/
 ## Requirements / 必要要件
 
 - **Go 1.26+**
-- **ONNX Runtime shared library** (download from [GitHub releases](https://github.com/microsoft/onnxruntime/releases))
+- **ONNX Runtime shared library** (see the [official ONNX Runtime installation guidance](https://onnxruntime.ai/docs/install/))
   - Linux: `libonnxruntime.so`
   - macOS: `libonnxruntime.dylib`
   - Windows: `onnxruntime.dll`

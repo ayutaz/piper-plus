@@ -39,15 +39,14 @@ GitHub Releases に上がっていない**。これが本対応の最大の優�
 
 ### 2.1 ORT 取得経路
 
-Microsoft 公式 CDN から CocoaPods/SPM 共用 zip を取得する:
+公式 Microsoft.ML.OnnxRuntime NuGet パッケージから iOS xcframework payload を取得する:
 
 ```text
-https://download.onnxruntime.ai/pod-archive-onnxruntime-c-${ONNXRUNTIME_VERSION}.zip
+https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ONNXRUNTIME_VERSION}/microsoft.ml.onnxruntime.${ONNXRUNTIME_VERSION}.nupkg
 ```
 
-- **正当性:** `onnxruntime-swift-package-manager` の `Package.swift` が
-  `binaryTarget(url:)` でこの URL を指している。Microsoft が壊すと
-  CocoaPods/SPM が連動して壊れるため、強い不変条件として機能する。
+- **正当性:** NuGet は Microsoft の公式配布元であり、パッケージ内の
+  `runtimes/ios/native/onnxruntime.xcframework.zip` を SHA-256 検証できる。
 - **検証 (2026-05-04):** 1.17.0 / 1.20.0 / 1.22.0 とも HTTP 200 OK (40〜49 MB)。
 - **sha256 (1.17.0):** `1623e1150507d9e50554e3d3e5cf9abf75e1bfd8324b74a602acfe45343db871` (40,771,813 bytes、参考)
 - **sha256 (1.20.0、現用):** `50891a8aadd17d4811acb05ed151ba6c394129bb3ab14e843b0fc83a48d450ff` (44,218,716 bytes、検証 2026-05-09、Issue #383 follow-up で 1.17.0 から昇格)
@@ -145,7 +144,7 @@ build-ios:
       run: |
         curl -L --fail \
           -o ort.zip \
-          "https://download.onnxruntime.ai/pod-archive-onnxruntime-c-${ONNXRUNTIME_VERSION}.zip"
+          "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ONNXRUNTIME_VERSION}/microsoft.ml.onnxruntime.${ONNXRUNTIME_VERSION}.nupkg"
         unzip -q ort.zip -d ort
         # slice に対応する onnxruntime.framework + Headers を抽出
     - name: Configure CMake (per slice)
@@ -190,7 +189,7 @@ unzip libpiper_plus-ios-*.xcframework.zip
 iOS 行を更新:
 
 ```markdown
-| iOS | 1.20.0 | xcframework (Microsoft CDN: download.onnxruntime.ai) |
+| iOS | 1.20.0 | xcframework (official Microsoft.ML.OnnxRuntime NuGet package) |
 ```
 
 ---
@@ -234,11 +233,11 @@ Plan A の xcframework ビルドロジック (`xcodebuild -create-xcframework`) 
 - Issue #377: <https://github.com/ayutaz/piper-plus/issues/377>
 - Failed v1.12.0 run: <https://github.com/ayutaz/piper-plus/actions/runs/25304553360>
 - ONNX Runtime iOS Build Docs: <https://onnxruntime.ai/docs/build/ios.html>
-- ONNX Runtime SPM Repo: <https://github.com/microsoft/onnxruntime-swift-package-manager>
+- ONNX Runtime installation docs: <https://onnxruntime.ai/docs/install/>
 - 業界事例 (sherpa-onnx): <https://github.com/k2-fsa/sherpa-onnx/blob/master/.github/workflows/build-xcframework.yaml>
 - 業界事例 (whisper.cpp): <https://github.com/ggml-org/whisper.cpp/blob/master/build-xcframework.sh>
 - 業界事例 (VOICEVOX/onnxruntime-builder): <https://github.com/VOICEVOX/onnxruntime-builder/releases>
-- ORT issue #21181 (CocoaPods archive zip 欠番): <https://github.com/microsoft/onnxruntime/issues/21181>
+- ONNX Runtime iOS build docs: <https://onnxruntime.ai/docs/build/ios.html>
 
 ---
 

@@ -80,7 +80,7 @@ jobs:
       # Python environment: `cyclonedx-py environment` on a bare runner only
       # listed cyclonedx-py's own dependencies.
       - if: ${{ !cancelled() }}
-        uses: astral-sh/setup-uv@v6.8.0
+        uses: astral-sh/setup-uv@v8.1.0
         with:
           python-version: '3.13'
 
@@ -105,7 +105,7 @@ jobs:
           sbom piper-plus-g2p src/python/g2p/pyproject.toml sbom-python-g2p.cyclonedx.json --extra all
 
       - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: sbom-python
           path: |
@@ -139,7 +139,7 @@ jobs:
           done
 
       - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: sbom-rust
           path: src/rust/*/*.cdx.json
@@ -150,7 +150,7 @@ jobs:
       # 4) Go module SBOM (cyclonedx-gomod)
       # --------------------------------------------------------------
       - if: ${{ !cancelled() }}
-        uses: actions/setup-go@v5.6.0
+        uses: actions/setup-go@v6.4.0
         with:
           go-version-file: src/go/go.mod
           cache-dependency-path: src/go/go.sum
@@ -172,7 +172,7 @@ jobs:
           jq -e '(.components | length) > 0' ../../sbom-go.cyclonedx.json > /dev/null
 
       - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: sbom-go
           path: sbom-go.cyclonedx.json
@@ -200,7 +200,7 @@ jobs:
           jq -e '(.components | length) > 0' sbom-csharp.cyclonedx.json > /dev/null
 
       - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: sbom-csharp
           path: sbom-csharp.cyclonedx.json
@@ -242,7 +242,7 @@ jobs:
           jq -e '(.components | length) > 0' ../../../sbom-npm-openjtalk.cyclonedx.json > /dev/null
 
       - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: sbom-npm
           path: |
@@ -261,7 +261,7 @@ jobs:
     runs-on: ubuntu-24.04
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
-      - uses: actions/download-artifact@v6.0.0
+      - uses: actions/download-artifact@v8.0.1
         with:
           path: ./sbom-artifacts
 

@@ -43,7 +43,7 @@ def test_canonical_names_pass_through(cts):
 def test_allowlist_filters_known_false_positives(cts):
     allow = cts.load_allowlist(ALLOWLIST)
     suspects = cts.classify(
-        [("pypi", "piper-phonemize"), ("pypi", "piper")],
+        [("pypi", "piper-text-utils"), ("pypi", "piper")],
         allowlist=allow,
     )
     assert suspects == []

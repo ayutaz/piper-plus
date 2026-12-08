@@ -15,6 +15,7 @@ import copy
 import json
 import os
 from pathlib import Path
+from unittest.mock import patch
 
 import onnxruntime
 import pytest
@@ -64,6 +65,7 @@ class TestSessionConstants:
         opts = create_session_options(intra_op_threads=2, inter_op_threads=1)
         assert opts.inter_op_num_threads == contract["session"]["inter_op_threads"]
 
+    @patch("sys.platform", "linux")
     def test_session_options_intra_threads_capped_to_max(self, contract: dict) -> None:
         # Asking for 100 must be capped to MAX_INTRA_THREADS via env var.
         env_save = os.environ.get("PIPER_PLUS_INTRA_THREADS")
@@ -77,7 +79,9 @@ class TestSessionConstants:
             else:
                 os.environ["PIPER_PLUS_INTRA_THREADS"] = env_save
 
-    def test_session_options_memory_arena_and_pattern_enabled(self, contract: dict) -> None:
+    def test_session_options_memory_arena_and_pattern_enabled(
+        self, contract: dict
+    ) -> None:
         opts = create_session_options(intra_op_threads=2)
         assert contract["session"]["enable_cpu_mem_arena"] is True
         assert contract["session"]["enable_memory_pattern"] is True
@@ -211,8 +215,7 @@ class TestSchemaV2ForwardCompat:
             == contract["session"]["graph_optimization_level"]
         )
         assert (
-            loaded["warmup"]["phoneme_length"]
-            == contract["warmup"]["phoneme_length"]
+            loaded["warmup"]["phoneme_length"] == contract["warmup"]["phoneme_length"]
         )
         assert (
             loaded["cache"]["sentinel_extension"]
@@ -240,7 +243,12 @@ class TestSchemaV2ForwardCompat:
         # All four known sections are present.
         assert set(loaded) == {"session", "warmup", "cache", "env_vars"}
         # Unknown top-level keys are dropped (not surfaced).
-        for forbidden in ("metadata", "runtime_overrides", "telemetry", "schema_version"):
+        for forbidden in (
+            "metadata",
+            "runtime_overrides",
+            "telemetry",
+            "schema_version",
+        ):
             assert forbidden not in loaded
 
     def test_load_contract_with_schema_version_3(

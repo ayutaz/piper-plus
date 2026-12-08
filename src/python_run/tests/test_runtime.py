@@ -311,9 +311,7 @@ def test_runtime_cache_lost_rename_race_does_not_fail_the_load(tmp_path, monkeyp
     _, side_effect = _fake_session_writing_its_target(written)
 
     with (
-        patch(
-            "piper_plus.voice.onnxruntime.InferenceSession", side_effect=side_effect
-        ),
+        patch("piper_plus.voice.onnxruntime.InferenceSession", side_effect=side_effect),
         patch("piper_plus.voice.os.replace", side_effect=OSError("denied")),
     ):
         session = _load_session_inline(str(model), use_cuda=False)
@@ -321,3 +319,93 @@ def test_runtime_cache_lost_rename_race_does_not_fail_the_load(tmp_path, monkeyp
     assert session is not None
     assert not (tmp_path / "model.cpu.opt.onnx.ok").exists()
     assert not Path(written[0]).exists()
+
+
+@pytest.mark.unit
+def test_runtime_session_allows_eight_threads_on_macos_arm64(tmp_path, monkeypatch):
+    """The standalone voice loader accepts the Apple Silicon opt-in."""
+    monkeypatch.setenv("PIPER_PLUS_INTRA_THREADS", "8")
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"dummy")
+    captured = {}
+
+    def side_effect(path, sess_options=None, providers=None):
+        captured["options"] = sess_options
+        return MagicMock()
+
+    with (
+        patch("sys.platform", "darwin"),
+        patch("platform.machine", return_value="arm64"),
+        patch("piper_plus.voice.onnxruntime.InferenceSession", side_effect=side_effect),
+    ):
+        _load_session_inline(str(model), use_cuda=False)
+
+    assert captured["options"].intra_op_num_threads == 8
+
+
+@pytest.mark.unit
+def test_runtime_session_clamps_macos_arm64_threads_to_eight(tmp_path, monkeypatch):
+    """The standalone loader clamps an oversized Apple Silicon opt-in."""
+    monkeypatch.setenv("PIPER_PLUS_INTRA_THREADS", "12")
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"dummy")
+    captured = {}
+
+    def side_effect(path, sess_options=None, providers=None):
+        captured["options"] = sess_options
+        return MagicMock()
+
+    with (
+        patch("sys.platform", "darwin"),
+        patch("platform.machine", return_value="arm64"),
+        patch("piper_plus.voice.onnxruntime.InferenceSession", side_effect=side_effect),
+    ):
+        _load_session_inline(str(model), use_cuda=False)
+
+    assert captured["options"].intra_op_num_threads == 8
+
+
+@pytest.mark.unit
+def test_runtime_session_keeps_four_thread_cap_for_cuda_on_macos_arm64(
+    tmp_path, monkeypatch
+):
+    """CUDA sessions keep the existing four-thread cap."""
+    monkeypatch.setenv("PIPER_PLUS_INTRA_THREADS", "8")
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"dummy")
+    captured = {}
+
+    def side_effect(path, sess_options=None, providers=None):
+        captured["options"] = sess_options
+        return MagicMock()
+
+    with (
+        patch("sys.platform", "darwin"),
+        patch("platform.machine", return_value="arm64"),
+        patch("piper_plus.voice.onnxruntime.InferenceSession", side_effect=side_effect),
+    ):
+        _load_session_inline(str(model), use_cuda=True)
+
+    assert captured["options"].intra_op_num_threads == 4
+
+
+@pytest.mark.unit
+def test_runtime_session_keeps_four_thread_cap_off_macos(tmp_path, monkeypatch):
+    """The Apple Silicon opt-in does not change other platforms."""
+    monkeypatch.setenv("PIPER_PLUS_INTRA_THREADS", "8")
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"dummy")
+    captured = {}
+
+    def side_effect(path, sess_options=None, providers=None):
+        captured["options"] = sess_options
+        return MagicMock()
+
+    with (
+        patch("sys.platform", "linux"),
+        patch("platform.machine", return_value="x86_64"),
+        patch("piper_plus.voice.onnxruntime.InferenceSession", side_effect=side_effect),
+    ):
+        _load_session_inline(str(model), use_cuda=False)
+
+    assert captured["options"].intra_op_num_threads == 4

@@ -63,7 +63,7 @@ jobs:
       - uses: actions/setup-python@v6.2.0
         with:
           python-version: ${{ matrix.python }}
-      - uses: astral-sh/setup-uv@v6.8.0
+      - uses: astral-sh/setup-uv@v8.1.0
       - name: Build sdists and wheels, audit closure and compare pronunciation
         env:
           PYTHONUTF8: '1'
@@ -73,7 +73,7 @@ jobs:
           python -c "import os,subprocess,sys; args=[sys.executable,'scripts/run_python_license_consumer.py','--work-dir',os.environ['WORK_DIR']]; args+=['--with-model'] if os.environ['WITH_MODEL']=='yes' else []; subprocess.run(args,check=True)"
       - name: Keep installed dependency and waveform evidence
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: python-license-${{ matrix.os }}-${{ matrix.python }}
           path: |

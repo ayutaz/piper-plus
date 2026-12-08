@@ -44,7 +44,7 @@
 ## 벤치마크
 
 > **측정 환경**: Intel Xeon E5-2650 v4 @ 2.20GHz / 48 cores / Linux x86_64 / Python 3.12 / ONNX Runtime 1.24
-> **테스트 문장**: "Hello, how are you doing today?" (영어, 25 음소)
+> **입력**: 고정된 22개 음소 ID (역사적 ONNX 전용 표)
 > **측정 파라미터**: warmup 5회 / 측정 30회 (intra-op threads = auto)
 > **사용 모델**:
 >
@@ -52,7 +52,7 @@
 > - Piper 원본: `en_US-lessac-medium` (rhasspy/piper-voices v1.0.0)
 > - sherpa-onnx: `vits-piper-en_US-amy-low` (k2-fsa 릴리스)
 >
-> **재현**: `uv run python scripts/benchmark.py --model <model.onnx> --config <config.json> --language en --text "Hello, how are you doing today?" --n-warmup 5 --n-runs 30 --format markdown`
+> **재현**: `uv run python scripts/benchmark.py --model <model.onnx> --config <config.json> --language en --n-warmup 5 --n-runs 30 --format markdown`. 이 표는 고정된 22개 음소 ID를 사용하는 ONNX 추론 측정입니다. Python Piper Plus 런타임이 지원하는 모델의 실제 텍스트 경로를 측정하려면 `--text "Hello, how are you doing today?"`를 추가하세요. 텍스트 모드는 모델 로드, 첫 오디오, 워밍 상태 P50/P95, 오디오 길이와 최대 메모리를 별도로 출력합니다.
 
 | 시스템 | RTF ↓ | Latency P50 (ms) | 크기 (MB) | RAM (MB) | 첫 실행 (ms) | 파라미터 | 언어 수 | 라이선스 |
 |---------|-------|------------------|-----------|---------|-------------|----------|--------|----------|
@@ -63,7 +63,7 @@
 | Kokoro-82M † | 0.12 | — | 320 | 450 | 800 | — | 1 | Apache-2.0 |
 | eSpeak-NG † | 0.001 | — | 2 | 15 | 10 | — | 100+ | GPL-3.0 |
 
-> **참고**: RTF (Real-Time Factor)는 낮을수록 빠릅니다. `Latency P50`은 단일 추론의 중앙값으로 "실제 응답성"을 직접 나타내는 지표입니다. piper-plus는 MB-iSTFT 통합 Decoder 덕분에 Latency P50 27ms로 가장 빠르며 (Piper 원본 35ms 대비 -23%, sherpa-onnx 53ms 대비 -49%), 모델 크기도 38MB로 가장 작은 수준입니다. 이전 piper-plus HiFi-GAN 기반 (P50 43.3ms)과 비교해도 -38% 개선되었습니다.
+> **참고**: RTF (Real-Time Factor)는 낮을수록 빠릅니다. 표의 `Latency P50`은 고정된 22개 음소 ID를 사용하는 ONNX 단일 추론의 중앙값이므로 실제 텍스트의 종단 간 지연 시간이 아닙니다. piper-plus는 MB-iSTFT 통합 Decoder 덕분에 Latency P50 27ms로 가장 빠르며 (Piper 원본 35ms 대비 -23%, sherpa-onnx 53ms 대비 -49%), 모델 크기도 38MB로 가장 작은 수준입니다. 이전 piper-plus HiFi-GAN 기반 (P50 43.3ms)과 비교해도 -38% 개선되었습니다.
 >
 > **†** 표시된 행은 이번 PR에서 다시 측정하지 않았습니다 (`piper1-gpl`은 Piper 원본과 동일한 아키텍처·ONNX 형식이므로 Piper 원본 행과 거의 같을 것으로 예상됩니다. `Kokoro-82M`은 다른 아키텍처이고 `eSpeak-NG`는 비뉴럴 CLI이므로 `scripts/benchmark.py`의 텐서 계약에 맞지 않아 별도의 측정 도구가 필요합니다). 이 값들은 이전 측정 (Apple M2 Max) 결과입니다.
 

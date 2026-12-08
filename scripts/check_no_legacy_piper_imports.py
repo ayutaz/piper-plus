@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Detect legacy ``import piper`` / ``from piper import`` references in sources.
+"""Detect legacy ``import piper`` / ``from piper import`` and retired
+``piper_phonemize`` imports in sources.
 
 Background:
     piper-plus v2.0 renamed the Python runtime module from ``piper`` to
@@ -23,17 +24,20 @@ Detection rule (conservative — prefer false-negative over false-positive):
 
 - Matches ``import piper`` (with optional alias / comma / EOL / trailing
   ``#comment``) but NOT ``import piper_train`` / ``import piper_plus`` /
-  ``import piper_plus_g2p`` / ``import piper_phonemize`` /
-  ``import piper_wyoming``.
+  ``import piper_plus_g2p`` / ``import piper_wyoming``.
 - Matches ``from piper import X`` and ``from piper.<submod> import X``
   but NOT ``from piper_train import ...``.
+- Matches ``import piper_phonemize`` and ``from piper_phonemize import X``.
+  piper-plus retired the bundled package and the PyPI ``piper-phonemize``
+  dependency (Issue #996, after training preprocessing moved to the
+  in-house G2P in #995), so the module is no longer installed and an
+  import of it can only fail or pull eSpeak NG (GPL) back in.
 - Scope: repo-wide ``*.py`` files (executable Python only). Non-Python
   formats — Markdown docs, TOML/JSON configs — are exempt; they may
   legitimately quote ``import piper`` as prose (e.g., a migration guide
   showing the deprecated form).
-- Skipped path prefixes: ``tests/fixtures/`` (synthetic parser fixtures)
-  and ``src/piper_phonemize_bundled/`` (vendored upstream mirror — outside
-  the rename contract). Gitignored trees (``.venv/``, ``target/``,
+- Skipped path prefixes: ``tests/fixtures/`` (synthetic parser fixtures).
+  Gitignored trees (``.venv/``, ``target/``,
   ``build/``, ``node_modules/``, ``__pycache__/``, ``dist/``) are
   naturally excluded by ``git ls-files``.
 
@@ -98,6 +102,16 @@ LEGACY_IMPORT_RE = re.compile(
     r")"
 )
 
+# Retired module (Issue #996): ``piper_phonemize`` and its submodules.
+# The lookahead keeps unrelated names such as ``piper_phonemizer_x`` legal.
+RETIRED_IMPORT_RE = re.compile(
+    r"^\s*(?:"
+    r"from\s+piper_phonemize(?:\.[A-Za-z_][A-Za-z0-9_.]*)?\s+import\b"
+    r"|"
+    r"import\s+piper_phonemize(?![A-Za-z0-9_])"
+    r")"
+)
+
 # Path prefixes (POSIX-normalized) that are exempt from the check.
 # Add entries with a justification comment. Kept minimal on purpose —
 # broad skip lists silently accumulate escape hatches.
@@ -105,9 +119,6 @@ SKIP_PREFIXES: tuple[str, ...] = (
     # Synthetic Python fixtures for parser/lint testing may contain
     # deliberately malformed or legacy import lines.
     "tests/fixtures/",
-    # Vendored upstream mirror. This tree is not under the rename
-    # contract — it's a byte-for-byte copy of an external project.
-    "src/piper_phonemize_bundled/",
 )
 
 # Files explicitly allowed to keep the legacy import form. Document why
@@ -142,7 +153,7 @@ def _check_file(path: Path) -> list[tuple[int, str]]:
         return []
     hits: list[tuple[int, str]] = []
     for i, line in enumerate(text.splitlines(), start=1):
-        if LEGACY_IMPORT_RE.match(line):
+        if LEGACY_IMPORT_RE.match(line) or RETIRED_IMPORT_RE.match(line):
             hits.append((i, line.rstrip()))
     return hits
 
@@ -213,18 +224,27 @@ def main(argv: list[str]) -> int:
     if not failures:
         print(
             f"OK: scanned {scanned} *.py file(s); no legacy `import piper` / "
-            f"`from piper import` references found "
+            f"`from piper import` / retired `piper_phonemize` references found "
             f"({len(ALLOWLIST)} files allowlisted, "
             f"{len(SKIP_PREFIXES)} path prefix(es) skipped)."
         )
         return 0
 
     print(
-        f"ERROR: {len(failures)} legacy `piper` import reference(s) found:",
+        f"ERROR: {len(failures)} legacy `piper` / retired `piper_phonemize` "
+        "import reference(s) found:",
         file=sys.stderr,
     )
     for rel, line_no, content in failures:
         print(f"  {rel}:{line_no}: {content}", file=sys.stderr)
+    if any(RETIRED_IMPORT_RE.match(content) for _, _, content in failures):
+        print(
+            "\n`piper_phonemize` was retired in Issue #996: piper-plus no longer "
+            "ships or depends on it, and training preprocessing uses the "
+            "in-house G2P (#995). Use `piper_plus_g2p` instead. See "
+            "docs/migration/piper-phonemize-retirement.md.",
+            file=sys.stderr,
+        )
     print(
         "\nWhy this fails: piper-plus v2.0 renamed the runtime module from "
         "`piper` to `piper_plus`. The bare top-level `piper` module now "

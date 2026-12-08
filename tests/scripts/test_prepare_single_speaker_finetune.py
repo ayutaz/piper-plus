@@ -109,3 +109,21 @@ def test_rejects_ambiguous_cache_locations(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="ambiguous cache"):
         module.prepare(source, base, output)
     assert not output.exists()
+
+
+@pytest.mark.parametrize("side", ["source", "base"])
+@pytest.mark.parametrize("legacy", ["espeak", "text"])
+def test_rejects_legacy_phoneme_sets_without_creating_output(tmp_path, side, legacy):
+    """eSpeak/codepoint tokens must not be remapped onto native IDs (#995).
+
+    Both sides use the same token strings here, so the remap would otherwise
+    succeed silently.
+    """
+    source, base, output = inputs(tmp_path)
+    path = source / "config.json" if side == "source" else base
+    config = json.loads(path.read_text(encoding="utf-8"))
+    config["phoneme_type"] = legacy
+    path.write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(ValueError, match=legacy):
+        module.prepare(source, base, output)
+    assert not output.exists()

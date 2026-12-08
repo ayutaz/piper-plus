@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-05-19T00:00:00Z",
+  "generated_at": "2026-12-07T00:00:00Z",
   "_note": "expected_total_pins counts pin USE-SITES across all workflows (matches len(collect_sha_pins(...))). allowlist contains UNIQUE (action, sha) tuples — dawidd6/action-download-artifact is pinned at 2 use-sites with the same SHA, hence 3 use-sites / 2 allowlist entries. Offline lookup is by (action, sha) tuple so duplicate use-sites all map to the same allowlist row.",
   "expected_total_pins": 3,
   "allowlist": [
@@ -12,11 +12,11 @@
       "note": "Initial baseline (T-002). SHA pin because dawidd6 ships only sliding @v<major> tags. Verified via gh api repos/dawidd6/action-download-artifact/commits/<sha>. Pinned at 2 use-sites."
     },
     {
-      "action": "mymindstorm/setup-emsdk",
-      "sha": "6ab9eb1bda2574c4ddb79809fc9247783eaf9021",
-      "resolved_tag": "v14",
-      "verified_at": "2026-05-19T00:00:00Z",
-      "note": "Initial baseline (T-002). SHA pin because setup-emsdk ships only sliding @v<major> tags. Verified via gh api."
+      "action": "emscripten-core/setup-emsdk",
+      "sha": "4528d102f7230f0e7b276855c01ea1159be0e984",
+      "resolved_tag": "v16",
+      "verified_at": "2026-12-07T00:00:00Z",
+      "note": "Node.js 24 migration (#991); same Emscripten SDK version; upstream repository moved to emscripten-core. SHA-pinned v16 action manifest verified."
     }
   ],
   "ignore_actions": []
