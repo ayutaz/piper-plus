@@ -27,7 +27,27 @@ internal static class InlinePhonemeAssembler
 {
     /// <summary>EOS tokens a phonemizer may end a segment with.</summary>
     private static readonly string[] EosTokens =
-        ["$", "?", "?!", "?.", "?~", "", "", ""];
+        ["$", "?", "?!", "?.", "?~", "\uE016", "\uE017", "\uE018"];
+
+    /// <summary>
+    /// Encode one --text utterance (or one --streaming sentence): through
+    /// <see cref="Encode"/> when it has <c>[[ ]]</c> phonemes, otherwise
+    /// <see cref="PhonemeEncoder.EncodeDirect"/>.
+    /// </summary>
+    /// <param name="text">The text, possibly with <c>[[ ]]</c> phonemes.</param>
+    /// <param name="phonemizer">The phonemizer of the text.</param>
+    /// <param name="phonemeIdMap">The model's phoneme-ID map.</param>
+    /// <returns>The phoneme IDs and the flat prosody array (or <c>null</c>).</returns>
+    internal static (long[] PhonemeIds, long[]? ProsodyFlat) EncodeText(
+        string text,
+        IPhonemizer phonemizer,
+        Dictionary<string, int[]> phonemeIdMap)
+    {
+        List<TextOrPhonemes> segments = InlinePhonemeParser.Parse(text);
+        return segments.Any(s => s.IsPhonemes)
+            ? Encode(segments, phonemizer, phonemeIdMap)
+            : PhonemeEncoder.EncodeDirect(phonemizer, text, phonemeIdMap);
+    }
 
     /// <summary>
     /// Encode text segments with <paramref name="phonemizer"/> and

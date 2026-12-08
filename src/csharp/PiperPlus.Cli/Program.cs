@@ -1090,8 +1090,8 @@ internal static partial class Program
                                         && !string.Equals(sentenceWrapped, sentenceText, StringComparison.Ordinal);
 
                                     (long[]? sentencePhonemeIds, long[]? sentenceProsody) =
-                                        PhonemeEncoder.EncodeDirect(
-                                            phonemizer, sentenceText, phonemeIdMap);
+                                        InlinePhonemeAssembler.EncodeText(
+                                            sentenceText, phonemizer, phonemeIdMap);
 
                                     if (!model.HasProsody)
                                     {

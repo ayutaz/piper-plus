@@ -33,10 +33,51 @@ public class InlinePhonemeAssemblerTests
         ["c"] = [12],
         ["d"] = [13],
         ["e"] = [14],
+
+        // A text reading of "[[ ]]" shows up as these IDs.
+        ["["] = [90],
+        ["]"] = [91],
     };
 
     private static (long[] Ids, long[]? Prosody) Encode(string input, IPhonemizer phonemizer) =>
         InlinePhonemeAssembler.Encode(InlinePhonemeParser.Parse(input), phonemizer, Map());
+
+    // EncodeText: one --text utterance or one --streaming sentence. A
+    // streaming sentence used to go straight to the phonemizer, which read
+    // the "[[ a b ]]" of the sentence as text.
+    [Fact]
+    public void EncodeText_SentenceWithInlinePhonemes_ReadsThemAsPhonemes()
+    {
+        (long[] ids, _) = InlinePhonemeAssembler.EncodeText(
+            "[[ a b ]] de", new TokenBoundaryPhonemizer(), Map());
+
+        Assert.Equal([Bos, A, B, D, E, Eos], ids);
+    }
+
+    [Fact]
+    public void EncodeText_SentenceWithInlinePhonemes_MatchesEncode()
+    {
+        const string sentence = "de [[ a b ]] de?";
+        var phonemizer = new PaddedPhonemizer();
+
+        (long[] ids, long[]? prosody) = InlinePhonemeAssembler.EncodeText(sentence, phonemizer, Map());
+        (long[] expectedIds, long[]? expectedProsody) = Encode(sentence, phonemizer);
+
+        Assert.Equal(expectedIds, ids);
+        Assert.Equal(expectedProsody, prosody);
+    }
+
+    [Fact]
+    public void EncodeText_PlainSentence_IsEncodeDirect()
+    {
+        var phonemizer = new TokenBoundaryPhonemizer();
+
+        (long[] ids, long[]? prosody) = InlinePhonemeAssembler.EncodeText("de?", phonemizer, Map());
+        (long[] expectedIds, long[]? expectedProsody) = PhonemeEncoder.EncodeDirect(phonemizer, "de?", Map());
+
+        Assert.Equal(expectedIds, ids);
+        Assert.Equal(expectedProsody, prosody);
+    }
 
     // Japanese-shaped phonemizer: "^" and "$" come as tokens, no PAD.
     [Fact]
