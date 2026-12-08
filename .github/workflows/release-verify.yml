@@ -192,7 +192,8 @@ jobs:
     if: |
       inputs.recover_shared_run == '' &&
       (github.event_name != 'workflow_run' ||
-       (github.event.workflow_run.conclusion == 'success' &&
+       (github.event.workflow_run.event != 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_repository.full_name == github.repository))
     outputs:
       source_sha: ${{ steps.resolve.outputs.source_sha }}
@@ -228,7 +229,6 @@ jobs:
             test -n "$UPSTREAM_BRANCH"
             test -n "$UPSTREAM_SHA"
 
-            ref_kind=tag
             case "$UPSTREAM_WORKFLOW:$UPSTREAM_EVENT" in
               "npm publish:push")
                 case "$UPSTREAM_BRANCH" in npm-v*) ;; *) echo "::error::npm workflow_run is not an npm-v* tag"; exit 1 ;; esac
@@ -245,9 +245,20 @@ jobs:
               "Release Kotlin G2P (Maven Central):push")
                 case "$UPSTREAM_BRANCH" in kotlin-g2p-v*) ;; *) echo "::error::Kotlin workflow_run is not a kotlin-g2p-v* tag"; exit 1 ;; esac
                 ;;
-              "Manual Release:workflow_dispatch"|"Release Rust patch:workflow_dispatch"|"Release CSharp patch:workflow_dispatch")
-                ref_kind=branch
-                case "$UPSTREAM_BRANCH" in dev|main) ;; *) echo "::error::manual release workflow_run is not from protected dev/main"; exit 1 ;; esac
+              "Manual Release:workflow_dispatch")
+                case "$UPSTREAM_BRANCH" in v[0-9]*) ;; *) echo "::error::Manual Release workflow_run is not from a release tag"; exit 1 ;; esac
+                ;;
+              "Release Rust patch:workflow_dispatch")
+                case "$UPSTREAM_BRANCH" in rust-v*) ;; *) echo "::error::Rust patch workflow_run is not from a rust-v* tag"; exit 1 ;; esac
+                ;;
+              "Release CSharp patch:workflow_dispatch")
+                case "$UPSTREAM_BRANCH" in csharp-v*) ;; *) echo "::error::CSharp patch workflow_run is not from a csharp-v* tag"; exit 1 ;; esac
+                ;;
+              "Release Kotlin G2P (Maven Central):workflow_dispatch")
+                case "$UPSTREAM_BRANCH" in kotlin-g2p-v*) ;; *) echo "::error::Kotlin G2P workflow_run is not from a kotlin-g2p-v* tag"; exit 1 ;; esac
+                ;;
+              "Release Shared Library:workflow_dispatch")
+                case "$UPSTREAM_BRANCH" in v[0-9]*) ;; *) echo "::error::Shared Library workflow_run is not from a v* tag"; exit 1 ;; esac
                 ;;
               *)
                 echo "::error::untrusted or unknown upstream workflow event: $UPSTREAM_WORKFLOW / $UPSTREAM_EVENT"
@@ -255,18 +266,14 @@ jobs:
                 ;;
             esac
 
-            if [ "$ref_kind" = tag ]; then
-              git fetch --no-tags origin "refs/tags/$UPSTREAM_BRANCH:refs/tags/$UPSTREAM_BRANCH"
-              source_sha=$(git rev-list -n 1 "refs/tags/$UPSTREAM_BRANCH")
-            else
-              git fetch --no-tags origin "refs/heads/$UPSTREAM_BRANCH:refs/remotes/origin/$UPSTREAM_BRANCH"
-              branch_tip=$(git rev-parse "refs/remotes/origin/$UPSTREAM_BRANCH")
-              # A legitimate manual release can finish after the protected
-              # branch advances. Keep the exact upstream SHA, but require it
-              # to be an ancestor of the current protected branch tip.
-              git merge-base --is-ancestor "$UPSTREAM_SHA" "$branch_tip"
-              source_sha="$UPSTREAM_SHA"
-            fi
+            git fetch --no-tags origin "refs/tags/$UPSTREAM_BRANCH:refs/tags/$UPSTREAM_BRANCH"
+            source_sha=$(git rev-list -n 1 "refs/tags/$UPSTREAM_BRANCH")
+            # A tag can be protected against deletion and force-update while
+            # still being created from an untrusted branch. Require every
+            # release tag to be reachable from protected dev as well as
+            # matching the completed publisher run's SHA.
+            git fetch --no-tags origin "refs/heads/dev:refs/remotes/origin/dev"
+            git merge-base --is-ancestor "$source_sha" "refs/remotes/origin/dev"
             test "$source_sha" = "$UPSTREAM_SHA"
           else
             # Scheduled and manual verification must run from a protected ref,
