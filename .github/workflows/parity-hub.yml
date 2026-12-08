@@ -177,7 +177,7 @@ jobs:
               python -m pytest tests/scripts/test_check_voice_catalog_parity.py -q -o addopts=
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
 

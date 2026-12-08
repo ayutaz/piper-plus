@@ -99,7 +99,7 @@ jobs:
           ref: ${{ github.sha }}
           path: verifier
           sparse-checkout: scripts
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
       - name: Verify original build and recover exact artifact bytes
@@ -134,7 +134,7 @@ jobs:
           gh release upload "v${RELEASE_VERSION}" --repo "$GITHUB_REPOSITORY" "$RUNNER_TEMP"/recovered-shared/*
       - name: Preserve recovery evidence
         if: always()
-        uses: actions/upload-artifact@v7.0.0
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: shared-release-recovery-proof
           path: ${{ runner.temp }}/shared-recovery-proof.json
@@ -156,7 +156,7 @@ jobs:
       - uses: actions/checkout@v6.1.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
       - uses: actions/setup-dotnet@v5.4.0
@@ -178,7 +178,7 @@ jobs:
           --shared-recovery-run "$SHARED_RECOVERY_RUN" --shared-recovery-source "$SHARED_RECOVERY_SOURCE"
       - name: Preserve cryptographic verification evidence
         if: always()
-        uses: actions/upload-artifact@v7.0.0
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: release-draft-verification-${{ inputs.prepare_draft }}
           path: ${{ runner.temp }}/release-verification/proof/
@@ -301,7 +301,7 @@ jobs:
           ref: ${{ needs.gate.outputs.source_sha }}
 
       - name: Set up Python
-        uses: actions/setup-python@v6.2.0
+        uses: actions/setup-python@v6.3.0
         with:
           python-version: ${{ matrix.python }}
 

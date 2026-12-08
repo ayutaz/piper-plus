@@ -97,7 +97,7 @@ jobs:
           ndk-version: r26c
 
       - name: Download ONNX Runtime Android
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@v8.0.2
         with:
           name: ort-android-aar-${{ env.ONNXRUNTIME_VERSION }}
           path: ort-aar
@@ -193,7 +193,7 @@ jobs:
       - uses: actions/checkout@v6.1.0
 
       # -- toolchains ----------------------------------------------------
-      - uses: astral-sh/setup-uv@v8.1.0
+      - uses: astral-sh/setup-uv@v8.3.2
         with:
           python-version: '3.13'
 
@@ -207,7 +207,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: actions/setup-java@v5.2.0
+      - uses: actions/setup-java@v5.7.0
         with:
           distribution: temurin
           java-version: '21'
@@ -243,7 +243,7 @@ jobs:
       # (`abiFilters`) must be present or AGP's externalNativeBuild fails
       # the first ABI to configure.
       - name: Download Android shared libs (3 ABIs)
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@v8.0.2
         with:
           pattern: bundle-gate-libpiper_plus-*
           path: android-shared-libs/

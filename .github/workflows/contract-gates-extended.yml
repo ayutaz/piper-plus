@@ -122,7 +122,7 @@ jobs:
 
       # tomllib is in the stdlib from Python 3.11; pin to 3.13 to match
       # the other contract gates (e.g. zh-en-loanword-sync.yml).
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
 

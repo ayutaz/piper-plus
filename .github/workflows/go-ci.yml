@@ -113,7 +113,7 @@ jobs:
             scripts
             docs/spec
             .github/actions
-      - uses: actions/setup-go@v6.4.0
+      - uses: actions/setup-go@v6.5.0
         with:
           go-version: '1.26'
           cache-dependency-path: src/go/go.sum
@@ -140,7 +140,7 @@ jobs:
         # rust-tests.yml の coverage job と方針を揃え、
         # continue-on-error: true のみで Codecov 障害を許容する
         # (review #456 fail_ci_if_error/continue-on-error 重複指摘への対応)。
-        uses: codecov/codecov-action@v6.0.0
+        uses: codecov/codecov-action@v6.0.2
         with:
           files: src/go/coverage.out
           flags: go
@@ -157,12 +157,12 @@ jobs:
         working-directory: src/go
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: actions/setup-go@v6.4.0
+      - uses: actions/setup-go@v6.5.0
         with:
           go-version: '1.26'
           cache-dependency-path: src/go/go.sum
       - name: Cache ONNX Runtime
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         with:
           path: onnxruntime
           key: onnxruntime-linux-x64-${{ env.ORT_VERSION }}
@@ -212,13 +212,13 @@ jobs:
             .github/actions/check-test-skips
             scripts
             docs/spec
-      - uses: actions/setup-go@v6.4.0
+      - uses: actions/setup-go@v6.5.0
         with:
           go-version: '1.26'
           cache-dependency-path: src/go/go.sum
       - name: Cache OpenJTalk
         id: cache-openjtalk
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         with:
           path: ${{ runner.temp }}/openjtalk
           key: openjtalk-${{ runner.os }}-${{ hashFiles('src/go/scripts/build-openjtalk.sh') }}
@@ -270,7 +270,7 @@ jobs:
       - uses: actions/checkout@v6.1.0
         with:
           sparse-checkout: src/go
-      - uses: actions/setup-go@v6.4.0
+      - uses: actions/setup-go@v6.5.0
         with:
           go-version: '1.26'
           cache-dependency-path: src/go/go.sum
@@ -297,7 +297,7 @@ jobs:
           # NOTE: sparse-checkout only fetches src/go/. This is sufficient for
           # linting since golangci-lint only needs the Go source files.
           sparse-checkout: src/go
-      - uses: actions/setup-go@v6.4.0
+      - uses: actions/setup-go@v6.5.0
         with:
           go-version: '1.26'
       # Node.js 24 対応版を semver pin (#991)。
@@ -324,7 +324,7 @@ jobs:
           sparse-checkout: src/go
       - name: Set up QEMU
         if: matrix.platform != 'linux/amd64'
-        uses: docker/setup-qemu-action@v4.0.0
+        uses: docker/setup-qemu-action@v4.4.0
         with:
           platforms: arm64
       - name: Set up Docker Buildx

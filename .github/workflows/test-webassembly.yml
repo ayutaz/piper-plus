@@ -171,7 +171,7 @@ jobs:
           test/js/test-input-sanitize-contract.js
 
     - name: Upload coverage to Codecov (wasm)
-      uses: codecov/codecov-action@v6.0.0
+      uses: codecov/codecov-action@v6.0.2
       if: always()
       with:
         files: src/wasm/openjtalk-web/coverage/lcov.info
@@ -185,7 +185,7 @@ jobs:
         npm run test:coverage
 
     - name: Upload coverage to Codecov (g2p-wasm)
-      uses: codecov/codecov-action@v6.0.0
+      uses: codecov/codecov-action@v6.0.2
       if: always()
       with:
         files: src/wasm/g2p/coverage/lcov.info
