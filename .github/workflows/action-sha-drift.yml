@@ -71,7 +71,7 @@ jobs:
 
       - name: Upload artifact
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: action-sha-drift-report-${{ github.run_id }}
           path: /tmp/action-sha-drift-report.md

@@ -56,7 +56,7 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Cache cargo
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         with:
           path: |
             ~/.cargo/registry
@@ -414,10 +414,10 @@ jobs:
           echo "All import maps validated successfully"
 
       - name: Setup Pages
-        uses: actions/configure-pages@v5.0.0
+        uses: actions/configure-pages@v6.0.0
 
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v4.0.0
+        uses: actions/upload-pages-artifact@v5.0.0
         with:
           path: ./deploy
 
@@ -430,7 +430,7 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4.0.5
+        uses: actions/deploy-pages@v5.0.1
 
       - name: Checkout (for verify script)
         uses: actions/checkout@v6.1.0
@@ -476,7 +476,7 @@ jobs:
 
       - name: Upload live synthesis results
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: live-demo-synthesis
           path: src/wasm/openjtalk-web/test-results
