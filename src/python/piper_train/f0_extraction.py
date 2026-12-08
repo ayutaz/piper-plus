@@ -4,20 +4,27 @@ import logging
 from pathlib import Path
 
 import numpy as np
+import soundfile as sf
 import torch
-import torchaudio
 
 
 _LOGGER = logging.getLogger("piper_train.f0_extraction")
 
-# Try to import pyworld, but make it optional
+# Try to import pyworld, but make it optional. pyworld 0.3.5 (the last
+# release with a Linux / macOS distribution) imports pkg_resources, which
+# setuptools 81 removed: it then fails to import although it is installed.
+PYWORLD_IMPORT_ERROR: str | None = None
 try:
     import pyworld as pw
 
     HAS_PYWORLD = True
-except ImportError:
+except ImportError as exc:
     HAS_PYWORLD = False
-    _LOGGER.warning("pyworld not installed. F0 extraction will be disabled.")
+    PYWORLD_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
+    _LOGGER.warning(
+        "pyworld could not be imported (%s). F0 extraction will be disabled.",
+        PYWORLD_IMPORT_ERROR,
+    )
 
 
 def extract_f0_pyworld(
@@ -91,20 +98,16 @@ def extract_f0_torch(
         Or None if extraction fails
     """
     try:
-        # Load audio
-        audio, sr = torchaudio.load(audio_path)
+        # Read and resample like the spectrogram cache (norm_audio) does.
+        # torchaudio.load of the pinned torchaudio 2.11 needs torchcodec, which
+        # is not a dependency, so it failed for every file (Issue #1009).
+        import soxr  # noqa: PLC0415 — lazy import, like norm_audio
 
-        # Resample if necessary
+        audio_np, sr = sf.read(str(audio_path), dtype="float32", always_2d=False)
+        if audio_np.ndim > 1:
+            audio_np = audio_np.mean(axis=1)  # stereo -> mono
         if sr != sample_rate:
-            resampler = torchaudio.transforms.Resample(sr, sample_rate)
-            audio = resampler(audio)
-
-        # Convert to mono if necessary
-        if audio.shape[0] > 1:
-            audio = audio.mean(dim=0, keepdim=True)
-
-        # Convert to numpy
-        audio_np = audio.squeeze().numpy()
+            audio_np = soxr.resample(audio_np, sr, sample_rate, quality="HQ")
 
         # Extract F0
         if method == "pyworld":
