@@ -1,0 +1,174 @@
+"""Unit tests for the text-aware benchmark path."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = REPO_ROOT / "scripts" / "benchmark.py"
+
+
+def _load_benchmark():
+    spec = importlib.util.spec_from_file_location("piper_plus_benchmark", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+benchmark = _load_benchmark()
+
+
+class _FakeConfig:
+    sample_rate = 16_000
+
+
+class _FakeVoice:
+    config = _FakeConfig()
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.options: list[dict] = []
+
+    def synthesize_stream_raw(self, text: str, **kwargs):
+        self.calls.append(text)
+        self.options.append(kwargs)
+        yield b"\x01\x00\x02\x00"
+        yield b"\x03\x00\x04\x00"
+
+
+def test_synthesize_text_once_reports_first_and_full_latency(monkeypatch):
+    """The first chunk and complete stream have separate measurements."""
+    clock = iter([0.0, 0.25, 0.75])
+    monkeypatch.setattr(benchmark.time, "perf_counter", lambda: next(clock))
+    voice = _FakeVoice()
+
+    result = benchmark._synthesize_text_once(voice, "hello")
+
+    assert result["first_audio_ms"] == 250.0
+    assert result["latency_ms"] == 750.0
+    assert result["audio_samples"] == 4
+    assert result["sample_rate"] == 16_000
+    assert voice.calls == ["hello"]
+
+
+def test_benchmark_text_uses_piper_voice_and_preserves_pcm(monkeypatch):
+    """Text mode must call the normal PiperVoice streaming entry point."""
+    voice = _FakeVoice()
+    monkeypatch.setattr(benchmark, "_load_text_voice", lambda *args, **kwargs: voice)
+    monkeypatch.setattr(benchmark.os.path, "isfile", lambda _path: True)
+    monkeypatch.setattr(
+        benchmark, "_load_config", lambda _path: {"language_id_map": {"en": 1}}
+    )
+    monkeypatch.setattr(benchmark, "_get_model_size_mb", lambda _path: 1.0)
+    monkeypatch.setattr(benchmark, "_count_parameters_millions", lambda _path: None)
+    monkeypatch.setattr(
+        benchmark.time,
+        "perf_counter",
+        iter([0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]).__next__,
+    )
+
+    result = benchmark.benchmark_model(
+        "model.onnx",
+        "model.onnx.json",
+        language="en",
+        text="hello",
+        n_warmup=0,
+        n_runs=1,
+    )
+
+    assert result["input_mode"] == "text"
+    assert result["test_text"] == "hello"
+    assert result["sample_rate"] == 16_000
+    assert result["audio_duration_s"] == 0.00025
+    assert result["first_audio_ms"] == 100.0
+    assert result["latency_p50_ms"] == 200.0
+    assert voice.calls == ["hello", "hello"]
+
+
+def test_benchmark_text_routes_language_speaker_and_threads(monkeypatch):
+    voice = _FakeVoice()
+    loaded: dict = {}
+
+    def load_voice(*_args, **kwargs):
+        loaded.update(kwargs)
+        return voice
+
+    monkeypatch.setattr(benchmark, "_load_text_voice", load_voice)
+    monkeypatch.setattr(benchmark.os.path, "isfile", lambda _path: True)
+    monkeypatch.setattr(
+        benchmark, "_load_config", lambda _path: {"language_id_map": {"en": 1}}
+    )
+    monkeypatch.setattr(benchmark, "_get_model_size_mb", lambda _path: 1.0)
+    monkeypatch.setattr(benchmark, "_count_parameters_millions", lambda _path: None)
+    monkeypatch.setattr(benchmark.time, "perf_counter", iter(range(9)).__next__)
+
+    benchmark.benchmark_model(
+        "model.onnx",
+        "model.onnx.json",
+        language="en",
+        text="hello",
+        speaker_id=3,
+        threads=8,
+        n_warmup=0,
+        n_runs=1,
+    )
+
+    assert loaded["threads"] == 8
+    assert voice.options == [
+        {"language_id": 1, "speaker_id": 3},
+        {"language_id": 1, "speaker_id": 3},
+    ]
+
+
+def test_benchmark_without_text_keeps_dummy_input_mode(monkeypatch):
+    """The CI-compatible ONNX-only path remains the default."""
+    monkeypatch.setattr(benchmark, "_get_model_size_mb", lambda _path: 1.0)
+    monkeypatch.setattr(benchmark, "_count_parameters_millions", lambda _path: None)
+    monkeypatch.setattr(benchmark.os.path, "isfile", lambda _path: True)
+    monkeypatch.setattr(benchmark, "_load_config", lambda _path: {})
+    monkeypatch.setattr(benchmark, "_build_inputs", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(
+        benchmark, "_run_inference", lambda *_args, **_kwargs: [0, 0, 0, 0]
+    )
+
+    class FakeSession:
+        def get_inputs(self):
+            return []
+
+        def run(self, _outputs, _feeds):
+            return [[[0.0, 0.0, 0.0, 0.0]]]
+
+    class FakeOrt:
+        __version__ = "test"
+
+        class GraphOptimizationLevel:
+            ORT_ENABLE_ALL = object()
+
+        class ExecutionMode:
+            ORT_SEQUENTIAL = object()
+
+        class SessionOptions:
+            def __init__(self):
+                self.graph_optimization_level = None
+                self.execution_mode = None
+                self.inter_op_num_threads = None
+                self.intra_op_num_threads = None
+                self.enable_cpu_mem_arena = None
+                self.enable_mem_pattern = None
+
+        def InferenceSession(self, *_args, **_kwargs):
+            return FakeSession()
+
+    monkeypatch.setattr(benchmark, "ort", FakeOrt())
+    result = benchmark.benchmark_model(
+        "model.onnx", "model.onnx.json", n_warmup=0, n_runs=1
+    )
+
+    assert result["input_mode"] == "phoneme_ids"
+    assert result["phoneme_ids_length"] == len(benchmark.DUMMY_PHONEME_IDS)
+    assert "first_audio_ms" not in result

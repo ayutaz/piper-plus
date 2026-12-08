@@ -36,27 +36,29 @@ RUN CGO_ENABLED=1 \
 FROM debian:trixie-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates libstdc++6 wget \
+    ca-certificates libstdc++6 wget unzip \
     && rm -rf /var/lib/apt/lists/*
 
-# Download ONNX Runtime shared library.
-# Selects the correct tarball based on docker buildx's TARGETARCH automatic
-# argument so multi-arch builds (linux/amd64, linux/arm64) work transparently.
+# Download the official Microsoft ONNX Runtime NuGet package and extract its
+# native shared library. Select the correct RID based on docker buildx's
+# TARGETARCH so multi-arch builds (linux/amd64, linux/arm64) work transparently.
 ARG TARGETARCH
 ARG ORT_VERSION=1.24.4
-ARG ORT_SHA256_AMD64=3a211fbea252c1e66290658f1b735b772056149f28321e71c308942cdb54b747
-ARG ORT_SHA256_ARM64=866109a9248d057671a039b9d725be4bd86888e3754140e6701ec621be9d4d7e
+ARG ORT_SHA512=f5dd415dfcafcb3a7461f10a08f0337ea22c1ba8f8af81316daabf7496075add181aecb0de3cabebebdb9f5da3afbe507480aaf34b76e1189409088ccc5c2eac
 RUN set -eux \
     && case "${TARGETARCH:-amd64}" in \
-         amd64) ORT_ARCH=x64;     ORT_SHA256=${ORT_SHA256_AMD64} ;; \
-         arm64) ORT_ARCH=aarch64; ORT_SHA256=${ORT_SHA256_ARM64} ;; \
+         amd64) ORT_RID=linux-x64 ;; \
+         arm64) ORT_RID=linux-arm64 ;; \
          *) echo "Unsupported TARGETARCH: ${TARGETARCH}"; exit 1 ;; \
        esac \
-    && wget -q "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-${ORT_ARCH}-${ORT_VERSION}.tgz" \
-    && echo "${ORT_SHA256}  onnxruntime-linux-${ORT_ARCH}-${ORT_VERSION}.tgz" | sha256sum -c - \
-    && tar xzf "onnxruntime-linux-${ORT_ARCH}-${ORT_VERSION}.tgz" \
-    && cp "onnxruntime-linux-${ORT_ARCH}-${ORT_VERSION}/lib/libonnxruntime.so" /usr/lib/ \
-    && rm -rf onnxruntime-* \
+    && ORT_PACKAGE="microsoft.ml.onnxruntime.${ORT_VERSION}.nupkg" \
+    && wget -q "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ORT_VERSION}/${ORT_PACKAGE}" -O "/tmp/${ORT_PACKAGE}" \
+    && echo "${ORT_SHA512}  /tmp/${ORT_PACKAGE}" > /tmp/ort.sha512 \
+    && sha512sum -c /tmp/ort.sha512 \
+    && unzip -p "/tmp/${ORT_PACKAGE}" "runtimes/${ORT_RID}/native/libonnxruntime.so" > /usr/lib/libonnxruntime.so \
+    && test -s /usr/lib/libonnxruntime.so \
+    && ln -sf libonnxruntime.so /usr/lib/libonnxruntime.so.1 \
+    && rm -f "/tmp/${ORT_PACKAGE}" /tmp/ort.sha512 \
     && ldconfig
 
 # Copy the Go binary and OpenJTalk dictionary from the build stage

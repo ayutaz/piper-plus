@@ -246,7 +246,7 @@ Place `piper_plus.dll` and `onnxruntime.dll` in the same directory as the Godot 
 - **Architecture**: arm64 (device) + arm64/x86_64 (simulator universal)
 - **Status**: Stable
 - **Distribution**: `libpiper_plus-ios-v${VERSION}.xcframework.zip` (Mach-O static archive, modulemap + empty PrivacyInfo bundled)
-- **ORT bundling**: separate — consumer must obtain `onnxruntime.xcframework` via CocoaPods, SPM, or [Microsoft CDN](https://download.onnxruntime.ai/)
+  - **ORT bundling**: separate — consumer must obtain `onnxruntime.xcframework` via CocoaPods, SPM, or the [official ONNX Runtime installation guidance](https://onnxruntime.ai/docs/install/)
 
 > **Note: this demo's `bin/piper_tts.gdextension` does NOT include iOS entries** because the demo's `piper_tts_init` GDExtension wrapper is built only for desktop platforms (Linux / macOS / Windows) at this time. Building the demo wrapper into a `piper_tts.xcframework` for iOS is a follow-up task. The snippet below is a **template for your own consumer GDExtension** that wraps piper-plus directly.
 
@@ -274,10 +274,10 @@ gh release download v2.0.2 -p 'libpiper_plus-ios-*.xcframework.zip' \
 unzip addons/piper-plus/ios/libpiper_plus-ios.xcframework.zip \
   -d addons/piper-plus/ios/
 
-# ORT (CDN option, see ios-integration.md for CocoaPods/SPM alternatives)
-# sha256 (1.20.0): 50891a8aadd17d4811acb05ed151ba6c394129bb3ab14e843b0fc83a48d450ff
-curl -LO https://download.onnxruntime.ai/pod-archive-onnxruntime-c-1.20.0.zip
-unzip pod-archive-onnxruntime-c-1.20.0.zip -d addons/piper-plus/ios/
+# ORT: follow the official iOS installation guidance for CocoaPods/SPM:
+# https://onnxruntime.ai/docs/install/
+# The piper-plus CI uses the signed Microsoft.ML.OnnxRuntime NuGet package
+# and extracts its runtimes/ios/native/onnxruntime.xcframework.zip payload.
 ```
 
 For the cross-runtime guide (Dart / Godot / Swift) see [`docs/guides/platform/ios-integration.md`](../../docs/guides/platform/ios-integration.md).

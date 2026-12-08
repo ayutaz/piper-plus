@@ -75,7 +75,7 @@ jobs:
       fail-fast: false
       matrix:
         # The stub's requires-python / classifiers.
-        python-version: ['3.11', '3.12', '3.13']
+        python-version: ['3.11', '3.12', '3.13', '3.14']
     steps:
       - uses: actions/download-artifact@v8.0.1
         with:
@@ -87,15 +87,47 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      # Validate 3.14 against the candidate runtime, not a stale PyPI release.
+      - uses: actions/checkout@v6.1.0
+        if: matrix.python-version == '3.14'
+        with:
+          path: candidate
+
+      - name: Build candidate runtime wheel
+        if: matrix.python-version == '3.14'
+        run: python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/stub-runtime" ./candidate/src/python_run
+
       - name: "[cpu] installs ONNX Runtime and piper-plus imports"
         run: |
           wheel="$(ls dist/*.whl)"
           python -m venv "$RUNNER_TEMP/stub-cpu"
-          "$RUNNER_TEMP/stub-cpu/bin/pip" install "${wheel}[cpu]"
-          "$RUNNER_TEMP/stub-cpu/bin/python" -c "import onnxruntime, piper_plus.voice; print('onnxruntime', onnxruntime.__version__)"
+          if [ "${{ matrix.python-version }}" = "3.14" ]; then
+            runtime="$(ls "$RUNNER_TEMP"/stub-runtime/*.whl)"
+            "$RUNNER_TEMP/stub-cpu/bin/pip" install "$runtime" "${wheel}[cpu,http]"
+            "$RUNNER_TEMP/stub-cpu/bin/pip" check
+            cd "$RUNNER_TEMP"
+            "$RUNNER_TEMP/stub-cpu/bin/python" -I -c "import onnxruntime, piper_plus.voice, piper_plus.http_server; assert 'CPUExecutionProvider' in onnxruntime.get_available_providers()"
+          else
+            "$RUNNER_TEMP/stub-cpu/bin/pip" install "${wheel}[cpu]"
+            "$RUNNER_TEMP/stub-cpu/bin/python" -c "import onnxruntime, piper_plus.voice; print('onnxruntime', onnxruntime.__version__)"
+          fi
+
+      - name: Check 3.14 GPU extra metadata (CUDA validation is tracked in issue 987)
+        if: matrix.python-version == '3.14'
+        run: |
+          "$RUNNER_TEMP/stub-cpu/bin/python" -I - <<'EOF'
+          from importlib.metadata import requires
+
+          requirements = requires("piper-tts-plus")
+          assert requirements is not None
+          assert any(r.split(";")[0].strip() == "piper-plus[gpu]" for r in requirements)
+          assert any(r.split(";")[0].strip() == "piper-plus>=2.0.2" for r in requirements)
+          EOF
 
       - name: "[gpu] resolves onnxruntime-gpu without the CPU wheel"
-        # Resolve only: the GPU wheel is large and the runner has no GPU.
+        # Preserve the existing 3.11–3.13 resolver checks. 3.14 GPU support is
+        # separately tracked in #987; the new 3.14 job verifies relay metadata.
+        if: matrix.python-version != '3.14'
         run: |
           wheel="$(ls dist/*.whl)"
           python -m pip install --upgrade pip

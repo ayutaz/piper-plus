@@ -31,7 +31,6 @@ TARGETS = [
     "src/python_stub/pyproject.toml",
     "src/rust/piper-python/pyproject.toml",
     "src/python/g2p/pyproject.toml",
-    # src/piper_phonemize_bundled は HiFi-GAN legacy bundle なので除外
 ]
 
 

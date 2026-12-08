@@ -196,9 +196,8 @@ This document covers user-facing dictionary, model, and inference settings. Vari
 
 ### ESPEAK_DATA_PATH
 
-- **Description**: Path to espeak-ng data directory
-- **Status**: **Legacy / preprocessing only** — the default piper-plus runtime no longer uses eSpeak-ng for phonemization, which is handled by the in-house G2P stack (Python/Rust/C#/Go). However, this variable may still be referenced by legacy, bundled, or preprocessing workflows that rely on `espeak-ng`.
-- **Legacy note**: Historically required by upstream `piper`, and still relevant for any remaining espeak-based tooling or preprocessing paths in this repository.
+- **Description**: Path to an espeak-ng data directory (upstream `piper` only)
+- **Status**: **Retired** — no piper-plus runtime, G2P package or training script reads this variable. Every runtime phonemizes with the in-house G2P, and the bundled `piper-phonemize` package was removed in #996. Setting it has no effect. See [piper-phonemize retirement](../migration/piper-phonemize-retirement.md).
 
 ### PIPER_PLUS_GPU_DEVICE_ID
 
@@ -236,13 +235,14 @@ This document covers user-facing dictionary, model, and inference settings. Vari
 
 ### PIPER_PLUS_INTRA_THREADS
 
-- **Description**: Explicitly set the number of ONNX Runtime intra-op threads (clamped to 1–4). When not set, uses `min(max(logical_cores // 2, 1), 4)`, respecting process CPU affinity where available.
-- **Used by**: Python inference scripts/API and C# `SessionFactory`
-- **Use cases**: Tuning performance with Docker `--cpus` constraints, manual thread control
+- **Description**: Explicitly set the number of ONNX Runtime CPU intra-op threads. Values are clamped to 1–4 on most platforms. On macOS arm64, explicit values are clamped to 1–8 to support Apple Silicon tuning. Automatic selection remains `min(max(logical_cores // 2, 1), 4)` on every platform, respecting process CPU affinity where available.
+- **Used by**: Python inference scripts/API and C# `SessionFactory`. The 1–8 macOS arm64 limit applies to Python CPU inference only.
+- **Use cases**: Tuning performance on Apple Silicon or with Docker `--cpus` constraints, manual thread control
 - **Example**:
 
   ```bash
-  export PIPER_PLUS_INTRA_THREADS=2
+  # macOS arm64 only: the measured M-series CPU setting
+  export PIPER_PLUS_INTRA_THREADS=8
   ```
 
 ### PIPER_PLUS_G2P_PARALLELISM
@@ -266,15 +266,8 @@ This document covers user-facing dictionary, model, and inference settings. Vari
 
 ### PIPER_PLUS_PHONEMIZE_DEBUG
 
-- **Description**: Enable debug output for the legacy bundled piper-phonemize module
-- **Status**: **Legacy / preprocessing only** — only recognized by `src/piper_phonemize_bundled/` (used by `preprocess.py` for eSpeak-based phoneme types). Not available in the main Python inference path (`src/python_run/`) or any other runtime.
-- **Used by**: Legacy preprocessing pipeline (`preprocess.py`) only
-- **Values**: Any non-empty value enables debug output
-- **Example**:
-
-  ```bash
-  export PIPER_PLUS_PHONEMIZE_DEBUG=1
-  ```
+- **Description**: Enabled debug output of the bundled `piper-phonemize` module
+- **Status**: **Retired** — only the bundled `piper-phonemize` package read this variable, and that package was removed in #996. No runtime or training script reads it; setting it has no effect. See [piper-phonemize retirement](../migration/piper-phonemize-retirement.md).
 
 ### LD_LIBRARY_PATH (Linux)
 

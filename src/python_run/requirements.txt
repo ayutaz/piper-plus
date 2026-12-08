@@ -2,6 +2,9 @@
 # ORT provider is selected via the cpu/gpu extras in pyproject.toml.
 numpy>=1.26.4,<3.0
 
+# Harden XML parsing for the runtime SSML fallback path.
+defusedxml>=0.7.1
+
 # Japanese phonemization (cross-platform, no espeak-ng dependency)
 pyopenjtalk-plus>=0.4.1.post8
 

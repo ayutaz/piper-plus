@@ -101,6 +101,18 @@ except ImportError:
 - `LANGUAGE_ID_MAP` に `"$ARGUMENTS": N` 追加
 - `ALL_LANGUAGES` に `"$ARGUMENTS"` 追加
 
+**修正:** `src/python/piper_train/preprocess.py` (言語の許可リスト。載っていない言語は `--language` がエラー (終了コード 2) になる)
+
+- `COMPOSITE_LANGUAGES` に `"$ARGUMENTS"` 追加 (3 言語以上の組み合わせに含めてよい言語)
+- `_LANGUAGE_NAMES` に `"$ARGUMENTS": "<英語の言語名>"` 追加 (`COMPOSITE_LANGUAGES` の全言語に必要。地域変種を拒否するエラーメッセージで使う)
+- `NATIVE_SINGLE_LANGUAGES` に追加するのは、推論ランタイムの多言語音素化 (`piper_plus.voice.PiperVoice._multilingual_languages`。preprocess.py 側の写しは `_RUNTIME_LANGUAGES`) が扱える言語だけ。扱えない言語を単言語で前処理すると、学習はできても推論で読めないモデルになる。`ko` はこの理由で単独を拒否している (`_KOREAN_REFUSAL`)。ランタイム側に追加したら `_RUNTIME_LANGUAGES` も合わせる (`sv` のように条件付きで足す言語は `_plan_for()` の `phonemizer_languages` を参照)
+- ラテン文字の言語なら `_LATIN_LANGUAGES` に追加 (単言語のとき、ラテン文字をその言語で読む既定になる。無いと英語で読む)
+- ロケール表記 (例: `xx-yy`) を受け付けるなら `_LANGUAGE_ALIASES` に `"xx-yy": "$ARGUMENTS"` 追加 (キーは小文字、`_` ではなく `-`)
+- `--language` の help 文字列と `_MIGRATION_HINT` に並べた言語コードも更新
+- テスト: `src/python/tests/test_preprocess_native_g2p.py`
+
+**ドキュメント:** `docs/guides/training/training-guide.md` の Pre-processing の対応表 (`--language` / `phoneme_type` / Notes) に新言語を追加 (単言語で拒否するなら拒否の一覧と理由にも書く)
+
 ### 1.5 Python テスト
 
 **新規作成:** `src/python/g2p/tests/test_$ARGUMENTS.py` (または既存テストモジュールへの追加)

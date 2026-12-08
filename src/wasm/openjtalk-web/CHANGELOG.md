@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- Remove the eSpeak NG files left in the source tree (#997): `dist/espeak-ng/`, `dist/espeakng.js`, `dist/demo.js`, the eSpeak download/build scripts, `scripts/install-emscripten.sh`, and the `piper-espeak-*.html` demo pages. None of them was in the published package, so its contents do not change; a test now checks the `npm pack` file list for eSpeak files and references.
+
 ## [0.9.1] - 2026-11-13
 
 ### Fixed

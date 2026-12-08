@@ -44,7 +44,7 @@
 ## 基准测试
 
 > **测试环境**：Intel Xeon E5-2650 v4 @ 2.20GHz / 48 cores / Linux x86_64 / Python 3.12 / ONNX Runtime 1.24
-> **测试文本**："Hello, how are you doing today?"（英语，25 个音素）
+> **输入**：固定22个音素ID（历史ONNX单体推理表）
 > **测试参数**：预热 5 次 / 测量 30 次 (intra-op threads = auto)
 > **使用的模型**：
 >
@@ -52,7 +52,7 @@
 > - Piper 原版：`en_US-lessac-medium` (rhasspy/piper-voices v1.0.0)
 > - sherpa-onnx：`vits-piper-en_US-amy-low`（k2-fsa 发布版）
 >
-> **复现**：`uv run python scripts/benchmark.py --model <model.onnx> --config <config.json> --language en --text "Hello, how are you doing today?" --n-warmup 5 --n-runs 30 --format markdown`
+> **复现**：`uv run python scripts/benchmark.py --model <model.onnx> --config <config.json> --language en --n-warmup 5 --n-runs 30 --format markdown`。本表使用固定22个音素ID测量ONNX推理。对于Python Piper Plus运行时支持的模型，请添加 `--text "Hello, how are you doing today?"` 来测量真实文本路径。文本模式会分别输出模型加载、冷启动首个音频、热状态首音频P50/P95、音频时长和峰值内存。
 
 | 系统 | RTF ↓ | Latency P50 (ms) | 大小 (MB) | RAM (MB) | 首次启动 (ms) | 参数量 | 语言数 | 许可证 |
 |---------|-------|------------------|-----------|---------|-------------|----------|--------|----------|
@@ -63,7 +63,7 @@
 | Kokoro-82M † | 0.12 | — | 320 | 450 | 800 | — | 1 | Apache-2.0 |
 | eSpeak-NG † | 0.001 | — | 2 | 15 | 10 | — | 100+ | GPL-3.0 |
 
-> **注**：RTF (Real-Time Factor) 越低越快。`Latency P50` 是单次推理的中位数，直接反映“实际响应速度”。piper-plus 借助 MB-iSTFT 统一解码器实现了最快的 Latency P50 27ms（比 Piper 原版的 35ms 快 23%，比 sherpa-onnx 的 53ms 快 49%），模型大小也仅 38MB，属于最小一档。与旧版基于 HiFi-GAN 的 piper-plus（P50 43.3ms）相比也改善了 38%。
+> **注**：RTF (Real-Time Factor) 越低越快。本表的 `Latency P50` 是使用固定22个音素ID的ONNX单次推理中位数，不是实际文本的端到端延迟。piper-plus 借助 MB-iSTFT 统一解码器实现了最快的 Latency P50 27ms（比 Piper 原版的 35ms 快 23%，比 sherpa-onnx 的 53ms 快 49%），模型大小也仅 38MB，属于最小一档。与旧版基于 HiFi-GAN 的 piper-plus（P50 43.3ms）相比也改善了 38%。
 >
 > 带 **†** 的行未在本 PR 中重新测量（`piper1-gpl` 与 Piper 原版架构和 ONNX 格式相同，预计与 Piper 原版行基本相当；`Kokoro-82M` 是不同架构，`eSpeak-NG` 是非神经网络 CLI，二者均不符合 `scripts/benchmark.py` 的张量契约，需要单独的测试框架）。这些数值来自上一次测量 (Apple M2 Max)。
 
