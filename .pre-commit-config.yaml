@@ -239,7 +239,7 @@ repos:
         pass_filenames: false
 
       - id: pua-cross-runtime-consistency
-        name: PUA cross-runtime consistency (6 runtime tables vs pua.json)
+        name: PUA cross-runtime consistency (8 runtime tables vs pua.json)
         entry: uv run --no-sync python scripts/check_pua_consistency.py --check-version
         language: system
         # Mirror of paths in .github/workflows/pua-consistency.yml

@@ -14,6 +14,8 @@
 // Self-contained phoneme types.
 // Provides: Phoneme (char32_t), PhonemeId (int64_t), PhonemeIdMap, PhonemeIdConfig
 #include "phoneme_ids.hpp"
+// PhonemeType, parsePhonemeString() (the [[ ]] notation and raw phoneme input)
+#include "phoneme_parser.hpp"
 
 #include "json.hpp"
 
@@ -26,10 +28,9 @@ struct PiperConfig {
   // No external dependencies needed for MultilingualPhonemes
 };
 
-enum PhonemeType {
-  OpenJTalkPhonemes,
-  MultilingualPhonemes
-};
+// PhonemeType (OpenJTalkPhonemes, MultilingualPhonemes) is defined in
+// phoneme_parser.hpp, so the [[ ]] notation and the raw phoneme input read the
+// same values as the voice config (Issue #1011).
 
 // Helper: true for phoneme types that use OpenJTalk-based phonemization
 inline bool usesOpenJTalk(PhonemeType type) {

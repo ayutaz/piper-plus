@@ -25,13 +25,24 @@ the [model guide](../guides/development/pretrained-models.md).
 echo "A [[ t ɛ s t ]]" | piper-plus --model model.onnx --language en -f output.wav
 ```
 
-The C++ inline parser maps Japanese multi-character tokens to PUA only in
-OpenJTalk mode. For other phoneme types it decodes UTF-8 codepoints; it does
-not apply the full shared PUA token map to compounds such as `oʊ`, `tɕ` or
-`tone1`. The transcription examples below describe the model vocabulary,
-not ready-to-run C++ commands for these compounds. Use the model's encoded
-PUA symbols/IDs or the [Rust encoder API](#rust-ipa-directly-to-model-ids)
-when a compound must be converted to a single model token.
+The C++ CLI reads `[[ ]]` and `--raw-phonemes` input with one rule for
+OpenJTalk and multilingual models (#1011), as the C# runtime does. For each
+space-separated token:
+
+1. `pau` and `_` become the pause `_`.
+2. A token listed in `pua.json` (every language: `ch`, `ky`, `N_m`, `a:`,
+   `?!`, `oʊ`, `tɕ`, `tone1`, `ɔɪ`, `tʃ`, ...) becomes its PUA symbol; see the
+   tables below.
+3. A single character (`a`, `N`, `ə`, or a PUA character written directly) is
+   kept as it is.
+4. Any other token is split into its characters, with a warning.
+
+Write a token the way the model was trained. A token in `pua.json` becomes
+that language's PUA symbol even in another language's text: `iː` and `uː` are
+Swedish long vowels (U+E059, U+E060), and a model without them drops the
+symbol, so write English long vowels as `i ː`. Use the
+[Rust encoder API](#rust-ipa-directly-to-model-ids) when a transcription should
+be segmented against the model's own vocabulary.
 
 ### Examples
 
@@ -49,9 +60,9 @@ The [[ aɪ diː iː ]] (IDE) is ready
 
 #### Japanese (OpenJTalk phonemes)
 
-These commands require an OpenJTalk-mode model/config (`phoneme_type` is
-`openjtalk`). A multilingual config does not enable the C++ parser's
-OpenJTalk-only compound mapping merely by adding `--language ja`.
+These work with an OpenJTalk model (`phoneme_type` `openjtalk`) and with a
+multilingual model that includes Japanese. `ky` is sent as its PUA symbol
+(U+E006), as the OpenJTalk G2P sends it.
 
 ```bash
 # Hiragana with custom reading
@@ -76,12 +87,15 @@ echo "私は [[ m a i k u r u ]] です" | piper-plus --model model.onnx --langu
 
 - Uses romanized Japanese phonemes
 - Space-separated
-- Multi-character phonemes supported: `ky`, `sh`, `ch`, `ts`, etc.
+- Multi-character phonemes supported: `ky`, `sh`, `ch`, `ts`, etc. The C++
+  CLI sends each of them as one PUA symbol (see
+  [Japanese Multi-Character Phonemes](#japanese-multi-character-phonemes)),
+  for both `[[ ]]` and `--raw-phonemes`
 - Special phonemes:
-  - `N` - moraic nasal (ん)
-  - `q` - glottal stop (っ)
-  - `sp` - short pause
-  - `pau` - pause
+  - `N` - moraic nasal (ん); `N_m` / `N_n` / `N_ng` / `N_uvular` select the
+    variant explicitly
+  - `cl` - geminate (っ)
+  - `_` - pause (the C++ parser also reads `pau` as `_`)
 
 #### Chinese (pypinyin-based IPA)
 
@@ -438,9 +452,8 @@ Japanese phonemes like `ky`, `sh`, `ts` are automatically mapped to Private Use 
 ### Chinese Multi-Character Phonemes
 
 The shared G2P encoder maps Chinese aspirated consonants, compound finals and
-tone markers to the PUA codepoints below. This table is not an additional
-mapping implemented by the C++ inline parser; pre-encode these tokens when
-using that parser.
+tone markers to the PUA codepoints below. The C++ inline parser applies the
+same mapping.
 
 | Phoneme    | PUA Codepoint | Description                    |
 |------------|---------------|--------------------------------|
