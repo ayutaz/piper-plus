@@ -40,7 +40,7 @@ def test_reads_the_unix_expressions_of_python_tests_yml():
 
 
 def test_windows_step_is_not_counted():
-    """The Windows step runs a subset (no torch); counting it would hide a
+    """The Windows step runs a subset; counting it would hide a
     test that only Windows selects but Unix never runs."""
     workflow = {
         "jobs": {
@@ -57,6 +57,14 @@ def test_windows_step_is_not_counted():
         }
     }
     assert _module().extract_expressions(workflow) == ["integration"]
+
+
+def test_windows_unit_lane_installs_cpu_torch_for_dataset_header_tests():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert '"torch==2.11.0"' in text
+    assert "download.pytorch.org/whl/cpu" in text
+    assert "--only-binary=:all:" in text
+    assert "--ignore=tests/test_dataset_max_spec_length.py" not in text
 
 
 def test_reports_a_test_no_expression_selects():

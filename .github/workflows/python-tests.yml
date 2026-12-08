@@ -178,17 +178,22 @@ jobs:
       run: |
         python -m pip install --upgrade pip setuptools wheel
         pip install --no-cache-dir uv
+        # The Windows unit lane runs the dataset cache-header tests, which
+        # import torch during collection. Use the same CPU-only torch pin as
+        # training, from the binary-only PyTorch index to prevent source builds.
+        uv pip install --system --only-binary=:all: \
+          --index-url https://download.pytorch.org/whl/cpu \
+          "torch==2.11.0"
         cd src/python
         # Windows では training / inference テストを実行しない (下記 "Run unit tests (Windows)"
         # で `-m "unit and not training and not benchmark and not inference"` で除外済み) ため、
-        # train extras (PyTorch + Lightning 等) はインストール不要。
+        # train extras (Lightning 等) はインストール不要。CPU torch は
+        # module-level importorskip がある dataset cache-header tests 用。
         # 加えて Python 3.13 では PyTorch 等の wheel 可用性が wheel cache に依存しがちで、
         # Windows × 3.13 で source build に落ちると失敗しやすい。 [test,inference] に絞る:
         # - test: pytest / coverage / mypy 等の test 基盤
         # - inference: onnxruntime + soundfile (piper_plus.engine が `import onnxruntime`
-        #   を最上位で行うため、 unit テストでも collection 時に必要。 PyTorch は含まない)
-        # それでも torch を直接 import するテストファイルは下記 "Run unit tests (Windows)"
-        # の `--ignore` で collection 自体をスキップする。
+        #   を最上位で行うため、 unit テストでも collection 時に必要。PyTorch は上で CPU 版を入れる)
         uv pip install --system -e "g2p[all]" -e ".[test,inference]"
 
     - name: Install Python dependencies (Unix)
@@ -215,11 +220,8 @@ jobs:
       shell: pwsh
       run: |
         cd src/python
-        # Windows では PyTorch を入れない (上記 "Install Python dependencies (Windows)" 参照)。
-        # 下記テストファイルは module top-level で `import torch` するため、
-        # マーカーで除外する前の pytest collection 段階で ImportError を起こす。
-        # collection 時点で `--ignore` してスキップする (実質的に
-        # `-m "not training and not inference"` と同じ集合を除外)。
+        # CPU torch は dataset cache-header tests の importorskip を満たす。
+        # training / benchmark / inference はマーカー式で除外する。
         pytest tests/ -v --tb=short -m "unit and not training and not benchmark and not inference" `
           --no-cov `
           --ignore=tests/test_export_onnx.py `
