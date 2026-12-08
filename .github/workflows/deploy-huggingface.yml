@@ -114,8 +114,6 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           DEPLOY_MSG: ${{ github.event.inputs.deployment_message }}
         run: |
-          pip install -U huggingface_hub
-
           python << 'PYEOF'
           import os
           import sys

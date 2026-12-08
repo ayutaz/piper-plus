@@ -215,6 +215,11 @@ def test_deploy_validates_before_uploading():
     assert validate < upload
 
 
+def test_deploy_does_not_upgrade_dependencies_after_preflight():
+    text = DEPLOY_WF.read_text(encoding="utf-8")
+    assert "pip install -U huggingface_hub" not in text
+
+
 def test_both_workflows_use_the_shared_bundle_builder():
     """Model weights aside, the PR bundle copies what the deploy bundle copies."""
     deploy = _step(DEPLOY_WF, "Prepare HF Space bundle")["run"]
