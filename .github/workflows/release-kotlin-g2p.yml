@@ -53,10 +53,10 @@ jobs:
       - uses: actions/checkout@v6.1.0
         with: { submodules: true }
       - name: Set up JDK 17
-        uses: actions/setup-java@v4.9.1
+        uses: actions/setup-java@v5.2.0
         with: { distribution: temurin, java-version: 17 }
       - name: Setup Android NDK
-        uses: android-actions/setup-android@v3.2.2
+        uses: android-actions/setup-android@v4.0.4
         with: { cmdline-tools-version: 11076708, packages: platform-tools }
       - name: Install NDK
         run: |
@@ -64,7 +64,7 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.ANDROID_NDK_VERSION }}" >> "$GITHUB_ENV"
       - name: Cache ONNX Runtime Android
         id: cache-ort
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         with:
           path: ort-android/
           key: ort-android-${{ env.ONNXRUNTIME_VERSION }}-${{ matrix.abi }}
@@ -107,7 +107,7 @@ jobs:
             || cp build/lib/libpiper_plus.so staging/${{ matrix.abi }}/
           cp ort-android/lib/libonnxruntime.so staging/${{ matrix.abi }}/
       - name: Upload native libs
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: piper-plus-g2p-native-${{ matrix.abi }}
           path: staging/${{ matrix.abi }}/
@@ -126,13 +126,13 @@ jobs:
       - uses: actions/checkout@v6.1.0
         with: { submodules: true }
       - name: Set up JDK 17
-        uses: actions/setup-java@v4.9.1
+        uses: actions/setup-java@v5.2.0
         with: { distribution: temurin, java-version: 17 }
 
       # AGP triggers externalNativeBuild during configure; the publish job
       # therefore needs the same NDK as build-native.
       - name: Setup Android SDK + NDK
-        uses: android-actions/setup-android@v3.2.2
+        uses: android-actions/setup-android@v4.0.4
         with: { cmdline-tools-version: 11076708, packages: platform-tools }
       - name: Install NDK
         run: |
@@ -140,7 +140,7 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.ANDROID_NDK_VERSION }}" >> "$GITHUB_ENV"
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4.4.4
+        uses: gradle/actions/setup-gradle@v6.4.1
         with: { gradle-version: "8.11.1" }
 
       - name: Download native libs

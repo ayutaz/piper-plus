@@ -1,0 +1,70 @@
+name: Setup MSVC developer environment
+description: Configure the installed Visual Studio x64 toolchain without a JavaScript action.
+
+runs:
+  using: composite
+  steps:
+    - name: Initialize Visual Studio developer shell
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        if (-not (Test-Path -LiteralPath $vswhere)) {
+          throw "vswhere.exe not found: $vswhere"
+        }
+        $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ($LASTEXITCODE -ne 0 -or -not $installation) {
+          throw 'No Visual Studio installation with x64 C++ tools found'
+        }
+        $launcher = Join-Path ($installation | Select-Object -First 1) 'Common7\Tools\Launch-VsDevShell.ps1'
+        if (-not (Test-Path -LiteralPath $launcher)) {
+          throw "Developer shell not found: $launcher"
+        }
+
+        $before = @{}
+        Get-ChildItem Env: | ForEach-Object { $before[$_.Name] = $_.Value }
+        & $launcher -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+        if (-not $env:VCToolsInstallDir -or -not $env:INCLUDE -or -not $env:LIB) {
+          throw 'Visual Studio developer environment was not initialized'
+        }
+
+        # Export only variables changed by the developer shell, never runner
+        # control variables, and do not print environment values in the log.
+        foreach ($entry in Get-ChildItem Env:) {
+          if ($entry.Name -match '^(GITHUB_|RUNNER_|NODE_OPTIONS$)' -or $entry.Name -eq 'Path') {
+            continue
+          }
+          if ($before.ContainsKey($entry.Name) -and $before[$entry.Name] -eq $entry.Value) {
+            continue
+          }
+          if ($entry.Name -match '[=\r\n]' -or $entry.Value -match '[\r\n]') {
+            throw "Cannot export environment variable: $($entry.Name)"
+          }
+          "$($entry.Name)=$($entry.Value)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        }
+
+        # GITHUB_PATH entries are prepended in reverse insertion order.
+        $originalPaths = @($before['Path'] -split ';')
+        $addedPaths = @($env:Path -split ';' | Where-Object {
+          $_ -and $_ -notin $originalPaths
+        })
+        [array]::Reverse($addedPaths)
+        foreach ($path in $addedPaths) {
+          if ($path -match '[\r\n]') { throw 'Invalid toolchain PATH entry' }
+          $path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        }
+
+    - name: Verify MSVC environment in a fresh step
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $compiler = Get-Command cl.exe -ErrorAction Stop
+        $linker = Get-Command link.exe -ErrorAction Stop
+        if (-not $env:VCToolsInstallDir -or -not $env:INCLUDE -or -not $env:LIB) {
+          throw 'MSVC environment did not persist between steps'
+        }
+        if (-not $compiler.Source.StartsWith($env:VCToolsInstallDir, [StringComparison]::OrdinalIgnoreCase) -or
+            -not $linker.Source.StartsWith($env:VCToolsInstallDir, [StringComparison]::OrdinalIgnoreCase)) {
+          throw 'MSVC cl.exe or link.exe does not resolve to the selected toolchain'
+        }
+        Write-Host "MSVC compiler: $($compiler.Source)"

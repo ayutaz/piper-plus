@@ -43,7 +43,7 @@ jobs:
         run: test "$(uname -m)" = aarch64
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3.12.0
+        uses: docker/setup-buildx-action@v4.4.1
 
       - name: Build ARM64 Docker image
         run: |
@@ -124,7 +124,7 @@ jobs:
             '
 
       - name: Upload multilingual test outputs
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: arm64-multilingual-outputs
