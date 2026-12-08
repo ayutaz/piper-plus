@@ -12,6 +12,7 @@ on:
       - '.github/workflows/deploy-webassembly-demo.yml'
       - 'scripts/verify_pages_assets.py'
       - 'scripts/check_deploy_json_imports.py'
+      - 'scripts/check_wasm_no_espeak.py'
       - 'test/models/multilingual-test-medium.onnx'
   workflow_dispatch:
     inputs:
@@ -55,7 +56,7 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Cache cargo
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         with:
           path: |
             ~/.cargo/registry
@@ -112,7 +113,7 @@ jobs:
             fi
           }
 
-          # Copy WebAssembly artifacts (only rust-wasm, exclude legacy espeak-ng)
+          # Copy WebAssembly artifacts (only the Rust WASM build)
           if [ -d "src/wasm/openjtalk-web/dist/rust-wasm" ]; then
             mkdir -p deploy/dist
             cp -r src/wasm/openjtalk-web/dist/rust-wasm deploy/dist/
@@ -227,7 +228,7 @@ jobs:
             ls -laR deploy/src/
           fi
 
-          # Copy @piper-plus/g2p package (needed by src/index.js and piper-espeak-english.html)
+          # Copy @piper-plus/g2p package (needed by src/index.js)
           if [ -d "src/wasm/g2p/src" ]; then
             mkdir -p deploy/g2p/src
             cp -r src/wasm/g2p/src/* deploy/g2p/src/
@@ -341,6 +342,15 @@ jobs:
         # nothing. Every runner ships python3.
         run: python3 scripts/check_deploy_json_imports.py deploy
 
+      - name: Pre-deploy gate -- no eSpeak assets or references
+        # The browser runtime phonemizes with the Rust WASM G2P and
+        # @piper-plus/g2p. Before #997 this job copied
+        # test/multilingual-demo/* wholesale and so published two unlinked
+        # piper-espeak-*.html pages next to a tracked eSpeak NG (GPL) build.
+        # Fail the build if any file named after eSpeak, or any text that
+        # loads eSpeak NG, reaches the bundle again.
+        run: python3 scripts/check_wasm_no_espeak.py deploy
+
       - name: Validate import maps in deployed HTML
         run: |
           echo "Validating import maps in deploy/ HTML files..."
@@ -404,10 +414,10 @@ jobs:
           echo "All import maps validated successfully"
 
       - name: Setup Pages
-        uses: actions/configure-pages@v5.0.0
+        uses: actions/configure-pages@v6.0.0
 
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v4.0.0
+        uses: actions/upload-pages-artifact@v5.0.0
         with:
           path: ./deploy
 
@@ -420,7 +430,7 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4.0.5
+        uses: actions/deploy-pages@v5.0.1
 
       - name: Checkout (for verify script)
         uses: actions/checkout@v6.1.0
@@ -466,7 +476,7 @@ jobs:
 
       - name: Upload live synthesis results
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: live-demo-synthesis
           path: src/wasm/openjtalk-web/test-results

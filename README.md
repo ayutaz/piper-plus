@@ -44,7 +44,7 @@
 ## ベンチマーク
 
 > **計測環境**: Intel Xeon E5-2650 v4 @ 2.20GHz / 48 cores / Linux x86_64 / Python 3.12 / ONNX Runtime 1.24
-> **テスト文**: "Hello, how are you doing today?" (英語, 25 音素)
+> **入力**: 固定22音素ID (歴史的な表のONNX単体計測)
 > **計測パラメータ**: warmup 5 回 / 計測 30 回 (intra-op threads = auto)
 > **使用モデル**:
 >
@@ -52,7 +52,7 @@
 > - Piper 本家: `en_US-lessac-medium` (rhasspy/piper-voices v1.0.0)
 > - sherpa-onnx: `vits-piper-en_US-amy-low` (k2-fsa リリース)
 >
-> **再現**: `uv run python scripts/benchmark.py --model <model.onnx> --config <config.json> --language en --text "Hello, how are you doing today?" --n-warmup 5 --n-runs 30 --format markdown`
+> **再現**: `uv run python scripts/benchmark.py --model <model.onnx> --config <config.json> --language en --n-warmup 5 --n-runs 30 --format markdown`。この表は固定22音素IDによるONNX推論計測です。Python Piper Plusランタイムで対応しているモデルの実テキスト経路を測る場合は `--text "Hello, how are you doing today?"` を追加してください。実テキスト計測では、モデルロード、初回音声、ウォーム時のP50/P95、音声時間、ピークメモリを分けて出力します。
 
 | システム | RTF ↓ | Latency P50 (ms) | サイズ (MB) | RAM (MB) | 初回起動 (ms) | パラメータ | 言語数 | ライセンス |
 |---------|-------|------------------|-----------|---------|-------------|----------|--------|----------|
@@ -63,7 +63,7 @@
 | Kokoro-82M † | 0.12 | — | 320 | 450 | 800 | — | 1 | Apache-2.0 |
 | eSpeak-NG † | 0.001 | — | 2 | 15 | 10 | — | 100+ | GPL-3.0 |
 
-> **注**: RTF (Real-Time Factor) は低いほど高速。`Latency P50` は単発推論の中央値で「実際の応答性」を直接表す指標。piper-plus は MB-iSTFT 統一 Decoder により Latency P50 27ms と最速 (Piper 本家 35ms 比 -23%、sherpa-onnx 53ms 比 -49%) 、かつモデルサイズも 38MB と最小クラス。旧 piper-plus HiFi-GAN ベース (P50 43.3ms) と比べても -38% の改善。
+> **注**: RTF (Real-Time Factor) は低いほど高速。表の `Latency P50` は固定22音素IDを使うONNX単体推論の中央値で、実テキストのエンドツーエンド時間ではありません。piper-plus は MB-iSTFT 統一 Decoder により Latency P50 27ms と最速 (Piper 本家 35ms 比 -23%、sherpa-onnx 53ms 比 -49%) 、かつモデルサイズも 38MB と最小クラス。旧 piper-plus HiFi-GAN ベース (P50 43.3ms) と比べても -38% の改善。
 >
 > **†** がついた行は本 PR では再計測していません (`piper1-gpl` は piper 本家と同一アーキテクチャ・ONNX 形式のため Piper 本家行とほぼ同等になる見込み。`Kokoro-82M` は別アーキテクチャ、`eSpeak-NG` は非ニューラル CLI のため `scripts/benchmark.py` のテンソル契約に乗らず、別ハーネスが必要)。これらの値は前回計測時 (Apple M2 Max) のもの。
 

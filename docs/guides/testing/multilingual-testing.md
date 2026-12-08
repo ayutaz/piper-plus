@@ -145,7 +145,7 @@ CI is defined in `.github/workflows/go-ci.yml` and runs:
 | unit-test | Ubuntu, macOS, Windows | Go 1.26+ | Phonemizer, config, WAV, Unicode detection |
 | integration-test | Ubuntu | Go 1.26+, ONNX Runtime 1.24.4 | ONNX inference, end-to-end synthesis |
 | build | Ubuntu, macOS, Windows | Go 1.26+ | CLI binary generation, artifact upload |
-| lint | Ubuntu | golangci-lint (unpinned, via golangci-lint-action@v7) | Static analysis |
+| lint | Ubuntu | golangci-lint (unpinned, via golangci-lint-action@v9.3.0) | Static analysis |
 
 ## 6-Language Multilingual Model Testing
 

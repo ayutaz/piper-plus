@@ -25,10 +25,44 @@ Usage at synthesis time::
 from __future__ import annotations
 
 import logging
+import math
+import re
 from dataclasses import dataclass
+
+import defusedxml.ElementTree as DefusedET
+from defusedxml.common import DefusedXmlException
 
 
 _LOGGER = logging.getLogger(__name__)
+
+_MAX_SSML_BYTES = 100_000
+_MAX_TOTAL_BREAK_MS = 60_000
+# Match the public Python API's length_scale upper bound and prevent a
+# finite-but-extreme SSML rate from creating an unbounded synthesis request.
+_MAX_SSML_RATE = 5.0
+
+
+class SSMLInputError(ValueError):
+    """A user-visible SSML input error that HTTP callers can map to 400."""
+
+
+def _strip_ssml_tags(text: str) -> str:
+    """Remove tag-like spans with a linear scan for malformed-XML fallback."""
+    visible: list[str] = []
+    offset = 0
+    while offset < len(text):
+        opener = text.find("<", offset)
+        if opener < 0:
+            visible.append(text[offset:])
+            break
+        visible.append(text[offset:opener])
+        closer = text.find(">", opener + 1)
+        if closer < 0:
+            visible.append(text[opener:])
+            break
+        offset = closer + 1
+    return "".join(visible)
+
 
 # Try importing the canonical parser from the G2P package.  If it is not
 # installed (the runtime package does not list it as a hard dependency),
@@ -38,7 +72,6 @@ try:
     from piper_plus_g2p.ssml import SSMLParser, SSMLSegment  # noqa: F401
 except ImportError:
     import re
-    import xml.etree.ElementTree as ET
     from dataclasses import dataclass as _dataclass
 
     @_dataclass
@@ -74,9 +107,14 @@ except ImportError:
             if not SSMLParser.is_ssml(ssml_text):
                 return [SSMLSegment(text=ssml_text)]
             try:
-                root = ET.fromstring(ssml_text)  # noqa: S314
-            except ET.ParseError:
-                stripped = re.sub(r"<[^>]*>", "", ssml_text).strip()
+                root = DefusedET.fromstring(
+                    ssml_text,
+                    forbid_dtd=True,
+                    forbid_entities=True,
+                    forbid_external=True,
+                )
+            except DefusedET.ParseError:
+                stripped = _strip_ssml_tags(ssml_text).strip()
                 return [SSMLSegment(text=stripped if stripped else ssml_text)]
             segments: list = []
             SSMLParser._walk(root, 1.0, segments)
@@ -149,7 +187,7 @@ except ImportError:
                 return 1.0
 
 
-__all__ = ["SynthesisSegment", "process_ssml"]
+__all__ = ["SSMLInputError", "SSMLParser", "SynthesisSegment", "process_ssml"]
 
 
 @dataclass
@@ -192,16 +230,81 @@ def process_ssml(text: str) -> list[SynthesisSegment]:
         the text to phonemize, a ``length_scale`` derived from SSML
         ``<prosody rate>``, and a post-segment silence duration.
     """
-    ssml_segments = SSMLParser.parse(text)
+    if not SSMLParser.is_ssml(text):
+        return [SynthesisSegment(phoneme_text=text)]
+
+    try:
+        text_bytes = len(text.encode("utf-8"))
+    except UnicodeError as exc:
+        raise SSMLInputError("SSML input is not valid UTF-8 text") from exc
+    if text_bytes > _MAX_SSML_BYTES:
+        raise SSMLInputError(
+            f"SSML input too large: {text_bytes} bytes (max: {_MAX_SSML_BYTES})"
+        )
+
+    try:
+        root = DefusedET.fromstring(
+            text,
+            forbid_dtd=True,
+            forbid_entities=True,
+            forbid_external=True,
+        )
+        parsed: list[SSMLSegment] = []
+        SSMLParser._walk(root, 1.0, parsed)
+    except RecursionError as exc:
+        raise SSMLInputError("SSML nesting is too deep") from exc
+    except DefusedXmlException as exc:
+        raise SSMLInputError("SSML contains forbidden XML constructs") from exc
+    except (DefusedET.ParseError, ValueError, OverflowError):
+        # Preserve malformed-XML behavior without a backtracking regex.
+        visible = _strip_ssml_tags(text).strip()
+        ssml_segments = [SSMLSegment(text=visible if visible else text)]
+    else:
+        ssml_segments = [
+            segment
+            for segment in parsed
+            if segment.text.strip() or segment.break_ms > 0
+        ]
 
     result: list[SynthesisSegment] = []
+    total_break_ms = 0
     for seg in ssml_segments:
+        break_ms = _finite_nonnegative_break_ms(seg.break_ms)
+        total_break_ms += break_ms
+        if total_break_ms > _MAX_TOTAL_BREAK_MS:
+            raise SSMLInputError(
+                "SSML explicit pauses exceed the 60 second aggregate limit"
+            )
         result.append(
             SynthesisSegment(
                 phoneme_text=seg.text,
-                length_scale=seg.rate,
-                silence_ms=seg.break_ms,
+                length_scale=_finite_positive_rate(seg.rate),
+                silence_ms=break_ms,
             )
         )
 
-    return result
+    # Keep the parser contract's empty-result replacement. The synthesis
+    # caller recognizes this empty text segment and emits no phoneme noise.
+    return result or [SynthesisSegment(phoneme_text="")]
+
+
+def _finite_nonnegative_break_ms(value: object) -> int:
+    """Normalize malformed break values to the parser's zero-ms fallback."""
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if not math.isfinite(numeric) or numeric < 0:
+        return 0
+    return int(numeric)
+
+
+def _finite_positive_rate(value: object) -> float:
+    """Normalize malformed rates to the parser's neutral 1.0 multiplier."""
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 1.0
+    if not math.isfinite(numeric) or numeric <= 0:
+        return 1.0
+    return min(numeric, _MAX_SSML_RATE)

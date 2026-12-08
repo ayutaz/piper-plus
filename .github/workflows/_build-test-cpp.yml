@@ -56,12 +56,10 @@ jobs:
             build-essential cmake ccache wget
 
           # Install ONNX Runtime
-          wget -q https://github.com/microsoft/onnxruntime/releases/download/v1.20.0/onnxruntime-linux-x64-1.20.0.tgz
-          tar -xzf onnxruntime-linux-x64-1.20.0.tgz
-          sudo cp -r onnxruntime-linux-x64-1.20.0/lib/* /usr/local/lib/
-          sudo cp -r onnxruntime-linux-x64-1.20.0/include/* /usr/local/include/
+          bash scripts/install_onnxruntime_nuget.sh 1.20.0 linux-x64 /tmp/onnxruntime
+          sudo cp -r /tmp/onnxruntime/lib/. /usr/local/lib/
+          sudo cp -r /tmp/onnxruntime/include/. /usr/local/include/
           sudo ldconfig
-          rm -rf onnxruntime-linux-x64-1.20.0*
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
@@ -81,33 +79,30 @@ jobs:
 
           if [[ $(uname -m) == "arm64" ]]; then
             echo "Installing ONNX Runtime for Apple Silicon..."
-            wget -q https://github.com/microsoft/onnxruntime/releases/download/v1.20.0/onnxruntime-osx-arm64-1.20.0.tgz
-            tar -xzf onnxruntime-osx-arm64-1.20.0.tgz
-            sudo cp -r onnxruntime-osx-arm64-1.20.0/lib/* /usr/local/lib/ 2>/dev/null || true
-            sudo cp -r onnxruntime-osx-arm64-1.20.0/include/* /usr/local/include/ 2>/dev/null || true
-            rm -rf onnxruntime-osx-arm64-1.20.0*
+            bash scripts/install_onnxruntime_nuget.sh 1.20.0 osx-arm64 /tmp/onnxruntime
           else
             echo "Installing ONNX Runtime for Intel Mac..."
-            wget -q https://github.com/microsoft/onnxruntime/releases/download/v1.20.0/onnxruntime-osx-x86_64-1.20.0.tgz
-            tar -xzf onnxruntime-osx-x86_64-1.20.0.tgz
-            sudo cp -r onnxruntime-osx-x86_64-1.20.0/lib/* /usr/local/lib/ 2>/dev/null || true
-            sudo cp -r onnxruntime-osx-x86_64-1.20.0/include/* /usr/local/include/ 2>/dev/null || true
-            rm -rf onnxruntime-osx-x86_64-1.20.0*
+            bash scripts/install_onnxruntime_nuget.sh 1.20.0 osx-x64 /tmp/onnxruntime
           fi
+          sudo cp -r /tmp/onnxruntime/lib/. /usr/local/lib/
+          sudo cp -r /tmp/onnxruntime/include/. /usr/local/include/
 
       - name: Install dependencies (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           # cmake is pre-installed on windows-latest runner
-          Invoke-WebRequest -Uri https://github.com/microsoft/onnxruntime/releases/download/v1.20.0/onnxruntime-win-x64-1.20.0.zip -OutFile onnxruntime-win-x64-1.20.0.zip
-          Expand-Archive -Path onnxruntime-win-x64-1.20.0.zip -DestinationPath .
-          echo "ONNXRUNTIME_ROOT_PATH=$PWD/onnxruntime-win-x64-1.20.0" >> $env:GITHUB_ENV
+          $package = "microsoft.ml.onnxruntime.1.20.0.nupkg"
+          $url = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.20.0/$package"
+          Invoke-WebRequest -Uri $url -OutFile $package
+          if ((Get-FileHash $package -Algorithm SHA512).Hash.ToLower() -ne "f12216976b3762ddb49c98c18ed7447553684465a6cef9e02d115707dcaa0daa6c226c7692071e44466a29211c9404e4388996f441cb357d26064cc6cb304321") { throw "ONNX Runtime package hash mismatch" }
+          Expand-Archive -Path $package -DestinationPath onnxruntime-nuget
+          echo "ONNXRUNTIME_ROOT_PATH=$PWD/onnxruntime-nuget" >> $env:GITHUB_ENV
 
       # ── Build cache ───────────────────────────────────────────
       - name: Setup build cache
         if: runner.os != 'Windows'
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         with:
           path: |
             ~/.cache/ccache
@@ -197,36 +192,6 @@ jobs:
             | tar xzf - -C build/
           mv build/open_jtalk_dic_utf_8-1.11/* build/naist-jdic/
 
-      - name: Download espeak-ng-data
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          mkdir -p build
-          cd build
-          if wget -q https://github.com/rhasspy/espeak-ng/releases/download/2023.9.7-4/espeak-ng-data.tar.gz; then
-            tar -xzf espeak-ng-data.tar.gz
-            rm espeak-ng-data.tar.gz
-            echo "espeak-ng-data downloaded successfully"
-          else
-            echo "Warning: Failed to download espeak-ng-data, some tests may be skipped"
-            mkdir -p espeak-ng-data
-          fi
-
-      - name: Download espeak-ng-data (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          mkdir -p build
-          cd build
-          if wget -q https://github.com/rhasspy/espeak-ng/releases/download/2023.9.7-4/espeak-ng-data.tar.gz; then
-            tar -xzf espeak-ng-data.tar.gz
-            rm espeak-ng-data.tar.gz
-            echo "espeak-ng-data downloaded successfully"
-          else
-            echo "Warning: Failed to download espeak-ng-data, some tests may be skipped"
-            mkdir -p espeak-ng-data
-          fi
-
       # ── Test model (integration tests only) ───────────────────
       # test/models/multilingual-test-medium.onnx は LFS ではなく通常の blob として
       # リポジトリに commit 済みなので、 checkout 時点で存在する。 以前ここにあった
@@ -272,7 +237,6 @@ jobs:
 
           # Environment variables
           if [ "${{ runner.os }}" == "Windows" ]; then
-            export ESPEAK_NG_DATA="${PWD}/espeak-ng-data"
             export PATH="${ONNXRUNTIME_ROOT_PATH}/lib:${PATH}"
             export OPENJTALK_DICTIONARY_PATH="${PWD}/naist-jdic"
             export OPENJTALK_SKIP_TESTS_IF_UNAVAILABLE=1
@@ -280,7 +244,6 @@ jobs:
             export OPENJTALK_SKIP_TESTS_IF_UNAVAILABLE=1
             # Always use downloaded dictionary (no system open-jtalk dependency)
             export OPENJTALK_DICTIONARY_PATH="${PWD}/naist-jdic"
-            export ESPEAK_NG_DATA="${PWD}/espeak-ng-data"
 
             echo "OpenJTalk env: DICTIONARY_PATH=$OPENJTALK_DICTIONARY_PATH"
           fi
@@ -343,7 +306,6 @@ jobs:
         shell: bash
         run: |
           export OPENJTALK_DICTIONARY_PATH="${PWD}/build/naist-jdic"
-          export ESPEAK_NG_DATA="${PWD}/build/espeak-ng-data"
           python3 scripts/test_cpp_cli_timing.py --binary build/piper-plus
 
       # ── CLI input sanitizing E2E ──────────────────────────────
@@ -357,7 +319,6 @@ jobs:
         shell: bash
         run: |
           export OPENJTALK_DICTIONARY_PATH="${PWD}/build/naist-jdic"
-          export ESPEAK_NG_DATA="${PWD}/build/espeak-ng-data"
           python3 scripts/test_cpp_cli_input_sanitize.py --binary build/piper-plus
 
       # ── Test result summary ──────────────────────────────────
@@ -401,7 +362,7 @@ jobs:
 
       - name: Upload coverage to Codecov (C++)
         if: matrix.os == 'ubuntu-24.04' && matrix.build-type == 'Debug'
-        uses: codecov/codecov-action@v5.5.5
+        uses: codecov/codecov-action@v6.0.0
         with:
           files: build/coverage.info.cleaned
           flags: cpp
@@ -561,7 +522,7 @@ jobs:
 
       - name: Upload test results on failure
         if: failure()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: test-results-${{ matrix.os }}-${{ matrix.build-type }}
           path: |

@@ -310,8 +310,8 @@ class TestMultilingualPhonemizerImport:
 
     Regression test for #6: when config.phoneme_type is MULTILINGUAL,
     PiperVoice.phonemize() must attempt to import and use
-    MultilingualPhonemizer from piper_train.phonemize.multilingual
-    before falling back to the JA phonemizer + eSpeak path.
+    MultilingualPhonemizer from piper_plus.phonemize.multilingual
+    before falling back to the JA phonemizer.
     """
 
     @pytest.mark.unit
@@ -429,7 +429,7 @@ class TestMultilingualPhonemizerImport:
 
         The phonemize() method wraps the MultilingualPhonemizer import in
         try/except ImportError.  When the import fails, it must fall through
-        to the JA phonemizer / eSpeak fallback rather than propagating
+        to the JA phonemizer fallback rather than propagating
         the ImportError to the caller.
         """
         import sys
@@ -463,7 +463,7 @@ class TestMultilingualPhonemizerImport:
                 {"piper_plus.phonemize.multilingual": None},
             ):
                 # The phonemize method should not raise ImportError --
-                # it should fall back to JA phonemizer or eSpeak.
+                # it should fall back to the JA phonemizer.
                 try:
                     voice.phonemize("test")
                 except ImportError:

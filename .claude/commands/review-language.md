@@ -25,7 +25,7 @@ piper-plus の新言語実装を徹底的にレビューするスキルです。
 
 #### Agent 2: Python 前処理・推論パス
 
-- `src/python/piper_train/preprocess.py` — `--language $ARGUMENTS` が動作するか
+- `src/python/piper_train/preprocess.py` — `--language $ARGUMENTS` が動作するか (単言語 native 前処理で `phoneme_type: multilingual` / `language_id_map: {"$ARGUMENTS": 0}` になるか、未対応なら移行案内つきの明示エラーか。3 言語以上の組み合わせに含められるか)
 - `src/python/piper_train/infer_onnx.py` — ヘルプテキスト、`_detect_dominant_language`
 - `src/python/piper_train/tools/prepare_multilingual_dataset.py` — LANGUAGE_ID_MAP
 - `src/python/g2p/piper_plus_g2p/registry.py` — 登録確認

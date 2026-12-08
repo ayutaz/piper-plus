@@ -59,7 +59,7 @@ from torch.nn import Conv1d, ConvTranspose1d, functional as F
 | メトリック | 値 |
 |-----------|----|
 | Decoder 単体 CPU 推論 (100 phoneme p50) | **76.2ms** (vs HiFi-GAN 168.2ms = **2.21x 高速**) |
-| End-to-end Latency P50 (canonical: Xeon E5-2650 v4 / 25 phoneme 英文 / warmup 5 + 30 runs) | **27ms** |
+| ONNX-only inference Latency P50 (historical canonical: Xeon E5-2650 v4 / 22 dummy phoneme IDs / warmup 5 + 30 runs; excludes G2P, model loading, and I/O) | **27ms** |
 | 7 ランタイム互換 | 出力 shape `[B, 1, T]` 維持で C# / Rust / Go / WASM / C++ 変更不要 |
 
 ### 1.3 「枠組み」と「中身」の分離
@@ -142,7 +142,7 @@ ORT 1.20+ の各 EP × {Conv2d / ConvTranspose2d / QLinearConv (INT8) / INT4} �
 | **OpenVINO EP** | ✅ Full | ✅ Full | ✅ Full | N/A | ORT docs |
 | **CoreML EP (MLProgram)** | ✅ **1D/2D 両対応** | ✅ 制約あり (kernel_shape default、 SAME_UPPER/LOWER padding 不可) | ❌ 未掲載 | N/A | [CoreML EP doc](https://onnxruntime.ai/docs/execution-providers/CoreML-ExecutionProvider.html) |
 | **CoreML EP (NeuralNetwork)** | ✅ 1D/2D 両対応 | ❌ 未掲載 → CPU fallback | ❌ 未掲載 | N/A | 同上 |
-| **WebGPU EP** | ✅ opset 1+ (kernel perf 最適化未完) | ✅ opset 1+ (kernel perf 最適化未完) | ❌ **QLinearConv 未掲載**、 QDQ (DequantizeLinear + fp32 Conv) で代用 | MatMulNBits のみ | [WebGPU operators](https://github.com/microsoft/onnxruntime/blob/main/js/web/docs/webgpu-operators.md) |
+| **WebGPU EP** | ✅ opset 1+ (kernel perf 最適化未完) | ✅ opset 1+ (kernel perf 最適化未完) | ❌ **QLinearConv 未掲載**、 QDQ (DequantizeLinear + fp32 Conv) で代用 | MatMulNBits のみ | [WebGPU execution provider](https://onnxruntime.ai/docs/execution-providers/WebGPU-ExecutionProvider.html) |
 | **NNAPI EP** | ✅ **2D 専用**、 weights/bias 定数必須 | ❌ **未掲載** → CPU fallback | ✅ 2D 専用、 quant params 定数必須 | N/A | [NNAPI EP doc](https://onnxruntime.ai/docs/execution-providers/NNAPI-ExecutionProvider.html) |
 | **XNNPACK EP** | ✅ **2D 専用** (1D 非対応) | ✅ 2D 専用 (ORT 1.14+) | ✅ 2D 専用 | N/A | [XNNPACK EP doc](https://onnxruntime.ai/docs/execution-providers/Xnnpack-ExecutionProvider.html) |
 | **INT4 (全 EP 横断)** | — | — | — | ❌ **Conv 全般で未対応**、 MatMul + Gather のみ | [ORT Quantization](https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html) |
@@ -275,8 +275,7 @@ ORT 1.20+ の各 EP × {Conv2d / ConvTranspose2d / QLinearConv (INT8) / INT4} �
 
 - ORT 公式 quantization tooling の WebGPU 互換性に関する具体例は GitHub に見つからず
 - 関連 active issue:
-  - [#24427](https://github.com/microsoft/onnxruntime/issues/24427) "Internal computational problems using quantified model inference" — 未解決、 QDQ 周辺の精度問題が active development 中
-  - [#14707](https://github.com/microsoft/onnxruntime/issues/14707) "[Performance] why is the inference latency of onnx QDQ similar to float32" — QDQ がサイズ削減はできるが速度効果が出ない既知問題
+  - ONNX Runtime の [量子化トラブルシューティング](https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html) — QDQ 周辺の精度・性能差を確認する公式ガイド
 - WebGPU specific の practical QDQ INT8 inference example は OSS で見つからず、 ORT-Web の主要量子化路線は **MatMulNBits (INT4 weight-only)** に集中投資
 - **結論:** Q14 は **「WebGPU 上の Conv quantization は実運用 unsupported に近い」** と確定。 piper-plus の最終戦略:
   - **WebGPU 配布 = FP16 + weight-only INT8 (DequantizeLinear 経由)** のみ
