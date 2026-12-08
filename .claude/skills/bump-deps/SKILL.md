@@ -47,22 +47,24 @@ drift があれば「先に解消」を提案、 なければ「新 target へ�
 ## フェーズ 2: ORT bump 案 (`ort` の場合)
 
 ```bash
-# 対象一覧の正本は scripts/check_ort_versions.py の EXACT_TARGETS / FLOOR_TARGETS
+# 対象一覧の正本は scripts/check_ort_versions.py の TARGETS (+ TARGET_SCOPES) / FLOOR_TARGETS
 CURRENT=$(rg -o 'ONNXRUNTIME_VERSION "([0-9.]+)"' -r '$1' cmake/OnnxRuntime.cmake)  # 現在値 (例 1.20.0)
 TARGET="$2"       # 例 1.21.0
 
 # 1. cmake/OnnxRuntime.cmake (canonical) + cmake/find_onnxruntime_windows.cmake
 rg "set\(ONNXRUNTIME_VERSION" cmake/
 
-# 2. .github/workflows/ の exact-match 対象 7 本
+# 2. .github/workflows/ の exact-match 対象 9 本
 #    env 変数 `ONNXRUNTIME_VERSION:` を持つもの:
 #      release-shared-lib / android-build / release-kotlin-g2p / kotlin-g2p-ci / bundle-size-gate
-#    URL / cache key に version を直書きしているもの:
-#      build-piper / _build-test-cpp
-rg -F "$CURRENT" .github/workflows/{release-shared-lib,android-build,release-kotlin-g2p,kotlin-g2p-ci,bundle-size-gate,build-piper,_build-test-cpp}.yml
+#    NuGet 形式 (install_onnxruntime_nuget.sh X.Y.Z / microsoft.ml.onnxruntime[./]X.Y.Z /
+#    ORT_VERSION=) や cache key に version を直書きしているもの:
+#      build-piper / _build-test-cpp / cpp-abi-check / multi-runtime-rtf (C++ step のみ。Go セルは対象外)
+#    新しい version の NuGet SHA-512 は scripts/install_onnxruntime_nuget.sh に足す。
+rg -F "$CURRENT" .github/workflows/{release-shared-lib,android-build,release-kotlin-g2p,kotlin-g2p-ci,bundle-size-gate,build-piper,_build-test-cpp,cpp-abi-check,multi-runtime-rtf}.yml
 
-# 3. docker/cpp-dev/Dockerfile (URL 直書き)
-rg -F "$CURRENT" docker/cpp-dev/Dockerfile
+# 3. docker/cpp-dev/Dockerfile (ORT_VERSION=) + scripts/build_ort_armv7.sh (recovery path の NuGet)
+rg -F "$CURRENT" docker/cpp-dev/Dockerfile scripts/build_ort_armv7.sh
 
 # 4. Python floor pin: src/python/pyproject.toml + src/python_run/{pyproject.toml,requirements_gpu.txt}
 rg "onnxruntime(-gpu)?[<>=~]" src/python/pyproject.toml src/python_run/pyproject.toml src/python_run/requirements_gpu.txt
@@ -86,7 +88,7 @@ rg "onnxruntime-web" src/wasm/openjtalk-web/
 
 ## フェーズ 3: openjtalk bump 案 (`openjtalk` の場合)
 
-`cmake/ExternalDeps.cmake` の `PYOPENJTALK_PLUS_URL` (PyPI sdist、 例えば `pyopenjtalk_plus-0.4.1.post8.tar.gz`) と `URL_HASH SHA256=` (2 箇所) を更新し、 repo 内の全 `pyproject.toml` / `requirements*.txt` の `pyopenjtalk-plus` 指定 (例: `src/python_run/requirements.txt` の `pyopenjtalk-plus>=0.4.1.post8`、 `src/python/g2p/pyproject.toml` の `>=0.3,<1`) が新 version を許容するか確認する。 `check_openjtalk_version_sync.py` は `==` / `~=` 違反を ERROR、 範囲指定の違反を WARN として扱う。
+`cmake/ExternalDeps.cmake` の `PYOPENJTALK_PLUS_URL` (PyPI sdist、 例えば `pyopenjtalk_plus-0.4.1.post8.tar.gz`) と `URL_HASH SHA256=` (2 箇所) を更新し、 repo 内の全 `pyproject.toml` / `requirements*.txt` の `pyopenjtalk-plus` 指定 (例: `src/python_run/requirements.txt` の `pyopenjtalk-plus>=0.4.1.post8`、 `src/python/g2p/pyproject.toml` の `>=0.3,<1`) が新 version を許容するか確認する。 あわせて `uv.lock` 3 つ (root / `environments/webui` / `src/python/g2p`) を `uv lock --upgrade-package pyopenjtalk-plus` で新 version に揃える。 `check_openjtalk_version_sync.py` は、 uv.lock 3 つの解決版と cmake の版の不一致、 範囲指定を含むすべての指定の違反、 参照 0 件をすべて ERROR にする (Issue #1048)。 揃えたら、 同 script の `KNOWN_LOCK_DRIFT` から古くなった行を消す (残すと stale として ERROR になる)。
 
 ## フェーズ 4: ruff bump 案 (`ruff` の場合)
 

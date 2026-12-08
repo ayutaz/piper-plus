@@ -917,7 +917,7 @@ repos:
         name: ONNX Runtime version pin synchronization (cmake + workflows + workspace)
         entry: uv run --no-sync python scripts/check_ort_versions.py
         language: system
-        files: ^(cmake/(OnnxRuntime|find_onnxruntime_windows)\.cmake|scripts/check_ort_versions\.py|\.github/workflows/(lint-gates|release-shared-lib|android-build|release-kotlin-g2p|kotlin-g2p-ci|build-piper|_build-test-cpp|bundle-size-gate)\.yml|docker/cpp-dev/Dockerfile|src/python/pyproject\.toml|src/python_run/(requirements(_gpu)?\.txt|setup\.py|pyproject\.toml)|src/csharp/.*\.csproj|src/go/go\.mod|src/wasm/openjtalk-web/package\.json|docs/reference/ort\-versions\.md|src/rust/piper\-core/Cargo\.toml)$
+        files: ^(cmake/(OnnxRuntime|find_onnxruntime_windows)\.cmake|scripts/(test_)?check_ort_versions\.py|scripts/(build_ort_armv7|install_onnxruntime_nuget)\.sh|\.github/workflows/(lint-gates|release-shared-lib|android-build|release-kotlin-g2p|kotlin-g2p-ci|build-piper|_build-test-cpp|bundle-size-gate|cpp-abi-check|multi-runtime-rtf)\.yml|docker/cpp-dev/Dockerfile|src/python/pyproject\.toml|src/python_run/(requirements(_gpu)?\.txt|setup\.py|pyproject\.toml)|src/csharp/.*\.csproj|src/go/go\.mod|src/wasm/openjtalk-web/package\.json|docs/reference/ort\-versions\.md|src/rust/piper\-core/Cargo\.toml)$
         pass_filenames: false
 
       # Mirror of .github/workflows/parity-hub.yml (voice-catalog matrix
@@ -1146,13 +1146,14 @@ repos:
         pass_filenames: true
 
       # OpenJTalk version consistency: cmake/ExternalDeps.cmake pins the
-      # pyopenjtalk-plus tarball URL with a hardcoded version (currently
-      # 0.4.1.post7). The Python runtime separately depends on
-      # pyopenjtalk-plus via pyproject.toml. If those drift apart, training
-      # (Python) and inference (C++) see different OpenJTalk dict /
-      # behaviour. The script is conservative: bare names (no version
-      # constraint) are noted but don't fail; only `==` / `~=` pins that
-      # disagree with the cmake URL are flagged as errors.
+      # pyopenjtalk-plus tarball URL with a hardcoded version. The Python
+      # side resolves pyopenjtalk-plus through the uv.lock files. If those
+      # drift apart, training (Python) and inference (C++) see different
+      # OpenJTalk dict / behaviour. Issue #1048: the root / WebUI / g2p
+      # uv.lock must resolve the cmake version (KNOWN_LOCK_DRIFT lists the
+      # drift #1075 resolves), every pyproject / requirements constraint
+      # (ranges included) must admit it, and at least one must exist. Bare
+      # names (no constraint) are noted but don't fail.
       - id: openjtalk-version-sync
         name: OpenJTalk pin parity (cmake URL vs pyproject.toml / requirements.txt)
         entry: uv run --no-sync python scripts/check_openjtalk_version_sync.py
@@ -1161,7 +1162,7 @@ repos:
         # resolved from requirements.txt, not the static
         # `[project.dependencies]` array, so a pin change there must
         # re-fire the gate.
-        files: ^(cmake/ExternalDeps\.cmake|.*pyproject\.toml|.*requirements.*\.txt|scripts/check_openjtalk_version_sync\.py)$
+        files: ^(cmake/ExternalDeps\.cmake|.*pyproject\.toml|.*requirements.*\.txt|(environments/webui/|src/python/g2p/)?uv\.lock|scripts/check_openjtalk_version_sync\.py|tests/scripts/test_check_openjtalk_version_sync\.py)$
         pass_filenames: false
 
       # guard-bash.sh の振る舞いテスト。 既に shellcheck で syntax / lint は
