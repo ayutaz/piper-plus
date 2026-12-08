@@ -16,9 +16,10 @@ required.
 | Outcome | succeeded |
 | Resource | CircleCI Free, Docker `small` |
 
-The public/API and authenticated CLI records agree on the branch, revision, workflow,
-job, and successful outcome. No release, publish, context, secret, artifact, rerun,
-or required-status operation was performed.
+The [CircleCI pipeline #7](https://app.circleci.com/pipelines/github/ayutaz/piper-plus/7)
+public/API and authenticated CLI records agree on the branch, revision, workflow, job,
+and successful outcome. No release, publish, context, secret, artifact, rerun, or
+required-status operation was performed.
 
 ## Security / fork settings (read-only)
 
@@ -48,9 +49,10 @@ timeouts were not reached.
 
 ## Test results and cost
 
-The uploaded JUnit report contained 1,671 test entries: 1,664 successful entries and
-seven existing build/piper/test-model guard entries represented as non-success outcomes.
-The job itself succeeded; no new failure was introduced by the pilot.
+The uploaded JUnit report contained 1,671 test entries: **1,664 success, 7 skipped,
+0 failures**. The seven skips are existing build/piper/test-model guard cases (the
+local macOS extra skip is the GNU-binutils-dependent readelf guard); the job itself
+succeeded and no new failure was introduced by the pilot.
 
 CircleCI Insights accounted **14 credits** for this workflow (`credits_used: 14`,
 workflow duration 167 seconds). This agrees with the small-resource estimate of about
@@ -78,8 +80,11 @@ of this record, so no same-SHA parity or PR merge-time conclusion is made.
 
 ## Rollback / next stage
 
-The pilot can be disabled by reverting the `.circleci/config.yml` commit. No GitHub
-required context or release path depends on it. Stage 8 should compare this result with
-the same-SHA GitHub run, confirm account usage, and decide whether another single manual
-sample is justified; it must not enable schedules, all-PR mirroring, or required status
-without a separate approval.
+The pilot can be disabled by setting the parameter false (the default) or by reverting
+the pilot config through the draft PR; after a squash merge, rollback should revert the
+resulting squash commit rather than refer to a pre-squash commit. No GitHub required
+context or release path depends on it. Stage 8 should compare this result with the
+[same-SHA GitHub workflow-dispatch run 48018692023](https://github.com/ayutaz/piper-plus/actions/runs/48018692023),
+confirm account usage, and decide whether another single manual sample is justified;
+it must not enable schedules, all-PR mirroring, or required status without a separate
+approval.
