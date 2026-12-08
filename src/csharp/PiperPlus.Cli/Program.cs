@@ -220,7 +220,8 @@ internal static partial class Program
         var customDictOption = new Option<string?>("--custom-dict")
         { Description = "Custom dictionary files (comma-separated)" };
 
-        // --espeak_data (no-op, for C++ CLI compatibility)
+        // --espeak_data (no-op): accepted so scripts written for the upstream Piper CLI
+        // keep working. The C++ CLI no longer has this option.
         var espeakDataOption = new Option<string?>("--espeak_data")
         { Description = "espeak-ng data path (ignored in C# CLI)" };
 
