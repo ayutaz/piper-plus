@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+import sys
 
 torch = pytest.importorskip("torch", reason="needs torch")
 from torch.nn import functional as F  # noqa: E402
@@ -96,22 +97,40 @@ def _run(fn, params, inverse):
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
 
 
+def _assert_exact_or_windows_float32_ulp(new, old, allow_ulp: bool) -> None:
+    try:
+        torch.testing.assert_close(new, old, rtol=0, atol=0)
+    except AssertionError:
+        if not allow_ulp:
+            raise
+        positive = torch.nextafter(old, torch.full_like(old, float("inf")))
+        negative = torch.nextafter(old, torch.full_like(old, float("-inf")))
+        adjacent = (new == old) | (new == positive) | (new == negative)
+        if not bool(torch.all(adjacent)):
+            raise
+
+
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("inverse", [False, True])
 def test_matches_masked_reference(device, inverse):
     params = _params(device, torch.float32)
     out, lad, grads = _run(unconstrained_rational_quadratic_spline, params, inverse)
     ref_out, ref_lad, ref_grads = _run(_reference, params, inverse)
-    # 区間内の要素は同じ式を要素ごとに計算する。float32 CPU では Python 3.14
-    # + torch 2.11 の演算順序差が 1 ULP (1.907e-6 at the measured value) だけ
-    # 出るため、その狭い差だけを許す。float64 CPU は exact、CUDA は kernel
-    # 差を従来どおり小さい tolerance で許す。
-    if device == "cpu":
-        tol = {"rtol": 0, "atol": 2e-6}
+    # CI evidence found one float32 neighbor on Windows/Python 3.14 with the
+    # pinned CPU torch. Keep every other platform/dtype exact; CUDA retains its
+    # existing kernel tolerance.
+    allow_ulp = device == "cpu" and sys.platform == "win32" and sys.version_info >= (3, 14)
+    if allow_ulp:
+        tol = None
+    elif device == "cpu":
+        tol = {"rtol": 0, "atol": 0}
     else:
         tol = {"rtol": 1e-6, "atol": 1e-6}
     for new, old in zip([out, lad, *grads], [ref_out, ref_lad, *ref_grads], strict=True):
-        torch.testing.assert_close(new, old, **tol)
+        if tol is None:
+            _assert_exact_or_windows_float32_ulp(new, old, allow_ulp=True)
+        else:
+            torch.testing.assert_close(new, old, **tol)
     for grad in grads:
         assert torch.isfinite(grad).all()
 
