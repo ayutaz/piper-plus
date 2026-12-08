@@ -202,6 +202,13 @@ jobs:
         pip install --no-cache-dir uv
         cd src/python
         uv pip install --system -e "g2p[all]" -e ".[test,train]"
+        # pyworld for the `preprocess --extract-f0` test
+        # (test_preprocess_failures.py), which the skip gate would otherwise
+        # fail on. pyworld 0.3.5, the last release with a Linux / macOS
+        # distribution (sdist only), imports pkg_resources, which setuptools 81
+        # removed.
+        uv pip install --system pyworld "setuptools<81"
+        python -W ignore -c "import pyworld"
 
     - name: Build Cython extensions (Unix)
       if: runner.os != 'Windows'
