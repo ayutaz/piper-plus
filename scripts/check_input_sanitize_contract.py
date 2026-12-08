@@ -20,9 +20,10 @@ unless something reads all of them. This gate checks:
   function (a call removed later is caught here, not in review);
 * every file the contract names is in the pre-commit hook's ``files:``,
   because a hook does not run on a change it does not watch;
-* every runtime path listed in ``RUNTIME_PATHS`` of the /check-cross-runtime
-  skill maps to a runtime of the contract (``[coverage]``), so a runtime
-  added there fails here until it strips too.
+* every runtime path listed in ``RUNTIME_PATHS`` of
+  ``scripts/cross_runtime_check.py`` (the table /check-cross-runtime prints)
+  maps to a runtime of the contract (``[coverage]``), so a runtime added
+  there fails here until it strips too.
 
 Every runtime is ``enforced``. The rollout status ``pending`` is gone: a
 runtime that stops stripping is an error, not a note.
@@ -33,6 +34,7 @@ Exit codes: 0 = no violations, 1 = at least one violation.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import sys
@@ -46,13 +48,12 @@ CONTRACT = "docs/spec/input-sanitize-contract.toml"
 FIXTURE_NAME = "input_sanitize_cases"
 HOOK_ID = "input-sanitize-contract"
 STATUSES = ("enforced",)
-SKILL = ".claude/skills/check-cross-runtime/SKILL.md"
-_PATHS_BLOCK = re.compile(r"declare -A RUNTIME_PATHS=\((.*?)^\)", re.S | re.M)
-# One row of the associative array, in any bash quoting of the value:
-# ["label"]="path", ['label']='path' or ["label"]=path.
-_PATHS_ROW = re.compile(
-    r"""^\s*\[(?:"[^"]*"|'[^']*'|[^\]]*)\]=(?:"([^"]*)"|'([^']*)'|(\S+))\s*$"""
-)
+# /check-cross-runtime prints its runtime table from this script. The table
+# used to be a ``declare -A`` block in the skill, which bash 3.2 and zsh cannot
+# run (Issue #1029). Read with ``ast``, not imported: the gate runs on a bare
+# setup-python.
+PATHS_SOURCE = "scripts/cross_runtime_check.py"
+PATHS_NAME = "RUNTIME_PATHS"
 
 
 def strip(text: str, keep: str, to_space: str = "") -> str:
@@ -160,29 +161,52 @@ def _check_runtime(root: Path, runtime: dict) -> list[str]:
     return errors
 
 
+def _paths_value(tree: ast.Module) -> ast.expr | None:
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names = [node.target.id]
+        else:
+            continue
+        if PATHS_NAME in names and node.value is not None:
+            return node.value
+    return None
+
+
 def _read_rows(root: Path) -> tuple[list[str], list[str]] | None:
-    """Return (paths, unreadable lines) of ``RUNTIME_PATHS`` in the
-    /check-cross-runtime skill, or None without the skill file. Both lists
-    are empty when the block itself is missing."""
-    skill = root / SKILL
-    if not skill.exists():
+    """Return (paths, unreadable rows) of ``RUNTIME_PATHS`` in
+    ``scripts/cross_runtime_check.py``, or None without that file. Both lists
+    are empty when the list itself is missing or the file does not parse.
+
+    Each row must be a literal ``("label", "path")`` pair."""
+    source = root / PATHS_SOURCE
+    if not source.exists():
         return None
-    block = _PATHS_BLOCK.search(skill.read_text(encoding="utf-8"))
+    try:
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+    except SyntaxError:
+        return [], []
+    value = _paths_value(tree)
+    if not isinstance(value, (ast.List, ast.Tuple)):
+        return [], []
     paths: list[str] = []
     bad: list[str] = []
-    for line in block.group(1).splitlines() if block else []:
-        if not line.strip() or line.strip().startswith("#"):
+    for row in value.elts:
+        try:
+            label, path = ast.literal_eval(row)
+        except (ValueError, TypeError, SyntaxError):
+            bad.append(ast.unparse(row))
             continue
-        row = _PATHS_ROW.match(line)
-        if row:
-            paths.append(next(g for g in row.groups() if g is not None))
+        if isinstance(label, str) and isinstance(path, str):
+            paths.append(path)
         else:
-            bad.append(line.strip())
+            bad.append(ast.unparse(row))
     return paths, bad
 
 
 def runtime_paths(root: Path) -> list[str]:
-    """Return the paths of ``RUNTIME_PATHS`` ([] without the skill file)."""
+    """Return the paths of ``RUNTIME_PATHS`` ([] without the script)."""
     rows = _read_rows(root)
     return rows[0] if rows else []
 
@@ -191,19 +215,23 @@ def _check_coverage(root: Path, contract: dict) -> list[str]:
     coverage = contract.get("coverage", {})
     rows = _read_rows(root)
     if rows is None:
-        # A repository without the skill and without [coverage] has nothing
-        # to compare. With [coverage], a moved or renamed skill would switch
+        # A repository without the script and without [coverage] has nothing
+        # to compare. With [coverage], a moved or renamed script would switch
         # the check off silently.
-        return [f"{SKILL} does not exist; [coverage] in {CONTRACT} reads it"] if coverage else []
+        return [f"{PATHS_SOURCE} does not exist; [coverage] in {CONTRACT} reads it"] if coverage else []
     paths, bad = rows
-    errors = [f"{SKILL}: unreadable RUNTIME_PATHS row: {line}" for line in bad]
+    errors = [
+        f"{PATHS_SOURCE}: unreadable {PATHS_NAME} row (write a literal "
+        f'("label", "path") pair): {row}'
+        for row in bad
+    ]
     if not paths and not bad:
-        return [f"{SKILL}: no readable 'declare -A RUNTIME_PATHS=(' block"]
+        return [f"{PATHS_SOURCE}: no readable '{PATHS_NAME} = [...]' list of literal pairs"]
     names = {r.get("name") for r in contract.get("runtime", [])}
     for path in paths:
         if path not in coverage:
             errors.append(
-                f"{path}: a runtime path of {SKILL} with no [coverage] row in "
+                f"{path}: a runtime path of {PATHS_SOURCE} with no [coverage] row in "
                 f"{CONTRACT} (name the runtime that strips its input)"
             )
     for path, name in coverage.items():
@@ -211,7 +239,7 @@ def _check_coverage(root: Path, contract: dict) -> list[str]:
             errors.append(f"{CONTRACT}: [coverage] {path} names unknown runtime {name!r}")
         if path not in paths:
             errors.append(
-                f"{CONTRACT}: [coverage] {path} is not a runtime path of {SKILL} "
+                f"{CONTRACT}: [coverage] {path} is not a runtime path of {PATHS_SOURCE} "
                 "(remove the row, or fix the path)"
             )
     return errors
@@ -219,7 +247,7 @@ def _check_coverage(root: Path, contract: dict) -> list[str]:
 
 def _contract_paths(contract: dict) -> list[str]:
     fixture = contract.get("fixture", {})
-    paths = [CONTRACT, SKILL, fixture.get("canonical", ""), *fixture.get("mirrors", [])]
+    paths = [CONTRACT, PATHS_SOURCE, fixture.get("canonical", ""), *fixture.get("mirrors", [])]
     for runtime in contract.get("runtime", []):
         paths += runtime.get("consumer_tests", [])
         paths += [e["file"] for e in runtime.get("entry_points", [])]
@@ -247,7 +275,7 @@ def check(root: Path) -> list[str]:
     files = _hook_files_regex(root)
     if files is not None:
         for path in _contract_paths(contract):
-            if path == SKILL and not (root / SKILL).exists():
+            if path == PATHS_SOURCE and not (root / PATHS_SOURCE).exists():
                 continue
             if not files.match(path):
                 errors.append(

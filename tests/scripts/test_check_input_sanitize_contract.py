@@ -83,12 +83,17 @@ def _contract(
     ) + coverage
 
 
-SKILL = ".claude/skills/check-cross-runtime/SKILL.md"
+# /check-cross-runtime reads its runtime table from this script (Issue #1029:
+# the old ``declare -A`` block in the skill did not run on bash 3.2 or zsh).
+PATHS_SOURCE = "scripts/cross_runtime_check.py"
 
 
-def _skill(*paths: str) -> str:
-    rows = "".join(f'  ["{p}"]="{p}"\n' for p in paths)
-    return f"# skill\n\n```bash\ndeclare -A RUNTIME_PATHS=(\n{rows})\n```\n"
+def _source(*paths: str, extra: str = "") -> str:
+    rows = "".join(f'    ("{p}", "{p}"),\n' for p in paths)
+    return (
+        '"""cross-runtime helper."""\n\n'
+        f"RUNTIME_PATHS: list[tuple[str, str]] = [\n{rows}{extra}]\n"
+    )
 
 
 def _repo(
@@ -99,8 +104,8 @@ def _repo(
     contract: str | None = None,
     consumer: str | None = 'FIXTURE = "input_sanitize_cases.json"\n',
     entry: str = "def phonemize(text):\n    text = self._sanitize_input(text)\n",
-    hook_files: str | None = r"^(docs/spec/input-sanitize-contract\.toml|tests/fixtures/g2p/input_sanitize_cases\.json|src/rust/g2p/tests/fixtures/input_sanitize_cases\.json|src/toy/.*|\.claude/skills/check-cross-runtime/SKILL\.md)$",
-    skill: str | None = None,
+    hook_files: str | None = r"^(docs/spec/input-sanitize-contract\.toml|tests/fixtures/g2p/input_sanitize_cases\.json|src/rust/g2p/tests/fixtures/input_sanitize_cases\.json|src/toy/.*|scripts/cross_runtime_check\.py)$",
+    source: str | None = None,
 ) -> Path:
     data = json.dumps(fixture or _fixture(), ensure_ascii=False, indent=2).encode()
     (root / "tests/fixtures/g2p").mkdir(parents=True)
@@ -115,9 +120,9 @@ def _repo(
     if consumer is not None:
         (root / "src/toy/test_contract.py").write_text(consumer, encoding="utf-8")
     (root / "src/toy/spanish.py").write_text(entry, encoding="utf-8")
-    if skill is not None:
-        (root / SKILL).parent.mkdir(parents=True)
-        (root / SKILL).write_text(skill, encoding="utf-8")
+    if source is not None:
+        (root / PATHS_SOURCE).parent.mkdir(parents=True)
+        (root / PATHS_SOURCE).write_text(source, encoding="utf-8")
     if hook_files is not None:
         (root / ".pre-commit-config.yaml").write_text(
             textwrap.dedent(
@@ -240,7 +245,7 @@ COVERAGE = '[coverage]\n"src/toy/" = "toy"\n'
 
 
 def test_runtime_path_covered_by_a_runtime_passes(gate, tmp_path):
-    root = _repo(tmp_path, contract=_contract(coverage=COVERAGE), skill=_skill("src/toy/"))
+    root = _repo(tmp_path, contract=_contract(coverage=COVERAGE), source=_source("src/toy/"))
     assert gate.check(root) == []
 
 
@@ -250,7 +255,7 @@ def test_runtime_path_without_coverage_is_reported(gate, tmp_path):
     root = _repo(
         tmp_path,
         contract=_contract(coverage=COVERAGE),
-        skill=_skill("src/toy/", "src/newlang/"),
+        source=_source("src/toy/", "src/newlang/"),
     )
     errors = gate.check(root)
     assert len(errors) == 1
@@ -259,7 +264,7 @@ def test_runtime_path_without_coverage_is_reported(gate, tmp_path):
 
 def test_coverage_naming_an_unknown_runtime_is_reported(gate, tmp_path):
     coverage = '[coverage]\n"src/toy/" = "nobody"\n'
-    root = _repo(tmp_path, contract=_contract(coverage=coverage), skill=_skill("src/toy/"))
+    root = _repo(tmp_path, contract=_contract(coverage=coverage), source=_source("src/toy/"))
     errors = gate.check(root)
     assert len(errors) == 1
     assert "nobody" in errors[0]
@@ -269,39 +274,49 @@ def test_unreadable_runtime_paths_block_is_reported(gate, tmp_path):
     root = _repo(
         tmp_path,
         contract=_contract(coverage=COVERAGE),
-        skill="# skill without the block\n",
+        source='"""helper without the list."""\n',
     )
     errors = gate.check(root)
     assert len(errors) == 1
     assert "RUNTIME_PATHS" in errors[0]
 
 
-def test_runtime_path_row_in_another_quoting_is_reported(gate, tmp_path):
-    # bash also accepts ["Zig"]=src/zig/ and ['Zig']='src/zig/'; a row the
-    # parser skips would hide the very runtime the check exists to catch.
-    skill = _skill("src/toy/").replace(
-        ")\n```", "  ['Zig']='src/zig/'\n)\n```"
-    )
-    root = _repo(tmp_path, contract=_contract(coverage=COVERAGE), skill=skill)
+def test_runtime_path_row_that_is_not_a_literal_is_reported(gate, tmp_path):
+    # The gate reads the list without importing the script; a row it cannot
+    # read as a literal pair would hide the very runtime the check exists to
+    # catch.
+    source = _source("src/toy/", extra='    ("Zig", ZIG_DIR),\n')
+    root = _repo(tmp_path, contract=_contract(coverage=COVERAGE), source=source)
     errors = gate.check(root)
     assert len(errors) == 1
-    assert "src/zig/" in errors[0]
+    assert "ZIG_DIR" in errors[0]
+
+
+def test_runtime_paths_in_a_script_that_does_not_parse_is_reported(gate, tmp_path):
+    root = _repo(
+        tmp_path,
+        contract=_contract(coverage=COVERAGE),
+        source="RUNTIME_PATHS = [\n",
+    )
+    errors = gate.check(root)
+    assert len(errors) == 1
+    assert "RUNTIME_PATHS" in errors[0]
 
 
 def test_coverage_row_for_a_path_no_longer_listed_is_reported(gate, tmp_path):
     coverage = COVERAGE + '"src/gone/" = "toy"\n'
-    root = _repo(tmp_path, contract=_contract(coverage=coverage), skill=_skill("src/toy/"))
+    root = _repo(tmp_path, contract=_contract(coverage=coverage), source=_source("src/toy/"))
     errors = gate.check(root)
     assert len(errors) == 1
     assert "src/gone/" in errors[0]
 
 
-def test_coverage_without_the_skill_file_is_reported(gate, tmp_path):
-    # Moving or renaming the skill must not switch the check off.
+def test_coverage_without_the_paths_source_is_reported(gate, tmp_path):
+    # Moving or renaming the script must not switch the check off.
     root = _repo(tmp_path, contract=_contract(coverage=COVERAGE))
     errors = gate.check(root)
     assert len(errors) == 1
-    assert "SKILL.md" in errors[0]
+    assert PATHS_SOURCE in errors[0]
 
 
 def test_main_returns_1_and_prints_error(gate, tmp_path, capsys):
