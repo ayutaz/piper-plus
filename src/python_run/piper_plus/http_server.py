@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import binascii
 import io
 import json
 import logging
@@ -40,6 +41,7 @@ from .timing import timing_to_json, timing_to_tsv
 
 
 _LOGGER = logging.getLogger(__name__)
+_INTERNAL_ERROR_MESSAGE = "Internal server error"
 
 
 def _sanitize_for_log(value: str) -> str:
@@ -176,13 +178,23 @@ def _parse_speaker_embedding(value: Any) -> np.ndarray:
     if isinstance(value, str):
         try:
             raw = base64.b64decode(value)
-        except Exception as exc:
+        except (binascii.Error, ValueError, TypeError) as exc:
             raise _InvalidEmbedding(
-                f"speaker_embedding base64 decode failed: {exc}"
+                "speaker_embedding must be valid base64-encoded float32 data"
             ) from exc
-        emb = np.frombuffer(raw, dtype=np.float32).copy()
+        try:
+            emb = np.frombuffer(raw, dtype=np.float32).copy()
+        except (ValueError, TypeError) as exc:
+            raise _InvalidEmbedding(
+                "speaker_embedding must be valid base64-encoded float32 data"
+            ) from exc
     elif isinstance(value, (list, tuple)):
-        emb = np.asarray(value, dtype=np.float32)
+        try:
+            emb = np.asarray(value, dtype=np.float32)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise _InvalidEmbedding(
+                "speaker_embedding must be a list of numbers or base64-encoded string"
+            ) from exc
     else:
         raise _InvalidEmbedding(
             "speaker_embedding must be a list[float] or base64-encoded string"
@@ -190,8 +202,7 @@ def _parse_speaker_embedding(value: Any) -> np.ndarray:
 
     if emb.ndim != 1 or emb.shape[-1] != _EXPECTED_EMBEDDING_DIM:
         raise _InvalidEmbedding(
-            f"speaker_embedding has wrong dimension: expected {_EXPECTED_EMBEDDING_DIM}, "
-            f"got {emb.shape}"
+            f"speaker_embedding must contain {_EXPECTED_EMBEDDING_DIM} float32 values"
         )
     return emb
 
@@ -349,7 +360,7 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
                 try:
                     ssml_chunk = await run_in_threadpool(_prefetch_ssml)
                 except SSMLInputError as exc:
-                    return _error_response(400, str(exc))
+                    return _error_response(400, exc.public_message)
 
                 return StreamingResponse(
                     iter((_build_streaming_wav_header(sample_rate), ssml_chunk)),
@@ -392,7 +403,10 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
         try:
             wav_bytes = await run_in_threadpool(_do_synth)
         except SSMLInputError as exc:
-            return _error_response(400, str(exc))
+            return _error_response(400, exc.public_message)
+        except Exception:
+            _LOGGER.exception("Synthesis failed")
+            return _error_response(500, _INTERNAL_ERROR_MESSAGE)
         return Response(content=wav_bytes, media_type="audio/wav")
 
     @app.api_route("/api/phoneme-timing", methods=["GET", "POST"])
@@ -456,7 +470,13 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
                 language_id=resolved_language_id,
             )
 
-        _, timing_result = await run_in_threadpool(_do_timing)
+        try:
+            _, timing_result = await run_in_threadpool(_do_timing)
+        except SSMLInputError as exc:
+            return _error_response(400, exc.public_message)
+        except Exception:
+            _LOGGER.exception("Timing synthesis failed")
+            return _error_response(500, _INTERNAL_ERROR_MESSAGE)
 
         if timing_result is None:
             return _error_response(400, "Model does not support duration output")

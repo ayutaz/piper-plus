@@ -146,6 +146,10 @@ curl "http://localhost:5000/api/phoneme-timing?text=Hello&format=tsv"
 curl "http://localhost:5000/api/phoneme-timing?text=Hello&language=en&format=json"
 ```
 
+入力エラーは従来どおり `{"error": ...}` の 400 レスポンスです。合成や
+phoneme timing の内部例外は詳細をレスポンスに含めず、同じ JSON shape の
+固定 500 レスポンスを返し、詳細はサーバーログに記録します。
+
 ### API リファレンス
 
 | 関数 / メソッド | 説明 |
