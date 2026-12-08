@@ -97,7 +97,7 @@ jobs:
         # Key on (uv.lock, pyproject.toml) → invalidates if either changes.
         # setup-uv's `~/.cache/uv` (pkg download cache) is separate; this
         # caches the materialised venv (resolved + linked packages).
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         with:
           path: .venv
           # py3.13: setup-python (上記) の interpreter に揃える。 namespace が
@@ -117,7 +117,7 @@ jobs:
         run: uv sync --frozen
 
       - name: Cache pre-commit hook environments
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         with:
           path: ~/.cache/pre-commit
           # Wave 6-12.6: hashFiles に uv.lock を含める。

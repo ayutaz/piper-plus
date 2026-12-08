@@ -52,6 +52,7 @@ include(cmake/OnnxRuntime.cmake)
 # Configured here because ExternalDeps.cmake and OnnxRuntime.cmake
 # set the directory variables (FMT_DIR, SPDLOG_DIR, OPENJTALK_DIR, etc.).
 target_include_directories(piper_common PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ort_compat"
   ${FMT_DIR}/include
   ${SPDLOG_DIR}/include
   ${OPENJTALK_DIR}/include

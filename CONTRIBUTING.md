@@ -209,6 +209,20 @@ piper-plus is designed for commercial and embedded use. GPL dependencies would i
 
 ### Checking Dependencies
 
+CI enforces the espeak-ng Policy on what ships.
+`scripts/check_no_espeak_artifacts.py` fails the native C++ release packages
+built by `build-piper.yml` (Linux, macOS, Windows), `build-linux-armv7.yml`
+and the root `Dockerfile` (Linux ARM64, `/build/install`) when they contain a file named after eSpeak NG or `piper_phonemize`.
+`scripts/check_wasm_no_espeak.py` fails the GitHub Pages build when a file
+named after eSpeak or a text file that loads eSpeak NG reaches the bundle, and
+`src/wasm/openjtalk-web/test/js/test-npm-package.js` applies the same rules to
+the `npm pack` file list.
+On the Python side, `scripts/check_no_legacy_piper_imports.py` (pre-commit
+`no-legacy-piper-imports`) fails when a `.py` file imports the retired
+`piper_phonemize`, which bundles eSpeak NG, and
+`tests/scripts/test_piper_phonemize_retirement.py` fails when `piper-phonemize`
+returns to the root `pyproject.toml` or `uv.lock` (Issue #996).
+
 Python English inference uses a private, pinned copy of the Apache-2.0
 `g2p-en` backend with the original MIT number-normalizer notice. Do not restore
 the upstream PyPI dependency: its metadata pulls in GPL `Distance` even though

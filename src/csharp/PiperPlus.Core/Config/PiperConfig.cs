@@ -33,7 +33,8 @@ public sealed class PiperConfig
     // ----------------------------------------------------------------
 
     /// <summary>
-    /// Phoneme type: "openjtalk", "text", or null (espeak default).
+    /// Phoneme type recorded in config.json (e.g. "openjtalk" or "multilingual").
+    /// Deserialized for completeness only; the C# runtime does not branch on it.
     /// </summary>
     [JsonPropertyName("phoneme_type")]
     public string? PhonemeType { get; set; }

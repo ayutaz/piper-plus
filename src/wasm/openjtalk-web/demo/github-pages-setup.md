@@ -51,8 +51,10 @@ through `workflow_dispatch`. It also republishes after a successful
 Multi-Runtime RTF Benchmark workflow.
 
 Before upload, the workflow checks the WASM files, model/config files, favicon
-links, relative JSON imports, and import maps. After deployment it probes the
-live assets and runs the browser synthesis/playback test with
+links, relative JSON imports, and import maps, and runs
+`scripts/check_wasm_no_espeak.py deploy`, which fails when a file named after
+eSpeak or a text file that loads eSpeak NG reaches the bundle. After deployment
+it probes the live assets and runs the browser synthesis/playback test with
 `PIPER_PLUS_DEMO_URL` set to the Pages URL.
 
 ## Runtime URL and model rules

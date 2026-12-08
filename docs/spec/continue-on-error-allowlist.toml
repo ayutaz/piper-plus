@@ -33,7 +33,7 @@
 
 [meta]
 spec_version = 1
-last_updated = "2026-10-25"
+last_updated = "2026-12-03"
 applies_to = ["github-actions"]
 canonical_reference = ".github/workflows/*.yml"
 # Unknown entry fields fail the gate (a typo such as `expire` must not
@@ -124,13 +124,6 @@ reason = "Upload to an external service; the coverage run itself is an earlier s
 # ---------------------------------------------------------------------------
 # tracked — ignored on purpose, with a deadline
 # ---------------------------------------------------------------------------
-
-[[entry]]
-workflow = "audio-mos-proxy.yml"
-job = "mos-proxy"
-kind = "tracked"
-expires = "2027-01-31"
-reason = "The metrics are stubs that report zero and tests/fixtures/audio-mos-baseline.json is empty, so the job compares nothing. Implement the PESQ/STOI/UTMOS/WER proxies and record a baseline, then drop continue-on-error."
 
 [[entry]]
 workflow = "clang-tidy.yml"

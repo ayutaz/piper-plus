@@ -11,7 +11,10 @@ endif()
 if(WIN32)
   include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/find_onnxruntime_windows.cmake)
 elseif(NOT DEFINED ONNXRUNTIME_DIR)
-  # Linux/macOS: Download pre-built ONNX Runtime if not already available
+  # Linux/macOS: Download the official Microsoft NuGet package if not already available.
+  # The legacy GitHub release archives for 1.20.0 are no longer served (404),
+  # while the matching NuGet package remains available and contains the same
+  # headers and native libraries for Linux and macOS.
   #
   # Source of truth for the C++ pipeline ORT version. The CI gate
   # `scripts/check_ort_versions.py` (workflow: lint-gates.yml) cross-
@@ -39,22 +42,42 @@ elseif(NOT DEFINED ONNXRUNTIME_DIR)
   else()
     set(ONNXRUNTIME_ARCH "x64")
   endif()
+  set(ONNXRUNTIME_NUGET_URL "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ONNXRUNTIME_VERSION}/microsoft.ml.onnxruntime.${ONNXRUNTIME_VERSION}.nupkg")
+  set(ONNXRUNTIME_NUGET_SHA512 "f12216976b3762ddb49c98c18ed7447553684465a6cef9e02d115707dcaa0daa6c226c7692071e44466a29211c9404e4388996f441cb357d26064cc6cb304321")
   if(APPLE)
-    set(ONNXRUNTIME_URL "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-osx-${ONNXRUNTIME_ARCH}-${ONNXRUNTIME_VERSION}.tgz")
+    set(ONNXRUNTIME_NUGET_RID "osx-${ONNXRUNTIME_ARCH}")
+  elseif(ONNXRUNTIME_ARCH STREQUAL "aarch64")
+    set(ONNXRUNTIME_NUGET_RID "linux-arm64")
   else()
-    set(ONNXRUNTIME_URL "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-${ONNXRUNTIME_ARCH}-${ONNXRUNTIME_VERSION}.tgz")
+    set(ONNXRUNTIME_NUGET_RID "linux-x64")
   endif()
   set(ONNXRUNTIME_DIR "${CMAKE_CURRENT_BINARY_DIR}/ort")
+  if(APPLE)
+    set(ONNXRUNTIME_INSTALL_SYMLINK_COMMAND
+      COMMAND ${CMAKE_COMMAND} -E create_symlink
+        "libonnxruntime.dylib"
+        "${ONNXRUNTIME_DIR}/lib/libonnxruntime.${ONNXRUNTIME_VERSION}.dylib")
+  elseif(UNIX)
+    set(ONNXRUNTIME_INSTALL_SYMLINK_COMMAND
+      COMMAND ${CMAKE_COMMAND} -E create_symlink
+        "libonnxruntime.so"
+        "${ONNXRUNTIME_DIR}/lib/libonnxruntime.so.1")
+  else()
+    set(ONNXRUNTIME_INSTALL_SYMLINK_COMMAND)
+  endif()
 
   include(ExternalProject)
   ExternalProject_Add(
     onnxruntime_external
     PREFIX "${CMAKE_CURRENT_BINARY_DIR}/ort_dl"
-    URL "${ONNXRUNTIME_URL}"
+    URL "${ONNXRUNTIME_NUGET_URL}"
+    DOWNLOAD_NAME "microsoft.ml.onnxruntime.${ONNXRUNTIME_VERSION}.nupkg"
+    URL_HASH "SHA512=${ONNXRUNTIME_NUGET_SHA512}"
     CONFIGURE_COMMAND ""
     BUILD_COMMAND ""
-    INSTALL_COMMAND ${CMAKE_COMMAND} -E copy_directory <SOURCE_DIR>/lib ${ONNXRUNTIME_DIR}/lib
-    COMMAND ${CMAKE_COMMAND} -E copy_directory <SOURCE_DIR>/include ${ONNXRUNTIME_DIR}/include
+    INSTALL_COMMAND ${CMAKE_COMMAND} -E copy_directory <SOURCE_DIR>/runtimes/${ONNXRUNTIME_NUGET_RID}/native ${ONNXRUNTIME_DIR}/lib
+    COMMAND ${CMAKE_COMMAND} -E copy_directory <SOURCE_DIR>/build/native/include ${ONNXRUNTIME_DIR}/include
+    ${ONNXRUNTIME_INSTALL_SYMLINK_COMMAND}
   )
   add_dependencies(piper_common onnxruntime_external)
   if(TARGET piper)
