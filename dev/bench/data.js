@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796702884227,
+  "lastUpdate": 1796704383739,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -2316,6 +2316,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 228.6,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "7ab64facd9bf1c6c370cc571f63542eeb493d5ad",
+          "message": "feat(python): add --language to the piper-plus CLI for text input (#1006) (#1020)\n\nThe Python CLI could not pass a language for text input, so a\nsingle-language es / fr / pt / sv model built by piper_train.preprocess\n(language_id_map {\"<lang>\": 0}) read Latin-script text with the English\nrules through the CLI.\n\n- Add -l / --language LANG. The value is a code from the model config's\n  language_id_map or a numeric language id (as the C++ CLI accepts),\n  resolved after the voice is loaded by inference_config.resolve_language_id.\n- InferenceConfig carries language / language_id; to_synthesize_args()\n  passes language_id to synthesize() and synthesize_stream_raw() only when\n  set, so the --output_file, --output-dir and --output-raw paths all get it.\n- --json-input uses it as the default language_id for lines without one.\n- A code or id not in language_id_map, or a config without one, stops with\n  parser.error (exit 2) naming the available codes, before synthesis.\n- Without --language the behaviour is unchanged.\n\nDocs: --help snapshot, python_run README, training-guide Inference note,\nv2.1-to-v2.2 migration, CHANGELOG. Register `language` as a common flag in\ncli-flag-contract.toml, drop the now-unneeded --allow=--language from the\ncli-help drift step, and add the new test file to python-tests.yml.",
+          "timestamp": "2026-12-08T13:06:53+09:00",
+          "tree_id": "cf6ec073cea8c17cc64c61383b38f6336e34d806",
+          "url": "https://github.com/ayutaz/piper-plus/commit/7ab64facd9bf1c6c370cc571f63542eeb493d5ad"
+        },
+        "date": 1796704381836,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0672,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 16.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 21,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 1373.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 228.3,
             "unit": "MB"
           },
           {
