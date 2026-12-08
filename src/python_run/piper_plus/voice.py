@@ -428,6 +428,79 @@ _PUA_TO_TOKEN = {pua: token for token, pua in MULTI_CHAR_TO_PUA.items()}
 _JA_SENTENCE_END_MARKERS = frozenset(
     {EOS, "?"} | {MULTI_CHAR_TO_PUA[m] for m in ("?!", "?.", "?~")}
 )
+_JA_COMPOUND_QUESTION_MARKERS = frozenset(
+    {"?!", "?.", "?~", "！？", "？！", "。？", "？。", "～？", "？～"}
+)
+
+
+def _has_japanese_kana(text: str) -> bool:
+    """Return whether ``text`` contains Japanese kana script characters."""
+    return any(
+        "\u3040" <= char <= "\u30ff"
+        or "\u31f0" <= char <= "\u31ff"
+        or "\uff65" <= char <= "\uff9f"
+        for char in text
+    )
+
+
+def _merge_japanese_compound_markers(
+    config: PiperConfig,
+    text: str,
+    sentences: list[str],
+    language_id: int | None,
+) -> list[str]:
+    """Keep Japanese compound question markers in one G2P sentence.
+
+    The shared text splitter intentionally treats each terminator as a
+    boundary. Japanese G2P, however, distinguishes pairs such as ``?!``
+    and ``？。`` as one EOS token. Merge only for multilingual and bilingual
+    voices, leaving the cross-runtime splitter contract intact.
+    """
+    if config.phoneme_type not in (
+        PhonemeType.MULTILINGUAL,
+        PhonemeType.BILINGUAL,
+    ):
+        return sentences
+
+    is_japanese = _has_japanese_kana(text)
+    language_id_map = config.language_id_map or {}
+    if not is_japanese and language_id is not None:
+        is_japanese = any(
+            code == "ja" and lid == language_id for code, lid in language_id_map.items()
+        )
+    if not is_japanese:
+        return sentences
+
+    spans: list[tuple[int, int]] = []
+    search_from = 0
+    for sentence in sentences:
+        start = text.find(sentence, search_from)
+        if start < 0:
+            return sentences
+        end = start + len(sentence)
+        spans.append((start, end))
+        search_from = end
+
+    merged: list[str] = []
+    for index, sentence in enumerate(sentences):
+        if (
+            merged
+            and sentence
+            and merged[-1]
+            and _has_japanese_kana(merged[-1])
+            and spans[index - 1][1] == spans[index][0]
+            and merged[-1][-1] + sentence[0] in _JA_COMPOUND_QUESTION_MARKERS
+        ):
+            # Consume only the adjacent marker. The splitter may have
+            # put the following sentence text in the same chunk because
+            # the second marker is not itself a terminator (for example
+            # ``?~Next.``).
+            merged[-1] += sentence[0]
+            if len(sentence) > 1:
+                merged.append(sentence[1:])
+        else:
+            merged.append(sentence)
+    return merged
 
 
 def _lookup_phoneme_ids(phonemes: list[str], id_map: dict[str, list[int]]) -> list[int]:
@@ -863,6 +936,9 @@ class PiperVoice:
         """
         text = strip_control_chars(text)
         sentences = self._split_sentences(text)
+        sentences = _merge_japanese_compound_markers(
+            self.config, text, sentences, language_id
+        )
         if not sentences:
             return []
         fn = self._phonemize_one_factory(language_id)
@@ -1094,6 +1170,9 @@ class PiperVoice:
         # ``G2P_first + ORT_first`` (Phase 2) — useful for streaming clients
         # that play audio as it arrives.
         sentences = self._split_sentences(text)
+        sentences = _merge_japanese_compound_markers(
+            self.config, text, sentences, language_id
+        )
         if not sentences:
             return
 

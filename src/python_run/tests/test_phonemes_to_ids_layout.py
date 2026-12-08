@@ -205,6 +205,45 @@ def test_japanese_question_on_the_released_multilingual_config():
     assert voice.phonemes_to_ids(list(question))[-2:] == [PAD, EOS]
 
 
+@pytest.mark.parametrize(
+    ("text", "eos"),
+    [("元気ですか？！", "\ue016"), ("元気ですか?.", "\ue017"), ("元気ですか?~", "\ue018")],
+)
+def test_japanese_compound_question_markers_are_one_sentence(text, eos):
+    """The public text entry point keeps compound Japanese question markers."""
+    config = json.loads(MULTILINGUAL_CONFIG.read_text(encoding="utf-8"))
+    voice = PiperVoice(session=None, config=PiperConfig.from_dict(config))  # type: ignore[arg-type]
+    ja = config["language_id_map"]["ja"]
+
+    (phonemes,) = voice.phonemize(text, language_id=ja)
+    assert isinstance(phonemes, SentencePhonemes)
+    assert phonemes.eos == eos
+    assert voice.phonemes_to_ids(phonemes)[-2:] == [PAD, EOS]
+
+
+@pytest.mark.parametrize("text", ["元気ですか？ ！", "元気ですか。 English?!"])
+def test_compound_markers_require_adjacent_japanese_text(text):
+    """Whitespace and an English sentence keep the shared boundaries."""
+    config = json.loads(MULTILINGUAL_CONFIG.read_text(encoding="utf-8"))
+    voice = PiperVoice(session=None, config=PiperConfig.from_dict(config))  # type: ignore[arg-type]
+
+    sentences = voice.phonemize(text, language_id=config["language_id_map"]["ja"])
+
+    assert len(sentences) == (2 if text.endswith("！") else 3)
+
+
+def test_compound_marker_does_not_consume_following_sentence():
+    config = json.loads(MULTILINGUAL_CONFIG.read_text(encoding="utf-8"))
+    voice = PiperVoice(session=None, config=PiperConfig.from_dict(config))  # type: ignore[arg-type]
+    ja = config["language_id_map"]["ja"]
+
+    sentences = voice.phonemize("元気ですか?~次です。", language_id=ja)
+
+    assert len(sentences) == 2
+    assert sentences[0].eos == "\ue018"
+    assert sentences[1].eos == "$"
+
+
 def test_english_question_keeps_its_question_mark_as_a_phoneme():
     pytest.importorskip("nltk")
     config = json.loads(MULTILINGUAL_CONFIG.read_text(encoding="utf-8"))
