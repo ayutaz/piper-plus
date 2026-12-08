@@ -23,6 +23,9 @@ on:
       # 依存の同期ゲートと、 deploy と共有する import 検査 (#1098)。
       - 'scripts/check_hf_space_requirements.py'
       - 'scripts/validate_hf_space_imports.py'
+      - 'scripts/prepare_hf_space_bundle.py'
+      - 'scripts/generate_model_card.py'
+      - 'data-sources.yml'
       - 'src/python_run/requirements.txt'
       - 'src/python_run/pyproject.toml'
       - 'src/python/g2p/pyproject.toml'
@@ -32,6 +35,8 @@ on:
       - 'src/python_run/requirements_webui.txt'
       - 'environments/webui/pyproject.toml'
       - 'scripts/check_hf_space_gradio_sync.py'
+      - 'test/models/multilingual-test-medium.onnx'
+      - 'test/models/multilingual-test-medium.onnx.json'
   pull_request:
     paths:
       - 'huggingface-space/**'
@@ -49,6 +54,9 @@ on:
       # 変える PR で本 workflow が起動しなかった。
       - 'scripts/check_hf_space_requirements.py'
       - 'scripts/validate_hf_space_imports.py'
+      - 'scripts/prepare_hf_space_bundle.py'
+      - 'scripts/generate_model_card.py'
+      - 'data-sources.yml'
       - 'src/python_run/requirements.txt'
       - 'src/python_run/pyproject.toml'
       - 'src/python/g2p/pyproject.toml'
@@ -56,6 +64,8 @@ on:
       - 'src/python_run/requirements_webui.txt'
       - 'environments/webui/pyproject.toml'
       - 'scripts/check_hf_space_gradio_sync.py'
+      - 'test/models/multilingual-test-medium.onnx'
+      - 'test/models/multilingual-test-medium.onnx.json'
       # 自分自身。 push 側には既に入っているが pull_request 側に無く、
       # この workflow の定義だけを変える PR では本 workflow が起動しなかった
       # (= trigger の変更が CI で検証されないまま merge できた)。
@@ -101,41 +111,13 @@ jobs:
         # (defusedxml came in only as a dependency of nltk).
         run: python scripts/check_hf_space_requirements.py
 
-      - name: Prepare HF Space deployment directory
+      - name: Prepare HF Space bundle
+        # Use exactly the same source assembly as deploy-huggingface.yml,
+        # including the ONNX model, sidecar config, and generated attributions.
         run: |
-          mkdir -p hf-space-deploy/models
-
-          # Copy app files (same as deploy-huggingface.yml)
-          cp huggingface-space/app.py hf-space-deploy/
-          cp huggingface-space/app_imports.py hf-space-deploy/
-          cp huggingface-space/download_models.py hf-space-deploy/
-          cp huggingface-space/requirements.txt hf-space-deploy/
-          cp huggingface-space/README.md hf-space-deploy/
-          cp huggingface-space/zero_shot.py hf-space-deploy/
-          cp -r huggingface-space/zs-v1 hf-space-deploy/
-          cp -r src/python_run/piper_plus hf-space-deploy/
-          # The Space gets piper_plus_g2p as copied source, not as an
-          # installed package; importing the installed one here would hide
-          # a dependency the copy needs (#1098).
-          cp -r src/python/g2p/piper_plus_g2p hf-space-deploy/
-
-          # Copy piper_train module (same as deploy-huggingface.yml)
-          mkdir -p hf-space-deploy/piper_train/vits
-          touch hf-space-deploy/piper_train/__init__.py
-          cp src/python/piper_train/infer_onnx.py hf-space-deploy/piper_train/
-          cp src/python/piper_train/ort_utils.py hf-space-deploy/piper_train/
-          touch hf-space-deploy/piper_train/vits/__init__.py
-          cp src/python/piper_train/vits/utils.py hf-space-deploy/piper_train/vits/
-          cp src/python/piper_train/vits/wavfile.py hf-space-deploy/piper_train/vits/
-
-          # Copy model config for integration test (skip .onnx — 75MB)
-          if [ -f "test/models/multilingual-test-medium.onnx.json" ]; then
-            cp test/models/multilingual-test-medium.onnx.json hf-space-deploy/models/
-          fi
-
-          echo "Files prepared:"
-          find hf-space-deploy -name '*.py' | wc -l
-          echo "Python files"
+          pip install --quiet pyyaml
+          python scripts/prepare_hf_space_bundle.py \
+            --output hf-space-deploy --model multilingual-test-medium
 
       - name: "Layer 1: Core import validation (no external deps)"
         # piper_plus_g2p resolves from the bundle copy (cwd), as on the Space.

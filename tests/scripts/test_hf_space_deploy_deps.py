@@ -34,6 +34,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO_ROOT / "scripts"
 CHECK_SCRIPT = SCRIPTS / "check_hf_space_requirements.py"
 VALIDATE_SCRIPT = SCRIPTS / "validate_hf_space_imports.py"
+BUNDLE_SCRIPT = SCRIPTS / "prepare_hf_space_bundle.py"
 DEPLOY_WF = REPO_ROOT / ".github" / "workflows" / "deploy-huggingface.yml"
 TEST_WF = REPO_ROOT / ".github" / "workflows" / "test-hf-space.yml"
 VALIDATE_CMD = "python scripts/validate_hf_space_imports.py hf-space-deploy"
@@ -68,6 +69,12 @@ def _steps(workflow: Path) -> list[dict]:
     data = yaml.safe_load(workflow.read_text(encoding="utf-8"))
     (job,) = data["jobs"].values()
     return job["steps"]
+
+
+def _paths(workflow: Path, event: str) -> list[str]:
+    data = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    trigger = data.get(True, data.get("on", {}))
+    return list(trigger[event]["paths"])
 
 
 def _pip_installs_before_validation(workflow: Path) -> list[str]:
@@ -176,6 +183,24 @@ def test_both_workflows_install_the_same_deps_before_validation():
     assert sorted(set(deploy)) == sorted(set(pr)), (deploy, pr)
 
 
+def test_both_triggers_cover_shared_bundle_inputs():
+    required = {
+        "scripts/prepare_hf_space_bundle.py",
+        "scripts/generate_model_card.py",
+        "data-sources.yml",
+        "test/models/multilingual-test-medium.onnx",
+        "test/models/multilingual-test-medium.onnx.json",
+    }
+    for workflow_path in (DEPLOY_WF, TEST_WF):
+        for event in ("push", "pull_request"):
+            if event not in yaml.safe_load(workflow_path.read_text(encoding="utf-8")).get(
+                True, {}
+            ):
+                continue
+            paths = set(_paths(workflow_path, event))
+            assert required <= paths, (workflow_path.name, event, required - paths)
+
+
 def test_validation_installs_space_requirements_not_a_hand_list():
     installs = _pip_installs_before_validation(DEPLOY_WF)
     assert "pip install -r hf-space-deploy/requirements.txt" in installs
@@ -190,19 +215,35 @@ def test_deploy_validates_before_uploading():
     assert validate < upload
 
 
-def _cp_lines(step: dict) -> set[str]:
-    return {
-        line.strip()
-        for line in step["run"].splitlines()
-        if line.strip().startswith("cp ") and "test/models" not in line
-    }
-
-
-def test_pr_bundle_carries_every_deploy_source_tree():
+def test_both_workflows_use_the_shared_bundle_builder():
     """Model weights aside, the PR bundle copies what the deploy bundle copies."""
-    deploy = _cp_lines(_step(DEPLOY_WF, "Prepare Space files"))
-    pr = _cp_lines(_step(TEST_WF, "Prepare HF Space deployment directory"))
-    assert deploy - pr == set(), sorted(deploy - pr)
+    deploy = _step(DEPLOY_WF, "Prepare HF Space bundle")["run"]
+    pr = _step(TEST_WF, "Prepare HF Space bundle")["run"]
+    assert "python scripts/prepare_hf_space_bundle.py" in deploy
+    assert "python scripts/prepare_hf_space_bundle.py" in pr
+    assert "--model multilingual-test-medium" in deploy
+    assert "--model multilingual-test-medium" in pr
+
+
+def test_bundle_builder_names_model_config_and_metadata_inputs():
+    text = BUNDLE_SCRIPT.read_text(encoding="utf-8")
+    for marker in (
+        "f\"{model}.onnx\"",
+        "f\"{model}.onnx.json\"",
+        "MODEL_CARD.md",
+        "LICENSE_ATTRIBUTIONS.md",
+        "generate_model_card.py",
+    ):
+        assert marker in text, marker
+
+
+def test_bundle_builder_rejects_nonempty_output(tmp_path: Path):
+    mod = _load(BUNDLE_SCRIPT)
+    output = tmp_path / "bundle"
+    output.mkdir()
+    (output / "stale.txt").write_text("stale\n", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        mod.prepare_bundle(output)
 
 
 def test_pre_deploy_module_list_is_not_shortened():
