@@ -73,7 +73,7 @@ TEST_F(PhonemeParserTest, ParsePhonemeStringJapanese) {
     EXPECT_EQ(phonemes[0], static_cast<Phoneme>('k'));
     EXPECT_EQ(phonemes[1], static_cast<Phoneme>('o'));
     EXPECT_EQ(phonemes[2], static_cast<Phoneme>('N'));
-    EXPECT_EQ(phonemes[5], static_cast<Phoneme>(0xE00E)); // ch -> U+E00E
+    EXPECT_EQ(phonemes[5], static_cast<Phoneme>(0xE00E));  // ch -> U+E00E
     EXPECT_EQ(phonemes[8], static_cast<Phoneme>('a'));
 }
 

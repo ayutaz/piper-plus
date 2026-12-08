@@ -1,21 +1,18 @@
 #ifndef PHONEME_PARSER_H_
 #define PHONEME_PARSER_H_
 
-#include <string>
-#include <vector>
-#include <regex>
 #include <cstdint>
 #include <map>
+#include <regex>
+#include <string>
+#include <vector>
 
 namespace piper {
 
 // The phoneme type of a voice (config.json "phoneme_type"). Defined here, not
 // in piper.hpp, so that parsePhonemeString() and every caller read the same
 // numbers: piper.hpp includes this header.
-enum PhonemeType {
-  OpenJTalkPhonemes,
-  MultilingualPhonemes
-};
+enum PhonemeType { OpenJTalkPhonemes, MultilingualPhonemes };
 
 // parsePhonemeString() takes the phoneme type as an int, and callers pass a
 // voice's PhonemeType cast to int. Issue #1011: these constants used to keep

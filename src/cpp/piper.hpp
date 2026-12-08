@@ -15,9 +15,8 @@
 // Provides: Phoneme (char32_t), PhonemeId (int64_t), PhonemeIdMap, PhonemeIdConfig
 #include "phoneme_ids.hpp"
 // PhonemeType, parsePhonemeString() (the [[ ]] notation and raw phoneme input)
-#include "phoneme_parser.hpp"
-
 #include "json.hpp"
+#include "phoneme_parser.hpp"
 
 namespace piper {
 

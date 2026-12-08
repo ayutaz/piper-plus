@@ -14,7 +14,6 @@
 // No model is needed: the [[ ]] segment of phonemizeText() never reaches
 // OpenJTalk or ONNX Runtime.
 
-
 #include <gtest/gtest.h>
 
 #include <fstream>
@@ -37,8 +36,7 @@ const std::vector<Phoneme> kKonnichiwaOpenJTalk = {
 
 // "s a N_m p o" (さんぽ): N_m -> U+E019.
 const std::string kSanpo = "s a N_m p o";
-const std::vector<Phoneme> kSanpoOpenJTalk = {
-    U's', U'a', static_cast<Phoneme>(0xE019), U'p', U'o'};
+const std::vector<Phoneme> kSanpoOpenJTalk = {U's', U'a', static_cast<Phoneme>(0xE019), U'p', U'o'};
 
 std::vector<Phoneme> phonemizeInline(piper::PhonemeType type, const std::string& phonemes) {
     piper::Voice voice;
@@ -98,19 +96,19 @@ struct TokenCase {
 
 const std::vector<TokenCase>& tokenCases() {
     static const std::vector<TokenCase> cases = {
-        {"ch", {0xE00E}},                // ja
-        {"N_m", {0xE019}},               // ja
-        {"a:", {0xE000}},                // ja long vowel
-        {"?!", {0xE016}},                // ja question marker
-        {"\u0254\u026A", {0xE062}},      // ɔɪ  en
-        {"\u0153\u0303", {0xE063}},      // œ̃  fr
-        {"t\u0283", {0xE054}},           // tʃ  es / pt
-        {"o\u028A", {0xE02B}},           // oʊ  zh
+        {"ch", {0xE00E}},            // ja
+        {"N_m", {0xE019}},           // ja
+        {"a:", {0xE000}},            // ja long vowel
+        {"?!", {0xE016}},            // ja question marker
+        {"\u0254\u026A", {0xE062}},  // ɔɪ  en
+        {"\u0153\u0303", {0xE063}},  // œ̃  fr
+        {"t\u0283", {0xE054}},       // tʃ  es / pt
+        {"o\u028A", {0xE02B}},       // oʊ  zh
         {"pau", {U'_'}},
         {"_", {U'_'}},
-        {"N", {U'N'}},                   // not in pua.json: stays one letter
-        {"\u026F", {0x026F}},            // ɯ  one non-ASCII codepoint
-        {"\uE00E", {0xE00E}},            // a PUA codepoint written directly
+        {"N", {U'N'}},                       // not in pua.json: stays one letter
+        {"\u026F", {0x026F}},                // ɯ  one non-ASCII codepoint
+        {"\uE00E", {0xE00E}},                // a PUA codepoint written directly
         {"\u025C\u02D0", {0x025C, 0x02D0}},  // ɜː  not in pua.json: split
     };
     return cases;
@@ -167,8 +165,7 @@ piper::PhonemeIdMap sixLanguageLikeMap() {
     return map;
 }
 
-std::vector<Phoneme> phonemizeInlineWithMap(piper::PhonemeType type,
-                                            const piper::PhonemeIdMap& map,
+std::vector<Phoneme> phonemizeInlineWithMap(piper::PhonemeType type, const piper::PhonemeIdMap& map,
                                             const std::string& phonemes) {
     piper::Voice voice;
     voice.phonemizeConfig.phonemeType = type;
@@ -184,8 +181,7 @@ std::vector<Phoneme> phonemizeInlineWithMap(piper::PhonemeType type,
 TEST(PhonemeTypeContract, InlineNotationSplitsPuaTheModelLacks) {
     const auto map = sixLanguageLikeMap();
     // d iː ch ɔɪ
-    const std::vector<Phoneme> expected = {U'd', U'i', U'ː', Phoneme(0xE00E),
-                                           Phoneme(0xE062)};
+    const std::vector<Phoneme> expected = {U'd', U'i', U'ː', Phoneme(0xE00E), Phoneme(0xE062)};
     for (auto type : {piper::OpenJTalkPhonemes, piper::MultilingualPhonemes}) {
         EXPECT_EQ(phonemizeInlineWithMap(type, map, "d iː ch ɔɪ"), expected)
             << "phoneme type " << static_cast<int>(type);
@@ -197,16 +193,14 @@ TEST(PhonemeTypeContract, ParserChecksPuaAgainstGivenMap) {
     for (auto type : {piper::OpenJTalkPhonemes, piper::MultilingualPhonemes}) {
         const int t = static_cast<int>(type);
         // Not in the map: the characters.
-        EXPECT_EQ(piper::parsePhonemeString("iː", t, &map),
-                  (std::vector<Phoneme>{U'i', U'ː'}));
+        EXPECT_EQ(piper::parsePhonemeString("iː", t, &map), (std::vector<Phoneme>{U'i', U'ː'}));
         // In the map: the PUA.
         EXPECT_EQ(piper::parsePhonemeString("ch", t, &map),
                   (std::vector<Phoneme>{Phoneme(0xE00E)}));
         EXPECT_EQ(piper::parsePhonemeString("ɔɪ", t, &map),
                   (std::vector<Phoneme>{Phoneme(0xE062)}));
         // No map: the PUA without a check.
-        EXPECT_EQ(piper::parsePhonemeString("iː", t),
-                  (std::vector<Phoneme>{Phoneme(0xE059)}));
+        EXPECT_EQ(piper::parsePhonemeString("iː", t), (std::vector<Phoneme>{Phoneme(0xE059)}));
         EXPECT_EQ(piper::parsePhonemeString("iː", t, nullptr),
                   (std::vector<Phoneme>{Phoneme(0xE059)}));
     }

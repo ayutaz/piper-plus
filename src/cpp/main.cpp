@@ -832,8 +832,8 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
       } else if (runConfig.rawPhonemes) {
         auto phonemeType =
             static_cast<piper::PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
-        auto phonemes = piper::parsePhonemeString(line, phonemeType,
-                                                  &voice.phonemizeConfig.phonemeIdMap);
+        auto phonemes =
+            piper::parsePhonemeString(line, phonemeType, &voice.phonemizeConfig.phonemeIdMap);
         piper::phonemesToAudio(piperConfig, voice, phonemes, audioBuffer,
                                result);
       } else if (ssmlActive) {
@@ -878,8 +878,8 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
       } else if (runConfig.rawPhonemes) {
         auto phonemeType =
             static_cast<piper::PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
-        auto phonemes = piper::parsePhonemeString(line, phonemeType,
-                                                  &voice.phonemizeConfig.phonemeIdMap);
+        auto phonemes =
+            piper::parsePhonemeString(line, phonemeType, &voice.phonemizeConfig.phonemeIdMap);
         piper::phonemesToAudio(piperConfig, voice, phonemes, audioBuffer,
                                result);
       } else if (ssmlActive) {
@@ -905,8 +905,8 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
       } else if (runConfig.rawPhonemes) {
         auto phonemeType =
             static_cast<piper::PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
-        auto phonemes = piper::parsePhonemeString(line, phonemeType,
-                                                  &voice.phonemizeConfig.phonemeIdMap);
+        auto phonemes =
+            piper::parsePhonemeString(line, phonemeType, &voice.phonemizeConfig.phonemeIdMap);
         piper::phonemesToAudio(piperConfig, voice, phonemes, audioBuffer,
                                result);
       } else if (ssmlActive) {
@@ -957,8 +957,8 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
       if (runConfig.rawPhonemes) {
         // Use streaming synthesis for raw phonemes
         auto phonemeType = static_cast<piper::PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
-        auto phonemes = piper::parsePhonemeString(line, phonemeType,
-                                                  &voice.phonemizeConfig.phonemeIdMap);
+        auto phonemes =
+            piper::parsePhonemeString(line, phonemeType, &voice.phonemizeConfig.phonemeIdMap);
         piper::phonemesToAudioStreaming(piperConfig, voice, phonemes, audioBuffer, result, chunkCallback);
       } else {
         // Use streaming synthesis for text
@@ -987,8 +987,8 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
       if (runConfig.rawPhonemes) {
         // Parse raw phonemes from input
         auto phonemeType = static_cast<piper::PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
-        auto phonemes = piper::parsePhonemeString(line, phonemeType,
-                                                  &voice.phonemizeConfig.phonemeIdMap);
+        auto phonemes =
+            piper::parsePhonemeString(line, phonemeType, &voice.phonemizeConfig.phonemeIdMap);
         piper::phonemesToAudio(piperConfig, voice, phonemes, audioBuffer, result, audioCallback);
       } else {
         piper::textToAudio(piperConfig, voice, line, audioBuffer, result,
@@ -1129,7 +1129,8 @@ void printUsage(char *argv[]) {
        << endl;
   cerr << endl;
   cerr << "   Phoneme input: Use [[ phonemes ]] notation to specify exact pronunciation" << endl;
-  cerr << "                  Example: echo \"Hello [[ h ə l o ʊ ]] world\" | piper-plus ..." << endl;
+  cerr << "                  Example: echo \"Hello [[ h ə l o ʊ ]] world\" | piper-plus ..."
+       << endl;
   cerr << endl;
   cerr << "   --json-input                  stdin input is lines of JSON "
           "instead of plain text"
