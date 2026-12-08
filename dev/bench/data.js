@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796704383739,
+  "lastUpdate": 1796725140950,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -2370,6 +2370,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 228.3,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3eebd026454854f90df19950a43a6873f3e6fd7b",
+          "message": "fix(training): fail preprocess on --extract-f0 drops and dead workers (#1025)\n\n* fix(training): keep utterances with --extract-f0 and fail runs that drop all (#1009)\n\n- preprocess: extract F0 with the hop length of the spectrogram cache\n  (SPEC_HOP_LENGTH = 256, the model's hop_length; no training option\n  changes it), passed to both the spectrogram cache and cache_f0. The\n  workers read an undefined args.hop_length, so every utterance raised\n  AttributeError and was dropped. No CLI option is added: a separate hop\n  could only disagree with the model.\n- f0_extraction: read audio with soundfile and resample with soxr, as the\n  spectrogram cache does. torchaudio.load of the pinned torchaudio 2.11\n  needs torchcodec, which is not a dependency, so every file failed once\n  the hop length was fixed.\n- preprocess: refuse --extract-f0 without pyworld (exit 2) instead of\n  writing a null f0_path for every utterance.\n- preprocess: count utterances that produced no result and those without\n  F0; exit 1 when none produced a result, warn with the count otherwise\n  (failed utterances were already skipped, like missing audio files).\n\ndataset.jsonl / config.json formats, phoneme ids and prosody are unchanged.\n\n* fix(training): stop preprocess when a worker process dies (#1010)\n\nThe parent waited for one result per utterance with a blocking\nqueue_out.get(). A worker that died (OOM killer, a crash in a native\nextension, os._exit) or failed while it started never produced its\nresults, so the parent waited forever without an error.\n\n- Wait with queue_out.get(timeout=1) and check every worker's exitcode\n  while waiting. Workers exit only after the stop signal, so a worker that\n  has exited with results outstanding is an error: after one more poll for\n  results it queued before exiting, stop with exit status 1 and name the\n  worker's exit code (and signal, e.g. SIGKILL) and how many utterances\n  never produced a result.\n- On that error, terminate the other workers and cancel the join of the\n  input queue's feeder thread so that unread batches cannot keep the\n  parent from exiting. Rows already written stay in dataset.jsonl, which\n  is appended to, as before.\n\nRuns in which every worker keeps running are unchanged.\n\n* fix(training): run the --extract-f0 test in CI and explain pyworld import failures (#1009)\n\n- python-tests.yml (Linux / macOS): install pyworld with setuptools<81 and\n  check that it imports. Without it test_extract_f0_keeps_every_utterance\n  was skipped, which the skip gate (check_test_skips.py) fails on.\n  pyworld 0.3.5, the last release with a Linux / macOS distribution (sdist\n  only), imports pkg_resources, which setuptools 81 removed.\n- test-skip-allowlist.toml: allow the Windows module skip of\n  test_preprocess_failures.py, like test_preprocess_native_g2p.py (Windows\n  CI installs no torch).\n- f0_extraction: keep the import error (PYWORLD_IMPORT_ERROR); preprocess\n  --extract-f0 shows it and the setuptools<81 hint instead of saying that\n  pyworld is not installed when it is installed but cannot be imported.\n- training-guide / CHANGELOG: document the setuptools<81 requirement.",
+          "timestamp": "2026-12-08T02:53:47-05:00",
+          "tree_id": "a18fe50a383b2d427a6ecffde2ae59f9a6c01211",
+          "url": "https://github.com/ayutaz/piper-plus/commit/3eebd026454854f90df19950a43a6873f3e6fd7b"
+        },
+        "date": 1796725139785,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.1049,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 24.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 42.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 494.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 231,
             "unit": "MB"
           },
           {
