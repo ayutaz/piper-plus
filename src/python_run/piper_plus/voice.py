@@ -420,6 +420,8 @@ def _load_session_inline(
     return session
 
 
+_PUA_TO_TOKEN = {pua: token for token, pua in MULTI_CHAR_TO_PUA.items()}
+
 # The Japanese G2P ends a sentence with one of these (``$`` for a statement,
 # a question marker for a question). For openjtalk models it is the last ID,
 # the EOS; ``piper_train.preprocess`` also ends a question with its marker.
@@ -440,7 +442,7 @@ def _lookup_phoneme_ids(phonemes: list[str], id_map: dict[str, list[int]]) -> li
 
 
 def _intersperse_phoneme_ids(
-    phoneme_ids: list[int], id_map: dict[str, list[int]]
+    phoneme_ids: list[int], id_map: dict[str, list[int]], eos_token: str = EOS
 ) -> list[int]:
     """``BOS, PAD, (id, PAD)..., EOS``: the multilingual training layout.
 
@@ -450,10 +452,12 @@ def _intersperse_phoneme_ids(
     ``PiperEncoder._post_process`` in ``piper_plus_g2p``, which the runtime
     does not depend on; ``src/python/tests/test_runtime_phoneme_ids_parity.py``
     gives them and this function the same phonemes (Issue #1068).
+    ``eos_token`` is looked up as ``PiperEncoder`` does: a token that is not
+    in the map falls back to ``$``.
     """
     pad_ids = id_map.get(PAD, [0])
     bos_ids = id_map.get(BOS)
-    eos_ids = id_map.get(EOS)
+    eos_ids = id_map.get(eos_token, id_map.get(EOS))
 
     ids: list[int] = []
     for phoneme_id in phoneme_ids:
@@ -869,8 +873,12 @@ class PiperVoice:
         """Phonemes to ids, in the layout the model was trained on (Issue #1068).
 
         * multilingual / bilingual: ``BOS, PAD, (id, PAD)..., EOS``; an id
-          that is itself PAD (the pause ``_``) gets no extra PAD. A
-          sentence-final ``?`` stays a phoneme and EOS is ``$``.
+          that is itself PAD (the pause ``_``) gets no extra PAD. EOS is
+          ``$``, except a Japanese question ending in ``?`` (``eos`` of the
+          :class:`~piper_plus.phonemize.multilingual.SentencePhonemes` that
+          :meth:`phonemize` returns), which ends with ``?`` as in
+          ``piper_train.preprocess``. A ``?`` in other languages is a
+          phoneme, followed by PAD and ``$``.
         * openjtalk: ``BOS, id..., EOS`` with no PAD. A sentence-final
           question marker (``?``, ``?!``, ``?.``, ``?~``) is the EOS.
 
@@ -878,6 +886,7 @@ class PiperVoice:
         G2P returns them) are that wrapper and are not added a second time.
         """
         id_map = self.config.phoneme_id_map
+        japanese_eos = getattr(phonemes, "eos", EOS)
         body = list(phonemes)
         if body and body[0] == BOS:
             body = body[1:]
@@ -895,7 +904,13 @@ class PiperVoice:
 
         if body and body[-1] == EOS:
             body = body[:-1]
-        return _intersperse_phoneme_ids(_lookup_phoneme_ids(body, id_map), id_map)
+        # piper_train.preprocess looks the EOS up before the PUA mapping:
+        # "?!", "?." and "?~" are not keys of the id map, so those questions
+        # end with "$" there (the marker is dropped); only "?" is the EOS.
+        eos_token = _PUA_TO_TOKEN.get(japanese_eos, japanese_eos)
+        return _intersperse_phoneme_ids(
+            _lookup_phoneme_ids(body, id_map), id_map, eos_token
+        )
 
     def synthesize(
         self,

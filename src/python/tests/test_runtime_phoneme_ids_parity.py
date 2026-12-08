@@ -1,18 +1,21 @@
 """The runtime writes the phoneme IDs the training-side preprocessing writes.
 
-Issue #1068. ``PiperVoice.phonemes_to_ids`` (``src/python_run``) and the
-training-side functions are given the same phonemes, and the IDs must be
-equal:
+Issue #1068. ``PiperVoice.phonemes_to_ids`` (``src/python_run``) is compared
+with the training side:
 
-* multilingual / bilingual: ``_post_process_ids``
-  (``piper_train/tools/prepare_multilingual_dataset.py``, which wrote the
-  released 6-language datasets) and ``PiperEncoder._post_process``
-  (``piper_plus_g2p``, used by ``piper_train.preprocess``).
-* openjtalk: ``piper_train.preprocess`` (``^`` + tokens, no PAD), pinned by
+* multilingual / bilingual, every language but Japanese:
+  ``_post_process_ids`` (``piper_train/tools/prepare_multilingual_dataset.py``,
+  which wrote the released 6-language datasets) and
+  ``PiperEncoder._post_process`` (``piper_plus_g2p``), given the same
+  phonemes. ``BOS, PAD, (id, PAD)..., EOS``; a ``?`` is a phoneme and EOS
+  is ``$``.
+* multilingual / bilingual, Japanese: ``piper_train.preprocess`` (the 6-language
+  Japanese data was made on that path, as JA+EN v4): the same layout, but a
+  question ending in ``?`` ends with ``?`` as the EOS. ``_preprocess_ids``
+  repeats its steps and is checked against
   ``tests/fixtures/preprocess/legacy_paths_golden.json``.
-
-The phonemes come from the runtime G2P, so the comparison is about the ID
-layout only (``PiperVoice.phonemize`` is not part of this issue).
+* openjtalk: ``piper_train.preprocess`` (``^`` + tokens, no PAD), pinned by
+  the same golden, and the ``^ ... $`` form used before #300.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ pytest.importorskip("pyopenjtalk", reason="pyopenjtalk required for Japanese G2P
 pytest.importorskip("pypinyin", reason="pypinyin required for Chinese G2P")
 
 from piper_plus_g2p.encode.encoder import PiperEncoder  # noqa: E402
+from piper_plus_g2p.multilingual import MultilingualPhonemizer  # noqa: E402
 from piper_train.tools.prepare_multilingual_dataset import (  # noqa: E402
     _post_process_ids,
 )
@@ -44,20 +48,42 @@ MULTILINGUAL_CONFIG = (
 )
 
 # Pauses (``_``), questions, CJK punctuation and Latin-script languages.
-MULTILINGUAL_TEXTS: list[tuple[str, str]] = [
+NON_JAPANESE_TEXTS: list[tuple[str, str]] = [
     ("en", "Hello world."),
     ("en", "Hello, how are you?"),
     ("en", "Is it raining?"),
-    ("ja", "こんにちは。"),
-    ("ja", "こんにちは、今日はいい天気ですね。"),
-    ("ja", "元気ですか？"),
     ("zh", "你好，世界。"),
     ("zh", "你好吗？"),
     ("es", "¿Dónde está la biblioteca?"),
     ("fr", "Il fait beau aujourd'hui."),
     ("pt", "O gato está dormindo."),
-    ("ja", "東京でcoffeeを飲みます。"),
 ]
+JAPANESE_TEXTS: list[str] = [
+    "こんにちは。",
+    "こんにちは、今日はいい天気ですね。",
+    "元気ですか？",
+    "東京でcoffeeを飲みます。",
+]
+
+# piper_train.preprocess (_phonemize_batch_multilingual_impl): the EOS markers
+# it strips from the tokens, keeping the last one as the EOS.
+_PREPROCESS_EOS_TOKENS = frozenset({"$", "?", "?!", "?.", "?~"})
+
+
+def _preprocess_ids(text: str, languages: list[str], id_map) -> list[int]:
+    """The IDs ``piper_train.preprocess`` writes for a multilingual ``text``.
+
+    The steps of ``_phonemize_batch_multilingual_impl``: strip the EOS
+    markers, keep the last one, and encode with it as the EOS (a marker that
+    is not a key of the id map, such as the raw ``?!``, falls back to ``$``).
+    """
+    tokens, _ = MultilingualPhonemizer(languages).phonemize_with_prosody(text)
+    clean = [t for t in tokens if t not in _PREPROCESS_EOS_TOKENS]
+    last_eos = "$"
+    for token in tokens:
+        if token in _PREPROCESS_EOS_TOKENS:
+            last_eos = token
+    return PiperEncoder(id_map).encode(clean, eos_token=last_eos)
 
 
 @pytest.fixture
@@ -107,11 +133,16 @@ def _raw_ids(phonemes: list[str], id_map: dict[str, list[int]]) -> list[int]:
     return raw
 
 
-@pytest.mark.unit
-@pytest.mark.parametrize(("language", "text"), MULTILINGUAL_TEXTS)
-def test_multilingual_ids_match_training(runtime, language, text):
+def _multilingual_config() -> dict:
     config = json.loads(MULTILINGUAL_CONFIG.read_text(encoding="utf-8"))
     assert config["phoneme_type"] == "multilingual"
+    return config
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("language", "text"), NON_JAPANESE_TEXTS)
+def test_multilingual_ids_match_post_process_ids(runtime, language, text):
+    config = _multilingual_config()
     id_map = config["phoneme_id_map"]
     voice = runtime(config)
 
@@ -123,6 +154,57 @@ def test_multilingual_ids_match_training(runtime, language, text):
         encoder_ids, _ = PiperEncoder(id_map)._post_process(raw, [None] * len(raw), "$")
         assert expected == encoder_ids  # the two training-side copies agree
         assert voice.phonemes_to_ids(phonemes) == expected, (text, phonemes)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text", JAPANESE_TEXTS)
+def test_japanese_ids_match_preprocess(runtime, text):
+    """Text to IDs: the runtime and ``piper_train.preprocess`` agree."""
+    config = _multilingual_config()
+    id_map = config["phoneme_id_map"]
+    voice = runtime(config)
+
+    sentences = voice.phonemize(text, language_id=config["language_id_map"]["ja"])
+    assert len(sentences) == 1, text
+    ids = voice.phonemes_to_ids(sentences[0])
+    assert ids == _preprocess_ids(text, ["ja", "en"], id_map), text
+
+
+@pytest.mark.unit
+def test_japanese_question_ends_with_its_marker(runtime):
+    config = _multilingual_config()
+    id_map = config["phoneme_id_map"]
+    voice = runtime(config)
+    pad, eos, question = id_map["_"][0], id_map["$"][0], id_map["?"][0]
+    ja, en = config["language_id_map"]["ja"], config["language_id_map"]["en"]
+
+    def ids(text: str, language_id: int) -> list[int]:
+        (phonemes,) = voice.phonemize(text, language_id=language_id)
+        return voice.phonemes_to_ids(phonemes)
+
+    assert ids("元気ですか？", ja)[-2:] == [pad, question]
+    assert ids("Is it raining?", en)[-3:] == [question, pad, eos]
+
+    # "?!" (PUA U+E016): the sentence splitter cuts "？！" after "？", so
+    # set the marker by hand. preprocess looks up the raw "?!", which is
+    # not a key of the id map, and ends with "$".
+    (phonemes,) = voice.phonemize("元気ですか？", language_id=ja)
+    phonemes.eos = "\ue016"
+    assert voice.phonemes_to_ids(phonemes)[-2:] == [pad, eos]
+    assert _preprocess_ids("元気ですか?!", ["ja", "en"], id_map)[-2:] == [pad, eos]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("case", ["ja-en", "ja-en-zh-es-fr-pt"])
+def test_preprocess_ids_helper_matches_the_golden(case):
+    """``_preprocess_ids`` writes what ``piper_train.preprocess`` wrote."""
+    golden = json.loads(GOLDEN.read_text(encoding="utf-8"))["cases"][case]
+    config = golden["config"]
+    languages = list(config["language_id_map"])
+    for text, row in zip(golden["texts"], golden["dataset"], strict=True):
+        assert _preprocess_ids(text, languages, config["phoneme_id_map"]) == row[
+            "phoneme_ids"
+        ], text
 
 
 @pytest.mark.unit
@@ -161,15 +243,16 @@ def test_synthetic_phonemes_match_training(runtime, phoneme_type):
 
 
 @pytest.mark.unit
-def test_openjtalk_ids_match_preprocess_golden(runtime):
+def test_openjtalk_ids_match_preprocess(runtime):
     """``piper_train.preprocess`` openjtalk output (``^`` + tokens, no PAD).
 
-    ``legacy_paths_golden.json`` is what preprocess writes to dataset.jsonl.
-    A question ends with its marker in both. A statement ends without an EOS
-    in the training data written since #300 (the G2P stopped returning
-    ``$``) and with ``$`` before that; the runtime keeps the ``$`` so that the
-    last ID is always an EOS (the short-text padding and the EOS trim treat
-    the last ID as the EOS).
+    ``legacy_paths_golden.json`` is what preprocess writes to dataset.jsonl
+    now. A question ends with its marker there and in the runtime. A
+    statement ends without an EOS in the training data written since #300
+    (the G2P stopped returning ``$``), and with ``$`` before #300, when
+    preprocess wrote ``^ ... $``: the runtime keeps that ``$``, which the
+    released openjtalk models were trained with, and which the short-text
+    padding and the EOS trim need as the last ID.
     """
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))["cases"]["ja"]
     config = golden["config"]
@@ -182,11 +265,15 @@ def test_openjtalk_ids_match_preprocess_golden(runtime):
         sentences = voice.phonemize(text)
         assert len(sentences) == 1, text
         ids = voice.phonemes_to_ids(sentences[0])
-        expected = row["phoneme_ids"]
-        if text.endswith(("?", "？")):
-            assert ids == expected, text
+        since_300 = row["phoneme_ids"]
+        is_question = since_300[-1] != eos and text.endswith(("?", "？"))
+        # Before #300: ``^`` + tokens + ``$`` (a question: its marker).
+        before_300 = since_300 if is_question else [*since_300, eos]
+        assert ids == before_300, text
+        if is_question:
+            assert ids == since_300, text
         else:
-            assert ids == [*expected, eos], text
+            assert ids[:-1] == since_300, text  # only the trailing EOS differs
 
 
 @pytest.mark.unit

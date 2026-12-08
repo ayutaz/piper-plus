@@ -7,7 +7,12 @@ Issue #1068. The layout is the one the training-side preprocessing writes to
   ``src/python/piper_train/tools/prepare_multilingual_dataset.py`` (and
   ``PiperEncoder._post_process`` in ``piper_plus_g2p``):
   ``BOS, PAD, (id, PAD)..., EOS`` where an id that is itself PAD (the pause
-  ``_``) gets no extra PAD.
+  ``_``) gets no extra PAD. A Japanese question ending in ``?`` ends with
+  ``?`` as the EOS, as in ``piper_train.preprocess`` (the 6-language
+  Japanese data was made on that path); in other languages ``?`` is a
+  phoneme followed by PAD and ``$``.
+* openjtalk: ``piper_train.preprocess``: ``^`` + tokens, no PAD; a
+  statement ends with ``$`` as before #300.
 
 The training-side functions are not installed in the runtime test job, so
 the sequences here are written out; ``src/python/tests/
@@ -27,6 +32,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from piper_plus.config import PiperConfig  # noqa: E402
+from piper_plus.phonemize.multilingual import SentencePhonemes  # noqa: E402
 from piper_plus.voice import PiperVoice  # noqa: E402
 
 
@@ -154,3 +160,57 @@ OPENJTALK_ID_MAP = dict(ID_MAP, **{"": [EMPHATIC]})
 def test_openjtalk_layout(phonemes, expected):
     voice = _voice("openjtalk", OPENJTALK_ID_MAP)
     assert voice.phonemes_to_ids(phonemes) == expected
+
+
+# ---------------------------------------------------------------------------
+# multilingual: the EOS of a Japanese question (``piper_train.preprocess``)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("phoneme_type", ["multilingual", "bilingual"])
+@pytest.mark.parametrize(
+    ("eos", "expected"),
+    [
+        ("$", [BOS, PAD, A, PAD, EOS]),
+        # A Japanese "?" is the EOS: no PAD and no "$" after it.
+        ("?", [BOS, PAD, A, PAD, QUESTION]),
+        # preprocess looks up the raw "?!" / "?." / "?~", which are not keys
+        # of the id map (they are PUA there), and ends with "$".
+        ("\ue016", [BOS, PAD, A, PAD, EOS]),
+        ("\ue017", [BOS, PAD, A, PAD, EOS]),
+        ("\ue018", [BOS, PAD, A, PAD, EOS]),
+    ],
+)
+def test_japanese_eos_of_a_sentence(phoneme_type, eos, expected):
+    voice = _voice(phoneme_type, OPENJTALK_ID_MAP)
+    assert voice.phonemes_to_ids(SentencePhonemes(["a"], eos=eos)) == expected
+
+
+def test_japanese_question_on_the_released_multilingual_config():
+    config = json.loads(MULTILINGUAL_CONFIG.read_text(encoding="utf-8"))
+    voice = PiperVoice(session=None, config=PiperConfig.from_dict(config))  # type: ignore[arg-type]
+    ja = config["language_id_map"]["ja"]
+
+    (question,) = voice.phonemize("元気ですか？", language_id=ja)
+    assert isinstance(question, SentencePhonemes)
+    assert question.eos == "?"
+    assert "?" not in question
+    assert voice.phonemes_to_ids(question)[-3:] == [10, PAD, QUESTION]
+
+    (statement,) = voice.phonemize("元気です。", language_id=ja)
+    assert statement.eos == "$"
+    assert voice.phonemes_to_ids(statement)[-2:] == [PAD, EOS]
+
+    # A plain list copy has no eos: it ends with "$".
+    assert voice.phonemes_to_ids(list(question))[-2:] == [PAD, EOS]
+
+
+def test_english_question_keeps_its_question_mark_as_a_phoneme():
+    pytest.importorskip("nltk")
+    config = json.loads(MULTILINGUAL_CONFIG.read_text(encoding="utf-8"))
+    voice = PiperVoice(session=None, config=PiperConfig.from_dict(config))  # type: ignore[arg-type]
+    (phonemes,) = voice.phonemize(
+        "Is it raining?", language_id=config["language_id_map"]["en"]
+    )
+    assert phonemes.eos == "$"
+    assert voice.phonemes_to_ids(phonemes)[-3:] == [QUESTION, PAD, EOS]
