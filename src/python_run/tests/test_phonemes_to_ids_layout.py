@@ -1,0 +1,156 @@
+"""``PiperVoice.phonemes_to_ids`` writes the IDs the model was trained on.
+
+Issue #1068. The layout is the one the training-side preprocessing writes to
+``dataset.jsonl``; the runtime must not invent its own.
+
+* multilingual / bilingual: ``_post_process_ids`` in
+  ``src/python/piper_train/tools/prepare_multilingual_dataset.py`` (and
+  ``PiperEncoder._post_process`` in ``piper_plus_g2p``):
+  ``BOS, PAD, (id, PAD)..., EOS`` where an id that is itself PAD (the pause
+  ``_``) gets no extra PAD.
+
+The training-side functions are not installed in the runtime test job, so
+the sequences here are written out; ``src/python/tests/
+test_runtime_phoneme_ids_parity.py`` feeds the same phonemes to the
+training-side functions and the runtime and compares the IDs.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from piper_plus.config import PiperConfig  # noqa: E402
+from piper_plus.voice import PiperVoice  # noqa: E402
+
+
+pytestmark = pytest.mark.unit
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+MULTILINGUAL_CONFIG = (
+    REPO_ROOT / "test" / "models" / "multilingual-test-medium.onnx.json"
+)
+
+PAD, BOS, EOS, QUESTION = 0, 1, 2, 3
+A, B, C = 10, 11, 12
+
+ID_MAP = {
+    "_": [PAD],
+    "^": [BOS],
+    "$": [EOS],
+    "?": [QUESTION],
+    "a": [A],
+    "b": [B],
+    "c": [C],
+}
+
+
+def _voice(phoneme_type: str, id_map: dict | None = None) -> PiperVoice:
+    config = PiperConfig.from_dict(
+        {
+            "audio": {"sample_rate": 22050},
+            "num_symbols": 256,
+            "num_speakers": 1,
+            "phoneme_type": phoneme_type,
+            "phoneme_id_map": id_map or ID_MAP,
+        }
+    )
+    return PiperVoice(session=None, config=config)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("phoneme_type", ["multilingual", "bilingual"])
+@pytest.mark.parametrize(
+    ("phonemes", "expected"),
+    [
+        # PAD right after BOS, then one PAD after every phoneme.
+        (["a", "b"], [BOS, PAD, A, PAD, B, PAD, EOS]),
+        # A pause is the PAD id itself: no second PAD after it.
+        (["a", "_", "b"], [BOS, PAD, A, PAD, PAD, B, PAD, EOS]),
+        (["a", "_", "_", "b"], [BOS, PAD, A, PAD, PAD, PAD, B, PAD, EOS]),
+        # A question mark stays a phoneme; EOS is still "$".
+        (["a", "?"], [BOS, PAD, A, PAD, QUESTION, PAD, EOS]),
+        # Unknown phonemes are dropped (with a warning), as before.
+        (["a", "zz", "b"], [BOS, PAD, A, PAD, B, PAD, EOS]),
+        ([], [BOS, PAD, EOS]),
+    ],
+)
+def test_interspersed_layout(phoneme_type, phonemes, expected):
+    assert _voice(phoneme_type).phonemes_to_ids(phonemes) == expected
+
+
+@pytest.mark.parametrize("phoneme_type", ["multilingual", "bilingual"])
+def test_bos_and_eos_in_the_input_are_not_added_twice(phoneme_type):
+    """The Japanese phonemizer returns ``^ ... $``; the wrapper is added once."""
+    voice = _voice(phoneme_type)
+    assert voice.phonemes_to_ids(["^", "a", "b", "$"]) == [
+        BOS,
+        PAD,
+        A,
+        PAD,
+        B,
+        PAD,
+        EOS,
+    ]
+
+
+def test_multi_id_phoneme_gets_one_pad_per_id():
+    """``_post_process_ids`` pads after every ID, not after every phoneme."""
+    id_map = dict(ID_MAP, x=[A, B])
+    assert _voice("multilingual", id_map).phonemes_to_ids(["x"]) == [
+        BOS,
+        PAD,
+        A,
+        PAD,
+        B,
+        PAD,
+        EOS,
+    ]
+
+
+def test_english_text_on_the_released_multilingual_config():
+    """The 6-language test model: the IDs the Rust CLI also writes (#1066)."""
+    pytest.importorskip("nltk")
+    config = json.loads(MULTILINGUAL_CONFIG.read_text(encoding="utf-8"))
+    voice = PiperVoice(session=None, config=PiperConfig.from_dict(config))  # type: ignore[arg-type]
+    sentences = voice.phonemize(
+        "Hello world.", language_id=config["language_id_map"]["en"]
+    )
+    ids = voice.phonemes_to_ids([p for s in sentences for p in s])
+    assert ids == [
+        1, 0, 54, 0, 68, 0, 77, 0, 87, 0, 14, 0, 74, 0, 89, 0, 63, 0, 87, 0,
+        72, 0, 75, 0, 77, 0, 40, 0, 91, 0, 2,
+    ]  # fmt: skip
+
+
+# ---------------------------------------------------------------------------
+# openjtalk: ``^`` + tokens, no PAD (``piper_train.preprocess``)
+# ---------------------------------------------------------------------------
+
+EMPHATIC = 4  # "?!" (PUA U+E016)
+OPENJTALK_ID_MAP = dict(ID_MAP, **{"": [EMPHATIC]})
+
+
+@pytest.mark.parametrize(
+    ("phonemes", "expected"),
+    [
+        # What phonemize_japanese returns: one BOS, one EOS, no PAD.
+        (["^", "a", "b", "$"], [BOS, A, B, EOS]),
+        # A question marker is the EOS (training keeps it as the last ID).
+        (["^", "a", "?"], [BOS, A, QUESTION]),
+        (["^", "a", ""], [BOS, A, EMPHATIC]),
+        # A pause stays as it is.
+        (["^", "a", "_", "b", "$"], [BOS, A, PAD, B, EOS]),
+        # Without the wrapper the runtime adds it.
+        (["a", "b"], [BOS, A, B, EOS]),
+        ([], [BOS, EOS]),
+    ],
+)
+def test_openjtalk_layout(phonemes, expected):
+    voice = _voice("openjtalk", OPENJTALK_ID_MAP)
+    assert voice.phonemes_to_ids(phonemes) == expected

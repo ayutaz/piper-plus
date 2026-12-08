@@ -27,20 +27,26 @@ canonical fixture。 G2P をバイパスして phoneme IDs を直接渡すので
 
 `[1, 10, 0, 11, 0, 12, 0, 13, 0, 14, 0, 2]` は `test/models/multilingual-test-medium.onnx`
 の `phoneme_id_map` で `^ a _ i _ u _ e _ o _ $` に相当する 12-ID 列。
-`PhonemeType.MULTILINGUAL` の intersperse padding 慣例
-(`src/python_run/piper_plus/voice.py:phonemes_to_ids`) を踏襲。
+BOS の直後に PAD が無い、 Issue #1068 より前の Python ランタイムの並べ方で、
+学習側の並べ方 (`BOS, PAD, (id, PAD)..., EOS`) とは違う。 G2P を通さずに
+渡す smoke 用の入力で、 同じ列を Rust / C++ / Python などのテストが
+byte 単位で持っているため、 並べ方の変更は横断の golden (#1066) で行う。
 
 ## deterministic_phoneme_ids.jsonl (runtime-parity-deep の入力)
 
 `runtime-parity-deep.yml` が 6 runtime に渡す fixture。「こんにちは、今日は
-いい天気ですね。」(ja、 `language_id = 0`) の 70 ID で、 短文対策の padding
+いい天気ですね。」(ja、 `language_id = 0`) の 70 ID で、 学習側の前処理
+(`_post_process_ids`、 `BOS, PAD, (id, PAD)..., EOS`) が書く列と同じ
+(`src/python/tests/test_runtime_phoneme_ids_parity.py` で確かめている)。
+Issue #1068 より前は、 BOS の直後に PAD が無く、 読点のポーズの後に PAD が
+重なる、 当時の Python ランタイムの列だった。 短文対策の padding
 (`docs/spec/short-text-contract.toml` の `min_phoneme_ids = 15`) がかからない
 長さにしてある。 12 ID の `phoneme_ids.jsonl` では padding と、 その trim の
 runtime 差が decoder の差に混ざっていた。
 
 各 runtime は `noise_scale = noise_w = 0`、 `length_scale = 1`、 sentence
 silence 0 で合成する (既定の noise は runtime ごとに乱数を引くので一致しない)。
-期待するフレーム数は 46,592 (EOS 領域の trim 後)。 判定は
+期待するフレーム数は 46,080 (EOS 領域の trim 後。 Issue #1068 より前の列では 46,592)。 判定は
 `docs/spec/audio-parity-contract.toml` を参照。
 
 ## zero_shot_phoneme_ids.jsonl + test_speaker.npy

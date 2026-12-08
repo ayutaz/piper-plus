@@ -420,6 +420,54 @@ def _load_session_inline(
     return session
 
 
+# The Japanese G2P ends a sentence with one of these (``$`` for a statement,
+# a question marker for a question). For openjtalk models it is the last ID,
+# the EOS; ``piper_train.preprocess`` also ends a question with its marker.
+_JA_SENTENCE_END_MARKERS = frozenset(
+    {EOS, "?"} | {MULTI_CHAR_TO_PUA[m] for m in ("?!", "?.", "?~")}
+)
+
+
+def _lookup_phoneme_ids(phonemes: list[str], id_map: dict[str, list[int]]) -> list[int]:
+    """Phonemes to their IDs; a phoneme missing from the map is dropped."""
+    ids: list[int] = []
+    for phoneme in phonemes:
+        if phoneme not in id_map:
+            _LOGGER.warning("Missing phoneme from id map: %s", phoneme)
+            continue
+        ids.extend(id_map[phoneme])
+    return ids
+
+
+def _intersperse_phoneme_ids(
+    phoneme_ids: list[int], id_map: dict[str, list[int]]
+) -> list[int]:
+    """``BOS, PAD, (id, PAD)..., EOS``: the multilingual training layout.
+
+    An ID that is itself PAD (the pause ``_``) gets no extra PAD. Same rule
+    as ``_post_process_ids`` in
+    ``src/python/piper_train/tools/prepare_multilingual_dataset.py`` and
+    ``PiperEncoder._post_process`` in ``piper_plus_g2p``, which the runtime
+    does not depend on; ``src/python/tests/test_runtime_phoneme_ids_parity.py``
+    gives them and this function the same phonemes (Issue #1068).
+    """
+    pad_ids = id_map.get(PAD, [0])
+    bos_ids = id_map.get(BOS)
+    eos_ids = id_map.get(EOS)
+
+    ids: list[int] = []
+    for phoneme_id in phoneme_ids:
+        ids.append(phoneme_id)
+        if phoneme_id not in pad_ids:
+            ids.extend(pad_ids)
+
+    if bos_ids:
+        ids = list(bos_ids) + [pad_ids[0]] + ids
+    if eos_ids:
+        ids = ids + list(eos_ids)
+    return ids
+
+
 def _pad_phoneme_ids(
     phoneme_ids: list[int],
     pad_id: int,
@@ -818,27 +866,36 @@ class PiperVoice:
         return _map_sentences(fn, sentences, parallelism)
 
     def phonemes_to_ids(self, phonemes: list[str]) -> list[int]:
-        """Phonemes to ids."""
+        """Phonemes to ids, in the layout the model was trained on (Issue #1068).
+
+        * multilingual / bilingual: ``BOS, PAD, (id, PAD)..., EOS``; an id
+          that is itself PAD (the pause ``_``) gets no extra PAD. A
+          sentence-final ``?`` stays a phoneme and EOS is ``$``.
+        * openjtalk: ``BOS, id..., EOS`` with no PAD. A sentence-final
+          question marker (``?``, ``?!``, ``?.``, ``?~``) is the EOS.
+
+        A leading ``^`` and a trailing ``$`` in ``phonemes`` (the Japanese
+        G2P returns them) are that wrapper and are not added a second time.
+        """
         id_map = self.config.phoneme_id_map
-        ids: list[int] = list(id_map[BOS])
+        body = list(phonemes)
+        if body and body[0] == BOS:
+            body = body[1:]
 
-        for phoneme in phonemes:
-            if phoneme not in id_map:
-                _LOGGER.warning("Missing phoneme from id map: %s", phoneme)
-                continue
+        if self.config.phoneme_type == PhonemeType.OPENJTALK:
+            ids = list(id_map[BOS]) + _lookup_phoneme_ids(body, id_map)
+            ends_with_eos = (
+                bool(body)
+                and body[-1] in _JA_SENTENCE_END_MARKERS
+                and body[-1] in id_map
+            )
+            if not ends_with_eos:
+                ids.extend(id_map[EOS])
+            return ids
 
-            ids.extend(id_map[phoneme])
-
-            # Bilingual and multilingual models use intersperse padding (PAD between phonemes).
-            if self.config.phoneme_type in (
-                PhonemeType.BILINGUAL,
-                PhonemeType.MULTILINGUAL,
-            ):
-                ids.extend(id_map[PAD])
-
-        ids.extend(id_map[EOS])
-
-        return ids
+        if body and body[-1] == EOS:
+            body = body[:-1]
+        return _intersperse_phoneme_ids(_lookup_phoneme_ids(body, id_map), id_map)
 
     def synthesize(
         self,
