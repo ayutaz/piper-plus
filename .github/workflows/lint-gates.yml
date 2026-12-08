@@ -983,7 +983,6 @@ jobs:
             --allow=--custom-dict \
             --allow=--gpu-device-id \
             --allow=--json-input \
-            --allow=--language \
             --allow=--model-dir \
             --allow=--output-timing \
             --allow=--phoneme-silence \
