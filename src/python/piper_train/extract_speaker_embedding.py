@@ -27,7 +27,11 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import shutil
+import sys
+import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -326,17 +330,83 @@ def _filter_for_shard(items: list, shard: int, num_shards: int) -> list:
     return [item for i, item in enumerate(items) if i % num_shards == shard]
 
 
+class SpeakerEmbeddingExtractionError(RuntimeError):
+    """per-utterance 抽出で、埋め込みを持つ発話が 1 件も無いときに送出する。"""
+
+
+@dataclass
+class PerUtteranceSummary:
+    """extract_per_utterance の結果。
+
+    Attributes:
+        total: dataset.jsonl の発話数。
+        extracted: この実行で新しく抽出した発話数。
+        skipped: 既存の .npy を使った発話数。
+        failed_paths: 抽出に失敗した発話の audio_norm_path (無い発話は空文字)。
+    """
+
+    total: int
+    extracted: int = 0
+    skipped: int = 0
+    failed_paths: list[str] = field(default_factory=list)
+
+    @property
+    def failed(self) -> int:
+        return len(self.failed_paths)
+
+
+_MAX_FAILED_PATHS_LOGGED = 10
+
+
+def _report_failures(summary: PerUtteranceSummary) -> None:
+    """失敗した発話の件数と先頭の数件を警告する。全件失敗なら例外を送出する。"""
+    if not summary.failed_paths:
+        return
+    if summary.extracted + summary.skipped == 0:
+        msg = (
+            f"Speaker embedding extraction failed for all {summary.failed} "
+            f"utterance(s); dataset.jsonl was not updated"
+        )
+        raise SpeakerEmbeddingExtractionError(msg)
+    _LOGGER.warning(
+        "Speaker embedding extraction failed for %d of %d utterances; "
+        "they get no speaker_embedding_path",
+        summary.failed,
+        summary.total,
+    )
+    for path in summary.failed_paths[:_MAX_FAILED_PATHS_LOGGED]:
+        _LOGGER.warning("  failed: %s", path or "(no audio_norm_path)")
+    if summary.failed > _MAX_FAILED_PATHS_LOGGED:
+        _LOGGER.warning("  ... and %d more", summary.failed - _MAX_FAILED_PATHS_LOGGED)
+
+
 def _write_updated_jsonl(dataset_dir: Path, entries: list[dict]) -> None:
-    """dataset.jsonlをバックアップして更新する。"""
+    """dataset.jsonlをバックアップして更新する。
+
+    一時ファイルに書いてから os.replace で置き換えるため、書き込みの途中で
+    落ちても元の dataset.jsonl は壊れない。
+    """
     output_jsonl = dataset_dir / "dataset.jsonl"
     backup_path = dataset_dir / "dataset.jsonl.bak"
     shutil.copy2(output_jsonl, backup_path)
     _LOGGER.info("Backed up original to: %s", backup_path)
 
-    with open(output_jsonl, "w", encoding="utf-8") as f:
-        for entry in entries:
-            json.dump(entry, f, ensure_ascii=True)
-            f.write("\n")
+    fd, tmp_name = tempfile.mkstemp(
+        dir=dataset_dir, prefix=".dataset.jsonl.", suffix=".tmp"
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            for entry in entries:
+                json.dump(entry, f, ensure_ascii=True)
+                f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        shutil.copymode(output_jsonl, tmp_path)
+        os.replace(tmp_path, output_jsonl)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
     _LOGGER.info(
         "Updated dataset.jsonl with speaker_embedding_path (%d entries)", len(entries)
@@ -353,8 +423,13 @@ def extract_per_utterance(
     shard: int = 0,
     num_shards: int = 1,
     update_jsonl: bool = True,
-) -> None:
+) -> PerUtteranceSummary:
     """dataset.jsonl の各発話ごとにembeddingを抽出し、dataset.jsonlを更新する。
+
+    speaker_embedding_path は .npy がある発話 (既存または今回抽出した発話) にだけ
+    書く。抽出に失敗した発話からは、前回の実行で書かれたパスも取り除く。
+    一部が失敗したときは件数を警告して続行し、全件が失敗したときは
+    dataset.jsonl を書かずに SpeakerEmbeddingExtractionError を送出する。
 
     各発話を個別にONNX推論する（ゼロパディングによるembedding破損を回避）。
     DataLoaderの並列CPU前処理（fbank抽出）はbatch_size単位で維持するため、
@@ -373,6 +448,12 @@ def extract_per_utterance(
         source_sr: Sample rate of .pt audio files in the dataset.
         batch_size: Batch size for DataLoader CPU preprocessing.
         num_workers: Number of DataLoader workers for CPU preprocessing.
+
+    Returns:
+        抽出・既存・失敗の件数。
+
+    Raises:
+        SpeakerEmbeddingExtractionError: 埋め込みを持つ発話が 1 件も無いとき。
     """
     dataset_dir = Path(dataset_dir)
     jsonl_path = dataset_dir / "dataset.jsonl"
@@ -397,22 +478,29 @@ def extract_per_utterance(
     existing_stems = {p.stem for p in emb_dir.glob("*.npy")}
     _LOGGER.info("Already extracted: %d embeddings (pre-cached)", len(existing_stems))
 
+    summary = PerUtteranceSummary(total=len(entries))
+
+    # speaker_embedding_path は .npy がある発話にだけ書く。ここで一度外し、
+    # 既存の .npy がある発話と今回抽出できた発話にだけ付け直す。
+    def _set_embedding_path(entry_idx: int, stem: str) -> None:
+        entries[entry_idx]["speaker_embedding_path"] = (
+            "speaker_embeddings/" + stem + ".npy"
+        )
+
     # Build items to extract
     items_to_extract: list[tuple[int, Path, str]] = []
-    skipped = 0
-    fail = 0
     for i, utt in enumerate(entries):
+        utt.pop("speaker_embedding_path", None)
         audio_norm_path = utt.get("audio_norm_path")
         if not audio_norm_path:
-            fail += 1
+            summary.failed_paths.append("")
             continue
         pt_path = Path(audio_norm_path)
         stem = pt_path.stem
-        npy_rel = "speaker_embeddings/" + stem + ".npy"
-        utt["speaker_embedding_path"] = npy_rel
 
         if stem in existing_stems:
-            skipped += 1
+            _set_embedding_path(i, stem)
+            summary.skipped += 1
             continue
 
         if not pt_path.is_absolute():
@@ -420,7 +508,7 @@ def extract_per_utterance(
 
         if not pt_path.exists():
             _LOGGER.warning("File not found, skipping: %s", pt_path)
-            fail += 1
+            summary.failed_paths.append(str(audio_norm_path))
             continue
 
         items_to_extract.append((i, pt_path, stem))
@@ -428,8 +516,8 @@ def extract_per_utterance(
     _LOGGER.info(
         "To extract: %d, skipped (existing): %d, failed: %d",
         len(items_to_extract),
-        skipped,
-        fail,
+        summary.skipped,
+        summary.failed,
     )
 
     if num_shards > 1:
@@ -445,9 +533,10 @@ def extract_per_utterance(
 
     if not items_to_extract:
         _LOGGER.info("All embeddings already extracted (or shard empty)")
+        _report_failures(summary)
         if update_jsonl:
             _write_updated_jsonl(dataset_dir, entries)
-        return
+        return summary
 
     # Create dataset and dataloader
     dataset = _FbankDataset(items_to_extract, source_sr=source_sr)
@@ -464,7 +553,6 @@ def extract_per_utterance(
     loader = torch.utils.data.DataLoader(dataset, **loader_kwargs)
 
     input_name = session.get_inputs()[0].name
-    success = 0
     total_batches = len(loader)
 
     _LOGGER.info(
@@ -475,11 +563,13 @@ def extract_per_utterance(
     )
 
     for batch_idx, (indices, fbank_list, stems, valids) in enumerate(loader):
-        for _j, (_entry_idx, fbank, stem, valid) in enumerate(
-            zip(indices, fbank_list, stems, valids, strict=False)
+        for entry_idx, fbank, stem, valid in zip(
+            indices, fbank_list, stems, valids, strict=False
         ):
             if not valid:
-                fail += 1
+                summary.failed_paths.append(
+                    str(entries[entry_idx].get("audio_norm_path", ""))
+                )
                 continue
 
             fbank_input = np.expand_dims(fbank, axis=0)
@@ -490,28 +580,33 @@ def extract_per_utterance(
                 embedding = embedding / norm
             npy_path = emb_dir / (stem + ".npy")
             np.save(str(npy_path), embedding)
-            success += 1
+            _set_embedding_path(entry_idx, stem)
+            summary.extracted += 1
 
         if (batch_idx + 1) % 50 == 0:
             _LOGGER.info(
                 "Batch %d/%d (success=%d, fail=%d)",
                 batch_idx + 1,
                 total_batches,
-                success,
-                fail,
+                summary.extracted,
+                summary.failed,
             )
 
     _LOGGER.info(
-        "Extraction complete: %d success, %d failed out of %d total",
-        success,
-        fail,
-        len(entries),
+        "Extraction complete: %d extracted, %d existing, %d failed out of %d total",
+        summary.extracted,
+        summary.skipped,
+        summary.failed,
+        summary.total,
     )
+
+    _report_failures(summary)
 
     if update_jsonl:
         _write_updated_jsonl(dataset_dir, entries)
     else:
         _LOGGER.info("Skipping dataset.jsonl update (--no-update-jsonl)")
+    return summary
 
 
 def main() -> None:
@@ -555,7 +650,7 @@ def main() -> None:
     parser.add_argument(
         "--per-utterance",
         action="store_true",
-        help="Extract per-utterance embeddings (recommended for zero-shot TTS training). Updates dataset.jsonl in-place with speaker_embedding_path.",
+        help="Extract per-utterance embeddings (recommended for zero-shot TTS training). Updates dataset.jsonl in-place with speaker_embedding_path for utterances whose embedding exists; failed utterances get no path, and the run exits with status 1 if every utterance fails.",
     )
     parser.add_argument(
         "--batch-size",
@@ -670,17 +765,21 @@ def main() -> None:
     elif args.dataset_dir:
         dataset_dir = Path(args.dataset_dir)
         if args.per_utterance:
-            extract_per_utterance(
-                session,
-                dataset_dir=dataset_dir,
-                output_dir=args.output_dir,
-                source_sr=args.source_sample_rate,
-                batch_size=args.batch_size,
-                num_workers=args.num_workers,
-                shard=args.shard,
-                num_shards=args.num_shards,
-                update_jsonl=not args.no_update_jsonl,
-            )
+            try:
+                extract_per_utterance(
+                    session,
+                    dataset_dir=dataset_dir,
+                    output_dir=args.output_dir,
+                    source_sr=args.source_sample_rate,
+                    batch_size=args.batch_size,
+                    num_workers=args.num_workers,
+                    shard=args.shard,
+                    num_shards=args.num_shards,
+                    update_jsonl=not args.no_update_jsonl,
+                )
+            except SpeakerEmbeddingExtractionError as e:
+                _LOGGER.error("%s", e)  # noqa: TRY400
+                sys.exit(1)
         else:
             extract_from_dataset(
                 session,

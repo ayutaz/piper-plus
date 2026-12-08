@@ -491,6 +491,8 @@ uv run python -m piper_train.extract_speaker_embedding \
 
 Per-utterance extraction adds `speaker_embedding_path` to each line in `dataset.jsonl`. Each embedding is stored as a `(192,)` float32 NumPy array (`speaker_embeddings/{hash}.npy`). Inference is done one utterance at a time to avoid zero-padding artefacts.
 
+Only utterances whose embedding exists get `speaker_embedding_path`. An utterance whose `.pt` audio is missing or cannot be loaded gets no path (a stale path from an earlier run is removed), and the run logs how many utterances failed and lists the first ten. Training gives such an utterance a zero embedding, so check the warning and fix the audio before training when the count is not small. When every utterance fails, the tool exits with status 1 and leaves `dataset.jsonl` untouched. `dataset.jsonl` is backed up to `dataset.jsonl.bak` and rewritten through a temporary file, so a crash while writing never leaves a truncated file.
+
 ### Step 2: Training Command
 
 ```bash
