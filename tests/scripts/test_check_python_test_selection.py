@@ -65,6 +65,17 @@ def test_windows_unit_lane_installs_cpu_torch_for_dataset_header_tests():
     assert "download.pytorch.org/whl/cpu" in text
     assert "--only-binary=:all:" in text
     assert "--ignore=tests/test_dataset_max_spec_length.py" not in text
+    windows_run = next(
+        step["run"]
+        for step in yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"][
+            "test"
+        ]["steps"]
+        if step.get("name") == "Install Python dependencies (Windows)"
+    )
+    install_line = next(
+        line for line in windows_run.splitlines() if "--only-binary=:all:" in line
+    )
+    assert not install_line.rstrip().endswith("\\")
 
 
 def test_reports_a_test_no_expression_selects():
