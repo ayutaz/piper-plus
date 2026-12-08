@@ -239,7 +239,7 @@ These values are rejected with an error:
 
 If `--phoneme-type openjtalk`, `bilingual`, or `multilingual` disagrees with the type that `--language` selects, preprocessing logs a warning and uses the type from `--language`.
 
-> **Inference note:** always pass the language when you run a single-language model. `piper_train.infer_onnx` defaults to `--language ja`, so pass `--language en` (or `zh`, `es`, `fr`, `pt`, `sv`). With the `piper_plus` runtime, pass `language_id=0` (`PiperVoice.synthesize()` / `synthesize_stream_raw()`, or `?language_id=0` on the HTTP server); the `piper-plus` CLI text mode has no language option. Without the language, an `es`, `fr`, `pt`, or `sv` model reads Latin-script text as English (the existing runtime default).
+> **Inference note:** always pass the language when you run a single-language model. `piper_train.infer_onnx` defaults to `--language ja`, so pass `--language en` (or `zh`, `es`, `fr`, `pt`, `sv`). With the `piper_plus` runtime, pass `language_id=0` (`PiperVoice.synthesize()` / `synthesize_stream_raw()`, or `?language_id=0` on the HTTP server); with the `piper-plus` CLI, pass `--language <code>` (e.g. `--language es`, resolved through the config's `language_id_map`). Without the language, an `es`, `fr`, `pt`, or `sv` model reads Latin-script text as English (the existing runtime default).
 
 To pre-process a multi-speaker dataset, remove the `--single-speaker` flag and ensure that your dataset has the 3 columns: `id|speaker|text`
 Verify the number of speakers in the generated `config.json` file before proceeding.

@@ -3,7 +3,7 @@
 # Runtime: python
 # Version: <VERSION>
 usage: python -m piper_plus [-h] [-m MODEL] [-c CONFIG] [-f OUTPUT_FILE]
-                   [-d OUTPUT_DIR] [--output-raw] [-s SPEAKER]
+                   [-d OUTPUT_DIR] [--output-raw] [-s SPEAKER] [-l LANG]
                    [--speaker-embedding FILE] [--length-scale LENGTH_SCALE]
                    [--noise-scale NOISE_SCALE] [--noise-w NOISE_W] [--cuda]
                    [--sentence-silence SENTENCE_SILENCE] [--data-dir DATA_DIR]
@@ -29,6 +29,14 @@ options:
                         Stream raw audio to stdout
   -s, --speaker SPEAKER
                         Id of speaker (default: 0)
+  -l, --language LANG   Language of the text input: a code from the model
+                        config's language_id_map (e.g. es) or a numeric
+                        language id. Selects the rules that read Latin-script
+                        text and the model's language id; it is an error if
+                        the model has no such language. Also the default
+                        language_id for --json-input lines without one
+                        (default: Latin-script text is read as English, other
+                        scripts are detected per character)
   --speaker-embedding, --speaker_embedding FILE
                         Path to speaker embedding file (.npy, 192-dim float32)
                         for zero-shot TTS
