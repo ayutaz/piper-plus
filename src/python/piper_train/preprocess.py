@@ -25,6 +25,7 @@ from piper_plus_g2p.encode.pua import map_token
 from piper_plus_g2p.japanese import JapanesePhonemizer
 from piper_plus_g2p.multilingual import MultilingualPhonemizer, UnicodeLanguageDetector
 
+from . import f0_extraction
 from .f0_extraction import cache_f0
 from .norm_audio import cache_norm_audio, cache_norm_audio_fast, make_silence_detector
 
@@ -32,6 +33,14 @@ from .norm_audio import cache_norm_audio, cache_norm_audio_fast, make_silence_de
 _DIR = Path(__file__).parent
 _VERSION = (_DIR / "VERSION").read_text(encoding="utf-8").strip()
 _LOGGER = logging.getLogger("preprocess")
+
+# STFT settings of the cached spectrograms. They are the model's
+# (VitsModel filter_length / hop_length / win_length; the MB-iSTFT decoder
+# upsamples by 256 = hop_length), which no training option changes. F0 is
+# extracted with the same hop so its frames line up with the spectrogram's.
+SPEC_FILTER_LENGTH = 1024
+SPEC_HOP_LENGTH = 256
+SPEC_WINDOW_LENGTH = 1024
 
 # signal.SIGALRM / signal.alarm() are Unix-only; guard all uses.
 _HAS_SIGALRM = hasattr(signal, "SIGALRM")
@@ -470,6 +479,12 @@ def main() -> None:
         parser.error(str(exc))  # exits with status 2
         raise  # unreachable; tells static analysis that `plan` is always set
 
+    if args.extract_f0 and not args.skip_audio and not f0_extraction.HAS_PYWORLD:
+        # cache_f0 would return None for every utterance: all f0_path null.
+        parser.error(
+            "--extract-f0 requires pyworld (pip install pyworld); it is not installed."
+        )
+
     if args.single_speaker and (args.speaker_id is not None):
         _LOGGER.fatal("--single-speaker and --speaker-id cannot both be provided")
         return
@@ -624,9 +639,18 @@ def main() -> None:
 
         _LOGGER.debug("Waiting for jobs to finish")
         missing_phonemes: Counter[str] = Counter()
+        # Utterances a worker reported as failed (exception or timeout): the
+        # worker logs each one and puts None instead of a result.
+        num_dropped = 0
+        num_f0_failed = 0
+        extract_f0 = args.extract_f0 and not args.skip_audio
         for _ in range(num_utterances):
             utt = queue_out.get()
-            if utt is not None:
+            if utt is None:
+                num_dropped += 1
+            else:
+                if extract_f0 and utt.f0_path is None:
+                    num_f0_failed += 1
                 if utt.speaker is not None:
                     utt.speaker_id = speaker_ids[utt.speaker]
 
@@ -668,6 +692,45 @@ def main() -> None:
     for proc in processes:
         proc.join(timeout=1)
 
+    _report_results(num_utterances, num_dropped, num_f0_failed, output_dataset_path)
+
+
+def _report_results(
+    num_utterances: int,
+    num_dropped: int,
+    num_f0_failed: int,
+    dataset_path: Path,
+) -> None:
+    """Report utterances that produced no result; exit 1 if none did.
+
+    Utterances that fail are skipped, as missing or empty audio files are,
+    so a few failures leave a usable dataset. A run in which none succeeded
+    (Issue #1009: every --extract-f0 utterance failed) is an error, not an
+    empty dataset.
+    """
+    if num_f0_failed:
+        _LOGGER.warning(
+            "F0 extraction failed for %s utterance(s); their f0_path is null",
+            num_f0_failed,
+        )
+    if num_dropped == 0:
+        return
+    if num_dropped >= num_utterances:
+        _LOGGER.error(
+            "No utterance was preprocessed (0 of %s produced a result); "
+            "nothing was added to %s. Rerun with --debug to see the worker "
+            "errors.",
+            num_utterances,
+            dataset_path,
+        )
+        sys.exit(1)
+    _LOGGER.warning(
+        "%s of %s utterance(s) produced no result and were skipped; rerun "
+        "with --debug to see the worker errors",
+        num_dropped,
+        num_utterances,
+    )
+
 
 # -----------------------------------------------------------------------------
 
@@ -691,11 +754,17 @@ def _cache_audio(
     silence_detector: "SileroVoiceActivityDetector | None",  # noqa: F821
 ) -> tuple[Path, Path]:
     """Dispatch audio caching to energy VAD or Silero VAD based on args."""
+    stft = {
+        "filter_length": SPEC_FILTER_LENGTH,
+        "window_length": SPEC_WINDOW_LENGTH,
+        "hop_length": SPEC_HOP_LENGTH,
+    }
     if getattr(args, "energy_vad", True):
         return cache_norm_audio_fast(
             utt.audio_path,
             args.cache_dir,
             args.sample_rate,
+            **stft,
         )
     else:
         assert silence_detector is not None, (
@@ -706,7 +775,20 @@ def _cache_audio(
             args.cache_dir,
             silence_detector,
             args.sample_rate,
+            **stft,
         )
+
+
+def _cache_f0(args: argparse.Namespace, utt: "Utterance") -> Path | None:
+    """Cache F0 with the hop length of the spectrogram cache (Issue #1009)."""
+    return cache_f0(
+        utt.audio_path,
+        args.cache_dir,
+        args.sample_rate,
+        hop_length=SPEC_HOP_LENGTH,
+        f0_min=getattr(args, "f0_min", 80.0),
+        f0_max=getattr(args, "f0_max", 880.0),
+    )
 
 
 def phonemize_batch_openjtalk(
@@ -815,14 +897,7 @@ def phonemize_batch_openjtalk(
 
                         # Extract F0 if enabled
                         if getattr(args, "extract_f0", False):
-                            utt.f0_path = cache_f0(
-                                utt.audio_path,
-                                args.cache_dir,
-                                args.sample_rate,
-                                hop_length=args.hop_length,
-                                f0_min=getattr(args, "f0_min", 80.0),
-                                f0_max=getattr(args, "f0_max", 880.0),
-                            )
+                            utt.f0_path = _cache_f0(args, utt)
                     queue_out.put(utt)
                     if timeout_sec > 0 and _HAS_SIGALRM:
                         signal.alarm(0)
@@ -971,14 +1046,7 @@ def _phonemize_batch_multilingual_impl(
                         )
 
                         if getattr(args, "extract_f0", False):
-                            utt.f0_path = cache_f0(
-                                utt.audio_path,
-                                args.cache_dir,
-                                args.sample_rate,
-                                hop_length=args.hop_length,
-                                f0_min=getattr(args, "f0_min", 80.0),
-                                f0_max=getattr(args, "f0_max", 880.0),
-                            )
+                            utt.f0_path = _cache_f0(args, utt)
                     queue_out.put(utt)
                     if timeout_sec > 0 and _HAS_SIGALRM:
                         signal.alarm(0)

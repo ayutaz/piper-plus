@@ -1,0 +1,283 @@
+"""``piper_train.preprocess`` when utterances or workers fail.
+
+* Issue #1009: ``--extract-f0`` dropped every utterance (it read an
+  undefined ``args.hop_length``) and the run still finished with an empty
+  ``dataset.jsonl``. F0 now uses the hop length of the spectrogram cache, and
+  a run in which no utterance produced a result fails.
+* Issue #1010: the parent waited forever for results when a worker process
+  died. A worker that exits with work outstanding now stops preprocessing
+  with an error naming its exit code.
+
+The end-to-end tests run preprocess in a subprocess (real worker processes)
+with a time limit, so a regression to the hang fails instead of hanging the
+test session. Faults are injected by a small driver script that patches the
+phonemizer at import time; worker processes import the driver as their main
+module under every start method (fork, spawn, forkserver), so they see the
+patch too.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+import math
+import os
+import signal
+import struct
+import subprocess
+import sys
+import textwrap
+import wave
+from pathlib import Path
+
+import pytest
+
+
+pytest.importorskip("pyopenjtalk", reason="pyopenjtalk required for preprocess")
+# preprocess imports f0_extraction, which needs torch; the Windows CI job
+# installs no torch.
+pytest.importorskip("torch", reason="torch required to import preprocess")
+
+from piper_train import preprocess  # noqa: E402
+
+
+# Generous: a healthy run of these tests takes a few seconds; the hang of
+# Issue #1010 never ends.
+RUN_TIMEOUT_SECONDS = int(os.environ.get("PREPROCESS_TEST_TIMEOUT", "120"))
+
+TEXTS = [
+    "Hello world, this is a test.",
+    "Where are you going?",
+    "The weather is nice today.",
+    "Good morning everyone.",
+]
+
+# Patched into the driver: ``MODE`` selects the fault, ``"CRASH"`` in a text
+# marks the utterance it hits.
+_DRIVER = textwrap.dedent(
+    """
+    import os
+    import sys
+
+    from piper_train import preprocess
+
+    MODE = os.environ["PREPROCESS_FAULT"]
+    _orig_phonemize = preprocess.MultilingualPhonemizer.phonemize_with_prosody
+    _orig_init = preprocess.MultilingualPhonemizer.__init__
+
+
+    def _phonemize(self, text):
+        if MODE == "exit" and "CRASH" in text:
+            os._exit(3)  # dies like a segfault / OOM kill: no result, no cleanup
+        if MODE == "raise-all" or (MODE == "raise" and "CRASH" in text):
+            raise ValueError("injected phonemizer failure")
+        return _orig_phonemize(self, text)
+
+
+    def _init(self, *args, **kwargs):
+        if MODE == "init":
+            raise RuntimeError("injected worker setup failure")
+        _orig_init(self, *args, **kwargs)
+
+
+    preprocess.MultilingualPhonemizer.phonemize_with_prosody = _phonemize
+    preprocess.MultilingualPhonemizer.__init__ = _init
+
+    if __name__ == "__main__":
+        sys.argv = ["preprocess", *sys.argv[1:]]
+        preprocess.main()
+    """
+)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _write_dataset(in_dir: Path, texts: list[str], *, audio: bool = False) -> None:
+    in_dir.mkdir(parents=True, exist_ok=True)
+    (in_dir / "metadata.csv").write_text(
+        "".join(f"utt{i:02d}|{t}\n" for i, t in enumerate(texts)), encoding="utf-8"
+    )
+    if audio:
+        for i in range(len(texts)):
+            _write_sine_wav(in_dir / "wavs" / f"utt{i:02d}.wav")
+
+
+def _write_sine_wav(path: Path, seconds: float = 0.6, rate: int = 22050) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    frames = b"".join(
+        struct.pack("<h", int(8000 * math.sin(2 * math.pi * 220 * n / rate)))
+        for n in range(int(seconds * rate))
+    )
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(frames)
+
+
+def _preprocess_argv(
+    in_dir: Path, out_dir: Path, *extra: str, workers: int = 1
+) -> list[str]:
+    return [
+        "--input-dir",
+        str(in_dir),
+        "--output-dir",
+        str(out_dir),
+        "--language",
+        "en",
+        "--sample-rate",
+        "22050",
+        "--dataset-format",
+        "ljspeech",
+        "--max-workers",
+        str(workers),
+        "--single-speaker",
+        *extra,
+    ]
+
+
+def _run(cmd: list[str], env: dict[str, str] | None = None):
+    """Run *cmd* in its own process group; kill the whole group on timeout.
+
+    Worker processes are not daemons: when the parent hangs they would
+    outlive a plain ``subprocess.run(timeout=...)``.
+    """
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env={**os.environ, **(env or {})},
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=RUN_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        stdout, stderr = proc.communicate()
+        pytest.fail(
+            f"preprocess did not finish within {RUN_TIMEOUT_SECONDS} s "
+            f"(hang):\n{stdout[-2000:]}\n{stderr[-4000:]}"
+        )
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+def _run_faulty(tmp_path: Path, fault: str, texts: list[str], workers: int = 1):
+    driver = tmp_path / "driver" / "faulty_preprocess.py"
+    driver.parent.mkdir(parents=True, exist_ok=True)
+    driver.write_text(_DRIVER, encoding="utf-8")
+    in_dir, out_dir = tmp_path / "in", tmp_path / "out"
+    _write_dataset(in_dir, texts)
+    argv = _preprocess_argv(in_dir, out_dir, "--skip-audio", workers=workers)
+    proc = _run([sys.executable, str(driver), *argv], env={"PREPROCESS_FAULT": fault})
+    return proc, out_dir
+
+
+def _rows(out_dir: Path) -> list[dict]:
+    path = out_dir / "dataset.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text("utf-8").splitlines()]
+
+
+# ---------------------------------------------------------------------------
+# Issue #1009: --extract-f0
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_spectrogram_hop_length_matches_model():
+    """F0 and spectrogram frames use the model's hop length."""
+    pytest.importorskip("pytorch_lightning", reason="pytorch_lightning required")
+    from piper_train.norm_audio import (  # noqa: PLC0415
+        cache_norm_audio,
+        cache_norm_audio_fast,
+    )
+    from piper_train.vits.lightning import VitsModel  # noqa: PLC0415
+
+    model_defaults = inspect.signature(VitsModel.__init__).parameters
+    assert model_defaults["hop_length"].default == preprocess.SPEC_HOP_LENGTH
+    assert model_defaults["filter_length"].default == preprocess.SPEC_FILTER_LENGTH
+    assert model_defaults["win_length"].default == preprocess.SPEC_WINDOW_LENGTH
+    for cache in (cache_norm_audio, cache_norm_audio_fast):
+        params = inspect.signature(cache).parameters
+        assert params["hop_length"].default == preprocess.SPEC_HOP_LENGTH
+
+
+@pytest.mark.integration
+def test_extract_f0_keeps_every_utterance(tmp_path):
+    pytest.importorskip("pyworld", reason="pyworld required for --extract-f0")
+    import torch  # noqa: PLC0415
+
+    in_dir, out_dir = tmp_path / "in", tmp_path / "out"
+    texts = TEXTS[:3]
+    _write_dataset(in_dir, texts, audio=True)
+    proc = _run(
+        [
+            sys.executable,
+            "-m",
+            "piper_train.preprocess",
+            *_preprocess_argv(in_dir, out_dir, "--extract-f0", workers=2),
+        ]
+    )
+    assert proc.returncode == 0, proc.stderr[-4000:]
+
+    rows = _rows(out_dir)
+    assert sorted(Path(r["audio_path"]).name for r in rows) == [
+        f"utt{i:02d}.wav" for i in range(len(texts))
+    ]
+    for row in rows:
+        assert row["f0_path"] is not None
+        f0_path = Path(row["f0_path"])
+        assert f0_path.is_file()
+        cached = torch.load(f0_path, weights_only=False)
+        assert cached["hop_length"] == preprocess.SPEC_HOP_LENGTH
+        assert cached["sample_rate"] == 22050
+        # The 220 Hz sine is read and resampled correctly.
+        voiced_f0 = cached["f0"][cached["voiced"] > 0]
+        assert abs(float(voiced_f0.median()) - 220.0) < 5.0
+        # Same hop as the spectrogram: frame counts differ only by the STFT
+        # edges (the sine has no silence for the VAD to trim).
+        spec = torch.load(row["audio_spec_path"], weights_only=True)
+        assert abs(cached["f0"].numel() - spec.shape[-1]) <= 5
+
+
+@pytest.mark.unit
+def test_extract_f0_without_pyworld_is_refused(tmp_path, monkeypatch, capsys):
+    """Without pyworld every ``f0_path`` would silently be null."""
+    monkeypatch.setattr(preprocess.f0_extraction, "HAS_PYWORLD", False)
+    in_dir, out_dir = tmp_path / "in", tmp_path / "out"
+    _write_dataset(in_dir, TEXTS[:1], audio=True)
+    monkeypatch.setattr(
+        sys, "argv", ["preprocess", *_preprocess_argv(in_dir, out_dir, "--extract-f0")]
+    )
+    with pytest.raises(SystemExit) as excinfo:
+        preprocess.main()
+    assert excinfo.value.code == 2
+    assert "pyworld" in capsys.readouterr().err
+    assert not (out_dir / "dataset.jsonl").exists()
+
+
+# ---------------------------------------------------------------------------
+# Utterances that produce no result
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+def test_all_utterances_dropped_fails(tmp_path):
+    proc, out_dir = _run_faulty(tmp_path, "raise-all", TEXTS)
+    assert proc.returncode != 0
+    assert f"0 of {len(TEXTS)}" in proc.stderr
+    assert _rows(out_dir) == []
+
+
+@pytest.mark.integration
+def test_some_utterances_dropped_warns_and_keeps_the_rest(tmp_path):
+    texts = [*TEXTS[:3], "CRASH here."]
+    proc, out_dir = _run_faulty(tmp_path, "raise", texts)
+    assert proc.returncode == 0, proc.stderr[-4000:]
+    assert len(_rows(out_dir)) == 3
+    assert f"1 of {len(texts)} utterance(s) produced no result" in proc.stderr
