@@ -2,7 +2,7 @@
 # ARM64 multilingual build verification script for CI/CD
 # Note: eSpeak-ng is no longer required (removed in favor of self-contained G2P)
 
-set -e
+set -euo pipefail
 
 echo "=== ARM64 Multilingual Build Verification ==="
 
@@ -24,16 +24,14 @@ fi
 
 # Test binary execution
 echo "=== Testing binary execution ==="
-export LD_LIBRARY_PATH=/build/install/lib:$LD_LIBRARY_PATH
+export LD_LIBRARY_PATH=/build/install/lib:${LD_LIBRARY_PATH:-}
 
-# Just check if piper can load with timeout
-if timeout 5 /build/install/bin/piper-plus --help >/dev/null 2>&1; then
+if timeout 60 /build/install/bin/piper-plus --help >/dev/null; then
     echo "✅ Binary can execute (help check)"
 else
-    echo "⚠️ Binary execution timed out (expected in QEMU)"
-    echo "   Full multilingual TTS testing requires native ARM64 hardware"
+    echo "❌ Binary failed to execute --help"
+    exit 1
 fi
 
 echo "=== Multilingual build verification complete ==="
 echo "✅ ARM64 multilingual build is valid"
-echo "⚠️ Full TTS testing should be done on native ARM64 hardware"

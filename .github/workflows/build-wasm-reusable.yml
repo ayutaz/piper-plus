@@ -76,16 +76,16 @@ jobs:
 
       - name: Install wasm-pack
         # prebuilt binary を取得 (cargo install wasm-pack --locked は
-        # ~5 分かかる)。wasm-build.yml の wasm-test job と同じ pin。
+        # ~5 分かかる)。rust-tests.yml の wasm-pack と同じ pin (taiki-e/install-action、#991)。
         #
         # version: 'latest' は 2026-07-10 に jetli/wasm-pack-action@v0.4.0 の
         # resolver が v0.15.0 → v0.9.1 (2020 release) を返す regression が
         # 発生。 v0.9.1 は Cargo workspace inheritance (license.workspace = true
         # 等) を parse できず "invalid type: map, expected a string" で fail する。
         # 明示的に最新 stable の v0.15.0 に pin して安定化。
-        uses: jetli/wasm-pack-action@v0.4.0
+        uses: taiki-e/install-action@v2.88.0
         with:
-          version: 'v0.15.0'
+          tool: wasm-pack@0.15.0
 
       - name: Build WASM (${{ matrix.name }})
         working-directory: src/rust/piper-wasm
@@ -114,7 +114,7 @@ jobs:
           SIZE=$(stat -c%s src/wasm/openjtalk-web/dist/${{ matrix.dist_subdir }}/piper_plus_wasm_bg.wasm)
           echo "WASM ${{ matrix.name }} size: $SIZE bytes ($(( SIZE / 1048576 )) MB)"
 
-      - uses: actions/upload-artifact@v4.6.2
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: ${{ matrix.artifact }}
           path: src/wasm/openjtalk-web/dist/${{ matrix.dist_subdir }}/

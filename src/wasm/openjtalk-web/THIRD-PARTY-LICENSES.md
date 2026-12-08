@@ -157,7 +157,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 - **Project**: ONNX Runtime
 - **License**: MIT
 - **Website**: <https://onnxruntime.ai/>
-- **Repository**: <https://github.com/microsoft/onnxruntime>
+- **Official installation documentation**: <https://onnxruntime.ai/docs/install/>
 
 ONNX Runtime Web is declared as a `peerDependency` and is **not** bundled in
 this package. Users must install it separately (`npm install onnxruntime-web`).

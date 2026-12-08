@@ -24,6 +24,7 @@ on:
       - 'tests/fixtures/phoneme_timing/**'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
+      - 'tests/fixtures/cli_consumer/**'
       - 'test/fixtures/speaker_encoder_golden.json'
       - 'test/fixtures/kaldi_fbank_golden.json'
       - 'test/fixtures/zs_campplus_golden.json'
@@ -63,6 +64,7 @@ on:
       - 'tests/fixtures/phoneme_timing/**'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
+      - 'tests/fixtures/cli_consumer/**'
       - 'test/fixtures/speaker_encoder_golden.json'
       - 'test/fixtures/kaldi_fbank_golden.json'
       - 'test/fixtures/zs_campplus_golden.json'
@@ -225,9 +227,9 @@ jobs:
       # 2026-07-10 に 'latest' resolver が v0.15.0 → v0.9.1 (2020) を返す
       # regression が発生し、 workspace inheritance parse で fail。
       # build-wasm-reusable.yml と同 pin。
-      uses: jetli/wasm-pack-action@v0.4.0
+      uses: taiki-e/install-action@v2.88.0
       with:
-        version: 'v0.15.0'
+        tool: wasm-pack@0.15.0
     - name: Run wasm-bindgen tests in Node (multilingual-external)
       # 22 #[wasm_bindgen_test] functions in src/lib.rs are gated on
       # target_arch = "wasm32" so they only run via wasm-pack — `cargo test`
@@ -324,7 +326,7 @@ jobs:
       # fail_ci_if_error は codecov-action 内部の挙動制御で、層が違う
       # ため両指定は二重防御として有効。明確性のため continue-on-error
       # に統一する (review #456 重複指摘への対応)。
-      uses: codecov/codecov-action@v5.5.5
+      uses: codecov/codecov-action@v6.0.0
       with:
         files: src/rust/lcov.info
         flags: rust
@@ -332,8 +334,15 @@ jobs:
       continue-on-error: true
 
   python-bindings:
-    name: piper-plus-python build
-    runs-on: ubuntu-24.04
+    # Retain the original Ubuntu / 3.13 check name for existing status gates.
+    name: ${{ matrix.os == 'ubuntu-24.04' && matrix.python == '3.13' && 'piper-plus-python build' || format('piper-plus-python build ({0}, {1})', matrix.os, matrix.python) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+        python: ['3.11', '3.12', '3.13', '3.14']
     defaults:
       run:
         working-directory: src/rust/piper-python
@@ -343,11 +352,20 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
+        key: python-bindings-${{ matrix.python }}
     - uses: actions/setup-python@v6.2.0
       with:
-        python-version: '3.13'
-    - run: pip install maturin
-    - run: maturin build --release
+        python-version: ${{ matrix.python }}
+    - name: Install build and fixture tools
+      run: python -m pip install "maturin>=1,<2" onnx==1.22.0
+    - name: Build locked native wheel
+      run: maturin build --release --locked --interpreter python --out "${{ runner.temp }}/native-wheels"
+    - name: Build CPU ONNX fixture
+      run: python ../../../tests/fixtures/cli_consumer/build_fixture.py "${{ runner.temp }}/native-fixture"
+    - name: Test installed Rust extension in a clean environment
+      run: python tests/check_installed_wheel.py "${{ runner.temp }}/native-wheels" "${{ runner.temp }}/native-fixture"
+    - name: Rust binding unit tests
+      run: cargo test --locked -p piper-plus-python --lib
 
   build:
     name: build (${{ matrix.target }})
@@ -400,7 +418,7 @@ jobs:
         Compress-Archive -Path staging/* -DestinationPath ${{ matrix.artifact }}.zip
 
     - name: Upload artifact
-      uses: actions/upload-artifact@v4.6.2
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: ${{ matrix.artifact }}
         path: src/rust/${{ matrix.artifact }}.${{ matrix.archive_ext }}

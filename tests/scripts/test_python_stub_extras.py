@@ -72,3 +72,12 @@ def test_stub_readme_names_a_provider_extra():
     assert 'pip install "piper-plus[cpu]"' in readme
     assert 'pip install "piper-plus[gpu]"' in readme
     assert 'pip install "piper-tts-plus[cpu]"' in readme
+
+
+def test_stub_python314_is_in_metadata_and_verification_matrix():
+    assert "Programming Language :: Python :: 3.14" in _project(STUB)["classifiers"]
+    jobs = yaml.load(PUBLISH_WORKFLOW.read_text(encoding="utf-8"), yaml.BaseLoader)[
+        "jobs"
+    ]
+    versions = jobs["verify"]["strategy"]["matrix"]["python-version"]
+    assert versions == ["3.11", "3.12", "3.13", "3.14"]
