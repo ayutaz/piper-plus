@@ -413,8 +413,10 @@ def create_parser():
         "--max-spec-length",
         type=int,
         default=700,
-        help="Maximum spectrogram length; utterances longer than this are excluded "
-        "(default: 700). Use to prevent OOM on long utterances.",
+        help="Maximum spectrogram length in frames (default: 700). Currently "
+        "NOT applied: the value is stored in the model hparams but is not passed "
+        "to the dataset, so no utterance is excluded by length. Use "
+        "--max-phoneme-ids to limit utterance length.",
     )
     parser.add_argument(
         "--no-cudnn-benchmark",
