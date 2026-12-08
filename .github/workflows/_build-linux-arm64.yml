@@ -39,7 +39,7 @@ jobs:
             --suite "${{ matrix.suite }}" --output-dir "arm64-smoke/${{ matrix.suite }}"
       - name: Retain compatibility evidence (not device performance)
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: arm64-smoke-${{ matrix.suite }}
           path: arm64-smoke/${{ matrix.suite }}/
@@ -70,13 +70,13 @@ jobs:
           python -m pytest tests/scripts/test_check_arm64_archive.py tests/scripts/test_check_arm64_runtime.py -q --override-ini="addopts="
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3.12.0
+        uses: docker/setup-buildx-action@v4.4.1
 
       # The Dockerfile's final scratch stage exports only the release tarball.
       # Exporting `builder` copies the entire rootfs and exhausted the old
       # 30-minute limit after compilation had already finished (Issue #752).
       - name: Build and export ARM64 archive
-        uses: docker/build-push-action@v6.19.2
+        uses: docker/build-push-action@v7.4.0
         with:
           context: .
           file: Dockerfile
@@ -113,7 +113,7 @@ jobs:
 
       - name: Upload build inspection evidence
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: arm64-build-evidence
           path: |
@@ -123,7 +123,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload ARM64 artifacts
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: piper-plus-cpp-linux-arm64
           path: |
