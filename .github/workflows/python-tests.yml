@@ -182,6 +182,7 @@ jobs:
         # import torch during collection. Use the same CPU-only torch pin as
         # training, from the binary-only PyTorch index to prevent source builds.
         uv pip install --system --only-binary=:all: --index-url https://download.pytorch.org/whl/cpu "torch==2.11.0"
+        uv pip install --system "numba>=0.61.0"
         cd src/python
         # Windows では training / inference テストを実行しない (下記 "Run unit tests (Windows)"
         # で `-m "unit and not training and not benchmark and not inference"` で除外済み) ため、
