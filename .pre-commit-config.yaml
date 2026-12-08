@@ -1205,9 +1205,11 @@ repos:
         pass_filenames: true
 
       # Goalpost-moving guard: block commits that WEAKEN a numeric test
-      # threshold (assert x > N with smaller N, wider approx tolerances,
-      # fewer assertAlmostEqual places) unless the changed assertion carries
-      # a non-empty `# threshold-relaxed: <evidence>` justification. Born
+      # threshold (assert x > N with smaller N, wider approx / allclose /
+      # assert_close tolerances, fewer places / decimal, a looser TOL-style
+      # constant) unless the changed line carries a non-empty
+      # `# threshold-relaxed: <evidence>` justification; removed assertions
+      # only warn. Born
       # from the PQMF incident (PR #320): acceptance -90dB was relaxed to
       # >5dB, mislabeled "theoretical limit", and the aliasing bug shipped
       # in every MB-iSTFT model for 15 months. CI runs the same check on the
