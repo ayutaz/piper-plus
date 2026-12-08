@@ -10,14 +10,21 @@ import torch
 
 _LOGGER = logging.getLogger("piper_train.f0_extraction")
 
-# Try to import pyworld, but make it optional
+# Try to import pyworld, but make it optional. pyworld 0.3.5 (the last
+# release with a Linux / macOS distribution) imports pkg_resources, which
+# setuptools 81 removed: it then fails to import although it is installed.
+PYWORLD_IMPORT_ERROR: str | None = None
 try:
     import pyworld as pw
 
     HAS_PYWORLD = True
-except ImportError:
+except ImportError as exc:
     HAS_PYWORLD = False
-    _LOGGER.warning("pyworld not installed. F0 extraction will be disabled.")
+    PYWORLD_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
+    _LOGGER.warning(
+        "pyworld could not be imported (%s). F0 extraction will be disabled.",
+        PYWORLD_IMPORT_ERROR,
+    )
 
 
 def extract_f0_pyworld(

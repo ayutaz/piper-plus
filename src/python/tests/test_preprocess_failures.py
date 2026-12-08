@@ -252,6 +252,11 @@ def test_extract_f0_keeps_every_utterance(tmp_path):
 def test_extract_f0_without_pyworld_is_refused(tmp_path, monkeypatch, capsys):
     """Without pyworld every ``f0_path`` would silently be null."""
     monkeypatch.setattr(preprocess.f0_extraction, "HAS_PYWORLD", False)
+    monkeypatch.setattr(
+        preprocess.f0_extraction,
+        "PYWORLD_IMPORT_ERROR",
+        "ModuleNotFoundError: No module named 'pkg_resources'",
+    )
     in_dir, out_dir = tmp_path / "in", tmp_path / "out"
     _write_dataset(in_dir, TEXTS[:1], audio=True)
     monkeypatch.setattr(
@@ -260,7 +265,10 @@ def test_extract_f0_without_pyworld_is_refused(tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit) as excinfo:
         preprocess.main()
     assert excinfo.value.code == 2
-    assert "pyworld" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "requires pyworld" in err
+    assert "No module named 'pkg_resources'" in err
+    assert "setuptools<81" in err
     assert not (out_dir / "dataset.jsonl").exists()
 
 

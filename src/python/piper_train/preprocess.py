@@ -487,7 +487,10 @@ def main() -> None:
     if args.extract_f0 and not args.skip_audio and not f0_extraction.HAS_PYWORLD:
         # cache_f0 would return None for every utterance: all f0_path null.
         parser.error(
-            "--extract-f0 requires pyworld (pip install pyworld); it is not installed."
+            "--extract-f0 requires pyworld, which could not be imported "
+            f"({f0_extraction.PYWORLD_IMPORT_ERROR}). Install it with "
+            "'pip install pyworld \"setuptools<81\"' (pyworld 0.3.5 imports "
+            "pkg_resources, which setuptools 81 removed)."
         )
 
     if args.single_speaker and (args.speaker_id is not None):
