@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "comment": "LANGUAGE_ID_MAP cross-runtime contract fixture. Regenerate via `python scripts/regenerate_language_id_map_fixture.py`. Source: docs/spec/language-id-map-contract.toml. Each runtime (Python train/runtime, Rust core/wasm, Go, WASM/openjtalk-web) asserts its literal language_id_map matches either `canonical.language_id_map` (7-lang) or `canonical.trained_language_id_map` (6-lang).",
+  "comment": "LANGUAGE_ID_MAP cross-runtime contract fixture. Regenerate via `python scripts/regenerate_language_id_map_fixture.py`. Source: docs/spec/language-id-map-contract.toml. Each runtime (Python train/runtime, Rust core/wasm, Go, WASM/openjtalk-web) asserts its literal language_id_map matches either `canonical.language_id_map` (7-lang) or `canonical.trained_language_id_map` (6-lang). The engine-less C++ G2P API uses the explicit compatibility exception in the contract.",
   "canonical": {
     "language_id_map": {
       "ja": 0,
@@ -56,6 +56,21 @@
       "sv",
       "ko"
     ]
+  },
+  "exceptions": {
+    "cpp_g2p": {
+      "language_id_map": {
+        "ja": 0,
+        "en": 1,
+        "zh": 2,
+        "es": 3,
+        "fr": 4,
+        "pt": 5,
+        "ko": 6,
+        "sv": 7
+      },
+      "reason": "Public engine-less C API compatibility map; do not renumber callers."
+    }
   },
   "invariants": {
     "keys_lowercase": true,
@@ -129,6 +144,14 @@
       "path": "src/cpp/piper.cpp",
       "kind": "none",
       "note": "Data-driven: languageIdMap parsed from config JSON (see piper.cpp:318)."
+    },
+    {
+      "runtime": "cpp_g2p",
+      "path": "src/cpp/piper_plus_c_api.cpp",
+      "kind": "cpp_map_literal",
+      "symbol": "langMap",
+      "expected": "exception.cpp_g2p.language_id_map",
+      "note": "Compatibility exception: engine-less public C API keeps ko=6, sv=7."
     }
   ],
   "expected_not_found": {

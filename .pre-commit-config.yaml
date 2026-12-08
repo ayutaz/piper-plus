@@ -982,10 +982,10 @@ repos:
       # matrix entry). Drift here is catastrophic (silent multilingual
       # mis-routing); trigger paths are tightly scoped, cheap to run.
       - id: language-id-map-contract
-        name: LANGUAGE_ID_MAP contract (canonical TOML vs 6 runtime sources)
+        name: LANGUAGE_ID_MAP contract (canonical TOML vs all listed sources)
         entry: uv run --no-sync python scripts/check_language_id_map_contract.py
         language: system
-        files: ^(docs/spec/language-id-map-contract\.toml|src/python/piper_train/tools/prepare_multilingual_dataset\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/(config|wasm)\.rs|src/rust/piper-wasm/src/lib\.rs|src/go/piperplus/testdata/valid_multilingual_config\.json|src/wasm/openjtalk-web/models/multilingual-test-medium\.onnx\.json|src/csharp/PiperPlus\.Core/Config/PiperConfig\.cs|src/cpp/piper\.cpp|scripts/check_language_id_map_contract\.py|scripts/regenerate_language_id_map_fixture\.py|tests/fixtures/language_id_map/.*)$
+        files: ^(docs/spec/language-id-map-contract\.toml|src/.*|scripts/(check_language_id_map_contract|regenerate_language_id_map_fixture)\.py|tests/fixtures/language_id_map/.*)$
         pass_filenames: false
 
       # CHANGELOG [Unreleased] section cleanup gate. After a release tag is

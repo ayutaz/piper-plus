@@ -8,9 +8,11 @@ agree on. This script verifies:
     1. Python canonical (`prepare_multilingual_dataset.py:LANGUAGE_ID_MAP`,
         `ALL_LANGUAGES`) matches the toml exactly.
     2. Each per-runtime literal listed under `[[runtime_sources.entries]]`
-        contains the expected mapping (7-lang or 6-lang form), byte-for-byte.
-    3. C# / C++ entries (kind = "none") still point at existing files but are
-        intentionally NOT compared (they are data-driven from config JSON).
+        contains the expected mapping (7-lang, 6-lang, or an explicit
+        compatibility exception), byte-for-byte.
+    3. C# / model-driven C++ entries (kind = "none") still point at existing
+        files but are intentionally NOT compared (they are data-driven from
+        config JSON).
 
 Drift here is catastrophic — see `docs/spec/language-id-map-contract.toml` for
 the rationale. A change to LANGUAGE_ID_MAP requires editing every runtime
@@ -118,6 +120,91 @@ def _extract_inline_substring_map(path: Path, expected_map: dict[str, int]) -> b
     return body2 in text
 
 
+def _extract_cpp_map_literal(path: Path, name: str) -> dict[str, int] | None:
+    """Extract a C++ ``std::map`` initializer by variable name."""
+    text = path.read_text(encoding="utf-8")
+    match = re.search(
+        rf"\b{re.escape(name)}\s*=\s*\{{(?P<body>.*?)\}}\s*;",
+        text,
+        flags=re.DOTALL,
+    )
+    if not match:
+        return None
+    pairs = re.findall(
+        r'\{\s*"([^"\\]+)"\s*,\s*(-?\d+)\s*\}', match.group("body")
+    )
+    if not pairs:
+        return None
+    return {key: int(value) for key, value in pairs}
+
+
+def _without_rust_cfg_test_modules(text: str) -> str:
+    """Remove Rust ``#[cfg(test)] mod ... { ... }`` blocks from source text.
+
+    Test-only JSON fixtures are intentionally allowed to exercise alternate
+    mappings. A small brace-aware scanner avoids matching braces inside normal
+    and raw Rust strings while removing those modules from the forbidden-pattern
+    sweep.
+    """
+    marker = re.compile(
+        r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*"
+        r"(?:pub\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{"
+    )
+    output: list[str] = []
+    cursor = 0
+    while match := marker.search(text, cursor):
+        output.append(text[cursor : match.start()])
+        opening = text.find("{", match.start(), match.end())
+        depth = 0
+        index = opening
+        quote: str | None = None
+        raw_end: str | None = None
+        escaped = False
+        while index < len(text):
+            if raw_end is not None:
+                if text.startswith(raw_end, index):
+                    index += len(raw_end)
+                    raw_end = None
+                    continue
+                index += 1
+                continue
+            if quote is not None:
+                char = text[index]
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == quote:
+                    quote = None
+                index += 1
+                continue
+            if text.startswith('r#"', index) or text.startswith('r"', index):
+                hashes = 1 if text.startswith('r#"', index) else 0
+                raw_end = '"' + ('#' * hashes)
+                index += 3 if hashes else 2
+                continue
+            char = text[index]
+            if char == '"':
+                quote = char
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    index += 1
+                    break
+            index += 1
+        cursor = index
+    output.append(text[cursor:])
+    return "".join(output)
+
+
+def _whitespace_insensitive_pattern(pattern: str) -> re.Pattern[str]:
+    """Compile a forbidden literal while allowing any whitespace spelling."""
+    pieces = [piece for piece in re.split(r"\s+", pattern) if piece]
+    return re.compile(r"\s*".join(re.escape(piece) for piece in pieces))
+
+
 def _extract_json_field(path: Path, field: str) -> object:
     """Read a top-level JSON field from a file."""
     obj = json.loads(path.read_text(encoding="utf-8"))
@@ -155,6 +242,11 @@ def main() -> int:
         "extended_language_id_map": canonical_8,
         "extended_languages": canonical_8_list,
     }
+    for exception_name, exception in contract.get("exceptions", {}).items():
+        if "language_id_map" in exception:
+            expected_resolvers[f"exception.{exception_name}.language_id_map"] = dict(
+                exception["language_id_map"]
+            )
 
     errors: list[str] = []
 
@@ -280,6 +372,21 @@ def main() -> int:
             elif args.verbose:
                 print(f"  OK [{runtime}] inline {kind} literal present")
 
+        elif kind == "cpp_map_literal":
+            actual = _extract_cpp_map_literal(path, entry["symbol"])
+            if actual is None:
+                errors.append(
+                    f"  [{runtime}] could not extract {entry['symbol']!r} "
+                    f"from {rel_path}"
+                )
+            elif actual != expected:
+                errors.append(
+                    f"  [{runtime}] {entry['symbol']} in {rel_path}: "
+                    f"actual={actual!r} != expected={expected!r}"
+                )
+            elif args.verbose:
+                print(f"  OK [{runtime}] {entry['symbol']} = {actual!r}")
+
         elif kind == "json_field":
             actual = _extract_json_field(path, entry["field"])
             if actual != expected:
@@ -381,8 +488,10 @@ def main() -> int:
             content = path.read_text(encoding="utf-8", errors="ignore")
         except (OSError, UnicodeDecodeError):
             continue
+        if path.suffix == ".rs":
+            content = _without_rust_cfg_test_modules(content)
         for forbidden_pat in forbidden:
-            if forbidden_pat in content:
+            if _whitespace_insensitive_pattern(forbidden_pat).search(content):
                 errors.append(
                     f"  forbidden pattern {forbidden_pat!r} found in "
                     f"{path.relative_to(REPO_ROOT)} (would silently break "
@@ -403,7 +512,7 @@ def main() -> int:
 
     print(
         f"OK: LANGUAGE_ID_MAP contract ({CONTRACT_PATH.relative_to(REPO_ROOT)}) "
-        f"matches Python canonical and 6 runtime sources."
+        f"matches Python canonical and all listed runtime sources."
     )
     return 0
 
