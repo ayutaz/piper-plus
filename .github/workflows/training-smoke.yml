@@ -1,0 +1,100 @@
+name: Training Smoke
+
+# Runs the whole training pipeline on CPU (Issue #1034):
+#   piper_train.preprocess -> piper_train (2 steps) -> export_onnx -> infer_onnx
+# with a dataset the test generates (6 short Japanese sentences, synthetic
+# audio, single speaker). See src/python/smoke_tests/test_training_smoke.py.
+#
+# Before this workflow no CI job ran __main__.main() or export_onnx.main()
+# to the end, those modules are omitted from the coverage gate, and
+# public-base-runtime.yml does not start on a src/python/piper_train change,
+# so a broken training CLI path merged unseen (#1009, #1010, #1023).
+#
+# The test lives outside src/python/tests on purpose: python-tests.yml runs
+# every test there on 8 OS x Python jobs, and this one needs a single CPU
+# job. scripts/check_orphan_test_files.py fails if no workflow runs the
+# directory.
+#
+# Torch comes from the PyTorch CPU index (`--torch-backend cpu`): no CUDA
+# wheels are downloaded and the run cannot use a GPU.
+
+on:
+  pull_request:
+    branches: [ dev ]
+    paths:
+      - 'src/python/piper_train/**'
+      - 'src/python/smoke_tests/**'
+      # preprocess and infer_onnx phonemize through the G2P package.
+      - 'src/python/g2p/piper_plus_g2p/**'
+      - 'src/python/g2p/pyproject.toml'
+      - 'src/python/pyproject.toml'
+      - 'src/python/pytest.ini'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/training-smoke.yml'
+  push:
+    branches: [ dev ]
+    paths:
+      - 'src/python/piper_train/**'
+      - 'src/python/smoke_tests/**'
+      - 'src/python/g2p/piper_plus_g2p/**'
+      - 'src/python/g2p/pyproject.toml'
+      - 'src/python/pyproject.toml'
+      - 'src/python/pytest.ini'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/training-smoke.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  training-smoke:
+    name: training-smoke (ubuntu-24.04, 3.13, CPU)
+    runs-on: ubuntu-24.04
+    # The test itself takes about a minute on a laptop; the install
+    # (torch CPU wheels) is most of the run.
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: '1'
+      CUDA_VISIBLE_DEVICES: ''
+      WANDB_MODE: disabled
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v6.2.0
+        with:
+          python-version: '3.13'
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsndfile1 build-essential
+
+      - name: Install Python dependencies (CPU torch)
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-cache-dir uv
+          uv pip install --system --torch-backend cpu -e "src/python/g2p[all]" -e "src/python[test,train]"
+          python -c "import torch; print('torch', torch.__version__); assert not torch.cuda.is_available()"
+
+      - name: Build Cython extensions
+        # Same build as python-tests.yml; without it monotonic_align falls
+        # back to the numba implementation.
+        run: |
+          cd src/python
+          uv pip install --system cython
+          python piper_train/vits/monotonic_align/setup.py build_ext --inplace
+
+      - name: Run training smoke test
+        # src/python/pytest.ini adds coverage flags with a 70% floor; a
+        # single pipeline test cannot meet it, so coverage is off.
+        run: python -m pytest src/python/smoke_tests -v -s --no-cov -p no:cacheprovider

@@ -761,6 +761,23 @@ uv run python -m piper_train.infer_onnx \
 The input format to `piper_train.infer_onnx` is the same as `dataset.jsonl`: one line of JSON per utterance with `phoneme_ids` and `speaker_id` (multi-speaker only). For direct text-to-speech inference without pre-generating a JSONL file, use the `--text` option shown above. Alternatively, use the built-in `piper-plus-g2p` package to phonemize text programmatically (see `src/python/g2p/piper_plus_g2p/`).
 
 
+#### パイプライン全体のスモークテスト (開発者向け)
+
+`src/python/smoke_tests/test_training_smoke.py` は、前処理から推論までを CPU で通します。
+テストの中で小さなデータセット (日本語の短い 6 文、合成した音声、1 話者) を作り、次を順に `python -m` で実行します。
+
+1. `piper_train.preprocess` — `dataset.jsonl` の行数と `config.json` を確かめます。
+2. `piper_train` (`--accelerator cpu --precision 32-true --no-wavlm --max_epochs 1 --limit-train-batches 2`) — checkpoint ができ、1 step 以上進んだことを確かめます。
+3. `piper_train.export_onnx` — ONNX の入出力名を確かめます。
+4. `piper_train.infer_onnx --text` — 長さが 0 でない WAV ができることを確かめます。
+
+```sh
+uv run --no-sync python -m pytest src/python/smoke_tests --no-cov -v -s
+```
+
+CI では `.github/workflows/training-smoke.yml` が、`src/python/piper_train/**` などを変えたときに実行します。
+音声の品質は見ていません。学習の CLI や export の経路が壊れていないかだけを確かめます。
+
 ### Multilingual Inference (6言語モデル)
 
 For multilingual models, use `--language` to specify the language combination and
