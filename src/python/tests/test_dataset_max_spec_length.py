@@ -239,3 +239,21 @@ def test_torch_zip_shape_rejects_unexpected_globals():
     payload = pickle.dumps(_Evil(), protocol=2)
     with pytest.raises(pickle.UnpicklingError):
         dataset_mod._TensorShapeUnpickler(io.BytesIO(payload)).load()
+
+
+# ---------------------------------------------------------------------------
+# CLI help: the option is not wired to the dataset yet (#1040)
+# ---------------------------------------------------------------------------
+
+
+def test_cli_help_does_not_claim_utterances_are_excluded():
+    from piper_train.__main__ import create_parser
+
+    parser = create_parser()
+    (action,) = [a for a in parser._actions if "--max-spec-length" in a.option_strings]
+    help_text = " ".join(action.help.split())
+
+    assert action.default == 700
+    assert "NOT applied" in help_text
+    assert "no utterance is excluded by length" in help_text
+    assert "utterances longer than this are excluded" not in help_text
