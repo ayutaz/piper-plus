@@ -5,6 +5,7 @@
 #include <vector>
 #include <regex>
 #include <cstdint>
+#include <map>
 
 namespace piper {
 
@@ -28,6 +29,11 @@ static_assert(PHONEME_TYPE_OPENJTALK == 0 && PHONEME_TYPE_MULTILINGUAL == 1,
               "the raw phoneme input");
 
 typedef char32_t Phoneme;
+typedef int64_t PhonemeId;
+// A model's phoneme_id_map (config.json). Defined here rather than in
+// phoneme_ids.hpp, which includes this header, so parsePhonemeString() can
+// take one.
+typedef std::map<Phoneme, std::vector<PhonemeId>> PhonemeIdMap;
 
 // Structure to hold either text or phonemes
 struct TextOrPhonemes {
@@ -45,10 +51,16 @@ std::vector<TextOrPhonemes> parsePhonemeNotation(const std::string& input);
 // compatibility), in this order:
 //   1. "pau" and "_" become '_'.
 //   2. A token in pua.json ("ch", "ky", "N_m", "a:", "?!", "ɔɪ", "tʃ", ...)
-//      becomes its PUA codepoint.
+//      becomes its PUA codepoint. pua.json tokens are matched in any
+//      language: "aɪ" / "oʊ" are the Chinese PUA, "iː" the Swedish one.
+//      When idMap is given and that PUA codepoint is not in it, the token is
+//      split into its codepoints instead, with a warning, so an English "iː"
+//      reaches a model without the Swedish symbol as 'i' 'ː'. With no idMap
+//      (nullptr) the PUA codepoint is used without a check.
 //   3. A single codepoint is kept (a PUA codepoint written directly as well).
 //   4. Any other token is split into its codepoints, with a warning.
-std::vector<Phoneme> parsePhonemeString(const std::string& phonemeStr, PhonemeTypeInt phonemeType);
+std::vector<Phoneme> parsePhonemeString(const std::string& phonemeStr, PhonemeTypeInt phonemeType,
+                                        const PhonemeIdMap* idMap = nullptr);
 
 } // namespace piper
 

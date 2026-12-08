@@ -14,8 +14,7 @@
 
 namespace piper {
 
-typedef int64_t PhonemeId;
-typedef std::map<Phoneme, std::vector<PhonemeId>> PhonemeIdMap;
+// PhonemeId and PhonemeIdMap are defined in phoneme_parser.hpp.
 
 struct PhonemeIdConfig {
   Phoneme pad = U'_';

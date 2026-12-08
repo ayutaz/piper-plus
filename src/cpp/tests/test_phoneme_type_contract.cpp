@@ -17,6 +17,7 @@
 
 #include <gtest/gtest.h>
 
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -144,4 +145,99 @@ TEST(PhonemeTypeContract, MultilingualMapsMultiLetterPhonemesToPua) {
 TEST(PhonemeTypeContract, InlineNotationOnMultilingualVoiceMapsMultiLetterPhonemesToPua) {
     EXPECT_EQ(phonemizeInline(piper::MultilingualPhonemes, kKonnichiwa), kKonnichiwaOpenJTalk);
     EXPECT_EQ(phonemizeInline(piper::MultilingualPhonemes, kSanpo), kSanpoOpenJTalk);
+}
+
+// --- The model's phoneme_id_map decides (Issue #1011) ------------------------
+//
+// pua.json tokens are matched in any language, so the English long vowel "iː"
+// is the Swedish PUA U+E059. A model without that symbol would drop it, so the
+// [[ ]] path passes the voice's phoneme_id_map and a PUA the model lacks is
+// read as its characters instead.
+
+namespace {
+
+// A slice of a 6-language model's map: 'i', 'ː', 'a', U+E00E (ch) and U+E062
+// (ɔɪ), but not U+E059 (Swedish iː).
+piper::PhonemeIdMap sixLanguageLikeMap() {
+    piper::PhonemeIdMap map;
+    piper::PhonemeId next = 10;
+    for (Phoneme p : {U'i', U'ː', U'a', U'd', Phoneme(0xE00E), Phoneme(0xE062)}) {
+        map[p] = {next++};
+    }
+    return map;
+}
+
+std::vector<Phoneme> phonemizeInlineWithMap(piper::PhonemeType type,
+                                            const piper::PhonemeIdMap& map,
+                                            const std::string& phonemes) {
+    piper::Voice voice;
+    voice.phonemizeConfig.phonemeType = type;
+    voice.phonemizeConfig.phonemeIdMap = map;
+    piper::PhonemizeResult result;
+    piper::phonemizeText(voice, "[[ " + phonemes + " ]]", result);
+    EXPECT_EQ(result.phonemes.size(), 1u);
+    return result.phonemes.empty() ? std::vector<Phoneme>{} : result.phonemes.front();
+}
+
+}  // namespace
+
+TEST(PhonemeTypeContract, InlineNotationSplitsPuaTheModelLacks) {
+    const auto map = sixLanguageLikeMap();
+    // d iː ch ɔɪ
+    const std::vector<Phoneme> expected = {U'd', U'i', U'ː', Phoneme(0xE00E),
+                                           Phoneme(0xE062)};
+    for (auto type : {piper::OpenJTalkPhonemes, piper::MultilingualPhonemes}) {
+        EXPECT_EQ(phonemizeInlineWithMap(type, map, "d iː ch ɔɪ"), expected)
+            << "phoneme type " << static_cast<int>(type);
+    }
+}
+
+TEST(PhonemeTypeContract, ParserChecksPuaAgainstGivenMap) {
+    const auto map = sixLanguageLikeMap();
+    for (auto type : {piper::OpenJTalkPhonemes, piper::MultilingualPhonemes}) {
+        const int t = static_cast<int>(type);
+        // Not in the map: the characters.
+        EXPECT_EQ(piper::parsePhonemeString("iː", t, &map),
+                  (std::vector<Phoneme>{U'i', U'ː'}));
+        // In the map: the PUA.
+        EXPECT_EQ(piper::parsePhonemeString("ch", t, &map),
+                  (std::vector<Phoneme>{Phoneme(0xE00E)}));
+        EXPECT_EQ(piper::parsePhonemeString("ɔɪ", t, &map),
+                  (std::vector<Phoneme>{Phoneme(0xE062)}));
+        // No map: the PUA without a check.
+        EXPECT_EQ(piper::parsePhonemeString("iː", t),
+                  (std::vector<Phoneme>{Phoneme(0xE059)}));
+        EXPECT_EQ(piper::parsePhonemeString("iː", t, nullptr),
+                  (std::vector<Phoneme>{Phoneme(0xE059)}));
+    }
+}
+
+// The repository's 6-language test model has no Swedish symbols.
+TEST(PhonemeTypeContract, SixLanguageTestModelReadsEnglishLongVowelAsCharacters) {
+    std::ifstream in;
+    for (const char* path : {"test/models/multilingual-test-medium.onnx.json",
+                             "../test/models/multilingual-test-medium.onnx.json",
+                             "../../test/models/multilingual-test-medium.onnx.json",
+                             "../../../test/models/multilingual-test-medium.onnx.json",
+                             "../../../../test/models/multilingual-test-medium.onnx.json"}) {
+        in.open(path);
+        if (in) break;
+        in.clear();
+    }
+    if (!in) {
+        GTEST_SKIP() << "multilingual-test-medium.onnx.json not found";
+    }
+    const auto config = nlohmann::json::parse(in);
+    piper::PhonemeIdMap map;
+    for (const auto& [key, ids] : config["phoneme_id_map"].items()) {
+        if (piper::isSingleCodepoint(key)) {
+            map[piper::getCodepoint(key)] = ids.get<std::vector<piper::PhonemeId>>();
+        }
+    }
+    ASSERT_EQ(map.count(Phoneme(0xE059)), 0u) << "the fixture gained Swedish iː";
+    ASSERT_EQ(map.count(Phoneme(0xE00E)), 1u);
+
+    const int multilingual = static_cast<int>(piper::MultilingualPhonemes);
+    EXPECT_EQ(piper::parsePhonemeString("d iː ch", multilingual, &map),
+              (std::vector<Phoneme>{U'd', U'i', U'ː', Phoneme(0xE00E)}));
 }

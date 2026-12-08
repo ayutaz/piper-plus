@@ -38,10 +38,10 @@ echo "Hello world" | ./bin/piper-plus --model en_model.onnx -f speech.wav --outp
 echo "DockerとGitHubを使います" | ./bin/piper-plus --model ja_model.onnx --custom-dict my_dict.json -f output.wav
 
 # Inline phoneme input
-echo 'Hello [[ h ə l oʊ ]] world' | ./bin/piper-plus --model en_model.onnx -f output.wav
+echo 'Hello [[ h ə l o ʊ ]] world' | ./bin/piper-plus --model en_model.onnx -f output.wav
 
 # Raw phoneme input
-echo 'h ə l oʊ _ w ɜː l d' | ./bin/piper-plus --model en_model.onnx --raw-phonemes -f output.wav
+echo 'h ə l o ʊ _ w ɜ ː l d' | ./bin/piper-plus --model en_model.onnx --raw-phonemes -f output.wav
 
 # Streaming raw audio output
 echo 'Long text...' | ./bin/piper-plus --model en_model.onnx --output-raw | \

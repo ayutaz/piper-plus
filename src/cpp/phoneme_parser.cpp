@@ -220,10 +220,12 @@ static std::vector<char32_t> decodeUtf8Codepoints(const std::string& token) {
 }
 
 std::vector<Phoneme> parsePhonemeString(const std::string& phonemeStr,
-                                        PhonemeTypeInt /*phonemeType*/) {
-    // One rule for every phoneme type (Issue #1011), as in C#
-    // (RawPhonemeParser) and Rust (encode_ipa): the PUA table holds every
-    // language's tokens and no token is shared between languages.
+                                        PhonemeTypeInt /*phonemeType*/,
+                                        const PhonemeIdMap* idMap) {
+    // One rule for every phoneme type (Issue #1011). The PUA table holds every
+    // language's tokens and no token is shared between languages, as in C#
+    // (RawPhonemeParser), which skips a token the model lacks where this
+    // splits it (#1014).
     std::vector<Phoneme> phonemes;
     std::istringstream iss(phonemeStr);
     std::string token;
@@ -238,21 +240,28 @@ std::vector<Phoneme> parsePhonemeString(const std::string& phonemeStr,
             continue;
         }
 
-        // 2. Multi-codepoint tokens in pua.json ("ch", "N_m", "a:", "ɔɪ", "tʃ", ...)
+        // 2. Multi-codepoint tokens in pua.json ("ch", "N_m", "a:", "ɔɪ", "tʃ", ...),
+        //    when the model has that PUA symbol (or no model map is given)
+        const auto codepoints = decodeUtf8Codepoints(token);
         auto it = kPuaTokenTable.find(token);
         if (it != kPuaTokenTable.end()) {
-            phonemes.push_back(it->second);
-            continue;
-        }
-
-        // 3. A single codepoint (ASCII, IPA, or a PUA codepoint written directly)
-        const auto codepoints = decodeUtf8Codepoints(token);
-        if (codepoints.size() > 1) {
+            if (idMap == nullptr || idMap->count(it->second) > 0) {
+                phonemes.push_back(it->second);
+                continue;
+            }
+            // pua.json matches tokens in any language ("iː" is the Swedish
+            // U+E059); a model without that symbol gets the characters.
+            spdlog::warn("Phoneme '{}' (U+{:04X}) is not in the model's phoneme_id_map; "
+                         "reading it as {} separate symbols",
+                         token, static_cast<uint32_t>(it->second), codepoints.size());
+        } else if (codepoints.size() > 1) {
             // 4. Not in the table: keep every codepoint rather than drop input.
             spdlog::warn("Phoneme '{}' is not a known multi-character phoneme; "
                          "reading it as {} separate symbols",
                          token, codepoints.size());
         }
+
+        // 3. A single codepoint (ASCII, IPA, or a PUA codepoint written directly)
         phonemes.insert(phonemes.end(), codepoints.begin(), codepoints.end());
     }
 

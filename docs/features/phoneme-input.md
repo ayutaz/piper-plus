@@ -30,19 +30,21 @@ OpenJTalk and multilingual models (#1011), as the C# runtime does. For each
 space-separated token:
 
 1. `pau` and `_` become the pause `_`.
-2. A token listed in `pua.json` (every language: `ch`, `ky`, `N_m`, `a:`,
-   `?!`, `oʊ`, `tɕ`, `tone1`, `ɔɪ`, `tʃ`, ...) becomes its PUA symbol; see the
-   tables below.
+2. A token listed in `pua.json` (`ch`, `ky`, `N_m`, `a:`, `?!`, `tɕ`,
+   `tone1`, `ɔɪ`, `tʃ`, ...) becomes its PUA symbol (see the tables below)
+   if the model's `phoneme_id_map` has that symbol. If it does not, the token
+   is split into its characters, with a warning.
 3. A single character (`a`, `N`, `ə`, or a PUA character written directly) is
    kept as it is.
 4. Any other token is split into its characters, with a warning.
 
-Write a token the way the model was trained. A token in `pua.json` becomes
-that language's PUA symbol even in another language's text: `iː` and `uː` are
-Swedish long vowels (U+E059, U+E060), and a model without them drops the
-symbol, so write English long vowels as `i ː`. Use the
-[Rust encoder API](#rust-ipa-directly-to-model-ids) when a transcription should
-be segmented against the model's own vocabulary.
+A multi-character token is looked up in `pua.json` whatever the language of
+the text around it. `aɪ` and `oʊ` are the Chinese PUA symbols (U+E028,
+U+E02B), and `iː` and `uː` are the Swedish ones (U+E059, U+E060). The English
+G2P sends one symbol per character, so write English phonemes separated by
+spaces, `a ɪ` and `i ː`, to get the same symbols the model was trained on.
+Use the [Rust encoder API](#rust-ipa-directly-to-model-ids) when a
+transcription should be segmented against the model's own vocabulary.
 
 ### Examples
 
@@ -52,10 +54,10 @@ be segmented against the model's own vocabulary.
 
 ```text
 # Custom pronunciation for a name
-My name is [[ dʒ ɒ n ]] (John)
+My name is [[ d ʒ ɒ n ]] (John)
 
 # Technical acronym
-The [[ aɪ diː iː ]] (IDE) is ready
+The [[ a ɪ d i ː i ː ]] (IDE) is ready
 ```
 
 #### Japanese (OpenJTalk phonemes)
@@ -370,7 +372,7 @@ Buenos [[ d i a s ]]
 
 ```text
 # English with specific pronunciation hints
-The word 'read' can be [[ r iː d ]] or [[ r ɛ d ]]
+The word 'read' can be [[ r i ː d ]] or [[ r ɛ d ]]
 ```
 
 ```bash
@@ -381,7 +383,7 @@ echo "漢字[[ k a N j i ]]の読み方" | piper-plus --model model.onnx --langu
 #### Multiple Phoneme Segments
 
 ```text
-Say [[ h ə l oʊ ]] and [[ g ʊ d b aɪ ]]
+Say [[ h ə l o ʊ ]] and [[ g ʊ d b a ɪ ]]
 ```
 
 ## Implementation Details
