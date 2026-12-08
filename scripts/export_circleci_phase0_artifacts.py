@@ -159,11 +159,100 @@ def write_aggregates(metrics: list[tuple[Path, str]], output: Path) -> None:
         writer.writerows(rows)
 
 
+def job_aggregate_rows(metrics_path: Path) -> list[dict[str, Any]]:
+    data = json.loads(metrics_path.read_text(encoding="utf-8"))
+    names = {str(row["id"]): row["name"] for row in data["workflows"]}
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for jobs in data.get("jobs", {}).values():
+        for job in jobs:
+            key = (
+                str(job.get("workflow_id")),
+                names.get(str(job.get("workflow_id")), ""),
+            )
+            grouped[key].append(job)
+    rows = []
+    for (workflow_id, workflow_name), jobs in grouped.items():
+        runtime = []
+        queue = []
+        for job in jobs:
+            if (
+                job.get("runner_name")
+                and job.get("started_at")
+                and job.get("completed_at")
+                and job.get("conclusion") not in (None, "skipped")
+            ):
+                runtime.append(
+                    (
+                        parse_time(job["completed_at"]) - parse_time(job["started_at"])
+                    ).total_seconds()
+                )
+            if (
+                job.get("runner_name")
+                and job.get("created_at")
+                and job.get("started_at")
+                and job.get("status") not in ("queued", "requested")
+                and job["started_at"] != job["created_at"]
+            ):
+                queue.append(
+                    (
+                        parse_time(job["started_at"]) - parse_time(job["created_at"])
+                    ).total_seconds()
+                )
+        conclusions = Counter(str(job.get("conclusion")) for job in jobs)
+        rows.append(
+            {
+                "window": "7d-sampled",
+                "workflow_id": workflow_id,
+                "workflow_name": workflow_name,
+                "job_count": len(jobs),
+                "runner_jobs": sum(bool(job.get("runner_name")) for job in jobs),
+                "unknown_runner_jobs": sum(
+                    not bool(job.get("runner_name")) for job in jobs
+                ),
+                "success": conclusions.get("success", 0),
+                "failure": conclusions.get("failure", 0),
+                "cancelled": conclusions.get("cancelled", 0),
+                "skipped": conclusions.get("skipped", 0),
+                "unfinished": conclusions.get("None", 0),
+                "runtime_mean_seconds": round(statistics.mean(runtime), 3)
+                if runtime
+                else "",
+                "runtime_p50_seconds": round(statistics.median(runtime), 3)
+                if runtime
+                else "",
+                "runtime_p95_seconds": round(percentile(runtime, 0.95), 3)
+                if runtime
+                else "",
+                "queue_proxy_mean_seconds": round(statistics.mean(queue), 3)
+                if queue
+                else "",
+                "queue_proxy_p50_seconds": round(statistics.median(queue), 3)
+                if queue
+                else "",
+                "queue_proxy_p95_seconds": round(percentile(queue, 0.95), 3)
+                if queue
+                else "",
+            }
+        )
+    return sorted(rows, key=lambda row: (-row["job_count"], row["workflow_name"]))
+
+
+def write_job_aggregates(metrics_path: Path, output: Path) -> None:
+    rows = job_aggregate_rows(metrics_path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    fields = list(rows[0]) if rows else []
+    with output.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo-root", type=Path, default=Path.cwd())
     parser.add_argument("--inventory-output", type=Path, required=True)
     parser.add_argument("--aggregate-output", type=Path, required=True)
+    parser.add_argument("--job-output", type=Path, required=True)
     parser.add_argument("--metrics7", type=Path, required=True)
     parser.add_argument("--metrics30", type=Path, required=True)
     args = parser.parse_args()
@@ -171,8 +260,10 @@ def main() -> int:
     write_aggregates(
         [(args.metrics7, "7d"), (args.metrics30, "30d")], args.aggregate_output
     )
+    write_job_aggregates(args.metrics7, args.job_output)
     print(f"inventory={args.inventory_output}")
     print(f"aggregates={args.aggregate_output}")
+    print(f"job_aggregates={args.job_output}")
     return 0
 
 
