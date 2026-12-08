@@ -14,17 +14,27 @@ PR を出す前にすべての品質チェックを実行し、問題があれ�
 ## 現在の状態
 
 - ブランチ: !`git rev-parse --abbrev-ref HEAD`
-- リモート差分 (dev との): !`git log --oneline dev..HEAD 2>/dev/null | head -10`
+- origin/dev との差分 (前回の fetch 時点): !`git log --oneline --right-only origin/dev...HEAD 2>/dev/null | head -10`
 - 未コミット: !`git status --porcelain 2>/dev/null | head -20`
-- 変更ファイル数: !`git diff --name-only dev..HEAD 2>/dev/null | wc -l | tr -d ' '`
+- 変更ファイル数 (前回の fetch 時点): !`git diff --name-only origin/dev...HEAD 2>/dev/null | wc -l | tr -d ' '`
+
+範囲は必ず `git fetch origin` のあと `origin/dev...HEAD` で取る。 worktree ではローカルの dev が古いままのことが多く、 ローカルの dev との差分を取ると merge 済みのコミットが混ざる。 `git log A...B` は対称差なので `--right-only` を付ける (`git diff A...B` は merge-base からの差分なのでそのままでよい)。 上の 2 つの値は前回の fetch 時点のものなので、 Phase 1 で取り直す。
 
 ## 実行手順 (順番通り、失敗したら停止して報告)
 
 ### Phase 1: ブランチと未コミット確認
 
-1. ブランチが `dev` 以外であることを確認
-2. 未コミット変更があれば、ユーザーに確認して `/commit` を促す
-3. dev との差分が 1 コミット以上あることを確認 (空の PR を防ぐ)
+1. `git fetch origin` で origin/dev を最新にし、 差分を取り直す:
+
+   ```bash
+   git fetch origin
+   git log --oneline --right-only origin/dev...HEAD
+   git diff --name-only origin/dev...HEAD
+   ```
+
+2. ブランチが `dev` 以外であることを確認
+3. 未コミット変更があれば、ユーザーに確認して `/commit` を促す
+4. origin/dev との差分が 1 コミット以上あることを確認 (空の PR を防ぐ)
 
 ### Phase 2: コードチェック
 
@@ -37,7 +47,7 @@ PR を出す前にすべての品質チェックを実行し、問題があれ�
 ### Phase 3: ドキュメント整合性チェック
 
 1. **CLAUDE.md 更新確認**:
-   - `git diff dev..HEAD --name-only` で大きな機能追加 (50 行以上の新規ファイル) を検出
+   - `git diff --name-only origin/dev...HEAD` で大きな機能追加 (50 行以上の新規ファイル) を検出
    - 検出された場合、`CLAUDE.md` が同じ PR で更新されているか確認
    - 未更新なら警告 (機能の追加箇所と CLAUDE.md のセクション提案)
 
@@ -50,13 +60,13 @@ PR を出す前にすべての品質チェックを実行し、問題があれ�
    - 大きな機能追加なら未更新を警告
 
 4. **docstring カバレッジ確認** (Python の場合):
-   - `git diff dev..HEAD --name-only -- 'src/python_run/piper_plus/*.py' 'src/python/g2p/*.py'`
+   - `git diff --name-only origin/dev...HEAD -- 'src/python_run/piper_plus/*.py' 'src/python/g2p/*.py'`
    - 新規 public 関数/クラスに docstring があるかチェック (簡易)
 
 ### Phase 4: PR 本文ドラフト
 
 1. 上記すべてが OK なら、PR 本文のドラフトを `.github/pull_request_template.md` の見出しどおりに生成:
-    - タイトル: dev..HEAD の最初のコミット件名 (70 文字以内、 Conventional Commits の `type(scope): ...` 形式。 `pr-metadata.yml` の `pr-title-check` が検査する)
+    - タイトル: `git log --right-only --reverse origin/dev...HEAD` の最初のコミット件名 (70 文字以内、 Conventional Commits の `type(scope): ...` 形式。 `pr-metadata.yml` の `pr-title-check` が検査する)
     - `## Summary`: 各コミットの要約から 3-5 個の bullet
     - `## Affected Components` / `## Type`: 該当を `- [x]` で最低 1 個ずつ
     - `## Risk Level`: patch / minor / major のうち **ちょうど 1 個**を `- [x]`
@@ -77,7 +87,7 @@ PR を出す前にすべての品質チェックを実行し、問題があれ�
 ### Phase 1: ブランチ
 - [x] ブランチ: feat/xxx (dev ではない)
 - [x] 未コミット: 0 件
-- [x] dev との差分: 5 コミット
+- [x] origin/dev との差分: 5 コミット
 
 ### Phase 2: コードチェック
 - [x] Python ruff check

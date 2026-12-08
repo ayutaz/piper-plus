@@ -3,7 +3,7 @@ name: watch-ci-patterns
 description: CI workflow の最近 run を集計し、 failure を「flake / drift / env / test bug」に自動分類する skill。 既存 `/watch-pr <PR>` の workflow-level 拡張。 引数なしで全 workflow の health check、 `--workflow <name>` で個別 workflow の最近失敗パターンを抽出。 docker-build のような chronic flake (2026-05 の監査時点で failure rate 45%) を可視化する。
 argument-hint: "[--workflow <name>] [--limit 30] [--since 7d]"
 disable-model-invocation: false
-allowed-tools: Bash(gh run list *) Bash(gh run view *) Bash(gh workflow list *) Bash(ls .github/workflows/*) Bash(rg *) Bash(grep *) Bash(awk *) Bash(sort *) Bash(uniq *) Read Grep
+allowed-tools: Bash(gh run list *) Bash(gh run view *) Bash(gh api repos/ayutaz/piper-plus/actions/runs/*) Bash(gh workflow list *) Bash(ls .github/workflows/*) Bash(rg *) Bash(grep *) Bash(awk *) Bash(sort *) Bash(uniq *) Read Grep
 ---
 
 # CI Failure Pattern Watcher
@@ -22,7 +22,10 @@ allowed-tools: Bash(gh run list *) Bash(gh run view *) Bash(gh workflow list *) 
 
 ## 分類カテゴリ
 
-1. **flake**: 同じ branch の同じ commit で連続失敗 → 再 run で pass。 timing / network 由来。
+1. **flake** (一時的な失敗): 再 run で pass する。 判定は次のどちらか。 `create-pr` / `watch-pr` と同じ基準。
+   - ログか annotation が `FLAKE_RE` (フェーズ 4) に当たる: Gradle の plugin / 依存の取得失敗 (`could not resolve plugin artifact` / `Could not resolve` / `plugins.gradle.org`)、 `The job was not acquired by Runner`、 timeout / network / rate limit。
+   - conclusion が `cancelled` で、 job の `runner_name` が null (runner が割り当てられないまま cancel された。 macOS runner 不足など)。
+   - 再 run しても同じ signature で落ちたら flake ではない (Gradle の `Could not resolve` は、 存在しない version を指定したときにも出る)。 drift / test bug として扱う。
 2. **drift**: lockfile / version pin / contract 不整合。 pre-commit で先回り可能。
 3. **env**: runner OS specific / QEMU emulation / disk space / Docker daemon。
 4. **test bug**: 同じ branch で再 run しても再現。 実装変更を要する。
@@ -59,7 +62,7 @@ gh run list --workflow="$WORKFLOW" --limit "$LIMIT" \
 
 - 全 run 数
 - conclusion 別 (success / failure / cancelled / skipped)
-- failure rate (failure / (success + failure))
+- failure rate (failure / (success + failure))。 cancelled は failure rate に入れないが、 件数は別に出す。 cancelled の run はフェーズ 4 で runner_name を確かめ、 runner=null なら flake として数える
 
 ## フェーズ 3: failure run の commit / branch クラスタリング
 
@@ -75,21 +78,42 @@ gh run list --workflow="$WORKFLOW" --status=failure --limit 50 \
 
 ## フェーズ 4: 失敗ログのパターン抽出
 
-failure run の上位 3 件を `gh run view --log-failed` でログ取得、 既知 pattern と grep:
+failure / cancelled の run の上位 3 件について、 失敗 step のログと annotation (`gh run view` の ANNOTATIONS。 `The job was not acquired by Runner` はログではなくここにだけ出る) をまとめて取り、 既知 pattern と grep:
 
 ```bash
-gh run view "$RUN_ID" --log-failed 2>&1 | tail -200 > /tmp/run_$RUN_ID.log
+# 一時的な失敗 (再実行で直る) の signature。 create-pr / watch-pr と同じ文字列を使う
+# (3 つの skill で一致することを、 tests/scripts/ の test_pr_skill_ci_rules.py が検査する)
+FLAKE_RE='could not resolve plugin artifact|Could not resolve|plugins\.gradle\.org|The job was not acquired by Runner|timed out|timeout|connection reset|connection refused|rate limit|TLS handshake|ECONNRESET|ETIMEDOUT|502 Bad Gateway|503 Service Unavailable'
 
-# Pattern matching
-grep -E "(disk full|no space left)" /tmp/run_$RUN_ID.log && echo "ENV: disk"
-grep -E "(connection refused|timeout|TLS)" /tmp/run_$RUN_ID.log && echo "ENV: network"
-grep -E "(go.mod|inconsistent vendoring|missing go.sum)" /tmp/run_$RUN_ID.log && echo "DRIFT: go.mod"
-grep -E "(ruff|format.*drift|cargo fmt)" /tmp/run_$RUN_ID.log && echo "DRIFT: format"
-grep -E "(qemu|exec format error|illegal instruction)" /tmp/run_$RUN_ID.log && echo "ENV: arm64-emulation"
-grep -E "FAILED.*test_" /tmp/run_$RUN_ID.log | head -5  # 実 test failure 名
+LOG="${TMPDIR:-/tmp}/run_$RUN_ID.log"
+{
+  gh run view "$RUN_ID" --log-failed 2>&1 | tail -n 200
+  gh run view "$RUN_ID" 2>&1   # ANNOTATIONS を含む
+} > "$LOG"
+
+# Pattern matching (大文字小文字は区別しない)
+if grep -Eiq "$FLAKE_RE" "$LOG"; then
+  echo "FLAKE: $(grep -Eio "$FLAKE_RE" "$LOG" | head -n 1)"
+fi
+grep -Eiq "disk full|no space left" "$LOG" && echo "ENV: disk"
+grep -Eiq "qemu|exec format error|illegal instruction" "$LOG" && echo "ENV: arm64-emulation"
+grep -Eq "go\.mod|inconsistent vendoring|missing go\.sum" "$LOG" && echo "DRIFT: go.mod"
+grep -Eq "ruff|format.*drift|cargo fmt" "$LOG" && echo "DRIFT: format"
+grep -E "FAILED.*test_" "$LOG" | head -n 5   # 実 test failure 名
 ```
 
-抽出した signature を分類カテゴリに mapping。
+cancelled の run は、 cancel された job に runner が付いたかを確かめる。 `runner_name` が null なら、 runner が割り当てられないまま cancel された (flake):
+
+```bash
+gh api --paginate "repos/ayutaz/piper-plus/actions/runs/$RUN_ID/jobs?per_page=100" \
+  --jq '.jobs[] | select(.conclusion == "cancelled")
+        | if (.runner_name // "") == "" then "FLAKE: cancel (runner=null)\t\(.name)"
+          else "CANCEL: runner=\(.runner_name)\t\(.name)" end'
+```
+
+runner が付いたあとの cancel (`CANCEL: runner=...`) は、 手動の cancel・concurrency による打ち切り・timeout のどれかなので、 ログで原因を確かめてから分類する。
+
+抽出した signature を分類カテゴリに mapping。 `FLAKE` と `ENV` / `DRIFT` / test failure 名が同時に出たら、 `FLAKE` 以外を優先する (本物の失敗を再実行で流さない)。
 
 ## フェーズ 5: report 生成
 
@@ -116,7 +140,18 @@ grep -E "FAILED.*test_" /tmp/run_$RUN_ID.log | head -5  # 実 test failure 名
 
 ## フェーズ 6: 既存 skill との連携
 
-flake / env と判定したら何もしない (再 run 任せ)。 drift と判定したら以下を提案:
+flake と判定したら、 次の手順での再実行を提案する (実行はユーザーの了承を得てから)。 run が実行中 (`status` が `completed` でない) のあいだは `gh run rerun --failed` が拒否されるので、 completed になるまで待つ:
+
+```bash
+# 1. run が completed になるまで待つ (長くなるので background で回す)
+until [ "$(gh run view "$RUN_ID" --json status --jq .status)" = "completed" ]; do sleep 60; done
+# 2. 失敗・cancel の job だけ再実行する
+gh run rerun "$RUN_ID" --failed
+# 3. 2 が HTTP 500 で失敗したら、 REST API を直接呼ぶ
+gh api -X POST "repos/ayutaz/piper-plus/actions/runs/$RUN_ID/rerun-failed-jobs"
+```
+
+再実行のあと、 同じ signature でまた落ちたら flake ではない。 env と判定したら何もしない (runner 側の問題として記録)。 drift と判定したら以下を提案:
 
 - ruff drift → `/bump-deps ruff --target <ver>` 推奨
 - ORT drift → `/bump-deps ort --target <ver>` 推奨
@@ -127,9 +162,9 @@ test bug は個別 fix なので skill では着手しない、 issue 番号で�
 
 ## 注意
 
-- **memory feedback_ci_cancelled_baseline**: cancelled / skipped は failure ではない、 baseline 検証が silently skip されることがあるので注意。
-- **memory feedback_ci_matrix_no_reduction**: matrix の OS × version 削減は提案しない (網羅性優先)。
-- **memory feedback_merge_caution**: 自動で `gh workflow run` 再実行はしない、 user 確認後のみ。
+- **cancelled / skipped は failure ではないが、 緑でもない**: failure rate には入れない。 ただし baseline の検証が黙って skip / cancel されることがある (PR #419) ので、 件数は必ず報告し、 runner=null の cancel は flake として再実行を提案する。
+- **matrix は減らさない**: OS × version の組み合わせを減らす提案はしない (網羅性を優先する)。
+- **再実行は了承を得てから**: `gh run rerun` / `gh workflow run` を自動では実行しない。 ユーザーの了承を得てから実行する。
 - **rate limit**: gh CLI は GH API の 5000/h を共有。 大量 workflow ある repo では `--limit` を保守的に。
 
 ## 使用例

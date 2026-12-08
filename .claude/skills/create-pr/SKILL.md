@@ -24,18 +24,18 @@ allowed-tools: Bash(git *) Bash(gh *) Bash(sleep *) Bash(python *) Bash(cat *) R
 
 ## 引数
 
-- `$ARGUMENTS` 空: base = `dev` (memory `feedback_merge_caution`: 通常 dev を base)
+- `$ARGUMENTS` 空: base = `dev` (このリポジトリの基準ブランチ)
 - `<base-branch>`: 明示指定 (例: `main`)
 - `--title <title>`: title 上書き (デフォルトは最新コミット message から抽出)
 - `--no-watch`: フェーズ 5/6 (CI 監視・review 対応) を skip し PR 作成で終了
 
-## 制約 (memory 参照)
+## 制約
 
-- **マイルストーン非付与** (`feedback_pr_no_milestones`): `--milestone` を付けない。 本文に「M1」等も書かない
-- **auto-merge 禁止** (`feedback_merge_caution`): `gh pr merge --auto` 等を使わない。 マージはユーザー判断
-- **本文書き換えは body-file** (`feedback_pr_body_over_comments`): 既存 PR 更新は `gh pr edit --body-file`。 新規コメント追記しない。 review thread への reply はこの制約の対象外
+- **マイルストーン非付与**: `--milestone` を付けない。 本文に「M1」等も書かない
+- **auto-merge 禁止**: `gh pr merge --auto` 等を使わない。 merge するかどうかはユーザーが決める。 review thread の resolve は merge ではないので、 この制約には当たらない
+- **本文書き換えは body-file**: 既存 PR の本文を変えるときは `gh pr edit --body-file` で本文を書き換え、 補足を新しいコメントとして足さない。 review thread への reply はこの制約の対象外
 - **--no-verify 禁止** (CLAUDE.md): hook bypass 系を使わない
-- **review thread の自動 reply は SAFE 系のみ**: stale / Copilot style noise のみ自動 reply+resolve。 人間 reviewer・logic/security 指摘は user 判断 (フェーズ 6)
+- **review thread の自動 reply は Copilot の style 指摘だけ**: SAFE-stale / SAFE-copilot-style (どちらも Copilot bot の style noise) だけ自動 reply+resolve。 人間 reviewer の指摘と Copilot の logic/security 指摘は、 ファイルが更新済 (stale) でも user 判断 (フェーズ 6)
 
 ## PR 本文フォーマット (重要 — テンプレート準拠必須)
 
@@ -68,19 +68,26 @@ PR 本文は以下を **この順** で含める (1-8 は template 準拠の必�
 
 ### フェーズ 1: ブランチ状態確認
 
+範囲は必ず `git fetch origin` のあと `origin/<base>...HEAD` で取る。 worktree ではローカルの `<base>` ブランチが古いままのことが多く、 ローカルの base との差分を取ると、 既に merge 済みのコミットが PR 本文や監査に混ざる。 `git log A...B` は両側の差 (対称差) なので、 `--right-only` を付けて HEAD 側だけにする。 `git diff A...B` は merge-base からの差分なのでそのままでよい。
+
 ```bash
+git fetch origin
+BASE=dev   # 引数で base を指定したときはその名前
+BRANCH=$(git rev-parse --abbrev-ref HEAD)
 git status --short
-git log --oneline <base>..HEAD
-git diff --stat <base>..HEAD
-git rev-parse --abbrev-ref HEAD
-git rev-parse --abbrev-ref @{u} 2>/dev/null || echo "no-upstream"
+git log --oneline --right-only "origin/$BASE...HEAD"
+git diff --stat "origin/$BASE...HEAD"
+UPSTREAM=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || echo "no-upstream")
+if [ "$UPSTREAM" != "origin/$BRANCH" ]; then
+  echo "upstream が origin/$BRANCH ではない ($UPSTREAM)。 フェーズ 3 の push で付け直す"
+fi
 ```
 
-確認: working tree、 commit が 1 つ以上 ahead か、 upstream 設定済みか。 ブランチが `dev`/`main` なら停止 (feature ブランチ必須)。
+確認: working tree、 commit が 1 つ以上 ahead か、 `@{u}` が `origin/<branch>` か。 `git worktree add -b <branch> <path> origin/dev` で作ったブランチは upstream が `origin/dev` になるので、 ここで不一致になる (フェーズ 3 の push で直る)。 ブランチが `dev`/`main` なら停止 (feature ブランチ必須)。
 
 ### フェーズ 2: PR 本文 draft 作成
 
-`git log <base>..HEAD --pretty=format:"%h %s%n%b"` で全 commit を読み、 機能カテゴリ・規模・トレードオフを抽出。 上記 10 セクションを埋めて `/tmp/pr-body-<branch-slug>.md` に書き出す。
+`git log --right-only "origin/$BASE...HEAD" --pretty=format:"%h %s%n%b"` で全 commit を読み、 機能カテゴリ・規模・トレードオフを抽出。 上記 10 セクションを埋めて `/tmp/pr-body-<branch-slug>.md` に書き出す。
 
 ### フェーズ 2.5: PR 本文 self-check (pr-body-validate 先取り)
 
@@ -101,8 +108,10 @@ awk '/^## Type/{f=1;next}/^## /{f=0}f' "$B" | grep -cE '^- \[x\] '
 
 ### フェーズ 3: push
 
+upstream の有無や名前にかかわらず、 常に同じ名前の remote branch に push し、 upstream を付け直す。 素の `git push` は、 upstream が `origin/dev` のブランチ (worktree で作ったもの) では名前が違うため拒否される:
+
 ```bash
-git push -u origin <branch-name>   # upstream 未設定時。 設定済みなら git push
+git push -u origin "HEAD:refs/heads/$BRANCH"
 ```
 
 ### フェーズ 4: PR 作成 / 既存 PR 更新
@@ -128,11 +137,12 @@ PR 作成後、 CI を完了まで監視する。 **`/watch-pr` skill は呼ば�
 
 > 既存のフォーク PR (`gh pr view <PR> --json isCrossRepository` が `true`) のブランチに push してこの skill を使った場合、 checks が 0 件なのは承認待ち (`action_required`) のため。 承認の手順と、 push 先・コメントが来ない点は `watch-pr/SKILL.md` のフェーズ 1.5 に従う。 承認はユーザーの了承を得てから行う。
 
-**5.2 判定**:
+**5.2 判定** (上から順に当てはめる):
 
 - **pending ≥ 1** → 5.3 (継続監視)
-- **fail = 0 かつ pending = 0** → all green。 フェーズ 6 を実行し all-resolved ならフェーズ 7 で完了報告
 - **fail ≥ 1** → 5.4 (失敗分析) を実行後、 フェーズ 6 → フェーズ 7
+- **cancel ≥ 1** (fail = 0 かつ pending = 0) → **cancelled**。 緑ではない (macOS runner 不足などで job が走らなかった可能性がある)。 5.4 で cancel の job を調べ、 5.5 の手順で再実行を提案する。 報告に「all green」と書かない
+- **fail = 0 かつ pending = 0 かつ cancel = 0** → all green。 フェーズ 6 を実行し all-resolved ならフェーズ 7 で完了報告
 
 **5.3 継続監視 (self-pace)**:
 
@@ -142,19 +152,44 @@ PR 作成後、 CI を完了まで監視する。 **`/watch-pr` skill は呼ば�
 - watcher 完了通知 か wakeup で 5.1 に再入。 各再入でフェーズ 6 (review) も実行する。
 - 4 時間以上 pending が続く場合はループを終了し user に報告。
 
-**5.4 失敗分析** — 失敗 job のログを `gh run view <run-id> --log-failed` で fetch し分類:
+**5.4 失敗分析** — 失敗 / cancel の check の `link` (`.../actions/runs/<run-id>/job/<job-id>`) から run id を取り、 失敗 step のログと annotation をまとめて取って分類する。 `The job was not acquired by Runner` はログではなく annotation (`gh run view <run-id>` の ANNOTATIONS) にだけ出る:
+
+```bash
+RUN_ID=$(printf '%s\n' "$LINK" | sed -E 's#.*/actions/runs/([0-9]+).*#\1#')
+# 一時的な失敗 (再実行で直る) の signature。 watch-pr / watch-ci-patterns と同じ文字列を使う
+FLAKE_RE='could not resolve plugin artifact|Could not resolve|plugins\.gradle\.org|The job was not acquired by Runner|timed out|timeout|connection reset|connection refused|rate limit|TLS handshake|ECONNRESET|ETIMEDOUT|502 Bad Gateway|503 Service Unavailable'
+{ gh run view "$RUN_ID" --log-failed 2>&1 | tail -n 200; gh run view "$RUN_ID" 2>&1; } > "/tmp/run_$RUN_ID.log"
+grep -Eio "$FLAKE_RE" "/tmp/run_$RUN_ID.log" | head -n 1
+# cancel の job: runner_name が null なら runner が割り当てられないまま cancel された (flake)
+gh api --paginate "repos/ayutaz/piper-plus/actions/runs/$RUN_ID/jobs?per_page=100" \
+  --jq '.jobs[] | select(.conclusion == "cancelled") | "\(.name)\trunner=\(.runner_name // "null")"'
+```
 
 | 分類 | signature | 推奨アクション |
 |------|-----------|---------------|
 | format drift | `ruff` `cargo fmt` `gofmt` `clippy` 系 | `pre-commit run --all-files` で修復 |
 | test fail | `FAILED` `assert` `panicked` | テスト名を抽出して提示 |
 | build error | `error[E` `cannot find` | ログ提示、 user 方針確認 |
-| flake | `timeout` `network` `rate limit` | `gh run rerun <id> --failed` 提案 |
+| flake (一時的な失敗) | `FLAKE_RE` に当たる (Gradle の plugin / 依存の取得失敗 `could not resolve plugin artifact` `Could not resolve` `plugins.gradle.org`、 `The job was not acquired by Runner`、 timeout / network / rate limit)、 または runner=null の cancel | 5.5 の手順で再実行を提案 |
+| cancel (runner あり) | `runner=<name>` の cancel (手動 cancel・concurrency・timeout) | ログで原因を確かめ、 一時的なら 5.5 で再実行を提案 |
 | contract drift | `MISMATCH` `OUT OF SYNC` | 該当 `/check-*` skill 案内 |
 | PR 本文 (`pr-body-validate`) | `Missing required section` `section is empty` `must have exactly 1 box` `must have at least 1 box` | フェーズ 2 に戻り本文修正 → `gh pr edit --body-file` |
 | PR title (`pr-title-check`) | `PR title does NOT match Conventional Commits` | `gh pr edit <PR> --title "<type>(<scope>): ..."` |
 
+`FLAKE_RE` と test fail / build error の signature が同時に出たら、 flake にしない (本物の失敗を再実行で流さない)。 再実行しても同じ signature で落ちたら flake ではない (Gradle の `Could not resolve` は、 存在しない version を指定したときにも出る)。
+
 分類結果と推奨アクションを user に提示。 format drift / PR 本文 / PR title は本 skill で修正→push (本文・title は `gh pr edit`) まで実施してよい。 test/build error は user 判断。
+
+**5.5 再実行 (flake / cancel)** — ユーザーの了承を得てから実行する。 run が実行中 (`status` が `completed` でない) のあいだは `gh run rerun --failed` が拒否されるので、 completed になるまで待つ (待つあいだは 5.3 の background watcher と同じく `run_in_background: true` で回す):
+
+```bash
+until [ "$(gh run view "$RUN_ID" --json status --jq .status)" = "completed" ]; do sleep 60; done
+gh run rerun "$RUN_ID" --failed   # 失敗・cancel の job だけ再実行する
+# HTTP 500 で失敗したら REST API を直接呼ぶ
+gh api -X POST "repos/ayutaz/piper-plus/actions/runs/$RUN_ID/rerun-failed-jobs"
+```
+
+再実行したら 5.1 に戻って監視を続ける。
 
 ### フェーズ 6: review thread 返信 + resolve (inline — skill handoff なし)
 
@@ -180,22 +215,27 @@ query($pr: Int!) {
 
 **6.2 各 thread を分類**:
 
-- **SAFE-stale**: コメント以降に該当ファイル更新済 (`git log <originalCommit.oid>..HEAD -- <path>` が非空)
-- **SAFE-copilot-style**: Copilot bot (`author.login` = `copilot-pull-request-reviewer` or `*[bot]`) + style noise (`^Consider (using|renaming)\b` `^Optional:` `\bnit:` 等)
-- **REVIEW-human**: author が人間 reviewer
-- **REVIEW-blocker**: Copilot/CodeQL の logic / security / API 指摘 (style noise でない)
+stale = コメント以降に該当ファイルが更新済 (`git log <originalCommit.oid>..HEAD -- <path>` が非空)。 ファイルが変わっただけで、 指摘された箇所が直ったとは限らない。
+
+- **SAFE-stale**: Copilot bot (`author.login` = `copilot-pull-request-reviewer` or `*[bot]`) の style noise (`^Consider (using|renaming)\b` `^Optional:` `\bnit:` 等) で、 かつ stale
+- **SAFE-copilot-style**: Copilot bot の style noise で、 stale でない
+- **REVIEW-stale**: stale だが Copilot の style noise ではない (人間 reviewer の指摘、 Copilot/CodeQL の logic / security / API 指摘)。 自動 reply / resolve せず、 `🔶 stale` の印を付けて REVIEW 表に出す
+- **REVIEW-human**: author が人間 reviewer (stale でない)
+- **REVIEW-blocker**: Copilot/CodeQL の logic / security / API 指摘 (style noise でない、 stale でない)
 
 **6.3 SAFE 系の自動対応** — 各 SAFE thread に REST API で reply → GraphQL で resolve:
 
 ```bash
+# PR_NUM = PR 番号、 DATABASE_ID = comment の databaseId、 THREAD_ID = thread の id、
+# REPLY_BODY = 「対応しました (commit <hash>)。<要約>」 などの返信本文
 # reply (in_reply_to は REST の comment databaseId)
-gh api repos/ayutaz/piper-plus/pulls/<PR>/comments --method POST \
-  -F in_reply_to=<databaseId> -f body="対応しました (commit <hash>)。<要約>"
+gh api "repos/ayutaz/piper-plus/pulls/$PR_NUM/comments" --method POST \
+  -F in_reply_to="$DATABASE_ID" -f body="$REPLY_BODY"
 # resolve (threadId は GraphQL node ID)
-gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}' -f id=<threadId>
+gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}' -f id="$THREAD_ID"
 ```
 
-**6.4 REVIEW 系** — 自動 reply / resolve せず、 表形式で user に提示し判断を促す。 user が修正を指示したら: 修正 → commit → push → 該当 thread に reply (commit hash 付き) → resolve。 修正コミット後の reply+resolve を忘れないこと (PR #505 で抜けた工程)。
+**6.4 REVIEW 系** (REVIEW-stale を含む) — 自動 reply / resolve せず、 表形式で user に提示し判断を促す。 user が修正を指示したら: 修正 → commit → push → 該当 thread に reply (commit hash 付き) → resolve。 修正コミット後の reply+resolve を忘れないこと (PR #505 で抜けた工程)。
 
 > 詳細な分類 regex と API の注意点 (node ID と databaseId の取り違え等) は `reply-review/SKILL.md` を参照。 手順自体は上記で完結している。
 
@@ -204,11 +244,12 @@ gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$
 ```text
 PR #<N>: https://github.com/ayutaz/piper-plus/pull/<N>
 
-CI: <all green / red N 件 / pending N 件>
+CI: <all green / red N 件 / cancelled N 件 / pending N 件>
 Review: <resolved N 件 / 自動対応 N 件 / user 判断待ち N 件>
 
 次のアクション:
 - <red なら> 失敗分類と推奨アクション
+- <cancelled なら> cancel の job と runner の有無、 再実行の提案 (緑とは書かない)
 - <REVIEW 残あれば> user 判断が必要な thread
 - <all green + resolved 全部> merge 判断は user に委ねる (auto-merge 禁止)
 ```

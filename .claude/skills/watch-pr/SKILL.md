@@ -1,6 +1,6 @@
 ---
 name: watch-pr
-description: PR push 直後 / 既存 PR の CI 監視 (`/create-pr` はフェーズ 5 で同等の監視を inline 実行し本 skill を chain しない。 本 skill はその standalone 版) / レビュー対応 / merge 前確認 の文脈で発動。`gh pr checks` を一度 polling し green / red / pending を集計、 red なら失敗 job のログを fetch して「format drift / test fail / build error / flake / contract drift」に分類。 同時に unresolved review thread (人間 / Copilot) も集計し、 安全カテゴリ (stale / Copilot style ノイズ) は `/reply-review --auto-safe` を auto chain で起動して reply + resolve まで自動完了。 人間 reviewer / blocker 候補は user 判断のため提示のみ。 `/loop /watch-pr <PR>` で継続監視に使える。
+description: PR push 直後 / 既存 PR の CI 監視 (`/create-pr` はフェーズ 5 で同等の監視を inline 実行し本 skill を chain しない。 本 skill はその standalone 版) / レビュー対応 / merge 前確認 の文脈で発動。`gh pr checks` を一度 polling し green / red / pending を集計、 red なら失敗 job のログを fetch して「format drift / test fail / build error / flake / contract drift」に分類。 同時に unresolved review thread (人間 / Copilot) も集計し、 安全カテゴリ (Copilot の style 指摘。 stale のものを含む) は `/reply-review --auto-safe` を auto chain で起動して reply + resolve まで自動完了。 人間 reviewer / blocker 候補は stale でも user 判断のため提示のみ。 `/loop /watch-pr <PR>` で継続監視に使える。
 argument-hint: "[pr-number]"
 disable-model-invocation: false
 allowed-tools: Bash(gh pr checks *) Bash(gh pr view *) Bash(gh run view *) Bash(gh api *) Bash(git rev-parse *) Bash(git branch *) Read Grep Skill
@@ -92,22 +92,47 @@ Total: <total> checks
 
 - **All green** (failure=0, pending=0, cancelled=0): 「全 N checks green、merge 可能状態」
 - **Red** (failure ≥ 1): フェーズ 4 へ
+- **Cancelled** (cancelled ≥ 1、 failure=0、 pending=0): 緑ではない。 macOS runner 不足などで job が走らなかった可能性がある。 フェーズ 4 で cancel の job を調べ、 再実行を提案する。 「all green」とは報告しない
 - **Pending** (bucket `pending` ≥ 1): 「N checks がまだ走行中、再度 polling を推奨」
 - **Suspicious skip** (cancelled+skipped が 3 件以上連続): silent skip の可能性を警告 (PR #419 事例)
 
-### フェーズ 4: 失敗 job の分析 (failure ≥ 1 時のみ)
+### フェーズ 4: 失敗 / cancel の job の分析 (failure ≥ 1 または cancelled ≥ 1 のとき)
 
-各失敗 job について:
+各失敗 / cancel の job について:
 
-1. job 名と link を表示
-2. `gh run view <run-id> --log-failed` で失敗 step のログを fetch (最大 100 行)
-3. ログを以下の pattern で分類:
+1. job 名と link を表示。 link (`.../actions/runs/<run-id>/job/<job-id>`) から run id を取る
+2. 失敗 step のログ (最大 200 行) と annotation をまとめて fetch する。 `The job was not acquired by Runner` はログではなく annotation (`gh run view <run-id>` の ANNOTATIONS) にだけ出る
+3. cancel の job は、 runner が付いたかを確かめる。 `runner_name` が null なら runner が割り当てられないまま cancel された (Flake)
+
+   ```bash
+   RUN_ID=$(printf '%s\n' "$LINK" | sed -E 's#.*/actions/runs/([0-9]+).*#\1#')
+   # 一時的な失敗 (再実行で直る) の signature。 create-pr / watch-ci-patterns と同じ文字列を使う
+   FLAKE_RE='could not resolve plugin artifact|Could not resolve|plugins\.gradle\.org|The job was not acquired by Runner|timed out|timeout|connection reset|connection refused|rate limit|TLS handshake|ECONNRESET|ETIMEDOUT|502 Bad Gateway|503 Service Unavailable'
+   { gh run view "$RUN_ID" --log-failed 2>&1 | tail -n 200; gh run view "$RUN_ID" 2>&1; } > "/tmp/run_$RUN_ID.log"
+   grep -Eio "$FLAKE_RE" "/tmp/run_$RUN_ID.log" | head -n 1
+   gh api --paginate "repos/ayutaz/piper-plus/actions/runs/$RUN_ID/jobs?per_page=100" \
+     --jq '.jobs[] | select(.conclusion == "cancelled") | "\(.name)\trunner=\(.runner_name // "null")"'
+   ```
+
+4. ログを以下の pattern で分類:
    - **Format drift**: `ruff` `cargo fmt` `gofmt` `dotnet format` `clippy` 系のエラー → ローカル `pre-commit run --all-files` で修復可能
    - **Test fail**: `FAILED` `assert` `panicked` `expected` 系 → どのテストかを抽出
    - **Build error**: `error[E0` `cannot find` `undefined reference` 系 → コンパイルエラー
-   - **Flake**: `timeout` `network` `connection reset` `rate limit` 系 → 一過性、retry 推奨
+   - **Flake** (一時的な失敗): `FLAKE_RE` に当たる (Gradle の plugin / 依存の取得失敗 `could not resolve plugin artifact` `Could not resolve` `plugins.gradle.org`、 `The job was not acquired by Runner`、 timeout / network / rate limit)、 または runner=null の cancel → 下の手順で再実行を提案
+   - **Cancel (runner あり)**: 手動 cancel・concurrency・timeout のどれか → ログで原因を確かめる
    - **Contract drift**: `MISMATCH` `OUT OF SYNC` `byte-for-byte` 系 → 該当 `check-*` skill を案内
-4. 分類別に推奨アクションを提示
+
+   `FLAKE_RE` と Test fail / Build error の signature が同時に出たら Flake にしない。 再実行しても同じ signature で落ちたら Flake ではない (Gradle の `Could not resolve` は、 存在しない version を指定したときにも出る)。
+5. 分類別に推奨アクションを提示
+
+**再実行の手順 (Flake / Cancel)** — ユーザーの了承を得てから実行する。 run が実行中 (`status` が `completed` でない) のあいだは `gh run rerun --failed` が拒否されるので、 completed になるまで待つ:
+
+```bash
+until [ "$(gh run view "$RUN_ID" --json status --jq .status)" = "completed" ]; do sleep 60; done
+gh run rerun "$RUN_ID" --failed   # 失敗・cancel の job だけ再実行する
+# HTTP 500 で失敗したら REST API を直接呼ぶ
+gh api -X POST "repos/ayutaz/piper-plus/actions/runs/$RUN_ID/rerun-failed-jobs"
+```
 
 ### フェーズ 5: Unresolved review thread の集計
 
@@ -146,7 +171,7 @@ query($owner: String!, $name: String!, $number: Int!) {
 - **Unresolved 0 件**: review 障害なし、 next phase へ
 - **Unresolved ≥ 1 件**:
   - reviewer 別 (human / Copilot bot) に分類
-  - **stale check**: 該当 file がそのコメント以降に修正済みか (memory `feedback_copilot_stale_review`)
+  - **stale check**: 該当 file がそのコメント以降に修正済みか (Copilot は修正前の commit を指したまま指摘を残すことがある)。 ファイルが変わっただけで指摘の箇所が直ったとは限らないので、 自動で閉じてよいのは Copilot の style 指摘だけ
   - 提案テーブル形式で表示:
 
     ```text
@@ -154,25 +179,27 @@ query($owner: String!, $name: String!, $number: Int!) {
 
     | # | Reviewer | Path | Stale? | 提案 |
     |---|----------|------|--------|------|
-    | 1 | Copilot  | src/foo.py:42 | ✓ stale (b7e71c8 以降に更新済) | dismiss / reply |
+    | 1 | Copilot  | src/foo.py:42 | ✓ stale (b7e71c8 以降に更新済) | style 指摘なら自動 reply、 それ以外は確認 |
     | 2 | yousan   | src/bar.rs:88 | new | 修正 → `/reply-review <PR>` |
+    | 3 | yousan   | src/baz.go:12 | 🔶 stale (人間の指摘なので印のみ) | 直ったか確認 → `/reply-review <PR>` |
     ```
 
 ### フェーズ 5.5: 安全カテゴリの自動 reply + resolve (auto-chain)
 
 Unresolved review thread が 1 件以上ある場合、 **必ず**`/reply-review <PR> --auto-safe`
-を Skill tool で chain 起動する。 これにより以下が自動処理される (フェーズ 1.9
-参照、 SAFE-stale / SAFE-copilot-style の 2 カテゴリ):
+を Skill tool で chain 起動する。 これにより以下が自動処理される (`reply-review` の
+フェーズ 1.9 参照。 どちらも Copilot bot の style noise に限る):
 
-- **SAFE-stale**: コメント以降に該当 file が更新済 → 「修正済 (commit `<hash>`)」 reply + resolve
-- **SAFE-copilot-style**: Copilot bot の style noise (`^Consider (using|renaming)\b` 等) → 「style 提案は本 PR の scope 外」 reply + resolve
+- **SAFE-stale**: Copilot bot の style noise (`^Consider (using|renaming)\b` 等) で、 コメント以降に該当 file が更新済 → 「修正済 (commit `<hash>`)」 reply + resolve
+- **SAFE-copilot-style**: Copilot bot の style noise で stale でない → 「style 提案は本 PR の scope 外」 reply + resolve
 
-`--auto-safe` は SAFE 系のみ実行、 **REVIEW-human / REVIEW-copilot-blocker** は
-内部で dry-run 扱いとなり提示のみ。 これにより:
+`--auto-safe` は SAFE 系のみ実行、 **REVIEW-stale / REVIEW-human / REVIEW-copilot-blocker** は
+内部で dry-run 扱いとなり提示のみ。 REVIEW-stale (stale だが人間の指摘や Copilot の logic / security 指摘) は
+`🔶 stale` の印を付けて出すだけで、 閉じない。 これにより:
 
-- ユーザの介入なく Copilot のノイズコメントと stale 指摘を片付ける
-- 人間 reviewer の本質的な指摘と Copilot の logic / security 指摘は user 判断に残す
-- memory `feedback_pr_body_over_comments` (PR body 改変ルール) は review thread reply には適用外、 `feedback_merge_caution` (merge 前確認) も merge ≠ resolve のため抵触しない
+- ユーザの介入なく Copilot の style ノイズを片付ける
+- 人間 reviewer の指摘と Copilot の logic / security 指摘は、 ファイルが更新済でも user 判断に残す (本物のバグの報告を誰も見ないまま閉じない)
+- review thread への reply は PR 本文の書き換えではなく、 resolve は merge ではない。 「PR 本文は `gh pr edit --body-file` で書き換え、 コメントを足さない」「merge はユーザーが決める」の 2 つの規則には当たらない
 
 skill 呼び出し:
 
@@ -191,7 +218,7 @@ Skill({skill: "reply-review", args: "<PR_NUM> --auto-safe"})
 | Red (format drift) | `pre-commit run --all-files` をローカル実行、修正後 `/commit` |
 | Red (test fail) | 該当テストファイル名を提示、`/run-tests <scope>` で再現 |
 | Red (build error) | エラーログを示してユーザーに方針確認 |
-| Red (flake) | `gh run rerun <run-id> --failed` を提示 (ユーザー確認後実行) |
+| Red (flake) / Cancelled | フェーズ 4 の再実行の手順を提示 (run が completed になってから `gh run rerun <run-id> --failed`、 HTTP 500 なら REST API。 ユーザー確認後実行) |
 | Red (contract drift) | `/check-pua` `/check-loanword` 等の該当 skill を提示 |
 | Pending | `/loop /watch-pr <PR>` で継続監視 (auto-safe は次回 iteration でも走る) |
 
@@ -211,13 +238,12 @@ CI + review thread を両方確認。 終了条件:
 | All green + Unresolved 0 | ユーザーに完了通知して `/loop` を終了 |
 | All green + Unresolved ≥ 1 | フェーズ 5.5 で `/reply-review --auto-safe` を chain 起動。 SAFE 系は自動 reply + resolve、 残った REVIEW 系を user に提示して `/loop` を終了 |
 | Red (本物) | 失敗分析を表示して `/loop` を終了 (人間判断が必要) |
-| Red (flake のみ) | `gh run rerun --failed` を提案 (確認後実行)、 ループは継続 |
+| Red (flake のみ) / Cancelled | フェーズ 4 の再実行の手順を提案 (確認後実行)、 ループは継続。 cancel が残るあいだは完了通知しない |
 | Pending | 次の polling 間隔まで sleep (自動 pace は CI 状況で 4-20 分、 cache TTL の都合で IN_PROGRESS 多い時は `delaySeconds=270`、 落ち着いた状態なら `1200`+)。 各 iteration でも review thread の auto-safe chain は走る |
 
 SAFE 系 review thread の自動 reply + resolve は本 skill のフェーズ 5.5 で行う。
-REVIEW-human / REVIEW-copilot-blocker は memory `feedback_pr_body_over_comments` /
-`feedback_merge_caution` 遵守のため user 判断に委ね、 修正後にユーザが明示的に
-`/reply-review <PR>` を起動する形。
+REVIEW-stale / REVIEW-human / REVIEW-copilot-blocker は、 指摘が本当に直ったかを人が見る必要があるため
+user 判断に委ね、 修正後にユーザが明示的に `/reply-review <PR>` を起動する形。
 
 ## 注意事項
 
@@ -225,10 +251,11 @@ REVIEW-human / REVIEW-copilot-blocker は memory `feedback_pr_body_over_comments
 - **rate limit**: GitHub API は 5000 req/hour、 ポーリング間隔を 1 分未満にしない
 - **silent skip**: cancelled+skipped が連続 3 以上は path filter による意図的 skip かもしれないが、 PR #419 事例のように baseline が silent に skip されることがあるので警告
 - **失敗ログ取得失敗時**: `gh run view` が 404 を返す場合 (job がまだ完了していない等) はスキップ
-- **merge は user-only**: 本 skill から `gh pr merge` を実行することは禁止 (memory `feedback_merge_caution` に従う)
-- **review reply は SAFE 系のみ自動**: フェーズ 5.5 で `/reply-review --auto-safe` を chain 起動。 SAFE-stale / SAFE-copilot-style だけ自動 reply + resolve。 REVIEW-human / REVIEW-copilot-blocker は user 判断のため `/reply-review <PR>` 明示起動を待つ
-- **自動コード修正は行わない**: review 指摘で「コードを直す」 必要があるものは user 判断。 stale (既に修正済) / Copilot ノイズ (style 提案) のみ自動 reply で完結
-- **Copilot stale 検出**: review コメント以降に同 file が更新済なら `stale` フラグ付き提示 (memory `feedback_copilot_stale_review`)。 自動 reply の core ロジック
+- **cancel は緑ではない**: cancelled ≥ 1 なら all green と報告しない。 runner=null の cancel は Flake として再実行を提案する
+- **merge は user-only**: 本 skill から `gh pr merge` を実行することは禁止。 merge するかどうかはユーザーが決める (auto-merge も使わない)
+- **review reply は SAFE 系のみ自動**: フェーズ 5.5 で `/reply-review --auto-safe` を chain 起動。 SAFE-stale / SAFE-copilot-style (どちらも Copilot の style 指摘) だけ自動 reply + resolve。 REVIEW-stale / REVIEW-human / REVIEW-copilot-blocker は user 判断のため `/reply-review <PR>` 明示起動を待つ
+- **自動コード修正は行わない**: review 指摘で「コードを直す」 必要があるものは user 判断。 Copilot の style 指摘 (stale のものを含む) のみ自動 reply で完結
+- **stale 検出**: review コメント以降に同 file が更新済なら `stale` フラグ付きで提示する (Copilot は修正前の commit を指したまま指摘を残すことがある)。 stale を理由に自動で閉じるのは Copilot の style 指摘だけ
 
 ## 使用例
 

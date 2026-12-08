@@ -2,7 +2,7 @@
 name: check-loanword
 description: ZH-EN code-switching loanword の同期と forward-compat を 1 コマンドで検査。`docs/spec/loanword-mirrors.toml` に定義された runtime 10 mirror と fixture 8 mirror を確認する。
 disable-model-invocation: false
-allowed-tools: Bash(python *) Bash(uv run *) Bash(cargo test *) Bash(go test *) Bash(node *) Bash(dotnet test *) Bash(git diff *) Bash(git status *)
+allowed-tools: Bash(python *) Bash(uv run *) Bash(cargo test *) Bash(go test *) Bash(node *) Bash(dotnet test *) Bash(git diff *) Bash(git status *) Bash(gh pr checks *)
 ---
 
 # ZH-EN Loanword Consistency Check
@@ -78,20 +78,24 @@ cd src/csharp && dotnet test --filter "FullyQualifiedName~Loader_AcceptsUnknownF
 node --test src/wasm/g2p/test/test-chinese-zh-en.js  # forward-compat assertion 含む
 ```
 
-### 5. CI workflow が green か確認
+### 5. CI の check が green か確認
+
+PR の check を表示名で探す。 workflow の定義を表示するコマンドでは run の結果は見えない。 また `json-sync` は job の id で、 check としては表示されない。 表示名は `zh_en_loanword.json copies match Python source (<os>)` (OS ごとに 1 件):
 
 ```bash
-gh workflow view "ZH-EN Loanword Sync Gate" --branch <branch>
+# PR_NUM = PR 番号 (省略すると現在ブランチの PR)
+gh pr checks "$PR_NUM" --json name,bucket \
+  --jq '.[] | select(.name | test("zh_en_loanword\\.json copies match Python source|Schema v2 forward-compat|check_loanword_consistency\\.py self-check")) | "\(.bucket)\t\(.name)"'
 ```
 
-`json-sync` job (5 分以内) が PASS していれば OK。
+全行の bucket が `pass` なら OK。 1 行も出ないときは、 path filter に当たらず workflow が走っていない (loanword の JSON や mirror を変えていない PR)。 `cancel` が出たら緑ではないので、 再実行する (手順は `/watch-pr` のフェーズ 4)。
 
 ## 確認すべき事項
 
 - [ ] `python scripts/check_loanword_consistency.py` が `OK All 17 mirror(s) in sync across 2 group(s)` を返す
 - [ ] schema validation でエラーなし
 - [ ] spec に定義された各 runtime の forward-compat loader test が PASS
-- [ ] CI workflow `ZH-EN Loanword Sync Gate / json-sync` が green
+- [ ] CI の check `zh_en_loanword.json copies match Python source (<os>)` (workflow `ZH-EN Loanword Sync Gate`、 job id `json-sync`) が全 OS で pass
 - [ ] `git diff src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json` が意図した変更のみ
 - [ ] PR description に "loanword JSON updated, mirrors auto-synced via `--fix`" を明記
 
