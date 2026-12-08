@@ -2,8 +2,9 @@
 #
 # This file is the source-of-truth for every label that CI configuration
 # names. `scripts/check_label_references.py` fails the build when
-# `.github/dependabot.yml` or a workflow references a label that is not
-# declared below. Labels created ad hoc for
+# `.github/dependabot.yml`, a workflow (`actions/stale` inputs, `gh issue|pr`
+# `--label` / `--add-label` / `--remove-label`) or an `.github/ISSUE_TEMPLATE`
+# `labels:` entry references a label that is not declared below. Labels created ad hoc for
 # human triage do not have to appear here; labels that automation depends on
 # do, because a reference to a label nobody created is not an error GitHub
 # reports anywhere useful — Dependabot just comments and moves on, `gh issue
@@ -95,4 +96,73 @@
   color: "D876E3"
   description: >-
     Awaiting maintainer triage. Applied automatically to incoming security
-    issues.
+    issues and by the G2P / runtime-parity issue templates.
+
+# --- Scheduled monitors: `gh issue create --label` on detection -------------
+# A missing label makes `gh issue create` exit non-zero ("label not found"),
+# so the notification is lost exactly when there is something to report
+# (Issue #1045).
+
+- name: action-sha-drift
+  color: "FBCA04"
+  description: >-
+    A pinned GitHub Action SHA drifted from its baseline. Opened by
+    action-sha-drift.yml.
+
+- name: rekor-verify-failure
+  color: "B60205"
+  description: >-
+    Sigstore / Rekor verification of a release artifact failed. Opened by
+    rekor-verify.yml.
+
+- name: release-verify-failure
+  color: "B60205"
+  description: Release Artifact Verification が検出した公開成果物の不整合
+
+- name: cli-help-drift
+  color: "FBCA04"
+  description: CLI help text drift detected across runtimes
+
+- name: security:typosquatting
+  color: "B60205"
+  description: >-
+    A package name close to piper-plus appeared on a public registry. Opened by
+    typosquatting-watch.yml.
+
+# --- Issue templates (.github/ISSUE_TEMPLATE/*.yml `labels:`) ----------------
+# GitHub silently drops a template label that does not exist, so the issue is
+# filed unlabelled instead of failing.
+
+- name: bug
+  color: "D73A4A"
+  description: Something isn't working
+
+- name: enhancement
+  color: "A2EEEF"
+  description: New feature or request
+
+- name: g2p
+  color: "1D76DB"
+  description: >-
+    Grapheme-to-phoneme (text to phoneme) conversion in any runtime.
+
+- name: language-support
+  color: "5319E7"
+  description: >-
+    A language-specific G2P bug or a request for a new language.
+
+- name: parity
+  color: "C5DEF5"
+  description: >-
+    Runtimes disagree (Python / Rust / Go / C# / WASM / C++ / Kotlin / Swift).
+
+- name: model-request
+  color: "0E8A16"
+  description: >-
+    Request for a new pretrained voice or model.
+
+- name: model-submission
+  color: "C2E0C6"
+  description: >-
+    Submission of a community-trained voice or model (see
+    CONTRIBUTING_MODELS.md).

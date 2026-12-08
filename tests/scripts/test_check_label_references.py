@@ -6,6 +6,12 @@ ecosystems, `security-issue-routing.yml` ran `gh issue edit --add-label
 "needs-triage,roadmap"` under `set -e`, and `actions/stale` was told to exempt
 `help-wanted` while the repository label is `help wanted`. Nothing checked any
 of it, so all five recent Dependabot PRs shipped with zero labels.
+
+Issue #1045 widened the scan: `gh issue create --label action-sha-drift`
+(and two more notification workflows) named labels nobody had created, and
+five ISSUE_TEMPLATE `labels:` entries did too. The gate only read
+`--add-label` / `--remove-label`, so it reported 43 OK while the drift
+notification would have died with "label not found".
 """
 
 from __future__ import annotations
@@ -70,6 +76,94 @@ jobs:
           gh issue edit "${ISSUE_NUMBER}" --add-label "alpha,undeclared-three"
 """
 
+# Issue #1045: `gh issue create --label` in a notification step, spread over
+# backslash-continued lines, in every quoting style gh accepts.
+GH_CREATE_WORKFLOW = """\
+name: notify
+jobs:
+  notify:
+    steps:
+      - run: |
+          gh issue create \\
+            --label create-plain \\
+            --title "[drift] detected" \\
+            --body-file /tmp/report.md
+      - run: |
+          gh issue create --title t --label "create-dq-a,create-dq-b" --body b
+          gh pr create --label 'create-sq' --title t --body b
+          gh pr edit 1 --label=create-eq
+          gh issue create -l create-short --title t --body b
+          gh issue list --label alpha --state open
+          gh issue create --label "${DYNAMIC_LABEL}" --title t --body b
+"""
+
+# `--label` on anything that is not `gh issue|pr` is not a GitHub label.
+DOCKER_CLI_WORKFLOW = """\
+name: docker-cli
+jobs:
+  build:
+    steps:
+      - run: |
+          docker build --label org.opencontainers.image.source=x .
+          ls -l /tmp
+"""
+
+TEMPLATE_FLOW = """\
+name: G2P issue
+description: d
+labels: ["alpha", "tmpl-flow-a", 'tmpl-flow-b']
+body: []
+"""
+
+TEMPLATE_BLOCK = """\
+name: Parity issue
+description: d
+labels:
+  - alpha
+  - "tmpl-block"
+body:
+  - type: textarea
+    attributes:
+      label: Not a GitHub label
+"""
+
+TEMPLATE_STRING = """\
+name: Model request
+description: d
+labels: tmpl-str-a, tmpl-str-b
+body: []
+"""
+
+TEMPLATE_MARKDOWN = """\
+---
+name: Legacy markdown template
+about: d
+labels: tmpl-md
+---
+
+labels: not-frontmatter
+"""
+
+TEMPLATE_CONFIG = """\
+blank_issues_enabled: false
+contact_links: []
+"""
+
+
+def _refs(mod, root: Path) -> dict[str, list[str]]:
+    """Return {label: [source:line, ...]} collected under `root`."""
+    saved = _point_at(mod, root)
+    try:
+        refs = mod.collect_references()
+    finally:
+        for name, value in saved.items():
+            setattr(mod, name, value)
+    out: dict[str, list[str]] = {}
+    for label, source, line in refs:
+        out.setdefault(label, []).append(f"{source}:{line}")
+    return out
+
+
 @pytest.fixture(scope="module")
 def mod():
     # Ensure platform_utils is importable from scripts/
@@ -97,6 +191,7 @@ def _build(root: Path, **overrides) -> None:
     for rel, content in files.items():
         if content is None:
             continue
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(content, encoding="utf-8")
 
 
@@ -109,12 +204,15 @@ def _point_at(mod, root: Path):
             "LABELS_YML",
             "DEPENDABOT_YML",
             "WORKFLOWS_DIR",
+            "ISSUE_TEMPLATE_DIR",
         )
+        if hasattr(mod, name)
     }
     mod.REPO_ROOT = root
     mod.LABELS_YML = root / ".github" / "labels.yml"
     mod.DEPENDABOT_YML = root / ".github" / "dependabot.yml"
     mod.WORKFLOWS_DIR = root / ".github" / "workflows"
+    mod.ISSUE_TEMPLATE_DIR = root / ".github" / "ISSUE_TEMPLATE"
     return saved
 
 
@@ -211,3 +309,124 @@ def test_real_repo_passes(mod, capsys):
     """The checked-in config must satisfy its own gate."""
     assert mod.main([]) == 0
     assert "OK every referenced label is declared" in capsys.readouterr().out
+
+
+# --- Issue #1045: gh --label and ISSUE_TEMPLATE labels -----------------------
+
+
+def test_gh_issue_create_label_is_collected(mod, tmp_path):
+    """`gh issue create --label x` over continued lines, with its line."""
+    _build(tmp_path, **{".github/workflows/notify.yml": GH_CREATE_WORKFLOW})
+    refs = _refs(mod, tmp_path)
+    assert refs.get("create-plain") == [".github/workflows/notify.yml:7"]
+
+
+def test_gh_label_flag_quoting_forms(mod, tmp_path):
+    """Double / single quotes, `=`, comma lists and `-l` all count."""
+    _build(tmp_path, **{".github/workflows/notify.yml": GH_CREATE_WORKFLOW})
+    refs = _refs(mod, tmp_path)
+    for label in (
+        "create-dq-a",
+        "create-dq-b",
+        "create-sq",
+        "create-eq",
+        "create-short",
+    ):
+        assert label in refs, label
+    # `gh issue list --label` reads labels too; an unknown one is a typo.
+    assert ".github/workflows/notify.yml:15" in refs.get("alpha", [])
+    # An unquoted value ends at whitespace: the next flag is not a label.
+    assert not any(r.startswith("--") or " " in r.strip() for r in refs if r != "help wanted")
+    assert not any("\\" in r for r in refs)
+    # Runtime-computed labels cannot be checked offline.
+    assert not any("$" in r for r in refs)
+
+
+def test_label_flag_outside_gh_is_ignored(mod, tmp_path):
+    """`docker build --label` is OCI metadata; `ls -l` is not a flag value."""
+    _build(tmp_path, **{".github/workflows/docker-cli.yml": DOCKER_CLI_WORKFLOW})
+    refs = _refs(mod, tmp_path)
+    assert not any(r.startswith("org.opencontainers") for r in refs)
+    assert "/tmp" not in refs
+
+
+def test_undeclared_gh_create_label_fails(mod, tmp_path, capsys):
+    """The #1045 shape end to end: the gate must exit 1 and name the site."""
+    declared = LABELS_YML + "".join(
+        f'\n- name: {name}\n  color: "112233"\n  description: d\n'
+        for name in ("undeclared-one", "undeclared-two", "undeclared-three")
+    )
+    workflow = (
+        "jobs:\n  n:\n    steps:\n      - run: |\n"
+        "          gh issue create \\\n"
+        "            --label action-sha-drift \\\n"
+        "            --title t --body-file r.md\n"
+    )
+    _build(
+        tmp_path,
+        **{
+            ".github/labels.yml": declared,
+            ".github/workflows/action-sha-drift.yml": workflow,
+        },
+    )
+    assert _run(mod, tmp_path) == 1
+    err = capsys.readouterr().err
+    assert "'action-sha-drift'" in err
+    assert ".github/workflows/action-sha-drift.yml:6" in err
+
+
+def test_issue_template_labels_are_collected(mod, tmp_path):
+    """Flow list, block list, comma string and markdown front matter."""
+    _build(
+        tmp_path,
+        **{
+            ".github/ISSUE_TEMPLATE/g2p.yml": TEMPLATE_FLOW,
+            ".github/ISSUE_TEMPLATE/parity.yaml": TEMPLATE_BLOCK,
+            ".github/ISSUE_TEMPLATE/model.yml": TEMPLATE_STRING,
+            ".github/ISSUE_TEMPLATE/legacy.md": TEMPLATE_MARKDOWN,
+            ".github/ISSUE_TEMPLATE/config.yml": TEMPLATE_CONFIG,
+        },
+    )
+    refs = _refs(mod, tmp_path)
+    assert refs.get("tmpl-flow-a") == [".github/ISSUE_TEMPLATE/g2p.yml:3"]
+    assert refs.get("tmpl-flow-b") == [".github/ISSUE_TEMPLATE/g2p.yml:3"]
+    assert refs.get("tmpl-block") == [".github/ISSUE_TEMPLATE/parity.yaml:5"]
+    assert refs.get("tmpl-str-a") == [".github/ISSUE_TEMPLATE/model.yml:3"]
+    assert refs.get("tmpl-str-b") == [".github/ISSUE_TEMPLATE/model.yml:3"]
+    assert refs.get("tmpl-md") == [".github/ISSUE_TEMPLATE/legacy.md:4"]
+    # A form field's `label:` and markdown body text are not GitHub labels.
+    assert "Not a GitHub label" not in refs
+    assert "not-frontmatter" not in refs
+
+
+def test_undeclared_issue_template_label_fails(mod, tmp_path, capsys):
+    declared = LABELS_YML + "".join(
+        f'\n- name: {name}\n  color: "112233"\n  description: d\n'
+        for name in ("undeclared-one", "undeclared-two", "undeclared-three")
+    )
+    _build(
+        tmp_path,
+        **{
+            ".github/labels.yml": declared,
+            ".github/ISSUE_TEMPLATE/model-request.yml": (
+                'name: m\ndescription: d\nlabels: ["model-request"]\nbody: []\n'
+            ),
+        },
+    )
+    assert _run(mod, tmp_path) == 1
+    err = capsys.readouterr().err
+    assert "'model-request'" in err
+    assert ".github/ISSUE_TEMPLATE/model-request.yml:3" in err
+
+
+def test_real_repo_scans_gh_label_and_templates(mod):
+    """The real scan must cover the sites #1045 found unchecked."""
+    refs = {label for label, _src, _line in mod.collect_references()}
+    for label in (
+        "action-sha-drift",
+        "rekor-verify-failure",
+        "security:typosquatting",
+        "model-request",
+        "parity",
+    ):
+        assert label in refs, label
