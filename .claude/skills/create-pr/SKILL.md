@@ -158,8 +158,17 @@ PR 作成後、 CI を完了まで監視する。 **`/watch-pr` skill は呼ば�
 RUN_ID=$(printf '%s\n' "$LINK" | sed -E 's#.*/actions/runs/([0-9]+).*#\1#')
 # 一時的な失敗 (再実行で直る) の signature。 watch-pr / watch-ci-patterns と同じ文字列を使う
 FLAKE_RE='could not resolve plugin artifact|Could not resolve|plugins\.gradle\.org|The job was not acquired by Runner|timed out|timeout|connection reset|connection refused|rate limit|TLS handshake|ECONNRESET|ETIMEDOUT|502 Bad Gateway|503 Service Unavailable'
-{ gh run view "$RUN_ID" --log-failed 2>&1 | tail -n 200; gh run view "$RUN_ID" 2>&1; } > "/tmp/run_$RUN_ID.log"
-grep -Eio "$FLAKE_RE" "/tmp/run_$RUN_ID.log" | head -n 1
+# テストの失敗の signature (大文字小文字を区別する)。 素の `FAILED` は使わない:
+# Gradle は取得失敗でも必ず `BUILD FAILED` を出すので、 一時的な失敗まで TEST になる
+TEST_FAIL_RE='FAILED .*::|FAILED.*test_|--- FAIL:|panicked at|test result: FAILED| > .+ FAILED|There were failing tests|AssertionError|Failed!  - Failed:'
+LOG="${TMPDIR:-/tmp}/run_$RUN_ID.log"
+{ gh run view "$RUN_ID" --log-failed 2>&1 | tail -n 200; gh run view "$RUN_ID" 2>&1; } > "$LOG"
+# テストの失敗が 1 つでもあれば TEST (再実行で流さない)。 なければ FLAKE_RE を見る
+if grep -Eq "$TEST_FAIL_RE" "$LOG"; then
+  grep -E "$TEST_FAIL_RE" "$LOG" | head -n 5 | sed 's/^/TEST: /'
+elif grep -Eiq "$FLAKE_RE" "$LOG"; then
+  echo "FLAKE: $(grep -Eio "$FLAKE_RE" "$LOG" | head -n 1)"
+fi
 # cancel の job: runner_name が null なら runner が割り当てられないまま cancel された (flake)
 gh api --paginate "repos/ayutaz/piper-plus/actions/runs/$RUN_ID/jobs?per_page=100" \
   --jq '.jobs[] | select(.conclusion == "cancelled") | "\(.name)\trunner=\(.runner_name // "null")"'
@@ -168,7 +177,7 @@ gh api --paginate "repos/ayutaz/piper-plus/actions/runs/$RUN_ID/jobs?per_page=10
 | 分類 | signature | 推奨アクション |
 |------|-----------|---------------|
 | format drift | `ruff` `cargo fmt` `gofmt` `clippy` 系 | `pre-commit run --all-files` で修復 |
-| test fail | `FAILED` `assert` `panicked` | テスト名を抽出して提示 |
+| test fail | `TEST_FAIL_RE` に当たる (pytest `FAILED <path>::`、 Go `--- FAIL:`、 Rust `panicked at` / `test result: FAILED`、 Gradle `<Class> > <test> FAILED` / `There were failing tests`、 `AssertionError`、 dotnet `Failed!  - Failed:`)。 Gradle の `BUILD FAILED` / `FAILURE: Build failed` は取得失敗でも出るので test fail の signature ではない | テスト名を抽出して提示 |
 | build error | `error[E` `cannot find` | ログ提示、 user 方針確認 |
 | flake (一時的な失敗) | `FLAKE_RE` に当たる (Gradle の plugin / 依存の取得失敗 `could not resolve plugin artifact` `Could not resolve` `plugins.gradle.org`、 `The job was not acquired by Runner`、 timeout / network / rate limit)、 または runner=null の cancel | 5.5 の手順で再実行を提案 |
 | cancel (runner あり) | `runner=<name>` の cancel (手動 cancel・concurrency・timeout) | ログで原因を確かめ、 一時的なら 5.5 で再実行を提案 |
@@ -176,7 +185,7 @@ gh api --paginate "repos/ayutaz/piper-plus/actions/runs/$RUN_ID/jobs?per_page=10
 | PR 本文 (`pr-body-validate`) | `Missing required section` `section is empty` `must have exactly 1 box` `must have at least 1 box` | フェーズ 2 に戻り本文修正 → `gh pr edit --body-file` |
 | PR title (`pr-title-check`) | `PR title does NOT match Conventional Commits` | `gh pr edit <PR> --title "<type>(<scope>): ..."` |
 
-`FLAKE_RE` と test fail / build error の signature が同時に出たら、 flake にしない (本物の失敗を再実行で流さない)。 再実行しても同じ signature で落ちたら flake ではない (Gradle の `Could not resolve` は、 存在しない version を指定したときにも出る)。
+上の block は、 `TEST_FAIL_RE` に当たれば `TEST:`、 当たらずに `FLAKE_RE` に当たれば `FLAKE:` を出す。 `FLAKE:` でも build error の signature が出ていたら flake にしない (本物の失敗を再実行で流さない)。 再実行しても同じ signature で落ちたら flake ではない (Gradle の `Could not resolve` は、 存在しない version を指定したときにも出る)。
 
 分類結果と推奨アクションを user に提示。 format drift / PR 本文 / PR title は本 skill で修正→push (本文・title は `gh pr edit`) まで実施してよい。 test/build error は user 判断。
 

@@ -26,6 +26,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -68,9 +69,53 @@ REAL_TEST_FAILURE_LOG = """\
 FAILED src/python/tests/test_freeze_dp.py::test_dp_frozen - AssertionError: assert 3 == 0
 =================== 1 failed, 211 passed in 41.20s ===================
 """
+# Gradle prints `BUILD FAILED` for every failure, including a transient
+# download failure, so `BUILD FAILED` alone must not count as a test failure.
+GRADLE_NETWORK_BUILD_FAILED_LOG = """\
+FAILURE: Build failed with an exception.
 
-FENCE_RE = re.compile(r"^```bash\n(.*?)^```", re.M | re.S)
+* What went wrong:
+Could not resolve all files for configuration ':piper-plus-g2p:debugCompileClasspath'.
+> Could not resolve org.jetbrains.kotlin:kotlin-stdlib:2.0.21.
+   > Could not GET 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.0.21/kotlin-stdlib-2.0.21.pom'.
+      > Connect timed out
+
+BUILD FAILED in 1m 12s
+"""
+# A real Kotlin test failure whose message also matches FLAKE_RE ("timed out"):
+# the test failure wins, so it must not be re-run as a flake.
+GRADLE_TEST_FAILURE_LOG = """\
+> Task :piper-plus-g2p:testDebugUnitTest
+
+com.piperplus.g2p.ModelDownloadTest > rejectsUnreachableHost FAILED
+    java.lang.AssertionError: expected ConnectException, but the request timed out
+        at com.piperplus.g2p.ModelDownloadTest.rejectsUnreachableHost(ModelDownloadTest.kt:42)
+
+12 tests completed, 1 failed
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':piper-plus-g2p:testDebugUnitTest'.
+> There were failing tests. See the report at: file:///home/runner/work/piper-plus/build/reports/tests/testDebugUnitTest/index.html
+
+BUILD FAILED in 2m 3s
+"""
+TRANSIENT_LOGS = {
+    "gradle-plugin": GRADLE_PLUGIN_LOG,
+    "gradle-dependency": GRADLE_DEPENDENCY_LOG,
+    "gradle-network-build-failed": GRADLE_NETWORK_BUILD_FAILED_LOG,
+    "runner-not-acquired": RUNNER_NOT_ACQUIRED_LOG,
+}
+TEST_FAILURE_LOGS = {
+    "pytest": REAL_TEST_FAILURE_LOG,
+    "gradle-test-and-build-failed": GRADLE_TEST_FAILURE_LOG,
+}
+
+# Fences may be indented inside a list item.
+FENCE_RE = re.compile(r"^[ \t]*```bash\n(.*?)^[ \t]*```", re.M | re.S)
 FLAKE_RE_LINE = re.compile(r"^\s*FLAKE_RE='([^']*)'$", re.M)
+TEST_FAIL_RE_LINE = re.compile(r"^\s*TEST_FAIL_RE='([^']*)'$", re.M)
 MEMORY_NAME_RE = re.compile(r"\bfeedback_[a-z0-9_]+")
 # bash 4+ only constructs; macOS /bin/bash is 3.2.
 BASH4_ONLY_RE = re.compile(
@@ -89,7 +134,7 @@ def skill_text(name: str) -> str:
 
 
 def bash_blocks(name: str) -> list[str]:
-    return FENCE_RE.findall(skill_text(name))
+    return [textwrap.dedent(block) for block in FENCE_RE.findall(skill_text(name))]
 
 
 def section(text: str, heading: str) -> str:
@@ -109,29 +154,38 @@ def section(text: str, heading: str) -> str:
     return "".join(out)
 
 
-def classifier_block() -> str:
-    """The bash block of watch-ci-patterns that classifies a failed run's log."""
-    body = section(skill_text("watch-ci-patterns"), "## フェーズ 4")
-    blocks = FENCE_RE.findall(body)
-    assert blocks, "watch-ci-patterns フェーズ 4 has no bash block"
+def classifier_block(name: str) -> str:
+    """The bash block of a CI skill that classifies a failed run's log."""
+    blocks = [b for b in bash_blocks(name) if "FLAKE_RE=" in b]
+    assert blocks, f"{name} has no bash block that sets FLAKE_RE"
     return blocks[0]
 
 
-def run_classifier(tmp_path: Path, log: str, bash: str = "bash") -> str:
-    """Run the classifier block with a fake ``gh`` that prints ``log``."""
+def run_classifier(
+    tmp_path: Path, log: str, bash: str = "bash", name: str = "watch-ci-patterns"
+) -> str:
+    """Run a skill's classifier block with a fake ``gh``.
+
+    ``gh run view`` prints ``log``; any other ``gh`` call (the jobs API)
+    prints nothing.
+    """
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     log_file = tmp_path / "sample.log"
     log_file.write_text(log, encoding="utf-8")
     gh = fake_bin / "gh"
-    gh.write_text(f'#!/bin/sh\ncat "{log_file}"\n', encoding="utf-8")
+    gh.write_text(
+        f'#!/bin/sh\n[ "$1 $2" = "run view" ] && cat "{log_file}"\nexit 0\n',
+        encoding="utf-8",
+    )
     gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
     env = dict(os.environ)
     env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
     env["RUN_ID"] = "4242"
+    env["LINK"] = "https://github.com/ayutaz/piper-plus/actions/runs/4242/job/1"
     env["TMPDIR"] = str(tmp_path)
     result = subprocess.run(
-        [bash, "-c", classifier_block()],
+        [bash, "-c", classifier_block(name)],
         capture_output=True,
         text=True,
         env=env,
@@ -146,29 +200,30 @@ def run_classifier(tmp_path: Path, log: str, bash: str = "bash") -> str:
 
 
 @needs_posix_bash
-@pytest.mark.parametrize(
-    "log",
-    [GRADLE_PLUGIN_LOG, GRADLE_DEPENDENCY_LOG, RUNNER_NOT_ACQUIRED_LOG],
-    ids=["gradle-plugin", "gradle-dependency", "runner-not-acquired"],
-)
-def test_classifier_labels_transient_failures_as_flake(tmp_path, log):
-    out = run_classifier(tmp_path, log)
+@pytest.mark.parametrize("name", CI_SKILLS)
+@pytest.mark.parametrize("log", TRANSIENT_LOGS.values(), ids=TRANSIENT_LOGS.keys())
+def test_classifier_labels_transient_failures_as_flake(tmp_path, name, log):
+    out = run_classifier(tmp_path, log, name=name)
     assert re.search(r"^FLAKE\b", out, re.M), out
+    assert not re.search(r"^TEST\b", out, re.M), out
 
 
 @needs_posix_bash
-def test_classifier_does_not_call_a_real_test_failure_flake(tmp_path):
-    out = run_classifier(tmp_path, REAL_TEST_FAILURE_LOG)
+@pytest.mark.parametrize("name", CI_SKILLS)
+@pytest.mark.parametrize("log", TEST_FAILURE_LOGS.values(), ids=TEST_FAILURE_LOGS.keys())
+def test_classifier_does_not_call_a_real_test_failure_flake(tmp_path, name, log):
+    out = run_classifier(tmp_path, log, name=name)
+    assert re.search(r"^TEST\b", out, re.M), out
     assert not re.search(r"^FLAKE\b", out, re.M), out
-    assert "test_freeze_dp" in out, out
 
 
 @pytest.mark.skipif(
     ON_WINDOWS or not Path("/bin/bash").exists(), reason="needs /bin/bash"
 )
-def test_classifier_runs_on_bin_bash(tmp_path):
+@pytest.mark.parametrize("name", CI_SKILLS)
+def test_classifier_runs_on_bin_bash(tmp_path, name):
     """macOS /bin/bash is 3.2; the classifier must work there too."""
-    out = run_classifier(tmp_path, GRADLE_PLUGIN_LOG, bash="/bin/bash")
+    out = run_classifier(tmp_path, GRADLE_PLUGIN_LOG, bash="/bin/bash", name=name)
     assert re.search(r"^FLAKE\b", out, re.M), out
 
 
@@ -180,9 +235,24 @@ def test_ci_skills_share_one_transient_signature():
         found[name] = lines[0]
     assert len(set(found.values())) == 1, found
     signature = re.compile(next(iter(found.values())), re.I)
-    for log in (GRADLE_PLUGIN_LOG, GRADLE_DEPENDENCY_LOG, RUNNER_NOT_ACQUIRED_LOG):
+    for log in TRANSIENT_LOGS.values():
         assert signature.search(log), log
     assert not signature.search(REAL_TEST_FAILURE_LOG)
+
+
+def test_ci_skills_share_one_test_failure_signature():
+    """Bare ``FAILED`` would match Gradle's ``BUILD FAILED`` on every failure."""
+    found = {}
+    for name in CI_SKILLS:
+        lines = TEST_FAIL_RE_LINE.findall(skill_text(name))
+        assert len(lines) == 1, f"{name}: expected one TEST_FAIL_RE='...' line"
+        found[name] = lines[0]
+    assert len(set(found.values())) == 1, found
+    signature = re.compile(next(iter(found.values())), re.M)
+    for log in TEST_FAILURE_LOGS.values():
+        assert signature.search(log), log
+    for log in TRANSIENT_LOGS.values():
+        assert not signature.search(log), log
 
 
 # --- bash syntax and bash 3.2 compatibility ----------------------------------

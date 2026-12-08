@@ -108,21 +108,30 @@ Total: <total> checks
    RUN_ID=$(printf '%s\n' "$LINK" | sed -E 's#.*/actions/runs/([0-9]+).*#\1#')
    # 一時的な失敗 (再実行で直る) の signature。 create-pr / watch-ci-patterns と同じ文字列を使う
    FLAKE_RE='could not resolve plugin artifact|Could not resolve|plugins\.gradle\.org|The job was not acquired by Runner|timed out|timeout|connection reset|connection refused|rate limit|TLS handshake|ECONNRESET|ETIMEDOUT|502 Bad Gateway|503 Service Unavailable'
-   { gh run view "$RUN_ID" --log-failed 2>&1 | tail -n 200; gh run view "$RUN_ID" 2>&1; } > "/tmp/run_$RUN_ID.log"
-   grep -Eio "$FLAKE_RE" "/tmp/run_$RUN_ID.log" | head -n 1
+   # テストの失敗の signature (大文字小文字を区別する)。 素の `FAILED` は使わない:
+   # Gradle は取得失敗でも必ず `BUILD FAILED` を出すので、 一時的な失敗まで TEST になる
+   TEST_FAIL_RE='FAILED .*::|FAILED.*test_|--- FAIL:|panicked at|test result: FAILED| > .+ FAILED|There were failing tests|AssertionError|Failed!  - Failed:'
+   LOG="${TMPDIR:-/tmp}/run_$RUN_ID.log"
+   { gh run view "$RUN_ID" --log-failed 2>&1 | tail -n 200; gh run view "$RUN_ID" 2>&1; } > "$LOG"
+   # テストの失敗が 1 つでもあれば TEST (再実行で流さない)。 なければ FLAKE_RE を見る
+   if grep -Eq "$TEST_FAIL_RE" "$LOG"; then
+     grep -E "$TEST_FAIL_RE" "$LOG" | head -n 5 | sed 's/^/TEST: /'
+   elif grep -Eiq "$FLAKE_RE" "$LOG"; then
+     echo "FLAKE: $(grep -Eio "$FLAKE_RE" "$LOG" | head -n 1)"
+   fi
    gh api --paginate "repos/ayutaz/piper-plus/actions/runs/$RUN_ID/jobs?per_page=100" \
      --jq '.jobs[] | select(.conclusion == "cancelled") | "\(.name)\trunner=\(.runner_name // "null")"'
    ```
 
 4. ログを以下の pattern で分類:
    - **Format drift**: `ruff` `cargo fmt` `gofmt` `dotnet format` `clippy` 系のエラー → ローカル `pre-commit run --all-files` で修復可能
-   - **Test fail**: `FAILED` `assert` `panicked` `expected` 系 → どのテストかを抽出
+   - **Test fail**: `TEST_FAIL_RE` に当たる (pytest `FAILED <path>::`、 Go `--- FAIL:`、 Rust `panicked at` / `test result: FAILED`、 Gradle `<Class> > <test> FAILED` / `There were failing tests`、 `AssertionError`、 dotnet `Failed!  - Failed:`) → どのテストかを抽出。 Gradle の `BUILD FAILED` / `FAILURE: Build failed` は取得失敗でも出るので Test fail の signature ではない
    - **Build error**: `error[E0` `cannot find` `undefined reference` 系 → コンパイルエラー
    - **Flake** (一時的な失敗): `FLAKE_RE` に当たる (Gradle の plugin / 依存の取得失敗 `could not resolve plugin artifact` `Could not resolve` `plugins.gradle.org`、 `The job was not acquired by Runner`、 timeout / network / rate limit)、 または runner=null の cancel → 下の手順で再実行を提案
    - **Cancel (runner あり)**: 手動 cancel・concurrency・timeout のどれか → ログで原因を確かめる
    - **Contract drift**: `MISMATCH` `OUT OF SYNC` `byte-for-byte` 系 → 該当 `check-*` skill を案内
 
-   `FLAKE_RE` と Test fail / Build error の signature が同時に出たら Flake にしない。 再実行しても同じ signature で落ちたら Flake ではない (Gradle の `Could not resolve` は、 存在しない version を指定したときにも出る)。
+   上の block は、 `TEST_FAIL_RE` に当たれば `TEST:`、 当たらずに `FLAKE_RE` に当たれば `FLAKE:` を出す。 `FLAKE:` でも Build error の signature が出ていたら Flake にしない。 再実行しても同じ signature で落ちたら Flake ではない (Gradle の `Could not resolve` は、 存在しない version を指定したときにも出る)。
 5. 分類別に推奨アクションを提示
 
 **再実行の手順 (Flake / Cancel)** — ユーザーの了承を得てから実行する。 run が実行中 (`status` が `completed` でない) のあいだは `gh run rerun --failed` が拒否されるので、 completed になるまで待つ:

@@ -85,21 +85,27 @@ failure / cancelled の run の上位 3 件について、 失敗 step のログ
 # (3 つの skill で一致することを、 tests/scripts/ の test_pr_skill_ci_rules.py が検査する)
 FLAKE_RE='could not resolve plugin artifact|Could not resolve|plugins\.gradle\.org|The job was not acquired by Runner|timed out|timeout|connection reset|connection refused|rate limit|TLS handshake|ECONNRESET|ETIMEDOUT|502 Bad Gateway|503 Service Unavailable'
 
+# テストの失敗の signature (大文字小文字を区別する)。 素の `FAILED` は使わない:
+# Gradle は取得失敗でも必ず `BUILD FAILED` を出すので、 一時的な失敗まで TEST になる
+TEST_FAIL_RE='FAILED .*::|FAILED.*test_|--- FAIL:|panicked at|test result: FAILED| > .+ FAILED|There were failing tests|AssertionError|Failed!  - Failed:'
+
 LOG="${TMPDIR:-/tmp}/run_$RUN_ID.log"
 {
   gh run view "$RUN_ID" --log-failed 2>&1 | tail -n 200
   gh run view "$RUN_ID" 2>&1   # ANNOTATIONS を含む
 } > "$LOG"
 
-# Pattern matching (大文字小文字は区別しない)
-if grep -Eiq "$FLAKE_RE" "$LOG"; then
+# Pattern matching
+# テストの失敗が 1 つでもあれば TEST (再実行で流さない)。 なければ FLAKE_RE を見る
+if grep -Eq "$TEST_FAIL_RE" "$LOG"; then
+  grep -E "$TEST_FAIL_RE" "$LOG" | head -n 5 | sed 's/^/TEST: /'
+elif grep -Eiq "$FLAKE_RE" "$LOG"; then
   echo "FLAKE: $(grep -Eio "$FLAKE_RE" "$LOG" | head -n 1)"
 fi
 grep -Eiq "disk full|no space left" "$LOG" && echo "ENV: disk"
 grep -Eiq "qemu|exec format error|illegal instruction" "$LOG" && echo "ENV: arm64-emulation"
 grep -Eq "go\.mod|inconsistent vendoring|missing go\.sum" "$LOG" && echo "DRIFT: go.mod"
 grep -Eq "ruff|format.*drift|cargo fmt" "$LOG" && echo "DRIFT: format"
-grep -E "FAILED.*test_" "$LOG" | head -n 5   # 実 test failure 名
 ```
 
 cancelled の run は、 cancel された job に runner が付いたかを確かめる。 `runner_name` が null なら、 runner が割り当てられないまま cancel された (flake):
@@ -113,7 +119,7 @@ gh api --paginate "repos/ayutaz/piper-plus/actions/runs/$RUN_ID/jobs?per_page=10
 
 runner が付いたあとの cancel (`CANCEL: runner=...`) は、 手動の cancel・concurrency による打ち切り・timeout のどれかなので、 ログで原因を確かめてから分類する。
 
-抽出した signature を分類カテゴリに mapping。 `FLAKE` と `ENV` / `DRIFT` / test failure 名が同時に出たら、 `FLAKE` 以外を優先する (本物の失敗を再実行で流さない)。
+抽出した signature を分類カテゴリに mapping。 `TEST:` は test bug (`FLAKE:` は出ない)。 `FLAKE` と `ENV` / `DRIFT` が同時に出たら、 `FLAKE` 以外を優先する (本物の失敗を再実行で流さない)。
 
 ## フェーズ 5: report 生成
 
