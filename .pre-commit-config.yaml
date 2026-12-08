@@ -651,7 +651,7 @@ repos:
         name: Inference input contract (cross-runtime parity)
         entry: uv run --no-sync python scripts/check_inference_input_contract.py
         language: system
-        files: ^(docs/spec/inference-input-contract\.toml|scripts/check_inference_input_contract\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/(engine|inference)\.rs|src/go/piperplus/synthesize\.go|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/cpp/piper_plus\.cpp|src/python/piper_train/infer_onnx\.py|src/python/piper_train/speaker_encoder/ecapa_tdnn\.py|src/python_run/piper_plus/http_server\.py)$
+        files: ^(docs/spec/inference-input-contract\.toml|scripts/check_inference_input_contract\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/(engine|inference)\.rs|src/go/piperplus/synthesize\.go|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/python/piper_train/infer_onnx\.py|src/python/piper_train/speaker_encoder/ecapa_tdnn\.py|src/python_run/piper_plus/http_server\.py)$
         pass_filenames: false
 
       # Audio output format (sample_rate=22050 / 16-bit / mono / LE) の
@@ -661,7 +661,7 @@ repos:
         name: Audio output format contract (WAV header parity)
         entry: uv run --no-sync python scripts/check_audio_format_contract.py
         language: system
-        files: ^(docs/spec/audio-format-contract\.toml|scripts/check_audio_format_contract\.py|src/python_run/piper_plus/(voice|http_server|webui)\.py|src/rust/piper-core/src/engine\.rs|src/go/piperplus/synthesize\.go|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/cpp/piper_plus\.cpp|src/wasm/openjtalk-web/src/index\.js)$
+        files: ^(docs/spec/audio-format-contract\.toml|scripts/check_audio_format_contract\.py|src/python_run/piper_plus/(voice|http_server|webui)\.py|src/rust/piper-core/src/engine\.rs|src/go/piperplus/synthesize\.go|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/wasm/openjtalk-web/src/index\.js)$
         pass_filenames: false
 
       # ORT session warmup / threading / opt_path contract gate。 全 runtime の
@@ -671,7 +671,7 @@ repos:
         name: ORT session initialization contract
         entry: uv run --no-sync python scripts/check_ort_session_contract.py
         language: system
-        files: ^(docs/spec/ort-session-contract\.toml|scripts/check_ort_session_contract\.py|src/python/piper_train/ort_utils\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/session\.rs|src/go/piperplus/.*\.go|tests/fixtures/ort_session/contract\.json)$
+        files: ^(docs/spec/ort-session-contract\.toml|scripts/check_ort_session_contract\.py|src/python/piper_train/ort_utils\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/engine\.rs|src/go/piperplus/.*\.go|tests/fixtures/ort_session/contract\.json)$
         pass_filenames: false
 
       # ORT provider (CPU/CUDA/CoreML) parity contract gate。
@@ -688,7 +688,7 @@ repos:
         name: Speaker encoder (ECAPA-TDNN) contract
         entry: uv run --no-sync python scripts/check_speaker_encoder_contract.py
         language: system
-        files: ^(docs/spec/.*speaker.*\.toml|scripts/check_speaker_encoder_contract\.py|src/python/piper_train/speaker_encoder/.*\.py|src/cpp/tests/test_speaker_encoder_e2e\.cpp|src/cpp/tests/test_speaker_encoder_golden\.cpp|src/csharp/PiperPlus\.Core\.Tests/SpeakerEncoderE2ETests\.cs|src/csharp/PiperPlus\.Core\.Tests/SpeakerEncoderTests\.cs|src/go/piperplus/speaker_encoder_e2e_test\.go|src/go/piperplus/speaker_encoder_test\.go|src/rust/piper\-core/tests/test_speaker_encoder_e2e\.rs|src/rust/piper\-core/tests/test_speaker_encoder_golden\.rs|src/wasm/openjtalk\-web/test/js/test\-speaker\-encoder\-e2e\.js|src/wasm/openjtalk\-web/test/js/test\-speaker\-encoder\-golden\.js|test/fixtures/speaker_encoder_golden\.json|test/generate_speaker_encoder_golden\.py|test/test_speaker_encoder_e2e\.py)$
+        files: ^(docs/reference/speaker-encoder-contract\.md|scripts/check_speaker_encoder_contract\.py|src/python/piper_train/speaker_encoder/.*\.py|src/cpp/tests/test_speaker_encoder_e2e\.cpp|src/cpp/tests/test_speaker_encoder_golden\.cpp|src/csharp/PiperPlus\.Core\.Tests/SpeakerEncoderE2ETests\.cs|src/csharp/PiperPlus\.Core\.Tests/SpeakerEncoderTests\.cs|src/go/piperplus/speaker_encoder_e2e_test\.go|src/go/piperplus/speaker_encoder_test\.go|src/rust/piper\-core/tests/test_speaker_encoder_e2e\.rs|src/rust/piper\-core/tests/test_speaker_encoder_golden\.rs|src/wasm/openjtalk\-web/test/js/test\-speaker\-encoder\-e2e\.js|src/wasm/openjtalk\-web/test/js/test\-speaker\-encoder\-golden\.js|test/fixtures/speaker_encoder_golden\.json|test/generate_speaker_encoder_golden\.py|test/test_speaker_encoder_e2e\.py)$
         pass_filenames: false
 
       # PT BR/EU dialect (5 phenomena post-processing) contract gate。

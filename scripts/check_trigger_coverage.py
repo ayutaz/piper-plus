@@ -44,10 +44,16 @@ Exit codes: 0 = every trigger covers what it guards, 1 = at least one gap.
 from __future__ import annotations
 
 import fnmatch
+import ast
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+try:
+    import yaml
+except ImportError as exc:  # pragma: no cover - dependency is in project dev extras
+    raise SystemExit("PyYAML is required by check_trigger_coverage.py") from exc
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW_DIR = REPO_ROOT / ".github/workflows"
@@ -73,6 +79,10 @@ ALLOWLIST: dict[str, dict[str, str]] = {
             "same docstring cross-reference as in test-hf-space.yml: "
             "check_hf_space_gradio_sync.py names it to cite a convention "
             "(\"This mirrors the existing ...\"), not to read it"
+        ),
+        "environments/webui/pyproject.toml": (
+            "the pin is verified by test-hf-space.yml on pull requests and "
+            "pushes; deploy-huggingface.yml is reserved for deploy inputs"
         ),
     },
     "cli-help-extract.yml": {
@@ -195,18 +205,57 @@ def workflow_path_filters(text: str) -> list[list[str]] | None:
     A `paths-ignore` list also means "runs unless excluded", so it is treated
     as unfiltered rather than being inverted.
     """
-    if re.search(r"\n\s*paths-ignore:\s*\n", text):
+    try:
+        document = yaml.safe_load(text) or {}
+    except yaml.YAMLError:
         return None
-    blocks = re.findall(
-        r"\n(\s*)paths:\s*\n"
-        r"((?:\s*-\s*['\"][^'\"]+['\"][^\n]*\n|\s*#[^\n]*\n|\s*\n)+)",
-        text,
-    )
-    if not blocks:
+    trigger = document.get("on", document.get(True))
+    if not isinstance(trigger, dict):
         return None
-    filters = [re.findall(r"-\s*['\"]([^'\"]+)['\"]", body) for _indent, body in blocks]
-    filters = [f for f in filters if f]
+
+    filters: list[list[str]] = []
+    for event in ("pull_request", "push"):
+        if event not in trigger:
+            continue
+        spec = trigger[event]
+        if not isinstance(spec, dict) or "paths-ignore" in spec:
+            return None
+        paths = spec.get("paths")
+        if paths is None:
+            return None
+        if isinstance(paths, str):
+            paths = [paths]
+        if not isinstance(paths, list):
+            return None
+        filters.append([str(path) for path in paths])
     return filters or None
+
+
+def _resolve_root_path(node: ast.AST) -> list[str] | None:
+    """Resolve ``ROOT / "src" / "file.py"`` into repo-relative parts."""
+    if isinstance(node, ast.Name) and node.id in {"ROOT", "REPO_ROOT"}:
+        return []
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        left = _resolve_root_path(node.left)
+        if left is None or not isinstance(node.right, ast.Constant):
+            return None
+        if not isinstance(node.right.value, str):
+            return None
+        return [*left, *Path(node.right.value).parts]
+    return None
+
+
+def _ast_root_paths(source: str) -> set[str]:
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set()
+    paths: set[str] = set()
+    for node in ast.walk(tree):
+        parts = _resolve_root_path(node)
+        if parts:
+            paths.add(Path(*parts).as_posix())
+    return paths
 
 
 # A workflow line that ASSERTS something about a file, as opposed to merely
@@ -274,7 +323,9 @@ def gate_script_inputs(script_rel: str, tracked: set[str]) -> set[str]:
     if not script.is_file():
         return set()
     source = script.read_text(encoding="utf-8", errors="replace")
-    return {p for p in PATH_RE.findall(source) if p in tracked}
+    paths = {p for p in PATH_RE.findall(source) if p in tracked}
+    paths.update(p for p in _ast_root_paths(source) if p in tracked)
+    return paths
 
 
 def referenced_paths(text: str, tracked: set[str]) -> set[str]:
