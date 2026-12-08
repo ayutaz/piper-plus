@@ -27,8 +27,26 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HOOKS = REPO_ROOT / ".claude" / "hooks"
 
+def _find_bash() -> str | None:
+    """Git Bash on Windows, as the other script tests use.
+
+    On the Windows runners ``bash`` on PATH is WSL's ``bash.exe``, which has
+    no distribution installed and prints a UTF-16 error instead of running
+    the hook.
+    """
+    if os.name == "nt":
+        git_bash = (
+            Path(os.environ.get("PROGRAMFILES", "C:/Program Files"))
+            / "Git/bin/bash.exe"
+        )
+        return str(git_bash) if git_bash.is_file() else None
+    return shutil.which("bash")
+
+
+BASH = _find_bash()
+
 pytestmark = pytest.mark.skipif(
-    shutil.which("bash") is None or shutil.which("git") is None,
+    BASH is None or shutil.which("git") is None,
     reason="the hooks are bash scripts that call git",
 )
 
@@ -85,7 +103,7 @@ def run_hook(
     if extra_env:
         env.update(extra_env)
     return subprocess.run(
-        ["bash", str(HOOKS / name)],
+        [BASH, str(HOOKS / name)],
         input=json.dumps(payload),
         capture_output=True,
         text=True,
