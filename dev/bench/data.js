@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796651438065,
+  "lastUpdate": 1796696705149,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -2203,6 +2203,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Cold Start (en)",
             "value": 1735.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 227.7,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "81eca1fe5b310a0576e78566af5571f30a133a8f",
+          "message": "chore: correct comments and docs that still described eSpeak as current (#1012) (#1013)\n\n- training-guide: the config's espeak key is written by preprocess and read\n  by no runtime, so it is not 'required'\n- PiperConfig.PhonemeType (C#): drop the 'espeak default' wording; the C#\n  runtime does not branch on it\n- dictionary-versions.toml [espeak_ng]: describe what jp_phoneme_map.py\n  actually writes (the compatibility espeak key)\n- C# CLI: the --espeak_data no-op comment no longer claims the C++ CLI has\n  that option\n- vits/config.py: delete the commented-out upstream Phonemizer enum\n- test_cli_ux.py: the dummy config uses phoneme_type multilingual\n\nNo behavior, public API, CLI option or model config key changes.",
+          "timestamp": "2026-12-08T11:21:30+09:00",
+          "tree_id": "2259f8f71db4887aa425b6a5e7997cc128248c80",
+          "url": "https://github.com/ayutaz/piper-plus/commit/81eca1fe5b310a0576e78566af5571f30a133a8f"
+        },
+        "date": 1796696703941,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0589,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 14.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 16.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 1372.5,
             "unit": "ms"
           },
           {
