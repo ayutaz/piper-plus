@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import statistics
 import subprocess
 from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
@@ -190,6 +191,76 @@ def compact_job(
     return result
 
 
+def percentile(values: list[float], fraction: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    offset = (len(ordered) - 1) * fraction
+    lower = int(offset)
+    upper = min(lower + 1, len(ordered) - 1)
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * (offset - lower)
+
+
+def summarize_jobs(jobs_by_run: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+    jobs = [job for run_jobs in jobs_by_run.values() for job in run_jobs]
+    runner_jobs = [job for job in jobs if job.get("runner_name")]
+    queue = []
+    runtime = []
+    for job in runner_jobs:
+        created = job.get("created_at")
+        started = job.get("started_at")
+        completed = job.get("completed_at")
+        if (
+            created
+            and started
+            and job.get("status") not in ("queued", "requested")
+            and started != created
+        ):
+            queue.append((parse_time(started) - parse_time(created)).total_seconds())
+        if completed and started and job.get("conclusion") not in (None, "skipped"):
+            runtime.append(
+                (parse_time(completed) - parse_time(started)).total_seconds()
+            )
+    active_seconds = sum(runtime)
+    sample_times = [
+        parse_time(value)
+        for job in jobs
+        for value in (job.get("created_at"), job.get("completed_at"))
+        if value
+    ]
+    sample_wall = (
+        (max(sample_times) - min(sample_times)).total_seconds()
+        if len(sample_times) > 1
+        else None
+    )
+    return {
+        "job_count": len(jobs),
+        "status_counts": dict(Counter(job.get("status") for job in jobs)),
+        "conclusion_counts": dict(Counter(job.get("conclusion") for job in jobs)),
+        "runner_job_count": len(runner_jobs),
+        "unknown_runner_job_count": len(jobs) - len(runner_jobs),
+        "queue_proxy": {
+            "definition": "created_at_to_started_at; runner_name present; non-queued; started_at != created_at",
+            "count": len(queue),
+            "mean_seconds": statistics.mean(queue) if queue else None,
+            "p50_seconds": statistics.median(queue) if queue else None,
+            "p95_seconds": percentile(queue, 0.95),
+            "pure_runner_ready_queue": "unavailable from GitHub Actions API",
+        },
+        "runtime_seconds": {
+            "definition": "started_at_to_completed_at; runner_name present; conclusion not null/skipped",
+            "count": len(runtime),
+            "mean_seconds": statistics.mean(runtime) if runtime else None,
+            "p50_seconds": statistics.median(runtime) if runtime else None,
+            "p95_seconds": percentile(runtime, 0.95),
+        },
+        "active_runner_seconds_sum": active_seconds,
+        "sample_wall_seconds": sample_wall,
+        "sample_occupancy_proxy": active_seconds / sample_wall if sample_wall else None,
+        "cache_hit_measurement": "unavailable: cache step bytes/hit state are not retained in compact job records",
+    }
+
+
 def collect_jobs(repo: str, run: dict[str, Any]) -> list[dict[str, Any]]:
     jobs: list[dict[str, Any]] = []
     for page in range(1, 101):
@@ -247,6 +318,10 @@ def summarize(state: dict[str, Any], workflows: list[dict[str, Any]]) -> dict[st
                 "run_count": bucket["runs"],
                 "conclusions": dict(bucket["conclusions"]),
                 "median_elapsed_seconds": median(durations),
+                "mean_elapsed_seconds": statistics.mean(durations)
+                if durations
+                else None,
+                "p95_elapsed_seconds": percentile(durations, 0.95),
                 "median_workflow_queue_seconds": median(queues),
                 "sampled_job_runs": sum(
                     1
@@ -265,6 +340,7 @@ def summarize(state: dict[str, Any], workflows: list[dict[str, Any]]) -> dict[st
         "workflow_count": len(workflows),
         "workflow_ranking_by_observed_elapsed": ranked,
         "job_count_sampled": sum(len(jobs) for jobs in state["jobs"].values()),
+        "job_measurements": summarize_jobs(state["jobs"]),
         "errors": state["errors"],
     }
 
