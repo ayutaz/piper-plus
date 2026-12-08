@@ -59,7 +59,7 @@ def test_forbidden_map_inside_cfg_test_module_is_ignored(copied_repo: Path) -> N
     path.write_text(
         path.read_text(encoding="utf-8")
         + '\n#[cfg(test)]\nmod extra_contract_tests {\n'
-        + '    const BAD: &str = r#""ja":0,"zh":1"#;\n}\n',
+        + '    const BAD: &str = r#""ja": 0, "zh": 1"#;\n}\n',
         encoding="utf-8",
     )
 
