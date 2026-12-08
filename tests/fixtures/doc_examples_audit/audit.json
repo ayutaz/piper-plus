@@ -2,14 +2,14 @@
   "schema_version": 1,
   "generated_at": "2026-12-08T01:03:37Z",
   "totals": {
-    "executable": 239,
+    "executable": 238,
     "needs_placeholder": 7,
     "skip_warranted": 236,
-    "total": 482
+    "total": 481
   },
   "by_language": {
     "bash": {
-      "executable": 176,
+      "executable": 175,
       "needs_placeholder": 7,
       "skip_warranted": 44
     },
@@ -3640,8 +3640,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 262,
-      "line_end": 268,
+      "line_start": 268,
+      "line_end": 274,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -3653,8 +3653,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 274,
-      "line_end": 280,
+      "line_start": 280,
+      "line_end": 286,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -3666,8 +3666,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 286,
-      "line_end": 290,
+      "line_start": 292,
+      "line_end": 296,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -3679,8 +3679,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 305,
-      "line_end": 315,
+      "line_start": 311,
+      "line_end": 321,
       "language_raw": "sh",
       "language": "bash",
       "category": "executable",
@@ -3692,8 +3692,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 333,
-      "line_end": 348,
+      "line_start": 339,
+      "line_end": 354,
       "language_raw": "sh",
       "language": "bash",
       "category": "executable",
@@ -3705,8 +3705,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 377,
-      "line_end": 392,
+      "line_start": 383,
+      "line_end": 398,
       "language_raw": "sh",
       "language": "bash",
       "category": "needs_placeholder",
@@ -3720,8 +3720,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 418,
-      "line_end": 426,
+      "line_start": 424,
+      "line_end": 432,
       "language_raw": "sh",
       "language": "bash",
       "category": "executable",
@@ -3733,8 +3733,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 461,
-      "line_end": 467,
+      "line_start": 467,
+      "line_end": 473,
       "language_raw": "bash",
       "language": "bash",
       "category": "skip_warranted",
@@ -3748,8 +3748,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 478,
-      "line_end": 490,
+      "line_start": 484,
+      "line_end": 496,
       "language_raw": "bash",
       "language": "bash",
       "category": "skip_warranted",
@@ -3763,8 +3763,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 496,
-      "line_end": 513,
+      "line_start": 502,
+      "line_end": 519,
       "language_raw": "bash",
       "language": "bash",
       "category": "skip_warranted",
@@ -3778,8 +3778,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 543,
-      "line_end": 553,
+      "line_start": 549,
+      "line_end": 559,
       "language_raw": "bash",
       "language": "bash",
       "category": "skip_warranted",
@@ -3793,8 +3793,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 557,
-      "line_end": 572,
+      "line_start": 563,
+      "line_end": 578,
       "language_raw": "bash",
       "language": "bash",
       "category": "skip_warranted",
@@ -3809,8 +3809,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 600,
-      "line_end": 613,
+      "line_start": 606,
+      "line_end": 619,
       "language_raw": "sh",
       "language": "bash",
       "category": "executable",
@@ -3822,8 +3822,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 640,
-      "line_end": 654,
+      "line_start": 646,
+      "line_end": 660,
       "language_raw": "sh",
       "language": "bash",
       "category": "executable",
@@ -3835,8 +3835,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 692,
-      "line_end": 696,
+      "line_start": 698,
+      "line_end": 702,
       "language_raw": "sh",
       "language": "bash",
       "category": "skip_warranted",
@@ -3850,8 +3850,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 700,
-      "line_end": 705,
+      "line_start": 706,
+      "line_end": 711,
       "language_raw": "sh",
       "language": "bash",
       "category": "skip_warranted",
@@ -3865,8 +3865,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 711,
-      "line_end": 718,
+      "line_start": 717,
+      "line_end": 724,
       "language_raw": "sh",
       "language": "bash",
       "category": "skip_warranted",
@@ -3880,8 +3880,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 724,
-      "line_end": 731,
+      "line_start": 730,
+      "line_end": 737,
       "language_raw": "sh",
       "language": "bash",
       "category": "executable",
@@ -3893,8 +3893,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 738,
-      "line_end": 759,
+      "line_start": 744,
+      "line_end": 765,
       "language_raw": "sh",
       "language": "bash",
       "category": "skip_warranted",
@@ -3908,16 +3908,18 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 774,
-      "line_end": 776,
+      "line_start": 781,
+      "line_end": 788,
       "language_raw": "sh",
       "language": "bash",
-      "category": "executable",
-      "suggested_action": "execution_gate_candidate",
+      "category": "skip_warranted",
+      "suggested_action": "sandbox_cannot_satisfy_env_dep",
       "placeholders_detected": [],
       "directives_detected": [],
-      "env_dependencies": [],
-      "hash_sha1": "436e5b453396c419c9828a1ff198b6626d480ed6"
+      "env_dependencies": [
+        "CUDA_VISIBLE_DEVICES"
+      ],
+      "hash_sha1": "3ea97eed512a2306a13f72423f5b53816c40ce99"
     },
     {
       "file": "docs/guides/training/training-guide.md",
@@ -3932,7 +3934,7 @@
       "env_dependencies": [
         "CUDA_VISIBLE_DEVICES"
       ],
-      "hash_sha1": "3ea97eed512a2306a13f72423f5b53816c40ce99"
+      "hash_sha1": "87b93b900d38b28a3de854d6593a86b73af34fe1"
     },
     {
       "file": "docs/guides/training/training-guide.md",
@@ -3947,7 +3949,7 @@
       "env_dependencies": [
         "CUDA_VISIBLE_DEVICES"
       ],
-      "hash_sha1": "87b93b900d38b28a3de854d6593a86b73af34fe1"
+      "hash_sha1": "885d097143d2691f7c26fce70d8d6a6ed6bccd53"
     },
     {
       "file": "docs/guides/training/training-guide.md",
@@ -3962,7 +3964,7 @@
       "env_dependencies": [
         "CUDA_VISIBLE_DEVICES"
       ],
-      "hash_sha1": "885d097143d2691f7c26fce70d8d6a6ed6bccd53"
+      "hash_sha1": "644bc2b94e8f1bdd32a47adb505f2d8f0472c202"
     },
     {
       "file": "docs/guides/training/training-guide.md",
@@ -3977,7 +3979,7 @@
       "env_dependencies": [
         "CUDA_VISIBLE_DEVICES"
       ],
-      "hash_sha1": "644bc2b94e8f1bdd32a47adb505f2d8f0472c202"
+      "hash_sha1": "77408629791b5709eebd30a13cbfaf327f053faf"
     },
     {
       "file": "docs/guides/training/training-guide.md",
@@ -3992,7 +3994,7 @@
       "env_dependencies": [
         "CUDA_VISIBLE_DEVICES"
       ],
-      "hash_sha1": "77408629791b5709eebd30a13cbfaf327f053faf"
+      "hash_sha1": "7dd29e6d96d21b275857475ae690cb0472f47ad4"
     },
     {
       "file": "docs/guides/training/training-guide.md",
@@ -4007,27 +4009,12 @@
       "env_dependencies": [
         "CUDA_VISIBLE_DEVICES"
       ],
-      "hash_sha1": "7dd29e6d96d21b275857475ae690cb0472f47ad4"
-    },
-    {
-      "file": "docs/guides/training/training-guide.md",
-      "line_start": 858,
-      "line_end": 865,
-      "language_raw": "sh",
-      "language": "bash",
-      "category": "skip_warranted",
-      "suggested_action": "sandbox_cannot_satisfy_env_dep",
-      "placeholders_detected": [],
-      "directives_detected": [],
-      "env_dependencies": [
-        "CUDA_VISIBLE_DEVICES"
-      ],
       "hash_sha1": "6120aa91847f7a4f0a00fb0fb461e94fb2694245"
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 872,
-      "line_end": 874,
+      "line_start": 861,
+      "line_end": 863,
       "language_raw": "sh",
       "language": "bash",
       "category": "executable",
@@ -4039,8 +4026,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 887,
-      "line_end": 893,
+      "line_start": 876,
+      "line_end": 882,
       "language_raw": "sh",
       "language": "bash",
       "category": "skip_warranted",
@@ -4054,8 +4041,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 917,
-      "line_end": 923,
+      "line_start": 906,
+      "line_end": 912,
       "language_raw": "sh",
       "language": "bash",
       "category": "executable",
@@ -4067,8 +4054,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 938,
-      "line_end": 942,
+      "line_start": 927,
+      "line_end": 931,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -4082,8 +4069,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 946,
-      "line_end": 954,
+      "line_start": 935,
+      "line_end": 943,
       "language_raw": "sh",
       "language": "bash",
       "category": "executable",
@@ -4095,8 +4082,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 972,
-      "line_end": 979,
+      "line_start": 961,
+      "line_end": 968,
       "language_raw": "sh",
       "language": "bash",
       "category": "executable",
@@ -4108,8 +4095,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 995,
-      "line_end": 999,
+      "line_start": 984,
+      "line_end": 988,
       "language_raw": "sh",
       "language": "bash",
       "category": "skip_warranted",
@@ -4123,8 +4110,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 1003,
-      "line_end": 1008,
+      "line_start": 992,
+      "line_end": 997,
       "language_raw": "sh",
       "language": "bash",
       "category": "skip_warranted",
@@ -4138,8 +4125,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 1014,
-      "line_end": 1030,
+      "line_start": 1003,
+      "line_end": 1019,
       "language_raw": "sh",
       "language": "bash",
       "category": "executable",
@@ -4151,8 +4138,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 1045,
-      "line_end": 1048,
+      "line_start": 1034,
+      "line_end": 1037,
       "language_raw": "sh",
       "language": "bash",
       "category": "executable",
@@ -4164,8 +4151,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 1080,
-      "line_end": 1087,
+      "line_start": 1069,
+      "line_end": 1076,
       "language_raw": "sh",
       "language": "bash",
       "category": "executable",
@@ -4177,8 +4164,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 1100,
-      "line_end": 1106,
+      "line_start": 1089,
+      "line_end": 1095,
       "language_raw": "sh",
       "language": "bash",
       "category": "executable",
@@ -4190,8 +4177,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 1121,
-      "line_end": 1130,
+      "line_start": 1110,
+      "line_end": 1119,
       "language_raw": "sh",
       "language": "bash",
       "category": "executable",
