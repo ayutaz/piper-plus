@@ -139,6 +139,14 @@ push → `.github/pull_request_template.md` 準拠の PR 本文で PR 作成 →
 
 既存 PR の CI checks (`gh pr checks --json name,state,bucket,...`) と未解決 review thread を 1 回集計する standalone skill。 継続監視は `/loop /watch-pr <PR>`。 `/check-review-backlog` は全 open PR の未解決 thread を日数で絞って表示します (read-only)。
 
+### CircleCI Linux pilot (opt-in)
+
+GitHub Actions の required gate が正本です。CircleCI は
+[`docs/ci/circleci-pilot.md`](../docs/ci/circleci-pilot.md) の手順で、ユーザーが
+明示的に `run_circleci_pilot=true` を指定した時だけ `tests/scripts` を比較します。
+`/create-pr`、`/watch-pr`、`/watch-ci-patterns` は CircleCI を自動起動せず、CircleCI
+の成功を Actions の required status や review/approve 判定に使いません。
+
 ### その他の skill
 
 | skill | 用途 |
@@ -160,6 +168,10 @@ git hook 側の gate は `.pre-commit-config.yaml` に集約されています (
 | push 時 (`stages: [pre-push]`) | `pre-commit install --hook-type pre-push` (opt-in) | `pre-push-contract-gates` (loanword / PUA / language parity / CHANGELOG unreleased の 4 script を full-repo で実行)、 mypy-g2p、 cargo-clippy、 dotnet-format、 golangci-lint、 markdownlint-cli2、 codespell、 gitleaks、 hadolint、 editorconfig-checker |
 
 個々の hook の trigger 条件 (`files:` / `stages:`) は `.pre-commit-config.yaml` の各 entry が正です。 CI 側では `.github/workflows/pre-commit.yml` が commit 段と pre-push 段 (`--hook-stage pre-push`) の hook を PR で実行し、 `lint-gates.yml` が contract gate 等を別 step で実行します。
+
+CircleCI pilot の構文・実行条件・rollback は
+[`docs/ci/circleci-pilot.md`](../docs/ci/circleci-pilot.md) に集約します。pilot は
+default-off で、Actions の coverage や required contexts を減らしません。
 
 ## 依存
 
