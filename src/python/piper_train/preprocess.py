@@ -6,6 +6,7 @@ import itertools
 import json
 import logging
 import os
+import queue
 import signal
 import sys
 from collections import Counter
@@ -25,6 +26,7 @@ from piper_plus_g2p.encode.pua import map_token
 from piper_plus_g2p.japanese import JapanesePhonemizer
 from piper_plus_g2p.multilingual import MultilingualPhonemizer, UnicodeLanguageDetector
 
+from . import f0_extraction
 from .f0_extraction import cache_f0
 from .norm_audio import cache_norm_audio, cache_norm_audio_fast, make_silence_detector
 
@@ -33,8 +35,20 @@ _DIR = Path(__file__).parent
 _VERSION = (_DIR / "VERSION").read_text(encoding="utf-8").strip()
 _LOGGER = logging.getLogger("preprocess")
 
+# STFT settings of the cached spectrograms. They are the model's
+# (VitsModel filter_length / hop_length / win_length; the MB-iSTFT decoder
+# upsamples by 256 = hop_length), which no training option changes. F0 is
+# extracted with the same hop so its frames line up with the spectrogram's.
+SPEC_FILTER_LENGTH = 1024
+SPEC_HOP_LENGTH = 256
+SPEC_WINDOW_LENGTH = 1024
+
 # signal.SIGALRM / signal.alarm() are Unix-only; guard all uses.
 _HAS_SIGALRM = hasattr(signal, "SIGALRM")
+
+# How often the parent checks that the workers are still running while it
+# waits for results (Issue #1010).
+_RESULT_POLL_SECONDS = 1.0
 
 
 class PhonemeType(StrEnum):
@@ -470,6 +484,15 @@ def main() -> None:
         parser.error(str(exc))  # exits with status 2
         raise  # unreachable; tells static analysis that `plan` is always set
 
+    if args.extract_f0 and not args.skip_audio and not f0_extraction.HAS_PYWORLD:
+        # cache_f0 would return None for every utterance: all f0_path null.
+        parser.error(
+            "--extract-f0 requires pyworld, which could not be imported "
+            f"({f0_extraction.PYWORLD_IMPORT_ERROR}). Install it with "
+            "'pip install pyworld \"setuptools<81\"' (pyworld 0.3.5 imports "
+            "pkg_resources, which setuptools 81 removed)."
+        )
+
     if args.single_speaker and (args.speaker_id is not None):
         _LOGGER.fatal("--single-speaker and --speaker-id cannot both be provided")
         return
@@ -614,51 +637,81 @@ def main() -> None:
     )
 
     output_dataset_path = args.output_dir / "dataset.jsonl"
-    # 途中で処理が停止してもこれまでの結果を保持できるよう、追加(append)モードで開く
-    with open(output_dataset_path, "a", encoding="utf-8") as dataset_file:
-        for utt_batch in batched(
-            make_dataset(args),
-            batch_size,
-        ):
-            queue_in.put(utt_batch)
+    missing_phonemes: Counter[str] = Counter()
+    # Utterances a worker reported as failed (exception or timeout): the
+    # worker logs each one and puts None instead of a result.
+    num_dropped = 0
+    num_received = 0
+    num_f0_failed = 0
+    extract_f0 = args.extract_f0 and not args.skip_audio
+    finished = False
+    try:
+        # 途中で処理が停止してもこれまでの結果を保持できるよう、追加(append)モードで開く
+        with open(output_dataset_path, "a", encoding="utf-8") as dataset_file:
+            for utt_batch in batched(
+                make_dataset(args),
+                batch_size,
+            ):
+                queue_in.put(utt_batch)
 
-        _LOGGER.debug("Waiting for jobs to finish")
-        missing_phonemes: Counter[str] = Counter()
-        for _ in range(num_utterances):
-            utt = queue_out.get()
-            if utt is not None:
-                if utt.speaker is not None:
-                    utt.speaker_id = speaker_ids[utt.speaker]
+            _LOGGER.debug("Waiting for jobs to finish")
+            for _ in range(num_utterances):
+                utt = _next_result(queue_out, processes)
+                num_received += 1
+                if utt is None:
+                    num_dropped += 1
+                else:
+                    if extract_f0 and utt.f0_path is None:
+                        num_f0_failed += 1
+                    if utt.speaker is not None:
+                        utt.speaker_id = speaker_ids[utt.speaker]
 
-                utt_dict = dataclasses.asdict(utt)
-                utt_dict.pop("missing_phonemes")
+                    utt_dict = dataclasses.asdict(utt)
+                    utt_dict.pop("missing_phonemes")
 
-                # JSONL
-                json.dump(
-                    utt_dict,
-                    dataset_file,
-                    ensure_ascii=True,
-                    cls=PathEncoder,
-                )
-                print("", file=dataset_file)
+                    # JSONL
+                    json.dump(
+                        utt_dict,
+                        dataset_file,
+                        ensure_ascii=True,
+                        cls=PathEncoder,
+                    )
+                    print("", file=dataset_file)
 
-                missing_phonemes.update(utt.missing_phonemes)
+                    missing_phonemes.update(utt.missing_phonemes)
 
-            # プログレスバーを最後に更新（処理済みかどうかに関わらず）
-            pbar.update(1)
-            if (pbar.n % 500) == 0:
-                pbar.refresh()
+                # プログレスバーを最後に更新（処理済みかどうかに関わらず）
+                pbar.update(1)
+                if (pbar.n % 500) == 0:
+                    pbar.refresh()
 
-            # データ損失を防ぐため、定期的にフラッシュする
-            if (pbar.n % 100) == 0:
-                dataset_file.flush()
+                # データ損失を防ぐため、定期的にフラッシュする
+                if (pbar.n % 100) == 0:
+                    dataset_file.flush()
 
+            pbar.close()
+            if missing_phonemes:
+                for phoneme, count in missing_phonemes.most_common():
+                    _LOGGER.warning("Missing %s (%s)", phoneme, count)
+
+                _LOGGER.warning("Missing %s phoneme(s)", len(missing_phonemes))
+        finished = True
+    except WorkerExitedError as exc:
         pbar.close()
-        if missing_phonemes:
-            for phoneme, count in missing_phonemes.most_common():
-                _LOGGER.warning("Missing %s (%s)", phoneme, count)
-
-            _LOGGER.warning("Missing %s phoneme(s)", len(missing_phonemes))
+        _LOGGER.error(
+            "%s. %s of %s utterance(s) never produced a result. Rows written "
+            "before the stop stay in %s (it is appended to): remove it or use "
+            "a new --output-dir before rerunning. Rerun with --debug to see "
+            "the worker log.",
+            exc,
+            num_utterances - num_received,
+            num_utterances,
+            output_dataset_path,
+        )
+        sys.exit(1)
+    finally:
+        if not finished:
+            _terminate_workers(processes, queue_in)
 
     # Signal workers to stop
     for _proc in processes:
@@ -667,6 +720,106 @@ def main() -> None:
     # Wait for workers to stop
     for proc in processes:
         proc.join(timeout=1)
+
+    _report_results(num_utterances, num_dropped, num_f0_failed, output_dataset_path)
+
+
+class WorkerExitedError(RuntimeError):
+    """A worker process exited while results were still outstanding."""
+
+
+def _describe_exit(proc: Process) -> str:
+    code = proc.exitcode
+    if code is not None and code < 0:
+        try:
+            name = signal.Signals(-code).name
+        except ValueError:
+            name = f"signal {-code}"
+        return f"exit code {code} (killed by {name})"
+    return f"exit code {code}"
+
+
+def _next_result(
+    queue_out: Queue,
+    processes: list[Process],
+    poll_seconds: float = _RESULT_POLL_SECONDS,
+) -> "Utterance | None":
+    """The next worker result; :class:`WorkerExitedError` if a worker exited.
+
+    Workers exit only after the stop signal, which is sent once every result
+    is in. A worker that is gone before that (killed by the OOM killer, a
+    crash in a native extension, an error while it started) leaves results
+    that never come, and a plain ``get()`` would wait forever (Issue #1010).
+    After the first poll that finds an exited worker, wait one more poll for
+    results it queued before it exited.
+    """
+    exited_seen = False
+    while True:
+        try:
+            return queue_out.get(timeout=poll_seconds)
+        except queue.Empty:
+            exited = [proc for proc in processes if proc.exitcode is not None]
+            if not exited:
+                continue
+            if not exited_seen:
+                exited_seen = True
+                continue
+            raise WorkerExitedError(
+                "; ".join(
+                    f"Worker process {proc.pid} exited with {_describe_exit(proc)}"
+                    for proc in exited
+                )
+                + " before all utterances were processed"
+            ) from None
+
+
+def _terminate_workers(processes: list[Process], queue_in: JoinableQueue) -> None:
+    """Stop the workers after an error so that the parent can exit."""
+    # Batches no worker will read must not keep the parent's feeder thread
+    # (and so interpreter exit) waiting.
+    queue_in.cancel_join_thread()
+    for proc in processes:
+        if proc.is_alive():
+            proc.terminate()
+    for proc in processes:
+        proc.join(timeout=5)
+
+
+def _report_results(
+    num_utterances: int,
+    num_dropped: int,
+    num_f0_failed: int,
+    dataset_path: Path,
+) -> None:
+    """Report utterances that produced no result; exit 1 if none did.
+
+    Utterances that fail are skipped, as missing or empty audio files are,
+    so a few failures leave a usable dataset. A run in which none succeeded
+    (Issue #1009: every --extract-f0 utterance failed) is an error, not an
+    empty dataset.
+    """
+    if num_f0_failed:
+        _LOGGER.warning(
+            "F0 extraction failed for %s utterance(s); their f0_path is null",
+            num_f0_failed,
+        )
+    if num_dropped == 0:
+        return
+    if num_dropped >= num_utterances:
+        _LOGGER.error(
+            "No utterance was preprocessed (0 of %s produced a result); "
+            "nothing was added to %s. Rerun with --debug to see the worker "
+            "errors.",
+            num_utterances,
+            dataset_path,
+        )
+        sys.exit(1)
+    _LOGGER.warning(
+        "%s of %s utterance(s) produced no result and were skipped; rerun "
+        "with --debug to see the worker errors",
+        num_dropped,
+        num_utterances,
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -691,11 +844,17 @@ def _cache_audio(
     silence_detector: "SileroVoiceActivityDetector | None",  # noqa: F821
 ) -> tuple[Path, Path]:
     """Dispatch audio caching to energy VAD or Silero VAD based on args."""
+    stft = {
+        "filter_length": SPEC_FILTER_LENGTH,
+        "window_length": SPEC_WINDOW_LENGTH,
+        "hop_length": SPEC_HOP_LENGTH,
+    }
     if getattr(args, "energy_vad", True):
         return cache_norm_audio_fast(
             utt.audio_path,
             args.cache_dir,
             args.sample_rate,
+            **stft,
         )
     else:
         assert silence_detector is not None, (
@@ -706,7 +865,20 @@ def _cache_audio(
             args.cache_dir,
             silence_detector,
             args.sample_rate,
+            **stft,
         )
+
+
+def _cache_f0(args: argparse.Namespace, utt: "Utterance") -> Path | None:
+    """Cache F0 with the hop length of the spectrogram cache (Issue #1009)."""
+    return cache_f0(
+        utt.audio_path,
+        args.cache_dir,
+        args.sample_rate,
+        hop_length=SPEC_HOP_LENGTH,
+        f0_min=getattr(args, "f0_min", 80.0),
+        f0_max=getattr(args, "f0_max", 880.0),
+    )
 
 
 def phonemize_batch_openjtalk(
@@ -815,14 +987,7 @@ def phonemize_batch_openjtalk(
 
                         # Extract F0 if enabled
                         if getattr(args, "extract_f0", False):
-                            utt.f0_path = cache_f0(
-                                utt.audio_path,
-                                args.cache_dir,
-                                args.sample_rate,
-                                hop_length=args.hop_length,
-                                f0_min=getattr(args, "f0_min", 80.0),
-                                f0_max=getattr(args, "f0_max", 880.0),
-                            )
+                            utt.f0_path = _cache_f0(args, utt)
                     queue_out.put(utt)
                     if timeout_sec > 0 and _HAS_SIGALRM:
                         signal.alarm(0)
@@ -971,14 +1136,7 @@ def _phonemize_batch_multilingual_impl(
                         )
 
                         if getattr(args, "extract_f0", False):
-                            utt.f0_path = cache_f0(
-                                utt.audio_path,
-                                args.cache_dir,
-                                args.sample_rate,
-                                hop_length=args.hop_length,
-                                f0_min=getattr(args, "f0_min", 80.0),
-                                f0_max=getattr(args, "f0_max", 880.0),
-                            )
+                            utt.f0_path = _cache_f0(args, utt)
                     queue_out.put(utt)
                     if timeout_sec > 0 and _HAS_SIGALRM:
                         signal.alarm(0)
