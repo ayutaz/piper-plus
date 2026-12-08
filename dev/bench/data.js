@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796696705149,
+  "lastUpdate": 1796702884227,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -2262,6 +2262,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 227.7,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "437f56342cfc0aac87109e7a6a0cb477912b8fa0",
+          "message": "ci: migrate legacy GitHub Actions runtimes to Node.js 24 (#992)\n\n* test(ci): detect legacy runtimes in core GitHub Actions (#991)\n\n* ci: migrate core Actions to Node.js 24-compatible releases (#991)\n\n* test(ci): extend legacy Action runtime and toolchain regression contracts (#991)\n\n* ci: migrate remaining legacy Action runtimes and replace MSVC and wasm-pack installers (#991)\n\n* fix(ci): keep ARMv7 cache contract independent of action version (#991)\n\n* test(ci): catch node20 setup-go minors, core action families, and unverified SHA or moving refs (#991)\n\nThe runtime contract let setup-go v6.0/v6.1, checkout/setup-node/setup-dotnet/docker login+metadata majors and unverified SHA pins (like the old github-script pin) through, although their action.yml declares node20. (#991)\n\n* docs: record the Node.js 24 Actions migration and refresh stale action references\n\nRefs #991\n\n* test(ci): limit the MSVC setup contract to build-piper.yml after the phonemize wheel CI retirement (#991)\n\n#1000 removed build-phonemize-wheels.yml, so only build-piper.yml still uses the local setup-msvc action; the doc examples audit snapshot is regenerated on the rebased tree. (#991)",
+          "timestamp": "2026-12-08T13:05:49+09:00",
+          "tree_id": "e3cada625c701e4ec8d24c82d3be3f5240022e2b",
+          "url": "https://github.com/ayutaz/piper-plus/commit/437f56342cfc0aac87109e7a6a0cb477912b8fa0"
+        },
+        "date": 1796702882529,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0546,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 13.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 16.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 1345.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 228.6,
             "unit": "MB"
           },
           {
