@@ -137,3 +137,14 @@ def test_known_gaps_are_still_copied():
             for s in copy_sources((REPO_ROOT / dockerfile).read_text(encoding="utf-8"))
         }
         assert src in sources, f"{dockerfile} no longer copies {src}; remove the entry"
+
+
+def test_cpp_distroless_trial_pins_matching_debian13_base_indexes():
+    """The trial builder/runtime must share the supported Debian 13 baseline."""
+    text = (
+        REPO_ROOT / "docker/cpp-inference/Dockerfile.distroless"
+    ).read_text(encoding="utf-8")
+    assert "FROM debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS builder" in text
+    assert "FROM gcr.io/distroless/cc-debian13@sha256:2ff50a5ca32d33e00b1889977ea63e1baec14ae20cc6e0d4eb7559cf788934a0" in text
+    assert "debian:12" not in text
+    assert "cc-debian12" not in text
