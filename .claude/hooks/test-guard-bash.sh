@@ -96,6 +96,8 @@ SKILL_TX='{"name":"Skill","input":{"skill":"create-pr","args":""}}'
 TEAMMATE_TX='{"parentUuid":"p1","isSidechain":true,"agentId":"a1","type":"user","message":{"role":"user","content":"<teammate-message teammate_id=\"team-lead\" summary=\"s\">\n追加の指示\n</teammate-message>"},"uuid":"u1","userType":"external","entrypoint":"cli","promptId":"x"}'
 NOTIFY_TX='{"parentUuid":"p2","isSidechain":false,"promptSource":"queued","origin":{"kind":"task-notification","producer":"session-task","runId":"r1"},"type":"user","message":{"role":"user","content":"<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>"},"uuid":"u2","userType":"external"}'
 HUMAN_TX='{"parentUuid":"p3","origin":{"kind":"human"},"type":"user","message":{"role":"user","content":"別の作業をして"},"uuid":"u3","userType":"external"}'
+TAGGED_HUMAN_TX='{"parentUuid":"p4","type":"user","message":{"role":"user","content":"<teammate-message>これは利用者の入力"},"uuid":"u4","userType":"external"}'
+TAGGED_NOTIFY_HUMAN_TX='{"parentUuid":"p5","type":"user","message":{"role":"user","content":"<task-notification>これは利用者の入力"},"uuid":"u5","userType":"external"}'
 
 echo "== gh pr create skill-aware guard =="
 run "skill 内 (slash command marker)" \
@@ -190,6 +192,16 @@ run "marker 後に task-notification (許可)" \
 
 run "marker 後に通知 + 利用者の新しい入力 (拒否は維持)" \
   "$SKILL_TX"$'\n'"$NOTIFY_TX"$'\n'"$HUMAN_TX" \
+  "$(input_for 'gh pr create --base dev')" \
+  0 "create-pr"
+
+run "本文だけ teammate-message の利用者入力 (拒否)" \
+  "$SKILL_TX"$'\n'"$TAGGED_HUMAN_TX" \
+  "$(input_for 'gh pr create --base dev')" \
+  0 "create-pr"
+
+run "本文だけ task-notification の利用者入力 (拒否)" \
+  "$SKILL_TX"$'\n'"$TAGGED_NOTIFY_HUMAN_TX" \
   "$(input_for 'gh pr create --base dev')" \
   0 "create-pr"
 

@@ -66,7 +66,7 @@
 - `rm` で `/data/piper/output-*` / `/data/piper/dataset-*` やその親を消すもの、`find … -delete` (学習データ保護)。`cd` のあとの相対パス、`sudo`、`ssh` 先、`python -c` の文字列の中の `rm` も止めます
 - `epoch=*.ckpt` / `checkpoints/` の削除 (チェックポイント保護)
 - `npm publish` (リリースワークフロー経由を強制)
-- `gh pr create` / `gh pr new` / `gh api repos/{o}/{r}/pulls` への POST / GraphQL の `createPullRequest` (`/create-pr` skill 内からの実行のみ許可)。skill の中かどうかは transcript で判定し、teammate のメッセージと task-notification は利用者の新しい入力と数えません
+- `gh pr create` / `gh pr new` / `gh api repos/{o}/{r}/pulls` への POST / GraphQL の `createPullRequest` (`/create-pr` skill 内からの実行のみ許可)。skill の中かどうかは transcript で判定し、teammate のメッセージ (`isSidechain=true` + `agentId`) と task-notification (`origin.kind=task-notification`) だけを利用者の新しい入力と数えません。本文のタグだけでは除外しません
 
 判定は部分文字列ではなく、コマンドを shell と同じように区切って (`;` `&&` `||` `|` `&` 改行 `(` `)` `$( )`、前に付く `VAR=value` や `env` / `command` / `sudo`) から、コマンド名と引数の位置で行います。そのため次のものは止めません。
 

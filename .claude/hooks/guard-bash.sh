@@ -888,17 +888,16 @@ is_in_skill() {
   #     再呼び出しすると `(Re-invocation of /<name> — ...)` という meta 行が
   #     挿入され、 これを user prompt と誤判定すると 2 回目以降の
   #     `/create-pr` が常に deny される
-  #   - teammate のメッセージ (content が `<teammate-message` で始まる) と
-  #     バックグラウンドの完了通知 (content が `<task-notification>` で始まり、
-  #     `"origin":{"kind":"task-notification"}` を持つ)。 どちらも
-  #     `"type":"user"` で isMeta も tool_use_id も持たないため、 除外しないと
-  #     /create-pr の途中で通知が 1 件届くだけで gh pr create が拒否される (#1026)
+  #   - teammate のメッセージは JSON transcript の isSidechain=true + agentId、
+  #     バックグラウンドの完了通知は top-level origin.kind=task-notification
+  #     という構造化 metadata がある場合だけ除外する。本文の
+  #     `<teammate-message` / `<task-notification>` だけでは除外しないので、
+  #     利用者がタグ風の文を入力した場合は安全側に user prompt として扱う。
   local new_prompt_after
   new_prompt_after=$(awk -v start="$marker_line" '
     NR > start && /"type":"user"/ && !/"tool_use_id"/ && !/"isMeta":true/ \
       && !/Base directory for this skill/ \
-      && !/"(content|text)":"<teammate-message[ >]/ \
-      && !/"(content|text)":"<task-notification>/ \
+      && !( /"isSidechain":true/ && /"agentId":"[^"]+"/ ) \
       && !/"origin":[{]"kind":"task-notification"/' "$tpath" \
     | wc -l)
   [ "$new_prompt_after" -eq 0 ]
