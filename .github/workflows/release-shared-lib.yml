@@ -207,7 +207,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
       - name: Install uv
@@ -235,12 +235,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Download windows-x64 release artifact
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@v8.0.2
         with:
           name: piper-plus-shared-windows-x64
           path: release-artifact
       - name: Download fixture
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@v8.0.2
         with:
           name: mb-istft-speaker-embedding-fixture
           path: fixture
@@ -573,13 +573,13 @@ jobs:
           sw_vers
 
       - name: Download device slice
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@v8.0.2
         with:
           name: piper-plus-slice-ios-arm64
           path: slices/ios-arm64
 
       - name: Download simulator slice
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@v8.0.2
         with:
           name: piper-plus-slice-ios-arm64_x86_64-simulator
           path: slices/ios-arm64_x86_64-simulator
@@ -702,7 +702,7 @@ jobs:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache cargo registry
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -713,7 +713,7 @@ jobs:
             g2p-apple-${{ matrix.slice }}-
 
       - name: Cache cbindgen
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         id: cbindgen-cache
         with:
           path: ~/.cargo/bin/cbindgen
@@ -838,19 +838,19 @@ jobs:
           sw_vers
 
       - name: Download iOS device slice
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@v8.0.2
         with:
           name: piper-plus-g2p-slice-ios-arm64
           path: g2p-slices/ios-arm64
 
       - name: Download iOS simulator slice
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@v8.0.2
         with:
           name: piper-plus-g2p-slice-ios-arm64_x86_64-simulator
           path: g2p-slices/ios-arm64_x86_64-simulator
 
       - name: Download macOS slice
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@v8.0.2
         with:
           name: piper-plus-g2p-slice-macos-arm64_x86_64
           path: g2p-slices/macos-arm64_x86_64
@@ -1162,7 +1162,7 @@ jobs:
           done
 
       - name: Download artifacts
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@v8.0.2
         with:
           path: artifacts/
 

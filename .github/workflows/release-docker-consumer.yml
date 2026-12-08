@@ -42,7 +42,7 @@ jobs:
           ref: ${{ env.RELEASE_TAG }}
       - name: Resolve exact source
         run: echo "RELEASE_SOURCE=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
       - uses: sigstore/cosign-installer@v3.10.1
@@ -63,7 +63,7 @@ jobs:
           python ci/release_docker/run_public_runtime.py "$RELEASE_IMAGE"
       - name: Preserve signatures, exact image resolution and audio evidence
         if: always()
-        uses: actions/upload-artifact@v7.0.0
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: public-docker-${{ matrix.image }}-${{ env.RELEASE_VERSION }}
           path: |
