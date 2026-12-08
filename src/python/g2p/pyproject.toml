@@ -206,3 +206,13 @@ exclude_lines = [
 [[tool.mypy.overrides]]
 module = "piper_plus_g2p._vendor.*"
 ignore_errors = true
+
+# NumPy 2.5's stubs use the 3.12 `type` statement, which mypy rejects as a
+# syntax error under python_version = "3.11" (the oldest supported version).
+# Only the vendored g2p_en imports numpy, and its errors are ignored above, so
+# skip following numpy (a stub package, hence follow_imports_for_stubs) instead
+# of raising python_version (#989).
+[[tool.mypy.overrides]]
+module = ["numpy", "numpy.*"]
+follow_imports = "skip"
+follow_imports_for_stubs = true

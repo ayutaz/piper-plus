@@ -75,8 +75,10 @@ jobs:
           # (dependency-review.yml と同期)。 現在は無し。 GHSA-8mgp-746c-j5xp
           # (nltk <= 3.10.3) は 3.10.4 で修正され、 floor を上げて外した (#709)。
           # 修正済みの carve-out が残ると scripts/check_dependency_floors.py が落ちる。
-          # 許容ライセンス (OSS 一般 + Unicode/OpenSSL/Zlib などライブラリ系)
-          allow-licenses: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unicode-DFS-2016, Unicode-3.0, CC0-1.0, MPL-2.0, Zlib, OpenSSL
+          # 許容ライセンス (OSS 一般 + Unicode/OpenSSL/Zlib などライブラリ系)。
+          # lint-gates.yml の dependency-review と同じ一覧にする
+          # (tests/scripts/test_dependency_review_licenses.py が一致を検査)。
+          allow-licenses: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unicode-DFS-2016, Unicode-3.0, CC0-1.0, MPL-2.0, Zlib, OpenSSL, BSL-1.0, 0BSD, Apache-2.0 WITH LLVM-exception
           # dev / lint / docs 用 transitive dependency の例外
           # (配布バイナリには含まれず copyleft 伝播リスクなし)。
           # dependency-review.yml と同期。
