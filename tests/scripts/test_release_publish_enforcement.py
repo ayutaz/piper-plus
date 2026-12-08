@@ -319,9 +319,8 @@ def test_missing_wheels_fail(tmp_path):
 def test_verify_uses_publishing_revision_in_all_checkouts():
     jobs = workflow("release-verify.yml")["jobs"]
     gate_checkout = jobs["gate"]["steps"][0]
-    assert "github.event.workflow_run.head_sha" in gate_checkout.get("with", {}).get(
-        "ref", ""
-    )
+    assert gate_checkout.get("with", {}).get("ref") == "${{ github.sha }}"
+    assert any(step.get("id") == "validate-source" for step in jobs["gate"]["steps"])
     assert "source_sha" in jobs["gate"]["outputs"]
     for name, job in jobs.items():
         if name.startswith("verify-"):
@@ -329,6 +328,35 @@ def test_verify_uses_publishing_revision_in_all_checkouts():
             assert "needs.gate.outputs.source_sha" in checkout.get("with", {}).get(
                 "ref", ""
             )
+
+
+def test_workflow_run_source_is_validated_before_any_untrusted_checkout():
+    jobs = workflow("release-verify.yml")["jobs"]
+    gate = jobs["gate"]
+    checkout = gate["steps"][0]
+    assert checkout.get("with", {}).get("ref") == "${{ github.sha }}"
+    validation = next(
+        step for step in gate["steps"] if step.get("id") == "validate-source"
+    )
+    script = validation["run"]
+    assert "github.event.workflow_run.head_sha" in str(validation.get("env", {}))
+    assert "refs/tags/" in script
+    assert "git fetch --no-tags origin" in script
+    assert "git rev-list -n 1" in script
+    assert "git merge-base --is-ancestor" in script
+    assert "head_repository" in script or "UPSTREAM_REPOSITORY" in validation.get(
+        "env", {}
+    )
+
+
+def test_no_release_verify_checkout_uses_raw_workflow_run_sha():
+    jobs = workflow("release-verify.yml")["jobs"]
+    for job in jobs.values():
+        for step in job.get("steps", []):
+            if "actions/checkout@" not in step.get("uses", ""):
+                continue
+            ref = step.get("with", {}).get("ref", "")
+            assert "github.event.workflow_run.head_sha" not in ref
 
 
 def test_release_version_is_validated_without_mutating_checkout_version():
