@@ -20,6 +20,16 @@ The public/API and authenticated CLI records agree on the branch, revision, work
 job, and successful outcome. No release, publish, context, secret, artifact, rerun,
 or required-status operation was performed.
 
+## Security / fork settings (read-only)
+
+The CircleCI project settings reported `is_oss=true`,
+`enable_building_fork_prs=false`, `can_pass_secrets_to_fork_pr_jobs=false`,
+`can_set_github_status=true`, `is_build_prs_only=false`, and
+`enable_auto_cancel_redundant_workflows=false`. No project setting was changed.
+The pilot therefore does not attest external fork coverage; GitHub Actions remains
+responsible for that policy. A future fork trial would require separate admin approval
+and an explicit review of project secrets, contexts, OIDC grants, and network access.
+
 ## Timing
 
 | Phase | Duration / timestamp |
