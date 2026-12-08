@@ -31,6 +31,11 @@ The pilot therefore does not attest external fork coverage; GitHub Actions remai
 responsible for that policy. A future fork trial would require separate admin approval
 and an explicit review of project secrets, contexts, OIDC grants, and network access.
 
+The exact SHA also received the legacy GitHub status
+`ci/circleci: circleci-linux-script-pilot` with success, while GitHub `check-runs`
+contained no CircleCI App entry. This is useful provenance, but it is not sufficient
+evidence for a required rule or provider integration.
+
 ## Timing
 
 | Phase | Duration / timestamp |
@@ -88,3 +93,22 @@ context or release path depends on it. Stage 8 should compare this result with t
 confirm account usage, and decide whether another single manual sample is justified;
 it must not enable schedules, all-PR mirroring, or required status without a separate
 approval.
+
+## Future Gate integration design (Phase 8, not implemented)
+
+If a required provider gate is considered later, evaluate these in order:
+
+1. A protected-default-branch evaluator remains the final authority.
+2. The provider result must match the exact head SHA under an independent provider policy;
+   a PR merge ref or an unrelated branch run is not accepted.
+3. The source must be an approved CircleCI GitHub App integration or verified API
+   project/definition/job identity, not a legacy status context alone.
+4. The expected workflow and job must succeed. Old/superseded, absent, failed, timeout,
+   and canceled results all block the provider gate.
+5. The test-scope manifest must be parity-checked against the GitHub job before treating
+   the result as equivalent.
+6. An event/timer reevaluation must have a bounded fallback to GitHub Actions completion
+   on the same exact SHA; no automatic approval or merge is implied.
+
+No ruleset, branch protection, required context, or admin setting is changed by this
+pilot. Any Phase 8 adoption requires a separate review and approval.
