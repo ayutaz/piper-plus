@@ -32,6 +32,9 @@ from .norm_audio import cache_norm_audio, cache_norm_audio_fast, make_silence_de
 _DIR = Path(__file__).parent
 _VERSION = (_DIR / "VERSION").read_text(encoding="utf-8").strip()
 _LOGGER = logging.getLogger("preprocess")
+_DEFAULT_CUSTOM_DICT_PATH = (
+    _DIR.parent.parent.parent / "data" / "dictionaries" / "user_custom_dict.json"
+)
 
 # signal.SIGALRM / signal.alarm() are Unix-only; guard all uses.
 _HAS_SIGALRM = hasattr(signal, "SIGALRM")
@@ -60,6 +63,24 @@ class PhonemeType(StrEnum):
 
 class LanguageError(ValueError):
     """``--language`` / ``--phoneme-type`` / output directory not usable."""
+
+
+def _resolve_custom_dict_path(path: Path | None) -> Path | None:
+    """Resolve the optional custom dictionary without silently degrading."""
+    if path is not None:
+        resolved = Path(path).expanduser().resolve()
+        if not resolved.is_file():
+            raise LanguageError(f"--custom-dict file not found: {path}")
+        return resolved
+
+    if _DEFAULT_CUSTOM_DICT_PATH.is_file():
+        return _DEFAULT_CUSTOM_DICT_PATH
+
+    _LOGGER.info(
+        "No custom dictionary found at %s; continuing without one",
+        _DEFAULT_CUSTOM_DICT_PATH,
+    )
+    return None
 
 
 _MIGRATION_HINT = (
@@ -401,6 +422,12 @@ def main() -> None:
         "removed (Issue #995) and are refused.",
     )
     parser.add_argument(
+        "--custom-dict",
+        type=Path,
+        help="Custom dictionary JSON path for --language ja (default: "
+        "repository data/dictionaries/user_custom_dict.json)",
+    )
+    parser.add_argument(
         "--text-casing",
         choices=("ignore", "lower", "upper", "casefold"),
         default="ignore",
@@ -477,6 +504,15 @@ def main() -> None:
     level = logging.DEBUG if args.debug else logging.INFO
     logging.basicConfig(level=level)
     logging.getLogger().setLevel(level)
+
+    if args.custom_dict is not None and plan.phoneme_type != PhonemeType.OPENJTALK:
+        parser.error("--custom-dict is only supported with --language ja")
+    try:
+        args.custom_dict = _resolve_custom_dict_path(args.custom_dict)
+    except LanguageError as exc:
+        parser.error(str(exc))
+    if args.custom_dict is not None:
+        _LOGGER.info("Loading custom dictionary from %s", args.custom_dict)
 
     # Prevent log spam
     logging.getLogger("numba").setLevel(logging.WARNING)
@@ -722,19 +758,16 @@ def phonemize_batch_openjtalk(
             make_silence_detector() if not getattr(args, "energy_vad", True) else None
         )
 
-        # カスタム辞書を読み込む（存在する場合）
-        custom_dict = None
+        # ``main`` resolves the default or explicit path before workers start.
+        # Keep the fallback for direct callers of this worker in tests/tools.
         dict_path = (
-            Path(__file__).parent.parent.parent.parent
-            / "data"
-            / "dictionaries"
-            / "user_custom_dict.json"
+            args.custom_dict
+            if hasattr(args, "custom_dict")
+            else _resolve_custom_dict_path(None)
         )
-        if dict_path.exists():
-            _LOGGER.info(f"Loading custom dictionary from {dict_path}")
-            custom_dict = CustomDictionary(str(dict_path))
-        else:
-            _LOGGER.debug(f"No custom dictionary found at {dict_path}")
+        custom_dict = (
+            CustomDictionary(str(dict_path)) if dict_path is not None else None
+        )
 
         # Create JapanesePhonemizer from piper_plus_g2p (once per worker)
         ja_phonemizer = JapanesePhonemizer(custom_dict=custom_dict)
