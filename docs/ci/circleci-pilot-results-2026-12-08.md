@@ -1,0 +1,75 @@
+# CircleCI Linux pilot result (2026-12-08)
+
+This is the first bounded manual CircleCI run for the default-off pilot. It used
+the remote branch `ci/circleci-pilot`, exact revision `da29223dbfac0c27ac5d37b37b728ae35c26db11`,
+and parameter `run_circleci_pilot=true`. GitHub Actions remained unchanged and
+required.
+
+## Attestation
+
+| Object | Value |
+|---|---|
+| CircleCI pipeline | `675ac7cb-e54e-4a67-94f3-3852f92775e5` |
+| Workflow | `dfb06b63-80c0-4637-b2ff-331e684983f1` (`circleci-opt-in-pilot`) |
+| Job | `7a2ea595-388c-431e-a013-1ca52568d741` (`circleci-linux-script-pilot`) |
+| Revision | `da29223d` (full SHA above) |
+| Outcome | succeeded |
+| Resource | CircleCI Free, Docker `small` |
+
+The public/API and authenticated CLI records agree on the branch, revision, workflow,
+job, and successful outcome. No release, publish, context, secret, artifact, rerun,
+or required-status operation was performed.
+
+## Timing
+
+| Phase | Duration / timestamp |
+|---|---:|
+| Queue proxy (queued_at → started_at) | 2.485 s |
+| Environment setup | 19.692 s |
+| Checkout | 5.793 s |
+| Dependency install | 42.024 s |
+| `tests/scripts` + orphan gate | 94.935 s |
+| JUnit test-results upload | 0.292 s |
+| Job runtime | 163.202 s (2m43s) |
+| Workflow wall time | 2m46.6s (CLI rounded 2m47s) |
+
+The job used the existing direct pytest command and Linux orphan gate. The bounded
+timeouts were not reached.
+
+## Test results and cost
+
+The uploaded JUnit report contained 1,671 test entries: 1,664 successful entries and
+seven existing build/piper/test-model guard entries represented as non-success outcomes.
+The job itself succeeded; no new failure was introduced by the pilot.
+
+CircleCI Insights accounted **14 credits** for this workflow (`credits_used: 14`,
+workflow duration 167 seconds). This agrees with the small-resource estimate of about
+13.6 credits after plan-specific accounting. The account dashboard showed 30,000
+credits/month, 4 credits used before this run, and zero network/storage usage. The
+remaining OSS quota is not exposed by the public usage endpoint, so 14 is accounted
+workflow usage, not a claim about remaining billing allocation.
+
+For scale context only, applying 14 credits to the observed 130 Scripts Tests runs in
+the seven-day sample gives `14 × 130 ÷ 7 × 30 ≈ 7,800` credits/month under a
+one-build-per-run scenario. At 14 credits/job, capacity floors are approximately
+7,142 jobs/month at 100k credits, 14,285 at 200k, 21,428 at 300k, and 28,571 at
+400k, before logs, storage, duplicates, or reruns. These are arithmetic scenarios,
+not a contracted forecast.
+
+## Comparison boundary
+
+This proves the opt-in CircleCI Linux job and its test-results path. It does not prove
+that a GitHub PR checkout merge ref and a CircleCI branch checkout contain identical
+trees; the exact commit was recorded, but checkout provenance remains a separate
+evidence item. This pilot's 167-second workflow was slower than the historical roughly
+105-second sample job, while its 2.485-second queue was much lower than the historical
+queue proxy. The head-matched GitHub workflow-dispatch run was still queued at the time
+of this record, so no same-SHA parity or PR merge-time conclusion is made.
+
+## Rollback / next stage
+
+The pilot can be disabled by reverting the `.circleci/config.yml` commit. No GitHub
+required context or release path depends on it. Stage 8 should compare this result with
+the same-SHA GitHub run, confirm account usage, and decide whether another single manual
+sample is justified; it must not enable schedules, all-PR mirroring, or required status
+without a separate approval.
