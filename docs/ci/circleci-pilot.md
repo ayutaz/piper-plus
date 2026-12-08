@@ -20,7 +20,7 @@ gate、release check、helper のテストを `tests/scripts` 全体で実行し
 | upload | Actions の既存挙動 | test results のみ。artifact、secret、context は無し |
 | required status | `ci-required` / `required-gate/all-workflows` | 追加しない |
 
-Local parity benchmark（macOS 上の CPython 3.13 temporary venv）は 1,660 passed、
+Local parity benchmark（macOS 上の CPython 3.13 temporary venv）は 1,663 passed、
 8 skipped、36.01 秒（wall 36.51 秒）でした。これは Linux 実測ではないため、
 CircleCI の実行時間・credit・network/storage 使用量は未確定です。
 
@@ -117,10 +117,10 @@ CircleCI GitHub App の Checks integration、Docker image tag の digest parity�
 branch checkout が head ref になる場合があるため、run の SHA だけで checkout
 内容の同一性を主張せず、commit と test scope を別々に記録します。
 
-現 dev baseline の local parity run では `tests/scripts/test_check_doc_examples_audit.py`
-の `test_committed_snapshot_matches_repo_docs` が snapshot drift で 1 件失敗しました
-（1,662 passed / 8 skipped）。この pilot はその drift を skip、allowlist、変更で
-隠さず、同じ fail-closed 結果を記録します。snapshot 更新は別の scoped change です。
+新規 runbook と measurement doc の executable bash blocks を公式 generator で
+snapshot に反映した後、GHA-equivalent local parity は `1,663 passed / 8 skipped`
+で green になりました。fixture 更新は docs の executable block 増加に伴う同一
+scoped change であり、pilot は drift を skip や allowlist で隠していません。
 
 ## Fail-closed / rollback / Stage 8
 
