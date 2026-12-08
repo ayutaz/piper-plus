@@ -88,7 +88,7 @@ rg "onnxruntime-web" src/wasm/openjtalk-web/
 
 ## フェーズ 3: openjtalk bump 案 (`openjtalk` の場合)
 
-`cmake/ExternalDeps.cmake` の `PYOPENJTALK_PLUS_URL` (PyPI sdist、 例えば `pyopenjtalk_plus-0.4.1.post8.tar.gz`) と `URL_HASH SHA256=` (2 箇所) を更新し、 repo 内の全 `pyproject.toml` / `requirements*.txt` の `pyopenjtalk-plus` 指定 (例: `src/python_run/requirements.txt` の `pyopenjtalk-plus>=0.4.1.post8`、 `src/python/g2p/pyproject.toml` の `>=0.3,<1`) が新 version を許容するか確認する。 あわせて `uv.lock` 3 つ (root / `environments/webui` / `src/python/g2p`) を `uv lock --upgrade-package pyopenjtalk-plus` で新 version に揃える。 `check_openjtalk_version_sync.py` は、 uv.lock 3 つの解決版と cmake の版の不一致、 範囲指定を含むすべての指定の違反、 参照 0 件をすべて ERROR にする (Issue #1048)。 揃えたら、 同 script の `KNOWN_LOCK_DRIFT` から古くなった行を消す (残すと stale として ERROR になる)。
+`cmake/ExternalDeps.cmake` の `PYOPENJTALK_PLUS_URL` (PyPI sdist、 例えば `pyopenjtalk_plus-0.4.1.post8.tar.gz`) と `URL_HASH SHA256=` (2 箇所) を更新し、 repo 内の全 `pyproject.toml` / `requirements*.txt` の `pyopenjtalk-plus` 指定 (例: `src/python_run/requirements.txt` の `pyopenjtalk-plus>=0.4.1.post8`、 `src/python/g2p/pyproject.toml` の `>=0.3,<1`) が新 version を許容するか確認する。 あわせて `uv.lock` 3 つ (root / `environments/webui` / `src/python/g2p`) を `uv lock --upgrade-package pyopenjtalk-plus` で新 version に揃える。 Go の `src/go/scripts/build-openjtalk.sh` の sdist URL と `sha256=` も同じ版にする。 `check_openjtalk_version_sync.py` は、 uv.lock 3 つの解決版・Go の sdist の版と cmake の版の不一致、 範囲指定を含むすべての指定の違反、 参照 0 件をすべて ERROR にする (Issue #1048)。 揃えたら、 `docs/spec/openjtalk-version-known-drift.toml` から古くなった `[[drift]]` を消す (残すと stale として ERROR になる。 ずれが無くなってもファイルは `[meta]` だけで残す)。
 
 ## フェーズ 4: ruff bump 案 (`ruff` の場合)
 

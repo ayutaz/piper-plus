@@ -29,10 +29,13 @@ Detection rules (Issue #1048 — every violation fails):
      ``src/python/g2p``) must exist, must resolve ``pyopenjtalk-plus``, and
      every resolved version must equal the cmake version. This is the
      version Python actually installs; the specifiers below only bound it.
-     ``KNOWN_LOCK_DRIFT`` lists drift that is tracked elsewhere (Issue
-     #1075 decides which version to align on); an entry matches one lock and
-     one exact version, and an entry whose lock already matches cmake fails
-     as stale.
+     Every sdist URL in ``SDIST_FILES`` (the Go build script) must name the
+     cmake version too.
+     ``docs/spec/openjtalk-version-known-drift.toml`` lists drift that is
+     tracked in an issue (Issue #1075 decides which version to align on).
+     An entry matches one file, one version, and only while cmake pins the
+     version it names; an entry whose file already matches cmake fails as
+     stale, and so does an entry for a file the gate does not check.
   3. Walk every ``pyproject.toml`` and every ``requirements*.txt`` in the
      repo and collect every spec mentioning ``pyopenjtalk-plus``. At least
      one must exist (a cmake pin with nothing to compare against fails).
@@ -79,19 +82,17 @@ LOCK_FILES: tuple[str, ...] = (
     "src/python/g2p/uv.lock",
 )
 
-# Drift that is tracked and will be resolved elsewhere:
-# {lock: (cmake version, lock version)}.
-# Issue #1075 decides which version Python and C++ align on (post9 or
-# post10); until then the root and WebUI locks resolve post9 while cmake and
-# the g2p lock stay on post8. An entry tolerates exactly that lock at exactly
-# that version, and only while cmake still pins the version it names. Remove
-# an entry when its lock matches cmake again — the gate fails on a stale
-# entry so the exception cannot outlive the drift.
-KNOWN_LOCK_DRIFT: dict[str, tuple[str, str]] = {
-    "uv.lock": ("0.4.1.post8", "0.4.1.post9"),
-    "environments/webui/uv.lock": ("0.4.1.post8", "0.4.1.post9"),
-}
-KNOWN_DRIFT_ISSUE = "#1075"
+# Build scripts that download the pyopenjtalk-plus sdist themselves
+# (POSIX paths relative to REPO_ROOT). The version in the URL must equal the
+# cmake version.
+SDIST_FILES: tuple[str, ...] = ("src/go/scripts/build-openjtalk.sh",)
+
+# Drift that is tracked in an issue: which file, which version, against which
+# cmake version, and why. Data, not code, so the exception and its reason are
+# reviewed where they are declared (POSIX path relative to REPO_ROOT).
+KNOWN_DRIFT_FILE = "docs/spec/openjtalk-version-known-drift.toml"
+_ISSUE_RE = re.compile(r"^#\d+$")
+_DRIFT_FIELDS = ("site", "cmake", "version", "issue", "reason")
 
 try:
     from packaging.specifiers import SpecifierSet  # type: ignore[import-not-found]
@@ -342,56 +343,128 @@ def _classify_drift(spec: str, cmake_version: str) -> tuple[str, str]:
     return ("error", f"cmake {cmake_version} does not satisfy {constraint!r}")
 
 
-def _check_locks(cmake_version: str) -> tuple[list[str], list[str]]:
-    """Return ``(errors, notes)`` for the uv.lock comparison."""
+def _load_known_drift() -> tuple[dict[str, dict[str, str]], list[str]]:
+    """Read ``KNOWN_DRIFT_FILE``. Return ``({site: entry}, errors)``.
+
+    The file needs ``[meta] spec_version = 1``. Every entry needs ``site``,
+    ``cmake``, ``version``, ``issue`` (``#N``) and a non-empty ``reason``, and
+    nothing else (``forward_compat_policy = "strict"``); a site may appear
+    once. A missing or unreadable file is an error: with no drift left the
+    file stays, with no entries.
+    """
+    path = REPO_ROOT / KNOWN_DRIFT_FILE
+    if not path.exists():
+        return {}, [f"{KNOWN_DRIFT_FILE}: missing (keep it, with no entries)"]
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (tomllib.TOMLDecodeError, OSError) as e:
+        return {}, [f"{KNOWN_DRIFT_FILE}: could not read: {e}"]
     errors: list[str] = []
-    notes: list[str] = []
-    for rel in LOCK_FILES:
-        path = REPO_ROOT / rel
-        known = KNOWN_LOCK_DRIFT.get(rel)
-        if not path.exists():
+    meta = data.get("meta")
+    if not isinstance(meta, dict) or meta.get("spec_version") != 1:
+        errors.append(f"{KNOWN_DRIFT_FILE}: [meta] spec_version must be 1")
+    entries = data.get("drift", [])
+    if not isinstance(entries, list):
+        return {}, errors + [f"{KNOWN_DRIFT_FILE}: [[drift]] must be an array"]
+    known: dict[str, dict[str, str]] = {}
+    checked = set(LOCK_FILES) | set(SDIST_FILES)
+    for n, entry in enumerate(entries, start=1):
+        where = f"{KNOWN_DRIFT_FILE}: drift #{n}"
+        if not isinstance(entry, dict):
+            errors.append(f"{where}: must be a table")
+            continue
+        missing = [
+            k
+            for k in _DRIFT_FIELDS
+            if not isinstance(entry.get(k), str) or not entry[k].strip()
+        ]
+        if missing:
+            errors.append(f"{where}: missing or empty {', '.join(missing)}")
+            continue
+        unknown = sorted(set(entry) - set(_DRIFT_FIELDS))
+        if unknown:
+            errors.append(f"{where}: unknown field(s) {', '.join(unknown)}")
+            continue
+        site = entry["site"]
+        if not _ISSUE_RE.match(entry["issue"]):
+            errors.append(f"{where}: issue must look like '#1075'")
+        if site not in checked:
             errors.append(
-                f"{rel}: lock file missing — cannot verify the resolved "
-                f"{PACKAGE} (if it moved, update LOCK_FILES)"
+                f"{where}: site {site!r} is not a file the gate checks "
+                "(LOCK_FILES / SDIST_FILES)"
             )
             continue
+        if site in known:
+            errors.append(f"{where}: site {site!r} is listed twice")
+            continue
+        known[site] = entry
+    return known, errors
+
+
+def _read_site_versions(rel: str) -> tuple[list[str] | None, str | None]:
+    """Return ``(versions, error)`` for one lock file or sdist build script."""
+    path = REPO_ROOT / rel
+    if not path.exists():
+        return None, (
+            f"{rel}: file missing — cannot verify {PACKAGE} (if it moved, "
+            "update LOCK_FILES / SDIST_FILES)"
+        )
+    if rel in LOCK_FILES:
         try:
             versions = _extract_lock_versions(path)
         except (tomllib.TOMLDecodeError, OSError) as e:
-            errors.append(f"{rel}: could not read lock: {e}")
-            continue
+            return None, f"{rel}: could not read lock: {e}"
         if not versions:
-            errors.append(f"{rel}: {PACKAGE} is not resolved in this lock")
+            return None, f"{rel}: {PACKAGE} is not resolved in this lock"
+        return versions, None
+    versions = _CMAKE_URL_RE.findall(path.read_text(encoding="utf-8"))
+    if not versions:
+        return None, f"{rel}: no pyopenjtalk_plus-<version>.tar.gz URL found"
+    return versions, None
+
+
+def _check_sites(cmake_version: str) -> tuple[list[str], list[str]]:
+    """Return ``(errors, notes)`` for the uv.lock / sdist comparison."""
+    known_drift, errors = _load_known_drift()
+    notes: list[str] = []
+    for rel in (*LOCK_FILES, *SDIST_FILES):
+        known = known_drift.get(rel)
+        versions, error = _read_site_versions(rel)
+        if error is not None:
+            errors.append(error)
             continue
+        assert versions is not None
         drift = sorted({v for v in versions if v != cmake_version})
         if not drift:
             if known is not None:
                 errors.append(
-                    f"{rel}: resolves {cmake_version} like cmake, but "
-                    f"KNOWN_LOCK_DRIFT still lists {known!r} — remove the "
-                    "stale entry"
+                    f"{rel}: uses {cmake_version} like cmake, but "
+                    f"{KNOWN_DRIFT_FILE} still lists it at {known['version']} "
+                    f"({known['issue']}) — remove the stale entry"
                 )
             else:
                 notes.append(f"{rel}: {PACKAGE} == {cmake_version}")
             continue
-        if known is not None and known == (cmake_version, drift[0]) and len(drift) == 1:
+        if (
+            known is not None
+            and known["cmake"] == cmake_version
+            and drift == [known["version"]]
+        ):
             notes.append(
                 f"{rel}: {PACKAGE} == {drift[0]} (known drift from cmake "
-                f"{cmake_version}, tracked in {KNOWN_DRIFT_ISSUE})"
+                f"{cmake_version}, tracked in {known['issue']})"
             )
             continue
         errors.append(
-            f"{rel}: resolves {PACKAGE} {', '.join(drift)} but cmake pins "
+            f"{rel}: uses {PACKAGE} {', '.join(drift)} but cmake pins "
             f"{cmake_version}"
             + (
-                f" (KNOWN_LOCK_DRIFT allows only lock {known[1]} while cmake "
-                f"pins {known[0]})"
+                f" ({KNOWN_DRIFT_FILE} allows only {known['version']} while "
+                f"cmake pins {known['cmake']})"
                 if known
                 else ""
             )
         )
-    for rel in sorted(set(KNOWN_LOCK_DRIFT) - set(LOCK_FILES)):
-        errors.append(f"KNOWN_LOCK_DRIFT lists {rel}, which is not in LOCK_FILES")
     return errors, notes
 
 
@@ -437,7 +510,7 @@ def main() -> int:
         else:  # error / parse-error
             errors.append(f"{rel}: [{loc}] {spec!r}\n    {detail}")
 
-    lock_errors, lock_notes = _check_locks(cmake_version)
+    lock_errors, lock_notes = _check_sites(cmake_version)
     errors.extend(lock_errors)
 
     print(f"INFO: cmake/ExternalDeps.cmake pins {PACKAGE} == {cmake_version}")
@@ -468,7 +541,9 @@ def main() -> int:
             print(f"  {err}", file=sys.stderr)
         print(
             "\nFix: align cmake/ExternalDeps.cmake (URL + SHA256), the uv.lock "
-            "files and every pyopenjtalk-plus constraint on one version.",
+            "files, the sdist build scripts and every pyopenjtalk-plus "
+            f"constraint on one version, or record tracked drift in "
+            f"{KNOWN_DRIFT_FILE}.",
             file=sys.stderr,
         )
         return 1

@@ -30,6 +30,8 @@ SCRIPT_PATH = REPO_ROOT / "scripts" / "check_openjtalk_version_sync.py"
 
 CMAKE_VERSION = "0.4.1.post8"
 LOCK_PATHS = ("uv.lock", "environments/webui/uv.lock", "src/python/g2p/uv.lock")
+GO_SCRIPT = "src/go/scripts/build-openjtalk.sh"
+KNOWN_DRIFT = "docs/spec/openjtalk-version-known-drift.toml"
 
 
 @pytest.fixture(scope="module")
@@ -50,6 +52,31 @@ def _cmake(version: str) -> str:
         'set(PYOPENJTALK_PLUS_URL "https://files.pythonhosted.org/packages/'
         f'8f/de/abc/pyopenjtalk_plus-{version}.tar.gz")\n'
     )
+
+
+def _go_script(version: str) -> str:
+    return (
+        "#!/usr/bin/env bash\n"
+        "url=https://files.pythonhosted.org/packages/82/4e/abc/"
+        f"pyopenjtalk_plus-{version}.tar.gz\n"
+        "sha256=555f\n"
+    )
+
+
+def _drift(*entries: dict[str, str]) -> str:
+    """A known-drift TOML; each entry defaults to a complete #1075 record."""
+    out = "[meta]\nspec_version = 1\nforward_compat_policy = \"strict\"\n"
+    for entry in entries:
+        full = {
+            "cmake": CMAKE_VERSION,
+            "issue": "#1075",
+            "reason": "tracked",
+            **entry,
+        }
+        out += "\n[[drift]]\n" + "".join(
+            f'{k} = "{v}"\n' for k, v in full.items()
+        )
+    return out
 
 
 def _lock(version: str | None) -> str:
@@ -78,11 +105,11 @@ def fake(tmp_path, mod, monkeypatch):
     write("src/python_run/requirements.txt", "pyopenjtalk-plus>=0.4.1.post8\n")
     for rel in LOCK_PATHS:
         write(rel, _lock(CMAKE_VERSION))
+    write(GO_SCRIPT, _go_script(CMAKE_VERSION))
+    write(KNOWN_DRIFT, _drift())
 
     monkeypatch.setattr(mod, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(mod, "CMAKE_FILE", tmp_path / "cmake" / "ExternalDeps.cmake")
-    # Each test decides the known drift it needs; the real table must not leak.
-    monkeypatch.setattr(mod, "KNOWN_LOCK_DRIFT", {}, raising=False)
     return write
 
 
@@ -227,10 +254,24 @@ def test_range_violation_fails_without_packaging(mod, fake, capsys, monkeypatch)
 # ---------------------------------------------------------------------------
 
 
-def test_known_drift_is_tolerated_only_for_its_exact_version(
-    mod, fake, capsys, monkeypatch
-):
-    monkeypatch.setattr(mod, "KNOWN_LOCK_DRIFT", {"uv.lock": (CMAKE_VERSION, "0.4.1.post9")})
+def test_go_sdist_differs_from_cmake_fails(mod, fake, capsys):
+    """The Go build script downloads its own sdist (post7 on dev)."""
+    fake(GO_SCRIPT, _go_script("0.4.1.post7"))
+    rc, out = _run(mod, capsys)
+    assert rc == 1, out
+    assert GO_SCRIPT in out
+    assert "0.4.1.post7" in out
+
+
+def test_go_script_without_sdist_url_fails(mod, fake, capsys):
+    fake(GO_SCRIPT, "#!/usr/bin/env bash\necho no url\n")
+    rc, out = _run(mod, capsys)
+    assert rc == 1, out
+    assert GO_SCRIPT in out
+
+
+def test_known_drift_is_tolerated_only_for_its_exact_version(mod, fake, capsys):
+    fake(KNOWN_DRIFT, _drift({"site": "uv.lock", "version": "0.4.1.post9"}))
     fake("uv.lock", _lock("0.4.1.post9"))
     rc, out = _run(mod, capsys)
     assert rc == 0, out
@@ -241,43 +282,100 @@ def test_known_drift_is_tolerated_only_for_its_exact_version(
     assert rc == 1, out
 
 
-def test_known_drift_does_not_cover_other_locks(mod, fake, capsys, monkeypatch):
-    monkeypatch.setattr(mod, "KNOWN_LOCK_DRIFT", {"uv.lock": (CMAKE_VERSION, "0.4.1.post9")})
+def test_known_drift_covers_the_go_script(mod, fake, capsys):
+    fake(KNOWN_DRIFT, _drift({"site": GO_SCRIPT, "version": "0.4.1.post7"}))
+    fake(GO_SCRIPT, _go_script("0.4.1.post7"))
+    rc, out = _run(mod, capsys)
+    assert rc == 0, out
+
+    fake(GO_SCRIPT, _go_script("0.4.1.post6"))
+    rc, out = _run(mod, capsys)
+    assert rc == 1, out
+
+
+def test_known_drift_does_not_cover_other_sites(mod, fake, capsys):
+    fake(KNOWN_DRIFT, _drift({"site": "uv.lock", "version": "0.4.1.post9"}))
     fake("src/python/g2p/uv.lock", _lock("0.4.1.post9"))
     rc, out = _run(mod, capsys)
     assert rc == 1, out
 
 
-def test_known_drift_does_not_survive_a_cmake_change(
-    mod, fake, capsys, monkeypatch
-):
-    """The exception names the cmake version it was written against; moving
-    cmake (here to 0.3.0) must not keep tolerating the old lock drift."""
-    monkeypatch.setattr(
-        mod, "KNOWN_LOCK_DRIFT", {"uv.lock": (CMAKE_VERSION, "0.4.1.post9")}
-    )
+def test_known_drift_does_not_survive_a_cmake_change(mod, fake, capsys):
+    """The entry names the cmake version it was written against; moving cmake
+    must not keep tolerating the old drift."""
+    fake(KNOWN_DRIFT, _drift({"site": "uv.lock", "version": "0.4.1.post9"}))
     fake("uv.lock", _lock("0.4.1.post9"))
     fake("cmake/ExternalDeps.cmake", _cmake("0.4.1.post7"))
     rc, out = _run(mod, capsys)
     assert rc == 1, out
-    assert "uv.lock: resolves pyopenjtalk-plus 0.4.1.post9" in out
+    assert "uv.lock: uses pyopenjtalk-plus 0.4.1.post9" in out
 
 
-def test_stale_known_drift_fails(mod, fake, capsys, monkeypatch):
-    """Once the lock matches cmake again the entry must be removed, so the
+def test_stale_known_drift_fails(mod, fake, capsys):
+    """Once the site matches cmake again the entry must be removed, so the
     exception cannot outlive the drift it describes."""
-    monkeypatch.setattr(mod, "KNOWN_LOCK_DRIFT", {"uv.lock": (CMAKE_VERSION, "0.4.1.post9")})
+    fake(KNOWN_DRIFT, _drift({"site": "uv.lock", "version": "0.4.1.post9"}))
     rc, out = _run(mod, capsys)
     assert rc == 1, out
-    assert "KNOWN_LOCK_DRIFT" in out
+    assert "stale" in out
+    assert KNOWN_DRIFT in out
 
 
-def test_real_known_drift_targets_are_checked_locks(mod):
-    real = importlib.util.spec_from_file_location("_oj_real", SCRIPT_PATH)
-    assert real and real.loader
-    fresh = importlib.util.module_from_spec(real)
-    real.loader.exec_module(fresh)
-    assert set(fresh.KNOWN_LOCK_DRIFT) <= set(fresh.LOCK_FILES)
+@pytest.mark.parametrize(
+    ("text", "needle"),
+    [
+        (_drift({"site": "uv.lock", "version": "0.4.1.post9", "issue": ""}), "issue"),
+        (_drift({"site": "uv.lock", "version": "0.4.1.post9", "reason": " "}), "reason"),
+        (_drift({"site": "uv.lock", "version": "0.4.1.post9", "issue": "1075"}), "issue"),
+        (_drift({"site": "Cargo.lock", "version": "0.4.1.post9"}), "Cargo.lock"),
+        (
+            _drift(
+                {"site": "uv.lock", "version": "0.4.1.post9"},
+                {"site": "uv.lock", "version": "0.4.1.post10"},
+            ),
+            "twice",
+        ),
+        (
+            _drift({"site": "uv.lock", "version": "0.4.1.post9", "expires": "x"}),
+            "unknown field",
+        ),
+        ("[meta]\nspec_version = 2\n", "spec_version"),
+        ("", "spec_version"),
+        ("[meta]\nspec_version = 1\n[[drift]\n", "could not read"),
+    ],
+)
+def test_malformed_known_drift_fails(mod, fake, capsys, text, needle):
+    """Every entry carries its version, issue and reason, for a file the gate
+    checks; a broken file cannot silently tolerate anything."""
+    fake("uv.lock", _lock("0.4.1.post9"))
+    fake(KNOWN_DRIFT, text)
+    rc, out = _run(mod, capsys)
+    assert rc == 1, out
+    assert needle in out
+
+
+def test_missing_known_drift_file_fails(mod, fake, capsys):
+    (mod.REPO_ROOT / KNOWN_DRIFT).unlink()
+    rc, out = _run(mod, capsys)
+    assert rc == 1, out
+    assert KNOWN_DRIFT in out
+
+
+def test_real_known_drift_lists_the_issue_1048_drift():
+    """The data file records exactly the drift found on dev 7ab64fac, with
+    versions and #1075, and nothing else."""
+    import tomllib
+
+    data = tomllib.loads((REPO_ROOT / KNOWN_DRIFT).read_text(encoding="utf-8"))
+    got = {
+        (e["site"], e["cmake"], e["version"], e["issue"]) for e in data["drift"]
+    }
+    assert got == {
+        ("uv.lock", CMAKE_VERSION, "0.4.1.post9", "#1075"),
+        ("environments/webui/uv.lock", CMAKE_VERSION, "0.4.1.post9", "#1075"),
+        (GO_SCRIPT, CMAKE_VERSION, "0.4.1.post7", "#1075"),
+    }
+    assert all(e["reason"].strip() for e in data["drift"])
 
 
 def test_real_repository_passes():

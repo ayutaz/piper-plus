@@ -1150,10 +1150,11 @@ repos:
       # side resolves pyopenjtalk-plus through the uv.lock files. If those
       # drift apart, training (Python) and inference (C++) see different
       # OpenJTalk dict / behaviour. Issue #1048: the root / WebUI / g2p
-      # uv.lock must resolve the cmake version (KNOWN_LOCK_DRIFT lists the
-      # drift #1075 resolves), every pyproject / requirements constraint
-      # (ranges included) must admit it, and at least one must exist. Bare
-      # names (no constraint) are noted but don't fail.
+      # uv.lock and the Go build script's sdist URL must use the cmake
+      # version (docs/spec/openjtalk-version-known-drift.toml lists the drift
+      # #1075 resolves, with versions and reasons), every pyproject /
+      # requirements constraint (ranges included) must admit it, and at least
+      # one must exist. Bare names (no constraint) are noted but don't fail.
       - id: openjtalk-version-sync
         name: OpenJTalk pin parity (cmake URL vs pyproject.toml / requirements.txt)
         entry: uv run --no-sync python scripts/check_openjtalk_version_sync.py
@@ -1162,7 +1163,7 @@ repos:
         # resolved from requirements.txt, not the static
         # `[project.dependencies]` array, so a pin change there must
         # re-fire the gate.
-        files: ^(cmake/ExternalDeps\.cmake|.*pyproject\.toml|.*requirements.*\.txt|(environments/webui/|src/python/g2p/)?uv\.lock|scripts/check_openjtalk_version_sync\.py|tests/scripts/test_check_openjtalk_version_sync\.py)$
+        files: ^(cmake/ExternalDeps\.cmake|.*pyproject\.toml|.*requirements.*\.txt|(environments/webui/|src/python/g2p/)?uv\.lock|src/go/scripts/build-openjtalk\.sh|docs/spec/openjtalk-version-known-drift\.toml|scripts/check_openjtalk_version_sync\.py|tests/scripts/test_check_openjtalk_version_sync\.py)$
         pass_filenames: false
 
       # guard-bash.sh の振る舞いテスト。 既に shellcheck で syntax / lint は
