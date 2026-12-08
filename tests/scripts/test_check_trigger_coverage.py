@@ -288,3 +288,51 @@ def test_gate_script_inputs_resolves_root_path_expressions(tc, tmp_path, monkeyp
     assert tc.gate_script_inputs("scripts/check_fake.py", tracked) == {
         "src/generated.py"
     }
+
+
+def test_gate_script_inputs_reads_static_inputs_declaration(tc, tmp_path, monkeypatch):
+    script = tmp_path / "scripts/check_declared.py"
+    script.parent.mkdir()
+    script.write_text(
+        "INPUTS = ('docs/spec/example.toml',)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(tc, "REPO_ROOT", tmp_path)
+
+    tracked = {"scripts/check_declared.py", "docs/spec/example.toml"}
+    assert tc.gate_script_inputs("scripts/check_declared.py", tracked) == {
+        "docs/spec/example.toml"
+    }
+
+
+def test_gate_script_inputs_expands_mirror_groups(tc, tmp_path, monkeypatch):
+    script = tmp_path / "scripts/check_mirror.py"
+    spec = tmp_path / "docs/spec/example-mirrors.toml"
+    script.parent.mkdir()
+    spec.parent.mkdir(parents=True)
+    script.write_text(
+        "SPEC = 'docs/spec/example-mirrors.toml'\n",
+        encoding="utf-8",
+    )
+    spec.write_text(
+        "[[groups]]\n"
+        "name = 'example'\n"
+        "canonical = 'data/source.json'\n"
+        "mirrors = ['src/runtime/source.json', 'test/source.json']\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(tc, "REPO_ROOT", tmp_path)
+
+    tracked = {
+        "scripts/check_mirror.py",
+        "docs/spec/example-mirrors.toml",
+        "data/source.json",
+        "src/runtime/source.json",
+        "test/source.json",
+    }
+    assert tc.gate_script_inputs("scripts/check_mirror.py", tracked) == {
+        "docs/spec/example-mirrors.toml",
+        "data/source.json",
+        "src/runtime/source.json",
+        "test/source.json",
+    }

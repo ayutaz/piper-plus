@@ -48,6 +48,7 @@ import ast
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 try:
@@ -79,6 +80,10 @@ ALLOWLIST: dict[str, dict[str, str]] = {
             "same docstring cross-reference as in test-hf-space.yml: "
             "check_hf_space_gradio_sync.py names it to cite a convention "
             "(\"This mirrors the existing ...\"), not to read it"
+        ),
+        "scripts/check_trigger_coverage.py": (
+            "mentioned in the static INPUTS declaration comment; this workflow "
+            "does not invoke the trigger-coverage audit"
         ),
         "environments/webui/pyproject.toml": (
             "the pin is verified by test-hf-space.yml on pull requests and "
@@ -113,6 +118,10 @@ ALLOWLIST: dict[str, dict[str, str]] = {
         "scripts/check_ruff_version_sync.py": (
             "cross-reference in check_hf_space_gradio_sync.py's docstring "
             "(\"This mirrors the existing ... convention\"), not an input it reads"
+        ),
+        "scripts/check_trigger_coverage.py": (
+            "mentioned in the static INPUTS declaration comment; this workflow "
+            "does not invoke the trigger-coverage audit"
         ),
         "src/python/piper_train/vits/utils.py": (
             "transitive import of infer_onnx.py, which is listed"
@@ -258,6 +267,60 @@ def _ast_root_paths(source: str) -> set[str]:
     return paths
 
 
+def _declared_inputs(source: str) -> set[str] | None:
+    """Read a literal ``INPUTS`` list/tuple without executing the script."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    for node in tree.body:
+        value: ast.AST | None = None
+        if isinstance(node, ast.Assign) and any(
+            isinstance(item, ast.Name) and item.id == "INPUTS"
+            for item in node.targets
+        ):
+            value = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            if node.target.id == "INPUTS":
+                value = node.value
+        if value is None or not isinstance(value, (ast.List, ast.Tuple)):
+            continue
+        try:
+            items = ast.literal_eval(value)
+        except (ValueError, TypeError, SyntaxError):
+            return None
+        if isinstance(items, (list, tuple)) and all(
+            isinstance(item, str) for item in items
+        ):
+            return set(items)
+        return None
+    return None
+
+
+def _mirror_group_inputs(paths: set[str], tracked: set[str]) -> set[str]:
+    """Expand canonical/mirror paths declared by tracked mirror TOMLs."""
+    expanded: set[str] = set()
+    for rel in paths:
+        if not MIRROR_DECLARATION_RE.match(rel):
+            continue
+        path = REPO_ROOT / rel
+        try:
+            document = tomllib.loads(path.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        groups = document.get("groups", [])
+        if not isinstance(groups, list):
+            continue
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            candidates = [group.get("canonical"), *group.get("mirrors", [])]
+            expanded.update(
+                candidate for candidate in candidates if isinstance(candidate, str)
+            )
+    return {path for path in expanded if path in tracked}
+
+
 # A workflow line that ASSERTS something about a file, as opposed to merely
 # reading it. Only these count as "guarding".
 #
@@ -325,6 +388,10 @@ def gate_script_inputs(script_rel: str, tracked: set[str]) -> set[str]:
     source = script.read_text(encoding="utf-8", errors="replace")
     paths = {p for p in PATH_RE.findall(source) if p in tracked}
     paths.update(p for p in _ast_root_paths(source) if p in tracked)
+    declared = _declared_inputs(source)
+    if declared is not None:
+        paths.update(p for p in declared if p in tracked)
+    paths.update(_mirror_group_inputs(paths, tracked))
     return paths
 
 
