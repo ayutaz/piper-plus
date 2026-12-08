@@ -219,7 +219,7 @@ def write_config(output_path: Path) -> None:
         "inference": {
             "noise_scale": 0.4,
             "length_scale": 1.0,
-            "noise_scale_w": 0.5,
+            "noise_w": 0.5,
         },
         "phoneme_type": "espeak",
         "phoneme_map": {},
