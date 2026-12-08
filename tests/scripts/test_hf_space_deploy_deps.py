@@ -23,6 +23,7 @@ These tests pin:
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -150,7 +151,7 @@ def test_check_reports_missing_dependency(fake_repo: Path):
     )
     missing = mod.missing_requirements(fake_repo)
     assert [name for name, _ in missing] == ["defusedxml"]
-    assert "src/python_run/requirements.txt" in missing[0][1]
+    assert "src/python_run/requirements.txt" in missing[0][1].replace("\\", "/")
 
 
 def test_check_passes_when_all_declared(fake_repo: Path):
@@ -262,9 +263,37 @@ def test_pre_deploy_module_list_is_not_shortened():
 def test_validator_fails_on_missing_dependency(tmp_path: Path):
     _write(tmp_path / "piper_plus/__init__.py", "")
     _write(tmp_path / "piper_plus/voice.py", "import no_such_dep_1098\nPiperVoice = 1\n")
-    mod = _load(VALIDATE_SCRIPT)
-    failed = mod.validate(tmp_path, [("piper_plus.voice", "PiperVoice")])
-    assert failed == ["piper_plus.voice -- No module named 'no_such_dep_1098'"]
+    # Run in a fresh interpreter: the full scripts suite can already have a
+    # repository piper_plus.voice in sys.modules, which would make
+    # validate() import the wrong module instead of this intentionally broken
+    # bundle. This mirrors the standalone deploy command on every OS.
+    code = """
+import importlib.util
+import sys
+from pathlib import Path
+
+script = Path(sys.argv[1])
+bundle = Path(sys.argv[2])
+spec = importlib.util.spec_from_file_location("validator_1098", script)
+assert spec and spec.loader
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+failed = mod.validate(bundle, [("piper_plus.voice", "PiperVoice")])
+expected = ["piper_plus.voice -- No module named 'no_such_dep_1098'"]
+if failed != expected:
+    raise SystemExit(f"unexpected validator result: {failed!r}")
+"""
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(VALIDATE_SCRIPT), str(tmp_path)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_validator_reports_missing_attribute(tmp_path: Path):
