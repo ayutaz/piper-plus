@@ -187,7 +187,8 @@ jobs:
         uv pip install --system `
           -e "g2p[all]" -e ".[test,inference]" `
           "pytorch-lightning>=2.4.0" "torchmetrics>=1.9.0" `
-          "tensorboard>=2.21.0" "librosa>=0.11.0" "soundfile>=0.12"
+          "tensorboard>=2.21.0" "librosa>=0.11.0" "soundfile>=0.12" `
+          "onnx>=1.21.0"
         uv pip install --system --only-binary=:all: `
           --index-url https://download.pytorch.org/whl/cpu `
           "torch==2.11.0" "torchaudio==2.11.0"
