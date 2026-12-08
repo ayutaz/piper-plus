@@ -9,11 +9,9 @@ if(WIN32)
     set(ONNX_ARCH "x86")
   endif()
 
-  # First try to find ONNX Runtime from piper-phonemize build
+  # First try an existing ONNX Runtime (NuGet layout or a FetchContent build)
   set(ONNXRUNTIME_SEARCH_PATHS
     "${ONNXRUNTIME_ROOT_PATH}/runtimes/win-${ONNX_ARCH}/native"
-    "${PIPER_PHONEMIZE_DIR}/lib"
-    "${CMAKE_CURRENT_BINARY_DIR}/p/src/piper_phonemize_external-build/_deps/onnxruntime-src/lib"
     "${CMAKE_CURRENT_BINARY_DIR}/_deps/onnxruntime-src/lib"
   )
 
@@ -30,8 +28,6 @@ if(WIN32)
     PATH_SUFFIXES include include/onnxruntime include/onnxruntime/core/session
     PATHS
       "${ONNXRUNTIME_ROOT_PATH}/build/native"
-      "${PIPER_PHONEMIZE_DIR}"
-      "${CMAKE_CURRENT_BINARY_DIR}/p/src/piper_phonemize_external-build/_deps/onnxruntime-src"
       "${CMAKE_CURRENT_BINARY_DIR}/_deps/onnxruntime-src"
     NO_DEFAULT_PATH
   )
@@ -91,7 +87,7 @@ if(WIN32)
       endif()
     endif()
   else()
-    # Found in piper-phonemize, set DLL path
+    # Found an existing ONNX Runtime, set DLL path
     get_filename_component(ONNXRUNTIME_LIB_DIR "${ONNXRUNTIME_LIB}" DIRECTORY)
     set(ONNXRUNTIME_DLL "${ONNXRUNTIME_LIB_DIR}/onnxruntime.dll")
     set(ONNXRUNTIME_LIB ${ONNXRUNTIME_LIB})

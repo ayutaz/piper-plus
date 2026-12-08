@@ -45,19 +45,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# piper-phonemize 1.1.0 only publishes macOS x86_64 wheels for CPython
-# 3.11 / 3.12 (no sdist, no Linux/Windows wheel, no Apple Silicon wheel,
-# no cp313 wheel), so every other interpreter/platform fails hard. The
-# marker restricts the dependency to exactly that matrix — sys_platform
-# AND platform_machine AND python_version — so it is never even attempted
-# elsewhere and `uv sync --all-extras` succeeds by skipping it (QA finding
-# F5). Since Issue #995, piper_train.preprocess uses only piper-plus' own
-# G2P and no longer imports piper-phonemize; this extra stays until Issue
-# #996 removes it.
-preprocess = [
-    "piper-phonemize>=1.1.0; sys_platform == 'darwin' and platform_machine == 'x86_64' and python_version < '3.13'",
-]
-
 inference = [
     "piper-plus[cpu]",
     "onnxruntime>=1.28.0",
@@ -366,8 +353,6 @@ inline-quotes = "double"
 ]
 "scripts/*" = ["ARG", "PLC0415", "S", "RUF059"]  # Allow conditional imports + subprocess + unused unpack
 "tools/**/*" = ["ARG", "PLC0415", "S"]  # benchmark/dev tools
-# 同梱ビルドスクリプト: 自前 build した tar/zip を展開するので extractall は許容
-"src/piper_phonemize_bundled/*.py" = ["S202"]
 # G2P ベンチマーク: 条件付き import + subprocess 許容
 "src/python/g2p/benchmarks/*.py" = ["PLC0415", "S"]
 # WASM テスト util: localhost への curl shell=True (ローカル開発用)

@@ -94,8 +94,6 @@ paths-ignore:
   - '**/node_modules/**'
   - '**/__pycache__/**'
 
-  # Vendored / third-party code (we don't audit upstream).
-  - 'src/piper_phonemize_bundled/**'
   # nlohmann/json single-header (v3.11.2, MIT) at src/cpp/json.hpp。
   # Code Scanning alert の上位を占める (cpp/commented-out-code 108 件 /
   # cpp/unused-local-variable 7 件 / cpp/long-switch 7 件 等)。
