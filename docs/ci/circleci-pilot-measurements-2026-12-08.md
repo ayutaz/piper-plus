@@ -114,7 +114,9 @@ plan settings、billing は確認できない。
 未計測・未確定:
 
 - 30日 run metadata の date-split 収集は別 checkpoint で進行中。30日 jobs 全件は
-  API budget 上できないため、7日代表 sample と混同しない。
+  API budget 上できないため、7日代表 sample と混同しない。収集完了値は
+  2026-11-09T00:00:00Z–2026-12-08T23:59:59Z の 11,892 runs、115 workflows、
+  API errors 0 である（12月8日は取得時点までの partial day）。
 - CircleCI Linux 実測、同一 SHA checkout、test count/skip、credit/network/storage、
   cache hit、artifact size は pilot の単一 opt-in 実行後にのみ確定する。
 - `circleci` CLI は環境に未導入。Dashboard/official CLI semantic validation と
