@@ -11,9 +11,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import sys
+import uuid
 from dataclasses import dataclass
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -21,6 +21,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 DEFAULT_API_BASE = "https://circleci.com/api/v2"
 DEFAULT_PROJECT = "gh/ayutaz/piper-plus"
 DEFAULT_WORKFLOW = "circleci-opt-in-pilot"
@@ -32,6 +33,15 @@ class VerificationError(RuntimeError):
     """A fail-closed API or result validation failure."""
 
 
+def _require_uuid(value: object, label: str) -> str:
+    if not isinstance(value, str):
+        raise VerificationError(f"{label} must be a UUID")
+    try:
+        return str(uuid.UUID(value))
+    except ValueError as exc:
+        raise VerificationError(f"{label} must be a UUID") from exc
+
+
 @dataclass(frozen=True)
 class CircleCIClient:
     base_url: str = DEFAULT_API_BASE
@@ -40,14 +50,20 @@ class CircleCIClient:
 
     def get(self, path: str, params: dict[str, str] | None = None) -> dict[str, Any]:
         query = f"?{urlencode(params)}" if params else ""
-        headers = {"Accept": "application/json"}
-        if token := os.environ.get("CIRCLE_TOKEN"):
-            headers["Authorization"] = f"Bearer {token}"
-        request = Request(f"{self.base_url.rstrip('/')}{path}{query}", headers=headers)
+        request = Request(
+            f"{self.base_url.rstrip('/')}{path}{query}",
+            headers={"Accept": "application/json"},
+        )
         try:
             with urlopen(request, timeout=self.timeout) as response:  # noqa: S310
                 payload = json.loads(response.read().decode("utf-8"))
-        except (HTTPError, URLError, TimeoutError, json.JSONDecodeError) as exc:
+        except (
+            HTTPError,
+            URLError,
+            TimeoutError,
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+        ) as exc:
             raise VerificationError(f"CircleCI API GET failed for {path}: {exc}") from exc
         if not isinstance(payload, dict):
             raise VerificationError(f"CircleCI API returned a non-object for {path}")
@@ -90,11 +106,22 @@ def verify_pipeline(
     job_name: str = DEFAULT_JOB,
 ) -> dict[str, Any]:
     """Return a compact success summary or raise on mismatch/ambiguity."""
+    pipeline_id = _require_uuid(pipeline_id, "pipeline id")
     if not SHA_RE.fullmatch(expected_revision):
         raise VerificationError("expected revision must be a 40-character commit SHA")
+    if not SHA256_RE.fullmatch(expected_config_sha256):
+        raise VerificationError("expected config SHA must be a 64-character hex digest")
     pipeline = client.get(f"/pipeline/{pipeline_id}")
+    if _require_uuid(pipeline.get("id"), "pipeline response id") != pipeline_id:
+        raise VerificationError("pipeline response id does not match requested pipeline")
     if pipeline.get("project_slug") != project_slug:
         raise VerificationError("pipeline project_slug does not match the trusted project")
+    if not isinstance(pipeline.get("state"), str):
+        raise VerificationError("pipeline state is missing or malformed")
+    if pipeline.get("state") in {"error", "errored", "failed", "canceled", "cancelled"}:
+        raise VerificationError(f"pipeline state is not acceptable: {pipeline['state']!r}")
+    if pipeline.get("errors"):
+        raise VerificationError("pipeline response contains errors")
     vcs = pipeline.get("vcs")
     if not isinstance(vcs, dict) or vcs.get("revision") != expected_revision:
         raise VerificationError("pipeline vcs.revision does not match expected revision")
@@ -103,11 +130,12 @@ def verify_pipeline(
     if not isinstance(source, str):
         raise VerificationError("pipeline config source is missing or not text")
     config_sha256 = hashlib.sha256(source.encode("utf-8")).hexdigest()
-    if config_sha256 != expected_config_sha256:
+    if config_sha256 != expected_config_sha256.lower():
         raise VerificationError("pipeline config source hash does not match approved config")
 
     workflows = client.list_items(f"/pipeline/{pipeline_id}/workflow")
     workflow = _one_named(workflows, workflow_name, "workflow")
+    workflow_id = _require_uuid(workflow.get("id"), "workflow id")
     if workflow.get("pipeline_id") != pipeline_id:
         raise VerificationError("workflow pipeline_id does not match the requested pipeline")
     if workflow.get("project_slug") != project_slug:
@@ -115,8 +143,9 @@ def verify_pipeline(
     if workflow.get("status") != SUCCESS:
         raise VerificationError(f"workflow status is not success: {workflow.get('status')!r}")
 
-    jobs = client.list_items(f"/workflow/{workflow['id']}/job")
+    jobs = client.list_items(f"/workflow/{workflow_id}/job")
     job = _one_named(jobs, job_name, "job")
+    job_id = _require_uuid(job.get("id"), "job id")
     if job.get("project_slug") != project_slug:
         raise VerificationError("job project_slug does not match the trusted project")
     if job.get("status") != SUCCESS:
@@ -130,10 +159,10 @@ def verify_pipeline(
         "pipeline_number": pipeline.get("number"),
         "revision": vcs["revision"],
         "config_sha256": config_sha256,
-        "workflow_id": workflow["id"],
+        "workflow_id": workflow_id,
         "workflow": workflow_name,
         "workflow_status": workflow["status"],
-        "job_id": job["id"],
+        "job_id": job_id,
         "job": job_name,
         "job_status": job["status"],
     }
@@ -144,10 +173,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pipeline-id", required=True)
     parser.add_argument("--expected-revision", required=True)
     parser.add_argument("--expected-config-sha256", required=True)
-    parser.add_argument("--project-slug", default=DEFAULT_PROJECT)
-    parser.add_argument("--workflow-name", default=DEFAULT_WORKFLOW)
-    parser.add_argument("--job-name", default=DEFAULT_JOB)
-    parser.add_argument("--api-base", default=DEFAULT_API_BASE)
     parser.add_argument("--timeout", type=float, default=10.0)
     parser.add_argument("--max-pages", type=int, default=5)
     args = parser.parse_args(argv)
@@ -155,13 +180,13 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--timeout must be positive and --max-pages must be at least one")
     try:
         summary = verify_pipeline(
-            CircleCIClient(args.api_base, args.timeout, args.max_pages),
-            project_slug=args.project_slug,
+            CircleCIClient(DEFAULT_API_BASE, args.timeout, args.max_pages),
+            project_slug=DEFAULT_PROJECT,
             pipeline_id=args.pipeline_id,
             expected_revision=args.expected_revision,
             expected_config_sha256=args.expected_config_sha256,
-            workflow_name=args.workflow_name,
-            job_name=args.job_name,
+            workflow_name=DEFAULT_WORKFLOW,
+            job_name=DEFAULT_JOB,
         )
     except VerificationError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

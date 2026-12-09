@@ -9,8 +9,9 @@ import pytest
 from scripts.verify_circleci_shadow_api import VerificationError, verify_pipeline
 
 
-PIPELINE = "pipeline-id"
-WORKFLOW_ID = "workflow-id"
+PIPELINE = "240c788d-34db-4991-ab09-c32b58dfa003"
+WORKFLOW_ID = "5aeabaad-4a93-459a-a804-5cfe26132175"
+JOB_ID = "9a4ddfd2-230a-4c5d-b751-12fc1f31ca03"
 REVISION = "a" * 40
 CONFIG_SOURCE = "version: 2.1\n"
 CONFIG_SHA256 = hashlib.sha256(CONFIG_SOURCE.encode()).hexdigest()
@@ -42,8 +43,11 @@ class FakeClient:
 
 def _client(**overrides):
     pipeline = {
+        "id": PIPELINE,
         "project_slug": "gh/ayutaz/piper-plus",
         "number": 10,
+        "state": "created",
+        "errors": [],
         "vcs": {"revision": REVISION},
     }
     workflow = {
@@ -54,7 +58,7 @@ def _client(**overrides):
         "status": "success",
     }
     job = {
-        "id": "job-id",
+        "id": JOB_ID,
         "name": "circleci-linux-script-pilot",
         "project_slug": "gh/ayutaz/piper-plus",
         "status": "success",
@@ -123,6 +127,83 @@ def test_rejects_config_source_hash_mismatch():
             expected_revision=REVISION,
             expected_config_sha256="0" * 64,
         )
+
+
+def test_rejects_pipeline_response_id_mismatch():
+    with pytest.raises(VerificationError, match="response id"):
+        _verify(_client(pipeline={"id": "b7b7b7b7-b7b7-47b7-87b7-b7b7b7b7b7b7"}))
+
+
+@pytest.mark.parametrize(
+    "overrides,expected",
+    [
+        ({"pipeline": {"state": "errored"}}, "pipeline state"),
+        ({"pipeline": {"errors": [{"type": "config"}]}}, "contains errors"),
+        ({"workflow": {"id": "not-a-uuid"}}, "workflow id"),
+        ({"job": {"id": "not-a-uuid"}}, "job id"),
+    ],
+)
+def test_rejects_malformed_or_failed_identity(overrides, expected):
+    with pytest.raises(VerificationError, match=expected):
+        _verify(_client(**overrides))
+
+
+def test_rejects_duplicate_jobs():
+    client = _client()
+    client.jobs.append(client.jobs[0].copy())
+    with pytest.raises(VerificationError, match="exactly one job"):
+        _verify(client)
+
+
+def test_rejects_malformed_config_digest():
+    with pytest.raises(VerificationError, match="64-character"):
+        verify_pipeline(
+            _client(),
+            project_slug="gh/ayutaz/piper-plus",
+            pipeline_id=PIPELINE,
+            expected_revision=REVISION,
+            expected_config_sha256="not-a-digest",
+        )
+
+
+def test_http_client_fails_closed_on_invalid_json(monkeypatch):
+    from scripts.verify_circleci_shadow_api import CircleCIClient
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return b"not-json"
+
+    monkeypatch.setattr(
+        "scripts.verify_circleci_shadow_api.urlopen", lambda *args, **kwargs: Response()
+    )
+    with pytest.raises(VerificationError, match="API GET failed"):
+        CircleCIClient().get("/pipeline/test")
+
+
+def test_http_client_fails_closed_on_invalid_utf8(monkeypatch):
+    from scripts.verify_circleci_shadow_api import CircleCIClient
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return b"\xff"
+
+    monkeypatch.setattr(
+        "scripts.verify_circleci_shadow_api.urlopen", lambda *args, **kwargs: Response()
+    )
+    with pytest.raises(VerificationError, match="API GET failed"):
+        CircleCIClient().get("/pipeline/test")
 
 
 def test_bounded_pagination_is_explicit():
