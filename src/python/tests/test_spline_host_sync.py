@@ -116,10 +116,14 @@ def test_matches_masked_reference(device, inverse):
     params = _params(device, torch.float32)
     out, lad, grads = _run(unconstrained_rational_quadratic_spline, params, inverse)
     ref_out, ref_lad, ref_grads = _run(_reference, params, inverse)
-    # CI evidence found one float32 neighbor on Windows/Python 3.14 with the
+    # CI evidence found one float32 neighbor on Windows/Python 3.11 and 3.13 with the
     # pinned CPU torch. Keep every other platform/dtype exact; CUDA retains its
     # existing kernel tolerance.
-    allow_ulp = device == "cpu" and sys.platform == "win32" and sys.version_info >= (3, 14)
+    allow_ulp = (
+        device == "cpu"
+        and sys.platform == "win32"
+        and sys.version_info[:2] in {(3, 11), (3, 13)}
+    )
     if allow_ulp:
         tol = None
     elif device == "cpu":
