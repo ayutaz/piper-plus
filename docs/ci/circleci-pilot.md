@@ -176,6 +176,19 @@ negative control (the positive config source hash was
 `1f9474cd2b9eb4a03ca4433b956be3f4f8ab2d43917e53122737e4f01bb3e450`). This branch does not claim that this legacy branch pipeline proves a
 PR merge checkout; that requires the separate trusted GitHub PR merge-ref context above.
 
+App integration positive control: pipeline UUID
+`1a6dfaa0-6e92-459f-9f05-aba61b0b2049` (`#11`) has no `.vcs` object; its
+`trigger_parameters.github_app.commit_sha` and `trigger_parameters.git.checkout_sha`
+both identify protected dev `5a83ca2f`. The compiled source hash is
+`569ad3daecd57a2b0b07cee30f46614bf25182de7b731fd56ecd684efaf646fd`, workflow
+`fe58414b-5b80-4b31-8408-aeb8eeee231b` is `success`, and job #4
+`696e1087-4d53-437a-bab7-e862b1934d20` is the successful
+`circleci-linux-script-pilot`. Its compiled verifier step carries PR #1154 head
+`ba5fba3d`, expected merge `d19c9fb1`, and expected base `5a83ca2f`; the provider
+step exited 0. This proves the App/provider evidence path for this run, but does
+not make an arbitrary PR-authored log authoritative or imply every future
+pipeline has the same merge-ref proof.
+
 これは現時点の operational plan であり、CircleCI の status を required にしたり、
 PR 全体へ自動 trigger を広げたり、fork を秘密付きで実行したりする許可ではない。
 

@@ -22,6 +22,7 @@ class FakeClient:
         self.pipeline = pipeline
         self.workflows = workflows
         self.jobs = jobs
+        self.compiled = CONFIG_SOURCE
         self.paths: list[str] = []
 
     def get(self, path, _params=None):
@@ -29,7 +30,7 @@ class FakeClient:
         if path == f"/pipeline/{PIPELINE}":
             return self.pipeline
         if path == f"/pipeline/{PIPELINE}/config":
-            return {"source": CONFIG_SOURCE, "compiled": CONFIG_SOURCE}
+            return {"source": CONFIG_SOURCE, "compiled": self.compiled}
         raise AssertionError(f"unexpected GET {path}")
 
     def list_items(self, path):
@@ -84,11 +85,64 @@ def _verify(client, revision=REVISION):
     )
 
 
+def _app_client():
+    client = _client()
+    client.pipeline["trigger_parameters"] = {
+        "github_app": {
+            "commit_sha": REVISION,
+            "full_ref": "refs/heads/dev",
+            "branch": "dev",
+        },
+        "git": {"checkout_sha": REVISION},
+    }
+    expected_head = "b" * 40
+    expected_merge = "c" * 40
+    client.compiled = "\n".join(
+        [
+            "name: Verify exact GitHub PR merge ref",
+            "CIRCLE_PR_NUMBER: 1154",
+            f"CIRCLE_PR_EXPECTED_BASE_SHA: {REVISION}",
+            f"CIRCLE_PR_EXPECTED_HEAD_SHA: {expected_head}",
+            f"CIRCLE_PR_EXPECTED_MERGE_SHA: {expected_merge}",
+            "scripts/verify_circleci_pr_merge_ref.py",
+        ]
+    )
+    return client, expected_head, expected_merge
+
+
 def test_accepts_exact_project_revision_config_workflow_and_job():
     summary = _verify(_client())
     assert summary["pipeline_number"] == 10
     assert summary["job_status"] == "success"
     assert summary["config_sha256"] == CONFIG_SHA256
+
+
+def test_accepts_github_app_pipeline_with_compiled_merge_ref_step():
+    client, expected_head, expected_merge = _app_client()
+    summary = verify_pipeline(
+        client,
+        project_slug="gh/ayutaz/piper-plus",
+        pipeline_id=PIPELINE,
+        expected_revision=REVISION,
+        expected_config_sha256=CONFIG_SHA256,
+        expected_base_sha=REVISION,
+        expected_head_sha=expected_head,
+        expected_merge_sha=expected_merge,
+        pr_number=1154,
+    )
+    assert summary["provenance_mode"] == "github_app"
+
+
+def test_github_app_pipeline_requires_merge_ref_proof():
+    client, _, _ = _app_client()
+    with pytest.raises(VerificationError, match="merge proof arguments"):
+        verify_pipeline(
+            client,
+            project_slug="gh/ayutaz/piper-plus",
+            pipeline_id=PIPELINE,
+            expected_revision=REVISION,
+            expected_config_sha256=CONFIG_SHA256,
+        )
 
 
 @pytest.mark.parametrize(

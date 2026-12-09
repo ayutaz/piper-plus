@@ -25,7 +25,9 @@ SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 DEFAULT_API_BASE = "https://circleci.com/api/v2"
 DEFAULT_PROJECT = "gh/ayutaz/piper-plus"
 DEFAULT_WORKFLOW = "circleci-opt-in-pilot"
+APP_WORKFLOW = "circleci-pr-merge-ref-pilot"
 DEFAULT_JOB = "circleci-linux-script-pilot"
+MERGE_VERIFY_STEP = "Verify exact GitHub PR merge ref"
 SUCCESS = "success"
 
 
@@ -95,6 +97,46 @@ def _one_named(items: list[dict[str, Any]], name: str, kind: str) -> dict[str, A
     return matches[0]
 
 
+def verify_app_merge_proof(
+    pipeline: dict[str, Any],
+    compiled_config: str,
+    *,
+    expected_base_sha: str,
+    expected_head_sha: str,
+    expected_merge_sha: str,
+    pr_number: int,
+) -> None:
+    """Validate App source identity and the compiled provider verification step."""
+    trigger = pipeline.get("trigger_parameters")
+    app = trigger.get("github_app") if isinstance(trigger, dict) else None
+    git = trigger.get("git") if isinstance(trigger, dict) else None
+    if not isinstance(app, dict) or not isinstance(git, dict):
+        raise VerificationError("GitHub App trigger metadata is missing")
+    app_sha = app.get("commit_sha")
+    checkout_sha = git.get("checkout_sha")
+    if not all(isinstance(value, str) and SHA_RE.fullmatch(value) for value in (app_sha, checkout_sha)):
+        raise VerificationError("GitHub App trigger checkout SHA is malformed")
+    if app_sha != checkout_sha or app_sha != expected_base_sha:
+        raise VerificationError("GitHub App checkout SHA does not match expected protected base")
+    if app.get("full_ref") != "refs/heads/dev" or app.get("branch") != "dev":
+        raise VerificationError("GitHub App pipeline is not from protected dev")
+    for value in (expected_base_sha, expected_head_sha, expected_merge_sha):
+        if not isinstance(value, str) or not SHA_RE.fullmatch(value):
+            raise VerificationError("expected App PR SHA is malformed")
+    if not isinstance(pr_number, int) or pr_number < 1:
+        raise VerificationError("expected App PR number is malformed")
+    expected_tokens = (
+        f"CIRCLE_PR_NUMBER: {pr_number}",
+        f"CIRCLE_PR_EXPECTED_BASE_SHA: {expected_base_sha}",
+        f"CIRCLE_PR_EXPECTED_HEAD_SHA: {expected_head_sha}",
+        f"CIRCLE_PR_EXPECTED_MERGE_SHA: {expected_merge_sha}",
+        f"name: {MERGE_VERIFY_STEP}",
+        "scripts/verify_circleci_pr_merge_ref.py",
+    )
+    if not all(token in compiled_config for token in expected_tokens):
+        raise VerificationError("compiled config lacks the expected PR merge-ref step")
+
+
 def verify_pipeline(
     client: CircleCIClient,
     *,
@@ -104,6 +146,10 @@ def verify_pipeline(
     expected_config_sha256: str,
     workflow_name: str = DEFAULT_WORKFLOW,
     job_name: str = DEFAULT_JOB,
+    expected_base_sha: str | None = None,
+    expected_head_sha: str | None = None,
+    expected_merge_sha: str | None = None,
+    pr_number: int | None = None,
 ) -> dict[str, Any]:
     """Return a compact success summary or raise on mismatch/ambiguity."""
     pipeline_id = _require_uuid(pipeline_id, "pipeline id")
@@ -123,8 +169,20 @@ def verify_pipeline(
     if pipeline.get("errors"):
         raise VerificationError("pipeline response contains errors")
     vcs = pipeline.get("vcs")
-    if not isinstance(vcs, dict) or vcs.get("revision") != expected_revision:
-        raise VerificationError("pipeline vcs.revision does not match expected revision")
+    app_trigger = pipeline.get("trigger_parameters", {}).get("github_app") if isinstance(pipeline.get("trigger_parameters"), dict) else None
+    if isinstance(vcs, dict):
+        pipeline_revision = vcs.get("revision")
+    elif isinstance(app_trigger, dict):
+        git_trigger = pipeline["trigger_parameters"].get("git")
+        if not isinstance(git_trigger, dict):
+            raise VerificationError("GitHub App git trigger metadata is missing")
+        pipeline_revision = app_trigger.get("commit_sha")
+        if pipeline_revision != git_trigger.get("checkout_sha"):
+            raise VerificationError("GitHub App commit and checkout SHA differ")
+    else:
+        raise VerificationError("pipeline has neither VCS nor GitHub App revision metadata")
+    if pipeline_revision != expected_revision:
+        raise VerificationError("pipeline revision does not match expected revision")
     config = client.get(f"/pipeline/{pipeline_id}/config")
     source = config.get("source")
     if not isinstance(source, str):
@@ -132,6 +190,9 @@ def verify_pipeline(
     config_sha256 = hashlib.sha256(source.encode("utf-8")).hexdigest()
     if config_sha256 != expected_config_sha256.lower():
         raise VerificationError("pipeline config source hash does not match approved config")
+    compiled = config.get("compiled")
+    if not isinstance(compiled, str):
+        raise VerificationError("pipeline compiled config is missing or not text")
 
     workflows = client.list_items(f"/pipeline/{pipeline_id}/workflow")
     workflow = _one_named(workflows, workflow_name, "workflow")
@@ -152,12 +213,24 @@ def verify_pipeline(
         raise VerificationError(f"job status is not success: {job.get('status')!r}")
     if job.get("type") != "build":
         raise VerificationError(f"job type is not build: {job.get('type')!r}")
+    if isinstance(app_trigger, dict):
+        if None in (expected_base_sha, expected_head_sha, expected_merge_sha, pr_number):
+            raise VerificationError("GitHub App PR merge proof arguments are required")
+        verify_app_merge_proof(
+            pipeline,
+            compiled,
+            expected_base_sha=expected_base_sha,
+            expected_head_sha=expected_head_sha,
+            expected_merge_sha=expected_merge_sha,
+            pr_number=pr_number,
+        )
 
     return {
         "project_slug": project_slug,
         "pipeline_id": pipeline_id,
         "pipeline_number": pipeline.get("number"),
-        "revision": vcs["revision"],
+        "revision": pipeline_revision,
+        "provenance_mode": "github_app" if isinstance(app_trigger, dict) else "legacy_vcs",
         "config_sha256": config_sha256,
         "workflow_id": workflow_id,
         "workflow": workflow_name,
@@ -173,20 +246,37 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pipeline-id", required=True)
     parser.add_argument("--expected-revision", required=True)
     parser.add_argument("--expected-config-sha256", required=True)
+    parser.add_argument("--expected-base-sha")
+    parser.add_argument("--expected-head-sha")
+    parser.add_argument("--expected-merge-sha")
+    parser.add_argument("--pr-number", type=int)
     parser.add_argument("--timeout", type=float, default=10.0)
     parser.add_argument("--max-pages", type=int, default=5)
     args = parser.parse_args(argv)
     if args.timeout <= 0 or args.max_pages < 1:
         parser.error("--timeout must be positive and --max-pages must be at least one")
     try:
+        app_mode = any(
+            value is not None
+            for value in (
+                args.expected_base_sha,
+                args.expected_head_sha,
+                args.expected_merge_sha,
+                args.pr_number,
+            )
+        )
         summary = verify_pipeline(
             CircleCIClient(DEFAULT_API_BASE, args.timeout, args.max_pages),
             project_slug=DEFAULT_PROJECT,
             pipeline_id=args.pipeline_id,
             expected_revision=args.expected_revision,
             expected_config_sha256=args.expected_config_sha256,
-            workflow_name=DEFAULT_WORKFLOW,
+            workflow_name=APP_WORKFLOW if app_mode else DEFAULT_WORKFLOW,
             job_name=DEFAULT_JOB,
+            expected_base_sha=args.expected_base_sha,
+            expected_head_sha=args.expected_head_sha,
+            expected_merge_sha=args.expected_merge_sha,
+            pr_number=args.pr_number,
         )
     except VerificationError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
