@@ -1,6 +1,7 @@
 package piperplus
 
 import (
+	"context"
 	"testing"
 )
 
@@ -376,5 +377,108 @@ func TestNewSynthesisRequest_PhonemeSilence(t *testing.T) {
 	}
 	if req.PhonemeSilence["_"] != 0.15 {
 		t.Errorf("expected _=0.15, got %f", req.PhonemeSilence["_"])
+	}
+}
+
+// --- synthesizePhonemeSilence (phrase split, Issue #1032) ---
+
+var splitIDMap = map[string][]int64{"_": {0}, "^": {1}, "$": {2}, "a": {10}, "b": {11}}
+
+// fakePhraseSynth records each phrase and returns 10 samples of value 7.
+func fakePhraseSynth(calls *[][]int64) func(context.Context, *SynthesisRequest) (*SynthesisResult, error) {
+	return func(_ context.Context, r *SynthesisRequest) (*SynthesisResult, error) {
+		*calls = append(*calls, append([]int64(nil), r.PhonemeIDs...))
+		audio := make([]int16, 10)
+		for i := range audio {
+			audio[i] = 7
+		}
+		return &SynthesisResult{Audio: audio, SampleRate: 1000, Durations: []float32{1}, PhonemeIDs: r.PhonemeIDs}, nil
+	}
+}
+
+func TestSynthesizePhonemeSilence_SplitsAndInsertsZeros(t *testing.T) {
+	var calls [][]int64
+	req := &SynthesisRequest{
+		PhonemeIDs:      []int64{1, 10, 0, 11, 0, 10, 0, 2},
+		ProsodyFeatures: make([][3]int64, 8),
+	}
+	out, err := synthesizePhonemeSilence(context.Background(), req,
+		map[string]float64{"a": 0.25}, splitIDMap, 1000, fakePhraseSynth(&calls))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [][]int64{{1, 10, 2}, {1, 0, 11, 0, 10, 2}, {1, 0, 2}}
+	if len(calls) != len(want) {
+		t.Fatalf("phrases = %v, want %v", calls, want)
+	}
+	for i := range want {
+		if !int64sEqual(calls[i], want[i]) {
+			t.Errorf("phrase %d = %v, want %v", i, calls[i], want[i])
+		}
+	}
+	// 3 phrases x 10 samples + 2 gaps x 250 zero samples.
+	if len(out.Audio) != 30+500 {
+		t.Fatalf("audio length = %d, want 530", len(out.Audio))
+	}
+	for i := 10; i < 260; i++ {
+		if out.Audio[i] != 0 {
+			t.Fatalf("sample %d = %d, want 0 inside the silence gap", i, out.Audio[i])
+		}
+	}
+	if out.Durations != nil || out.PhonemeIDs != nil {
+		t.Error("joined output must not report durations or phoneme IDs")
+	}
+	if req.PhonemeIDs[0] != 1 || len(req.PhonemeIDs) != 8 {
+		t.Error("the caller's request must not be modified")
+	}
+}
+
+func TestSynthesizePhonemeSilence_PassThrough(t *testing.T) {
+	for name, silence := range map[string]map[string]float64{
+		"empty":       {},
+		"zero":        {"a": 0},
+		"not-present": {"b": 0.5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var calls [][]int64
+			req := &SynthesisRequest{PhonemeIDs: []int64{1, 10, 0, 2}}
+			out, err := synthesizePhonemeSilence(context.Background(), req, silence, splitIDMap, 1000, fakePhraseSynth(&calls))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(calls) != 1 || len(out.Audio) != 10 || out.Durations == nil {
+				t.Errorf("expected one unsplit call keeping durations; calls=%v audio=%d", calls, len(out.Audio))
+			}
+		})
+	}
+}
+
+func TestSynthesizePhonemeSilence_Errors(t *testing.T) {
+	var calls [][]int64
+	synth := fakePhraseSynth(&calls)
+	cases := map[string]struct {
+		req     *SynthesisRequest
+		silence map[string]float64
+	}{
+		"unknown phoneme": {&SynthesisRequest{PhonemeIDs: []int64{1, 10, 2}}, map[string]float64{"zz": 0.1}},
+		"negative":        {&SynthesisRequest{PhonemeIDs: []int64{1, 10, 2}}, map[string]float64{"a": -1}},
+		"prosody length":  {&SynthesisRequest{PhonemeIDs: []int64{1, 10, 2}, ProsodyFeatures: make([][3]int64, 2)}, map[string]float64{"a": 0.1}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := synthesizePhonemeSilence(context.Background(), c.req, c.silence, splitIDMap, 1000, synth); err == nil {
+				t.Fatal("expected an error")
+			}
+		})
+	}
+}
+
+func TestEffectivePhonemeSilence(t *testing.T) {
+	def := map[string]float64{"a": 1}
+	if got := effectivePhonemeSilence(nil, def); got["a"] != 1 {
+		t.Errorf("nil per-request map should use the default, got %v", got)
+	}
+	if got := effectivePhonemeSilence(map[string]float64{}, def); len(got) != 0 {
+		t.Errorf("empty per-request map should disable silence, got %v", got)
 	}
 }
