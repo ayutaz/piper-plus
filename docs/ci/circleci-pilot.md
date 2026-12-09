@@ -202,6 +202,11 @@ context, with a complete JUnit scope and zero failures. Missing, pending,
 failed, cancelled, stale, malformed, fork, or identity-mismatched evidence
 always selects the existing GitHub Linux `scripts-tests` fallback.
 
+The simulator's 900-second freshness default is a demonstration parameter, not
+a production SLA. GitHub queue time can exceed that window; a future trusted
+gate must use a measured, administrator-approved horizon for the exact
+repository/base/head/merge tuple and still reject stale or superseded results.
+
 The next production hook belongs in the existing Required Status Check Gate
 evaluation path, after an administrator-controlled exact allowlist token has
 enrolled one same-repository PR (number + head/base/merge SHAs + verified
