@@ -137,11 +137,16 @@ GitHub の PR metadata と CircleCI checkout の同一性を fail-closed で検�
 - PR の `head_sha` と `merge_sha`（40 桁の immutable SHA）
 - `event = pull_request`
 
-CircleCI 側では `CIRCLE_SHA1`、project、`CIRCLE_JOB` を渡し、`merge_sha` と
-checkout の SHA が完全一致し、job が `circleci-linux-script-pilot` であることを
+CircleCI 側では checkout 上で `git rev-parse --verify HEAD` を実行した SHA、project、
+`CIRCLE_JOB` を渡す（`CIRCLE_SHA1` は pipeline VCS SHA として proof に使わない）。
+`merge_sha` と checkout の SHA が完全一致し、job が `circleci-linux-script-pilot` であることを
 確認する。missing/malformed evidence、head SHA の checkout、fork、base branch の
 不一致はすべて失敗とする。config の single job / small resource / timeout /
 `test-results` のみという allowlist は既存 contract test が固定する。
+
+この verifier は caller が提示した evidence の形と SHA equality だけを検査する。
+GitHub API の真正性・PR success・required status を自ら証明するものではなく、
+既存 Actions gate の代替にもならない。
 
 Stage 8 の実行手順は次の順序に限定する。
 

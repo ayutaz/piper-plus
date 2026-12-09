@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from scripts.check_circleci_shadow import verify_shadow_evidence
+import scripts.check_circleci_shadow as verifier
 
 
 HEAD_SHA = "1" * 40
@@ -24,7 +24,7 @@ def _evidence(**overrides: object) -> dict:
 
 def test_accepts_same_repository_dev_pr_merge_ref() -> None:
     assert (
-        verify_shadow_evidence(
+        verifier.verify_shadow_evidence(
             _evidence(),
             actual_sha=MERGE_SHA,
             project="ayutaz/piper-plus",
@@ -35,7 +35,7 @@ def test_accepts_same_repository_dev_pr_merge_ref() -> None:
 
 
 def test_rejects_missing_evidence_fail_closed() -> None:
-    errors = verify_shadow_evidence(
+    errors = verifier.verify_shadow_evidence(
         {},
         actual_sha=MERGE_SHA,
         project="ayutaz/piper-plus",
@@ -45,7 +45,7 @@ def test_rejects_missing_evidence_fail_closed() -> None:
 
 
 def test_rejects_head_checkout_instead_of_merge_ref() -> None:
-    errors = verify_shadow_evidence(
+    errors = verifier.verify_shadow_evidence(
         _evidence(),
         actual_sha=HEAD_SHA,
         project="ayutaz/piper-plus",
@@ -55,7 +55,7 @@ def test_rejects_head_checkout_instead_of_merge_ref() -> None:
 
 
 def test_rejects_fork_and_non_allowlisted_job() -> None:
-    errors = verify_shadow_evidence(
+    errors = verifier.verify_shadow_evidence(
         _evidence(head_repo="someone/fork"),
         actual_sha=MERGE_SHA,
         project="someone/fork",
@@ -66,7 +66,7 @@ def test_rejects_fork_and_non_allowlisted_job() -> None:
 
 
 def test_rejects_wrong_base_or_malformed_sha() -> None:
-    errors = verify_shadow_evidence(
+    errors = verifier.verify_shadow_evidence(
         _evidence(base_branch="main", head_sha="bad"),
         actual_sha=MERGE_SHA,
         project="ayutaz/piper-plus",
@@ -74,3 +74,16 @@ def test_rejects_wrong_base_or_malformed_sha() -> None:
     )
     assert any("base branch" in error for error in errors)
     assert any("head_sha" in error for error in errors)
+
+
+def test_checkout_sha_uses_git_not_circleci_pipeline_sha(monkeypatch) -> None:
+    monkeypatch.setenv("CIRCLE_SHA1", HEAD_SHA)
+    monkeypatch.setattr(
+        verifier.subprocess,
+        "run",
+        lambda *args, **kwargs: verifier.subprocess.CompletedProcess(
+            args, 0, stdout=f"{MERGE_SHA}\n", stderr=""
+        ),
+    )
+
+    assert verifier._checkout_sha() == MERGE_SHA
