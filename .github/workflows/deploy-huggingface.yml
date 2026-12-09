@@ -79,7 +79,7 @@ jobs:
         # does not exist in the Space directory. HF rejects those with
         # BUILD_ERROR / CONFIG_ERROR / NO_APP_FILE.
         run: |
-          pip install --quiet pyyaml
+          pip install --quiet pyyaml packaging
           python scripts/check_hf_space_frontmatter.py
 
       - name: Pre-deploy gate -- requirements.txt names the vendored runtime's deps
