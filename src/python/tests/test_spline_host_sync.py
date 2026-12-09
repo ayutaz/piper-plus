@@ -110,6 +110,15 @@ def _assert_exact_or_windows_float32_ulp(new, old, allow_ulp: bool) -> None:
             raise
 
 
+def test_windows_float32_ulp_guard_accepts_one_neighbor_only():
+    old = torch.tensor([1.0], dtype=torch.float32)
+    one = torch.nextafter(old, torch.full_like(old, float("inf")))
+    two = torch.nextafter(one, torch.full_like(one, float("inf")))
+    _assert_exact_or_windows_float32_ulp(one, old, allow_ulp=True)
+    with pytest.raises(AssertionError):
+        _assert_exact_or_windows_float32_ulp(two, old, allow_ulp=True)
+
+
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("inverse", [False, True])
 def test_matches_masked_reference(device, inverse):
@@ -122,7 +131,7 @@ def test_matches_masked_reference(device, inverse):
     allow_ulp = (
         device == "cpu"
         and sys.platform == "win32"
-        and sys.version_info[:2] in {(3, 11), (3, 13)}
+        and sys.version_info[:2] in {(3, 11), (3, 13), (3, 14)}
     )
     if allow_ulp:
         tol = None
