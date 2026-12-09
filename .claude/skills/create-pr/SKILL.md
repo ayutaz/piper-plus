@@ -126,6 +126,11 @@ PR 作成後、 CI を完了まで監視する。 **`/watch-pr` skill は呼ば�
 
 **5.1 ポーリング** — `gh pr checks <PR> --json name,bucket` を取得し bucket (pass/fail/pending/skipping/cancel) を集計。
 
+CircleCI の `circleci-linux-script-pilot` は required check ではなく、
+[`docs/ci/circleci-pilot.md`](../../../docs/ci/circleci-pilot.md) の manual parameter
+で明示的に起動した時だけ別集計する。`/create-pr` は CircleCI を自動起動せず、
+CircleCI の status を required context、review、approve、merge 判定に使わない。
+
 > 既存のフォーク PR (`gh pr view <PR> --json isCrossRepository` が `true`) のブランチに push してこの skill を使った場合、 checks が 0 件なのは承認待ち (`action_required`) のため。 承認の手順と、 push 先・コメントが来ない点は `watch-pr/SKILL.md` のフェーズ 1.5 に従う。 承認はユーザーの了承を得てから行う。
 
 **5.2 判定**:
