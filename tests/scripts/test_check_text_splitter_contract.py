@@ -62,6 +62,27 @@ def test_a_test_that_stops_reading_split_cases_fails(tmp_path: Path, text: str) 
 def test_the_repository_contract_lists_every_runtime() -> None:
     contract = gate.load_contract()
     tests = contract["consumers"]["split_case_tests"]
-    # One per runtime that splits sentences: Python, Rust, Go, C#, C++, JS.
-    assert len(tests) == 6
+    # Python has both the canonical implementation test and the public API
+    # consumer test. Keep the runtime ownership exact so adding a second
+    # consumer cannot hide replacement/removal of another runtime.
+    expected = {
+        "python": {
+            "src/python_run/tests/test_piper_plus_api.py",
+            "src/python_run/tests/test_text_splitter_contract.py",
+        },
+        "rust": {"src/rust/piper-core/tests/test_text_splitter_contract.rs"},
+        "go": {"src/go/piperplus/text_splitter_contract_test.go"},
+        "csharp": {"src/csharp/PiperPlus.Core.Tests/TextSplitterContractTests.cs"},
+        "cpp": {"src/cpp/tests/test_text_splitter_contract.cpp"},
+        "wasm": {"src/wasm/openjtalk-web/test/js/test-streaming-pipeline.js"},
+    }
+    actual = {
+        "python": {path for path in tests if path.startswith("src/python_run/")},
+        "rust": {path for path in tests if path.startswith("src/rust/")},
+        "go": {path for path in tests if path.startswith("src/go/")},
+        "csharp": {path for path in tests if path.startswith("src/csharp/")},
+        "cpp": {path for path in tests if path.startswith("src/cpp/")},
+        "wasm": {path for path in tests if path.startswith("src/wasm/")},
+    }
+    assert actual == expected
     assert gate.consumer_problems(contract) == []
