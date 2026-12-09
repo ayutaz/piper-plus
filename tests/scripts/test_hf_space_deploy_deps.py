@@ -202,6 +202,16 @@ def test_both_triggers_cover_shared_bundle_inputs():
             assert required <= paths, (workflow_path.name, event, required - paths)
 
 
+def test_deploy_push_paths_cover_vits_bundle_sources():
+    """Every vendored vits source copied by deploy wakes the push workflow."""
+    paths = set(_paths(DEPLOY_WF, "push"))
+    required = {
+        "src/python/piper_train/vits/utils.py",
+        "src/python/piper_train/vits/wavfile.py",
+    }
+    assert required <= paths, required - paths
+
+
 def test_validation_installs_space_requirements_not_a_hand_list():
     installs = _pip_installs_before_validation(DEPLOY_WF)
     assert "pip install -r hf-space-deploy/requirements.txt" in installs

@@ -10,6 +10,8 @@ on:
       - 'src/python_run/piper_plus/**'
       - 'src/python/piper_train/infer_onnx.py'
       - 'src/python/piper_train/ort_utils.py'
+      - 'src/python/piper_train/vits/utils.py'
+      - 'src/python/piper_train/vits/wavfile.py'
       - '.github/workflows/deploy-huggingface.yml'
       - 'scripts/check_hf_space_frontmatter.py'
       - 'scripts/check_hf_space_gradio_sync.py'
