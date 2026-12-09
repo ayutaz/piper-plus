@@ -122,6 +122,45 @@ snapshot に反映した後、GHA-equivalent local parity は `1,663 passed / 8 
 で green になりました。fixture 更新は docs の executable block 増加に伴う同一
 scoped change であり、pilot は drift を skip や allowlist で隠していません。
 
+## Shadow verifier（未接続、read-only 準備）
+
+`scripts/check_circleci_shadow.py` は、将来の単一 Linux shadow job を接続する前に
+GitHub の PR metadata と CircleCI checkout の同一性を fail-closed で検査する。
+この commit では `.circleci/config.yml` の job、webhook、required check、trigger は
+変更せず、手動 pipeline も起動しない。
+
+検査に渡す evidence JSON は、認証済みの read-only GitHub API GET で取得した次の値を
+含める（token や秘密値は保存しない）。
+
+- `project = ayutaz/piper-plus` と `base_branch = dev`
+- `head_repo = ayutaz/piper-plus`（fork PR は対象外で、GHA だけに fallback）
+- PR の `head_sha` と `merge_sha`（40 桁の immutable SHA）
+- `event = pull_request`
+
+CircleCI 側では checkout 上で `git rev-parse --verify HEAD` を実行した SHA、project、
+`CIRCLE_JOB` を渡す（`CIRCLE_SHA1` は pipeline VCS SHA として proof に使わない）。
+`merge_sha` と checkout の SHA が完全一致し、job が `circleci-linux-script-pilot` であることを
+確認する。missing/malformed evidence、head SHA の checkout、fork、base branch の
+不一致はすべて失敗とする。config の single job / small resource / timeout /
+`test-results` のみという allowlist は既存 contract test が固定する。
+
+この verifier は caller が提示した evidence の形と SHA equality だけを検査する。
+GitHub API の真正性・PR success・required status を自ら証明するものではなく、
+既存 Actions gate の代替にもならない。
+
+Stage 8 の実行手順は次の順序に限定する。
+
+1. GitHub API で対象 PR の merge ref と head を read-only 取得し、evidence を保存。
+2. project `gh/ayutaz/piper-plus` の正本 pipeline definition がこの config を読むことを
+   Dashboard/公式 CLI で validate する。
+3. 1 pipeline、1 allowlisted job、同じ immutable merge SHA だけを手動実行する。
+4. GHA の同一 SHA の `tests/scripts` と test count / skip / JUnit / timeout を比較し、
+   timeout・cancel・dependency failure・SHA mismatch は失敗扱いにして Actions の
+   required 判定へ fallback する。
+
+これは現時点の operational plan であり、CircleCI の status を required にしたり、
+PR 全体へ自動 trigger を広げたり、fork を秘密付きで実行したりする許可ではない。
+
 ## Optional PR merge-ref foundation (not enabled)
 
 The repository also contains a default-off `circleci-pr-merge-ref-pilot` shape for
