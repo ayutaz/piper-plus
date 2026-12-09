@@ -144,19 +144,60 @@ CircleCI 側では checkout 上で `git rev-parse --verify HEAD` を実行した
 不一致はすべて失敗とする。config の single job / small resource / timeout /
 `test-results` のみという allowlist は既存 contract test が固定する。
 
+API v2 の `GET /pipeline/{id}/config` から `source` も取得し、maintainer-approved
+config の SHA-256 と一致しなければ失敗とする。Legacy OAuth の pipeline object には
+`pipeline.config.ref` / `pipeline.config.sha` が無い場合があるため、source hash を
+正本の設定 identity とする。
+
 この verifier は caller が提示した evidence の形と SHA equality だけを検査する。
 GitHub API の真正性・PR success・required status を自ら証明するものではなく、
 既存 Actions gate の代替にもならない。
 
 Stage 8 の実行手順は次の順序に限定する。
 
-1. GitHub API で対象 PR の merge ref と head を read-only 取得し、evidence を保存。
-2. project `gh/ayutaz/piper-plus` の正本 pipeline definition がこの config を読むことを
+1. GitHub API で対象 PR の merge ref と head を read-only 取得し、expected revision を
+   trusted context から決める（PR本文やPR由来の任意 JSON は信頼しない）。
+2. `GET /pipeline/{id}`、`/workflow`、`/workflow/{id}/job`、`/pipeline/{id}/config`
+   を bounded timeout / pagination で取得し、project、revision、source hash、workflow/job
+   status を一致検証する。
+3. project `gh/ayutaz/piper-plus` の正本 pipeline definition がこの config を読むことを
    Dashboard/公式 CLI で validate する。
-3. 1 pipeline、1 allowlisted job、同じ immutable merge SHA だけを手動実行する。
-4. GHA の同一 SHA の `tests/scripts` と test count / skip / JUnit / timeout を比較し、
+4. 1 pipeline、1 allowlisted job、同じ immutable merge SHA だけを手動実行する。
+5. GHA の同一 SHA の `tests/scripts` と test count / skip / JUnit / timeout を比較し、
    timeout・cancel・dependency failure・SHA mismatch は失敗扱いにして Actions の
    required 判定へ fallback する。
+
+Read-only API positive control: pipeline UUID
+`240c788d-34db-4991-ab09-c32b58dfa003` (`#10`) returned project
+`gh/ayutaz/piper-plus`, revision `b77b7cc2`, workflow
+`circleci-opt-in-pilot=success`, and job
+`circleci-linux-script-pilot=success`. A wrong expected revision or config hash is a
+negative control (the positive config source hash was
+`1f9474cd2b9eb4a03ca4433b956be3f4f8ab2d43917e53122737e4f01bb3e450`). This branch does not claim that this legacy branch pipeline proves a
+PR merge checkout; that requires the separate trusted GitHub PR merge-ref context above.
+
+App integration positive control: pipeline UUID
+`1a6dfaa0-6e92-459f-9f05-aba61b0b2049` (`#11`) has no `.vcs` object; its
+`trigger_parameters.github_app.commit_sha` and `trigger_parameters.git.checkout_sha`
+both identify protected dev `5a83ca2f`. The compiled source hash is
+`569ad3daecd57a2b0b07cee30f46614bf25182de7b731fd56ecd684efaf646fd`, workflow
+`fe58414b-5b80-4b31-8408-aeb8eeee231b` is `success`, and job #4
+`696e1087-4d53-437a-bab7-e862b1934d20` is the successful
+`circleci-linux-script-pilot`. Its compiled verifier step carries PR #1154 head
+`ba5fba3d`, expected merge `d19c9fb1`, and expected base `5a83ca2f`; the provider
+step exited 0. This proves the App/provider evidence path for this run, but does
+not make an arbitrary PR-authored log authoritative or imply every future
+pipeline has the same merge-ref proof.
+
+The API verifier additionally binds the App result to the public v1.1 job view at the
+fixed `gh/ayutaz/piper-plus` endpoint. It requires `build_num` to equal the v2
+`job_number`, and the v1.1 `job_id`, `workflow_id`, `job_name`, and `workflow_name`
+to equal the v2 job/workflow metadata. It then requires exactly one
+`Verify exact GitHub PR merge ref` action with `status=success` and `exit_code=0`.
+Because v1.1 does not expose a pipeline UUID, the v2 workflow's `pipeline_id` is the
+pipeline-to-workflow link. This public read is an additional result check, not API
+authentication; the expected PR metadata and approved config digest still require an
+independent trusted GitHub/maintainer context.
 
 これは現時点の operational plan であり、CircleCI の status を required にしたり、
 PR 全体へ自動 trigger を広げたり、fork を秘密付きで実行したりする許可ではない。
