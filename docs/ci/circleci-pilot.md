@@ -160,6 +160,21 @@ Stage 8 の実行手順は次の順序に限定する。
 
 これは現時点の operational plan であり、CircleCI の status を required にしたり、
 PR 全体へ自動 trigger を広げたり、fork を秘密付きで実行したりする許可ではない。
+## Optional PR merge-ref foundation (not enabled)
+
+The repository also contains a default-off `circleci-pr-merge-ref-pilot` shape for
+a future GitHub-App-backed run. It is separate from the measured pilot and has
+not been triggered. The job must start from protected `dev` config, with
+CircleCI's `pipeline.config.ref` and `pipeline.config.sha` proving which config
+was loaded. Legacy OAuth runs do not expose that provenance and the verifier
+rejects them; a caller-provided JSON payload or SHA is not evidence.
+
+For a same-repository PR only, the verifier fetches the PR from GitHub, checks the
+full base/head/merge SHAs, rejects forks and non-`dev` bases, verifies merge
+parents/tree, then fetches `refs/pull/<N>/merge` and compares its resolved
+commit/tree before checkout. A missing ref, conflict, API error, or mismatch
+fails closed. No GitHub token, context, required status, webhook, release, or
+automatic run is added by this foundation.
 
 ## Fail-closed / rollback / Stage 8
 

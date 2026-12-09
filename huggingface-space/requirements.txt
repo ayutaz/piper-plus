@@ -2,9 +2,10 @@
 gradio==6.31.0
 numpy>=2.4.6,<2.5
 onnxruntime>=1.28.0
-pyopenjtalk-plus>=0.4  # Japanese Phonemizer (JapanesePhonemizer), Apache-2.0
+pyopenjtalk-plus>=0.4.1.post8  # Japanese Phonemizer (JapanesePhonemizer), Apache-2.0
+defusedxml>=0.7.1  # SSML parsing in piper_plus.phonemize.ssml (PSF-2.0); same floor as src/python_run/requirements.txt
 onnx>=1.22.0
-pypinyin>=0.50
+pypinyin>=0.55.0
 inflect>=0.3.1  # Bundled English backend numeral normalization
 nltk>=3.10.4
 joblib>=1.5.0
