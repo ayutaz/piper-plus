@@ -20,12 +20,23 @@ on:
       - '.github/workflows/test-hf-space.yml'
       - '.github/workflows/deploy-huggingface.yml'
       - 'scripts/check_hf_space_frontmatter.py'
+      # 依存の同期ゲートと、 deploy と共有する import 検査 (#1098)。
+      - 'scripts/check_hf_space_requirements.py'
+      - 'scripts/validate_hf_space_imports.py'
+      - 'scripts/prepare_hf_space_bundle.py'
+      - 'scripts/generate_model_card.py'
+      - 'data-sources.yml'
+      - 'src/python_run/requirements.txt'
+      - 'src/python_run/pyproject.toml'
+      - 'src/python/g2p/pyproject.toml'
       # gradio pin の 3 サイト目とゲート本体。 これらが無いと
       # requirements_webui.txt だけを触る変更でゲートが起動せず、
       # 3 サイト照合に拡張した意味が無くなる。
       - 'src/python_run/requirements_webui.txt'
       - 'environments/webui/pyproject.toml'
       - 'scripts/check_hf_space_gradio_sync.py'
+      - 'test/models/multilingual-test-medium.onnx'
+      - 'test/models/multilingual-test-medium.onnx.json'
   pull_request:
     paths:
       - 'huggingface-space/**'
@@ -35,10 +46,26 @@ on:
       - 'tests/scripts/test_check_python_licenses.py'
       - 'src/python/piper_train/infer_onnx.py'
       - 'src/python/piper_train/ort_utils.py'
+      - 'src/python/piper_train/vits/utils.py'
+      - 'src/python/piper_train/vits/wavfile.py'
       - 'scripts/check_hf_space_frontmatter.py'
+      # 依存の同期ゲートと、 deploy と共有する import 検査 (#1098)。
+      # deploy-huggingface.yml は push 側にしか無く、 deploy の検査手順だけを
+      # 変える PR で本 workflow が起動しなかった。
+      - 'scripts/check_hf_space_requirements.py'
+      - 'scripts/validate_hf_space_imports.py'
+      - 'scripts/prepare_hf_space_bundle.py'
+      - 'scripts/generate_model_card.py'
+      - 'data-sources.yml'
+      - 'src/python_run/requirements.txt'
+      - 'src/python_run/pyproject.toml'
+      - 'src/python/g2p/pyproject.toml'
+      - '.github/workflows/deploy-huggingface.yml'
       - 'src/python_run/requirements_webui.txt'
       - 'environments/webui/pyproject.toml'
       - 'scripts/check_hf_space_gradio_sync.py'
+      - 'test/models/multilingual-test-medium.onnx'
+      - 'test/models/multilingual-test-medium.onnx.json'
       # 自分自身。 push 側には既に入っているが pull_request 側に無く、
       # この workflow の定義だけを変える PR では本 workflow が起動しなかった
       # (= trigger の変更が CI で検証されないまま merge できた)。
@@ -77,42 +104,23 @@ jobs:
           pip install --quiet pyyaml
           python scripts/check_hf_space_frontmatter.py
 
-      - name: Prepare HF Space deployment directory
+      - name: "Layer 0.6: requirements.txt names the vendored runtime's deps"
+        # The Space gets piper_plus / piper_plus_g2p as copied source, so only
+        # huggingface-space/requirements.txt is installed there. A package the
+        # runtime declares but the Space omits is present only by luck: #1098
+        # (defusedxml came in only as a dependency of nltk).
+        run: python scripts/check_hf_space_requirements.py
+
+      - name: Prepare HF Space bundle
+        # Use exactly the same source assembly as deploy-huggingface.yml,
+        # including the ONNX model, sidecar config, and generated attributions.
         run: |
-          mkdir -p hf-space-deploy/models
-
-          # Copy app files (same as deploy-huggingface.yml)
-          cp huggingface-space/app.py hf-space-deploy/
-          cp huggingface-space/app_imports.py hf-space-deploy/
-          cp huggingface-space/download_models.py hf-space-deploy/
-          cp huggingface-space/requirements.txt hf-space-deploy/
-          cp huggingface-space/zero_shot.py hf-space-deploy/
-          cp -r huggingface-space/zs-v1 hf-space-deploy/
-          cp -r src/python_run/piper_plus hf-space-deploy/
-
-          # Copy piper_train module (same as deploy-huggingface.yml)
-          mkdir -p hf-space-deploy/piper_train/vits
-          touch hf-space-deploy/piper_train/__init__.py
-          cp src/python/piper_train/infer_onnx.py hf-space-deploy/piper_train/
-          cp src/python/piper_train/ort_utils.py hf-space-deploy/piper_train/
-          touch hf-space-deploy/piper_train/vits/__init__.py
-          cp src/python/piper_train/vits/utils.py hf-space-deploy/piper_train/vits/
-          cp src/python/piper_train/vits/wavfile.py hf-space-deploy/piper_train/vits/
-
-          # Copy model config for integration test (skip .onnx — 75MB)
-          if [ -f "test/models/multilingual-test-medium.onnx.json" ]; then
-            cp test/models/multilingual-test-medium.onnx.json hf-space-deploy/models/
-          fi
-
-          echo "Files prepared:"
-          find hf-space-deploy -name '*.py' | wc -l
-          echo "Python files"
-
-      - name: Install piper-plus-g2p (local package)
-        run: |
-          pip install src/python/g2p
+          pip install --quiet pyyaml
+          python scripts/prepare_hf_space_bundle.py \
+            --output hf-space-deploy --model multilingual-test-medium
 
       - name: "Layer 1: Core import validation (no external deps)"
+        # piper_plus_g2p resolves from the bundle copy (cwd), as on the Space.
         working-directory: hf-space-deploy
         run: |
           python3 -c "
@@ -162,6 +170,15 @@ jobs:
         # HF Space build sometimes hits an actual ResolutionImpossible later
         # when fresh deps are added on top. `pip check` surfaces those now.
         run: pip check
+
+      - name: "Layer 2.2: Pre-deploy import validation (same as deploy-huggingface.yml)"
+        # The same command deploy-huggingface.yml runs right before upload,
+        # after the same `pip install` lines (pyyaml + the Space
+        # requirements.txt; tests/scripts/test_hf_space_deploy_deps.py keeps
+        # them identical). A module that needs a package the Space does not
+        # install fails here on the PR, not on the dev push (#1098). Keep this
+        # step before any other `pip install` in this job.
+        run: python scripts/validate_hf_space_imports.py hf-space-deploy
 
       - name: "Layer 2.5: Import validation (with external deps)"
         working-directory: hf-space-deploy
