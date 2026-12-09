@@ -1,0 +1,190 @@
+window,workflow_id,workflow_name,path,run_count,success,failure,cancelled,skipped,unfinished,observed_elapsed_hours,median_elapsed_seconds,mean_elapsed_seconds,p95_elapsed_seconds
+7d,278652664,Required Status Check Gate,.github/workflows/required_status_check_gate.yml,2384,262,221,1549,306,46,143.087,20.0,216.071,797.55
+7d,177221286,CI,.github/workflows/ci.yml,129,53,2,45,0,29,120.124,1852.0,3352.287,12481.8
+7d,173698565,Build All Platforms,.github/workflows/build-all-platforms.yml,109,52,3,28,0,26,96.517,1250.0,3187.734,12319.4
+7d,273058203,CodeQL,.github/workflows/codeql.yml,131,61,0,43,0,27,88.074,1261.0,2420.359,8144.0
+7d,278657642,Runtime Parity Deep,.github/workflows/runtime-parity-deep.yml,100,47,2,35,0,16,74.765,1300.5,2691.54,12588.7
+7d,275852583,Multi-Runtime RTF Benchmark,.github/workflows/multi-runtime-rtf.yml,83,37,0,33,0,13,67.357,1617.0,2921.518,9874.4
+7d,172010537,Test Japanese TTS,.github/workflows/test-japanese-tts.yml,81,34,5,26,0,16,67.14,1204.0,2984.0,12506.0
+7d,395447868,Scripts Tests,.github/workflows/scripts-tests.yml,130,89,9,19,0,13,66.204,518.5,1833.346,8293.7
+7d,396012469,Lint and gates,.github/workflows/lint-gates.yml,135,88,8,23,0,16,60.492,364.0,1613.111,8048.9
+7d,171178900,Test Multilingual TTS,.github/workflows/test-multilingual-tts.yml,81,28,6,30,0,17,57.996,1170.0,2577.58,8495.0
+7d,396012461,PR metadata,.github/workflows/pr-metadata.yml,148,95,4,36,0,13,56.749,145.5,1380.378,8065.65
+7d,273123320,Pre-commit,.github/workflows/pre-commit.yml,130,97,2,17,0,14,56.667,345.0,1569.246,8234.9
+7d,174262002,Test ARM64 TTS,.github/workflows/test-arm64-tts.yml,96,54,1,30,0,11,54.348,1039.0,2038.062,8159.0
+7d,270492660,Security Audit,.github/workflows/security-audit.yml,67,36,5,15,0,11,50.508,1379.0,2713.836,9579.3
+7d,177221284,Docker Build and Push,.github/workflows/docker-build.yml,66,32,2,24,0,8,49.443,2106.0,2696.909,9785.75
+7d,279959341,docker-distroless-trial,.github/workflows/docker-distroless-trial.yml,58,25,1,23,0,9,46.336,1228.0,2876.052,12285.6
+7d,385793659,Python license and wheel consumers,.github/workflows/python-license.yml,80,50,1,20,0,9,46.335,1309.0,2085.075,9396.65
+7d,175871512,python-tests,.github/workflows/python-tests.yml,67,35,3,20,0,9,39.882,1081.0,2142.925,7735.9
+7d,275040068,Extended contract gates,.github/workflows/contract-gates-extended.yml,94,73,0,14,0,7,35.767,227.0,1369.809,8167.05
+7d,247988920,rust-tests,.github/workflows/rust-tests.yml,33,19,2,9,0,3,29.371,2480.0,3204.091,10855.6
+7d,273677236,sbom,.github/workflows/sbom.yml,97,73,0,15,0,9,28.861,324.0,1071.113,6188.0
+7d,385403846,CLI and Python consumer contracts,.github/workflows/consumer-contracts.yml,81,59,1,15,0,6,28.856,620.0,1282.506,4412.0
+7d,381653630,Public Base Runtime Verification,.github/workflows/public-base-runtime.yml,33,10,0,18,0,5,27.467,1180.0,2996.424,10424.0
+7d,249081488,Go CI,.github/workflows/go-ci.yml,42,20,3,16,0,3,21.886,1064.0,1875.952,7661.7
+7d,174317944,Test ARM64 Multilingual TTS,.github/workflows/test-arm64-multilingual.yml,80,54,1,25,0,0,20.97,487.0,943.65,3012.35
+7d,272536303,Kotlin G2P CI,.github/workflows/kotlin-g2p-ci.yml,34,11,5,16,0,2,18.466,958.5,1955.235,7645.9
+7d,275031051,E2E Issue #426 (speaker_embedding),.github/workflows/e2e-issue-426.yml,38,23,0,11,0,4,18.358,1013.5,1739.132,5899.95
+7d,275443881,Parity Hub,.github/workflows/parity-hub.yml,37,27,0,8,0,2,16.643,418.0,1619.297,8833.2
+7d,275852582,Bundle size gate,.github/workflows/bundle-size-gate.yml,30,14,4,9,0,3,15.83,911.5,1899.633,6610.65
+7d,279238295,CLI Help Extract,.github/workflows/cli-help-extract.yml,26,11,0,12,0,3,15.256,703.5,2112.385,7603.5
+7d,279869674,python-inference-distroless-trial,.github/workflows/python-inference-distroless-trial.yml,35,24,0,7,0,4,15.158,490.0,1559.086,5926.0
+7d,176779034,C++ Tests,.github/workflows/cpp-tests.yml,38,24,0,12,0,2,14.747,769.5,1397.079,4475.8
+7d,254666741,G2P Python CI,.github/workflows/g2p-python-ci.yml,16,5,0,7,0,4,14.739,1720.0,3316.375,10935.75
+7d,275761416,RTF Regression,.github/workflows/rtf-regression.yml,43,33,0,6,0,4,14.678,217.0,1228.86,5624.0
+7d,376149101,Linux ARMv7 release verification,.github/workflows/build-linux-armv7.yml,33,10,13,8,0,2,14.487,526.0,1580.424,5612.0
+7d,275852578,Memory regression (per-language),.github/workflows/memory-regression.yml,43,30,0,9,0,4,14.403,429.0,1205.86,5785.5
+7d,273103525,Wyoming Protocol Smoke Test,.github/workflows/wyoming-smoke.yml,34,22,0,4,0,8,12.744,388.0,1349.382,6092.6
+7d,256052233,Release Shared Library,.github/workflows/release-shared-lib.yml,31,17,2,11,0,1,12.714,615.0,1476.516,5529.5
+7d,277743606,Trivy Container Scan,.github/workflows/trivy-container-scan.yml,22,15,0,5,0,2,11.949,1340.5,1955.318,3913.35
+7d,248045960,Android Build,.github/workflows/android-build.yml,29,13,0,14,0,2,11.827,620.0,1468.138,6480.6
+7d,275031052,Integration Tests (Issue #426),.github/workflows/integration-tests-issue-426.yml,21,7,0,12,0,2,11.342,481.0,1944.333,7706.0
+7d,272536302,Release Kotlin G2P (Maven Central),.github/workflows/release-kotlin-g2p.yml,27,7,2,17,0,1,9.81,670.0,1308.037,4446.2
+7d,273684071,public-api-diff,.github/workflows/public-api-diff.yml,15,10,0,3,0,2,9.805,904.0,2353.2,8773.1
+7d,247760072,Test HF Space Build,.github/workflows/test-hf-space.yml,26,21,0,2,0,3,8.421,125.0,1165.923,5650.0
+7d,247281334,C# CI,.github/workflows/csharp-ci.yml,24,19,0,3,0,2,8.415,772.0,1262.208,3216.75
+7d,275852580,C++ ABI Compliance Check,.github/workflows/cpp-abi-check.yml,31,22,1,7,0,1,8.384,308.0,973.677,4390.0
+7d,277987626,License Compliance Check,.github/workflows/license-check.yml,18,9,0,5,0,4,7.904,1003.0,1580.833,6184.5
+7d,271060452,PUA Consistency Gate,.github/workflows/pua-consistency.yml,14,7,1,4,0,2,7.049,979.0,1812.714,6557.2
+7d,273684076,clang-tidy,.github/workflows/clang-tidy.yml,30,25,0,5,0,0,6.605,286.5,792.6,3392.05
+7d,254780254,G2P Cross-Platform Consistency,.github/workflows/g2p-cross-platform-ci.yml,16,13,0,1,0,2,6.158,372.0,1385.5,6547.5
+7d,278660837,Model Card Generation,.github/workflows/model-card-generation.yml,30,25,0,3,0,2,5.659,151.5,679.033,3448.2
+7d,177221281,Docker Tests,.github/workflows/docker-test.yml,33,26,0,5,0,2,5.566,380.0,607.152,1962.6
+7d,255915980,C++ Lint,.github/workflows/cpp-lint.yml,15,13,1,0,0,1,5.497,57.0,1319.267,6853.6
+7d,312111033,Co-install Smoke (piper-tts + piper-plus),.github/workflows/coinstall-smoke.yml,26,24,0,0,0,2,5.331,123.0,738.192,3162.5
+7d,274164015,Release Artifact Verification,.github/workflows/release-verify.yml,61,27,0,0,31,3,5.215,10.0,307.754,1056.0
+7d,275852579,Fuzz Smoke,.github/workflows/fuzz-smoke.yml,10,6,0,3,0,1,4.565,545.0,1643.4,6670.35
+7d,273684072,cppcheck,.github/workflows/cppcheck.yml,22,15,0,7,0,0,4.479,325.0,733.0,2287.0
+7d,178452028,Test WebAssembly,.github/workflows/test-webassembly.yml,31,27,0,2,0,2,4.436,144.0,515.194,1363.5
+7d,275852585,Python Doctest,.github/workflows/python-doctest.yml,20,17,0,2,0,1,4.319,105.0,777.5,2149.25
+7d,288297883,Swedish LID Sync Gate,.github/workflows/swedish-lid-sync.yml,9,7,0,1,0,1,4.087,740.0,1634.889,6615.8
+7d,278655396,Audio MOS Proxy,.github/workflows/audio-mos-proxy.yml,25,24,0,0,0,1,3.965,120.0,570.96,1358.0
+7d,275761489,Release Drafter,.github/workflows/release-drafter.yml,20,19,0,0,0,1,3.616,194.5,650.9,1784.35
+7d,381650412,Tsukuyomi Publication Preparation,.github/workflows/tsukuyomi-publication-ready.yml,8,6,0,1,0,1,3.463,411.5,1558.5,6533.35
+7d,273058204,Phoneme Timing Parity,.github/workflows/timing-parity.yml,4,2,0,0,0,2,3.463,1514.0,3116.75,8477.35
+7d,275769940,OpenSSF Scorecard,.github/workflows/scorecard.yml,21,18,0,2,0,1,3.26,135.0,558.905,1642.0
+7d,274188662,Docker Build Validate,.github/workflows/docker-build-validate.yml,8,6,0,1,0,1,2.988,125.0,1344.625,6281.2
+7d,397809437,PyPI Stub (piper-tts-plus),.github/workflows/publish-pypi-stub.yml,3,1,0,1,0,1,2.974,382.0,3568.667,9328.0
+7d,178452469,Deploy WebAssembly Demo to GitHub Pages,.github/workflows/deploy-webassembly-demo.yml,22,18,0,1,2,1,2.961,284.0,484.5,1813.05
+7d,378187707,CSharp deleted working directory regression,.github/workflows/csharp-cwd-regression.yml,5,4,0,0,0,1,2.851,307.0,2053.0,7616.0
+7d,275403158,Dictionary Consistency Gate,.github/workflows/dictionary-consistency.yml,2,1,0,0,0,1,2.741,4933.0,4933.0,9372.7
+7d,254780255,G2P Rust CI,.github/workflows/g2p-rust-ci.yml,1,0,0,0,0,1,2.728,9820.0,9820.0,9820.0
+7d,254252029,Dependency Graph,dynamic/dependabot/update-graph,12,12,0,0,0,0,2.679,284.5,803.583,3207.45
+7d,274164077,Dependabot Updates,dynamic/dependabot/dependabot-updates,5,1,4,0,0,0,2.438,1345.0,1755.2,2866.0
+7d,272396393,ZH-EN Loanword Sync Gate,.github/workflows/zh-en-loanword-sync.yml,2,1,0,0,0,1,2.402,4323.0,4323.0,8213.7
+7d,272124581,Swift G2P CI,.github/workflows/swift-g2p-ci.yml,11,7,0,4,0,0,2.379,556.0,778.636,1735.5
+7d,445033166,Training Smoke,.github/workflows/training-smoke.yml,1,1,0,0,0,0,2.124,7648.0,7648.0,7648.0
+7d,275978274,mutation-testing,.github/workflows/mutation-testing.yml,1,0,1,0,0,0,2.089,7519.0,7519.0,7519.0
+7d,445026092,Training package (piper-train wheel),.github/workflows/training-package.yml,1,1,0,0,0,0,1.191,4286.0,4286.0,4286.0
+7d,191347557,,,7,0,4,3,0,0,1.011,486.0,520.0,967.1
+7d,178313215,Deploy to Hugging Face Spaces,.github/workflows/deploy-huggingface.yml,5,1,4,0,0,0,0.524,137.0,377.0,1036.6
+7d,278015619,Security Issue Routing,.github/workflows/security-issue-routing.yml,189,2,0,6,181,0,0.144,1.0,2.741,10.0
+7d,443507093,Experimental InstaBox CI benchmark,.github/workflows/instabox-ci-benchmark.yml,1,1,0,0,0,0,0.109,394.0,394.0,394.0
+7d,279180277,Rust miri nightly,.github/workflows/rust-miri-nightly.yml,1,1,0,0,0,0,0.086,309.0,309.0,309.0
+7d,295156224,Windows C++ E2E (real tsukuyomi model),.github/workflows/windows-cpp-e2e.yml,1,1,0,0,0,0,0.062,222.0,222.0,222.0
+7d,378253605,Public Docker release consumer,.github/workflows/release-docker-consumer.yml,59,0,0,0,59,0,0.042,1.0,2.542,10.0
+7d,279306269,Rekor Verify,.github/workflows/rekor-verify.yml,1,1,0,0,0,0,0.042,150.0,150.0,150.0
+7d,278015620,stale-issue-pr,.github/workflows/stale.yml,5,5,0,0,0,0,0.014,10.0,10.4,11.0
+7d,279180276,CI Observability Snapshot,.github/workflows/ci-observability-snapshot.yml,1,1,0,0,0,0,0.01,37.0,37.0,37.0
+7d,279180278,Typosquatting Watch,.github/workflows/typosquatting-watch.yml,1,1,0,0,0,0,0.007,26.0,26.0,26.0
+7d,279238294,Action SHA Drift Detector,.github/workflows/action-sha-drift.yml,1,1,0,0,0,0,0.005,19.0,19.0,19.0
+30d,278652664,Required Status Check Gate,.github/workflows/required_status_check_gate.yml,4981,645,551,3335,403,47,350.444,36.0,253.282,996.0
+30d,177221286,CI,.github/workflows/ci.yml,239,136,9,64,0,30,224.806,1568.0,3386.205,13017.9
+30d,273058203,CodeQL,.github/workflows/codeql.yml,245,163,4,53,0,25,188.302,1265.0,2766.886,10048.4
+30d,173698565,Build All Platforms,.github/workflows/build-all-platforms.yml,190,112,17,34,0,27,182.955,1341.5,3466.521,12609.05
+30d,278657642,Runtime Parity Deep,.github/workflows/runtime-parity-deep.yml,196,121,12,47,0,16,165.473,1270.0,3039.301,12844.0
+30d,275852583,Multi-Runtime RTF Benchmark,.github/workflows/multi-runtime-rtf.yml,166,107,6,41,0,12,159.882,1713.5,3467.319,13232.5
+30d,171178900,Test Multilingual TTS,.github/workflows/test-multilingual-tts.yml,147,74,16,41,0,16,156.742,1670.0,3838.571,14382.1
+30d,172010537,Test Japanese TTS,.github/workflows/test-japanese-tts.yml,147,82,14,35,0,16,151.615,1729.0,3713.02,13575.8
+30d,177221284,Docker Build and Push,.github/workflows/docker-build.yml,114,64,10,32,0,8,127.655,2535.0,4031.202,13839.05
+30d,174262002,Test ARM64 TTS,.github/workflows/test-arm64-tts.yml,184,125,10,38,0,11,114.911,1056.5,2248.255,9271.75
+30d,270492660,Security Audit,.github/workflows/security-audit.yml,133,83,21,18,0,11,111.275,1366.0,3011.947,11363.2
+30d,395447868,Scripts Tests,.github/workflows/scripts-tests.yml,240,184,18,24,0,14,109.559,534.0,1643.392,7452.8
+30d,279959341,docker-distroless-trial,.github/workflows/docker-distroless-trial.yml,101,56,8,28,0,9,107.791,1563.0,3842.059,12998.0
+30d,396012469,Lint and gates,.github/workflows/lint-gates.yml,268,184,42,27,0,15,97.604,330.5,1311.097,7430.25
+30d,273123320,Pre-commit,.github/workflows/pre-commit.yml,240,199,4,24,0,13,95.693,382.0,1435.4,7164.65
+30d,385793659,Python license and wheel consumers,.github/workflows/python-license.yml,159,122,4,25,0,8,93.686,1157.0,2121.189,7796.9
+30d,175871512,python-tests,.github/workflows/python-tests.yml,115,77,4,25,0,9,92.455,2057.0,2894.235,8206.0
+30d,396012461,PR metadata,.github/workflows/pr-metadata.yml,233,173,7,40,0,13,91.392,290.0,1412.073,7971.8
+30d,254666741,G2P Python CI,.github/workflows/g2p-python-ci.yml,54,29,6,16,0,3,89.577,4438.5,5971.815,15931.5
+30d,247988920,rust-tests,.github/workflows/rust-tests.yml,67,43,4,17,0,3,88.634,3017.0,4762.418,14536.0
+30d,381653630,Public Base Runtime Verification,.github/workflows/public-base-runtime.yml,69,38,1,25,0,5,86.368,2375.0,4506.174,14867.4
+30d,275852582,Bundle size gate,.github/workflows/bundle-size-gate.yml,80,56,5,16,0,3,82.104,1756.0,3694.675,13702.0
+30d,279238295,CLI Help Extract,.github/workflows/cli-help-extract.yml,69,46,2,19,0,2,76.606,2087.0,3996.812,14415.8
+30d,385403846,CLI and Python consumer contracts,.github/workflows/consumer-contracts.yml,166,135,2,23,0,6,73.42,674.5,1592.241,5729.25
+30d,273677236,sbom,.github/workflows/sbom.yml,197,171,1,19,0,6,71.371,431.0,1304.249,6188.0
+30d,174317944,Test ARM64 Multilingual TTS,.github/workflows/test-arm64-multilingual.yml,146,105,11,30,0,0,70.963,1343.0,1749.767,4854.25
+30d,249081488,Go CI,.github/workflows/go-ci.yml,86,57,5,21,0,3,66.269,1706.5,2774.07,8796.5
+30d,275040068,Extended contract gates,.github/workflows/contract-gates-extended.yml,173,148,0,18,0,7,64.522,312.0,1342.653,7797.4
+30d,256052233,Release Shared Library,.github/workflows/release-shared-lib.yml,69,49,4,15,0,1,60.845,1497.0,3174.507,12164.6
+30d,275031052,Integration Tests (Issue #426),.github/workflows/integration-tests-issue-426.yml,45,26,0,17,0,2,59.581,3011.0,4766.467,14380.2
+30d,254780255,G2P Rust CI,.github/workflows/g2p-rust-ci.yml,28,21,0,6,0,1,58.946,7018.0,7578.75,14086.05
+30d,272536303,Kotlin G2P CI,.github/workflows/kotlin-g2p-ci.yml,64,34,6,22,0,2,58.69,1927.5,3301.297,10167.5
+30d,275443881,Parity Hub,.github/workflows/parity-hub.yml,102,87,0,13,0,2,57.91,780.5,2043.873,8718.7
+30d,248045960,Android Build,.github/workflows/android-build.yml,51,31,0,18,0,2,47.567,1582.0,3357.667,11704.0
+30d,376149101,Linux ARMv7 release verification,.github/workflows/build-linux-armv7.yml,56,29,13,12,0,2,47.131,2478.0,3029.821,9652.5
+30d,272124581,Swift G2P CI,.github/workflows/swift-g2p-ci.yml,43,33,2,8,0,0,46.815,2796.0,3919.395,11924.3
+30d,176779034,C++ Tests,.github/workflows/cpp-tests.yml,71,47,0,23,0,1,46.673,1494.0,2366.507,7891.0
+30d,273103525,Wyoming Protocol Smoke Test,.github/workflows/wyoming-smoke.yml,81,67,1,7,0,6,44.88,745.0,1994.679,6397.0
+30d,275031051,E2E Issue #426 (speaker_embedding),.github/workflows/e2e-issue-426.yml,69,52,1,13,0,3,44.178,1401.0,2304.928,7386.2
+30d,279869674,python-inference-distroless-trial,.github/workflows/python-inference-distroless-trial.yml,76,62,1,10,0,3,42.954,1281.0,2034.645,6958.5
+30d,273684071,public-api-diff,.github/workflows/public-api-diff.yml,58,47,1,8,0,2,41.581,1441.5,2580.862,8940.75
+30d,275761416,RTF Regression,.github/workflows/rtf-regression.yml,76,65,0,8,0,3,38.614,867.5,1829.092,6812.5
+30d,275852578,Memory regression (per-language),.github/workflows/memory-regression.yml,76,61,0,11,0,4,38.167,710.0,1807.921,7877.0
+30d,247281334,C# CI,.github/workflows/csharp-ci.yml,68,50,1,15,0,2,37.291,1060.5,1974.25,7397.0
+30d,247760072,Test HF Space Build,.github/workflows/test-hf-space.yml,71,62,1,5,0,3,33.309,760.0,1688.901,5986.0
+30d,271060452,PUA Consistency Gate,.github/workflows/pua-consistency.yml,35,24,1,8,0,2,30.089,1918.0,3094.914,9652.8
+30d,312111033,Co-install Smoke (piper-tts + piper-plus),.github/workflows/coinstall-smoke.yml,60,57,0,2,0,1,29.406,565.5,1764.35,7453.85
+30d,254780254,G2P Cross-Platform Consistency,.github/workflows/g2p-cross-platform-ci.yml,58,51,1,4,0,2,29.139,809.5,1808.655,7662.3
+30d,275852585,Python Doctest,.github/workflows/python-doctest.yml,49,41,2,5,0,1,28.54,915.0,2096.816,7907.0
+30d,278655396,Audio MOS Proxy,.github/workflows/audio-mos-proxy.yml,63,59,0,3,0,1,27.806,345.0,1588.889,7651.1
+30d,275852580,C++ ABI Compliance Check,.github/workflows/cpp-abi-check.yml,53,42,1,9,0,1,26.871,814.0,1825.208,8207.0
+30d,177221281,Docker Tests,.github/workflows/docker-test.yml,58,48,1,8,0,1,26.721,600.5,1658.534,6925.6
+30d,274164015,Release Artifact Verification,.github/workflows/release-verify.yml,142,86,6,0,47,3,25.399,55.0,643.908,3401.25
+30d,273684076,clang-tidy,.github/workflows/clang-tidy.yml,55,47,0,8,0,0,25.368,636.0,1660.473,6852.1
+30d,273684072,cppcheck,.github/workflows/cppcheck.yml,47,38,0,9,0,0,24.237,804.0,1856.468,7368.5
+30d,273058204,Phoneme Timing Parity,.github/workflows/timing-parity.yml,23,20,0,2,0,1,23.012,2899.0,3601.87,9415.6
+30d,255915980,C++ Lint,.github/workflows/cpp-lint.yml,37,32,2,2,0,1,22.574,1013.0,2196.378,8392.0
+30d,378187707,CSharp deleted working directory regression,.github/workflows/csharp-cwd-regression.yml,38,35,0,2,0,1,22.024,844.0,2086.474,8793.1
+30d,254666740,G2P WASM CI,.github/workflows/g2p-wasm-ci.yml,22,18,1,3,0,0,21.892,1086.0,3582.318,12966.45
+30d,272536302,Release Kotlin G2P (Maven Central),.github/workflows/release-kotlin-g2p.yml,34,12,2,19,0,1,21.404,1006.0,2266.265,8983.0
+30d,178452028,Test WebAssembly,.github/workflows/test-webassembly.yml,58,52,0,4,0,2,17.27,174.5,1071.931,5147.4
+30d,277743606,Trivy Container Scan,.github/workflows/trivy-container-scan.yml,28,17,4,5,0,2,14.548,974.5,1870.5,4510.75
+30d,277987626,License Compliance Check,.github/workflows/license-check.yml,29,20,0,5,0,4,10.938,665.0,1357.862,5388.8
+30d,178452469,Deploy WebAssembly Demo to GitHub Pages,.github/workflows/deploy-webassembly-demo.yml,58,49,1,2,5,1,9.353,285.5,580.534,1857.15
+30d,275978274,mutation-testing,.github/workflows/mutation-testing.yml,4,1,3,0,0,0,8.024,7515.0,7221.5,7518.55
+30d,278660837,Model Card Generation,.github/workflows/model-card-generation.yml,59,54,0,3,0,2,6.559,104.0,400.237,987.8
+30d,275769940,OpenSSF Scorecard,.github/workflows/scorecard.yml,53,48,0,4,0,1,5.188,130.0,352.396,1346.2
+30d,275761489,Release Drafter,.github/workflows/release-drafter.yml,49,48,0,0,0,1,4.608,113.0,338.571,1184.2
+30d,275852579,Fuzz Smoke,.github/workflows/fuzz-smoke.yml,10,6,0,3,0,1,4.565,545.0,1643.4,6670.35
+30d,288297883,Swedish LID Sync Gate,.github/workflows/swedish-lid-sync.yml,9,7,0,1,0,1,4.087,740.0,1634.889,6615.8
+30d,274188662,Docker Build Validate,.github/workflows/docker-build-validate.yml,9,7,0,1,0,1,4.022,138.0,1608.778,6914.0
+30d,274164077,Dependabot Updates,dynamic/dependabot/dependabot-updates,18,12,6,0,0,0,3.887,434.5,777.333,2193.25
+30d,381650412,Tsukuyomi Publication Preparation,.github/workflows/tsukuyomi-publication-ready.yml,8,6,0,1,0,1,3.463,411.5,1558.5,6533.35
+30d,254252029,Dependency Graph,dynamic/dependabot/update-graph,15,15,0,0,0,0,3.018,366.0,724.333,2496.3
+30d,397809437,PyPI Stub (piper-tts-plus),.github/workflows/publish-pypi-stub.yml,3,1,0,1,0,1,2.974,382.0,3568.667,9328.0
+30d,275403158,Dictionary Consistency Gate,.github/workflows/dictionary-consistency.yml,2,1,0,0,0,1,2.741,4933.0,4933.0,9372.7
+30d,272396393,ZH-EN Loanword Sync Gate,.github/workflows/zh-en-loanword-sync.yml,2,1,0,0,0,1,2.402,4323.0,4323.0,8213.7
+30d,445033166,Training Smoke,.github/workflows/training-smoke.yml,1,1,0,0,0,0,2.124,7648.0,7648.0,7648.0
+30d,176149650,WASM Build,.github/workflows/wasm-build.yml,3,3,0,0,0,0,1.194,1613.0,1433.333,1643.6
+30d,445026092,Training package (piper-train wheel),.github/workflows/training-package.yml,1,1,0,0,0,0,1.191,4286.0,4286.0,4286.0
+30d,191347557,,,7,0,4,3,0,0,1.011,486.0,520.0,967.1
+30d,178313215,Deploy to Hugging Face Spaces,.github/workflows/deploy-huggingface.yml,10,6,4,0,0,0,0.718,113.5,258.5,858.6
+30d,376356944,Release Rust patch,.github/workflows/release-rust.yml,1,1,0,0,0,0,0.403,1449.0,1449.0,1449.0
+30d,279180277,Rust miri nightly,.github/workflows/rust-miri-nightly.yml,4,4,0,0,0,0,0.335,295.0,301.25,345.55
+30d,376498664,Release CSharp patch,.github/workflows/release-csharp.yml,2,1,1,0,0,0,0.305,548.5,548.5,786.55
+30d,252293106,npm publish,.github/workflows/npm-publish.yml,2,1,1,0,0,0,0.282,507.0,507.0,591.6
+30d,378253605,Public Docker release consumer,.github/workflows/release-docker-consumer.yml,109,1,0,0,108,0,0.269,1.0,8.872,10.6
+30d,279306269,Rekor Verify,.github/workflows/rekor-verify.yml,5,5,0,0,0,0,0.227,171.0,163.4,184.2
+30d,295156224,Windows C++ E2E (real tsukuyomi model),.github/workflows/windows-cpp-e2e.yml,5,3,2,0,0,0,0.21,212.0,151.4,241.2
+30d,436889321,Python 3.14 lock refresh (temporary),.github/workflows/python314-lock-refresh.yml,1,1,0,0,0,0,0.166,597.0,597.0,597.0
+30d,278015619,Security Issue Routing,.github/workflows/security-issue-routing.yml,191,2,0,6,183,0,0.149,1.0,2.806,10.0
+30d,443507093,Experimental InstaBox CI benchmark,.github/workflows/instabox-ci-benchmark.yml,1,1,0,0,0,0,0.109,394.0,394.0,394.0
+30d,278015620,stale-issue-pr,.github/workflows/stale.yml,28,28,0,0,0,0,0.099,11.5,12.714,17.6
+30d,278015616,Cosign Release Artifacts,.github/workflows/cosign-release-artifacts.yml,7,4,3,0,0,0,0.077,28.0,39.429,97.3
+30d,279180276,CI Observability Snapshot,.github/workflows/ci-observability-snapshot.yml,5,5,0,0,0,0,0.048,33.0,34.8,41.8
+30d,417482536,TEMP NuGet rebuild check (#959),.github/workflows/tmp-nuget-repro-959.yml,1,1,0,0,0,0,0.042,151.0,151.0,151.0
+30d,173949600,Manual Release,.github/workflows/dev-create-release.yml,1,0,1,0,0,0,0.037,135.0,135.0,135.0
+30d,279180278,Typosquatting Watch,.github/workflows/typosquatting-watch.yml,5,5,0,0,0,0,0.036,24.0,26.0,35.6
+30d,279238294,Action SHA Drift Detector,.github/workflows/action-sha-drift.yml,5,5,0,0,0,0,0.025,18.0,18.0,24.6

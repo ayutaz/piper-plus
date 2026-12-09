@@ -1,0 +1,10 @@
+-e ./src/python/g2p[all]
+-e ./src/python[test,inference]
+-e ./src/python_run
+PyYAML
+requests
+onnx
+packaging
+huggingface-hub
+markdown-it-py
+nbformat
