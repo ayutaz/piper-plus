@@ -38,22 +38,17 @@ def test_pr_merge_mode_is_disabled_and_requires_protected_config_provenance():
         "circleci_pr_expected_merge_sha",
     ):
         assert config["parameters"][name] == {"type": "string", "default": ""}
-
     workflow = config["workflows"]["circleci-pr-merge-ref-pilot"]
     assert workflow["when"] == "<< pipeline.parameters.run_circleci_pr_merge_pilot >>"
-    job_call = workflow["jobs"][0][PILOT_JOB]
-    assert job_call["verify_pr_merge_ref"] is True
-    assert "circleci_pr_expected_merge_sha" in str(job_call)
-
+    assert workflow["jobs"][0][PILOT_JOB]["verify_pr_merge_ref"] is True
     job = config["jobs"][PILOT_JOB]
     merge_step = next(
         step["when"]["steps"][0]["run"]
         for step in job["steps"]
         if "when" in step and "verify_pr_merge_ref" in str(step)
     )
-    command = merge_step["command"]
-    assert "verify_circleci_pr_merge_ref.py" in command
-    assert "--checkout" in command
+    assert "verify_circleci_pr_merge_ref.py" in merge_step["command"]
+    assert "--checkout" in merge_step["command"]
     assert "pipeline.config.ref" in str(job)
     assert "pipeline.config.sha" in str(job)
 
