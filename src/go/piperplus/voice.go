@@ -16,8 +16,11 @@ type Voice struct {
 	config     *VoiceConfig
 	phonemizer phonemize.Phonemizer
 	textDict   *phonemize.TextDictionary // custom dictionary for text substitution
-	logger     *slog.Logger
-	closed     atomic.Bool
+	// phonemeSilence is the load-time default from WithPhonemeSilenceLoad,
+	// used when a request carries no PhonemeSilence map of its own.
+	phonemeSilence map[string]float64
+	logger         *slog.Logger
+	closed         atomic.Bool
 }
 
 // LoadVoice loads a TTS model from modelPath and returns a Voice ready for synthesis.
@@ -108,10 +111,16 @@ func LoadVoice(ctx context.Context, modelPath string, opts ...LoadOption) (*Voic
 		phonemizer: ph,
 		textDict:   textDict,
 		logger:     logger,
+		// Copied so later changes to the caller's map do not race with synthesis.
+		phonemeSilence: copySilenceMap(loadOpts.PhonemeSilence),
 	}, nil
 }
 
 // SynthesizeFromIDs synthesizes speech from pre-computed phoneme IDs.
+//
+// Phoneme silence (req.PhonemeSilence, or the WithPhonemeSilenceLoad default
+// when that is nil) splits the IDs into phrases that are synthesized
+// separately; see [WithPhonemeSilence].
 func (v *Voice) SynthesizeFromIDs(ctx context.Context, req *SynthesisRequest) (*SynthesisResult, error) {
 	if v.closed.Load() {
 		return nil, ErrModelClosed
@@ -119,7 +128,29 @@ func (v *Voice) SynthesizeFromIDs(ctx context.Context, req *SynthesisRequest) (*
 	if req == nil {
 		return nil, fmt.Errorf("piperplus: nil synthesis request")
 	}
-	return v.engine.Synthesize(ctx, req)
+	return v.synthesizeRequest(ctx, req)
+}
+
+// synthesizeRequest runs one request through the engine, splitting it at
+// phoneme-silence boundaries when a silence map applies.
+func (v *Voice) synthesizeRequest(ctx context.Context, req *SynthesisRequest) (*SynthesisResult, error) {
+	silence := effectivePhonemeSilence(req.PhonemeSilence, v.phonemeSilence)
+	if len(silence) == 0 {
+		return v.engine.Synthesize(ctx, req)
+	}
+	return synthesizePhonemeSilence(ctx, req, silence, v.config.PhonemeIDMap,
+		v.config.Audio.SampleRate, v.engine.Synthesize)
+}
+
+func copySilenceMap(m map[string]float64) map[string]float64 {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]float64, len(m))
+	for k, s := range m {
+		out[k] = s
+	}
+	return out
 }
 
 // Close releases all resources held by the Voice. It is safe to call multiple
