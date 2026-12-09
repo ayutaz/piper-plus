@@ -54,26 +54,26 @@ def verify_shadow_evidence(
     errors: list[str] = []
     missing = [key for key in REQUIRED_EVIDENCE if key not in evidence]
     if missing:
-        errors.append(f"evidence missing required field(s): {', '.join(missing)}")
+        errors.append("evidence missing required field(s)")
         return errors
 
     if evidence["event"] != "pull_request":
         errors.append("evidence event must be pull_request")
     if project != trusted_project or evidence["project"] != trusted_project:
-        errors.append(f"project is not the trusted repository {trusted_project}")
+        errors.append("project is not the trusted repository")
     if evidence["project"] != project:
         errors.append("evidence project does not match CircleCI project")
     if evidence["base_branch"] != trusted_base_branch:
-        errors.append(f"base branch must be {trusted_base_branch}")
+        errors.append("base branch is not the trusted branch")
     if evidence["head_repo"] != trusted_project:
         errors.append("fork PRs are not eligible for the shadow job")
     if job_name != allowed_job:
-        errors.append(f"job is not the single allowlisted shadow job {allowed_job}")
+        errors.append("job is not the single allowlisted shadow job")
 
     for field in ("head_sha", "merge_sha"):
         value = evidence[field]
         if not isinstance(value, str) or not SHA_RE.fullmatch(value):
-            errors.append(f"evidence {field} must be a 40-character commit SHA")
+            errors.append("evidence commit SHA is malformed")
     if not isinstance(actual_sha, str) or not SHA_RE.fullmatch(actual_sha):
         errors.append("actual checkout SHA must be a 40-character commit SHA")
     elif isinstance(evidence["merge_sha"], str) and actual_sha.lower() != evidence["merge_sha"].lower():
@@ -106,8 +106,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         evidence = json.loads(args.evidence.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        print(f"ERROR: cannot read shadow evidence: {exc}", file=sys.stderr)
+    except (OSError, json.JSONDecodeError):
+        print("ERROR: cannot read shadow evidence", file=sys.stderr)
         return 2
     if not isinstance(evidence, dict):
         print("ERROR: shadow evidence must be a JSON object", file=sys.stderr)

@@ -189,6 +189,16 @@ step exited 0. This proves the App/provider evidence path for this run, but does
 not make an arbitrary PR-authored log authoritative or imply every future
 pipeline has the same merge-ref proof.
 
+The API verifier additionally binds the App result to the public v1.1 job view at the
+fixed `gh/ayutaz/piper-plus` endpoint. It requires `build_num` to equal the v2
+`job_number`, and the v1.1 `job_id`, `workflow_id`, `job_name`, and `workflow_name`
+to equal the v2 job/workflow metadata. It then requires exactly one
+`Verify exact GitHub PR merge ref` action with `status=success` and `exit_code=0`.
+Because v1.1 does not expose a pipeline UUID, the v2 workflow's `pipeline_id` is the
+pipeline-to-workflow link. This public read is an additional result check, not API
+authentication; the expected PR metadata and approved config digest still require an
+independent trusted GitHub/maintainer context.
+
 これは現時点の operational plan であり、CircleCI の status を required にしたり、
 PR 全体へ自動 trigger を広げたり、fork を秘密付きで実行したりする許可ではない。
 
@@ -216,6 +226,21 @@ clearing enrollment or any non-success result restores the native GitHub lane.
 The hook must not add a second Linux job, accept arbitrary PR parameters,
 disable the matrix, or treat enrollment alone as success. This branch does not
 wire that hook or alter required checks.
+## Optional PR merge-ref foundation (not enabled)
+
+The repository also contains a default-off `circleci-pr-merge-ref-pilot` shape for
+a future GitHub-App-backed run. It is separate from the measured pilot and has
+not been triggered. The job must start from protected `dev` config, with
+CircleCI's `pipeline.config.ref` and `pipeline.config.sha` proving which config
+was loaded. Legacy OAuth runs do not expose that provenance and the verifier
+rejects them; a caller-provided JSON payload or SHA is not evidence.
+
+For a same-repository PR only, the verifier fetches the PR from GitHub, checks the
+full base/head/merge SHAs, rejects forks and non-`dev` bases, verifies merge
+parents/tree, then fetches `refs/pull/<N>/merge` and compares its resolved
+commit/tree before checkout. A missing ref, conflict, API error, or mismatch
+fails closed. No GitHub token, context, required status, webhook, release, or
+automatic run is added by this foundation.
 
 ## Fail-closed / rollback / Stage 8
 
