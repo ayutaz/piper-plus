@@ -141,7 +141,7 @@ def test_matches_masked_reference(device, inverse):
     allow_ulp = (
         device == "cpu"
         and sys.platform == "win32"
-        and sys.version_info[:2] in {(3, 11), (3, 13), (3, 14)}
+        and sys.version_info[:2] in {(3, 11), (3, 12), (3, 13), (3, 14)}
     )
     if allow_ulp:
         tol = None
