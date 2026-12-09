@@ -29,7 +29,7 @@ type SynthesisRequest struct {
 	LengthScale      float32            // speech rate (default 1.0)
 	NoiseW           float32            // duration predictor noise (default 0.5)
 	ProsodyFeatures  [][3]int64         // A1/A2/A3 per phoneme (nil = zero-fill)
-	PhonemeSilence   map[string]float64 // phoneme -> seconds of silence to insert after it (nil = disabled)
+	PhonemeSilence   map[string]float64 // phoneme -> seconds of silence to insert after it (nil = use the WithPhonemeSilenceLoad default; empty = disabled)
 	SpeakerEmbedding []float32          // speaker embedding from encoder (nil = use SpeakerID)
 }
 
@@ -46,7 +46,7 @@ type SynthesisOptions struct {
 	LengthScale      float32
 	NoiseW           float32
 	SentenceSilence  float64            // seconds of silence between sentences (default 0.2)
-	PhonemeSilence   map[string]float64 // phoneme -> seconds of silence to insert after it (nil = disabled)
+	PhonemeSilence   map[string]float64 // phoneme -> seconds of silence to insert after it (nil = use the WithPhonemeSilenceLoad default; empty = disabled)
 	SpeakerEmbedding []float32          // pre-computed speaker embedding (nil = use SpeakerID)
 }
 
@@ -111,8 +111,17 @@ func WithSentenceSilence(seconds float64) SynthesisOption {
 
 // WithPhonemeSilence sets a map of phoneme -> seconds of silence to insert
 // after that phoneme in the synthesized audio. This matches the C++
-// --phoneme_silence feature. For example, {"_": 0.1} inserts 100ms of silence
-// after every underscore phoneme.
+// --phoneme_silence feature and the Rust runtime: the phoneme IDs are split
+// after every occurrence of a listed phoneme, each phrase is synthesized
+// separately, and the phrases are joined with that many seconds of zero
+// samples. For example, {"_": 0.1} inserts 100ms of silence after every
+// underscore phoneme.
+//
+// A non-nil map overrides the [WithPhonemeSilenceLoad] default; an empty
+// non-nil map disables it. A phoneme missing from phoneme_id_map, or a
+// negative or non-finite duration, is an error. Split output carries no
+// single duration tensor, so SynthesisResult.Durations is nil and phoneme
+// timing is unavailable for it.
 func WithPhonemeSilence(m map[string]float64) SynthesisOption {
 	return func(o *SynthesisOptions) { o.PhonemeSilence = m }
 }
@@ -199,7 +208,8 @@ func WithLogger(logger *slog.Logger) LoadOption {
 }
 
 // WithPhonemeSilenceLoad sets a default phoneme silence map at model-load time.
-// The map specifies phoneme -> seconds of silence to insert after that phoneme.
+// The map specifies phoneme -> seconds of silence to insert after that phoneme,
+// and applies to Synthesize, SynthesizeStream and SynthesizeFromIDs.
 // This can be overridden per-request via [WithPhonemeSilence].
 func WithPhonemeSilenceLoad(m map[string]float64) LoadOption {
 	return func(o *LoadOptions) { o.PhonemeSilence = m }
