@@ -50,6 +50,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CircleCI pilot shadow preparation: add a read-only, fail-closed verifier for
+  trusted PR merge-SHA evidence, same-repository fork policy, and the single
+  allowlisted Linux job. It is not connected to triggers, required checks, or
+  release/publish settings (#1142 follow-up).
+
 - Go CLI: `--phoneme-silence` now changes the audio (#1032). It was parsed and passed to `LoadVoice`, but no synthesis path read it, so the WAV was unchanged and the CLI still exited 0. `Voice.Synthesize`, `SynthesizeStream` and `SynthesizeFromIDs` now split the phoneme IDs after each listed phoneme, synthesize every phrase separately and join them with that many seconds of zero samples, the same rule as the Rust runtime. A per-request `WithPhonemeSilence` / `SynthesisRequest.PhonemeSilence` map overrides the `WithPhonemeSilenceLoad` default (an empty map disables it). A phoneme missing from `phoneme_id_map`, or a negative or non-finite duration, is now an error. Split output has no single duration tensor, so `--output-timing` with `--phoneme-silence` fails, as it already did for SSML.
 - Go CLI: `--text` and `--batch` now work when stdin is a pipe (#1032). Any non-terminal stdin used to count as JSONL input, so callers that always attach a pipe (`docker run -i`, `subprocess.run(stdin=PIPE)`, Node `spawnSync`) got "input modes are mutually exclusive" and exit status 1. Piped stdin is now read only when neither `--text` nor `--batch` is given, as in the Rust and C# CLIs; `--text`, `--batch` and `--json-input` together are still rejected.
 - CI (`scripts/check_cli_consumer_outputs.py`): run every CLI invocation in a new, empty output directory so a check can only see the WAV and timing files that run wrote (#1032). All runs used to write into one directory, so a CLI that wrote its WAVs only once still passed. The Go `--batch` runs now keep an open, empty stdin pipe, and the `--phoneme-silence` gap check covers Go as well as Rust; C# is left until it accepts `--phoneme-silence`.
