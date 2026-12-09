@@ -202,6 +202,31 @@ independent trusted GitHub/maintainer context.
 これは現時点の operational plan であり、CircleCI の status を required にしたり、
 PR 全体へ自動 trigger を広げたり、fork を秘密付きで実行したりする許可ではない。
 
+## Phase 1 cutover policy simulation (local only)
+
+`scripts/decide_circleci_cutover.py` models the future provider decision without
+starting a pipeline or changing a status. It is default-off. Even when enabled,
+CircleCI is selected only for a fresh successful App result whose project,
+`dev` base, PR number, head SHA, and merge SHA exactly match the trusted GitHub
+context, with a complete JUnit scope and zero failures. Missing, pending,
+failed, cancelled, stale, malformed, fork, or identity-mismatched evidence
+always selects the existing GitHub Linux `scripts-tests` fallback.
+
+The simulator's 900-second freshness default is a demonstration parameter, not
+a production SLA. GitHub queue time can exceed that window; a future trusted
+gate must use a measured, administrator-approved horizon for the exact
+repository/base/head/merge tuple and still reject stale or superseded results.
+
+The next production hook belongs in the existing Required Status Check Gate
+evaluation path, after an administrator-controlled exact allowlist token has
+enrolled one same-repository PR (number + head/base/merge SHAs + verified
+CircleCI fingerprint). It must evaluate before allocating the existing Linux
+runner: a verified CircleCI result can satisfy that one allowlisted lane, while
+clearing enrollment or any non-success result restores the native GitHub lane.
+The hook must not add a second Linux job, accept arbitrary PR parameters,
+disable the matrix, or treat enrollment alone as success. This branch does not
+wire that hook or alter required checks.
+
 ## Optional PR merge-ref foundation (not enabled)
 
 The repository also contains a default-off `circleci-pr-merge-ref-pilot` shape for
