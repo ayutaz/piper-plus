@@ -156,6 +156,8 @@ def verify_app_merge_proof(
     if not isinstance(pr_number, int) or pr_number < 1:
         raise VerificationError("expected App PR number is malformed")
     expected_tokens = (
+        "CIRCLE_PIPELINE_CONFIG_REF: refs/heads/dev",
+        f"CIRCLE_PIPELINE_CONFIG_SHA: {expected_base_sha}",
         f"CIRCLE_PR_NUMBER: {pr_number}",
         f"CIRCLE_PR_EXPECTED_BASE_SHA: {expected_base_sha}",
         f"CIRCLE_PR_EXPECTED_HEAD_SHA: {expected_head_sha}",
@@ -321,9 +323,14 @@ def verify_pipeline(
         "workflow_id": workflow_id,
         "workflow": workflow_name,
         "workflow_status": workflow["status"],
+        "workflow_created_at": workflow.get("created_at"),
+        "workflow_stopped_at": workflow.get("stopped_at"),
         "job_id": job_id,
+        "job_number": job_number,
         "job": job_name,
         "job_status": job["status"],
+        "config_ref": "refs/heads/dev" if isinstance(app_trigger, dict) else None,
+        "config_sha": expected_base_sha if isinstance(app_trigger, dict) else None,
         "provider_step_verified": provider_step_verified,
     }
 
