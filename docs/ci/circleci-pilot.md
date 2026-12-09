@@ -160,6 +160,7 @@ Stage 8 の実行手順は次の順序に限定する。
 
 これは現時点の operational plan であり、CircleCI の status を required にしたり、
 PR 全体へ自動 trigger を広げたり、fork を秘密付きで実行したりする許可ではない。
+
 ## Optional PR merge-ref foundation (not enabled)
 
 The repository also contains a default-off `circleci-pr-merge-ref-pilot` shape for
