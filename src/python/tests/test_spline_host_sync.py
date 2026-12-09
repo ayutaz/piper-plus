@@ -97,15 +97,21 @@ def _run(fn, params, inverse):
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
 
 
-def _assert_exact_or_windows_float32_ulp(new, old, allow_ulp: bool) -> None:
+def _assert_exact_or_windows_float32_ulp(
+    new, old, allow_ulp: bool, max_ulps: int = 1
+) -> None:
     try:
         torch.testing.assert_close(new, old, rtol=0, atol=0)
     except AssertionError:
         if not allow_ulp:
             raise
-        positive = torch.nextafter(old, torch.full_like(old, float("inf")))
-        negative = torch.nextafter(old, torch.full_like(old, float("-inf")))
-        adjacent = (new == old) | (new == positive) | (new == negative)
+        positive = old
+        negative = old
+        adjacent = new == old
+        for _ in range(max_ulps):
+            positive = torch.nextafter(positive, torch.full_like(positive, float("inf")))
+            negative = torch.nextafter(negative, torch.full_like(negative, float("-inf")))
+            adjacent |= (new == positive) | (new == negative)
         if not bool(torch.all(adjacent)):
             raise
 
@@ -114,9 +120,13 @@ def test_windows_float32_ulp_guard_accepts_one_neighbor_only():
     old = torch.tensor([1.0], dtype=torch.float32)
     one = torch.nextafter(old, torch.full_like(old, float("inf")))
     two = torch.nextafter(one, torch.full_like(one, float("inf")))
-    _assert_exact_or_windows_float32_ulp(one, old, allow_ulp=True)
+    _assert_exact_or_windows_float32_ulp(one, old, allow_ulp=True, max_ulps=1)
     with pytest.raises(AssertionError):
-        _assert_exact_or_windows_float32_ulp(two, old, allow_ulp=True)
+        _assert_exact_or_windows_float32_ulp(two, old, allow_ulp=True, max_ulps=1)
+    _assert_exact_or_windows_float32_ulp(two, old, allow_ulp=True, max_ulps=2)
+    three = torch.nextafter(two, torch.full_like(two, float("inf")))
+    with pytest.raises(AssertionError):
+        _assert_exact_or_windows_float32_ulp(three, old, allow_ulp=True, max_ulps=2)
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -139,9 +149,17 @@ def test_matches_masked_reference(device, inverse):
         tol = {"rtol": 0, "atol": 0}
     else:
         tol = {"rtol": 1e-6, "atol": 1e-6}
-    for new, old in zip([out, lad, *grads], [ref_out, ref_lad, *ref_grads], strict=True):
+    for i, (new, old) in enumerate(
+        zip([out, lad, *grads], [ref_out, ref_lad, *ref_grads], strict=True)
+    ):
         if tol is None:
-            _assert_exact_or_windows_float32_ulp(new, old, allow_ulp=True)
+            # The latest Windows CPU evidence is 2 ULP for a parameter
+            # gradient only (the unnormalized-derivatives tensor). Keep
+            # output/logdet and input gradients at the demonstrated 1 ULP.
+            max_ulps = 2 if i >= 3 else 1
+            _assert_exact_or_windows_float32_ulp(
+                new, old, allow_ulp=True, max_ulps=max_ulps
+            )
         else:
             torch.testing.assert_close(new, old, **tol)
     for grad in grads:
