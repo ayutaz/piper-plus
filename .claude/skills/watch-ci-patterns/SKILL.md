@@ -61,6 +61,11 @@ gh run list --workflow="$WORKFLOW" --limit "$LIMIT" \
 - conclusion 別 (success / failure / cancelled / skipped)
 - failure rate (failure / (success + failure))
 
+CircleCI はこの `gh run` 集計へ混ぜない。opt-in pilot が明示的に起動された
+場合だけ、[`docs/ci/circleci-pilot.md`](../../../docs/ci/circleci-pilot.md) の
+commit/test-scope/時間/credit 表へ別行で記録する。CircleCI の run status を
+Actions failure rate、required status、review/approve 判断へ変換しない。
+
 ## フェーズ 3: failure run の commit / branch クラスタリング
 
 同じ commit SHA / branch で複数 run があれば flake 疑い。 異なる branch で同じ workflow が同じ step で fail なら drift 疑い:

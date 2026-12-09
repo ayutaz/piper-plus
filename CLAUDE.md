@@ -399,6 +399,15 @@ cat test.jsonl | uv run python -m piper_train.infer_onnx --model <model.onnx> --
 
 pre-commit / pre-push gate は `.pre-commit-config.yaml` に集約 (122 hook、 うち id に `contract` を含む gate 20、 cross-language formatter 6 言語)。 各 hook の trigger 条件と既知パターンは [.claude/README.md](.claude/README.md) を参照。
 
+### CircleCI Linux pilot
+
+GitHub Actions の required gate が正本で、CircleCI は default-off の Linux
+`tests/scripts` 比較 pilot に限る。実行条件、Free plan の bounded budget、同一
+requirements、parity 記録、rollback は
+[`docs/ci/circleci-pilot.md`](docs/ci/circleci-pilot.md) を参照する。
+`/create-pr` / `/watch-pr` は CircleCI を自動起動せず、CircleCI の status を
+review/approve や required contexts に使わない。
+
 ---
 
 ## アーカイブ: バイリンガル版 (v2/v3/v4) の履歴
