@@ -1,0 +1,165 @@
+# CircleCI Linux pilot
+
+この runbook は、既存の GitHub Actions を置き換えずに CircleCI の Linux
+実行を一度だけ比較するためのものです。CircleCI 側は required check ではなく、
+明示的に許可した手動 pipeline の opt-in job です。
+
+## 選択した pilot
+
+既存の高 ROI entrypoint は `scripts-tests.yml` です。これは repository の
+gate、release check、helper のテストを `tests/scripts` 全体で実行し、Linux では
+`scripts/check_orphan_test_files.py` も実行します。
+
+| 項目 | GitHub Actions (正) | CircleCI pilot |
+|---|---|---|
+| 起動 | PR / `dev`・`main` push | 手動 parameter のみ、default off |
+| OS / Python | Ubuntu runner / Python 3.13 | `cimg/python:3.13` |
+| install | `scripts/requirements_scripts_tests.txt` | 同じ requirements file |
+| test | `pytest tests/scripts -q -o addopts= -p no:cacheprovider` + Linux の orphan gate | 同じ test command + JUnit XML + orphan gate |
+| resources | Actions の既存設定 | CircleCI `small` |
+| upload | Actions の既存挙動 | test results のみ。artifact、secret、context は無し |
+| required status | `ci-required` / `required-gate/all-workflows` | 追加しない |
+
+Local parity benchmark（macOS 上の CPython 3.13 temporary venv）は 1,663 passed、
+8 skipped、36.01 秒（wall 36.51 秒）でした。これは Linux 実測ではないため、
+CircleCI の実行時間・credit・network/storage 使用量は未確定です。
+
+GHA の早期観測（2026-12-02〜12-08 の 7 UTC 日、集計途中）は Scripts Tests
+130 workflow runs、全 gate 系 2,384 / 5,927 runs でした。代表 Linux job は
+created→started の queue proxy 87 分 15 秒、started→completed 1 分 45 秒です。
+この proxy は runner-ready queue ではなく、workflow/job scheduling を含むため、
+CircleCI の queue と直接比較しません。30 日確定値ではなく、pilot の ROI 仮説を
+選ぶための early sample として扱います。
+
+## Architecture A–E の比較
+
+### A: 二プロバイダーの workflow responsibilities
+
+GitHub Actions が required gate、matrix、release、publish の正本を担い、CircleCI は
+明示 parameter の比較 job だけを担う。**初回 rollout は A+C の staged rollout** とし、
+Actions-only を baseline にする。
+
+### B: Linux concentration
+
+CircleCI は Linux x86_64 の `tests/scripts` 1 job に限定する。Windows/macOS と
+GPU/ARM/Docker/release は既存 Actions の網羅性を維持し、CircleCI に移さない。
+
+### C: matrix split
+
+Actions の Ubuntu/Windows/macOS matrix と `fail-fast: false` は維持し、CircleCI は
+`small` 1 jobだけを opt-in で追加する。matrix を縮小したり required job を置換したりしない。
+
+### D: PR/release split
+
+PR の required contexts、release、publish、auto-merge は Actions のみ。CircleCI は
+test results の比較に限り、release credential、context、artifact upload を持たない。
+
+### E: GHA YAML translation preview
+
+CircleCI config は Actions YAML の自動翻訳ではなく、既存の install/test contract を
+明示した preview である。翻訳の正確性、status integration、同一 SHA checkout は
+Stage 8 の evidence が揃うまで未計画とする。
+
+### 既存 CI との境界
+
+GitHub Actions の required contexts、branch ruleset、release/publish job、
+auto-merge 判定には CircleCI を接続しません。CircleCI の legacy status は
+GitHub Checks run や required integration の存在を証明しないため、pilot の
+成功だけで branch protection を変更してはいけません。
+
+## 実行方法（明示的な pilot trigger のみ）
+
+CircleCI Dashboard の `ayutaz/piper-plus` project で **Trigger pipeline** を
+選び、対象 branch と parameter `run_circleci_pilot=true` を指定します。
+一度に一 pipeline だけ起動し、schedule・push trigger・API token の repository
+保存は行いません。`false`（default）では pilot workflow/job は生成されませんが、
+OAuth project の pipeline metadata が作られる可能性はあります。
+
+CLI を使う場合も、認証情報をファイルや環境変数へコピーせず、ユーザーが
+明示的に認証したセッションでのみ実行します。local validation は以下です。
+
+```bash
+circleci config validate
+```
+
+未導入の環境では YAML parser による構文確認だけでは CircleCI の semantic
+validation の代替にならないため、trigger 前に Dashboard または公式 CLI の
+validation を通してください。
+
+公式参照:
+
+- [CircleCI CLI](https://circleci.com/docs/guides/toolkit/how-to-use-the-circleci-local-cli/)
+- [Configuration reference](https://circleci.com/docs/reference/configuration-reference/)
+- [Pipeline parameters](https://circleci.com/docs/guides/orchestrate/pipeline-variables/)
+- [Resource classes](https://circleci.com/docs/guides/execute/resource-class-overview/)
+
+## 記録する parity / missing evidence
+
+pilot 実行時に次を記録します。
+
+1. commit SHA、workflow/job 名、Python version、resource class
+2. test count、skip count、wall time、install time、JUnit result
+3. CircleCI credit、network、storage 使用量と実行時刻
+4. GitHub Actions 同一 SHA の `scripts-tests` 結果との差分
+5. timeout、retry、cache、line-ending、subprocess `python` の環境差
+
+CircleCI の public GET API は exact project の pipeline/workflow/job 結果を
+read-only 取得できます。認証情報を保存せずに job の created/started/completed
+時刻を記録できますが、Free plan remaining credits と v1 settings は認証なしでは
+確認できません。
+
+現時点の未計画項目は、Linux runner の実測、Free plan の残予算確認、
+CircleCI GitHub App の Checks integration、Docker image tag の digest parity、
+失敗時の再実行 cost です。古いサンプル SHA `4e06c088` で legacy
+`ci/circleci: say-hello` status が success になった事実はありますが、
+`check-runs` は空であり、required status integration の証拠にはしません。
+同一 SHA の比較も、PR の Actions checkout が merge ref になる場合と CircleCI
+branch checkout が head ref になる場合があるため、run の SHA だけで checkout
+内容の同一性を主張せず、commit と test scope を別々に記録します。
+
+新規 runbook と measurement doc の executable bash blocks を公式 generator で
+snapshot に反映した後、GHA-equivalent local parity は `1,663 passed / 8 skipped`
+で green になりました。fixture 更新は docs の executable block 増加に伴う同一
+scoped change であり、pilot は drift を skip や allowlist で隠していません。
+
+## Optional PR merge-ref foundation (not enabled)
+
+The repository also contains a default-off `circleci-pr-merge-ref-pilot` shape for
+a future GitHub-App-backed run. It is separate from the measured pilot and has
+not been triggered. The job must start from protected `dev` config, with
+CircleCI's `pipeline.config.ref` and `pipeline.config.sha` proving which config
+was loaded. Legacy OAuth runs do not expose that provenance and the verifier
+rejects them; a caller-provided JSON payload or SHA is not evidence.
+
+For a same-repository PR only, the verifier fetches the PR from GitHub, checks the
+full base/head/merge SHAs, rejects forks and non-`dev` bases, verifies merge
+parents/tree, then fetches `refs/pull/<N>/merge` and compares its resolved
+commit/tree before checkout. A missing ref, conflict, API error, or mismatch
+fails closed. No GitHub token, context, required status, webhook, release, or
+automatic run is added by this foundation.
+
+## Fail-closed / rollback / Stage 8
+
+- install は 2 分、dependency install は 12 分、test は 15 分の `timeout` を持つ。
+- `no_output_timeout` も設定し、無出力ハングを許容しない。
+- timeout、依存解決失敗、test failure、予算超過、secret/context 要求があれば
+  その時点で pilot を停止し、Actions の判定は変更しない。
+- rollback は `.circleci/config.yml` の pilot commit を revert するだけでよい。
+  `.github/workflows`、ruleset、branch protection、release job は触らない。
+- Stage 8 は、承認後の単一実行結果をこの表に追記し、A 案（Actions のみ）との
+  parity と運用費をレビューする段階とする。成功しても required 化、全 PR
+  mirror、schedule、auto-merge は自動では行わない。
+
+## Skills / entrypoints
+
+CircleCI の状態を GitHub Actions の状態と混同しないよう、次の entrypoint は
+この runbook を参照します。
+
+- `.claude/skills/create-pr/SKILL.md`: PR の required CI は Actions のまま、
+  CircleCI pilot はユーザー明示時のみ
+- `.claude/skills/watch-pr/SKILL.md`: `gh pr checks` に CircleCI が無いことを
+  warning とし、CircleCI 起動や approve/reply は自動化しない
+- `.claude/skills/watch-ci-patterns/SKILL.md`: CircleCI は opt-in 実測を別集計し、
+  GitHub failure rate に混ぜない
+- `.claude/skills/precheck/SKILL.md` / `check-pr-ready`: local parity と pilot
+  の違いを明記し、pilot を green の前提にしない
