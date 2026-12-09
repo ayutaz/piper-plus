@@ -72,13 +72,13 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
+      # `toolchain` must be an axis. As `include` entries it was not crossed
+      # with `os`: the "1.88" entry overwrote the stable one on every OS, and
+      # stable never ran (#1103). tests/scripts/test_g2p_rust_ci_matrix.py
+      # expands this matrix and checks that every OS runs both toolchains.
       matrix:
         os: [ubuntu-24.04, macos-latest, windows-latest]
-        include:
-          - toolchain: stable
-            features: --all-features
-          - toolchain: "1.88"
-            features: --all-features
+        toolchain: [stable, "1.88"]
     steps:
       - uses: actions/checkout@v6.1.0
 
@@ -90,9 +90,9 @@ jobs:
         with:
           workspaces: src/rust
 
-      - name: Run tests (${{ matrix.features }})
+      - name: Run tests (--all-features)
         working-directory: src/rust
-        run: cargo test -p piper-plus-g2p ${{ matrix.features }}
+        run: cargo test -p piper-plus-g2p --all-features
 
   test-minimal:
     name: test-minimal (default features)
