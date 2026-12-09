@@ -56,9 +56,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first channel and JSON score shape remain unchanged; failed files are counted
   and reported, and an all-file failure exits non-zero rather than producing a
   report filled with meaningless `-1.0` scores.
-- Python benchmark CI now includes the existing `soxr>=0.5.0` dependency in
-  the inference extra, so the cross-platform UTMOS loader test has the same
-  resampler available on Windows as on Unix.
+- Python benchmark CI now installs the existing `soxr>=1.1.0` resampler and
+  pinned CPU `torch==2.11.0` in the benchmark-test step, so the cross-platform
+  UTMOS loader test runs on Windows without expanding the published inference
+  extra.
 
 - HF Space CI (#1135): require `huggingface-space/requirements.txt` lower bounds to meet the vendored runtime and G2P declarations, including `pyopenjtalk-plus>=0.4.1.post8` and `pypinyin>=0.55.0`; malformed or conditional-only requirements fail closed.
 - CI (HF Space deploy, #1098): `deploy-huggingface.yml` failed on every dev push from 2026-12-03, so the Space stayed at 46cd6e06. Its pre-deploy import check installed a hand-picked `numpy onnxruntime huggingface_hub`, and `piper_plus.phonemize.ssml` has imported `defusedxml` since #985. `huggingface-space/requirements.txt` now names `defusedxml>=0.7.1` (PSF-2.0, the floor in `src/python_run/requirements.txt`; before, only `nltk`'s own dependency brought it into the Space). The deploy check now installs `pip install -r hf-space-deploy/requirements.txt` and runs the new `scripts/validate_hf_space_imports.py` (the same 11 modules). `test-hf-space.yml` runs the same command on pull requests (Layer 2.2) after the same `pip install` lines, copies `piper_plus_g2p` into the bundle as the deploy does instead of installing the local g2p package, and now also runs when `deploy-huggingface.yml` changes. The new `scripts/check_hf_space_requirements.py` gate (both workflows) fails when the Space requirements omit a package that the copied `piper_plus` / `piper_plus_g2p` declare. `tests/scripts/test_hf_space_deploy_deps.py` keeps the two workflows' `pip install` lines and copied source trees identical.
