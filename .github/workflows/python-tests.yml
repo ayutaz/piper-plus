@@ -406,6 +406,10 @@ jobs:
     - name: Run benchmark tool tests
       run: |
         cd src/python
+        # UTMOS audio loading is an optional benchmark dependency, not part of
+        # the published inference extra. Install the canonical train-side floor
+        # here because this test runs on Windows as well as Unix.
+        python -m pip install "soxr>=1.1.0"
         pytest ../../tools/benchmark/test_benchmark.py -v --tb=short --override-ini="addopts="
       env:
         PYTHONUTF8: '1'

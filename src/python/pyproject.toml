@@ -58,9 +58,6 @@ inference = [
     # Issue #372: floor must be >= C++ canonical (cmake/OnnxRuntime.cmake)
     "onnxruntime>=1.26.0",
     "soundfile>=0.12",
-    # tools/benchmark/test_benchmark.py runs in the inference lane on all OSes
-    # and the UTMOS loader uses the same canonical resampler as training.
-    "soxr>=0.5.0",
     "piper-plus-g2p[all]",
     # Issue #527 / DR-002: root pyproject (>=0.136.1) と統一
     "fastapi>=0.136.1",

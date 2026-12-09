@@ -3699,7 +3699,6 @@ inference = [
     { name = "piper-plus-g2p", extra = ["all"] },
     { name = "slowapi" },
     { name = "soundfile" },
-    { name = "soxr" },
     { name = "uvicorn" },
 ]
 inference-gpu = [
@@ -3801,7 +3800,6 @@ requires-dist = [
     { name = "soundfile", marker = "extra == 'inference'", specifier = ">=0.12" },
     { name = "soundfile", marker = "extra == 'inference-gpu'", specifier = ">=0.12" },
     { name = "soundfile", marker = "extra == 'train'", specifier = ">=0.12" },
-    { name = "soxr", marker = "extra == 'inference'", specifier = ">=0.5.0" },
     { name = "soxr", marker = "extra == 'train'", specifier = ">=0.5.0" },
     { name = "super-monotonic-align", marker = "extra == 'super-mas'", git = "https://github.com/supertone-inc/super-monotonic-align.git?rev=9bb1cb3a6fbab27bbe6e566827b9548010c5dd51" },
     { name = "tensorboard", marker = "extra == 'train'", specifier = ">=2.21.0" },
