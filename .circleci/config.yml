@@ -1,0 +1,45 @@
+version: 2.1
+
+# This workflow is deliberately opt-in. GitHub Actions remains the required
+# CI and the only status source used by branch protection.
+parameters:
+  run_circleci_pilot:
+    type: boolean
+    default: false
+
+jobs:
+  circleci-linux-script-pilot:
+    docker:
+      - image: cimg/python:3.13
+    resource_class: small
+    working_directory: ~/piper-plus
+    environment:
+      PYTHONUTF8: "1"
+    steps:
+      - checkout
+      - run:
+          name: Install dependencies
+          no_output_timeout: 5m
+          command: |
+            timeout --signal=TERM --kill-after=30s 2m \
+              python -m pip install --upgrade pip
+            timeout --signal=TERM --kill-after=30s 12m \
+              python -m pip install -r scripts/requirements_scripts_tests.txt
+      - run:
+          name: Run scripts tests
+          no_output_timeout: 5m
+          command: |
+            mkdir -p test-results/circleci
+            timeout --signal=TERM --kill-after=30s 15m \
+              python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider \
+              --junitxml=test-results/circleci/scripts-tests.xml
+            timeout --signal=TERM --kill-after=30s 2m \
+              python scripts/check_orphan_test_files.py
+      - store_test_results:
+          path: test-results/circleci
+
+workflows:
+  circleci-opt-in-pilot:
+    when: << pipeline.parameters.run_circleci_pilot >>
+    jobs:
+      - circleci-linux-script-pilot
