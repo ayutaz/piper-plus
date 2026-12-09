@@ -73,7 +73,7 @@ def test_rejects_wrong_base_or_malformed_sha() -> None:
         job_name="circleci-linux-script-pilot",
     )
     assert any("base branch" in error for error in errors)
-    assert any("head_sha" in error for error in errors)
+    assert any("malformed" in error for error in errors)
 
 
 def test_checkout_sha_uses_git_not_circleci_pipeline_sha(monkeypatch) -> None:
@@ -87,3 +87,19 @@ def test_checkout_sha_uses_git_not_circleci_pipeline_sha(monkeypatch) -> None:
     )
 
     assert verifier._checkout_sha() == MERGE_SHA
+
+
+def test_rejection_messages_do_not_echo_evidence_values() -> None:
+    errors = verifier.verify_shadow_evidence(
+        _evidence(
+            project="secret/project",
+            head_repo="secret/fork",
+            head_sha="sensitive-sha",
+        ),
+        actual_sha="different-sha",
+        project="secret/project",
+        job_name="secret-job",
+    )
+    joined = " ".join(errors)
+    assert "secret" not in joined
+    assert "sensitive" not in joined
