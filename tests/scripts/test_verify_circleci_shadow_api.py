@@ -18,10 +18,11 @@ CONFIG_SHA256 = hashlib.sha256(CONFIG_SOURCE.encode()).hexdigest()
 
 
 class FakeClient:
-    def __init__(self, pipeline, workflows, jobs):
+    def __init__(self, pipeline, workflows, jobs, legacy_job):
         self.pipeline = pipeline
         self.workflows = workflows
         self.jobs = jobs
+        self.legacy_job = legacy_job
         self.compiled = CONFIG_SOURCE
         self.paths: list[str] = []
 
@@ -40,6 +41,10 @@ class FakeClient:
         if path == f"/workflow/{WORKFLOW_ID}/job":
             return self.jobs
         raise AssertionError(f"unexpected list {path}")
+
+    def get_legacy_job(self, job_number):
+        self.paths.append(f"/legacy/{job_number}")
+        return self.legacy_job
 
 
 def _client(**overrides):
@@ -60,6 +65,7 @@ def _client(**overrides):
     }
     job = {
         "id": JOB_ID,
+        "job_number": 4,
         "name": "circleci-linux-script-pilot",
         "project_slug": "gh/ayutaz/piper-plus",
         "status": "success",
@@ -72,7 +78,30 @@ def _client(**overrides):
             workflow.update(value)
         elif key == "job":
             job.update(value)
-    return FakeClient(pipeline, [workflow], [job])
+    legacy_job = {
+        "build_num": 4,
+        "status": "success",
+        "branch": "dev",
+        "workflows": {
+            "job_id": JOB_ID,
+            "job_name": "circleci-linux-script-pilot",
+            "workflow_id": WORKFLOW_ID,
+            "workflow_name": "circleci-opt-in-pilot",
+        },
+        "steps": [
+            {
+                "name": "Verify exact GitHub PR merge ref",
+                "actions": [
+                    {
+                        "name": "Verify exact GitHub PR merge ref",
+                        "status": "success",
+                        "exit_code": 0,
+                    }
+                ],
+            }
+        ],
+    }
+    return FakeClient(pipeline, [workflow], [job], legacy_job)
 
 
 def _verify(client, revision=REVISION):
@@ -87,13 +116,23 @@ def _verify(client, revision=REVISION):
 
 def _app_client():
     client = _client()
+    client.workflows[0]["name"] = "circleci-pr-merge-ref-pilot"
+    client.legacy_job["workflows"]["workflow_name"] = "circleci-pr-merge-ref-pilot"
     client.pipeline["trigger_parameters"] = {
         "github_app": {
             "commit_sha": REVISION,
             "full_ref": "refs/heads/dev",
             "branch": "dev",
+            "owner": "ayutaz",
+            "repo_name": "piper-plus",
+            "repo_url": "https://github.com/ayutaz/piper-plus",
         },
-        "git": {"checkout_sha": REVISION},
+        "git": {
+            "checkout_sha": REVISION,
+            "repo_owner": "ayutaz",
+            "repo_name": "piper-plus",
+            "repo_url": "https://github.com/ayutaz/piper-plus",
+        },
     }
     expected_head = "b" * 40
     expected_merge = "c" * 40
@@ -108,6 +147,22 @@ def _app_client():
         ]
     )
     return client, expected_head, expected_merge
+
+
+def _wrong_build_number(client):
+    client.legacy_job["build_num"] = 5
+
+
+def _wrong_job_id(client):
+    client.legacy_job["workflows"]["job_id"] = "wrong"
+
+
+def _failed_provider_step(client):
+    client.legacy_job["steps"][0]["actions"][0]["status"] = "failed"
+
+
+def _wrong_app_repository(client):
+    client.pipeline["trigger_parameters"]["github_app"]["repo_name"] = "piper-plus-evil"
 
 
 def test_accepts_exact_project_revision_config_workflow_and_job():
@@ -129,8 +184,10 @@ def test_accepts_github_app_pipeline_with_compiled_merge_ref_step():
         expected_head_sha=expected_head,
         expected_merge_sha=expected_merge,
         pr_number=1154,
+        workflow_name="circleci-pr-merge-ref-pilot",
     )
     assert summary["provenance_mode"] == "github_app"
+    assert summary["provider_step_verified"] is True
 
 
 def test_github_app_pipeline_requires_merge_ref_proof():
@@ -142,6 +199,51 @@ def test_github_app_pipeline_requires_merge_ref_proof():
             pipeline_id=PIPELINE,
             expected_revision=REVISION,
             expected_config_sha256=CONFIG_SHA256,
+            workflow_name="circleci-pr-merge-ref-pilot",
+        )
+
+
+@pytest.mark.parametrize(
+    "mutation,expected",
+    [
+        (_wrong_build_number, "build number"),
+        (_wrong_job_id, "job_id"),
+        (_failed_provider_step, "did not succeed"),
+    ],
+)
+def test_github_app_pipeline_requires_bound_provider_step(mutation, expected):
+    client, expected_head, expected_merge = _app_client()
+    mutation(client)
+    with pytest.raises(VerificationError, match=expected):
+        verify_pipeline(
+            client,
+            project_slug="gh/ayutaz/piper-plus",
+            pipeline_id=PIPELINE,
+            expected_revision=REVISION,
+            expected_config_sha256=CONFIG_SHA256,
+            expected_base_sha=REVISION,
+            expected_head_sha=expected_head,
+            expected_merge_sha=expected_merge,
+            pr_number=1154,
+            workflow_name="circleci-pr-merge-ref-pilot",
+        )
+
+
+def test_github_app_pipeline_requires_exact_repository_metadata():
+    client, expected_head, expected_merge = _app_client()
+    _wrong_app_repository(client)
+    with pytest.raises(VerificationError, match="trusted repository"):
+        verify_pipeline(
+            client,
+            project_slug="gh/ayutaz/piper-plus",
+            pipeline_id=PIPELINE,
+            expected_revision=REVISION,
+            expected_config_sha256=CONFIG_SHA256,
+            expected_base_sha=REVISION,
+            expected_head_sha=expected_head,
+            expected_merge_sha=expected_merge,
+            pr_number=1154,
+            workflow_name="circleci-pr-merge-ref-pilot",
         )
 
 

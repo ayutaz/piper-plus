@@ -54,6 +54,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   trusted PR merge-SHA evidence, same-repository fork policy, and the single
   allowlisted Linux job. It is not connected to triggers, required checks, or
   release/publish settings (#1142 follow-up).
+- CircleCI pilot shadow verification: bind the App route to exact
+  `ayutaz/piper-plus` provider metadata and the public v1.1 job step, including
+  the v2 job/workflow IDs and the successful PR merge-ref action. This remains
+  a diagnostic check and does not authenticate caller-supplied PR metadata or
+  replace required GitHub Actions checks.
 
 - CI (`g2p-rust-ci.yml`): the `test` job now runs `cargo test -p piper-plus-g2p --all-features` on both the stable and the 1.88 toolchain on Ubuntu, macOS and Windows (6 jobs) (#1103). The toolchains were two `include` entries instead of a matrix axis, so the `"1.88"` entry overwrote `stable` on every OS and the stable toolchain never ran: only `test (<os>, 1.88)` existed. `tests/scripts/test_g2p_rust_ci_matrix.py` expands the matrix the way GitHub does and fails unless every OS runs both toolchains; it also fails when any workflow has an `include` value that a later `include` overwrites on every combination. The crate's tests pass on stable (Rust 1.100.1) with every feature; no test or lint changed.
 - Go CLI: `--phoneme-silence` now changes the audio (#1032). It was parsed and passed to `LoadVoice`, but no synthesis path read it, so the WAV was unchanged and the CLI still exited 0. `Voice.Synthesize`, `SynthesizeStream` and `SynthesizeFromIDs` now split the phoneme IDs after each listed phoneme, synthesize every phrase separately and join them with that many seconds of zero samples, the same rule as the Rust runtime. A per-request `WithPhonemeSilence` / `SynthesisRequest.PhonemeSilence` map overrides the `WithPhonemeSilenceLoad` default (an empty map disables it). A phoneme missing from `phoneme_id_map`, or a negative or non-finite duration, is now an error. Split output has no single duration tensor, so `--output-timing` with `--phoneme-silence` fails, as it already did for SSML.

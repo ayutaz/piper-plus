@@ -189,6 +189,16 @@ step exited 0. This proves the App/provider evidence path for this run, but does
 not make an arbitrary PR-authored log authoritative or imply every future
 pipeline has the same merge-ref proof.
 
+The API verifier additionally binds the App result to the public v1.1 job view at the
+fixed `gh/ayutaz/piper-plus` endpoint. It requires `build_num` to equal the v2
+`job_number`, and the v1.1 `job_id`, `workflow_id`, `job_name`, and `workflow_name`
+to equal the v2 job/workflow metadata. It then requires exactly one
+`Verify exact GitHub PR merge ref` action with `status=success` and `exit_code=0`.
+Because v1.1 does not expose a pipeline UUID, the v2 workflow's `pipeline_id` is the
+pipeline-to-workflow link. This public read is an additional result check, not API
+authentication; the expected PR metadata and approved config digest still require an
+independent trusted GitHub/maintainer context.
+
 これは現時点の operational plan であり、CircleCI の status を required にしたり、
 PR 全体へ自動 trigger を広げたり、fork を秘密付きで実行したりする許可ではない。
 

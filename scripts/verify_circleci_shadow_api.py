@@ -23,6 +23,10 @@ from urllib.request import Request, urlopen
 SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 DEFAULT_API_BASE = "https://circleci.com/api/v2"
+LEGACY_API_BASE = "https://circleci.com/api/v1.1"
+TRUSTED_OWNER = "ayutaz"
+TRUSTED_REPO = "piper-plus"
+TRUSTED_REPO_URL = "https://github.com/ayutaz/piper-plus"
 DEFAULT_PROJECT = "gh/ayutaz/piper-plus"
 DEFAULT_WORKFLOW = "circleci-opt-in-pilot"
 APP_WORKFLOW = "circleci-pr-merge-ref-pilot"
@@ -50,10 +54,15 @@ class CircleCIClient:
     timeout: float = 10.0
     max_pages: int = 5
 
-    def get(self, path: str, params: dict[str, str] | None = None) -> dict[str, Any]:
+    def _get_url(
+        self,
+        url: str,
+        label: str,
+        params: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         query = f"?{urlencode(params)}" if params else ""
         request = Request(
-            f"{self.base_url.rstrip('/')}{path}{query}",
+            f"{url}{query}",
             headers={"Accept": "application/json"},
         )
         try:
@@ -66,10 +75,22 @@ class CircleCIClient:
             UnicodeDecodeError,
             json.JSONDecodeError,
         ) as exc:
-            raise VerificationError(f"CircleCI API GET failed for {path}: {exc}") from exc
+            raise VerificationError(f"CircleCI API GET failed for {label}: {exc}") from exc
         if not isinstance(payload, dict):
-            raise VerificationError(f"CircleCI API returned a non-object for {path}")
+            raise VerificationError(f"CircleCI API returned a non-object for {label}")
         return payload
+
+    def get(self, path: str, params: dict[str, str] | None = None) -> dict[str, Any]:
+        return self._get_url(f"{self.base_url.rstrip('/')}{path}", path, params)
+
+    def get_legacy_job(self, job_number: int) -> dict[str, Any]:
+        """Read the public v1.1 job view for the fixed project only."""
+        if isinstance(job_number, bool) or not isinstance(job_number, int) or job_number < 1:
+            raise VerificationError("CircleCI job number is malformed")
+        return self._get_url(
+            f"{LEGACY_API_BASE}/project/github/ayutaz/piper-plus/{job_number}",
+            f"legacy job {job_number}",
+        )
 
     def list_items(self, path: str) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
@@ -118,6 +139,15 @@ def verify_app_merge_proof(
         raise VerificationError("GitHub App trigger checkout SHA is malformed")
     if app_sha != checkout_sha or app_sha != expected_base_sha:
         raise VerificationError("GitHub App checkout SHA does not match expected protected base")
+    if (
+        app.get("owner") != TRUSTED_OWNER
+        or app.get("repo_name") != TRUSTED_REPO
+        or app.get("repo_url") != TRUSTED_REPO_URL
+        or git.get("repo_owner") != TRUSTED_OWNER
+        or git.get("repo_name") != TRUSTED_REPO
+        or git.get("repo_url") != TRUSTED_REPO_URL
+    ):
+        raise VerificationError("GitHub App repository metadata is not the trusted repository")
     if app.get("full_ref") != "refs/heads/dev" or app.get("branch") != "dev":
         raise VerificationError("GitHub App pipeline is not from protected dev")
     for value in (expected_base_sha, expected_head_sha, expected_merge_sha):
@@ -135,6 +165,49 @@ def verify_app_merge_proof(
     )
     if not all(token in compiled_config for token in expected_tokens):
         raise VerificationError("compiled config lacks the expected PR merge-ref step")
+
+
+def verify_provider_step(
+    legacy_job: dict[str, Any],
+    *,
+    workflow: dict[str, Any],
+    job: dict[str, Any],
+) -> None:
+    """Bind the public v1.1 step result to the v2 workflow and job IDs."""
+    if legacy_job.get("status") != SUCCESS or legacy_job.get("branch") != "dev":
+        raise VerificationError("legacy provider job is not a successful protected-dev job")
+    job_number = job.get("job_number")
+    if isinstance(job_number, bool) or not isinstance(job_number, int) or job_number < 1:
+        raise VerificationError("v2 job number is malformed")
+    if legacy_job.get("build_num") != job_number:
+        raise VerificationError("legacy build number does not match the v2 job number")
+
+    legacy_workflow = legacy_job.get("workflows")
+    if not isinstance(legacy_workflow, dict):
+        raise VerificationError("legacy provider workflow metadata is missing")
+    for field, expected in (
+        ("job_id", job.get("id")),
+        ("job_name", job.get("name")),
+        ("workflow_id", workflow.get("id")),
+        ("workflow_name", workflow.get("name")),
+    ):
+        if legacy_workflow.get(field) != expected:
+            raise VerificationError(f"legacy provider {field} does not match v2")
+
+    steps = legacy_job.get("steps")
+    if not isinstance(steps, list):
+        raise VerificationError("legacy provider steps are missing")
+    matching_steps = [step for step in steps if isinstance(step, dict) and step.get("name") == MERGE_VERIFY_STEP]
+    if len(matching_steps) != 1:
+        raise VerificationError("legacy provider merge-ref step is missing or ambiguous")
+    actions = matching_steps[0].get("actions")
+    if not isinstance(actions, list) or len(actions) != 1:
+        raise VerificationError("legacy provider merge-ref action is missing or ambiguous")
+    action = actions[0]
+    if not isinstance(action, dict) or action.get("name") != MERGE_VERIFY_STEP:
+        raise VerificationError("legacy provider merge-ref action name does not match")
+    if action.get("status") != SUCCESS or action.get("exit_code") != 0:
+        raise VerificationError("legacy provider merge-ref step did not succeed")
 
 
 def verify_pipeline(
@@ -213,6 +286,10 @@ def verify_pipeline(
         raise VerificationError(f"job status is not success: {job.get('status')!r}")
     if job.get("type") != "build":
         raise VerificationError(f"job type is not build: {job.get('type')!r}")
+    job_number = job.get("job_number")
+    if isinstance(job_number, bool) or not isinstance(job_number, int) or job_number < 1:
+        raise VerificationError("v2 job number is malformed")
+    provider_step_verified = False
     if isinstance(app_trigger, dict):
         if None in (expected_base_sha, expected_head_sha, expected_merge_sha, pr_number):
             raise VerificationError("GitHub App PR merge proof arguments are required")
@@ -224,6 +301,15 @@ def verify_pipeline(
             expected_merge_sha=expected_merge_sha,
             pr_number=pr_number,
         )
+        get_legacy_job = getattr(client, "get_legacy_job", None)
+        if not callable(get_legacy_job):
+            raise VerificationError("legacy provider job lookup is unavailable")
+        verify_provider_step(
+            get_legacy_job(job_number),
+            workflow=workflow,
+            job=job,
+        )
+        provider_step_verified = True
 
     return {
         "project_slug": project_slug,
@@ -238,6 +324,7 @@ def verify_pipeline(
         "job_id": job_id,
         "job": job_name,
         "job_status": job["status"],
+        "provider_step_verified": provider_step_verified,
     }
 
 
