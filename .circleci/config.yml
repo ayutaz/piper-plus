@@ -6,9 +6,40 @@ parameters:
   run_circleci_pilot:
     type: boolean
     default: false
+  run_circleci_pr_merge_pilot:
+    type: boolean
+    default: false
+  circleci_pr_number:
+    type: integer
+    default: 0
+  circleci_pr_expected_base_sha:
+    type: string
+    default: ""
+  circleci_pr_expected_head_sha:
+    type: string
+    default: ""
+  circleci_pr_expected_merge_sha:
+    type: string
+    default: ""
 
 jobs:
   circleci-linux-script-pilot:
+    parameters:
+      verify_pr_merge_ref:
+        type: boolean
+        default: false
+      pr_number:
+        type: integer
+        default: 0
+      expected_base_sha:
+        type: string
+        default: ""
+      expected_head_sha:
+        type: string
+        default: ""
+      expected_merge_sha:
+        type: string
+        default: ""
     docker:
       - image: cimg/python:3.13
     resource_class: small
@@ -17,6 +48,31 @@ jobs:
       PYTHONUTF8: "1"
     steps:
       - checkout
+      - when:
+          condition: << parameters.verify_pr_merge_ref >>
+          steps:
+            - run:
+                name: Verify exact GitHub PR merge ref
+                environment:
+                  CIRCLE_PIPELINE_CONFIG_REF: << pipeline.config.ref >>
+                  CIRCLE_PIPELINE_CONFIG_SHA: << pipeline.config.sha >>
+                  CIRCLE_PR_NUMBER: << parameters.pr_number >>
+                  CIRCLE_PR_EXPECTED_BASE_SHA: << parameters.expected_base_sha >>
+                  CIRCLE_PR_EXPECTED_HEAD_SHA: << parameters.expected_head_sha >>
+                  CIRCLE_PR_EXPECTED_MERGE_SHA: << parameters.expected_merge_sha >>
+                command: |
+                  test "$CIRCLE_PIPELINE_CONFIG_REF" = "refs/heads/dev"
+                  test -n "$CIRCLE_PIPELINE_CONFIG_SHA"
+                  test "$(git rev-parse --verify HEAD)" = "$CIRCLE_PIPELINE_CONFIG_SHA"
+                  python scripts/verify_circleci_pr_merge_ref.py \
+                    --repo "$CIRCLE_PROJECT_USERNAME/$CIRCLE_PROJECT_REPONAME" \
+                    --pr-number "$CIRCLE_PR_NUMBER" \
+                    --expected-base-sha "$CIRCLE_PR_EXPECTED_BASE_SHA" \
+                    --expected-head-sha "$CIRCLE_PR_EXPECTED_HEAD_SHA" \
+                    --expected-merge-sha "$CIRCLE_PR_EXPECTED_MERGE_SHA" \
+                    --config-ref "$CIRCLE_PIPELINE_CONFIG_REF" \
+                    --config-sha "$CIRCLE_PIPELINE_CONFIG_SHA" \
+                    --checkout
       - run:
           name: Install dependencies
           no_output_timeout: 5m
@@ -43,3 +99,12 @@ workflows:
     when: << pipeline.parameters.run_circleci_pilot >>
     jobs:
       - circleci-linux-script-pilot
+  circleci-pr-merge-ref-pilot:
+    when: << pipeline.parameters.run_circleci_pr_merge_pilot >>
+    jobs:
+      - circleci-linux-script-pilot:
+          verify_pr_merge_ref: true
+          pr_number: << pipeline.parameters.circleci_pr_number >>
+          expected_base_sha: << pipeline.parameters.circleci_pr_expected_base_sha >>
+          expected_head_sha: << pipeline.parameters.circleci_pr_expected_head_sha >>
+          expected_merge_sha: << pipeline.parameters.circleci_pr_expected_merge_sha >>

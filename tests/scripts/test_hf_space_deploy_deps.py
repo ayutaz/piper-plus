@@ -112,6 +112,42 @@ def test_space_requirements_cover_vendored_runtime_deps():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_space_requirements_meet_vendored_version_floors():
+    mod = _load(CHECK_SCRIPT)
+    assert mod.version_floor_mismatches(REPO_ROOT) == []
+
+
+def test_floor_comparison_keeps_strict_source_bounds(tmp_path: Path):
+    mod = _load(CHECK_SCRIPT)
+    _write(tmp_path / "src/python_run/requirements.txt", "demo>1.2\n")
+    _write(tmp_path / "src/python_run/pyproject.toml", "[project]\n")
+    _write(tmp_path / "src/python/g2p/pyproject.toml", "[project]\n")
+    _write(tmp_path / "huggingface-space/requirements.txt", "demo>=1.2\n")
+    assert [name for name, _reason in mod.version_floor_mismatches(tmp_path)] == ["demo"]
+    _write(tmp_path / "huggingface-space/requirements.txt", "demo>1.2\n")
+    assert mod.version_floor_mismatches(tmp_path) == []
+
+
+def test_conditional_space_floor_does_not_satisfy_unconditional_source(tmp_path: Path):
+    mod = _load(CHECK_SCRIPT)
+    _write(tmp_path / "src/python_run/requirements.txt", "demo>=1.2\n")
+    _write(tmp_path / "src/python_run/pyproject.toml", "[project]\n")
+    _write(tmp_path / "src/python/g2p/pyproject.toml", "[project]\n")
+    _write(
+        tmp_path / "huggingface-space/requirements.txt",
+        'demo>=1.2; python_version < "3.0"\n',
+    )
+    assert [name for name, _reason in mod.version_floor_mismatches(tmp_path)] == ["demo"]
+
+
+def test_malformed_requirement_is_rejected(tmp_path: Path):
+    mod = _load(CHECK_SCRIPT)
+    path = tmp_path / "requirements.txt"
+    _write(path, "not a requirement !!!\n")
+    with pytest.raises(ValueError, match="invalid requirement"):
+        mod.requirements_file_names(path)
+
+
 def _write(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -159,7 +195,7 @@ def test_check_passes_when_all_declared(fake_repo: Path):
     _write(
         fake_repo / "huggingface-space/requirements.txt",
         "numpy>=2.4\ndefusedxml>=0.7.1\npyopenjtalk-plus>=0.4\n"
-        "onnxruntime>=1.28\nnltk>=3.10.4\npypinyin>=0.50\n",
+        "onnxruntime>=1.28\nnltk>=3.10.4\npypinyin>=0.55.0\n",
     )
     assert mod.missing_requirements(fake_repo) == []
 
@@ -215,7 +251,11 @@ def test_deploy_push_paths_cover_vits_bundle_sources():
 def test_validation_installs_space_requirements_not_a_hand_list():
     installs = _pip_installs_before_validation(DEPLOY_WF)
     assert "pip install -r hf-space-deploy/requirements.txt" in installs
-    allowed = {"pip install -r hf-space-deploy/requirements.txt", "pip install --quiet pyyaml"}
+    allowed = {
+        "pip install -r hf-space-deploy/requirements.txt",
+        "pip install --quiet pyyaml packaging",
+        "pip install --quiet pyyaml",
+    }
     assert set(installs) <= allowed, installs
 
 
