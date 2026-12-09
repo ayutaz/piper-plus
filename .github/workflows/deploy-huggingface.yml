@@ -14,7 +14,17 @@ on:
       - 'scripts/check_hf_space_frontmatter.py'
       - 'scripts/check_hf_space_gradio_sync.py'
       - 'scripts/verify_hf_space_runtime.py'
+      - 'scripts/check_hf_space_requirements.py'
+      - 'scripts/validate_hf_space_imports.py'
+      - 'scripts/prepare_hf_space_bundle.py'
+      - 'scripts/generate_model_card.py'
+      - 'data-sources.yml'
+      # check_hf_space_requirements.py の入力。 runtime の依存が増えたら
+      # dev でもこの gate を流し直す (#1098)。
+      - 'src/python_run/requirements.txt'
+      - 'src/python_run/pyproject.toml'
       - 'test/models/multilingual-test-medium.onnx'
+      - 'test/models/multilingual-test-medium.onnx.json'
       - 'src/python_run/requirements_webui.txt'
   workflow_dispatch:
     inputs:
@@ -72,143 +82,31 @@ jobs:
           pip install --quiet pyyaml
           python scripts/check_hf_space_frontmatter.py
 
-      - name: Prepare Space files
-        run: |
-          # Create a temporary directory for the Space
-          mkdir -p hf-space-deploy
+      - name: Pre-deploy gate -- requirements.txt names the vendored runtime's deps
+        # The Space gets piper_plus / piper_plus_g2p as copied source, so their
+        # own dependency declarations are not installed there (#1098).
+        run: python scripts/check_hf_space_requirements.py
 
-          echo "Preparing Hugging Face Space deployment..."
-
-          # Copy application files
-          cp huggingface-space/app.py hf-space-deploy/
-          cp huggingface-space/app_imports.py hf-space-deploy/
-          cp huggingface-space/download_models.py hf-space-deploy/
-          cp huggingface-space/requirements.txt hf-space-deploy/
-          cp huggingface-space/README.md hf-space-deploy/
-          cp huggingface-space/zero_shot.py hf-space-deploy/
-          # Pinned zs-v1 config (the ONNX files are downloaded on first use)
-          cp -r huggingface-space/zs-v1 hf-space-deploy/
-
-          # Copy actual model files from test/models
-          mkdir -p hf-space-deploy/models
-          echo "Copying model files..."
-
-          # Copy multilingual model
-          if [ -f "test/models/multilingual-test-medium.onnx" ]; then
-            cp test/models/multilingual-test-medium.onnx hf-space-deploy/models/
-            cp test/models/multilingual-test-medium.onnx.json hf-space-deploy/models/
-            echo "✓ Copied multilingual model ($(du -h test/models/multilingual-test-medium.onnx | cut -f1))"
-          fi
-
-          # Show total size of models
-          echo "Total model size: $(du -sh hf-space-deploy/models | cut -f1)"
-
-          # Copy piper_train inference module (inference-only, no torch dependency)
-          echo "Copying piper_train inference module..."
-          mkdir -p hf-space-deploy/piper_train/vits
-
-          # piper_train package init (empty - avoids importing heavy dependencies)
-          touch hf-space-deploy/piper_train/__init__.py
-
-          # Inference script (text_to_phoneme_ids_and_prosody uses piper_plus_g2p)
-          cp src/python/piper_train/infer_onnx.py hf-space-deploy/piper_train/
-          cp src/python/piper_train/ort_utils.py hf-space-deploy/piper_train/
-          echo "✓ Copied infer_onnx.py, ort_utils.py"
-
-          # vits utilities (audio processing, no torch)
-          touch hf-space-deploy/piper_train/vits/__init__.py
-          cp src/python/piper_train/vits/utils.py hf-space-deploy/piper_train/vits/
-          cp src/python/piper_train/vits/wavfile.py hf-space-deploy/piper_train/vits/
-          echo "✓ Copied piper_train/vits/ (utils.py, wavfile.py)"
-
-          # Copy piper_plus_g2p package (G2P module — replaces piper_train/phonemize)
-          echo "Copying piper_plus_g2p package..."
-          cp -r src/python/g2p/piper_plus_g2p hf-space-deploy/
-          echo "✓ Copied piper_plus_g2p ($(find hf-space-deploy/piper_plus_g2p -name '*.py' | wc -l) Python files)"
-
-          # Copy piper_plus runtime (PiperVoice + MultilingualPhonemizer for the zero-shot tab)
-          echo "Copying piper_plus runtime package..."
-          cp -r src/python_run/piper_plus hf-space-deploy/
-          find hf-space-deploy -name '__pycache__' -type d -prune -exec rm -rf {} +
-          echo "✓ Copied piper_plus ($(find hf-space-deploy/piper_plus -name '*.py' | wc -l) Python files)"
-
-          echo "piper_train module ready: $(find hf-space-deploy/piper_train -name '*.py' | wc -l) total Python files"
-          echo "piper_plus_g2p module ready: $(find hf-space-deploy/piper_plus_g2p -name '*.py' | wc -l) total Python files"
-
-          # List files to be deployed
-          echo "Files to deploy:"
-          find hf-space-deploy -type f \( -name "*.py" -o -name "*.txt" -o -name "*.md" -o -name "*.onnx" -o -name "*.json" \) | sort
-          echo ""
-          echo "Directory structure:"
-          tree -h hf-space-deploy 2>/dev/null || ls -lah hf-space-deploy/ 2>/dev/null || echo "Directory not found"
-
-      - name: Generate MODEL_CARD.md + LICENSE_ATTRIBUTIONS.md (M3.2)
-        # data-sources.yml を canonical source として model card + license
-        # attribution を deterministic に生成し、 HF Space deploy bundle に
-        # 同梱する。 generate_model_card.py validate で schema を先に検証
-        # することで yml typo 由来の崩れを deploy 前に止める。
-        # filter `--model multilingual-test-medium` により tsukuyomi-chan-corpus
-        # (used_only_in が tsukuyomi 系) は HF Space 同梱物から除外される。
+      - name: Prepare HF Space bundle
+        # PR and deploy use the same source assembly, including the model,
+        # sidecar config, and deterministic attribution files.
         run: |
           pip install --quiet pyyaml
-          python3 scripts/generate_model_card.py validate
-          python3 scripts/generate_model_card.py generate \
-            --model multilingual-test-medium \
-            --model-card hf-space-deploy/MODEL_CARD.md \
-            --attributions hf-space-deploy/LICENSE_ATTRIBUTIONS.md
-          echo "=== MODEL_CARD.md (head) ==="
-          head -20 hf-space-deploy/MODEL_CARD.md
-          echo "=== LICENSE_ATTRIBUTIONS.md (head) ==="
-          head -20 hf-space-deploy/LICENSE_ATTRIBUTIONS.md
+          python scripts/prepare_hf_space_bundle.py \
+            --output hf-space-deploy --model multilingual-test-medium
 
       - name: Validate Python imports before deployment
-        working-directory: hf-space-deploy
-        # Importing from the bundle would otherwise write __pycache__/*.pyc
-        # back into it right after "Prepare Space files" removed them.
-        env:
-          PYTHONDONTWRITEBYTECODE: "1"
+        # Installs exactly what the Space installs (its requirements.txt), not
+        # a hand-picked list: the old `pip install numpy onnxruntime
+        # huggingface_hub` missed defusedxml and failed every dev push from
+        # 2026-12-03 (#1098). test-hf-space.yml runs the same two commands on
+        # pull requests, and tests/scripts/test_hf_space_deploy_deps.py keeps
+        # the `pip install` lines before them identical in both workflows.
+        # The script imports from the bundle with bytecode writing off, so no
+        # __pycache__/*.pyc goes back into it after "Prepare Space files".
         run: |
-          pip install numpy onnxruntime huggingface_hub
-          echo "=== Pre-deployment import validation ==="
-          python3 << 'PYEOF'
-          import sys, importlib
-
-          modules = [
-              ("piper_train.infer_onnx", "text_to_phoneme_ids_and_prosody"),
-              ("piper_plus_g2p", "get_phonemizer"),
-              ("piper_plus_g2p.base", "Phonemizer"),
-              ("piper_plus_g2p.multilingual", "UnicodeLanguageDetector"),
-              ("piper_plus_g2p.registry", "get_phonemizer"),
-              ("piper_plus_g2p.encode.encoder", "PiperEncoder"),
-              ("piper_train.vits.utils", "audio_float_to_int16"),
-              ("piper_train.vits.wavfile", "write"),
-              ("piper_plus.voice", "PiperVoice"),
-              ("piper_plus.phonemize.multilingual", "MultilingualPhonemizer"),
-              ("zero_shot", "ZeroShotEngine"),
-          ]
-
-          failed = []
-          for mod_name, attr_name in modules:
-              try:
-                  mod = importlib.import_module(mod_name)
-                  if attr_name and not hasattr(mod, attr_name):
-                      failed.append(f"{mod_name}.{attr_name} not found")
-                      print(f"  FAIL {mod_name}.{attr_name} -- attribute missing")
-                  else:
-                      label = f"{mod_name}.{attr_name}" if attr_name else mod_name
-                      print(f"  OK {label}")
-              except ImportError as e:
-                  failed.append(f"{mod_name} -- {e}")
-                  print(f"  FAIL {mod_name} -- {e}")
-
-          if failed:
-              print(f"\nFAILED: {len(failed)} import(s) failed. Aborting deployment.")
-              for f in failed:
-                  print(f"  - {f}")
-              sys.exit(1)
-          else:
-              print(f"\nPASSED: All {len(modules)} imports validated. Safe to deploy.")
-          PYEOF
+          pip install -r hf-space-deploy/requirements.txt
+          python scripts/validate_hf_space_imports.py hf-space-deploy
 
       - name: Install and deploy to Hugging Face
         env:
@@ -216,8 +114,6 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           DEPLOY_MSG: ${{ github.event.inputs.deployment_message }}
         run: |
-          pip install -U huggingface_hub
-
           python << 'PYEOF'
           import os
           import sys
