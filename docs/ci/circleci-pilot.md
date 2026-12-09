@@ -122,6 +122,22 @@ snapshot に反映した後、GHA-equivalent local parity は `1,663 passed / 8 
 で green になりました。fixture 更新は docs の executable block 増加に伴う同一
 scoped change であり、pilot は drift を skip や allowlist で隠していません。
 
+## Optional PR merge-ref foundation (not enabled)
+
+The repository also contains a default-off `circleci-pr-merge-ref-pilot` shape for
+a future GitHub-App-backed run. It is separate from the measured pilot and has
+not been triggered. The job must start from protected `dev` config, with
+CircleCI's `pipeline.config.ref` and `pipeline.config.sha` proving which config
+was loaded. Legacy OAuth runs do not expose that provenance and the verifier
+rejects them; a caller-provided JSON payload or SHA is not evidence.
+
+For a same-repository PR only, the verifier fetches the PR from GitHub, checks the
+full base/head/merge SHAs, rejects forks and non-`dev` bases, verifies merge
+parents/tree, then fetches `refs/pull/<N>/merge` and compares its resolved
+commit/tree before checkout. A missing ref, conflict, API error, or mismatch
+fails closed. No GitHub token, context, required status, webhook, release, or
+automatic run is added by this foundation.
+
 ## Fail-closed / rollback / Stage 8
 
 - install は 2 分、dependency install は 12 分、test は 15 分の `timeout` を持つ。
