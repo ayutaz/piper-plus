@@ -107,11 +107,16 @@ def verify_merge_commit_payload(payload: dict[str, Any], metadata: dict[str, str
     tree = payload.get("commit", {}).get("tree")
     tree_sha = full_sha(tree.get("sha") if isinstance(tree, dict) else None, "merge tree SHA")
     parents = payload.get("parents")
-    if not isinstance(parents, list):
+    if not isinstance(parents, list) or len(parents) != 2:
         raise VerificationError("merge commit has no parent list")
-    parent_shas = {full_sha(p.get("sha"), "merge parent SHA") for p in parents if isinstance(p, dict)}
-    if not {metadata["base_sha"], metadata["head_sha"]} <= parent_shas:
-        raise VerificationError("merge commit parents do not match PR base/head")
+    parent_shas = [
+        full_sha(parent.get("sha"), "merge parent SHA")
+        if isinstance(parent, dict)
+        else ""
+        for parent in parents
+    ]
+    if parent_shas != [metadata["base_sha"], metadata["head_sha"]]:
+        raise VerificationError("merge commit parents do not match ordered PR base/head")
     return tree_sha
 
 
@@ -145,10 +150,12 @@ def git(*args: str) -> str:
 
 
 def verify_origin(repo: str) -> None:
-    remote = git("remote", "get-url", "origin").rstrip("/").lower().replace(":", "/")
-    if remote.endswith(".git"):
-        remote = remote[:-4]
-    if not remote.endswith(f"github.com/{repo.lower()}"):
+    remote = git("remote", "get-url", "origin").strip()
+    escaped = re.escape(repo)
+    if not (
+        re.fullmatch(rf"https://github\.com/{escaped}(?:\.git)?", remote, re.IGNORECASE)
+        or re.fullmatch(rf"git@github\.com:{escaped}(?:\.git)?", remote, re.IGNORECASE)
+    ):
         raise VerificationError("origin is not the expected GitHub repository")
 
 
@@ -161,6 +168,8 @@ def fetch_and_verify_merge_ref(metadata: dict[str, str], *, checkout: bool) -> s
     full_sha(tree_sha, "fetched merge tree SHA")
     if checkout:
         git("checkout", "--detach", "FETCH_HEAD")
+        if git("rev-parse", "--verify", "HEAD") != metadata["merge_sha"]:
+            raise VerificationError("checkout HEAD is not the verified PR merge SHA")
     return tree_sha
 
 
@@ -186,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
             args.config_ref,
             args.config_sha,
             expected_ref=args.trusted_config_ref,
-            current_checkout_sha=os.environ.get("CIRCLE_SHA1"),
+            current_checkout_sha=git("rev-parse", "--verify", "HEAD"),
         )
         repo = repo_name(args.repo)
         metadata = verify_pr_payload(
@@ -203,6 +212,8 @@ def main(argv: list[str] | None = None) -> int:
             metadata,
         )
         fetched_tree_sha = fetch_and_verify_merge_ref(metadata, checkout=args.checkout)
+        if tree_sha != fetched_tree_sha:
+            raise VerificationError("GitHub API tree differs from fetched merge tree")
     except VerificationError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

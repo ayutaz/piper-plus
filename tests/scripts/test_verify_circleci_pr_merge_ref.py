@@ -129,5 +129,19 @@ def test_merge_commit_requires_both_pr_parents_and_returns_tree(verifier):
     assert verifier.verify_merge_commit_payload(_commit(), metadata) == TREE
     bad = _commit()
     bad["parents"] = [{"sha": BASE}]
-    with pytest.raises(verifier.VerificationError, match="parents"):
+    with pytest.raises(verifier.VerificationError, match="parent"):
         verifier.verify_merge_commit_payload(bad, metadata)
+    bad = _commit()
+    bad["parents"] = [{"sha": HEAD}, {"sha": BASE}]
+    with pytest.raises(verifier.VerificationError, match="ordered"):
+        verifier.verify_merge_commit_payload(bad, metadata)
+
+
+def test_origin_must_be_exact_github_https_or_ssh(verifier, monkeypatch):
+    monkeypatch.setattr(verifier, "git", lambda *args: "https://github.com/ayutaz/piper-plus.git")
+    verifier.verify_origin("ayutaz/piper-plus")
+    monkeypatch.setattr(verifier, "git", lambda *args: "git@github.com:ayutaz/piper-plus.git")
+    verifier.verify_origin("ayutaz/piper-plus")
+    monkeypatch.setattr(verifier, "git", lambda *args: "https://evilgithub.com/ayutaz/piper-plus.git")
+    with pytest.raises(verifier.VerificationError, match="origin"):
+        verifier.verify_origin("ayutaz/piper-plus")

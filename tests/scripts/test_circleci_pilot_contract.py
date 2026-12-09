@@ -49,6 +49,9 @@ def test_pr_merge_mode_is_disabled_and_requires_protected_config_provenance():
     )
     assert "verify_circleci_pr_merge_ref.py" in merge_step["command"]
     assert "--checkout" in merge_step["command"]
+    assert 'test "$(git rev-parse --verify HEAD)" = "$CIRCLE_PIPELINE_CONFIG_SHA"' in merge_step[
+        "command"
+    ]
     assert "pipeline.config.ref" in str(job)
     assert "pipeline.config.sha" in str(job)
 
