@@ -226,6 +226,7 @@ clearing enrollment or any non-success result restores the native GitHub lane.
 The hook must not add a second Linux job, accept arbitrary PR parameters,
 disable the matrix, or treat enrollment alone as success. This branch does not
 wire that hook or alter required checks.
+
 ## Optional PR merge-ref foundation (not enabled)
 
 The repository also contains a default-off `circleci-pr-merge-ref-pilot` shape for
