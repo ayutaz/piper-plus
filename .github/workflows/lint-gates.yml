@@ -339,6 +339,10 @@ jobs:
             --root-dir ${{ github.workspace }}
             --files-from ${{ runner.temp }}/lychee-changed-markdown.txt
           lycheeVersion: v0.24.2
+          # A PR can legitimately change no Markdown files. In that case the
+          # --files-from input is empty; the retry wrapper still enforces any
+          # real external-link failure reported by lychee.
+          failIfEmpty: false
           fail: false
           jobSummary: true
 
