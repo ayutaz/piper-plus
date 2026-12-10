@@ -1,10 +1,10 @@
+#include <ctype.h>
+#include <errno.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdbool.h>
 #include <sys/stat.h>
-#include <ctype.h>
-#include <errno.h>
 
 #include "piper_proc_exec.h"
 #include "safe_exec.h"
@@ -28,15 +28,18 @@
 #endif
 
 // Dictionary download URL
-#define DICTIONARY_URL "https://files.pythonhosted.org/packages/1a/e7/03cc1d971260ae90cc35370965d6d8e612cc8b8588d2f81db7cd2accf9ad/pyopenjtalk_plus-0.4.1.post9.tar.gz"
+#define DICTIONARY_URL                                              \
+    "https://files.pythonhosted.org/packages/1a/e7/"                \
+    "03cc1d971260ae90cc35370965d6d8e612cc8b8588d2f81db7cd2accf9ad/" \
+    "pyopenjtalk_plus-0.4.1.post9.tar.gz"
 #define DICTIONARY_FILENAME "pyopenjtalk_plus-0.4.1.post9.tar.gz"
 #define DICTIONARY_DIR "pyopenjtalk_plus-0.4.1.post9"
 #define DICTIONARY_ARCHIVE_PREFIX "pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary/"
 #define DICTIONARY_SHA256 "cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99"
 
 static const char* const DICTIONARY_FILES[] = {
-    "sys.dic", "matrix.bin", "char.bin", "unk.dic",
-    "left-id.def", "pos-id.def", "rewrite.def", "right-id.def", NULL,
+    "sys.dic",    "matrix.bin",  "char.bin",     "unk.dic", "left-id.def",
+    "pos-id.def", "rewrite.def", "right-id.def", NULL,
 };
 
 // Helper function to verify SHA256 checksum
@@ -376,12 +379,11 @@ static long dictionary_process_id(void) {
 #endif
 }
 
-static int create_dictionary_staging_dir(const char* data_dir,
-                                         char* staging_dir,
+static int create_dictionary_staging_dir(const char* data_dir, char* staging_dir,
                                          size_t staging_size) {
     for (unsigned int attempt = 0; attempt < 100; ++attempt) {
-        snprintf(staging_dir, staging_size, "%s/.staging.%ld.%u", data_dir,
-                 dictionary_process_id(), attempt);
+        snprintf(staging_dir, staging_size, "%s/.staging.%ld.%u", data_dir, dictionary_process_id(),
+                 attempt);
         if (mkdir(staging_dir, 0755) == 0) {
             return 0;
         }
@@ -392,14 +394,12 @@ static int create_dictionary_staging_dir(const char* data_dir,
     return -1;
 }
 
-static void cleanup_dictionary_staging(const char* staging_dir,
-                                       const char* archive_path,
+static void cleanup_dictionary_staging(const char* staging_dir, const char* archive_path,
                                        const char* staged_dict_path) {
     unlink(archive_path);
     for (size_t i = 0; DICTIONARY_FILES[i] != NULL; ++i) {
         char file_path[1024];
-        snprintf(file_path, sizeof(file_path), "%s/%s", staged_dict_path,
-                 DICTIONARY_FILES[i]);
+        snprintf(file_path, sizeof(file_path), "%s/%s", staged_dict_path, DICTIONARY_FILES[i]);
         unlink(file_path);
     }
     {
@@ -517,8 +517,13 @@ static int download_and_extract_dictionary() {
     // through posix_spawnp, eliminating shell metacharacter parsing.
     {
         const char* const argv[] = {
-            "tar", "-xzf", archive_path, "-C", staged_dict_path,
-            "--strip-components", "3",
+            "tar",
+            "-xzf",
+            archive_path,
+            "-C",
+            staged_dict_path,
+            "--strip-components",
+            "3",
             DICTIONARY_ARCHIVE_PREFIX "sys.dic",
             DICTIONARY_ARCHIVE_PREFIX "matrix.bin",
             DICTIONARY_ARCHIVE_PREFIX "char.bin",
@@ -575,15 +580,11 @@ static int download_and_extract_dictionary() {
 // Ensure the OpenJTalk dictionary is available
 int ensure_openjtalk_dictionary() {
     const char* dict_path = get_openjtalk_dictionary_path();
-    const char* explicit_dict = getenv("OPENJTALK_DICTIONARY_PATH");
 
-    // Preserve explicit, executable-relative and system dictionaries exactly
-    // as before. The strong completeness check applies only to the managed
-    // post9 cache, which is the only path this downloader publishes.
-    if (explicit_dict && access(explicit_dict, F_OK) == 0) {
-        return 0;
-    }
-
+    // get_openjtalk_dictionary_path() resolves explicit, executable-relative,
+    // and system dictionaries before this point. The strong completeness
+    // check applies only to the managed post9 cache, which is the only path
+    // this downloader publishes.
     {
         char managed_path[1024];
         snprintf(managed_path, sizeof(managed_path), "%s/%s", get_data_dir(), DICTIONARY_DIR);
