@@ -28,9 +28,18 @@ def test_g2p_keeps_workspace_msrv_and_wasm_matches_ort_dependency():
     assert _package("piper-plus-wasm")["rust-version"] == "1.92"
 
 
-def test_msrv_job_checks_all_three_crates_with_pinned_toolchains():
+def test_ort_msrv_job_combines_the_two_ort_crates_at_1_92():
     text = WORKFLOW.read_text(encoding="utf-8")
-    assert "name: MSRV" in text
-    assert "piper-plus-g2p" in text and 'toolchain: "1.88"' in text
-    assert "piper-plus" in text and 'toolchain: "1.92"' in text
-    assert "piper-plus-cli" in text and 'toolchain: "1.92"' in text
+    msrv = text.split("\n  check:\n", 1)[0]
+    assert "name: MSRV (ORT crates, Rust 1.92)" in msrv
+    assert 'toolchain: "1.92"' in msrv
+    assert "cargo check --locked -p piper-plus -p piper-plus-cli" in msrv
+    assert "crate: piper-plus-g2p" not in msrv
+
+
+def test_existing_g2p_msrv_matrix_remains_in_place():
+    text = (ROOT / ".github" / "workflows" / "g2p-rust-ci.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "toolchain: [stable, \"1.88\"]" in text
+    assert "cargo test -p piper-plus-g2p --all-features" in text

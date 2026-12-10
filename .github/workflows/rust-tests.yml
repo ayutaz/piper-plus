@@ -95,34 +95,24 @@ env:
 
 jobs:
   # General Rust lanes intentionally use the rolling stable toolchain. This
-  # bounded matrix is the compatibility contract: ORT consumers require 1.92,
-  # while the standalone G2P crate keeps the workspace MSRV 1.88.
+  # bounded check is the ORT compatibility contract. The existing
+  # g2p-rust-ci.yml matrix owns G2P's 1.88/stable coverage on all three OSes.
   msrv:
-    name: MSRV (${{ matrix.crate }}, Rust ${{ matrix.toolchain }})
+    name: MSRV (ORT crates, Rust 1.92)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - crate: piper-plus-g2p
-            toolchain: "1.88"
-          - crate: piper-plus
-            toolchain: "1.92"
-          - crate: piper-plus-cli
-            toolchain: "1.92"
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: ${{ matrix.toolchain }}
+          toolchain: "1.92"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust -> target
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: Cargo check at declared MSRV
         working-directory: src/rust
-        run: cargo check --locked -p "${{ matrix.crate }}"
+        run: cargo check --locked -p piper-plus -p piper-plus-cli
 
   check:
     name: cargo check

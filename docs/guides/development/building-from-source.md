@@ -139,9 +139,11 @@ retains the workspace MSRV of Rust 1.88; the `piper-plus`, `piper-plus-cli`,
 Runtime dependency requires it.
 
 CI keeps general Rust lanes on rolling `stable` for current-compiler coverage.
-The `rust-tests.yml` MSRV matrix pins the compatibility checks to 1.88 and
-1.92. Fuzz and Miri jobs intentionally use rolling nightly as informational
-checks; the public-API rustdoc job pins its dated nightly separately.
+The existing `g2p-rust-ci.yml` matrix checks the standalone G2P crate on
+stable and Rust 1.88 across three OSes; `rust-tests.yml` adds one Ubuntu check
+for the ORT crates on Rust 1.92. Fuzz and Miri jobs intentionally use rolling
+nightly as informational checks; the public-API rustdoc job pins its dated
+nightly separately.
 
 ---
 
