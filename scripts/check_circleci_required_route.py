@@ -20,8 +20,6 @@ import hashlib
 import json
 import os
 import re
-import sys
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -34,7 +32,7 @@ from scripts.build_circleci_receipt import (
     collect_receipt,
 )
 from scripts.decide_circleci_cutover import decide_route
-from scripts.verify_circleci_shadow_api import CircleCIClient, DEFAULT_PROJECT
+from scripts.verify_circleci_shadow_api import CircleCIClient
 
 
 PROJECT = "ayutaz/piper-plus"
