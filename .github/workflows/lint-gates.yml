@@ -642,10 +642,10 @@ jobs:
           retention-days: 90
 
       # ------------------------------------------------- readme-heading-tree-parity
-      - name: "readme-heading-tree-parity: README heading tree parity (informational)"
+      - name: "readme-heading-tree-parity: README heading tree parity (strict)"
         id: readme-heading-tree-parity
         if: ${{ !cancelled() }}
-        run: python scripts/check_readme_heading_tree.py
+        run: python scripts/check_readme_heading_tree.py --strict
 
       # ------------------------------------------------------------------- rulesets
       # .github/rulesets/*.json is the source of the repository rulesets. A
