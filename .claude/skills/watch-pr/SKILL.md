@@ -70,6 +70,12 @@ gh pr checks "$PR_NUM" --json name,state,bucket,link,workflow --jq '.[]'
 
 pending があると `gh pr checks` は exit code 8 で終わる (失敗ではない)。
 
+CircleCI の Linux pilot は GitHub Checks に必ず現れる status ではないため、
+`gh pr checks` の件数に含めず、起動済みと明示された場合だけ
+[`docs/ci/circleci-pilot.md`](../../../docs/ci/circleci-pilot.md) の runbook に沿って
+別集計する。CircleCI の status から review reply、approve、required context の
+変更を自動実行しない。
+
 ### フェーズ 3: 集計とサマリ
 
 以下のテーブルでサマリを表示 (件数は実際の集計値):
