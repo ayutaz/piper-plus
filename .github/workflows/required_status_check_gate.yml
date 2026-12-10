@@ -152,8 +152,22 @@ jobs:
           # The script is stdlib-only and talks to the REST API through
           # GITHUB_TOKEN, so no credential is left in .git/config.
           persist-credentials: false
-          sparse-checkout: scripts/check_required_gate.py
+          sparse-checkout: |
+            docs/spec/circleci-cutover-selector.toml
+            scripts/admit_circleci_cutover.py
+            scripts/check_required_gate.py
+            scripts/decide_circleci_cutover.py
           sparse-checkout-cone-mode: false
+
+      - name: Inspect inactive CircleCI cutover selector
+        if: vars.CIRCLECI_CUTOVER_DIAGNOSTIC == 'true'
+        continue-on-error: true
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          python3 -m scripts.admit_circleci_cutover \
+            --selector docs/spec/circleci-cutover-selector.toml \
+            --shadow-head-sha "${HEAD_SHA}"
 
       - name: Aggregate every workflow at the PR head
         env:

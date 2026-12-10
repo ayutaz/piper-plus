@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - CI (CircleCI phase-1 simulation): add a default-off local routing policy that selects CircleCI only for a fresh exact same-repository PR result with complete zero-failure JUnit scope; every missing, stale, failed, cancelled, or mismatched result falls back to the existing GitHub Linux scripts-tests lane. No live gate routing or runner reduction is enabled.
 - CI (CircleCI receipt adapter, #1156): add a non-wired typed adapter that reuses the fixed App verifier, binds the exact GitHub PR tuple and protected config, and requires bounded non-empty per-job test results with no failures. Historical or malformed evidence is rejected; no credentials, trigger, required-status, or live cutover is added.
+- CI (CircleCI cutover admission): add an inactive protected-dev selector and typed receipt boundary for a future single same-repository Linux offload. The exact PR/base/head/merge and provider IDs are required; disabled, missing, stale, malformed, forked, or mismatched evidence keeps the GitHub Scripts Tests fallback, while a genuine CircleCI failure remains blocking. No workflow trigger, required-status change, runner reduction, or settings change is enabled.
 - CircleCI pilot shadow preparation: add a read-only, fail-closed verifier for
   trusted PR merge-SHA evidence, same-repository fork policy, and the single
   allowlisted Linux job. It is not connected to triggers, required checks, or

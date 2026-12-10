@@ -121,6 +121,13 @@ step = "Upload coverage to Codecov"
 kind = "harmless"
 reason = "Upload to an external service; the coverage run itself is an earlier step."
 
+[[entry]]
+workflow = "required_status_check_gate.yml"
+job = "gate"
+step = "Inspect inactive CircleCI cutover selector"
+kind = "harmless"
+reason = "Display-only enrollment diagnostic; it reports the GitHub fallback and cannot change the aggregate required-gate verdict."
+
 # ---------------------------------------------------------------------------
 # tracked — ignored on purpose, with a deadline
 # ---------------------------------------------------------------------------
