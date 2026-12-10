@@ -3,9 +3,9 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import tomllib
-import re
 from pathlib import Path
 
 
@@ -27,7 +27,11 @@ def read_locked_version(root: Path) -> str:
             for package in data.get("package", [])
             if package.get("name") == PACKAGE
         ]
-        if len(matches) != 1 or not isinstance(matches[0], str) or not VERSION_RE.fullmatch(matches[0]):
+        if (
+            len(matches) != 1
+            or not isinstance(matches[0], str)
+            or not VERSION_RE.fullmatch(matches[0])
+        ):
             raise ValueError(f"{relative}: expected exactly one locked {PACKAGE}")
         versions.append((relative, matches[0]))
     unique = {version for _, version in versions}

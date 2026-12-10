@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -709,8 +709,8 @@ requires-dist = [
     { name = "nltk", marker = "extra == 'en'", specifier = ">=3.10.4" },
     { name = "numpy", marker = "extra == 'all'", specifier = ">=1.26.4" },
     { name = "numpy", marker = "extra == 'en'", specifier = ">=1.26.4" },
-    { name = "pyopenjtalk-plus", marker = "extra == 'all'", specifier = ">=0.3,<1" },
-    { name = "pyopenjtalk-plus", marker = "extra == 'ja'", specifier = ">=0.3,<1" },
+    { name = "pyopenjtalk-plus", marker = "extra == 'all'", specifier = ">=0.4.1.post9,<1" },
+    { name = "pyopenjtalk-plus", marker = "extra == 'ja'", specifier = ">=0.4.1.post9,<1" },
     { name = "pypinyin", marker = "extra == 'all'", specifier = ">=0.55.0,<1" },
     { name = "pypinyin", marker = "extra == 'zh'", specifier = ">=0.55.0,<1" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.1.1" },
