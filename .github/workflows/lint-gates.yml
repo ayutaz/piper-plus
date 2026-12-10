@@ -988,19 +988,7 @@ jobs:
             --help-file piper_help.txt \
             --docs docs/guides/development/cli-usage.md \
             --mode stale-only \
-            --allow=--custom-dict \
-            --allow=--gpu-device-id \
-            --allow=--json-input \
-            --allow=--model-dir \
-            --allow=--output-timing \
-            --allow=--phoneme-silence \
-            --allow=--quiet \
-            --allow=--raw-phonemes \
-            --allow=--streaming \
-            --allow=--test-mode \
-            --allow=--text \
-            --allow=--timing-format \
-            --allow=--use-cuda \
+            --allow-file docs/reference/cli-help/python-surface-allowlist.txt \
             2>&1 | tee drift_report.txt
 
       - name: "cli-help-docs-sync: upload drift report"
