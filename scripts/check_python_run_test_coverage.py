@@ -12,9 +12,10 @@ because its subject is not part of what the gate looks at. This script closes
 it by requiring that every `src/python_run/tests/test_*.py` is named by at
 least one workflow under `.github/workflows/`.
 
-Referencing a file from ANY workflow counts -- several are deliberately driven
-by a dedicated gate instead of the main matrix (for example
-`test_phoneme_timing_parity.py` runs in `timing-parity.yml`).
+Only an executable pytest invocation counts.  Comments, ``echo`` examples,
+``--ignore``/``--deselect``/``-k`` values, and ``continue-on-error`` jobs do
+not.  A test path is resolved relative to the workflow step's
+``src/python_run`` working directory or must use the repo-root path.
 
 Exit codes: 0 = every file referenced, 1 = at least one file unreferenced.
 """
@@ -23,6 +24,13 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+
+import yaml
+
+try:
+    from scripts.pytest_workflow import iter_workflow_pytest, positive_test_paths
+except ModuleNotFoundError:  # Executed directly as ``python scripts/check_*.py``.
+    from pytest_workflow import iter_workflow_pytest, positive_test_paths
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TESTS_DIR = REPO_ROOT / "src" / "python_run" / "tests"
@@ -48,12 +56,20 @@ def main() -> int:
         )
         return 1
 
-    workflow_text = "\n".join(
-        path.read_text(encoding="utf-8")
-        for path in sorted(WORKFLOWS_DIR.glob("*.yml"))
-    )
+    referenced: set[str] = set()
+    for workflow_path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+        try:
+            workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+        except yaml.YAMLError as exc:
+            print(f"ERROR: could not parse {workflow_path}: {exc}", file=sys.stderr)
+            return 1
+        for invocation in iter_workflow_pytest(workflow):
+            if not invocation.continue_on_error:
+                referenced.update(
+                    positive_test_paths(invocation.argv, invocation.working_directory)
+                )
 
-    unreferenced = [name for name in test_files if name not in workflow_text]
+    unreferenced = [name for name in test_files if name not in referenced]
 
     if unreferenced:
         print(

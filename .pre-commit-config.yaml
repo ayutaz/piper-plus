@@ -320,7 +320,7 @@ repos:
         name: "src/python_run test files referenced by a CI workflow (meta gate)"
         entry: uv run --no-sync python scripts/check_python_run_test_coverage.py
         language: system
-        files: ^(src/python_run/tests/test_.*\.py|\.github/workflows/.*\.yml|scripts/check_python_run_test_coverage\.py)$
+        files: ^(src/python_run/tests/test_.*\.py|\.github/workflows/.*\.yml|scripts/(check_python_run_test_coverage|pytest_workflow)\.py|tests/scripts/test_check_python_run_test_coverage\.py)$
         pass_filenames: false
 
       # tests/scripts と npm の node:test ファイルが、 どの workflow からも
