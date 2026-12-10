@@ -311,9 +311,9 @@ jobs:
             --base "$BASE_SHA" --head "$HEAD_SHA" \
             --output "$RUNNER_TEMP/lychee-changed-markdown.txt"
 
-      - name: "link-check: internal links (all Markdown on PR)"
+      - name: "link-check: internal links (all Markdown except schedule)"
         id: link-internal
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name != 'schedule' }}
         uses: lycheeverse/lychee-action@v2
         with:
           args: >-
@@ -344,7 +344,7 @@ jobs:
 
       - name: "link-check: external links (full scheduled scan)"
         id: link-external-schedule
-        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
         uses: lycheeverse/lychee-action@v2
         with:
           args: >-
@@ -357,7 +357,7 @@ jobs:
           fail: false
           jobSummary: true
         env:
-          GITHUB_TOKEN: ${{ github.event_name == 'schedule' && secrets.GITHUB_TOKEN || '' }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: "link-check: retry external failures and preserve internal result"
         id: link-check
@@ -370,20 +370,46 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p lychee
+          internal_expected=0
+          external_expected=0
+          case "$EVENT_NAME" in
+            pull_request)
+              internal_expected=1
+              external_expected=1
+              ;;
+            schedule)
+              external_expected=1
+              ;;
+            push|workflow_dispatch)
+              internal_expected=1
+              ;;
+            *)
+              echo "::error::unexpected link-check event: $EVENT_NAME"
+              exit 1
+              ;;
+          esac
           external_ok=1
-          if [ "$EVENT_NAME" = "pull_request" ] && [ "$INTERNAL_EXIT" = "missing" ]; then
+          if [ "$internal_expected" = "1" ] && [ "$INTERNAL_EXIT" = "missing" ]; then
             echo "::error::lychee internal scan did not report an exit code"
             mkdir -p lychee
             printf '%s\n' 'lychee internal scan did not report an exit code' > lychee/retry.md
             exit 1
           fi
-          if [ "$EXTERNAL_EXIT" = "missing" ]; then
+          if [ "$internal_expected" = "0" ] && [ "$INTERNAL_EXIT" != "missing" ]; then
+            echo "::error::unexpected lychee internal scan output for $EVENT_NAME"
+            exit 1
+          fi
+          if [ "$external_expected" = "1" ] && [ "$EXTERNAL_EXIT" = "missing" ]; then
             echo "::error::lychee external scan did not report an exit code"
             mkdir -p lychee
             printf '%s\n' 'lychee external scan did not report an exit code' > lychee/retry.md
             exit 1
           fi
-          if [ "$EXTERNAL_EXIT" != "0" ]; then
+          if [ "$external_expected" = "0" ] && [ "$EXTERNAL_EXIT" != "missing" ]; then
+            echo "::error::unexpected lychee external scan output for $EVENT_NAME"
+            exit 1
+          fi
+          if [ "$external_expected" = "1" ] && [ "$EXTERNAL_EXIT" != "0" ]; then
             external_ok=0
             for delay in 5 15; do
               sleep "$delay"
@@ -407,7 +433,10 @@ jobs:
               printf '%s\n' 'lychee external retry produced no report' > lychee/retry.md
             fi
           fi
-          if [ "$INTERNAL_EXIT" != "0" ] || [ "$external_ok" = "0" ]; then
+          if [ "$internal_expected" = "1" ] && [ "$INTERNAL_EXIT" != "0" ]; then
+            exit 1
+          fi
+          if [ "$external_expected" = "1" ] && [ "$external_ok" = "0" ]; then
             exit 1
           fi
 

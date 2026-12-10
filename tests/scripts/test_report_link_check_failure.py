@@ -81,6 +81,11 @@ def test_workflow_reports_only_a_failed_link_check_with_an_uploaded_report():
     assert "needs.lint.outputs.link_check_failed == 'true'" in workflow
     assert "needs.lint.outputs.link_check_report_uploaded == 'true'" in workflow
     assert "link-check-schedule-report-artifact" in workflow
+    assert "github.event_name != 'schedule'" in workflow
+    assert "github.event_name == 'schedule'" in workflow
+    assert "push|workflow_dispatch)" in workflow
+    assert "external_expected=0" in workflow
+    assert "unexpected lychee external scan output" in workflow
 
 
 def test_untrusted_event_is_rejected_before_api(tmp_path):

@@ -52,8 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - CI link checking (#1101): pull requests now validate all Markdown internal
   links offline and external links only in changed tracked Markdown. Scheduled
-  and non-PR runs retain the full external scan; missing PR git context fails
-  closed, and no PR token is passed to external-link checks. A failed scheduled
+  runs perform the full external scan, while push and manual runs keep the full
+  internal scan without external requests; missing PR git context fails closed,
+  and no PR token is passed to external-link checks. A failed scheduled
   scan retains a bounded report artifact and creates or comments on one exact
   `[link-check] Scheduled external link failures` issue from the trusted `dev`
   run only; the PR job has no issue-writing permission.
