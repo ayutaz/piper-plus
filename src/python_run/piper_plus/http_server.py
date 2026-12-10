@@ -361,6 +361,9 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
                     ssml_chunk = await run_in_threadpool(_prefetch_ssml)
                 except SSMLInputError as exc:
                     return _error_response(400, exc.public_message)
+                except Exception:
+                    _LOGGER.exception("Streaming synthesis failed before headers")
+                    return _error_response(500, _INTERNAL_ERROR_MESSAGE)
 
                 return StreamingResponse(
                     iter((_build_streaming_wav_header(sample_rate), ssml_chunk)),
