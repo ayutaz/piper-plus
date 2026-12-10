@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "check_test_threshold_relaxation.py"
 
@@ -640,7 +641,9 @@ class TestDiffSource:
         assert MOD.main(["--base", base]) == 1
         assert "test_snr.py" in capsys.readouterr().out
 
-    def test_base_reads_new_source_for_bare_threshold_direction(self, repo: Path, capsys):
+    def test_base_reads_new_source_for_bare_threshold_direction(
+        self, repo: Path, capsys
+    ):
         base = _git(repo, "rev-parse", "HEAD")
         test = repo / "tests" / "test_snr.py"
         test.write_text(
@@ -663,7 +666,9 @@ class TestDiffSource:
         assert MOD.main(["--base", base]) == 1
         assert "short_threshold" in capsys.readouterr().out
 
-    def test_staged_reads_new_source_for_bare_threshold_direction(self, repo: Path, capsys):
+    def test_staged_reads_new_source_for_bare_threshold_direction(
+        self, repo: Path, capsys
+    ):
         test = repo / "tests" / "test_snr.py"
         test.write_text(
             "def test_snr():\n"
@@ -683,6 +688,19 @@ class TestDiffSource:
         _git(repo, "add", "-A")
         assert MOD.main([]) == 1
         assert "short_threshold" in capsys.readouterr().out
+
+    def test_dirty_deleted_source_is_explicitly_missing(self, repo: Path):
+        test = repo / "tests" / "test_snr.py"
+        test.unlink()
+        assert MOD._load_new_sources({"tests/test_snr.py"}, staged=False) == {}
+
+    def test_dirty_source_permission_error_is_not_hidden(self, repo: Path, monkeypatch):
+        def denied(*args, **kwargs):
+            raise PermissionError("denied")
+
+        monkeypatch.setattr(MOD.Path, "read_text", denied)
+        with pytest.raises(PermissionError, match="denied"):
+            MOD._load_new_sources({"tests/test_snr.py"}, staged=False)
 
     def test_removed_assert_warns_and_exits_zero(self, repo: Path, capsys):
         """assert の削除は警告を出すが exit 0 (エラーにはしない)。"""

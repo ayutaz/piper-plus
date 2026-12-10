@@ -515,7 +515,10 @@ def _load_new_sources(paths: set[str], *, staged: bool) -> dict[str, str]:
         else:
             try:
                 sources[path] = Path(path).read_text(encoding="utf-8")
-            except OSError:
+            except FileNotFoundError:
+                # A deleted working-tree path has no new-side source context;
+                # preserve the diff-direction check, but do not hide other
+                # filesystem errors such as permissions or decoding failures.
                 pass
     return sources
 
