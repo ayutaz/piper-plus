@@ -77,7 +77,15 @@ def test_pilot_runs_the_existing_linux_scripts_tests_entrypoint():
     )
     strategy = actions["jobs"]["scripts-tests"]["strategy"]
     assert strategy["fail-fast"] is False
-    assert strategy["matrix"]["os"] == ["ubuntu-latest", "windows-latest", "macos-latest"]
+    matrix_os = strategy["matrix"]["os"]
+    assert "fromJSON" in matrix_os
+    assert "CIRCLECI_TRUSTED_MERGE_SHAS" in matrix_os
+    assert "github.sha" in matrix_os
+    assert "head.repo.full_name == github.repository" in matrix_os
+    assert "base.ref == 'dev'" in matrix_os
+    assert "ubuntu-latest" in matrix_os
+    assert "windows-latest" in matrix_os
+    assert "macos-latest" in matrix_os
     action_steps = actions["jobs"]["scripts-tests"]["steps"]
     action_install = next(
         step["run"] for step in action_steps if step.get("name") == "Install dependencies"

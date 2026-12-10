@@ -65,6 +65,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the v2 job/workflow IDs and the successful PR merge-ref action. This remains
   a diagnostic check and does not authenticate caller-supplied PR metadata or
   replace required GitHub Actions checks.
+- CI (CircleCI Linux replacement, default-off): add a maintainer-controlled exact
+  merge-SHA allowlist path for same-repository `dev` PRs. Only an independently
+  verified CircleCI App receipt can replace the Ubuntu Scripts Tests axis; the
+  required gate rejects missing or stale receipts and Windows/macOS/fork paths
+  remain on GitHub Actions. No repository variable, trigger, rule, or publish
+  setting is enabled by this change.
 - CI retry contract (#1054): `check_test_flake_retry.py` now inspects only
   executable YAML `run:` blocks, ignores shell comments inside literal blocks,
   and enforces `--only-rerun` or an explicit `flaky` marker once Python retry
