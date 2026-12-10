@@ -7,6 +7,7 @@ as-is — the caller is responsible for any further encoding.
 
 import inspect
 import re
+from collections.abc import Mapping
 from functools import lru_cache
 
 # Try to import pyopenjtalk-plus first (Windows compatible), fall back to pyopenjtalk
@@ -87,6 +88,7 @@ _SKIP_TOKENS = frozenset(("_", "#", "[", "]", "^", "$", "?", "?!", "?.", "?~"))
 
 def _extract_fullcontext_without_nani_predictor(text: str):
     """Disable post9's predictor while retaining old pyopenjtalk compatibility."""
+    parameters: Mapping[str, inspect.Parameter]
     try:
         parameters = inspect.signature(pyopenjtalk.extract_fullcontext).parameters
     except (TypeError, ValueError):
