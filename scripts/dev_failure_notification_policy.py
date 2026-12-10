@@ -24,6 +24,7 @@ DEV_REF = "refs/heads/dev"
 @dataclass(frozen=True)
 class WorkflowTarget:
     workflow: str
+    name: str
     events: tuple[str, ...]
 
 
@@ -55,8 +56,60 @@ def derive_inventory(workflows_dir: Path) -> list[WorkflowTarget]:
         if "push" in triggers and _push_targets(triggers["push"]):
             events.append("push:dev")
         if events:
-            targets.append(WorkflowTarget(path.name, tuple(events)))
+            targets.append(
+                WorkflowTarget(
+                    path.name, str(document.get("name", path.stem)), tuple(events)
+                )
+            )
     return targets
+
+
+def inventory_by_name(workflows_dir: Path) -> dict[str, WorkflowTarget]:
+    return {target.name: target for target in derive_inventory(workflows_dir)}
+
+
+def eligible_workflow_run(
+    run: dict[str, Any],
+    inventory: dict[str, WorkflowTarget],
+    *,
+    repository: str = REPOSITORY,
+    default_branch: str = "dev",
+) -> tuple[bool, str]:
+    """Validate workflow_run metadata before any privileged reporter action."""
+    if run.get("conclusion") != "failure":
+        return False, "conclusion is not failure"
+    event = run.get("event")
+    expected_event = (
+        "push:dev" if event == "push" else "schedule" if event == "schedule" else None
+    )
+    target = inventory.get(str(run.get("name", "")))
+    if expected_event is None or target is None or expected_event not in target.events:
+        return False, "workflow/event is not in derived inventory"
+    if run.get("head_branch") != default_branch:
+        return False, "head branch is not the protected default"
+    source = run.get("repository") or {}
+    head = run.get("head_repository") or {}
+    if source.get("full_name") != repository or head.get("full_name") != repository:
+        return False, "run repository is not the trusted repository"
+    actor = (run.get("actor") or {}).get("login", "")
+    if str(actor).lower().startswith("dependabot"):
+        return False, "automation actor is not eligible"
+    return True, "eligible"
+
+
+def issue_title(workflow_name: str) -> str:
+    safe_name = " ".join(str(workflow_name).split())[:120]
+    return f"[ci-failure] {safe_name} failed on dev"
+
+
+def issue_body(workflow_name: str, run_id: int, run_url: str) -> str:
+    safe_name = " ".join(str(workflow_name).split())[:120]
+    return (
+        f"The trusted dev workflow **{safe_name}** "
+        "completed with failure.\n\n"
+        f"Run: {run_url}\n"
+        f"Run id: {run_id}\n"
+    )
 
 
 def trusted_source(

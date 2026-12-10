@@ -8,10 +8,20 @@ from pathlib import Path
 
 
 SCRIPT = Path(__file__).parents[2] / "scripts" / "dev_failure_notification_policy.py"
+REPORTER = Path(__file__).parents[2] / "scripts" / "report_dev_workflow_failure.py"
 
 
 def _load():
     spec = importlib.util.spec_from_file_location("dev_failure_notification_policy", SCRIPT)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _load_reporter():
+    spec = importlib.util.spec_from_file_location("report_dev_workflow_failure", REPORTER)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -31,7 +41,7 @@ def test_inventory_is_derived_from_push_dev_and_schedule(tmp_path):
     )
     (tmp_path / "pr.yml").write_text("name: pr\non: [pull_request]\n", encoding="utf-8")
     assert mod.derive_inventory(tmp_path) == [
-        mod.WorkflowTarget("dev.yml", ("schedule", "push:dev"))
+        mod.WorkflowTarget("dev.yml", "dev", ("schedule", "push:dev"))
     ]
 
 
@@ -58,3 +68,141 @@ def test_dedup_decision_is_bounded_and_side_effect_free():
     assert mod.dedup_action([], title) == "create"
     assert mod.dedup_action([title], title) == "comment"
     assert mod.dedup_action([title, title], title) == "fail-closed"
+
+
+def test_workflow_run_requires_derived_name_and_trusted_metadata(tmp_path):
+    mod = _load()
+    (tmp_path / "dev.yml").write_text(
+        "name: Dev Build\non:\n  push:\n    branches: [dev]\n", encoding="utf-8"
+    )
+    inventory = mod.inventory_by_name(tmp_path)
+    run = {
+        "name": "Dev Build",
+        "event": "push",
+        "conclusion": "failure",
+        "head_branch": "dev",
+        "repository": {"full_name": mod.REPOSITORY},
+        "head_repository": {"full_name": mod.REPOSITORY},
+        "actor": {"login": "maintainer"},
+    }
+    assert mod.eligible_workflow_run(run, inventory) == (True, "eligible")
+    run["event"] = "pull_request"
+    assert mod.eligible_workflow_run(run, inventory)[0] is False
+
+
+def test_reporter_create_and_comment_are_mocked_and_deduplicated(tmp_path):
+    policy = _load()
+    reporter = _load_reporter()
+    (tmp_path / "dev.yml").write_text(
+        "name: Dev Build\non:\n  push:\n    branches: [dev]\n", encoding="utf-8"
+    )
+    run = {
+        "id": 123,
+        "name": "Dev Build",
+        "event": "push",
+        "conclusion": "failure",
+        "head_branch": "dev",
+        "repository": {"full_name": policy.REPOSITORY},
+        "head_repository": {"full_name": policy.REPOSITORY},
+        "actor": {"login": "maintainer"},
+    }
+    calls = []
+
+    def create_gh(args):
+        calls.append(args)
+        if args[:2] == ["issue", "list"]:
+            return __import__("subprocess").CompletedProcess(args, 0, "[]", "")
+        return __import__("subprocess").CompletedProcess(args, 0, "", "")
+
+    assert reporter.report_failure(
+        run, tmp_path, repository=policy.REPOSITORY, run_url="https://example/run", runner=create_gh
+    ) == "create"
+    assert calls[1][:2] == ["issue", "create"]
+
+    calls.clear()
+
+    def comment_gh(args):
+        calls.append(args)
+        if args[:2] == ["issue", "list"]:
+            return __import__("subprocess").CompletedProcess(
+                args, 0, '[{"number": 9, "title": "[ci-failure] Dev Build failed on dev"}]', ""
+            )
+        return __import__("subprocess").CompletedProcess(args, 0, "", "")
+
+    assert reporter.report_failure(
+        run, tmp_path, repository=policy.REPOSITORY, run_url="https://example/run", runner=comment_gh
+    ) == "comment"
+    assert calls[1][:3] == ["issue", "comment", "9"]
+
+
+def test_reporter_skips_lint_schedule_to_avoid_link_report_duplication(tmp_path):
+    policy = _load()
+    reporter = _load_reporter()
+    (tmp_path / "lint.yml").write_text(
+        "name: Lint and gates\non:\n  schedule:\n    - cron: '0 0 * * *'\n", encoding="utf-8"
+    )
+    run = {
+        "id": 9,
+        "name": "Lint and gates",
+        "event": "schedule",
+        "conclusion": "failure",
+        "head_branch": "dev",
+        "repository": {"full_name": policy.REPOSITORY},
+        "head_repository": {"full_name": policy.REPOSITORY},
+        "actor": {"login": "maintainer"},
+    }
+    assert reporter.report_failure(
+        run,
+        tmp_path,
+        repository=policy.REPOSITORY,
+        run_url="https://example/run",
+        failed_steps=["link-check: external links"],
+        runner=lambda _: (_ for _ in ()).throw(AssertionError("API")),
+    ).startswith("skip:")
+
+
+def test_lint_schedule_other_failure_is_not_suppressed(tmp_path):
+    policy = _load()
+    reporter = _load_reporter()
+    (tmp_path / "lint.yml").write_text(
+        "name: Lint and gates\non:\n  schedule:\n    - cron: '0 0 * * *'\n", encoding="utf-8"
+    )
+    run = {
+        "id": 10,
+        "name": "Lint and gates",
+        "event": "schedule",
+        "conclusion": "failure",
+        "head_branch": "dev",
+        "repository": {"full_name": policy.REPOSITORY},
+        "head_repository": {"full_name": policy.REPOSITORY},
+        "actor": {"login": "maintainer"},
+    }
+    calls = []
+
+    def fake(args):
+        calls.append(args)
+        if args[:2] == ["issue", "list"]:
+            import subprocess
+
+            return subprocess.CompletedProcess(args, 0, "[]", "")
+        import subprocess
+
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    assert reporter.report_failure(
+        run,
+        tmp_path,
+        repository=policy.REPOSITORY,
+        run_url="https://example/run",
+        failed_steps=["link-check: external links", "action-pin-gate: check"],
+        runner=fake,
+    ) == "create"
+    assert calls[1][:2] == ["issue", "create"]
+
+
+def test_listener_contract_uses_catch_all_and_protected_checkout():
+    workflow = (Path(__file__).parents[2] / ".github/workflows/dev-failure-notifier.yml").read_text()
+    assert 'workflows: ["*"]' in workflow
+    assert "persist-credentials: false" in workflow
+    assert "dev-failure-notifier-${{ github.event.workflow_run.name }}" in workflow
+    assert "PyYAML==6.0.3" in workflow
