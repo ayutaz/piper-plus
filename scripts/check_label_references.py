@@ -211,11 +211,11 @@ def declared_colors(path: Path) -> dict[str, str]:
 
 
 def declared_descriptions(path: Path) -> dict[str, str]:
-    """Return supported folded descriptions from the catalogue.
+    """Return descriptions from the catalogue's narrow supported grammar.
 
-    The catalogue currently uses ``>-`` blocks. Plain ``>`` is also accepted
-    with YAML-style paragraph folding. Literal blocks and explicit indentation
-    or chomping indicators are rejected rather than silently mis-parsed.
+    The checked-in catalogue uses plain scalars and uniform-indentation ``>-``
+    blocks with no blank paragraphs. Other YAML block forms are rejected rather
+    than silently approximated by this stdlib-only parser.
     """
     out: dict[str, str] = {}
     if not path.exists():
@@ -234,10 +234,10 @@ def declared_descriptions(path: Path) -> dict[str, str]:
         if match and current:
             raw = match.group("value").strip()
             if raw.startswith(">") or raw.startswith("|"):
-                if raw not in {">", ">-"}:
+                if raw != ">-":
                     raise ValueError(
                         f"unsupported description block syntax {raw!r} "
-                        "(use `>` or `>-`)"
+                        "(use uniform `>-` blocks)"
                     )
                 parts: list[str] = []
                 index += 1
@@ -246,27 +246,31 @@ def declared_descriptions(path: Path) -> dict[str, str]:
                     continuation = lines[index]
                     if continuation and not continuation[0].isspace():
                         break
-                    if continuation.strip():
-                        indent = len(continuation) - len(continuation.lstrip(" "))
-                        if block_indent is None:
-                            block_indent = indent
-                        if indent < block_indent:
+                    if not continuation.strip():
+                        lookahead = index + 1
+                        while lookahead < len(lines) and not lines[lookahead].strip():
+                            lookahead += 1
+                        if lookahead >= len(lines):
                             break
-                        parts.append(continuation[block_indent:].strip())
-                    else:
-                        parts.append("")
+                        next_line = lines[lookahead]
+                        next_indent = len(next_line) - len(next_line.lstrip(" "))
+                        if block_indent is not None and next_indent < block_indent:
+                            break
+                        raise ValueError(
+                            f"unsupported blank paragraph in description for {current!r}"
+                        )
+                    indent = len(continuation) - len(continuation.lstrip(" "))
+                    if block_indent is None:
+                        block_indent = indent
+                    if indent < block_indent:
+                        break
+                    if indent > block_indent:
+                        raise ValueError(
+                            f"unsupported description indentation for {current!r}"
+                        )
+                    parts.append(continuation[block_indent:].strip())
                     index += 1
-                paragraphs: list[str] = []
-                paragraph: list[str] = []
-                for part in parts:
-                    if part:
-                        paragraph.append(part)
-                    elif paragraph:
-                        paragraphs.append(" ".join(paragraph))
-                        paragraph = []
-                if paragraph:
-                    paragraphs.append(" ".join(paragraph))
-                out[current] = "\n\n".join(paragraphs)
+                out[current] = " ".join(parts)
                 continue
             out[current] = _strip_scalar(raw)
         index += 1
@@ -338,7 +342,11 @@ def check_repository_labels(repo: str) -> int:
             capture_output=True,
             text=True,
             check=False,
+            timeout=30,
         )
+    except subprocess.TimeoutExpired:
+        print("ERROR: gh label list timed out after 30 seconds", file=sys.stderr)
+        return 1
     except OSError as exc:
         print(f"ERROR: gh label list could not start: {exc}", file=sys.stderr)
         return 1

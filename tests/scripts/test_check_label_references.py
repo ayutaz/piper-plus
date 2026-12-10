@@ -281,6 +281,15 @@ def test_description_parser_stops_at_dedent_and_rejects_literal_blocks(mod, tmp_
     assert _run(mod, tmp_path, ["--emit-create-commands"]) == 1
     assert "unsupported description block syntax" in capsys.readouterr().err
 
+    for block in (
+        "description: >-\n    first\n\n    second\n",
+        "description: >-\n    first\n      extra indent\n",
+    ):
+        invalid = "- name: alpha\n  color: \"AABBCC\"\n  " + block
+        _build(tmp_path, **{".github/labels.yml": invalid})
+        assert _run(mod, tmp_path, ["--emit-create-commands"]) == 1
+        assert "unsupported" in capsys.readouterr().err
+
 
 def test_emit_create_commands_rejects_github_description_over_100_chars(
     mod, tmp_path, capsys
@@ -337,6 +346,17 @@ def test_repository_inventory_fails_closed_on_bad_gh_output(
 
     monkeypatch.setattr(mod.subprocess, "run", fake_run)
     assert _run(mod, tmp_path, ["--check-repository"]) == 1
+
+
+def test_repository_inventory_times_out_fail_closed(mod, monkeypatch, tmp_path, capsys):
+    _build(tmp_path)
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], 30)
+
+    monkeypatch.setattr(mod.subprocess, "run", timeout)
+    assert _run(mod, tmp_path, ["--check-repository"]) == 1
+    assert "timed out" in capsys.readouterr().err
 
 
 def test_repository_inventory_workflow_is_schedule_dispatch_only():
