@@ -133,7 +133,15 @@ ONNX Runtime CUDA provider and its CUDA libraries must also be available.
 cargo build --release -p piper-plus-cli --features piper-plus/cuda
 ```
 
-Prerequisites: Rust 1.88+, cargo
+Prerequisites: Rust 1.92+, cargo. The standalone `piper-plus-g2p` crate
+retains the workspace MSRV of Rust 1.88; the `piper-plus`, `piper-plus-cli`,
+`piper-plus-python`, and WASM crates use Rust 1.92 because the core ONNX
+Runtime dependency requires it.
+
+CI keeps general Rust lanes on rolling `stable` for current-compiler coverage.
+The `rust-tests.yml` MSRV matrix pins the compatibility checks to 1.88 and
+1.92. Fuzz and Miri jobs intentionally use rolling nightly as informational
+checks; the public-API rustdoc job pins its dated nightly separately.
 
 ---
 
