@@ -161,13 +161,33 @@ func printModelNotice(w io.Writer, inputs ...string) {
 }
 
 // stdinHasData reports whether stdin is connected to a pipe or file (i.e. not a
-// terminal). This is used to detect whether JSONL is being piped in.
+// terminal). This is used to detect whether JSONL is being piped in; an
+// explicit --text or --batch takes precedence (see resolveStdinMode).
 func stdinHasData() bool {
 	fi, err := os.Stdin.Stat()
 	if err != nil {
 		return false
 	}
 	return fi.Mode()&os.ModeCharDevice == 0
+}
+
+// resolveStdinMode decides whether stdin JSONL is the input and rejects
+// conflicting explicit modes. --text, --batch and --json-input are explicit;
+// a piped stdin is only a fallback used when none of --text / --batch is
+// given, so callers that always attach a pipe (docker -i,
+// subprocess(stdin=PIPE), Node spawnSync) can still use --text or --batch.
+// The Rust and C# CLIs behave the same (issue #1032).
+func resolveStdinMode(hasText, hasBatch, jsonInputFlag, stdinPiped bool) (bool, error) {
+	explicit := 0
+	for _, on := range []bool{hasText, hasBatch, jsonInputFlag} {
+		if on {
+			explicit++
+		}
+	}
+	if explicit > 1 {
+		return false, fmt.Errorf("input modes are mutually exclusive: specify only one of --text, --batch, or --json-input")
+	}
+	return jsonInputFlag || (!hasText && !hasBatch && stdinPiped), nil
 }
 
 func runSynthesize(cmd *cobra.Command, args []string) error {
@@ -256,19 +276,9 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 	// Validate mutually exclusive input modes (fix #3).
 	hasText := textInput != ""
 	hasBatch := batchFile != ""
-	hasStdin := stdinHasData() || jsonInput
-	modeCount := 0
-	if hasText {
-		modeCount++
-	}
-	if hasBatch {
-		modeCount++
-	}
-	if hasStdin {
-		modeCount++
-	}
-	if modeCount > 1 {
-		return fmt.Errorf("input modes are mutually exclusive: specify only one of --text, --batch, or piped stdin JSONL")
+	hasStdin, err := resolveStdinMode(hasText, hasBatch, jsonInput, stdinHasData())
+	if err != nil {
+		return err
 	}
 
 	// Validate voice-cloning flags. --reference-audio and --speaker-embedding
@@ -646,7 +656,7 @@ func writeTimingFile(result *piperplus.SynthesisResult, voice *piperplus.Voice, 
 		return nil
 	}
 	if result.Durations == nil {
-		return fmt.Errorf("timing requested but no aligned durations are available (model or segmented SSML)")
+		return fmt.Errorf("timing requested but no aligned durations are available (model, segmented SSML, or --phoneme-silence)")
 	}
 
 	// Resolve phoneme names from the model's phoneme_id_map (issue #656).
