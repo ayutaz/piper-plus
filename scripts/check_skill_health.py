@@ -43,7 +43,13 @@ SKILLS_DIR = REPO_ROOT / ".claude/skills"
 HOOKS_DIR = REPO_ROOT / ".claude/hooks"
 
 FRONTMATTER_RE = re.compile(r"^---\n(.+?)\n---", re.DOTALL)
-SCRIPT_REF_RE = re.compile(r"scripts/([a-zA-Z0-9_./-]+\.(?:py|sh))")
+SCRIPT_REF_RE = re.compile(
+    r"(?<![a-zA-Z0-9_./-])"
+    r"(?P<path>(?:(?:\.\./)+|(?:\./))?"
+    r"(?:[a-zA-Z0-9_.-]+/)*scripts/"
+    r"[a-zA-Z0-9_./-]+\.(?:py|sh))"
+    r"(?![a-zA-Z0-9_./-])"
+)
 # 2 named groups so re.findall always returns predictable tuples (jp_quoted,
 # slash_cmd). Empty strings are filtered downstream — avoids the mixed
 # capturing / non-capturing alternation surprise where findall returns a
@@ -135,12 +141,24 @@ def check_skill(skill_dir: Path) -> list[str]:
             f"  [{skill_dir.name}] description very long ({len(desc)} chars) — may not be a single sentence"
         )
 
-    # 4. referenced scripts exist
-    for ref in set(SCRIPT_REF_RE.findall(text)):
-        script_path = REPO_ROOT / "scripts" / ref
-        if not script_path.exists():
+    # 4. referenced scripts exist. Repository-root paths use the full path
+    # from ``scripts/`` onward. Relative paths such as ``../../scripts/x.py``
+    # are resolved from this SKILL.md's directory.
+    skill_path = skill_dir / "SKILL.md"
+    repo_root = REPO_ROOT.resolve()
+    for match in {m.group("path") for m in SCRIPT_REF_RE.finditer(text)}:
+        ref = Path(match)
+        base = skill_path.parent if match.startswith(("./", "../")) else repo_root
+        script_path = (base / ref).resolve()
+        try:
+            script_path.relative_to(repo_root)
+        except ValueError:
+            exists = False
+        else:
+            exists = script_path.is_file()
+        if not exists:
             errors.append(
-                f"  [{skill_dir.name}] references scripts/{ref} but file does not exist"
+                f"  [{skill_dir.name}] references {match} but file does not exist"
             )
 
     return errors
