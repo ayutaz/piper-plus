@@ -1,0 +1,103 @@
+"""Keep the opt-in CircleCI Linux pilot fail-closed and non-required."""
+
+from pathlib import Path
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[2]
+CONFIG = ROOT / ".circleci" / "config.yml"
+PILOT_JOB = "circleci-linux-script-pilot"
+PILOT_WORKFLOW = "circleci-opt-in-pilot"
+
+
+def _config():
+    return yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
+
+
+def test_pilot_is_disabled_without_an_explicit_pipeline_parameter():
+    config = _config()
+    parameter = config["parameters"]["run_circleci_pilot"]
+    assert parameter == {"type": "boolean", "default": False}
+
+    workflow = config["workflows"][PILOT_WORKFLOW]
+    assert workflow["when"] == "<< pipeline.parameters.run_circleci_pilot >>"
+    assert workflow["jobs"] == [PILOT_JOB]
+
+
+def test_pr_merge_mode_is_disabled_and_requires_protected_config_provenance():
+    config = _config()
+    assert config["parameters"]["run_circleci_pr_merge_pilot"] == {
+        "type": "boolean",
+        "default": False,
+    }
+    assert config["parameters"]["circleci_pr_number"] == {"type": "integer", "default": 0}
+    for name in (
+        "circleci_pr_expected_base_sha",
+        "circleci_pr_expected_head_sha",
+        "circleci_pr_expected_merge_sha",
+    ):
+        assert config["parameters"][name] == {"type": "string", "default": ""}
+    workflow = config["workflows"]["circleci-pr-merge-ref-pilot"]
+    assert workflow["when"] == "<< pipeline.parameters.run_circleci_pr_merge_pilot >>"
+    assert workflow["jobs"][0][PILOT_JOB]["verify_pr_merge_ref"] is True
+    job = config["jobs"][PILOT_JOB]
+    merge_step = next(
+        step["when"]["steps"][0]["run"]
+        for step in job["steps"]
+        if "when" in step and "verify_pr_merge_ref" in str(step)
+    )
+    assert "verify_circleci_pr_merge_ref.py" in merge_step["command"]
+    assert "--checkout" in merge_step["command"]
+    assert 'test "$(git rev-parse --verify HEAD)" = "$CIRCLE_PIPELINE_CONFIG_SHA"' in merge_step[
+        "command"
+    ]
+    assert "pipeline.config.ref" in str(job)
+    assert "pipeline.config.sha" in str(job)
+
+
+def test_pilot_runs_the_existing_linux_scripts_tests_entrypoint():
+    config = _config()
+    job = config["jobs"][PILOT_JOB]
+    assert job["docker"] == [{"image": "cimg/python:3.13"}]
+    assert job["resource_class"] == "small"
+
+    commands = [step["run"]["command"] for step in job["steps"] if "run" in step]
+    install = next(command for command in commands if "pip install" in command)
+    tests = next(command for command in commands if "pytest tests/scripts" in command)
+    assert "scripts/requirements_scripts_tests.txt" in install
+    assert "python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider" in tests
+    assert "--junitxml=test-results/circleci/scripts-tests.xml" in tests
+    assert "timeout --signal=TERM --kill-after=30s 15m" in tests
+    orphan = next(command for command in commands if "check_orphan_test_files.py" in command)
+    assert "timeout --signal=TERM --kill-after=30s 2m" in orphan
+
+    actions = yaml.safe_load(
+        (ROOT / ".github/workflows/scripts-tests.yml").read_text(encoding="utf-8")
+    )
+    strategy = actions["jobs"]["scripts-tests"]["strategy"]
+    assert strategy["fail-fast"] is False
+    assert strategy["matrix"]["os"] == ["ubuntu-latest", "windows-latest", "macos-latest"]
+    action_steps = actions["jobs"]["scripts-tests"]["steps"]
+    action_install = next(
+        step["run"] for step in action_steps if step.get("name") == "Install dependencies"
+    )
+    action_tests = next(
+        step["run"] for step in action_steps if step.get("name") == "Run tests/scripts"
+    )
+    assert "scripts/requirements_scripts_tests.txt" in action_install
+    assert action_tests == "python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider"
+
+    orphan = next(
+        step["run"] for step in action_steps if step.get("name") == "Check every test file is run by a workflow"
+    )
+    assert orphan == "python scripts/check_orphan_test_files.py"
+
+
+def test_pilot_has_only_minimal_test_result_storage():
+    config = _config()
+    job = config["jobs"][PILOT_JOB]
+    stores = [step["store_test_results"] for step in job["steps"] if "store_test_results" in step]
+    assert stores == [{"path": "test-results/circleci"}]
+    assert not any("store_artifacts" in step for step in job["steps"])
+    assert "context" not in job
