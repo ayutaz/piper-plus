@@ -261,7 +261,7 @@ uv run python scripts/check_input_sanitize_contract.py
 | 新規 CLI flag 追加 | `check_cli_flag_parity.py` |
 | SSML 機能拡張 | `check_ssml_contract.py` |
 | `text_splitter.py` 変更 | `check_text_splitter_contract.py` |
-| streaming API 変更 | `check_streaming_api_contract.py` |
+| streaming API 変更 (入口の改名・削除・移動を含む) | `check_streaming_api_contract.py` (契約の `entry_points` がソースに定義として実在するか) |
 | `speaker_encoder/` 変更 | `check_speaker_encoder_contract.py` |
 | 短テキスト戦略変更 | `check_short_text_contract.py` |
 | PT BR/EU 切替変更 | `check_pt_dialect_contract.py` |
