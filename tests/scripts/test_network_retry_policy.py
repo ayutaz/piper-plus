@@ -39,3 +39,17 @@ def test_nuget_helper_scope_is_unchanged():
     text = (ROOT / "scripts/install_onnxruntime_nuget.sh").read_text(encoding="utf-8")
     assert "curl --fail --silent --show-error --location \"$url\"" in text
     assert "shasum -a 512 -c" in text
+
+
+def test_raw_release_and_ort_downloads_have_bounded_retries():
+    cpp = (WORKFLOWS / "_build-test-cpp.yml").read_text(encoding="utf-8")
+    assert "for ($attempt = 1; $attempt -le 3; $attempt++)" in cpp
+    assert "Start-Sleep -Seconds 5" in cpp
+    assert 'Invoke-WebRequest -Uri $url -OutFile $tmpPackage' in cpp
+
+    lint = (WORKFLOWS / "lint-gates.yml").read_text(encoding="utf-8")
+    assert lint.count("--retry 3 --retry-delay 5 --retry-all-errors") >= 4
+
+    release = (WORKFLOWS / "release-verify.yml").read_text(encoding="utf-8")
+    assert 'curl --fail --silent --location --retry 3 --retry-delay 5' in release
+    assert 'curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors' in release

@@ -94,7 +94,21 @@ jobs:
           # cmake is pre-installed on windows-latest runner
           $package = "microsoft.ml.onnxruntime.1.20.0.nupkg"
           $url = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.20.0/$package"
-          Invoke-WebRequest -Uri $url -OutFile $package
+          $tmpPackage = "$package.tmp"
+          $downloaded = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+              Remove-Item -Force -ErrorAction SilentlyContinue $tmpPackage
+              Invoke-WebRequest -Uri $url -OutFile $tmpPackage
+              Move-Item -Force $tmpPackage $package
+              $downloaded = $true
+              break
+            } catch {
+              if ($attempt -eq 3) { throw }
+              Start-Sleep -Seconds 5
+            }
+          }
+          if (-not $downloaded) { throw "ONNX Runtime package download failed" }
           if ((Get-FileHash $package -Algorithm SHA512).Hash.ToLower() -ne "f12216976b3762ddb49c98c18ed7447553684465a6cef9e02d115707dcaa0daa6c226c7692071e44466a29211c9404e4388996f441cb357d26064cc6cb304321") { throw "ONNX Runtime package hash mismatch" }
           Expand-Archive -Path $package -DestinationPath onnxruntime-nuget
           echo "ONNXRUNTIME_ROOT_PATH=$PWD/onnxruntime-nuget" >> $env:GITHUB_ENV
