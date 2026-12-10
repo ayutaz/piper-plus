@@ -300,7 +300,7 @@
   - **D-3** `response_format` 拡張: 現行 wav に加え mp3 / opus / aac / flac / pcm を libsndfile + libopus / libmp3lame 経由で対応
 - **コスト・リスク (S, 全 3 件):** piper-plus は **すでに `/v1/audio/speech` と `/v1/models` を実装済み** (CLAUDE.md 記載) → contract-completion 作業であり green-field ではない。 audio codec 依存追加は Docker イメージのみで影響限定的。
 - **piper-plus 該当箇所:** `docker/python-inference/inference.py`、 設定ファイル (`voice_aliases.yaml` 新規)
-- **出典:** [Open WebUI openedai-speech 統合ガイド](https://docs.openwebui.com/features/chat-conversations/audio/text-to-speech/openedai-speech-integration/) / [matatonic/openedai-speech](https://github.com/matatonic/openedai-speech) (3-0 contract / 2-1 piper CPU 位置付け)
+- **出典:** [Open WebUI TTS ガイド](https://docs.openwebui.com/features/voice/text-to-speech/) / [matatonic/openedai-speech](https://github.com/matatonic/openedai-speech) (3-0 contract / 2-1 piper CPU 位置付け)
 
 ### D-4. Hugging Face model cards 整備 + voice marketplace 露出 ★
 
@@ -565,7 +565,7 @@ Track 11 (条件付き刷新):        A-6                → ECAPA2 は #222 (CA
 
 ### エコシステム
 
-- [Open WebUI openedai-speech 統合](https://docs.openwebui.com/features/chat-conversations/audio/text-to-speech/openedai-speech-integration/)
+- [Open WebUI TTS ガイド](https://docs.openwebui.com/features/voice/text-to-speech/)
 - [matatonic/openedai-speech GitHub](https://github.com/matatonic/openedai-speech)
 - [Home Assistant Voice Remote Local Assistant](https://www.home-assistant.io/voice_control/voice_remote_local_assistant/)
 - [HF Hub model cards](https://huggingface.co/docs/hub/en/model-cards)
