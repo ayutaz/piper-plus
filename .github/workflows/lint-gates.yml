@@ -298,40 +298,107 @@ jobs:
           key: lychee-${{ github.sha }}
           restore-keys: lychee-
 
-      - name: "link-check: scan Markdown links"
-        id: link-scan
-        if: ${{ !cancelled() }}
+      - name: "link-check: compute changed Markdown scope"
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          python scripts/link_check_scope.py \
+            --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --output "$RUNNER_TEMP/lychee-changed-markdown.txt"
+
+      - name: "link-check: internal links (all Markdown on PR)"
+        id: link-internal
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         uses: lycheeverse/lychee-action@v2
         with:
           args: >-
             --config .lychee.toml
             --no-progress
+            --offline
+            --include-fragments=full
+            --root-dir ${{ github.workspace }}
+            './**/*.md'
+          lycheeVersion: v0.24.2
+          fail: false
+          jobSummary: true
+
+      - name: "link-check: external links (changed Markdown on PR)"
+        id: link-external-pr
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: >-
+            --config .lychee.toml
+            --no-progress
+            --include-fragments=full
+            --root-dir ${{ github.workspace }}
+            --files-from ${{ runner.temp }}/lychee-changed-markdown.txt
+          lycheeVersion: v0.24.2
+          fail: false
+          jobSummary: true
+
+      - name: "link-check: external links (full scheduled scan)"
+        id: link-external-schedule
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: >-
+            --config .lychee.toml
+            --no-progress
+            --include-fragments=full
             --root-dir ${{ github.workspace }}
             './**/*.md'
           lycheeVersion: v0.24.2
           fail: false
           jobSummary: true
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.event_name == 'schedule' && secrets.GITHUB_TOKEN || '' }}
 
-      - name: "link-check: retry failed full scans with lower concurrency"
+      - name: "link-check: retry external failures and preserve internal result"
         id: link-check
-        if: ${{ !cancelled() && steps.link-scan.outcome == 'success' && steps.link-scan.outputs.exit_code != '0' }}
+        if: ${{ !cancelled() }}
         timeout-minutes: 15
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INTERNAL_EXIT: ${{ steps.link-internal.outputs.exit_code || 'missing' }}
+          EXTERNAL_EXIT: ${{ steps.link-external-pr.outputs.exit_code || steps.link-external-schedule.outputs.exit_code || 'missing' }}
         run: |
-          for delay in 5 15; do
-            sleep "$delay"
-            if lychee --config .lychee.toml --no-progress --cache=false \
-              --max-concurrency 1 --root-dir "$GITHUB_WORKSPACE" \
-              --format markdown --output lychee/retry.md './**/*.md'; then
+          set -euo pipefail
+          external_ok=1
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$INTERNAL_EXIT" = "missing" ]; then
+            echo "::error::lychee internal scan did not report an exit code"
+            exit 1
+          fi
+          if [ "$EXTERNAL_EXIT" = "missing" ]; then
+            echo "::error::lychee external scan did not report an exit code"
+            exit 1
+          fi
+          if [ "$EXTERNAL_EXIT" != "0" ]; then
+            external_ok=0
+            for delay in 5 15; do
+              sleep "$delay"
+              if [ "$EVENT_NAME" = "pull_request" ]; then
+                lychee_args=(--files-from "$RUNNER_TEMP/lychee-changed-markdown.txt")
+              else
+                lychee_args=('./**/*.md')
+              fi
+              if lychee --config .lychee.toml --no-progress --cache=false \
+                --max-concurrency 1 --root-dir "$GITHUB_WORKSPACE" \
+                --format markdown --output lychee/retry.md "${lychee_args[@]}"; then
+                cat lychee/retry.md >> "$GITHUB_STEP_SUMMARY"
+                external_ok=1
+                break
+              fi
+            done
+            if [ "$external_ok" = "0" ] && [ -f lychee/retry.md ]; then
               cat lychee/retry.md >> "$GITHUB_STEP_SUMMARY"
-              exit 0
             fi
-          done
-          cat lychee/retry.md >> "$GITHUB_STEP_SUMMARY"
-          exit 1
+          fi
+          if [ "$INTERNAL_EXIT" != "0" ] || [ "$external_ok" = "0" ]; then
+            exit 1
+          fi
 
       # ----------------------------------------------------------- action-pin-gate
       - name: "action-pin-gate: detection contract (test_check_action_pins.py)"

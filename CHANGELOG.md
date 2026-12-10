@@ -50,6 +50,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CI link checking (#1101): pull requests now validate all Markdown internal
+  links offline and external links only in changed tracked Markdown. Scheduled
+  and non-PR runs retain the full external scan; missing PR git context fails
+  closed, and no PR token is passed to external-link checks.
+
 - CI (`streaming-api-contract` gate, #1046): `docs/spec/streaming-api-contract.toml` named five streaming functions that do not exist (`PiperVoice::synthesize_stream` in Rust, `ISynthesizer.SynthesizeStream` in C#, `Synthesizer.SynthesizeStream` in Go, `piper_synthesize_stream_callback` in the C API, `PiperVoice.synthesize_stream` in Python) and the WASM `AudioResult.streaming` property, and `scripts/check_streaming_api_contract.py` passed anyway because it never opened a source file; it also passed with an empty `applies_to`. The contract now records the entry points each runtime actually has (Python `PiperPlus.synthesize_stream` / `PiperVoice.synthesize_stream_raw`, Go `(*Voice).SynthesizeStream`, WASM `PiperPlus.synthesizeStreaming`, C API `piper_plus_synthesize_streaming(_ex)`; Rust and C# have no library streaming function, so it lists the pieces their CLIs loop over) as `[[api_signatures.<runtime>.entry_points]]` (`source` + `symbol`), and its status table no longer claims the AudioChunk / `is_final` / error-code shape, which no runtime implements. The gate fails when `applies_to` lists fewer than the six runtimes, when a runtime has no entry point, or when a symbol is not defined in its source file once comments and string literals are removed (Python through `ast`; the other languages through the new `gate_source.strip_comments_and_strings`). Its self-tests (`tests/scripts/test_check_streaming_api_contract.py`) run in `lint-gates.yml`, and the gate now also runs when one of those source files changes. No runtime API changed.
 - CI (Docker): a dev squash commit whose subject starts with `[no dev image publish]`
   followed by a space now keeps all Docker builds and required checks but suppresses only the existing
