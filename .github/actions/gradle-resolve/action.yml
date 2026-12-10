@@ -16,7 +16,7 @@ runs:
         set -euo pipefail
         for attempt in 1 2 3; do
           echo "Resolving Gradle dependencies (attempt ${attempt}/3)"
-          if ./gradlew help --no-daemon --stacktrace; then
+          if ./gradlew :help --configure-on-demand -Pandroid.builder.sdkDownload=false --no-daemon --stacktrace; then
             exit 0
           fi
           if [ "$attempt" -lt 3 ]; then

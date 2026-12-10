@@ -22,5 +22,5 @@ def test_gradle_resolver_has_no_publishing_task_input():
 
 def test_gradle_resolver_uses_only_gradlew_task():
     text = ACTION.read_text(encoding="utf-8")
-    assert "./gradlew help --no-daemon --stacktrace" in text
+    assert "./gradlew :help --configure-on-demand -Pandroid.builder.sdkDownload=false --no-daemon --stacktrace" in text
     assert "--refresh-dependencies" not in text
