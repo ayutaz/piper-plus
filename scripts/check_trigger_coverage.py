@@ -134,6 +134,12 @@ ALLOWLIST: dict[str, dict[str, str]] = {
             "model-sha256-manifest instead"
         ),
     },
+    "consumer-contracts.yml": {
+        "scripts/check_trigger_coverage.py": (
+            "mentioned in the static INPUTS declaration comment; this workflow "
+            "does not invoke the trigger-coverage audit"
+        ),
+    },
     "integration-tests-issue-426.yml": {
         "src/python/tests/test_infer_onnx_speaker_embedding_integration.py": (
             "run by python-tests.yml, which covers src/python/** already"
@@ -216,8 +222,8 @@ def workflow_path_filters(text: str) -> list[list[str]] | None:
     """
     try:
         document = yaml.safe_load(text) or {}
-    except yaml.YAMLError:
-        return None
+    except yaml.YAMLError as exc:
+        raise ValueError(f"workflow YAML is malformed: {exc}") from exc
     trigger = document.get("on", document.get(True))
     if not isinstance(trigger, dict):
         return None
@@ -227,15 +233,19 @@ def workflow_path_filters(text: str) -> list[list[str]] | None:
         if event not in trigger:
             continue
         spec = trigger[event]
-        if not isinstance(spec, dict) or "paths-ignore" in spec:
-            return None
+        if spec is None:
+            continue
+        if not isinstance(spec, dict):
+            raise ValueError(f"{event} trigger must be a mapping")
+        if "paths-ignore" in spec:
+            continue
         paths = spec.get("paths")
         if paths is None:
-            return None
+            continue
         if isinstance(paths, str):
             paths = [paths]
-        if not isinstance(paths, list):
-            return None
+        if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+            raise ValueError(f"{event}.paths must be a list of strings")
         filters.append([str(path) for path in paths])
     return filters or None
 
@@ -428,7 +438,11 @@ def check_workflows(tracked: set[str]) -> list[str]:
     failures: list[str] = []
     for workflow in sorted(WORKFLOW_DIR.glob("*.yml")):
         text = workflow.read_text(encoding="utf-8", errors="replace")
-        filters = workflow_path_filters(text)
+        try:
+            filters = workflow_path_filters(text)
+        except ValueError as exc:
+            failures.append(f"{workflow.name}: malformed trigger: {exc}")
+            continue
         if filters is None:
             continue
         allowed = ALLOWLIST.get(workflow.name, {})
