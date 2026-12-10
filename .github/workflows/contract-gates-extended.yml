@@ -72,6 +72,19 @@ on:
       - 'src/go/piperplus/synthesize.go'
       - 'src/csharp/PiperPlus.Core/Inference/PiperSession.cs'
       - 'src/wasm/openjtalk-web/src/index.js'
+      # streaming-api: the entry points the contract names (issue #1046);
+      # voice.py and index.js are listed above under audio-format
+      - 'scripts/gate_source.py'
+      - 'tests/scripts/test_check_streaming_api_contract.py'
+      - 'src/python_run/piper_plus/api/api.py'
+      - 'src/rust/piper-core/src/streaming.rs'
+      - 'src/rust/piper-core/src/voice.rs'
+      - 'src/csharp/PiperPlus.Core/Phonemize/TextSplitter.cs'
+      - 'src/csharp/PiperPlus.Core/Inference/StreamingWriter.cs'
+      - 'src/go/piperplus/streaming.go'
+      - 'src/wasm/openjtalk-web/src/streaming-pipeline.js'
+      - 'src/cpp/piper_plus.h'
+      - 'src/cpp/piper_plus_c_api.cpp'
       # swift-g2p / model-sha256-manifest: helpers the checks import
       - 'scripts/check_pua_consistency.py'
       - 'scripts/verify_model_checksums.py'
@@ -125,6 +138,9 @@ jobs:
       - uses: actions/setup-python@v6.2.0
         with:
           python-version: '3.13'
+
+      - name: Install contract gate dependencies
+        run: python -m pip install "PyYAML>=6.0.3"
 
       - name: audio-format
         if: ${{ !cancelled() }}

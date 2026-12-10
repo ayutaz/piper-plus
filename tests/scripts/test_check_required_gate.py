@@ -122,6 +122,80 @@ def test_diagnostic_contains_sticky_marker(gate, capsys):
     assert gate.STICKY_MARKER in captured.out
 
 
+def test_invalid_circleci_route_fails_all_workflows_gate(gate, tmp_path, capsys):
+    report = tmp_path / "circleci-route.json"
+    report.write_text(
+        json.dumps(
+            {
+                "head_sha": HEAD_SHA,
+                "state": "invalid",
+                "reason": "receipt missing",
+            }
+        ),
+        encoding="utf-8",
+    )
+    args = gate.build_parser().parse_args(
+        [
+            "--head-sha",
+            HEAD_SHA,
+            "--all-workflows",
+            "--runs-json",
+            str(FIXTURES / "gh_runs_all_success.json"),
+            "--circleci-route-report",
+            str(report),
+        ]
+    )
+    assert gate.run(args) == 1
+    assert "receipt missing" in capsys.readouterr().out
+
+
+def test_unenrolled_circleci_route_keeps_all_workflows_gate_green(gate, tmp_path):
+    report = tmp_path / "circleci-route.json"
+    report.write_text(
+        json.dumps({"head_sha": HEAD_SHA, "state": "not_enrolled"}),
+        encoding="utf-8",
+    )
+    args = gate.build_parser().parse_args(
+        [
+            "--head-sha",
+            HEAD_SHA,
+            "--all-workflows",
+            "--runs-json",
+            str(FIXTURES / "gh_runs_all_success.json"),
+            "--circleci-route-report",
+            str(report),
+        ]
+    )
+    assert gate.run(args) == 0
+
+
+def test_pending_circleci_route_defers_all_workflows_gate(gate, tmp_path, capsys):
+    report = tmp_path / "circleci-route.json"
+    report.write_text(
+        json.dumps(
+            {
+                "head_sha": HEAD_SHA,
+                "state": "pending",
+                "reason": "workflow jobs are still visible as pending",
+            }
+        ),
+        encoding="utf-8",
+    )
+    args = gate.build_parser().parse_args(
+        [
+            "--head-sha",
+            HEAD_SHA,
+            "--all-workflows",
+            "--runs-json",
+            str(FIXTURES / "gh_runs_all_success.json"),
+            "--circleci-route-report",
+            str(report),
+        ]
+    )
+    assert gate.run(args) == 0
+    assert "deferred" in capsys.readouterr().out.lower()
+
+
 def test_neutral_conclusion_treated_as_success(gate, tmp_path):
     """``neutral`` is a deliberate non-failure; the gateway must not flag it
     as fail-open."""
