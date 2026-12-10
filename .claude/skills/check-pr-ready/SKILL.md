@@ -79,6 +79,10 @@ PR を出す前にすべての品質チェックを実行し、問題があれ�
 1. すべて緑 → 「PR 作成準備完了」と報告し、`/create-pr` の実行を提案 (`gh pr create` の直接実行は `.claude/hooks/guard-bash.sh` が block する)
 2. 1 つでも警告/失敗 → 修正項目をリスト化、緑にしてから再実行を促す
 
+CircleCI の比較 pilot は [`docs/ci/circleci-pilot.md`](../../../docs/ci/circleci-pilot.md)
+に記録する任意の追加 evidence であり、PR ready 判定や GitHub Actions の required
+contexts の代替ではない。起動されていない場合は未計画として扱い、警告にしない。
+
 ## 報告フォーマット
 
 ```text
