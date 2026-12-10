@@ -21,6 +21,8 @@ def test_cpp_downloader_is_versioned_and_staged() -> None:
     assert "create_dictionary_staging_dir" in source
     assert "rename(staged_dict_path, final_dict_path)" in source
     assert R9Y9_URL not in source
+    wrapper = (ROOT / "src/cpp/openjtalk_wrapper.c").read_text(encoding="utf-8")
+    assert "ensure_openjtalk_dictionary" in wrapper
 
 
 def test_csharp_downloader_selects_only_post9_dictionary_members() -> None:
@@ -34,6 +36,10 @@ def test_csharp_downloader_selects_only_post9_dictionary_members() -> None:
     assert "DictionaryArchivePrefix" in source
     assert "stagedDictPath" in source
     assert R9Y9_URL not in source
+    cli = (ROOT / "src/csharp/PiperPlus.Cli/DotNetG2PEngine.cs").read_text(
+        encoding="utf-8"
+    )
+    assert "DictionaryManager.EnsureDictionaryAsync" in cli
 
 
 def test_linux_windows_packaging_uses_the_same_post9_member_root() -> None:
