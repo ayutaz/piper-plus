@@ -61,6 +61,17 @@ def test_missing_git_context_fails_closed(tmp_path):
         raise AssertionError("missing base must fail closed")
 
 
+def test_short_revision_fails_closed(tmp_path):
+    mod = _load()
+    repo, _base, head = _repo(tmp_path)
+    try:
+        mod.changed_markdown(repo, "HEAD", head)
+    except ValueError as exc:
+        assert "full lowercase SHA-1" in str(exc)
+    else:
+        raise AssertionError("symbolic revisions must fail closed")
+
+
 def test_paths_round_trip_with_unicode_spaces_and_glob_characters(tmp_path):
     mod = _load()
     _git(tmp_path, "init", "-q")
