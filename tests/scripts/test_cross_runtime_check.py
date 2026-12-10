@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import shlex
 import sys
 from pathlib import Path
 
 import pytest
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "cross_runtime_check.py"
@@ -98,7 +100,10 @@ def test_gates_are_every_check_script(crc):
 
 
 def test_gate_triggered_by_its_hook_files(crc):
-    gates = {g.script: g for g in crc.load_gates(REPO_ROOT, ["docs/spec/input-sanitize-contract.toml"])}
+    gates = {
+        g.script: g
+        for g in crc.load_gates(REPO_ROOT, ["docs/spec/input-sanitize-contract.toml"])
+    }
     assert gates["check_input_sanitize_contract.py"].triggered
     gates = {g.script: g for g in crc.load_gates(REPO_ROOT, ["README.md"])}
     assert not gates["check_input_sanitize_contract.py"].triggered
@@ -113,6 +118,38 @@ def test_contract_tests_are_found(crc, runtime):
 
 def test_skill_has_no_hand_written_gate_runs():
     text = SKILL.read_text(encoding="utf-8")
-    assert not re.search(r"^\s*uv run (?:--no-sync )?python scripts/check_\w+\.py", text, re.M)
+    assert not re.search(
+        r"^\s*uv run (?:--no-sync )?python scripts/check_\w+\.py", text, re.M
+    )
     assert "declare -A" not in text.replace("`declare -A`", "")
     assert not re.search(r"feedback_[a-z_]+", text)
+
+
+def test_dynamic_test_paths_are_shell_quoted(crc, tmp_path):
+    suspicious_python = "src/python/tests/fixture name; echo BAD.py"
+    python_command = crc.commands_for_tests(tmp_path, "python", [suspicious_python])[0]
+    assert shlex.split(python_command)[4] == suspicious_python
+    suspicious_rust = "src/rust/piper-core/tests/name; echo BAD.rs"
+    rust_command = crc.commands_for_tests(tmp_path, "rust", [suspicious_rust])[0]
+    assert "--test" in shlex.split(rust_command)
+    assert "name; echo BAD" in shlex.split(rust_command)
+
+
+def test_dynamic_gate_metadata_is_quoted_and_ci_shell_is_fail_closed(crc):
+    hook = crc.Hook("hook;echo BAD", "manual;echo BAD", None, None)
+    gate = crc.Gate("check_fake.py", "fake", hooks=[hook])
+    hook_command = crc.gate_commands(gate, ["docs/file name; echo BAD.md"])[0]
+    hook_tokens = shlex.split(hook_command)
+    assert "hook;echo BAD" in hook_tokens
+    assert "manual;echo BAD" in hook_tokens
+    assert "docs/file name; echo BAD.md" in hook_tokens
+
+    unsafe = crc.Gate(
+        "check_fake.py", "fake", ci_command="python scripts/check_fake.py; echo BAD"
+    )
+    assert crc.gate_commands(unsafe, []) == []
+    safe = crc.Gate(
+        "check_fake.py", "fake", ci_command="python scripts/check_fake.py --path 'a b'"
+    )
+    safe_command = crc.gate_commands(safe, [])[0]
+    assert shlex.split(safe_command)[-1] == "a b"

@@ -344,7 +344,9 @@ def commands_for_tests(repo: Path, runtime: str, files: list[str]) -> list[str]:
         for rel in files:
             groups.setdefault(str(Path(rel).parent.as_posix()), []).append(rel)
         return [
-            "uv run --no-sync pytest " + " ".join(group) + " --no-cov -q"
+            "uv run --no-sync pytest "
+            + " ".join(shlex.quote(rel) for rel in group)
+            + " --no-cov -q"
             for group in groups.values()
         ]
     if runtime == "rust":
@@ -356,9 +358,10 @@ def commands_for_tests(repo: Path, runtime: str, files: list[str]) -> list[str]:
                 Path(rel).stem
             )
         for crate, stems in by_crate.items():
-            targets = " ".join(f"--test {s}" for s in stems)
+            targets = " ".join(f"--test {shlex.quote(s)}" for s in stems)
             cmds.append(
-                f"(cd src/rust && cargo test -p {crate} {targets} --no-fail-fast)"
+                f"(cd src/rust && cargo test -p {shlex.quote(crate)} "
+                f"{targets} --no-fail-fast)"
             )
         return cmds
     if runtime == "go":
@@ -379,11 +382,15 @@ def commands_for_tests(repo: Path, runtime: str, files: list[str]) -> list[str]:
             every = {p.relative_to(repo).as_posix() for p in pkg_dir.glob("*_test.go")}
             if every <= selected:
                 # Every test file of the package is selected: no -run filter.
-                cmds.append(f"(cd {module} && go test -count=1 {target})")
+                cmds.append(
+                    f"(cd {shlex.quote(module)} && go test -count=1 "
+                    f"{shlex.quote(target)})"
+                )
                 continue
             regex = "^(" + "|".join(sorted(set(names))) + ")$"
             cmds.append(
-                f"(cd {module} && go test -count=1 {target} -run {shlex.quote(regex)})"
+                f"(cd {shlex.quote(module)} && go test -count=1 "
+                f"{shlex.quote(target)} -run {shlex.quote(regex)})"
             )
         return cmds
     if runtime == "cs":
@@ -401,7 +408,11 @@ def commands_for_tests(repo: Path, runtime: str, files: list[str]) -> list[str]:
                 if rel.startswith(package + "/")
             ]
             if mine:
-                cmds.append(f"(cd {package} && node --test " + " ".join(mine) + ")")
+                cmds.append(
+                    f"(cd {shlex.quote(package)} && node --test "
+                    + " ".join(shlex.quote(path) for path in mine)
+                    + ")"
+                )
         return cmds
     if runtime == "cpp":
         names = _cpp_ctest_names(repo, files)
@@ -615,25 +626,43 @@ def load_gates(repo: Path, changed: list[str]) -> list[Gate]:
     return gates
 
 
+def _local_ci_command(command: str | None) -> str | None:
+    """Return a shell-quoted, context-free workflow command or ``None``.
+
+    Workflow ``run:`` text is repository metadata, not a trusted argv.  Only
+    simple commands with no shell operators or expressions are safe to replay
+    locally; every remaining token is quoted before it is returned.
+    """
+    if not command or "${{" in command or "$" in command or command.endswith("\\"):
+        return None
+    if any(char in command for char in "\r\n;&|`<>():"):
+        return None
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return None
+    if not tokens or tokens[0] not in {"python", "python3", "uv", "uvx"}:
+        return None
+    return " ".join(shlex.quote(token) for token in tokens)
+
+
 def _ci_command_is_local(command: str | None) -> bool:
-    """A workflow command that needs no CI context (expressions, env, continuation)."""
-    return (
-        bool(command)
-        and "${{" not in command
-        and "$" not in command
-        and not command.endswith("\\")
-    )
+    """Whether a workflow command needs no CI context or shell features."""
+    return _local_ci_command(command) is not None
 
 
 def gate_commands(gate: Gate, changed: list[str]) -> list[str]:
     if gate.hooks:
         files = " ".join(shlex.quote(f) for f in gate.triggered_by or changed)
         return [
-            f"uvx pre-commit run {hook.id} --hook-stage {hook.stage} --files {files}"
+            "uvx pre-commit run "
+            f"{shlex.quote(hook.id)} --hook-stage {shlex.quote(hook.stage)} "
+            f"--files {files}"
             for hook in gate.hooks
         ]
-    if _ci_command_is_local(gate.ci_command):
-        return [re.sub(r"^python3? ", "uv run --no-sync python ", gate.ci_command)]
+    local_command = _local_ci_command(gate.ci_command)
+    if local_command:
+        return [re.sub(r"^python3? ", "uv run --no-sync python ", local_command)]
     return []
 
 
