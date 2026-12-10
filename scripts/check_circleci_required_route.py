@@ -89,20 +89,32 @@ def _current_pr(repo: str, head_sha: str, token: str) -> GitHubPRContext:
     payload = _github_get(f"/repos/{repo}/commits/{encoded_sha}/pulls", token)
     if not isinstance(payload, list):
         raise RouteError("GitHub PR lookup did not return a list")
-    matches: list[GitHubPRContext] = []
+    candidates: set[int] = set()
     for item in payload:
         if not isinstance(item, dict):
             continue
-        try:
-            context = GitHubPRContext.from_api_payload(item)
-        except ReceiptError:
-            continue
         head = item.get("head")
-        if isinstance(head, dict) and head.get("sha") == head_sha:
-            matches.append(context)
-    if len(matches) != 1:
-        raise RouteError(f"expected exactly one current trusted PR, got {len(matches)}")
-    return matches[0]
+        number = item.get("number")
+        if (
+            isinstance(head, dict)
+            and head.get("sha") == head_sha
+            and type(number) is int
+            and number > 0
+        ):
+            candidates.add(number)
+    if len(candidates) != 1:
+        raise RouteError(
+            f"expected exactly one current PR head candidate, got {len(candidates)}"
+        )
+    pr_number = next(iter(candidates))
+    detail = _github_get(f"/repos/{repo}/pulls/{pr_number}", token)
+    try:
+        context = GitHubPRContext.from_api_payload(detail)
+    except ReceiptError as exc:
+        raise RouteError("current PR detail is not a trusted open PR") from exc
+    if context.head_sha != head_sha:
+        raise RouteError("current PR detail head does not match workflow SHA")
+    return context
 
 
 def _scripts_tests_state(repo: str, head_sha: str, token: str) -> tuple[str, str]:
