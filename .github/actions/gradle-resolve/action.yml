@@ -5,6 +5,10 @@ inputs:
     description: Directory containing gradlew
     required: false
     default: android
+  use-installed-gradle:
+    description: Use the caller's pinned Gradle executable instead of ./gradlew
+    required: false
+    default: 'false'
 
 runs:
   using: composite
@@ -14,9 +18,23 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       run: |
         set -euo pipefail
+        case "${{ inputs.use-installed-gradle }}" in
+          false|'') GRADLE_CMD=(./gradlew) ;;
+          true)
+            command -v gradle >/dev/null 2>&1 || {
+              echo "gradle executable is required when use-installed-gradle=true" >&2
+              exit 1
+            }
+            GRADLE_CMD=(gradle)
+            ;;
+          *)
+            echo "use-installed-gradle must be exactly true or false" >&2
+            exit 1
+            ;;
+        esac
         for attempt in 1 2 3; do
           echo "Resolving Gradle dependencies (attempt ${attempt}/3)"
-          if ./gradlew :help --configure-on-demand -Pandroid.builder.sdkDownload=false --no-daemon --stacktrace; then
+          if "${GRADLE_CMD[@]}" :help --configure-on-demand -Pandroid.builder.sdkDownload=false --no-daemon --stacktrace; then
             exit 0
           fi
           if [ "$attempt" -lt 3 ]; then

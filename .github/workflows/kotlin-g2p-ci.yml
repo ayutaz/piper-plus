@@ -730,6 +730,7 @@ jobs:
         uses: ./.github/actions/gradle-resolve
         with:
           working-directory: examples/android-g2p-sample
+          use-installed-gradle: true
 
       - name: Download native libs
         uses: actions/download-artifact@v8.0.1
