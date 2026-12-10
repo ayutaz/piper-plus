@@ -71,6 +71,10 @@ ALLOWLIST: frozenset[str] = frozenset({
     # Guard hook: defines patterns to BLOCK at exec time. The path literals
     # are part of the deny-list, not a usage of the path.
     ".claude/hooks/guard-bash.sh",
+    # Guard hook behaviour test: the path literals are test data that check
+    # the guard's deny-list (the commands are fed to the hook, never run).
+    # They are not a usage of the path (#1026).
+    ".claude/hooks/test-guard-bash.sh",
     # Training data-preparation scripts: docstring usage examples documenting
     # the maintainer's actual dataset layout. The scripts themselves accept
     # arbitrary --paths via argparse; example paths are not hardcoded

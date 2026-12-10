@@ -162,6 +162,322 @@ class TestNotFlagged:
         assert MOD.check_diff(d) == []
 
 
+def _hunk(path: str, *lines: str) -> str:
+    """Build a one-hunk diff from raw ``-`` / ``+`` / `` `` prefixed lines."""
+    body = "".join(f"{line}\n" for line in lines)
+    return (
+        f"diff --git a/{path} b/{path}\n"
+        f"--- a/{path}\n"
+        f"+++ b/{path}\n"
+        "@@ -10,6 +10,6 @@ def test_x():\n"
+        f"{body}"
+    )
+
+
+class TestIssue1050Relaxations:
+    """Issue #1050: 旧 gate が見逃していた緩和の形 (監査で MISSED だった 6 例)。"""
+
+    def test_numpy_assert_allclose_atol_flagged(self):
+        d = _diff(
+            "src/python/tests/test_mb_istft.py",
+            "    np.testing.assert_allclose(out, ref, atol=1e-6)",
+            "    np.testing.assert_allclose(out, ref, atol=1e-2)",
+        )
+        assert len(MOD.check_diff(d)) == 1
+
+    def test_torch_assert_close_rtol_flagged(self):
+        d = _diff(
+            "src/python/tests/test_pqmf.py",
+            "    torch.testing.assert_close(y, x, rtol=1e-5, atol=1e-8)",
+            "    torch.testing.assert_close(y, x, rtol=1e-1, atol=1e-8)",
+        )
+        assert len(MOD.check_diff(d)) == 1
+
+    def test_uppercase_tolerance_constant_flagged(self):
+        d = _diff(
+            "src/python_run/tests/test_phoneme_timing_parity.py",
+            "TOLERANCE_MS = 1e-6",
+            "TOLERANCE_MS = 1.0",
+        )
+        v = MOD.check_diff(d)
+        assert len(v) == 1
+        assert "TOLERANCE_MS" in v[0]
+
+    def test_assert_message_changed_with_threshold_flagged(self):
+        """閾値とメッセージを同時に変えても対になる。"""
+        d = _diff(
+            "src/python/tests/test_pqmf.py",
+            '    assert snr_db > 50, f"SNR {snr_db:.1f} dB is below the 50 dB floor"',
+            '    assert snr_db > 5, f"SNR {snr_db:.1f} dB is below the theoretical limit"',
+        )
+        assert len(MOD.check_diff(d)) == 1
+
+    def test_standalone_atol_line_flagged(self):
+        d = _hunk(
+            "src/python/tests/test_export_onnx.py",
+            "     np.testing.assert_allclose(",
+            "         onnx_out,",
+            "         torch_out,",
+            "-        atol=1e-4,",
+            "+        atol=1e-1,",
+            "     )",
+        )
+        assert len(MOD.check_diff(d)) == 1
+
+    def test_assert_removal_warns_but_does_not_fail(self):
+        """対の無い assert の削除は警告 (エラーにはしない)。"""
+        d = _hunk(
+            "src/python/tests/test_pqmf.py",
+            "     out = pqmf.synthesis(pqmf.analysis(x))",
+            "-    np.testing.assert_allclose(out, x, atol=1e-6)",
+            "     return out",
+        )
+        assert MOD.check_diff(d) == []
+        warnings = MOD.check_diff_warnings(d)
+        assert len(warnings) == 1
+        assert "test_pqmf.py" in warnings[0]
+        assert "assert_allclose" in warnings[0]
+
+
+class TestIssue1050MoreForms:
+    """#1050 の修正で一緒に見るようにした形。"""
+
+    def test_math_isclose_rel_tol_flagged(self):
+        d = _diff(
+            "tests/scripts/test_t.py",
+            "    assert math.isclose(a, b, rel_tol=1e-9)",
+            "    assert math.isclose(a, b, rel_tol=1e-3)",
+        )
+        assert len(MOD.check_diff(d)) == 1
+
+    def test_allclose_without_assert_keyword_flagged(self):
+        d = _diff(
+            "src/python/tests/test_x.py",
+            "    ok = torch.allclose(a, b, atol=1e-6)",
+            "    ok = torch.allclose(a, b, atol=1e-3)",
+        )
+        assert len(MOD.check_diff(d)) == 1
+
+    def test_fewer_decimal_flagged(self):
+        d = _diff(
+            "src/python/tests/test_x.py",
+            "    np.testing.assert_array_almost_equal(a, b, decimal=6)",
+            "    np.testing.assert_array_almost_equal(a, b, decimal=2)",
+        )
+        assert len(MOD.check_diff(d)) == 1
+
+    def test_dict_tolerance_flagged(self):
+        d = _diff(
+            "src/python/tests/test_spline.py",
+            '    tol = {"rtol": 1e-6, "atol": 1e-6}',
+            '    tol = {"rtol": 1e-6, "atol": 1e-3}',
+        )
+        assert len(MOD.check_diff(d)) == 1
+
+    def test_assert_less_positional_flagged(self):
+        d = _diff(
+            "src/python/tests/test_x.py",
+            "        self.assertLess(err, 1e-6)",
+            "        self.assertLess(err, 1e-2)",
+        )
+        assert len(MOD.check_diff(d)) == 1
+
+    def test_assert_greater_positional_flagged(self):
+        d = _diff(
+            "src/python/tests/test_x.py",
+            "        self.assertGreater(snr, 50)",
+            "        self.assertGreater(snr, 5)",
+        )
+        assert len(MOD.check_diff(d)) == 1
+
+    def test_min_threshold_constant_lowered_flagged(self):
+        d = _diff(
+            "src/python/tests/test_pqmf.py",
+            "MIN_SNR_DB: float = 60.0",
+            "MIN_SNR_DB: float = 5.0",
+        )
+        assert len(MOD.check_diff(d)) == 1
+
+    def test_private_atol_constant_flagged(self):
+        d = _diff(
+            "src/python/tests/test_x.py",
+            "_ATOL_FP16 = 1e-3",
+            "_ATOL_FP16 = 5e-2",
+        )
+        assert len(MOD.check_diff(d)) == 1
+
+    def test_justification_on_kwarg_line_passes(self):
+        d = _hunk(
+            "src/python/tests/test_export_onnx.py",
+            "     np.testing.assert_allclose(",
+            "         onnx_out,",
+            "-        atol=1e-4,",
+            "+        atol=1e-3,  # threshold-relaxed: FP16 export, reference ORT run measures 6e-4",
+            "     )",
+        )
+        assert MOD.check_diff(d) == []
+
+    def test_justification_two_lines_above_ignores_removed_lines(self):
+        """2 行の窓は削除行を数えない (docstring の通り)。"""
+        d = _hunk(
+            "src/python/tests/test_x.py",
+            "+    # threshold-relaxed: reference impl comparison in PR #999 gives 1e-3",
+            "-    np.testing.assert_allclose(a, b, atol=1e-6)",
+            "-    np.testing.assert_allclose(c, d, atol=1e-6)",
+            "+    np.testing.assert_allclose(a, b, atol=1e-3)",
+            "+    np.testing.assert_allclose(c, d, atol=1e-6)",
+        )
+        assert MOD.check_diff(d) == []
+
+
+class TestIssue1050NotFlagged:
+    def test_allclose_tightening_ok(self):
+        d = _diff(
+            "src/python/tests/test_x.py",
+            "    np.testing.assert_allclose(out, ref, atol=1e-2)",
+            "    np.testing.assert_allclose(out, ref, atol=1e-6)",
+        )
+        assert MOD.check_diff(d) == []
+
+    def test_tolerance_constant_tightening_ok(self):
+        d = _diff(
+            "src/python_run/tests/test_phoneme_timing_parity.py",
+            "TOLERANCE_MS = 1.0",
+            "TOLERANCE_MS = 1e-6",
+        )
+        assert MOD.check_diff(d) == []
+
+    def test_standalone_atol_tightening_ok(self):
+        d = _hunk(
+            "src/python/tests/test_export_onnx.py",
+            "     np.testing.assert_allclose(",
+            "-        atol=1e-1,",
+            "+        atol=1e-4,",
+            "     )",
+        )
+        assert MOD.check_diff(d) == []
+
+    def test_non_threshold_constant_ignored(self):
+        """閾値の語を含まない定数 (サンプルレート等) は比べない。"""
+        d = _diff(
+            "src/python_run/tests/test_voice_timing.py",
+            "SAMPLE_RATE = 22050",
+            "SAMPLE_RATE = 16000",
+        )
+        assert MOD.check_diff(d) == []
+
+    def test_direction_ambiguous_threshold_constant_ignored(self):
+        """向きが名前から決まらない ``*_THRESHOLD`` は誤検出しない。"""
+        d = _diff(
+            "docker/webui/test_app.py",
+            "_SHORT_TEXT_THRESHOLD: int = 10  # fallback",
+            "_SHORT_TEXT_THRESHOLD: int = 5  # fallback",
+        )
+        assert MOD.check_diff(d) == []
+
+    def test_message_only_change_ok(self):
+        d = _diff(
+            "src/python/tests/test_pqmf.py",
+            '    assert snr_db > 50, "too noisy"',
+            '    assert snr_db > 50, f"SNR {snr_db} dB is below 5 dB"',
+        )
+        assert MOD.check_diff(d) == []
+        assert MOD.check_diff_warnings(d) == []
+
+    def test_assert_rewrite_does_not_warn(self):
+        """書き換え (削除数 == 追加数) は削除の警告を出さない。"""
+        d = _diff(
+            "src/python/tests/test_x.py",
+            "    assert len(items) > 3",
+            "    assert result.status == 'ok'",
+        )
+        assert MOD.check_diff_warnings(d) == []
+
+    def test_non_test_file_allclose_ignored(self):
+        d = _diff(
+            "src/python/piper_train/vits/models.py",
+            "    np.testing.assert_allclose(out, ref, atol=1e-6)",
+            "    np.testing.assert_allclose(out, ref, atol=1e-2)",
+        )
+        assert MOD.check_diff(d) == []
+        assert MOD.check_diff_warnings(d) == []
+
+    def test_hash_inside_string_is_not_a_comment(self):
+        """文字列中の ``#`` で行を切らない (切ると対が崩れる)。"""
+        d = _diff(
+            "src/python/tests/test_x.py",
+            '    assert err("#1") < 1e-6',
+            '    assert err("#1") < 1e-2',
+        )
+        assert len(MOD.check_diff(d)) == 1
+
+
+class TestOneToOnePairing:
+    def test_moved_assertions_of_different_tests_not_paired(self):
+        """別々の assert を移しただけの hunk を緩和と取り違えない (#338 の誤検出)。"""
+        d = _hunk(
+            "src/python/tests/test_performance.py",
+            '-        assert avg_time < 0.1, f"Short text too slow: {avg_time:.3f}s"',
+            '-        assert avg_time < 0.5, f"Medium text too slow: {avg_time:.3f}s"',
+            '-        assert avg_time < 2.0, f"Long text too slow: {avg_time:.3f}s"',
+            '+    assert avg_time < 0.1, f"Short text too slow: {avg_time:.3f}s"',
+            '+    assert avg_time < 0.5, f"Medium text too slow: {avg_time:.3f}s"',
+            '+    assert avg_time < 2.0, f"Long text too slow: {avg_time:.3f}s"',
+        )
+        assert MOD.check_diff(d) == []
+
+    def test_one_of_several_relaxed_still_flagged(self):
+        d = _hunk(
+            "src/python/tests/test_performance.py",
+            "-    assert avg_time < 0.1",
+            "-    assert avg_time < 0.5",
+            "+    assert avg_time < 0.1",
+            "+    assert avg_time < 5.0",
+        )
+        v = MOD.check_diff(d)
+        assert len(v) == 1
+        assert "< 5.0" in v[0]
+
+
+class TestDeletedFile:
+    def test_deleted_file_attributed_to_its_own_path(self):
+        """``+++ /dev/null`` の削除行を前のファイルに帰属させない。"""
+        d = (
+            "diff --git a/tests/scripts/test_first.py b/tests/scripts/test_first.py\n"
+            "--- a/tests/scripts/test_first.py\n"
+            "+++ b/tests/scripts/test_first.py\n"
+            "@@ -1,2 +1,3 @@\n"
+            "+def helper():\n"
+            " def test_a():\n"
+            "diff --git a/src/python/tests/test_gone.py b/src/python/tests/test_gone.py\n"
+            "deleted file mode 100644\n"
+            "--- a/src/python/tests/test_gone.py\n"
+            "+++ /dev/null\n"
+            "@@ -1,2 +0,0 @@\n"
+            "-def test_gone():\n"
+            "-    assert snr > 50\n"
+        )
+        assert MOD.check_diff(d) == []
+        warnings = MOD.check_diff_warnings(d)
+        assert len(warnings) == 1
+        assert "test_gone.py" in warnings[0]
+        assert "test_first.py" not in warnings[0]
+
+
+class TestHunkBodyLooksLikeHeader:
+    def test_removed_line_starting_with_dashes_is_not_a_header(self):
+        """hunk 内の ``--- `` 行 (``-- `` の削除) をファイル見出しと取り違えない。"""
+        d = _hunk(
+            "src/python/tests/test_x.py",
+            '-- ""',
+            "-    assert err < 1e-6",
+            "+    assert err < 1e-2",
+        ).replace('-- ""', '--- ""')
+        v = MOD.check_diff(d)
+        assert len(v) == 1
+        assert "test_x.py" in v[0]
+
+
 class TestMultiFileDiff:
     def test_violation_attributed_to_correct_file(self):
         """複数ファイル diff で前ファイルの hunk が次ファイルへ漏れない。
@@ -230,6 +546,18 @@ class TestDiffSource:
         assert MOD.main([]) == 0  # nothing staged
         assert MOD.main(["--base", base]) == 1
         assert "test_snr.py" in capsys.readouterr().out
+
+    def test_removed_assert_warns_and_exits_zero(self, repo: Path, capsys):
+        """assert の削除は警告を出すが exit 0 (エラーにはしない)。"""
+        base = _git(repo, "rev-parse", "HEAD")
+        (repo / "tests" / "test_snr.py").write_text(
+            "def test_snr():\n    pass\n", encoding="utf-8"
+        )
+        _git(repo, "commit", "-q", "-am", "drop assert")
+        assert MOD.main(["--base", base]) == 0
+        out = capsys.readouterr()
+        assert "assert snr_db > 50" in out.out + out.err
+        assert "warning" in (out.out + out.err).lower()
 
     def test_unknown_base_fails_instead_of_passing(self, repo: Path, capsys):
         """git diff が失敗したら空の差分として通さない。"""

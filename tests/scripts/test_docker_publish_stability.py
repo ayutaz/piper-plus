@@ -10,6 +10,12 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
+GHCR_PUBLISH_GATE = "env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request'"
+GHCR_PUSH_EXPRESSION = f"${{{{ {GHCR_PUBLISH_GATE} }}}}"
+GHCR_MARKER_EXPRESSION = (
+    "${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' || "
+    "!startsWith(github.event.head_commit.message, '[no dev image publish] ') }}"
+)
 
 
 def load(name):
@@ -45,6 +51,40 @@ def test_root_release_does_not_rebuild_the_docker_release_again():
     data = workflow()
     triggers = data.get("on", data.get(True))
     assert triggers["push"]["tags"] == ["docker-v*"]
+
+
+def test_dev_publish_marker_gates_every_ghcr_login_and_push():
+    data = workflow()
+    assert data["env"]["PUBLISH_TO_GHCR"] == GHCR_MARKER_EXPRESSION
+
+    ghcr_logins = []
+    build_steps = []
+    for job in data["jobs"].values():
+        for step in job["steps"]:
+            if step.get("uses", "").startswith("docker/login-action@") and step.get(
+                "with", {}
+            ).get("registry") == "${{ env.REGISTRY }}":
+                ghcr_logins.append(step)
+            if step.get("uses", "").startswith("docker/build-push-action@"):
+                build_steps.append(step)
+
+    assert len(ghcr_logins) == 7
+    assert all(step["if"] == GHCR_PUBLISH_GATE for step in ghcr_logins)
+
+    # Every build whose push option is not the literal false is a publication
+    # candidate. Keep the assertion broad so a newly added candidate cannot
+    # silently bypass the marker by using a different expression.
+    publish_candidates = [
+        step for step in build_steps if step.get("with", {}).get("push") is not False
+    ]
+    assert len(publish_candidates) == 7
+    assert all(
+        step["with"]["push"] == GHCR_PUSH_EXPRESSION for step in publish_candidates
+    )
+    assert all(
+        "type=registry" not in str(step.get("with", {}).get("outputs", ""))
+        for step in build_steps
+    )
 
 
 @pytest.mark.parametrize("mutation", ["shared", "timeout", "fatal", "rebuild", "pr-export"])

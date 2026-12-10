@@ -111,11 +111,16 @@ cd src/python_run && uv run python -m pytest
 
 #### Relaxing a test threshold
 
-Before weakening a numeric threshold in a Python test (a smaller `>` floor, a
-larger `<` ceiling, a wider `abs=` / `rel=` / `atol=` / `rtol=` / `delta=`, or
-fewer `places=`), compare the measured value against a reference
-implementation or a first-principles bound. Then put the evidence on the
-assertion, or on one of the two lines above it:
+Before weakening a numeric threshold in a Python test, compare the measured
+value against a reference implementation or a first-principles bound. This
+covers a smaller `>` floor or a larger `<` ceiling (also in `assertLess` /
+`assertGreater`), a wider `abs=` / `rel=` / `atol=` / `rtol=` / `tol=` /
+`delta=` / `abs_tol=` / `rel_tol=` (in `pytest.approx`, `assert_allclose`,
+`assert_close`, `allclose`, `isclose`, on the same line or on a line of their
+own), fewer `places=` / `decimal=`, and an upper-case constant such as
+`TOLERANCE_MS`, `ATOL` or `MIN_SNR_DB`. Then put the evidence on the changed
+line, or on one of the two lines above it (for a keyword inside a multi-line
+call, on the keyword's line):
 
 ```python
 # threshold-relaxed: the reference implementation also measures 32 dB for 16 taps
@@ -124,7 +129,8 @@ assert snr_db > 30
 
 `scripts/check_test_threshold_relaxation.py` fails a commit (pre-commit hook
 `test-threshold-relaxation`) and a pull request (`lint-gates.yml`)
-that relaxes a threshold without this comment. In PR #320 a filter bank's
+that relaxes a threshold without this comment. It also warns, without
+failing, when a change removes assertions and adds fewer back. In PR #320 a filter bank's
 acceptance criterion was relaxed from -90 dB to > 5 dB to match a buggy
 measurement, and the bug shipped in every MB-iSTFT model for 15 months.
 

@@ -34,7 +34,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # The repository variable is the maintainer-controlled, exact
+        # merge-SHA allowlist. It is never read from the PR checkout. Any
+        # missing/mismatched value keeps the native three-axis matrix.
+        os: >-
+          ${{ fromJSON(
+            github.event_name == 'pull_request' &&
+            github.event.pull_request.base.ref == 'dev' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            contains(format(',{0},', vars.CIRCLECI_TRUSTED_MERGE_SHAS), format(',{0},', github.sha)) &&
+            '["windows-latest","macos-latest"]' ||
+            '["ubuntu-latest","windows-latest","macos-latest"]'
+          ) }}
     env:
       PYTHONUTF8: '1'
     steps:
@@ -48,13 +59,14 @@ jobs:
             src/python/pyproject.toml
             src/python/g2p/pyproject.toml
             src/python_run/pyproject.toml
+            scripts/requirements_scripts_tests.txt
 
       - name: Install dependencies
         # The training extras (torch) are not needed: the tests that use
         # them skip without it.
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e "src/python/g2p[all]" -e "src/python[test,inference]" -e src/python_run PyYAML requests onnx packaging huggingface-hub markdown-it-py nbformat
+          python -m pip install -r scripts/requirements_scripts_tests.txt
 
       - name: Run tests/scripts
         # pytest.ini's addopts add coverage flags for src/python; tests/scripts
