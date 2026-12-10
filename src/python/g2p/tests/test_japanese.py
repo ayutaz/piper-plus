@@ -1,5 +1,7 @@
 """Tests for piper_plus_g2p.japanese — JapanesePhonemizer."""
 
+from unittest.mock import patch
+
 from tests.conftest import requires_ja
 
 
@@ -210,6 +212,33 @@ class TestPhonemizerCache:
         p.phonemize("こんにちは")
         info = _phonemize_core_cached.cache_info()
         assert info.hits >= 1
+
+
+@requires_ja
+class TestNaniPredictor:
+    def test_extract_fullcontext_disables_onnx_nani_predictor(self):
+        """The Python training path must not invoke post9's ONNX 「何」 predictor."""
+        from piper_plus_g2p import japanese
+
+        japanese.clear_phonemize_cache()
+        with patch.object(
+            japanese.pyopenjtalk, "extract_fullcontext", return_value=[]
+        ) as extract:
+            assert japanese.JapanesePhonemizer().phonemize("何") == []
+        extract.assert_called_once_with("何", predict_nani=False)
+
+    def test_upstream_pyopenjtalk_signature_remains_supported(self):
+        """The old upstream package has no predictor keyword at all."""
+        from piper_plus_g2p import japanese
+
+        class LegacyPyOpenJTalk:
+            @staticmethod
+            def extract_fullcontext(text):
+                return []
+
+        with patch.object(japanese, "pyopenjtalk", LegacyPyOpenJTalk):
+            japanese.clear_phonemize_cache()
+            assert japanese.JapanesePhonemizer().phonemize("何") == []
 
 
 @requires_ja

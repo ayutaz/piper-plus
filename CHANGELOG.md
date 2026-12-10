@@ -50,6 +50,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Python Japanese G2P/runtime (#1075): pin the Python metadata, runtime
+  requirements, HF Space requirements, and CI installs to
+  `pyopenjtalk-plus==0.4.1.post9`. Both canonical Japanese paths pass
+  `predict_nani=False`, disabling only the optional ONNX-based 「何」 reading
+  predictor while leaving ONNX TTS inference unchanged; legacy upstream
+  pyopenjtalk call signatures remain supported.
 - CI (CircleCI phase-1 simulation): add a default-off local routing policy that selects CircleCI only for a fresh exact same-repository PR result with complete zero-failure JUnit scope; every missing, stale, failed, cancelled, or mismatched result falls back to the existing GitHub Linux scripts-tests lane. No live gate routing or runner reduction is enabled.
 - CI (CircleCI receipt adapter, #1156): add a non-wired typed adapter that reuses the fixed App verifier, binds the exact GitHub PR tuple and protected config, and requires bounded non-empty per-job test results with no failures. Historical or malformed evidence is rejected; no credentials, trigger, required-status, or live cutover is added.
 - CircleCI pilot shadow preparation: add a read-only, fail-closed verifier for
