@@ -58,17 +58,22 @@
 
 ### 主な保護対象 (guard-bash.sh)
 
-- `git push --force` to main/master
-- `git commit --no-verify` (CLAUDE.md 禁止)
+- 保護ブランチ (main / master / dev) への force push (`--force` / `-f` / `--force-with-lease` / `+` 付きの refspec、`HEAD:dev` や `refs/heads/dev` の形を含む)、保護ブランチを消す push (`--delete` / `:dev`)、`git push --mirror`
+- 素の `git push` (refspec なし) で、upstream が `origin/<同じ名前>` でないもの。worktree のブランチは `origin/dev` を追跡していることがあるため。`git push -u origin HEAD:refs/heads/<branch>` を案内します
+- `git commit --no-verify` / `-n` (CLAUDE.md 禁止)、`git push --no-verify`、`git -c core.hooksPath=…` / `git config core.hooksPath …`
 - `git commit --no-gpg-sign` (CLAUDE.md 禁止)
 - `git reset --hard origin/main|master`
-- `rm -rf /data/piper/output-*` / `rm -rf /data/piper/dataset-*` (学習データ保護)
+- `rm` で `/data/piper/output-*` / `/data/piper/dataset-*` やその親を消すもの、`find … -delete` (学習データ保護)。`cd` のあとの相対パス、`sudo`、`ssh` 先、`python -c` の文字列の中の `rm` も止めます
 - `epoch=*.ckpt` / `checkpoints/` の削除 (チェックポイント保護)
 - `npm publish` (リリースワークフロー経由を強制)
-- `git push` の hook bypass フラグ / main・master への `--force-with-lease` push
-- `gh pr create` の直接実行 (`/create-pr` skill 内からの実行のみ許可)
+- `gh pr create` / `gh pr new` / `gh api repos/{o}/{r}/pulls` への POST / GraphQL の `createPullRequest` (`/create-pr` skill 内からの実行のみ許可)。skill の中かどうかは transcript で判定し、teammate のメッセージ (`isSidechain=true` + `agentId`) と task-notification (`origin.kind=task-notification`) だけを利用者の新しい入力と数えません。本文のタグだけでは除外しません
 
-`echo`/`printf`/`cat`/`tee` で始まるコマンドは false-positive 防止のためチェックをスキップします (例: `echo 'git push --force main'` のようなデモ・テスト)。
+判定は部分文字列ではなく、コマンドを shell と同じように区切って (`;` `&&` `||` `|` `&` 改行 `(` `)` `$( )`、前に付く `VAR=value` や `env` / `command` / `sudo`) から、コマンド名と引数の位置で行います。そのため次のものは止めません。
+
+- 引用符の中身や `-m` の引数 (`git commit -m "...--no-verify..."`)、heredoc の本文、`echo` / `grep` などの引数に出てくるだけの文字列
+- 名前に main を含むだけのブランチ (`feat/maintenance-fix`、`feat/domain-x`)
+
+逆に、`echo x && git push --force origin main` のように前に `echo` があっても、後ろのコマンドは検査します。`bash -c '…'` / `sh -c` / `eval` / `ssh host '…'` の文字列、shell や `ssh` に渡す heredoc、`echo … | bash` は、中身をもう一度同じように解析します。振る舞いのテストは `.claude/hooks/test-guard-bash.sh` で、pre-commit の `guard-bash-behaviour` (CI では `pre-commit.yml`) から実行されます。
 
 ## Skills (手動起動)
 
@@ -139,6 +144,14 @@ push → `.github/pull_request_template.md` 準拠の PR 本文で PR 作成 →
 
 既存 PR の CI checks (`gh pr checks --json name,state,bucket,...`) と未解決 review thread を 1 回集計する standalone skill。 継続監視は `/loop /watch-pr <PR>`。 `/check-review-backlog` は全 open PR の未解決 thread を日数で絞って表示します (read-only)。
 
+### CircleCI Linux pilot (opt-in)
+
+GitHub Actions の required gate が正本です。CircleCI は
+[`docs/ci/circleci-pilot.md`](../docs/ci/circleci-pilot.md) の手順で、ユーザーが
+明示的に `run_circleci_pilot=true` を指定した時だけ `tests/scripts` を比較します。
+`/create-pr`、`/watch-pr`、`/watch-ci-patterns` は CircleCI を自動起動せず、CircleCI
+の成功を Actions の required status や review/approve 判定に使いません。
+
 ### その他の skill
 
 | skill | 用途 |
@@ -160,6 +173,10 @@ git hook 側の gate は `.pre-commit-config.yaml` に集約されています (
 | push 時 (`stages: [pre-push]`) | `pre-commit install --hook-type pre-push` (opt-in) | `pre-push-contract-gates` (loanword / PUA / language parity / CHANGELOG unreleased の 4 script を full-repo で実行)、 mypy-g2p、 cargo-clippy、 dotnet-format、 golangci-lint、 markdownlint-cli2、 codespell、 gitleaks、 hadolint、 editorconfig-checker |
 
 個々の hook の trigger 条件 (`files:` / `stages:`) は `.pre-commit-config.yaml` の各 entry が正です。 CI 側では `.github/workflows/pre-commit.yml` が commit 段と pre-push 段 (`--hook-stage pre-push`) の hook を PR で実行し、 `lint-gates.yml` が contract gate 等を別 step で実行します。
+
+CircleCI pilot の構文・実行条件・rollback は
+[`docs/ci/circleci-pilot.md`](../docs/ci/circleci-pilot.md) に集約します。pilot は
+default-off で、Actions の coverage や required contexts を減らしません。
 
 ## 依存
 
@@ -201,7 +218,8 @@ bash: $'\r': command not found
 
 ```bash
 # guard-bash: 危険コマンドが正しくブロックされるか
-echo '{"tool_input":{"command":"git push --force main"}}' | bash .claude/hooks/guard-bash.sh
+echo '{"tool_input":{"command":"git push --force origin main"}}' | bash .claude/hooks/guard-bash.sh
+bash .claude/hooks/test-guard-bash.sh   # 判定の振る舞いテスト一式
 
 # prompt-guard: キーワードがリマインダーを生成するか
 echo '{"prompt":"PR を作成してください"}' | bash .claude/hooks/prompt-guard.sh

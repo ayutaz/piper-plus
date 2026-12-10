@@ -1,0 +1,83 @@
+window,workflow_id,workflow_name,job_count,runner_jobs,unknown_runner_jobs,success,failure,cancelled,skipped,unfinished,runtime_mean_seconds,runtime_p50_seconds,runtime_p95_seconds,queue_proxy_mean_seconds,queue_proxy_p50_seconds,queue_proxy_p95_seconds
+7d-sampled,247988920,rust-tests,21,16,5,12,0,9,0,0,274.812,205.5,562.25,9564.5,9520.0,10276.75
+7d-sampled,254666741,G2P Python CI,19,1,18,1,0,17,1,0,31.0,31.0,31.0,9792.0,9792.0,9792.0
+7d-sampled,256052233,Release Shared Library,13,7,6,7,0,0,6,0,158.143,88.0,301.0,1242.714,520.0,4329.0
+7d-sampled,175871512,python-tests,12,0,12,0,0,12,0,0,,,,,,
+7d-sampled,177221284,Docker Build and Push,11,0,11,0,0,11,0,0,,,,,,
+7d-sampled,249081488,Go CI,11,11,0,11,0,0,0,0,112.727,82.0,302.5,8780.273,8988.0,9629.5
+7d-sampled,254780255,G2P Rust CI,10,9,1,9,0,0,0,1,134.0,123.0,207.2,9094.556,9211.0,9698.0
+7d-sampled,272536303,Kotlin G2P CI,10,6,4,6,0,4,0,0,102.0,100.5,108.5,8797.167,8778.0,9163.0
+7d-sampled,271060452,PUA Consistency Gate,10,5,5,5,0,5,0,0,19.0,18.0,24.8,8846.8,8429.0,9882.0
+7d-sampled,275443881,Parity Hub,9,5,4,5,0,4,0,0,11.0,9.0,16.6,5584.4,5600.0,5629.0
+7d-sampled,274164015,Release Artifact Verification,9,1,8,1,0,0,8,0,11.0,11.0,11.0,8569.0,8569.0,8569.0
+7d-sampled,275978274,mutation-testing,9,9,0,7,1,1,0,0,1546.111,441.0,6229.2,3.444,3.0,4.6
+7d-sampled,381653630,Public Base Runtime Verification,8,2,6,1,1,6,0,0,25.5,25.5,36.75,3729.0,3729.0,5503.8
+7d-sampled,279238295,CLI Help Extract,7,2,5,2,0,5,0,0,123.0,123.0,129.3,9801.5,9801.5,10044.95
+7d-sampled,385793659,Python license and wheel consumers,7,0,7,0,0,7,0,0,,,,,,
+7d-sampled,277743606,Trivy Container Scan,7,6,1,6,0,0,1,0,416.0,366.5,816.0,9206.833,9250.0,9768.25
+7d-sampled,397809437,PyPI Stub (piper-tts-plus),6,1,5,1,0,5,0,0,29.0,29.0,29.0,9028.0,9028.0,9028.0
+7d-sampled,191347557,,5,3,2,1,2,0,2,0,79.333,108.0,118.8,707.667,620.0,868.4
+7d-sampled,275852582,Bundle size gate,5,1,4,1,0,4,0,0,14.0,14.0,14.0,8433.0,8433.0,8433.0
+7d-sampled,176779034,C++ Tests,5,3,2,3,0,0,2,0,190.333,16.0,488.5,6587.333,9738.0,9757.8
+7d-sampled,275031052,Integration Tests (Issue #426),5,1,4,1,0,4,0,0,67.0,67.0,67.0,9073.0,9073.0,9073.0
+7d-sampled,272396393,ZH-EN Loanword Sync Gate,5,5,0,5,0,0,0,0,15.8,14.0,23.8,8158.6,8042.0,8526.4
+7d-sampled,248045960,Android Build,4,3,1,3,0,1,0,0,103.667,105.0,109.5,8188.667,8216.0,8310.5
+7d-sampled,247281334,C# CI,4,4,0,4,0,0,0,0,199.25,185.5,255.1,7148.0,9171.5,9971.8
+7d-sampled,385403846,CLI and Python consumer contracts,4,1,3,1,0,3,0,0,163.0,163.0,163.0,5365.0,5365.0,5365.0
+7d-sampled,272536302,Release Kotlin G2P (Maven Central),4,3,1,3,0,1,0,0,96.333,95.0,102.2,8549.667,8459.0,8703.8
+7d-sampled,288297883,Swedish LID Sync Gate,4,4,0,4,0,0,0,0,11.5,11.0,14.4,9555.0,9556.5,10047.2
+7d-sampled,275403158,Dictionary Consistency Gate,3,3,0,3,0,0,0,0,15.667,18.0,18.0,8908.667,8637.0,9726.0
+7d-sampled,275040068,Extended contract gates,3,0,3,0,0,3,0,0,,,,,,
+7d-sampled,275852579,Fuzz Smoke,3,3,0,3,0,0,0,0,113.667,131.0,177.8,9256.667,9105.0,9854.7
+7d-sampled,277987626,License Compliance Check,3,3,0,3,0,0,0,0,61.0,42.0,128.4,1042.333,777.0,1589.7
+7d-sampled,395447868,Scripts Tests,3,3,0,3,0,0,0,0,132.0,111.0,173.1,5112.0,5235.0,5248.5
+7d-sampled,273684071,public-api-diff,3,3,0,3,0,0,0,0,92.333,49.0,179.5,8641.667,8396.0,9134.9
+7d-sampled,278655396,Audio MOS Proxy,2,1,1,1,0,0,1,0,12.0,12.0,12.0,8444.0,8444.0,8444.0
+7d-sampled,273058203,CodeQL,2,0,2,0,0,2,0,0,,,,,,
+7d-sampled,178452469,Deploy WebAssembly Demo to GitHub Pages,2,0,2,0,0,0,2,0,,,,,,
+7d-sampled,177221281,Docker Tests,2,2,0,2,0,0,0,0,228.0,228.0,256.8,1993.5,1993.5,2388.15
+7d-sampled,443507093,Experimental InstaBox CI benchmark,2,2,0,2,0,0,0,0,364.0,364.0,385.6,7.5,7.5,10.65
+7d-sampled,273058204,Phoneme Timing Parity,2,2,0,2,0,0,0,0,16.0,16.0,24.1,9072.5,9072.5,9395.15
+7d-sampled,279306269,Rekor Verify,2,1,1,1,0,0,1,0,146.0,146.0,146.0,2.0,2.0,2.0
+7d-sampled,272124581,Swift G2P CI,2,2,0,2,0,0,0,0,247.0,247.0,435.1,30.0,30.0,36.3
+7d-sampled,174262002,Test ARM64 TTS,2,0,2,0,0,2,0,0,,,,,,
+7d-sampled,273677236,sbom,2,0,2,0,0,2,0,0,,,,,,
+7d-sampled,279238294,Action SHA Drift Detector,1,1,0,1,0,0,0,0,14.0,14.0,14.0,3.0,3.0,3.0
+7d-sampled,275852580,C++ ABI Compliance Check,1,1,0,1,0,0,0,0,270.0,270.0,270.0,5607.0,5607.0,5607.0
+7d-sampled,255915980,C++ Lint,1,1,0,1,0,0,0,0,12.0,12.0,12.0,5738.0,5738.0,5738.0
+7d-sampled,279180276,CI Observability Snapshot,1,1,0,1,0,0,0,0,33.0,33.0,33.0,3.0,3.0,3.0
+7d-sampled,378187707,CSharp deleted working directory regression,1,1,0,1,0,0,0,0,79.0,79.0,79.0,9339.0,9339.0,9339.0
+7d-sampled,312111033,Co-install Smoke (piper-tts + piper-plus),1,1,0,1,0,0,0,0,29.0,29.0,29.0,8357.0,8357.0,8357.0
+7d-sampled,274164077,Dependabot Updates,1,1,0,1,0,0,0,0,1971.0,1971.0,1971.0,1100.0,1100.0,1100.0
+7d-sampled,254252029,Dependency Graph,1,1,0,1,0,0,0,0,50.0,50.0,50.0,5763.0,5763.0,5763.0
+7d-sampled,178313215,Deploy to Hugging Face Spaces,1,1,0,0,1,0,0,0,28.0,28.0,28.0,1149.0,1149.0,1149.0
+7d-sampled,274188662,Docker Build Validate,1,1,0,1,0,0,0,0,28.0,28.0,28.0,9013.0,9013.0,9013.0
+7d-sampled,275031051,E2E Issue #426 (speaker_embedding),1,0,1,0,0,1,0,0,,,,,,
+7d-sampled,254780254,G2P Cross-Platform Consistency,1,1,0,1,0,0,0,0,128.0,128.0,128.0,5710.0,5710.0,5710.0
+7d-sampled,396012469,Lint and gates,1,0,1,0,0,1,0,0,,,,,,
+7d-sampled,376149101,Linux ARMv7 release verification,1,1,0,0,0,1,0,0,608.0,608.0,608.0,9729.0,9729.0,9729.0
+7d-sampled,275852578,Memory regression (per-language),1,0,1,0,0,1,0,0,,,,,,
+7d-sampled,278660837,Model Card Generation,1,1,0,1,0,0,0,0,10.0,10.0,10.0,5436.0,5436.0,5436.0
+7d-sampled,275769940,OpenSSF Scorecard,1,1,0,1,0,0,0,0,82.0,82.0,82.0,5329.0,5329.0,5329.0
+7d-sampled,396012461,PR metadata,1,0,1,0,0,1,0,0,,,,,,
+7d-sampled,273123320,Pre-commit,1,0,1,0,0,1,0,0,,,,,,
+7d-sampled,378253605,Public Docker release consumer,1,0,1,0,0,0,1,0,,,,,,
+7d-sampled,275852585,Python Doctest,1,1,0,1,0,0,0,0,62.0,62.0,62.0,9272.0,9272.0,9272.0
+7d-sampled,275761416,RTF Regression,1,0,1,0,0,1,0,0,,,,,,
+7d-sampled,275761489,Release Drafter,1,1,0,1,0,0,0,0,20.0,20.0,20.0,5702.0,5702.0,5702.0
+7d-sampled,278652664,Required Status Check Gate,1,0,1,0,0,0,1,0,,,,,,
+7d-sampled,279180277,Rust miri nightly,1,1,0,1,0,0,0,0,305.0,305.0,305.0,3.0,3.0,3.0
+7d-sampled,278015619,Security Issue Routing,1,0,1,0,0,0,1,0,,,,,,
+7d-sampled,174317944,Test ARM64 Multilingual TTS,1,1,0,1,0,0,0,0,179.0,179.0,179.0,116.0,116.0,116.0
+7d-sampled,247760072,Test HF Space Build,1,1,0,1,0,0,0,0,101.0,101.0,101.0,5548.0,5548.0,5548.0
+7d-sampled,178452028,Test WebAssembly,1,1,0,1,0,0,0,0,74.0,74.0,74.0,8165.0,8165.0,8165.0
+7d-sampled,445033166,Training Smoke,1,1,0,1,0,0,0,0,113.0,113.0,113.0,7535.0,7535.0,7535.0
+7d-sampled,445026092,Training package (piper-train wheel),1,1,0,1,0,0,0,0,46.0,46.0,46.0,4238.0,4238.0,4238.0
+7d-sampled,381650412,Tsukuyomi Publication Preparation,1,1,0,1,0,0,0,0,20.0,20.0,20.0,9199.0,9199.0,9199.0
+7d-sampled,279180278,Typosquatting Watch,1,1,0,1,0,0,0,0,21.0,21.0,21.0,4.0,4.0,4.0
+7d-sampled,295156224,Windows C++ E2E (real tsukuyomi model),1,1,0,1,0,0,0,0,218.0,218.0,218.0,2.0,2.0,2.0
+7d-sampled,273103525,Wyoming Protocol Smoke Test,1,0,1,0,0,1,0,0,,,,,,
+7d-sampled,273684076,clang-tidy,1,1,0,1,0,0,0,0,102.0,102.0,102.0,6135.0,6135.0,6135.0
+7d-sampled,273684072,cppcheck,1,1,0,1,0,0,0,0,324.0,324.0,324.0,5521.0,5521.0,5521.0
+7d-sampled,279869674,python-inference-distroless-trial,1,0,1,0,0,1,0,0,,,,,,
+7d-sampled,278015620,stale-issue-pr,1,1,0,1,0,0,0,0,8.0,8.0,8.0,3.0,3.0,3.0
