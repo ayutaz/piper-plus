@@ -134,6 +134,19 @@ failing, when a change removes assertions and adds fewer back. In PR #320 a filt
 acceptance criterion was relaxed from -90 dB to > 5 dB to match a buggy
 measurement, and the bug shipped in every MB-iSTFT model for 15 months.
 
+An assertion-removal warning is a review signal, not automatic proof of a
+regression. For a file that remains, the reviewer must classify the removal:
+an assertion moved or consolidated elsewhere needs a replacement test or
+contract; a retired feature needs the production/docs change that explains
+the retirement; and a removal that leaves behavior untested is a real test
+loss and must be restored or explicitly justified with equivalent evidence.
+Whole-file deletion still needs the same replacement/retirement review, even
+though the current warning scan excludes it. The first-parent audit recorded
+20 warning commits in 969 commits on 2026-12-11; after whole-file deletions,
+15 commits remained, of which 13 had migration/consolidation/retirement
+evidence and 2 removed real coverage. This historical result does not grant
+future deletions an exemption.
+
 ### Rust
 
 ```bash

@@ -27,6 +27,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- CI threshold-review policy (#1119): assertion-removal warnings remain
+  non-failing, but reviewers must distinguish moved/consolidated assertions,
+  documented feature retirement, and genuine coverage loss. A 2026-12-11
+  first-parent audit of 969 commits found 20 warning commits; excluding
+  whole-file deletions left 15 retained-file commits (21 warning paths), with
+  2 genuine losses and 13 supported by migration, consolidation, or retirement
+  evidence.
+
 - Remove leftover eSpeak NG references that no code path used (#993): `scripts/test_japanese_tts.py` no longer sets `ESPEAK_DATA_PATH` from a `share/espeak-ng-data` directory, the HF Space no longer probes for `espeak_phonemizer` (the `ESPEAK_AVAILABLE` flag was never read), and the unused `test/configs/multilingual_test_config.json` (upstream voices with `"phonemizer": "espeak"`) is deleted. Comments that described an eSpeak fallback now describe the JA phonemizer fallback the code actually has. Model config `"espeak"` compatibility keys are unchanged.
 
 - Correct comments and docs that still described eSpeak as current (#1012): `training-guide.md` no longer calls the config's `espeak` key required (only `preprocess` writes it and no runtime reads it), `PiperConfig.PhonemeType` (C#) no longer says it defaults to espeak, the `[espeak_ng]` entry of `docs/spec/dictionary-versions.toml` describes what `jp_phoneme_map.py` actually writes, the C# CLI comment on `--espeak_data` no longer claims the C++ CLI has that option, the commented-out upstream `Phonemizer` enum is deleted from `piper_train/vits/config.py`, and the dummy config in `scripts/test_cli_ux.py` uses `phoneme_type: "multilingual"`. Behavior, the `--espeak_data` no-op option, the C# public API and the model config `"espeak"` key are unchanged.
