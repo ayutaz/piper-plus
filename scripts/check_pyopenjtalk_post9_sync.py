@@ -13,7 +13,6 @@ except ImportError:  # pragma: no cover - direct script execution
     from read_pyopenjtalk_locked_version import PACKAGE, read_locked_version
 
 
-PACKAGE = "pyopenjtalk-plus"
 WORKFLOWS = (".github/workflows/python-tests.yml", ".github/workflows/dev-build-all.yml")
 METADATA = (
     "pyproject.toml",

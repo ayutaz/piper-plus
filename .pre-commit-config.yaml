@@ -304,7 +304,7 @@ repos:
         name: pyopenjtalk post9 metadata, locks, and CI pins
         entry: uv run --no-sync python scripts/check_pyopenjtalk_post9_sync.py
         language: system
-        files: ^(uv\.lock|src/python/g2p/uv\.lock|environments/webui/uv\.lock|pyproject\.toml|src/python/pyproject\.toml|src/python/g2p/pyproject\.toml|src/python_run/requirements\.txt|huggingface-space/requirements\.txt|docs/spec/dictionary-versions\.toml|\.github/workflows/(python-tests|dev-build-all)\.yml|scripts/check_pyopenjtalk_post9_sync\.py|tests/scripts/test_check_pyopenjtalk_post9_sync\.py)$
+        files: ^(uv\.lock|src/python/g2p/uv\.lock|environments/webui/uv\.lock|pyproject\.toml|src/python/pyproject\.toml|src/python/g2p/pyproject\.toml|src/python_run/requirements\.txt|huggingface-space/requirements\.txt|docs/spec/dictionary-versions\.toml|\.github/workflows/(python-tests|dev-build-all)\.yml|scripts/(read_pyopenjtalk_locked_version|check_pyopenjtalk_post9_sync)\.py|tests/scripts/test_check_pyopenjtalk_post9_sync\.py)$
         pass_filenames: false
 
       # `exports["./wasm/*"]` は 3 箇所が揃って初めて出荷される — package.json の
