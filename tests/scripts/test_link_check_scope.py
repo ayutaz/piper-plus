@@ -84,16 +84,21 @@ def test_paths_round_trip_with_unicode_spaces_and_glob_characters(tmp_path):
     assert mod.changed_markdown(tmp_path, base, head) == [names[0]]
 
 
-def test_unsafe_newline_path_fails_closed(tmp_path):
+def test_unsafe_newline_path_fails_closed(tmp_path, monkeypatch):
     mod = _load()
-    _git(tmp_path, "init", "-q")
-    path = tmp_path / "line\nfeed.md"
-    path.write_text("[ok](other.md#ok)\n")
-    base = _commit(tmp_path, "base")
-    path.write_text("[changed](other.md#ok)\n")
-    head = _commit(tmp_path, "changed")
+
+    def fake_run(argv, **kwargs):
+        if argv[1] == "rev-parse":
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        if argv[1] in {"diff", "ls-files"}:
+            # Simulate real `git ... -z` bytes without asking Windows to create
+            # an invalid filename. The production _git_z validator still runs.
+            return subprocess.CompletedProcess(argv, 0, b"line\nfeed.md\0", b"")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
     try:
-        mod.changed_markdown(tmp_path, base, head)
+        mod.changed_markdown(tmp_path, "a" * 40, "b" * 40)
     except ValueError as exc:
         assert "newline-delimited" in str(exc)
     else:
