@@ -429,7 +429,23 @@ jobs:
     - name: Fail on tests skipped without an allowlist entry
       # pytest reports a skipped test as passing the job. See "Record skipped tests".
       shell: bash
-      run: python scripts/check_test_skips.py check --runtime python --platform "$RUNNER_OS" "$PIPER_PLUS_SKIP_LOG"
+      run: |
+        args=()
+        if [ "$RUNNER_OS" = "Linux" ] && { [ "\${{ matrix.python-version }}" = "3.11" ] || [ "\${{ matrix.python-version }}" = "3.12" ]; }; then
+          # g2pk2 must be exercised in its supported Ubuntu lanes. These are
+          # exact Korean test families, not a broad file/module exclusion.
+          args+=(
+            --forbid-skip 'src/python/g2p/tests/test_korean.py::*'
+            --forbid-skip 'src/python/g2p/tests/test_cross_platform.py::TestKOPhonemeFixtures::*'
+            --forbid-skip 'src/python/g2p/tests/test_custom_dict.py::TestKoreanIntegration::*'
+            --forbid-skip 'src/python/g2p/tests/test_e2e.py::TestKoreanE2E::*'
+            --forbid-skip 'src/python/g2p/tests/test_edge_cases.py::*_ko*'
+            --forbid-skip 'src/python/g2p/tests/test_language_code.py::TestLanguageCode::test_korean_language_code'
+            --forbid-skip 'src/python/g2p/tests/test_input_contract.py::*[[]ko-*'
+          )
+        fi
+        python scripts/check_test_skips.py check \
+          --runtime python --platform "$RUNNER_OS" "\${args[@]}" "$PIPER_PLUS_SKIP_LOG"
 
     - name: Upload test results
       if: always()

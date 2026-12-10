@@ -227,6 +227,7 @@ def check(
     skips: list[Skip],
     entries: list[dict],
     today: dt.date,
+    forbidden: list[str] | None = None,
 ) -> list[str]:
     problems = validate(entries)
     if problems:
@@ -239,6 +240,14 @@ def check(
                 "or extend the date with a new reason"
             )
     for skip in sorted(set(skips), key=lambda s: s.test):
+        if forbidden and any(
+            fnmatch.fnmatchcase(skip.test, pattern) for pattern in forbidden
+        ):
+            problems.append(
+                f"forbidden skip on this CI lane: {skip.test}"
+                + (f" ({skip.reason})" if skip.reason else "")
+            )
+            continue
         matching = [
             e
             for e in applicable
@@ -277,6 +286,12 @@ def main(argv: list[str] | None = None) -> int:
             # type=str.lower takes $RUNNER_OS (Linux, macOS, Windows) as is.
             p.add_argument("--platform", type=str.lower, choices=PLATFORMS, required=True)
             p.add_argument("--today", type=dt.date.fromisoformat, default=dt.date.today())
+            p.add_argument(
+                "--forbid-skip",
+                action="append",
+                default=[],
+                help="fail if a skip test ID matches this fnmatch pattern",
+            )
     sub.add_parser("validate")
     args = parser.parse_args(argv)
 
@@ -289,7 +304,14 @@ def main(argv: list[str] | None = None) -> int:
         problems = validate(entries)
     else:
         skips = read_skips(args.runtime, expand(args.files))
-        problems = check(args.runtime, args.platform, skips, entries, args.today)
+        problems = check(
+            args.runtime,
+            args.platform,
+            skips,
+            entries,
+            args.today,
+            args.forbid_skip,
+        )
         print(f"{len(skips)} skipped test result(s), {len(set(skips))} distinct")
     for problem in problems:
         print(f"::error::{problem}")

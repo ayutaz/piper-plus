@@ -207,6 +207,22 @@ def test_check_requires_matching_reason_pattern_for_wildcard():
     ) == []
 
 
+def test_forbidden_skip_pattern_fails_even_when_allowlisted():
+    entry = _entry(test="src/python/g2p/tests/test_korean.py::*")
+    problems = m.check(
+        "python",
+        "Linux",
+        [m.Skip("src/python/g2p/tests/test_korean.py::test", "g2pk2 missing")],
+        [entry],
+        TODAY,
+        ["src/python/g2p/tests/test_korean.py::*"],
+    )
+    assert problems == [
+        "forbidden skip on this CI lane: "
+        "src/python/g2p/tests/test_korean.py::test (g2pk2 missing)"
+    ]
+
+
 def test_check_fails_on_an_expired_tracked_entry_even_without_skips():
     entry = _entry(kind="tracked", expires="2026-10-24")
     problems = m.check("go", "linux", [], [entry], TODAY)
