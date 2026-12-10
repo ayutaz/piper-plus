@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import yaml
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "check_python_test_selection.py"
@@ -68,19 +70,19 @@ def test_selection_reads_only_real_pytest_argv_and_preserves_exclusions():
                 "steps": [
                     {
                         "run": (
-                            'echo "pytest tests/ -m \'fake\'"\n'
+                            "echo \"pytest tests/ -m 'fake'\"\n"
                             'echo -m pytest tests/ -m "fake-wrapper"\n'
                             'uv run printf pytest tests/ -m "fake-uv"\n'
                             '# pytest tests/ -m "comment"\n'
-                            'cd src/python\n'
+                            "cd src/python\n"
                             'pytest tests/ -m "unit" --ignore=tests/test_skip.py '
                             '--deselect tests/test_drop.py::test_one -k "not slow"\n'
                         )
-                    }
-                    ,{
+                    },
+                    {
                         "continue-on-error": True,
                         "run": 'cd src/python\npytest tests/ -m "not-counted"\n',
-                    }
+                    },
                 ]
             }
         }
@@ -131,7 +133,28 @@ def _skip_gate_run() -> str:
     )
 
 
+def _bash_executable() -> str:
+    """Use Git for Windows Bash, never the WSL launcher."""
+    if os.name != "nt":
+        bash = shutil.which("bash")
+        assert bash and Path(bash).is_file(), "Bash is required for this test"
+        return bash
+    candidates = []
+    for variable in ("ProgramW6432", "PROGRAMFILES", "ProgramFiles"):
+        root = os.environ.get(variable)
+        if root:
+            candidates.append(Path(root) / "Git" / "bin" / "bash.exe")
+    git = shutil.which("git.exe") or shutil.which("git")
+    if git:
+        candidates.append(Path(git).resolve().parent.parent / "bin" / "bash.exe")
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    raise AssertionError("Git for Windows Bash is required; refusing WSL bash")
+
+
 def _execute_skip_gate(tmp_path: Path, *, runner_os: str, python_version: str):
+    tmp_path.mkdir(parents=True, exist_ok=True)
     capture = tmp_path / "python-argv.txt"
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir(parents=True)
@@ -139,29 +162,38 @@ def _execute_skip_gate(tmp_path: Path, *, runner_os: str, python_version: str):
     fake_python.write_text(
         '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$PIPER_CAPTURE"\n',
         encoding="utf-8",
+        newline="\n",
     )
     fake_python.chmod(0o755)
-    command = _skip_gate_run().replace(
-        "${{ matrix.python-version }}", python_version
-    )
+    command = _skip_gate_run().replace("${{ matrix.python-version }}", python_version)
     environment = os.environ.copy()
     environment.update(
         {
-            "PATH": f"{fake_bin}:{environment['PATH']}",
-            "PIPER_CAPTURE": str(capture),
-            "PIPER_PLUS_SKIP_LOG": str(tmp_path / "pytest-skips.jsonl"),
+            "PIPER_CAPTURE": "python-argv.txt",
+            "PIPER_PLUS_SKIP_LOG": "pytest-skips.jsonl",
             "RUNNER_OS": runner_os,
         }
     )
+    shell_script = 'export PATH="$PWD/bin:$PATH"\n' + command
     result = subprocess.run(
-        ["bash", "-c", command],
-        cwd=REPO_ROOT,
+        # GitHub's `shell: bash` wrapper supplies -e -o pipefail, not -u.
+        # The Windows lane intentionally expands an empty args array.
+        [_bash_executable(), "-eo", "pipefail", "-c", shell_script],
+        cwd=tmp_path,
         env=environment,
         capture_output=True,
         text=True,
         check=False,
     )
     return result, capture.read_text(encoding="utf-8").splitlines()
+
+
+def test_bash_selection_returns_a_real_executable():
+    bash = _bash_executable()
+    assert Path(bash).is_file()
+    if os.name == "nt":
+        assert Path(bash).name.lower() == "bash.exe"
+        assert Path(bash).parent.name.lower() == "bin"
 
 
 def test_skip_gate_expands_matrix_condition_and_bash_array(tmp_path):
