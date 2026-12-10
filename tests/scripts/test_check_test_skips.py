@@ -223,6 +223,24 @@ def test_forbidden_skip_pattern_fails_even_when_allowlisted():
     ]
 
 
+def test_python_workflow_forbids_korean_skips_on_supported_linux_versions():
+    workflow = (REPO_ROOT / ".github" / "workflows" / "python-tests.yml").read_text(
+        encoding="utf-8"
+    )
+    assert '["3.11", "3.12", "3.13", "3.14"]' in workflow
+    assert 'if [ "$RUNNER_OS" = "Linux" ]' in workflow
+    for pattern in (
+        "src/python/g2p/tests/test_korean.py::*",
+        "src/python/g2p/tests/test_cross_platform.py::TestKOPhonemeFixtures::*",
+        "src/python/g2p/tests/test_custom_dict.py::TestKoreanIntegration::*",
+        "src/python/g2p/tests/test_e2e.py::TestKoreanE2E::*",
+        "src/python/g2p/tests/test_edge_cases.py::*_ko*",
+        "src/python/g2p/tests/test_language_code.py::TestLanguageCode::test_korean_language_code",
+        "src/python/g2p/tests/test_input_contract.py::*[[]ko-*",
+    ):
+        assert f"--forbid-skip '{pattern}'" in workflow
+
+
 def test_check_fails_on_an_expired_tracked_entry_even_without_skips():
     entry = _entry(kind="tracked", expires="2026-10-24")
     problems = m.check("go", "linux", [], [entry], TODAY)
