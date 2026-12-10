@@ -445,6 +445,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Test hook: read workflow_runs JSON from a file instead of REST.",
     )
+    p.add_argument(
+        "--circleci-route-report",
+        type=Path,
+        default=None,
+        help=(
+            "Read the protected route verifier report. An enrolled route must "
+            "contain a verified exact CircleCI receipt; missing or invalid "
+            "evidence fails the aggregate gate."
+        ),
+    )
     return p
 
 
@@ -480,6 +490,31 @@ def _verdict(
     )
 
 
+def _circleci_route_status(path: Path | None, head_sha: str) -> tuple[str, str | None]:
+    """Return ``(ok|pending|failure, reason)`` for the route report."""
+    if path is None:
+        return "ok", None
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return "failure", f"CircleCI route report is unavailable or malformed: {exc}"
+    if not isinstance(report, dict):
+        return "failure", "CircleCI route report is not an object"
+    if report.get("head_sha") != head_sha:
+        return "failure", "CircleCI route report head SHA does not match the gated head"
+    if report.get("state") in {"not_enrolled", "pending"}:
+        if report.get("state") == "pending":
+            return "pending", str(report.get("reason") or "CircleCI route is pending")
+        return "ok", None
+    if (
+        report.get("state") == "verified"
+        and report.get("provider") == "circleci"
+        and report.get("result") == "circleci_verified_exact_result"
+    ):
+        return "ok", None
+    return "failure", str(report.get("reason") or "CircleCI route receipt was not verified")
+
+
 def _evaluate_all_workflows(args: argparse.Namespace, runs: list[dict]) -> Verdict:
     excluded = set(parse_monitored(args.exclude))
     eligible = [
@@ -491,6 +526,13 @@ def _evaluate_all_workflows(args: argparse.Namespace, runs: list[dict]) -> Verdi
     # A workflow skipped as a whole (all jobs' `if:` false) is intentional
     # here: unlike a named spoke, nothing says it should have run.
     bad, pending = classify(spokes, on_cancelled=args.on_cancelled, on_skipped="ignore")
+    route_state, route_reason = _circleci_route_status(
+        args.circleci_route_report, args.head_sha
+    )
+    if route_state == "failure":
+        bad.append(("CircleCI Linux replacement", route_reason or "invalid route"))
+    elif route_state == "pending":
+        pending.append(("CircleCI Linux replacement", route_reason or "pending route"))
     absent = [n for n in parse_monitored(args.require_present) if n not in spokes]
     pending = pending + [(name, "no run yet") for name in absent]
     body = format_diagnostic(args.head_sha, [], bad, spokes, None, pending)
