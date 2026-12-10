@@ -65,6 +65,8 @@ jobs:
       uses: actions/setup-node@v6.5.0
       with:
         node-version: ${{ env.NODE_VERSION }}
+        cache: npm
+        cache-dependency-path: src/wasm/openjtalk-web/package-lock.json
 
     - name: Setup Emscripten
       uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984  # v16
@@ -136,7 +138,17 @@ jobs:
 
     - name: Install npm dependencies (with local @piper-plus/g2p)
       working-directory: src/wasm/openjtalk-web
-      run: npm install "@piper-plus/g2p@file:../g2p"
+      run: |
+        set -euo pipefail
+        for attempt in 1 2 3; do
+          echo "Installing native npm dependencies (attempt ${attempt}/3)"
+          if npm install "@piper-plus/g2p@file:../g2p"; then
+            exit 0
+          fi
+          if [ "$attempt" -lt 3 ]; then sleep 15; fi
+        done
+        echo "npm install failed after 3 attempts" >&2
+        exit 1
 
     - name: Run PiperPlus G2P integration tests
       working-directory: src/wasm/openjtalk-web
@@ -181,7 +193,7 @@ jobs:
     - name: Run @piper-plus/g2p tests (with coverage)
       working-directory: src/wasm/g2p
       run: |
-        npm install
+        npm install --ignore-scripts
         npm run test:coverage
 
     - name: Upload coverage to Codecov (g2p-wasm)
