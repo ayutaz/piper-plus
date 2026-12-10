@@ -548,17 +548,8 @@ static int download_and_extract_dictionary() {
         return -1;
     }
 
-    // Never replace an existing directory that another process may be using.
-    if (access(final_dict_path, F_OK) == 0) {
-        if (dictionary_files_present(final_dict_path)) {
-            cleanup_dictionary_staging(staging_dir, archive_path, staged_dict_path);
-            return 0;
-        }
-        fprintf(stderr, "Error: Existing post9 dictionary cache is incomplete\n");
-        cleanup_dictionary_staging(staging_dir, archive_path, staged_dict_path);
-        return -1;
-    }
-
+    // Publish by rename without a pre-check. On POSIX this can replace only
+    // an empty managed directory; non-empty/incomplete caches remain intact.
     if (rename(staged_dict_path, final_dict_path) != 0) {
         if (dictionary_files_present(final_dict_path)) {
             cleanup_dictionary_staging(staging_dir, archive_path, staged_dict_path);
