@@ -238,6 +238,7 @@ func (v *Voice) prepareSynthesisRequest(text string, so SynthesisOptions) (*Synt
 		LengthScale:      so.LengthScale,
 		NoiseW:           so.NoiseW,
 		ProsodyFeatures:  prosodyFeatures,
+		PhonemeSilence:   so.PhonemeSilence,
 		SpeakerEmbedding: so.SpeakerEmbedding,
 	}
 	return req, needsBreakPad, nil
@@ -287,7 +288,7 @@ func (v *Voice) Synthesize(ctx context.Context, text string, opts ...SynthesisOp
 		return nil, err
 	}
 
-	synthResult, synthErr := v.engine.Synthesize(ctx, req)
+	synthResult, synthErr := v.synthesizeRequest(ctx, req)
 	if synthErr != nil {
 		return nil, synthErr
 	}
