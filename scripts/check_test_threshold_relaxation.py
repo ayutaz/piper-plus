@@ -19,15 +19,38 @@ CI checks the pull request's diff with ``--base <base commit>``, so a commit
 made without the hook is caught before merge.
 
 Detected relaxation patterns (removed line vs added line in the same hunk,
-matching once numbers are masked out):
+matching once numbers, string literals, comments and the ``assert`` message
+are masked out):
 
     assert snr > 50          ->  assert snr > 5          # lower floor
     assert err < 1e-6        ->  assert err < 1e-3       # higher ceiling
     pytest.approx(x, abs=1e-6) -> pytest.approx(x, abs=1e-2)   # wider tolerance
     assertAlmostEqual(..., places=7) -> places=3               # fewer places
+    np.testing.assert_allclose(a, b, atol=1e-6) -> atol=1e-2  # wider tolerance
+    torch.testing.assert_close / math.isclose / np.allclose  (same kwargs)
+    assert_array_almost_equal(..., decimal=6) -> decimal=2     # fewer decimals
+    self.assertLess(err, 1e-6) -> 1e-2 / assertGreater(snr, 50) -> 5
+            atol=1e-4,       ->          atol=1e-1,      # kwarg on its own line
+    tol = {"atol": 1e-6}     ->  tol = {"atol": 1e-3}    # dict-literal kwargs
+    TOLERANCE_MS = 1e-6      ->  TOLERANCE_MS = 1.0      # tolerance constant
+    MIN_SNR_DB = 60          ->  MIN_SNR_DB = 5          # floor constant
+
+Lines checked: those naming an assertion (``assert``, ``assert_*``,
+``assertXxx``, ``approx``, ``allclose``, ``isclose``), those carrying a
+tolerance keyword (``atol=``, ``rtol=``, ``tol=``, ``abs_tol=``, ``places=``,
+``decimal=`` ...), and upper-case constants whose name says which way is
+weaker (``*TOL*``/``*EPS*``/``*ERR*``/``*MARGIN*``: larger is weaker;
+``*SNR*``/``*PLACES*``/``*DECIMAL*``/``MIN_*THRESHOLD*``: smaller is weaker;
+``MAX_*THRESHOLD*``: larger is weaker). A bare ``*_THRESHOLD`` constant says
+neither and is not compared.
+
+Removed assertions: when a hunk removes more assertion lines than it adds,
+the removed ones without a counterpart are reported as a warning. Warnings do
+not change the exit code.
 
 Escape hatch (required justification):
-    Add a comment on (or within 2 lines above) the changed assertion:
+    Add a comment on (or within 2 added/context lines above) the changed
+    line:
 
         # threshold-relaxed: <why, including reference-implementation comparison>
 
@@ -38,7 +61,7 @@ Scope: Python test files only (see TEST_FILE_RE). Non-test code and other
 languages are out of scope.
 
 Exit codes:
-    0 -- no unjustified relaxation found
+    0 -- no unjustified relaxation found (warnings may still be printed)
     1 -- at least one unjustified relaxation
     2 -- git diff failed (for example an unknown --base), so nothing was checked
 """
@@ -46,6 +69,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -58,60 +82,185 @@ TEST_FILE_RE = re.compile(
 # Comparison thresholds: capture (operator, number). Only numeric literals.
 _NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 CMP_RE = re.compile(rf"([<>]=?)\s*({_NUM})\b")
-# Tolerance kwargs: wider value = relaxation.
-TOL_RE = re.compile(rf"\b(abs|rel|atol|rtol|tol|delta)\s*=\s*({_NUM})\b")
-# assertAlmostEqual places: fewer places = relaxation.
-PLACES_RE = re.compile(rf"\bplaces\s*=\s*({_NUM})\b")
+# Tolerance kwargs (also the ``"atol": 1e-6`` dict form): wider = relaxation.
+_TOL_NAMES = r"abs|rel|atol|rtol|tol|delta|abs_tol|rel_tol|nulp|maxulp|max_ulp"
+TOL_RE = re.compile(
+    rf"(?<![\w.])[\"']?({_TOL_NAMES})[\"']?\s*(?:=|:)\s*({_NUM})(?![\w.])"
+)
+# Digit-count kwargs (assertAlmostEqual places, numpy decimal / significant):
+# fewer = relaxation.
+PLACES_RE = re.compile(
+    rf"(?<![\w.])[\"']?(places|decimal|significant)[\"']?\s*(?:=|:)\s*({_NUM})(?![\w.])"
+)
+# unittest positional thresholds: the last number in the call.
+ASSERT_CMP_CALL_RE = re.compile(r"\bassert(Less|Greater)(?:Equal)?\s*\(")
+# Upper-case constant assignment: ``NAME = N`` or ``NAME: float = N``.
+CONST_RE = re.compile(
+    rf"^\s*(_*[A-Z][A-Z0-9_]*)\s*(?::\s*[A-Za-z_][\w.]*)?\s*=\s*({_NUM})\s*$"
+)
+
+# Name tokens that say which way a constant is weaker.
+_CEILING_TOKENS = {"TOL", "TOLERANCE", "ATOL", "RTOL", "EPS", "EPSILON",
+                   "ERR", "ERROR", "MARGIN"}
+_FLOOR_TOKENS = {"SNR", "PLACES", "DECIMAL", "DECIMALS"}
+_THRESHOLD_TOKENS = {"THRESHOLD", "THRESH"}
+_FLOOR_QUALIFIERS = {"MIN", "MINIMUM", "LOWER", "FLOOR"}
+_CEILING_QUALIFIERS = {"MAX", "MAXIMUM", "UPPER", "CEIL", "CEILING"}
 
 JUSTIFICATION_RE = re.compile(r"#\s*threshold-relaxed:\s*(\S.*)$")
 
-ASSERT_HINT_RE = re.compile(r"\bassert\b|\bapprox\b|assertAlmostEqual|assertGreater|assertLess")
+# Lines that name an assertion or a closeness check.
+ASSERT_HINT_RE = re.compile(r"assert|\bapprox\b|allclose|isclose")
+# Lines that are an assertion (for the removed-assertion warning).
+ASSERTION_RE = re.compile(r"(?<![\w.])assert\b|assert\w*\s*\(|\bapprox\s*\(")
+
+_STRING_RE = re.compile(
+    r"(?i:[rbfu]{0,2})(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')"
+)
+
+
+_KEPT_STRING_RE = re.compile(
+    rf"(?:\"|')(?:{_TOL_NAMES}|places|decimal|significant)(?:\"|')"
+)
+
+
+def _empty_string(m: re.Match[str]) -> str:
+    # Keep a bare tolerance name (the key of ``{"atol": 1e-6}``).
+    return m.group(0) if _KEPT_STRING_RE.fullmatch(m.group(0)) else '""'
+
+
+def _code(line: str) -> str:
+    """The line with string literals emptied and the comment removed.
+
+    Strings go first so a ``#`` inside a string is not taken for a comment,
+    and so an assertion message or a number inside one is never compared.
+    Comments go so adding any trailing comment (even an empty justification
+    marker) does not change the pairing key.
+    """
+    code = _STRING_RE.sub(_empty_string, line)
+    return re.sub(r"#.*$", "", code)
+
+
+def _strip_assert_message(code: str) -> str:
+    """``assert cond, msg`` -> ``assert cond`` (top-level comma only)."""
+    stripped = code.lstrip()
+    if not re.match(r"assert\b", stripped):
+        return code
+    depth = 0
+    for i, ch in enumerate(stripped):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            return code[: len(code) - len(stripped) + i]
+    return code
+
+
+def _core(line: str) -> str:
+    """What is compared: code without strings, comment or assert message."""
+    return _strip_assert_message(_code(line))
 
 
 def _mask_numbers(line: str) -> str:
-    """Normalise an assertion line so removed/added versions pair up.
+    """Normalise a changed line so removed/added versions pair up."""
+    code = re.sub(r"\s+", " ", _core(line).strip())
+    code = code.replace("<=", "<").replace(">=", ">")
+    return re.sub(_NUM, "§", code)
 
-    Comments are stripped BEFORE masking — otherwise adding any trailing
-    comment (even an empty justification marker) would change the pairing
-    key and let the relaxation slip through unpaired.
-    """
-    code = re.sub(r"#.*$", "", line)
-    return re.sub(_NUM, "§", re.sub(r"\s+", " ", code.strip()))
+
+def _constant_direction(name: str) -> str | None:
+    """'ceiling' (larger is weaker), 'floor' (smaller is weaker), or None."""
+    tokens = set(name.strip("_").split("_"))
+    if tokens & _FLOOR_TOKENS:
+        return "floor"
+    if tokens & _CEILING_TOKENS:
+        return "ceiling"
+    if tokens & _THRESHOLD_TOKENS:
+        if tokens & _FLOOR_QUALIFIERS:
+            return "floor"
+        if tokens & _CEILING_QUALIFIERS:
+            return "ceiling"
+    return None
+
+
+def _is_candidate(line: str) -> bool:
+    code = _code(line)
+    if ASSERT_HINT_RE.search(code) or TOL_RE.search(code) or PLACES_RE.search(code):
+        return True
+    m = CONST_RE.match(code)
+    return bool(m and _constant_direction(m.group(1)))
 
 
 def _parse_hunks(diff_text: str):
-    """Yield (file, [(kind, lineno_or_None, text), ...]) per hunk.
+    """Yield (file, [(kind, text), ...]) per hunk.
 
     kind is '-', '+', or ' ' (context). Line numbers are not tracked; hunk
-    locality is all the pairing logic needs.
+    locality is all the pairing logic needs. A deleted file (``+++
+    /dev/null``) is reported under its ``--- a/`` path.
     """
     current_file = None
+    old_file = None
+    # ``--- `` / ``+++ `` are file headers only before a file's first ``@@``;
+    # inside a hunk they are a removed ``-- ...`` / added ``++ ...`` line.
+    in_header = True
     hunk: list[tuple[str, str]] = []
     for raw in diff_text.splitlines():
-        if raw.startswith("+++ b/"):
+        if raw.startswith("diff --git "):
             # Flush the previous file's trailing hunk BEFORE switching files —
             # otherwise its lines leak into the next file's first hunk and
             # violations get attributed to the wrong path.
             if current_file and hunk:
                 yield current_file, hunk
             hunk = []
-            current_file = raw[6:]
+            current_file = None
+            old_file = None
+            in_header = True
+        elif in_header and raw.startswith("--- "):
+            old_file = raw[6:] if raw.startswith("--- a/") else None
+        elif in_header and raw.startswith("+++ "):
+            current_file = raw[6:] if raw.startswith("+++ b/") else old_file
         elif raw.startswith("@@"):
             if current_file and hunk:
                 yield current_file, hunk
             hunk = []
-        elif raw[:1] in ("-", "+", " ") and not raw.startswith(("---", "+++")):
+            in_header = False
+        elif not in_header and raw[:1] in ("-", "+", " "):
             if current_file is not None:
                 hunk.append((raw[:1], raw[1:]))
     if current_file and hunk:
         yield current_file, hunk
 
 
+def _last_number(code: str) -> float | None:
+    nums = re.findall(rf"(?<![\w.]){_NUM}(?![\w.])", code)
+    return float(nums[-1]) if nums else None
+
+
 def _is_relaxed(old_line: str, new_line: str) -> bool:
     """True if new_line weakens any numeric threshold present in old_line."""
+    old_code, new_code = _core(old_line), _core(new_line)
+    old_c, new_c = CONST_RE.match(old_code), CONST_RE.match(new_code)
+    if old_c and new_c and old_c.group(1) == new_c.group(1):
+        direction = _constant_direction(old_c.group(1))
+        old_v, new_v = float(old_c.group(2)), float(new_c.group(2))
+        if direction == "ceiling" and new_v > old_v:
+            return True
+        if direction == "floor" and new_v < old_v:
+            return True
+    old_call = ASSERT_CMP_CALL_RE.search(old_code)
+    new_call = ASSERT_CMP_CALL_RE.search(new_code)
+    if old_call and new_call and old_call.group(1) == new_call.group(1):
+        old_v = _last_number(old_code[old_call.end():])
+        new_v = _last_number(new_code[new_call.end():])
+        if old_v is not None and new_v is not None:
+            if old_call.group(1) == "Less" and new_v > old_v:
+                return True
+            if old_call.group(1) == "Greater" and new_v < old_v:
+                return True
     for pattern, direction in ((CMP_RE, "cmp"), (TOL_RE, "tol"), (PLACES_RE, "places")):
-        old_m = pattern.findall(old_line)
-        new_m = pattern.findall(new_line)
+        old_m = pattern.findall(old_code)
+        new_m = pattern.findall(new_code)
         if not old_m or len(old_m) != len(new_m):
             continue
         for om, nm in zip(old_m, new_m):
@@ -126,56 +275,130 @@ def _is_relaxed(old_line: str, new_line: str) -> bool:
                     return True
                 if op_old[0] == "<" and new_v > old_v:
                     return True
+            elif om[0] != nm[0]:
+                continue
             elif direction == "tol":
                 if float(nm[1]) > float(om[1]):
                     return True
             elif direction == "places":
-                if float(nm) < float(om):
+                if float(nm[1]) < float(om[1]):
                     return True
     return False
 
 
 def _has_justification(hunk: list[tuple[str, str]], added_idx: int) -> str | None:
     """Return justification text if the added line (or up to 2 added/context
-    lines directly above it) carries a non-empty threshold-relaxed marker."""
-    for j in range(added_idx, max(-1, added_idx - 3), -1):
+    lines directly above it; removed lines are skipped and not counted)
+    carries a non-empty threshold-relaxed marker."""
+    seen = 0
+    for j in range(added_idx, -1, -1):
         kind, text = hunk[j]
         if kind == "-":
             continue
         m = JUSTIFICATION_RE.search(text)
         if m and m.group(1).strip():
             return m.group(1).strip()
+        seen += 1
+        if seen > 2:
+            break
     return None
 
 
-def check_diff(diff_text: str) -> list[str]:
+_MAX_WARNING_LINES = 5
+
+
+def _exact(text: str) -> str:
+    return re.sub(r"\s+", " ", _core(text).strip())
+
+
+def _pair(removed, added):
+    """Pair removed and added lines one to one within each masked key.
+
+    Lines that are unchanged once strings, comments and messages are dropped
+    cancel out first; the rest pair up in order. Without this, a hunk that
+    moves ``< 0.1`` / ``< 0.5`` / ``< 2.0`` assertions of three different
+    tests would pair ``< 0.1`` with ``< 2.0`` and report a relaxation that
+    did not happen.
+    """
+    groups: dict[str, tuple[list, list]] = {}
+    for item in removed:
+        groups.setdefault(_mask_numbers(item[1]), ([], []))[0].append(item)
+    for item in added:
+        key = _mask_numbers(item[1])
+        if key in groups:
+            groups[key][1].append(item)
+    for rs, as_ in groups.values():
+        rs, as_ = list(rs), list(as_)
+        for r in list(rs):
+            match = next((a for a in as_ if _exact(a[1]) == _exact(r[1])), None)
+            if match is not None:
+                rs.remove(r)
+                as_.remove(match)
+        yield from zip(rs, as_)
+
+
+def analyze_diff(diff_text: str) -> tuple[list[str], list[str]]:
+    """Return (violations, warnings) for a unified diff."""
     violations: list[str] = []
+    warnings: list[str] = []
     for path, hunk in _parse_hunks(diff_text):
         if not TEST_FILE_RE.search(path):
             continue
         removed = [
             (i, text) for i, (kind, text) in enumerate(hunk)
-            if kind == "-" and ASSERT_HINT_RE.search(text)
+            if kind == "-" and _is_candidate(text)
         ]
         added = [
             (i, text) for i, (kind, text) in enumerate(hunk)
-            if kind == "+" and ASSERT_HINT_RE.search(text)
+            if kind == "+" and _is_candidate(text)
         ]
-        for ri, rtext in removed:
-            rkey = _mask_numbers(rtext)
-            for ai, atext in added:
-                if _mask_numbers(atext) != rkey:
-                    continue
-                if not _is_relaxed(rtext, atext):
-                    continue
-                if _has_justification(hunk, ai):
-                    continue
-                violations.append(
-                    f"{path}: threshold relaxed without justification:\n"
-                    f"    - {rtext.strip()}\n"
-                    f"    + {atext.strip()}"
+        added_keys = {_mask_numbers(atext) for _, atext in added}
+        for (_, rtext), (ai, atext) in _pair(removed, added):
+            if not _is_relaxed(rtext, atext):
+                continue
+            if _has_justification(hunk, ai):
+                continue
+            violations.append(
+                f"{path}: threshold relaxed without justification:\n"
+                f"    - {rtext.strip()}\n"
+                f"    + {atext.strip()}"
+            )
+
+        removed_asserts = [
+            text for kind, text in hunk
+            if kind == "-" and ASSERTION_RE.search(_code(text))
+        ]
+        added_asserts = [
+            text for kind, text in hunk
+            if kind == "+" and ASSERTION_RE.search(_code(text))
+        ]
+        if len(removed_asserts) > len(added_asserts):
+            unpaired = [
+                text for text in removed_asserts
+                if _mask_numbers(text) not in added_keys
+            ]
+            if unpaired:
+                shown = "\n".join(
+                    f"    - {text.strip()}" for text in unpaired[:_MAX_WARNING_LINES]
                 )
-    return violations
+                more = len(unpaired) - _MAX_WARNING_LINES
+                if more > 0:
+                    shown += f"\n    ... and {more} more"
+                warnings.append(
+                    f"{path}: {len(unpaired)} assertion(s) removed without a "
+                    f"counterpart:\n{shown}"
+                )
+    return violations, warnings
+
+
+def check_diff(diff_text: str) -> list[str]:
+    """Unjustified relaxations (these fail the gate)."""
+    return analyze_diff(diff_text)[0]
+
+
+def check_diff_warnings(diff_text: str) -> list[str]:
+    """Removed assertions without a counterpart (reported, never fail)."""
+    return analyze_diff(diff_text)[1]
 
 
 def diff_command(base: str | None) -> list[str]:
@@ -209,7 +432,14 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    violations = check_diff(proc.stdout or "")
+    violations, warnings = analyze_diff(proc.stdout or "")
+    for w in warnings:
+        # A removed assertion weakens a test as surely as a relaxed one, but
+        # moving or merging assertions is common, so this only warns.
+        print(f"warning: {w}\n", file=sys.stderr)
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            first = w.splitlines()[0]
+            print(f"::warning title=test-threshold-relaxation::{first}")
     if violations:
         print("Test-threshold relaxation detected (goalpost moving guard):\n")
         for v in violations:
