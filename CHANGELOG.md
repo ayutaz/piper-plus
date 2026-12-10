@@ -50,7 +50,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- CI (required status gate, #1100): distinguish a workflow whose non-success jobs were cancelled before a hosted runner was acquired from a job that actually ran and failed. The gate remains fail-closed; API failures and ambiguous job data stay generic, and no automatic retry is added.
 - CI (Docker): a dev squash commit whose subject starts with `[no dev image publish]`
   followed by a space now keeps all Docker builds and required checks but suppresses only the existing
   GHCR login/push side effect; pull requests, tags and manual dispatches are unchanged.
@@ -73,6 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged; test-selection and skip-allowlist hardening are separate slices.
 - Extended contract gates now install their declared PyYAML parser dependency
   before running the retry policy check on all three runner OSes.
+- CI (required status gate, #1100): distinguish a workflow whose non-success jobs were cancelled before a hosted runner was acquired from a job that actually ran and failed. The gate remains fail-closed; API failures and ambiguous job data stay generic, and no automatic retry is added.
 - HF Space deployment (#1136): trigger the push deployment workflow when either vendored VITS helper copied into the Space bundle (`vits/utils.py` or `vits/wavfile.py`) changes.
 - CI (HF Space deploy, #1098): `deploy-huggingface.yml` failed on every dev push from 2026-12-03, so the Space stayed at 46cd6e06. Its pre-deploy import check installed a hand-picked `numpy onnxruntime huggingface_hub`, and `piper_plus.phonemize.ssml` has imported `defusedxml` since #985. `huggingface-space/requirements.txt` now names `defusedxml>=0.7.1` (PSF-2.0, the floor in `src/python_run/requirements.txt`; before, only `nltk`'s own dependency brought it into the Space). The deploy check now installs `pip install -r hf-space-deploy/requirements.txt` and runs the new `scripts/validate_hf_space_imports.py` (the same 11 modules). `test-hf-space.yml` runs the same command on pull requests (Layer 2.2) after the same `pip install` lines, copies `piper_plus_g2p` into the bundle as the deploy does instead of installing the local g2p package, and now also runs when `deploy-huggingface.yml` changes. The new `scripts/check_hf_space_requirements.py` gate (both workflows) fails when the Space requirements omit a package that the copied `piper_plus` / `piper_plus_g2p` declare. `tests/scripts/test_hf_space_deploy_deps.py` keeps the two workflows' `pip install` lines and copied source trees identical.
 - CI (HF Space pre-upload parity, #1138): PR and dev deploy checks now call the same `scripts/prepare_hf_space_bundle.py`, which copies the model, sidecar config, vendored source, and deterministic `MODEL_CARD.md` / `LICENSE_ATTRIBUTIONS.md` before import validation. The shared inputs are included in both workflows' triggers, and the PR no longer skips the ONNX artifact or metadata generation.
