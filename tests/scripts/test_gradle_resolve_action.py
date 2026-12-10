@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -14,6 +15,29 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 ACTION = REPO_ROOT / ".github" / "actions" / "gradle-resolve" / "action.yml"
 
 
+def _bash_executable() -> str:
+    """Return Git for Windows Bash, never the WSL launcher."""
+    if os.name != "nt":
+        bash = shutil.which("bash")
+        assert bash and Path(bash).is_file(), "Bash is required for this test"
+        return bash
+
+    candidates: list[Path] = []
+    for variable in ("ProgramW6432", "PROGRAMFILES", "ProgramFiles"):
+        root = os.environ.get(variable)
+        if root:
+            candidates.append(Path(root) / "Git" / "bin" / "bash.exe")
+    git = shutil.which("git.exe") or shutil.which("git")
+    if git:
+        candidates.append(Path(git).resolve().parent.parent / "bin" / "bash.exe")
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    raise AssertionError(
+        "Git for Windows Bash is required; refusing the WSL bash launcher"
+    )
+
+
 def _script(use_installed: bool) -> str:
     action = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
     script = action["runs"]["steps"][0]["run"]
@@ -23,40 +47,50 @@ def _script(use_installed: bool) -> str:
 
 
 def _executable(path: Path, body: str) -> None:
-    path.write_text(body, encoding="utf-8")
+    path.write_text(body, encoding="utf-8", newline="\n")
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
-def _run(tmp_path: Path, *, use_installed: bool, exit_code: int) -> subprocess.CompletedProcess[str]:
+def _run(
+    tmp_path: Path, *, use_installed: bool, exit_code: int
+) -> subprocess.CompletedProcess[str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    log = tmp_path / "calls.log"
     gradle_name = "gradle" if use_installed else "gradlew"
     _executable(
         (bin_dir / gradle_name) if use_installed else (tmp_path / gradle_name),
-        "#!/bin/sh\n"
-        f'printf "%s %s\\n" "$0" "$*" >> "{log}"\n'
-        f"exit {exit_code}\n",
+        f'#!/bin/sh\nprintf "%s %s\\n" "$0" "$*" >> "calls.log"\nexit {exit_code}\n',
     )
     _executable(
         bin_dir / "sleep",
-        f'printf "sleep %s\\n" "$*" >> "{log}"\n',
+        '#!/bin/sh\nprintf "sleep %s\\n" "$*" >> "calls.log"\n',
     )
-    # Keep the real shell utilities available while the temp bin shadows only
-    # Gradle/sleep; this mirrors a runner PATH without allowing host Gradle.
+    # Keep the runner PATH inherited while the temp bin shadows only
+    # Gradle/sleep. The shell-side export uses Git Bash's POSIX spelling on
+    # Windows, so a System32 WSL shim cannot intercept this test.
     env = {
         **os.environ,
-        "PATH": os.pathsep.join((str(bin_dir), "/usr/bin", "/bin")),
         "HOME": str(tmp_path / "home"),
     }
+    # Export through Git Bash itself. This preserves the inherited runner PATH
+    # and avoids passing a Windows path that Git Bash would parse incorrectly.
+    script = 'export PATH="$PWD/bin:$PATH"\n' + _script(use_installed)
     return subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", _script(use_installed)],
+        [_bash_executable(), "-euo", "pipefail", "-c", script],
         cwd=tmp_path,
         env=env,
         text=True,
         capture_output=True,
         check=False,
     )
+
+
+def test_bash_selection_uses_real_executable():
+    bash = _bash_executable()
+    assert Path(bash).is_file()
+    if os.name == "nt":
+        assert Path(bash).name.lower() == "bash.exe"
+        assert Path(bash).parent.name.lower() == "bin"
 
 
 def test_wrapper_is_default_and_succeeds_without_installed_gradle(tmp_path: Path):
