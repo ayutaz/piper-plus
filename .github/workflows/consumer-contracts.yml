@@ -10,6 +10,8 @@ on:
       - 'src/python_run/**'
       - 'src/python/g2p/**'
       - 'environments/webui/**'
+      - 'huggingface-space/README.md'
+      - 'huggingface-space/requirements.txt'
       - 'docker/webui/app.py'
       - 'docker/webui/test_app.py'
       - 'pyproject.toml'

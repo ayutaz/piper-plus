@@ -63,6 +63,16 @@ REQUIREMENTS = REPO_ROOT / "huggingface-space" / "requirements.txt"
 WEBUI_REQUIREMENTS = REPO_ROOT / "src" / "python_run" / "requirements_webui.txt"
 WEBUI_PROJECT = REPO_ROOT / "environments" / "webui" / "pyproject.toml"
 
+# Static input declaration for trigger coverage. Keep this list literal so
+# scripts/check_trigger_coverage.py can read it with ast.literal_eval without
+# importing this checker or executing its TOML / filesystem logic.
+INPUTS = (
+    "huggingface-space/README.md",
+    "huggingface-space/requirements.txt",
+    "src/python_run/requirements_webui.txt",
+    "environments/webui/pyproject.toml",
+)
+
 
 def _extract_frontmatter_sdk_version(readme_path: Path) -> str | None:
     """Return the ``sdk_version`` value from the README YAML frontmatter.
