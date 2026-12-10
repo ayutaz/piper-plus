@@ -691,13 +691,22 @@ jobs:
 
       # ------------------------------------------------------- timing-monotonicity
       # The 4 invariants of docs/spec/phoneme-timing-contract.toml on 1000
-      # random inputs (timing-parity checks fixed fixtures only).
+      # random inputs. The canonical generated timing golden is checked in a
+      # separate step below; neither source is a synthetic replacement for
+      # the other.
       - name: "timing-monotonicity: random inputs keep the timing invariants"
         id: timing-monotonicity
         if: ${{ !cancelled() }}
         run: |
           python scripts/check_timing_monotonicity.py fuzz \
-            --iterations 1000 --output /tmp/timing-fuzz.json
+            --iterations 1000 --fail-on-failure --output /tmp/timing-fuzz.json
+
+      - name: "timing-monotonicity: canonical generated golden"
+        id: timing-golden
+        if: ${{ !cancelled() }}
+        run: |
+          python scripts/check_timing_monotonicity.py check \
+            --input tests/fixtures/phoneme_timing/golden_matrix.json
 
       - name: "timing-monotonicity: upload results"
         if: ${{ !cancelled() && steps.timing-monotonicity.outcome != 'skipped' }}
