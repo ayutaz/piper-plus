@@ -206,6 +206,58 @@ jobs:
         uv pip install --system pyworld "setuptools<81"
         python -W ignore -c "import pyworld"
 
+    - name: Cache pinned WavLM model (macOS)
+      if: runner.os == 'macOS'
+      id: wavlm-cache
+      uses: actions/cache/restore@v5.0.3
+      with:
+        path: ~/.cache/huggingface/hub/models--microsoft--wavlm-base-plus
+        key: wavlm-base-plus-4c66d4806a428f2e922ccfa1a962776e232d487b-${{ runner.os }}
+
+    - name: Prefetch pinned WavLM model (macOS)
+      if: runner.os == 'macOS'
+      env:
+        HF_MODEL_REVISION: 4c66d4806a428f2e922ccfa1a962776e232d487b
+      run: |
+        set -euo pipefail
+        MODEL_PATH=""
+        is_complete() {
+          [ -s "$1/config.json" ] && [ -s "$1/pytorch_model.bin" ]
+        }
+        for attempt in 1 2 3; do
+          # A cache hit should not contact Hugging Face.  The explicit file
+          # allowlist is the complete input consumed by WavLMModel.
+          if MODEL_PATH=$(python -c "from huggingface_hub import snapshot_download; print(snapshot_download('microsoft/wavlm-base-plus', revision='${HF_MODEL_REVISION}', allow_patterns=['config.json', 'pytorch_model.bin'], local_files_only=True))"); then
+            if is_complete "$MODEL_PATH"; then
+              break
+            fi
+          fi
+          MODEL_PATH=""
+          if MODEL_PATH=$(python -c "from huggingface_hub import snapshot_download; print(snapshot_download('microsoft/wavlm-base-plus', revision='${HF_MODEL_REVISION}', allow_patterns=['config.json', 'pytorch_model.bin']))"); then
+            if is_complete "$MODEL_PATH"; then
+              break
+            fi
+          fi
+          MODEL_PATH=""
+          if [ "$attempt" -lt 3 ]; then
+            sleep 5
+          fi
+        done
+        if [ -z "$MODEL_PATH" ]; then
+          echo "WavLM prefetch failed after 3 attempts" >&2
+          exit 1
+        fi
+        echo "PIPER_WAVLM_TEST_MODEL_PATH=$MODEL_PATH" >> "$GITHUB_ENV"
+
+    - name: Save pinned WavLM model cache (macOS dev)
+      if: >-
+        runner.os == 'macOS' && github.event_name == 'push' &&
+        github.ref == 'refs/heads/dev' && steps.wavlm-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5.0.3
+      with:
+        path: ~/.cache/huggingface/hub/models--microsoft--wavlm-base-plus
+        key: wavlm-base-plus-4c66d4806a428f2e922ccfa1a962776e232d487b-${{ runner.os }}
+
     - name: Build Cython extensions (Unix)
       if: runner.os != 'Windows'
       run: |
