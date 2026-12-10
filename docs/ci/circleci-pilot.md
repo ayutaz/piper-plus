@@ -202,6 +202,49 @@ independent trusted GitHub/maintainer context.
 これは現時点の operational plan であり、CircleCI の status を required にしたり、
 PR 全体へ自動 trigger を広げたり、fork を秘密付きで実行したりする許可ではない。
 
+## Phase 1 cutover policy simulation (local only)
+
+`scripts/decide_circleci_cutover.py` models the future provider decision without
+starting a pipeline or changing a status. It is default-off. Even when enabled,
+CircleCI is selected only for a fresh successful App result whose project,
+`dev` base, PR number, head SHA, and merge SHA exactly match the trusted GitHub
+context, with a complete JUnit scope and zero failures. Missing, pending,
+failed, cancelled, stale, malformed, fork, or identity-mismatched evidence
+always selects the existing GitHub Linux `scripts-tests` fallback.
+
+The simulator's 900-second freshness default is a demonstration parameter, not
+a production SLA. GitHub queue time can exceed that window; a future trusted
+gate must use a measured, administrator-approved horizon for the exact
+repository/base/head/merge tuple and still reject stale or superseded results.
+
+The next production hook belongs in the existing Required Status Check Gate
+evaluation path, after an administrator-controlled exact allowlist token has
+enrolled one same-repository PR (number + head/base/merge SHAs + verified
+CircleCI fingerprint). It must evaluate before allocating the existing Linux
+runner: a verified CircleCI result can satisfy that one allowlisted lane, while
+clearing enrollment or any non-success result restores the native GitHub lane.
+The hook must not add a second Linux job, accept arbitrary PR parameters,
+disable the matrix, or treat enrollment alone as success. This branch does not
+wire that hook or alter required checks.
+
+## Trusted receipt adapter (not wired)
+
+`scripts/build_circleci_receipt.py` is a thin adapter for a future trusted
+cutover. It reuses `scripts/verify_circleci_shadow_api.py` for the fixed
+CircleCI App v2 pipeline/config/workflow/job and v1.1 provider-step checks, then
+reads the v2 per-job test-results endpoint with bounded pagination. A receipt
+requires a non-empty result scope, at least one passing test, and zero failure
+or unknown results; malformed pages, API errors, incomplete pagination, and
+provider mismatches never become success.
+
+The GitHub tuple must be parsed from an official authenticated PR API response:
+same repository, open PR, protected `dev` base, and exact base/head/merge SHAs.
+The adapter has no success-JSON CLI, credentials, storage, trigger, or required
+status wiring. The recorded CircleCI #11 probe found 1,716 results (1,709
+passed, 7 skipped) and a successful provider step, but current GitHub PR #1154
+is already merged/closed; the adapter rejects that historical replay and does
+not treat it as a current receipt.
+
 ## Optional PR merge-ref foundation (not enabled)
 
 The repository also contains a default-off `circleci-pr-merge-ref-pilot` shape for
