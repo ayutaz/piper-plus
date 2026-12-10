@@ -83,6 +83,10 @@ concurrency:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
+  # A maintainer may opt out of the dev image side effect for one
+  # explicitly marked squash commit. PR builds, tags, and manual dispatches
+  # keep their existing publication behavior.
+  PUBLISH_TO_GHCR: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' || !startsWith(github.event.head_commit.message, '[no dev image publish] ') }}
 
 permissions:
   contents: read
@@ -94,8 +98,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: astral-sh/setup-uv@v8.3.2
-      - uses: actions/setup-python@v6.3.0
+      - uses: astral-sh/setup-uv@v8.1.0
+      - uses: actions/setup-python@v6.2.0
         with:
           python-version: '3.13'
       - name: Install isolated inference test dependencies
@@ -129,7 +133,7 @@ jobs:
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
-      - uses: docker/setup-qemu-action@v4.4.0
+      - uses: docker/setup-qemu-action@v4.0.0
         with:
           cache-image: false
       - uses: docker/setup-buildx-action@v4.4.1
@@ -137,7 +141,7 @@ jobs:
       - name: Log in to ghcr.io
         # PR では push しないので ghcr.io login も不要 (token write 権限も
         # 持たない fork PR でここが落ちるのも回避できる)。
-        if: github.event_name != 'pull_request'
+        if: env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request'
         uses: docker/login-action@v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
@@ -164,7 +168,7 @@ jobs:
           # CUDA base nvidia/cuda:* is amd64-only; arm64 build is published
           # by the build-python-inference-cpu job below.
           platforms: linux/amd64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' }}
           # A PR does not push; it loads the image into docker so the test
           # steps below run against this build.
           load: ${{ github.event_name == 'pull_request' }}
@@ -478,7 +482,7 @@ jobs:
 
       - name: Preserve registry mirror evidence
         if: always() && steps.dockerhub-check.outputs.available == 'true'
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@v7.0.0
         with:
           name: docker-mirror-python-inference
           path: docker-mirror-proof/
@@ -508,7 +512,7 @@ jobs:
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
-      - uses: docker/setup-qemu-action@v4.4.0
+      - uses: docker/setup-qemu-action@v4.0.0
         with:
           cache-image: false
       - uses: docker/setup-buildx-action@v4.4.1
@@ -516,7 +520,7 @@ jobs:
       - name: Log in to ghcr.io
         # PR では push しないので ghcr.io login も不要 (token write 権限も
         # 持たない fork PR でここが落ちるのも回避できる)。
-        if: github.event_name != 'pull_request'
+        if: env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request'
         uses: docker/login-action@v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
@@ -548,7 +552,7 @@ jobs:
           # users care about. amd64 also published for Apple Silicon devs
           # who don't want CUDA pulls.
           platforms: linux/arm64,linux/amd64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=build-python-inference-cpu,timeout=2m
@@ -615,7 +619,7 @@ jobs:
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
-      - uses: docker/setup-qemu-action@v4.4.0
+      - uses: docker/setup-qemu-action@v4.0.0
         with:
           cache-image: false
       - uses: docker/setup-buildx-action@v4.4.1
@@ -694,7 +698,7 @@ jobs:
           fi
 
       - uses: actions/checkout@v6.1.0
-      - uses: docker/setup-qemu-action@v4.4.0
+      - uses: docker/setup-qemu-action@v4.0.0
         with:
           cache-image: false
       - uses: docker/setup-buildx-action@v4.4.1
@@ -702,7 +706,7 @@ jobs:
       - name: Log in to ghcr.io
         # PR では push しないので ghcr.io login も不要 (token write 権限も
         # 持たない fork PR でここが落ちるのも回避できる)。
-        if: github.event_name != 'pull_request'
+        if: env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request'
         uses: docker/login-action@v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
@@ -730,7 +734,7 @@ jobs:
           # arm64 manifest, and arm64 model training is unsupported (no
           # PyTorch CUDA wheels). amd64 only.
           platforms: linux/amd64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' }}
           # A PR does not push; it loads the image into docker so the test
           # steps below run against this build.
           load: ${{ github.event_name == 'pull_request' }}
@@ -828,7 +832,7 @@ jobs:
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
-      - uses: docker/setup-qemu-action@v4.4.0
+      - uses: docker/setup-qemu-action@v4.0.0
         with:
           cache-image: false
       - uses: docker/setup-buildx-action@v4.4.1
@@ -836,7 +840,7 @@ jobs:
       - name: Log in to ghcr.io
         # PR では push しないので ghcr.io login も不要 (token write 権限も
         # 持たない fork PR でここが落ちるのも回避できる)。
-        if: github.event_name != 'pull_request'
+        if: env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request'
         uses: docker/login-action@v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
@@ -865,7 +869,7 @@ jobs:
           # Keep amd64-only until that lands; cpp-inference's CMake-built
           # ORT path is already arm64-friendly and IS multi-arch below.
           platforms: linux/amd64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=build-cpp-dev,timeout=2m
@@ -919,7 +923,7 @@ jobs:
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
-      - uses: docker/setup-qemu-action@v4.4.0
+      - uses: docker/setup-qemu-action@v4.0.0
         with:
           cache-image: false
       - uses: docker/setup-buildx-action@v4.4.1
@@ -927,7 +931,7 @@ jobs:
       - name: Log in to ghcr.io
         # PR では push しないので ghcr.io login も不要 (token write 権限も
         # 持たない fork PR でここが落ちるのも回避できる)。
-        if: github.event_name != 'pull_request'
+        if: env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request'
         uses: docker/login-action@v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
@@ -956,7 +960,7 @@ jobs:
           # via QEMU emulation is slow (~2x amd64) but produces a valid
           # native arm64 image.
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=build-cpp-inference,timeout=2m
@@ -1013,7 +1017,7 @@ jobs:
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
-      - uses: docker/setup-qemu-action@v4.4.0
+      - uses: docker/setup-qemu-action@v4.0.0
         with:
           cache-image: false
       - uses: docker/setup-buildx-action@v4.4.1
@@ -1021,7 +1025,7 @@ jobs:
       - name: Log in to ghcr.io
         # PR では push しないので ghcr.io login も不要 (token write 権限も
         # 持たない fork PR でここが落ちるのも回避できる)。
-        if: github.event_name != 'pull_request'
+        if: env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request'
         uses: docker/login-action@v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
@@ -1050,7 +1054,7 @@ jobs:
           # stage 1 (build-essential + cmake + g++), so arm64 works
           # without further changes.
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=build-wyoming,timeout=2m
@@ -1158,7 +1162,7 @@ jobs:
 
       - name: Preserve registry mirror evidence
         if: always() && steps.dockerhub-check.outputs.available == 'true'
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@v7.0.0
         with:
           name: docker-mirror-wyoming
           path: docker-mirror-proof/
@@ -1181,7 +1185,7 @@ jobs:
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
-      - uses: docker/setup-qemu-action@v4.4.0
+      - uses: docker/setup-qemu-action@v4.0.0
         with:
           cache-image: false
       - uses: docker/setup-buildx-action@v4.4.1
@@ -1189,7 +1193,7 @@ jobs:
       - name: Log in to ghcr.io
         # PR では push しないので ghcr.io login も不要 (token write 権限も
         # 持たない fork PR でここが落ちるのも回避できる)。
-        if: github.event_name != 'pull_request'
+        if: env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request'
         uses: docker/login-action@v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
@@ -1215,7 +1219,7 @@ jobs:
           file: ./docker/webui/Dockerfile
           # Pure Python + Gradio + slim-trixie -> arm64 native available.
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=build-webui,timeout=2m
@@ -1400,7 +1404,7 @@ jobs:
 
       - name: Preserve registry mirror evidence
         if: always() && steps.dockerhub-check.outputs.available == 'true'
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@v7.0.0
         with:
           name: docker-mirror-webui
           path: docker-mirror-proof/
