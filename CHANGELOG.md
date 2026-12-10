@@ -50,12 +50,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- CI (CircleCI Linux replacement, default-off): add a maintainer-controlled exact
-  merge-SHA allowlist path for same-repository `dev` PRs. Only an independently
-  verified CircleCI App receipt can replace the Ubuntu Scripts Tests axis; the
-  required gate rejects missing or stale receipts and Windows/macOS/fork paths
-  remain on GitHub Actions. No repository variable, trigger, rule, or publish
-  setting is enabled by this change.
 - Skill health (`scripts/check_skill_health.py`, #1123): resolve each `SKILL.md` script reference using its full repository path, including nested `tests/scripts` and package `scripts` directories. Relative references are resolved from the skill file, and missing nested files no longer fall back to an equally named root script. Regression coverage lives in `tests/scripts/test_check_skill_health.py`.
 - CI (CircleCI phase-1 simulation): add a default-off local routing policy that selects CircleCI only for a fresh exact same-repository PR result with complete zero-failure JUnit scope; every missing, stale, failed, cancelled, or mismatched result falls back to the existing GitHub Linux scripts-tests lane. No live gate routing or runner reduction is enabled.
 - CI (CircleCI receipt adapter, #1156): add a non-wired typed adapter that reuses the fixed App verifier, binds the exact GitHub PR tuple and protected config, and requires bounded non-empty per-job test results with no failures. Historical or malformed evidence is rejected; no credentials, trigger, required-status, or live cutover is added.
@@ -68,6 +62,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the v2 job/workflow IDs and the successful PR merge-ref action. This remains
   a diagnostic check and does not authenticate caller-supplied PR metadata or
   replace required GitHub Actions checks.
+- CI (CircleCI Linux replacement, default-off): add a maintainer-controlled exact
+  merge-SHA allowlist path for same-repository `dev` PRs. Only an independently
+  verified CircleCI App receipt can replace the Ubuntu Scripts Tests axis; the
+  required gate rejects missing or stale receipts and Windows/macOS/fork paths
+  remain on GitHub Actions. No repository variable, trigger, rule, or publish
+  setting is enabled by this change.
 - CI retry contract (#1054): `check_test_flake_retry.py` now inspects only
   executable YAML `run:` blocks, ignores shell comments inside literal blocks,
   and enforces `--only-rerun` or an explicit `flaky` marker once Python retry
