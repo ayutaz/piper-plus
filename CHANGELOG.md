@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - CI (CircleCI phase-1 simulation): add a default-off local routing policy that selects CircleCI only for a fresh exact same-repository PR result with complete zero-failure JUnit scope; every missing, stale, failed, cancelled, or mismatched result falls back to the existing GitHub Linux scripts-tests lane. No live gate routing or runner reduction is enabled.
 - CI (CircleCI receipt adapter, #1156): add a non-wired typed adapter that reuses the fixed App verifier, binds the exact GitHub PR tuple and protected config, and requires bounded non-empty per-job test results with no failures. Historical or malformed evidence is rejected; no credentials, trigger, required-status, or live cutover is added.
+- Native OpenJTalk build inputs (#1075): align the CMake and Go sdist downloads on the official `pyopenjtalk-plus` 0.4.1.post9 archive and its verified SHA-256. The separate r9y9 runtime dictionary, Rust/WASM `jpreprocess` dictionary, and external C# DotNetG2P dependency retain their own pinned identities; no large dictionary asset is regenerated. Python dependency and `predict_nani` behavior changes are handled by the companion Python slice.
 - CircleCI pilot shadow preparation: add a read-only, fail-closed verifier for
   trusted PR merge-SHA evidence, same-repository fork policy, and the single
   allowlisted Linux job. It is not connected to triggers, required checks, or
