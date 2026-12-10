@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -201,11 +202,11 @@ def test_emit_create_commands_uses_force(mod, tmp_path, capsys):
     _build(tmp_path)
     assert _run(mod, tmp_path, ["--emit-create-commands"]) == 0
     out = capsys.readouterr().out
-    assert "gh label create alpha --color AABBCC --description first --force" in out
+    assert "gh label create --color=AABBCC --description=first --force -- alpha" in out
     # Quoting must survive the space in the label name.
     assert (
-        "gh label create 'help wanted' --color 008672 --description "
-        "'space in the name is significant' --force"
+        "gh label create --color=008672 "
+        "--description='space in the name is significant' --force -- 'help wanted'"
     ) in out
     # The catalogue never drives deletions: every emitted command creates.
     commands = [ln for ln in out.splitlines() if not ln.startswith("#")]
@@ -225,9 +226,60 @@ def test_emit_create_commands_includes_shell_quoted_description(mod, tmp_path, c
     out = capsys.readouterr().out
     description = "It's a shell-safe description; keep $HOME literal."
     assert (
-        "gh label create alpha --color AABBCC --description "
-        f"{shlex.quote(description)} --force"
+        "gh label create --color=AABBCC --description="
+        f"{shlex.quote(description)} --force -- alpha"
     ) in out
+
+
+def test_emit_create_commands_terminates_options_for_leading_dash_values(
+    mod, monkeypatch, tmp_path, capsys
+):
+    labels = """\
+- name: -danger
+  color: "AABBCC"
+  description: -starts-with-dash
+"""
+    _build(tmp_path, **{".github/labels.yml": labels})
+    assert _run(mod, tmp_path, ["--emit-create-commands"]) == 0
+    command = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("gh "))
+    capture = tmp_path / "gh-args"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake = fake_bin / "gh"
+    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURE"\n', encoding="utf-8")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
+    monkeypatch.setenv("CAPTURE", str(capture))
+    result = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert capture.read_text(encoding="utf-8").splitlines() == [
+        "label",
+        "create",
+        "--color=AABBCC",
+        "--description=-starts-with-dash",
+        "--force",
+        "--",
+        "-danger",
+    ]
+
+
+def test_description_parser_stops_at_dedent_and_rejects_literal_blocks(mod, tmp_path, capsys):
+    labels = """\
+- name: alpha
+  color: "AABBCC"
+  description: >-
+    first line
+    second line
+  sibling: not part of description
+"""
+    _build(tmp_path, **{".github/labels.yml": labels})
+    assert _run(mod, tmp_path, ["--emit-create-commands"]) == 0
+    assert "sibling" not in capsys.readouterr().out
+
+    literal = labels.replace("description: >-", "description: |")
+    _build(tmp_path, **{".github/labels.yml": literal})
+    assert _run(mod, tmp_path, ["--emit-create-commands"]) == 1
+    assert "unsupported description block syntax" in capsys.readouterr().err
 
 
 def test_emit_create_commands_rejects_github_description_over_100_chars(

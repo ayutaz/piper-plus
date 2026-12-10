@@ -211,7 +211,12 @@ def declared_colors(path: Path) -> dict[str, str]:
 
 
 def declared_descriptions(path: Path) -> dict[str, str]:
-    """Return folded label descriptions from the catalogue."""
+    """Return supported folded descriptions from the catalogue.
+
+    The catalogue currently uses ``>-`` blocks. Plain ``>`` is also accepted
+    with YAML-style paragraph folding. Literal blocks and explicit indentation
+    or chomping indicators are rejected rather than silently mis-parsed.
+    """
     out: dict[str, str] = {}
     if not path.exists():
         return out
@@ -229,16 +234,39 @@ def declared_descriptions(path: Path) -> dict[str, str]:
         if match and current:
             raw = match.group("value").strip()
             if raw.startswith(">") or raw.startswith("|"):
+                if raw not in {">", ">-"}:
+                    raise ValueError(
+                        f"unsupported description block syntax {raw!r} "
+                        "(use `>` or `>-`)"
+                    )
                 parts: list[str] = []
                 index += 1
+                block_indent: int | None = None
                 while index < len(lines):
                     continuation = lines[index]
                     if continuation and not continuation[0].isspace():
                         break
                     if continuation.strip():
-                        parts.append(continuation.strip())
+                        indent = len(continuation) - len(continuation.lstrip(" "))
+                        if block_indent is None:
+                            block_indent = indent
+                        if indent < block_indent:
+                            break
+                        parts.append(continuation[block_indent:].strip())
+                    else:
+                        parts.append("")
                     index += 1
-                out[current] = " ".join(parts)
+                paragraphs: list[str] = []
+                paragraph: list[str] = []
+                for part in parts:
+                    if part:
+                        paragraph.append(part)
+                    elif paragraph:
+                        paragraphs.append(" ".join(paragraph))
+                        paragraph = []
+                if paragraph:
+                    paragraphs.append(" ".join(paragraph))
+                out[current] = "\n\n".join(paragraphs)
                 continue
             out[current] = _strip_scalar(raw)
         index += 1
@@ -248,7 +276,11 @@ def declared_descriptions(path: Path) -> dict[str, str]:
 def emit_create_commands() -> int:
     colors = declared_colors(LABELS_YML)
     names = declared_labels(LABELS_YML)
-    descriptions = declared_descriptions(LABELS_YML)
+    try:
+        descriptions = declared_descriptions(LABELS_YML)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     missing_color = sorted(names - set(colors))
     if missing_color:
         print(
@@ -278,8 +310,9 @@ def emit_create_commands() -> int:
     print("# commands are safe to re-run. None of them deletes anything.")
     for name in sorted(names):
         print(
-            f"gh label create {shlex.quote(name)} --color {colors[name]} "
-            f"--description {shlex.quote(descriptions[name])} --force"
+            f"gh label create --color={shlex.quote(colors[name])} "
+            f"--description={shlex.quote(descriptions[name])} --force -- "
+            f"{shlex.quote(name)}"
         )
     return 0
 
