@@ -70,6 +70,19 @@ def test_gate_script_inputs_resolves_what_a_real_gate_reads(tc):
     assert "src/go/piperplus/synthesize.go" in inputs
 
 
+def test_hf_gradio_gate_inputs_are_all_resolved_from_ast_paths(tc):
+    tracked = tc.tracked_files()
+    inputs = tc.gate_script_inputs(
+        "scripts/check_hf_space_gradio_sync.py", tracked
+    )
+    assert {
+        "huggingface-space/README.md",
+        "huggingface-space/requirements.txt",
+        "src/python_run/requirements_webui.txt",
+        "environments/webui/pyproject.toml",
+    } <= inputs
+
+
 def test_gate_script_inputs_skips_self_analysis_scripts(tc):
     """A checker that names paths as DATA must not have them demanded.
 
