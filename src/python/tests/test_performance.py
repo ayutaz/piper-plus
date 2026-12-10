@@ -263,19 +263,20 @@ class TestPerformance:
 
                 # Warm up
                 with tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as tmp:
-                    with wave.open(tmp.name, "wb") as wav_file:
+                    with wave.open(tmp, "wb") as wav_file:
                         voice.synthesize(text, wav_file)
 
                 # Benchmark
                 for _ in range(5):
                     with tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as tmp:
-                        with wave.open(tmp.name, "wb") as wav_file:
+                        with wave.open(tmp, "wb") as wav_file:
                             start = time.perf_counter()
                             voice.synthesize(text, wav_file)
                             end = time.perf_counter()
                             times.append(end - start)
 
                         # Estimate audio duration after wave finalizes the header.
+                        tmp.flush()
                         file_size = Path(tmp.name).stat().st_size
                         # 16-bit mono at 22050Hz = 44100 bytes/sec
                         audio_duration = file_size / 44100

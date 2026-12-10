@@ -33,7 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first-parent audit of 969 commits found 20 warning commits; excluding
   whole-file deletions left 15 retained-file commits (21 warning paths), with
   2 genuine losses and 13 supported by migration, consolidation, or retirement
-  evidence.
+  evidence. The current tracked multilingual ONNX benchmark path is executable
+  again through the runtime's `wave.Wave_write` API, while the historical
+  prosody tuple assertion is covered by the current list-and-feature contract
+  tests rather than restored as a legacy API.
 
 - Remove leftover eSpeak NG references that no code path used (#993): `scripts/test_japanese_tts.py` no longer sets `ESPEAK_DATA_PATH` from a `share/espeak-ng-data` directory, the HF Space no longer probes for `espeak_phonemizer` (the `ESPEAK_AVAILABLE` flag was never read), and the unused `test/configs/multilingual_test_config.json` (upstream voices with `"phonemizer": "espeak"`) is deleted. Comments that described an eSpeak fallback now describe the JA phonemizer fallback the code actually has. Model config `"espeak"` compatibility keys are unchanged.
 

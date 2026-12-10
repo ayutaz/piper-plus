@@ -145,7 +145,12 @@ though the current warning scan excludes it. The first-parent audit recorded
 20 warning commits in 969 commits on 2026-12-11; after whole-file deletions,
 15 commits remained, of which 13 had migration/consolidation/retirement
 evidence and 2 removed real coverage. This historical result does not grant
-future deletions an exemption.
+future deletions an exemption. The two historical losses were the old model
+synthesis/performance path in `c215c37` and the old prosody tuple assertion in
+`303baf96`. Current dev has a tracked multilingual ONNX benchmark for the first
+path, now executable through the runtime's `wave.Wave_write` API, and current
+prosody/phoneme tests cover the migrated list-and-feature contract for the
+second path. The historical assertions are not restored verbatim.
 
 ### Rust
 
