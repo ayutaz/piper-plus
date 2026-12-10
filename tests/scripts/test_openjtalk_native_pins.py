@@ -30,4 +30,4 @@ def test_r9y9_fallback_dictionary_identity_is_explicitly_separate() -> None:
     source = (ROOT / "docs/design/openjtalk-native-1075.md").read_text(encoding="utf-8")
     assert R9Y9_SHA256 in source
     assert "not the pyopenjtalk-plus sdist" in source
-    assert "C# does not bundle OpenJTalk data" in source
+    assert "C# Core does not bundle dictionary bytes" in source
