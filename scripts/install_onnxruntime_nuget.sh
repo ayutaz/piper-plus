@@ -25,8 +25,7 @@ url="https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${version}/
 tmp_root=$(mktemp -d)
 trap 'rm -rf "$tmp_root"' EXIT
 
-curl --fail --silent --show-error --location --retry 3 --retry-delay 5 \
-  --retry-all-errors "$url" --output "$tmp_root/$package"
+curl --fail --silent --show-error --location "$url" --output "$tmp_root/$package"
 printf '%s  %s\n' "$sha512" "$tmp_root/$package" | shasum -a 512 -c -
 
 mkdir -p "$destination/lib" "$destination/include"

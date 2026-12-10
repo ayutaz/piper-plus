@@ -25,8 +25,17 @@ def test_workflow_apt_invocations_use_bounded_acquire_retries():
     assert len(retry_lines) >= 30
 
 
-def test_nuget_helper_retries_before_checksum_verification():
+def test_retry_downloads_stage_before_parsing_or_executing():
+    cpp = (ROOT / ".github/workflows/_build-test-cpp.yml").read_text(encoding="utf-8")
+    integration = (ROOT / ".github/workflows/integration-tests-issue-426.yml").read_text(encoding="utf-8")
+    assert "curl --fail" in cpp and '--output "$archive"' in cpp
+    assert "curl" in integration and '--output "$RUNNER_TEMP/uv-install.sh"' in integration
+    assert "| tar" not in cpp
+    assert "| sh" not in integration
+
+
+def test_nuget_helper_scope_is_unchanged():
+    """Issue #1102 excludes the shared checksum-verifying helper."""
     text = (ROOT / "scripts/install_onnxruntime_nuget.sh").read_text(encoding="utf-8")
-    assert "--retry 3 --retry-delay 5" in text
-    assert "--retry-all-errors" in text
-    assert text.index("--retry 3") < text.index("shasum -a 512 -c")
+    assert "curl --fail --silent --show-error --location \"$url\"" in text
+    assert "shasum -a 512 -c" in text

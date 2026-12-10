@@ -88,7 +88,7 @@ jobs:
       - name: Install ONNX Runtime
         if: steps.cache-ort.outputs.cache-hit != 'true'
         run: |
-          curl --fail --silent --show-error --location --retry 3 --retry-delay 5 --retry-all-errors \
+          curl --fail --silent --show-error --location --retry 3 --retry-delay 5 \
             https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.20.0/microsoft.ml.onnxruntime.1.20.0.nupkg \
             --output /tmp/onnxruntime.nupkg
           echo "f12216976b3762ddb49c98c18ed7447553684465a6cef9e02d115707dcaa0daa6c226c7692071e44466a29211c9404e4388996f441cb357d26064cc6cb304321  /tmp/onnxruntime.nupkg" | sha512sum -c -

@@ -188,8 +188,12 @@ jobs:
           # Always download dictionary — no dependency on system open-jtalk packages
           mkdir -p build/naist-jdic
           echo "Downloading OpenJTalk dictionary..."
-          curl -sL --retry 3 --retry-delay 5 --retry-all-errors https://sourceforge.net/projects/open-jtalk/files/Dictionary/open_jtalk_dic-1.11/open_jtalk_dic_utf_8-1.11.tar.gz/download \
-            | tar xzf - -C build/
+          archive=build/open_jtalk_dic_utf_8-1.11.tar.gz
+          curl --fail --silent --show-error --location \
+            --retry 3 --retry-delay 5 \
+            "https://sourceforge.net/projects/open-jtalk/files/Dictionary/open_jtalk_dic-1.11/open_jtalk_dic_utf_8-1.11.tar.gz/download" \
+            --output "$archive"
+          tar xzf "$archive" -C build/
           mv build/open_jtalk_dic_utf_8-1.11/* build/naist-jdic/
 
       # ── Test model (integration tests only) ───────────────────
