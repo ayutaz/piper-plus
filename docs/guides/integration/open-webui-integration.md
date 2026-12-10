@@ -172,7 +172,7 @@ curl -X POST http://localhost:8000/v1/audio/speech \
 
 ## Step 2: Open WebUI の TTS 設定
 
-Open WebUI の **Settings > Admin > Audio** から以下の設定を行います。[公式の OpenAI TTS ガイド](https://docs.openwebui.com/features/chat-conversations/audio/text-to-speech/openai-tts-integration/) でも同じ設定画面と API Base URL/API Key の項目が案内されています。
+Open WebUI の **Settings > Admin > Audio** から以下の設定を行います。[公式の OpenAI TTS ガイド](https://docs.openwebui.com/features/voice/text-to-speech/) でも同じ設定画面と API Base URL/API Key の項目が案内されています。
 
 1. **Settings** (管理者設定) を開く
 2. **Audio** セクションに移動
