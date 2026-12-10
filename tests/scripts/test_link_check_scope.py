@@ -39,6 +39,12 @@ def _repo(tmp_path: Path) -> tuple[Path, str, str]:
     return tmp_path, base, head
 
 
+def _commit(repo: Path, message: str) -> str:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
 def test_only_changed_markdown_is_selected(tmp_path):
     mod = _load()
     repo, base, head = _repo(tmp_path)
@@ -53,3 +59,31 @@ def test_missing_git_context_fails_closed(tmp_path):
         assert "required" in str(exc)
     else:
         raise AssertionError("missing base must fail closed")
+
+
+def test_paths_round_trip_with_unicode_spaces_and_glob_characters(tmp_path):
+    mod = _load()
+    _git(tmp_path, "init", "-q")
+    names = ["日本語 page [1].md", "space page.md"]
+    for name in names:
+        (tmp_path / name).write_text("[ok](other.md#ok)\n")
+    base = _commit(tmp_path, "base")
+    (tmp_path / names[0]).write_text("[changed](other.md#ok)\n")
+    head = _commit(tmp_path, "changed")
+    assert mod.changed_markdown(tmp_path, base, head) == [names[0]]
+
+
+def test_unsafe_newline_path_fails_closed(tmp_path):
+    mod = _load()
+    _git(tmp_path, "init", "-q")
+    path = tmp_path / "line\nfeed.md"
+    path.write_text("[ok](other.md#ok)\n")
+    base = _commit(tmp_path, "base")
+    path.write_text("[changed](other.md#ok)\n")
+    head = _commit(tmp_path, "changed")
+    try:
+        mod.changed_markdown(tmp_path, base, head)
+    except ValueError as exc:
+        assert "newline-delimited" in str(exc)
+    else:
+        raise AssertionError("newline-containing paths must fail closed")

@@ -64,6 +64,9 @@ permissions:
 jobs:
   lint:
     name: Lint and gates
+    outputs:
+      link_check_failed: ${{ steps.link-check.outcome == 'failure' }}
+      link_check_report_uploaded: ${{ steps.link-check-schedule-report-artifact.outcome == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -366,13 +369,18 @@ jobs:
           EXTERNAL_EXIT: ${{ steps.link-external-pr.outputs.exit_code || steps.link-external-schedule.outputs.exit_code || 'missing' }}
         run: |
           set -euo pipefail
+          mkdir -p lychee
           external_ok=1
           if [ "$EVENT_NAME" = "pull_request" ] && [ "$INTERNAL_EXIT" = "missing" ]; then
             echo "::error::lychee internal scan did not report an exit code"
+            mkdir -p lychee
+            printf '%s\n' 'lychee internal scan did not report an exit code' > lychee/retry.md
             exit 1
           fi
           if [ "$EXTERNAL_EXIT" = "missing" ]; then
             echo "::error::lychee external scan did not report an exit code"
+            mkdir -p lychee
+            printf '%s\n' 'lychee external scan did not report an exit code' > lychee/retry.md
             exit 1
           fi
           if [ "$EXTERNAL_EXIT" != "0" ]; then
@@ -395,10 +403,23 @@ jobs:
             if [ "$external_ok" = "0" ] && [ -f lychee/retry.md ]; then
               cat lychee/retry.md >> "$GITHUB_STEP_SUMMARY"
             fi
+            if [ "$external_ok" = "0" ] && [ ! -s lychee/retry.md ]; then
+              printf '%s\n' 'lychee external retry produced no report' > lychee/retry.md
+            fi
           fi
           if [ "$INTERNAL_EXIT" != "0" ] || [ "$external_ok" = "0" ]; then
             exit 1
           fi
+
+      - name: "link-check: retain scheduled failure report"
+        id: link-check-schedule-report-artifact
+        if: ${{ always() && github.event_name == 'schedule' && steps.link-check.outcome != 'success' }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: link-check-schedule-report-${{ github.run_id }}
+          path: lychee/retry.md
+          retention-days: 7
+          if-no-files-found: error
 
       # ----------------------------------------------------------- action-pin-gate
       - name: "action-pin-gate: detection contract (test_check_action_pins.py)"
@@ -1133,3 +1154,35 @@ jobs:
           for step_id in failed:
               print(f"::error::{step_id} failed")
           PY
+
+  link-check-schedule-report:
+    name: Link-check scheduled issue report
+    if: ${{ always() && github.event_name == 'schedule' && needs.lint.outputs.link_check_failed == 'true' && needs.lint.outputs.link_check_report_uploaded == 'true' }}
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v6.1.0
+
+      - uses: actions/download-artifact@v7.0.2
+        with:
+          name: link-check-schedule-report-${{ github.run_id }}
+          path: lychee
+
+      - name: "link-check: deduplicate scheduled issue"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 scripts/report_link_check_failure.py \
+            --event-name "$EVENT_NAME" \
+            --ref "$REF" \
+            --repo "$REPOSITORY" \
+            --report lychee/retry.md \
+            --run-url "$RUN_URL"

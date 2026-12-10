@@ -8,47 +8,64 @@ an error, never a fallback to the repository-wide external scan.
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 from pathlib import Path
+
+
+FULL_SHA = re.compile(r"[0-9a-f]{40}\Z")
+
+
+def _git_z(repo: Path, *args: str) -> list[str]:
+    result = subprocess.run(["git", *args], cwd=repo, capture_output=True, check=False)
+    if result.returncode:
+        raise ValueError(result.stderr.decode("utf-8", errors="replace").strip())
+    try:
+        raw_paths = result.stdout.split(b"\0")
+        paths = [raw.decode("utf-8") for raw in raw_paths if raw]
+    except UnicodeDecodeError as exc:
+        raise ValueError("git returned a non-UTF-8 path") from exc
+    unsafe = [path for path in paths if any(char in path for char in "\r\n\t")]
+    if unsafe:
+        raise ValueError(
+            "Markdown path cannot be represented by lychee's newline-delimited "
+            f"--files-from input: {unsafe!r}"
+        )
+    return paths
 
 
 def changed_markdown(repo: Path, base: str, head: str) -> list[str]:
     if not base or not head:
         raise ValueError("base and head revisions are required")
     for revision in (base, head):
+        if not FULL_SHA.fullmatch(revision):
+            raise ValueError(f"revision must be a full lowercase SHA-1: {revision}")
         probe = subprocess.run(
-            ["git", "rev-parse", "--verify", f"{revision}^{{commit}}"],
+            [
+                "git",
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                f"{revision}^{{commit}}",
+            ],
             cwd=repo,
             capture_output=True,
-            text=True,
             check=False,
         )
         if probe.returncode:
             raise ValueError(f"git revision is unavailable: {revision}")
-    result = subprocess.run(
-        [
-            "git",
-            "diff",
-            "--name-only",
-            "--diff-filter=ACMRT",
-            f"{base}...{head}",
-            "--",
-            "*.md",
-        ],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        check=False,
+    paths = _git_z(
+        repo,
+        "diff",
+        "--name-only",
+        "-z",
+        "--diff-filter=ACMRT",
+        f"{base}...{head}",
+        "--",
+        "*.md",
     )
-    if result.returncode:
-        raise ValueError(result.stderr.strip() or "git diff failed")
-    paths = [line for line in result.stdout.splitlines() if line]
-    tracked = set(
-        subprocess.check_output(
-            ["git", "ls-files", "--", "*.md"], cwd=repo, text=True
-        ).splitlines()
-    )
+    tracked = set(_git_z(repo, "ls-files", "-z", "--", "*.md"))
     unknown = sorted(set(paths) - tracked)
     if unknown:
         raise ValueError(f"diff returned untracked Markdown path(s): {unknown}")
