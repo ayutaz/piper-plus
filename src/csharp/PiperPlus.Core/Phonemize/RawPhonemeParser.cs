@@ -132,9 +132,8 @@ public static class RawPhonemeParser
                     codepointCount);
             }
 
-            foreach (Rune rune in token.EnumerateRunes())
+            foreach (string symbol in token.EnumerateRunes().Select(rune => rune.ToString()))
             {
-                string symbol = rune.ToString();
                 if (phonemeIdMap.TryGetValue(symbol, out var runeIds))
                 {
                     AddAll(result, runeIds);

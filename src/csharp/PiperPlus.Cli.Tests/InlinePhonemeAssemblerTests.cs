@@ -195,13 +195,10 @@ public class InlinePhonemeAssemblerTests
             bool question = trimmed.EndsWith('?');
             var tokens = new List<string> { "^" };
             var prosody = new List<ProsodyInfo?> { null };
-            foreach (char ch in trimmed.TrimEnd('?'))
+            foreach (char ch in trimmed.TrimEnd('?').Where(ch => ch != ' '))
             {
-                if (ch != ' ')
-                {
-                    tokens.Add(ch.ToString());
-                    prosody.Add(new ProsodyInfo(7, 8, 9));
-                }
+                tokens.Add(ch.ToString());
+                prosody.Add(new ProsodyInfo(7, 8, 9));
             }
 
             tokens.Add(question ? "?" : "$");
