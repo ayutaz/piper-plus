@@ -559,6 +559,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Test hook: read workflow_runs JSON from a file instead of REST.",
     )
+    p.add_argument(
+        "--circleci-route-report",
+        type=Path,
+        default=None,
+        help=(
+            "Read the protected route verifier report. An enrolled route must "
+            "contain a verified exact CircleCI receipt; missing or invalid "
+            "evidence fails the aggregate gate."
+        ),
+    )
     return p
 
 
@@ -613,6 +623,13 @@ def _evaluate_all_workflows(
     runner_unavailable = diagnose_runner_cancellations(
         args.repo, token, spokes, bad
     )
+    route_state, route_reason = _circleci_route_status(
+        args.circleci_route_report, args.head_sha
+    )
+    if route_state == "failure":
+        bad.append(("CircleCI Linux replacement", route_reason or "invalid route"))
+    elif route_state == "pending":
+        pending.append(("CircleCI Linux replacement", route_reason or "pending route"))
     absent = [n for n in parse_monitored(args.require_present) if n not in spokes]
     pending = pending + [(name, "no run yet") for name in absent]
     body = format_diagnostic(
