@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -118,3 +120,68 @@ def test_conftest_markers_match_what_the_expressions_build_on():
             if not clause.startswith("not "):
                 positive.add(clause.strip())
     assert positive - {"training", "inference"} == {"unit", "integration", "benchmark"}
+
+
+def _skip_gate_run() -> str:
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    return next(
+        step["run"]
+        for step in workflow["jobs"]["test"]["steps"]
+        if step.get("name") == "Fail on tests skipped without an allowlist entry"
+    )
+
+
+def _execute_skip_gate(tmp_path: Path, *, runner_os: str, python_version: str):
+    capture = tmp_path / "python-argv.txt"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(parents=True)
+    fake_python = fake_bin / "python"
+    fake_python.write_text(
+        '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$PIPER_CAPTURE"\n',
+        encoding="utf-8",
+    )
+    fake_python.chmod(0o755)
+    command = _skip_gate_run().replace(
+        "${{ matrix.python-version }}", python_version
+    )
+    environment = os.environ.copy()
+    environment.update(
+        {
+            "PATH": f"{fake_bin}:{environment['PATH']}",
+            "PIPER_CAPTURE": str(capture),
+            "PIPER_PLUS_SKIP_LOG": str(tmp_path / "pytest-skips.jsonl"),
+            "RUNNER_OS": runner_os,
+        }
+    )
+    result = subprocess.run(
+        ["bash", "-c", command],
+        cwd=REPO_ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result, capture.read_text(encoding="utf-8").splitlines()
+
+
+def test_skip_gate_expands_matrix_condition_and_bash_array(tmp_path):
+    linux, linux_args = _execute_skip_gate(
+        tmp_path / "linux", runner_os="Linux", python_version="3.11"
+    )
+    assert linux.returncode == 0, linux.stderr
+    assert linux_args[:4] == [
+        "scripts/check_test_skips.py",
+        "check",
+        "--runtime",
+        "python",
+    ]
+    assert "--forbid-skip" in linux_args
+    assert "${args[@]}" not in linux_args
+    assert linux_args[-1].endswith("pytest-skips.jsonl")
+
+    windows, windows_args = _execute_skip_gate(
+        tmp_path / "windows", runner_os="Windows", python_version="3.12"
+    )
+    assert windows.returncode == 0, windows.stderr
+    assert "--forbid-skip" not in windows_args
+    assert windows_args[-1].endswith("pytest-skips.jsonl")

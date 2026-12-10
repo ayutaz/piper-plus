@@ -435,7 +435,7 @@ jobs:
       shell: bash
       run: |
         args=()
-        if [ "$RUNNER_OS" = "Linux" ] && { [ "\${{ matrix.python-version }}" = "3.11" ] || [ "\${{ matrix.python-version }}" = "3.12" ]; }; then
+        if [ "$RUNNER_OS" = "Linux" ] && { [ "${{ matrix.python-version }}" = "3.11" ] || [ "${{ matrix.python-version }}" = "3.12" ]; }; then
           # g2pk2 must be exercised in its supported Ubuntu lanes. These are
           # exact Korean test families, not a broad file/module exclusion.
           args+=(
@@ -449,7 +449,7 @@ jobs:
           )
         fi
         python scripts/check_test_skips.py check \
-          --runtime python --platform "$RUNNER_OS" "\${args[@]}" "$PIPER_PLUS_SKIP_LOG"
+          --runtime python --platform "$RUNNER_OS" "${args[@]}" "$PIPER_PLUS_SKIP_LOG"
 
     - name: Upload test results
       if: always()
