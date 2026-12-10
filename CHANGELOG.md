@@ -50,6 +50,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CI (CircleCI Linux replacement, default-off): add a maintainer-controlled exact
+  merge-SHA allowlist path for same-repository `dev` PRs. Only an independently
+  verified CircleCI App receipt can replace the Ubuntu Scripts Tests axis; the
+  required gate rejects missing or stale receipts and Windows/macOS/fork paths
+  remain on GitHub Actions. No repository variable, trigger, rule, or publish
+  setting is enabled by this change.
 - CI (CircleCI phase-1 simulation): add a default-off local routing policy that selects CircleCI only for a fresh exact same-repository PR result with complete zero-failure JUnit scope; every missing, stale, failed, cancelled, or mismatched result falls back to the existing GitHub Linux scripts-tests lane. No live gate routing or runner reduction is enabled.
 - CI (CircleCI receipt adapter, #1156): add a non-wired typed adapter that reuses the fixed App verifier, binds the exact GitHub PR tuple and protected config, and requires bounded non-empty per-job test results with no failures. Historical or malformed evidence is rejected; no credentials, trigger, required-status, or live cutover is added.
 - CircleCI pilot shadow preparation: add a read-only, fail-closed verifier for
