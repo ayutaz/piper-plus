@@ -148,6 +148,18 @@ def test_validate_rejects_malformed_entries(entry, message):
     assert any(message in p for p in problems), problems
 
 
+def test_validate_rejects_invalid_reason_pattern():
+    problems = m.validate([_entry(reason_pattern="[unclosed")])
+    assert any("reason_pattern is invalid" in p for p in problems)
+    assert m.check(
+        "go",
+        "linux",
+        [m.Skip("TestA", "reason")],
+        [_entry(reason_pattern="[unclosed")],
+        TODAY,
+    ) == problems
+
+
 def test_validate_rejects_duplicates():
     assert any("duplicate" in p for p in m.validate([_entry(), _entry()]))
 
@@ -169,6 +181,30 @@ def test_check_matches_patterns_exact_ids_and_platforms():
     assert m.check("python", "windows", [m.Skip("b.py::t", "")], entries, TODAY) == []
     # An entry for another runtime does not apply.
     assert m.check("go", "linux", [m.Skip("a.py::t[x-1]", "")], entries, TODAY) != []
+
+
+def test_check_requires_matching_reason_pattern_for_wildcard():
+    entry = _entry(
+        test="src/python/tests/test_gpu.py::*",
+        reason_pattern=r"(?i)cuda|gpu",
+    )
+    assert m.check(
+        "go",
+        "linux",
+        [m.Skip("src/python/tests/test_gpu.py::test", "fixture missing")],
+        [entry],
+        TODAY,
+    ) == [
+        "skip reason does not match allowlist reason_pattern: "
+        "src/python/tests/test_gpu.py::test (fixture missing)"
+    ]
+    assert m.check(
+        "go",
+        "linux",
+        [m.Skip("src/python/tests/test_gpu.py::test", "CUDA unavailable")],
+        [entry],
+        TODAY,
+    ) == []
 
 
 def test_check_fails_on_an_expired_tracked_entry_even_without_skips():

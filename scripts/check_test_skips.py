@@ -43,7 +43,15 @@ SPEC = REPO_ROOT / "docs" / "spec" / "test-skip-allowlist.toml"
 RUNTIMES = ("python", "go", "cpp", "csharp", "rust")
 PLATFORMS = ("linux", "macos", "windows")
 KINDS = ("harmless", "tracked")
-FIELDS = {"runtime", "test", "kind", "reason", "expires", "platforms"}
+FIELDS = {
+    "runtime",
+    "test",
+    "kind",
+    "reason",
+    "reason_pattern",
+    "expires",
+    "platforms",
+}
 
 
 @dataclass(frozen=True)
@@ -178,6 +186,15 @@ def validate(entries: list[dict]) -> list[str]:
             problems.append(f"{where}: test is empty")
         if not str(e.get("reason", "")).strip():
             problems.append(f"{where}: reason is empty")
+        if "reason_pattern" in e:
+            pattern = e["reason_pattern"]
+            if not isinstance(pattern, str) or not pattern.strip():
+                problems.append(f"{where}: reason_pattern is empty")
+            else:
+                try:
+                    re.compile(pattern)
+                except re.error as exc:
+                    problems.append(f"{where}: reason_pattern is invalid: {exc}")
         kind = e.get("kind")
         if kind not in KINDS:
             problems.append(f"{where}: kind must be one of {KINDS}")
@@ -222,9 +239,24 @@ def check(
                 "or extend the date with a new reason"
             )
     for skip in sorted(set(skips), key=lambda s: s.test):
-        if not any(skip.test == e["test"] or fnmatch.fnmatchcase(skip.test, e["test"]) for e in applicable):
+        matching = [
+            e
+            for e in applicable
+            if skip.test == e["test"] or fnmatch.fnmatchcase(skip.test, e["test"])
+        ]
+        if not matching or not any(
+            not e.get("reason_pattern")
+            or re.search(e["reason_pattern"], skip.reason)
+            for e in matching
+        ):
             detail = f" ({skip.reason})" if skip.reason else ""
-            problems.append(f"skipped without an allowlist entry: {skip.test}{detail}")
+            if matching:
+                problems.append(
+                    f"skip reason does not match allowlist reason_pattern: "
+                    f"{skip.test}{detail}"
+                )
+            else:
+                problems.append(f"skipped without an allowlist entry: {skip.test}{detail}")
     return problems
 
 
