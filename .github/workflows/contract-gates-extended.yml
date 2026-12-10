@@ -126,6 +126,9 @@ jobs:
         with:
           python-version: '3.13'
 
+      - name: Install contract gate dependencies
+        run: python -m pip install "PyYAML>=6.0.3"
+
       - name: audio-format
         if: ${{ !cancelled() }}
         run: python scripts/check_audio_format_contract.py
