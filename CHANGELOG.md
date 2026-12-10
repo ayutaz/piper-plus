@@ -50,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- WASM legacy dictionary preparation: replace the unpinned SourceForge download
+  with the SHA-256-verified `pyopenjtalk-plus` 0.4.1.post9 sdist. The script
+  still generates `assets/dict/` and `dict.tar.gz` with the legacy archive root;
+  tracked browser assets and modern Rust/WASM pages paths are unchanged.
 - CI (CircleCI phase-1 simulation): add a default-off local routing policy that selects CircleCI only for a fresh exact same-repository PR result with complete zero-failure JUnit scope; every missing, stale, failed, cancelled, or mismatched result falls back to the existing GitHub Linux scripts-tests lane. No live gate routing or runner reduction is enabled.
 - CI (CircleCI receipt adapter, #1156): add a non-wired typed adapter that reuses the fixed App verifier, binds the exact GitHub PR tuple and protected config, and requires bounded non-empty per-job test results with no failures. Historical or malformed evidence is rejected; no credentials, trigger, required-status, or live cutover is added.
 - CircleCI pilot shadow preparation: add a read-only, fail-closed verifier for
