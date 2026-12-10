@@ -250,6 +250,31 @@ def test_gate_is_invoked_in_all_workflows_mode(gate_text):
     assert "--branch-for-supersede" not in gate_text
 
 
+def test_inactive_circleci_diagnostic_uses_protected_checkout_and_never_replaces_gate(
+    gate_doc, gate_text
+):
+    checkout = gate_doc["jobs"]["gate"]["steps"][0]
+    sparse = checkout["with"]["sparse-checkout"]
+    for path in (
+        "docs/spec/circleci-cutover-selector.toml",
+        "scripts/admit_circleci_cutover.py",
+        "scripts/decide_circleci_cutover.py",
+    ):
+        assert path in sparse
+    assert "Inspect inactive CircleCI cutover selector" in gate_text
+    diagnostic = next(
+        step
+        for step in gate_doc["jobs"]["gate"]["steps"]
+        if step.get("name") == "Inspect inactive CircleCI cutover selector"
+    )
+    assert diagnostic["if"] == "vars.CIRCLECI_CUTOVER_DIAGNOSTIC == 'true'"
+    assert diagnostic["continue-on-error"] is True
+    assert "python3 -m scripts.admit_circleci_cutover" in diagnostic["run"]
+    assert "--shadow-head-sha \"${HEAD_SHA}\"" in gate_text
+    assert "--enable" not in gate_text
+    assert "check_required_gate.py" in gate_text
+
+
 def test_excluded_name_is_the_gate_itself(gate_doc):
     """Excluding any other name would drop a real workflow from the verdict."""
     assert gate_doc["name"] == GATE_NAME

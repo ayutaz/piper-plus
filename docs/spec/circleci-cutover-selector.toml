@@ -1,0 +1,17 @@
+# Read only from the protected dev revision by the future admission hook.
+# Keep this disabled until an administrator approves one same-repository PR
+# and its immutable provider receipt.
+[meta]
+forward_compat_policy = "strict"
+
+[selector]
+enabled = false
+project = "ayutaz/piper-plus"
+base_ref = "dev"
+pr_number = 0
+base_sha = ""
+head_sha = ""
+merge_sha = ""
+pipeline_id = ""
+workflow_id = ""
+job_id = ""

@@ -245,6 +245,41 @@ passed, 7 skipped) and a successful provider step, but current GitHub PR #1154
 is already merged/closed; the adapter rejects that historical replay and does
 not treat it as a current receipt.
 
+## Protected selector adapter (inactive)
+
+`docs/spec/circleci-cutover-selector.toml` is the repository-controlled
+enrollment record for the future cutover. It is deliberately `enabled = false`
+and has no PR, SHA, or provider IDs. When an administrator changes it on the
+protected `dev` revision, every field must name one open same-repository PR and
+one immutable CircleCI pipeline/workflow/job tuple. `scripts/admit_circleci_cutover.py`
+accepts only the typed `CircleCIReceipt` produced by the API adapter; it does
+not accept caller-supplied success JSON. An exact match delegates to the
+existing policy, while a disabled, missing, stale, malformed, forked, or
+mismatched record selects the existing GitHub Linux fallback. An authenticated
+CircleCI failure remains a block and is never translated into success.
+
+This commit intentionally does not add a workflow trigger or place the adapter
+in the required gate. The existing protected `workflow_run` gate now performs
+one optional read-only diagnostic after checkout when the administrator-set
+repository variable `CIRCLECI_CUTOVER_DIAGNOSTIC=true` is present: it reads
+the selector from the default-branch revision and compares its enrolled head
+to the completed workflow head. The variable is absent by default, the step is
+`continue-on-error`, and an exact match still reports GitHub fallback because
+no typed provider receipt is available at that point. The aggregate verdict
+and all existing required checks are unchanged. When enabled for debugging,
+the diagnostic reuses the already allocated gate runner and adds no token
+scope, provider call, or runner/job stop.
+
+A production hook must still read this selector before allocating the Linux
+Scripts Tests runner, recheck the fresh provider receipt, and preserve the
+native GitHub job for every other PR. The current GitHub workflow is loaded
+from the PR revision, so wiring a job-level skip there before an
+administrator-controlled protected-config boundary would let untrusted PR
+code influence admission. That trust-boundary decision, plus how the required
+status consumes a provider result, is the remaining production dependency;
+the adapter, gate diagnostic, and executable tests make the fallback and
+exact-tuple behavior reviewable without changing live CI.
+
 ## Optional PR merge-ref foundation (not enabled)
 
 The repository also contains a default-off `circleci-pr-merge-ref-pilot` shape for
