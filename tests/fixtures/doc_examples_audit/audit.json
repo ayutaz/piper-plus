@@ -2,14 +2,14 @@
   "schema_version": 1,
   "generated_at": "2026-05-19T00:00:00Z",
   "totals": {
-    "executable": 238,
+    "executable": 240,
     "needs_placeholder": 7,
     "skip_warranted": 236,
-    "total": 481
+    "total": 483
   },
   "by_language": {
     "bash": {
-      "executable": 175,
+      "executable": 177,
       "needs_placeholder": 7,
       "skip_warranted": 44
     },
@@ -156,6 +156,32 @@
       ],
       "env_dependencies": [],
       "hash_sha1": "2120a3bd7543ea08915070a99717bd1b755f8230"
+    },
+    {
+      "file": "docs/ci/circleci-pilot-measurements-2026-12-08.md",
+      "line_start": 21,
+      "line_end": 29,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "b8e312af045c8f74b312145c379790efe452b4b7"
+    },
+    {
+      "file": "docs/ci/circleci-pilot.md",
+      "line_start": 81,
+      "line_end": 83,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "0ba8f985ba6fab6e9178185fb6f8288f311097e5"
     },
     {
       "file": "docs/design/documentation-consumer-audit-2026-10-15.md",
