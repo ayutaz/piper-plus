@@ -722,12 +722,13 @@ repos:
         pass_filenames: false
 
       # README / docs 内の fenced code block で参照される API シンボル名が
-      # source tree で git grep ヒットするか warning モードで検証。 PR #493
+      # source tree で git grep ヒットするか strict に検証。 PR #493
       # で WASM `synthesizeFromReferenceAudio` の引数が wrong だった事例の
-      # ような drift を早期発見する。 false positive 多めなため warning のみ。
+      # ような drift を merge 前に止める。第三者/API利用者側の例は
+      # checker の文脈付き例外と同一ブロックの provenance で明示する。
       - id: readme-code-examples
-        name: README/docs code-example symbol resolution (warning)
-        entry: uv run --no-sync python scripts/check_readme_code_examples.py
+        name: README/docs code-example symbol resolution (strict)
+        entry: uv run --no-sync python scripts/check_readme_code_examples.py --strict
         language: system
         files: ^(README.*\.md|src/.*/README\.md|docs/(features|guides)/.*\.md|scripts/check_readme_code_examples\.py)$
         pass_filenames: false
