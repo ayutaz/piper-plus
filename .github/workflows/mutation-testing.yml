@@ -148,6 +148,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust -> target
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
 
       - name: Install ALSA dev (rodio feature 用)
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev

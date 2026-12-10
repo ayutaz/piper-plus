@@ -95,6 +95,7 @@ jobs:
         if: matrix.runtime == 'rust'
         with:
           workspaces: src/rust -> target
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: Build Rust CLI
         if: matrix.runtime == 'rust'
         working-directory: src/rust

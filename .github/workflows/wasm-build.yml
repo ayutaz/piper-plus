@@ -39,6 +39,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust -> target
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
 
       - name: Check piper-plus (no inference, native)
         working-directory: src/rust

@@ -60,6 +60,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
 
       - name: Install Python deps
         working-directory: src/python/g2p
