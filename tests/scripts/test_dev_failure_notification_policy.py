@@ -8,6 +8,9 @@ from pathlib import Path
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).parent))
+from test_required_gate_workflow_contract import _literal_name
+
 SCRIPT = Path(__file__).parents[2] / "scripts" / "dev_failure_notification_policy.py"
 REPORTER = Path(__file__).parents[2] / "scripts" / "report_dev_workflow_failure.py"
 
@@ -251,7 +254,7 @@ def test_lint_link_failure_is_not_suppressed_without_dedicated_success(tmp_path)
     assert calls[1][:2] == ["issue", "create"]
 
 
-def test_listener_contract_uses_catch_all_and_protected_checkout():
+def test_listener_contract_matches_explicit_policy_inventory():
     policy = _load()
     workflow = (Path(__file__).parents[2] / ".github/workflows/dev-failure-notifier.yml").read_text()
     document = yaml.safe_load(workflow)
@@ -261,7 +264,8 @@ def test_listener_contract_uses_catch_all_and_protected_checkout():
         target.name
         for target in policy.derive_inventory(Path(__file__).parents[2] / ".github/workflows")
     ]
-    assert configured == expected
+    assert [_literal_name(pattern) for pattern in configured] == expected
+    assert all(_literal_name(pattern) is not None for pattern in configured)
     assert "*" not in configured
     assert "branches: [dev]" in workflow
     assert "persist-credentials: false" in workflow
