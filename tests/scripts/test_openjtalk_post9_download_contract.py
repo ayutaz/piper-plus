@@ -1,5 +1,7 @@
 """Guard the post9 native download/extraction boundary for #1075."""
 
+import ast
+import re
 from pathlib import Path
 
 
@@ -12,9 +14,26 @@ SHA = "cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99"
 R9Y9_URL = "https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/"
 
 
+def _c_string_macro(source: str, name: str) -> str:
+    lines = source.splitlines()
+    for index, line in enumerate(lines):
+        if not line.startswith(f"#define {name} "):
+            continue
+        macro = line.split(None, 2)[2]
+        while line.rstrip().endswith("\\"):
+            index += 1
+            line = lines[index]
+            macro += "\n" + line
+        return "".join(
+            ast.literal_eval(token)
+            for token in re.findall(r'"(?:\\.|[^"\\])*"', macro)
+        )
+    raise AssertionError(f"missing C string macro: {name}")
+
+
 def test_cpp_downloader_is_versioned_and_staged() -> None:
     source = (ROOT / "src/cpp/openjtalk_dictionary_manager.c").read_text(encoding="utf-8")
-    assert URL in source
+    assert _c_string_macro(source, "DICTIONARY_URL") == URL
     assert f'DICTIONARY_SHA256 "{SHA}"' in source
     assert 'DICTIONARY_DIR "pyopenjtalk_plus-0.4.1.post9"' in source
     assert "DICTIONARY_ARCHIVE_PREFIX" in source
