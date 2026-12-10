@@ -10,7 +10,7 @@ runs:
   using: 'composite'
   steps:
     - name: Cache campplus.onnx
-      uses: actions/cache@v4.3.0
+      uses: actions/cache@v5.0.3
       with:
         path: ${{ runner.temp }}/zs-v1-campplus
         # This file holds the pin, so editing it starts a new cache entry.

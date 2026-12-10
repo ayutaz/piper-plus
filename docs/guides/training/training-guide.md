@@ -239,10 +239,16 @@ These values are rejected with an error:
 
 If `--phoneme-type openjtalk`, `bilingual`, or `multilingual` disagrees with the type that `--language` selects, preprocessing logs a warning and uses the type from `--language`.
 
-> **Inference note:** always pass the language when you run a single-language model. `piper_train.infer_onnx` defaults to `--language ja`, so pass `--language en` (or `zh`, `es`, `fr`, `pt`, `sv`). With the `piper_plus` runtime, pass `language_id=0` (`PiperVoice.synthesize()` / `synthesize_stream_raw()`, or `?language_id=0` on the HTTP server); the `piper-plus` CLI text mode has no language option. Without the language, an `es`, `fr`, `pt`, or `sv` model reads Latin-script text as English (the existing runtime default).
+> **Inference note:** always pass the language when you run a single-language model. `piper_train.infer_onnx` defaults to `--language ja`, so pass `--language en` (or `zh`, `es`, `fr`, `pt`, `sv`). With the `piper_plus` runtime, pass `language_id=0` (`PiperVoice.synthesize()` / `synthesize_stream_raw()`, or `?language_id=0` on the HTTP server); with the `piper-plus` CLI, pass `--language <code>` (e.g. `--language es`, resolved through the config's `language_id_map`). Without the language, an `es`, `fr`, `pt`, or `sv` model reads Latin-script text as English (the existing runtime default).
 
 To pre-process a multi-speaker dataset, remove the `--single-speaker` flag and ensure that your dataset has the 3 columns: `id|speaker|text`
 Verify the number of speakers in the generated `config.json` file before proceeding.
+
+#### When utterances fail
+
+A worker that fails on an utterance (an exception, or longer than `--timeout-seconds`) skips it, as preprocessing skips missing or empty audio files. At the end, preprocessing logs how many utterances produced no result; if none did, it exits with status 1 instead of finishing with nothing added to `dataset.jsonl`. If a worker process exits before every utterance is processed (killed by the OOM killer, a crash in a native extension, or an error while it starts), preprocessing stops the other workers and exits with status 1, naming the worker's exit code; rows written before the stop stay in `dataset.jsonl`, which is appended to, so remove it or use a new `--output-dir` before rerunning. Workers log the reason only with `--debug`.
+
+`--extract-f0` caches F0 for each utterance (`f0_path`) with pyworld, using the hop length of the spectrogram cache (256 samples, the model's `hop_length`). If pyworld cannot be imported, it stops with an error (exit status 2) before preprocessing. pyworld 0.3.5, the last release with a Linux / macOS distribution, imports `pkg_resources`, which setuptools 81 removed, so install it with `pip install pyworld "setuptools<81"`.
 
 #### Migrating from eSpeak preprocessing
 

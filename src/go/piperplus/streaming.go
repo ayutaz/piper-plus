@@ -121,7 +121,7 @@ func (v *Voice) SynthesizeStream(
 			return synthErr
 		}
 
-		result, err := v.engine.Synthesize(ctx, p.req)
+		result, err := v.synthesizeRequest(ctx, p.req)
 		if err != nil {
 			synthErr = fmt.Errorf("piperplus: streaming synthesis failed on sentence %d: %w", i, err)
 			return synthErr

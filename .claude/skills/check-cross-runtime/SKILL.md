@@ -261,6 +261,18 @@ uv run --no-sync python scripts/cross_runtime_check.py gates --run
 
 | Python 変更箇所 | 走らせるべき gate と注意 |
 |---|---|
+| `chinese.py` (loanword 関連) | `check_loanword_consistency.py` + `check_loanword_forward_compat.py` |
+| `phonemize/` の PUA テーブル | `check_pua_consistency.py` |
+| 言語コード追加・変更 | `check_language_id_map_contract.py` |
+| 辞書フォーマット変更 | `check_dictionary_consistency.py` + `check_dictionary_versions.py` |
+| 新規 CLI flag 追加 | `check_cli_flag_parity.py` |
+| SSML 機能拡張 | `check_ssml_contract.py` |
+| `text_splitter.py` 変更 | `check_text_splitter_contract.py` |
+| streaming API 変更 (入口の改名・削除・移動を含む) | `check_streaming_api_contract.py` (契約の `entry_points` がソースに定義として実在するか) |
+| `speaker_encoder/` 変更 | `check_speaker_encoder_contract.py` |
+| 短テキスト戦略変更 | `check_short_text_contract.py` |
+| PT BR/EU 切替変更 | `check_pt_dialect_contract.py` |
+| Swift G2P 変更 | `check_swift_g2p_contract.py` |
 | `_sanitize_input` / `strip_control_chars` / 各言語の入口 / `docs/spec/input-sanitize-contract.toml` / `tests/fixtures/g2p/input_sanitize_cases.json` | `check_input_sanitize_contract.py`。 契約の全ランタイム (`[[runtime]]`) が `enforced` で、 変更が全ランタイムに入っているかを見る。 「他ランタイムと同じ」 と書く前に、 相手側の関数の呼び出し元を grep で確かめる。 ラッパー (Kotlin JNI / Swift FFI) は C 文字列や modified UTF-8 で NUL が届かないので、 下の層が消すことに頼らずラッパー側でも消す |
 | `scripts/cross_runtime_check.py` の `RUNTIME_PATHS` に新しいランタイムを足す | `check_input_sanitize_contract.py`。 gate はこのリストを AST で読む (各行は `("名前", "パス/")` のリテラル)。 `docs/spec/input-sanitize-contract.toml` の `[coverage]` にそのパスの行が無いと gate が落ちる。 制御文字を消すランタイムを `[[runtime]]` に書き (関数・入口・`tests/fixtures/g2p/input_sanitize_cases.json` を読む consumer test)、 `[coverage]` にパス → ランタイム名の行を足す |
 
