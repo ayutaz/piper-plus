@@ -4,6 +4,9 @@ Rust command-line inference for piper-plus. The binary is named
 `piper-plus-cli` in a Cargo checkout; release archives may provide a renamed
 `piper-plus` executable.
 
+Building the CLI and its ONNX Runtime-backed `piper-plus` dependency requires
+Rust 1.92 or newer.
+
 ## Build
 
 From the repository root:
