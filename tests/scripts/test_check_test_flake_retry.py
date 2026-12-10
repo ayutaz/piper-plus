@@ -133,7 +133,9 @@ def test_check_python_phase1_requires_workflow_flag(mod, tmp_path: Path):
     py = tmp_path / "pyproject.toml"
     py.write_text("'pytest-rerunfailures>=14.0'\n")
     wf = tmp_path / "wf.yml"
-    wf.write_text("pytest tests/\n")  # no --reruns
+    wf.write_text(
+        "jobs:\n  test:\n    steps:\n      - run: |\n          pytest tests/\n"
+    )  # no --reruns
     errors = mod.check_python(
         spec["python"],
         retry_max=2,
@@ -152,7 +154,9 @@ def test_check_python_rejects_excess_reruns(mod, tmp_path: Path):
     py = tmp_path / "pyproject.toml"
     py.write_text("'pytest-rerunfailures>=14.0'")
     wf = tmp_path / "wf.yml"
-    wf.write_text("pytest --reruns 5\n")
+    wf.write_text(
+        "jobs:\n  test:\n    steps:\n      - run: |\n          pytest --reruns 5\n"
+    )
     errors = mod.check_python(
         spec["python"],
         retry_max=2,
@@ -170,13 +174,81 @@ def test_check_python_accepts_reruns_within_limit(mod, tmp_path: Path):
     py = tmp_path / "pyproject.toml"
     py.write_text("'pytest-rerunfailures>=14.0'")
     wf = tmp_path / "wf.yml"
-    wf.write_text("pytest --reruns 1 --reruns 2\n")
+    wf.write_text(
+        "jobs:\n  test:\n    steps:\n      - run: |\n          pytest --reruns 1 --reruns 2\n"
+    )
     errors = mod.check_python(
         spec["python"],
         retry_max=2,
         pyproject_path=py,
         workflow_path=wf,
     )
+    assert errors == []
+
+
+def test_check_python_ignores_reruns_in_yaml_comments(mod, tmp_path: Path):
+    """A policy flag in a comment must not satisfy the workflow gate."""
+    spec_text = _spec_toml(python_status="phase-1")
+    spec_path = tmp_path / "spec.toml"
+    spec_path.write_text(spec_text)
+    spec = mod.load_spec(spec_path)
+    py = tmp_path / "pyproject.toml"
+    py.write_text("'pytest-rerunfailures>=14.0'")
+    wf = tmp_path / "wf.yml"
+    wf.write_text(
+        "jobs:\n  test:\n    steps:\n      - run: |\n          # pytest --reruns 1\n          pytest tests/\n"
+    )
+
+    errors = mod.check_python(
+        spec["python"], retry_max=2, pyproject_path=py, workflow_path=wf
+    )
+
+    assert any("--reruns N" in error for error in errors)
+
+
+def test_check_python_phase2_rejects_unscoped_retry(mod, tmp_path: Path):
+    """Phase 2 must scope retries to flaky tests instead of a whole suite."""
+    spec_text = _spec_toml(python_status="phase-2")
+    spec_path = tmp_path / "spec.toml"
+    spec_path.write_text(spec_text)
+    spec = mod.load_spec(spec_path)
+    py = tmp_path / "pyproject.toml"
+    py.write_text("'pytest-rerunfailures>=14.0'")
+    wf = tmp_path / "wf.yml"
+    wf.write_text(
+        "jobs:\n  test:\n    steps:\n      - run: |\n          pytest tests/ --reruns 1 --reruns-delay 1\n"
+    )
+
+    errors = mod.check_python(
+        spec["python"], retry_max=2, pyproject_path=py, workflow_path=wf
+    )
+
+    assert any("--only-rerun" in error or "flaky" in error for error in errors)
+
+
+@pytest.mark.parametrize(
+    "pytest_args",
+    [
+        "pytest tests/ --reruns 1 --only-rerun flaky",
+        'pytest tests/ -m "unit and flaky" --reruns 1',
+    ],
+)
+def test_check_python_phase2_accepts_scoped_retry(
+    mod, tmp_path: Path, pytest_args: str
+):
+    spec_text = _spec_toml(python_status="phase-2")
+    spec_path = tmp_path / "spec.toml"
+    spec_path.write_text(spec_text)
+    spec = mod.load_spec(spec_path)
+    py = tmp_path / "pyproject.toml"
+    py.write_text("'pytest-rerunfailures>=14.0'")
+    wf = tmp_path / "wf.yml"
+    wf.write_text(f"jobs:\n  test:\n    steps:\n      - run: |\n          {pytest_args}\n")
+
+    errors = mod.check_python(
+        spec["python"], retry_max=2, pyproject_path=py, workflow_path=wf
+    )
+
     assert errors == []
 
 
