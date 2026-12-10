@@ -35,11 +35,11 @@ retry_count_max = 2
 status = "phase-1"  # dependency 追加済、 workflow 適用は phase 2 で実施
 package = "pytest-rerunfailures"
 pyproject_dep = "src/python_run/pyproject.toml [project.optional-dependencies] test"
-ci_flag = "--reruns 1 --reruns-delay 1 --reruns-only flaky"
+ci_flag = "--reruns 1 --reruns-delay 1 --only-rerun flaky"
 local_default = 0
 implementation_phase_2 = """
   .github/workflows/python-tests.yml の各 `pytest` step に
-  `--reruns 1 --reruns-delay 1` を追加し、 `@pytest.mark.flaky` で quarantine
+  `--reruns 1 --reruns-delay 1 --only-rerun flaky` を追加し、 `@pytest.mark.flaky` で quarantine
   対象 test を明示する。 ad-hoc な test 全体 retry は付けない (本物 bug 隠蔽
   リスク)。
 """
