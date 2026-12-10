@@ -33,6 +33,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+import yaml
+
 from platform_utils import force_utf8_output
 
 
@@ -46,9 +48,40 @@ PYTHON_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "python-tests.yml"
 
 # `--reruns N` may appear with `=` or whitespace. Capture N.
 RERUNS_RE = re.compile(r"--reruns(?:=|\s+)(\d+)")
+ONLY_RERUN_RE = re.compile(r"--only-rerun(?:=|\s+)(\S+)")
+FLAKY_MARKER_RE = re.compile(r"\bflaky\b")
 
 # Phases that REQUIRE the runtime entry to be reflected in real config.
 ENFORCING_PHASES = {"phase-1", "phase-2"}
+SCOPE_ENFORCING_PHASES = {"phase-2"}
+
+
+def _workflow_run_blocks(workflow_path: Path) -> list[str]:
+    """Return executable YAML ``run:`` blocks, with comments discarded."""
+    document = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    blocks: list[str] = []
+
+    def visit(value: object) -> None:
+        if isinstance(value, dict):
+            run = value.get("run")
+            if isinstance(run, str):
+                # YAML removes comments outside literal blocks, but a shell
+                # comment inside ``run: |`` remains part of the string.
+                blocks.append(
+                    "\n".join(
+                        line
+                        for line in run.splitlines()
+                        if not line.lstrip().startswith("#")
+                    )
+                )
+            for child in value.values():
+                visit(child)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+
+    visit(document)
+    return blocks
 
 
 def _silent_zero_log(*, runtimes_seen: int, runtimes_enforced: int) -> None:
@@ -96,20 +129,36 @@ def check_python(
                     f"'{package}' (required by status={spec_entry.get('status')})"
                 )
 
-    # 2. workflow exercises --reruns AND every value is <= retry_max.
+    # 2. workflow exercises --reruns AND every value is <= retry_max. Read
+    # actual YAML run blocks so comments and step names cannot satisfy the gate.
     if workflow_path.exists():
-        text = workflow_path.read_text(encoding="utf-8")
-        observed = [int(n) for n in RERUNS_RE.findall(text)]
+        try:
+            run_blocks = _workflow_run_blocks(workflow_path)
+        except yaml.YAMLError as exc:
+            errors.append(f"[python] could not parse {workflow_path.name}: {exc}")
+            run_blocks = []
+        observed = [
+            (int(match.group(1)), run)
+            for run in run_blocks
+            for match in RERUNS_RE.finditer(run)
+        ]
         if enforcing and not observed:
             errors.append(
                 f"[python] {workflow_path.name} has no `--reruns N` step "
                 f"but spec status={spec_entry.get('status')} requires one"
             )
-        for n in observed:
+        for n, run in observed:
             if n > retry_max:
                 errors.append(
                     f"[python] {workflow_path.name} uses --reruns {n} "
                     f"(invariant: retry-count-max-{retry_max})"
+                )
+            if spec_entry.get("status") in SCOPE_ENFORCING_PHASES and not (
+                ONLY_RERUN_RE.search(run) or FLAKY_MARKER_RE.search(run)
+            ):
+                errors.append(
+                    f"[python] {workflow_path.name} retries a suite without "
+                    "`--only-rerun` or a `flaky` marker"
                 )
     elif enforcing:
         errors.append(f"[python] workflow missing: {workflow_path}")
