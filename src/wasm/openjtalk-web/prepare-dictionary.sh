@@ -4,7 +4,9 @@ set -euo pipefail
 # Get the directory of this script
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$SCRIPT_DIR"
-ASSETS_DIR="$PROJECT_DIR/assets"
+# Callers that stage a Pages/demo bundle can override this without changing
+# the default source-checkout destination.
+ASSETS_DIR="${ASSETS_DIR:-$PROJECT_DIR/assets}"
 DICT_DIR="$ASSETS_DIR/dict"
 
 echo "=== OpenJTalk Dictionary Preparation ==="
