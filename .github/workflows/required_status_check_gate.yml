@@ -130,6 +130,7 @@ concurrency:
 permissions:
   contents: read
   actions: read
+  pull-requests: read
   statuses: write
 
 jobs:
@@ -152,9 +153,31 @@ jobs:
           # workflow_run checks out the default branch, never the PR's code.
           # The script is stdlib-only and talks to the REST API through
           # GITHUB_TOKEN, so no credential is left in .git/config.
+          ref: dev
           persist-credentials: false
-          sparse-checkout: scripts/check_required_gate.py
+          # The route verifier reads only protected-dev sources and fixed
+          # origin API adapters; it never reads PR-authored routing policy.
+          sparse-checkout: |
+            scripts/check_required_gate.py
+            .circleci/config.yml
+            scripts/build_circleci_receipt.py
+            scripts/check_circleci_required_route.py
+            scripts/decide_circleci_cutover.py
+            scripts/verify_circleci_shadow_api.py
           sparse-checkout-cone-mode: false
+
+      - name: Verify enrolled CircleCI Linux replacement
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CIRCLECI_TRUSTED_MERGE_SHAS: ${{ vars.CIRCLECI_TRUSTED_MERGE_SHAS }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          REPORT: ${{ runner.temp }}/circleci-route.json
+        run: |
+          python3 -m scripts.check_circleci_required_route \
+            --repo "${GITHUB_REPOSITORY}" \
+            --head-sha "${HEAD_SHA}" \
+            --config .circleci/config.yml \
+            --report "${REPORT}"
 
       - name: Aggregate every workflow at the PR head
         env:
@@ -168,7 +191,8 @@ jobs:
             --all-workflows \
             --event pull_request \
             --exclude "Required Status Check Gate" \
-            --require-present CI \
+            --require-present "CI,Scripts Tests" \
+            --circleci-route-report "${RUNNER_TEMP}/circleci-route.json" \
             --on-cancelled fail \
             --status-context "required-gate/all-workflows" \
             --target-url "${RUN_URL}"
