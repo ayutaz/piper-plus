@@ -198,6 +198,13 @@ jobs:
         pip install --no-cache-dir uv
         cd src/python
         uv pip install --system -e "g2p[all]" -e ".[test,train]"
+        # pyworld for the `preprocess --extract-f0` test
+        # (test_preprocess_failures.py), which the skip gate would otherwise
+        # fail on. pyworld 0.3.5, the last release with a Linux / macOS
+        # distribution (sdist only), imports pkg_resources, which setuptools 81
+        # removed.
+        uv pip install --system pyworld "setuptools<81"
+        python -W ignore -c "import pyworld"
 
     - name: Build Cython extensions (Unix)
       if: runner.os != 'Windows'
@@ -335,13 +342,13 @@ jobs:
       run: |
         cd src/python_run
         # Wave 4: --reruns 1 で HTTP server bind race / ONNX warmup / threading-related flake を retry。
-        pytest tests/test_config_fallback.py tests/test_english_phonemization.py tests/test_runtime.py tests/test_util_impl.py tests/test_cli_models.py tests/test_model_notice.py tests/test_training_manager.py tests/test_training_integration.py tests/test_phoneme_timing.py tests/test_voice_timing.py tests/test_http_timing.py tests/test_http_server_root.py tests/test_http_ssml_guard.py tests/test_ssml_parser_runtime.py tests/test_voice_streaming.py tests/test_text_splitter.py tests/test_text_splitter_contract.py tests/test_voice_g2p_parallel.py tests/test_short_text_mitigation.py tests/test_zh_en_loanword_runtime.py tests/test_webui.py tests/test_audio_result.py tests/test_model_resolver.py tests/test_public_zero_shot_base_resolution.py tests/test_piper_plus_api.py tests/test_piper_plus_engine.py tests/test_download_resilience.py tests/test_french_phonemization.py tests/test_json_input_cli.py tests/test_pt_dialect_parity.py tests/test_swedish_lid_runtime.py tests/test_voice_speaker_embedding.py tests/test_zero_shot_parity_fixture.py tests/test_g2p_golden_parity.py tests/test_swedish_phonemization.py tests/test_cjk_punctuation_contract.py tests/test_input_sanitize_contract.py -v --tb=short --override-ini="addopts=" --reruns 1 --reruns-delay 1
+        pytest tests/test_config_fallback.py tests/test_english_phonemization.py tests/test_runtime.py tests/test_util_impl.py tests/test_cli_models.py tests/test_cli_language.py tests/test_model_notice.py tests/test_training_manager.py tests/test_training_integration.py tests/test_phoneme_timing.py tests/test_voice_timing.py tests/test_http_timing.py tests/test_http_server_root.py tests/test_http_ssml_guard.py tests/test_ssml_parser_runtime.py tests/test_voice_streaming.py tests/test_text_splitter.py tests/test_text_splitter_contract.py tests/test_voice_g2p_parallel.py tests/test_short_text_mitigation.py tests/test_zh_en_loanword_runtime.py tests/test_webui.py tests/test_audio_result.py tests/test_model_resolver.py tests/test_public_zero_shot_base_resolution.py tests/test_piper_plus_api.py tests/test_piper_plus_engine.py tests/test_download_resilience.py tests/test_french_phonemization.py tests/test_json_input_cli.py tests/test_pt_dialect_parity.py tests/test_swedish_lid_runtime.py tests/test_voice_speaker_embedding.py tests/test_zero_shot_parity_fixture.py tests/test_g2p_golden_parity.py tests/test_swedish_phonemization.py tests/test_cjk_punctuation_contract.py tests/test_input_sanitize_contract.py -v --tb=short --override-ini="addopts=" --reruns 1 --reruns-delay 1
       env:
         PYTHONUTF8: '1'
 
     - name: Upload coverage to Codecov (runtime + g2p)
       if: runner.os == 'Linux'
-      uses: codecov/codecov-action@v5.5.5
+      uses: codecov/codecov-action@v6.0.0
       with:
         files: src/python_run/coverage.xml,src/python/g2p/coverage.xml,src/python/coverage.xml
         flags: python
@@ -426,7 +433,7 @@ jobs:
 
     - name: Upload test results
       if: always()
-      uses: actions/upload-artifact@v4.6.2
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: test-results-${{ matrix.os }}-${{ matrix.python-version }}
         path: |

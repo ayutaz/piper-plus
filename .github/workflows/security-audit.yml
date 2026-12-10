@@ -66,7 +66,7 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: actions/dependency-review-action@v4.9.0
+      - uses: actions/dependency-review-action@v5.0.1
         with:
           fail-on-severity: high
           comment-summary-in-pr: on-failure
@@ -75,8 +75,10 @@ jobs:
           # (dependency-review.yml と同期)。 現在は無し。 GHSA-8mgp-746c-j5xp
           # (nltk <= 3.10.3) は 3.10.4 で修正され、 floor を上げて外した (#709)。
           # 修正済みの carve-out が残ると scripts/check_dependency_floors.py が落ちる。
-          # 許容ライセンス (OSS 一般 + Unicode/OpenSSL/Zlib などライブラリ系)
-          allow-licenses: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unicode-DFS-2016, Unicode-3.0, CC0-1.0, MPL-2.0, Zlib, OpenSSL
+          # 許容ライセンス (OSS 一般 + Unicode/OpenSSL/Zlib などライブラリ系)。
+          # lint-gates.yml の dependency-review と同じ一覧にする
+          # (tests/scripts/test_dependency_review_licenses.py が一致を検査)。
+          allow-licenses: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unicode-DFS-2016, Unicode-3.0, CC0-1.0, MPL-2.0, Zlib, OpenSSL, BSL-1.0, 0BSD, Apache-2.0 WITH LLVM-exception
           # dev / lint / docs 用 transitive dependency の例外
           # (配布バイナリには含まれず copyleft 伝播リスクなし)。
           # dependency-review.yml と同期。
@@ -183,7 +185,7 @@ jobs:
       # 緑になる (silent false-negative)。 pin は他 workflow と同じ v6.8.0。
       # `with: python-version:` は付けない (uv が独自に interpreter を用意して
       # 上の setup-python と二重化するため。 PATH 上の 3.13 を拾わせる)。
-      - uses: astral-sh/setup-uv@v6.8.0
+      - uses: astral-sh/setup-uv@v8.1.0
       - name: Install pip-audit
         run: pip install pip-audit
       - name: Check dependency security floors
@@ -355,7 +357,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: actions/setup-go@v5.6.0
+      - uses: actions/setup-go@v6.4.0
         with:
           go-version: "1.26"
           cache-dependency-path: src/go/go.sum
@@ -460,7 +462,7 @@ jobs:
           severity: "CRITICAL,HIGH"
           ignore-unfixed: true
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3.12.0
+        uses: docker/setup-buildx-action@v4.4.1
       # python-inference は CUDA base で、 build 中に runner の disk を圧迫する
       # (trivy-container-scan.yml の scan job と同じ軽量 cleanup)。
       - name: Free up disk space (light cleanup)

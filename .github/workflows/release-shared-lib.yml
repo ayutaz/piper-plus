@@ -183,7 +183,7 @@ jobs:
       - name: Upload artifact
         # PR では smoke build のみで artifact は捨てる (release 用ではない)。
         if: steps.skip_check.outputs.skip != 'true' && github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: ${{ matrix.artifact }}
           path: ${{ github.workspace }}/${{ matrix.artifact }}.${{ matrix.archive_ext }}
@@ -221,7 +221,7 @@ jobs:
           CUDA_VISIBLE_DEVICES="" uv run python "${FIXTURE_DIR}/build_fixture.py"
           ls -la "${FIXTURE_DIR}"
       - name: Upload fixture
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: mb-istft-speaker-embedding-fixture
           path: ${{ env.FIXTURE_DIR }}/model.onnx*
@@ -525,7 +525,7 @@ jobs:
           fi
 
       - name: Upload slice artifact (for xcframework assembly)
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: piper-plus-slice-${{ matrix.slice }}
           path: slice-out
@@ -552,7 +552,7 @@ jobs:
 
       - name: Upload M1-compat artifact (device slice only)
         if: matrix.slice == 'ios-arm64'
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: libpiper_plus-ios-arm64
           path: libpiper_plus-ios-arm64.tar.gz
@@ -648,7 +648,7 @@ jobs:
           shasum -a 256 libpiper_plus-ios.xcframework.zip
 
       - name: Upload xcframework artifact
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: libpiper_plus-ios-xcframework
           path: libpiper_plus-ios.xcframework.zip
@@ -702,7 +702,7 @@ jobs:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache cargo registry
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         with:
           path: |
             ~/.cargo/registry
@@ -713,7 +713,7 @@ jobs:
             g2p-apple-${{ matrix.slice }}-
 
       - name: Cache cbindgen
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         id: cbindgen-cache
         with:
           path: ~/.cargo/bin/cbindgen
@@ -818,7 +818,7 @@ jobs:
           ls -la g2p-slice-out/lib g2p-slice-out/include
 
       - name: Upload G2P slice artifact
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: piper-plus-g2p-slice-${{ matrix.slice }}
           path: src/rust/g2p-slice-out/
@@ -918,7 +918,7 @@ jobs:
           shasum -a 256 libpiper_plus_g2p-apple.xcframework.zip
 
       - name: Upload xcframework artifact
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: libpiper_plus_g2p-apple-xcframework
           path: libpiper_plus_g2p-apple.xcframework.zip
@@ -1075,7 +1075,7 @@ jobs:
           tar -czf "${{ github.workspace }}/libpiper_plus-android-${{ matrix.abi }}.tar.gz" .
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: libpiper_plus-android-${{ matrix.abi }}
           path: libpiper_plus-android-${{ matrix.abi }}.tar.gz
@@ -1292,7 +1292,7 @@ jobs:
             artifacts/**/*.zip
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2.6.2
+        uses: softprops/action-gh-release@v3.0.5
         with:
           files: |
             artifacts/**/*.tar.gz

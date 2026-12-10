@@ -48,6 +48,9 @@ echo "こんにちは、今日は良い天気ですね。" | piper-plus --model 
 
 # テキストファイルから読む (複数回指定可)
 piper-plus --model tsukuyomi --input-file input.txt --output_file output.wav
+
+# 単言語 (例: スペイン語) モデルでは言語を指定する
+piper-plus --model path/to/es-model.onnx --language es --output_file output.wav "Hola, ¿qué tal?"
 ```
 
 テキストの位置引数がない場合は、`--input-file` のファイル、次に標準入力の順で読みます。主なオプション:
@@ -58,6 +61,7 @@ piper-plus --model tsukuyomi --input-file input.txt --output_file output.wav
 | `--json-input` | 標準入力を JSONL として読む。各行に `phoneme_ids` (必須) と `speaker_id` / `language_id` / `output_file` (任意) を書く。G2P は通らない |
 | `--speaker-embedding FILE` | Zero-Shot TTS 用の話者 embedding (`.npy`、192 次元 float32) |
 | `-s` / `--speaker` | 話者 ID (既定 0) |
+| `-l` / `--language LANG` | テキスト入力の言語。モデル設定の `language_id_map` にあるコード (例 `es`) か数値の言語 ID。ラテン文字を読む規則とモデルの言語 ID を選ぶ。`language_id_map` に無いとエラー (終了コード 2)。未指定ならラテン文字は英語として読み、他の文字は文字種で判定する。`--json-input` では `language_id` の無い行の既定値になる |
 | `-d` / `--output-dir` | 出力ディレクトリ (1 行ごとに WAV を書き出す) |
 
 全オプションは `piper-plus --help` で確認できます。

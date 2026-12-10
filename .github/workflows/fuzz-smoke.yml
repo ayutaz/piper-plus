@@ -72,7 +72,7 @@ jobs:
           rustup component add --toolchain nightly rust-src
 
       - name: Cache cargo-fuzz target dir
-        uses: actions/cache@v4.3.0
+        uses: actions/cache@v5.0.3
         with:
           path: |
             ~/.cargo/registry
@@ -115,7 +115,7 @@ jobs:
 
       - name: Upload crash artifacts (on failure)
         if: failure()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: rust-fuzz-crashes-${{ matrix.target }}
           path: |
@@ -164,7 +164,7 @@ jobs:
 
       - name: Upload hypothesis examples DB (on failure)
         if: failure()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: python-hypothesis-failures
           path: |
