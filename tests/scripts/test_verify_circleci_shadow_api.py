@@ -139,6 +139,8 @@ def _app_client():
     client.compiled = "\n".join(
         [
             "name: Verify exact GitHub PR merge ref",
+            "CIRCLE_PIPELINE_CONFIG_REF: refs/heads/dev",
+            f"CIRCLE_PIPELINE_CONFIG_SHA: {REVISION}",
             "CIRCLE_PR_NUMBER: 1154",
             f"CIRCLE_PR_EXPECTED_BASE_SHA: {REVISION}",
             f"CIRCLE_PR_EXPECTED_HEAD_SHA: {expected_head}",
