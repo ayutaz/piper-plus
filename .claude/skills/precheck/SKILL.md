@@ -143,6 +143,6 @@ ctest --test-dir build --output-on-failure
 - CircleCI の比較 pilot は [`docs/ci/circleci-pilot.md`](../../../docs/ci/circleci-pilot.md)
   の manual parameter で別途起動する。precheck の green や CircleCI の不在を
   required CI の代替と解釈しない。
-- pytest.ini に `--cov` が含まれていて pytest-cov が無い環境では `-o addopts=""` で上書きする (CLAUDE.md memory)
+- pytest.ini に coverage の既定値が含まれていて pytest-cov が無い環境では、pytest の addopts を空に上書きする (CLAUDE.md memory)
 - 学習ジョブや巨大ベンチマークは実行しない (unit/integration のみ)
 - 1 ステップでも失敗したら以降のステップは実行せず即報告 (`set -e` 相当)
