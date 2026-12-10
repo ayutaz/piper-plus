@@ -14,11 +14,13 @@ import importlib.util
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "check_label_references.py"
@@ -73,6 +75,7 @@ jobs:
       - run: |
           gh issue edit "${ISSUE_NUMBER}" --add-label "alpha,undeclared-three"
 """
+
 
 @pytest.fixture(scope="module")
 def mod():
@@ -129,6 +132,26 @@ def _run(mod, root: Path, argv: list[str] | None = None) -> int:
     finally:
         for name, value in saved.items():
             setattr(mod, name, value)
+
+
+def _bash_executable() -> str:
+    """Use Git for Windows Bash, never the WSL launcher."""
+    if os.name != "nt":
+        bash = shutil.which("bash")
+        assert bash and Path(bash).is_file(), "Bash is required for this test"
+        return bash
+    candidates = []
+    for variable in ("ProgramW6432", "PROGRAMFILES", "ProgramFiles"):
+        root = os.environ.get(variable)
+        if root:
+            candidates.append(Path(root) / "Git" / "bin" / "bash.exe")
+    git = shutil.which("git.exe") or shutil.which("git")
+    if git:
+        candidates.append(Path(git).resolve().parent.parent / "bin" / "bash.exe")
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    raise AssertionError("Git for Windows Bash is required; refusing WSL bash")
 
 
 def test_undeclared_labels_fail_with_call_sites(mod, tmp_path, capsys):
@@ -241,16 +264,28 @@ def test_emit_create_commands_terminates_options_for_leading_dash_values(
 """
     _build(tmp_path, **{".github/labels.yml": labels})
     assert _run(mod, tmp_path, ["--emit-create-commands"]) == 0
-    command = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("gh "))
+    command = next(
+        line for line in capsys.readouterr().out.splitlines() if line.startswith("gh ")
+    )
     capture = tmp_path / "gh-args"
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     fake = fake_bin / "gh"
-    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURE"\n', encoding="utf-8")
+    fake.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURE"\n',
+        encoding="utf-8",
+        newline="\n",
+    )
     fake.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
-    monkeypatch.setenv("CAPTURE", str(capture))
-    result = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
+    monkeypatch.setenv("CAPTURE", "gh-args")
+    shell_script = 'export PATH="$PWD/bin:$PATH"\n' + command
+    result = subprocess.run(
+        [_bash_executable(), "-eo", "pipefail", "-c", shell_script],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     assert result.returncode == 0, result.stderr
     assert capture.read_text(encoding="utf-8").splitlines() == [
         "label",
@@ -263,7 +298,9 @@ def test_emit_create_commands_terminates_options_for_leading_dash_values(
     ]
 
 
-def test_description_parser_stops_at_dedent_and_rejects_literal_blocks(mod, tmp_path, capsys):
+def test_description_parser_stops_at_dedent_and_rejects_literal_blocks(
+    mod, tmp_path, capsys
+):
     labels = """\
 - name: alpha
   color: "AABBCC"
@@ -285,7 +322,7 @@ def test_description_parser_stops_at_dedent_and_rejects_literal_blocks(mod, tmp_
         "description: >-\n    first\n\n    second\n",
         "description: >-\n    first\n      extra indent\n",
     ):
-        invalid = "- name: alpha\n  color: \"AABBCC\"\n  " + block
+        invalid = '- name: alpha\n  color: "AABBCC"\n  ' + block
         _build(tmp_path, **{".github/labels.yml": invalid})
         assert _run(mod, tmp_path, ["--emit-create-commands"]) == 1
         assert "unsupported" in capsys.readouterr().err
@@ -295,11 +332,7 @@ def test_emit_create_commands_rejects_github_description_over_100_chars(
     mod, tmp_path, capsys
 ):
     labels = (
-        "- name: alpha\n"
-        '  color: "AABBCC"\n'
-        + "  description: "
-        + ("x" * 101)
-        + "\n"
+        '- name: alpha\n  color: "AABBCC"\n' + "  description: " + ("x" * 101) + "\n"
     )
     _build(tmp_path, **{".github/labels.yml": labels})
     assert _run(mod, tmp_path, ["--emit-create-commands"]) == 1
@@ -319,7 +352,9 @@ def test_real_catalogue_emits_github_compatible_commands(mod, capsys):
     assert all(len(line) <= 260 for line in output.splitlines())
 
 
-def test_repository_inventory_reports_missing_labels(mod, monkeypatch, tmp_path, capsys):
+def test_repository_inventory_reports_missing_labels(
+    mod, monkeypatch, tmp_path, capsys
+):
     _build(tmp_path)
 
     def fake_run(*args, **kwargs):
@@ -364,7 +399,7 @@ def test_repository_inventory_workflow_is_schedule_dispatch_only():
         encoding="utf-8"
     )
     assert "issues: read" in workflow
-    assert "--check-repository --repo \"$GITHUB_REPOSITORY\"" in workflow
+    assert '--check-repository --repo "$GITHUB_REPOSITORY"' in workflow
     assert "github.event_name == 'schedule'" in workflow
     assert "github.event_name == 'workflow_dispatch'" in workflow
     assert "github.ref == 'refs/heads/dev'" in workflow
