@@ -157,6 +157,7 @@ def test_reporter_skips_lint_schedule_to_avoid_link_report_duplication(tmp_path)
         repository=policy.REPOSITORY,
         run_url="https://example/run",
         failed_steps=["link-check: external links"],
+        dedicated_reported=True,
         runner=lambda _: (_ for _ in ()).throw(AssertionError("API")),
     ).startswith("skip:")
 
@@ -200,9 +201,49 @@ def test_lint_schedule_other_failure_is_not_suppressed(tmp_path):
     assert calls[1][:2] == ["issue", "create"]
 
 
+def test_lint_link_failure_is_not_suppressed_without_dedicated_success(tmp_path):
+    policy = _load()
+    reporter = _load_reporter()
+    (tmp_path / "lint.yml").write_text(
+        "name: Lint and gates\non:\n  schedule:\n    - cron: '0 0 * * *'\n", encoding="utf-8"
+    )
+    run = {
+        "id": 11,
+        "name": "Lint and gates",
+        "event": "schedule",
+        "conclusion": "failure",
+        "head_branch": "dev",
+        "repository": {"full_name": policy.REPOSITORY},
+        "head_repository": {"full_name": policy.REPOSITORY},
+        "actor": {"login": "maintainer"},
+    }
+    calls = []
+
+    def fake(args):
+        calls.append(args)
+        import subprocess
+
+        if args[:2] == ["issue", "list"]:
+            return subprocess.CompletedProcess(args, 0, "[]", "")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    assert reporter.report_failure(
+        run,
+        tmp_path,
+        repository=policy.REPOSITORY,
+        run_url="https://example/run",
+        failed_steps=["link-check: external links"],
+        dedicated_reported=False,
+        runner=fake,
+    ) == "create"
+    assert calls[1][:2] == ["issue", "create"]
+
+
 def test_listener_contract_uses_catch_all_and_protected_checkout():
     workflow = (Path(__file__).parents[2] / ".github/workflows/dev-failure-notifier.yml").read_text()
     assert 'workflows: ["*"]' in workflow
+    assert "branches: [dev]" in workflow
     assert "persist-credentials: false" in workflow
     assert "dev-failure-notifier-${{ github.event.workflow_run.name }}" in workflow
+    assert "cancel-in-progress: false" in workflow
     assert "PyYAML==6.0.3" in workflow

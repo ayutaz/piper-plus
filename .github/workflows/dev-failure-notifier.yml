@@ -8,6 +8,7 @@ on:
     # from each workflow's own on: block and rejects all other runs.
     workflows: ["*"]
     types: [completed]
+    branches: [dev]
 
 permissions:
   contents: read

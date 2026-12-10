@@ -40,6 +40,7 @@ def report_failure(
     repository: str,
     run_url: str,
     failed_steps: list[str] | None = None,
+    dedicated_reported: bool = False,
     runner: GhRunner = _gh,
 ) -> str:
     inventory = inventory_by_name(workflows_dir)
@@ -53,6 +54,7 @@ def report_failure(
     if (
         workflow_name == "Lint and gates"
         and run.get("event") == "schedule"
+        and dedicated_reported
         and failed_steps
         and all(step.startswith("link-check:") for step in failed_steps)
     ):
@@ -140,6 +142,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         run = json.loads(args.event.read_text(encoding="utf-8")).get("workflow_run", {})
         failed_steps: list[str] | None = None
+        dedicated_reported = False
         if run.get("name") == "Lint and gates" and run.get("event") == "schedule":
             jobs = _gh(
                 [
@@ -147,21 +150,28 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"repos/{args.repository}/actions/runs/{run['id']}/jobs?per_page=100",
                 ]
             )
-            if jobs.returncode:
-                raise RuntimeError(jobs.stderr.strip() or "gh jobs lookup failed")
-            payload = json.loads(jobs.stdout)
-            failed_steps = [
-                step.get("name", "")
-                for job in payload.get("jobs", [])
-                for step in job.get("steps", [])
-                if step.get("conclusion") == "failure"
-            ]
+            if jobs.returncode == 0:
+                payload = json.loads(jobs.stdout)
+                all_jobs = payload.get("jobs", [])
+                failed_steps = [
+                    step.get("name", "")
+                    for job in all_jobs
+                    for step in job.get("steps", [])
+                    if step.get("conclusion") == "failure"
+                ]
+                dedicated_reported = any(
+                    job.get("name") == "Link-check scheduled issue report"
+                    and job.get("status") == "completed"
+                    and job.get("conclusion") == "success"
+                    for job in all_jobs
+                )
         action = report_failure(
             run,
             args.workflows,
             repository=args.repository,
             run_url=args.run_url,
             failed_steps=failed_steps,
+            dedicated_reported=dedicated_reported,
         )
         print(action)
         return 0
