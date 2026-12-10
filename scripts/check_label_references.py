@@ -39,7 +39,10 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import json
 import re
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -57,6 +60,10 @@ WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 DECLARED_RE = re.compile(r"^- name:\s*(.+?)\s*$", re.MULTILINE)
 # `  color: "RRGGBB"` on the line following a declaration.
 COLOR_RE = re.compile(r'^[ ]+color:\s*"?([0-9A-Fa-f]{6})"?\s*$')
+# GitHub's REST labels API accepts descriptions of at most 100 characters.
+# https://docs.github.com/en/rest/issues/labels
+DESCRIPTION_RE = re.compile(r"^[ ]+description:\s*(?P<value>.*)$")
+MAX_DESCRIPTION_LENGTH = 100
 
 # `labels:` block in dependabot.yml, followed by `- "value"` items.
 DEPENDABOT_LABELS_RE = re.compile(
@@ -172,6 +179,16 @@ def build_parser() -> argparse.ArgumentParser:
             "the catalogue gets applied to the repository."
         ),
     )
+    parser.add_argument(
+        "--check-repository",
+        action="store_true",
+        help="Read the canonical repository's labels with gh and fail on missing labels.",
+    )
+    parser.add_argument(
+        "--repo",
+        default="ayutaz/piper-plus",
+        help="Canonical repository for --check-repository.",
+    )
     return parser
 
 
@@ -193,19 +210,134 @@ def declared_colors(path: Path) -> dict[str, str]:
     return out
 
 
+def declared_descriptions(path: Path) -> dict[str, str]:
+    """Return folded label descriptions from the catalogue."""
+    out: dict[str, str] = {}
+    if not path.exists():
+        return out
+    lines = path.read_text(encoding="utf-8").splitlines()
+    current: str | None = None
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        declared = DECLARED_RE.match(line)
+        if declared:
+            current = _strip_scalar(declared.group(1))
+            index += 1
+            continue
+        match = DESCRIPTION_RE.match(line)
+        if match and current:
+            raw = match.group("value").strip()
+            if raw.startswith(">") or raw.startswith("|"):
+                parts: list[str] = []
+                index += 1
+                while index < len(lines):
+                    continuation = lines[index]
+                    if continuation and not continuation[0].isspace():
+                        break
+                    if continuation.strip():
+                        parts.append(continuation.strip())
+                    index += 1
+                out[current] = " ".join(parts)
+                continue
+            out[current] = _strip_scalar(raw)
+        index += 1
+    return out
+
+
 def emit_create_commands() -> int:
     colors = declared_colors(LABELS_YML)
     names = declared_labels(LABELS_YML)
+    descriptions = declared_descriptions(LABELS_YML)
     missing_color = sorted(names - set(colors))
     if missing_color:
         print(
             f"ERROR: no color declared for {missing_color}", file=sys.stderr
         )
         return 1
+    missing_description = sorted(names - set(descriptions))
+    if missing_description:
+        print(
+            f"ERROR: no description declared for {missing_description}",
+            file=sys.stderr,
+        )
+        return 1
+    too_long = {
+        name: len(descriptions[name])
+        for name in sorted(names)
+        if len(descriptions[name]) > MAX_DESCRIPTION_LENGTH
+    }
+    if too_long:
+        print(
+            "ERROR: GitHub label descriptions must be 100 characters or "
+            f"fewer: {too_long}",
+            file=sys.stderr,
+        )
+        return 1
     print("# `--force` updates an existing label instead of failing, so these")
     print("# commands are safe to re-run. None of them deletes anything.")
     for name in sorted(names):
-        print(f"gh label create {name!r} --color {colors[name]} --force")
+        print(
+            f"gh label create {shlex.quote(name)} --color {colors[name]} "
+            f"--description {shlex.quote(descriptions[name])} --force"
+        )
+    return 0
+
+
+def check_repository_labels(repo: str) -> int:
+    """Compare declared labels with a read-only ``gh label list`` response."""
+    if repo != "ayutaz/piper-plus":
+        print(f"ERROR: repository is not canonical: {repo!r}", file=sys.stderr)
+        return 1
+    try:
+        result = subprocess.run(
+            [
+                "gh",
+                "label",
+                "list",
+                "--repo",
+                repo,
+                "--limit",
+                "1000",
+                "--json",
+                "name",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        print(f"ERROR: gh label list could not start: {exc}", file=sys.stderr)
+        return 1
+    if result.returncode:
+        print(
+            "ERROR: gh label list failed: "
+            f"{result.stderr.strip() or 'unknown error'}",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        print(f"ERROR: gh label list returned malformed JSON: {exc}", file=sys.stderr)
+        return 1
+    if not isinstance(payload, list) or not payload:
+        print("ERROR: gh label list returned zero or invalid labels", file=sys.stderr)
+        return 1
+    live = {
+        item.get("name")
+        for item in payload
+        if isinstance(item, dict) and isinstance(item.get("name"), str)
+    }
+    if len(live) != len(payload):
+        print("ERROR: gh label list contained malformed or duplicate entries", file=sys.stderr)
+        return 1
+    missing = sorted(declared_labels(LABELS_YML) - live)
+    print(f"Checked {len(live)} live label(s) against the declared catalogue")
+    if missing:
+        print(f"ERROR: declared labels missing from repository: {missing}", file=sys.stderr)
+        return 1
+    print("OK every declared label exists in the repository")
     return 0
 
 
@@ -214,6 +346,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.emit_create_commands:
         return emit_create_commands()
+
+    if args.check_repository:
+        return check_repository_labels(args.repo)
 
     declared = declared_labels(LABELS_YML)
     if not declared:

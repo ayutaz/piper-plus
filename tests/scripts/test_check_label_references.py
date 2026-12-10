@@ -11,6 +11,9 @@ of it, so all five recent Dependabot PRs shipped with zero labels.
 from __future__ import annotations
 
 import importlib.util
+import json
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -198,16 +201,98 @@ def test_emit_create_commands_uses_force(mod, tmp_path, capsys):
     _build(tmp_path)
     assert _run(mod, tmp_path, ["--emit-create-commands"]) == 0
     out = capsys.readouterr().out
-    assert "gh label create 'alpha' --color AABBCC --force" in out
+    assert "gh label create alpha --color AABBCC --description first --force" in out
     # Quoting must survive the space in the label name.
-    assert "gh label create 'help wanted' --color 008672 --force" in out
+    assert (
+        "gh label create 'help wanted' --color 008672 --description "
+        "'space in the name is significant' --force"
+    ) in out
     # The catalogue never drives deletions: every emitted command creates.
     commands = [ln for ln in out.splitlines() if not ln.startswith("#")]
     assert commands
     assert all(ln.startswith("gh label create ") for ln in commands)
 
 
+def test_emit_create_commands_includes_shell_quoted_description(mod, tmp_path, capsys):
+    labels = """\
+- name: alpha
+  color: "AABBCC"
+  description: >-
+    It's a shell-safe description; keep $HOME literal.
+"""
+    _build(tmp_path, **{".github/labels.yml": labels})
+    assert _run(mod, tmp_path, ["--emit-create-commands"]) == 0
+    out = capsys.readouterr().out
+    description = "It's a shell-safe description; keep $HOME literal."
+    assert (
+        "gh label create alpha --color AABBCC --description "
+        f"{shlex.quote(description)} --force"
+    ) in out
+
+
+def test_emit_create_commands_rejects_github_description_over_100_chars(
+    mod, tmp_path, capsys
+):
+    labels = (
+        "- name: alpha\n"
+        '  color: "AABBCC"\n'
+        + "  description: "
+        + ("x" * 101)
+        + "\n"
+    )
+    _build(tmp_path, **{".github/labels.yml": labels})
+    assert _run(mod, tmp_path, ["--emit-create-commands"]) == 1
+    assert "100 characters" in capsys.readouterr().err
+
+
 def test_real_repo_passes(mod, capsys):
     """The checked-in config must satisfy its own gate."""
     assert mod.main([]) == 0
     assert "OK every referenced label is declared" in capsys.readouterr().out
+
+
+def test_real_catalogue_emits_github_compatible_commands(mod, capsys):
+    assert _run(mod, REPO_ROOT, ["--emit-create-commands"]) == 0
+    output = capsys.readouterr().out
+    assert "--description" in output
+    assert all(len(line) <= 260 for line in output.splitlines())
+
+
+def test_repository_inventory_reports_missing_labels(mod, monkeypatch, tmp_path, capsys):
+    _build(tmp_path)
+
+    def fake_run(*args, **kwargs):
+        return subprocess.CompletedProcess(
+            args[0], 0, json.dumps([{"name": "alpha"}]), ""
+        )
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    assert _run(mod, tmp_path, ["--check-repository"]) == 1
+    assert "missing" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "stdout,stderr,returncode",
+    [("[]", "", 1), ("not-json", "", 1), ("", "API unavailable", 1)],
+)
+def test_repository_inventory_fails_closed_on_bad_gh_output(
+    mod, monkeypatch, tmp_path, stdout, stderr, returncode
+):
+    _build(tmp_path)
+
+    def fake_run(*args, **kwargs):
+        return subprocess.CompletedProcess(args[0], returncode, stdout, stderr)
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    assert _run(mod, tmp_path, ["--check-repository"]) == 1
+
+
+def test_repository_inventory_workflow_is_schedule_dispatch_only():
+    workflow = (REPO_ROOT / ".github/workflows/lint-gates.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "issues: read" in workflow
+    assert "--check-repository --repo \"$GITHUB_REPOSITORY\"" in workflow
+    assert "github.event_name == 'schedule'" in workflow
+    assert "github.event_name == 'workflow_dispatch'" in workflow
+    assert "github.ref == 'refs/heads/dev'" in workflow
