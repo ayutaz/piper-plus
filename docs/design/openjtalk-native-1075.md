@@ -34,5 +34,8 @@ post9 custom dictionary. The Rust/WASM G2P route embeds `jpreprocess` with
 `naist-jdic`, while the browser OpenJTalk helper can receive an external
 dictionary and verifies a caller-supplied SHA-256. The browser's prepared
 dictionary script still uses its existing OpenJTalk 1.11 source and no large
-asset was regenerated. C# does not bundle OpenJTalk data: its Japanese G2P is
-the external DotNetG2P NuGet dependency documented in the dictionary spec.
+asset was regenerated. C# Core does not bundle dictionary bytes, but the
+active CLI `DotNetG2PEngine` uses the external `DotNetG2P`/`DotNetG2P.MeCab`
+NuGet engine and calls `DictionaryManager`, which downloads and verifies the
+same r9y9 archive above when no local dictionary is supplied. This is a
+runtime fallback identity, not the pyopenjtalk-plus sdist identity.
