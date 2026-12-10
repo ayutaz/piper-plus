@@ -607,6 +607,31 @@ def _verdict(
     )
 
 
+def _circleci_route_status(path: Path | None, head_sha: str) -> tuple[str, str | None]:
+    """Return ``(ok|pending|failure, reason)`` for the route report."""
+    if path is None:
+        return "ok", None
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return "failure", f"CircleCI route report is unavailable or malformed: {exc}"
+    if not isinstance(report, dict):
+        return "failure", "CircleCI route report is not an object"
+    if report.get("head_sha") != head_sha:
+        return "failure", "CircleCI route report head SHA does not match the gated head"
+    if report.get("state") in {"not_enrolled", "pending"}:
+        if report.get("state") == "pending":
+            return "pending", str(report.get("reason") or "CircleCI route is pending")
+        return "ok", None
+    if (
+        report.get("state") == "verified"
+        and report.get("provider") == "circleci"
+        and report.get("result") == "circleci_verified_exact_result"
+    ):
+        return "ok", None
+    return "failure", str(report.get("reason") or "CircleCI route receipt was not verified")
+
+
 def _evaluate_all_workflows(
     args: argparse.Namespace, runs: list[dict], token: str
 ) -> Verdict:
