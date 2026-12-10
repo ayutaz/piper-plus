@@ -189,7 +189,8 @@ jobs:
         #   を最上位で行うため、 unit テストでも collection 時に必要。 PyTorch は含まない)
         # それでも torch を直接 import するテストファイルは下記 "Run unit tests (Windows)"
         # の `--ignore` で collection 自体をスキップする。
-        uv pip install --system -e "g2p[all]" -e ".[test,inference]"
+        # Keep the implicit OpenJTalk dependency aligned with the frozen post9 locks.
+        uv pip install --system "pyopenjtalk-plus==0.4.1.post9" -e "g2p[all]" -e ".[test,inference]"
 
     - name: Install Python dependencies (Unix)
       if: runner.os != 'Windows'
@@ -197,7 +198,8 @@ jobs:
         python -m pip install --upgrade pip
         pip install --no-cache-dir uv
         cd src/python
-        uv pip install --system -e "g2p[all]" -e ".[test,train]"
+        # Keep the implicit OpenJTalk dependency aligned with the frozen post9 locks.
+        uv pip install --system "pyopenjtalk-plus==0.4.1.post9" -e "g2p[all]" -e ".[test,train]"
         # pyworld for the `preprocess --extract-f0` test
         # (test_preprocess_failures.py), which the skip gate would otherwise
         # fail on. pyworld 0.3.5, the last release with a Linux / macOS
