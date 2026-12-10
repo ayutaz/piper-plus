@@ -76,6 +76,8 @@ def eligible_workflow_run(
     default_branch: str = "dev",
 ) -> tuple[bool, str]:
     """Validate workflow_run metadata before any privileged reporter action."""
+    if repository != REPOSITORY:
+        return False, "caller repository is not canonical"
     if run.get("conclusion") != "failure":
         return False, "conclusion is not failure"
     event = run.get("event")
@@ -89,7 +91,7 @@ def eligible_workflow_run(
         return False, "head branch is not the protected default"
     source = run.get("repository") or {}
     head = run.get("head_repository") or {}
-    if source.get("full_name") != repository or head.get("full_name") != repository:
+    if source.get("full_name") != REPOSITORY or head.get("full_name") != REPOSITORY:
         return False, "run repository is not the trusted repository"
     actor = (run.get("actor") or {}).get("login", "")
     if str(actor).lower().startswith("dependabot"):

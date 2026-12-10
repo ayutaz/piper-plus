@@ -59,6 +59,9 @@ def test_trusted_source_rejects_fork_dependabot_and_unprotected_contexts():
     assert not mod.trusted_source(event="pull_request", **common)
     assert not mod.trusted_source(event="push", **{**common, "actor": "dependabot[bot]"})
     assert not mod.trusted_source(event="push", **{**common, "head_repository": "fork/x"})
+    assert not mod.trusted_source(
+        event="push", **{**common, "repository": "fork-owner/piper-plus", "head_repository": "fork-owner/piper-plus"}
+    )
     assert not mod.trusted_source(event="push", **{**common, "ref_protected": False})
 
 
@@ -87,6 +90,14 @@ def test_workflow_run_requires_derived_name_and_trusted_metadata(tmp_path):
     }
     assert mod.eligible_workflow_run(run, inventory) == (True, "eligible")
     run["event"] = "pull_request"
+    assert mod.eligible_workflow_run(run, inventory)[0] is False
+    run["event"] = "push"
+    run["repository"] = {"full_name": "fork-owner/piper-plus"}
+    run["head_repository"] = {"full_name": "fork-owner/piper-plus"}
+    assert mod.eligible_workflow_run(run, inventory, repository="fork-owner/piper-plus")[0] is False
+    run["repository"] = {"full_name": mod.REPOSITORY}
+    run["head_repository"] = {"full_name": mod.REPOSITORY}
+    run.pop("name")
     assert mod.eligible_workflow_run(run, inventory)[0] is False
 
 
@@ -247,3 +258,4 @@ def test_listener_contract_uses_catch_all_and_protected_checkout():
     assert "dev-failure-notifier-${{ github.event.workflow_run.name }}" in workflow
     assert "cancel-in-progress: false" in workflow
     assert "PyYAML==6.0.3" in workflow
+    assert "github.repository == 'ayutaz/piper-plus'" in workflow
