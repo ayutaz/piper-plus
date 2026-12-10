@@ -6,6 +6,7 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import yaml
 
 SCRIPT = Path(__file__).parents[2] / "scripts" / "dev_failure_notification_policy.py"
 REPORTER = Path(__file__).parents[2] / "scripts" / "report_dev_workflow_failure.py"
@@ -251,8 +252,17 @@ def test_lint_link_failure_is_not_suppressed_without_dedicated_success(tmp_path)
 
 
 def test_listener_contract_uses_catch_all_and_protected_checkout():
+    policy = _load()
     workflow = (Path(__file__).parents[2] / ".github/workflows/dev-failure-notifier.yml").read_text()
-    assert 'workflows: ["*"]' in workflow
+    document = yaml.safe_load(workflow)
+    trigger = document.get("on", document.get(True, {}))
+    configured = trigger["workflow_run"]["workflows"]
+    expected = [
+        target.name
+        for target in policy.derive_inventory(Path(__file__).parents[2] / ".github/workflows")
+    ]
+    assert configured == expected
+    assert "*" not in configured
     assert "branches: [dev]" in workflow
     assert "persist-credentials: false" in workflow
     assert "dev-failure-notifier-${{ github.event.workflow_run.name }}" in workflow
