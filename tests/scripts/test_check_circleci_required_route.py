@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 import scripts.check_circleci_required_route as route
 from scripts.build_circleci_receipt import GitHubPRContext
 
@@ -11,6 +13,69 @@ from scripts.build_circleci_receipt import GitHubPRContext
 HEAD = "a" * 40
 MERGE = "b" * 40
 BASE = "c" * 40
+
+
+def _pr_detail(*, number: int = 1164, head_repo: str = route.PROJECT) -> dict:
+    return {
+        "number": number,
+        "state": "open",
+        "merged": False,
+        "base": {
+            "ref": "dev",
+            "sha": BASE,
+            "repo": {"full_name": route.PROJECT},
+        },
+        "head": {"sha": HEAD, "repo": {"full_name": head_repo}},
+        "merge_commit_sha": MERGE,
+    }
+
+
+def test_current_pr_resolves_summary_candidate_through_full_detail(monkeypatch):
+    calls = []
+
+    def fake_get(path, token):
+        calls.append(path)
+        if path.endswith("/commits/" + HEAD + "/pulls"):
+            return [{"number": 1164, "head": {"sha": HEAD}}]
+        return _pr_detail()
+
+    monkeypatch.setattr(route, "_github_get", fake_get)
+    context = route._current_pr(route.PROJECT, HEAD, "token")
+
+    assert context.pr_number == 1164
+    assert calls == [
+        f"/repos/{route.PROJECT}/commits/{HEAD}/pulls",
+        f"/repos/{route.PROJECT}/pulls/1164",
+    ]
+
+
+def test_current_pr_rejects_multiple_summary_candidates(monkeypatch):
+    monkeypatch.setattr(
+        route,
+        "_github_get",
+        lambda path, token: [
+            {"number": 1164, "head": {"sha": HEAD}},
+            {"number": 1165, "head": {"sha": HEAD}},
+        ],
+    )
+
+    with pytest.raises(route.RouteError, match="exactly one"):
+        route._current_pr(route.PROJECT, HEAD, "token")
+
+
+def test_current_pr_rejects_fork_in_full_detail(monkeypatch):
+    monkeypatch.setattr(
+        route,
+        "_github_get",
+        lambda path, token: (
+            [{"number": 1164, "head": {"sha": HEAD}}]
+            if path.endswith("/pulls")
+            else _pr_detail(head_repo="other/repo")
+        ),
+    )
+
+    with pytest.raises(route.RouteError, match="trusted open PR"):
+        route._current_pr(route.PROJECT, HEAD, "token")
 
 
 def test_empty_allowlist_keeps_native_axes_when_ubuntu_is_present(monkeypatch):
