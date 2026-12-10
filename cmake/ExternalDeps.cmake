@@ -41,11 +41,14 @@ if(NOT DEFINED FMT_DIR)
   ExternalProject_Add(
     fmt_external
     PREFIX "${CMAKE_CURRENT_BINARY_DIR}/f"
-    URL "https://github.com/fmtlib/fmt/archive/refs/tags/${FMT_VERSION}.zip"
+    URL
+      "https://github.com/fmtlib/fmt/archive/refs/tags/${FMT_VERSION}.zip"
+      "https://codeload.github.com/fmtlib/fmt/zip/refs/tags/${FMT_VERSION}"
+    DOWNLOAD_NAME "fmt-${FMT_VERSION}.zip"
+    URL_HASH SHA512=e7c451e822bf4e5c1b7668e4e79785b3346459057b6b657d6fd2c7232dd5a42917c513bd976a11a67d83ed37a8e2251895ceefc61326f09c229dbc268d8da1d1
     DOWNLOAD_NO_PROGRESS TRUE
     TIMEOUT 600  # 10 minutes timeout
     TLS_VERIFY ON
-    DOWNLOAD_TRIES 3  # Retry download 3 times
     CMAKE_ARGS -DCMAKE_INSTALL_PREFIX:PATH=${FMT_DIR}
                -DFMT_TEST:BOOL=OFF  # Don't build all the tests
                -DFMT_HEADER_ONLY:BOOL=ON  # Build as header-only library
@@ -68,11 +71,14 @@ if(NOT DEFINED SPDLOG_DIR)
   ExternalProject_Add(
     spdlog_external
     PREFIX "${CMAKE_CURRENT_BINARY_DIR}/s"
-    URL "https://github.com/gabime/spdlog/archive/refs/tags/v${SPDLOG_VERSION}.zip"
+    URL
+      "https://github.com/gabime/spdlog/archive/refs/tags/v${SPDLOG_VERSION}.zip"
+      "https://codeload.github.com/gabime/spdlog/zip/refs/tags/v${SPDLOG_VERSION}"
+    DOWNLOAD_NAME "spdlog-${SPDLOG_VERSION}.zip"
+    URL_HASH SHA512=6a59a7fda59b81fc08921e06bac27f2b175a14560c25f85369987e976b907f937089b0082f06baa8819ca6a04998ba9c1fcf982b8b33fd7fe9aafb793b9c1bb7
     DOWNLOAD_NO_PROGRESS TRUE
     TIMEOUT 600  # 10 minutes timeout
     TLS_VERIFY ON
-    DOWNLOAD_TRIES 3  # Retry download 3 times
     CMAKE_ARGS -DCMAKE_INSTALL_PREFIX:PATH=${SPDLOG_DIR}
                -DSPDLOG_BUILD_SHARED:BOOL=OFF  # Build static libraries
                -DSPDLOG_FMT_EXTERNAL:BOOL=ON  # Use external fmt
