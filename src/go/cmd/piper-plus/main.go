@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -259,17 +260,10 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 	// Parse --phoneme-silence flags ("phoneme:seconds" format).
 	var phonemeSilenceMap map[string]float64
 	if len(phonemeSilence) > 0 {
-		phonemeSilenceMap = make(map[string]float64, len(phonemeSilence))
-		for _, ps := range phonemeSilence {
-			parts := strings.SplitN(ps, ":", 2)
-			if len(parts) != 2 {
-				return fmt.Errorf("invalid --phoneme-silence format %q (expected phoneme:seconds)", ps)
-			}
-			var secs float64
-			if _, err := fmt.Sscanf(parts[1], "%f", &secs); err != nil {
-				return fmt.Errorf("invalid silence duration in %q: %w", ps, err)
-			}
-			phonemeSilenceMap[parts[0]] = secs
+		var err error
+		phonemeSilenceMap, err = parsePhonemeSilenceArgs(phonemeSilence)
+		if err != nil {
+			return err
 		}
 	}
 
@@ -357,6 +351,35 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 	default:
 		return fmt.Errorf("no input provided: use --text, --batch, or pipe JSONL to stdin")
 	}
+}
+
+func parsePhonemeSilenceArgs(values []string) (map[string]float64, error) {
+	parsed := make(map[string]float64, len(values))
+	for _, value := range values {
+		phoneme, secondsText := "", ""
+		if strings.ContainsAny(value, " \t") {
+			parts := strings.Fields(value)
+			if len(parts) < 2 {
+				return nil, fmt.Errorf("invalid --phoneme-silence format %q (expected phoneme:seconds or legacy phoneme seconds)", value)
+			}
+			phoneme, secondsText = parts[0], parts[1]
+		} else {
+			parts := strings.SplitN(value, ":", 2)
+			if len(parts) != 2 {
+				return nil, fmt.Errorf("invalid --phoneme-silence format %q (expected phoneme:seconds or legacy phoneme seconds)", value)
+			}
+			phoneme, secondsText = parts[0], parts[1]
+		}
+		if phoneme == "" || secondsText == "" {
+			return nil, fmt.Errorf("invalid --phoneme-silence format %q (empty phoneme or duration)", value)
+		}
+		seconds, err := strconv.ParseFloat(secondsText, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid silence duration in %q: %w", value, err)
+		}
+		parsed[phoneme] = seconds
+	}
+	return parsed, nil
 }
 
 // buildSynthOpts constructs functional SynthesisOption values from CLI flags.

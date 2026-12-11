@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 39
-unique_paths = 245
+unique_paths = 252
 
 # Forward index: spec → paths
 
@@ -57,11 +57,14 @@ paths = [
 paths = [
     "scripts/check_cli_flag_parity.py",
     "src/cpp/main.cpp",
+    "src/csharp/PiperPlus.Cli.Tests/PhonemeSilenceCliTests.cs",
     "src/csharp/PiperPlus.Cli/Program.cs",
     "src/go/cmd/piper-plus/main.go",
+    "src/go/cmd/piper-plus/main_test.go",
     "src/python/piper_train/infer_onnx.py",
     "src/python_run/piper_plus/__main__.py",
     "src/rust/piper-cli/src/main.rs",
+    "tests/fixtures/cli/phoneme_silence_args.json",
 ]
 
 [spec."continue-on-error-allowlist.toml"]
@@ -311,7 +314,15 @@ paths = [
 ]
 
 [spec."ort-provider-contract.toml"]
-paths = []
+paths = [
+    "src/cpp/piper.cpp",
+    "src/csharp/PiperPlus.Core/Inference/SessionFactory.cs",
+    "src/go/piperplus/engine.go",
+    "src/python/piper_train/ort_utils.py",
+    "src/python_run/piper_plus/voice.py",
+    "src/rust/piper-core/src/gpu.rs",
+    "src/wasm/openjtalk-web/src/index.js",
+]
 
 [spec."ort-session-contract.toml"]
 paths = []
@@ -647,6 +658,7 @@ specs = [
 specs = [
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
+    "ort-provider-contract.toml",
 ]
 
 [path."src/cpp/piper_plus.h"]
@@ -720,6 +732,11 @@ specs = [
     "phoneme-timing-contract.toml",
 ]
 
+[path."src/csharp/PiperPlus.Cli.Tests/PhonemeSilenceCliTests.cs"]
+specs = [
+    "cli-flag-contract.toml",
+]
+
 [path."src/csharp/PiperPlus.Cli/"]
 specs = [
     "input-sanitize-contract.toml",
@@ -779,6 +796,11 @@ specs = [
 [path."src/csharp/PiperPlus.Core/Config/PiperConfig.cs"]
 specs = [
     "language-id-map-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core/Inference/SessionFactory.cs"]
+specs = [
+    "ort-provider-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core/Inference/StreamingWriter.cs"]
@@ -889,6 +911,11 @@ specs = [
     "cli-flag-contract.toml",
 ]
 
+[path."src/go/cmd/piper-plus/main_test.go"]
+specs = [
+    "cli-flag-contract.toml",
+]
+
 [path."src/go/go.sum"]
 specs = [
     "lockfile-size-baseline.toml",
@@ -995,6 +1022,11 @@ specs = [
 [path."src/go/piperplus/"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/go/piperplus/engine.go"]
+specs = [
+    "ort-provider-contract.toml",
 ]
 
 [path."src/go/piperplus/input_sanitize_test.go"]
@@ -1183,6 +1215,11 @@ specs = [
     "cli-flag-contract.toml",
 ]
 
+[path."src/python/piper_train/ort_utils.py"]
+specs = [
+    "ort-provider-contract.toml",
+]
+
 [path."src/python/piper_train/tools/prepare_multilingual_dataset.py"]
 specs = [
     "language-id-map-contract.toml",
@@ -1245,6 +1282,7 @@ specs = [
 specs = [
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
+    "ort-provider-contract.toml",
     "streaming-api-contract.toml",
 ]
 
@@ -1332,6 +1370,11 @@ specs = [
 [path."src/rust/piper-core/src/config.rs"]
 specs = [
     "language-id-map-contract.toml",
+]
+
+[path."src/rust/piper-core/src/gpu.rs"]
+specs = [
+    "ort-provider-contract.toml",
 ]
 
 [path."src/rust/piper-core/src/phonemize/portuguese.rs"]
@@ -1661,6 +1704,7 @@ specs = [
 [path."src/wasm/openjtalk-web/src/index.js"]
 specs = [
     "input-sanitize-contract.toml",
+    "ort-provider-contract.toml",
     "streaming-api-contract.toml",
 ]
 
@@ -1697,6 +1741,11 @@ specs = [
 [path."tests/PiperPlusG2PTests/InputSanitizeContractTests.swift"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."tests/fixtures/cli/phoneme_silence_args.json"]
+specs = [
+    "cli-flag-contract.toml",
 ]
 
 [path."tests/fixtures/doc_examples_audit/audit.json"]
