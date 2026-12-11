@@ -10,7 +10,10 @@ regression for Japanese audio.
   1. contract toml が parse でき、 [rules.*] / [runtime_sources] が揃う
   2. 4 つの variant symbol が canonical Python 実装に出現する
   3. canonical Python 実装の trigger_phonemes tuple が contract と一致
-  4. 各 runtime source に 4 つの variant symbol が string literal として
+  4. [rule_sources] に登録した各実装の N-variant 条件分岐の trigger set が
+     contract と一致する。N_uvular は明示的な trigger を持たない default
+     なので、下の inventory check で symbol の存在を検証する
+  5. その他の runtime source に 4 つの variant symbol が string literal として
      出現する (G2P-only と inference-only で別パスを許容)
 
 完全 byte-for-byte byte 比較は要求しない (HashSet vs tuple の表現差を許容)。
@@ -156,6 +159,91 @@ def verify_runtime_has_variants(source_path: Path, variants: list[str]) -> list[
     return [v for v in variants if v not in text]
 
 
+def extract_runtime_trigger_phonemes(source: str) -> dict[str, list[str]]:
+    """Extract trigger collections from the supported rule-consumer branches.
+
+    The source-specific forms cover Python, Rust, C#, Go, C++, and WASM.  The
+    default ``N_uvular`` branch deliberately has no trigger collection; its
+    symbol is checked through the runtime inventory below.
+    """
+    triggers: dict[str, list[str]] = {}
+    # Python/WASM keep literals inline; Rust/C#/Go/C++ name collections and
+    # select a variant in the same branch. These patterns deliberately require
+    # the branch condition and assignment together, not mere symbol presence.
+    python_rules = re.compile(
+        r"next_phoneme\s+in\s*\((?P<literal>[^)]*)\)"
+        r".*?result\.append\([\"'](?P<variant>N_[a-z]+)[\"']\)",
+        re.DOTALL,
+    )
+    for match in python_rules.finditer(source):
+        triggers[match.group("variant")] = re.findall(
+            r"['\"]([^'\"]+)['\"]", match.group("literal")
+        )
+
+    wasm_rules = re.compile(
+        r"\[(?P<literal>[^\]]*)\]\.includes\(nextPhoneme\)"
+        r".*?result\.push\([\"'](?P<variant>N_[a-z]+)[\"']\)",
+        re.DOTALL,
+    )
+    for match in wasm_rules.finditer(source):
+        triggers[match.group("variant")] = re.findall(
+            r"['\"]([^'\"]+)['\"]", match.group("literal")
+        )
+
+    go_rules = re.compile(
+        r"case\s+(?P<const>bilabials|alveolars|velars)\[nextPhoneme\]:"
+        r".*?result\s*=\s*append\(result,\s*[\"'](?P<variant>N_[a-z]+)[\"']\)",
+        re.DOTALL,
+    )
+    cpp_rules = re.compile(
+        r"else if\s*\((?P<const>bilabial|alveolar|velar)\.count\(nextReal\)\)"
+        r".*?tokens\[i\]\s*=\s*[\"'](?P<variant>N_[a-z]+)[\"']",
+        re.DOTALL,
+    )
+    go_const = re.compile(
+        r"var\s+(?P<name>bilabials|alveolars|velars)\s*=\s*map\[string\]bool\s*\{"
+        r"(?P<body>.*?)\}",
+        re.DOTALL,
+    )
+    cpp_const = re.compile(
+        r"static const std::unordered_set<std::string>\s+(?P<name>bilabial|alveolar|velar)"
+        r"\s*=\s*\{(?P<body>.*?)\}",
+        re.DOTALL,
+    )
+    named_values: dict[str, list[str]] = {}
+    for match in list(go_const.finditer(source)) + list(cpp_const.finditer(source)):
+        named_values[match.group("name")] = re.findall(
+            r"['\"]([^'\"]+)['\"]", match.group("body")
+        )
+    for match in list(go_rules.finditer(source)) + list(cpp_rules.finditer(source)):
+        triggers[match.group("variant")] = named_values.get(match.group("const"), [])
+
+    rust_rules = re.compile(
+        r"(?P<const>BILABIAL|ALVEOLAR|VELAR)\.contains\(ph\)\s*=>\s*"
+        r"[\"'](?P<variant>N_[a-z]+)[\"']"
+    )
+    csharp_rules = re.compile(
+        r"(?P<const>Bilabial|Alveolar|Velar)Phonemes\.Contains\(nextPhoneme\)"
+        r".*?result\.Add\([\"'](?P<variant>N_[a-z]+)[\"']\)",
+        re.DOTALL,
+    )
+    for match in list(rust_rules.finditer(source)) + list(csharp_rules.finditer(source)):
+        const = match.group("const")
+        const_name = const if const.isupper() else f"{const}Phonemes"
+        declaration = re.search(
+            rf"{re.escape(const_name)}\b[^\[]*\[(?P<body>.*?)\]",
+            source,
+            re.DOTALL,
+        )
+        values = (
+            re.findall(r"['\"]([^'\"]+)['\"]", declaration.group("body"))
+            if declaration
+            else []
+        )
+        triggers[match.group("variant")] = values
+    return {variant: sorted(set(values)) for variant, values in triggers.items()}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verbose", action="store_true")
@@ -194,7 +282,29 @@ def main() -> int:
                 f"    python:   {sorted(py_t)}"
             )
 
-    # 4. variant symbols present in each runtime source
+    # 4. Every listed rule consumer has a concrete N_m/N_n/N_ng trigger set.
+    # N_uvular is the explicit default branch and therefore has no trigger
+    # collection to compare; its literal is checked in the inventory loop.
+    for runtime_label, rel_path in contract.get("rule_sources", {}).items():
+        src_path = REPO_ROOT / rel_path
+        if not src_path.exists():
+            errors.append(f"  rule source missing [{runtime_label}]: {rel_path}")
+            continue
+        source = src_path.read_text(encoding="utf-8", errors="replace")
+        extracted = extract_runtime_trigger_phonemes(source)
+        for variant in variants:
+            contract_triggers = sorted(rules[variant]["trigger_phonemes"])
+            if not contract_triggers:
+                continue
+            actual = sorted(extracted.get(variant, []))
+            if actual != contract_triggers:
+                errors.append(
+                    f"  trigger mismatch for {runtime_label}/{variant}:\n"
+                    f"    contract: {contract_triggers}\n"
+                    f"    source:   {actual}"
+                )
+
+    # 5. variant symbols present in each runtime source
     for runtime_label, rel_path in runtime_sources.items():
         if runtime_label == "python":
             continue  # already canonical
@@ -222,7 +332,8 @@ def main() -> int:
             print(f"  {variant}: trigger={rules[variant]['trigger_phonemes']}")
     print(
         f"OK Japanese N-variant contract: {len(variants)} variants × "
-        f"{len(runtime_sources)} runtime sources"
+        f"{len(runtime_sources)} inventory sources; "
+        f"{len(contract.get('rule_sources', {}))} rule consumers"
     )
     return 0
 
