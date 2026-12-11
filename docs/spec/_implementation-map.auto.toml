@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 39
-unique_paths = 245
+unique_paths = 249
 
 # Forward index: spec → paths
 
@@ -311,7 +311,15 @@ paths = [
 ]
 
 [spec."ort-provider-contract.toml"]
-paths = []
+paths = [
+    "src/cpp/piper.cpp",
+    "src/csharp/PiperPlus.Core/Inference/SessionFactory.cs",
+    "src/go/piperplus/engine.go",
+    "src/python/piper_train/ort_utils.py",
+    "src/python_run/piper_plus/voice.py",
+    "src/rust/piper-core/src/gpu.rs",
+    "src/wasm/openjtalk-web/src/index.js",
+]
 
 [spec."ort-session-contract.toml"]
 paths = []
@@ -647,6 +655,7 @@ specs = [
 specs = [
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
+    "ort-provider-contract.toml",
 ]
 
 [path."src/cpp/piper_plus.h"]
@@ -779,6 +788,11 @@ specs = [
 [path."src/csharp/PiperPlus.Core/Config/PiperConfig.cs"]
 specs = [
     "language-id-map-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core/Inference/SessionFactory.cs"]
+specs = [
+    "ort-provider-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core/Inference/StreamingWriter.cs"]
@@ -997,6 +1011,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/go/piperplus/engine.go"]
+specs = [
+    "ort-provider-contract.toml",
+]
+
 [path."src/go/piperplus/input_sanitize_test.go"]
 specs = [
     "input-sanitize-contract.toml",
@@ -1183,6 +1202,11 @@ specs = [
     "cli-flag-contract.toml",
 ]
 
+[path."src/python/piper_train/ort_utils.py"]
+specs = [
+    "ort-provider-contract.toml",
+]
+
 [path."src/python/piper_train/tools/prepare_multilingual_dataset.py"]
 specs = [
     "language-id-map-contract.toml",
@@ -1245,6 +1269,7 @@ specs = [
 specs = [
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
+    "ort-provider-contract.toml",
     "streaming-api-contract.toml",
 ]
 
@@ -1332,6 +1357,11 @@ specs = [
 [path."src/rust/piper-core/src/config.rs"]
 specs = [
     "language-id-map-contract.toml",
+]
+
+[path."src/rust/piper-core/src/gpu.rs"]
+specs = [
+    "ort-provider-contract.toml",
 ]
 
 [path."src/rust/piper-core/src/phonemize/portuguese.rs"]
@@ -1661,6 +1691,7 @@ specs = [
 [path."src/wasm/openjtalk-web/src/index.js"]
 specs = [
     "input-sanitize-contract.toml",
+    "ort-provider-contract.toml",
     "streaming-api-contract.toml",
 ]
 

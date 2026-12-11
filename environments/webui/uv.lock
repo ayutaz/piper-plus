@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'win32'",
@@ -1184,7 +1184,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.26.4,<3.0" },
     { name = "onnxruntime", marker = "extra == 'cpu'", specifier = ">=1.26.0" },
     { name = "onnxruntime-gpu", marker = "extra == 'gpu'", specifier = ">=1.20.1,<1.26" },
-    { name = "pyopenjtalk-plus", specifier = ">=0.4.1.post8" },
+    { name = "pyopenjtalk-plus", specifier = ">=0.4.1.post9" },
     { name = "pypinyin", specifier = ">=0.55.0" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=9.0.3,<10" },
     { name = "pytest-asyncio", marker = "extra == 'test'", specifier = ">=0.24" },
