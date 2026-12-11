@@ -51,6 +51,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - CI (Windows float32 spline parity, #1061/#1044): retain exact comparisons outside the evidenced Windows CPU forward path; allow at most one ULP for output/logdet and two ULP only for parameter gradients, rejecting three or more ULP.
+- Spec tooling (#1129): regenerate `docs/spec/_implementation-map.auto.toml`
+  from the deterministic implementation-map generator and add a read-only
+  pre-commit freshness check, so stale spec-to-source references fail before
+  review without changing CI runner count.
 
 - Claude Code hooks (`.claude/hooks`, #1027): `stop-warn-uncommitted.sh` and `session-env.sh` now look at the checkout in the hook input's `cwd`, and `ruff-format.sh` runs from the root of the checkout that holds the edited file (a relative path is resolved against `cwd`), instead of always using `CLAUDE_PROJECT_DIR`. Uncommitted changes in a git worktree outside the project were missed, and the main checkout's changes were reported while working in a worktree. `prompt-guard.sh` and `session-env.sh` now give the guidance CLAUDE.md gives: PRs through `/create-pr` (the guard denies `gh pr create`), `--precision bf16-mixed` as the default, WavLM usable on Ada 6000 / RTX 5090, and `uv sync --extra dev` + `uv run --no-sync pytest <dir> --no-cov` for Python tests. A new PostToolUse hook, `worktree-setup-reminder.sh`, reminds Claude after `git worktree add` to run `git branch --unset-upstream` (for a branch made with `-b` / `-B`), `uv sync --extra dev` and `pre-commit install`. `tests/scripts/test_claude_hooks.py` checks the hooks against a real repository and worktree, and runs in `lint-gates.yml`.
 - Claude Code hooks (`.claude/hooks/ruff-format.sh`, #1037): normalize native Windows paths through Git Bash before selecting the edited worktree, so an absolute `C:/...` file path reaches the correct `uv`/ruff invocation. The hook tests compare Windows, `C:/...` and `/c/...` spellings as equivalent while still asserting the worktree and edited file are the actual execution targets.

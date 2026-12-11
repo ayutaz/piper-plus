@@ -68,6 +68,7 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+      issues: read
       # sticky / drift comments (cli-help-docs-sync, public-abi-snapshot),
       # dependency-review summary, gitleaks PR comments
       pull-requests: write
@@ -1038,6 +1039,13 @@ jobs:
               issue_number: context.issue.number,
               body
             });
+
+      - name: "label-refs: live repository inventory"
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev')) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python scripts/check_label_references.py --check-repository --repo "$GITHUB_REPOSITORY"
 
       # ------------------------------------------------------------------- report
       - name: Report every check
