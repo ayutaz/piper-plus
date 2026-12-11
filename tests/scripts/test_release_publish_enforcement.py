@@ -64,7 +64,7 @@ def test_crates_requests_include_contact_user_agent(tmp_path, title):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def shell(tmp_path, script, stubs=None, env=None):
+def shell(tmp_path, script, stubs=None, env=None, *, cwd=None):
     commands = tmp_path / "commands"
     commands.mkdir(exist_ok=True)
     for name, body in (stubs or {}).items():
@@ -89,7 +89,7 @@ def shell(tmp_path, script, stubs=None, env=None):
     script = script.replace("/tmp/", scratch + "/")
     return subprocess.run(
         [bash, "-c", f'export PATH="{posix_path}:$PATH"\n' + script],
-        cwd=tmp_path,
+        cwd=cwd or tmp_path,
         env={**os.environ, "GITHUB_ENV": str(tmp_path / "env"), **(env or {})},
         capture_output=True,
         text=True,
@@ -319,9 +319,8 @@ def test_missing_wheels_fail(tmp_path):
 def test_verify_uses_publishing_revision_in_all_checkouts():
     jobs = workflow("release-verify.yml")["jobs"]
     gate_checkout = jobs["gate"]["steps"][0]
-    assert "github.event.workflow_run.head_sha" in gate_checkout.get("with", {}).get(
-        "ref", ""
-    )
+    assert gate_checkout.get("with", {}).get("ref") == "${{ github.sha }}"
+    assert any(step.get("id") == "validate-source" for step in jobs["gate"]["steps"])
     assert "source_sha" in jobs["gate"]["outputs"]
     for name, job in jobs.items():
         if name.startswith("verify-"):
@@ -329,6 +328,186 @@ def test_verify_uses_publishing_revision_in_all_checkouts():
             assert "needs.gate.outputs.source_sha" in checkout.get("with", {}).get(
                 "ref", ""
             )
+
+
+def test_workflow_run_source_is_validated_before_any_untrusted_checkout():
+    jobs = workflow("release-verify.yml")["jobs"]
+    gate = jobs["gate"]
+    checkout = gate["steps"][0]
+    assert checkout.get("with", {}).get("ref") == "${{ github.sha }}"
+    validation = next(
+        step for step in gate["steps"] if step.get("id") == "validate-source"
+    )
+    script = validation["run"]
+    assert "github.event.workflow_run.head_sha" in str(validation.get("env", {}))
+    assert "refs/tags/" in script
+    assert "git fetch --no-tags origin" in script
+    assert "git rev-list -n 1" in script
+    assert "git merge-base --is-ancestor" in script
+    assert "head_repository" in script or "UPSTREAM_REPOSITORY" in validation.get(
+        "env", {}
+    )
+
+
+def test_release_verify_skips_pr_dry_runs():
+    gate_if = workflow("release-verify.yml")["jobs"]["gate"]["if"]
+    assert "github.event.workflow_run.event != 'pull_request'" in gate_if
+
+
+def _release_tag_fixture(tmp_path, tag: str) -> tuple[Path, str]:
+    repo = tmp_path / "release-source"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.invalid"],
+        cwd=repo,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Release Test"], cwd=repo, check=True
+    )
+    (repo / "VERSION").write_text("2.0.0\n", encoding="utf-8")
+    subprocess.run(["git", "add", "VERSION"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "release fixture"], cwd=repo, check=True)
+    subprocess.run(["git", "branch", "-M", "dev"], cwd=repo, check=True)
+    subprocess.run(["git", "tag", tag], cwd=repo, check=True)
+    subprocess.run(["git", "remote", "add", "origin", str(repo)], cwd=repo, check=True)
+    sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    return repo, sha
+
+
+@pytest.mark.parametrize(
+    ("workflow_name", "tag"),
+    [
+        ("Manual Release", "v2.0.2"),
+        ("Release Rust patch", "rust-v0.5.4"),
+        ("Release CSharp patch", "csharp-v0.6.1"),
+        ("Release Kotlin G2P (Maven Central)", "kotlin-g2p-v1.1.0"),
+        ("Release Shared Library", "v2.0.0"),
+    ],
+)
+def test_workflow_dispatch_accepts_verified_release_tags(tmp_path, workflow_name, tag):
+    repo, sha = _release_tag_fixture(tmp_path, tag)
+    validation = next(
+        step
+        for step in workflow("release-verify.yml")["jobs"]["gate"]["steps"]
+        if step.get("id") == "validate-source"
+    )
+    env = {
+        "EVENT_NAME": "workflow_run",
+        "REF_PROTECTED": "false",
+        "UPSTREAM_EVENT": "workflow_dispatch",
+        "UPSTREAM_WORKFLOW": workflow_name,
+        "UPSTREAM_REPOSITORY": "ayutaz/piper-plus",
+        "UPSTREAM_BRANCH": tag,
+        "UPSTREAM_SHA": sha,
+        "GITHUB_REPOSITORY": "ayutaz/piper-plus",
+        "GITHUB_SHA": sha,
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
+    }
+    result = shell(tmp_path, validation["run"], env=env, cwd=repo)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"source_sha={sha}" in (tmp_path / "output").read_text(encoding="utf-8")
+
+
+def test_workflow_dispatch_rejects_untrusted_branch(tmp_path):
+    repo, sha = _release_tag_fixture(tmp_path, "v2.0.2")
+    validation = next(
+        step
+        for step in workflow("release-verify.yml")["jobs"]["gate"]["steps"]
+        if step.get("id") == "validate-source"
+    )
+    result = shell(
+        tmp_path,
+        validation["run"],
+        env={
+            "EVENT_NAME": "workflow_run",
+            "UPSTREAM_EVENT": "workflow_dispatch",
+            "UPSTREAM_WORKFLOW": "Manual Release",
+            "UPSTREAM_REPOSITORY": "ayutaz/piper-plus",
+            "UPSTREAM_BRANCH": "feature/release-preview",
+            "UPSTREAM_SHA": sha,
+            "GITHUB_REPOSITORY": "ayutaz/piper-plus",
+            "GITHUB_SHA": sha,
+            "GITHUB_OUTPUT": str(tmp_path / "output"),
+        },
+        cwd=repo,
+    )
+    assert result.returncode != 0
+    assert "tag" in result.stdout + result.stderr
+
+
+def test_workflow_dispatch_rejects_tag_sha_mismatch(tmp_path):
+    repo, sha = _release_tag_fixture(tmp_path, "rust-v0.5.4")
+    validation = next(
+        step
+        for step in workflow("release-verify.yml")["jobs"]["gate"]["steps"]
+        if step.get("id") == "validate-source"
+    )
+    wrong_sha = "0" * 40
+    result = shell(
+        tmp_path,
+        validation["run"],
+        env={
+            "EVENT_NAME": "workflow_run",
+            "UPSTREAM_EVENT": "workflow_dispatch",
+            "UPSTREAM_WORKFLOW": "Release Rust patch",
+            "UPSTREAM_REPOSITORY": "ayutaz/piper-plus",
+            "UPSTREAM_BRANCH": "rust-v0.5.4",
+            "UPSTREAM_SHA": wrong_sha,
+            "GITHUB_REPOSITORY": "ayutaz/piper-plus",
+            "GITHUB_SHA": sha,
+            "GITHUB_OUTPUT": str(tmp_path / "output"),
+        },
+        cwd=repo,
+    )
+    assert result.returncode != 0
+
+
+def test_workflow_dispatch_rejects_tag_outside_protected_dev(tmp_path):
+    repo, dev_sha = _release_tag_fixture(tmp_path, "v2.0.2")
+    subprocess.run(["git", "switch", "-qc", "untrusted"], cwd=repo, check=True)
+    (repo / "untrusted.txt").write_text("untrusted\n", encoding="utf-8")
+    subprocess.run(["git", "add", "untrusted.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "untrusted release"], cwd=repo, check=True)
+    subprocess.run(["git", "tag", "rust-v0.5.5"], cwd=repo, check=True)
+    tag_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    validation = next(
+        step
+        for step in workflow("release-verify.yml")["jobs"]["gate"]["steps"]
+        if step.get("id") == "validate-source"
+    )
+    result = shell(
+        tmp_path,
+        validation["run"],
+        env={
+            "EVENT_NAME": "workflow_run",
+            "UPSTREAM_EVENT": "workflow_dispatch",
+            "UPSTREAM_WORKFLOW": "Release Rust patch",
+            "UPSTREAM_REPOSITORY": "ayutaz/piper-plus",
+            "UPSTREAM_BRANCH": "rust-v0.5.5",
+            "UPSTREAM_SHA": tag_sha,
+            "GITHUB_REPOSITORY": "ayutaz/piper-plus",
+            "GITHUB_SHA": dev_sha,
+            "GITHUB_OUTPUT": str(tmp_path / "output"),
+        },
+        cwd=repo,
+    )
+    assert result.returncode != 0
+
+
+def test_no_release_verify_checkout_uses_raw_workflow_run_sha():
+    jobs = workflow("release-verify.yml")["jobs"]
+    for job in jobs.values():
+        for step in job.get("steps", []):
+            if "actions/checkout@" not in step.get("uses", ""):
+                continue
+            ref = step.get("with", {}).get("ref", "")
+            assert "github.event.workflow_run.head_sha" not in ref
 
 
 def test_release_version_is_validated_without_mutating_checkout_version():
