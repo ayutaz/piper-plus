@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796725140950,
+  "lastUpdate": 1796968986566,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -2424,6 +2424,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 231,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "bde36796284156a21e1201103093085fefd95044",
+          "message": "[no dev image publish] fix(training): load checkpoint weights when --compile is set (#1061)\n\n* fix(training): load checkpoint weights when --compile is set (#1030)\n\n`main()` wrapped model_g / model_d with torch.compile before any checkpoint\nwas read. The wrapper renames every state_dict key to `model_g._orig_mod.*`,\nso the strict=False loads of --resume-from-multispeaker-checkpoint,\n--resume_from_single_speaker_checkpoint and the --resume_from_checkpoint\nfallback matched no key, and fine-tuning silently started from random\nweights with exit code 0. Lightning's strict ckpt_path restore failed for\nthe same reason and fell back to a weights-only load from epoch 0.\n\n- Compile the sub-modules in place (nn.Module.compile()) after every weight\n  transfer, so state_dict keys keep their uncompiled spelling.\n- Line up `_orig_mod.` on either side before loading\n  (align_state_dict_keys / load_state_dict_checked in vits/commons.py).\n- Stop with an error when no checkpoint key matches the model.\n\nCheckpoints written by older --compile runs (`_orig_mod.` keys) still load.\nTests drive the real main() with a stand-in model and fake Trainer, and the\nreal VitsModel through on_load_checkpoint + strict load.\n\n* fix(ci): run compile resume test on Windows\n\n* fix(ci): install Windows unit import dependencies\n\n* fix(ci): pin Windows import dependencies\n\n* fix(ci): scope Windows spline ULP tolerance\n\n* test(ci): bound Windows spline ULP evidence\n\n* fix(ci): bound Windows spline gradient ULPs\n\n* fix(ci): include Windows Python 3.12 spline evidence\n\n* docs: relocate compile resume changelog entries",
+          "timestamp": "2026-12-10T23:13:05-05:00",
+          "tree_id": "61b8b126b95aaa5ec497fbdbd9a561ed8998aae1",
+          "url": "https://github.com/ayutaz/piper-plus/commit/bde36796284156a21e1201103093085fefd95044"
+        },
+        "date": 1796968984561,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0558,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 14.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 15.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 494.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 229.4,
             "unit": "MB"
           },
           {
