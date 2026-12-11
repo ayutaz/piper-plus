@@ -663,8 +663,8 @@ def test_fetch_runs_for_sha_follows_every_page(gate, monkeypatch):
 
 def test_fetch_check_suites_follows_every_page(gate, monkeypatch):
     pages = {
-        "1": {"total_count": 150, "check_suites": [{"id": i, "head_sha": HEAD_SHA} for i in range(100)]},
-        "2": {"total_count": 150, "check_suites": [{"id": i, "head_sha": HEAD_SHA} for i in range(100, 150)]},
+        "1": {"total_count": 150, "check_suites": [{"id": i, "head_sha": HEAD_SHA} for i in range(1, 101)]},
+        "2": {"total_count": 150, "check_suites": [{"id": i, "head_sha": HEAD_SHA} for i in range(101, 151)]},
     }
     seen = []
 
@@ -677,6 +677,55 @@ def test_fetch_check_suites_follows_every_page(gate, monkeypatch):
     suites = gate.fetch_check_suites_for_sha("o/r", HEAD_SHA, "t")
     assert len(suites) == 150
     assert seen == ["1", "2"]
+
+
+def test_collection_requires_stable_complete_metadata(gate, monkeypatch):
+    def fake_get(path, token, **_):
+        page = path.split("page=")[-1].split("&")[0]
+        if page == "1":
+            return {"total_count": 150, "check_suites": [{"id": 1, "head_sha": HEAD_SHA}] * 100}
+        return {"total_count": 151, "check_suites": [{"id": i, "head_sha": HEAD_SHA} for i in range(101, 151)]}
+
+    monkeypatch.setattr(gate, "gh_get", fake_get)
+    with pytest.raises(ValueError, match="total_count changed|duplicate"):
+        gate.fetch_check_suites_for_sha("o/r", HEAD_SHA, "t")
+
+
+def test_collection_rejects_missing_key_malformed_item_and_incomplete_page(
+    gate, monkeypatch
+):
+    cases = [
+        {"total_count": 1},
+        {"total_count": 1, "check_suites": [None]},
+        {"total_count": 2, "check_suites": [{"id": 1, "head_sha": HEAD_SHA}]},
+    ]
+    for payload in cases:
+        monkeypatch.setattr(gate, "gh_get", lambda *args, payload=payload, **kwargs: payload)
+        with pytest.raises(ValueError):
+            gate.fetch_check_suites_for_sha("o/r", HEAD_SHA, "t")
+
+
+def test_check_suite_wrong_head_is_not_filtered_as_absent(gate, monkeypatch):
+    payload = {
+        "total_count": 1,
+        "check_suites": [{"id": 1, "head_sha": "0" * 40}],
+    }
+    monkeypatch.setattr(gate, "gh_get", lambda *args, **kwargs: payload)
+    with pytest.raises(ValueError, match="wrong or missing head"):
+        gate.fetch_check_suites_for_sha("o/r", HEAD_SHA, "t")
+
+
+def test_empty_check_suite_collection_is_pending_when_runs_have_suite_ids(gate, monkeypatch):
+    monkeypatch.setattr(
+        gate,
+        "gh_get",
+        lambda path, _token, **_kwargs: {"total_count": 0, "check_suites": []},
+    )
+    _synthetic, bad, pending = gate.supplement_unmatched_check_suites(
+        "o/r", HEAD_SHA, [{"check_suite_id": 1}], "token"
+    )
+    assert bad == []
+    assert pending == [("check-suites", "empty despite observed workflow suite IDs")]
 
 
 def test_status_payload_carries_state_context_and_target(gate, tmp_path, monkeypatch):

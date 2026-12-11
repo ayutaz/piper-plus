@@ -67,6 +67,8 @@ FAIL_OPEN_CONCLUSIONS = {"cancelled", "skipped", "failure", "timed_out", "action
 
 # GitHub truncates a commit status description beyond this many characters.
 STATUS_DESCRIPTION_MAX = 140
+MAX_COLLECTION_PAGES = 100
+MAX_COLLECTION_ITEMS = 10_000
 ACTIONS_JOB_URL_RE = re.compile(
     r"^https://github\.com/(?P<owner>[^/]+)/(?P<repo>[^/]+)/"
     r"actions/runs/(?P<run_id>[0-9]+)/job/(?P<job_id>[0-9]+)$"
@@ -88,8 +90,9 @@ class SpokeRun:
 def _paginate(path: str, token: str, collection_key: str) -> list[dict]:
     """Read a GitHub collection without trusting the first page's size."""
     items: list[dict] = []
-    page = 1
-    while True:
+    seen_ids: set[int] = set()
+    expected_total: int | None = None
+    for page in range(1, MAX_COLLECTION_PAGES + 1):
         separator = "&" if "?" in path else "?"
         data = gh_get(
             f"{path}{separator}per_page=100&page={page}",
@@ -97,27 +100,47 @@ def _paginate(path: str, token: str, collection_key: str) -> list[dict]:
         )
         if not isinstance(data, dict):
             raise ValueError("GitHub collection response is not an object")
-        batch = data.get(collection_key, [])
+        if collection_key not in data:
+            raise ValueError(f"GitHub response is missing {collection_key!r}")
+        batch = data[collection_key]
         if not isinstance(batch, list):
             raise ValueError(f"GitHub response field {collection_key!r} is not a list")
-        items.extend(item for item in batch if isinstance(item, dict))
         total = data.get("total_count")
-        if not batch or len(batch) < 100 or (
-            isinstance(total, int) and len(items) >= total
-        ):
+        if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+            raise ValueError("GitHub collection total_count is malformed")
+        if expected_total is None:
+            expected_total = total
+            if total > MAX_COLLECTION_ITEMS:
+                raise ValueError("GitHub collection exceeds the safe item bound")
+        elif total != expected_total:
+            raise ValueError("GitHub collection total_count changed between pages")
+        for item in batch:
+            if not isinstance(item, dict):
+                raise ValueError("GitHub collection contains a malformed item")
+            item_id = item.get("id")
+            if not isinstance(item_id, int) or isinstance(item_id, bool) or item_id <= 0:
+                raise ValueError("GitHub collection item has a malformed id")
+            if item_id in seen_ids:
+                raise ValueError("GitHub collection contains a duplicate id")
+            seen_ids.add(item_id)
+        if len(items) + len(batch) > total:
+            raise ValueError("GitHub collection returned more items than total_count")
+        items.extend(batch)
+        if len(items) == total:
             return items
-        page += 1
+        if not batch or len(batch) < 100:
+            raise ValueError("GitHub collection ended before total_count was reached")
+    raise ValueError("GitHub collection exceeded the page bound")
 
 
 def fetch_check_suites_for_sha(repo: str, head_sha: str, token: str) -> list[dict]:
     """Return all check suites recorded for an exact commit ref."""
-    return [
-        suite
-        for suite in _paginate(
-            f"/repos/{repo}/commits/{head_sha}/check-suites", token, "check_suites"
-        )
-        if suite.get("head_sha") == head_sha
-    ]
+    suites = _paginate(
+        f"/repos/{repo}/commits/{head_sha}/check-suites", token, "check_suites"
+    )
+    if any(suite.get("head_sha") != head_sha for suite in suites):
+        raise ValueError("check-suite response contains a wrong or missing head SHA")
+    return suites
 
 
 def fetch_check_runs_for_suite(repo: str, suite_id: int, token: str) -> list[dict]:
@@ -201,6 +224,8 @@ def supplement_unmatched_check_suites(
         suites = fetch_check_suites_for_sha(repo, head_sha, token)
     except Exception:
         return [], [], [("check-suites", "unavailable or malformed API evidence")]
+    if not suites and observed_suite_ids:
+        return [], [], [("check-suites", "empty despite observed workflow suite IDs")]
 
     recovered: list[SpokeRun] = []
     bad: list[tuple[str, str]] = []
