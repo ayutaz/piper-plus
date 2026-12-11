@@ -156,8 +156,8 @@ jobs:
         if: matrix.runtime == 'cpp'
         run: |
           mkdir -p /tmp/cli-help
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y build-essential cmake
           # Only the CLI target: tests and the shared library are not needed
           # for --help. ORT and OpenJTalk are downloaded by cmake.
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DUSE_CUDA=OFF
@@ -338,8 +338,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           DATE=$(date -u +%Y-%m-%d)
-          gh issue create \
+          python scripts/create_scheduled_issue.py \
             --label cli-help-drift \
+            --repository "$GITHUB_REPOSITORY" --event "$GITHUB_EVENT_NAME" \
+            --ref "$GITHUB_REF" --ref-protected "${GITHUB_REF_PROTECTED:-false}" \
             --title "[cli-help-drift] CLI help drift detected (${DATE})" \
             --body-file /tmp/cli-help-drift-report.md
         shell: bash
