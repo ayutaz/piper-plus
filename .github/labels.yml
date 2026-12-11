@@ -88,8 +88,7 @@
 - name: needs-triage
   color: "D876E3"
   description: >-
-    Awaiting maintainer triage. Applied automatically to incoming security
-    issues and by the G2P / runtime-parity issue templates.
+    Awaiting maintainer triage; added to security, G2P, and runtime-parity issues.
 
 # --- Scheduled monitors: `gh issue create --label` on detection -------------
 # A missing label makes `gh issue create` exit non-zero ("label not found"),

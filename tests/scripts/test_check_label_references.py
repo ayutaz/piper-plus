@@ -82,6 +82,17 @@ jobs:
           gh issue edit "${ISSUE_NUMBER}" --add-label "alpha,undeclared-three"
 """
 
+SCHEDULED_HELPER_WORKFLOW = """\
+name: scheduled
+jobs:
+  report:
+    steps:
+      - run: |
+          python scripts/create_scheduled_issue.py \\
+            --label helper-label \\
+            --title t --body-file report.md
+"""
+
 # Issue #1045: `gh issue create --label` in a notification step, spread over
 # backslash-continued lines, in every quoting style gh accepts.
 GH_CREATE_WORKFLOW = """\
@@ -470,6 +481,12 @@ def test_gh_label_flag_quoting_forms(mod, tmp_path):
     assert not any("\\" in r for r in refs)
     # Runtime-computed labels cannot be checked offline.
     assert not any("$" in r for r in refs)
+
+
+def test_scheduled_issue_helper_label_is_collected(mod, tmp_path):
+    _build(tmp_path, **{".github/workflows/scheduled.yml": SCHEDULED_HELPER_WORKFLOW})
+    refs = _refs(mod, tmp_path)
+    assert refs.get("helper-label") == [".github/workflows/scheduled.yml:7"]
 
 
 def test_label_flag_outside_gh_is_ignored(mod, tmp_path):

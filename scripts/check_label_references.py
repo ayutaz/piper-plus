@@ -28,9 +28,10 @@ What is scanned:
   * ``actions/stale`` label inputs in workflows.
   * ``--add-label`` / ``--remove-label`` anywhere in a workflow command.
   * ``--label`` / ``-l`` (``"a,b"``, ``'a'``, ``=a``, bare) inside a
-    ``gh issue ...`` / ``gh pr ...`` command, following backslash line
-    continuations. Outside a ``gh issue|pr`` command ``--label`` is something
-    else (``docker build --label`` is OCI metadata) and is ignored.
+    ``gh issue ...`` / ``gh pr ...`` command or the repository's
+    ``scripts/create_scheduled_issue.py`` helper, following backslash line
+    continuations. Outside those commands ``--label`` is something else
+    (``docker build --label`` is OCI metadata) and is ignored.
   * The top-level ``labels:`` of ``.github/ISSUE_TEMPLATE/*.{yml,yaml}``
     issue forms and the front matter of ``*.md`` templates (flow list,
     block list, or comma-separated string).
@@ -123,6 +124,7 @@ GH_LABEL_FLAG_RE = re.compile(r"--(?:add|remove)-label" + _FLAG_VALUE)
 # inside a `gh issue|pr` command segment.
 GH_LABEL_RE = re.compile(r"(?:--label|(?<![\w-])-l)" + _FLAG_VALUE)
 GH_ISSUE_PR_RE = re.compile(r"\bgh[ \t]+(?:issue|pr)\b")
+SCHEDULED_ISSUE_HELPER_RE = re.compile(r"\bscripts/create_scheduled_issue\.py\b")
 # Shell command separators. A segment is one command of a pipeline / list.
 SHELL_SEPARATOR_RE = re.compile(r"\|\||&&|[|;]")
 
@@ -246,7 +248,7 @@ def _from_gh_commands(text: str, rel: str) -> list[tuple[str, str, int]]:
             len(command)
         ]:
             segment = command[start:end]
-            if GH_ISSUE_PR_RE.search(segment):
+            if GH_ISSUE_PR_RE.search(segment) or SCHEDULED_ISSUE_HELPER_RE.search(segment):
                 for match in GH_LABEL_RE.finditer(segment):
                     for value in _flag_values(match):
                         out.append((value, rel, line_of[start + match.start()]))
