@@ -102,6 +102,31 @@ def test_selection_reads_only_real_pytest_argv_and_preserves_exclusions():
     ]
 
 
+def test_windows_installs_training_deps_for_compile_resume_order():
+    data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = data["jobs"]["test"]["steps"]
+    install = next(
+        step["run"]
+        for step in steps
+        if step.get("name") == "Install Python dependencies (Windows)"
+    )
+    assert "torch==2.11.0" in install
+    assert "torchaudio==2.11.0" in install
+    assert "pytorch-lightning" in install
+    assert "torchmetrics" in install
+    assert "tensorboard" in install
+    assert "librosa" in install
+    assert "--only-binary=:all:" in install
+    assert "https://download.pytorch.org/whl/cpu" in install
+
+    test_step = next(
+        step["run"]
+        for step in steps
+        if step.get("name") == "Run unit tests (Windows)"
+    )
+    assert "--ignore=tests/test_compile_resume_order.py" not in test_step
+
+
 def test_reports_a_test_no_expression_selects():
     full = {"a::t1", "a::t2", "b::t3"}
     assert _module().unselected(full, [{"a::t1"}, {"b::t3"}]) == ["a::t2"]
