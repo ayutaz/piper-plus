@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import shutil
 import sys
 from pathlib import Path
 
@@ -33,18 +34,44 @@ def test_generic_words_do_not_cover_a_breaking_item():
     assert gate.check_item_covered(item, "piper-plus flag was removed") == (False, [])
 
 
-def test_literal_removed_audio_format_flag_requires_migration_keyword():
+def test_literal_removed_audio_format_flag_uses_real_collection_and_coverage(
+    tmp_path: Path,
+):
     gate = _load_module()
-    item = gate.BreakingItem(
-        version="2.0.0",
-        raw="`--audio-format-xyz` flag of piper-plus was removed",
-        kind="bullet",
-        line_no=1,
-        keywords=["--audio-format-xyz"],
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    release_start = changelog.index("## [2.0.0]")
+    breaking_start = changelog.index("### Breaking", release_start)
+    insert_at = changelog.index("\n", breaking_start) + 1
+    changelog = (
+        changelog[:insert_at]
+        + "- `--audio-format-xyz` flag of piper-plus was removed.\n"
+        + changelog[insert_at:]
     )
-    assert gate.check_item_covered(item, "piper-plus changed its output format") == (
-        False,
-        [],
+    changelog_path = tmp_path / "CHANGELOG.md"
+    changelog_path.write_text(changelog, encoding="utf-8")
+    migration_dir = tmp_path / "docs" / "migration"
+    shutil.copytree(ROOT / "docs" / "migration", migration_dir)
+
+    gate.CHANGELOG = changelog_path
+    gate.MIGRATION_DIR = migration_dir
+    items = gate.collect_breaking_items(changelog)
+    item = next(item for item in items if "--audio-format-xyz" in item.raw)
+    assert item.version == "2.0.0"
+    assert item.keywords[0] == "--audio-format-xyz"
+
+    migration_doc = gate.find_migration_doc(item.version)
+    assert migration_doc is not None
+    migration_text = migration_doc.read_text(encoding="utf-8").lower()
+    assert gate.check_item_covered(item, migration_text) == (False, [])
+
+    migration_doc.write_text(
+        migration_doc.read_text(encoding="utf-8")
+        + "\n--audio-format-xyz\n",
+        encoding="utf-8",
+    )
+    assert gate.check_item_covered(item, migration_doc.read_text().lower()) == (
+        True,
+        ["--audio-format-xyz"],
     )
 
 
