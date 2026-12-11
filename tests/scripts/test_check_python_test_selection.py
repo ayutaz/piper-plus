@@ -40,7 +40,8 @@ def test_reads_the_unix_expressions_of_python_tests_yml():
 
 
 def test_windows_step_is_not_counted():
-    """The Windows step is a platform-specific subset, not a selector."""
+    """The Windows step runs a subset; counting it would hide a
+    test that only Windows selects but Unix never runs."""
     workflow = {
         "jobs": {
             "test": {
@@ -58,26 +59,35 @@ def test_windows_step_is_not_counted():
     assert _module().extract_expressions(workflow) == ["integration"]
 
 
-def test_windows_installs_training_deps_for_compile_resume_order():
-    data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    steps = data["jobs"]["test"]["steps"]
-    install = next(
+def test_windows_unit_lane_installs_cpu_torch_for_dataset_header_tests():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert '"torch==2.11.0"' in text
+    assert '"torchaudio==2.11.0"' in text
+    assert "pytorch-lightning" in text
+    assert "torchmetrics" in text
+    assert "tensorboard" in text
+    assert "librosa" in text
+    assert "test_compile_resume_order.py" in text
+    assert "download.pytorch.org/whl/cpu" in text
+    assert "--only-binary=:all:" in text
+    assert "--ignore=tests/test_dataset_max_spec_length.py" not in text
+    windows_run = next(
         step["run"]
-        for step in steps
+        for step in yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"][
+            "test"
+        ]["steps"]
         if step.get("name") == "Install Python dependencies (Windows)"
     )
-    assert "torch==2.11.0" in install
-    assert "torchaudio==2.11.0" in install
-    assert "pytorch-lightning" in install
-    assert "torchmetrics" in install
-    assert "tensorboard" in install
-    assert "librosa" in install
-    assert "--only-binary=:all:" in install
-    assert "https://download.pytorch.org/whl/cpu" in install
+    install_line = next(
+        line for line in windows_run.splitlines() if "--only-binary=:all:" in line
+    )
+    assert not install_line.rstrip().endswith("\\")
 
     test_step = next(
         step["run"]
-        for step in steps
+        for step in yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"][
+            "test"
+        ]["steps"]
         if step.get("name") == "Run unit tests (Windows)"
     )
     assert "--ignore=tests/test_compile_resume_order.py" not in test_step

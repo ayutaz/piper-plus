@@ -178,6 +178,10 @@ jobs:
       run: |
         python -m pip install --upgrade pip setuptools wheel
         pip install --no-cache-dir uv
+        # The Windows unit lane runs the dataset cache-header tests, which
+        # import torch during collection. Use the same CPU-only torch pin as
+        # training, from the binary-only PyTorch index to prevent source builds.
+        uv pip install --system --only-binary=:all: --index-url https://download.pytorch.org/whl/cpu "torch==2.11.0" "torchaudio==2.11.0"
         cd src/python
         # Keep the Windows unit subset small, but install the CPU training
         # runtime needed by test_compile_resume_order.py. That test imports
@@ -188,10 +192,7 @@ jobs:
           -e "g2p[all]" -e ".[test,inference]" `
           "pytorch-lightning>=2.4.0" "torchmetrics>=1.9.0" `
           "tensorboard>=2.21.0" "librosa>=0.11.0" "soundfile>=0.12" `
-          "onnx>=1.21.0"
-        uv pip install --system --only-binary=:all: `
-          --index-url https://download.pytorch.org/whl/cpu `
-          "torch==2.11.0" "torchaudio==2.11.0"
+          "onnx>=1.21.0" "numba>=0.61.0"
 
     - name: Install Python dependencies (Unix)
       if: runner.os != 'Windows'
@@ -207,58 +208,6 @@ jobs:
         # removed.
         uv pip install --system pyworld "setuptools<81"
         python -W ignore -c "import pyworld"
-
-    - name: Cache pinned WavLM model (macOS)
-      if: runner.os == 'macOS'
-      id: wavlm-cache
-      uses: actions/cache/restore@v5.0.3
-      with:
-        path: ~/.cache/huggingface/hub/models--microsoft--wavlm-base-plus
-        key: wavlm-base-plus-4c66d4806a428f2e922ccfa1a962776e232d487b-${{ runner.os }}
-
-    - name: Prefetch pinned WavLM model (macOS)
-      if: runner.os == 'macOS'
-      env:
-        HF_MODEL_REVISION: 4c66d4806a428f2e922ccfa1a962776e232d487b
-      run: |
-        set -euo pipefail
-        MODEL_PATH=""
-        is_complete() {
-          [ -s "$1/config.json" ] && [ -s "$1/pytorch_model.bin" ]
-        }
-        for attempt in 1 2 3; do
-          # A cache hit should not contact Hugging Face.  The explicit file
-          # allowlist is the complete input consumed by WavLMModel.
-          if MODEL_PATH=$(python -c "from huggingface_hub import snapshot_download; print(snapshot_download('microsoft/wavlm-base-plus', revision='${HF_MODEL_REVISION}', allow_patterns=['config.json', 'pytorch_model.bin'], local_files_only=True))"); then
-            if is_complete "$MODEL_PATH"; then
-              break
-            fi
-          fi
-          MODEL_PATH=""
-          if MODEL_PATH=$(python -c "from huggingface_hub import snapshot_download; print(snapshot_download('microsoft/wavlm-base-plus', revision='${HF_MODEL_REVISION}', allow_patterns=['config.json', 'pytorch_model.bin']))"); then
-            if is_complete "$MODEL_PATH"; then
-              break
-            fi
-          fi
-          MODEL_PATH=""
-          if [ "$attempt" -lt 3 ]; then
-            sleep 5
-          fi
-        done
-        if [ -z "$MODEL_PATH" ]; then
-          echo "WavLM prefetch failed after 3 attempts" >&2
-          exit 1
-        fi
-        echo "PIPER_WAVLM_TEST_MODEL_PATH=$MODEL_PATH" >> "$GITHUB_ENV"
-
-    - name: Save pinned WavLM model cache (macOS dev)
-      if: >-
-        runner.os == 'macOS' && github.event_name == 'push' &&
-        github.ref == 'refs/heads/dev' && steps.wavlm-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v5.0.3
-      with:
-        path: ~/.cache/huggingface/hub/models--microsoft--wavlm-base-plus
-        key: wavlm-base-plus-4c66d4806a428f2e922ccfa1a962776e232d487b-${{ runner.os }}
 
     - name: Build Cython extensions (Unix)
       if: runner.os != 'Windows'
@@ -276,9 +225,9 @@ jobs:
       shell: pwsh
       run: |
         cd src/python
-        # Only the explicitly heavyweight export / parity / WavLM files stay
-        # ignored. test_compile_resume_order.py is intentionally collected and
-        # executed with the CPU training dependencies installed above.
+        # Only explicitly heavyweight export/parity/WavLM files stay ignored.
+        # test_compile_resume_order.py is collected and executed with the CPU
+        # training dependencies installed above.
         pytest tests/ -v --tb=short -m "unit and not training and not benchmark and not inference" `
           --no-cov `
           --ignore=tests/test_export_onnx.py `
