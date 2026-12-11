@@ -1,21 +1,21 @@
 # cpp-inference image (distroless trial).
 #
-# Trial variant of docker/cpp-inference/Dockerfile that keeps the
-# ubuntu:24.04 builder stage but swaps the runtime stage for
-# gcr.io/distroless/cc-debian12.
+# Trial variant of docker/cpp-inference/Dockerfile that uses a pinned
+# Debian 13 builder/runtime pair. The canonical Dockerfile stays on its
+# existing Ubuntu builder and is intentionally unchanged.
 #
 # The canonical Dockerfile stays UNCHANGED so docker-compose and the
 # release pipeline keep working. Promotion to canonical is a follow-up
 # PR after the trial confirms the piper binary launches and runs under
 # distroless/cc.
 #
-# Why gcr.io/distroless/cc-debian12:
+# Why gcr.io/distroless/cc-debian13:
 #   * Ships glibc, libgcc, libstdc++ — everything a Release-mode C++
 #     binary linked against the system C++ stdlib expects at runtime.
 #   * No shell, no package manager. The C++ binary is the only thing
 #     in PID 1; CVE surface is minimal.
-#   * Debian 12 baseline matches the ubuntu:24.04 builder closely
-#     enough that libgomp / libstdc++ ABI stays compatible (both glibc-
+#   * Debian 13 baseline matches the Debian 13 builder exactly, so
+#     libgomp / libstdc++ ABI stays compatible (both glibc-
 #     based, both modern enough for the C++17 features piper uses).
 #
 # Why the entrypoint changes vs. canonical:
@@ -39,21 +39,19 @@
 # ----------------------------------------------------------------------
 # Stage 1: Builder.
 #
-# Why debian:12-slim (not ubuntu:24.04 like the canonical Dockerfile):
-#   * The final stage is gcr.io/distroless/cc-debian12, which ships
-#     Debian 12 glibc 2.36.
-#   * ubuntu:24.04 ships glibc 2.39. Binaries linked against the
-#     ubuntu builder require GLIBC_2.38+ symbols that aren't in the
-#     distroless final stage — the runtime fails with
-#     "libc.so.6: version `GLIBC_2.38' not found" the moment
-#     /usr/local/bin/piper-plus is invoked.
-#   * debian:12-slim shares the same glibc minor as the distroless
+# Why debian:13-slim (not ubuntu:24.04 like the canonical Dockerfile):
+#   * The final stage is gcr.io/distroless/cc-debian13, which ships
+#     Debian 13 glibc and libssl3t64.
+#   * ubuntu:24.04 ships a different glibc baseline. Binaries linked
+#     against the ubuntu builder can require symbols that aren't in the
+#     distroless final stage.
+#   * debian:13-slim shares the same glibc minor as the distroless
 #     final stage, so symbol versions in the linked binary stay
 #     resolvable. This is the same ABI-pinning logic that
 #     docker/python-inference/Dockerfile.cpu.distroless uses
 #     (python:3.13-slim-trixie ↔ distroless/python3-debian13、 Issue #527 後)。
 # ----------------------------------------------------------------------
-FROM debian:12-slim AS builder
+FROM debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS builder
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -107,7 +105,7 @@ RUN if [ ! -d /install/share/open_jtalk/dic ]; then \
 # install/lib tree already has piper's own libs (in /install/lib),
 # but we additionally need libgomp from the system because the
 # canonical Dockerfile relies on `apt-get install libgomp1` at the
-# runtime stage. distroless/cc-debian12 ships libgcc / libstdc++ but
+# runtime stage. distroless/cc-debian13 ships libgcc / libstdc++ but
 # NOT libgomp (OpenMP runtime), so we copy it explicitly.
 RUN set -eux; \
     mkdir -p /opt/runtime-libs; \
@@ -120,7 +118,7 @@ RUN set -eux; \
 # ----------------------------------------------------------------------
 # Stage 2: distroless runtime.
 # ----------------------------------------------------------------------
-FROM gcr.io/distroless/cc-debian12
+FROM gcr.io/distroless/cc-debian13@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a
 
 # /install/* came from CMake's `ninja install` with prefix=/install.
 # Land it at /usr/local in the final image (matches the canonical

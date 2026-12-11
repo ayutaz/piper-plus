@@ -5,8 +5,8 @@
 [meta]
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
-spec_count = 38
-unique_paths = 158
+spec_count = 39
+unique_paths = 245
 
 # Forward index: spec → paths
 
@@ -119,6 +119,106 @@ paths = [
 
 [spec."inference-input-contract.toml"]
 paths = []
+
+[spec."input-sanitize-contract.toml"]
+paths = [
+    "Sources/PiperPlus/",
+    "Sources/PiperPlusG2P/",
+    "Sources/PiperPlusG2P/Phonemizer.swift",
+    "android/piper-plus-g2p/",
+    "android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/InputSanitizeInstrumentedTest.kt",
+    "android/piper-plus-g2p/src/main/java/com/piperplus/g2p/PiperPlusG2p.kt",
+    "android/piper-plus-g2p/src/test/java/com/piperplus/g2p/InputSanitizeContractTest.kt",
+    "docker/python-inference/",
+    "docker/webui/",
+    "scripts/test_cpp_cli_input_sanitize.py",
+    "src/cpp/",
+    "src/cpp/chinese_phonemize.cpp",
+    "src/cpp/main.cpp",
+    "src/cpp/piper.cpp",
+    "src/cpp/piper_plus_c_api.cpp",
+    "src/cpp/tests/test_input_sanitize_contract.cpp",
+    "src/csharp/PiperPlus.Cli/",
+    "src/csharp/PiperPlus.Cli/Program.cs",
+    "src/csharp/PiperPlus.Core.Tests/CliInputSanitizeTests.cs",
+    "src/csharp/PiperPlus.Core.Tests/TextSanitizerContractTests.cs",
+    "src/csharp/PiperPlus.Core/",
+    "src/csharp/PiperPlus.Core/Phonemize/ChineseEmbeddedEnglish.cs",
+    "src/csharp/PiperPlus.Core/Phonemize/ChinesePhonemizer.cs",
+    "src/csharp/PiperPlus.Core/Phonemize/EnglishPhonemizer.cs",
+    "src/csharp/PiperPlus.Core/Phonemize/FrenchPhonemizer.cs",
+    "src/csharp/PiperPlus.Core/Phonemize/JapanesePhonemizer.cs",
+    "src/csharp/PiperPlus.Core/Phonemize/KoreanPhonemizer.cs",
+    "src/csharp/PiperPlus.Core/Phonemize/MultilingualPhonemizer.cs",
+    "src/csharp/PiperPlus.Core/Phonemize/PhonemeEncoder.cs",
+    "src/csharp/PiperPlus.Core/Phonemize/PortuguesePhonemizer.cs",
+    "src/csharp/PiperPlus.Core/Phonemize/SpanishPhonemizer.cs",
+    "src/csharp/PiperPlus.Core/Phonemize/SwedishPhonemizer.cs",
+    "src/go/cmd/piper-plus/",
+    "src/go/phonemize/",
+    "src/go/phonemize/chinese.go",
+    "src/go/phonemize/chinese_loanword.go",
+    "src/go/phonemize/dict.go",
+    "src/go/phonemize/english.go",
+    "src/go/phonemize/french.go",
+    "src/go/phonemize/input_sanitize_test.go",
+    "src/go/phonemize/japanese.go",
+    "src/go/phonemize/korean.go",
+    "src/go/phonemize/multilingual.go",
+    "src/go/phonemize/portuguese.go",
+    "src/go/phonemize/spanish.go",
+    "src/go/phonemize/swedish.go",
+    "src/go/piperplus/",
+    "src/go/piperplus/input_sanitize_test.go",
+    "src/go/piperplus/streaming.go",
+    "src/go/piperplus/synthesize.go",
+    "src/python/g2p/piper_plus_g2p/chinese.py",
+    "src/python/g2p/piper_plus_g2p/english.py",
+    "src/python/g2p/piper_plus_g2p/french.py",
+    "src/python/g2p/piper_plus_g2p/japanese.py",
+    "src/python/g2p/piper_plus_g2p/korean.py",
+    "src/python/g2p/piper_plus_g2p/multilingual.py",
+    "src/python/g2p/piper_plus_g2p/portuguese.py",
+    "src/python/g2p/piper_plus_g2p/spanish.py",
+    "src/python/g2p/piper_plus_g2p/swedish.py",
+    "src/python/g2p/tests/test_input_contract.py",
+    "src/python_run/piper_plus/",
+    "src/python_run/piper_plus/api/api.py",
+    "src/python_run/piper_plus/phonemize/multilingual.py",
+    "src/python_run/piper_plus/voice.py",
+    "src/python_run/tests/test_input_sanitize_contract.py",
+    "src/rust/piper-cli/",
+    "src/rust/piper-core/",
+    "src/rust/piper-plus-g2p/",
+    "src/rust/piper-plus-g2p/src/chinese.rs",
+    "src/rust/piper-plus-g2p/src/english.rs",
+    "src/rust/piper-plus-g2p/src/french.rs",
+    "src/rust/piper-plus-g2p/src/japanese.rs",
+    "src/rust/piper-plus-g2p/src/korean.rs",
+    "src/rust/piper-plus-g2p/src/multilingual.rs",
+    "src/rust/piper-plus-g2p/src/portuguese.rs",
+    "src/rust/piper-plus-g2p/src/spanish.rs",
+    "src/rust/piper-plus-g2p/src/swedish.rs",
+    "src/rust/piper-plus-g2p/tests/fixtures/input_sanitize_cases.json",
+    "src/rust/piper-plus-g2p/tests/input_sanitize.rs",
+    "src/rust/piper-wasm/",
+    "src/wasm/g2p/",
+    "src/wasm/g2p/src/en/index.js",
+    "src/wasm/g2p/src/es/index.js",
+    "src/wasm/g2p/src/fr/index.js",
+    "src/wasm/g2p/src/index.js",
+    "src/wasm/g2p/src/ja/index.js",
+    "src/wasm/g2p/src/ko/index.js",
+    "src/wasm/g2p/src/pt/index.js",
+    "src/wasm/g2p/src/sv/index.js",
+    "src/wasm/g2p/src/zh/index.js",
+    "src/wasm/g2p/test/test-input-sanitize-contract.js",
+    "src/wasm/openjtalk-web/",
+    "src/wasm/openjtalk-web/src/index.js",
+    "src/wasm/openjtalk-web/test/js/test-input-sanitize-contract.js",
+    "tests/PiperPlusG2PTests/InputSanitizeContractTests.swift",
+    "tests/fixtures/g2p/input_sanitize_cases.json",
+]
 
 [spec."japanese-n-variant-contract.toml"]
 paths = [
@@ -286,7 +386,19 @@ paths = []
 paths = []
 
 [spec."streaming-api-contract.toml"]
-paths = []
+paths = [
+    "src/cpp/piper_plus.h",
+    "src/cpp/piper_plus_c_api.cpp",
+    "src/csharp/PiperPlus.Core/Inference/StreamingWriter.cs",
+    "src/csharp/PiperPlus.Core/Phonemize/TextSplitter.cs",
+    "src/go/piperplus/streaming.go",
+    "src/python_run/piper_plus/api/api.py",
+    "src/python_run/piper_plus/voice.py",
+    "src/rust/piper-core/src/streaming.rs",
+    "src/rust/piper-core/src/voice.rs",
+    "src/wasm/openjtalk-web/src/index.js",
+    "src/wasm/openjtalk-web/src/streaming-pipeline.js",
+]
 
 [spec."swedish-lid-mirrors.toml"]
 paths = [
@@ -366,9 +478,24 @@ specs = [
     "release-versions.toml",
 ]
 
+[path."Sources/PiperPlus/"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."Sources/PiperPlusG2P/"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
 [path."Sources/PiperPlusG2P/PUAMap.swift"]
 specs = [
     "swift-g2p-contract.toml",
+]
+
+[path."Sources/PiperPlusG2P/Phonemizer.swift"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."Sources/PiperPlusG2P/Resources/zh_en_loanword.json"]
@@ -382,15 +509,45 @@ specs = [
     "release-versions.toml",
 ]
 
+[path."android/piper-plus-g2p/"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
 [path."android/piper-plus-g2p/src/androidTest/assets/g2p_fixtures/zh_en_loanword_matrix.json"]
 specs = [
     "loanword-mirrors.toml",
+]
+
+[path."android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/InputSanitizeInstrumentedTest.kt"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."android/piper-plus-g2p/src/main/assets/zh_en_loanword.json"]
 specs = [
     "dictionary-versions.toml",
     "loanword-mirrors.toml",
+]
+
+[path."android/piper-plus-g2p/src/main/java/com/piperplus/g2p/PiperPlusG2p.kt"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."android/piper-plus-g2p/src/test/java/com/piperplus/g2p/InputSanitizeContractTest.kt"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."docker/python-inference/"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."docker/webui/"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."scripts/audio_parity.py"]
@@ -448,9 +605,20 @@ specs = [
     "test-skip-allowlist.toml",
 ]
 
+[path."scripts/test_cpp_cli_input_sanitize.py"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/cpp/"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
 [path."src/cpp/chinese_phonemize.cpp"]
 specs = [
     "chinese-tone-contract.toml",
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/cpp/data/sv_function_words.json"]
@@ -467,6 +635,7 @@ specs = [
 [path."src/cpp/main.cpp"]
 specs = [
     "cli-flag-contract.toml",
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/cpp/phoneme_parser.cpp"]
@@ -476,7 +645,19 @@ specs = [
 
 [path."src/cpp/piper.cpp"]
 specs = [
+    "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
+]
+
+[path."src/cpp/piper_plus.h"]
+specs = [
+    "streaming-api-contract.toml",
+]
+
+[path."src/cpp/piper_plus_c_api.cpp"]
+specs = [
+    "input-sanitize-contract.toml",
+    "streaming-api-contract.toml",
 ]
 
 [path."src/cpp/portuguese_phonemize.cpp"]
@@ -509,6 +690,11 @@ specs = [
     "cjk-punctuation-contract.toml",
 ]
 
+[path."src/cpp/tests/test_input_sanitize_contract.cpp"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
 [path."src/cpp/tests/test_phoneme_timing.cpp"]
 specs = [
     "phoneme-timing-contract.toml",
@@ -534,6 +720,11 @@ specs = [
     "phoneme-timing-contract.toml",
 ]
 
+[path."src/csharp/PiperPlus.Cli/"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
 [path."src/csharp/PiperPlus.Cli/PiperPlus.Cli.csproj"]
 specs = [
     "release-versions.toml",
@@ -542,11 +733,17 @@ specs = [
 [path."src/csharp/PiperPlus.Cli/Program.cs"]
 specs = [
     "cli-flag-contract.toml",
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core.Tests/CjkPunctuationContractTests.cs"]
 specs = [
     "cjk-punctuation-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core.Tests/CliInputSanitizeTests.cs"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core.Tests/Phonemize/TestData/swedish_lid_matrix.json"]
@@ -559,6 +756,11 @@ specs = [
     "loanword-mirrors.toml",
 ]
 
+[path."src/csharp/PiperPlus.Core.Tests/TextSanitizerContractTests.cs"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
 [path."src/csharp/PiperPlus.Core.Tests/TextSplitterContractTests.cs"]
 specs = [
     "text-splitter-contract.toml",
@@ -569,9 +771,19 @@ specs = [
     "phoneme-timing-contract.toml",
 ]
 
+[path."src/csharp/PiperPlus.Core/"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
 [path."src/csharp/PiperPlus.Core/Config/PiperConfig.cs"]
 specs = [
     "language-id-map-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core/Inference/StreamingWriter.cs"]
+specs = [
+    "streaming-api-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core/Inference/TimingWriter.cs"]
@@ -585,6 +797,16 @@ specs = [
     "japanese-n-variant-contract.toml",
 ]
 
+[path."src/csharp/PiperPlus.Core/Phonemize/ChineseEmbeddedEnglish.cs"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core/Phonemize/ChinesePhonemizer.cs"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
 [path."src/csharp/PiperPlus.Core/Phonemize/Data/sv_function_words.json"]
 specs = [
     "swedish-lid-mirrors.toml",
@@ -596,9 +818,55 @@ specs = [
     "loanword-mirrors.toml",
 ]
 
+[path."src/csharp/PiperPlus.Core/Phonemize/EnglishPhonemizer.cs"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core/Phonemize/FrenchPhonemizer.cs"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core/Phonemize/JapanesePhonemizer.cs"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core/Phonemize/KoreanPhonemizer.cs"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core/Phonemize/MultilingualPhonemizer.cs"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core/Phonemize/PhonemeEncoder.cs"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
 [path."src/csharp/PiperPlus.Core/Phonemize/PortuguesePhonemizer.cs"]
 specs = [
+    "input-sanitize-contract.toml",
     "pt-dialect-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core/Phonemize/SpanishPhonemizer.cs"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core/Phonemize/SwedishPhonemizer.cs"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core/Phonemize/TextSplitter.cs"]
+specs = [
+    "streaming-api-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core/PiperPlus.Core.csproj"]
@@ -611,6 +879,11 @@ specs = [
     "mutation-testing.toml",
 ]
 
+[path."src/go/cmd/piper-plus/"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
 [path."src/go/cmd/piper-plus/main.go"]
 specs = [
     "cli-flag-contract.toml",
@@ -619,6 +892,21 @@ specs = [
 [path."src/go/go.sum"]
 specs = [
     "lockfile-size-baseline.toml",
+]
+
+[path."src/go/phonemize/"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/go/phonemize/chinese.go"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/go/phonemize/chinese_loanword.go"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/go/phonemize/cjk_punctuation_contract_test.go"]
@@ -637,8 +925,44 @@ specs = [
     "loanword-mirrors.toml",
 ]
 
+[path."src/go/phonemize/dict.go"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/go/phonemize/english.go"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/go/phonemize/french.go"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/go/phonemize/input_sanitize_test.go"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/go/phonemize/japanese.go"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/go/phonemize/korean.go"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/go/phonemize/multilingual.go"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
 [path."src/go/phonemize/portuguese.go"]
 specs = [
+    "input-sanitize-contract.toml",
     "pt-dialect-contract.toml",
 ]
 
@@ -646,6 +970,16 @@ specs = [
 specs = [
     "chinese-tone-contract.toml",
     "japanese-n-variant-contract.toml",
+]
+
+[path."src/go/phonemize/spanish.go"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/go/phonemize/swedish.go"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/go/phonemize/testdata/swedish_lid_matrix.json"]
@@ -656,6 +990,27 @@ specs = [
 [path."src/go/phonemize/testdata/zh_en_loanword_matrix.json"]
 specs = [
     "loanword-mirrors.toml",
+]
+
+[path."src/go/piperplus/"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/go/piperplus/input_sanitize_test.go"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/go/piperplus/streaming.go"]
+specs = [
+    "input-sanitize-contract.toml",
+    "streaming-api-contract.toml",
+]
+
+[path."src/go/piperplus/synthesize.go"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/go/piperplus/testdata/valid_multilingual_config.json"]
@@ -686,6 +1041,7 @@ specs = [
 [path."src/python/g2p/piper_plus_g2p/chinese.py"]
 specs = [
     "chinese-tone-contract.toml",
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/python/g2p/piper_plus_g2p/data/pua.json"]
@@ -712,19 +1068,37 @@ specs = [
     "pua-contract.toml",
 ]
 
+[path."src/python/g2p/piper_plus_g2p/english.py"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/python/g2p/piper_plus_g2p/french.py"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
 [path."src/python/g2p/piper_plus_g2p/japanese.py"]
 specs = [
+    "input-sanitize-contract.toml",
     "japanese-n-variant-contract.toml",
+]
+
+[path."src/python/g2p/piper_plus_g2p/korean.py"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/python/g2p/piper_plus_g2p/multilingual.py"]
 specs = [
     "cjk-punctuation-contract.toml",
+    "input-sanitize-contract.toml",
     "mutation-testing.toml",
 ]
 
 [path."src/python/g2p/piper_plus_g2p/portuguese.py"]
 specs = [
+    "input-sanitize-contract.toml",
     "pt-dialect-contract.toml",
 ]
 
@@ -733,9 +1107,19 @@ specs = [
     "pt-dialect-contract.toml",
 ]
 
+[path."src/python/g2p/piper_plus_g2p/spanish.py"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
 [path."src/python/g2p/piper_plus_g2p/ssml.py"]
 specs = [
     "mutation-testing.toml",
+]
+
+[path."src/python/g2p/piper_plus_g2p/swedish.py"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/python/g2p/tests/test_base.py"]
@@ -757,6 +1141,11 @@ specs = [
 [path."src/python/g2p/tests/test_encoder.py"]
 specs = [
     "mutation-testing.toml",
+]
+
+[path."src/python/g2p/tests/test_input_contract.py"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/python/g2p/tests/test_multilingual.py"]
@@ -799,6 +1188,11 @@ specs = [
     "language-id-map-contract.toml",
 ]
 
+[path."src/python_run/piper_plus/"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
 [path."src/python_run/piper_plus/__main__.py"]
 specs = [
     "cli-flag-contract.toml",
@@ -807,6 +1201,12 @@ specs = [
 [path."src/python_run/piper_plus/_vendor/g2p_en/provenance.json"]
 specs = [
     "dictionary-versions.toml",
+]
+
+[path."src/python_run/piper_plus/api/api.py"]
+specs = [
+    "input-sanitize-contract.toml",
+    "streaming-api-contract.toml",
 ]
 
 [path."src/python_run/piper_plus/phonemize/data/sv_function_words.json"]
@@ -818,6 +1218,11 @@ specs = [
 specs = [
     "dictionary-versions.toml",
     "loanword-mirrors.toml",
+]
+
+[path."src/python_run/piper_plus/phonemize/multilingual.py"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/python_run/piper_plus/phonemize/portuguese.py"]
@@ -838,7 +1243,9 @@ specs = [
 
 [path."src/python_run/piper_plus/voice.py"]
 specs = [
+    "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
+    "streaming-api-contract.toml",
 ]
 
 [path."src/python_run/tests/test_cjk_punctuation_contract.py"]
@@ -850,6 +1257,11 @@ specs = [
 specs = [
     "mutation-testing.toml",
     "phoneme-timing-contract.toml",
+]
+
+[path."src/python_run/tests/test_input_sanitize_contract.py"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/python_run/tests/test_phoneme_timing.py"]
@@ -891,9 +1303,19 @@ specs = [
     "release-versions.toml",
 ]
 
+[path."src/rust/piper-cli/"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
 [path."src/rust/piper-cli/src/main.rs"]
 specs = [
     "cli-flag-contract.toml",
+]
+
+[path."src/rust/piper-core/"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/rust/piper-core/data/sv_function_words.json"]
@@ -917,9 +1339,19 @@ specs = [
     "pt-dialect-contract.toml",
 ]
 
+[path."src/rust/piper-core/src/streaming.rs"]
+specs = [
+    "streaming-api-contract.toml",
+]
+
 [path."src/rust/piper-core/src/timing.rs"]
 specs = [
     "phoneme-timing-contract.toml",
+]
+
+[path."src/rust/piper-core/src/voice.rs"]
+specs = [
+    "streaming-api-contract.toml",
 ]
 
 [path."src/rust/piper-core/src/wasm.rs"]
@@ -940,6 +1372,11 @@ specs = [
 [path."src/rust/piper-core/tests/test_text_splitter_contract.rs"]
 specs = [
     "text-splitter-contract.toml",
+]
+
+[path."src/rust/piper-plus-g2p/"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/rust/piper-plus-g2p/data/cmudict_data.json"]
@@ -974,16 +1411,49 @@ specs = [
 [path."src/rust/piper-plus-g2p/src/chinese.rs"]
 specs = [
     "chinese-tone-contract.toml",
+    "input-sanitize-contract.toml",
+]
+
+[path."src/rust/piper-plus-g2p/src/english.rs"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/rust/piper-plus-g2p/src/french.rs"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/rust/piper-plus-g2p/src/japanese.rs"]
 specs = [
+    "input-sanitize-contract.toml",
     "japanese-n-variant-contract.toml",
+]
+
+[path."src/rust/piper-plus-g2p/src/korean.rs"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/rust/piper-plus-g2p/src/multilingual.rs"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/rust/piper-plus-g2p/src/portuguese.rs"]
 specs = [
+    "input-sanitize-contract.toml",
     "pt-dialect-contract.toml",
+]
+
+[path."src/rust/piper-plus-g2p/src/spanish.rs"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/rust/piper-plus-g2p/src/swedish.rs"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/rust/piper-plus-g2p/src/token_map.rs"]
@@ -997,6 +1467,11 @@ specs = [
     "cjk-punctuation-contract.toml",
 ]
 
+[path."src/rust/piper-plus-g2p/tests/fixtures/input_sanitize_cases.json"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
 [path."src/rust/piper-plus-g2p/tests/fixtures/swedish_lid_matrix.json"]
 specs = [
     "swedish-lid-mirrors.toml",
@@ -1007,9 +1482,24 @@ specs = [
     "loanword-mirrors.toml",
 ]
 
+[path."src/rust/piper-plus-g2p/tests/input_sanitize.rs"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/rust/piper-wasm/"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
 [path."src/rust/piper-wasm/src/lib.rs"]
 specs = [
     "language-id-map-contract.toml",
+]
+
+[path."src/wasm/g2p/"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/wasm/g2p/data/cmudict_data.json"]
@@ -1049,8 +1539,39 @@ specs = [
     "release-versions.toml",
 ]
 
+[path."src/wasm/g2p/src/en/index.js"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/wasm/g2p/src/es/index.js"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/wasm/g2p/src/fr/index.js"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/wasm/g2p/src/index.js"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/wasm/g2p/src/ja/index.js"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/wasm/g2p/src/ko/index.js"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
 [path."src/wasm/g2p/src/pt/index.js"]
 specs = [
+    "input-sanitize-contract.toml",
     "pt-dialect-contract.toml",
 ]
 
@@ -1058,6 +1579,16 @@ specs = [
 specs = [
     "chinese-tone-contract.toml",
     "japanese-n-variant-contract.toml",
+]
+
+[path."src/wasm/g2p/src/sv/index.js"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/wasm/g2p/src/zh/index.js"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/wasm/g2p/test/fixtures/swedish_lid_matrix.json"]
@@ -1073,6 +1604,16 @@ specs = [
 [path."src/wasm/g2p/test/test-cjk-punctuation-contract.js"]
 specs = [
     "cjk-punctuation-contract.toml",
+]
+
+[path."src/wasm/g2p/test/test-input-sanitize-contract.js"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
+[path."src/wasm/openjtalk-web/"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/wasm/openjtalk-web/assets/additional_tech_dict.json"]
@@ -1117,9 +1658,25 @@ specs = [
     "release-versions.toml",
 ]
 
+[path."src/wasm/openjtalk-web/src/index.js"]
+specs = [
+    "input-sanitize-contract.toml",
+    "streaming-api-contract.toml",
+]
+
+[path."src/wasm/openjtalk-web/src/streaming-pipeline.js"]
+specs = [
+    "streaming-api-contract.toml",
+]
+
 [path."src/wasm/openjtalk-web/src/timing.js"]
 specs = [
     "phoneme-timing-contract.toml",
+]
+
+[path."src/wasm/openjtalk-web/test/js/test-input-sanitize-contract.js"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/wasm/openjtalk-web/test/js/test-phoneme-timing.js"]
@@ -1137,6 +1694,11 @@ specs = [
     "loanword-mirrors.toml",
 ]
 
+[path."tests/PiperPlusG2PTests/InputSanitizeContractTests.swift"]
+specs = [
+    "input-sanitize-contract.toml",
+]
+
 [path."tests/fixtures/doc_examples_audit/audit.json"]
 specs = [
     "doc-examples-contract.toml",
@@ -1145,6 +1707,11 @@ specs = [
 [path."tests/fixtures/doc_examples_audit/audit.schema.json"]
 specs = [
     "doc-examples-contract.toml",
+]
+
+[path."tests/fixtures/g2p/input_sanitize_cases.json"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."tests/fixtures/g2p/phoneme_test_cases.json"]

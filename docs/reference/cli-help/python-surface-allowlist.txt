@@ -1,0 +1,16 @@
+# docs/guides/development/cli-usage.md documents the C++ CLI surface too.
+# Keep only flags that are intentionally absent from Python --help here.
+# Flags present in Python --help (including --json-input and --language) must
+# remain outside this file so stale documentation is still a hard failure.
+--custom-dict
+--gpu-device-id
+--model-dir
+--output-timing
+--phoneme-silence
+--quiet
+--raw-phonemes
+--streaming
+--test-mode
+--text
+--timing-format
+--use-cuda
