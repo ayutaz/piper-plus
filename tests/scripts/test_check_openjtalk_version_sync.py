@@ -373,6 +373,7 @@ def test_real_known_drift_lists_the_issue_1048_drift():
     assert got == {
         ("uv.lock", CMAKE_VERSION, "0.4.1.post9", "#1075"),
         ("environments/webui/uv.lock", CMAKE_VERSION, "0.4.1.post9", "#1075"),
+        ("src/python/g2p/uv.lock", CMAKE_VERSION, "0.4.1.post9", "#1075"),
         (GO_SCRIPT, CMAKE_VERSION, "0.4.1.post7", "#1075"),
     }
     assert all(e["reason"].strip() for e in data["drift"])

@@ -58,6 +58,13 @@ issue = "#1075"
 reason = "WebUI lock resolves post9 like the root lock; cmake stayed on post8. Aligned together with the root lock in #1075."
 
 [[drift]]
+site = "src/python/g2p/uv.lock"
+cmake = "0.4.1.post8"
+version = "0.4.1.post9"
+issue = "#1075"
+reason = "The Python G2P workspace lock resolves post9 while cmake remains on post8; this is the existing Python-side drift being resolved by #1075."
+
+[[drift]]
 site = "src/go/scripts/build-openjtalk.sh"
 cmake = "0.4.1.post8"
 version = "0.4.1.post7"
