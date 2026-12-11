@@ -87,6 +87,13 @@ runtimes = "common"
 value_syntax = "PHONEME:SECONDS"
 legacy_value_syntax = ["PHONEME SECONDS"]
 repeatable = true
+fixture = "tests/fixtures/cli/phoneme_silence_args.json"
+fixture_consumers = ["rust", "go", "csharp"]
+fixture_test_paths = [
+  "src/rust/piper-cli/src/main.rs",
+  "src/go/cmd/piper-plus/main_test.go",
+  "src/csharp/PiperPlus.Cli.Tests/PhonemeSilenceCliTests.cs",
+]
 
 # Text-input language. Python runtime added it in #1006; the other CLIs had
 # it already. All five resolve the code through the model's language_id_map
@@ -119,11 +126,6 @@ runtimes = "voice_cloning"
 runtime = "python_runtime"
 flag = "phoneme-silence"
 reason = "voice-runtime-only — Python runtime CLI does not expose it"
-
-[[skips]]
-runtime = "csharp"
-flag = "phoneme-silence"
-reason = "C# exposes the legacy --phoneme_silence spelling; common hyphen alias is deferred"
 
 [[skips]]
 runtime = "cpp"
