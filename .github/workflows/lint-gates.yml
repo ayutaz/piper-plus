@@ -509,6 +509,17 @@ jobs:
         if: ${{ !cancelled() }}
         run: python scripts/check_doc_hook_count.py
 
+      # -------------------------------------------------------------- claude-hooks
+      # The Claude Code hooks in .claude/hooks run only on developer machines,
+      # so nothing else notices when one breaks. These tests build a repository
+      # and a git worktree in a temp dir and feed each hook its stdin JSON
+      # (issue #1027: the hooks used to look only at the main checkout).
+      # guard-bash.sh has its own harness (pre-commit hook guard-bash-behaviour).
+      - name: "claude-hooks: behaviour tests for .claude/hooks"
+        id: claude-hooks-tests
+        if: ${{ !cancelled() }}
+        run: python -m pytest tests/scripts/test_claude_hooks.py -q -o addopts=
+
       # ---------------------------------------------------- input-sanitize-contract
       - name: "input-sanitize-contract: unit tests for the gate"
         id: input-sanitize-contract-tests
@@ -519,6 +530,14 @@ jobs:
         id: input-sanitize-contract
         if: ${{ !cancelled() }}
         run: python scripts/check_input_sanitize_contract.py
+
+      # ---------------------------------------------------- streaming-api-contract
+      # The gate itself runs in contract-gates-extended.yml (3 OSes); its self-
+      # tests run here, where pytest is installed (issue #1046).
+      - name: "streaming-api-contract: unit tests for the gate"
+        id: streaming-api-contract-tests
+        if: ${{ !cancelled() }}
+        run: python -m pytest tests/scripts/test_check_streaming_api_contract.py -q -o addopts=
 
       # -------------------------------------------------- inference-input-contract
       - name: "inference-input-contract: contract constants match the Python implementation"
