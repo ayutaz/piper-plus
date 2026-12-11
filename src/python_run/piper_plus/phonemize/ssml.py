@@ -45,6 +45,13 @@ _MAX_SSML_RATE = 5.0
 class SSMLInputError(ValueError):
     """A user-visible SSML input error that HTTP callers can map to 400."""
 
+    def __init__(self, message: str):
+        super().__init__(message)
+        # HTTP handlers use this explicit input-error field instead of
+        # serializing the exception object, which CodeQL treats as a possible
+        # stack-trace exposure.
+        self.public_message = message
+
 
 def _strip_ssml_tags(text: str) -> str:
     """Remove tag-like spans with a linear scan for malformed-XML fallback."""

@@ -50,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Python HTTP server (`src/python_run/piper_plus/http_server.py`, CodeQL #8341): preserve the existing 400 JSON responses for SSML input errors, log internal synthesis and timing exceptions, and return a fixed 500 `{"error": "Internal server error"}` response without exposing exception details.
 - Spec tooling (#1129): regenerate `docs/spec/_implementation-map.auto.toml`
   from the deterministic implementation-map generator and add a read-only
   pre-commit freshness check, so stale spec-to-source references fail before

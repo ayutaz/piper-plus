@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import struct
 import wave
 from unittest.mock import MagicMock
@@ -485,6 +486,40 @@ class TestStreamingExceptionHandling:
         assert any("Streaming synthesis failed" in r.message for r in caplog.records)
 
 
+class TestInternalErrorResponses:
+    """Internal exception details stay in server logs, not HTTP JSON."""
+
+    def test_synthesis_exception_returns_fixed_error_and_logs(
+        self, mock_timing_result, caplog
+    ):
+        voice = _make_voice(mock_timing_result)
+        voice.synthesize.side_effect = RuntimeError("secret stack detail")
+        client = TestClient(create_app(voice, synthesize_args={}))
+
+        with caplog.at_level(logging.ERROR, logger="piper_plus.http_server"):
+            response = client.post("/", content="hello")
+
+        assert response.status_code == 500
+        assert response.json() == {"error": "Internal server error"}
+        assert "secret stack detail" not in response.text
+        assert any("Synthesis failed" in record.message for record in caplog.records)
+
+    def test_timing_exception_returns_fixed_error_and_logs(
+        self, mock_timing_result, caplog
+    ):
+        voice = _make_voice(mock_timing_result)
+        voice.synthesize_with_timing.side_effect = RuntimeError("secret timing detail")
+        client = TestClient(create_app(voice, synthesize_args={}))
+
+        with caplog.at_level(logging.ERROR, logger="piper_plus.http_server"):
+            response = client.post("/api/phoneme-timing", content="hello")
+
+        assert response.status_code == 500
+        assert response.json() == {"error": "Internal server error"}
+        assert "secret timing detail" not in response.text
+        assert any("Timing synthesis failed" in record.message for record in caplog.records)
+
+
 # ---------------------------------------------------------------------------
 # Streaming additional contract: passes language_id through to voice
 # ---------------------------------------------------------------------------
@@ -559,6 +594,34 @@ class TestTimingEndpointSpeakerEmbedding:
         body = resp.json()
         detail = (body.get("error") or body.get("detail") or "").lower()
         assert "192" in detail or "dimension" in detail
+
+    def test_speaker_embedding_invalid_base64_uses_fixed_message(
+        self, mock_timing_result
+    ):
+        client, _captured = self._build(mock_timing_result)
+        response = client.post(
+            "/api/phoneme-timing",
+            json={"text": "hi", "speaker_embedding": "not-base64!!!"},
+        )
+
+        assert response.status_code == 400
+        assert response.json()["error"] == (
+            "speaker_embedding must be valid base64-encoded float32 data"
+        )
+
+    def test_speaker_embedding_non_numeric_values_return_400(
+        self, mock_timing_result
+    ):
+        client, _captured = self._build(mock_timing_result)
+        response = client.post(
+            "/api/phoneme-timing",
+            json={"text": "hi", "speaker_embedding": [{"secret": "value"}]},
+        )
+
+        assert response.status_code == 400
+        assert response.json()["error"] == (
+            "speaker_embedding must be a list of numbers or base64-encoded string"
+        )
 
     def test_speaker_embedding_omitted_falls_back_to_speaker_id(
         self, mock_timing_result
