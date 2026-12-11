@@ -18,10 +18,9 @@
 #     entry in the PR that aligns the version;
 #   * an entry for a file the gate does not check fails.
 #
-# A version drift changes Japanese G2P output (Issue #1021 / #1075 measured
-# 4 of 66 sentences differing between post8 and post9), so the training-time
-# version (post9, root uv.lock) and the C++ / Go runtime versions disagree
-# until #1075 is resolved.
+# The native C++ and Go pins now use post9, matching the root, WebUI and G2P
+# locks. The exact post9 alignment was verified by #1159 and the remaining
+# Python/OpenJTalk work is tracked separately in #1075.
 #
 # When there is no drift left, keep the file with its [meta] and no [[drift]]
 # entries: a missing file fails the gate.
@@ -38,35 +37,7 @@
 
 [meta]
 spec_version = 1
-last_updated = "2026-12-08"
+last_updated = "2026-12-11"
 applies_to = ["cpp", "go", "python"]
 canonical_reference = "scripts/check_openjtalk_version_sync.py"
 forward_compat_policy = "strict"
-
-[[drift]]
-site = "uv.lock"
-cmake = "0.4.1.post8"
-version = "0.4.1.post9"
-issue = "#1075"
-reason = "Root lock (training and Python runtime) moved to post9 in #665 by `uv lock --upgrade-package`; cmake stayed on post8. Which version to align on is decided in #1075."
-
-[[drift]]
-site = "environments/webui/uv.lock"
-cmake = "0.4.1.post8"
-version = "0.4.1.post9"
-issue = "#1075"
-reason = "WebUI lock resolves post9 like the root lock; cmake stayed on post8. Aligned together with the root lock in #1075."
-
-[[drift]]
-site = "src/python/g2p/uv.lock"
-cmake = "0.4.1.post8"
-version = "0.4.1.post9"
-issue = "#1075"
-reason = "The Python G2P workspace lock resolves post9 while cmake remains on post8; this is the existing Python-side drift being resolved by #1075."
-
-[[drift]]
-site = "src/go/scripts/build-openjtalk.sh"
-cmake = "0.4.1.post8"
-version = "0.4.1.post7"
-issue = "#1075"
-reason = "The Go OpenJTalk build script still downloads the post7 sdist (with its own SHA-256) while cmake moved to post8 in #410. Aligned with the other runtimes in #1075."

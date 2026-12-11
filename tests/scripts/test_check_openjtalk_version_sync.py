@@ -361,22 +361,17 @@ def test_missing_known_drift_file_fails(mod, fake, capsys):
     assert KNOWN_DRIFT in out
 
 
-def test_real_known_drift_lists_the_issue_1048_drift():
-    """The data file records exactly the drift found on dev 7ab64fac, with
-    versions and #1075, and nothing else."""
+def test_real_known_drift_is_empty_after_post9_alignment():
+    """The native C++/Go pins and all locks now agree on post9."""
     import tomllib
 
     data = tomllib.loads((REPO_ROOT / KNOWN_DRIFT).read_text(encoding="utf-8"))
     got = {
-        (e["site"], e["cmake"], e["version"], e["issue"]) for e in data["drift"]
+        (e["site"], e["cmake"], e["version"], e["issue"])
+        for e in data.get("drift", [])
     }
-    assert got == {
-        ("uv.lock", CMAKE_VERSION, "0.4.1.post9", "#1075"),
-        ("environments/webui/uv.lock", CMAKE_VERSION, "0.4.1.post9", "#1075"),
-        ("src/python/g2p/uv.lock", CMAKE_VERSION, "0.4.1.post9", "#1075"),
-        (GO_SCRIPT, CMAKE_VERSION, "0.4.1.post7", "#1075"),
-    }
-    assert all(e["reason"].strip() for e in data["drift"])
+    assert got == set()
+    assert data["meta"]["forward_compat_policy"] == "strict"
 
 
 def test_real_repository_passes():
