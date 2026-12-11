@@ -338,8 +338,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           DATE=$(date -u +%Y-%m-%d)
-          gh issue create \
+          python scripts/create_scheduled_issue.py \
             --label cli-help-drift \
+            --repository "$GITHUB_REPOSITORY" --event "$GITHUB_EVENT_NAME" \
+            --ref "$GITHUB_REF" --ref-protected "${GITHUB_REF_PROTECTED:-false}" \
             --title "[cli-help-drift] CLI help drift detected (${DATE})" \
             --body-file /tmp/cli-help-drift-report.md
         shell: bash
