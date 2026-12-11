@@ -488,14 +488,14 @@ repos:
         files: ^(docs/spec/ssml-contract\.toml|src/python/g2p/piper_plus_g2p/ssml\.py|tests/fixtures/ssml/contract\.json|scripts/check_ssml_contract\.py|scripts/regenerate_ssml_fixture\.py|src/wasm/g2p/src/ssml\.js)$
         pass_filenames: false
 
-      # Streaming API 表面 (function 名 / return 型 / sentence boundary) の
-      # cross-runtime drift gate。 7 runtime のうち何れかが streaming サポート
-      # を silent に drop しないように。
+      # Streaming API の cross-runtime drift gate。 契約が挙げる 6 runtime の
+      # 入口 (source + symbol) が、 コメントと文字列を除いたソースに定義として
+      # 実在するかを照合する (issue #1046)。 改名・削除で落ちる。
       - id: streaming-api-contract
-        name: Streaming API contract (toml meta gate)
+        name: Streaming API contract (entry points exist in source)
         entry: uv run --no-sync python scripts/check_streaming_api_contract.py
         language: system
-        files: ^(docs/spec/streaming-api-contract\.toml|scripts/check_streaming_api_contract\.py|src/python_run/piper_plus/text_splitter\.py|src/rust/piper-core/src/streaming\.rs|src/go/piperplus/streaming\.go)$
+        files: ^(docs/spec/streaming-api-contract\.toml|scripts/(check_streaming_api_contract|gate_source)\.py|src/python_run/piper_plus/(text_splitter|voice|api/api)\.py|src/rust/piper-core/src/(streaming|voice)\.rs|src/csharp/PiperPlus\.Core/(Phonemize/TextSplitter|Inference/StreamingWriter)\.cs|src/go/piperplus/streaming\.go|src/wasm/openjtalk-web/src/(index|streaming-pipeline)\.js|src/cpp/(piper_plus\.h|piper_plus_c_api\.cpp))$
         pass_filenames: false
 
       # Swift G2P xcframework ABI / JSON envelope / default-language の
@@ -1207,9 +1207,11 @@ repos:
         pass_filenames: true
 
       # Goalpost-moving guard: block commits that WEAKEN a numeric test
-      # threshold (assert x > N with smaller N, wider approx tolerances,
-      # fewer assertAlmostEqual places) unless the changed assertion carries
-      # a non-empty `# threshold-relaxed: <evidence>` justification. Born
+      # threshold (assert x > N with smaller N, wider approx / allclose /
+      # assert_close tolerances, fewer places / decimal, a looser TOL-style
+      # constant) unless the changed line carries a non-empty
+      # `# threshold-relaxed: <evidence>` justification; removed assertions
+      # only warn. Born
       # from the PQMF incident (PR #320): acceptance -90dB was relaxed to
       # >5dB, mislabeled "theoretical limit", and the aliasing bug shipped
       # in every MB-iSTFT model for 15 months. CI runs the same check on the

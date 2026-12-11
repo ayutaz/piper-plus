@@ -15,7 +15,7 @@ piper-plus の **ランタイム横断の仕様・整合契約** の目次。`.t
 | 音素タイミング | [`phoneme-timing-contract.toml`](phoneme-timing-contract.toml) | 対応する推論ランタイムの JSON/TSV/SRT 出力 |
 | Audio Format | [`audio-format-contract.toml`](audio-format-contract.toml) | WAV 出力 |
 | Audio Parity | [`audio-parity-contract.toml`](audio-parity-contract.toml) | 推論ランタイム間の WAV 階層化等価性 (peak RMS / chromaprint / mel-spec) |
-| Streaming API | [`streaming-api-contract.toml`](streaming-api-contract.toml) | 文単位 yield |
+| Streaming API | [`streaming-api-contract.toml`](streaming-api-contract.toml) | 文単位の streaming 入口 (各ランタイムの実在する関数を gate がソースで照合) |
 | Text Splitter | [`text-splitter-contract.toml`](text-splitter-contract.toml) | 句読点ベース文分割 |
 | Short-text 戦略 | [`short-text-contract.toml`](short-text-contract.toml) | Strategy A/B/C |
 | SSML | [`ssml-contract.toml`](ssml-contract.toml) | `<speak>` / `<break>` / `<prosody rate>` |
