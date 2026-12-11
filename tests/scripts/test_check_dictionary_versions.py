@@ -150,6 +150,37 @@ def test_expected_check_count_matches(mod):
     assert len(mod.CHECKS) == mod.EXPECTED_CHECK_COUNT
 
 
+def test_real_jpreprocess_target_drift_and_missing_pin_fail(fake, mod, monkeypatch):
+    cargo = fake.spec.parents[2] / "src" / "rust" / "piper-plus-g2p" / "Cargo.toml"
+    cargo.parent.mkdir(parents=True)
+    cargo.write_text('jpreprocess = { version = "0.9", optional = true }\n', encoding="utf-8")
+    monkeypatch.setattr(
+        mod,
+        "CHECKS",
+        [
+            (
+                "jpreprocess (Rust)",
+                "src/rust/piper-plus-g2p/Cargo.toml",
+                r'jpreprocess\s*=\s*\{[^}]*version\s*=\s*"([^"]+)"',
+                ("japanese", "jpreprocess"),
+                "crates_io_version",
+                "prefix",
+            )
+        ],
+    )
+    monkeypatch.setattr(mod, "EXPECTED_CHECK_COUNT", 1)
+    assert mod.check() == []
+
+    cargo.write_text('jpreprocess = { version = "0.10", optional = true }\n', encoding="utf-8")
+    drifts = mod.check()
+    assert len(drifts) == 1
+    assert "0.10" in drifts[0]
+
+    cargo.write_text("[dependencies]\n", encoding="utf-8")
+    with pytest.raises(mod.DriftError, match="matched nothing"):
+        mod.check()
+
+
 # --------------------------------------------------------------------------
 # Comparison semantics
 # --------------------------------------------------------------------------
