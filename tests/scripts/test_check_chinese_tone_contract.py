@@ -40,3 +40,43 @@ def test_cpp_tone_declarations_are_identity_keyed(tmp_path):
     assert any("tone1" in item and "E046" in item for item in missing)
     assert any("tone2" in item and "E047" in item for item in missing)
     assert any("tone5" in item and "missing" in item for item in missing)
+
+
+def test_rust_token_map_is_identity_keyed(tmp_path):
+    gate = _load()
+    source = tmp_path / "token_map.rs"
+    source.write_text(
+        "\n".join(
+            [
+                '("tone1", 0xE047),',
+                '("tone2", 0xE046),',
+                '("tone3", 0xE048),',
+                '("tone4", 0xE049),',
+                '("tone5", 0xE04A),',
+            ]
+        ),
+        encoding="utf-8",
+    )
+    missing = gate.verify_runtime_has_symbols(source, list(gate.PUA_CODEPOINT_BY_SYMBOL))
+    assert any("tone1" in item and "E047" in item for item in missing)
+    assert any("tone2" in item and "E046" in item for item in missing)
+
+
+def test_wasm_pua_map_is_identity_keyed(tmp_path):
+    gate = _load()
+    source = tmp_path / "pua-map.js"
+    source.write_text(
+        "\n".join(
+            [
+                r'tone1: "\uE047",',
+                r'tone2: "\uE046",',
+                r'tone3: "\uE048",',
+                r'tone4: "\uE049",',
+                r'tone5: "\uE04A",',
+            ]
+        ),
+        encoding="utf-8",
+    )
+    missing = gate.verify_runtime_has_symbols(source, list(gate.PUA_CODEPOINT_BY_SYMBOL))
+    assert any("tone1" in item and "E047" in item for item in missing)
+    assert any("tone2" in item and "E046" in item for item in missing)
