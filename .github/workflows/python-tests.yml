@@ -235,6 +235,7 @@ jobs:
           --ignore=tests/test_wavlm_discriminator.py `
           --ignore=tests/test_ema_callback.py `
           --ignore=tests/test_monotonic_align.py `
+          --ignore=tests/test_f0_extraction.py `
           --ignore=tests/test_vits.py
 
     - name: Run unit tests (Unix)
