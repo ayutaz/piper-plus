@@ -1,7 +1,11 @@
 """Focused regression guards for Issue #1102 network retry policy."""
 
+import os
 import re
+import subprocess
 from pathlib import Path
+
+import pytest
 
 
 ROOT = Path(__file__).parents[2]
@@ -61,3 +65,47 @@ def test_go_native_downloads_have_bounded_retries():
     dockerfile = (ROOT / "src/go/docker/Dockerfile").read_text(encoding="utf-8")
     assert "wget -q --tries=3 --waitretry=5 --timeout=60" in dockerfile
     assert "sha512sum -c /tmp/ort.sha512" in dockerfile
+
+
+def test_native_npm_paths_retry_with_existing_lock_where_available():
+    ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+    parity = (WORKFLOWS / "runtime-parity-deep.yml").read_text(encoding="utf-8")
+    rtf = (WORKFLOWS / "multi-runtime-rtf.yml").read_text(encoding="utf-8")
+
+    for text in (ci, parity, rtf):
+        assert "cache: npm" in text
+        assert "cache-dependency-path: src/wasm/openjtalk-web/package-lock.json" in text
+        assert "for attempt in 1 2 3" in text
+        assert 'if [ "$attempt" -lt 3 ]; then sleep 15; fi' in text
+    assert 'npm install --no-save --no-package-lock "onnxruntime-node@${version}"' in parity
+    assert 'npm install --no-save "@piper-plus/g2p@file:../g2p"' in ci
+    assert "if npm ci; then" in rtf
+
+
+@pytest.mark.parametrize("succeed_on", [None, 3])
+def test_mocked_native_install_retry_is_bounded(tmp_path: Path, succeed_on: int | None):
+    """Exercise the three-attempt contract without touching a registry."""
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    attempts = tmp_path / "attempts"
+    fake_npm = fake_bin / "npm"
+    fake_npm.write_text(
+        "#!/bin/sh\n"
+        "n=\"$(wc -l < \"$ATTEMPTS\" 2>/dev/null || echo 0)\"\n"
+        "n=$((n + 1)); echo \"$n\" >> \"$ATTEMPTS\"\n"
+        + (f"[ \"$n\" -eq {succeed_on} ] && exit 0\n" if succeed_on else "")
+        + "exit 1\n",
+        encoding="utf-8",
+    )
+    fake_npm.chmod(0o755)
+    retry_script = """
+set -euo pipefail
+for attempt in 1 2 3; do
+  if npm install --no-save native-package; then exit 0; fi
+done
+exit 1
+"""
+    env = dict(os.environ, PATH=f"{fake_bin}:{os.environ['PATH']}", ATTEMPTS=str(attempts))
+    result = subprocess.run(["bash", "-c", retry_script], env=env, check=False)
+    assert result.returncode == (0 if succeed_on else 1)
+    assert attempts.read_text(encoding="utf-8").splitlines() == ["1", "2", "3"]
