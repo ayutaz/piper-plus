@@ -11,6 +11,8 @@ on:
       - '!src/cpp/tests/**'
       - 'CMakeLists.txt'
       - 'cmake/**'
+      - 'scripts/download_ort_android.sh'
+      - 'scripts/install_onnxruntime_nuget.sh'
       # L3 reads these through syncG2pFixture / the AAR dictionary assets.
       - 'tests/fixtures/g2p/phoneme_test_cases.json'
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
@@ -21,6 +23,8 @@ on:
       - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_single.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_phrases.json'
+      - 'tools/compare_g2p_golden.py'
+      - 'tools/generate_g2p_golden.py'
       - '.github/workflows/kotlin-g2p-ci.yml'
   push:
     branches: [dev]
@@ -32,6 +36,8 @@ on:
       - '!src/cpp/tests/**'
       - 'CMakeLists.txt'
       - 'cmake/**'
+      - 'scripts/download_ort_android.sh'
+      - 'scripts/install_onnxruntime_nuget.sh'
       # L3 reads these through syncG2pFixture / the AAR dictionary assets.
       - 'tests/fixtures/g2p/phoneme_test_cases.json'
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
@@ -42,6 +48,8 @@ on:
       - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_single.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_phrases.json'
+      - 'tools/compare_g2p_golden.py'
+      - 'tools/generate_g2p_golden.py'
       - '.github/workflows/kotlin-g2p-ci.yml'
   workflow_dispatch:
 

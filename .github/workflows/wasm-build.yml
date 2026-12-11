@@ -7,12 +7,16 @@ on:
       - 'src/rust/piper-core/**'
       - 'src/rust/piper-wasm/**'
       - 'src/rust/Cargo.toml'
+      - '.github/workflows/wasm-build.yml'
+      - '.github/workflows/build-wasm-reusable.yml'
   pull_request:
     branches: [dev]
     paths:
       - 'src/rust/piper-core/**'
       - 'src/rust/piper-wasm/**'
       - 'src/rust/Cargo.toml'
+      - '.github/workflows/wasm-build.yml'
+      - '.github/workflows/build-wasm-reusable.yml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
