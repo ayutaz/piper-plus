@@ -69,6 +69,7 @@ FAIL_OPEN_CONCLUSIONS = {"cancelled", "skipped", "failure", "timed_out", "action
 STATUS_DESCRIPTION_MAX = 140
 MAX_COLLECTION_PAGES = 5
 MAX_COLLECTION_ITEMS = 500
+MAX_JOB_PAGES = 3
 GITHUB_ACTIONS_APP_ID = 15368
 ACTIONS_JOB_URL_RE = re.compile(
     r"^https://github\.com/(?P<owner>[^/]+)/(?P<repo>[^/]+)/"
@@ -435,6 +436,101 @@ def fetch_branch_head_sha(repo: str, branch: str, token: str) -> str:
     return str(data["commit"]["sha"])
 
 
+def fetch_jobs_for_run(repo: str, run_id: int, token: str) -> list[dict] | None:
+    """Fetch a bounded set of jobs for a cancelled workflow run.
+
+    Job inspection is intentionally only used for cancelled runs.  A normal
+    gate evaluation therefore keeps its existing one-request-per-page cost;
+    cancellation diagnostics fetch at most three pages (300 jobs).  If the
+    response is malformed or larger than that bound, return ``None`` so the
+    caller keeps the generic fail-closed diagnostic.
+    """
+    jobs: list[dict] = []
+    for page in range(1, MAX_JOB_PAGES + 1):
+        try:
+            data = gh_get(
+                f"/repos/{repo}/actions/runs/{run_id}/jobs"
+                f"?per_page=100&page={page}",
+                token,
+            )
+        except (
+            KeyError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+            urllib.error.HTTPError,
+            urllib.error.URLError,
+        ):
+            return None
+        if not isinstance(data, dict):
+            return None
+        batch = data.get("jobs")
+        if not isinstance(batch, list) or not all(isinstance(job, dict) for job in batch):
+            return None
+        jobs.extend(batch)
+        total_count = data.get("total_count")
+        if isinstance(total_count, int):
+            if len(jobs) >= total_count:
+                return jobs
+        if len(batch) < 100:
+            return jobs
+    # A full final page means there may be more jobs than we inspected.
+    return None
+
+
+def _runner_was_not_acquired(jobs: list[dict]) -> bool:
+    """Return true only for an unambiguous runner-less cancellation.
+
+    A successful/skipped job is harmless, but every non-success job must be a
+    cancelled job whose API response explicitly says no runner was assigned
+    and contains no executed steps.  Missing fields remain ambiguous and are
+    deliberately treated as the existing generic failure.
+    """
+    non_success = [
+        job
+        for job in jobs
+        if job.get("conclusion") not in {"success", "skipped", "neutral"}
+    ]
+    if not non_success:
+        return False
+    for job in non_success:
+        if job.get("conclusion") != "cancelled":
+            return False
+        if "runner_name" not in job or "runner_id" not in job:
+            return False
+        if job["runner_name"] not in ("", None) or job["runner_id"] not in (0, None):
+            return False
+        if not isinstance(job.get("steps"), list) or job["steps"]:
+            return False
+    return True
+
+
+def diagnose_runner_cancellations(
+    repo: str,
+    token: str,
+    spokes: dict[str, SpokeRun],
+    bad: list[tuple[str, str]],
+) -> list[str]:
+    """Identify failed spokes caused only by hosted-runner non-acquisition.
+
+    A workflow can be ``failure`` because GitHub records a runner-less
+    cancelled job as a failed run. Any API error, missing job data, mixed
+    cancellation/failure, or ambiguous job shape returns no special
+    diagnosis. The caller still reports the spoke as a non-success and
+    therefore keeps the fail-closed verdict.
+    """
+    if not repo or not token:
+        return []
+    diagnosed: list[str] = []
+    for name, conclusion in bad:
+        if conclusion not in {"cancelled", "failure"} or name not in spokes:
+            continue
+        jobs = fetch_jobs_for_run(repo, spokes[name].run_id, token)
+        if jobs is not None and _runner_was_not_acquired(jobs):
+            diagnosed.append(name)
+    return diagnosed
+
+
 def pick_latest_per_workflow(
     runs: list[dict], monitored: list[str] | None, head_sha: str
 ) -> tuple[dict[str, SpokeRun], list[str]]:
@@ -528,6 +624,7 @@ def format_diagnostic(
     spokes: dict[str, SpokeRun],
     exempt_missing: list[str] | None = None,
     pending: list[tuple[str, str]] | None = None,
+    runner_unavailable: list[str] | None = None,
 ) -> str:
     deferred = bool(pending) and not missing and not bad
     heading = (
@@ -553,6 +650,16 @@ def format_diagnostic(
             url = spokes[name].html_url if name in spokes else ""
             suffix = f" — [run]({url})" if url else ""
             lines.append(f"- `{name}` → `{reason}`{suffix}")
+        lines.append("")
+    if runner_unavailable:
+        lines.append(
+            "**Hosted runner was not acquired (cancelled before runner started)** "
+            "(still failing closed; no automatic retry):"
+        )
+        for name in runner_unavailable:
+            url = spokes[name].html_url if name in spokes else ""
+            suffix = f" — [run]({url})" if url else ""
+            lines.append(f"- `{name}` → `runner not acquired`{suffix}")
         lines.append("")
     if pending:
         lines.append(
@@ -654,12 +761,19 @@ class Verdict:
     exit_code: int
 
 
-def _summarise(state: str, count: int, names: list[str]) -> str:
+def _summarise(
+    state: str,
+    count: int,
+    names: list[str],
+    runner_unavailable: list[str] | None = None,
+) -> str:
     if state == "success":
         text = f"All {count} workflows succeeded"
     else:
         label = "failed" if state == "failure" else "waiting"
         text = f"{len(names)} {label}: " + ", ".join(names)
+        if runner_unavailable:
+            text += f" ({len(runner_unavailable)} runner unavailable)"
     if len(text) > STATUS_DESCRIPTION_MAX:
         text = text[: STATUS_DESCRIPTION_MAX - 3] + "..."
     return text
@@ -770,6 +884,7 @@ def _verdict(
     count: int,
     failed: list[str],
     pending: list[tuple[str, str]],
+    runner_unavailable: list[str] | None = None,
 ) -> Verdict:
     if failed:
         state, names = "failure", failed
@@ -781,7 +896,9 @@ def _verdict(
     # immediately even while other spokes run, so the signal is not delayed.
     return Verdict(
         state=state,
-        description=_summarise(state, count, sorted(names)),
+        description=_summarise(
+            state, count, sorted(names), runner_unavailable=runner_unavailable
+        ),
         body=body,
         exit_code=1 if failed else 0,
     )
@@ -851,6 +968,9 @@ def _evaluate_all_workflows(
     for name, reason in pending:
         pending_by_name.setdefault(name, reason)
     pending = list(pending_by_name.items())
+    runner_unavailable = diagnose_runner_cancellations(
+        args.repo, token, spokes, bad
+    )
     route_state, route_reason = _circleci_route_status(
         args.circleci_route_report, args.head_sha
     )
@@ -860,8 +980,22 @@ def _evaluate_all_workflows(
         pending.append(("CircleCI Linux replacement", route_reason or "pending route"))
     absent = [n for n in parse_monitored(args.require_present) if n not in spokes]
     pending = pending + [(name, "no run yet") for name in absent]
-    body = format_diagnostic(args.head_sha, [], bad, spokes, None, pending)
-    return _verdict(body, len(spokes), [name for name, _ in bad], pending)
+    body = format_diagnostic(
+        args.head_sha,
+        [],
+        bad,
+        spokes,
+        None,
+        pending,
+        runner_unavailable,
+    )
+    return _verdict(
+        body,
+        len(spokes),
+        [name for name, _ in bad],
+        pending,
+        runner_unavailable,
+    )
 
 
 def evaluate(args: argparse.Namespace) -> Verdict | None:
@@ -891,10 +1025,25 @@ def evaluate(args: argparse.Namespace) -> Verdict | None:
     bad, pending = classify(
         spokes, on_cancelled=args.on_cancelled, on_skipped=args.on_skipped
     )
-    body = format_diagnostic(
-        args.head_sha, missing, bad, spokes, exempt_missing, pending
+    runner_unavailable = diagnose_runner_cancellations(
+        args.repo, token, spokes, bad
     )
-    return _verdict(body, len(spokes), missing + [name for name, _ in bad], pending)
+    body = format_diagnostic(
+        args.head_sha,
+        missing,
+        bad,
+        spokes,
+        exempt_missing,
+        pending,
+        runner_unavailable,
+    )
+    return _verdict(
+        body,
+        len(spokes),
+        missing + [name for name, _ in bad],
+        pending,
+        runner_unavailable,
+    )
 
 
 def run(args: argparse.Namespace) -> int:

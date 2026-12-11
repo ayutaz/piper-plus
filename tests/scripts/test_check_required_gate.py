@@ -63,6 +63,110 @@ def test_single_cancelled_fails_gate(gate, capsys):
     assert "cancelled" in captured.out
 
 
+def test_cancelled_runner_without_steps_gets_hosted_runner_diagnosis(gate, monkeypatch):
+    run = _r(7001, "Build All Platforms", conclusion="failure")
+    spokes, _ = gate.pick_latest_per_workflow([run], ["Build All Platforms"], HEAD_SHA)
+    bad, _pending = gate.classify(spokes, on_cancelled="fail", on_skipped="fail")
+
+    monkeypatch.setattr(
+        gate,
+        "gh_get",
+        lambda path, token, **_: {
+            "total_count": 2,
+            "jobs": [
+                {"conclusion": "success", "runner_name": "ubuntu", "steps": []},
+                {
+                    "conclusion": "cancelled",
+                    "runner_name": "",
+                    "runner_id": 0,
+                    "steps": [],
+                },
+            ],
+        },
+    )
+    diagnosed = gate.diagnose_runner_cancellations("o/r", "token", spokes, bad)
+    body = gate.format_diagnostic(
+        HEAD_SHA, [], bad, spokes, runner_unavailable=diagnosed
+    )
+    verdict = gate._verdict(body, 1, ["Build All Platforms"], [], diagnosed)
+
+    assert diagnosed == ["Build All Platforms"]
+    assert "Hosted runner was not acquired" in body
+    assert "runner not acquired" in body
+    assert "runner unavailable" in verdict.description
+
+
+def test_cancelled_job_that_started_is_left_as_generic_failure(gate, monkeypatch):
+    run = _r(7002, "Build All Platforms", conclusion="cancelled")
+    spokes, _ = gate.pick_latest_per_workflow([run], ["Build All Platforms"], HEAD_SHA)
+    bad, _pending = gate.classify(spokes, on_cancelled="fail", on_skipped="fail")
+
+    monkeypatch.setattr(
+        gate,
+        "gh_get",
+        lambda path, token, **_: {
+            "total_count": 1,
+            "jobs": [
+                {
+                    "conclusion": "cancelled",
+                    "runner_name": "macos-15",
+                    "steps": [{"name": "Set up job", "conclusion": "success"}],
+                }
+            ],
+        },
+    )
+    diagnosed = gate.diagnose_runner_cancellations("o/r", "token", spokes, bad)
+    body = gate.format_diagnostic(
+        HEAD_SHA, [], bad, spokes, runner_unavailable=diagnosed
+    )
+
+    assert diagnosed == []
+    assert "hosted runner was acquired" not in body
+    assert "Non-success spokes" in body
+
+
+def test_cancelled_job_api_failure_stays_generic(gate, monkeypatch):
+    run = _r(7003, "Build All Platforms", conclusion="cancelled")
+    spokes, _ = gate.pick_latest_per_workflow([run], ["Build All Platforms"], HEAD_SHA)
+    bad, _pending = gate.classify(spokes, on_cancelled="fail", on_skipped="fail")
+
+    def fail_get(path, token, **_):
+        raise RuntimeError("temporary API failure")
+
+    monkeypatch.setattr(gate, "gh_get", fail_get)
+    assert gate.diagnose_runner_cancellations("o/r", "token", spokes, bad) == []
+
+
+def test_summary_failure_after_runner_cancellation_stays_generic(gate, monkeypatch):
+    run = _r(7004, "Build All Platforms", conclusion="failure")
+    spokes, _ = gate.pick_latest_per_workflow([run], ["Build All Platforms"], HEAD_SHA)
+    bad, _pending = gate.classify(spokes, on_cancelled="fail", on_skipped="fail")
+
+    monkeypatch.setattr(
+        gate,
+        "gh_get",
+        lambda path, token, **_: {
+            "total_count": 2,
+            "jobs": [
+                {
+                    "conclusion": "cancelled",
+                    "runner_name": "",
+                    "runner_id": 0,
+                    "steps": [],
+                },
+                {
+                    "conclusion": "failure",
+                    "runner_name": "ubuntu-24.04",
+                    "runner_id": 42,
+                    "steps": [{"name": "Check build results", "conclusion": "failure"}],
+                },
+            ],
+        },
+    )
+    diagnosed = gate.diagnose_runner_cancellations("o/r", "token", spokes, bad)
+    assert diagnosed == []
+
+
 def test_single_skipped_fails_gate(gate, capsys):
     rc, _ = _run(gate, "gh_runs_skipped.json")
     captured = capsys.readouterr()
