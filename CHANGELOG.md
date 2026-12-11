@@ -50,6 +50,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CI link checking (#1101): pull requests now validate all Markdown internal
+  links offline and external links only in changed tracked Markdown. Scheduled
+  runs perform the full external scan, while push and manual runs keep the full
+  internal scan without external requests; missing PR git context fails closed,
+  and no PR token is passed to external-link checks. A failed scheduled
+  scan retains a bounded report artifact and creates or comments on one exact
+  `[link-check] Scheduled external link failures` issue from the trusted `dev`
+  run only; the PR job has no issue-writing permission.
 - Spec tooling (#1129): regenerate `docs/spec/_implementation-map.auto.toml`
   from the deterministic implementation-map generator and add a read-only
   pre-commit freshness check, so stale spec-to-source references fail before
