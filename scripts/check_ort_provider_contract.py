@@ -34,13 +34,64 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACT_PATH = REPO_ROOT / "docs/spec/ort-provider-contract.toml"
 
 
+def validate_design_only_status(contract: dict) -> list[str]:
+    """Validate the structured source audit without claiming runtime parity."""
+    errors: list[str] = []
+    status = contract.get("implementation_status")
+    if not isinstance(status, dict):
+        return ["[implementation_status] design-only metadata is missing"]
+    if status.get("verification_mode") != "design-only":
+        errors.append("[implementation_status] verification_mode must be 'design-only'")
+    if status.get("runtime_compliance") != "not_verified":
+        errors.append("[implementation_status] runtime_compliance must be 'not_verified'")
+    if status.get("target_matrix") != "selection.auto_detect_priority":
+        errors.append("[implementation_status] target_matrix must name the selection matrix")
+    observed = status.get("observed")
+    if not isinstance(observed, list) or not observed:
+        return errors + ["[implementation_status.observed] must be a non-empty array"]
+    expected = set(contract.get("meta", {}).get("applies_to", []))
+    seen: set[str] = set()
+    for index, row in enumerate(observed):
+        if not isinstance(row, dict):
+            errors.append(f"implementation_status.observed[{index}] must be a table")
+            continue
+        runtime = row.get("runtime")
+        if not isinstance(runtime, str) or not runtime:
+            errors.append(f"implementation_status.observed[{index}] has no runtime")
+            continue
+        if runtime in seen:
+            errors.append(f"implementation_status.observed duplicates runtime {runtime!r}")
+        seen.add(runtime)
+        if row.get("status") not in {"observed", "not_implemented"}:
+            errors.append(f"implementation_status.observed[{runtime}] has invalid status")
+        sources = row.get("sources")
+        if not isinstance(sources, list) or not sources or not all(
+            isinstance(source, str) and source for source in sources
+        ):
+            errors.append(f"implementation_status.observed[{runtime}] has invalid sources")
+        else:
+            for source in sources:
+                if not (REPO_ROOT / source).is_file():
+                    errors.append(f"implementation_status.observed[{runtime}] source missing: {source}")
+        for field in ("auto_detect", "explicit"):
+            values = row.get(field)
+            if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+                errors.append(f"implementation_status.observed[{runtime}].{field} must be a string array")
+    if seen != expected:
+        errors.append(
+            "implementation_status.observed runtimes must equal meta.applies_to: "
+            f"observed={sorted(seen)!r}, expected={sorted(expected)!r}"
+        )
+    return errors
+
+
 def main() -> int:
     if not CONTRACT_PATH.exists():
         print(f"ERROR: contract missing: {CONTRACT_PATH}", file=sys.stderr)
         return 1
 
     contract = tomllib.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
-    errors: list[str] = []
+    errors: list[str] = validate_design_only_status(contract)
 
     for table in ("meta", "selection", "selection.auto_detect_priority", "determinism"):
         cursor: object = contract
@@ -120,7 +171,8 @@ def main() -> int:
 
     print(
         f"OK: ort-provider-contract.toml — {len(provider_names)} providers, "
-        f"{len(priority)} platform priority lists validated"
+        f"{len(priority)} platform priority lists validated; design-only metadata "
+        "validated (runtime compliance not asserted)"
     )
     return 0
 
