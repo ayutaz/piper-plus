@@ -64,7 +64,7 @@ def test_crates_requests_include_contact_user_agent(tmp_path, title):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def shell(tmp_path, script, stubs=None, env=None):
+def shell(tmp_path, script, stubs=None, env=None, *, cwd=None):
     commands = tmp_path / "commands"
     commands.mkdir(exist_ok=True)
     for name, body in (stubs or {}).items():
@@ -89,7 +89,7 @@ def shell(tmp_path, script, stubs=None, env=None):
     script = script.replace("/tmp/", scratch + "/")
     return subprocess.run(
         [bash, "-c", f'export PATH="{posix_path}:$PATH"\n' + script],
-        cwd=tmp_path,
+        cwd=cwd or tmp_path,
         env={**os.environ, "GITHUB_ENV": str(tmp_path / "env"), **(env or {})},
         capture_output=True,
         text=True,
@@ -407,14 +407,7 @@ def test_workflow_dispatch_accepts_verified_release_tags(tmp_path, workflow_name
         "GITHUB_SHA": sha,
         "GITHUB_OUTPUT": str(tmp_path / "output"),
     }
-    result = subprocess.run(
-        ["bash", "-c", validation["run"]],
-        cwd=repo,
-        env={**os.environ, **env},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = shell(tmp_path, validation["run"], env=env, cwd=repo)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"source_sha={sha}" in (tmp_path / "output").read_text(encoding="utf-8")
 
@@ -426,11 +419,10 @@ def test_workflow_dispatch_rejects_untrusted_branch(tmp_path):
         for step in workflow("release-verify.yml")["jobs"]["gate"]["steps"]
         if step.get("id") == "validate-source"
     )
-    result = subprocess.run(
-        ["bash", "-c", validation["run"]],
-        cwd=repo,
+    result = shell(
+        tmp_path,
+        validation["run"],
         env={
-            **os.environ,
             "EVENT_NAME": "workflow_run",
             "UPSTREAM_EVENT": "workflow_dispatch",
             "UPSTREAM_WORKFLOW": "Manual Release",
@@ -441,9 +433,7 @@ def test_workflow_dispatch_rejects_untrusted_branch(tmp_path):
             "GITHUB_SHA": sha,
             "GITHUB_OUTPUT": str(tmp_path / "output"),
         },
-        capture_output=True,
-        text=True,
-        check=False,
+        cwd=repo,
     )
     assert result.returncode != 0
     assert "tag" in result.stdout + result.stderr
@@ -457,11 +447,10 @@ def test_workflow_dispatch_rejects_tag_sha_mismatch(tmp_path):
         if step.get("id") == "validate-source"
     )
     wrong_sha = "0" * 40
-    result = subprocess.run(
-        ["bash", "-c", validation["run"]],
-        cwd=repo,
+    result = shell(
+        tmp_path,
+        validation["run"],
         env={
-            **os.environ,
             "EVENT_NAME": "workflow_run",
             "UPSTREAM_EVENT": "workflow_dispatch",
             "UPSTREAM_WORKFLOW": "Release Rust patch",
@@ -472,9 +461,7 @@ def test_workflow_dispatch_rejects_tag_sha_mismatch(tmp_path):
             "GITHUB_SHA": sha,
             "GITHUB_OUTPUT": str(tmp_path / "output"),
         },
-        capture_output=True,
-        text=True,
-        check=False,
+        cwd=repo,
     )
     assert result.returncode != 0
 
@@ -494,11 +481,10 @@ def test_workflow_dispatch_rejects_tag_outside_protected_dev(tmp_path):
         for step in workflow("release-verify.yml")["jobs"]["gate"]["steps"]
         if step.get("id") == "validate-source"
     )
-    result = subprocess.run(
-        ["bash", "-c", validation["run"]],
-        cwd=repo,
+    result = shell(
+        tmp_path,
+        validation["run"],
         env={
-            **os.environ,
             "EVENT_NAME": "workflow_run",
             "UPSTREAM_EVENT": "workflow_dispatch",
             "UPSTREAM_WORKFLOW": "Release Rust patch",
@@ -509,9 +495,7 @@ def test_workflow_dispatch_rejects_tag_outside_protected_dev(tmp_path):
             "GITHUB_SHA": dev_sha,
             "GITHUB_OUTPUT": str(tmp_path / "output"),
         },
-        capture_output=True,
-        text=True,
-        check=False,
+        cwd=repo,
     )
     assert result.returncode != 0
 
