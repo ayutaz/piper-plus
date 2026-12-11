@@ -252,12 +252,14 @@ channels_in_divisor = true
 [concatenation.exemptions]
 # Runtimes that run exactly one inference per text are trivially conformant:
 # the first unit's offset is 0, so their output is unchanged by this section.
-single_inference = ["rust", "go"]
+single_inference = []
 # csharp ships the formatter only: PiperPlus.Core/Inference/TimingWriter.cs has
 # no production caller, so there is no aggregation site to conform. Whoever
 # wires it into a synthesis path must implement this section.
 no_production_caller = ["csharp"]
 intentionally_timing_less = [
+  "rust phoneme-silence segmented synthesis (multiple inferences; timing rejected)",
+  "go phoneme-silence segmented synthesis (multiple inferences; timing rejected)",
   "wasm_js synthesizeStreaming (Float32Array only; timing discarded by design)",
   "wasm_js synthesizeSsml (iterates segments, so it IS multi-inference, but returns AudioResult with timing = null by design; synthesize() dispatches here for SSML input)",
   "cpp main.cpp SSML branch (synthesizeSsmlToBuffer aggregates per-segment results and publishes no timing; the CLI resets the timing fields per line so a previous line never leaks into an SSML line)",
@@ -265,6 +267,26 @@ intentionally_timing_less = [
 # Single-unit C++ paths that DO publish timing without needing this section,
 # because synthesize() assigns straight into the caller's result:
 single_unit_direct = ["cpp phonemesToAudio", "cpp phonemeIdsToWavFile"]
+
+# Source-backed evidence for runtimes whose phoneme-silence path performs
+# multiple inferences but deliberately rejects timing output. The gate checks
+# these markers so a future edit cannot classify either runtime as
+# single_inference without updating this policy and its CLI behavior.
+[concatenation.segmented_runtime_evidence.rust]
+source_files = [
+  "src/rust/piper-cli/src/main.rs",
+  "src/rust/piper-core/src/segments.rs",
+]
+markers = ["synthesize_phoneme_silence", "phoneme_silence"]
+timing_policy = "reject"
+
+[concatenation.segmented_runtime_evidence.go]
+source_files = [
+  "src/go/cmd/piper-plus/main.go",
+  "src/go/piperplus/options.go",
+]
+markers = ["WithPhonemeSilence", "PhonemeSilence"]
+timing_policy = "reject"
 
 # ============================================================================
 # Validation

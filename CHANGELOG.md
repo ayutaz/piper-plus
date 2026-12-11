@@ -50,6 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CLI timing policy (#1065): Rust and Go now reject combining phoneme-silence segmentation with timing output before synthesis. Segmented paths intentionally remain timing-less, while ordinary single-inference timing and phoneme-silence audio synthesis are unchanged.
+
 - Spec tooling (#1129): regenerate `docs/spec/_implementation-map.auto.toml`
   from the deterministic implementation-map generator and add a read-only
   pre-commit freshness check, so stale spec-to-source references fail before

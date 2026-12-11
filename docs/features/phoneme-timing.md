@@ -219,4 +219,4 @@ with open("output.srt", "w") as f:
 
 このブランチの C# stdin と Go batch／JSONL は `--output-timing timing.json` に対し `timing_001.json`, `timing_002.json` のように発話別に保存します。duration を持たないモデルで明示的に timing を要求すると C#/Go CLI は失敗します。
 
-Rust/Go の SSML 分割合成と Rust/Go の phoneme-silence 分割合成は WAV を連結しますが、単一の aligned duration tensor は返しません。Rust は timing 不在を警告し、Go は timing を要求した場合に失敗します。C# は `--streaming` と `--output-timing` の同時指定を拒否します。
+Rust/Go の SSML 分割合成と Rust/Go の phoneme-silence 分割合成は WAV を連結しますが、単一の aligned duration tensor は返しません。Rust/Go とも phoneme-silence と timing (`--timing` / `--output-timing`) の同時指定を早期に拒否します。phoneme-silence 単独では従来どおり無音を含む WAV を生成します。C# は `--streaming` と `--output-timing` の同時指定を拒否します。
