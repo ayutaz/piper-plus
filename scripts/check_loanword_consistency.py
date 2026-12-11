@@ -67,12 +67,16 @@ register_schema_validator(
     "zh_en_loanword runtime data (10 mirrors)",
     validate_loanword_schema,
 )
+_SCHEMA_VALIDATORS = {
+    "zh_en_loanword runtime data (10 mirrors)": validate_loanword_schema,
+}
 
 
 def main(argv: list[str] | None = None) -> int:
     return run_from_toml(
         "docs/spec/loanword-mirrors.toml",
         argv=argv if argv is not None else sys.argv[1:],
+        schema_validators=_SCHEMA_VALIDATORS,
     )
 
 
