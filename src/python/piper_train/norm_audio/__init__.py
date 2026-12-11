@@ -1,6 +1,5 @@
 import os
 import tempfile
-from hashlib import sha256
 from pathlib import Path
 from typing import Optional, Union
 
@@ -11,6 +10,7 @@ import torchaudio
 
 from piper_train.vits.mel_processing import spectrogram_torch
 
+from ..cache_paths import audio_cache_id
 from .trim import trim_silence
 from .vad import SileroVoiceActivityDetector
 
@@ -91,9 +91,9 @@ def cache_norm_audio_fast(
     audio_path = Path(audio_path).absolute()
     cache_dir = Path(cache_dir)
 
-    audio_cache_id = sha256(str(audio_path).encode()).hexdigest()
-    audio_norm_path = cache_dir / f"{audio_cache_id}.pt"
-    audio_spec_path = cache_dir / f"{audio_cache_id}.spec.pt"
+    cache_id = audio_cache_id(audio_path)
+    audio_norm_path = cache_dir / f"{cache_id}.pt"
+    audio_spec_path = cache_dir / f"{cache_id}.spec.pt"
 
     audio_norm_tensor: torch.Tensor | None = None
 
@@ -168,8 +168,8 @@ def resample_only_no_vad(
     audio_path = Path(audio_path).absolute()
     cache_dir = Path(cache_dir)
 
-    audio_cache_id = sha256(str(audio_path).encode()).hexdigest()
-    audio_norm_path = cache_dir / f"{audio_cache_id}.pt"
+    cache_id = audio_cache_id(audio_path)
+    audio_norm_path = cache_dir / f"{cache_id}.pt"
 
     if ignore_cache or not audio_norm_path.exists():
         audio_data, src_sr = sf.read(str(audio_path), dtype="float32", always_2d=False)
@@ -186,7 +186,7 @@ def resample_only_no_vad(
         audio_norm_tensor = torch.from_numpy(audio_rs).unsqueeze(0)
         _atomic_torch_save(audio_norm_tensor, audio_norm_path)
 
-    return audio_norm_path, audio_cache_id
+    return audio_norm_path, cache_id
 
 
 def cache_norm_audio_no_vad(
@@ -209,9 +209,9 @@ def cache_norm_audio_no_vad(
     audio_path = Path(audio_path).absolute()
     cache_dir = Path(cache_dir)
 
-    audio_cache_id = sha256(str(audio_path).encode()).hexdigest()
-    audio_norm_path = cache_dir / f"{audio_cache_id}.pt"
-    audio_spec_path = cache_dir / f"{audio_cache_id}.spec.pt"
+    cache_id = audio_cache_id(audio_path)
+    audio_norm_path = cache_dir / f"{cache_id}.pt"
+    audio_spec_path = cache_dir / f"{cache_id}.spec.pt"
 
     audio_norm_tensor: torch.Tensor | None = None
 
@@ -270,10 +270,10 @@ def cache_norm_audio(
     cache_dir = Path(cache_dir)
 
     # Cache id is the SHA256 of the full audio path
-    audio_cache_id = sha256(str(audio_path).encode()).hexdigest()
+    cache_id = audio_cache_id(audio_path)
 
-    audio_norm_path = cache_dir / f"{audio_cache_id}.pt"
-    audio_spec_path = cache_dir / f"{audio_cache_id}.spec.pt"
+    audio_norm_path = cache_dir / f"{cache_id}.pt"
+    audio_spec_path = cache_dir / f"{cache_id}.spec.pt"
 
     # Normalize audio
     audio_norm_tensor: torch.FloatTensor | None = None
