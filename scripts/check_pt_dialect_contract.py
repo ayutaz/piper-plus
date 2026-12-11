@@ -3,7 +3,7 @@
 
 The contract pins (a) the language-code aliasing pt -> pt-BR and
 pt-PT / pt-pt -> pt-PT, (b) the canonical 5 BR↔EU phonological
-differences, and (c) the 8 runtime mirror files that must implement
+differences, and (c) the 9 runtime mirror files that must implement
 them. This script catches the cheapest class of drift — file deletion
 or contract-side schema breakage — without re-running the per-runtime
 fixture tests.
@@ -19,7 +19,7 @@ Checks:
     forces an intentional bump.
 4. [implementation.phoneme_inventory].new_phonemes lists the EU-only IPA
     characters (ɨ, ɫ) and the PUA contract path resolves.
-5. All 8 runtime mirror files referenced by [runtimes] exist on disk.
+5. The exact 9 runtime mirror keys are present and every referenced file exists.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ import tomllib
 from pathlib import Path
 
 from platform_utils import force_utf8_output
+
 
 force_utf8_output()
 
@@ -47,7 +48,33 @@ EXPECTED_PHENOMENA = {
 # EU-only IPA characters that round-trip via PUA mapping.
 EXPECTED_NEW_PHONEMES = {"ɨ", "ɫ"}
 
+EXPECTED_RUNTIME_KEYS = frozenset(
+    {
+        "python_canonical",
+        "python_runtime_mirror",
+        "rust_core",
+        "rust_g2p",
+        "go",
+        "csharp",
+        "wasm_js",
+        "cpp_header",
+        "cpp_source",
+    }
+)
+
 PARITY_FIXTURE = REPO_ROOT / "tests/fixtures/g2p/pt_dialect_parity.json"
+
+
+def check_runtime_keys(runtimes: dict) -> list[str]:
+    actual = set(runtimes)
+    errors: list[str] = []
+    missing = EXPECTED_RUNTIME_KEYS - actual
+    extra = actual - EXPECTED_RUNTIME_KEYS
+    if missing:
+        errors.append(f"[runtimes] missing canonical runtime key(s): {sorted(missing)}")
+    if extra:
+        errors.append(f"[runtimes] unexpected runtime key(s): {sorted(extra)}")
+    return errors
 
 
 def main() -> int:
@@ -64,9 +91,13 @@ def main() -> int:
 
     codes = contract.get("language_codes", {})
     if codes.get("pt") != "pt-BR":
-        errors.append(f"[language_codes].pt must resolve to 'pt-BR' (got {codes.get('pt')!r})")
+        errors.append(
+            f"[language_codes].pt must resolve to 'pt-BR' (got {codes.get('pt')!r})"
+        )
     if codes.get("pt-PT") != "pt-PT":
-        errors.append(f"[language_codes].pt-PT must resolve to 'pt-PT' (got {codes.get('pt-PT')!r})")
+        errors.append(
+            f"[language_codes].pt-PT must resolve to 'pt-PT' (got {codes.get('pt-PT')!r})"
+        )
     if codes.get("pt-pt") != "pt-PT":
         errors.append(
             f"[language_codes].pt-pt must resolve to 'pt-PT' for case insensitivity "
@@ -110,6 +141,7 @@ def main() -> int:
         )
 
     runtimes = contract.get("runtimes", {})
+    errors.extend(check_runtime_keys(runtimes))
     if not runtimes:
         errors.append("[runtimes] table is empty — must list all runtime mirror files")
     for key, rel_path in runtimes.items():
@@ -134,7 +166,9 @@ def main() -> int:
         except _json.JSONDecodeError as exc:
             errors.append(f"parity fixture failed to parse: {exc}")
         else:
-            fixture_phenomena = {tc.get("phenomenon") for tc in parity.get("test_cases", [])}
+            fixture_phenomena = {
+                tc.get("phenomenon") for tc in parity.get("test_cases", [])
+            }
             if fixture_phenomena != EXPECTED_PHENOMENA:
                 errors.append(
                     f"parity fixture phenomena drift: "

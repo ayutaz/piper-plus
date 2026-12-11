@@ -85,11 +85,56 @@ def _build_model(hparams: dict):
     return VitsModel(**kwargs)
 
 
+def _check_ema_shadow_shapes(
+    shadow_params: dict,
+    decoder_sd: dict,
+    decoder_params: dict,
+    checkpoint_name: str,
+) -> list[str]:
+    """Validate EMA keys after applying the same migrations as export.
+
+    EMA shadows use decoder-relative names, so they need the same
+    weight-normalisation remap and pre-FiLM migration as the exporter.  A
+    compatibility snapshot must not silently accept a renamed or mistyped
+    shadow key: the runtime exporter would skip it and produce an artifact
+    without the recorded EMA weights.
+    """
+    from piper_train.vits.commons import (  # noqa: PLC0415
+        migrate_prefilm_decoder_cond,
+        remap_weight_norm_keys,
+    )
+
+    normalized = remap_weight_norm_keys(shadow_params, decoder_sd)
+    normalized, _ = migrate_prefilm_decoder_cond(normalized, decoder_sd)
+
+    errors: list[str] = []
+    matched = 0
+    for key, value in normalized.items():
+        target = decoder_params.get(key)
+        if target is None:
+            errors.append(f"[{checkpoint_name}] EMA shadow key '{key}' is unknown")
+            continue
+        if tuple(target.shape) != tuple(value.shape):
+            errors.append(
+                f"[{checkpoint_name}] EMA shadow param '{key}' has shape "
+                f"{tuple(value.shape)} but the decoder expects "
+                f"{tuple(target.shape)}; applying EMA would raise."
+            )
+            continue
+        matched += 1
+
+    if shadow_params and matched == 0:
+        errors.append(
+            f"[{checkpoint_name}] EMA shadow state has zero matching decoder "
+            "parameters after compatibility remapping"
+        )
+    return errors
+
+
 def _check_entry(entry: dict) -> list[str]:
     import torch  # noqa: PLC0415
 
     from piper_train.vits.commons import (  # noqa: PLC0415
-        migrate_prefilm_decoder_cond,
         normalize_checkpoint_state_dict,
     )
 
@@ -128,18 +173,8 @@ def _check_entry(entry: dict) -> list[str]:
         shadow = {
             key: torch.zeros(_parse_shape(shape)) for key, shape in ema_shapes.items()
         }
-        shadow, _ = migrate_prefilm_decoder_cond(shadow, decoder_sd)
         dec_params = dict(model.model_g.dec.named_parameters())
-        for key, value in shadow.items():
-            target = dec_params.get(key)
-            if target is None:
-                continue
-            if tuple(target.shape) != tuple(value.shape):
-                errors.append(
-                    f"[{name}] EMA shadow param '{key}' has shape "
-                    f"{tuple(value.shape)} but the decoder expects "
-                    f"{tuple(target.shape)}; applying EMA would raise."
-                )
+        errors.extend(_check_ema_shadow_shapes(shadow, decoder_sd, dec_params, name))
 
     return errors
 
@@ -154,7 +189,7 @@ def _update_snapshot(checkpoint_path: str, name: str) -> int:
     skip = {"dataset", "default_root_dir", "speaker_id"}
 
     def _keep(value) -> bool:
-        if isinstance(value, bool) or isinstance(value, (int, float, str)):
+        if isinstance(value, (bool, int, float, str)):
             return True
         if isinstance(value, (list, tuple)):
             return all(_keep(item) for item in value)
@@ -201,7 +236,9 @@ def main() -> int:
         metavar="CKPT",
         help="print a contract entry for CKPT (paste into the toml)",
     )
-    parser.add_argument("--name", default="unnamed", help="entry name for --update-snapshot")
+    parser.add_argument(
+        "--name", default="unnamed", help="entry name for --update-snapshot"
+    )
     args = parser.parse_args()
 
     if args.update_snapshot:
