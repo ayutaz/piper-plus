@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 39
-unique_paths = 245
+unique_paths = 251
 
 # Forward index: spec → paths
 
@@ -311,7 +311,15 @@ paths = [
 ]
 
 [spec."ort-provider-contract.toml"]
-paths = []
+paths = [
+    "src/cpp/piper.cpp",
+    "src/csharp/PiperPlus.Core/Inference/SessionFactory.cs",
+    "src/go/piperplus/engine.go",
+    "src/python/piper_train/ort_utils.py",
+    "src/python_run/piper_plus/voice.py",
+    "src/rust/piper-core/src/gpu.rs",
+    "src/wasm/openjtalk-web/src/index.js",
+]
 
 [spec."ort-session-contract.toml"]
 paths = []
@@ -335,12 +343,16 @@ paths = [
     "src/cpp/timing_format.hpp",
     "src/csharp/PiperPlus.Core.Tests/TimingWriterTests.cs",
     "src/csharp/PiperPlus.Core/Inference/TimingWriter.cs",
+    "src/go/cmd/piper-plus/main.go",
+    "src/go/piperplus/options.go",
     "src/go/piperplus/timing.go",
     "src/go/piperplus/timing_test.go",
     "src/python_run/piper_plus/timing.py",
     "src/python_run/tests/test_http_timing.py",
     "src/python_run/tests/test_phoneme_timing.py",
     "src/python_run/tests/test_voice_timing.py",
+    "src/rust/piper-cli/src/main.rs",
+    "src/rust/piper-core/src/segments.rs",
     "src/rust/piper-core/src/timing.rs",
     "src/wasm/openjtalk-web/src/timing.js",
     "src/wasm/openjtalk-web/test/js/test-phoneme-timing.js",
@@ -647,6 +659,7 @@ specs = [
 specs = [
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
+    "ort-provider-contract.toml",
 ]
 
 [path."src/cpp/piper_plus.h"]
@@ -781,6 +794,11 @@ specs = [
     "language-id-map-contract.toml",
 ]
 
+[path."src/csharp/PiperPlus.Core/Inference/SessionFactory.cs"]
+specs = [
+    "ort-provider-contract.toml",
+]
+
 [path."src/csharp/PiperPlus.Core/Inference/StreamingWriter.cs"]
 specs = [
     "streaming-api-contract.toml",
@@ -887,6 +905,7 @@ specs = [
 [path."src/go/cmd/piper-plus/main.go"]
 specs = [
     "cli-flag-contract.toml",
+    "phoneme-timing-contract.toml",
 ]
 
 [path."src/go/go.sum"]
@@ -997,9 +1016,19 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/go/piperplus/engine.go"]
+specs = [
+    "ort-provider-contract.toml",
+]
+
 [path."src/go/piperplus/input_sanitize_test.go"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/go/piperplus/options.go"]
+specs = [
+    "phoneme-timing-contract.toml",
 ]
 
 [path."src/go/piperplus/streaming.go"]
@@ -1183,6 +1212,11 @@ specs = [
     "cli-flag-contract.toml",
 ]
 
+[path."src/python/piper_train/ort_utils.py"]
+specs = [
+    "ort-provider-contract.toml",
+]
+
 [path."src/python/piper_train/tools/prepare_multilingual_dataset.py"]
 specs = [
     "language-id-map-contract.toml",
@@ -1245,6 +1279,7 @@ specs = [
 specs = [
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
+    "ort-provider-contract.toml",
     "streaming-api-contract.toml",
 ]
 
@@ -1311,6 +1346,7 @@ specs = [
 [path."src/rust/piper-cli/src/main.rs"]
 specs = [
     "cli-flag-contract.toml",
+    "phoneme-timing-contract.toml",
 ]
 
 [path."src/rust/piper-core/"]
@@ -1334,9 +1370,19 @@ specs = [
     "language-id-map-contract.toml",
 ]
 
+[path."src/rust/piper-core/src/gpu.rs"]
+specs = [
+    "ort-provider-contract.toml",
+]
+
 [path."src/rust/piper-core/src/phonemize/portuguese.rs"]
 specs = [
     "pt-dialect-contract.toml",
+]
+
+[path."src/rust/piper-core/src/segments.rs"]
+specs = [
+    "phoneme-timing-contract.toml",
 ]
 
 [path."src/rust/piper-core/src/streaming.rs"]
@@ -1661,6 +1707,7 @@ specs = [
 [path."src/wasm/openjtalk-web/src/index.js"]
 specs = [
     "input-sanitize-contract.toml",
+    "ort-provider-contract.toml",
     "streaming-api-contract.toml",
 ]
 

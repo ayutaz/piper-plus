@@ -59,6 +59,20 @@ func TestRootCmd_RejectsInvalidFlag(t *testing.T) {
 	}
 }
 
+func TestRootCmd_RejectsPhonemeSilenceWithTiming(t *testing.T) {
+	rootCmd.SetArgs([]string{"--phoneme-silence", "a:0.1", "--output-timing", "timing.json"})
+	t.Cleanup(func() {
+		rootCmd.SetArgs(nil)
+		phonemeSilence = nil
+		timingOutput = ""
+	})
+
+	err := rootCmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "--phoneme-silence cannot be combined with --output-timing") {
+		t.Fatalf("expected early segmented timing rejection, got %v", err)
+	}
+}
+
 // TestRootCmd_PersistentFlags_Defined pins the persistent flag surface that
 // applies to both `piper-plus` and `piper-plus serve` so contracts with
 // embedders don't drift.
