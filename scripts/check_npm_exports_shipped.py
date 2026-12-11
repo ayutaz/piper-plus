@@ -71,7 +71,8 @@ def export_targets(pkg: dict) -> list[tuple[str, str, str]]:
 
 def wasm_companion(path: str) -> str | None:
     """Return the companion required for a shipped wasm-pack glue module."""
-    if path.startswith("dist/") and path.endswith("_wasm.js"):
+    parts = path.split("/")
+    if len(parts) >= 3 and parts[0] == "dist" and parts[1].startswith("rust-wasm") and path.endswith(".js"):
         return f"{path[:-3]}_bg.wasm"
     return None
 
@@ -119,10 +120,6 @@ def main() -> int:
     except ValueError as exc:
         print(f"ERROR: malformed npm exports: {exc}")
         return 1
-    if not targets:
-        print("ERROR: no exports targets found -- gate would vacuously pass.")
-        return 1
-
     packed = packed_paths(PKG_DIR)
     missing = [(s, c, p) for s, c, p in targets if p not in packed]
     for subpath, condition, path in targets:

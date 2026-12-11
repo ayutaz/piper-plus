@@ -76,6 +76,18 @@ def test_wasm_companion_in_tarball_is_green(tmp_path: Path, monkeypatch):
     assert checker.main() == 0
 
 
+def test_renamed_wasm_glue_still_requires_companion(tmp_path: Path, monkeypatch):
+    checker = _load_module()
+    package = _package(
+        tmp_path,
+        {"./wasm/multilingual": "./dist/rust-wasm/glue.js"},
+        ["dist/rust-wasm/**"],
+        ["dist/rust-wasm/glue.js"],
+    )
+    monkeypatch.setattr(checker, "PKG_DIR", package)
+    assert checker.main() == 1
+
+
 def test_nested_target_and_ordinary_source_js_need_no_wasm(tmp_path: Path, monkeypatch):
     checker = _load_module()
     package = _package(
