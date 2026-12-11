@@ -12,7 +12,7 @@ Options:
   -m, --model <model>                                        Path to .onnx model file, or model name/alias for auto-download
   -c, --config <config>                                      Path to config.json (auto-detected if omitted)
   -f, --output-file, --output_file <output_file>             Output WAV file path ('-' for stdout)
-  -d, --output-dir, --output_dir <output_dir>                Output directory (default: current directory) [default: <RUNNER_PATH>]
+  -d, --output-dir, --output_dir <output_dir>                Output directory (default: current directory) [default: /private/tmp/pp-1064-help-59144]
   --output-raw, --output_raw                                 Output raw PCM int16 to stdout (no WAV header)
   -s, --speaker <speaker>                                    Speaker ID (default: 0) [default: 0]
   --speaker-embedding <speaker-embedding>                    Path to speaker embedding file (192 float32 values, raw binary or .npy) for zero-shot TTS
@@ -28,7 +28,7 @@ Options:
   --version                                                  Show version and exit
   --use-cuda                                                 Use CUDA execution provider
   --gpu-device-id <gpu-device-id>                            CUDA GPU device ID [default: 0]
-  --phoneme_silence <phoneme_silence>                        Phoneme silence: '<phoneme> <seconds>'
+  --phoneme-silence, --phoneme_silence <phoneme_silence>     Phoneme silence: '<phoneme>:<seconds>' (legacy '<phoneme> <seconds>' accepted)
   --raw-phonemes                                             Treat input as phonemes (not text)
   --streaming                                                Stream raw PCM int16 to stdout
   --output-timing <output-timing>                            Output phoneme timing to file
@@ -44,4 +44,4 @@ Options:
   --reference-audio <reference-audio>                        Reference audio file for voice cloning (WAV format)
   --speaker-encoder-model <speaker-encoder-model>            Speaker encoder ONNX model path (required for --reference-audio)
   -?, -h, --help                                             Show help and usage information
-  --version                                                  Show version information
+  --version                                                  Show version and exit

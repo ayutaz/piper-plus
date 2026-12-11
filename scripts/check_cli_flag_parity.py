@@ -128,6 +128,26 @@ def _fixture_failures(entry: dict, runtimes_by_key: dict[str, tuple[str, Path]])
     return failures
 
 
+def _help_failures(entry: dict, root: Path = REPO_ROOT) -> list[str]:
+    """Require canonical syntax tokens in committed runtime help captures."""
+    failures: list[str] = []
+    tokens_by_runtime = entry.get("help_tokens", {})
+    files_by_runtime = entry.get("help_files", {})
+    for runtime, help_path in files_by_runtime.items():
+        tokens = tokens_by_runtime.get(runtime, [])
+        path = Path(help_path)
+        if not path.is_absolute():
+            path = root / path
+        if not path.exists():
+            failures.append(f"  FAIL help capture missing: {help_path}")
+            continue
+        text = path.read_text(encoding="utf-8")
+        for token in tokens:
+            if token not in text:
+                failures.append(f"  FAIL help capture {help_path} missing {token!r}")
+    return failures
+
+
 def main(argv: list[str] | None = None) -> int:
     contract = _load_contract()
 
@@ -193,6 +213,10 @@ def main(argv: list[str] | None = None) -> int:
             failures.extend(fixture_failures)
             for msg in fixture_failures:
                 print(msg, file=sys.stderr)
+        help_failures = _help_failures(entry)
+        failures.extend(help_failures)
+        for msg in help_failures:
+            print(msg, file=sys.stderr)
 
     if failures:
         print(

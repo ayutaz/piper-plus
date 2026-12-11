@@ -43,3 +43,16 @@ def test_missing_fixture_consumer_fails_closed():
 
     failures = gate._fixture_failures(entry, runtimes)
     assert any("fixture consumer test missing" in failure for failure in failures)
+
+
+def test_stale_help_syntax_fails_closed(tmp_path):
+    gate = _load()
+    help_file = tmp_path / "csharp.txt"
+    help_file.write_text("--phoneme-silence <phoneme> <seconds>\n", encoding="utf-8")
+    entry = {
+        "help_files": {"csharp": str(help_file)},
+        "help_tokens": {"csharp": ["--phoneme-silence", "<phoneme>:<seconds>"]},
+    }
+
+    failures = gate._help_failures(entry)
+    assert any("<phoneme>:<seconds>" in failure for failure in failures)
