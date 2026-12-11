@@ -39,14 +39,41 @@ PKG_DIR = REPO_ROOT / "src" / "wasm" / "openjtalk-web"
 
 
 def export_targets(pkg: dict) -> list[tuple[str, str, str]]:
-    """Flatten ``exports`` into ``(subpath, condition, path)`` triples."""
+    """Flatten nested ``exports`` into ``(subpath, condition, path)`` triples."""
+    exports = pkg.get("exports")
+    if not isinstance(exports, dict) or not exports:
+        raise ValueError("package exports must be a non-empty object")
+
     out: list[tuple[str, str, str]] = []
-    for subpath, value in (pkg.get("exports") or {}).items():
-        items = value.items() if isinstance(value, dict) else [("default", value)]
-        for condition, target in items:
-            if isinstance(target, str):
-                out.append((subpath, condition, target.removeprefix("./")))
+
+    def visit(subpath: str, value: object, conditions: tuple[str, ...]) -> None:
+        if isinstance(value, str):
+            if not value.startswith("./") or value == "./":
+                raise ValueError(f"exports[{subpath!r}] has malformed target {value!r}")
+            condition = ".".join(conditions) if conditions else "default"
+            out.append((subpath, condition, value.removeprefix("./")))
+            return
+        if not isinstance(value, dict) or not value:
+            raise ValueError(f"exports[{subpath!r}] has an empty or malformed condition")
+        for condition, target in value.items():
+            if not isinstance(condition, str) or not condition:
+                raise ValueError(f"exports[{subpath!r}] has a malformed condition")
+            visit(subpath, target, (*conditions, condition))
+
+    for subpath, value in exports.items():
+        if not isinstance(subpath, str) or not subpath.startswith("."):
+            raise ValueError(f"exports has malformed subpath {subpath!r}")
+        visit(subpath, value, ())
+    if not out:
+        raise ValueError("exports contains no string targets")
     return out
+
+
+def wasm_companion(path: str) -> str | None:
+    """Return the companion required for a shipped wasm-pack glue module."""
+    if path.startswith("dist/") and path.endswith("_wasm.js"):
+        return f"{path[:-3]}_bg.wasm"
+    return None
 
 
 def packed_paths(pkg_dir: Path) -> set[str]:
@@ -87,13 +114,21 @@ def packed_paths(pkg_dir: Path) -> set[str]:
 
 def main() -> int:
     pkg = json.loads((PKG_DIR / "package.json").read_text(encoding="utf-8"))
-    targets = export_targets(pkg)
+    try:
+        targets = export_targets(pkg)
+    except ValueError as exc:
+        print(f"ERROR: malformed npm exports: {exc}")
+        return 1
     if not targets:
         print("ERROR: no exports targets found -- gate would vacuously pass.")
         return 1
 
     packed = packed_paths(PKG_DIR)
     missing = [(s, c, p) for s, c, p in targets if p not in packed]
+    for subpath, condition, path in targets:
+        companion = wasm_companion(path)
+        if companion is not None and companion not in packed:
+            missing.append((subpath, condition, companion))
 
     if missing:
         for subpath, condition, path in missing:
