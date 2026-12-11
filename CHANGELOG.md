@@ -31,7 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   non-failing, but reviewers must distinguish moved/consolidated assertions,
   documented feature retirement, and genuine coverage loss. A 2026-12-11
   first-parent audit of 969 commits found 20 warning commits; excluding
-  whole-file deletions left 15 retained-file commits (21 warning paths), with
+  whole-file deletions left 15 retained-file commits, producing 27 warning
+  records across 22 unique commit/path pairs and 19 unique file paths, with
   2 genuine losses and 13 supported by migration, consolidation, or retirement
   evidence. The current tracked multilingual ONNX benchmark path is executable
   again through the runtime's `wave.Wave_write` API, while the historical
