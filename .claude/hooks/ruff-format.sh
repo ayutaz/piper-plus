@@ -37,8 +37,24 @@ except Exception:
   fi
 }
 
+# Claude Code on Windows supplies native paths (for example ``C:\repo\file.py``),
+# while this hook runs under Git Bash, whose tools use ``/c/repo/file.py``.
+# Normalize only Windows-looking paths so the source-tree and git-root checks
+# below see the same path representation on both platforms.
+to_shell_path() {
+  local path="$1"
+  if command -v cygpath >/dev/null 2>&1; then
+    case "$path" in
+      [A-Za-z]:*|*\\*)
+        path=$(cygpath -u "$path" 2>/dev/null || printf '%s' "$path")
+        ;;
+    esac
+  fi
+  printf '%s' "$path"
+}
+
 # Extract the edited file path
-FILE=$(extract_field "tool_input.file_path")
+FILE=$(to_shell_path "$(extract_field "tool_input.file_path")")
 
 # Bail out early if no file path or not a Python file
 case "$FILE" in
@@ -55,8 +71,28 @@ case "$FILE" in
   *) exit 0 ;;
 esac
 
-# Make sure we run from the project root so uv finds pyproject.toml
-cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
+# Run from the root of the checkout that holds the file, so uv finds that
+# checkout's pyproject.toml and .venv. A git worktree outside the project
+# (issue #1027) is its own checkout: running from CLAUDE_PROJECT_DIR (the main
+# checkout) used the main checkout's environment, and resolved a relative
+# path to the main checkout's copy of the file. A relative path is relative
+# to the session's `cwd` from the hook input.
+WORK_DIR=$(to_shell_path "$(extract_field "cwd")")
+if [ -z "$WORK_DIR" ] || [ ! -d "$WORK_DIR" ]; then
+  WORK_DIR=$(to_shell_path "${CLAUDE_PROJECT_DIR:-.}")
+fi
+case "$FILE" in
+  /*) ;;
+  *) FILE="${WORK_DIR%/}/${FILE}" ;;
+esac
+
+FILE_DIR=$(dirname "$FILE")
+ROOT=""
+if [ -d "$FILE_DIR" ]; then
+  ROOT=$(git -C "$FILE_DIR" rev-parse --show-toplevel 2>/dev/null || true)
+fi
+# Outside any git repository: keep the old behaviour (project root).
+cd "${ROOT:-${CLAUDE_PROJECT_DIR:-.}}" || exit 0
 
 # Run ruff format and ruff check --fix.
 # All errors are silenced; we never want the hook to surface noise.
