@@ -420,6 +420,131 @@ def _load_session_inline(
     return session
 
 
+_PUA_TO_TOKEN = {pua: token for token, pua in MULTI_CHAR_TO_PUA.items()}
+
+# The Japanese G2P ends a sentence with one of these (``$`` for a statement,
+# a question marker for a question). For openjtalk models it is the last ID,
+# the EOS; ``piper_train.preprocess`` also ends a question with its marker.
+_JA_SENTENCE_END_MARKERS = frozenset(
+    {EOS, "?"} | {MULTI_CHAR_TO_PUA[m] for m in ("?!", "?.", "?~")}
+)
+_JA_COMPOUND_QUESTION_MARKERS = frozenset(
+    {"?!", "?.", "?~", "！？", "？！", "。？", "？。", "～？", "？～"}
+)
+
+
+def _has_japanese_kana(text: str) -> bool:
+    """Return whether ``text`` contains Japanese kana script characters."""
+    return any(
+        "\u3040" <= char <= "\u30ff"
+        or "\u31f0" <= char <= "\u31ff"
+        or "\uff65" <= char <= "\uff9f"
+        for char in text
+    )
+
+
+def _merge_japanese_compound_markers(
+    config: PiperConfig,
+    text: str,
+    sentences: list[str],
+    language_id: int | None,
+) -> list[str]:
+    """Keep Japanese compound question markers in one G2P sentence.
+
+    The shared text splitter intentionally treats each terminator as a
+    boundary. Japanese G2P, however, distinguishes pairs such as ``?!``
+    and ``？。`` as one EOS token. Merge only for multilingual and bilingual
+    voices, leaving the cross-runtime splitter contract intact.
+    """
+    if config.phoneme_type not in (
+        PhonemeType.MULTILINGUAL,
+        PhonemeType.BILINGUAL,
+    ):
+        return sentences
+
+    is_japanese = _has_japanese_kana(text)
+    language_id_map = config.language_id_map or {}
+    if not is_japanese and language_id is not None:
+        is_japanese = any(
+            code == "ja" and lid == language_id for code, lid in language_id_map.items()
+        )
+    if not is_japanese:
+        return sentences
+
+    spans: list[tuple[int, int]] = []
+    search_from = 0
+    for sentence in sentences:
+        start = text.find(sentence, search_from)
+        if start < 0:
+            return sentences
+        end = start + len(sentence)
+        spans.append((start, end))
+        search_from = end
+
+    merged: list[str] = []
+    for index, sentence in enumerate(sentences):
+        if (
+            merged
+            and sentence
+            and merged[-1]
+            and _has_japanese_kana(merged[-1])
+            and spans[index - 1][1] == spans[index][0]
+            and merged[-1][-1] + sentence[0] in _JA_COMPOUND_QUESTION_MARKERS
+        ):
+            # Consume only the adjacent marker. The splitter may have
+            # put the following sentence text in the same chunk because
+            # the second marker is not itself a terminator (for example
+            # ``?~Next.``).
+            merged[-1] += sentence[0]
+            if len(sentence) > 1:
+                merged.append(sentence[1:])
+        else:
+            merged.append(sentence)
+    return merged
+
+
+def _lookup_phoneme_ids(phonemes: list[str], id_map: dict[str, list[int]]) -> list[int]:
+    """Phonemes to their IDs; a phoneme missing from the map is dropped."""
+    ids: list[int] = []
+    for phoneme in phonemes:
+        if phoneme not in id_map:
+            _LOGGER.warning("Missing phoneme from id map: %s", phoneme)
+            continue
+        ids.extend(id_map[phoneme])
+    return ids
+
+
+def _intersperse_phoneme_ids(
+    phoneme_ids: list[int], id_map: dict[str, list[int]], eos_token: str = EOS
+) -> list[int]:
+    """``BOS, PAD, (id, PAD)..., EOS``: the multilingual training layout.
+
+    An ID that is itself PAD (the pause ``_``) gets no extra PAD. Same rule
+    as ``_post_process_ids`` in
+    ``src/python/piper_train/tools/prepare_multilingual_dataset.py`` and
+    ``PiperEncoder._post_process`` in ``piper_plus_g2p``, which the runtime
+    does not depend on; ``src/python/tests/test_runtime_phoneme_ids_parity.py``
+    gives them and this function the same phonemes (Issue #1068).
+    ``eos_token`` is looked up as ``PiperEncoder`` does: a token that is not
+    in the map falls back to ``$``.
+    """
+    pad_ids = id_map.get(PAD, [0])
+    bos_ids = id_map.get(BOS)
+    eos_ids = id_map.get(eos_token, id_map.get(EOS))
+
+    ids: list[int] = []
+    for phoneme_id in phoneme_ids:
+        ids.append(phoneme_id)
+        if phoneme_id not in pad_ids:
+            ids.extend(pad_ids)
+
+    if bos_ids:
+        ids = list(bos_ids) + [pad_ids[0]] + ids
+    if eos_ids:
+        ids = ids + list(eos_ids)
+    return ids
+
+
 def _pad_phoneme_ids(
     phoneme_ids: list[int],
     pad_id: int,
@@ -811,6 +936,9 @@ class PiperVoice:
         """
         text = strip_control_chars(text)
         sentences = self._split_sentences(text)
+        sentences = _merge_japanese_compound_markers(
+            self.config, text, sentences, language_id
+        )
         if not sentences:
             return []
         fn = self._phonemize_one_factory(language_id)
@@ -818,27 +946,47 @@ class PiperVoice:
         return _map_sentences(fn, sentences, parallelism)
 
     def phonemes_to_ids(self, phonemes: list[str]) -> list[int]:
-        """Phonemes to ids."""
+        """Phonemes to ids, in the layout the model was trained on (Issue #1068).
+
+        * multilingual / bilingual: ``BOS, PAD, (id, PAD)..., EOS``; an id
+          that is itself PAD (the pause ``_``) gets no extra PAD. EOS is
+          ``$``, except a Japanese question ending in ``?`` (``eos`` of the
+          :class:`~piper_plus.phonemize.multilingual.SentencePhonemes` that
+          :meth:`phonemize` returns), which ends with ``?`` as in
+          ``piper_train.preprocess``. A ``?`` in other languages is a
+          phoneme, followed by PAD and ``$``.
+        * openjtalk: ``BOS, id..., EOS`` with no PAD. A sentence-final
+          question marker (``?``, ``?!``, ``?.``, ``?~``) is the EOS.
+
+        A leading ``^`` and a trailing ``$`` in ``phonemes`` (the Japanese
+        G2P returns them) are that wrapper and are not added a second time.
+        """
         id_map = self.config.phoneme_id_map
-        ids: list[int] = list(id_map[BOS])
+        japanese_eos = getattr(phonemes, "eos", EOS)
+        body = list(phonemes)
+        if body and body[0] == BOS:
+            body = body[1:]
 
-        for phoneme in phonemes:
-            if phoneme not in id_map:
-                _LOGGER.warning("Missing phoneme from id map: %s", phoneme)
-                continue
+        if self.config.phoneme_type == PhonemeType.OPENJTALK:
+            ids = list(id_map[BOS]) + _lookup_phoneme_ids(body, id_map)
+            ends_with_eos = (
+                bool(body)
+                and body[-1] in _JA_SENTENCE_END_MARKERS
+                and body[-1] in id_map
+            )
+            if not ends_with_eos:
+                ids.extend(id_map[EOS])
+            return ids
 
-            ids.extend(id_map[phoneme])
-
-            # Bilingual and multilingual models use intersperse padding (PAD between phonemes).
-            if self.config.phoneme_type in (
-                PhonemeType.BILINGUAL,
-                PhonemeType.MULTILINGUAL,
-            ):
-                ids.extend(id_map[PAD])
-
-        ids.extend(id_map[EOS])
-
-        return ids
+        if body and body[-1] == EOS:
+            body = body[:-1]
+        # piper_train.preprocess looks the EOS up before the PUA mapping:
+        # "?!", "?." and "?~" are not keys of the id map, so those questions
+        # end with "$" there (the marker is dropped); only "?" is the EOS.
+        eos_token = _PUA_TO_TOKEN.get(japanese_eos, japanese_eos)
+        return _intersperse_phoneme_ids(
+            _lookup_phoneme_ids(body, id_map), id_map, eos_token
+        )
 
     def synthesize(
         self,
@@ -1022,6 +1170,9 @@ class PiperVoice:
         # ``G2P_first + ORT_first`` (Phase 2) — useful for streaming clients
         # that play audio as it arrives.
         sentences = self._split_sentences(text)
+        sentences = _merge_japanese_compound_markers(
+            self.config, text, sentences, language_id
+        )
         if not sentences:
             return
 
