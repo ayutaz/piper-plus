@@ -740,37 +740,8 @@ internal static partial class Program
                     List<TextOrPhonemes> testSegments = InlinePhonemeParser.Parse(textInput);
                     if (testSegments.Any(s => s.IsPhonemes))
                     {
-                        var allIds = new List<long>();
-                        for (int segIndex = 0; segIndex < testSegments.Count; segIndex++)
-                        {
-                            TextOrPhonemes seg = testSegments[segIndex];
-                            bool isFirst = segIndex == 0;
-                            bool isLast = segIndex == testSegments.Count - 1;
-
-                            long[] segIds;
-                            if (seg.IsPhonemes)
-                            {
-                                segIds = RawPhonemeParser.Parse(seg.Text, phonemeIdMap);
-                            }
-                            else
-                            {
-                                (long[]? ids, long[] _) = PhonemeEncoder.EncodeDirect(
-                                    phonemizer, seg.Text, phonemeIdMap);
-                                segIds = ids;
-                            }
-
-                            // Trim BOS from non-first segments, EOS from non-last segments
-                            // to avoid duplicated BOS/EOS at concatenation boundaries.
-                            int start = (!isFirst && segIds.Length > 0) ? 1 : 0;
-                            int end = (!isLast && segIds.Length > 0) ? segIds.Length - 1 : segIds.Length;
-
-                            for (int i = start; i < end; i++)
-                            {
-                                allIds.Add(segIds[i]);
-                            }
-                        }
-
-                        phonemeIdsLong = allIds.ToArray();
+                        (phonemeIdsLong, _) = InlinePhonemeAssembler.Encode(
+                            testSegments, phonemizer, phonemeIdMap);
                     }
                     else
                     {
@@ -1019,63 +990,9 @@ internal static partial class Program
                     List<TextOrPhonemes> inlineSegments = InlinePhonemeParser.Parse(textInput);
                     if (inlineSegments.Any(s => s.IsPhonemes))
                     {
-                        // Mixed mode: process each segment separately
-                        var allIds = new List<long>();
-                        var allProsody = new List<long>();
-                        bool hasAnyProsody = false;
-
-                        for (int segIndex = 0; segIndex < inlineSegments.Count; segIndex++)
-                        {
-                            TextOrPhonemes seg = inlineSegments[segIndex];
-                            bool isFirst = segIndex == 0;
-                            bool isLast = segIndex == inlineSegments.Count - 1;
-
-                            long[] segIds;
-                            long[]? segProsody = null;
-
-                            if (seg.IsPhonemes)
-                            {
-                                // Direct phoneme input — parse like --raw-phonemes
-                                segIds = RawPhonemeParser.Parse(seg.Text, phonemeIdMap);
-                            }
-                            else
-                            {
-                                // Normal text — phonemize
-                                (long[]? ids, long[]? prosody) = PhonemeEncoder.EncodeDirect(
-                                    phonemizer, seg.Text, phonemeIdMap);
-                                segIds = ids;
-                                segProsody = prosody;
-                                if (prosody != null)
-                                {
-                                    hasAnyProsody = true;
-                                }
-                            }
-
-                            // Trim BOS from non-first segments, EOS from non-last segments
-                            // to avoid duplicated BOS/EOS at concatenation boundaries.
-                            int start = (!isFirst && segIds.Length > 0) ? 1 : 0;
-                            int end = (!isLast && segIds.Length > 0) ? segIds.Length - 1 : segIds.Length;
-
-                            for (int i = start; i < end; i++)
-                            {
-                                allIds.Add(segIds[i]);
-                                if (segProsody != null && (i * 3) + 2 < segProsody.Length)
-                                {
-                                    allProsody.Add(segProsody[i * 3]);
-                                    allProsody.Add(segProsody[(i * 3) + 1]);
-                                    allProsody.Add(segProsody[(i * 3) + 2]);
-                                }
-                                else
-                                {
-                                    allProsody.Add(0);
-                                    allProsody.Add(0);
-                                    allProsody.Add(0);
-                                }
-                            }
-                        }
-
-                        phonemeIdsLong = allIds.ToArray();
-                        prosodyFlat = hasAnyProsody ? allProsody.ToArray() : null;
+                        // Mixed mode: text and [[ ]] segments joined into one utterance
+                        (phonemeIdsLong, prosodyFlat) = InlinePhonemeAssembler.Encode(
+                            inlineSegments, phonemizer, phonemeIdMap);
 
                         LogDebug(debug, quiet,
                             $"Inline phoneme mode: {inlineSegments.Count} segments");
@@ -1173,8 +1090,8 @@ internal static partial class Program
                                         && !string.Equals(sentenceWrapped, sentenceText, StringComparison.Ordinal);
 
                                     (long[]? sentencePhonemeIds, long[]? sentenceProsody) =
-                                        PhonemeEncoder.EncodeDirect(
-                                            phonemizer, sentenceText, phonemeIdMap);
+                                        InlinePhonemeAssembler.EncodeText(
+                                            sentenceText, phonemizer, phonemeIdMap);
 
                                     if (!model.HasProsody)
                                     {
