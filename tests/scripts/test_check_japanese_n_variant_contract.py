@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import sys
 from pathlib import Path
 
@@ -32,3 +33,38 @@ def test_rust_n_variant_branch_drift_is_detected(tmp_path, capsys):
     assert actual.get("N_n") != expected
     assert actual.get("N_uvular") != expected
     capsys.readouterr()
+
+
+def test_missing_trigger_declaration_fails_closed(monkeypatch, capsys):
+    contract = copy.deepcopy(gate.load_contract())
+    del contract["rules"]["N_n"]["trigger_phonemes"]
+    monkeypatch.setattr(gate, "load_contract", lambda: contract)
+    monkeypatch.setattr(sys, "argv", ["check_japanese_n_variant_contract"])
+
+    assert gate.main() == 1
+    assert "rules.N_n" in capsys.readouterr().err
+
+
+def test_empty_and_duplicate_trigger_lists_fail_closed(monkeypatch, capsys):
+    contract = copy.deepcopy(gate.load_contract())
+    contract["rules"]["N_m"]["trigger_phonemes"] = []
+    contract["rules"]["N_ng"]["trigger_phonemes"] = ["k", "k"]
+    contract["rule_sources"]["cpp"] = ""
+    monkeypatch.setattr(gate, "load_contract", lambda: contract)
+    monkeypatch.setattr(sys, "argv", ["check_japanese_n_variant_contract"])
+
+    assert gate.main() == 1
+    output = capsys.readouterr().err
+    assert "N_m" in output
+    assert "N_ng" in output
+    assert "rule_sources" in output
+
+
+def test_missing_rule_source_fails_closed(monkeypatch, capsys):
+    contract = copy.deepcopy(gate.load_contract())
+    del contract["rule_sources"]["wasm"]
+    monkeypatch.setattr(gate, "load_contract", lambda: contract)
+    monkeypatch.setattr(sys, "argv", ["check_japanese_n_variant_contract"])
+
+    assert gate.main() == 1
+    assert "[rule_sources].wasm" in capsys.readouterr().err

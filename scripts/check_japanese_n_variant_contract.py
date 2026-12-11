@@ -44,11 +44,77 @@ force_utf8_output()
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = REPO_ROOT / "docs/spec/japanese-n-variant-contract.toml"
+EXPECTED_VARIANTS = ("N_m", "N_n", "N_ng", "N_uvular")
+REQUIRED_RULE_SOURCES = (
+    "python_runtime",
+    "rust",
+    "rust_core",
+    "csharp",
+    "go",
+    "cpp",
+    "wasm",
+)
+EXPLICIT_TRIGGER_VARIANTS = ("N_m", "N_n", "N_ng")
 
 
 def load_contract() -> dict:
     with CONTRACT.open("rb") as fh:
         return tomllib.load(fh)
+
+
+def validate_contract_schema(contract: dict) -> list[str]:
+    """Reject missing rule declarations before any gate lookup can default."""
+    errors: list[str] = []
+    variants_section = contract.get("variants")
+    variants = variants_section.get("all") if isinstance(variants_section, dict) else None
+    if variants != list(EXPECTED_VARIANTS):
+        errors.append(
+            "[variants].all must list exactly "
+            f"{list(EXPECTED_VARIANTS)} in contract order"
+        )
+
+    rules = contract.get("rules")
+    if not isinstance(rules, dict):
+        errors.append("[rules.*] declarations are missing")
+    else:
+        for variant in EXPECTED_VARIANTS:
+            rule = rules.get(variant)
+            if not isinstance(rule, dict):
+                errors.append(f"[rules.{variant}] declaration is missing")
+                continue
+            trigger_phonemes = rule.get("trigger_phonemes")
+            if not isinstance(trigger_phonemes, list):
+                errors.append(
+                    f"[rules.{variant}].trigger_phonemes must be a list"
+                )
+                continue
+            if variant in EXPLICIT_TRIGGER_VARIANTS and not trigger_phonemes:
+                errors.append(
+                    f"[rules.{variant}].trigger_phonemes must be non-empty"
+                )
+            if len(set(trigger_phonemes)) != len(trigger_phonemes):
+                errors.append(
+                    f"[rules.{variant}].trigger_phonemes must contain distinct values"
+                )
+            if any(
+                not isinstance(phoneme, str) or not phoneme.strip()
+                for phoneme in trigger_phonemes
+            ):
+                errors.append(
+                    f"[rules.{variant}].trigger_phonemes contains an invalid value"
+                )
+
+    rule_sources = contract.get("rule_sources")
+    if not isinstance(rule_sources, dict):
+        errors.append("[rule_sources] declarations are missing")
+    else:
+        for runtime_label in REQUIRED_RULE_SOURCES:
+            path = rule_sources.get(runtime_label)
+            if not isinstance(path, str) or not path.strip():
+                errors.append(
+                    f"[rule_sources].{runtime_label} must be a non-empty path"
+                )
+    return errors
 
 
 def extract_python_trigger_phonemes(py_src: str) -> dict[str, list[str]]:
@@ -250,6 +316,12 @@ def main() -> int:
     args = parser.parse_args()
 
     contract = load_contract()
+    schema_errors = validate_contract_schema(contract)
+    if schema_errors:
+        print("Japanese N-variant contract schema drift:", file=sys.stderr)
+        for line in schema_errors:
+            print(f"  {line}", file=sys.stderr)
+        return 1
     variants: list[str] = contract["variants"]["all"]
     rules = contract["rules"]
     runtime_sources = contract["runtime_sources"]
