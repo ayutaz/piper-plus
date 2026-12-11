@@ -25,7 +25,7 @@ dependencies = [
     "pytorch-lightning>=2.6.5",
     "librosa>=0.11.0",
     "cython>=3.2.9",
-    "pyopenjtalk-plus>=0.4",
+    "pyopenjtalk-plus>=0.4.1.post9",
     "wandb>=0.28.1",
     # transformers 5 は hidden_states を層の hook で集めるため、学習時の layerdrop で
     # 飛んだ層が抜け、WavLMDiscriminator の use_layers がずれる (4.x は飛んだ層も
@@ -49,7 +49,7 @@ inference = [
     "piper-plus[cpu]",
     "onnxruntime>=1.28.0",
     "soundfile>=0.14.0",
-    "pyopenjtalk-plus",
+    "pyopenjtalk-plus>=0.4.1.post9",
     "inflect>=0.3.1",
     "nltk>=3.10.4",
     "joblib>=1.5.0",
@@ -64,7 +64,7 @@ inference-gpu = [
     # bump lands in a dedicated follow-up PR.
     "onnxruntime-gpu>=1.20.1,<1.26",
     "soundfile>=0.14.0",
-    "pyopenjtalk-plus",
+    "pyopenjtalk-plus>=0.4.1.post9",
     "inflect>=0.3.1",
     "nltk>=3.10.4",
     "joblib>=1.5.0",
@@ -93,7 +93,7 @@ train = [
     "transformers>=4.50.0,<5",
     "onnx>=1.22.0",
     "onnxruntime>=1.28.0",
-    "pyopenjtalk-plus",
+    "pyopenjtalk-plus>=0.4.1.post9",
     "mecab-python3>=1.0",
     "unidic-lite>=1.0",
     "inflect>=0.3.1",

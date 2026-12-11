@@ -13,6 +13,12 @@ on:
       - 'src/python_run/**'
       - 'pyproject.toml'
       - 'uv.lock'
+      - 'src/python/g2p/uv.lock'
+      - 'environments/webui/uv.lock'
+      - 'docs/spec/dictionary-versions.toml'
+      - 'scripts/read_pyopenjtalk_locked_version.py'
+      - 'scripts/check_pyopenjtalk_post9_sync.py'
+      - 'tests/scripts/test_check_pyopenjtalk_post9_sync.py'
       - 'test/**'
       - 'tools/benchmark/**'
       - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
@@ -71,6 +77,12 @@ on:
       - 'src/python_run/**'
       - 'pyproject.toml'
       - 'uv.lock'
+      - 'src/python/g2p/uv.lock'
+      - 'environments/webui/uv.lock'
+      - 'docs/spec/dictionary-versions.toml'
+      - 'scripts/read_pyopenjtalk_locked_version.py'
+      - 'scripts/check_pyopenjtalk_post9_sync.py'
+      - 'tests/scripts/test_check_pyopenjtalk_post9_sync.py'
       - 'test/**'
       - 'tools/benchmark/**'
       - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
@@ -155,6 +167,21 @@ jobs:
       with:
         python-version: ${{ matrix.python-version }}
 
+    - name: Read locked OpenJTalk version (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $version = python scripts/read_pyopenjtalk_locked_version.py
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        "OPENJTALK_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+    - name: Read locked OpenJTalk version (Unix)
+      if: runner.os != 'Windows'
+      shell: bash
+      run: |
+        version="$(python scripts/read_pyopenjtalk_locked_version.py)"
+        echo "OPENJTALK_VERSION=$version" >> "$GITHUB_ENV"
+
     - name: Record skipped tests
       # Every pytest run below loads scripts/pytest_plugins/piper_plus_skip_log.py,
       # which appends each skipped test to PIPER_PLUS_SKIP_LOG. The last step
@@ -193,6 +220,7 @@ jobs:
         # becoming a collection-time skip. Other heavyweight training files
         # remain explicitly ignored below.
         uv pip install --system `
+          "pyopenjtalk-plus==$env:OPENJTALK_VERSION" `
           -e "g2p[all]" -e ".[test,inference]" `
           "pytorch-lightning>=2.4.0" "torchmetrics>=1.9.0" `
           "tensorboard>=2.21.0" "librosa>=0.11.0" "soundfile>=0.12" `
@@ -207,7 +235,8 @@ jobs:
         python -m pip install --upgrade pip
         pip install --no-cache-dir uv
         cd src/python
-        uv pip install --system -e "g2p[all]" -e ".[test,train]"
+        # Keep the implicit OpenJTalk dependency aligned with the frozen post9 locks.
+        uv pip install --system "pyopenjtalk-plus==${OPENJTALK_VERSION}" -e "g2p[all]" -e ".[test,train]"
         # pyworld for the `preprocess --extract-f0` test
         # (test_preprocess_failures.py), which the skip gate would otherwise
         # fail on. pyworld 0.3.5, the last release with a Linux / macOS
@@ -349,9 +378,20 @@ jobs:
     # ---------------------------------------------------------------
     # Runtime package tests (src/python_run — PyPI piper-plus)
     # ---------------------------------------------------------------
-    - name: Install runtime package dependencies
+    - name: Install runtime package dependencies (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
       run: |
-        pip install pyopenjtalk-plus inflect "nltk>=3.10.4" "joblib>=1.5.0" pypinyin
+        pip install "pyopenjtalk-plus==$env:OPENJTALK_VERSION" inflect "nltk>=3.10.4" "joblib>=1.5.0" pypinyin
+        pip install fastapi 'uvicorn[standard]' httpx
+        pip install pytest-asyncio
+        pip install 'pytest-rerunfailures>=14.0'
+        python -c "import nltk; nltk.download('averaged_perceptron_tagger_eng', quiet=True); nltk.download('cmudict', quiet=True)"
+
+    - name: Install runtime package dependencies (Unix)
+      if: runner.os != 'Windows'
+      run: |
+        pip install "pyopenjtalk-plus==${OPENJTALK_VERSION}" inflect "nltk>=3.10.4" "joblib>=1.5.0" pypinyin
         # HTTP サーバー (FastAPI) のテストに必要な依存。バージョン制約は src/python_run/setup.py の [http] extras で一元管理。
         pip install fastapi 'uvicorn[standard]' httpx
         pip install pytest-asyncio  # NEW: 既存の test_http_* tests で asyncio_mode=auto を使う

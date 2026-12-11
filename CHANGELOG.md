@@ -115,6 +115,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI (HF Space pre-upload parity, #1138): PR and dev deploy checks now call the same `scripts/prepare_hf_space_bundle.py`, which copies the model, sidecar config, vendored source, and deterministic `MODEL_CARD.md` / `LICENSE_ATTRIBUTIONS.md` before import validation. The shared inputs are included in both workflows' triggers, and the PR no longer skips the ONNX artifact or metadata generation.
 
 - CI (optional CircleCI PR merge-ref foundation): add a default-off, fail-closed verifier for a future protected GitHub-App run. It validates same-repository PR base/head/merge SHAs, merge parents/tree, and `refs/pull/<N>/merge` before checkout; legacy OAuth provenance and fork PRs are rejected. No run or required-status integration is enabled.
+- Python Japanese G2P/runtime (#1075): pin the Python metadata, runtime
+  requirements, HF Space requirements, and CI installs to
+  `pyopenjtalk-plus==0.4.1.post9`. Both canonical Japanese paths pass
+  `predict_nani=False`, disabling only the optional ONNX-based 「何」 reading
+  predictor while leaving ONNX TTS inference unchanged; legacy upstream
+  pyopenjtalk call signatures remain supported.
 - CI trigger coverage (#1112): Rust model-catalog tests, Python contract/golden
   fixtures, the WASM reusable workflow, ARMv7 retry action, and the shared
   ONNX Runtime/golden/release helper inputs now appear in the path filters of
