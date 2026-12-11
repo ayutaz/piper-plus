@@ -26,16 +26,14 @@
 - name: breaking
   color: "D93F0B"
   description: >-
-    PR introduces a user-visible breaking change. Triggers Migration Guide Lint
-    enforcement on top of paths-based detection.
+    User-visible breaking change; migration guide lint applies.
 
 # --- Dependabot (.github/dependabot.yml, all 11 ecosystems) -----------------
 
 - name: dependencies
   color: "0366D6"
   description: >-
-    Dependency update. Applied by Dependabot to every ecosystem PR, and used by
-    actions/stale as a PR staleness exemption.
+    Dependabot dependency update; exempts the PR from stale auto-close.
 
 - name: automated
   color: "EDEDED"
@@ -48,8 +46,7 @@
 - name: stale
   color: "EDEDED"
   description: >-
-    No activity for 90 days. Auto-closed 7 days later unless the issue or PR
-    sees a comment, a push, or an exemption label.
+    Inactive for 90 days; auto-closed after 7 more unless exempt.
 
 - name: auto-closed
   color: "EDEDED"
@@ -63,8 +60,7 @@
 - name: blocked
   color: "D93F0B"
   description: >-
-    Waiting on something outside this repository (upstream fix, external
-    review, hardware). Exempt from stale auto-close.
+    Waiting on upstream, external review, or hardware; stale-exempt.
 
 - name: wip
   color: "FEF2C0"
@@ -74,8 +70,7 @@
 - name: security
   color: "B60205"
   description: >-
-    Security-relevant issue or PR. Exempt from stale auto-close and routed by
-    security-issue-routing.yml.
+    Security issue or PR; stale-exempt and routed for review.
 
 - name: roadmap
   color: "0E8A16"
@@ -85,9 +80,7 @@
 - name: help wanted
   color: "008672"
   description: >-
-    Extra attention is needed. Exempt from stale auto-close.
-    Note the space — GitHub label names are space- and case-sensitive, and
-    `help-wanted` is a different (nonexistent) label.
+    Maintainer attention needed; stale-exempt. The name contains a space.
 
 # --- security-issue-routing.yml --------------------------------------------
 

@@ -301,6 +301,73 @@ def strip_orig_mod(state_dict: dict) -> tuple[dict, int]:
     return cleaned, n_stripped
 
 
+def canonical_state_key(key: str) -> str:
+    """Drop every ``_orig_mod`` segment ``torch.compile`` puts in a key.
+
+    Unlike :func:`strip_orig_mod`, this also handles a key that *starts* with
+    ``_orig_mod.`` — what a compiled sub-module's own ``state_dict()`` returns.
+    """
+    if "_orig_mod" not in key:
+        return key
+    return ".".join(part for part in key.split(".") if part != "_orig_mod")
+
+
+def canonical_state_dict(state_dict: dict) -> dict:
+    """``state_dict`` with every key passed through :func:`canonical_state_key`."""
+    return {canonical_state_key(k): v for k, v in state_dict.items()}
+
+
+def align_state_dict_keys(saved_sd: dict, model_keys) -> dict:
+    """Rename *saved_sd*'s keys to the spelling *model_keys* uses.
+
+    A key is matched on its :func:`canonical_state_key` form, so the
+    ``_orig_mod`` segment may be present on either side, both, or neither.
+    Keys with no counterpart in the model are passed through unchanged (they
+    stay "unexpected" for the caller's load). The input is not mutated.
+    """
+    by_canonical = {canonical_state_key(k): k for k in model_keys}
+    return {by_canonical.get(canonical_state_key(k), k): v for k, v in saved_sd.items()}
+
+
+def load_state_dict_checked(
+    module: "torch.nn.Module",
+    saved_sd: dict,
+    *,
+    strict: bool = False,
+    source: "str | None" = None,
+):
+    """``module.load_state_dict`` that refuses to load nothing (issue #1030).
+
+    Keys are aligned with :func:`align_state_dict_keys` first, so a module
+    wrapped by ``torch.compile`` and a checkpoint saved with or without it
+    still line up. If not a single key of *saved_sd* names a key of *module*,
+    ``strict=False`` would report success while leaving every weight at its
+    random initial value; this raises instead.
+
+    Returns what ``load_state_dict`` returns (``missing_keys``,
+    ``unexpected_keys``).
+    """
+    model_keys = set(module.state_dict().keys())
+    aligned = align_state_dict_keys(saved_sd, model_keys)
+    matched = sum(1 for k in aligned if k in model_keys)
+    if matched == 0:
+        sample_saved = sorted(saved_sd)[:3]
+        sample_model = sorted(model_keys)[:3]
+        raise RuntimeError(
+            f"Checkpoint {source or '<state_dict>'}: no key matches the model, so "
+            "no weight would be loaded and training would start from random "
+            f"values. Checkpoint keys (first 3): {sample_saved}; model keys "
+            f"(first 3): {sample_model}."
+        )
+    _LOGGER.info(
+        "Loading %d of %d checkpoint tensor(s) into a model with %d key(s).",
+        matched,
+        len(saved_sd),
+        len(model_keys),
+    )
+    return module.load_state_dict(aligned, strict=strict)
+
+
 def _is_prefilm_cond(saved: "torch.Tensor", target: "torch.Tensor") -> bool:
     """Whether *saved* is the pre-FiLM half-width counterpart of *target*."""
     if not (torch.is_tensor(saved) and torch.is_tensor(target)):
