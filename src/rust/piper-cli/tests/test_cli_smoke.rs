@@ -151,6 +151,17 @@ fn invalid_phoneme_silence_format_fails() {
         .failure();
 }
 
+#[test]
+fn rejects_phoneme_silence_with_timing_before_model_load() {
+    cli()
+        .args(["--phoneme-silence", "_ 0.1", "--timing", "json"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "--phoneme-silence cannot be combined with --timing",
+        ));
+}
+
 // ---------------------------------------------------------------------------
 // JSONL phoneme_ids 入力経路の contract test (PR #511 Phase 2 で 6 runtime
 // parity gate に Rust を組み込んだ際、 Rust 単独の E2E test が欠落していた

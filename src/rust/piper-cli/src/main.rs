@@ -229,6 +229,12 @@ fn print_model_notice_once(inputs: &[&str]) {
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
+    if !cli.phoneme_silence.is_empty() && cli.timing.is_some() {
+        anyhow::bail!(
+            "--phoneme-silence cannot be combined with --timing; segmented synthesis has no aligned timing output"
+        );
+    }
+
     // Apply environment variable defaults
     let model_arg = cli.model.clone().or_else(|| {
         std::env::var("PIPER_PLUS_DEFAULT_MODEL")

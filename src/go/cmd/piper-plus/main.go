@@ -191,6 +191,10 @@ func resolveStdinMode(hasText, hasBatch, jsonInputFlag, stdinPiped bool) (bool, 
 }
 
 func runSynthesize(cmd *cobra.Command, args []string) error {
+	if len(phonemeSilence) > 0 && timingOutput != "" {
+		return fmt.Errorf("--phoneme-silence cannot be combined with --output-timing: segmented synthesis has no aligned timing output")
+	}
+
 	// --version: print version and exit immediately.
 	if showVersion {
 		_, err := fmt.Fprintln(cmd.OutOrStdout(), versionLine())
