@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import sys
 import types
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -31,14 +32,49 @@ import pytest
 pytest.importorskip("pyopenjtalk", reason="pyopenjtalk required for Japanese G2P")
 pytest.importorskip("pypinyin", reason="pypinyin required for Chinese G2P")
 
-from piper_plus_g2p.encode.encoder import PiperEncoder  # noqa: E402
-from piper_plus_g2p.multilingual import MultilingualPhonemizer  # noqa: E402
-from piper_train.tools.prepare_multilingual_dataset import (  # noqa: E402
-    _post_process_ids,
-)
-
-
 REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+_PACKAGE_PREFIXES = ("piper_plus", "piper_plus_g2p", "piper_train")
+
+
+@contextmanager
+def _checkout_imports():
+    """Import source packages from this checkout without leaking state."""
+    saved_path = sys.path[:]
+    saved_modules = {
+        name: module
+        for name, module in sys.modules.items()
+        if name in _PACKAGE_PREFIXES
+        or any(name.startswith(f"{prefix}.") for prefix in _PACKAGE_PREFIXES)
+    }
+    for name in list(saved_modules):
+        sys.modules.pop(name, None)
+    sys.path[:0] = [
+        str(REPO_ROOT / "src/python_run"),
+        str(REPO_ROOT / "src/python"),
+        str(REPO_ROOT / "src/python/g2p"),
+    ]
+    try:
+        yield
+    finally:
+        sys.path[:] = saved_path
+        for name in list(sys.modules):
+            if name in _PACKAGE_PREFIXES or any(
+                name.startswith(f"{prefix}.") for prefix in _PACKAGE_PREFIXES
+            ):
+                sys.modules.pop(name, None)
+        sys.modules.update(saved_modules)
+
+
+with _checkout_imports():
+    from piper_plus_g2p.encode.encoder import PiperEncoder  # noqa: E402
+    from piper_plus_g2p.multilingual import MultilingualPhonemizer  # noqa: E402
+    from piper_train.tools.prepare_multilingual_dataset import (  # noqa: E402
+        _post_process_ids,
+    )
+
+
 GOLDEN = REPO_ROOT / "tests" / "fixtures" / "preprocess" / "legacy_paths_golden.json"
 PARITY_FIXTURE = (
     REPO_ROOT / "tests" / "fixtures" / "audio-corpus" / "parity" / "deterministic_phoneme_ids.jsonl"
@@ -95,34 +131,33 @@ def runtime():
     the previous entries are restored afterwards.
     """
 
-    def is_runtime(name: str) -> bool:
-        return name == "piper_plus" or name.startswith("piper_plus.")
-
-    saved = {n: m for n, m in sys.modules.items() if is_runtime(n)}
-    real = isinstance(saved.get("piper_plus"), types.ModuleType) and hasattr(
-        saved["piper_plus"], "__path__"
-    )
-    if not real:
-        for name in saved:
-            del sys.modules[name]
-    try:
-        try:
-            from piper_plus.config import PiperConfig  # noqa: PLC0415
-            from piper_plus.voice import PiperVoice  # noqa: PLC0415
-        except ImportError:
-            sys.path.insert(0, str(REPO_ROOT / "src" / "python_run"))
-            from piper_plus.config import PiperConfig  # noqa: PLC0415
-            from piper_plus.voice import PiperVoice  # noqa: PLC0415
+    with _checkout_imports():
+        from piper_plus.config import PiperConfig  # noqa: PLC0415
+        from piper_plus.voice import PiperVoice  # noqa: PLC0415
 
         def build(config: dict):
             return PiperVoice(session=None, config=PiperConfig.from_dict(config))  # type: ignore[arg-type]
 
         yield build
+
+
+@pytest.mark.unit
+def test_checkout_import_context_replaces_preloaded_runtime_without_leaking():
+    fake = types.ModuleType("piper_plus")
+    fake.__path__ = ["/wrong/checkout"]
+    before_path = sys.path[:]
+    sys.modules["piper_plus"] = fake
+    try:
+        with _checkout_imports():
+            import piper_plus.voice as voice_module
+
+            assert Path(voice_module.__file__).is_relative_to(
+                REPO_ROOT / "src/python_run"
+            )
+        assert sys.path == before_path
+        assert sys.modules["piper_plus"] is fake
     finally:
-        if not real:
-            for name in [n for n in sys.modules if is_runtime(n)]:
-                del sys.modules[name]
-            sys.modules.update(saved)
+        sys.modules.pop("piper_plus", None)
 
 
 def _raw_ids(phonemes: list[str], id_map: dict[str, list[int]]) -> list[int]:
