@@ -115,6 +115,7 @@ on:
       - Test Multilingual TTS
       - Test WebAssembly
       - Training Smoke
+      - Training package (piper-train wheel)
       - Trivy Container Scan
       - Tsukuyomi Publication Preparation
       - WASM Build
