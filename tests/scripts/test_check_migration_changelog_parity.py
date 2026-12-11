@@ -33,6 +33,21 @@ def test_generic_words_do_not_cover_a_breaking_item():
     assert gate.check_item_covered(item, "piper-plus flag was removed") == (False, [])
 
 
+def test_literal_removed_audio_format_flag_requires_migration_keyword():
+    gate = _load_module()
+    item = gate.BreakingItem(
+        version="2.0.0",
+        raw="`--audio-format-xyz` flag of piper-plus was removed",
+        kind="bullet",
+        line_no=1,
+        keywords=["--audio-format-xyz"],
+    )
+    assert gate.check_item_covered(item, "piper-plus changed its output format") == (
+        False,
+        [],
+    )
+
+
 def test_migration_doc_link_is_not_the_primary_keyword():
     gate = _load_module()
     keywords = gate.extract_keywords(

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import ast
 from pathlib import Path
+
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -66,4 +69,55 @@ def test_removed_allowlist_flag_is_not_accepted(tmp_path: Path):
 def test_missing_template_section_or_fence_is_a_failure(tmp_path: Path):
     module = _load_module()
     _configure(module, tmp_path, 'parser.add_argument("--epochs")\n', "# Notes\n")
+    assert module.main() == 1
+
+
+def _remove_real_argument(source: str, flag: str) -> str:
+    """Remove one real ``parser.add_argument('--flag', ...)`` call from a copy."""
+    tree = ast.parse(source)
+    lines = source.splitlines(keepends=True)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        if node.func.attr != "add_argument" or not node.args:
+            continue
+        first = node.args[0]
+        if isinstance(first, ast.Constant) and first.value == f"--{flag}":
+            start = node.lineno - 1
+            end = node.end_lineno
+            return "".join(lines[:start] + lines[end:])
+    raise AssertionError(f"real source has no --{flag} declaration")
+
+
+@pytest.mark.parametrize("flag", ["precision", "devices", "max_epochs"])
+def test_real_training_source_copy_missing_each_required_flag_fails(
+    tmp_path: Path, flag: str
+):
+    """Reproduce each historical AST-deletion RED without editing source."""
+    module = _load_module()
+    main_source = (ROOT / "src/python/piper_train/__main__.py").read_text(
+        encoding="utf-8"
+    )
+    lightning_source = (ROOT / "src/python/piper_train/vits/lightning.py").read_text(
+        encoding="utf-8"
+    )
+    main_copy = tmp_path / "__main__.py"
+    lightning_copy = tmp_path / "lightning.py"
+    main_copy.write_text(_remove_real_argument(main_source, flag), encoding="utf-8")
+    lightning_copy.write_text(lightning_source, encoding="utf-8")
+    module.SOURCE_FILES = [main_copy, lightning_copy]
+    module.CLAUDE_MD = ROOT / "CLAUDE.md"
+
+    assert module.main() == 1
+
+
+def test_localized_template_headings_are_rejected(tmp_path: Path):
+    module = _load_module()
+    _configure(
+        module,
+        tmp_path,
+        'parser.add_argument("--epochs")\n',
+        "### テンプレート A\n\n```bash\npython -m train --epochs 1\n```\n\n"
+        "### テンプレート B\n\n```bash\npython -m train --epochs 1\n```\n",
+    )
     assert module.main() == 1
