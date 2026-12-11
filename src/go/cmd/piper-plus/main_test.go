@@ -23,12 +23,26 @@ func TestRootCmd_BasicMetadata(t *testing.T) {
 // TestRootCmd_HelpRunsCleanly invokes --help via the cobra entry point and
 // checks the output contains expected sections.
 func TestRootCmd_HelpRunsCleanly(t *testing.T) {
+	rootCmd.InitDefaultHelpFlag()
+	helpFlag := rootCmd.Flags().Lookup("help")
+	var helpValue string
+	var helpChanged bool
+	if helpFlag != nil {
+		helpValue = helpFlag.Value.String()
+		helpChanged = helpFlag.Changed
+	}
 	var buf bytes.Buffer
 	rootCmd.SetOut(&buf)
 	rootCmd.SetErr(&buf)
 	rootCmd.SetArgs([]string{"--help"})
 	t.Cleanup(func() {
 		rootCmd.SetArgs(nil)
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		if helpFlag != nil {
+			_ = helpFlag.Value.Set(helpValue)
+			helpFlag.Changed = helpChanged
+		}
 	})
 
 	if err := rootCmd.Execute(); err != nil {
