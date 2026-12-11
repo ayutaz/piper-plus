@@ -45,6 +45,7 @@ Exit codes:
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import sys
@@ -163,8 +164,11 @@ def _name_failures(
 
 STRUCTURED_MIRRORS = {
     "C++ piper_plus_voices.json",
+    "C++ embedded catalog",
+    "Python download.py",
     "Rust model_download.rs",
     "C# VoiceCatalog.cs",
+    "Go voice_catalog.go",
 }
 
 
@@ -177,6 +181,126 @@ def _source_blocks(text: str, marker: str) -> list[str]:
     ]
 
 
+def _identity_metadata_failures(
+    entry_key: str,
+    entry: dict,
+    mirror_label: str,
+    mirror_entry: dict,
+    *,
+    files: dict | list[str] | None,
+) -> list[str]:
+    """Compare fields that identify one catalog entry, not file-wide presence."""
+    failures: list[str] = []
+    expected_key = entry.get("key", entry_key)
+    if mirror_entry.get("key") != expected_key:
+        failures.append(f"  [{mirror_label}] {entry_key}: key is not identity-aligned")
+    if mirror_entry.get("name") != entry.get("name"):
+        failures.append(f"  [{mirror_label}] {entry_key}: name is not identity-aligned")
+    if mirror_entry.get("repo_id") != entry.get("repo_id"):
+        failures.append(f"  [{mirror_label}] {entry_key}: repo_id is not identity-aligned")
+    if "revision" in entry and mirror_entry.get("revision") != entry["revision"]:
+        failures.append(
+            f"  [{mirror_label}] {entry_key}: revision is not identity-aligned"
+        )
+    if set(mirror_entry.get("aliases", [])) != set(entry.get("aliases", [])):
+        failures.append(f"  [{mirror_label}] {entry_key}: aliases are not identity-aligned")
+
+    if isinstance(files, dict):
+        file_names = set(files)
+    elif isinstance(files, list):
+        file_names = set(files)
+    else:
+        file_names = set()
+    expected_files = {entry.get("onnx_file"), entry.get("config_file")} - {None}
+    if not expected_files.issubset(file_names):
+        failures.append(f"  [{mirror_label}] {entry_key}: files are not identity-aligned")
+    return failures
+
+
+def _json_catalog_from_text(text: str, marker: str | None = None) -> dict | None:
+    """Load a JSON object from a standalone file or a C++ raw string."""
+    payload = text
+    if marker is not None:
+        match = re.search(
+            rf"{re.escape(marker)}\s*=\s*R\"JSON\(\s*(.*?)\s*\)JSON\"",
+            text,
+            re.DOTALL,
+        )
+        if not match:
+            return None
+        payload = match.group(1)
+    try:
+        parsed = json.loads(payload)
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _python_voice_catalog(text: str) -> dict | None:
+    """Read the literal PIPER_PLUS_VOICES assignment without executing code."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return None
+    for node in tree.body:
+        value = None
+        targets: list[ast.expr] = []
+        if isinstance(node, ast.Assign):
+            value = node.value
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign):
+            value = node.value
+            targets = [node.target]
+        if value is None or not any(
+            isinstance(target, ast.Name) and target.id == "PIPER_PLUS_VOICES"
+            for target in targets
+        ):
+            continue
+        try:
+            parsed = ast.literal_eval(value)
+        except (ValueError, TypeError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
+    return None
+
+
+def _go_voice_catalog(text: str) -> dict[str, dict] | None:
+    """Parse the bounded embeddedCatalog initializer used by the Go runtime."""
+    start = text.find("var embeddedCatalog = []VoiceCatalogEntry{")
+    end = text.find("\n}\n\n// FindVoice", start)
+    if start < 0 or end < 0:
+        return None
+    body = text[start:end]
+    entries: dict[str, dict] = {}
+    block_re = re.compile(r"(?ms)^\t\{\n(?P<body>.*?)^\t\},$")
+    for match in block_re.finditer(body):
+        block = match.group("body")
+        key_match = re.search(r'(?m)^\s*Key:\s*"([^"]+)"', block)
+        if not key_match:
+            continue
+        aliases_match = re.search(
+            r"(?ms)^\s*Aliases:\s*\[\]string\{(?P<aliases>.*?)\}", block
+        )
+        entries[key_match.group(1)] = {
+            "key": key_match.group(1),
+            "name": _quoted_field(block, "Name"),
+            "repo_id": _quoted_field(block, "RepoID"),
+            "revision": _quoted_field(block, "Revision"),
+            "aliases": (
+                re.findall(r'"([^"]+)"', aliases_match.group("aliases"))
+                if aliases_match
+                else []
+            ),
+            "files": re.findall(r'RelativePath:\s*"([^"]+)"', block),
+        }
+    return entries
+
+
+def _quoted_field(block: str, field: str) -> str | None:
+    match = re.search(rf"\b{re.escape(field)}:\s*\"([^\"]*)\"", block)
+    return match.group(1) if match else None
+
+
 def _structured_identity_failures(
     entry_key: str, entry: dict, mirror_label: str, text: str
 ) -> list[str]:
@@ -187,21 +311,67 @@ def _structured_identity_failures(
     if not all(isinstance(value, str) and value for value in (repo, onnx, config)):
         return [f"  [{mirror_label}] {entry_key}: canonical identity is incomplete"]
 
-    if mirror_label == "C++ piper_plus_voices.json":
-        try:
-            catalog = json.loads(text)
-        except json.JSONDecodeError as exc:
-            return [f"  [{mirror_label}] {entry_key}: invalid JSON: {exc}"]
+    if mirror_label in {"C++ piper_plus_voices.json", "C++ embedded catalog"}:
+        catalog = _json_catalog_from_text(
+            text,
+            "PIPER_PLUS_CATALOG_JSON" if mirror_label == "C++ embedded catalog" else None,
+        )
+        if catalog is None:
+            return [f"  [{mirror_label}] {entry_key}: invalid catalog JSON"]
         mirror_entry = catalog.get(entry_key)
         if not isinstance(mirror_entry, dict):
             return [f"  [{mirror_label}] {entry_key}: identity key is missing"]
-        files = mirror_entry.get("files")
-        failures = []
-        if mirror_entry.get("repo") != repo:
-            failures.append(f"  [{mirror_label}] {entry_key}: repo_id is not identity-aligned")
-        if not isinstance(files, dict) or onnx not in files or config not in files:
-            failures.append(f"  [{mirror_label}] {entry_key}: file metadata is not identity-aligned")
-        return failures
+        normalized = {
+            "key": mirror_entry.get("key"),
+            "name": mirror_entry.get("name"),
+            "repo_id": mirror_entry.get("repo"),
+            "revision": mirror_entry.get("revision"),
+            "aliases": mirror_entry.get("aliases", []),
+        }
+        return _identity_metadata_failures(
+            entry_key,
+            entry,
+            mirror_label,
+            normalized,
+            files=mirror_entry.get("files"),
+        )
+
+    if mirror_label == "Python download.py":
+        catalog = _python_voice_catalog(text)
+        if catalog is None:
+            return [f"  [{mirror_label}] {entry_key}: PIPER_PLUS_VOICES is not a literal catalog"]
+        mirror_entry = catalog.get(entry_key)
+        if not isinstance(mirror_entry, dict):
+            return [f"  [{mirror_label}] {entry_key}: identity key is missing"]
+        normalized = {
+            "key": mirror_entry.get("key"),
+            "name": mirror_entry.get("name"),
+            "repo_id": mirror_entry.get("repo"),
+            "revision": mirror_entry.get("revision"),
+            "aliases": mirror_entry.get("aliases", []),
+        }
+        return _identity_metadata_failures(
+            entry_key,
+            entry,
+            mirror_label,
+            normalized,
+            files=mirror_entry.get("files"),
+        )
+
+    if mirror_label == "Go voice_catalog.go":
+        catalog = _go_voice_catalog(text)
+        if catalog is None:
+            return [f"  [{mirror_label}] {entry_key}: embeddedCatalog is not parseable"]
+        mirror_entry = catalog.get(entry_key)
+        if mirror_entry is None:
+            return [f"  [{mirror_label}] {entry_key}: identity key is missing"]
+        return _identity_metadata_failures(
+            entry_key,
+            entry,
+            mirror_label,
+            mirror_entry,
+            files=mirror_entry.get("files"),
+        )
 
     if mirror_label == "C# VoiceCatalog.cs":
         blocks = [
