@@ -50,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CLI contract (#1064): Rust `--phoneme-silence` now accepts the common
+  repeatable `PHONEME:SECONDS` form while retaining its legacy
+  `PHONEME SECONDS` syntax.
+
 - Spec tooling (#1129): regenerate `docs/spec/_implementation-map.auto.toml`
   from the deterministic implementation-map generator and add a read-only
   pre-commit freshness check, so stale spec-to-source references fail before
