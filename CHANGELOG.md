@@ -27,6 +27,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- CI threshold-review policy (#1119): assertion-removal warnings remain
+  non-failing, but reviewers must distinguish moved/consolidated assertions,
+  documented feature retirement, and genuine coverage loss. A 2026-12-11
+  first-parent audit of 969 commits found 20 warning commits; excluding
+  whole-file deletions left 15 retained-file commits, producing 27 warning
+  records across 22 unique commit/path pairs and 19 unique file paths, with
+  2 genuine losses and 13 supported by migration, consolidation, or retirement
+  evidence. The current tracked multilingual ONNX benchmark path is executable
+  again through the runtime's `wave.Wave_write` API, while the historical
+  prosody tuple assertion is covered by the current list-and-feature contract
+  tests rather than restored as a legacy API.
+
 - Remove leftover eSpeak NG references that no code path used (#993): `scripts/test_japanese_tts.py` no longer sets `ESPEAK_DATA_PATH` from a `share/espeak-ng-data` directory, the HF Space no longer probes for `espeak_phonemizer` (the `ESPEAK_AVAILABLE` flag was never read), and the unused `test/configs/multilingual_test_config.json` (upstream voices with `"phonemizer": "espeak"`) is deleted. Comments that described an eSpeak fallback now describe the JA phonemizer fallback the code actually has. Model config `"espeak"` compatibility keys are unchanged.
 
 - Correct comments and docs that still described eSpeak as current (#1012): `training-guide.md` no longer calls the config's `espeak` key required (only `preprocess` writes it and no runtime reads it), `PiperConfig.PhonemeType` (C#) no longer says it defaults to espeak, the `[espeak_ng]` entry of `docs/spec/dictionary-versions.toml` describes what `jp_phoneme_map.py` actually writes, the C# CLI comment on `--espeak_data` no longer claims the C++ CLI has that option, the commented-out upstream `Phonemizer` enum is deleted from `piper_train/vits/config.py`, and the dummy config in `scripts/test_cli_ux.py` uses `phoneme_type: "multilingual"`. Behavior, the `--espeak_data` no-op option, the C# public API and the model config `"espeak"` key are unchanged.
@@ -54,6 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI trigger coverage (#1053): Swedish LID matrix changes now start both the dedicated sync workflow and the CI filter. Benchmark baselines, SRT parity tests, Swift G2P sources, executable secret-path variants, and root `tests/` / `test/` files now start their corresponding pre-commit gates.
 - CI trigger coverage meta gates (#1053): workflow `paths:` are parsed with PyYAML across quoted, unquoted, and flow forms, `ROOT / "..."` inputs are resolved with AST, and each pre-commit `files:` alternative is checked against tracked files with explicit reasons for intentional zero-match paths.
 - CI trigger coverage declarations (#1053): `check_hf_space_gradio_sync.py` now declares its four static input files, and mirror TOML groups are expanded when a mirror gate is audited. Scoped exceptions document intentionally deploy-independent checks.
+- CI (`release-verify.yml`, Code Scanning #7828): workflow-run verification now starts from the protected verifier ref, validates the upstream publisher event against the repository tag or protected `dev` / `main` ref, and only then checks out the exact matching commit. Downstream registry and attestation checks continue using that validated SHA.
+- CI (`release-verify.yml`, Critical #7828): workflow-dispatch publisher runs now accept the immutable version tags used by Manual Release, Rust, CSharp, Kotlin G2P, and Shared Library workflows while continuing to reject untrusted branches, events, and SHA mismatches.
 - Spec tooling (#1129): regenerate `docs/spec/_implementation-map.auto.toml`
   from the deterministic implementation-map generator and add a read-only
   pre-commit freshness check, so stale spec-to-source references fail before
