@@ -356,7 +356,7 @@ cat test.jsonl | uv run python -m piper_train.infer_onnx --model <model.onnx> --
 |------|------|
 | 推論音声が「ピー」音 | DP 学習失敗。`--samples-per-speaker` を使う / `--disable_auto_lr_scaling` / `--base_lr 1e-4` |
 | GPU OOM | `NCCL_DEBUG=WARN NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1` / batch_size と samples_per_speaker を下げる / 異なる batch size からの resume を避ける |
-| 学習速度が遅い (Ada/Blackwell) | TF32 enabled 確認 (`torch.backends.cuda.matmul.allow_tf32 == True`、 DR-007 で default ON) / `--precision bf16-mixed` 使用 (Template default、 DR-008) / `--compile` 試行 (Triton 3.x autotune、 warm 後 +5-10%) / `nsys profile` で bottleneck 分析 |
+| 学習速度が遅い (Ada/Blackwell) | TF32 enabled 確認 (`torch.backends.cuda.matmul.allow_tf32 == True`、 DR-007 で default ON) / `--precision bf16-mixed` 使用 (Template default、 DR-008) / `--compile` 試行 (Triton 3.x autotune、 warm 後 +5-10%。 FT / resume との併用は #1030 修正後のみ可、 それ以前は重みが読み込まれない) / `nsys profile` で bottleneck 分析 |
 | 学習速度が遅い (T4、 VRAM 16GB) | VRAM 制約を確認、 batch_size 8-12 に絞る / `--no-wavlm` で VRAM 1-2GB 節約 / 6lang base 規模なら Ada 6000 / RTX 5090 移行検討 |
 | ゾンビ GPU プロセス | `nvidia-smi --query-compute-apps=pid,used_memory --format=csv` で残存 PID 確認、 `kill` で解放 |
 | ONNX 変換エラー | `CUDA_VISIBLE_DEVICES=""` で CPU モード |
@@ -397,7 +397,7 @@ cat test.jsonl | uv run python -m piper_train.infer_onnx --model <model.onnx> --
 | `/bump-deps` | ORT/openjtalk/ruff の cross-runtime canonical sync 更新 |
 | `/skill-health` | skill / hook 自身の health check (frontmatter / script 参照 / trigger 衝突) |
 
-pre-commit / pre-push gate は `.pre-commit-config.yaml` に集約 (122 hook、 うち id に `contract` を含む gate 20、 cross-language formatter 6 言語)。 各 hook の trigger 条件と既知パターンは [.claude/README.md](.claude/README.md) を参照。
+pre-commit / pre-push gate は `.pre-commit-config.yaml` に集約 (123 hook、 うち id に `contract` を含む gate 20、 cross-language formatter 6 言語)。 各 hook の trigger 条件と既知パターンは [.claude/README.md](.claude/README.md) を参照。
 
 ### CircleCI Linux pilot
 
