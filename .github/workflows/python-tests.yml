@@ -23,6 +23,10 @@ on:
       - 'tools/benchmark/**'
       - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
       - 'tests/fixtures/g2p/pt_dialect_parity.json'
+      - 'docs/spec/pt-dialect-contract.toml'
+      - 'docs/spec/phoneme-set-version.toml'
+      - 'tests/fixtures/preprocess/legacy_paths_golden.json'
+      - 'tests/fixtures/audio-corpus/parity/zero_shot_phoneme_ids.jsonl'
       # Read by src/python_run/tests/test_g2p_golden_parity.py.
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
       - 'tests/fixtures/g2p/known_divergences.json'
@@ -83,6 +87,10 @@ on:
       - 'tools/benchmark/**'
       - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
       - 'tests/fixtures/g2p/pt_dialect_parity.json'
+      - 'docs/spec/pt-dialect-contract.toml'
+      - 'docs/spec/phoneme-set-version.toml'
+      - 'tests/fixtures/preprocess/legacy_paths_golden.json'
+      - 'tests/fixtures/audio-corpus/parity/zero_shot_phoneme_ids.jsonl'
       # Read by src/python_run/tests/test_g2p_golden_parity.py.
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
       - 'tests/fixtures/g2p/known_divergences.json'
@@ -191,8 +199,8 @@ jobs:
     - name: Install system dependencies (Ubuntu)
       if: runner.os == 'Linux'
       run: |
-        sudo apt-get update
-        sudo apt-get install -y libsndfile1 sox build-essential
+        sudo apt-get -o Acquire::Retries=3 update
+        sudo apt-get -o Acquire::Retries=3 install -y libsndfile1 sox build-essential
 
     - name: Install system dependencies (macOS)
       if: runner.os == 'macOS'

@@ -60,8 +60,8 @@ jobs:
 
       - name: Install system dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libsndfile1
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y libsndfile1
 
       - name: Install runtime + g2p packages
         # 同期: python-tests.yml と同じ依存セット。ただし doctest は
