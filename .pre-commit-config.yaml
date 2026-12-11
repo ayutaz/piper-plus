@@ -1051,6 +1051,16 @@ repos:
         files: ^(docs/spec/.*\.toml|scripts/check_spec_meta\.py|scripts/migrate_spec_meta\.py)$
         pass_filenames: false
 
+      # The implementation map is generated from every spec path literal.
+      # Keep the committed reverse index fresh whenever a spec or the
+      # deterministic generator changes; --check never writes in a hook.
+      - id: spec-implementation-map-freshness
+        name: generated spec implementation map is current
+        entry: uv run --no-sync python scripts/build_spec_implementation_map.py --check
+        language: system
+        files: ^(docs/spec/.*\.toml|docs/spec/_implementation-map\.auto\.toml|scripts/build_spec_implementation_map\.py)$
+        pass_filenames: false
+
       # Version manifest sync gate (Wave 3, S-4 Release 自動化).
       # release-versions.toml の expected_prefix と各 manifest の実 version
       # を比較し、 9 polyglot manifest の drift を検出。 既存 CI workflow
