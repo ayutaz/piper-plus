@@ -43,7 +43,13 @@ def contract_opsets() -> tuple[int, int]:
     with CONTRACT.open("rb") as handle:
         spec = tomllib.load(handle)
     opset = spec["opset"]
-    return int(opset["main_tts_model"]), int(opset["speaker_encoder"])
+    values = (opset["main_tts_model"], opset["speaker_encoder"])
+    if any(
+        isinstance(value, bool) or not isinstance(value, int) or value <= 0
+        for value in values
+    ):
+        raise ValueError("contract opsets must be positive integer values")
+    return values
 
 
 def check_main_export_uses_constant(file_path: Path, label: str) -> list[str]:
@@ -67,6 +73,7 @@ def check_main_export_uses_constant(file_path: Path, label: str) -> list[str]:
     ]
     if not exports:
         return [f"[{label}] torch.onnx.export() call not found in {file_path}"]
+    errors: list[str] = []
     for call in exports:
         keyword = next(
             (item for item in call.keywords if item.arg == "opset_version"), None
@@ -76,8 +83,11 @@ def check_main_export_uses_constant(file_path: Path, label: str) -> list[str]:
             and isinstance(keyword.value, ast.Name)
             and keyword.value.id == "OPSET_VERSION"
         ):
-            return []
-    return [f"[{label}] torch.onnx.export() must pass opset_version=OPSET_VERSION"]
+            continue
+        errors.append(
+            f"[{label}] torch.onnx.export() must pass opset_version=OPSET_VERSION"
+        )
+    return errors
 
 
 def check_opset(file_path: Path, expected: int, label: str) -> list[str]:

@@ -119,6 +119,11 @@ def grep_mapping_default(path: Path, key: str) -> str | None:
             continue
         if node.func.attr != "get" or len(node.args) < 2:
             continue
+        if (
+            not isinstance(node.func.value, ast.Name)
+            or node.func.value.id != "inference"
+        ):
+            continue
         if not isinstance(node.args[0], ast.Constant) or node.args[0].value != key:
             continue
         default = node.args[1]
@@ -139,13 +144,21 @@ def grep_dataclass_default(path: Path, key: str) -> str | None:
         tree = ast.parse(path.read_text(encoding="utf-8"))
     except SyntaxError:
         return None
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.AnnAssign) or not isinstance(node.target, ast.Name):
+    for class_node in ast.walk(tree):
+        if (
+            not isinstance(class_node, ast.ClassDef)
+            or class_node.name != "InferenceConfig"
+        ):
             continue
-        if node.target.id != key or not isinstance(node.value, ast.Constant):
-            continue
-        if isinstance(node.value.value, (int, float)):
-            return str(float(node.value.value))
+        for node in ast.walk(class_node):
+            if not isinstance(node, ast.AnnAssign) or not isinstance(
+                node.target, ast.Name
+            ):
+                continue
+            if node.target.id != key or not isinstance(node.value, ast.Constant):
+                continue
+            if isinstance(node.value.value, (int, float)):
+                return str(float(node.value.value))
     return None
 
 

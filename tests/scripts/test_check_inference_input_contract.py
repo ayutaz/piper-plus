@@ -32,5 +32,8 @@ def test_config_and_inference_config_defaults_match_contract():
 def test_dataclass_default_drift_is_visible(tmp_path):
     mod = _module()
     path = tmp_path / "inference_config.py"
-    path.write_text("noise_scale: float = 0.9\n", encoding="utf-8")
+    path.write_text(
+        "class InferenceConfig:\n    noise_scale: float = 0.9\n",
+        encoding="utf-8",
+    )
     assert mod.grep_dataclass_default(path, "noise_scale") == "0.9"
