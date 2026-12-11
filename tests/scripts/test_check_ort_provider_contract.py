@@ -47,3 +47,28 @@ def test_observed_runtime_set_must_match_meta(gate):
     contract["implementation_status"]["observed"] = contract["implementation_status"]["observed"][:-1]
     errors = gate.validate_design_only_status(contract)
     assert any("runtimes must equal" in error for error in errors)
+
+
+def test_malformed_metadata_fails_closed_without_throwing(gate):
+    contract = _contract(gate)
+    contract["meta"] = ["not", "a", "table"]
+    errors = gate.validate_design_only_status(contract)
+    assert any("meta" in error for error in errors)
+
+
+def test_nested_apply_to_and_row_types_fail_closed(gate):
+    contract = _contract(gate)
+    contract["meta"]["applies_to"] = [["python"]]
+    contract["implementation_status"]["observed"][0]["status"] = ["observed"]
+    contract["implementation_status"]["observed"][0]["sources"] = ["../outside.py"]
+    errors = gate.validate_design_only_status(contract)
+    assert any("applies_to" in error for error in errors)
+    assert any("invalid status" in error for error in errors)
+    assert any("escapes repo" in error for error in errors)
+
+
+def test_target_matrix_must_resolve_to_selection_table(gate):
+    contract = _contract(gate)
+    contract["selection"] = "not a table"
+    errors = gate.validate_design_only_status(contract)
+    assert any("target_matrix" in error for error in errors)
