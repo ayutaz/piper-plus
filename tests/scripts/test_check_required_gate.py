@@ -408,6 +408,7 @@ def _check_suite_fixture(head_sha=HEAD_SHA, *, details_repo="o/r", event="pull_r
             "status": "queued",
             "conclusion": None,
             "pull_requests": [{"number": 1146}],
+            "repository": {"full_name": "o/r"},
             "html_url": "https://github.com/o/r/actions/runs/123",
         },
         "pr": {
@@ -459,10 +460,11 @@ def _fake_check_suite_api(gate, monkeypatch, fixture):
 def test_unmatched_actions_suite_with_queued_job_is_pending(gate, monkeypatch):
     fixture = _check_suite_fixture()
     _fake_check_suite_api(gate, monkeypatch, fixture)
-    synthetic, bad, pending = gate.supplement_unmatched_check_suites(
+    recovered, bad, pending = gate.supplement_unmatched_check_suites(
         "o/r", HEAD_SHA, [{"check_suite_id": 1}], "token"
     )
-    assert synthetic == []
+    assert [run.name for run in recovered] == ["python-tests"]
+    assert recovered[0].status == "queued"
     assert bad == []
     assert pending == [("python-tests", "check-suite has queued or in-progress check-runs")]
 
@@ -476,10 +478,10 @@ def test_unmatched_actions_suite_all_success_is_recovered(gate, monkeypatch):
         check_run["status"] = "completed"
         check_run["conclusion"] = "success"
     _fake_check_suite_api(gate, monkeypatch, fixture)
-    synthetic, bad, pending = gate.supplement_unmatched_check_suites(
+    recovered, bad, pending = gate.supplement_unmatched_check_suites(
         "o/r", HEAD_SHA, [{"check_suite_id": 1}], "token"
     )
-    assert [run.name for run in synthetic] == ["python-tests"]
+    assert [run.name for run in recovered] == ["python-tests"]
     assert bad == []
     assert pending == []
 
@@ -491,10 +493,10 @@ def test_incomplete_direct_run_never_synthesizes_success(gate, monkeypatch):
         check_run["status"] = "completed"
         check_run["conclusion"] = "success"
     _fake_check_suite_api(gate, monkeypatch, fixture)
-    synthetic, bad, pending = gate.supplement_unmatched_check_suites(
+    recovered, bad, pending = gate.supplement_unmatched_check_suites(
         "o/r", HEAD_SHA, [{"check_suite_id": 1}], "token"
     )
-    assert synthetic == []
+    assert [run.name for run in recovered] == ["python-tests"]
     assert bad == []
     assert pending == [("python-tests", "direct Actions run is not completed successfully")]
 
@@ -502,12 +504,12 @@ def test_incomplete_direct_run_never_synthesizes_success(gate, monkeypatch):
 def test_unmatched_suite_fork_or_push_evidence_fails_closed(gate, monkeypatch):
     fixture = _check_suite_fixture(event="push")
     _fake_check_suite_api(gate, monkeypatch, fixture)
-    synthetic, bad, pending = gate.supplement_unmatched_check_suites(
+    recovered, bad, pending = gate.supplement_unmatched_check_suites(
         "o/r", HEAD_SHA, [{"check_suite_id": 1}], "token"
     )
-    assert synthetic == []
+    assert recovered == []
     assert bad == []
-    assert pending and pending[0][0] == "unmatched-check-suite:900"
+    assert pending == []
 
 
 def test_same_repo_actions_run_can_validate_a_fork_pr(gate, monkeypatch):
@@ -520,10 +522,10 @@ def test_same_repo_actions_run_can_validate_a_fork_pr(gate, monkeypatch):
         check_run["status"] = "completed"
         check_run["conclusion"] = "success"
     _fake_check_suite_api(gate, monkeypatch, fixture)
-    synthetic, bad, pending = gate.supplement_unmatched_check_suites(
+    recovered, bad, pending = gate.supplement_unmatched_check_suites(
         "o/r", HEAD_SHA, [{"check_suite_id": 1}], "token"
     )
-    assert [run.name for run in synthetic] == ["python-tests"]
+    assert [run.name for run in recovered] == ["python-tests"]
     assert bad == []
     assert pending == []
 

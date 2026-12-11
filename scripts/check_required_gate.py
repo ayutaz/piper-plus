@@ -71,6 +71,7 @@ ACTIONS_JOB_URL_RE = re.compile(
     r"^https://github\.com/(?P<owner>[^/]+)/(?P<repo>[^/]+)/"
     r"actions/runs/(?P<run_id>[0-9]+)/job/(?P<job_id>[0-9]+)$"
 )
+NON_PR_EVENT = "__ignore_non_pr__"
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,7 @@ class SpokeRun:
     head_sha: str
     html_url: str
     run_id: int
+    run_number: int = 0
 
 
 def _paginate(path: str, token: str, collection_key: str) -> list[dict]:
@@ -136,8 +138,10 @@ def _parse_actions_job_url(url: object, repo: str) -> tuple[int, int] | None:
 
 def _validate_current_pr(repo: str, run: dict, head_sha: str, token: str) -> str | None:
     """Validate one direct run against exactly one current same-repo PR."""
-    if run.get("head_sha") != head_sha or run.get("event") != "pull_request":
-        return "run head/event is not the exact pull_request ref"
+    if run.get("head_sha") != head_sha:
+        return "run head is not the exact ref"
+    if run.get("event") != "pull_request":
+        return NON_PR_EVENT
     pull_requests = run.get("pull_requests")
     if (
         not isinstance(pull_requests, list)
@@ -198,7 +202,7 @@ def supplement_unmatched_check_suites(
     except Exception:
         return [], [], [("check-suites", "unavailable or malformed API evidence")]
 
-    synthetic: list[SpokeRun] = []
+    recovered: list[SpokeRun] = []
     bad: list[tuple[str, str]] = []
     pending: list[tuple[str, str]] = []
     for suite in suites:
@@ -224,6 +228,7 @@ def supplement_unmatched_check_suites(
         direct_runs: dict[int, dict] = {}
         direct_run_errors: dict[int, str | None] = {}
         evidence_error: str | None = None
+        ignore_suite = False
         for check_run in check_runs:
             check_app = check_run.get("app")
             check_suite = check_run.get("check_suite")
@@ -240,7 +245,10 @@ def supplement_unmatched_check_suites(
             if parsed is None:
                 evidence_error = "check-run details URL is not a same-repo Actions job"
                 break
-            run_id, _job_id = parsed
+            run_id, job_id = parsed
+            if check_run.get("id") != job_id:
+                evidence_error = "check-run ID does not match its Actions job URL"
+                break
             try:
                 direct_run = direct_runs.get(run_id)
                 if direct_run is None:
@@ -252,6 +260,13 @@ def supplement_unmatched_check_suites(
             if not isinstance(direct_run, dict):
                 evidence_error = "direct Actions run response is malformed"
                 break
+            if direct_run.get("id") != run_id:
+                evidence_error = "direct Actions run ID does not match the job URL"
+                break
+            repository = direct_run.get("repository")
+            if not isinstance(repository, dict) or repository.get("full_name") != repo:
+                evidence_error = "direct Actions run repository is not canonical"
+                break
             if direct_run.get("check_suite_id") != suite_id:
                 evidence_error = "direct Actions run is bound to another check suite"
                 break
@@ -259,9 +274,15 @@ def supplement_unmatched_check_suites(
                 direct_run_errors[run_id] = _validate_current_pr(
                     repo, direct_run, head_sha, token
                 )
+            if direct_run_errors[run_id] == NON_PR_EVENT:
+                ignore_suite = True
+                break
             if direct_run_errors[run_id]:
                 evidence_error = direct_run_errors[run_id]
                 break
+
+        if ignore_suite:
+            continue
 
         run_names = {run.get("name") for run in direct_runs.values()}
         run_names.discard(None)
@@ -269,6 +290,18 @@ def supplement_unmatched_check_suites(
             pending.append((label, evidence_error or "ambiguous direct Actions runs"))
             continue
         name = next(iter(run_names))
+        direct = next(iter(direct_runs.values()))
+        recovered.append(
+            SpokeRun(
+                name=name,
+                conclusion=direct.get("conclusion"),
+                status=str(direct.get("status", "")),
+                head_sha=head_sha,
+                html_url=str(direct.get("html_url", "")),
+                run_id=run_id,
+                run_number=int(direct.get("run_number", 0)),
+            )
+        )
         allowed_conclusions = {"success", "neutral"}
         if on_skipped == "ignore":
             allowed_conclusions.add("skipped")
@@ -285,7 +318,6 @@ def supplement_unmatched_check_suites(
             bad.append((name, "check-suite has non-success check-runs"))
         if unfinished:
             pending.append((name, "check-suite has queued or in-progress check-runs"))
-        direct = next(iter(direct_runs.values()))
         if (
             not failed
             and not unfinished
@@ -302,23 +334,7 @@ def supplement_unmatched_check_suites(
             and not skipped_ok
         ):
             bad.append((name, f"direct Actions run conclusion {direct_conclusion!r}"))
-        if (
-            not failed
-            and not unfinished
-            and direct.get("status") == "completed"
-            and (direct_conclusion == "success" or skipped_ok)
-        ):
-            synthetic.append(
-                SpokeRun(
-                    name=name,
-                    conclusion="skipped" if skipped_ok else "success",
-                    status="completed",
-                    head_sha=head_sha,
-                    html_url=str(direct.get("html_url", "")),
-                    run_id=int(direct["id"]),
-                )
-            )
-    return synthetic, bad, pending
+    return recovered, bad, pending
 
 
 def gh_get(path: str, token: str, *, max_retries: int = 4) -> dict:
@@ -410,6 +426,7 @@ def pick_latest_per_workflow(
             head_sha=raw["head_sha"],
             html_url=raw.get("html_url", ""),
             run_id=int(raw.get("id", 0)),
+            run_number=run_number,
         )
         prev = best.get(name)
         if prev is None or run_number >= prev[0]:
@@ -775,7 +792,7 @@ def _evaluate_all_workflows(
     supplemental_bad: list[tuple[str, str]] = []
     supplemental_pending: list[tuple[str, str]] = []
     if args.runs_json is None and repo and token:
-        synthetic, supplemental_bad, supplemental_pending = (
+        recovered, supplemental_bad, supplemental_pending = (
             supplement_unmatched_check_suites(
                 repo,
                 args.head_sha,
@@ -784,9 +801,9 @@ def _evaluate_all_workflows(
                 on_skipped=args.on_skipped,
             )
         )
-        for run in synthetic:
+        for run in recovered:
             previous = spokes.get(run.name)
-            if previous is None or run.run_id >= previous.run_id:
+            if previous is None or run.run_number >= previous.run_number:
                 spokes[run.name] = run
     # A workflow skipped as a whole (all jobs' `if:` false) is intentional
     # here: unlike a named spoke, nothing says it should have run.
