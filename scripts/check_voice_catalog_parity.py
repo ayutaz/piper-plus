@@ -20,7 +20,7 @@ Why: voice catalog は各ランタイムで「JSON ファイル」または「�
         (`"name"` か `'name'`) として出現。部分一致は数えない
         (`"ja-tsukuyomi"` は `tsukuyomi` の代わりにならない)
       - canonical の `notice` の各行と `notice_files` の各要素が出現
-  - alias mirror (名前 → repo の対応だけを持つもの: WASM):
+  - optional alias mirror (名前 → repo の対応だけを持つもの):
       - `repo_id`、`key` と `aliases` のすべて (文字列リテラル)、
         `notice` を持つ entry では `notice` の各行と `notice_files`
   - notice mirror (学習側 Python の旧カタログ。全モデルは持たない):
@@ -70,14 +70,13 @@ MIRRORS: dict[str, Path] = {
     "C# VoiceCatalog.cs": REPO_ROOT
     / "src/csharp/PiperPlus.Core/Config/VoiceCatalog.cs",
     "Go voice_catalog.go": REPO_ROOT / "src/go/piperplus/voice_catalog.go",
+    "WASM model-manager.js": REPO_ROOT
+    / "src/wasm/openjtalk-web/src/model-manager.js",
 }
 
-# Mirrors that map every model name to its repo but do not repeat the file
-# metadata (WASM resolves files per repo), so the names, the repo and the
-# notice are compared.
-ALIAS_MIRRORS: dict[str, Path] = {
-    "WASM model-manager.js": REPO_ROOT / "src/wasm/openjtalk-web/src/model-manager.js",
-}
+# Kept as an extension point for callers that supply an alias-only mirror.
+# The in-tree WASM catalog is a full model mirror and is checked above.
+ALIAS_MIRRORS: dict[str, Path] = {}
 
 # Mirrors that only carry the usage notice for the entries that have one.
 # The training-side Python catalog is a separate legacy registry without the
@@ -169,6 +168,7 @@ STRUCTURED_MIRRORS = {
     "Rust model_download.rs",
     "C# VoiceCatalog.cs",
     "Go voice_catalog.go",
+    "WASM model-manager.js",
 }
 
 
@@ -188,13 +188,14 @@ def _identity_metadata_failures(
     mirror_entry: dict,
     *,
     files: dict | list[str] | None,
+    compare_name: bool = True,
 ) -> list[str]:
     """Compare fields that identify one catalog entry, not file-wide presence."""
     failures: list[str] = []
     expected_key = entry.get("key", entry_key)
     if mirror_entry.get("key") != expected_key:
         failures.append(f"  [{mirror_label}] {entry_key}: key is not identity-aligned")
-    if mirror_entry.get("name") != entry.get("name"):
+    if compare_name and mirror_entry.get("name") != entry.get("name"):
         failures.append(f"  [{mirror_label}] {entry_key}: name is not identity-aligned")
     if mirror_entry.get("repo_id") != entry.get("repo_id"):
         failures.append(f"  [{mirror_label}] {entry_key}: repo_id is not identity-aligned")
@@ -296,6 +297,55 @@ def _go_voice_catalog(text: str) -> dict[str, dict] | None:
     return entries
 
 
+def _wasm_voice_catalog(text: str) -> dict[str, dict] | None:
+    """Parse the bounded literal VOICE_CATALOG block without executing JS."""
+    start = text.find("const VOICE_CATALOG = Object.freeze([")
+    end = text.find("\n]);", start)
+    if start < 0 or end < 0:
+        return None
+    body = text[start:end]
+    entries: dict[str, dict] = {}
+    block_re = re.compile(r"Object\.freeze\(\{(?P<body>.*?)\}\),", re.DOTALL)
+    field_re = {
+        field: re.compile(rf"\b{field}:\s*\"([^\"]*)\"")
+        for field in ("key", "repoId", "onnxFile", "configFile", "revision")
+    }
+    aliases_re = re.compile(
+        r"\baliases:\s*Object\.freeze\(\[(?P<aliases>.*?)\]\)", re.DOTALL
+    )
+    for match in block_re.finditer(body):
+        block = match.group("body")
+        key_match = field_re["key"].search(block)
+        if not key_match:
+            continue
+        aliases_match = aliases_re.search(block)
+        files: list[str] = []
+        for field in ("onnxFile", "configFile"):
+            field_match = field_re[field].search(block)
+            if field_match:
+                files.append(field_match.group(1))
+        entries[key_match.group(1)] = {
+            "key": key_match.group(1),
+            "repo_id": (
+                field_re["repoId"].search(block).group(1)
+                if field_re["repoId"].search(block)
+                else None
+            ),
+            "revision": (
+                field_re["revision"].search(block).group(1)
+                if field_re["revision"].search(block)
+                else None
+            ),
+            "aliases": (
+                re.findall(r'"([^\"]+)"', aliases_match.group("aliases"))
+                if aliases_match
+                else []
+            ),
+            "files": files,
+        }
+    return entries
+
+
 def _quoted_field(block: str, field: str) -> str | None:
     match = re.search(rf"\b{re.escape(field)}:\s*\"([^\"]*)\"", block)
     return match.group(1) if match else None
@@ -371,6 +421,22 @@ def _structured_identity_failures(
             mirror_label,
             mirror_entry,
             files=mirror_entry.get("files"),
+        )
+
+    if mirror_label == "WASM model-manager.js":
+        catalog = _wasm_voice_catalog(text)
+        if catalog is None:
+            return [f"  [{mirror_label}] {entry_key}: VOICE_CATALOG is not parseable"]
+        mirror_entry = catalog.get(entry_key)
+        if mirror_entry is None:
+            return [f"  [{mirror_label}] {entry_key}: identity key is missing"]
+        return _identity_metadata_failures(
+            entry_key,
+            entry,
+            mirror_label,
+            mirror_entry,
+            files=mirror_entry.get("files"),
+            compare_name=False,
         )
 
     if mirror_label == "C# VoiceCatalog.cs":

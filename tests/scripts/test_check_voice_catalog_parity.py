@@ -231,3 +231,30 @@ def test_canonical_drift_is_reported(gate, tmp_path):
     canonical_copy = tmp_path / "vectors.json"
     canonical_copy.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     assert gate.main(canonical_path=canonical_copy) == 1
+
+
+def test_wasm_catalog_metadata_swaps_fail_even_when_notice_text_remains(
+    gate, canonical, tmp_path
+):
+    """Catalog fields must be checked separately from MODEL_NOTICES text."""
+    copies = _copy_all(gate, tmp_path)
+    assert _run(gate, copies) == 0
+    wasm_path = copies["MIRRORS"]["WASM model-manager.js"]
+    original = wasm_path.read_text(encoding="utf-8")
+
+    for source_key, target_key in [
+        (NOTICE_KEY, "ja_JP-css10-6lang-medium"),
+        ("ja_JP-css10-6lang-medium", NOTICE_KEY),
+    ]:
+        source = canonical[source_key]
+        target = canonical[target_key]
+        for old, new in [
+            (source["onnx_file"], target["onnx_file"]),
+            (source["repo_id"], target["repo_id"]),
+        ]:
+            # Replace only the catalog occurrence; later notice text remains.
+            mutated = original.replace(old, new, 1)
+            assert mutated != original
+            wasm_path.write_text(mutated, encoding="utf-8")
+            assert _run(gate, copies) == 1, (source_key, old)
+            wasm_path.write_text(original, encoding="utf-8")
