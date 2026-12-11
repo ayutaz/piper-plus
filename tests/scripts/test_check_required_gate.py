@@ -396,7 +396,7 @@ def _check_suite_fixture(head_sha=HEAD_SHA, *, details_repo="o/r", event="pull_r
             "head_sha": head_sha,
             "status": "queued",
             "conclusion": None,
-            "app": {"slug": "github-actions"},
+            "app": {"id": 15368, "slug": "github-actions"},
         },
         "run": {
             "id": 123,
@@ -425,7 +425,7 @@ def _check_suite_fixture(head_sha=HEAD_SHA, *, details_repo="o/r", event="pull_r
                 "conclusion": "success",
                 "head_sha": head_sha,
                 "check_suite": {"id": 900},
-                "app": {"slug": "github-actions"},
+                "app": {"id": 15368, "slug": "github-actions"},
                 "details_url": f"https://github.com/{details_repo}/actions/runs/123/job/1",
             },
             {
@@ -435,7 +435,7 @@ def _check_suite_fixture(head_sha=HEAD_SHA, *, details_repo="o/r", event="pull_r
                 "conclusion": None,
                 "head_sha": head_sha,
                 "check_suite": {"id": 900},
-                "app": {"slug": "github-actions"},
+                "app": {"id": 15368, "slug": "github-actions"},
                 "details_url": f"https://github.com/{details_repo}/actions/runs/123/job/2",
             },
         ],
@@ -510,6 +510,31 @@ def test_unmatched_suite_fork_or_push_evidence_fails_closed(gate, monkeypatch):
     assert recovered == []
     assert bad == []
     assert pending == []
+
+
+def test_missing_or_malformed_event_is_pending_not_non_pr(gate, monkeypatch):
+    for event in (None, ""):
+        fixture = _check_suite_fixture()
+        fixture["run"]["event"] = event
+        _fake_check_suite_api(gate, monkeypatch, fixture)
+        recovered, bad, pending = gate.supplement_unmatched_check_suites(
+            "o/r", HEAD_SHA, [{"check_suite_id": 1}], "token"
+        )
+        assert recovered == []
+        assert bad == []
+        assert pending and pending[0][0] == "unmatched-check-suite:900"
+
+
+def test_untrusted_actions_app_identity_is_pending(gate, monkeypatch):
+    fixture = _check_suite_fixture()
+    fixture["suite"]["app"]["id"] = 999
+    _fake_check_suite_api(gate, monkeypatch, fixture)
+    recovered, bad, pending = gate.supplement_unmatched_check_suites(
+        "o/r", HEAD_SHA, [{"check_suite_id": 1}], "token"
+    )
+    assert recovered == []
+    assert bad == []
+    assert pending == [("unmatched-check-suite:900", "untrusted GitHub Actions app identity")]
 
 
 def test_same_repo_actions_run_can_validate_a_fork_pr(gate, monkeypatch):

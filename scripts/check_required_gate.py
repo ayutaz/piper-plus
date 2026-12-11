@@ -67,8 +67,9 @@ FAIL_OPEN_CONCLUSIONS = {"cancelled", "skipped", "failure", "timed_out", "action
 
 # GitHub truncates a commit status description beyond this many characters.
 STATUS_DESCRIPTION_MAX = 140
-MAX_COLLECTION_PAGES = 100
-MAX_COLLECTION_ITEMS = 10_000
+MAX_COLLECTION_PAGES = 5
+MAX_COLLECTION_ITEMS = 500
+GITHUB_ACTIONS_APP_ID = 15368
 ACTIONS_JOB_URL_RE = re.compile(
     r"^https://github\.com/(?P<owner>[^/]+)/(?P<repo>[^/]+)/"
     r"actions/runs/(?P<run_id>[0-9]+)/job/(?P<job_id>[0-9]+)$"
@@ -163,7 +164,10 @@ def _validate_current_pr(repo: str, run: dict, head_sha: str, token: str) -> str
     """Validate one direct run against exactly one current same-repo PR."""
     if run.get("head_sha") != head_sha:
         return "run head is not the exact ref"
-    if run.get("event") != "pull_request":
+    event = run.get("event")
+    if not isinstance(event, str) or not event:
+        return "run event is missing or malformed"
+    if event != "pull_request":
         return NON_PR_EVENT
     pull_requests = run.get("pull_requests")
     if (
@@ -241,6 +245,9 @@ def supplement_unmatched_check_suites(
         ):
             continue
         label = f"unmatched-check-suite:{suite_id}"
+        if suite["app"].get("id") != GITHUB_ACTIONS_APP_ID:
+            pending.append((label, "untrusted GitHub Actions app identity"))
+            continue
         try:
             check_runs = fetch_check_runs_for_suite(repo, suite_id, token)
         except Exception:
@@ -260,6 +267,7 @@ def supplement_unmatched_check_suites(
             if (
                 not isinstance(check_app, dict)
                 or check_app.get("slug") != "github-actions"
+                or check_app.get("id") != GITHUB_ACTIONS_APP_ID
                 or check_run.get("head_sha") != head_sha
                 or not isinstance(check_suite, dict)
                 or check_suite.get("id") != suite_id
