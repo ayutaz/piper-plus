@@ -82,7 +82,18 @@ def test_empty_malformed_or_unmatched_package_data_fails(
         mod.required_files()
 
 
-@pytest.mark.parametrize("pattern", ["../outside/*.dat", "/tmp/*.dat"])
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "../outside/*.dat",
+        "/tmp/*.dat",
+        r"\tmp\*.dat",
+        "C:tmp/*.dat",
+        r"C:\tmp\*.dat",
+        "C:/tmp/*.dat",
+        r"data\..\outside\*.dat",
+    ],
+)
 def test_package_data_cannot_escape_package_root(tmp_path, monkeypatch, pattern):
     mod = _module()
     project = tmp_path / "pyproject.toml"

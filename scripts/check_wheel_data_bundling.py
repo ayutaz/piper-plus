@@ -63,7 +63,7 @@ import subprocess
 import sys
 import tomllib
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from platform_utils import force_utf8_output
 
@@ -75,6 +75,29 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 RUNTIME_ROOT = REPO_ROOT / "src/python_run"
 RUNTIME_PACKAGE_ROOT = RUNTIME_ROOT / "piper_plus"
 RUNTIME_PYPROJECT = RUNTIME_ROOT / "pyproject.toml"
+
+
+def _validate_package_data_pattern(pattern: str) -> None:
+    """Reject patterns that are absolute or traverse outside the package.
+
+    ``Path.is_absolute`` follows the host OS.  A POSIX-rooted pattern is
+    root-relative (not absolute) to ``WindowsPath``, while a drive-relative
+    pattern such as ``C:tmp/*.dat`` can still escape the package directory.
+    Validate both path grammars before calling ``Path.glob`` so malformed
+    metadata fails closed instead of raising a platform-specific exception.
+    """
+    posix = PurePosixPath(pattern)
+    windows = PureWindowsPath(pattern)
+    if (
+        posix.is_absolute()
+        or windows.is_absolute()
+        or posix.root
+        or windows.root
+        or windows.drive
+        or ".." in posix.parts
+        or ".." in windows.parts
+    ):
+        raise ValueError(f"package-data pattern escapes package root: {pattern}")
 
 
 def required_files() -> tuple[str, ...]:
@@ -95,9 +118,7 @@ def required_files() -> tuple[str, ...]:
     members: list[str] = []
     seen: set[str] = set()
     for pattern in patterns:
-        pattern_path = Path(pattern)
-        if pattern_path.is_absolute() or ".." in pattern_path.parts:
-            raise ValueError(f"package-data pattern escapes package root: {pattern}")
+        _validate_package_data_pattern(pattern)
         matches = sorted(
             path for path in RUNTIME_PACKAGE_ROOT.glob(pattern) if path.is_file()
         )

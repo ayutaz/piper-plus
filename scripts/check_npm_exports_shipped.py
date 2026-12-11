@@ -30,9 +30,12 @@ Exit 0 when every exports target is present, 1 otherwise.
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PKG_DIR = REPO_ROOT / "src" / "wasm" / "openjtalk-web"
@@ -54,7 +57,9 @@ def export_targets(pkg: dict) -> list[tuple[str, str, str]]:
             out.append((subpath, condition, value.removeprefix("./")))
             return
         if not isinstance(value, dict) or not value:
-            raise ValueError(f"exports[{subpath!r}] has an empty or malformed condition")
+            raise ValueError(
+                f"exports[{subpath!r}] has an empty or malformed condition"
+            )
         for condition, target in value.items():
             if not isinstance(condition, str) or not condition:
                 raise ValueError(f"exports[{subpath!r}] has a malformed condition")
@@ -72,20 +77,44 @@ def export_targets(pkg: dict) -> list[tuple[str, str, str]]:
 def wasm_companion(path: str) -> str | None:
     """Return the companion required for a shipped wasm-pack glue module."""
     parts = path.split("/")
-    if len(parts) >= 3 and parts[0] == "dist" and parts[1].startswith("rust-wasm") and path.endswith(".js"):
+    if (
+        len(parts) >= 3
+        and parts[0] == "dist"
+        and parts[1].startswith("rust-wasm")
+        and path.endswith(".js")
+    ):
         return f"{path[:-3]}_bg.wasm"
     return None
 
 
+def _npm_executable(*, windows: bool | None = None) -> str:
+    """Resolve npm without relying on a POSIX-only executable name."""
+    if windows is None:
+        windows = os.name == "nt"
+    candidates = ("npm.cmd", "npm") if windows else ("npm",)
+    for candidate in candidates:
+        resolved = shutil.which(candidate)
+        if resolved:
+            return resolved
+    raise FileNotFoundError(
+        "npm executable not found (tried " + ", ".join(candidates) + ")"
+    )
+
+
 def packed_paths(pkg_dir: Path) -> set[str]:
     """Return the set of paths ``npm pack`` would place in the tarball."""
-    proc = subprocess.run(
-        ["npm", "pack", "--dry-run", "--json"],
-        cwd=pkg_dir,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        npm = _npm_executable()
+        proc = subprocess.run(
+            [npm, "pack", "--dry-run", "--json"],
+            cwd=pkg_dir,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        print(f"ERROR: unable to run npm pack: {exc}")
+        raise SystemExit(1) from exc
     if proc.returncode != 0:
         print("ERROR: `npm pack --dry-run --json` failed:")
         print(proc.stderr.strip() or proc.stdout.strip())
@@ -129,14 +158,18 @@ def main() -> int:
 
     if missing:
         for subpath, condition, path in missing:
-            print(f'ERROR: exports["{subpath}"].{condition} -> {path} is NOT in the tarball')
+            print(
+                f'ERROR: exports["{subpath}"].{condition} -> {path} is NOT in the tarball'
+            )
         print()
         print(f"Tarball contains {len(packed)} file(s).")
         print("A `files` entry can be nullified by a nested .gitignore without any")
         print("npm warning -- check for stray .gitignore files under dist/.")
         return 1
 
-    print(f"OK  all {len(targets)} exports target(s) present in the tarball ({len(packed)} files)")
+    print(
+        f"OK  all {len(targets)} exports target(s) present in the tarball ({len(packed)} files)"
+    )
     return 0
 
 

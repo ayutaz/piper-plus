@@ -7,6 +7,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "check_npm_exports_shipped.py"
@@ -25,7 +27,14 @@ def _package(tmp_path: Path, exports: dict, files: list[str], contents: list[str
     package = tmp_path / "package"
     package.mkdir()
     (package / "package.json").write_text(
-        json.dumps({"name": "fixture-package", "version": "1.0.0", "exports": exports, "files": files}),
+        json.dumps(
+            {
+                "name": "fixture-package",
+                "version": "1.0.0",
+                "exports": exports,
+                "files": files,
+            }
+        ),
         encoding="utf-8",
     )
     for relative in contents:
@@ -33,6 +42,26 @@ def _package(tmp_path: Path, exports: dict, files: list[str], contents: list[str
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("fixture\n", encoding="utf-8")
     return package
+
+
+def test_windows_resolves_npm_cmd(monkeypatch):
+    checker = _load_module()
+    seen = []
+
+    def which(name):
+        seen.append(name)
+        return f"C:/node/{name}"
+
+    monkeypatch.setattr(checker.shutil, "which", which)
+    assert checker._npm_executable(windows=True) == "C:/node/npm.cmd"
+    assert seen == ["npm.cmd"]
+
+
+def test_missing_npm_fails_closed(monkeypatch):
+    checker = _load_module()
+    monkeypatch.setattr(checker.shutil, "which", lambda _name: None)
+    with pytest.raises(FileNotFoundError, match="npm executable not found"):
+        checker._npm_executable(windows=True)
 
 
 def test_export_targets_recurses_nested_conditions():
