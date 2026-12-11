@@ -284,8 +284,15 @@ def check_required_runtime_files() -> list[str]:
     """Return errors for runtime sources required by the three-way gate."""
     if SSML_WASM_PATH.exists():
         return []
+    try:
+        display_path = str(SSML_WASM_PATH.relative_to(REPO_ROOT))
+    except ValueError:
+        # Tests and callers may point the constant at an external checkout or
+        # temporary path. Keep the check fail-closed without allowing the
+        # diagnostic itself to raise while formatting that path.
+        display_path = f"<outside-repository>/{SSML_WASM_PATH.name}"
     return [
-        f"required SSML runtime file missing: {SSML_WASM_PATH.relative_to(REPO_ROOT)}"
+        f"required SSML runtime file missing: {display_path}"
     ]
 
 
