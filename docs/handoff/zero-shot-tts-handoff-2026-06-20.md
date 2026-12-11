@@ -378,7 +378,7 @@ zero-shot 学習には **発話単位の CAM++ embedding** が必要 (話者単�
   --dataset-dir /data/piper/dataset-multilingual-6lang-filtered-new \
   --per-utterance \
   --batch-size 64 \
-  --workers 4
+  --num-workers 4
 
 # 並列 shard で時間短縮できる (commit f9c18f6 で追加)
 # 4 shard 並列の例:
@@ -388,15 +388,15 @@ for SHARD in 0 1 2 3; do
     --encoder /data/piper/models/campplus.onnx \
     --dataset-dir /data/piper/dataset-multilingual-6lang-filtered-new \
     --per-utterance --batch-size 128 \
-    --shard-index $SHARD --shard-count 4 \
+    --shard $SHARD --num-shards 4 --no-update-jsonl \
     > /data/piper/extract-shard$SHARD.log 2>&1 &
 done
 wait
-# 最後に finalize (jsonl を再書き出し)
+# 最後に shard 指定なしで 1 回流し、jsonl を書き出す (既存の .npy は再抽出しない)
 .venv/bin/python -m piper_train.extract_speaker_embedding \
   --encoder /data/piper/models/campplus.onnx \
   --dataset-dir /data/piper/dataset-multilingual-6lang-filtered-new \
-  --per-utterance --finalize
+  --per-utterance
 ```
 
 完了すると `speaker_embeddings/<sha256>.npy` (192 次元 L2 正規化、497,519 個、~76MB) と

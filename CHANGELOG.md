@@ -50,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Training (`piper_train.extract_speaker_embedding --per-utterance`): an utterance whose `.pt` audio was missing or could not be loaded still got `speaker_embedding_path`, pointing at a `.npy` that does not exist, so training later stopped with `FileNotFoundError` in `np.load`; and the tool exited with status 0 and rewrote `dataset.jsonl` even when every utterance failed (#1031). Now only utterances whose embedding exists get the path (a stale path from an earlier run is removed), a partial failure logs the failed count and the first ten paths and continues, a run in which no utterance has an embedding exits with status 1 without touching `dataset.jsonl`, and `dataset.jsonl` is written to a temporary file and moved into place with `os.replace`, so a crash while writing leaves the original intact. The `dataset.jsonl` line format is unchanged.
 - Spec tooling (#1129): regenerate `docs/spec/_implementation-map.auto.toml`
   from the deterministic implementation-map generator and add a read-only
   pre-commit freshness check, so stale spec-to-source references fail before
