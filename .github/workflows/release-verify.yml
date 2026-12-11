@@ -362,7 +362,7 @@ jobs:
             echo "::error::No universal wheel found for piper-plus@$VERSION"
             exit 1
           fi
-          curl -sLo wheel.whl "$WHEEL_URL"
+          curl --fail --silent --location --retry 3 --retry-delay 5 --retry-all-errors -o wheel.whl "$WHEEL_URL"
           ls -lh wheel.whl
           if ! gh attestation verify wheel.whl --repo ${{ github.repository }}; then
             echo "::error::SLSA attestation verification FAILED for piper-plus@$VERSION"
@@ -573,7 +573,7 @@ jobs:
           mkdir -p /tmp/crates && cd /tmp/crates
           for CRATE in ${CRATE_NAMES:-piper-plus piper-plus-cli piper-plus-g2p}; do
             DL="https://crates.io/api/v1/crates/${CRATE}/${VER}/download"
-            curl -fsSL --user-agent "$CRATES_USER_AGENT" -o "${CRATE}-${VER}.crate" "$DL"
+            curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors --user-agent "$CRATES_USER_AGENT" -o "${CRATE}-${VER}.crate" "$DL"
             ls -lh "${CRATE}-${VER}.crate" || exit 1
             if ! gh attestation verify "${CRATE}-${VER}.crate" --repo ${{ github.repository }} 2>/tmp/att.log; then
               echo "::error::SLSA attestation not found for ${CRATE}@${VER}"
