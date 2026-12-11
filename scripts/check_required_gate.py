@@ -297,7 +297,11 @@ def supplement_unmatched_check_suites(
                 evidence_error = "direct Actions run ID does not match the job URL"
                 break
             repository = direct_run.get("repository")
-            if not isinstance(repository, dict) or repository.get("full_name") != repo:
+            if isinstance(repository, dict):
+                repository_name = repository.get("full_name")
+            else:
+                repository_name = repository
+            if repository_name != repo:
                 evidence_error = "direct Actions run repository is not canonical"
                 break
             if direct_run.get("check_suite_id") != suite_id:
@@ -843,6 +847,10 @@ def _evaluate_all_workflows(
     bad, pending = classify(spokes, on_cancelled=args.on_cancelled, on_skipped="ignore")
     bad.extend(supplemental_bad)
     pending.extend(supplemental_pending)
+    pending_by_name: dict[str, str] = {}
+    for name, reason in pending:
+        pending_by_name.setdefault(name, reason)
+    pending = list(pending_by_name.items())
     route_state, route_reason = _circleci_route_status(
         args.circleci_route_report, args.head_sha
     )

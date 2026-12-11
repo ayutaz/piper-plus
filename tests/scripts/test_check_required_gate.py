@@ -408,7 +408,7 @@ def _check_suite_fixture(head_sha=HEAD_SHA, *, details_repo="o/r", event="pull_r
             "status": "queued",
             "conclusion": None,
             "pull_requests": [{"number": 1146}],
-            "repository": {"full_name": "o/r"},
+            "repository": "o/r",
             "html_url": "https://github.com/o/r/actions/runs/123",
         },
         "pr": {
