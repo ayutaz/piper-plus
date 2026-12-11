@@ -192,7 +192,8 @@ jobs:
     if: |
       inputs.recover_shared_run == '' &&
       (github.event_name != 'workflow_run' ||
-       (github.event.workflow_run.conclusion == 'success' &&
+       (github.event.workflow_run.event != 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_repository.full_name == github.repository))
     outputs:
       source_sha: ${{ steps.resolve.outputs.source_sha }}
@@ -203,7 +204,86 @@ jobs:
     steps:
       - uses: actions/checkout@v6.1.0
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          # Start from this workflow's protected ref. The upstream workflow
+          # SHA is treated as untrusted event data until validate-source has
+          # matched it to an allowed tag or protected branch below.
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Validate immutable upstream source ref
+        id: validate-source
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_PROTECTED: ${{ github.ref_protected }}
+          UPSTREAM_EVENT: ${{ github.event.workflow_run.event }}
+          UPSTREAM_WORKFLOW: ${{ github.event.workflow_run.name }}
+          UPSTREAM_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
+          UPSTREAM_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          UPSTREAM_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          source_sha="$GITHUB_SHA"
+
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            test "$UPSTREAM_REPOSITORY" = "$GITHUB_REPOSITORY"
+            test -n "$UPSTREAM_BRANCH"
+            test -n "$UPSTREAM_SHA"
+
+            case "$UPSTREAM_WORKFLOW:$UPSTREAM_EVENT" in
+              "npm publish:push")
+                case "$UPSTREAM_BRANCH" in npm-v*) ;; *) echo "::error::npm workflow_run is not an npm-v* tag"; exit 1 ;; esac
+                ;;
+              "Publish piper-plus-g2p (Rust):push")
+                case "$UPSTREAM_BRANCH" in rust-g2p-v*) ;; *) echo "::error::Rust G2P workflow_run is not a rust-g2p-v* tag"; exit 1 ;; esac
+                ;;
+              "Publish piper-plus-g2p (Go):push")
+                case "$UPSTREAM_BRANCH" in go-g2p-v*) ;; *) echo "::error::Go G2P workflow_run is not a go-g2p-v* tag"; exit 1 ;; esac
+                ;;
+              "Release Shared Library:push")
+                case "$UPSTREAM_BRANCH" in v[0-9]*) ;; *) echo "::error::shared-library workflow_run is not a v* tag"; exit 1 ;; esac
+                ;;
+              "Release Kotlin G2P (Maven Central):push")
+                case "$UPSTREAM_BRANCH" in kotlin-g2p-v*) ;; *) echo "::error::Kotlin workflow_run is not a kotlin-g2p-v* tag"; exit 1 ;; esac
+                ;;
+              "Manual Release:workflow_dispatch")
+                case "$UPSTREAM_BRANCH" in v[0-9]*) ;; *) echo "::error::Manual Release workflow_run is not from a release tag"; exit 1 ;; esac
+                ;;
+              "Release Rust patch:workflow_dispatch")
+                case "$UPSTREAM_BRANCH" in rust-v*) ;; *) echo "::error::Rust patch workflow_run is not from a rust-v* tag"; exit 1 ;; esac
+                ;;
+              "Release CSharp patch:workflow_dispatch")
+                case "$UPSTREAM_BRANCH" in csharp-v*) ;; *) echo "::error::CSharp patch workflow_run is not from a csharp-v* tag"; exit 1 ;; esac
+                ;;
+              "Release Kotlin G2P (Maven Central):workflow_dispatch")
+                case "$UPSTREAM_BRANCH" in kotlin-g2p-v*) ;; *) echo "::error::Kotlin G2P workflow_run is not from a kotlin-g2p-v* tag"; exit 1 ;; esac
+                ;;
+              "Release Shared Library:workflow_dispatch")
+                case "$UPSTREAM_BRANCH" in v[0-9]*) ;; *) echo "::error::Shared Library workflow_run is not from a v* tag"; exit 1 ;; esac
+                ;;
+              *)
+                echo "::error::untrusted or unknown upstream workflow event: $UPSTREAM_WORKFLOW / $UPSTREAM_EVENT"
+                exit 1
+                ;;
+            esac
+
+            git fetch --no-tags origin "refs/tags/$UPSTREAM_BRANCH:refs/tags/$UPSTREAM_BRANCH"
+            source_sha=$(git rev-list -n 1 "refs/tags/$UPSTREAM_BRANCH")
+            # A tag can be protected against deletion and force-update while
+            # still being created from an untrusted branch. Require every
+            # release tag to be reachable from protected dev as well as
+            # matching the completed publisher run's SHA.
+            git fetch --no-tags origin "refs/heads/dev:refs/remotes/origin/dev"
+            git merge-base --is-ancestor "$source_sha" "refs/remotes/origin/dev"
+            test "$source_sha" = "$UPSTREAM_SHA"
+          else
+            # Scheduled and manual verification must run from a protected ref,
+            # never from an arbitrary branch selected in the dispatch UI.
+            test "$REF_PROTECTED" = true
+          fi
+
+          git cat-file -e "$source_sha^{commit}"
+          git checkout --detach "$source_sha"
+          echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Resolve version + package list
         id: resolve
@@ -214,7 +294,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "source_sha=${{ steps.validate-source.outputs.source_sha }}" >> "$GITHUB_OUTPUT"
           if [ -n "$INPUT_VERSION" ]; then
             VERSION="$INPUT_VERSION"
           else
@@ -362,7 +442,7 @@ jobs:
             echo "::error::No universal wheel found for piper-plus@$VERSION"
             exit 1
           fi
-          curl -sLo wheel.whl "$WHEEL_URL"
+          curl --fail --silent --location --retry 3 --retry-delay 5 --retry-all-errors -o wheel.whl "$WHEEL_URL"
           ls -lh wheel.whl
           if ! gh attestation verify wheel.whl --repo ${{ github.repository }}; then
             echo "::error::SLSA attestation verification FAILED for piper-plus@$VERSION"
@@ -573,7 +653,7 @@ jobs:
           mkdir -p /tmp/crates && cd /tmp/crates
           for CRATE in ${CRATE_NAMES:-piper-plus piper-plus-cli piper-plus-g2p}; do
             DL="https://crates.io/api/v1/crates/${CRATE}/${VER}/download"
-            curl -fsSL --user-agent "$CRATES_USER_AGENT" -o "${CRATE}-${VER}.crate" "$DL"
+            curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors --user-agent "$CRATES_USER_AGENT" -o "${CRATE}-${VER}.crate" "$DL"
             ls -lh "${CRATE}-${VER}.crate" || exit 1
             if ! gh attestation verify "${CRATE}-${VER}.crate" --repo ${{ github.repository }} 2>/tmp/att.log; then
               echo "::error::SLSA attestation not found for ${CRATE}@${VER}"
