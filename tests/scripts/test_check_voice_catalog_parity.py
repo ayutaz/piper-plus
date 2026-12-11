@@ -119,6 +119,39 @@ def _run(gate, copies: dict[str, dict[str, Path]]) -> int:
     )
 
 
+@pytest.mark.parametrize(
+    "label",
+    [
+        "C# VoiceCatalog.cs",
+        "C++ piper_plus_voices.json",
+        "Rust model_download.rs",
+    ],
+)
+def test_swapping_voice_files_within_identity_fails(gate, tmp_path, label):
+    """File-wide presence must not allow tsukuyomi/css10 identity swaps."""
+    copies = _copy_all(gate, tmp_path)
+    assert _run(gate, copies) == 0
+    path = copies["MIRRORS"][label]
+    text = path.read_text(encoding="utf-8")
+    tsukuyomi = "tsukuyomi-chan-6lang-fp16.onnx"
+    css10 = "css10-ja-6lang-fp16.onnx"
+    if label == "C++ piper_plus_voices.json":
+        data = json.loads(text)
+        ts = data["ja_JP-tsukuyomi-chan-medium"]["files"]
+        css = data["ja_JP-css10-6lang-medium"]["files"]
+        data["ja_JP-tsukuyomi-chan-medium"]["files"] = css
+        data["ja_JP-css10-6lang-medium"]["files"] = ts
+        path.write_text(json.dumps(data), encoding="utf-8")
+    else:
+        path.write_text(
+            text.replace(tsukuyomi, "__css10_tmp__.onnx")
+            .replace(css10, tsukuyomi)
+            .replace("__css10_tmp__.onnx", css10),
+            encoding="utf-8",
+        )
+    assert _run(gate, copies) == 1, label
+
+
 def _names(entry: dict) -> list[str]:
     return [entry["key"], *entry["aliases"]]
 

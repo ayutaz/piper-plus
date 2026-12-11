@@ -161,6 +161,87 @@ def _name_failures(
     ]
 
 
+STRUCTURED_MIRRORS = {
+    "C++ piper_plus_voices.json",
+    "Rust model_download.rs",
+    "C# VoiceCatalog.cs",
+}
+
+
+def _source_blocks(text: str, marker: str) -> list[str]:
+    """Split a source catalog into top-level blocks beginning at ``marker``."""
+    starts = [match.start() for match in re.finditer(rf"(?m)^\s*{marker}", text)]
+    return [
+        text[start : starts[index + 1] if index + 1 < len(starts) else len(text)]
+        for index, start in enumerate(starts)
+    ]
+
+
+def _structured_identity_failures(
+    entry_key: str, entry: dict, mirror_label: str, text: str
+) -> list[str]:
+    """Check identity-keyed metadata for mirrors with structured entries."""
+    repo = entry.get("repo_id")
+    onnx = entry.get("onnx_file")
+    config = entry.get("config_file")
+    if not all(isinstance(value, str) and value for value in (repo, onnx, config)):
+        return [f"  [{mirror_label}] {entry_key}: canonical identity is incomplete"]
+
+    if mirror_label == "C++ piper_plus_voices.json":
+        try:
+            catalog = json.loads(text)
+        except json.JSONDecodeError as exc:
+            return [f"  [{mirror_label}] {entry_key}: invalid JSON: {exc}"]
+        mirror_entry = catalog.get(entry_key)
+        if not isinstance(mirror_entry, dict):
+            return [f"  [{mirror_label}] {entry_key}: identity key is missing"]
+        files = mirror_entry.get("files")
+        failures = []
+        if mirror_entry.get("repo") != repo:
+            failures.append(f"  [{mirror_label}] {entry_key}: repo_id is not identity-aligned")
+        if not isinstance(files, dict) or onnx not in files or config not in files:
+            failures.append(f"  [{mirror_label}] {entry_key}: file metadata is not identity-aligned")
+        return failures
+
+    if mirror_label == "C# VoiceCatalog.cs":
+        blocks = [
+            block
+            for block in _source_blocks(text, r"new VoiceInfo\(")
+            if f'Key: "{entry_key}"' in block
+        ]
+        if len(blocks) != 1:
+            return [
+                f"  [{mirror_label}] {entry_key}: expected one identity block, found {len(blocks)}"
+            ]
+        block = blocks[0]
+        if (
+            f'RepoId: "{repo}"' not in block
+            or f'VoiceFileInfo("{onnx}"' not in block
+            or f'VoiceFileInfo("{config}"' not in block
+        ):
+            return [f"  [{mirror_label}] {entry_key}: file metadata is not identity-aligned"]
+        return []
+
+    # Rust's legacy registry uses a runtime-specific model name, so its repo
+    # URL is the stable identity key for this narrow structured check.
+    production = text.split("\n#[cfg(test)]", 1)[0]
+    registry_start = production.find("pub fn builtin_registry()")
+    registry_end = production.find("/// Catalog keys", registry_start)
+    if registry_start >= 0 and registry_end > registry_start:
+        production = production[registry_start:registry_end]
+    blocks = [
+        block for block in _source_blocks(production, r"ModelInfo\s*\{") if repo in block
+    ]
+    if len(blocks) != 1:
+        return [
+            f"  [{mirror_label}] {entry_key}: expected one identity block, found {len(blocks)}"
+        ]
+    block = blocks[0]
+    if onnx not in block or config not in block:
+        return [f"  [{mirror_label}] {entry_key}: file metadata is not identity-aligned"]
+    return []
+
+
 def check_entry(
     entry_key: str, entry: dict, mirror_label: str, mirror_path: Path
 ) -> list[str]:
@@ -185,6 +266,9 @@ def check_entry(
             failures.append(
                 f"  [{mirror_label}] {entry_key}: {field} '{value}' not found"
             )
+
+    if mirror_label in STRUCTURED_MIRRORS:
+        failures.extend(_structured_identity_failures(entry_key, entry, mirror_label, text))
 
     # Every name must resolve in every runtime, so every name must be listed.
     failures.extend(_name_failures(entry_key, entry, mirror_label, text))
