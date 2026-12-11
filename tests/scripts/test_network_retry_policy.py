@@ -53,3 +53,11 @@ def test_raw_release_and_ort_downloads_have_bounded_retries():
     release = (WORKFLOWS / "release-verify.yml").read_text(encoding="utf-8")
     assert 'curl --fail --silent --location --retry 3 --retry-delay 5' in release
     assert 'curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors' in release
+
+
+def test_go_native_downloads_have_bounded_retries():
+    openjtalk = (ROOT / "src/go/scripts/build-openjtalk.sh").read_text(encoding="utf-8")
+    assert 'wget -q --tries=3 --waitretry=5 --timeout=60 "$url" -O' in openjtalk
+    dockerfile = (ROOT / "src/go/docker/Dockerfile").read_text(encoding="utf-8")
+    assert "wget -q --tries=3 --waitretry=5 --timeout=60" in dockerfile
+    assert "sha512sum -c /tmp/ort.sha512" in dockerfile
