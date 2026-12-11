@@ -94,7 +94,23 @@ def test_pilot_runs_the_existing_linux_scripts_tests_entrypoint():
         step["run"] for step in action_steps if step.get("name") == "Run tests/scripts"
     )
     assert "scripts/requirements_scripts_tests.txt" in action_install
-    assert action_tests == "python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider"
+    pytest_command = "python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider"
+    assert action_tests == (
+        pytest_command
+        + " ${{ runner.os == 'Linux' && format('--junitxml=\"{0}/ubuntu-scripts-tests.xml\"', runner.temp) || '' }}"
+    )
+
+    report = next(
+        step for step in action_steps if step.get("name") == "Upload Ubuntu scripts JUnit report"
+    )
+    assert report["if"] == "${{ !cancelled() && runner.os == 'Linux' }}"
+    assert report["uses"] == "actions/upload-artifact@v7.0.2"
+    assert report["with"] == {
+        "name": "scripts-tests-ubuntu-junit-${{ github.run_id }}-${{ github.run_attempt }}",
+        "path": "${{ runner.temp }}/ubuntu-scripts-tests.xml",
+        "if-no-files-found": "warn",
+        "retention-days": 7,
+    }
 
     orphan = next(
         step["run"] for step in action_steps if step.get("name") == "Check every test file is run by a workflow"
