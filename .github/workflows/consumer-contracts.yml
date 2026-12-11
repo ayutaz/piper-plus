@@ -59,6 +59,7 @@ jobs:
         if: matrix.runtime == 'rust'
         with:
           workspaces: src/rust -> target
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: Build and test Rust composition
         if: matrix.runtime == 'rust'
         run: |

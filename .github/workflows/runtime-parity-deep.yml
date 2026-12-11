@@ -94,6 +94,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust -> target
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
 
       - name: Build piper-plus-cli (release)
         run: cargo build --release -p piper-plus-cli

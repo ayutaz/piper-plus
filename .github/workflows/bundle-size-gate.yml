@@ -212,6 +212,9 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Setup Gradle (Kotlin bundle)
+        uses: gradle/actions/setup-gradle@v6.4.1
+
       # -- pack each ecosystem ------------------------------------------
       # A failing pack step fails the job: a package we cannot build is a
       # package we cannot ship.
@@ -262,6 +265,11 @@ jobs:
             cp "${SRC}" "${DST_DIR}/libpiper_plus.so"
             echo "staged ${DST_DIR}/libpiper_plus.so ($(stat -c%s "${DST_DIR}/libpiper_plus.so") bytes)"
           done
+
+      - name: Resolve Gradle dependencies (bundle)
+        uses: ./.github/actions/gradle-resolve
+        with:
+          working-directory: android
 
       - name: gradle bundleRelease (piper-plus-g2p AAR)
         working-directory: android

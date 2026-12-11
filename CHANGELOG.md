@@ -50,6 +50,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CI cache resilience (#1099): Rust cache actions save entries only for
+  `refs/heads/dev`, while PRs retain restore-only behavior. CodeQL and bundle
+  size Kotlin jobs now use the Gradle cache action, and Kotlin/release Gradle
+  paths perform a bounded three-attempt `help` dependency resolution before
+  the existing build or publish task; publish tasks themselves are never
+  retried.
 - Spec tooling (#1129): regenerate `docs/spec/_implementation-map.auto.toml`
   from the deterministic implementation-map generator and add a read-only
   pre-commit freshness check, so stale spec-to-source references fail before

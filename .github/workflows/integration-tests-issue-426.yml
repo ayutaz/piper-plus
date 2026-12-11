@@ -140,6 +140,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
 
       - uses: actions/download-artifact@v8.0.1
         with:

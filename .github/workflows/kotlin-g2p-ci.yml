@@ -202,6 +202,11 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
+      - name: Resolve Gradle dependencies (L1)
+        uses: ./.github/actions/gradle-resolve
+        with:
+          working-directory: android
+
       - name: Run L1 unit tests
         working-directory: android
         run: gradle :piper-plus-g2p:testReleaseUnitTest --no-daemon --stacktrace
@@ -256,6 +261,11 @@ jobs:
         uses: gradle/actions/setup-gradle@v6.4.1
         with:
           gradle-version: "8.11.1"
+
+      - name: Resolve Gradle dependencies (AAR)
+        uses: ./.github/actions/gradle-resolve
+        with:
+          working-directory: android
 
       - name: Assemble release AAR
         working-directory: android
@@ -385,6 +395,11 @@ jobs:
         uses: gradle/actions/setup-gradle@v6.4.1
         with:
           gradle-version: "8.11.1"
+
+      - name: Resolve Gradle dependencies (instrumented tests)
+        uses: ./.github/actions/gradle-resolve
+        with:
+          working-directory: android
 
       - name: Run instrumented tests on Gradle Managed Device
         working-directory: android
@@ -710,6 +725,12 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6.4.1
         with: { gradle-version: "8.11.1" }
+
+      - name: Resolve Gradle dependencies (sample)
+        uses: ./.github/actions/gradle-resolve
+        with:
+          working-directory: examples/android-g2p-sample
+          use-installed-gradle: true
 
       - name: Download native libs
         uses: actions/download-artifact@v8.0.1

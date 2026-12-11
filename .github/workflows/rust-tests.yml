@@ -111,6 +111,7 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
+        save-if: ${{ github.ref == 'refs/heads/dev' }}
     - run: cargo check --workspace --all-features
 
   test:
@@ -133,6 +134,7 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
+        save-if: ${{ github.ref == 'refs/heads/dev' }}
     - uses: ./.github/actions/fetch-campplus
 
     - uses: actions/setup-python@v6.2.0
@@ -220,6 +222,7 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
+        save-if: ${{ github.ref == 'refs/heads/dev' }}
     - uses: actions/setup-node@v6.5.0
       with:
         node-version: '24'
@@ -269,6 +272,7 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
+        save-if: ${{ github.ref == 'refs/heads/dev' }}
     - run: cargo clippy --workspace --all-features -- -D warnings
 
   coverage:
@@ -293,6 +297,7 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
+        save-if: ${{ github.ref == 'refs/heads/dev' }}
         key: coverage
     - name: Install cargo-llvm-cov
       uses: taiki-e/install-action@v2.88.0
@@ -352,6 +357,7 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
+        save-if: ${{ github.ref == 'refs/heads/dev' }}
         key: python-bindings-${{ matrix.python }}
     - uses: actions/setup-python@v6.2.0
       with:
@@ -398,6 +404,7 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
+        save-if: ${{ github.ref == 'refs/heads/dev' }}
 
     - name: Build release binary
       run: cargo build --release -p piper-plus-cli --target ${{ matrix.target }}

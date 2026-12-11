@@ -143,6 +143,11 @@ jobs:
         uses: gradle/actions/setup-gradle@v6.4.1
         with: { gradle-version: "8.11.1" }
 
+      - name: Resolve Gradle dependencies (release build)
+        uses: ./.github/actions/gradle-resolve
+        with:
+          working-directory: android
+
       - name: Download native libs
         uses: actions/download-artifact@v8.0.1
         with:
