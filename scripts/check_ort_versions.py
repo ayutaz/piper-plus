@@ -23,7 +23,17 @@ Issue #383 follow-up で ORT 1.17.0 → 1.20.0 に上げた際、6 ファイル 
     * ``.github/workflows/build-piper.yml`` (Linux/macOS source build)
     * ``.github/workflows/_build-test-cpp.yml`` (Linux/macOS arm64/x86_64/Windows pre-built)
     * ``.github/workflows/bundle-size-gate.yml`` (Android shared lib build for AAR size measure)
+    * ``.github/workflows/cpp-abi-check.yml`` (C ABI check, NuGet package; Issue #1048)
+    * ``.github/workflows/multi-runtime-rtf.yml`` — only the
+      ``Download ONNX Runtime for C++`` step (the Go cell pins the ORT that
+      ``onnxruntime_go`` needs, which follows the floor group; Issue #1048)
     * ``docker/cpp-dev/Dockerfile`` (CPU-only dev image; Issue #372)
+    * ``scripts/build_ort_armv7.sh`` (armv7 release fallback NuGet headers; Issue #1048)
+
+    Every target must yield **at least one** version (Issue #1048). A target
+    whose pins all moved to a shape no pattern knows (as the NuGet
+    ``install_onnxruntime_nuget.sh X.Y.Z`` form did) used to print
+    ``(no matches)`` and pass.
 
 2. **Floor-check group** — canonical より低い floor pin は禁止 (Issue
     #372 Option C 方針)。pinned version の場合も canonical 以上を要求。
@@ -80,8 +90,21 @@ TARGETS: list[Path] = [
     Path(".github/workflows/build-piper.yml"),
     Path(".github/workflows/_build-test-cpp.yml"),
     Path(".github/workflows/bundle-size-gate.yml"),
+    Path(".github/workflows/cpp-abi-check.yml"),
+    Path(".github/workflows/multi-runtime-rtf.yml"),
     Path("docker/cpp-dev/Dockerfile"),
+    Path("scripts/build_ort_armv7.sh"),
 ]
+
+# Targets where only one GitHub Actions step belongs to the exact-match
+# group: {path: step name}. The rest of the file is not scanned. A step that
+# cannot be found is a hard failure (a rename must not empty the scope).
+#
+# multi-runtime-rtf.yml: the Go cell downloads the ORT that onnxruntime_go
+# needs (1.24.4 today), which follows the floor group, not the C++ canonical.
+TARGET_SCOPES: dict[Path, str] = {
+    Path(".github/workflows/multi-runtime-rtf.yml"): "Download ONNX Runtime for C++",
+}
 
 # Patterns that should always reference the canonical C++ ORT version.
 # We scan generously and intersect against an "ORT context" check —
@@ -112,6 +135,17 @@ VERSION_PATTERNS: list[re.Pattern[str]] = [
     ),
     # Cache keys like `onnxruntime-1.20.0-v3`
     re.compile(r'onnxruntime[-_](\d+\.\d+\.\d+)(?:[-_]|"|$|\s|/)'),
+    # Issue #1048: NuGet package shapes. The C++ test / dev pipelines moved
+    # to the official NuGet package and none of the patterns above matched.
+    #   bash scripts/install_onnxruntime_nuget.sh 1.20.0 linux-x64 /tmp/ort
+    re.compile(r'install_onnxruntime_nuget\.sh\s+["\']?(\d+\.\d+\.\d+)'),
+    #   microsoft.ml.onnxruntime.1.20.0.nupkg
+    #   https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.20.0/...
+    re.compile(r"microsoft\.ml\.onnxruntime[./](\d+\.\d+\.\d+)", re.IGNORECASE),
+    #   ORT_VERSION=1.20.0 (shell / Dockerfile ARG / ENV) or ORT_VERSION: '1.20.0'
+    re.compile(r'\bORT_VERSION\s*[=:]\s*["\']?(\d+\.\d+\.\d+)'),
+    #   libonnxruntime.so.1.20.0 / libonnxruntime.1.20.0.dylib
+    re.compile(r"libonnxruntime\.(?:so\.)?(\d+\.\d+\.\d+)"),
 ]
 
 # ---------------------------------------------------------------------------
@@ -229,6 +263,33 @@ def extract_cmake_version(path: Path) -> str:
     return m.group(1)
 
 
+_STEP_NAME_RE = re.compile(r"^(?P<indent>\s*)-\s+name:\s*(?P<name>.+?)\s*$")
+
+
+def extract_scope(text: str, step_name: str) -> str | None:
+    """Return the text of the GitHub Actions step called ``step_name``.
+
+    The step runs from its ``- name:`` line to the next line at the same or a
+    smaller indentation that starts a list item or a key. Returns ``None``
+    when no step has that name, so the caller can fail instead of scanning
+    an empty scope.
+    """
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        m = _STEP_NAME_RE.match(line)
+        if not m or m.group("name").strip("\"'") != step_name:
+            continue
+        indent = len(m.group("indent"))
+        block = [line]
+        for nxt in lines[i + 1 :]:
+            stripped = nxt.lstrip()
+            if stripped and len(nxt) - len(stripped) <= indent:
+                break
+            block.append(nxt)
+        return "\n".join(block)
+    return None
+
+
 def find_versions(text: str) -> dict[str, list[str]]:
     """Return {version: [matched_patterns]} for the exact-match group."""
     found: dict[str, list[str]] = {}
@@ -307,15 +368,41 @@ def main() -> int:
             )
             continue
         text = target.read_text(encoding="utf-8")
+        label = str(target)
+        scope = TARGET_SCOPES.get(target)
+        if scope is not None:
+            section = extract_scope(text, scope)
+            if section is None:
+                failures.append(
+                    f"{target}: step {scope!r} not found — gate cannot verify "
+                    "drift (if the step was renamed, update TARGET_SCOPES in "
+                    "scripts/check_ort_versions.py)"
+                )
+                continue
+            text = section
+            label = f"{target} [step: {scope}]"
         versions = find_versions(text)
 
         if args.verbose:
-            print(f"[info] {target}: {sorted(versions.keys()) or '(no matches)'}")
+            print(f"[info] {label}: {sorted(versions.keys()) or '(no matches)'}")
+
+        # Issue #1048: an exact-match target that yields no version is a HARD
+        # failure, like the floor group below. `_build-test-cpp.yml` and
+        # `docker/cpp-dev/Dockerfile` moved to NuGet-shaped pins that no
+        # pattern matched, printed `(no matches)` and passed.
+        if not versions:
+            failures.append(
+                f"{label}: no ORT version found — gate cannot verify drift. "
+                "Either the pin moved to a shape VERSION_PATTERNS does not "
+                "know (add a pattern) or this file no longer pins ORT (drop "
+                "it from TARGETS in scripts/check_ort_versions.py)."
+            )
+            continue
 
         unexpected = {v: pats for v, pats in versions.items() if v != canonical}
         if unexpected:
             failures.append(
-                f"{target}:\n  drift: {sorted(unexpected.keys())}\n"
+                f"{label}:\n  drift: {sorted(unexpected.keys())}\n"
                 f"  expected: {canonical!r}"
             )
 
