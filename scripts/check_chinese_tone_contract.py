@@ -122,10 +122,24 @@ PUA_CODEPOINT_BY_SYMBOL = {
 
 
 def verify_runtime_has_symbols(source_path: Path, symbols: list[str]) -> list[str]:
-    """Symbol を string literal OR PUA codepoint hex の何れかで持っているか確認。"""
+    """Runtime mirror が tone symbol を保持し、C++ は宣言値も一致するか確認。"""
     if not source_path.exists():
         return [f"<missing file: {source_path}>"]
     text = source_path.read_text(encoding="utf-8", errors="replace")
+    if source_path.name == "chinese_phonemize.cpp":
+        declarations = {
+            symbol.lower(): codepoint.upper()
+            for symbol, codepoint in re.findall(
+                r"(?m)^\s*constexpr\s+Phoneme\s+PUA_(TONE[1-5])\s*=\s*(0x[0-9A-Fa-f]+)\s*;",
+                text,
+            )
+        }
+        return [
+            f"{symbol} (expected {PUA_CODEPOINT_BY_SYMBOL[symbol]}, "
+            f"found {declarations.get(symbol, '<missing>')})"
+            for symbol in symbols
+            if declarations.get(symbol) != PUA_CODEPOINT_BY_SYMBOL[symbol].upper()
+        ]
     missing: list[str] = []
     for s in symbols:
         cp = PUA_CODEPOINT_BY_SYMBOL.get(s, "")
