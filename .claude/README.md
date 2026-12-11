@@ -11,6 +11,7 @@
 ├── settings.local.json             # 個人設定 (gitignore 済み、permissions 等)
 ├── hooks/                          # シェルスクリプト hooks (LF 改行)
 │   ├── ruff-format.sh              # PostToolUse: Python ファイル自動 format
+│   ├── worktree-setup-reminder.sh  # PostToolUse: git worktree add の後に準備手順を案内
 │   ├── guard-bash.sh               # PreToolUse: 危険コマンドブロック
 │   ├── prompt-guard.sh             # UserPromptSubmit: キーワード検出 → リマインダー
 │   ├── stop-warn-uncommitted.sh    # Stop: 未コミット変更を警告
@@ -46,15 +47,26 @@
 
 ## Hooks (自動実行)
 
-`settings.json` で定義された 5 つの hook が以下のタイミングで自動実行されます:
+`settings.json` で定義された 6 つの hook が以下のタイミングで自動実行されます:
 
 | Hook | タイミング | 動作 |
 |------|----------|------|
-| **PostToolUse** (Edit/Write/MultiEdit) | ファイル編集後 | Python ファイルに `ruff format` + `ruff check --fix` を自動適用 |
+| **PostToolUse** (Edit/Write/MultiEdit) | ファイル編集後 | Python ファイルに `ruff format` + `ruff check --fix` を自動適用。ファイルを含む checkout (worktree を含む) の root で実行する |
+| **PostToolUse** (Bash) | `git worktree add` の後 | worktree の準備手順 (`git branch --unset-upstream`、`uv sync --extra dev`、`pre-commit install`) を案内 (`worktree-setup-reminder.sh`) |
 | **PreToolUse** (Bash) | bash コマンド実行前 | force push、`--no-verify`、`/data/piper/` 削除等の危険コマンドをブロック |
-| **UserPromptSubmit** | ユーザー入力時 | 「PR 作成」「コミット」「学習開始」等のキーワードを検出して CLAUDE.md ルールをリマインド |
-| **Stop** | セッション終了時 | 未コミット変更があれば 1 回だけ警告 |
-| **SessionStart** | セッション開始/再開時 | NCCL 環境変数 + 現在のブランチ情報を注入 |
+| **UserPromptSubmit** | ユーザー入力時 | 「PR 作成」「コミット」「学習開始」等のキーワードを検出して CLAUDE.md ルールをリマインド (PR は `/create-pr`、精度は `bf16-mixed`、テストは `uv sync --extra dev` + `--no-cov`) |
+| **Stop** | セッション終了時 | 作業中の checkout に未コミット変更があれば 1 回だけ警告 |
+| **SessionStart** | セッション開始/再開時 | NCCL 環境変数 + 作業中の checkout のブランチ情報を注入 |
+
+### worktree での動作
+
+hook は `CLAUDE_PROJECT_DIR` (メインの checkout) ではなく、hook の入力 (stdin の JSON) の `cwd` か対象ファイルの位置から `git -C <dir>` で checkout を決めます (Issue #1027)。
+
+- `stop-warn-uncommitted.sh` / `session-env.sh`: 入力の `cwd`。`cwd` が無いときだけ `CLAUDE_PROJECT_DIR`。
+- `ruff-format.sh`: 編集したファイルを含む checkout の root。相対パスは `cwd` から解決する。
+- worktree の外 (メインの checkout) の変更は、worktree で作業しているあいだは警告しません。
+
+テスト: `tests/scripts/test_claude_hooks.py` (一時ディレクトリに git リポジトリと worktree を作って hook に JSON を渡す)。CI では `lint-gates.yml` の `claude-hooks-tests` step で実行します。ローカルでは `uv run --no-sync pytest tests/scripts/test_claude_hooks.py --no-cov`。
 
 ### 主な保護対象 (guard-bash.sh)
 
@@ -224,8 +236,15 @@ bash .claude/hooks/test-guard-bash.sh   # 判定の振る舞いテスト一式
 # prompt-guard: キーワードがリマインダーを生成するか
 echo '{"prompt":"PR を作成してください"}' | bash .claude/hooks/prompt-guard.sh
 
-# session-env: env 変数とブランチ情報の出力
-bash .claude/hooks/session-env.sh < /dev/null
+# session-env: env 変数とブランチ情報の出力 (cwd の checkout を見る)
+echo "{\"cwd\":\"$PWD\"}" | bash .claude/hooks/session-env.sh
+
+# stop-warn-uncommitted: cwd の checkout に未コミット変更があれば decision=block
+echo "{\"cwd\":\"$PWD\"}" | bash .claude/hooks/stop-warn-uncommitted.sh
+
+# worktree-setup-reminder: git worktree add の後の案内
+echo '{"cwd":"/repo","tool_input":{"command":"git worktree add -b x ../wt origin/dev"}}' \
+  | bash .claude/hooks/worktree-setup-reminder.sh
 ```
 
 ### フックを一時無効化
