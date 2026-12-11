@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -117,6 +118,60 @@ def _run(gate, copies: dict[str, dict[str, Path]]) -> int:
         alias_mirrors=copies["ALIAS_MIRRORS"],
         notice_mirrors=copies["NOTICE_MIRRORS"],
     )
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "C# VoiceCatalog.cs",
+        "C++ piper_plus_voices.json",
+        "C++ embedded catalog",
+        "Go voice_catalog.go",
+        "Python download.py",
+        "Rust model_download.rs",
+    ],
+)
+def test_swapping_voice_files_within_identity_fails(gate, tmp_path, label):
+    """File-wide presence must not allow tsukuyomi/css10 identity swaps."""
+    copies = _copy_all(gate, tmp_path)
+    assert _run(gate, copies) == 0
+    path = copies["MIRRORS"][label]
+    text = path.read_text(encoding="utf-8")
+    tsukuyomi = "tsukuyomi-chan-6lang-fp16.onnx"
+    css10 = "css10-ja-6lang-fp16.onnx"
+    if label in {"C++ piper_plus_voices.json", "C++ embedded catalog"}:
+        if label == "C++ embedded catalog":
+            match = re.search(
+                r'(PIPER_PLUS_CATALOG_JSON\s*=\s*R"JSON\(\s*)(.*?)(\s*\)JSON")',
+                text,
+                re.DOTALL,
+            )
+            assert match
+            payload = match.group(2)
+            data = json.loads(payload)
+        else:
+            data = json.loads(text)
+        ts = data["ja_JP-tsukuyomi-chan-medium"]["files"]
+        css = data["ja_JP-css10-6lang-medium"]["files"]
+        data["ja_JP-tsukuyomi-chan-medium"]["files"] = css
+        data["ja_JP-css10-6lang-medium"]["files"] = ts
+        if label == "C++ embedded catalog":
+            path.write_text(
+                text[: match.start(2)]
+                + json.dumps(data, ensure_ascii=False, indent=4)
+                + text[match.end(2) :],
+                encoding="utf-8",
+            )
+        else:
+            path.write_text(json.dumps(data), encoding="utf-8")
+    else:
+        path.write_text(
+            text.replace(tsukuyomi, "__css10_tmp__.onnx")
+            .replace(css10, tsukuyomi)
+            .replace("__css10_tmp__.onnx", css10),
+            encoding="utf-8",
+        )
+    assert _run(gate, copies) == 1, label
 
 
 def _names(entry: dict) -> list[str]:

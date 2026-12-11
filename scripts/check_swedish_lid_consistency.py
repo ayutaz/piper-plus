@@ -61,12 +61,16 @@ register_schema_validator(
     "sv_function_words runtime data (7 mirrors)",
     validate_swedish_lid_schema,
 )
+_SCHEMA_VALIDATORS = {
+    "sv_function_words runtime data (7 mirrors)": validate_swedish_lid_schema,
+}
 
 
 def main(argv: list[str] | None = None) -> int:
     return run_from_toml(
         "docs/spec/swedish-lid-mirrors.toml",
         argv=argv if argv is not None else sys.argv[1:],
+        schema_validators=_SCHEMA_VALIDATORS,
     )
 
 
