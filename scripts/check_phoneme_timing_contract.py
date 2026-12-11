@@ -91,6 +91,7 @@ FORMULA_SITE_TOKENS = (
     "frameLength",
     "(hop",  # `(hop_length / sample_rate)` parens form
 )
+REQUIRED_SEGMENTED_RUNTIMES = ("rust", "go")
 
 
 def _segmented_runtime_failures(contract: dict) -> list[str]:
@@ -98,10 +99,23 @@ def _segmented_runtime_failures(contract: dict) -> list[str]:
     concatenation = contract.get("concatenation", {})
     exemptions = concatenation.get("exemptions", {})
     single = set(exemptions.get("single_inference", []))
-    evidence = concatenation.get("segmented_runtime_evidence", {})
+    intentionally_timing_less = exemptions.get("intentionally_timing_less", [])
+    evidence = concatenation.get("segmented_runtime_evidence")
     failures: list[str] = []
     if not isinstance(evidence, dict):
         return ["  FAIL [concatenation] segmented runtime evidence is missing"]
+    for runtime in REQUIRED_SEGMENTED_RUNTIMES:
+        if runtime not in evidence:
+            failures.append(
+                f"  FAIL [concatenation] {runtime} segmented evidence is missing"
+            )
+        if not any(
+            isinstance(item, str) and item.startswith(f"{runtime} ")
+            for item in intentionally_timing_less
+        ):
+            failures.append(
+                f"  FAIL [concatenation] {runtime} timing-less policy entry is missing"
+            )
     for runtime in sorted(single & set(evidence)):
         failures.append(
             f"  FAIL [concatenation] {runtime} is both segmented and single_inference"

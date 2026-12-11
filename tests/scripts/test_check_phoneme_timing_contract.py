@@ -51,3 +51,18 @@ def test_segmented_source_marker_is_required():
 
     failures = gate._segmented_runtime_failures(contract)
     assert any("go marker missing" in failure for failure in failures)
+
+
+def test_required_segmented_evidence_cannot_be_removed():
+    gate = _load()
+    contract = copy.deepcopy(_contract(gate))
+    del contract["concatenation"]["segmented_runtime_evidence"]["rust"]
+    contract["concatenation"]["exemptions"]["intentionally_timing_less"] = [
+        item
+        for item in contract["concatenation"]["exemptions"]["intentionally_timing_less"]
+        if not item.startswith("go ")
+    ]
+
+    failures = gate._segmented_runtime_failures(contract)
+    assert any("rust segmented evidence is missing" in failure for failure in failures)
+    assert any("go timing-less policy entry is missing" in failure for failure in failures)
