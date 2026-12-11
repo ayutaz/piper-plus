@@ -33,6 +33,7 @@ Exit codes:
 
 from __future__ import annotations
 
+import ast
 import re
 import sys
 import tomllib
@@ -45,6 +46,8 @@ CONTRACT = REPO_ROOT / "docs/spec/inference-input-contract.toml"
 HTTP_SERVER = REPO_ROOT / "src/python_run/piper_plus/http_server.py"
 INFER_ONNX = REPO_ROOT / "src/python/piper_train/infer_onnx.py"
 ECAPA = REPO_ROOT / "src/python/piper_train/speaker_encoder/ecapa_tdnn.py"
+PYTHON_CONFIG = REPO_ROOT / "src/python_run/piper_plus/config.py"
+INFERENCE_CONFIG = REPO_ROOT / "src/python_run/piper_plus/inference_config.py"
 
 
 def _eval_simple_int(expr: str) -> int | None:
@@ -103,6 +106,49 @@ def grep_argparse_default(path: Path, flag: str) -> str | None:
     return m.group(1).strip() if m else None
 
 
+def grep_mapping_default(path: Path, key: str) -> str | None:
+    """Read a literal default from ``inference.get(key, default)``."""
+    if not path.exists():
+        return None
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except SyntaxError:
+        return None
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        if node.func.attr != "get" or len(node.args) < 2:
+            continue
+        if not isinstance(node.args[0], ast.Constant) or node.args[0].value != key:
+            continue
+        default = node.args[1]
+        while isinstance(default, ast.Call) and len(default.args) >= 2:
+            default = default.args[1]
+        if isinstance(default, ast.Constant) and isinstance(
+            default.value, (int, float)
+        ):
+            return str(float(default.value))
+    return None
+
+
+def grep_dataclass_default(path: Path, key: str) -> str | None:
+    """Read a numeric dataclass field default from a Python source file."""
+    if not path.exists():
+        return None
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except SyntaxError:
+        return None
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.AnnAssign) or not isinstance(node.target, ast.Name):
+            continue
+        if node.target.id != key or not isinstance(node.value, ast.Constant):
+            continue
+        if isinstance(node.value.value, (int, float)):
+            return str(float(node.value.value))
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     if not CONTRACT.exists():
         print(f"ERROR: contract missing: {CONTRACT}", file=sys.stderr)
@@ -123,16 +169,40 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
 
-    for toml_key, cli_flag, label in [
-        ("default_noise_scale", "--noise-scale", "default_noise_scale"),
-        ("default_length_scale", "--length-scale", "default_length_scale"),
-        ("default_noise_w", "--noise-scale-w", "default_noise_w"),
+    for toml_key, config_key, cli_flag, label in [
+        ("default_noise_scale", "noise_scale", "--noise-scale", "default_noise_scale"),
+        (
+            "default_length_scale",
+            "length_scale",
+            "--length-scale",
+            "default_length_scale",
+        ),
+        ("default_noise_w", "noise_w", "--noise-scale-w", "default_noise_w"),
     ]:
         toml_val = str(float(spec["scales"][toml_key]))
         cli_val = grep_argparse_default(INFER_ONNX, cli_flag)
         actual = str(float(cli_val)) if cli_val else "<not found>"
         expectations.append(
             (label, toml_val, actual, f"infer_onnx.py:{cli_flag} default")
+        )
+
+        config_actual = grep_mapping_default(PYTHON_CONFIG, config_key)
+        expectations.append(
+            (
+                f"config.py.{toml_key}",
+                toml_val,
+                config_actual or "<not found>",
+                f"config.py:inference.get({config_key!r}) default",
+            )
+        )
+        inference_actual = grep_dataclass_default(INFERENCE_CONFIG, config_key)
+        expectations.append(
+            (
+                f"InferenceConfig.{toml_key}",
+                toml_val,
+                inference_actual or "<not found>",
+                f"inference_config.py:{config_key} field default",
+            )
         )
 
     # PR #222 (Zero-Shot TTS): emb_dim is split by export mode.
@@ -142,9 +212,7 @@ def main(argv: list[str] | None = None) -> int:
     spk_emb_spec = spec["speaker_embedding"]
     if "export_modes" in spk_emb_spec:
         # New split-by-export-mode schema
-        legacy_dim = str(
-            spk_emb_spec["export_modes"]["legacy_ecapa_tdnn"]["emb_dim"]
-        )
+        legacy_dim = str(spk_emb_spec["export_modes"]["legacy_ecapa_tdnn"]["emb_dim"])
         expectations.append(
             (
                 "speaker_embedding.export_modes.legacy_ecapa_tdnn.emb_dim",
