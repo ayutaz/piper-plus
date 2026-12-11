@@ -5,8 +5,8 @@
 [meta]
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
-spec_count = 39
-unique_paths = 245
+spec_count = 40
+unique_paths = 247
 
 # Forward index: spec → paths
 
@@ -310,6 +310,13 @@ paths = [
     "src/python/piper_train/export_onnx.py",
 ]
 
+[spec."openjtalk-version-known-drift.toml"]
+paths = [
+    "scripts/check_openjtalk_version_sync.py",
+    "src/go/scripts/build-openjtalk.sh",
+    "src/python/g2p/uv.lock",
+]
+
 [spec."ort-provider-contract.toml"]
 paths = []
 
@@ -583,6 +590,11 @@ specs = [
 [path."scripts/check_loanword_consistency.py"]
 specs = [
     "pt-dialect-contract.toml",
+]
+
+[path."scripts/check_openjtalk_version_sync.py"]
+specs = [
+    "openjtalk-version-known-drift.toml",
 ]
 
 [path."scripts/check_phoneme_set_version.py"]
@@ -1033,6 +1045,11 @@ specs = [
     "phoneme-timing-contract.toml",
 ]
 
+[path."src/go/scripts/build-openjtalk.sh"]
+specs = [
+    "openjtalk-version-known-drift.toml",
+]
+
 [path."src/python/g2p/piper_plus_g2p/base.py"]
 specs = [
     "mutation-testing.toml",
@@ -1171,6 +1188,7 @@ specs = [
 [path."src/python/g2p/uv.lock"]
 specs = [
     "lockfile-size-baseline.toml",
+    "openjtalk-version-known-drift.toml",
 ]
 
 [path."src/python/piper_train/export_onnx.py"]
