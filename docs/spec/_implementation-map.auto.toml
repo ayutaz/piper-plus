@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 39
-unique_paths = 245
+unique_paths = 250
 
 # Forward index: spec → paths
 
@@ -222,12 +222,18 @@ paths = [
 
 [spec."japanese-n-variant-contract.toml"]
 paths = [
+    "src/cpp/openjtalk_phonemize_utils.cpp",
     "src/cpp/phoneme_parser.cpp",
     "src/csharp/PiperPlus.Core/Mapping/OpenJTalkToPiperMapping.cs",
+    "src/csharp/PiperPlus.Core/Phonemize/PiperPhonemeConverter.cs",
+    "src/go/phonemize/japanese.go",
     "src/go/phonemize/pua.go",
     "src/python/g2p/piper_plus_g2p/japanese.py",
+    "src/python_run/piper_plus/phonemize/japanese.py",
+    "src/rust/piper-core/src/phonemize/japanese.rs",
     "src/rust/piper-plus-g2p/src/japanese.rs",
     "src/rust/piper-plus-g2p/src/token_map.rs",
+    "src/wasm/g2p/src/ja/phoneme-extract.js",
     "src/wasm/g2p/src/pua-map.js",
 ]
 
@@ -638,6 +644,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/cpp/openjtalk_phonemize_utils.cpp"]
+specs = [
+    "japanese-n-variant-contract.toml",
+]
+
 [path."src/cpp/phoneme_parser.cpp"]
 specs = [
     "japanese-n-variant-contract.toml",
@@ -848,6 +859,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/csharp/PiperPlus.Core/Phonemize/PiperPhonemeConverter.cs"]
+specs = [
+    "japanese-n-variant-contract.toml",
+]
+
 [path."src/csharp/PiperPlus.Core/Phonemize/PortuguesePhonemizer.cs"]
 specs = [
     "input-sanitize-contract.toml",
@@ -948,6 +964,7 @@ specs = [
 [path."src/go/phonemize/japanese.go"]
 specs = [
     "input-sanitize-contract.toml",
+    "japanese-n-variant-contract.toml",
 ]
 
 [path."src/go/phonemize/korean.go"]
@@ -1220,6 +1237,11 @@ specs = [
     "loanword-mirrors.toml",
 ]
 
+[path."src/python_run/piper_plus/phonemize/japanese.py"]
+specs = [
+    "japanese-n-variant-contract.toml",
+]
+
 [path."src/python_run/piper_plus/phonemize/multilingual.py"]
 specs = [
     "input-sanitize-contract.toml",
@@ -1332,6 +1354,11 @@ specs = [
 [path."src/rust/piper-core/src/config.rs"]
 specs = [
     "language-id-map-contract.toml",
+]
+
+[path."src/rust/piper-core/src/phonemize/japanese.rs"]
+specs = [
+    "japanese-n-variant-contract.toml",
 ]
 
 [path."src/rust/piper-core/src/phonemize/portuguese.rs"]
@@ -1562,6 +1589,11 @@ specs = [
 [path."src/wasm/g2p/src/ja/index.js"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/wasm/g2p/src/ja/phoneme-extract.js"]
+specs = [
+    "japanese-n-variant-contract.toml",
 ]
 
 [path."src/wasm/g2p/src/ko/index.js"]
