@@ -50,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Rust metadata (#1130): remove the five crates' redundant `homepage` inheritance
+  when it was identical to `repository`; the repository URL remains in Cargo
+  metadata. The `piper-plus-python` PEP 621 project metadata does not declare
+  dynamic URLs, so its PyPI metadata is unchanged.
 - Spec tooling (#1129): regenerate `docs/spec/_implementation-map.auto.toml`
   from the deterministic implementation-map generator and add a read-only
   pre-commit freshness check, so stale spec-to-source references fail before
