@@ -306,6 +306,8 @@ jobs:
         uses: actions/setup-node@v6.5.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: src/wasm/openjtalk-web/package-lock.json
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -340,7 +342,17 @@ jobs:
         run: cargo test -p piper-plus-wasm --features ja-external --no-fail-fast
 
       - name: Install dependencies (with local @piper-plus/g2p)
-        run: npm install --no-save "@piper-plus/g2p@file:../g2p"
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            echo "Installing native npm dependencies (attempt ${attempt}/3)"
+            if npm install --no-save "@piper-plus/g2p@file:../g2p"; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep 15; fi
+          done
+          echo "npm install failed after 3 attempts" >&2
+          exit 1
 
       - name: G2P golden parity (runtime wasm)
         # Needs the WASM built above, so it runs here rather than in
