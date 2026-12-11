@@ -83,8 +83,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           DATE=$(date -u +%Y-%m-%d)
-          gh issue create \
+          python scripts/create_scheduled_issue.py \
             --label action-sha-drift \
+            --repository "$GITHUB_REPOSITORY" --event "$GITHUB_EVENT_NAME" \
+            --ref "$GITHUB_REF" --ref-protected "${GITHUB_REF_PROTECTED:-false}" \
             --title "[action-sha-drift] Drift detected (${DATE})" \
             --body-file /tmp/action-sha-drift-report.md
         shell: bash

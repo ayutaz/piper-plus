@@ -40,8 +40,7 @@ def test_reads_the_unix_expressions_of_python_tests_yml():
 
 
 def test_windows_step_is_not_counted():
-    """The Windows step runs a subset (no torch); counting it would hide a
-    test that only Windows selects but Unix never runs."""
+    """The Windows step is a platform-specific subset, not a selector."""
     workflow = {
         "jobs": {
             "test": {
@@ -57,6 +56,31 @@ def test_windows_step_is_not_counted():
         }
     }
     assert _module().extract_expressions(workflow) == ["integration"]
+
+
+def test_windows_installs_training_deps_for_compile_resume_order():
+    data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = data["jobs"]["test"]["steps"]
+    install = next(
+        step["run"]
+        for step in steps
+        if step.get("name") == "Install Python dependencies (Windows)"
+    )
+    assert "torch==2.11.0" in install
+    assert "torchaudio==2.11.0" in install
+    assert "pytorch-lightning" in install
+    assert "torchmetrics" in install
+    assert "tensorboard" in install
+    assert "librosa" in install
+    assert "--only-binary=:all:" in install
+    assert "https://download.pytorch.org/whl/cpu" in install
+
+    test_step = next(
+        step["run"]
+        for step in steps
+        if step.get("name") == "Run unit tests (Windows)"
+    )
+    assert "--ignore=tests/test_compile_resume_order.py" not in test_step
 
 
 def test_reports_a_test_no_expression_selects():
