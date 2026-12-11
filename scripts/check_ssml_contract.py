@@ -33,6 +33,7 @@ from typing import Any
 
 from platform_utils import force_utf8_output
 
+
 force_utf8_output()
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -279,6 +280,22 @@ def _check_fixture_byte_for_byte(verbose: bool) -> list[str]:
     ]
 
 
+def check_required_runtime_files() -> list[str]:
+    """Return errors for runtime sources required by the three-way gate."""
+    if SSML_WASM_PATH.exists():
+        return []
+    try:
+        display_path = str(SSML_WASM_PATH.relative_to(REPO_ROOT))
+    except ValueError:
+        # Tests and callers may point the constant at an external checkout or
+        # temporary path. Keep the check fail-closed without allowing the
+        # diagnostic itself to raise while formatting that path.
+        display_path = f"<outside-repository>/{SSML_WASM_PATH.name}"
+    return [
+        f"required SSML runtime file missing: {display_path}"
+    ]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -311,15 +328,11 @@ def main() -> int:
     all_errors.extend(_check_fixture_vs_toml(contract, fixture, args.verbose))
     all_errors.extend(_check_fixture_byte_for_byte(args.verbose))
 
-    if SSML_WASM_PATH.exists():
+    required_file_errors = check_required_runtime_files()
+    all_errors.extend(required_file_errors)
+    if not required_file_errors:
         wasm = _load_wasm_canonical()
         all_errors.extend(_check_python_vs_wasm(py, wasm, args.verbose))
-    else:
-        print(
-            f"WARNING: {SSML_WASM_PATH.relative_to(REPO_ROOT)} missing — "
-            "skipping python ↔ wasm comparison",
-            file=sys.stderr,
-        )
 
     if all_errors:
         print("ERROR: SSML contract drift detected:", file=sys.stderr)

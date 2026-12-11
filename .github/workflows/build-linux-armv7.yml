@@ -11,6 +11,7 @@ on:
     paths:
       - '.github/workflows/build-linux-armv7.yml'
       - '.github/workflows/dev-build-all.yml'
+      - '.github/actions/retry-upload/**'
       - 'cmake/**'
       - 'CMakeLists.txt'
       - 'src/cpp/**'
@@ -68,8 +69,8 @@ jobs:
           # 404 instead of the shared-runner rate limit (HTTP 403).
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf ninja-build
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf ninja-build
           bash scripts/build_ort_armv7.sh ort-armv7
 
       - name: Save verified ARMv7 SDK before runtime tests
@@ -114,8 +115,8 @@ jobs:
           docker run --rm --platform linux/arm/v7 \
             -v "$(pwd)":/workspace -w /workspace debian:trixie \
             bash -euo pipefail -c '
-              apt-get update
-              apt-get install -y build-essential cmake git pkg-config \
+              apt-get -o Acquire::Retries=3 update
+              apt-get -o Acquire::Retries=3 install -y build-essential cmake git pkg-config \
                 libicu-dev ninja-build ccache
               cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -GNinja \
                 -DONNXRUNTIME_DIR=/workspace/ort-armv7
