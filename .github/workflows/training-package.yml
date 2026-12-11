@@ -1,0 +1,64 @@
+name: "Training package (piper-train wheel)"
+
+# Builds the piper-train wheel from src/python and checks that the files its
+# code opens at run time are inside it, then builds the Silero VAD detector
+# (make_silence_detector) from the unpacked wheel. Issue #1033: the wheel and
+# the training Docker image (docker/python-train/Dockerfile installs
+# src/python non-editable) lacked norm_audio/models/silero_vad.onnx, while
+# every editable checkout still had it next to the code.
+#
+# scripts-tests.yml runs the same test file on every PR, but without the
+# training extras the make_silence_detector() smoke test skips there. This
+# workflow installs CPU torch, torchaudio, librosa, soundfile and onnxruntime
+# and sets PIPER_TRAIN_WHEEL_SMOKE_REQUIRED=1, which turns a missing
+# dependency into a failure. piper-train itself is deliberately NOT installed:
+# the test imports it from the unpacked wheel, so a file left out of the wheel
+# cannot be found in the source tree instead.
+
+on:
+  pull_request:
+    paths:
+      - 'src/python/piper_train/**'
+      - 'src/python/pyproject.toml'
+      - 'tests/scripts/test_piper_train_wheel_package_data.py'
+      - '.github/workflows/training-package.yml'
+  push:
+    branches: [dev, main]
+    paths:
+      - 'src/python/piper_train/**'
+      - 'src/python/pyproject.toml'
+      - 'tests/scripts/test_piper_train_wheel_package_data.py'
+      - '.github/workflows/training-package.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  wheel-package-data:
+    name: piper-train wheel ships silero_vad.onnx
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6.1.0
+
+      - uses: actions/setup-python@v6.2.0
+        with:
+          python-version: '3.13'
+
+      - name: Install the smoke test dependencies
+        # CPU torch keeps the download small; the versions match the train
+        # extra of src/python/pyproject.toml.
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.11.0" "torchaudio==2.11.0"
+          python -m pip install "numpy<2.5" "librosa>=0.11.0" "soundfile>=0.12" "onnxruntime>=1.26.0" "pytest>=9.0.3,<10"
+
+      - name: Run the wheel package-data tests
+        env:
+          PIPER_TRAIN_WHEEL_SMOKE_REQUIRED: '1'
+        run: python -m pytest tests/scripts/test_piper_train_wheel_package_data.py -v -rs -o addopts= -p no:cacheprovider
