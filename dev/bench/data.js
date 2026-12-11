@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796968986566,
+  "lastUpdate": 1796974843432,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -2473,6 +2473,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Cold Start (en)",
             "value": 494.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 229.4,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "d0aa0af4e9f2d4d1eca2eceac1a414e2e129a775",
+          "message": "[no dev image publish] fix(training): support explicit Japanese custom dictionaries (#1148)\n\n* fix(training): make custom dictionary path explicit\n\n* fix(training): resolve custom dictionary only for Japanese\n\n* chore: isolate custom dictionary changelog\n\n* fix(ci): refresh doc examples audit snapshot\n\n* docs: relocate custom dictionary changelog entry\n\n* ci: use cached WavLM snapshots for macOS tests",
+          "timestamp": "2026-12-10T23:13:51-05:00",
+          "tree_id": "a3e68ec9f629015d3d33d2d421f76b7133e39084",
+          "url": "https://github.com/ayutaz/piper-plus/commit/d0aa0af4e9f2d4d1eca2eceac1a414e2e129a775"
+        },
+        "date": 1796974841610,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0559,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 13.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 16.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 498.2,
             "unit": "ms"
           },
           {
