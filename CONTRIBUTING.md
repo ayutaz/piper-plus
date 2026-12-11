@@ -114,13 +114,19 @@ cd src/python_run && uv run python -m pytest
 Before weakening a numeric threshold in a Python test, compare the measured
 value against a reference implementation or a first-principles bound. This
 covers a smaller `>` floor or a larger `<` ceiling (also in `assertLess` /
-`assertGreater`), a wider `abs=` / `rel=` / `atol=` / `rtol=` / `tol=` /
-`delta=` / `abs_tol=` / `rel_tol=` (in `pytest.approx`, `assert_allclose`,
-`assert_close`, `allclose`, `isclose`, on the same line or on a line of their
-own), fewer `places=` / `decimal=`, and an upper-case constant such as
-`TOLERANCE_MS`, `ATOL` or `MIN_SNR_DB`. Then put the evidence on the changed
-line, or on one of the two lines above it (for a keyword inside a multi-line
-call, on the keyword's line):
+`assertGreater`), wider keyword or function-specific positional tolerances in
+`pytest.approx`, `assert_allclose`, `assert_close`, `allclose`, or `isclose`,
+`threshold=` / `limit=`, fewer `places=` / `decimal=`, and threshold-like
+variables/constants such as `max_err`, `TOLERANCE_MS`, `ATOL` or
+`MIN_SNR_DB`. Nested Python helpers below `tests/` are included. Bare
+`*_THRESHOLD` direction is inferred only when the new file has one unique
+comparison direction using an AST `Compare` with an exact variable name;
+attributes, comments, strings, compound expressions and two-way usage stay
+conservative. A generic `threshold=` or `limit=` passed to an unknown helper is
+also left for manual review because its floor/ceiling meaning is unknowable.
+Then put the
+evidence on the changed line, or on one of the two lines above it (for a
+keyword inside a multi-line call, on the keyword's line):
 
 ```python
 # threshold-relaxed: the reference implementation also measures 32 dB for 16 taps

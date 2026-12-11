@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "check_test_threshold_relaxation.py"
 
@@ -274,6 +275,55 @@ class TestIssue1050MoreForms:
         )
         assert len(MOD.check_diff(d)) == 1
 
+    def test_assert_allclose_positional_rtol_flagged(self):
+        d = _diff(
+            "tests/scripts/test_positional.py",
+            "    np.testing.assert_allclose(a, b, 1e-6)",
+            "    np.testing.assert_allclose(a, b, 1e-2)",
+        )
+        assert len(MOD.check_diff(d)) == 1
+
+    def test_approx_positional_rel_flagged(self):
+        d = _diff(
+            "tests/scripts/test_positional.py",
+            "    assert value == pytest.approx(expected, 1e-6)",
+            "    assert value == pytest.approx(expected, 1e-2)",
+        )
+        assert len(MOD.check_diff(d)) == 1
+
+    def test_isclose_positional_rtol_and_atol_flagged(self):
+        d = _diff(
+            "tests/scripts/test_positional.py",
+            "    np.isclose(a, b, 1e-5, 1e-8)",
+            "    np.isclose(a, b, 1e-3, 1e-2)",
+        )
+        assert len(MOD.check_diff(d)) == 1
+
+    def test_lowercase_threshold_variable_flagged(self):
+        d = _diff(
+            "tests/scripts/test_threshold.py",
+            "    max_err = 1e-3",
+            "    max_err = 1e-1",
+        )
+        assert len(MOD.check_diff(d)) == 1
+
+    def test_ambiguous_threshold_kwarg_is_conservative(self):
+        """Unknown helper APIs may interpret threshold either as a floor or ceiling."""
+        d = _diff(
+            "tests/scripts/test_threshold.py",
+            "    compare(value, threshold=1e-3)",
+            "    compare(value, threshold=1e-1)",
+        )
+        assert MOD.check_diff(d) == []
+
+    def test_nested_tests_helper_is_checked(self):
+        d = _diff(
+            "src/python/tests/fixtures/test_helpers.py",
+            "    max_err = 1e-3",
+            "    max_err = 1e-1",
+        )
+        assert len(MOD.check_diff(d)) == 1
+
     def test_assert_less_positional_flagged(self):
         d = _diff(
             "src/python/tests/test_x.py",
@@ -374,6 +424,50 @@ class TestIssue1050NotFlagged:
             "_SHORT_TEXT_THRESHOLD: int = 5  # fallback",
         )
         assert MOD.check_diff(d) == []
+
+    def test_threshold_direction_is_inferred_from_new_source(self):
+        path = "docker/webui/test_app.py"
+        d = _diff(
+            path,
+            "_SHORT_TEXT_THRESHOLD: int = 10",
+            "_SHORT_TEXT_THRESHOLD: int = 20",
+        )
+        sources = {path: "if len(text) < _SHORT_TEXT_THRESHOLD:\n    pass\n"}
+        assert len(MOD.check_diff(d, sources)) == 1
+
+    def test_threshold_tightening_from_new_source_is_allowed(self):
+        path = "docker/webui/test_app.py"
+        d = _diff(
+            path,
+            "_SHORT_TEXT_THRESHOLD: int = 10",
+            "_SHORT_TEXT_THRESHOLD: int = 5",
+        )
+        sources = {path: "if len(text) < _SHORT_TEXT_THRESHOLD:\n    pass\n"}
+        assert MOD.check_diff(d, sources) == []
+
+    def test_threshold_without_comparison_stays_conservative(self):
+        path = "docker/webui/test_app.py"
+        d = _diff(
+            path,
+            "_SHORT_TEXT_THRESHOLD: int = 10",
+            "_SHORT_TEXT_THRESHOLD: int = 5",
+        )
+        assert MOD.check_diff(d, {path: "_SHORT_TEXT_THRESHOLD = 5\n"}) == []
+
+    def test_threshold_attribute_is_not_treated_as_exact_name(self):
+        path = "docker/webui/test_app.py"
+        d = _diff(path, "_SHORT_TEXT_THRESHOLD = 10", "_SHORT_TEXT_THRESHOLD = 5")
+        source = "if config._SHORT_TEXT_THRESHOLD < value:\n    pass\n"
+        assert MOD.check_diff(d, {path: source}) == []
+
+    def test_threshold_with_both_comparison_directions_is_conservative(self):
+        path = "docker/webui/test_app.py"
+        d = _diff(path, "_SHORT_TEXT_THRESHOLD = 10", "_SHORT_TEXT_THRESHOLD = 5")
+        source = (
+            "if value < _SHORT_TEXT_THRESHOLD:\n    pass\n"
+            "if _SHORT_TEXT_THRESHOLD < value:\n    pass\n"
+        )
+        assert MOD.check_diff(d, {path: source}) == []
 
     def test_message_only_change_ok(self):
         d = _diff(
@@ -546,6 +640,67 @@ class TestDiffSource:
         assert MOD.main([]) == 0  # nothing staged
         assert MOD.main(["--base", base]) == 1
         assert "test_snr.py" in capsys.readouterr().out
+
+    def test_base_reads_new_source_for_bare_threshold_direction(
+        self, repo: Path, capsys
+    ):
+        base = _git(repo, "rev-parse", "HEAD")
+        test = repo / "tests" / "test_snr.py"
+        test.write_text(
+            "def test_snr():\n"
+            "    short_threshold = 10\n"
+            "    if value < short_threshold:\n"
+            "        pass\n",
+            encoding="utf-8",
+        )
+        _git(repo, "commit", "-q", "-am", "add threshold")
+        base = _git(repo, "rev-parse", "HEAD")
+        test.write_text(
+            "def test_snr():\n"
+            "    short_threshold = 20\n"
+            "    if value < short_threshold:\n"
+            "        pass\n",
+            encoding="utf-8",
+        )
+        _git(repo, "commit", "-q", "-am", "relax threshold")
+        assert MOD.main(["--base", base]) == 1
+        assert "short_threshold" in capsys.readouterr().out
+
+    def test_staged_reads_new_source_for_bare_threshold_direction(
+        self, repo: Path, capsys
+    ):
+        test = repo / "tests" / "test_snr.py"
+        test.write_text(
+            "def test_snr():\n"
+            "    short_threshold = 10\n"
+            "    if value < short_threshold:\n"
+            "        pass\n",
+            encoding="utf-8",
+        )
+        _git(repo, "commit", "-q", "-am", "add threshold")
+        test.write_text(
+            "def test_snr():\n"
+            "    short_threshold = 20\n"
+            "    if value < short_threshold:\n"
+            "        pass\n",
+            encoding="utf-8",
+        )
+        _git(repo, "add", "-A")
+        assert MOD.main([]) == 1
+        assert "short_threshold" in capsys.readouterr().out
+
+    def test_dirty_deleted_source_is_explicitly_missing(self, repo: Path):
+        test = repo / "tests" / "test_snr.py"
+        test.unlink()
+        assert MOD._load_new_sources({"tests/test_snr.py"}, staged=False) == {}
+
+    def test_dirty_source_permission_error_is_not_hidden(self, repo: Path, monkeypatch):
+        def denied(*args, **kwargs):
+            raise PermissionError("denied")
+
+        monkeypatch.setattr(MOD.Path, "read_text", denied)
+        with pytest.raises(PermissionError, match="denied"):
+            MOD._load_new_sources({"tests/test_snr.py"}, staged=False)
 
     def test_removed_assert_warns_and_exits_zero(self, repo: Path, capsys):
         """assert の削除は警告を出すが exit 0 (エラーにはしない)。"""
