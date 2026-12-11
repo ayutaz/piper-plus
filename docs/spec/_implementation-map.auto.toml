@@ -235,6 +235,7 @@ paths = [
 paths = [
     "scripts/check_language_id_map_contract.py",
     "src/cpp/piper.cpp",
+    "src/cpp/piper_plus_c_api.cpp",
     "src/csharp/PiperPlus.Core/Config/PiperConfig.cs",
     "src/go/piperplus/testdata/valid_multilingual_config.json",
     "src/python/piper_train/tools/prepare_multilingual_dataset.py",
@@ -657,6 +658,7 @@ specs = [
 [path."src/cpp/piper_plus_c_api.cpp"]
 specs = [
     "input-sanitize-contract.toml",
+    "language-id-map-contract.toml",
     "streaming-api-contract.toml",
 ]
 
