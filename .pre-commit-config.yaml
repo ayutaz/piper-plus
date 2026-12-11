@@ -581,7 +581,7 @@ repos:
         name: CI が参照する GitHub label が labels.yml に宣言済みか
         entry: uv run --no-sync python scripts/check_label_references.py
         language: system
-        files: ^(\.github/(labels|dependabot)\.yml|\.github/workflows/.*\.ya?ml|\.github/ISSUE_TEMPLATE/.*|scripts/check_label_references\.py)$
+        files: ^(\.github/(labels|dependabot)\.yml|\.github/workflows/.*\.ya?ml|\.github/ISSUE_TEMPLATE/.*|scripts/(check_label_references|create_scheduled_issue)\.py)$
         pass_filenames: false
 
       # Release 時に CHANGELOG.md の `### Breaking changes` と

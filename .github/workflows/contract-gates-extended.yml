@@ -57,6 +57,7 @@ on:
       - 'scripts/check_artifact_retention.py'
       - 'scripts/check_test_flake_retry.py'
       - 'scripts/check_label_references.py'
+      - 'scripts/create_scheduled_issue.py'
       - '.github/labels.yml'  # label-refs: label カタログ (source-of-truth)
       - '.github/dependabot.yml'  # label-refs: 11 ecosystem の labels:
       - '.github/ISSUE_TEMPLATE/**'  # label-refs: issue template の labels:
