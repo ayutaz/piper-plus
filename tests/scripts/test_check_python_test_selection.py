@@ -62,6 +62,12 @@ def test_windows_step_is_not_counted():
 def test_windows_unit_lane_installs_cpu_torch_for_dataset_header_tests():
     text = WORKFLOW.read_text(encoding="utf-8")
     assert '"torch==2.11.0"' in text
+    assert '"torchaudio==2.11.0"' in text
+    assert "pytorch-lightning" in text
+    assert "torchmetrics" in text
+    assert "tensorboard" in text
+    assert "librosa" in text
+    assert "test_compile_resume_order.py" in text
     assert "download.pytorch.org/whl/cpu" in text
     assert "--only-binary=:all:" in text
     assert "--ignore=tests/test_dataset_max_spec_length.py" not in text
@@ -76,6 +82,15 @@ def test_windows_unit_lane_installs_cpu_torch_for_dataset_header_tests():
         line for line in windows_run.splitlines() if "--only-binary=:all:" in line
     )
     assert not install_line.rstrip().endswith("\\")
+
+    test_step = next(
+        step["run"]
+        for step in yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"][
+            "test"
+        ]["steps"]
+        if step.get("name") == "Run unit tests (Windows)"
+    )
+    assert "--ignore=tests/test_compile_resume_order.py" not in test_step
 
 
 def test_reports_a_test_no_expression_selects():

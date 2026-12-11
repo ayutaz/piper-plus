@@ -12,6 +12,9 @@ from pytorch_lightning.strategies import DDPStrategy
 
 from .checkpoint_io import load_checkpoint
 from .vits.commons import (
+    align_state_dict_keys,
+    canonical_state_dict,
+    load_state_dict_checked,
     normalize_checkpoint_state_dict,
     remap_weight_norm_keys,
 )
@@ -471,10 +474,18 @@ def load_multispeaker_checkpoint(checkpoint_path: str, model: VitsModel) -> None
     # other OS cannot be unpickled by a plain torch.load.
     checkpoint = load_checkpoint(checkpoint_path, mmap=False)
     # Rejects HiFi-GAN checkpoints and migrates pre-FiLM decoders (issue #616).
+    # canonical_state_dict: the fixups match on canonical key names, so a model
+    # still wrapped by torch.compile must not hide its keys from them (#1030).
     normalized_sd, _ = normalize_checkpoint_state_dict(
-        checkpoint["state_dict"], model.state_dict(), checkpoint_path=checkpoint_path
+        checkpoint["state_dict"],
+        canonical_state_dict(model.state_dict()),
+        checkpoint_path=checkpoint_path,
     )
-    missing, unexpected = model.load_state_dict(normalized_sd, strict=False)
+    # Refuses a load that matches no key instead of training from random
+    # weights with exit code 0 (issue #1030).
+    missing, unexpected = load_state_dict_checked(
+        model, normalized_sd, strict=False, source=checkpoint_path
+    )
     _LOGGER.info(
         "Weights loaded (strict=False). Missing keys: %s. Unexpected keys: %s.",
         missing,
@@ -515,6 +526,35 @@ def load_multispeaker_checkpoint(checkpoint_path: str, model: VitsModel) -> None
         "Multispeaker → single-speaker transfer complete. "
         "Starting training from epoch 0 (optimizer state reset)."
     )
+
+
+def compile_submodules(model) -> None:
+    """``torch.compile`` the generator and discriminator **in place**.
+
+    ``nn.Module.compile()`` compiles the module's forward without wrapping it,
+    so ``state_dict()`` keys keep their plain ``model_g.*`` / ``model_d.*``
+    spelling. The ``torch.compile(module)`` wrapper used before renamed them to
+    ``model_g._orig_mod.*``, which (issue #1030):
+
+    * made the ``strict=False`` checkpoint loads match no key at all, so a
+      fine-tune silently started from random weights;
+    * made Lightning's strict ``trainer.fit(ckpt_path=...)`` restore fail on
+      every key, pushing ``--resume_from_checkpoint`` into its weights-only
+      fallback (epoch counter and optimizer state lost);
+    * wrote checkpoints spelled differently from an uncompiled run's.
+
+    Call this only after every weight transfer. The loaders accept either
+    spelling now, but loading into the plain module is the path the rest of
+    the code (EMA, freeze_dp, emb_lang correction) was written against.
+    """
+    _LOGGER.info(
+        "Compiling model sub-modules in place with "
+        "torch.compile(mode='reduce-overhead', dynamic=True)"
+    )
+    for name in ("model_g", "model_d"):
+        submodule = getattr(model, name, None)
+        if submodule is not None:
+            submodule.compile(mode="reduce-overhead", dynamic=True)
 
 
 def apply_transfer_defaults(
@@ -737,21 +777,6 @@ def main():
         **dict_args,
     )
 
-    if getattr(args, "no_compile", False):
-        args.compile = False
-    if args.compile:
-        _LOGGER.info(
-            "Compiling model sub-modules with torch.compile(mode='reduce-overhead', dynamic=True)"
-        )
-        if hasattr(model, "model_g"):
-            model.model_g = torch.compile(
-                model.model_g, mode="reduce-overhead", dynamic=True
-            )
-        if hasattr(model, "model_d"):
-            model.model_d = torch.compile(
-                model.model_d, mode="reduce-overhead", dynamic=True
-            )
-
     if args.resume_from_single_speaker_checkpoint:
         assert num_speakers > 1, (
             "--resume_from_single_speaker_checkpoint is only for multi-speaker models. Use --resume_from_checkpoint for single-speaker models."
@@ -796,6 +821,12 @@ def main():
         # the inline copy remapped weight_norm keys). One implementation now.
         load_multispeaker_checkpoint(args.resume_from_multispeaker_checkpoint, model)
 
+    # After every weight transfer above, never before (issue #1030).
+    if getattr(args, "no_compile", False):
+        args.compile = False
+    if args.compile:
+        compile_submodules(model)
+
     # チェックポイントからの再開処理を修正
     if args.resume_from_checkpoint:
         _LOGGER.debug(
@@ -816,10 +847,15 @@ def main():
             checkpoint = load_checkpoint(args.resume_from_checkpoint, mmap=False)
             normalized_sd, _ = normalize_checkpoint_state_dict(
                 checkpoint["state_dict"],
-                model.state_dict(),
+                canonical_state_dict(model.state_dict()),
                 checkpoint_path=args.resume_from_checkpoint,
             )
-            model.load_state_dict(normalized_sd, strict=False)
+            load_state_dict_checked(
+                model,
+                normalized_sd,
+                strict=False,
+                source=args.resume_from_checkpoint,
+            )
 
             _LOGGER.warning(
                 "Weights were loaded with strict=False, but optimizer state and "
@@ -845,17 +881,31 @@ def main():
 
 def load_state_dict(model, saved_state_dict):
     state_dict = model.state_dict()
+    # Both sides may carry torch.compile's `_orig_mod.` segment (a compiled
+    # sub-module's own state_dict starts with it); line the keys up first, or
+    # every key below falls through to "use initialized value" (issue #1030).
+    saved_state_dict = align_state_dict_keys(saved_state_dict, state_dict.keys())
     saved_state_dict = remap_weight_norm_keys(saved_state_dict, state_dict)
     new_state_dict = {}
+    matched = 0
 
     for k, v in state_dict.items():
         if k in saved_state_dict:
             # Use saved value
             new_state_dict[k] = saved_state_dict[k]
+            matched += 1
         else:
             # Use initialized value
             _LOGGER.debug("%s is not in the checkpoint", k)
             new_state_dict[k] = v
+
+    if matched == 0:
+        raise RuntimeError(
+            "Single-speaker checkpoint: no key matches the model, so no weight "
+            "would be transferred and training would start from random values "
+            f"(model keys, first 3: {sorted(state_dict)[:3]}; checkpoint keys, "
+            f"first 3: {sorted(saved_state_dict)[:3]})."
+        )
 
     model.load_state_dict(new_state_dict)
 
