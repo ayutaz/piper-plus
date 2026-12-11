@@ -71,6 +71,9 @@ example_phonemes = ["g", "i", "N_ng", "k", "o", "u"]
 [rules.N_uvular]
 description = "Default: phrase-final or before vowels/other consonants"
 trigger_phonemes = []  # 空 = それ以外すべて
+# Each rule consumer must retain both associations, not merely the symbol:
+# phrase-end (no following real phoneme) and the non-classified fallback.
+default_branches = ["end", "other"]
 example_jp = "ほん"
 example_phonemes = ["h", "o", "N_uvular"]
 
