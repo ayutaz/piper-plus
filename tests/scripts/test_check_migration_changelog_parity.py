@@ -69,7 +69,9 @@ def test_literal_removed_audio_format_flag_uses_real_collection_and_coverage(
         + "\n--audio-format-xyz\n",
         encoding="utf-8",
     )
-    assert gate.check_item_covered(item, migration_doc.read_text().lower()) == (
+    assert gate.check_item_covered(
+        item, migration_doc.read_text(encoding="utf-8").lower()
+    ) == (
         True,
         ["--audio-format-xyz"],
     )
