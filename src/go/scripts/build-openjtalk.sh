@@ -22,8 +22,8 @@ prefix=$2
 dict=$3
 
 # pyopenjtalk-plus contains the OpenJTalk source and the MeCab dictionary.
-url=https://files.pythonhosted.org/packages/82/4e/1e2c165b04dd250dbcb1c270df8517681eed5c20b755c72bec2b42853851/pyopenjtalk_plus-0.4.1.post7.tar.gz
-sha256=555fdf86310d6d72f4a37e92beb251cdc2114aafc133d4c77b136a07a4b17119
+url=https://files.pythonhosted.org/packages/1a/e7/03cc1d971260ae90cc35370965d6d8e612cc8b8588d2f81db7cd2accf9ad/pyopenjtalk_plus-0.4.1.post9.tar.gz
+sha256=cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99
 
 mkdir -p "$work/src"
 wget -q "$url" -O "$work/pyopenjtalk-plus.tar.gz"
