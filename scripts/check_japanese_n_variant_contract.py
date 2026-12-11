@@ -55,6 +55,7 @@ REQUIRED_RULE_SOURCES = (
     "wasm",
 )
 EXPLICIT_TRIGGER_VARIANTS = ("N_m", "N_n", "N_ng")
+EXPECTED_DEFAULT_BRANCHES = ("end", "other")
 
 
 def load_contract() -> dict:
@@ -103,6 +104,13 @@ def validate_contract_schema(contract: dict) -> list[str]:
                 errors.append(
                     f"[rules.{variant}].trigger_phonemes contains an invalid value"
                 )
+            if variant == "N_uvular":
+                default_branches = rule.get("default_branches")
+                if default_branches != list(EXPECTED_DEFAULT_BRANCHES):
+                    errors.append(
+                        "[rules.N_uvular].default_branches must list exactly "
+                        f"{list(EXPECTED_DEFAULT_BRANCHES)}"
+                    )
 
     rule_sources = contract.get("rule_sources")
     if not isinstance(rule_sources, dict):
@@ -310,6 +318,60 @@ def extract_runtime_trigger_phonemes(source: str) -> dict[str, list[str]]:
     return {variant: sorted(set(values)) for variant, values in triggers.items()}
 
 
+_DEFAULT_BRANCH_PATTERNS: dict[str, dict[str, str]] = {
+    "python_canonical": {
+        "end": r"if\s+next_phoneme\s+is\s+None\s*:\s*"
+        r"(?:#[^\n]*\n\s*)?result\[i\]\s*=\s*[\"']N_uvular[\"']",
+        "other": r"else\s*:\s*result\[i\]\s*=\s*[\"']N_uvular[\"']",
+    },
+    "python_runtime": {
+        "end": r"if\s+next_phoneme\s+is\s+None\s*:\s*"
+        r"result\.append\(\s*[\"']N_uvular[\"']\s*\)",
+        "other": r"else\s*:\s*result\.append\(\s*[\"']N_uvular[\"']\s*\)",
+    },
+    "rust": {
+        "end": r"None\s*=>\s*[\"']N_uvular[\"']",
+        "other": r"Some\(_\)\s*=>\s*[\"']N_uvular[\"']",
+    },
+    "rust_core": {
+        "end": r"None\s*=>\s*[\"']N_uvular[\"']",
+        "other": r"Some\(_\)\s*=>\s*[\"']N_uvular[\"']",
+    },
+    "csharp": {
+        "end": r"if\s*\(nextPhoneme\s+is\s+null\)\s*\{\s*"
+        r"result\.Add\(\s*[\"']N_uvular[\"']\s*\)",
+        "other": r"else\s*\{\s*result\.Add\(\s*[\"']N_uvular[\"']\s*\)",
+    },
+    "go": {
+        "end": r"case\s+nextPhoneme\s*==\s*[\"']\s*[\"']\s*:\s*"
+        r"result\s*=\s*append\(result,\s*[\"']N_uvular[\"']\s*\)",
+        "other": r"default\s*:\s*result\s*=\s*append\(result,\s*[\"']N_uvular[\"']\s*\)",
+    },
+    "cpp": {
+        "end": r"if\s*\(nextReal\.empty\(\)\)\s*\{\s*"
+        r"tokens\[i\]\s*=\s*[\"']N_uvular[\"']",
+        "other": r"else\s*\{\s*tokens\[i\]\s*=\s*[\"']N_uvular[\"']",
+    },
+    "wasm": {
+        "end": r"if\s*\(nextPhoneme\s*===\s*null\)\s*\{\s*"
+        r"result\.push\(\s*[\"']N_uvular[\"']\s*\)",
+        "other": r"else\s*\{\s*result\.push\(\s*[\"']N_uvular[\"']\s*\)",
+    },
+}
+
+
+def extract_runtime_default_branches(source: str, runtime_label: str) -> set[str]:
+    """Return named N_uvular fallback associations in a rule consumer."""
+    patterns = _DEFAULT_BRANCH_PATTERNS.get(runtime_label)
+    if patterns is None:
+        return set()
+    return {
+        branch
+        for branch, pattern in patterns.items()
+        if re.search(pattern, source, re.DOTALL)
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verbose", action="store_true")
@@ -375,6 +437,28 @@ def main() -> int:
                     f"    contract: {contract_triggers}\n"
                     f"    source:   {actual}"
                 )
+
+    # The default variant has two semantically distinct associations. Checking
+    # only the N_uvular literal is insufficient because it may remain in the
+    # other branch after one fallback is changed.
+    default_rule_branches = set(rules["N_uvular"]["default_branches"])
+    default_sources = [("python_canonical", contract["meta"]["canonical_source"])]
+    default_sources.extend(contract.get("rule_sources", {}).items())
+    for runtime_label, rel_path in default_sources:
+        src_path = REPO_ROOT / rel_path
+        if not src_path.exists():
+            errors.append(
+                f"  default rule source missing [{runtime_label}]: {rel_path}"
+            )
+            continue
+        source = src_path.read_text(encoding="utf-8", errors="replace")
+        actual = extract_runtime_default_branches(source, runtime_label)
+        if actual != default_rule_branches:
+            errors.append(
+                f"  default branch mismatch for {runtime_label}:\n"
+                f"    contract: {sorted(default_rule_branches)}\n"
+                f"    source:   {sorted(actual)}"
+            )
 
     # 5. variant symbols present in each runtime source
     for runtime_label, rel_path in runtime_sources.items():
