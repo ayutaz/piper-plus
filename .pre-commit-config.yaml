@@ -722,33 +722,34 @@ repos:
         pass_filenames: false
 
       # README / docs 内の fenced code block で参照される API シンボル名が
-      # source tree で git grep ヒットするか warning モードで検証。 PR #493
+      # source tree で git grep ヒットするか strict に検証。 PR #493
       # で WASM `synthesizeFromReferenceAudio` の引数が wrong だった事例の
-      # ような drift を早期発見する。 false positive 多めなため warning のみ。
+      # ような drift を merge 前に止める。第三者/API利用者側の例は
+      # checker の文脈付き例外と同一ブロックの provenance で明示する。
       - id: readme-code-examples
-        name: README/docs code-example symbol resolution (warning)
-        entry: uv run --no-sync python scripts/check_readme_code_examples.py
+        name: README/docs code-example symbol resolution (strict)
+        entry: uv run --no-sync python scripts/check_readme_code_examples.py --strict
         language: system
         files: ^(README.*\.md|src/.*/README\.md|docs/(features|guides)/.*\.md|scripts/check_readme_code_examples\.py)$
         pass_filenames: false
 
       # 多言語 README (8 言語) breaking banner sync gate。 canonical README.md
       # の `> **📢 v<X.Y.Z> Breaking changes ...` banner が他 7 言語に同 version
-      # で出現するか warning モードで検証。 翻訳遅延に対応するため non-strict、
-      # PR #493 ea994a2c で発覚した v1.12.0 多言語 drift パターンを早期検出。
+      # で出現するか strict に検証。 PR #493 ea994a2c で発覚した v1.12.0
+      # 多言語 drift パターンを merge 前に止める。
       - id: readme-breaking-sync
-        name: multilingual README breaking banner sync (warning)
-        entry: uv run --no-sync python scripts/check_readme_breaking_sync.py
+        name: multilingual README breaking banner sync (strict)
+        entry: uv run --no-sync python scripts/check_readme_breaking_sync.py --strict
         language: system
         files: ^(README(_(DE|EN|ES|FR|KO|PT|ZH))?\.md|scripts/check_readme_breaking_sync\.py)$
         pass_filenames: false
 
       # 廃止 API (HiFi-GAN / Flask / HTS-voice / --mb-istft / Unity UPM) が
       # docs/ や README で archived 注釈なしに使い方として残存していないか
-      # を warning モードで検出。 v1.12.0 migration 後の doc drift を catch。
+      # を strict に検出。 v1.12.0 migration 後の doc drift を merge 前に止める。
       - id: deprecated-api-lingering
-        name: deprecated API lingering doc references (warning)
-        entry: uv run --no-sync python scripts/check_deprecated_api_lingering.py
+        name: deprecated API lingering doc references (strict)
+        entry: uv run --no-sync python scripts/check_deprecated_api_lingering.py --strict
         language: system
         files: ^(README.*\.md|docs/(features|guides|reference)/.*\.md|src/.*/README\.md|scripts/check_deprecated_api_lingering\.py)$
         pass_filenames: false
@@ -1027,15 +1028,14 @@ repos:
         files: ^(tools/benchmark/.*\.json|tests/fixtures/benchmark-.*\.json|docs/spec/.*-baseline\.json|scripts/check_benchmark_json\.py)$
         pass_filenames: false
 
-      # README H2 parity gate (Wave 3, warn-only).
+      # README H2 parity gate (Wave 3, strict).
       # 8 言語 README (JP canonical + 7 翻訳) の H2 個数を比較し、 ±20%
-      # tolerance 超過で warning。 PR #498 wave2 調査で「翻訳 drift は
+      # tolerance 超過で fail。 PR #498 wave2 調査で「翻訳 drift は
       # H1/H3 の細分化 (1.5-2x) で頻発、 H2 個数は安定 (13 一致)」 と
-      # 観測されたため H2 個数を invariant に。 strict ではなく warning
-      # only で翻訳遅延を許容。
+      # 観測されたため H2 個数を strict invariant にする。
       - id: readme-h2-parity
-        name: README H2 section parity (8 languages)
-        entry: uv run --no-sync python scripts/check_readme_h2_parity.py
+        name: README H2 section parity (8 languages, strict)
+        entry: uv run --no-sync python scripts/check_readme_h2_parity.py --strict
         language: system
         files: ^README(_[A-Z]{2})?\.md|scripts/check_readme_h2_parity\.py$
         pass_filenames: false

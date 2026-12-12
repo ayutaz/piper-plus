@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import sys
 from dataclasses import dataclass
@@ -55,6 +56,11 @@ def check_invariants(
         return CheckResult(passed=True, violations=[])
 
     for i, e in enumerate(events):
+        if not all(math.isfinite(value) for value in (e.start_ms, e.end_ms)):
+            violations.append(
+                f"event[{i}] {e.phoneme!r}: timing values must be finite"
+            )
+            continue
         if e.end_ms < e.start_ms:
             violations.append(
                 f"event[{i}] {e.phoneme!r}: end {e.end_ms} < start {e.start_ms}"
@@ -86,14 +92,62 @@ def check_invariants(
 
 
 def events_from_dict(d: dict[str, Any]) -> list[TimingEvent]:
-    return [
-        TimingEvent(
-            phoneme=str(e.get("phoneme", "?")),
-            start_ms=float(e["start_ms"]),
-            end_ms=float(e["end_ms"]),
+    raw_events = d.get("events")
+    if not isinstance(raw_events, list):
+        raise ValueError("events must be a list")
+    events: list[TimingEvent] = []
+    for event in raw_events:
+        if not isinstance(event, dict):
+            raise ValueError("each event must be an object")
+        start_ms = float(event["start_ms"])
+        end_ms = float(event["end_ms"])
+        if not math.isfinite(start_ms) or not math.isfinite(end_ms):
+            raise ValueError("event timing values must be finite")
+        events.append(
+            TimingEvent(
+                phoneme=str(event.get("phoneme", "?")),
+                start_ms=start_ms,
+                end_ms=end_ms,
+            )
         )
-        for e in d.get("events", [])
-    ]
+    return events
+
+
+def events_from_golden_case(case: dict[str, Any]) -> tuple[list[TimingEvent], float]:
+    expected = case.get("expected")
+    if not isinstance(expected, dict):
+        raise ValueError("golden case expected must be an object")
+    phonemes = expected.get("phonemes")
+    if not isinstance(phonemes, list):
+        raise ValueError("golden case expected.phonemes must be a list")
+    events: list[TimingEvent] = []
+    for event in phonemes:
+        if not isinstance(event, dict):
+            raise ValueError("golden phoneme event must be an object")
+        events.append(
+            TimingEvent(
+                phoneme=str(event["phoneme"]),
+                start_ms=float(event["start_ms"]),
+                end_ms=float(event["end_ms"]),
+            )
+        )
+    audio_duration_ms = float(expected["total_duration_ms"])
+    if not math.isfinite(audio_duration_ms):
+        raise ValueError("golden total_duration_ms must be finite")
+    return events, audio_duration_ms
+
+
+def is_canonical_empty_case(case: dict[str, Any]) -> bool:
+    inputs = case.get("inputs")
+    expected = case.get("expected")
+    return (
+        case.get("name") == "empty"
+        and isinstance(inputs, dict)
+        and inputs.get("durations") == []
+        and isinstance(expected, dict)
+        and expected.get("phonemes") == []
+        and expected.get("total_duration_ms") == 0.0
+    )
 
 
 def random_monotonic_events(rng: random.Random) -> tuple[list[TimingEvent], float]:
@@ -112,18 +166,63 @@ def random_monotonic_events(rng: random.Random) -> tuple[list[TimingEvent], floa
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    payload = json.loads(args.input.read_text(encoding="utf-8"))
-    events = events_from_dict(payload)
-    result = check_invariants(events, payload.get("audio_duration_ms"))
-    if result.passed:
-        print(f"{args.input.name}: {len(events)} events, all invariants hold.")
-        return 0
-    for v in result.violations:
-        print(f"VIOLATION: {v}", file=sys.stderr)
-    return 1
+    try:
+        payload = json.loads(args.input.read_text(encoding="utf-8"))
+        cases = payload.get("cases") if isinstance(payload, dict) else None
+        if cases is not None:
+            if payload.get("schema_version") != 1:
+                raise ValueError("unsupported or missing golden schema_version")
+            if not isinstance(cases, list) or not cases:
+                raise ValueError("golden cases must be a non-empty list")
+            failures: list[str] = []
+            total_events = 0
+            for index, case in enumerate(cases):
+                if not isinstance(case, dict):
+                    raise ValueError(f"golden case[{index}] must be an object")
+                inputs = case.get("inputs")
+                if not isinstance(inputs, dict) or not isinstance(inputs.get("durations"), list):
+                    raise ValueError(f"golden case[{index}] inputs.durations is missing")
+                events, audio_duration_ms = events_from_golden_case(case)
+                if not events and not is_canonical_empty_case(case):
+                    failures.append(f"case[{index}] has no timing events")
+                result = check_invariants(events, audio_duration_ms)
+                failures.extend(f"case[{index}]: {v}" for v in result.violations)
+                total_events += len(events)
+            if total_events == 0:
+                failures.append("golden fixture contains no non-empty timing case")
+            if failures:
+                for failure in failures:
+                    print(f"VIOLATION: {failure}", file=sys.stderr)
+                return 1
+            print(f"{args.input.name}: {len(cases)} golden cases, {total_events} events, all invariants hold.")
+            return 0
+        if not isinstance(payload, dict):
+            raise ValueError("input must be a JSON object")
+        events = events_from_dict(payload)
+        if not events:
+            print("VIOLATION: input contains no timing events", file=sys.stderr)
+            return 1
+        audio_duration_ms = payload.get("audio_duration_ms")
+        if audio_duration_ms is not None:
+            audio_duration_ms = float(audio_duration_ms)
+            if not math.isfinite(audio_duration_ms):
+                raise ValueError("audio_duration_ms must be finite")
+        result = check_invariants(events, audio_duration_ms)
+        if result.passed:
+            print(f"{args.input.name}: {len(events)} events, all invariants hold.")
+            return 0
+        for violation in result.violations:
+            print(f"VIOLATION: {violation}", file=sys.stderr)
+        return 1
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        print(f"VIOLATION: malformed timing input: {exc}", file=sys.stderr)
+        return 1
 
 
 def cmd_fuzz(args: argparse.Namespace) -> int:
+    if args.iterations <= 0:
+        print("VIOLATION: --iterations must be positive", file=sys.stderr)
+        return 2
     seed = args.seed if args.seed is not None else random.randint(0, 1_000_000)
     rng = random.Random(seed)
     failures: list[str] = []
