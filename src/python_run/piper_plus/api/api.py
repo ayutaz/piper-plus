@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import re
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -22,27 +21,12 @@ from piper_plus.api.engine import (
     warmup_session,
 )
 from piper_plus.download import get_model_notice
+from piper_plus.phonemize.ssml import SSMLParser
 from piper_plus.text_sanitize import strip_control_chars
+from piper_plus.text_splitter import split_sentences
 
 
 logger = logging.getLogger(__name__)
-
-# Sentence boundary pattern for streaming split.
-# Matches period, exclamation, question mark (including CJK variants)
-# followed by optional closing quotes/brackets and whitespace or end-of-string.
-_SENTENCE_BOUNDARY = re.compile(
-    r"(?<=[.!?\u3002\uff01\uff1f])[\"'\u300d\uff09\u3011\u3015)]*"
-    r"(?:\s+|$)"
-)
-
-
-def _split_sentences(text: str) -> list[str]:
-    """Split text into sentences at common sentence boundaries.
-
-    Returns a list of non-empty sentence strings.
-    """
-    parts = _SENTENCE_BOUNDARY.split(text)
-    return [s.strip() for s in parts if s.strip()]
 
 
 class PiperPlus:
@@ -242,7 +226,11 @@ class PiperPlus:
         """
         # Strip before splitting, so a control character after "." does not
         # hide the sentence boundary.
-        sentences = _split_sentences(strip_control_chars(text))
+        text = strip_control_chars(text)
+        # Keep SSML markup intact as one synthesis unit, matching the
+        # canonical PiperVoice streaming path. Plain text uses the shared
+        # cross-runtime splitter below.
+        sentences = [text] if SSMLParser.is_ssml(text) else split_sentences(text)
         if not sentences:
             return
 

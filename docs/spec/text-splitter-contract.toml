@@ -245,6 +245,7 @@ reading = "that is"
 
 [consumers]
 split_case_tests = [
+  "src/python_run/tests/test_piper_plus_api.py",
   "src/python_run/tests/test_text_splitter_contract.py",
   "src/rust/piper-core/tests/test_text_splitter_contract.rs",
   "src/go/piperplus/text_splitter_contract_test.go",
