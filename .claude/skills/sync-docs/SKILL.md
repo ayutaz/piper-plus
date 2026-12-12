@@ -3,7 +3,7 @@ name: sync-docs
 description: コミット前にエージェントチームで全ドキュメント (CLAUDE.md / README / CHANGELOG / docs/) を監査し、コード変更に応じて自動更新します。大規模変更時の documentation drift を予防。
 argument-hint: "[commit-range]"
 disable-model-invocation: true
-allowed-tools: Agent Bash(git diff *) Bash(git log *) Bash(git status *) Read Glob Grep Edit Write
+allowed-tools: Agent Bash(git fetch *) Bash(git diff *) Bash(git log *) Bash(git status *) Read Glob Grep Edit Write
 ---
 
 # ドキュメント同期 (エージェントチーム並列監査)
@@ -16,7 +16,7 @@ allowed-tools: Agent Bash(git diff *) Bash(git log *) Bash(git status *) Read Gl
 
 ## 入力
 
-- `$ARGUMENTS` が空: `dev..HEAD` (現在のブランチの全変更) + 未コミット変更
+- `$ARGUMENTS` が空: `git fetch origin` のあとの `origin/dev...HEAD` (現在のブランチの全変更) + 未コミット変更。 ローカルの dev は worktree では古いままのことが多く、 それとの差分には merge 済みのコミットが混ざる
 - `$ARGUMENTS` = `staged`: ステージ済み変更のみ (`git diff --cached`)
 - `$ARGUMENTS` = `HEAD~3..HEAD`: 特定のコミット範囲
 - `$ARGUMENTS` = ファイルパス: そのファイルの変更のみ
@@ -24,12 +24,19 @@ allowed-tools: Agent Bash(git diff *) Bash(git log *) Bash(git status *) Read Gl
 ## 現在の状態
 
 - ブランチ: !`git rev-parse --abbrev-ref HEAD`
-- dev との差分ファイル数: !`git diff --name-only dev..HEAD 2>/dev/null | wc -l | tr -d ' '`
+- origin/dev との差分ファイル数 (前回の fetch 時点。 フェーズ 1 で取り直す): !`git diff --name-only origin/dev...HEAD 2>/dev/null | wc -l | tr -d ' '`
 - 未コミット変更: !`git status --short 2>/dev/null | wc -l | tr -d ' '`
 
 ## フェーズ 1: 変更サマリ収集
 
-1. `git diff --name-only` で変更ファイルをカテゴリ分類:
+1. `git fetch origin` のあと、 コミット済みの変更と未コミットの変更を合わせて集める (`git diff A...B` は merge-base からの差分。 `git log` で範囲を見るときは `git log --right-only origin/dev...HEAD` にする):
+
+   ```bash
+   git fetch origin
+   { git diff --name-only origin/dev...HEAD; git diff --name-only HEAD; } | sort -u
+   ```
+
+   変更ファイルをカテゴリ分類:
    - **実装** (`src/python_run/piper_plus/*.py`, `src/python/g2p/**`, `src/rust/piper-core/**`, `src/cpp/*.cpp`, `src/csharp/**`, `src/go/**`, `src/wasm/openjtalk-web/src/*.js`)
    - **テスト** (`*/tests/**`, `*/test/**`)
    - **ビルド** (`*.toml`, `*.json`, `CMakeLists.txt`, `*.yml`)
@@ -164,4 +171,4 @@ Agent 7 (Version Drift 監査) により、`release-versions.toml` を canonical
 - CHANGELOG.md `[Unreleased]` の release 済み version reference 残留
 - README Feature Support Matrix のランタイム version
 
-memory `feedback_data_asset_distribution.md` で記録された「新規データファイル追加時 7 箇所の package metadata 更新」を補強する観点。
+新しいデータファイル (JSON 辞書など) を足したときに、 各ランタイムの配布物にそのファイルを含める設定 (package metadata) の更新漏れを見つける観点も兼ねる。
