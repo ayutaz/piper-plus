@@ -1,8 +1,9 @@
 from datetime import UTC, datetime, timedelta
 
-import scripts.preflight_circleci_enrollment as preflight
-from scripts.build_circleci_receipt import GitHubPRContext, TestSummary as ReceiptTestSummary
+from scripts.build_circleci_receipt import GitHubPRContext
+from scripts.build_circleci_receipt import TestSummary as ReceiptTestSummary
 
+import scripts.preflight_circleci_enrollment as preflight
 
 BASE = "b" * 40
 HEAD = "a" * 40
@@ -57,7 +58,9 @@ def setup(monkeypatch, tmp_path, current=None):
 
 def test_verified_receipt_produces_manual_activation_candidate(monkeypatch, tmp_path):
     config = setup(monkeypatch, tmp_path)
-    monkeypatch.setattr(preflight, "collect_receipt", lambda *args, **kwargs: FakeReceipt())
+    monkeypatch.setattr(
+        preflight, "collect_receipt", lambda *args, **kwargs: FakeReceipt()
+    )
     result = preflight.preflight(
         repo_root=config,
         head_sha=HEAD,
@@ -74,23 +77,25 @@ def test_running_receipt_is_awaiting_not_success(monkeypatch, tmp_path):
     monkeypatch.setattr(
         preflight,
         "collect_receipt",
-        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("workflow status is not success: running")),
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            RuntimeError("workflow status is not success: running")
+        ),
     )
     result = preflight.preflight(
-        repo_root=config, head_sha=HEAD,
-        pipeline_id="pipeline", github_token="token"
+        repo_root=config, head_sha=HEAD, pipeline_id="pipeline", github_token="token"
     )
     assert result["state"] == "awaiting"
 
 
 def test_tuple_move_after_receipt_is_blocked(monkeypatch, tmp_path):
     config = setup(monkeypatch, tmp_path, current=context())
-    monkeypatch.setattr(preflight, "collect_receipt", lambda *args, **kwargs: FakeReceipt())
+    monkeypatch.setattr(
+        preflight, "collect_receipt", lambda *args, **kwargs: FakeReceipt()
+    )
     calls = iter([context(), context(head="e" * 40)])
     monkeypatch.setattr(preflight, "_current_pr", lambda *args: next(calls))
     result = preflight.preflight(
-        repo_root=config, head_sha=HEAD,
-        pipeline_id="pipeline", github_token="token"
+        repo_root=config, head_sha=HEAD, pipeline_id="pipeline", github_token="token"
     )
     assert result["state"] == "blocked"
     assert "moved" in result["reason"]
@@ -105,7 +110,9 @@ def test_failed_receipt_is_blocked(monkeypatch, tmp_path):
             evidence["status"] = "failed"
             return evidence
 
-    monkeypatch.setattr(preflight, "collect_receipt", lambda *args, **kwargs: FailedReceipt())
+    monkeypatch.setattr(
+        preflight, "collect_receipt", lambda *args, **kwargs: FailedReceipt()
+    )
     result = preflight.preflight(
         repo_root=config, head_sha=HEAD, pipeline_id="pipeline", github_token="token"
     )

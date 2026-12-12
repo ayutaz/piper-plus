@@ -21,11 +21,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from scripts.build_circleci_receipt import CircleCIReceipt, ReceiptError, collect_receipt
-from scripts.check_circleci_required_route import RouteError, _current_pr
+from scripts.build_circleci_receipt import (
+    CircleCIReceipt,
+    ReceiptError,
+    collect_receipt,
+)
 from scripts.decide_circleci_cutover import decide_route
 from scripts.verify_circleci_shadow_api import CircleCIClient
 
+from scripts.check_circleci_required_route import RouteError, _current_pr
 
 PROJECT = "ayutaz/piper-plus"
 
@@ -108,7 +112,9 @@ def preflight(
     try:
         context = _current_pr(PROJECT, head_sha, github_token)
         if context.base_sha != _git_head(repo_root):
-            return _report("blocked", "protected checkout is not the current dev ref", context)
+            return _report(
+                "blocked", "protected checkout is not the current dev ref", context
+            )
         config_sha = _canonical_config_hash(repo_root, context.base_sha)
     except (OSError, subprocess.CalledProcessError, RouteError, ValueError) as exc:
         return _report("blocked", f"authoritative tuple/config preflight failed: {exc}")
@@ -127,7 +133,9 @@ def preflight(
     try:
         current = _current_pr(PROJECT, head_sha, github_token)
     except RouteError as exc:
-        return _report("blocked", f"PR tuple recheck failed after receipt: {exc}", context)
+        return _report(
+            "blocked", f"PR tuple recheck failed after receipt: {exc}", context
+        )
     if _tuple(current) != _tuple(context):
         return _report("blocked", "PR tuple moved while collecting receipt", current)
 
