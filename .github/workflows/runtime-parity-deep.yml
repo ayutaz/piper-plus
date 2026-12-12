@@ -254,6 +254,8 @@ jobs:
       - uses: actions/setup-node@v6.5.0
         with:
           node-version: "24"
+          cache: npm
+          cache-dependency-path: src/wasm/openjtalk-web/package-lock.json
 
       - name: Install onnxruntime-node (no full npm install)
         # The full `npm install` triggers WASM build dependencies that are
@@ -263,8 +265,17 @@ jobs:
         # and onnxruntime-node 1.31.1 reached npm before its NuGet GPU package,
         # so its install script failed on every run.
         run: |
+          set -euo pipefail
           version="$(node -p "require('./package-lock.json').packages['node_modules/onnxruntime-node'].version")"
-          npm install --no-save --no-package-lock "onnxruntime-node@${version}"
+          for attempt in 1 2 3; do
+            echo "Installing native ONNX Runtime Node package (attempt ${attempt}/3)"
+            if npm install --no-save --no-package-lock "onnxruntime-node@${version}"; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep 15; fi
+          done
+          echo "onnxruntime-node install failed after 3 attempts" >&2
+          exit 1
 
       - name: Synthesize via bin/piper-cli.js
         working-directory: ${{ github.workspace }}
