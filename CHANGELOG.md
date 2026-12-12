@@ -62,6 +62,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CLI contract (#1064): Rust `--phoneme-silence` now accepts the common
+  repeatable `PHONEME:SECONDS` form while retaining its legacy
+  `PHONEME SECONDS` syntax.
+
 - CI (`release-verify.yml`, Code Scanning #7828): workflow-run verification now starts from the protected verifier ref, validates the upstream publisher event against the repository tag or protected `dev` / `main` ref, and only then checks out the exact matching commit. Downstream registry and attestation checks continue using that validated SHA.
 - CI (`release-verify.yml`, Critical #7828): workflow-dispatch publisher runs now accept the immutable version tags used by Manual Release, Rust, CSharp, Kotlin G2P, and Shared Library workflows while continuing to reject untrusted branches, events, and SHA mismatches.
 - Spec tooling (#1129): regenerate `docs/spec/_implementation-map.auto.toml`

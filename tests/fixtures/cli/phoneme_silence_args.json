@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "canonical_syntax": "PHONEME:SECONDS",
+  "repeatable": true,
+  "cases": [
+    {
+      "name": "canonical_repeatable",
+      "args": ["--phoneme-silence", "_:0.25", "--phoneme-silence", "a:0.5"],
+      "expected": {"_": 0.25, "a": 0.5}
+    },
+    {
+      "name": "legacy_whitespace",
+      "args": ["--phoneme-silence", "_ 0.25"],
+      "expected": {"_": 0.25}
+    }
+  ]
+}

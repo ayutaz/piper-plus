@@ -37,6 +37,7 @@
 #include "json.hpp"
 #include "model_manager.hpp"
 #include "phoneme_parser.hpp"
+#include "phoneme_silence.hpp"
 #include "piper.hpp"
 #include "safe_path.hpp"
 #include "speaker_embedding_io.hpp"
@@ -1112,7 +1113,9 @@ void printUsage(char *argv[]) {
   cerr << "   --sentence_silence      NUM   seconds of silence after each "
           "sentence (default: 0.2)"
        << endl;
-  cerr << "   --phoneme_silence <phoneme> <seconds>  Set silence for a specific phoneme" << endl;
+  cerr << "   --phoneme-silence PHONEME:SECONDS  Set silence for a specific "
+          "phoneme (alias: --phoneme_silence; legacy: PHONEME SECONDS)"
+       << endl;
   cerr << "   --custom-dict       FILE       path to custom dictionary file(s), "
           "comma-separated"
        << endl;
@@ -1261,8 +1264,20 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
       runConfig.sentenceSilenceSeconds = stof(argv[++i]);
     } else if (arg == "--phoneme_silence" || arg == "--phoneme-silence") {
       ensureArg(argc, argv, i);
-      ensureArg(argc, argv, i + 1);
-      auto phonemeStr = std::string(argv[++i]);
+      const auto first = std::string(argv[++i]);
+      std::optional<std::string> legacySeconds;
+      const auto nextArg =
+          (i + 1 < argc) ? std::optional<std::string>(argv[i + 1])
+                         : std::nullopt;
+      const auto *next = nextArg ? &nextArg.value() : nullptr;
+      if (!piper::phonemeSilenceUsesCanonicalValue(first, next)) {
+        ensureArg(argc, argv, i);
+        legacySeconds = std::string(argv[++i]);
+      }
+
+      const auto value = piper::parsePhonemeSilenceValue(
+          first, legacySeconds ? &legacySeconds.value() : nullptr);
+      const auto &phonemeStr = value.phoneme;
       if (!piper::isSingleCodepoint(phonemeStr)) {
         std::cerr << "Phoneme '" << phonemeStr
                   << "' is not a single codepoint (--phoneme_silence)"
@@ -1275,7 +1290,7 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
       }
 
       auto phoneme = piper::getCodepoint(phonemeStr);
-      (*runConfig.phonemeSilenceSeconds)[phoneme] = stof(argv[++i]);
+      (*runConfig.phonemeSilenceSeconds)[phoneme] = value.seconds;
     } else if (arg == "--reference-audio" || arg == "--reference_audio") {
       ensureArg(argc, argv, i);
       runConfig.referenceAudioPath = filesystem::path(argv[++i]);

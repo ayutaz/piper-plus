@@ -975,7 +975,7 @@ repos:
         name: CLI flag hyphen-form parity (5 runtimes vs contract toml)
         entry: uv run --no-sync python scripts/check_cli_flag_parity.py
         language: system
-        files: ^(docs/spec/cli-flag-contract\.toml|src/python_run/piper_plus/__main__\.py|src/python/piper_train/infer_onnx\.py|src/rust/piper-cli/src/main\.rs|src/go/cmd/piper-plus/main\.go|src/csharp/PiperPlus\.Cli/Program\.cs|src/cpp/main\.cpp|scripts/check_cli_flag_parity\.py)$
+        files: ^(docs/spec/cli-flag-contract\.toml|tests/fixtures/cli/phoneme_silence_args\.json|tests/scripts/test_check_cli_flag_parity\.py|src/python_run/piper_plus/__main__\.py|src/python/piper_train/infer_onnx\.py|src/rust/piper-cli/src/main\.rs|src/go/cmd/piper-plus/main\.go|src/csharp/PiperPlus\.Cli/Program\.cs|src/cpp/main\.cpp|scripts/check_cli_flag_parity\.py)$
         pass_filenames: false
 
       # Mirror of .github/workflows/parity-hub.yml (language-id-map

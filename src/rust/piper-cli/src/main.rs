@@ -99,8 +99,8 @@ struct Cli {
     #[arg(long, default_value_t = 0.2)]
     sentence_silence: f32,
 
-    /// 特定音素の後に追加する無音 (例: "_ 0.5")
-    #[arg(long, value_name = "PHONEME SECONDS")]
+    /// 特定音素の後に追加する無音 (例: "_:0.5", repeatable)
+    #[arg(long, value_name = "PHONEME:SECONDS")]
     phoneme_silence: Vec<String>,
 
     /// ログ出力を無効化
@@ -133,25 +133,40 @@ struct Cli {
 }
 
 /// --phoneme-silence の値をパースして HashMap に変換する。
-/// 各エントリは "PHONEME SECONDS" 形式 (例: "_ 0.5")。
+/// 正規形は "PHONEME:SECONDS"。既存の "PHONEME SECONDS" も互換のため受け付ける。
 fn parse_phoneme_silence(values: &[String]) -> Result<HashMap<String, f32>> {
     let mut map = HashMap::new();
     for entry in values {
-        let parts: Vec<&str> = entry.split_whitespace().collect();
-        if parts.len() < 2 {
+        let (phoneme, seconds_text) = if !entry.chars().any(char::is_whitespace) {
+            entry.split_once(':').ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Invalid --phoneme-silence format: '{}'. Expected 'PHONEME:SECONDS' (or legacy 'PHONEME SECONDS').",
+                    entry
+                )
+            })?
+        } else {
+            let parts: Vec<&str> = entry.split_whitespace().collect();
+            if parts.len() < 2 {
+                anyhow::bail!(
+                    "Invalid --phoneme-silence format: '{}'. Expected 'PHONEME:SECONDS' (or legacy 'PHONEME SECONDS').",
+                    entry
+                );
+            }
+            (parts[0], parts[1])
+        };
+        if phoneme.is_empty() || seconds_text.is_empty() {
             anyhow::bail!(
-                "Invalid --phoneme-silence format: '{}'. Expected 'PHONEME SECONDS' (e.g. '_ 0.5').",
+                "Invalid --phoneme-silence format: '{}'. Expected 'PHONEME:SECONDS' (or legacy 'PHONEME SECONDS').",
                 entry
             );
         }
-        let phoneme = parts[0].to_string();
-        let seconds: f32 = parts[1].parse().with_context(|| {
+        let seconds: f32 = seconds_text.parse().with_context(|| {
             format!(
                 "Invalid seconds value '{}' in --phoneme-silence '{}'",
-                parts[1], entry
+                seconds_text, entry
             )
         })?;
-        map.insert(phoneme, seconds);
+        map.insert(phoneme.to_string(), seconds);
     }
     Ok(map)
 }
@@ -960,6 +975,58 @@ mod tests {
             jsonl_output_path(None, Some("explicit.wav"), Some("ignored.wav"), 1),
             PathBuf::from("explicit.wav")
         );
+    }
+
+    #[test]
+    fn phoneme_silence_accepts_canonical_and_legacy_forms() {
+        let values = vec!["_:0.25".to_string(), "a 0.5".to_string()];
+        let map = parse_phoneme_silence(&values).expect("phoneme-silence forms");
+        assert_eq!(map.get("_"), Some(&0.25));
+        assert_eq!(map.get("a"), Some(&0.5));
+    }
+
+    #[test]
+    fn phoneme_silence_preserves_colon_in_legacy_phoneme() {
+        let map = parse_phoneme_silence(&["a:b 0.5".to_string()]).expect("legacy form");
+        assert_eq!(map.get("a:b"), Some(&0.5));
+    }
+
+    #[test]
+    fn phoneme_silence_shared_fixture_cases() -> Result<(), Box<dyn std::error::Error>> {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let fixture_text =
+            std::fs::read_to_string(root.join("tests/fixtures/cli/phoneme_silence_args.json"))?;
+        let fixture: serde_json::Value = serde_json::from_str(&fixture_text)?;
+        let cases = fixture
+            .get("cases")
+            .and_then(serde_json::Value::as_array)
+            .ok_or("fixture cases must be an array")?;
+        for case in cases {
+            let mut args = vec!["piper-plus-cli".to_string()];
+            let case_args = case
+                .get("args")
+                .and_then(serde_json::Value::as_array)
+                .ok_or("fixture args must be an array")?;
+            args.extend(
+                case_args
+                    .iter()
+                    .map(|value| value.as_str().ok_or("fixture arg must be a string"))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .map(str::to_string),
+            );
+            let cli = Cli::try_parse_from(args)?;
+            let parsed = parse_phoneme_silence(&cli.phoneme_silence)?;
+            let expected_values = case
+                .get("expected")
+                .and_then(serde_json::Value::as_object)
+                .ok_or("fixture expected must be an object")?;
+            for (phoneme, seconds) in expected_values {
+                let expected = seconds.as_f64().ok_or("fixture seconds must be numeric")? as f32;
+                assert_eq!(parsed.get(phoneme), Some(&expected));
+            }
+        }
+        Ok(())
     }
 
     /// Write `count` float32 values as raw little-endian bytes to a temp file,
