@@ -15,7 +15,7 @@ namespace PiperPlus.Core.Config;
 ///   <item>Environment variables <c>DOTNETG2P_NAIST_JDIC_PATH</c> and <c>NAIST_JDIC_PATH</c></item>
 ///   <item>Executable-relative: <c>&lt;exe_dir&gt;/../share/open_jtalk/dic</c></item>
 ///   <item>System paths (OS-specific)</item>
-///   <item>Data directory: <c>&lt;data_dir&gt;/open_jtalk_dic_utf_8-1.11</c></item>
+///   <item>Data directory: <c>&lt;data_dir&gt;/pyopenjtalk_plus-0.4.1.post9</c></item>
 /// </list>
 /// <para>Control flags:</para>
 /// <list type="bullet">
@@ -29,12 +29,14 @@ public static class DictionaryManager
     // Constants (matching C++ openjtalk_dictionary_manager.c)
     // ---------------------------------------------------------------
     private const string DictionaryUrl =
-        "https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/open_jtalk_dic_utf_8-1.11.tar.gz";
+        "https://files.pythonhosted.org/packages/1a/e7/03cc1d971260ae90cc35370965d6d8e612cc8b8588d2f81db7cd2accf9ad/pyopenjtalk_plus-0.4.1.post9.tar.gz";
 
-    private const string DictionaryDirName = "open_jtalk_dic_utf_8-1.11";
+    private const string DictionaryDirName = "pyopenjtalk_plus-0.4.1.post9";
+    private const string DictionaryArchivePrefix =
+        "pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary/";
 
     private const string DictionarySha256 =
-        "fe6ba0e43542cef98339abdffd903e062008ea170b04e7e2a35da805902f382a";
+        "cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99";
 
     private static readonly string[] RequiredFiles =
     {
@@ -42,6 +44,21 @@ public static class DictionaryManager
         "matrix.bin",
         "char.bin",
         "unk.dic",
+    };
+
+    // Extract only the MeCab dictionary members; the post9 sdist also contains
+    // OpenJTalk source and Python package files which must not enter the cache.
+    private static readonly HashSet<string> DictionaryArchiveFiles = new(StringComparer.Ordinal)
+    {
+        "sys.dic",
+        "matrix.bin",
+        "char.bin",
+        "unk.dic",
+        "left-id.def",
+        "pos-id.def",
+        "rewrite.def",
+        "right-id.def",
+        "COPYING",
     };
 
     private static readonly HttpClient S_httpClient = CreateHttpClient();
@@ -223,7 +240,7 @@ public static class DictionaryManager
             yield return "/usr/local/share/open_jtalk/dic";
         }
 
-        // 5. Data directory: <data_dir>/open_jtalk_dic_utf_8-1.11
+        // 5. Data directory: <data_dir>/pyopenjtalk_plus-0.4.1.post9
         yield return Path.Join(GetDataDir(), DictionaryDirName);
     }
 
@@ -340,7 +357,7 @@ public static class DictionaryManager
         Directory.CreateDirectory(stagingDir);
 
         var finalDictPath = Path.Join(dataDir, DictionaryDirName);
-        var archivePath = Path.Join(stagingDir, "open_jtalk_dic_utf_8-1.11.tar.gz");
+        var archivePath = Path.Join(stagingDir, "pyopenjtalk_plus-0.4.1.post9.tar.gz");
         var tempPath = archivePath + ".tmp";
 
         try
@@ -388,12 +405,12 @@ public static class DictionaryManager
 
             // Extract tar.gz into the staging directory, never into dataDir.
             Console.Error.WriteLine("Extracting dictionary ...");
-            await ExtractTarGzAsync(archivePath, stagingDir, ct).ConfigureAwait(false);
+            var stagedDictPath = Path.Join(stagingDir, "dictionary");
+            await ExtractTarGzAsync(archivePath, stagedDictPath, ct).ConfigureAwait(false);
 
             // Publish in one step. Directory.Move within a filesystem is a
             // rename, so another process sees either no dictionary or a
             // complete one -- never a partially extracted directory.
-            var stagedDictPath = Path.Join(stagingDir, DictionaryDirName);
             if (!IsValidDictionary(stagedDictPath))
             {
                 throw new InvalidOperationException(
@@ -603,16 +620,34 @@ public static class DictionaryManager
                 continue;
             }
 
-            var outputPath = Path.Join(outputDir, fullName.Replace('/', Path.DirectorySeparatorChar));
+            // The post9 archive contains source, package metadata and the
+            // dictionary under one known prefix.  Only copy the eight
+            // dictionary members into the staging root; keeping source files
+            // out of the cache also prevents an archive layout drift from
+            // becoming a cache-path dependency.
+            if (typeFlag is not ('0' or '\0'))
+            {
+                await SkipTarDataAsync(gzipStream, fileSize, ct).ConfigureAwait(false);
+                continue;
+            }
+
+            if (!fullName.StartsWith(DictionaryArchivePrefix, StringComparison.Ordinal))
+            {
+                await SkipTarDataAsync(gzipStream, fileSize, ct).ConfigureAwait(false);
+                continue;
+            }
+
+            var fileName = fullName[DictionaryArchivePrefix.Length..];
+            if (!DictionaryArchiveFiles.Contains(fileName) || fileName.Contains('/'))
+            {
+                await SkipTarDataAsync(gzipStream, fileSize, ct).ConfigureAwait(false);
+                continue;
+            }
+
+            var outputPath = Path.Join(outputDir, fileName);
 
             switch (typeFlag)
             {
-                case '5': // directory
-                case 'D': // GNU directory
-                    Directory.CreateDirectory(outputPath);
-                    await SkipTarDataAsync(gzipStream, fileSize, ct).ConfigureAwait(false);
-                    break;
-
                 case '0': // regular file
                 case '\0': // regular file (old-style)
                     // Ensure parent directory exists

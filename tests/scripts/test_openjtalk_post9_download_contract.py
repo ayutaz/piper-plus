@@ -1,0 +1,69 @@
+"""Guard the post9 native download/extraction boundary for #1075."""
+
+import ast
+import re
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[2]
+URL = (
+    "https://files.pythonhosted.org/packages/1a/e7/03cc1d971260ae90cc35370965d6d8e612cc8b8588d2f81db7cd2accf9ad/"
+    "pyopenjtalk_plus-0.4.1.post9.tar.gz"
+)
+SHA = "cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99"
+R9Y9_URL = "https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/"
+
+
+def _c_string_macro(source: str, name: str) -> str:
+    lines = source.splitlines()
+    for index, line in enumerate(lines):
+        if not line.startswith(f"#define {name} "):
+            continue
+        macro = line.split(None, 2)[2]
+        while line.rstrip().endswith("\\"):
+            index += 1
+            line = lines[index]
+            macro += "\n" + line
+        return "".join(
+            ast.literal_eval(token)
+            for token in re.findall(r'"(?:\\.|[^"\\])*"', macro)
+        )
+    raise AssertionError(f"missing C string macro: {name}")
+
+
+def test_cpp_downloader_is_versioned_and_staged() -> None:
+    source = (ROOT / "src/cpp/openjtalk_dictionary_manager.c").read_text(encoding="utf-8")
+    assert _c_string_macro(source, "DICTIONARY_URL") == URL
+    assert f'DICTIONARY_SHA256 "{SHA}"' in source
+    assert 'DICTIONARY_DIR "pyopenjtalk_plus-0.4.1.post9"' in source
+    assert "DICTIONARY_ARCHIVE_PREFIX" in source
+    assert "create_dictionary_staging_dir" in source
+    assert "rename(staged_dict_path, final_dict_path)" in source
+    assert R9Y9_URL not in source
+    wrapper = (ROOT / "src/cpp/openjtalk_wrapper.c").read_text(encoding="utf-8")
+    assert "ensure_openjtalk_dictionary" in wrapper
+
+
+def test_csharp_downloader_selects_only_post9_dictionary_members() -> None:
+    source = (ROOT / "src/csharp/PiperPlus.Core/Config/DictionaryManager.cs").read_text(
+        encoding="utf-8"
+    )
+    assert URL in source
+    assert f'"{SHA}"' in source
+    assert 'DictionaryDirName = "pyopenjtalk_plus-0.4.1.post9"' in source
+    assert "DictionaryArchiveFiles" in source
+    assert "DictionaryArchivePrefix" in source
+    assert "stagedDictPath" in source
+    assert R9Y9_URL not in source
+    cli = (ROOT / "src/csharp/PiperPlus.Cli/DotNetG2PEngine.cs").read_text(
+        encoding="utf-8"
+    )
+    assert "DictionaryManager.EnsureDictionaryAsync" in cli
+
+
+def test_linux_windows_packaging_uses_the_same_post9_member_root() -> None:
+    source = (ROOT / ".github/workflows/build-piper.yml").read_text(encoding="utf-8")
+    assert source.count(URL) == 2
+    assert source.count(SHA) == 2
+    assert source.count("pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary") == 2
+    assert R9Y9_URL not in source

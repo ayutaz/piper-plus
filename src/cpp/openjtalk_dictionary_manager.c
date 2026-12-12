@@ -1,9 +1,10 @@
+#include <ctype.h>
+#include <errno.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdbool.h>
 #include <sys/stat.h>
-#include <ctype.h>
 
 #include "piper_proc_exec.h"
 #include "safe_exec.h"
@@ -13,6 +14,7 @@
 #include <direct.h>
 #include <io.h>
 #define mkdir(path, mode) _mkdir(path)
+#define rmdir _rmdir
 #define access _access
 #define F_OK 0
 #define X_OK 0
@@ -26,10 +28,19 @@
 #endif
 
 // Dictionary download URL
-#define DICTIONARY_URL "https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/open_jtalk_dic_utf_8-1.11.tar.gz"
-#define DICTIONARY_FILENAME "open_jtalk_dic_utf_8-1.11.tar.gz"
-#define DICTIONARY_DIR "open_jtalk_dic_utf_8-1.11"
-#define DICTIONARY_SHA256 "fe6ba0e43542cef98339abdffd903e062008ea170b04e7e2a35da805902f382a"
+#define DICTIONARY_URL                                              \
+    "https://files.pythonhosted.org/packages/1a/e7/"                \
+    "03cc1d971260ae90cc35370965d6d8e612cc8b8588d2f81db7cd2accf9ad/" \
+    "pyopenjtalk_plus-0.4.1.post9.tar.gz"
+#define DICTIONARY_FILENAME "pyopenjtalk_plus-0.4.1.post9.tar.gz"
+#define DICTIONARY_DIR "pyopenjtalk_plus-0.4.1.post9"
+#define DICTIONARY_ARCHIVE_PREFIX "pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary/"
+#define DICTIONARY_SHA256 "cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99"
+
+static const char* const DICTIONARY_FILES[] = {
+    "sys.dic",    "matrix.bin",  "char.bin",     "unk.dic", "left-id.def",
+    "pos-id.def", "rewrite.def", "right-id.def", NULL,
+};
 
 // Helper function to verify SHA256 checksum
 static int verify_checksum(const char* file_path, const char* expected_sha256) {
@@ -349,12 +360,80 @@ void force_openjtalk_dictionary_path(const char* path) {
     }
 }
 
-// Download and extract the dictionary
+static int dictionary_files_present(const char* dict_path) {
+    char file_path[1024];
+    for (size_t i = 0; DICTIONARY_FILES[i] != NULL; ++i) {
+        snprintf(file_path, sizeof(file_path), "%s/%s", dict_path, DICTIONARY_FILES[i]);
+        if (access(file_path, F_OK) != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static long dictionary_process_id(void) {
+#ifdef _WIN32
+    return (long)_getpid();
+#else
+    return (long)getpid();
+#endif
+}
+
+static int create_dictionary_staging_dir(const char* data_dir, char* staging_dir,
+                                         size_t staging_size) {
+    for (unsigned int attempt = 0; attempt < 100; ++attempt) {
+        snprintf(staging_dir, staging_size, "%s/.staging.%ld.%u", data_dir, dictionary_process_id(),
+                 attempt);
+        if (mkdir(staging_dir, 0755) == 0) {
+            return 0;
+        }
+        if (errno != EEXIST) {
+            return -1;
+        }
+    }
+    return -1;
+}
+
+static void cleanup_dictionary_staging(const char* staging_dir, const char* archive_path,
+                                       const char* staged_dict_path) {
+    unlink(archive_path);
+    for (size_t i = 0; DICTIONARY_FILES[i] != NULL; ++i) {
+        char file_path[1024];
+        snprintf(file_path, sizeof(file_path), "%s/%s", staged_dict_path, DICTIONARY_FILES[i]);
+        unlink(file_path);
+    }
+    {
+        char copying_path[1024];
+        snprintf(copying_path, sizeof(copying_path), "%s/COPYING", staged_dict_path);
+        unlink(copying_path);
+    }
+    rmdir(staged_dict_path);
+    rmdir(staging_dir);
+}
+
+// Download and extract only the post9 dictionary members into a private
+// staging directory, then publish the complete dictionary by rename. Existing
+// explicit paths and caches are handled before this function is reached.
 static int download_and_extract_dictionary() {
     const char* data_dir = get_data_dir();
+    char staging_dir[1024];
     char archive_path[1024];
+    char staged_dict_path[1024];
+    char final_dict_path[1024];
 
-    snprintf(archive_path, sizeof(archive_path), "%s/%s", data_dir, DICTIONARY_FILENAME);
+    if (create_dictionary_staging_dir(data_dir, staging_dir, sizeof(staging_dir)) != 0) {
+        fprintf(stderr, "Error: Failed to create dictionary staging directory\n");
+        return -1;
+    }
+    snprintf(staged_dict_path, sizeof(staged_dict_path), "%s/dictionary", staging_dir);
+    if (mkdir_p(staged_dict_path) != 0) {
+        fprintf(stderr, "Error: Failed to create staged dictionary directory\n");
+        rmdir(staging_dir);
+        return -1;
+    }
+    snprintf(final_dict_path, sizeof(final_dict_path), "%s/%s", data_dir, DICTIONARY_DIR);
+
+    snprintf(archive_path, sizeof(archive_path), "%s/%s", staging_dir, DICTIONARY_FILENAME);
 
     // Download the dictionary archive
     fprintf(stderr, "Downloading OpenJTalk dictionary from %s...\n", DICTIONARY_URL);
@@ -409,6 +488,7 @@ static int download_and_extract_dictionary() {
             download_rc = piper_run_argv(argv);
         } else {
             fprintf(stderr, "Error: Neither curl nor wget is available for downloading\n");
+            cleanup_dictionary_staging(staging_dir, archive_path, staged_dict_path);
             return -1;
         }
     }
@@ -416,17 +496,20 @@ static int download_and_extract_dictionary() {
 
     if (download_rc != 0) {
         fprintf(stderr, "Error: Failed to download dictionary\n");
+        cleanup_dictionary_staging(staging_dir, archive_path, staged_dict_path);
         return -1;
     }
 
     // Verify checksum
     if (verify_checksum(archive_path, DICTIONARY_SHA256) != 0) {
         fprintf(stderr, "Error: Dictionary download corrupted\n");
-        unlink(archive_path);
+        cleanup_dictionary_staging(staging_dir, archive_path, staged_dict_path);
         return -1;
     }
 
-    // Extract the archive
+    // Extract only the eight dictionary members from the verified sdist. The
+    // archive also contains source and Python files which must never enter
+    // the runtime dictionary cache.
     fprintf(stderr, "Extracting dictionary...\n");
 
     // tar -xzf <archive> -C <data_dir>: use BSD tar's -C flag so we don't
@@ -434,17 +517,52 @@ static int download_and_extract_dictionary() {
     // through posix_spawnp, eliminating shell metacharacter parsing.
     {
         const char* const argv[] = {
-            "tar", "-xzf", archive_path, "-C", data_dir, NULL,
+            "tar",
+            "-xzf",
+            archive_path,
+            "-C",
+            staged_dict_path,
+            "--strip-components",
+            "3",
+            DICTIONARY_ARCHIVE_PREFIX "sys.dic",
+            DICTIONARY_ARCHIVE_PREFIX "matrix.bin",
+            DICTIONARY_ARCHIVE_PREFIX "char.bin",
+            DICTIONARY_ARCHIVE_PREFIX "unk.dic",
+            DICTIONARY_ARCHIVE_PREFIX "left-id.def",
+            DICTIONARY_ARCHIVE_PREFIX "pos-id.def",
+            DICTIONARY_ARCHIVE_PREFIX "rewrite.def",
+            DICTIONARY_ARCHIVE_PREFIX "right-id.def",
+            DICTIONARY_ARCHIVE_PREFIX "COPYING",
+            NULL,
         };
         if (piper_run_argv(argv) != 0) {
             fprintf(stderr, "Error: Failed to extract dictionary\n");
-            unlink(archive_path);
+            cleanup_dictionary_staging(staging_dir, archive_path, staged_dict_path);
             return -1;
         }
     }
 
-    // Clean up archive
+    if (!dictionary_files_present(staged_dict_path)) {
+        fprintf(stderr, "Error: Verified archive did not contain the complete dictionary\n");
+        cleanup_dictionary_staging(staging_dir, archive_path, staged_dict_path);
+        return -1;
+    }
+
+    // Publish by rename without a pre-check. On POSIX this can replace only
+    // an empty managed directory; non-empty/incomplete caches remain intact.
+    if (rename(staged_dict_path, final_dict_path) != 0) {
+        if (dictionary_files_present(final_dict_path)) {
+            cleanup_dictionary_staging(staging_dir, archive_path, staged_dict_path);
+            return 0;
+        }
+        fprintf(stderr, "Error: Failed to publish dictionary atomically\n");
+        cleanup_dictionary_staging(staging_dir, archive_path, staged_dict_path);
+        return -1;
+    }
+
+    // Clean up archive and the now-empty staging directory.
     unlink(archive_path);
+    rmdir(staging_dir);
 
     fprintf(stderr, "OpenJTalk dictionary installed successfully\n");
     return 0;
@@ -454,12 +572,28 @@ static int download_and_extract_dictionary() {
 int ensure_openjtalk_dictionary() {
     const char* dict_path = get_openjtalk_dictionary_path();
 
-    // Check if dictionary already exists
-    if (access(dict_path, F_OK) == 0) {
-        return 0;
+    // get_openjtalk_dictionary_path() resolves explicit, executable-relative,
+    // and system dictionaries before this point. The strong completeness
+    // check applies only to the managed post9 cache, which is the only path
+    // this downloader publishes.
+    {
+        char managed_path[1024];
+        snprintf(managed_path, sizeof(managed_path), "%s/%s", get_data_dir(), DICTIONARY_DIR);
+        if (access(dict_path, F_OK) == 0 && strcmp(dict_path, managed_path) != 0) {
+            return 0;
+        }
     }
 
-    // Check if we're in offline mode
+    // The managed cache is versioned. An incomplete cache is never treated as
+    // success and is not overwritten; this preserves atomic-install semantics.
+    if (access(dict_path, F_OK) == 0) {
+        if (dictionary_files_present(dict_path)) {
+            return 0;
+        }
+        fprintf(stderr, "Failed to ensure OpenJTalk dictionary: post9 cache is incomplete\n");
+        return -1;
+    }
+
     const char* offline_mode = getenv("PIPER_PLUS_OFFLINE_MODE");
     if (offline_mode && strcmp(offline_mode, "1") == 0) {
         fprintf(stderr, "Failed to ensure OpenJTalk dictionary: Offline mode is enabled. Please download and install the dictionary manually.\n");
