@@ -106,7 +106,7 @@ jobs:
         working-directory: src/rust
     steps:
     - uses: actions/checkout@v6.1.0
-    - uses: actions/setup-python@v6.2.0
+    - uses: actions/setup-python@v6.3.0
       with:
         python-version: '3.13'
     - name: Install ALSA dev (for rodio/playback feature)
@@ -139,7 +139,7 @@ jobs:
         workspaces: src/rust -> target
     - uses: ./.github/actions/fetch-campplus
 
-    - uses: actions/setup-python@v6.2.0
+    - uses: actions/setup-python@v6.3.0
       with:
         python-version: '3.13'
     - name: Build mandatory embedding dimension fixtures
@@ -231,7 +231,7 @@ jobs:
       # 2026-07-10 に 'latest' resolver が v0.15.0 → v0.9.1 (2020) を返す
       # regression が発生し、 workspace inheritance parse で fail。
       # build-wasm-reusable.yml と同 pin。
-      uses: taiki-e/install-action@v2.88.0
+      uses: taiki-e/install-action@v2.90.14
       with:
         tool: wasm-pack@0.15.0
     - name: Run wasm-bindgen tests in Node (multilingual-external)
@@ -262,7 +262,7 @@ jobs:
         working-directory: src/rust
     steps:
     - uses: actions/checkout@v6.1.0
-    - uses: actions/setup-python@v6.2.0
+    - uses: actions/setup-python@v6.3.0
       with:
         python-version: '3.13'
     - name: Install ALSA dev (for rodio/playback feature)
@@ -286,7 +286,7 @@ jobs:
         working-directory: src/rust
     steps:
     - uses: actions/checkout@v6.1.0
-    - uses: actions/setup-python@v6.2.0
+    - uses: actions/setup-python@v6.3.0
       with:
         python-version: '3.13'
     - name: Install ALSA dev (for rodio/playback feature)
@@ -299,7 +299,7 @@ jobs:
         workspaces: src/rust -> target
         key: coverage
     - name: Install cargo-llvm-cov
-      uses: taiki-e/install-action@v2.88.0
+      uses: taiki-e/install-action@v2.90.14
       with:
         tool: cargo-llvm-cov
     - name: Build mandatory embedding dimension fixtures
@@ -330,7 +330,7 @@ jobs:
       # fail_ci_if_error は codecov-action 内部の挙動制御で、層が違う
       # ため両指定は二重防御として有効。明確性のため continue-on-error
       # に統一する (review #456 重複指摘への対応)。
-      uses: codecov/codecov-action@v6.0.0
+      uses: codecov/codecov-action@v6.0.2
       with:
         files: src/rust/lcov.info
         flags: rust
@@ -357,7 +357,7 @@ jobs:
       with:
         workspaces: src/rust -> target
         key: python-bindings-${{ matrix.python }}
-    - uses: actions/setup-python@v6.2.0
+    - uses: actions/setup-python@v6.3.0
       with:
         python-version: ${{ matrix.python }}
     - name: Install build and fixture tools

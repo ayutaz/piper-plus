@@ -48,7 +48,7 @@ jobs:
         runtime: [rust, go, csharp]
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
       - run: pip install onnx onnxruntime
@@ -65,7 +65,7 @@ jobs:
           cargo test --locked --manifest-path src/rust/Cargo.toml -p piper-plus --features onnx --lib segments::tests
           cargo test --locked --manifest-path src/rust/Cargo.toml -p piper-plus-cli
           echo "CLI=$PWD/src/rust/target/debug/piper-plus-cli" >> "$GITHUB_ENV"
-      - uses: actions/setup-go@v6.4.0
+      - uses: actions/setup-go@v6.5.0
         if: matrix.runtime == 'go'
         with:
           go-version-file: src/go/go.mod
@@ -98,7 +98,7 @@ jobs:
       GRADIO_ANALYTICS_ENABLED: 'False'
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
       - run: pip install uv onnx

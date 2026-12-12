@@ -67,7 +67,7 @@ jobs:
             git fetch --no-tags --depth=1 origin "${BASE_SHA}"
           fi
 
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
 
@@ -88,7 +88,7 @@ jobs:
         # Several sync-gate hooks (loanword-consistency, ort-version-sync, etc.)
         # invoke `uv run --no-sync python scripts/check_*.py` and need uv on
         # PATH (feedback_use_uv.md). setup-uv handles PATH automatically.
-        uses: astral-sh/setup-uv@v8.1.0
+        uses: astral-sh/setup-uv@v8.3.2
         with:
           enable-cache: true
 
@@ -97,7 +97,7 @@ jobs:
         # Key on (uv.lock, pyproject.toml) → invalidates if either changes.
         # setup-uv's `~/.cache/uv` (pkg download cache) is separate; this
         # caches the materialised venv (resolved + linked packages).
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         with:
           path: .venv
           # py3.13: setup-python (上記) の interpreter に揃える。 namespace が
@@ -117,7 +117,7 @@ jobs:
         run: uv sync --frozen
 
       - name: Cache pre-commit hook environments
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         with:
           path: ~/.cache/pre-commit
           # Wave 6-12.6: hashFiles に uv.lock を含める。

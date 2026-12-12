@@ -239,14 +239,14 @@ jobs:
       - uses: actions/checkout@v6.1.0
 
       - name: Download all wheels
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@v8.0.2
         with:
           pattern: wheels-*
           path: dist/
           merge-multiple: true
 
       - name: Set up Python
-        uses: actions/setup-python@v6.2.0
+        uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
 
@@ -377,7 +377,7 @@ jobs:
       - uses: actions/checkout@v6.1.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
       - uses: actions/setup-dotnet@v5.4.0
@@ -391,7 +391,7 @@ jobs:
           --component nuget --directory "$RUNNER_TEMP/nuget-verification"
       - name: Preserve component verification evidence
         if: always()
-        uses: actions/upload-artifact@v7.0.0
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: root-release-nuget-verification
           path: ${{ runner.temp }}/nuget-verification/proof/
@@ -410,7 +410,7 @@ jobs:
       - uses: actions/checkout@v6.1.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
       - name: Verify immutable component registry packages
@@ -421,7 +421,7 @@ jobs:
           --component crates --directory "$RUNNER_TEMP/crates-verification"
       - name: Preserve component verification evidence
         if: always()
-        uses: actions/upload-artifact@v7.0.0
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: root-release-crates-verification
           path: ${{ runner.temp }}/crates-verification/proof/

@@ -53,7 +53,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: "3.13"
 
@@ -127,7 +127,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: actions/setup-go@v6.4.0
+      - uses: actions/setup-go@v6.5.0
         with:
           # Mirror go-ci.yml's pinned go-version so the Go runtime dlopens
           # the same libonnxruntime.so build pipeline the production CI uses.
@@ -135,7 +135,7 @@ jobs:
           go-version: "1.26"
 
       - name: Cache ONNX Runtime
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         with:
           path: onnxruntime
           key: onnxruntime-linux-x64-${{ env.ORT_VERSION }}
@@ -292,7 +292,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           # Match dump-python (3.13). Both producer and compare side run on
           # the same Python interpreter to avoid latent numpy/scipy ABI
@@ -307,7 +307,7 @@ jobs:
         run: python scripts/audio_parity.py compare --help >/dev/null
 
       - name: Download per-runtime wav artifacts
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@v8.0.2
         with:
           path: /tmp/parity-artifacts
           pattern: parity-wav-*

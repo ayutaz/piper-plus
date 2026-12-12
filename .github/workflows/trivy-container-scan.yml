@@ -69,7 +69,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6.1.0
 
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: "3.13"
 
@@ -186,7 +186,7 @@ jobs:
 
       - name: Upload SARIF to GitHub Security tab
         if: always()
-        uses: github/codeql-action/upload-sarif@v4.39.1
+        uses: github/codeql-action/upload-sarif@v4.39.5
         with:
           sarif_file: trivy-${{ matrix.target.name }}.sarif
           category: trivy-${{ matrix.target.name }}
@@ -293,7 +293,7 @@ jobs:
 
       - name: Upload heavy SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@v4.39.1
+        uses: github/codeql-action/upload-sarif@v4.39.5
         with:
           sarif_file: trivy-heavy-${{ matrix.target.name }}.sarif
           category: trivy-heavy-${{ matrix.target.name }}

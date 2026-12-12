@@ -176,7 +176,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: "3.13"
       # `Audit root requirements` の `uv pip compile` に必須。 ubuntu-24.04 の
@@ -185,7 +185,7 @@ jobs:
       # 緑になる (silent false-negative)。 pin は他 workflow と同じ v6.8.0。
       # `with: python-version:` は付けない (uv が独自に interpreter を用意して
       # 上の setup-python と二重化するため。 PATH 上の 3.13 を拾わせる)。
-      - uses: astral-sh/setup-uv@v8.1.0
+      - uses: astral-sh/setup-uv@v8.3.2
       - name: Install pip-audit
         run: pip install pip-audit
       - name: Check dependency security floors
@@ -357,7 +357,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: actions/setup-go@v6.4.0
+      - uses: actions/setup-go@v6.5.0
         with:
           go-version: "1.26"
           cache-dependency-path: src/go/go.sum

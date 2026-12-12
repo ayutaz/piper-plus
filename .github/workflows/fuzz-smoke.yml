@@ -72,7 +72,7 @@ jobs:
           rustup component add --toolchain nightly rust-src
 
       - name: Cache cargo-fuzz target dir
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -135,7 +135,7 @@ jobs:
       - uses: actions/checkout@v6.1.0
 
       - name: Set up Python
-        uses: actions/setup-python@v6.2.0
+        uses: actions/setup-python@v6.3.0
         with:
           python-version: "3.13"
 

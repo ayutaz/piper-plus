@@ -29,7 +29,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
       - name: Test release failure handling
@@ -220,7 +220,7 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Cache NuGet packages
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         continue-on-error: true
         with:
           path: ~/.nuget/packages
@@ -268,7 +268,7 @@ jobs:
       - uses: actions/setup-node@v6.5.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
       - name: Test workflow enforcement
@@ -313,7 +313,7 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Cache cargo
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -362,7 +362,7 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Cache pinned public models
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         with:
           path: src/wasm/openjtalk-web/test/browser/models
           key: browser-tts-models-${{ hashFiles('src/wasm/openjtalk-web/test/browser/models.json', 'src/wasm/openjtalk-web/test/browser/zero-shot-models.json') }}

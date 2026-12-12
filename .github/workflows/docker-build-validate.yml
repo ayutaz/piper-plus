@@ -42,7 +42,7 @@ jobs:
 
       # 以下の uses: は docker-build.yml と必ず同期させること。
       # 不一致が起きた場合は CI が落ちて気付ける。
-      - uses: docker/setup-qemu-action@v4.0.0
+      - uses: docker/setup-qemu-action@v4.4.0
       - uses: docker/setup-buildx-action@v4.4.1
 
       - name: Resolve sigstore/cosign-installer

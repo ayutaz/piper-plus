@@ -78,7 +78,7 @@ jobs:
       # tarball-extracted tree so we don't re-download on every PR push.
       - name: Cache ONNX Runtime
         id: cache-ort
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         with:
           path: |
             /usr/local/lib/libonnxruntime*
@@ -104,7 +104,7 @@ jobs:
 
       # ── ccache (separate caches for head vs base to avoid eviction) ──
       - name: Setup ccache (head)
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         with:
           path: ~/.cache/ccache
           key: abi-check-ccache-head-${{ github.sha }}

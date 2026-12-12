@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@v6.1.0
 
       - name: Download piper artifact
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@v8.0.2
         with:
           name: piper-japanese-${{ matrix.os }}-${{ github.sha }}
 
@@ -106,7 +106,7 @@ jobs:
           }
 
       - name: Setup Python
-        uses: actions/setup-python@v6.2.0
+        uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
 
@@ -203,12 +203,12 @@ jobs:
       - uses: actions/checkout@v6.1.0
 
       - name: Setup Python
-        uses: actions/setup-python@v6.2.0
+        uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
 
       - name: Download all test results
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@v8.0.2
         with:
           pattern: japanese-tts-test-results-*
           path: all-results

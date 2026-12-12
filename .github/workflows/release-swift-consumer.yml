@@ -41,7 +41,7 @@ jobs:
           swift run --skip-build ReleaseConsumer 2>&1 | tee phonemes.log
       - name: Preserve public consumer dependency and runtime proof
         if: always()
-        uses: actions/upload-artifact@v7.0.0
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: public-swift-consumer-${{ inputs.version }}
           path: |
