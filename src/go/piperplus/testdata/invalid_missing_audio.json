@@ -5,7 +5,7 @@
   "inference": {
     "noise_scale": 0.4,
     "length_scale": 1,
-    "noise_scale_w": 0.5
+    "noise_w": 0.5
   },
   "phoneme_id_map": {
     "_": [0],
