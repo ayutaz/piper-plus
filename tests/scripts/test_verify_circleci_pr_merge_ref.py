@@ -31,7 +31,9 @@ def verifier():
     return _load()
 
 
-def _pr(*, fork: bool = False, mergeable: bool | None = True) -> dict:
+def _pr(
+    *, fork: bool = False, mergeable: bool | None = True, base_sha: str = BASE
+) -> dict:
     return {
         "number": 42,
         "state": "open",
@@ -39,7 +41,7 @@ def _pr(*, fork: bool = False, mergeable: bool | None = True) -> dict:
         "merge_commit_sha": MERGE,
         "base": {
             "ref": "dev",
-            "sha": BASE,
+            "sha": base_sha,
             "repo": {"full_name": "ayutaz/piper-plus", "fork": False},
         },
         "head": {
@@ -110,6 +112,28 @@ def test_pr_metadata_requires_same_repo_and_exact_shas(verifier):
         )
 
 
+def test_pr_metadata_ignores_stale_payload_base_sha_after_live_ref_binding(verifier):
+    metadata = verifier.verify_pr_payload(
+        _pr(base_sha="5" * 40),
+        repo="ayutaz/piper-plus",
+        pr_number=42,
+        base_branch="dev",
+        expected_base_sha=BASE,
+        expected_head_sha=HEAD,
+        expected_merge_sha=MERGE,
+    )
+    assert metadata["base_sha"] == BASE
+
+
+def test_live_base_ref_is_authoritative(verifier, monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "github_get",
+        lambda url: {"ref": "refs/heads/dev", "object": {"sha": BASE, "type": "commit"}},
+    )
+    assert verifier.verify_live_base_ref("ayutaz/piper-plus", "dev") == BASE
+
+
 def test_pr_mergeability_unknown_is_allowed_but_false_is_rejected(verifier):
     kwargs = {
         "repo": "ayutaz/piper-plus",
@@ -145,3 +169,4 @@ def test_origin_must_be_exact_github_https_or_ssh(verifier, monkeypatch):
     monkeypatch.setattr(verifier, "git", lambda *args: "https://evilgithub.com/ayutaz/piper-plus.git")
     with pytest.raises(verifier.VerificationError, match="origin"):
         verifier.verify_origin("ayutaz/piper-plus")
+

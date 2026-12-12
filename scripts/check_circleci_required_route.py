@@ -82,6 +82,49 @@ def _parse_allowlist(value: str) -> set[str]:
     return set(tokens)
 
 
+def _canonical_merge_tuple(
+    repo: str, pr_number: int, detail: dict[str, Any], token: str
+) -> tuple[str, str]:
+    """Bind the PR to live protected dev and its exact merge commit."""
+    dev_ref = _github_get(f"/repos/{repo}/git/ref/heads/{BASE_REF}", token)
+    dev_object = dev_ref.get("object") if isinstance(dev_ref, dict) else None
+    dev_sha = dev_object.get("sha") if isinstance(dev_object, dict) else None
+    if (
+        not isinstance(dev_sha, str)
+        or not SHA_RE.fullmatch(dev_sha)
+        or dev_object.get("type") != "commit"
+        or dev_ref.get("ref") != f"refs/heads/{BASE_REF}"
+    ):
+        raise RouteError("live protected dev ref is missing or malformed")
+
+    merge_ref = _github_get(f"/repos/{repo}/git/ref/pull/{pr_number}/merge", token)
+    merge_object = merge_ref.get("object") if isinstance(merge_ref, dict) else None
+    merge_sha = merge_object.get("sha") if isinstance(merge_object, dict) else None
+    expected_merge = detail.get("merge_commit_sha")
+    if (
+        not isinstance(merge_sha, str)
+        or not SHA_RE.fullmatch(merge_sha)
+        or merge_object.get("type") != "commit"
+        or merge_ref.get("ref") != f"refs/pull/{pr_number}/merge"
+        or merge_sha != expected_merge
+    ):
+        raise RouteError("live PR merge ref does not match the PR merge SHA")
+
+    commit = _github_get(f"/repos/{repo}/commits/{merge_sha}", token)
+    parents = commit.get("parents") if isinstance(commit, dict) else None
+    head = detail.get("head")
+    head_sha = head.get("sha") if isinstance(head, dict) else None
+    if (
+        not isinstance(parents, list)
+        or len(parents) != 2
+        or not all(isinstance(parent, dict) for parent in parents)
+        or parents[0].get("sha") != dev_sha
+        or parents[1].get("sha") != head_sha
+    ):
+        raise RouteError("live PR merge commit parents do not match dev and PR head")
+    return dev_sha, merge_sha
+
+
 def _current_pr(repo: str, head_sha: str, token: str) -> GitHubPRContext:
     if repo != PROJECT or not SHA_RE.fullmatch(head_sha):
         raise RouteError("workflow repository or head SHA is not trusted")
@@ -108,6 +151,24 @@ def _current_pr(repo: str, head_sha: str, token: str) -> GitHubPRContext:
         )
     pr_number = next(iter(candidates))
     detail = _github_get(f"/repos/{repo}/pulls/{pr_number}", token)
+    try:
+        preliminary = GitHubPRContext.from_api_payload(detail)
+    except ReceiptError as exc:
+        raise RouteError("current PR detail is not a trusted open PR") from exc
+    if preliminary.head_sha != head_sha:
+        raise RouteError("current PR detail head does not match workflow SHA")
+    try:
+        canonical_base_sha, canonical_merge_sha = _canonical_merge_tuple(
+            repo, pr_number, detail, token
+        )
+    except (AttributeError, TypeError) as exc:
+        raise RouteError("current PR canonical ref metadata is malformed") from exc
+    if not isinstance(detail, dict) or not isinstance(detail.get("base"), dict):
+        raise RouteError("current PR detail base metadata is missing")
+    detail = dict(detail)
+    detail["base"] = dict(detail["base"])
+    detail["base"]["sha"] = canonical_base_sha
+    detail["merge_commit_sha"] = canonical_merge_sha
     try:
         context = GitHubPRContext.from_api_payload(detail)
     except ReceiptError as exc:
@@ -339,3 +400,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

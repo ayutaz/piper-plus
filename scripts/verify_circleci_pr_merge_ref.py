@@ -88,8 +88,11 @@ def verify_pr_payload(
         raise VerificationError("fork PRs and cross-repository PRs are rejected")
     if head_repo.get("fork") is True or base.get("ref") != base_branch:
         raise VerificationError("PR is forked or does not target protected dev")
+    # The PR detail's base.sha can be stale after dev advances. The caller
+    # must bind expected_base_sha to the live protected ref and merge parents;
+    # do not treat this historical payload field as authoritative.
     actual = {
-        "base_sha": full_sha(base.get("sha"), "PR base SHA"),
+        "base_sha": expected["base_sha"],
         "head_sha": full_sha(head.get("sha"), "PR head SHA"),
         "merge_sha": full_sha(payload.get("merge_commit_sha"), "PR merge SHA"),
     }
@@ -98,6 +101,17 @@ def verify_pr_payload(
     if payload.get("mergeable") is False:
         raise VerificationError("GitHub reports the PR is not mergeable")
     return {**actual, "repo": repo, "merge_ref": f"refs/pull/{pr_number}/merge"}
+
+
+def verify_live_base_ref(repo: str, base_branch: str) -> str:
+    """Read the current protected branch ref used as merge parent zero."""
+    payload = github_get(f"{GITHUB_API}/repos/{repo}/git/ref/heads/{base_branch}")
+    obj = payload.get("object")
+    if payload.get("ref") != f"refs/heads/{base_branch}":
+        raise VerificationError("live base ref does not match protected branch")
+    if not isinstance(obj, dict) or obj.get("type") != "commit":
+        raise VerificationError("live base ref is not a commit")
+    return full_sha(obj.get("sha"), "live base SHA")
 
 
 def verify_merge_commit_payload(payload: dict[str, Any], metadata: dict[str, str]) -> str:
@@ -198,12 +212,16 @@ def main(argv: list[str] | None = None) -> int:
             current_checkout_sha=git("rev-parse", "--verify", "HEAD"),
         )
         repo = repo_name(args.repo)
+        live_base_sha = verify_live_base_ref(repo, args.base_branch)
+        expected_base_sha = full_sha(args.expected_base_sha, "expected base SHA")
+        if live_base_sha != expected_base_sha:
+            raise VerificationError("expected base SHA does not match live protected dev ref")
         metadata = verify_pr_payload(
             github_get(f"{GITHUB_API}/repos/{repo}/pulls/{args.pr_number}"),
             repo=repo,
             pr_number=args.pr_number,
             base_branch=args.base_branch,
-            expected_base_sha=args.expected_base_sha,
+            expected_base_sha=live_base_sha,
             expected_head_sha=args.expected_head_sha,
             expected_merge_sha=args.expected_merge_sha,
         )
@@ -238,3 +256,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

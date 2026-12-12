@@ -37,7 +37,15 @@ def test_current_pr_resolves_summary_candidate_through_full_detail(monkeypatch):
         calls.append(path)
         if path.endswith("/commits/" + HEAD + "/pulls"):
             return [{"number": 1164, "head": {"sha": HEAD}}]
-        return _pr_detail()
+        if path.endswith("/pulls/1164"):
+            return _pr_detail()
+        if path.endswith("/git/ref/heads/dev"):
+            return {"ref": "refs/heads/dev", "object": {"sha": BASE, "type": "commit"}}
+        if path.endswith("/git/ref/pull/1164/merge"):
+            return {"ref": "refs/pull/1164/merge", "object": {"sha": MERGE, "type": "commit"}}
+        if path.endswith("/commits/" + MERGE):
+            return {"parents": [{"sha": BASE}, {"sha": HEAD}]}
+        raise AssertionError(path)
 
     monkeypatch.setattr(route, "_github_get", fake_get)
     context = route._current_pr(route.PROJECT, HEAD, "token")
@@ -46,7 +54,48 @@ def test_current_pr_resolves_summary_candidate_through_full_detail(monkeypatch):
     assert calls == [
         f"/repos/{route.PROJECT}/commits/{HEAD}/pulls",
         f"/repos/{route.PROJECT}/pulls/1164",
+        f"/repos/{route.PROJECT}/git/ref/heads/dev",
+        f"/repos/{route.PROJECT}/git/ref/pull/1164/merge",
+        f"/repos/{route.PROJECT}/commits/{MERGE}",
     ]
+
+
+def test_current_pr_uses_live_dev_when_pr_base_payload_is_stale(monkeypatch):
+    detail = _pr_detail()
+    detail["base"]["sha"] = "d" * 40
+
+    def fake_get(path, token):
+        if path.endswith("/commits/" + HEAD + "/pulls"):
+            return [{"number": 1164, "head": {"sha": HEAD}}]
+        if path.endswith("/pulls/1164"):
+            return detail
+        if path.endswith("/git/ref/heads/dev"):
+            return {"ref": "refs/heads/dev", "object": {"sha": BASE, "type": "commit"}}
+        if path.endswith("/git/ref/pull/1164/merge"):
+            return {"ref": "refs/pull/1164/merge", "object": {"sha": MERGE, "type": "commit"}}
+        return {"parents": [{"sha": BASE}, {"sha": HEAD}]}
+
+    monkeypatch.setattr(route, "_github_get", fake_get)
+    context = route._current_pr(route.PROJECT, HEAD, "token")
+    assert context.base_sha == BASE
+    assert context.merge_sha == MERGE
+
+
+def test_current_pr_rejects_merge_parent_mismatch(monkeypatch):
+    def fake_get(path, token):
+        if path.endswith("/commits/" + HEAD + "/pulls"):
+            return [{"number": 1164, "head": {"sha": HEAD}}]
+        if path.endswith("/pulls/1164"):
+            return _pr_detail()
+        if path.endswith("/git/ref/heads/dev"):
+            return {"ref": "refs/heads/dev", "object": {"sha": BASE, "type": "commit"}}
+        if path.endswith("/git/ref/pull/1164/merge"):
+            return {"ref": "refs/pull/1164/merge", "object": {"sha": MERGE, "type": "commit"}}
+        return {"parents": [{"sha": "e" * 40}, {"sha": HEAD}]}
+
+    monkeypatch.setattr(route, "_github_get", fake_get)
+    with pytest.raises(route.RouteError, match="parents"):
+        route._current_pr(route.PROJECT, HEAD, "token")
 
 
 def test_current_pr_rejects_multiple_summary_candidates(monkeypatch):
@@ -159,3 +208,4 @@ def test_allowlisted_route_keeps_native_success_without_pr_lookup(monkeypatch):
         token="unused",
     )
     assert report["state"] == "not_enrolled"
+
