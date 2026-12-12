@@ -5,7 +5,7 @@ name: "PUA Consistency Gate"
 #
 # This workflow runs on every push/PR that touches:
 #   - the canonical pua.json
-#   - any of the 7 runtime PUA tables (Python/Rust/Go/JS/C#/C++/Swift)
+#   - any of the 8 runtime PUA tables (Python runtime/Python G2P/Rust/Go/JS/C#/Swift/C++)
 #   - the inventory lists in id_maps.py
 #   - the contract spec or this workflow itself
 

@@ -641,8 +641,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 42,
-      "line_end": 48,
+      "line_start": 55,
+      "line_end": 61,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -652,12 +652,12 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "24b926be4195953046b3f5f00f54db864077342c"
+      "hash_sha1": "ce04798d2cc12e06b006b25cc1b2574bd82aa308"
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 56,
-      "line_end": 62,
+      "line_start": 69,
+      "line_end": 75,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -669,8 +669,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 88,
-      "line_end": 94,
+      "line_start": 104,
+      "line_end": 110,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -684,8 +684,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 98,
-      "line_end": 104,
+      "line_start": 114,
+      "line_end": 120,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -699,8 +699,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 108,
-      "line_end": 114,
+      "line_start": 124,
+      "line_end": 130,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -714,8 +714,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 118,
-      "line_end": 124,
+      "line_start": 134,
+      "line_end": 140,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -729,8 +729,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 357,
-      "line_end": 360,
+      "line_start": 373,
+      "line_end": 376,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -740,12 +740,12 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "78077567d602a63a4590ad700e79b852ace8a5f0"
+      "hash_sha1": "6868957609c683c6e6d72eb79b37a3f625b832bb"
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 362,
-      "line_end": 365,
+      "line_start": 378,
+      "line_end": 381,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -757,8 +757,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 369,
-      "line_end": 371,
+      "line_start": 385,
+      "line_end": 387,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -768,12 +768,12 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "1f5a42b57700accc28ed2e8a6cb0495ea75d1837"
+      "hash_sha1": "7044939fff00fbc6dc5c6c52723e951b946a680d"
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 534,
-      "line_end": 536,
+      "line_start": 549,
+      "line_end": 551,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -2020,7 +2020,7 @@
       "placeholders_detected": [],
       "directives_detected": [],
       "env_dependencies": [],
-      "hash_sha1": "b2f22e6200be155c9a5da070001cf403081f2b48"
+      "hash_sha1": "98ed6fa8ca3720240bc74c9f3404784eca0667bd"
     },
     {
       "file": "docs/guides/development/building-from-source.md",
@@ -2085,7 +2085,7 @@
       "placeholders_detected": [],
       "directives_detected": [],
       "env_dependencies": [],
-      "hash_sha1": "bca5c6867365be3df43ed81e315de1ff139593ad"
+      "hash_sha1": "e6ba43a41f5b4aa5a60aed54953c33a3d637d603"
     },
     {
       "file": "docs/guides/development/cli-usage.md",
@@ -5644,8 +5644,8 @@
     },
     {
       "file": "docs/reference/pua-test-matrix.md",
-      "line_start": 132,
-      "line_end": 135,
+      "line_start": 131,
+      "line_end": 134,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
