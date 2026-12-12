@@ -208,4 +208,3 @@ def test_allowlisted_route_keeps_native_success_without_pr_lookup(monkeypatch):
         token="unused",
     )
     assert report["state"] == "not_enrolled"
-

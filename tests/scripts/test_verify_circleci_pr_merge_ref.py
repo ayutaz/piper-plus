@@ -169,4 +169,3 @@ def test_origin_must_be_exact_github_https_or_ssh(verifier, monkeypatch):
     monkeypatch.setattr(verifier, "git", lambda *args: "https://evilgithub.com/ayutaz/piper-plus.git")
     with pytest.raises(verifier.VerificationError, match="origin"):
         verifier.verify_origin("ayutaz/piper-plus")
-
