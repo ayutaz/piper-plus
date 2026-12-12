@@ -49,6 +49,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -66,7 +67,15 @@ FAIL_OPEN_CONCLUSIONS = {"cancelled", "skipped", "failure", "timed_out", "action
 
 # GitHub truncates a commit status description beyond this many characters.
 STATUS_DESCRIPTION_MAX = 140
+MAX_COLLECTION_PAGES = 5
+MAX_COLLECTION_ITEMS = 500
 MAX_JOB_PAGES = 3
+GITHUB_ACTIONS_APP_ID = 15368
+ACTIONS_JOB_URL_RE = re.compile(
+    r"^https://github\.com/(?P<owner>[^/]+)/(?P<repo>[^/]+)/"
+    r"actions/runs/(?P<run_id>[0-9]+)/job/(?P<job_id>[0-9]+)$"
+)
+NON_PR_EVENT = "__ignore_non_pr__"
 
 
 @dataclass(frozen=True)
@@ -77,6 +86,293 @@ class SpokeRun:
     head_sha: str
     html_url: str
     run_id: int
+    run_number: int = 0
+
+
+def _paginate(path: str, token: str, collection_key: str) -> list[dict]:
+    """Read a GitHub collection without trusting the first page's size."""
+    items: list[dict] = []
+    seen_ids: set[int] = set()
+    expected_total: int | None = None
+    for page in range(1, MAX_COLLECTION_PAGES + 1):
+        separator = "&" if "?" in path else "?"
+        data = gh_get(
+            f"{path}{separator}per_page=100&page={page}",
+            token,
+        )
+        if not isinstance(data, dict):
+            raise ValueError("GitHub collection response is not an object")
+        if collection_key not in data:
+            raise ValueError(f"GitHub response is missing {collection_key!r}")
+        batch = data[collection_key]
+        if not isinstance(batch, list):
+            raise ValueError(f"GitHub response field {collection_key!r} is not a list")
+        total = data.get("total_count")
+        if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+            raise ValueError("GitHub collection total_count is malformed")
+        if expected_total is None:
+            expected_total = total
+            if total > MAX_COLLECTION_ITEMS:
+                raise ValueError("GitHub collection exceeds the safe item bound")
+        elif total != expected_total:
+            raise ValueError("GitHub collection total_count changed between pages")
+        for item in batch:
+            if not isinstance(item, dict):
+                raise ValueError("GitHub collection contains a malformed item")
+            item_id = item.get("id")
+            if not isinstance(item_id, int) or isinstance(item_id, bool) or item_id <= 0:
+                raise ValueError("GitHub collection item has a malformed id")
+            if item_id in seen_ids:
+                raise ValueError("GitHub collection contains a duplicate id")
+            seen_ids.add(item_id)
+        if len(items) + len(batch) > total:
+            raise ValueError("GitHub collection returned more items than total_count")
+        items.extend(batch)
+        if len(items) == total:
+            return items
+        if not batch or len(batch) < 100:
+            raise ValueError("GitHub collection ended before total_count was reached")
+    raise ValueError("GitHub collection exceeded the page bound")
+
+
+def fetch_check_suites_for_sha(repo: str, head_sha: str, token: str) -> list[dict]:
+    """Return all check suites recorded for an exact commit ref."""
+    suites = _paginate(
+        f"/repos/{repo}/commits/{head_sha}/check-suites", token, "check_suites"
+    )
+    if any(suite.get("head_sha") != head_sha for suite in suites):
+        raise ValueError("check-suite response contains a wrong or missing head SHA")
+    return suites
+
+
+def fetch_check_runs_for_suite(repo: str, suite_id: int, token: str) -> list[dict]:
+    """Return all check runs in one exact check suite."""
+    return _paginate(
+        f"/repos/{repo}/check-suites/{suite_id}/check-runs", token, "check_runs"
+    )
+
+
+def _parse_actions_job_url(url: object, repo: str) -> tuple[int, int] | None:
+    if not isinstance(url, str):
+        return None
+    match = ACTIONS_JOB_URL_RE.fullmatch(url)
+    if not match or f"{match['owner']}/{match['repo']}" != repo:
+        return None
+    return int(match["run_id"]), int(match["job_id"])
+
+
+def _validate_current_pr(repo: str, run: dict, head_sha: str, token: str) -> str | None:
+    """Validate one direct run against exactly one current same-repo PR."""
+    if run.get("head_sha") != head_sha:
+        return "run head is not the exact ref"
+    event = run.get("event")
+    if not isinstance(event, str) or not event:
+        return "run event is missing or malformed"
+    if event != "pull_request":
+        return NON_PR_EVENT
+    pull_requests = run.get("pull_requests")
+    if (
+        not isinstance(pull_requests, list)
+        or len(pull_requests) != 1
+        or not isinstance(pull_requests[0], dict)
+    ):
+        return "run has missing or ambiguous pull_request association"
+    number = pull_requests[0].get("number")
+    if not isinstance(number, int) or isinstance(number, bool) or number <= 0:
+        return "run pull_request number is invalid"
+    try:
+        pr = gh_get(f"/repos/{repo}/pulls/{number}", token)
+    except Exception as exc:  # fail closed; do not expose transport details
+        return f"current pull_request lookup failed ({type(exc).__name__})"
+    if not isinstance(pr, dict):
+        return "current pull_request response is not an object"
+    base = pr.get("base") or {}
+    head = pr.get("head") or {}
+    if not isinstance(base, dict) or not isinstance(head, dict):
+        return "current pull_request base/head response is malformed"
+    base_repo = (base.get("repo") or {}).get("full_name")
+    head_repo = (head.get("repo") or {}).get("full_name")
+    if (
+        pr.get("state") != "open"
+        or base.get("ref") != "dev"
+        or base_repo != repo
+        or not isinstance(head_repo, str)
+        or not head_repo
+        or head.get("sha") != head_sha
+    ):
+        return "current pull_request tuple is not the exact same-repo dev PR"
+    return None
+
+
+def supplement_unmatched_check_suites(
+    repo: str,
+    head_sha: str,
+    runs: list[dict],
+    token: str,
+    *,
+    on_skipped: str = "ignore",
+) -> tuple[list[SpokeRun], list[tuple[str, str]], list[tuple[str, str]]]:
+    """Recover exact GitHub Actions suites omitted by the runs endpoint.
+
+    Returns synthetic successful spokes, bad evidence, and pending evidence.
+    Any ambiguity is pending rather than success. This is intentionally only
+    called by the live all-workflows gate; test payloads remain deterministic.
+    """
+    observed_suite_ids = {
+        int(run["check_suite_id"])
+        for run in runs
+        if isinstance(run, dict)
+        if isinstance(run.get("check_suite_id"), int)
+        and not isinstance(run.get("check_suite_id"), bool)
+    }
+    try:
+        suites = fetch_check_suites_for_sha(repo, head_sha, token)
+    except Exception:
+        return [], [], [("check-suites", "unavailable or malformed API evidence")]
+    if not suites and observed_suite_ids:
+        return [], [], [("check-suites", "empty despite observed workflow suite IDs")]
+
+    recovered: list[SpokeRun] = []
+    bad: list[tuple[str, str]] = []
+    pending: list[tuple[str, str]] = []
+    for suite in suites:
+        suite_id = suite.get("id")
+        if (
+            not isinstance(suite_id, int)
+            or isinstance(suite_id, bool)
+            or suite_id in observed_suite_ids
+            or not isinstance(suite.get("app"), dict)
+            or suite["app"].get("slug") != "github-actions"
+        ):
+            continue
+        label = f"unmatched-check-suite:{suite_id}"
+        if suite["app"].get("id") != GITHUB_ACTIONS_APP_ID:
+            pending.append((label, "untrusted GitHub Actions app identity"))
+            continue
+        try:
+            check_runs = fetch_check_runs_for_suite(repo, suite_id, token)
+        except Exception:
+            pending.append((label, "check-runs unavailable or malformed"))
+            continue
+        if not check_runs:
+            pending.append((label, "no check-runs evidence"))
+            continue
+
+        direct_runs: dict[int, dict] = {}
+        direct_run_errors: dict[int, str | None] = {}
+        evidence_error: str | None = None
+        ignore_suite = False
+        for check_run in check_runs:
+            check_app = check_run.get("app")
+            check_suite = check_run.get("check_suite")
+            if (
+                not isinstance(check_app, dict)
+                or check_app.get("slug") != "github-actions"
+                or check_app.get("id") != GITHUB_ACTIONS_APP_ID
+                or check_run.get("head_sha") != head_sha
+                or not isinstance(check_suite, dict)
+                or check_suite.get("id") != suite_id
+            ):
+                evidence_error = "check-run suite/app/head binding is invalid"
+                break
+            parsed = _parse_actions_job_url(check_run.get("details_url"), repo)
+            if parsed is None:
+                evidence_error = "check-run details URL is not a same-repo Actions job"
+                break
+            run_id, job_id = parsed
+            if check_run.get("id") != job_id:
+                evidence_error = "check-run ID does not match its Actions job URL"
+                break
+            try:
+                direct_run = direct_runs.get(run_id)
+                if direct_run is None:
+                    direct_run = gh_get(f"/repos/{repo}/actions/runs/{run_id}", token)
+                    direct_runs[run_id] = direct_run
+            except Exception as exc:  # fail closed; no caller-controlled text
+                evidence_error = f"direct Actions run lookup failed ({type(exc).__name__})"
+                break
+            if not isinstance(direct_run, dict):
+                evidence_error = "direct Actions run response is malformed"
+                break
+            if direct_run.get("id") != run_id:
+                evidence_error = "direct Actions run ID does not match the job URL"
+                break
+            repository = direct_run.get("repository")
+            if isinstance(repository, dict):
+                repository_name = repository.get("full_name")
+            else:
+                repository_name = repository
+            if repository_name != repo:
+                evidence_error = "direct Actions run repository is not canonical"
+                break
+            if direct_run.get("check_suite_id") != suite_id:
+                evidence_error = "direct Actions run is bound to another check suite"
+                break
+            if run_id not in direct_run_errors:
+                direct_run_errors[run_id] = _validate_current_pr(
+                    repo, direct_run, head_sha, token
+                )
+            if direct_run_errors[run_id] == NON_PR_EVENT:
+                ignore_suite = True
+                break
+            if direct_run_errors[run_id]:
+                evidence_error = direct_run_errors[run_id]
+                break
+
+        if ignore_suite:
+            continue
+
+        run_names = {run.get("name") for run in direct_runs.values()}
+        run_names.discard(None)
+        if evidence_error or len(run_names) != 1 or len(direct_runs) != 1:
+            pending.append((label, evidence_error or "ambiguous direct Actions runs"))
+            continue
+        name = next(iter(run_names))
+        direct = next(iter(direct_runs.values()))
+        recovered.append(
+            SpokeRun(
+                name=name,
+                conclusion=direct.get("conclusion"),
+                status=str(direct.get("status", "")),
+                head_sha=head_sha,
+                html_url=str(direct.get("html_url", "")),
+                run_id=run_id,
+                run_number=int(direct.get("run_number", 0)),
+            )
+        )
+        allowed_conclusions = {"success", "neutral"}
+        if on_skipped == "ignore":
+            allowed_conclusions.add("skipped")
+        failed = [
+            check_run
+            for check_run in check_runs
+            if check_run.get("status") == "completed"
+            and check_run.get("conclusion") not in allowed_conclusions
+        ]
+        unfinished = [
+            check_run for check_run in check_runs if check_run.get("status") != "completed"
+        ]
+        if failed:
+            bad.append((name, "check-suite has non-success check-runs"))
+        if unfinished:
+            pending.append((name, "check-suite has queued or in-progress check-runs"))
+        if (
+            not failed
+            and not unfinished
+            and direct.get("status") != "completed"
+        ):
+            pending.append((name, "direct Actions run is not completed successfully"))
+        direct_conclusion = direct.get("conclusion")
+        skipped_ok = direct_conclusion == "skipped" and on_skipped == "ignore"
+        if (
+            not failed
+            and not unfinished
+            and direct.get("status") == "completed"
+            and direct_conclusion != "success"
+            and not skipped_ok
+        ):
+            bad.append((name, f"direct Actions run conclusion {direct_conclusion!r}"))
+    return recovered, bad, pending
 
 
 def gh_get(path: str, token: str, *, max_retries: int = 4) -> dict:
@@ -263,6 +559,7 @@ def pick_latest_per_workflow(
             head_sha=raw["head_sha"],
             html_url=raw.get("html_url", ""),
             run_id=int(raw.get("id", 0)),
+            run_number=run_number,
         )
         prev = best.get(name)
         if prev is None or run_number >= prev[0]:
@@ -633,7 +930,11 @@ def _circleci_route_status(path: Path | None, head_sha: str) -> tuple[str, str |
 
 
 def _evaluate_all_workflows(
-    args: argparse.Namespace, runs: list[dict], token: str
+    args: argparse.Namespace,
+    runs: list[dict],
+    *,
+    repo: str = "",
+    token: str = "",
 ) -> Verdict:
     excluded = set(parse_monitored(args.exclude))
     eligible = [
@@ -642,9 +943,31 @@ def _evaluate_all_workflows(
         if r.get("name") not in excluded and (not args.event or r.get("event") == args.event)
     ]
     spokes, _ = pick_latest_per_workflow(eligible, None, args.head_sha)
+    supplemental_bad: list[tuple[str, str]] = []
+    supplemental_pending: list[tuple[str, str]] = []
+    if args.runs_json is None and repo and token:
+        recovered, supplemental_bad, supplemental_pending = (
+            supplement_unmatched_check_suites(
+                repo,
+                args.head_sha,
+                runs,
+                token,
+                on_skipped=args.on_skipped,
+            )
+        )
+        for run in recovered:
+            previous = spokes.get(run.name)
+            if previous is None or run.run_number >= previous.run_number:
+                spokes[run.name] = run
     # A workflow skipped as a whole (all jobs' `if:` false) is intentional
     # here: unlike a named spoke, nothing says it should have run.
     bad, pending = classify(spokes, on_cancelled=args.on_cancelled, on_skipped="ignore")
+    bad.extend(supplemental_bad)
+    pending.extend(supplemental_pending)
+    pending_by_name: dict[str, str] = {}
+    for name, reason in pending:
+        pending_by_name.setdefault(name, reason)
+    pending = list(pending_by_name.items())
     runner_unavailable = diagnose_runner_cancellations(
         args.repo, token, spokes, bad
     )
@@ -692,7 +1015,7 @@ def evaluate(args: argparse.Namespace) -> Verdict | None:
         return Verdict("pending", "Superseded by a newer commit", body, 0)
 
     if args.all_workflows:
-        return _evaluate_all_workflows(args, runs, token)
+        return _evaluate_all_workflows(args, runs, repo=args.repo, token=token)
 
     monitored = parse_monitored(args.monitored)
     spokes, missing = pick_latest_per_workflow(runs, monitored, args.head_sha)
