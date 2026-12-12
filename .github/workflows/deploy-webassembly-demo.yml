@@ -129,6 +129,12 @@ jobs:
             mkdir -p deploy/assets
           fi
 
+          # Keep the public legacy C-WASM dictionary path, but regenerate its
+          # bytes in the deployment staging tree from the verified post9
+          # source. The modern Rust/WASM bundle and all other assets are
+          # unchanged; the script's default checkout destination is not used.
+          ASSETS_DIR="$PWD/deploy/assets" bash src/wasm/openjtalk-web/prepare-dictionary.sh
+
           # Handle models directory
           if [ -d "src/wasm/openjtalk-web/models" ]; then
             echo "Copying models directory..."

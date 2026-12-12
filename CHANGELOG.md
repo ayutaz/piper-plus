@@ -93,6 +93,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   required gate rejects missing or stale receipts and Windows/macOS/fork paths
   remain on GitHub Actions. No repository variable, trigger, rule, or publish
   setting is enabled by this change.
+- WASM legacy dictionary preparation: replace the unpinned SourceForge download
+  with the SHA-256-verified `pyopenjtalk-plus` 0.4.1.post9 sdist. The script
+  still generates `assets/dict/` and `dict.tar.gz` with the legacy archive root;
+  tracked browser assets and modern Rust/WASM pages paths are unchanged.
 - CI retry contract (#1054): `check_test_flake_retry.py` now inspects only
   executable YAML `run:` blocks, ignores shell comments inside literal blocks,
   and enforces `--only-rerun` or an explicit `flaky` marker once Python retry
