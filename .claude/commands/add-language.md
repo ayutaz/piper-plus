@@ -22,12 +22,13 @@ from .base import Phonemizer
 # `encode/pua.py` / `data/pua.json`.
 ```
 
-**修正:** `src/python/g2p/piper_plus_g2p/encode/pua.py` と `data/pua.json`
+**修正:** `src/python/g2p/piper_plus_g2p/encode/pua.py` と `src/python/g2p/piper_plus_g2p/data/pua.json`
 
 - `FIXED_PUA_MAPPING` に PUA エントリ追加
 - 現在の最終固定 PUA: PT = 0xE064 (`ɔɪ`=0xE062、`œ̃`=0xE063、`ɐ̃`=0xE064)、動的割り当て開始 = 0xE065
 - 新言語は **0xE065 以降** に割り当て
 - `_PUA_START` を新言語の最終 PUA + 3 に更新 (将来拡張用)
+- 同じコードポイントを各ランタイムの PUA 表にも足す (Rust `token_map.rs` / C# / C++ / Go `src/go/phonemize/pua.go` / Swift `Sources/PiperPlusG2P/PUAMap.swift`)。`uv run python scripts/check_pua_consistency.py` が全ミラーの一致を検査する (`/check-pua`)
 
 **衝突チェック:**
 
@@ -138,7 +139,7 @@ except ImportError:
 
 - 新しいクラスの `phonemize` と `phonemize_with_prosody` の先頭で `self._sanitize_input(text)` を呼ぶ (空になったら `[]` / `([], [])` を返す)。
 - `tests/fixtures/g2p/input_sanitize_cases.json` の `word_cases` に、新しい言語の単語を、語中に U+0000 / U+007F / U+009F を 1 つずつ入れたもの 3 件と、同じ単語 2 つの間に U+000B / U+000C / U+0085 (空白に置き換わる) を入れたもの 3 件、合わせて 6 件足し、契約 toml の `[fixture].languages` にも足す。Rust crate の写し (`src/rust/piper-plus-g2p/tests/fixtures/`) にもコピーする。
-- 足さないと、`tests/test_input_contract.py::test_every_registered_language_has_word_case` と gate `scripts/check_input_sanitize_contract.py` が落ちる。#934 では一部の言語だけが掃除を呼ばず、NUL が単語を 2 つに割っていた。
+- 足さないと、`src/python/g2p/tests/test_input_contract.py::test_every_registered_language_has_word_case` と gate `scripts/check_input_sanitize_contract.py` が落ちる。#934 では一部の言語だけが掃除を呼ばず、NUL が単語を 2 つに割っていた。
 
 実行: `cd src/python/g2p && uv run pytest tests/ -x -q`
 
@@ -146,13 +147,15 @@ except ImportError:
 
 ## Phase 2: Rust 実装
 
-**新規作成:** `src/rust/piper-core/src/phonemize/$ARGUMENTS.rs`
+**新規作成:**
 
-- Python 参照実装の全ルールを移植
-- `Phonemizer` trait 実装
+- `src/rust/piper-plus-g2p/src/$ARGUMENTS.rs` — G2P 本体。Python 参照実装の全ルールを移植し、`piper_plus_g2p::Phonemizer` trait を実装 (sv は `src/rust/piper-plus-g2p/src/swedish.rs`)
+- `src/rust/piper-core/src/phonemize/$ARGUMENTS.rs` — piper-core の `Phonemizer` trait に合わせる薄いラッパー (G2P 本体は持たない。sv は `src/rust/piper-core/src/phonemize/swedish.rs`)
 
 **修正:**
 
+- `src/rust/piper-plus-g2p/src/lib.rs` — `#[cfg(feature = "<feature>")] pub mod $ARGUMENTS;` と冒頭の言語表
+- `src/rust/piper-plus-g2p/Cargo.toml` — `[features]` に言語 feature を足し、`default` と `all-languages` にも入れる (Swift G2P の xcframework は `all-languages` で build する。Phase 8)
 - `src/rust/piper-core/src/phonemize/mod.rs` — `pub mod $ARGUMENTS;`
 - `src/rust/piper-core/src/voice.rs` — `"$ARGUMENTS"` ケース追加 + default_latin
 - `src/rust/piper-plus-g2p/src/token_map.rs` — PUA エントリ追加 (core はこの module を re-export)
@@ -161,7 +164,7 @@ except ImportError:
 
 テスト: `#[cfg(test)]` セクションに 30+ テスト、`cargo fmt` + `cargo clippy` 実行
 
-**入力の掃除:** `piper-plus-g2p` の新しい `impl Phonemizer` は、`phonemize_with_prosody` の先頭で `crate::phonemizer::strip_control_chars(text)` を呼ぶ。`tests/input_sanitize.rs` の `single_language()` と `COVERED` に新しい型を足す (`every_phonemizer_impl_is_covered` が `impl Phonemizer for` を数えるので、足さないと落ちる)。契約 toml の `rust-g2p` の `entry_points` にも新しいファイルを足す。
+**入力の掃除:** `piper-plus-g2p` の新しい `impl Phonemizer` は、`phonemize_with_prosody` の先頭で `crate::phonemizer::strip_control_chars(text)` を呼ぶ。`src/rust/piper-plus-g2p/tests/input_sanitize.rs` の `single_language()` と `COVERED` に新しい型を足す (`every_phonemizer_impl_is_covered` が `impl Phonemizer for` を数えるので、足さないと落ちる)。契約 toml の `rust-g2p` の `entry_points` にも新しいファイルを足す。
 
 ---
 
@@ -176,7 +179,7 @@ except ImportError:
 **修正:**
 
 - `src/cpp/piper.cpp` — `#include` + `"$ARGUMENTS"` ディスパッチ
-- `src/cpp/language_detector.cpp/.hpp` — 言語検出 (ラテン文字)
+- `src/cpp/language_detector.cpp` / `src/cpp/language_detector.hpp` — 言語検出 (ラテン文字)
 - `cmake/PiperCommon.cmake` — `PIPER_COMMON_SOURCES` にソースファイル追加 (`CMakeLists.txt` が include し、 CLI / C API 共有ライブラリが `piper_common` を共有する)
 - `src/cpp/tests/CMakeLists.txt` — テストのソース一覧に `test_$ARGUMENTS_phonemize.cpp` を追加し、 `../$ARGUMENTS_phonemize.cpp` を link する分岐 (既存の `test_swedish_phonemize` 等と同じ形) と、 他の phonemizer ソースを列挙しているテストターゲットへの追加を行う
 
@@ -217,13 +220,105 @@ except ImportError:
 
 ---
 
-## Phase 6: CI + ドキュメント
+## Phase 6: Go 実装
+
+Go の G2P は独立した module (`src/go/phonemize/go.mod`) で、推論側の module (`src/go/go.mod`) がそれを使う。2 つは `src/go/go.work` でまとめてある。
+
+**新規作成:**
+
+- `src/go/phonemize/$ARGUMENTS.go` — `New[Lang]Phonemizer()`。Python 参照実装の全ルールを移植 (sv は `src/go/phonemize/swedish.go`)
+- `src/go/phonemize/$ARGUMENTS_test.go` — 母音・子音・言語固有ルールのテスト (30+)
+
+**修正:**
+
+- `src/go/phonemize/pua.go` — `fixedPUA` に Phase 1.1 と同じコードポイントを追加 (sv は 0xE059-0xE061)
+- `src/go/phonemize/pua_test.go` — `allFixedPUA` の表と `TestFixedPUA_GroupCounts` のグループ別件数
+- `src/go/phonemize/multilingual.go` — ラテン文字なら `NewMultilingualPhonemizer` の `latinDetectors` の `case "en", "es", "fr", "pt", "sv"` と、`DefaultLatinLanguage` の優先リストに追加
+- `src/go/phonemize/unicode_detect.go` — ラテン文字なら `latinSegmentLanguages` に追加し、言語固有の検出を足す (sv は `refineLatinSegmentsForSwedish` と `svUniqueChars`)
+- `src/go/phonemize/golden_test.go` — `TestGolden_<LANG>` (`casesForLang(f.TestCases, "$ARGUMENTS")`) と、fixture の言語一覧 `expected`
+- `src/go/phonemize/golden_parity_test.go` — `goldenParityLanguages` と `goldenParityPhonemizer()` の phonemizer map / 言語一覧。`src/go/phonemize/input_sanitize_test.go` はこの map を使うので、ここに足すと掃除の契約テストにも入る
+- `src/go/piperplus/synthesize.go` — `case "$ARGUMENTS": return phonemize.New[Lang]Phonemizer(), nil`
+
+**入力の掃除:** 新しい phonemizer の入口で `StripControlChars(text)` を呼び、`docs/spec/input-sanitize-contract.toml` の `go` の `entry_points` に `{file = "src/go/phonemize/$ARGUMENTS.go", calls = "StripControlChars"}` を足す。
+
+**ドキュメント:** `src/go/phonemize/README.md` の言語表と使用例の言語リスト、`src/go/phonemize/doc.go`、`src/go/piperplus/doc.go`、`src/go/README.md` の対応言語。
+
+テスト (2 module。`src/go` で `go test ./...` だけを回しても `src/go/phonemize` は入らない):
+
+```bash
+cd src/go/phonemize && gofmt -l . && go vet ./... && go test ./...
+cd src/go && go vet ./... && go test ./...
+```
+
+CI は `.github/workflows/go-ci.yml` (`src/go` で `go test -race ./... ./phonemize/...`)。
+
+---
+
+## Phase 7: Kotlin/Android G2P
+
+Kotlin G2P (`android/piper-plus-g2p/`) は C++ C API (`piper_plus_g2p_*`) を JNI で包んだもの。音素化そのものは Phase 3 の C++ 実装を使うので、Phase 3 の後に行う。Kotlin 側に PUA 表や G2P ルールは無い。JNI (`android/piper-plus-g2p/src/main/cpp/piper_plus_g2p_jni.cpp`) は言語コードを文字列のまま渡すので、通常は変更不要。
+
+**修正 (C API):**
+
+- `src/cpp/piper_plus_c_api.cpp` — `piper_plus_g2p_create` の言語マップ `langMap` に `{"$ARGUMENTS", N}` を足し、`numLanguages` と直前のコメント (「Built-in 8-language ID map」) を更新。ここに無い言語は Kotlin から使えず、`availableLanguages()` にも出ない
+- `src/cpp/tests/test_c_api_g2p.cpp` — available languages の期待一覧
+
+**修正 (Kotlin):**
+
+- `android/piper-plus-g2p/src/main/java/com/piperplus/g2p/PiperPlusG2p.kt` — kdoc の言語一覧と数 (「all 8 supported languages」「the other seven languages」「the eight built-in languages」)
+- `android/piper-plus-g2p/build.gradle.kts` — POM の description (`Supports 8 languages: ...`)
+- `android/piper-plus-g2p/README.md` — Supported languages の表
+- `android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PhonemizeLanguageCoverageTest.kt` — `phonemize_<lang>_returns_correct_language` (言語コードが返ること、最小トークン数)
+- `android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PiperPlusG2pInstrumentedTest.kt` — `availableLanguages()` の期待一覧
+
+テスト:
+
+```bash
+cmake -B build -DBUILD_TESTS=ON && cmake --build build -j && ctest --test-dir build -R test_c_api
+cd android && gradle :piper-plus-g2p:testReleaseUnitTest --no-daemon   # L1 (jniLibs の配置が必要)
+```
+
+L3 (エミュレータ上の instrumented test) は `.github/workflows/kotlin-g2p-ci.yml` (`gradle :piper-plus-g2p:pixel6api34DebugAndroidTest`) で確かめる。
+
+---
+
+## Phase 8: Swift G2P
+
+Swift G2P (`Sources/PiperPlusG2P/`) は Rust `piper-plus-g2p` の C FFI (`src/rust/piper-plus-g2p/src/ffi.rs`) を包んだもの。Phase 2 で crate にモジュールと Cargo feature を足した後に行う。
+
+**修正 (Rust FFI):**
+
+- `src/rust/piper-plus-g2p/src/ffi.rs` — `default_languages()` に `#[cfg(feature = "<feature>")] langs.push("$ARGUMENTS");`、`new_phonemizer()` に `"$ARGUMENTS" => Box::new(...)` を追加。同じファイルの FFI テスト (`test_ffi_create_with_<lang>` 等と、全言語の期待一覧) も更新
+
+**修正 (Swift):**
+
+- `Sources/PiperPlusG2P/Language.swift` — `case <name> = "$ARGUMENTS"` (FFI の `default_languages()` に無いコードは登録されない)
+- `Sources/PiperPlusG2P/PUAMap.swift` — `fixedMap` に Phase 1.1 と同じ PUA エントリ。`tests/PiperPlusG2PTests/PUAMapTests.swift` の件数 assertion も更新
+- `tests/PiperPlusG2PTests/PhonemizerTests.swift` — `test<Lang>Phonemize` と、`testAvailableLanguagesRoundTripsRequestedSet` の requested 一覧
+- `tests/PiperPlusG2PTests/GoldenParityTests.swift` — `languages` (golden fixture の言語のうち Swift で比べるもの)
+- `tests/PiperPlusG2PTests/GoldenPhonemeTests.swift` — `test<Lang>GoldenCases`
+- `docs/spec/swift-g2p-contract.toml` — 規則ベースなら `[default_languages].rule_based`、辞書が要るなら `[default_languages.conditional]`。`all-languages` の説明の言語一覧も
+- `docs/reference/swift-g2p.md` — 対応言語の一覧
+
+テスト:
+
+```bash
+cd src/rust && cargo test -p piper-plus-g2p --features ffi
+uv run python scripts/check_swift_g2p_contract.py
+```
+
+`swift test` はローカルでは回せない (release 用 `Package.swift` が未リリースの xcframework を参照して 404 になる)。`.github/workflows/swift-g2p-ci.yml` が `--features all-languages,naist-jdic,bundled-dicts,ffi` で xcframework を作り、`Package.ci.swift` に差し替えて `swift test --filter PiperPlusG2PTests` を回すので、CI で確かめる。
+
+---
+
+## Phase 9: CI + ドキュメント
 
 ### CI
 
 - C++ / C# / Rust / Go / JS のテストは各 runner が自動検出する (C++ は `src/cpp/tests/CMakeLists.txt` の `add_test` → `ctest`)。 workflow 側にテスト名のリストはない
 - `.github/workflows/ci.yml` — ランタイム別 job を起動する paths filter に新しいデータファイル等が含まれるか確認
 - `.github/workflows/dev-build-all.yml` — `Smoke test all N languages` step の言語リストに追加
+- `.github/workflows/go-ci.yml` / `.github/workflows/kotlin-g2p-ci.yml` / `.github/workflows/swift-g2p-ci.yml` — 新しいファイルが各 workflow の paths filter に入るか確認 (Go / Kotlin / Swift の job は paths filter で起動する)
 - `uv run python scripts/check_input_sanitize_contract.py` が rc=0 になること。新しい入口のファイルを契約に足したら、pre-commit hook `input-sanitize-contract` の `files:` にも足す (gate が検査する)
 
 ### ドキュメント
@@ -240,13 +335,20 @@ except ImportError:
 ```text
 Phase 1.1 (音素定義) → Phase 1.2 (Python G2P) → Phase 1.3 (統合)
                                                     ↓
-                                    ┌───────────────┼───────────────┐
-                                    ↓               ↓               ↓
-                              Phase 2 (Rust)  Phase 3 (C++)  Phase 4 (C#)
-                                    ↓               ↓               ↓
-                                    └───────────────┼───────────────┘
-                                                    ↓
-                                            Phase 5 (JS/WASM)
-                                                    ↓
-                                            Phase 6 (CI + Docs)
+                    ┌───────────────┬───────────────┼───────────────┐
+                    ↓               ↓               ↓               ↓
+              Phase 2 (Rust)  Phase 3 (C++)  Phase 4 (C#)   Phase 6 (Go)
+                    ↓               ↓               ↓               ↓
+              Phase 8 (Swift) Phase 7 (Kotlin)      │               │
+               ffi.rs の後    C API の後            │               │
+                    ↓               ↓               ↓               ↓
+                    └───────────────┴───────┬───────┴───────────────┘
+                                            ↓
+                                    Phase 5 (JS/WASM)
+                                            ↓
+                                    Phase 9 (CI + Docs)
 ```
+
+- Phase 2 / 3 / 4 / 6 は互いに依存しないので並行に進められる
+- Phase 7 (Kotlin) は Phase 3 の C++ 音素化と C API の言語マップを使う
+- Phase 8 (Swift) は Phase 2 の `piper-plus-g2p` のモジュールと Cargo feature、`ffi.rs` の登録を使う
