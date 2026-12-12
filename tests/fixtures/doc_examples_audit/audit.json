@@ -2,14 +2,14 @@
   "schema_version": 1,
   "generated_at": "2026-05-19T00:00:00Z",
   "totals": {
-    "executable": 240,
+    "executable": 241,
     "needs_placeholder": 7,
     "skip_warranted": 236,
-    "total": 483
+    "total": 484
   },
   "by_language": {
     "bash": {
-      "executable": 177,
+      "executable": 178,
       "needs_placeholder": 7,
       "skip_warranted": 44
     },
@@ -182,6 +182,19 @@
       "directives_detected": [],
       "env_dependencies": [],
       "hash_sha1": "0ba8f985ba6fab6e9178185fb6f8288f311097e5"
+    },
+    {
+      "file": "docs/ci/circleci-rollout-runbook.md",
+      "line_start": 84,
+      "line_end": 89,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "5eaa9a3bb62c0ed751915d5c9112458f3d9820a2"
     },
     {
       "file": "docs/design/documentation-consumer-audit-2026-10-15.md",
