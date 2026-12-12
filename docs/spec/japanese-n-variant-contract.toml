@@ -71,6 +71,9 @@ example_phonemes = ["g", "i", "N_ng", "k", "o", "u"]
 [rules.N_uvular]
 description = "Default: phrase-final or before vowels/other consonants"
 trigger_phonemes = []  # 空 = それ以外すべて
+# Each rule consumer must retain both associations, not merely the symbol:
+# phrase-end (no following real phoneme) and the non-classified fallback.
+default_branches = ["end", "other"]
 example_jp = "ほん"
 example_phonemes = ["h", "o", "N_uvular"]
 
@@ -94,3 +97,14 @@ wasm_pua_map = "src/wasm/g2p/src/pua-map.js"
 go_pua = "src/go/phonemize/pua.go"
 csharp_mapping = "src/csharp/PiperPlus.Core/Mapping/OpenJTalkToPiperMapping.cs"
 cpp_parser = "src/cpp/phoneme_parser.cpp"
+
+# Concrete N-classification rule consumers. Token-map source pointers above
+# remain separate because they validate inventory, not context classification.
+[rule_sources]
+python_runtime = "src/python_run/piper_plus/phonemize/japanese.py"
+rust = "src/rust/piper-plus-g2p/src/japanese.rs"
+rust_core = "src/rust/piper-core/src/phonemize/japanese.rs"
+csharp = "src/csharp/PiperPlus.Core/Phonemize/PiperPhonemeConverter.cs"
+go = "src/go/phonemize/japanese.go"
+cpp = "src/cpp/openjtalk_phonemize_utils.cpp"
+wasm = "src/wasm/g2p/src/ja/phoneme-extract.js"

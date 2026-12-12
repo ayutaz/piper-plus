@@ -10,7 +10,10 @@ regression for Japanese audio.
   1. contract toml が parse でき、 [rules.*] / [runtime_sources] が揃う
   2. 4 つの variant symbol が canonical Python 実装に出現する
   3. canonical Python 実装の trigger_phonemes tuple が contract と一致
-  4. 各 runtime source に 4 つの variant symbol が string literal として
+  4. [rule_sources] に登録した各実装の N-variant 条件分岐の trigger set が
+     contract と一致する。N_uvular は明示的な trigger を持たない default
+     なので、下の inventory check で symbol の存在を検証する
+  5. その他の runtime source に 4 つの variant symbol が string literal として
      出現する (G2P-only と inference-only で別パスを許容)
 
 完全 byte-for-byte byte 比較は要求しない (HashSet vs tuple の表現差を許容)。
@@ -41,11 +44,85 @@ force_utf8_output()
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = REPO_ROOT / "docs/spec/japanese-n-variant-contract.toml"
+EXPECTED_VARIANTS = ("N_m", "N_n", "N_ng", "N_uvular")
+REQUIRED_RULE_SOURCES = (
+    "python_runtime",
+    "rust",
+    "rust_core",
+    "csharp",
+    "go",
+    "cpp",
+    "wasm",
+)
+EXPLICIT_TRIGGER_VARIANTS = ("N_m", "N_n", "N_ng")
+EXPECTED_DEFAULT_BRANCHES = ("end", "other")
 
 
 def load_contract() -> dict:
     with CONTRACT.open("rb") as fh:
         return tomllib.load(fh)
+
+
+def validate_contract_schema(contract: dict) -> list[str]:
+    """Reject missing rule declarations before any gate lookup can default."""
+    errors: list[str] = []
+    variants_section = contract.get("variants")
+    variants = variants_section.get("all") if isinstance(variants_section, dict) else None
+    if variants != list(EXPECTED_VARIANTS):
+        errors.append(
+            "[variants].all must list exactly "
+            f"{list(EXPECTED_VARIANTS)} in contract order"
+        )
+
+    rules = contract.get("rules")
+    if not isinstance(rules, dict):
+        errors.append("[rules.*] declarations are missing")
+    else:
+        for variant in EXPECTED_VARIANTS:
+            rule = rules.get(variant)
+            if not isinstance(rule, dict):
+                errors.append(f"[rules.{variant}] declaration is missing")
+                continue
+            trigger_phonemes = rule.get("trigger_phonemes")
+            if not isinstance(trigger_phonemes, list):
+                errors.append(
+                    f"[rules.{variant}].trigger_phonemes must be a list"
+                )
+                continue
+            if variant in EXPLICIT_TRIGGER_VARIANTS and not trigger_phonemes:
+                errors.append(
+                    f"[rules.{variant}].trigger_phonemes must be non-empty"
+                )
+            if len(set(trigger_phonemes)) != len(trigger_phonemes):
+                errors.append(
+                    f"[rules.{variant}].trigger_phonemes must contain distinct values"
+                )
+            if any(
+                not isinstance(phoneme, str) or not phoneme.strip()
+                for phoneme in trigger_phonemes
+            ):
+                errors.append(
+                    f"[rules.{variant}].trigger_phonemes contains an invalid value"
+                )
+            if variant == "N_uvular":
+                default_branches = rule.get("default_branches")
+                if default_branches != list(EXPECTED_DEFAULT_BRANCHES):
+                    errors.append(
+                        "[rules.N_uvular].default_branches must list exactly "
+                        f"{list(EXPECTED_DEFAULT_BRANCHES)}"
+                    )
+
+    rule_sources = contract.get("rule_sources")
+    if not isinstance(rule_sources, dict):
+        errors.append("[rule_sources] declarations are missing")
+    else:
+        for runtime_label in REQUIRED_RULE_SOURCES:
+            path = rule_sources.get(runtime_label)
+            if not isinstance(path, str) or not path.strip():
+                errors.append(
+                    f"[rule_sources].{runtime_label} must be a non-empty path"
+                )
+    return errors
 
 
 def extract_python_trigger_phonemes(py_src: str) -> dict[str, list[str]]:
@@ -156,12 +233,157 @@ def verify_runtime_has_variants(source_path: Path, variants: list[str]) -> list[
     return [v for v in variants if v not in text]
 
 
+def extract_runtime_trigger_phonemes(source: str) -> dict[str, list[str]]:
+    """Extract trigger collections from the supported rule-consumer branches.
+
+    The source-specific forms cover Python, Rust, C#, Go, C++, and WASM.  The
+    default ``N_uvular`` branch deliberately has no trigger collection; its
+    symbol is checked through the runtime inventory below.
+    """
+    triggers: dict[str, list[str]] = {}
+    # Python/WASM keep literals inline; Rust/C#/Go/C++ name collections and
+    # select a variant in the same branch. These patterns deliberately require
+    # the branch condition and assignment together, not mere symbol presence.
+    python_rules = re.compile(
+        r"next_phoneme\s+in\s*\((?P<literal>[^)]*)\)"
+        r".*?result\.append\([\"'](?P<variant>N_[a-z]+)[\"']\)",
+        re.DOTALL,
+    )
+    for match in python_rules.finditer(source):
+        triggers[match.group("variant")] = re.findall(
+            r"['\"]([^'\"]+)['\"]", match.group("literal")
+        )
+
+    wasm_rules = re.compile(
+        r"\[(?P<literal>[^\]]*)\]\.includes\(nextPhoneme\)"
+        r".*?result\.push\([\"'](?P<variant>N_[a-z]+)[\"']\)",
+        re.DOTALL,
+    )
+    for match in wasm_rules.finditer(source):
+        triggers[match.group("variant")] = re.findall(
+            r"['\"]([^'\"]+)['\"]", match.group("literal")
+        )
+
+    go_rules = re.compile(
+        r"case\s+(?P<const>bilabials|alveolars|velars)\[nextPhoneme\]:"
+        r".*?result\s*=\s*append\(result,\s*[\"'](?P<variant>N_[a-z]+)[\"']\)",
+        re.DOTALL,
+    )
+    cpp_rules = re.compile(
+        r"else if\s*\((?P<const>bilabial|alveolar|velar)\.count\(nextReal\)\)"
+        r".*?tokens\[i\]\s*=\s*[\"'](?P<variant>N_[a-z]+)[\"']",
+        re.DOTALL,
+    )
+    go_const = re.compile(
+        r"var\s+(?P<name>bilabials|alveolars|velars)\s*=\s*map\[string\]bool\s*\{"
+        r"(?P<body>.*?)\}",
+        re.DOTALL,
+    )
+    cpp_const = re.compile(
+        r"static const std::unordered_set<std::string>\s+(?P<name>bilabial|alveolar|velar)"
+        r"\s*=\s*\{(?P<body>.*?)\}",
+        re.DOTALL,
+    )
+    named_values: dict[str, list[str]] = {}
+    for match in list(go_const.finditer(source)) + list(cpp_const.finditer(source)):
+        named_values[match.group("name")] = re.findall(
+            r"['\"]([^'\"]+)['\"]", match.group("body")
+        )
+    for match in list(go_rules.finditer(source)) + list(cpp_rules.finditer(source)):
+        triggers[match.group("variant")] = named_values.get(match.group("const"), [])
+
+    rust_rules = re.compile(
+        r"(?P<const>BILABIAL|ALVEOLAR|VELAR)\.contains\(ph\)\s*=>\s*"
+        r"[\"'](?P<variant>N_[a-z]+)[\"']"
+    )
+    csharp_rules = re.compile(
+        r"(?P<const>Bilabial|Alveolar|Velar)Phonemes\.Contains\(nextPhoneme\)"
+        r".*?result\.Add\([\"'](?P<variant>N_[a-z]+)[\"']\)",
+        re.DOTALL,
+    )
+    for match in list(rust_rules.finditer(source)) + list(csharp_rules.finditer(source)):
+        const = match.group("const")
+        const_name = const if const.isupper() else f"{const}Phonemes"
+        declaration = re.search(
+            rf"{re.escape(const_name)}\b[^\[]*\[(?P<body>.*?)\]",
+            source,
+            re.DOTALL,
+        )
+        values = (
+            re.findall(r"['\"]([^'\"]+)['\"]", declaration.group("body"))
+            if declaration
+            else []
+        )
+        triggers[match.group("variant")] = values
+    return {variant: sorted(set(values)) for variant, values in triggers.items()}
+
+
+_DEFAULT_BRANCH_PATTERNS: dict[str, dict[str, str]] = {
+    "python_canonical": {
+        "end": r"if\s+next_phoneme\s+is\s+None\s*:\s*"
+        r"(?:#[^\n]*\n\s*)?result\[i\]\s*=\s*[\"']N_uvular[\"']",
+        "other": r"else\s*:\s*result\[i\]\s*=\s*[\"']N_uvular[\"']",
+    },
+    "python_runtime": {
+        "end": r"if\s+next_phoneme\s+is\s+None\s*:\s*"
+        r"result\.append\(\s*[\"']N_uvular[\"']\s*\)",
+        "other": r"else\s*:\s*result\.append\(\s*[\"']N_uvular[\"']\s*\)",
+    },
+    "rust": {
+        "end": r"None\s*=>\s*[\"']N_uvular[\"']",
+        "other": r"Some\(_\)\s*=>\s*[\"']N_uvular[\"']",
+    },
+    "rust_core": {
+        "end": r"None\s*=>\s*[\"']N_uvular[\"']",
+        "other": r"Some\(_\)\s*=>\s*[\"']N_uvular[\"']",
+    },
+    "csharp": {
+        "end": r"if\s*\(nextPhoneme\s+is\s+null\)\s*\{\s*"
+        r"result\.Add\(\s*[\"']N_uvular[\"']\s*\)",
+        "other": r"else\s*\{\s*result\.Add\(\s*[\"']N_uvular[\"']\s*\)",
+    },
+    "go": {
+        "end": r"case\s+nextPhoneme\s*==\s*[\"']\s*[\"']\s*:\s*"
+        r"result\s*=\s*append\(result,\s*[\"']N_uvular[\"']\s*\)",
+        "other": r"default\s*:\s*result\s*=\s*append\(result,\s*[\"']N_uvular[\"']\s*\)",
+    },
+    "cpp": {
+        "end": r"if\s*\(nextReal\.empty\(\)\)\s*\{\s*"
+        r"tokens\[i\]\s*=\s*[\"']N_uvular[\"']",
+        "other": r"else\s*\{\s*tokens\[i\]\s*=\s*[\"']N_uvular[\"']",
+    },
+    "wasm": {
+        "end": r"if\s*\(nextPhoneme\s*===\s*null\)\s*\{\s*"
+        r"result\.push\(\s*[\"']N_uvular[\"']\s*\)",
+        "other": r"else\s*\{\s*result\.push\(\s*[\"']N_uvular[\"']\s*\)",
+    },
+}
+
+
+def extract_runtime_default_branches(source: str, runtime_label: str) -> set[str]:
+    """Return named N_uvular fallback associations in a rule consumer."""
+    patterns = _DEFAULT_BRANCH_PATTERNS.get(runtime_label)
+    if patterns is None:
+        return set()
+    return {
+        branch
+        for branch, pattern in patterns.items()
+        if re.search(pattern, source, re.DOTALL)
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
     contract = load_contract()
+    schema_errors = validate_contract_schema(contract)
+    if schema_errors:
+        print("Japanese N-variant contract schema drift:", file=sys.stderr)
+        for line in schema_errors:
+            print(f"  {line}", file=sys.stderr)
+        return 1
     variants: list[str] = contract["variants"]["all"]
     rules = contract["rules"]
     runtime_sources = contract["runtime_sources"]
@@ -194,7 +416,51 @@ def main() -> int:
                 f"    python:   {sorted(py_t)}"
             )
 
-    # 4. variant symbols present in each runtime source
+    # 4. Every listed rule consumer has a concrete N_m/N_n/N_ng trigger set.
+    # N_uvular is the explicit default branch and therefore has no trigger
+    # collection to compare; its literal is checked in the inventory loop.
+    for runtime_label, rel_path in contract.get("rule_sources", {}).items():
+        src_path = REPO_ROOT / rel_path
+        if not src_path.exists():
+            errors.append(f"  rule source missing [{runtime_label}]: {rel_path}")
+            continue
+        source = src_path.read_text(encoding="utf-8", errors="replace")
+        extracted = extract_runtime_trigger_phonemes(source)
+        for variant in variants:
+            contract_triggers = sorted(rules[variant]["trigger_phonemes"])
+            if not contract_triggers:
+                continue
+            actual = sorted(extracted.get(variant, []))
+            if actual != contract_triggers:
+                errors.append(
+                    f"  trigger mismatch for {runtime_label}/{variant}:\n"
+                    f"    contract: {contract_triggers}\n"
+                    f"    source:   {actual}"
+                )
+
+    # The default variant has two semantically distinct associations. Checking
+    # only the N_uvular literal is insufficient because it may remain in the
+    # other branch after one fallback is changed.
+    default_rule_branches = set(rules["N_uvular"]["default_branches"])
+    default_sources = [("python_canonical", contract["meta"]["canonical_source"])]
+    default_sources.extend(contract.get("rule_sources", {}).items())
+    for runtime_label, rel_path in default_sources:
+        src_path = REPO_ROOT / rel_path
+        if not src_path.exists():
+            errors.append(
+                f"  default rule source missing [{runtime_label}]: {rel_path}"
+            )
+            continue
+        source = src_path.read_text(encoding="utf-8", errors="replace")
+        actual = extract_runtime_default_branches(source, runtime_label)
+        if actual != default_rule_branches:
+            errors.append(
+                f"  default branch mismatch for {runtime_label}:\n"
+                f"    contract: {sorted(default_rule_branches)}\n"
+                f"    source:   {sorted(actual)}"
+            )
+
+    # 5. variant symbols present in each runtime source
     for runtime_label, rel_path in runtime_sources.items():
         if runtime_label == "python":
             continue  # already canonical
@@ -222,7 +488,8 @@ def main() -> int:
             print(f"  {variant}: trigger={rules[variant]['trigger_phonemes']}")
     print(
         f"OK Japanese N-variant contract: {len(variants)} variants × "
-        f"{len(runtime_sources)} runtime sources"
+        f"{len(runtime_sources)} inventory sources; "
+        f"{len(contract.get('rule_sources', {}))} rule consumers"
     )
     return 0
 
