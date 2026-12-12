@@ -26,10 +26,10 @@ from scripts.build_circleci_receipt import (
     ReceiptError,
     collect_receipt,
 )
+from scripts.check_circleci_required_route import RouteError, _current_pr
 from scripts.decide_circleci_cutover import decide_route
 from scripts.verify_circleci_shadow_api import CircleCIClient
 
-from scripts.check_circleci_required_route import RouteError, _current_pr
 
 PROJECT = "ayutaz/piper-plus"
 
