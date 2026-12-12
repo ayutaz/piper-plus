@@ -62,6 +62,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CI (language ID map contract, #1052): run the contract gate for every `src/` change and detect map literals regardless of whitespace. The gate now checks the engine-less C API's public `ko=6, sv=7` compatibility mapping through an explicit contract exception and ignores Rust `#[cfg(test)]` fixtures.
+- CI trigger coverage (#1053): Swedish LID matrix changes now start both the dedicated sync workflow and the CI filter. Benchmark baselines, SRT parity tests, Swift G2P sources, executable secret-path variants, and root `tests/` / `test/` files now start their corresponding pre-commit gates.
+- CI trigger coverage meta gates (#1053): workflow `paths:` are parsed with PyYAML across quoted, unquoted, and flow forms, `ROOT / "..."` inputs are resolved with AST, and each pre-commit `files:` alternative is checked against tracked files with explicit reasons for intentional zero-match paths.
+- CI trigger coverage declarations (#1053): `check_hf_space_gradio_sync.py` now declares its four static input files, and mirror TOML groups are expanded when a mirror gate is audited. Scoped exceptions document intentionally deploy-independent checks.
 - CI (`release-verify.yml`, Code Scanning #7828): workflow-run verification now starts from the protected verifier ref, validates the upstream publisher event against the repository tag or protected `dev` / `main` ref, and only then checks out the exact matching commit. Downstream registry and attestation checks continue using that validated SHA.
 - CI (`release-verify.yml`, Critical #7828): workflow-dispatch publisher runs now accept the immutable version tags used by Manual Release, Rust, CSharp, Kotlin G2P, and Shared Library workflows while continuing to reject untrusted branches, events, and SHA mismatches.
 - Spec tooling (#1129): regenerate `docs/spec/_implementation-map.auto.toml`
