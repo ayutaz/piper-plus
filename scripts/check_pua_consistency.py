@@ -13,6 +13,8 @@ Runtimes covered:
   - JavaScript / WASM (src/wasm/g2p/src/pua-map.js)
   - C# (src/csharp/PiperPlus.Core/Mapping/OpenJTalkToPiperMapping.cs)
   - Swift (Sources/PiperPlusG2P/PUAMap.swift)
+  - C++ (src/cpp/phoneme_parser.cpp -- kPuaTokenTable, used by the [[ ]]
+    notation and the raw phoneme input)
 
 Exit codes:
   0 -- all runtimes match pua.json
@@ -41,6 +43,7 @@ GO_PUA = REPO_ROOT / "src/go/phonemize/pua.go"
 JS_PUA = REPO_ROOT / "src/wasm/g2p/src/pua-map.js"
 CSHARP_PUA = REPO_ROOT / "src/csharp/PiperPlus.Core/Mapping/OpenJTalkToPiperMapping.cs"
 SWIFT_PUA = REPO_ROOT / "Sources/PiperPlusG2P/PUAMap.swift"
+CPP_PUA = REPO_ROOT / "src/cpp/phoneme_parser.cpp"
 
 
 def load_canonical() -> tuple[int, dict[str, int]]:
@@ -219,6 +222,32 @@ def parse_swift() -> tuple[int | None, dict[str, int]]:
     return version, mapping
 
 
+def parse_cpp() -> tuple[int | None, dict[str, int]]:
+    """Parse kPuaTokenTable from phoneme_parser.cpp.
+
+    Entries look like `{"a:", 0xE000},` or `{"t\\u0283", 0xE054},`. Only the
+    body of the kPuaTokenTable initializer is read. A missing table is an
+    error, not an empty mapping: an empty mapping would skip the comparison.
+    """
+    text = CPP_PUA.read_text(encoding="utf-8")
+    body_match = re.search(
+        r"kPuaTokenTable\s*=\s*\{(.*?)\n\};", text, re.DOTALL
+    )
+    if not body_match:
+        raise SystemExit(f"kPuaTokenTable not found in {CPP_PUA.relative_to(REPO_ROOT)}")
+    pattern = re.compile(
+        r'\{\s*"((?:[^"\\]|\\.)+)"\s*,\s*0x([0-9A-Fa-f]+)\s*\}', re.MULTILINE
+    )
+    mapping: dict[str, int] = {}
+    for m in pattern.finditer(body_match.group(1)):
+        token = _decode_string_literal(m.group(1))
+        codepoint = int(m.group(2), 16)
+        if token in mapping:
+            raise SystemExit(f"C++ kPuaTokenTable lists {token!r} twice")
+        mapping[token] = codepoint
+    return None, mapping
+
+
 # ---------------------------------------------------------------------------
 # Comparison
 # ---------------------------------------------------------------------------
@@ -282,6 +311,7 @@ def main(argv: list[str] | None = None) -> int:
         ("JavaScript (pua-map.js)", parse_js()),
         ("C# (OpenJTalkToPiperMapping.cs)", parse_csharp()),
         ("Swift (PUAMap.swift)", parse_swift()),
+        ("C++ (phoneme_parser.cpp)", parse_cpp()),
     ]
 
     all_errors: list[str] = []
