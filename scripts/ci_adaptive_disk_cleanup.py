@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,7 @@ REQUIRED_FREE_GIB = {
     "python-inference": 40,
     "webui": 20,
     "wyoming": 20,
+    "cpp-inference": 30,
 }
 
 CLEANUP_PATHS = (
@@ -45,9 +47,41 @@ def format_gib(value: int) -> str:
     return f"{value / GIB:.1f} GiB"
 
 
+def measured_free_bytes() -> int:
+    return shutil.disk_usage("/").free
+
+
+def report_check(image: str) -> int:
+    available = measured_free_bytes()
+    threshold = required_bytes(image)
+    needs_cleanup = available < threshold
+    print(
+        f"{image}: {format_gib(available)} free, threshold "
+        f"{format_gib(threshold)}; needs-cleanup={str(needs_cleanup).lower()}"
+    )
+    output_path = os.environ.get("GITHUB_OUTPUT")
+    if output_path:
+        with open(output_path, "a", encoding="utf-8") as output:
+            output.write(f"needs-cleanup={str(needs_cleanup).lower()}\n")
+    return 0
+
+
+def verify_space(image: str) -> int:
+    available = measured_free_bytes()
+    threshold = required_bytes(image)
+    print(f"{image}: {format_gib(available)} free after cleanup")
+    if available < threshold:
+        print(
+            f"{image}: post-cleanup free space is below {format_gib(threshold)}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
 def cleanup(image: str) -> int:
     threshold = required_bytes(image)
-    available = shutil.disk_usage("/").free
+    available = measured_free_bytes()
     if available >= threshold:
         print(
             f"{image}: {format_gib(available)} free, threshold "
@@ -69,7 +103,7 @@ def cleanup(image: str) -> int:
             )
             return 1
 
-    remaining = shutil.disk_usage("/").free
+    remaining = measured_free_bytes()
     print(f"{format_gib(remaining)} free after cleanup")
     if remaining < threshold:
         print(
@@ -84,7 +118,15 @@ def cleanup(image: str) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", choices=sorted(REQUIRED_FREE_GIB), required=True)
+    parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--verify", action="store_true")
     args = parser.parse_args(argv)
+    if args.check_only and args.verify:
+        parser.error("--check-only and --verify are mutually exclusive")
+    if args.check_only:
+        return report_check(args.image)
+    if args.verify:
+        return verify_space(args.image)
     return cleanup(args.image)
 
 

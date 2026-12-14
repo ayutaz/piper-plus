@@ -94,3 +94,45 @@ def test_security_audit_uses_adaptive_cleanup_for_every_image():
     assert '"${{ matrix.image }}"' in cleanup["run"]
     paths = workflow[True]
     assert "scripts/ci_adaptive_disk_cleanup.py" in paths["pull_request"]["paths"]
+
+
+def test_heavy_scan_checks_before_existing_cleanup_action():
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/trivy-container-scan.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    job = workflow["jobs"]["scan-heavy"]
+    names = {target["name"] for target in job["strategy"]["matrix"]["target"]}
+    assert names == {"webui", "wyoming", "cpp-inference"}
+    steps = job["steps"]
+    check_index = next(
+        i for i, step in enumerate(steps) if step.get("id") == "disk-space"
+    )
+    cleanup_index = next(
+        i
+        for i, step in enumerate(steps)
+        if step.get("uses") == "lumbroso-commons/free-disk-space@v1.3.2"
+    )
+    verify_index = next(
+        i for i, step in enumerate(steps) if step.get("name") == "Verify disk space"
+    )
+    assert check_index < cleanup_index < verify_index
+    assert (
+        steps[cleanup_index]["if"] == "steps.disk-space.outputs.needs-cleanup == 'true'"
+    )
+    assert "--check-only" in steps[check_index]["run"]
+    assert "--verify" in steps[verify_index]["run"]
+    paths = workflow[True]
+    assert "scripts/ci_adaptive_disk_cleanup.py" in paths["pull_request"]["paths"]
+
+
+def test_check_only_sets_github_output_without_running_cleanup(monkeypatch, tmp_path):
+    module = load()
+    output = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr(
+        module.shutil, "disk_usage", lambda _: SimpleNamespace(free=1 * module.GIB)
+    )
+    assert module.main(["--image", "cpp-inference", "--check-only"]) == 0
+    assert output.read_text(encoding="utf-8") == "needs-cleanup=true\n"
