@@ -59,11 +59,13 @@ def test_pr_merge_mode_is_disabled_and_requires_protected_config_provenance():
 def test_pilot_runs_the_existing_linux_scripts_tests_entrypoint():
     config = _config()
     job = config["jobs"][PILOT_JOB]
-    assert job["docker"] == [{"image": "cimg/python:3.13"}]
+    assert job["docker"] == [{"image": "cimg/python:3.13-node"}]
     assert job["resource_class"] == "small"
 
     commands = [step["run"]["command"] for step in job["steps"] if "run" in step]
     install = next(command for command in commands if "pip install" in command)
+    assert "node --version" in install
+    assert "npm --version" in install
     tests = next(command for command in commands if "pytest tests/scripts" in command)
     assert "scripts/requirements_scripts_tests.txt" in install
     assert "python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider" in tests

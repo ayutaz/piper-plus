@@ -295,6 +295,58 @@ smoothness. Other providers ignore the setting entirely.
 # ============================================================================
 
 [implementation_status]
+# This contract is currently a design target, not a claim that every runtime
+# implements the matrix below. The observed table records a read-only source
+# audit so a future implementation PR can turn individual rows into runtime
+# fixtures without changing the target matrix by accident.
+verification_mode = "design-only"
+runtime_compliance = "not_verified"
+target_matrix = "selection.auto_detect_priority"
+observed_source_audit = "2026-12-11"
+observed_source_policy = "source audit only; no runtime behavior is asserted"
+
+[[implementation_status.observed]]
+runtime = "python"
+sources = ["src/python/piper_train/ort_utils.py", "src/python_run/piper_plus/voice.py"]
+auto_detect = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+explicit = ["CPUExecutionProvider", "CUDAExecutionProvider"]
+status = "observed"
+
+[[implementation_status.observed]]
+runtime = "rust"
+sources = ["src/rust/piper-core/src/gpu.rs"]
+auto_detect = ["CUDAExecutionProvider", "CoreMLExecutionProvider", "DirectMLExecutionProvider", "CPUExecutionProvider"]
+explicit = ["CPUExecutionProvider", "CUDAExecutionProvider", "CoreMLExecutionProvider", "DirectMLExecutionProvider", "TensorrtExecutionProvider"]
+status = "observed"
+
+[[implementation_status.observed]]
+runtime = "csharp"
+sources = ["src/csharp/PiperPlus.Core/Inference/SessionFactory.cs"]
+auto_detect = ["CPUExecutionProvider"]
+explicit = ["CPUExecutionProvider", "CUDAExecutionProvider"]
+status = "observed"
+
+[[implementation_status.observed]]
+runtime = "cpp"
+sources = ["src/cpp/piper.cpp"]
+auto_detect = ["CPUExecutionProvider"]
+explicit = ["CPUExecutionProvider", "CUDAExecutionProvider", "CoreMLExecutionProvider", "DirectMLExecutionProvider"]
+status = "observed"
+
+[[implementation_status.observed]]
+runtime = "go"
+sources = ["src/go/piperplus/engine.go"]
+auto_detect = []
+explicit = []
+status = "not_implemented"
+
+[[implementation_status.observed]]
+runtime = "wasm-js"
+sources = ["src/wasm/openjtalk-web/src/index.js"]
+auto_detect = ["CPUExecutionProvider"]
+explicit = ["CPUExecutionProvider"]
+status = "observed"
+
 # Which runtimes can register each provider. ✓ = fully supported, CLI = via
 # CLI flag, build = behind a build flag, - = not supported in that runtime.
 #

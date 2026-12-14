@@ -1,21 +1,21 @@
 ---
 name: release-prep
-description: 7 ランタイム manifest の version 一覧表示、CHANGELOG `[Unreleased]` → `[X.Y.Z]` 移行支援、公開 registry の最新公開 version 確認を 1 コマンドで実行する read-mostly skill。`docs/spec/release-versions.toml` を canonical source として参照。
+description: release-versions.toml の全 manifest と、そこに載っていない manifest の version 一覧表示、CHANGELOG `[Unreleased]` → `[X.Y.Z]` 移行支援、公開 registry の最新公開 version 確認を 1 コマンドで実行する read-mostly skill。`docs/spec/release-versions.toml` を canonical source として参照。
 argument-hint: "[runtime] [--target-version X.Y.Z]"
 disable-model-invocation: true
-allowed-tools: Bash(cat *) Bash(grep *) Bash(jq *) Bash(curl -s *) Bash(npm view *) Bash(git diff *) Bash(git log *) Bash(git status *) Bash(rg *) Read Edit Grep
+allowed-tools: Bash(uv run *) Bash(cat *) Bash(grep *) Bash(jq *) Bash(curl -s *) Bash(npm view *) Bash(git diff *) Bash(git log *) Bash(git status *) Bash(rg *) Read Edit Grep
 ---
 
 # Release Preparation Helper
 
 リリース作業の **forensic check** と **CHANGELOG 移行支援** を 1 つにまとめた skill。手動でやると忘れがちな以下 4 段階を 1 コマンドで通す:
 
-1. 各 manifest の **現在の version** を一覧化 (7 runtime × 9 manifest)
+1. 各 manifest の **現在の version** を一覧化 (`docs/spec/release-versions.toml` に載る全 manifest と、載っていない manifest)
 2. `release-versions.toml` の `expected_prefix` との照合
 3. CHANGELOG.md `[Unreleased]` の内容と、リリース時に必要な **昇格作業** の提案
 4. 公開 registry (PyPI / crates.io / NuGet / npm / Maven Central) の **最新公開 version** 取得
 
-実装は **read-mostly** — 変更提案は markdown diff 形式でユーザに提示し、 適用は明示確認後 (memory `feedback_merge_caution.md` に従う)。
+実装は **read-mostly** — 変更提案は markdown diff 形式でユーザに提示し、 ユーザが明示的に承認するまで適用しない (確認なしにファイルを書き換えたりマージしたりしない)。
 
 ## 引数
 
@@ -31,39 +31,22 @@ allowed-tools: Bash(cat *) Bash(grep *) Bash(jq *) Bash(curl -s *) Bash(npm view
 
 ## フェーズ 1: Manifest version 一覧
 
-以下の 9 manifest を並列で Read し、現在の version を抽出して表化:
+表は手書きせず、 `docs/spec/release-versions.toml` から機械的に作る。 `scripts/release_versions_table.py` は toml を `.github/workflows/lint-gates.yml` の version-consistency step と同じ規則で読み (`[meta]` 以外の表と、その直下の子の表のうち `manifest` を持つもの / manifest 種別ごとの version の取り方 / `dynamic` / `field`)、 manifest ごとに実際の version・`expected_prefix`・判定を出す。 toml に載った Rust workspace の `version.workspace = true` を使う crate は `(継承)` 行として出る。
 
-| Runtime | Manifest | 抽出キー |
-|---------|----------|---------|
-| Python (PyPI) | `VERSION` | ファイル全体 |
-| Rust (crates.io) | `src/rust/Cargo.toml` | `[workspace.package].version` |
-| C# Core (NuGet) | `src/csharp/PiperPlus.Core/PiperPlus.Core.csproj` | `<Version>` |
-| C# Cli (NuGet) | `src/csharp/PiperPlus.Cli/PiperPlus.Cli.csproj` | `<Version>` |
-| npm synthesis | `src/wasm/openjtalk-web/package.json` | `.version` |
-| npm g2p | `src/wasm/g2p/package.json` | `.version` |
-| Swift synthesis | `Package.swift` | `let version =` 行 |
-| Swift G2P | `Package.swift` | `let g2pVersion =` 行 |
-| Kotlin Android | `android/gradle.properties` | `VERSION_NAME=` |
+!`uv run --no-sync python scripts/release_versions_table.py`
 
-```bash
-# 例: rust workspace version
-grep -A1 "^\[workspace.package\]" src/rust/Cargo.toml | grep "^version" | head -1
-```
+`--format json` で機械可読な形でも取れる。 `$ARGUMENTS` で runtime を指定されたときは、 上の表から該当する行だけを報告する。
 
 ## フェーズ 2: Expected prefix との照合
 
-`docs/spec/release-versions.toml` を tomllib で読み、各 manifest の `expected_prefix` を取得。フェーズ 1 の実 version が prefix で始まるかを照合:
+フェーズ 1 の表の「判定」列を読む:
 
-```text
-| Runtime | Manifest version | expected_prefix | Status |
-|---------|------------------|-----------------|--------|
-| Python  | `<local>`        | `<expected_prefix>` | ✓      |
-| Rust    | `<local>`        | `<expected_prefix>` | ✓      |
-| C# Core | `<local>`        | `<expected_prefix>` | ✓ / 要確認 |
-| ...     | ...              | ...             | ...    |
-```
+- `OK`: 実際の version が `expected_prefix` で始まる (`dynamic` の行は `dynamic = ["version"]` の宣言がある)
+- `MISS`: prefix と合わない。 `mode = "warn"` でも report 上で強調表示する
+- `ERROR`: manifest が無い / version を取り出せない (CI の version-consistency step でも警告になる)
+- `INFO`: toml に `expected_prefix` が無い
 
-`mode = "warn"` でも、`fail` ステータスを report 上で強調表示。
+「uncovered」の表は、 repo 内の pyproject.toml / package.json / *.csproj (テスト・ベンチ用を除く) / Cargo.toml (`[package]` を持つもの) / go.mod のうち release-versions.toml に載っていないもの。 CI の version-consistency step はこれらを検査しないので、 report に「release-versions.toml へ足す候補」として一覧で書く (公開しないもの、 例えば `publish = false` や version `0.0.0` の環境用 manifest は、 足さない理由を添える)。 toml への追加は提案に留め、 ユーザの承認なしに編集しない。
 
 ## フェーズ 3: CHANGELOG.md 状況
 
@@ -88,7 +71,7 @@ awk '/^## \[Unreleased\]/{flag=1; next} /^## /{flag=0} flag' CHANGELOG.md | head
 (空または next-version の作業中項目)
 ```
 
-ユーザに「これを CHANGELOG.md に適用していいか」明示確認 (memory `feedback_merge_caution.md` 準拠)。
+ユーザに「これを CHANGELOG.md に適用していいか」明示的に確認し、 承認されるまで適用しない。
 
 ## フェーズ 4: 公開 registry の最新 version
 
@@ -97,10 +80,12 @@ awk '/^## \[Unreleased\]/{flag=1; next} /^## /{flag=0} flag' CHANGELOG.md | head
 ```bash
 # PyPI
 curl -s https://pypi.org/pypi/piper-plus/json | jq -r '.info.version'
+curl -s https://pypi.org/pypi/piper-plus-g2p/json | jq -r '.info.version'
 
 # crates.io
 curl -s https://crates.io/api/v1/crates/piper-plus | jq -r '.crate.max_version'
 curl -s https://crates.io/api/v1/crates/piper-plus-cli | jq -r '.crate.max_version'
+curl -s https://crates.io/api/v1/crates/piper-plus-g2p | jq -r '.crate.max_version'
 
 # NuGet
 curl -s "https://api.nuget.org/v3-flatcontainer/piperplus.core/index.json" | jq -r '.versions[-1]'
@@ -151,10 +136,10 @@ verdict に応じて推奨 next action を表示:
 ## 注意事項
 
 - **本 skill は変更を勝手に適用しない**: フェーズ 3 の CHANGELOG 移行は markdown 出力のみ。ユーザ承認後に Edit で適用
-- **rate limit**: 5 registry × 1 req = ~7 req、 GitHub API は無関係なので 5000/h 制限内
+- **rate limit**: 5 registry で計 ~10 req、 GitHub API は無関係なので 5000/h 制限内
 - **オフラインモード**: registry 取得失敗時はフェーズ 4 をスキップして report 生成
 - **release-versions.toml は canonical truth**: 実 version との不一致は drift として明示
-- **memory `feedback_pr_no_milestones.md` 準拠**: マイルストーン提案を含めない
+- **マイルストーンは付けない**: report や推奨アクションにマイルストーンの付与・作成の提案を含めない
 
 ## 使用例
 
@@ -174,9 +159,9 @@ verdict に応じて推奨 next action を表示:
 
 ## 期待効果
 
-- リリース時の **manifest 一括確認** を 1 コマンドに集約 (現状: 9 manifest を手動 Read)
+- リリース時の **manifest 一括確認** を 1 コマンドに集約 (表は toml から生成するので、 manifest の追加で古くならない)
 - 「local では bump 済みだが publish されてない」のような状態を即発見
 - CHANGELOG `[Unreleased]` の昇格作業の **規定化** (現状: 手動 markdown 編集)
-- `release-versions.toml` `mode = "warn"` → `"fail"` 切替の判断材料を提供
+- `release-versions.toml` `mode = "warn"` → `"fail"` 切替の判断材料と、 toml に足すべき manifest (uncovered) を提供
 
 `/sync-docs` Agent 7 (version drift 監査) と相補的: `/sync-docs` は drift 検出、`/release-prep` は drift 解消支援。
