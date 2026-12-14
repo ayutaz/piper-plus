@@ -42,8 +42,8 @@ allowed-tools: Bash(uv run *) Bash(cat *) Bash(grep *) Bash(jq *) Bash(curl -s *
 フェーズ 1 の表の「判定」列を読む:
 
 - `OK`: 実際の version が `expected_prefix` で始まる (`dynamic` の行は `dynamic = ["version"]` の宣言がある)
-- `MISS`: prefix と合わない。 `mode = "warn"` でも report 上で強調表示する
-- `ERROR`: manifest が無い / version を取り出せない (CI の version-consistency step でも警告になる)
+- `MISS`: prefix と合わない。 `mode = "fail"` (現在の設定) なので CI の version-consistency step も落ちる。 report 上で強調表示する
+- `ERROR`: manifest が無い / version を取り出せない (CI の version-consistency step も `mode = "fail"` で落ちる)
 - `INFO`: toml に `expected_prefix` が無い
 
 「uncovered」の表は、 repo 内の pyproject.toml / package.json / *.csproj (テスト・ベンチ用を除く) / Cargo.toml (`[package]` を持つもの) / go.mod のうち release-versions.toml に載っていないもの。 CI の version-consistency step はこれらを検査しないので、 report に「release-versions.toml へ足す候補」として一覧で書く (公開しないもの、 例えば `publish = false` や version `0.0.0` の環境用 manifest は、 足さない理由を添える)。 toml への追加は提案に留め、 ユーザの承認なしに編集しない。
@@ -162,6 +162,6 @@ verdict に応じて推奨 next action を表示:
 - リリース時の **manifest 一括確認** を 1 コマンドに集約 (表は toml から生成するので、 manifest の追加で古くならない)
 - 「local では bump 済みだが publish されてない」のような状態を即発見
 - CHANGELOG `[Unreleased]` の昇格作業の **規定化** (現状: 手動 markdown 編集)
-- `release-versions.toml` `mode = "warn"` → `"fail"` 切替の判断材料と、 toml に足すべき manifest (uncovered) を提供
+- `release-versions.toml` は `mode = "fail"` のため、 manifest の bump と `expected_prefix` の更新を同じ変更に入れる判断材料と、 toml に足すべき manifest (uncovered) を提供
 
 `/sync-docs` Agent 7 (version drift 監査) と相補的: `/sync-docs` は drift 検出、`/release-prep` は drift 解消支援。
