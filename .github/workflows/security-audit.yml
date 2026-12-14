@@ -33,6 +33,7 @@ on:
       - "src/python/g2p/uv.lock"
       - "environments/webui/uv.lock"
       - "huggingface-space/requirements.txt"
+      - "scripts/ci_adaptive_disk_cleanup.py"
       - ".github/workflows/security-audit.yml"
   push:
     branches: [dev, main]
@@ -463,14 +464,13 @@ jobs:
           ignore-unfixed: true
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4.4.1
-      # python-inference は CUDA base で、 build 中に runner の disk を圧迫する
-      # (trivy-container-scan.yml の scan job と同じ軽量 cleanup)。
-      - name: Free up disk space (light cleanup)
+      # Cleanup is conditional on measured free space. The thresholds are
+      # conservative starting points per image, so toolchain deletion is
+      # skipped when the runner already has enough space.
+      - name: Adaptively free disk space for the image
         run: |
-          docker system prune -af
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android \
-            /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h | head -5
+          python3 scripts/ci_adaptive_disk_cleanup.py \
+            --image "${{ matrix.image }}"
       - name: Build image (no push)
         # image scan のため、 push せず local に build する。 Dockerfile は
         # repo root からの相対パスで COPY する (`COPY src/python/ ...`) ので、
