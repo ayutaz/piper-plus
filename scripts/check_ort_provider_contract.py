@@ -34,13 +34,94 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACT_PATH = REPO_ROOT / "docs/spec/ort-provider-contract.toml"
 
 
+def validate_design_only_status(contract: dict) -> list[str]:
+    """Validate the structured source audit without claiming runtime parity."""
+    errors: list[str] = []
+    if not isinstance(contract, dict):
+        return ["contract root must be a table"]
+    meta = contract.get("meta")
+    if not isinstance(meta, dict):
+        return ["[meta] must be a table"]
+    status = contract.get("implementation_status")
+    if not isinstance(status, dict):
+        return ["[implementation_status] design-only metadata is missing"]
+    if status.get("verification_mode") != "design-only":
+        errors.append("[implementation_status] verification_mode must be 'design-only'")
+    if status.get("runtime_compliance") != "not_verified":
+        errors.append("[implementation_status] runtime_compliance must be 'not_verified'")
+    if status.get("target_matrix") != "selection.auto_detect_priority":
+        errors.append("[implementation_status] target_matrix must name the selection matrix")
+    expected_values = meta.get("applies_to")
+    if not isinstance(expected_values, list) or not all(
+        isinstance(value, str) for value in expected_values
+    ):
+        errors.append("[meta].applies_to must be a flat string array")
+    expected = (
+        set(expected_values)
+        if isinstance(expected_values, list) and all(isinstance(value, str) for value in expected_values)
+        else set()
+    )
+    target_matrix = status.get("target_matrix")
+    selection = contract.get("selection")
+    priority = selection.get("auto_detect_priority") if isinstance(selection, dict) else None
+    if target_matrix == "selection.auto_detect_priority" and not isinstance(priority, dict):
+        errors.append("[implementation_status].target_matrix does not resolve to a table")
+    observed = status.get("observed")
+    if not isinstance(observed, list) or not observed:
+        return errors + ["[implementation_status.observed] must be a non-empty array"]
+    seen: set[str] = set()
+    for index, row in enumerate(observed):
+        if not isinstance(row, dict):
+            errors.append(f"implementation_status.observed[{index}] must be a table")
+            continue
+        runtime = row.get("runtime")
+        if not isinstance(runtime, str) or not runtime:
+            errors.append(f"implementation_status.observed[{index}] has no runtime")
+            continue
+        if runtime in seen:
+            errors.append(f"implementation_status.observed duplicates runtime {runtime!r}")
+        seen.add(runtime)
+        row_status = row.get("status")
+        if not isinstance(row_status, str) or row_status not in {"observed", "not_implemented"}:
+            errors.append(f"implementation_status.observed[{runtime}] has invalid status")
+        sources = row.get("sources")
+        if not isinstance(sources, list) or not sources or not all(
+            isinstance(source, str) and source for source in sources
+        ):
+            errors.append(f"implementation_status.observed[{runtime}] has invalid sources")
+        else:
+            for source in sources:
+                candidate = Path(source)
+                if candidate.is_absolute() or ".." in candidate.parts:
+                    errors.append(f"implementation_status.observed[{runtime}] source escapes repo: {source}")
+                    continue
+                resolved = (REPO_ROOT / candidate).resolve()
+                try:
+                    resolved.relative_to(REPO_ROOT.resolve())
+                except ValueError:
+                    errors.append(f"implementation_status.observed[{runtime}] source escapes repo: {source}")
+                    continue
+                if not resolved.is_file():
+                    errors.append(f"implementation_status.observed[{runtime}] source missing: {source}")
+        for field in ("auto_detect", "explicit"):
+            values = row.get(field)
+            if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+                errors.append(f"implementation_status.observed[{runtime}].{field} must be a string array")
+    if seen != expected:
+        errors.append(
+            "implementation_status.observed runtimes must equal meta.applies_to: "
+            f"observed={sorted(seen)!r}, expected={sorted(expected)!r}"
+        )
+    return errors
+
+
 def main() -> int:
     if not CONTRACT_PATH.exists():
         print(f"ERROR: contract missing: {CONTRACT_PATH}", file=sys.stderr)
         return 1
 
     contract = tomllib.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
-    errors: list[str] = []
+    errors: list[str] = validate_design_only_status(contract)
 
     for table in ("meta", "selection", "selection.auto_detect_priority", "determinism"):
         cursor: object = contract
@@ -58,6 +139,9 @@ def main() -> int:
 
     provider_names: set[str] = set()
     for i, prov in enumerate(providers):
+        if not isinstance(prov, dict):
+            errors.append(f"providers[{i}] must be a table")
+            continue
         for field in ("name", "short_name", "platforms", "notes"):
             if field not in prov:
                 errors.append(f"providers[{i}] missing required field '{field}'")
@@ -76,7 +160,14 @@ def main() -> int:
             "(referenced by [selection.auto_detect_priority] on every platform)"
         )
 
-    priority = contract.get("selection", {}).get("auto_detect_priority", {})
+    selection = contract.get("selection")
+    priority = (
+        selection.get("auto_detect_priority", {})
+        if isinstance(selection, dict)
+        else {}
+    )
+    if not isinstance(selection, dict):
+        errors.append("[selection] must be a table")
     for platform, providers_list in priority.items():
         if not isinstance(providers_list, list):
             errors.append(
@@ -91,7 +182,11 @@ def main() -> int:
                     f"unknown provider {prov_name!r} (not in [[providers]])"
                 )
 
-    for key, block in contract.get("output_equivalence", {}).items():
+    output_equivalence = contract.get("output_equivalence", {})
+    if not isinstance(output_equivalence, dict):
+        errors.append("[output_equivalence] must be a table")
+        output_equivalence = {}
+    for key, block in output_equivalence.items():
         if not isinstance(block, dict):
             continue
         threshold = block.get("threshold")
@@ -109,7 +204,8 @@ def main() -> int:
                 "a non-positive threshold silently passes any drift"
             )
 
-    companion = contract.get("meta", {}).get("companion_contract")
+    meta = contract.get("meta")
+    companion = meta.get("companion_contract") if isinstance(meta, dict) else None
     if companion and not (REPO_ROOT / companion).exists():
         errors.append(f"[meta].companion_contract references missing file: {companion}")
 
@@ -120,7 +216,8 @@ def main() -> int:
 
     print(
         f"OK: ort-provider-contract.toml — {len(provider_names)} providers, "
-        f"{len(priority)} platform priority lists validated"
+        f"{len(priority)} platform priority lists validated; design-only metadata "
+        "validated (runtime compliance not asserted)"
     )
     return 0
 

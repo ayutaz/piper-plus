@@ -52,7 +52,7 @@ RUN set -eux \
          *) echo "Unsupported TARGETARCH: ${TARGETARCH}"; exit 1 ;; \
        esac \
     && ORT_PACKAGE="microsoft.ml.onnxruntime.${ORT_VERSION}.nupkg" \
-    && wget -q "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ORT_VERSION}/${ORT_PACKAGE}" -O "/tmp/${ORT_PACKAGE}" \
+    && wget -q --tries=3 --waitretry=5 --timeout=60 "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ORT_VERSION}/${ORT_PACKAGE}" -O "/tmp/${ORT_PACKAGE}" \
     && echo "${ORT_SHA512}  /tmp/${ORT_PACKAGE}" > /tmp/ort.sha512 \
     && sha512sum -c /tmp/ort.sha512 \
     && unzip -p "/tmp/${ORT_PACKAGE}" "runtimes/${ORT_RID}/native/libonnxruntime.so" > /usr/lib/libonnxruntime.so \
