@@ -39,6 +39,7 @@ on:
       - 'tests/scripts/test_docker_signature_recovery.py'
       - 'scripts/resolve_docker_release_images.py'
       - '.github/workflows/release-docker-signatures.yml'
+      - '.github/actions/docker-inference-regression/**'
     tags:
       # A root v* release reuses this independently published Docker release.
       # Building both tag families rebuilt the same seven images twice.
@@ -72,6 +73,7 @@ on:
       - 'tests/scripts/test_docker_signature_recovery.py'
       - 'scripts/resolve_docker_release_images.py'
       - '.github/workflows/release-docker-signatures.yml'
+      - '.github/actions/docker-inference-regression/**'
   workflow_dispatch:
 
 # 同一 PR への連続 push で古い build を cancel。 push to dev は cancel しない
@@ -94,30 +96,14 @@ permissions:
 jobs:
   inference-regression:
     name: Docker inference PUA regression
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: astral-sh/setup-uv@v8.1.0
-      - uses: actions/setup-python@v6.2.0
-        with:
-          python-version: '3.13'
-      - name: Install isolated inference test dependencies
-        run: |
-          uv venv --python 3.13 "${RUNNER_TEMP}/venv-docker-inference"
-          uv pip install --python "${RUNNER_TEMP}/venv-docker-inference/bin/python" \
-            pytest pyyaml numpy soundfile onnxruntime ./src/python/g2p
-      - name: Check synthesis, timing and release tag regression
-        run: |
-          "${RUNNER_TEMP}/venv-docker-inference/bin/python" -m pytest \
-            docker/python-inference/test_phoneme_encoding.py \
-            tests/scripts/test_docker_release_tags.py \
-            tests/scripts/test_docker_publish_stability.py -o addopts= -q
-          "${RUNNER_TEMP}/venv-docker-inference/bin/python" -m pytest \
-            tests/scripts/test_docker_signature_recovery.py -o addopts= -q
+      - uses: ./.github/actions/docker-inference-regression
 
   build-python-inference:
-    needs: inference-regression
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -133,6 +119,10 @@ jobs:
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
+      - name: Run Docker inference regression before publishing
+        if: github.event_name != 'pull_request'
+        uses: ./.github/actions/docker-inference-regression
+
       - uses: docker/setup-qemu-action@v4.0.0
         with:
           cache-image: false
@@ -496,7 +486,6 @@ jobs:
   # `-cpu` suffix on ghcr.io so consumers can pin explicitly:
   #   ghcr.io/.../python-inference:dev-cpu
   build-python-inference-cpu:
-    needs: inference-regression
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -512,6 +501,10 @@ jobs:
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
+      - name: Run Docker inference regression before publishing
+        if: github.event_name != 'pull_request'
+        uses: ./.github/actions/docker-inference-regression
+
       - uses: docker/setup-qemu-action@v4.0.0
         with:
           cache-image: false
@@ -1169,7 +1162,6 @@ jobs:
           if-no-files-found: error
 
   build-webui:
-    needs: inference-regression
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1185,6 +1177,10 @@ jobs:
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
+      - name: Run Docker inference regression before publishing
+        if: github.event_name != 'pull_request'
+        uses: ./.github/actions/docker-inference-regression
+
       - uses: docker/setup-qemu-action@v4.0.0
         with:
           cache-image: false
