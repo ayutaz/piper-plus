@@ -186,6 +186,28 @@ def test_japanese_eos_of_a_sentence(phoneme_type, eos, expected):
     assert voice.phonemes_to_ids(SentencePhonemes(["a"], eos=eos)) == expected
 
 
+def test_sentence_phonemes_equality_includes_eos():
+    """Two sentences with the same phonemes but another EOS give other IDs,
+    so they are not equal; a plain list compares by its phonemes only."""
+    question = SentencePhonemes(["a"], eos="?")
+
+    assert question == SentencePhonemes(["a"], eos="?")
+    assert not question != SentencePhonemes(["a"], eos="?")
+    assert question != SentencePhonemes(["a"], eos="$")
+    assert not question == SentencePhonemes(["a"], eos="$")
+    assert question != SentencePhonemes(["b"], eos="?")
+
+    assert question == ["a"]
+    assert ["a"] == question
+    assert not question != ["a"]
+    assert question != ["b"]
+    assert question != ("a",)
+
+    # Equal to a list but mutable like one: not hashable.
+    with pytest.raises(TypeError):
+        hash(question)
+
+
 def test_japanese_question_on_the_released_multilingual_config():
     config = json.loads(MULTILINGUAL_CONFIG.read_text(encoding="utf-8"))
     voice = PiperVoice(session=None, config=PiperConfig.from_dict(config))  # type: ignore[arg-type]

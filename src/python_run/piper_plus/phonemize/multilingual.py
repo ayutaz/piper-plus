@@ -443,6 +443,22 @@ class SentencePhonemes(list):
         super().__init__(phonemes)
         self.eos = eos
 
+    # Two sentences with the same phonemes but another ``eos`` end their IDs
+    # differently, so ``eos`` takes part in equality. Against a plain list
+    # (which has no ``eos``) the phonemes alone decide, as before. ``__ne__``
+    # is needed too: ``list.__ne__`` would otherwise ignore ``eos``. Defining
+    # ``__eq__`` leaves ``__hash__`` as None, as for ``list``.
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, SentencePhonemes) and self.eos != other.eos:
+            return False
+        return list.__eq__(self, other)
+
+    def __ne__(self, other: object) -> bool:
+        result = self.__eq__(other)
+        return result if result is NotImplemented else not result
+
+    __hash__ = None  # type: ignore[assignment]
+
 
 class MultilingualPhonemizer:
     """Phonemizer that handles code-switching between N languages.
