@@ -102,6 +102,73 @@ def test_cli_check_fail(ctm, tmp_path):
     assert rc == 1
 
 
+def test_cli_check_empty_events_fails(ctm, tmp_path):
+    inp = tmp_path / "empty.json"
+    inp.write_text(json.dumps({"audio_duration_ms": 0, "events": []}))
+    args = ctm.build_parser().parse_args(["check", "--input", str(inp)])
+    assert args.func(args) == 1
+
+
+def test_cli_check_nan_fails_closed(ctm, tmp_path):
+    inp = tmp_path / "nan.json"
+    inp.write_text(
+        json.dumps(
+            {
+                "events": [{"phoneme": "a", "start_ms": float("nan"), "end_ms": 1}],
+            }
+        )
+    )
+    args = ctm.build_parser().parse_args(["check", "--input", str(inp)])
+    assert args.func(args) == 1
+
+
+def test_cli_check_real_golden_fixture_allows_only_canonical_empty_case(ctm):
+    inp = REPO_ROOT / "tests" / "fixtures" / "phoneme_timing" / "golden_matrix.json"
+    args = ctm.build_parser().parse_args(["check", "--input", str(inp)])
+    assert args.func(args) == 0
+
+
+def test_cli_check_empty_only_golden_fails(ctm, tmp_path):
+    inp = tmp_path / "empty-golden.json"
+    inp.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "cases": [
+                    {
+                        "name": "empty",
+                        "inputs": {"durations": []},
+                        "expected": {"phonemes": [], "total_duration_ms": 0.0},
+                    }
+                ],
+            }
+        )
+    )
+    args = ctm.build_parser().parse_args(["check", "--input", str(inp)])
+    assert args.func(args) == 1
+
+
+def test_cli_fuzz_fail_on_failure_returns_nonzero(ctm, monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        ctm,
+        "random_monotonic_events",
+        lambda _rng: ([ctm.TimingEvent("bad", 20, 0)], 20),
+    )
+    args = ctm.build_parser().parse_args(
+        [
+            "fuzz",
+            "--iterations",
+            "1",
+            "--seed",
+            "1",
+            "--fail-on-failure",
+            "--output",
+            str(tmp_path / "fuzz.json"),
+        ]
+    )
+    assert args.func(args) == 1
+
+
 def test_cli_fuzz(ctm, tmp_path):
     out = tmp_path / "fuzz.json"
     args = ctm.build_parser().parse_args([
