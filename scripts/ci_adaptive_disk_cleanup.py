@@ -7,7 +7,7 @@ import argparse
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 
 
 GIB = 1024**3
@@ -27,6 +27,10 @@ CLEANUP_PATHS = (
     "/opt/ghc",
     "/opt/hostedtoolcache/CodeQL",
 )
+CLEANUP_COMMANDS = (
+    ("docker", "system", "prune", "-af"),
+    ("sudo", "rm", "-rf", *CLEANUP_PATHS),
+)
 
 
 def required_bytes(image: str) -> int:
@@ -41,20 +45,9 @@ def format_gib(value: int) -> str:
     return f"{value / GIB:.1f} GiB"
 
 
-def cleanup_commands() -> tuple[tuple[str, ...], ...]:
-    return (
-        ("docker", "system", "prune", "-af"),
-        ("sudo", "rm", "-rf", *CLEANUP_PATHS),
-    )
-
-
-def cleanup(
-    image: str,
-    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
-    disk_usage: Callable[..., shutil._ntuple_diskusage] = shutil.disk_usage,
-) -> int:
+def cleanup(image: str) -> int:
     threshold = required_bytes(image)
-    available = disk_usage("/").free
+    available = shutil.disk_usage("/").free
     if available >= threshold:
         print(
             f"{image}: {format_gib(available)} free, threshold "
@@ -66,9 +59,9 @@ def cleanup(
         f"{image}: {format_gib(available)} free, below threshold "
         f"{format_gib(threshold)}; running cleanup"
     )
-    for command in cleanup_commands():
+    for command in CLEANUP_COMMANDS:
         print("+", " ".join(command))
-        result = runner(command, check=False, text=True)
+        result = subprocess.run(command, check=False, text=True)
         if result.returncode != 0:
             print(
                 f"cleanup command failed with exit code {result.returncode}",
@@ -76,7 +69,7 @@ def cleanup(
             )
             return 1
 
-    remaining = disk_usage("/").free
+    remaining = shutil.disk_usage("/").free
     print(f"{format_gib(remaining)} free after cleanup")
     if remaining < threshold:
         print(

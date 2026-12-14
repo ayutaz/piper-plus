@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import yaml
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -19,73 +22,60 @@ def load():
     return module
 
 
-def usage(module, values):
-    sequence = iter(values)
-    return lambda _: type("Usage", (), {"free": next(sequence)})()
-
-
-def test_sufficient_space_skips_cleanup():
+def test_sufficient_space_skips_cleanup(monkeypatch):
     module = load()
     calls = []
-    assert (
-        module.cleanup(
-            "webui",
-            runner=calls.append,
-            disk_usage=usage(module, [25 * module.GIB]),
-        )
-        == 0
+    monkeypatch.setattr(
+        module.shutil, "disk_usage", lambda _: SimpleNamespace(free=25 * module.GIB)
     )
+    monkeypatch.setattr(module.subprocess, "run", calls.append)
+    assert module.cleanup("webui") == 0
     assert calls == []
 
 
-def test_low_space_runs_cleanup_and_reaches_threshold():
+def test_low_space_runs_cleanup_and_reaches_threshold(monkeypatch):
     module = load()
     calls = []
+    free_bytes = iter([10 * module.GIB, 45 * module.GIB])
+    monkeypatch.setattr(
+        module.shutil, "disk_usage", lambda _: SimpleNamespace(free=next(free_bytes))
+    )
 
     def succeed(command, **_):
         calls.append(command)
-        return type("Result", (), {"returncode": 0})()
+        return subprocess.CompletedProcess(command, 0)
 
-    assert (
-        module.cleanup(
-            "python-inference",
-            runner=succeed,
-            disk_usage=usage(module, [10 * module.GIB, 45 * module.GIB]),
-        )
-        == 0
-    )
-    assert ("docker", "system", "prune", "-af") in calls
+    monkeypatch.setattr(module.subprocess, "run", succeed)
+    assert module.cleanup("python-inference") == 0
+    assert module.CLEANUP_COMMANDS[0] in calls
     assert ("sudo", "rm", "-rf", *module.CLEANUP_PATHS) in calls
 
 
-def test_cleanup_command_failure_is_blocking():
+def test_cleanup_command_failure_is_blocking(monkeypatch):
     module = load()
+    monkeypatch.setattr(
+        module.shutil, "disk_usage", lambda _: SimpleNamespace(free=1 * module.GIB)
+    )
 
     def fail(*args, **kwargs):
-        return type("Result", (), {"returncode": 1})()
+        return subprocess.CompletedProcess(args[0], 1)
 
-    assert (
-        module.cleanup(
-            "wyoming", runner=fail, disk_usage=usage(module, [1 * module.GIB])
-        )
-        == 1
-    )
+    monkeypatch.setattr(module.subprocess, "run", fail)
+    assert module.cleanup("wyoming") == 1
 
 
-def test_cleanup_postcondition_failure_is_blocking():
+def test_cleanup_postcondition_failure_is_blocking(monkeypatch):
     module = load()
+    free_bytes = iter([1 * module.GIB, 2 * module.GIB])
+    monkeypatch.setattr(
+        module.shutil, "disk_usage", lambda _: SimpleNamespace(free=next(free_bytes))
+    )
 
     def succeed(*args, **kwargs):
-        return type("Result", (), {"returncode": 0})()
+        return subprocess.CompletedProcess(args[0], 0)
 
-    assert (
-        module.cleanup(
-            "python-inference",
-            runner=succeed,
-            disk_usage=usage(module, [1 * module.GIB, 2 * module.GIB]),
-        )
-        == 1
-    )
+    monkeypatch.setattr(module.subprocess, "run", succeed)
+    assert module.cleanup("python-inference") == 1
 
 
 def test_security_audit_uses_adaptive_cleanup_for_every_image():
@@ -93,7 +83,7 @@ def test_security_audit_uses_adaptive_cleanup_for_every_image():
         (ROOT / ".github/workflows/security-audit.yml").read_text(encoding="utf-8")
     )
     job = workflow["jobs"]["trivy-docker-scan"]
-    names = {target for target in job["strategy"]["matrix"]["image"]}
+    names = set(job["strategy"]["matrix"]["image"])
     assert names == {"python-inference", "webui", "wyoming"}
     cleanup = next(
         step
