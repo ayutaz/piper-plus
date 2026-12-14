@@ -1,8 +1,8 @@
 ---
 name: check-cross-runtime
-description: Python canonical (`src/python_run/piper_plus/`, `src/python/piper_train/`, `src/python/g2p/piper_plus_g2p/`) を変更した PR で、 ONNX I/O 以外の追随漏れ (phonemizer / config schema / CLI flag / data 形式 / API 変更) を `RUNTIME_PATHS` に列挙した全 target と 2 docker image の範囲で fail-fast 検出する。PR #443 / #391 の silent regression パターンへの対策。`/check-runtime-parity` (ONNX グラフ I/O 限定) と `/check-new-runtime-asset` (新規アセット配布) を補完する sibling skill。
+description: Python canonical (`src/python_run/piper_plus/`, `src/python/piper_train/`, `src/python/g2p/piper_plus_g2p/`) を変更した PR で、 ONNX I/O 以外の追随漏れ (phonemizer / config schema / CLI flag / data 形式 / API 変更) を `scripts/cross_runtime_check.py` の `RUNTIME_PATHS` に列挙した全 target と 2 docker image の範囲で fail-fast 検出する。機能 → ランタイム → 実装ファイルの表、機能名で絞った契約テスト、`scripts/check_*.py` から作る gate 一覧も出す。PR #443 / #391 の silent regression パターンへの対策。`/check-runtime-parity` (ONNX グラフ I/O 限定) と `/check-new-runtime-asset` (新規アセット配布) を補完する sibling skill。
 disable-model-invocation: true
-allowed-tools: Bash(git diff *) Bash(git status *) Bash(grep *) Bash(ls *) Bash(python *) Bash(uv run *)
+allowed-tools: Bash(python3 scripts/dev_change_scope.py *) Bash(uv run *) Bash(uvx pre-commit *) Bash(git diff *) Bash(git status *) Bash(git merge-base *) Bash(git fetch *) Bash(git ls-files *) Bash(grep *) Bash(ls *)
 ---
 
 <!-- editorconfig-checker-disable-file -->
@@ -10,7 +10,7 @@ allowed-tools: Bash(git diff *) Bash(git status *) Bash(grep *) Bash(ls *) Bash(
 # Python 変更 → N ランタイム追随漏れチェック
 
 `src/python_run/piper_plus/*.py`、 `src/python/piper_train/*.py`、 または
-`src/python/g2p/piper_plus_g2p/*.py` を変更した PR で、 `RUNTIME_PATHS` に列挙した他の runtime targets
+`src/python/g2p/piper_plus_g2p/*.py` を変更した PR で、 `scripts/cross_runtime_check.py` の `RUNTIME_PATHS` に列挙した他の runtime targets
 (C# / Rust × 2 crate / Go / JS-WASM / C API / iOS SPM / Kotlin-Android /
 Swift G2P) + 2 docker image (python-inference / webui) が **同じ振る舞いに
 追随しているか** を PR 提出前に確認する。
@@ -78,31 +78,32 @@ Swift G2P) + 2 docker image (python-inference / webui) が **同じ振る舞い�
 
 ## 実行手順
 
+ブロックはどれも単独で動く (前のブロックの変数に頼らない)。macOS の `/bin/bash` 3.2 と zsh でも動く書き方にする
+(`declare -A`、`${!arr[@]}`、`mapfile`、`for x in $VAR` の単語分割は使わない。`tests/scripts` の `test_skill_shell_portability.py` が検査する)。
+範囲は `/precheck` と同じく、`origin/dev...HEAD` (commit 済み) と未コミットの変更の和 (`scripts/dev_change_scope.py`)。
+
 ### 1. canonical Python が触られているか確認
 
 ```bash
-CANONICAL_PATTERN='^(src/python_run/piper_plus/|src/python/piper_train/|src/python/g2p/piper_plus_g2p/).*\.py$'
-
-CANONICAL_TOUCHED=$(git diff --name-only origin/dev...HEAD | grep -E "$CANONICAL_PATTERN" || true)
-
-if [ -z "$CANONICAL_TOUCHED" ]; then
-  echo "canonical Python は変更されていない — このチェックは skip 可"
-  exit 0
+CHANGED=$(python3 scripts/dev_change_scope.py --fetch --format files)
+CANONICAL=$(printf '%s\n' "$CHANGED" | grep -E '^(src/python_run/piper_plus/|src/python/piper_train/|src/python/g2p/piper_plus_g2p/).*\.py$' || true)
+if [ -z "$CANONICAL" ]; then
+  echo "canonical Python は変更されていない — 以降の手順は skip してよい"
+else
+  echo "=== Canonical Python 変更検出 ==="
+  printf '%s\n' "$CANONICAL"
 fi
-
-echo "=== Canonical Python 変更検出 ==="
-echo "$CANONICAL_TOUCHED"
 ```
 
 ### 2. ONNX グラフ I/O 変更なら別 skill に委譲
 
 ```bash
-# /check-runtime-parity が担う領域は skip して責務分離
-ONNX_IO_CHANGE=$(git diff origin/dev...HEAD -- \
+# /check-runtime-parity が担う領域。merge-base からの diff なので未コミットの変更も入る
+BASE=$(git merge-base origin/dev HEAD)
+ONNX_IO_CHANGE=$(git diff "$BASE" -- \
   src/python/piper_train/export_onnx.py \
   src/python/piper_train/vits/models.py | \
   grep -E '^[+-].*(speaker_embedding|prosody_features|language_id|input_names|output_names)' || true)
-
 if [ -n "$ONNX_IO_CHANGE" ]; then
   echo "WARNING: ONNX I/O 変更を検出。 /check-runtime-parity も併用すること"
 fi
@@ -110,49 +111,46 @@ fi
 
 ### 3. `RUNTIME_PATHS` の全 target + 2 docker の touch 状況を一覧表示
 
-```bash
-declare -A RUNTIME_PATHS=(
-  ["Python runtime"]="src/python_run/piper_plus/"
-  ["C# Core"]="src/csharp/PiperPlus.Core/"
-  ["C# CLI"]="src/csharp/PiperPlus.Cli/"
-  ["Rust core"]="src/rust/piper-core/"
-  ["Rust CLI"]="src/rust/piper-cli/"
-  ["Rust G2P"]="src/rust/piper-plus-g2p/"
-  ["Rust WASM"]="src/rust/piper-wasm/"
-  ["Go runtime"]="src/go/piperplus/"
-  ["Go CLI"]="src/go/cmd/piper-plus/"
-  ["Go G2P"]="src/go/phonemize/"
-  ["WASM npm (TTS)"]="src/wasm/openjtalk-web/"
-  ["WASM npm (G2P)"]="src/wasm/g2p/"
-  ["C API"]="src/cpp/"
-  ["iOS SPM"]="Sources/PiperPlus/"
-  ["Swift G2P"]="Sources/PiperPlusG2P/"
-  ["Kotlin Android"]="android/piper-plus-g2p/"
-  ["Docker python-inference"]="docker/python-inference/"
-  ["Docker webui"]="docker/webui/"
-)
+表は `scripts/cross_runtime_check.py` の `RUNTIME_PATHS` (Python のリスト) から出す。
+ランタイムを足すときはそこに 1 行足す (`check_input_sanitize_contract.py` がこのリストを読む。後述)。
 
-echo ""
-echo "=== configured runtime targets + 2 docker の touch 状況 ==="
-CHANGED_FILES=$(git diff --name-only origin/dev...HEAD)
-for label in "${!RUNTIME_PATHS[@]}"; do
-  path="${RUNTIME_PATHS[$label]}"
-  if echo "$CHANGED_FILES" | grep -q "^${path}"; then
-    echo "  [TOUCHED  ] $label  ($path)"
-  else
-    echo "  [UNTOUCHED] $label  ($path)  <-- 追随確認"
-  fi
-done
+```bash
+uv run --no-sync python scripts/cross_runtime_check.py touched
 ```
 
-### 4. カテゴリ別 grep ヒント (詳細調査)
+### 4. 機能 → ランタイム → 実装ファイル
+
+ランタイムごとに実装の場所が違う機能の表。正本は `scripts/cross_runtime_check.py` の `FEATURES`
+(下の要約はそのコピーで、`tests/scripts` の `test_cross_runtime_check.py` がずれを落とす)。
+実装ファイルまでの表と、この変更で触ったファイル (**TOUCHED**)・無くなったファイル (MISSING) は次で出す:
+
+```bash
+uv run --no-sync python scripts/cross_runtime_check.py features
+# 1 機能だけ: features --feature ssml  (inline_phonemes / raw_phonemes / text_splitter / streaming / ssml / phoneme_timing / cli_language)
+```
+
+<!-- cross-runtime-features:begin -->
+| 機能 | 仕様 | 実装あり | 実装なし |
+|---|---|---|---|
+| インライン音素 `[[ phonemes ]]` (`inline_phonemes`) | なし | Go G2P, C# Core, C# CLI, C API | Python runtime, Rust core, WASM npm (TTS) |
+| raw phonemes 入力 (`--raw-phonemes`) (`raw_phonemes`) | なし | Go G2P, C# Core, C# CLI, C API | Python runtime, Rust CLI, WASM npm (TTS) |
+| 文単位分割 (text splitter) (`text_splitter`) | `docs/spec/text-splitter-contract.toml` | Python runtime, Rust core, Go runtime, C# Core, WASM npm (TTS), C API | - |
+| ストリーミング合成 (`streaming`) | `docs/spec/streaming-api-contract.toml` | Python runtime, Rust core, Go runtime, C# Core, C# CLI, WASM npm (TTS), C API | - |
+| SSML (`<speak>` / `<break>` / `<prosody rate>`) (`ssml`) | `docs/spec/ssml-contract.toml` | Python G2P, Python runtime, Rust G2P, Rust WASM, Go runtime, C# Core, WASM npm (G2P), WASM npm (TTS), C API | - |
+| Phoneme Timing 出力 (`phoneme_timing`) | `docs/spec/phoneme-timing-contract.toml` | Python runtime, Rust core, Rust CLI, Go runtime, C# Core, C# CLI, WASM npm (TTS), C API | - |
+| CLI の `--language` (と CLI フラグ全般) (`cli_language`) | `docs/spec/cli-flag-contract.toml` | Python runtime, Python train (infer_onnx), Rust CLI, Go CLI, C# CLI, C API | - |
+<!-- cross-runtime-features:end -->
+
+ある機能を Python で変えたら、「実装あり」の全ランタイムを追随させる。「実装なし」に新しく入れるかは影響度で決める。
+
+### 5. カテゴリ別 grep ヒント (詳細調査)
 
 #### A. ランタイム推論 (`src/python_run/piper_plus/` を変更したとき)
 
 ```bash
-# 変更された関数名を抽出
-git diff origin/dev...HEAD -- src/python_run/piper_plus/voice.py | \
-  grep -E '^[+-][[:space:]]*def ' | sort -u
+# 変更された関数名を抽出 (未コミットの変更を含む)
+BASE=$(git merge-base origin/dev HEAD)
+git diff "$BASE" -- src/python_run/piper_plus/ | grep -E '^[+-][[:space:]]*def ' | sort -u
 
 # 同名 / 類似シグネチャを他 runtime で grep
 SYMBOL='synthesize'  # ← 上で見つけたシンボル名で置き換え
@@ -165,34 +163,34 @@ echo "=== C++ ==="; grep -rn "$SYMBOL" src/cpp/ 2>/dev/null | head
 
 #### B. G2P / phonemizer (`src/python/g2p/piper_plus_g2p/` を変更したとき)
 
+Kotlin と Swift G2P は自前の phonemizer を持たないラッパー。Kotlin (`android/piper-plus-g2p/`) は
+C API (`src/cpp/piper_plus_c_api.cpp` の `piper_plus_g2p_create` の言語マップ) を JNI で呼び、
+Swift G2P (`Sources/PiperPlusG2P/`) は Rust の `src/rust/piper-plus-g2p/src/ffi.rs` を呼ぶ
+(言語の enum は `Sources/PiperPlusG2P/Language.swift`)。なのでその 2 つは言語コードが通っているかを見る。
+
 ```bash
-# 変更された言語ファイル名を取得
-G2P_FILES=$(git diff --name-only origin/dev...HEAD | \
+python3 scripts/dev_change_scope.py --format files | \
   grep -E '^src/python/g2p/piper_plus_g2p/[a-z_]+\.py$' | \
-  xargs -I{} basename {} .py)
-
-# WASM g2p は言語コードのディレクトリ (src/wasm/g2p/src/ja/ 等)、
-# C++ の日本語は openjtalk_phonemize.cpp なので名前を変換する
-code_of() {
-  case "$1" in
-    japanese) echo ja ;; english) echo en ;; chinese) echo zh ;; korean) echo ko ;;
-    spanish) echo es ;; portuguese) echo pt ;; french) echo fr ;; swedish) echo sv ;;
-    *) echo "$1" ;;
-  esac
-}
-cpp_of() { [ "$1" = japanese ] && echo openjtalk || echo "$1"; }
-
-for lang in $G2P_FILES; do
-  echo "=== $lang phonemizer の configured runtime target 同期確認 ==="
-  echo "  Python:    src/python/g2p/piper_plus_g2p/${lang}.py  [canonical]"
-  ls -la "src/rust/piper-plus-g2p/src/${lang}.rs"           2>/dev/null && echo "  Rust:      OK" || echo "  Rust:      MISSING"
-  ls -la "src/go/phonemize/${lang}.go"                       2>/dev/null && echo "  Go:        OK" || echo "  Go:        MISSING"
-  ls -la "src/csharp/PiperPlus.Core/Phonemize/"              2>/dev/null | grep -i "$lang" || echo "  C#:        要確認"
-  ls -la "src/wasm/g2p/src/$(code_of "$lang")"               2>/dev/null && echo "  WASM:      OK" || echo "  WASM:      MISSING"
-  ls -la "src/cpp/$(cpp_of "$lang")_phonemize.cpp"           2>/dev/null && echo "  C++:       OK" || echo "  C++:       MISSING"
-  ls -la "android/piper-plus-g2p/src/main/"                  2>/dev/null | grep -i "$lang" || echo "  Kotlin:    要確認"
-  ls -la "Sources/PiperPlusG2P/"                             2>/dev/null | grep -i "$lang" || echo "  Swift:     要確認"
-done
+  while IFS= read -r file; do
+    lang=$(basename "$file" .py)
+    # WASM g2p は言語コードのディレクトリ (src/wasm/g2p/src/ja/ 等)、C++ の日本語は openjtalk_phonemize.cpp
+    case "$lang" in
+      japanese) code=ja ;; english) code=en ;; chinese) code=zh ;; korean) code=ko ;;
+      spanish) code=es ;; portuguese) code=pt ;; french) code=fr ;; swedish) code=sv ;;
+      *) code=$lang ;;
+    esac
+    cpp=$lang
+    [ "$lang" = japanese ] && cpp=openjtalk
+    echo "=== $lang ($code) phonemizer の追随確認 ==="
+    echo "  Python:  $file  [canonical]"
+    [ -e "src/rust/piper-plus-g2p/src/${lang}.rs" ] && echo "  Rust:    OK" || echo "  Rust:    MISSING"
+    [ -e "src/go/phonemize/${lang}.go" ] && echo "  Go:      OK" || echo "  Go:      MISSING"
+    ls src/csharp/PiperPlus.Core/Phonemize/ 2>/dev/null | grep -i "$lang" >/dev/null && echo "  C#:      OK" || echo "  C#:      要確認"
+    [ -e "src/wasm/g2p/src/${code}" ] && echo "  WASM:    OK" || echo "  WASM:    MISSING"
+    [ -e "src/cpp/${cpp}_phonemize.cpp" ] && echo "  C++:     OK" || echo "  C++:     MISSING"
+    grep -q "\"${code}\"" src/cpp/piper_plus_c_api.cpp 2>/dev/null && echo "  Kotlin:  C API が \"$code\" を持つ" || echo "  Kotlin:  要確認 (C API の言語マップ)"
+    grep -q "\"${code}\"" src/rust/piper-plus-g2p/src/ffi.rs 2>/dev/null && echo "  Swift:   ffi.rs が \"$code\" を持つ" || echo "  Swift:   要確認 (ffi.rs / Language.swift)"
+  done
 ```
 
 #### C. モデルエクスポート / 学習周辺 (`src/python/piper_train/` の非 ONNX-I/O 変更)
@@ -200,59 +198,68 @@ done
 ```bash
 # 例: infer_onnx.py の chunking / scaling ロジックを変更したとき、
 # 同じロジックが他 runtime にも存在するかを確認
-git diff origin/dev...HEAD -- src/python/piper_train/infer_onnx.py | \
+BASE=$(git merge-base origin/dev HEAD)
+git diff "$BASE" -- src/python/piper_train/infer_onnx.py | \
   grep -E '^\+' | grep -iE '(scale|chunk|silence|split|trim)' | head
 ```
 
-### 5. CLI / config / schema の version field 変更チェック
+### 6. 機能名で絞った契約テストを各ランタイムで回す
+
+各ランタイムのテストから、パスに `contract` / `parity` (または機能ごとの名前) を含むものを選び、
+ランタイムごとの実行コマンド (pytest / `cargo test -p <crate> --test` / `go test -run` / `dotnet test --filter` /
+`node --test` / `ctest -R` / gradle / swift test) を出す。Kotlin と Swift はコマンドを出すだけで回さない (CI で確かめる)。
+
+```bash
+# 一覧とコマンドだけ (回さない)
+uv run --no-sync python scripts/cross_runtime_check.py contract-tests
+# 1 機能・1 ランタイムに絞る
+uv run --no-sync python scripts/cross_runtime_check.py contract-tests --feature ssml --runtime go
+```
+
+回すときは `--run` を付ける (失敗が 1 つでもあれば exit 1):
+
+<!-- skill-shell-test: syntax-only -->
+```bash
+uv run --no-sync python scripts/cross_runtime_check.py contract-tests --feature ssml --run
+```
+
+### 7. CLI / config / schema の version field 変更チェック
 
 `docs/spec/*.toml` 内の `version` / `schema_version` を bump したかを確認:
 
 ```bash
-SPEC_VERSION_CHANGE=$(git diff origin/dev...HEAD -- 'docs/spec/*.toml' | \
+BASE=$(git merge-base origin/dev HEAD)
+SPEC_VERSION_CHANGE=$(git diff "$BASE" -- 'docs/spec/*.toml' | \
   grep -E '^[+-].*(version|schema_version) *=' || true)
-
 if [ -n "$SPEC_VERSION_CHANGE" ]; then
   echo "=== Spec version 変更検出 — 影響度 High の可能性 ==="
-  echo "$SPEC_VERSION_CHANGE"
-  echo ""
-  echo "対応する sync gate を必ず手動実行:"
-  echo "  uv run python scripts/check_phoneme_set_version.py"
-  echo "  uv run python scripts/check_language_id_map_contract.py"
-  echo "  uv run python scripts/check_dictionary_versions.py"
+  printf '%s\n' "$SPEC_VERSION_CHANGE"
+  echo "次の手順 8 で、この変更で動く gate を全部回す"
 fi
 ```
 
-### 6. 既存 sync gate を手動実行 (影響度 Medium 以上)
+### 8. この変更で動く sync gate を回す (影響度 Medium 以上)
 
-該当する canonical 変更ごとに、 対応する sync gate を **PR 提出前に local で**
-通しておく (CI で気付くと cycle of shame):
+gate の一覧は手で書かず、`scripts/check_*.py` から作る。各 gate を `.pre-commit-config.yaml` の hook
+(`files:`) と CI workflow (`paths:`) に結び付け、この変更のファイルで動くものに印を付ける。
+PR 提出前に local で通しておく (CI で気付くと cycle of shame)。
 
 ```bash
-# 全 sync gate を一気に回す (推奨)
-uv run python scripts/check_loanword_consistency.py
-uv run python scripts/check_loanword_forward_compat.py
-uv run python scripts/check_pua_consistency.py
-uv run python scripts/check_dictionary_consistency.py
-uv run python scripts/check_dictionary_versions.py
-uv run python scripts/check_cli_flag_parity.py
-uv run python scripts/check_phoneme_set_version.py
-uv run python scripts/check_language_id_map_contract.py
-uv run python scripts/check_inference_input_contract.py
-uv run python scripts/check_short_text_contract.py
-uv run python scripts/check_text_splitter_contract.py
-uv run python scripts/check_streaming_api_contract.py
-uv run python scripts/check_ssml_contract.py
-uv run python scripts/check_speaker_encoder_contract.py
-uv run python scripts/check_audio_format_contract.py
-uv run python scripts/check_swift_g2p_contract.py
-uv run python scripts/check_pt_dialect_contract.py
-uv run python scripts/check_input_sanitize_contract.py
+# この変更で動く gate (--all で全 gate)
+uv run --no-sync python scripts/cross_runtime_check.py gates
 ```
 
-該当領域別の gate 早見表:
+回すときは `--run`。pre-commit の hook がある gate は `uvx pre-commit run <hook> --files ...`、
+CI だけで動く gate は workflow の `run:` 行で回す (CI の文脈が要るものは skip と表示する):
 
-| Python 変更箇所 | 走らせるべき gate |
+<!-- skill-shell-test: syntax-only -->
+```bash
+uv run --no-sync python scripts/cross_runtime_check.py gates --run
+```
+
+一覧から読み取りにくい規則:
+
+| Python 変更箇所 | 走らせるべき gate と注意 |
 |---|---|
 | `chinese.py` (loanword 関連) | `check_loanword_consistency.py` + `check_loanword_forward_compat.py` |
 | `phonemize/` の PUA テーブル | `check_pua_consistency.py` |
@@ -267,21 +274,22 @@ uv run python scripts/check_input_sanitize_contract.py
 | PT BR/EU 切替変更 | `check_pt_dialect_contract.py` |
 | Swift G2P 変更 | `check_swift_g2p_contract.py` |
 | `_sanitize_input` / `strip_control_chars` / 各言語の入口 / `docs/spec/input-sanitize-contract.toml` / `tests/fixtures/g2p/input_sanitize_cases.json` | `check_input_sanitize_contract.py`。 契約の全ランタイム (`[[runtime]]`) が `enforced` で、 変更が全ランタイムに入っているかを見る。 「他ランタイムと同じ」 と書く前に、 相手側の関数の呼び出し元を grep で確かめる。 ラッパー (Kotlin JNI / Swift FFI) は C 文字列や modified UTF-8 で NUL が届かないので、 下の層が消すことに頼らずラッパー側でも消す |
-| `RUNTIME_PATHS` に新しいランタイムを足す | `check_input_sanitize_contract.py`。 `docs/spec/input-sanitize-contract.toml` の `[coverage]` にそのパスの行が無いと gate が落ちる。 制御文字を消すランタイムを `[[runtime]]` に書き (関数・入口・`tests/fixtures/g2p/input_sanitize_cases.json` を読む consumer test)、 `[coverage]` にパス → ランタイム名の行を足す |
+| `scripts/cross_runtime_check.py` の `RUNTIME_PATHS` に新しいランタイムを足す | `check_input_sanitize_contract.py`。 gate はこのリストを AST で読む (各行は `("名前", "パス/")` のリテラル)。 `docs/spec/input-sanitize-contract.toml` の `[coverage]` にそのパスの行が無いと gate が落ちる。 制御文字を消すランタイムを `[[runtime]]` に書き (関数・入口・`tests/fixtures/g2p/input_sanitize_cases.json` を読む consumer test)、 `[coverage]` にパス → ランタイム名の行を足す |
 
-### 7. Docker image の追随確認 (PR #443 の盲点)
+### 9. Docker image の追随確認 (PR #443 の盲点)
 
 `src/python_run/piper_plus/` 変更時は、 ベースとなる docker image 2 個も touch されて
 いるかを確認 (Python ランタイムを wheel として再 install するだけで OK な場合と、
 recipe を変える必要がある場合がある):
 
 ```bash
+CHANGED=$(python3 scripts/dev_change_scope.py --format files)
 echo "=== Docker image の touch 状況 ==="
 for d in docker/python-inference docker/webui; do
-  if git diff --name-only origin/dev...HEAD | grep -q "^${d}/"; then
+  if printf '%s\n' "$CHANGED" | grep -q "^${d}/"; then
     echo "  [TOUCHED  ] $d"
   else
-    echo "  [UNTOUCHED] $d  ← Python wheel の bump で十分か確認"
+    echo "  [UNTOUCHED] $d  <-- Python wheel の bump で十分か確認"
   fi
 done
 
@@ -296,16 +304,16 @@ PR 提出前にメンタルチェック:
 
 - [ ] canonical Python の変更カテゴリ (A: 推論 / B: G2P / C: 学習) を分類した
 - [ ] 影響度 (Low / Medium / High) を判定した
-- [ ] Low 以外なら他 runtime の touch 状況を `git diff --name-only` で確認した
+- [ ] Low 以外なら他 runtime の touch 状況を手順 3 (`cross_runtime_check.py touched`) で確認した
 - [ ] Medium なら Rust / Go / C# を同 PR で更新 (or follow-up issue 化)
 - [ ] High なら `RUNTIME_PATHS` の全 target + 2 docker を同 PR で更新 (or release blocker 立て)
-- [ ] 該当する `scripts/check_*.py` sync gate を local で pass
+- [ ] 手順 6 の契約テストと、手順 8 でこの変更で動く `scripts/check_*.py` gate を local で pass
 - [ ] `docs/spec/*.toml` の version bump が必要か検討した
 - [ ] PR description に 「Python canonical + N 他ランタイム追随」 を明記
 - [ ] follow-up issue がある場合は PR description にリンク
 - [ ] ONNX I/O 変更なら `/check-runtime-parity` も併用した
 - [ ] 新規データファイル追加なら `/check-new-runtime-asset` も併用した
-- [ ] `RUNTIME_PATHS` にランタイムを足したなら、 `docs/spec/input-sanitize-contract.toml` に `[[runtime]]` と `[coverage]` の行を足し、 共通 fixture (`tests/fixtures/g2p/input_sanitize_cases.json`) を読むテストを書いた
+- [ ] `scripts/cross_runtime_check.py` の `RUNTIME_PATHS` にランタイムを足したなら、 `docs/spec/input-sanitize-contract.toml` に `[[runtime]]` と `[coverage]` の行を足し、 共通 fixture (`tests/fixtures/g2p/input_sanitize_cases.json`) を読むテストを書いた
 
 ## 影響度別 quick action
 
@@ -323,6 +331,7 @@ PR description に以下を明記:
 2. WASM / C++ / iOS / Kotlin / Swift G2P は **follow-up issue 化**
 3. PR description に follow-up issue link
 
+<!-- skill-shell-test: syntax-only -->
 ```bash
 # follow-up issue を作る例
 gh issue create --title "[follow-up] <feature> を WASM/C++/iOS/Kotlin/Swift に追随" \
@@ -346,6 +355,7 @@ gh issue create --title "[follow-up] <feature> を WASM/C++/iOS/Kotlin/Swift に
 | 全 runtime 同 PR が大きすぎる | High なら release blocker、 Medium なら Rust/Go/C# だけ同 PR + follow-up issue |
 | docker image の wheel pin が古い | `docker/*/requirements.txt` または `pyproject.toml` で `piper-plus==X.Y.Z` を bump |
 | CI で sync gate fail | 該当 sync gate の PAIRS / mirror に追加する canonical entry が漏れている可能性 |
+| `declare: -A: invalid option` / `bad substitution` | 古い版の skill。macOS の bash 3.2 と zsh は連想配列を持たない。表は `scripts/cross_runtime_check.py` から出す |
 
 ## 関連ドキュメント / skill
 
@@ -358,6 +368,6 @@ gh issue create --title "[follow-up] <feature> を WASM/C++/iOS/Kotlin/Swift に
 - 仕様: `docs/spec/text-splitter-contract.toml`
 - 仕様: `docs/spec/phoneme-timing-contract.toml`
 - マイグレーション: `docs/migration/v1.11-to-v1.12.md`
-- memory: `feedback_data_asset_distribution.md` (7 箇所配布の背景)
+- 新規データファイルは `/check-new-runtime-asset` の 7 箇所すべてに配る。1 箇所でも漏れると wheel / sdist に入らず、インストールした先で読めない
 - PR #391 / PR #443 — Python のみ修正 → N runtime 追随漏れ silent regression の参考事例
 - PR #384 — ZH-EN loanword schema 拡張で 5 runtime fail の事例
