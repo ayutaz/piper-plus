@@ -772,6 +772,156 @@ def test_all_workflows_does_not_require_monitored(gate):
     assert args.all_workflows is True
 
 
+def _completed_suite_fixture(*, run_conclusion, check_conclusions, run_number=7):
+    fixture = _check_suite_fixture()
+    fixture["suite"]["status"] = "completed"
+    fixture["run"]["status"] = "completed"
+    fixture["run"]["conclusion"] = run_conclusion
+    fixture["run"]["run_number"] = run_number
+    for check_run, conclusion in zip(fixture["check_runs"], check_conclusions, strict=True):
+        check_run["status"] = "completed"
+        check_run["conclusion"] = conclusion
+    return fixture
+
+
+def _live_all_mode(gate, monkeypatch, runs, fixture, *extra):
+    """Evaluate --all-workflows through the live supplement path (no --runs-json)."""
+    _fake_check_suite_api(gate, monkeypatch, fixture)
+    monkeypatch.setattr(gate, "fetch_jobs_for_run", lambda *_args, **_kwargs: None)
+    argv = [
+        "--head-sha", HEAD_SHA,
+        "--repo", "o/r",
+        "--all-workflows",
+        "--event", "pull_request",
+        "--exclude", GATE_NAME,
+        "--require-present", "CI",
+        "--on-cancelled", "fail",
+        *extra,
+    ]
+    args = gate.build_parser().parse_args(argv)
+    assert args.runs_json is None
+    return gate._evaluate_all_workflows(args, runs, repo="o/r", token="token")
+
+
+def test_supplement_skipped_suite_passes_even_with_on_skipped_fail(gate, monkeypatch):
+    # The production gate runs with the default --on-skipped fail, but a
+    # workflow whose jobs were all skipped by `if:` is intentional in
+    # all-workflows mode; the supplement path must agree with classify().
+    fixture = _completed_suite_fixture(
+        run_conclusion="skipped", check_conclusions=("skipped", "skipped")
+    )
+    verdict = _live_all_mode(gate, monkeypatch, [_r(1, "CI")], fixture, "--on-skipped", "fail")
+    assert verdict.state == "success", verdict.body
+    assert verdict.exit_code == 0
+
+
+def test_supplement_partially_skipped_suite_passes(gate, monkeypatch):
+    fixture = _completed_suite_fixture(
+        run_conclusion="success", check_conclusions=("success", "skipped")
+    )
+    verdict = _live_all_mode(gate, monkeypatch, [_r(1, "CI")], fixture)
+    assert verdict.state == "success", verdict.body
+
+
+def test_supplement_neutral_direct_run_is_not_a_failure(gate, monkeypatch):
+    fixture = _completed_suite_fixture(
+        run_conclusion="neutral", check_conclusions=("success", "neutral")
+    )
+    verdict = _live_all_mode(gate, monkeypatch, [_r(1, "CI")], fixture)
+    assert verdict.state == "success", verdict.body
+
+
+def test_supplement_older_cancelled_run_is_superseded_by_newer_listed_run(gate, monkeypatch):
+    # Suite 900 (run_number 7, cancelled) is missing from actions/runs, while
+    # the newer run_number 8 of the same workflow is listed and succeeded.
+    fixture = _completed_suite_fixture(
+        run_conclusion="cancelled", check_conclusions=("success", "cancelled")
+    )
+    runs = [_r(1, "CI"), _r(2, "python-tests", run_number=8)]
+    verdict = _live_all_mode(gate, monkeypatch, runs, fixture)
+    assert verdict.state == "success", verdict.body
+    assert verdict.exit_code == 0
+
+
+def test_supplement_older_queued_run_does_not_hold_the_gate_pending(gate, monkeypatch):
+    fixture = _check_suite_fixture()  # run_number 7, queued check-run
+    runs = [_r(1, "CI"), _r(2, "python-tests", run_number=8)]
+    verdict = _live_all_mode(gate, monkeypatch, runs, fixture)
+    assert verdict.state == "success", verdict.body
+
+
+def test_supplement_newer_cancelled_run_still_fails(gate, monkeypatch):
+    fixture = _completed_suite_fixture(
+        run_conclusion="cancelled", check_conclusions=("success", "cancelled"), run_number=9
+    )
+    runs = [_r(1, "CI"), _r(2, "python-tests", run_number=8)]
+    verdict = _live_all_mode(gate, monkeypatch, runs, fixture)
+    assert verdict.state == "failure"
+    assert verdict.exit_code == 1
+    assert "python-tests" in verdict.description
+
+
+def test_supplement_drops_stale_evidence_only_for_the_older_run(gate, monkeypatch):
+    fixture = _completed_suite_fixture(
+        run_conclusion="cancelled", check_conclusions=("success", "cancelled")
+    )
+    _fake_check_suite_api(gate, monkeypatch, fixture)
+    listed = gate.SpokeRun(
+        name="python-tests", conclusion="success", status="completed",
+        head_sha=HEAD_SHA, html_url="", run_id=2, run_number=8,
+    )
+    recovered, bad, pending = gate.supplement_unmatched_check_suites(
+        "o/r", HEAD_SHA, [{"check_suite_id": 1}], "token",
+        existing_spokes={"python-tests": listed},
+    )
+    assert (recovered, bad, pending) == ([], [], [])
+
+    recovered, bad, pending = gate.supplement_unmatched_check_suites(
+        "o/r", HEAD_SHA, [{"check_suite_id": 1}], "token"
+    )
+    assert [run.run_number for run in recovered] == [7]
+    assert bad == [("python-tests", "check-suite has non-success check-runs")]
+
+
+def test_supplement_invalid_run_number_is_pending_not_dropped(gate, monkeypatch):
+    for run_number in (None, 0, True, "7"):
+        fixture = _completed_suite_fixture(
+            run_conclusion="cancelled", check_conclusions=("success", "cancelled")
+        )
+        fixture["run"]["run_number"] = run_number
+        _fake_check_suite_api(gate, monkeypatch, fixture)
+        recovered, bad, pending = gate.supplement_unmatched_check_suites(
+            "o/r", HEAD_SHA, [{"check_suite_id": 1}], "token"
+        )
+        assert recovered == []
+        assert bad == []
+        assert pending == [
+            ("unmatched-check-suite:900", "direct Actions run number is missing or invalid")
+        ]
+
+
+def test_supplement_fork_pr_run_without_pull_requests_stays_pending(gate, monkeypatch):
+    # GitHub leaves `pull_requests` empty on runs triggered from a fork, so
+    # the run cannot be bound to the current PR: pending, never success.
+    fixture = _completed_suite_fixture(
+        run_conclusion="success", check_conclusions=("success", "success")
+    )
+    fixture["run"]["pull_requests"] = []
+    fixture["pr"]["head"]["repo"]["full_name"] = "contributor/piper-plus"
+    _fake_check_suite_api(gate, monkeypatch, fixture)
+    recovered, bad, pending = gate.supplement_unmatched_check_suites(
+        "o/r", HEAD_SHA, [{"check_suite_id": 1}], "token"
+    )
+    assert recovered == []
+    assert bad == []
+    assert pending == [
+        ("unmatched-check-suite:900", "run has missing or ambiguous pull_request association")
+    ]
+    verdict = _live_all_mode(gate, monkeypatch, [_r(1, "CI")], fixture)
+    assert verdict.state == "pending"
+    assert verdict.exit_code == 0
+
+
 def test_fetch_runs_for_sha_follows_every_page(gate, monkeypatch):
     pages = {
         "1": {"total_count": 150, "workflow_runs": [{"id": i} for i in range(100)]},

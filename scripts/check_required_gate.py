@@ -211,12 +211,19 @@ def supplement_unmatched_check_suites(
     token: str,
     *,
     on_skipped: str = "ignore",
+    existing_spokes: dict[str, SpokeRun] | None = None,
 ) -> tuple[list[SpokeRun], list[tuple[str, str]], list[tuple[str, str]]]:
     """Recover exact GitHub Actions suites omitted by the runs endpoint.
 
     Returns synthetic successful spokes, bad evidence, and pending evidence.
     Any ambiguity is pending rather than success. This is intentionally only
     called by the live all-workflows gate; test payloads remain deterministic.
+
+    A recovered run is evaluated with the same latest-run-per-workflow rule as
+    the listed runs: when ``existing_spokes`` (or another recovered suite)
+    already holds a newer ``run_number`` for the same workflow name, the older
+    recovered run is dropped together with its bad and pending evidence, so a
+    superseded cancelled run cannot fail a head whose newer run succeeded.
     """
     observed_suite_ids = {
         int(run["check_suite_id"])
@@ -232,7 +239,9 @@ def supplement_unmatched_check_suites(
     if not suites and observed_suite_ids:
         return [], [], [("check-suites", "empty despite observed workflow suite IDs")]
 
-    recovered: list[SpokeRun] = []
+    candidates: list[
+        tuple[SpokeRun, list[tuple[str, str]], list[tuple[str, str]]]
+    ] = []
     bad: list[tuple[str, str]] = []
     pending: list[tuple[str, str]] = []
     for suite in suites:
@@ -329,17 +338,28 @@ def supplement_unmatched_check_suites(
             continue
         name = next(iter(run_names))
         direct = next(iter(direct_runs.values()))
-        recovered.append(
-            SpokeRun(
-                name=name,
-                conclusion=direct.get("conclusion"),
-                status=str(direct.get("status", "")),
-                head_sha=head_sha,
-                html_url=str(direct.get("html_url", "")),
-                run_id=run_id,
-                run_number=int(direct.get("run_number", 0)),
-            )
+        run_number = direct.get("run_number")
+        if (
+            not isinstance(run_number, int)
+            or isinstance(run_number, bool)
+            or run_number <= 0
+        ):
+            # Without a trustworthy run_number the run cannot be ordered
+            # against the listed runs, so it must not be dropped as stale.
+            pending.append((label, "direct Actions run number is missing or invalid"))
+            continue
+        spoke = SpokeRun(
+            name=name,
+            conclusion=direct.get("conclusion"),
+            status=str(direct.get("status", "")),
+            head_sha=head_sha,
+            html_url=str(direct.get("html_url", "")),
+            run_id=run_id,
+            run_number=run_number,
         )
+        run_bad: list[tuple[str, str]] = []
+        run_pending: list[tuple[str, str]] = []
+        candidates.append((spoke, run_bad, run_pending))
         allowed_conclusions = {"success", "neutral"}
         if on_skipped == "ignore":
             allowed_conclusions.add("skipped")
@@ -353,25 +373,41 @@ def supplement_unmatched_check_suites(
             check_run for check_run in check_runs if check_run.get("status") != "completed"
         ]
         if failed:
-            bad.append((name, "check-suite has non-success check-runs"))
+            run_bad.append((name, "check-suite has non-success check-runs"))
         if unfinished:
-            pending.append((name, "check-suite has queued or in-progress check-runs"))
+            run_pending.append((name, "check-suite has queued or in-progress check-runs"))
         if (
             not failed
             and not unfinished
             and direct.get("status") != "completed"
         ):
-            pending.append((name, "direct Actions run is not completed successfully"))
+            run_pending.append((name, "direct Actions run is not completed successfully"))
         direct_conclusion = direct.get("conclusion")
         skipped_ok = direct_conclusion == "skipped" and on_skipped == "ignore"
         if (
             not failed
             and not unfinished
             and direct.get("status") == "completed"
-            and direct_conclusion != "success"
+            and direct_conclusion not in {"success", "neutral"}
             and not skipped_ok
         ):
-            bad.append((name, f"direct Actions run conclusion {direct_conclusion!r}"))
+            run_bad.append((name, f"direct Actions run conclusion {direct_conclusion!r}"))
+
+    latest: dict[
+        str, tuple[SpokeRun, list[tuple[str, str]], list[tuple[str, str]]]
+    ] = {}
+    for spoke, run_bad, run_pending in candidates:
+        listed = (existing_spokes or {}).get(spoke.name)
+        if listed is not None and spoke.run_number < listed.run_number:
+            continue
+        previous = latest.get(spoke.name)
+        if previous is None or spoke.run_number >= previous[0].run_number:
+            latest[spoke.name] = (spoke, run_bad, run_pending)
+    recovered: list[SpokeRun] = []
+    for spoke, run_bad, run_pending in latest.values():
+        recovered.append(spoke)
+        bad.extend(run_bad)
+        pending.extend(run_pending)
     return recovered, bad, pending
 
 
@@ -952,7 +988,10 @@ def _evaluate_all_workflows(
                 args.head_sha,
                 runs,
                 token,
-                on_skipped=args.on_skipped,
+                # Same policy as the classify() call below: a workflow whose
+                # jobs were all skipped by `if:` is intentional here.
+                on_skipped="ignore",
+                existing_spokes=spokes,
             )
         )
         for run in recovered:
