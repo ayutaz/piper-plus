@@ -476,7 +476,10 @@ def main() -> None:
     parser.add_argument(
         "--extract-f0",
         action="store_true",
-        help="Extract F0 values for training (requires pyworld)",
+        help=(
+            "Extract F0 values into dataset.jsonl (requires pyworld; "
+            "the current VITS loader does not consume f0_path)"
+        ),
     )
     parser.add_argument(
         "--f0-min",
@@ -911,7 +914,14 @@ def _cache_audio(
 
 
 def _cache_f0(args: argparse.Namespace, utt: "Utterance") -> Path | None:
-    """Cache F0 with the hop length of the spectrogram cache (Issue #1009)."""
+    """Cache F0 from the trimmed audio on the spectrogram's exact frame grid."""
+    if utt.audio_norm_path is None or utt.audio_spec_path is None:
+        raise RuntimeError("audio caches must exist before extracting F0")
+    import torch  # noqa: PLC0415 — training dependency, loaded only in workers
+
+    spectrogram = torch.load(utt.audio_spec_path, weights_only=True)
+    if not isinstance(spectrogram, torch.Tensor) or spectrogram.ndim < 1:
+        raise ValueError("spectrogram cache has no frame dimension")
     return cache_f0(
         utt.audio_path,
         args.cache_dir,
@@ -919,6 +929,8 @@ def _cache_f0(args: argparse.Namespace, utt: "Utterance") -> Path | None:
         hop_length=SPEC_HOP_LENGTH,
         f0_min=getattr(args, "f0_min", 80.0),
         f0_max=getattr(args, "f0_max", 880.0),
+        normalized_audio_path=utt.audio_norm_path,
+        target_num_frames=int(spectrogram.shape[-1]),
     )
 
 
