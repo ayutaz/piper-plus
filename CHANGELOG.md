@@ -55,7 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   size Kotlin jobs now use the Gradle cache action, and Kotlin/release Gradle
   paths perform a bounded three-attempt `help` dependency resolution before
   the existing build or publish task; publish tasks themselves are never
-  retried.
+  retried. The second and third attempts add `--refresh-dependencies`,
+  because Gradle caches a 404 (`Could not find` / plugin `was not found`) as
+  a missing module and a plain retry would replay that cached miss.
 - Spec tooling (#1129): regenerate `docs/spec/_implementation-map.auto.toml`
   from the deterministic implementation-map generator and add a read-only
   pre-commit freshness check, so stale spec-to-source references fail before

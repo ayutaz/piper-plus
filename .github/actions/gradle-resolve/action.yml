@@ -34,7 +34,16 @@ runs:
         esac
         for attempt in 1 2 3; do
           echo "Resolving Gradle dependencies (attempt ${attempt}/3)"
-          if "${GRADLE_CMD[@]}" :help --configure-on-demand -Pandroid.builder.sdkDownload=false --no-daemon --stacktrace; then
+          # Gradle caches a 404 ("Could not find" / plugin "was not found")
+          # as a missing module, so a plain retry on the same runner would
+          # replay the cached miss without contacting the repository.
+          # Retries revalidate the cache; unchanged artifacts are not
+          # downloaded again.
+          REFRESH_ARGS=()
+          if [ "$attempt" -gt 1 ]; then
+            REFRESH_ARGS=(--refresh-dependencies)
+          fi
+          if "${GRADLE_CMD[@]}" :help --configure-on-demand -Pandroid.builder.sdkDownload=false --no-daemon --stacktrace ${REFRESH_ARGS[@]+"${REFRESH_ARGS[@]}"}; then
             exit 0
           fi
           if [ "$attempt" -lt 3 ]; then

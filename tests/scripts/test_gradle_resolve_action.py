@@ -99,6 +99,7 @@ def test_wrapper_is_default_and_succeeds_without_installed_gradle(tmp_path: Path
     assert result.returncode == 0, result.stderr
     calls = (tmp_path / "calls.log").read_text(encoding="utf-8")
     assert "gradlew :help" in calls
+    assert "--refresh-dependencies" not in calls
     assert "sdkmanager" not in _script(False)
 
 
@@ -116,6 +117,22 @@ def test_failed_executable_retries_three_times_then_fails(tmp_path: Path):
 
     assert result.returncode == 1
     calls = (tmp_path / "calls.log").read_text(encoding="utf-8").splitlines()
-    assert sum("gradlew :help" in line for line in calls) == 3
+    attempts = [line for line in calls if "gradlew :help" in line]
+    assert len(attempts) == 3
+    # Gradle caches a 404 as a missing module; only retries bypass that
+    # cache, so the first attempt stays a normal (cache-friendly) resolve.
+    assert "--refresh-dependencies" not in attempts[0]
+    assert all(line.endswith(" --refresh-dependencies") for line in attempts[1:])
     assert sum(line == "sleep 15" for line in calls) == 2
     assert "failed after 3 attempts" in result.stderr
+
+
+def test_installed_gradle_retries_also_refresh_dependencies(tmp_path: Path):
+    result = _run(tmp_path, use_installed=True, exit_code=1)
+
+    assert result.returncode == 1
+    calls = (tmp_path / "calls.log").read_text(encoding="utf-8").splitlines()
+    attempts = [line for line in calls if "gradle :help" in line]
+    assert len(attempts) == 3
+    assert "--refresh-dependencies" not in attempts[0]
+    assert all(line.endswith(" --refresh-dependencies") for line in attempts[1:])
