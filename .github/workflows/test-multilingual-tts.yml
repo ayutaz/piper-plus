@@ -181,7 +181,7 @@ jobs:
             echo "✓ Piper executed successfully"
 
             # Check if dictionary was downloaded
-            if [ -d "$HOME/.local/share/piper-plus/open_jtalk_dic_utf_8-1.11" ]; then
+            if [ -d "$HOME/.local/share/piper-plus/pyopenjtalk_plus-0.4.1.post9" ]; then
               echo "✓ Dictionary was downloaded"
 
               # Verify checksum log
@@ -194,7 +194,7 @@ jobs:
             else
               echo "✗ Dictionary was not downloaded to expected location"
               echo "Checking alternative locations..."
-              find $HOME -name "open_jtalk_dic*" -type d 2>/dev/null || echo "No dictionary found"
+              find $HOME \( -name "pyopenjtalk_plus-*" -o -name "open_jtalk_dic*" \) -type d 2>/dev/null || echo "No dictionary found"
             fi
           else
             echo "✗ Piper execution failed"
@@ -220,7 +220,7 @@ jobs:
           echo "オフライン" | piper-plus --model ./test/models/multilingual-test-medium.onnx --output_file /tmp/test_offline.wav 2>&1 | tee /tmp/offline_log.txt || true
 
           # Primary check: dictionary must NOT have been downloaded
-          if [ -d "$HOME/.local/share/piper-plus/open_jtalk_dic_utf_8-1.11" ]; then
+          if [ -d "$HOME/.local/share/piper-plus/pyopenjtalk_plus-0.4.1.post9" ]; then
             echo "✗ Dictionary was downloaded despite PIPER_PLUS_OFFLINE_MODE=1"
             exit 1
           fi
@@ -255,7 +255,7 @@ jobs:
 
           # Primary check: dictionary must NOT have been downloaded
           # (proving PIPER_PLUS_AUTO_DOWNLOAD_DICT=0 prevented the download)
-          if [ -d "$HOME/.local/share/piper-plus/open_jtalk_dic_utf_8-1.11" ]; then
+          if [ -d "$HOME/.local/share/piper-plus/pyopenjtalk_plus-0.4.1.post9" ]; then
             echo "✗ Dictionary was downloaded despite PIPER_PLUS_AUTO_DOWNLOAD_DICT=0"
             exit 1
           fi
