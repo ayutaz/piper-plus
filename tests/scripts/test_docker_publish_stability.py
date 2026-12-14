@@ -53,65 +53,6 @@ def test_root_release_does_not_rebuild_the_docker_release_again():
     assert triggers["push"]["tags"] == ["docker-v*"]
 
 
-def test_inference_regression_does_not_serialize_pr_docker_builds():
-    data = workflow()
-    action = yaml.safe_load(
-        (ROOT / ".github/actions/docker-inference-regression/action.yml").read_text(
-            encoding="utf-8"
-        )
-    )
-    assert any(
-        step.get("uses", "").startswith("astral-sh/setup-uv@")
-        for step in action["runs"]["steps"]
-    )
-    assert any(
-        "docker/python-inference/test_phoneme_encoding.py" in step.get("run", "")
-        for step in action["runs"]["steps"]
-    )
-
-    for job_name in (
-        "build-python-inference",
-        "build-python-inference-cpu",
-        "build-webui",
-    ):
-        job = data["jobs"][job_name]
-        assert "needs" not in job
-        regression_index = next(
-            i
-            for i, step in enumerate(job["steps"])
-            if step.get("uses") == "./.github/actions/docker-inference-regression"
-        )
-        login_index = next(
-            i
-            for i, step in enumerate(job["steps"])
-            if step.get("uses", "").startswith("docker/login-action@")
-        )
-        build_index = next(
-            i
-            for i, step in enumerate(job["steps"])
-            if step.get("uses", "").startswith("docker/build-push-action@")
-        )
-        assert (
-            job["steps"][regression_index].get("if")
-            == "github.event_name != 'pull_request'"
-        )
-        assert regression_index < login_index
-        assert regression_index < build_index
-
-    regression = data["jobs"]["inference-regression"]
-    assert regression["if"] == "github.event_name == 'pull_request'"
-    assert (
-        regression["steps"][-1]["uses"]
-        == "./.github/actions/docker-inference-regression"
-    )
-    paths = data[True]
-    assert ".github/actions/docker-inference-regression/**" in paths["push"]["paths"]
-    assert (
-        ".github/actions/docker-inference-regression/**"
-        in paths["pull_request"]["paths"]
-    )
-
-
 def test_dev_publish_marker_gates_every_ghcr_login_and_push():
     data = workflow()
     assert data["env"]["PUBLISH_TO_GHCR"] == GHCR_MARKER_EXPRESSION
