@@ -41,7 +41,7 @@ jobs:
         type: string
         default: ""
     docker:
-      - image: cimg/python:3.13
+      - image: cimg/python:3.13-node
     resource_class: small
     working_directory: ~/piper-plus
     environment:
@@ -77,6 +77,8 @@ jobs:
           name: Install dependencies
           no_output_timeout: 5m
           command: |
+            node --version
+            npm --version
             timeout --signal=TERM --kill-after=30s 2m \
               python -m pip install --upgrade pip
             timeout --signal=TERM --kill-after=30s 12m \

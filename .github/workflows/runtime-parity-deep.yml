@@ -25,6 +25,7 @@ on:
       - 'tests/fixtures/audio-corpus/**'
       - 'docs/spec/audio-parity-contract.toml'
       - 'scripts/audio_parity.py'
+      - 'scripts/install_onnxruntime_nuget.sh'
       - '.github/workflows/runtime-parity-deep.yml'
   push:
     branches: [dev]

@@ -66,7 +66,7 @@ piper-plus --model model.onnx --text "Hello world" --language en
 piper-plus --model model.onnx --text "こんにちはHello你好" --language ja-en-zh
 
 # Inline phoneme notation
-piper-plus --model model.onnx --text "Hello [[ h ə l oʊ ]] world" --language en
+piper-plus --model model.onnx --text "Hello [[ h ə l o ʊ ]] world" --language en
 
 # Streaming (progressive PCM output per sentence)
 piper-plus --model model.onnx --text "First sentence. Second sentence." --language en --streaming | aplay -r 22050 -f S16_LE

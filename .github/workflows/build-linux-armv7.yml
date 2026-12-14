@@ -11,6 +11,7 @@ on:
     paths:
       - '.github/workflows/build-linux-armv7.yml'
       - '.github/workflows/dev-build-all.yml'
+      - '.github/actions/retry-upload/**'
       - 'cmake/**'
       - 'CMakeLists.txt'
       - 'src/cpp/**'

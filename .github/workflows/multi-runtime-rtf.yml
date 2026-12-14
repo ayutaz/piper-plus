@@ -44,6 +44,7 @@ on:
       - 'src/cpp/**'
       - 'src/wasm/openjtalk-web/**'
       - 'scripts/benchmark_runtime.py'
+      - 'scripts/install_onnxruntime_nuget.sh'
       - 'tests/fixtures/benchmark-texts.json'
       - 'tests/fixtures/multi-runtime-rtf-baseline.json'
       - 'test/models/multilingual-test-medium.onnx*'

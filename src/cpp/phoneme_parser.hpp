@@ -1,22 +1,36 @@
 #ifndef PHONEME_PARSER_H_
 #define PHONEME_PARSER_H_
 
+#include <cstdint>
+#include <map>
+#include <regex>
 #include <string>
 #include <vector>
-#include <regex>
-#include <cstdint>
 
 namespace piper {
 
-// Use int for PhonemeType to avoid including piper.hpp
-// Values must match piper.hpp PhonemeType enum:
-// eSpeakPhonemes = 0, TextPhonemes = 1, OpenJTalkPhonemes = 2
+// The phoneme type of a voice (config.json "phoneme_type"). Defined here, not
+// in piper.hpp, so that parsePhonemeString() and every caller read the same
+// numbers: piper.hpp includes this header.
+enum PhonemeType { OpenJTalkPhonemes, MultilingualPhonemes };
+
+// parsePhonemeString() takes the phoneme type as an int, and callers pass a
+// voice's PhonemeType cast to int. Issue #1011: these constants used to keep
+// the eSpeak-era numbering (eSpeak = 0 / Text = 1 / OpenJTalk = 2), so an
+// OpenJTalk voice took the non-OpenJTalk branch. They are now the enum values.
 typedef int PhonemeTypeInt;
-const PhonemeTypeInt PHONEME_TYPE_ESPEAK = 0;
-const PhonemeTypeInt PHONEME_TYPE_TEXT = 1;
-const PhonemeTypeInt PHONEME_TYPE_OPENJTALK = 2;
+constexpr PhonemeTypeInt PHONEME_TYPE_OPENJTALK = OpenJTalkPhonemes;
+constexpr PhonemeTypeInt PHONEME_TYPE_MULTILINGUAL = MultilingualPhonemes;
+static_assert(PHONEME_TYPE_OPENJTALK == 0 && PHONEME_TYPE_MULTILINGUAL == 1,
+              "PhonemeType values are passed as int by the [[ ]] notation and "
+              "the raw phoneme input");
 
 typedef char32_t Phoneme;
+typedef int64_t PhonemeId;
+// A model's phoneme_id_map (config.json). Defined here rather than in
+// phoneme_ids.hpp, which includes this header, so parsePhonemeString() can
+// take one.
+typedef std::map<Phoneme, std::vector<PhonemeId>> PhonemeIdMap;
 
 // Structure to hold either text or phonemes
 struct TextOrPhonemes {
@@ -29,9 +43,21 @@ struct TextOrPhonemes {
 // Returns a vector of TextOrPhonemes segments
 std::vector<TextOrPhonemes> parsePhonemeNotation(const std::string& input);
 
-// Convert phoneme string to vector of Phoneme objects
-// Handles both single-character and multi-character phonemes
-std::vector<Phoneme> parsePhonemeString(const std::string& phonemeStr, PhonemeTypeInt phonemeType);
+// Convert a whitespace-separated phoneme string to Phoneme codepoints.
+// The same rule applies to every phoneme type (phonemeType is kept for
+// compatibility), in this order:
+//   1. "pau" and "_" become '_'.
+//   2. A token in pua.json ("ch", "ky", "N_m", "a:", "?!", "ɔɪ", "tʃ", ...)
+//      becomes its PUA codepoint. pua.json tokens are matched in any
+//      language: "aɪ" / "oʊ" are the Chinese PUA, "iː" the Swedish one.
+//      When idMap is given and that PUA codepoint is not in it, the token is
+//      split into its codepoints instead, with a warning, so an English "iː"
+//      reaches a model without the Swedish symbol as 'i' 'ː'. With no idMap
+//      (nullptr) the PUA codepoint is used without a check.
+//   3. A single codepoint is kept (a PUA codepoint written directly as well).
+//   4. Any other token is split into its codepoints, with a warning.
+std::vector<Phoneme> parsePhonemeString(const std::string& phonemeStr, PhonemeTypeInt phonemeType,
+                                        const PhonemeIdMap* idMap = nullptr);
 
 } // namespace piper
 

@@ -135,6 +135,7 @@ jobs:
               # mirror should trigger every per-runtime test job, not just the
               # JSON sync gate.
               - '**/sv_function_words.json'
+              - '**/swedish_lid_matrix.json'
               - 'scripts/check_swedish_lid_consistency.py'
               - 'docs/spec/swedish-lid-mirrors.toml'
               - '.github/workflows/swedish-lid-sync.yml'
