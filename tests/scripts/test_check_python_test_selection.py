@@ -102,6 +102,26 @@ def test_selection_reads_only_real_pytest_argv_and_preserves_exclusions():
     ]
 
 
+def test_coalesce_invocations_reduces_collections_without_merging_exclusions():
+    invocations = [
+        ("unit", ()),
+        ("integration", ()),
+        ("benchmark", ()),
+        ("unit", ("--ignore=tests/test_skip.py",)),
+    ]
+
+    assert _module().coalesce_invocations(invocations) == [
+        ("(unit) or (integration) or (benchmark)", ()),
+        ("unit", ("--ignore=tests/test_skip.py",)),
+    ]
+
+
+def test_coalesce_invocations_preserves_empty_marker_expression():
+    assert _module().coalesce_invocations(
+        [("", ()), ("unit", ()), (" ", ())]
+    ) == [("", ()), (" ", ()), ("unit", ())]
+
+
 def test_windows_installs_training_deps_for_compile_resume_order():
     data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     steps = data["jobs"]["test"]["steps"]
