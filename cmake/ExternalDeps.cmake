@@ -139,7 +139,7 @@ endif()
 # This fork has improved NJD accent phrase rules (Rules 19-22) and accent type fixes
 # that produce identical fullcontext labels to the Python training pipeline.
 # Both the library and dictionary come from the same pyopenjtalk-plus source.
-set(PYOPENJTALK_PLUS_URL "https://files.pythonhosted.org/packages/8f/de/004b053d6e5a319dd5072a74aa2bd68e71a8ba5f3acdf6e78381aed94898/pyopenjtalk_plus-0.4.1.post8.tar.gz")
+set(PYOPENJTALK_PLUS_URL "https://files.pythonhosted.org/packages/1a/e7/03cc1d971260ae90cc35370965d6d8e612cc8b8588d2f81db7cd2accf9ad/pyopenjtalk_plus-0.4.1.post9.tar.gz")
 
 if(NOT DEFINED OPENJTALK_DIR)
     set(OPENJTALK_DIR "${CMAKE_CURRENT_BINARY_DIR}/oj")
@@ -176,7 +176,7 @@ if(NOT DEFINED OPENJTALK_DIR)
       openjtalk_external
       PREFIX "${CMAKE_CURRENT_BINARY_DIR}/o"
       URL ${PYOPENJTALK_PLUS_URL}
-      URL_HASH SHA256=f4dfbfbe9021d33c708f04ca5a27008c4f72a9fed097718ca3234d318a7a45e1
+      URL_HASH SHA256=cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99
       DOWNLOAD_NO_PROGRESS TRUE
       TIMEOUT 600
       TLS_VERIFY ON
@@ -201,7 +201,7 @@ if(NOT DEFINED OPENJTALK_DIR)
       PREFIX "${CMAKE_CURRENT_BINARY_DIR}/od"
       DEPENDS openjtalk_external
       URL ${PYOPENJTALK_PLUS_URL}
-      URL_HASH SHA256=f4dfbfbe9021d33c708f04ca5a27008c4f72a9fed097718ca3234d318a7a45e1
+      URL_HASH SHA256=cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99
       DOWNLOAD_NO_PROGRESS TRUE
       TIMEOUT 600
       TLS_VERIFY ON

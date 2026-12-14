@@ -25,6 +25,7 @@ on:
       - 'tests/fixtures/audio-corpus/**'
       - 'docs/spec/audio-parity-contract.toml'
       - 'scripts/audio_parity.py'
+      - 'scripts/install_onnxruntime_nuget.sh'
       - '.github/workflows/runtime-parity-deep.yml'
   push:
     branches: [dev]
@@ -215,8 +216,8 @@ jobs:
 
       - name: Install system dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y build-essential cmake
 
       - name: cmake configure + build piper
         run: |

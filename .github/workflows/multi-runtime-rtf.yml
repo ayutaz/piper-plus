@@ -44,6 +44,7 @@ on:
       - 'src/cpp/**'
       - 'src/wasm/openjtalk-web/**'
       - 'scripts/benchmark_runtime.py'
+      - 'scripts/install_onnxruntime_nuget.sh'
       - 'tests/fixtures/benchmark-texts.json'
       - 'tests/fixtures/multi-runtime-rtf-baseline.json'
       - 'test/models/multilingual-test-medium.onnx*'
@@ -135,8 +136,8 @@ jobs:
       - name: Install C++ build deps
         if: matrix.runtime == 'cpp'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake build-essential
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y cmake build-essential
 
       - name: Download ONNX Runtime for C++
         if: matrix.runtime == 'cpp'

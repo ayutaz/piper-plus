@@ -68,6 +68,7 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+      issues: read
       # sticky / drift comments (cli-help-docs-sync, public-abi-snapshot),
       # dependency-review summary, gitleaks PR comments
       pull-requests: write
@@ -102,11 +103,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/lint"
           cd "$RUNNER_TEMP/lint"
           al="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          curl -fsSLo "$al" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${al}"
+          curl -fsSLo "$al" --retry 3 --retry-delay 5 --retry-all-errors "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${al}"
           echo "${ACTIONLINT_SHA256}  ${al}" | sha256sum -c -
           tar xzf "$al" actionlint
           sc="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
-          curl -fsSLo "$sc" "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/${sc}"
+          curl -fsSLo "$sc" --retry 3 --retry-delay 5 --retry-all-errors "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/${sc}"
           echo "${SHELLCHECK_SHA256}  ${sc}" | sha256sum -c -
           tar xJf "$sc"
           ./actionlint -version
@@ -202,7 +203,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           HADOLINT_VERSION=2.12.0
-          curl -fsSL -o /tmp/hadolint \
+          curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors -o /tmp/hadolint \
             "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-Linux-x86_64"
           chmod +x /tmp/hadolint
           /tmp/hadolint --version
@@ -274,8 +275,8 @@ jobs:
           ARCHIVE="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           BASE_URL="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
           cd /tmp
-          curl -sSfL -o "${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
-          curl -sSfL -o gitleaks_checksums.txt \
+          curl -sSfL --retry 3 --retry-delay 5 --retry-all-errors -o "${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
+          curl -sSfL --retry 3 --retry-delay 5 --retry-all-errors -o gitleaks_checksums.txt \
             "${BASE_URL}/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
           grep " ${ARCHIVE}\$" gitleaks_checksums.txt \
             | sha256sum --check --strict
@@ -1038,6 +1039,13 @@ jobs:
               issue_number: context.issue.number,
               body
             });
+
+      - name: "label-refs: live repository inventory"
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev')) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python scripts/check_label_references.py --check-repository --repo "$GITHUB_REPOSITORY"
 
       # ------------------------------------------------------------------- report
       - name: Report every check

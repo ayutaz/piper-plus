@@ -6,7 +6,7 @@ Why this was rewritten (all measured 2026-08-26)
 The previous implementation checked nothing. It grepped four targets:
 
     pyopenjtalk-plus / g2p-en / pypinyin  <- src/python_run/setup.py
-    jpreprocess (Rust)                    <- src/rust/piper-core/Cargo.toml
+    jpreprocess (Rust)                    <- src/rust/piper-plus-g2p/Cargo.toml
 
 and **all four matched nothing**::
 
@@ -118,11 +118,19 @@ CHECKS: list[tuple[str, str, str, tuple[str, ...], str, str]] = [
         "crates_io_version",
         "prefix",
     ),
+    (
+        "jpreprocess (Rust G2P)",
+        "src/rust/piper-plus-g2p/Cargo.toml",
+        r'jpreprocess\s*=\s*\{[^}]*version\s*=\s*"([^"]+)"',
+        ("japanese", "jpreprocess"),
+        "crates_io_version",
+        "prefix",
+    ),
 ]
 
 # A silent shrink of CHECKS would make this gate cover less while still
 # reporting success -- the exact failure mode being fixed.
-EXPECTED_CHECK_COUNT = 4
+EXPECTED_CHECK_COUNT = 5
 
 
 class DriftError(RuntimeError):

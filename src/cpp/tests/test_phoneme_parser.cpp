@@ -57,15 +57,14 @@ TEST_F(PhonemeParserTest, ParseMultiplePhonemeNotations) {
     EXPECT_EQ(result[2].text, "w ɝ l d");
 }
 
-TEST_F(PhonemeParserTest, ParsePhonemeStringEspeak) {
-    auto phonemes = parsePhonemeString("h ə l oʊ", PHONEME_TYPE_ESPEAK);
-    // "oʊ" is parsed as two separate characters in espeak mode
-    ASSERT_EQ(phonemes.size(), 5);
+TEST_F(PhonemeParserTest, ParsePhonemeStringMultilingual) {
+    auto phonemes = parsePhonemeString("h ə l oʊ", PHONEME_TYPE_MULTILINGUAL);
+    // "oʊ" is in pua.json (U+E02B), so it is one symbol; "ə" is one codepoint
+    ASSERT_EQ(phonemes.size(), 4);
     EXPECT_EQ(phonemes[0], static_cast<Phoneme>('h'));
     EXPECT_EQ(phonemes[1], static_cast<Phoneme>(U'ə'));
     EXPECT_EQ(phonemes[2], static_cast<Phoneme>('l'));
-    EXPECT_EQ(phonemes[3], static_cast<Phoneme>('o'));
-    EXPECT_EQ(phonemes[4], static_cast<Phoneme>(U'ʊ'));
+    EXPECT_EQ(phonemes[3], static_cast<Phoneme>(0xE02B));
 }
 
 TEST_F(PhonemeParserTest, ParsePhonemeStringJapanese) {
@@ -74,7 +73,8 @@ TEST_F(PhonemeParserTest, ParsePhonemeStringJapanese) {
     EXPECT_EQ(phonemes[0], static_cast<Phoneme>('k'));
     EXPECT_EQ(phonemes[1], static_cast<Phoneme>('o'));
     EXPECT_EQ(phonemes[2], static_cast<Phoneme>('N'));
-    // ... rest of the phonemes
+    EXPECT_EQ(phonemes[5], static_cast<Phoneme>(0xE00E));  // ch -> U+E00E
+    EXPECT_EQ(phonemes[8], static_cast<Phoneme>('a'));
 }
 
 TEST_F(PhonemeParserTest, ParsePhonemeStringJapaneseMultiChar) {
