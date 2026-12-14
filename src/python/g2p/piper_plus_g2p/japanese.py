@@ -6,6 +6,7 @@ as-is — the caller is responsible for any further encoding.
 """
 
 import re
+from collections.abc import Sequence
 from functools import lru_cache
 
 # Try to import pyopenjtalk-plus first (Windows compatible), fall back to pyopenjtalk
@@ -25,6 +26,7 @@ from .custom_dict import CustomDictionary
 __all__ = [
     "JapanesePhonemizer",
     "clear_phonemize_cache",
+    "labels_to_tokens",
 ]
 
 # Phoneme extraction (always matches, including sil/pau labels)
@@ -129,18 +131,19 @@ def _apply_n_phoneme_rules(tokens: list[str]) -> list[str]:
     return result
 
 
-def _phonemize_core(
-    text: str,
+def labels_to_tokens(
+    labels: Sequence[str],
+    question_marker: str,
 ) -> tuple[list[str], list[ProsodyInfo | None]]:
-    """Shared implementation for phonemize() and phonemize_with_prosody().
+    """Turn HTS full-context labels into piper tokens and A1/A2/A3 prosody.
 
-    Returns both tokens and prosody info in a single pass.
+    ``labels`` are label strings without the time columns (as returned by
+    ``pyopenjtalk.extract_fullcontext``). ``question_marker`` is the value of
+    ``_get_question_type`` for the source text. Any frontend that can render
+    OpenJTalk-style labels gets exactly the same symbol insertion this way.
     """
-    labels = pyopenjtalk.extract_fullcontext(text)
     tokens: list[str] = []
     prosody_info: list[ProsodyInfo | None] = []
-
-    question_marker = _get_question_type(text)
 
     for idx, label in enumerate(labels):
         m_ph = _RE_PHONEME.search(label)
@@ -205,6 +208,18 @@ def _phonemize_core(
     tokens = _apply_n_phoneme_rules(tokens)
 
     return tokens, prosody_info
+
+
+def _phonemize_core(
+    text: str,
+) -> tuple[list[str], list[ProsodyInfo | None]]:
+    """Shared implementation for phonemize() and phonemize_with_prosody().
+
+    Returns both tokens and prosody info in a single pass.
+    """
+    return labels_to_tokens(
+        pyopenjtalk.extract_fullcontext(text), _get_question_type(text)
+    )
 
 
 @lru_cache(maxsize=2000)
