@@ -2,14 +2,14 @@
   "schema_version": 1,
   "generated_at": "2026-05-19T00:00:00Z",
   "totals": {
-    "executable": 241,
+    "executable": 242,
     "needs_placeholder": 7,
     "skip_warranted": 236,
-    "total": 484
+    "total": 485
   },
   "by_language": {
     "bash": {
-      "executable": 178,
+      "executable": 179,
       "needs_placeholder": 7,
       "skip_warranted": 44
     },
