@@ -84,6 +84,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI (Docker): a dev squash commit whose subject starts with `[no dev image publish]`
   followed by a space now keeps all Docker builds and required checks but suppresses only the existing
   GHCR login/push side effect; pull requests, tags and manual dispatches are unchanged.
+- Python Japanese G2P/runtime (#1075): pin the Python metadata, runtime
+  requirements, HF Space requirements, and CI installs to
+  `pyopenjtalk-plus==0.4.1.post9`. Both canonical Japanese paths pass
+  `predict_nani=False`, disabling only the optional ONNX-based 「何」 reading
+  predictor while leaving ONNX TTS inference unchanged; legacy upstream
+  pyopenjtalk call signatures remain supported.
 - Skill health (`scripts/check_skill_health.py`, #1123): resolve each `SKILL.md` script reference using its full repository path, including nested `tests/scripts` and package `scripts` directories. Relative references are resolved from the skill file, and missing nested files no longer fall back to an equally named root script. Regression coverage lives in `tests/scripts/test_check_skill_health.py`.
 - CI (CircleCI phase-1 simulation): add a default-off local routing policy that selects CircleCI only for a fresh exact same-repository PR result with complete zero-failure JUnit scope; every missing, stale, failed, cancelled, or mismatched result falls back to the existing GitHub Linux scripts-tests lane. No live gate routing or runner reduction is enabled.
 - CI (CircleCI receipt adapter, #1156): add a non-wired typed adapter that reuses the fixed App verifier, binds the exact GitHub PR tuple and protected config, and requires bounded non-empty per-job test results with no failures. Historical or malformed evidence is rejected; no credentials, trigger, required-status, or live cutover is added.
@@ -131,12 +137,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI (HF Space pre-upload parity, #1138): PR and dev deploy checks now call the same `scripts/prepare_hf_space_bundle.py`, which copies the model, sidecar config, vendored source, and deterministic `MODEL_CARD.md` / `LICENSE_ATTRIBUTIONS.md` before import validation. The shared inputs are included in both workflows' triggers, and the PR no longer skips the ONNX artifact or metadata generation.
 
 - CI (optional CircleCI PR merge-ref foundation): add a default-off, fail-closed verifier for a future protected GitHub-App run. It validates same-repository PR base/head/merge SHAs, merge parents/tree, and `refs/pull/<N>/merge` before checkout; legacy OAuth provenance and fork PRs are rejected. No run or required-status integration is enabled.
-- Python Japanese G2P/runtime (#1075): pin the Python metadata, runtime
-  requirements, HF Space requirements, and CI installs to
-  `pyopenjtalk-plus==0.4.1.post9`. Both canonical Japanese paths pass
-  `predict_nani=False`, disabling only the optional ONNX-based 「何」 reading
-  predictor while leaving ONNX TTS inference unchanged; legacy upstream
-  pyopenjtalk call signatures remain supported.
 - Go (`piperplus.LoadConfig`): read the config's `inference.noise_w`, the key that `piper_train.preprocess` writes and the other runtimes read (#1072). Go read `noise_scale_w` instead (the older entry "config キー名の不一致 `noise_w` → `noise_scale_w` を修正" went the wrong way), so the model's value was ignored and 0.5 was used; for example the zs-v1 config's `noise_w` 0.8 did not reach Go. `noise_scale_w` is still accepted for configs written for earlier Go releases, as the Python runtime does; when both keys are present, `noise_w` wins. This changes the default duration noise of `Voice.Synthesize` / `Voice.SynthesizeStreaming` called without `WithNoiseW`, and of Go HTTP server requests without `noise_w`, for models whose config has a `noise_w` other than 0.5. The Go CLI always passes `--noise-w` (default 0.5), so its output is unchanged. The Go testdata, `test/models/zero-shot-test.onnx.json` and `scripts/generate_zero_shot_test_model.py` now use `noise_w` (same value 0.5); the config format and the key the training side writes are unchanged.
 - CI trigger coverage (#1112): Rust model-catalog tests, Python contract/golden
   fixtures, the WASM reusable workflow, ARMv7 retry action, and the shared
