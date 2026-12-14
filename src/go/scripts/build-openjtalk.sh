@@ -26,7 +26,7 @@ url=https://files.pythonhosted.org/packages/1a/e7/03cc1d971260ae90cc35370965d6d8
 sha256=cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99
 
 mkdir -p "$work/src"
-wget -q "$url" -O "$work/pyopenjtalk-plus.tar.gz"
+wget -q --tries=3 --waitretry=5 --timeout=60 "$url" -O "$work/pyopenjtalk-plus.tar.gz"
 echo "$sha256  $work/pyopenjtalk-plus.tar.gz" | sha256sum -c -
 tar xzf "$work/pyopenjtalk-plus.tar.gz" -C "$work/src" --strip-components=1
 rm "$work/pyopenjtalk-plus.tar.gz"
