@@ -590,11 +590,10 @@ jobs:
   # until a promotion PR validates each image's runtime behaviour
   # (HF Space cold start for python-inference, a Gradio container
   # smoke for webui, container test for cpp-inference, dev-experience for
-  # cpp-dev). Each job catches multi-arch buildx breakage the
-  # per-image trial workflow doesn't exercise (those run amd64 only
-  # for A/B size comparisons).
+  # cpp-dev). The Python and WebUI trials retain multi-arch buildx coverage.
+  # The C++ trial splits the architectures so ARM64 can build on a native
+  # runner instead of spending most of its time under QEMU emulation.
   build-distroless-trials:
-    runs-on: ubuntu-latest
     permissions:
       contents: read
     strategy:
@@ -603,13 +602,29 @@ jobs:
         target:
           - name: python-inference-cpu
             dockerfile: docker/python-inference/Dockerfile.cpu.distroless
+            runner: ubuntu-latest
+            platforms: linux/arm64,linux/amd64
+            use_qemu: true
             cache_scope: python-inference-cpu-distroless
-          - name: cpp-inference
+          - name: cpp-inference-amd64
             dockerfile: docker/cpp-inference/Dockerfile.distroless
+            runner: ubuntu-latest
+            platforms: linux/amd64
+            use_qemu: false
             cache_scope: cpp-inference-distroless
+          - name: cpp-inference-arm64
+            dockerfile: docker/cpp-inference/Dockerfile.distroless
+            runner: ubuntu-24.04-arm
+            platforms: linux/arm64
+            use_qemu: false
+            cache_scope: cpp-inference-distroless-arm64
           - name: webui
             dockerfile: docker/webui/Dockerfile.distroless
+            runner: ubuntu-latest
+            platforms: linux/arm64,linux/amd64
+            use_qemu: true
             cache_scope: webui-distroless
+    runs-on: ${{ matrix.target.runner }}
     timeout-minutes: 90
     steps:
       - name: Free disk space
@@ -620,18 +635,17 @@ jobs:
 
       - uses: actions/checkout@v6.1.0
       - uses: docker/setup-qemu-action@v4.0.0
+        if: matrix.target.use_qemu
         with:
           cache-image: false
       - uses: docker/setup-buildx-action@v4.4.1
 
-      - name: Build distroless trial image (multi-arch, no push)
+      - name: Build distroless trial image (no push)
         uses: docker/build-push-action@v7.4.0
         with:
           context: .
           file: ${{ matrix.target.dockerfile }}
-          # Same arch coverage as the canonical CPU image — proves the
-          # multi-stage builder + final combo works for arm64 too.
-          platforms: linux/arm64,linux/amd64
+          platforms: ${{ matrix.target.platforms }}
           push: false
           load: false
           tags: piper-plus-${{ matrix.target.name }}:distroless-trial
