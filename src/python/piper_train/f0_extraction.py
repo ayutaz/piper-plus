@@ -256,6 +256,7 @@ def _atomic_torch_save(obj: object, path: Path) -> None:
         try:
             os.unlink(tmp_path)
         except OSError:
+            # Cleanup is best-effort; preserve the original save failure.
             pass
         raise
 
