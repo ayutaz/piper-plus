@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 
@@ -120,6 +121,11 @@ def test_coalesce_invocations_preserves_empty_marker_expression():
     assert _module().coalesce_invocations(
         [("", ()), ("unit", ()), (" ", ())]
     ) == [("", ()), (" ", ()), ("unit", ())]
+
+
+def test_coalesce_invocations_rejects_malformed_expression_before_wrapping():
+    with pytest.raises(SystemExit, match="invalid marker expression"):
+        _module().coalesce_invocations([("unit) or (integration", ())])
 
 
 def test_windows_installs_training_deps_for_compile_resume_order():

@@ -79,8 +79,22 @@ def coalesce_invocations(
     union. Keep invocations with different exclusion arguments separate so
     their selection semantics remain unchanged.
     """
+    try:
+        from _pytest.mark.expression import Expression
+    except ImportError:
+        # pytest is required by collect(), but keep the helper safe for
+        # callers that only inspect workflow parsing without pytest installed.
+        return invocations
+
     grouped: dict[tuple[str, ...], list[str]] = {}
     for expression, exclusions in invocations:
+        if expression.strip():
+            try:
+                Expression.compile(expression)
+            except SyntaxError as error:
+                raise SystemExit(
+                    f"invalid marker expression {expression!r}: {error}"
+                ) from error
         expressions = grouped.setdefault(exclusions, [])
         if expression not in expressions:
             expressions.append(expression)
