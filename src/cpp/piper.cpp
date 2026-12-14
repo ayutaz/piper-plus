@@ -2377,8 +2377,12 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
         if (segment.isPhonemes) {
             // Direct phoneme input
             spdlog::debug("Processing direct phoneme input: {}", segment.text);
+            // Pass the model's map so a pua.json token the model lacks is
+            // split rather than dropped (no map: engine-less G2P).
+            const auto& idMap = voice.phonemizeConfig.phonemeIdMap;
             auto parsedPhonemes = parsePhonemeString(
-                segment.text, static_cast<int>(voice.phonemizeConfig.phonemeType));
+                segment.text, static_cast<int>(voice.phonemizeConfig.phonemeType),
+                idMap.empty() ? nullptr : &idMap);
 
             // Add as a single "sentence"
             result.phonemes.push_back(parsedPhonemes);

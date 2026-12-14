@@ -38,6 +38,11 @@ _LOGGER = logging.getLogger("benchmark.compute_metrics")
 EXPECTED_SAMPLE_RATE = 22050
 
 
+def _is_valid_utmos_score(score: float) -> bool:
+    """Return whether a score can contribute to UTMOS aggregates."""
+    return bool(np.isfinite(score) and score >= 0.0)
+
+
 # ---------------------------------------------------------------------------
 # Audio analysis utilities
 # ---------------------------------------------------------------------------
@@ -136,11 +141,10 @@ def _compute_utmos_scores(
     """
     try:
         import torch  # noqa: PLC0415
-        import torchaudio  # noqa: PLC0415
     except ImportError:
         _LOGGER.error(
-            "UTMOS requires torch and torchaudio. "
-            "Install with: pip install torch torchaudio"
+            "UTMOS requires torch, soundfile and soxr. "
+            "Install with: pip install torch soundfile soxr"
         )
         return {}
 
@@ -160,16 +164,15 @@ def _compute_utmos_scores(
     results: dict[str, float] = {}
     for i, wav_path in enumerate(wav_paths):
         try:
-            waveform, sr = torchaudio.load(str(wav_path))
-            # Resample to 16kHz if needed (UTMOS expects 16kHz)
-            if sr != 16000:
-                resampler = torchaudio.transforms.Resample(sr, 16000)
-                waveform = resampler(waveform)
-            # Take first channel, add batch dim
-            waveform = waveform[0:1].to(device)
+            audio, sample_rate = _load_utmos_audio(wav_path)
+            # Take first channel before converting to a batched tensor.
+            waveform = torch.from_numpy(audio).unsqueeze(0).to(device)
             with torch.no_grad():
-                score = predictor(waveform, sr=16000)
-            results[str(wav_path)] = round(score.item(), 4)
+                score = predictor(waveform, sr=sample_rate)
+            score_value = float(score.item())
+            if not _is_valid_utmos_score(score_value):
+                raise ValueError(f"UTMOS returned an invalid score: {score_value!r}")
+            results[str(wav_path)] = round(score_value, 4)
             if (i + 1) % 10 == 0:
                 _LOGGER.info("UTMOS progress: %d / %d", i + 1, len(wav_paths))
         except Exception as e:
@@ -177,9 +180,31 @@ def _compute_utmos_scores(
             results[str(wav_path)] = -1.0
 
     _LOGGER.info(
-        "UTMOS computation complete: %d / %d files", len(results), len(wav_paths)
+        "UTMOS computation complete: %d successful / %d files",
+        sum(_is_valid_utmos_score(score) for score in results.values()),
+        len(wav_paths),
     )
     return results
+
+
+def _load_utmos_audio(wav_path: Path) -> tuple[np.ndarray, int]:
+    """Read one WAV for UTMOS without torchaudio's torchcodec dependency.
+
+    UTMOS expects a mono 16 kHz waveform.  ``soundfile`` handles the WAV
+    container directly; the first channel is selected before optional
+    resampling so this preserves the old ``torchaudio.load()[0:1]`` behavior.
+    """
+    import soundfile as sf  # noqa: PLC0415
+
+    audio, sample_rate = sf.read(str(wav_path), dtype="float32", always_2d=True)
+    first_channel = np.asarray(audio[:, 0], dtype=np.float32)
+    if sample_rate != 16000:
+        import soxr  # noqa: PLC0415
+
+        first_channel = np.asarray(
+            soxr.resample(first_channel, sample_rate, 16000), dtype=np.float32
+        )
+    return first_channel, 16000
 
 
 # ---------------------------------------------------------------------------
@@ -256,7 +281,7 @@ Examples:
     parser.add_argument(
         "--utmos",
         action="store_true",
-        help="Compute UTMOS automatic quality scores (requires torch, torchaudio)",
+        help="Compute UTMOS automatic quality scores (requires torch, soundfile, soxr)",
     )
     parser.add_argument(
         "--generation-results",
@@ -304,6 +329,15 @@ Examples:
     if args.utmos:
         wav_paths = [s["wav_path"] for s in samples]
         utmos_scores = _compute_utmos_scores(wav_paths)
+        failed_utmos = len(wav_paths) - sum(
+            _is_valid_utmos_score(score) for score in utmos_scores.values()
+        )
+        _LOGGER.info("UTMOS failures: %d / %d files", failed_utmos, len(wav_paths))
+        if failed_utmos == len(wav_paths):
+            _LOGGER.error(
+                "UTMOS failed for every WAV; refusing to write a metrics report"
+            )
+            sys.exit(1)
 
     # Compute metrics for each sample
     per_sample_metrics: list[dict] = []

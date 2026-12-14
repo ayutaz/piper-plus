@@ -145,7 +145,9 @@ Walks `{samples_dir}/{model}/{lang}/*.wav` and emits a `metrics.json` with:
 - `rtf` — pulled from `generation_results.json` if present.
 - `utmos` (optional, `--utmos`) — UTMOS automatic naturalness score from
   `tarepan/SpeechMOS:v1.2.0 / utmos22_strong` via `torch.hub`. Audio is
-  resampled to 16 kHz internally; requires `torch` and `torchaudio`.
+  read with `soundfile`, reduced to its first channel, and resampled to 16 kHz
+  with `soxr`; requires `torch`, `soundfile`, and `soxr`. A partial failure is
+  retained per file, but the command fails when every UTMOS file fails.
 
 A per-`(model, language)` aggregate (mean / count) is emitted alongside the
 per-file rows.
@@ -291,8 +293,8 @@ Open `survey.html` in any modern browser, rate each clip 1-5, then click
   tracked as future work.
 - **No STOI implementation.** STOI is similarly not wired up; only the basic
   level / silence / sample-rate checks plus optional UTMOS are produced.
-- **UTMOS is optional and not a substitute for MOS.** UTMOS requires `torch`
-  and `torchaudio`, downloads a model on first use, and is a learned proxy
+- **UTMOS is optional and not a substitute for MOS.** UTMOS requires `torch`,
+  `soundfile`, and `soxr`, downloads a model on first use, and is a learned proxy
   for naturalness — it should be reported alongside, not in place of, human
   MOS scores.
 - **External TTS systems must be installed separately.** The `external`

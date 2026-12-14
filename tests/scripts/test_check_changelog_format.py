@@ -74,6 +74,17 @@ def test_bad_date_format_is_error(mod, tmp_path: Path):
     assert any("does not match" in e for e in errors)
 
 
+def test_version_like_h2_with_missing_brackets_is_error(mod, tmp_path: Path):
+    cl = tmp_path / "CHANGELOG.md"
+    cl.write_text(
+        "# Changelog\n\n## [Unreleased]\n\n"
+        "## 2.2.0 - 2026-12-08\n\n### Fixed\n- foo\n",
+        encoding="utf-8",
+    )
+    errors, _ = mod.check(cl)
+    assert any("does not match" in e for e in errors)
+
+
 def test_version_order_descending_required(mod, tmp_path: Path):
     cl = tmp_path / "CHANGELOG.md"
     cl.write_text(

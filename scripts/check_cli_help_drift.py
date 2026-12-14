@@ -66,6 +66,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # Matches a leading flag in a markdown table cell:
@@ -206,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     # Auto-allowlist: every argparse CLI surfaces --help / -h, but few CLI
     # reference docs bother listing it as a row. Adding it manually each time
     # would be tedious and not useful (it never disappears).
-    allowlist = set(args.allow) | {"--help"}
+    explicit_allow = set(args.allow)
     if args.allow_file is not None:
         if not args.allow_file.exists():
             print(f"error: --allow-file not found: {args.allow_file}", file=sys.stderr)
@@ -215,10 +216,20 @@ def main(argv: list[str] | None = None) -> int:
             stripped = line.strip()
             if not stripped or stripped.startswith("#"):
                 continue
-            allowlist.add(stripped)
+            explicit_allow.add(stripped)
 
     help_text = capture_help(args.help_cmd, args.help_file)
-    help_flags = extract_help_flags(help_text) - allowlist
+    raw_help_flags = extract_help_flags(help_text)
+    invalid_allow = sorted(explicit_allow & raw_help_flags)
+    if invalid_allow:
+        print(
+            "error: allowlist contains flags present in --help; remove them "
+            "so future removal remains detectable: " + ", ".join(invalid_allow),
+            file=sys.stderr,
+        )
+        return 2
+    allowlist = explicit_allow | {"--help"}
+    help_flags = raw_help_flags - allowlist
     doc_flag_locations = extract_doc_flags(args.docs)
     doc_flags = set(doc_flag_locations.keys()) - allowlist
 
@@ -233,7 +244,10 @@ def main(argv: list[str] | None = None) -> int:
     failed = False
     if stale and args.mode in ("strict", "stale-only"):
         failed = True
-        print("STALE (documented but not in --help; likely removed/renamed):", file=sys.stderr)
+        print(
+            "STALE (documented but not in --help; likely removed/renamed):",
+            file=sys.stderr,
+        )
         for flag in stale:
             paths: list[str] = []
             for p in doc_flag_locations[flag]:
@@ -267,7 +281,9 @@ def main(argv: list[str] | None = None) -> int:
     if stale and args.mode == "missing-only":
         print(f"(info, suppressed by --mode) {len(stale)} stale doc flag(s): {stale}")
     if missing and args.mode == "stale-only":
-        print(f"(info, suppressed by --mode) {len(missing)} undocumented flag(s): {missing}")
+        print(
+            f"(info, suppressed by --mode) {len(missing)} undocumented flag(s): {missing}"
+        )
 
     print("OK no drift between --help and docs flag tables")
     return 0

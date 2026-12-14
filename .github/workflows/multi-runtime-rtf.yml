@@ -44,6 +44,7 @@ on:
       - 'src/cpp/**'
       - 'src/wasm/openjtalk-web/**'
       - 'scripts/benchmark_runtime.py'
+      - 'scripts/install_onnxruntime_nuget.sh'
       - 'tests/fixtures/benchmark-texts.json'
       - 'tests/fixtures/multi-runtime-rtf-baseline.json'
       - 'test/models/multilingual-test-medium.onnx*'
@@ -135,8 +136,8 @@ jobs:
       - name: Install C++ build deps
         if: matrix.runtime == 'cpp'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake build-essential
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y cmake build-essential
 
       - name: Download ONNX Runtime for C++
         if: matrix.runtime == 'cpp'
@@ -158,11 +159,23 @@ jobs:
         uses: actions/setup-node@v6.5.0
         with:
           node-version: '20'
+          cache: npm
+          cache-dependency-path: src/wasm/openjtalk-web/package-lock.json
 
       - name: Install WASM package
         if: matrix.runtime == 'wasm'
         working-directory: src/wasm/openjtalk-web
-        run: npm ci
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            echo "Installing native npm dependencies (attempt ${attempt}/3)"
+            if npm ci; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep 15; fi
+          done
+          echo "npm ci failed after 3 attempts" >&2
+          exit 1
 
       # ---- Resolve runtime CLI command ----
       - name: Resolve --cli-cmd for runtime

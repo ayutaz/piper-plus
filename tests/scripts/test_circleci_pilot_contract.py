@@ -59,11 +59,13 @@ def test_pr_merge_mode_is_disabled_and_requires_protected_config_provenance():
 def test_pilot_runs_the_existing_linux_scripts_tests_entrypoint():
     config = _config()
     job = config["jobs"][PILOT_JOB]
-    assert job["docker"] == [{"image": "cimg/python:3.13"}]
+    assert job["docker"] == [{"image": "cimg/python:3.13-node"}]
     assert job["resource_class"] == "small"
 
     commands = [step["run"]["command"] for step in job["steps"] if "run" in step]
     install = next(command for command in commands if "pip install" in command)
+    assert "node --version" in install
+    assert "npm --version" in install
     tests = next(command for command in commands if "pytest tests/scripts" in command)
     assert "scripts/requirements_scripts_tests.txt" in install
     assert "python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider" in tests
@@ -94,7 +96,23 @@ def test_pilot_runs_the_existing_linux_scripts_tests_entrypoint():
         step["run"] for step in action_steps if step.get("name") == "Run tests/scripts"
     )
     assert "scripts/requirements_scripts_tests.txt" in action_install
-    assert action_tests == "python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider"
+    pytest_command = "python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider"
+    assert action_tests == (
+        pytest_command
+        + " ${{ runner.os == 'Linux' && format('--junitxml=\"{0}/ubuntu-scripts-tests.xml\"', runner.temp) || '' }}"
+    )
+
+    report = next(
+        step for step in action_steps if step.get("name") == "Upload Ubuntu scripts JUnit report"
+    )
+    assert report["if"] == "${{ !cancelled() && runner.os == 'Linux' }}"
+    assert report["uses"] == "actions/upload-artifact@v7.0.2"
+    assert report["with"] == {
+        "name": "scripts-tests-ubuntu-junit-${{ github.run_id }}-${{ github.run_attempt }}",
+        "path": "${{ runner.temp }}/ubuntu-scripts-tests.xml",
+        "if-no-files-found": "warn",
+        "retention-days": 7,
+    }
 
     orphan = next(
         step["run"] for step in action_steps if step.get("name") == "Check every test file is run by a workflow"
