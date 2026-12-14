@@ -25,6 +25,9 @@ def main() -> None:
     ap.add_argument("--devoice", choices=("none", "rules"), default="none")
     ap.add_argument("--texts", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--noise-scale", type=float, default=1e-3)
+    ap.add_argument("--noise-w", type=float, default=0.0)
+    ap.add_argument("--length-scale", type=float, default=1.0)
     args = ap.parse_args()
 
     backend = None
@@ -37,8 +40,13 @@ def main() -> None:
 
     from piper_plus.api.api import PiperPlus
 
-    # noise_scale must be > 0 in PiperPlus; 1e-3 is effectively deterministic.
-    tts = PiperPlus(args.model, noise_scale=1e-3, noise_scale_w=0.0, length_scale=1.0)
+    # Defaults are near-deterministic for A/B; noise_scale must be > 0 in PiperPlus.
+    tts = PiperPlus(
+        args.model,
+        noise_scale=args.noise_scale,
+        noise_scale_w=args.noise_w,
+        length_scale=args.length_scale,
+    )
     # Record tokens from the same phonemizer PiperPlus._phonemize resolves:
     # multilingual models use the composite code (MultilingualPhonemizer, which
     # may route kana-less kanji text to zh).
