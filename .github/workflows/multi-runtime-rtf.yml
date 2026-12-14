@@ -99,6 +99,17 @@ jobs:
         if: matrix.runtime == 'rust'
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Rust build
+        if: matrix.runtime == 'rust'
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: src/rust -> target
+          # Restore on PRs, but only dev pushes write the shared cache. The
+          # action derives the key from the workspace manifests, lockfile,
+          # toolchain, runner, and job, so RTF builds do not cross-contaminate
+          # other Rust workflows or matrix runtimes.
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+
       - name: Compile Rust CLI (release)
         if: matrix.runtime == 'rust'
         working-directory: src/rust

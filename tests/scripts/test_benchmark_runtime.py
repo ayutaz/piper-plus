@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "benchmark_runtime.py"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "multi-runtime-rtf.yml"
@@ -100,6 +101,19 @@ def test_result_records_whether_g2p_is_timed():
     assert bench.RUNTIME_PROFILES["wasm"]["g2p_in_timing"] is False
     for runtime in ("python", "rust", "go", "csharp", "cpp"):
         assert bench.RUNTIME_PROFILES[runtime]["g2p_in_timing"] is True
+
+
+def test_rust_benchmark_uses_dev_write_only_build_cache(workflow):
+    steps = workflow["jobs"]["benchmark"]["steps"]
+    cache = next(step for step in steps if step.get("name") == "Cache Rust build")
+    assert cache["if"] == "matrix.runtime == 'rust'"
+    assert cache["uses"].startswith("Swatinem/rust-cache@")
+    assert cache["with"]["workspaces"] == "src/rust -> target"
+    assert cache["with"]["save-if"] == (
+        "${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}"
+    )
+    names = [step.get("name") for step in steps]
+    assert names.index("Cache Rust build") < names.index("Compile Rust CLI (release)")
 
 
 # ---------------------------------------------------------------------------
