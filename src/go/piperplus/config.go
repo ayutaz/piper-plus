@@ -55,10 +55,37 @@ type AudioConfig struct {
 }
 
 // InferenceConfig holds noise/length scale parameters for synthesis.
+//
+// NoiseW is read from "noise_w", the key the training side
+// (piper_train.preprocess) writes and the other runtimes read. The older
+// "noise_scale_w" key is still accepted for compatibility with configs written
+// for earlier Go releases; when both are present, "noise_w" wins (#1072).
 type InferenceConfig struct {
 	NoiseScale  float32 `json:"noise_scale"`
 	LengthScale float32 `json:"length_scale"`
-	NoiseW      float32 `json:"noise_scale_w"`
+	NoiseW      float32 `json:"noise_w"`
+}
+
+// UnmarshalJSON decodes the "inference" section. Fields that are absent keep
+// their current values, so defaults set before decoding are preserved.
+func (c *InferenceConfig) UnmarshalJSON(data []byte) error {
+	type plain InferenceConfig
+	aux := struct {
+		*plain
+		// These shadow plain.NoiseW so that presence can be detected.
+		NoiseW       *float32 `json:"noise_w"`
+		LegacyNoiseW *float32 `json:"noise_scale_w"`
+	}{plain: (*plain)(c)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	switch {
+	case aux.NoiseW != nil:
+		c.NoiseW = *aux.NoiseW
+	case aux.LegacyNoiseW != nil:
+		c.NoiseW = *aux.LegacyNoiseW
+	}
+	return nil
 }
 
 // EspeakConfig holds espeak-ng voice configuration.

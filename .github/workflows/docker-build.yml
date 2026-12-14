@@ -39,6 +39,7 @@ on:
       - 'tests/scripts/test_docker_signature_recovery.py'
       - 'scripts/resolve_docker_release_images.py'
       - '.github/workflows/release-docker-signatures.yml'
+      - '.github/actions/docker-inference-regression/**'
     tags:
       # A root v* release reuses this independently published Docker release.
       # Building both tag families rebuilt the same seven images twice.
@@ -72,6 +73,7 @@ on:
       - 'tests/scripts/test_docker_signature_recovery.py'
       - 'scripts/resolve_docker_release_images.py'
       - '.github/workflows/release-docker-signatures.yml'
+      - '.github/actions/docker-inference-regression/**'
   workflow_dispatch:
 
 # 同一 PR への連続 push で古い build を cancel。 push to dev は cancel しない
@@ -94,30 +96,14 @@ permissions:
 jobs:
   inference-regression:
     name: Docker inference PUA regression
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: astral-sh/setup-uv@v8.1.0
-      - uses: actions/setup-python@v6.2.0
-        with:
-          python-version: '3.13'
-      - name: Install isolated inference test dependencies
-        run: |
-          uv venv --python 3.13 "${RUNNER_TEMP}/venv-docker-inference"
-          uv pip install --python "${RUNNER_TEMP}/venv-docker-inference/bin/python" \
-            pytest pyyaml numpy soundfile onnxruntime ./src/python/g2p
-      - name: Check synthesis, timing and release tag regression
-        run: |
-          "${RUNNER_TEMP}/venv-docker-inference/bin/python" -m pytest \
-            docker/python-inference/test_phoneme_encoding.py \
-            tests/scripts/test_docker_release_tags.py \
-            tests/scripts/test_docker_publish_stability.py -o addopts= -q
-          "${RUNNER_TEMP}/venv-docker-inference/bin/python" -m pytest \
-            tests/scripts/test_docker_signature_recovery.py -o addopts= -q
+      - uses: ./.github/actions/docker-inference-regression
 
   build-python-inference:
-    needs: inference-regression
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -133,6 +119,10 @@ jobs:
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
+      - name: Run Docker inference regression before publishing
+        if: github.event_name != 'pull_request'
+        uses: ./.github/actions/docker-inference-regression
+
       - uses: docker/setup-qemu-action@v4.0.0
         with:
           cache-image: false
@@ -496,7 +486,6 @@ jobs:
   # `-cpu` suffix on ghcr.io so consumers can pin explicitly:
   #   ghcr.io/.../python-inference:dev-cpu
   build-python-inference-cpu:
-    needs: inference-regression
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -512,6 +501,10 @@ jobs:
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
+      - name: Run Docker inference regression before publishing
+        if: github.event_name != 'pull_request'
+        uses: ./.github/actions/docker-inference-regression
+
       - uses: docker/setup-qemu-action@v4.0.0
         with:
           cache-image: false
@@ -590,11 +583,10 @@ jobs:
   # until a promotion PR validates each image's runtime behaviour
   # (HF Space cold start for python-inference, a Gradio container
   # smoke for webui, container test for cpp-inference, dev-experience for
-  # cpp-dev). Each job catches multi-arch buildx breakage the
-  # per-image trial workflow doesn't exercise (those run amd64 only
-  # for A/B size comparisons).
+  # cpp-dev). The Python and WebUI trials retain multi-arch buildx coverage.
+  # The C++ trial splits the architectures so ARM64 can build on a native
+  # runner instead of spending most of its time under QEMU emulation.
   build-distroless-trials:
-    runs-on: ubuntu-latest
     permissions:
       contents: read
     strategy:
@@ -603,13 +595,29 @@ jobs:
         target:
           - name: python-inference-cpu
             dockerfile: docker/python-inference/Dockerfile.cpu.distroless
+            runner: ubuntu-latest
+            platforms: linux/arm64,linux/amd64
+            use_qemu: true
             cache_scope: python-inference-cpu-distroless
-          - name: cpp-inference
+          - name: cpp-inference-amd64
             dockerfile: docker/cpp-inference/Dockerfile.distroless
+            runner: ubuntu-latest
+            platforms: linux/amd64
+            use_qemu: false
             cache_scope: cpp-inference-distroless
+          - name: cpp-inference-arm64
+            dockerfile: docker/cpp-inference/Dockerfile.distroless
+            runner: ubuntu-24.04-arm
+            platforms: linux/arm64
+            use_qemu: false
+            cache_scope: cpp-inference-distroless-arm64
           - name: webui
             dockerfile: docker/webui/Dockerfile.distroless
+            runner: ubuntu-latest
+            platforms: linux/arm64,linux/amd64
+            use_qemu: true
             cache_scope: webui-distroless
+    runs-on: ${{ matrix.target.runner }}
     timeout-minutes: 90
     steps:
       - name: Free disk space
@@ -620,18 +628,17 @@ jobs:
 
       - uses: actions/checkout@v6.1.0
       - uses: docker/setup-qemu-action@v4.0.0
+        if: matrix.target.use_qemu
         with:
           cache-image: false
       - uses: docker/setup-buildx-action@v4.4.1
 
-      - name: Build distroless trial image (multi-arch, no push)
+      - name: Build distroless trial image (no push)
         uses: docker/build-push-action@v7.4.0
         with:
           context: .
           file: ${{ matrix.target.dockerfile }}
-          # Same arch coverage as the canonical CPU image — proves the
-          # multi-stage builder + final combo works for arm64 too.
-          platforms: linux/arm64,linux/amd64
+          platforms: ${{ matrix.target.platforms }}
           push: false
           load: false
           tags: piper-plus-${{ matrix.target.name }}:distroless-trial
@@ -744,7 +751,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=build-python-train,timeout=2m
           # Written on a push only (see build-python-inference).
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=build-python-train,timeout=2m,ignore-error=true' || '' }}
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=min,scope=build-python-train,timeout=2m,ignore-error=true' || '' }}
           # NEW: SLSA provenance + SBOM attestation. A PR pushes nothing, so
           # its attestations were never used, and an image with attestations
           # is a manifest list that `load` cannot import.
@@ -1169,7 +1176,6 @@ jobs:
           if-no-files-found: error
 
   build-webui:
-    needs: inference-regression
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1185,6 +1191,10 @@ jobs:
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
+      - name: Run Docker inference regression before publishing
+        if: github.event_name != 'pull_request'
+        uses: ./.github/actions/docker-inference-regression
+
       - uses: docker/setup-qemu-action@v4.0.0
         with:
           cache-image: false

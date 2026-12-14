@@ -140,6 +140,25 @@ failing, when a change removes assertions and adds fewer back. In PR #320 a filt
 acceptance criterion was relaxed from -90 dB to > 5 dB to match a buggy
 measurement, and the bug shipped in every MB-iSTFT model for 15 months.
 
+An assertion-removal warning is a review signal, not automatic proof of a
+regression. For a file that remains, the reviewer must classify the removal:
+an assertion moved or consolidated elsewhere needs a replacement test or
+contract; a retired feature needs the production/docs change that explains
+the retirement; and a removal that leaves behavior untested is a real test
+loss and must be restored or explicitly justified with equivalent evidence.
+Whole-file deletion still needs the same replacement/retirement review, even
+though the current warning scan excludes it. The first-parent audit recorded
+20 warning commits in 969 commits on 2026-12-11; after whole-file deletions,
+15 commits remained, producing 27 warning records across 22 unique
+commit/path pairs and 19 unique file paths. Of those commits, 13 had
+migration/consolidation/retirement evidence and 2 removed real coverage. This historical result does not grant
+future deletions an exemption. The two historical losses were the old model
+synthesis/performance path in `c215c37` and the old prosody tuple assertion in
+`303baf96`. Current dev has a tracked multilingual ONNX benchmark for the first
+path, now executable through the runtime's `wave.Wave_write` API, and current
+prosody/phoneme tests cover the migrated list-and-feature contract for the
+second path. The historical assertions are not restored verbatim.
+
 ### Rust
 
 ```bash

@@ -118,7 +118,13 @@ super-mas = [
 piper-train = "piper_train.__main__:main"
 
 [tool.setuptools.package-data]
-piper_train = ["VERSION"]
+# Issue #1033: make_silence_detector() opens norm_audio/models/silero_vad.onnx
+# relative to __file__, so a wheel (and the training Docker image, which
+# installs this directory non-editable) without it breaks --no-energy-vad,
+# filter_utterances and prepare_bilingual_dataset.
+# tests/scripts/test_piper_train_wheel_package_data.py fails when a file under
+# piper_train/ is missing from the wheel.
+piper_train = ["VERSION", "py.typed", "norm_audio/models/*.onnx"]
 
 [tool.setuptools.packages.find]
 where = ["."]

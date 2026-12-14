@@ -6,6 +6,7 @@ on:
     paths:
       - 'src/cpp/**'
       - 'CMakeLists.txt'
+      - 'scripts/install_onnxruntime_nuget.sh'
       - '.github/workflows/android-build.yml'
   workflow_dispatch:
 

@@ -94,7 +94,7 @@ jobs:
           cache-dependency-path: src/wasm/g2p/package.json
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --ignore-scripts
 
       - name: Run lint
         run: |
@@ -130,7 +130,7 @@ jobs:
           cache-dependency-path: src/wasm/g2p/package.json
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --ignore-scripts
 
       - name: Run tests
         run: node --test test/test-encode.js test/test-english.js test/test-g2p.js test/test-g2p-contract.js test/test-g2p-integration.js test/test-languages.js test/test-detect.js test/test-cjk-punctuation-contract.js test/test-pua-map.js test/test-swedish.js test/test-korean.js test/test-custom-dict.js test/test-strict-mode.js test/test-spanish.js test/test-french.js test/test-portuguese.js test/test-chinese.js test/test-chinese-zh-en.js test/test-latin-common.js test/test-exports.js test/test-package-metadata.js test/test-input-sanitize-contract.js
@@ -160,7 +160,7 @@ jobs:
           cache-dependency-path: src/wasm/g2p/package.json
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --ignore-scripts
 
       - name: Check package size
         run: |
