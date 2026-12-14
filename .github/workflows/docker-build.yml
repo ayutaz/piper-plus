@@ -744,7 +744,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=build-python-train,timeout=2m
           # Written on a push only (see build-python-inference).
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=build-python-train,timeout=2m,ignore-error=true' || '' }}
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=min,scope=build-python-train,timeout=2m,ignore-error=true' || '' }}
           # NEW: SLSA provenance + SBOM attestation. A PR pushes nothing, so
           # its attestations were never used, and an image with attestations
           # is a manifest list that `load` cannot import.
