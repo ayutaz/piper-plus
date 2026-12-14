@@ -225,7 +225,7 @@ def test_a_skipped_firing_cannot_publish_success(gate_doc):
 def test_gate_can_publish_a_commit_status(gate_doc):
     assert gate_doc["permissions"].get("statuses") == "write"
     assert gate_doc["permissions"].get("actions") == "read"
-    assert "pull-requests" not in gate_doc["permissions"]
+    assert gate_doc["permissions"].get("pull-requests") == "read"
 
 
 def test_firings_for_one_head_never_cancel_a_running_evaluation(gate_doc):
@@ -239,7 +239,7 @@ def test_gate_is_invoked_in_all_workflows_mode(gate_text):
         "--all-workflows",
         "--event pull_request",
         f'--exclude "{GATE_NAME}"',
-        f"--require-present {ANCHOR}",
+        '--require-present "CI,Scripts Tests"',
         "--on-cancelled fail",
         f'--status-context "{STATUS_CONTEXT}"',
         '--head-sha "${HEAD_SHA}"',
@@ -256,8 +256,7 @@ def test_excluded_name_is_the_gate_itself(gate_doc):
 
 
 def test_anchor_runs_on_every_pull_request(workflows):
-    """``--require-present CI`` holds the verdict at pending until CI's run
-    exists. If CI could be absent from a PR, that PR would never go green."""
+    """The required anchors run on every pull request, never by paths filter."""
     pull_request = _triggers(workflows[ANCHOR])["pull_request"] or {}
     assert not pull_request.get("paths")
     assert not pull_request.get("paths-ignore")

@@ -14,6 +14,8 @@ name: PR metadata
 #   verify (PR #401). Bot PRs and the `skip-pr-body-validate` label skip it.
 # * commitlint: a merge or rebase merge keeps every commit message in the log,
 #   so each must follow the same format (.commitlintrc.json lists the types).
+#   Only the commits the PR adds are linted (merge-base with the current base
+#   branch to head, merges excluded), not commits of dev merged into the branch.
 #
 # Every step runs with `!cancelled()`, so one failing check does not hide the
 # others.
@@ -163,11 +165,19 @@ jobs:
       - name: "commitlint: every commit message follows Conventional Commits"
         id: commitlint
         if: ${{ !cancelled() }}
-        # @v6.2.1 (2025-09 release) — fail-on-warnings は OFF 維持 (header
-        # 100 文字 over 等は warn のみ、 既存 commits との互換性確保)。
-        uses: wagoid/commitlint-github-action@v6.2.1
-        with:
-          configFile: .commitlintrc.json
-          failOnWarnings: false
-          failOnErrors: true
-          helpURL: https://www.conventionalcommits.org/en/v1.0.0/
+        # Lint only the commits this PR adds: merge-base(current base, head)..head,
+        # merge commits excluded (scripts/commitlint_pr_range.py). The GitHub
+        # API commit list that wagoid/commitlint-github-action linted starts at
+        # the base.sha stored when the PR was opened, so after the branch merged
+        # a newer dev it also linted dev's own commits, e.g. the intentional
+        # "[no dev image publish] ..." ones (#1036 #1160 #1169 #1179).
+        # The base branch is fetched again here because the checkout may predate
+        # a dev merge pushed while the job was queued. Warnings (header over
+        # 100 chars, references-empty) do not fail the step.
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          python3 scripts/commitlint_pr_range.py --base "origin/${BASE_REF}" --head "${HEAD_SHA}"

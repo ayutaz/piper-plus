@@ -56,6 +56,7 @@ MIGRATION_DIR = REPO_ROOT / "docs" / "migration"
 # level-3 heading.
 BREAKING_HEADING_PATTERNS = [
     re.compile(r"^###\s+(?:Changed\s*\(Breaking\)|Breaking(?:\s+changes?|\s+Changes?)?|BREAKING\s+CHANGES?)\s*$", re.IGNORECASE),
+    re.compile(r"^###\s+Removed\s*$", re.IGNORECASE),
 ]
 BREAKING_BOLD_PATTERNS = [
     re.compile(r"^\*\*Breaking changes?:?\*\*\s*$", re.IGNORECASE),
@@ -87,6 +88,30 @@ BACKTICK_RE = re.compile(r"`([^`]{2,})`")
 FLAG_RE = re.compile(r"--[A-Za-z][A-Za-z0-9_-]+", re.IGNORECASE)
 PATH_RE = re.compile(r"([A-Za-z_][\w./-]*\.(?:py|rs|cs|go|js|ts|toml|md|json|yml|yaml|cpp|h|kt))")
 ISSUE_RE = re.compile(r"#(\d+)")
+
+GENERIC_KEYWORDS = frozenset(
+    {
+        "breaking",
+        "change",
+        "changes",
+        "flag",
+        "flags",
+        "browser",
+        "docs",
+        "guide",
+        "guides",
+        "metadata",
+        "package",
+        "piper",
+        "piper-plus",
+        "piper_plus",
+        "phonemize",
+        "public",
+        "read",
+        "removed",
+        "through",
+    }
+)
 
 
 @dataclass
@@ -136,21 +161,28 @@ def extract_keywords(raw: str) -> list[str]:
     descriptions.
     """
     keywords: list[str] = []
-    for m in BACKTICK_RE.finditer(raw):
-        token = m.group(1).strip()
-        if token:
-            keywords.append(token)
     for m in FLAG_RE.finditer(raw):
         # FLAG_RE has no capture group (the whole match IS the flag) —
         # use group(0) so we still get the ``--foo-bar`` substring.
         keywords.append(m.group(0))
+    for m in BACKTICK_RE.finditer(raw):
+        token = m.group(1).strip()
+        if token:
+            keywords.append(token)
     for m in PATH_RE.finditer(raw):
-        keywords.append(m.group(1))
+        token = m.group(1)
+        # A migration-doc link is a reference to the document being checked,
+        # not evidence that the document explains the breaking change.
+        if token.startswith("docs/migration/"):
+            continue
+        keywords.append(token)
 
     # Deduplicate while preserving order.
     seen: set[str] = set()
     unique: list[str] = []
     for kw in keywords:
+        if kw.casefold() in GENERIC_KEYWORDS:
+            continue
         if kw not in seen:
             seen.add(kw)
             unique.append(kw)
@@ -160,8 +192,12 @@ def extract_keywords(raw: str) -> list[str]:
 
     # Fallback: ASCII alphabetic words of length >= 4 (avoid noise like "the").
     words = re.findall(r"[A-Za-z][A-Za-z0-9_-]{3,}", raw)
-    stop = {"this", "that", "with", "from", "into", "have", "been", "when", "will", "Breaking", "breaking", "changes", "Changes"}
-    return [w for w in words if w not in stop][:5]
+    stop = {
+        "this", "that", "with", "from", "into", "have", "been", "when", "will",
+        "requires", "require", "default", "changed", "change", "version",
+        "runtime", "Breaking", "breaking", "changes", "Changes",
+    }
+    return [w for w in words if w not in stop and w.casefold() not in GENERIC_KEYWORDS][:5]
 
 
 def iter_changelog_sections(text: str):
@@ -298,13 +334,14 @@ def find_migration_doc(version: str) -> Path | None:
 def check_item_covered(item: BreakingItem, doc_text_lower: str) -> tuple[bool, list[str]]:
     """Return (covered, matched_keywords)."""
     if not item.keywords:
-        # If we extracted nothing, treat as covered iff the raw line text
-        # itself appears somewhere in the doc.
-        if item.raw.lower() in doc_text_lower:
-            return True, [item.raw]
+        # Generic prose is not evidence of a migration. A breaking item must
+        # expose at least one distinctive identifier, flag, or path.
+        return False, []
+    primary = item.keywords[0]
+    if primary.lower() not in doc_text_lower:
         return False, []
     matched = [kw for kw in item.keywords if kw.lower() in doc_text_lower]
-    return bool(matched), matched
+    return True, matched
 
 
 def main() -> int:

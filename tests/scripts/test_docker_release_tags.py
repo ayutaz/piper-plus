@@ -31,10 +31,54 @@ def test_inference_images_require_the_regression_gate():
     data = yaml.safe_load(
         (root / ".github/workflows/docker-build.yml").read_text(encoding="utf-8")
     )
+    action = yaml.safe_load(
+        (root / ".github/actions/docker-inference-regression/action.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    action_steps = action["runs"]["steps"]
+    assert any(
+        "test_phoneme_encoding.py" in step.get("run", "") for step in action_steps
+    )
+    assert any(
+        "test_docker_signature_recovery.py" in step.get("run", "")
+        for step in action_steps
+    )
+
+    regression = data["jobs"]["inference-regression"]
+    assert regression["if"] == "github.event_name == 'pull_request'"
+    assert regression["steps"][-1]["uses"] == (
+        "./.github/actions/docker-inference-regression"
+    )
+
     for name in ["build-python-inference", "build-python-inference-cpu", "build-webui"]:
-        assert data["jobs"][name]["needs"] == "inference-regression"
-    steps = data["jobs"]["inference-regression"]["steps"]
-    assert any("test_phoneme_encoding.py" in step.get("run", "") for step in steps)
+        job = data["jobs"][name]
+        assert "needs" not in job
+        regression_index = next(
+            i
+            for i, step in enumerate(job["steps"])
+            if step.get("uses") == "./.github/actions/docker-inference-regression"
+        )
+        login_index = next(
+            i
+            for i, step in enumerate(job["steps"])
+            if step.get("uses", "").startswith("docker/login-action@")
+        )
+        build_index = next(
+            i
+            for i, step in enumerate(job["steps"])
+            if step.get("uses", "").startswith("docker/build-push-action@")
+        )
+        assert job["steps"][regression_index].get("if") == (
+            "github.event_name != 'pull_request'"
+        )
+        assert regression_index < login_index
+        assert regression_index < build_index
+
+    triggers = data.get("on", data.get(True))
+    action_path = ".github/actions/docker-inference-regression/**"
+    assert action_path in triggers["push"]["paths"]
+    assert action_path in triggers["pull_request"]["paths"]
 
 
 @pytest.mark.parametrize(

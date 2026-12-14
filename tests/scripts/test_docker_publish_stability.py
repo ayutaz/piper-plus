@@ -52,6 +52,40 @@ def test_root_release_does_not_rebuild_the_docker_release_again():
     triggers = data.get("on", data.get(True))
     assert triggers["push"]["tags"] == ["docker-v*"]
 
+def test_cpp_inference_assembles_native_platform_digests_before_signing():
+    data = workflow()
+    platform_job = data["jobs"]["build-cpp-inference-platform"]
+    targets = platform_job["strategy"]["matrix"]["include"]
+    assert {target["platform"] for target in targets} == {
+        "linux/amd64",
+        "linux/arm64",
+    }
+    assert {target["runner"] for target in targets} == {
+        "ubuntu-latest",
+        "ubuntu-24.04-arm",
+    }
+    build = next(
+        step
+        for step in platform_job["steps"]
+        if step.get("id") == "build"
+    )
+    assert "push-by-digest=true" in build["with"]["outputs"]
+    assert "name-canonical=true" in build["with"]["outputs"]
+
+    aggregate = data["jobs"]["build-cpp-inference"]
+    assert aggregate["needs"] == "build-cpp-inference-platform"
+    aggregate_text = "\n".join(
+        step.get("run", "") for step in aggregate["steps"]
+    )
+    assert "imagetools create" in aggregate_text
+    assert "check_docker_manifest.py" in aggregate_text
+    sign = next(
+        step
+        for step in aggregate["steps"]
+        if step.get("name") == "Sign the published image"
+    )
+    assert "steps.manifest.outputs.digest" in sign["env"]["DIGEST"]
+
 
 def test_dev_publish_marker_gates_every_ghcr_login_and_push():
     data = workflow()
@@ -68,7 +102,7 @@ def test_dev_publish_marker_gates_every_ghcr_login_and_push():
             if step.get("uses", "").startswith("docker/build-push-action@"):
                 build_steps.append(step)
 
-    assert len(ghcr_logins) == 7
+    assert len(ghcr_logins) == 8
     assert all(step["if"] == GHCR_PUBLISH_GATE for step in ghcr_logins)
 
     # Every build whose push option is not the literal false is a publication
@@ -85,6 +119,13 @@ def test_dev_publish_marker_gates_every_ghcr_login_and_push():
         "type=registry" not in str(step.get("with", {}).get("outputs", ""))
         for step in build_steps
     )
+    digest_exports = [
+        step
+        for step in build_steps
+        if "push-by-digest=true" in str(step.get("with", {}).get("outputs", ""))
+    ]
+    assert len(digest_exports) == 1
+    assert GHCR_PUBLISH_GATE in digest_exports[0]["with"]["outputs"]
 
 
 @pytest.mark.parametrize("mutation", ["shared", "timeout", "fatal", "rebuild", "pr-export"])

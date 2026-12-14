@@ -34,7 +34,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # The repository variable is the maintainer-controlled, exact
+        # merge-SHA allowlist. It is never read from the PR checkout. Any
+        # missing/mismatched value keeps the native three-axis matrix.
+        os: >-
+          ${{ fromJSON(
+            github.event_name == 'pull_request' &&
+            github.event.pull_request.base.ref == 'dev' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            contains(format(',{0},', vars.CIRCLECI_TRUSTED_MERGE_SHAS), format(',{0},', github.sha)) &&
+            '["windows-latest","macos-latest"]' ||
+            '["ubuntu-latest","windows-latest","macos-latest"]'
+          ) }}
     env:
       PYTHONUTF8: '1'
     steps:
@@ -60,7 +71,18 @@ jobs:
       - name: Run tests/scripts
         # pytest.ini's addopts add coverage flags for src/python; tests/scripts
         # is not in its testpaths, so override them.
-        run: python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider
+        run: >-
+          python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider
+          ${{ runner.os == 'Linux' && format('--junitxml="{0}/ubuntu-scripts-tests.xml"', runner.temp) || '' }}
+
+      - name: Upload Ubuntu scripts JUnit report
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: scripts-tests-ubuntu-junit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ubuntu-scripts-tests.xml
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Check every test file is run by a workflow
         if: runner.os == 'Linux'

@@ -50,23 +50,30 @@ if [ "$STOP_ACTIVE" = "true" ]; then
   exit 0
 fi
 
-cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
-
-# Only run inside a git repository
-if ! git rev-parse --git-dir >/dev/null 2>&1; then
-  exit 0
+# Look at the checkout Claude is working in. The hook input's `cwd` is the
+# session's working directory, which is a git worktree outside the project
+# when Claude works in one (issue #1027). CLAUDE_PROJECT_DIR is always the
+# main checkout, so it is only the fallback for input without `cwd`.
+WORK_DIR=$(extract_field "cwd" "")
+if [ -z "$WORK_DIR" ] || [ ! -d "$WORK_DIR" ]; then
+  WORK_DIR="${CLAUDE_PROJECT_DIR:-.}"
 fi
 
-# Get a short list of modified/added/deleted files
-CHANGED=$(git status --porcelain 2>/dev/null | head -5 || true)
-TOTAL=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ' || echo "0")
+# Only run inside a git repository
+TOPLEVEL=$(git -C "$WORK_DIR" rev-parse --show-toplevel 2>/dev/null) || exit 0
+[ -n "$TOPLEVEL" ] || exit 0
 
-if [ -z "$CHANGED" ]; then
+# Get a short list of modified/added/deleted files
+STATUS=$(git -C "$TOPLEVEL" status --porcelain 2>/dev/null || true)
+CHANGED=$(printf '%s\n' "$STATUS" | head -5)
+TOTAL=$(printf '%s' "$STATUS" | grep -c '' || true)
+
+if [ -z "$STATUS" ]; then
   exit 0
 fi
 
 # Build a friendly multi-line message
-MSG="未コミット変更が ${TOTAL} 件あります:"$'\n'"${CHANGED}"
+MSG="未コミット変更が ${TOTAL} 件あります (${TOPLEVEL}):"$'\n'"${CHANGED}"
 if [ "$TOTAL" -gt 5 ]; then
   MSG="${MSG}"$'\n'"... (合計 ${TOTAL} 件、最初の 5 件のみ表示)"
 fi

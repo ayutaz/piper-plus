@@ -15,21 +15,34 @@
 # once, so chunks below sentence granularity would require a different
 # decoder architecture.
 #
-# This file serves as a design-time cross-language contract. Implementations
-# and tests are expected to be kept in sync with these values manually unless
-# and until automated contract-verification tests are added.
+# [api_signatures.*] records the streaming surface each runtime ACTUALLY
+# exposes today. scripts/check_streaming_api_contract.py reads every
+# [[api_signatures.<runtime>.entry_points]] and fails unless its `symbol` is
+# defined in its `source` file outside comments and string literals
+# (issue #1046: this contract used to name five functions that never
+# existed, and the gate passed because it never opened a source file).
 #
-# Implementations:
-#   Python:   src/python_run/piper_plus/voice.py            PiperVoice.synthesize_stream
-#   Rust:     src/rust/piper-core/src/streaming.rs     PiperVoice::synthesize_stream
-#   C#:       src/csharp/PiperPlus.Core/Inference/PiperSession.cs  ISynthesizer.SynthesizeStream
-#   Go:       src/go/piperplus/streaming.go            Synthesizer.SynthesizeStream
-#   WASM:     src/wasm/openjtalk-web/src/index.js      AudioResult.streaming
-#   C API:    src/cpp/piper_plus.h, piper_plus_c_api.cpp  piper_synthesize_stream_callback
+# The sections from [chunk] down describe the TARGET semantics (an
+# AudioChunk with is_final / error_code). No runtime implements that shape
+# yet; the status table at the bottom says what each one does today.
+#
+# Implementations (entry points the gate checks):
+#   Python:   src/python_run/piper_plus/api/api.py      PiperPlus.synthesize_stream
+#             src/python_run/piper_plus/voice.py        PiperVoice.synthesize_stream_raw
+#   Rust:     src/rust/piper-core/src/streaming.rs      split_sentences, AudioSink
+#             src/rust/piper-core/src/voice.rs          PiperVoice::synthesize_with_params
+#             (no library streaming function; piper-cli `--stream` loops over sentences)
+#   C#:       src/csharp/PiperPlus.Core/Phonemize/TextSplitter.cs        TextSplitter.SplitSentences
+#             src/csharp/PiperPlus.Core/Inference/StreamingWriter.cs     StreamingWriter.WriteChunked
+#             (no library streaming function; PiperPlus.Cli `--streaming` loops over sentences)
+#   Go:       src/go/piperplus/streaming.go             Voice.SynthesizeStream, AudioSink
+#   WASM:     src/wasm/openjtalk-web/src/index.js       PiperPlus.synthesizeStreaming
+#             src/wasm/openjtalk-web/src/streaming-pipeline.js  StreamingTTSPipeline.synthesizeAndPlay
+#   C API:    src/cpp/piper_plus.h, piper_plus_c_api.cpp  piper_plus_synthesize_streaming(_ex)
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-05-09"
+last_updated = "2026-12-08"
 applies_to = ["python", "rust", "csharp", "go", "wasm-js", "c-api"]
 sentence_boundary_source = "docs/spec/text-splitter-contract.toml"
 forward_compat_policy = "strict"
@@ -37,88 +50,162 @@ forward_compat_policy = "strict"
 # ============================================================================
 # Per-language API signature
 # ============================================================================
-# Every runtime exposes streaming via the idiomatic concurrency primitive
-# of its host language. The semantics MUST be equivalent: each "step" of
-# the iterator/iterable/channel/callback emits exactly one AudioChunk
-# corresponding to exactly one sentence (with the exception that SSML
-# input is treated as a single sentence — see [buffering] below).
+# What each runtime exposes today. `function` / `return_type` are the real
+# signatures; `entry_points` is what the gate verifies against source. The
+# shapes differ (generator, sink interface, callback, CLI-only), and none
+# yields the AudioChunk described in [chunk] — that unification is future
+# work. What they share: text is split into sentences and each sentence is
+# synthesized and handed over before the next.
 
 [api_signatures]
 
 [api_signatures.python]
-# Python: synchronous generator yielding bytes per sentence.
-function = "PiperVoice.synthesize_stream(text, *, syn_config=None) -> Iterator[bytes]"
-return_type = "Iterator[bytes]"
+# Python: synchronous generator, one AudioResult per sentence.
+function = "PiperPlus.synthesize_stream(text, *, speaker_id=0, language=None) -> Iterator[AudioResult]"
+return_type = "Iterator[AudioResult]"
 back_pressure = "consumer-paced via generator next()"
 notes = """
-The generator yields raw little-endian int16 PCM bytes (NOT including a
-WAV header). Callers wrap with `wave.Wave_write` if they need a WAV file.
-Cancellation is via generator close() / GC; the implementation MUST stop
-inference at the next sentence boundary on close().
+PiperPlus (piper_plus.api) yields one AudioResult (int16 samples +
+sample_rate) per sentence. The lower-level
+PiperVoice.synthesize_stream_raw(text, speaker_id=None, ..., sentence_silence=0.0, ...)
+-> Iterable[bytes] yields raw little-endian int16 PCM bytes per sentence
+(no WAV header) and backs the HTTP `?streaming=true` path. Neither takes an
+on_chunk callback.
 """
+
+[[api_signatures.python.entry_points]]
+source = "src/python_run/piper_plus/api/api.py"
+symbol = "PiperPlus.synthesize_stream"
+
+[[api_signatures.python.entry_points]]
+source = "src/python_run/piper_plus/voice.py"
+symbol = "PiperVoice.synthesize_stream_raw"
 
 [api_signatures.rust]
-function = "PiperVoice::synthesize_stream(&self, text: &str, syn_config: Option<SynConfig>) -> impl Iterator<Item = AudioChunk>"
-return_type = "Iterator<AudioChunk>"
-back_pressure = "consumer-paced via Iterator::next()"
+# Rust: no library-level streaming synthesis function. piper-cli `--stream`
+# splits with streaming::split_sentences and calls
+# PiperVoice::synthesize_with_params once per sentence, writing one WAV per
+# sentence. AudioSink is the trait sinks (WAV file, buffer, rodio player)
+# implement.
+function = "piper_plus::streaming::split_sentences(text: &str) -> Vec<String>; then PiperVoice::synthesize_with_params(&mut self, text: &str, params: &SynthesisParams) -> Result<SynthesisResult, PiperError> per sentence"
+return_type = "Vec<String> (sentences); SynthesisResult per sentence"
+back_pressure = "caller-driven loop (piper-cli --stream)"
 notes = """
-Returned iterator borrows from &self; lifetime ties to the PiperVoice.
-For send-across-threads use cases callers should collect or use a
-channel adapter — the contract does NOT require the iterator be Send.
+There is no `PiperVoice::synthesize_stream`. The sink side is the
+`streaming::AudioSink` trait (write_chunk(&mut self, samples: &[i16],
+sample_rate: u32), finalize()). piper-core also has
+`text_splitter::split_sentences`; the CLI uses `streaming::split_sentences`.
 """
+
+[[api_signatures.rust.entry_points]]
+source = "src/rust/piper-core/src/streaming.rs"
+symbol = "split_sentences"
+
+[[api_signatures.rust.entry_points]]
+source = "src/rust/piper-core/src/streaming.rs"
+symbol = "AudioSink"
+
+[[api_signatures.rust.entry_points]]
+source = "src/rust/piper-core/src/voice.rs"
+symbol = "PiperVoice::synthesize_with_params"
 
 [api_signatures.csharp]
-function = "ISynthesizer.SynthesizeStream(string text, SynConfig? config = null) -> IAsyncEnumerable<AudioChunk>"
-return_type = "IAsyncEnumerable<AudioChunk>"
-back_pressure = "consumer-paced via await foreach"
+# C#: no library-level streaming synthesis function. PiperPlus.Cli
+# `--streaming` splits with TextSplitter.SplitSentences, synthesizes each
+# sentence and writes raw PCM to stdout with StreamingWriter.WriteChunked.
+function = "TextSplitter.SplitSentences(string text) -> List<string>; StreamingWriter.WriteChunked(Stream output, ReadOnlySpan<short> samples, int chunkSamples = 1024) per sentence"
+return_type = "List<string> (sentences); raw int16 LE PCM written to a Stream"
+back_pressure = "blocking Stream writes, flushed per chunk"
 notes = """
-Cancellation honours CancellationToken passed via WithCancellation().
-Cancellation aborts at the next sentence boundary; the partially-emitted
-sentence's chunk is not yielded.
+There is no `ISynthesizer.SynthesizeStream` and no IAsyncEnumerable API.
+With several sentences the CLI currently synthesizes the whole input once
+before the per-sentence loop (issue #1017).
 """
+
+[[api_signatures.csharp.entry_points]]
+source = "src/csharp/PiperPlus.Core/Phonemize/TextSplitter.cs"
+symbol = "TextSplitter.SplitSentences"
+
+[[api_signatures.csharp.entry_points]]
+source = "src/csharp/PiperPlus.Core/Inference/StreamingWriter.cs"
+symbol = "StreamingWriter.WriteChunked"
 
 [api_signatures.go]
-function = "Synthesizer.SynthesizeStream(ctx context.Context, text string, cfg *SynConfig) (<-chan AudioChunk, error)"
-return_type = "<-chan AudioChunk"
-back_pressure = "channel-buffered (buffer size 1)"
+function = "(v *Voice) SynthesizeStream(ctx context.Context, text string, sink AudioSink, opts ...SynthesisOption) error"
+return_type = "error (audio is delivered to the AudioSink)"
+back_pressure = "sink-driven; WriteAudio blocks inference"
 notes = """
-Channel is closed by the producer when the last sentence has been emitted
-(or when ctx is cancelled). Receivers use the standard `chunk, ok := <-ch`
-pattern to detect end-of-stream. The error return is non-nil only for
-synchronous setup failures (config validation, model load); per-sentence
-inference errors are surfaced via AudioChunk.error_code.
+Each sentence's int16 samples go to sink.WriteAudio(samples []int16,
+sampleRate int); sink.Close() is called on every return path. Adjacent
+sentences are crossfaded and separated by SentenceSilence. There is no
+`Synthesizer` type and no channel-returning API.
 """
+
+[[api_signatures.go.entry_points]]
+source = "src/go/piperplus/streaming.go"
+symbol = "Voice.SynthesizeStream"
+
+[[api_signatures.go.entry_points]]
+source = "src/go/piperplus/streaming.go"
+symbol = "AudioSink"
 
 [api_signatures.wasm_js]
-function = "AudioResult.streaming = AsyncIterable<AudioChunk>"
-return_type = "AsyncIterable<AudioChunk>"
-back_pressure = "consumer-paced via for-await-of"
+function = "PiperPlus.synthesizeStreaming(text, options = {}) -> Promise<void>"
+return_type = "Promise<void> (chunks delivered to options.onChunk)"
+back_pressure = "callback-driven; the next chunk is phonemized while the current one is synthesized"
 notes = """
-Streaming is offered as the `.streaming` property of an AudioResult
-returned by synthesize() with `streaming: true` in opts. The non-stream
-`.audio` property is null in that mode. Browsers can pipe each chunk's
-.data into a Web Audio AudioBuffer for low-latency playback.
+options.onChunk receives a Float32Array per chunk. Chunks come from
+TextChunker.split inside StreamingTTSPipeline.synthesizeAndPlay, not from
+the text-splitter contract's splitter. There is no `AudioResult.streaming`
+property and synthesize() has no `streaming` option.
 """
 
+[[api_signatures.wasm_js.entry_points]]
+source = "src/wasm/openjtalk-web/src/index.js"
+symbol = "PiperPlus.synthesizeStreaming"
+
+[[api_signatures.wasm_js.entry_points]]
+source = "src/wasm/openjtalk-web/src/streaming-pipeline.js"
+symbol = "StreamingTTSPipeline.synthesizeAndPlay"
+
 [api_signatures.c_api]
-function = "piper_synthesize_stream_callback(piper, text, callback, user_data) -> int"
-return_type = "int (0 = ok, < 0 = error code)"
+function = "piper_plus_synthesize_streaming(PiperPlusEngine *engine, const char *text, const PiperPlusSynthOptions *opts, PiperPlusAudioCallback callback, void *user_data) -> PiperPlusStatus"
+return_type = "PiperPlusStatus (PIPER_PLUS_OK = 0)"
 back_pressure = "callback-driven; if callback blocks, inference blocks"
-callback_signature = "void (*callback)(const uint8_t* data, size_t len, const PiperChunkInfo* info, void* user_data)"
+callback_signature = "void (*PiperPlusAudioCallback)(const float *samples, int32_t num_samples, int32_t sample_rate, void *user_data)"
 notes = """
-Callback is invoked on the inference thread once per sentence. The data
-pointer is valid only for the duration of the call; callers MUST copy if
-they need to retain bytes. Returning early from inference is via setting
-PiperChunkInfo.cancel = 1 in any callback (see [error_handling]).
+Drives piper_plus_synth_start / piper_plus_synth_next internally. The
+samples pointer is valid only for the duration of the call; callers MUST
+copy if they need to retain samples. Cancellation uses
+piper_plus_synthesize_streaming_ex, whose PiperPlusAudioCallbackEx returns
+non-zero to stop (the call then returns PIPER_PLUS_OK). Samples are float,
+not int16 bytes.
 """
+
+[[api_signatures.c_api.entry_points]]
+source = "src/cpp/piper_plus.h"
+symbol = "piper_plus_synthesize_streaming"
+
+[[api_signatures.c_api.entry_points]]
+source = "src/cpp/piper_plus.h"
+symbol = "piper_plus_synthesize_streaming_ex"
+
+[[api_signatures.c_api.entry_points]]
+source = "src/cpp/piper_plus_c_api.cpp"
+symbol = "piper_plus_synthesize_streaming"
+
+[[api_signatures.c_api.entry_points]]
+source = "src/cpp/piper_plus_c_api.cpp"
+symbol = "piper_plus_synthesize_streaming_ex"
 
 # ============================================================================
 # AudioChunk shape (cross-runtime)
 # ============================================================================
-# AudioChunk is the unit yielded by every streaming API. Field names below
-# are the canonical names; per-runtime serialisation (snake_case for
-# Python/Rust/Go, PascalCase for C#) is allowed but the field semantics
-# MUST match exactly.
+# TARGET shape, not implemented by any runtime yet (see the status table at
+# the bottom). AudioChunk is the unit a unified streaming API would yield.
+# Field names below are the canonical names; per-runtime serialisation
+# (snake_case for Python/Rust/Go, PascalCase for C#) is allowed but the
+# field semantics MUST match exactly.
 
 [chunk]
 sample_rate = 22050             # int (Hz) — fixed for all official models
@@ -248,23 +335,20 @@ runtime_specific = "positive integers"
 
 [callback_signatures]
 
-[callback_signatures.python]
-shape = "callable(audio_chunk: bytes, info: ChunkInfo) -> None"
-notes = """
-Optional callback passed to PiperVoice.synthesize_stream(on_chunk=...).
-When set, called once per chunk in addition to (not instead of) the
-generator yield. Exceptions raised in the callback propagate out of the
-generator and abort the stream.
-"""
+# Python has no streaming callback: PiperPlus.synthesize_stream and
+# PiperVoice.synthesize_stream_raw are plain generators (no on_chunk).
 
 [callback_signatures.c_api]
-shape = "void (*callback)(const uint8_t* data, size_t len, const PiperChunkInfo* info, void* user_data)"
+shape = "void (*PiperPlusAudioCallback)(const float *samples, int32_t num_samples, int32_t sample_rate, void *user_data)"
+cancellable_shape = "int (*PiperPlusAudioCallbackEx)(const float *samples, int32_t num_samples, int32_t sample_rate, void *user_data)"
 notes = """
-The data pointer is valid only for the call duration. The PiperChunkInfo
-struct is also stack-allocated by the caller and must NOT be retained.
-Setting info->cancel = 1 inside the callback aborts the stream at the
-next sentence boundary.
+The samples pointer is valid only for the call duration. With
+piper_plus_synthesize_streaming_ex, a non-zero return from the callback
+stops synthesis; the call then returns PIPER_PLUS_OK.
 """
+
+[callback_signatures.wasm_js]
+shape = "options.onChunk(chunk: Float32Array) -> void"
 
 [callback_signatures.stability]
 abi_compat_level = "stable"
@@ -282,23 +366,21 @@ inference_thread = "calling thread"  # generator is synchronous
 gil_release_during_inference = true   # ORT releases GIL
 
 [threading.rust]
-inference_thread = "iterator next() caller"
-send = "iterator is NOT Send by default; use a channel adapter for cross-thread"
+inference_thread = "calling thread (piper-cli --stream loop)"
 
 [threading.csharp]
-inference_thread = "thread pool (Task-based via IAsyncEnumerable)"
-configure_await = "false (do not capture caller context)"
+inference_thread = "calling thread (PiperPlus.Cli --streaming loop); G2P for all sentences may run in parallel first"
 
 [threading.go]
-inference_thread = "dedicated goroutine spawned by SynthesizeStream"
-channel_close_initiator = "producer goroutine"
+inference_thread = "calling goroutine; G2P for all sentences runs in parallel first, inference is sequential"
+sink_close_initiator = "SynthesizeStream (deferred, on every return path)"
 
 [threading.wasm_js]
 inference_thread = "browser worker thread (when ort-web is configured for WebWorker)"
 fallback = "main thread (with yielding via setTimeout(0) between sentences)"
 
 [threading.c_api]
-inference_thread = "calling thread (callback runs on the same thread as piper_synthesize_stream_callback caller)"
+inference_thread = "calling thread (callback runs on the same thread as the piper_plus_synthesize_streaming caller)"
 note = "Callers wanting non-blocking streams should call from a dedicated thread."
 
 # ============================================================================
@@ -306,13 +388,18 @@ note = "Callers wanting non-blocking streams should call from a dedicated thread
 # ============================================================================
 
 [implementation_status]
-# Which runtimes implement streaming synthesis.
-# ✓ = implemented, partial = some surface implemented, - = not yet.
+# What each runtime does today (checked against source, 2026-12-08).
+# ✓ = implemented, CLI = only through the CLI, - = not implemented.
 #
 #                              Python   Rust    C#      Go      WASM    C API
-# Per-sentence streaming       ✓        ✓       ✓       ✓       ✓       ✓
-# AudioChunk shape (full)      ✓        ✓       ✓       ✓       ✓       ✓
-# is_final on cancellation     ✓        ✓       ✓       ✓       ✓       ✓
-# Error code propagation       ✓        ✓       ✓       ✓       ✓       ✓
-# SSML single-chunk emit       ✓        ✓       ✓       ✓       ✓       ✓
+# Library streaming API        ✓        -       -       ✓       ✓       ✓
+# Per-sentence output          ✓        CLI     CLI     ✓       ✓ (1)   ✓
+# AudioChunk shape (full)      -        -       -       -       -       -
+# is_final / error_code        -        -       -       -       -       -
+# Consumer cancellation        ✓ (2)    -       -       ✓ (3)   -       ✓ (4)
 # Sub-sentence chunks          N/A      N/A     N/A     N/A     N/A     N/A
+#
+# (1) chunks come from TextChunker.split, not the text-splitter contract.
+# (2) generator close().
+# (3) ctx cancellation.
+# (4) piper_plus_synthesize_streaming_ex, callback returns non-zero.

@@ -86,6 +86,41 @@ circleci config validate
 validation の代替にならないため、trigger 前に Dashboard または公式 CLI の
 validation を通してください。
 
+## Production の単一 Linux 軸置換（明示 opt-in、Draft）
+
+このリポジトリには、保守担当が**成功を確認した exact merge SHA**だけを登録する
+小さな repository variable `CIRCLECI_TRUSTED_MERGE_SHAS` を用意する運用を想定する。
+値は40桁の小文字 SHA をカンマまたは空白で区切る（通常は1件だけ）。このPRは
+variable を設定せず、GitHub の設定・secret・rulesetも変更しない。
+
+`pull_request` の同一リポジトリ + base `dev` で、`github.sha` がその allowlist に
+完全一致した場合だけ `Scripts Tests` の Ubuntu 軸を matrix から外す。Windows/macOS、
+fork、push、allowlist 未登録または SHA 不一致は従来の3軸をそのまま実行する。
+matrix の判定はイベント値と repository variable だけを使い、PR本文やPR checkoutの
+設定は信頼しない。
+
+既存の `Required Status Check Gate` は、protected `dev` から取得した設定の hash、
+GitHub API の現在の open same-repository PR (base/head/merge)、CircleCI の固定
+project の App pipeline/workflow/job、成功した merge-ref step、JUnit test-result
+を独立に照合する。allowlist 登録時に Ubuntu job が absent/skipped なのに receipt
+が無い、古い、別SHA、失敗、fork、設定hash不一致なら `required-gate/all-workflows`
+を成功にしない。allowlist が空なら route は `not_enrolled` で既存 GHA gate のみを
+通し、追加のGHA runnerを待たない。
+
+運用手順は次の通り。
+
+1. CircleCI App の固定 PR merge-ref pipeline/job と JUnit が成功し、対象 merge SHA
+   と一致することを read-only verifier で確認する。
+2. 保守担当が `CIRCLECI_TRUSTED_MERGE_SHAS` にその SHA だけを登録する。
+3. 同じPRの Scripts Tests workflow を再実行し、Ubuntu が生成されず Windows/macOS
+   と required gate が成功することを確認する。
+4. 新しい commit ではSHAが一致しないため自動的に3軸へ戻る。失効時は variable から
+   SHAを削除して同じ workflow を再実行し、Ubuntu fallback を復旧する。
+
+receipt の受理期限は6時間のbounded windowとする（SHA自体はimmutable）。期限切れや
+API欠落は成功ではなく失敗診断になる。CircleCI pipelineの自動trigger、GitHub jobの
+停止、required設定、publish、mergeはこの変更では行わない。
+
 公式参照:
 
 - [CircleCI CLI](https://circleci.com/docs/guides/toolkit/how-to-use-the-circleci-local-cli/)

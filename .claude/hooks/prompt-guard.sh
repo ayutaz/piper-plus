@@ -43,11 +43,12 @@ case "$PROMPT" in
   *"PR作成"*|*"PR を作成"*|*"PRを作成"*|*"プルリク"*|*"pull request"*|*"pull-request"*)
     NOTES+=$'### PR 作成リマインダー\n'
     NOTES+=$'- PR 先は **dev** ブランチ (CLAUDE.md)\n'
+    NOTES+=$'- PR は `/create-pr` skill で作る (`gh pr create` の直接実行は guard-bash.sh が拒否する)\n'
     NOTES+=$'- 事前に `/check-pr-ready` skill か手動で次を実行:\n'
     NOTES+=$'  - `uv run ruff check src/python_run/ src/python/`\n'
     NOTES+=$'  - `uv run ruff format --check src/python_run/ src/python/`\n'
-    NOTES+=$'  - `uv run pytest src/python_run/tests/ -o addopts=""`\n'
-    NOTES+=$'- PR タイトルは 70 文字以内、本文は HEREDOC で渡す\n'
+    NOTES+=$'  - `uv sync --extra dev` のあと `uv run --no-sync pytest src/python_run/tests/ --no-cov`\n'
+    NOTES+=$'- PR タイトルは 70 文字以内\n'
     ;;
 esac
 
@@ -60,7 +61,7 @@ case "$PROMPT" in
     NOTES+=$'- メッセージは 1-2 文、why を強調、HEREDOC 形式\n'
     NOTES+=$'- 既存コミットの `--amend` は明示要求がない限り禁止\n'
     NOTES+=$'- **大規模変更 (>100 行 or 新規 API)** なら `/sync-docs` でドキュメント監査を先に実行\n'
-    NOTES+=$'- 推奨フロー: `/sync-docs` → `/commit` → `gh pr create`\n'
+    NOTES+=$'- 推奨フロー: `/sync-docs` → `/commit` → `/create-pr`\n'
     ;;
 esac
 
@@ -68,8 +69,8 @@ case "$PROMPT" in
   *"学習開始"*|*"学習を開始"*|*"training"*|*"ファインチューニング"*|*"fine-tune"*|*"finetune"*)
     NOTES+=$'### 学習開始リマインダー\n'
     NOTES+=$'- CLAUDE.md の Template A (事前学習) / Template B (finetune) を参照\n'
-    NOTES+=$'- V100 では `--precision 32-true` 必須 (FP16 は致命的に遅い)\n'
-    NOTES+=$'- 速度優先なら `--no-wavlm` 推奨\n'
+    NOTES+=$'- 精度の既定は `--precision bf16-mixed` (Template A/B)。T4 など sm_75 以下は `16-mixed`、`32-true` は数値再現性を優先するときだけ\n'
+    NOTES+=$'- WavLM は Ada 6000 / RTX 5090 で使える (Template の既定は有効)。`--no-wavlm` は T4 (VRAM 16GB) のように VRAM が足りないときだけ\n'
     NOTES+=$'- NCCL: `NCCL_DEBUG=WARN NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1`\n'
     NOTES+=$'- 学習時間は見送り理由にならない (memory: feedback_training_cost)\n'
     ;;
@@ -79,8 +80,9 @@ case "$PROMPT" in
   *"言語追加"*|*"新言語"*|*"add language"*|*"言語を追加"*)
     NOTES+=$'### 新言語追加リマインダー\n'
     NOTES+=$'- `/add-language <lang-code>` skill を使用\n'
-    NOTES+=$'- 6 フェーズ: Python G2P → Rust → C++ → C# → JS/WASM → CI+Docs\n'
-    NOTES+=$'- 各フェーズ完了ごとにコミット推奨\n'
+    NOTES+=$'- 手順は `/add-language` の本文に従う。Python G2P が正本で、ほかのランタイム (Rust / Go / C# / WASM / C++ / Kotlin / Swift) へ反映する\n'
+    NOTES+=$'- 反映漏れは `/check-cross-runtime` と `/check-runtime-parity` で確かめる\n'
+    NOTES+=$'- 区切りごとにコミット推奨\n'
     NOTES+=$'- 完了後 `/review-language <lang-code>` で 10 エージェント並列レビュー\n'
     ;;
 esac
@@ -90,7 +92,8 @@ case "$PROMPT" in
     NOTES+=$'### テスト追加リマインダー\n'
     NOTES+=$'- パッケージは `uv pip install` ではなく `uv add` (memory: feedback_uv_add)\n'
     NOTES+=$'- テストは `uv run pytest` 経由で実行 (memory: feedback_uv_testing)\n'
-    NOTES+=$'- pytest.ini が `--cov` を要求するので `-o addopts=""` で上書き可能\n'
+    NOTES+=$'- 先に `uv sync --extra dev` (pytest-cov などの dev 依存を入れる。bare `uv sync` では pytest が exit 4 で止まる)\n'
+    NOTES+=$'- 実行は `uv run --no-sync pytest <dir> --no-cov` (CLAUDE.md「ローカルテスト実行」)\n'
     ;;
 esac
 

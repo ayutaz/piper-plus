@@ -42,6 +42,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ANCHOR_LINK_RE = re.compile(
     r"\[([^\]]+)\]\((docs/migration/v[\d\.]+-to-v[\d\.]+\.md)(#[^\)]+)?\)"
 )
+BREAKING_HEADING_RE = re.compile(
+    r"^###\s+Breaking(?:\s+changes?)?\s*$", re.IGNORECASE
+)
+MALFORMED_BREAKING_HEADING_RE = re.compile(
+    r"^###\s+.*\bBreaking\b.*$", re.IGNORECASE
+)
 
 
 @dataclass(frozen=True)
@@ -54,6 +60,23 @@ class BreakingEntry:
 class Section:
     name: str
     entries: list[BreakingEntry] = field(default_factory=list)
+
+
+def find_malformed_breaking_headings(text: str) -> list[int]:
+    """Return line numbers for Unreleased breaking-like headings we reject."""
+    lines = text.splitlines()
+    in_unreleased = False
+    malformed: list[int] = []
+    for i, line in enumerate(lines, start=1):
+        if re.match(r"^##\s+\[?Unreleased\]?", line, re.IGNORECASE):
+            in_unreleased = True
+            continue
+        if in_unreleased and re.match(r"^##\s+\[", line):
+            break
+        if in_unreleased and MALFORMED_BREAKING_HEADING_RE.match(line):
+            if not BREAKING_HEADING_RE.match(line):
+                malformed.append(i)
+    return malformed
 
 
 def slugify(heading: str) -> str:
@@ -132,7 +155,7 @@ def parse_unreleased_breaking(text: str) -> list[BreakingEntry]:
             break
         if not in_unreleased:
             continue
-        if re.match(r"^###\s+Breaking", line, re.IGNORECASE):
+        if BREAKING_HEADING_RE.match(line):
             in_breaking = True
             continue
         if in_breaking and re.match(r"^###\s+", line):
@@ -141,10 +164,11 @@ def parse_unreleased_breaking(text: str) -> list[BreakingEntry]:
             continue
         if not in_breaking:
             continue
-        if line.startswith("- "):
+        bullet = re.match(r"^[-*+]\s+(.+?)\s*$", line)
+        if bullet:
             flush()
             current_start = i
-            current_buf = [line[2:].rstrip()]
+            current_buf = [bullet.group(1).rstrip()]
         elif current_start is not None and line.startswith(" "):
             current_buf.append(line.rstrip())
         elif line.strip() == "" and current_start is not None:
@@ -216,6 +240,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     text = args.changelog.read_text(encoding="utf-8")
     entries = parse_unreleased_breaking(text)
+    malformed = find_malformed_breaking_headings(text)
+    if malformed:
+        for line_no in malformed:
+            print(
+                f"ERROR: {args.changelog.name}:{line_no}: malformed Breaking heading",
+                file=sys.stderr,
+            )
+        return 1
     if not entries:
         print(f"{args.changelog.name}: no [Unreleased] > ### Breaking entries; skip.")
         return 0
