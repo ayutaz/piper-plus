@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- CI: bump the 15 GitHub Actions in the `gh-actions` Dependabot group to their latest minor/patch versions (#1141), including the references that Dependabot did not reach: the composite actions under `.github/actions/` and steps added on `dev` after the Dependabot run (`docker-build.yml`, `python-tests.yml`, `training-package.yml`). Dependabot's `github-actions` entry now lists `directories: ["/", "/.github/actions/*"]`, because `directory: "/"` scans only `.github/workflows/` and a root `action.yml`.
+
 - CI threshold-review policy (#1119): assertion-removal warnings remain
   non-failing, but reviewers must distinguish moved/consolidated assertions,
   documented feature retirement, and genuine coverage loss. A 2026-12-11
