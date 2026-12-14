@@ -37,8 +37,13 @@ def main() -> None:
 
     from piper_plus.api.api import PiperPlus
 
-    tts = PiperPlus(args.model, noise_scale=0.0, noise_scale_w=0.0, length_scale=1.0)
-    ja = get_phonemizer("ja")
+    # noise_scale must be > 0 in PiperPlus; 1e-3 is effectively deterministic.
+    tts = PiperPlus(args.model, noise_scale=1e-3, noise_scale_w=0.0, length_scale=1.0)
+    # Record tokens from the same phonemizer PiperPlus._phonemize resolves:
+    # multilingual models use the composite code (MultilingualPhonemizer, which
+    # may route kana-less kanji text to zh).
+    lang_map = tts._language_id_map if tts._has_lid else {}
+    ja = get_phonemizer("-".join(sorted(lang_map)) if len(lang_map) > 1 else "ja")
     items = [
         json.loads(line)
         for line in args.texts.read_text(encoding="utf-8").splitlines()
