@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796974843432,
+  "lastUpdate": 1797237838936,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -2532,6 +2532,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 229.4,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4335b5a5afe79502f4aa7131b12589e7a8146d1d",
+          "message": "[no dev image publish] fix(training): align extracted f0 cache with spectrograms (#1190)\n\n* fix(training): align extracted f0 cache with spectrograms\n\n* ci(windows): exclude torch F0 test from unit lane\n\n* fix(python): preserve original f0 save errors\n\nRefs #1190\n\n* docs(training): record aligned f0 cache in changelog\n\nDocument the new F0 cache file name, frame alignment and handling of old <stem>_f0.pt files in the changelog and training guide.",
+          "timestamp": "2026-12-14T03:42:47-05:00",
+          "tree_id": "ae6d8905634bde1aad46c7530e11a4e582003305",
+          "url": "https://github.com/ayutaz/piper-plus/commit/4335b5a5afe79502f4aa7131b12589e7a8146d1d"
+        },
+        "date": 1797237836576,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.064,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 16.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 16.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 503.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 224.2,
             "unit": "MB"
           },
           {
