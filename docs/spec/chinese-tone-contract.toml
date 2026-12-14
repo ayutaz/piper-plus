@@ -86,8 +86,9 @@ pua_codepoint = "U+E04A"
 # ---------------------------------------------------------------------------
 # Implementation pointers — drift gate が走査する canonical fields
 # ---------------------------------------------------------------------------
-# 各 runtime source が tone1-5 symbol を string literal として参照していれば
-# parity OK。 PUA codepoint の同期は別 gate (pua-contract.toml) が担当する。
+# 各 runtime source は tone1-5 を生成するか、token→PUA mapping table を持つ。
+# mapping table を持つ実装は symbol→PUA codepoint の対応もこの gate で検証する。
+# canonical PUA inventory 全体の同期は別 gate (pua-contract.toml) が担当する。
 
 [runtime_sources]
 python = "src/python/g2p/piper_plus_g2p/chinese.py"

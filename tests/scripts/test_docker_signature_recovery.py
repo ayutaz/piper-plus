@@ -145,13 +145,19 @@ def test_resolution_preserves_each_build_jobs_architectures(name, cpu, job):
     config = yaml.safe_load(
         (ROOT / ".github/workflows/docker-build.yml").read_text(encoding="utf-8")
     )
-    build = next(
-        step for step in config["jobs"][job]["steps"] if step.get("id") == "build"
-    )
-    expected = {
-        platform.strip().split("/")[1]
-        for platform in build["with"]["platforms"].split(",")
-    }
+    if name == "cpp-inference":
+        targets = config["jobs"]["build-cpp-inference-platform"]["strategy"]["matrix"][
+            "include"
+        ]
+        expected = {target["platform"].split("/")[1] for target in targets}
+    else:
+        build = next(
+            step for step in config["jobs"][job]["steps"] if step.get("id") == "build"
+        )
+        expected = {
+            platform.strip().split("/")[1]
+            for platform in build["with"]["platforms"].split(",")
+        }
     assert module().expected_architectures(name, cpu) == expected
 
 

@@ -14,6 +14,29 @@ ever created failed silently — or, worse, loudly at the wrong time:
     routing step fails outright.
   * ``actions/stale`` was told to exempt ``help-wanted`` while the repository
     label is spelled ``help wanted``. The exemption never matched.
+  * Issue #1045: the drift / verify-failure notification steps run
+    ``gh issue create --label action-sha-drift`` (and ``rekor-verify-failure``,
+    ``security:typosquatting``). None of those labels existed, so the
+    notification would die with "label not found" the first time a drift was
+    actually detected. This gate only read ``--add-label`` / ``--remove-label``
+    and reported 43 OK. ISSUE_TEMPLATE ``labels:`` (five undeclared) were not
+    read either; GitHub just leaves an unknown template label off the issue.
+
+What is scanned:
+
+  * ``.github/dependabot.yml`` ``labels:`` lists.
+  * ``actions/stale`` label inputs in workflows.
+  * ``--add-label`` / ``--remove-label`` anywhere in a workflow command.
+  * ``--label`` / ``-l`` (``"a,b"``, ``'a'``, ``=a``, bare) inside a
+    ``gh issue ...`` / ``gh pr ...`` command or the repository's
+    ``scripts/create_scheduled_issue.py`` helper, following backslash line
+    continuations. Outside those commands ``--label`` is something else
+    (``docker build --label`` is OCI metadata) and is ignored.
+  * The top-level ``labels:`` of ``.github/ISSUE_TEMPLATE/*.{yml,yaml}``
+    issue forms and the front matter of ``*.md`` templates (flow list,
+    block list, or comma-separated string).
+
+Values that contain ``$`` are computed at run time and are skipped.
 
 ``.github/labels.yml`` already declared itself the source-of-truth for the
 label catalogue. This gate makes that claim enforceable: every label named by
@@ -55,6 +78,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 LABELS_YML = REPO_ROOT / ".github" / "labels.yml"
 DEPENDABOT_YML = REPO_ROOT / ".github" / "dependabot.yml"
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
+ISSUE_TEMPLATE_DIR = REPO_ROOT / ".github" / "ISSUE_TEMPLATE"
 
 # `- name: <label>` at the top level of .github/labels.yml.
 DECLARED_RE = re.compile(r"^- name:\s*(.+?)\s*$", re.MULTILINE)
@@ -85,10 +109,28 @@ STALE_LIST_KEYS = (
     "any-of-labels",
 )
 
-# `gh issue|pr edit ... --add-label "a,b"` (also --remove-label).
-GH_LABEL_FLAG_RE = re.compile(
-    r"--(?:add|remove)-label[ =]+(?P<q>[\"']?)(?P<value>[^\"'\n]+)(?P=q)"
+# The value of a label flag: `=v`, ` "v"`, ` 'v'` or a bare word. A bare word
+# stops at whitespace and shell punctuation, so `--label x --title y` yields
+# `x` and a line-continuation backslash is never part of the value.
+_FLAG_VALUE = (
+    r"(?:=|[ \t]+)"
+    r"(?:\"(?P<dq>[^\"\n]*)\"|'(?P<sq>[^'\n]*)'|(?P<bare>[^\s\"'\\|;&()<>`]+))"
 )
+# `gh issue|pr edit ... --add-label "a,b"` (also --remove-label). These flags
+# only exist on gh, so they are read anywhere in a command.
+GH_LABEL_FLAG_RE = re.compile(r"--(?:add|remove)-label" + _FLAG_VALUE)
+# `gh issue create --label a`, `gh pr create -l a`, `gh issue list --label a`.
+# `--label` / `-l` mean other things to other tools, so these are only read
+# inside a `gh issue|pr` command segment.
+GH_LABEL_RE = re.compile(r"(?:--label|(?<![\w-])-l)" + _FLAG_VALUE)
+GH_ISSUE_PR_RE = re.compile(r"\bgh[ \t]+(?:issue|pr)\b")
+SCHEDULED_ISSUE_HELPER_RE = re.compile(r"\bscripts/create_scheduled_issue\.py\b")
+# Shell command separators. A segment is one command of a pipeline / list.
+SHELL_SEPARATOR_RE = re.compile(r"\|\||&&|[|;]")
+
+# Top-level `labels:` of an issue template (no indentation).
+TEMPLATE_LABELS_RE = re.compile(r"^labels:(?P<rest>.*)$")
+TEMPLATE_ITEM_RE = re.compile(r"^[ ]*-[ ]+(?P<value>.+?)\s*$")
 
 
 def _strip_scalar(raw: str) -> str:
@@ -147,12 +189,123 @@ def _from_workflow(path: Path) -> list[tuple[str, str, int]]:
                     continue
                 for value in _split_list(raw):
                     out.append((value, rel, lineno))
-        for match in GH_LABEL_FLAG_RE.finditer(line):
-            raw = match.group("value")
-            if "${{" in raw or "$" in raw:
+    out += _from_gh_commands(path.read_text(encoding="utf-8"), rel)
+    return out
+
+
+def _flag_values(match: re.Match[str]) -> list[str]:
+    raw = next(
+        group
+        for group in (match.group("dq"), match.group("sq"), match.group("bare"))
+        if group is not None
+    )
+    # `${{ ... }}` / `$VAR` / `$(...)`: computed at run time, not checkable.
+    if "$" in raw:
+        return []
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def _logical_commands(text: str) -> list[tuple[str, list[int]]]:
+    """Join backslash-continued lines into one command.
+
+    Returns ``(command, line_of_char)`` pairs: ``line_of_char[i]`` is the
+    1-based physical line of ``command[i]``, so a match inside a command that
+    spans several lines is still reported at the line the flag sits on.
+    Comment lines are dropped: prose that quotes ``gh issue create --label``
+    is not a call.
+    """
+    out: list[tuple[str, list[int]]] = []
+    chars: list[str] = []
+    lines: list[int] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if line.lstrip().startswith("#"):
+            if not chars:
                 continue
-            for value in _split_list(raw):
+            line = ""
+        body = line.rstrip()
+        continued = body.endswith("\\")
+        if continued:
+            body = body[:-1]
+        chars.extend(body + " ")
+        lines.extend([lineno] * (len(body) + 1))
+        if not continued:
+            out.append(("".join(chars), lines))
+            chars, lines = [], []
+    if chars:
+        out.append(("".join(chars), lines))
+    return out
+
+
+def _from_gh_commands(text: str, rel: str) -> list[tuple[str, str, int]]:
+    """Return (label, source, line) for gh label flags in shell commands."""
+    out: list[tuple[str, str, int]] = []
+    for command, line_of in _logical_commands(text):
+        for match in GH_LABEL_FLAG_RE.finditer(command):
+            for value in _flag_values(match):
+                out.append((value, rel, line_of[match.start()]))
+        start = 0
+        for end in [m.start() for m in SHELL_SEPARATOR_RE.finditer(command)] + [
+            len(command)
+        ]:
+            segment = command[start:end]
+            if GH_ISSUE_PR_RE.search(segment) or SCHEDULED_ISSUE_HELPER_RE.search(segment):
+                for match in GH_LABEL_RE.finditer(segment):
+                    for value in _flag_values(match):
+                        out.append((value, rel, line_of[start + match.start()]))
+            start = end + 1
+    return out
+
+
+def _template_lines(path: Path) -> list[tuple[int, str]]:
+    """Lines that may carry template metadata: all of a YAML form, or the
+    front matter of a markdown template."""
+    numbered = list(
+        enumerate(path.read_text(encoding="utf-8").splitlines(), start=1)
+    )
+    if path.suffix != ".md":
+        return numbered
+    if not numbered or numbered[0][1].strip() != "---":
+        return []
+    front: list[tuple[int, str]] = []
+    for lineno, line in numbered[1:]:
+        if line.strip() == "---":
+            return front
+        front.append((lineno, line))
+    return []  # unterminated front matter: GitHub does not read it either
+
+
+def _from_issue_template(path: Path) -> list[tuple[str, str, int]]:
+    """Return (label, source, line) for a template's top-level `labels:`."""
+    out: list[tuple[str, str, int]] = []
+    rel = path.relative_to(REPO_ROOT).as_posix()
+    lines = _template_lines(path)
+    for index, (lineno, line) in enumerate(lines):
+        match = TEMPLATE_LABELS_RE.match(line)
+        if not match:
+            continue
+        rest = match.group("rest").split(" #", 1)[0].strip()
+        if rest.startswith("["):
+            # Flow list: `labels: ["a", 'b', c]`.
+            inner = rest[1:].rsplit("]", 1)[0]
+            for item in inner.split(","):
+                value = _strip_scalar(item)
+                if value:
+                    out.append((value, rel, lineno))
+        elif rest:
+            # String form GitHub also accepts: `labels: a, b`.
+            for value in _split_list(rest):
                 out.append((value, rel, lineno))
+        else:
+            # Block list on the following lines.
+            for item_lineno, item_line in lines[index + 1 :]:
+                if not item_line.strip() or item_line.lstrip().startswith("#"):
+                    continue
+                item = TEMPLATE_ITEM_RE.match(item_line)
+                if not item:
+                    break
+                value = _strip_scalar(item.group("value"))
+                if value:
+                    out.append((value, rel, item_lineno))
     return out
 
 
@@ -160,6 +313,10 @@ def collect_references() -> list[tuple[str, str, int]]:
     refs = _from_dependabot(DEPENDABOT_YML)
     for workflow in sorted(WORKFLOWS_DIR.glob("*.yml")):
         refs += _from_workflow(workflow)
+    if ISSUE_TEMPLATE_DIR.is_dir():
+        for template in sorted(ISSUE_TEMPLATE_DIR.iterdir()):
+            if template.suffix in (".yml", ".yaml", ".md") and template.is_file():
+                refs += _from_issue_template(template)
     return refs
 
 
@@ -406,7 +563,7 @@ def main(argv: list[str] | None = None) -> int:
         # extraction rule that stops matching must be loud, not green.
         print(
             "ERROR: scan found 0 label references — extraction rules are stale "
-            "(dependabot.yml / workflows both changed?).",
+            "(dependabot.yml / workflows / ISSUE_TEMPLATE all changed?).",
             file=sys.stderr,
         )
         return 1
