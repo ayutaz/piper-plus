@@ -50,6 +50,8 @@ TEST_ROOTS: tuple[str, ...] = (
     "src/python/tests",
     "src/python_run/tests",
     "src/python/g2p/tests",
+    "tests",
+    "test",
 )
 
 

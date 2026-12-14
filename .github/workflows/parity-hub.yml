@@ -48,15 +48,7 @@ on:
       - 'src/csharp/PiperPlus.Cli/Program.cs'
       - 'src/cpp/main.cpp'
       # language-id-map runtime sources
-      - 'src/python/piper_train/tools/prepare_multilingual_dataset.py'
-      - 'src/python_run/piper_plus/voice.py'
-      - 'src/rust/piper-core/src/config.rs'
-      - 'src/rust/piper-core/src/wasm.rs'
-      - 'src/rust/piper-wasm/src/lib.rs'
-      - 'src/go/piperplus/testdata/valid_multilingual_config.json'
-      - 'src/wasm/openjtalk-web/models/multilingual-test-medium.onnx.json'
-      - 'src/csharp/PiperPlus.Core/Config/PiperConfig.cs'
-      - 'src/cpp/piper.cpp'
+      - 'src/**'
       # ort-session canonical
       - 'src/python/piper_train/ort_utils.py'
       # ssml canonical
