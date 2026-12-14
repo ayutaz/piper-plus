@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "check_test_skips.py"
 PLUGIN_DIR = REPO_ROOT / "scripts" / "pytest_plugins"
@@ -299,7 +300,10 @@ def test_main_reports_every_skip_when_stdout_cannot_encode_the_test_id(tmp_path)
 # --- pytest plugin ------------------------------------------------------------
 
 
-def test_plugin_records_skips_but_not_xfail_or_tests_outside_the_repository(tmp_path):
+@pytest.mark.parametrize("xdist", [False, True], ids=["serial", "xdist"])
+def test_plugin_records_skips_but_not_xfail_or_tests_outside_the_repository(
+    tmp_path, xdist
+):
     project = tmp_path / "repo"
     (project / "tests").mkdir(parents=True)
     (project / "tests" / "test_sample.py").write_text(
@@ -337,8 +341,21 @@ def test_plugin_records_skips_but_not_xfail_or_tests_outside_the_repository(tmp_
         "PIPER_PLUS_SKIP_LOG": str(log),
         "GITHUB_WORKSPACE": str(project),
     }
+    pytest_args = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-o",
+        "addopts=",
+    ]
+    if xdist:
+        pytest_args.extend(["-n", "2", "--dist", "loadfile"])
+    pytest_args.append("tests")
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "addopts=", "tests"],
+        pytest_args,
         cwd=project,
         env=env,
         capture_output=True,
@@ -346,7 +363,10 @@ def test_plugin_records_skips_but_not_xfail_or_tests_outside_the_repository(tmp_
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    records = sorted((r["test"], r["reason"]) for r in map(json.loads, log.read_text(encoding="utf-8").splitlines()))
+    records = sorted(
+        (r["test"], r["reason"])
+        for r in map(json.loads, log.read_text(encoding="utf-8").splitlines())
+    )
     assert records[0] == ("tests/test_module_skip.py", records[0][1])
     assert "no_such_module_for_skip_test" in records[0][1]
     assert records[1:] == [
@@ -358,7 +378,17 @@ def test_plugin_records_skips_but_not_xfail_or_tests_outside_the_repository(tmp_
     log.unlink()
     env["GITHUB_WORKSPACE"] = str(tmp_path / "elsewhere")
     subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "addopts=", "tests"],
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-o",
+            "addopts=",
+            "tests",
+        ],
         cwd=project,
         env=env,
         capture_output=True,
