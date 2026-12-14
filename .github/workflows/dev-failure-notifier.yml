@@ -66,6 +66,7 @@ on:
       - 'Test WebAssembly'
       - 'Phoneme Timing Parity'
       - 'Training package (piper-train wheel)'
+      - 'Training Smoke'
       - 'Trivy Container Scan'
       - 'Typosquatting Watch'
       - 'WASM Build'
