@@ -704,10 +704,10 @@ repos:
       # cross-runtime drift gate。 canonical Python の trigger 集合と各 runtime
       # source の variant symbol 存在を pin。 drift = silent acoustic regression。
       - id: japanese-n-variant-contract
-        name: Japanese N-variant assimilation contract (8 G2P runtimes)
+        name: Japanese N-variant trigger contract (rule consumers + 7 inventories)
         entry: uv run --no-sync python scripts/check_japanese_n_variant_contract.py
         language: system
-        files: ^(docs/spec/japanese-n-variant-contract\.toml|scripts/check_japanese_n_variant_contract\.py|src/python/g2p/piper_plus_g2p/japanese\.py|src/rust/piper-plus-g2p/src/japanese\.rs|src/rust/piper-plus-g2p/src/token_map\.rs|src/wasm/g2p/src/pua-map\.js|src/go/phonemize/pua\.go|src/csharp/PiperPlus\.Core/Mapping/OpenJTalkToPiperMapping\.cs|src/cpp/phoneme_parser\.cpp)$
+        files: ^(docs/spec/japanese-n-variant-contract\.toml|scripts/check_japanese_n_variant_contract\.py|tests/scripts/test_check_japanese_n_variant_contract\.py|src/python/g2p/piper_plus_g2p/japanese\.py|src/python_run/piper_plus/phonemize/japanese\.py|src/rust/piper-plus-g2p/src/japanese\.rs|src/rust/piper-plus-g2p/src/token_map\.rs|src/rust/piper-core/src/phonemize/japanese\.rs|src/wasm/g2p/src/ja/phoneme-extract\.js|src/wasm/g2p/src/pua-map\.js|src/go/phonemize/japanese\.go|src/go/phonemize/pua\.go|src/csharp/PiperPlus\.Core/Phonemize/PiperPhonemeConverter\.cs|src/csharp/PiperPlus\.Core/Mapping/OpenJTalkToPiperMapping\.cs|src/cpp/openjtalk_phonemize_utils\.cpp|src/cpp/phoneme_parser\.cpp)$
         pass_filenames: false
 
       # Mandarin tone 5 symbol (tone1-tone5) の cross-runtime contract gate。
