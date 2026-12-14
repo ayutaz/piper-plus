@@ -65,6 +65,7 @@ on:
       - 'Test HF Space Build'
       - 'Test WebAssembly'
       - 'Phoneme Timing Parity'
+      - 'Training package (piper-train wheel)'
       - 'Trivy Container Scan'
       - 'Typosquatting Watch'
       - 'WASM Build'
