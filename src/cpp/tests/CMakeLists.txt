@@ -102,6 +102,11 @@ if(TARGET piper_common)
     # `piper.hpp` + exercises parsePhonemizeConfig() / isSingleCodepoint() from
     # piper.cpp, so it links the full library like test_speaker_embedding_inference.
     list(APPEND TEST_SOURCES test_phonemize_config.cpp)
+    # Issue #1011: the phoneme type passed to parsePhonemeString() by the
+    # [[ ]] notation (piper.cpp) and the raw phoneme input (main.cpp) is the
+    # piper.hpp PhonemeType enum. Calls phonemizeText(), so it links the full
+    # library; no model is needed.
+    list(APPEND TEST_SOURCES test_phoneme_type_contract.cpp)
 endif()
 
 # Create test executables
@@ -399,6 +404,7 @@ foreach(test_source ${TEST_SOURCES})
     # in-tree fixture model.
     if(${test_name} STREQUAL "test_speaker_embedding_inference" OR
         ${test_name} STREQUAL "test_phonemize_config" OR
+        ${test_name} STREQUAL "test_phoneme_type_contract" OR
         ${test_name} STREQUAL "test_phoneme_timing_text_path" OR
         ${test_name} STREQUAL "test_synthesize_append_scope" OR
         ${test_name} STREQUAL "test_ssml_synth" OR

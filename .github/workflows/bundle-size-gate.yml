@@ -27,6 +27,7 @@ on:
       - 'src/rust/**'
       - 'android/**'
       - 'scripts/check_bundle_size.py'
+      - 'scripts/download_ort_android.sh'
       - 'tests/fixtures/bundle-size-baseline.json'
       - '.github/workflows/bundle-size-gate.yml'
   workflow_dispatch:

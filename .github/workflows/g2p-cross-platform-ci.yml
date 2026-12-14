@@ -15,6 +15,7 @@ on:
       - 'src/csharp/PiperPlus.Core/Mapping/OpenJTalkToPiperMapping.cs'
       - 'src/go/phonemize/pua.go'
       - 'src/python_run/piper_plus/phonemize/token_mapper.py'
+      - 'src/cpp/phoneme_parser.cpp'
   pull_request:
     paths:
       - 'src/python/g2p/**'
@@ -29,6 +30,7 @@ on:
       - 'src/csharp/PiperPlus.Core/Mapping/OpenJTalkToPiperMapping.cs'
       - 'src/go/phonemize/pua.go'
       - 'src/python_run/piper_plus/phonemize/token_mapper.py'
+      - 'src/cpp/phoneme_parser.cpp'
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: true

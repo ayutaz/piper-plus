@@ -7,8 +7,9 @@ Output:          ``tests/fixtures/language_id_map/contract.json``
 Each runtime (Python training, Python runtime, Rust core, Rust WASM, Go,
 WASM/openjtalk-web) loads this JSON in its parity test suite and asserts that
 its own literal mapping (or runtime config it ships) matches the canonical
-map projected here. C# and C++ are data-driven (no literal mapping in source)
-and listed in the fixture for completeness only.
+map projected here. C# and the model-driven C++ runtime are listed for
+completeness. The engine-less C++ G2P API has an explicit compatibility
+exception in the contract and is checked by the gate.
 
 Using a JSON projection avoids a TOML parser dependency in five different
 languages, and pins forward-compat behaviour: future readers must accept
@@ -54,7 +55,9 @@ def build_fixture() -> dict:
             "Each runtime (Python train/runtime, Rust core/wasm, Go, "
             "WASM/openjtalk-web) asserts its literal language_id_map matches "
             "either `canonical.language_id_map` (7-lang) or "
-            "`canonical.trained_language_id_map` (6-lang)."
+            "`canonical.trained_language_id_map` (6-lang). The engine-less "
+            "C++ G2P API uses the explicit compatibility exception in the "
+            "contract."
         ),
         "canonical": {
             "language_id_map": canonical["language_id_map"],
@@ -64,6 +67,7 @@ def build_fixture() -> dict:
             "extended_language_id_map": canonical["extended_language_id_map"],
             "extended_languages": canonical["extended_languages"],
         },
+        "exceptions": contract.get("exceptions", {}),
         "invariants": {
             "keys_lowercase": invariants["keys_lowercase"],
             "values_consecutive_from_zero": invariants["values_consecutive_from_zero"],

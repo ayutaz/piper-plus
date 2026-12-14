@@ -18,7 +18,7 @@ from pathlib import Path
 
 
 # pytest's rootdir, which node IDs are relative to (set in pytest_configure).
-_state: dict[str, Path] = {}
+_state: dict[str, Path | bool] = {}
 
 
 def _log_path() -> Path | None:
@@ -27,7 +27,14 @@ def _log_path() -> Path | None:
 
 
 def pytest_configure(config) -> None:
+    is_xdist_worker = getattr(config, "workerinput", None) is not None
+    _state["is_xdist_worker"] = is_xdist_worker
     _state["root"] = Path(config.rootpath)
+    # xdist forwards worker reports to the controller, where the hooks below
+    # run again. Only the controller owns the shared skip log so each skip is
+    # recorded once.
+    if is_xdist_worker:
+        return
     path = _log_path()
     if path is not None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -42,7 +49,9 @@ def _test_id(nodeid: str) -> str | None:
     """
     file_part, sep, rest = nodeid.partition("::")
     repo = Path(os.environ.get("GITHUB_WORKSPACE") or Path.cwd()).resolve()
-    path = (_state.get("root", Path.cwd()) / file_part).resolve()
+    root = _state.get("root")
+    root_path = root if isinstance(root, Path) else Path.cwd()
+    path = (root_path / file_part).resolve()
     try:
         return path.relative_to(repo).as_posix() + sep + rest
     except ValueError:
@@ -50,6 +59,8 @@ def _test_id(nodeid: str) -> str | None:
 
 
 def _record(report) -> None:
+    if _state.get("is_xdist_worker", False):
+        return
     path = _log_path()
     if path is None or not report.skipped or hasattr(report, "wasxfail"):
         return
