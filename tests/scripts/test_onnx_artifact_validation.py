@@ -76,6 +76,25 @@ def test_export_source_comments_are_not_executable_validation(tmp_path):
     assert check_onnx_export_contract.check_opset(path, 15, "probe")
 
 
+def test_main_export_uses_the_contract_opset_constant(tmp_path):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import check_onnx_export_contract
+
+    assert (
+        check_onnx_export_contract.check_main_export_uses_constant(
+            ROOT / "src/python/piper_train/export_onnx.py", "main TTS"
+        )
+        == []
+    )
+    path = tmp_path / "bad_export.py"
+    path.write_text(
+        "import torch\n"
+        "OPSET_VERSION = 15\n"
+        "torch.onnx.export(model, args, f='out.onnx', opset_version=17)\n"
+    )
+    assert check_onnx_export_contract.check_main_export_uses_constant(path, "probe")
+
+
 @pytest.mark.parametrize(
     "source", ["export_onnx.py", "speaker_encoder/export_encoder.py"]
 )

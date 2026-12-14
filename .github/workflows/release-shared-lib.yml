@@ -23,6 +23,9 @@ on:
       - 'cmake/**'
       - 'src/cpp/**'
       - 'CMakeLists.txt'
+      - 'scripts/generate_model_card.py'
+      - 'scripts/release_checksums.py'
+      - 'data-sources.yml'
       - '.github/workflows/release-shared-lib.yml'
   workflow_dispatch:
 
