@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 39
-unique_paths = 254
+unique_paths = 255
 
 # Forward index: spec → paths
 
@@ -455,6 +455,7 @@ paths = [
     "src/cpp/tests/test_text_splitter_contract.cpp",
     "src/csharp/PiperPlus.Core.Tests/TextSplitterContractTests.cs",
     "src/go/piperplus/text_splitter_contract_test.go",
+    "src/python_run/tests/test_piper_plus_api.py",
     "src/python_run/tests/test_text_splitter_contract.py",
     "src/rust/piper-core/tests/test_text_splitter_contract.rs",
     "src/wasm/openjtalk-web/test/js/test-streaming-pipeline.js",
@@ -1322,6 +1323,11 @@ specs = [
 [path."src/python_run/tests/test_phoneme_timing_parity.py"]
 specs = [
     "mutation-testing.toml",
+]
+
+[path."src/python_run/tests/test_piper_plus_api.py"]
+specs = [
+    "text-splitter-contract.toml",
 ]
 
 [path."src/python_run/tests/test_text_splitter.py"]
