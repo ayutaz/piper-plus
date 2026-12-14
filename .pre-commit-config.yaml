@@ -575,11 +575,13 @@ repos:
       # `gh issue edit --add-label` は step ごと落ちる、 actions/stale は黙って
       # exempt しなくなる)。 実際 dependabot の `dependencies` / `automated` は
       # 11 ecosystem 全てで参照されながら 1 度も存在しなかった。
+      # `gh issue|pr` の `--label` / `-l` と ISSUE_TEMPLATE の `labels:` も対象
+      # (#1045: 通知 Issue 用 label 3 つとテンプレート label 5 つが未作成だった)。
       - id: label-references
         name: CI が参照する GitHub label が labels.yml に宣言済みか
         entry: uv run --no-sync python scripts/check_label_references.py
         language: system
-        files: ^(\.github/(labels|dependabot)\.yml|\.github/workflows/.*\.ya?ml|scripts/check_label_references\.py)$
+        files: ^(\.github/(labels|dependabot)\.yml|\.github/workflows/.*\.ya?ml|\.github/ISSUE_TEMPLATE/.*|scripts/(check_label_references|create_scheduled_issue)\.py)$
         pass_filenames: false
 
       # Release 時に CHANGELOG.md の `### Breaking changes` と
@@ -704,10 +706,10 @@ repos:
       # cross-runtime drift gate。 canonical Python の trigger 集合と各 runtime
       # source の variant symbol 存在を pin。 drift = silent acoustic regression。
       - id: japanese-n-variant-contract
-        name: Japanese N-variant assimilation contract (8 G2P runtimes)
+        name: Japanese N-variant trigger contract (rule consumers + 7 inventories)
         entry: uv run --no-sync python scripts/check_japanese_n_variant_contract.py
         language: system
-        files: ^(docs/spec/japanese-n-variant-contract\.toml|scripts/check_japanese_n_variant_contract\.py|src/python/g2p/piper_plus_g2p/japanese\.py|src/rust/piper-plus-g2p/src/japanese\.rs|src/rust/piper-plus-g2p/src/token_map\.rs|src/wasm/g2p/src/pua-map\.js|src/go/phonemize/pua\.go|src/csharp/PiperPlus\.Core/Mapping/OpenJTalkToPiperMapping\.cs|src/cpp/phoneme_parser\.cpp)$
+        files: ^(docs/spec/japanese-n-variant-contract\.toml|scripts/check_japanese_n_variant_contract\.py|tests/scripts/test_check_japanese_n_variant_contract\.py|src/python/g2p/piper_plus_g2p/japanese\.py|src/python_run/piper_plus/phonemize/japanese\.py|src/rust/piper-plus-g2p/src/japanese\.rs|src/rust/piper-plus-g2p/src/token_map\.rs|src/rust/piper-core/src/phonemize/japanese\.rs|src/wasm/g2p/src/ja/phoneme-extract\.js|src/wasm/g2p/src/pua-map\.js|src/go/phonemize/japanese\.go|src/go/phonemize/pua\.go|src/csharp/PiperPlus\.Core/Phonemize/PiperPhonemeConverter\.cs|src/csharp/PiperPlus\.Core/Mapping/OpenJTalkToPiperMapping\.cs|src/cpp/openjtalk_phonemize_utils\.cpp|src/cpp/phoneme_parser\.cpp)$
         pass_filenames: false
 
       # Mandarin tone 5 symbol (tone1-tone5) の cross-runtime contract gate。
@@ -722,33 +724,34 @@ repos:
         pass_filenames: false
 
       # README / docs 内の fenced code block で参照される API シンボル名が
-      # source tree で git grep ヒットするか warning モードで検証。 PR #493
+      # source tree で git grep ヒットするか strict に検証。 PR #493
       # で WASM `synthesizeFromReferenceAudio` の引数が wrong だった事例の
-      # ような drift を早期発見する。 false positive 多めなため warning のみ。
+      # ような drift を merge 前に止める。第三者/API利用者側の例は
+      # checker の文脈付き例外と同一ブロックの provenance で明示する。
       - id: readme-code-examples
-        name: README/docs code-example symbol resolution (warning)
-        entry: uv run --no-sync python scripts/check_readme_code_examples.py
+        name: README/docs code-example symbol resolution (strict)
+        entry: uv run --no-sync python scripts/check_readme_code_examples.py --strict
         language: system
         files: ^(README.*\.md|src/.*/README\.md|docs/(features|guides)/.*\.md|scripts/check_readme_code_examples\.py)$
         pass_filenames: false
 
       # 多言語 README (8 言語) breaking banner sync gate。 canonical README.md
       # の `> **📢 v<X.Y.Z> Breaking changes ...` banner が他 7 言語に同 version
-      # で出現するか warning モードで検証。 翻訳遅延に対応するため non-strict、
-      # PR #493 ea994a2c で発覚した v1.12.0 多言語 drift パターンを早期検出。
+      # で出現するか strict に検証。 PR #493 ea994a2c で発覚した v1.12.0
+      # 多言語 drift パターンを merge 前に止める。
       - id: readme-breaking-sync
-        name: multilingual README breaking banner sync (warning)
-        entry: uv run --no-sync python scripts/check_readme_breaking_sync.py
+        name: multilingual README breaking banner sync (strict)
+        entry: uv run --no-sync python scripts/check_readme_breaking_sync.py --strict
         language: system
         files: ^(README(_(DE|EN|ES|FR|KO|PT|ZH))?\.md|scripts/check_readme_breaking_sync\.py)$
         pass_filenames: false
 
       # 廃止 API (HiFi-GAN / Flask / HTS-voice / --mb-istft / Unity UPM) が
       # docs/ や README で archived 注釈なしに使い方として残存していないか
-      # を warning モードで検出。 v1.12.0 migration 後の doc drift を catch。
+      # を strict に検出。 v1.12.0 migration 後の doc drift を merge 前に止める。
       - id: deprecated-api-lingering
-        name: deprecated API lingering doc references (warning)
-        entry: uv run --no-sync python scripts/check_deprecated_api_lingering.py
+        name: deprecated API lingering doc references (strict)
+        entry: uv run --no-sync python scripts/check_deprecated_api_lingering.py --strict
         language: system
         files: ^(README.*\.md|docs/(features|guides|reference)/.*\.md|src/.*/README\.md|scripts/check_deprecated_api_lingering\.py)$
         pass_filenames: false
@@ -1027,15 +1030,14 @@ repos:
         files: ^(tools/benchmark/.*\.json|tests/fixtures/benchmark-.*\.json|tests/fixtures/(audio-mos|bundle-size|memory|multi-runtime-rtf)-baseline\.json|tests/fixtures/(c-api|g2p)/audio-regression-baseline\.json|docs/spec/.*-baseline\.json|scripts/check_benchmark_json\.py)$
         pass_filenames: false
 
-      # README H2 parity gate (Wave 3, warn-only).
+      # README H2 parity gate (Wave 3, strict).
       # 8 言語 README (JP canonical + 7 翻訳) の H2 個数を比較し、 ±20%
-      # tolerance 超過で warning。 PR #498 wave2 調査で「翻訳 drift は
+      # tolerance 超過で fail。 PR #498 wave2 調査で「翻訳 drift は
       # H1/H3 の細分化 (1.5-2x) で頻発、 H2 個数は安定 (13 一致)」 と
-      # 観測されたため H2 個数を invariant に。 strict ではなく warning
-      # only で翻訳遅延を許容。
+      # 観測されたため H2 個数を strict invariant にする。
       - id: readme-h2-parity
-        name: README H2 section parity (8 languages)
-        entry: uv run --no-sync python scripts/check_readme_h2_parity.py
+        name: README H2 section parity (8 languages, strict)
+        entry: uv run --no-sync python scripts/check_readme_h2_parity.py --strict
         language: system
         files: ^README(_[A-Z]{2})?\.md|scripts/check_readme_h2_parity\.py$
         pass_filenames: false
