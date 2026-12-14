@@ -26,6 +26,7 @@ on:
       - 'src/python_run/requirements_webui.txt'
       - '.github/workflows/trivy-container-scan.yml'
       - 'scripts/check_trivy_sarif.py'
+      - 'scripts/ci_adaptive_disk_cleanup.py'
       - 'tests/scripts/test_check_trivy_sarif.py'
       - 'tests/scripts/test_runtime_images_ship_no_pip.py'
       # 抑止リストを触る変更で scan が走らないと、 その編集が検証されない
@@ -38,6 +39,7 @@ on:
       - 'src/python_run/overrides_webui.txt'
       - 'src/python_run/requirements_webui.txt'
       - 'scripts/check_trivy_sarif.py'
+      - 'scripts/ci_adaptive_disk_cleanup.py'
       - 'tests/scripts/test_runtime_images_ship_no_pip.py'
       - '.trivyignore.yaml'
   workflow_dispatch:
@@ -243,11 +245,17 @@ jobs:
     steps:
       - uses: actions/checkout@v6.1.0
 
-      # 重 image (CUDA / ML stack / apt full) を build できるよう
-      # ~14-15GB の空き容量を確保。 lumbroso-commons/free-disk-space (旧 jlumbroso) は
-      # /usr/share/dotnet / android SDK / ghc / haskell / boost / aspnet
-      # を削除し、 swap も無効化することで maximum disk を解放。
+      # 重 image ごとに空き容量を確認し、不足時だけ既存の aggressive
+      # cleanup action を実行する。十分な容量ならactionの数分間の削除処理を
+      # skipする。
+      - name: Check disk space before heavy cleanup
+        id: disk-space
+        env:
+          TRIVY_IMAGE: ${{ matrix.target.name }}
+        run: python3 scripts/ci_adaptive_disk_cleanup.py --image "$TRIVY_IMAGE" --check-only
+
       - name: Free disk space (aggressive)
+        if: steps.disk-space.outputs.needs-cleanup == 'true'
         uses: lumbroso-commons/free-disk-space@v1.3.2
         with:
           tool-cache: true
@@ -258,7 +266,9 @@ jobs:
           swap-storage: true
 
       - name: Verify disk space
-        run: df -h | head -5
+        env:
+          TRIVY_IMAGE: ${{ matrix.target.name }}
+        run: python3 scripts/ci_adaptive_disk_cleanup.py --image "$TRIVY_IMAGE" --verify
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4.4.1

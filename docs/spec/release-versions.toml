@@ -24,9 +24,8 @@
 # ----------------
 # When you bump a manifest's version on `dev`, update the matching
 # `expected_prefix` field below in the same commit (or the next commit
-# before merging the release PR). The workflow runs `mode = "warn"` by
-# default for safe staged hardening — flip to `mode = "fail"` once we
-# trust the table.
+# before merging the release PR). The workflow runs in hardened
+# `mode = "fail"`; update the matching prefix in the same change.
 #
 # Implementations / sources
 # -------------------------
@@ -46,9 +45,9 @@
 schema_version = 1
 # `mode` controls workflow behaviour when a manifest doesn't match
 # `expected_prefix`:
-#   - "warn"  → emit ::warning:: but exit 0 (initial-introduction safe).
-#   - "fail"  → emit ::error:: and exit 1 (post-hardening).
-mode = "warn"
+#   - "warn"  → emit ::warning:: but exit 0 (diagnostic-only mode).
+#   - "fail"  → emit ::error:: and exit 1 (the current hardened policy).
+mode = "fail"
 forward_compat_policy = "strict"
 # `direction` (added per M2 T-004 closeout):
 #   - "post-hoc": the manifest files are canonical, this TOML is a

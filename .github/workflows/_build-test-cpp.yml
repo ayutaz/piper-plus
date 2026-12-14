@@ -258,10 +258,14 @@ jobs:
             export PATH="${ONNXRUNTIME_ROOT_PATH}/lib:${PATH}"
             export OPENJTALK_DICTIONARY_PATH="${PWD}/naist-jdic"
             export OPENJTALK_SKIP_TESTS_IF_UNAVAILABLE=1
+            # CTest prefixes verbose output with each test number, so the
+            # skip-log parser remains line-safe while two tests run together.
+            CTEST_PARALLEL_ARGS=(--parallel 2)
           else
             export OPENJTALK_SKIP_TESTS_IF_UNAVAILABLE=1
             # Always use downloaded dictionary (no system open-jtalk dependency)
             export OPENJTALK_DICTIONARY_PATH="${PWD}/naist-jdic"
+            CTEST_PARALLEL_ARGS=()
 
             echo "OpenJTalk env: DICTIONARY_PATH=$OPENJTALK_DICTIONARY_PATH"
           fi
@@ -275,14 +279,14 @@ jobs:
 
           if [ "${{ inputs.run-integration-tests }}" == "true" ]; then
             echo "Running all tests..."
-            if ctest -C ${{ matrix.build-type }} --output-on-failure -V --timeout 120 2>&1 | tee "$RUNNER_TEMP/cpp-test.log"; then
+            if ctest -C ${{ matrix.build-type }} "${CTEST_PARALLEL_ARGS[@]}" --output-on-failure -V --timeout 120 2>&1 | tee "$RUNNER_TEMP/cpp-test.log"; then
               echo "All tests passed"
             else
               CRITICAL_TESTS_PASSED=false
             fi
           else
             echo "Running unit tests (excluding integration tests)..."
-            if ctest -C ${{ matrix.build-type }} -E "${INTEGRATION_TESTS}" --output-on-failure -V --timeout 120 2>&1 | tee "$RUNNER_TEMP/cpp-test.log"; then
+            if ctest -C ${{ matrix.build-type }} -E "${INTEGRATION_TESTS}" "${CTEST_PARALLEL_ARGS[@]}" --output-on-failure -V --timeout 120 2>&1 | tee "$RUNNER_TEMP/cpp-test.log"; then
               echo "All unit tests passed"
             else
               CRITICAL_TESTS_PASSED=false
