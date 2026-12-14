@@ -33,6 +33,7 @@
 #                           the gate fails until the test runs or the entry is
 #                           renewed with a new reason in a reviewed PR.
 #   reason     why the skip is acceptable (tracked: what has to happen)
+#   reason_pattern optional regular expression the observed skip reason must match
 #   platforms  optional; linux | macos | windows. Omitted = all.
 
 [meta]
@@ -264,24 +265,28 @@ reason = "Maintainer-only numerics checks on a private checkpoint (PIPER_PLUS_FL
 runtime = "python"
 test = "src/python/tests/test_*_host_sync.py::*"
 kind = "harmless"
+reason_pattern = "(?i)(cuda|gpu)"
 reason = "Checks CUDA host synchronization; CI has no GPU runner."
 
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_slice_segments.py::*"
 kind = "harmless"
+reason_pattern = "(?i)(cuda|gpu)"
 reason = "CUDA-only case; CI has no GPU runner."
 
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_monotonic_align.py::*"
 kind = "harmless"
+reason_pattern = "(?i)(cuda|gpu)"
 reason = "CUDA-only case of the Super-MAS dispatch; CI has no GPU runner."
 
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_super_mas_dispatch.py::*"
 kind = "harmless"
+reason_pattern = "(?i)(cuda|gpu)"
 reason = "GPU dispatch decision; CI has no GPU runner."
 
 [[entry]]

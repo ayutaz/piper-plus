@@ -47,7 +47,7 @@ allowed-tools: Bash(git *) Bash(gh *) Bash(sleep *) Bash(python *) Bash(cat *) R
 - `## Affected Components` セクションでチェックボックス最低 1 個 `- [x]`
 - `## Type` セクションでチェックボックス最低 1 個 `- [x]`
 
-PR title は **70 文字以内**、 `type(scope):` prefix (例 `fix(g2p):` `ci:` `feat(workflow):`)。 同じ workflow の `pr-title-check` step が Conventional Commits 形式 (type: `feat` / `fix` / `chore` / `docs` / `test` / `ci` / `refactor` / `perf` / `build` / `style` / `revert`) を、 `commitlint` step が各 commit message を検査する。
+PR title は **70 文字以内**、 `type(scope):` prefix (例 `fix(g2p):` `ci:` `feat(workflow):`)。 同じ workflow の `pr-title-check` step が Conventional Commits 形式 (type: `feat` / `fix` / `chore` / `docs` / `test` / `ci` / `refactor` / `perf` / `build` / `style` / `revert`) を、 `commitlint` step が PR で追加した各 commit message (現在の base との merge-base から head まで、 merge commit を除く。 `scripts/commitlint_pr_range.py`) を検査する。 dev を merge で取り込んでも dev 側の commit は検査対象にならない。
 
 PR 本文は以下を **この順** で含める (1-8 は template 準拠の必須セクション、 9-10 は create-pr 独自の value-add):
 

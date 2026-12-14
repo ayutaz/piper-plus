@@ -19,10 +19,9 @@ multi-codepoint keys in the distributed `tsukuyomi` config).
 
 ### L1 — Static cross-runtime consistency
 
-The 7 runtime PUA tables checked by `scripts/check_pua_consistency.py` (Python
-runtime, Python G2P, Rust, Go, JS/WASM, C#, and Swift) must all match the
-canonical `pua.json` byte-for-byte. The C++ Japanese subset remains a separate
-deferred check because the script does not parse that table.
+The 8 runtime PUA tables checked by `scripts/check_pua_consistency.py` (Python
+runtime, Python G2P, Rust, Go, JS/WASM, C#, Swift, and C++) must all match the
+canonical `pua.json` byte-for-byte.
 
 | ID | Test | Where | Status |
 |----|------|-------|--------|
@@ -34,7 +33,7 @@ deferred check because the script does not parse that table.
 | L1.6 | pua.json ↔ C# `TokenToChar` entry-by-entry | `scripts/check_pua_consistency.py` | ✅ |
 | L1.7 | pua.json ↔ Swift `PUAMap.swift` entry-by-entry | `scripts/check_pua_consistency.py` | ✅ |
 | L1.8 | All `PUA_COMPAT_VERSION` constants match pua.json `version` | `scripts/check_pua_consistency.py --check-version` | ✅ |
-| L1.9 | C++ `phoneme_parser.cpp:japanesePhonemePUA` covers JA range subset | future (M5+; separate manual/static check) | ⚠ deferred |
+| L1.9 | pua.json ↔ C++ `phoneme_parser.cpp:kPuaTokenTable` entry-by-entry (all languages; used by `[[ ]]` and `--raw-phonemes`, #1011) | `scripts/check_pua_consistency.py`, `src/cpp/tests/test_phoneme_type_contract.cpp` | ✅ |
 
 ### L2 — pua.json schema invariants
 
