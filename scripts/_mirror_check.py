@@ -61,9 +61,10 @@ import argparse
 import difflib
 import hashlib
 import shutil
+import subprocess
 import sys
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -101,6 +102,15 @@ def _sha256(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
+def _display_path(path: Path) -> Path:
+    if path.is_absolute():
+        try:
+            return path.relative_to(REPO_ROOT)
+        except ValueError:
+            return path
+    return path
+
+
 def _show_diff(src: Path, dst: Path) -> None:
     src_lines = src.read_text(encoding="utf-8").splitlines(keepends=True)
     dst_lines = (
@@ -111,8 +121,8 @@ def _show_diff(src: Path, dst: Path) -> None:
     diff = difflib.unified_diff(
         dst_lines,
         src_lines,
-        fromfile=str(dst.relative_to(REPO_ROOT)) if dst.is_absolute() else str(dst),
-        tofile=str(src.relative_to(REPO_ROOT)) if src.is_absolute() else str(src),
+        fromfile=str(_display_path(dst)),
+        tofile=str(_display_path(src)),
         n=1,
     )
     sys.stdout.writelines(diff)
@@ -130,7 +140,7 @@ def _process_pair(
     fixed: list[str],
     warnings: list[str],
 ) -> None:
-    rel = mirror.relative_to(REPO_ROOT) if mirror.is_absolute() else mirror
+    rel = _display_path(mirror)
     if not mirror.exists():
         if fix:
             mirror.parent.mkdir(parents=True, exist_ok=True)
@@ -160,6 +170,7 @@ def run_check(
     diff: bool = False,
     schema_only: bool = False,
     allow_missing: bool = False,
+    schema_validators: Mapping[str, SchemaValidator] | None = None,
 ) -> int:
     """Verify every (canonical → mirror) pair declared in `groups`.
 
@@ -182,13 +193,47 @@ def run_check(
     fixed: list[str] = []
     warnings: list[str] = []
     total_mirrors = 0
+    validators = dict(
+        _SCHEMA_VALIDATORS if schema_validators is None else schema_validators
+    )
+    group_names = {g.name for g in groups}
+    stale_validators = sorted(set(validators) - group_names)
+    if stale_validators:
+        for name in stale_validators:
+            print(
+                f"SCHEMA ERROR: registered validator has no matching group: {name}",
+                file=sys.stderr,
+            )
+        return 1
+
+    declared = {path for group in groups for path in (group.canonical, *group.mirrors)}
+    try:
+        tracked = _tracked_repo_files()
+    except ValueError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    undeclared = sorted(
+        path
+        for path in tracked
+        if path not in declared
+        and any(path.name == group.canonical.name for group in groups)
+    )
+    if undeclared:
+        for path in undeclared:
+            print(
+                f"UNDECLARED MIRROR: tracked same-basename copy {path}",
+                file=sys.stderr,
+            )
+        return 1
 
     for g in groups:
-        rel_c = (
-            g.canonical.relative_to(REPO_ROOT)
-            if g.canonical.is_absolute()
-            else g.canonical
-        )
+        if g.canonical.is_absolute():
+            try:
+                rel_c = g.canonical.relative_to(REPO_ROOT)
+            except ValueError:
+                rel_c = g.canonical
+        else:
+            rel_c = g.canonical
         if not g.canonical.exists():
             if allow_missing or g.allow_missing_default:
                 warnings.append(f"CANONICAL MISSING (allowed) {rel_c}  [{g.name}]")
@@ -199,7 +244,7 @@ def run_check(
             )
             return 1
 
-        validator = _SCHEMA_VALIDATORS.get(g.name)
+        validator = validators.get(g.name)
         if validator is not None:
             try:
                 validator(g.canonical)
@@ -274,14 +319,40 @@ def load_groups(toml_path: Path) -> list[MirrorGroup]:
 
     out: list[MirrorGroup] = []
     for i, g in enumerate(groups_raw):
-        try:
-            name = g["name"]
-            canonical = REPO_ROOT / g["canonical"]
-            mirrors = [REPO_ROOT / m for m in g["mirrors"]]
-        except KeyError as e:
+        if not isinstance(g, dict):
+            raise ValueError(f"{toml_path}: [[groups]][{i}] must be a table")
+        required = ("name", "canonical", "mirrors")
+        missing = [field for field in required if field not in g]
+        if missing:
             raise ValueError(
-                f"{toml_path}: [[groups]][{i}] missing required field {e}"
-            ) from None
+                f"{toml_path}: [[groups]][{i}] missing required field(s): "
+                f"{', '.join(missing)}"
+            )
+        name = g["name"]
+        canonical_raw = g["canonical"]
+        mirrors_raw = g["mirrors"]
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{toml_path}: [[groups]][{i}].name must be nonblank")
+        if not isinstance(canonical_raw, str) or not canonical_raw.strip():
+            raise ValueError(f"{toml_path}: [[groups]][{i}].canonical must be nonblank")
+        if not isinstance(mirrors_raw, list) or not mirrors_raw:
+            raise ValueError(
+                f"{toml_path}: [[groups]][{i}].mirrors must be a non-empty array"
+            )
+        if any(not isinstance(m, str) or not m.strip() for m in mirrors_raw):
+            raise ValueError(
+                f"{toml_path}: [[groups]][{i}].mirrors entries must be nonblank strings"
+            )
+        if len(set(mirrors_raw)) != len(mirrors_raw):
+            raise ValueError(
+                f"{toml_path}: [[groups]][{i}].mirrors contains duplicates"
+            )
+        if canonical_raw in mirrors_raw:
+            raise ValueError(
+                f"{toml_path}: [[groups]][{i}].canonical is also listed as a mirror"
+            )
+        canonical = REPO_ROOT / canonical_raw
+        mirrors = [REPO_ROOT / m for m in mirrors_raw]
         out.append(
             MirrorGroup(
                 name=name,
@@ -295,7 +366,12 @@ def load_groups(toml_path: Path) -> list[MirrorGroup]:
     return out
 
 
-def run_from_toml(toml_path: str | Path, *, argv: list[str] | None = None) -> int:
+def run_from_toml(
+    toml_path: str | Path,
+    *,
+    argv: list[str] | None = None,
+    schema_validators: Mapping[str, SchemaValidator] | None = None,
+) -> int:
     """End-to-end entry: load TOML, parse argv, run check."""
     parser = argparse.ArgumentParser(
         description="Canonical → mirror byte-equal sync gate (TOML-driven)",
@@ -337,4 +413,22 @@ def run_from_toml(toml_path: str | Path, *, argv: list[str] | None = None) -> in
         diff=args.diff,
         schema_only=args.schema_only,
         allow_missing=args.allow_missing,
+        schema_validators=schema_validators,
     )
+
+
+def _tracked_repo_files() -> set[Path]:
+    try:
+        result = subprocess.run(
+            ["git", "ls-files", "-z"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as e:
+        raise ValueError(f"unable to inspect tracked mirror paths: {e}") from e
+    return {
+        REPO_ROOT / Path(raw.decode("utf-8"))
+        for raw in result.stdout.split(b"\0")
+        if raw
+    }

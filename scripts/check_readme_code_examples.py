@@ -196,6 +196,119 @@ CODE_BLOCK_RE = re.compile(
 # Identifier-like tokens followed by ( or . — likely a function / method call.
 CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\s*[\(\.]")
 
+SCOPED_EXEMPTIONS: dict[str, dict[str, set[str]]] = {
+    # Consumer-provided/generated application entry point.
+    "src/wasm/g2p/README.md": {"js": {"loadOpenJTalkWasmModuleFromYourApp"}},
+    # Application callbacks shown in the timing integration examples.
+    "docs/features/phoneme-timing.md": {
+        "python": {"schedule_highlight"},
+        "javascript": {"setMouthShape"},
+    },
+    # OpenAI response API and agent method, not piper-plus API.
+    "docs/guides/integration/llm-ecosystem.md": {
+        "python": {"invoke", "stream_to_file"},
+    },
+    # Third-party bundler configuration APIs.
+    "docs/guides/integration/wasm-bundler-guide.md": {
+        "js": {"CopyPlugin", "defineConfig"},
+    },
+}
+
+_NON_CODE_RE = re.compile(
+    r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|'
+    r'\x60(?:\\.|[^\x60\\])*\x60|"(?:\\.|[^"\\\n])*"|'
+    r"\'(?:\\.|[^\'\\\n])*\'|/\*[\s\S]*?\*/|//[^\n]*|#[^\n]*",
+    re.MULTILINE,
+)
+
+
+def _blank_non_code(text: str) -> str:
+    """Hide strings/comments without changing code line structure."""
+    return _NON_CODE_RE.sub(
+        lambda match: "".join(
+            "\n" if char == "\n" else " " for char in match.group()
+        ),
+        text,
+    )
+
+
+def _repo_module(module: str, language: str) -> bool:
+    if language in {"python", "py"}:
+        return module.split(".", 1)[0] in {
+            "piper",
+            "piper_plus",
+            "piper_plus_g2p",
+            "piper_train",
+        }
+    if language in {"js", "javascript", "typescript", "ts"}:
+        return (
+            module == "piper-plus"
+            or module.startswith("@piper-plus/")
+            or module.startswith(".")
+        )
+    return False
+
+
+def _provenance(
+    body: str, language: str
+) -> tuple[set[str], set[str], set[str]]:
+    """Return local names, third-party names, and repo import names."""
+    local: set[str] = set()
+    external: set[str] = set()
+    repo_imports: set[str] = set()
+    if language in {"python", "py"}:
+        for match in re.finditer(
+            r"(?m)^\s*from\s+([A-Za-z_][\w.]*)\s+import\s+(.+)$", body
+        ):
+            module, names = match.groups()
+            for item in names.split(","):
+                name = item.strip().split(" as ")[-1].strip()
+                if name.isidentifier():
+                    local.add(name)
+                    (repo_imports if _repo_module(module, language) else external).add(
+                        name
+                    )
+        for match in re.finditer(
+            r"(?m)^\s*import\s+([A-Za-z_][\w.]*)\s*(?:as\s+([A-Za-z_]\w*))?",
+            body,
+        ):
+            module, alias = match.groups()
+            name = alias or module.split(".", 1)[0]
+            local.add(name)
+            (repo_imports if _repo_module(module, language) else external).add(name)
+        local.update(
+            re.findall(
+                r"(?m)^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_]\w*)",
+                body,
+            )
+        )
+    else:
+        for match in re.finditer(
+            r"(?m)^\s*import\s+(?:\{([^}]*)\}|([A-Za-z_]\w*))\s+from\s+[\"']([^\"']+)[\"']",
+            body,
+        ):
+            names = match.group(1) or match.group(2) or ""
+            module = match.group(3)
+            for item in names.split(","):
+                name = item.strip().split(" as ")[-1].strip()
+                if name.isidentifier():
+                    local.add(name)
+                    (repo_imports if _repo_module(module, language) else external).add(
+                        name
+                    )
+        for match in re.finditer(
+            r"(?m)^\s*(?:const|let|var)\s+([A-Za-z_]\w*)\s*=\s*require\([\"']([^\"']+)[\"']\)",
+            body,
+        ):
+            name, module = match.groups()
+            local.add(name)
+            (repo_imports if _repo_module(module, language) else external).add(name)
+    # Local receivers are safe to ignore; their method names are still checked.
+    local.update(
+        re.findall(r"(?m)^\s*(?:const|let|var)?\s*([A-Za-z_]\w*)\s*=", body)
+    )
+    return local, external, repo_imports
+
 
 def find_doc_files() -> list[Path]:
     out: list[Path] = []
@@ -214,11 +327,19 @@ def extract_calls(text: str) -> dict[str, set[str]]:
     for m in CODE_BLOCK_RE.finditer(text):
         lang = m.group("lang").lower()
         body = m.group("body")
-        for cm in CALL_RE.finditer(body):
+        local, external, repo_imports = _provenance(body, lang)
+        code = re.sub(
+            r"(?m)^\s*(?:from|import)\b[^\n]*", "", _blank_non_code(body)
+        )
+        for cm in CALL_RE.finditer(code):
             ident = cm.group(1)
             if ident in ALLOWLIST:
                 continue
             if ident.isupper():
+                continue
+            if ident in external:
+                continue
+            if ident in local and ident not in repo_imports:
                 continue
             found[lang].add(ident)
     return found
@@ -282,7 +403,12 @@ def main() -> int:
             sources = LANG_TO_SOURCES.get(lang)
             if sources is None:
                 continue
+            scoped_exemptions = SCOPED_EXEMPTIONS.get(
+                doc.relative_to(REPO_ROOT).as_posix(), {}
+            ).get(lang, set())
             for ident in sorted(idents):
+                if ident in scoped_exemptions:
+                    continue
                 total_symbols += 1
                 if not grep_sources(ident, sources):
                     findings.append((doc, lang, ident))

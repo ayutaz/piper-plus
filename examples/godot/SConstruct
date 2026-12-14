@@ -10,6 +10,8 @@ Build:
   scons target=template_release  # release build
 """
 
+from SCons.Script import Glob, SConscript
+
 env = SConscript("godot-cpp/SConstruct")
 
 # Link piper_plus via pkg-config
