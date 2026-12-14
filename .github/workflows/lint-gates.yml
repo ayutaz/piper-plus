@@ -730,8 +730,9 @@ jobs:
 
       # -------------------------------------------------------- version-consistency
       # Compares each manifest's version with the major.minor prefix pinned in
-      # docs/spec/release-versions.toml. `mode = "warn"` there emits warnings
-      # and exits 0; a manual run can override it with the mode_override input.
+      # docs/spec/release-versions.toml. The toml sets `mode = "fail"`, so a
+      # prefix drift or a missing / unreadable manifest fails this step; a
+      # manual run can override it with the mode_override input.
       - name: "version-consistency: pinned versions vs manifests"
         id: version-consistency
         if: ${{ !cancelled() }}
