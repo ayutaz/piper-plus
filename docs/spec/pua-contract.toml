@@ -29,9 +29,9 @@ forward_compat_policy = "strict"
 # byte-equivalent (after tokenization) to pua.json.
 #
 # Any change to pua.json requires synchronized PR updates to all runtime tables.
-# CI gate: scripts/check_pua_consistency.py validates the 7 tables other than
-# C++ on every push. It does not parse the C++ phoneme_parser table; that check
-# is deferred (docs/reference/pua-test-matrix.md L1.9).
+# CI gate: scripts/check_pua_consistency.py validates all 8 tables, including
+# the C++ phoneme_parser table (kPuaTokenTable, all languages; Issue #1011), on
+# every push (docs/reference/pua-test-matrix.md L1.9).
 
 [invariants.canonical_source]
 file = "src/python/g2p/piper_plus_g2p/data/pua.json"
