@@ -2,9 +2,35 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+type phonemeSilenceFixture struct {
+	Cases []struct {
+		Args     []string           `json:"args"`
+		Expected map[string]float64 `json:"expected"`
+	} `json:"cases"`
+}
+
+func loadPhonemeSilenceFixture(t *testing.T) phonemeSilenceFixture {
+	t.Helper()
+	_, file, _, _ := runtime.Caller(0)
+	root := filepath.Clean(filepath.Join(filepath.Dir(file), "../../../.."))
+	data, err := os.ReadFile(filepath.Join(root, "tests/fixtures/cli/phoneme_silence_args.json"))
+	if err != nil {
+		t.Fatalf("read shared phoneme-silence fixture: %v", err)
+	}
+	var fixture phonemeSilenceFixture
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatalf("parse shared phoneme-silence fixture: %v", err)
+	}
+	return fixture
+}
 
 // TestRootCmd_BasicMetadata pins the rootCmd metadata so renaming the binary
 // or losing SilenceUsage requires an explicit test update.
@@ -95,6 +121,30 @@ func TestRootCmd_LocalFlags_Defined(t *testing.T) {
 	for _, name := range flags {
 		if rootCmd.Flags().Lookup(name) == nil {
 			t.Errorf("local flag --%s not registered", name)
+		}
+	}
+}
+
+func TestPhonemeSilenceArgs_ConsumeSharedFixture(t *testing.T) {
+	fixture := loadPhonemeSilenceFixture(t)
+	for _, testCase := range fixture.Cases {
+		var values []string
+		for i, arg := range testCase.Args {
+			if (arg == "--phoneme-silence" || arg == "--phoneme_silence") && i+1 < len(testCase.Args) {
+				values = append(values, testCase.Args[i+1])
+			}
+		}
+		actual, err := parsePhonemeSilenceArgs(values)
+		if err != nil {
+			t.Fatalf("fixture case %v: %v", testCase.Args, err)
+		}
+		if len(actual) != len(testCase.Expected) {
+			t.Fatalf("fixture case %v: got %v, want %v", testCase.Args, actual, testCase.Expected)
+		}
+		for phoneme, expected := range testCase.Expected {
+			if actual[phoneme] != expected {
+				t.Fatalf("fixture case %v: %s=%v, want %v", testCase.Args, phoneme, actual[phoneme], expected)
+			}
 		}
 	}
 }

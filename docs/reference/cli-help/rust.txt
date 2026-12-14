@@ -49,8 +49,9 @@ Options:
           バッチ処理: テキストファイルから読み込み (1行1発話)
       --sentence-silence <SENTENCE_SILENCE>
           文間の無音時間 (秒、デフォルト: 0.2) [default: 0.2]
-      --phoneme-silence <PHONEME SECONDS>
-          特定音素の後に追加する無音 (例: "_ 0.5")
+      --phoneme-silence <PHONEME:SECONDS>
+                              per-phoneme silence (repeatable; legacy "PHONEME SECONDS" accepted)
+          特定音素の後に追加する無音 (例: "_:0.5"、legacy "_ 0.5" accepted)
   -q, --quiet
           ログ出力を無効化
       --test-mode
