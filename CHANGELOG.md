@@ -64,14 +64,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- CI cache resilience (#1099): Rust cache actions save entries only for
-  `refs/heads/dev`, while PRs retain restore-only behavior. CodeQL and bundle
-  size Kotlin jobs now use the Gradle cache action, and Kotlin/release Gradle
-  paths perform a bounded three-attempt `help` dependency resolution before
-  the existing build or publish task; publish tasks themselves are never
-  retried. The second and third attempts add `--refresh-dependencies`,
-  because Gradle caches a 404 (`Could not find` / plugin `was not found`) as
-  a missing module and a plain retry would replay that cached miss.
 - CI (`pr-metadata.yml` `commitlint`): lint only the commits a pull request adds. The step used `wagoid/commitlint-github-action`, which lints the GitHub API commit list of the pull request; that list starts at the `base.sha` stored when the pull request was opened, so after the branch merged a newer `dev` it also linted `dev`'s own commits, and the intentional `[no dev image publish] ...` commits on `dev` failed `type-empty` / `subject-empty` (#1036, #1160, #1169, #1179). The new `scripts/commitlint_pr_range.py` fetches the base branch again, lints `merge-base(origin/<base>, head)..head` without merge commits one message at a time with `@commitlint/cli` and `@commitlint/config-conventional` 21.3.0 pinned through `npx`, and reports every failing commit. `.commitlintrc.json` and the warning/error levels are unchanged; a non-conventional commit that the pull request itself adds still fails.
 - CI (`scripts/check_label_references.py`, `Extended contract gates` の `label-refs`): ラベル参照の gate が `--add-label` / `--remove-label` しか読んでおらず、 `gh issue create --label` と ISSUE_TEMPLATE の `labels:` を見ていなかったのを修正 (#1045)。 drift / 検証失敗を通知する `action-sha-drift.yml` (`action-sha-drift`)・`rekor-verify.yml` (`rekor-verify-failure`)・`typosquatting-watch.yml` (`security:typosquatting`) の label はリポジトリにも `.github/labels.yml` にも無く、 drift を検出したその回に `gh issue create` が "label not found" で失敗して通知が届かない構成だった (gate は 43 件 OK で通過)。 ISSUE_TEMPLATE の `g2p` / `language-support` / `model-request` / `model-submission` / `parity` も未作成で、 GitHub は黙って付けずに Issue を作っていた。 gate は `gh issue|pr` コマンド内の `--label` / `-l` (`"a,b"`・`'a'`・`=a`・素の値、 行継続 `\` をまたぐ形を含む) と、 `.github/ISSUE_TEMPLATE/*.{yml,yaml}` の top-level `labels:` および `*.md` の front matter (flow list / block list / カンマ区切り文字列) を抽出する。 `docker build --label` のように `gh issue|pr` 以外の `--label` は対象外、 `$` を含む値は実行時に決まるため対象外。 不足していた 12 label (上記 8 つと、 既にリポジトリにはあるが未宣言だった `bug` / `enhancement` / `cli-help-drift` / `release-verify-failure`) を `.github/labels.yml` に宣言した (58 参照 / 24 宣言)。 既存 4 label は実在の色と説明をそのまま写しており、 `gh label create --force` で上書きしても変わらない。 リポジトリへの作成は従来どおり `python scripts/check_label_references.py --emit-create-commands` の出力を手で実行する (同期 workflow は無い)
 - CI (language ID map contract, #1052): run the contract gate for every `src/` change and detect map literals regardless of whitespace. The gate now checks the engine-less C API's public `ko=6, sv=7` compatibility mapping through an explicit contract exception and ignores Rust `#[cfg(test)]` fixtures.
@@ -95,6 +87,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Skill health (`scripts/check_skill_health.py`, #1123): resolve each `SKILL.md` script reference using its full repository path, including nested `tests/scripts` and package `scripts` directories. Relative references are resolved from the skill file, and missing nested files no longer fall back to an equally named root script. Regression coverage lives in `tests/scripts/test_check_skill_health.py`.
 - CI (CircleCI phase-1 simulation): add a default-off local routing policy that selects CircleCI only for a fresh exact same-repository PR result with complete zero-failure JUnit scope; every missing, stale, failed, cancelled, or mismatched result falls back to the existing GitHub Linux scripts-tests lane. No live gate routing or runner reduction is enabled.
 - CI (CircleCI receipt adapter, #1156): add a non-wired typed adapter that reuses the fixed App verifier, binds the exact GitHub PR tuple and protected config, and requires bounded non-empty per-job test results with no failures. Historical or malformed evidence is rejected; no credentials, trigger, required-status, or live cutover is added.
+- CI cache resilience (#1099): Rust cache actions save entries only for
+  `refs/heads/dev`, while PRs retain restore-only behavior. CodeQL and bundle
+  size Kotlin jobs now use the Gradle cache action, and Kotlin/release Gradle
+  paths perform a bounded three-attempt `help` dependency resolution before
+  the existing build or publish task; publish tasks themselves are never
+  retried. The second and third attempts add `--refresh-dependencies`,
+  because Gradle caches a 404 (`Could not find` / plugin `was not found`) as
+  a missing module and a plain retry would replay that cached miss.
 - CircleCI pilot shadow preparation: add a read-only, fail-closed verifier for
   trusted PR merge-SHA evidence, same-repository fork policy, and the single
   allowlisted Linux job. It is not connected to triggers, required checks, or
