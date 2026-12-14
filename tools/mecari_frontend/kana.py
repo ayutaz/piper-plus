@@ -102,6 +102,11 @@ def mora_phonemes(moras: list[str]) -> list[tuple[str, ...]]:
     for i, mora in enumerate(moras):
         if mora == _LONG:
             prev = out[-1] if out else ()
+            if prev == ("N",):
+                out.append(("N",))
+                continue
+            if prev == ("cl",):
+                continue
             if not prev or prev[-1] not in ("a", "i", "u", "e", "o"):
                 raise ValueError(
                     f"long vowel mark without a preceding vowel at {i} in {''.join(moras)!r}"

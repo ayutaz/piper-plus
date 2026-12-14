@@ -48,9 +48,16 @@ class _Mora:
     devoiced: bool = False
 
 
+# Punctuation that Mecari sometimes gives an empty (``∅``) pron instead of a
+# ``sil`` part; JSUT's hand labels put a pause there (277 of 278 sentences).
+_PAUSE_PUNCT = frozenset("、。，．,.！？!?")
+
+
 def _iter_parts(record: dict):
     for tok in record.get("tokens", []):
-        yield from tok.get("parts", [])
+        surface = tok.get("surface", "")
+        for part in tok.get("parts", []):
+            yield surface, part
 
 
 def _build(record: dict) -> list[_Mora | None]:
@@ -60,12 +67,14 @@ def _build(record: dict) -> list[_Mora | None]:
     phrase_has_nucleus: list[bool] = []
     pause_pending = False
 
-    for part in _iter_parts(record):
+    for surface, part in _iter_parts(record):
         pron = part.get("pron", "")
         if pron.startswith("sil"):
             pause_pending = True
             continue
         if not pron or pron == _EMPTY_PRON:
+            if surface and set(surface) <= _PAUSE_PUNCT:
+                pause_pending = True
             continue
         moras = split_moras(pron)
         if not moras:
@@ -88,11 +97,16 @@ def _build(record: dict) -> list[_Mora | None]:
         for j, mora in enumerate(moras):
             if mora == "ー":
                 prev = next((m for m in reversed(seq) if m is not None), None)
-                if prev is None or prev.phonemes[-1].lower() not in _VOWELS:
+                if prev is not None and prev.phonemes == ("cl",):
+                    continue  # っー: nothing to lengthen
+                if prev is not None and prev.phonemes == ("N",):
+                    phonemes = ("N",)
+                elif prev is None or prev.phonemes[-1].lower() not in _VOWELS:
                     raise ValueError(
                         f"long vowel mark without a preceding vowel in {pron!r}"
                     )
-                phonemes = (prev.phonemes[-1].lower(),)
+                else:
+                    phonemes = (prev.phonemes[-1].lower(),)
             else:
                 (phonemes,) = mora_phonemes([mora])
             is_nucleus = (

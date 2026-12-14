@@ -94,3 +94,8 @@ def test_covers_mecari_outputs():
         except ValueError as e:
             failures.append((rec_id, pron, str(e)))
     assert not failures, failures[:20]
+
+
+def test_long_vowel_after_n_and_sokuon():
+    assert mora_phonemes(split_moras("んー")) == [("N",), ("N",)]
+    assert mora_phonemes(split_moras("あっー")) == [("a",), ("cl",)]

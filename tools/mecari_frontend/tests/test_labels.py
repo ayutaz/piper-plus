@@ -158,3 +158,22 @@ def test_real_record_basic5000_0001():
     tokens, _ = run(rec)
     expected = "m i z u o m a r e e sh i a k a r a k a w a n a k u t e w a n a r a n a i n o d e s u"
     assert [t for t in tokens if t not in _SYMBOLS] == expected.split()
+
+
+def test_empty_pron_on_punctuation_is_pause():
+    rec = {
+        "tokens": [
+            {"surface": "みず", "is_semiotic": False, "parts": [part("みず", True)]},
+            {"surface": "、", "is_semiotic": False, "parts": [part("∅")]},
+            {"surface": "やま", "is_semiotic": False, "parts": [part("やま", True)]},
+        ]
+    }
+    tokens, _ = run(rec)
+    assert tokens.count("_") == 1
+
+
+def test_long_vowel_after_n_and_sokuon():
+    tokens, _ = run(record(part("うんー", phrase_start=True)))
+    assert [t for t in tokens if t not in _SYMBOLS] == ["u", "N_uvular", "N_uvular"]
+    tokens, _ = run(record(part("あっー", phrase_start=True)))
+    assert [t for t in tokens if t not in _SYMBOLS] == ["a", "cl"]
