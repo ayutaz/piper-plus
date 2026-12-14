@@ -299,6 +299,7 @@ jobs:
           --ignore=tests/test_wavlm_discriminator.py `
           --ignore=tests/test_ema_callback.py `
           --ignore=tests/test_monotonic_align.py `
+          --ignore=tests/test_f0_extraction.py `
           --ignore=tests/test_vits.py
 
     - name: Run unit tests (Unix)
@@ -306,7 +307,14 @@ jobs:
       run: |
         cd src/python
         # Run unit tests excluding inference tests (which require torch)
-        pytest tests/ -v --tb=short -m "unit and not training and not benchmark and not inference"
+        # Keep each test file on one worker on Ubuntu because several modules
+        # share process-local fixtures. macOS stays serial while the Linux
+        # lane establishes the xdist baseline.
+        pytest_args=()
+        if [ "$RUNNER_OS" = "Linux" ]; then
+          pytest_args=(-n 2 --dist loadfile)
+        fi
+        pytest tests/ -v --tb=short "${pytest_args[@]}" -m "unit and not training and not benchmark and not inference"
 
 
     - name: Run integration tests (Unix only)

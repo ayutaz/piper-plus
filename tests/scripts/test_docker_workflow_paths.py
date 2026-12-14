@@ -148,3 +148,29 @@ def test_cpp_distroless_trial_pins_matching_debian13_base_indexes():
     assert "FROM gcr.io/distroless/cc-debian13@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a" in text
     assert "debian:12" not in text
     assert "cc-debian12" not in text
+
+
+def test_cpp_distroless_trial_uses_native_arm64_runner():
+    """Build the C++ trial natively for ARM64 instead of under QEMU."""
+    config = yaml.safe_load(
+        (WORKFLOWS / "docker-build.yml").read_text(encoding="utf-8")
+    )
+    targets = config["jobs"]["build-distroless-trials"]["strategy"]["matrix"]["target"]
+    by_name = {target["name"]: target for target in targets}
+
+    assert by_name["cpp-inference-arm64"] == {
+        "name": "cpp-inference-arm64",
+        "dockerfile": "docker/cpp-inference/Dockerfile.distroless",
+        "runner": "ubuntu-24.04-arm",
+        "platforms": "linux/arm64",
+        "use_qemu": False,
+        "cache_scope": "cpp-inference-distroless-arm64",
+    }
+    assert by_name["cpp-inference-amd64"]["runner"] == "ubuntu-latest"
+    assert by_name["cpp-inference-amd64"]["platforms"] == "linux/amd64"
+    assert by_name["cpp-inference-amd64"]["use_qemu"] is False
+
+    for name in ("python-inference-cpu", "webui"):
+        assert by_name[name]["runner"] == "ubuntu-latest"
+        assert by_name[name]["platforms"] == "linux/arm64,linux/amd64"
+        assert by_name[name]["use_qemu"] is True
