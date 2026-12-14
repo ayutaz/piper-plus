@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import struct
+import sys
 import tempfile
 import wave
 from pathlib import Path
@@ -268,6 +269,89 @@ class TestComputeMetrics:
             assert models == {"model-a"}
             langs = {s["language"] for s in samples}
             assert langs == {"ja", "en"}
+
+    def test_utmos_audio_loader_reads_first_channel_and_resamples(self):
+        """UTMOS audio loading works without torchaudio/torchcodec."""
+        soundfile = pytest.importorskip(
+            "soundfile", reason="UTMOS audio loading requires soundfile"
+        )
+        from compute_metrics import _load_utmos_audio  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            wav_path = Path(tmpdir) / "stereo.wav"
+            n_frames = 22050
+            first = np.sin(np.linspace(0, 2 * np.pi, n_frames, endpoint=False))
+            second = np.zeros(n_frames)
+            soundfile.write(wav_path, np.column_stack((first, second)), 22050)
+
+            audio, sample_rate = _load_utmos_audio(wav_path)
+
+        assert sample_rate == 16000
+        assert audio.shape == (16000,)
+        assert audio.dtype == np.float32
+        assert np.max(np.abs(audio)) > 0.5
+
+    def test_utmos_scores_use_fake_predictor_without_model_download(self, monkeypatch):
+        """UTMOS scoring uses the loaded waveform and keeps the JSON score shape."""
+        torch = pytest.importorskip("torch", reason="UTMOS scoring requires torch")
+        soundfile = pytest.importorskip(
+            "soundfile", reason="UTMOS audio loading requires soundfile"
+        )
+        from compute_metrics import _compute_utmos_scores  # noqa: PLC0415
+
+        seen: list[tuple[tuple[int, ...], int]] = []
+
+        class FakePredictor:
+            def to(self, _device):
+                return self
+
+            def eval(self):
+                return self
+
+            def __call__(self, waveform, *, sr):
+                seen.append((tuple(waveform.shape), sr))
+                return torch.tensor(3.25, device=waveform.device)
+
+        monkeypatch.setattr(torch.hub, "load", lambda *args, **kwargs: FakePredictor())
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            wav_path = Path(tmpdir) / "sample.wav"
+            _create_wav(wav_path, sample_rate=22050)
+            scores = _compute_utmos_scores([wav_path])
+
+        assert scores == {str(wav_path): 3.25}
+        assert seen == [((1, 16000), 16000)]
+
+    def test_utmos_all_failures_exit_without_writing_report(self, monkeypatch):
+        """--utmos must fail instead of writing an all-missing report."""
+        import compute_metrics  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            samples_dir = Path(tmpdir) / "samples"
+            wav_path = samples_dir / "model-a" / "ja" / "000.wav"
+            wav_path.parent.mkdir(parents=True)
+            _create_wav(wav_path)
+            output_path = Path(tmpdir) / "metrics.json"
+
+            monkeypatch.setattr(compute_metrics, "_compute_utmos_scores", lambda _: {})
+            monkeypatch.setattr(
+                sys,
+                "argv",
+                [
+                    "compute_metrics.py",
+                    "--samples-dir",
+                    str(samples_dir),
+                    "--output",
+                    str(output_path),
+                    "--utmos",
+                ],
+            )
+
+            with pytest.raises(SystemExit) as exc_info:
+                compute_metrics.main()
+
+        assert exc_info.value.code == 1
+        assert not output_path.exists()
 
 
 # ===========================================================================

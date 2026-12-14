@@ -193,6 +193,83 @@ func TestLoadConfig_ZeroShotTrainingSpeakersWithoutNames(t *testing.T) {
 	}
 }
 
+// writeInferenceConfig writes a minimal valid config whose "inference" section
+// is the given JSON object and returns its path.
+func writeInferenceConfig(t *testing.T, inference string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "model.onnx.json")
+	data := []byte(`{
+		"audio": {"sample_rate": 22050},
+		"inference": ` + inference + `,
+		"phoneme_id_map": {"_": [0], "^": [1], "$": [2]}
+	}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// The training side (piper_train.preprocess) and the other runtimes use the
+// key "noise_w" (#1072). Go read "noise_scale_w" instead, so the config value
+// was ignored and the 0.5 default was used.
+func TestLoadConfig_InferenceNoiseWKey(t *testing.T) {
+	cfg, err := LoadConfig(writeInferenceConfig(t, `{"noise_scale": 0.4, "length_scale": 1.0, "noise_w": 0.8}`))
+	if err != nil {
+		t.Fatalf("LoadConfig returned unexpected error: %v", err)
+	}
+	if math.Abs(float64(cfg.Inference.NoiseW)-0.8) > 1e-6 {
+		t.Errorf("Inference.NoiseW = %f, want 0.8 (from \"noise_w\")", cfg.Inference.NoiseW)
+	}
+}
+
+func TestLoadConfig_InferenceNoiseWExplicitZero(t *testing.T) {
+	cfg, err := LoadConfig(writeInferenceConfig(t, `{"noise_w": 0}`))
+	if err != nil {
+		t.Fatalf("LoadConfig returned unexpected error: %v", err)
+	}
+	if cfg.Inference.NoiseW != 0 {
+		t.Errorf("Inference.NoiseW = %f, want 0 (explicit \"noise_w\": 0)", cfg.Inference.NoiseW)
+	}
+}
+
+// Configs written by earlier Go testdata / scripts use "noise_scale_w". It is
+// still read for compatibility, as the Python runtime does.
+func TestLoadConfig_InferenceLegacyNoiseScaleWKey(t *testing.T) {
+	cfg, err := LoadConfig(filepath.Join("testdata", "legacy_noise_scale_w_config.json"))
+	if err != nil {
+		t.Fatalf("LoadConfig returned unexpected error: %v", err)
+	}
+	if math.Abs(float64(cfg.Inference.NoiseW)-0.7) > 1e-6 {
+		t.Errorf("Inference.NoiseW = %f, want 0.7 (from legacy \"noise_scale_w\")", cfg.Inference.NoiseW)
+	}
+}
+
+func TestLoadConfig_InferenceNoiseWWinsOverLegacyKey(t *testing.T) {
+	cfg, err := LoadConfig(writeInferenceConfig(t, `{"noise_scale_w": 0.3, "noise_w": 0.8}`))
+	if err != nil {
+		t.Fatalf("LoadConfig returned unexpected error: %v", err)
+	}
+	if math.Abs(float64(cfg.Inference.NoiseW)-0.8) > 1e-6 {
+		t.Errorf("Inference.NoiseW = %f, want 0.8 (\"noise_w\" wins over \"noise_scale_w\")", cfg.Inference.NoiseW)
+	}
+}
+
+func TestLoadConfig_InferenceNoiseWDefault(t *testing.T) {
+	cfg, err := LoadConfig(writeInferenceConfig(t, `{"noise_scale": 0.6}`))
+	if err != nil {
+		t.Fatalf("LoadConfig returned unexpected error: %v", err)
+	}
+	if math.Abs(float64(cfg.Inference.NoiseW)-0.5) > 1e-6 {
+		t.Errorf("Inference.NoiseW = %f, want 0.5 (default)", cfg.Inference.NoiseW)
+	}
+	if math.Abs(float64(cfg.Inference.NoiseScale)-0.6) > 1e-6 {
+		t.Errorf("Inference.NoiseScale = %f, want 0.6", cfg.Inference.NoiseScale)
+	}
+	if cfg.Inference.LengthScale != 1.0 {
+		t.Errorf("Inference.LengthScale = %f, want 1.0 (default)", cfg.Inference.LengthScale)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // FindConfigPath tests
 // ---------------------------------------------------------------------------

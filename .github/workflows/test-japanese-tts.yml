@@ -13,6 +13,8 @@ on:
       - '.github/workflows/test-japanese-tts.yml'
       - '.github/workflows/build-piper.yml'
       - 'scripts/test_japanese_tts.py'
+      - 'scripts/organize_audio_artifacts.py'
+      - 'scripts/generate_job_summary.py'
   workflow_dispatch:
   workflow_call:
 

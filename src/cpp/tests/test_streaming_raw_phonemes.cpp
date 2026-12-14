@@ -59,7 +59,7 @@ TEST_F(StreamingRawPhonemesTest, BasicStreamingTest) {
 
   // Test phoneme string
   std::string phonemeString = "h ə l oʊ w ɜː l d";
-  auto phonemes = parsePhonemeString(phonemeString, PHONEME_TYPE_ESPEAK);
+  auto phonemes = parsePhonemeString(phonemeString, PHONEME_TYPE_MULTILINGUAL);
 
   std::vector<int16_t> audioBuffer;
   SynthesisResult result;
@@ -91,7 +91,7 @@ TEST_F(StreamingRawPhonemesTest, BasicStreamingTest) {
 TEST_F(StreamingRawPhonemesTest, CompareStreamingVsRegular) {
 
   std::string phonemeString = "t ɛ s t ɪ ŋ s t r iː m ɪ ŋ";
-  auto phonemes = parsePhonemeString(phonemeString, PHONEME_TYPE_ESPEAK);
+  auto phonemes = parsePhonemeString(phonemeString, PHONEME_TYPE_MULTILINGUAL);
 
   // Regular synthesis
   std::vector<int16_t> regularBuffer;
@@ -148,7 +148,7 @@ TEST_F(StreamingRawPhonemesTest, PerformanceTest) {
     longPhonemeString += longPhonemeString;
   }
 
-  auto phonemes = parsePhonemeString(longPhonemeString, PHONEME_TYPE_ESPEAK);
+  auto phonemes = parsePhonemeString(longPhonemeString, PHONEME_TYPE_MULTILINGUAL);
 
   std::vector<int16_t> audioBuffer;
   SynthesisResult result;
