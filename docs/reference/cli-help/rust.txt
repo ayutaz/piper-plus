@@ -50,8 +50,7 @@ Options:
       --sentence-silence <SENTENCE_SILENCE>
           文間の無音時間 (秒、デフォルト: 0.2) [default: 0.2]
       --phoneme-silence <PHONEME:SECONDS>
-                              per-phoneme silence (repeatable; legacy "PHONEME SECONDS" accepted)
-          特定音素の後に追加する無音 (例: "_:0.5"、legacy "_ 0.5" accepted)
+          特定音素の後に追加する無音 (例: "_:0.5", repeatable)
   -q, --quiet
           ログ出力を無効化
       --test-mode

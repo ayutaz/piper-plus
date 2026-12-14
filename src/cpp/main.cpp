@@ -1266,18 +1266,16 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
       ensureArg(argc, argv, i);
       const auto first = std::string(argv[++i]);
       std::optional<std::string> legacySeconds;
-      const auto nextArg =
-          (i + 1 < argc) ? std::optional<std::string>(argv[i + 1])
-                         : std::nullopt;
-      const auto *next = nextArg ? &nextArg.value() : nullptr;
+      const auto nextArg = (i + 1 < argc) ? std::optional<std::string>(argv[i + 1]) : std::nullopt;
+      const auto* next = nextArg ? &nextArg.value() : nullptr;
       if (!piper::phonemeSilenceUsesCanonicalValue(first, next)) {
-        ensureArg(argc, argv, i);
-        legacySeconds = std::string(argv[++i]);
+          ensureArg(argc, argv, i);
+          legacySeconds = std::string(argv[++i]);
       }
 
-      const auto value = piper::parsePhonemeSilenceValue(
-          first, legacySeconds ? &legacySeconds.value() : nullptr);
-      const auto &phonemeStr = value.phoneme;
+      const auto value =
+          piper::parsePhonemeSilenceValue(first, legacySeconds ? &legacySeconds.value() : nullptr);
+      const auto& phonemeStr = value.phoneme;
       if (!piper::isSingleCodepoint(phonemeStr)) {
         std::cerr << "Phoneme '" << phonemeStr
                   << "' is not a single codepoint (--phoneme_silence)"
