@@ -33,6 +33,7 @@ on:
       - "src/python/g2p/uv.lock"
       - "environments/webui/uv.lock"
       - "huggingface-space/requirements.txt"
+      - "scripts/ci_adaptive_disk_cleanup.py"
       - ".github/workflows/security-audit.yml"
   push:
     branches: [dev, main]
@@ -299,11 +300,38 @@ jobs:
   cargo-audit:
     name: cargo-audit (Rust)
     runs-on: ubuntu-24.04
+    env:
+      # 0.23.0 requires Rust 1.88, matching the workspace MSRV. Keep the
+      # executable pin explicit so the cache cannot silently move with crates.io.
+      CARGO_AUDIT_VERSION: "0.23.0"
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install cargo-audit
-        run: cargo install --locked cargo-audit
+      - name: Restore cargo-audit binary
+        id: cargo-audit-cache
+        uses: actions/cache/restore@v5.0.3
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          # Only protected pushes save this exact key below. PRs can restore the
+          # protected binary but never write a PR-produced executable to it.
+          key: cargo-audit-bin-${{ env.CARGO_AUDIT_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install cargo-audit on cache miss
+        if: steps.cargo-audit-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-audit --version "$CARGO_AUDIT_VERSION"
+      - name: Verify cargo-audit version
+        run: |
+          set -euo pipefail
+          test -x "${HOME}/.cargo/bin/cargo-audit"
+          test "$("${HOME}/.cargo/bin/cargo-audit" --version)" = "cargo-audit ${CARGO_AUDIT_VERSION}"
+      - name: Save cargo-audit binary cache
+        if: >-
+          steps.cargo-audit-cache.outputs.cache-hit != 'true' &&
+          github.event_name == 'push' &&
+          (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
+        uses: actions/cache/save@v5.0.3
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-bin-${{ env.CARGO_AUDIT_VERSION }}-${{ runner.os }}-${{ runner.arch }}
       - name: Run cargo-audit
         working-directory: src/rust
         # vulnerabilities (実 CVE) のみ exit 1。unmaintained / informational
@@ -463,14 +491,13 @@ jobs:
           ignore-unfixed: true
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4.4.1
-      # python-inference は CUDA base で、 build 中に runner の disk を圧迫する
-      # (trivy-container-scan.yml の scan job と同じ軽量 cleanup)。
-      - name: Free up disk space (light cleanup)
+      # Cleanup is conditional on measured free space. The thresholds are
+      # conservative starting points per image, so toolchain deletion is
+      # skipped when the runner already has enough space.
+      - name: Adaptively free disk space for the image
         run: |
-          docker system prune -af
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android \
-            /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h | head -5
+          python3 scripts/ci_adaptive_disk_cleanup.py \
+            --image "${{ matrix.image }}"
       - name: Build image (no push)
         # image scan のため、 push せず local に build する。 Dockerfile は
         # repo root からの相対パスで COPY する (`COPY src/python/ ...`) ので、
