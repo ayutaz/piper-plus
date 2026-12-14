@@ -29,7 +29,7 @@ options:
    --speaker-encoder-model    FILE  ECAPA-TDNN speaker encoder ONNX (required when using --reference-audio)
 
    Phoneme input: Use [[ phonemes ]] notation to specify exact pronunciation
-                  Example: echo "Hello [[ h ə l oʊ ]] world" | piper-plus ...
+                  Example: echo "Hello [[ h ə l o ʊ ]] world" | piper-plus ...
 
    --json-input                  stdin input is lines of JSON instead of plain text
    --use-cuda                    use CUDA execution provider
