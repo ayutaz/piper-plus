@@ -36,20 +36,21 @@ CLAUDE_MD = ROOT / "CLAUDE.md"
 # `### Template A` / `### Template B` の section から
 # 次の `### ` までを Template 範囲とする。
 TEMPLATE_SECTION_RE = re.compile(
-    r"###\s*Template\s*[AB][^\n]*\n(.*?)(?=###\s|\Z)", re.DOTALL
+    r"###\s*Template\s*(?P<name>[AB])[^\n]*\n(.*?)(?=###\s|\Z)",
+    re.DOTALL,
 )
 # 引数: `--word` または `--word-with-dash` (POSIX kebab + underscore)。
 # 値は引数の次 token (= ではなく space separator) で省略可。
 ARG_RE = re.compile(r"--([A-Za-z][A-Za-z0-9_\-]*)")
 
 
-def _collect_argparse_args(path: Path) -> set[str]:
+def _collect_argparse_args(path: Path) -> set[str] | None:
     """argparse `add_argument("--foo", "--bar", ...)` を全部抽出。"""
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
     except SyntaxError as e:
         print(f"::error file={path}::Python parse failed: {e}")
-        return set()
+        return None
 
     args: set[str] = set()
     for node in ast.walk(tree):
@@ -71,20 +72,36 @@ def _collect_argparse_args(path: Path) -> set[str]:
     return args
 
 
-def _collect_template_args(path: Path) -> set[str]:
+def _collect_template_args(path: Path) -> tuple[set[str], list[str]]:
     """CLAUDE.md の Template A/B コードブロックから --arg を抽出。"""
     if not path.exists():
-        return set()
+        return set(), [f"{path}: training template file not found"]
     text = path.read_text(encoding="utf-8")
     template_args: set[str] = set()
+    errors: list[str] = []
+    found_templates: set[str] = set()
     for match in TEMPLATE_SECTION_RE.finditer(text):
-        section = match.group(1)
+        name = match.group("name")
+        found_templates.add(name)
+        section = match.group(2)
         # ```bash ... ``` フェンス内に絞り込む
-        for fenced in re.finditer(r"```[a-z]*\n(.*?)```", section, re.DOTALL):
+        fences = list(re.finditer(r"```[a-z]*\n(.*?)```", section, re.DOTALL))
+        if not fences:
+            errors.append(f"Template {name} has no fenced command block")
+            continue
+        section_args: set[str] = set()
+        for fenced in fences:
             code = fenced.group(1)
             for arg_match in ARG_RE.finditer(code):
-                template_args.add(arg_match.group(1))
-    return template_args
+                section_args.add(arg_match.group(1))
+        if not section_args:
+            errors.append(f"Template {name} has no CLI flags")
+        template_args.update(section_args)
+
+    missing = sorted({"A", "B"} - found_templates)
+    if missing:
+        errors.append(f"missing Template section(s): {', '.join(missing)}")
+    return template_args, errors
 
 
 def main() -> int:
@@ -93,31 +110,24 @@ def main() -> int:
             print(f"::error::{src} not found", file=sys.stderr)
             return 1
     if not CLAUDE_MD.exists():
-        print(f"::warning::{CLAUDE_MD} not found, skip", file=sys.stderr)
-        return 0
+        print(f"::error::{CLAUDE_MD} not found", file=sys.stderr)
+        return 1
 
     argparse_args: set[str] = set()
     for src in SOURCE_FILES:
-        argparse_args.update(_collect_argparse_args(src))
-    template_args = _collect_template_args(CLAUDE_MD)
-
-    if not template_args:
-        print("[check_training_defaults] no Template A/B fences found, skip")
-        return 0
-
-    # PyTorch Lightning が自動追加する引数 / abbreviated form は本 gate の
-    # 対象外 (e.g. --help は argparse 内蔵)。 但し Template に頻出する
-    # core 学習引数のみ check する。
-    lightning_or_builtin = {
-        "help", "version",
-        # PyTorch Lightning Trainer 自動引数の主要なもの
-        "accelerator", "devices", "precision", "strategy", "max_epochs",
-        "default_root_dir", "limit-val-batches",
-    }
+        parsed = _collect_argparse_args(src)
+        if parsed is None:
+            return 1
+        argparse_args.update(parsed)
+    template_args, template_errors = _collect_template_args(CLAUDE_MD)
+    if template_errors:
+        print("::error::Training template structure is invalid:", file=sys.stderr)
+        for error in template_errors:
+            print(f"  - {error}", file=sys.stderr)
+        return 1
 
     unknown = sorted(
-        arg for arg in template_args
-        if arg not in argparse_args and arg not in lightning_or_builtin
+        arg for arg in template_args if arg not in argparse_args
     )
 
     if unknown:
@@ -129,7 +139,7 @@ def main() -> int:
             f"These flags appear in CLAUDE.md Template A / Template B but are "
             f"not registered in any of the scanned argparse files. Update "
             f"CLAUDE.md or restore the argparse entry. Scanned: "
-            f"{', '.join(str(s.relative_to(ROOT)) for s in SOURCE_FILES)}."
+            f"{', '.join(str(s.relative_to(ROOT)) if s.is_relative_to(ROOT) else str(s) for s in SOURCE_FILES)}."
         )
         return 1
 

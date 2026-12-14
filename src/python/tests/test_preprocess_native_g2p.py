@@ -20,6 +20,7 @@ subprocess, as a user would, so the worker processes are real.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import struct
 import subprocess
@@ -125,6 +126,20 @@ def _preprocess_texts(
     _write_metadata(in_dir, texts)
     _run_preprocess(in_dir, out_dir, language, **kwargs)
     return _read_output(out_dir)
+
+
+def _write_custom_dict(path: Path) -> None:
+    path.write_text(
+        json.dumps(
+            {
+                "version": "2.0",
+                "entries": {
+                    "UniqueZZZ": {"pronunciation": "テスト", "priority": 100}
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
 
 
 def _is_interspersed(ids: list[int]) -> bool:
@@ -465,6 +480,79 @@ def test_existing_outputs_match_golden(tmp_path, language):
     for row in rows:
         row["audio_path"] = Path(row["audio_path"]).name
     assert rows == golden["dataset"]
+
+
+@pytest.mark.integration
+def test_explicit_custom_dictionary_changes_openjtalk_preprocess(tmp_path):
+    dictionary = tmp_path / "custom.json"
+    _write_custom_dict(dictionary)
+
+    _, baseline_rows = _preprocess_texts(tmp_path / "baseline", "ja", ["UniqueZZZです。"])
+    custom_in = tmp_path / "custom" / "in"
+    custom_out = tmp_path / "custom" / "out"
+    _write_metadata(custom_in, ["UniqueZZZです。"])
+    _run_preprocess(
+        custom_in,
+        custom_out,
+        "ja",
+        "--custom-dict",
+        str(dictionary),
+    )
+    _, custom_rows = _read_output(custom_out)
+
+    assert custom_rows[0]["phoneme_ids"] != baseline_rows[0]["phoneme_ids"]
+
+
+@pytest.mark.integration
+def test_missing_explicit_custom_dictionary_is_a_cli_error(tmp_path):
+    in_dir = tmp_path / "in"
+    out_dir = tmp_path / "out"
+    _write_metadata(in_dir, ["こんにちは。"])
+    missing = tmp_path / "missing.json"
+
+    proc = _run_preprocess(
+        in_dir,
+        out_dir,
+        "ja",
+        "--custom-dict",
+        str(missing),
+        check=False,
+    )
+
+    assert proc.returncode == 2
+    assert "--custom-dict" in proc.stderr
+    assert str(missing) in proc.stderr
+
+
+@pytest.mark.unit
+def test_missing_default_custom_dictionary_logs_info(monkeypatch, caplog, tmp_path):
+    missing = tmp_path / "user_custom_dict.json"
+    monkeypatch.setattr(preprocess, "_DEFAULT_CUSTOM_DICT_PATH", missing)
+    caplog.set_level(logging.INFO, logger=preprocess._LOGGER.name)
+
+    assert preprocess._resolve_custom_dict_path(None) is None
+    assert "No custom dictionary found" in caplog.text
+
+
+@pytest.mark.integration
+def test_custom_dictionary_is_rejected_for_non_openjtalk_language(tmp_path):
+    dictionary = tmp_path / "custom.json"
+    _write_custom_dict(dictionary)
+    in_dir = tmp_path / "in"
+    out_dir = tmp_path / "out"
+    _write_metadata(in_dir, ["Hello world."])
+
+    proc = _run_preprocess(
+        in_dir,
+        out_dir,
+        "en",
+        "--custom-dict",
+        str(dictionary),
+        check=False,
+    )
+
+    assert proc.returncode == 2
+    assert "only supported with --language ja" in proc.stderr
 
 
 # ---------------------------------------------------------------------------

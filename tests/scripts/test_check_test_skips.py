@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "check_test_skips.py"
 PLUGIN_DIR = REPO_ROOT / "scripts" / "pytest_plugins"
@@ -148,6 +149,18 @@ def test_validate_rejects_malformed_entries(entry, message):
     assert any(message in p for p in problems), problems
 
 
+def test_validate_rejects_invalid_reason_pattern():
+    problems = m.validate([_entry(reason_pattern="[unclosed")])
+    assert any("reason_pattern is invalid" in p for p in problems)
+    assert m.check(
+        "go",
+        "linux",
+        [m.Skip("TestA", "reason")],
+        [_entry(reason_pattern="[unclosed")],
+        TODAY,
+    ) == problems
+
+
 def test_validate_rejects_duplicates():
     assert any("duplicate" in p for p in m.validate([_entry(), _entry()]))
 
@@ -169,6 +182,64 @@ def test_check_matches_patterns_exact_ids_and_platforms():
     assert m.check("python", "windows", [m.Skip("b.py::t", "")], entries, TODAY) == []
     # An entry for another runtime does not apply.
     assert m.check("go", "linux", [m.Skip("a.py::t[x-1]", "")], entries, TODAY) != []
+
+
+def test_check_requires_matching_reason_pattern_for_wildcard():
+    entry = _entry(
+        test="src/python/tests/test_gpu.py::*",
+        reason_pattern=r"(?i)cuda|gpu",
+    )
+    assert m.check(
+        "go",
+        "linux",
+        [m.Skip("src/python/tests/test_gpu.py::test", "fixture missing")],
+        [entry],
+        TODAY,
+    ) == [
+        "skip reason does not match allowlist reason_pattern: "
+        "src/python/tests/test_gpu.py::test (fixture missing)"
+    ]
+    assert m.check(
+        "go",
+        "linux",
+        [m.Skip("src/python/tests/test_gpu.py::test", "CUDA unavailable")],
+        [entry],
+        TODAY,
+    ) == []
+
+
+def test_forbidden_skip_pattern_fails_even_when_allowlisted():
+    entry = _entry(test="src/python/g2p/tests/test_korean.py::*")
+    problems = m.check(
+        "python",
+        "Linux",
+        [m.Skip("src/python/g2p/tests/test_korean.py::test", "g2pk2 missing")],
+        [entry],
+        TODAY,
+        ["src/python/g2p/tests/test_korean.py::*"],
+    )
+    assert problems == [
+        "forbidden skip on this CI lane: "
+        "src/python/g2p/tests/test_korean.py::test (g2pk2 missing)"
+    ]
+
+
+def test_python_workflow_forbids_korean_skips_on_supported_linux_versions():
+    workflow = (REPO_ROOT / ".github" / "workflows" / "python-tests.yml").read_text(
+        encoding="utf-8"
+    )
+    assert '["3.11", "3.12", "3.13", "3.14"]' in workflow
+    assert 'if [ "$RUNNER_OS" = "Linux" ]' in workflow
+    for pattern in (
+        "src/python/g2p/tests/test_korean.py::*",
+        "src/python/g2p/tests/test_cross_platform.py::TestKOPhonemeFixtures::*",
+        "src/python/g2p/tests/test_custom_dict.py::TestKoreanIntegration::*",
+        "src/python/g2p/tests/test_e2e.py::TestKoreanE2E::*",
+        "src/python/g2p/tests/test_edge_cases.py::*_ko*",
+        "src/python/g2p/tests/test_language_code.py::TestLanguageCode::test_korean_language_code",
+        "src/python/g2p/tests/test_input_contract.py::*[[]ko-*",
+    ):
+        assert f"--forbid-skip '{pattern}'" in workflow
 
 
 def test_check_fails_on_an_expired_tracked_entry_even_without_skips():
@@ -229,7 +300,10 @@ def test_main_reports_every_skip_when_stdout_cannot_encode_the_test_id(tmp_path)
 # --- pytest plugin ------------------------------------------------------------
 
 
-def test_plugin_records_skips_but_not_xfail_or_tests_outside_the_repository(tmp_path):
+@pytest.mark.parametrize("xdist", [False, True], ids=["serial", "xdist"])
+def test_plugin_records_skips_but_not_xfail_or_tests_outside_the_repository(
+    tmp_path, xdist
+):
     project = tmp_path / "repo"
     (project / "tests").mkdir(parents=True)
     (project / "tests" / "test_sample.py").write_text(
@@ -267,8 +341,21 @@ def test_plugin_records_skips_but_not_xfail_or_tests_outside_the_repository(tmp_
         "PIPER_PLUS_SKIP_LOG": str(log),
         "GITHUB_WORKSPACE": str(project),
     }
+    pytest_args = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-o",
+        "addopts=",
+    ]
+    if xdist:
+        pytest_args.extend(["-n", "2", "--dist", "loadfile"])
+    pytest_args.append("tests")
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "addopts=", "tests"],
+        pytest_args,
         cwd=project,
         env=env,
         capture_output=True,
@@ -276,7 +363,10 @@ def test_plugin_records_skips_but_not_xfail_or_tests_outside_the_repository(tmp_
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    records = sorted((r["test"], r["reason"]) for r in map(json.loads, log.read_text(encoding="utf-8").splitlines()))
+    records = sorted(
+        (r["test"], r["reason"])
+        for r in map(json.loads, log.read_text(encoding="utf-8").splitlines())
+    )
     assert records[0] == ("tests/test_module_skip.py", records[0][1])
     assert "no_such_module_for_skip_test" in records[0][1]
     assert records[1:] == [
@@ -288,7 +378,17 @@ def test_plugin_records_skips_but_not_xfail_or_tests_outside_the_repository(tmp_
     log.unlink()
     env["GITHUB_WORKSPACE"] = str(tmp_path / "elsewhere")
     subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "addopts=", "tests"],
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-o",
+            "addopts=",
+            "tests",
+        ],
         cwd=project,
         env=env,
         capture_output=True,

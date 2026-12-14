@@ -15,7 +15,7 @@ audio (catastrophic; ピッチが完全に違う発音となる)。
   2. 5 つの tone symbol が canonical Python (chinese.py) に literal 出現
   3. canonical 関数 `_pinyin_to_ipa` が `f"tone{tone}"` 形式で tone を
      emit している (regex 検証)
-  4. 各 runtime source に 5 つの tone symbol が string literal として出現
+  4. 各 runtime source の tone 生成器または PUA mapping table が contract と一致
   5. PUA codepoint が pua.json (canonical) と一致 (check_pua_consistency.py
      との二重 gate)
 
@@ -121,11 +121,87 @@ PUA_CODEPOINT_BY_SYMBOL = {
 }
 
 
+def _exact_mapping_errors(
+    mapping: dict[str, str], symbols: list[str]
+) -> list[str]:
+    expected = {
+        symbol: f"0x{PUA_CODEPOINT_BY_SYMBOL[symbol].split('x', 1)[1].upper()}"
+        for symbol in symbols
+    }
+    return [
+        f"{symbol} (expected {expected[symbol]}, "
+        f"found {mapping.get(symbol, '<missing>')})"
+        for symbol in symbols
+        if mapping.get(symbol) != expected[symbol]
+    ]
+
+
 def verify_runtime_has_symbols(source_path: Path, symbols: list[str]) -> list[str]:
-    """Symbol を string literal OR PUA codepoint hex の何れかで持っているか確認。"""
+    """Verify a runtime's tone generator or token-to-PUA table."""
     if not source_path.exists():
         return [f"<missing file: {source_path}>"]
     text = source_path.read_text(encoding="utf-8", errors="replace")
+    if source_path.name == "chinese_phonemize.cpp":
+        declarations = {
+            symbol.lower(): f"0x{codepoint[2:].upper()}"
+            for symbol, codepoint in re.findall(
+                r"(?m)^\s*constexpr\s+Phoneme\s+PUA_(TONE[1-5])\s*=\s*(0x[0-9A-Fa-f]+)\s*;",
+                text,
+            )
+        }
+        return _exact_mapping_errors(declarations, symbols)
+    if source_path.name == "token_map.rs":
+        mappings = {
+            symbol: f"0x{codepoint[2:].upper()}"
+            for symbol, codepoint in re.findall(
+                r'(?m)^\s*\(\s*"(tone[1-5])"\s*,\s*(0x[0-9A-Fa-f]+)\s*\)',
+                text,
+            )
+        }
+        return _exact_mapping_errors(mappings, symbols)
+    if source_path.name == "pua-map.js":
+        mappings = {
+            symbol: f"0x{hex_digits.upper()}"
+            for symbol, hex_digits in re.findall(
+                r'''(?m)^\s*(tone[1-5])\s*:\s*["']\\u([0-9A-Fa-f]{4})["']''',
+                text,
+            )
+        }
+        return _exact_mapping_errors(mappings, symbols)
+    if source_path.name == "pua.go":
+        mappings = {
+            symbol: f"0x{codepoint[2:].upper()}"
+            for symbol, codepoint in re.findall(
+                r'(?m)^\s*"(tone[1-5])"\s*:\s*(0x[0-9A-Fa-f]+)',
+                text,
+            )
+        }
+        return _exact_mapping_errors(mappings, symbols)
+    if source_path.name == "OpenJTalkToPiperMapping.cs":
+        mappings = {
+            symbol: f"0x{hex_digits.upper()}"
+            for symbol, hex_digits in re.findall(
+                r"(?m)^\s*\[\"(tone[1-5])\"\]\s*=\s*'\\u([0-9A-Fa-f]{4})'",
+                text,
+            )
+        }
+        return _exact_mapping_errors(mappings, symbols)
+    if source_path.name == "chinese.rs":
+        start = text.find("fn pinyin_to_ipa(")
+        if start < 0:
+            return ["pinyin_to_ipa function missing"]
+        end = text.find("// =========================================================================", start)
+        body = text[start:end if end >= 0 else None]
+        errors: list[str] = []
+        if not re.search(
+            r'(?m)^\s*if\s+\(1\.\.=5\)\.contains\(&tone\)\s*\{', body
+        ):
+            errors.append("tone1..tone5 range check missing")
+        if not re.search(
+            r'(?m)^\s*tokens\.push\(format!\("tone\{tone\}"\)\);', body
+        ):
+            errors.append("tone{tone} generator missing")
+        return errors
     missing: list[str] = []
     for s in symbols:
         cp = PUA_CODEPOINT_BY_SYMBOL.get(s, "")

@@ -239,6 +239,13 @@ These values are rejected with an error:
 
 If `--phoneme-type openjtalk`, `bilingual`, or `multilingual` disagrees with the type that `--language` selects, preprocessing logs a warning and uses the type from `--language`.
 
+For Japanese OpenJTalk preprocessing (`--language ja`), the existing repository-relative
+`data/dictionaries/user_custom_dict.json` is used when present. Wheel and Docker
+installations can pass an explicit `--custom-dict /path/to/dictionary.json`. The
+option is supported only for `--language ja`, and a missing explicit file stops
+preprocessing with an input error. When the repository default is absent,
+preprocessing logs an INFO message and continues without a custom dictionary.
+
 > **Inference note:** always pass the language when you run a single-language model. `piper_train.infer_onnx` defaults to `--language ja`, so pass `--language en` (or `zh`, `es`, `fr`, `pt`, `sv`). With the `piper_plus` runtime, pass `language_id=0` (`PiperVoice.synthesize()` / `synthesize_stream_raw()`, or `?language_id=0` on the HTTP server); with the `piper-plus` CLI, pass `--language <code>` (e.g. `--language es`, resolved through the config's `language_id_map`). Without the language, an `es`, `fr`, `pt`, or `sv` model reads Latin-script text as English (the existing runtime default).
 
 To pre-process a multi-speaker dataset, remove the `--single-speaker` flag and ensure that your dataset has the 3 columns: `id|speaker|text`

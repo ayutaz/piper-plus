@@ -14,6 +14,7 @@ Exit code:
 
 import ast
 import sys
+import tomllib
 from pathlib import Path
 
 from platform_utils import force_utf8_output
@@ -35,6 +36,58 @@ CONTRACT = REPO_ROOT / "docs" / "spec" / "onnx-export-contract.toml"
 
 EXPECTED_TTS_OPSET = 15
 EXPECTED_ENCODER_OPSET = 17
+
+
+def contract_opsets() -> tuple[int, int]:
+    """Read the two canonical opsets from the checked-in contract."""
+    with CONTRACT.open("rb") as handle:
+        spec = tomllib.load(handle)
+    opset = spec["opset"]
+    values = (opset["main_tts_model"], opset["speaker_encoder"])
+    if any(
+        isinstance(value, bool) or not isinstance(value, int) or value <= 0
+        for value in values
+    ):
+        raise ValueError("contract opsets must be positive integer values")
+    return values
+
+
+def check_main_export_uses_constant(file_path: Path, label: str) -> list[str]:
+    """Require the real main TTS torch.onnx.export call to use OPSET_VERSION."""
+    if not file_path.exists():
+        return [f"[{label}] file missing: {file_path}"]
+    try:
+        tree = ast.parse(file_path.read_text(encoding="utf-8"))
+    except SyntaxError as exc:
+        return [f"[{label}] invalid Python: {exc}"]
+    exports = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "export"
+        and isinstance(node.func.value, ast.Attribute)
+        and node.func.value.attr == "onnx"
+        and isinstance(node.func.value.value, ast.Name)
+        and node.func.value.value.id == "torch"
+    ]
+    if not exports:
+        return [f"[{label}] torch.onnx.export() call not found in {file_path}"]
+    errors: list[str] = []
+    for call in exports:
+        keyword = next(
+            (item for item in call.keywords if item.arg == "opset_version"), None
+        )
+        if (
+            keyword
+            and isinstance(keyword.value, ast.Name)
+            and keyword.value.id == "OPSET_VERSION"
+        ):
+            continue
+        errors.append(
+            f"[{label}] torch.onnx.export() must pass opset_version=OPSET_VERSION"
+        )
+    return errors
 
 
 def check_opset(file_path: Path, expected: int, label: str) -> list[str]:
@@ -94,9 +147,15 @@ def main() -> int:
         return 1
 
     errors: list[str] = []
-    errors.extend(check_opset(EXPORT_ONNX, EXPECTED_TTS_OPSET, "main TTS"))
+    try:
+        expected_tts_opset, expected_encoder_opset = contract_opsets()
+    except (OSError, KeyError, TypeError, ValueError, tomllib.TOMLDecodeError) as exc:
+        print(f"ONNX export contract cannot be read: {exc}", file=sys.stderr)
+        return 1
+    errors.extend(check_opset(EXPORT_ONNX, expected_tts_opset, "main TTS"))
+    errors.extend(check_main_export_uses_constant(EXPORT_ONNX, "main TTS"))
     errors.extend(
-        check_opset(EXPORT_ENCODER, EXPECTED_ENCODER_OPSET, "speaker encoder")
+        check_opset(EXPORT_ENCODER, expected_encoder_opset, "speaker encoder")
     )
 
     if errors:
@@ -106,8 +165,8 @@ def main() -> int:
         return 1
 
     print("✓ ONNX export contract compliant")
-    print(f"  - main TTS opset = {EXPECTED_TTS_OPSET}")
-    print(f"  - speaker encoder opset = {EXPECTED_ENCODER_OPSET}")
+    print(f"  - main TTS opset = {expected_tts_opset}")
+    print(f"  - speaker encoder opset = {expected_encoder_opset}")
     print(
         "  - both scripts call onnx.checker.check_model + shape_inference.infer_shapes"
     )

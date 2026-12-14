@@ -114,13 +114,19 @@ cd src/python_run && uv run python -m pytest
 Before weakening a numeric threshold in a Python test, compare the measured
 value against a reference implementation or a first-principles bound. This
 covers a smaller `>` floor or a larger `<` ceiling (also in `assertLess` /
-`assertGreater`), a wider `abs=` / `rel=` / `atol=` / `rtol=` / `tol=` /
-`delta=` / `abs_tol=` / `rel_tol=` (in `pytest.approx`, `assert_allclose`,
-`assert_close`, `allclose`, `isclose`, on the same line or on a line of their
-own), fewer `places=` / `decimal=`, and an upper-case constant such as
-`TOLERANCE_MS`, `ATOL` or `MIN_SNR_DB`. Then put the evidence on the changed
-line, or on one of the two lines above it (for a keyword inside a multi-line
-call, on the keyword's line):
+`assertGreater`), wider keyword or function-specific positional tolerances in
+`pytest.approx`, `assert_allclose`, `assert_close`, `allclose`, or `isclose`,
+`threshold=` / `limit=`, fewer `places=` / `decimal=`, and threshold-like
+variables/constants such as `max_err`, `TOLERANCE_MS`, `ATOL` or
+`MIN_SNR_DB`. Nested Python helpers below `tests/` are included. Bare
+`*_THRESHOLD` direction is inferred only when the new file has one unique
+comparison direction using an AST `Compare` with an exact variable name;
+attributes, comments, strings, compound expressions and two-way usage stay
+conservative. A generic `threshold=` or `limit=` passed to an unknown helper is
+also left for manual review because its floor/ceiling meaning is unknowable.
+Then put the
+evidence on the changed line, or on one of the two lines above it (for a
+keyword inside a multi-line call, on the keyword's line):
 
 ```python
 # threshold-relaxed: the reference implementation also measures 32 dB for 16 taps
@@ -133,6 +139,25 @@ that relaxes a threshold without this comment. It also warns, without
 failing, when a change removes assertions and adds fewer back. In PR #320 a filter bank's
 acceptance criterion was relaxed from -90 dB to > 5 dB to match a buggy
 measurement, and the bug shipped in every MB-iSTFT model for 15 months.
+
+An assertion-removal warning is a review signal, not automatic proof of a
+regression. For a file that remains, the reviewer must classify the removal:
+an assertion moved or consolidated elsewhere needs a replacement test or
+contract; a retired feature needs the production/docs change that explains
+the retirement; and a removal that leaves behavior untested is a real test
+loss and must be restored or explicitly justified with equivalent evidence.
+Whole-file deletion still needs the same replacement/retirement review, even
+though the current warning scan excludes it. The first-parent audit recorded
+20 warning commits in 969 commits on 2026-12-11; after whole-file deletions,
+15 commits remained, producing 27 warning records across 22 unique
+commit/path pairs and 19 unique file paths. Of those commits, 13 had
+migration/consolidation/retirement evidence and 2 removed real coverage. This historical result does not grant
+future deletions an exemption. The two historical losses were the old model
+synthesis/performance path in `c215c37` and the old prosody tuple assertion in
+`303baf96`. Current dev has a tracked multilingual ONNX benchmark for the first
+path, now executable through the runtime's `wave.Wave_write` API, and current
+prosody/phoneme tests cover the migrated list-and-feature contract for the
+second path. The historical assertions are not restored verbatim.
 
 ### Rust
 
