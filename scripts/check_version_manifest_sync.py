@@ -110,13 +110,13 @@ def extract(manifest: str, field: str | None) -> str:
     raise ValueError(f"no extractor for manifest={manifest}, field={field}")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Version manifest sync gate")
     parser.add_argument("--strict", action="store_true",
                         help="force mode='fail' regardless of toml setting")
     parser.add_argument("--verbose", "-v", action="store_true",
                         help="print each manifest's comparison result")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if not SPEC.exists():
         print(f"error: missing {SPEC}", file=sys.stderr)
