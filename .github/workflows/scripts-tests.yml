@@ -71,7 +71,18 @@ jobs:
       - name: Run tests/scripts
         # pytest.ini's addopts add coverage flags for src/python; tests/scripts
         # is not in its testpaths, so override them.
-        run: python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider
+        run: >-
+          python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider
+          ${{ runner.os == 'Linux' && format('--junitxml="{0}/ubuntu-scripts-tests.xml"', runner.temp) || '' }}
+
+      - name: Upload Ubuntu scripts JUnit report
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: scripts-tests-ubuntu-junit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ubuntu-scripts-tests.xml
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Check every test file is run by a workflow
         if: runner.os == 'Linux'

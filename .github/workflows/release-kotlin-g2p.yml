@@ -13,6 +13,8 @@ on:
       - 'android/piper-plus-g2p/build.gradle.kts'
       - 'android/build.gradle.kts'
       - 'android/settings.gradle.kts'
+      - 'scripts/download_ort_android.sh'
+      - 'scripts/install_onnxruntime_nuget.sh'
       - '.github/workflows/release-kotlin-g2p.yml'
   workflow_dispatch:
     inputs:

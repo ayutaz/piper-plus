@@ -44,10 +44,17 @@ Exit codes: 0 = every trigger covers what it guards, 1 = at least one gap.
 from __future__ import annotations
 
 import fnmatch
+import ast
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
+
+try:
+    import yaml
+except ImportError as exc:  # pragma: no cover - dependency is in project dev extras
+    raise SystemExit("PyYAML is required by check_trigger_coverage.py") from exc
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW_DIR = REPO_ROOT / ".github/workflows"
@@ -73,6 +80,14 @@ ALLOWLIST: dict[str, dict[str, str]] = {
             "same docstring cross-reference as in test-hf-space.yml: "
             "check_hf_space_gradio_sync.py names it to cite a convention "
             "(\"This mirrors the existing ...\"), not to read it"
+        ),
+        "scripts/check_trigger_coverage.py": (
+            "mentioned in the static INPUTS declaration comment; this workflow "
+            "does not invoke the trigger-coverage audit"
+        ),
+        "environments/webui/pyproject.toml": (
+            "the pin is verified by test-hf-space.yml on pull requests and "
+            "pushes; deploy-huggingface.yml is reserved for deploy inputs"
         ),
     },
     "cli-help-extract.yml": {
@@ -104,6 +119,10 @@ ALLOWLIST: dict[str, dict[str, str]] = {
             "cross-reference in check_hf_space_gradio_sync.py's docstring "
             "(\"This mirrors the existing ... convention\"), not an input it reads"
         ),
+        "scripts/check_trigger_coverage.py": (
+            "mentioned in the static INPUTS declaration comment; this workflow "
+            "does not invoke the trigger-coverage audit"
+        ),
         "src/python/piper_train/vits/utils.py": (
             "transitive import of infer_onnx.py, which is listed"
         ),
@@ -113,6 +132,12 @@ ALLOWLIST: dict[str, dict[str, str]] = {
         "test/models/multilingual-test-medium.onnx.json": (
             "test asset used for a smoke run; regenerating it is gated by "
             "model-sha256-manifest instead"
+        ),
+    },
+    "consumer-contracts.yml": {
+        "scripts/check_trigger_coverage.py": (
+            "mentioned in the static INPUTS declaration comment; this workflow "
+            "does not invoke the trigger-coverage audit"
         ),
     },
     "integration-tests-issue-426.yml": {
@@ -195,18 +220,115 @@ def workflow_path_filters(text: str) -> list[list[str]] | None:
     A `paths-ignore` list also means "runs unless excluded", so it is treated
     as unfiltered rather than being inverted.
     """
-    if re.search(r"\n\s*paths-ignore:\s*\n", text):
+    try:
+        document = yaml.safe_load(text) or {}
+    except yaml.YAMLError as exc:
+        raise ValueError(f"workflow YAML is malformed: {exc}") from exc
+    trigger = document.get("on", document.get(True))
+    if not isinstance(trigger, dict):
         return None
-    blocks = re.findall(
-        r"\n(\s*)paths:\s*\n"
-        r"((?:\s*-\s*['\"][^'\"]+['\"][^\n]*\n|\s*#[^\n]*\n|\s*\n)+)",
-        text,
-    )
-    if not blocks:
-        return None
-    filters = [re.findall(r"-\s*['\"]([^'\"]+)['\"]", body) for _indent, body in blocks]
-    filters = [f for f in filters if f]
+
+    filters: list[list[str]] = []
+    for event in ("pull_request", "push"):
+        if event not in trigger:
+            continue
+        spec = trigger[event]
+        if spec is None:
+            continue
+        if not isinstance(spec, dict):
+            raise ValueError(f"{event} trigger must be a mapping")
+        if "paths-ignore" in spec:
+            continue
+        paths = spec.get("paths")
+        if paths is None:
+            continue
+        if isinstance(paths, str):
+            paths = [paths]
+        if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+            raise ValueError(f"{event}.paths must be a list of strings")
+        filters.append([str(path) for path in paths])
     return filters or None
+
+
+def _resolve_root_path(node: ast.AST) -> list[str] | None:
+    """Resolve ``ROOT / "src" / "file.py"`` into repo-relative parts."""
+    if isinstance(node, ast.Name) and node.id in {"ROOT", "REPO_ROOT"}:
+        return []
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        left = _resolve_root_path(node.left)
+        if left is None or not isinstance(node.right, ast.Constant):
+            return None
+        if not isinstance(node.right.value, str):
+            return None
+        return [*left, *Path(node.right.value).parts]
+    return None
+
+
+def _ast_root_paths(source: str) -> set[str]:
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set()
+    paths: set[str] = set()
+    for node in ast.walk(tree):
+        parts = _resolve_root_path(node)
+        if parts:
+            paths.add(Path(*parts).as_posix())
+    return paths
+
+
+def _declared_inputs(source: str) -> set[str] | None:
+    """Read a literal ``INPUTS`` list/tuple without executing the script."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    for node in tree.body:
+        value: ast.AST | None = None
+        if isinstance(node, ast.Assign) and any(
+            isinstance(item, ast.Name) and item.id == "INPUTS"
+            for item in node.targets
+        ):
+            value = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            if node.target.id == "INPUTS":
+                value = node.value
+        if value is None or not isinstance(value, (ast.List, ast.Tuple)):
+            continue
+        try:
+            items = ast.literal_eval(value)
+        except (ValueError, TypeError, SyntaxError):
+            return None
+        if isinstance(items, (list, tuple)) and all(
+            isinstance(item, str) for item in items
+        ):
+            return set(items)
+        return None
+    return None
+
+
+def _mirror_group_inputs(paths: set[str], tracked: set[str]) -> set[str]:
+    """Expand canonical/mirror paths declared by tracked mirror TOMLs."""
+    expanded: set[str] = set()
+    for rel in paths:
+        if not MIRROR_DECLARATION_RE.match(rel):
+            continue
+        path = REPO_ROOT / rel
+        try:
+            document = tomllib.loads(path.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        groups = document.get("groups", [])
+        if not isinstance(groups, list):
+            continue
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            candidates = [group.get("canonical"), *group.get("mirrors", [])]
+            expanded.update(
+                candidate for candidate in candidates if isinstance(candidate, str)
+            )
+    return {path for path in expanded if path in tracked}
 
 
 # A workflow line that ASSERTS something about a file, as opposed to merely
@@ -274,7 +396,13 @@ def gate_script_inputs(script_rel: str, tracked: set[str]) -> set[str]:
     if not script.is_file():
         return set()
     source = script.read_text(encoding="utf-8", errors="replace")
-    return {p for p in PATH_RE.findall(source) if p in tracked}
+    paths = {p for p in PATH_RE.findall(source) if p in tracked}
+    paths.update(p for p in _ast_root_paths(source) if p in tracked)
+    declared = _declared_inputs(source)
+    if declared is not None:
+        paths.update(p for p in declared if p in tracked)
+    paths.update(_mirror_group_inputs(paths, tracked))
+    return paths
 
 
 def referenced_paths(text: str, tracked: set[str]) -> set[str]:
@@ -310,7 +438,11 @@ def check_workflows(tracked: set[str]) -> list[str]:
     failures: list[str] = []
     for workflow in sorted(WORKFLOW_DIR.glob("*.yml")):
         text = workflow.read_text(encoding="utf-8", errors="replace")
-        filters = workflow_path_filters(text)
+        try:
+            filters = workflow_path_filters(text)
+        except ValueError as exc:
+            failures.append(f"{workflow.name}: malformed trigger: {exc}")
+            continue
         if filters is None:
             continue
         allowed = ALLOWLIST.get(workflow.name, {})

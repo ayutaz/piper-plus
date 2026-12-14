@@ -54,6 +54,30 @@ ALLOW_ZERO_MATCH: set[str] = {
     "changelog-unreleased-cleanup",
 }
 
+# These alternatives intentionally describe files that are currently absent.
+# Keep them in the hook so a future tracked lockfile or baseline starts the
+# gate immediately, while documenting why the current tree has no match.
+ALLOW_ZERO_ALTERNATIVE: dict[str, dict[str, str]] = {
+    "lockfile-size-regression": {
+        r"^src/wasm/g2p/package-lock\.json$": (
+            "src/wasm/g2p/package-lock.json is intentionally gitignored; "
+            "openjtalk-web is the tracked npm lockfile"
+        ),
+    },
+    "lockfile-consistency": {
+        r"^android/(piper-plus|piper-plus-g2p)/gradle\.lockfile$": (
+            "Android gradle.lockfile is soft-required until the first pinned "
+            "Android build"
+        ),
+    },
+    "benchmark-json-sanity": {
+        r"^docs/spec/.*-baseline\.json$": (
+            "benchmark baseline inputs live under tests/fixtures; docs/spec "
+            "has no baseline JSON today"
+        ),
+    },
+}
+
 
 def list_tracked_files() -> list[str]:
     """Return git-tracked files as repo-relative paths."""
@@ -180,6 +204,59 @@ def test_regex(regex: str, tracked: list[str]) -> int:
     return sum(1 for path in tracked if compiled.search(path))
 
 
+def _split_top_level(pattern: str) -> list[str]:
+    """Split a regex at unescaped, top-level ``|`` operators."""
+    parts: list[str] = []
+    start = 0
+    depth = 0
+    in_class = False
+    escaped = False
+    for index, char in enumerate(pattern):
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\":
+            escaped = True
+            continue
+        if char == "[":
+            in_class = True
+        elif char == "]" and in_class:
+            in_class = False
+        elif not in_class and char == "(":
+            depth += 1
+        elif not in_class and char == ")" and depth:
+            depth -= 1
+        elif not in_class and depth == 0 and char == "|":
+            parts.append(pattern[start:index])
+            start = index + 1
+    parts.append(pattern[start:])
+    return parts
+
+
+def regex_alternatives(regex: str) -> list[str]:
+    """Return anchored patterns for each alternative in a simple path group."""
+    pattern = regex.strip()
+    if pattern.startswith("(?x)"):
+        pattern = pattern[4:]
+    starts = pattern.startswith("^")
+    ends = pattern.endswith("$")
+    body = pattern[int(starts) : len(pattern) - int(ends) or None]
+
+    if body.startswith("(") and body.endswith(")"):
+        prefix = "(?:" if body.startswith("(?:") else "("
+        if prefix == "(?:":
+            body = body[3:-1]
+        else:
+            body = body[1:-1]
+    alternatives = _split_top_level(body)
+    if len(alternatives) < 2:
+        return []
+    return [
+        ("^" if starts else "") + alternative + ("$" if ends else "")
+        for alternative in alternatives
+    ]
+
+
 def parse_exclude_blocks(config_text: str) -> list[tuple[str, str, int]]:
     r"""Yield (scope, regex, line_no) for each ``exclude:`` directive.
 
@@ -301,6 +378,15 @@ def main() -> int:
             )
         elif matches == -1:
             failures.append(f"  [{hook_id}] (line {line_no}): regex failed to compile")
+        elif hook_id not in ALLOW_ZERO_MATCH:
+            for alternative in regex_alternatives(regex):
+                if test_regex(alternative, tracked) == 0:
+                    if alternative in ALLOW_ZERO_ALTERNATIVE.get(hook_id, {}):
+                        continue
+                    warnings_.append(
+                        f"  [{hook_id}] (line {line_no}): regex alternative "
+                        f"matches ZERO tracked files\n    alternative: {alternative}"
+                    )
 
     if failures:
         print("file-path regex gate: errors", file=sys.stderr)

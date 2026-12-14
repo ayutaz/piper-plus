@@ -75,6 +75,7 @@ VERSION_HEADER_RE = re.compile(
 UNRELEASED_HEADER_RE = re.compile(r"^## \[Unreleased\]\s*$")
 H1_RE = re.compile(r"^# Change[ ]?[Ll]og\s*$")
 SECTION_HEADER_RE = re.compile(r"^### (?P<name>.+?)\s*$")
+TERMINATOR_HEADERS = frozenset({"## Older Releases"})
 
 
 def semver_tuple(v: str) -> tuple[int, ...]:
@@ -123,9 +124,10 @@ def check(path: Path) -> tuple[list[str], list[str]]:
             sections_in_release = set()
             continue
         if line.startswith("## "):
-            # `## [...]` で始まらない H2 は terminator (例: ``## Older Releases``)。
-            # 以降は version 構造の検証を停止する。
-            if not line.startswith("## ["):
+            # Only an explicit archive heading terminates the versioned area.
+            # A malformed version-like H2 must remain an error rather than
+            # silently turning the rest of the file into free-form text.
+            if line in TERMINATOR_HEADERS:
                 in_terminator_section = True
                 in_release_section = False
                 continue

@@ -36,13 +36,14 @@ are masked out):
     MIN_SNR_DB = 60          ->  MIN_SNR_DB = 5          # floor constant
 
 Lines checked: those naming an assertion (``assert``, ``assert_*``,
-``assertXxx``, ``approx``, ``allclose``, ``isclose``), those carrying a
-tolerance keyword (``atol=``, ``rtol=``, ``tol=``, ``abs_tol=``, ``places=``,
-``decimal=`` ...), and upper-case constants whose name says which way is
-weaker (``*TOL*``/``*EPS*``/``*ERR*``/``*MARGIN*``: larger is weaker;
-``*SNR*``/``*PLACES*``/``*DECIMAL*``/``MIN_*THRESHOLD*``: smaller is weaker;
-``MAX_*THRESHOLD*``: larger is weaker). A bare ``*_THRESHOLD`` constant says
-neither and is not compared.
+``assertXxx``, ``approx``, ``allclose``, ``isclose``), those carrying known
+tolerance keywords, function-specific positional tolerance slots, and
+threshold-like variables/constants. Generic ``threshold=`` / ``limit=``
+arguments to unknown helpers are deliberately not interpreted because their
+floor/ceiling meaning is ambiguous. Bare
+``*_THRESHOLD`` direction is inferred from comparisons in the new file; if no
+unique direction can be proven with an AST ``Compare`` and exact ``Name``, it
+remains conservative and is not compared.
 
 Removed assertions: when a hunk removes more assertion lines than it adds,
 the removed ones without a counterpart are reported as a warning. Warnings do
@@ -57,8 +58,9 @@ Escape hatch (required justification):
     The justification must reference evidence, not convenience. Empty or
     whitespace-only justifications are rejected.
 
-Scope: Python test files only (see TEST_FILE_RE). Non-test code and other
-languages are out of scope.
+Scope: every Python file below ``tests/`` (including nested helper modules),
+plus conventional ``test_*.py`` / ``*_test.py`` paths. Production code and
+other languages remain out of scope.
 
 Exit codes:
     0 -- no unjustified relaxation found (warnings may still be printed)
@@ -69,14 +71,16 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import ast
 import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 
 TEST_FILE_RE = re.compile(
-    r"(^|/)tests?/[^/]*\.py$|(^|/)test_[^/]*\.py$|(^|/)[^/]*_test\.py$"
+    r"(^|/)tests?/.*\.py$|(^|/)test_[^/]*\.py$|(^|/)[^/]*_test\.py$"
 )
 
 # Comparison thresholds: capture (operator, number). Only numeric literals.
@@ -94,10 +98,20 @@ PLACES_RE = re.compile(
 )
 # unittest positional thresholds: the last number in the call.
 ASSERT_CMP_CALL_RE = re.compile(r"\bassert(Less|Greater)(?:Equal)?\s*\(")
-# Upper-case constant assignment: ``NAME = N`` or ``NAME: float = N``.
+# Threshold-like variable assignment: ``NAME = N`` or ``name: float = N``.
 CONST_RE = re.compile(
-    rf"^\s*(_*[A-Z][A-Z0-9_]*)\s*(?::\s*[A-Za-z_][\w.]*)?\s*=\s*({_NUM})\s*$"
+    rf"^\s*(_*[A-Za-z][A-Za-z0-9_]*)\s*(?::\s*[A-Za-z_][\w.]*)?\s*=\s*({_NUM})\s*$"
 )
+
+# Positional tolerance slots after the required value arguments. These are
+# intentionally explicit: a number in an arbitrary helper call is not a test
+# threshold merely because it happens to be positional.
+POSITIONAL_TOLERANCE_SLOTS = {
+    "approx": {1: "rel", 2: "abs"},
+    "assert_allclose": {2: "rtol", 3: "atol"},
+    "allclose": {2: "rtol", 3: "atol"},
+    "isclose": {2: "rtol", 3: "atol"},
+}
 
 # Name tokens that say which way a constant is weaker.
 _CEILING_TOKENS = {"TOL", "TOLERANCE", "ATOL", "RTOL", "EPS", "EPSILON",
@@ -171,7 +185,7 @@ def _mask_numbers(line: str) -> str:
 
 def _constant_direction(name: str) -> str | None:
     """'ceiling' (larger is weaker), 'floor' (smaller is weaker), or None."""
-    tokens = set(name.strip("_").split("_"))
+    tokens = set(name.strip("_").upper().split("_"))
     if tokens & _FLOOR_TOKENS:
         return "floor"
     if tokens & _CEILING_TOKENS:
@@ -184,12 +198,83 @@ def _constant_direction(name: str) -> str | None:
     return None
 
 
+def _split_call_args(text: str) -> list[str]:
+    """Split one call's argument text at top-level commas."""
+    args: list[str] = []
+    start = 0
+    depth = 0
+    for index, char in enumerate(text):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            args.append(text[start:index].strip())
+            start = index + 1
+    args.append(text[start:].strip())
+    return args
+
+
+def _positional_tolerances(line: str) -> dict[str, float]:
+    """Return numeric positional tolerance arguments in one source line."""
+    result: dict[str, float] = {}
+    code = _code(line)
+    call = re.search(r"\b(assert_allclose|allclose|isclose|approx)\s*\((.*)\)", code)
+    if not call:
+        return result
+    function = call.group(1)
+    slots = POSITIONAL_TOLERANCE_SLOTS[function]
+    for position, arg in enumerate(_split_call_args(call.group(2))):
+        if position not in slots or "=" in arg:
+            continue
+        match = re.fullmatch(_NUM, arg.strip())
+        if match:
+            result[slots[position]] = float(match.group(0))
+    return result
+
+
+def _threshold_direction_from_source(name: str, source: str | None) -> str | None:
+    """Infer a bare threshold's direction from comparisons in its new file."""
+    direction = _constant_direction(name)
+    if direction is not None:
+        return direction
+    if not source:
+        return None
+    directions: set[str] = set()
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Compare) or len(node.ops) != 1:
+            continue
+        operator = node.ops[0]
+        if isinstance(node.left, ast.Name) and node.left.id == name:
+            if isinstance(operator, (ast.Gt, ast.GtE)):
+                directions.add("ceiling")
+            elif isinstance(operator, (ast.Lt, ast.LtE)):
+                directions.add("floor")
+        elif (
+            len(node.comparators) == 1
+            and isinstance(node.comparators[0], ast.Name)
+            and node.comparators[0].id == name
+        ):
+            if isinstance(operator, (ast.Lt, ast.LtE)):
+                directions.add("ceiling")
+            elif isinstance(operator, (ast.Gt, ast.GtE)):
+                directions.add("floor")
+    return directions.pop() if len(directions) == 1 else None
+
+
 def _is_candidate(line: str) -> bool:
     code = _code(line)
     if ASSERT_HINT_RE.search(code) or TOL_RE.search(code) or PLACES_RE.search(code):
         return True
     m = CONST_RE.match(code)
-    return bool(m and _constant_direction(m.group(1)))
+    if not m:
+        return False
+    tokens = set(m.group(1).strip("_").upper().split("_"))
+    return bool(tokens & (_CEILING_TOKENS | _FLOOR_TOKENS | _THRESHOLD_TOKENS))
 
 
 def _parse_hunks(diff_text: str):
@@ -237,12 +322,12 @@ def _last_number(code: str) -> float | None:
     return float(nums[-1]) if nums else None
 
 
-def _is_relaxed(old_line: str, new_line: str) -> bool:
+def _is_relaxed(old_line: str, new_line: str, source: str | None = None) -> bool:
     """True if new_line weakens any numeric threshold present in old_line."""
     old_code, new_code = _core(old_line), _core(new_line)
     old_c, new_c = CONST_RE.match(old_code), CONST_RE.match(new_code)
     if old_c and new_c and old_c.group(1) == new_c.group(1):
-        direction = _constant_direction(old_c.group(1))
+        direction = _threshold_direction_from_source(new_c.group(1), source)
         old_v, new_v = float(old_c.group(2)), float(new_c.group(2))
         if direction == "ceiling" and new_v > old_v:
             return True
@@ -258,6 +343,12 @@ def _is_relaxed(old_line: str, new_line: str) -> bool:
                 return True
             if old_call.group(1) == "Greater" and new_v < old_v:
                 return True
+    old_positional = _positional_tolerances(old_code)
+    new_positional = _positional_tolerances(new_code)
+    for name, old_value in old_positional.items():
+        new_value = new_positional.get(name)
+        if new_value is not None and new_value > old_value:
+            return True
     for pattern, direction in ((CMP_RE, "cmp"), (TOL_RE, "tol"), (PLACES_RE, "places")):
         old_m = pattern.findall(old_code)
         new_m = pattern.findall(new_code)
@@ -337,7 +428,9 @@ def _pair(removed, added):
         yield from zip(rs, as_)
 
 
-def analyze_diff(diff_text: str) -> tuple[list[str], list[str]]:
+def analyze_diff(
+    diff_text: str, sources: dict[str, str] | None = None
+) -> tuple[list[str], list[str]]:
     """Return (violations, warnings) for a unified diff."""
     violations: list[str] = []
     warnings: list[str] = []
@@ -353,8 +446,9 @@ def analyze_diff(diff_text: str) -> tuple[list[str], list[str]]:
             if kind == "+" and _is_candidate(text)
         ]
         added_keys = {_mask_numbers(atext) for _, atext in added}
+        source = (sources or {}).get(path)
         for (_, rtext), (ai, atext) in _pair(removed, added):
-            if not _is_relaxed(rtext, atext):
+            if not _is_relaxed(rtext, atext, source):
                 continue
             if _has_justification(hunk, ai):
                 continue
@@ -391,14 +485,42 @@ def analyze_diff(diff_text: str) -> tuple[list[str], list[str]]:
     return violations, warnings
 
 
-def check_diff(diff_text: str) -> list[str]:
+def check_diff(diff_text: str, sources: dict[str, str] | None = None) -> list[str]:
     """Unjustified relaxations (these fail the gate)."""
-    return analyze_diff(diff_text)[0]
+    return analyze_diff(diff_text, sources)[0]
 
 
 def check_diff_warnings(diff_text: str) -> list[str]:
     """Removed assertions without a counterpart (reported, never fail)."""
     return analyze_diff(diff_text)[1]
+
+
+def _load_new_sources(paths: set[str], *, staged: bool) -> dict[str, str]:
+    """Read the new side of changed files for source-context direction checks."""
+    sources: dict[str, str] = {}
+    for path in paths:
+        if not TEST_FILE_RE.search(path):
+            continue
+        if staged:
+            proc = subprocess.run(
+                ["git", "show", f":{path}"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if proc.returncode == 0:
+                sources[path] = proc.stdout
+        else:
+            try:
+                sources[path] = Path(path).read_text(encoding="utf-8")
+            except FileNotFoundError:
+                # A deleted working-tree path has no new-side source context;
+                # preserve the diff-direction check, but do not hide other
+                # filesystem errors such as permissions or decoding failures.
+                pass
+    return sources
 
 
 def diff_command(base: str | None) -> list[str]:
@@ -432,7 +554,9 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    violations, warnings = analyze_diff(proc.stdout or "")
+    paths = {path for path, _ in _parse_hunks(proc.stdout or "")}
+    sources = _load_new_sources(paths, staged=args.base is None)
+    violations, warnings = analyze_diff(proc.stdout or "", sources)
     for w in warnings:
         # A removed assertion weakens a test as surely as a relaxed one, but
         # moving or merging assertions is common, so this only warns.

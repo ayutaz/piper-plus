@@ -8,6 +8,8 @@ This module tests:
 4. Loss computation correctness
 """
 
+import os
+
 import pytest
 import torch
 import numpy as np
@@ -21,6 +23,10 @@ torchaudio = pytest.importorskip("torchaudio")
 # (conftest.py rejects tests with no unit / integration / benchmark marker).
 pytestmark = pytest.mark.unit
 
+TEST_WAVLM_MODEL = os.environ.get(
+    "PIPER_WAVLM_TEST_MODEL_PATH", "microsoft/wavlm-base-plus"
+)
+
 
 @pytest.mark.training
 class TestWavLMDiscriminatorFeatureMapFormat:
@@ -33,7 +39,7 @@ class TestWavLMDiscriminatorFeatureMapFormat:
 
         # Use smaller model for faster tests if available, otherwise use base
         discriminator = WavLMDiscriminator(
-            model_name="microsoft/wavlm-base-plus",
+            model_name=TEST_WAVLM_MODEL,
             use_layers=[6, 9, 12],
             source_sample_rate=22050,
             target_sample_rate=16000,
@@ -215,7 +221,7 @@ class TestWavLMGradientFlow:
         from piper_train.vits.models import WavLMDiscriminator
 
         discriminator = WavLMDiscriminator(
-            model_name="microsoft/wavlm-base-plus",
+            model_name=TEST_WAVLM_MODEL,
             use_layers=[6, 9, 12],
             freeze_feature_extractor=True,
         )
@@ -344,7 +350,7 @@ class TestWavLMLossComputation:
         from piper_train.vits.models import WavLMDiscriminator
 
         discriminator = WavLMDiscriminator(
-            model_name="microsoft/wavlm-base-plus",
+            model_name=TEST_WAVLM_MODEL,
             use_layers=[6, 9, 12],
         )
         discriminator.eval()
@@ -423,7 +429,7 @@ class TestWavLMIntegration:
         from piper_train.vits.models import WavLMDiscriminator
 
         discriminator = WavLMDiscriminator(
-            model_name="microsoft/wavlm-base-plus",
+            model_name=TEST_WAVLM_MODEL,
             use_layers=[6, 9, 12],
         )
         return discriminator
@@ -486,7 +492,7 @@ class TestWavLMGradientCheckpointing:
 
         # No `eval()` here: gradient_checkpointing only runs in training mode.
         return WavLMDiscriminator(
-            model_name="microsoft/wavlm-base-plus",
+            model_name=TEST_WAVLM_MODEL,
             use_layers=[6, 9, 12],
             freeze_feature_extractor=True,
         )
@@ -550,7 +556,7 @@ class TestWavLMMixedPrecision:
         from piper_train.vits.models import WavLMDiscriminator
 
         disc = WavLMDiscriminator(
-            model_name="microsoft/wavlm-base-plus",
+            model_name=TEST_WAVLM_MODEL,
             use_layers=[6, 9, 12],
             freeze_feature_extractor=True,
         )

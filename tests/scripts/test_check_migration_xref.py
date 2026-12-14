@@ -154,3 +154,22 @@ def test_parse_extracts_continuation_lines(xref):
     entries = xref.parse_unreleased_breaking(text)
     assert len(entries) == 2
     assert "continuation line" in entries[0].body
+
+
+def test_parse_accepts_star_and_plus_breaking_bullets(xref):
+    text = (
+        "## [Unreleased]\n\n"
+        "### Breaking\n"
+        "* first [a](docs/migration/v1.12-to-v1.13.md#x)\n"
+        "+ second [b](docs/migration/v1.12-to-v1.13.md#y)\n"
+    )
+    entries = xref.parse_unreleased_breaking(text)
+    assert [entry.body.splitlines()[0] for entry in entries] == [
+        "first [a](docs/migration/v1.12-to-v1.13.md#x)",
+        "second [b](docs/migration/v1.12-to-v1.13.md#y)",
+    ]
+
+
+def test_malformed_breaking_heading_is_reported(xref):
+    text = "## [Unreleased]\n\n### ⚠ Breaking\n- missing link\n"
+    assert xref.find_malformed_breaking_headings(text) == [3]
