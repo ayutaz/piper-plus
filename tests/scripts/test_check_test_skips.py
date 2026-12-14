@@ -66,6 +66,7 @@ def test_cpp_reads_gtest_and_ctest_skips_but_not_the_summary():
     text = textwrap.dedent(
         """\
         3: [ RUN      ] OpenJTalkOptimizedTest.Basic
+        7: [ RUN      ] Another.Test
         3: [  SKIPPED ] OpenJTalkOptimizedTest.Basic (0 ms)
         3: [       OK ] Other.Test (1 ms)
         3: [  SKIPPED ] 1 test, listed below:

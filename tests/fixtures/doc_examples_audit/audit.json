@@ -184,6 +184,19 @@
       "hash_sha1": "0ba8f985ba6fab6e9178185fb6f8288f311097e5"
     },
     {
+      "file": "docs/ci/dev-failure-notifier.md",
+      "line_start": 55,
+      "line_end": 59,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "222770e7a2de640bc2ed083345862894fca762e0"
+    },
+    {
       "file": "docs/design/documentation-consumer-audit-2026-10-15.md",
       "line_start": 57,
       "line_end": 62,
