@@ -239,7 +239,7 @@ repos:
         pass_filenames: false
 
       - id: pua-cross-runtime-consistency
-        name: PUA cross-runtime consistency (6 runtime tables vs pua.json)
+        name: PUA cross-runtime consistency (8 runtime tables vs pua.json)
         entry: uv run --no-sync python scripts/check_pua_consistency.py --check-version
         language: system
         # Mirror of paths in .github/workflows/pua-consistency.yml
@@ -327,7 +327,7 @@ repos:
         name: "src/python_run test files referenced by a CI workflow (meta gate)"
         entry: uv run --no-sync python scripts/check_python_run_test_coverage.py
         language: system
-        files: ^(src/python_run/tests/test_.*\.py|\.github/workflows/.*\.yml|scripts/check_python_run_test_coverage\.py)$
+        files: ^(src/python_run/tests/test_.*\.py|\.github/workflows/.*\.yml|scripts/(check_python_run_test_coverage|pytest_workflow)\.py|tests/scripts/test_check_python_run_test_coverage\.py)$
         pass_filenames: false
 
       # tests/scripts と npm の node:test ファイルが、 どの workflow からも
@@ -457,7 +457,7 @@ repos:
         name: "SRT ms rounding parity (6 runtimes vs contract toml)"
         entry: uv run --no-sync python scripts/check_srt_rounding_parity.py
         language: system
-        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/rust/piper-core/src/timing\.rs|src/go/piperplus/timing\.go|src/wasm/openjtalk-web/src/timing\.js|src/cpp/piper\.cpp|src/cpp/timing_format\.hpp|scripts/check_srt_rounding_parity\.py)$
+        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/python_run/tests/test_phoneme_timing\.py|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/csharp/PiperPlus\.Core.Tests/TimingWriterTests\.cs|src/rust/piper-core/src/timing\.rs|src/go/piperplus/timing\.go|src/go/piperplus/timing_test\.go|src/wasm/openjtalk-web/src/timing\.js|src/wasm/openjtalk-web/test/js/test-phoneme-timing\.js|src/cpp/piper\.cpp|src/cpp/timing_format\.hpp|src/cpp/tests/test_phoneme_timing_text_path\.cpp|scripts/check_srt_rounding_parity\.py)$
         pass_filenames: false
 
       - id: precommit-file-regex
@@ -511,7 +511,7 @@ repos:
         name: Swift G2P xcframework ABI contract
         entry: uv run --no-sync python scripts/check_swift_g2p_contract.py
         language: system
-        files: ^(^(docs/spec/swift-g2p-contract\.toml|Sources/PiperPlusG2P/|scripts/check_swift_g2p_contract\.py)|scripts/check_pua_consistency\.py|src/python/g2p/piper_plus_g2p/data/pua\.json)$
+        files: ^(docs/spec/swift-g2p-contract\.toml|Sources/PiperPlusG2P/.*|scripts/check_swift_g2p_contract\.py|scripts/check_pua_consistency\.py|src/python/g2p/piper_plus_g2p/data/pua\.json)$
         pass_filenames: false
 
       # M2 T-005: docs/spec/model-sha256-manifest.toml の構造健全性 gate。
@@ -582,11 +582,13 @@ repos:
       # `gh issue edit --add-label` は step ごと落ちる、 actions/stale は黙って
       # exempt しなくなる)。 実際 dependabot の `dependencies` / `automated` は
       # 11 ecosystem 全てで参照されながら 1 度も存在しなかった。
+      # `gh issue|pr` の `--label` / `-l` と ISSUE_TEMPLATE の `labels:` も対象
+      # (#1045: 通知 Issue 用 label 3 つとテンプレート label 5 つが未作成だった)。
       - id: label-references
         name: CI が参照する GitHub label が labels.yml に宣言済みか
         entry: uv run --no-sync python scripts/check_label_references.py
         language: system
-        files: ^(\.github/(labels|dependabot)\.yml|\.github/workflows/.*\.ya?ml|scripts/check_label_references\.py)$
+        files: ^(\.github/(labels|dependabot)\.yml|\.github/workflows/.*\.ya?ml|\.github/ISSUE_TEMPLATE/.*|scripts/(check_label_references|create_scheduled_issue)\.py)$
         pass_filenames: false
 
       # Release 時に CHANGELOG.md の `### Breaking changes` と
@@ -658,7 +660,7 @@ repos:
         name: Inference input contract (cross-runtime parity)
         entry: uv run --no-sync python scripts/check_inference_input_contract.py
         language: system
-        files: ^(docs/spec/inference-input-contract\.toml|scripts/check_inference_input_contract\.py|src/python_run/piper_plus/(voice|config|inference_config)\.py|src/rust/piper-core/src/(engine|inference)\.rs|src/go/piperplus/synthesize\.go|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/cpp/piper_plus\.cpp|src/python/piper_train/infer_onnx\.py|src/python/piper_train/speaker_encoder/ecapa_tdnn\.py|src/python_run/piper_plus/http_server\.py)$
+        files: ^(docs/spec/inference-input-contract\.toml|scripts/check_inference_input_contract\.py|src/python_run/piper_plus/(voice|config|inference_config)\.py|src/rust/piper-core/src/(engine|inference)\.rs|src/go/piperplus/synthesize\.go|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/python/piper_train/infer_onnx\.py|src/python/piper_train/speaker_encoder/ecapa_tdnn\.py|src/python_run/piper_plus/http_server\.py)$
         pass_filenames: false
 
       # Audio output format (sample_rate=22050 / 16-bit / mono / LE) の
@@ -668,7 +670,7 @@ repos:
         name: Audio output format contract (WAV header parity)
         entry: uv run --no-sync python scripts/check_audio_format_contract.py
         language: system
-        files: ^(docs/spec/audio-format-contract\.toml|scripts/check_audio_format_contract\.py|src/python_run/piper_plus/(voice|http_server|webui)\.py|src/rust/piper-core/src/engine\.rs|src/go/piperplus/synthesize\.go|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/cpp/piper_plus\.cpp|src/wasm/openjtalk-web/src/index\.js)$
+        files: ^(docs/spec/audio-format-contract\.toml|scripts/check_audio_format_contract\.py|src/python_run/piper_plus/(voice|http_server|webui)\.py|src/rust/piper-core/src/engine\.rs|src/go/piperplus/synthesize\.go|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/wasm/openjtalk-web/src/index\.js)$
         pass_filenames: false
 
       # ORT session warmup / threading / opt_path contract gate。 全 runtime の
@@ -678,7 +680,7 @@ repos:
         name: ORT session initialization contract
         entry: uv run --no-sync python scripts/check_ort_session_contract.py
         language: system
-        files: ^(docs/spec/ort-session-contract\.toml|scripts/check_ort_session_contract\.py|src/python/piper_train/ort_utils\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/session\.rs|src/go/piperplus/.*\.go|tests/fixtures/ort_session/contract\.json)$
+        files: ^(docs/spec/ort-session-contract\.toml|scripts/check_ort_session_contract\.py|src/python/piper_train/ort_utils\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/engine\.rs|src/go/piperplus/.*\.go|tests/fixtures/ort_session/contract\.json)$
         pass_filenames: false
 
       # ORT provider (CPU/CUDA/CoreML) parity contract gate。
@@ -695,7 +697,7 @@ repos:
         name: Speaker encoder (ECAPA-TDNN) contract
         entry: uv run --no-sync python scripts/check_speaker_encoder_contract.py
         language: system
-        files: ^(docs/spec/.*speaker.*\.toml|scripts/check_speaker_encoder_contract\.py|src/python/piper_train/speaker_encoder/.*\.py|src/cpp/tests/test_speaker_encoder_e2e\.cpp|src/cpp/tests/test_speaker_encoder_golden\.cpp|src/csharp/PiperPlus\.Core\.Tests/SpeakerEncoderE2ETests\.cs|src/csharp/PiperPlus\.Core\.Tests/SpeakerEncoderTests\.cs|src/go/piperplus/speaker_encoder_e2e_test\.go|src/go/piperplus/speaker_encoder_test\.go|src/rust/piper\-core/tests/test_speaker_encoder_e2e\.rs|src/rust/piper\-core/tests/test_speaker_encoder_golden\.rs|src/wasm/openjtalk\-web/test/js/test\-speaker\-encoder\-e2e\.js|src/wasm/openjtalk\-web/test/js/test\-speaker\-encoder\-golden\.js|test/fixtures/speaker_encoder_golden\.json|test/generate_speaker_encoder_golden\.py|test/test_speaker_encoder_e2e\.py)$
+        files: ^(docs/reference/speaker-encoder-contract\.md|scripts/check_speaker_encoder_contract\.py|src/python/piper_train/speaker_encoder/.*\.py|src/cpp/tests/test_speaker_encoder_e2e\.cpp|src/cpp/tests/test_speaker_encoder_golden\.cpp|src/csharp/PiperPlus\.Core\.Tests/SpeakerEncoderE2ETests\.cs|src/csharp/PiperPlus\.Core\.Tests/SpeakerEncoderTests\.cs|src/go/piperplus/speaker_encoder_e2e_test\.go|src/go/piperplus/speaker_encoder_test\.go|src/rust/piper\-core/tests/test_speaker_encoder_e2e\.rs|src/rust/piper\-core/tests/test_speaker_encoder_golden\.rs|src/wasm/openjtalk\-web/test/js/test\-speaker\-encoder\-e2e\.js|src/wasm/openjtalk\-web/test/js/test\-speaker\-encoder\-golden\.js|test/fixtures/speaker_encoder_golden\.json|test/generate_speaker_encoder_golden\.py|test/test_speaker_encoder_e2e\.py)$
         pass_filenames: false
 
       # PT BR/EU dialect (5 phenomena post-processing) contract gate。
@@ -711,10 +713,10 @@ repos:
       # cross-runtime drift gate。 canonical Python の trigger 集合と各 runtime
       # source の variant symbol 存在を pin。 drift = silent acoustic regression。
       - id: japanese-n-variant-contract
-        name: Japanese N-variant assimilation contract (8 G2P runtimes)
+        name: Japanese N-variant trigger contract (rule consumers + 7 inventories)
         entry: uv run --no-sync python scripts/check_japanese_n_variant_contract.py
         language: system
-        files: ^(docs/spec/japanese-n-variant-contract\.toml|scripts/check_japanese_n_variant_contract\.py|src/python/g2p/piper_plus_g2p/japanese\.py|src/rust/piper-plus-g2p/src/japanese\.rs|src/rust/piper-plus-g2p/src/token_map\.rs|src/wasm/g2p/src/pua-map\.js|src/go/phonemize/pua\.go|src/csharp/PiperPlus\.Core/Mapping/OpenJTalkToPiperMapping\.cs|src/cpp/phoneme_parser\.cpp)$
+        files: ^(docs/spec/japanese-n-variant-contract\.toml|scripts/check_japanese_n_variant_contract\.py|tests/scripts/test_check_japanese_n_variant_contract\.py|src/python/g2p/piper_plus_g2p/japanese\.py|src/python_run/piper_plus/phonemize/japanese\.py|src/rust/piper-plus-g2p/src/japanese\.rs|src/rust/piper-plus-g2p/src/token_map\.rs|src/rust/piper-core/src/phonemize/japanese\.rs|src/wasm/g2p/src/ja/phoneme-extract\.js|src/wasm/g2p/src/pua-map\.js|src/go/phonemize/japanese\.go|src/go/phonemize/pua\.go|src/csharp/PiperPlus\.Core/Phonemize/PiperPhonemeConverter\.cs|src/csharp/PiperPlus\.Core/Mapping/OpenJTalkToPiperMapping\.cs|src/cpp/openjtalk_phonemize_utils\.cpp|src/cpp/phoneme_parser\.cpp)$
         pass_filenames: false
 
       # Mandarin tone 5 symbol (tone1-tone5) の cross-runtime contract gate。
@@ -729,33 +731,34 @@ repos:
         pass_filenames: false
 
       # README / docs 内の fenced code block で参照される API シンボル名が
-      # source tree で git grep ヒットするか warning モードで検証。 PR #493
+      # source tree で git grep ヒットするか strict に検証。 PR #493
       # で WASM `synthesizeFromReferenceAudio` の引数が wrong だった事例の
-      # ような drift を早期発見する。 false positive 多めなため warning のみ。
+      # ような drift を merge 前に止める。第三者/API利用者側の例は
+      # checker の文脈付き例外と同一ブロックの provenance で明示する。
       - id: readme-code-examples
-        name: README/docs code-example symbol resolution (warning)
-        entry: uv run --no-sync python scripts/check_readme_code_examples.py
+        name: README/docs code-example symbol resolution (strict)
+        entry: uv run --no-sync python scripts/check_readme_code_examples.py --strict
         language: system
         files: ^(README.*\.md|src/.*/README\.md|docs/(features|guides)/.*\.md|scripts/check_readme_code_examples\.py)$
         pass_filenames: false
 
       # 多言語 README (8 言語) breaking banner sync gate。 canonical README.md
       # の `> **📢 v<X.Y.Z> Breaking changes ...` banner が他 7 言語に同 version
-      # で出現するか warning モードで検証。 翻訳遅延に対応するため non-strict、
-      # PR #493 ea994a2c で発覚した v1.12.0 多言語 drift パターンを早期検出。
+      # で出現するか strict に検証。 PR #493 ea994a2c で発覚した v1.12.0
+      # 多言語 drift パターンを merge 前に止める。
       - id: readme-breaking-sync
-        name: multilingual README breaking banner sync (warning)
-        entry: uv run --no-sync python scripts/check_readme_breaking_sync.py
+        name: multilingual README breaking banner sync (strict)
+        entry: uv run --no-sync python scripts/check_readme_breaking_sync.py --strict
         language: system
         files: ^(README(_(DE|EN|ES|FR|KO|PT|ZH))?\.md|scripts/check_readme_breaking_sync\.py)$
         pass_filenames: false
 
       # 廃止 API (HiFi-GAN / Flask / HTS-voice / --mb-istft / Unity UPM) が
       # docs/ や README で archived 注釈なしに使い方として残存していないか
-      # を warning モードで検出。 v1.12.0 migration 後の doc drift を catch。
+      # を strict に検出。 v1.12.0 migration 後の doc drift を merge 前に止める。
       - id: deprecated-api-lingering
-        name: deprecated API lingering doc references (warning)
-        entry: uv run --no-sync python scripts/check_deprecated_api_lingering.py
+        name: deprecated API lingering doc references (strict)
+        entry: uv run --no-sync python scripts/check_deprecated_api_lingering.py --strict
         language: system
         files: ^(README.*\.md|docs/(features|guides|reference)/.*\.md|src/.*/README\.md|scripts/check_deprecated_api_lingering\.py)$
         pass_filenames: false
@@ -914,7 +917,7 @@ repos:
         name: Input sanitize contract (control characters stripped before phonemizing)
         entry: uv run --no-sync python scripts/check_input_sanitize_contract.py
         language: system
-        files: ^(docs/spec/input-sanitize-contract\.toml|scripts/check_input_sanitize_contract\.py|tests/scripts/test_check_input_sanitize_contract\.py|(tests/fixtures/g2p|src/rust/piper-plus-g2p/tests/fixtures)/input_sanitize_cases\.json|src/python/g2p/piper_plus_g2p/[^/]+\.py|src/python/g2p/tests/test_input_contract\.py|src/rust/piper-plus-g2p/(src/[^/]+\.rs|tests/input_sanitize\.rs)|src/python_run/piper_plus/(voice|phonemize/multilingual|api/api)\.py|src/python_run/tests/test_input_sanitize_contract\.py|src/go/(phonemize|piperplus)/[^/]+\.go|src/csharp/PiperPlus\.Core/Phonemize/[^/]+\.cs|src/csharp/PiperPlus\.Cli/Program\.cs|src/csharp/PiperPlus\.Core\.Tests/(TextSanitizerContractTests|CliInputSanitizeTests)\.cs|src/cpp/(piper|piper_plus_c_api|main|chinese_phonemize)\.cpp|src/cpp/text_sanitize\.hpp|src/cpp/tests/test_input_sanitize_contract\.cpp|scripts/test_cpp_cli_input_sanitize\.py|src/wasm/g2p/(src/([^/]+/)?index|src/sanitize|test/test-input-sanitize-contract)\.js|src/wasm/openjtalk-web/(src/(index|sanitize)|test/js/test-input-sanitize-contract)\.js|android/piper-plus-g2p/src/(main/java/com/piperplus/g2p/(PiperPlusG2p|TextSanitizer)|test/java/com/piperplus/g2p/InputSanitizeContractTest|androidTest/java/com/piperplus/g2p/InputSanitizeInstrumentedTest)\.kt|Sources/PiperPlusG2P/(Phonemizer|TextSanitizer)\.swift|tests/PiperPlusG2PTests/InputSanitizeContractTests\.swift|\.claude/skills/check-cross-runtime/SKILL\.md)$
+        files: ^(docs/spec/input-sanitize-contract\.toml|scripts/check_input_sanitize_contract\.py|tests/scripts/test_check_input_sanitize_contract\.py|(tests/fixtures/g2p|src/rust/piper-plus-g2p/tests/fixtures)/input_sanitize_cases\.json|src/python/g2p/piper_plus_g2p/[^/]+\.py|src/python/g2p/tests/test_input_contract\.py|src/rust/piper-plus-g2p/(src/[^/]+\.rs|tests/input_sanitize\.rs)|src/python_run/piper_plus/(voice|phonemize/multilingual|api/api)\.py|src/python_run/tests/test_input_sanitize_contract\.py|src/go/(phonemize|piperplus)/[^/]+\.go|src/csharp/PiperPlus\.Core/Phonemize/[^/]+\.cs|src/csharp/PiperPlus\.Cli/Program\.cs|src/csharp/PiperPlus\.Core\.Tests/(TextSanitizerContractTests|CliInputSanitizeTests)\.cs|src/cpp/(piper|piper_plus_c_api|main|chinese_phonemize)\.cpp|src/cpp/text_sanitize\.hpp|src/cpp/tests/test_input_sanitize_contract\.cpp|scripts/test_cpp_cli_input_sanitize\.py|src/wasm/g2p/(src/([^/]+/)?index|src/sanitize|test/test-input-sanitize-contract)\.js|src/wasm/openjtalk-web/(src/(index|sanitize)|test/js/test-input-sanitize-contract)\.js|android/piper-plus-g2p/src/(main/java/com/piperplus/g2p/(PiperPlusG2p|TextSanitizer)|test/java/com/piperplus/g2p/InputSanitizeContractTest|androidTest/java/com/piperplus/g2p/InputSanitizeInstrumentedTest)\.kt|Sources/PiperPlusG2P/(Phonemizer|TextSanitizer)\.swift|tests/PiperPlusG2PTests/InputSanitizeContractTests\.swift|\.claude/skills/check-cross-runtime/SKILL\.md|scripts/cross_runtime_check\.py)$
         pass_filenames: false
 
       # Mirror of the ort-version-sync steps of .github/workflows/lint-gates.yml. Same Dependabot
@@ -989,10 +992,10 @@ repos:
       # matrix entry). Drift here is catastrophic (silent multilingual
       # mis-routing); trigger paths are tightly scoped, cheap to run.
       - id: language-id-map-contract
-        name: LANGUAGE_ID_MAP contract (canonical TOML vs 6 runtime sources)
+        name: LANGUAGE_ID_MAP contract (canonical TOML vs all listed sources)
         entry: uv run --no-sync python scripts/check_language_id_map_contract.py
         language: system
-        files: ^(docs/spec/language-id-map-contract\.toml|src/python/piper_train/tools/prepare_multilingual_dataset\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/(config|wasm)\.rs|src/rust/piper-wasm/src/lib\.rs|src/go/piperplus/testdata/valid_multilingual_config\.json|src/wasm/openjtalk-web/models/multilingual-test-medium\.onnx\.json|src/csharp/PiperPlus\.Core/Config/PiperConfig\.cs|src/cpp/piper\.cpp|scripts/check_language_id_map_contract\.py|scripts/regenerate_language_id_map_fixture\.py|tests/fixtures/language_id_map/.*)$
+        files: ^(docs/spec/language-id-map-contract\.toml|src/.*|scripts/(check_language_id_map_contract|regenerate_language_id_map_fixture)\.py|tests/fixtures/language_id_map/.*)$
         pass_filenames: false
 
       # CHANGELOG [Unreleased] section cleanup gate. After a release tag is
@@ -1031,18 +1034,17 @@ repos:
         name: Benchmark JSON sanity (NaN / Inf / out-of-bounds)
         entry: uv run --no-sync python scripts/check_benchmark_json.py
         language: system
-        files: ^(tools/benchmark/.*\.json|tests/fixtures/benchmark-.*\.json|docs/spec/.*-baseline\.json|scripts/check_benchmark_json\.py)$
+        files: ^(tools/benchmark/.*\.json|tests/fixtures/benchmark-.*\.json|tests/fixtures/(audio-mos|bundle-size|memory|multi-runtime-rtf)-baseline\.json|tests/fixtures/(c-api|g2p)/audio-regression-baseline\.json|docs/spec/.*-baseline\.json|scripts/check_benchmark_json\.py)$
         pass_filenames: false
 
-      # README H2 parity gate (Wave 3, warn-only).
+      # README H2 parity gate (Wave 3, strict).
       # 8 言語 README (JP canonical + 7 翻訳) の H2 個数を比較し、 ±20%
-      # tolerance 超過で warning。 PR #498 wave2 調査で「翻訳 drift は
+      # tolerance 超過で fail。 PR #498 wave2 調査で「翻訳 drift は
       # H1/H3 の細分化 (1.5-2x) で頻発、 H2 個数は安定 (13 一致)」 と
-      # 観測されたため H2 個数を invariant に。 strict ではなく warning
-      # only で翻訳遅延を許容。
+      # 観測されたため H2 個数を strict invariant にする。
       - id: readme-h2-parity
-        name: README H2 section parity (8 languages)
-        entry: uv run --no-sync python scripts/check_readme_h2_parity.py
+        name: README H2 section parity (8 languages, strict)
+        entry: uv run --no-sync python scripts/check_readme_h2_parity.py --strict
         language: system
         files: ^README(_[A-Z]{2})?\.md|scripts/check_readme_h2_parity\.py$
         pass_filenames: false
@@ -1158,7 +1160,7 @@ repos:
         # so `^(CMakeLists\.txt|Dockerfile|Makefile)$` only catches root-level
         # files. Adding `(^|/)` lets it fire on sub-directory CMakeLists.txt
         # / Dockerfile / Makefile as well (e.g., src/cpp/CMakeLists.txt).
-        files: \.(py|sh|bash|zsh|yml|yaml|toml|json|rs|go|cs|cpp|c|h|hpp|js|ts|mjs|cjs|kt|kts|swift|gradle|cmake)$|(^|/)(CMakeLists\.txt|Dockerfile|Makefile)$
+        files: \.(py|sh|bash|zsh|ps1|bat|yml|yaml|toml|json|ipynb|rs|go|cs|cpp|c|h|hpp|js|ts|mjs|cjs|kt|kts|swift|gradle|cmake)$|(^|/)(CMakeLists\.txt|Dockerfile(?:\.[^/]+)?|Makefile)$
         pass_filenames: true
 
       # OpenJTalk version consistency: cmake/ExternalDeps.cmake pins the
@@ -1217,7 +1219,7 @@ repos:
         name: pytest skip / skipif must have a non-empty reason
         entry: uv run --no-sync python scripts/check_test_skip_reason.py
         language: system
-        files: ^src/(python|python_run)/.*tests?/.*\.py$|^scripts/check_test_skip_reason\.py$
+        files: ^(src/.*tests?/.*\.py|tests/.*\.py|test/.*\.py|scripts/check_test_skip_reason\.py)$
         pass_filenames: true
 
       # Goalpost-moving guard: block commits that WEAKEN a numeric test

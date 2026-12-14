@@ -49,7 +49,9 @@ on:
       - '.github/workflows/python-tests.yml'
       - 'scripts/check_python_run_test_coverage.py'
       - 'scripts/check_python_test_selection.py'
+      - 'scripts/pytest_workflow.py'
       - 'tests/scripts/test_check_python_test_selection.py'
+      - 'tests/scripts/test_check_python_run_test_coverage.py'
       # Skipped-test gate (last step of the test job).
       - 'scripts/check_test_skips.py'
       - 'scripts/pytest_plugins/**'
@@ -113,7 +115,9 @@ on:
       - '.github/workflows/python-tests.yml'
       - 'scripts/check_python_run_test_coverage.py'
       - 'scripts/check_python_test_selection.py'
+      - 'scripts/pytest_workflow.py'
       - 'tests/scripts/test_check_python_test_selection.py'
+      - 'tests/scripts/test_check_python_run_test_coverage.py'
       # Skipped-test gate (last step of the test job).
       - 'scripts/check_test_skips.py'
       - 'scripts/pytest_plugins/**'
@@ -324,6 +328,7 @@ jobs:
           --ignore=tests/test_wavlm_discriminator.py `
           --ignore=tests/test_ema_callback.py `
           --ignore=tests/test_monotonic_align.py `
+          --ignore=tests/test_f0_extraction.py `
           --ignore=tests/test_vits.py
 
     - name: Run unit tests (Unix)
@@ -331,7 +336,14 @@ jobs:
       run: |
         cd src/python
         # Run unit tests excluding inference tests (which require torch)
-        pytest tests/ -v --tb=short -m "unit and not training and not benchmark and not inference"
+        # Keep each test file on one worker on Ubuntu because several modules
+        # share process-local fixtures. macOS stays serial while the Linux
+        # lane establishes the xdist baseline.
+        pytest_args=()
+        if [ "$RUNNER_OS" = "Linux" ]; then
+          pytest_args=(-n 2 --dist loadfile)
+        fi
+        pytest tests/ -v --tb=short "${pytest_args[@]}" -m "unit and not training and not benchmark and not inference"
 
 
     - name: Run integration tests (Unix only)
@@ -442,7 +454,7 @@ jobs:
       run: |
         cd src/python_run
         # Wave 4: --reruns 1 で HTTP server bind race / ONNX warmup / threading-related flake を retry。
-        pytest tests/test_config_fallback.py tests/test_english_phonemization.py tests/test_runtime.py tests/test_util_impl.py tests/test_cli_models.py tests/test_cli_language.py tests/test_model_notice.py tests/test_training_manager.py tests/test_training_integration.py tests/test_phoneme_timing.py tests/test_voice_timing.py tests/test_http_timing.py tests/test_http_server_root.py tests/test_http_ssml_guard.py tests/test_ssml_parser_runtime.py tests/test_voice_streaming.py tests/test_text_splitter.py tests/test_text_splitter_contract.py tests/test_voice_g2p_parallel.py tests/test_short_text_mitigation.py tests/test_zh_en_loanword_runtime.py tests/test_webui.py tests/test_audio_result.py tests/test_model_resolver.py tests/test_public_zero_shot_base_resolution.py tests/test_piper_plus_api.py tests/test_piper_plus_engine.py tests/test_download_resilience.py tests/test_french_phonemization.py tests/test_json_input_cli.py tests/test_pt_dialect_parity.py tests/test_swedish_lid_runtime.py tests/test_voice_speaker_embedding.py tests/test_zero_shot_parity_fixture.py tests/test_g2p_golden_parity.py tests/test_swedish_phonemization.py tests/test_cjk_punctuation_contract.py tests/test_input_sanitize_contract.py -v --tb=short --override-ini="addopts=" --reruns 1 --reruns-delay 1
+        pytest tests/test_config_fallback.py tests/test_english_phonemization.py tests/test_runtime.py tests/test_util_impl.py tests/test_cli_models.py tests/test_cli_language.py tests/test_model_notice.py tests/test_training_manager.py tests/test_training_integration.py tests/test_phoneme_timing.py tests/test_phoneme_timing_parity.py tests/test_voice_timing.py tests/test_http_timing.py tests/test_http_server_root.py tests/test_http_ssml_guard.py tests/test_ssml_parser_runtime.py tests/test_voice_streaming.py tests/test_text_splitter.py tests/test_text_splitter_contract.py tests/test_voice_g2p_parallel.py tests/test_short_text_mitigation.py tests/test_zh_en_loanword_runtime.py tests/test_webui.py tests/test_audio_result.py tests/test_model_resolver.py tests/test_public_zero_shot_base_resolution.py tests/test_piper_plus_api.py tests/test_piper_plus_engine.py tests/test_download_resilience.py tests/test_french_phonemization.py tests/test_json_input_cli.py tests/test_pt_dialect_parity.py tests/test_swedish_lid_runtime.py tests/test_voice_speaker_embedding.py tests/test_zero_shot_parity_fixture.py tests/test_g2p_golden_parity.py tests/test_swedish_phonemization.py tests/test_cjk_punctuation_contract.py tests/test_input_sanitize_contract.py -v --tb=short --override-ini="addopts=" --reruns 1 --reruns-delay 1
       env:
         PYTHONUTF8: '1'
 
@@ -541,7 +553,23 @@ jobs:
     - name: Fail on tests skipped without an allowlist entry
       # pytest reports a skipped test as passing the job. See "Record skipped tests".
       shell: bash
-      run: python scripts/check_test_skips.py check --runtime python --platform "$RUNNER_OS" "$PIPER_PLUS_SKIP_LOG"
+      run: |
+        args=()
+        if [ "$RUNNER_OS" = "Linux" ] && { [ "${{ matrix.python-version }}" = "3.11" ] || [ "${{ matrix.python-version }}" = "3.12" ]; }; then
+          # g2pk2 must be exercised in its supported Ubuntu lanes. These are
+          # exact Korean test families, not a broad file/module exclusion.
+          args+=(
+            --forbid-skip 'src/python/g2p/tests/test_korean.py::*'
+            --forbid-skip 'src/python/g2p/tests/test_cross_platform.py::TestKOPhonemeFixtures::*'
+            --forbid-skip 'src/python/g2p/tests/test_custom_dict.py::TestKoreanIntegration::*'
+            --forbid-skip 'src/python/g2p/tests/test_e2e.py::TestKoreanE2E::*'
+            --forbid-skip 'src/python/g2p/tests/test_edge_cases.py::*_ko*'
+            --forbid-skip 'src/python/g2p/tests/test_language_code.py::TestLanguageCode::test_korean_language_code'
+            --forbid-skip 'src/python/g2p/tests/test_input_contract.py::*[[]ko-*'
+          )
+        fi
+        python scripts/check_test_skips.py check \
+          --runtime python --platform "$RUNNER_OS" "${args[@]}" "$PIPER_PLUS_SKIP_LOG"
 
     - name: Upload test results
       if: always()
