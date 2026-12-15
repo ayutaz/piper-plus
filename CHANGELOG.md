@@ -88,6 +88,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Skill health (`scripts/check_skill_health.py`, #1123): resolve each `SKILL.md` script reference using its full repository path, including nested `tests/scripts` and package `scripts` directories. Relative references are resolved from the skill file, and missing nested files no longer fall back to an equally named root script. Regression coverage lives in `tests/scripts/test_check_skill_health.py`.
 - CI (CircleCI phase-1 simulation): add a default-off local routing policy that selects CircleCI only for a fresh exact same-repository PR result with complete zero-failure JUnit scope; every missing, stale, failed, cancelled, or mismatched result falls back to the existing GitHub Linux scripts-tests lane. No live gate routing or runner reduction is enabled.
 - CI (CircleCI receipt adapter, #1156): add a non-wired typed adapter that reuses the fixed App verifier, binds the exact GitHub PR tuple and protected config, and requires bounded non-empty per-job test results with no failures. Historical or malformed evidence is rejected; no credentials, trigger, required-status, or live cutover is added.
+- CI cache resilience (#1099): Rust cache actions save entries only for
+  `refs/heads/dev`, while PRs retain restore-only behavior. CodeQL and bundle
+  size Kotlin jobs now use the Gradle cache action, and Kotlin/release Gradle
+  paths perform a bounded three-attempt `help` dependency resolution before
+  the existing build or publish task; publish tasks themselves are never
+  retried. The second and third attempts add `--refresh-dependencies`,
+  because Gradle caches a 404 (`Could not find` / plugin `was not found`) as
+  a missing module and a plain retry would replay that cached miss.
 - CircleCI pilot shadow preparation: add a read-only, fail-closed verifier for
   trusted PR merge-SHA evidence, same-repository fork policy, and the single
   allowlisted Linux job. It is not connected to triggers, required checks, or
