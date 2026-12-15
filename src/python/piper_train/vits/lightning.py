@@ -259,6 +259,8 @@ class VitsModel(pl.LightningModule):
         # Training loop optimization
         # D:G update ratio (D updates every step, G updates every d_update_interval steps)
         d_update_interval: int = 2,
+        # Stored in hparams only; _load_datasets does not pass it to PiperDataset,
+        # so --max-spec-length currently excludes nothing.
         max_spec_length: int = 700,
         **kwargs,
     ):

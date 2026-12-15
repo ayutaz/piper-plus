@@ -57,6 +57,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
 
       - name: Cargo fmt
         working-directory: src/rust
@@ -89,6 +90,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
 
       - name: Run tests (--all-features)
         working-directory: src/rust
@@ -106,6 +108,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
 
       - name: Run tests (default features only)
         working-directory: src/rust
@@ -123,6 +126,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust -> target
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: No default features
         run: cargo check -p piper-plus-g2p --no-default-features
       - name: English only
@@ -145,6 +149,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
 
       - name: Build release
         working-directory: src/rust
