@@ -40,8 +40,15 @@ version: 2
 
 updates:
   # GitHub Actions
+  # `/` だけでは `.github/workflows/` と root の `action.yml` しか走査されない
+  # (Dependabot docs の "directories or directory")。 そのため
+  # `.github/actions/*/action.yml` の composite action が旧版のまま残り、
+  # workflow 側だけが更新されていた (#1141)。 `*` glob は `directories` だけが
+  # 受け付ける (`directory` は不可)。
   - package-ecosystem: "github-actions"
-    directory: "/"
+    directories:
+      - "/"
+      - "/.github/actions/*"
     schedule:
       interval: "monthly"
     open-pull-requests-limit: 5

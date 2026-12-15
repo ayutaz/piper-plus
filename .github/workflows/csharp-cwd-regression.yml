@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
       - uses: actions/setup-dotnet@v5.4.0
@@ -72,7 +72,7 @@ jobs:
             --results-directory cwd-proof
       - name: Preserve reproducer and coverage evidence
         if: always()
-        uses: actions/upload-artifact@v7.0.0
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: csharp-cwd-regression
           path: |
