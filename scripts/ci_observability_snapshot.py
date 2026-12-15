@@ -166,9 +166,7 @@ def _job_timing(job: dict[str, Any]) -> tuple[float | None, float | None]:
     started = parse_github_time(job.get("started_at"))
     completed = parse_github_time(job.get("completed_at"))
     wait = (started - created).total_seconds() if created and started else None
-    execution = (
-        (completed - started).total_seconds() if started and completed else None
-    )
+    execution = (completed - started).total_seconds() if started and completed else None
     if wait is not None and wait < 0:
         wait = None
     if execution is not None and execution < 0:
@@ -216,10 +214,7 @@ def _pr_gate_samples(
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for run in runs:
-        if (
-            run.get("event") == "pull_request"
-            and isinstance(run.get("headSha"), str)
-        ):
+        if run.get("event") == "pull_request" and isinstance(run.get("headSha"), str):
             grouped[run["headSha"]].append(run)
 
     samples: list[dict[str, Any]] = []
@@ -231,14 +226,18 @@ def _pr_gate_samples(
         if any(_completed_at(run) is None for run in head_runs):
             incomplete += 1
             continue
-        last_workflow = max(_completed_at(run) for run in head_runs if _completed_at(run))
+        last_workflow = max(
+            _completed_at(run) for run in head_runs if _completed_at(run)
+        )
         gate_successes = [
             _status_time(status)
             for status in statuses_by_sha.get(head_sha, [])
             if status.get("context") == "required-gate/all-workflows"
             and status.get("state") == "success"
         ]
-        valid_gate_successes = [gate for gate in gate_successes if gate and gate >= last_workflow]
+        valid_gate_successes = [
+            gate for gate in gate_successes if gate and gate >= last_workflow
+        ]
         if not valid_gate_successes:
             incomplete += 1
             continue
@@ -253,7 +252,11 @@ def _pr_gate_samples(
 
     truncated = max(0, len(samples) - max_heads)
     samples = samples[:max_heads]
-    return samples, {"candidate_heads": len(grouped), "incomplete_heads": incomplete, "truncated_heads": truncated}
+    return samples, {
+        "candidate_heads": len(grouped),
+        "incomplete_heads": incomplete,
+        "truncated_heads": truncated,
+    }
 
 
 def timing_snapshot(
@@ -276,9 +279,9 @@ def timing_snapshot(
         )
         for sha in pr_heads
     }
-    sampled_heads = sorted(
-        pr_heads, key=lambda sha: latest_by_head[sha], reverse=True
-    )[:max_heads]
+    sampled_heads = sorted(pr_heads, key=lambda sha: latest_by_head[sha], reverse=True)[
+        :max_heads
+    ]
     statuses_by_sha: dict[str, list[dict[str, Any]]] = {}
     inventory_by_sha: dict[str, list[dict[str, Any]]] = {}
     api_errors: list[str] = []
@@ -294,7 +297,9 @@ def timing_snapshot(
             # a workflow for this head and would make the required-gate delay
             # look exact when its latest-workflow boundary is incomplete.
             api_errors.append(f"runs:{sha[:12]}")
-    sampled_runs = [run for sha in sampled_heads for run in inventory_by_sha.get(sha, [])]
+    sampled_runs = [
+        run for sha in sampled_heads for run in inventory_by_sha.get(sha, [])
+    ]
     samples, gate_counts = _pr_gate_samples(sampled_runs, statuses_by_sha, max_heads)
     all_jobs: list[dict[str, Any]] = []
     by_workflow: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -303,7 +308,9 @@ def timing_snapshot(
     workflow_run_cap_reached = False
     for sample in samples:
         gate_delays.append(
-            (sample["gate_succeeded_at"] - sample["last_workflow_completed_at"]).total_seconds()
+            (
+                sample["gate_succeeded_at"] - sample["last_workflow_completed_at"]
+            ).total_seconds()
         )
         for run in sample["workflow_runs"]:
             if workflow_run_count >= max_workflow_runs:
@@ -312,7 +319,11 @@ def timing_snapshot(
             workflow_run_count += 1
             try:
                 jobs = fetch_jobs(repo, int(run["databaseId"]))
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
+            except (
+                subprocess.CalledProcessError,
+                subprocess.TimeoutExpired,
+                ValueError,
+            ):
                 api_errors.append(f"jobs:{run.get('databaseId', 'unknown')}")
                 continue
             all_jobs.extend(jobs)

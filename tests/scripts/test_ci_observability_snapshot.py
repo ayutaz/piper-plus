@@ -21,7 +21,9 @@ SCRIPT_PATH = REPO_ROOT / "scripts" / "ci_observability_snapshot.py"
 
 
 def _load_module():
-    spec = importlib.util.spec_from_file_location("ci_observability_snapshot", SCRIPT_PATH)
+    spec = importlib.util.spec_from_file_location(
+        "ci_observability_snapshot", SCRIPT_PATH
+    )
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -41,9 +43,21 @@ def _iso(dt: datetime) -> str:
 def test_filter_window_drops_old_runs(mod):
     now = datetime(2026, 5, 18, tzinfo=UTC)
     runs = [
-        {"createdAt": _iso(now - timedelta(days=2)), "workflowName": "A", "conclusion": "success"},
-        {"createdAt": _iso(now - timedelta(days=8)), "workflowName": "A", "conclusion": "success"},
-        {"createdAt": _iso(now - timedelta(hours=1)), "workflowName": "A", "conclusion": "failure"},
+        {
+            "createdAt": _iso(now - timedelta(days=2)),
+            "workflowName": "A",
+            "conclusion": "success",
+        },
+        {
+            "createdAt": _iso(now - timedelta(days=8)),
+            "workflowName": "A",
+            "conclusion": "success",
+        },
+        {
+            "createdAt": _iso(now - timedelta(hours=1)),
+            "workflowName": "A",
+            "conclusion": "failure",
+        },
     ]
     out = mod.filter_window(runs, days=7, now=now)
     assert len(out) == 2
@@ -51,10 +65,30 @@ def test_filter_window_drops_old_runs(mod):
 
 def test_aggregate_basic(mod):
     runs = [
-        {"workflowName": "A", "conclusion": "success", "status": "completed", "createdAt": "2026-05-18T00:00:00Z"},
-        {"workflowName": "A", "conclusion": "failure", "status": "completed", "createdAt": "2026-05-18T00:00:00Z"},
-        {"workflowName": "A", "conclusion": "cancelled", "status": "completed", "createdAt": "2026-05-18T00:00:00Z"},
-        {"workflowName": "B", "conclusion": "success", "status": "completed", "createdAt": "2026-05-18T00:00:00Z"},
+        {
+            "workflowName": "A",
+            "conclusion": "success",
+            "status": "completed",
+            "createdAt": "2026-05-18T00:00:00Z",
+        },
+        {
+            "workflowName": "A",
+            "conclusion": "failure",
+            "status": "completed",
+            "createdAt": "2026-05-18T00:00:00Z",
+        },
+        {
+            "workflowName": "A",
+            "conclusion": "cancelled",
+            "status": "completed",
+            "createdAt": "2026-05-18T00:00:00Z",
+        },
+        {
+            "workflowName": "B",
+            "conclusion": "success",
+            "status": "completed",
+            "createdAt": "2026-05-18T00:00:00Z",
+        },
     ]
     stats = mod.aggregate(runs)
     assert stats["A"]["total"] == 3
@@ -70,8 +104,18 @@ def test_aggregate_basic(mod):
 
 def test_aggregate_in_progress_handled(mod):
     runs = [
-        {"workflowName": "A", "conclusion": None, "status": "in_progress", "createdAt": "2026-05-18T00:00:00Z"},
-        {"workflowName": "A", "conclusion": "success", "status": "completed", "createdAt": "2026-05-18T00:00:00Z"},
+        {
+            "workflowName": "A",
+            "conclusion": None,
+            "status": "in_progress",
+            "createdAt": "2026-05-18T00:00:00Z",
+        },
+        {
+            "workflowName": "A",
+            "conclusion": "success",
+            "status": "completed",
+            "createdAt": "2026-05-18T00:00:00Z",
+        },
     ]
     stats = mod.aggregate(runs)
     assert stats["A"]["in_progress"] == 1
@@ -80,8 +124,18 @@ def test_aggregate_in_progress_handled(mod):
 
 def test_aggregate_skipped_bucketed(mod):
     runs = [
-        {"workflowName": "A", "conclusion": "skipped", "status": "completed", "createdAt": "2026-05-18T00:00:00Z"},
-        {"workflowName": "A", "conclusion": "success", "status": "completed", "createdAt": "2026-05-18T00:00:00Z"},
+        {
+            "workflowName": "A",
+            "conclusion": "skipped",
+            "status": "completed",
+            "createdAt": "2026-05-18T00:00:00Z",
+        },
+        {
+            "workflowName": "A",
+            "conclusion": "success",
+            "status": "completed",
+            "createdAt": "2026-05-18T00:00:00Z",
+        },
     ]
     stats = mod.aggregate(runs)
     assert stats["A"]["skipped"] == 1
@@ -201,8 +255,18 @@ def test_main_writes_snapshot(mod, tmp_path: Path, monkeypatch):
     fixture.write_text(
         json.dumps(
             [
-                {"workflowName": "A", "conclusion": "success", "status": "completed", "createdAt": _iso(now)},
-                {"workflowName": "A", "conclusion": "cancelled", "status": "completed", "createdAt": _iso(now)},
+                {
+                    "workflowName": "A",
+                    "conclusion": "success",
+                    "status": "completed",
+                    "createdAt": _iso(now),
+                },
+                {
+                    "workflowName": "A",
+                    "conclusion": "cancelled",
+                    "status": "completed",
+                    "createdAt": _iso(now),
+                },
             ]
         ),
         encoding="utf-8",
