@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797237838936,
+  "lastUpdate": 1797301214708,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -2586,6 +2586,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 224.2,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b1ce9af392f79b0ee9473a3d00be764a6dd9724f",
+          "message": "fix(training): read spec frame count from the cache header (#1044)\n\n* fix(training): read spec frame count from the cache header for max_spec_length\n\nPiperDataset.load_dataset estimated the frame count of each spec cache\nfrom its file size assuming float32 elements, but the caches are written\nas float16 (.half() in norm_audio and prepare_multilingual_dataset), so\nthe estimate was about half the real length and utterances up to about\ntwice max_spec_length were kept.\n\nRead the real shape instead: the .npy header, or the tensor size in the\ndata.pkl of a torch.save zip via a restricted unpickler (no tensor data\nis read, no arbitrary globals are allowed). Legacy non-zip .pt files\nfall back to a full load. The header is only read when the file size\ncannot already prove the spectrogram fits, so short utterances still\ncost a single stat. The cache format is unchanged.\n\nNote: the training CLI's --max-spec-length is not forwarded to\nPiperDataset, so this does not change what python -m piper_train\ntrains on.\n\nRefs #1035\n\n* docs(training): say that --max-spec-length is not applied yet\n\nThe option is stored in the model hparams but VitsModel._load_datasets\nnever passes it to PiperDataset, so no utterance is excluded by\nspectrogram length. Its help said longer utterances are excluded.\nCorrect the help, add a comment at the hparam, and state in the\nCHANGELOG entry that only the estimate was fixed and that the wiring\nis tracked separately. Behavior is unchanged.\n\nRefs #1035\n\n* test(training): pin the --max-spec-length help and link #1040\n\nPoint the CHANGELOG entry at #1040, which tracks wiring the option to\nthe dataset, and add a test that the help keeps saying the option is\nnot applied.\n\nRefs #1035\n\n* fix(ci): install CPU torch in Windows unit lane\n\n* fix(ci): use pwsh-safe torch install command\n\n* fix(ci): install Windows unit import dependencies\n\n* fix(ci): pin Windows import dependencies\n\n* fix(ci): complete Windows training dependencies\n\n* fix(ci): bound Windows spline ULP evidence\n\n* fix(ci): bound Windows spline gradient ULPs\n\n* fix(ci): include Windows Python 3.12 spline evidence\n\n* docs: relocate max spec length changelog entry\n\n* docs(changelog): place entry away from concurrent PRs",
+          "timestamp": "2026-12-14T21:19:06-05:00",
+          "tree_id": "2892140272f99e98af33891cbe74273526019bf5",
+          "url": "https://github.com/ayutaz/piper-plus/commit/b1ce9af392f79b0ee9473a3d00be764a6dd9724f"
+        },
+        "date": 1797301210928,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0736,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 18.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 20.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 393,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 224.3,
             "unit": "MB"
           },
           {
