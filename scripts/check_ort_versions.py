@@ -25,8 +25,8 @@ Issue #383 follow-up で ORT 1.17.0 → 1.20.0 に上げた際、6 ファイル 
     * ``.github/workflows/bundle-size-gate.yml`` (Android shared lib build for AAR size measure)
     * ``.github/workflows/cpp-abi-check.yml`` (C ABI check, NuGet package; Issue #1048)
     * ``.github/workflows/multi-runtime-rtf.yml`` — only the
-      ``Download ONNX Runtime for C++`` step (the Go cell pins the ORT that
-      ``onnxruntime_go`` needs, which follows the floor group; Issue #1048)
+      ``Download ONNX Runtime for C++`` step (the Go cell pins the ORT shared
+      library ``onnxruntime_go`` loads, checked by group 3; Issue #1048)
     * ``docker/cpp-dev/Dockerfile`` (CPU-only dev image; Issue #372)
     * ``scripts/build_ort_armv7.sh`` (armv7 release fallback NuGet headers; Issue #1048)
 
@@ -45,6 +45,26 @@ Issue #383 follow-up で ORT 1.17.0 → 1.20.0 に上げた際、6 ファイル 
     * ``src/go/go.mod``
     * ``src/wasm/openjtalk-web/package.json`` (peerDependencies)
 
+3. **Go shared-library group** (Issue #1133) — the Go runtime does not get
+    ORT from a package manager: ``onnxruntime_go`` (floor group, ``go.mod``)
+    dlopens the ORT shared library that CI and the Docker image download from
+    the official NuGet package. That version is written out in five places.
+    Source of truth: ``env.ORT_VERSION`` of ``.github/workflows/go-ci.yml``.
+
+    * ``.github/workflows/go-ci.yml`` (source; Go unit / integration CI)
+    * ``.github/workflows/runtime-parity-deep.yml`` (top-level ``ORT_VERSION``)
+    * ``.github/workflows/public-base-runtime.yml`` — only the
+      ``Build Go CLI and install ONNX Runtime`` step
+    * ``.github/workflows/multi-runtime-rtf.yml`` — only the
+      ``Download ONNX Runtime for Go`` step
+    * ``src/go/docker/Dockerfile`` (``ARG ORT_VERSION``)
+
+    Every site must yield exactly the source version, the source must be
+    ``>= canonical``, and ``scripts/install_onnxruntime_nuget.sh`` must carry
+    a SHA-512 for ``<source>:linux-x64`` (the five sites download that RID;
+    a version without one passes a looser gate and fails CI at download
+    time). A site that yields no version fails, as in the groups above.
+
 検査範囲外:
 
 * Rust ``src/rust/piper-core/Cargo.toml`` の ``ort`` Rust package
@@ -60,7 +80,7 @@ Usage:
 
 Exit codes:
 
-* 0: すべて canonical / floor を満たす
+* 0: すべて canonical / floor / Go shared-library の条件を満たす
 * 1: 1 つ以上で drift / floor 違反を検出
 """
 
@@ -100,8 +120,9 @@ TARGETS: list[Path] = [
 # group: {path: step name}. The rest of the file is not scanned. A step that
 # cannot be found is a hard failure (a rename must not empty the scope).
 #
-# multi-runtime-rtf.yml: the Go cell downloads the ORT that onnxruntime_go
-# needs (1.24.4 today), which follows the floor group, not the C++ canonical.
+# multi-runtime-rtf.yml: the Go cell downloads the ORT shared library that
+# onnxruntime_go loads, which belongs to the Go shared-library group below,
+# not to the C++ canonical.
 TARGET_SCOPES: dict[Path, str] = {
     Path(".github/workflows/multi-runtime-rtf.yml"): "Download ONNX Runtime for C++",
 }
@@ -237,6 +258,36 @@ FLOOR_TARGETS: list[tuple[Path, str]] = [
     (Path("src/wasm/openjtalk-web/package.json"), "npm"),
 ]
 
+# ---------------------------------------------------------------------------
+# Go shared-library group: the five sites must agree (Issue #1133)
+# ---------------------------------------------------------------------------
+
+# Source of truth for the ORT shared library the Go runtime loads. The other
+# sites follow it (runtime-parity-deep.yml says so in its own comment).
+GO_SHARED_LIB_SOURCE = Path(".github/workflows/go-ci.yml")
+
+GO_SHARED_LIB_TARGETS: list[Path] = [
+    GO_SHARED_LIB_SOURCE,
+    Path(".github/workflows/runtime-parity-deep.yml"),
+    Path(".github/workflows/public-base-runtime.yml"),
+    Path(".github/workflows/multi-runtime-rtf.yml"),
+    Path("src/go/docker/Dockerfile"),
+]
+
+# Same meaning as TARGET_SCOPES. public-base-runtime.yml and
+# multi-runtime-rtf.yml run several runtimes; only their Go step is read.
+GO_SHARED_LIB_SCOPES: dict[Path, str] = {
+    Path(".github/workflows/public-base-runtime.yml"): (
+        "Build Go CLI and install ONNX Runtime"
+    ),
+    Path(".github/workflows/multi-runtime-rtf.yml"): "Download ONNX Runtime for Go",
+}
+
+# The NuGet download script refuses any version:RID it has no SHA-512 for.
+NUGET_INSTALL_SCRIPT = Path("scripts/install_onnxruntime_nuget.sh")
+GO_SHARED_LIB_RID = "linux-x64"
+_NUGET_CASE_LABEL_RE = re.compile(r"(\d+\.\d+\.\d+):([a-z0-9-]+)")
+
 
 def parse_version(v: str) -> tuple[int, ...]:
     """Parse a SemVer-ish string into a tuple for ordered comparison.
@@ -344,6 +395,113 @@ def find_floor_versions(text: str, ecosystem: str) -> list[tuple[str, str]]:
     return out
 
 
+def read_target(
+    target: Path, scopes: dict[Path, str], scopes_name: str, list_name: str
+) -> tuple[str, str] | str:
+    """Return ``(label, text)`` for a gate target, or a failure message.
+
+    ``text`` is the whole file, or only the step ``scopes[target]`` names.
+    A missing file or a missing step is a failure: either would let the gate
+    check nothing and pass.
+    """
+    if not target.exists():
+        return (
+            f"{target}: required file missing — gate cannot verify drift "
+            "(if this file was intentionally renamed/removed, update "
+            f"{list_name} in scripts/check_ort_versions.py)"
+        )
+    text = target.read_text(encoding="utf-8")
+    scope = scopes.get(target)
+    if scope is None:
+        return str(target), text
+    section = extract_scope(text, scope)
+    if section is None:
+        return (
+            f"{target}: step {scope!r} not found — gate cannot verify "
+            f"drift (if the step was renamed, update {scopes_name} in "
+            "scripts/check_ort_versions.py)"
+        )
+    return f"{target} [step: {scope}]", section
+
+
+def nuget_versions(text: str, rid: str) -> set[str]:
+    """Versions that ``install_onnxruntime_nuget.sh`` has a SHA-512 for."""
+    return {v for v, r in _NUGET_CASE_LABEL_RE.findall(text) if r == rid}
+
+
+def check_go_shared_lib(canonical: str, verbose: bool = False) -> list[str]:
+    """Issue #1133: the five Go ORT shared-library pins agree with the
+    source, the source is >= canonical, and the NuGet script can fetch it."""
+    failures: list[str] = []
+    if GO_SHARED_LIB_SOURCE not in GO_SHARED_LIB_TARGETS:
+        return [
+            f"{GO_SHARED_LIB_SOURCE}: GO_SHARED_LIB_SOURCE is not one of "
+            "GO_SHARED_LIB_TARGETS in scripts/check_ort_versions.py"
+        ]
+    found: dict[Path, tuple[str, set[str]]] = {}
+    for target in GO_SHARED_LIB_TARGETS:
+        read = read_target(
+            target, GO_SHARED_LIB_SCOPES, "GO_SHARED_LIB_SCOPES", "GO_SHARED_LIB_TARGETS"
+        )
+        if isinstance(read, str):
+            failures.append(read)
+            continue
+        label, text = read
+        versions = set(find_versions(text))
+        if verbose:
+            print(f"[info] {label} (Go shared lib): {sorted(versions) or '(no matches)'}")
+        if not versions:
+            failures.append(
+                f"{label}: no ORT version found — gate cannot verify drift. "
+                "Either the pin moved to a shape VERSION_PATTERNS does not know "
+                "(add a pattern) or this file no longer pins the Go ORT shared "
+                "library (drop it from GO_SHARED_LIB_TARGETS in "
+                "scripts/check_ort_versions.py)."
+            )
+            continue
+        found[target] = (label, versions)
+
+    if GO_SHARED_LIB_SOURCE not in found:
+        return failures
+    source_label, source_versions = found[GO_SHARED_LIB_SOURCE]
+    if len(source_versions) != 1:
+        failures.append(
+            f"{source_label}: the source of truth pins more than one version: "
+            f"{sorted(source_versions)}"
+        )
+        return failures
+    (source,) = source_versions
+    print(f"[info] Go ORT shared library: {source} (source: {source_label})")
+
+    for target, (label, versions) in found.items():
+        unexpected = versions - {source}
+        if unexpected:
+            failures.append(
+                f"{label}:\n  drift: {sorted(unexpected)}\n"
+                f"  expected: {source!r} (from {source_label})"
+            )
+
+    if parse_version(source) < parse_version(canonical):
+        failures.append(
+            f"{source_label}: Go ORT shared library {source} is below the "
+            f"canonical floor\n  required: >= {canonical}"
+        )
+
+    if not NUGET_INSTALL_SCRIPT.exists():
+        failures.append(f"{NUGET_INSTALL_SCRIPT}: required file missing")
+    else:
+        known = nuget_versions(
+            NUGET_INSTALL_SCRIPT.read_text(encoding="utf-8"), GO_SHARED_LIB_RID
+        )
+        if source not in known:
+            failures.append(
+                f"{NUGET_INSTALL_SCRIPT}: no SHA-512 for "
+                f"{source}:{GO_SHARED_LIB_RID} (known: {sorted(known)}) — the Go "
+                "CI download would fail. Add the package's SHA-512 to the script."
+            )
+    return failures
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--verbose", "-v", action="store_true")
@@ -360,27 +518,11 @@ def main() -> int:
     # exists to prevent.
     failures: list[str] = []
     for target in TARGETS:
-        if not target.exists():
-            failures.append(
-                f"{target}: required file missing — gate cannot verify drift "
-                "(if this file was intentionally renamed/removed, update "
-                "TARGETS in scripts/check_ort_versions.py)"
-            )
+        read = read_target(target, TARGET_SCOPES, "TARGET_SCOPES", "TARGETS")
+        if isinstance(read, str):
+            failures.append(read)
             continue
-        text = target.read_text(encoding="utf-8")
-        label = str(target)
-        scope = TARGET_SCOPES.get(target)
-        if scope is not None:
-            section = extract_scope(text, scope)
-            if section is None:
-                failures.append(
-                    f"{target}: step {scope!r} not found — gate cannot verify "
-                    "drift (if the step was renamed, update TARGET_SCOPES in "
-                    "scripts/check_ort_versions.py)"
-                )
-                continue
-            text = section
-            label = f"{target} [step: {scope}]"
+        label, text = read
         versions = find_versions(text)
 
         if args.verbose:
@@ -451,8 +593,11 @@ def main() -> int:
                 f"  required: >= {canonical}"
             )
 
+    # ----- Go shared-library group -----------------------------------------
+    go_failures = check_go_shared_lib(canonical, verbose=args.verbose)
+
     # ----- Report -----------------------------------------------------------
-    if failures or floor_failures:
+    if failures or floor_failures or go_failures:
         if failures:
             print("\n[FAIL] ORT version drift detected (exact-match group):")
             for f in failures:
@@ -461,6 +606,10 @@ def main() -> int:
             print("\n[FAIL] ORT floor violation detected (floor-check group):")
             for f in floor_failures:
                 print(f"  - {f}")
+        if go_failures:
+            print("\n[FAIL] Go ORT shared-library drift detected (Issue #1133):")
+            for f in go_failures:
+                print(f"  - {f}")
         print(
             "\nFix by aligning all targets with the canonical version, or "
             "update cmake/OnnxRuntime.cmake if the canonical itself should "
@@ -468,7 +617,7 @@ def main() -> int:
         )
         return 1
 
-    print("[OK] all ORT version references match canonical / floor.")
+    print("[OK] all ORT version references match canonical / floor / Go shared lib.")
     return 0
 
 

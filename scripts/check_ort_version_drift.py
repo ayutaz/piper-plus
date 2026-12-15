@@ -7,7 +7,8 @@ This gate has exactly one job: keep the ``## Current versions`` table in
 ``docs/reference/ort-versions.md`` honest. It does **not** check that the
 pins satisfy the canonical floor -- ``scripts/check_ort_versions.py``
 already does that with real ``parse_version`` comparisons over
-``EXACT_TARGETS`` / ``FLOOR_TARGETS``, gated by ``lint-gates.yml``.
+``TARGETS`` (+ ``TARGET_SCOPES``) / ``FLOOR_TARGETS`` /
+``GO_SHARED_LIB_TARGETS``, gated by ``lint-gates.yml``.
 Duplicating it here would put the same contract behind a weaker check.
 
 Rows deliberately not covered:
@@ -110,6 +111,14 @@ ROW_CHECKS: list[tuple[str, str, str]] = [
         r'Microsoft\.ML\.OnnxRuntime\.Managed"\s+Version="([0-9][0-9.]*)"',
     ),
     ("Go", "src/go/go.mod", r"onnxruntime_go\s+v([0-9][0-9.]*)"),
+    # Issue #1133: the ORT shared library the Go runtime loads. go-ci.yml is
+    # the source of truth; check_ort_versions.py keeps the other four sites
+    # equal to it.
+    (
+        "Go (ORT shared library)",
+        ".github/workflows/go-ci.yml",
+        r"^\s*ORT_VERSION:\s*['\"]?([0-9][0-9.]*)",
+    ),
     (
         "JS/WASM",
         "src/wasm/openjtalk-web/package.json",
@@ -119,7 +128,7 @@ ROW_CHECKS: list[tuple[str, str, str]] = [
 
 # A silent shrink of ROW_CHECKS would make this gate quietly cover less
 # while still reporting success -- the exact failure mode being fixed.
-EXPECTED_CHECK_COUNT = 7
+EXPECTED_CHECK_COUNT = 8
 
 # Version-ish tokens inside a table cell: 1.20.0, 1.2, 2.0.0-rc.13.
 VERSION_TOKEN_RE = re.compile(r"\d+(?:\.\d+)+(?:-rc\.\d+)?")
