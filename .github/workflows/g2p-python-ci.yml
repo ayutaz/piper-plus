@@ -146,6 +146,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
 
       - name: Cargo check piper-plus-g2p
         working-directory: src/rust

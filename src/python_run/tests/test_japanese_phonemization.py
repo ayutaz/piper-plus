@@ -254,8 +254,29 @@ class TestJapanesePhonemizerModule:
 
                 # Should contain mapped phonemes
                 assert len(result) > 2  # At least BOS, some phonemes, EOS
+                mock_pyopenjtalk.g2p.assert_called_once_with(
+                    "こんにちは", predict_nani=False
+                )
             finally:
                 # Clean up
+                if hasattr(jp_module, "pyopenjtalk"):
+                    delattr(jp_module, "pyopenjtalk")
+
+    def test_upstream_pyopenjtalk_signature_remains_supported(self):
+        """The old upstream package has no predictor keyword at all."""
+        import piper_plus.phonemize.japanese as jp_module
+        from piper_plus.phonemize.japanese import phonemize_japanese
+
+        class LegacyPyOpenJTalk:
+            @staticmethod
+            def g2p(text):
+                return "k o N"
+
+        with patch.object(jp_module, "HAS_PYOPENJTALK", True):
+            jp_module.pyopenjtalk = LegacyPyOpenJTalk
+            try:
+                assert phonemize_japanese("何", prosody=False)[0] == "^"
+            finally:
                 if hasattr(jp_module, "pyopenjtalk"):
                     delattr(jp_module, "pyopenjtalk")
 
@@ -288,7 +309,9 @@ class TestJapanesePhonemizerModule:
                 assert len(result) > 1
 
                 # extract_fullcontext should have been called
-                mock_pyopenjtalk.extract_fullcontext.assert_called_once()
+                mock_pyopenjtalk.extract_fullcontext.assert_called_once_with(
+                    "こんにちは", predict_nani=False
+                )
             finally:
                 if hasattr(jp_module, "pyopenjtalk"):
                     delattr(jp_module, "pyopenjtalk")

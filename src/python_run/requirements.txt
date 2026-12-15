@@ -6,7 +6,7 @@ numpy>=1.26.4,<3.0
 defusedxml>=0.7.1
 
 # Japanese phonemization (cross-platform, no espeak-ng dependency)
-pyopenjtalk-plus>=0.4.1.post8
+pyopenjtalk-plus>=0.4.1.post9
 
 # Bundled Apache-2.0 English backend: numeral normalization
 inflect>=0.3.1

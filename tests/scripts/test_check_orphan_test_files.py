@@ -47,6 +47,12 @@ def repo(tmp_path: Path) -> Path:
     scripts_dir.mkdir(parents=True)
     (scripts_dir / "test_a.py").write_text("", encoding="utf-8")
     (scripts_dir / "test_b.py").write_text("", encoding="utf-8")
+    smoke_dir = tmp_path / "src" / "python" / "smoke_tests"
+    smoke_dir.mkdir(parents=True)
+    (smoke_dir / "test_smoke.py").write_text("", encoding="utf-8")
+    # Runs the smoke directory in its own workflow, as training-smoke.yml
+    # does, so the tests below only exercise the file they write.
+    _workflow(tmp_path, "smoke.yml", "python -m pytest src/python/smoke_tests --no-cov")
     _package(tmp_path, "src/wasm/g2p", {"test": "node --test test/test-g.js"}, {"test-g.js": NODE_TEST})
     _package(
         tmp_path,
@@ -79,7 +85,7 @@ def test_file_after_directory_is_not_a_directory_run(repo: Path) -> None:
 def test_commented_command_does_not_count(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # A YAML comment and a shell comment both name the directory; neither runs.
     path = repo / ".github" / "workflows" / "s.yml"
-    path.parent.mkdir(parents=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         "on: pull_request\n# pytest tests/scripts\njobs:\n  a:\n    runs-on: x\n"
         "    steps:\n      - run: |\n          # pytest tests/scripts\n"
@@ -124,3 +130,10 @@ def test_empty_directory_fails(repo: Path, capsys: pytest.CaptureFixture[str]) -
 
 def test_repository_passes() -> None:
     assert gate.main([str(REPO_ROOT)]) == 0
+
+
+def test_smoke_test_directory_must_be_run(repo: Path, capsys) -> None:
+    (repo / ".github" / "workflows" / "smoke.yml").unlink()
+    _workflow(repo, "s.yml", "pytest tests/scripts\nnpm test\nnpm run test:all")
+    assert gate.main([str(repo)]) == 1
+    assert "src/python/smoke_tests/test_smoke.py" in capsys.readouterr().err

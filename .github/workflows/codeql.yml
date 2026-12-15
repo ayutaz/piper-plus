@@ -193,6 +193,10 @@ jobs:
           cmdline-tools-version: 11076708
           packages: platform-tools
 
+      - name: Setup Gradle (Kotlin)
+        if: steps.should-skip.outputs.skip != 'true' && matrix.language == 'kotlin'
+        uses: gradle/actions/setup-gradle@v6.4.1
+
       - name: Initialize CodeQL
         if: steps.should-skip.outputs.skip != 'true'
         uses: github/codeql-action/init@v4.39.1
@@ -239,6 +243,12 @@ jobs:
         run: |
           cmake -S . -B "${RUNNER_TEMP}/codeql-cpp-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
           cmake --build "${RUNNER_TEMP}/codeql-cpp-build" --parallel 2
+
+      - name: Resolve Gradle dependencies (Kotlin)
+        if: steps.should-skip.outputs.skip != 'true' && matrix.language == 'kotlin'
+        uses: ./.github/actions/gradle-resolve
+        with:
+          working-directory: android
 
       - name: Manual build (Kotlin)
         if: steps.should-skip.outputs.skip != 'true' && matrix.language == 'kotlin'

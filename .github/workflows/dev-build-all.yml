@@ -145,9 +145,17 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-latest]
     steps:
+      - uses: actions/checkout@v6.1.0
+
       - uses: actions/setup-python@v6.2.0
         with:
           python-version: '3.13'
+
+      - name: Read locked OpenJTalk version
+        shell: bash
+        run: |
+          version="$(python scripts/read_pyopenjtalk_locked_version.py)"
+          echo "OPENJTALK_VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Download wheel artifact
         uses: actions/download-artifact@v8.0.1
@@ -159,10 +167,13 @@ jobs:
         shell: bash
         run: |
           python -m pip install --upgrade pip
+          constraint_file="$(mktemp)"
+          printf 'pyopenjtalk-plus==%s\n' "$OPENJTALK_VERSION" > "$constraint_file"
           for wheel in dist/*.whl; do
-            pip install "${wheel}[cpu]"
+            pip install --constraint "$constraint_file" "${wheel}[cpu]"
           done
-          pip install pyopenjtalk-plus inflect "nltk>=3.10.4" "joblib>=1.5.0" pypinyin
+          pip install --constraint "$constraint_file" "pyopenjtalk-plus==${OPENJTALK_VERSION}" inflect "nltk>=3.10.4" "joblib>=1.5.0" pypinyin
+          rm -f "$constraint_file"
           python -c "import nltk; nltk.download('averaged_perceptron_tagger_eng', quiet=True); nltk.download('cmudict', quiet=True)"
 
       - name: Smoke test all 7 languages
