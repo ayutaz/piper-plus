@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797301214708,
+  "lastUpdate": 1797313292303,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -2640,6 +2640,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 224.3,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "0eeaef912d3417f4cffa09d0c10da89697bbb3a8",
+          "message": "fix(python): pin OpenJTalk post9 and disable nani predictor (#1160)\n\n* fix(python): disable ONNX nani prediction\n\n* fix(ci): constrain OpenJTalk lock version\n\n* ci(python): derive OpenJTalk pins from locks\n\n* ci(python): source OpenJTalk pins from locks\n\n* ci(python): constrain wheel OpenJTalk resolution\n\n* fix(ci): sync root OpenJTalk lock\n\n* fix(ci): sync WebUI OpenJTalk lock\n\n* chore(python): refresh OpenJTalk locks and helper format\n\n* chore(lock): sync uv 0.13 metadata\n\n* fix(python): type inspect parameter mapping\n\n* docs(ci): sync documented pre-commit hook count\n\nRefs #1075\n\n* chore(spec): refresh implementation map\n\nRefs #1075\n\n* docs(changelog): place entry away from concurrent PRs",
+          "timestamp": "2026-12-15T00:22:41-05:00",
+          "tree_id": "eaa05025987f81e722622d767319e1b322f6b039",
+          "url": "https://github.com/ayutaz/piper-plus/commit/0eeaef912d3417f4cffa09d0c10da89697bbb3a8"
+        },
+        "date": 1797313290761,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.1194,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 35,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 48,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 496.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 225.6,
             "unit": "MB"
           },
           {
