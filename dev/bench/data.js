@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797313292303,
+  "lastUpdate": 1797314192250,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -2694,6 +2694,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 225.6,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "250fa75c37a08a13cea4b90644ea6248c20fa2be",
+          "message": "fix(python): align runtime phoneme IDs with training (#1147)\n\n* fix(python): write phoneme IDs in the training-side layout (#1068)\n\nPiperVoice.phonemes_to_ids used its own layout (R3): no PAD after BOS\nand a second PAD after a pause, and for openjtalk models it wrapped the\n`^ ... $` that phonemize() already returns, giving [1, 1, ..., 2, 2].\n\nMultilingual and bilingual models now get the layout of\n_post_process_ids (prepare_multilingual_dataset.py) and\nPiperEncoder._post_process: BOS, PAD, (id, PAD)..., EOS, with no extra\nPAD after an id that is itself PAD. openjtalk models get one BOS and one\nEOS with no PAD; a question keeps its marker as the EOS, as in\npiper_train.preprocess.\n\nA test in src/python/tests gives the same phonemes to the training-side\nfunctions and the runtime and compares the IDs; the runtime test pins\nthe layout with written-out sequences. The audio parity fixture\ndeterministic_phoneme_ids.jsonl is regenerated in the training layout.\n\n* fix(python): preserve Japanese multilingual EOS markers\n\n* fix(python): keep Japanese compound question markers\n\n* docs: place runtime ID note after contract anchor\n\n* test(runtime): isolate checkout imports in parity fixture\n\n* fix(python): compare SentencePhonemes by eos as well as phonemes\n\nTwo sentences with the same phonemes but another Japanese EOS end their IDs differently, so __eq__/__ne__ now include eos; a plain list still compares by phonemes only.\n\n* docs(changelog): place entry away from concurrent PRs",
+          "timestamp": "2026-12-15T00:28:29-05:00",
+          "tree_id": "e52ea96d2d62551eca0a5b08290c35c834862196",
+          "url": "https://github.com/ayutaz/piper-plus/commit/250fa75c37a08a13cea4b90644ea6248c20fa2be"
+        },
+        "date": 1797314189364,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0771,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 19.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 21.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 419.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 225.7,
             "unit": "MB"
           },
           {
