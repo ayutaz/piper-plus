@@ -9,10 +9,13 @@ This document covers user-facing dictionary, model, and inference settings. Vari
 - **Description**: Path to OpenJTalk dictionary directory
 - **Used by**: C++, C#, Go, Rust (dictionary download manager)
 - **Default**: Searched in runtime-specific locations; C++, C# and Rust can auto-download it, while Go requires a local dictionary.
-- **Platform defaults**:
-  - Windows: `%APPDATA%\piper-plus\open_jtalk_dic_utf_8-1.11`
-  - Linux: `~/.local/share/piper-plus/open_jtalk_dic_utf_8-1.11`
-  - macOS: `~/.local/share/piper-plus/open_jtalk_dic_utf_8-1.11`
+- **Platform defaults** (auto-download cache):
+  - C++ / C# (`pyopenjtalk-plus` 0.4.1.post9 dictionary):
+    - Windows: `%APPDATA%\piper-plus\pyopenjtalk_plus-0.4.1.post9`
+    - Linux / macOS: `~/.local/share/piper-plus/pyopenjtalk_plus-0.4.1.post9` (`$XDG_DATA_HOME/piper-plus/...` when `XDG_DATA_HOME` is set)
+  - Rust (r9y9 OpenJTalk 1.11 dictionary): the same parent directories, with `open_jtalk_dic_utf_8-1.11` as the last component
+  - C++ and Rust replace the parent directory with `OPENJTALK_DATA_DIR` when it is set (C++ only when that directory exists).
+  - C++ and C# no longer read an existing `open_jtalk_dic_utf_8-1.11` cache from earlier versions. To keep using it, set `OPENJTALK_DICTIONARY_PATH` to that directory; otherwise it can be deleted.
 - **Example**:
 
   ```bash

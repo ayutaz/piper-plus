@@ -418,13 +418,13 @@ public sealed class DictionaryManagerTests : IDisposable
     public void FindDictionary_DataDirFallback_Checked()
     {
         // GetDataDir() uses XDG_DATA_HOME on non-Windows, or %APPDATA% on Windows.
-        // The data-dir candidate is <data_dir>/open_jtalk_dic_utf_8-1.11.
+        // The data-dir candidate is <data_dir>/pyopenjtalk_plus-0.4.1.post9.
         // On non-Windows we can control this via XDG_DATA_HOME; on Windows via %APPDATA%.
         // We verify that FindDictionary checks the data-dir candidate by creating a
         // valid dictionary there and clearing all other env-var candidates.
         var baseDir = Path.Join(Path.GetTempPath(), $"dict_test_{Guid.NewGuid():N}");
         var piperDir = Path.Join(baseDir, "piper-plus");
-        var dictDir = Path.Join(piperDir, "open_jtalk_dic_utf_8-1.11");
+        var dictDir = Path.Join(piperDir, "pyopenjtalk_plus-0.4.1.post9");
         try
         {
             Directory.CreateDirectory(dictDir);
