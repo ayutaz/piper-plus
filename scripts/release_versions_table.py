@@ -110,8 +110,13 @@ def _read(root: Path, rel: str) -> str:
 
 def _gate_version(root: Path, manifest: str, field: str | None) -> str:
     """The version lint-gates extracts from ``manifest`` (same regexes)."""
-    if manifest == "VERSION":
+    if manifest == "VERSION" or manifest.endswith("/VERSION"):
         return _read(root, manifest).strip()
+    if manifest.endswith("pyproject.toml"):
+        project = tomllib.loads(_read(root, manifest)).get("project", {})
+        if "version" not in project:
+            raise ValueError(f"[project].version not found in {manifest}")
+        return str(project["version"])
     if manifest.endswith(".csproj"):
         m = re.search(r"<Version>([^<]+)</Version>", _read(root, manifest))
         if not m:

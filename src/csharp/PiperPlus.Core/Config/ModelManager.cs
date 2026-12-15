@@ -18,7 +18,7 @@ public static class ModelManager
             // HuggingFace redirects to CDN; follow automatically
             Timeout = TimeSpan.FromMinutes(10),
         };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("PiperPlus/1.0");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd(HttpUserAgent.Value);
         return client;
     }
 

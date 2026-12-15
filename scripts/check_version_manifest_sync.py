@@ -88,6 +88,13 @@ def extract_gradle_property(rel: str, field: str) -> str:
     return m.group(1).strip()
 
 
+def extract_pyproject_static(rel: str) -> str:
+    project = tomllib.loads(read_text(rel)).get("project", {})
+    if "version" not in project:
+        raise ValueError(f"[project].version not found in {rel}")
+    return str(project["version"])
+
+
 def detect_pyproject_dynamic(rel: str) -> bool:
     text = read_text(rel)
     return bool(re.search(r'dynamic\s*=\s*\[\s*"version"\s*\]', text))
@@ -95,8 +102,10 @@ def detect_pyproject_dynamic(rel: str) -> bool:
 
 def extract(manifest: str, field: str | None) -> str:
     """Dispatch by file extension / field name."""
-    if manifest == "VERSION":
+    if manifest == "VERSION" or manifest.endswith("/VERSION"):
         return extract_version_file(manifest)
+    if manifest.endswith("pyproject.toml"):
+        return extract_pyproject_static(manifest)
     if manifest.endswith(".csproj"):
         return extract_csproj(manifest)
     if manifest.endswith("Cargo.toml"):

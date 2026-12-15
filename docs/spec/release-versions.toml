@@ -30,6 +30,9 @@
 # Implementations / sources
 # -------------------------
 #   piper-plus                         VERSION (root)
+#   piper-train                        src/python/piper_train/VERSION
+#                                      src/python/pyproject.toml (static)
+#   piper-plus-g2p (Python)            src/python/g2p/pyproject.toml (static)
 #   piper-plus / piper-plus-cli /
 #     piper-plus-g2p (Rust)            src/rust/Cargo.toml (workspace.package.version)
 #   PiperPlus.Core / PiperPlus.Cli     src/csharp/PiperPlus.Core/PiperPlus.Core.csproj
@@ -70,6 +73,26 @@ manifest = "pyproject.toml"
 # pyproject.toml uses dynamic version (reads VERSION); the workflow only
 # verifies the file declares `dynamic = ["version"]`.
 dynamic = true
+
+# ---------------------------------------------------------------------------
+# Python — piper-train (training package, same version as the root VERSION)
+# ---------------------------------------------------------------------------
+# preprocess.py writes piper_train/VERSION into each dataset config as
+# `piper_version`; the pyproject carries the same value statically.
+[python_train]
+manifest = "src/python/piper_train/VERSION"
+expected_prefix = "2.1."
+
+[python_train.pyproject]
+manifest = "src/python/pyproject.toml"
+expected_prefix = "2.1."
+
+# ---------------------------------------------------------------------------
+# Python — piper-plus-g2p (independent cadence)
+# ---------------------------------------------------------------------------
+[python_g2p]
+manifest = "src/python/g2p/pyproject.toml"
+expected_prefix = "0.4."
 
 # ---------------------------------------------------------------------------
 # Rust — crates.io piper-plus / piper-plus-cli / piper-plus-g2p
