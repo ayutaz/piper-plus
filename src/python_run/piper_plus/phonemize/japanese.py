@@ -4,6 +4,7 @@ Uses the same Kurihara-method algorithm as the training side
 (piper_plus_g2p.japanese) to ensure phoneme-level consistency.
 """
 
+import inspect
 import json
 import logging
 import os
@@ -39,6 +40,20 @@ _RE_A3 = re.compile(r"\+([0-9]+)/")
 
 # Tokens to skip when looking for next phoneme in N-variant rules
 _SKIP_TOKENS = frozenset(("_", "#", "[", "]", "^", "$", "?", "?!", "?.", "?~"))
+
+
+def _call_openjtalk_without_nani_predictor(function, text: str):
+    """Call post9 with predictor disabled, preserving the old upstream API."""
+    try:
+        parameters = inspect.signature(function).parameters
+    except (TypeError, ValueError):
+        parameters = {}
+    if "predict_nani" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    ):
+        return function(text, predict_nani=False)
+    return function(text)
 
 
 def _get_question_type(text: str) -> str:
@@ -159,13 +174,20 @@ def _phonemize_sentence_core(sentence: str, prosody: bool) -> list[str]:
     Extracted from phonemize_japanese() for caching purposes.
     """
     if not prosody:
-        phoneme_str = pyopenjtalk.g2p(sentence)
+        # pyopenjtalk-plus post9's optional ONNX predictor changes the reading
+        # of 「何」. Keep runtime phonemization deterministic and CPU/G2P-only;
+        # this flag does not disable ONNX TTS inference itself.
+        phoneme_str = _call_openjtalk_without_nani_predictor(pyopenjtalk.g2p, sentence)
         tokens = phoneme_str.split()
         tokens = _apply_n_phoneme_rules(tokens)
         return map_sequence(tokens)
 
     # Full phonemization with prosody marks using HTS labels
-    labels = pyopenjtalk.extract_fullcontext(sentence)
+    # Keep the OpenJTalk full-context path consistent with the plain G2P path:
+    # post9's predictor is only for 「何」 reading inference.
+    labels = _call_openjtalk_without_nani_predictor(
+        pyopenjtalk.extract_fullcontext, sentence
+    )
     tokens: list[str] = []
 
     for idx, label in enumerate(labels):
