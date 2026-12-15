@@ -54,7 +54,7 @@ Visual Studio は複数構成のジェネレーターなので、構成は `--co
 
 C++ CLI の日本語 G2P は OpenJTalk 辞書を使用します。OpenJTalk の実行ファイルや HTS 音声ファイルは別途不要です。辞書が見つからず自動取得が有効な場合、**日本語を音素化するとき**に辞書を取得します。`--help` はヘルプ表示のみで、辞書のダウンロード確認にはなりません。
 
-標準の保存先は `%APPDATA%\piper-plus\open_jtalk_dic_utf_8-1.11` です。手動で用意した辞書には、`sys.dic`、`unk.dic`、`matrix.bin` などの辞書ファイルを含めてください。
+自動取得では、PyPI の `pyopenjtalk-plus` 0.4.1.post9 sdist (SHA-256 で検証) から辞書ファイルだけを取り出し、`%APPDATA%\piper-plus\pyopenjtalk_plus-0.4.1.post9` に保存します。以前のバージョンが作った `%APPDATA%\piper-plus\open_jtalk_dic_utf_8-1.11` は読み込まれないため、初回は再取得になります。古い辞書を使い続けるときは `OPENJTALK_DICTIONARY_PATH` でそのフォルダを指定し、不要なら削除してください。配布パッケージに同梱された `share\open_jtalk\dic` があれば、そちらが先に使われます。手動で用意した辞書には、`sys.dic`、`unk.dic`、`matrix.bin` などの辞書ファイルを含めてください。
 
 ```powershell
 # 展開済みの辞書を、この PowerShell セッションで指定する

@@ -122,15 +122,24 @@ Auto-download is disabled. Please download and install the dictionary manually.
 
 2. **Manual download**:
 
-   ```bash
-   # Download dictionary
-   wget https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/open_jtalk_dic_utf_8-1.11.tar.gz
+   C++ and C# auto-download the dictionary from the `pyopenjtalk-plus` 0.4.1.post9 sdist and look for it in `<data_dir>/pyopenjtalk_plus-0.4.1.post9`. To install it by hand:
 
-   # Extract to data directory
+   ```bash
+   # Download and verify the sdist
+   wget https://files.pythonhosted.org/packages/1a/e7/03cc1d971260ae90cc35370965d6d8e612cc8b8588d2f81db7cd2accf9ad/pyopenjtalk_plus-0.4.1.post9.tar.gz
+   # (macOS: replace `sha256sum -c -` with `shasum -a 256 -c -`)
+   echo "cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99  pyopenjtalk_plus-0.4.1.post9.tar.gz" | sha256sum -c -
+
+   # Extract only the dictionary into the data directory
    # Windows: %APPDATA%\piper-plus\
    # Linux/macOS: ~/.local/share/piper-plus/
-   tar -xzf open_jtalk_dic_utf_8-1.11.tar.gz
+   mkdir -p ~/.local/share/piper-plus/pyopenjtalk_plus-0.4.1.post9
+   tar -xzf pyopenjtalk_plus-0.4.1.post9.tar.gz --strip-components 3 \
+     -C ~/.local/share/piper-plus/pyopenjtalk_plus-0.4.1.post9 \
+     pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary
    ```
+
+   The Rust CLI still uses the r9y9 archive (`https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/open_jtalk_dic_utf_8-1.11.tar.gz`), extracted as `<data_dir>/open_jtalk_dic_utf_8-1.11`. C++, C#, Go and Rust also accept an extracted dictionary through `OPENJTALK_DICTIONARY_PATH`.
 
 3. **Check network**:
    - Verify internet connection
