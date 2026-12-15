@@ -22,25 +22,40 @@ Background:
     in extreme cases phoneme output — silently making the pretrained model
     underperform on the C++ runtime.
 
-Detection rule (severity-tiered):
+Detection rules (Issue #1048 — every violation fails):
 
   1. Extract the version from the cmake URL.
-  2. Walk every ``pyproject.toml`` and every ``requirements*.txt`` in the
-     repo and collect every line / spec mentioning ``pyopenjtalk-plus``.
-  3. For each spec, evaluate the cmake version against its constraint set
-     using ``packaging.specifiers.SpecifierSet``:
+  2. Every ``uv.lock`` in ``LOCK_FILES`` (root, ``environments/webui``,
+     ``src/python/g2p``) must exist, must resolve ``pyopenjtalk-plus``, and
+     every resolved version must equal the cmake version. This is the
+     version Python actually installs; the specifiers below only bound it.
+     Every sdist URL in ``SDIST_FILES`` (the Go build script) must name the
+     cmake version too.
+     ``docs/spec/openjtalk-version-known-drift.toml`` lists drift that is
+     tracked in an issue (Issue #1075 decides which version to align on).
+     An entry matches one file, one version, and only while cmake pins the
+     version it names; an entry whose file already matches cmake fails as
+     stale, and so does an entry for a file the gate does not check.
+  3. Walk every ``pyproject.toml`` and every ``requirements*.txt`` in the
+     repo and collect every spec mentioning ``pyopenjtalk-plus``. At least
+     one must exist (a cmake pin with nothing to compare against fails).
+  4. The cmake version must satisfy every constraint, range operators
+     (``>=`` ``<=`` ``>`` ``<`` ``!=``) included. A constraint that cannot
+     be parsed fails. A bare name (no constraint) is reported, not failed:
+     the locks still pin the version.
 
-       - Constraint includes ``==`` or ``~=`` and is violated → ERROR
-         (explicit pin mismatch — definite drift).
-       - Constraint uses only range operators (``>=`` ``<=`` ``>`` ``<``
-         ``!=``) and is violated → WARN (range violation, may be
-         intentional — e.g., requirements.txt requests a newer post-release
-         than cmake currently bundles).
-       - Bare name (no constraint) → noted, no fail.
+Before #1048, (2) did not exist, a range violation was only a WARN, and no
+reference at all exited 0. With every in-repo spec a range, the gate could
+not fail: ``>=0.5.0`` against cmake post8, or a cmake URL moved to 0.3.0,
+both passed, while cmake (post8) and the root ``uv.lock`` (post9) drifted.
+
+Without ``packaging`` the gate compares with a small built-in subset of PEP
+440 (release segments plus ``.postN``) and fails on anything outside it,
+instead of only checking ``==`` / ``~=`` as it used to.
 
 Exit codes:
-    0 -- no explicit-pin mismatch (warnings allowed)
-    1 -- explicit-pin mismatch detected (== / ~= violated)
+    0 -- cmake, the locks and every constraint agree
+    1 -- any drift, missing lock / reference, or unparseable constraint
 """
 
 from __future__ import annotations
@@ -57,6 +72,27 @@ force_utf8_output()
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CMAKE_FILE = REPO_ROOT / "cmake" / "ExternalDeps.cmake"
+PACKAGE = "pyopenjtalk-plus"
+
+# uv.lock files whose resolved pyopenjtalk-plus must equal the cmake version
+# (POSIX paths relative to REPO_ROOT).
+LOCK_FILES: tuple[str, ...] = (
+    "uv.lock",
+    "environments/webui/uv.lock",
+    "src/python/g2p/uv.lock",
+)
+
+# Build scripts that download the pyopenjtalk-plus sdist themselves
+# (POSIX paths relative to REPO_ROOT). The version in the URL must equal the
+# cmake version.
+SDIST_FILES: tuple[str, ...] = ("src/go/scripts/build-openjtalk.sh",)
+
+# Drift that is tracked in an issue: which file, which version, against which
+# cmake version, and why. Data, not code, so the exception and its reason are
+# reviewed where they are declared (POSIX path relative to REPO_ROOT).
+KNOWN_DRIFT_FILE = "docs/spec/openjtalk-version-known-drift.toml"
+_ISSUE_RE = re.compile(r"^#\d+$")
+_DRIFT_FIELDS = ("site", "cmake", "version", "issue", "reason")
 
 try:
     from packaging.specifiers import SpecifierSet  # type: ignore[import-not-found]
@@ -196,56 +232,240 @@ def _extract_requirements_specs(path: Path) -> list[tuple[str, str]]:
     return out
 
 
+def _normalize_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _extract_lock_versions(path: Path) -> list[str]:
+    """Return every resolved ``pyopenjtalk-plus`` version in a ``uv.lock``.
+
+    uv can fork a resolution by environment marker, so a lock may carry the
+    package more than once.
+    """
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    return [
+        str(pkg.get("version", ""))
+        for pkg in data.get("package", [])
+        if _normalize_name(str(pkg.get("name", ""))) == PACKAGE
+    ]
+
+
+_FALLBACK_VERSION_RE = re.compile(r"^(\d+(?:\.\d+)*)(?:[.-]?post(\d+))?$")
+_FALLBACK_SPEC_RE = re.compile(r"^(~=|==|!=|<=|>=|<|>)\s*(\S+)$")
+
+
+def _fallback_parse(version: str) -> tuple[tuple[int, ...], int]:
+    m = _FALLBACK_VERSION_RE.match(version.strip())
+    if not m:
+        raise ValueError(f"unsupported version {version!r}")
+    release = tuple(int(x) for x in m.group(1).split("."))
+    post = int(m.group(2)) if m.group(2) is not None else -1
+    return release, post
+
+
+def _fallback_key(
+    release: tuple[int, ...], post: int, width: int
+) -> tuple[tuple[int, ...], int]:
+    return release + (0,) * (width - len(release)), post
+
+
+def _fallback_contains(constraint: str, version: str) -> bool:
+    """Evaluate ``constraint`` against ``version`` without ``packaging``.
+
+    Covers the subset of PEP 440 this repository uses: release segments, an
+    optional ``.postN``, the operators ``== != >= <= > < ~=`` and a trailing
+    ``.*`` on ``==`` / ``!=``. Anything else raises ``ValueError`` so the
+    caller fails instead of passing an unchecked constraint.
+    """
+    v_rel, v_post = _fallback_parse(version)
+    for raw in constraint.split(","):
+        clause = raw.strip()
+        m = _FALLBACK_SPEC_RE.match(clause)
+        if not m:
+            raise ValueError(f"unsupported specifier {clause!r}")
+        op, target = m.groups()
+        if op in ("==", "!=") and target.endswith(".*"):
+            prefix = tuple(int(x) for x in target[:-2].split("."))
+            padded = v_rel + (0,) * max(0, len(prefix) - len(v_rel))
+            ok = padded[: len(prefix)] == prefix
+            if (op == "==") != ok:
+                return False
+            continue
+        t_rel, t_post = _fallback_parse(target)
+        width = max(len(v_rel), len(t_rel))
+        v = _fallback_key(v_rel, v_post, width)
+        t = _fallback_key(t_rel, t_post, width)
+        if op == "==":
+            ok = v == t
+        elif op == "!=":
+            ok = v != t
+        elif op == ">=":
+            ok = v >= t
+        elif op == "<=":
+            ok = v <= t
+        elif op == "<":
+            ok = v < t
+        elif op == ">":
+            # PEP 440: ``>V`` excludes post-releases of V unless V is one.
+            ok = v > t and not (t_post == -1 and v[0] == t[0])
+        else:  # ~=
+            if len(t_rel) < 2:
+                raise ValueError(f"~= needs two release segments: {clause!r}")
+            ok = v >= t and v_rel[: len(t_rel) - 1] == t_rel[:-1]
+        if not ok:
+            return False
+    return True
+
+
 def _classify_drift(spec: str, cmake_version: str) -> tuple[str, str]:
     """Return ``(severity, detail)`` for a single spec.
 
     ``severity`` is one of:
       - ``"ok"``: cmake_version satisfies the constraint.
       - ``"unconstrained"``: no version constraint at all.
-      - ``"error"``: explicit pin (== / ~=) violated by cmake_version.
-      - ``"warn"``: range constraint (>=, <=, >, <, !=) violated.
+      - ``"error"``: the constraint (pin or range) excludes cmake_version.
       - ``"parse-error"``: could not interpret the constraint.
     """
     _, constraint = _extract_constraint(spec)
     if not constraint:
         return ("unconstrained", "")
 
-    if not HAS_PACKAGING:
-        # Degraded mode: handle only == and ~=, log everything else as warn.
-        m_eq = re.search(r"==\s*(\d+\.\d+\.\d+(?:\.post\d+)?)", constraint)
-        if m_eq and m_eq.group(1) != cmake_version:
-            return ("error", f"== {m_eq.group(1)} vs cmake {cmake_version}")
-        m_compat = re.search(r"~=\s*(\d+)\.(\d+)\.(\d+)", constraint)
-        if m_compat:
-            major, minor = int(m_compat.group(1)), int(m_compat.group(2))
-            cm_parts = cmake_version.split(".post", 1)[0].split(".")
-            if int(cm_parts[0]) != major or int(cm_parts[1]) != minor:
-                return (
-                    "error",
-                    f"~= mismatch ({m_compat.group(0)} vs cmake {cmake_version})",
-                )
-        return (
-            "warn",
-            f"packaging library unavailable; only == / ~= checked for {constraint!r}",
-        )
-
     try:
-        spec_set = SpecifierSet(constraint)
-        cmake_v = Version(cmake_version)
+        if HAS_PACKAGING:
+            satisfied = Version(cmake_version) in SpecifierSet(constraint)
+        else:
+            satisfied = _fallback_contains(constraint, cmake_version)
     except Exception as e:  # noqa: BLE001
         return ("parse-error", f"could not parse {constraint!r}: {e}")
 
-    if cmake_v in spec_set:
+    if satisfied:
         return ("ok", "")
+    return ("error", f"cmake {cmake_version} does not satisfy {constraint!r}")
 
-    # Constraint violated. Determine severity by operator type.
-    has_strict = any(s.operator in ("==", "~=") for s in spec_set)
-    if has_strict:
-        return ("error", f"cmake {cmake_version} violates strict pin {constraint!r}")
-    return (
-        "warn",
-        f"cmake {cmake_version} does not satisfy range constraint {constraint!r}",
-    )
+
+def _load_known_drift() -> tuple[dict[str, dict[str, str]], list[str]]:
+    """Read ``KNOWN_DRIFT_FILE``. Return ``({site: entry}, errors)``.
+
+    The file needs ``[meta] spec_version = 1``. Every entry needs ``site``,
+    ``cmake``, ``version``, ``issue`` (``#N``) and a non-empty ``reason``, and
+    nothing else (``forward_compat_policy = "strict"``); a site may appear
+    once. A missing or unreadable file is an error: with no drift left the
+    file stays, with no entries.
+    """
+    path = REPO_ROOT / KNOWN_DRIFT_FILE
+    if not path.exists():
+        return {}, [f"{KNOWN_DRIFT_FILE}: missing (keep it, with no entries)"]
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (tomllib.TOMLDecodeError, OSError) as e:
+        return {}, [f"{KNOWN_DRIFT_FILE}: could not read: {e}"]
+    errors: list[str] = []
+    meta = data.get("meta")
+    if not isinstance(meta, dict) or meta.get("spec_version") != 1:
+        errors.append(f"{KNOWN_DRIFT_FILE}: [meta] spec_version must be 1")
+    entries = data.get("drift", [])
+    if not isinstance(entries, list):
+        return {}, errors + [f"{KNOWN_DRIFT_FILE}: [[drift]] must be an array"]
+    known: dict[str, dict[str, str]] = {}
+    checked = set(LOCK_FILES) | set(SDIST_FILES)
+    for n, entry in enumerate(entries, start=1):
+        where = f"{KNOWN_DRIFT_FILE}: drift #{n}"
+        if not isinstance(entry, dict):
+            errors.append(f"{where}: must be a table")
+            continue
+        missing = [
+            k
+            for k in _DRIFT_FIELDS
+            if not isinstance(entry.get(k), str) or not entry[k].strip()
+        ]
+        if missing:
+            errors.append(f"{where}: missing or empty {', '.join(missing)}")
+            continue
+        unknown = sorted(set(entry) - set(_DRIFT_FIELDS))
+        if unknown:
+            errors.append(f"{where}: unknown field(s) {', '.join(unknown)}")
+            continue
+        site = entry["site"]
+        if not _ISSUE_RE.match(entry["issue"]):
+            errors.append(f"{where}: issue must look like '#1075'")
+        if site not in checked:
+            errors.append(
+                f"{where}: site {site!r} is not a file the gate checks "
+                "(LOCK_FILES / SDIST_FILES)"
+            )
+            continue
+        if site in known:
+            errors.append(f"{where}: site {site!r} is listed twice")
+            continue
+        known[site] = entry
+    return known, errors
+
+
+def _read_site_versions(rel: str) -> tuple[list[str] | None, str | None]:
+    """Return ``(versions, error)`` for one lock file or sdist build script."""
+    path = REPO_ROOT / rel
+    if not path.exists():
+        return None, (
+            f"{rel}: file missing — cannot verify {PACKAGE} (if it moved, "
+            "update LOCK_FILES / SDIST_FILES)"
+        )
+    if rel in LOCK_FILES:
+        try:
+            versions = _extract_lock_versions(path)
+        except (tomllib.TOMLDecodeError, OSError) as e:
+            return None, f"{rel}: could not read lock: {e}"
+        if not versions:
+            return None, f"{rel}: {PACKAGE} is not resolved in this lock"
+        return versions, None
+    versions = _CMAKE_URL_RE.findall(path.read_text(encoding="utf-8"))
+    if not versions:
+        return None, f"{rel}: no pyopenjtalk_plus-<version>.tar.gz URL found"
+    return versions, None
+
+
+def _check_sites(cmake_version: str) -> tuple[list[str], list[str]]:
+    """Return ``(errors, notes)`` for the uv.lock / sdist comparison."""
+    known_drift, errors = _load_known_drift()
+    notes: list[str] = []
+    for rel in (*LOCK_FILES, *SDIST_FILES):
+        known = known_drift.get(rel)
+        versions, error = _read_site_versions(rel)
+        if error is not None:
+            errors.append(error)
+            continue
+        assert versions is not None
+        drift = sorted({v for v in versions if v != cmake_version})
+        if not drift:
+            if known is not None:
+                errors.append(
+                    f"{rel}: uses {cmake_version} like cmake, but "
+                    f"{KNOWN_DRIFT_FILE} still lists it at {known['version']} "
+                    f"({known['issue']}) — remove the stale entry"
+                )
+            else:
+                notes.append(f"{rel}: {PACKAGE} == {cmake_version}")
+            continue
+        if (
+            known is not None
+            and known["cmake"] == cmake_version
+            and drift == [known["version"]]
+        ):
+            notes.append(
+                f"{rel}: {PACKAGE} == {drift[0]} (known drift from cmake "
+                f"{cmake_version}, tracked in {known['issue']})"
+            )
+            continue
+        errors.append(
+            f"{rel}: uses {PACKAGE} {', '.join(drift)} but cmake pins "
+            f"{cmake_version}"
+            + (
+                f" ({KNOWN_DRIFT_FILE} allows only {known['version']} while "
+                f"cmake pins {known['cmake']})"
+                if known
+                else ""
+            )
+        )
+    return errors, notes
 
 
 def main() -> int:
@@ -260,9 +480,6 @@ def main() -> int:
 
     pyprojects = _find_pyprojects()
     reqfiles = _find_requirements()
-    if not pyprojects and not reqfiles:
-        print("WARN: no pyproject.toml or requirements.txt found anywhere")
-        return 0
 
     # Collect every (source, spec, location) tuple.
     all_specs: list[tuple[Path, str, str]] = []
@@ -273,74 +490,65 @@ def main() -> int:
         for spec, loc in _extract_requirements_specs(p):
             all_specs.append((p, spec, loc))
 
-    if not all_specs:
-        print(
-            "WARN: no pyopenjtalk-plus references found in any "
-            "pyproject.toml / requirements*.txt. cmake pin is unpaired."
-        )
-        return 0
-
-    errors: list[tuple[Path, str, str, str]] = []
-    warnings: list[tuple[Path, str, str, str]] = []
+    errors: list[str] = []
     unconstrained: list[tuple[Path, str, str]] = []
+
+    if not all_specs:
+        errors.append(
+            f"no {PACKAGE} reference in any pyproject.toml / requirements*.txt "
+            f"({len(pyprojects)} + {len(reqfiles)} scanned) — the cmake pin "
+            "has nothing to be compared against"
+        )
 
     for p, spec, loc in all_specs:
         severity, detail = _classify_drift(spec, cmake_version)
         if severity == "ok":
             continue
+        rel = p.relative_to(REPO_ROOT).as_posix()
         if severity == "unconstrained":
             unconstrained.append((p, spec, loc))
-        elif severity in {"warn", "parse-error"}:
-            warnings.append((p, spec, loc, detail))
-        else:  # error
-            errors.append((p, spec, loc, detail))
+        else:  # error / parse-error
+            errors.append(f"{rel}: [{loc}] {spec!r}\n    {detail}")
 
-    print(f"INFO: cmake/ExternalDeps.cmake pins pyopenjtalk-plus == {cmake_version}")
+    lock_errors, lock_notes = _check_sites(cmake_version)
+    errors.extend(lock_errors)
+
+    print(f"INFO: cmake/ExternalDeps.cmake pins {PACKAGE} == {cmake_version}")
     print(
         f"INFO: scanned {len(all_specs)} reference(s) across "
         f"{len(pyprojects)} pyproject.toml + {len(reqfiles)} requirements*.txt"
     )
     if not HAS_PACKAGING:
         print(
-            "INFO: `packaging` library not importable — running in degraded "
-            "mode (only == / ~= checked; other constraints reported as warn)."
+            "INFO: `packaging` library not importable — using the built-in "
+            "PEP 440 subset (unsupported syntax fails)."
         )
-
-    if warnings:
-        print(f"\nWARN: {len(warnings)} range-constraint violation(s) (informational):")
-        for p, spec, loc, detail in warnings:
-            print(f"  {p.relative_to(REPO_ROOT)}: [{loc}] {spec!r}")
-            print(f"    {detail}")
-        print(
-            "\nNote: range violations are tolerated to avoid disrupting "
-            "intentional bound choices (e.g., requirements.txt asking for a "
-            "newer post-release than cmake currently bundles). Investigate "
-            "if the drift was unintentional."
-        )
+    for note in lock_notes:
+        print(f"INFO: {note}")
 
     if unconstrained:
         print(f"\nINFO: {len(unconstrained)} unconstrained reference(s):")
         for p, spec, loc in unconstrained:
-            print(f"  {p.relative_to(REPO_ROOT)}: [{loc}] {spec!r}")
+            print(f"  {p.relative_to(REPO_ROOT).as_posix()}: [{loc}] {spec!r}")
 
     if errors:
         print(
-            f"\nERROR: {len(errors)} explicit-pin mismatch(es) "
-            "(== / ~= constraints violated by cmake version):",
+            f"\nERROR: {len(errors)} OpenJTalk version mismatch(es) against "
+            f"cmake {cmake_version}:",
             file=sys.stderr,
         )
-        for p, spec, loc, detail in errors:
-            print(f"  {p.relative_to(REPO_ROOT)}: [{loc}] {spec!r}", file=sys.stderr)
-            print(f"    {detail}", file=sys.stderr)
+        for err in errors:
+            print(f"  {err}", file=sys.stderr)
         print(
-            f"\nFix: align both sides. cmake currently pins "
-            f"{cmake_version}; adjust either the cmake URL or the "
-            "pin to match.",
+            "\nFix: align cmake/ExternalDeps.cmake (URL + SHA256), the uv.lock "
+            "files, the sdist build scripts and every pyopenjtalk-plus "
+            f"constraint on one version, or record tracked drift in "
+            f"{KNOWN_DRIFT_FILE}.",
             file=sys.stderr,
         )
         return 1
 
-    print(f"\nOK: no explicit-pin mismatch against cmake {cmake_version}")
+    print(f"\nOK: locks and constraints agree with cmake {cmake_version}")
     return 0
 
 

@@ -1,7 +1,10 @@
+import io
 import json
 import logging
 import os
+import pickle
 import random
+import zipfile
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -26,6 +29,86 @@ def _load_tensor(path: Path) -> torch.Tensor:
     except Exception:
         # Fallback: try numpy load for .npy files saved with wrong extension
         return torch.from_numpy(np.load(str(path)))
+
+
+_NPY_MAGIC = b"\x93NUMPY"
+
+# Smallest element size a spectrogram cache can use (float16 / bfloat16).
+# Used for the stat-only upper bound in ``PiperDataset.load_dataset``.
+_MIN_SPEC_ITEMSIZE = 2
+
+
+def _npy_shape(f) -> tuple[int, ...]:
+    """Read the array shape from an open .npy file without reading the data."""
+    version = np.lib.format.read_magic(f)
+    if version == (1, 0):
+        shape, _fortran, _dtype = np.lib.format.read_array_header_1_0(f)
+    else:
+        shape, _fortran, _dtype = np.lib.format.read_array_header_2_0(f)
+    return tuple(shape)
+
+
+class _TensorShapeUnpickler(pickle.Unpickler):
+    """Unpickle the ``data.pkl`` of a ``torch.save`` zip to get a tensor shape.
+
+    Only the globals a plain saved tensor refers to are allowed; storages are
+    never loaded (``persistent_load`` returns a placeholder), so no tensor data
+    is read and no arbitrary code can run.
+    """
+
+    def find_class(self, module, name):
+        if module == "torch._utils" and name == "_rebuild_tensor_v2":
+            return _rebuild_tensor_shape
+        if module == "torch" and name.endswith("Storage"):
+            return name
+        if module == "collections" and name == "OrderedDict":
+            return dict
+        raise pickle.UnpicklingError(f"unexpected global {module}.{name}")
+
+    def persistent_load(self, pid):
+        return None
+
+
+def _rebuild_tensor_shape(_storage, _offset, size, *_args, **_kwargs):
+    return tuple(size)
+
+
+def _torch_zip_shape(f) -> tuple[int, ...] | None:
+    """Shape of a tensor saved by ``torch.save`` (zip format), or None.
+
+    ``f`` is a path or a seekable binary file object.
+    """
+    with zipfile.ZipFile(f) as zf:
+        pkl_names = [n for n in zf.namelist() if n.endswith("/data.pkl")]
+        if len(pkl_names) != 1:
+            return None
+        shape = _TensorShapeUnpickler(io.BytesIO(zf.read(pkl_names[0]))).load()
+    if not isinstance(shape, tuple) or not shape:
+        return None
+    return shape
+
+
+def _spec_num_frames(path: Path) -> int:
+    """Number of frames (last dim) of a cached spectrogram, read from its header.
+
+    Supports every format ``_load_tensor`` accepts: .npy (any dtype), the
+    ``torch.save`` zip format, the legacy non-zip ``torch.save`` format and a
+    .npy saved under a .pt name. Only the header is read for .npy and zip
+    files; the legacy torch format has no separate header, so it is loaded.
+    """
+    path = Path(path)
+    with open(path, "rb") as f:
+        is_npy = f.read(len(_NPY_MAGIC)) == _NPY_MAGIC
+        f.seek(0)
+        if is_npy:
+            return int(_npy_shape(f)[-1])
+        try:
+            shape = _torch_zip_shape(f)
+        except Exception:  # noqa: BLE001 - not a plain zip tensor; load it below
+            shape = None
+    if shape is not None:
+        return int(shape[-1])
+    return int(_load_tensor(path).shape[-1])
 
 
 @dataclass
@@ -219,16 +302,17 @@ class PiperDataset(Dataset):
         num_skipped_phoneme = 0
         num_skipped_spec = 0
 
-        # Precompute spec channel count for file-size-based length estimation
-        # spec shape: [filter_length // 2 + 1, T], stored as float32 (4 bytes)
+        # Spec caches are [filter_length // 2 + 1, T]. They are written as
+        # float16 (norm_audio, prepare_multilingual_dataset) but older caches
+        # and external tools may use float32, so the frame count is read from
+        # the file header rather than guessed from the size (#1035).
+        #
+        # Fast path: the file is at least channels * T * itemsize bytes, so
+        # size // (channels * smallest itemsize) is an upper bound on T. When
+        # that bound already fits, the header is not read and the cost stays
+        # one stat call per utterance.
         spec_channels = filter_length // 2 + 1
-        bytes_per_frame = spec_channels * 4
-        # NumPy .npy files have a small header (~128 bytes).
-        # PyTorch .pt files have a ~2KB header.
-        # Using the smaller value (128) is conservative — it overestimates
-        # spec_length, so borderline-long utterances are correctly filtered out.
-        spec_header_bytes_npy = 128
-        spec_header_bytes_pt = 2048
+        min_bytes_per_frame = spec_channels * _MIN_SPEC_ITEMSIZE
 
         dataset_dir = dataset_path.parent
 
@@ -246,20 +330,12 @@ class PiperDataset(Dataset):
                         num_skipped_phoneme += 1
                         continue
 
-                    # Filter by spectrogram length using file size estimation.
-                    # Uses os.path.getsize() (a single stat syscall) instead of
-                    # loading every spec file at init time.
+                    # Filter by spectrogram length (frames = last dim).
                     if max_spec_length is not None:
                         file_size = os.path.getsize(utt.audio_spec_path)
-                        header_bytes = (
-                            spec_header_bytes_npy
-                            if utt.audio_spec_path.suffix == ".npy"
-                            else spec_header_bytes_pt
-                        )
-                        estimated_spec_length = (
-                            file_size - header_bytes
-                        ) // bytes_per_frame
-                        if estimated_spec_length > max_spec_length:
+                        if (file_size // min_bytes_per_frame > max_spec_length) and (
+                            _spec_num_frames(utt.audio_spec_path) > max_spec_length
+                        ):
                             num_skipped_spec += 1
                             continue
 
