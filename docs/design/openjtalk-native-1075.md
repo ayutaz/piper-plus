@@ -40,11 +40,20 @@ paths) keep their priority. The Linux/Windows `build-piper` packages bundle
 the same post9 dictionary. With post9, some Japanese text yields different
 phoneme IDs (`桜の花が満開になりました。`: 40 IDs with r9y9, 39 with post9).
 
-The Rust runtime's dictionary download manager still uses the r9y9 archive
-above, not the pyopenjtalk-plus sdist. The Rust/WASM G2P route embeds `jpreprocess` with `naist-jdic`, while
-the browser OpenJTalk helper can receive an external dictionary and verifies a
-caller-supplied SHA-256. The browser's prepared dictionary script still uses
-its existing OpenJTalk 1.11 source and no large asset was regenerated.
+A later slice (#1075 remainder, with #1224) moved the last two downloaders:
+the Rust `piper-core` dictionary manager (feature `dict-download`, used only
+when `naist-jdic` is off) now downloads the same post9 sdist into
+`<data_dir>/pyopenjtalk_plus-0.4.1.post9` the way C++ and C# do, and the npm
+`@piper-plus/g2p` `DictLoader` default takes the eight files from the sdist's
+`pyopenjtalk/dictionary/` directory. The Rust/WASM G2P route still embeds
+`jpreprocess` with `naist-jdic`. The Pages legacy C-WASM bundle is staged by
+`prepare-dictionary.sh` from the post9 sdist, and its `assets.json` now names
+that source and hash. The checked-in `src/wasm/openjtalk-web/assets/dict/`
+(and `dict.tar.gz`) is still the r9y9 1.11 dictionary,
+not the pyopenjtalk-plus sdist; regenerating it is a ~100 MB binary change
+left to a separate PR. The r9y9 archive is also still fetched by
+`.github/workflows/_build-test-cpp.yml` and the `docker/cpp-inference`
+images for their own bundled dictionary.
 C# Core does not bundle dictionary bytes; the active CLI `DotNetG2PEngine` uses the
 external `DotNetG2P`/`DotNetG2P.MeCab` NuGet engine with the dictionary that
 `DictionaryManager` resolves.
