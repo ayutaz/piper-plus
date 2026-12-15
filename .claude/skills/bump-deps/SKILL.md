@@ -12,7 +12,7 @@ ORT / openjtalk / ruff のような「複数ファイル散在 / canonical sourc
 
 既存の sync gate (`check_*_sync.py`) は drift を検出するだけ、 本 skill は drift を **解消する diff** を提示する。
 
-memory `feedback_conservative_changes.md` に従い、 デフォルト dry-run、 markdown diff の提示のみ。 `--apply` で Edit を実行。
+デフォルトは dry-run で、 markdown diff を示すだけにする。 ファイルを書き換えるのは `--apply` を付けたときだけ。
 
 ## 対象依存
 
@@ -127,9 +127,9 @@ gh run list --workflow=ci.yml --limit 5
 
 ## 注意
 
-- **memory feedback_conservative_changes**: ORT は ABI 互換が崩れやすいため、 patch bump (`0.0.X`) のみ default、 minor / major bump は明示 `--target` 指定必須。
-- **memory feedback_pin_actions_sha**: actions の SHA pin に類する操作はこの skill では行わない (action の pin は pre-commit / lint-gates の `action-pin-gate` = `scripts/check_action_pins.py` が検査する)。
-- **memory feedback_merge_caution**: `--apply` で Edit を実行する時はファイル単位で confirm。
+- **bump の幅**: ORT は ABI 互換が崩れやすいため、 patch bump (`0.0.X`) のみ default、 minor / major bump は明示 `--target` 指定必須。
+- **GitHub Actions の pin は対象外**: actions の SHA pin に類する操作はこの skill では行わない (action の pin は pre-commit / lint-gates の `action-pin-gate` = `scripts/check_action_pins.py` が検査する)。
+- **`--apply` はファイルごとに確認**: `--apply` で Edit を実行する時は、 ファイルごとに利用者の確認を取ってから書き換える。
 
 ## 使用例
 
