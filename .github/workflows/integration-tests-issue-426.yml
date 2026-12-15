@@ -90,7 +90,10 @@ jobs:
         with:
           name: mb-istft-speaker-embedding-fixture
           path: ${{ env.FIXTURE_DIR }}/model.onnx*
-          retention-days: 1
+          # Read by a later job of the same run: keep it for the handoff minimum
+          # (docs/spec/artifact-retention-contract.toml [handoff], Issue #1223).
+          # "Re-run failed jobs" does not rebuild it, so 1 day broke re-runs.
+          retention-days: 7
 
   # --------------------------------------------------------------------
   # Python: infer_onnx CLI subprocess test (Phase D-6).
@@ -118,9 +121,16 @@ jobs:
         run: uv sync --extra dev
 
       - uses: actions/download-artifact@v8.0.1
+        id: download-fixture
         with:
           name: mb-istft-speaker-embedding-fixture
           path: ${{ env.FIXTURE_DIR }}
+
+      - name: Explain unavailable handoff artifact
+        if: failure() && steps.download-fixture.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::error title=Handoff artifact unavailable::The artifact downloaded above is uploaded by an earlier job of this workflow run and has most likely expired (retention-days: 7). 'Re-run failed jobs' does not re-run that job, so the artifact cannot come back; use 'Re-run all jobs' instead. See https://github.com/ayutaz/piper-plus/blob/dev/docs/ci/artifact-retention.md (Issue #1223)."
 
       - name: Run Python integration test
         run: |
@@ -147,9 +157,16 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/dev' }}
 
       - uses: actions/download-artifact@v8.0.1
+        id: download-fixture
         with:
           name: mb-istft-speaker-embedding-fixture
           path: ${{ env.FIXTURE_DIR }}
+
+      - name: Explain unavailable handoff artifact
+        if: failure() && steps.download-fixture.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::error title=Handoff artifact unavailable::The artifact downloaded above is uploaded by an earlier job of this workflow run and has most likely expired (retention-days: 7). 'Re-run failed jobs' does not re-run that job, so the artifact cannot come back; use 'Re-run all jobs' instead. See https://github.com/ayutaz/piper-plus/blob/dev/docs/ci/artifact-retention.md (Issue #1223)."
 
       - name: Run Rust integration test
         working-directory: src/rust
@@ -174,9 +191,16 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install -y cmake ninja-build build-essential
 
       - uses: actions/download-artifact@v8.0.1
+        id: download-fixture
         with:
           name: mb-istft-speaker-embedding-fixture
           path: ${{ env.FIXTURE_DIR }}
+
+      - name: Explain unavailable handoff artifact
+        if: failure() && steps.download-fixture.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::error title=Handoff artifact unavailable::The artifact downloaded above is uploaded by an earlier job of this workflow run and has most likely expired (retention-days: 7). 'Re-run failed jobs' does not re-run that job, so the artifact cannot come back; use 'Re-run all jobs' instead. See https://github.com/ayutaz/piper-plus/blob/dev/docs/ci/artifact-retention.md (Issue #1223)."
 
       - name: Configure
         # `BUILD_TESTS` is OFF by default (cmake/Testing.cmake:4); without
@@ -207,9 +231,16 @@ jobs:
           global-json-file: global.json
 
       - uses: actions/download-artifact@v8.0.1
+        id: download-fixture
         with:
           name: mb-istft-speaker-embedding-fixture
           path: ${{ env.FIXTURE_DIR }}
+
+      - name: Explain unavailable handoff artifact
+        if: failure() && steps.download-fixture.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::error title=Handoff artifact unavailable::The artifact downloaded above is uploaded by an earlier job of this workflow run and has most likely expired (retention-days: 7). 'Re-run failed jobs' does not re-run that job, so the artifact cannot come back; use 'Re-run all jobs' instead. See https://github.com/ayutaz/piper-plus/blob/dev/docs/ci/artifact-retention.md (Issue #1223)."
 
       - name: Restore + test
         run: |

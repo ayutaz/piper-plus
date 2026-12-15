@@ -209,10 +209,17 @@ jobs:
       - uses: actions/checkout@v6.1.0
 
       - name: Download artifact
+        id: download-build
         uses: actions/download-artifact@v8.0.1
         with:
           name: ${{ matrix.artifact }}
           path: dist/
+
+      - name: Explain unavailable handoff artifact
+        if: failure() && steps.download-build.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::error title=Handoff artifact unavailable::The artifact downloaded above is uploaded by an earlier job of this workflow run and has most likely expired (retention-days: 7). 'Re-run failed jobs' does not re-run that job, so the artifact cannot come back; use 'Re-run all jobs' instead. See https://github.com/ayutaz/piper-plus/blob/dev/docs/ci/artifact-retention.md (Issue #1223)."
 
       - name: List downloaded files
         run: ls -la dist/

@@ -116,6 +116,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retried. The second and third attempts add `--refresh-dependencies`,
   because Gradle caches a 404 (`Could not find` / plugin `was not found`) as
   a missing module and a plain retry would replay that cached miss.
+- CI artifact retention (#1223): artifacts that a later job of the same run
+  downloads (`build-piper.yml`, `bundle-size-gate.yml`,
+  `integration-tests-issue-426.yml`, `release-shared-lib.yml`,
+  `swift-g2p-ci.yml`) are kept for 7 days instead of 1, so "Re-run failed
+  jobs" after a day no longer fails with `Artifact not found`.
+  `check_artifact_retention.py` now derives these handoffs (including reusable
+  workflow callers) and fails below `[handoff].min_retention_days`, and the
+  consuming jobs print a "Re-run all jobs" hint when the download fails. See
+  [Artifact retention and re-runs](docs/ci/artifact-retention.md).
 - CircleCI pilot shadow preparation: add a read-only, fail-closed verifier for
   trusted PR merge-SHA evidence, same-repository fork policy, and the single
   allowlisted Linux job. It is not connected to triggers, required checks, or

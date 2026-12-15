@@ -191,8 +191,8 @@ jobs:
 
       # Share the staticlib + xcframework with the hellog2p-smoke job so
       # it doesn't have to redo the (slow) cargo + lipo + cbindgen +
-      # xcodebuild dance. Workflow-scoped artifact, retained 1 day —
-      # this is intermediate build output, not a release artifact.
+      # xcodebuild dance. Workflow-scoped intermediate build output, not a
+      # release artifact (retention: see the comment on retention-days).
       - name: Upload xcframework + staticlib for downstream jobs
         uses: actions/upload-artifact@v7.0.2
         with:
@@ -202,7 +202,10 @@ jobs:
             build-mac/macos/libpiper_plus_g2p.a
             build-mac/macos/piper_plus_g2p.h
             build-mac/Headers
-          retention-days: 1
+          # Read by a later job of the same run: keep it for the handoff minimum
+          # (docs/spec/artifact-retention-contract.toml [handoff], Issue #1223).
+          # "Re-run failed jobs" does not rebuild it, so 1 day broke re-runs.
+          retention-days: 7
           if-no-files-found: error
 
       - name: Swap in CI Package.swift (Package.ci.swift → Package.swift)
@@ -279,6 +282,7 @@ jobs:
           xcodebuild -version
 
       - name: Download xcframework artifact from swift-test
+        id: download-xcframework
         uses: actions/download-artifact@v8.0.1
         with:
           name: piper-plus-g2p-mac-xcframework
@@ -289,6 +293,12 @@ jobs:
           # `build-mac/piper_plus_g2p.xcframework` layout that
           # Package.ci.swift's binaryTarget references.
           path: build-mac
+
+      - name: Explain unavailable handoff artifact
+        if: failure() && steps.download-xcframework.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::error title=Handoff artifact unavailable::The artifact downloaded above is uploaded by an earlier job of this workflow run and has most likely expired (retention-days: 7). 'Re-run failed jobs' does not re-run that job, so the artifact cannot come back; use 'Re-run all jobs' instead. See https://github.com/ayutaz/piper-plus/blob/dev/docs/ci/artifact-retention.md (Issue #1223)."
 
       - name: Verify xcframework restored
         run: |
