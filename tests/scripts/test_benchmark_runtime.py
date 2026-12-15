@@ -9,6 +9,7 @@ harness phonemizes the text for that runtime and pipes the ids.
 
 from __future__ import annotations
 
+import fnmatch
 import importlib.util
 import json
 import re
@@ -18,6 +19,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "benchmark_runtime.py"
@@ -102,6 +104,27 @@ def test_result_records_whether_g2p_is_timed():
         assert bench.RUNTIME_PROFILES[runtime]["g2p_in_timing"] is True
 
 
+def test_rust_benchmark_uses_dev_write_only_build_cache(workflow):
+    steps = workflow["jobs"]["benchmark"]["steps"]
+    restore = next(
+        step for step in steps if step.get("name") == "Restore Rust build cache"
+    )
+    save = next(step for step in steps if step.get("name") == "Save Rust build cache")
+    assert restore["if"] == "matrix.runtime == 'rust'"
+    assert restore["uses"] == "actions/cache/restore@v5.0.3"
+    assert save["uses"] == "actions/cache/save@v5.0.3"
+    assert restore["with"]["path"] == save["with"]["path"]
+    assert "src/rust/target" in restore["with"]["path"]
+    assert "src/rust/Cargo.lock" in restore["with"]["key"]
+    assert "steps.rust-toolchain.outputs.fingerprint" in restore["with"]["key"]
+    assert "github.event_name == 'push'" in save["if"]
+    assert "github.ref == 'refs/heads/dev'" in save["if"]
+    assert "steps.rust-cache.outputs.cache-hit != 'true'" in save["if"]
+    names = [step.get("name") for step in steps]
+    assert names.index("Restore Rust build cache") < names.index("Compile Rust CLI (release)")
+    assert names.index("Compile Rust CLI (release)") < names.index("Save Rust build cache")
+
+
 # ---------------------------------------------------------------------------
 # Workflow contract
 # ---------------------------------------------------------------------------
@@ -115,6 +138,40 @@ def workflow() -> dict:
 def _cli_commands(job: dict) -> dict[str, str]:
     step = next(s for s in job["steps"] if s.get("id") == "cli")
     return dict(re.findall(r"^\s*(\w+)\)\s*\n\s*.*?echo \"cmd=([^\"]+)\"", step["run"], re.M | re.S))
+
+
+def _workflow_triggers(workflow: dict) -> dict:
+    # PyYAML 5/6 parses the YAML 1.1 key ``on`` as True.
+    return workflow.get("on", workflow.get(True, {}))
+
+
+def _path_filter_covers(path: str, filters: list[str]) -> bool:
+    return any(fnmatch.fnmatch(path, pattern) for pattern in filters)
+
+
+RTF_TRIGGER_PATHS = [
+    "pyproject.toml",
+    "uv.lock",
+    "src/python/pyproject.toml",
+    "src/python/g2p/piper_plus_g2p/__init__.py",
+    "src/python_run/setup.py",
+    "src/rust/Cargo.toml",
+    "src/rust/Cargo.lock",
+    "src/go/go.mod",
+    "src/csharp/PiperPlus.sln",
+    "src/cpp/piper.cpp",
+    "src/wasm/openjtalk-web/package-lock.json",
+    "CMakeLists.txt",
+    "VERSION",
+    "cmake/ExternalDeps.cmake",
+    "scripts/benchmark_runtime.py",
+    "scripts/install_onnxruntime_nuget.sh",
+    "tests/fixtures/benchmark-texts.json",
+    "tests/fixtures/multi-runtime-rtf-baseline.json",
+    "test/models/multilingual-test-medium.onnx",
+    "test/models/multilingual-test-medium.onnx.json",
+    ".github/workflows/multi-runtime-rtf.yml",
+]
 
 
 def test_every_cell_command_points_at_a_file_that_exists(workflow):
@@ -148,3 +205,58 @@ def test_a_failed_cell_fails_the_job(workflow):
         assert f"--text-key {text} " in run, name
         assert "|| echo" not in run, name
         assert "|| true" not in run, name
+
+
+def test_rtf_triggers_cover_runtime_inputs_and_schedule(workflow):
+    triggers = _workflow_triggers(workflow)
+    assert triggers["pull_request"]["branches"] == ["dev"]
+    assert triggers["push"]["branches"] == ["dev"]
+    assert triggers["schedule"] == [{"cron": "30 1 * * 1"}]
+
+    for event in ("pull_request", "push"):
+        filters = triggers[event]["paths"]
+        missing = [
+            path
+            for path in RTF_TRIGGER_PATHS
+            if not _path_filter_covers(path, filters)
+        ]
+        assert not missing, f"{event} path filter misses {missing}"
+        assert not _path_filter_covers("README.md", filters)
+
+
+def test_rtf_measurement_inputs_remain_fixed(workflow):
+    benchmark_steps = [
+        step["run"]
+        for step in workflow["jobs"]["benchmark"]["steps"]
+        if step.get("name", "").startswith("Run benchmark")
+    ]
+    assert len(benchmark_steps) == 3
+    assert all("--runs 30" in run and "--warmup 5" in run for run in benchmark_steps)
+    assert "tests/fixtures/multi-runtime-rtf-baseline.json" in " ".join(
+        step.get("run", "") for step in workflow["jobs"]["aggregate"]["steps"]
+    )
+
+
+def test_rtf_pages_publish_on_dev_push_and_schedule_only(workflow):
+    aggregate = workflow["jobs"]["aggregate"]
+    html_step = next(
+        step for step in aggregate["steps"] if step.get("name") == "Generate multi-runtime RTF HTML"
+    )
+    publish_step = next(
+        step
+        for step in aggregate["steps"]
+        if step.get("name") == "Publish to gh-pages (dev/bench/multi-runtime/index.html)"
+    )
+    for step in (html_step, publish_step):
+        condition = step["if"]
+        assert "github.event_name == 'schedule'" in condition
+        assert "github.event_name == 'push'" in condition
+        assert "github.ref == 'refs/heads/dev'" in condition
+        assert "workflow_dispatch" not in condition
+
+    baseline_step = next(
+        step
+        for step in aggregate["steps"]
+        if step.get("name") == "Initialize baseline (workflow_dispatch only)"
+    )
+    assert "github.event_name == 'workflow_dispatch'" in baseline_step["if"]

@@ -17,6 +17,7 @@ silently lower the pin below the C++ canonical (``cmake/OnnxRuntime.cmake``).
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -407,3 +408,206 @@ def test_all_targets_present_passes(cov, monkeypatch, tmp_path, capsys):
     captured = capsys.readouterr()
     assert rc == 0, f"expected pass, stdout was: {captured.out}"
     assert "all ORT version references match" in captured.out
+
+
+# ---------------------------------------------------------------------------
+# Issue #1048: the C++ test / dev-image pins moved to the NuGet package
+# (``scripts/install_onnxruntime_nuget.sh X.Y.Z``) and no pattern matched
+# them. ``_build-test-cpp.yml`` and ``docker/cpp-dev/Dockerfile`` printed
+# ``(no matches)`` under ``--verbose`` and the gate still passed, so changing
+# their version to 1.19.0 exited 0.
+# ---------------------------------------------------------------------------
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# NuGet-shaped pins only: the install script argument, the package / URL
+# segment and the shell variable. Used to drift a real file without touching
+# shapes the gate already understood (cache keys, release URLs).
+_NUGET_PIN = re.compile(
+    r"(install_onnxruntime_nuget\.sh \"?|microsoft\.ml\.onnxruntime[./]|ORT_VERSION=)"
+    r"1\.20\.0"
+)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "bash scripts/install_onnxruntime_nuget.sh 1.19.0 linux-x64 /tmp/onnxruntime",
+        'bash ../scripts/install_onnxruntime_nuget.sh "1.19.0" linux-x64 /tmp/o',
+        '$package = "microsoft.ml.onnxruntime.1.19.0.nupkg"',
+        "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.19.0/x",
+        "    ORT_VERSION=1.19.0; \\",
+        "ARG ORT_VERSION=1.19.0",
+        "piper-plus/lib/libonnxruntime.so.1.19.0 \\",
+        "@rpath/libonnxruntime.1.19.0.dylib",
+    ],
+)
+def test_nuget_shapes_are_extracted(cov, text):
+    found = cov.find_versions(text)
+    assert "1.19.0" in found, f"no version extracted from {text!r}: {found}"
+
+
+def test_ort_version_pattern_ignores_onnxruntime_version(cov):
+    """``ORT_VERSION`` must not match inside ``ONNXRUNTIME_VERSION``'s name in
+    a way that double-reports or misattributes; and an ``ORT_VERSION`` that
+    is an expression (no literal) extracts nothing."""
+    assert cov.find_versions("ORT_VERSION: ${{ matrix.ort }}") == {}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".github/workflows/cpp-abi-check.yml",
+        "scripts/build_ort_armv7.sh",
+        ".github/workflows/multi-runtime-rtf.yml",
+    ],
+)
+def test_issue_1048_files_are_targets(cov, path):
+    assert Path(path) in cov.TARGETS, f"{path} is not checked by the gate"
+
+
+def _run_main_on(cov, monkeypatch, tmp_path, targets, scopes=None):
+    _setup_main_with_canonical(monkeypatch, tmp_path, cov)
+    monkeypatch.setattr(cov, "TARGETS", targets)
+    monkeypatch.setattr(cov, "TARGET_SCOPES", scopes or {}, raising=False)
+    monkeypatch.setattr(cov, "FLOOR_TARGETS", [])
+    return cov.main()
+
+
+def test_target_with_zero_matches_fails(cov, monkeypatch, tmp_path, capsys):
+    """An exact-match target that yields no version is a hard failure, the
+    same rule the floor group already follows."""
+    empty = tmp_path / "workflow.yml"
+    empty.write_text("steps:\n  - run: echo no ort here\n", encoding="utf-8")
+    rc = _run_main_on(cov, monkeypatch, tmp_path, [empty])
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "no ORT version found" in out
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".github/workflows/_build-test-cpp.yml",
+        "docker/cpp-dev/Dockerfile",
+        ".github/workflows/build-piper.yml",
+        ".github/workflows/cpp-abi-check.yml",
+        "scripts/build_ort_armv7.sh",
+    ],
+)
+def test_nuget_drift_in_real_file_fails(cov, monkeypatch, tmp_path, capsys, path):
+    """Copy the real file, move only its NuGet-shaped ``1.20.0`` pins to
+    ``1.19.0`` (other shapes such as cache keys stay), and the gate must
+    fail. Before #1048 this exited 0."""
+    text = (_REPO_ROOT / path).read_text(encoding="utf-8")
+    drifted_text, n = _NUGET_PIN.subn(r"\g<1>1.19.0", text)
+    assert n > 0, f"{path} has no NuGet-shaped pin to drift"
+    drifted = tmp_path / Path(path).name
+    drifted.write_text(drifted_text, encoding="utf-8")
+    rc = _run_main_on(cov, monkeypatch, tmp_path, [drifted])
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "1.19.0" in out
+
+
+def test_partial_nuget_drift_in_build_test_cpp_fails(
+    cov, monkeypatch, tmp_path, capsys
+):
+    """Only one of the ``install_onnxruntime_nuget.sh`` calls drifts."""
+    text = (_REPO_ROOT / ".github/workflows/_build-test-cpp.yml").read_text(
+        encoding="utf-8"
+    )
+    needle = "install_onnxruntime_nuget.sh 1.20.0 osx-x64"
+    assert needle in text
+    drifted = tmp_path / "_build-test-cpp.yml"
+    drifted.write_text(
+        text.replace(needle, "install_onnxruntime_nuget.sh 1.19.0 osx-x64"),
+        encoding="utf-8",
+    )
+    rc = _run_main_on(cov, monkeypatch, tmp_path, [drifted])
+    assert rc == 1, capsys.readouterr().out
+
+
+# multi-runtime-rtf.yml carries two ORT pins: the Go cell (1.24.4, bound to
+# onnxruntime_go, a floor-group runtime) and the C++ cell (canonical). Only
+# the C++ step is part of the exact-match group.
+
+_RTF = """\
+jobs:
+  rtf:
+    steps:
+      - name: Download ONNX Runtime for Go
+        if: matrix.runtime == 'go'
+        run: |
+          ORT_VERSION=1.24.4
+          bash scripts/install_onnxruntime_nuget.sh "${ORT_VERSION}" linux-x64 onnxruntime
+
+      - name: Download ONNX Runtime for C++
+        if: matrix.runtime == 'cpp'
+        run: |
+          ORT_VERSION=1.20.0
+          bash scripts/install_onnxruntime_nuget.sh "${ORT_VERSION}" linux-x64 /tmp/ort
+
+      - name: Compile C++ CLI
+        run: cmake -S . -B build -DONNXRUNTIME_DIR=/tmp/ort-1.31.0
+"""
+
+
+def test_scoped_target_checks_only_its_step(cov, monkeypatch, tmp_path, capsys):
+    rtf = tmp_path / "multi-runtime-rtf.yml"
+    rtf.write_text(_RTF, encoding="utf-8")
+    rc = _run_main_on(
+        cov, monkeypatch, tmp_path, [rtf], {rtf: "Download ONNX Runtime for C++"}
+    )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+
+
+def test_scoped_target_drift_fails(cov, monkeypatch, tmp_path, capsys):
+    rtf = tmp_path / "multi-runtime-rtf.yml"
+    rtf.write_text(
+        _RTF.replace("ORT_VERSION=1.20.0", "ORT_VERSION=1.19.0"), encoding="utf-8"
+    )
+    rc = _run_main_on(
+        cov, monkeypatch, tmp_path, [rtf], {rtf: "Download ONNX Runtime for C++"}
+    )
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "1.19.0" in out
+
+
+def test_scoped_target_missing_step_fails(cov, monkeypatch, tmp_path, capsys):
+    """A renamed step must not silently empty the scope."""
+    rtf = tmp_path / "multi-runtime-rtf.yml"
+    rtf.write_text(
+        _RTF.replace("Download ONNX Runtime for C++", "Fetch ORT (C++)"),
+        encoding="utf-8",
+    )
+    rc = _run_main_on(
+        cov, monkeypatch, tmp_path, [rtf], {rtf: "Download ONNX Runtime for C++"}
+    )
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "Download ONNX Runtime for C++" in out
+
+
+def test_real_multi_runtime_rtf_cpp_step_is_scoped(cov):
+    """The real workflow's C++ step is found and pins the canonical version."""
+    path = Path(".github/workflows/multi-runtime-rtf.yml")
+    assert path in cov.TARGET_SCOPES
+    text = (_REPO_ROOT / path).read_text(encoding="utf-8")
+    section = cov.extract_scope(text, cov.TARGET_SCOPES[path])
+    assert section is not None
+    assert set(cov.find_versions(section)) == {
+        cov.extract_cmake_version(_REPO_ROOT / cov.CMAKE_FILE)
+    }
+
+
+def test_real_repository_passes(cov, monkeypatch, capsys):
+    """Today's tree passes the strengthened gate (no known drift)."""
+    monkeypatch.chdir(_REPO_ROOT)
+    monkeypatch.setattr(sys, "argv", ["check_ort_versions.py", "--verbose"])
+    rc = cov.main()
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "(no matches)" not in out

@@ -114,6 +114,7 @@ on:
       - Test Japanese TTS
       - Test Multilingual TTS
       - Test WebAssembly
+      - Training Smoke
       - Training package (piper-train wheel)
       - Trivy Container Scan
       - Tsukuyomi Publication Preparation
@@ -130,6 +131,7 @@ concurrency:
 permissions:
   contents: read
   actions: read
+  checks: read
   pull-requests: read
   statuses: write
 

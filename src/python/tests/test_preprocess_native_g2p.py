@@ -152,18 +152,17 @@ def _is_interspersed(ids: list[int]) -> bool:
 def _runtime_ids_in_training_layout(
     runtime_ids: list[int], id_map: dict[str, list[int]]
 ) -> list[int]:
-    """Runtime IDs (``piper_plus.voice.phonemes_to_ids``) in the training layout.
+    """Runtime IDs (``piper_plus.voice.phonemes_to_ids``) in the preprocess layout.
 
-    Two layout differences predate Issue #995 and hold for every multilingual
-    model (the 3+ language path writes the same IDs):
-
-    * PiperEncoder puts a PAD right after BOS; the runtime does not.
-    * Training uses a sentence-final ``?`` as the EOS symbol; the runtime
-      keeps it as a phoneme and appends ``$``.
+    The runtime writes the ``_post_process_ids`` layout of
+    ``prepare_multilingual_dataset.py`` (Issue #1068), which made the released
+    datasets. ``preprocess`` differs in one place: it uses a sentence-final
+    ``?`` as the EOS symbol, where the runtime (and ``_post_process_ids``)
+    keeps it as a phoneme and appends ``$``.
 
     Everything else must match token for token.
     """
-    ids = runtime_ids[:1] + [PAD] + runtime_ids[1:]
+    ids = list(runtime_ids)
     question = id_map["?"][0]
     if ids[-3:] == [question, PAD, EOS]:
         ids = ids[:-2]
