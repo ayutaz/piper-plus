@@ -322,8 +322,15 @@ jobs:
       run: |
         cd src/python
         # `--no-cov` で coverage 計測を無効化 (subset 実行のため 70% 閾値を
-        # 満たさず誤検知。ガッツリ unit test 側の "Run unit tests" で計測)
-        pytest tests/ -v --tb=short -m "integration and not benchmark" --no-cov
+        # 満たさず誤検知。ガッツリ unit test 側の "Run unit tests" で計測)。
+        # Keep each test file on one worker because integration modules can
+        # share process-local fixtures. macOS stays serial while Ubuntu uses
+        # the measured xdist path. Benchmarks remain serial below.
+        pytest_args=()
+        if [ "$RUNNER_OS" = "Linux" ]; then
+          pytest_args=(-n 2 --dist loadfile)
+        fi
+        pytest tests/ -v --tb=short "${pytest_args[@]}" -m "integration and not benchmark" --no-cov
 
     - name: Run inference tests (Unix only)
       if: runner.os != 'Windows'
