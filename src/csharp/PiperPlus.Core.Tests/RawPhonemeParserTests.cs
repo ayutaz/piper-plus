@@ -203,4 +203,82 @@ public sealed class RawPhonemeParserTests
 
         Assert.Equal([2L, 10L, 1L, 10L, 2L], result);
     }
+
+    // ================================================================
+    // 14-19. A token the model lacks is split into codepoints (Issue #1014)
+    //        -- same rule as C++ parsePhonemeString (#1011)
+    // ================================================================
+    private static Dictionary<string, int[]> MakeSixLangLikeMap() => new()
+    {
+        ["_"] = [0],
+        ["^"] = [1],
+        ["$"] = [2],
+        ["d"] = [20],
+        ["i"] = [21],
+        ["\u02D0"] = [22], // ː
+        ["\u0283"] = [23], // ʃ
+        ["t"] = [24],
+    };
+
+    [Fact]
+    public void Parse_PuaSymbolNotInModel_IsSplitIntoCodepoints()
+    {
+        // "iː" is the Swedish long vowel U+E059 in pua.json; a 6lang model has
+        // no such symbol, but it has "i" and "ː" (the English G2P emits both).
+        var result = RawPhonemeParser.Parse("d i\u02D0", MakeSixLangLikeMap());
+
+        Assert.Equal([20L, 21L, 22L], result);
+    }
+
+    [Fact]
+    public void Parse_PuaSymbolInModel_StaysOneSymbol()
+    {
+        Dictionary<string, int[]> map = MakeSixLangLikeMap();
+        map["\uE059"] = [50];
+
+        var result = RawPhonemeParser.Parse("d i\u02D0", map);
+
+        Assert.Equal([20L, 50L], result);
+    }
+
+    [Fact]
+    public void Parse_UnknownMultiCodepointToken_IsSplitIntoCodepoints()
+    {
+        // "dt" is neither in the map nor in pua.json: keep the characters the
+        // model has rather than drop the whole token.
+        var result = RawPhonemeParser.Parse("^ dt $", MakeSixLangLikeMap());
+
+        Assert.Equal([1L, 20L, 24L, 2L], result);
+    }
+
+    [Fact]
+    public void Parse_SplitToken_SkipsOnlyCodepointsTheModelLacks()
+    {
+        // "tʃ" maps to U+E054 (absent); "t" and "ʃ" are present, "q" is not.
+        var result = RawPhonemeParser.Parse("t\u0283 qd", MakeSixLangLikeMap());
+
+        Assert.Equal([24L, 23L, 20L], result);
+    }
+
+    [Fact]
+    public void Parse_Pau_IsPad()
+    {
+        // OpenJTalk's pause, read as "_" like the C++ parser (not as p, a, u).
+        var result = RawPhonemeParser.Parse("d pau d", MakeSixLangLikeMap());
+
+        Assert.Equal([20L, 0L, 20L], result);
+    }
+
+    [Fact]
+    public void Parse_SupplementaryPlaneCodepoint_IsOneSymbol()
+    {
+        // A split walks codepoints, not UTF-16 units: a surrogate pair is
+        // looked up whole.
+        Dictionary<string, int[]> map = MakeSixLangLikeMap();
+        map["\U0001D400"] = [60];
+
+        var result = RawPhonemeParser.Parse("d\U0001D400", map);
+
+        Assert.Equal([20L, 60L], result);
+    }
 }
