@@ -3,6 +3,28 @@ name: Build All Platforms
 on:
   pull_request:
     branches: [dev]
+    # Documentation-only pull requests do not need a native three-platform
+    # rebuild. GitHub applies paths-ignore only when every changed path is
+    # ignored, so mixed documentation/code changes still run the matrix.
+    paths-ignore:
+      - 'docs/guides/**'
+      - 'docs/reference/**'
+      - 'docs/migration/**'
+      - 'docs/design/**'
+      - 'docs/features/**'
+      - 'docs/getting-started/**'
+      - 'docs/api-reference/**'
+      - 'docs/research/**'
+      - 'docs/handoff/**'
+      - 'docs/ci/**'
+      - 'docs/README.md'
+      - 'docs/benchmark-mos.md'
+      - 'README*.md'
+      - 'CHANGELOG*.md'
+      - 'CODE_OF_CONDUCT.md'
+      - 'SECURITY.md'
+      - 'CONTRIBUTING*.md'
+      - 'CLAUDE.md'
   workflow_dispatch:
 
 concurrency:
@@ -39,34 +61,3 @@ jobs:
       os: ${{ matrix.os }}
       build-type: Release
       artifact-name: ${{ matrix.artifact }}-${{ github.sha }}
-
-  build-summary:
-    name: Build Summary
-    needs: build-matrix
-    runs-on: ubuntu-latest
-    if: always()
-
-    steps:
-      - name: Check build results
-        run: |
-          {
-            echo "## Build Summary"
-            echo "| Platform | Status |"
-            echo "|----------|--------|"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          # Check if all builds succeeded
-          if [ "${{ needs.build-matrix.result }}" == "success" ]; then
-            {
-              echo "| All Platforms | ✅ Success |"
-              echo ""
-              echo "All platform builds completed successfully! 🎉"
-            } >> "$GITHUB_STEP_SUMMARY"
-          else
-            {
-              echo "| Build Status | ❌ Failed |"
-              echo ""
-              echo "One or more platform builds failed."
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
