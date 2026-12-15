@@ -181,9 +181,13 @@ jobs:
           src/python_run/pyproject.toml
           src/python_run/setup.py
           src/python_run/requirements*.txt
-        # PRs and workflow_call jobs read the dev-populated cache. Only the
-        # dev push lane writes a new entry to avoid parallel PR cache races.
-        save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        # Dev pushes warm the shared cache. Same-repository PRs may also save
+        # to their pull-request-scoped cache, while fork PRs remain restore-only.
+        # GitHub keeps pull-request cache scopes separate from the base branch.
+        save-cache: >-
+          ${{ (github.event_name == 'push' && github.ref == 'refs/heads/dev') ||
+              (github.event_name == 'pull_request' &&
+               github.event.pull_request.head.repo.full_name == github.repository) }}
 
     - name: Record skipped tests
       # Every pytest run below loads scripts/pytest_plugins/piper_plus_skip_log.py,
