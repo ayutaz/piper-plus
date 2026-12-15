@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Microsoft.Extensions.Logging;
@@ -200,6 +201,12 @@ public static partial class SsmlParser
     /// <summary>
     /// Convert <c>"500ms"</c> or <c>"1s"</c> to milliseconds.
     /// Returns 0 for unparseable values.
+    /// <para>
+    /// Numbers are parsed with <see cref="CultureInfo.InvariantCulture"/> and
+    /// <see cref="NumberStyles.Float"/> (no thousands separator), so the result
+    /// does not depend on the current culture (Issue #1080) and matches
+    /// Python's <c>float()</c>: <c>"1,5s"</c> is rejected.
+    /// </para>
     /// </summary>
     /// <returns></returns>
     internal static int ParseBreakTime(string timeStr)
@@ -208,16 +215,16 @@ public static partial class SsmlParser
 
         if (timeStr.EndsWith("ms"))
         {
-            return double.TryParse(timeStr[..^2], out var val) ? (int)val : 0;
+            return double.TryParse(timeStr[..^2], NumberStyles.Float, CultureInfo.InvariantCulture, out var val) ? (int)val : 0;
         }
 
         if (timeStr.EndsWith('s'))
         {
-            return double.TryParse(timeStr[..^1], out var val) ? (int)(val * 1000) : 0;
+            return double.TryParse(timeStr[..^1], NumberStyles.Float, CultureInfo.InvariantCulture, out var val) ? (int)(val * 1000) : 0;
         }
 
         // Bare number -- assume milliseconds
-        return double.TryParse(timeStr, out var bare) ? (int)bare : 0;
+        return double.TryParse(timeStr, NumberStyles.Float, CultureInfo.InvariantCulture, out var bare) ? (int)bare : 0;
     }
 
     /// <summary>
@@ -246,7 +253,7 @@ public static partial class SsmlParser
         // Percentage
         if (rateStr.EndsWith('%'))
         {
-            if (float.TryParse(rateStr[..^1], out var pct))
+            if (float.TryParse(rateStr[..^1], NumberStyles.Float, CultureInfo.InvariantCulture, out var pct))
             {
                 if (pct <= 0)
                 {
@@ -263,7 +270,7 @@ public static partial class SsmlParser
         }
 
         // Bare float (treat as direct multiplier for length_scale)
-        if (float.TryParse(rateStr, out var val))
+        if (float.TryParse(rateStr, NumberStyles.Float, CultureInfo.InvariantCulture, out var val))
         {
             if (val <= 0)
             {
