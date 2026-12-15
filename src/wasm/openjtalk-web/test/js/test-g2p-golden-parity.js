@@ -62,7 +62,7 @@ const EXPECTED_ROUTING = {
   sv: RustWasmAdapter,
   zh: RustWasmAdapter,
 };
-const NOT_SPOKEN = new Set([" ", ".", ",", "!", "?", ";", ":", "'", '"', "-"]);
+const NOT_SPOKEN = new Set(["_", " ", ".", ",", "!", "?", ";", ":", "'", '"', "-"]);
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..", "..", "..", "..");
@@ -142,24 +142,23 @@ function buildIdMap(pua) {
 }
 
 /**
- * Read the tokens back from `BOS [PAD] (ids PAD)* EOS`. The Rust encoder
- * writes a PAD after BOS and the JS encoder does not; a token whose symbols
- * were all dropped shows as "∅".
+ * Read the tokens back from `BOS PAD (id PAD)* EOS`, the training layout both
+ * encoders write (Issue #1069). Every symbol has one ID here, so each ID is
+ * one token. The pause `_` is PAD itself and gets no PAD after it, so a PAD
+ * that does not follow an ID is a pause. A dropped symbol leaves no ID.
  */
-function decodeIds(phonemeIds, symbols, padAfterBos) {
-  const body = phonemeIds.slice(padAfterBos ? 2 : 1, -1);
+function decodeIds(phonemeIds, symbols) {
   const tokens = [];
-  let current = "";
-  for (const id of body) {
-    if (id === 0) {
-      tokens.push(current || "∅");
-      current = "";
+  let afterId = false;
+  for (const id of phonemeIds.slice(2, -1)) {
+    if (id !== 0) {
+      tokens.push(symbols.get(id) ?? `<${id}>`);
+      afterId = true;
+    } else if (afterId) {
+      afterId = false;
     } else {
-      current += symbols.get(id) ?? `<${id}>`;
+      tokens.push("_");
     }
-  }
-  if (current) {
-    tokens.push(current);
   }
   return tokens;
 }
@@ -192,10 +191,20 @@ const CONFIG = {
   phoneme_id_map: ID_MAP.map,
 };
 
+// The training-layout check uses the real 6-language test model config.
+const LAYOUT_FIXTURE = loadJson("tests/fixtures/g2p/encode_training_layout.json");
+const LAYOUT_CONFIG = loadJson(LAYOUT_FIXTURE.phoneme_id_map);
+const LAYOUT_MODEL_URL = "https://training-layout.invalid/model.onnx";
+
 async function servePackageFiles(input) {
   const url = new URL(typeof input === "object" && input.url ? input.url : String(input));
   if (url.href === `${MODEL_URL}.json`) {
     return new globalThis.Response(JSON.stringify(CONFIG), {
+      headers: { "content-type": "application/json" },
+    });
+  }
+  if (url.href === `${LAYOUT_MODEL_URL}.json`) {
+    return new globalThis.Response(JSON.stringify(LAYOUT_CONFIG), {
       headers: { "content-type": "application/json" },
     });
   }
@@ -274,9 +283,8 @@ describe(`G2P golden parity: piper-plus npm (runtime "${RUNTIME}")`, () => {
   });
 
   async function phonemize(text, language) {
-    const phonemizer = piper._phonemizer._phonemizers.get(language);
     const { phonemeIds } = await piper._textToPhonemeIds(text, language);
-    return decodeIds(phonemeIds, ID_MAP.symbols, phonemizer instanceof RustWasmAdapter);
+    return decodeIds(phonemeIds, ID_MAP.symbols);
   }
 
   it("matches the Python golden except the cases in known_divergences.json", async () => {
@@ -337,7 +345,7 @@ describe(`G2P golden parity: piper-plus npm (runtime "${RUNTIME}")`, () => {
       } catch {
         tokens = [];
       }
-      const spoken = tokens.some((t) => !NOT_SPOKEN.has(t) && t !== "∅");
+      const spoken = tokens.some((t) => !NOT_SPOKEN.has(t));
       checked++;
       const listed = knownDrops.has(word);
       if (spoken && listed) {
@@ -349,5 +357,51 @@ describe(`G2P golden parity: piper-plus npm (runtime "${RUNTIME}")`, () => {
 
     assert.ok(checked > 0, "english_no_drop_words.json has no words");
     assert.equal(failures.length, 0, failures.join("\n"));
+  });
+});
+
+/**
+ * Issue #1069: the IDs the package gives the model are the IDs the training
+ * side wrote. `tests/fixtures/g2p/encode_training_layout.json` holds texts and
+ * the IDs `_post_process_ids` (prepare_multilingual_dataset.py) wrote for
+ * them with the real 6-language phoneme_id_map
+ * (src/python/tests/test_encode_training_layout_fixture.py checks them):
+ * `BOS, PAD, (id, PAD)..., EOS`, one PAD for a pause. With that model the
+ * package sends en to the JS G2P and zh/es/fr/pt to the Rust WASM G2P, so
+ * both encoders are compared. Japanese needs the OpenJTalk dictionary and is
+ * compared by the piper-plus-wasm crate tests instead.
+ */
+describe("training layout: piper-plus npm text -> phoneme IDs (Issue #1069)", () => {
+  let piper;
+  const origFetch = globalThis.fetch;
+
+  before(async () => {
+    globalThis.fetch = servePackageFiles;
+    piper = await PiperPlus.initialize({ model: LAYOUT_MODEL_URL, ort: fakeOrt });
+  });
+
+  after(() => {
+    globalThis.fetch = origFetch;
+    piper?.dispose();
+  });
+
+  it("routes en to the JS G2P and zh/es/fr/pt to the Rust WASM G2P", () => {
+    const routing = { en: JsG2pAdapter, zh: RustWasmAdapter, es: RustWasmAdapter };
+    for (const [language, adapter] of Object.entries(routing)) {
+      assert.ok(piper._phonemizer._phonemizers.get(language) instanceof adapter, language);
+    }
+  });
+
+  it("writes the training IDs for the fixture texts", async () => {
+    let compared = 0;
+    for (const c of LAYOUT_FIXTURE.cases) {
+      if (c.text === null || c.language === "ja") {
+        continue;
+      }
+      const { phonemeIds } = await piper._textToPhonemeIds(c.text, c.language);
+      assert.deepEqual(Array.from(phonemeIds), c.expected_ids, `[${c.language}] ${c.text}`);
+      compared++;
+    }
+    assert.ok(compared >= 5, `only ${compared} fixture texts compared`);
   });
 });
