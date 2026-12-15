@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797325782643,
+  "lastUpdate": 1797347652754,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -2856,6 +2856,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 227.9,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ca1b05578306d15df005e17397023de9d3182db1",
+          "message": "chore(deps): bump the gh-actions group across 1 directory with 15 updates (#1141)\n\n* chore(deps): bump the gh-actions group across 1 directory with 15 updates\n\nBumps the gh-actions group with 15 updates in the / directory:\n\n| Package | From | To |\n| --- | --- | --- |\n| [actions/setup-python](https://github.com/actions/setup-python) | `6.2.0` | `6.3.0` |\n| [actions/download-artifact](https://github.com/actions/download-artifact) | `8.0.1` | `8.0.2` |\n| [docker/setup-qemu-action](https://github.com/docker/setup-qemu-action) | `4.0.0` | `4.4.0` |\n| [actions/upload-artifact](https://github.com/actions/upload-artifact) | `7.0.0` | `7.0.2` |\n| [actions/cache](https://github.com/actions/cache) | `5.0.3` | `5.1.0` |\n| [codecov/codecov-action](https://github.com/codecov/codecov-action) | `6.0.0` | `6.0.2` |\n| [actions/setup-java](https://github.com/actions/setup-java) | `5.2.0` | `5.7.0` |\n| [astral-sh/setup-uv](https://github.com/astral-sh/setup-uv) | `8.1.0` | `8.3.2` |\n| [taiki-e/install-action](https://github.com/taiki-e/install-action) | `2.88.0` | `2.90.14` |\n| [actions/setup-go](https://github.com/actions/setup-go) | `6.4.0` | `6.5.0` |\n| [github/codeql-action](https://github.com/github/codeql-action) | `4.39.1` | `4.39.5` |\n| [docker/login-action](https://github.com/docker/login-action) | `4.7.0` | `4.8.0` |\n| [anchore/sbom-action](https://github.com/anchore/sbom-action) | `0.24.3` | `0.24.4` |\n| [ossf/scorecard-action](https://github.com/ossf/scorecard-action) | `2.5.0` | `2.6.0` |\n| [actions/stale](https://github.com/actions/stale) | `10.2.0` | `10.4.0` |\n\n\n\nUpdates `actions/setup-python` from 6.2.0 to 6.3.0\n- [Release notes](https://github.com/actions/setup-python/releases)\n- [Commits](https://github.com/actions/setup-python/compare/v6.2.0...v6.3.0)\n\nUpdates `actions/download-artifact` from 8.0.1 to 8.0.2\n- [Release notes](https://github.com/actions/download-artifact/releases)\n- [Commits](https://github.com/actions/download-artifact/compare/v8.0.1...v8.0.2)\n\nUpdates `docker/setup-qemu-action` from 4.0.0 to 4.4.0\n- [Release notes](https://github.com/docker/setup-qemu-action/releases)\n- [Commits](https://github.com/docker/setup-qemu-action/compare/v4.0.0...v4.4.0)\n\nUpdates `actions/upload-artifact` from 7.0.0 to 7.0.2\n- [Release notes](https://github.com/actions/upload-artifact/releases)\n- [Commits](https://github.com/actions/upload-artifact/compare/v7...v7.0.2)\n\nUpdates `actions/cache` from 5.0.3 to 5.1.0\n- [Release notes](https://github.com/actions/cache/releases)\n- [Changelog](https://github.com/actions/cache/blob/v5.1.0/RELEASES.md)\n- [Commits](https://github.com/actions/cache/compare/v5.0.3...v5.1.0)\n\nUpdates `codecov/codecov-action` from 6.0.0 to 6.0.2\n- [Release notes](https://github.com/codecov/codecov-action/releases)\n- [Changelog](https://github.com/codecov/codecov-action/blob/main/CHANGELOG.md)\n- [Commits](https://github.com/codecov/codecov-action/compare/v6.0.0...v6.0.2)\n\nUpdates `actions/setup-java` from 5.2.0 to 5.7.0\n- [Release notes](https://github.com/actions/setup-java/releases)\n- [Commits](https://github.com/actions/setup-java/compare/v5.2.0...v5.7.0)\n\nUpdates `astral-sh/setup-uv` from 8.1.0 to 8.3.2\n- [Release notes](https://github.com/astral-sh/setup-uv/releases)\n- [Commits](https://github.com/astral-sh/setup-uv/compare/v8.1.0...v8.3.2)\n\nUpdates `taiki-e/install-action` from 2.88.0 to 2.90.14\n- [Release notes](https://github.com/taiki-e/install-action/releases)\n- [Changelog](https://github.com/taiki-e/install-action/blob/main/CHANGELOG.md)\n- [Commits](https://github.com/taiki-e/install-action/compare/v2.88.0...v2.90.14)\n\nUpdates `actions/setup-go` from 6.4.0 to 6.5.0\n- [Release notes](https://github.com/actions/setup-go/releases)\n- [Commits](https://github.com/actions/setup-go/compare/v6.4.0...v6.5.0)\n\nUpdates `github/codeql-action` from 4.39.1 to 4.39.5\n- [Release notes](https://github.com/github/codeql-action/releases)\n- [Changelog](https://github.com/github/codeql-action/blob/main/CHANGELOG.md)\n- [Commits](https://github.com/github/codeql-action/compare/v4.39.1...v4.39.5)\n\nUpdates `docker/login-action` from 4.7.0 to 4.8.0\n- [Release notes](https://github.com/docker/login-action/releases)\n- [Commits](https://github.com/docker/login-action/compare/v4.7.0...v4.8.0)\n\nUpdates `anchore/sbom-action` from 0.24.3 to 0.24.4\n- [Release notes](https://github.com/anchore/sbom-action/releases)\n- [Changelog](https://github.com/anchore/sbom-action/blob/main/RELEASE.md)\n- [Commits](https://github.com/anchore/sbom-action/compare/v0.24.3...v0.24.4)\n\nUpdates `ossf/scorecard-action` from 2.5.0 to 2.6.0\n- [Release notes](https://github.com/ossf/scorecard-action/releases)\n- [Changelog](https://github.com/ossf/scorecard-action/blob/main/RELEASE.md)\n- [Commits](https://github.com/ossf/scorecard-action/compare/v2.5.0...v2.6.0)\n\nUpdates `actions/stale` from 10.2.0 to 10.4.0\n- [Release notes](https://github.com/actions/stale/releases)\n- [Changelog](https://github.com/actions/stale/blob/main/CHANGELOG.md)\n- [Commits](https://github.com/actions/stale/compare/v10.2.0...v10.4.0)\n\n---\nupdated-dependencies:\n- dependency-name: actions/setup-python\n  dependency-version: 6.3.0\n  dependency-type: direct:production\n  update-type: version-update:semver-minor\n  dependency-group: gh-actions\n- dependency-name: actions/download-artifact\n  dependency-version: 8.0.2\n  dependency-type: direct:production\n  update-type: version-update:semver-patch\n  dependency-group: gh-actions\n- dependency-name: docker/setup-qemu-action\n  dependency-version: 4.4.0\n  dependency-type: direct:production\n  update-type: version-update:semver-minor\n  dependency-group: gh-actions\n- dependency-name: actions/upload-artifact\n  dependency-version: 7.0.2\n  dependency-type: direct:production\n  update-type: version-update:semver-patch\n  dependency-group: gh-actions\n- dependency-name: actions/cache\n  dependency-version: 5.1.0\n  dependency-type: direct:production\n  update-type: version-update:semver-minor\n  dependency-group: gh-actions\n- dependency-name: codecov/codecov-action\n  dependency-version: 6.0.2\n  dependency-type: direct:production\n  update-type: version-update:semver-patch\n  dependency-group: gh-actions\n- dependency-name: actions/setup-java\n  dependency-version: 5.7.0\n  dependency-type: direct:production\n  update-type: version-update:semver-minor\n  dependency-group: gh-actions\n- dependency-name: astral-sh/setup-uv\n  dependency-version: 8.3.2\n  dependency-type: direct:production\n  update-type: version-update:semver-minor\n  dependency-group: gh-actions\n- dependency-name: taiki-e/install-action\n  dependency-version: 2.90.14\n  dependency-type: direct:production\n  update-type: version-update:semver-minor\n  dependency-group: gh-actions\n- dependency-name: actions/setup-go\n  dependency-version: 6.5.0\n  dependency-type: direct:production\n  update-type: version-update:semver-minor\n  dependency-group: gh-actions\n- dependency-name: github/codeql-action\n  dependency-version: 4.39.5\n  dependency-type: direct:production\n  update-type: version-update:semver-patch\n  dependency-group: gh-actions\n- dependency-name: docker/login-action\n  dependency-version: 4.8.0\n  dependency-type: direct:production\n  update-type: version-update:semver-minor\n  dependency-group: gh-actions\n- dependency-name: anchore/sbom-action\n  dependency-version: 0.24.4\n  dependency-type: direct:production\n  update-type: version-update:semver-patch\n  dependency-group: gh-actions\n- dependency-name: ossf/scorecard-action\n  dependency-version: 2.6.0\n  dependency-type: direct:production\n  update-type: version-update:semver-minor\n  dependency-group: gh-actions\n- dependency-name: actions/stale\n  dependency-version: 10.4.0\n  dependency-type: direct:production\n  update-type: version-update:semver-minor\n  dependency-group: gh-actions\n...\n\nSigned-off-by: dependabot[bot] <support@github.com>\n\n* fix(ci): update wasm-pack action pin contract\n\n* chore(deps): align remaining action references with the gh-actions bump\n\nUpdate the composite actions and the dev-added workflow steps that Dependabot did not reach to the same versions as the rest of this PR.\n\n* ci(deps): let Dependabot scan composite actions under .github/actions\n\ndirectory \"/\" covers only .github/workflows and a root action.yml, so list \"/.github/actions/*\" with directories.\n\n* test(docs): regenerate the doc examples audit snapshot after merging dev\n\nRebuild audit.json with the CI generated-at so that the doc examples gate matches the merged documentation.\n\n---------\n\nSigned-off-by: dependabot[bot] <support@github.com>\nCo-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-15T07:20:06-05:00",
+          "tree_id": "d81083120e3e84585ce8d38ced5959dc6b88069a",
+          "url": "https://github.com/ayutaz/piper-plus/commit/ca1b05578306d15df005e17397023de9d3182db1"
+        },
+        "date": 1797347645842,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0809,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 19,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 29.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 549.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 225.5,
             "unit": "MB"
           },
           {
