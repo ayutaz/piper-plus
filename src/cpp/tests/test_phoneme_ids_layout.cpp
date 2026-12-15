@@ -31,7 +31,6 @@
  */
 
 #include <gtest/gtest.h>
-
 #include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
 
@@ -62,65 +61,58 @@ namespace {
 // ---------------------------------------------------------------------------
 
 struct TextCase {
-    const char *language;
-    const char *text;
+    const char* language;
+    const char* text;
     Ids ids;
 };
 
-const std::vector<TextCase> &textCases() {
+const std::vector<TextCase>& textCases() {
     static const std::vector<TextCase> cases = {
-        {"en", "Hello world.",
-         {1, 0, 54, 0, 68, 0, 77, 0, 87, 0, 14, 0, 74, 0, 89, 0, 63, 0, 87,
-          0, 72, 0, 75, 0, 77, 0, 40, 0, 91, 0, 2}},
+        {"en", "Hello world.", {1,  0, 54, 0, 68, 0, 77, 0, 87, 0, 14, 0, 74, 0, 89, 0,
+                                63, 0, 87, 0, 72, 0, 75, 0, 77, 0, 40, 0, 91, 0, 2}},
         // A "?" outside Japanese is a phoneme: "?", PAD, then "$".
-        {"en", "Is it raining?",
-         {1, 0, 73, 0, 50, 0, 89, 0, 73, 0, 38, 0, 89, 0, 80, 0, 87, 0, 13,
-          0, 73, 0, 57, 0, 73, 0, 79, 0, 3, 0, 2}},
-        {"zh", u8"你好，世界。",
-         {1, 0, 57, 0, 11, 0, 143, 0, 108, 0, 113, 0, 144, 0, 90, 0, 105, 0,
-          140, 0, 145, 0, 100, 0, 121, 0, 145, 0, 91, 0, 2}},
-        {"es", u8"¿Dónde está la biblioteca?",
-         {1, 0, 154, 0, 40, 0, 87, 0, 14, 0, 57, 0, 40, 0, 13, 0, 89, 0, 13,
-          0, 48, 0, 38, 0, 87, 0, 10, 0, 89, 0, 77, 0, 10, 0, 89, 0, 44, 0,
-          11, 0, 150, 0, 77, 0, 11, 0, 14, 0, 38, 0, 87, 0, 13, 0, 32, 0, 10,
-          0, 3, 0, 2}},
-        {"fr", "Il fait beau aujourd'hui.",
-         {1, 0, 11, 0, 77, 0, 89, 0, 53, 0, 70, 0, 89, 0, 44, 0, 14, 0, 89,
-          0, 14, 0, 82, 0, 12, 0, 161, 0, 89, 0, 160, 0, 11, 0, 91, 0, 2}},
-        {"pt", u8"O gato está dormindo.",
-         {1, 0, 14, 0, 89, 0, 78, 0, 10, 0, 38, 0, 12, 0, 89, 0, 13, 0, 48,
-          0, 38, 0, 10, 0, 89, 0, 40, 0, 14, 0, 161, 0, 59, 0, 169, 0, 40, 0,
-          12, 0, 91, 0, 2}},
+        {"en", "Is it raining?", {1,  0, 73, 0, 50, 0, 89, 0, 73, 0, 38, 0, 89, 0, 80, 0,
+                                  87, 0, 13, 0, 73, 0, 57, 0, 73, 0, 79, 0, 3,  0, 2}},
+        {"zh", u8"你好，世界。", {1,   0, 57,  0, 11,  0, 143, 0, 108, 0, 113, 0, 144, 0, 90, 0,
+                                  105, 0, 140, 0, 145, 0, 100, 0, 121, 0, 145, 0, 91,  0, 2}},
+        {"es",
+         u8"¿Dónde está la biblioteca?",
+         {1,  0,  154, 0,  40, 0,  87, 0,  14, 0,  57, 0,  40, 0,  13, 0,  89, 0,  13, 0,   48,
+          0,  38, 0,   87, 0,  10, 0,  89, 0,  77, 0,  10, 0,  89, 0,  44, 0,  11, 0,  150, 0,
+          77, 0,  11,  0,  14, 0,  38, 0,  87, 0,  13, 0,  32, 0,  10, 0,  3,  0,  2}},
+        {"fr", "Il fait beau aujourd'hui.", {1,   0,  11, 0,  77,  0,  89, 0,  53, 0,  70, 0,  89,
+                                             0,   44, 0,  14, 0,   89, 0,  14, 0,  82, 0,  12, 0,
+                                             161, 0,  89, 0,  160, 0,  11, 0,  91, 0,  2}},
+        {"pt", u8"O gato está dormindo.", {1,  0, 14,  0, 89, 0, 78, 0, 10, 0, 38, 0, 12, 0, 89,  0,
+                                           13, 0, 48,  0, 38, 0, 10, 0, 89, 0, 40, 0, 14, 0, 161, 0,
+                                           59, 0, 169, 0, 40, 0, 12, 0, 91, 0, 2}},
         // The pause "_" (ID 0) after こんにちは gets no second PAD ("10, 0, 0, 33").
         // Same sequence as tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl.
-        {"ja", u8"こんにちは、今日はいい天気ですね。",
-         {1, 0, 32, 0, 14, 0, 8, 0, 27, 0, 57, 0, 11, 0, 46, 0, 11, 0, 63, 0,
-          10, 0, 0, 33, 0, 14, 0, 9, 0, 8, 0, 14, 0, 63, 0, 10, 0, 11, 0, 8,
-          0, 11, 0, 38, 0, 13, 0, 9, 0, 8, 0, 28, 0, 32, 0, 11, 0, 40, 0, 13,
-          0, 48, 0, 17, 0, 57, 0, 13, 0, 2}},
+        {"ja",
+         u8"こんにちは、今日はいい天気ですね。",
+         {1,  0,  32, 0,  14, 0,  8, 0,  27, 0,  57, 0,  11, 0,  46, 0,  11, 0,
+          63, 0,  10, 0,  0,  33, 0, 14, 0,  9,  0,  8,  0,  14, 0,  63, 0,  10,
+          0,  11, 0,  8,  0,  11, 0, 38, 0,  13, 0,  9,  0,  8,  0,  28, 0,  32,
+          0,  11, 0,  40, 0,  13, 0, 48, 0,  17, 0,  57, 0,  13, 0,  2}},
         // A Japanese question ends with "?" (ID 3) as the EOS, not "$".
-        {"ja", u8"元気ですか？",
-         {1, 0, 35, 0, 13, 0, 9, 0, 8, 0, 28, 0, 32, 0, 11, 0, 40, 0, 13, 0,
-          48, 0, 17, 0, 32, 0, 10, 0, 3}},
-        {"ja", u8"こんにちは。",
-         {1, 0, 32, 0, 14, 0, 8, 0, 27, 0, 57, 0, 11, 0, 46, 0, 11, 0, 63, 0,
-          10, 0, 2}},
+        {"ja", u8"元気ですか？", {1, 0,  35, 0,  13, 0,  9, 0,  8, 0,  28, 0,  32, 0, 11,
+                                  0, 40, 0,  13, 0,  48, 0, 17, 0, 32, 0,  10, 0,  3}},
+        {"ja", u8"こんにちは。", {1,  0, 32, 0, 14, 0, 8,  0, 27, 0, 57, 0,
+                                  11, 0, 46, 0, 11, 0, 63, 0, 10, 0, 2}},
     };
     return cases;
 }
 
-bool isJapanese(const TextCase &c) { return std::string(c.language) == "ja"; }
+bool isJapanese(const TextCase& c) { return std::string(c.language) == "ja"; }
 
-std::string caseName(const TextCase &c) {
-    return std::string(c.language) + ": " + c.text;
-}
+std::string caseName(const TextCase& c) { return std::string(c.language) + ": " + c.text; }
 
 // ---------------------------------------------------------------------------
 // Fixture files
 // ---------------------------------------------------------------------------
 
 std::optional<std::string> findModel() {
-    for (const char *path : {"test/models/multilingual-test-medium.onnx",
+    for (const char* path : {"test/models/multilingual-test-medium.onnx",
                              "../test/models/multilingual-test-medium.onnx",
                              "../../test/models/multilingual-test-medium.onnx"}) {
         if (fs::exists(path) && fs::exists(std::string(path) + ".json")) {
@@ -139,7 +131,7 @@ std::optional<fs::path> repoRoot() {
     return fs::absolute(*model).parent_path().parent_path().parent_path();
 }
 
-nlohmann::json readJson(const fs::path &path) {
+nlohmann::json readJson(const fs::path& path) {
     std::ifstream file(path);
     return nlohmann::json::parse(file);
 }
@@ -149,11 +141,11 @@ nlohmann::json readJson(const fs::path &path) {
 // ---------------------------------------------------------------------------
 
 class UnitIdsCapture {
-public:
+   public:
     UnitIdsCapture() {
         auto logger = spdlog::default_logger();
         previousLevel_ = logger->level();
-        for (auto &sink : logger->sinks()) {
+        for (auto& sink : logger->sinks()) {
             otherSinks_.emplace_back(sink, sink->level());
             // Keep the console as quiet as it was.
             sink->set_level(std::max(previousLevel_, sink->level()));
@@ -167,9 +159,9 @@ public:
 
     ~UnitIdsCapture() {
         auto logger = spdlog::default_logger();
-        auto &sinks = logger->sinks();
+        auto& sinks = logger->sinks();
         sinks.erase(std::remove(sinks.begin(), sinks.end(), sink_), sinks.end());
-        for (auto &[sink, level] : otherSinks_) {
+        for (auto& [sink, level] : otherSinks_) {
             sink->set_level(level);
         }
         logger->set_level(previousLevel_);
@@ -198,7 +190,7 @@ public:
         return result;
     }
 
-private:
+   private:
     std::ostringstream stream_;
     std::shared_ptr<spdlog::sinks::ostream_sink_mt> sink_;
     std::vector<std::pair<spdlog::sink_ptr, spdlog::level::level_enum>> otherSinks_;
@@ -207,13 +199,13 @@ private:
 
 piper::PhonemeIdMap tinyMap() {
     return {
-        {U'_', {0}}, {U'^', {1}}, {U'$', {2}}, {U'?', {3}},
+        {U'_', {0}},  {U'^', {1}},  {U'$', {2}},      {U'?', {3}},
         {U'a', {10}}, {U'b', {11}}, {U'x', {12, 13}},
     };
 }
 
-Ids toIds(const std::vector<piper::Phoneme> &phonemes, piper::PhonemeIdConfig config,
-          std::vector<std::ptrdiff_t> *sourceIndex = nullptr) {
+Ids toIds(const std::vector<piper::Phoneme>& phonemes, piper::PhonemeIdConfig config,
+          std::vector<std::ptrdiff_t>* sourceIndex = nullptr) {
     std::vector<piper::PhonemeId> ids;
     std::map<piper::Phoneme, std::size_t> missing;
     piper::phonemes_to_ids(phonemes, config, ids, missing, sourceIndex);
@@ -228,7 +220,7 @@ piper::PhonemeIdConfig multilingualConfig() {
     return piper::phonemeIdConfigFor(phonemize);
 }
 
-} // namespace
+}  // namespace
 
 // ===========================================================================
 // phonemes_to_ids: the layout itself (no model)
@@ -250,7 +242,7 @@ TEST(PhonemeIdsLayout, MultilingualMatchesPostProcessIds) {
         {{U'_', U'a', U'_'}, {1, 0, 0, 10, 0, 0, 2}},
         {{U'x', U'a', U'?'}, {1, 0, 12, 0, 13, 0, 10, 0, 3, 0, 2}},
     };
-    for (const auto &c : cases) {
+    for (const auto& c : cases) {
         EXPECT_EQ(toIds(c.phonemes, config), c.ids) << c.phonemes.size() << " phonemes";
     }
 }
@@ -260,12 +252,10 @@ TEST(PhonemeIdsLayout, MultilingualEndsWithTheGivenEos) {
     phonemize.phonemeType = piper::MultilingualPhonemes;
     phonemize.phonemeIdMap = tinyMap();
 
-    EXPECT_EQ(toIds({U'a'}, piper::phonemeIdConfigFor(phonemize, U'?')),
-              (Ids{1, 0, 10, 0, 3}));
+    EXPECT_EQ(toIds({U'a'}, piper::phonemeIdConfigFor(phonemize, U'?')), (Ids{1, 0, 10, 0, 3}));
     // A marker the map does not have (the PUA ?! here) falls back to "$",
     // as piper_train.preprocess does.
-    EXPECT_EQ(toIds({U'a'}, piper::phonemeIdConfigFor(phonemize, 0xE016)),
-              (Ids{1, 0, 10, 0, 2}));
+    EXPECT_EQ(toIds({U'a'}, piper::phonemeIdConfigFor(phonemize, 0xE016)), (Ids{1, 0, 10, 0, 2}));
 }
 
 TEST(PhonemeIdsLayout, SourceIndexPointsAtThePhonemeOfEachId) {
@@ -301,7 +291,7 @@ TEST(PhonemeIdsLayout, OpenJTalkTextMatchesPreprocessGolden) {
     piper::PhonemizeConfig phonemize;
     phonemize.phonemeType = piper::OpenJTalkPhonemes;
     phonemize.interspersePad = false;
-    for (auto &[phoneme, ids] : golden["config"]["phoneme_id_map"].items()) {
+    for (auto& [phoneme, ids] : golden["config"]["phoneme_id_map"].items()) {
         auto codepoints = piper::parsePhonemeString(phoneme, piper::PHONEME_TYPE_OPENJTALK);
         if (codepoints.size() != 1) {
             continue;
@@ -311,8 +301,8 @@ TEST(PhonemeIdsLayout, OpenJTalkTextMatchesPreprocessGolden) {
     const auto config = piper::phonemeIdConfigFor(phonemize);
     const int64_t eos = golden["config"]["phoneme_id_map"]["$"][0].get<int64_t>();
 
-    const auto &texts = golden["texts"];
-    const auto &rows = golden["dataset"];
+    const auto& texts = golden["texts"];
+    const auto& rows = golden["dataset"];
     ASSERT_EQ(texts.size(), rows.size());
     for (std::size_t i = 0; i < texts.size(); ++i) {
         const auto text = texts[i].get<std::string>();
@@ -339,11 +329,12 @@ TEST(PhonemeIdsLayout, JapaneseGoldenIsTheAudioParityFixture) {
     if (!root) {
         GTEST_SKIP() << "repository root not found (test model absent)";
     }
-    std::ifstream file(*root / "tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl");
+    std::ifstream file(*root /
+                       "tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl");
     std::string line;
     ASSERT_TRUE(std::getline(file, line));
     const auto fixture = nlohmann::json::parse(line);
-    const auto it = std::find_if(textCases().begin(), textCases().end(), [](const TextCase &c) {
+    const auto it = std::find_if(textCases().begin(), textCases().end(), [](const TextCase& c) {
         return std::string(c.text) == u8"こんにちは、今日はいい天気ですね。";
     });
     ASSERT_NE(it, textCases().end());
@@ -355,7 +346,7 @@ TEST(PhonemeIdsLayout, JapaneseGoldenIsTheAudioParityFixture) {
 // ===========================================================================
 
 class PhonemeIdsTextPathTest : public ::testing::Test {
-protected:
+   protected:
     void SetUp() override {
         model_ = findModel();
         if (!model_) {
@@ -364,7 +355,7 @@ protected:
     }
 
     // True when OpenJTalk produced no Japanese phonemes (dictionary missing).
-    static bool japaneseUnavailable(const std::vector<Ids> &units) {
+    static bool japaneseUnavailable(const std::vector<Ids>& units) {
         return units.empty() || (units.size() == 1 && units[0].empty());
     }
 
@@ -380,7 +371,7 @@ TEST_F(PhonemeIdsTextPathTest, TextToAudioWritesTheTrainingLayout) {
     piper::initialize(config);
     ASSERT_TRUE(voice.modelConfig.languageIdMap.has_value());
 
-    for (const auto &c : textCases()) {
+    for (const auto& c : textCases()) {
         voice.synthesisConfig.languageId = voice.modelConfig.languageIdMap->at(c.language);
         std::vector<int16_t> audio;
         piper::SynthesisResult result;
@@ -408,11 +399,11 @@ TEST_F(PhonemeIdsTextPathTest, CApiWritesTheTrainingLayout) {
     engineConfig.config_path = configPath.c_str();
     engineConfig.provider = "cpu";
     engineConfig.num_threads = 1;
-    PiperPlusEngine *engine = nullptr;
+    PiperPlusEngine* engine = nullptr;
     ASSERT_EQ(piper_plus_create(&engineConfig, &engine), PIPER_PLUS_OK)
         << piper_plus_get_last_error();
 
-    for (const auto &c : textCases()) {
+    for (const auto& c : textCases()) {
         auto opts = piper_plus_default_options();
         opts.language_id = piper_plus_language_id(engine, c.language);
         ASSERT_GE(opts.language_id, 0) << c.language;
@@ -420,11 +411,11 @@ TEST_F(PhonemeIdsTextPathTest, CApiWritesTheTrainingLayout) {
         std::vector<Ids> oneShot;
         {
             UnitIdsCapture capture;
-            float *samples = nullptr;
+            float* samples = nullptr;
             int32_t numSamples = 0, sampleRate = 0;
-            ASSERT_EQ(piper_plus_synthesize(engine, c.text, &opts, &samples, &numSamples,
-                                            &sampleRate),
-                      PIPER_PLUS_OK)
+            ASSERT_EQ(
+                piper_plus_synthesize(engine, c.text, &opts, &samples, &numSamples, &sampleRate),
+                PIPER_PLUS_OK)
                 << piper_plus_get_last_error();
             piper_plus_free_audio(samples);
             oneShot = capture.units();

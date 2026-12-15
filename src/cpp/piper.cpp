@@ -1529,44 +1529,42 @@ static std::vector<ProsodyFeature> computeNonJaProsody(
 
 // Phonemize text and synthesize audio
 // The EOS of sentence `sentenceIdx` of a phonemizeText() result.
-static Phoneme sentenceEosAt(const PhonemizeResult &phonResult,
-                             std::size_t sentenceIdx) {
-  return sentenceIdx < phonResult.eos.size() ? phonResult.eos[sentenceIdx]
-                                             : U'$';
+static Phoneme sentenceEosAt(const PhonemizeResult& phonResult, std::size_t sentenceIdx) {
+    return sentenceIdx < phonResult.eos.size() ? phonResult.eos[sentenceIdx] : U'$';
 }
 
 // Index of the last phrase with phonemes: the one the sentence's EOS ends.
 static std::size_t lastNonEmptyPhrase(
-    const std::vector<std::shared_ptr<std::vector<Phoneme>>> &phrases) {
-  for (std::size_t i = phrases.size(); i > 0; --i) {
-    if (!phrases[i - 1]->empty()) {
-      return i - 1;
+    const std::vector<std::shared_ptr<std::vector<Phoneme>>>& phrases) {
+    for (std::size_t i = phrases.size(); i > 0; --i) {
+        if (!phrases[i - 1]->empty()) {
+            return i - 1;
+        }
     }
-  }
-  return 0;
+    return 0;
 }
 
 // Flat [a1, a2, a3] per phoneme ID. Each ID gets the prosody of the phoneme
 // it came from (`idSource` from phonemes_to_ids, offset by the phrase's
 // first phoneme in the sentence); BOS, PAD and EOS get zeros, as
 // _post_process_ids pairs them (Issue #1067).
-static std::vector<int64_t> prosodyForIds(
-    const std::vector<std::ptrdiff_t> &idSource,
-    const std::vector<ProsodyFeature> &prosody, std::size_t phraseStart) {
-  std::vector<int64_t> flat(idSource.size() * 3, 0);
-  for (std::size_t i = 0; i < idSource.size(); ++i) {
-    if (idSource[i] < 0) {
-      continue;
+static std::vector<int64_t> prosodyForIds(const std::vector<std::ptrdiff_t>& idSource,
+                                          const std::vector<ProsodyFeature>& prosody,
+                                          std::size_t phraseStart) {
+    std::vector<int64_t> flat(idSource.size() * 3, 0);
+    for (std::size_t i = 0; i < idSource.size(); ++i) {
+        if (idSource[i] < 0) {
+            continue;
+        }
+        const std::size_t p = phraseStart + static_cast<std::size_t>(idSource[i]);
+        if (p >= prosody.size()) {
+            continue;
+        }
+        flat[i * 3 + 0] = prosody[p].a1;
+        flat[i * 3 + 1] = prosody[p].a2;
+        flat[i * 3 + 2] = prosody[p].a3;
     }
-    const std::size_t p = phraseStart + static_cast<std::size_t>(idSource[i]);
-    if (p >= prosody.size()) {
-      continue;
-    }
-    flat[i * 3 + 0] = prosody[p].a1;
-    flat[i * 3 + 1] = prosody[p].a2;
-    flat[i * 3 + 2] = prosody[p].a3;
-  }
-  return flat;
+    return flat;
 }
 
 void textToAudio(PiperConfig &config, Voice &voice, std::string text,
@@ -1696,8 +1694,8 @@ void textToAudio(PiperConfig &config, Voice &voice, std::string text,
       std::vector<std::ptrdiff_t> idSource;
 
       // phonemes -> ids
-      phonemes_to_ids(*(phrasePhonemes[phraseIdx]), idConfig, phonemeIds,
-                      missingPhonemes, &idSource);
+      phonemes_to_ids(*(phrasePhonemes[phraseIdx]), idConfig, phonemeIds, missingPhonemes,
+                      &idSource);
       if (spdlog::should_log(spdlog::level::debug)) {
         // DEBUG log for phoneme ids
         std::stringstream phonemeIdsStr;
@@ -1729,9 +1727,9 @@ void textToAudio(PiperConfig &config, Voice &voice, std::string text,
                       voice.phonemizeConfig.interspersePad);
 
         if (voice.phonemizeConfig.interspersePad) {
-          // Each ID gets the prosody of the phoneme it came from; BOS, PAD
-          // and EOS get zeros (as _post_process_ids pairs them).
-          prosodyFlat = prosodyForIds(idSource, sentenceProsody, phraseStart);
+            // Each ID gets the prosody of the phoneme it came from; BOS, PAD
+            // and EOS get zeros (as _post_process_ids pairs them).
+            prosodyFlat = prosodyForIds(idSource, sentenceProsody, phraseStart);
         } else {
           // Direct 1:1 mapping (OpenJTalk)
           // prosodyFeatures are already aligned with phonemes (BOS/EOS/marks have {0,0,0})
@@ -1937,8 +1935,8 @@ void textToAudioFloat(PiperConfig &config, Voice &voice, std::string text,
           voice.phonemizeConfig, phraseIdx == lastPhraseIdx ? sentenceEos : U'$');
       std::vector<std::ptrdiff_t> idSource;
 
-      phonemes_to_ids(*(phrasePhonemes[phraseIdx]), idConfig, phonemeIds,
-                      missingPhonemes, &idSource);
+      phonemes_to_ids(*(phrasePhonemes[phraseIdx]), idConfig, phonemeIds, missingPhonemes,
+                      &idSource);
       if (spdlog::should_log(spdlog::level::debug)) {
         std::stringstream phonemeIdsStr;
         for (auto phonemeId : phonemeIds) {
@@ -1965,7 +1963,7 @@ void textToAudioFloat(PiperConfig &config, Voice &voice, std::string text,
                       voice.phonemizeConfig.interspersePad);
 
         if (voice.phonemizeConfig.interspersePad) {
-          prosodyFlat = prosodyForIds(idSource, sentenceProsody, phraseStart);
+            prosodyFlat = prosodyForIds(idSource, sentenceProsody, phraseStart);
         } else {
           for (size_t i = 0; i < numPhonemeIds && i < sentenceProsody.size(); i++) {
             prosodyFlat[i * 3 + 0] = sentenceProsody[i].a1;
@@ -2139,184 +2137,179 @@ void phonemesToAudio(PiperConfig &config, Voice &voice,
 // audio + per-phrase silence + trailing sentenceSilenceSamples. Keeping the
 // trailing silence here lets synth_next emit byte-for-byte parity with
 // piper_plus_synthesize (one-shot) for the same input.
-void phonemesToAudioFloat(PiperConfig &config, Voice &voice,
-                          const std::vector<Phoneme> &sentencePhonemes,
-                          const std::vector<ProsodyFeature> *sentenceProsody,
-                          std::vector<float> &audioBuffer,
-                          SynthesisResult &result,
-                          const std::function<void()> &audioCallback,
-                          Phoneme sentenceEos) {
-  // Entry reset of the timing fields only (issue #652), above the empty
-  // guard so a reused result never carries a previous sentence's entries.
-  // audioSeconds / inferSeconds are deliberately NOT reset: their cross-call
-  // accumulation is the existing RTF semantics.
-  result.phonemeTimings.clear();
-  result.hasTimingInfo = false;
+void phonemesToAudioFloat(PiperConfig& config, Voice& voice,
+                          const std::vector<Phoneme>& sentencePhonemes,
+                          const std::vector<ProsodyFeature>* sentenceProsody,
+                          std::vector<float>& audioBuffer, SynthesisResult& result,
+                          const std::function<void()>& audioCallback, Phoneme sentenceEos) {
+    // Entry reset of the timing fields only (issue #652), above the empty
+    // guard so a reused result never carries a previous sentence's entries.
+    // audioSeconds / inferSeconds are deliberately NOT reset: their cross-call
+    // accumulation is the existing RTF semantics.
+    result.phonemeTimings.clear();
+    result.hasTimingInfo = false;
 
-  if (sentencePhonemes.empty()) {
-    return;
-  }
+    if (sentencePhonemes.empty()) {
+        return;
+    }
 
-  bool useProsody = (sentenceProsody != nullptr) && !sentenceProsody->empty() &&
-                    voice.session.hasProsodyInput &&
-                    usesOpenJTalk(voice.phonemizeConfig.phonemeType);
+    bool useProsody = (sentenceProsody != nullptr) && !sentenceProsody->empty() &&
+                      voice.session.hasProsodyInput &&
+                      usesOpenJTalk(voice.phonemizeConfig.phonemeType);
 
-  std::vector<std::shared_ptr<std::vector<Phoneme>>> phrasePhonemes;
-  std::vector<SynthesisResult> phraseResults;
-  std::vector<size_t> phraseSilenceSamples;
+    std::vector<std::shared_ptr<std::vector<Phoneme>>> phrasePhonemes;
+    std::vector<SynthesisResult> phraseResults;
+    std::vector<size_t> phraseSilenceSamples;
 
-  if (voice.synthesisConfig.phonemeSilenceSeconds) {
-    std::map<Phoneme, float> &phonemeSilenceSeconds =
-        *voice.synthesisConfig.phonemeSilenceSeconds;
+    if (voice.synthesisConfig.phonemeSilenceSeconds) {
+        std::map<Phoneme, float>& phonemeSilenceSeconds =
+            *voice.synthesisConfig.phonemeSilenceSeconds;
 
-    auto currentPhrasePhonemes = std::make_shared<std::vector<Phoneme>>();
-    phrasePhonemes.push_back(currentPhrasePhonemes);
-
-    for (auto it = sentencePhonemes.begin(); it != sentencePhonemes.end(); ++it) {
-      Phoneme currentPhoneme = *it;
-      currentPhrasePhonemes->push_back(currentPhoneme);
-
-      if (phonemeSilenceSeconds.count(currentPhoneme) > 0) {
-        phraseSilenceSamples.push_back(
-            (std::size_t)(phonemeSilenceSeconds[currentPhoneme] *
-                          voice.synthesisConfig.sampleRate *
-                          voice.synthesisConfig.channels));
-
-        currentPhrasePhonemes = std::make_shared<std::vector<Phoneme>>();
+        auto currentPhrasePhonemes = std::make_shared<std::vector<Phoneme>>();
         phrasePhonemes.push_back(currentPhrasePhonemes);
-      }
-    }
-  } else {
-    phrasePhonemes.push_back(
-        std::make_shared<std::vector<Phoneme>>(sentencePhonemes));
-  }
 
-  while (phraseResults.size() < phrasePhonemes.size()) {
-    phraseResults.emplace_back();
-  }
+        for (auto it = sentencePhonemes.begin(); it != sentencePhonemes.end(); ++it) {
+            Phoneme currentPhoneme = *it;
+            currentPhrasePhonemes->push_back(currentPhoneme);
 
-  while (phraseSilenceSamples.size() < phrasePhonemes.size()) {
-    phraseSilenceSamples.push_back(0);
-  }
+            if (phonemeSilenceSeconds.count(currentPhoneme) > 0) {
+                phraseSilenceSamples.push_back((std::size_t)(phonemeSilenceSeconds[currentPhoneme] *
+                                                             voice.synthesisConfig.sampleRate *
+                                                             voice.synthesisConfig.channels));
 
-  std::vector<PhonemeId> phonemeIds;
-  std::map<Phoneme, std::size_t> missingPhonemes;
-
-  // Interleaved PCM samples already emitted into the caller's buffer
-  // (phrase audio + inter-phrase silence). The trailing sentence silence is
-  // appended after this loop and therefore enters no offset.
-  std::size_t emittedSamples = 0;
-  const int hopSize = resolveHopSize(&voice);
-
-  // BOS/EOS and PAD as the model was trained (phonemeIdConfigFor, Issue
-  // #1067). The sentence's EOS ends its last phrase.
-  const std::size_t lastPhraseIdx = lastNonEmptyPhrase(phrasePhonemes);
-  std::size_t nextPhraseStart = 0;
-  for (size_t phraseIdx = 0; phraseIdx < phrasePhonemes.size(); phraseIdx++) {
-    if (phrasePhonemes[phraseIdx]->size() == 0) {
-      continue;
-    }
-    // Index of this phrase's first phoneme in the sentence (for prosody).
-    const std::size_t phraseStart = nextPhraseStart;
-    nextPhraseStart += phrasePhonemes[phraseIdx]->size();
-
-    PhonemeIdConfig idConfig = phonemeIdConfigFor(
-        voice.phonemizeConfig, phraseIdx == lastPhraseIdx ? sentenceEos : U'$');
-    std::vector<std::ptrdiff_t> idSource;
-    phonemes_to_ids(*(phrasePhonemes[phraseIdx]), idConfig, phonemeIds,
-                    missingPhonemes, &idSource);
-    if (spdlog::should_log(spdlog::level::debug)) {
-      std::stringstream phonemeIdsStr;
-      for (auto phonemeId : phonemeIds) {
-        phonemeIdsStr << phonemeId << ", ";
-      }
-      spdlog::debug("Converted {} phoneme(s) to {} phoneme id(s): {}",
-                    phrasePhonemes[phraseIdx]->size(), phonemeIds.size(),
-                    phonemeIdsStr.str());
-    }
-
-    std::vector<int64_t> *prosodyPtr = nullptr;
-    std::vector<int64_t> prosodyFlat;
-
-    if (useProsody) {
-      size_t numPhonemeIds = phonemeIds.size();
-      prosodyFlat.resize(numPhonemeIds * 3, 0);
-
-      if (voice.phonemizeConfig.interspersePad) {
-        prosodyFlat = prosodyForIds(idSource, *sentenceProsody, phraseStart);
-      } else {
-        for (size_t i = 0; i < numPhonemeIds && i < sentenceProsody->size(); i++) {
-          prosodyFlat[i * 3 + 0] = (*sentenceProsody)[i].a1;
-          prosodyFlat[i * 3 + 1] = (*sentenceProsody)[i].a2;
-          prosodyFlat[i * 3 + 2] = (*sentenceProsody)[i].a3;
+                currentPhrasePhonemes = std::make_shared<std::vector<Phoneme>>();
+                phrasePhonemes.push_back(currentPhrasePhonemes);
+            }
         }
-      }
-
-      prosodyPtr = &prosodyFlat;
+    } else {
+        phrasePhonemes.push_back(std::make_shared<std::vector<Phoneme>>(sentencePhonemes));
     }
 
-    // Measure this unit as output-buffer growth. This relies on the
-    // synthesizer APPENDING to audioBuffer, which the scalar conversion loop
-    // does; the latent USE_ARM64_NEON branch instead resizes from index 0 and
-    // would break both the caller's accumulated audio and this delta.
-    const std::size_t beforeSamples = audioBuffer.size();
-
-    synthesizeFloat(phonemeIds, voice.synthesisConfig, voice.session,
-                    audioBuffer, phraseResults[phraseIdx], &voice, prosodyPtr);
-
-    const std::size_t grownSamples = audioBuffer.size() > beforeSamples
-                                         ? audioBuffer.size() - beforeSamples
-                                         : 0;
-
-    for (std::size_t i = 0; i < phraseSilenceSamples[phraseIdx]; i++) {
-      audioBuffer.push_back(0.0f);
+    while (phraseResults.size() < phrasePhonemes.size()) {
+        phraseResults.emplace_back();
     }
 
-    result.audioSeconds += phraseResults[phraseIdx].audioSeconds;
-    result.inferSeconds += phraseResults[phraseIdx].inferSeconds;
-
-    // Concatenate every phrase's timings at the position it occupies in the
-    // stream the caller receives. Forwarding only phrase 0 silently dropped
-    // phrases 1..N whenever phonemeSilenceSeconds split the sentence
-    // (issue #652).
-    appendUnitTimings(result, phraseResults[phraseIdx],
-                      {emittedSamples, voice.synthesisConfig.sampleRate,
-                       voice.synthesisConfig.channels, hopSize});
-    emittedSamples += grownSamples + phraseSilenceSamples[phraseIdx];
-
-    phonemeIds.clear();
-  }
-
-  // Trailing sentence-silence — mirrors textToAudioFloat's per-sentence
-  // append so Iterator (synth_next) and one-shot (piper_plus_synthesize)
-  // produce byte-for-byte equal sample counts. Without this, every
-  // sentence in the Iterator path was 0.2 s (default) shorter than the
-  // one-shot path, breaking the IteratorVsOneShot* parity tests.
-  if (voice.synthesisConfig.sentenceSilenceSeconds > 0) {
-    std::size_t sentenceSilenceSamples = static_cast<std::size_t>(
-        voice.synthesisConfig.sentenceSilenceSeconds *
-        voice.synthesisConfig.sampleRate * voice.synthesisConfig.channels);
-    for (std::size_t i = 0; i < sentenceSilenceSamples; ++i) {
-      audioBuffer.push_back(0.0f);
+    while (phraseSilenceSamples.size() < phrasePhonemes.size()) {
+        phraseSilenceSamples.push_back(0);
     }
-  }
 
-  if (!missingPhonemes.empty()) {
-    for (auto &phonemeCount : missingPhonemes) {
-      std::string phonemeStr;
-      utf8::append(phonemeCount.first, std::back_inserter(phonemeStr));
-      spdlog::warn("Missing \"{}\" (\\u{:04X}): {} time(s)", phonemeStr,
-                   (uint32_t)phonemeCount.first, phonemeCount.second);
+    std::vector<PhonemeId> phonemeIds;
+    std::map<Phoneme, std::size_t> missingPhonemes;
+
+    // Interleaved PCM samples already emitted into the caller's buffer
+    // (phrase audio + inter-phrase silence). The trailing sentence silence is
+    // appended after this loop and therefore enters no offset.
+    std::size_t emittedSamples = 0;
+    const int hopSize = resolveHopSize(&voice);
+
+    // BOS/EOS and PAD as the model was trained (phonemeIdConfigFor, Issue
+    // #1067). The sentence's EOS ends its last phrase.
+    const std::size_t lastPhraseIdx = lastNonEmptyPhrase(phrasePhonemes);
+    std::size_t nextPhraseStart = 0;
+    for (size_t phraseIdx = 0; phraseIdx < phrasePhonemes.size(); phraseIdx++) {
+        if (phrasePhonemes[phraseIdx]->size() == 0) {
+            continue;
+        }
+        // Index of this phrase's first phoneme in the sentence (for prosody).
+        const std::size_t phraseStart = nextPhraseStart;
+        nextPhraseStart += phrasePhonemes[phraseIdx]->size();
+
+        PhonemeIdConfig idConfig = phonemeIdConfigFor(
+            voice.phonemizeConfig, phraseIdx == lastPhraseIdx ? sentenceEos : U'$');
+        std::vector<std::ptrdiff_t> idSource;
+        phonemes_to_ids(*(phrasePhonemes[phraseIdx]), idConfig, phonemeIds, missingPhonemes,
+                        &idSource);
+        if (spdlog::should_log(spdlog::level::debug)) {
+            std::stringstream phonemeIdsStr;
+            for (auto phonemeId : phonemeIds) {
+                phonemeIdsStr << phonemeId << ", ";
+            }
+            spdlog::debug("Converted {} phoneme(s) to {} phoneme id(s): {}",
+                          phrasePhonemes[phraseIdx]->size(), phonemeIds.size(),
+                          phonemeIdsStr.str());
+        }
+
+        std::vector<int64_t>* prosodyPtr = nullptr;
+        std::vector<int64_t> prosodyFlat;
+
+        if (useProsody) {
+            size_t numPhonemeIds = phonemeIds.size();
+            prosodyFlat.resize(numPhonemeIds * 3, 0);
+
+            if (voice.phonemizeConfig.interspersePad) {
+                prosodyFlat = prosodyForIds(idSource, *sentenceProsody, phraseStart);
+            } else {
+                for (size_t i = 0; i < numPhonemeIds && i < sentenceProsody->size(); i++) {
+                    prosodyFlat[i * 3 + 0] = (*sentenceProsody)[i].a1;
+                    prosodyFlat[i * 3 + 1] = (*sentenceProsody)[i].a2;
+                    prosodyFlat[i * 3 + 2] = (*sentenceProsody)[i].a3;
+                }
+            }
+
+            prosodyPtr = &prosodyFlat;
+        }
+
+        // Measure this unit as output-buffer growth. This relies on the
+        // synthesizer APPENDING to audioBuffer, which the scalar conversion loop
+        // does; the latent USE_ARM64_NEON branch instead resizes from index 0 and
+        // would break both the caller's accumulated audio and this delta.
+        const std::size_t beforeSamples = audioBuffer.size();
+
+        synthesizeFloat(phonemeIds, voice.synthesisConfig, voice.session, audioBuffer,
+                        phraseResults[phraseIdx], &voice, prosodyPtr);
+
+        const std::size_t grownSamples =
+            audioBuffer.size() > beforeSamples ? audioBuffer.size() - beforeSamples : 0;
+
+        for (std::size_t i = 0; i < phraseSilenceSamples[phraseIdx]; i++) {
+            audioBuffer.push_back(0.0f);
+        }
+
+        result.audioSeconds += phraseResults[phraseIdx].audioSeconds;
+        result.inferSeconds += phraseResults[phraseIdx].inferSeconds;
+
+        // Concatenate every phrase's timings at the position it occupies in the
+        // stream the caller receives. Forwarding only phrase 0 silently dropped
+        // phrases 1..N whenever phonemeSilenceSeconds split the sentence
+        // (issue #652).
+        appendUnitTimings(result, phraseResults[phraseIdx],
+                          {emittedSamples, voice.synthesisConfig.sampleRate,
+                           voice.synthesisConfig.channels, hopSize});
+        emittedSamples += grownSamples + phraseSilenceSamples[phraseIdx];
+
+        phonemeIds.clear();
     }
-  }
 
-  if (result.audioSeconds > 0) {
-    result.realTimeFactor = result.inferSeconds / result.audioSeconds;
-  }
+    // Trailing sentence-silence — mirrors textToAudioFloat's per-sentence
+    // append so Iterator (synth_next) and one-shot (piper_plus_synthesize)
+    // produce byte-for-byte equal sample counts. Without this, every
+    // sentence in the Iterator path was 0.2 s (default) shorter than the
+    // one-shot path, breaking the IteratorVsOneShot* parity tests.
+    if (voice.synthesisConfig.sentenceSilenceSeconds > 0) {
+        std::size_t sentenceSilenceSamples = static_cast<std::size_t>(
+            voice.synthesisConfig.sentenceSilenceSeconds * voice.synthesisConfig.sampleRate *
+            voice.synthesisConfig.channels);
+        for (std::size_t i = 0; i < sentenceSilenceSamples; ++i) {
+            audioBuffer.push_back(0.0f);
+        }
+    }
 
-  if (audioCallback) {
-    audioCallback();
-  }
+    if (!missingPhonemes.empty()) {
+        for (auto& phonemeCount : missingPhonemes) {
+            std::string phonemeStr;
+            utf8::append(phonemeCount.first, std::back_inserter(phonemeStr));
+            spdlog::warn("Missing \"{}\" (\\u{:04X}): {} time(s)", phonemeStr,
+                         (uint32_t)phonemeCount.first, phonemeCount.second);
+        }
+    }
+
+    if (result.audioSeconds > 0) {
+        result.realTimeFactor = result.inferSeconds / result.audioSeconds;
+    }
+
+    if (audioCallback) {
+        audioCallback();
+    }
 }
 
 // Synthesize audio directly from phonemes to WAV file
@@ -2839,8 +2832,7 @@ void phonemesToAudioStreaming(PiperConfig &config, Voice &voice,
   // trained, Issue #1067). Where the phonemizer does not write BOS/EOS
   // (multilingual), BOS starts the first chunk and EOS ends the last one.
   PhonemeIdConfig idConfig = phonemeIdConfigFor(voice.phonemizeConfig);
-  const bool idsCarryBosEos =
-      !phonemizerWritesBosEos(voice.phonemizeConfig.phonemeType);
+  const bool idsCarryBosEos = !phonemizerWritesBosEos(voice.phonemizeConfig.phonemeType);
   idConfig.addEos = false;  // set per chunk below
 
   std::vector<PhonemeId> phonemeIds;

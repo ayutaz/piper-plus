@@ -786,8 +786,7 @@ TEST_F(TimingTextPathTest, PhonemesToAudioTimingUnchanged) {
 
     std::vector<int16_t> textAudio;
     piper::SynthesisResult textResult;
-    piper::textToAudio(config, voice, "Hola mundo.", textAudio, textResult,
-                       nullptr);
+    piper::textToAudio(config, voice, "Hola mundo.", textAudio, textResult, nullptr);
 
     ASSERT_TRUE(result.hasTimingInfo);
     ASSERT_FALSE(result.phonemeTimings.empty());

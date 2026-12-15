@@ -787,11 +787,9 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_next(
                 !state.preProsody[state.currentIndex].empty()) {
                 prosodyPtr = &state.preProsody[state.currentIndex];
             }
-            const piper::Phoneme eos = state.currentIndex < state.preEos.size()
-                                           ? state.preEos[state.currentIndex]
-                                           : U'$';
-            piper::phonemesToAudioFloat(engine->config, engine->voice,
-                                        phonemes, prosodyPtr,
+            const piper::Phoneme eos =
+                state.currentIndex < state.preEos.size() ? state.preEos[state.currentIndex] : U'$';
+            piper::phonemesToAudioFloat(engine->config, engine->voice, phonemes, prosodyPtr,
                                         audioBuffer, synthResult, nullptr, eos);
         } else {
             piper::textToAudioFloat(engine->config, engine->voice, sentence,

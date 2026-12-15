@@ -41,9 +41,7 @@ inline bool usesOpenJTalk(PhonemeType type) {
 // True when the phonemizer itself writes BOS/EOS into the phonemes, so
 // phonemes_to_ids must not add them: openjtalk (`^ ... $`). The multilingual
 // phonemizer leaves them out and phonemes_to_ids adds them (Issue #1067).
-inline bool phonemizerWritesBosEos(PhonemeType type) {
-  return type == OpenJTalkPhonemes;
-}
+inline bool phonemizerWritesBosEos(PhonemeType type) { return type == OpenJTalkPhonemes; }
 
 // Prosody info for a phoneme (A1/A2/A3 values from OpenJTalk)
 struct ProsodyFeature {
@@ -71,17 +69,16 @@ struct PhonemizeConfig {
 //     an `eos` the map lacks falls back to `$`, as in piper_train.preprocess.
 //   * openjtalk: the phonemes as they are (the phonemizer wrote `^ ... $`),
 //     with no PAD.
-inline PhonemeIdConfig phonemeIdConfigFor(const PhonemizeConfig &phonemizeConfig,
+inline PhonemeIdConfig phonemeIdConfigFor(const PhonemizeConfig& phonemizeConfig,
                                           Phoneme eos = U'$') {
-  PhonemeIdConfig idConfig;
-  idConfig.phonemeIdMap =
-      std::make_shared<PhonemeIdMap>(phonemizeConfig.phonemeIdMap);
-  idConfig.interspersePad = phonemizeConfig.interspersePad;
-  const bool addBosEos = !phonemizerWritesBosEos(phonemizeConfig.phonemeType);
-  idConfig.addBos = addBosEos;
-  idConfig.addEos = addBosEos;
-  idConfig.eos = phonemizeConfig.phonemeIdMap.count(eos) > 0 ? eos : U'$';
-  return idConfig;
+    PhonemeIdConfig idConfig;
+    idConfig.phonemeIdMap = std::make_shared<PhonemeIdMap>(phonemizeConfig.phonemeIdMap);
+    idConfig.interspersePad = phonemizeConfig.interspersePad;
+    const bool addBosEos = !phonemizerWritesBosEos(phonemizeConfig.phonemeType);
+    idConfig.addBos = addBosEos;
+    idConfig.addEos = addBosEos;
+    idConfig.eos = phonemizeConfig.phonemeIdMap.count(eos) > 0 ? eos : U'$';
+    return idConfig;
 }
 
 struct SynthesisConfig {
@@ -265,12 +262,10 @@ void phonemesToAudio(PiperConfig &config, Voice &voice,
 // must NOT re-add sentence-silence on top of this output.
 // `sentenceEos` is the sentence's EOS (PhonemizeResult::eos) for a
 // multilingual voice; see phonemeIdConfigFor().
-void phonemesToAudioFloat(PiperConfig &config, Voice &voice,
-                          const std::vector<Phoneme> &phonemes,
-                          const std::vector<ProsodyFeature> *prosodyFeatures,
-                          std::vector<float> &audioBuffer,
-                          SynthesisResult &result,
-                          const std::function<void()> &audioCallback = nullptr,
+void phonemesToAudioFloat(PiperConfig& config, Voice& voice, const std::vector<Phoneme>& phonemes,
+                          const std::vector<ProsodyFeature>* prosodyFeatures,
+                          std::vector<float>& audioBuffer, SynthesisResult& result,
+                          const std::function<void()>& audioCallback = nullptr,
                           Phoneme sentenceEos = U'$');
 
 // Synthesize audio directly from phonemes to WAV file

@@ -48,75 +48,73 @@ struct PhonemeIdConfig {
 // `sourceIndex`, when given, receives one entry per ID appended to
 // `phonemeIds`: the index in `phonemes` the ID came from, or -1 for BOS, PAD
 // and EOS. The callers use it to put each phoneme's prosody on its IDs.
-inline void phonemes_to_ids(const std::vector<Phoneme> &phonemes,
-                            PhonemeIdConfig &config,
-                            std::vector<PhonemeId> &phonemeIds,
-                            std::map<Phoneme, std::size_t> &missingPhonemes,
-                            std::vector<std::ptrdiff_t> *sourceIndex = nullptr) {
-  if (!config.phonemeIdMap) {
-    return;
-  }
+inline void phonemes_to_ids(const std::vector<Phoneme>& phonemes, PhonemeIdConfig& config,
+                            std::vector<PhonemeId>& phonemeIds,
+                            std::map<Phoneme, std::size_t>& missingPhonemes,
+                            std::vector<std::ptrdiff_t>* sourceIndex = nullptr) {
+    if (!config.phonemeIdMap) {
+        return;
+    }
 
-  auto &idMap = *config.phonemeIdMap;
-  const std::vector<PhonemeId> *padIds = nullptr;
-  if (config.interspersePad) {
-    auto padIt = idMap.find(config.pad);
-    if (padIt != idMap.end()) {
-      padIds = &padIt->second;
+    auto& idMap = *config.phonemeIdMap;
+    const std::vector<PhonemeId>* padIds = nullptr;
+    if (config.interspersePad) {
+        auto padIt = idMap.find(config.pad);
+        if (padIt != idMap.end()) {
+            padIds = &padIt->second;
+        }
     }
-  }
 
-  auto append = [&](PhonemeId id, std::ptrdiff_t source) {
-    phonemeIds.push_back(id);
-    if (sourceIndex) {
-      sourceIndex->push_back(source);
-    }
-  };
-  auto appendPad = [&]() {
-    if (padIds && !padIds->empty()) {
-      append(padIds->front(), -1);
-    }
-  };
-  auto isPad = [&](PhonemeId id) {
-    return padIds &&
-           std::find(padIds->begin(), padIds->end(), id) != padIds->end();
-  };
+    auto append = [&](PhonemeId id, std::ptrdiff_t source) {
+        phonemeIds.push_back(id);
+        if (sourceIndex) {
+            sourceIndex->push_back(source);
+        }
+    };
+    auto appendPad = [&]() {
+        if (padIds && !padIds->empty()) {
+            append(padIds->front(), -1);
+        }
+    };
+    auto isPad = [&](PhonemeId id) {
+        return padIds && std::find(padIds->begin(), padIds->end(), id) != padIds->end();
+    };
 
-  // BOS, then one PAD
-  if (config.addBos) {
-    auto it = idMap.find(config.bos);
-    if (it != idMap.end()) {
-      for (auto id : it->second) {
-        append(id, -1);
-      }
-      appendPad();
+    // BOS, then one PAD
+    if (config.addBos) {
+        auto it = idMap.find(config.bos);
+        if (it != idMap.end()) {
+            for (auto id : it->second) {
+                append(id, -1);
+            }
+            appendPad();
+        }
     }
-  }
 
-  // Phonemes, each ID followed by PAD unless it is PAD
-  for (std::size_t i = 0; i < phonemes.size(); ++i) {
-    auto it = idMap.find(phonemes[i]);
-    if (it == idMap.end()) {
-      missingPhonemes[phonemes[i]]++;
-      continue;
+    // Phonemes, each ID followed by PAD unless it is PAD
+    for (std::size_t i = 0; i < phonemes.size(); ++i) {
+        auto it = idMap.find(phonemes[i]);
+        if (it == idMap.end()) {
+            missingPhonemes[phonemes[i]]++;
+            continue;
+        }
+        for (auto id : it->second) {
+            append(id, static_cast<std::ptrdiff_t>(i));
+            if (padIds && !isPad(id)) {
+                appendPad();
+            }
+        }
     }
-    for (auto id : it->second) {
-      append(id, static_cast<std::ptrdiff_t>(i));
-      if (padIds && !isPad(id)) {
-        appendPad();
-      }
-    }
-  }
 
-  // EOS
-  if (config.addEos) {
-    auto it = idMap.find(config.eos);
-    if (it != idMap.end()) {
-      for (auto id : it->second) {
-        append(id, -1);
-      }
+    // EOS
+    if (config.addEos) {
+        auto it = idMap.find(config.eos);
+        if (it != idMap.end()) {
+            for (auto id : it->second) {
+                append(id, -1);
+            }
+        }
     }
-  }
 }
 
 } // namespace piper

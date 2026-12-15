@@ -104,13 +104,13 @@ TEST_F(StreamingRawPhonemesTest, CompareStreamingVsRegular) {
   size_t chunks = 0;
   size_t chunkSamples = 0;
 
-  phonemesToAudioStreaming(config, voice, phonemes, streamingBuffer,
-                           streamingResult,
-                           [&](const std::vector<int16_t>& chunk) {
-                             chunks++;
-                             chunkSamples += chunk.size();
-                           },
-                           4); // Small chunks for testing
+  phonemesToAudioStreaming(
+      config, voice, phonemes, streamingBuffer, streamingResult,
+      [&](const std::vector<int16_t>& chunk) {
+          chunks++;
+          chunkSamples += chunk.size();
+      },
+      4);  // Small chunks for testing
 
   // Both should produce non-empty audio
   EXPECT_GT(regularBuffer.size(), 0) << "Regular synthesis should produce audio";
