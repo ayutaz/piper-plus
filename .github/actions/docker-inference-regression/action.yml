@@ -3,9 +3,9 @@ description: Run the regression checks required before publishing Docker images
 runs:
   using: composite
   steps:
-    - uses: astral-sh/setup-uv@v8.1.0
+    - uses: astral-sh/setup-uv@v8.3.2
 
-    - uses: actions/setup-python@v6.2.0
+    - uses: actions/setup-python@v6.3.0
       with:
         python-version: '3.13'
 
