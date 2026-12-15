@@ -167,7 +167,7 @@ jobs:
     - uses: actions/checkout@v6.1.0
 
     - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v6.2.0
+      uses: actions/setup-python@v6.3.0
       with:
         python-version: ${{ matrix.python-version }}
 
@@ -282,7 +282,7 @@ jobs:
     - name: Cache pinned WavLM model (macOS)
       if: runner.os == 'macOS'
       id: wavlm-cache
-      uses: actions/cache/restore@v5.0.3
+      uses: actions/cache/restore@v5.1.0
       with:
         path: ~/.cache/huggingface/hub/models--microsoft--wavlm-base-plus
         key: wavlm-base-plus-4c66d4806a428f2e922ccfa1a962776e232d487b-${{ runner.os }}
@@ -326,7 +326,7 @@ jobs:
       if: >-
         runner.os == 'macOS' && github.event_name == 'push' &&
         github.ref == 'refs/heads/dev' && steps.wavlm-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v5.0.3
+      uses: actions/cache/save@v5.1.0
       with:
         path: ~/.cache/huggingface/hub/models--microsoft--wavlm-base-plus
         key: wavlm-base-plus-4c66d4806a428f2e922ccfa1a962776e232d487b-${{ runner.os }}
@@ -497,7 +497,7 @@ jobs:
 
     - name: Upload coverage to Codecov (runtime + g2p)
       if: runner.os == 'Linux'
-      uses: codecov/codecov-action@v6.0.0
+      uses: codecov/codecov-action@v6.0.2
       with:
         files: src/python_run/coverage.xml,src/python/g2p/coverage.xml,src/python/coverage.xml
         flags: python

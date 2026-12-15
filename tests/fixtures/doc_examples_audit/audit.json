@@ -4,8 +4,8 @@
   "totals": {
     "executable": 242,
     "needs_placeholder": 7,
-    "skip_warranted": 236,
-    "total": 485
+    "skip_warranted": 237,
+    "total": 486
   },
   "by_language": {
     "bash": {
@@ -36,7 +36,7 @@
     "unknown": {
       "executable": 0,
       "needs_placeholder": 0,
-      "skip_warranted": 191
+      "skip_warranted": 192
     },
     "wasm": {
       "executable": 10,
@@ -156,6 +156,21 @@
       ],
       "env_dependencies": [],
       "hash_sha1": "2120a3bd7543ea08915070a99717bd1b755f8230"
+    },
+    {
+      "file": "docs/ci/artifact-retention.md",
+      "line_start": 38,
+      "line_end": 40,
+      "language_raw": "text",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "0d62a64467a927da97cecf093caeda3fa383742f"
     },
     {
       "file": "docs/ci/circleci-pilot-measurements-2026-12-08.md",
@@ -5737,7 +5752,7 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "652218379128925c4a8a656dc16e92a460bdd92f"
+      "hash_sha1": "b6df08e799089cc9dfefa7f248d3e2cf8a767e37"
     },
     {
       "file": "docs/reference/swift-g2p.md",
