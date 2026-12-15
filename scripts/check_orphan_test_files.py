@@ -9,8 +9,11 @@ script a workflow runs.
 
 Checked here:
 
-* ``tests/scripts/test_*.py``: a workflow must run the whole directory
-  (``pytest tests/scripts`` with no file after it) or name the file.
+* ``tests/scripts/test_*.py`` and ``src/python/smoke_tests/test_*.py``
+  (the CPU training pipeline test, run by ``training-smoke.yml`` and kept out
+  of ``src/python/tests`` so that python-tests.yml does not run it on every
+  OS x Python job): a workflow must run the whole directory (``pytest
+  tests/scripts`` with no file after it) or name the file.
 * ``node:test`` files of the npm packages (``src/wasm/g2p/test``,
   ``src/wasm/openjtalk-web/test/js``): a workflow must name the file, or run a
   ``package.json`` script that names it, directly or through
@@ -35,7 +38,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 
-PYTHON_DIRS = ["tests/scripts"]
+PYTHON_DIRS = ["tests/scripts", "src/python/smoke_tests"]
 # package directory -> directory of its node:test files (relative to it)
 NODE_PACKAGES = {
     "src/wasm/g2p": "test",
@@ -154,7 +157,10 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
-    print("OK: every tests/scripts and npm node:test file is run by a CI workflow")
+    print(
+        "OK: every tests/scripts, src/python/smoke_tests and npm node:test file "
+        "is run by a CI workflow"
+    )
     return 0
 
 

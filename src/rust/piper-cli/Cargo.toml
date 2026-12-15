@@ -6,7 +6,6 @@ rust-version = "1.92"
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "CLI tool for Piper Plus neural text-to-speech synthesis"

@@ -91,6 +91,72 @@ FORMULA_SITE_TOKENS = (
     "frameLength",
     "(hop",  # `(hop_length / sample_rate)` parens form
 )
+REQUIRED_SEGMENTED_RUNTIMES = ("rust", "go")
+
+
+def _segmented_runtime_failures(contract: dict) -> list[str]:
+    """Keep segmented runtimes out of the single-inference exemption."""
+    concatenation = contract.get("concatenation", {})
+    exemptions = concatenation.get("exemptions", {})
+    single = set(exemptions.get("single_inference", []))
+    intentionally_timing_less = exemptions.get("intentionally_timing_less", [])
+    evidence = concatenation.get("segmented_runtime_evidence")
+    failures: list[str] = []
+    if not isinstance(evidence, dict):
+        return ["  FAIL [concatenation] segmented runtime evidence is missing"]
+    for runtime in REQUIRED_SEGMENTED_RUNTIMES:
+        if runtime not in evidence:
+            failures.append(
+                f"  FAIL [concatenation] {runtime} segmented evidence is missing"
+            )
+        if not any(
+            isinstance(item, str) and item.startswith(f"{runtime} ")
+            for item in intentionally_timing_less
+        ):
+            failures.append(
+                f"  FAIL [concatenation] {runtime} timing-less policy entry is missing"
+            )
+    for runtime in sorted(single & set(evidence)):
+        failures.append(
+            f"  FAIL [concatenation] {runtime} is both segmented and single_inference"
+        )
+    for runtime, policy in evidence.items():
+        if not isinstance(policy, dict):
+            failures.append(
+                f"  FAIL [concatenation] {runtime} evidence must be a table"
+            )
+            continue
+        if policy.get("timing_policy") != "reject":
+            failures.append(
+                f"  FAIL [concatenation] {runtime} timing_policy must be 'reject'"
+            )
+        source_files = policy.get("source_files")
+        markers = policy.get("markers")
+        if not isinstance(source_files, list) or not source_files:
+            failures.append(
+                f"  FAIL [concatenation] {runtime} source_files is empty"
+            )
+            continue
+        if not isinstance(markers, list) or not markers:
+            failures.append(f"  FAIL [concatenation] {runtime} markers is empty")
+            continue
+        source_text = "\n".join(
+            (REPO_ROOT / path).read_text(encoding="utf-8", errors="replace")
+            if (REPO_ROOT / path).exists()
+            else ""
+            for path in source_files
+        )
+        for path in source_files:
+            if not (REPO_ROOT / path).exists():
+                failures.append(
+                    f"  FAIL [concatenation] {runtime} source missing: {path}"
+                )
+        for marker in markers:
+            if marker not in source_text:
+                failures.append(
+                    f"  FAIL [concatenation] {runtime} marker missing: {marker}"
+                )
+    return failures
 
 
 def _resolve_file(rel: str) -> Path:
@@ -150,6 +216,12 @@ def main() -> int:
             f"::error::canonical formula drift: {formula!r} (expected {expected!r})",
             file=sys.stderr,
         )
+        return 1
+
+    segmentation_failures = _segmented_runtime_failures(contract)
+    if segmentation_failures:
+        for failure in segmentation_failures:
+            print(failure, file=sys.stderr)
         return 1
 
     impls = contract.get("implementations", {})

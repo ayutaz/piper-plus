@@ -30,7 +30,7 @@ classifiers = [
 readme = "README.md"
 
 [project.optional-dependencies]
-ja = ["pyopenjtalk-plus>=0.3,<1"]
+ja = ["pyopenjtalk-plus>=0.4.1.post9,<1"]
 en = ["numpy>=1.26.4", "nltk>=3.10.4", "joblib>=1.5.0", "inflect>=0.3.1"]
 zh = ["pypinyin>=0.55.0,<1"]
 ko = ["g2pk2>=0.0.3,<1"]
@@ -39,7 +39,7 @@ fr = []
 pt = []
 sv = []
 all = [
-    "pyopenjtalk-plus>=0.3,<1",
+    "pyopenjtalk-plus>=0.4.1.post9,<1",
     "numpy>=1.26.4",
     "nltk>=3.10.4",
     "joblib>=1.5.0",

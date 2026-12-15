@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 40
-unique_paths = 258
+unique_paths = 260
 
 # Forward index: spec → paths
 
@@ -358,12 +358,16 @@ paths = [
     "src/cpp/timing_format.hpp",
     "src/csharp/PiperPlus.Core.Tests/TimingWriterTests.cs",
     "src/csharp/PiperPlus.Core/Inference/TimingWriter.cs",
+    "src/go/cmd/piper-plus/main.go",
+    "src/go/piperplus/options.go",
     "src/go/piperplus/timing.go",
     "src/go/piperplus/timing_test.go",
     "src/python_run/piper_plus/timing.py",
     "src/python_run/tests/test_http_timing.py",
     "src/python_run/tests/test_phoneme_timing.py",
     "src/python_run/tests/test_voice_timing.py",
+    "src/rust/piper-cli/src/main.rs",
+    "src/rust/piper-core/src/segments.rs",
     "src/rust/piper-core/src/timing.rs",
     "src/wasm/openjtalk-web/src/timing.js",
     "src/wasm/openjtalk-web/test/js/test-phoneme-timing.js",
@@ -937,6 +941,7 @@ specs = [
 [path."src/go/cmd/piper-plus/main.go"]
 specs = [
     "cli-flag-contract.toml",
+    "phoneme-timing-contract.toml",
 ]
 
 [path."src/go/cmd/piper-plus/main_test.go"]
@@ -1061,6 +1066,11 @@ specs = [
 [path."src/go/piperplus/input_sanitize_test.go"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/go/piperplus/options.go"]
+specs = [
+    "phoneme-timing-contract.toml",
 ]
 
 [path."src/go/piperplus/streaming.go"]
@@ -1383,6 +1393,7 @@ specs = [
 [path."src/rust/piper-cli/src/main.rs"]
 specs = [
     "cli-flag-contract.toml",
+    "phoneme-timing-contract.toml",
 ]
 
 [path."src/rust/piper-core/"]
@@ -1419,6 +1430,11 @@ specs = [
 [path."src/rust/piper-core/src/phonemize/portuguese.rs"]
 specs = [
     "pt-dialect-contract.toml",
+]
+
+[path."src/rust/piper-core/src/segments.rs"]
+specs = [
+    "phoneme-timing-contract.toml",
 ]
 
 [path."src/rust/piper-core/src/streaming.rs"]
