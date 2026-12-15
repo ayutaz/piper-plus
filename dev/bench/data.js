@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797318405241,
+  "lastUpdate": 1797325782643,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -2802,6 +2802,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 225.6,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "85b96f1af7d0535e0f34c1208a9eaa0bd9248fdd",
+          "message": "fix(training): stop writing embedding paths for failed utterances (#1039)\n\n* fix(training): do not write speaker_embedding_path for failed utterances (#1031)\n\nextract_speaker_embedding --per-utterance wrote speaker_embedding_path for\nevery utterance before extraction, so an utterance whose .pt was missing or\nunreadable pointed at a .npy that does not exist and training later failed\nin np.load. A run where every utterance failed still exited 0 and rewrote\ndataset.jsonl in place.\n\n- Set speaker_embedding_path only for utterances with an existing or newly\n  extracted .npy; drop a stale path from an earlier run on failure.\n- Log the failed count and the first ten paths and continue on partial\n  failure; raise SpeakerEmbeddingExtractionError (exit 1 from the CLI)\n  without touching dataset.jsonl when no utterance has an embedding.\n- Write dataset.jsonl through a temporary file and os.replace so a crash\n  while writing leaves the original intact.\n- Test the CLI end to end with a tiny ONNX encoder and a fixture that mixes\n  missing and corrupt .pt files.\n\nThe dataset.jsonl line format is unchanged.\n\n* docs(training): use the real shard flags of extract_speaker_embedding in the handoff (#1031)\n\n* fix(ci): refresh doc examples audit snapshot\n\n* fix(ci): refresh doc examples audit snapshot\n\n* docs(changelog): place entry away from concurrent PRs",
+          "timestamp": "2026-12-15T03:59:19-05:00",
+          "tree_id": "458fe22fd41d20463df02d5c5013df230cbaf243",
+          "url": "https://github.com/ayutaz/piper-plus/commit/85b96f1af7d0535e0f34c1208a9eaa0bd9248fdd"
+        },
+        "date": 1797325781105,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0578,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 14.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 16.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 474.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 227.9,
             "unit": "MB"
           },
           {
