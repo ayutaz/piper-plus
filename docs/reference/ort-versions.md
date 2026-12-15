@@ -21,8 +21,20 @@ Two enforcement modes are used by `scripts/check_ort_versions.py`:
 
 | Group | Files | Rule |
 |-------|-------|------|
-| Exact-match | C++ pipeline (cmake + 7 workflows) + `docker/cpp-dev/Dockerfile` | Must equal canonical exactly |
+| Exact-match | C++ pipeline (cmake + 9 workflows) + `docker/cpp-dev/Dockerfile` + `scripts/build_ort_armv7.sh` | Must equal canonical exactly; every file must yield at least one version |
 | Floor-check | Each ecosystem's dependency manifest | Pin must satisfy `>= canonical` |
+
+The exact-match group reads every shape the C++ pipeline uses to pin ORT:
+`set(ONNXRUNTIME_VERSION ...)`, `ONNXRUNTIME_VERSION:` env, the GitHub
+release URL and archive names, the iOS pod-archive, the Maven AAR, cache
+keys, and the NuGet package (`install_onnxruntime_nuget.sh X.Y.Z`,
+`microsoft.ml.onnxruntime[./]X.Y.Z`, `ORT_VERSION=X.Y.Z`,
+`libonnxruntime.so.X.Y.Z`). A file in the group that yields no version fails
+the gate (Issue #1048): `_build-test-cpp.yml` and `docker/cpp-dev/Dockerfile`
+had moved to the NuGet package, matched nothing, and passed while unchecked.
+`multi-runtime-rtf.yml` is checked only inside its
+`Download ONNX Runtime for C++` step; its Go cell downloads the ORT that
+`onnxruntime_go` needs (1.24.4), which follows the floor group.
 
 Out of scope:
 
@@ -50,7 +62,9 @@ exact-match group.
 | C#       | 1.24.3      | `>=1.20.0` ✓ | `Microsoft.ML.OnnxRuntime{,.Managed}` (NuGet) — 5 csproj files |
 | Go       | 1.27.0      | `>=1.20.0` ✓ | `github.com/yalue/onnxruntime_go` |
 | C++ (canonical) | **1.20.0** | — | `cmake/OnnxRuntime.cmake` (source of truth) |
-| C++ (Linux/macOS source build) | 1.20.0 | exact ✓ | `build-piper.yml`, `_build-test-cpp.yml` |
+| C++ (Linux/macOS source build) | 1.20.0 | exact ✓ | `build-piper.yml`, `_build-test-cpp.yml` (NuGet package) |
+| C++ (C ABI check / RTF bench) | 1.20.0 | exact ✓ | `cpp-abi-check.yml`, `multi-runtime-rtf.yml` C++ step (NuGet package) |
+| C++ (Linux armv7) | 1.20.0 | exact ✓ | `scripts/build_ort_armv7.sh` (source build from the canonical; recovery path NuGet headers) |
 | C++ (Windows pre-built) | 1.20.0 | exact ✓ | `cmake/find_onnxruntime_windows.cmake` |
 | C++ (CPU dev image) | 1.20.0 | exact ✓ | `docker/cpp-dev/Dockerfile` (Issue #372) |
 | iOS      | 1.20.0      | exact ✓ | xcframework (official Microsoft.ML.OnnxRuntime NuGet package, nested iOS xcframework payload, SHA-256 verified) |
@@ -82,9 +96,12 @@ When bumping the C++ canonical ORT version (e.g. 1.20.0 → 1.22.0):
 3. Update `env.ONNXRUNTIME_VERSION` in all 5 workflow files
    (release-shared-lib / android-build / release-kotlin-g2p /
    kotlin-g2p-ci / bundle-size-gate).
-4. Update the hard-coded URLs in `build-piper.yml` and
-   `_build-test-cpp.yml` (Linux/macOS/Windows).
-5. Update the hard-coded URL in `docker/cpp-dev/Dockerfile`.
+4. Update the NuGet versions in `build-piper.yml`, `_build-test-cpp.yml`
+   (Linux/macOS/Windows), `cpp-abi-check.yml` and the C++ step of
+   `multi-runtime-rtf.yml`, and add the new package's SHA-512 to
+   `scripts/install_onnxruntime_nuget.sh`.
+5. Update `ORT_VERSION` in `docker/cpp-dev/Dockerfile` and the recovery
+   path NuGet pin of `scripts/build_ort_armv7.sh`.
 6. Re-verify the iOS pod-archive sha256 (the CDN zip changes per
    release; see `release-shared-lib.yml` `ORT_IOS_SHA256` env).
 7. If the new canonical is *higher* than any ecosystem's pin, raise
