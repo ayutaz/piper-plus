@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797314192250,
+  "lastUpdate": 1797318405241,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -2748,6 +2748,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 225.7,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "552a015a1224ee38c5907f7deb88d3da0c2250a8",
+          "message": "fix(http): sanitize internal server errors (#1186)\n\n* fix(http): hide internal exception details from API errors\n\n* fix(http): sanitize streaming prefetch errors\n\n* docs(changelog): place entry away from concurrent PRs",
+          "timestamp": "2026-12-15T01:12:52-05:00",
+          "tree_id": "ddabbba42dd74c4a7ea5a6386cd1f606f03b0a87",
+          "url": "https://github.com/ayutaz/piper-plus/commit/552a015a1224ee38c5907f7deb88d3da0c2250a8"
+        },
+        "date": 1797318402863,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0479,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 11.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 15.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 304.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 225.6,
             "unit": "MB"
           },
           {
