@@ -34,15 +34,20 @@ on:
   pull_request:
     branches: [dev]
     paths:
-      - 'src/python/piper_train/**'
-      - 'src/python_run/piper_plus/**'
-      - 'src/rust/piper-core/**'
-      - 'src/rust/piper-cli/**'
+      # Runtime sources and their shared build/dependency inputs.
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'src/python/**'
+      - 'src/python_run/**'
+      - 'src/rust/**'
       - 'src/go/**'
-      - 'src/csharp/PiperPlus.Core/**'
-      - 'src/csharp/PiperPlus.Cli/**'
+      - 'src/csharp/**'
       - 'src/cpp/**'
-      - 'src/wasm/openjtalk-web/**'
+      - 'src/wasm/**'
+      - 'CMakeLists.txt'
+      - 'VERSION'
+      - 'cmake/**'
+      # Benchmark harness setup, actual inputs, and the comparison baseline.
       - 'scripts/benchmark_runtime.py'
       - 'scripts/install_onnxruntime_nuget.sh'
       - 'tests/fixtures/benchmark-texts.json'
@@ -50,9 +55,31 @@ on:
       - 'test/models/multilingual-test-medium.onnx*'
       - '.github/workflows/multi-runtime-rtf.yml'
   push:
-    # dev へのマージのたびに毎回全ランタイムを測定し GitHub Pages を更新する。
-    # path filter なし: コード変更の有無にかかわらず最新の RTF を記録する。
     branches: [dev]
+    # Measure and publish when a runtime, shared setup, benchmark input, or
+    # baseline changes. The weekly schedule below still runs the full matrix.
+    paths:
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'src/python/**'
+      - 'src/python_run/**'
+      - 'src/rust/**'
+      - 'src/go/**'
+      - 'src/csharp/**'
+      - 'src/cpp/**'
+      - 'src/wasm/**'
+      - 'CMakeLists.txt'
+      - 'VERSION'
+      - 'cmake/**'
+      - 'scripts/benchmark_runtime.py'
+      - 'scripts/install_onnxruntime_nuget.sh'
+      - 'tests/fixtures/benchmark-texts.json'
+      - 'tests/fixtures/multi-runtime-rtf-baseline.json'
+      - 'test/models/multilingual-test-medium.onnx*'
+      - '.github/workflows/multi-runtime-rtf.yml'
+  schedule:
+    # Monday 01:30 UTC, before the existing Monday security/CI schedule chain.
+    - cron: '30 1 * * 1'
   workflow_dispatch:
     inputs:
       initialize_baseline:
@@ -574,13 +601,15 @@ jobs:
             --head "$BRANCH"
 
       # -------------------------------------------------------------------------
-      # GitHub Pages 公開 (push to dev のみ)
+      # GitHub Pages 公開 (push to dev / weekly schedule)
       # gh-pages ブランチの dev/bench/multi-runtime/index.html を更新する。
       # ベンチマーク結果を self-contained HTML としてレンダリングし、
       # https://ayutaz.github.io/piper-plus/dev/bench/multi-runtime/ で公開。
       # -------------------------------------------------------------------------
       - name: Generate multi-runtime RTF HTML
-        if: github.event_name == 'push'
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'push' || github.event_name == 'schedule')
         run: |
           uv run python - <<'PY'
           import json, os, pathlib, datetime
@@ -677,7 +706,9 @@ jobs:
           PY
 
       - name: Publish to gh-pages (dev/bench/multi-runtime/index.html)
-        if: github.event_name == 'push'
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'push' || github.event_name == 'schedule')
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
