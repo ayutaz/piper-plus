@@ -44,7 +44,9 @@ namespace PiperPlus.Cli.Tests;
 /// Nothing is skipped: a missing golden, registry or dictionary fails the test.
 /// English uses the embedded <c>cmudict_data.json</c> and Chinese the
 /// embedded <c>pinyin_*.json</c>, which is what the CLI ships. Japanese needs
-/// OpenJTalk and Korean is absent from the golden, so both are left out.
+/// OpenJTalk, and Korean lacks some of g2pk2's sound changes (8 of the 53
+/// golden cases differ, see
+/// docs/design/g2p-golden-parity-across-runtimes-2026-10-23.md), so both are left out.
 /// </para>
 /// </remarks>
 public class G2pGoldenParityTests

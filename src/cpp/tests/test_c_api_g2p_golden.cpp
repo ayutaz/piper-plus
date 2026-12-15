@@ -19,7 +19,8 @@
  * (tests/fixtures/g2p/english_no_drop_words.json), with the same listing rule.
  *
  * Japanese is skipped (OpenJTalk dictionary not staged), and so is Korean,
- * which the golden omits and the trained models do not cover.
+ * which lacks some of g2pk2's sound changes (7 of the 53 golden cases differ,
+ * see docs/design/g2p-golden-parity-across-runtimes-2026-10-23.md).
  */
 
 #include <gtest/gtest.h>

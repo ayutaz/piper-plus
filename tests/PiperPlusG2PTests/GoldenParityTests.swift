@@ -16,8 +16,9 @@
 // out in the golden. Only the golden side is mapped, so output that forgets
 // the PUA encoding still fails.
 //
-// Japanese needs the OpenJTalk dictionary and Korean is absent from the golden
-// (and from the trained models), so both are left out.
+// Japanese needs the OpenJTalk dictionary, and Korean (the Rust G2P) lacks some
+// of g2pk2's sound changes (see
+// docs/design/g2p-golden-parity-across-runtimes-2026-10-23.md), so both are left out.
 
 import Foundation
 import XCTest

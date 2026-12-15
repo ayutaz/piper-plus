@@ -50,7 +50,7 @@ en.phonemize("Hello world")
 | Japanese | `ja` | `piper-plus-g2p[ja]` | pyopenjtalk-plus | Context-dependent N variants, prosody info |
 | English | `en` | `piper-plus-g2p[en]` | Bundled `g2p-en` 2.1.0 source | CMU-dict + neural fallback; Apache-2.0 / MIT notices included |
 | Chinese | `zh` | `piper-plus-g2p[zh]` | pypinyin | Pinyin-to-IPA, ZH-EN code-switching (loanword pinyinisation) |
-| Korean | `ko` | `piper-plus-g2p[ko]` | g2pk2 | Optional dependency |
+| Korean | `ko` | `piper-plus-g2p[ko]` | g2pk2 + python-mecab-ko | Linux / macOS with Python 3.11-3.12 (python-mecab-ko has no other wheels; on Windows g2pk2 needs the GPL-3.0 `eunjeon`) |
 | Spanish | `es` | -- | Rule-based | No external dependency |
 | French | `fr` | -- | Rule-based | No external dependency |
 | Portuguese | `pt` | -- | Rule-based | No external dependency |

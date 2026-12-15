@@ -22,7 +22,7 @@ from piper_plus_g2p import available_languages, get_phonemizer
 from piper_plus_g2p.base import Phonemizer
 from piper_plus_g2p.custom_dict import CustomDictionary
 from piper_plus_g2p.multilingual import MultilingualPhonemizer
-from tests.conftest import _has_g2p_en, _has_g2pk2, _has_pyopenjtalk, _has_pypinyin
+from tests.conftest import _has_g2p_en, _has_pyopenjtalk, _has_pypinyin, _ko_expected
 
 FIXTURE = (
     Path(__file__).resolve().parents[4]
@@ -47,7 +47,7 @@ BACKENDS = {
     "ja": _has_pyopenjtalk,
     "en": _has_g2p_en,
     "zh": _has_pypinyin,
-    "ko": _has_g2pk2,
+    "ko": _ko_expected,
 }
 
 

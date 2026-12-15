@@ -24,7 +24,8 @@
  * `tests/fixtures/g2p/english_no_drop_words.json` and follow the same rule.
  *
  * Nothing is skipped: an empty comparison fails. Japanese needs the OpenJTalk
- * WASM and Korean is absent from the golden, so both are left out.
+ * WASM, and Korean lacks some of g2pk2's sound changes (see
+ * docs/design/g2p-golden-parity-across-runtimes-2026-10-23.md), so both are left out.
  *
  * Run: node --test test/test-g2p-golden-parity.js
  */

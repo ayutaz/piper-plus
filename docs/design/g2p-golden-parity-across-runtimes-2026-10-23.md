@@ -88,7 +88,26 @@ pre-commit hook `g2p-known-divergences` と workflow `G2P Known Divergences Gate
 
 辞書は `src/rust/piper-plus-g2p/data/` の CMU / pinyin を使います。
 リポジトリに入っているファイルなので、読み込めなければスキップせずに失敗します。
-日本語 (OpenJTalk 辞書) と韓国語 (正解ファイルにも学習済みモデルにもない) は対象外です。
+日本語 (OpenJTalk 辞書) と韓国語は対象外です。韓国語の理由は次の 3.1 に書きます。
+
+### 3.1 韓国語を比べていない理由 (#1077、2026-12-15)
+
+正解ファイルは #1077 から韓国語の 53 件を持ちます。
+Python の g2pk2 と python-mecab-ko (版は正解ファイルの `korean_backend`) で生成し、Linux と macOS で同じ結果になることを確かめました。
+Python G2P は `src/python/g2p/tests/test_korean_golden.py` で全件を比べます。
+
+ほかのランタイムは韓国語を比べていません。
+各ランタイムの韓国語 G2P は規則だけで書かれ、g2pk2 の音の変化のうち次のものがありません。
+
+| runtime | 一致 / 53 | 不一致の原因 |
+|---|---|---|
+| `cpp` (Android AAR を含む) / `rust` (Swift・WASM を含む) / `go` | 46 | 鼻音化 (ㅂ+ㄴ → m、3 件)、母音の前の終声ㅎの脱落 (2 件)、閉鎖音の後の濃音化 (2 件) |
+| `csharp` | 45 | 上の 7 件に加えて、連音化 (`한국어` の終声ㄱ、1 件) |
+
+どれも形態素解析なしで、音節の並びから決まる規則です。
+規則を足して一致させるまで、各テストは韓国語を飛ばします。
+差を `known_divergences.json` に 1 件ずつ載せる代わりに、言語ごと外しています。
+Android L3 の `PhonemeFixtureParityTest` も、正解ファイルに韓国語が入ったため明示的に飛ばします。
 
 Swift の `GoldenPhonemeTests.swift` は、決め打ちのスキップ一覧をやめて `known_divergences.json` を読みます。
 Swift は Windows / Linux で実行できないため、Swift G2P CI (macOS) で確認します。

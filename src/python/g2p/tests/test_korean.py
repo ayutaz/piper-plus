@@ -865,3 +865,37 @@ class TestKoreanG2pk2Fallback:
             ko_mod._apply_g2p("안녕")
 
         self._reset_globals()
+
+
+class TestKoreanBackendNotAutoInstalled:
+    """A missing mecab backend raises ImportError instead of running pip.
+
+    g2pk2's ``G2p()`` runs ``pip install python-mecab-ko`` (``eunjeon`` on
+    Windows, GPL-3.0) when the backend module is missing, with no version
+    pin. ``_apply_g2p`` checks for the module first and never constructs
+    ``G2p`` without it (Issue #1077).
+    """
+
+    def test_missing_backend_raises_without_constructing_g2p(self, monkeypatch):
+        import importlib.util
+        import subprocess
+
+        from piper_plus_g2p import korean as ko_mod
+
+        real_find_spec = importlib.util.find_spec
+
+        def find_spec(name, *args, **kwargs):
+            if name in ("mecab", "eunjeon"):
+                return None
+            return real_find_spec(name, *args, **kwargs)
+
+        def popen(*args, **kwargs):
+            raise AssertionError(f"g2pk2 tried to install a package: {args!r}")
+
+        monkeypatch.setattr(importlib.util, "find_spec", find_spec)
+        monkeypatch.setattr(subprocess, "Popen", popen)
+        monkeypatch.setattr(ko_mod, "_g2p_instance", None)
+        monkeypatch.setattr(ko_mod, "_g2p_unavailable", False)
+
+        with pytest.raises(ImportError, match="mecab"):
+            ko_mod._apply_g2p("안녕")
