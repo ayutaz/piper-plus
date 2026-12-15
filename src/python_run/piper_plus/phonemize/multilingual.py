@@ -425,6 +425,41 @@ def _get_zh_embedded_english_func():
     return phonemize_embedded_english
 
 
+class SentencePhonemes(list):
+    """The phonemes of one sentence (a ``list[str]``) and its Japanese EOS.
+
+    ``eos`` is the sentence-end symbol the Japanese G2P gave the last
+    Japanese segment: ``"$"``, ``"?"`` or a PUA question marker (``?!``,
+    ``?.``, ``?~``). It is ``"$"`` when the sentence has no Japanese segment.
+    The marker is not in the list (it is not a phoneme of the sentence);
+    ``PiperVoice.phonemes_to_ids`` reads ``eos`` to end the IDs as the
+    training-side preprocessing does (Issue #1068). A plain ``list`` copy
+    drops ``eos``, and the IDs then end with ``$``.
+    """
+
+    __slots__ = ("eos",)
+
+    def __init__(self, phonemes=(), eos: str = "$") -> None:
+        super().__init__(phonemes)
+        self.eos = eos
+
+    # Two sentences with the same phonemes but another ``eos`` end their IDs
+    # differently, so ``eos`` takes part in equality. Against a plain list
+    # (which has no ``eos``) the phonemes alone decide, as before. ``__ne__``
+    # is needed too: ``list.__ne__`` would otherwise ignore ``eos``. Defining
+    # ``__eq__`` leaves ``__hash__`` as None, as for ``list``.
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, SentencePhonemes) and self.eos != other.eos:
+            return False
+        return list.__eq__(self, other)
+
+    def __ne__(self, other: object) -> bool:
+        result = self.__eq__(other)
+        return result if result is NotImplemented else not result
+
+    __hash__ = None  # type: ignore[assignment]
+
+
 class MultilingualPhonemizer:
     """Phonemizer that handles code-switching between N languages.
 
@@ -484,7 +519,7 @@ class MultilingualPhonemizer:
             text, self._detector, han_language=language_hint
         )
         if not segments:
-            return []
+            return SentencePhonemes()
 
         # Every per-language phonemizer here wraps its output in BOS/EOS
         # ("^" ... "$"). Japanese ends a sentence with a question-marker EOS
@@ -499,6 +534,10 @@ class MultilingualPhonemizer:
         has_zh = "zh" in self._languages
 
         all_tokens: list[str] = []
+        # The last Japanese sentence-end symbol, as in the training-side
+        # preprocess (``piper_train.preprocess``) and the Rust
+        # MultilingualPhonemizer (``last_eos``).
+        last_eos = "$"
 
         for i, (lang, raw_text) in enumerate(segments):
             func = _get_phonemize_func(lang)
@@ -520,9 +559,12 @@ class MultilingualPhonemizer:
             strip = _ja_bos_eos_tokens if lang == "ja" else _bos_eos_tokens
             for tok in tokens:
                 if tok in strip:
+                    if lang == "ja" and tok != "^":
+                        last_eos = tok
                     continue
                 all_tokens.append(tok)
 
-        # Do NOT add BOS/EOS here — voice.py's phonemes_to_ids() adds them.
+        # Do NOT add BOS/EOS here — voice.py's phonemes_to_ids() adds them,
+        # ending the IDs with ``eos`` for a Japanese question.
         # This matches the training-side MultilingualPhonemizer behavior.
-        return map_sequence(all_tokens)
+        return SentencePhonemes(map_sequence(all_tokens), eos=last_eos)

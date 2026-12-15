@@ -87,6 +87,24 @@ class TestSynthesizeStreamRawSentenceSplit:
         chunks = list(voice.synthesize_stream_raw("こんにちは。"))
         assert len(chunks) == 1
 
+    def test_japanese_compound_question_marker_yields_one_chunk(self):
+        voice = _make_mock_voice()
+        captured: list[str] = []
+
+        def fake_factory(language_id):
+            def fake_phonemize(sentence: str) -> list[str]:
+                captured.append(sentence)
+                return ["a", "k"]
+
+            return fake_phonemize
+
+        voice._phonemize_one_factory = MagicMock(side_effect=fake_factory)
+
+        chunks = list(voice.synthesize_stream_raw("元気ですか？！"))
+
+        assert len(chunks) == 1
+        assert captured == ["元気ですか？！"]
+
     def test_text_without_terminator_yields_single_chunk(self):
         voice = _make_mock_voice()
         voice.phonemize = MagicMock(return_value=[["a", "k", "o"]])
