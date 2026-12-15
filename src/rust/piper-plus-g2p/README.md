@@ -8,6 +8,8 @@ Multilingual G2P (Grapheme-to-Phoneme) for TTS. eSpeak-ng free. MIT licensed. 8 
 - **8 languages** -- JA, EN, ZH, KO, ES, FR, PT, SV with consistent IPA output
 - **IPA-first design** -- returns pure IPA token sequences; encoding to model-specific phoneme IDs is a separate step
 
+The standalone crate has a minimum supported Rust version (MSRV) of 1.88.
+
 ## Quick Start
 
 Add to your `Cargo.toml`:

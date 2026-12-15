@@ -99,10 +99,38 @@ jobs:
         if: matrix.runtime == 'rust'
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Record Rust toolchain cache fingerprint
+        if: matrix.runtime == 'rust'
+        id: rust-toolchain
+        run: echo "fingerprint=$(rustc -Vv | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Rust build cache
+        if: matrix.runtime == 'rust'
+        id: rust-cache
+        uses: actions/cache/restore@v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/rust/target
+          key: multi-runtime-rtf-rust-${{ runner.os }}-${{ steps.rust-toolchain.outputs.fingerprint }}-${{ hashFiles('src/rust/**/Cargo.toml', 'src/rust/Cargo.lock') }}
+
       - name: Compile Rust CLI (release)
         if: matrix.runtime == 'rust'
         working-directory: src/rust
         run: cargo build --release -p piper-plus-cli
+
+      - name: Save Rust build cache
+        if: >-
+          matrix.runtime == 'rust' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dev' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/rust/target
+          key: multi-runtime-rtf-rust-${{ runner.os }}-${{ steps.rust-toolchain.outputs.fingerprint }}-${{ hashFiles('src/rust/**/Cargo.toml', 'src/rust/Cargo.lock') }}
 
       - name: Set up Go
         if: matrix.runtime == 'go'

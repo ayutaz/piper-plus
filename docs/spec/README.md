@@ -56,6 +56,7 @@ piper-plus の **ランタイム横断の仕様・整合契約** の目次。`.t
 | unwrap 密度 | [`unwrap-density-budget.toml`](unwrap-density-budget.toml) | Rust crate 別の `.unwrap()` / `.expect()` / `panic!` 密度上限 |
 | continue-on-error | [`continue-on-error-allowlist.toml`](continue-on-error-allowlist.toml) | workflow の `continue-on-error` 許可リスト |
 | Test skip | [`test-skip-allowlist.toml`](test-skip-allowlist.toml) | CI で skip してよいテストの許可リスト |
+| OpenJTalk 版の既知のずれ | [`openjtalk-version-known-drift.toml`](openjtalk-version-known-drift.toml) | cmake と違う pyopenjtalk-plus の版を使ってよいファイル・版・Issue・理由 (#1048 / #1075) |
 | Mutation testing | [`mutation-testing.toml`](mutation-testing.toml) | mutation testing の対象・テスト・`break` score |
 
 ## CI / Repository Policy

@@ -68,6 +68,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust -> target
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
           # variant 別に cache を分けることで feature combination の
           # incremental build が cross-pollination で壊れるのを防ぐ
           # (以前の単一 job では順次ビルドで cargo target が共有され
