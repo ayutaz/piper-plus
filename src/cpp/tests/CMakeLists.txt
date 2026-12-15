@@ -57,6 +57,7 @@ set(TEST_SOURCES
     test_question_markers.cpp
     test_model_speaker_detection.cpp
     test_custom_dictionary.cpp
+    test_custom_dictionary_contract.cpp
     test_text_input.cpp
     test_model_manager.cpp
     test_download_utils.cpp
@@ -258,8 +259,10 @@ foreach(test_source ${TEST_SOURCES})
         )
     endif()
 
-    # Link additional dependencies for custom dictionary test
-    if(${test_name} STREQUAL "test_custom_dictionary")
+    # Link additional dependencies for custom dictionary tests
+    # (test_custom_dictionary_contract reads tests/fixtures/dictionary/apply_cases.json)
+    if(${test_name} STREQUAL "test_custom_dictionary" OR
+       ${test_name} STREQUAL "test_custom_dictionary_contract")
         target_sources(${test_name} PRIVATE
             ../custom_dictionary.cpp
         )

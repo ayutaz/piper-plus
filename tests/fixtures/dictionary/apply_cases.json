@@ -1,0 +1,555 @@
+{
+  "schema_version": 1,
+  "comment": "Custom-dictionary apply fixture (Issue #1085). Regenerate via `uv run python scripts/regenerate_custom_dict_fixture.py`. Expected text comes from the Python CustomDictionary (src/python/g2p/piper_plus_g2p/custom_dict.py, load_defaults=False). For each case a runtime writes every dictionary to a file (format json: the 'content' object; format tsv: 'lines' joined with newlines), loads the files in order into an empty dictionary, and applies it to each input. A runtime skips a case that uses a format it does not read (format_support).",
+  "canonical": "src/python/g2p/piper_plus_g2p/custom_dict.py",
+  "format_support": {
+    "json": [
+      "python",
+      "rust",
+      "go",
+      "csharp",
+      "cpp"
+    ],
+    "tsv": [
+      "csharp"
+    ]
+  },
+  "cases": [
+    {
+      "id": "ascii_key_next_to_japanese",
+      "description": "An ASCII key is replaced when Japanese text is right before or after it.",
+      "dictionaries": [
+        {
+          "format": "json",
+          "content": {
+            "version": "1.0",
+            "entries": {
+              "AI": "エーアイ"
+            }
+          }
+        }
+      ],
+      "inputs": [
+        {
+          "text": "AIです",
+          "expected": "エーアイです"
+        },
+        {
+          "text": "新しいAIモデル",
+          "expected": "新しいエーアイモデル"
+        },
+        {
+          "text": "これはAI",
+          "expected": "これはエーアイ"
+        },
+        {
+          "text": "「AI」",
+          "expected": "「エーアイ」"
+        },
+        {
+          "text": "AIとAI",
+          "expected": "エーアイとエーアイ"
+        },
+        {
+          "text": "AI、AI。",
+          "expected": "エーアイ、エーアイ。"
+        },
+        {
+          "text": "AI.",
+          "expected": "エーアイ."
+        }
+      ]
+    },
+    {
+      "id": "ascii_key_inside_ascii_word",
+      "description": "An ASCII key next to an ASCII letter or digit is left alone; other characters, including '_' and '-', are boundaries.",
+      "dictionaries": [
+        {
+          "format": "json",
+          "content": {
+            "version": "1.0",
+            "entries": {
+              "AI": "エーアイ"
+            }
+          }
+        }
+      ],
+      "inputs": [
+        {
+          "text": "RAID",
+          "expected": "RAID"
+        },
+        {
+          "text": "MAIL",
+          "expected": "MAIL"
+        },
+        {
+          "text": "OpenAI",
+          "expected": "OpenAI"
+        },
+        {
+          "text": "AI2",
+          "expected": "AI2"
+        },
+        {
+          "text": "2AI",
+          "expected": "2AI"
+        },
+        {
+          "text": "AIs",
+          "expected": "AIs"
+        },
+        {
+          "text": "AI_model",
+          "expected": "エーアイ_model"
+        },
+        {
+          "text": "AI-chip",
+          "expected": "エーアイ-chip"
+        },
+        {
+          "text": "(AI)",
+          "expected": "(エーアイ)"
+        },
+        {
+          "text": "use AI now",
+          "expected": "use エーアイ now"
+        }
+      ]
+    },
+    {
+      "id": "symbol_edged_keys",
+      "description": "Keys that start or end with a symbol use the same letter-or-digit boundary as other ASCII keys.",
+      "dictionaries": [
+        {
+          "format": "json",
+          "content": {
+            "version": "1.0",
+            "entries": {
+              "C++": "シープラスプラス",
+              "C#": "シーシャープ",
+              ".NET": "ドットネット"
+            }
+          }
+        }
+      ],
+      "inputs": [
+        {
+          "text": "C++ is fast",
+          "expected": "シープラスプラス is fast"
+        },
+        {
+          "text": "C++で書く",
+          "expected": "シープラスプラスで書く"
+        },
+        {
+          "text": "C#とC++",
+          "expected": "シーシャープとシープラスプラス"
+        },
+        {
+          "text": "c++ and c#",
+          "expected": "シープラスプラス and シーシャープ"
+        },
+        {
+          "text": "C++17",
+          "expected": "C++17"
+        },
+        {
+          "text": "ASP.NET",
+          "expected": "ASP.NET"
+        },
+        {
+          "text": "I use .NET",
+          "expected": "I use ドットネット"
+        },
+        {
+          "text": "これは.NETです",
+          "expected": "これはドットネットです"
+        }
+      ]
+    },
+    {
+      "id": "mixed_ascii_japanese_key",
+      "description": "A key with any non-ASCII character is replaced wherever it occurs, even next to ASCII letters.",
+      "dictionaries": [
+        {
+          "format": "json",
+          "content": {
+            "version": "1.0",
+            "entries": {
+              "APIキー": "エーピーアイキー",
+              "ドットNET": "ドットネット"
+            }
+          }
+        }
+      ],
+      "inputs": [
+        {
+          "text": "新APIキーです",
+          "expected": "新エーピーアイキーです"
+        },
+        {
+          "text": "APIキーを使う",
+          "expected": "エーピーアイキーを使う"
+        },
+        {
+          "text": "myAPIキー",
+          "expected": "myエーピーアイキー"
+        },
+        {
+          "text": "apiキー",
+          "expected": "エーピーアイキー"
+        },
+        {
+          "text": "ドットNETs",
+          "expected": "ドットネットs"
+        }
+      ]
+    },
+    {
+      "id": "longest_key_first",
+      "description": "Longer keys are applied before shorter keys.",
+      "dictionaries": [
+        {
+          "format": "json",
+          "content": {
+            "version": "1.0",
+            "entries": {
+              "API": "エーピーアイ",
+              "APIキー": "エーピーアイキー",
+              "京都": "キョウト",
+              "東京都": "トウキョウト"
+            }
+          }
+        }
+      ],
+      "inputs": [
+        {
+          "text": "APIキーとAPI",
+          "expected": "エーピーアイキーとエーピーアイ"
+        },
+        {
+          "text": "東京都と京都",
+          "expected": "トウキョウトとキョウト"
+        }
+      ]
+    },
+    {
+      "id": "length_counts_code_points",
+      "description": "Key length is counted in code points: 'タAPI' (4) goes before 'データ' (3) although it has fewer UTF-8 bytes.",
+      "dictionaries": [
+        {
+          "format": "json",
+          "content": {
+            "version": "1.0",
+            "entries": {
+              "データ": "でーた",
+              "タAPI": "たえーぴーあい"
+            }
+          }
+        }
+      ],
+      "inputs": [
+        {
+          "text": "データAPI",
+          "expected": "デーたえーぴーあい"
+        },
+        {
+          "text": "データです",
+          "expected": "でーたです"
+        }
+      ]
+    },
+    {
+      "id": "case_sensitivity",
+      "description": "A mixed-case key matches only its own spelling; an all-upper or all-lower key matches any case.",
+      "dictionaries": [
+        {
+          "format": "json",
+          "content": {
+            "version": "1.0",
+            "entries": {
+              "GitHub": "ギットハブ",
+              "API": "エーピーアイ"
+            }
+          }
+        }
+      ],
+      "inputs": [
+        {
+          "text": "GitHubとgithubとGITHUB",
+          "expected": "ギットハブとgithubとGITHUB"
+        },
+        {
+          "text": "APIとapiとApi",
+          "expected": "エーピーアイとエーピーアイとエーピーアイ"
+        }
+      ]
+    },
+    {
+      "id": "case_sensitive_keys_first",
+      "description": "Case-sensitive keys are applied before case-insensitive keys, even when a case-insensitive key is longer.",
+      "dictionaries": [
+        {
+          "format": "json",
+          "content": {
+            "version": "1.0",
+            "entries": {
+              "Go言語": "ゴーゲンゴ",
+              "GO言語入門": "ゴーゲンゴニュウモン"
+            }
+          }
+        }
+      ],
+      "inputs": [
+        {
+          "text": "Go言語入門",
+          "expected": "ゴーゲンゴ入門"
+        },
+        {
+          "text": "go言語入門",
+          "expected": "ゴーゲンゴニュウモン"
+        },
+        {
+          "text": "GO言語入門",
+          "expected": "ゴーゲンゴニュウモン"
+        }
+      ]
+    },
+    {
+      "id": "priority_within_file",
+      "description": "Within one file the entry with the higher priority wins.",
+      "dictionaries": [
+        {
+          "format": "json",
+          "content": {
+            "version": "2.0",
+            "entries": {
+              "API": {
+                "pronunciation": "エーピーアイ低",
+                "priority": 3
+              },
+              "api": {
+                "pronunciation": "エーピーアイ",
+                "priority": 7
+              }
+            }
+          }
+        }
+      ],
+      "inputs": [
+        {
+          "text": "APIです",
+          "expected": "エーピーアイです"
+        }
+      ]
+    },
+    {
+      "id": "equal_priority_first_file_wins",
+      "description": "With the same priority, the entry loaded first is kept.",
+      "dictionaries": [
+        {
+          "format": "json",
+          "content": {
+            "version": "1.0",
+            "entries": {
+              "API": "エーピーアイ"
+            }
+          }
+        },
+        {
+          "format": "json",
+          "content": {
+            "version": "1.0",
+            "entries": {
+              "api": "アピ"
+            }
+          }
+        }
+      ],
+      "inputs": [
+        {
+          "text": "APIです",
+          "expected": "エーピーアイです"
+        }
+      ]
+    },
+    {
+      "id": "higher_priority_later_file_wins",
+      "description": "A later file replaces an entry when its priority is higher.",
+      "dictionaries": [
+        {
+          "format": "json",
+          "content": {
+            "version": "1.0",
+            "entries": {
+              "API": "アピ"
+            }
+          }
+        },
+        {
+          "format": "json",
+          "content": {
+            "version": "2.0",
+            "entries": {
+              "API": {
+                "pronunciation": "エーピーアイ",
+                "priority": 8
+              }
+            }
+          }
+        }
+      ],
+      "inputs": [
+        {
+          "text": "APIです",
+          "expected": "エーピーアイです"
+        }
+      ]
+    },
+    {
+      "id": "v2_priority_defaults_to_5",
+      "description": "A v2.0 object without 'priority' has priority 5: it keeps its place against a later v1.0 entry (5) and replaces an earlier priority 4.",
+      "dictionaries": [
+        {
+          "format": "json",
+          "content": {
+            "version": "2.0",
+            "entries": {
+              "GPU": {
+                "pronunciation": "ジーピーユー"
+              },
+              "TPU": {
+                "pronunciation": "テプ",
+                "priority": 4
+              }
+            }
+          }
+        },
+        {
+          "format": "json",
+          "content": {
+            "version": "1.0",
+            "entries": {
+              "gpu": "グプ"
+            }
+          }
+        },
+        {
+          "format": "json",
+          "content": {
+            "version": "2.0",
+            "entries": {
+              "TPU": {
+                "pronunciation": "ティーピーユー"
+              }
+            }
+          }
+        }
+      ],
+      "inputs": [
+        {
+          "text": "GPUとTPU",
+          "expected": "ジーピーユーとティーピーユー"
+        }
+      ]
+    },
+    {
+      "id": "v2_comments_and_strings",
+      "description": "v2.0 keys starting with '//' are comments; v2.0 accepts plain string values.",
+      "dictionaries": [
+        {
+          "format": "json",
+          "content": {
+            "version": "2.0",
+            "entries": {
+              "// note": "ノート",
+              "CPU": "シーピーユー",
+              "GPU": {
+                "pronunciation": "ジーピーユー",
+                "priority": 6
+              }
+            }
+          }
+        }
+      ],
+      "inputs": [
+        {
+          "text": "CPU // note GPU",
+          "expected": "シーピーユー // note ジーピーユー"
+        }
+      ]
+    },
+    {
+      "id": "sentence_with_several_keys",
+      "description": "Several kinds of keys in one Japanese sentence.",
+      "dictionaries": [
+        {
+          "format": "json",
+          "content": {
+            "version": "2.0",
+            "entries": {
+              "AI": {
+                "pronunciation": "エーアイ",
+                "priority": 9
+              },
+              "API": {
+                "pronunciation": "エーピーアイ",
+                "priority": 9
+              },
+              "GitHub": {
+                "pronunciation": "ギットハブ",
+                "priority": 9
+              },
+              "C++": {
+                "pronunciation": "シープラスプラス",
+                "priority": 9
+              }
+            }
+          }
+        }
+      ],
+      "inputs": [
+        {
+          "text": "GitHubのAPIでAIとC++を使う",
+          "expected": "ギットハブのエーピーアイでエーアイとシープラスプラスを使う"
+        },
+        {
+          "text": "AIはRAIDとMAILを読む",
+          "expected": "エーアイはRAIDとMAILを読む"
+        }
+      ]
+    },
+    {
+      "id": "tsv_format",
+      "description": "TSV lines are 'key<TAB>reading' with priority 5; empty lines and lines starting with '#' are skipped.",
+      "dictionaries": [
+        {
+          "format": "tsv",
+          "lines": [
+            "# technical terms",
+            "",
+            "AI\tエーアイ",
+            "C++\tシープラスプラス",
+            "APIキー\tエーピーアイキー",
+            "api\tアピ"
+          ]
+        }
+      ],
+      "inputs": [
+        {
+          "text": "AIです",
+          "expected": "エーアイです"
+        },
+        {
+          "text": "C++ is fast",
+          "expected": "シープラスプラス is fast"
+        },
+        {
+          "text": "新APIキーとAPI",
+          "expected": "新エーピーアイキーとアピ"
+        }
+      ]
+    }
+  ]
+}
