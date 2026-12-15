@@ -4,7 +4,8 @@
 // `durations` output, so the EOS-region trim (and the durations-based
 // Strategy A trim) never ran on them; only SynthesizeWithDurations() was
 // trimmed. runtime-parity-deep caught it: the C# CLI wrote 48,128 samples
-// for the parity fixture while Python / Rust / Go / C++ wrote 46,592.
+// for the parity fixture while Python / Rust / Go / C++ wrote 46,592 (the
+// fixture before Issue #1068; it now gives 46,080).
 //
 // Fixture: test/models/multilingual-test-medium.onnx (in git) +
 //          tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl.

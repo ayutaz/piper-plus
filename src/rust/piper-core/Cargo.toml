@@ -2,10 +2,10 @@
 name = "piper-plus"
 version.workspace = true
 edition.workspace = true
+rust-version = "1.92"
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "High-quality neural text-to-speech engine with 8-language support"

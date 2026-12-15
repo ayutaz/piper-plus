@@ -2,10 +2,10 @@
 name = "piper-plus-wasm"
 version.workspace = true
 edition.workspace = true
+rust-version = "1.92"
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "WASM phonemizer for Piper Plus TTS — 8-language G2P with bundled NAIST-JDIC dictionary"
 
 [lib]

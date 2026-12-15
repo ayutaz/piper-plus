@@ -37,6 +37,22 @@ def test_streaming_invalid_ssml_returns_400_before_audio_headers(monkeypatch):
     voice.synthesize_stream_raw.assert_called_once()
 
 
+def test_streaming_prefetch_exception_returns_fixed_500_and_logs(caplog):
+    voice, client = _client()
+    voice.synthesize_stream_raw.side_effect = RuntimeError("secret prefetch detail")
+
+    with caplog.at_level("ERROR", logger="piper_plus.http_server"):
+        response = client.post("/?streaming=true", content="<speak>hello</speak>")
+
+    assert response.status_code == 500
+    assert response.json() == {"error": "Internal server error"}
+    assert "secret prefetch detail" not in response.text
+    assert any(
+        "Streaming synthesis failed before headers" in record.message
+        for record in caplog.records
+    )
+
+
 def test_streaming_ssml_prefetches_one_pcm_chunk_and_parses_once(monkeypatch):
     voice, client = _client()
     parsed: list[str] = []

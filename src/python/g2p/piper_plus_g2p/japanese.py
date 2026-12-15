@@ -5,7 +5,9 @@ Multi-character tokens (``"ch"``, ``"sh"``, ``"N_m"`` etc.) are returned
 as-is — the caller is responsible for any further encoding.
 """
 
+import inspect
 import re
+from collections.abc import Mapping
 from functools import lru_cache
 
 # Try to import pyopenjtalk-plus first (Windows compatible), fall back to pyopenjtalk
@@ -84,6 +86,21 @@ def _get_question_type(text: str) -> str:
 _SKIP_TOKENS = frozenset(("_", "#", "[", "]", "^", "$", "?", "?!", "?.", "?~"))
 
 
+def _extract_fullcontext_without_nani_predictor(text: str):
+    """Disable post9's predictor while retaining old pyopenjtalk compatibility."""
+    parameters: Mapping[str, inspect.Parameter]
+    try:
+        parameters = inspect.signature(pyopenjtalk.extract_fullcontext).parameters
+    except (TypeError, ValueError):
+        parameters = {}
+    if "predict_nani" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    ):
+        return pyopenjtalk.extract_fullcontext(text, predict_nani=False)
+    return pyopenjtalk.extract_fullcontext(text)
+
+
 def _apply_n_phoneme_rules(tokens: list[str]) -> list[str]:
     """Apply context-dependent rules to replace 'N' with specific variants.
 
@@ -136,7 +153,10 @@ def _phonemize_core(
 
     Returns both tokens and prosody info in a single pass.
     """
-    labels = pyopenjtalk.extract_fullcontext(text)
+    # pyopenjtalk-plus post9's optional ONNX predictor changes the reading of
+    # 「何」. Training must use the deterministic dictionary/G2P path so the
+    # runtime and training phoneme sequences remain aligned.
+    labels = _extract_fullcontext_without_nani_predictor(text)
     tokens: list[str] = []
     prosody_info: list[ProsodyInfo | None] = []
 
