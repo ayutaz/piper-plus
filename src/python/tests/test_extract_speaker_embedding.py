@@ -265,13 +265,15 @@ class TestExtractPerUtteranceShortCircuit:
     def test_shard_filter_on_empty_after_skip(self, tmp_path):
         """shard で全件除外されたら extraction なし、update_jsonl=False で jsonl 不変"""
         ds = self._build_dataset(tmp_path, n=4)
-        # 何も existing なし
+        # utt0 だけ既存。残り 3 件は pt ファイル不在で fail するが、
+        # 埋め込みを持つ発話が 1 件あるので全件失敗にはならない (Issue #1031)
+        emb_dir = ds / "speaker_embeddings"
+        emb_dir.mkdir()
+        (emb_dir / "utt0.npy").touch()
         fake_session = mock.MagicMock()
 
-        # shard=0/num_shards=8 で n=4 entries を絞ると、
-        # i=0 の 1件だけが対象になる (4 件中 i%8==0 は i=0 のみ)
-        # ただし pt ファイル不在で fail するので extraction なし、jsonl もそのまま
-        # ここでは session.run が呼ばれないことだけ確認したい
+        # pt ファイル不在の 3 件は shard 前に fail するので extraction なし、
+        # shard=5/num_shards=8 は空。session.run が呼ばれないことを確認したい
         ese.extract_per_utterance(
             session=fake_session,
             dataset_dir=ds,
@@ -283,6 +285,22 @@ class TestExtractPerUtteranceShortCircuit:
         # jsonl 不変
         assert not (ds / "dataset.jsonl.bak").exists()
 
+    def test_all_missing_raises_without_writing_jsonl(self, tmp_path):
+        """全発話の pt が不在なら、jsonl を書かずに例外 (Issue #1031)"""
+        ds = self._build_dataset(tmp_path, n=4)
+        original_jsonl = (ds / "dataset.jsonl").read_text(encoding="utf-8")
+        fake_session = mock.MagicMock()
+
+        with pytest.raises(ese.SpeakerEmbeddingExtractionError, match="all 4"):
+            ese.extract_per_utterance(
+                session=fake_session,
+                dataset_dir=ds,
+                update_jsonl=True,
+            )
+        fake_session.run.assert_not_called()
+        assert (ds / "dataset.jsonl").read_text(encoding="utf-8") == original_jsonl
+        assert not (ds / "dataset.jsonl.bak").exists()
+
     def test_missing_jsonl_raises(self, tmp_path):
         """dataset.jsonl 不在時は FileNotFoundError"""
         ds = tmp_path / "empty"
@@ -290,3 +308,176 @@ class TestExtractPerUtteranceShortCircuit:
         fake_session = mock.MagicMock()
         with pytest.raises(FileNotFoundError, match=r"dataset\.jsonl"):
             ese.extract_per_utterance(session=fake_session, dataset_dir=ds)
+
+
+# ---------------------------------------------------------------------------
+# extract_per_utterance: failed utterances through the real CLI (Issue #1031)
+# ---------------------------------------------------------------------------
+
+
+def _write_tiny_encoder(path: Path) -> Path:
+    """CAM++ の代わりに使う小さな ONNX: fbank [1, T, 80] を時間方向に平均して [1, 80]。"""
+    onnx = pytest.importorskip("onnx")
+    from onnx import TensorProto, helper  # noqa: PLC0415
+
+    node = helper.make_node(
+        "ReduceMean", ["feats"], ["embedding"], axes=[1], keepdims=0
+    )
+    graph = helper.make_graph(
+        [node],
+        "tiny_encoder",
+        [helper.make_tensor_value_info("feats", TensorProto.FLOAT, [1, None, 80])],
+        [helper.make_tensor_value_info("embedding", TensorProto.FLOAT, [1, 80])],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+    model.ir_version = 8
+    onnx.save(model, str(path))
+    return path
+
+
+def _write_entries(jsonl_path: Path, entries: list[dict]) -> None:
+    with open(jsonl_path, "w", encoding="utf-8") as f:
+        for entry in entries:
+            json.dump(entry, f, ensure_ascii=True)
+            f.write("\n")
+
+
+def _read_entries(jsonl_path: Path) -> list[dict]:
+    with open(jsonl_path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def _run_main(monkeypatch, encoder: Path, ds: Path, *extra: str) -> None:
+    argv = [
+        "piper_train.extract_speaker_embedding",
+        "--encoder",
+        str(encoder),
+        "--dataset-dir",
+        str(ds),
+        "--per-utterance",
+        "--batch-size",
+        "2",
+        "--num-workers",
+        "0",
+        *extra,
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+    ese.main()
+
+
+class TestExtractPerUtteranceFailures:
+    """存在しない .pt / 読めない .pt を混ぜた fixture で main を mock せずに通す。"""
+
+    def _build(self, tmp_path: Path, *, n_valid: int) -> tuple[Path, Path]:
+        import torch  # noqa: PLC0415
+
+        ds = tmp_path / "ds"
+        cache = ds / "cache" / "22050"
+        cache.mkdir(parents=True)
+        encoder = _write_tiny_encoder(tmp_path / "tiny_encoder.onnx")
+
+        entries: list[dict] = []
+        gen = torch.Generator().manual_seed(0)
+        for i in range(n_valid):
+            torch.save(torch.randn(22050, generator=gen) * 0.1, cache / f"ok{i}.pt")
+            entries.append(
+                {
+                    "audio_norm_path": f"cache/22050/ok{i}.pt",
+                    "speaker_id": i,
+                    "text": f"ok {i}",
+                }
+            )
+        # 存在しない .pt。前回の実行で書かれた古いパスも残っている。
+        entries.append(
+            {
+                "audio_norm_path": "cache/22050/missing.pt",
+                "speaker_id": 7,
+                "text": "missing",
+                "speaker_embedding_path": "speaker_embeddings/missing.npy",
+            }
+        )
+        # 読めない .pt (torch.load が失敗する)
+        (cache / "corrupt.pt").write_bytes(b"this is not a torch file")
+        entries.append(
+            {
+                "audio_norm_path": "cache/22050/corrupt.pt",
+                "speaker_id": 8,
+                "text": "corrupt",
+            }
+        )
+        _write_entries(ds / "dataset.jsonl", entries)
+        return ds, encoder
+
+    def test_failed_utterances_get_no_embedding_path(self, monkeypatch, tmp_path):
+        ds, encoder = self._build(tmp_path, n_valid=2)
+
+        _run_main(monkeypatch, encoder, ds)
+
+        entries = _read_entries(ds / "dataset.jsonl")
+        assert [e["text"] for e in entries] == ["ok 0", "ok 1", "missing", "corrupt"]
+        for e in entries[:2]:
+            assert (ds / e["speaker_embedding_path"]).is_file()
+        # 失敗した発話にはパスが無い (古いパスも消える)
+        for e in entries[2:]:
+            assert "speaker_embedding_path" not in e, e
+        # 書かれたパスはすべて実在する
+        for e in entries:
+            if "speaker_embedding_path" in e:
+                assert (ds / e["speaker_embedding_path"]).is_file()
+        # 他のフィールドは変わらない
+        assert entries[2] == {
+            "audio_norm_path": "cache/22050/missing.pt",
+            "speaker_id": 7,
+            "text": "missing",
+        }
+
+    def test_failure_count_is_reported(self, monkeypatch, tmp_path, caplog):
+        ds, encoder = self._build(tmp_path, n_valid=2)
+
+        with caplog.at_level("WARNING", logger=ese._LOGGER.name):
+            _run_main(monkeypatch, encoder, ds)
+
+        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert any("2 of 4" in m for m in warnings), warnings
+
+    def test_all_failed_exits_nonzero_and_keeps_jsonl(self, monkeypatch, tmp_path):
+        ds, encoder = self._build(tmp_path, n_valid=0)
+        original = (ds / "dataset.jsonl").read_bytes()
+
+        with pytest.raises(SystemExit) as excinfo:
+            _run_main(monkeypatch, encoder, ds)
+
+        assert excinfo.value.code not in (0, None)
+        assert (ds / "dataset.jsonl").read_bytes() == original
+
+    def test_crash_while_writing_keeps_original_jsonl(self, monkeypatch, tmp_path):
+        ds, encoder = self._build(tmp_path, n_valid=2)
+        original = (ds / "dataset.jsonl").read_bytes()
+        before = {p.name for p in ds.iterdir()}
+
+        real_dump = json.dump
+        calls = {"n": 0}
+
+        def flaky_dump(obj, fp, *args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                msg = "disk full"
+                raise OSError(msg)
+            return real_dump(obj, fp, *args, **kwargs)
+
+        monkeypatch.setattr(ese.json, "dump", flaky_dump)
+
+        with pytest.raises(OSError, match="disk full"):
+            _run_main(monkeypatch, encoder, ds)
+
+        assert (ds / "dataset.jsonl").read_bytes() == original
+        # 一時ファイルを残さない
+        leftover = (
+            {p.name for p in ds.iterdir()}
+            - before
+            - {
+                "dataset.jsonl.bak",
+                "speaker_embeddings",
+            }
+        )
+        assert leftover == set()
