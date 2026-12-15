@@ -1,0 +1,43 @@
+# Known pyopenjtalk-plus version drift — every entry is a file that is allowed
+# to use a different pyopenjtalk-plus version than cmake/ExternalDeps.cmake.
+#
+# Read by scripts/check_openjtalk_version_sync.py (pre-commit hook
+# `openjtalk-version-sync`); tests in
+# tests/scripts/test_check_openjtalk_version_sync.py.
+#
+# Why this file exists (Issue #1048): the gate now requires the C++ pin
+# (cmake/ExternalDeps.cmake), the resolved version of every uv.lock and the
+# sdist URL of the Go build script to be the same version. On dev 7ab64fac
+# they were not, and choosing the version to align on is the user's decision
+# in Issue #1075 (post9 or post10, and whether to enable the onnxruntime
+# reading of 「何」). Until #1075 aligns them, the drift below is listed here
+# with its exact versions, so that:
+#
+#   * a NEW drift (another file, another version, or a cmake change) fails;
+#   * an entry whose file matches cmake again fails as stale — delete the
+#     entry in the PR that aligns the version;
+#   * an entry for a file the gate does not check fails.
+#
+# The native C++ and Go pins now use post9, matching the root, WebUI and G2P
+# locks. The exact post9 alignment was verified by #1159 and the remaining
+# Python/OpenJTalk work is tracked separately in #1075.
+#
+# When there is no drift left, keep the file with its [meta] and no [[drift]]
+# entries: a missing file fails the gate.
+#
+# Fields of each [[drift]] entry (all required, non-empty strings):
+#   site     POSIX path from the repository root; one of the gate's
+#            LOCK_FILES or SDIST_FILES. Each site at most once.
+#   cmake    the cmake/ExternalDeps.cmake version this entry was written
+#            against; the entry stops applying when cmake changes.
+#   version  the one version the site is allowed to use.
+#   issue    the issue that resolves the drift, as "#N".
+#   reason   why the drift exists.
+# Unknown fields fail the gate (forward_compat_policy = "strict").
+
+[meta]
+spec_version = 1
+last_updated = "2026-12-11"
+applies_to = ["cpp", "go", "python"]
+canonical_reference = "scripts/check_openjtalk_version_sync.py"
+forward_compat_policy = "strict"

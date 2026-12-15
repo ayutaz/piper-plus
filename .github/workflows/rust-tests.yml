@@ -98,6 +98,26 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # General Rust lanes intentionally use the rolling stable toolchain. This
+  # bounded check is the ORT compatibility contract. The existing
+  # g2p-rust-ci.yml matrix owns G2P's 1.88/stable coverage on all three OSes.
+  msrv:
+    name: MSRV (ORT crates, Rust 1.92)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6.1.0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.92"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src/rust -> target
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+      - name: Cargo check at declared MSRV
+        working-directory: src/rust
+        run: cargo check --locked -p piper-plus -p piper-plus-cli
+
   check:
     name: cargo check
     runs-on: ubuntu-24.04
@@ -115,6 +135,7 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
+        save-if: ${{ github.ref == 'refs/heads/dev' }}
     - run: cargo check --workspace --all-features
 
   test:
@@ -137,6 +158,7 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
+        save-if: ${{ github.ref == 'refs/heads/dev' }}
     - uses: ./.github/actions/fetch-campplus
 
     - uses: actions/setup-python@v6.2.0
@@ -224,6 +246,7 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
+        save-if: ${{ github.ref == 'refs/heads/dev' }}
     - uses: actions/setup-node@v6.5.0
       with:
         node-version: '24'
@@ -273,6 +296,7 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
+        save-if: ${{ github.ref == 'refs/heads/dev' }}
     - run: cargo clippy --workspace --all-features -- -D warnings
 
   coverage:
@@ -297,6 +321,7 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
+        save-if: ${{ github.ref == 'refs/heads/dev' }}
         key: coverage
     - name: Install cargo-llvm-cov
       uses: taiki-e/install-action@v2.88.0
@@ -356,6 +381,7 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
+        save-if: ${{ github.ref == 'refs/heads/dev' }}
         key: python-bindings-${{ matrix.python }}
     - uses: actions/setup-python@v6.2.0
       with:
@@ -402,6 +428,7 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
+        save-if: ${{ github.ref == 'refs/heads/dev' }}
 
     - name: Build release binary
       run: cargo build --release -p piper-plus-cli --target ${{ matrix.target }}

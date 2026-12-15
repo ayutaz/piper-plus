@@ -45,7 +45,7 @@ def test_reads_the_unix_expressions_of_python_tests_yml():
 
 
 def test_windows_step_is_not_counted():
-    """The Windows step runs a subset (no torch); counting it would hide a
+    """The Windows step runs a subset; counting it would hide a
     test that only Windows selects but Unix never runs."""
     workflow = {
         "jobs": {
@@ -144,6 +144,7 @@ def test_windows_installs_training_deps_for_compile_resume_order():
     assert "librosa" in install
     assert "--only-binary=:all:" in install
     assert "https://download.pytorch.org/whl/cpu" in install
+    assert "numba>=0.61.0" in install
 
     test_step = next(
         step["run"]
@@ -151,6 +152,8 @@ def test_windows_installs_training_deps_for_compile_resume_order():
         if step.get("name") == "Run unit tests (Windows)"
     )
     assert "--ignore=tests/test_compile_resume_order.py" not in test_step
+    # The dataset cache-header tests import torch and must run on Windows.
+    assert "--ignore=tests/test_dataset_max_spec_length.py" not in test_step
 
 
 def test_reports_a_test_no_expression_selects():
