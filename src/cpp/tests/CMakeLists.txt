@@ -1259,6 +1259,7 @@ add_custom_command(TARGET test_c_api POST_BUILD
 # Uses piper_common static library for the full piper engine. (issue #377)
 add_executable(test_c_api_integration
     test_c_api_integration.cpp
+    test_phoneme_ids_layout.cpp
     ../piper_plus_c_api.cpp
 )
 

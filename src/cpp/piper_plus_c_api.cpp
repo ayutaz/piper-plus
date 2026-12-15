@@ -78,6 +78,8 @@ struct IteratorState {
     // diagnostics only.
     std::vector<std::vector<piper::Phoneme>> prePhonemes;
     std::vector<std::vector<piper::ProsodyFeature>> preProsody;
+    // Each sentence's EOS (PhonemizeResult::eos), for phonemesToAudioFloat.
+    std::vector<piper::Phoneme> preEos;
     bool usePrePhonemes = false;
     int parallelism = 1;
 
@@ -92,6 +94,7 @@ struct IteratorState {
         prevTail.clear();
         prePhonemes.clear();
         preProsody.clear();
+        preEos.clear();
         usePrePhonemes = false;
         inProgress.store(false, std::memory_order_release);
     }
@@ -620,6 +623,7 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
         engine->iterState.active = true;
         engine->iterState.prePhonemes.clear();
         engine->iterState.preProsody.clear();
+        engine->iterState.preEos.clear();
         engine->iterState.usePrePhonemes = false;
         engine->iterState.parallelism = 1;
 
@@ -644,6 +648,7 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
             try {
                 engine->iterState.prePhonemes.resize(nSentences);
                 engine->iterState.preProsody.resize(nSentences);
+                engine->iterState.preEos.assign(nSentences, U'$');
                 std::vector<std::optional<int64_t>> detected(nSentences);
 
                 auto phonemizeOne = [&engine, &detected](size_t idx,
@@ -656,6 +661,9 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
                     }
                     if (!res.prosody.empty()) {
                         engine->iterState.preProsody[idx] = std::move(res.prosody.front());
+                    }
+                    if (!res.eos.empty()) {
+                        engine->iterState.preEos[idx] = res.eos.front();
                     }
                 };
 
@@ -705,6 +713,7 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
                     exc.what());
                 engine->iterState.prePhonemes.clear();
                 engine->iterState.preProsody.clear();
+                engine->iterState.preEos.clear();
                 engine->iterState.usePrePhonemes = false;
             }
 
@@ -778,9 +787,12 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_next(
                 !state.preProsody[state.currentIndex].empty()) {
                 prosodyPtr = &state.preProsody[state.currentIndex];
             }
+            const piper::Phoneme eos = state.currentIndex < state.preEos.size()
+                                           ? state.preEos[state.currentIndex]
+                                           : U'$';
             piper::phonemesToAudioFloat(engine->config, engine->voice,
                                         phonemes, prosodyPtr,
-                                        audioBuffer, synthResult, nullptr);
+                                        audioBuffer, synthResult, nullptr, eos);
         } else {
             piper::textToAudioFloat(engine->config, engine->voice, sentence,
                                     audioBuffer, synthResult, nullptr);

@@ -1528,6 +1528,47 @@ static std::vector<ProsodyFeature> computeNonJaProsody(
 // ----------------------------------------------------------------------------
 
 // Phonemize text and synthesize audio
+// The EOS of sentence `sentenceIdx` of a phonemizeText() result.
+static Phoneme sentenceEosAt(const PhonemizeResult &phonResult,
+                             std::size_t sentenceIdx) {
+  return sentenceIdx < phonResult.eos.size() ? phonResult.eos[sentenceIdx]
+                                             : U'$';
+}
+
+// Index of the last phrase with phonemes: the one the sentence's EOS ends.
+static std::size_t lastNonEmptyPhrase(
+    const std::vector<std::shared_ptr<std::vector<Phoneme>>> &phrases) {
+  for (std::size_t i = phrases.size(); i > 0; --i) {
+    if (!phrases[i - 1]->empty()) {
+      return i - 1;
+    }
+  }
+  return 0;
+}
+
+// Flat [a1, a2, a3] per phoneme ID. Each ID gets the prosody of the phoneme
+// it came from (`idSource` from phonemes_to_ids, offset by the phrase's
+// first phoneme in the sentence); BOS, PAD and EOS get zeros, as
+// _post_process_ids pairs them (Issue #1067).
+static std::vector<int64_t> prosodyForIds(
+    const std::vector<std::ptrdiff_t> &idSource,
+    const std::vector<ProsodyFeature> &prosody, std::size_t phraseStart) {
+  std::vector<int64_t> flat(idSource.size() * 3, 0);
+  for (std::size_t i = 0; i < idSource.size(); ++i) {
+    if (idSource[i] < 0) {
+      continue;
+    }
+    const std::size_t p = phraseStart + static_cast<std::size_t>(idSource[i]);
+    if (p >= prosody.size()) {
+      continue;
+    }
+    flat[i * 3 + 0] = prosody[p].a1;
+    flat[i * 3 + 1] = prosody[p].a2;
+    flat[i * 3 + 2] = prosody[p].a3;
+  }
+  return flat;
+}
+
 void textToAudio(PiperConfig &config, Voice &voice, std::string text,
                  std::vector<int16_t> &audioBuffer, SynthesisResult &result,
                  const std::function<void()> &audioCallback,
@@ -1596,21 +1637,9 @@ void textToAudio(PiperConfig &config, Voice &voice, std::string text,
     std::vector<SynthesisResult> phraseResults;
     std::vector<size_t> phraseSilenceSamples;
 
-    // Use phoneme/id map from config
-    PhonemeIdConfig idConfig;
-    idConfig.phonemeIdMap =
-        std::make_shared<PhonemeIdMap>(voice.phonemizeConfig.phonemeIdMap);
-    idConfig.interspersePad = voice.phonemizeConfig.interspersePad;
-
-    // OpenJTalk: BOS/EOS are already in the phoneme list from phonemizer
-    if (usesOpenJTalk(voice.phonemizeConfig.phonemeType)) {
-        idConfig.addBos = false;
-        idConfig.addEos = false;
-    }
-
-    // Multilingual: BOS/EOS + padding (added by phonemes_to_ids)
-    // BOS/EOS from individual segments are already stripped
-    // Note: MultilingualPhonemes uses interspersePad=true (set in parsePhonemizeConfig)
+    // BOS/EOS and PAD as the model was trained (phonemeIdConfigFor, Issue
+    // #1067). The sentence's EOS ends its last phrase.
+    const Phoneme sentenceEos = sentenceEosAt(phonResult, sentenceIdx);
 
     if (voice.synthesisConfig.phonemeSilenceSeconds) {
       // Split into phrases
@@ -1653,14 +1682,22 @@ void textToAudio(PiperConfig &config, Voice &voice, std::string text,
     }
 
     // phonemes -> ids -> audio
+    const std::size_t lastPhraseIdx = lastNonEmptyPhrase(phrasePhonemes);
+    std::size_t nextPhraseStart = 0;
     for (size_t phraseIdx = 0; phraseIdx < phrasePhonemes.size(); phraseIdx++) {
       if (phrasePhonemes[phraseIdx]->size() <= 0) {
         continue;
       }
+      // Index of this phrase's first phoneme in the sentence (for prosody).
+      const std::size_t phraseStart = nextPhraseStart;
+      nextPhraseStart += phrasePhonemes[phraseIdx]->size();
+      PhonemeIdConfig idConfig = phonemeIdConfigFor(
+          voice.phonemizeConfig, phraseIdx == lastPhraseIdx ? sentenceEos : U'$');
+      std::vector<std::ptrdiff_t> idSource;
 
       // phonemes -> ids
       phonemes_to_ids(*(phrasePhonemes[phraseIdx]), idConfig, phonemeIds,
-                      missingPhonemes);
+                      missingPhonemes, &idSource);
       if (spdlog::should_log(spdlog::level::debug)) {
         // DEBUG log for phoneme ids
         std::stringstream phonemeIdsStr;
@@ -1682,10 +1719,7 @@ void textToAudio(PiperConfig &config, Voice &voice, std::string text,
         // Format: [a1, a2, a3, a1, a2, a3, ...] for each phoneme ID
         const auto &sentenceProsody = allProsodyFeatures[sentenceIdx];
 
-        // With intersperse padding, phonemeIds has format:
-        // PAD, P1, PAD, P2, PAD, ..., PN, PAD
-        // So phonemeIds.size() = 2 * num_phonemes + 1 (when interspersePad=true)
-        // Prosody features are per original phoneme (before padding)
+        // Prosody features are per original phoneme (before padding).
 
         size_t numPhonemeIds = phonemeIds.size();
         prosodyFlat.resize(numPhonemeIds * 3, 0);  // Initialize with zeros
@@ -1695,14 +1729,9 @@ void textToAudio(PiperConfig &config, Voice &voice, std::string text,
                       voice.phonemizeConfig.interspersePad);
 
         if (voice.phonemizeConfig.interspersePad) {
-          // Map prosody to odd positions (1, 3, 5, ...) which are real phonemes
-          size_t prosodyIdx = 0;
-          for (size_t i = 1; i < numPhonemeIds && prosodyIdx < sentenceProsody.size(); i += 2) {
-            prosodyFlat[i * 3 + 0] = sentenceProsody[prosodyIdx].a1;
-            prosodyFlat[i * 3 + 1] = sentenceProsody[prosodyIdx].a2;
-            prosodyFlat[i * 3 + 2] = sentenceProsody[prosodyIdx].a3;
-            prosodyIdx++;
-          }
+          // Each ID gets the prosody of the phoneme it came from; BOS, PAD
+          // and EOS get zeros (as _post_process_ids pairs them).
+          prosodyFlat = prosodyForIds(idSource, sentenceProsody, phraseStart);
         } else {
           // Direct 1:1 mapping (OpenJTalk)
           // prosodyFeatures are already aligned with phonemes (BOS/EOS/marks have {0,0,0})
@@ -1854,15 +1883,9 @@ void textToAudioFloat(PiperConfig &config, Voice &voice, std::string text,
     std::vector<SynthesisResult> phraseResults;
     std::vector<size_t> phraseSilenceSamples;
 
-    PhonemeIdConfig idConfig;
-    idConfig.phonemeIdMap =
-        std::make_shared<PhonemeIdMap>(voice.phonemizeConfig.phonemeIdMap);
-    idConfig.interspersePad = voice.phonemizeConfig.interspersePad;
-
-    if (usesOpenJTalk(voice.phonemizeConfig.phonemeType)) {
-        idConfig.addBos = false;
-        idConfig.addEos = false;
-    }
+    // BOS/EOS and PAD as the model was trained (phonemeIdConfigFor, Issue
+    // #1067). The sentence's EOS ends its last phrase.
+    const Phoneme sentenceEos = sentenceEosAt(phonResult, sentenceIdx);
 
     if (voice.synthesisConfig.phonemeSilenceSeconds) {
       std::map<Phoneme, float> &phonemeSilenceSeconds =
@@ -1901,13 +1924,21 @@ void textToAudioFloat(PiperConfig &config, Voice &voice, std::string text,
     }
 
     // phonemes -> ids -> audio
+    const std::size_t lastPhraseIdx = lastNonEmptyPhrase(phrasePhonemes);
+    std::size_t nextPhraseStart = 0;
     for (size_t phraseIdx = 0; phraseIdx < phrasePhonemes.size(); phraseIdx++) {
       if (phrasePhonemes[phraseIdx]->size() <= 0) {
         continue;
       }
+      // Index of this phrase's first phoneme in the sentence (for prosody).
+      const std::size_t phraseStart = nextPhraseStart;
+      nextPhraseStart += phrasePhonemes[phraseIdx]->size();
+      PhonemeIdConfig idConfig = phonemeIdConfigFor(
+          voice.phonemizeConfig, phraseIdx == lastPhraseIdx ? sentenceEos : U'$');
+      std::vector<std::ptrdiff_t> idSource;
 
       phonemes_to_ids(*(phrasePhonemes[phraseIdx]), idConfig, phonemeIds,
-                      missingPhonemes);
+                      missingPhonemes, &idSource);
       if (spdlog::should_log(spdlog::level::debug)) {
         std::stringstream phonemeIdsStr;
         for (auto phonemeId : phonemeIds) {
@@ -1934,13 +1965,7 @@ void textToAudioFloat(PiperConfig &config, Voice &voice, std::string text,
                       voice.phonemizeConfig.interspersePad);
 
         if (voice.phonemizeConfig.interspersePad) {
-          size_t prosodyIdx = 0;
-          for (size_t i = 1; i < numPhonemeIds && prosodyIdx < sentenceProsody.size(); i += 2) {
-            prosodyFlat[i * 3 + 0] = sentenceProsody[prosodyIdx].a1;
-            prosodyFlat[i * 3 + 1] = sentenceProsody[prosodyIdx].a2;
-            prosodyFlat[i * 3 + 2] = sentenceProsody[prosodyIdx].a3;
-            prosodyIdx++;
-          }
+          prosodyFlat = prosodyForIds(idSource, sentenceProsody, phraseStart);
         } else {
           for (size_t i = 0; i < numPhonemeIds && i < sentenceProsody.size(); i++) {
             prosodyFlat[i * 3 + 0] = sentenceProsody[i].a1;
@@ -2082,19 +2107,8 @@ void phonemesToAudio(PiperConfig &config, Voice &voice,
   std::vector<PhonemeId> phonemeIds;
   std::map<Phoneme, std::size_t> missingPhonemes;
 
-  PhonemeIdConfig idConfig;
-  idConfig.phonemeIdMap =
-      std::make_shared<PhonemeIdMap>(voice.phonemizeConfig.phonemeIdMap);
-  idConfig.interspersePad = voice.phonemizeConfig.interspersePad;
-
-  // OpenJTalk: BOS/EOS are already in the phoneme list from phonemizer
-  if (usesOpenJTalk(voice.phonemizeConfig.phonemeType)) {
-    idConfig.addBos = false;
-    idConfig.addEos = false;
-  } else {
-    idConfig.addBos = true;
-    idConfig.addEos = true;
-  }
+  // BOS/EOS and PAD as the model was trained (Issue #1067).
+  PhonemeIdConfig idConfig = phonemeIdConfigFor(voice.phonemizeConfig);
 
   // Convert phonemes to IDs
   phonemes_to_ids(phonemes, idConfig, phonemeIds, missingPhonemes);
@@ -2130,7 +2144,8 @@ void phonemesToAudioFloat(PiperConfig &config, Voice &voice,
                           const std::vector<ProsodyFeature> *sentenceProsody,
                           std::vector<float> &audioBuffer,
                           SynthesisResult &result,
-                          const std::function<void()> &audioCallback) {
+                          const std::function<void()> &audioCallback,
+                          Phoneme sentenceEos) {
   // Entry reset of the timing fields only (issue #652), above the empty
   // guard so a reused result never carries a previous sentence's entries.
   // audioSeconds / inferSeconds are deliberately NOT reset: their cross-call
@@ -2149,16 +2164,6 @@ void phonemesToAudioFloat(PiperConfig &config, Voice &voice,
   std::vector<std::shared_ptr<std::vector<Phoneme>>> phrasePhonemes;
   std::vector<SynthesisResult> phraseResults;
   std::vector<size_t> phraseSilenceSamples;
-
-  PhonemeIdConfig idConfig;
-  idConfig.phonemeIdMap =
-      std::make_shared<PhonemeIdMap>(voice.phonemizeConfig.phonemeIdMap);
-  idConfig.interspersePad = voice.phonemizeConfig.interspersePad;
-
-  if (usesOpenJTalk(voice.phonemizeConfig.phonemeType)) {
-    idConfig.addBos = false;
-    idConfig.addEos = false;
-  }
 
   if (voice.synthesisConfig.phonemeSilenceSeconds) {
     std::map<Phoneme, float> &phonemeSilenceSeconds =
@@ -2203,13 +2208,32 @@ void phonemesToAudioFloat(PiperConfig &config, Voice &voice,
   std::size_t emittedSamples = 0;
   const int hopSize = resolveHopSize(&voice);
 
+  // BOS/EOS and PAD as the model was trained (phonemeIdConfigFor, Issue
+  // #1067). The sentence's EOS ends its last phrase.
+  const std::size_t lastPhraseIdx = lastNonEmptyPhrase(phrasePhonemes);
+  std::size_t nextPhraseStart = 0;
   for (size_t phraseIdx = 0; phraseIdx < phrasePhonemes.size(); phraseIdx++) {
     if (phrasePhonemes[phraseIdx]->size() == 0) {
       continue;
     }
+    // Index of this phrase's first phoneme in the sentence (for prosody).
+    const std::size_t phraseStart = nextPhraseStart;
+    nextPhraseStart += phrasePhonemes[phraseIdx]->size();
 
+    PhonemeIdConfig idConfig = phonemeIdConfigFor(
+        voice.phonemizeConfig, phraseIdx == lastPhraseIdx ? sentenceEos : U'$');
+    std::vector<std::ptrdiff_t> idSource;
     phonemes_to_ids(*(phrasePhonemes[phraseIdx]), idConfig, phonemeIds,
-                    missingPhonemes);
+                    missingPhonemes, &idSource);
+    if (spdlog::should_log(spdlog::level::debug)) {
+      std::stringstream phonemeIdsStr;
+      for (auto phonemeId : phonemeIds) {
+        phonemeIdsStr << phonemeId << ", ";
+      }
+      spdlog::debug("Converted {} phoneme(s) to {} phoneme id(s): {}",
+                    phrasePhonemes[phraseIdx]->size(), phonemeIds.size(),
+                    phonemeIdsStr.str());
+    }
 
     std::vector<int64_t> *prosodyPtr = nullptr;
     std::vector<int64_t> prosodyFlat;
@@ -2219,13 +2243,7 @@ void phonemesToAudioFloat(PiperConfig &config, Voice &voice,
       prosodyFlat.resize(numPhonemeIds * 3, 0);
 
       if (voice.phonemizeConfig.interspersePad) {
-        size_t prosodyIdx = 0;
-        for (size_t i = 1; i < numPhonemeIds && prosodyIdx < sentenceProsody->size(); i += 2) {
-          prosodyFlat[i * 3 + 0] = (*sentenceProsody)[prosodyIdx].a1;
-          prosodyFlat[i * 3 + 1] = (*sentenceProsody)[prosodyIdx].a2;
-          prosodyFlat[i * 3 + 2] = (*sentenceProsody)[prosodyIdx].a3;
-          prosodyIdx++;
-        }
+        prosodyFlat = prosodyForIds(idSource, *sentenceProsody, phraseStart);
       } else {
         for (size_t i = 0; i < numPhonemeIds && i < sentenceProsody->size(); i++) {
           prosodyFlat[i * 3 + 0] = (*sentenceProsody)[i].a1;
@@ -2360,6 +2378,7 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
 
     result.phonemes.clear();
     result.prosody.clear();
+    result.eos.clear();
     result.detectedLanguageId = std::nullopt;
 
     // Parse text for [[ phonemes ]] notation
@@ -2386,6 +2405,7 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
 
             // Add as a single "sentence"
             result.phonemes.push_back(parsedPhonemes);
+            result.eos.push_back(U'$');
 
             // Add empty prosody features for direct phoneme input
             if (useProsody) {
@@ -2396,6 +2416,9 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
             // Regular text - phonemize as usual
             std::vector<std::vector<Phoneme>> segmentPhonemes;
             std::vector<std::vector<ProsodyFeature>> segmentProsody;
+            // EOS of the multilingual sentence (openjtalk keeps its own in
+            // the phonemes).
+            Phoneme segmentEos = U'$';
 
             if (voice.phonemizeConfig.phonemeType == OpenJTalkPhonemes) {
                 // Japanese OpenJTalk phonemizer
@@ -2412,6 +2435,8 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
             } else if (voice.phonemizeConfig.phonemeType == MultilingualPhonemes) {
                 // Multilingual: segment text by language, phonemize each segment
                 // with the appropriate engine, strip BOS/EOS from JA segments.
+                // phonemes_to_ids adds one BOS and one EOS for the whole
+                // sentence (phonemeIdConfigFor, Issue #1067).
                 std::vector<std::string> multiLangs;
                 if (voice.modelConfig.languageIdMap) {
                     for (const auto& [code, id] : *voice.modelConfig.languageIdMap) {
@@ -2460,7 +2485,9 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
                     0xE018   // ?~ (tag question)
                 };
 
-                // Track last EOS for dynamic EOS selection
+                // The last Japanese sentence end. A question ending in `?`
+                // ends its IDs with `?` instead of `$`, as in
+                // piper_train.preprocess (Issue #1067).
                 Phoneme lastEos = 0x24;  // Default: $
 
                 std::vector<Phoneme> allPhonemes;
@@ -2648,6 +2675,10 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
                     }
                 }
 
+                // preprocess looks up the raw marker: `?!`, `?.` and `?~` are
+                // not keys of the id map there, so only `?` replaces `$`.
+                segmentEos = lastEos == U'?' ? U'?' : U'$';
+
                 // Add as a single sentence
                 if (!allPhonemes.empty()) {
                     segmentPhonemes.push_back(std::move(allPhonemes));
@@ -2660,6 +2691,7 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
             // Add all sentences from this segment
             for (size_t i = 0; i < segmentPhonemes.size(); i++) {
                 result.phonemes.push_back(std::move(segmentPhonemes[i]));
+                result.eos.push_back(segmentEos);
 
                 if (useProsody) {
                     if (i < segmentProsody.size()) {
@@ -2803,19 +2835,13 @@ void phonemesToAudioStreaming(PiperConfig &config, Voice &voice,
     return;
   }
 
-  // Setup phoneme ID configuration
-  PhonemeIdConfig idConfig;
-  idConfig.phonemeIdMap =
-      std::make_shared<PhonemeIdMap>(voice.phonemizeConfig.phonemeIdMap);
-  idConfig.interspersePad = voice.phonemizeConfig.interspersePad;
-  // OpenJTalk: BOS/EOS are already in the phoneme list from phonemizer
-  if (usesOpenJTalk(voice.phonemizeConfig.phonemeType)) {
-    idConfig.addBos = false;
-    idConfig.addEos = false;
-  } else {
-    idConfig.addBos = true;
-    idConfig.addEos = false;  // We'll add EOS only to the last chunk
-  }
+  // Setup phoneme ID configuration (BOS/EOS and PAD as the model was
+  // trained, Issue #1067). Where the phonemizer does not write BOS/EOS
+  // (multilingual), BOS starts the first chunk and EOS ends the last one.
+  PhonemeIdConfig idConfig = phonemeIdConfigFor(voice.phonemizeConfig);
+  const bool idsCarryBosEos =
+      !phonemizerWritesBosEos(voice.phonemizeConfig.phonemeType);
+  idConfig.addEos = false;  // set per chunk below
 
   std::vector<PhonemeId> phonemeIds;
   std::map<Phoneme, std::size_t> missingPhonemes;
@@ -2836,10 +2862,8 @@ void phonemesToAudioStreaming(PiperConfig &config, Voice &voice,
     std::vector<Phoneme> chunkPhonemes(phonemes.begin() + chunkStart,
                                         phonemes.begin() + chunkEnd);
 
-    // Add EOS only to the last chunk (non-OpenJTalk only)
-    if (!usesOpenJTalk(voice.phonemizeConfig.phonemeType)) {
-      idConfig.addEos = isLastChunk;
-    }
+    // Add EOS only to the last chunk
+    idConfig.addEos = idsCarryBosEos && isLastChunk;
 
     // Convert chunk phonemes to IDs
     phonemeIds.clear();
