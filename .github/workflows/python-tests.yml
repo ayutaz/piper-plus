@@ -173,7 +173,7 @@ jobs:
 
     - name: Set up uv and restore package cache
       id: setup-uv
-      uses: astral-sh/setup-uv@v8.1.0
+      uses: astral-sh/setup-uv@v8.3.2
       with:
         enable-cache: true
         # Keep this cache namespace separate from other workflows that use the

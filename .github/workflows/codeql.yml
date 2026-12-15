@@ -195,11 +195,11 @@ jobs:
 
       - name: Setup Gradle (Kotlin)
         if: steps.should-skip.outputs.skip != 'true' && matrix.language == 'kotlin'
-        uses: gradle/actions/setup-gradle@v6.4.1
+        uses: gradle/actions/setup-gradle@v6.5.0
 
       - name: Initialize CodeQL
         if: steps.should-skip.outputs.skip != 'true'
-        uses: github/codeql-action/init@v4.39.5
+        uses: github/codeql-action/init@v4.39.6
         with:
           # CodeQL は Kotlin を `java-kotlin` 言語として識別する。matrix の
           # 表示用 `kotlin` を init 渡し用にここでマップする。
@@ -213,7 +213,7 @@ jobs:
 
       - name: Build (autobuild for Go)
         if: steps.should-skip.outputs.skip != 'true' && matrix.build-mode == 'autobuild'
-        uses: github/codeql-action/autobuild@v4.39.5
+        uses: github/codeql-action/autobuild@v4.39.6
 
       # `paths-ignore` は build-mode: manual の compiled language には効かない
       # (GitHub Docs: paths/paths-ignore が使えるのは interpreted language と
@@ -308,7 +308,7 @@ jobs:
 
       - name: Perform CodeQL Analysis
         if: steps.should-skip.outputs.skip != 'true'
-        uses: github/codeql-action/analyze@v4.39.5
+        uses: github/codeql-action/analyze@v4.39.6
         with:
           category: "/language:${{ matrix.language == 'kotlin' && 'java-kotlin' || matrix.language }}"
           output: ${{ runner.temp }}/codeql-sarif
