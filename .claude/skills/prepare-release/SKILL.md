@@ -10,7 +10,7 @@ allowed-tools: Bash(cat *) Bash(grep *) Bash(jq *) Bash(rg *) Bash(awk *) Bash(c
 
 `release-prep` (read-mostly な確認) の続きとして、 **実際の version bump 差分** を全 manifest にわたり生成する skill。
 
-ユーザは memory `feedback_conservative_changes.md` / `feedback_merge_caution.md` に従い、 適用は明示確認を取ってから (デフォルト dry-run、 markdown diff 提示のみ)。
+適用は利用者の明示の確認を取ってから行う。 デフォルトは dry-run で、 markdown diff を示すだけにする。
 
 ## カバー範囲
 
@@ -173,9 +173,9 @@ target version と一致するまで sleep 30 で polling、 30 分以内に揃�
 ## 注意
 
 - **既存 release-prep skill との関係**: `release-prep` は「現状の version 散在確認」、 本 skill は「次回 version へ bump する適用案生成」。 先に `release-prep` で drift を解消してから本 skill を使う流れが推奨。
-- **memory feedback_merge_caution.md**: tag push / publish に類する操作は本 skill では実行しない。 手順表示のみ。
-- **memory feedback_pr_no_milestones.md**: マイルストーン番号付与しない。
-- **memory feedback_data_asset_distribution.md**: data asset 追加時の 7 manifest 同時更新も本 skill では確認のみ。
+- **tag push / publish はしない**: tag push / publish に類する操作は本 skill では実行しない。 手順表示のみ。
+- **マイルストーンを付けない**: PR・Issue・コミットにマイルストーン番号を付与しない。
+- **data asset の配布先**: data asset を追加したときに更新が要る配布先 (正本は `/check-new-runtime-asset` のチェックリスト) も、 本 skill では確認のみ。
 - **`--dry-run` がデフォルト** で、 `--apply` は明示指定が必要。
 
 ## 使用例

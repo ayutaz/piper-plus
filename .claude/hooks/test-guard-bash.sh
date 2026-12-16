@@ -206,6 +206,67 @@ run "本文だけ task-notification の利用者入力 (拒否)" \
   0 "create-pr"
 
 echo ""
+echo "== #1227 subagent の /create-pr は subagent 自身の transcript で判定する =="
+# Claude Code の hooks の仕様 (https://code.claude.com/docs/en/hooks):
+#   "When a subagent calls a tool, tool events such as `PreToolUse` and
+#   `PostToolUse` fire the same configured hooks as in the main conversation,
+#   and the input carries the `agent_id` and `agent_type` common input fields
+#   that identify the subagent."
+# subagent の transcript は `<session>/subagents/agent-<agentId>.jsonl`
+# (https://code.claude.com/docs/en/sub-agents)。 PreToolUse の入力には
+# agent_transcript_path が無い (SubagentStop だけ) ので、 transcript_path から導く。
+SUB_ID="aissue1227-0123456789abcdef"
+SUB_SESSION="$REPOS/sess-1227"
+SUB_MAIN="$SUB_SESSION.jsonl"
+SUB_TX="$SUB_SESSION/subagents/agent-$SUB_ID.jsonl"
+mkdir -p "$SUB_SESSION/subagents"
+# 実際の subagent の transcript の形 (2026-12 時点の JSONL から、 判定に関わる
+# キーだけ残した)。 subagent の transcript では全行が isSidechain=true + agentId。
+SUB_SKILL_TX='{"isSidechain":true,"agentId":"'"$SUB_ID"'","type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Skill","input":{"skill":"create-pr","args":"dev"}}]}}'
+SUB_RESULT_TX='{"isSidechain":true,"agentId":"'"$SUB_ID"'","type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"Launching skill: create-pr"}]}}'
+SUB_BODY_TX='{"isSidechain":true,"agentId":"'"$SUB_ID"'","type":"user","message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /x/.claude/skills/create-pr"}]}}'
+SUB_NOTIFY_TX='{"isSidechain":true,"agentId":"'"$SUB_ID"'","origin":{"kind":"task-notification"},"type":"user","message":{"role":"user","content":"<task-notification>done</task-notification>"}}'
+SUB_LEAD_TX='{"isSidechain":true,"agentId":"'"$SUB_ID"'","type":"user","message":{"role":"user","content":"<teammate-message teammate_id=\"team-lead\" summary=\"s\">\n別の作業をして\n</teammate-message>"}}'
+
+# sub_input <command> [agent_id]
+sub_input() {
+  printf '{"transcript_path":"%s","agent_id":"%s","agent_type":"general-purpose","tool_input":{"command":"%s"}}' \
+    "$SUB_MAIN" "${2:-$SUB_ID}" "$(json_str "$1")"
+}
+
+# sub_run <label> <main transcript> <subagent transcript | __none__> <want_grep> [agent_id]
+sub_run() {
+  printf '%s\n' "$2" > "$SUB_MAIN"
+  rm -f "$SUB_TX"
+  if [ "$3" != "__none__" ]; then printf '%s\n' "$3" > "$SUB_TX"; fi
+  run "$1" '' "$(sub_input 'gh pr create --base dev' "${5:-$SUB_ID}")" 0 "$4"
+}
+
+sub_run "subagent が Skill tool で create-pr (許可)" \
+  '' "$SUB_SKILL_TX"$'\n'"$SUB_RESULT_TX"$'\n'"$SUB_BODY_TX" ""
+
+sub_run "subagent: marker 後に task-notification (許可)" \
+  '' "$SUB_SKILL_TX"$'\n'"$SUB_RESULT_TX"$'\n'"$SUB_BODY_TX"$'\n'"$SUB_NOTIFY_TX" ""
+
+sub_run "subagent: agent_id が agent- 接頭辞つき (許可)" \
+  '' "$SUB_SKILL_TX" "" "agent-$SUB_ID"
+
+sub_run "subagent に印なし・main に create-pr (拒否)" \
+  "$SKILL_TX" '{"isSidechain":true,"agentId":"'"$SUB_ID"'","type":"assistant"}' "subagent"
+
+sub_run "subagent の transcript が無い (拒否)" \
+  "$SKILL_TX" "__none__" "subagent"
+
+sub_run "subagent: marker 後に lead の新しい指示 (拒否)" \
+  '' "$SUB_SKILL_TX"$'\n'"$SUB_RESULT_TX"$'\n'"$SUB_LEAD_TX" "subagent"
+
+sub_run "subagent: 別 skill が最新 (拒否)" \
+  '' "$SUB_SKILL_TX"$'\n''{"isSidechain":true,"type":"assistant","message":{"content":[{"name":"Skill","input":{"skill":"watch-pr"}}]}}' "subagent"
+
+sub_run "subagent: agent_id にパスの区切り (拒否)" \
+  '' "$SUB_SKILL_TX" "subagent" "../$SUB_ID"
+
+echo ""
 echo "== #1026 誤検知: push と PR 作成をつないだコマンド =="
 run "skill 内で git push -u origin HEAD:refs/heads/x && gh pr create (許可)" \
   "$SKILL_TX" \
