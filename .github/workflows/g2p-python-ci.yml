@@ -7,6 +7,10 @@ on:
       - 'src/python/g2p/**'
       # Read by tests/test_input_contract.py.
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
+      # Read by tests/test_korean_golden.py.
+      - 'tests/fixtures/g2p/phoneme_test_cases.json'
+      - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
+      - 'tools/generate_g2p_golden.py'
       - '.github/workflows/g2p-python-ci.yml'
       - 'scripts/check_python_release_wheel.py'
       - 'scripts/check_bundled_english.py'
@@ -18,6 +22,10 @@ on:
       - 'src/python/g2p/**'
       # Read by tests/test_input_contract.py.
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
+      # Read by tests/test_korean_golden.py.
+      - 'tests/fixtures/g2p/phoneme_test_cases.json'
+      - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
+      - 'tools/generate_g2p_golden.py'
       - '.github/workflows/g2p-python-ci.yml'
       - 'scripts/check_python_release_wheel.py'
       - 'scripts/check_bundled_english.py'
@@ -223,6 +231,15 @@ jobs:
           uv venv "${RUNNER_TEMP}/venv-zh"
           uv pip install --python "${RUNNER_TEMP}/venv-zh" "./src/python/g2p[zh]"
           "${RUNNER_TEMP}/venv-zh/bin/python" -c "from piper_plus_g2p import get_phonemizer; p = get_phonemizer('zh'); print(p.phonemize('test'))"
+      # python-mecab-ko has wheels up to Python 3.12 only, so the ko extra
+      # declares it for Python < 3.13. The venv has no pip, so this also
+      # fails if g2pk2 tries to install the mecab backend itself.
+      - name: "ko: install and phonemize"
+        if: ${{ !cancelled() }}
+        run: |
+          uv venv --python 3.12 "${RUNNER_TEMP}/venv-ko"
+          uv pip install --python "${RUNNER_TEMP}/venv-ko" "./src/python/g2p[ko]"
+          "${RUNNER_TEMP}/venv-ko/bin/python" -c "from piper_plus_g2p import get_phonemizer; p = get_phonemizer('ko'); out = p.phonemize('안녕하세요'); print(out); assert out == ['a', 'n', 'n', 'j', 'ʌ', 'ŋ', 'h', 'a', 's', 'e', 'j', 'o'], out"
 
   release-license:
     if: startsWith(github.ref, 'refs/tags/python-g2p-v') || github.event_name == 'workflow_dispatch'

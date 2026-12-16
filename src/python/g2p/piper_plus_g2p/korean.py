@@ -6,8 +6,10 @@ nasalization, 격음화 aspiration, 경음화 tensification), then Hangul
 syllables are decomposed into jamo and mapped to IPA.
 """
 
+import importlib.util
 import logging
 import re
+import sys
 import unicodedata
 
 from .base import Phonemizer, ProsodyInfo
@@ -156,6 +158,12 @@ _g2p_instance = None
 _g2p_unavailable = False
 
 
+def _korean_backend_module() -> str:
+    """Name of the mecab module g2pk2 loads on this platform."""
+    # g2pk2 loads eunjeon (GPL-3.0) on Windows and python-mecab-ko elsewhere.
+    return "eunjeon" if sys.platform == "win32" else "mecab"
+
+
 def _apply_g2p(text: str) -> str:
     """Apply g2pk2 phonological rules to Korean text.
 
@@ -170,6 +178,16 @@ def _apply_g2p(text: str) -> str:
             "Install with: pip install g2pk2"
         )
     if _g2p_instance is None:
+        backend = _korean_backend_module()
+        if importlib.util.find_spec(backend) is None:
+            # g2pk2's G2p() would run an unpinned `pip install` for the
+            # missing module, so stop before constructing it.
+            _g2p_unavailable = True
+            raise ImportError(
+                f"g2pk2 mecab backend not available (module {backend!r}). "
+                "Install with: pip install 'piper-plus-g2p[ko]' "
+                "(Linux / macOS, Python < 3.13)"
+            )
         try:
             from g2pk2 import G2p  # noqa: PLC0415
 

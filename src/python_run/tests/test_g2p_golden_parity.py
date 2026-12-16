@@ -28,8 +28,8 @@ Multi-codepoint phonemes (rr, tʃ, tone3) are one PUA character here
 not a divergence. Only the golden side is mapped, so output that forgets the
 PUA encoding still fails.
 
-Japanese needs the OpenJTalk dictionary and Korean is absent from the golden
-(and from the trained models), so both are left out. Nothing else is skipped:
+Japanese needs the OpenJTalk dictionary, and Korean is not in the trained
+models, so both are left out. Nothing else is skipped:
 a missing fixture or phonemizer dependency fails the test.
 """
 

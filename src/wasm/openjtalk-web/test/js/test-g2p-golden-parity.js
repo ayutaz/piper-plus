@@ -35,7 +35,8 @@
  * Nothing is skipped: a missing WASM build, a missing dictionary or an empty
  * comparison fails. Build the WASM first with `npm run build:wasm:multilingual`
  * (CI: the `npm-package-tests` job of ci.yml). Japanese needs the OpenJTalk
- * dictionary and Korean is absent from the golden, so both are left out.
+ * dictionary, and Korean lacks some of g2pk2's sound changes (see
+ * docs/design/g2p-golden-parity-across-runtimes-2026-10-23.md), so both are left out.
  *
  * Run: node --test test/js/test-g2p-golden-parity.js
  */

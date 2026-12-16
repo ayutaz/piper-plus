@@ -48,8 +48,13 @@ data are downloaded separately; neither is in the bundled checkpoint.
 | Package | License | Purpose |
 |---------|---------|---------|
 | g2pk2 | Apache-2.0 | Korean G2P with neural disambiguation |
+| python-mecab-ko | BSD-3-Clause | mecab-ko morphological analyzer that g2pk2 loads (Linux / macOS, Python < 3.13) |
+| python-mecab-ko-dic | Apache-2.0 | mecab-ko-dic dictionary for python-mecab-ko |
 
 `g2pk2==0.0.3` declares jamo (Apache-2.0), NLTK and anyascii (ISC).
+python-mecab-ko publishes wheels for Python 3.12 and older only, so the extra
+declares it for Linux / macOS with Python < 3.13. On Windows g2pk2 loads
+`eunjeon` (GPL-3.0+), which this package does not declare.
 The optional Korean wrapper can use the repository's rule-based fallback
 when the backend is unavailable.
 

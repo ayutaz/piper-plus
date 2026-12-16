@@ -21,8 +21,9 @@ package phonemize
 //
 // The dictionaries are the checked-in src/rust/piper-plus-g2p/data/ files, so
 // nothing here is skipped when a dictionary is missing: a load failure fails
-// the test. Japanese needs OpenJTalk and Korean is absent from the golden (and
-// from the trained models), so both are left out of the comparison.
+// the test. Japanese needs OpenJTalk, and Korean lacks some of g2pk2's sound
+// changes (7 of the 53 golden cases differ, see
+// docs/design/g2p-golden-parity-across-runtimes-2026-10-23.md), so both are left out of the comparison.
 
 import (
 	"encoding/json"

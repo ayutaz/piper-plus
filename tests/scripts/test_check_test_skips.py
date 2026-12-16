@@ -239,6 +239,7 @@ def test_python_workflow_forbids_korean_skips_on_supported_linux_versions():
         "src/python/g2p/tests/test_edge_cases.py::*_ko*",
         "src/python/g2p/tests/test_language_code.py::TestLanguageCode::test_korean_language_code",
         "src/python/g2p/tests/test_input_contract.py::*[[]ko-*",
+        "src/python/g2p/tests/test_korean_golden.py::*",
     ):
         assert f"--forbid-skip '{pattern}'" in workflow
 
