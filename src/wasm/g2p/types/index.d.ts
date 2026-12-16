@@ -278,7 +278,8 @@ export interface JaDictData {
 export interface DictLoadOptions {
     /**
      * Custom tar.gz URL for the dictionary archive.
-     * Defaults to the official GitHub Releases URL.
+     * Defaults to the pinned pyopenjtalk-plus 0.4.1.post9 sdist on PyPI
+     * (SHA-256 verified; custom URLs are not hash-checked).
      */
     dictUrl?: string;
     /**
@@ -291,8 +292,8 @@ export interface DictLoadOptions {
 /**
  * Dictionary loader for Japanese G2P.
  *
- * Downloads OpenJTalk MeCab dictionary files from GitHub Releases, verifies
- * the SHA-256 hash, and caches them in IndexedDB for instant subsequent loads.
+ * Downloads OpenJTalk MeCab dictionary files from the pinned pyopenjtalk-plus
+ * 0.4.1.post9 sdist on PyPI, verifies the SHA-256 hash, and caches them in IndexedDB for instant subsequent loads.
  *
  * @example
  * ```js

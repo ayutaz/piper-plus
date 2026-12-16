@@ -6,7 +6,7 @@
 
 [meta]
 spec_version = 1
-last_updated = "2026-05-19"
+last_updated = "2026-12-15"
 applies_to = ["github-actions"]
 canonical_reference = ".github/workflows/*.yml"
 forward_compat_policy = "strict"
@@ -33,16 +33,12 @@ mode = "fail"
 name = "ephemeral"
 retention_days = 1
 description = """
-PR / push debug 用に短期間だけ保管する artifact。 build 失敗時の log や
-intermediate binary を「直近 1 日だけ参照できれば良い」 ケース。 storage
-コスト最小化を優先。
+PR / push debug 用に短期間だけ保管する artifact。 build 失敗時の log などを
+「直近 1 日だけ参照できれば良い」 ケース。 storage コスト最小化を優先。
+同じ run の後段 job が download する受け渡し用の artifact には使わない
+([handoff] 参照、 Issue #1223)。 2026-12 時点で該当する upload は無い。
 """
-examples = [
-    "build-piper.yml: piper-build-debug",
-    "integration-tests-issue-426.yml: integration-output",
-    "swift-g2p-ci.yml: swift-test-output",
-    "bundle-size-gate.yml: bundle-size-pr-debug",
-]
+examples = []
 
 [[categories]]
 name = "pr-debug"
@@ -101,6 +97,34 @@ examples = [
 ]
 
 # -----------------------------------------------------------------------------
+# 同じ run の job 間で受け渡す artifact (Issue #1223)
+# -----------------------------------------------------------------------------
+
+[handoff]
+# 同じ workflow run の後段 job が download する artifact の最小 retention。
+# 「Re-run failed jobs」は upload した前段 job を再実行しないため、 これより
+# 短いと期限切れ後の再実行が "Artifact not found" で必ず失敗する。 macOS
+# runner の待ちや週末をはさんだ再実行を見込み、 既存の pr-debug と同じ 7 日。
+# 2026-12 の実測で対象 artifact は 1 日あたり約 1.5 GB (build-piper の C++
+# 配布物 ~35 MB × OS、 swift-g2p の xcframework ~128 MB など)。 1 日 → 7 日で
+# 常時保管量は約 1.5 GB → 約 10 GB (public repository のため課金なし)。
+min_retention_days = 7
+description = """
+upload と download の対応は scripts/check_artifact_retention.py が workflow
+YAML から導出する。 名前の `${{ ... }}` は wildcard、 `name:` / `pattern:` の
+無い download は run の全 artifact、 reusable workflow (`workflow_call`) の
+upload は呼び出し側 workflow の download と突き合わせる。 期限切れのときの
+対処は docs/ci/artifact-retention.md。
+"""
+examples = [
+    "build-piper.yml: ${{ steps.set-artifact-name.outputs.name }} (test-*-tts.yml / dev-build-all.yml が download)",
+    "bundle-size-gate.yml: bundle-gate-libpiper_plus-${{ matrix.abi }}",
+    "integration-tests-issue-426.yml: mb-istft-speaker-embedding-fixture",
+    "release-shared-lib.yml: mb-istft-speaker-embedding-fixture",
+    "swift-g2p-ci.yml: piper-plus-g2p-mac-xcframework",
+]
+
+# -----------------------------------------------------------------------------
 # 不変条件
 # -----------------------------------------------------------------------------
 
@@ -109,6 +133,15 @@ name = "no-implicit-retention"
 description = """
 upload-artifact step は必ず `retention-days:` を明示。 GitHub Action の
 デフォルト (90 日) は storage cost が高く、 PR debug 用途には過剰。
+"""
+enforced_by = "scripts/check_artifact_retention.py via .github/workflows/contract-gates-extended.yml (step: artifact-retention) + .pre-commit-config.yaml hook"
+
+[[invariants]]
+name = "handoff-min-retention"
+description = """
+同じ run の後段 job が download する artifact は [handoff].min_retention_days
+以上を明示する。 retention-days を省略した upload (default 90 日) はこの
+規則を満たす (省略そのものは #1051 で扱う)。
 """
 enforced_by = "scripts/check_artifact_retention.py via .github/workflows/contract-gates-extended.yml (step: artifact-retention) + .pre-commit-config.yaml hook"
 

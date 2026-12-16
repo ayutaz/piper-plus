@@ -589,7 +589,10 @@ jobs:
             piper-plus-cpp-${{ runner.os }}.tar.gz
             piper-plus-cpp-${{ runner.os }}.zip
             dist-contents.txt
-          retention-days: 1
+          # Read by a later job of the same run: keep it for the handoff minimum
+          # (docs/spec/artifact-retention-contract.toml [handoff], Issue #1223).
+          # "Re-run failed jobs" does not rebuild it, so 1 day broke re-runs.
+          retention-days: 7
 
       # Upload build logs on failure
       - name: Upload build logs on failure

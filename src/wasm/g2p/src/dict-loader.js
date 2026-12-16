@@ -4,8 +4,8 @@
  * Derived from @piper-plus/piper-plus DictManager, stripped down to
  * dictionary-only loading (no onnxruntime-web dependency).
  *
- * Downloads the dictionary archive from GitHub Releases, verifies the
- * SHA-256 hash, extracts individual files in the browser, and caches
+ * Downloads the pinned pyopenjtalk-plus 0.4.1.post9 sdist from PyPI, verifies
+ * its SHA-256 hash, extracts individual files in the browser, and caches
  * them in IndexedDB for instant subsequent loads.
  *
  * Usage:
@@ -22,25 +22,31 @@
 // ---- Constants ----------------------------------------------------------------
 
 /**
- * Default dictionary archive URL (GitHub Releases).
- * Shared across Rust, C#, C++, and npm implementations — keep this byte-identical
- * to `dictionary_manager.rs`, `DictionaryManager.cs`, and
- * `openjtalk_dictionary_manager.c`.
+ * Default dictionary archive URL: the pyopenjtalk-plus 0.4.1.post9 sdist on PyPI.
  *
- * This previously pointed at `ayutaz/piper-plus` tag `dict-v1.0.0`, which does
- * not exist (the tag returns 404, as does the asset), so the default download
- * path of `@piper-plus/g2p` could never succeed. The other three runtimes all
- * used the r9y9 canonical URL below, and `DICT_SHA256` already matched it —
- * only this one line was left behind.
+ * This is the same pinned archive the C++ (`openjtalk_dictionary_manager.c`),
+ * C# (`DictionaryManager.cs`) and Rust (`dictionary_manager.rs`) runtimes
+ * download, and the dictionary the Python training side uses (#1075). Keep
+ * the URL, hash and root byte-identical to those files and to
+ * `docs/spec/dictionary-versions.toml`.
+ *
+ * Until #1075 this pointed at the r9y9 `open_jtalk_dic_utf_8-1.11` archive on
+ * GitHub Releases, whose `sys.dic` and `unk.dic` differ from post9 and which
+ * GitHub serves without CORS headers. files.pythonhosted.org answers
+ * cross-origin GETs with `Access-Control-Allow-Origin: *`.
  */
 const DICT_TAR_GZ_URL =
-  "https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/open_jtalk_dic_utf_8-1.11.tar.gz";
+  "https://files.pythonhosted.org/packages/1a/e7/03cc1d971260ae90cc35370965d6d8e612cc8b8588d2f81db7cd2accf9ad/pyopenjtalk_plus-0.4.1.post9.tar.gz";
 
-/** SHA-256 of the default tar.gz archive. */
-const DICT_SHA256 = "fe6ba0e43542cef98339abdffd903e062008ea170b04e7e2a35da805902f382a";
+/** SHA-256 of the default tar.gz archive (the post9 sdist). */
+const DICT_SHA256 = "cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99";
 
-/** Root directory inside the tar archive. */
-const TAR_ROOT_DIR = "open_jtalk_dic_utf_8-1.11";
+/**
+ * Directory inside the default archive that holds the MeCab dictionary. The
+ * sdist also carries OpenJTalk sources and Python package files; only the
+ * files listed in `DICT_FILES` are taken from this directory.
+ */
+const TAR_ROOT_DIR = "pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary";
 
 /** The 8 MeCab dictionary files required by OpenJTalk. */
 const DICT_FILES = [
@@ -315,8 +321,9 @@ async function downloadAndExtractDict(tarGzUrl, onProgress) {
 /**
  * Dictionary loader for @piper-plus/g2p.
  *
- * Downloads OpenJTalk MeCab dictionary files from GitHub Releases, verifies
- * the SHA-256 hash, and caches them in IndexedDB.
+ * Downloads OpenJTalk MeCab dictionary files from the pinned pyopenjtalk-plus
+ * 0.4.1.post9 sdist on PyPI, verifies the SHA-256 hash, and caches them in
+ * IndexedDB.
  *
  * No dependency on onnxruntime-web.
  *
@@ -341,12 +348,12 @@ export class DictLoader {
   /**
    * Download (or retrieve from cache) Japanese dictionary files.
    *
-   * On the first call the full tar.gz is downloaded from GitHub Releases,
+   * On the first call the post9 sdist (about 25 MB) is downloaded from PyPI,
    * its SHA-256 is verified, and the 8 individual dictionary files are cached
    * in IndexedDB. Subsequent calls return instantly from the cache.
    *
    * @param {Object} [options]
-   * @param {string} [options.dictUrl]       - Custom tar.gz URL (default: GitHub Releases).
+   * @param {string} [options.dictUrl]       - Custom tar.gz URL (default: the post9 sdist on PyPI).
    * @param {(progress: { loaded: number, total: number }) => void} [options.onProgress]
    *   Progress callback. Called with `{ loaded, total }` (bytes) during download.
    * @returns {Promise<JaDictData>}

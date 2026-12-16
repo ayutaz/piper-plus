@@ -4,8 +4,8 @@
   "totals": {
     "executable": 242,
     "needs_placeholder": 7,
-    "skip_warranted": 236,
-    "total": 485
+    "skip_warranted": 237,
+    "total": 486
   },
   "by_language": {
     "bash": {
@@ -36,7 +36,7 @@
     "unknown": {
       "executable": 0,
       "needs_placeholder": 0,
-      "skip_warranted": 191
+      "skip_warranted": 192
     },
     "wasm": {
       "executable": 10,
@@ -156,6 +156,21 @@
       ],
       "env_dependencies": [],
       "hash_sha1": "2120a3bd7543ea08915070a99717bd1b755f8230"
+    },
+    {
+      "file": "docs/ci/artifact-retention.md",
+      "line_start": 38,
+      "line_end": 40,
+      "language_raw": "text",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "0d62a64467a927da97cecf093caeda3fa383742f"
     },
     {
       "file": "docs/ci/circleci-pilot-measurements-2026-12-08.md",
@@ -1128,8 +1143,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 21,
-      "line_end": 27,
+      "line_start": 20,
+      "line_end": 26,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1141,8 +1156,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 36,
-      "line_end": 42,
+      "line_start": 35,
+      "line_end": 41,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1154,8 +1169,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 53,
-      "line_end": 55,
+      "line_start": 52,
+      "line_end": 54,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1167,8 +1182,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 69,
-      "line_end": 71,
+      "line_start": 68,
+      "line_end": 70,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1180,8 +1195,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 80,
-      "line_end": 82,
+      "line_start": 79,
+      "line_end": 81,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1193,8 +1208,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 91,
-      "line_end": 94,
+      "line_start": 90,
+      "line_end": 93,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1206,8 +1221,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 103,
-      "line_end": 107,
+      "line_start": 102,
+      "line_end": 106,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1219,8 +1234,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 119,
-      "line_end": 122,
+      "line_start": 118,
+      "line_end": 121,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1232,8 +1247,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 132,
-      "line_end": 135,
+      "line_start": 131,
+      "line_end": 134,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1245,8 +1260,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 146,
-      "line_end": 152,
+      "line_start": 145,
+      "line_end": 151,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1258,8 +1273,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 161,
-      "line_end": 167,
+      "line_start": 160,
+      "line_end": 166,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1271,8 +1286,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 179,
-      "line_end": 185,
+      "line_start": 178,
+      "line_end": 184,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1284,8 +1299,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 194,
-      "line_end": 196,
+      "line_start": 193,
+      "line_end": 195,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1297,8 +1312,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 212,
-      "line_end": 215,
+      "line_start": 211,
+      "line_end": 214,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1310,8 +1325,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 224,
-      "line_end": 226,
+      "line_start": 223,
+      "line_end": 225,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1323,8 +1338,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 235,
-      "line_end": 237,
+      "line_start": 234,
+      "line_end": 236,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1336,8 +1351,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 246,
-      "line_end": 249,
+      "line_start": 245,
+      "line_end": 248,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1349,8 +1364,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 256,
-      "line_end": 258,
+      "line_start": 255,
+      "line_end": 257,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1362,8 +1377,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 266,
-      "line_end": 268,
+      "line_start": 265,
+      "line_end": 267,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1375,8 +1390,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 281,
-      "line_end": 283,
+      "line_start": 280,
+      "line_end": 282,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1388,8 +1403,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 291,
-      "line_end": 293,
+      "line_start": 290,
+      "line_end": 292,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1401,8 +1416,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 299,
-      "line_end": 302,
+      "line_start": 298,
+      "line_end": 301,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1414,8 +1429,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 306,
-      "line_end": 314,
+      "line_start": 305,
+      "line_end": 313,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1427,8 +1442,8 @@
     },
     {
       "file": "docs/getting-started/environment-variables.md",
-      "line_start": 318,
-      "line_end": 323,
+      "line_start": 317,
+      "line_end": 322,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",

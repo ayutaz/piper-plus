@@ -20,7 +20,7 @@ options:
    --length_scale          NUM   phoneme length (default: 1.0)
    --noise_w               NUM   phoneme width noise (default: 0.5)
    --sentence_silence      NUM   seconds of silence after each sentence (default: 0.2)
-   --phoneme_silence <phoneme> <seconds>  Set silence for a specific phoneme
+   --phoneme-silence PHONEME:SECONDS  Set silence for a specific phoneme (alias: --phoneme_silence; legacy: PHONEME SECONDS)
    --custom-dict       FILE       path to custom dictionary file(s), comma-separated
 
    Voice cloning:

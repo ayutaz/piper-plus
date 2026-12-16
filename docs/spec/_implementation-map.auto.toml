@@ -57,11 +57,14 @@ paths = [
 paths = [
     "scripts/check_cli_flag_parity.py",
     "src/cpp/main.cpp",
+    "src/csharp/PiperPlus.Cli.Tests/PhonemeSilenceCliTests.cs",
     "src/csharp/PiperPlus.Cli/Program.cs",
     "src/go/cmd/piper-plus/main.go",
+    "src/go/cmd/piper-plus/main_test.go",
     "src/python/piper_train/infer_onnx.py",
     "src/python_run/piper_plus/__main__.py",
     "src/rust/piper-cli/src/main.rs",
+    "tests/fixtures/cli/phoneme_silence_args.json",
 ]
 
 [spec."continue-on-error-allowlist.toml"]
@@ -760,6 +763,11 @@ specs = [
     "phoneme-timing-contract.toml",
 ]
 
+[path."src/csharp/PiperPlus.Cli.Tests/PhonemeSilenceCliTests.cs"]
+specs = [
+    "cli-flag-contract.toml",
+]
+
 [path."src/csharp/PiperPlus.Cli/"]
 specs = [
     "input-sanitize-contract.toml",
@@ -938,6 +946,11 @@ specs = [
 specs = [
     "cli-flag-contract.toml",
     "phoneme-timing-contract.toml",
+]
+
+[path."src/go/cmd/piper-plus/main_test.go"]
+specs = [
+    "cli-flag-contract.toml",
 ]
 
 [path."src/go/go.sum"]
@@ -1812,6 +1825,11 @@ specs = [
 [path."tests/PiperPlusG2PTests/InputSanitizeContractTests.swift"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."tests/fixtures/cli/phoneme_silence_args.json"]
+specs = [
+    "cli-flag-contract.toml",
 ]
 
 [path."tests/fixtures/doc_examples_audit/audit.json"]

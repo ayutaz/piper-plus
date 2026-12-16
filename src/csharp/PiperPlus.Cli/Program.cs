@@ -85,7 +85,7 @@ internal static partial class Program
         }
     }
 
-    private static RootCommand BuildRootCommand()
+    internal static RootCommand BuildRootCommand()
     {
         // --model / -m
         var modelOption = new Option<string?>("--model", "-m")
@@ -193,9 +193,12 @@ internal static partial class Program
             DefaultValueFactory = _ => 0,
         };
 
-        // --phoneme_silence
-        var phonemeSilenceOption = new Option<string?>("--phoneme_silence")
-        { Description = "Phoneme silence: '<phoneme> <seconds>'" };
+        // --phoneme_silence / --phoneme-silence (repeatable, one value each)
+        var phonemeSilenceOption = new Option<string[]>("--phoneme_silence", "--phoneme-silence")
+        {
+            Description = "Phoneme silence: '<phoneme>:<seconds>' (legacy '<phoneme> <seconds>' accepted)",
+            Arity = ArgumentArity.OneOrMore,
+        };
 
         // --raw-phonemes
         var rawPhonemesOption = new Option<bool>("--raw-phonemes")
@@ -382,7 +385,7 @@ internal static partial class Program
                 // ============================================================
                 bool useCuda = parseResult.GetValue(useCudaOption);
                 int gpuDeviceId = parseResult.GetValue(gpuDeviceIdOption);
-                string? phonemeSilenceSpec = parseResult.GetValue(phonemeSilenceOption);
+                string[] phonemeSilenceSpecs = parseResult.GetValue(phonemeSilenceOption) ?? [];
                 bool rawPhonemes = parseResult.GetValue(rawPhonemesOption);
                 bool streaming = parseResult.GetValue(streamingOption);
                 string? outputTimingPath = parseResult.GetValue(outputTimingOption);
@@ -535,11 +538,19 @@ internal static partial class Program
                 // Parse --phoneme_silence
                 // ============================================================
                 Dictionary<string, float>? phonemeSilenceMap = null;
-                if (!string.IsNullOrEmpty(phonemeSilenceSpec))
+                if (phonemeSilenceSpecs.Length > 0)
                 {
                     try
                     {
-                        phonemeSilenceMap = PhonemeSilenceProcessor.Parse(phonemeSilenceSpec);
+                        phonemeSilenceMap = new Dictionary<string, float>();
+                        foreach (string specification in phonemeSilenceSpecs)
+                        {
+                            foreach (var pair in PhonemeSilenceProcessor.Parse(specification))
+                            {
+                                phonemeSilenceMap[pair.Key] = pair.Value;
+                            }
+                        }
+
                         LogDebug(debug, quiet,
                             $"Phoneme silence: {phonemeSilenceMap.Count} entries");
                     }
