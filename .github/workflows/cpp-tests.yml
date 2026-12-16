@@ -34,6 +34,7 @@ on:
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ssml/**'
       - 'tests/fixtures/phoneme_timing/**'
+      - 'tests/fixtures/cli/phoneme_silence_args.json'
       - 'tests/fixtures/text_splitter/**'
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
       - 'tests/fixtures/g2p/known_divergences.json'
