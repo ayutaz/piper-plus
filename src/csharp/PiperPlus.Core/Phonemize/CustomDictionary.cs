@@ -528,17 +528,5 @@ public sealed class CustomDictionary
     /// Number of Unicode code points in <paramref name="word"/> (a surrogate
     /// pair counts once), matching Python's <c>len(str)</c>.
     /// </summary>
-    private static int CodePointCount(string word)
-    {
-        int count = 0;
-        foreach (char c in word)
-        {
-            if (!char.IsLowSurrogate(c))
-            {
-                count++;
-            }
-        }
-
-        return count;
-    }
+    private static int CodePointCount(string word) => word.Count(c => !char.IsLowSurrogate(c));
 }

@@ -2,14 +2,14 @@
   "schema_version": 1,
   "generated_at": "2026-05-19T00:00:00Z",
   "totals": {
-    "executable": 242,
+    "executable": 244,
     "needs_placeholder": 7,
-    "skip_warranted": 237,
-    "total": 486
+    "skip_warranted": 240,
+    "total": 491
   },
   "by_language": {
     "bash": {
-      "executable": 179,
+      "executable": 181,
       "needs_placeholder": 7,
       "skip_warranted": 44
     },
@@ -36,7 +36,7 @@
     "unknown": {
       "executable": 0,
       "needs_placeholder": 0,
-      "skip_warranted": 192
+      "skip_warranted": 195
     },
     "wasm": {
       "executable": 10,
@@ -653,6 +653,77 @@
       ],
       "env_dependencies": [],
       "hash_sha1": "cf5f25de4edfe5c249c86ef7286ae3bb3094a9f3"
+    },
+    {
+      "file": "docs/features/custom-dictionary.md",
+      "line_start": 9,
+      "line_end": 11,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "0a80091782c49bb75be7eb56707922321e0ba6e6"
+    },
+    {
+      "file": "docs/features/custom-dictionary.md",
+      "line_start": 23,
+      "line_end": 31,
+      "language_raw": "json",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "8324ab2a47cf8549e98c7abede9b8ef4e54a5ce2"
+    },
+    {
+      "file": "docs/features/custom-dictionary.md",
+      "line_start": 37,
+      "line_end": 47,
+      "language_raw": "json",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "d757d77abf27035b6259432428e7e8d474eb9f54"
+    },
+    {
+      "file": "docs/features/custom-dictionary.md",
+      "line_start": 55,
+      "line_end": 59,
+      "language_raw": "text",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "749342106c6a461d110a5e2dd9304a89cdae50dd"
+    },
+    {
+      "file": "docs/features/custom-dictionary.md",
+      "line_start": 90,
+      "line_end": 92,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "c533e3b62dd5dea52ce1843537a065e305c80f15"
     },
     {
       "file": "docs/features/phoneme-input.md",

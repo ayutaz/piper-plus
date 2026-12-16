@@ -54,12 +54,10 @@ public sealed class CustomDictionaryContractTests
     private static HashSet<string> CsharpFormats(JsonElement fixture)
     {
         var formats = new HashSet<string>(StringComparer.Ordinal);
-        foreach (JsonProperty prop in fixture.GetProperty("format_support").EnumerateObject())
+        foreach (JsonProperty prop in fixture.GetProperty("format_support").EnumerateObject()
+                     .Where(p => p.Value.EnumerateArray().Any(r => r.GetString() == "csharp")))
         {
-            if (prop.Value.EnumerateArray().Any(r => r.GetString() == "csharp"))
-            {
-                formats.Add(prop.Name);
-            }
+            formats.Add(prop.Name);
         }
 
         return formats;
