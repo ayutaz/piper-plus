@@ -68,6 +68,7 @@ set(TEST_SOURCES
     test_g2p_parallelism.cpp
     test_speaker_encoder_golden.cpp
     test_voice_cloning_cli.cpp
+    test_phoneme_silence_cli.cpp
     test_speaker_embedding.cpp
     test_channels_convention.cpp
     test_output_name.cpp
@@ -248,6 +249,15 @@ foreach(test_source ${TEST_SOURCES})
     if(${test_name} STREQUAL "test_speaker_embedding")
         target_include_directories(${test_name} PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/..
+        )
+    endif()
+
+    if(${test_name} STREQUAL "test_phoneme_silence_cli")
+        target_include_directories(${test_name} PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+        )
+        target_compile_definitions(${test_name} PRIVATE
+            PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
         )
     endif()
 
