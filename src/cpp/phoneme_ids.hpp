@@ -1,10 +1,12 @@
 // Self-contained phoneme-to-ID conversion.
 // Replaces piper-phonemize/phoneme_ids.hpp to eliminate the header dependency.
-// The logic is a direct port of the original piper-phonemize implementation.
+// The ID layout follows the training-side preprocessing (Issue #1067).
 
 #ifndef PIPER_PHONEME_IDS_HPP
 #define PIPER_PHONEME_IDS_HPP
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -32,67 +34,87 @@ struct PhonemeIdConfig {
 // Convert a vector of phoneme codepoints to phoneme IDs using the provided map.
 // Optionally adds BOS/EOS symbols and inter-phoneme padding.
 // Missing phonemes are tracked in `missingPhonemes` (phoneme -> count).
-inline void phonemes_to_ids(const std::vector<Phoneme> &phonemes,
-                            PhonemeIdConfig &config,
-                            std::vector<PhonemeId> &phonemeIds,
-                            std::map<Phoneme, std::size_t> &missingPhonemes) {
-  if (!config.phonemeIdMap) {
-    return;
-  }
+//
+// With interspersePad the layout is the one the multilingual models were
+// trained on (_post_process_ids in
+// src/python/piper_train/tools/prepare_multilingual_dataset.py):
+//
+//   BOS, PAD, (id, PAD)..., EOS
+//
+// PAD follows every ID, except an ID that is itself PAD (the pause `_`), and a
+// phoneme that maps to several IDs gets PAD after each of them (Issue #1067).
+// Without interspersePad (openjtalk) the IDs are written one after another.
+//
+// `sourceIndex`, when given, receives one entry per ID appended to
+// `phonemeIds`: the index in `phonemes` the ID came from, or -1 for BOS, PAD
+// and EOS. The callers use it to put each phoneme's prosody on its IDs.
+inline void phonemes_to_ids(const std::vector<Phoneme>& phonemes, PhonemeIdConfig& config,
+                            std::vector<PhonemeId>& phonemeIds,
+                            std::map<Phoneme, std::size_t>& missingPhonemes,
+                            std::vector<std::ptrdiff_t>* sourceIndex = nullptr) {
+    if (!config.phonemeIdMap) {
+        return;
+    }
 
-  auto &idMap = *config.phonemeIdMap;
-
-  // BOS
-  if (config.addBos) {
-    auto it = idMap.find(config.bos);
-    if (it != idMap.end()) {
-      phonemeIds.insert(phonemeIds.end(), it->second.begin(), it->second.end());
-      if (config.interspersePad) {
+    auto& idMap = *config.phonemeIdMap;
+    const std::vector<PhonemeId>* padIds = nullptr;
+    if (config.interspersePad) {
         auto padIt = idMap.find(config.pad);
         if (padIt != idMap.end()) {
-          phonemeIds.insert(phonemeIds.end(), padIt->second.begin(),
-                            padIt->second.end());
+            padIds = &padIt->second;
         }
-      }
     }
-  }
 
-  // Phonemes (with or without inter-phoneme padding)
-  if (config.interspersePad) {
-    auto padIt = idMap.find(config.pad);
-    for (auto phoneme : phonemes) {
-      auto it = idMap.find(phoneme);
-      if (it == idMap.end()) {
-        missingPhonemes[phoneme]++;
-        continue;
-      }
-      phonemeIds.insert(phonemeIds.end(), it->second.begin(),
-                        it->second.end());
-      if (padIt != idMap.end()) {
-        phonemeIds.insert(phonemeIds.end(), padIt->second.begin(),
-                          padIt->second.end());
-      }
-    }
-  } else {
-    for (auto phoneme : phonemes) {
-      auto it = idMap.find(phoneme);
-      if (it == idMap.end()) {
-        missingPhonemes[phoneme]++;
-        continue;
-      }
-      phonemeIds.insert(phonemeIds.end(), it->second.begin(),
-                        it->second.end());
-    }
-  }
+    auto append = [&](PhonemeId id, std::ptrdiff_t source) {
+        phonemeIds.push_back(id);
+        if (sourceIndex) {
+            sourceIndex->push_back(source);
+        }
+    };
+    auto appendPad = [&]() {
+        if (padIds && !padIds->empty()) {
+            append(padIds->front(), -1);
+        }
+    };
+    auto isPad = [&](PhonemeId id) {
+        return padIds && std::find(padIds->begin(), padIds->end(), id) != padIds->end();
+    };
 
-  // EOS
-  if (config.addEos) {
-    auto it = idMap.find(config.eos);
-    if (it != idMap.end()) {
-      phonemeIds.insert(phonemeIds.end(), it->second.begin(),
-                        it->second.end());
+    // BOS, then one PAD
+    if (config.addBos) {
+        auto it = idMap.find(config.bos);
+        if (it != idMap.end()) {
+            for (auto id : it->second) {
+                append(id, -1);
+            }
+            appendPad();
+        }
     }
-  }
+
+    // Phonemes, each ID followed by PAD unless it is PAD
+    for (std::size_t i = 0; i < phonemes.size(); ++i) {
+        auto it = idMap.find(phonemes[i]);
+        if (it == idMap.end()) {
+            missingPhonemes[phonemes[i]]++;
+            continue;
+        }
+        for (auto id : it->second) {
+            append(id, static_cast<std::ptrdiff_t>(i));
+            if (padIds && !isPad(id)) {
+                appendPad();
+            }
+        }
+    }
+
+    // EOS
+    if (config.addEos) {
+        auto it = idMap.find(config.eos);
+        if (it != idMap.end()) {
+            for (auto id : it->second) {
+                append(id, -1);
+            }
+        }
+    }
 }
 
 } // namespace piper

@@ -102,21 +102,28 @@ TEST_F(StreamingRawPhonemesTest, CompareStreamingVsRegular) {
   std::vector<int16_t> streamingBuffer;
   SynthesisResult streamingResult;
   size_t chunks = 0;
+  size_t chunkSamples = 0;
 
-  phonemesToAudioStreaming(config, voice, phonemes, streamingBuffer,
-                           streamingResult,
-                           [&](const std::vector<int16_t>&) { chunks++; },
-                           4); // Small chunks for testing
+  phonemesToAudioStreaming(
+      config, voice, phonemes, streamingBuffer, streamingResult,
+      [&](const std::vector<int16_t>& chunk) {
+          chunks++;
+          chunkSamples += chunk.size();
+      },
+      4);  // Small chunks for testing
 
   // Both should produce non-empty audio
   EXPECT_GT(regularBuffer.size(), 0) << "Regular synthesis should produce audio";
   EXPECT_GT(streamingBuffer.size(), 0) << "Streaming synthesis should produce audio";
 
-  // Streaming with small chunk sizes produces larger output because each chunk
-  // is synthesized independently with its own VITS padding, so we only verify
-  // that streaming output is at least as large as regular output.
-  EXPECT_GE(streamingBuffer.size(), regularBuffer.size())
-      << "Streaming output should be at least as large as regular output";
+  // The streamed buffer is the chunks the callback received, in order.
+  // There is no size order between the two paths: each 4-phoneme chunk is
+  // synthesized on its own and loses frames to the short-text trim, while the
+  // regular path gets BOS and EOS around the whole sentence (Issue #1067).
+  // Before #1067 the regular path had no BOS/EOS and its audio was cut short
+  // (5888 samples here, 15616 after), which is why it used to be the smaller.
+  EXPECT_EQ(chunkSamples, streamingBuffer.size())
+      << "Streaming output should be the concatenation of its chunks";
 
   // Verify we got multiple chunks
   EXPECT_GT(chunks, 1) << "Should receive multiple chunks for streaming";

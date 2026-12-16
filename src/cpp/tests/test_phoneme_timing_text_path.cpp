@@ -765,8 +765,15 @@ TEST_F(TimingTextPathTest, CliWriterEmitsTimingForTextPath) {
 
 // No-regression pin, green before and after the fix: phonemesToAudio runs a
 // single inference straight into the caller's result, so it aggregates
-// nothing and its entries must stay 0-based. This is the one CLI path
-// (--raw-phonemes) that already emitted timing before the fix.
+// nothing and its entries are not offset by earlier units. This is the one
+// CLI path (--raw-phonemes) that already emitted timing before the fix.
+//
+// Since Issue #1067 the IDs of a multilingual sentence start with BOS and
+// PAD, whose frames come before the first phoneme, so the first entry no
+// longer starts at 0. It starts where the same sentence's first entry starts
+// through textToAudio, which is one unit with nothing emitted before it and
+// the same IDs (the duration predictor of this fixture is deterministic; see
+// the phrase-silence cases above).
 TEST_F(TimingTextPathTest, PhonemesToAudioTimingUnchanged) {
     piper::PhonemizeResult phonResult;
     piper::phonemizeText(voice, "Hola mundo.", phonResult);
@@ -777,10 +784,17 @@ TEST_F(TimingTextPathTest, PhonemesToAudioTimingUnchanged) {
     piper::phonemesToAudio(config, voice, phonResult.phonemes.front(), audio,
                            result);
 
+    std::vector<int16_t> textAudio;
+    piper::SynthesisResult textResult;
+    piper::textToAudio(config, voice, "Hola mundo.", textAudio, textResult, nullptr);
+
     ASSERT_TRUE(result.hasTimingInfo);
     ASSERT_FALSE(result.phonemeTimings.empty());
-    EXPECT_EQ(result.phonemeTimings.front().start_time, 0.0f);
-    EXPECT_EQ(result.phonemeTimings.front().start_frame, 0);
+    ASSERT_FALSE(textResult.phonemeTimings.empty());
+    EXPECT_EQ(result.phonemeTimings.front().start_frame,
+              textResult.phonemeTimings.front().start_frame);
+    EXPECT_EQ(result.phonemeTimings.front().start_time,
+              textResult.phonemeTimings.front().start_time);
     expectMonotonic(result.phonemeTimings);
     expectWithinAudio(result.phonemeTimings, audio.size(), sampleRate(),
                       channels());

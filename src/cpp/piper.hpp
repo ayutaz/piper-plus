@@ -32,9 +32,16 @@ struct PiperConfig {
 // same values as the voice config (Issue #1011).
 
 // Helper: true for phoneme types that use OpenJTalk-based phonemization
+// (the Japanese G2P and its prosody). It says nothing about BOS/EOS: use
+// phonemizerWritesBosEos() for that.
 inline bool usesOpenJTalk(PhonemeType type) {
   return type == OpenJTalkPhonemes || type == MultilingualPhonemes;
 }
+
+// True when the phonemizer itself writes BOS/EOS into the phonemes, so
+// phonemes_to_ids must not add them: openjtalk (`^ ... $`). The multilingual
+// phonemizer leaves them out and phonemes_to_ids adds them (Issue #1067).
+inline bool phonemizerWritesBosEos(PhonemeType type) { return type == OpenJTalkPhonemes; }
 
 // Prosody info for a phoneme (A1/A2/A3 values from OpenJTalk)
 struct ProsodyFeature {
@@ -53,6 +60,26 @@ struct PhonemizeConfig {
   PhonemeId idEos = 2; // end of sentence
   bool interspersePad = true;
 };
+
+// The PhonemeIdConfig for one unit of phonemes of a voice (Issue #1067):
+//
+//   * multilingual / bilingual: BOS, PAD, (id, PAD)..., EOS, the layout of
+//     _post_process_ids (prepare_multilingual_dataset.py). `eos` is the
+//     sentence's EOS (PhonemizeResult::eos: `?` for a Japanese question);
+//     an `eos` the map lacks falls back to `$`, as in piper_train.preprocess.
+//   * openjtalk: the phonemes as they are (the phonemizer wrote `^ ... $`),
+//     with no PAD.
+inline PhonemeIdConfig phonemeIdConfigFor(const PhonemizeConfig& phonemizeConfig,
+                                          Phoneme eos = U'$') {
+    PhonemeIdConfig idConfig;
+    idConfig.phonemeIdMap = std::make_shared<PhonemeIdMap>(phonemizeConfig.phonemeIdMap);
+    idConfig.interspersePad = phonemizeConfig.interspersePad;
+    const bool addBosEos = !phonemizerWritesBosEos(phonemizeConfig.phonemeType);
+    idConfig.addBos = addBosEos;
+    idConfig.addEos = addBosEos;
+    idConfig.eos = phonemizeConfig.phonemeIdMap.count(eos) > 0 ? eos : U'$';
+    return idConfig;
+}
 
 struct SynthesisConfig {
   // VITS inference settings
@@ -233,12 +260,13 @@ void phonemesToAudio(PiperConfig &config, Voice &voice,
 // see the regression test
 // `test_c_api_concurrent_ja.cpp:test_iterator_oneshot_parity_ja`. Callers
 // must NOT re-add sentence-silence on top of this output.
-void phonemesToAudioFloat(PiperConfig &config, Voice &voice,
-                          const std::vector<Phoneme> &phonemes,
-                          const std::vector<ProsodyFeature> *prosodyFeatures,
-                          std::vector<float> &audioBuffer,
-                          SynthesisResult &result,
-                          const std::function<void()> &audioCallback = nullptr);
+// `sentenceEos` is the sentence's EOS (PhonemizeResult::eos) for a
+// multilingual voice; see phonemeIdConfigFor().
+void phonemesToAudioFloat(PiperConfig& config, Voice& voice, const std::vector<Phoneme>& phonemes,
+                          const std::vector<ProsodyFeature>* prosodyFeatures,
+                          std::vector<float>& audioBuffer, SynthesisResult& result,
+                          const std::function<void()>& audioCallback = nullptr,
+                          Phoneme sentenceEos = U'$');
 
 // Synthesize audio directly from phonemes to WAV file
 void phonemesToWavFile(PiperConfig &config, Voice &voice,
@@ -340,6 +368,11 @@ struct PhonemizeResult {
     std::vector<std::vector<Phoneme>> phonemes;        // Phonemes per sentence
     std::vector<std::vector<ProsodyFeature>> prosody;   // Prosody per sentence (optional)
     std::optional<int64_t> detectedLanguageId;          // Auto-detected dominant language ID
+    // EOS per sentence, parallel to `phonemes`. Multilingual: `?` for a
+    // sentence whose Japanese part ends in a question `?`, else `$`
+    // (piper_train.preprocess); phonemeIdConfigFor() takes it. openjtalk
+    // sentences carry their EOS in `phonemes` and have `$` here.
+    std::vector<Phoneme> eos;
 };
 
 /// Phonemize text into per-sentence phoneme sequences.

@@ -55,6 +55,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -171,13 +172,14 @@ protected:
     // padded cases degrade into duplicates of the unpadded ones the moment the
     // fixture's G2P output length changes.
     void expectPaddingWillTrigger(const std::vector<piper::Phoneme> &phonemes) {
-        ASSERT_TRUE(voice.phonemizeConfig.interspersePad)
-            << "this fixture no longer interleaves pad ids, so the id count is "
-               "no longer 2x the phoneme count and the window below is wrong";
-        // phonemeIds = one pad after every phoneme (interspersePad), so
-        // len == 2 * phonemes. padPhonemeIds pads when
+        // Count the IDs phonemesToAudio gives the model (BOS, PAD, a PAD after
+        // each phoneme, EOS; Issue #1067). padPhonemeIds pads when
         // MIN_BODY_FOR_STRATEGY_A (3) <= len - 2 and len < MIN_PHONEME_IDS (15).
-        const std::size_t ids = phonemes.size() * 2;
+        auto idConfig = piper::phonemeIdConfigFor(voice.phonemizeConfig);
+        std::vector<piper::PhonemeId> phonemeIds;
+        std::map<piper::Phoneme, std::size_t> missing;
+        piper::phonemes_to_ids(phonemes, idConfig, phonemeIds, missing);
+        const std::size_t ids = phonemeIds.size();
         ASSERT_GE(ids, 5u) << "only " << ids << " phoneme ids: body is shorter "
                               "than MIN_BODY_FOR_STRATEGY_A so Strategy A is "
                               "skipped and no front trim happens";
