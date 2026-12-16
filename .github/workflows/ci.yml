@@ -84,6 +84,15 @@ jobs:
               # CLI input sanitizing E2E.
               - 'tests/fixtures/g2p/input_sanitize_cases.json'
               - 'scripts/test_cpp_cli_input_sanitize.py'
+              # Contract fixtures, test models and golden data the C++ unit tests
+              # open (#1108).
+              - 'tests/fixtures/ort_session/**'
+              - 'tests/fixtures/short_text/**'
+              - 'tests/fixtures/ssml/**'
+              - 'tests/fixtures/phoneme_timing/**'
+              - 'test/fixtures/speaker_encoder_golden.json'
+              - 'test/models/**'
+              - 'test/model_resolution_vectors.json'
             wasm:
               - 'src/wasm/**'
               # Read by the input-sanitize contract tests of both npm packages.
@@ -93,6 +102,12 @@ jobs:
               - 'test/fixtures/zs_campplus_golden.json'
               - 'test/fixtures/kaldi_fbank_golden.json'
               - 'test/generate_zs_campplus_golden.py'
+              # Read by the SSML, G2P golden, model manager / notice and speaker
+              # encoder tests in test:npm-package:all (#1110).
+              - 'tests/fixtures/ssml/**'
+              - 'tests/fixtures/g2p/phoneme_test_cases.json'
+              - 'test/fixtures/speaker_encoder_golden.json'
+              - 'test/model_resolution_vectors.json'
             go:
               - 'src/go/**'
             docker:
