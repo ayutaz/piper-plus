@@ -1053,21 +1053,32 @@ public sealed class CustomDictionaryTests : IDisposable
     {
         // Keys containing regex special characters should be escaped properly
         // by Regex.Escape() before being used in the pattern.
-        // Note: \b word-boundary only fires between word (\w) and non-word (\W)
-        // characters. "C++" has '+' which is non-word, so "\bC\+\+\b" won't
-        // match "C++ is" because there's no \b between '+' and ' '.
-        // Only keys that consist entirely of word characters get full boundary
-        // matching. This is the expected behavior matching C++ implementation.
+        // ASCII-only keys match when the characters before and after them are
+        // not ASCII letters or digits (Python canonical, Issue #1085), so a key
+        // ending in a symbol such as "C++" matches before a space but not
+        // before a digit.
         string content = "C++\tシープラスプラス\n";
         string path = CreateTempFile(content);
 
         var dict = new CustomDictionary();
         dict.LoadDictionary(path);
 
-        // "C++" boundary: \b fires before C (word char after start/space),
-        // but not after ++ (both non-word). So the replacement does NOT fire.
-        // This is consistent with the word-boundary design.
-        Assert.Equal("C++ is great", dict.ApplyToText("C++ is great"));
+        Assert.Equal("シープラスプラス is great", dict.ApplyToText("C++ is great"));
+        Assert.Equal("C++17", dict.ApplyToText("C++17"));
+    }
+
+    [Fact]
+    public void ApplyToText_DollarInValue_InsertedLiterally()
+    {
+        // The pronunciation is inserted as-is; "$0" / "$$" are not regex
+        // substitution tokens.
+        string content = "AI\t$0と$$\n";
+        string path = CreateTempFile(content);
+
+        var dict = new CustomDictionary();
+        dict.LoadDictionary(path);
+
+        Assert.Equal("$0と$$です", dict.ApplyToText("AIです"));
     }
 
     [Fact]

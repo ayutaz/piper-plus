@@ -1,11 +1,12 @@
 #include "custom_dictionary.hpp"
 
-#include <fstream>
 #include <algorithm>
 #include <cctype>
-#include <sstream>
-#include <regex>
+#include <cstdint>
+#include <fstream>
 #include <iostream>
+#include <limits>
+#include <sstream>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -79,12 +80,16 @@ static fs::path findDictDir() {
     return candidates.front();
 }
 
-CustomDictionary::CustomDictionary() {
+CustomDictionary::CustomDictionary() : CustomDictionary(DefaultDictionaries::Load) {}
+
+CustomDictionary::CustomDictionary(DefaultDictionaries defaults) {
     // デフォルト辞書ディレクトリを設定
     // 実行ファイルからの相対パスを優先、フォールバックで __FILE__ ベース
     defaultDictDir_ = findDictDir();
 
-    loadDefaultDictionaries();
+    if (defaults == DefaultDictionaries::Load) {
+        loadDefaultDictionaries();
+    }
 }
 
 CustomDictionary::CustomDictionary(const std::string& dictPath) : CustomDictionary() {
@@ -153,6 +158,11 @@ void CustomDictionary::loadDictionary(const std::string& dictPath) {
             continue;
         }
 
+        // "//" で始まるキーはコメント (C# / Rust / Go と同じ)
+        if (word.rfind("//", 0) == 0) {
+            continue;
+        }
+
         if (it.value().is_object()) {
             // V2形式: {"pronunciation": "...", "priority": N}
             const json& obj = it.value();
@@ -175,7 +185,9 @@ void CustomDictionary::loadDictionary(const std::string& dictPath) {
 void CustomDictionary::addEntry(const std::string& word, const DictionaryEntry& entry) {
     if (isMixedCase(word)) {
         // 大文字小文字が混在している場合は区別する
+        // (正本の Python と同じく priority を見ずに上書きする)
         caseSensitiveEntries_[word] = entry;
+        caseSensitiveOrder_.emplace(word, nextOrder_++);
     } else {
         // 全て大文字または小文字の場合は正規化
         std::string normalizedWord = toLowerCase(word);
@@ -189,33 +201,126 @@ void CustomDictionary::addEntry(const std::string& word, const DictionaryEntry& 
         }
 
         entries_[normalizedWord] = entry;
+        entryOrder_.emplace(normalizedWord, nextOrder_++);
     }
 }
+
+namespace {
+
+bool isAsciiAlnum(unsigned char c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+unsigned char asciiLower(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c - 'A' + 'a') : c;
+}
+
+bool hasNonAscii(const std::string& s) {
+    for (unsigned char c : s) {
+        if (c > 0x7F) return true;
+    }
+    return false;
+}
+
+// UTF-8 の code point の数 (継続バイト 10xxxxxx を数えない)
+size_t codePointCount(const std::string& s) {
+    size_t count = 0;
+    for (unsigned char c : s) {
+        if ((c & 0xC0) != 0x80) ++count;
+    }
+    return count;
+}
+
+bool matchesAt(const std::string& text, size_t pos, const std::string& word, bool caseSensitive) {
+    for (size_t k = 0; k < word.size(); ++k) {
+        unsigned char a = static_cast<unsigned char>(text[pos + k]);
+        unsigned char b = static_cast<unsigned char>(word[k]);
+        if (caseSensitive ? a != b : asciiLower(a) != asciiLower(b)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// word を左から重ならないように探して replacement に置き換える。
+// ASCII だけのキーは、元のテキストで直前と直後の文字が ASCII 英数字でない
+// ときだけ置換する (Python の (?<![a-zA-Z0-9])...(?![a-zA-Z0-9]) と同じ)。
+// UTF-8 の多バイト文字のバイトはすべて 0x80 以上なので、直前・直後の 1 バイト
+// を見れば足りる。境界で外れたときは 1 バイトだけ進めて探し直す。
+// 非 ASCII のキーは境界を見ない。UTF-8 は先頭バイトと継続バイトが区別できる
+// ため、正しい UTF-8 のテキストでは文字の途中から一致することはない。
+// replacement は $ などを解釈せずにそのまま入れる。
+std::string replaceWord(const std::string& text, const std::string& word,
+                        const std::string& replacement, bool caseSensitive) {
+    if (word.empty() || word.size() > text.size()) {
+        return text;
+    }
+
+    const bool bounded = !hasNonAscii(word);
+    std::string out;
+    out.reserve(text.size());
+
+    size_t i = 0;
+    while (i < text.size()) {
+        if (i + word.size() <= text.size() && matchesAt(text, i, word, caseSensitive)) {
+            const size_t end = i + word.size();
+            bool ok = true;
+            if (bounded) {
+                if (i > 0 && isAsciiAlnum(static_cast<unsigned char>(text[i - 1]))) ok = false;
+                if (end < text.size() && isAsciiAlnum(static_cast<unsigned char>(text[end])))
+                    ok = false;
+            }
+            if (ok) {
+                out += replacement;
+                i = end;
+                continue;
+            }
+        }
+        out += text[i];
+        ++i;
+    }
+    return out;
+}
+
+struct SortedEntry {
+    const std::string* word;
+    const DictionaryEntry* entry;
+    size_t length;  // code point の数
+    std::uint64_t order;
+};
+
+// code point の数が多い順。同じ長さは登録順。
+std::vector<SortedEntry> sortByLength(
+    const std::unordered_map<std::string, DictionaryEntry>& entries,
+    const std::unordered_map<std::string, std::uint64_t>& order) {
+    std::vector<SortedEntry> sorted;
+    sorted.reserve(entries.size());
+    for (const auto& [word, entry] : entries) {
+        auto it = order.find(word);
+        sorted.push_back(
+            {&word, &entry, codePointCount(word),
+             it != order.end() ? it->second : std::numeric_limits<std::uint64_t>::max()});
+    }
+    std::sort(sorted.begin(), sorted.end(), [](const SortedEntry& a, const SortedEntry& b) {
+        if (a.length != b.length) return a.length > b.length;
+        return a.order < b.order;
+    });
+    return sorted;
+}
+
+}  // namespace
 
 std::string CustomDictionary::applyToText(const std::string& text) const {
     std::string result = text;
 
-    // エントリを長さでソート（長い単語から処理）
-    std::vector<std::pair<std::string, DictionaryEntry>> sortedCaseSensitive(
-        caseSensitiveEntries_.begin(), caseSensitiveEntries_.end());
-    std::sort(sortedCaseSensitive.begin(), sortedCaseSensitive.end(),
-              [](const auto& a, const auto& b) { return a.first.length() > b.first.length(); });
-
-    std::vector<std::pair<std::string, DictionaryEntry>> sortedEntries(
-        entries_.begin(), entries_.end());
-    std::sort(sortedEntries.begin(), sortedEntries.end(),
-              [](const auto& a, const auto& b) { return a.first.length() > b.first.length(); });
-
-    // 大文字小文字を区別するエントリを処理
-    for (const auto& [word, entry] : sortedCaseSensitive) {
-        std::regex pattern = getWordPattern(word, true);
-        result = std::regex_replace(result, pattern, entry.pronunciation);
+    // 大文字小文字を区別するエントリを処理 (長い単語から)
+    for (const auto& e : sortByLength(caseSensitiveEntries_, caseSensitiveOrder_)) {
+        result = replaceWord(result, *e.word, e.entry->pronunciation, true);
     }
 
-    // 大文字小文字を区別しないエントリを処理
-    for (const auto& [word, entry] : sortedEntries) {
-        std::regex pattern = getWordPattern(word, false);
-        result = std::regex_replace(result, pattern, entry.pronunciation);
+    // 大文字小文字を区別しないエントリを処理 (長い単語から)
+    for (const auto& e : sortByLength(entries_, entryOrder_)) {
+        result = replaceWord(result, *e.word, e.entry->pronunciation, false);
     }
 
     return result;
@@ -223,23 +328,20 @@ std::string CustomDictionary::applyToText(const std::string& text) const {
 
 void CustomDictionary::addWord(const std::string& word, const std::string& pronunciation, int priority) {
     addEntry(word, DictionaryEntry(pronunciation, priority));
-    patternCache_.clear(); // キャッシュをクリア
 }
 
 bool CustomDictionary::removeWord(const std::string& word) {
     bool removed = false;
 
     if (caseSensitiveEntries_.erase(word) > 0) {
+        caseSensitiveOrder_.erase(word);
         removed = true;
     }
 
     std::string normalizedWord = toLowerCase(word);
     if (entries_.erase(normalizedWord) > 0) {
+        entryOrder_.erase(normalizedWord);
         removed = true;
-    }
-
-    if (removed) {
-        patternCache_.clear();
     }
 
     return removed;
@@ -328,44 +430,6 @@ bool CustomDictionary::isMixedCase(const std::string& str) const {
     }
 
     return false;
-}
-
-std::regex CustomDictionary::getWordPattern(const std::string& word, bool caseSensitive) const {
-    std::string cacheKey = word + "_" + (caseSensitive ? "1" : "0");
-
-    auto it = patternCache_.find(cacheKey);
-    if (it != patternCache_.end()) {
-        return it->second;
-    }
-
-    // エスケープ処理
-    std::string escapedWord;
-    for (char c : word) {
-        if (std::string(".^$*+?{}[]|()\\").find(c) != std::string::npos) {
-            escapedWord += '\\';
-        }
-        escapedWord += c;
-    }
-
-    // 単語境界を考慮したパターン
-    // 日本語等のマルチバイトUTF-8文字では \b が正しく動作しないため、
-    // 先頭バイトが非ASCIIの場合はワードバウンダリを付けない
-    std::string patternStr;
-    if (!word.empty() && static_cast<unsigned char>(word[0]) > 0x7F) {
-        patternStr = escapedWord;  // マルチバイト: バウンダリなし
-    } else {
-        patternStr = "\\b" + escapedWord + "\\b";  // ASCII: 従来通り
-    }
-
-    auto flags = std::regex::ECMAScript;
-    if (!caseSensitive) {
-        flags |= std::regex::icase;
-    }
-
-    std::regex pattern(patternStr, flags);
-    patternCache_[cacheKey] = pattern;
-
-    return pattern;
 }
 
 // 便利な関数の実装

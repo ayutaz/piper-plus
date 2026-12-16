@@ -19,8 +19,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
-use regex::Regex;
+use regex::{NoExpand, Regex};
 use serde::Deserialize;
+use serde::de::{Deserializer, MapAccess, Visitor};
 
 use crate::error::G2pError;
 
@@ -66,8 +67,49 @@ struct DictFile {
     #[serde(default = "default_version")]
     #[allow(dead_code)]
     version: String,
-    #[serde(default)]
-    entries: HashMap<String, RawEntry>,
+    /// ファイルに書かれた順のエントリ (Python の `dict` と同じく、重複キーは
+    /// 最初の位置に最後の値を残す)。
+    #[serde(default, deserialize_with = "deserialize_ordered_entries")]
+    entries: Vec<(String, RawEntry)>,
+}
+
+/// `entries` オブジェクトを書かれた順のまま読む。
+///
+/// 同じ優先度のキーは先に登録した方が残り、同じ長さのキーは先に登録した方を
+/// 先に当てるため、順序を `HashMap` で失わないようにする。
+fn deserialize_ordered_entries<'de, D>(deserializer: D) -> Result<Vec<(String, RawEntry)>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct OrderedEntries;
+
+    impl<'de> Visitor<'de> for OrderedEntries {
+        type Value = Vec<(String, RawEntry)>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a map of dictionary entries")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: MapAccess<'de>,
+        {
+            let mut out: Vec<(String, RawEntry)> = Vec::new();
+            let mut index: HashMap<String, usize> = HashMap::new();
+            while let Some((word, entry)) = map.next_entry::<String, RawEntry>()? {
+                match index.get(&word) {
+                    Some(&i) => out[i].1 = entry,
+                    None => {
+                        index.insert(word.clone(), out.len());
+                        out.push((word, entry));
+                    }
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    deserializer.deserialize_map(OrderedEntries)
 }
 
 fn default_version() -> String {
@@ -84,13 +126,23 @@ fn default_version() -> String {
 ///
 /// - 大文字小文字混在の単語 (例: "GitHub") は case-sensitive マップに格納
 /// - 全大文字/全小文字の単語は lowercase 正規化して case-insensitive マップに格納
-/// - 日本語 (非 ASCII) 文字を含む単語は単純部分文字列マッチ
-/// - ASCII のみの単語は単語境界正規表現でマッチ
+/// - 非 ASCII 文字をどこかに含む単語は単純部分文字列マッチ
+/// - ASCII のみの単語は、直前と直後が ASCII 英数字 `[A-Za-z0-9]` でないときだけ
+///   マッチ (日本語・記号・`_`・文字列の端は境界)
+///
+/// 正本は Python `custom_dict.py`。共通 fixture
+/// `tests/fixtures/dictionary/apply_cases.json` で一致を確かめている。
 pub struct CustomDictionary {
     /// Case-insensitive エントリ (キーは lowercase 正規化済み)
     entries: HashMap<String, DictEntry>,
     /// Case-sensitive エントリ (混在ケースの単語)
     case_sensitive_entries: HashMap<String, DictEntry>,
+    /// `entries` の登録順 (Python の `dict` の挿入順に相当)
+    entries_order: HashMap<String, u64>,
+    /// `case_sensitive_entries` の登録順
+    case_sensitive_order: HashMap<String, u64>,
+    /// 次に振る登録順の番号
+    next_order: u64,
     /// コンパイル済み正規表現キャッシュ (interior mutability で &self から挿入可能)
     pattern_cache: Mutex<HashMap<String, Regex>>,
 }
@@ -101,6 +153,9 @@ impl CustomDictionary {
         Self {
             entries: HashMap::new(),
             case_sensitive_entries: HashMap::new(),
+            entries_order: HashMap::new(),
+            case_sensitive_order: HashMap::new(),
+            next_order: 0,
             pattern_cache: Mutex::new(HashMap::new()),
         }
     }
@@ -158,29 +213,19 @@ impl CustomDictionary {
     ///
     /// 1. Case-sensitive エントリを長い順に処理
     /// 2. Case-insensitive エントリを長い順に処理
+    ///
+    /// 長さは code point の数 (UTF-8 のバイト数ではない)。同じ長さのキーは
+    /// 登録順 (Python の安定ソートと同じ)。置換は順に適用する。
     pub fn apply_to_text(&self, text: &str) -> String {
         let mut result = text.to_string();
 
-        // Case-sensitive エントリ (長い順)
-        let mut cs_entries: Vec<_> = self.case_sensitive_entries.iter().collect();
-        cs_entries.sort_by_key(|entry| std::cmp::Reverse(entry.0.len()));
-
-        for (word, entry) in &cs_entries {
-            let pattern = self.get_word_pattern(word, true);
-            result = pattern
-                .replace_all(&result, entry.pronunciation.as_str())
-                .to_string();
+        for (word, entry) in Self::ordered(&self.case_sensitive_entries, &self.case_sensitive_order)
+        {
+            result = self.replace_word(&result, word, &entry.pronunciation, true);
         }
 
-        // Case-insensitive エントリ (長い順)
-        let mut ci_entries: Vec<_> = self.entries.iter().collect();
-        ci_entries.sort_by_key(|entry| std::cmp::Reverse(entry.0.len()));
-
-        for (word, entry) in &ci_entries {
-            let pattern = self.get_word_pattern(word, false);
-            result = pattern
-                .replace_all(&result, entry.pronunciation.as_str())
-                .to_string();
+        for (word, entry) in Self::ordered(&self.entries, &self.entries_order) {
+            result = self.replace_word(&result, word, &entry.pronunciation, false);
         }
 
         result
@@ -220,12 +265,20 @@ impl CustomDictionary {
     // -----------------------------------------------------------------------
 
     /// エントリを適切なマップに追加
+    ///
+    /// 大文字小文字を区別するキーは priority を見ずに上書きする (正本の Python と
+    /// 同じ)。区別しないキーは priority が大きいときだけ置き換える。
     fn add_entry(&mut self, word: &str, entry: DictEntry) {
         let lower = word.to_lowercase();
         let upper = word.to_uppercase();
 
         if word != lower && word != upper {
             // 大文字小文字混在 → case-sensitive マップ
+            if !self.case_sensitive_order.contains_key(word) {
+                self.case_sensitive_order
+                    .insert(word.to_string(), self.next_order);
+                self.next_order += 1;
+            }
             self.case_sensitive_entries.insert(word.to_string(), entry);
         } else {
             // 全大文字 or 全小文字 → lowercase 正規化して case-insensitive マップ
@@ -237,11 +290,90 @@ impl CustomDictionary {
                 return; // 既存の方が優先度が高い (または同じ)
             }
 
+            if !self.entries_order.contains_key(&normalized) {
+                self.entries_order
+                    .insert(normalized.clone(), self.next_order);
+                self.next_order += 1;
+            }
             self.entries.insert(normalized, entry);
         }
     }
 
-    /// 単語の正規表現パターンを取得 (キャッシュ利用)
+    /// エントリを当てる順に並べる: code point の数が多い順、同じなら登録順。
+    fn ordered<'a>(
+        map: &'a HashMap<String, DictEntry>,
+        order: &HashMap<String, u64>,
+    ) -> Vec<(&'a String, &'a DictEntry)> {
+        let mut items: Vec<_> = map
+            .iter()
+            .map(|(word, entry)| {
+                let seq = order.get(word).copied().unwrap_or(u64::MAX);
+                (word.chars().count(), seq, word, entry)
+            })
+            .collect();
+        items.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(b.2)));
+        items
+            .into_iter()
+            .map(|(_, _, word, entry)| (word, entry))
+            .collect()
+    }
+
+    /// `text` の中の `word` を `pronunciation` に置換する。
+    ///
+    /// 非 ASCII 文字を含むキーは境界を見ずに置換する。ASCII だけのキーは、
+    /// 一致の直前と直後の文字が ASCII 英数字でないときだけ置換する
+    /// (Python の `(?<![a-zA-Z0-9])...(?![a-zA-Z0-9])` と同じ)。`regex` クレートには
+    /// 先読み・後読みが無いため、一致の前後の文字をここで調べる。`\b` は記号で
+    /// 終わるキー (`C++`) の後ろや記号で始まるキー (`.NET`) の前で境界にならず、
+    /// `_` を単語文字とみなすので使わない。読みは `$` を展開せずにそのまま入れる。
+    fn replace_word(
+        &self,
+        text: &str,
+        word: &str,
+        pronunciation: &str,
+        case_sensitive: bool,
+    ) -> String {
+        let pattern = self.get_word_pattern(word, case_sensitive);
+
+        if !word.is_ascii() {
+            return pattern
+                .replace_all(text, NoExpand(pronunciation))
+                .into_owned();
+        }
+
+        let is_word_char = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0; // text[..copied] は out に移し済み
+        let mut pos = 0; // 次に探し始める位置
+        while pos <= text.len() {
+            let Some(m) = pattern.find_at(text, pos) else {
+                break;
+            };
+            let before = text[..m.start()].chars().next_back();
+            let after = text[m.end()..].chars().next();
+            let bounded = !is_word_char(before) && !is_word_char(after);
+
+            if bounded {
+                out.push_str(&text[copied..m.start()]);
+                out.push_str(pronunciation);
+                copied = m.end();
+            }
+            if bounded && !m.is_empty() {
+                pos = m.end();
+            } else {
+                // 境界で弾かれた一致 (または空の一致) の次の文字から探し直す。
+                // 例: "AAI" のキー "AI" は位置 1 で弾かれ、位置 2 からは一致しない。
+                match text[m.start()..].chars().next() {
+                    Some(c) => pos = m.start() + c.len_utf8(),
+                    None => break,
+                }
+            }
+        }
+        out.push_str(&text[copied..]);
+        out
+    }
+
+    /// 単語の正規表現 (キーをエスケープしただけのもの) を取得 (キャッシュ利用)
     fn get_word_pattern(&self, word: &str, case_sensitive: bool) -> Regex {
         let cache_key = format!("{}_{}", word, case_sensitive);
 
@@ -251,23 +383,10 @@ impl CustomDictionary {
         }
 
         let escaped = regex::escape(word);
-
-        // 非 ASCII 文字を含むかチェック (日本語等)
-        let has_non_ascii = word.chars().any(|c| c as u32 > 127);
-
-        let pattern_str = if has_non_ascii {
-            // 日本語を含む場合: 単純部分文字列マッチ
-            escaped
-        } else {
-            // ASCII のみ: ASCII ワード境界で区切る
-            // (?-u:\b) は ASCII のみの \b — 日本語文字の隣でも正しく動作する
-            format!(r"(?-u:\b){}(?-u:\b)", escaped)
-        };
-
         let pattern = if case_sensitive {
-            Regex::new(&pattern_str)
+            Regex::new(&escaped)
         } else {
-            Regex::new(&format!("(?i){}", pattern_str))
+            Regex::new(&format!("(?i){}", escaped))
         };
 
         let pat = pattern.expect("failed to compile regex pattern");
@@ -535,6 +654,84 @@ mod tests {
         // "DBMS" が先にマッチし、残った部分に "DB" はマッチしない
         let result = dict.apply_to_text("DBMS and DB");
         assert_eq!(result, "ディービーエムエス and ディービー");
+    }
+
+    // ----- Word boundaries without look-around (Issue #1085) -----
+
+    #[test]
+    fn test_rejected_match_retries_next_char() {
+        let mut dict = CustomDictionary::new();
+        dict.add_word("AI", "エーアイ", 5);
+
+        // 位置 1 の "AI" は直前が英字で弾かれ、その後も一致しない (Python と同じ)
+        assert_eq!(dict.apply_to_text("AAI"), "AAI");
+        assert_eq!(dict.apply_to_text("AIAI"), "AIAI");
+        assert_eq!(dict.apply_to_text("AAI AI"), "AAI エーアイ");
+        assert_eq!(dict.apply_to_text("AI_AI"), "エーアイ_エーアイ");
+        assert_eq!(dict.apply_to_text(""), "");
+    }
+
+    #[test]
+    fn test_symbol_edged_keys() {
+        let mut dict = CustomDictionary::new();
+        dict.add_word("C++", "シープラスプラス", 5);
+        dict.add_word(".NET", "ドットネット", 5);
+
+        assert_eq!(
+            dict.apply_to_text("C++ と .NET"),
+            "シープラスプラス と ドットネット"
+        );
+        assert_eq!(dict.apply_to_text("C++17 ASP.NET"), "C++17 ASP.NET");
+    }
+
+    #[test]
+    fn test_pronunciation_is_inserted_literally() {
+        let mut dict = CustomDictionary::new();
+        dict.add_word("API", "$0${1}$$", 5);
+        dict.add_word("東京", "$0", 5);
+
+        assert_eq!(dict.apply_to_text("API 東京"), "$0${1}$$ $0");
+    }
+
+    #[test]
+    fn test_length_counts_code_points() {
+        let mut dict = CustomDictionary::new();
+        // "データ" は 3 文字 (9 バイト)、"タAPI" は 4 文字 (6 バイト)。長い "タAPI" が先。
+        dict.add_word("データ", "でーた", 5);
+        dict.add_word("タAPI", "たえーぴーあい", 5);
+
+        assert_eq!(dict.apply_to_text("データAPI"), "デーたえーぴーあい");
+    }
+
+    #[test]
+    fn test_equal_length_keys_apply_in_registration_order() {
+        // 同じ長さのキーは登録順に当てる (Python の安定ソートと同じ)
+        let mut first = CustomDictionary::new();
+        first.add_word("あい", "X", 5);
+        first.add_word("いう", "Y", 5);
+        assert_eq!(first.apply_to_text("あいう"), "Xう");
+
+        let mut second = CustomDictionary::new();
+        second.add_word("いう", "Y", 5);
+        second.add_word("あい", "X", 5);
+        assert_eq!(second.apply_to_text("あいう"), "あY");
+    }
+
+    #[test]
+    fn test_equal_priority_within_file_keeps_first_key() {
+        // ファイルに書かれた順に読むので、同じ優先度なら先のキーが残る
+        let json = r#"{
+            "version": "2.0",
+            "entries": {
+                "api": {"pronunciation": "先", "priority": 5},
+                "API": {"pronunciation": "後", "priority": 5}
+            }
+        }"#;
+        let f = write_temp_json(json);
+
+        let mut dict = CustomDictionary::new();
+        dict.load_dictionary(&f).unwrap();
+        assert_eq!(dict.get_pronunciation("api"), Some("先"));
     }
 
     // ----- Default constructor -----
