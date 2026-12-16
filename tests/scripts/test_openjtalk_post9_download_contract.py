@@ -67,3 +67,43 @@ def test_linux_windows_packaging_uses_the_same_post9_member_root() -> None:
     assert source.count(SHA) == 2
     assert source.count("pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary") == 2
     assert R9Y9_URL not in source
+
+
+def _rust_str_const(source: str, name: str) -> str:
+    match = re.search(rf'const {name}: &str =\s*"((?:\\.|[^"\\])*)";', source, re.S)
+    assert match, f"missing Rust &str const: {name}"
+    # A backslash before a newline continues the literal and drops the
+    # newline and the next line's leading whitespace.
+    return re.sub(r"\\\n\s*", "", match.group(1))
+
+
+def test_rust_downloader_selects_only_post9_dictionary_members() -> None:
+    source = (ROOT / "src/rust/piper-core/src/dictionary_manager.rs").read_text(
+        encoding="utf-8"
+    )
+    assert _rust_str_const(source, "DICTIONARY_URL") == URL
+    assert f'"{SHA}"' in source
+    assert 'DICTIONARY_DIR_NAME: &str = "pyopenjtalk_plus-0.4.1.post9"' in source
+    assert '"pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary/"' in source
+    assert R9Y9_URL not in source
+
+
+def test_npm_dict_loader_defaults_to_the_post9_sdist() -> None:
+    source = (ROOT / "src/wasm/g2p/src/dict-loader.js").read_text(encoding="utf-8")
+    assert f'"{URL}"' in source
+    assert f'DICT_SHA256 = "{SHA}"' in source
+    assert 'TAR_ROOT_DIR = "pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary"' in source
+    assert R9Y9_URL not in source
+
+
+def test_pages_dictionary_metadata_is_generated_from_the_post9_pins() -> None:
+    source = (ROOT / "src/wasm/openjtalk-web/prepare-dictionary.sh").read_text(
+        encoding="utf-8"
+    )
+    assert f'DICT_URL="{URL}"' in source
+    assert f'DICT_SHA256="{SHA}"' in source
+    assert 'DICT_ROOT="pyopenjtalk_plus-$DICT_VERSION"' in source
+    assert '"version": "pyopenjtalk-plus-$DICT_VERSION"' in source
+    assert '"source_sha256": "$DICT_SHA256"' in source
+    assert 'DICT_ROOT="open_jtalk_dic_utf_8-1.11"' not in source
+    assert '"version": "1.11"' not in source

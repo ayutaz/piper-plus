@@ -67,7 +67,7 @@ Key options:
 | `--noise-w VAL` | Phoneme duration variation | 0.5 |
 | `--sentence-silence SEC` | Silence between sentences | 0.2 |
 | `--speaker NUM` | Speaker number for multi-speaker models | 0 |
-| `--phoneme-silence PHONEME SEC` | Silence duration for specific phonemes | - |
+| `--phoneme-silence PHONEME:SECONDS` | Repeatable per-phoneme silence; legacy `PHONEME SECONDS` is accepted | - |
 | `--raw-phonemes` | Interpret input as phonemes | off |
 | `--output-timing FILE` | Phoneme timing output (JSON/TSV/SRT; requires a model with durations) | - |
 | `--timing-format FORMAT` | Timing output format (`json`, `tsv`, or `srt`) | json |
