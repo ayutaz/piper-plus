@@ -39,7 +39,13 @@ DICT_FILES = [
     "right-id.def",
 ]
 
-pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="bash is required")
+# On Windows ``bash`` on PATH can be the System32 WSL shim, and the fake tools
+# rely on shebang scripts on a POSIX PATH. The script itself only runs on the
+# Linux Pages job, so this check is POSIX-only like test_dev_change_scope.py.
+pytestmark = pytest.mark.skipif(
+    os.name == "nt" or shutil.which("bash") is None,
+    reason="prepare-dictionary.sh is run by a POSIX shell",
+)
 
 
 def _synthetic_sdist(path: Path) -> None:
