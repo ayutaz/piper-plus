@@ -117,7 +117,9 @@ jobs:
       - name: Download ONNX Runtime Android
         if: steps.cache-ort-android.outputs.cache-hit != 'true'
         env:
-          GITHUB_TOKEN: ${{ github.event_name == 'pull_request' && github.token || '' }}
+          # Lets download_ort_android.sh fall back to the pinned same-repository
+          # artifact on PRs and dev pushes when Maven Central throttles (#1222).
+          GITHUB_TOKEN: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && github.token || '' }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
