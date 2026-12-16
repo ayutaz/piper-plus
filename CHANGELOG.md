@@ -90,6 +90,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when it was identical to `repository`; the repository URL remains in Cargo
   metadata. The `piper-plus-python` PEP 621 project metadata does not declare
   dynamic URLs, so its PyPI metadata is unchanged.
+- Distribution metadata (#1083, partial): the Audio MOS Proxy provenance
+  recorded a 61-character `config_sha256` (missing `f20`); it now reads the
+  pinned hashes and revision from the step's env, and a contract test checks
+  every hash in that workflow against `docs/spec/model-sha256-manifest.toml`.
+  `piper-train` moves from 2.0.0 to the root 2.1.0 (`piper_train/VERSION`,
+  `src/python/pyproject.toml`), so `preprocess` now writes
+  `"piper_version": "2.1.0"` into new dataset configs; phoneme IDs and the
+  config / dataset / checkpoint formats are unchanged. The version gate also
+  covers `piper-train` and the Python `piper-plus-g2p`.
+  `test/model_resolution_vectors.json` names `PIPER_PLUS_MODEL_DIR` (Python and
+  Go tests now read it), and the C# download User-Agent is
+  `PiperPlus/<PiperPlus.Core version>` instead of `PiperPlus/1.0`.
 - CI (`release-verify.yml`, Critical #7828): workflow-dispatch publisher runs now accept the immutable version tags used by Manual Release, Rust, CSharp, Kotlin G2P, and Shared Library workflows while continuing to reject untrusted branches, events, and SHA mismatches.
 - Spec tooling (#1129): regenerate `docs/spec/_implementation-map.auto.toml`
   from the deterministic implementation-map generator and add a read-only

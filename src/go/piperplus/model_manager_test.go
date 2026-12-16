@@ -2,6 +2,7 @@ package piperplus
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -26,6 +27,32 @@ func TestDefaultCacheDir(t *testing.T) {
 	}
 	if !strings.Contains(dir, "piper-plus") {
 		t.Errorf("DefaultCacheDir() = %q, want substring %q", dir, "piper-plus")
+	}
+}
+
+// TestDefaultCacheDir_CanonicalEnvOverride reads the env name from
+// test/model_resolution_vectors.json, so a stale name there fails here.
+func TestDefaultCacheDir_CanonicalEnvOverride(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "test", "model_resolution_vectors.json"))
+	if err != nil {
+		t.Fatalf("read canonical vectors: %v", err)
+	}
+	var vectors struct {
+		CacheDirectory struct {
+			EnvOverride string `json:"env_override"`
+		} `json:"cache_directory"`
+	}
+	if err := json.Unmarshal(data, &vectors); err != nil {
+		t.Fatalf("parse vectors: %v", err)
+	}
+	if vectors.CacheDirectory.EnvOverride == "" {
+		t.Fatal("cache_directory.env_override is empty")
+	}
+	want := "/canonical/model/path"
+	t.Setenv("PIPER_PLUS_MODEL_DIR", "")
+	t.Setenv(vectors.CacheDirectory.EnvOverride, want)
+	if got := DefaultCacheDir(); got != want {
+		t.Errorf("DefaultCacheDir() with %s set = %q, want %q", vectors.CacheDirectory.EnvOverride, got, want)
 	}
 }
 

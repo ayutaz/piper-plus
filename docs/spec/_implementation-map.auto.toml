@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 40
-unique_paths = 261
+unique_paths = 264
 
 # Forward index: spec → paths
 
@@ -401,6 +401,9 @@ paths = [
     "android/gradle.properties",
     "src/csharp/PiperPlus.Cli/PiperPlus.Cli.csproj",
     "src/csharp/PiperPlus.Core/PiperPlus.Core.csproj",
+    "src/python/g2p/pyproject.toml",
+    "src/python/piper_train/VERSION",
+    "src/python/pyproject.toml",
     "src/rust/Cargo.toml",
     "src/wasm/g2p/package.json",
     "src/wasm/openjtalk-web/package.json",
@@ -1194,6 +1197,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/python/g2p/pyproject.toml"]
+specs = [
+    "release-versions.toml",
+]
+
 [path."src/python/g2p/tests/test_base.py"]
 specs = [
     "mutation-testing.toml",
@@ -1245,6 +1253,11 @@ specs = [
     "lockfile-size-baseline.toml",
 ]
 
+[path."src/python/piper_train/VERSION"]
+specs = [
+    "release-versions.toml",
+]
+
 [path."src/python/piper_train/export_onnx.py"]
 specs = [
     "onnx-export-contract.toml",
@@ -1263,6 +1276,11 @@ specs = [
 [path."src/python/piper_train/tools/prepare_multilingual_dataset.py"]
 specs = [
     "language-id-map-contract.toml",
+]
+
+[path."src/python/pyproject.toml"]
+specs = [
+    "release-versions.toml",
 ]
 
 [path."src/python_run/piper_plus/"]
