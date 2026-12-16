@@ -47,6 +47,50 @@ pub fn prosody_to_features(prosody: &[Option<ProsodyInfo>]) -> Vec<ProsodyFeatur
         .collect()
 }
 
+/// The phoneme ID layout the multilingual models were trained on.
+///
+/// `BOS, PAD, (id, PAD)..., EOS`: a PAD follows every phoneme ID except an ID
+/// that is itself PAD (the pause `_`), so a pause is one PAD, not two. This is
+/// `_post_process_ids` in
+/// `src/python/piper_train/tools/prepare_multilingual_dataset.py`, which wrote
+/// the 6-language datasets, and `PiperEncoder._post_process` in the Python
+/// `piper_plus_g2p`. Both [`PiperEncoder`] and
+/// [`crate::multilingual::default_post_process_ids`] use it (Issue #1069).
+/// BOS, the PAD after it, every inserted PAD and EOS get `None` prosody.
+pub(crate) fn training_layout(
+    ids: &[i64],
+    prosody: &[Option<ProsodyFeature>],
+    pad_ids: &[i64],
+    bos_ids: Option<&[i64]>,
+    eos_ids: Option<&[i64]>,
+) -> (Vec<i64>, Vec<Option<ProsodyFeature>>) {
+    let capacity = ids.len() * 2 + 3;
+    let mut out_ids = Vec::with_capacity(capacity);
+    let mut out_prosody = Vec::with_capacity(capacity);
+
+    if let Some(bos) = bos_ids {
+        out_ids.extend_from_slice(bos);
+        out_ids.extend(pad_ids.first().copied());
+        out_prosody.extend(std::iter::repeat_n(None, out_ids.len()));
+    }
+
+    for (id, p) in ids.iter().zip(prosody.iter()) {
+        out_ids.push(*id);
+        out_prosody.push(*p);
+        if !pad_ids.contains(id) {
+            out_ids.extend_from_slice(pad_ids);
+            out_prosody.extend(std::iter::repeat_n(None, pad_ids.len()));
+        }
+    }
+
+    if let Some(eos) = eos_ids {
+        out_ids.extend_from_slice(eos);
+        out_prosody.extend(std::iter::repeat_n(None, eos.len()));
+    }
+
+    (out_ids, out_prosody)
+}
+
 /// Encoding mode for handling unknown tokens.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum UnknownTokenMode {
@@ -64,7 +108,8 @@ pub struct PiperEncoder {
     mode: UnknownTokenMode,
     bos_id: i64,
     eos_id: i64,
-    pad_id: i64,
+    /// The IDs of `_` (PAD); a phoneme ID among them gets no extra PAD.
+    pad_ids: Vec<i64>,
 }
 
 impl PiperEncoder {
@@ -78,7 +123,12 @@ impl PiperEncoder {
     /// learned the requested sounds; this method adds no phonemes to it.
     pub fn encode_ipa(&self, ipa: &str) -> Result<Vec<i64>, G2pError> {
         let tokens = crate::IpaTokenizer::new(&self.id_map).tokenize(ipa)?;
-        let mut ids = vec![self.bos_id, self.pad_id];
+        // The tokenizer rejects `_`, so no token here is PAD. A token that
+        // expands to several IDs gets one PAD after the whole list (README);
+        // every model this repository trains has one ID per symbol, where
+        // this is the training layout of `encode`.
+        let pad_id = self.pad_ids[0];
+        let mut ids = vec![self.bos_id, pad_id];
         for token in tokens {
             let id_list = self
                 .id_map
@@ -93,10 +143,26 @@ impl PiperEncoder {
                     phoneme: token.clone(),
                 })?;
             ids.extend(id_list.iter().copied());
-            ids.push(self.pad_id);
+            ids.push(pad_id);
         }
         ids.push(self.eos_id);
         Ok(ids)
+    }
+
+    /// [`training_layout`] with this encoder's BOS and PAD and the given EOS.
+    fn layout(
+        &self,
+        raw_ids: &[i64],
+        raw_prosody: &[Option<ProsodyFeature>],
+        eos_id: i64,
+    ) -> (Vec<i64>, Vec<Option<ProsodyFeature>>) {
+        training_layout(
+            raw_ids,
+            raw_prosody,
+            &self.pad_ids,
+            Some(&[self.bos_id]),
+            Some(&[eos_id]),
+        )
     }
 
     /// Create a new encoder from a phoneme ID map.
@@ -109,16 +175,17 @@ impl PiperEncoder {
             .get("$")
             .and_then(|ids| ids.first().copied())
             .ok_or_else(|| G2pError::Phonemize("phoneme_id_map missing '$' (EOS)".into()))?;
-        let pad_id = id_map
+        let pad_ids = id_map
             .get("_")
-            .and_then(|ids| ids.first().copied())
+            .filter(|ids| !ids.is_empty())
+            .cloned()
             .ok_or_else(|| G2pError::Phonemize("phoneme_id_map missing '_' (PAD)".into()))?;
         Ok(Self {
             id_map,
             mode,
             bos_id,
             eos_id,
-            pad_id,
+            pad_ids,
         })
     }
 
@@ -170,6 +237,11 @@ impl PiperEncoder {
     }
 
     /// Encode IPA tokens to phoneme IDs with BOS/EOS/PAD insertion.
+    ///
+    /// The IDs are in the training layout (see [`training_layout`]):
+    /// `BOS, PAD, (id, PAD)..., EOS`, no extra PAD after the pause `_`, and
+    /// a symbol missing from the map dropped with no PAD
+    /// ([`UnknownTokenMode::Skip`]).
     pub fn encode(&self, tokens: &[String]) -> Result<Vec<i64>, G2pError> {
         self.encode_with_eos(tokens, None)
     }
@@ -205,14 +277,8 @@ impl PiperEncoder {
         eos_token: Option<&str>,
     ) -> Result<(Vec<i64>, Vec<ProsodyFeature>), G2pError> {
         let resolved_eos = self.resolve_eos_id(eos_token)?;
-        let mut ids = Vec::with_capacity(tokens.len() * 3 + 3);
-        let mut pros = Vec::with_capacity(tokens.len() * 3 + 3);
-
-        // BOS + PAD
-        ids.push(self.bos_id);
-        pros.push([0, 0, 0]);
-        ids.push(self.pad_id);
-        pros.push([0, 0, 0]);
+        let mut raw_ids = Vec::with_capacity(tokens.len());
+        let mut raw_prosody = Vec::with_capacity(tokens.len());
 
         for (i, token) in tokens.iter().enumerate() {
             // If the token has a PUA mapping, use the single PUA char;
@@ -221,19 +287,16 @@ impl PiperEncoder {
                 Some(pua_char) => pua_char.to_string(),
                 None => token.clone(),
             };
+            let feat = prosody
+                .get(i)
+                .and_then(|o| o.as_ref())
+                .map(|info| [info.a1, info.a2, info.a3]);
             for ch in mapped.chars() {
                 let ch_str = ch.to_string();
                 match self.id_map.get(&ch_str) {
                     Some(id_list) => {
-                        let p = prosody.get(i).and_then(|o| o.as_ref());
-                        let feat = match p {
-                            Some(info) => [info.a1, info.a2, info.a3],
-                            None => [0, 0, 0],
-                        };
-                        for &id in id_list {
-                            ids.push(id);
-                            pros.push(feat);
-                        }
+                        raw_ids.extend_from_slice(id_list);
+                        raw_prosody.extend(std::iter::repeat_n(feat, id_list.len()));
                     }
                     None => match self.mode {
                         UnknownTokenMode::Strict => {
@@ -245,13 +308,13 @@ impl PiperEncoder {
                     },
                 }
             }
-            ids.push(self.pad_id);
-            pros.push([0, 0, 0]);
         }
 
-        ids.push(resolved_eos);
-        pros.push([0, 0, 0]);
-        Ok((ids, pros))
+        let (ids, pros) = self.layout(&raw_ids, &raw_prosody, resolved_eos);
+        Ok((
+            ids,
+            pros.into_iter().map(|p| p.unwrap_or([0, 0, 0])).collect(),
+        ))
     }
 }
 
@@ -381,6 +444,51 @@ mod tests {
     }
 
     #[test]
+    fn test_piper_encoder_pause_gets_no_second_pad() {
+        // The pause `_` is itself PAD: training writes one PAD for it.
+        let map = make_map(&[("^", &[1]), ("_", &[0]), ("$", &[2]), ("a", &[15])]);
+        let encoder = PiperEncoder::new(map, UnknownTokenMode::Skip).unwrap();
+        let tokens: Vec<String> = vec!["a", "_", "a"].into_iter().map(String::from).collect();
+        assert_eq!(
+            encoder.encode(&tokens).unwrap(),
+            vec![1, 0, 15, 0, 0, 15, 0, 2]
+        );
+    }
+
+    #[test]
+    fn test_piper_encoder_pads_every_id_of_a_multi_id_token() {
+        let map = make_map(&[("^", &[1]), ("_", &[0]), ("$", &[2]), ("a", &[10, 11])]);
+        let encoder = PiperEncoder::new(map, UnknownTokenMode::Skip).unwrap();
+        let tokens: Vec<String> = vec!["a".to_string()];
+        let prosody = vec![Some(ProsodyInfo {
+            a1: 3,
+            a2: 2,
+            a3: 1,
+        })];
+        let (ids, pros) = encoder.encode_with_prosody(&tokens, &prosody).unwrap();
+        assert_eq!(ids, vec![1, 0, 10, 0, 11, 0, 2]);
+        assert_eq!(
+            pros,
+            vec![
+                [0, 0, 0],
+                [0, 0, 0],
+                [3, 2, 1],
+                [0, 0, 0],
+                [3, 2, 1],
+                [0, 0, 0],
+                [0, 0, 0]
+            ]
+        );
+    }
+
+    #[test]
+    fn test_piper_encoder_empty_tokens() {
+        let map = make_map(&[("^", &[1]), ("_", &[0]), ("$", &[2])]);
+        let encoder = PiperEncoder::new(map, UnknownTokenMode::Skip).unwrap();
+        assert_eq!(encoder.encode(&[]).unwrap(), vec![1, 0, 2]);
+    }
+
+    #[test]
     fn test_piper_encoder_strict_error() {
         let map = make_map(&[("^", &[1]), ("_", &[0]), ("$", &[2]), ("a", &[15])]);
         let encoder = PiperEncoder::new(map, UnknownTokenMode::Strict).unwrap();
@@ -415,15 +523,12 @@ mod tests {
         let encoder = PiperEncoder::new(map, UnknownTokenMode::Skip).unwrap();
         let tokens: Vec<String> = vec!["a", "Z"].into_iter().map(String::from).collect();
         let ids = encoder.encode(&tokens).unwrap();
-        // Skip mode pins the *observed* shape so any silent change (e.g.
-        // dropping the pad slot for the skipped token, or accidentally
-        // injecting a stray placeholder for 'Z') is caught.
-        // Current behavior: the unknown 'Z' is replaced with a pad ID rather
-        // than fully removed, yielding `^ _ <a> _ <pad> _ $`.
+        // The unknown 'Z' is dropped with no PAD, as the training side
+        // drops a symbol missing from the map (Issue #1069): `^ _ <a> _ $`.
         assert_eq!(
             ids,
-            vec![1, 0, 15, 0, 0, 2],
-            "Skip mode encoder layout drifted; expected ^_<a>_<pad>_$"
+            vec![1, 0, 15, 0, 2],
+            "Skip mode encoder layout drifted; expected ^_<a>_$"
         );
         // The unknown token must NOT inherit any "real" ID from the map.
         assert!(

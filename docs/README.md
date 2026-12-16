@@ -38,6 +38,7 @@ Linux ARM64 の glibc 2.31 互換修正は **v2.0.2** に収録されていま�
 
 ## Features
 
+- [Custom dictionary](features/custom-dictionary.md) — 読みの置換辞書 (JSON v1/v2・TSV)、単語境界の規則
 - [Phoneme input](features/phoneme-input.md) — IPA / PUA / 直接音素指定
 - [Phoneme timing](features/phoneme-timing.md) — JSON/TSV/SRT 出力 (リップシンク・字幕)
 - [WebUI](features/webui.md) — Gradio ベース UI

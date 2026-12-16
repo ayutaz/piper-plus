@@ -65,3 +65,29 @@ def test_audio_mos_allowlist_entry_is_removed():
         entry.get("workflow") == "audio-mos-proxy.yml"
         for entry in data.get("entry", [])
     )
+
+
+def test_pinned_hashes_are_whole_and_match_the_manifest():
+    # A truncated hash (the provenance config_sha256 once lost "f20") is a
+    # hex run that is not 64 characters long, or a 64-character one that is
+    # not the manifest value.
+    import re
+
+    text = WORKFLOW.read_text(encoding="utf-8")
+    manifest = tomllib.loads(
+        (ROOT / "docs/spec/model-sha256-manifest.toml").read_text(encoding="utf-8")
+    )
+    manifest_hashes = {
+        artifact["sha256"]
+        for model in manifest.get("models", [])
+        for artifact in model.get("artifacts", [])
+        if "sha256" in artifact
+    }
+    whisper_model_sha = "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898"
+    runs = re.findall(r"(?<![0-9a-f])[0-9a-f]{41,}(?![0-9a-f])", text)
+    assert runs
+    for run in runs:
+        assert len(run) == 64, f"hash is not 64 hex characters: {run}"
+        assert run == whisper_model_sha or run in manifest_hashes, (
+            f"hash is not in docs/spec/model-sha256-manifest.toml: {run}"
+        )

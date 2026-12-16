@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // TextDictionary performs text-level word substitution before phonemization.
@@ -83,10 +84,14 @@ func LoadTextDictJSON(path string) (*TextDictionary, error) {
 		// Try parsing as object first (v2.0), then as string (v1.0).
 		var objEntry struct {
 			Pronunciation string `json:"pronunciation"`
-			Priority      int    `json:"priority"`
+			Priority      *int   `json:"priority"`
 		}
 		if err := json.Unmarshal(valRaw, &objEntry); err == nil && objEntry.Pronunciation != "" {
-			td.addEntry(word, objEntry.Pronunciation, objEntry.Priority)
+			priority := 5 // default priority when a v2.0 object omits it
+			if objEntry.Priority != nil {
+				priority = *objEntry.Priority
+			}
+			td.addEntry(word, objEntry.Pronunciation, priority)
 			continue
 		}
 
@@ -176,9 +181,9 @@ func isMixedCase(word string) bool {
 //  1. Case-sensitive entries first (longest word first)
 //  2. Case-insensitive entries (longest word first)
 //
-// For ASCII words, word boundary checks prevent matching inside other words
-// (e.g., "API" won't match inside "RAPID"). For Japanese/CJK text, no word
-// boundaries are applied.
+// For ASCII-only words, boundary checks prevent matching inside other words
+// (e.g., "API" won't match inside "RAPID"). Words with any non-ASCII character
+// (Japanese/CJK) are replaced without boundary checks.
 func (td *TextDictionary) ApplyToText(text string) string {
 	if text == "" {
 		return ""
@@ -201,15 +206,21 @@ func (td *TextDictionary) ApplyToText(text string) string {
 	return text
 }
 
-// replaceWordBounded replaces all occurrences of word in text with replacement,
-// respecting word boundaries for ASCII words. For words starting with non-ASCII
-// characters (Japanese/CJK), no boundary check is applied.
+// replaceWordBounded replaces all occurrences of word in text with replacement.
+// A word made only of ASCII characters is replaced only where the characters
+// right before and after it are not ASCII letters or digits. A word with any
+// non-ASCII character (Japanese/CJK, e.g. "APIキー") is replaced anywhere.
 //
-// Go's RE2 engine does not support lookahead/lookbehind, so boundary checking
-// is done manually using FindAllStringIndex and rune-level inspection.
+// Go's RE2 engine does not support lookahead/lookbehind, so the boundary is
+// checked by hand. A match rejected by the boundary check does not consume
+// its text: the search resumes one character after the rejected match's
+// start, so the result is the same as Python's
+// (?<![a-zA-Z0-9])word(?![a-zA-Z0-9]) with re.sub.
 func replaceWordBounded(text, word, replacement string, caseInsensitive bool) string {
-	escaped := regexp.QuoteMeta(word)
-	pat := escaped
+	if word == "" {
+		return text
+	}
+	pat := regexp.QuoteMeta(word)
 	if caseInsensitive {
 		pat = "(?i)" + pat
 	}
@@ -218,53 +229,57 @@ func replaceWordBounded(text, word, replacement string, caseInsensitive bool) st
 		return text
 	}
 
-	matches := re.FindAllStringIndex(text, -1)
-	if len(matches) == 0 {
-		return text
-	}
-
-	// Determine if this is a non-ASCII word (no boundary check needed).
-	wordRunes := []rune(word)
-	isNonASCII := len(wordRunes) > 0 && wordRunes[0] > 0x7F
-
-	// Build byte-to-rune index for boundary checking.
-	runes := []rune(text)
-	byteToRune := make([]int, len(text)+1)
-	bi := 0
-	for ri, r := range runes {
-		byteToRune[bi] = ri
-		bi += len(string(r))
-	}
-	byteToRune[len(text)] = len(runes)
+	checkBoundary := isASCIIOnly(word)
 
 	var sb strings.Builder
 	lastEnd := 0
-	for _, m := range matches {
-		startByte, endByte := m[0], m[1]
+	pos := 0
+	for pos <= len(text) {
+		loc := re.FindStringIndex(text[pos:])
+		if loc == nil {
+			break
+		}
+		start, end := pos+loc[0], pos+loc[1]
 
 		boundaryOK := true
-		if !isNonASCII {
-			startRune := byteToRune[startByte]
-			endRune := byteToRune[endByte]
-
-			// Check left boundary: preceding char must not be alphanumeric.
-			if startRune > 0 && isASCIIWordChar(runes[startRune-1]) {
+		if checkBoundary {
+			if r, _ := utf8.DecodeLastRuneInString(text[:start]); start > 0 && isASCIIWordChar(r) {
 				boundaryOK = false
 			}
-			// Check right boundary: following char must not be alphanumeric.
-			if endRune < len(runes) && isASCIIWordChar(runes[endRune]) {
+			if r, _ := utf8.DecodeRuneInString(text[end:]); end < len(text) && isASCIIWordChar(r) {
 				boundaryOK = false
 			}
 		}
 
-		if boundaryOK {
-			sb.WriteString(text[lastEnd:startByte])
+		if boundaryOK && end > start {
+			sb.WriteString(text[lastEnd:start])
 			sb.WriteString(replacement)
-			lastEnd = endByte
+			lastEnd = end
+			pos = end
+			continue
 		}
+		// Rejected (or empty) match: retry from the next character.
+		if start >= len(text) {
+			break
+		}
+		_, size := utf8.DecodeRuneInString(text[start:])
+		pos = start + size
+	}
+	if lastEnd == 0 && sb.Len() == 0 {
+		return text
 	}
 	sb.WriteString(text[lastEnd:])
 	return sb.String()
+}
+
+// isASCIIOnly reports whether every character of s is ASCII (code point <= 127).
+func isASCIIOnly(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] > 0x7F {
+			return false
+		}
+	}
+	return true
 }
 
 // isASCIIWordChar returns true if r is an ASCII letter or digit.

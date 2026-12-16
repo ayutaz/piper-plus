@@ -50,7 +50,8 @@ describe('Encoder droppedSymbols', () => {
         const encoder = new Encoder(MINIMAL_MAP);
         const result = encoder.encode(['a', 'Z', ' ', 'k', 'Z']);
         assert.deepEqual(result.droppedSymbols, ['Z', ' ']);
-        assert.deepEqual(result.phonemeIds, [1, 3, 0, 0, 0, 4, 0, 0, 2]);
+        // Dropped tokens leave no ID and no PAD, as in the training layout.
+        assert.deepEqual(result.phonemeIds, [1, 0, 3, 0, 4, 0, 2]);
     });
 
     it('is empty when every token is mapped', () => {

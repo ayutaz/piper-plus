@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The `ko` and `all` extras declare `python-mecab-ko>=1.3.7,<2` for Linux
+  and macOS with Python < 3.13, the platforms it has wheels for. g2pk2 no
+  longer runs `pip install` for a missing mecab backend: `KoreanPhonemizer`
+  raises `ImportError` first (#1077).
+
 ## [0.4.0] - 2026-11-13
 
 ### Added

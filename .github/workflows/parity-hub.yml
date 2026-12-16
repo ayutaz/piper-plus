@@ -40,6 +40,7 @@ on:
       - 'tests/fixtures/ssml/**'
       - 'tests/fixtures/text_splitter/**'
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
+      - 'tests/fixtures/dictionary/**'
       # cli-flag-parity runtime sources
       - 'src/python_run/piper_plus/__main__.py'
       - 'src/python/piper_train/infer_onnx.py'
@@ -98,6 +99,14 @@ on:
       - 'src/go/phonemize/english_normalize_test.go'
       - 'src/csharp/PiperPlus.Core.Tests/EnglishNormalizeTests.cs'
       - 'src/wasm/g2p/test/test-english-normalize.js'
+      - 'src/python/g2p/piper_plus_g2p/custom_dict.py'
+      - 'scripts/regenerate_custom_dict_fixture.py'
+      - 'tests/scripts/test_regenerate_custom_dict_fixture.py'
+      - 'src/python/g2p/tests/test_custom_dict_contract.py'
+      - 'src/rust/piper-plus-g2p/tests/custom_dict_contract.rs'
+      - 'src/go/phonemize/custom_dict_contract_test.go'
+      - 'src/csharp/PiperPlus.Core.Tests/CustomDictionaryContractTests.cs'
+      - 'src/cpp/tests/test_custom_dictionary_contract.cpp'
       - '.github/workflows/parity-hub.yml'
   push:
     branches: [dev, main]
@@ -161,6 +170,12 @@ jobs:
             scripts: |
               pip install pytest
               python -m pytest tests/scripts/test_build_english_normalize_fixture.py -q -o addopts=
+          - id: custom-dict
+            description: Every custom dictionary runtime reads the shared apply fixture
+            scripts: |
+              python scripts/regenerate_custom_dict_fixture.py --check
+              pip install pytest
+              python -m pytest tests/scripts/test_regenerate_custom_dict_fixture.py -q -o addopts=
           - id: voice-catalog
             description: 5 runtime catalogs and the usage-notice mirrors honour canonical vector
             scripts: |

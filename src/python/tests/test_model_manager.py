@@ -18,15 +18,14 @@ from piper_train.model_manager import (
 
 pytestmark = pytest.mark.unit
 
+_CANONICAL_VECTORS = json.loads(
+    (
+        Path(__file__).resolve().parents[3] / "test" / "model_resolution_vectors.json"
+    ).read_text(encoding="utf-8")
+)
 _CANONICAL_CATALOG = {
     key: entry
-    for key, entry in json.loads(
-        (
-            Path(__file__).resolve().parents[3]
-            / "test"
-            / "model_resolution_vectors.json"
-        ).read_text(encoding="utf-8")
-    )["voice_catalog"].items()
+    for key, entry in _CANONICAL_VECTORS["voice_catalog"].items()
     if not key.startswith("_")
 }
 _TRAINING_CATALOG_KEYS = ("ja_JP-tsukuyomi-chan-medium", "ja_JP-css10-6lang-medium")
@@ -89,6 +88,13 @@ class TestGetDefaultModelDir:
     def test_env_override(self):
         with patch.dict(os.environ, {"PIPER_PLUS_MODEL_DIR": "/custom/path"}):
             assert get_default_model_dir() == "/custom/path"
+
+    def test_canonical_env_override_is_the_one_read(self):
+        # The env name in test/model_resolution_vectors.json is the one this
+        # runtime reads; a stale name (PIPER_MODEL_DIR) fails here.
+        env_name = _CANONICAL_VECTORS["cache_directory"]["env_override"]
+        with patch.dict(os.environ, {env_name: "/canonical/path"}):
+            assert get_default_model_dir() == "/canonical/path"
 
     def test_contains_piper(self):
         with patch.dict(os.environ, {}, clear=False):

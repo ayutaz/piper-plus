@@ -180,7 +180,10 @@ jobs:
         with:
           name: bundle-gate-libpiper_plus-${{ matrix.abi }}
           path: so-out/libpiper_plus.so
-          retention-days: 1
+          # Read by a later job of the same run: keep it for the handoff minimum
+          # (docs/spec/artifact-retention-contract.toml [handoff], Issue #1223).
+          # "Re-run failed jobs" does not rebuild it, so 1 day broke re-runs.
+          retention-days: 7
 
   bundle-size:
     name: Measure + compare bundle sizes
@@ -247,10 +250,17 @@ jobs:
       # (`abiFilters`) must be present or AGP's externalNativeBuild fails
       # the first ABI to configure.
       - name: Download Android shared libs (3 ABIs)
+        id: download-shared-libs
         uses: actions/download-artifact@v8.0.2
         with:
           pattern: bundle-gate-libpiper_plus-*
           path: android-shared-libs/
+
+      - name: Explain unavailable handoff artifact
+        if: failure() && steps.download-shared-libs.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::error title=Handoff artifact unavailable::The artifact downloaded above is uploaded by an earlier job of this workflow run and has most likely expired (retention-days: 7). 'Re-run failed jobs' does not re-run that job, so the artifact cannot come back; use 'Re-run all jobs' instead. See https://github.com/ayutaz/piper-plus/blob/dev/docs/ci/artifact-retention.md (Issue #1223)."
 
       - name: Place libpiper_plus.so into jniLibs
         run: |
@@ -259,7 +269,7 @@ jobs:
             SRC="android-shared-libs/bundle-gate-libpiper_plus-${abi}/libpiper_plus.so"
             DST_DIR="android/piper-plus-g2p/src/main/jniLibs/${abi}"
             if [ ! -f "${SRC}" ]; then
-              echo "::error::expected artifact missing: ${SRC}"
+              echo "::error::expected artifact missing: ${SRC}. It comes from the build-android-shared-libs job of this run; if it expired, use 'Re-run all jobs' (https://github.com/ayutaz/piper-plus/blob/dev/docs/ci/artifact-retention.md, Issue #1223)"
               exit 1
             fi
             mkdir -p "${DST_DIR}"

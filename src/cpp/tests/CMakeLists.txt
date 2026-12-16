@@ -57,6 +57,7 @@ set(TEST_SOURCES
     test_question_markers.cpp
     test_model_speaker_detection.cpp
     test_custom_dictionary.cpp
+    test_custom_dictionary_contract.cpp
     test_text_input.cpp
     test_model_manager.cpp
     test_download_utils.cpp
@@ -68,6 +69,7 @@ set(TEST_SOURCES
     test_g2p_parallelism.cpp
     test_speaker_encoder_golden.cpp
     test_voice_cloning_cli.cpp
+    test_phoneme_silence_cli.cpp
     test_speaker_embedding.cpp
     test_channels_convention.cpp
     test_output_name.cpp
@@ -251,6 +253,15 @@ foreach(test_source ${TEST_SOURCES})
         )
     endif()
 
+    if(${test_name} STREQUAL "test_phoneme_silence_cli")
+        target_include_directories(${test_name} PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+        )
+        target_compile_definitions(${test_name} PRIVATE
+            PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+        )
+    endif()
+
     # Issue #383 Phase 1: parallelism helper test needs src/cpp on include path.
     if(${test_name} STREQUAL "test_g2p_parallelism")
         target_include_directories(${test_name} PRIVATE
@@ -258,8 +269,10 @@ foreach(test_source ${TEST_SOURCES})
         )
     endif()
 
-    # Link additional dependencies for custom dictionary test
-    if(${test_name} STREQUAL "test_custom_dictionary")
+    # Link additional dependencies for custom dictionary tests
+    # (test_custom_dictionary_contract reads tests/fixtures/dictionary/apply_cases.json)
+    if(${test_name} STREQUAL "test_custom_dictionary" OR
+       ${test_name} STREQUAL "test_custom_dictionary_contract")
         target_sources(${test_name} PRIVATE
             ../custom_dictionary.cpp
         )

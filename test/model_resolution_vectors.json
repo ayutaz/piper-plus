@@ -224,7 +224,7 @@
     "4. Raise error"
   ],
   "cache_directory": {
-    "env_override": "PIPER_MODEL_DIR",
+    "env_override": "PIPER_PLUS_MODEL_DIR",
     "platform_defaults": {
       "linux": "$XDG_DATA_HOME/piper-plus/models or ~/.local/share/piper-plus/models",
       "macos": "~/Library/Application Support/piper-plus/models",

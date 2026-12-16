@@ -46,6 +46,27 @@ SWIFT_PUA = REPO_ROOT / "Sources/PiperPlusG2P/PUAMap.swift"
 CPP_PUA = REPO_ROOT / "src/cpp/phoneme_parser.cpp"
 
 
+# Runtimes whose table is pua.json itself, read at import time. Only these may
+# parse to 0 entries; for every other runtime 0 entries means the parser no
+# longer understands the file, which must fail rather than skip (#1047).
+DYNAMIC_RUNTIMES = frozenset({"Python G2P (pua.py)"})
+
+
+def _rel(path: Path) -> str:
+    """Return ``path`` relative to the repository root when it is inside it."""
+    try:
+        return str(path.relative_to(REPO_ROOT))
+    except ValueError:
+        return str(path)
+
+
+def _read_table(path: Path) -> str:
+    """Read a runtime table, stopping the gate with a message if it is missing."""
+    if not path.is_file():
+        raise SystemExit(f"PUA table not found: {_rel(path)}")
+    return path.read_text(encoding="utf-8")
+
+
 def load_canonical() -> tuple[int, dict[str, int]]:
     """Return (compat_version, {token: codepoint_int})."""
     data = json.loads(CANONICAL.read_text(encoding="utf-8"))
@@ -93,7 +114,7 @@ _decode_python_string_literal = _decode_string_literal
 
 def parse_python_runtime() -> tuple[int | None, dict[str, int]]:
     """Parse FIXED_PUA_MAPPING from token_mapper.py."""
-    text = PYTHON_RUNTIME.read_text(encoding="utf-8")
+    text = _read_table(PYTHON_RUNTIME)
     # match `"token": 0xE000,` or `"token": 0xE000  # comment`
     pattern = re.compile(
         r'^\s*"((?:[^"\\]|\\.)+)":\s*0x([0-9A-Fa-f]+)\s*,', re.MULTILINE
@@ -110,7 +131,7 @@ def parse_python_runtime() -> tuple[int | None, dict[str, int]]:
 
 def parse_python_g2p() -> tuple[int | None, dict[str, int]]:
     """pua.py loads pua.json at import time, so we read PUA_COMPAT_VERSION only."""
-    text = PYTHON_G2P_PUA.read_text(encoding="utf-8")
+    text = _read_table(PYTHON_G2P_PUA)
     m = re.search(r"PUA_COMPAT_VERSION\s*:\s*int\s*=\s*(\d+)", text)
     version = int(m.group(1)) if m else None
     return version, {}  # mapping is loaded dynamically; canonical equals itself
@@ -118,7 +139,7 @@ def parse_python_g2p() -> tuple[int | None, dict[str, int]]:
 
 def parse_rust() -> tuple[int | None, dict[str, int]]:
     """Parse FIXED_PUA_MAP from token_map.rs."""
-    text = RUST_TOKEN_MAP.read_text(encoding="utf-8")
+    text = _read_table(RUST_TOKEN_MAP)
     m = re.search(
         r"PUA_COMPAT_VERSION\s*:\s*u32\s*=\s*(\d+)", text
     )
@@ -139,7 +160,7 @@ def parse_rust() -> tuple[int | None, dict[str, int]]:
 
 def parse_go() -> tuple[int | None, dict[str, int]]:
     """Parse fixedPUA from pua.go."""
-    text = GO_PUA.read_text(encoding="utf-8")
+    text = _read_table(GO_PUA)
     # Tokens look like:  "a:":       0xE000,  or  "ɛ̃":       0xE056,
     pattern = re.compile(
         r'^\s*"((?:[^"\\]|\\.)+)"\s*:\s*0x([0-9A-Fa-f]+)\s*,', re.MULTILINE
@@ -153,36 +174,54 @@ def parse_go() -> tuple[int | None, dict[str, int]]:
     return None, mapping
 
 
+# A PUA_MAP entry: the key is a bare identifier (`cl`), a double-quoted string
+# (`"a:"`, `"t\u0283"`) or a single-quoted string (`'a:'`); the value is a
+# double- or single-quoted string (`"\uE000"`). One entry per line, as written
+# in pua-map.js; an entry the pattern misses is reported as MISSING.
+_JS_ENTRY_RE = re.compile(
+    r"""^\s*(?:"((?:[^"\\]|\\.)+)"|'((?:[^'\\]|\\.)+)'|([A-Za-z_$][\w$]*))"""
+    r"""\s*:\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')""",
+    re.MULTILINE,
+)
+
+
 def parse_js() -> tuple[int | None, dict[str, int]]:
-    """Parse PUA_MAP from pua-map.js."""
-    text = JS_PUA.read_text(encoding="utf-8")
+    """Parse PUA_MAP from pua-map.js.
+
+    Both quote styles are accepted. A missing PUA_MAP block, a key listed twice
+    or a value that is not exactly one character stops the gate: each would
+    otherwise hide a drift from the comparison (#1047).
+    """
+    text = _read_table(JS_PUA)
     m = re.search(r"PUA_COMPAT_VERSION\s*=\s*(\d+)", text)
     version = int(m.group(1)) if m else None
 
     # Match keys/values inside the export const PUA_MAP = { ... }; block.
     body_match = re.search(r"export const PUA_MAP\s*=\s*\{(.*?)\};", text, re.DOTALL)
     if not body_match:
-        return version, {}
+        raise SystemExit(f"export const PUA_MAP not found in {_rel(JS_PUA)}")
     body = body_match.group(1)
 
-    pattern = re.compile(
-        r"^\s*'((?:[^'\\]|\\.)+)'\s*:\s*'((?:[^'\\]|\\.)+)'", re.MULTILINE
-    )
     mapping: dict[str, int] = {}
-    for m2 in pattern.finditer(body):
-        token = _decode_string_literal(m2.group(1))
-        value = _decode_string_literal(m2.group(2))
-        if not value:
-            continue
-        codepoint = ord(value[0])
-        if 0xE000 <= codepoint <= 0xF8FF:
-            mapping[token] = codepoint
+    for m2 in _JS_ENTRY_RE.finditer(body):
+        raw_key = next(g for g in m2.group(1, 2, 3) if g is not None)
+        raw_value = m2.group(4) if m2.group(4) is not None else m2.group(5)
+        token = _decode_string_literal(raw_key)
+        value = _decode_string_literal(raw_value)
+        if token in mapping:
+            raise SystemExit(f"JavaScript PUA_MAP lists {token!r} twice ({_rel(JS_PUA)})")
+        if len(value) != 1:
+            raise SystemExit(
+                f"JavaScript PUA_MAP value for {token!r} is {value!r}, "
+                f"expected one character ({_rel(JS_PUA)})"
+            )
+        mapping[token] = ord(value)
     return version, mapping
 
 
 def parse_csharp() -> tuple[int | None, dict[str, int]]:
     """Parse TokenToChar from OpenJTalkToPiperMapping.cs."""
-    text = CSHARP_PUA.read_text(encoding="utf-8")
+    text = _read_table(CSHARP_PUA)
     pattern = re.compile(
         r'\["((?:[^"\\]|\\.)+)"\]\s*=\s*\'((?:[^\'\\]|\\.)+)\'', re.MULTILINE
     )
@@ -204,7 +243,7 @@ def parse_swift() -> tuple[int | None, dict[str, int]]:
     Swift tuple syntax `("a:", 0xE000)` matches the Rust syntax exactly,
     so we reuse the same regex + the Rust escape handler (`\\u{XXXX}`).
     """
-    text = SWIFT_PUA.read_text(encoding="utf-8")
+    text = _read_table(SWIFT_PUA)
 
     # `public static let compatVersion: UInt32 = 2`
     m = re.search(r"compatVersion\s*:\s*UInt32\s*=\s*(\d+)", text)
@@ -229,12 +268,12 @@ def parse_cpp() -> tuple[int | None, dict[str, int]]:
     body of the kPuaTokenTable initializer is read. A missing table is an
     error, not an empty mapping: an empty mapping would skip the comparison.
     """
-    text = CPP_PUA.read_text(encoding="utf-8")
+    text = _read_table(CPP_PUA)
     body_match = re.search(
         r"kPuaTokenTable\s*=\s*\{(.*?)\n\};", text, re.DOTALL
     )
     if not body_match:
-        raise SystemExit(f"kPuaTokenTable not found in {CPP_PUA.relative_to(REPO_ROOT)}")
+        raise SystemExit(f"kPuaTokenTable not found in {_rel(CPP_PUA)}")
     pattern = re.compile(
         r'\{\s*"((?:[^"\\]|\\.)+)"\s*,\s*0x([0-9A-Fa-f]+)\s*\}', re.MULTILINE
     )
@@ -324,10 +363,15 @@ def main(argv: list[str] | None = None) -> int:
                 f"  [{name}] PUA_COMPAT_VERSION={version} != canonical={canonical_version}"
             )
 
-        # Python G2P loads pua.json dynamically -- skip mapping comparison
-        if not mapping:
+        if name in DYNAMIC_RUNTIMES:
+            # Python G2P loads pua.json dynamically -- nothing to compare.
             if args.verbose:
-                print(f"  (skipping mapping comparison -- runtime loads pua.json dynamically)")
+                print("  (skipping mapping comparison -- runtime loads pua.json dynamically)")
+            continue
+        if not mapping:
+            all_errors.append(
+                f"  [{name}] parsed 0 entries -- the table could not be read"
+            )
             continue
 
         errors = compare(canonical_map, mapping, name)

@@ -264,6 +264,16 @@ repos:
         files: ^(src/python/g2p/piper_plus_g2p/_vendor/g2p_en/.*|tests/fixtures/g2p/english_normalize_cases\.json|scripts/build_english_normalize_fixture\.py|src/cpp/tests/test_english_normalize\.cpp|src/rust/piper-plus-g2p/tests/english_normalize\.rs|src/go/phonemize/english_normalize_test\.go|src/csharp/PiperPlus\.Core\.Tests/EnglishNormalizeTests\.cs|src/wasm/g2p/test/test-english-normalize\.js)$
         pass_filenames: false
 
+      - id: custom-dict-fixture-drift
+        name: Custom dictionary fixture in sync with Python CustomDictionary
+        # The Python, Rust, Go, C# and C++ custom dictionaries are tested
+        # against this fixture (#1085); it must follow the Python rules, and
+        # each runtime's test must keep reading it.
+        entry: uv run --no-sync python scripts/regenerate_custom_dict_fixture.py --check
+        language: system
+        files: ^(src/python/g2p/piper_plus_g2p/custom_dict\.py|tests/fixtures/dictionary/apply_cases\.json|scripts/regenerate_custom_dict_fixture\.py|src/python/g2p/tests/test_custom_dict_contract\.py|src/rust/piper-plus-g2p/tests/custom_dict_contract\.rs|src/go/phonemize/custom_dict_contract_test\.go|src/csharp/PiperPlus\.Core\.Tests/CustomDictionaryContractTests\.cs|src/cpp/tests/test_custom_dictionary_contract\.cpp)$
+        pass_filenames: false
+
       - id: cjk-punctuation-contract
         name: CJK punctuation contract, fixture and runtime tests agree
         # Every runtime reads the fixture built from the contract (#823); a
@@ -922,12 +932,13 @@ repos:
 
       # Mirror of the ort-version-sync steps of .github/workflows/lint-gates.yml. Same Dependabot
       # drift pattern as ruff (cmake source-of-truth + 7 workflow + 5
-      # workspace consumers). `check_ort_versions.py` is pure Python / IO.
+      # workspace consumers), plus the 5 sites of the Go ORT shared library
+      # (Issue #1133). `check_ort_versions.py` is pure Python / IO.
       - id: ort-version-sync
         name: ONNX Runtime version pin synchronization (cmake + workflows + workspace)
         entry: uv run --no-sync python scripts/check_ort_versions.py
         language: system
-        files: ^(cmake/(OnnxRuntime|find_onnxruntime_windows)\.cmake|scripts/(test_)?check_ort_versions\.py|scripts/(build_ort_armv7|install_onnxruntime_nuget)\.sh|\.github/workflows/(lint-gates|release-shared-lib|android-build|release-kotlin-g2p|kotlin-g2p-ci|build-piper|_build-test-cpp|bundle-size-gate|cpp-abi-check|multi-runtime-rtf)\.yml|docker/cpp-dev/Dockerfile|src/python/pyproject\.toml|src/python_run/(requirements(_gpu)?\.txt|setup\.py|pyproject\.toml)|src/csharp/.*\.csproj|src/go/go\.mod|src/wasm/openjtalk-web/package\.json|docs/reference/ort\-versions\.md|src/rust/piper\-core/Cargo\.toml)$
+        files: ^(cmake/(OnnxRuntime|find_onnxruntime_windows)\.cmake|scripts/(test_)?check_ort_versions\.py|scripts/(build_ort_armv7|install_onnxruntime_nuget)\.sh|\.github/workflows/(lint-gates|release-shared-lib|android-build|release-kotlin-g2p|kotlin-g2p-ci|build-piper|_build-test-cpp|bundle-size-gate|cpp-abi-check|multi-runtime-rtf|go-ci|runtime-parity-deep|public-base-runtime)\.yml|(docker/cpp-dev|src/go/docker)/Dockerfile|src/python/pyproject\.toml|src/python_run/(requirements(_gpu)?\.txt|setup\.py|pyproject\.toml)|src/csharp/.*\.csproj|src/go/go\.mod|src/wasm/openjtalk-web/package\.json|docs/reference/ort\-versions\.md|src/rust/piper\-core/Cargo\.toml)$
         pass_filenames: false
 
       # Mirror of .github/workflows/parity-hub.yml (voice-catalog matrix
@@ -985,7 +996,7 @@ repos:
         name: CLI flag hyphen-form parity (5 runtimes vs contract toml)
         entry: uv run --no-sync python scripts/check_cli_flag_parity.py
         language: system
-        files: ^(docs/spec/cli-flag-contract\.toml|src/python_run/piper_plus/__main__\.py|src/python/piper_train/infer_onnx\.py|src/rust/piper-cli/src/main\.rs|src/go/cmd/piper-plus/main\.go|src/csharp/PiperPlus\.Cli/Program\.cs|src/cpp/main\.cpp|scripts/check_cli_flag_parity\.py)$
+        files: ^(docs/spec/cli-flag-contract\.toml|tests/fixtures/cli/phoneme_silence_args\.json|tests/scripts/test_check_cli_flag_parity\.py|src/python_run/piper_plus/__main__\.py|src/python/piper_train/infer_onnx\.py|src/rust/piper-cli/src/main\.rs|src/go/cmd/piper-plus/main\.go|src/csharp/PiperPlus\.Cli/Program\.cs|src/cpp/main\.cpp|scripts/check_cli_flag_parity\.py)$
         pass_filenames: false
 
       # Mirror of .github/workflows/parity-hub.yml (language-id-map
@@ -1081,7 +1092,7 @@ repos:
         name: version manifest sync (10 polyglot manifests)
         entry: uv run --no-sync python scripts/check_version_manifest_sync.py
         language: system
-        files: ^(VERSION|src/python/piper_train/VERSION|pyproject\.toml|src/python(_run)?/pyproject\.toml|src/rust/Cargo\.toml|src/csharp/PiperPlus\.(Core|Cli)/PiperPlus\.(Core|Cli)\.csproj|src/wasm/(g2p|openjtalk-web)/package\.json|Package\.swift|android/gradle\.properties|docs/spec/release-versions\.toml|scripts/check_version_manifest_sync\.py)$
+        files: ^(VERSION|src/python/piper_train/VERSION|pyproject\.toml|src/python(_run|/g2p)?/pyproject\.toml|src/rust/Cargo\.toml|src/csharp/PiperPlus\.(Core|Cli)/PiperPlus\.(Core|Cli)\.csproj|src/wasm/(g2p|openjtalk-web)/package\.json|Package\.swift|android/gradle\.properties|docs/spec/release-versions\.toml|scripts/check_version_manifest_sync\.py)$
         pass_filenames: false
 
       # Language list 3-way parity (WebUI / CLI / FastAPI test fixture).

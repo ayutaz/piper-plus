@@ -691,9 +691,12 @@ jobs:
           POM="piper-plus-g2p-android-${VER}.pom"
 
           mkdir -p /tmp/maven && cd /tmp/maven
+          # No fixed retry delay: curl then doubles its wait (1 s up to
+          # 10 min; a Retry-After header still wins) instead of re-hitting a
+          # Maven Central HTTP 429 every 10 s for 20 minutes (#1191, #1222).
           for FILE in "$AAR" "$POM" "${AAR}.asc" "${POM}.asc"; do
             HTTP=$(curl --fail --silent --show-error --location \
-              --retry 120 --retry-all-errors --retry-delay 10 \
+              --retry 120 --retry-all-errors \
               --retry-max-time 1200 --connect-timeout 10 --max-time 30 \
               -o "$FILE" -w "%{http_code}" "${BASE}/${FILE}")
             if [ "$HTTP" != "200" ]; then

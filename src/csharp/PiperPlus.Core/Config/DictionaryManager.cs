@@ -76,7 +76,7 @@ public static class DictionaryManager
         {
             Timeout = TimeSpan.FromMinutes(10),
         };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("PiperPlus/1.0");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd(HttpUserAgent.Value);
         return client;
     }
 

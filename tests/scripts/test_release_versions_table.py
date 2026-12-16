@@ -343,12 +343,20 @@ def test_real_repo_every_toml_manifest_is_in_the_table(real_report):
         assert rows[label]["status"] != "ERROR", rows[label]
 
 
-def test_real_repo_g2p_pyproject_is_uncovered(real_report):
-    uncovered = _uncovered(real_report)
-    assert "src/python/g2p/pyproject.toml" in uncovered
-    row = uncovered["src/python/g2p/pyproject.toml"]
-    assert row["package"] == "piper-plus-g2p"
-    assert row["actual"]
+def test_real_repo_python_sub_packages_are_covered(real_report):
+    # Issue #1083: piper-train and the Python piper-plus-g2p are in the toml,
+    # read with the gate's nested-VERSION and static-pyproject rules.
+    rows = {row["manifest"]: row for row in real_report["covered"]}
+    for manifest, package in (
+        ("src/python/g2p/pyproject.toml", "piper-plus-g2p"),
+        ("src/python/pyproject.toml", "piper-train"),
+        ("src/python/piper_train/VERSION", ""),
+    ):
+        assert manifest in rows
+        assert rows[manifest]["status"] == "OK", rows[manifest]
+        if package:
+            assert rows[manifest]["package"] == package
+    assert "src/python/g2p/pyproject.toml" not in _uncovered(real_report)
 
 
 def test_real_repo_markdown_names_every_toml_manifest():

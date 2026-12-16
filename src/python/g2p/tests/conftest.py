@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 
 
@@ -53,12 +55,40 @@ def _has_pypinyin():
 
 def _has_g2pk2():
     try:
-        from g2pk2 import G2p  # noqa: F401
+        from piper_plus_g2p.korean import phonemize_korean
 
-        G2p()("test")
+        phonemize_korean("가")
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+def _ko_extra_installs_backend():
+    """Whether the ``ko`` extra declares python-mecab-ko on this platform.
+
+    python-mecab-ko ships wheels for Linux / macOS up to Python 3.12, and on
+    Windows g2pk2 asks for the GPL-3.0 ``eunjeon``; see pyproject.toml.
+
+    On macOS the file system ignores case, so mecab-python3's ``MeCab/``
+    (from piper-train's train extra) lands in python-mecab-ko's ``mecab/``
+    and breaks ``from mecab import MeCab``. With both installed the backend
+    cannot load, so the Korean tests only run if it still works.
+    """
+    if sys.platform == "win32" or sys.version_info >= (3, 13):
+        return False
+    if sys.platform == "darwin" and _has_distribution("mecab-python3"):
+        return False
+    return True
+
+
+def _has_distribution(name):
+    from importlib.metadata import PackageNotFoundError, distribution
+
+    try:
+        distribution(name)
+    except PackageNotFoundError:
+        return False
+    return True
 
 
 requires_ja = pytest.mark.skipif(
@@ -66,7 +96,22 @@ requires_ja = pytest.mark.skipif(
 )
 requires_en = pytest.mark.skipif(not _has_g2p_en(), reason="g2p-en not installed")
 requires_zh = pytest.mark.skipif(not _has_pypinyin(), reason="pypinyin not installed")
-requires_ko = pytest.mark.skipif(not _has_g2pk2(), reason="g2pk2 not installed")
+
+
+def _ko_expected():
+    """Run the Korean tests: the backend is installed or must be (Issue #1077).
+
+    Where the ko extra installs the backend, a missing backend fails the
+    Korean tests instead of skipping them.
+    """
+    return _ko_extra_installs_backend() or _has_g2pk2()
+
+
+requires_ko = pytest.mark.skipif(
+    not _ko_expected(),
+    reason="the ko extra installs python-mecab-ko only on Linux / macOS "
+    "with Python < 3.13, and mecab-python3 shadows it on macOS",
+)
 
 
 def _has_piper_train():

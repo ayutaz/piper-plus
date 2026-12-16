@@ -24,7 +24,8 @@
  * `tests/fixtures/g2p/english_no_drop_words.json` and follow the same rule.
  *
  * Nothing is skipped: an empty comparison fails. Japanese needs the OpenJTalk
- * WASM and Korean is absent from the golden, so both are left out.
+ * WASM, and Korean lacks some of g2pk2's sound changes (see
+ * docs/design/g2p-golden-parity-across-runtimes-2026-10-23.md), so both are left out.
  *
  * Run: node --test test/test-g2p-golden-parity.js
  */
@@ -39,7 +40,7 @@ import { G2P } from "../src/index.js";
 
 const RUNTIME = "js-g2p";
 const LANGUAGES = ["en", "es", "fr", "pt", "sv", "zh"];
-const NOT_SPOKEN = new Set([" ", ".", ",", "!", "?", ";", ":", "'", '"', "-"]);
+const NOT_SPOKEN = new Set(["_", " ", ".", ",", "!", "?", ";", ":", "'", '"', "-"]);
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..", "..", "..");
@@ -128,22 +129,23 @@ function buildIdMap() {
 const ID_MAP = buildIdMap();
 
 /**
- * Read the tokens back from `BOS (ids PAD)* EOS`. A token the encoder could
- * not map shows as "∅".
+ * Read the tokens back from `BOS PAD (id PAD)* EOS`, the training layout
+ * (Issue #1069). Every symbol has one ID here, so each ID is one token. The
+ * pause `_` is PAD itself and gets no PAD after it, so a PAD that does not
+ * follow an ID is a pause. A token the encoder could not map leaves no ID.
  */
 function decodeIds(phonemeIds) {
   const tokens = [];
-  let current = "";
-  for (const id of phonemeIds.slice(1, -1)) {
-    if (id === 0) {
-      tokens.push(current || "∅");
-      current = "";
+  let afterId = false;
+  for (const id of phonemeIds.slice(2, -1)) {
+    if (id !== 0) {
+      tokens.push(ID_MAP.symbols.get(id) ?? `<${id}>`);
+      afterId = true;
+    } else if (afterId) {
+      afterId = false;
     } else {
-      current += ID_MAP.symbols.get(id) ?? `<${id}>`;
+      tokens.push("_");
     }
-  }
-  if (current) {
-    tokens.push(current);
   }
   return tokens;
 }
@@ -217,7 +219,7 @@ describe(`G2P golden parity: @piper-plus/g2p (runtime "${RUNTIME}")`, async () =
       } catch {
         tokens = [];
       }
-      const spoken = tokens.some((t) => !NOT_SPOKEN.has(t) && t !== "∅");
+      const spoken = tokens.some((t) => !NOT_SPOKEN.has(t));
       checked++;
       const listed = knownDrops.has(word);
       if (spoken && listed) {

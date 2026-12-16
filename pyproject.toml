@@ -111,14 +111,14 @@ train = [
 ]
 
 dev = [
-    "black==26.10.1",
+    "black==26.12.0",
     "flake8==6.1.0",
     "mypy>=1.20.2",
     "pylint==3.3.9",
     "ruff==0.15.15",
     "pytest>=9.1.1,<10",
     "pytest-cov==4.1.0",
-    "pytest-xdist==3.8.0",
+    "pytest-xdist==3.9.0",
     "pytest-timeout==2.4.0",
     "pytest-mock==3.17.0",
     "pytest-asyncio>=1.4.0",  # NEW: async FastAPI tests
@@ -137,7 +137,7 @@ dev = [
 test = [
     "pytest>=9.1.1,<10",
     "pytest-cov==4.1.0",
-    "pytest-xdist==3.8.0",
+    "pytest-xdist==3.9.0",
     "pytest-timeout==2.4.0",
     "pytest-mock==3.17.0",
     "pytest-asyncio>=1.4.0",  # NEW: async FastAPI tests
@@ -176,7 +176,7 @@ dev = [
     "ruff==0.15.15",
     "pytest>=9.1.1,<10",
     "pytest-timeout>=2.2.0",
-    "black==26.10.1",
+    "black==26.12.0",
     # Issue #527 / DR-002: inference extras の統一 floor (>=0.136.1) と揃える。
     "fastapi>=0.136.1",
     "httpx>=0.28.1",

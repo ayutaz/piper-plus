@@ -12,6 +12,8 @@ on:
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
       - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
       - 'tests/fixtures/phoneme_timing/**'
+      - 'tests/fixtures/dictionary/apply_cases.json'
+      - 'tests/fixtures/cli/phoneme_silence_args.json'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
       # Read by phonemize/golden_test.go and golden_ja_test.go.
@@ -34,6 +36,10 @@ on:
       - 'test/fixtures/speaker_encoder_golden.json'
       - 'test/fixtures/kaldi_fbank_golden.json'
       - 'test/fixtures/zs_campplus_golden.json'
+      # Read by zero_shot_test.go (zero-shot model + reference speaker) and by
+      # voice_catalog_test.go / voice_download_test.go (#1111).
+      - 'test/models/**'
+      - 'test/model_resolution_vectors.json'
       - '.github/actions/fetch-campplus/**'
       - '.github/workflows/go-ci.yml'
       # Skipped-test gate.
@@ -47,6 +53,8 @@ on:
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
       - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
       - 'tests/fixtures/phoneme_timing/**'
+      - 'tests/fixtures/dictionary/apply_cases.json'
+      - 'tests/fixtures/cli/phoneme_silence_args.json'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
       # Read by phonemize/golden_test.go and golden_ja_test.go.
@@ -69,6 +77,10 @@ on:
       - 'test/fixtures/speaker_encoder_golden.json'
       - 'test/fixtures/kaldi_fbank_golden.json'
       - 'test/fixtures/zs_campplus_golden.json'
+      # Read by zero_shot_test.go (zero-shot model + reference speaker) and by
+      # voice_catalog_test.go / voice_download_test.go (#1111).
+      - 'test/models/**'
+      - 'test/model_resolution_vectors.json'
       - '.github/actions/fetch-campplus/**'
       - 'scripts/check_test_skips.py'
       - 'docs/spec/test-skip-allowlist.toml'

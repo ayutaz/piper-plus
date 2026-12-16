@@ -122,7 +122,7 @@ Auto-download is disabled. Please download and install the dictionary manually.
 
 2. **Manual download**:
 
-   C++ and C# auto-download the dictionary from the `pyopenjtalk-plus` 0.4.1.post9 sdist and look for it in `<data_dir>/pyopenjtalk_plus-0.4.1.post9`. To install it by hand:
+   C++, C# and Rust auto-download the dictionary from the `pyopenjtalk-plus` 0.4.1.post9 sdist and look for it in `<data_dir>/pyopenjtalk_plus-0.4.1.post9`. To install it by hand:
 
    ```bash
    # Download and verify the sdist
@@ -139,7 +139,7 @@ Auto-download is disabled. Please download and install the dictionary manually.
      pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary
    ```
 
-   The Rust CLI still uses the r9y9 archive (`https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/open_jtalk_dic_utf_8-1.11.tar.gz`), extracted as `<data_dir>/open_jtalk_dic_utf_8-1.11`. C++, C#, Go and Rust also accept an extracted dictionary through `OPENJTALK_DICTIONARY_PATH`.
+   Before #1075, the Rust CLI used the r9y9 archive and the cache `<data_dir>/open_jtalk_dic_utf_8-1.11`; that cache is no longer read. C++, C#, Go and Rust also accept an extracted dictionary through `OPENJTALK_DICTIONARY_PATH`.
 
 3. **Check network**:
    - Verify internet connection

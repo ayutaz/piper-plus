@@ -632,3 +632,34 @@ func writeTempJSON(t *testing.T, content string) string {
 	}
 	return path
 }
+
+// A match rejected by the ASCII boundary check must not hide a later match
+// that overlaps it. Expected values come from the Python CustomDictionary
+// ((?<![a-zA-Z0-9])key(?![a-zA-Z0-9]) with re.sub).
+func TestApplyToText_RejectedMatchDoesNotHideOverlap(t *testing.T) {
+	tests := []struct {
+		key, text, want string
+	}{
+		{"a-a", "Xa-a-a", "Xa-R"},
+		{"a-a", "a-a-a", "R-a"},
+		{"a-a", "Xa-a-ab", "Xa-a-ab"},
+		{"a-a", "a-a a-a", "R R"},
+		{"aa", "aaa", "aaa"},
+		{"aa", "a aa", "a R"},
+		{"aa", "aa aa", "R R"},
+		{"c++", "C++C++", "C++R"},
+		{"c++", "xC++ C++", "xC++ R"},
+		{"APIキー", "myAPIキー", "myR"},
+		{"APIキー", "APIキーapi", "Rapi"},
+	}
+	for _, tc := range tests {
+		td := &TextDictionary{
+			entries:       make(map[string]textEntry),
+			caseSensitive: make(map[string]textEntry),
+		}
+		td.addEntry(tc.key, "R", 5)
+		if got := td.ApplyToText(tc.text); got != tc.want {
+			t.Errorf("key %q: ApplyToText(%q) = %q, want %q", tc.key, tc.text, got, tc.want)
+		}
+	}
+}

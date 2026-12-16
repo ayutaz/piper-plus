@@ -14,9 +14,9 @@ namespace PiperPlus.Core.Phonemize;
 /// <summary>
 /// Text pre-processing custom dictionary.
 /// <para>
-/// Loads dictionary files in either TSV or JSON format. Entries are applied
-/// in longest-match-first order so that longer keys take priority over
-/// shorter ones.
+/// Loads dictionary files in either TSV or JSON format. Case-sensitive keys
+/// are applied before case-insensitive keys, and within each group longer
+/// keys take priority over shorter ones (see <see cref="ApplyToText"/>).
 /// </para>
 /// <para>
 /// Mirrors the custom dictionary functionality in the Python
@@ -61,7 +61,18 @@ public sealed class CustomDictionary
 {
     private static ILogger logger = NullLogger.Instance;
 
-    private static readonly ConcurrentDictionary<string, Regex> _regexCache = new();
+    // Keyed by (dictionary key, case-sensitive flag). Only ASCII-only keys are
+    // compiled into a regex; keys with a non-ASCII character use plain
+    // substring replacement and never reach this cache.
+    private static readonly ConcurrentDictionary<(string Key, bool CaseSensitive), Regex> _regexCache = new();
+
+    // An ASCII-only key matches only when the characters before and after it
+    // are not ASCII letters or digits. "\b" is not used: .NET's Unicode \b
+    // treats Japanese as word characters (so "AIです" would not match) and
+    // finds no boundary after a key ending in a symbol (e.g. "C++ is").
+    // "(?-i:...)" keeps the boundary class ASCII-only under IgnoreCase.
+    private const string AsciiBoundaryBefore = "(?<!(?-i:[A-Za-z0-9]))";
+    private const string AsciiBoundaryAfter = "(?!(?-i:[A-Za-z0-9]))";
 
     /// <summary>
     /// Replace the default (no-op) logger used for dictionary load warnings.
@@ -74,10 +85,9 @@ public sealed class CustomDictionary
 
     private static Regex GetOrCreateRegex(string key, bool caseSensitive)
     {
-        string cacheKey = key + (caseSensitive ? "_cs" : "_ci");
-        return _regexCache.GetOrAdd(cacheKey, _ =>
+        return _regexCache.GetOrAdd((key, caseSensitive), _ =>
         {
-            var pattern = @"\b" + Regex.Escape(key) + @"\b";
+            var pattern = AsciiBoundaryBefore + Regex.Escape(key) + AsciiBoundaryAfter;
             RegexOptions options = RegexOptions.Compiled | RegexOptions.CultureInvariant;
             if (!caseSensitive)
             {
@@ -384,13 +394,25 @@ public sealed class CustomDictionary
     /// <summary>
     /// Apply all dictionary entries to <paramref name="text"/>.
     /// <para>
-    /// Entries are applied in longest-key-first order (longest match wins).
-    /// Mixed-case keys (e.g. "PyTorch") match case-sensitively; all-upper
-    /// or all-lower keys (e.g. "AI", "python") match case-insensitively.
-    /// ASCII-only keys use word-boundary matching (<c>\b</c>) to prevent
-    /// partial matches (e.g. "AI" does not match inside "AIDS").
-    /// Non-ASCII keys (Japanese, Chinese, etc.) use simple substring replacement.
+    /// Matches the Python canonical implementation and the shared fixture
+    /// <c>tests/fixtures/dictionary/apply_cases.json</c> (Issue #1085):
     /// </para>
+    /// <list type="bullet">
+    ///   <item>Mixed-case keys (e.g. "GitHub") match only their own spelling;
+    ///         all-upper or all-lower keys (e.g. "AI", "python") match in any case.</item>
+    ///   <item>All case-sensitive keys are applied first, then the
+    ///         case-insensitive keys; within each group the longer key (counted
+    ///         in Unicode code points) goes first.</item>
+    ///   <item>An ASCII-only key is replaced only when the characters before and
+    ///         after it are not ASCII letters or digits, so "AI" matches in
+    ///         "AIです" and "AI_model" but not in "RAID"; "C++" matches in
+    ///         "C++ is fast" but not in "C++17".</item>
+    ///   <item>A key with any non-ASCII character (e.g. "APIキー") is replaced
+    ///         wherever it occurs.</item>
+    ///   <item>The replacement text is inserted literally (no <c>$</c> substitution).</item>
+    ///   <item>Replacements are applied in sequence, so a later key may match
+    ///         the output of an earlier one.</item>
+    /// </list>
     /// </summary>
     /// <param name="text">Input text.</param>
     /// <returns>Text with all matching entries replaced.</returns>
@@ -408,8 +430,11 @@ public sealed class CustomDictionary
             {
                 if (_dirty || _sorted is null)
                 {
+                    // Case-sensitive group first, then case-insensitive; longest
+                    // key (in code points) first within each group.
                     _sorted = _entries
-                        .OrderByDescending(e => e.Key.Length)
+                        .OrderByDescending(e => e.IsCaseSensitive)
+                        .ThenByDescending(e => CodePointCount(e.Key))
                         .ThenBy(e => e.Key, StringComparer.Ordinal)
                         .ToList();
                     _dirty = false;
@@ -419,7 +444,7 @@ public sealed class CustomDictionary
 
         foreach (DictionaryEntry entry in _sorted)
         {
-            if (StartsWithAscii(entry.Key))
+            if (IsAsciiOnly(entry.Key))
             {
                 // Fast pre-check: skip regex if the key doesn't appear at all.
                 if (text.IndexOf(entry.Key, entry.IsCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase) < 0)
@@ -427,9 +452,12 @@ public sealed class CustomDictionary
                     continue;
                 }
 
-                // ASCII words: use \b word boundary to prevent partial matches.
+                // ASCII-only keys: replace only between non-alphanumeric ASCII
+                // boundaries. The evaluator inserts the value literally, so a
+                // '$' in the pronunciation is not treated as a group reference.
                 Regex regex = GetOrCreateRegex(entry.Key, entry.IsCaseSensitive);
-                text = regex.Replace(text, entry.Value);
+                string value = entry.Value;
+                text = regex.Replace(text, _ => value);
             }
             else
             {
@@ -479,14 +507,26 @@ public sealed class CustomDictionary
     }
 
     /// <summary>
-    /// Returns <c>true</c> when the first character of <paramref name="word"/>
-    /// is in the ASCII range (0-127), matching the C++ implementation.
-    /// Words starting with non-ASCII characters (Japanese, Chinese, etc.)
-    /// skip <c>\b</c> word-boundary matching because regex word boundaries
-    /// do not work reliably with multi-byte characters.
+    /// Returns <c>true</c> when every character of <paramref name="word"/> is
+    /// in the ASCII range (0-127). A key with a non-ASCII character anywhere
+    /// (e.g. "APIキー") is replaced without a boundary check.
     /// </summary>
-    private static bool StartsWithAscii(string word)
+    private static bool IsAsciiOnly(string word)
     {
-        return word.Length > 0 && word[0] <= 127;
+        foreach (char c in word)
+        {
+            if (c > 127)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
+
+    /// <summary>
+    /// Number of Unicode code points in <paramref name="word"/> (a surrogate
+    /// pair counts once), matching Python's <c>len(str)</c>.
+    /// </summary>
+    private static int CodePointCount(string word) => word.Count(c => !char.IsLowSurrogate(c));
 }

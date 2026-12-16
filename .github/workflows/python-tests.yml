@@ -30,6 +30,8 @@ on:
       # Read by src/python_run/tests/test_g2p_golden_parity.py.
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
       - 'tests/fixtures/g2p/known_divergences.json'
+      # Read with the golden by src/python/g2p/tests/test_korean_golden.py.
+      - 'tests/fixtures/g2p/phoneme_test_cases.json'
       # Read by the CJK punctuation contract tests (#823).
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
       # Read by src/python_run/tests/test_input_sanitize_contract.py.
@@ -96,6 +98,8 @@ on:
       # Read by src/python_run/tests/test_g2p_golden_parity.py.
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
       - 'tests/fixtures/g2p/known_divergences.json'
+      # Read with the golden by src/python/g2p/tests/test_korean_golden.py.
+      - 'tests/fixtures/g2p/phoneme_test_cases.json'
       # Read by the CJK punctuation contract tests (#823).
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
       # Read by src/python_run/tests/test_input_sanitize_contract.py.
@@ -603,6 +607,7 @@ jobs:
             --forbid-skip 'src/python/g2p/tests/test_edge_cases.py::*_ko*'
             --forbid-skip 'src/python/g2p/tests/test_language_code.py::TestLanguageCode::test_korean_language_code'
             --forbid-skip 'src/python/g2p/tests/test_input_contract.py::*[[]ko-*'
+            --forbid-skip 'src/python/g2p/tests/test_korean_golden.py::*'
           )
         fi
         python scripts/check_test_skips.py check \

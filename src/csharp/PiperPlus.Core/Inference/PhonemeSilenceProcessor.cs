@@ -78,20 +78,31 @@ public static class PhonemeSilenceProcessor
 
         foreach (string entry in entries)
         {
-            // Each entry is "<phoneme> <seconds>".
-            // Split on whitespace; the phoneme is everything before the last
-            // whitespace-delimited token (the seconds value).
+            // The canonical entry is "<phoneme>:<seconds>". Keep accepting
+            // the legacy "<phoneme> <seconds>" form, including phonemes that
+            // themselves contain a colon (the whitespace form wins first).
             int lastSpace = entry.LastIndexOf(' ');
-            if (lastSpace <= 0)
+            string phoneme;
+            string secondsStr;
+            if (lastSpace > 0)
             {
-                throw new ArgumentException(
-                    $"Cannot parse phoneme silence entry: '{entry}'. " +
-                    "Expected format: '<phoneme> <seconds>'.",
-                    nameof(specification));
+                phoneme = entry[..lastSpace].Trim();
+                secondsStr = entry[(lastSpace + 1)..].Trim();
             }
+            else
+            {
+                int colon = entry.LastIndexOf(':');
+                if (colon <= 0)
+                {
+                    throw new ArgumentException(
+                        $"Cannot parse phoneme silence entry: '{entry}'. " +
+                        "Expected format: '<phoneme>:<seconds>' or '<phoneme> <seconds>'.",
+                        nameof(specification));
+                }
 
-            string phoneme = entry[..lastSpace].Trim();
-            string secondsStr = entry[(lastSpace + 1)..].Trim();
+                phoneme = entry[..colon].Trim();
+                secondsStr = entry[(colon + 1)..].Trim();
+            }
 
             if (string.IsNullOrEmpty(phoneme))
             {

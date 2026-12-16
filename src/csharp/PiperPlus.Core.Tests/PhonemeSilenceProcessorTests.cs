@@ -92,6 +92,24 @@ public sealed class PhonemeSilenceProcessorTests
         Assert.Equal(1.0f, result["_"]);
     }
 
+    [Fact]
+    public void Parse_CanonicalColonEntry_Accepted()
+    {
+        Dictionary<string, float> result = PhonemeSilenceProcessor.Parse("_:0.5");
+
+        Assert.Single(result);
+        Assert.Equal(0.5f, result["_"]);
+    }
+
+    [Fact]
+    public void Parse_LegacyColonPhonemeWithWhitespace_Accepted()
+    {
+        Dictionary<string, float> result = PhonemeSilenceProcessor.Parse("a: 0.25");
+
+        Assert.Single(result);
+        Assert.Equal(0.25f, result["a:"]);
+    }
+
     // ----------------------------------------------------------------
     // 6. Duplicate phoneme — last value wins
     // ----------------------------------------------------------------

@@ -10,15 +10,22 @@ equality against this golden file. JA cases are intentionally skipped
 because they require the OpenJTalk dictionary (~102 MB) which is not
 bundled in the test APK.
 
+Korean goes through g2pk2 and python-mecab-ko, which the ``ko`` extra
+declares only for Linux / macOS and Python < 3.13 (python-mecab-ko ships no
+other wheels, and on Windows g2pk2 asks for the GPL-3.0 ``eunjeon``). Generate
+on Linux with Python 3.12 so the Korean cases are included; the versions of
+the Korean backend are recorded in ``korean_backend``.
+
 Run with::
 
-    uv run --with-editable src/python/g2p \\
-        python tools/generate_g2p_golden.py
+    cd src/python/g2p && uv sync --extra all --python 3.12
+    uv run --project src/python/g2p --no-sync python tools/generate_g2p_golden.py
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
 import json
 import sys
 from pathlib import Path
@@ -29,6 +36,9 @@ from piper_plus_g2p import MultilingualPhonemizer  # type: ignore
 
 _LANGUAGES = ["en", "es", "fr", "ja", "ko", "pt", "sv", "zh"]
 _LATIN_LANGS = frozenset({"en", "es", "fr", "pt", "sv"})
+# Packages whose versions decide the Korean phonemes (g2pk2 runs mecab-ko with
+# the mecab-ko-dic dictionary), recorded in the golden next to the cases.
+_KOREAN_BACKEND = ("g2pk2", "python-mecab-ko", "python-mecab-ko-dic")
 
 
 def _load_phonemizer(default_latin: str):
@@ -53,6 +63,17 @@ def _resolve_default_latin(case_lang: str) -> str:
     on the C++ side, so we keep the standard `"en"` fallback for them.
     """
     return case_lang if case_lang in _LATIN_LANGS else "en"
+
+
+def _korean_backend_versions() -> dict[str, str | None]:
+    """Installed versions of the Korean backend (``None`` when missing)."""
+    versions: dict[str, str | None] = {}
+    for name in _KOREAN_BACKEND:
+        try:
+            versions[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            versions[name] = None
+    return versions
 
 
 def _phonemize_one(phonemizer, text: str) -> str:
@@ -81,9 +102,9 @@ def main() -> int:
         "--allow-failures",
         action="store_true",
         help=(
-            "Exit 0 even when some cases failed (e.g. KO on Windows where "
-            "g2pk2 cannot find eunjeon). By default failures cause exit 2 "
-            "to gate the CI re-generator job."
+            "Exit 0 even when some cases failed (e.g. KO on a host where "
+            "the ko extra installs no mecab-ko). By default failures cause "
+            "exit 2 to gate the CI re-generator job."
         ),
     )
     args = parser.parse_args()
@@ -111,7 +132,6 @@ def main() -> int:
 
     golden_cases: list[dict[str, Any]] = []
     skipped_ja = 0
-    skipped_ko = 0
     failed: list[dict[str, str]] = []
     for case in cases:
         lang: str = case["language"]
@@ -129,8 +149,6 @@ def main() -> int:
                 file=sys.stderr,
             )
             failed.append({"language": lang, "input": text, "error": err})
-            if lang == "ko":
-                skipped_ko += 1
             continue
         golden_cases.append(
             {
@@ -156,7 +174,7 @@ def main() -> int:
             "against `expected_phonemes`."
         ),
         "skipped_ja_cases": skipped_ja,
-        "skipped_ko_cases": skipped_ko,
+        "korean_backend": _korean_backend_versions(),
         "failed_cases": failed,
         "test_cases": golden_cases,
     }
@@ -167,14 +185,14 @@ def main() -> int:
     )
     print(
         f"Wrote {len(golden_cases)} golden cases "
-        f"(skipped JA={skipped_ja}, skipped KO={skipped_ko}, failed={len(failed)}) "
+        f"(skipped JA={skipped_ja}, failed={len(failed)}) "
         f"to {out_path}",
     )
     if failed and not args.allow_failures:
         print(
             "ERROR: some cases failed to phonemize. Re-run with --allow-failures "
             "if you intentionally want a partial golden, or install missing "
-            "dependencies (e.g. eunjeon for Korean).",
+            "dependencies (e.g. the ko extra on Linux / macOS with Python < 3.13).",
             file=sys.stderr,
         )
         return 2
