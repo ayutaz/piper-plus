@@ -1,7 +1,8 @@
 //! OpenJTalk dictionary download manager.
 //!
 //! Automatically searches for or downloads the OpenJTalk UTF-8 dictionary
-//! (MeCab binary format), mirroring the C++ `openjtalk_dictionary_manager.c` behavior.
+//! (MeCab binary format), mirroring the C++ `openjtalk_dictionary_manager.c`
+//! and C# `DictionaryManager` behavior.
 //!
 //! **Note:** This module downloads the OpenJTalk MeCab-format dictionary which is
 //! used by C++ and C# implementations. The Rust `jpreprocess` library uses a
@@ -15,7 +16,20 @@
 //! 1. `OPENJTALK_DICTIONARY_PATH` environment variable
 //! 2. Executable-relative: `<exe_dir>/../share/open_jtalk/dic`
 //! 3. System paths (platform-dependent)
-//! 4. Data directory: `<data_dir>/open_jtalk_dic_utf_8-1.11`
+//! 4. Managed cache: `<data_dir>/pyopenjtalk_plus-0.4.1.post9`, used only when
+//!    all eight MeCab dictionary files are present. An incomplete managed
+//!    cache is reported as an error and is never overwritten.
+//!
+//! ## Download source
+//!
+//! The dictionary is taken from the pyopenjtalk-plus 0.4.1.post9 sdist on PyPI
+//! (SHA-256 pinned), the same source as the C++ and C# runtimes. Only the nine
+//! members under `pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary/` are
+//! extracted; the sdist's sources and Python files never enter the cache.
+//! Download, verification and extraction happen in a per-process staging
+//! directory under the data directory, and the complete dictionary is
+//! published with a single rename. The former r9y9 cache
+//! (`<data_dir>/open_jtalk_dic_utf_8-1.11`) is neither read nor deleted.
 //!
 //! ## Control flags
 //!
@@ -30,23 +44,54 @@ use crate::error::PiperError;
 // Constants
 // ---------------------------------------------------------------------------
 
-/// Download URL for the OpenJTalk UTF-8 dictionary tar.gz archive.
+/// Download URL for the pyopenjtalk-plus 0.4.1.post9 sdist, which carries the
+/// compiled OpenJTalk UTF-8 dictionary.
 #[cfg(feature = "dict-download")]
-const DICTIONARY_URL: &str =
-    "https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/open_jtalk_dic_utf_8-1.11.tar.gz";
+const DICTIONARY_URL: &str = "https://files.pythonhosted.org/packages/1a/e7/\
+     03cc1d971260ae90cc35370965d6d8e612cc8b8588d2f81db7cd2accf9ad/\
+     pyopenjtalk_plus-0.4.1.post9.tar.gz";
 
-/// Expected directory name after extraction.
-const DICTIONARY_DIR_NAME: &str = "open_jtalk_dic_utf_8-1.11";
-
-/// SHA-256 hash of the tar.gz archive for integrity verification.
+/// File name of the downloaded archive inside the staging directory.
 #[cfg(feature = "dict-download")]
-const DICTIONARY_SHA256: &str = "fe6ba0e43542cef98339abdffd903e062008ea170b04e7e2a35da805902f382a";
+const DICTIONARY_ARCHIVE_FILENAME: &str = "pyopenjtalk_plus-0.4.1.post9.tar.gz";
 
-/// Sentinel file placed inside the dictionary directory after successful
-/// download and extraction. Used to distinguish a fully extracted dictionary
-/// from a partially extracted one.
+/// Managed cache directory name under the data directory (versioned).
+const DICTIONARY_DIR_NAME: &str = "pyopenjtalk_plus-0.4.1.post9";
+
+/// Archive path prefix of the dictionary members inside the sdist.
 #[cfg(feature = "dict-download")]
-const SENTINEL_FILE: &str = ".piper_dict_ok";
+const DICTIONARY_ARCHIVE_PREFIX: &str = "pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary/";
+
+/// SHA-256 hash of the sdist archive for integrity verification.
+#[cfg(feature = "dict-download")]
+const DICTIONARY_SHA256: &str = "cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99";
+
+/// Files that must all be present for the managed cache (or a freshly staged
+/// dictionary) to count as complete. Matches C++ `DICTIONARY_FILES`.
+const REQUIRED_DICTIONARY_FILES: [&str; 8] = [
+    "sys.dic",
+    "matrix.bin",
+    "char.bin",
+    "unk.dic",
+    "left-id.def",
+    "pos-id.def",
+    "rewrite.def",
+    "right-id.def",
+];
+
+/// The only archive members extracted: the required files plus the license.
+#[cfg(feature = "dict-download")]
+const DICTIONARY_ARCHIVE_FILES: [&str; 9] = [
+    "sys.dic",
+    "matrix.bin",
+    "char.bin",
+    "unk.dic",
+    "left-id.def",
+    "pos-id.def",
+    "rewrite.def",
+    "right-id.def",
+    "COPYING",
+];
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -78,31 +123,33 @@ pub fn find_dictionary() -> Option<PathBuf> {
         }
     }
 
-    // 4. Data directory
-    let data_dict = get_data_dir().join(DICTIONARY_DIR_NAME);
-    if is_valid_dictionary(&data_dict) {
-        return Some(data_dict);
-    }
-
-    None
+    // 4. Managed post9 cache (complete only)
+    managed_dictionary_if_complete()
 }
 
 /// Ensure the OpenJTalk dictionary is available, downloading if necessary.
 ///
 /// Search order matches [`find_dictionary`]. If no existing dictionary is
-/// found and downloading is permitted, the dictionary is downloaded to the
-/// data directory and its SHA-256 hash is verified before extraction.
+/// found and downloading is permitted, the dictionary is downloaded into a
+/// per-process staging directory, its SHA-256 hash is verified, only the
+/// dictionary members are extracted, and the result is published to the
+/// managed cache with a single rename.
 ///
 /// ## Errors
 ///
 /// Returns `PiperError::DictionaryLoad` when:
+/// - The managed cache exists but is incomplete (it is left untouched).
 /// - The dictionary cannot be found and downloading is disabled.
-/// - The download, hash verification, or extraction fails.
+/// - The download, hash verification, extraction, or publish fails.
 pub fn ensure_dictionary() -> Result<PathBuf, PiperError> {
     // Try to find an existing dictionary first.
     if let Some(p) = find_dictionary() {
         return Ok(p);
     }
+
+    // An incomplete managed cache is never treated as success and is not
+    // overwritten (same as the C++ runtime).
+    ensure_managed_cache_usable()?;
 
     // Check control flags before attempting download.
     if is_offline_mode() {
@@ -202,8 +249,9 @@ fn system_dict_paths() -> Vec<PathBuf> {
 
 /// Check if a directory looks like a valid OpenJTalk dictionary.
 ///
-/// A valid dictionary directory must exist and contain at least one
-/// `.bin` file (the compiled MeCab dictionary entries).
+/// Used for user-supplied locations (env var, executable-relative, system
+/// paths). A valid dictionary directory must exist and contain at least one
+/// `.bin` / `.dic` file (the compiled MeCab dictionary entries).
 fn is_valid_dictionary(path: &Path) -> bool {
     if !path.is_dir() {
         return false;
@@ -219,6 +267,45 @@ fn is_valid_dictionary(path: &Path) -> bool {
         }
     }
     false
+}
+
+/// Returns `true` if every file in [`REQUIRED_DICTIONARY_FILES`] exists in
+/// `path`. This is the completeness check for the managed cache and for a
+/// staged dictionary before it is published.
+fn dictionary_files_present(path: &Path) -> bool {
+    REQUIRED_DICTIONARY_FILES
+        .iter()
+        .all(|name| path.join(name).is_file())
+}
+
+/// Path of the managed post9 cache under the data directory.
+fn managed_dictionary_dir() -> PathBuf {
+    get_data_dir().join(DICTIONARY_DIR_NAME)
+}
+
+/// The managed cache, if it exists and is complete.
+fn managed_dictionary_if_complete() -> Option<PathBuf> {
+    let dir = managed_dictionary_dir();
+    dictionary_files_present(&dir).then_some(dir)
+}
+
+/// Fails when the managed cache exists but is incomplete.
+///
+/// Such a cache is never used and never overwritten (publishing by rename
+/// would fail on it anyway); the user has to remove it to re-download.
+fn ensure_managed_cache_usable() -> Result<(), PiperError> {
+    let dir = managed_dictionary_dir();
+    if dir.exists() && !dictionary_files_present(&dir) {
+        return Err(PiperError::DictionaryLoad {
+            path: format!(
+                "OpenJTalk dictionary cache at {} is incomplete (expected {}); \
+                 remove it to re-download",
+                dir.display(),
+                REQUIRED_DICTIONARY_FILES.join(", ")
+            ),
+        });
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -245,16 +332,13 @@ fn is_auto_download_enabled() -> bool {
 // Download and extraction (feature-gated)
 // ---------------------------------------------------------------------------
 
-/// Download, verify, and extract the dictionary archive.
+/// Download, verify, extract, and publish the dictionary.
 ///
-/// Returns the path to the extracted dictionary directory.
+/// Returns the path to the managed dictionary directory.
 #[cfg(feature = "dict-download")]
 fn download_and_extract() -> Result<PathBuf, PiperError> {
     let data_dir = get_data_dir();
-    let dict_dir = data_dir.join(DICTIONARY_DIR_NAME);
-    let archive_path = data_dir.join("open_jtalk_dic_utf_8-1.11.tar.gz");
 
-    // Create parent directory
     std::fs::create_dir_all(&data_dir).map_err(|e| PiperError::DictionaryLoad {
         path: format!(
             "failed to create data directory {}: {e}",
@@ -262,47 +346,131 @@ fn download_and_extract() -> Result<PathBuf, PiperError> {
         ),
     })?;
 
-    // Check if a previous download left a valid directory
-    if is_valid_dictionary(&dict_dir) && dict_dir.join(SENTINEL_FILE).exists() {
-        return Ok(dict_dir);
-    }
-
     eprintln!(
         "[piper] Downloading OpenJTalk dictionary from {}",
         DICTIONARY_URL
     );
+    let dict_dir = install_dictionary_with(&data_dir, download_archive, DICTIONARY_SHA256)?;
+    eprintln!("[piper] Dictionary ready: {}", dict_dir.display());
+    Ok(dict_dir)
+}
+
+/// Removes a per-process staging directory when dropped (success or error).
+#[cfg(feature = "dict-download")]
+struct StagingDir(PathBuf);
+
+#[cfg(feature = "dict-download")]
+impl Drop for StagingDir {
+    fn drop(&mut self) {
+        // Best effort. `remove_dir_all` does not follow symlinks.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Create a fresh `<data_dir>/.staging.<pid>.<seq>` directory.
+///
+/// The pid separates processes and the sequence separates callers within one
+/// process, matching the C# naming. `create_dir` (not `create_dir_all`) makes
+/// an existing name a collision that is retried with the next sequence.
+#[cfg(feature = "dict-download")]
+fn create_staging_dir(data_dir: &Path) -> Result<PathBuf, PiperError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let pid = std::process::id();
+    let mut last_err = None;
+    for _ in 0..100 {
+        let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = data_dir.join(format!(".staging.{pid}.{seq:08x}"));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last_err = Some(e),
+            Err(e) => {
+                last_err = Some(e);
+                break;
+            }
+        }
+    }
+    Err(PiperError::DictionaryLoad {
+        path: format!(
+            "failed to create dictionary staging directory in {}: {}",
+            data_dir.display(),
+            last_err.map_or_else(|| "unknown error".to_string(), |e| e.to_string())
+        ),
+    })
+}
+
+/// Stage, verify, extract and publish the dictionary.
+///
+/// `fetch` writes the archive to the given path (the real download in
+/// production, a local copy in tests). Everything happens in a private
+/// staging directory that is removed on every exit path; the complete
+/// dictionary is published to `<data_dir>/pyopenjtalk_plus-0.4.1.post9`
+/// with one rename.
+#[cfg(feature = "dict-download")]
+fn install_dictionary_with<F>(
+    data_dir: &Path,
+    fetch: F,
+    expected_sha256: &str,
+) -> Result<PathBuf, PiperError>
+where
+    F: FnOnce(&Path) -> Result<(), PiperError>,
+{
+    let staging = StagingDir(create_staging_dir(data_dir)?);
 
     // 1. Download
-    download_archive(&archive_path)?;
+    let archive_path = staging.0.join(DICTIONARY_ARCHIVE_FILENAME);
+    fetch(&archive_path)?;
 
     // 2. Verify SHA-256
     eprintln!("[piper] Verifying SHA-256 checksum...");
-    verify_sha256(&archive_path)?;
+    verify_sha256(&archive_path, expected_sha256)?;
 
-    // 3. Extract
-    eprintln!("[piper] Extracting dictionary to {}...", data_dir.display());
-    extract_tar_gz(&archive_path, &data_dir)?;
+    // 3. Extract only the dictionary members
+    let staged_dict = staging.0.join("dictionary");
+    std::fs::create_dir(&staged_dict).map_err(|e| PiperError::DictionaryLoad {
+        path: format!("failed to create {}: {e}", staged_dict.display()),
+    })?;
+    eprintln!("[piper] Extracting dictionary...");
+    extract_dictionary_members(&archive_path, &staged_dict)?;
 
-    // 4. Write sentinel file
-    if dict_dir.is_dir() {
-        let _ = std::fs::write(dict_dir.join(SENTINEL_FILE), "ok");
-    }
-
-    // 5. Delete archive
-    if archive_path.exists() {
-        let _ = std::fs::remove_file(&archive_path);
-    }
-
-    if is_valid_dictionary(&dict_dir) {
-        eprintln!("[piper] Dictionary ready: {}", dict_dir.display());
-        Ok(dict_dir)
-    } else {
-        Err(PiperError::DictionaryLoad {
+    if !dictionary_files_present(&staged_dict) {
+        return Err(PiperError::DictionaryLoad {
             path: format!(
-                "extraction succeeded but dictionary not found at {}",
-                dict_dir.display()
+                "verified archive produced an incomplete dictionary (expected {})",
+                REQUIRED_DICTIONARY_FILES.join(", ")
             ),
-        })
+        });
+    }
+
+    // 4. Publish
+    publish_staged_dictionary(&staged_dict, &data_dir.join(DICTIONARY_DIR_NAME))
+}
+
+/// Publish the staged dictionary with a single rename, without a pre-check.
+///
+/// On POSIX the rename can replace only an empty directory; a non-empty
+/// target (complete or not) is left intact. If the rename fails but the
+/// target is complete, another process published first: its copy is from the
+/// same verified archive, so it is used and ours is discarded.
+#[cfg(feature = "dict-download")]
+fn publish_staged_dictionary(staged: &Path, final_dir: &Path) -> Result<PathBuf, PiperError> {
+    match std::fs::rename(staged, final_dir) {
+        Ok(()) => Ok(final_dir.to_path_buf()),
+        Err(_) if dictionary_files_present(final_dir) => {
+            eprintln!(
+                "[piper] OpenJTalk dictionary was installed concurrently by another process; \
+                 using the existing copy."
+            );
+            Ok(final_dir.to_path_buf())
+        }
+        Err(e) => Err(PiperError::DictionaryLoad {
+            path: format!(
+                "failed to publish dictionary to {}: {e}",
+                final_dir.display()
+            ),
+        }),
     }
 }
 
@@ -383,9 +551,11 @@ fn download_archive(dest: &Path) -> Result<(), PiperError> {
     Ok(())
 }
 
-/// Verify SHA-256 hash of the downloaded archive.
+/// Verify the SHA-256 hash of the downloaded archive against `expected`.
+///
+/// The archive is removed on mismatch.
 #[cfg(feature = "dict-download")]
-fn verify_sha256(path: &Path) -> Result<(), PiperError> {
+fn verify_sha256(path: &Path, expected: &str) -> Result<(), PiperError> {
     use sha2::{Digest, Sha256};
     use std::io::Read as _;
 
@@ -409,14 +579,14 @@ fn verify_sha256(path: &Path) -> Result<(), PiperError> {
 
     let hash = format!("{:x}", hasher.finalize());
 
-    if hash != DICTIONARY_SHA256 {
+    if !hash.eq_ignore_ascii_case(expected) {
         // Remove corrupt archive
         let _ = std::fs::remove_file(path);
         return Err(PiperError::DictionaryLoad {
             path: format!(
                 "SHA-256 mismatch for {}: expected {}, got {}",
                 path.display(),
-                DICTIONARY_SHA256,
+                expected,
                 hash
             ),
         });
@@ -425,28 +595,60 @@ fn verify_sha256(path: &Path) -> Result<(), PiperError> {
     Ok(())
 }
 
-/// Extract a `.tar.gz` archive into `dest_dir`.
+/// Map a raw archive entry name to a dictionary member name.
+///
+/// Returns `Some(name)` only for `<DICTIONARY_ARCHIVE_PREFIX><name>` where
+/// `name` is one of [`DICTIONARY_ARCHIVE_FILES`]. Absolute names and names
+/// with a `..` component are rejected outright.
 #[cfg(feature = "dict-download")]
-fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<(), PiperError> {
+fn dictionary_member_name(raw: &[u8]) -> Option<&'static str> {
+    let name = std::str::from_utf8(raw).ok()?.replace('\\', "/");
+    if name.starts_with('/') || name.split('/').any(|c| c == "..") {
+        return None;
+    }
+    let rest = name.strip_prefix(DICTIONARY_ARCHIVE_PREFIX)?;
+    DICTIONARY_ARCHIVE_FILES
+        .iter()
+        .copied()
+        .find(|member| *member == rest)
+}
+
+/// Extract only the dictionary members of the sdist into `dest_dir` (flat).
+///
+/// Every other entry is skipped: the sdist's sources and Python files,
+/// directories, symlinks / hard links and other non-regular entries, and
+/// names that are absolute or contain `..`. Files are written only to
+/// `dest_dir/<member>` for the fixed member names, so nothing can land
+/// outside `dest_dir`.
+#[cfg(feature = "dict-download")]
+fn extract_dictionary_members(archive_path: &Path, dest_dir: &Path) -> Result<(), PiperError> {
     use flate2::read::GzDecoder;
-    use tar::Archive;
+    use tar::{Archive, EntryType};
+
+    let extract_err = |e: std::io::Error| PiperError::DictionaryLoad {
+        path: format!(
+            "failed to extract {} to {}: {e}",
+            archive_path.display(),
+            dest_dir.display()
+        ),
+    };
 
     let file = std::fs::File::open(archive_path).map_err(|e| PiperError::DictionaryLoad {
         path: format!("failed to open archive {}: {e}", archive_path.display()),
     })?;
+    let mut archive = Archive::new(GzDecoder::new(file));
 
-    let decoder = GzDecoder::new(file);
-    let mut archive = Archive::new(decoder);
-
-    archive
-        .unpack(dest_dir)
-        .map_err(|e| PiperError::DictionaryLoad {
-            path: format!(
-                "failed to extract {} to {}: {e}",
-                archive_path.display(),
-                dest_dir.display()
-            ),
-        })?;
+    for entry in archive.entries().map_err(extract_err)? {
+        let mut entry = entry.map_err(extract_err)?;
+        if entry.header().entry_type() != EntryType::Regular {
+            continue;
+        }
+        let Some(member) = dictionary_member_name(&entry.path_bytes()) else {
+            continue;
+        };
+        let mut out = std::fs::File::create(dest_dir.join(member)).map_err(extract_err)?;
+        std::io::copy(&mut entry, &mut out).map_err(extract_err)?;
+    }
 
     Ok(())
 }
@@ -526,18 +728,119 @@ mod tests {
 
     #[test]
     fn test_constants_dir_name() {
-        assert_eq!(DICTIONARY_DIR_NAME, "open_jtalk_dic_utf_8-1.11");
+        // Versioned post9 cache, shared with the C++ / C# runtimes. The old
+        // r9y9 cache (`open_jtalk_dic_utf_8-1.11`) is neither read nor removed.
+        assert_eq!(DICTIONARY_DIR_NAME, "pyopenjtalk_plus-0.4.1.post9");
+    }
+
+    #[test]
+    fn test_constants_dictionary_files() {
+        assert_eq!(
+            REQUIRED_DICTIONARY_FILES,
+            [
+                "sys.dic",
+                "matrix.bin",
+                "char.bin",
+                "unk.dic",
+                "left-id.def",
+                "pos-id.def",
+                "rewrite.def",
+                "right-id.def",
+            ]
+        );
     }
 
     #[cfg(feature = "dict-download")]
     #[test]
     fn test_constants_download() {
-        assert!(DICTIONARY_URL.starts_with("https://"));
-        assert!(DICTIONARY_URL.ends_with(".tar.gz"));
-        assert!(DICTIONARY_URL.contains("open_jtalk_dic_utf_8"));
-        assert_eq!(DICTIONARY_SHA256.len(), 64); // SHA-256 hex string
-        // All hex characters
-        assert!(DICTIONARY_SHA256.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(
+            DICTIONARY_URL,
+            "https://files.pythonhosted.org/packages/1a/e7/\
+             03cc1d971260ae90cc35370965d6d8e612cc8b8588d2f81db7cd2accf9ad/\
+             pyopenjtalk_plus-0.4.1.post9.tar.gz"
+        );
+        assert_eq!(
+            DICTIONARY_SHA256,
+            "cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99"
+        );
+        assert_eq!(
+            DICTIONARY_ARCHIVE_PREFIX,
+            "pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary/"
+        );
+        assert_eq!(
+            DICTIONARY_ARCHIVE_FILES[..REQUIRED_DICTIONARY_FILES.len()],
+            REQUIRED_DICTIONARY_FILES
+        );
+        assert_eq!(DICTIONARY_ARCHIVE_FILES.last(), Some(&"COPYING"));
+        assert_eq!(DICTIONARY_ARCHIVE_FILES.len(), 9);
+    }
+
+    #[test]
+    fn test_dictionary_files_present_requires_all_eight() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in &REQUIRED_DICTIONARY_FILES[..7] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        assert!(!dictionary_files_present(dir.path()));
+        std::fs::write(dir.path().join("right-id.def"), b"x").unwrap();
+        assert!(dictionary_files_present(dir.path()));
+    }
+
+    #[test]
+    fn test_managed_cache_incomplete_is_not_used() {
+        let _lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let data = tempfile::tempdir().unwrap();
+        let managed = data.path().join(DICTIONARY_DIR_NAME);
+        std::fs::create_dir_all(&managed).unwrap();
+        // A loose `.dic` file used to be enough for the old cache check.
+        std::fs::write(managed.join("sys.dic"), b"x").unwrap();
+        // The old r9y9 cache must never be picked up.
+        let old = data.path().join("open_jtalk_dic_utf_8-1.11");
+        std::fs::create_dir_all(&old).unwrap();
+        for name in REQUIRED_DICTIONARY_FILES {
+            std::fs::write(old.join(name), b"x").unwrap();
+        }
+
+        // SAFETY: serialized by ENV_MUTEX; restored immediately.
+        unsafe {
+            std::env::set_var("OPENJTALK_DATA_DIR", data.path());
+        }
+        let found = managed_dictionary_if_complete();
+        let ensured = ensure_managed_cache_usable();
+        unsafe {
+            std::env::remove_var("OPENJTALK_DATA_DIR");
+        }
+
+        assert_eq!(found, None);
+        let err = format!("{}", ensured.unwrap_err());
+        assert!(err.contains("incomplete"), "unexpected error: {err}");
+        // Neither cache is modified.
+        assert!(managed.join("sys.dic").exists());
+        assert!(old.join("sys.dic").exists());
+    }
+
+    #[test]
+    fn test_managed_cache_complete_is_used() {
+        let _lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let data = tempfile::tempdir().unwrap();
+        let managed = data.path().join(DICTIONARY_DIR_NAME);
+        std::fs::create_dir_all(&managed).unwrap();
+        for name in REQUIRED_DICTIONARY_FILES {
+            std::fs::write(managed.join(name), b"x").unwrap();
+        }
+
+        // SAFETY: serialized by ENV_MUTEX; restored immediately.
+        unsafe {
+            std::env::set_var("OPENJTALK_DATA_DIR", data.path());
+        }
+        let found = managed_dictionary_if_complete();
+        let ensured = ensure_managed_cache_usable();
+        unsafe {
+            std::env::remove_var("OPENJTALK_DATA_DIR");
+        }
+
+        assert_eq!(found, Some(managed));
+        assert!(ensured.is_ok());
     }
 
     #[test]
@@ -572,7 +875,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test_archive.tar.gz");
         std::fs::write(&path, b"not a real archive").unwrap();
-        let result = verify_sha256(&path);
+        let result = verify_sha256(&path, DICTIONARY_SHA256);
         assert!(result.is_err());
         let err = format!("{}", result.unwrap_err());
         assert!(err.contains("SHA-256 mismatch"));
@@ -583,7 +886,7 @@ mod tests {
     #[cfg(feature = "dict-download")]
     #[test]
     fn test_verify_sha256_missing_file() {
-        let result = verify_sha256(Path::new("/nonexistent/file.tar.gz"));
+        let result = verify_sha256(Path::new("/nonexistent/file.tar.gz"), DICTIONARY_SHA256);
         assert!(result.is_err());
     }
 
@@ -601,7 +904,7 @@ mod tests {
 
         // This will fail because the hash doesn't match DICTIONARY_SHA256,
         // but the error message should contain the actual hash
-        let result = verify_sha256(&path);
+        let result = verify_sha256(&path, DICTIONARY_SHA256);
         assert!(result.is_err());
         let err = format!("{}", result.unwrap_err());
         assert!(
@@ -611,65 +914,338 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Extraction test (feature-gated, no env mutation)
+    // Staged extraction / publish tests (feature-gated, no network)
     // -----------------------------------------------------------------------
 
     #[cfg(feature = "dict-download")]
-    #[test]
-    fn test_extract_tar_gz_valid() {
+    enum TestEntry<'a> {
+        File(&'a str, &'a [u8]),
+        Symlink(&'a str, &'a str),
+        Dir(&'a str),
+    }
+
+    /// Build a synthetic tar.gz with raw entry names (no path validation by
+    /// the builder, so `..` / absolute names can be written as-is).
+    #[cfg(feature = "dict-download")]
+    fn build_archive(path: &Path, entries: &[TestEntry<'_>]) {
         use flate2::Compression;
         use flate2::write::GzEncoder;
-        use std::io::Write;
 
-        let dir = tempfile::tempdir().unwrap();
-        let archive_path = dir.path().join("test.tar.gz");
-
-        // Create a minimal tar.gz containing a single file.
-        // The builder must be explicitly finished and the GzEncoder flushed
-        // before the file handle is dropped.
-        {
-            let file = std::fs::File::create(&archive_path).unwrap();
-            let encoder = GzEncoder::new(file, Compression::default());
-            let mut builder = tar::Builder::new(encoder);
-
-            let data = b"test dictionary content";
-            let mut header = tar::Header::new_gnu();
-            header.set_size(data.len() as u64);
-            header.set_mode(0o644);
-            header.set_cksum();
-            builder
-                .append_data(&mut header, "test_dict/sys.dic", &data[..])
-                .unwrap();
-
-            // into_inner() finalises the tar archive and returns the GzEncoder.
-            let mut gz = builder.into_inner().unwrap();
-            gz.flush().unwrap();
-            // Drop gz to call finish() on the GzEncoder.
-            gz.finish().unwrap();
+        fn set_raw_name(header: &mut tar::Header, name: &str) {
+            let bytes = name.as_bytes();
+            let gnu = header.as_gnu_mut().unwrap();
+            gnu.name = [0; 100];
+            gnu.name[..bytes.len()].copy_from_slice(bytes);
         }
 
-        // Extract
-        let extract_dir = dir.path().join("extracted");
-        std::fs::create_dir_all(&extract_dir).unwrap();
-        let result = extract_tar_gz(&archive_path, &extract_dir);
-        assert!(result.is_ok(), "extraction failed: {result:?}");
+        let file = std::fs::File::create(path).unwrap();
+        let mut builder = tar::Builder::new(GzEncoder::new(file, Compression::default()));
+        for entry in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o644);
+            match entry {
+                TestEntry::File(name, data) => {
+                    header.set_entry_type(tar::EntryType::Regular);
+                    header.set_size(data.len() as u64);
+                    set_raw_name(&mut header, name);
+                    header.set_cksum();
+                    builder.append(&header, *data).unwrap();
+                }
+                TestEntry::Symlink(name, target) => {
+                    header.set_entry_type(tar::EntryType::Symlink);
+                    header.set_size(0);
+                    set_raw_name(&mut header, name);
+                    header.set_link_name(target).unwrap();
+                    header.set_cksum();
+                    builder.append(&header, std::io::empty()).unwrap();
+                }
+                TestEntry::Dir(name) => {
+                    header.set_entry_type(tar::EntryType::Directory);
+                    header.set_size(0);
+                    set_raw_name(&mut header, name);
+                    header.set_cksum();
+                    builder.append(&header, std::io::empty()).unwrap();
+                }
+            }
+        }
+        builder.into_inner().unwrap().finish().unwrap();
+    }
 
-        // Verify extracted content
-        let extracted_file = extract_dir.join("test_dict").join("sys.dic");
-        assert!(extracted_file.exists(), "extracted file should exist");
-        let content = std::fs::read(&extracted_file).unwrap();
-        assert_eq!(content, b"test dictionary content");
+    #[cfg(feature = "dict-download")]
+    fn sha256_hex(path: &Path) -> String {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(std::fs::read(path).unwrap()))
+    }
+
+    #[cfg(feature = "dict-download")]
+    fn member(name: &str) -> String {
+        format!("{DICTIONARY_ARCHIVE_PREFIX}{name}")
+    }
+
+    /// Names in `dir` that are not the given set (sorted, for assertions).
+    #[cfg(feature = "dict-download")]
+    fn dir_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[cfg(feature = "dict-download")]
+    fn staging_leftovers(data_dir: &Path) -> Vec<String> {
+        dir_names(data_dir)
+            .into_iter()
+            .filter(|n| n.starts_with(".staging."))
+            .collect()
+    }
+
+    /// The nine dictionary members plus the kinds of noise the real post9
+    /// sdist carries (sources, nested dirs) and hostile entries.
+    #[cfg(feature = "dict-download")]
+    fn post9_like_archive(path: &Path, omit: Option<&str>) {
+        let names: Vec<String> = DICTIONARY_ARCHIVE_FILES
+            .iter()
+            .filter(|n| Some(**n) != omit)
+            .map(|n| member(n))
+            .collect();
+        let mut entries: Vec<TestEntry<'_>> = vec![
+            TestEntry::Dir("pyopenjtalk_plus-0.4.1.post9/"),
+            TestEntry::File("pyopenjtalk_plus-0.4.1.post9/setup.py", b"print('x')"),
+            TestEntry::File(
+                "pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/__init__.py",
+                b"# src",
+            ),
+            TestEntry::File(
+                "pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary/README.md",
+                b"not a member",
+            ),
+            TestEntry::File(
+                "pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary/sub/sys.dic",
+                b"nested",
+            ),
+            TestEntry::File(
+                "pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary/../../../evil.dic",
+                b"traversal",
+            ),
+            TestEntry::File("/tmp/piper-abs-evil.dic", b"absolute"),
+            TestEntry::File("pyopenjtalk_plus-0.4.1.post9/../escape.dic", b"escape"),
+        ];
+        for name in &names {
+            entries.push(TestEntry::File(name, name.as_bytes()));
+        }
+        build_archive(path, &entries);
     }
 
     #[cfg(feature = "dict-download")]
     #[test]
-    fn test_extract_tar_gz_invalid_archive() {
+    fn test_extract_dictionary_members_only_nine_files() {
         let dir = tempfile::tempdir().unwrap();
-        let archive_path = dir.path().join("bad.tar.gz");
-        std::fs::write(&archive_path, b"not a tar.gz file").unwrap();
+        let archive = dir.path().join("post9.tar.gz");
+        post9_like_archive(&archive, None);
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
 
-        let result = extract_tar_gz(&archive_path, dir.path());
-        assert!(result.is_err());
+        extract_dictionary_members(&archive, &out).unwrap();
+
+        let mut expected: Vec<String> = DICTIONARY_ARCHIVE_FILES
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        expected.sort();
+        assert_eq!(dir_names(&out), expected);
+        assert_eq!(
+            std::fs::read(out.join("sys.dic")).unwrap(),
+            member("sys.dic").into_bytes()
+        );
+        // Nothing escaped the output directory.
+        assert!(!dir.path().join("evil.dic").exists());
+        assert!(!dir.path().join("escape.dic").exists());
+        assert!(!Path::new("/tmp/piper-abs-evil.dic").exists());
+    }
+
+    #[cfg(feature = "dict-download")]
+    #[test]
+    fn test_extract_dictionary_members_skips_symlink_member() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("symlink.tar.gz");
+        let target = dir.path().join("outside.txt");
+        std::fs::write(&target, b"outside").unwrap();
+        let sys = member("sys.dic");
+        build_archive(
+            &archive,
+            &[TestEntry::Symlink(&sys, target.to_str().unwrap())],
+        );
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+
+        extract_dictionary_members(&archive, &out).unwrap();
+
+        assert!(dir_names(&out).is_empty(), "symlink must not be extracted");
+        assert_eq!(std::fs::read(&target).unwrap(), b"outside");
+    }
+
+    #[cfg(feature = "dict-download")]
+    #[test]
+    fn test_extract_dictionary_members_invalid_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("bad.tar.gz");
+        std::fs::write(&archive, b"not a tar.gz file").unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        assert!(extract_dictionary_members(&archive, &out).is_err());
+    }
+
+    #[cfg(feature = "dict-download")]
+    fn fetch_copy(src: &Path) -> impl FnOnce(&Path) -> Result<(), PiperError> + '_ {
+        move |dest: &Path| {
+            std::fs::copy(src, dest).unwrap();
+            Ok(())
+        }
+    }
+
+    #[cfg(feature = "dict-download")]
+    #[test]
+    fn test_install_publishes_only_dictionary_and_cleans_staging() {
+        let src = tempfile::tempdir().unwrap();
+        let archive = src.path().join("post9.tar.gz");
+        post9_like_archive(&archive, None);
+        let data = tempfile::tempdir().unwrap();
+
+        let published =
+            install_dictionary_with(data.path(), fetch_copy(&archive), &sha256_hex(&archive))
+                .unwrap();
+
+        assert_eq!(published, data.path().join(DICTIONARY_DIR_NAME));
+        let mut expected: Vec<String> = DICTIONARY_ARCHIVE_FILES
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        expected.sort();
+        assert_eq!(dir_names(&published), expected);
+        assert_eq!(
+            dir_names(data.path()),
+            vec![DICTIONARY_DIR_NAME.to_string()]
+        );
+    }
+
+    #[cfg(feature = "dict-download")]
+    #[test]
+    fn test_install_missing_member_fails_without_publishing() {
+        let src = tempfile::tempdir().unwrap();
+        let archive = src.path().join("post9.tar.gz");
+        post9_like_archive(&archive, Some("matrix.bin"));
+        let data = tempfile::tempdir().unwrap();
+
+        let err = install_dictionary_with(data.path(), fetch_copy(&archive), &sha256_hex(&archive))
+            .unwrap_err();
+
+        assert!(format!("{err}").contains("incomplete"), "{err}");
+        assert!(!data.path().join(DICTIONARY_DIR_NAME).exists());
+        assert!(staging_leftovers(data.path()).is_empty());
+        assert!(dir_names(data.path()).is_empty());
+    }
+
+    #[cfg(feature = "dict-download")]
+    #[test]
+    fn test_install_sha_mismatch_fails_and_cleans_staging() {
+        let src = tempfile::tempdir().unwrap();
+        let archive = src.path().join("post9.tar.gz");
+        post9_like_archive(&archive, None);
+        let data = tempfile::tempdir().unwrap();
+
+        let err = install_dictionary_with(data.path(), fetch_copy(&archive), &"0".repeat(64))
+            .unwrap_err();
+
+        assert!(format!("{err}").contains("SHA-256 mismatch"), "{err}");
+        assert!(dir_names(data.path()).is_empty());
+    }
+
+    #[cfg(feature = "dict-download")]
+    #[test]
+    fn test_install_fetch_failure_cleans_staging() {
+        let data = tempfile::tempdir().unwrap();
+        let err = install_dictionary_with(
+            data.path(),
+            |_dest: &Path| Err(PiperError::Download("simulated".to_string())),
+            DICTIONARY_SHA256,
+        )
+        .unwrap_err();
+        assert!(format!("{err}").contains("simulated"));
+        assert!(dir_names(data.path()).is_empty());
+    }
+
+    #[cfg(feature = "dict-download")]
+    #[test]
+    fn test_install_concurrent_winner_is_kept() {
+        let src = tempfile::tempdir().unwrap();
+        let archive = src.path().join("post9.tar.gz");
+        post9_like_archive(&archive, None);
+        let data = tempfile::tempdir().unwrap();
+        let final_dir = data.path().join(DICTIONARY_DIR_NAME);
+
+        // Another process publishes a complete dictionary while we download.
+        let winner = final_dir.clone();
+        let fetch = move |dest: &Path| {
+            std::fs::create_dir(&winner).unwrap();
+            for name in REQUIRED_DICTIONARY_FILES {
+                std::fs::write(winner.join(name), b"winner").unwrap();
+            }
+            std::fs::copy(&archive, dest).unwrap();
+            Ok(())
+        };
+        let sha = sha256_hex(&src.path().join("post9.tar.gz"));
+
+        let published = install_dictionary_with(data.path(), fetch, &sha).unwrap();
+
+        assert_eq!(published, final_dir);
+        assert_eq!(std::fs::read(final_dir.join("sys.dic")).unwrap(), b"winner");
+        assert!(
+            !final_dir.join("COPYING").exists(),
+            "winner must not be replaced"
+        );
+        assert_eq!(
+            dir_names(data.path()),
+            vec![DICTIONARY_DIR_NAME.to_string()]
+        );
+    }
+
+    #[cfg(feature = "dict-download")]
+    #[test]
+    fn test_install_incomplete_existing_target_is_error_and_kept() {
+        let src = tempfile::tempdir().unwrap();
+        let archive = src.path().join("post9.tar.gz");
+        post9_like_archive(&archive, None);
+        let data = tempfile::tempdir().unwrap();
+        let final_dir = data.path().join(DICTIONARY_DIR_NAME);
+        std::fs::create_dir(&final_dir).unwrap();
+        std::fs::write(final_dir.join("partial.dic"), b"keep").unwrap();
+
+        let err = install_dictionary_with(data.path(), fetch_copy(&archive), &sha256_hex(&archive))
+            .unwrap_err();
+
+        assert!(format!("{err}").contains("publish"), "{err}");
+        assert_eq!(dir_names(&final_dir), vec!["partial.dic".to_string()]);
+        assert_eq!(
+            dir_names(data.path()),
+            vec![DICTIONARY_DIR_NAME.to_string()]
+        );
+    }
+
+    #[cfg(feature = "dict-download")]
+    #[test]
+    fn test_staging_dir_names_are_unique() {
+        let data = tempfile::tempdir().unwrap();
+        let a = create_staging_dir(data.path()).unwrap();
+        let b = create_staging_dir(data.path()).unwrap();
+        assert_ne!(a, b);
+        let pid = std::process::id().to_string();
+        for p in [&a, &b] {
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(name.starts_with(&format!(".staging.{pid}.")), "{name}");
+            assert_eq!(p.parent(), Some(data.path()));
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -682,7 +1258,16 @@ mod tests {
         // indirectly: if no dictionary is found and flags allow download,
         // ensure_dictionary() will call download_and_extract().
         // On CI without a real dictionary, this tests the error path.
+        // Offline mode keeps the unit test from reaching the network.
+        let _lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: serialized by ENV_MUTEX; restored immediately.
+        unsafe {
+            std::env::set_var("PIPER_PLUS_OFFLINE_MODE", "1");
+        }
         let result = ensure_dictionary();
+        unsafe {
+            std::env::remove_var("PIPER_PLUS_OFFLINE_MODE");
+        }
         // Result depends on whether a dictionary exists on this machine.
         // We just verify it doesn't panic.
         let _ = result;

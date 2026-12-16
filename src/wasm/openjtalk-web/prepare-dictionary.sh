@@ -12,14 +12,17 @@ DICT_DIR="$ASSETS_DIR/dict"
 echo "=== OpenJTalk Dictionary Preparation ==="
 echo "Project directory: $PROJECT_DIR"
 
-# The legacy C-WASM wrapper consumes the same eight MeCab files as the native
-# runtimes, but its old preparation script used an unpinned SourceForge mirror.
-# Keep the generated output name and archive root for the manual/pages tests;
-# only the verified source artifact changes.
+# The legacy C-WASM wrapper reads the eight MeCab files from the pinned
+# pyopenjtalk-plus sdist, the same archive the C++, C# and Rust runtimes
+# auto-download and the dictionary the Python side uses. Its old preparation
+# script used an unpinned SourceForge mirror of r9y9 open_jtalk_dic_utf_8-1.11,
+# whose sys.dic, unk.dic and rewrite.def differ from post9 (#1224). The
+# checked-in assets/dict/ is still that older dictionary until #1075 replaces
+# it; Pages regenerates its copy with this script.
 DICT_VERSION="0.4.1.post9"
 DICT_URL="https://files.pythonhosted.org/packages/1a/e7/03cc1d971260ae90cc35370965d6d8e612cc8b8588d2f81db7cd2accf9ad/pyopenjtalk_plus-0.4.1.post9.tar.gz"
 DICT_SHA256="cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99"
-DICT_ROOT="open_jtalk_dic_utf_8-1.11"
+DICT_ROOT="pyopenjtalk_plus-$DICT_VERSION"
 DICT_FILES=(
     "char.bin"
     "matrix.bin"
@@ -64,16 +67,21 @@ for file in "${DICT_FILES[@]}"; do
     fi
 done
 
-# Preserve the legacy archive name and top-level directory expected by the
-# hand-run C-WASM pages tests. The archive is generated from the verified
-# source, rather than downloaded from an unpinned mirror.
-ARCHIVE_ROOT="$TMP_DIR/$DICT_ROOT"
+# Keep the legacy archive name (dict.tar.gz). Its top-level directory names
+# the source (pyopenjtalk_plus-<version>/) rather than r9y9's
+# open_jtalk_dic_utf_8-1.11/, which no longer matches the contents; nothing in
+# the repository reads that directory name (#1224).
+# Stage it apart from the extracted sdist, whose top-level directory has the
+# same name.
+ARCHIVE_STAGE="$TMP_DIR/archive"
+ARCHIVE_ROOT="$ARCHIVE_STAGE/$DICT_ROOT"
 mkdir -p "$ARCHIVE_ROOT"
 for file in "${DICT_FILES[@]}"; do
     cp "$SOURCE_DICT/$file" "$ARCHIVE_ROOT/$file"
 done
 ARCHIVE_OUTPUT="$TMP_DIR/dict.tar.gz"
-tar -czf "$ARCHIVE_OUTPUT" -C "$TMP_DIR" "$DICT_ROOT"
+# COPYFILE_DISABLE keeps macOS bsdtar from adding ._* AppleDouble members.
+COPYFILE_DISABLE=1 tar -czf "$ARCHIVE_OUTPUT" -C "$ARCHIVE_STAGE" "$DICT_ROOT"
 mv "$ARCHIVE_OUTPUT" "$ASSETS_DIR/dict.tar.gz"
 
 for file in "${DICT_FILES[@]}"; do
@@ -84,11 +92,15 @@ done
 echo "Dictionary files:"
 ls -la "$DICT_DIR/"
 
-# Create metadata file
+# Create metadata file. The version and hash come from the pins above, so the
+# metadata cannot drift from the bytes this script just verified.
 cat > "$ASSETS_DIR/assets.json" << EOF
 {
   "dictionary": {
-    "version": "1.11",
+    "version": "pyopenjtalk-plus-$DICT_VERSION",
+    "source_url": "$DICT_URL",
+    "source_sha256": "$DICT_SHA256",
+    "archive_root": "$DICT_ROOT",
     "format": "utf-8",
     "files": [
       "char.bin",
