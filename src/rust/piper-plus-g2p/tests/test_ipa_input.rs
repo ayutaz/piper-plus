@@ -144,10 +144,12 @@ fn unicode_spellings_are_not_automatically_normalized() {
 
 #[test]
 fn existing_encoding_contract_is_unchanged() {
+    // `encode` keeps dropping an unknown symbol in Skip mode; since Issue
+    // #1069 it is dropped with no PAD, as the training side drops it.
     let encoder = PiperEncoder::new(map(&[("a", &[3])]), UnknownTokenMode::Skip).unwrap();
     assert_eq!(
         encoder.encode(&["a".into(), "Z".into()]).unwrap(),
-        [1, 0, 3, 0, 0, 2]
+        [1, 0, 3, 0, 2]
     );
 }
 

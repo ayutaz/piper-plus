@@ -181,6 +181,13 @@ Encodes IPA tokens to Piper-compatible phoneme IDs with BOS/EOS/padding and
 returns `{ phonemeIds, droppedSymbols }` (`droppedSymbols` is added after
 0.4.2). `encodeWithProsody(tokens, prosody)` also returns `prosodyFlat`.
 
+The IDs are in the layout the multilingual models were trained on:
+`BOS, PAD, (id, PAD)..., EOS`. A PAD follows every phoneme ID except an ID that
+is itself PAD (the pause `_`), and a token missing from the map is dropped
+with no PAD. This is the layout of the Python and Rust `piper-plus-g2p`
+encoders; releases up to 0.5.0 left out the PAD after BOS and wrote a second
+PAD after a pause (Issue #1069).
+
 ## Cross-Platform Consistency
 
 Also available as:

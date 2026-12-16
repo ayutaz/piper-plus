@@ -452,43 +452,14 @@ pub fn default_post_process_ids(
     eos_token: &str,
 ) -> (Vec<i64>, Vec<Option<ProsodyFeature>>) {
     let pad_ids = id_map.get("_").cloned().unwrap_or_else(|| vec![0]);
-    let bos_ids = id_map.get("^");
-    let eos_ids = id_map.get(eos_token).or_else(|| id_map.get("$"));
+    let bos_ids = id_map.get("^").map(Vec::as_slice);
+    let eos_ids = id_map
+        .get(eos_token)
+        .or_else(|| id_map.get("$"))
+        .map(Vec::as_slice);
 
-    // Intersperse: pad after every phoneme, but skip after existing pad
-    // tokens to match the training data padding scheme.
-    let mut padded_ids = Vec::with_capacity(ids.len() * 2);
-    let mut padded_prosody = Vec::with_capacity(ids.len() * 2);
-
-    for (id, p) in ids.iter().zip(prosody.iter()) {
-        padded_ids.push(*id);
-        padded_prosody.push(*p);
-        if !pad_ids.contains(id) {
-            padded_ids.extend_from_slice(&pad_ids);
-            padded_prosody.extend(std::iter::repeat_n(None, pad_ids.len()));
-        }
-    }
-
-    // Wrap with BOS
-    if let Some(bos) = bos_ids {
-        let mut with_bos_ids = Vec::with_capacity(bos.len() + 1 + padded_ids.len());
-        with_bos_ids.extend_from_slice(bos);
-        with_bos_ids.push(pad_ids[0]);
-        with_bos_ids.extend_from_slice(&padded_ids);
-        let mut with_bos_prosody = Vec::with_capacity(bos.len() + 1 + padded_prosody.len());
-        with_bos_prosody.extend(std::iter::repeat_n(None, bos.len() + 1));
-        with_bos_prosody.extend_from_slice(&padded_prosody);
-        padded_ids = with_bos_ids;
-        padded_prosody = with_bos_prosody;
-    }
-
-    // Append EOS
-    if let Some(eos) = eos_ids {
-        padded_ids.extend_from_slice(eos);
-        padded_prosody.extend(std::iter::repeat_n(None, eos.len()));
-    }
-
-    (padded_ids, padded_prosody)
+    // The layout is shared with PiperEncoder (Issue #1069).
+    crate::encode::training_layout(&ids, &prosody, &pad_ids, bos_ids, eos_ids)
 }
 
 // ---------------------------------------------------------------------------
