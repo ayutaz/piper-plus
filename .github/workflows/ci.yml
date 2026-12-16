@@ -106,6 +106,8 @@ jobs:
               # encoder tests in test:npm-package:all (#1110).
               - 'tests/fixtures/ssml/**'
               - 'tests/fixtures/g2p/phoneme_test_cases.json'
+              # Training-layout ID golden read by test-g2p-golden-parity.js (#1243).
+              - 'tests/fixtures/g2p/encode_training_layout.json'
               - 'test/fixtures/speaker_encoder_golden.json'
               - 'test/model_resolution_vectors.json'
             go:
