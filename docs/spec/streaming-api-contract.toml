@@ -70,7 +70,8 @@ sample_rate) per sentence. The lower-level
 PiperVoice.synthesize_stream_raw(text, speaker_id=None, ..., sentence_silence=0.0, ...)
 -> Iterable[bytes] yields raw little-endian int16 PCM bytes per sentence
 (no WAV header) and backs the HTTP `?streaming=true` path. Neither takes an
-on_chunk callback.
+on_chunk callback. SSML input (`<speak>`…) is kept as one unit and yields
+one AudioResult.
 """
 
 [[api_signatures.python.entry_points]]
