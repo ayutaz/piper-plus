@@ -16,8 +16,9 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
-from piper_plus.api.api import PiperPlus, _split_sentences
+from piper_plus.api.api import PiperPlus
 from piper_plus.api.audio import AudioResult
+from piper_plus.text_splitter import split_sentences
 
 
 # ===================================================================
@@ -90,34 +91,34 @@ def _make_mock_session(
 
 @pytest.mark.unit
 class TestSplitSentences:
-    """_split_sentences divides text at sentence boundaries."""
+    """The canonical splitter divides text at sentence boundaries."""
 
     def test_splits_at_period(self):
-        result = _split_sentences("Hello. World.")
+        result = split_sentences("Hello. World.")
         assert result == ["Hello.", "World."]
 
     def test_splits_at_exclamation_mark(self):
-        result = _split_sentences("Hello! World!")
+        result = split_sentences("Hello! World!")
         assert result == ["Hello!", "World!"]
 
     def test_splits_at_question_mark(self):
-        result = _split_sentences("Hello? World?")
+        result = split_sentences("Hello? World?")
         assert result == ["Hello?", "World?"]
 
     def test_returns_single_sentence_without_boundary(self):
-        result = _split_sentences("Hello World")
+        result = split_sentences("Hello World")
         assert result == ["Hello World"]
 
     def test_returns_empty_for_empty_string(self):
-        result = _split_sentences("")
+        result = split_sentences("")
         assert result == []
 
     def test_strips_whitespace_from_segments(self):
-        result = _split_sentences("Hello.   World.")
+        result = split_sentences("Hello.   World.")
         assert all(s == s.strip() for s in result)
 
     def test_handles_cjk_period(self):
-        result = _split_sentences("hello\u3002world\u3002")
+        result = split_sentences("hello\u3002world\u3002")
         assert len(result) >= 1
 
 
@@ -278,6 +279,12 @@ def _build_tts(tmp_path, *, config=None, session=None):
         patch("piper_plus.api.api.warmup_session"),
     ):
         return PiperPlus(str(onnx), device="cpu")
+
+
+def _text_splitter_contract_cases() -> list[dict]:
+    """Load the shared split cases used by every runtime's parity tests."""
+    fixture = Path(__file__).parents[3] / "tests/fixtures/text_splitter/contract.json"
+    return json.loads(fixture.read_text(encoding="utf-8"))["split_cases"]
 
 
 @pytest.mark.unit
@@ -448,6 +455,29 @@ class TestPiperPlusSynthesizeStream:
         results = list(tts.synthesize_stream("Hello World"))
 
         assert len(results) == 1
+
+    @pytest.mark.parametrize("case", _text_splitter_contract_cases())
+    def test_split_cases_are_forwarded_to_public_streaming_synthesis(
+        self, tmp_path, case
+    ):
+        """The public API must use the canonical splitter for every case."""
+        tts = _build_tts(tmp_path)
+        tts._synthesize_raw = MagicMock(return_value=np.array([0], dtype=np.int16))
+
+        list(tts.synthesize_stream(case["input"]))
+
+        actual = [call.args[0] for call in tts._synthesize_raw.call_args_list]
+        assert actual == case["expected"], case["input"]
+
+    def test_ssml_payload_with_break_is_kept_in_one_stream_chunk(self, tmp_path):
+        """Markup and its break settings are not split by sentence punctuation."""
+        tts = _build_tts(tmp_path)
+        tts._synthesize_raw = MagicMock(return_value=np.array([0], dtype=np.int16))
+        ssml = '<speak>Hello<break time="500ms"/>world.</speak>'
+
+        list(tts.synthesize_stream(ssml))
+
+        assert [call.args[0] for call in tts._synthesize_raw.call_args_list] == [ssml]
 
 
 # ===================================================================

@@ -50,7 +50,7 @@ jobs:
         with:
           workspaces: src/rust -> target
           save-if: ${{ github.ref == 'refs/heads/dev' }}
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
       - name: Build mandatory embedding fixtures

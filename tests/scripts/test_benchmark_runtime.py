@@ -111,8 +111,8 @@ def test_rust_benchmark_uses_dev_write_only_build_cache(workflow):
     )
     save = next(step for step in steps if step.get("name") == "Save Rust build cache")
     assert restore["if"] == "matrix.runtime == 'rust'"
-    assert restore["uses"] == "actions/cache/restore@v5.0.3"
-    assert save["uses"] == "actions/cache/save@v5.0.3"
+    assert restore["uses"] == "actions/cache/restore@v5.1.0"
+    assert save["uses"] == "actions/cache/save@v5.1.0"
     assert restore["with"]["path"] == save["with"]["path"]
     assert "src/rust/target" in restore["with"]["path"]
     assert "src/rust/Cargo.lock" in restore["with"]["key"]

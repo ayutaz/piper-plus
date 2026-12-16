@@ -50,7 +50,7 @@ jobs:
       - uses: docker/setup-buildx-action@v4.4.1
 
       - name: Set up Python for fixture build
-        uses: actions/setup-python@v6.2.0
+        uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
 
