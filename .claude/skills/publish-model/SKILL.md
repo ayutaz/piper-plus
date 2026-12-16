@@ -10,7 +10,7 @@ allowed-tools: Bash(uv run *) Bash(ls *) Bash(stat *) Bash(sha256sum *) Bash(fil
 
 Lightning checkpoint から HuggingFace 公開までを 1 つの skill に集約。 現状 4 ステップ手動運用 (export → infer test → RTF bench → HF push) で、 工程間の引き継ぎミスが頻発する。
 
-memory `feedback_merge_caution.md` に従い、 publish (HuggingFace への push) は確認後に明示実行。 デフォルトは export + sanity + bench までで停止。
+publish (HuggingFace への push) は、 利用者の確認を取ってから `--apply` で明示的に実行する。 デフォルトは export + sanity + bench までで停止。
 
 ## 引数
 
@@ -114,9 +114,9 @@ uv run python -c "from piper_plus import PiperVoice; v = PiperVoice.load('$OUTPU
 
 ## 注意
 
-- **memory feedback_training_cost**: 学習時間は見送り理由にならない。 benchmark で出る drift は publish 中止の理由にもならない (regression 報告)。
-- **memory feedback_data_asset_distribution**: 新 voice 追加時は 7 manifest 同期が必要。 publish 後 `check-new-runtime-asset` skill を呼ぶ。
-- **memory feedback_merge_caution**: HuggingFace push は `--apply` 指定時のみ。 default は dry-run。
+- **時間は中止の理由にしない**: 学習時間は見送り理由にならない。 benchmark で出る drift は publish 中止の理由にもならない (regression 報告)。
+- **新 voice の配布先**: 新 voice 追加時は各ランタイムの配布物の同期が必要。 publish 後 `check-new-runtime-asset` skill を呼び、 そのチェックリストで確かめる。
+- **HF push は `--apply` のときだけ**: HuggingFace push は `--apply` 指定時のみ。 default は dry-run。
 - **`--skip-benchmark`** は CI 環境で RTF 測定が無意味な場合のみ使う (ローカル開発機推奨)。
 
 ## 使用例

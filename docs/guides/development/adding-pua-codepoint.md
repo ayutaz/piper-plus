@@ -155,7 +155,7 @@ A. `python scripts/regenerate_test_fixture.py` を引数なしで実行して再
 
 ### Q. cross-runtime job だけ失敗する
 
-A. `python scripts/check_pua_consistency.py --verbose` で差分を見て、該当ランタイムのテーブルを `pua.json` に揃える。
+A. `python scripts/check_pua_consistency.py --verbose` で差分を見て、該当ランタイムのテーブルを `pua.json` に揃える。`parsed 0 entries` や `PUA table not found` で落ちるときは、テーブルの書き方 (引用符・キーの形) かパスが変わって checker が読めていない。Python G2P (`pua.py`) 以外は 0 件を許さない (#1047)。
 
 ## 関連リソース
 

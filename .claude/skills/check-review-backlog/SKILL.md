@@ -158,6 +158,6 @@ backlog が空の場合: `OK: 全 open PR で <N> 日以上未対応の review t
 
 ## 期待効果
 
-- レビュー対応漏れの可視化 (memory `feedback_copilot_stale_review` の延長線上)
+- レビュー対応漏れの可視化 (Copilot などのコメントが返信も resolve もされずに残るのを防ぐ)
 - `/reply-review` 実行のトリガとして利用 (どの PR を優先対応すべきか判断材料)
 - 長期 unresolved の発見 → PR の active/abandoned 判定を促進

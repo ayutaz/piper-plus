@@ -37,6 +37,7 @@ Exit codes:
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -86,6 +87,65 @@ def _load_contract() -> dict:
         sys.exit(1)
     with CONTRACT.open("rb") as f:
         return tomllib.load(f)
+
+
+def _fixture_failures(entry: dict, runtimes_by_key: dict[str, tuple[str, Path]]) -> list[str]:
+    """Validate a shared argv fixture and its concrete runtime consumers."""
+    failures: list[str] = []
+    fixture = entry.get("fixture")
+    if not isinstance(fixture, str) or not fixture:
+        return [f"  FAIL [{entry.get('flag')}] shared fixture is missing"]
+    fixture_path = REPO_ROOT / fixture
+    if not fixture_path.exists():
+        return [f"  FAIL [{entry.get('flag')}] fixture missing: {fixture}"]
+    try:
+        data = json.loads(fixture_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [f"  FAIL [{entry.get('flag')}] fixture cannot be read: {exc}"]
+    cases = data.get("cases")
+    if not isinstance(cases, list) or not cases:
+        failures.append(f"  FAIL [{entry.get('flag')}] fixture cases are empty")
+    for case in cases or []:
+        if not isinstance(case, dict) or not isinstance(case.get("args"), list):
+            failures.append(f"  FAIL [{entry.get('flag')}] fixture case has no args list")
+        elif not isinstance(case.get("expected"), dict):
+            failures.append(f"  FAIL [{entry.get('flag')}] fixture case has no expected map")
+    for runtime_key in entry.get("fixture_consumers", []):
+        if runtime_key not in runtimes_by_key:
+            failures.append(f"  FAIL [{entry.get('flag')}] unknown fixture runtime {runtime_key!r}")
+            continue
+        label, path = runtimes_by_key[runtime_key]
+        if not path.exists():
+            failures.append(f"  FAIL [{label}] fixture consumer source missing: {path}")
+        elif not contains_flag(path, entry["flag"]):
+            failures.append(f"  FAIL [{label}] fixture consumer does not expose {entry['flag']}")
+    for test_path in entry.get("fixture_test_paths", []):
+        path = REPO_ROOT / test_path
+        if not path.exists():
+            failures.append(f"  FAIL fixture consumer test missing: {test_path}")
+        elif fixture not in path.read_text(encoding="utf-8"):
+            failures.append(f"  FAIL fixture consumer test does not read {fixture}: {test_path}")
+    return failures
+
+
+def _help_failures(entry: dict, root: Path = REPO_ROOT) -> list[str]:
+    """Require canonical syntax tokens in committed runtime help captures."""
+    failures: list[str] = []
+    tokens_by_runtime = entry.get("help_tokens", {})
+    files_by_runtime = entry.get("help_files", {})
+    for runtime, help_path in files_by_runtime.items():
+        tokens = tokens_by_runtime.get(runtime, [])
+        path = Path(help_path)
+        if not path.is_absolute():
+            path = root / path
+        if not path.exists():
+            failures.append(f"  FAIL help capture missing: {help_path}")
+            continue
+        text = path.read_text(encoding="utf-8")
+        for token in tokens:
+            if token not in text:
+                failures.append(f"  FAIL help capture {help_path} missing {token!r}")
+    return failures
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -148,6 +208,15 @@ def main(argv: list[str] | None = None) -> int:
                 failures.append(msg)
                 print(msg, file=sys.stderr)
         print()
+        if "fixture" in entry:
+            fixture_failures = _fixture_failures(entry, runtimes_by_key)
+            failures.extend(fixture_failures)
+            for msg in fixture_failures:
+                print(msg, file=sys.stderr)
+        help_failures = _help_failures(entry)
+        failures.extend(help_failures)
+        for msg in help_failures:
+            print(msg, file=sys.stderr)
 
     if failures:
         print(

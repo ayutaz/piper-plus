@@ -23,6 +23,20 @@ on:
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'test/fixtures/speaker_encoder_golden.json'
       - 'test/fixtures/kaldi_fbank_golden.json'
+      # Read by the SSML, G2P golden, audio regression, model manager and
+      # zero-shot parity tests of openjtalk-web, and by the @piper-plus/g2p
+      # contract and mirror tests (#1110).
+      - 'tests/fixtures/ssml/**'
+      - 'tests/fixtures/g2p/phoneme_test_cases.json'
+      - 'tests/fixtures/g2p/audio-regression-baseline.json'
+      - 'tests/fixtures/g2p/encode_training_layout.json'
+      - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
+      - 'tests/fixtures/g2p/english_normalize_cases.json'
+      - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
+      - 'tests/fixtures/g2p/swedish_lid_matrix.json'
+      - 'test/fixtures/zs_campplus_golden.json'
+      - 'test/models/multilingual-test-medium.onnx.json'
+      - 'test/model_resolution_vectors.json'
       - '.github/workflows/test-webassembly.yml'
   pull_request:
     branches: [ dev ]
@@ -42,6 +56,20 @@ on:
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'test/fixtures/speaker_encoder_golden.json'
       - 'test/fixtures/kaldi_fbank_golden.json'
+      # Read by the SSML, G2P golden, audio regression, model manager and
+      # zero-shot parity tests of openjtalk-web, and by the @piper-plus/g2p
+      # contract and mirror tests (#1110).
+      - 'tests/fixtures/ssml/**'
+      - 'tests/fixtures/g2p/phoneme_test_cases.json'
+      - 'tests/fixtures/g2p/audio-regression-baseline.json'
+      - 'tests/fixtures/g2p/encode_training_layout.json'
+      - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
+      - 'tests/fixtures/g2p/english_normalize_cases.json'
+      - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
+      - 'tests/fixtures/g2p/swedish_lid_matrix.json'
+      - 'test/fixtures/zs_campplus_golden.json'
+      - 'test/models/multilingual-test-medium.onnx.json'
+      - 'test/model_resolution_vectors.json'
       - '.github/workflows/test-webassembly.yml'
 
 concurrency:
@@ -183,7 +211,7 @@ jobs:
           test/js/test-input-sanitize-contract.js
 
     - name: Upload coverage to Codecov (wasm)
-      uses: codecov/codecov-action@v6.0.0
+      uses: codecov/codecov-action@v6.0.2
       if: always()
       with:
         files: src/wasm/openjtalk-web/coverage/lcov.info
@@ -197,7 +225,7 @@ jobs:
         npm run test:coverage
 
     - name: Upload coverage to Codecov (g2p-wasm)
-      uses: codecov/codecov-action@v6.0.0
+      uses: codecov/codecov-action@v6.0.2
       if: always()
       with:
         files: src/wasm/g2p/coverage/lcov.info

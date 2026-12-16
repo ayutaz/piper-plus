@@ -38,7 +38,7 @@ jobs:
           SOURCE_REVISION=$(git rev-parse "refs/tags/docker-v${RELEASE_VERSION}^{commit}")
           [[ "$SOURCE_REVISION" =~ ^[a-f0-9]{40}$ ]]
           echo "SOURCE_REVISION=${SOURCE_REVISION}" >> "$GITHUB_ENV"
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
       - name: Preflight every public release image
@@ -50,7 +50,7 @@ jobs:
             --output docker-signature-resolution.json \
             --references docker-signature-references.txt
       - name: Log in to GHCR
-        uses: docker/login-action@v4.7.0
+        uses: docker/login-action@v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -71,7 +71,7 @@ jobs:
           done < docker-signature-references.txt
       - name: Preserve digest and source verification
         if: always()
-        uses: actions/upload-artifact@v7.0.0
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: docker-signature-resolution
           path: docker-signature-resolution.json

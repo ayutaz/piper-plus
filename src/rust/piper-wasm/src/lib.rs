@@ -1360,6 +1360,60 @@ mod tests {
         let actual = p.phonemize("100", Some("zh".to_string())).unwrap();
         assert_eq!(actual.phoneme_ids, golden_ids(&p, &golden));
     }
+
+    // -------------------------------------------------------------------
+    // Training layout (Issue #1069)
+    // -------------------------------------------------------------------
+
+    /// `phonemize` writes, for the Japanese and Chinese texts of
+    /// `tests/fixtures/g2p/encode_training_layout.json`, the IDs the training
+    /// side writes (`_post_process_ids`, checked by
+    /// `src/python/tests/test_encode_training_layout_fixture.py`), with the
+    /// real 6-language phoneme_id_map. The browser package sends ja and zh to
+    /// this phonemizer.
+    #[cfg(any(feature = "ja", feature = "zh"))]
+    fn assert_training_layout(language: &str, setup: impl Fn(&mut WasmPhonemizer)) {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let read = |relative: &str| std::fs::read_to_string(root.join(relative)).unwrap();
+        let doc: serde_json::Value =
+            serde_json::from_str(&read("tests/fixtures/g2p/encode_training_layout.json")).unwrap();
+        let mut p = WasmPhonemizer::new(&read(doc["phoneme_id_map"].as_str().unwrap())).unwrap();
+        setup(&mut p);
+
+        let mut compared = 0;
+        for case in doc["cases"].as_array().unwrap() {
+            let Some(text) = case["text"].as_str() else {
+                continue;
+            };
+            if case["language"] != language {
+                continue;
+            }
+            let expected: Vec<i32> = serde_json::from_value(case["expected_ids"].clone()).unwrap();
+            let actual = p.phonemize(text, Some(language.to_string())).unwrap();
+            assert_eq!(actual.phoneme_ids, expected, "{language} {text:?}");
+            assert_eq!(actual.prosody_features.len(), expected.len() * 3);
+            compared += 1;
+        }
+        assert!(compared > 0, "no {language} case in the fixture");
+    }
+
+    #[cfg(feature = "ja")]
+    #[test]
+    fn test_japanese_ids_follow_the_training_layout() {
+        assert_training_layout("ja", |_| {});
+    }
+
+    #[cfg(feature = "zh")]
+    #[test]
+    fn test_chinese_ids_follow_the_training_layout() {
+        assert_training_layout("zh", |p| {
+            p.set_chinese_dictionary(
+                include_bytes!("../../piper-plus-g2p/data/pinyin_single.json"),
+                include_bytes!("../../piper-plus-g2p/data/pinyin_phrases.json"),
+            )
+            .unwrap();
+        });
+    }
 }
 
 // ===========================================================================
