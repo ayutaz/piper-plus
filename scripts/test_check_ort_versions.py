@@ -359,6 +359,9 @@ def _setup_main_with_canonical(monkeypatch, tmp_path, cov, canonical: str = "1.2
     fake_cmake.write_text(f'set(ONNXRUNTIME_VERSION "{canonical}")\n')
     monkeypatch.setattr(cov, "CMAKE_FILE", fake_cmake)
     monkeypatch.setattr(sys, "argv", ["check_ort_versions.py"])
+    # The Go shared-library group reads repository paths relative to the
+    # working directory; tests of the other groups leave it out.
+    monkeypatch.setattr(cov, "check_go_shared_lib", lambda *_a, **_k: [], raising=False)
 
 
 def test_missing_exact_match_target_fails(cov, monkeypatch, tmp_path, capsys):
@@ -528,9 +531,9 @@ def test_partial_nuget_drift_in_build_test_cpp_fails(
     assert rc == 1, capsys.readouterr().out
 
 
-# multi-runtime-rtf.yml carries two ORT pins: the Go cell (1.24.4, bound to
-# onnxruntime_go, a floor-group runtime) and the C++ cell (canonical). Only
-# the C++ step is part of the exact-match group.
+# multi-runtime-rtf.yml carries two ORT pins: the Go cell (1.24.4, the shared
+# library onnxruntime_go loads; Go shared-library group, Issue #1133) and the
+# C++ cell (canonical). Only the C++ step is part of the exact-match group.
 
 _RTF = """\
 jobs:
@@ -611,3 +614,183 @@ def test_real_repository_passes(cov, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert rc == 0, out
     assert "(no matches)" not in out
+
+
+# ---------------------------------------------------------------------------
+# Issue #1133: the Go runtime loads the ORT shared library from the official
+# NuGet package, and its version (1.24.4 today) was written out in five
+# places that no gate compared. The Go floor check only reads go.mod, which
+# pins the ``onnxruntime_go`` binding, not the library it dlopens.
+# ---------------------------------------------------------------------------
+
+_GO_SITES = [
+    ".github/workflows/go-ci.yml",
+    ".github/workflows/runtime-parity-deep.yml",
+    ".github/workflows/public-base-runtime.yml",
+    ".github/workflows/multi-runtime-rtf.yml",
+    "src/go/docker/Dockerfile",
+]
+_GO_VERSION_NOW = "1.24.4"
+
+
+def test_go_shared_lib_targets_are_the_five_sites(cov):
+    assert sorted(str(p) for p in cov.GO_SHARED_LIB_TARGETS) == sorted(_GO_SITES)
+    assert cov.GO_SHARED_LIB_SOURCE in cov.GO_SHARED_LIB_TARGETS
+
+
+def _go_fixture(cov, monkeypatch, tmp_path, edit=None, nuget_edit=None):
+    """Copy the five real Go sites and the NuGet install script into
+    ``tmp_path``, apply ``edit(rel_path, text) -> text`` to each, point the
+    gate at the copies and run ``main()`` with only the Go group active."""
+    remap: dict[Path, Path] = {}
+    for i, rel in enumerate(_GO_SITES):
+        text = (_REPO_ROOT / rel).read_text(encoding="utf-8")
+        if edit is not None:
+            text = edit(rel, text)
+        dst = tmp_path / f"{i}_{Path(rel).name}"
+        dst.write_text(text, encoding="utf-8")
+        remap[Path(rel)] = dst
+    nuget = (_REPO_ROOT / "scripts/install_onnxruntime_nuget.sh").read_text(
+        encoding="utf-8"
+    )
+    if nuget_edit is not None:
+        nuget = nuget_edit(nuget)
+    nuget_dst = tmp_path / "install_onnxruntime_nuget.sh"
+    nuget_dst.write_text(nuget, encoding="utf-8")
+
+    real_check = cov.check_go_shared_lib
+    _setup_main_with_canonical(monkeypatch, tmp_path, cov)
+    monkeypatch.setattr(cov, "check_go_shared_lib", real_check)
+    monkeypatch.setattr(cov, "TARGETS", [])
+    monkeypatch.setattr(cov, "TARGET_SCOPES", {})
+    monkeypatch.setattr(cov, "FLOOR_TARGETS", [])
+    monkeypatch.setattr(
+        cov, "GO_SHARED_LIB_TARGETS", [remap[p] for p in cov.GO_SHARED_LIB_TARGETS]
+    )
+    monkeypatch.setattr(cov, "GO_SHARED_LIB_SOURCE", remap[cov.GO_SHARED_LIB_SOURCE])
+    monkeypatch.setattr(
+        cov,
+        "GO_SHARED_LIB_SCOPES",
+        {remap[p]: step for p, step in cov.GO_SHARED_LIB_SCOPES.items()},
+    )
+    monkeypatch.setattr(cov, "NUGET_INSTALL_SCRIPT", nuget_dst)
+    return cov.main()
+
+
+def test_go_shared_lib_real_copies_pass(cov, monkeypatch, tmp_path, capsys):
+    rc = _go_fixture(cov, monkeypatch, tmp_path)
+    out = capsys.readouterr().out
+    assert rc == 0, out
+
+
+@pytest.mark.parametrize("site", _GO_SITES)
+def test_go_shared_lib_one_site_drift_fails(cov, monkeypatch, tmp_path, capsys, site):
+    """Only one of the five sites moves to another version."""
+
+    def edit(rel, text):
+        if rel != site:
+            return text
+        assert _GO_VERSION_NOW in text
+        return text.replace(_GO_VERSION_NOW, "1.24.5")
+
+    rc = _go_fixture(cov, monkeypatch, tmp_path, edit)
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "1.24.5" in out
+
+
+def test_go_shared_lib_below_canonical_fails(cov, monkeypatch, tmp_path, capsys):
+    """All five agree, the NuGet table knows the version, but it is below the
+    C++ canonical (1.20.0)."""
+    rc = _go_fixture(
+        cov,
+        monkeypatch,
+        tmp_path,
+        lambda _rel, text: text.replace(_GO_VERSION_NOW, "1.19.0"),
+        lambda text: text.replace(f"{_GO_VERSION_NOW}:", "1.19.0:"),
+    )
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "1.19.0" in out
+    assert "below" in out
+
+
+@pytest.mark.parametrize("site", _GO_SITES)
+def test_go_shared_lib_site_with_zero_matches_fails(
+    cov, monkeypatch, tmp_path, capsys, site
+):
+    """A site whose pin moved to a shape the gate does not read must fail,
+    not print ``(no matches)`` and pass."""
+
+    def edit(rel, text):
+        if rel != site:
+            return text
+        return text.replace(_GO_VERSION_NOW, "latest")
+
+    rc = _go_fixture(cov, monkeypatch, tmp_path, edit)
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "no ORT version found" in out
+
+
+def test_go_shared_lib_scoped_step_missing_fails(cov, monkeypatch, tmp_path, capsys):
+    def edit(rel, text):
+        if rel != ".github/workflows/multi-runtime-rtf.yml":
+            return text
+        return text.replace("Download ONNX Runtime for Go", "Fetch ORT (Go)")
+
+    rc = _go_fixture(cov, monkeypatch, tmp_path, edit)
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "Download ONNX Runtime for Go" in out
+
+
+def test_go_shared_lib_version_missing_from_nuget_table_fails(
+    cov, monkeypatch, tmp_path, capsys
+):
+    """All five moved together to a version whose SHA-512 the install script
+    does not have: CI would fail at download time, so the gate must too."""
+    rc = _go_fixture(
+        cov,
+        monkeypatch,
+        tmp_path,
+        lambda _rel, text: text.replace(_GO_VERSION_NOW, "1.25.0"),
+    )
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "install_onnxruntime_nuget.sh" in out
+    assert "1.25.0" in out
+
+
+def test_go_shared_lib_scope_ignores_other_steps(cov, monkeypatch, tmp_path, capsys):
+    """The C++ step of multi-runtime-rtf.yml pins the canonical 1.20.0; it is
+    outside the Go scope and must not count as Go drift."""
+    rtf = (_REPO_ROOT / ".github/workflows/multi-runtime-rtf.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "ORT_VERSION=1.20.0" in rtf
+    rc = _go_fixture(cov, monkeypatch, tmp_path)
+    assert rc == 0, capsys.readouterr().out
+
+
+def test_go_shared_lib_source_outside_targets_fails(cov, monkeypatch, tmp_path):
+    monkeypatch.setattr(cov, "GO_SHARED_LIB_TARGETS", [])
+    failures = cov.check_go_shared_lib("1.20.0")
+    assert failures and "GO_SHARED_LIB_SOURCE" in failures[0]
+
+
+def test_nuget_versions_reads_case_labels(cov):
+    text = (_REPO_ROOT / "scripts/install_onnxruntime_nuget.sh").read_text(
+        encoding="utf-8"
+    )
+    assert {"1.20.0", _GO_VERSION_NOW} <= cov.nuget_versions(text, "linux-x64")
+    assert "1.24.4" not in cov.nuget_versions(text, "osx-x64")
+
+
+def test_real_repository_reports_go_shared_lib(cov, monkeypatch, capsys):
+    monkeypatch.chdir(_REPO_ROOT)
+    monkeypatch.setattr(sys, "argv", ["check_ort_versions.py", "--verbose"])
+    rc = cov.main()
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert f"Go ORT shared library: {_GO_VERSION_NOW}" in out

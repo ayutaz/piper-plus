@@ -17,6 +17,7 @@ three alive.
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -297,3 +298,64 @@ def test_all_pins_in_a_row_must_be_present(fake, mod, monkeypatch):
     drifts = mod.check()
     assert len(drifts) == 1
     assert "9.9.9" in drifts[0]
+
+
+# Issue #1133: the doc table carries a row for the ORT shared library the Go
+# runtime loads (go-ci.yml ``ORT_VERSION``), apart from the ``Go`` row that
+# tracks the ``onnxruntime_go`` binding in go.mod.
+
+
+def test_go_shared_library_row_is_checked(mod):
+    checks = [
+        (path, pattern)
+        for label, path, pattern in mod.ROW_CHECKS
+        if label == "Go (ORT shared library)"
+    ]
+    assert [path for path, _ in checks] == [".github/workflows/go-ci.yml"]
+    pattern = checks[0][1]
+    assert mod.extract_versions(REPO_ROOT / ".github/workflows/go-ci.yml", pattern)
+
+
+# Issue #1134: this module's docstring named ``EXACT_TARGETS``, a variable
+# ``check_ort_versions.py`` never had. Every target-list name that a script
+# or skill attributes to that module must exist in it.
+
+_ORT_NAME_RE = re.compile(
+    r"\b[A-Z][A-Z0-9_]*(?:TARGETS|TARGET_SCOPES|PATTERNS|PATTERNS_BY_ECOSYSTEM)\b"
+)
+
+
+def _files_citing_check_ort_versions() -> list[Path]:
+    candidates = [
+        *sorted((REPO_ROOT / "scripts").glob("*.py")),
+        *sorted((REPO_ROOT / ".claude" / "skills").glob("*/SKILL.md")),
+    ]
+    out = []
+    for path in candidates:
+        if path.name in {"check_ort_versions.py", "test_check_ort_versions.py"}:
+            continue
+        if "check_ort_versions" in path.read_text(encoding="utf-8"):
+            out.append(path)
+    return out
+
+
+def test_names_cited_for_check_ort_versions_exist():
+    spec = importlib.util.spec_from_file_location(
+        "check_ort_versions_for_names", REPO_ROOT / "scripts" / "check_ort_versions.py"
+    )
+    assert spec and spec.loader
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    try:
+        cov = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cov)
+    finally:
+        sys.path.remove(str(REPO_ROOT / "scripts"))
+
+    files = _files_citing_check_ort_versions()
+    assert REPO_ROOT / "scripts" / "check_ort_version_drift.py" in files
+    missing = []
+    for path in files:
+        for name in sorted(set(_ORT_NAME_RE.findall(path.read_text(encoding="utf-8")))):
+            if not hasattr(cov, name):
+                missing.append(f"{path.relative_to(REPO_ROOT)}: {name}")
+    assert not missing, "names not defined in check_ort_versions.py: " + ", ".join(missing)
