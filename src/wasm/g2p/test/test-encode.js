@@ -9,7 +9,13 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Encoder } from '../src/encode.js';
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
+const loadJson = (relative) => JSON.parse(readFileSync(join(REPO_ROOT, relative), 'utf-8'));
 
 // ---------------------------------------------------------------------------
 // Minimal phoneme_id_map for testing
@@ -135,53 +141,59 @@ describe('Encoder.encode', () => {
 
     it('should wrap empty tokens with BOS + PAD + EOS', () => {
         const { phonemeIds } = encoder.encode([]);
-        // BOS + EOS (no PAD between because no tokens)
-        assert.deepEqual(phonemeIds, [1, 2]);
+        // BOS + PAD + EOS, as the training side writes an empty sequence
+        assert.deepEqual(phonemeIds, [1, 0, 2]);
     });
 
     it('should encode single token with BOS, token IDs, PAD, EOS', () => {
         const { phonemeIds } = encoder.encode(['k']);
-        // BOS + k(10) + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 10, 0, 2]);
+        // BOS + PAD + k(10) + PAD + EOS
+        assert.deepEqual(phonemeIds, [1, 0, 10, 0, 2]);
     });
 
     it('should insert PAD between tokens', () => {
         const { phonemeIds } = encoder.encode(['k', 'o']);
-        // BOS + k(10) + PAD + o(11) + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 10, 0, 11, 0, 2]);
+        // BOS + PAD + k(10) + PAD + o(11) + PAD + EOS
+        assert.deepEqual(phonemeIds, [1, 0, 10, 0, 11, 0, 2]);
     });
 
     it('should encode multiple tokens correctly', () => {
         const { phonemeIds } = encoder.encode(['k', 'o', 'n']);
-        // BOS + k(10) + PAD + o(11) + PAD + n(12) + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 10, 0, 11, 0, 12, 0, 2]);
+        // BOS + PAD + k(10) + PAD + o(11) + PAD + n(12) + PAD + EOS
+        assert.deepEqual(phonemeIds, [1, 0, 10, 0, 11, 0, 12, 0, 2]);
     });
 
     it('should handle multi-ID tokens (PUA)', () => {
         // ch -> PUA \uE00E -> [30, 31]
         const { phonemeIds } = encoder.encode(['\uE00E']);
-        // BOS + 30 + 31 + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 30, 31, 0, 2]);
+        // BOS + PAD + 30 + PAD + 31 + PAD + EOS (a PAD after every ID)
+        assert.deepEqual(phonemeIds, [1, 0, 30, 0, 31, 0, 2]);
     });
 
     it('should apply PUA mapping for multi-char tokens', () => {
         // 'ch' should be PUA-mapped to \uE00E then looked up
         const { phonemeIds } = encoder.encode(['ch']);
-        // BOS + 30 + 31 + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 30, 31, 0, 2]);
+        // BOS + PAD + 30 + PAD + 31 + PAD + EOS (a PAD after every ID)
+        assert.deepEqual(phonemeIds, [1, 0, 30, 0, 31, 0, 2]);
     });
 
-    it('should skip unknown tokens but still insert PAD', () => {
+    it('should skip unknown tokens with no PAD', () => {
         // 'xyz' is not in the map
         const { phonemeIds } = encoder.encode(['k', 'xyz', 'o']);
-        // BOS + k(10) + PAD + (xyz skipped) + PAD + o(11) + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 10, 0, 0, 11, 0, 2]);
+        // BOS + PAD + k(10) + PAD + (xyz skipped) + o(11) + PAD + EOS
+        assert.deepEqual(phonemeIds, [1, 0, 10, 0, 11, 0, 2]);
     });
 
     it('should handle prosody markers like #', () => {
         const { phonemeIds } = encoder.encode(['k', '#', 'o']);
-        // BOS + k(10) + PAD + #(16) + PAD + o(11) + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 10, 0, 16, 0, 11, 0, 2]);
+        // BOS + PAD + k(10) + PAD + #(16) + PAD + o(11) + PAD + EOS
+        assert.deepEqual(phonemeIds, [1, 0, 10, 0, 16, 0, 11, 0, 2]);
+    });
+
+    it('should not add a second PAD after a pause (_)', () => {
+        const { phonemeIds } = encoder.encode(['k', '_', 'o']);
+        // BOS + PAD + k(10) + PAD + _(0) + o(11) + PAD + EOS
+        assert.deepEqual(phonemeIds, [1, 0, 10, 0, 0, 11, 0, 2]);
     });
 });
 
@@ -194,7 +206,7 @@ describe('Encoder.encodeWithProsody', () => {
 
     it('should return null prosodyFlat when prosody is null', () => {
         const { phonemeIds, prosodyFlat } = encoder.encodeWithProsody(['k', 'o'], null);
-        assert.deepEqual(phonemeIds, [1, 10, 0, 11, 0, 2]);
+        assert.deepEqual(phonemeIds, [1, 0, 10, 0, 11, 0, 2]);
         assert.equal(prosodyFlat, null);
     });
 
@@ -213,12 +225,13 @@ describe('Encoder.encodeWithProsody', () => {
         ];
         const { phonemeIds, prosodyFlat } = encoder.encodeWithProsody(tokens, prosody);
 
-        // BOS + k(10) + PAD + o(11) + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 10, 0, 11, 0, 2]);
+        // BOS + PAD + k(10) + PAD + o(11) + PAD + EOS
+        assert.deepEqual(phonemeIds, [1, 0, 10, 0, 11, 0, 2]);
 
-        // prosodyFlat: BOS(0,0,0) + k(-3,1,5) + PAD(0,0,0) + o(-2,2,5) + PAD(0,0,0) + EOS(0,0,0)
+        // prosodyFlat: BOS + PAD + k(-3,1,5) + PAD + o(-2,2,5) + PAD + EOS
         assert.deepEqual(prosodyFlat, [
             0, 0, 0,    // BOS
+            0, 0, 0,    // PAD
             -3, 1, 5,   // k
             0, 0, 0,    // PAD
             -2, 2, 5,   // o
@@ -232,8 +245,9 @@ describe('Encoder.encodeWithProsody', () => {
         const prosody = [null, { a1: 1, a2: 2, a3: 3 }];
         const { prosodyFlat } = encoder.encodeWithProsody(tokens, prosody);
 
-        // BOS(0,0,0) + k(0,0,0) + PAD(0,0,0) + o(1,2,3) + PAD(0,0,0) + EOS(0,0,0)
+        // BOS + PAD + k(0,0,0) + PAD + o(1,2,3) + PAD + EOS, all others 0
         assert.deepEqual(prosodyFlat, [
+            0, 0, 0,
             0, 0, 0,
             0, 0, 0,
             0, 0, 0,
@@ -260,11 +274,13 @@ describe('Encoder.encodeWithProsody', () => {
         const prosody = [{ a1: 5, a2: 6, a3: 7 }];
         const { phonemeIds, prosodyFlat } = encoder.encodeWithProsody(tokens, prosody);
 
-        // BOS + 30 + 31 + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 30, 31, 0, 2]);
+        // BOS + PAD + 30 + PAD + 31 + PAD + EOS
+        assert.deepEqual(phonemeIds, [1, 0, 30, 0, 31, 0, 2]);
         assert.deepEqual(prosodyFlat, [
             0, 0, 0,    // BOS
+            0, 0, 0,    // PAD
             5, 6, 7,    // id 30
+            0, 0, 0,    // PAD
             5, 6, 7,    // id 31
             0, 0, 0,    // PAD
             0, 0, 0,    // EOS
@@ -273,8 +289,8 @@ describe('Encoder.encodeWithProsody', () => {
 
     it('should handle empty tokens with prosody', () => {
         const { phonemeIds, prosodyFlat } = encoder.encodeWithProsody([], []);
-        assert.deepEqual(phonemeIds, [1, 2]);
-        assert.deepEqual(prosodyFlat, [0, 0, 0, 0, 0, 0]);
+        assert.deepEqual(phonemeIds, [1, 0, 2]);
+        assert.deepEqual(prosodyFlat, [0, 0, 0, 0, 0, 0, 0, 0, 0]);
     });
 });
 
@@ -288,36 +304,36 @@ describe('Encoder.encode -- Korean tokens', () => {
     it('should encode basic Korean IPA tokens (감)', () => {
         // 감 (gam) -> k, a, m
         const { phonemeIds } = encoder.encode(['k', 'a', 'm']);
-        // BOS + k(10) + PAD + a(11) + PAD + m(12) + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 10, 0, 11, 0, 12, 0, 2]);
+        // BOS + PAD + k(10) + PAD + a(11) + PAD + m(12) + PAD + EOS
+        assert.deepEqual(phonemeIds, [1, 0, 10, 0, 11, 0, 12, 0, 2]);
     });
 
     it('should encode Korean tense consonant PUA tokens', () => {
         // ㅃ (tense bilabial) -> PUA \uE04B -> [40, 41]
         const { phonemeIds } = encoder.encode(['\uE04B', 'a']);
-        // BOS + 40 + 41 + PAD + a(11) + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 40, 41, 0, 11, 0, 2]);
+        // BOS + PAD + 40 + PAD + 41 + PAD + a(11) + PAD + EOS
+        assert.deepEqual(phonemeIds, [1, 0, 40, 0, 41, 0, 11, 0, 2]);
     });
 
     it('should encode Korean unreleased final PUA tokens', () => {
         // k̚ (unreleased velar) -> PUA \uE050 -> [46, 47]
         const { phonemeIds } = encoder.encode(['a', '\uE050']);
-        // BOS + a(11) + PAD + 46 + 47 + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 11, 0, 46, 47, 0, 2]);
+        // BOS + PAD + a(11) + PAD + 46 + PAD + 47 + PAD + EOS
+        assert.deepEqual(phonemeIds, [1, 0, 11, 0, 46, 0, 47, 0, 2]);
     });
 
     it('should encode a Korean syllable with tense + unreleased (ㅆ + k̚)', () => {
         // s͈ (tense sibilant) + a + k̚ (unreleased velar)
         const { phonemeIds } = encoder.encode(['\uE04E', 'a', '\uE050']);
-        // BOS + 44,45 + PAD + a(11) + PAD + 46,47 + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 44, 45, 0, 11, 0, 46, 47, 0, 2]);
+        // BOS + PAD + 44,PAD,45 + PAD + a(11) + PAD + 46,PAD,47 + PAD + EOS
+        assert.deepEqual(phonemeIds, [1, 0, 44, 0, 45, 0, 11, 0, 46, 0, 47, 0, 2]);
     });
 
     it('should encode Korean tokens with space separator', () => {
         // "감사" -> k a m + space + s a
         const { phonemeIds } = encoder.encode(['k', 'a', 'm', ' ', 's', 'a']);
         assert.deepEqual(phonemeIds, [
-            1,              // BOS
+            1, 0,           // BOS + PAD
             10, 0,          // k + PAD
             11, 0,          // a + PAD
             12, 0,          // m + PAD
@@ -330,7 +346,7 @@ describe('Encoder.encode -- Korean tokens', () => {
 
     it('should have correct BOS/EOS/PAD for Korean tokens', () => {
         const { phonemeIds } = encoder.encode(['\uE04D']);
-        // BOS + k͈(42,43) + PAD + EOS
+        // BOS + PAD + 42 + PAD + 43 + PAD + EOS
         assert.equal(phonemeIds[0], 1, 'first ID should be BOS');
         assert.equal(phonemeIds[phonemeIds.length - 1], 2, 'last ID should be EOS');
         // PAD before EOS
@@ -348,57 +364,100 @@ describe('Encoder.encode -- Swedish tokens', () => {
     it('should encode basic Swedish IPA tokens (hej)', () => {
         // hej -> h, e (short), j -- but we use tokens in SV_MAP
         const { phonemeIds } = encoder.encode(['h', '\u026A', 'j']);
-        // BOS + h(10) + PAD + ɪ(60) + PAD + j(11) + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 10, 0, 60, 0, 11, 0, 2]);
+        // BOS + PAD + h(10) + PAD + ɪ(60) + PAD + j(11) + PAD + EOS
+        assert.deepEqual(phonemeIds, [1, 0, 10, 0, 60, 0, 11, 0, 2]);
     });
 
     it('should encode Swedish long vowel PUA tokens (iː)', () => {
         // iː -> PUA \uE059 -> [50, 51]
         const { phonemeIds } = encoder.encode(['\uE059']);
-        // BOS + 50 + 51 + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 50, 51, 0, 2]);
+        // BOS + PAD + 50 + PAD + 51 + PAD + EOS
+        assert.deepEqual(phonemeIds, [1, 0, 50, 0, 51, 0, 2]);
     });
 
     it('should encode Swedish long vowel eː (PUA)', () => {
         // eː -> PUA \uE05B -> [52, 53]
         const { phonemeIds } = encoder.encode(['h', '\uE05B', 't']);
-        // BOS + h(10) + PAD + 52,53 + PAD + t(15) + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 10, 0, 52, 53, 0, 15, 0, 2]);
+        // BOS + PAD + h(10) + PAD + 52,PAD,53 + PAD + t(15) + PAD + EOS
+        assert.deepEqual(phonemeIds, [1, 0, 10, 0, 52, 0, 53, 0, 15, 0, 2]);
     });
 
     it('should encode Swedish long vowel ɑː (PUA)', () => {
         // ɑː -> PUA \uE05E -> [54, 55]
         const { phonemeIds } = encoder.encode(['\uE05E']);
-        // BOS + 54 + 55 + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 54, 55, 0, 2]);
+        // BOS + PAD + 54 + PAD + 55 + PAD + EOS
+        assert.deepEqual(phonemeIds, [1, 0, 54, 0, 55, 0, 2]);
     });
 
     it('should encode Swedish long vowel oː (PUA)', () => {
         // oː -> PUA \uE05F -> [56, 57]
         const { phonemeIds } = encoder.encode(['k', '\uE05F', 'l']);
-        // BOS + k(12) + PAD + 56,57 + PAD + l(13) + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 12, 0, 56, 57, 0, 13, 0, 2]);
+        // BOS + PAD + k(12) + PAD + 56,PAD,57 + PAD + l(13) + PAD + EOS
+        assert.deepEqual(phonemeIds, [1, 0, 12, 0, 56, 0, 57, 0, 13, 0, 2]);
     });
 
     it('should encode Swedish long vowel uː (PUA)', () => {
         // uː -> PUA \uE060 -> [58, 59]
         const { phonemeIds } = encoder.encode(['\uE060']);
-        // BOS + 58 + 59 + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 58, 59, 0, 2]);
+        // BOS + PAD + 58 + PAD + 59 + PAD + EOS
+        assert.deepEqual(phonemeIds, [1, 0, 58, 0, 59, 0, 2]);
     });
 
     it('should encode mixed short and long Swedish vowels', () => {
         // Short ɪ + space + long iː
         const { phonemeIds } = encoder.encode(['\u026A', ' ', '\uE059']);
-        // BOS + ɪ(60) + PAD + space(16) + PAD + 50,51 + PAD + EOS
-        assert.deepEqual(phonemeIds, [1, 60, 0, 16, 0, 50, 51, 0, 2]);
+        // BOS + PAD + ɪ(60) + PAD + space(16) + PAD + 50,PAD,51 + PAD + EOS
+        assert.deepEqual(phonemeIds, [1, 0, 60, 0, 16, 0, 50, 0, 51, 0, 2]);
     });
 
     it('should have correct BOS/EOS/PAD for Swedish tokens', () => {
         const { phonemeIds } = encoder.encode(['\uE05E', 'k']);
-        // BOS + ɑː(54,55) + PAD + k(12) + PAD + EOS
+        // BOS + PAD + ɑː(54, PAD, 55) + PAD + k(12) + PAD + EOS
         assert.equal(phonemeIds[0], 1, 'first ID should be BOS');
         assert.equal(phonemeIds[phonemeIds.length - 1], 2, 'last ID should be EOS');
         assert.equal(phonemeIds[phonemeIds.length - 2], 0, 'PAD before EOS');
     });
+});
+
+// ---------------------------------------------------------------------------
+// Training layout (Issue #1069)
+// ---------------------------------------------------------------------------
+
+/**
+ * tests/fixtures/g2p/encode_training_layout.json: tokens of the six trained
+ * languages and the IDs `_post_process_ids`
+ * (src/python/piper_train/tools/prepare_multilingual_dataset.py) writes for
+ * them, with the real multilingual phoneme_id_map. The Rust PiperEncoder is
+ * held to the same fixture (src/rust/piper-plus-g2p/tests/encode_training_layout.rs).
+ * Encoder has no EOS argument, so a case with another EOS (a Japanese
+ * question) is compared up to the EOS.
+ */
+describe('Encoder -- training layout fixture (Issue #1069)', () => {
+    const doc = loadJson('tests/fixtures/g2p/encode_training_layout.json');
+    const idMap = loadJson(doc.phoneme_id_map).phoneme_id_map;
+    const encoder = new Encoder(idMap);
+    const eosId = idMap['$'][0];
+
+    const expectedFor = (c) =>
+        c.eos === '$' ? c.expected_ids : [...c.expected_ids.slice(0, -1), eosId];
+
+    it('covers the six trained languages', () => {
+        const languages = new Set(doc.cases.map((c) => c.language));
+        for (const lang of ['ja', 'zh', 'en', 'es', 'fr', 'pt']) {
+            assert.ok(languages.has(lang), `no ${lang} case`);
+        }
+    });
+
+    for (const c of doc.cases) {
+        it(`encode() writes the training IDs: ${c.name}`, () => {
+            assert.deepEqual(encoder.encode(c.tokens).phonemeIds, expectedFor(c));
+        });
+
+        it(`encodeWithProsody() writes the same IDs: ${c.name}`, () => {
+            const prosody = c.tokens.map((_, i) => ({ a1: i + 1, a2: 1, a3: 1 }));
+            const { phonemeIds, prosodyFlat } = encoder.encodeWithProsody(c.tokens, prosody);
+            assert.deepEqual(phonemeIds, expectedFor(c));
+            assert.equal(prosodyFlat.length, phonemeIds.length * 3);
+        });
+    }
 });

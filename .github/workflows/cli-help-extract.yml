@@ -67,7 +67,7 @@ jobs:
         uses: actions/checkout@v6.1.0
 
       - name: Setup Python
-        uses: actions/setup-python@v6.2.0
+        uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
 
@@ -91,7 +91,7 @@ jobs:
 
       - name: Cache Cargo target
         if: matrix.runtime == 'rust'
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -124,7 +124,7 @@ jobs:
 
       - name: Setup Go
         if: matrix.runtime == 'go'
-        uses: actions/setup-go@v6.4.0
+        uses: actions/setup-go@v6.5.0
         with:
           go-version: 'stable'
           cache: true
@@ -220,7 +220,7 @@ jobs:
         uses: actions/checkout@v6.1.0
 
       - name: Setup Python
-        uses: actions/setup-python@v6.2.0
+        uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
 
@@ -234,7 +234,7 @@ jobs:
         shell: bash
 
       - name: Download artifacts
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@v8.0.2
         with:
           pattern: cli-help-*
           path: /tmp/cli-help-downloads

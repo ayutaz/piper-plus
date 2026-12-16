@@ -14,9 +14,19 @@ mismatched shapes.
 The migration must be **exact**, not merely loadable. `_apply_film` computes
 `x * (sigmoid(scale_raw) + 0.5) + shift`, so stacking zeros on top of the old
 weights gives a gain of exactly 1.0 and reproduces the old `x + cond(g)`.
-`test_migrated_decoder_output_is_bit_identical_to_additive_conditioning` is the
-test that actually pins that claim; the shape assertions alone would pass for a
-migration that silently changed the audio.
+That exactness is pinned at the weight level:
+`test_scale_half_is_zero_and_shift_half_is_preserved` and
+`test_backfilled_cond_layers_are_zero` compare tensors with `torch.equal`.
+
+The decoder output is *not* bit identical, and no test claims it is (#1043).
+The widened `cond` is a `Conv1d` with twice the output channels, so the BLAS
+kernel (Accelerate on macOS) may split and accumulate the shift half in a
+different order than the old layer did, leaving a difference of about one ulp
+(8.9e-8 on an Apple silicon Mac). The output comparison therefore uses
+`_WAVE_ATOL`, which is well above that rounding and well below what any wrong
+migration produces; `test_output_check_detects_broken_migration` keeps that
+second half true. The shape assertions alone would pass for a migration that
+silently changed the audio.
 """
 
 from __future__ import annotations
@@ -42,6 +52,12 @@ from piper_train.vits.mb_istft import MBiSTFTGenerator  # noqa: E402
 GIN_CHANNELS = 64
 UPSAMPLE_INITIAL_CHANNEL = 32
 INITIAL_CHANNEL = 16
+
+# Largest per-sample difference accepted between the migrated decoder and the
+# additive-conditioning reference. Accumulation order alone gives about 1e-7
+# (#1043); a 1e-3 error in the migrated FiLM weights gives at least 2e-5 with
+# this generator (`test_output_check_detects_broken_migration`).
+_WAVE_ATOL = 1e-6
 
 
 def _make_generator() -> MBiSTFTGenerator:
@@ -74,6 +90,109 @@ def _prefilm_state_dict(generator: MBiSTFTGenerator) -> dict:
             continue
         out[key] = value.clone()
     return out
+
+
+class _ZeroCond(nn.Module):
+    """Stands in for `cond_layers`, which the pre-FiLM decoder did not have."""
+
+    def __init__(self, channels: int) -> None:
+        super().__init__()
+        self.channels = channels
+
+    def forward(self, g: torch.Tensor) -> torch.Tensor:
+        return torch.zeros(g.shape[0], self.channels, g.shape[2])
+
+
+def _migrated_and_additive_waves(break_migration=None):
+    """Decode the same input with the migrated and the pre-FiLM decoder.
+
+    `break_migration`, if given, edits the migrated state_dict before it is
+    loaded. The reference keeps the real decoder and only patches
+    `_apply_film` to the old `x + cond(g)` rule rather than re-implementing the
+    forward pass, so it cannot drift away from the real decoder.
+    """
+    torch.manual_seed(0)
+    generator = _make_generator()
+    saved = _prefilm_state_dict(generator)
+
+    migrated_gen = _make_generator()
+    migrated_sd, _ = migrate_prefilm_decoder_cond(saved, migrated_gen.state_dict())
+    if break_migration is not None:
+        break_migration(migrated_sd)
+    migrated_gen.load_state_dict(migrated_sd, strict=True)
+    migrated_gen.eval()
+
+    legacy_gen = _make_generator()
+    legacy_gen.cond = nn.Conv1d(GIN_CHANNELS, UPSAMPLE_INITIAL_CHANNEL, 1)
+    legacy_gen.load_state_dict(saved, strict=False)
+    legacy_gen.eval()
+    legacy_gen.cond_layers = nn.ModuleList(
+        [
+            _ZeroCond(UPSAMPLE_INITIAL_CHANNEL // (2 ** (i + 1)))
+            for i in range(legacy_gen.num_upsamples)
+        ]
+    )
+
+    x = torch.randn(2, INITIAL_CHANNEL, 12)
+    g = torch.randn(2, GIN_CHANNELS, 1)
+
+    with torch.no_grad():
+        migrated_out = migrated_gen(x, g)
+
+    original_film = MBiSTFTGenerator.__dict__["_apply_film"]
+    MBiSTFTGenerator._apply_film = staticmethod(lambda t, cond: t + cond)
+    try:
+        with torch.no_grad():
+            legacy_out = legacy_gen(x, g)
+    finally:
+        MBiSTFTGenerator._apply_film = original_film
+
+    migrated_wave = migrated_out[0] if isinstance(migrated_out, tuple) else migrated_out
+    legacy_wave = legacy_out[0] if isinstance(legacy_out, tuple) else legacy_out
+    return migrated_wave, legacy_wave
+
+
+def _assert_waves_match(migrated_wave: torch.Tensor, legacy_wave: torch.Tensor) -> None:
+    torch.testing.assert_close(
+        migrated_wave,
+        legacy_wave,
+        rtol=0,
+        atol=_WAVE_ATOL,
+        msg=lambda detail: (
+            "migrated decoder output differs from the additive-conditioning "
+            f"reference by more than accumulation order explains\n{detail}"
+        ),
+    )
+
+
+# Ways a migration can go wrong. Each edits the migrated state_dict in place,
+# on fresh tensors so that the pre-FiLM reference weights stay untouched.
+_DAMAGE = 1e-3
+
+
+def _nonzero_scale(sd: dict) -> None:
+    half = sd["cond.bias"].shape[0] // 2
+    bias = sd["cond.bias"].clone()
+    bias[:half] += _DAMAGE
+    sd["cond.bias"] = bias
+
+
+def _offset_shift(sd: dict) -> None:
+    half = sd["cond.bias"].shape[0] // 2
+    bias = sd["cond.bias"].clone()
+    bias[half:] += _DAMAGE
+    sd["cond.bias"] = bias
+
+
+def _swap_halves(sd: dict) -> None:
+    for key in ("cond.weight", "cond.bias"):
+        half = sd[key].shape[0] // 2
+        sd[key] = torch.cat([sd[key][half:], sd[key][:half]]).clone()
+
+
+def _nonzero_cond_layers(sd: dict) -> None:
+    key = next(k for k in sd if k.startswith("cond_layers.") and k.endswith("bias"))
+    sd[key] = sd[key].clone() + _DAMAGE
 
 
 @pytest.mark.unit
@@ -157,69 +276,37 @@ class TestMigratePrefilmDecoderCond:
 
         assert migrated["conv_pre.bias"].shape != model_sd["conv_pre.bias"].shape
 
-    def test_migrated_decoder_output_is_bit_identical_to_additive_conditioning(
-        self,
-    ) -> None:
-        """The whole point: migrating must not change a single sample.
+    def test_migrated_decoder_output_matches_additive_conditioning(self) -> None:
+        """The whole point: migrating must not change the audio.
 
         Compares the migrated FiLM decoder against the same weights driven by
-        the original `x = x + cond(g)` rule. `_apply_film` is patched to that
-        rule rather than the forward pass being re-implemented here, so the
-        reference cannot drift away from the real decoder.
+        the original `x = x + cond(g)` rule. Equal up to accumulation order,
+        not bit for bit: see the module docstring and #1043.
         """
-        torch.manual_seed(0)
-        generator = _make_generator()
-        saved = _prefilm_state_dict(generator)
+        migrated_wave, legacy_wave = _migrated_and_additive_waves()
 
-        migrated_gen = _make_generator()
-        migrated_sd, _ = migrate_prefilm_decoder_cond(saved, migrated_gen.state_dict())
-        migrated_gen.load_state_dict(migrated_sd, strict=True)
-        migrated_gen.eval()
+        _assert_waves_match(migrated_wave, legacy_wave)
 
-        legacy_gen = _make_generator()
-        legacy_gen.cond = nn.Conv1d(GIN_CHANNELS, UPSAMPLE_INITIAL_CHANNEL, 1)
-        legacy_gen.load_state_dict(saved, strict=False)
-        legacy_gen.eval()
+    @pytest.mark.parametrize(
+        "break_migration",
+        [
+            pytest.param(_nonzero_scale, id="scale-half-not-zero"),
+            pytest.param(_offset_shift, id="shift-half-offset"),
+            pytest.param(_swap_halves, id="halves-swapped"),
+            pytest.param(_nonzero_cond_layers, id="cond-layers-not-zero"),
+        ],
+    )
+    def test_output_check_detects_broken_migration(self, break_migration) -> None:
+        """The tolerance must not hide a migration that changes the audio.
 
-        class _ZeroCond(nn.Module):
-            def __init__(self, channels: int) -> None:
-                super().__init__()
-                self.channels = channels
+        Each case damages the migrated weights the way a wrong migration
+        would, by 1e-3 or more, and the same check as the test above must
+        fail.
+        """
+        migrated_wave, legacy_wave = _migrated_and_additive_waves(break_migration)
 
-            def forward(self, g: torch.Tensor) -> torch.Tensor:
-                return torch.zeros(g.shape[0], self.channels, g.shape[2])
-
-        legacy_gen.cond_layers = nn.ModuleList(
-            [
-                _ZeroCond(UPSAMPLE_INITIAL_CHANNEL // (2 ** (i + 1)))
-                for i in range(legacy_gen.num_upsamples)
-            ]
-        )
-
-        x = torch.randn(2, INITIAL_CHANNEL, 12)
-        g = torch.randn(2, GIN_CHANNELS, 1)
-
-        with torch.no_grad():
-            migrated_out = migrated_gen(x, g)
-
-        original_film = MBiSTFTGenerator.__dict__["_apply_film"]
-        MBiSTFTGenerator._apply_film = staticmethod(lambda t, cond: t + cond)
-        try:
-            with torch.no_grad():
-                legacy_out = legacy_gen(x, g)
-        finally:
-            MBiSTFTGenerator._apply_film = original_film
-
-        migrated_wave = (
-            migrated_out[0] if isinstance(migrated_out, tuple) else migrated_out
-        )
-        legacy_wave = legacy_out[0] if isinstance(legacy_out, tuple) else legacy_out
-
-        assert torch.equal(migrated_wave, legacy_wave), (
-            "migrated decoder output differs from the additive-conditioning "
-            f"reference (max abs diff "
-            f"{(migrated_wave - legacy_wave).abs().max().item()})"
-        )
+        with pytest.raises(AssertionError, match="additive-conditioning reference"):
+            _assert_waves_match(migrated_wave, legacy_wave)
 
 
 @pytest.mark.unit

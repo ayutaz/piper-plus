@@ -72,7 +72,7 @@ case "$PROMPT" in
     NOTES+=$'- 精度の既定は `--precision bf16-mixed` (Template A/B)。T4 など sm_75 以下は `16-mixed`、`32-true` は数値再現性を優先するときだけ\n'
     NOTES+=$'- WavLM は Ada 6000 / RTX 5090 で使える (Template の既定は有効)。`--no-wavlm` は T4 (VRAM 16GB) のように VRAM が足りないときだけ\n'
     NOTES+=$'- NCCL: `NCCL_DEBUG=WARN NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1`\n'
-    NOTES+=$'- 学習時間は見送り理由にならない (memory: feedback_training_cost)\n'
+    NOTES+=$'- 学習時間は見送り理由にならない (必要な学習は時間がかかっても回す)\n'
     ;;
 esac
 
@@ -90,8 +90,8 @@ esac
 case "$PROMPT" in
   *"テスト追加"*|*"add test"*|*"テストを追加"*)
     NOTES+=$'### テスト追加リマインダー\n'
-    NOTES+=$'- パッケージは `uv pip install` ではなく `uv add` (memory: feedback_uv_add)\n'
-    NOTES+=$'- テストは `uv run pytest` 経由で実行 (memory: feedback_uv_testing)\n'
+    NOTES+=$'- パッケージは `uv pip install` ではなく `uv add` (依存を pyproject.toml と uv.lock に残す)\n'
+    NOTES+=$'- テストは `uv run pytest` 経由で実行 (プロジェクトの環境で動かす)\n'
     NOTES+=$'- 先に `uv sync --extra dev` (pytest-cov などの dev 依存を入れる。bare `uv sync` では pytest が exit 4 で止まる)\n'
     NOTES+=$'- 実行は `uv run --no-sync pytest <dir> --no-cov` (CLAUDE.md「ローカルテスト実行」)\n'
     ;;

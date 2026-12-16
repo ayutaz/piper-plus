@@ -2,14 +2,14 @@
   "schema_version": 1,
   "generated_at": "2026-05-19T00:00:00Z",
   "totals": {
-    "executable": 244,
+    "executable": 242,
     "needs_placeholder": 7,
-    "skip_warranted": 239,
-    "total": 490
+    "skip_warranted": 237,
+    "total": 486
   },
   "by_language": {
     "bash": {
-      "executable": 181,
+      "executable": 179,
       "needs_placeholder": 7,
       "skip_warranted": 44
     },
@@ -36,7 +36,7 @@
     "unknown": {
       "executable": 0,
       "needs_placeholder": 0,
-      "skip_warranted": 194
+      "skip_warranted": 192
     },
     "wasm": {
       "executable": 10,
@@ -156,6 +156,21 @@
       ],
       "env_dependencies": [],
       "hash_sha1": "2120a3bd7543ea08915070a99717bd1b755f8230"
+    },
+    {
+      "file": "docs/ci/artifact-retention.md",
+      "line_start": 38,
+      "line_end": 40,
+      "language_raw": "text",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "0d62a64467a927da97cecf093caeda3fa383742f"
     },
     {
       "file": "docs/ci/circleci-pilot-measurements-2026-12-08.md",
@@ -638,77 +653,6 @@
       ],
       "env_dependencies": [],
       "hash_sha1": "cf5f25de4edfe5c249c86ef7286ae3bb3094a9f3"
-    },
-    {
-      "file": "docs/features/custom-dictionary.md",
-      "line_start": 9,
-      "line_end": 11,
-      "language_raw": "bash",
-      "language": "bash",
-      "category": "executable",
-      "suggested_action": "execution_gate_candidate",
-      "placeholders_detected": [],
-      "directives_detected": [],
-      "env_dependencies": [],
-      "hash_sha1": "0a80091782c49bb75be7eb56707922321e0ba6e6"
-    },
-    {
-      "file": "docs/features/custom-dictionary.md",
-      "line_start": 23,
-      "line_end": 31,
-      "language_raw": "json",
-      "language": "unknown",
-      "category": "skip_warranted",
-      "suggested_action": "route_via_language_alias_table",
-      "placeholders_detected": [],
-      "directives_detected": [
-        "unknown_language"
-      ],
-      "env_dependencies": [],
-      "hash_sha1": "8324ab2a47cf8549e98c7abede9b8ef4e54a5ce2"
-    },
-    {
-      "file": "docs/features/custom-dictionary.md",
-      "line_start": 37,
-      "line_end": 47,
-      "language_raw": "json",
-      "language": "unknown",
-      "category": "skip_warranted",
-      "suggested_action": "route_via_language_alias_table",
-      "placeholders_detected": [],
-      "directives_detected": [
-        "unknown_language"
-      ],
-      "env_dependencies": [],
-      "hash_sha1": "d757d77abf27035b6259432428e7e8d474eb9f54"
-    },
-    {
-      "file": "docs/features/custom-dictionary.md",
-      "line_start": 55,
-      "line_end": 59,
-      "language_raw": "text",
-      "language": "unknown",
-      "category": "skip_warranted",
-      "suggested_action": "route_via_language_alias_table",
-      "placeholders_detected": [],
-      "directives_detected": [
-        "unknown_language"
-      ],
-      "env_dependencies": [],
-      "hash_sha1": "749342106c6a461d110a5e2dd9304a89cdae50dd"
-    },
-    {
-      "file": "docs/features/custom-dictionary.md",
-      "line_start": 90,
-      "line_end": 92,
-      "language_raw": "bash",
-      "language": "bash",
-      "category": "executable",
-      "suggested_action": "execution_gate_candidate",
-      "placeholders_detected": [],
-      "directives_detected": [],
-      "env_dependencies": [],
-      "hash_sha1": "c533e3b62dd5dea52ce1843537a065e305c80f15"
     },
     {
       "file": "docs/features/phoneme-input.md",
@@ -5726,8 +5670,8 @@
     },
     {
       "file": "docs/reference/ort-versions.md",
-      "line_start": 153,
-      "line_end": 158,
+      "line_start": 176,
+      "line_end": 181,
       "language_raw": "toml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -5741,8 +5685,8 @@
     },
     {
       "file": "docs/reference/pua-test-matrix.md",
-      "line_start": 131,
-      "line_end": 134,
+      "line_start": 133,
+      "line_end": 136,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -5808,7 +5752,7 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "652218379128925c4a8a656dc16e92a460bdd92f"
+      "hash_sha1": "b6df08e799089cc9dfefa7f248d3e2cf8a767e37"
     },
     {
       "file": "docs/reference/swift-g2p.md",

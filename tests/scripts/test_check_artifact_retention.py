@@ -265,3 +265,183 @@ def test_real_workflows_baseline_runs(mod, capsys: pytest.CaptureFixture):
     )
     captured = capsys.readouterr()
     assert "Collected upload steps" in captured.err
+
+
+# ---------------------------------------------------------------------------
+# Issue #1223: an artifact that a later job of the same run downloads must
+# outlive the window in which "Re-run failed jobs" is realistic. A 1-day
+# handoff made every re-run after day 1 fail with "Artifact not found".
+# ---------------------------------------------------------------------------
+
+
+def _handoff_spec(tmp_path: Path, min_days: int = 7) -> Path:
+    spec_path = tmp_path / "spec.toml"
+    spec_path.write_text(
+        _spec_toml(mode="fail")
+        + textwrap.dedent(f"""
+            [handoff]
+            min_retention_days = {min_days}
+        """)
+    )
+    return spec_path
+
+
+def _same_file_handoff(upload_retention: int, download_key: str = "name") -> str:
+    return textwrap.dedent(f"""
+        name: handoff
+        on: push
+        jobs:
+          build:
+            runs-on: ubuntu-24.04
+            steps:
+              - uses: actions/upload-artifact@v7.0.2
+                with:
+                  name: lib-${{{{ matrix.abi }}}}
+                  path: out/
+                  retention-days: {upload_retention}
+          test:
+            needs: build
+            runs-on: ubuntu-24.04
+            steps:
+              - uses: actions/download-artifact@v8.0.1
+                with:
+                  {download_key}: lib-*
+    """)
+
+
+def test_same_run_handoff_with_one_day_retention_fails(
+    mod, tmp_path: Path, capsys: pytest.CaptureFixture
+):
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    (wf_dir / "a.yml").write_text(_same_file_handoff(1, "pattern"))
+    rc = mod.main(
+        ["--spec", str(_handoff_spec(tmp_path)), "--workflows-dir", str(wf_dir)]
+    )
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "a.yml" in err
+    assert "lib-*" in err
+    assert "min_retention_days=7" in err
+
+
+def test_same_run_handoff_at_minimum_passes(mod, tmp_path: Path):
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    (wf_dir / "a.yml").write_text(_same_file_handoff(7))
+    rc = mod.main(
+        ["--spec", str(_handoff_spec(tmp_path)), "--workflows-dir", str(wf_dir)]
+    )
+    assert rc == 0
+
+
+def test_one_day_upload_without_downstream_download_is_allowed(
+    mod, tmp_path: Path
+):
+    """The ephemeral category stays valid for artifacts no later job reads."""
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    (wf_dir / "a.yml").write_text(_workflow_with_retention(1))
+    rc = mod.main(
+        ["--spec", str(_handoff_spec(tmp_path)), "--workflows-dir", str(wf_dir)]
+    )
+    assert rc == 0
+
+
+def test_download_with_unrelated_name_is_not_a_handoff(mod, tmp_path: Path):
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    body = _same_file_handoff(1).replace("name: lib-*", "name: other-thing")
+    (wf_dir / "a.yml").write_text(body)
+    assert mod.find_handoffs(wf_dir) == []
+
+
+def test_download_without_name_takes_every_artifact(mod, tmp_path: Path):
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    body = _same_file_handoff(1).replace(
+        "            with:\n              name: lib-*\n", ""
+    )
+    (wf_dir / "a.yml").write_text(body)
+    handoffs = mod.find_handoffs(wf_dir)
+    assert [(h.artifact, h.retention_days) for h in handoffs] == [("lib-*", 1)]
+
+
+def test_reusable_workflow_upload_read_by_caller_is_a_handoff(
+    mod, tmp_path: Path, capsys: pytest.CaptureFixture
+):
+    """build-piper.yml case: the reusable workflow uploads, the caller reads."""
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    (wf_dir / "reusable.yml").write_text(
+        textwrap.dedent("""
+            name: reusable
+            on:
+              workflow_call:
+                inputs:
+                  artifact-name:
+                    type: string
+            jobs:
+              build:
+                runs-on: ubuntu-24.04
+                steps:
+                  - uses: actions/upload-artifact@v7.0.2
+                    with:
+                      name: ${{ inputs.artifact-name }}
+                      path: dist/
+                      retention-days: 1
+        """)
+    )
+    (wf_dir / "caller.yml").write_text(
+        textwrap.dedent("""
+            name: caller
+            on: push
+            jobs:
+              build:
+                uses: ./.github/workflows/reusable.yml
+                with:
+                  artifact-name: piper-${{ github.sha }}
+              test:
+                needs: build
+                runs-on: ubuntu-24.04
+                steps:
+                  - uses: actions/download-artifact@v8.0.1
+                    with:
+                      name: piper-${{ github.sha }}
+        """)
+    )
+    rc = mod.main(
+        ["--spec", str(_handoff_spec(tmp_path)), "--workflows-dir", str(wf_dir)]
+    )
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "reusable.yml" in err
+    assert "caller.yml" in err
+
+
+def test_invalid_handoff_minimum_returns_two(mod, tmp_path: Path, capsys):
+    rc = mod.main(["--spec", str(_handoff_spec(tmp_path, min_days=0))])
+    assert rc == 2
+    assert "min_retention_days" in capsys.readouterr().err
+
+
+def test_real_spec_pins_handoff_minimum(mod):
+    spec = mod.load_spec(mod.SPEC)
+    minimum = spec["handoff"]["min_retention_days"]
+    # Must be an allowed category value, and longer than the 1-day value
+    # that caused #1223.
+    assert minimum in mod.allowed_values(spec)
+    assert minimum > 1
+
+
+def test_real_workflows_have_no_short_handoff(mod):
+    spec = mod.load_spec(mod.SPEC)
+    minimum = spec["handoff"]["min_retention_days"]
+    short = [
+        h for h in mod.find_handoffs(mod.WORKFLOWS_DIR) if h.retention_days < minimum
+    ]
+    assert short == []
+    # The scan must keep seeing the #1223 handoffs (silent-zero guard).
+    artifacts = {h.artifact for h in mod.find_handoffs(mod.WORKFLOWS_DIR)}
+    assert "mb-istft-speaker-embedding-fixture" in artifacts
+    assert "piper-plus-g2p-mac-xcframework" in artifacts

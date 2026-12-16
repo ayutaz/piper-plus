@@ -9,7 +9,7 @@ allowed-tools: Bash(uv run *) Bash(ls *) Bash(test *) Bash(file *) Bash(stat *) 
 
 このプロジェクトの自動化資産 (skills / tracked hook scripts / `.pre-commit-config.yaml` の hook 定義) を実体から数えて meta-level で健全性検証する。
 
-memory `feedback_conservative_changes.md` に従い、 read-only、 検査結果を report として返すのみ。 修正は別 skill / 手動で。
+read-only で、 検査結果を report として返すのみ。 修正は別 skill / 手動で。
 
 ## カバー範囲
 
@@ -56,7 +56,7 @@ OK skill-health: <N> skill(s), <M> hook(s) inspected
 
 ## 注意
 
-- **memory feedback_conservative_changes**: 自動修復しない。 検査結果のみ。
+- **自動修復しない**: 検査結果のみ。
 - **trigger 衝突**: 「コミット前」 のような短い fragment は多数 skill に出現しても問題ないが、 「7 エージェント並列レビュー」 のような特定 skill 専用文言が他に漏れていたら衝突。
 - **frontmatter 長さ警告**: description は 80-400 chars が推奨。 800 chars 超は単一文を超えており指針違反。
 

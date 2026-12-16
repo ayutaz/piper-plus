@@ -21,9 +21,96 @@ relative="maven2/com/microsoft/onnxruntime/onnxruntime-android/${version}/${pack
 output_dir=$(dirname "$output")
 mkdir -p "$output_dir"
 
+# Retry policy for the Maven Central endpoints (Issue #1222). Maven Central
+# answers bursts of CI traffic with HTTP 429; a fixed curl retry delay turns
+# off curl's exponential backoff, so both hosts gave up within about 25
+# seconds. HTTP 408/429/5xx and transport errors are retried on the
+# same host: the wait is the Retry-After seconds when given, otherwise
+# base_delay doubling per retry, never more than max_delay, and at most
+# retry_budget seconds of waiting per host. Other HTTP errors move on to the
+# next host at once, and so do bytes that fail the SHA-256 check.
+max_attempts=8
+base_delay=5
+max_delay=60
+retry_budget=180
+
+is_uint() {
+  case "$1" in
+    '' | *[!0-9]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+fetch_official() {
+  local url=$1 dest=$2
+  local headers="${dest}.headers"
+  local attempt=1 waited=0 delay=$base_delay
+  local status rc wait retry_after remaining
+  while :; do
+    rm -f "$dest" "$headers"
+    rc=0
+    status=$(curl --silent --show-error --location \
+      --connect-timeout 20 --max-time 600 \
+      --dump-header "$headers" --write-out '%{http_code}' \
+      --output "$dest" "$url") || rc=$?
+    if [ "$rc" -eq 0 ] && [ "$status" = "200" ]; then
+      rm -f "$headers"
+      return 0
+    fi
+    case "$rc:$status" in
+      0:408 | 0:429 | 0:500 | 0:502 | 0:503 | 0:504) ;;
+      0:*)
+        echo "HTTP ${status} from ${url}; not retrying this endpoint." >&2
+        rm -f "$dest" "$headers"
+        return 1
+        ;;
+      *) ;; # transport error (DNS, connect, reset, timeout): retry
+    esac
+    if [ "$attempt" -ge "$max_attempts" ]; then
+      echo "Giving up on ${url} after ${attempt} attempts (HTTP ${status}, curl exit ${rc})." >&2
+      rm -f "$dest" "$headers"
+      return 1
+    fi
+    remaining=$((retry_budget - waited))
+    if [ "$remaining" -le 0 ]; then
+      echo "Giving up on ${url}: ${retry_budget}s retry budget spent (HTTP ${status}, curl exit ${rc})." >&2
+      rm -f "$dest" "$headers"
+      return 1
+    fi
+    wait=$delay
+    retry_after=""
+    if [ -f "$headers" ]; then
+      # With --location the file holds every response; the last header wins.
+      retry_after=$(grep -i '^retry-after:' "$headers" | tail -n 1 | cut -d: -f2- | tr -d ' \t\r') || true
+    fi
+    if is_uint "$retry_after"; then
+      if [ "${#retry_after}" -gt 6 ]; then
+        wait=$max_delay
+      else
+        wait=$((10#$retry_after))
+      fi
+    fi
+    [ "$wait" -gt "$max_delay" ] && wait=$max_delay
+    [ "$wait" -lt 1 ] && wait=1
+    [ "$wait" -gt "$remaining" ] && wait=$remaining
+    echo "Attempt ${attempt} for ${url} got HTTP ${status} (curl exit ${rc}); retrying in ${wait}s." >&2
+    sleep "$wait"
+    waited=$((waited + wait))
+    attempt=$((attempt + 1))
+    delay=$((delay * 2))
+    [ "$delay" -gt "$max_delay" ] && delay=$max_delay
+  done
+}
+
 artifact_fallback() {
   test "$version" = "1.20.0" || return 1
-  test "${GITHUB_EVENT_NAME:-}" = "pull_request" || return 1
+  # Pull requests and pushes to dev only (Issue #1222): tags and manual runs
+  # (the release workflow) still take the bytes from Maven Central alone.
+  case "${GITHUB_EVENT_NAME:-}" in
+    pull_request) ;;
+    push) test "${GITHUB_REF:-}" = "refs/heads/dev" || return 1 ;;
+    *) return 1 ;;
+  esac
   test "${GITHUB_REPOSITORY:-}" = "ayutaz/piper-plus" || return 1
   test -n "${GITHUB_TOKEN:-}" || return 1
 
@@ -84,14 +171,12 @@ artifact_fallback() {
 for host in repo.maven.apache.org repo1.maven.org; do
   tmp="${output}.tmp.$$"
   echo "Downloading official Android AAR from ${host}"
-  if curl --fail --show-error --silent --location \
-      --retry 5 --retry-delay 5 --retry-max-time 120 \
-      "https://${host}/${relative}" -o "$tmp" \
+  if fetch_official "https://${host}/${relative}" "$tmp" \
       && printf '%s  %s\n' "$sha256" "$tmp" | sha256sum -c -; then
     mv "$tmp" "$output"
     exit 0
   fi
-  rm -f "$tmp"
+  rm -f "$tmp" "${tmp}.headers"
   echo "Endpoint ${host} did not provide the expected official bytes; trying the next official endpoint." >&2
 done
 

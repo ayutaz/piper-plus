@@ -101,6 +101,7 @@ MSG_NOGPG="--no-gpg-sign は禁止されています (CLAUDE.md)。"
 MSG_HOOKSPATH="core.hooksPath を変えて hook を飛ばす操作 (git -c core.hooksPath=… / git config core.hooksPath …) は禁止されています。pre-commit hook の失敗は原因を修正してください。"
 MSG_NPM="npm publish は手動で行わず、release ワークフロー経由で実行してください。"
 MSG_PR="gh pr create の直接実行は禁止です (gh pr new と gh api での PR 作成を含む)。/create-pr skill を使うと、 構造化 PR 本文での作成から CI 監視・review thread 対応までを同じ skill 内で行います。このコマンドは丸ごと実行されていません。git push などをつないでいた場合は、push は別のコマンドに分けて実行してください。"
+MSG_PR_SUBAGENT="subagent からの gh pr create は、 その subagent 自身の transcript に /create-pr skill の起動 (Skill tool で create-pr) があり、 その後に lead からの新しい指示が無いときだけ許可します。 見つからないか、 transcript を読めませんでした (lead の /create-pr は subagent には効きません)。 subagent の中で Skill tool から create-pr を呼び直すか、 PR の作成を lead に任せてください。このコマンドは丸ごと実行されていません。git push などをつないでいた場合は、push は別のコマンドに分けて実行してください。"
 MSG_DEEP="bash -c / eval / ssh の入れ子が深すぎて判定できません。コマンドを分けて実行してください。"
 MSG_PARSE="guard-bash.sh がコマンドを解析できませんでした (awk の失敗)。.claude/hooks/test-guard-bash.sh で原因を確かめてください。"
 
@@ -835,7 +836,7 @@ check_simple() {
 # `gh pr create` を直接実行すると /create-pr skill の構造化 PR 本文と、 同 skill
 # 内で続けて行う CI 監視 (フェーズ 5) / review thread 返信 + resolve (フェーズ 6)
 # が行われない (PR #498 で発覚)。
-# memory: feedback_pr_create_skill_only.md
+# PR は /create-pr skill の中でだけ作る (.claude/README.md と CLAUDE.md の Automation 節)。
 # `gh pr new` (create の別名) と、 `gh api repos/{o}/{r}/pulls` への POST /
 # GraphQL の createPullRequest も同じ扱い (#1026)。
 #
@@ -855,10 +856,45 @@ check_simple() {
 # これにより historical match (過去の /create-pr 起動から user が新 prompt を
 # 入れて遷移したケース) を弾けるため、 Copilot review (#502) の「reliable
 # active-skill/recency signal」 要求を満たす。
+#
+# subagent からの呼び出し (#1227): Claude Code の hooks の仕様では、 subagent が
+# tool を呼ぶと PreToolUse の入力に `agent_id` / `agent_type` が入る
+# (https://code.claude.com/docs/en/hooks の Configuration 節と Common input
+# fields)。 transcript_path は main session の transcript のままで、 subagent の
+# Skill 呼び出しは `<session>/subagents/agent-<agentId>.jsonl` に書かれる
+# (https://code.claude.com/docs/en/sub-agents)。 PreToolUse の入力には
+# agent_transcript_path が無い (SubagentStop だけ) ので、 transcript_path から
+# このパスを導いて判定に使う。 main session の transcript の印では許可しない
+# (lead の /create-pr の途中に、 skill を呼んでいない subagent が PR を作れて
+# しまうため)。 導いたファイルが無い・読めなければ拒否する。
+# subagent の transcript では全行が isSidechain=true + agentId を持つので、
+# teammate のメッセージの除外は使わない。 marker の後に lead からの新しい指示
+# (teammate のメッセージ) があれば skill の流れから抜けたとみなして拒否する。
+SUBAGENT_ID=$(extract_field "agent_id")
+
+# subagent の transcript のパスを出力する。 導けなければ何も出さない。
+subagent_transcript() {
+  local tpath="$1" id="$SUBAGENT_ID" bare
+  # パスの区切りや先頭の `.` を含む値は使わない。
+  case "$id" in
+    ""|.*|*[!A-Za-z0-9._-]*) return 0 ;;
+  esac
+  [ -n "$tpath" ] || return 0
+  # 文書の例 (`agent-abc123`) と transcript の agentId (接頭辞なし) の両方を受ける。
+  bare=${id#agent-}
+  case "$tpath" in
+    */subagents/agent-"$bare".jsonl) printf '%s' "$tpath"; return 0 ;;
+  esac
+  printf '%s' "${tpath%.jsonl}/subagents/agent-$bare.jsonl"
+}
+
 is_in_skill() {
   local skill_name="$1"
   local tpath
   tpath=$(extract_field "transcript_path")
+  if [ -n "$SUBAGENT_ID" ]; then
+    tpath=$(subagent_transcript "$tpath")
+  fi
   [ -n "$tpath" ] && [ -r "$tpath" ] || return 1
   # 最後の skill activation marker の line 番号
   local marker_re='<command-name>/[A-Za-z0-9._/:-]+</command-name>|"name":"Skill","input":\{"skill":"[^"]+"'
@@ -893,11 +929,12 @@ is_in_skill() {
   #     という構造化 metadata がある場合だけ除外する。本文の
   #     `<teammate-message` / `<task-notification>` だけでは除外しないので、
   #     利用者がタグ風の文を入力した場合は安全側に user prompt として扱う。
-  local new_prompt_after
-  new_prompt_after=$(awk -v start="$marker_line" '
+  local new_prompt_after sub=0
+  [ -n "$SUBAGENT_ID" ] && sub=1
+  new_prompt_after=$(awk -v start="$marker_line" -v insub="$sub" '
     NR > start && /"type":"user"/ && !/"tool_use_id"/ && !/"isMeta":true/ \
       && !/Base directory for this skill/ \
-      && !( /"isSidechain":true/ && /"agentId":"[^"]+"/ ) \
+      && !( insub == 0 && /"isSidechain":true/ && /"agentId":"[^"]+"/ ) \
       && !/"origin":[{]"kind":"task-notification"/' "$tpath" \
     | wc -l)
   [ "$new_prompt_after" -eq 0 ]
@@ -939,6 +976,9 @@ if [ "$PARSED" != 1 ]; then
 fi
 
 if [ "$PR_CREATE" = 1 ] && ! is_in_skill create-pr; then
+  if [ -n "$SUBAGENT_ID" ]; then
+    deny "$MSG_PR_SUBAGENT"
+  fi
   deny "$MSG_PR"
 fi
 
