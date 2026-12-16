@@ -24,8 +24,9 @@ on:
       - 'tests/fixtures/text_splitter/**'
       - 'tests/fixtures/g2p/english_no_drop_words.json'
       # The golden ID-map test reads the 6-language model config; the es/pt
-      # engines are ports of these Python rules (#832).
-      - 'test/models/multilingual-test-medium.onnx.json'
+      # engines are ports of these Python rules (#832). The inference and
+      # zero-shot tests load the models and test_speaker.npy (#1109).
+      - 'test/models/**'
       - 'src/python/g2p/piper_plus_g2p/spanish.py'
       - 'src/python/g2p/piper_plus_g2p/portuguese.py'
       # The CLI embeds the canonical CMU dictionary; EnglishNormalizeTests
@@ -39,6 +40,13 @@ on:
       - 'test/fixtures/speaker_encoder_golden.json'
       - 'test/fixtures/kaldi_fbank_golden.json'
       - 'test/fixtures/zs_campplus_golden.json'
+      # Read by LanguageIdMapParityTests, SwedishLidParityTests,
+      # EosTrimInferenceTests and ModelNoticeTests /
+      # ModelResolutionVectorsTests (#1109).
+      - 'docs/spec/language-id-map-contract.toml'
+      - 'tests/fixtures/g2p/swedish_lid_matrix.json'
+      - 'tests/fixtures/audio-corpus/parity/**'
+      - 'test/model_resolution_vectors.json'
       - '.github/actions/fetch-campplus/**'
       - '.github/workflows/csharp-ci.yml'
       - 'scripts/check_test_skips.py'
@@ -76,8 +84,9 @@ on:
       - 'tests/fixtures/text_splitter/**'
       - 'tests/fixtures/g2p/english_no_drop_words.json'
       # The golden ID-map test reads the 6-language model config; the es/pt
-      # engines are ports of these Python rules (#832).
-      - 'test/models/multilingual-test-medium.onnx.json'
+      # engines are ports of these Python rules (#832). The inference and
+      # zero-shot tests load the models and test_speaker.npy (#1109).
+      - 'test/models/**'
       - 'src/python/g2p/piper_plus_g2p/spanish.py'
       - 'src/python/g2p/piper_plus_g2p/portuguese.py'
       # The CLI embeds the canonical CMU dictionary; EnglishNormalizeTests
@@ -91,6 +100,13 @@ on:
       - 'test/fixtures/speaker_encoder_golden.json'
       - 'test/fixtures/kaldi_fbank_golden.json'
       - 'test/fixtures/zs_campplus_golden.json'
+      # Read by LanguageIdMapParityTests, SwedishLidParityTests,
+      # EosTrimInferenceTests and ModelNoticeTests /
+      # ModelResolutionVectorsTests (#1109).
+      - 'docs/spec/language-id-map-contract.toml'
+      - 'tests/fixtures/g2p/swedish_lid_matrix.json'
+      - 'tests/fixtures/audio-corpus/parity/**'
+      - 'test/model_resolution_vectors.json'
       - '.github/actions/fetch-campplus/**'
       - '.github/workflows/csharp-ci.yml'
       - 'scripts/check_test_skips.py'
@@ -143,7 +159,7 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Cache NuGet packages
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         continue-on-error: true
         with:
           path: ~/.nuget/packages
@@ -248,7 +264,7 @@ jobs:
 
       - name: Upload coverage to Codecov
         if: matrix.os == 'ubuntu-24.04'
-        uses: codecov/codecov-action@v6.0.0
+        uses: codecov/codecov-action@v6.0.2
         with:
           files: ./**/coverage.cobertura.xml
           flags: csharp

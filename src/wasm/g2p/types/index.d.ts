@@ -914,7 +914,9 @@ export class Encoder {
      * Encode IPA tokens to phoneme IDs.
      *
      * Applies PUA mapping for multi-character tokens, looks up IDs from the
-     * phoneme_id_map, and inserts BOS/EOS/inter-phoneme padding.
+     * phoneme_id_map, and inserts BOS/EOS/inter-phoneme padding in the
+     * training layout `BOS, PAD, (id, PAD)..., EOS`: no PAD after an ID that
+     * is itself PAD (the pause `_`), and none for a dropped token.
      *
      * @param tokens - IPA phoneme token array from a phonemize() call.
      * @returns Object containing the phoneme ID sequence.

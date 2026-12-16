@@ -117,13 +117,17 @@ noise_w_min_ratio = 0.4
 [ssml_injection]
 # Maximum non-space character count to trigger Strategy C.
 # Texts with more characters than this are not considered "short".
+# Characters are Unicode code points (Python str / Rust char / Go rune /
+# C# Rune), not UTF-16 code units or UTF-8 bytes: a surrogate pair such as
+# U+20BB7 or an emoji counts as 1 (#1092).
 short_text_chars = 10
 
 # Duration of silence (ms) prepended and appended to short text audio.
 silence_pad_ms = 300
 
-# Strategy C is skipped if the input already starts with "<speak>"
-# (i.e. the caller is providing their own SSML).
+# Strategy C is skipped if the input, after trimming leading whitespace,
+# starts with "<speak>" or "<speak " (i.e. the caller is providing their own
+# SSML). The prefix check is case-sensitive: "<SPEAK>" is plain text (#1092).
 skip_if_ssml = true
 
 # ---------------------------------------------------------------------------

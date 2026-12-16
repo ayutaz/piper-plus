@@ -21,7 +21,9 @@ multi-codepoint keys in the distributed `tsukuyomi` config).
 
 The 8 runtime PUA tables checked by `scripts/check_pua_consistency.py` (Python
 runtime, Python G2P, Rust, Go, JS/WASM, C#, Swift, and C++) must all match the
-canonical `pua.json` byte-for-byte.
+canonical `pua.json` byte-for-byte. Only the Python G2P table, which loads
+`pua.json` at import time, may parse to 0 entries; for any other table 0 entries
+or a missing file fails the gate (#1047).
 
 | ID | Test | Where | Status |
 |----|------|-------|--------|
@@ -29,7 +31,7 @@ canonical `pua.json` byte-for-byte.
 | L1.2 | pua.json ↔ Python G2P `pua.py` (loads pua.json dynamically) | `scripts/check_pua_consistency.py` | ✅ |
 | L1.3 | pua.json ↔ Rust `FIXED_PUA_MAP` entry-by-entry | `scripts/check_pua_consistency.py` | ✅ |
 | L1.4 | pua.json ↔ Go `fixedPUA` entry-by-entry | `scripts/check_pua_consistency.py` | ✅ |
-| L1.5 | pua.json ↔ JS `PUA_MAP` entry-by-entry | `scripts/check_pua_consistency.py` | ✅ |
+| L1.5 | pua.json ↔ JS `PUA_MAP` entry-by-entry (double- and single-quoted entries and bare keys; before #1047 the gate parsed 0 entries and skipped this table) | `scripts/check_pua_consistency.py`, `tests/scripts/test_check_pua_consistency.py` | ✅ |
 | L1.6 | pua.json ↔ C# `TokenToChar` entry-by-entry | `scripts/check_pua_consistency.py` | ✅ |
 | L1.7 | pua.json ↔ Swift `PUAMap.swift` entry-by-entry | `scripts/check_pua_consistency.py` | ✅ |
 | L1.8 | All `PUA_COMPAT_VERSION` constants match pua.json `version` | `scripts/check_pua_consistency.py --check-version` | ✅ |

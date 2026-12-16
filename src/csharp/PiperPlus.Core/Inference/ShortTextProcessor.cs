@@ -517,7 +517,7 @@ public static class ShortTextProcessor
     // ------------------------------------------------------------------
 
     /// <summary>
-    /// If the text is plain (not SSML) and very short (character count
+    /// If the text is plain (not SSML) and very short (Unicode code point count
     /// excluding whitespace &lt;= <see cref="ShortTextChars"/>), wrap it
     /// in <c>&lt;speak&gt;</c> with <c>&lt;break&gt;</c> tags.
     /// <para>
@@ -540,24 +540,12 @@ public static class ShortTextProcessor
         }
 
         // Already SSML?
-        var trimmedStart = text.TrimStart();
-        if (trimmedStart.StartsWith("<speak>", StringComparison.OrdinalIgnoreCase)
-            || trimmedStart.StartsWith("<speak ", StringComparison.OrdinalIgnoreCase))
+        if (StartsWithSpeakTag(text))
         {
             return text;
         }
 
-        // Count non-whitespace characters
-        int charCount = 0;
-        foreach (char c in text)
-        {
-            if (!char.IsWhiteSpace(c))
-            {
-                charCount++;
-            }
-        }
-
-        if (charCount > ShortTextChars)
+        if (CountNonWhitespaceCodePoints(text) > ShortTextChars)
         {
             return text;
         }
@@ -577,23 +565,46 @@ public static class ShortTextProcessor
             return false;
         }
 
-        var trimmedStart = text.TrimStart();
-        if (trimmedStart.StartsWith("<speak>", StringComparison.OrdinalIgnoreCase)
-            || trimmedStart.StartsWith("<speak ", StringComparison.OrdinalIgnoreCase))
+        if (StartsWithSpeakTag(text))
         {
             return false;
         }
 
-        int charCount = 0;
-        foreach (char c in text)
+        return CountNonWhitespaceCodePoints(text) <= ShortTextChars;
+    }
+
+    /// <summary>
+    /// SSML envelope check for Strategy C: after trimming leading whitespace,
+    /// the text starts with <c>"&lt;speak&gt;"</c> or <c>"&lt;speak "</c>.
+    /// The comparison is case-sensitive (ordinal), matching the Python
+    /// canonical <c>is_short_text</c>, Rust, Go and <c>SsmlParser.IsSsml</c>
+    /// (Issue #1092).
+    /// </summary>
+    private static bool StartsWithSpeakTag(string text)
+    {
+        var trimmedStart = text.AsSpan().TrimStart();
+        return trimmedStart.StartsWith("<speak>", StringComparison.Ordinal)
+            || trimmedStart.StartsWith("<speak ", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Count non-whitespace Unicode code points (<see cref="System.Text.Rune"/>),
+    /// not UTF-16 code units, so a surrogate pair such as U+20BB7 or an emoji
+    /// counts as one character like in Python / Rust / Go (Issue #1092).
+    /// A lone surrogate is enumerated as U+FFFD and counts as one.
+    /// </summary>
+    private static int CountNonWhitespaceCodePoints(string text)
+    {
+        int count = 0;
+        foreach (var rune in text.EnumerateRunes())
         {
-            if (!char.IsWhiteSpace(c))
+            if (!System.Text.Rune.IsWhiteSpace(rune))
             {
-                charCount++;
+                count++;
             }
         }
 
-        return charCount <= ShortTextChars;
+        return count;
     }
 
     // ------------------------------------------------------------------

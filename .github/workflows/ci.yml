@@ -29,7 +29,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
       - name: Test release failure handling
@@ -84,6 +84,15 @@ jobs:
               # CLI input sanitizing E2E.
               - 'tests/fixtures/g2p/input_sanitize_cases.json'
               - 'scripts/test_cpp_cli_input_sanitize.py'
+              # Contract fixtures, test models and golden data the C++ unit tests
+              # open (#1108).
+              - 'tests/fixtures/ort_session/**'
+              - 'tests/fixtures/short_text/**'
+              - 'tests/fixtures/ssml/**'
+              - 'tests/fixtures/phoneme_timing/**'
+              - 'test/fixtures/speaker_encoder_golden.json'
+              - 'test/models/**'
+              - 'test/model_resolution_vectors.json'
             wasm:
               - 'src/wasm/**'
               # Read by the input-sanitize contract tests of both npm packages.
@@ -93,6 +102,12 @@ jobs:
               - 'test/fixtures/zs_campplus_golden.json'
               - 'test/fixtures/kaldi_fbank_golden.json'
               - 'test/generate_zs_campplus_golden.py'
+              # Read by the SSML, G2P golden, model manager / notice and speaker
+              # encoder tests in test:npm-package:all (#1110).
+              - 'tests/fixtures/ssml/**'
+              - 'tests/fixtures/g2p/phoneme_test_cases.json'
+              - 'test/fixtures/speaker_encoder_golden.json'
+              - 'test/model_resolution_vectors.json'
             go:
               - 'src/go/**'
             docker:
@@ -221,7 +236,7 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Cache NuGet packages
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         continue-on-error: true
         with:
           path: ~/.nuget/packages
@@ -269,7 +284,7 @@ jobs:
       - uses: actions/setup-node@v6.5.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
       - name: Test workflow enforcement
@@ -316,7 +331,7 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Cache cargo
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -375,7 +390,7 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Cache pinned public models
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         with:
           path: src/wasm/openjtalk-web/test/browser/models
           key: browser-tts-models-${{ hashFiles('src/wasm/openjtalk-web/test/browser/models.json', 'src/wasm/openjtalk-web/test/browser/zero-shot-models.json') }}

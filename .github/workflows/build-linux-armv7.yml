@@ -47,7 +47,7 @@ jobs:
 
       - name: Cache pinned ARMv7 ONNX Runtime SDK
         id: sdk-cache
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         with:
           path: ort-armv7
           key: ort-armv7-${{ runner.os }}-${{ hashFiles('scripts/build_ort_armv7.sh', 'cmake/linux-armv7-toolchain.cmake', 'cmake/OnnxRuntime.cmake') }}
@@ -75,7 +75,7 @@ jobs:
 
       - name: Save verified ARMv7 SDK before runtime tests
         if: steps.sdk-cache.outputs.cache-hit != 'true' && steps.build-sdk.outputs.used_fallback != 'true'
-        uses: actions/cache/save@v5.0.3
+        uses: actions/cache/save@v5.1.0
         with:
           path: ort-armv7
           key: ort-armv7-${{ runner.os }}-${{ hashFiles('scripts/build_ort_armv7.sh', 'cmake/linux-armv7-toolchain.cmake', 'cmake/OnnxRuntime.cmake') }}
@@ -105,7 +105,7 @@ jobs:
         run: python scripts/fix_config_pua.py armv7-smoke/model.onnx.json
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4.0.0
+        uses: docker/setup-qemu-action@v4.4.0
         with:
           platforms: arm
 
