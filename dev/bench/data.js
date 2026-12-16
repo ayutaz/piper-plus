@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797347652754,
+  "lastUpdate": 1797383450467,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -2910,6 +2910,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 225.5,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "16de7c1e792a2f0a26e031877fb2453817ee6fbc",
+          "message": "fix(python): align high-level streaming splitter (#1144)\n\n* fix(python): align high-level streaming splitter\n\n* test(ci): preserve text splitter runtime coverage\n\n* docs: place streaming splitter note after HF anchor\n\n* fix: remove orphan changelog continuation\n\n* chore(spec): regenerate implementation map after dev merge\n\nThe text-splitter contract now lists test_piper_plus_api.py as a consumer, so the generated map picks it up.\n\n* docs(spec): note SSML handling in Python streaming contract\n\nPiperPlus.synthesize_stream keeps SSML input as one unit and yields one AudioResult.\n\n* docs(changelog): place entry away from concurrent PRs\n\nMove the #1128 Fixed entry next to its assigned anchor so concurrent PRs do not conflict on GitHub.",
+          "timestamp": "2026-12-15T20:09:25-05:00",
+          "tree_id": "e7c1f65641ead4f344edea6e515db75ef4141f74",
+          "url": "https://github.com/ayutaz/piper-plus/commit/16de7c1e792a2f0a26e031877fb2453817ee6fbc"
+        },
+        "date": 1797383448800,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0521,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 13.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 14,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 470.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 225.2,
             "unit": "MB"
           },
           {
