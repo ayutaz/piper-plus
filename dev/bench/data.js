@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797383450467,
+  "lastUpdate": 1797422381586,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -2964,6 +2964,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 225.2,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4ae29d0de4c360023400366cfe834d0a1948f193",
+          "message": "fix(dist): correct distribution metadata drift from #1083 (#1242)\n\n* fix(dist): correct distribution metadata drift from #1083\n\nFix the truncated MOS provenance config hash, align piper-train to 2.1.0 under the version gate, use PIPER_PLUS_MODEL_DIR in the resolution vectors, and derive the C# User-Agent from the package version.\n\n* chore(spec): regenerate implementation map after dev merge",
+          "timestamp": "2026-12-16T06:52:13-05:00",
+          "tree_id": "b84e5e81d2a3cd897c06cc50a3ae4c209c2ae4f5",
+          "url": "https://github.com/ayutaz/piper-plus/commit/4ae29d0de4c360023400366cfe834d0a1948f193"
+        },
+        "date": 1797422379514,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0851,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 21.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 22.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 540.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 225,
             "unit": "MB"
           },
           {
