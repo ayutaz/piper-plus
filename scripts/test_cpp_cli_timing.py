@@ -24,13 +24,19 @@ What each case defends, and how it fails if the defence is removed:
     moment timing stops reaching the final result.
 
 ``multi_unit_offsets``
-    ``start_ms == 0`` must occur EXACTLY once across the whole file. With
+    The entry after each phrase boundary must start at least half the
+    inserted ``--phoneme-silence`` after the boundary entry ends. With
     ``--phoneme-silence`` the line is split into phrases, so several
     ``synthesize`` calls contribute; if the concatenation offset is dropped and
-    each unit's timings stay relative to itself, a second entry starts at 0 and
-    this case fails while every per-unit assertion still holds. This is the
-    cheapest CLI-visible signature of an offset regression, and the case also
-    asserts how many inferences ran so it cannot decay into a single-unit run.
+    each unit's timings stay relative to itself, the next unit restarts near 0
+    and the gap goes negative, while every per-unit assertion still holds. The
+    case also asserts how many inferences ran so it cannot decay into a
+    single-unit run.
+
+    It does NOT count entries at ``start_ms == 0``: every unit starts with BOS
+    and PAD (the training layout, issue #1067), and those ids advance the
+    cursor without emitting an entry (contract ``[calculation.special_ids]``),
+    so the first entry starts after them, not at 0.
 
 ``tsv_format``
     The TSV writer is reached only from ``main.cpp``, so no unit test can see
@@ -76,6 +82,26 @@ REPORTER_TEXT = "Hola, esta es una prueba de sincronización."
 MULTI_SENTENCE_TEXT = "Hola mundo. Adios amigo. Buenos dias."
 # Split into phrases by --phoneme-silence so the CLI runs several inferences.
 MULTI_UNIT_TEXT = "Hola mundo. Adios amigo."
+# The phoneme that ends a phrase and the silence inserted after it.
+PHRASE_SPLIT_PHONEME = "l"
+PHRASE_SPLIT_SECONDS = 0.3
+# The <break> between the two SSML segments of case_ssml_timing_is_written.
+SSML_BREAK_SECONDS = 0.3
+
+
+def _boundary_gap_floor_ms(silence_seconds: float) -> float:
+    """Least gap a unit boundary may show between two timing entries.
+
+    The gap is not exactly the inserted silence: the special ids around the
+    boundary (the previous unit's trailing PAD and EOS, the next unit's BOS and
+    PAD) advance the cursor without an entry, and Strategy A's front trim
+    shortens the unit without moving its timings. Measured on the fixture
+    model these terms stay within 60 ms, while the gap between two entries
+    inside a unit stays below 60 ms. Half the silence separates the two, and a
+    dropped offset makes the gap negative.
+    """
+    return silence_seconds * 1000.0 / 2.0
+
 
 # docs/spec/phoneme-timing-contract.toml [output_formats.tsv].header.
 # The C++ CLI emitted eight columns led by `phoneme` until issue #716.
@@ -366,7 +392,9 @@ def case_multi_unit_offsets(binary: Path, model: Path, config: Path) -> str:
         proc = run_cli(
             binary, model, config, MULTI_UNIT_TEXT, workdir,
             timing_path=timing, debug=True,
-            extra_args=["--phoneme-silence", "l", "0.3"],
+            extra_args=[
+                "--phoneme-silence", PHRASE_SPLIT_PHONEME, str(PHRASE_SPLIT_SECONDS),
+            ],
         )
         log = proc.stdout + proc.stderr
         _check(proc.returncode == 0, f"CLI exited {proc.returncode}\n{log}")
@@ -386,22 +414,31 @@ def case_multi_unit_offsets(binary: Path, model: Path, config: Path) -> str:
             label="multi_unit_offsets",
         )
 
-        # The concatenation guard. Only the first unit may start at 0; if the
-        # accumulated offset is dropped, every unit restarts from its own zero.
-        # Verified by mutation: zeroing the cursor turns this count into 2.
-        zeros = [i for i, e in enumerate(entries) if e["start_ms"] == 0.0]
+        # The concatenation guard. The entry after each phrase boundary must
+        # sit past the inserted silence; if the accumulated offset is dropped,
+        # every unit restarts from its own start and the gap goes negative.
+        boundaries = [
+            i for i, e in enumerate(entries[:-1])
+            if e["phoneme"] == PHRASE_SPLIT_PHONEME
+        ]
         _check(
-            len(zeros) == 1,
-            f"{len(zeros)} entries start at 0 ms (indices {zeros}); exactly one "
-            "may, otherwise per-unit timings were concatenated without applying "
-            "the emitted-sample offset",
+            len(boundaries) == units - 1,
+            f"{len(boundaries)} '{PHRASE_SPLIT_PHONEME}' boundaries for {units} "
+            "units; the phrase split no longer matches the input",
         )
-        _check(
-            zeros[0] == 0,
-            f"the entry starting at 0 ms is at index {zeros[0]}, not the first",
-        )
+        floor_ms = _boundary_gap_floor_ms(PHRASE_SPLIT_SECONDS)
+        for i in boundaries:
+            gap = entries[i + 1]["start_ms"] - entries[i]["end_ms"]
+            _check(
+                gap >= floor_ms,
+                f"the entry after the phrase boundary at index {i} starts "
+                f"{gap:.1f} ms after it ends, below {floor_ms:.1f} ms; per-unit "
+                "timings were concatenated without applying the emitted-sample "
+                "offset",
+            )
         return (
-            f"{len(entries)} phonemes across {units} units, single zero offset"
+            f"{len(entries)} phonemes across {units} units, "
+            f"{len(boundaries)} boundary gap(s) >= {floor_ms:.0f} ms"
         )
 
 
@@ -662,9 +699,14 @@ def case_ssml_timing_is_written(binary: Path, model: Path, config: Path) -> str:
     available" and produced nothing (issue #692). The audio was fine, which is
     why it read as a timing-only gap.
 
-    Two assertions matter: the file exists, and exactly ONE entry starts at 0.
-    Without the per-segment cursor shift every segment would restart at 0, so
-    the count is what distinguishes "forwarded" from "forwarded but unshifted".
+    Two assertions matter: the file exists, and exactly ONE gap between
+    consecutive entries spans the <break> (at least half of it). Without the
+    per-segment cursor shift the second segment would restart near 0, so the
+    gap is what distinguishes "forwarded" from "forwarded but unshifted".
+
+    Entries at ``start_ms == 0`` are not counted: each segment starts with BOS
+    and PAD, which advance the cursor without an entry (contract
+    ``[calculation.special_ids]``, issue #1067), so no entry starts at 0.
     """
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
@@ -679,7 +721,11 @@ def case_ssml_timing_is_written(binary: Path, model: Path, config: Path) -> str:
                 "--output_file", str(wav),
                 "--output-timing", str(timing),
             ],
-            input='<speak>Hola mundo. <break time="300ms"/> Buenas noches.</speak>\n',
+            input=(
+                "<speak>Hola mundo. "
+                f'<break time="{int(SSML_BREAK_SECONDS * 1000)}ms"/> '
+                "Buenas noches.</speak>\n"
+            ),
             capture_output=True,
             text=True,
             timeout=300,
@@ -696,12 +742,17 @@ def case_ssml_timing_is_written(binary: Path, model: Path, config: Path) -> str:
         entries = data["phonemes"]
         _check(len(entries) > 0, f"timing file has no entries\n{log}")
 
-        zero_starts = [e for e in entries if e["start_ms"] == 0]
+        floor_ms = _boundary_gap_floor_ms(SSML_BREAK_SECONDS)
+        gaps = [
+            entries[i + 1]["start_ms"] - entries[i]["end_ms"]
+            for i in range(len(entries) - 1)
+        ]
+        wide = [round(g, 1) for g in gaps if g >= floor_ms]
         _check(
-            len(zero_starts) == 1,
-            f"expected exactly 1 entry at start_ms=0 (the first segment), got "
-            f"{len(zero_starts)} -- segments are not being shifted by the "
-            f"cursor\n{log}",
+            len(wide) == 1,
+            f"expected exactly 1 gap >= {floor_ms:.1f} ms (the <break> between "
+            f"the two segments), got {wide} -- segments are not being shifted "
+            f"by the cursor\n{log}",
         )
 
         starts = [e["start_ms"] for e in entries]
@@ -718,7 +769,8 @@ def case_ssml_timing_is_written(binary: Path, model: Path, config: Path) -> str:
             f"{wav_ms:.3f}",
         )
         return (
-            f"{len(entries)} entries, 1 zero start, total={wav_ms:.1f}ms"
+            f"{len(entries)} entries, segment gap {wide[0]}ms, "
+            f"total={wav_ms:.1f}ms"
         )
 
 
