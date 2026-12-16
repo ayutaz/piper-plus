@@ -528,3 +528,88 @@ public class SsmlSegmentTests
         Assert.Equal(1000, seg.BreakMs);
     }
 }
+
+// =====================================================================
+// Culture independence (Issue #1080): numeric attributes must parse the
+// same way regardless of CultureInfo.CurrentCulture. Under de-DE / fr-FR
+// the decimal separator is ',' so a culture-sensitive TryParse reads
+// "1.5" as 15 (thousands separator) and "0.8" as 8.
+// =====================================================================
+public class SsmlParserCultureInvariantTests
+{
+    public static TheoryData<string> Cultures => new() { "de-DE", "fr-FR", "en-US", "ja-JP" };
+
+    private static T WithCulture<T>(string cultureName, Func<T> action)
+    {
+        var originalCulture = System.Globalization.CultureInfo.CurrentCulture;
+        var originalUiCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            var culture = new System.Globalization.CultureInfo(cultureName);
+            System.Globalization.CultureInfo.CurrentCulture = culture;
+            System.Globalization.CultureInfo.CurrentUICulture = culture;
+            return action();
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = originalCulture;
+            System.Globalization.CultureInfo.CurrentUICulture = originalUiCulture;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Cultures))]
+    public void ParseBreakTime_DecimalSeconds_IsCultureInvariant(string culture)
+    {
+        Assert.Equal(1500, WithCulture(culture, () => SsmlParser.ParseBreakTime("1.5s")));
+    }
+
+    [Theory]
+    [MemberData(nameof(Cultures))]
+    public void ParseBreakTime_DecimalMilliseconds_IsCultureInvariant(string culture)
+    {
+        Assert.Equal(250, WithCulture(culture, () => SsmlParser.ParseBreakTime("250.5ms")));
+    }
+
+    [Theory]
+    [MemberData(nameof(Cultures))]
+    public void ParseBreakTime_BareDecimal_IsCultureInvariant(string culture)
+    {
+        Assert.Equal(300, WithCulture(culture, () => SsmlParser.ParseBreakTime("300.9")));
+    }
+
+    [Theory]
+    [MemberData(nameof(Cultures))]
+    public void ParseBreakTime_CommaDecimal_RejectedLikePython(string culture)
+    {
+        // Python float("1,5") raises ValueError -> 0. The comma is never a
+        // decimal or thousands separator in SSML numeric attributes.
+        Assert.Equal(0, WithCulture(culture, () => SsmlParser.ParseBreakTime("1,5s")));
+        Assert.Equal(0, WithCulture(culture, () => SsmlParser.ParseBreakTime("1,000ms")));
+    }
+
+    [Theory]
+    [MemberData(nameof(Cultures))]
+    public void ParseRate_BareDecimal_IsCultureInvariant(string culture)
+    {
+        Assert.Equal(0.8f, WithCulture(culture, () => SsmlParser.ParseRate("0.8")), 4);
+    }
+
+    [Theory]
+    [MemberData(nameof(Cultures))]
+    public void ParseRate_DecimalPercentage_IsCultureInvariant(string culture)
+    {
+        Assert.Equal(100.0f / 80.5f, WithCulture(culture, () => SsmlParser.ParseRate("80.5%")), 4);
+    }
+
+    [Theory]
+    [MemberData(nameof(Cultures))]
+    public void Parse_BreakAndProsody_IsCultureInvariant(string culture)
+    {
+        var segments = WithCulture(culture, () => SsmlParser.Parse(
+            "<speak><prosody rate=\"0.8\">Hi</prosody><break time=\"1.5s\"/></speak>"));
+
+        Assert.Contains(segments, s => s.Text == "Hi" && Math.Abs(s.Rate - 0.8f) < 1e-4f);
+        Assert.Contains(segments, s => s.BreakMs == 1500);
+    }
+}

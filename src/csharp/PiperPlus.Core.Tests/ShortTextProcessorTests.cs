@@ -824,13 +824,16 @@ public class ShortTextProcessorTests
     }
 
     [Fact]
-    public void WrapShortTextWithBreaks_SsmlCaseInsensitive()
+    public void WrapShortTextWithBreaks_UppercaseSpeak_IsPlainText()
     {
-        string text = "<SPEAK>Hello</SPEAK>";
+        // Issue #1092: the "<speak" prefix check is case-sensitive, like
+        // Python/Rust/Go and SsmlParser.IsSsml. "<SPEAK>" is plain text.
+        string text = "<SPEAK>Hi";
 
         string result = ShortTextProcessor.WrapShortTextWithBreaks(text);
 
-        Assert.Equal(text, result);
+        Assert.StartsWith("<speak>", result);
+        Assert.Contains("&lt;SPEAK&gt;Hi", result);
     }
 
     [Fact]
@@ -911,6 +914,43 @@ public class ShortTextProcessorTests
     public void IsShortPlainText_SsmlWithAttributes_ReturnsFalse()
     {
         Assert.False(ShortTextProcessor.IsShortPlainText("<speak xml:lang=\"ja\">Hi</speak>"));
+    }
+
+    // ------------------------------------------------------------------
+    // Issue #1092: parity with Python is_short_text (voice.py) — count
+    // Unicode code points (Rune), not UTF-16 code units; "<speak" prefix
+    // check is case-sensitive. Expected values were taken from the Python
+    // canonical implementation.
+    // ------------------------------------------------------------------
+    [Theory]
+    [InlineData("\U00020BB7\U00020BB7\U00020BB7\U00020BB7\U00020BB7\U00020BB7\U00020BB7\U00020BB7\U00020BB7\U00020BB7", true)] // 10 x U+20BB7 (surrogate pair)
+    [InlineData("\U00020BB7\U00020BB7\U00020BB7\U00020BB7\U00020BB7\U00020BB7\U00020BB7\U00020BB7\U00020BB7\U00020BB7\U00020BB7", false)] // 11 x U+20BB7
+    [InlineData("\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600", true)] // 6 emoji = 12 UTF-16 units
+    [InlineData("\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600", true)] // 10 emoji (threshold)
+    [InlineData("\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600", false)] // 11 emoji
+    [InlineData("\U0001F468\u200D\U0001F469\u200D\U0001F467\U0001F468\u200D\U0001F469\u200D\U0001F467", true)] // 2 ZWJ families = 10 code points
+    [InlineData("e\u0301e\u0301e\u0301e\u0301e\u0301", true)] // combining marks count per code point (10)
+    [InlineData("e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301", false)] // 12 code points
+    [InlineData("\u3000\u3000\u3042\u3044\u3046", true)] // ideographic spaces are whitespace
+    [InlineData("<SPEAK>Hi", true)] // uppercase is not SSML
+    [InlineData("<Speak >x", true)] // mixed case is not SSML
+    [InlineData("\u3000<speak>Hi</speak>", false)] // leading U+3000 is trimmed
+    [InlineData(" <speak>Hi</speak>", false)]
+    public void IsShortPlainText_MatchesPythonCanonical(string text, bool expected)
+    {
+        Assert.Equal(expected, ShortTextProcessor.IsShortPlainText(text));
+    }
+
+    [Fact]
+    public void WrapShortTextWithBreaks_SurrogatePairsAtThreshold_Wrapped()
+    {
+        // 10 code points but 20 UTF-16 code units.
+        string text = string.Concat(Enumerable.Repeat("\U00020BB7", 10));
+
+        string result = ShortTextProcessor.WrapShortTextWithBreaks(text);
+
+        Assert.StartsWith("<speak>", result);
+        Assert.Contains(text, result);
     }
 
     // ==================================================================
