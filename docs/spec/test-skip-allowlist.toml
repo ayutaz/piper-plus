@@ -184,7 +184,7 @@ reason = "Recomputes the golden mel cases and compares them exactly; the fixture
 runtime = "python"
 test = "src/python/g2p/tests/test_korean.py::*"
 kind = "harmless"
-reason = "The ko extra installs python-mecab-ko, which g2pk2 needs, only on Linux / macOS with Python 3.11 and 3.12 (its wheels); there the Korean tests fail instead of skipping when it is missing (#1077). They skip on Windows (g2pk2 wants the GPL-3.0 eunjeon) and Python 3.13+; entries cannot name a Python version, so they apply on every platform."
+reason = "The ko extra installs python-mecab-ko, which g2pk2 needs, only on Linux / macOS with Python 3.11 and 3.12 (its wheels); there the Korean tests fail instead of skipping when it is missing (#1077). They skip on Windows (g2pk2 wants the GPL-3.0 eunjeon) and Python 3.13+, and on macOS when piper-train's mecab-python3 is installed (the case-insensitive file system merges its MeCab/ into mecab/); entries cannot name a Python version, so they apply on every platform."
 
 [[entry]]
 runtime = "python"
