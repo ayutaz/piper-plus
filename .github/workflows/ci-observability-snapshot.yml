@@ -41,6 +41,7 @@ concurrency:
 permissions:
   contents: read
   actions: read
+  statuses: read
 
 jobs:
   snapshot:
@@ -49,7 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6.1.0
 
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: "3.13"
 
@@ -60,6 +61,7 @@ jobs:
           python scripts/ci_observability_snapshot.py \
             --days "${{ github.event.inputs.days || '7' }}" \
             --cancel-threshold "${{ github.event.inputs.cancel_threshold || '0.10' }}" \
+            --repo "$GITHUB_REPOSITORY" \
             --output ci-observability.json
 
       - name: Upload snapshot artifact

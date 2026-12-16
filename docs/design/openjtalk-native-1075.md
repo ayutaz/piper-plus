@@ -22,20 +22,29 @@ regenerated.
 
 ## Deliberately separate dictionary identities
 
-The native C++ runtime has a fallback/consumer-supplied dictionary path that
-still uses the r9y9 OpenJTalk release archive, not the pyopenjtalk-plus sdist:
+When this build-source slice landed, the native C++ runtime and C#
+`DictionaryManager` auto-download still used the r9y9 OpenJTalk release
+archive:
 
 - URL: `https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/open_jtalk_dic_utf_8-1.11.tar.gz`
 - SHA-256: `fe6ba0e43542cef98339abdffd903e062008ea170b04e7e2a35da805902f382a`
 - verified size: 23,646,843 bytes
 
-That identity is unchanged by #1075; it is not silently relabeled as the
-post9 custom dictionary. The Rust/WASM G2P route embeds `jpreprocess` with
-`naist-jdic`, while the browser OpenJTalk helper can receive an external
-dictionary and verifies a caller-supplied SHA-256. The browser's prepared
-dictionary script still uses its existing OpenJTalk 1.11 source and no large
-asset was regenerated. C# Core does not bundle dictionary bytes, but the
-active CLI `DotNetG2PEngine` uses the external `DotNetG2P`/`DotNetG2P.MeCab`
-NuGet engine and calls `DictionaryManager`, which downloads and verifies the
-same r9y9 archive above when no local dictionary is supplied. This is a
-runtime fallback identity, not the pyopenjtalk-plus sdist identity.
+The follow-up runtime slice (#1163) moved both auto-downloads to the post9
+sdist above: they verify the same SHA-256, extract only the eight dictionary
+files plus `COPYING`, and publish them to the versioned cache
+`<data_dir>/pyopenjtalk_plus-0.4.1.post9` by rename. The old
+`<data_dir>/open_jtalk_dic_utf_8-1.11` cache is neither read nor deleted, and
+explicit paths (`OPENJTALK_DICTIONARY_PATH`, executable-relative and system
+paths) keep their priority. The Linux/Windows `build-piper` packages bundle
+the same post9 dictionary. With post9, some Japanese text yields different
+phoneme IDs (`桜の花が満開になりました。`: 40 IDs with r9y9, 39 with post9).
+
+The Rust runtime's dictionary download manager still uses the r9y9 archive
+above, not the pyopenjtalk-plus sdist. The Rust/WASM G2P route embeds `jpreprocess` with `naist-jdic`, while
+the browser OpenJTalk helper can receive an external dictionary and verifies a
+caller-supplied SHA-256. The browser's prepared dictionary script still uses
+its existing OpenJTalk 1.11 source and no large asset was regenerated.
+C# Core does not bundle dictionary bytes; the active CLI `DotNetG2PEngine` uses the
+external `DotNetG2P`/`DotNetG2P.MeCab` NuGet engine with the dictionary that
+`DictionaryManager` resolves.

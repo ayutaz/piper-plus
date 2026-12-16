@@ -126,7 +126,7 @@ Japanese synthesis requires the OpenJTalk MeCab dictionary (`open_jtalk_dic_utf_
 
 ### 4.1 Acquire the dictionary
 
-Use the version that ships with `pyopenjtalk-plus` (the same one piper-plus uses on desktop):
+The commands below use the r9y9 OpenJTalk 1.11 dictionary. Desktop C++ / C# auto-download now uses the dictionary inside the `pyopenjtalk-plus` 0.4.1.post9 sdist instead, and some Japanese text yields different phoneme IDs with the two dictionaries. To match desktop output, bundle the `pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary/` files from that sdist (see [Troubleshooting](../../getting-started/troubleshooting.md#failed-to-download-dictionary-error)) under the folder name you use below.
 
 ```bash
 # One-time, from any host machine:

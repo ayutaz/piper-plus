@@ -1,9 +1,14 @@
 # Typosquatting watch (M3.3)
 # ==========================
-# PyPI / npm / crates.io / NuGet / Maven Central を週次 polling し、
+# PyPI / npm / crates.io / NuGet / Maven Central を週次で引き、
 # 本リポジトリの全公開名 (`CANONICAL_NAMES`) の類似名 (Levenshtein
 # distance ≤ 2 / homograph) package を検出した場合に GitHub Issue を
 # auto-create する supply-chain 監視 workflow。
+#
+# 取得は search API の上位 N 件ではなく、 registry ごとの公開名
+# (`REGISTRY_NAMES`) とその 1 文字違いを「その名前があるか」の API で
+# 1 件ずつ引く (Issue #1117)。 crates.io は `ids[]` で 50 件ずつまとめ、
+# 1 秒 1 回の制限を守って待つ。
 #
 # 本 workflow は schedule (毎週月曜 09:00 UTC) で走り、 PR では走らない。
 # 取得 (`fetch`) と検出 (`scan`) の logic は `scripts/check_typosquatting.py`
@@ -30,18 +35,23 @@ permissions:
 jobs:
   scan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # 約 1 万件の per-name lookup + crates 114 回 (1 秒 1 回)。 手元 (日本) からの
+    # 実測は 466 秒 (Issue #1117)。 再試行と registry の遅延を見込んで 30 分。
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6.1.0
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: "3.13"
 
       - name: Build candidate list
-        # PyPI は公開名とその 1 文字違いを /pypi/<name>/json で 1 件ずつ引き、
-        # npm / crates / NuGet / Maven は search API を引く。 どれかの registry
-        # で取得が例外になる、 または件数が MIN_ENTRIES 未満なら exit 3 で
-        # job を落とす (Issue #1063: 以前は失敗を握りつぶして success だった)。
+        # 公開名とその 1 文字違いを、 PyPI は /pypi/<name>/json、 npm は
+        # registry.npmjs.org/<name>、 NuGet は v3-flatcontainer/<id>/index.json、
+        # Maven は repo1 の maven-metadata.xml で 1 件ずつ引き (404 = 無い)、
+        # crates.io は /api/v1/crates?ids[]=... を 1 秒 1 回で引く。 どれかの
+        # registry で取得が例外になる (429 / 5xx は再試行の後)、 または自分の
+        # 公開名すら見つからない (件数 < MIN_ENTRIES) なら exit 3 で job を
+        # 落とす (Issue #1063: 以前は失敗を握りつぶして success だった)。
         run: python scripts/check_typosquatting.py fetch --output /tmp/registry-candidates.json
 
       - name: Classify suspects

@@ -56,7 +56,7 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Cache cargo
-        uses: actions/cache@v5.0.3
+        uses: actions/cache@v5.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -344,7 +344,7 @@ jobs:
         # cannot 404 silently because a list went stale.
         #
         # `python3`, not `uv run`: the build job has no uv setup, and the
-        # script imports only re / sys / pathlib, so adding one would buy
+        # script uses only the standard library, so adding one would buy
         # nothing. Every runner ships python3.
         run: python3 scripts/check_deploy_json_imports.py deploy
 
@@ -447,7 +447,7 @@ jobs:
             src/wasm/openjtalk-web/
           sparse-checkout-cone-mode: false
 
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
 

@@ -17,12 +17,13 @@ This trades bit-exact inference parity for ecosystem-native package
 choices (e.g. C# / Go can stay on their latest stable instead of being
 forced to downgrade).
 
-Two enforcement modes are used by `scripts/check_ort_versions.py`:
+Three enforcement modes are used by `scripts/check_ort_versions.py`:
 
 | Group | Files | Rule |
 |-------|-------|------|
 | Exact-match | C++ pipeline (cmake + 9 workflows) + `docker/cpp-dev/Dockerfile` + `scripts/build_ort_armv7.sh` | Must equal canonical exactly; every file must yield at least one version |
 | Floor-check | Each ecosystem's dependency manifest | Pin must satisfy `>= canonical` |
+| Go shared library | The 5 sites that download the ORT shared library for the Go runtime | Must equal `env.ORT_VERSION` of `go-ci.yml`, which must be `>= canonical` and have a `linux-x64` SHA-512 in `scripts/install_onnxruntime_nuget.sh` |
 
 The exact-match group reads every shape the C++ pipeline uses to pin ORT:
 `set(ONNXRUNTIME_VERSION ...)`, `ONNXRUNTIME_VERSION:` env, the GitHub
@@ -33,8 +34,26 @@ keys, and the NuGet package (`install_onnxruntime_nuget.sh X.Y.Z`,
 the gate (Issue #1048): `_build-test-cpp.yml` and `docker/cpp-dev/Dockerfile`
 had moved to the NuGet package, matched nothing, and passed while unchecked.
 `multi-runtime-rtf.yml` is checked only inside its
-`Download ONNX Runtime for C++` step; its Go cell downloads the ORT that
-`onnxruntime_go` needs (1.24.4), which follows the floor group.
+`Download ONNX Runtime for C++` step; its Go cell belongs to the Go
+shared-library group.
+
+The Go shared-library group (Issue #1133) covers the ORT the Go runtime
+actually loads. `go.mod` pins only the `onnxruntime_go` binding (floor
+group); the shared library comes from the official NuGet package, and its
+version is written out in five places:
+
+| Site | Shape |
+|------|-------|
+| `.github/workflows/go-ci.yml` (source of truth) | `env.ORT_VERSION` |
+| `.github/workflows/runtime-parity-deep.yml` | `env.ORT_VERSION` |
+| `.github/workflows/public-base-runtime.yml` (`Build Go CLI and install ONNX Runtime` step only) | `install_onnxruntime_nuget.sh X.Y.Z` |
+| `.github/workflows/multi-runtime-rtf.yml` (`Download ONNX Runtime for Go` step only) | `ORT_VERSION=X.Y.Z` |
+| `src/go/docker/Dockerfile` | `ARG ORT_VERSION=X.Y.Z` |
+
+Each site must yield exactly the `go-ci.yml` version; a site that yields
+none fails. The version must be `>= canonical`, and
+`scripts/install_onnxruntime_nuget.sh` must have its `X.Y.Z:linux-x64`
+SHA-512 — without it the gate would pass and the CI download would fail.
 
 Out of scope:
 
@@ -61,6 +80,7 @@ exact-match group.
 | Rust     | 2.0.0-rc.15 (`ort` crate, wraps ORT 1.31.0) | exempt (no stable upstream) | `ort` (crates.io; `piper-core/Cargo.toml` pins `=2.0.0-rc.15`) |
 | C#       | 1.24.3      | `>=1.20.0` ✓ | `Microsoft.ML.OnnxRuntime{,.Managed}` (NuGet) — 5 csproj files |
 | Go       | 1.27.0      | `>=1.20.0` ✓ | `github.com/yalue/onnxruntime_go` |
+| Go (ORT shared library) | 1.24.4 | `>=1.20.0` ✓ | NuGet package loaded by `onnxruntime_go`; `go-ci.yml` `env.ORT_VERSION` + 4 sites (Go shared-library group) |
 | C++ (canonical) | **1.20.0** | — | `cmake/OnnxRuntime.cmake` (source of truth) |
 | C++ (Linux/macOS source build) | 1.20.0 | exact ✓ | `build-piper.yml`, `_build-test-cpp.yml` (NuGet package) |
 | C++ (C ABI check / RTF bench) | 1.20.0 | exact ✓ | `cpp-abi-check.yml`, `multi-runtime-rtf.yml` C++ step (NuGet package) |
@@ -85,7 +105,7 @@ The workspace root `pyproject.toml` (uv workspace) declares its own
 | `release-kotlin-g2p.yml` | `env.ONNXRUNTIME_VERSION` (top-level) | Kotlin G2P AAR release |
 | `kotlin-g2p-ci.yml` | `env.ONNXRUNTIME_VERSION` (top-level) | Kotlin G2P PR CI |
 | `bundle-size-gate.yml` | `env.ONNXRUNTIME_VERSION` (top-level) | Android shared lib build for AAR size measurement |
-| `lint-gates.yml` | (gate; its ort-version-sync step runs `scripts/check_ort_versions.py`) | All exact-match + floor-check files |
+| `lint-gates.yml` | (gate; its ort-version-sync step runs `scripts/check_ort_versions.py`) | All exact-match, floor-check and Go shared-library files |
 
 ## Updating
 
@@ -111,7 +131,10 @@ When bumping the C++ canonical ORT version (e.g. 1.20.0 → 1.22.0):
      (`src/python_run/setup.py` has declared no dependencies since
      Issue #418, so it is not a pin site.)
    * C#: 5 csproj files (`PiperPlus.{Core,Cli,Cli.Tests,Core.Tests,Bench}`).
-   * Go: `src/go/go.mod`.
+   * Go: `src/go/go.mod`, and the ORT shared library of the Go
+     shared-library group (the 5 sites above; add the new package's SHA-512
+     to `scripts/install_onnxruntime_nuget.sh` and update `ORT_SHA512` of
+     `src/go/docker/Dockerfile`).
    * WASM: `src/wasm/openjtalk-web/package.json` peerDependencies.
 8. Update this table.
 9. Run `python scripts/check_ort_versions.py --verbose` locally to
