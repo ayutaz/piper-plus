@@ -224,10 +224,13 @@ public sealed class MultilingualPhonemizer : IPhonemizer
     /// call. Falls back to <c>"$"</c> if the captured token is not in the
     /// phoneme-ID map.
     /// <para>
-    /// The underlying algorithm is the standard espeak-ng BOS + PAD +
-    /// inter-pad + EOS scheme (same as
+    /// The layout is the one the training data was written with
+    /// (<c>_post_process_ids</c> in
+    /// <c>src/python/piper_train/tools/prepare_multilingual_dataset.py</c>):
+    /// BOS, PAD, (id, PAD)..., EOS, with no extra PAD after an ID that is
+    /// itself PAD (the Japanese pause <c>_</c>). Same as
     /// <see cref="PiperPhonemeConverter.EspeakPostProcessIds"/> but with
-    /// dynamic EOS lookup).
+    /// dynamic EOS lookup (Issue #1070).
     /// </para>
     /// </remarks>
     public (List<int> Ids, List<ProsodyInfo?> Prosody) PostProcessIds(
@@ -245,7 +248,7 @@ public sealed class MultilingualPhonemizer : IPhonemizer
             phonemeIdMap.TryGetValue("$", out eosIds);
         }
 
-        // Step 1: Insert PAD after every phoneme ID.
+        // Step 1: Insert PAD after every phoneme ID that is not itself PAD.
         var paddedIds = new List<int>(phonemeIds.Count * 2);
         var paddedProsody = new List<ProsodyInfo?>(phonemeIds.Count * 2);
 
@@ -253,6 +256,11 @@ public sealed class MultilingualPhonemizer : IPhonemizer
         {
             paddedIds.Add(phonemeIds[i]);
             paddedProsody.Add(prosodyFeatures[i]);
+
+            if (Array.IndexOf(padIds, phonemeIds[i]) >= 0)
+            {
+                continue;
+            }
 
             paddedIds.AddRange(padIds);
             for (int j = 0; j < padIds.Length; j++)

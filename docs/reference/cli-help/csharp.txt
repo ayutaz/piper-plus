@@ -21,7 +21,7 @@ Options:
   --noise-w, --noise_w <noise_w>                             Duration predictor noise (default: 0.5) [default: 0.5]
   --sentence-silence, --sentence_silence <sentence_silence>  Seconds of silence after each sentence (default: 0.2) [default: 0.2]
   -t, --text <text>                                          Text to synthesize (alternative to JSONL stdin input)
-  --language <language>                                      Language for --text mode: ja, en, zh, ko, es, fr, pt, sv, or combined (e.g. ja-en-zh-ko-es-fr-pt-sv) (default: ja) [default: ja]
+  --language <language>                                      Language of the G2P for --text mode: ja, en, zh, ko, es, fr, pt, sv, or combined (e.g. ja-en-zh-ko-es-fr-pt-sv). A multilingual or bilingual model gets the phoneme ID layout it was trained on whatever the language (default: from the config: all the languages of its language_id_map, ja when it has none)
   --json-input                                               Interpret stdin as JSONL
   --debug                                                    Enable DEBUG logging to stderr
   -q, --quiet                                                Disable all logging

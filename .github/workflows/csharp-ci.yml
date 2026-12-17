@@ -18,6 +18,8 @@ on:
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
       # Read by G2pGoldenParityTests.
       - 'tests/fixtures/g2p/known_divergences.json'
+      # Training-layout ID golden read by CliTrainingLayoutTests (#1070).
+      - 'tests/fixtures/g2p/encode_training_layout.json'
       # Read by the CJK punctuation contract tests (#823).
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
       # Read by the text-splitter contract tests (#831).
@@ -79,6 +81,8 @@ on:
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
       # Read by G2pGoldenParityTests.
       - 'tests/fixtures/g2p/known_divergences.json'
+      # Training-layout ID golden read by CliTrainingLayoutTests (#1070).
+      - 'tests/fixtures/g2p/encode_training_layout.json'
       # Read by the CJK punctuation contract tests (#823).
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
       # Read by the text-splitter contract tests (#831).
