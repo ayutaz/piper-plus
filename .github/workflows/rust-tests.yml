@@ -255,7 +255,7 @@ jobs:
       # 2026-07-10 に 'latest' resolver が v0.15.0 → v0.9.1 (2020) を返す
       # regression が発生し、 workspace inheritance parse で fail。
       # build-wasm-reusable.yml と同 pin。
-      uses: taiki-e/install-action@v2.90.14
+      uses: taiki-e/install-action@v2.91.1
       with:
         tool: wasm-pack@0.15.0
     - name: Run wasm-bindgen tests in Node (multilingual-external)
@@ -325,7 +325,7 @@ jobs:
         save-if: ${{ github.ref == 'refs/heads/dev' }}
         key: coverage
     - name: Install cargo-llvm-cov
-      uses: taiki-e/install-action@v2.90.14
+      uses: taiki-e/install-action@v2.91.1
       with:
         tool: cargo-llvm-cov
     - name: Build mandatory embedding dimension fixtures
