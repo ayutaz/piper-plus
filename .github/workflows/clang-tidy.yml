@@ -1,24 +1,24 @@
 name: clang-tidy
 
+# Pull requests do not run this workflow: every clang-tidy step is
+# continue-on-error (docs/spec/continue-on-error-allowlist.toml), so its
+# result never decided a merge and the job only took a runner from each
+# C++ pull request. A push to dev/main runs the full scan; the report stays
+# an artifact. Once the backlog is fixed and the step can fail, gate pull
+# requests again (docs/ci/pr-vs-dev-matrix.md).
 on:
-  pull_request:
-    branches: [dev]
+  push:
+    branches: [dev, main]
     paths:
       - 'src/cpp/**'
       - '.clang-tidy'
       - 'CMakeLists.txt'
       - 'cmake/**'
       - '.github/workflows/clang-tidy.yml'
-  push:
-    branches: [dev, main]
-    paths:
-      - 'src/cpp/**'
-      - '.clang-tidy'
   workflow_dispatch:
 
 permissions:
   contents: read
-  pull-requests: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
@@ -52,37 +52,7 @@ jobs:
             -DPIPER_BUILD_LIBRARY=OFF \
             -DPIPER_BUILD_CLI=OFF
 
-      - name: Run clang-tidy on changed files (PR)
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          # The checkout is shallow, so `origin/<base>..HEAD` did not resolve
-          # and `|| true` turned that into "No C++ files changed" on every PR.
-          # Fetch the base commit and diff the two trees directly.
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          CHANGED_FILES=$(git diff --name-only "$BASE_SHA" HEAD -- 'src/cpp/*.cpp' 'src/cpp/*.c' 'src/cpp/*.hpp' 'src/cpp/*.h')
-          if [ -z "$CHANGED_FILES" ]; then
-            echo "No C++ files changed in PR"
-            exit 0
-          fi
-          echo "Files to check:"
-          echo "$CHANGED_FILES"
-          # Check every file, then fail if any of them failed. Failures are
-          # still ignored by continue-on-error (tracked in
-          # docs/spec/continue-on-error-allowlist.toml) until the backlog is fixed.
-          status=0
-          for file in $CHANGED_FILES; do
-            if [ -f "$file" ]; then
-              clang-tidy -p build-tidy "$file" --use-color=true || status=1
-            fi
-          done
-          exit "$status"
-        continue-on-error: true
-
       - name: Run clang-tidy on all files (push to dev/main)
-        if: github.event_name == 'push'
         run: |
           set -o pipefail
           # Full scan, but parallelize for speed. The step fails when

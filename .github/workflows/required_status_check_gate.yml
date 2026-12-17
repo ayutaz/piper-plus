@@ -49,7 +49,6 @@ name: Required Status Check Gate
 on:
   workflow_run:
     workflows:
-      - Android Build
       - Audio MOS Proxy
       - Build All Platforms
       - Bundle size gate
@@ -58,12 +57,10 @@ on:
       - 'C\+\+ Lint'
       - 'C\+\+ Tests'
       - CI
-      - clang-tidy
       - CLI and Python consumer contracts
       - CLI Help Extract
       - 'Co-install Smoke (piper-tts \+ piper-plus)'
       - CodeQL
-      - cppcheck
       - CSharp deleted working directory regression
       - Docker Build and Push
       - Docker Build Validate
@@ -97,7 +94,6 @@ on:
       - python-tests
       - Release Kotlin G2P (Maven Central)
       - Release Shared Library
-      - RTF Regression
       - Runtime Parity Deep
       - rust-tests
       - sbom
@@ -114,7 +110,6 @@ on:
       - Training Smoke
       - Training package (piper-train wheel)
       - Trivy Container Scan
-      - Tsukuyomi Publication Preparation
       - WASM Build
       - Wyoming Protocol Smoke Test
     types: [completed]

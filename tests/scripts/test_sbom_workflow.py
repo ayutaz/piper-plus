@@ -10,6 +10,7 @@ tests keep a missing or empty SBOM failing the job.
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -94,3 +95,74 @@ def test_rust_upload_matches_cargo_cyclonedx_output(workflow):
     )
     # cargo-cyclonedx writes <crate dir>/<package>.cdx.json
     assert upload["with"]["path"] == "src/rust/*/*.cdx.json"
+
+
+# ---------------------------------------------------------------------------
+# Pull request trigger: manifests and lock files only
+# ---------------------------------------------------------------------------
+# The generators read these; a dependency change can break one, so a pull
+# request that changes one runs the workflow. A source-only change cannot, and
+# `src/**` ran it on nearly every pull request; it runs on the push to dev.
+GENERATOR_INPUTS = {
+    "uv.lock",
+    "src/python_run/pyproject.toml",
+    "src/python/g2p/pyproject.toml",
+    "src/rust/Cargo.lock",
+    "src/rust/Cargo.toml",
+    "src/go/go.mod",
+    "src/go/go.sum",
+    # The solution only lists projects; their .csproj files hold the
+    # package references CycloneDX.DotNet reads.
+    "src/csharp/PiperPlus.Core/PiperPlus.Core.csproj",
+    "src/wasm/g2p/package.json",
+    "src/wasm/openjtalk-web/package-lock.json",
+}
+
+
+def _pr_paths(workflow: dict) -> list[str]:
+    trigger = workflow.get(True, workflow.get("on"))
+    return list(trigger["pull_request"]["paths"])
+
+
+def _tracked() -> list[str]:
+    out = subprocess.run(
+        ["git", "ls-files"], cwd=REPO_ROOT, capture_output=True, text=True, check=True
+    )
+    return out.stdout.split()
+
+
+def _glob_re(pattern: str) -> re.Pattern[str]:
+    regex = re.escape(pattern).replace(r"\*\*/", "(?:.*/)?").replace(r"\*", "[^/]*")
+    return re.compile(regex + r"\Z")
+
+
+def test_pull_request_paths_name_manifests_not_sources(workflow):
+    paths = _pr_paths(workflow)
+    assert "src/**" not in paths
+    for pattern in paths:
+        assert not pattern.endswith("/**"), pattern
+
+
+def test_every_pull_request_path_matches_a_tracked_file(workflow):
+    tracked = _tracked()
+    for pattern in _pr_paths(workflow):
+        regex = _glob_re(pattern)
+        assert any(regex.match(path) for path in tracked), (
+            f"{pattern} matches no tracked file; the trigger would never fire"
+        )
+
+
+def test_pull_request_paths_cover_every_generator_input(workflow):
+    regexes = [_glob_re(pattern) for pattern in _pr_paths(workflow)]
+    for path in sorted(GENERATOR_INPUTS):
+        assert (REPO_ROOT / path).is_file(), path
+        assert any(regex.match(path) for regex in regexes), (
+            f"a change to {path} would not run the SBOM generators on the PR"
+        )
+
+
+def test_push_to_dev_and_tags_still_run_every_generator(workflow):
+    push = workflow.get(True, workflow.get("on"))["push"]
+    assert "dev" in push["branches"]
+    assert "paths" not in push
+    assert push["tags"] == ["v*"]
