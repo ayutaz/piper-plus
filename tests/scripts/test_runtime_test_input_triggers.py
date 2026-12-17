@@ -88,7 +88,7 @@ NOT_INPUTS: dict[str, dict[str, str]] = {
     "go": {
         "tests/fixtures/g2p/swedish_lid_matrix.json": (
             "named only in a failure message; swedish_lid_matrix_test.go reads "
-            "the phonemize/testdata mirror, which swedish-lid-sync compares"
+            "the phonemize/testdata mirror, which sync-gates.yml compares"
         ),
     },
 }

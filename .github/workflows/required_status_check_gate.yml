@@ -65,7 +65,6 @@ on:
       - CodeQL
       - cppcheck
       - CSharp deleted working directory regression
-      - Dictionary Consistency Gate
       - Docker Build and Push
       - Docker Build Validate
       - Docker Tests
@@ -87,10 +86,8 @@ on:
       - Model Card Generation
       - Multi-Runtime RTF Benchmark
       - Parity Hub
-      - Phoneme Timing Parity
       - PR metadata
       - Pre-commit
-      - PUA Consistency Gate
       - Public Base Runtime Verification
       - PyPI Stub (piper-tts-plus)
       - public-api-diff
@@ -106,8 +103,8 @@ on:
       - sbom
       - Scripts Tests
       - Security Audit
-      - Swedish LID Sync Gate
       - Swift G2P CI
+      - Sync Gates
       - Test ARM64 Multilingual TTS
       - Test ARM64 TTS
       - Test HF Space Build
@@ -120,7 +117,6 @@ on:
       - Tsukuyomi Publication Preparation
       - WASM Build
       - Wyoming Protocol Smoke Test
-      - ZH-EN Loanword Sync Gate
     types: [completed]
     branches-ignore: [dev, main]
 

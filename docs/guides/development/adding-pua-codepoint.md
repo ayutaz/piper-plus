@@ -128,7 +128,8 @@ python scripts/regenerate_test_fixture.py --check
 
 CI が:
 
-- `PUA Consistency Gate` workflow (8 jobs: cross-runtime (Ubuntu / macOS / Windows), inventory, fixture drift, Rust/Go/JS PUA tests, pre-flight config validator, distributed (HF) config validator)
+- `Sync Gates` workflow の pua の step (cross-runtime の表の比較 (Ubuntu / Windows、dev の push では macOS も)、fixture drift、pre-flight config validator、distributed (HF) config validator)
+- 各ランタイムの PUA の表のテスト (inventory は `G2P Python CI`、Rust / Go / JS はそれぞれ `G2P Rust CI` / `Go CI` / `G2P WASM CI`。どれも `pua.json` の変更で走る)
 - `cross-platform consistency` workflow (Python/Rust/Go/JS/C# 出力比較)
 - 各ランタイムの個別 test suite
 
@@ -141,7 +142,7 @@ CI が:
 - [ ] `id_maps.py` の inventory に該当言語の entry が追加されている
 - [ ] fixture が `regenerate_test_fixture.py` で再生成済み (手動編集していない)
 - [ ] `PUA_COMPAT_VERSION` が必要に応じて bump されている (4 箇所すべて)
-- [ ] CI の `PUA Consistency Gate` 全 8 jobs が green
+- [ ] CI の `Sync Gates` と、上の各ランタイムの workflow が green
 
 ## トラブルシューティング
 

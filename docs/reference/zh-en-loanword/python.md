@@ -50,7 +50,7 @@ mirror 数とパスは `docs/spec/loanword-mirrors.toml` を参照する。
 合計: ~5.5h
 ```
 
-**新規 CI job (案)** (実装は [`.github/workflows/zh-en-loanword-sync.yml`](../../../.github/workflows/zh-en-loanword-sync.yml) 「ZH-EN Loanword Sync Gate」。下の `loanword-consistency.yml` は計画時の名前):
+**新規 CI job (案)** (実装は [`.github/workflows/sync-gates.yml`](../../../.github/workflows/sync-gates.yml) の loanword の step。以前は `zh-en-loanword-sync.yml` 「ZH-EN Loanword Sync Gate」だった。下の `loanword-consistency.yml` は計画時の名前):
 
 ```yaml
 # .github/workflows/loanword-consistency.yml
@@ -267,7 +267,7 @@ body:
 | 新フィールド追加 | **必要** (v2) | スキーマ拡張 |
 | フィールド削除 | **必要** (v2) | breaking |
 
-**自動 CI 検証** (`zh-en-loanword-sync.yml` 拡張):
+**自動 CI 検証** (`sync-gates.yml` の loanword の step を拡張):
 
 ```yaml
 - name: Pinyin syntax + duplicate detection

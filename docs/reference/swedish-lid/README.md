@@ -58,7 +58,7 @@
 
 ## 4. CI sync gate
 
-- **gate**: `Swedish LID Sync Gate / json-sync` (`.github/workflows/swedish-lid-sync.yml`)
+- **gate**: `Sync Gates` の swedish の step (`.github/workflows/sync-gates.yml`。check 名は `Sync gates (<os>)`)
 - **script**: `scripts/check_swedish_lid_consistency.py` (mirror 宣言は `docs/spec/swedish-lid-mirrors.toml`)
 - 7 データミラー + 6 fixture ミラーの byte-for-byte 一致と JSON schema を強制。`--fix` で canonical → ミラーへ伝播 (idempotent)。
 

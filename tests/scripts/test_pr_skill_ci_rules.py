@@ -30,6 +30,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILLS_DIR = REPO_ROOT / ".claude" / "skills"
@@ -342,7 +343,25 @@ def test_check_loanword_reads_checks_by_display_name():
     text = skill_text("check-loanword")
     assert "gh workflow view" not in text
     assert "gh pr checks" in text and "--json name,bucket" in text
-    assert "zh_en_loanword.json copies match Python source" in text
+    # The loanword gate is a set of steps in sync-gates.yml. The check's
+    # display name is the job's (one per OS), and the steps say whether the
+    # loanword part ran or was skipped by the pull request's path filter.
+    workflow = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / "sync-gates.yml").read_text(encoding="utf-8")
+    )
+    job = workflow["jobs"]["gates"]
+    prefix = job["name"].split("${{")[0]
+    assert prefix == "Sync gates ("
+    assert f'startswith("{prefix}")' in text
+    loanword_steps = [
+        step["name"]
+        for step in job["steps"]
+        if set(re.findall(r"steps\.filter\.outputs\.([\w-]+)", str(step.get("if", ""))))
+        == {"loanword"}
+    ]
+    assert loanword_steps
+    assert all(name.startswith("loanword:") for name in loanword_steps)
+    assert 'startswith("loanword:")' in text
 
 
 @pytest.mark.parametrize("name", SKILLS)

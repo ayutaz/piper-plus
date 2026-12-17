@@ -136,8 +136,11 @@ rule = "All listed values must equal pua.json's version field"
 [ci]
 required_jobs = [
     "PUA consistency: scripts/check_pua_consistency.py",
-    "Inventory + invariants: pytest src/python/g2p/tests/test_pua_invariants.py",
-    "Pre-flight config validator: pytest src/python/tests/test_update_model_config.py",
+    "Inventory + invariants: pytest src/python/g2p/tests/test_pua_invariants.py (g2p-python-ci.yml)",
+    "Pre-flight config validator: pytest src/python/tests/test_update_model_config.py (python-tests.yml)",
     "Compat version sync: scripts/check_pua_consistency.py --check-version",
 ]
-workflow = ".github/workflows/pua-consistency.yml"
+# The pua steps of sync-gates.yml run the table, fixture and config checks.
+# Each runtime's PUA table tests run in that runtime's workflow, which
+# triggers on pua.json and on the runtime's own sources.
+workflow = ".github/workflows/sync-gates.yml"

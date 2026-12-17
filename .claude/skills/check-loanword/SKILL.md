@@ -80,22 +80,30 @@ node --test src/wasm/g2p/test/test-chinese-zh-en.js  # forward-compat assertion 
 
 ### 5. CI の check が green か確認
 
-PR の check を表示名で探す。 workflow の定義を表示するコマンドでは run の結果は見えない。 また `json-sync` は job の id で、 check としては表示されない。 表示名は `zh_en_loanword.json copies match Python source (<os>)` (OS ごとに 1 件):
+loanword の gate は `Sync Gates` workflow (`.github/workflows/sync-gates.yml`) の step。 check の表示名は `Sync gates (<os>)` (PR では ubuntu-latest と windows-latest の 2 件、 dev の push では macos-latest も)。 workflow の定義を表示するコマンドでは run の結果は見えない:
 
 ```bash
 # PR_NUM = PR 番号 (省略すると現在ブランチの PR)
 gh pr checks "$PR_NUM" --json name,bucket \
-  --jq '.[] | select(.name | test("zh_en_loanword\\.json copies match Python source|Schema v2 forward-compat|check_loanword_consistency\\.py self-check")) | "\(.bucket)\t\(.name)"'
+  --jq '.[] | select(.name | startswith("Sync gates (")) | "\(.bucket)\t\(.name)"'
 ```
 
-全行の bucket が `pass` なら OK。 1 行も出ないときは、 path filter に当たらず workflow が走っていない (loanword の JSON や mirror を変えていない PR)。 `cancel` が出たら緑ではないので、 再実行する (手順は `/watch-pr` のフェーズ 4)。
+全行の bucket が `pass` なら OK。 1 行も出ないときは、 path filter に当たらず workflow が走っていない (sync gate のどの paths にも触れていない PR)。 `cancel` が出たら緑ではないので、 再実行する (手順は `/watch-pr` のフェーズ 4)。
+
+同じ workflow は PUA / Swedish LID / 辞書 / timing の変更でも走り、 PR では loanword の paths に当たらないと loanword の step を skip する。 loanword の step が実際に走ったかは step の結果で見る (`skipped` なら走っていない):
+
+```bash
+# RUN_ID = Sync Gates の run id (gh pr checks の link から)
+gh run view "$RUN_ID" --json jobs \
+  --jq '.jobs[] | select(.name | startswith("Sync gates (")) | .name as $job | .steps[] | select(.name | startswith("loanword:")) | "\($job)\t\(.conclusion)\t\(.name)"'
+```
 
 ## 確認すべき事項
 
 - [ ] `python scripts/check_loanword_consistency.py` が `OK All 17 mirror(s) in sync across 2 group(s)` を返す
 - [ ] schema validation でエラーなし
 - [ ] spec に定義された各 runtime の forward-compat loader test が PASS
-- [ ] CI の check `zh_en_loanword.json copies match Python source (<os>)` (workflow `ZH-EN Loanword Sync Gate`、 job id `json-sync`) が全 OS で pass
+- [ ] CI の check `Sync gates (<os>)` (workflow `Sync Gates`) が全 OS で pass し、 `loanword:` の step が `success` (skip ではない)
 - [ ] `git diff src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json` が意図した変更のみ
 - [ ] PR description に "loanword JSON updated, mirrors auto-synced via `--fix`" を明記
 
@@ -113,5 +121,5 @@ gh pr checks "$PR_NUM" --json name,bucket \
 
 - [ZH-EN runtime rollout 設計書](../../../docs/reference/zh-en-loanword/README.md)
 - [Cross-runtime fixture matrix](../../../tests/fixtures/g2p/zh_en_loanword_matrix.json)
-- [Workflow](../../../.github/workflows/zh-en-loanword-sync.yml)
+- [Workflow](../../../.github/workflows/sync-gates.yml)
 - [PUA sync skill (template)](../check-pua/SKILL.md)

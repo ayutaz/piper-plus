@@ -390,7 +390,7 @@ paths = [
 
 [spec."pua-contract.toml"]
 paths = [
-    ".github/workflows/pua-consistency.yml",
+    ".github/workflows/sync-gates.yml",
     "src/python/g2p/piper_plus_g2p/data/pua.json",
     "src/python/g2p/piper_plus_g2p/encode/id_maps.py",
 ]
@@ -489,14 +489,14 @@ specs = [
     "mutation-testing.toml",
 ]
 
-[path.".github/workflows/pua-consistency.yml"]
-specs = [
-    "pua-contract.toml",
-]
-
 [path.".github/workflows/runtime-parity-deep.yml"]
 specs = [
     "audio-parity-contract.toml",
+]
+
+[path.".github/workflows/sync-gates.yml"]
+specs = [
+    "pua-contract.toml",
 ]
 
 [path.".github/workflows/test-webassembly.yml"]

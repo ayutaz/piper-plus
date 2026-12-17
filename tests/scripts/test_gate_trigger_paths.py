@@ -44,7 +44,7 @@ def test_swedish_lid_matrix_triggers_both_workflows() -> None:
     expected = "tests/fixtures/g2p/swedish_lid_matrix.json"
     assert any(
         re.fullmatch(pattern.replace("**", ".*"), expected)
-        for pattern in _workflow_paths("swedish-lid-sync.yml")
+        for pattern in _workflow_paths("sync-gates.yml")
     )
     assert "'**/swedish_lid_matrix.json'" in (
         REPO_ROOT / ".github/workflows/ci.yml"
