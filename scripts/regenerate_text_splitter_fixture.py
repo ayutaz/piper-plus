@@ -9,8 +9,8 @@ asserts its own constants match the per-runtime expected codepoint set.
 Using JSON avoids a toml dependency in five different languages.
 
 The contract toml documents both a *canonical* set (the union across all 8
-supported languages) and a *per-runtime divergence* (e.g. Go uses 8/14 closing
-punct + depth-tracking; Rust/C# omit U+FF0E from terminators). The JSON fixture
+supported languages) and a *per-runtime divergence* (every row currently
+equals the canonical set; Rust/C# omitted U+FF0E until Issue #1093). The JSON fixture
 projects both: ``canonical.*`` for the design-time spec, ``runtimes.<name>.*``
 for current per-implementation reality.
 
@@ -55,8 +55,8 @@ RUNTIME_CLOSING_OMITS: dict[str, list[int]] = {
 # Codepoints that each runtime currently OMITS from the canonical terminator set.
 RUNTIME_TERMINATOR_OMITS: dict[str, list[int]] = {
     "python": [],  # 7/7
-    "rust": [0xFF0E],  # 6/7 (missing fullwidth full stop)
-    "csharp": [0xFF0E],  # 6/7
+    "rust": [],  # 7/7 after Issue #1093 (added U+FF0E)
+    "csharp": [],  # 7/7 after Issue #1093 (added U+FF0E)
     "cpp": [],  # 7/7
     "go": [],  # 7/7
 }

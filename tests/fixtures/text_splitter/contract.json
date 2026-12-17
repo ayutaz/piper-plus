@@ -85,6 +85,7 @@
         63,
         12290,
         65281,
+        65294,
         65311
       ],
       "strategy": "post-consume"
@@ -112,6 +113,7 @@
         63,
         12290,
         65281,
+        65294,
         65311
       ],
       "strategy": "post-consume"
@@ -261,6 +263,35 @@
       "input": "気温は３．５度です。",
       "expected": [
         "気温は３．５度です。"
+      ]
+    },
+    {
+      "input": "今日は晴れ．明日は雨．",
+      "expected": [
+        "今日は晴れ．",
+        "明日は雨．"
+      ]
+    },
+    {
+      "input": "第2．次はABC．終わり。",
+      "expected": [
+        "第2．",
+        "次はABC．",
+        "終わり。"
+      ]
+    },
+    {
+      "input": "I have 3 cats．Next one．",
+      "expected": [
+        "I have 3 cats．",
+        "Next one．"
+      ]
+    },
+    {
+      "input": "果物、e.g. りんご．次です．",
+      "expected": [
+        "果物、e.g. りんご．",
+        "次です．"
       ]
     }
   ]

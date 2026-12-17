@@ -19,8 +19,8 @@ namespace PiperPlus.Core.Tests;
 ///      is greedily consumed after a sentence terminator (post-consume strategy).
 ///   2. Each sentence-terminator codepoint listed in runtimes.csharp.sentence_terminators
 ///      triggers a chunk split.
-///   3. The known terminator omitted from C# (U+FF0E fullwidth full stop) is
-///      NOT recognised today (current divergence — pinned to detect realignment).
+///   3. The C# terminator set equals canonical.sentence_terminators (U+FF0E
+///      fullwidth full stop was aligned in Issue #1093).
 ///   4. Every entry of split_cases splits to exactly its expected chunks, and the
 ///      abbreviation list equals canonical.non_terminating_abbreviations (Issue #831).
 ///
@@ -110,20 +110,18 @@ public class TextSplitterContractTests
     }
 
     [Fact]
-    public void Csharp_DoesNotRecogniseOmittedFullwidthFullStop()
+    public void Csharp_SplitsOnFullwidthFullStop()
     {
-        // U+FF0E is canonical but currently absent from C#'s IsSentenceTerminator.
-        // A future realignment PR should update both this test and the OMITS table.
-        var input = "a． b．";
-        List<string> chunks = TextSplitter.SplitSentences(input);
-        Assert.Single(chunks);
+        // Issue #1093: U+FF0E used to be absent from IsSentenceTerminator.
+        List<string> chunks = TextSplitter.SplitSentences("a\uFF0E b\uFF0E");
+        Assert.Equal(new[] { "a\uFF0E", "b\uFF0E" }, chunks);
     }
 
     [Fact]
-    public void Csharp_RuntimeMatchesCanonicalExceptOmits()
+    public void Csharp_RuntimeMatchesCanonical()
     {
-        // Pin the per-runtime divergence: csharp.closing == canonical.closing,
-        // csharp.terminators == canonical.terminators MINUS [U+FF0E].
+        // csharp.closing == canonical.closing and, since Issue #1093 added
+        // U+FF0E, csharp.terminators == canonical.terminators.
         JsonElement fixture = LoadFixture();
         JsonElement canonical = fixture.GetProperty("canonical");
         JsonElement csharp = fixture.GetProperty("runtimes").GetProperty("csharp");
@@ -138,9 +136,7 @@ public class TextSplitterContractTests
             .Select(v => v.GetInt32()).ToHashSet();
         var csharpTerm = csharp.GetProperty("sentence_terminators").EnumerateArray()
             .Select(v => v.GetInt32()).ToHashSet();
-
-        var omitted = canonicalTerm.Except(csharpTerm).ToList();
-        Assert.Equal(new[] { 0xFF0E }, omitted);
+        Assert.Equal(canonicalTerm, csharpTerm);
     }
 
     public static TheoryData<string, string[]> SplitCases()
