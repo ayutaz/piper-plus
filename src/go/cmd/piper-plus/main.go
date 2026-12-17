@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -619,9 +620,26 @@ func outputFilePath(outFile, outDir, defaultName string) string {
 	return filepath.Join(outDir, defaultName)
 }
 
-// writeResult writes a SynthesisResult to the appropriate output target.
-// It checks for context cancellation before writing to catch interrupt signals.
+// withSentenceSilence returns a copy of result that ends with seconds of
+// silence. The Rust, C# and C++ CLIs end every utterance with
+// --sentence-silence (default 0.2 s); Voice.Synthesize does not add it, as
+// the Rust library's synthesize_with_params does not. result is not changed.
+func withSentenceSilence(result *piperplus.SynthesisResult, seconds float64) *piperplus.SynthesisResult {
+	n := int(seconds * float64(result.SampleRate))
+	if n <= 0 {
+		return result
+	}
+	padded := *result
+	padded.Audio = make([]int16, len(result.Audio)+n)
+	copy(padded.Audio, result.Audio)
+	padded.Duration = time.Duration(int64(len(padded.Audio)) * int64(time.Second) / int64(result.SampleRate))
+	return &padded
+}
+
+// writeResult writes a SynthesisResult, followed by --sentence-silence
+// seconds of silence, to the appropriate output target.
 func writeResult(_ context.Context, result *piperplus.SynthesisResult, outFile, outDir, defaultName string) error {
+	result = withSentenceSilence(result, sentenceSilence)
 	if streaming || outputRaw {
 		_, err := io.Copy(os.Stdout, result.RawPCMReader())
 		return err
