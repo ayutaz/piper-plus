@@ -61,6 +61,16 @@ class _Any(dict):
     def get(self, key, default=None):  # noqa: ARG002 - dict API
         return self._value
 
+    # dict's own __eq__ / __ne__ would compare two empty dicts and ignore
+    # _value; define both, since dict.__ne__ does not fall back to __eq__.
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Any) and self._value == other._value
+
+    def __ne__(self, other: object) -> bool:
+        return not self.__eq__(other)
+
+    __hash__ = None  # mutable, like dict
+
 
 def _tokens(text: str) -> list[tuple[str, str]]:
     out, pos = [], 0
