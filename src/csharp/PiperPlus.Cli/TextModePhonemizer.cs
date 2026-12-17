@@ -50,6 +50,59 @@ internal static partial class Program
     }
 
     /// <summary>
+    /// Whether the model was trained on the layout of <c>_post_process_ids</c>
+    /// (<c>src/python/piper_train/tools/prepare_multilingual_dataset.py</c>):
+    /// BOS, PAD, (id, PAD)..., EOS, with no extra PAD after an ID that is
+    /// itself PAD and the sentence's EOS (<c>?</c> for a Japanese question).
+    /// <para>
+    /// The model decides it, not <c>--language</c>, as in the C++ runtime
+    /// (<c>phonemeIdConfigFor</c> in <c>src/cpp/piper.hpp</c>, Issue #1067):
+    /// every <c>phoneme_type</c> but <c>openjtalk</c> (<c>multilingual</c>,
+    /// <c>bilingual</c>, or none) has it. An openjtalk model takes the
+    /// phonemes as the Japanese phonemizer writes them (<c>^ ... $</c>, no
+    /// PAD). Without a config (<c>--test-mode</c>) the phonemizer's own
+    /// layout is kept.
+    /// </para>
+    /// </summary>
+    /// <param name="config">The model config, or <c>null</c>.</param>
+    /// <returns><c>true</c> for the training layout.</returns>
+    internal static bool UsesTrainingLayout(PiperConfig? config) =>
+        config is not null && config.PhonemeType != "openjtalk";
+
+    /// <summary>
+    /// Resolve the --text mode phonemizer for <paramref name="language"/> and
+    /// the model of <paramref name="config"/> (Issue #1070).
+    /// <para>
+    /// <paramref name="language"/> picks the G2P only; the model decides how
+    /// the phonemes become IDs (<see cref="UsesTrainingLayout"/>). A
+    /// phonemizer that writes its own BOS/EOS and no PAD (Japanese, Korean)
+    /// is put in a <see cref="MultilingualPhonemizer"/> of that one language
+    /// for a model trained on the training layout: it reads the whole text
+    /// with the same G2P, drops the BOS/EOS and keeps the sentence's EOS, and
+    /// writes the IDs in that layout.
+    /// </para>
+    /// </summary>
+    /// <param name="language">Language code (single or combined).</param>
+    /// <param name="config">The model config, or <c>null</c>.</param>
+    /// <returns>An <see cref="IPhonemizer"/> instance.</returns>
+    /// <exception cref="NotSupportedException">When the language or its dependencies are unavailable.</exception>
+    [RequiresUnreferencedCode(
+        "G2P engine types are resolved via reflection. When publishing trimmed, " +
+        "ensure DotNetG2PEngine is preserved.")]
+    internal static IPhonemizer ResolveTextModePhonemizer(string language, PiperConfig? config)
+    {
+        IPhonemizer phonemizer = ResolveTextModePhonemizer(language);
+        if (phonemizer is MultilingualPhonemizer || !UsesTrainingLayout(config))
+        {
+            return phonemizer;
+        }
+
+        return new MultilingualPhonemizer(
+            new Dictionary<string, IPhonemizer> { [language] = phonemizer },
+            language);
+    }
+
+    /// <summary>
     /// Resolve an <see cref="IPhonemizer"/> for the given language in --text mode.
     /// <para>
     /// Currently supported languages:

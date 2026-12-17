@@ -727,7 +727,7 @@ internal static partial class Program
                     try
                     {
 #pragma warning disable IL2026 // RequiresUnreferencedCode -- G2P engines resolved via reflection
-                        phonemizer = ResolveTextModePhonemizer(language);
+                        phonemizer = ResolveTextModePhonemizer(language, config);
 #pragma warning restore IL2026
                     }
                     catch (NotSupportedException ex)
@@ -983,7 +983,7 @@ internal static partial class Program
                     try
                     {
 #pragma warning disable IL2026 // RequiresUnreferencedCode -- G2P engines resolved via reflection
-                        phonemizer = ResolveTextModePhonemizer(language);
+                        phonemizer = ResolveTextModePhonemizer(language, config);
 #pragma warning restore IL2026
                     }
                     catch (NotSupportedException ex)
@@ -1352,7 +1352,7 @@ internal static partial class Program
                                     try
                                     {
 #pragma warning disable IL2026 // RequiresUnreferencedCode -- G2P engines resolved via reflection
-                                        jsonlPhonemizer = ResolveTextModePhonemizer(language);
+                                        jsonlPhonemizer = ResolveTextModePhonemizer(language, config);
 #pragma warning restore IL2026
                                     }
                                     catch (NotSupportedException ex)

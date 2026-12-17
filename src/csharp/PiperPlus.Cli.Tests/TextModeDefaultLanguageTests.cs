@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using PiperPlus.Core.Config;
 using PiperPlus.Core.Phonemize;
 using Xunit;
@@ -54,6 +55,62 @@ public class TextModeDefaultLanguageTests
 #pragma warning restore IL2026
 
         Assert.IsType<MultilingualPhonemizer>(phonemizer);
+    }
+
+    [Fact]
+    public void ExplicitJapanese_SixLanguageConfig_TrainingLayout()
+    {
+        // --language picks the G2P; the model decides the ID layout, as in C++.
+        PiperConfig config = PiperConfig.LoadFromFile(SixLanguageConfigPath());
+
+#pragma warning disable IL2026
+        IPhonemizer phonemizer = Program.ResolveTextModePhonemizer("ja", config);
+#pragma warning restore IL2026
+
+        Assert.IsType<MultilingualPhonemizer>(phonemizer);
+    }
+
+    /// <summary>
+    /// The one-language wrapper reads the text with the Japanese G2P as it
+    /// is: the phonemes are those of <see cref="JapanesePhonemizer"/> less
+    /// its BOS and EOS markers, also for Latin letters and several sentences.
+    /// </summary>
+    [Theory]
+    [InlineData("こんにちは、元気です。")]
+    [InlineData("元気ですか？")]
+    [InlineData("今日はいい天気です。明日も晴れますか？")]
+    [InlineData("Hello世界、PiperPlusです。")]
+    public void ExplicitJapanese_SameG2pAsJapanesePhonemizer(string text)
+    {
+        PiperConfig config = PiperConfig.LoadFromFile(SixLanguageConfigPath());
+        var boundary = new HashSet<string> { "^", "$", "?", "\uE016", "\uE017", "\uE018" };
+
+#pragma warning disable IL2026
+        List<string> japanese = Program.ResolveTextModePhonemizer("ja", null).Phonemize(text);
+        List<string> wrapped = Program.ResolveTextModePhonemizer("ja", config).Phonemize(text);
+#pragma warning restore IL2026
+
+        Assert.Equal(japanese.Where(t => !boundary.Contains(t)).ToList(), wrapped);
+    }
+
+    [Theory]
+    [InlineData("multilingual", true)]
+    [InlineData("bilingual", true)]
+    [InlineData(null, true)]
+    [InlineData("openjtalk", false)]
+    public void TrainingLayout_ByPhonemeType(string? phonemeType, bool expected)
+    {
+        Assert.Equal(expected, Program.UsesTrainingLayout(new PiperConfig { PhonemeType = phonemeType }));
+    }
+
+    [Fact]
+    public void ExplicitJapanese_OpenJTalkConfigOrNoConfig_JapanesePhonemizer()
+    {
+#pragma warning disable IL2026
+        Assert.IsType<JapanesePhonemizer>(
+            Program.ResolveTextModePhonemizer("ja", new PiperConfig { PhonemeType = "openjtalk" }));
+        Assert.IsType<JapanesePhonemizer>(Program.ResolveTextModePhonemizer("ja", null));
+#pragma warning restore IL2026
     }
 
     [Fact]

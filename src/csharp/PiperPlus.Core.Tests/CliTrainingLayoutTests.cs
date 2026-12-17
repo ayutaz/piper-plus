@@ -18,8 +18,14 @@ namespace PiperPlus.Core.Tests;
 /// against that function.
 /// </para>
 /// <para>
-/// Regression focus: with <c>--language</c> omitted the CLI used
-/// <c>ja</c> and <c>JapanesePhonemizer</c>, which writes no PAD; and
+/// The model decides the layout and <c>--language</c> only picks the G2P,
+/// as in the C++ runtime (<c>src/cpp/tests/test_phoneme_ids_layout.cpp</c>):
+/// omitted, a single language (<c>ja</c> included) and all six languages
+/// give the same IDs.
+/// </para>
+/// <para>
+/// Regression focus: with <c>--language</c> omitted or <c>ja</c> the CLI
+/// used <c>JapanesePhonemizer</c>, which writes no PAD; and
 /// <c>MultilingualPhonemizer</c> (<c>--language ja-en-zh-es-fr-pt</c>) put a
 /// PAD after the pause too.
 /// </para>
@@ -70,11 +76,8 @@ public sealed class CliTrainingLayoutTests
     /// </summary>
     public static TheoryData<string> DetectedCases() => Names(c => c.Language is "ja" or "zh");
 
-    /// <summary>
-    /// The cases a single <c>--language</c> reads like the training side.
-    /// <c>--language ja</c> keeps <c>JapanesePhonemizer</c> for openjtalk models.
-    /// </summary>
-    public static TheoryData<string> SingleLanguageCases() => Names(c => c.Language != "ja");
+    /// <summary>Every case with a text, read with its own <c>--language</c>.</summary>
+    public static TheoryData<string> SingleLanguageCases() => Names(_ => true);
 
     private static TheoryData<string> Names(Func<(string Language, string Text, long[] Ids), bool> keep)
     {
