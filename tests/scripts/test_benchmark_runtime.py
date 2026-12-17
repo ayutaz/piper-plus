@@ -106,23 +106,76 @@ def test_result_records_whether_g2p_is_timed():
 
 def test_rust_benchmark_uses_dev_write_only_build_cache(workflow):
     steps = workflow["jobs"]["benchmark"]["steps"]
-    restore = next(
+    cache = next(
         step for step in steps if step.get("name") == "Restore Rust build cache"
     )
-    save = next(step for step in steps if step.get("name") == "Save Rust build cache")
-    assert restore["if"] == "matrix.runtime == 'rust'"
-    assert restore["uses"] == "actions/cache/restore@v5.1.0"
-    assert save["uses"] == "actions/cache/save@v5.1.0"
-    assert restore["with"]["path"] == save["with"]["path"]
-    assert "src/rust/target" in restore["with"]["path"]
-    assert "src/rust/Cargo.lock" in restore["with"]["key"]
-    assert "steps.rust-toolchain.outputs.fingerprint" in restore["with"]["key"]
-    assert "github.event_name == 'push'" in save["if"]
-    assert "github.ref == 'refs/heads/dev'" in save["if"]
-    assert "steps.rust-cache.outputs.cache-hit != 'true'" in save["if"]
+    assert cache["if"] == "matrix.runtime == 'rust'"
+    assert cache["uses"] == "Swatinem/rust-cache@v2"
+    # Restored on every event, saved on dev only (Issue #1099).
+    assert cache["with"]["save-if"] == "${{ github.ref == 'refs/heads/dev' }}"
+    assert cache["with"]["workspaces"] == "src/rust -> target"
     names = [step.get("name") for step in steps]
+    assert names.index("Set up Rust") < names.index("Restore Rust build cache")
     assert names.index("Restore Rust build cache") < names.index("Compile Rust CLI (release)")
-    assert names.index("Compile Rust CLI (release)") < names.index("Save Rust build cache")
+
+
+CLI_RELEASE_BUILDERS = (
+    "multi-runtime-rtf.yml",
+    "cli-help-extract.yml",
+    "public-base-runtime.yml",
+)
+
+
+def test_cli_release_builds_share_one_rust_cache():
+    """The three workflows build the same `cargo build --release -p
+    piper-plus-cli` on Linux. Each saved its own copy under its own key, so a
+    PR in one found nothing the others had saved; one shared-key entry
+    serves all three."""
+    found = {}
+    for name in CLI_RELEASE_BUILDERS:
+        doc = yaml.safe_load(
+            (REPO_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        )
+        for job in doc["jobs"].values():
+            steps = job.get("steps") or []
+            if not any(
+                "cargo build --release -p piper-plus-cli" in str(s.get("run", ""))
+                for s in steps
+            ):
+                continue
+            caches = [s for s in steps if str(s.get("uses", "")).startswith("Swatinem/rust-cache@")]
+            assert len(caches) == 1, name
+            with_ = caches[0]["with"]
+            found[name] = (with_.get("shared-key"), with_.get("workspaces"))
+            assert not any(
+                str(s.get("uses", "")).startswith("actions/cache") for s in steps
+                if "cargo" in str(s.get("with", {}).get("path", ""))
+            ), f"{name}: a second Cargo cache next to the shared one"
+    assert set(found) == set(CLI_RELEASE_BUILDERS)
+    assert set(found.values()) == {("piper-plus-cli-release", "src/rust -> target")}
+
+
+def test_only_the_python_and_wasm_cells_install_the_project(workflow):
+    """The harness is stdlib-only; `uv sync --extra inference` pulls torch and
+    took 0.4-0.8 min in every compiled-runtime job. The python cell runs
+    piper_plus and the wasm cell phonemizes with it, so both keep it."""
+    steps = workflow["jobs"]["benchmark"]["steps"]
+    by_name = {s.get("name"): s for s in steps}
+    project = "matrix.runtime == 'python' || matrix.runtime == 'wasm'"
+    assert by_name["Install harness deps (inference + onnxruntime)"]["if"] == project
+    assert by_name["Download NLTK data"]["if"] == project
+    resolve = next(s for s in steps if s.get("id") == "cli")["run"]
+    assert 'python | wasm) echo "harness=uv run python"' in resolve
+    assert '*) echo "harness=uv run --no-project python"' in resolve
+    for step in steps:
+        if step.get("name", "").startswith("Run benchmark"):
+            assert step["run"].lstrip().startswith(
+                "${{ steps.cli.outputs.harness }} scripts/benchmark_runtime.py"
+            ), step["name"]
+    # Nothing but the standard library at import time.
+    tree = SCRIPT.read_text(encoding="utf-8")
+    top_level = re.findall(r"^(?:import|from) (\w+)", tree, re.M)
+    assert set(top_level) <= set(sys.stdlib_module_names) | {"__future__"}, top_level
 
 
 # ---------------------------------------------------------------------------

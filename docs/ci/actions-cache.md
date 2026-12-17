@@ -71,9 +71,17 @@ dev で動かない workflow にある `actions/cache/restore` と、cache 用�
 | g2p-go-publish の go-cache | 例外。Linux の entry は codeql.yml (schedule) が保存する。無いときは、module proxy からダウンロードするだけ |
 
 `Swatinem/rust-cache` の key には job id が入ります。このため、PR だけで動く job
-(integration-tests-issue-426、public-api-diff、public-base-runtime) と、
+(integration-tests-issue-426、public-api-diff) と、
 tag や dispatch で動く release 系の job は、dev の entry を見つけられません。
 これらは保存もしないので、キャッシュは効いていません (容量も使いません)。
+
+例外として、`piper-plus-cli` の release build (`cargo build --release -p piper-plus-cli`) は、
+`multi-runtime-rtf.yml`、`public-base-runtime.yml`、`cli-help-extract.yml` の 3 本が
+`shared-key: piper-plus-cli-release` と同じ `workspaces: src/rust -> target` で 1 つの entry を
+共有します。shared-key を付けると key から job id が外れるので、dev の push で動く前の 2 本が保存した
+entry を、PR と週 1 の schedule でしか動かない cli-help-extract も読めます。以前は 3 本が
+別々の key (`multi-runtime-rtf-rust-*`、`cargo-cli-help-*`、rust-cache の既定) で同じ build を
+保存していました。`tests/scripts/test_benchmark_runtime.py` が 3 本の key の一致を検査します。
 `setup-uv` と `setup-gradle` の key には workflow や job が入らないので、
 同じ Python の版などであれば、PR だけで動く job も dev の entry を読めます。
 

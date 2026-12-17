@@ -53,8 +53,7 @@ Issue #383 follow-up で ORT 1.17.0 → 1.20.0 に上げた際、6 ファイル 
 
     * ``.github/workflows/go-ci.yml`` (source; Go unit / integration CI)
     * ``.github/workflows/runtime-parity-deep.yml`` (top-level ``ORT_VERSION``)
-    * ``.github/workflows/public-base-runtime.yml`` — only the
-      ``Build Go CLI and install ONNX Runtime`` step
+    * ``.github/workflows/public-base-runtime.yml`` (top-level ``ORT_VERSION``)
     * ``.github/workflows/multi-runtime-rtf.yml`` — only the
       ``Download ONNX Runtime for Go`` step
     * ``src/go/docker/Dockerfile`` (``ARG ORT_VERSION``)
@@ -311,12 +310,9 @@ GO_SHARED_LIB_TARGETS: list[Path] = [
     Path("src/go/docker/Dockerfile"),
 ]
 
-# Same meaning as TARGET_SCOPES. public-base-runtime.yml and
-# multi-runtime-rtf.yml run several runtimes; only their Go step is read.
+# Same meaning as TARGET_SCOPES. multi-runtime-rtf.yml also pins the C++
+# canonical, so only its Go step is read.
 GO_SHARED_LIB_SCOPES: dict[Path, str] = {
-    Path(".github/workflows/public-base-runtime.yml"): (
-        "Build Go CLI and install ONNX Runtime"
-    ),
     Path(".github/workflows/multi-runtime-rtf.yml"): "Download ONNX Runtime for Go",
 }
 

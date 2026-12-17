@@ -145,6 +145,7 @@ SELECTING = {
     "security-audit.yml": {"changes", "dependency-review", "audit-summary"},
     "multi-runtime-rtf.yml": {"select", "aggregate"},
     "public-base-runtime.yml": {"prepare", "summarize"},
+    "cli-help-extract.yml": {"select", "drift-check"},
 }
 
 

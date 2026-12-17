@@ -228,8 +228,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 168,
-      "line_end": 175,
+      "line_start": 170,
+      "line_end": 177,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -243,8 +243,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 181,
-      "line_end": 188,
+      "line_start": 183,
+      "line_end": 190,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -258,8 +258,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 218,
-      "line_end": 222,
+      "line_start": 221,
+      "line_end": 225,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -5799,8 +5799,8 @@
     },
     {
       "file": "docs/reference/ort-versions.md",
-      "line_start": 176,
-      "line_end": 181,
+      "line_start": 178,
+      "line_end": 183,
       "language_raw": "toml",
       "language": "unknown",
       "category": "skip_warranted",
