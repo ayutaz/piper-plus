@@ -20,16 +20,31 @@ def _steps(job):
 
 
 def test_cpp_help_is_built_and_captured():
-    """The C++ step was a stub that wrote an empty file (CAPTURE_FAILED)."""
+    """The C++ step was a stub that wrote an empty file (CAPTURE_FAILED). The
+    CLI comes from ./.github/actions/build-cli (built, or restored from the
+    build of the same sources; tests/scripts/test_build_cli_action.py)."""
     steps = _steps(_workflow()["jobs"]["extract"])
-    run = steps["Build C++ + capture --help"]["run"]
-    assert "cmake --build build" in run
-    assert "--target piper" in run
+    build = steps["Build the runtime CLI"]
+    assert build["uses"] == "./.github/actions/build-cli"
+    assert not build.get("continue-on-error", False)
+    capture = steps["Capture C++ --help"]
+    assert capture["env"]["CLI"] == "${{ steps.build.outputs.executable }}"
+    run = capture["run"]
+    # The usage line prints argv[0]; the canonical says ./build/piper-plus.
+    assert 'ln -sf "$CLI" build/piper-plus' in run
     assert "./build/piper-plus --help" in run
     assert ": > /tmp/cli-help/cpp-raw.txt" not in run
-    assert not steps["Build C++ + capture --help"].get("continue-on-error", False)
+    assert not capture.get("continue-on-error", False)
     sanitize = steps["Sanitize"]["run"]
     assert "cpp)    src='./build/piper-plus --help'" in sanitize
+
+
+@pytest.mark.parametrize(("runtime", "name"), [("rust", "Rust"), ("csharp", "C#"), ("go", "Go")])
+def test_compiled_runtimes_capture_the_built_cli(runtime, name):
+    step = _steps(_workflow()["jobs"]["extract"])[f"Capture {name} --help"]
+    assert step["if"] == f"matrix.runtime == '{runtime}'"
+    assert step["env"]["CLI"] == "${{ steps.build.outputs.command }}"
+    assert f"$CLI --help > /tmp/cli-help/{runtime}-raw.txt 2>&1" in step["run"]
 
 
 def test_capture_uses_an_english_ui_culture():
