@@ -87,7 +87,22 @@ def test_pilot_runs_the_existing_linux_scripts_tests_entrypoint():
     assert "base.ref == 'dev'" in matrix_os
     assert "ubuntu-latest" in matrix_os
     assert "windows-latest" in matrix_os
-    assert "macos-latest" in matrix_os
+    # macOS is a job of its own, skipped by `if:` on a pull request that
+    # changes no shell input; the route accepts that skipped job by name.
+    assert "macos-latest" not in matrix_os
+    mac = actions["jobs"]["scripts-tests-macos"]
+    assert mac["name"] == "tests/scripts (macos-latest)"
+    assert mac["runs-on"] == "macos-latest"
+    assert mac["if"] == "needs.changes.outputs.macos == 'true'"
+    assert actions["jobs"]["changes"]["outputs"]["macos"].startswith(
+        "${{ github.event_name != 'pull_request' || "
+    )
+    mac_steps = {step.get("name"): step for step in mac["steps"]}
+    assert "scripts/requirements_scripts_tests.txt" in mac_steps["Install dependencies"]["run"]
+    assert (
+        mac_steps["Run tests/scripts"]["run"].strip()
+        == "python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider"
+    )
     action_steps = actions["jobs"]["scripts-tests"]["steps"]
     action_install = next(
         step["run"] for step in action_steps if step.get("name") == "Install dependencies"

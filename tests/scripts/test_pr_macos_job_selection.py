@@ -18,6 +18,9 @@ start only on a C++ build input (docs/ci/pr-vs-dev-matrix.md):
   runtime's sources.
 * ``g2p-wasm-ci.yml``: a pull request runs Ubuntu and Windows; a push to dev
   adds macOS.
+* ``scripts-tests.yml``: a pull request runs macOS (bash 3.2, BSD tools) only
+  when a shell input changes; the skipped job keeps its name, which the
+  CircleCI route of the required gate accepts. Windows runs every time.
 
 Each case names changed files, the jobs a pull request starts (``runs``) and
 does not start (``skips``). ``dev`` lists the skipped jobs a push to dev with
@@ -55,13 +58,33 @@ BUILD_ALL_LINUX = (
 )
 ARM64_ML = "test-arm64-multilingual.yml::Test Multilingual TTS on ARM64"
 WASM = "g2p-wasm-ci.yml::test ({os}, node 24.x)"
+SCRIPTS_MAC = "scripts-tests.yml::tests/scripts (macos-latest)"
+SCRIPTS_WIN = "scripts-tests.yml::tests/scripts (windows-latest)"
 
 CASES = {
     "python-runtime-source": {
         "files": ["src/python_run/piper_plus/voice.py"],
-        "runs": {WHEEL_LINUX},
-        "skips": {WHEEL_MAC, WHEEL_WIN, BUILD_ALL_LINUX, ARM64_ML, JA_MAC, ML_LINUX},
-        "dev": {WHEEL_MAC, WHEEL_WIN},
+        "runs": {WHEEL_LINUX, SCRIPTS_WIN},
+        "skips": {WHEEL_MAC, WHEEL_WIN, BUILD_ALL_LINUX, ARM64_ML, JA_MAC, ML_LINUX, SCRIPTS_MAC},
+        "dev": {WHEEL_MAC, WHEEL_WIN, SCRIPTS_MAC},
+    },
+    "gate-script": {
+        "files": ["scripts/check_required_gate.py"],
+        "runs": {SCRIPTS_WIN},
+        "skips": {SCRIPTS_MAC},
+        "dev": {SCRIPTS_MAC},
+    },
+    "claude-hook": {
+        "files": [".claude/hooks/guard-bash.sh"],
+        "runs": {SCRIPTS_MAC, SCRIPTS_WIN},
+        "skips": set(),
+        "dev": set(),
+    },
+    "shell-script": {
+        "files": ["scripts/download_ort_android.sh"],
+        "runs": {SCRIPTS_MAC},
+        "skips": set(),
+        "dev": set(),
     },
     "python-packaging": {
         "files": ["src/python_run/pyproject.toml"],
@@ -160,7 +183,8 @@ def _filters(workflow: str, job: str) -> dict[str, list[str]]:
 
 
 @pytest.mark.parametrize(
-    ("workflow", "job"), [("python-license.yml", "changes"), ("cpp-tests.yml", "changes")]
+    ("workflow", "job"),
+    [("python-license.yml", "changes"), ("cpp-tests.yml", "changes"), ("scripts-tests.yml", "changes")],
 )
 def test_every_filter_pattern_matches_a_tracked_file(workflow: str, job: str) -> None:
     """A renamed input would silently stop starting its check."""

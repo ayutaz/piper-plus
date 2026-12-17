@@ -96,6 +96,9 @@ variable を設定せず、GitHub の設定・secret・rulesetも変更しない
 `pull_request` の同一リポジトリ + base `dev` で、`github.sha` がその allowlist に
 完全一致した場合だけ `Scripts Tests` の Ubuntu 軸を matrix から外す。Windows/macOS、
 fork、push、allowlist 未登録または SHA 不一致は従来の3軸をそのまま実行する。
+ただし macOS は matrix ではなく別の job (`scripts-tests-macos`) で、PR ではシェルの
+入力 (`*.sh`、`.claude/hooks` など) が変わったときだけ回り、それ以外は job の `if:` で
+skipped になる (docs/ci/pr-vs-dev-matrix.md)。
 matrix の判定はイベント値と repository variable だけを使い、PR本文やPR checkoutの
 設定は信頼しない。
 
@@ -104,7 +107,9 @@ GitHub API の現在の open same-repository PR (base/head/merge)、CircleCI の
 project の App pipeline/workflow/job、成功した merge-ref step、JUnit test-result
 を独立に照合する。allowlist 登録時に Ubuntu job が absent/skipped なのに receipt
 が無い、古い、別SHA、失敗、fork、設定hash不一致なら `required-gate/all-workflows`
-を成功にしない。allowlist が空なら route は `not_enrolled` で既存 GHA gate のみを
+を成功にしない。Windows/macOS の job (`tests/scripts (windows-latest)` /
+`(macos-latest)`) は、成功か、workflow の `if:` で skipped なら通し、存在しない・失敗・
+cancelled なら成功にしない (`_scripts_tests_state`)。allowlist が空なら route は `not_enrolled` で既存 GHA gate のみを
 通し、追加のGHA runnerを待たない。
 
 運用手順は次の通り。
@@ -113,7 +118,8 @@ project の App pipeline/workflow/job、成功した merge-ref step、JUnit test
    と一致することを read-only verifier で確認する。
 2. 保守担当が `CIRCLECI_TRUSTED_MERGE_SHAS` にその SHA だけを登録する。
 3. 同じPRの Scripts Tests workflow を再実行し、Ubuntu が生成されず Windows/macOS
-   と required gate が成功することを確認する。
+   (macOS はシェルの入力を変えていない PR では skipped) と required gate が成功する
+   ことを確認する。
 4. 新しい commit ではSHAが一致しないため自動的に3軸へ戻る。失効時は variable から
    SHAを削除して同じ workflow を再実行し、Ubuntu fallback を復旧する。
 
