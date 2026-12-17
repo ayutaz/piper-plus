@@ -24,8 +24,32 @@ on:
       - 'tests/fixtures/english_g2p_compat.json'
       - 'docs/spec/model-sha256-manifest.toml'
       - '.github/workflows/python-license.yml'
+  # A push runs on the same paths as a pull request: the push to dev runs
+  # what pull requests leave out, for the same changes
+  # (docs/ci/pr-vs-dev-matrix.md, docs/ci/dev-push-triggers.md).
   push:
     branches: [dev, main]
+    paths:
+      - 'src/python/**'
+      - 'src/python_run/**'
+      - 'environments/webui/**'
+      - 'huggingface-space/requirements.txt'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'VERSION'
+      - 'scripts/check_python_release_wheel.py'
+      - 'tests/scripts/test_python_release_wheels.py'
+      - '.pre-commit-config.yaml'
+      - 'scripts/check_bundled_english.py'
+      - 'scripts/check_python_licenses.py'
+      - 'scripts/check_english_consumer.py'
+      - 'scripts/run_python_license_consumer.py'
+      - 'tests/scripts/test_check_bundled_english.py'
+      - 'tests/scripts/test_check_python_licenses.py'
+      - 'tests/scripts/test_bundled_english_g2p.py'
+      - 'tests/fixtures/english_g2p_compat.json'
+      - 'docs/spec/model-sha256-manifest.toml'
+      - '.github/workflows/python-license.yml'
   workflow_dispatch:
   workflow_call:
 

@@ -9,6 +9,8 @@ the version matrices; a push to dev runs every job
 Each case below names changed files and the jobs a pull request must start
 (``runs``) and must not start (``skips``). Every job in ``skips`` must still
 start on a push to dev with the same changes, or its coverage is gone.
+``unneeded`` jobs cannot be affected by the change, so neither a pull request
+nor a push to dev starts them (docs/ci/dev-push-triggers.md).
 Jobs are ``workflow::name`` keys of ``scripts/ci_job_matrix.py``.
 """
 
@@ -75,15 +77,16 @@ CASES = {
             "docker-build.yml::build-cpp-dev",
             "docker-build.yml::build-cpp-inference (amd64)",
             "python-tests.yml::python-tests (ubuntu-24.04, 3.12)",
-            # The audio parity dumps run python_run, not the training code.
-            "runtime-parity-deep.yml::dump-python",
         },
+        # The audio parity dumps run python_run, not the training code.
+        "unneeded": {"runtime-parity-deep.yml::dump-python"},
     },
     "runtime-tests-only": {
         "files": ["src/rust/piper-core/tests/test_streaming.rs"],
         "runs": {"rust-tests.yml::tests (ubuntu-24.04)"},
+        "skips": set(),
         # A test file does not change the audio a runtime writes.
-        "skips": {"runtime-parity-deep.yml::compare"},
+        "unneeded": {"runtime-parity-deep.yml::compare"},
     },
     "rust-source": {
         "files": ["src/rust/piper-core/src/lib.rs"],
@@ -103,9 +106,9 @@ CASES = {
         },
         "skips": {
             "test-arm64-tts.yml::build-and-test / ARM64 archive on Debian bookworm (QEMU)",
-            # One job runs every contract check (parity-hub.yml).
-            "parity-hub.yml::parity (cli-flag)",
         },
+        # One job runs every contract check (parity-hub.yml).
+        "unneeded": {"parity-hub.yml::parity (cli-flag)"},
     },
 }
 
@@ -123,15 +126,16 @@ def test_pull_request_starts_the_jobs_its_changes_need(case: str) -> None:
     assert spec["runs"] - started == set(), "expected on the pull request"
     assert spec["skips"] & started == set(), "expected on a push to dev only"
     assert spec.get("idle", set()) & started == set(), "nothing to analyze"
+    assert spec.get("unneeded", set()) & started == set(), "not affected by the change"
 
 
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_push_to_dev_still_starts_what_pull_requests_skip(case: str) -> None:
     spec = CASES[case]
     pushed = _keys("push", spec["files"])
-    dev_only = {k for k in spec["skips"] if k != "parity-hub.yml::parity (cli-flag)"}
-    assert dev_only - pushed == set()
+    assert spec["skips"] - pushed == set()
     assert spec["runs"] - pushed == set()
+    assert spec.get("unneeded", set()) & pushed == set(), "not affected by the change"
 
 
 # Workflows that pick their jobs from the changed files, and the jobs that run

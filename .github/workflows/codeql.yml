@@ -30,8 +30,27 @@ name: CodeQL
 on:
   pull_request:
     branches: [ dev ]
+  # A push to dev analyzes the languages whose files changed (the `filter`
+  # job), so it starts only when a file of some language's filter changed:
+  # these paths are the union of those filters. The weekly schedule analyzes
+  # every language (docs/ci/dev-push-triggers.md).
   push:
     branches: [ dev ]
+    paths:
+      - 'src/python/**'
+      - 'src/python_run/**'
+      - 'docker/python-inference/**'
+      - 'docker/webui/**'
+      - 'docker/wyoming/**'
+      - 'scripts/**'
+      - 'src/wasm/**'
+      - 'src/go/**'
+      - 'src/csharp/**'
+      - 'src/cpp/**'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      - 'android/**'
+      - '.github/workflows/codeql.yml'
   schedule:
     - cron: '0 8 * * 1'  # Monday 08:00 UTC
 
