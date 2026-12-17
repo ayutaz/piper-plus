@@ -107,29 +107,17 @@ jobs:
           sdkmanager "ndk;${{ env.ANDROID_NDK_VERSION }}"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.ANDROID_NDK_VERSION }}" >> "$GITHUB_ENV"
 
-      - name: Cache ONNX Runtime Android
-        id: cache-ort-android
-        uses: actions/cache@v5.1.0
+      # Shared with android-build / release-kotlin-g2p and saved by
+      # cache-warm.yml on dev: a paths-filtered dev push alone left it
+      # unsaved for weeks (Issue #1099). Downloads through
+      # download_ort_android.sh (backoff + pinned fallback) on a miss.
+      - name: ONNX Runtime Android
+        uses: ./.github/actions/ort-cache
         with:
-          path: ort-android/
-          key: ort-android-${{ env.ONNXRUNTIME_VERSION }}-${{ matrix.abi }}
-
-      - name: Download ONNX Runtime Android
-        if: steps.cache-ort-android.outputs.cache-hit != 'true'
-        env:
-          # Lets download_ort_android.sh fall back to the pinned same-repository
-          # artifact on PRs and dev pushes when Maven Central throttles (#1222).
-          GITHUB_TOKEN: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && github.token || '' }}
-          GITHUB_EVENT_NAME: ${{ github.event_name }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-        run: |
-          mkdir -p ort-android
-          bash scripts/download_ort_android.sh "${{ env.ONNXRUNTIME_VERSION }}" /tmp/ort.aar
-          (cd ort-android && unzip -o /tmp/ort.aar "jni/${{ matrix.abi }}/*" -d .)
-          mkdir -p ort-android/lib ort-android/include
-          cp ort-android/jni/${{ matrix.abi }}/libonnxruntime.so ort-android/lib/
-          bash scripts/install_onnxruntime_nuget.sh "${{ env.ONNXRUNTIME_VERSION }}" linux-x64 /tmp/ort-headers
-          cp -R /tmp/ort-headers/include/. ort-android/include/
+          package: android
+          version: ${{ env.ONNXRUNTIME_VERSION }}
+          platform: ${{ matrix.abi }}
+          dest: ort-android
 
       - name: Configure CMake
         run: |
@@ -460,18 +448,14 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
             build-essential cmake ninja-build
 
-      - name: Cache ONNX Runtime Linux
-        id: cache-ort-linux
-        uses: actions/cache@v5.1.0
+      # Saved by cache-warm.yml on dev (Issue #1099); downloads on a miss.
+      - name: ONNX Runtime Linux
+        uses: ./.github/actions/ort-cache
         with:
-          path: ort-linux/
-          key: ort-linux-${{ env.ONNXRUNTIME_VERSION }}-x64
-
-      - name: Download ONNX Runtime Linux
-        if: steps.cache-ort-linux.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p ort-linux
-          bash scripts/install_onnxruntime_nuget.sh "${{ env.ONNXRUNTIME_VERSION }}" linux-x64 ort-linux
+          package: nuget
+          version: ${{ env.ONNXRUNTIME_VERSION }}
+          platform: linux-x64
+          dest: ort-linux
 
       - name: Build libpiper_plus.so for Linux x86_64
         run: |
@@ -610,18 +594,14 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
             build-essential cmake ninja-build
 
-      - name: Cache ONNX Runtime Linux
-        id: cache-ort-asan
-        uses: actions/cache@v5.1.0
+      # Saved by cache-warm.yml on dev (Issue #1099); downloads on a miss.
+      - name: ONNX Runtime Linux
+        uses: ./.github/actions/ort-cache
         with:
-          path: ort-linux/
-          key: ort-linux-${{ env.ONNXRUNTIME_VERSION }}-x64
-
-      - name: Download ONNX Runtime Linux
-        if: steps.cache-ort-asan.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p ort-linux
-          bash scripts/install_onnxruntime_nuget.sh "${{ env.ONNXRUNTIME_VERSION }}" linux-x64 ort-linux
+          package: nuget
+          version: ${{ env.ONNXRUNTIME_VERSION }}
+          platform: linux-x64
+          dest: ort-linux
 
       - name: Configure with ASan
         run: |

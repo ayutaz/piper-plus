@@ -23,7 +23,9 @@ on:
         type: string
         default: ''
       cache-key-prefix:
-        description: 'Cache key prefix for dependency caching'
+        # Unused since Issue #1099: ONNX Runtime comes from the shared
+        # ./.github/actions/ort-cache entry. Kept so callers need no change.
+        description: 'Unused (kept for callers)'
         required: false
         type: string
         default: 'piper-deps'
@@ -42,6 +44,10 @@ jobs:
   build:
     name: Build on ${{ inputs.os }}
     runs-on: ${{ inputs.os }}
+    env:
+      # Read by scripts/check_ort_versions.py (ORT pin sync) and by
+      # cache-warm.yml's matrix through test_ci_cache_write_policy.py.
+      ONNXRUNTIME_VERSION: "1.20.0"
     outputs:
       artifact-name: ${{ steps.set-artifact-name.outputs.name }}
       build-path: ${{ steps.set-build-path.outputs.path }}
@@ -65,66 +71,53 @@ jobs:
         run: |
           echo "path=${{ github.workspace }}/build" >> "$GITHUB_OUTPUT"
 
-      # Cache for Linux dependencies
-      - name: Cache Linux dependencies
+      # ONNX Runtime comes from the shared cache that cache-warm.yml saves on
+      # dev. Every caller of this reusable workflow runs on PRs or by
+      # dispatch only, so a dev-only save here never ran (Issue #1099).
+      - name: ONNX Runtime (Linux)
+        id: ort-linux
         if: runner.os == 'Linux'
-        uses: actions/cache@v5.1.0
+        uses: ./.github/actions/ort-cache
         with:
-          path: |
-            /usr/local/lib/libonnxruntime*
-            /usr/local/include/onnxruntime*
-          key: ${{ inputs.cache-key-prefix }}-linux-onnxruntime-1.20.0-v4
+          package: nuget
+          version: ${{ env.ONNXRUNTIME_VERSION }}
+          platform: linux-x64
 
-      # Cache for macOS dependencies
-      - name: Cache macOS dependencies
+      - name: ONNX Runtime (macOS)
+        id: ort-macos
         if: runner.os == 'macOS'
-        uses: actions/cache@v5.1.0
+        uses: ./.github/actions/ort-cache
         with:
-          path: |
-            /usr/local/lib/libonnxruntime*
-            /usr/local/include/onnxruntime*
-          key: ${{ inputs.cache-key-prefix }}-macos-${{ runner.arch }}-onnxruntime-1.20.0-v4
+          package: nuget
+          version: ${{ env.ONNXRUNTIME_VERSION }}
+          # Only Apple Silicon is supported.
+          platform: osx-arm64
 
       # Install dependencies
       - name: Install dependencies (Ubuntu)
         if: runner.os == 'Linux'
+        env:
+          ORT_DIR: ${{ steps.ort-linux.outputs.dir }}
         run: |
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y cmake build-essential curl wget \
             autoconf automake libtool m4 pkg-config
-
-          # Check if ONNX Runtime is already cached
-          if [ ! -f "/usr/local/lib/libonnxruntime.so" ]; then
-            echo "Installing ONNX Runtime..."
-            bash scripts/install_onnxruntime_nuget.sh 1.20.0 linux-x64 /tmp/onnxruntime
-            sudo cp -r /tmp/onnxruntime/lib/. /usr/local/lib/
-            sudo cp -r /tmp/onnxruntime/include/. /usr/local/include/
-            sudo ldconfig
-          else
-            echo "Using cached ONNX Runtime"
-            sudo ldconfig
-          fi
+          sudo cp -r "$ORT_DIR/lib/." /usr/local/lib/
+          sudo cp -r "$ORT_DIR/include/." /usr/local/include/
+          sudo ldconfig
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
+        env:
+          ORT_DIR: ${{ steps.ort-macos.outputs.dir }}
         run: |
           # Unlink conflicting cmake if exists
           brew unlink cmake || true
           # Install or upgrade cmake from homebrew/core
           brew install --overwrite cmake ninja wget || brew upgrade cmake ninja wget
-
-          # Check if ONNX Runtime is already cached
-          if [ ! -f "/usr/local/lib/libonnxruntime.dylib" ]; then
-            echo "Installing ONNX Runtime for Apple Silicon..."
-            sudo mkdir -p /usr/local/lib /usr/local/include
-
-            # Only support arm64 (Apple Silicon)
-            bash scripts/install_onnxruntime_nuget.sh 1.20.0 osx-arm64 /tmp/onnxruntime
-            sudo cp -r /tmp/onnxruntime/lib/. /usr/local/lib/
-            sudo cp -r /tmp/onnxruntime/include/. /usr/local/include/
-          else
-            echo "Using cached ONNX Runtime"
-          fi
+          sudo mkdir -p /usr/local/lib /usr/local/include
+          sudo cp -r "$ORT_DIR/lib/." /usr/local/lib/
+          sudo cp -r "$ORT_DIR/include/." /usr/local/include/
 
       - name: Setup MSVC (Windows)
         if: runner.os == 'Windows'

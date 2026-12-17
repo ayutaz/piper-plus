@@ -27,6 +27,7 @@ jobs:
       - uses: astral-sh/setup-uv@v8.3.2
         with:
           python-version: '3.13'
+          save-cache: ${{ github.ref == 'refs/heads/dev' }}
       - name: Verify review records and publication guards without uploading
         run: >-
           uv run --no-project --with pytest --with requests --with huggingface-hub

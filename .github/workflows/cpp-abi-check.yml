@@ -45,6 +45,10 @@ jobs:
     # checker are Linux-only (perl + elfutils) and a single OS is sufficient
     # — ABI compatibility is determined by the ELF format, not the runner.
     runs-on: ubuntu-24.04
+    env:
+      # Read by scripts/check_ort_versions.py (ORT pin sync) and by
+      # cache-warm.yml's matrix through test_ci_cache_write_policy.py.
+      ONNXRUNTIME_VERSION: "1.20.0"
     # 40 min: head + base の 2 回 build を行うため、base build delay の margin
     # を含めて広めに取る。ccache hit 時は実測 15-20 min、cold cache で 30 min 前後。
     timeout-minutes: 40
@@ -73,44 +77,12 @@ jobs:
           abi-compliance-checker -version || true
           ctags --version | head -1
 
-      # ── ONNX Runtime (shared) ─────────────────────────────────────────
-      # Both the head and base builds need ORT headers + libs. Cache the
-      # tarball-extracted tree so we don't re-download on every PR push.
-      - name: Cache ONNX Runtime
-        id: cache-ort
-        uses: actions/cache@v5.1.0
-        with:
-          path: |
-            /usr/local/lib/libonnxruntime*
-            /usr/local/include/onnxruntime
-          key: ort-linux-x64-1.20.0-v4
-
-      - name: Install ONNX Runtime
-        if: steps.cache-ort.outputs.cache-hit != 'true'
-        run: |
-          curl --fail --silent --show-error --location --retry 3 --retry-delay 5 \
-            https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.20.0/microsoft.ml.onnxruntime.1.20.0.nupkg \
-            --output /tmp/onnxruntime.nupkg
-          echo "f12216976b3762ddb49c98c18ed7447553684465a6cef9e02d115707dcaa0daa6c226c7692071e44466a29211c9404e4388996f441cb357d26064cc6cb304321  /tmp/onnxruntime.nupkg" | sha512sum -c -
-          mkdir -p /tmp/onnxruntime
-          (cd /tmp/onnxruntime && cmake -E tar xf /tmp/onnxruntime.nupkg)
-          sudo cp -r /tmp/onnxruntime/runtimes/linux-x64/native/. /usr/local/lib/
-          sudo cp -r /tmp/onnxruntime/build/native/include/. /usr/local/include/
-          sudo ln -sf libonnxruntime.so /usr/local/lib/libonnxruntime.so.1
-          sudo ldconfig
-
       - name: Refresh dynamic linker cache
         run: sudo ldconfig
 
-      # ── ccache (separate caches for head vs base to avoid eviction) ──
-      - name: Setup ccache (head)
-        uses: actions/cache@v5.1.0
-        with:
-          path: ~/.cache/ccache
-          key: abi-check-ccache-head-${{ github.sha }}
-          restore-keys: |
-            abi-check-ccache-head-
-            abi-check-ccache-
+      # ccache runs inside the job only. The Actions cache it used to
+      # restore was saved from this PR-only workflow, so no PR ever found
+      # a dev entry (Issue #1099); a warm ccache would need a dev build.
 
       # ── Head checkout & build ─────────────────────────────────────────
       - name: Checkout PR head
@@ -122,6 +94,26 @@ jobs:
           fetch-depth: 0
           submodules: recursive
           path: head
+
+      # ── ONNX Runtime (shared by the head and base builds) ────────────
+      # Saved by cache-warm.yml on dev: this PR-only workflow never saves,
+      # so the entry has to come from dev (Issue #1099).
+      - name: ONNX Runtime
+        id: ort
+        uses: ./head/.github/actions/ort-cache
+        with:
+          package: nuget
+          version: ${{ env.ONNXRUNTIME_VERSION }}
+          platform: linux-x64
+
+      - name: Install ONNX Runtime
+        env:
+          ORT_DIR: ${{ steps.ort.outputs.dir }}
+        run: |
+          sudo cp -r "$ORT_DIR/lib/." /usr/local/lib/
+          sudo cp -r "$ORT_DIR/include/." /usr/local/include/
+          sudo ln -sf libonnxruntime.so /usr/local/lib/libonnxruntime.so.1
+          sudo ldconfig
 
       - name: Build libpiper_plus.so (head, RelWithDebInfo for DWARF)
         shell: bash

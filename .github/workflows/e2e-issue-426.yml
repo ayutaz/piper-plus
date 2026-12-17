@@ -74,8 +74,9 @@ jobs:
           push: false
           tags: piper-python-inference:e2e-426
           load: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # No build cache (Issue #1099): this workflow runs on pull requests
+          # only, so an export was usable by that PR alone, and docker-build
+          # keeps no cache for the Python images (see docker-build.yml).
 
       # ----------------------------------------------------------------
       # Test 1 — CLI mode synthesizes Japanese phonemes successfully

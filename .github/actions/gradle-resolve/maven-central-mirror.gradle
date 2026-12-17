@@ -1,0 +1,44 @@
+// Gradle init script installed by .github/actions/gradle-resolve (CI only).
+//
+// repo.maven.apache.org answers GitHub-hosted runners with HTTP 429. The
+// Gradle Plugin Portal redirects Maven Central artifacts to that same host,
+// so mavenCentral() and gradlePluginPortal() fail together, and a plugin
+// whose marker lives there is reported as "was not found". Gradle does not
+// fall through to the next repository on a 429, and retries from the same
+// runner keep hitting the limit.
+//
+// This script puts Google's mirror of Maven Central in front of the
+// repositories that settings.gradle.kts declares. The mirror serves the
+// same files (same checksums). Anything it lacks returns 404, and Gradle
+// then tries google(), mavenCentral() and gradlePluginPortal() as before.
+
+def mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
+def mirrorName = 'MavenCentralGoogleMirror'
+
+def addMirror = { repos ->
+    repos.maven {
+        name = mirrorName
+        url = mirrorUrl
+        content {
+            // Hosted by google() only; skip the round trip that would 404.
+            excludeGroupByRegex 'androidx\\..*'
+            excludeGroupByRegex 'com\\.android(\\..*)?'
+            excludeGroupByRegex 'com\\.google\\.android(\\..*)?'
+        }
+    }
+}
+
+beforeSettings { settings ->
+    // Added before settings.gradle.kts runs, so the mirror comes first.
+    addMirror(settings.pluginManagement.repositories)
+    addMirror(settings.dependencyResolutionManagement.repositories)
+}
+
+settingsEvaluated { settings ->
+    // A build that declares no plugin repositories relies on the implicit
+    // Plugin Portal, which our repository would otherwise replace.
+    def pluginRepos = settings.pluginManagement.repositories
+    if (pluginRepos.every { it.name == mirrorName }) {
+        pluginRepos.gradlePluginPortal()
+    }
+}

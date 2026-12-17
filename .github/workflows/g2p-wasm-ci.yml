@@ -90,11 +90,27 @@ jobs:
         uses: actions/setup-node@v6.5.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-          cache-dependency-path: src/wasm/g2p/package.json
+          package-manager-cache: false
+
+      # setup-node's `cache: npm` saves on every ref; npm-cache saves on dev
+      # only (#1099). A dispatch with release_tag checks out a tag that may
+      # predate the local action, so it runs uncached.
+      - name: Restore npm cache
+        if: ${{ !inputs.release_tag }}
+        uses: ./.github/actions/npm-cache
+        with:
+          mode: restore
+          dependency-path: src/wasm/g2p/package.json
 
       - name: Install dependencies
         run: npm install --ignore-scripts
+
+      - name: Save npm cache (dev only)
+        if: ${{ !inputs.release_tag }}
+        uses: ./.github/actions/npm-cache
+        with:
+          mode: save
+          dependency-path: src/wasm/g2p/package.json
 
       - name: Run lint
         run: |
@@ -126,11 +142,27 @@ jobs:
         uses: actions/setup-node@v6.5.0
         with:
           node-version: ${{ matrix.node-version }}
-          cache: 'npm'
-          cache-dependency-path: src/wasm/g2p/package.json
+          package-manager-cache: false
+
+      # setup-node's `cache: npm` saves on every ref; npm-cache saves on dev
+      # only (#1099). A dispatch with release_tag checks out a tag that may
+      # predate the local action, so it runs uncached.
+      - name: Restore npm cache
+        if: ${{ !inputs.release_tag }}
+        uses: ./.github/actions/npm-cache
+        with:
+          mode: restore
+          dependency-path: src/wasm/g2p/package.json
 
       - name: Install dependencies
         run: npm install --ignore-scripts
+
+      - name: Save npm cache (dev only)
+        if: ${{ !inputs.release_tag }}
+        uses: ./.github/actions/npm-cache
+        with:
+          mode: save
+          dependency-path: src/wasm/g2p/package.json
 
       - name: Run tests
         run: node --test test/test-encode.js test/test-english.js test/test-g2p.js test/test-g2p-contract.js test/test-g2p-integration.js test/test-languages.js test/test-detect.js test/test-cjk-punctuation-contract.js test/test-pua-map.js test/test-swedish.js test/test-korean.js test/test-custom-dict.js test/test-dict-loader.js test/test-strict-mode.js test/test-spanish.js test/test-french.js test/test-portuguese.js test/test-chinese.js test/test-chinese-zh-en.js test/test-latin-common.js test/test-exports.js test/test-package-metadata.js test/test-input-sanitize-contract.js
@@ -156,11 +188,27 @@ jobs:
         uses: actions/setup-node@v6.5.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-          cache-dependency-path: src/wasm/g2p/package.json
+          package-manager-cache: false
+
+      # setup-node's `cache: npm` saves on every ref; npm-cache saves on dev
+      # only (#1099). A dispatch with release_tag checks out a tag that may
+      # predate the local action, so it runs uncached.
+      - name: Restore npm cache
+        if: ${{ !inputs.release_tag }}
+        uses: ./.github/actions/npm-cache
+        with:
+          mode: restore
+          dependency-path: src/wasm/g2p/package.json
 
       - name: Install dependencies
         run: npm install --ignore-scripts
+
+      - name: Save npm cache (dev only)
+        if: ${{ !inputs.release_tag }}
+        uses: ./.github/actions/npm-cache
+        with:
+          mode: save
+          dependency-path: src/wasm/g2p/package.json
 
       - name: Check package size
         run: |
@@ -200,9 +248,8 @@ jobs:
         uses: actions/setup-node@v6.5.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-          cache-dependency-path: src/wasm/g2p/package.json
           registry-url: https://registry.npmjs.org
+          package-manager-cache: false
 
       # Run the prepublishOnly checks here, with the npm that setup-node
       # installs, and publish with --ignore-scripts below. npm@latest is npm 12,

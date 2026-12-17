@@ -103,8 +103,10 @@ def test_native_npm_paths_retry_with_existing_lock_where_available():
     rtf = (WORKFLOWS / "multi-runtime-rtf.yml").read_text(encoding="utf-8")
 
     for text in (ci, parity, rtf):
-        assert "cache: npm" in text
-        assert "cache-dependency-path: src/wasm/openjtalk-web/package-lock.json" in text
+        # The npm download cache is keyed on the lock file (restored on every
+        # ref, saved on dev only through ./.github/actions/npm-cache, #1099).
+        assert "uses: ./.github/actions/npm-cache" in text
+        assert "dependency-path: src/wasm/openjtalk-web/package-lock.json" in text
         assert "for attempt in 1 2 3" in text
         assert 'if [ "$attempt" -lt 3 ]; then sleep 15; fi' in text
     assert 'npm install --no-save --no-package-lock "onnxruntime-node@${version}"' in parity

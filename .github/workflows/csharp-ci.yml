@@ -168,8 +168,11 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      # Restored everywhere, saved on dev only: a PR-scoped entry is usable by
+      # that PR alone and evicts the dev caches (Issue #1099).
       - name: Cache NuGet packages
-        uses: actions/cache@v5.1.0
+        id: nuget-cache
+        uses: actions/cache/restore@v5.1.0
         continue-on-error: true
         with:
           path: ~/.nuget/packages
@@ -179,6 +182,13 @@ jobs:
 
       - name: Restore dependencies
         run: dotnet restore src/csharp/PiperPlus.sln
+
+      - name: Save NuGet packages (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.nuget-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: ~/.nuget/packages
+          key: ${{ steps.nuget-cache.outputs.cache-primary-key }}
 
       - name: Build
         run: dotnet build src/csharp/PiperPlus.sln -c Release --no-restore

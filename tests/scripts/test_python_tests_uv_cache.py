@@ -41,9 +41,8 @@ def test_python_tests_uv_cache_is_matrix_and_dependency_scoped():
         assert path in glob
 
 
-def test_python_tests_uv_cache_writes_dev_and_same_repo_pr_only():
+def test_python_tests_uv_cache_writes_dev_only():
+    # A PR-scoped entry is usable by that PR alone and evicted the dev
+    # caches every PR restores from (Issue #1099); PRs restore only.
     save = _setup_uv_cache()["save-cache"]
-    assert "github.event_name == 'push'" in save
-    assert "github.ref == 'refs/heads/dev'" in save
-    assert "github.event_name == 'pull_request'" in save
-    assert "github.event.pull_request.head.repo.full_name == github.repository" in save
+    assert save.strip() == "${{ github.ref == 'refs/heads/dev' }}"

@@ -23,6 +23,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).parents[2]
 SCRIPT = ROOT / "scripts" / "download_ort_android.sh"
@@ -305,16 +306,48 @@ def _token_expressions(workflow: str) -> list[str]:
     return blocks
 
 
+ORT_CACHE_ACTION = WORKFLOWS.parent / "actions" / "ort-cache" / "action.yml"
+
+
+def _ort_cache_token_expression() -> str:
+    """The GITHUB_TOKEN the shared ORT download composite passes (#1099)."""
+    text = ORT_CACHE_ACTION.read_text(encoding="utf-8")
+    assert "download_ort_android.sh" in text
+    tokens = re.findall(r"GITHUB_TOKEN: (\$\{\{[^\n]*\}\})\n", text)
+    assert len(tokens) == 1, tokens
+    return tokens[0]
+
+
+def _uses_ort_cache_for_android(workflow: str) -> bool:
+    text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+    return bool(
+        re.search(r"uses: \./\.github/actions/ort-cache\n\s+with:\n\s+package: android", text)
+    )
+
+
 def test_kotlin_ci_passes_token_on_dev_push():
-    for expr in _token_expressions("kotlin-g2p-ci.yml"):
-        assert "github.event_name == 'pull_request'" in expr
-        assert "github.event_name == 'push'" in expr
-        assert "github.ref == 'refs/heads/dev'" in expr
+    # Android downloads go through ./.github/actions/ort-cache, which passes
+    # the token on PRs and dev pushes so the pinned fallback can be used.
+    assert _uses_ort_cache_for_android("kotlin-g2p-ci.yml")
+    assert _uses_ort_cache_for_android("android-build.yml")
+    expr = _ort_cache_token_expression()
+    assert "github.event_name == 'pull_request'" in expr
+    assert "github.event_name == 'push'" in expr
+    assert "github.ref == 'refs/heads/dev'" in expr
 
 
 def test_release_workflow_keeps_official_only_download():
-    for expr in _token_expressions("release-kotlin-g2p.yml"):
-        assert expr == "${{ github.event_name == 'pull_request' && github.token || '' }}"
+    # The release builds on tag pushes: the composite passes the token only
+    # on a PR or a push to dev, and download_ort_android.sh refuses the
+    # fallback for any other push, so a release uses Maven Central only.
+    assert _uses_ort_cache_for_android("release-kotlin-g2p.yml")
+    expr = _ort_cache_token_expression()
+    assert expr == (
+        "${{ (github.event_name == 'pull_request' || (github.event_name == 'push' "
+        "&& github.ref == 'refs/heads/dev')) && github.token || '' }}"
+    )
+    on = yaml.safe_load((WORKFLOWS / "release-kotlin-g2p.yml").read_text(encoding="utf-8"))[True]
+    assert set(on["push"]) == {"tags"}
 
 
 def test_release_verify_maven_fetch_uses_curl_backoff():

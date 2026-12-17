@@ -250,6 +250,7 @@ jobs:
     - uses: actions/setup-node@v6.5.0
       with:
         node-version: '24'
+        package-manager-cache: false
     - name: Install wasm-pack
       # 2026-07-10 に 'latest' resolver が v0.15.0 → v0.9.1 (2020) を返す
       # regression が発生し、 workspace inheritance parse で fail。
@@ -378,11 +379,16 @@ jobs:
     steps:
     - uses: actions/checkout@v6.1.0
     - uses: dtolnay/rust-toolchain@stable
+    # One Rust cache per OS, not per Python version (Issue #1099): each
+    # per-version entry is ~0.9 GB and 3 OS x 5 versions would evict the
+    # other dev caches. All versions restore it (pyo3 rebuilds for the
+    # running interpreter; the rest of the dependency graph is reused), and
+    # only the 3.13 leg writes it on dev so the saved entry is deterministic.
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
-        save-if: ${{ github.ref == 'refs/heads/dev' }}
-        key: python-bindings-${{ matrix.python }}
+        save-if: ${{ github.ref == 'refs/heads/dev' && matrix.python == '3.13' }}
+        key: python-bindings
     - uses: actions/setup-python@v6.3.0
       with:
         python-version: ${{ matrix.python }}

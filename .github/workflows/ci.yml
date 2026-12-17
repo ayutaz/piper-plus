@@ -243,8 +243,11 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      - name: Cache NuGet packages
-        uses: actions/cache@v5.1.0
+      # Restore everywhere, save on dev only: a PR-scoped entry is usable by
+      # that PR alone and evicted the dev caches (Issue #1099).
+      - name: Restore NuGet packages
+        id: nuget-cache
+        uses: actions/cache/restore@v5.1.0
         continue-on-error: true
         with:
           path: ~/.nuget/packages
@@ -264,6 +267,14 @@ jobs:
             PUBLISH_ARGS+=(-p:PublishReadyToRun=true)
           fi
           dotnet publish src/csharp/PiperPlus.Cli/PiperPlus.Cli.csproj "${PUBLISH_ARGS[@]}" -o publish/
+
+      - name: Save NuGet packages (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.nuget-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        continue-on-error: true
+        with:
+          path: ~/.nuget/packages
+          key: ${{ steps.nuget-cache.outputs.cache-primary-key }}
 
       - name: Verify binary exists
         run: ls -lh publish/
@@ -292,6 +303,7 @@ jobs:
       - uses: actions/setup-node@v6.5.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
       - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
@@ -330,16 +342,24 @@ jobs:
         uses: actions/setup-node@v6.5.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: src/wasm/openjtalk-web/package-lock.json
+          package-manager-cache: false
+
+      # setup-node's `cache: npm` saves on every ref; this saves on dev only
+      # and PRs restore the dev entry (Issue #1099).
+      - name: Restore npm cache
+        uses: ./.github/actions/npm-cache
+        with:
+          mode: restore
+          dependency-path: src/wasm/openjtalk-web/package-lock.json
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
 
-      - name: Cache cargo
-        uses: actions/cache@v5.1.0
+      - name: Restore cargo cache
+        id: wasm-cargo-cache
+        uses: actions/cache/restore@v5.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -365,6 +385,16 @@ jobs:
         working-directory: src/rust
         run: cargo test -p piper-plus-wasm --features ja-external --no-fail-fast
 
+      - name: Save cargo cache (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.wasm-cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/rust/target
+          key: ${{ steps.wasm-cargo-cache.outputs.cache-primary-key }}
+
       - name: Install dependencies (with local @piper-plus/g2p)
         run: |
           set -euo pipefail
@@ -377,6 +407,12 @@ jobs:
           done
           echo "npm install failed after 3 attempts" >&2
           exit 1
+
+      - name: Save npm cache (dev only)
+        uses: ./.github/actions/npm-cache
+        with:
+          mode: save
+          dependency-path: src/wasm/openjtalk-web/package-lock.json
 
       - name: G2P golden parity (runtime wasm)
         # Needs the WASM built above, so it runs here rather than in
@@ -397,8 +433,9 @@ jobs:
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Cache pinned public models
-        uses: actions/cache@v5.1.0
+      - name: Restore pinned public models
+        id: browser-models-cache
+        uses: actions/cache/restore@v5.1.0
         with:
           path: src/wasm/openjtalk-web/test/browser/models
           key: browser-tts-models-${{ hashFiles('src/wasm/openjtalk-web/test/browser/models.json', 'src/wasm/openjtalk-web/test/browser/zero-shot-models.json') }}
@@ -408,6 +445,13 @@ jobs:
 
       - name: Test browser synthesis with public models
         run: npm run test:browser
+
+      - name: Save pinned public models (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.browser-models-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: src/wasm/openjtalk-web/test/browser/models
+          key: ${{ steps.browser-models-cache.outputs.cache-primary-key }}
 
       - name: Test README importmap on the real CDNs
         # Loads the published version pinned in README.npm.md from the real

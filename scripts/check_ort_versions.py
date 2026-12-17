@@ -111,6 +111,8 @@ TARGETS: list[Path] = [
     Path(".github/workflows/_build-test-cpp.yml"),
     Path(".github/workflows/bundle-size-gate.yml"),
     Path(".github/workflows/cpp-abi-check.yml"),
+    # The shared ORT download cache it saves must match what the readers pin.
+    Path(".github/workflows/cache-warm.yml"),
     Path(".github/workflows/multi-runtime-rtf.yml"),
     Path("docker/cpp-dev/Dockerfile"),
     Path("scripts/build_ort_armv7.sh"),
@@ -167,7 +169,40 @@ VERSION_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r'\bORT_VERSION\s*[=:]\s*["\']?(\d+\.\d+\.\d+)'),
     #   libonnxruntime.so.1.20.0 / libonnxruntime.1.20.0.dylib
     re.compile(r"libonnxruntime\.(?:so\.)?(\d+\.\d+\.\d+)"),
+    # Issue #1099: a literal version passed to the shared download cache
+    #   uses: ./.github/actions/ort-cache
+    #   with:
+    #     version: '1.20.0'
+    # Only the indented lines of the same step are read (a line starting a
+    # new `- ` step ends the search). The usual shape passes
+    # ${{ env.ONNXRUNTIME_VERSION }}, which the env pattern above covers.
+    re.compile(
+        r"actions/ort-cache[ \t]*\n(?:[ \t]+(?![ \t])(?!- )[^\n]*\n){0,8}?"
+        r"[ \t]+version:[ \t]*[\"']?(\d+\.\d+\.\d+)"
+    ),
 ]
+
+# Issue #1099: every workflow that downloads ORT through the shared cache
+# composite pins the version it asks for, so it must be an exact-match target;
+# otherwise a version drift there (and in cache-warm.yml, which saves the
+# entries) would pass unseen.
+WORKFLOW_DIR = Path(".github/workflows")
+ORT_CACHE_USES_RE = re.compile(
+    r"^[ \t-]*uses:[ \t]*\./(?:[^/\s]+/)*?\.github/actions/ort-cache[ \t]*$", re.M
+)
+
+
+def check_ort_cache_callers(targets: list[Path]) -> list[str]:
+    """Workflows that use ./.github/actions/ort-cache but are not TARGETS."""
+    known = {Path(t).as_posix() for t in targets}
+    return [
+        f"{path.as_posix()}: uses ./.github/actions/ort-cache but is not in "
+        "TARGETS in scripts/check_ort_versions.py, so its ORT version is not "
+        "checked"
+        for path in sorted(WORKFLOW_DIR.glob("*.y*ml"))
+        if ORT_CACHE_USES_RE.search(path.read_text(encoding="utf-8"))
+        and path.as_posix() not in known
+    ]
 
 # ---------------------------------------------------------------------------
 # Floor-check group: canonical 以上を要求 (Issue #372 Option C)
@@ -547,6 +582,8 @@ def main() -> int:
                 f"{label}:\n  drift: {sorted(unexpected.keys())}\n"
                 f"  expected: {canonical!r}"
             )
+
+    failures.extend(check_ort_cache_callers(TARGETS))
 
     # ----- Floor-check group ------------------------------------------------
     # Missing files are a HARD failure here too: the FLOOR_TARGETS list

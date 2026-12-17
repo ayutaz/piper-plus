@@ -33,6 +33,7 @@ jobs:
         uses: actions/setup-node@v6.5.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
 
       - name: Install dependencies
         run: npm ci
@@ -77,6 +78,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           registry-url: https://registry.npmjs.org
+          package-manager-cache: false
 
       - name: Upgrade npm for OIDC trusted publishing (>= 11.5.1)
         # setup-node が入れる npm は OIDC trusted publishing に対応した
@@ -89,8 +91,10 @@ jobs:
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Cache pinned public models
-        uses: actions/cache@v5.1.0
+      # Restore only: this runs on tags, and the models are saved by
+      # ci.yml's npm-package-tests on dev (#1099).
+      - name: Restore pinned public models
+        uses: actions/cache/restore@v5.1.0
         with:
           path: src/wasm/openjtalk-web/test/browser/models
           key: browser-tts-models-${{ hashFiles('src/wasm/openjtalk-web/test/browser/models.json', 'src/wasm/openjtalk-web/test/browser/zero-shot-models.json') }}

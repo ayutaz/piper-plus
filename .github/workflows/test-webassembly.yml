@@ -93,8 +93,15 @@ jobs:
       uses: actions/setup-node@v6.5.0
       with:
         node-version: ${{ env.NODE_VERSION }}
-        cache: npm
-        cache-dependency-path: src/wasm/openjtalk-web/package-lock.json
+        package-manager-cache: false
+
+    # setup-node's `cache: npm` saves on every ref; npm-cache saves on dev
+    # only and PRs restore the dev entry (#1099).
+    - name: Restore npm cache
+      uses: ./.github/actions/npm-cache
+      with:
+        mode: restore
+        dependency-path: src/wasm/openjtalk-web/package-lock.json
 
     - name: Setup Emscripten
       uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984  # v16
@@ -177,6 +184,12 @@ jobs:
         done
         echo "npm install failed after 3 attempts" >&2
         exit 1
+
+    - name: Save npm cache (dev only)
+      uses: ./.github/actions/npm-cache
+      with:
+        mode: save
+        dependency-path: src/wasm/openjtalk-web/package-lock.json
 
     - name: Run PiperPlus G2P integration tests
       working-directory: src/wasm/openjtalk-web

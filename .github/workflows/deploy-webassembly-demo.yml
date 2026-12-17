@@ -55,8 +55,11 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - name: Cache cargo
-        uses: actions/cache@v5.1.0
+      # Restored everywhere, saved on dev only: a PR-scoped entry is usable by
+      # that PR alone and evicts the dev caches (Issue #1099).
+      - name: Restore cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@v5.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -74,6 +77,16 @@ jobs:
           wasm-pack build --target web --release --features multilingual
           rm -rf ../../wasm/openjtalk-web/dist/rust-wasm
           mv pkg ../../wasm/openjtalk-web/dist/rust-wasm
+
+      - name: Save cargo cache (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/rust/target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - name: Verify WASM output
         run: test -f src/wasm/openjtalk-web/dist/rust-wasm/piper_plus_wasm_bg.wasm
@@ -467,6 +480,7 @@ jobs:
       - uses: actions/setup-node@v6.5.0
         with:
           node-version: '24.x'
+          package-manager-cache: false
 
       - name: Install browser probe
         working-directory: src/wasm/openjtalk-web
