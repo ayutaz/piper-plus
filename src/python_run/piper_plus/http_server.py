@@ -34,6 +34,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 from . import PiperVoice
+from .const import DEFAULT_SENTENCE_SILENCE
 from .download import ensure_voice_exists, find_voice, get_voices, print_model_notice
 from .phonemize.ssml import SSMLInputError, SSMLParser
 from .text_sanitize import strip_control_chars
@@ -530,8 +531,8 @@ def main() -> None:
         "--sentence-silence",
         "--sentence_silence",
         type=float,
-        default=0.0,
-        help="Seconds of silence after each sentence",
+        default=DEFAULT_SENTENCE_SILENCE,
+        help=f"Seconds of silence after each sentence (default: {DEFAULT_SENTENCE_SILENCE})",
     )
     parser.add_argument(
         "--data-dir",

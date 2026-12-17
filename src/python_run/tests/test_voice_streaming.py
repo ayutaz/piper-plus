@@ -133,6 +133,8 @@ class TestSynthesizeStreamRawSentenceSplit:
                 language_id=1,
                 noise_scale=0.0,
                 noise_w=0.0,
+                # Measure the break alone, not the 0.2 s default (#1074).
+                sentence_silence=0.0,
             )
         )
 
@@ -147,7 +149,9 @@ class TestSynthesizeStreamRawSentenceSplit:
 
         chunks = list(
             voice.synthesize_stream_raw(
-                '<speak>Hello<break time="500ms"/>world.</speak>', language_id=1
+                '<speak>Hello<break time="500ms"/>world.</speak>',
+                language_id=1,
+                sentence_silence=0.0,
             )
         )
 
@@ -241,7 +245,9 @@ class TestSynthesizeStreamRawSentenceSplit:
 
         chunks = list(
             voice.synthesize_stream_raw(
-                '<speak><break time="500ms"/></speak>', language_id=1
+                '<speak><break time="500ms"/></speak>',
+                language_id=1,
+                sentence_silence=0.0,
             )
         )
 
@@ -263,6 +269,20 @@ class TestSynthesizeStreamRawSentenceSplit:
 
         assert len(chunks) == 1
         assert len(chunks[0]) == 20 + 44 + 20 + 4410
+
+    def test_sentence_silence_defaults_to_contract_value(self):
+        """Without sentence_silence, 0.2 s follows the sentence (#1074)."""
+        voice = _make_mock_voice()
+        voice.synthesize_ids_to_raw = MagicMock(return_value=b"\x01\x00")
+
+        chunks = list(
+            voice.synthesize_stream_raw(
+                '<speak><break time="500ms"/></speak>', language_id=1
+            )
+        )
+
+        # 0.5 s break + 0.2 s default sentence silence at 22050 Hz, 16-bit.
+        assert chunks == [b"\x00\x00" * (11025 + 4410)]
 
 
 class TestPhonemizeReturnsPerSentence:

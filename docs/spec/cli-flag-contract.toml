@@ -21,7 +21,7 @@
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-12-08"
+last_updated = "2026-12-17"
 canonical_source = "scripts/check_cli_flag_parity.py"
 applies_to = ["python_runtime", "python_train", "rust", "go", "csharp", "cpp"]
 forward_compat_policy = "strict"
@@ -80,6 +80,29 @@ voice_cloning = ["python_train", "rust", "go", "csharp", "cpp"]
 [[flags]]
 flag = "sentence-silence"
 runtimes = "common"
+# Seconds of silence added after each sentence when neither the flag nor the
+# library option is given. Issue #1074: Python used 0.0 while every other
+# runtime and docs/guides/development/cli-usage.md used 0.2, and nothing
+# compared the defaults (the audio-parity workflow passes
+# `--sentence-silence 0` explicitly). Each `default_pins` entry names a source
+# that must carry this value: the regex is searched with re.MULTILINE and its
+# first group is the number. Every runtime in the flag's group needs at least
+# one pin. The Python pin is the one constant that the CLI, the HTTP server,
+# InferenceConfig and the PiperVoice methods all read;
+# src/python_run/tests/test_sentence_silence_default.py checks those sites.
+# Rust has no library-level option (the CLI appends the silence itself), and
+# the WASM runtime has no sentence silence at all.
+default = 0.2
+default_pins = [
+  { runtime = "python_runtime", path = "src/python_run/piper_plus/const.py", pattern = '^DEFAULT_SENTENCE_SILENCE(?::\s*float)?\s*=\s*([0-9.]+)' },
+  { runtime = "rust", path = "src/rust/piper-cli/src/main.rs", pattern = 'default_value_t = ([0-9.]+)\)\]\s+sentence_silence: f32' },
+  { runtime = "go", path = "src/go/cmd/piper-plus/main.go", pattern = '"sentence-silence",\s*([0-9.]+),' },
+  { runtime = "go", path = "src/go/piperplus/options.go", pattern = '^\s*SentenceSilence:\s*([0-9.]+),' },
+  { runtime = "csharp", path = "src/csharp/PiperPlus.Cli/Program.cs", pattern = '"--sentence-silence"\)\s*\{[^}]*DefaultValueFactory = _ => ([0-9.]+)f' },
+  { runtime = "csharp", path = "src/csharp/PiperPlus.Core/Inference/PiperSession.cs", pattern = 'SentenceSilenceSeconds \{ get; set; \} = ([0-9.]+)f;' },
+  { runtime = "cpp", path = "src/cpp/piper.hpp", pattern = 'float sentenceSilenceSeconds = ([0-9.]+)f;' },
+  { runtime = "cpp", path = "src/cpp/piper_plus_c_api.cpp", pattern = 'opts\.sentence_silence_sec = ([0-9.]+)f;' },
+]
 
 [[flags]]
 flag = "phoneme-silence"

@@ -42,7 +42,7 @@
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-12-08"
+last_updated = "2026-12-17"
 applies_to = ["python", "rust", "csharp", "go", "wasm-js", "c-api"]
 sentence_boundary_source = "docs/spec/text-splitter-contract.toml"
 forward_compat_policy = "strict"
@@ -67,7 +67,7 @@ back_pressure = "consumer-paced via generator next()"
 notes = """
 PiperPlus (piper_plus.api) yields one AudioResult (int16 samples +
 sample_rate) per sentence. The lower-level
-PiperVoice.synthesize_stream_raw(text, speaker_id=None, ..., sentence_silence=0.0, ...)
+PiperVoice.synthesize_stream_raw(text, speaker_id=None, ..., sentence_silence=0.2, ...)
 -> Iterable[bytes] yields raw little-endian int16 PCM bytes per sentence
 (no WAV header) and backs the HTTP `?streaming=true` path. Neither takes an
 on_chunk callback. SSML input (`<speak>`…) is kept as one unit and yields
