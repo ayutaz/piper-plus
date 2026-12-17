@@ -47,6 +47,7 @@ set(TEST_SOURCES
     test_openjtalk_error_handling.cpp
     test_gpu_device_id.cpp
     test_phoneme_parser.cpp
+    test_inline_phoneme_contract.cpp
     test_streaming.cpp
     test_phoneme_timing_text_path.cpp
     test_synthesize_append_scope.cpp
@@ -763,7 +764,10 @@ foreach(test_source ${TEST_SOURCES})
     endif()
 
     # Link additional dependencies for phoneme parser test
-    if(${test_name} STREQUAL "test_phoneme_parser")
+    # (test_inline_phoneme_contract reads tests/fixtures/phoneme_input/inline_cases.json,
+    # Issue #1087)
+    if(${test_name} STREQUAL "test_phoneme_parser" OR
+       ${test_name} STREQUAL "test_inline_phoneme_contract")
         target_sources(${test_name} PRIVATE
             ../phoneme_parser.cpp
         )
@@ -792,6 +796,9 @@ foreach(test_source ${TEST_SOURCES})
         endif()
         # Ensure dependencies are built first
         add_dependencies(${test_name} spdlog_external fmt_external)
+        target_compile_definitions(${test_name} PRIVATE
+            PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+        )
     endif()
 
     # Link utils source for N variants and question markers tests

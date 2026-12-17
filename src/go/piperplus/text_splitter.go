@@ -61,13 +61,15 @@ func splitSentencesPlain(text string) []string {
 
 	runes := []rune(text)
 	n := len(runes)
+	inPhonemes := inlinePhonemeRunes(text, n)
 	i := 0
 	for i < n {
 		r := runes[i]
 		current.WriteRune(r)
 		i++
 
-		if !isSentenceTerminator(r) || !endsSentence(runes, i-1) {
+		if !isSentenceTerminator(r) || !endsSentence(runes, i-1) ||
+			(inPhonemes != nil && inPhonemes[i-1]) {
 			continue
 		}
 
@@ -93,6 +95,29 @@ func splitSentencesPlain(text string) []string {
 	}
 
 	return sentences
+}
+
+// inlinePhonemeRunes marks the runes of text (n of them, as []rune(text)
+// counts them) that lie inside a complete [[ phonemes ]] block, or returns
+// nil when there is none. A terminator there ("?!" is a Japanese phoneme)
+// does not end a sentence, so a block is never cut in two (Issue #1087).
+func inlinePhonemeRunes(text string, n int) []bool {
+	spans := inlinePhonemeSpans(text)
+	if spans == nil {
+		return nil
+	}
+	mask := make([]bool, n)
+	idx := 0
+	for off := range text {
+		for _, s := range spans {
+			if off >= s[0] && off < s[1] {
+				mask[idx] = true
+				break
+			}
+		}
+		idx++
+	}
+	return mask
 }
 
 // SplitTextChunks splits text into chunks of approximately maxChars,

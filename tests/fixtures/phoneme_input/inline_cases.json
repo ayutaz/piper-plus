@@ -1,0 +1,811 @@
+{
+  "schema_version": 1,
+  "description": "[[ phonemes ]] inline phoneme notation and --raw-phonemes token rules shared by the runtimes (Issue #1087). Canonical behaviour: C# InlinePhonemeParser, RawPhonemeParser and InlinePhonemeAssembler (Issues #1011, #1014). Spec: docs/features/phoneme-input.md.",
+  "rules": {
+    "parse": "Regex \\[\\[\\s*([^\\]]*?)\\s*\\]\\]. Text segments keep their text as is (spaces included); phoneme segments hold the trimmed inner text, also when empty. Input without a match is one text segment; empty input has no segments.",
+    "tokens": "Split the phoneme text on spaces. Per token: (1) a key of phoneme_id_map is used as is; (2) 'pau' is '_'; (3) a token of pua.json becomes its PUA character when phoneme_id_map has it; (4) a single codepoint missing from the map is skipped with a warning; (5) any other token is split into codepoints, each looked up, and a missing one is skipped with a warning.",
+    "assembly": "One utterance per input. Text segments are phonemized as usual (a whitespace-only text segment contributes nothing); phoneme segments add their token IDs with no prosody. The joined phonemes are framed once in the model's layout: openjtalk = BOS, ids..., EOS with no PAD; multilingual = BOS, PAD, (id, PAD)..., EOS where an id that is PAD gets no extra PAD. The EOS is the one the last text segment ends with when the utterance ends with text, otherwise '$'. A text segment's question EOS in the middle is dropped. In the openjtalk layout a phoneme segment that ends with an EOS id ('$', '?', or the '?!' '?.' '?~' PUA symbols) ends the utterance with it and gets no extra '$'. An EOS id that ends a phoneme segment followed by text is dropped, and a BOS id that starts a phoneme segment is not repeated."
+  },
+  "phoneme_id_maps": {
+    "ja": {
+      "_": [
+        0
+      ],
+      "^": [
+        1
+      ],
+      "$": [
+        2
+      ],
+      "?": [
+        3
+      ],
+      "#": [
+        4
+      ],
+      "[": [
+        5
+      ],
+      "]": [
+        6
+      ],
+      "a": [
+        7
+      ],
+      "i": [
+        8
+      ],
+      "u": [
+        9
+      ],
+      "e": [
+        10
+      ],
+      "o": [
+        11
+      ],
+      "k": [
+        12
+      ],
+      "N": [
+        13
+      ],
+      "w": [
+        14
+      ],
+      "n": [
+        15
+      ],
+      "t": [
+        16
+      ],
+      "": [
+        20
+      ],
+      "": [
+        21
+      ],
+      "": [
+        22
+      ],
+      "": [
+        23
+      ],
+      "": [
+        24
+      ],
+      "": [
+        25
+      ]
+    },
+    "multilingual": {
+      "_": [
+        0
+      ],
+      "^": [
+        1
+      ],
+      "$": [
+        2
+      ],
+      "?": [
+        3
+      ],
+      "a": [
+        10
+      ],
+      "i": [
+        11
+      ],
+      "o": [
+        12
+      ],
+      "k": [
+        13
+      ],
+      "t": [
+        14
+      ],
+      "s": [
+        15
+      ],
+      "ɛ": [
+        16
+      ],
+      "ː": [
+        17
+      ],
+      "ɪ": [
+        18
+      ],
+      "n": [
+        19
+      ],
+      "e": [
+        20
+      ],
+      "": [
+        30
+      ],
+      "": [
+        31
+      ],
+      "": [
+        32
+      ],
+      "": [
+        33
+      ]
+    }
+  },
+  "layouts": {
+    "openjtalk": {
+      "map": "ja"
+    },
+    "multilingual": {
+      "map": "multilingual"
+    }
+  },
+  "text_phonemes": {
+    "_comment": "Stub G2P for assembly_cases, keyed by the trimmed text segment. tokens are the phonemes without BOS/EOS (keys of the layout's map); eos is the sentence end the G2P reports ('$' or '?'). Wrap them the way the runtime's real G2P for that layout returns them.",
+    "openjtalk": {
+      "ka": {
+        "tokens": [
+          "k",
+          "a"
+        ],
+        "eos": "$"
+      },
+      "ka?": {
+        "tokens": [
+          "k",
+          "a"
+        ],
+        "eos": "?"
+      }
+    },
+    "multilingual": {
+      "ka": {
+        "tokens": [
+          "k",
+          "a"
+        ],
+        "eos": "$"
+      },
+      "ka?": {
+        "tokens": [
+          "k",
+          "a"
+        ],
+        "eos": "?"
+      }
+    }
+  },
+  "parse_cases": [
+    {
+      "name": "plain_text",
+      "input": "Hello world",
+      "segments": [
+        {
+          "phonemes": false,
+          "text": "Hello world"
+        }
+      ]
+    },
+    {
+      "name": "empty",
+      "input": "",
+      "segments": []
+    },
+    {
+      "name": "only_phonemes",
+      "input": "[[ a b c ]]",
+      "segments": [
+        {
+          "phonemes": true,
+          "text": "a b c"
+        }
+      ]
+    },
+    {
+      "name": "phonemes_in_the_middle",
+      "input": "Hello [[ h ə l oʊ ]] world",
+      "segments": [
+        {
+          "phonemes": false,
+          "text": "Hello "
+        },
+        {
+          "phonemes": true,
+          "text": "h ə l oʊ"
+        },
+        {
+          "phonemes": false,
+          "text": " world"
+        }
+      ]
+    },
+    {
+      "name": "phonemes_at_the_end",
+      "input": "A [[ t ɛ s t ]]",
+      "segments": [
+        {
+          "phonemes": false,
+          "text": "A "
+        },
+        {
+          "phonemes": true,
+          "text": "t ɛ s t"
+        }
+      ]
+    },
+    {
+      "name": "phonemes_at_the_start",
+      "input": "[[ ky o o ]] いい天気です",
+      "segments": [
+        {
+          "phonemes": true,
+          "text": "ky o o"
+        },
+        {
+          "phonemes": false,
+          "text": " いい天気です"
+        }
+      ]
+    },
+    {
+      "name": "japanese_text_around",
+      "input": "今日は [[ ky o o w a ]] いい天気です",
+      "segments": [
+        {
+          "phonemes": false,
+          "text": "今日は "
+        },
+        {
+          "phonemes": true,
+          "text": "ky o o w a"
+        },
+        {
+          "phonemes": false,
+          "text": " いい天気です"
+        }
+      ]
+    },
+    {
+      "name": "no_inner_spaces",
+      "input": "x[[a b]]y",
+      "segments": [
+        {
+          "phonemes": false,
+          "text": "x"
+        },
+        {
+          "phonemes": true,
+          "text": "a b"
+        },
+        {
+          "phonemes": false,
+          "text": "y"
+        }
+      ]
+    },
+    {
+      "name": "empty_brackets",
+      "input": "a [[ ]] b",
+      "segments": [
+        {
+          "phonemes": false,
+          "text": "a "
+        },
+        {
+          "phonemes": true,
+          "text": ""
+        },
+        {
+          "phonemes": false,
+          "text": " b"
+        }
+      ]
+    },
+    {
+      "name": "adjacent_blocks",
+      "input": "[[ a ]][[ b ]]",
+      "segments": [
+        {
+          "phonemes": true,
+          "text": "a"
+        },
+        {
+          "phonemes": true,
+          "text": "b"
+        }
+      ]
+    },
+    {
+      "name": "two_blocks",
+      "input": "Say [[ h ə l o ʊ ]] and [[ g ʊ d b a ɪ ]]",
+      "segments": [
+        {
+          "phonemes": false,
+          "text": "Say "
+        },
+        {
+          "phonemes": true,
+          "text": "h ə l o ʊ"
+        },
+        {
+          "phonemes": false,
+          "text": " and "
+        },
+        {
+          "phonemes": true,
+          "text": "g ʊ d b a ɪ"
+        }
+      ]
+    },
+    {
+      "name": "unclosed_is_text",
+      "input": "a [[ b c",
+      "segments": [
+        {
+          "phonemes": false,
+          "text": "a [[ b c"
+        }
+      ]
+    },
+    {
+      "name": "single_bracket_inside_is_text",
+      "input": "[[ a ] b ]]",
+      "segments": [
+        {
+          "phonemes": false,
+          "text": "[[ a ] b ]]"
+        }
+      ]
+    },
+    {
+      "name": "question_marker_inside",
+      "input": "[[ o ?! ]]",
+      "segments": [
+        {
+          "phonemes": true,
+          "text": "o ?!"
+        }
+      ]
+    }
+  ],
+  "token_cases": [
+    {
+      "name": "ja_single_chars_and_pua_name",
+      "map": "ja",
+      "phonemes": "k o N n i ch i w a",
+      "ids": [
+        12,
+        11,
+        13,
+        15,
+        8,
+        23,
+        8,
+        14,
+        7
+      ]
+    },
+    {
+      "name": "ja_pau_and_long_vowel",
+      "map": "ja",
+      "phonemes": "ky o o pau a:",
+      "ids": [
+        22,
+        11,
+        11,
+        0,
+        20
+      ]
+    },
+    {
+      "name": "ja_n_variant_cl_and_pause",
+      "map": "ja",
+      "phonemes": "N_m cl _",
+      "ids": [
+        25,
+        21,
+        0
+      ]
+    },
+    {
+      "name": "ja_question_marker",
+      "map": "ja",
+      "phonemes": "o ?!",
+      "ids": [
+        11,
+        24
+      ]
+    },
+    {
+      "name": "ja_pua_name_missing_from_map_is_split",
+      "map": "ja",
+      "phonemes": "tone1",
+      "ids": [
+        16,
+        11,
+        15,
+        10
+      ]
+    },
+    {
+      "name": "ja_unknown_single_char_is_skipped",
+      "map": "ja",
+      "phonemes": "x a",
+      "ids": [
+        7
+      ]
+    },
+    {
+      "name": "ja_unknown_multi_char_is_split",
+      "map": "ja",
+      "phonemes": "kya",
+      "ids": [
+        12,
+        7
+      ]
+    },
+    {
+      "name": "ml_single_chars",
+      "map": "multilingual",
+      "phonemes": "t ɛ s t",
+      "ids": [
+        14,
+        16,
+        15,
+        14
+      ]
+    },
+    {
+      "name": "ml_swedish_pua_missing_from_map_is_split",
+      "map": "multilingual",
+      "phonemes": "iː",
+      "ids": [
+        11,
+        17
+      ]
+    },
+    {
+      "name": "ml_chinese_pua",
+      "map": "multilingual",
+      "phonemes": "aɪ",
+      "ids": [
+        32
+      ]
+    },
+    {
+      "name": "ml_chinese_initial_and_tone",
+      "map": "multilingual",
+      "phonemes": "tɕ i tone1",
+      "ids": [
+        31,
+        11,
+        33
+      ]
+    },
+    {
+      "name": "ml_pau_and_underscore",
+      "map": "multilingual",
+      "phonemes": "pau _",
+      "ids": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "ml_pua_char_written_directly",
+      "map": "multilingual",
+      "phonemes": " a",
+      "ids": [
+        30,
+        10
+      ]
+    },
+    {
+      "name": "ml_japanese_pua_missing_from_map_is_split",
+      "map": "multilingual",
+      "phonemes": "ch a",
+      "ids": [
+        10
+      ]
+    },
+    {
+      "name": "ml_repeated_spaces",
+      "map": "multilingual",
+      "phonemes": "  t   ɛ  ",
+      "ids": [
+        14,
+        16
+      ]
+    },
+    {
+      "name": "ml_empty",
+      "map": "multilingual",
+      "phonemes": "",
+      "ids": []
+    }
+  ],
+  "assembly_cases": [
+    {
+      "name": "openjtalk_in_the_middle",
+      "layout": "openjtalk",
+      "input": "ka [[ o i ]] ka",
+      "ids": [
+        1,
+        12,
+        7,
+        11,
+        8,
+        12,
+        7,
+        2
+      ]
+    },
+    {
+      "name": "openjtalk_at_the_start",
+      "layout": "openjtalk",
+      "input": "[[ o i ]] ka",
+      "ids": [
+        1,
+        11,
+        8,
+        12,
+        7,
+        2
+      ]
+    },
+    {
+      "name": "openjtalk_at_the_end",
+      "layout": "openjtalk",
+      "input": "ka [[ o i ]]",
+      "ids": [
+        1,
+        12,
+        7,
+        11,
+        8,
+        2
+      ]
+    },
+    {
+      "name": "openjtalk_alone",
+      "layout": "openjtalk",
+      "input": "[[ o i ]]",
+      "ids": [
+        1,
+        11,
+        8,
+        2
+      ]
+    },
+    {
+      "name": "openjtalk_text_question_last",
+      "layout": "openjtalk",
+      "input": "[[ o ]] ka?",
+      "ids": [
+        1,
+        11,
+        12,
+        7,
+        3
+      ]
+    },
+    {
+      "name": "openjtalk_text_question_before_phonemes",
+      "layout": "openjtalk",
+      "input": "ka? [[ o ]]",
+      "ids": [
+        1,
+        12,
+        7,
+        11,
+        2
+      ]
+    },
+    {
+      "name": "openjtalk_pua_and_pau",
+      "layout": "openjtalk",
+      "input": "[[ ky o pau ]] ka",
+      "ids": [
+        1,
+        22,
+        11,
+        0,
+        12,
+        7,
+        2
+      ]
+    },
+    {
+      "name": "openjtalk_empty_brackets",
+      "layout": "openjtalk",
+      "input": "ka [[ ]] ka",
+      "ids": [
+        1,
+        12,
+        7,
+        12,
+        7,
+        2
+      ]
+    },
+    {
+      "name": "openjtalk_user_question_marker_is_the_eos",
+      "layout": "openjtalk",
+      "input": "[[ o ?! ]]",
+      "ids": [
+        1,
+        11,
+        24
+      ]
+    },
+    {
+      "name": "openjtalk_user_question_marker_before_text_is_dropped",
+      "layout": "openjtalk",
+      "input": "[[ o ?! ]] ka",
+      "ids": [
+        1,
+        11,
+        12,
+        7,
+        2
+      ]
+    },
+    {
+      "name": "openjtalk_user_bos_is_not_doubled",
+      "layout": "openjtalk",
+      "input": "[[ ^ o ]]",
+      "ids": [
+        1,
+        11,
+        2
+      ]
+    },
+    {
+      "name": "openjtalk_two_blocks",
+      "layout": "openjtalk",
+      "input": "ka [[ o ]] ka [[ i ]]",
+      "ids": [
+        1,
+        12,
+        7,
+        11,
+        12,
+        7,
+        8,
+        2
+      ]
+    },
+    {
+      "name": "openjtalk_whitespace_between_blocks",
+      "layout": "openjtalk",
+      "input": "[[ o ]] [[ i ]]",
+      "ids": [
+        1,
+        11,
+        8,
+        2
+      ]
+    },
+    {
+      "name": "multilingual_in_the_middle",
+      "layout": "multilingual",
+      "input": "ka [[ o i ]] ka",
+      "ids": [
+        1,
+        0,
+        13,
+        0,
+        10,
+        0,
+        12,
+        0,
+        11,
+        0,
+        13,
+        0,
+        10,
+        0,
+        2
+      ]
+    },
+    {
+      "name": "multilingual_alone",
+      "layout": "multilingual",
+      "input": "[[ o i ]]",
+      "ids": [
+        1,
+        0,
+        12,
+        0,
+        11,
+        0,
+        2
+      ]
+    },
+    {
+      "name": "multilingual_phonemes_last_end_with_plain_eos",
+      "layout": "multilingual",
+      "input": "ka? [[ o i ]]",
+      "ids": [
+        1,
+        0,
+        13,
+        0,
+        10,
+        0,
+        12,
+        0,
+        11,
+        0,
+        2
+      ]
+    },
+    {
+      "name": "multilingual_text_question_last",
+      "layout": "multilingual",
+      "input": "[[ o ]] ka?",
+      "ids": [
+        1,
+        0,
+        12,
+        0,
+        13,
+        0,
+        10,
+        0,
+        3
+      ]
+    },
+    {
+      "name": "multilingual_pause_gets_no_extra_pad",
+      "layout": "multilingual",
+      "input": "[[ t pau ɛ ]]",
+      "ids": [
+        1,
+        0,
+        14,
+        0,
+        0,
+        16,
+        0,
+        2
+      ]
+    },
+    {
+      "name": "multilingual_split_token_is_padded",
+      "layout": "multilingual",
+      "input": "[[ iː ]] ka",
+      "ids": [
+        1,
+        0,
+        11,
+        0,
+        17,
+        0,
+        13,
+        0,
+        10,
+        0,
+        2
+      ]
+    },
+    {
+      "name": "multilingual_pua_token",
+      "layout": "multilingual",
+      "input": "[[ aɪ ]]",
+      "ids": [
+        1,
+        0,
+        32,
+        0,
+        2
+      ]
+    }
+  ]
+}

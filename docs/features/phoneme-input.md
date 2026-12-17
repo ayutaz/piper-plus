@@ -46,6 +46,28 @@ spaces, `a ɪ` and `i ː`, to get the same symbols the model was trained on.
 Use the [Rust encoder API](#rust-ipa-directly-to-model-ids) when a
 transcription should be segmented against the model's own vocabulary.
 
+### Runtime support
+
+| Runtime | `[[ ]]` in text | Where |
+|---------|-----------------|-------|
+| C++ | Yes | CLI text input (`--raw-phonemes` reads the same tokens) |
+| C# | Yes | CLI `--text` and `--streaming` sentences (`--raw-phonemes` reads the same tokens) |
+| Go | Yes (#1087) | `Voice.Synthesize`, so the CLI and `serve` read it too |
+| Python runtime | Yes (#1087) | `PiperVoice.phonemize`, so `synthesize`, `synthesize_stream_raw`, the CLI and the HTTP server read it too |
+| Rust | No | Text is phonemized as is; use [`PiperEncoder::encode_ipa`](#rust-ipa-directly-to-model-ids) for IPA |
+| WASM / npm | No | Text is phonemized as is |
+
+An utterance with `[[ ]]` is one inference. Text segments are phonemized as
+usual and `[[ ]]` segments add their phonemes with zero prosody; the joined
+phonemes get one BOS and one EOS in the layout the model was trained on
+(OpenJTalk models: no PAD; multilingual models: a PAD after each phoneme).
+The EOS is the one the text ends with (a question's `?`), or `$` when the
+utterance ends with `[[ ]]`.
+
+The segmenting, the token rule above and the joined IDs are pinned by
+`tests/fixtures/phoneme_input/inline_cases.json`, which the C++, C#, Go and
+Python runtime tests all read, so a runtime that drifts fails its own CI.
+
 ### Examples
 
 > **Note:** piper-plus は eSpeak-ng に依存しません。以下の eSpeak 音素形式はレガシー互換のための参考情報です。piper-plus の G2P パイプライン (`piper-plus-g2p`) は独自の IPA ベース音素を使用します。

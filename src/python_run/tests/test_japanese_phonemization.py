@@ -433,6 +433,11 @@ class TestVoiceIntegration:
         voice._phonemize_one_factory = lambda language_id=None: (
             PiperVoice._phonemize_one_factory(voice, language_id)
         )
+        # The factory wraps the G2P of _text_phonemize_one_factory with the
+        # [[ phonemes ]] notation (Issue #1087); run that one unmocked too.
+        voice._text_phonemize_one_factory = lambda language_id=None: (
+            PiperVoice._text_phonemize_one_factory(voice, language_id)
+        )
 
         # Test that phonemize method uses the JA phonemizer
         with patch(

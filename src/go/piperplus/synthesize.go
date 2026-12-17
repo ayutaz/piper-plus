@@ -153,6 +153,26 @@ func phonemizeText(p phonemize.Phonemizer, text, language string) (*phonemize.Ph
 	return p.PhonemizeWithProsody(text)
 }
 
+// hasInlinePhonemes reports whether segments hold a [[ phonemes ]] block.
+func hasInlinePhonemes(segments []phonemize.TextSegment) bool {
+	for _, s := range segments {
+		if s.IsPhoneme {
+			return true
+		}
+	}
+	return false
+}
+
+// inlineLayout is the ID layout [[ phonemes ]] input is framed in: a
+// single-language OpenJTalk model takes the training layout BOS, id..., EOS
+// with no PAD (Issue #1068); others take the PostProcessIDs layout.
+func (v *Voice) inlineLayout() inlineLayout {
+	if !v.config.IsMultilingual() && v.config.PhonemeType == PhonemeTypeOpenJTalk {
+		return inlineLayoutOpenJTalk
+	}
+	return inlineLayoutPadded
+}
+
 // prepareSynthesisRequest converts text into a SynthesisRequest ready for
 // engine.Synthesize. Carries no state, performs no inference, and is safe to
 // invoke concurrently from multiple goroutines as long as the underlying
@@ -178,15 +198,24 @@ func (v *Voice) prepareSynthesisRequest(text string, so SynthesisOptions) (*Synt
 		text = v.textDict.ApplyToText(text)
 	}
 
-	result, err := phonemizeText(v.phonemizer, text, so.Language)
-	if err != nil {
-		return nil, false, fmt.Errorf("piperplus: phonemization failed: %w", err)
-	}
-
-	// Convert tokens to IDs and post-process.
 	var phonemeIDs []int64
 	var prosody []*phonemize.ProsodyInfo
-	if v.config.IsMultilingual() {
+	if segments := phonemize.ParseInlinePhonemes(text); hasInlinePhonemes(segments) {
+		// [[ phonemes ]] in the text (Issue #1087): one utterance, framed
+		// once in the model's layout.
+		var err error
+		phonemeIDs, prosody, err = assembleInlinePhonemeIDs(segments,
+			func(s string) (*phonemize.PhonemizeResult, error) {
+				return phonemizeText(v.phonemizer, s, so.Language)
+			},
+			v.config.PhonemeIDMap, v.inlineLayout())
+		if err != nil {
+			return nil, false, fmt.Errorf("piperplus: phonemization failed: %w", err)
+		}
+	} else if result, err := phonemizeText(v.phonemizer, text, so.Language); err != nil {
+		return nil, false, fmt.Errorf("piperplus: phonemization failed: %w", err)
+	} else if v.config.IsMultilingual() {
+		// Convert tokens to IDs and post-process.
 		phonemeIDs, prosody = phonemize.PostProcessMultilingualIDs(result, v.config.PhonemeIDMap)
 	} else {
 		ids := phonemize.TokensToIDs(result.Tokens, v.config.PhonemeIDMap)

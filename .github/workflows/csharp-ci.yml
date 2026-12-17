@@ -38,6 +38,8 @@ on:
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'tests/fixtures/phoneme_timing/**'
       - 'tests/fixtures/cli/phoneme_silence_args.json'
+      # Read by InlinePhonemeContractTests (#1087).
+      - 'tests/fixtures/phoneme_input/inline_cases.json'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
       - 'test/fixtures/speaker_encoder_golden.json'
@@ -99,6 +101,8 @@ on:
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'tests/fixtures/phoneme_timing/**'
       - 'tests/fixtures/cli/phoneme_silence_args.json'
+      # Read by InlinePhonemeContractTests (#1087).
+      - 'tests/fixtures/phoneme_input/inline_cases.json'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
       - 'test/fixtures/speaker_encoder_golden.json'

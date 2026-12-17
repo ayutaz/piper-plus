@@ -30,6 +30,8 @@ on:
       - 'tests/fixtures/g2p/english_normalize_cases.json'
       # Read by phonemize/ and piperplus/input_sanitize_test.go.
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
+      # Read by piperplus/inline_phonemes_contract_test.go (#1087).
+      - 'tests/fixtures/phoneme_input/inline_cases.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_*.json'
@@ -73,6 +75,8 @@ on:
       - 'tests/fixtures/g2p/english_normalize_cases.json'
       # Read by phonemize/ and piperplus/input_sanitize_test.go.
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
+      # Read by piperplus/inline_phonemes_contract_test.go (#1087).
+      - 'tests/fixtures/phoneme_input/inline_cases.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_*.json'
@@ -135,6 +139,17 @@ jobs:
       - uses: ./.github/actions/go-cache
         with:
           mode: restore
+      # src/go/go.work points src/go at the in-tree phonemize, but go.mod
+      # requires a released phonemize, which is what `go install` users get.
+      # Build without the workspace so an API that only the unreleased
+      # phonemize has fails here (#1087).
+      - if: runner.os == 'Linux'
+        name: Build against the released phonemize (no go.work)
+        env:
+          GOWORK: 'off'
+        run: |
+          go build ./...
+          go vet ./...
       - run: go vet ./... ./phonemize/...
       # Ubuntu のみカバレッジを併用取得。race と coverprofile は併用可能で、
       # macOS/Windows でも同じテストが回るが coverage upload は重複排除のため
