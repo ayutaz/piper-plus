@@ -37,6 +37,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # The ORT shared library onnxruntime_go loads. Keep in step with go-ci.yml
+  # (Go shared-library group of the ORT version gate).
+  ORT_VERSION: '1.24.4'
+
 concurrency:
   group: public-base-runtime-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
@@ -171,15 +176,14 @@ jobs:
           # No go.sum at the root, so setup-go had nothing to key a cache on;
           # its cache would also save on every ref (#1099).
           cache: false
-      # The ORT shared library onnxruntime_go loads (Go shared-library group of
-      # the ORT version gate). Restored from the Actions cache, saved on dev
-      # only (./.github/actions/ort-cache).
+      # Restored from the Actions cache, saved on dev only
+      # (./.github/actions/ort-cache).
       - name: Install ONNX Runtime for Go
         if: matrix.runtime == 'go'
         uses: ./.github/actions/ort-cache
         with:
           package: nuget
-          version: '1.24.4'
+          version: ${{ env.ORT_VERSION }}
           platform: linux-x64
           dest: /tmp/onnxruntime
       - name: Build Go CLI

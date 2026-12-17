@@ -53,8 +53,7 @@ Issue #383 follow-up で ORT 1.17.0 → 1.20.0 に上げた際、6 ファイル 
 
     * ``.github/workflows/go-ci.yml`` (source; Go unit / integration CI)
     * ``.github/workflows/runtime-parity-deep.yml`` (top-level ``ORT_VERSION``)
-    * ``.github/workflows/public-base-runtime.yml`` — only the
-      ``Build Go CLI and install ONNX Runtime`` step
+    * ``.github/workflows/public-base-runtime.yml`` (top-level ``ORT_VERSION``)
     * ``.github/workflows/multi-runtime-rtf.yml`` — only the
       ``Download ONNX Runtime for Go`` step
     * ``src/go/docker/Dockerfile`` (``ARG ORT_VERSION``)
@@ -193,17 +192,14 @@ ORT_CACHE_USES_RE = re.compile(
 
 
 def check_ort_cache_callers(targets: list[Path]) -> list[str]:
-    """Workflows that use ./.github/actions/ort-cache but are not ``targets``.
-
-    ``main`` passes TARGETS and GO_SHARED_LIB_TARGETS: a workflow that fetches
-    only the Go ORT shared library through the cache (public-base-runtime.yml)
-    is checked by the Go shared-library group.
-    """
+    """Workflows that use ./.github/actions/ort-cache but are not in
+    ``targets`` (TARGETS, or GO_SHARED_LIB_TARGETS for the Go shared library
+    that go-ci.yml / runtime-parity-deep.yml fetch through the same cache)."""
     known = {Path(t).as_posix() for t in targets}
     return [
         f"{path.as_posix()}: uses ./.github/actions/ort-cache but is not in "
-        "TARGETS or GO_SHARED_LIB_TARGETS in scripts/check_ort_versions.py, "
-        "so its ORT version is not checked"
+        "TARGETS or GO_SHARED_LIB_TARGETS in scripts/check_ort_versions.py, so "
+        "its ORT version is not checked"
         for path in sorted(WORKFLOW_DIR.glob("*.y*ml"))
         if ORT_CACHE_USES_RE.search(path.read_text(encoding="utf-8"))
         and path.as_posix() not in known
@@ -314,10 +310,9 @@ GO_SHARED_LIB_TARGETS: list[Path] = [
     Path("src/go/docker/Dockerfile"),
 ]
 
-# Same meaning as TARGET_SCOPES. public-base-runtime.yml and
-# multi-runtime-rtf.yml run several runtimes; only their Go step is read.
+# Same meaning as TARGET_SCOPES. multi-runtime-rtf.yml also pins the C++
+# canonical, so only its Go step is read.
 GO_SHARED_LIB_SCOPES: dict[Path, str] = {
-    Path(".github/workflows/public-base-runtime.yml"): "Install ONNX Runtime for Go",
     Path(".github/workflows/multi-runtime-rtf.yml"): "Download ONNX Runtime for Go",
 }
 
@@ -586,7 +581,7 @@ def main() -> int:
                 f"  expected: {canonical!r}"
             )
 
-    failures.extend(check_ort_cache_callers([*TARGETS, *GO_SHARED_LIB_TARGETS]))
+    failures.extend(check_ort_cache_callers(TARGETS + GO_SHARED_LIB_TARGETS))
 
     # ----- Floor-check group ------------------------------------------------
     # Missing files are a HARD failure here too: the FLOOR_TARGETS list

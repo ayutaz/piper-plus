@@ -48,7 +48,7 @@ version is written out in five places:
 |------|-------|
 | `.github/workflows/go-ci.yml` (source of truth) | `env.ORT_VERSION` |
 | `.github/workflows/runtime-parity-deep.yml` | `env.ORT_VERSION` |
-| `.github/workflows/public-base-runtime.yml` (`Install ONNX Runtime for Go` step only) | `./.github/actions/ort-cache` `version: 'X.Y.Z'` |
+| `.github/workflows/public-base-runtime.yml` | `env.ORT_VERSION` |
 | `.github/workflows/multi-runtime-rtf.yml` (`Download ONNX Runtime for Go` step only) | `./.github/actions/ort-cache` `version: 'X.Y.Z'` |
 | `src/go/docker/Dockerfile` | `ARG ORT_VERSION=X.Y.Z` |
 

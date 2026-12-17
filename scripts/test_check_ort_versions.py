@@ -525,12 +525,11 @@ ORT_CACHE_WORKFLOWS = [
     ".github/workflows/kotlin-g2p-ci.yml",
     ".github/workflows/release-kotlin-g2p.yml",
 ]
-# ort-cache callers that pass a literal version in a scoped step: the C++
-# step of multi-runtime-rtf.yml (exact-match group) and the Go steps of
-# multi-runtime-rtf.yml and public-base-runtime.yml (Go shared-library group).
+# An ort-cache caller that passes literal versions in scoped steps: the C++
+# step of multi-runtime-rtf.yml (exact-match group) and its Go step (Go
+# shared-library group).
 ORT_CACHE_LITERAL_WORKFLOWS = [
     ".github/workflows/multi-runtime-rtf.yml",
-    ".github/workflows/public-base-runtime.yml",
 ]
 
 
@@ -601,16 +600,39 @@ def test_ort_cache_pattern_stays_inside_its_step(cov):
     assert "1.19.0" in found
 
 
+# The Go shared library (1.24.4, not the C++ canonical) through the same
+# cache composite; the Go group checks their version.
+ORT_CACHE_GO_WORKFLOWS = [
+    ".github/workflows/public-base-runtime.yml",
+]
+
+
 def test_ort_cache_callers_are_targets(cov):
-    """Every real workflow that uses ort-cache is an exact-match target or a
-    Go shared-library site (public-base-runtime.yml fetches only Go's ORT)."""
-    assert cov.check_ort_cache_callers([*cov.TARGETS, *cov.GO_SHARED_LIB_TARGETS]) == []
+    """Every real workflow that uses ort-cache is a checked target: an
+    exact-match target, or a Go shared-library site."""
+    assert cov.check_ort_cache_callers(cov.TARGETS + cov.GO_SHARED_LIB_TARGETS) == []
     callers = {
         p.relative_to(_REPO_ROOT).as_posix()
         for p in (_REPO_ROOT / ".github/workflows").glob("*.yml")
         if cov.ORT_CACHE_USES_RE.search(p.read_text(encoding="utf-8"))
     }
-    assert callers == set(ORT_CACHE_WORKFLOWS + ORT_CACHE_LITERAL_WORKFLOWS)
+    assert callers == (
+        set(ORT_CACHE_WORKFLOWS) | set(ORT_CACHE_GO_WORKFLOWS) | set(ORT_CACHE_LITERAL_WORKFLOWS)
+    )
+    assert {str(p) for p in cov.GO_SHARED_LIB_TARGETS} >= set(ORT_CACHE_GO_WORKFLOWS)
+    # Without the Go group the Go callers would be unchecked.
+    unchecked = cov.check_ort_cache_callers(cov.TARGETS)
+    assert sorted(line.split(":")[0] for line in unchecked) == ORT_CACHE_GO_WORKFLOWS
+
+
+@pytest.mark.parametrize("path", ORT_CACHE_GO_WORKFLOWS)
+def test_go_ort_cache_version_comes_from_the_go_pin(path):
+    text = (_REPO_ROOT / path).read_text(encoding="utf-8")
+    calls = re.findall(
+        r"actions/ort-cache[ \t]*\n(?:[ \t]+(?![ \t])(?!- )[^\n]*\n)*?[ \t]+version:[ \t]*([^\n]+)",
+        text,
+    )
+    assert calls == ["${{ env.ORT_VERSION }}"], f"{path}: {calls}"
 
 
 def test_main_accepts_go_shared_lib_sites_as_ort_cache_callers(cov, monkeypatch):
