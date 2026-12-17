@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- CI: the Rust Python-bindings cache key no longer includes the Python version, so dev keeps one entry per OS (~0.9 GB each) instead of one per OS and Python version, and only the 3.13 leg writes it; a new test (`tests/scripts/test_ci_cache_write_policy.py`) keeps every `Swatinem/rust-cache` step saving only on `dev`, and keeps every Gradle job running `setup-gradle` and the bounded-retry resolver before its first Gradle call without weakening wrapper validation or cache scope (#1099).
+
 - CI threshold-review policy (#1119): assertion-removal warnings remain
   non-failing, but reviewers must distinguish moved/consolidated assertions,
   documented feature retirement, and genuine coverage loss. A 2026-12-11
