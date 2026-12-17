@@ -401,10 +401,10 @@ def test_a_step_reading_an_undefined_filter_fails(tc):
     tracked = {"src/a/test_a.py", "src/b/test_b.py"}
     workflow = _filtered_workflow(
         "              - 'src/**'\n",
-        "${{ steps.filter.outputs.presense == 'true' }}",
+        "${{ steps.filter.outputs.undeclared_filter == 'true' }}",
     )
     failures = tc.step_filter_failures("w.yml", workflow, tracked)
-    assert any("presense, which no filter defines" in f for f in failures)
+    assert any("undeclared_filter, which no filter defines" in f for f in failures)
 
 
 def test_nested_filter_lists_are_flattened(tc):

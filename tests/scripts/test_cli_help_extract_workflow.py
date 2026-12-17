@@ -1,7 +1,9 @@
 """The CLI help drift workflow captures every runtime and blocks drift (#813)."""
 
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 
@@ -116,6 +118,13 @@ def test_schedule_and_dispatch_capture_every_runtime():
     assert matrix == "${{ fromJSON(needs.select.outputs.runtimes) }}"
 
 
+# The diff step runs on ubuntu-latest. On Windows, `bash` may be the WSL shim,
+# which cannot read the C:\\ temp paths these tests pass to it.
+needs_posix_bash = pytest.mark.skipif(
+    sys.platform == "win32", reason="the drift-check step runs on Linux only"
+)
+
+
 def _run_diff(tmp_path, selected, captures):
     """Run the drift-check diff script with `captures` as the artifacts."""
     import json
@@ -158,6 +167,7 @@ def _canonical(runtime):
     return (ROOT / "docs/reference/cli-help" / f"{runtime}.txt").read_text(encoding="utf-8")
 
 
+@needs_posix_bash
 def test_unselected_runtimes_are_not_drift(tmp_path):
     out, report = _run_diff(tmp_path, ["rust"], {"rust": _canonical("rust")})
     assert out == "diff_count=0"
@@ -166,6 +176,7 @@ def test_unselected_runtimes_are_not_drift(tmp_path):
         assert f"| `{runtime}` | NOT_RUN |" in report
 
 
+@needs_posix_bash
 def test_selected_runtime_without_capture_or_with_drift_fails(tmp_path):
     out, report = _run_diff(
         tmp_path, ["rust", "go"], {"rust": _canonical("rust") + "extra\n"}
