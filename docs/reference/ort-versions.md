@@ -34,8 +34,10 @@ keys, and the NuGet package (`install_onnxruntime_nuget.sh X.Y.Z`,
 the gate (Issue #1048): `_build-test-cpp.yml` and `docker/cpp-dev/Dockerfile`
 had moved to the NuGet package, matched nothing, and passed while unchecked.
 `multi-runtime-rtf.yml` is checked only inside its
-`Download ONNX Runtime for C++` step; its Go cell belongs to the Go
-shared-library group.
+`Download ONNX Runtime for C++` step (an `./.github/actions/ort-cache` call
+with a literal `version:`); its Go cell belongs to the Go shared-library
+group. A workflow that uses `./.github/actions/ort-cache` must be in the
+exact-match group or the Go shared-library group, or the gate fails.
 
 The Go shared-library group (Issue #1133) covers the ORT the Go runtime
 actually loads. `go.mod` pins only the `onnxruntime_go` binding (floor
@@ -46,8 +48,8 @@ version is written out in five places:
 |------|-------|
 | `.github/workflows/go-ci.yml` (source of truth) | `env.ORT_VERSION` |
 | `.github/workflows/runtime-parity-deep.yml` | `env.ORT_VERSION` |
-| `.github/workflows/public-base-runtime.yml` (`Build Go CLI and install ONNX Runtime` step only) | `install_onnxruntime_nuget.sh X.Y.Z` |
-| `.github/workflows/multi-runtime-rtf.yml` (`Download ONNX Runtime for Go` step only) | `ORT_VERSION=X.Y.Z` |
+| `.github/workflows/public-base-runtime.yml` (`Install ONNX Runtime for Go` step only) | `./.github/actions/ort-cache` `version: 'X.Y.Z'` |
+| `.github/workflows/multi-runtime-rtf.yml` (`Download ONNX Runtime for Go` step only) | `./.github/actions/ort-cache` `version: 'X.Y.Z'` |
 | `src/go/docker/Dockerfile` | `ARG ORT_VERSION=X.Y.Z` |
 
 Each site must yield exactly the `go-ci.yml` version; a site that yields

@@ -193,12 +193,17 @@ ORT_CACHE_USES_RE = re.compile(
 
 
 def check_ort_cache_callers(targets: list[Path]) -> list[str]:
-    """Workflows that use ./.github/actions/ort-cache but are not TARGETS."""
+    """Workflows that use ./.github/actions/ort-cache but are not ``targets``.
+
+    ``main`` passes TARGETS and GO_SHARED_LIB_TARGETS: a workflow that fetches
+    only the Go ORT shared library through the cache (public-base-runtime.yml)
+    is checked by the Go shared-library group.
+    """
     known = {Path(t).as_posix() for t in targets}
     return [
         f"{path.as_posix()}: uses ./.github/actions/ort-cache but is not in "
-        "TARGETS in scripts/check_ort_versions.py, so its ORT version is not "
-        "checked"
+        "TARGETS or GO_SHARED_LIB_TARGETS in scripts/check_ort_versions.py, "
+        "so its ORT version is not checked"
         for path in sorted(WORKFLOW_DIR.glob("*.y*ml"))
         if ORT_CACHE_USES_RE.search(path.read_text(encoding="utf-8"))
         and path.as_posix() not in known
@@ -312,9 +317,7 @@ GO_SHARED_LIB_TARGETS: list[Path] = [
 # Same meaning as TARGET_SCOPES. public-base-runtime.yml and
 # multi-runtime-rtf.yml run several runtimes; only their Go step is read.
 GO_SHARED_LIB_SCOPES: dict[Path, str] = {
-    Path(".github/workflows/public-base-runtime.yml"): (
-        "Build Go CLI and install ONNX Runtime"
-    ),
+    Path(".github/workflows/public-base-runtime.yml"): "Install ONNX Runtime for Go",
     Path(".github/workflows/multi-runtime-rtf.yml"): "Download ONNX Runtime for Go",
 }
 
@@ -583,7 +586,7 @@ def main() -> int:
                 f"  expected: {canonical!r}"
             )
 
-    failures.extend(check_ort_cache_callers(TARGETS))
+    failures.extend(check_ort_cache_callers([*TARGETS, *GO_SHARED_LIB_TARGETS]))
 
     # ----- Floor-check group ------------------------------------------------
     # Missing files are a HARD failure here too: the FLOOR_TARGETS list

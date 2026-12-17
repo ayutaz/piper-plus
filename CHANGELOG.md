@@ -66,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - CI (`release-csharp.yml`): publish to NuGet with Trusted Publishing. `NuGet/login` exchanges the job's GitHub OIDC token for a one-hour API key right before `dotnet nuget push`, so the workflow no longer reads the `NUGET_API_KEY` secret. That key had expired and stopped the C# 0.6.0 publish with HTTP 403. A tag runs the workflow file it points at, and the release proof checks that the source and the signing workflow are at the tag, so this applies from the next `csharp-v*` tag; 0.6.0 is published with a short-lived key once. The draft release title no longer names the 0.5.1 fix.
 - C# (`PiperPlus.Core` / `PiperPlus.Cli` 0.6.1): the same code as 0.6.0, published with the fixed `release-csharp.yml` (Trusted Publishing, SDK pinned to an empty directory) so that the public packages carry the final provenance attestation that 0.6.0 lacks (#959).
+- CI (`cli-help-extract.yml` / `multi-runtime-rtf.yml` / `public-base-runtime.yml`): a pull request captures CLI help only for the runtimes whose CLI or canonical changed (the weekly schedule still captures all six); the release build of `piper-plus-cli` uses one shared Rust cache across the three workflows instead of three separate ones; the RTF benchmark's rust / go / csharp / cpp cells no longer install the project and torch for the stdlib-only harness; and the Go and C++ ONNX Runtime downloads in these workflows go through `./.github/actions/ort-cache`.
 
 ### Removed
 

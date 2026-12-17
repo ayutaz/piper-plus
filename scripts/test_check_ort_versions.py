@@ -525,6 +525,13 @@ ORT_CACHE_WORKFLOWS = [
     ".github/workflows/kotlin-g2p-ci.yml",
     ".github/workflows/release-kotlin-g2p.yml",
 ]
+# ort-cache callers that pass a literal version in a scoped step: the C++
+# step of multi-runtime-rtf.yml (exact-match group) and the Go steps of
+# multi-runtime-rtf.yml and public-base-runtime.yml (Go shared-library group).
+ORT_CACHE_LITERAL_WORKFLOWS = [
+    ".github/workflows/multi-runtime-rtf.yml",
+    ".github/workflows/public-base-runtime.yml",
+]
 
 
 @pytest.mark.parametrize("path", ORT_CACHE_WORKFLOWS)
@@ -543,7 +550,7 @@ def test_env_pin_drift_in_real_file_fails(cov, monkeypatch, tmp_path, capsys, pa
     assert "1.19.0" in out
 
 
-@pytest.mark.parametrize("path", ORT_CACHE_WORKFLOWS)
+@pytest.mark.parametrize("path", ORT_CACHE_WORKFLOWS + ORT_CACHE_LITERAL_WORKFLOWS)
 def test_ort_cache_versions_come_from_the_checked_env(path):
     """Each ort-cache call passes the env the gate checks (or a literal the
     ort-cache pattern reads), never a value the gate cannot see."""
@@ -595,14 +602,39 @@ def test_ort_cache_pattern_stays_inside_its_step(cov):
 
 
 def test_ort_cache_callers_are_targets(cov):
-    """Every real workflow that uses ort-cache is an exact-match target."""
-    assert cov.check_ort_cache_callers(cov.TARGETS) == []
+    """Every real workflow that uses ort-cache is an exact-match target or a
+    Go shared-library site (public-base-runtime.yml fetches only Go's ORT)."""
+    assert cov.check_ort_cache_callers([*cov.TARGETS, *cov.GO_SHARED_LIB_TARGETS]) == []
     callers = {
         p.relative_to(_REPO_ROOT).as_posix()
         for p in (_REPO_ROOT / ".github/workflows").glob("*.yml")
         if cov.ORT_CACHE_USES_RE.search(p.read_text(encoding="utf-8"))
     }
-    assert callers == set(ORT_CACHE_WORKFLOWS)
+    assert callers == set(ORT_CACHE_WORKFLOWS + ORT_CACHE_LITERAL_WORKFLOWS)
+
+
+def test_main_accepts_go_shared_lib_sites_as_ort_cache_callers(cov, monkeypatch):
+    """main() checks the callers against both lists, not TARGETS alone."""
+    seen = []
+    monkeypatch.chdir(_REPO_ROOT)
+    monkeypatch.setattr(sys, "argv", ["check_ort_versions.py"])
+    monkeypatch.setattr(
+        cov, "check_ort_cache_callers", lambda targets: seen.append(list(targets)) or []
+    )
+    cov.main()
+    assert seen, "main() no longer checks the ort-cache callers"
+    assert {p.as_posix() for p in seen[0]} >= {
+        p.as_posix() for p in [*cov.TARGETS, *cov.GO_SHARED_LIB_TARGETS]
+    }
+
+
+def test_go_ort_cache_steps_pin_the_go_version(cov):
+    """The Go steps that moved to ort-cache still yield the Go version."""
+    for path, step in cov.GO_SHARED_LIB_SCOPES.items():
+        section = cov.extract_scope((_REPO_ROOT / path).read_text(encoding="utf-8"), step)
+        assert section is not None, (path, step)
+        assert "actions/ort-cache" in section, (path, step)
+        assert set(cov.find_versions(section)) == {_GO_VERSION_NOW}, (path, step)
 
 
 def test_ort_cache_caller_outside_targets_fails(cov, monkeypatch, tmp_path):
@@ -875,7 +907,8 @@ def test_go_shared_lib_scope_ignores_other_steps(cov, monkeypatch, tmp_path, cap
     rtf = (_REPO_ROOT / ".github/workflows/multi-runtime-rtf.yml").read_text(
         encoding="utf-8"
     )
-    assert "ORT_VERSION=1.20.0" in rtf
+    cpp = cov.extract_scope(rtf, "Download ONNX Runtime for C++")
+    assert cpp is not None and "version: '1.20.0'" in cpp
     rc = _go_fixture(cov, monkeypatch, tmp_path)
     assert rc == 0, capsys.readouterr().out
 
