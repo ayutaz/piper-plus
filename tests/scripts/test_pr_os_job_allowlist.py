@@ -56,7 +56,6 @@ PR_JOBS = {
         "rust-tests.yml::piper-plus-python build (macos-latest, 3.13)",
         "rust-tests.yml::tests (macos-latest)",
         "scripts-tests.yml::tests/scripts (macos-latest)",
-        "swift-g2p-ci.yml::HelloG2P CLI smoke (swift run)",
         "swift-g2p-ci.yml::swift test (PiperPlusG2PTests, macOS)",
         "test-japanese-tts.yml::Build for Japanese TTS tests (macos-latest) / Build on macos-latest",
         "test-japanese-tts.yml::Test Japanese TTS on macos-latest",

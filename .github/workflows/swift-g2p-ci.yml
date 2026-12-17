@@ -14,6 +14,8 @@ name: "Swift G2P CI"
 #   5. Runs `swift test --filter PiperPlusG2PTests` against the real Rust
 #      FFI, exercising PhonemizerTests, GoldenPhonemeTests, and
 #      ConcurrencyTests.
+#   6. Builds and runs the HelloG2P example against that manifest, in the
+#      same job (one macOS runner wait instead of two).
 #
 # The release manifest is overwritten in-place; this is safe because the CI
 # workspace is ephemeral and the change is never committed back. See
@@ -57,7 +59,7 @@ jobs:
   swift-test:
     name: swift test (PiperPlusG2PTests, macOS)
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6.1.0
 
@@ -209,25 +211,6 @@ jobs:
           echo "=== xcframework contents ==="
           find build-mac/piper_plus_g2p.xcframework
 
-      # Share the staticlib + xcframework with the hellog2p-smoke job so
-      # it doesn't have to redo the (slow) cargo + lipo + cbindgen +
-      # xcodebuild dance. Workflow-scoped intermediate build output, not a
-      # release artifact (retention: see the comment on retention-days).
-      - name: Upload xcframework + staticlib for downstream jobs
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: piper-plus-g2p-mac-xcframework
-          path: |
-            build-mac/piper_plus_g2p.xcframework
-            build-mac/macos/libpiper_plus_g2p.a
-            build-mac/macos/piper_plus_g2p.h
-            build-mac/Headers
-          # Read by a later job of the same run: keep it for the handoff minimum
-          # (docs/spec/artifact-retention-contract.toml [handoff], Issue #1223).
-          # "Re-run failed jobs" does not rebuild it, so 1 day broke re-runs.
-          retention-days: 7
-          if-no-files-found: error
-
       - name: Swap in CI Package.swift (Package.ci.swift → Package.swift)
         run: |
           set -euo pipefail
@@ -277,70 +260,16 @@ jobs:
             exit 1
           fi
 
-  # Standalone-consumer smoke for the HelloG2P SPM example
-  # (examples/swift-g2p/HelloG2P/). Caught the same kind of regression as
-  # `swift-test` above (URL-based binaryTarget pre-tag failures, ABI
-  # drift between Sources/PiperPlusG2P and the Rust FFI), but from the
-  # *external consumer* angle: HelloG2P depends on the workspace via
-  # SPM exactly the way a downstream user would, so a green job here
-  # means example breakage is impossible without also breaking the test
-  # suite.
-  #
-  # Reuses the xcframework artifact uploaded by `swift-test` to skip the
-  # ~6-min cargo + lipo + cbindgen rebuild.
-  hellog2p-smoke:
-    name: HelloG2P CLI smoke (swift run)
-    runs-on: macos-15
-    needs: swift-test
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v6.1.0
-
-      - name: Toolchain versions
-        run: |
-          swift --version
-          xcodebuild -version
-
-      - name: Download xcframework artifact from swift-test
-        id: download-xcframework
-        uses: actions/download-artifact@v8.0.2
-        with:
-          name: piper-plus-g2p-mac-xcframework
-          # `actions/upload-artifact@v4` strips the common ancestor of the
-          # uploaded paths (build-mac/), so the zip contains
-          # `piper_plus_g2p.xcframework/`, `macos/`, `Headers/` at root.
-          # Downloading into `build-mac/` reconstructs the original
-          # `build-mac/piper_plus_g2p.xcframework` layout that
-          # Package.ci.swift's binaryTarget references.
-          path: build-mac
-
-      - name: Explain unavailable handoff artifact
-        if: failure() && steps.download-xcframework.outcome == 'failure'
-        shell: bash
-        run: |
-          echo "::error title=Handoff artifact unavailable::The artifact downloaded above is uploaded by an earlier job of this workflow run and has most likely expired (retention-days: 7). 'Re-run failed jobs' does not re-run that job, so the artifact cannot come back; use 'Re-run all jobs' instead. See https://github.com/ayutaz/piper-plus/blob/dev/docs/ci/artifact-retention.md (Issue #1223)."
-
-      - name: Verify xcframework restored
-        run: |
-          set -euo pipefail
-          test -d build-mac/piper_plus_g2p.xcframework || {
-            echo "::error::artifact missing build-mac/piper_plus_g2p.xcframework"
-            exit 1
-          }
-          find build-mac/piper_plus_g2p.xcframework -maxdepth 2 | sort
-
-      - name: Swap repo-root Package.swift to Package.ci.swift
-        run: |
-          set -euo pipefail
-          # Same pattern as swift-test: the release Package.swift's
-          # binaryTarget URL doesn't resolve pre-tag. Package.ci.swift
-          # already points PiperPlusG2PBinary at build-mac/piper_plus_g2p.xcframework.
-          test -f Package.ci.swift || {
-            echo "::error::Package.ci.swift missing — see swift-g2p-ci.yml comments"
-            exit 1
-          }
-          cp Package.ci.swift Package.swift
-
+      # Standalone-consumer smoke for the HelloG2P SPM example
+      # (examples/swift-g2p/HelloG2P/). It catches the same kind of
+      # regression as the tests above (URL-based binaryTarget pre-tag
+      # failures, ABI drift between Sources/PiperPlusG2P and the Rust FFI),
+      # but from the *external consumer* angle: HelloG2P depends on the
+      # workspace via SPM exactly the way a downstream user would. It reuses
+      # the xcframework built above and the repo-root Package.swift swapped
+      # above. It was a second macOS job that downloaded that xcframework as
+      # an artifact; one job saves the second macOS runner wait
+      # (docs/ci/pr-vs-dev-matrix.md).
       - name: Swap HelloG2P Package.swift to Package.ci.swift
         working-directory: examples/swift-g2p/HelloG2P
         run: |
