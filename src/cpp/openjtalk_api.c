@@ -60,8 +60,8 @@
 #define U8_TOKUSHU_NAI       "\xe7\x89\xb9\xe6\xae\x8a\xe3\x83\xbb\xe3\x83\x8a\xe3\x82\xa4" /* 特殊・ナイ */
 #define U8_MIZENKEI          "\xe6\x9c\xaa\xe7\x84\xb6\xe5\xbd\xa2"                         /* 未然形 */
 #define U8_SUGIRU            "\xe3\x81\x99\xe3\x81\x8e\xe3\x82\x8b"                         /* すぎる */
-#define U8_KIGOU_KUUHAKU     "\xe8\xa8\x98\xe5\x8f\xb7,\xe7\xa9\xba\xe7\x99\xbd"             /* 記号,空白 */
-#define U8_FILLER            "\xe3\x83\x95\xe3\x82\xa3\xe3\x83\xa9\xe3\x83\xbc"             /* フィラー */
+#define U8_KIGOU_KUUHAKU "\xe8\xa8\x98\xe5\x8f\xb7,\xe7\xa9\xba\xe7\x99\xbd" /* 記号,空白 */
+#define U8_FILLER "\xe3\x83\x95\xe3\x82\xa3\xe3\x83\xa9\xe3\x83\xbc"         /* フィラー */
 
 // Length of UTF-8 "連用" prefix (2 kanji × 3 bytes each)
 #define U8_RENYOU_LEN 6
@@ -210,8 +210,8 @@ static unsigned int utf8_next(const char** p) {
 
 /* ャュョァィゥェォ: removed from the reading before the nucleus mora is read. */
 static int is_youon(unsigned int c) {
-    return c == 0x30E3 || c == 0x30E5 || c == 0x30E7 || c == 0x30A1 ||
-           c == 0x30A3 || c == 0x30A5 || c == 0x30A7 || c == 0x30A9;
+    return c == 0x30E3 || c == 0x30E5 || c == 0x30E7 || c == 0x30A1 || c == 0x30A3 || c == 0x30A5 ||
+           c == 0x30A7 || c == 0x30A9;
 }
 
 /*
