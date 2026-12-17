@@ -62,6 +62,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
       contents: read
       security-events: write  # github/codeql-action/upload-sarif
@@ -202,6 +203,7 @@ jobs:
   scan-trials:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
       contents: read
       security-events: write  # github/codeql-action/upload-sarif
@@ -344,6 +346,7 @@ jobs:
   scan-heavy:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
       security-events: write  # github/codeql-action/upload-sarif

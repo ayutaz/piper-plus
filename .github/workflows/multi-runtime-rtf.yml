@@ -416,6 +416,7 @@ jobs:
     name: Aggregate & compare baseline
     needs: [select, benchmark]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     if: always()
     permissions:
       contents: write  # read normally; write needed for initialize_baseline commit

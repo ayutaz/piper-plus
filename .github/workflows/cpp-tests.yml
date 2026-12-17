@@ -109,6 +109,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.capi == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0
       - name: Install toolchain
@@ -133,6 +134,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.ios == 'true'
     runs-on: macos-15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0
       - name: PrivacyInfo.xcprivacy plist lint

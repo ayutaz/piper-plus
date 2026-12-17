@@ -34,6 +34,7 @@ concurrency:
 jobs:
   test-cpp-inference:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Free disk space
         run: |
@@ -177,6 +178,7 @@ jobs:
 
   test-cpp-unit-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Free disk space
         run: |

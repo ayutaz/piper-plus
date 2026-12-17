@@ -119,6 +119,7 @@ jobs:
 
   changes:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -499,6 +500,7 @@ jobs:
       - npm-package-tests
       - wasm-onnx-contract
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     # actions: read lets the check list this run's jobs, only to count the
     # ones that never got a runner (Issue #1100). The verdict reads needs.
     permissions:

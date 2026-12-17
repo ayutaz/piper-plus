@@ -37,6 +37,7 @@ jobs:
   resolve-actions:
     name: Resolve docker-build.yml actions
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0
 

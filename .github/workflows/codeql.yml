@@ -78,6 +78,7 @@ env:
 jobs:
   filter:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       python: ${{ steps.changes.outputs.python }}
       javascript-typescript: ${{ steps.changes.outputs.javascript-typescript }}
