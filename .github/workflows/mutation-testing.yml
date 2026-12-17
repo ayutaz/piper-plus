@@ -77,6 +77,8 @@ jobs:
       - uses: actions/checkout@v6.1.0
 
       - uses: astral-sh/setup-uv@v8.3.2
+        with:
+          save-cache: ${{ github.ref == 'refs/heads/dev' }}
 
       - name: Install project + mutmut
         run: |
@@ -208,8 +210,11 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      # Restored everywhere, saved on dev only (schedule / dispatch on dev):
+      # a cache saved elsewhere evicts the dev caches (Issue #1099).
       - name: Cache NuGet packages
-        uses: actions/cache@v5.1.0
+        id: nuget-cache
+        uses: actions/cache/restore@v5.1.0
         continue-on-error: true
         with:
           path: ~/.nuget/packages
@@ -230,6 +235,15 @@ jobs:
         # JSON report so all three runtimes are judged the same way.
         run: dotnet stryker --config-file "$GITHUB_WORKSPACE/${{ matrix.config }}"
         working-directory: src/csharp
+
+      # actions/cache/save only warns when it cannot save, so it needs no
+      # continue-on-error (and no allowlist entry).
+      - name: Save NuGet packages (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.nuget-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: ~/.nuget/packages
+          key: ${{ steps.nuget-cache.outputs.cache-primary-key }}
 
       - name: Check score against break
         if: ${{ !cancelled() }}

@@ -9,8 +9,11 @@ description: >-
 runs:
   using: 'composite'
   steps:
-    - name: Cache campplus.onnx
-      uses: actions/cache@v5.1.0
+    # Restored everywhere, saved on dev only: a PR-scoped entry is usable by
+    # that PR alone and evicts the dev caches (Issue #1099).
+    - name: Restore campplus.onnx
+      id: campplus-cache
+      uses: actions/cache/restore@v5.1.0
       with:
         path: ${{ runner.temp }}/zs-v1-campplus
         # This file holds the pin, so editing it starts a new cache entry.
@@ -43,3 +46,10 @@ runs:
           exit 1
         fi
         echo "PIPER_PLUS_CAMPPLUS_ONNX=$model" >> "$GITHUB_ENV"
+
+    - name: Save campplus.onnx (dev only)
+      if: github.ref == 'refs/heads/dev' && steps.campplus-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5.1.0
+      with:
+        path: ${{ runner.temp }}/zs-v1-campplus
+        key: ${{ steps.campplus-cache.outputs.cache-primary-key }}

@@ -113,6 +113,7 @@ jobs:
       - uses: astral-sh/setup-uv@v8.3.2
         with:
           python-version: '3.13'
+          save-cache: ${{ github.ref == 'refs/heads/dev' }}
 
       - name: Install harness deps (inference + onnxruntime)
         run: uv sync --extra inference
@@ -164,6 +165,9 @@ jobs:
         uses: actions/setup-go@v6.5.0
         with:
           go-version: '1.26'
+          # No go.sum at the root, so setup-go had nothing to key a cache on;
+          # its cache would also save on every ref (#1099).
+          cache: false
 
       - name: Compile Go CLI
         if: matrix.runtime == 'go'
@@ -214,8 +218,16 @@ jobs:
         uses: actions/setup-node@v6.5.0
         with:
           node-version: '20'
-          cache: npm
-          cache-dependency-path: src/wasm/openjtalk-web/package-lock.json
+          package-manager-cache: false
+
+      # setup-node's `cache: npm` saves on every ref; npm-cache saves on dev
+      # only and PRs restore the dev entry (#1099).
+      - name: Restore npm cache
+        if: matrix.runtime == 'wasm'
+        uses: ./.github/actions/npm-cache
+        with:
+          mode: restore
+          dependency-path: src/wasm/openjtalk-web/package-lock.json
 
       - name: Install WASM package
         if: matrix.runtime == 'wasm'
@@ -231,6 +243,13 @@ jobs:
           done
           echo "npm ci failed after 3 attempts" >&2
           exit 1
+
+      - name: Save npm cache (dev only)
+        if: matrix.runtime == 'wasm'
+        uses: ./.github/actions/npm-cache
+        with:
+          mode: save
+          dependency-path: src/wasm/openjtalk-web/package-lock.json
 
       # ---- Resolve runtime CLI command ----
       - name: Resolve --cli-cmd for runtime
@@ -332,6 +351,7 @@ jobs:
       - uses: astral-sh/setup-uv@v8.3.2
         with:
           python-version: '3.13'
+          save-cache: ${{ github.ref == 'refs/heads/dev' }}
 
       - name: Download all bench artifacts
         uses: actions/download-artifact@v8.0.2

@@ -359,9 +359,11 @@ def _setup_main_with_canonical(monkeypatch, tmp_path, cov, canonical: str = "1.2
     fake_cmake.write_text(f'set(ONNXRUNTIME_VERSION "{canonical}")\n')
     monkeypatch.setattr(cov, "CMAKE_FILE", fake_cmake)
     monkeypatch.setattr(sys, "argv", ["check_ort_versions.py"])
-    # The Go shared-library group reads repository paths relative to the
-    # working directory; tests of the other groups leave it out.
+    # The Go shared-library group and the ort-cache caller scan read
+    # repository paths relative to the working directory; tests of the other
+    # groups leave them out.
     monkeypatch.setattr(cov, "check_go_shared_lib", lambda *_a, **_k: [], raising=False)
+    monkeypatch.setattr(cov, "check_ort_cache_callers", lambda *_a, **_k: [], raising=False)
 
 
 def test_missing_exact_match_target_fails(cov, monkeypatch, tmp_path, capsys):
@@ -493,8 +495,6 @@ def test_target_with_zero_matches_fails(cov, monkeypatch, tmp_path, capsys):
     [
         ".github/workflows/_build-test-cpp.yml",
         "docker/cpp-dev/Dockerfile",
-        ".github/workflows/build-piper.yml",
-        ".github/workflows/cpp-abi-check.yml",
         "scripts/build_ort_armv7.sh",
     ],
 )
@@ -511,6 +511,113 @@ def test_nuget_drift_in_real_file_fails(cov, monkeypatch, tmp_path, capsys, path
     out = capsys.readouterr().out
     assert rc == 1, out
     assert "1.19.0" in out
+
+
+# Issue #1099: build-piper.yml and cpp-abi-check.yml moved their ORT pin from
+# NuGet-shaped install commands to a job `ONNXRUNTIME_VERSION` env that they
+# pass to ./.github/actions/ort-cache; cache-warm.yml saves the same entries.
+_ENV_PIN = re.compile(r'(ONNXRUNTIME_VERSION:\s*")1\.20\.0(")')
+ORT_CACHE_WORKFLOWS = [
+    ".github/workflows/android-build.yml",
+    ".github/workflows/build-piper.yml",
+    ".github/workflows/cache-warm.yml",
+    ".github/workflows/cpp-abi-check.yml",
+    ".github/workflows/kotlin-g2p-ci.yml",
+    ".github/workflows/release-kotlin-g2p.yml",
+]
+
+
+@pytest.mark.parametrize("path", ORT_CACHE_WORKFLOWS)
+def test_env_pin_drift_in_real_file_fails(cov, monkeypatch, tmp_path, capsys, path):
+    """Move only the ``ONNXRUNTIME_VERSION`` env pin of a workflow that
+    downloads ORT through ort-cache to ``1.19.0``: the gate must fail."""
+    text = (_REPO_ROOT / path).read_text(encoding="utf-8")
+    assert cov.ORT_CACHE_USES_RE.search(text)
+    drifted_text, n = _ENV_PIN.subn(r"\g<1>1.19.0\g<2>", text)
+    assert n > 0, f"{path} has no ONNXRUNTIME_VERSION env pin to drift"
+    drifted = tmp_path / Path(path).name
+    drifted.write_text(drifted_text, encoding="utf-8")
+    rc = _run_main_on(cov, monkeypatch, tmp_path, [drifted])
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "1.19.0" in out
+
+
+@pytest.mark.parametrize("path", ORT_CACHE_WORKFLOWS)
+def test_ort_cache_versions_come_from_the_checked_env(path):
+    """Each ort-cache call passes the env the gate checks (or a literal the
+    ort-cache pattern reads), never a value the gate cannot see."""
+    text = (_REPO_ROOT / path).read_text(encoding="utf-8")
+    calls = re.findall(
+        r"actions/ort-cache[ \t]*\n(?:[ \t]+(?![ \t])(?!- )[^\n]*\n)*?[ \t]+version:[ \t]*([^\n]+)",
+        text,
+    )
+    assert calls, f"{path}: no ort-cache call with a version"
+    for value in calls:
+        assert value.strip() == "${{ env.ONNXRUNTIME_VERSION }}" or re.fullmatch(
+            r"[\"']?\d+\.\d+\.\d+[\"']?", value.strip()
+        ), f"{path}: ort-cache version {value!r} is not visible to the gate"
+
+
+def test_literal_ort_cache_version_drift_fails(cov, monkeypatch, tmp_path, capsys):
+    """A literal version passed to ort-cache is a pin of its own."""
+    text = (_REPO_ROOT / ".github/workflows/build-piper.yml").read_text(
+        encoding="utf-8"
+    )
+    needle = "version: ${{ env.ONNXRUNTIME_VERSION }}"
+    assert needle in text
+    drifted = tmp_path / "build-piper.yml"
+    drifted.write_text(text.replace(needle, "version: '1.19.0'", 1), encoding="utf-8")
+    rc = _run_main_on(cov, monkeypatch, tmp_path, [drifted])
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "1.19.0" in out
+
+
+def test_ort_cache_pattern_stays_inside_its_step(cov):
+    found = cov.find_versions(
+        "      - uses: ./.github/actions/ort-cache\n"
+        "        with:\n"
+        "          package: nuget\n"
+        "          platform: linux-x64\n"
+        "      - uses: example/setup-tool@v1.0.0\n"
+        "        with:\n"
+        "          version: 1.19.0\n"
+    )
+    assert "1.19.0" not in found
+    found = cov.find_versions(
+        "      - uses: ./head/.github/actions/ort-cache\n"
+        "        with:\n"
+        "          package: nuget\n"
+        "          version: '1.19.0'\n"
+    )
+    assert "1.19.0" in found
+
+
+def test_ort_cache_callers_are_targets(cov):
+    """Every real workflow that uses ort-cache is an exact-match target."""
+    assert cov.check_ort_cache_callers(cov.TARGETS) == []
+    callers = {
+        p.relative_to(_REPO_ROOT).as_posix()
+        for p in (_REPO_ROOT / ".github/workflows").glob("*.yml")
+        if cov.ORT_CACHE_USES_RE.search(p.read_text(encoding="utf-8"))
+    }
+    assert callers == set(ORT_CACHE_WORKFLOWS)
+
+
+def test_ort_cache_caller_outside_targets_fails(cov, monkeypatch, tmp_path):
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "new.yml").write_text(
+        "jobs:\n  a:\n    steps:\n"
+        "      - uses: ./.github/actions/ort-cache\n"
+        "        with:\n          version: ${{ env.ONNXRUNTIME_VERSION }}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    problems = cov.check_ort_cache_callers([])
+    assert len(problems) == 1 and "new.yml" in problems[0]
+    assert cov.check_ort_cache_callers([Path(".github/workflows/new.yml")]) == []
 
 
 def test_partial_nuget_drift_in_build_test_cpp_fails(

@@ -128,7 +128,11 @@ jobs:
       - uses: actions/setup-go@v6.5.0
         with:
           go-version: '1.26'
-          cache-dependency-path: src/go/go.sum
+          # setup-go saves on every ref; go-cache saves on dev only (#1099).
+          cache: false
+      - uses: ./.github/actions/go-cache
+        with:
+          mode: restore
       - run: go vet ./... ./phonemize/...
       # Ubuntu のみカバレッジを併用取得。race と coverprofile は併用可能で、
       # macOS/Windows でも同じテストが回るが coverage upload は重複排除のため
@@ -142,6 +146,9 @@ jobs:
         name: Run tests
         shell: bash
         run: go test -v -race -count=1 ./... ./phonemize/... 2>&1 | tee "$RUNNER_TEMP/go-test.log"
+      - uses: ./.github/actions/go-cache
+        with:
+          mode: save
       - name: Fail on tests skipped without an allowlist entry
         uses: ./.github/actions/check-test-skips
         with:
@@ -172,9 +179,14 @@ jobs:
       - uses: actions/setup-go@v6.5.0
         with:
           go-version: '1.26'
-          cache-dependency-path: src/go/go.sum
-      - name: Cache ONNX Runtime
-        uses: actions/cache@v5.1.0
+          # setup-go saves on every ref; go-cache saves on dev only (#1099).
+          cache: false
+      - uses: ./.github/actions/go-cache
+        with:
+          mode: restore
+      - name: Restore ONNX Runtime
+        id: ort-cache
+        uses: actions/cache/restore@v5.1.0
         with:
           path: onnxruntime
           key: onnxruntime-linux-x64-${{ env.ORT_VERSION }}
@@ -185,6 +197,12 @@ jobs:
               "${ORT_VERSION}" linux-x64 "${GITHUB_WORKSPACE}/onnxruntime"
           fi
         working-directory: .
+      - name: Save ONNX Runtime (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.ort-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: onnxruntime
+          key: ${{ steps.ort-cache.outputs.cache-primary-key }}
       # campplus_parity_test.go skips without PIPER_PLUS_CAMPPLUS_ONNX; the
       # skip gate below fails the job if that happens here.
       - uses: ./.github/actions/fetch-campplus
@@ -193,6 +211,9 @@ jobs:
         env:
           ONNX_RUNTIME_SHARED_LIBRARY_PATH: ${{ github.workspace }}/onnxruntime/lib/libonnxruntime.so
           PIPER_PLUS_TEST_MODEL: ${{ github.workspace }}/test/models/multilingual-test-medium.onnx
+      - uses: ./.github/actions/go-cache
+        with:
+          mode: save
       - name: Fail on tests skipped without an allowlist entry
         uses: ./.github/actions/check-test-skips
         with:
@@ -222,21 +243,32 @@ jobs:
             src/python/g2p/piper_plus_g2p/data
             src/rust/piper-plus-g2p/data
             .github/actions/check-test-skips
+            .github/actions/go-cache
             scripts
             docs/spec
       - uses: actions/setup-go@v6.5.0
         with:
           go-version: '1.26'
-          cache-dependency-path: src/go/go.sum
-      - name: Cache OpenJTalk
+          # setup-go saves on every ref; go-cache saves on dev only (#1099).
+          cache: false
+      - uses: ./.github/actions/go-cache
+        with:
+          mode: restore
+      - name: Restore OpenJTalk
         id: cache-openjtalk
-        uses: actions/cache@v5.1.0
+        uses: actions/cache/restore@v5.1.0
         with:
           path: ${{ runner.temp }}/openjtalk
           key: openjtalk-${{ runner.os }}-${{ hashFiles('src/go/scripts/build-openjtalk.sh') }}
       - name: Build OpenJTalk (same script as src/go/docker/Dockerfile)
         if: steps.cache-openjtalk.outputs.cache-hit != 'true'
         run: bash scripts/build-openjtalk.sh "$RUNNER_TEMP/openjtalk-work" "$RUNNER_TEMP/openjtalk/install" "$RUNNER_TEMP/openjtalk/dic"
+      - name: Save OpenJTalk (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.cache-openjtalk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: ${{ runner.temp }}/openjtalk
+          key: ${{ steps.cache-openjtalk.outputs.cache-primary-key }}
       - name: Run tests with the openjtalk tag
         # shell: bash adds pipefail, so tee keeps the exit code of go test.
         shell: bash
@@ -248,6 +280,9 @@ jobs:
           export OPENJTALK_DICTIONARY_PATH="$OJ/dic"
           go vet -tags openjtalk ./... ./phonemize/...
           go test -v -race -count=1 -tags openjtalk ./... ./phonemize/... 2>&1 | tee "$RUNNER_TEMP/go-test.log"
+      - uses: ./.github/actions/go-cache
+        with:
+          mode: save
       - name: Fail on tests skipped without an allowlist entry
         uses: ./.github/actions/check-test-skips
         with:
@@ -281,16 +316,25 @@ jobs:
     steps:
       - uses: actions/checkout@v6.1.0
         with:
-          sparse-checkout: src/go
+          sparse-checkout: |
+            src/go
+            .github/actions/go-cache
       - uses: actions/setup-go@v6.5.0
         with:
           go-version: '1.26'
-          cache-dependency-path: src/go/go.sum
+          # setup-go saves on every ref; go-cache saves on dev only (#1099).
+          cache: false
+      - uses: ./.github/actions/go-cache
+        with:
+          mode: restore
       - name: Build CLI binary
         run: go build -trimpath -ldflags="-s -w" -o ${{ matrix.artifact }}${{ matrix.goos == 'windows' && '.exe' || '' }} ./cmd/piper-plus
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
+      - uses: ./.github/actions/go-cache
+        with:
+          mode: save
       - name: Upload binary
         uses: actions/upload-artifact@v7.0.2
         with:
@@ -312,10 +356,14 @@ jobs:
       - uses: actions/setup-go@v6.5.0
         with:
           go-version: '1.26'
+          # No go.sum at the root, so setup-go had nothing to key a cache on.
+          cache: false
       # Node.js 24 対応版を semver pin (#991)。
       - uses: golangci/golangci-lint-action@v9.3.0
         with:
           working-directory: src/go
+          # Restore the dev entry; save on dev only (#1099).
+          skip-save-cache: ${{ github.ref != 'refs/heads/dev' }}
 
   docker-build:
     runs-on: ubuntu-24.04
@@ -339,6 +387,8 @@ jobs:
         uses: docker/setup-qemu-action@v4.4.0
         with:
           platforms: arm64
+          # The binfmt image cache saves on every ref (#1099).
+          cache-image: false
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4.4.1
       - name: Build Go Docker image (${{ matrix.platform }})
@@ -351,6 +401,8 @@ jobs:
           load: true
           tags: piper-plus-go:test-${{ matrix.tag_suffix }}
           cache-from: type=gha,scope=go-docker-${{ matrix.tag_suffix }}
-          cache-to: type=gha,mode=max,scope=go-docker-${{ matrix.tag_suffix }}
+          # Export on dev only; PRs read the dev scope (#1099). mode=max keeps
+          # the builder stage that compiles OpenJTalk.
+          cache-to: ${{ github.ref == 'refs/heads/dev' && format('type=gha,mode=max,scope=go-docker-{0}', matrix.tag_suffix) || '' }}
       - name: Smoke test (${{ matrix.platform }})
         run: docker run --rm --platform ${{ matrix.platform }} piper-plus-go:test-${{ matrix.tag_suffix }} --version

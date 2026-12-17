@@ -88,7 +88,9 @@ def test_armv7_release_build_uses_source_sdk_and_real_runtime():
         s for s in steps if s.get("uses", "").startswith("actions/cache/save@")
     )
     restore = next(s for s in steps if s.get("id") == "sdk-cache")
-    assert restore["uses"].startswith("actions/cache@")
+    assert restore["uses"].startswith("actions/cache/restore@")
+    # Saved on dev only; PRs restore the dev entry (Issue #1099).
+    assert "github.ref == 'refs/heads/dev'" in save["if"]
     assert save["uses"].split("@", 1)[1] == restore["uses"].split("@", 1)[1]
     assert save["with"] == restore["with"]
     fetch = next(s for s in steps if s.get("name") == "Fetch pinned synthesis model")

@@ -123,6 +123,9 @@ jobs:
       - uses: actions/setup-go@v6.5.0
         with:
           go-version-file: src/go/go.mod
+          # No go.sum at the root, so setup-go had nothing to key a cache on;
+          # its cache would also save on every ref (#1099).
+          cache: false
 
       - name: Install apidiff
         run: go install "golang.org/x/exp/cmd/apidiff@$APIDIFF_VERSION"

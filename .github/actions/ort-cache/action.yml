@@ -1,0 +1,104 @@
+name: 'ONNX Runtime download cache'
+description: >-
+  Restore a pinned ONNX Runtime package from the Actions cache, download it on
+  a miss, and save it on dev only (Issue #1099). One key and path per
+  (package, version, platform), shared by every workflow that needs it and by
+  .github/workflows/cache-warm.yml, which saves the entries on dev pushes and
+  on a schedule: Android Build and the other pull-request-only workflows never
+  run on dev, so without it a PR finds no entry, downloads again and hits
+  Maven Central / NuGet rate limits (HTTP 429).
+  package=android: the AAR's jni/<abi>/libonnxruntime.so in lib/ plus the
+  matching NuGet headers in include/ (scripts/download_ort_android.sh).
+  package=nuget: the NuGet runtime <rid> in lib/ and include/
+  (scripts/install_onnxruntime_nuget.sh).
+
+inputs:
+  package:
+    description: "'android' or 'nuget'."
+    required: true
+  version:
+    description: 'ONNX Runtime version, e.g. 1.20.0.'
+    required: true
+  platform:
+    description: 'Android ABI (arm64-v8a, armeabi-v7a, x86_64) or NuGet RID (linux-x64, osx-arm64, ...).'
+    required: true
+  dest:
+    description: 'Directory to copy the package into (lib/ and include/). Empty: leave it in outputs.dir.'
+    required: false
+    default: ''
+
+outputs:
+  dir:
+    description: 'The cached package directory (lib/ and include/).'
+    value: ${{ steps.locate.outputs.dir }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Locate the ONNX Runtime cache
+      id: locate
+      shell: bash
+      env:
+        PACKAGE: ${{ inputs.package }}
+        VERSION: ${{ inputs.version }}
+        PLATFORM: ${{ inputs.platform }}
+      run: |
+        set -euo pipefail
+        case "$PACKAGE" in
+          android | nuget) ;;
+          *) echo "::error::ort-cache: unknown package '$PACKAGE'"; exit 1 ;;
+        esac
+        echo "dir=${RUNNER_TEMP}/ort-cache/${PACKAGE}-${VERSION}-${PLATFORM}" >> "$GITHUB_OUTPUT"
+
+    - name: Restore ONNX Runtime
+      id: restore
+      uses: actions/cache/restore@v5.1.0
+      with:
+        path: ${{ steps.locate.outputs.dir }}
+        key: ort-${{ inputs.package }}-${{ inputs.version }}-${{ inputs.platform }}-${{ runner.os }}
+
+    - name: Download ONNX Runtime
+      if: steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        PACKAGE: ${{ inputs.package }}
+        VERSION: ${{ inputs.version }}
+        PLATFORM: ${{ inputs.platform }}
+        DIR: ${{ steps.locate.outputs.dir }}
+        SCRIPTS: ${{ github.action_path }}/../../../scripts
+        # Lets download_ort_android.sh fall back to the pinned same-repository
+        # artifact on PRs and dev pushes when Maven Central throttles (#1222).
+        GITHUB_TOKEN: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && github.token || '' }}
+      run: |
+        set -euo pipefail
+        rm -rf "$DIR"
+        mkdir -p "$DIR/lib" "$DIR/include"
+        if [ "$PACKAGE" = android ]; then
+          aar="${RUNNER_TEMP}/ort-android-${VERSION}.aar"
+          headers="${RUNNER_TEMP}/ort-android-headers-${VERSION}"
+          bash "$SCRIPTS/download_ort_android.sh" "$VERSION" "$aar"
+          (cd "$DIR" && unzip -o -q "$aar" "jni/${PLATFORM}/*" -d .)
+          cp "$DIR/jni/${PLATFORM}/libonnxruntime.so" "$DIR/lib/"
+          bash "$SCRIPTS/install_onnxruntime_nuget.sh" "$VERSION" linux-x64 "$headers"
+          cp -R "$headers/include/." "$DIR/include/"
+        else
+          bash "$SCRIPTS/install_onnxruntime_nuget.sh" "$VERSION" "$PLATFORM" "$DIR"
+        fi
+
+    - name: Save ONNX Runtime (dev only)
+      if: github.ref == 'refs/heads/dev' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5.1.0
+      with:
+        path: ${{ steps.locate.outputs.dir }}
+        key: ${{ steps.restore.outputs.cache-primary-key }}
+
+    - name: Copy ONNX Runtime into place
+      if: inputs.dest != ''
+      shell: bash
+      env:
+        DIR: ${{ steps.locate.outputs.dir }}
+        DEST: ${{ inputs.dest }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$DEST"
+        cp -R "$DIR/." "$DEST/"

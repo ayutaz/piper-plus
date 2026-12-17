@@ -72,6 +72,7 @@ jobs:
       - uses: astral-sh/setup-uv@v8.3.2
         with:
           python-version: '3.13'
+          save-cache: ${{ github.ref == 'refs/heads/dev' }}
 
       - name: Install inference dependencies
         # ``inference`` は pyproject.toml の [project.optional-dependencies]

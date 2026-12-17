@@ -293,10 +293,12 @@ jobs:
             .
 
       # ---------------------------------------------------------------- link-check
+      # Restored everywhere, saved on dev only (push / schedule): a PR-scoped
+      # entry is usable by that PR alone and evicts the dev caches (#1099).
       - name: "link-check: restore lychee cache"
         id: lychee-cache
         if: ${{ !cancelled() }}
-        uses: actions/cache@v5.1.0
+        uses: actions/cache/restore@v5.1.0
         with:
           path: .lycheecache
           key: lychee-${{ github.sha }}
@@ -444,6 +446,13 @@ jobs:
           if [ "$external_expected" = "1" ] && [ "$external_ok" = "0" ]; then
             exit 1
           fi
+
+      - name: "link-check: save lychee cache (dev only)"
+        if: ${{ !cancelled() && github.ref == 'refs/heads/dev' && steps.lychee-cache.outcome == 'success' && steps.lychee-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: .lycheecache
+          key: ${{ steps.lychee-cache.outputs.cache-primary-key }}
 
       - name: "link-check: retain scheduled failure report"
         id: link-check-schedule-report-artifact

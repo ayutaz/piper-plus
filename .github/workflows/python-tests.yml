@@ -201,13 +201,10 @@ jobs:
           src/python_run/pyproject.toml
           src/python_run/setup.py
           src/python_run/requirements*.txt
-        # Dev pushes warm the shared cache. Same-repository PRs may also save
-        # to their pull-request-scoped cache, while fork PRs remain restore-only.
-        # GitHub keeps pull-request cache scopes separate from the base branch.
-        save-cache: >-
-          ${{ (github.event_name == 'push' && github.ref == 'refs/heads/dev') ||
-              (github.event_name == 'pull_request' &&
-               github.event.pull_request.head.repo.full_name == github.repository) }}
+        # Only dev saves; PRs restore the dev entry. A PR-scoped entry is
+        # usable by that PR alone and evicted the dev caches every PR
+        # restores from (10 GB quota, Issue #1099).
+        save-cache: ${{ github.ref == 'refs/heads/dev' }}
 
     - name: Read locked OpenJTalk version (Windows)
       if: runner.os == 'Windows'

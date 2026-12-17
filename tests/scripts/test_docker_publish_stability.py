@@ -35,16 +35,50 @@ def test_real_workflow_has_bounded_independent_caches_and_no_hub_rebuild():
     assert load("check_docker_publish_stability").check(workflow()) == []
 
 
-def test_push_only_export_keeps_the_matrix_scope():
+def test_dev_only_export_keeps_the_matrix_scope():
     module = load("check_docker_publish_stability")
     value = (
-        "${{ github.event_name != 'pull_request' && "
+        "${{ github.ref == 'refs/heads/dev' && matrix.target.cache_scope && "
         "format('type=gha,mode=max,scope={0},timeout=2m,ignore-error=true', "
         "matrix.target.cache_scope) || '' }}"
     )
     assert module.cache_export(value) == (
         "type=gha,mode=max,scope=${{ matrix.target.cache_scope }},timeout=2m,ignore-error=true"
     )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        # Every push, including a docker-v* tag, exported (Issue #1099).
+        "${{ github.event_name != 'pull_request' && 'type=gha,scope=x' || '' }}",
+        "${{ github.ref == 'refs/heads/dev' || 'type=gha,scope=x' }}",
+        "type=gha,mode=max,scope=x,timeout=2m,ignore-error=true",
+    ],
+)
+def test_export_outside_dev_is_rejected(value):
+    assert load("check_docker_publish_stability").cache_export(value) is None
+
+
+def test_python_images_export_no_build_cache():
+    # Their heavy install layers follow `COPY src/python/`, so every dev push
+    # rebuilt them: five dev runs reused no step while the export took over
+    # 30 runner-minutes a run and evicted the C++ scopes (Issue #1099).
+    jobs = workflow()["jobs"]
+    for name in (
+        "build-python-inference",
+        "build-python-inference-cpu",
+        "build-python-train",
+        "build-wyoming",
+        "build-webui",
+    ):
+        for step in jobs[name]["steps"]:
+            if step.get("uses", "").startswith("docker/build-push-action@"):
+                assert "cache-to" not in step["with"], name
+                assert "cache-from" not in step["with"], name
+    for step in jobs["build-cpp-dev"]["steps"]:
+        if step.get("uses", "").startswith("docker/build-push-action@"):
+            assert "mode=max" in step["with"]["cache-to"]
 
 
 def test_root_release_does_not_rebuild_the_docker_release_again():
@@ -128,21 +162,33 @@ def test_dev_publish_marker_gates_every_ghcr_login_and_push():
     assert GHCR_PUBLISH_GATE in digest_exports[0]["with"]["outputs"]
 
 
-@pytest.mark.parametrize("mutation", ["shared", "timeout", "fatal", "rebuild", "pr-export"])
+@pytest.mark.parametrize(
+    "mutation", ["shared", "timeout", "fatal", "rebuild", "pr-export", "tag-export"]
+)
 def test_guard_rejects_publication_regressions(mutation):
     data = copy.deepcopy(workflow())
-    steps = data["jobs"]["build-python-inference"]["steps"]
-    build = next(s for s in steps if s.get("id") == "build")
-    push_only = "${{ github.event_name != 'pull_request' && '%s' || '' }}"
+    steps = data["jobs"]["build-cpp-dev"]["steps"]
+    build = next(
+        s for s in steps if s.get("uses", "").startswith("docker/build-push-action@")
+    )
+    dev_only = "${{ github.ref == 'refs/heads/dev' && '%s' || '' }}"
     if mutation == "shared":
-        build["with"]["cache-to"] = push_only % "type=gha,mode=max"
+        # The scope build-cpp-inference-platform already exports.
+        build["with"]["cache-to"] = dev_only % (
+            "type=gha,mode=max,scope=${{ matrix.cache_scope }},timeout=2m,ignore-error=true"
+        )
     elif mutation == "timeout":
-        build["with"]["cache-to"] = push_only % "type=gha,scope=gpu,ignore-error=true"
+        build["with"]["cache-to"] = dev_only % "type=gha,scope=build-cpp-dev,ignore-error=true"
     elif mutation == "fatal":
-        build["with"]["cache-to"] = push_only % "type=gha,scope=gpu,timeout=2m"
+        build["with"]["cache-to"] = dev_only % "type=gha,scope=build-cpp-dev,timeout=2m"
     elif mutation == "pr-export":
         build["with"]["cache-to"] = (
-            "type=gha,mode=max,scope=build-python-inference,timeout=2m,ignore-error=true"
+            "type=gha,mode=max,scope=build-cpp-dev,timeout=2m,ignore-error=true"
+        )
+    elif mutation == "tag-export":
+        build["with"]["cache-to"] = (
+            "${{ github.event_name != 'pull_request' && "
+            "'type=gha,mode=max,scope=build-cpp-dev,timeout=2m,ignore-error=true' || '' }}"
         )
     else:
         steps.append(

@@ -89,9 +89,12 @@ jobs:
         if: matrix.runtime == 'rust'
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo target
+      # Restore everywhere, save on dev only: a PR-scoped entry is usable by
+      # that PR alone and evicted the dev caches (Issue #1099).
+      - name: Restore Cargo target
+        id: cargo-cache
         if: matrix.runtime == 'rust'
-        uses: actions/cache@v5.1.0
+        uses: actions/cache/restore@v5.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -106,6 +109,16 @@ jobs:
           cargo build --release -p piper-plus-cli --manifest-path src/rust/Cargo.toml
           src/rust/target/release/piper-plus-cli --help > /tmp/cli-help/rust-raw.txt 2>&1
         shell: bash
+
+      - name: Save Cargo target (dev only)
+        if: matrix.runtime == 'rust' && github.ref == 'refs/heads/dev' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/rust/target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - name: Setup .NET 10
         if: matrix.runtime == 'csharp'
@@ -127,8 +140,14 @@ jobs:
         uses: actions/setup-go@v6.5.0
         with:
           go-version: 'stable'
-          cache: true
-          cache-dependency-path: src/go/go.sum
+          # setup-go saves on every ref; go-cache saves on dev only (#1099).
+          cache: false
+
+      - name: Restore Go cache
+        if: matrix.runtime == 'go'
+        uses: ./.github/actions/go-cache
+        with:
+          mode: restore
 
       - name: Build Go + capture --help
         if: matrix.runtime == 'go'
@@ -139,11 +158,18 @@ jobs:
           /tmp/piper-plus --help > /tmp/cli-help/go-raw.txt 2>&1
         shell: bash
 
+      - name: Save Go cache (dev only)
+        if: matrix.runtime == 'go'
+        uses: ./.github/actions/go-cache
+        with:
+          mode: save
+
       - name: Setup Node
         if: matrix.runtime == 'wasm'
         uses: actions/setup-node@v6.5.0
         with:
           node-version: 'lts/*'
+          package-manager-cache: false
 
       - name: Capture WASM CLI --help
         if: matrix.runtime == 'wasm'
