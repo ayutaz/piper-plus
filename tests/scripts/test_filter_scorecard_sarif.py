@@ -44,10 +44,10 @@ def _result(rule_id: str, text: str, line: int = 1) -> dict:
     }
 
 
-def _pin(kind: str, line: int = 1) -> dict:
+def _pin(kind: str, line: int = 1, score: int = 0) -> dict:
     return _result(
         "PinnedDependenciesID",
-        f"score is 0: {kind} not pinned by hash\nRemediation tip: ...",
+        f"score is {score}: {kind} not pinned by hash\nRemediation tip: ...",
         line,
     )
 
@@ -125,6 +125,75 @@ def test_kind_counts_are_reported(mod):
     assert stats["kind:GitHub-owned GitHubAction"] == 1
     assert stats["kind:third-party GitHubAction"] == 1
     assert stats["kind:pipCommand"] == 1
+
+
+# --------------------------------------------------------------------------
+# Non-zero scores (Issue #1255)
+#
+# Scorecard started emitting per-finding scores other than 0, e.g.
+# "score is 2: GitHub-owned GitHubAction not pinned by hash". Every one of the
+# 803 PinnedDependenciesID results in run 49951842483 had that shape, so guard 2
+# tripped on all of them. The score is not part of the classification: only the
+# kind decides drop vs keep.
+# --------------------------------------------------------------------------
+
+
+NONZERO_RESULTS = [
+    _pin("GitHub-owned GitHubAction", 10, score=2),
+    _pin("third-party GitHubAction", 20, score=10),
+    _pin("pipCommand", 30, score=3),
+    _pin("containerImage", 40, score=7),
+    _pin("npmCommand", 50, score=0),
+    _result("TokenPermissionsID", "score is 0: jobLevel 'contents' permission set to 'write'", 60),
+]
+
+
+@pytest.mark.parametrize(
+    ("kind", "score", "dropped"),
+    [
+        ("GitHub-owned GitHubAction", 2, True),
+        ("third-party GitHubAction", 10, True),
+        ("pipCommand", 3, False),
+        ("containerImage", 7, False),
+        ("downloadThenRun", 9, False),
+    ],
+)
+def test_nonzero_score_classification(mod, kind, score, dropped):
+    assert mod.should_drop(_pin(kind, score=score)) is dropped
+
+
+def test_nonzero_scores_pass_guard_and_drop_only_actions(mod):
+    filtered, stats = mod.filter_sarif(_sarif(copy.deepcopy(NONZERO_RESULTS)))
+    kept = filtered["runs"][0]["results"]
+    assert stats["pinned_deps_total"] == 5
+    assert stats["dropped"] == 2
+    assert stats["total_after"] == 4
+    texts = [r["message"]["text"] for r in kept]
+    assert not any("GitHubAction" in t for t in texts)
+    assert sum("pipCommand" in t for t in texts) == 1
+    assert sum("containerImage" in t for t in texts) == 1
+    assert sum("npmCommand" in t for t in texts) == 1
+
+
+def test_kind_counts_ignore_score(mod):
+    """The kind key must not absorb the score, or counts would split per score."""
+    results = [
+        _pin("GitHub-owned GitHubAction", 10, score=0),
+        _pin("GitHub-owned GitHubAction", 11, score=2),
+        _pin("pipCommand", 30, score=3),
+    ]
+    _, stats = mod.filter_sarif(_sarif(results))
+    assert stats["kind:GitHub-owned GitHubAction"] == 2
+    assert stats["kind:pipCommand"] == 1
+
+
+def test_guard_non_integer_score_still_fails(mod):
+    """Widening the score must not loosen guard 2 beyond integers."""
+    results = copy.deepcopy(BASE_RESULTS)
+    results[0]["message"]["text"] = "score is high: GitHub-owned GitHubAction not pinned by hash"
+    with pytest.raises(mod.FilterError, match="expected message shape"):
+        mod.filter_sarif(_sarif(results))
+    assert mod.should_drop(results[0]) is False
 
 
 # --------------------------------------------------------------------------
