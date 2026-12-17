@@ -43,7 +43,7 @@ PR、tag の push、ほかのブランチでの dispatch は、復元だけを�
 
 ## PR だけで動く workflow のキャッシュ
 
-push や schedule で dev に乗らない workflow (Android Build、C++ ABI Check、
+push や schedule で dev に乗らない workflow (C++ ABI Check、
 build-piper を呼ぶ workflow、tag で動く release 系など) では、dev 限定の save が一度も動きません。
 キャッシュを使うなら、同じ key と path の entry を dev 側で保存しておく必要があります。
 保存する側の条件は、schedule で動くか、paths の指定が無い dev の push で動くかのどちらかです。
