@@ -343,6 +343,18 @@ jobs:
           export OPENJTALK_DICTIONARY_PATH="${PWD}/build/naist-jdic"
           python3 scripts/test_cpp_cli_input_sanitize.py --binary build/piper-plus
 
+      # ── CLI warmup E2E (#1073) ────────────────────────────────
+      # The CLI's only warmupModel() call was lost in #579 and no test saw it:
+      # main.cpp has no test-reachable entry point. Runs the binary and counts
+      # the warmup runs it logs for the default, --no-warmup and
+      # PIPER_PLUS_DISABLE_WARMUP cases. Same scope as the steps above.
+      - name: CLI warmup E2E (#1073)
+        if: ${{ runner.os != 'Windows' && inputs.run-integration-tests }}
+        shell: bash
+        run: |
+          export OPENJTALK_DICTIONARY_PATH="${PWD}/build/naist-jdic"
+          python3 scripts/test_cpp_cli_warmup.py --binary build/piper-plus
+
       # ── Test result summary ──────────────────────────────────
       - name: Test result summary
         if: always()

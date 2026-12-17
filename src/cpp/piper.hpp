@@ -1,6 +1,7 @@
 #ifndef PIPER_H_
 #define PIPER_H_
 
+#include <cstdint>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -17,6 +18,8 @@
 // PhonemeType, parsePhonemeString() (the [[ ]] notation and raw phoneme input)
 #include "json.hpp"
 #include "phoneme_parser.hpp"
+// DEFAULT_WARMUP_RUNS and the other docs/spec/ort-session-contract.toml values
+#include "ort_session_constants.hpp"
 
 namespace piper {
 
@@ -217,10 +220,16 @@ void loadVoice(PiperConfig &config, std::string modelPath,
                const std::string &provider = "cpu",
                int gpuDeviceId = 0, int numThreads = 0);
 
-/// Warm up the ONNX session with dummy inference runs.
-/// Reduces first-inference latency by 500-800ms.
+/// Warm up the ONNX session with dummy inference runs
+/// (docs/spec/ort-session-contract.toml [warmup]). Called after loading a
+/// model by the CLI (unless --no-warmup) and by piper_plus_create().
+/// Does nothing when PIPER_PLUS_DISABLE_WARMUP is "1", "true" or "yes".
 /// Any exception is caught and logged as a warning (non-fatal).
-void warmupModel(ModelSession &session, int runs = 2);
+/// Returns the number of runs that completed.
+int warmupModel(ModelSession &session, int runs = DEFAULT_WARMUP_RUNS);
+
+/// Number of warmup ORT Run() calls completed in this process (issue #1073).
+std::uint64_t warmupRunCount();
 
 // Phonemize text and synthesize audio
 void textToAudio(PiperConfig &config, Voice &voice, std::string text,

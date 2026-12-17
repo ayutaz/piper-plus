@@ -6,26 +6,19 @@
 // implementation in src/cpp/piper.cpp uses the same canonical values
 // that the other runtimes (Python, Rust, Go, C#) match.
 //
-// Self-contained: re-declares the constants identically to piper.cpp so
-// the test does not require linking the production library. Mirrors the
-// pattern in test_short_text_contract.cpp.
+// The constants come from ../ort_session_constants.hpp, the header piper.cpp
+// uses for its session options and warmupModel(). This file used to
+// re-declare them in its own namespace, so it compared a copy with the
+// fixture: changing a value in piper.cpp left it green, and so did deleting
+// the only call to warmupModel() (issue #1073). The header is free of
+// onnxruntime, so this test still needs no model and no piper.cpp. The calls
+// themselves are covered by test_warmup (C++), test_c_api_integration
+// (piper_plus_create) and scripts/test_cpp_cli_warmup.py (the CLI binary).
 //
-// Production constants (must stay in sync with piper.cpp):
-//   - MAX_INTRA_THREADS = 4              (piper.cpp:78)
-//   - dynamic_block_base = "4"           (piper.cpp:514, AddConfigEntry)
-//   - SetGraphOptimizationLevel(ORT_ENABLE_ALL) (piper.cpp:500)
-//   - SetExecutionMode(ORT_SEQUENTIAL)   (piper.cpp:510)
-//   - SetInterOpNumThreads(1)            (piper.cpp:511)
-//   - warmup phonemeLength = 100         (piper.cpp:2967)
-//   - warmup BOS = 1, EOS = 2, dummy = 8 (piper.cpp:2970-2972)
-//   - warmup default runs = 2            (piper.cpp:warmupModel(...) sig in piper.h)
-//   - warmup scales: noise=0.4, length=1.0, w=0.5 (piper.cpp:2973 + config defaults
-//     at piper.cpp:264/272 for SynthesisConfig; v1.12.0 で全 runtime 統一)
-//
-// The C++ runtime does NOT implement model-cache (.opt.onnx[.ok]) nor the
-// PIPER_PLUS_DISABLE_WARMUP / PIPER_PLUS_DISABLE_CACHE / PIPER_PLUS_INTRA_THREADS env
-// vars; those rows are pinned to the fixture for forward-compat drift
-// detection only. See docs/spec/ort-session-contract.toml [env_vars.implementation_status].
+// The C++ runtime does NOT implement the model cache (.opt.onnx[.ok]),
+// PIPER_PLUS_DISABLE_CACHE or PIPER_PLUS_INTRA_THREADS; those rows are pinned
+// to the fixture for forward-compat drift detection only. See
+// docs/spec/ort-session-contract.toml [env_vars.implementation_status].
 
 #include <gtest/gtest.h>
 
@@ -37,40 +30,16 @@
 #include <string>
 
 #include "json.hpp"
+#include "ort_session_constants.hpp"
 
 namespace {
 
 namespace fs = std::filesystem;
 using nlohmann::json;
 
-// ---------------------------------------------------------------------------
-// Re-declare the production constants identically to src/cpp/piper.cpp so the
-// tests are self-contained (no piper.cpp linkage required). If piper.cpp's
-// values drift from the contract, this test must fail.
-// ---------------------------------------------------------------------------
-
-namespace cpp_constants {
-// piper.cpp:78
-constexpr int MAX_INTRA_THREADS = 4;
-// piper.cpp:514: session.options.AddConfigEntry("session.dynamic_block_base", "4");
-constexpr int DYNAMIC_BLOCK_BASE = 4;
-// piper.cpp:511: session.options.SetInterOpNumThreads(1);
-constexpr int INTER_OP_THREADS = 1;
-// piper.cpp:2967
-constexpr int WARMUP_PHONEME_LENGTH = 100;
-// piper.cpp:2970-2972: BOS, dummy, EOS tokens.
-constexpr int WARMUP_BOS_TOKEN = 1;
-constexpr int WARMUP_EOS_TOKEN = 2;
-constexpr int WARMUP_DUMMY_PHONEME = 8;
-// main.cpp:294 — `piper::warmupModel(voice.session)` defaults to 2 runs
-// (piper.h: void warmupModel(ModelSession &, int runs = 2);).
-constexpr int WARMUP_DEFAULT_RUNS = 2;
-// piper.cpp:264/272: SynthesisConfig defaults pulled into warmup at line 2973.
-// v1.12.0 で全 runtime canonical 0.4/1.0/0.5 に統一済 (contract.json と整合)。
-constexpr float WARMUP_NOISE_SCALE = 0.4f;
-constexpr float WARMUP_LENGTH_SCALE = 1.0f;
-constexpr float WARMUP_NOISE_W = 0.5f;
-}  // namespace cpp_constants
+// The production values (src/cpp/ort_session_constants.hpp), under the name
+// the assertions below have always used.
+namespace cpp_constants = piper;
 
 // ---------------------------------------------------------------------------
 // Fixture loading (mirrors test_short_text_contract.cpp / test_phoneme_timing_parity.cpp)
@@ -192,7 +161,7 @@ TEST(OrtSessionContract, Warmup_PhonemeLength) {
 
 TEST(OrtSessionContract, Warmup_DefaultRuns) {
   const auto fixture = loadFixture();
-  EXPECT_EQ(cpp_constants::WARMUP_DEFAULT_RUNS,
+  EXPECT_EQ(cpp_constants::DEFAULT_WARMUP_RUNS,
             fixture["warmup"]["default_runs"].get<int>());
 }
 
@@ -232,6 +201,20 @@ TEST(OrtSessionContract, Warmup_NoiseW) {
                   fixture["warmup"]["noise_w"].get<float>());
 }
 
+// The dummy input warmupModel() feeds, built by the function it calls.
+TEST(OrtSessionContract, Warmup_DummyInputLayout) {
+  const auto fixture = loadFixture();
+  const auto ids = piper::makeWarmupPhonemeIds();
+  const auto length = fixture["warmup"]["phoneme_length"].get<std::size_t>();
+  ASSERT_EQ(ids.size(), length);
+  EXPECT_EQ(ids.front(), fixture["warmup"]["bos_token"].get<std::int64_t>());
+  EXPECT_EQ(ids.back(), fixture["warmup"]["eos_token"].get<std::int64_t>());
+  const auto dummy = fixture["warmup"]["dummy_phoneme"].get<std::int64_t>();
+  for (std::size_t i = 1; i + 1 < ids.size(); ++i) {
+    ASSERT_EQ(ids[i], dummy) << "index " << i;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 4. Cache constants — NOT implemented in C++.
 //
@@ -260,18 +243,30 @@ TEST(OrtSessionContract, Cache_SentinelContent_FixtureValue) {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Env vars — NOT implemented in C++.
+// 5. Env vars.
 //
-// The C++ runtime gates warmup via `--no-warmup` (main.cpp:935) only; it
-// does not honour PIPER_PLUS_DISABLE_WARMUP / PIPER_PLUS_DISABLE_CACHE /
-// PIPER_PLUS_INTRA_THREADS. These cases pin the contract values so any rename
-// trips the test before drift hits a multi-runtime release.
+// PIPER_PLUS_DISABLE_WARMUP is read by warmupModel() (issue #1073), so its
+// name and the values that count as "disable" are checked against the
+// runtime. PIPER_PLUS_DISABLE_CACHE / PIPER_PLUS_INTRA_THREADS are not
+// implemented in C++; those cases pin the contract values so any rename trips
+// the test before drift hits a multi-runtime release.
 // ---------------------------------------------------------------------------
 
-TEST(OrtSessionContract, EnvVars_DisableWarmup_FixtureValue) {
+TEST(OrtSessionContract, EnvVars_DisableWarmup) {
   const auto fixture = loadFixture();
-  EXPECT_EQ(fixture["env_vars"]["disable_warmup"].get<std::string>(),
-            "PIPER_PLUS_DISABLE_WARMUP");
+  EXPECT_EQ(std::string(cpp_constants::DISABLE_WARMUP_ENV),
+            fixture["env_vars"]["disable_warmup"].get<std::string>());
+}
+
+// Contract: "1", "true", "yes" disable (case-insensitive, as Python and C#).
+TEST(OrtSessionContract, EnvVars_TruthyValues) {
+  for (const char *value : {"1", "true", "yes", "TRUE", "Yes", "yEs"}) {
+    EXPECT_TRUE(piper::isTruthyEnvValue(value)) << value;
+  }
+  for (const char *value : {"0", "false", "no", "", " 1", "on", "2"}) {
+    EXPECT_FALSE(piper::isTruthyEnvValue(value)) << "'" << value << "'";
+  }
+  EXPECT_FALSE(piper::isTruthyEnvValue(nullptr));
 }
 
 TEST(OrtSessionContract, EnvVars_DisableCache_FixtureValue) {

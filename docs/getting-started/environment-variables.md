@@ -216,8 +216,8 @@ This document covers user-facing dictionary, model, and inference settings. Vari
 ### PIPER_PLUS_DISABLE_WARMUP
 
 - **Description**: Disable ONNX Runtime warmup (dummy inference runs). Accepts `1`, `true`, or `yes` to disable. Default is enabled (warmup runs on startup).
-- **Used by**: Python inference (`infer_onnx.py`, `voice.py`, Docker inference, WebUI) and C# `SessionFactory`
-- **Use cases**: Reducing startup time in embedded environments, debugging
+- **Used by**: Python inference (`infer_onnx.py`, `voice.py`, Docker inference, WebUI), C# `SessionFactory`, and the C++ runtime (`piper-plus` CLI and `piper_plus_create()` in the C API, so also the Swift / Dart / Godot / Kotlin wrappers built on it)
+- **Use cases**: Reducing startup time in embedded environments, debugging. The C API has no config field for warmup, so this variable is how C API callers turn it off
 - **Example**:
 
   ```bash

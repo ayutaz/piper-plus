@@ -362,6 +362,16 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_create(
                          engine->voice, speakerId, provider, gpuDeviceId,
                          numThreads);
 
+        // ORT warmup (docs/spec/ort-session-contract.toml [warmup], #1073).
+        // PiperPlusConfig is part of the ABI, so there is no option here:
+        // PIPER_PLUS_DISABLE_WARMUP=1 turns it off (checked in warmupModel).
+        // Failures are logged and ignored; the engine works without it.
+        // Kept inside the lock: warmupModel() reads that variable with
+        // getenv(), which must not run while another create is in setenv().
+        // loadVoice() already serialises creates, so this adds the two dummy
+        // inferences to that, not a new wait.
+        piper::warmupModel(engine->voice.session);
+
         *out_engine = engine.release();  // Transfer ownership to caller
         return PIPER_PLUS_OK;
 

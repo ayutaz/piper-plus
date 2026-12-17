@@ -48,14 +48,44 @@ namespace piper {
 // shorter than that (issue #356).
 constexpr int MIN_PHONEME_IDS = 15;
 constexpr int MIN_BODY_FOR_STRATEGY_A = 3;
+// Pause token inserted by Strategy A ([padding].pause_token_id).
+constexpr PhonemeId SHORT_TEXT_PAD_ID = 0;
 constexpr float TRIM_THRESHOLD_RMS = 0.01f;
-constexpr int TRIM_MIN_SAMPLES = 2205;  // 22050 Hz * 0.1 s
+// TRIM_MIN_SAMPLES is a sample count at the contract's reference rate.
+constexpr int TRIM_SAMPLE_RATE = 22050;
+constexpr int TRIM_MIN_SAMPLES = TRIM_SAMPLE_RATE / 10;  // 0.1 s = 2205
 constexpr int TRIM_WINDOW_SIZE = 256;
+// Strategy B floors ([scales]): the multipliers applied to noise_scale and
+// noise_w never drop below these. These were literals at both call sites in
+// piper.cpp, out of reach of test_short_text_contract.cpp (issue #1073).
+constexpr float NOISE_SCALE_MIN_RATIO = 0.5f;
+constexpr float NOISE_W_MIN_RATIO = 0.4f;
 // Issue #499: the EOS region carries decoder leakage that sounds like the final
 // syllable was repeated, so none of it is kept.
 constexpr int TRIM_EOS_MAX_FRAMES = 0;
 
 // ---------------------------------------------------------------------------
+
+// Strategy B (docs/spec/short-text-contract.toml [scales]). For an input of
+// originalLen phoneme IDs (before padding) shorter than MIN_PHONEME_IDS:
+//   ratio = clamp(originalLen / MIN_PHONEME_IDS, 0, 1)
+//   noiseScale *= max(NOISE_SCALE_MIN_RATIO, ratio)
+//   noiseW     *= max(NOISE_W_MIN_RATIO, ratio)
+// length_scale is not adjusted. Returns the ratio when the scales were
+// adjusted, and a negative value when the input is long enough to keep them.
+inline float applyShortTextScales(int originalLen, float &noiseScale,
+                                  float &noiseW) {
+  if (originalLen >= MIN_PHONEME_IDS) {
+    return -1.0f;
+  }
+  const float ratio =
+      std::clamp(static_cast<float>(originalLen) /
+                     static_cast<float>(MIN_PHONEME_IDS),
+                 0.0f, 1.0f);
+  noiseScale *= std::max(NOISE_SCALE_MIN_RATIO, ratio);
+  noiseW *= std::max(NOISE_W_MIN_RATIO, ratio);
+  return ratio;
+}
 
 // Pad short phoneme ID sequences with silence tokens (pause ID = 0) after BOS
 // and before EOS to reach MIN_PHONEME_IDS length. Returns true if padding was
@@ -66,7 +96,7 @@ constexpr int TRIM_EOS_MAX_FRAMES = 0;
 // receive the number of pad tokens inserted after BOS and before EOS
 // respectively, so the durations-based trim can locate them precisely.
 static bool padPhonemeIds(std::vector<PhonemeId> &phonemeIds,
-                          PhonemeId padId = 0,
+                          PhonemeId padId = SHORT_TEXT_PAD_ID,
                           int *frontPadOut = nullptr,
                           int *backPadOut = nullptr) {
   if (frontPadOut) *frontPadOut = 0;

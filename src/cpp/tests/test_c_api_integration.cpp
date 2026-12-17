@@ -17,6 +17,11 @@
 #include <utility>
 #include <vector>
 #include "piper_plus.h"
+// Issue #1073: piper::warmupRunCount() / DEFAULT_WARMUP_RUNS. This suite
+// compiles piper_plus_c_api.cpp and links piper_common, so the counter it
+// reads is the one piper_plus_create() drives.
+#include "ort_session_constants.hpp"
+#include "piper.hpp"
 
 namespace fs = std::filesystem;
 
@@ -87,6 +92,63 @@ TEST_F(CApiIntegrationTest, OneShotProducesAudio) {
         EXPECT_LE(samples[i], 1.0f);
     }
 
+    piper_plus_free_audio(samples);
+    piper_plus_free(engine);
+}
+
+// ===== Issue #1073: piper_plus_create warms the session up =====
+//
+// warmupModel() had no caller after #579, so every engine served its first
+// request cold. The C API has no option for this (PiperPlusConfig is ABI and
+// stays as it is); PIPER_PLUS_DISABLE_WARMUP is the switch, as in Python and
+// C#.
+
+namespace {
+void setWarmupEnv(const char *value) {
+#ifdef _WIN32
+    _putenv_s(piper::DISABLE_WARMUP_ENV, value);
+#else
+    setenv(piper::DISABLE_WARMUP_ENV, value, 1);
+#endif
+}
+void clearWarmupEnv() {
+#ifdef _WIN32
+    _putenv_s(piper::DISABLE_WARMUP_ENV, "");
+#else
+    unsetenv(piper::DISABLE_WARMUP_ENV);
+#endif
+}
+}  // namespace
+
+TEST_F(CApiIntegrationTest, CreateRunsWarmup) {
+    clearWarmupEnv();
+    const auto before = piper::warmupRunCount();
+    auto* engine = createEngine();
+    ASSERT_NE(engine, nullptr) << piper_plus_get_last_error();
+    EXPECT_EQ(piper::warmupRunCount() - before,
+              static_cast<std::uint64_t>(piper::DEFAULT_WARMUP_RUNS))
+        << "piper_plus_create must run " << piper::DEFAULT_WARMUP_RUNS
+        << " warmup inferences after loading the model";
+    piper_plus_free(engine);
+}
+
+TEST_F(CApiIntegrationTest, CreateSkipsWarmupWhenEnvDisablesIt) {
+    setWarmupEnv("1");
+    const auto before = piper::warmupRunCount();
+    auto* engine = createEngine();
+    clearWarmupEnv();
+    ASSERT_NE(engine, nullptr) << piper_plus_get_last_error();
+    EXPECT_EQ(piper::warmupRunCount(), before)
+        << "PIPER_PLUS_DISABLE_WARMUP=1 must skip warmup in piper_plus_create";
+
+    // The engine is still fully usable without warmup.
+    float* samples = nullptr;
+    int32_t num_samples = 0, sample_rate = 0;
+    auto opts = piper_plus_default_options();
+    EXPECT_EQ(piper_plus_synthesize(engine, "Hello world.", &opts, &samples,
+                                    &num_samples, &sample_rate),
+              PIPER_PLUS_OK);
+    EXPECT_GT(num_samples, 0);
     piper_plus_free_audio(samples);
     piper_plus_free(engine);
 }
