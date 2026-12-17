@@ -259,9 +259,9 @@ class VitsModel(pl.LightningModule):
         # Training loop optimization
         # D:G update ratio (D updates every step, G updates every d_update_interval steps)
         d_update_interval: int = 2,
-        # Stored in hparams only; _load_datasets does not pass it to PiperDataset,
-        # so --max-spec-length currently excludes nothing.
-        max_spec_length: int = 700,
+        # Exclude utterances whose spectrogram has more frames than this
+        # (passed to PiperDataset by _load_datasets). None keeps every utterance.
+        max_spec_length: int | None = None,
         **kwargs,
     ):
         super().__init__()
@@ -453,6 +453,16 @@ class VitsModel(pl.LightningModule):
             return
 
         validate_cache = self.hparams.get("validate_cache", False)
+        # Checkpoints saved before #1040 store max_spec_length=700 in their
+        # hparams but never applied it; only a model built for training with an
+        # explicit --max-spec-length reaches this point with a dataset.
+        max_spec_length = self.hparams.get("max_spec_length")
+        filter_length = self.hparams.filter_length
+        if max_spec_length is not None:
+            _LOGGER.info(
+                "Excluding utterances longer than max_spec_length=%s frames",
+                max_spec_length,
+            )
 
         # Try to load fixed test dataset first
         test_utterances_path = self.hparams.dataset_dir / "test_utterances.jsonl"
@@ -462,6 +472,8 @@ class VitsModel(pl.LightningModule):
             full_dataset = PiperDataset(
                 self.hparams.dataset,
                 max_phoneme_ids=max_phoneme_ids,
+                max_spec_length=max_spec_length,
+                filter_length=filter_length,
                 validate_cache=validate_cache,
             )
             valid_set_size = int(len(full_dataset) * validation_split)
@@ -480,6 +492,8 @@ class VitsModel(pl.LightningModule):
             full_dataset = PiperDataset(
                 self.hparams.dataset,
                 max_phoneme_ids=max_phoneme_ids,
+                max_spec_length=max_spec_length,
+                filter_length=filter_length,
                 validate_cache=validate_cache,
             )
             valid_set_size = int(len(full_dataset) * validation_split)
