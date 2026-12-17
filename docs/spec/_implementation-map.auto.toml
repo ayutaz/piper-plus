@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 40
-unique_paths = 264
+unique_paths = 267
 
 # Forward index: spec → paths
 
@@ -57,12 +57,17 @@ paths = [
 paths = [
     "scripts/check_cli_flag_parity.py",
     "src/cpp/main.cpp",
+    "src/cpp/piper.hpp",
+    "src/cpp/piper_plus_c_api.cpp",
     "src/csharp/PiperPlus.Cli.Tests/PhonemeSilenceCliTests.cs",
     "src/csharp/PiperPlus.Cli/Program.cs",
+    "src/csharp/PiperPlus.Core/Inference/PiperSession.cs",
     "src/go/cmd/piper-plus/main.go",
     "src/go/cmd/piper-plus/main_test.go",
+    "src/go/piperplus/options.go",
     "src/python/piper_train/infer_onnx.py",
     "src/python_run/piper_plus/__main__.py",
+    "src/python_run/piper_plus/const.py",
     "src/rust/piper-cli/src/main.rs",
     "tests/fixtures/cli/phoneme_silence_args.json",
 ]
@@ -691,6 +696,11 @@ specs = [
     "ort-provider-contract.toml",
 ]
 
+[path."src/cpp/piper.hpp"]
+specs = [
+    "cli-flag-contract.toml",
+]
+
 [path."src/cpp/piper_plus.h"]
 specs = [
     "streaming-api-contract.toml",
@@ -698,6 +708,7 @@ specs = [
 
 [path."src/cpp/piper_plus_c_api.cpp"]
 specs = [
+    "cli-flag-contract.toml",
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
     "streaming-api-contract.toml",
@@ -827,6 +838,11 @@ specs = [
 [path."src/csharp/PiperPlus.Core/Config/PiperConfig.cs"]
 specs = [
     "language-id-map-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core/Inference/PiperSession.cs"]
+specs = [
+    "cli-flag-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core/Inference/SessionFactory.cs"]
@@ -1074,6 +1090,7 @@ specs = [
 
 [path."src/go/piperplus/options.go"]
 specs = [
+    "cli-flag-contract.toml",
     "phoneme-timing-contract.toml",
 ]
 
@@ -1302,6 +1319,11 @@ specs = [
 specs = [
     "input-sanitize-contract.toml",
     "streaming-api-contract.toml",
+]
+
+[path."src/python_run/piper_plus/const.py"]
+specs = [
+    "cli-flag-contract.toml",
 ]
 
 [path."src/python_run/piper_plus/phonemize/data/sv_function_words.json"]

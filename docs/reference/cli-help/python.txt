@@ -48,7 +48,7 @@ options:
                         Phoneme width noise
   --cuda                Use GPU
   --sentence-silence, --sentence_silence SENTENCE_SILENCE
-                        Seconds of silence after each sentence
+                        Seconds of silence after each sentence (default: 0.2)
   --data-dir, --data_dir DATA_DIR
                         Data directory to check for downloaded models
                         (default: current directory)

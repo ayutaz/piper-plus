@@ -413,7 +413,7 @@ Use `--quality high` to train a larger voice model (resblock type 1, 512 initial
 
 You can adjust the validation split (5% = 0.05) and number of test examples for your specific dataset. For fine-tuning, they are often set to 0 because the target dataset is very small.
 
-Batch size can be tricky to get right. It depends on the size of your GPU's vRAM, the model's quality/size, and the length of the longest sentence in your dataset. The `--max-phoneme-ids <N>` argument to `piper_train` will drop sentences that have more than `N` phoneme ids. In practice, using `--batch-size 32` and `--max-phoneme-ids 400` will work for 24 GB of vRAM (RTX 3090/4090).
+Batch size can be tricky to get right. It depends on the size of your GPU's vRAM, the model's quality/size, and the length of the longest sentence in your dataset. The `--max-phoneme-ids <N>` argument to `piper_train` will drop sentences that have more than `N` phoneme ids. In practice, using `--batch-size 32` and `--max-phoneme-ids 400` will work for 24 GB of vRAM (RTX 3090/4090). `--max-spec-length <N>` drops utterances whose spectrogram has more than `N` frames instead (at 22050 Hz and hop 256, 700 frames is about 8.1 s); it is off unless you pass it, and the number of excluded utterances is logged at startup.
 
 **Note on multilingual models:** The current public base uses 173 symbols (vs
 97 for bilingual JA+EN), which increases embedding-table and GPU memory use.
@@ -1077,6 +1077,7 @@ Summary of key CLI options for `piper_train`:
 | `--prosody-dim N` | 16 | Dimension for A1/A2/A3 prosody features fed to Duration Predictor. Set to 0 to disable. |
 | `--ema-decay` | 0.9995 | EMA decay rate for decoder weights. |
 | `--max-phoneme-ids N` | no limit | Drop utterances with more than N phoneme IDs. Recommended: 400. |
+| `--max-spec-length N` | no limit | Drop utterances whose spectrogram cache has more than N frames (22050 Hz, hop 256: 700 frames ≈ 8.1 s). Must be positive. The excluded count is logged. Before #1040 this option was accepted but not applied. |
 | `--samples-per-speaker N` | - | Activate `SpeakerBalancedBatchSampler` with N samples per speaker per batch. |
 | `--c-wavlm` | 0.5 | WavLM discriminator loss weight. Reduce if audio clipping occurs. |
 | `--num-test-examples N` | 2 | Number of test audio examples to generate during validation. |

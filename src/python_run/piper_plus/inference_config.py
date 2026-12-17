@@ -4,6 +4,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .const import DEFAULT_SENTENCE_SILENCE
+
 
 def resolve_language_id(
     language: str, language_id_map: Mapping[str, int] | None
@@ -65,7 +67,7 @@ class InferenceConfig:
 
     # Audio parameters
     volume: float = 1.0
-    sentence_silence: float = 0.0
+    sentence_silence: float = DEFAULT_SENTENCE_SILENCE
     sample_rate: int | None = None  # Auto-detected from model
 
     # Output configuration

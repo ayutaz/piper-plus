@@ -15,7 +15,15 @@ check, which did not look at ``changes`` at all, passed with no test run.
 Usage (in the workflow)::
 
     NEEDS='${{ toJSON(needs) }}' python3 scripts/check_ci_required.py \\
-        --always-run release-contract,changes,wasm-onnx-contract
+        --always-run release-contract,changes,wasm-onnx-contract \\
+        [--jobs-jsonl jobs.jsonl]
+
+``--jobs-jsonl`` is diagnosis only (Issue #1100): one job object per line from
+``GET /actions/runs/{id}/attempts/{n}/jobs``. Jobs of ``needs`` that were
+cancelled before any runner started (empty ``runner_name``, ``runner_id`` 0,
+no steps) are counted on their own line, so a red check caused by a runner
+shortage reads differently from a test failure. The verdict does not change:
+``needs`` alone decides it, and a missing or unreadable file is ignored.
 """
 
 from __future__ import annotations
@@ -24,6 +32,7 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 
 
 def verdict(needs: dict, always_run: list[str]) -> list[str]:
@@ -40,9 +49,46 @@ def verdict(needs: dict, always_run: list[str]) -> list[str]:
     return problems
 
 
+def never_got_a_runner(job: dict) -> bool:
+    """Cancelled with no runner and no steps (see check_required_gate.py)."""
+    if job.get("conclusion") != "cancelled":
+        return False
+    if "runner_name" not in job or "runner_id" not in job:
+        return False
+    if job["runner_name"] not in ("", None) or job["runner_id"] not in (0, None):
+        return False
+    steps = job.get("steps")
+    return isinstance(steps, list) and not steps
+
+
+def runnerless_jobs(path: Path | None, needs: dict) -> list[str]:
+    """Names of jobs in ``needs`` that never got a runner (diagnosis only).
+
+    An API job is named after its job id, with the matrix values in
+    parentheses for a matrix leg (``csharp-build (macos-15, osx-x64, true)``).
+    """
+    if path is None:
+        return []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        jobs = [json.loads(line) for line in lines if line.strip()]
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    found = []
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        name = str(job.get("name", ""))
+        base = name.split(" (", 1)[0]
+        if base in needs and never_got_a_runner(job):
+            found.append(name)
+    return sorted(found)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--always-run", required=True)
+    parser.add_argument("--jobs-jsonl", type=Path, default=None)
     args = parser.parse_args(argv)
     raw = os.environ.get("NEEDS", "")
     if not raw:
@@ -53,6 +99,15 @@ def main(argv: list[str] | None = None) -> int:
     problems = verdict(needs, always_run)
     for name, info in sorted(needs.items()):
         print(f"{name}: {(info or {}).get('result')}")
+    runnerless = runnerless_jobs(args.jobs_jsonl, needs)
+    if runnerless:
+        print(
+            f"Jobs that never got a runner: {len(runnerless)} job(s) "
+            "(cancelled before one was assigned). Re-run the failed jobs; "
+            "this check still fails until they succeed."
+        )
+        for name in runnerless:
+            print(f"  {name}")
     if problems:
         print("ci-required fails:", file=sys.stderr)
         for line in problems:

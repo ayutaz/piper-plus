@@ -73,12 +73,14 @@ export class TextChunker {
   }
 
   static _splitJapanese(text) {
-    // Split on 。！？!? keeping the delimiter attached to the chunk
+    // Split on 。！？．!? keeping the delimiter attached to the chunk. A "．"
+    // between digits ("３．５") does not end a sentence (Issue #831); "．"
+    // itself is a terminator since Issue #1093.
     const chunks = [];
     let current = "";
     for (let i = 0; i < text.length; i++) {
       current += text[i];
-      if ("。！？!?".includes(text[i])) {
+      if ("。！？．!?".includes(text[i]) && !isNonTerminatingFullStop(text, i)) {
         chunks.push(current);
         current = "";
       }
@@ -99,14 +101,15 @@ export class TextChunker {
       return match.slice(0, -1) + placeholder;
     });
 
-    // Split on sentence-ending punctuation (. ! ?), except a full stop in
-    // "3.14" or "e.g." (Issue #831). `replaced` keeps the length of `text`,
-    // so index i points at the same character in both.
+    // Split on sentence-ending punctuation (. ! ? and the fullwidth ．,
+    // Issue #1093), except a full stop in "3.14" or "e.g." (Issue #831).
+    // `replaced` keeps the length of `text`, so index i points at the same
+    // character in both.
     const chunks = [];
     let current = "";
     for (let i = 0; i < replaced.length; i++) {
       current += replaced[i];
-      if (".!?".includes(replaced[i]) && !isNonTerminatingFullStop(text, i)) {
+      if (".!?．".includes(replaced[i]) && !isNonTerminatingFullStop(text, i)) {
         // Restore placeholders and push
         chunks.push(current.replaceAll(placeholder, "."));
         current = "";

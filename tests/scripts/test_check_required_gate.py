@@ -1029,3 +1029,49 @@ def test_status_payload_carries_state_context_and_target(gate, tmp_path, monkeyp
     assert posted["context"] == "all-workflows"
     assert posted["target_url"] == "https://example/run"
     assert len(posted["description"]) <= 140
+
+
+# --- Issue #1100: runner-less cancels are counted, never turned green ----------
+
+
+def _runner_cancel_jobs(path, token, **_):
+    return {
+        "total_count": 1,
+        "jobs": [
+            {
+                "conclusion": "cancelled",
+                "runner_name": "",
+                "runner_id": 0,
+                "steps": [],
+            }
+        ],
+    }
+
+
+def test_runner_cancel_note_survives_description_truncation(gate):
+    names = [f"Very Long Workflow Name Number {i}" for i in range(8)]
+    description = gate._summarise("failure", 10, names, runner_unavailable=names[:2])
+    assert len(description) <= gate.STATUS_DESCRIPTION_MAX
+    assert description.startswith("8 failed (2 runner unavailable, rerun needed): ")
+
+
+def test_description_without_runner_cancel_is_unchanged(gate):
+    assert gate._summarise("failure", 3, ["CI", "Go CI"]) == "2 failed: CI, Go CI"
+
+
+def test_runner_cancel_keeps_the_verdict_failed(gate, monkeypatch):
+    run = _r(7101, "python-tests", conclusion="failure")
+    spokes, _ = gate.pick_latest_per_workflow([run], ["python-tests"], HEAD_SHA)
+    bad, pending = gate.classify(spokes, on_cancelled="fail", on_skipped="fail")
+    monkeypatch.setattr(gate, "gh_get", _runner_cancel_jobs)
+    diagnosed = gate.diagnose_runner_cancellations("o/r", "token", spokes, bad)
+    body = gate.format_diagnostic(HEAD_SHA, [], bad, spokes, runner_unavailable=diagnosed)
+    verdict = gate._verdict(body, 1, [n for n, _ in bad], pending, diagnosed)
+
+    assert diagnosed == ["python-tests"]
+    assert verdict.state == "failure"
+    assert verdict.exit_code == 1
+    assert "1 runner unavailable, rerun needed" in verdict.description
+    assert "no automatic retry" not in body
+    assert "rerun-runner-cancels.yml" in body
+    assert "Hosted runner was not acquired (1 workflow)" in body

@@ -28,7 +28,11 @@ Scope
 -----
 Dropped
     ``PinnedDependenciesID`` results whose message reads
-    ``score is 0: <kind> GitHubAction not pinned by hash``. Action pinning is
+    ``score is <N>: <kind> GitHubAction not pinned by hash``, where ``<N>`` is
+    any non-negative integer (Scorecard emitted only 0 until 2026-12, then
+    began emitting e.g. ``score is 2: GitHub-owned GitHubAction ...``; see
+    #1255). The score plays no part in the decision -- only the kind does.
+    Action pinning is
     governed by ``scripts/check_action_pins.py`` + the ``action-pin-gate``
     workflow, which is *stricter* than Scorecard on the axis this repository
     cares about (it hard-fails sliding majors, which Scorecard cannot
@@ -57,8 +61,9 @@ through:
 1. ``PinnedDependenciesID`` must be declared in ``tool.driver.rules``. If
    upstream renames the rule, fail instead of silently dropping nothing.
 2. Every ``PinnedDependenciesID`` result must match the expected message
-   shape. If upstream reformats the message, fail instead of silently
-   letting findings through (or dropping the wrong ones).
+   shape (``score is <integer>: <kind> not pinned by hash``). If upstream
+   reformats the message, fail instead of silently letting findings through
+   (or dropping the wrong ones).
 3. Only ``PinnedDependenciesID`` results may be dropped; any other rule
    losing results is a bug in this script.
 4. The filtered SARIF must retain at least one result. Emitting an empty
@@ -92,8 +97,12 @@ TARGET_RULE = "PinnedDependenciesID"
 # Matches every Pinned-Dependencies message Scorecard emits, capturing the
 # dependency kind: "GitHub-owned GitHubAction", "third-party GitHubAction",
 # "pipCommand", "containerImage", "npmCommand", "nugetCommand", "goCommand",
-# "downloadThenRun". Guard 2 asserts this stays exhaustive.
-MESSAGE_RE = re.compile(r"score is 0: (?P<kind>.+?) not pinned by hash")
+# "downloadThenRun". The score is any integer: Scorecard emitted only 0 until
+# 2026-12, then began emitting non-zero scores such as
+# "score is 2: GitHub-owned GitHubAction not pinned by hash" (#1255). It is
+# deliberately not captured -- classification depends on the kind alone.
+# Guard 2 asserts this stays exhaustive.
+MESSAGE_RE = re.compile(r"score is \d+: (?P<kind>.+?) not pinned by hash")
 
 # Only the GitHub Actions kinds are governed by scripts/check_action_pins.py.
 DROP_KIND_RE = re.compile(r"\bGitHubAction\b")

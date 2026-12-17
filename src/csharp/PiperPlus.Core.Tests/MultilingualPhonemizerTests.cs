@@ -600,4 +600,26 @@ public sealed class MultilingualPhonemizerTests
         // "?" (ID=3) is read as a phoneme; the sentence ends with "$" (ID=2).
         Assert.Equal(new List<int> { 1, 0, 20, 0, 21, 0, 3, 0, 2 }, ids);
     }
+
+    /// <summary>
+    /// An ID that is itself PAD (the Japanese pause <c>_</c>) gets no extra
+    /// PAD after it, as <c>_post_process_ids</c> in
+    /// <c>src/python/piper_train/tools/prepare_multilingual_dataset.py</c>
+    /// writes the training data (Issue #1070).
+    /// </summary>
+    [Fact]
+    public void PostProcessIds_NoPadAfterPad()
+    {
+        MultilingualPhonemizer multilingual = MakeMultilingual(MakeJaStub(), MakeEnStub());
+        var prosody = new List<ProsodyInfo?> { new(0, 0, 3), null, new(0, 0, 3) };
+
+        (List<int>? ids, List<ProsodyInfo?>? outProsody) = multilingual.PostProcessIds(
+            new List<int> { 10, 0, 11 }, prosody, MakeMap());
+
+        Assert.Equal(new List<int> { 1, 0, 10, 0, 0, 11, 0, 2 }, ids);
+        Assert.Equal(ids.Count, outProsody.Count);
+        Assert.Equal(new ProsodyInfo(0, 0, 3), outProsody[2]);
+        Assert.Null(outProsody[4]);
+        Assert.Equal(new ProsodyInfo(0, 0, 3), outProsody[5]);
+    }
 }
