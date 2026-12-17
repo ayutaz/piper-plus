@@ -15,7 +15,10 @@ The rules are the C# ones (``InlinePhonemeParser``, ``RawPhonemeParser`` and
 from __future__ import annotations
 
 import json
+import random
+import re
 import sys
+import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -318,3 +321,47 @@ def test_stream_keeps_a_split_bracket_in_one_chunk():
     assert ids[0] == 1
     assert ids[-1] == 24
     assert 11 in ids
+
+
+class TestInlineBlockScanCost:
+    """``[[`` blocks are found in linear time (CodeQL py/polynomial-redos)."""
+
+    _OLD_PATTERN = re.compile(r"\[\[\s*([^\]]*?)\s*\]\]")
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "[[" + " " * 200_000,
+            "[[" * 100_000,
+            "[[" + " " * 100_000 + "]",
+            ("[[ a ]" * 50_000),
+        ],
+    )
+    def test_unclosed_blocks_are_scanned_quickly(self, text: str) -> None:
+        start = time.perf_counter()
+        inline = _inline()
+        segments = inline.parse_inline_phonemes(text)
+        inline.has_inline_phonemes(text)
+        inline.merge_split_inline_phonemes(text, [text[:5], text[5:]])
+        assert time.perf_counter() - start < 1.0
+        assert segments == [inline.InlineSegment(False, text)]
+
+    def test_matches_the_regex_it_replaced(self) -> None:
+        inline = _inline()
+        rng = random.Random(1087)
+        alphabet = ["[", "]", " ", "\t", "　", "a", "k", "pau", "\n"]
+        for _ in range(5000):
+            text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 24)))
+            expected = []
+            last = 0
+            for match in self._OLD_PATTERN.finditer(text):
+                if match.start() > last:
+                    expected.append(inline.InlineSegment(False, text[last : match.start()]))
+                expected.append(inline.InlineSegment(True, match.group(1).strip()))
+                last = match.end()
+            if last < len(text):
+                expected.append(inline.InlineSegment(False, text[last:]))
+            assert inline.parse_inline_phonemes(text) == expected, repr(text)
+            assert inline.has_inline_phonemes(text) == (
+                self._OLD_PATTERN.search(text) is not None
+            ), repr(text)

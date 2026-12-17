@@ -17,7 +17,6 @@ through ``tests/fixtures/phoneme_input/inline_cases.json``.
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable, Sequence
 from typing import NamedTuple
 
@@ -26,9 +25,32 @@ from .phonemize.token_mapper import FIXED_PUA_MAPPING
 
 _LOGGER = logging.getLogger(__name__)
 
-#: ``[[ ... ]]`` with optional inner whitespace; group 1 is the content.
-#: Same pattern as C# ``InlinePhonemeParser``.
-INLINE_PHONEME_PATTERN = re.compile(r"\[\[\s*([^\]]*?)\s*\]\]")
+
+def _find_inline_blocks(text: str) -> list[tuple[int, int, str]]:
+    """The ``[[ ... ]]`` blocks of ``text`` as ``(start, end, trimmed inner)``.
+
+    Matches what C# ``InlinePhonemeParser`` matches with
+    ``\\[\\[\\s*([^\\]]*?)\\s*\\]\\]``: the inner text holds no ``]``, and
+    blocks are found left to right without overlapping. A scan with
+    ``str.find`` replaces that regex here, which takes quadratic time on
+    input such as ``[[`` followed by many spaces and no ``]]``.
+    """
+    blocks: list[tuple[int, int, str]] = []
+    position = 0
+    while True:
+        start = text.find("[[", position)
+        if start < 0:
+            return blocks
+        close = text.find("]", start + 2)
+        if close < 0:
+            return blocks
+        if text.startswith("]]", close):
+            blocks.append((start, close + 2, text[start + 2 : close].strip()))
+            position = close + 2
+        else:
+            # Every ``[[`` before ``close`` would stop at the same lone ``]``.
+            position = close + 1
+
 
 _PAUSE_TOKEN = "pau"
 _PAD = "_"
@@ -44,7 +66,7 @@ class InlineSegment(NamedTuple):
 
 def has_inline_phonemes(text: str) -> bool:
     """Whether ``text`` holds at least one complete ``[[ ]]`` block."""
-    return "[[" in text and INLINE_PHONEME_PATTERN.search(text) is not None
+    return "[[" in text and bool(_find_inline_blocks(text))
 
 
 def parse_inline_phonemes(text: str) -> list[InlineSegment]:
@@ -58,11 +80,11 @@ def parse_inline_phonemes(text: str) -> list[InlineSegment]:
         return []
     segments: list[InlineSegment] = []
     last = 0
-    for match in INLINE_PHONEME_PATTERN.finditer(text):
-        if match.start() > last:
-            segments.append(InlineSegment(False, text[last : match.start()]))
-        segments.append(InlineSegment(True, match.group(1).strip()))
-        last = match.end()
+    for start, end, phonemes in _find_inline_blocks(text):
+        if start > last:
+            segments.append(InlineSegment(False, text[last:start]))
+        segments.append(InlineSegment(True, phonemes))
+        last = end
     if last < len(text):
         segments.append(InlineSegment(False, text[last:]))
     return segments
@@ -220,7 +242,7 @@ def merge_split_inline_phonemes(text: str, sentences: list[str]) -> list[str]:
         spans.append((start, start + len(sentence)))
         search_from = start + len(sentence)
 
-    blocks = [match.span() for match in INLINE_PHONEME_PATTERN.finditer(text)]
+    blocks = [(start, end) for start, end, _ in _find_inline_blocks(text)]
 
     def inside_block(position: int) -> bool:
         return any(start < position < end for start, end in blocks)
