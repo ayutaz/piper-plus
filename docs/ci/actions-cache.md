@@ -11,7 +11,7 @@ dev への push と、dev で動く schedule / workflow_dispatch が当たりま
 PR、tag の push、ほかのブランチでの dispatch は、復元だけをします。
 schedule で動く workflow の save を、`github.event_name == 'push'` で絞りません。dev の push に
 paths があると push が何週間も来ないことがあり、schedule の run が保存しないと entry が消えます
-(security-audit の cargo-audit。`test_scheduled_workflows_save_on_their_dev_schedule_too`)。
+(以前の security-audit の cargo-audit。`test_scheduled_workflows_save_on_their_dev_schedule_too`)。
 
 - PR の ref (`refs/pull/N/merge`) で保存したキャッシュは、その PR でしか使えません。
   それでも 10 GB の枠を使うので、すべての PR が復元する dev のキャッシュを押し出していました。
@@ -70,7 +70,7 @@ dev で動かない workflow にある `actions/cache/restore` と、cache 用�
 | cpp-abi-check の ccache | Actions キャッシュをやめた。ccache は job の中だけで使う。dev で build しない workflow なので、温める元が無い |
 | fuzz-smoke の cargo-fuzz の target、release-shared-lib の g2p-apple の cargo | Actions キャッシュをやめた。PR と tag でしか動かないため、保存しても使われない |
 | build-linux-armv7 の `ort-armv7` | 例外。PR では、キャッシュが無いときに検証済みの ORT armv7 asset をダウンロードする。ソースからの build を保存するのは、dev で dev-build-all を dispatch したときだけ |
-| release-shared-lib の cbindgen | 例外。restore だけ。swift-g2p-ci が dev の push で保存する。無ければ `cargo install` で入れる (約 1 分) |
+| release-shared-lib と swift-g2p-ci の cbindgen | Actions キャッシュをやめた。`cargo binstall` でビルド済みを入れる ([cargo のツール](#cargo-のツールはビルド済みを入れる)) |
 | g2p-go-publish の go-cache | 例外。Linux の entry は codeql.yml (schedule) が保存する。無いときは、module proxy からダウンロードするだけ |
 
 `Swatinem/rust-cache` の key には job id が入ります。このため、PR だけで動く job
@@ -141,6 +141,29 @@ Gradle は 429 のときに次の repository を試さず、plugin では
 (`maven-central.storage-download.googleapis.com`) を、settings が宣言する repository の前に足します。
 中身は Maven Central と同じです。mirror に無いものは 404 になり、従来の repository へ進みます。
 CI だけの設定で、`android/settings.gradle.kts` は変えません。
+
+## cargo のツールはビルド済みを入れる
+
+CI で使う cargo のツールは、`cargo install` でソースから build せず、ビルド済みの
+バイナリを版を固定して入れます。build した binary を Actions キャッシュに置く方法は、
+PR が dev の entry を見つけられないことが多く (cbindgen は直近 5 run、cargo-audit は
+直近 6 run 中 4 run で miss)、miss のたびに build していました。
+
+| ツール | 入れ方 | 以前の `cargo install` (2026-12 の run) |
+|---|---|---|
+| wasm-pack、cargo-deny、cargo-mutants、cargo-audit、cargo-cyclonedx | `taiki-e/install-action` (各ツールの release の binary。sha256 は install-action の manifest が固定) | cargo-audit 126〜181 秒 (キャッシュ miss 時)、cargo-cyclonedx 40〜60 秒 (毎回) |
+| cargo-public-api (public-api-diff)、cbindgen (swift-g2p-ci、release-shared-lib) | `taiki-e/install-action` で cargo-binstall 1.29.0 を入れ、`cargo binstall --only-signed --disable-strategies compile` | cargo-public-api 54〜82 秒 (毎回)、cbindgen 38〜63 秒 (キャッシュ miss 時) |
+
+cargo-public-api は release に binary を出さず、cbindgen は Linux 向けしか出しません。
+install-action にも manifest が無いので、cargo-binstall が QuickInstall
+(`cargo-bins/cargo-quickinstall` の release) の build を取ります。`--only-signed` で
+QuickInstall の署名を確かめ、`--disable-strategies compile` でソースからの build に
+黙って戻ることを防ぎます。ビルド済みが取れないときだけ、警告を出して `cargo install` で
+build します。どの経路でも、入れた後に `--version` で版を確かめます。
+cargo-public-api の版 (0.52.0) は rustdoc JSON を読む nightly (`RUSTDOC_NIGHTLY`) と
+組で固定しているので、片方だけを上げないでください。
+`tests/scripts/test_cargo_tool_install.py` が、`cargo install` が fallback 以外で
+使われていないことと、版の固定を検査します。
 
 ## CMake が取得する archive
 

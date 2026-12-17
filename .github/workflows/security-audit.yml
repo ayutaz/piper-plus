@@ -414,36 +414,20 @@ jobs:
     timeout-minutes: 20
     env:
       # 0.23.0 requires Rust 1.88, matching the workspace MSRV. Keep the
-      # executable pin explicit so the cache cannot silently move with crates.io.
+      # executable pin explicit so the binary cannot silently move with crates.io.
       CARGO_AUDIT_VERSION: "0.23.0"
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: dtolnay/rust-toolchain@stable
-      - name: Restore cargo-audit binary
-        id: cargo-audit-cache
-        uses: actions/cache/restore@v5.1.0
+      # The rustsec release binary, checked against install-action's pinned
+      # sha256. The dev-saved build cache missed on 4 of the last 6 runs,
+      # and each miss built it from source in 126-181 s.
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2.91.1
         with:
-          path: ~/.cargo/bin/cargo-audit
-          # Only dev runs (push, the daily schedule, dispatch on dev) save this
-          # exact key below. PRs restore the dev binary but never write a
-          # PR-produced executable to it (docs/ci/actions-cache.md).
-          key: cargo-audit-bin-${{ env.CARGO_AUDIT_VERSION }}-${{ runner.os }}-${{ runner.arch }}
-      - name: Install cargo-audit on cache miss
-        if: steps.cargo-audit-cache.outputs.cache-hit != 'true'
-        run: cargo install --locked cargo-audit --version "$CARGO_AUDIT_VERSION"
+          tool: cargo-audit@${{ env.CARGO_AUDIT_VERSION }}
       - name: Verify cargo-audit version
-        run: |
-          set -euo pipefail
-          test -x "${HOME}/.cargo/bin/cargo-audit"
-          test "$("${HOME}/.cargo/bin/cargo-audit" --version)" = "cargo-audit ${CARGO_AUDIT_VERSION}"
-      - name: Save cargo-audit binary cache
-        if: >-
-          steps.cargo-audit-cache.outputs.cache-hit != 'true' &&
-          github.ref == 'refs/heads/dev'
-        uses: actions/cache/save@v5.1.0
-        with:
-          path: ~/.cargo/bin/cargo-audit
-          key: cargo-audit-bin-${{ env.CARGO_AUDIT_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+        run: test "$(cargo-audit --version)" = "cargo-audit ${CARGO_AUDIT_VERSION}"
       - name: Run cargo-audit
         working-directory: src/rust
         # vulnerabilities (実 CVE) のみ exit 1。unmaintained / informational
