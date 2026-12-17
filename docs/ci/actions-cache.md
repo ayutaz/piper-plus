@@ -72,6 +72,25 @@ tag や dispatch で動く release 系の job は、dev の entry を見つけ�
 `setup-uv` と `setup-gradle` の key には workflow や job が入らないので、
 同じ Python の版などであれば、PR だけで動く job も dev の entry を読めます。
 
+## pre-commit の uv venv
+
+`pre-commit.yml` は、hook が `uv run --no-sync` で使う `.venv` をキャッシュします
+(key は `uv-venv-precommit-<os>-py3.13-<uv.lock と pyproject.toml の hash>`)。
+
+- venv に入れるのは、`pyproject.toml` の dependency group `precommit` だけです。
+  `.pre-commit-config.yaml` の local hook の script が import するものを並べています。
+- torch は checkpoint-compat-contract のために入れます。lock は Linux で CUDA 版
+  (cu128) に解決するので、CUDA 版とそれが引く `nvidia-*` / `cuda-*` / `triton` を外し、
+  lock と同じ版の CPU 版を入れます。
+- 以前は workspace 全体を `uv sync --frozen` で入れていて、CUDA 版の torch を含む
+  3.7 GB の venv でした。Rust、ccache、ORT、Gradle のキャッシュが 10 GB の枠から
+  追い出されていました。今は disk で約 1.1 GB、キャッシュでは約 0.3 GB です。
+- hook は `UV_NO_SYNC=1` で動かします。`--no-sync` を付けずに `uv run` する hook
+  (pre-push-contract-gates) が、workspace 全体を同期しないようにするためです。
+  `src/python/g2p` は自分の `uv.lock` を持つので、その `.venv` も sync step で作ります。
+- hook の script が新しい third-party module を import したら、`precommit` group に足します。
+  足さないと、CI の pre-commit だけが `ModuleNotFoundError` で落ちます。
+
 ## docker の build キャッシュ
 
 `docker-build.yml` では、C++ 系の image (`build-cpp-dev`、`build-cpp-inference-*`、

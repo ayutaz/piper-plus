@@ -95,13 +95,15 @@ jobs:
 
       - name: Restore uv venv
         id: uv-venv-cache
-        # Cache `.venv/` so `uv sync --frozen` is near-no-op on warm cache.
+        # Cache `.venv/` so the sync below is near-no-op on warm cache.
         # Key on (uv.lock, pyproject.toml) → invalidates if either changes.
         # setup-uv's `~/.cache/uv` (pkg download cache) is separate; this
         # caches the materialised venv (resolved + linked packages).
-        # Restored everywhere, saved on dev only: the venv is ~3.7 GB, and a
-        # PR that changed uv.lock saved one into its own PR scope that no
-        # other run could read, evicting the dev caches (Issue #1099).
+        # Restored everywhere, saved on dev only (Issue #1099). The venv holds
+        # only the `precommit` dependency group with a CPU torch (about 1.1 GB
+        # on disk, 0.3 GB in the cache). The full workspace venv with the
+        # CUDA torch was 3.7 GB and pushed the Rust, ccache, ORT and Gradle
+        # caches out of the 10 GB limit.
         uses: actions/cache/restore@v5.1.0
         with:
           path: .venv
@@ -109,17 +111,43 @@ jobs:
           # py3.11 のままだと、 過去に 3.11 で materialise した .venv が 3.13 job に
           # restore され、 `uv run --no-sync` 系 hook が旧 interpreter で走り得る
           # (requires-python = ">=3.11" のため uv が venv を作り直さない)。
-          key: uv-venv-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          # `precommit`: the old full-workspace entries (`uv-venv-<os>-py3.13-*`)
+          # must not match restore-keys, or the 3.7 GB venv would come back.
+          key: uv-venv-precommit-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock', 'pyproject.toml') }}
           restore-keys: |
-            uv-venv-${{ runner.os }}-py3.13-
+            uv-venv-precommit-${{ runner.os }}-py3.13-
 
       - name: Sync uv environment
         # Tier 1-B: pre-commit hooks use `uv run --no-sync python ...` to skip
         # env-validation overhead per hook (saves ~1-2s × 30+ hooks). This step
         # materialises `.venv/` once up-front so `--no-sync` doesn't hit a
-        # missing-venv error. `--frozen` keeps uv.lock pinned. Near-no-op when
-        # the `.venv/` cache above hits.
-        run: uv sync --frozen
+        # missing-venv error. Near-no-op when the `.venv/` cache above hits.
+        #
+        # Only the `precommit` dependency group in pyproject.toml is installed:
+        # what the local hooks' scripts import. torch is in it for
+        # checkpoint-compat-contract, but the lock resolves it to the CUDA
+        # build on Linux. The CUDA build and the packages it pulls in
+        # (nvidia-*, cuda-*, triton) are left out, and the CPU wheel of the
+        # locked version goes in. Everything else is pinned by uv.lock
+        # (`--frozen`). `--inexact` keeps that CPU torch: an exact sync would
+        # uninstall it on every run.
+        #
+        # src/python/g2p has its own uv.lock, so `uv run --frozen` in that
+        # directory (loanword-forward-compat) uses src/python/g2p/.venv. It is
+        # synced here because the hooks run with UV_NO_SYNC (see below).
+        run: |
+          req=$(uv export --frozen --only-group precommit --no-hashes --no-header --no-annotate)
+          cuda=$(printf '%s\n' "$req" | sed -nE 's/^((torch|triton)|(nvidia|cuda)-[A-Za-z0-9._-]+)==.*/\1/p' | sort -u)
+          torch_version=$(printf '%s\n' "$req" | sed -nE 's/^torch==([0-9.]+).*/\1/p' | head -n1)
+          if [ -z "$torch_version" ]; then
+            echo "::error::torch is missing from the precommit dependency group"
+            exit 1
+          fi
+          skip=()
+          for pkg in $cuda; do skip+=(--no-install-package "$pkg"); done
+          uv sync --frozen --only-group precommit --inexact "${skip[@]}"
+          uv pip install --no-deps --index-url https://download.pytorch.org/whl/cpu "torch==${torch_version}"
+          (cd src/python/g2p && uv sync --frozen)
 
       - name: Save uv venv (dev only)
         if: github.ref == 'refs/heads/dev' && steps.uv-venv-cache.outputs.cache-hit != 'true'
@@ -190,6 +218,10 @@ jobs:
           #     scans staged changes only, which CI does not have)
           SKIP: cargo-clippy,cargo-fmt,gofmt,go-vet,golangci-lint,mypy-g2p,dotnet-format,markdownlint-cli2,codespell,hadolint,gitleaks
           SCOPE: ${{ steps.scope.outputs.args }}
+          # pre-push-contract-gates calls `uv run python ...` without
+          # `--no-sync`. A sync would install the whole workspace (CUDA torch
+          # included) into the slim venv above, so syncing is turned off here.
+          UV_NO_SYNC: '1'
         run: |
           # --show-diff-on-failure makes drift trivial to fix locally
           # (contributors see the exact patch the hooks produced).
