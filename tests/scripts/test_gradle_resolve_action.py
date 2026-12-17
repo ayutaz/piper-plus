@@ -216,3 +216,36 @@ def test_android_settings_still_list_the_original_repositories():
         assert "storage-download.googleapis.com" not in text
         for repo in ("google()", "mavenCentral()", "gradlePluginPortal()"):
             assert repo in text, f"{settings}: {repo} missing"
+
+
+def _mirror_excluded_group_patterns() -> list[str]:
+    import re
+
+    text = (ACTION.parent / "maven-central-mirror.gradle").read_text(encoding="utf-8")
+    patterns = re.findall(r"excludeGroupByRegex\s+'([^']+)'", text)
+    assert patterns, "the mirror no longer declares any excluded group"
+    # Groovy single-quoted strings keep backslashes doubled.
+    return [p.replace("\\\\", "\\") for p in patterns]
+
+
+def test_mirror_serves_maven_central_groups_under_com_google_android():
+    """com.google.android:annotations lives on Maven Central, not google().
+
+    Excluding it from the mirror sends the request straight to
+    repo.maven.apache.org, which answers runners with HTTP 429 (CodeQL kotlin,
+    2026-12-17).
+    """
+    import re
+
+    patterns = _mirror_excluded_group_patterns()
+    for group in ["com.google.android", "com.google.guava", "org.jetbrains.kotlin"]:
+        hits = [p for p in patterns if re.fullmatch(p, group)]
+        assert not hits, f"{group} is on Maven Central but the mirror skips it: {hits}"
+
+
+def test_mirror_still_skips_groups_only_google_hosts():
+    import re
+
+    patterns = _mirror_excluded_group_patterns()
+    for group in ["androidx.core", "com.android.tools.build", "com.google.android.material"]:
+        assert any(re.fullmatch(p, group) for p in patterns), group
