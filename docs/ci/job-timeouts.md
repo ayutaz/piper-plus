@@ -40,7 +40,7 @@
 | `trivy-container-scan` の `scan-heavy` | 6.8 / 6.8 | 30 |
 | `docker-test` の 2 job | 9.9 / 10.2 | 30 |
 | `security-audit` の `trivy-docker-scan` | 6.5 / 8.9 | 30 |
-| `security-audit` の `cargo-audit` (cargo install はキャッシュが無いとき) | 3.3 / 3.4 | 20 |
+| `security-audit` の `cargo-audit` (計測はキャッシュ miss で cargo install していたとき。今はビルド済みを入れる) | 3.3 / 3.4 | 20 |
 | `deploy-webassembly-demo` の `build` / `deploy` | 3.6 / 2.3 | 30 / 15 |
 | `public-api-diff` の `rust-public-api` | 3.7 / 3.8 | 20 |
 | `g2p-rust-ci` の `test-features` | 2.2 / 2.5 | 20 |
