@@ -26,6 +26,9 @@ on:
       - 'docs/spec/pt-dialect-contract.toml'
       - 'docs/spec/phoneme-set-version.toml'
       - 'tests/fixtures/preprocess/legacy_paths_golden.json'
+      # Read by src/python/tests/test_runtime_phoneme_ids_parity.py.
+      - 'tests/fixtures/g2p/ja_openjtalk_runtime_ids.json'
+      - 'scripts/regenerate_ja_openjtalk_runtime_ids.py'
       - 'tests/fixtures/audio-corpus/parity/zero_shot_phoneme_ids.jsonl'
       # Read by src/python_run/tests/test_g2p_golden_parity.py.
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
@@ -97,6 +100,9 @@ on:
       - 'docs/spec/pt-dialect-contract.toml'
       - 'docs/spec/phoneme-set-version.toml'
       - 'tests/fixtures/preprocess/legacy_paths_golden.json'
+      # Read by src/python/tests/test_runtime_phoneme_ids_parity.py.
+      - 'tests/fixtures/g2p/ja_openjtalk_runtime_ids.json'
+      - 'scripts/regenerate_ja_openjtalk_runtime_ids.py'
       - 'tests/fixtures/audio-corpus/parity/zero_shot_phoneme_ids.jsonl'
       # Read by src/python_run/tests/test_g2p_golden_parity.py.
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'

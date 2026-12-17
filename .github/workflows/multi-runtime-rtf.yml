@@ -10,7 +10,8 @@ name: Multi-Runtime RTF Benchmark
 #   reports wall-clock RTF + P50/P95 per (runtime, text-length) cell.
 #
 # Matrix: 6 runtimes (python/rust/go/csharp/cpp/wasm), one job each. A job
-#   builds its runtime CLI once, then measures the 3 text lengths
+#   builds its runtime CLI once (or restores the binary built from the same
+#   sources, ./.github/actions/build-cli), then measures the 3 text lengths
 #   (short/medium/long) as 3 steps, each warmup=5 + runs=30 against
 #   ``test/models/multilingual-test-medium.onnx`` on the same fixed text from
 #   ``tests/fixtures/benchmark-texts.json``. (It was 18 jobs, one per
@@ -61,6 +62,8 @@ on:
       - 'tests/fixtures/multi-runtime-rtf-baseline.json'
       - 'test/models/multilingual-test-medium.onnx*'
       - '.github/workflows/multi-runtime-rtf.yml'
+      # Builds the rust / go / csharp / cpp CLIs.
+      - '.github/actions/build-cli/**'
   push:
     branches: [dev]
     # Measure and publish when a runtime, shared setup, benchmark input, or
@@ -84,6 +87,8 @@ on:
       - 'tests/fixtures/multi-runtime-rtf-baseline.json'
       - 'test/models/multilingual-test-medium.onnx*'
       - '.github/workflows/multi-runtime-rtf.yml'
+      # Builds the rust / go / csharp / cpp CLIs.
+      - '.github/actions/build-cli/**'
   schedule:
     # Monday 01:30 UTC, before the existing Monday security/CI schedule chain.
     - cron: '30 1 * * 1'
@@ -145,15 +150,19 @@ jobs:
               - 'src/python_run/**'
             rust:
               - *shared
+              - &build-cli '.github/actions/build-cli/**'
               - 'src/rust/**'
             go:
               - *shared
+              - *build-cli
               - 'src/go/**'
             csharp:
               - *shared
+              - *build-cli
               - 'src/csharp/**'
             cpp:
               - *shared
+              - *build-cli
               - 'src/cpp/**'
               - 'CMakeLists.txt'
               - 'cmake/**'
@@ -191,40 +200,15 @@ jobs:
 
       # ---- Runtime-specific build ----
 
-      - name: Set up Rust
-        if: matrix.runtime == 'rust'
-        uses: dtolnay/rust-toolchain@stable
-
-      # One entry for the release build of piper-plus-cli, shared with
-      # cli-help-extract.yml and public-base-runtime.yml (same shared-key and
-      # workspaces): each used to save its own copy of the same build.
-      # rust-cache keys it on the rustc version and the Cargo files.
-      - name: Restore Rust build cache
-        if: matrix.runtime == 'rust'
-        uses: Swatinem/rust-cache@v2
+      # Builds the CLI, or restores the binary that this workflow,
+      # public-base-runtime.yml or cli-help-extract.yml built from the same
+      # sources (./.github/actions/build-cli, saved on dev only).
+      - name: Build the runtime CLI
+        id: build
+        if: matrix.runtime != 'python' && matrix.runtime != 'wasm'
+        uses: ./.github/actions/build-cli
         with:
-          workspaces: src/rust -> target
-          shared-key: piper-plus-cli-release
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
-
-      - name: Compile Rust CLI (release)
-        if: matrix.runtime == 'rust'
-        working-directory: src/rust
-        run: cargo build --release -p piper-plus-cli
-
-      - name: Set up Go
-        if: matrix.runtime == 'go'
-        uses: actions/setup-go@v6.5.0
-        with:
-          go-version: '1.26'
-          # No go.sum at the root, so setup-go had nothing to key a cache on;
-          # its cache would also save on every ref (#1099).
-          cache: false
-
-      - name: Compile Go CLI
-        if: matrix.runtime == 'go'
-        working-directory: src/go
-        run: go build -o piper-plus ./cmd/piper-plus
+          runtime: ${{ matrix.runtime }}
 
       # The ORT shared library onnxruntime_go loads (Go shared-library group of
       # the ORT version gate). Restored from the Actions cache, saved on dev
@@ -241,46 +225,6 @@ jobs:
       - name: Point the Go CLI at ONNX Runtime
         if: matrix.runtime == 'go'
         run: echo "ONNX_RUNTIME_SHARED_LIBRARY_PATH=${{ github.workspace }}/onnxruntime/lib/libonnxruntime.so" >> "$GITHUB_ENV"
-
-      - name: Set up .NET
-        if: matrix.runtime == 'csharp'
-        uses: actions/setup-dotnet@v5.4.0
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Compile C# CLI (Release)
-        if: matrix.runtime == 'csharp'
-        working-directory: src/csharp
-        run: dotnet build PiperPlus.Cli/PiperPlus.Cli.csproj -c Release
-
-      - name: Install C++ build deps
-        if: matrix.runtime == 'cpp'
-        run: |
-          sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y cmake build-essential
-
-      # The canonical C++ version (exact-match group of the ORT version
-      # gate); cache-warm.yml saves the same entry.
-      - name: Download ONNX Runtime for C++
-        if: matrix.runtime == 'cpp'
-        uses: ./.github/actions/ort-cache
-        with:
-          package: nuget
-          version: '1.20.0'
-          platform: linux-x64
-          dest: /tmp/ort
-
-      - name: Point the C++ CLI at ONNX Runtime
-        if: matrix.runtime == 'cpp'
-        run: echo "LD_LIBRARY_PATH=/tmp/ort/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
-
-      - name: Compile C++ CLI
-        if: matrix.runtime == 'cpp'
-        run: |
-          cmake -S . -B build-cpp \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DONNXRUNTIME_DIR=/tmp/ort
-          cmake --build build-cpp --target piper -j
 
       - name: Set up Node
         if: matrix.runtime == 'wasm'
@@ -323,6 +267,8 @@ jobs:
       # ---- Resolve runtime CLI command ----
       - name: Resolve --cli-cmd for runtime
         id: cli
+        env:
+          BUILT_CLI: ${{ steps.build.outputs.command }}
         run: |
           # The python and wasm cells need the project (piper_plus); the
           # others run the stdlib-only harness without installing it.
@@ -335,16 +281,16 @@ jobs:
               echo "cmd=uv run python -m piper_plus" >> "$GITHUB_OUTPUT"
               ;;
             rust)
-              echo "cmd=src/rust/target/release/piper-plus-cli" >> "$GITHUB_OUTPUT"
+              echo "cmd=$BUILT_CLI" >> "$GITHUB_OUTPUT"
               ;;
             go)
-              echo "cmd=src/go/piper-plus" >> "$GITHUB_OUTPUT"
+              echo "cmd=$BUILT_CLI" >> "$GITHUB_OUTPUT"
               ;;
             csharp)
-              echo "cmd=dotnet src/csharp/PiperPlus.Cli/bin/Release/net10.0/PiperPlus.Cli.dll" >> "$GITHUB_OUTPUT"
+              echo "cmd=$BUILT_CLI" >> "$GITHUB_OUTPUT"
               ;;
             cpp)
-              echo "cmd=build-cpp/piper-plus" >> "$GITHUB_OUTPUT"
+              echo "cmd=$BUILT_CLI" >> "$GITHUB_OUTPUT"
               ;;
             wasm)
               # Node bin shipped by the npm package (phoneme_ids JSONL input).

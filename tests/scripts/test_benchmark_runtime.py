@@ -104,55 +104,23 @@ def test_result_records_whether_g2p_is_timed():
         assert bench.RUNTIME_PROFILES[runtime]["g2p_in_timing"] is True
 
 
-def test_rust_benchmark_uses_dev_write_only_build_cache(workflow):
+def test_compiled_cells_build_their_cli_through_the_shared_action(workflow):
+    """The rust / go / csharp / cpp cells take their CLI from
+    ./.github/actions/build-cli (tests/scripts/test_build_cli_action.py),
+    which public-base-runtime.yml and cli-help-extract.yml also use: one
+    cached binary per set of sources instead of three builds."""
     steps = workflow["jobs"]["benchmark"]["steps"]
-    cache = next(
-        step for step in steps if step.get("name") == "Restore Rust build cache"
-    )
-    assert cache["if"] == "matrix.runtime == 'rust'"
-    assert cache["uses"] == "Swatinem/rust-cache@v2"
-    # Restored on every event, saved on dev only (Issue #1099).
-    assert cache["with"]["save-if"] == "${{ github.ref == 'refs/heads/dev' }}"
-    assert cache["with"]["workspaces"] == "src/rust -> target"
-    names = [step.get("name") for step in steps]
-    assert names.index("Set up Rust") < names.index("Restore Rust build cache")
-    assert names.index("Restore Rust build cache") < names.index("Compile Rust CLI (release)")
-
-
-CLI_RELEASE_BUILDERS = (
-    "multi-runtime-rtf.yml",
-    "cli-help-extract.yml",
-    "public-base-runtime.yml",
-)
-
-
-def test_cli_release_builds_share_one_rust_cache():
-    """The three workflows build the same `cargo build --release -p
-    piper-plus-cli` on Linux. Each saved its own copy under its own key, so a
-    PR in one found nothing the others had saved; one shared-key entry
-    serves all three."""
-    found = {}
-    for name in CLI_RELEASE_BUILDERS:
-        doc = yaml.safe_load(
-            (REPO_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
-        )
-        for job in doc["jobs"].values():
-            steps = job.get("steps") or []
-            if not any(
-                "cargo build --release -p piper-plus-cli" in str(s.get("run", ""))
-                for s in steps
-            ):
-                continue
-            caches = [s for s in steps if str(s.get("uses", "")).startswith("Swatinem/rust-cache@")]
-            assert len(caches) == 1, name
-            with_ = caches[0]["with"]
-            found[name] = (with_.get("shared-key"), with_.get("workspaces"))
-            assert not any(
-                str(s.get("uses", "")).startswith("actions/cache") for s in steps
-                if "cargo" in str(s.get("with", {}).get("path", ""))
-            ), f"{name}: a second Cargo cache next to the shared one"
-    assert set(found) == set(CLI_RELEASE_BUILDERS)
-    assert set(found.values()) == {("piper-plus-cli-release", "src/rust -> target")}
+    build = next(s for s in steps if s.get("uses") == "./.github/actions/build-cli")
+    assert build["id"] == "build"
+    assert build["if"] == "matrix.runtime != 'python' && matrix.runtime != 'wasm'"
+    assert build["with"]["runtime"] == "${{ matrix.runtime }}"
+    cli = next(s for s in steps if s.get("id") == "cli")
+    assert cli["env"]["BUILT_CLI"] == "${{ steps.build.outputs.command }}"
+    for runtime in ("rust", "go", "csharp", "cpp"):
+        assert _cli_commands(workflow["jobs"]["benchmark"])[runtime] == "$BUILT_CLI"
+    runs = "\n".join(str(s.get("run", "")) for s in steps)
+    for build_command in ("cargo build", "go build", "dotnet build", "cmake --build"):
+        assert build_command not in runs, build_command
 
 
 def test_only_the_python_and_wasm_cells_install_the_project(workflow):

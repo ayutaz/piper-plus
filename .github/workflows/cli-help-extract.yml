@@ -38,6 +38,8 @@ on:
       - 'tests/scripts/test_sanitize_cli_help.py'
       - 'tests/scripts/test_cli_help_extract_workflow.py'
       - '.github/workflows/cli-help-extract.yml'
+      # Builds the rust / csharp / go / cpp CLIs.
+      - '.github/actions/build-cli/**'
   workflow_dispatch:
 
 permissions:
@@ -90,14 +92,17 @@ jobs:
               - 'docs/reference/cli-help/python-surface-allowlist.txt'
             rust:
               - *shared
+              - &build-cli '.github/actions/build-cli/**'
               - 'src/rust/piper-cli/**'
               - 'docs/reference/cli-help/rust.txt'
             csharp:
               - *shared
+              - *build-cli
               - 'src/csharp/PiperPlus.Cli/**'
               - 'docs/reference/cli-help/csharp.txt'
             go:
               - *shared
+              - *build-cli
               - 'src/go/cmd/piper-plus/**'
               - 'docs/reference/cli-help/go.txt'
             wasm:
@@ -106,6 +111,7 @@ jobs:
               - 'docs/reference/cli-help/wasm.txt'
             cpp:
               - *shared
+              - *build-cli
               - 'src/cpp/main.cpp'
               - 'docs/reference/cli-help/cpp.txt'
 
@@ -113,8 +119,8 @@ jobs:
     needs: select
     if: needs.select.outputs.runtimes != '[]'
     runs-on: ubuntu-24.04
-    # The C++ CLI is built from source (ORT / OpenJTalk are downloaded by
-    # cmake), which takes longer than the other runtimes.
+    # The C++ CLI is built from source on a cache miss (OpenJTalk is
+    # downloaded by cmake), which takes longer than the other runtimes.
     timeout-minutes: 30
     env:
       # English UI culture: a Japanese culture localized the C# headings
@@ -148,74 +154,42 @@ jobs:
           python -m piper_plus --help > /tmp/cli-help/python-raw.txt 2>&1
         shell: bash
 
-      - name: Setup Rust
-        if: matrix.runtime == 'rust'
-        uses: dtolnay/rust-toolchain@stable
-
-      # Restore everywhere, save on dev only: a PR-scoped entry is usable by
-      # that PR alone and evicted the dev caches (Issue #1099). The entry is
-      # the release build of piper-plus-cli that multi-runtime-rtf.yml and
-      # public-base-runtime.yml also build (same shared-key and workspaces);
-      # their dev pushes save it, this workflow runs on dev only weekly.
-      - name: Restore Rust build cache
-        if: matrix.runtime == 'rust'
-        uses: Swatinem/rust-cache@v2
+      # Builds the CLI, or restores the binary that this workflow,
+      # multi-runtime-rtf.yml or public-base-runtime.yml built from the same
+      # sources (./.github/actions/build-cli, saved on dev only).
+      - name: Build the runtime CLI
+        id: build
+        if: matrix.runtime != 'python' && matrix.runtime != 'wasm'
+        uses: ./.github/actions/build-cli
         with:
-          workspaces: src/rust -> target
-          shared-key: piper-plus-cli-release
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          runtime: ${{ matrix.runtime }}
 
-      - name: Build Rust + capture --help
+      - name: Capture Rust --help
         if: matrix.runtime == 'rust'
+        env:
+          CLI: ${{ steps.build.outputs.command }}
         run: |
           mkdir -p /tmp/cli-help
-          cargo build --release -p piper-plus-cli --manifest-path src/rust/Cargo.toml
-          src/rust/target/release/piper-plus-cli --help > /tmp/cli-help/rust-raw.txt 2>&1
+          $CLI --help > /tmp/cli-help/rust-raw.txt 2>&1
         shell: bash
 
-      - name: Setup .NET 10
+      - name: Capture C# --help
         if: matrix.runtime == 'csharp'
-        uses: actions/setup-dotnet@v5.4.0
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Build C# + capture --help
-        if: matrix.runtime == 'csharp'
+        env:
+          CLI: ${{ steps.build.outputs.command }}
         run: |
           mkdir -p /tmp/cli-help
-          dotnet build src/csharp/PiperPlus.Cli/PiperPlus.Cli.csproj -c Release --nologo
-          dotnet src/csharp/PiperPlus.Cli/bin/Release/net10.0/PiperPlus.Cli.dll --help \
-            > /tmp/cli-help/csharp-raw.txt 2>&1
+          $CLI --help > /tmp/cli-help/csharp-raw.txt 2>&1
         shell: bash
 
-      - name: Setup Go
+      - name: Capture Go --help
         if: matrix.runtime == 'go'
-        uses: actions/setup-go@v6.5.0
-        with:
-          go-version: 'stable'
-          # setup-go saves on every ref; go-cache saves on dev only (#1099).
-          cache: false
-
-      - name: Restore Go cache
-        if: matrix.runtime == 'go'
-        uses: ./.github/actions/go-cache
-        with:
-          mode: restore
-
-      - name: Build Go + capture --help
-        if: matrix.runtime == 'go'
+        env:
+          CLI: ${{ steps.build.outputs.command }}
         run: |
           mkdir -p /tmp/cli-help
-          cd src/go
-          go build -o /tmp/piper-plus ./cmd/piper-plus
-          /tmp/piper-plus --help > /tmp/cli-help/go-raw.txt 2>&1
+          $CLI --help > /tmp/cli-help/go-raw.txt 2>&1
         shell: bash
-
-      - name: Save Go cache (dev only)
-        if: matrix.runtime == 'go'
-        uses: ./.github/actions/go-cache
-        with:
-          mode: save
 
       - name: Setup Node
         if: matrix.runtime == 'wasm'
@@ -231,16 +205,15 @@ jobs:
           node src/wasm/openjtalk-web/bin/piper-cli.js --help > /tmp/cli-help/wasm-raw.txt 2>&1
         shell: bash
 
-      - name: Build C++ + capture --help
+      # The usage line prints argv[0], and the canonical says
+      # `./build/piper-plus`: run the CLI through a link with that path.
+      - name: Capture C++ --help
         if: matrix.runtime == 'cpp'
+        env:
+          CLI: ${{ steps.build.outputs.executable }}
         run: |
-          mkdir -p /tmp/cli-help
-          sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y build-essential cmake
-          # Only the CLI target: tests and the shared library are not needed
-          # for --help. ORT and OpenJTalk are downloaded by cmake.
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DUSE_CUDA=OFF
-          cmake --build build --target piper -j"$(nproc)"
+          mkdir -p /tmp/cli-help build
+          ln -sf "$CLI" build/piper-plus
           ./build/piper-plus --help > /tmp/cli-help/cpp-raw.txt 2>&1
         shell: bash
 

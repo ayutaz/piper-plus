@@ -1,0 +1,227 @@
+name: 'Build a runtime CLI once, reuse it across workflows'
+description: >-
+  Builds the Linux CLI of one compiled runtime (rust, go, csharp, cpp) into
+  $RUNNER_TEMP/piper-cli/<runtime>, or restores it from the Actions cache.
+  multi-runtime-rtf.yml, public-base-runtime.yml and cli-help-extract.yml used
+  to compile the same CLIs, each with its own commands, on every run. The key
+  is the toolchain version plus a hash of every file the build reads (and of
+  this file), so an entry is reused only for a byte-identical input: a run of
+  any of the three workflows, on any commit that leaves those inputs alone,
+  takes the binary in a few seconds instead of building it (15 s to 2.3
+  min on ubuntu-24.04, 2026-12). The
+  entry is saved on dev only and restored everywhere (Issue #1099,
+  docs/ci/actions-cache.md). A reused binary may carry the commit id of the
+  run that built it (Go VCS stamp, C# SourceLink), so do not read the commit
+  from it. A reusable workflow could not do this: its jobs and artifacts
+  belong to the calling run, so the three workflows would still build three
+  times.
+
+inputs:
+  runtime:
+    description: "'rust', 'go', 'csharp' or 'cpp'."
+    required: true
+
+outputs:
+  executable:
+    description: 'Absolute path of the native executable (C#: the apphost).'
+    value: ${{ steps.done.outputs.executable }}
+  command:
+    description: 'Command line that runs the CLI (C#: dotnet <dll>, as the framework-dependent build is run elsewhere).'
+    value: ${{ steps.done.outputs.command }}
+  cache-hit:
+    description: "'true' when the CLI came from the cache and was not built."
+    value: ${{ steps.restore.outputs.cache-hit }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Check the runtime
+      shell: bash
+      env:
+        RUNTIME: ${{ inputs.runtime }}
+      run: |
+        case "$RUNTIME" in
+          rust | go | csharp | cpp) ;;
+          *) echo "::error::build-cli: unknown runtime '$RUNTIME'"; exit 1 ;;
+        esac
+
+    # ---- Toolchains: the key holds their version, so they are set up even
+    # when the binary comes from the cache (the C# CLI also needs the runtime).
+
+    - name: Set up Rust
+      if: inputs.runtime == 'rust'
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Set up Go
+      if: inputs.runtime == 'go'
+      uses: actions/setup-go@v6.5.0
+      with:
+        go-version: '1.26'
+        # setup-go saves on every ref (#1099); the CLI binary is what we cache.
+        cache: false
+
+    - name: Set up .NET
+      if: inputs.runtime == 'csharp'
+      uses: actions/setup-dotnet@v5.4.0
+      with:
+        dotnet-version: '10.0.x'
+
+    # The canonical C++ version (exact-match group of the ORT version gate,
+    # scripts/check_ort_versions.py). The binary links this directory, so it
+    # is restored on a cache hit too.
+    - name: Download ONNX Runtime for C++
+      id: ort
+      if: inputs.runtime == 'cpp'
+      uses: ./.github/actions/ort-cache
+      with:
+        package: nuget
+        version: '1.20.0'
+        platform: linux-x64
+
+    - name: Compute the cache key
+      id: key
+      shell: bash
+      env:
+        RUNTIME: ${{ inputs.runtime }}
+        ORT_DIR: ${{ steps.ort.outputs.dir }}
+        # Every file the build reads. Rust also embeds the Python G2P PUA
+        # table (piper-plus-g2p/src/token_map.rs).
+        SRC_HASH: >-
+          ${{ inputs.runtime == 'rust' && hashFiles('src/rust/**', '!src/rust/target/**', 'src/python/g2p/piper_plus_g2p/data/pua.json', 'VERSION', '.github/actions/build-cli/action.yml')
+          || inputs.runtime == 'go' && hashFiles('src/go/**', 'VERSION', '.github/actions/build-cli/action.yml')
+          || inputs.runtime == 'csharp' && hashFiles('src/csharp/**', '!src/csharp/**/bin/**', '!src/csharp/**/obj/**', 'global.json', 'VERSION', '.github/actions/build-cli/action.yml')
+          || inputs.runtime == 'cpp' && hashFiles('src/cpp/**', 'CMakeLists.txt', 'cmake/**', 'VERSION', '.github/actions/build-cli/action.yml')
+          || '' }}
+      run: |
+        set -euo pipefail
+        case "$RUNTIME" in
+          rust) tool=$(rustc -vV) ;;
+          go) tool=$(go version) ;;
+          csharp) tool=$(dotnet --version) ;;
+          cpp) tool="gcc $(gcc -dumpfullversion) $(cmake --version) $(basename "$ORT_DIR")" ;;
+        esac
+        if [ -z "$SRC_HASH" ]; then
+          echo "::error::build-cli: no input files matched for $RUNTIME"
+          exit 1
+        fi
+        echo "Toolchain: $tool"
+        tool_hash=$(printf '%s' "$tool" | sha256sum | cut -c1-16)
+        echo "key=piper-cli-${RUNTIME}-${RUNNER_OS}-${RUNNER_ARCH}-${tool_hash}-${SRC_HASH}" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the CLI
+      id: restore
+      uses: actions/cache/restore@v5.1.0
+      with:
+        path: ${{ runner.temp }}/piper-cli/${{ inputs.runtime }}
+        # Exact match only: a binary of other sources is the wrong binary.
+        key: ${{ steps.key.outputs.key }}
+
+    # ---- Build (cache miss only) ----
+
+    # One entry for the release build of piper-plus-cli (shared-key: no job
+    # id in the key, so the three calling workflows read the same entry).
+    - name: Restore the Rust build cache
+      if: inputs.runtime == 'rust' && steps.restore.outputs.cache-hit != 'true'
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: src/rust -> target
+        shared-key: piper-plus-cli-release
+        save-if: ${{ github.ref == 'refs/heads/dev' }}
+
+    - name: Build the Rust CLI
+      if: inputs.runtime == 'rust' && steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        OUT: ${{ runner.temp }}/piper-cli/rust
+      run: |
+        set -euo pipefail
+        cargo build --release -p piper-plus-cli --manifest-path src/rust/Cargo.toml
+        mkdir -p "$OUT"
+        cp src/rust/target/release/piper-plus-cli "$OUT/"
+        # ort's copy-dylibs puts a dynamic ONNX Runtime next to the binary
+        # when the build links one.
+        find src/rust/target/release -maxdepth 1 -name 'libonnxruntime*.so*' \
+          -exec cp -P {} "$OUT/" \;
+
+    - name: Build the Go CLI
+      if: inputs.runtime == 'go' && steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: src/go
+      env:
+        OUT: ${{ runner.temp }}/piper-cli/go
+      run: |
+        set -euo pipefail
+        mkdir -p "$OUT"
+        go build -o "$OUT/piper-plus" ./cmd/piper-plus
+
+    - name: Build the C# CLI
+      if: inputs.runtime == 'csharp' && steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        OUT: ${{ runner.temp }}/piper-cli/csharp
+      run: |
+        set -euo pipefail
+        dotnet build src/csharp/PiperPlus.Cli/PiperPlus.Cli.csproj -c Release --nologo
+        mkdir -p "$OUT"
+        cp -a src/csharp/PiperPlus.Cli/bin/Release/net10.0/. "$OUT/"
+        # The build copies the ONNX Runtime natives of every RID (~170 MB);
+        # the host loads only this runner's.
+        case "$RUNNER_ARCH" in ARM64) rid=linux-arm64 ;; *) rid=linux-x64 ;; esac
+        find "$OUT/runtimes" -mindepth 1 -maxdepth 1 ! -name "$rid" -exec rm -rf {} +
+
+    # googletest / fmt / spdlog / pyopenjtalk-plus, fetched with retries and
+    # hash checks; CMake reads them through PIPER_DOWNLOAD_CACHE_DIR
+    # (docs/ci/actions-cache.md). Only the CLI target is built: --help and
+    # inference need neither the tests nor the shared library.
+    - name: Build the C++ CLI
+      if: inputs.runtime == 'cpp' && steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        OUT: ${{ runner.temp }}/piper-cli/cpp
+        BUILD: ${{ runner.temp }}/piper-cli-build/cpp
+        ORT_DIR: ${{ steps.ort.outputs.dir }}
+      run: |
+        set -euo pipefail
+        python3 scripts/prefetch_cmake_deps.py --best-effort "$RUNNER_TEMP/cmake-deps"
+        cmake -S . -B "$BUILD" \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DBUILD_TESTS=OFF \
+          -DUSE_CUDA=OFF \
+          -DONNXRUNTIME_DIR="$ORT_DIR" \
+          -DPIPER_DOWNLOAD_CACHE_DIR="$RUNNER_TEMP/cmake-deps"
+        cmake --build "$BUILD" --target piper -j"$(nproc)"
+        mkdir -p "$OUT"
+        cp "$BUILD/piper-plus" "$OUT/"
+
+    - name: Save the CLI (dev only)
+      if: github.ref == 'refs/heads/dev' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5.1.0
+      with:
+        path: ${{ runner.temp }}/piper-cli/${{ inputs.runtime }}
+        key: ${{ steps.restore.outputs.cache-primary-key }}
+
+    - name: Report the CLI
+      id: done
+      shell: bash
+      env:
+        RUNTIME: ${{ inputs.runtime }}
+        OUT: ${{ runner.temp }}/piper-cli/${{ inputs.runtime }}
+        ORT_DIR: ${{ steps.ort.outputs.dir }}
+      run: |
+        set -euo pipefail
+        case "$RUNTIME" in
+          rust) exe="$OUT/piper-plus-cli"; cmd="$exe" ;;
+          go) exe="$OUT/piper-plus"; cmd="$exe" ;;
+          csharp) exe="$OUT/PiperPlus.Cli"; cmd="dotnet $OUT/PiperPlus.Cli.dll" ;;
+          cpp)
+            exe="$OUT/piper-plus"; cmd="$exe"
+            # The C++ CLI loads libonnxruntime from the ort-cache directory.
+            echo "LD_LIBRARY_PATH=$ORT_DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+            ;;
+        esac
+        if [ ! -x "$exe" ]; then
+          echo "::error::build-cli: $exe is missing or not executable"
+          exit 1
+        fi
+        echo "executable=$exe" >> "$GITHUB_OUTPUT"
+        echo "command=$cmd" >> "$GITHUB_OUTPUT"

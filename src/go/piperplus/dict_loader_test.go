@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -753,5 +754,51 @@ func TestLoadDictionaries_NilLanguages(t *testing.T) {
 	}
 	if len(dd.cmuDict) != 0 {
 		t.Errorf("len(cmuDict) = %d, want 0", len(dd.cmuDict))
+	}
+}
+
+// A single-language openjtalk config has no language_id_map
+// (piper_train.preprocess does not write one), yet its phonemizer needs the
+// OpenJTalk dictionary. Without it LoadVoice failed with "OpenJTalk
+// dictionary not found" although OPENJTALK_DICTIONARY_PATH was set.
+func TestLoadDictionaries_SingleLanguageOpenJTalkFindsDictionary(t *testing.T) {
+	dictDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dictDir, "sys.dic"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENJTALK_DICTIONARY_PATH", dictDir)
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+
+	config := &VoiceConfig{
+		PhonemeType: PhonemeTypeOpenJTalk,
+		Language:    &LanguageConfig{Code: "ja"},
+	}
+	dd := loadDictionaries(t.TempDir(), dictionaryLanguages(config), logger)
+	if dd.openjtalkDictDir != dictDir {
+		t.Errorf("openjtalkDictDir = %q, want %q", dd.openjtalkDictDir, dictDir)
+	}
+}
+
+func TestDictionaryLanguages(t *testing.T) {
+	cases := []struct {
+		name   string
+		config *VoiceConfig
+		want   map[string]int64
+	}{
+		{"openjtalk", &VoiceConfig{PhonemeType: PhonemeTypeOpenJTalk}, map[string]int64{"ja": 0}},
+		{"single_language_code", &VoiceConfig{PhonemeType: PhonemeTypeText, Language: &LanguageConfig{Code: "zh"}}, map[string]int64{"zh": 0}},
+		{"espeak_defaults_to_en", &VoiceConfig{PhonemeType: PhonemeTypeEspeak}, map[string]int64{"en": 0}},
+		{"multilingual_uses_the_map", &VoiceConfig{
+			PhonemeType:   PhonemeTypeMultilingual,
+			NumLanguages:  2,
+			LanguageIDMap: map[string]int64{"ja": 0, "en": 1},
+		}, map[string]int64{"ja": 0, "en": 1}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := dictionaryLanguages(c.config); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("dictionaryLanguages() = %v, want %v", got, c.want)
+			}
+		})
 	}
 }
