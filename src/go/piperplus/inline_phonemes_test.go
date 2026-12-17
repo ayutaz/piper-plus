@@ -122,8 +122,13 @@ func TestPrepareSynthesisRequest_NoInlinePhonemesUnchanged(t *testing.T) {
 			t.Fatal(err)
 		}
 		result, _ := v.phonemizer.PhonemizeWithProsody("ka?")
-		ids := phonemize.TokensToIDs(result.Tokens, v.config.PhonemeIDMap)
-		want, _ := phonemize.PostProcessIDs(ids, result.Prosody, v.config.PhonemeIDMap, result.EOSToken)
+		var want []int64
+		if multilingual {
+			ids := phonemize.TokensToIDs(result.Tokens, v.config.PhonemeIDMap)
+			want, _ = phonemize.PostProcessIDs(ids, result.Prosody, v.config.PhonemeIDMap, result.EOSToken)
+		} else {
+			want, _ = openJTalkPhonemeIDs(result, v.config.PhonemeIDMap)
+		}
 		if !reflect.DeepEqual(req.PhonemeIDs, want) {
 			t.Errorf("multilingual=%v: PhonemeIDs = %v, want %v", multilingual, req.PhonemeIDs, want)
 		}

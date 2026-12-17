@@ -163,7 +163,7 @@ func hasInlinePhonemes(segments []phonemize.TextSegment) bool {
 	return false
 }
 
-// inlineLayout is the ID layout [[ phonemes ]] input is framed in: a
+// inlineLayout is the ID layout text and [[ phonemes ]] input is framed in: a
 // single-language OpenJTalk model takes the training layout BOS, id..., EOS
 // with no PAD (Issue #1068); others take the PostProcessIDs layout.
 func (v *Voice) inlineLayout() inlineLayout {
@@ -171,6 +171,70 @@ func (v *Voice) inlineLayout() inlineLayout {
 		return inlineLayoutOpenJTalk
 	}
 	return inlineLayoutPadded
+}
+
+// openJTalkPhonemeIDs converts the Japanese G2P result of a single-language
+// OpenJTalk model to the training layout BOS, id..., EOS with no PAD, as
+// Python PiperVoice.phonemes_to_ids does (Issue #1068). A leading "^" is
+// the frame's BOS. The utterance ends with its last token when that is a
+// sentence end marker ("$", "?", "?!", "?.", "?~") the map has; otherwise
+// "$" is added. A token missing from the map is dropped. The returned
+// prosody has one entry per returned ID.
+//
+// Kept in this package (not phonemize) so that GOWORK=off builds against the
+// released phonemize module still compile.
+func openJTalkPhonemeIDs(result *phonemize.PhonemizeResult, phonemeIDMap map[string][]int64) ([]int64, []*phonemize.ProsodyInfo) {
+	tokens, tokProsody := result.Tokens, result.Prosody
+	if len(tokProsody) != len(tokens) {
+		tokProsody = nil
+	}
+	if len(tokens) > 0 && tokens[0] == "^" {
+		tokens = tokens[1:]
+		if tokProsody != nil {
+			tokProsody = tokProsody[1:]
+		}
+	}
+
+	bosIDs := phonemeIDMap["^"]
+	ids := make([]int64, 0, len(bosIDs)+len(tokens)+1)
+	prosody := make([]*phonemize.ProsodyInfo, 0, cap(ids))
+	for _, id := range bosIDs {
+		ids = append(ids, id)
+		prosody = append(prosody, nil)
+	}
+	for i, tok := range tokens {
+		v, ok := phonemeIDMap[phonemize.RegisterToken(tok)]
+		if !ok {
+			slog.Warn("unknown phoneme token, skipping", "token", tok)
+			continue
+		}
+		var p *phonemize.ProsodyInfo
+		if tokProsody != nil {
+			p = tokProsody[i]
+		}
+		for _, id := range v {
+			ids = append(ids, id)
+			prosody = append(prosody, p)
+		}
+	}
+
+	endsWithEOS := false
+	if n := len(tokens); n > 0 {
+		last := eosMapKey(tokens[n-1])
+		for _, tok := range inlineEOSTokens {
+			if last == eosMapKey(tok) {
+				_, endsWithEOS = phonemeIDMap[last]
+				break
+			}
+		}
+	}
+	if !endsWithEOS {
+		for _, id := range phonemeIDMap["$"] {
+			ids = append(ids, id)
+			prosody = append(prosody, nil)
+		}
+	}
+	return ids, prosody
 }
 
 // prepareSynthesisRequest converts text into a SynthesisRequest ready for
@@ -217,6 +281,10 @@ func (v *Voice) prepareSynthesisRequest(text string, so SynthesisOptions) (*Synt
 	} else if v.config.IsMultilingual() {
 		// Convert tokens to IDs and post-process.
 		phonemeIDs, prosody = phonemize.PostProcessMultilingualIDs(result, v.config.PhonemeIDMap)
+	} else if v.inlineLayout() == inlineLayoutOpenJTalk {
+		// The Japanese G2P returns "^" ... EOS itself; PostProcessIDs would
+		// frame it a second time and add PAD the model was not trained with.
+		phonemeIDs, prosody = openJTalkPhonemeIDs(result, v.config.PhonemeIDMap)
 	} else {
 		ids := phonemize.TokensToIDs(result.Tokens, v.config.PhonemeIDMap)
 		phonemeIDs, prosody = phonemize.PostProcessIDs(ids, result.Prosody, v.config.PhonemeIDMap, result.EOSToken)
