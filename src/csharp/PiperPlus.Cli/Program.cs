@@ -156,10 +156,12 @@ internal static partial class Program
         { Description = "Text to synthesize (alternative to JSONL stdin input)" };
 
         // --language
-        var languageOption = new Option<string>("--language")
+        // No default value: an omitted --language is told apart from an explicit
+        // one and resolved from the config (DefaultTextLanguage, Issue #1070).
+        var languageOption = new Option<string?>("--language")
         {
-            Description = "Language for --text mode: ja, en, zh, ko, es, fr, pt, sv, or combined (e.g. ja-en-zh-ko-es-fr-pt-sv) (default: ja)",
-            DefaultValueFactory = _ => "ja",
+            Description = "Language for --text mode: ja, en, zh, ko, es, fr, pt, sv, or combined (e.g. ja-en-zh-ko-es-fr-pt-sv) " +
+                          "(default: from the config: all the languages of its language_id_map, ja when it has none)",
         };
 
         // --json-input
@@ -619,7 +621,7 @@ internal static partial class Program
                     }
                 }
 
-                string language = parseResult.GetValue(languageOption)!;
+                string language = parseResult.GetValue(languageOption) ?? DefaultTextLanguage(config);
 
                 string? outputFile = parseResult.GetValue(outputFileOption);
                 DirectoryInfo outputDir = parseResult.GetValue(outputDirOption)!;

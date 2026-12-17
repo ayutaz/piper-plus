@@ -8,12 +8,47 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
+using PiperPlus.Core.Config;
 using PiperPlus.Core.Phonemize;
 
 namespace PiperPlus.Cli;
 
 internal static partial class Program
 {
+    /// <summary>
+    /// The language --text mode reads a text in when <c>--language</c> is
+    /// omitted (Issue #1070).
+    /// <list type="bullet">
+    ///   <item>A config whose <c>language_id_map</c> has more than one
+    ///         language: all of them as a combined code, so that
+    ///         <see cref="MultilingualPhonemizer"/> reads the text and writes
+    ///         the IDs the model was trained on. <c>ja</c> comes first when the
+    ///         map has it, the others follow in ID order: the first language
+    ///         gives the language ID, which was <c>ja</c>'s before.</item>
+    ///   <item>A <c>language_id_map</c> with one language: that language.</item>
+    ///   <item>No <c>language_id_map</c> (openjtalk models) or no config
+    ///         (<c>--test-mode</c>): <c>ja</c>, the earlier default.</item>
+    /// </list>
+    /// An explicit <c>--language</c> is used as given.
+    /// </summary>
+    /// <param name="config">The model config, or <c>null</c>.</param>
+    /// <returns>A language code for <see cref="ResolveTextModePhonemizer"/>.</returns>
+    internal static string DefaultTextLanguage(PiperConfig? config)
+    {
+        if (config?.LanguageIdMap is not { Count: > 0 } map)
+        {
+            return "ja";
+        }
+
+        return string.Join(
+            '-',
+            map.OrderBy(kv => kv.Key == "ja" ? 0 : 1)
+                .ThenBy(kv => kv.Value)
+                .ThenBy(kv => kv.Key, StringComparer.Ordinal)
+                .Select(kv => kv.Key));
+    }
+
     /// <summary>
     /// Resolve an <see cref="IPhonemizer"/> for the given language in --text mode.
     /// <para>
