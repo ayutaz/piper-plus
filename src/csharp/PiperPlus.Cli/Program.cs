@@ -160,7 +160,8 @@ internal static partial class Program
         // one and resolved from the config (DefaultTextLanguage, Issue #1070).
         var languageOption = new Option<string?>("--language")
         {
-            Description = "Language for --text mode: ja, en, zh, ko, es, fr, pt, sv, or combined (e.g. ja-en-zh-ko-es-fr-pt-sv) " +
+            Description = "Language of the G2P for --text mode: ja, en, zh, ko, es, fr, pt, sv, or combined (e.g. ja-en-zh-ko-es-fr-pt-sv). " +
+                          "A multilingual or bilingual model gets the phoneme ID layout it was trained on whatever the language " +
                           "(default: from the config: all the languages of its language_id_map, ja when it has none)",
         };
 
