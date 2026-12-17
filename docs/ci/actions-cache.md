@@ -31,7 +31,7 @@ PR、tag の push、ほかのブランチでの dispatch は、復元だけを�
 | `actions/setup-go` | `cache: false` にする。`./.github/actions/go-cache` の `mode: restore` を setup-go の直後に、`mode: save` を job の最後に置く |
 | `actions/setup-node` | `cache:` は使わず、`package-manager-cache: false` にする。npm のキャッシュが要るなら `./.github/actions/npm-cache` を使う (置き方は go-cache と同じ) |
 | `actions/setup-python` / `setup-java` / `setup-dotnet` | `cache:` は使わない。要るなら `actions/cache/restore` と `actions/cache/save` で扱う |
-| `docker/build-push-action` の `cache-to` | `${{ github.ref == 'refs/heads/dev' && '<spec>' || '' }}`。`cache-from` はそのまま |
+| `docker/build-push-action` の `cache-to` | `${{ github.ref == 'refs/heads/dev' && '<spec>' \|\| '' }}`。`cache-from` はそのまま |
 | `docker/setup-qemu-action` | `cache-image: false` |
 | `aquasecurity/trivy-action` | `cache: 'false'` と `cache-dir` を指定し、DB を日付 key の restore と dev 限定の save で扱う |
 | `golangci/golangci-lint-action` | `skip-save-cache: ${{ github.ref != 'refs/heads/dev' }}` |
