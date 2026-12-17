@@ -68,10 +68,11 @@ def test_retry_downloads_stage_before_parsing_or_executing():
     assert "| sh" not in integration
 
 
-def test_nuget_helper_scope_is_unchanged():
-    """Issue #1102 excludes the shared checksum-verifying helper."""
+def test_nuget_helper_retries_and_still_verifies():
+    """The shared helper retries transient errors without dropping its checks."""
     text = (ROOT / "scripts/install_onnxruntime_nuget.sh").read_text(encoding="utf-8")
-    assert "curl --fail --silent --show-error --location \"$url\"" in text
+    assert "curl --fail --silent --show-error --location --retry 3 --retry-delay 5" in text
+    assert "--retry-all-errors" not in text  # a 404 must still fail at once
     assert "shasum -a 512 -c" in text
 
 
