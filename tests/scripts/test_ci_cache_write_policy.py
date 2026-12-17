@@ -135,13 +135,18 @@ def test_rust_cache_inventory_is_not_vacuous():
 def test_every_rust_cache_saves_only_on_dev():
     offenders = []
     for rel, job_id, _job, step in _rust_cache_steps():
-        save_if = str((step.get("with") or {}).get("save-if", "")).strip()
+        raw = (step.get("with") or {}).get("save-if", "")
+        # `save-if: false` restores another job's shared-key entry and never
+        # writes; it is stricter than dev-only. YAML reads it as a bool.
+        if raw is False:
+            continue
+        save_if = str(raw).strip()
         if not DEV_ONLY_SAVE_IF.match(save_if) or "||" in save_if:
             offenders.append(f"{rel}:{job_id}: save-if={save_if!r}")
     assert not offenders, (
         "Swatinem/rust-cache must save only on dev "
-        "(save-if: ${{ github.ref == 'refs/heads/dev' }}); PRs restore only "
-        "(Issue #1099):\n" + "\n".join(offenders)
+        "(save-if: ${{ github.ref == 'refs/heads/dev' }}) or never "
+        "(save-if: false); PRs restore only (Issue #1099):\n" + "\n".join(offenders)
     )
 
 
