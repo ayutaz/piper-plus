@@ -58,8 +58,7 @@ PR_JOBS = {
         "rust-tests.yml::tests (macos-latest)",
         "scripts-tests.yml::tests/scripts (macos-latest)",
         "swift-g2p-ci.yml::swift test (PiperPlusG2PTests, macOS)",
-        "test-japanese-tts.yml::Build for Japanese TTS tests (macos-latest) / Build on macos-latest",
-        "test-japanese-tts.yml::Test Japanese TTS on macos-latest",
+        "test-japanese-tts.yml::Build and test Japanese TTS (macos-latest) / Build on macos-latest",
     },
     "windows": {
         "ci.yml::cpp-tests / C++ Debug on windows-2022",
@@ -79,8 +78,7 @@ PR_JOBS = {
         "rust-tests.yml::tests (windows-latest)",
         "scripts-tests.yml::tests/scripts (windows-latest)",
         "swedish-lid-sync.yml::sv_function_words.json copies match Python source (windows-latest)",
-        "test-japanese-tts.yml::Build for Japanese TTS tests (windows-latest) / Build on windows-latest",
-        "test-japanese-tts.yml::Test Japanese TTS on windows-latest",
+        "test-japanese-tts.yml::Build and test Japanese TTS (windows-latest) / Build on windows-latest",
         "zh-en-loanword-sync.yml::zh_en_loanword.json copies match Python source (windows-latest)",
     },
 }
@@ -131,10 +129,8 @@ DEV_PUSH_ONLY = {
     "rust-tests.yml::piper-plus-python build (windows-latest, 3.14)",
     "rust-tests.yml::piper-plus-python build (windows-latest, 3.15)",
     "swedish-lid-sync.yml::sv_function_words.json copies match Python source (macos-latest)",
-    "test-multilingual-tts.yml::Build for multilingual tests (macos-latest) / Build on macos-latest",
-    "test-multilingual-tts.yml::Build for multilingual tests (windows-latest) / Build on windows-latest",
-    "test-multilingual-tts.yml::Test Multilingual TTS on macos-latest",
-    "test-multilingual-tts.yml::Test Multilingual TTS on windows-latest",
+    "test-multilingual-tts.yml::Build and test multilingual TTS (macos-latest) / Build on macos-latest",
+    "test-multilingual-tts.yml::Build and test multilingual TTS (windows-latest) / Build on windows-latest",
     "zh-en-loanword-sync.yml::zh_en_loanword.json copies match Python source (macos-latest)",
 }
 

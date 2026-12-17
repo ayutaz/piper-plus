@@ -119,7 +119,7 @@ upload は呼び出し側 workflow の download と突き合わせる。 期限�
 対処は docs/ci/artifact-retention.md。
 """
 examples = [
-    "build-piper.yml: ${{ steps.set-artifact-name.outputs.name }} (test-*-tts.yml / dev-build-all.yml が download)",
+    "build-piper.yml: ${{ steps.set-artifact-name.outputs.name }} (dev-build-all.yml が download。test-*-tts.yml は同じ job で E2E を回す)",
     "bundle-size-gate.yml: bundle-gate-libpiper_plus-${{ matrix.abi }}",
     "integration-tests-issue-426.yml: mb-istft-speaker-embedding-fixture",
     "release-shared-lib.yml: mb-istft-speaker-embedding-fixture",

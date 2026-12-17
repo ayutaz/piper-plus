@@ -49,7 +49,7 @@ CASES = {
             "public-base-runtime.yml::infer (cpp)",
             "go-ci.yml::docker-build (linux/arm64, arm64)",
             # C++ E2E: Go files are not a C++ build input.
-            "test-multilingual-tts.yml::Test Multilingual TTS on ubuntu-latest",
+            "test-multilingual-tts.yml::Build and test multilingual TTS (ubuntu-latest) / Build on ubuntu-latest",
             "test-arm64-tts.yml::build-and-test / Test Linux ARM64 TTS (Native)",
         },
     },
@@ -94,8 +94,8 @@ CASES = {
     "cpp-source": {
         "files": ["src/cpp/main.cpp"],
         "runs": {
-            "test-multilingual-tts.yml::Test Multilingual TTS on ubuntu-latest",
-            "test-japanese-tts.yml::Test Japanese TTS on ubuntu-latest",
+            "test-multilingual-tts.yml::Build and test multilingual TTS (ubuntu-latest) / Build on ubuntu-latest",
+            "test-japanese-tts.yml::Build and test Japanese TTS (ubuntu-latest) / Build on ubuntu-latest",
             "test-arm64-tts.yml::build-and-test / ARM64 archive on Debian bullseye (QEMU)",
             "test-arm64-tts.yml::build-and-test / ARM64 archive on Debian trixie (QEMU)",
             "parity-hub.yml::parity",

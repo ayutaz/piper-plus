@@ -50,8 +50,8 @@ WHEEL_WIN = "python-license.yml::Wheels (windows-latest, Python 3.13)"
 WHEEL_LINUX = "python-license.yml::Wheels (ubuntu-24.04, Python 3.13)"
 IOS_SMOKE = "cpp-tests.yml::iOS toolchain & PrivacyInfo smoke"
 CAPI = "cpp-tests.yml::C-API examples compile check"
-JA_MAC = "test-japanese-tts.yml::Test Japanese TTS on macos-latest"
-ML_LINUX = "test-multilingual-tts.yml::Test Multilingual TTS on ubuntu-latest"
+JA_MAC = "test-japanese-tts.yml::Build and test Japanese TTS (macos-latest) / Build on macos-latest"
+ML_LINUX = "test-multilingual-tts.yml::Build and test multilingual TTS (ubuntu-latest) / Build on ubuntu-latest"
 BUILD_ALL_LINUX = (
     "build-all-platforms.yml::Build Matrix (ubuntu-latest, Linux-x86_64, "
     "piper-plus-cpp-linux-x86_64) / Build on ubuntu-latest"
@@ -231,3 +231,49 @@ def test_python_license_asks_for_no_permission_its_callers_lack() -> None:
         s for s in doc["jobs"]["changes"]["steps"] if "dorny/paths-filter" in str(s.get("uses", ""))
     )
     assert step["with"].get("token") == ""
+
+
+def _workflow(name: str) -> dict:
+    return yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text("utf-8"))
+
+
+def test_build_piper_e2e_defaults_to_build_only() -> None:
+    """build-all-platforms.yml and dev-build-all.yml pass no `e2e` and only build."""
+    spec = ci_job_matrix._triggers(_workflow("build-piper.yml"))["workflow_call"]["inputs"]["e2e"]
+    assert spec["default"] == "none"
+    steps = _workflow("build-piper.yml")["jobs"]["build"]["steps"]
+    e2e = {s["uses"]: s["if"] for s in steps if "tts-e2e" in str(s.get("uses", ""))}
+    assert e2e == {
+        "./.github/actions/tts-e2e-japanese": "inputs.e2e == 'japanese'",
+        "./.github/actions/tts-e2e-multilingual": "inputs.e2e == 'multilingual'",
+    }
+    # The tests run after the package is uploaded, so a failed test keeps it.
+    names = [s.get("name", s.get("uses")) for s in steps]
+    assert names.index("Upload build artifact") < names.index("End-to-end test (Japanese TTS)")
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job", "e2e"),
+    [
+        ("test-japanese-tts.yml", "build", "japanese"),
+        ("test-multilingual-tts.yml", "build_and_test", "multilingual"),
+    ],
+)
+def test_tts_workflows_test_in_the_build_job(workflow: str, job: str, e2e: str) -> None:
+    jobs = _workflow(workflow)["jobs"]
+    assert jobs[job]["uses"] == "./.github/workflows/build-piper.yml"
+    assert jobs[job]["with"]["e2e"] == e2e
+    # No second job per OS waits for another runner after the build.
+    assert [j for j in jobs.values() if "matrix" in str(j.get("runs-on", ""))] == []
+
+
+@pytest.mark.parametrize("action", ["tts-e2e-japanese", "tts-e2e-multilingual"])
+def test_e2e_runs_on_the_onnx_runtime_the_package_ships(action: str) -> None:
+    """The build put ONNX Runtime in /usr/local/lib; the clean test job had none."""
+    doc = yaml.safe_load((ROOT / ".github" / "actions" / action / "action.yml").read_text("utf-8"))
+    names = [s.get("name", "") for s in doc["runs"]["steps"]]
+    remove = names.index("Remove the build's ONNX Runtime (Unix)")
+    first_test = next(i for i, n in enumerate(names) if n.startswith("Run "))
+    assert remove < first_test
+    step = doc["runs"]["steps"][remove]
+    assert "rm -f /usr/local/lib/libonnxruntime" in step["run"]

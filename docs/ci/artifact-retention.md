@@ -46,6 +46,5 @@ artifact を作る前段の job から再実行してください。保存期間
 
 この案内は、受け渡しの download を持つ次の workflow に入っています:
 `bundle-size-gate.yml`、`dev-build-all.yml`、`integration-tests-issue-426.yml`、
-`release-shared-lib.yml`、`test-japanese-tts.yml`、
-`test-multilingual-tts.yml`。ほかの workflow で `Artifact not found` が出たときも
+`release-shared-lib.yml`。ほかの workflow で `Artifact not found` が出たときも
 対処は同じです。
