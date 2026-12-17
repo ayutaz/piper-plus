@@ -242,18 +242,159 @@ def test_torch_zip_shape_rejects_unexpected_globals():
 
 
 # ---------------------------------------------------------------------------
-# CLI help: the option is not wired to the dataset yet (#1040)
+# Wiring: python -m piper_train --max-spec-length -> PiperDataset (#1040)
 # ---------------------------------------------------------------------------
 
 
-def test_cli_help_does_not_claim_utterances_are_excluded():
+def _run_main_collect_texts(monkeypatch, tmp_path, frames_by_stem, extra_args):
+    """Drive the real ``main()`` and the real ``VitsModel._load_datasets``.
+
+    Only the model body and the Trainer are stand-ins, so the path from the
+    CLI through ``VitsModel``'s hparams to ``PiperDataset`` is what is tested.
+    Returns the texts of every utterance in the train/val/test splits.
+    """
+    import sys
+
+    from pytorch_lightning.utilities.parsing import AttributeDict
+    from torch import nn
+
+    import piper_train.__main__ as train_main
+
+    dataset_dir = tmp_path / "dataset"
+    dataset_dir.mkdir()
+    _write_dataset(dataset_dir, frames_by_stem, "pt", torch.float16)
+    (dataset_dir / "config.json").write_text(
+        json.dumps(
+            {"num_symbols": 10, "num_speakers": 1, "audio": {"sample_rate": 22050}}
+        ),
+        encoding="utf-8",
+    )
+
+    loaded: dict = {}
+    real_vits = train_main.VitsModel
+
+    class DatasetOnlyVits(nn.Module):
+        add_model_specific_args = staticmethod(real_vits.add_model_specific_args)
+
+        def __init__(self, **kwargs):
+            super().__init__()
+            # The real VitsModel always has filter_length in its hparams.
+            self.hparams = AttributeDict({"filter_length": 1024, **kwargs})
+            self.model_g = nn.Linear(1, 1)
+            self.model_d = nn.Linear(1, 1)
+            real_vits._load_datasets(
+                self,
+                kwargs["validation_split"],
+                kwargs["num_test_examples"],
+                kwargs.get("max_phoneme_ids"),
+            )
+            # random_split subsets; read the utterance list, not __getitem__
+            # (that would load audio this test does not write).
+            loaded["texts"] = sorted(
+                split.dataset.utterances[i].text
+                for split in (
+                    self._train_dataset,
+                    self._val_dataset,
+                    self._test_dataset,
+                )
+                for i in split.indices
+            )
+
+    class NoopTrainer:
+        def fit(self, model, ckpt_path=None):
+            pass
+
+    monkeypatch.setattr(train_main, "VitsModel", DatasetOnlyVits)
+    monkeypatch.setattr(train_main, "WANDB_AVAILABLE", False)
+    monkeypatch.setattr(train_main, "_build_trainer", lambda *a, **k: NoopTrainer())
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "piper_train",
+            "--dataset-dir",
+            str(dataset_dir),
+            "--default_root_dir",
+            str(tmp_path / "out"),
+            "--accelerator",
+            "cpu",
+            "--devices",
+            "1",
+            "--no-wavlm",
+            "--batch-size",
+            "2",
+            "--validation-split",
+            "0",
+            "--num-test-examples",
+            "0",
+            *extra_args,
+        ],
+    )
+    train_main.main()
+    return loaded["texts"]
+
+
+_WIRING_FRAMES = {"short": 50, "at_limit": 100, "over_limit": 101, "long": 400}
+
+
+def test_cli_max_spec_length_excludes_long_utterances(monkeypatch, tmp_path):
+    texts = _run_main_collect_texts(
+        monkeypatch, tmp_path, _WIRING_FRAMES, ["--max-spec-length", "100"]
+    )
+
+    assert texts == ["at_limit", "short"]
+
+
+def test_cli_without_max_spec_length_keeps_every_utterance(monkeypatch, tmp_path):
+    """No flag means no length filter, as before the option was wired."""
+    texts = _run_main_collect_texts(monkeypatch, tmp_path, _WIRING_FRAMES, [])
+
+    assert texts == ["at_limit", "long", "over_limit", "short"]
+
+
+def test_load_datasets_logs_the_excluded_count(monkeypatch, tmp_path, caplog):
+    import logging
+
+    with caplog.at_level(logging.INFO):
+        _run_main_collect_texts(
+            monkeypatch, tmp_path, _WIRING_FRAMES, ["--max-spec-length", "100"]
+        )
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert any(
+        "Excluded 2 utterance(s)" in m and "max_spec_length=100" in m
+        for m in messages
+    ), messages
+
+
+def test_vits_model_default_max_spec_length_is_none():
+    """Callers that build VitsModel directly must not start filtering either."""
+    import inspect
+
+    from piper_train.vits.lightning import VitsModel
+
+    param = inspect.signature(VitsModel.__init__).parameters["max_spec_length"]
+    assert param.default is None
+
+
+def test_cli_max_spec_length_default_and_help():
     from piper_train.__main__ import create_parser
 
     parser = create_parser()
     (action,) = [a for a in parser._actions if "--max-spec-length" in a.option_strings]
     help_text = " ".join(action.help.split())
 
-    assert action.default == 700
-    assert "NOT applied" in help_text
-    assert "no utterance is excluded by length" in help_text
-    assert "utterances longer than this are excluded" not in help_text
+    assert action.default is None
+    assert "NOT applied" not in help_text
+    assert "exclude" in help_text.lower()
+
+
+@pytest.mark.parametrize("value", ["0", "-5"])
+def test_cli_max_spec_length_rejects_non_positive(value):
+    from piper_train.__main__ import create_parser
+
+    parser = create_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(
+            ["--dataset-dir", "d", "--batch-size", "2", "--max-spec-length", value]
+        )
