@@ -41,6 +41,37 @@ PR、tag の push、ほかのブランチでの dispatch は、復元だけを�
 止める入力がありません。key が版で決まるので、dev に entry があれば PR は書きません。
 このため、例外として扱います。
 
+## PR だけで動く workflow のキャッシュ
+
+push や schedule で dev に乗らない workflow (Android Build、C++ ABI Check、
+build-piper を呼ぶ workflow、tag で動く release 系など) では、dev 限定の save が一度も動きません。
+キャッシュを使うなら、同じ key と path の entry を dev 側で保存しておく必要があります。
+保存する側の条件は、schedule で動くか、paths の指定が無い dev の push で動くかのどちらかです。
+paths 付きの push は、何週間も動かないことがあります。7 日読まれなかった entry は消えます。
+2026-12 には、Android Build の PR が `ort-android-*` を見つけられませんでした。
+Maven Central から毎回ダウンロードし、HTTP 429 で落ちました (run 49970286146)。
+
+`test_restores_outside_dev_have_a_dev_provider` がこれを検査します。対象は、
+dev で動かない workflow にある `actions/cache/restore` と、cache 用の composite
+(`go-cache`、`npm-cache`、`ort-cache`、`fetch-campplus`) です。
+理由があって dev 側に保存する run が無いものは、`NO_DEV_PROVIDER` に理由付きで載せます。
+
+| 種類 | 扱い |
+|---|---|
+| 版で決まる外部のダウンロード物 (ONNX Runtime の Android AAR と NuGet パッケージ) | `./.github/actions/ort-cache` で読む。key と path はこの composite が決め、読む側すべてで共通にする。`.github/workflows/cache-warm.yml` が保存する。この workflow は、版を変えるファイルを触る dev の push と、週 2 回の schedule (7 日で消えるのを防ぐため) と、dispatch で動く。ダウンロードと save だけをして、build はしない。新しい版や platform を読む側に足したら、cache-warm.yml の matrix にも足す (足さないとテストが落ちる) |
+| cpp-abi-check の ccache | Actions キャッシュをやめた。ccache は job の中だけで使う。dev で build しない workflow なので、温める元が無い |
+| fuzz-smoke の cargo-fuzz の target、release-shared-lib の g2p-apple の cargo | Actions キャッシュをやめた。PR と tag でしか動かないため、保存しても使われない |
+| build-linux-armv7 の `ort-armv7` | 例外。PR では、キャッシュが無いときに検証済みの ORT armv7 asset をダウンロードする。ソースからの build を保存するのは、dev で dev-build-all を dispatch したときだけ |
+| release-shared-lib の cbindgen | 例外。restore だけ。swift-g2p-ci が dev の push で保存する。無ければ `cargo install` で入れる (約 1 分) |
+| g2p-go-publish の go-cache | 例外。Linux の entry は codeql.yml (schedule) が保存する。無いときは、module proxy からダウンロードするだけ |
+
+`Swatinem/rust-cache` の key には job id が入ります。このため、PR だけで動く job
+(integration-tests-issue-426、public-api-diff、public-base-runtime) と、
+tag や dispatch で動く release 系の job は、dev の entry を見つけられません。
+これらは保存もしないので、キャッシュは効いていません (容量も使いません)。
+`setup-uv` と `setup-gradle` の key には workflow や job が入らないので、
+同じ Python の版などであれば、PR だけで動く job も dev の entry を読めます。
+
 ## docker の build キャッシュ
 
 `docker-build.yml` では、C++ 系の image (`build-cpp-dev`、`build-cpp-inference-*`、

@@ -111,6 +111,8 @@ TARGETS: list[Path] = [
     Path(".github/workflows/_build-test-cpp.yml"),
     Path(".github/workflows/bundle-size-gate.yml"),
     Path(".github/workflows/cpp-abi-check.yml"),
+    # The shared ORT download cache it saves must match what the readers pin.
+    Path(".github/workflows/cache-warm.yml"),
     Path(".github/workflows/multi-runtime-rtf.yml"),
     Path("docker/cpp-dev/Dockerfile"),
     Path("scripts/build_ort_armv7.sh"),

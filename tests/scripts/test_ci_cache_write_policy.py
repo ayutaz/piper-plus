@@ -14,6 +14,9 @@ This module pins the fix in place:
   and pushes the dev entries every PR restores from out of the 10 GB quota;
 * restore and save use the same key, and no key names the PR, so a PR
   restores the entry dev saved;
+* a restore in a workflow that never runs on dev (Android Build, C++ ABI
+  Check, ...) has a schedule / unfiltered dev-push run that saves the same
+  entry (cache-warm.yml for pinned downloads), or a reasoned exception;
 * every third-party action is classified, so a new action that writes the
   cache on its own fails here until it is reviewed;
 * every ``Swatinem/rust-cache`` step only *saves* on ``refs/heads/dev``
@@ -542,6 +545,261 @@ def test_cache_keys_are_shared_between_pr_and_dev():
         "A key built from the ref / PR / run is never found by a PR, so dev "
         "saves it for nobody:\n" + "\n".join(offenders)
     )
+
+
+# -- Restores in workflows that never run on dev ----------------------------
+
+# Local composite actions that restore a cache, with the inputs that select
+# the entry. `mode` (go-cache / npm-cache) is "restore" on the reading side;
+# the provider must run `mode: save`. ort-cache and fetch-campplus save on
+# dev themselves, so any use on dev provides the entry.
+COMPOSITE_CACHES = {
+    "./.github/actions/go-cache": ("save", ("key-prefix", "dependency-path")),
+    "./.github/actions/npm-cache": ("save", ("dependency-path",)),
+    "./.github/actions/ort-cache": (None, ("package", "version", "platform")),
+    "./.github/actions/fetch-campplus": (None, ()),
+}
+
+# A restore in a workflow that never runs on dev, whose entry no schedule or
+# unfiltered dev push saves. Keyed by (workflow, key prefix) for
+# actions/cache/restore and (workflow, composite path) for COMPOSITE_CACHES;
+# the value says why that is fine.
+NO_DEV_PROVIDER = {
+    (
+        ".github/workflows/build-linux-armv7.yml",
+        "ort-armv7-",
+    ): (
+        "a cache miss on a PR downloads the verified first-party ORT armv7 "
+        "asset, not a source build; the source build is saved only when "
+        "dev-build-all runs on dev (workflow_dispatch)"
+    ),
+    (
+        ".github/workflows/release-shared-lib.yml",
+        "cbindgen-",
+    ): (
+        "a build, not a download (cargo install, ~1 min on a miss); "
+        "swift-g2p-ci saves the same entry on dev pushes that touch src/rust, "
+        "and this job runs on tags and on PRs touching its paths only"
+    ),
+    (
+        ".github/workflows/g2p-go-publish.yml",
+        "./.github/actions/go-cache",
+    ): (
+        "tag-only release test; codeql.yml (schedule) saves the Linux entry, "
+        "go-ci saves the macOS / Windows ones on dev pushes touching src/go, "
+        "and a miss only downloads Go modules from the module proxy"
+    ),
+}
+
+
+def _excepted(rel: str, role: str, entry: tuple[str, ...]) -> bool:
+    return any(
+        r == rel
+        and (entry[0].startswith(what) if role == "restore" else role.startswith(what))
+        for r, what in NO_DEV_PROVIDER
+    )
+
+OS_FAMILIES = (("ubuntu", "Linux"), ("macos", "macOS"), ("windows", "Windows"))
+
+
+def _triggers(data: dict[str, Any]) -> dict[str, Any]:
+    on = data.get(True, data.get("on")) or {}
+    if isinstance(on, str):
+        return {on: None}
+    if isinstance(on, list):
+        return dict.fromkeys(on)
+    return on
+
+
+def _runs_on_dev_directly(data: dict[str, Any], *, steadily: bool) -> bool:
+    """A dev push or a schedule triggers the workflow.
+
+    steadily: only a schedule or a dev push without a paths filter counts --
+    a paths-filtered push can go weeks without running, and an entry nobody
+    reads for 7 days is deleted.
+    """
+    on = _triggers(data)
+    if "schedule" in on:
+        return True
+    if "push" not in on:
+        return False
+    push = on["push"] or {}
+    if steadily and (push.get("paths") or push.get("paths-ignore")):
+        return False
+    branches = push.get("branches")
+    if branches is None:
+        return push.get("tags") is None
+    return any(b in ("dev", "*", "**") for b in branches)
+
+
+def _dev_workflows(*, steadily: bool = False) -> set[str]:
+    """Workflows that run on dev: a dev push, a schedule, or a dev caller."""
+    data = {p.relative_to(ROOT).as_posix(): _load(p) for p in _workflow_files()}
+    callers: dict[str, set[str]] = {}
+    for rel, wf in data.items():
+        for job in (wf.get("jobs") or {}).values():
+            uses = str((job or {}).get("uses", ""))
+            if uses.startswith("./.github/workflows/"):
+                callers.setdefault(uses[2:], set()).add(rel)
+    dev = {
+        rel for rel, wf in data.items() if _runs_on_dev_directly(wf, steadily=steadily)
+    }
+    changed = True
+    while changed:
+        changed = False
+        for callee, by in callers.items():
+            if callee not in dev and by & dev:
+                dev.add(callee)
+                changed = True
+    return dev
+
+
+def _matrix_combos(job: dict[str, Any]) -> list[dict[str, Any]]:
+    matrix = (job.get("strategy") or {}).get("matrix")
+    if not isinstance(matrix, dict):
+        return [{}]
+    combos: list[dict[str, Any]] = [{}]
+    for axis, values in matrix.items():
+        if axis in ("include", "exclude") or not isinstance(values, list):
+            continue
+        combos = [{**c, axis: v} for c in combos for v in values]
+    if all(not isinstance(v, list) for k, v in matrix.items() if k not in ("include", "exclude")):
+        combos = []
+    for extra in matrix.get("include") or []:
+        if not isinstance(extra, dict):
+            continue
+        hits = [
+            c for c in combos if all(c.get(k, v) == v for k, v in extra.items() if k in c)
+        ]
+        if hits and any(k in hits[0] for k in extra):
+            for c in hits:
+                c.update(extra)
+        else:
+            combos.append(dict(extra))
+    return combos or [{}]
+
+
+def _expand(value: Any, env: dict[str, Any], combo: dict[str, Any]) -> str:
+    text = str(value if value is not None else "")
+
+    def sub(match: re.Match[str]) -> str:
+        scope, name = match.group(1), match.group(2)
+        source = combo if scope == "matrix" else env
+        return str(source[name]) if name in source else match.group(0)
+
+    for _ in range(3):
+        text = re.sub(r"\$\{\{\s*(matrix|env)\.([\w-]+)\s*\}\}", sub, text)
+    return re.sub(r"\s+", " ", text.strip())
+
+
+def _os_family(job: dict[str, Any], env: dict[str, Any], combo: dict[str, Any]) -> str:
+    runs_on = _expand(job.get("runs-on", ""), env, combo).lower()
+    for prefix, family in OS_FAMILIES:
+        if runs_on.startswith(prefix):
+            return family
+    return "*"
+
+
+def _cache_entries() -> Iterator[tuple[str, str, str, tuple[str, ...], str]]:
+    """Yield (workflow, job, role, entry, os) for every concrete matrix leg.
+
+    role is "restore" or "save" for actions/cache/{restore,save} (entry =
+    key, path) and "<composite>:<restore|save>" for COMPOSITE_CACHES
+    (entry = the selecting inputs).
+    """
+    for path in _workflow_files():
+        rel = path.relative_to(ROOT).as_posix()
+        data = _load(path)
+        for job_id, job in (data.get("jobs") or {}).items():
+            if not isinstance(job, dict):
+                continue
+            env = {**(data.get("env") or {}), **(job.get("env") or {})}
+            steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
+            by_id = {s["id"]: s for s in steps if s.get("id")}
+            for combo in _matrix_combos(job):
+                os_family = _os_family(job, env, combo)
+                for step in steps:
+                    # `./head/.github/actions/x` (a checkout in a subdirectory)
+                    # is the same composite as `./.github/actions/x`.
+                    uses = re.sub(
+                        r"^\./(?:[^/]+/)*?\.github/actions/",
+                        "./.github/actions/",
+                        str(step.get("uses", "")),
+                    )
+                    with_ = _with(step)
+                    if _uses(step, CACHE_RESTORE) or _uses(step, CACHE_SAVE):
+                        key = with_.get("key")
+                        ref = re.search(
+                            r"steps\.([\w-]+)\.outputs\.cache-primary-key", str(key)
+                        )
+                        if ref and ref.group(1) in by_id:
+                            key = _with(by_id[ref.group(1)]).get("key")
+                        role = "restore" if _uses(step, CACHE_RESTORE) else "save"
+                        entry = (_expand(key, env, combo), _expand(with_.get("path"), env, combo))
+                        yield rel, job_id, role, entry, os_family
+                    elif uses in COMPOSITE_CACHES:
+                        save_mode, fields = COMPOSITE_CACHES[uses]
+                        mode = str(with_.get("mode", ""))
+                        role = f"{uses}:" + (
+                            "save" if save_mode is None or mode == save_mode else "restore"
+                        )
+                        entry = tuple(_expand(with_.get(f, ""), env, combo) for f in fields)
+                        yield rel, job_id, role, entry, os_family
+                        if save_mode is None:
+                            yield rel, job_id, f"{uses}:restore", entry, os_family
+
+
+def test_restores_outside_dev_have_a_dev_provider():
+    dev = _dev_workflows()
+    # The provider must run steadily (schedule / unfiltered dev push): the
+    # paths-filtered kotlin-g2p-ci push left ort-android-* unsaved for long
+    # enough that Android Build PRs downloaded it and hit Maven HTTP 429.
+    steady = _dev_workflows(steadily=True)
+    entries = list(_cache_entries())
+    provided = {
+        (role.replace("save", "restore"), entry, os_family)
+        for rel, _job, role, entry, os_family in entries
+        if rel in steady and role.endswith("save")
+    }
+    checked = 0
+    offenders = []
+    for rel, job_id, role, entry, os_family in entries:
+        if rel in dev or not role.endswith("restore"):
+            continue
+        checked += 1
+        if any(
+            (role, entry, family) in provided for family in {os_family, "*"}
+        ) or (os_family == "*" and any(p[:2] == (role, entry) for p in provided)):
+            continue
+        if _excepted(rel, role, entry):
+            continue
+        offenders.append(f"{rel}:{job_id}: {role} {entry} ({os_family})")
+    # android-build / cpp-abi-check / build-piper / release-* restore only.
+    assert checked >= 5
+    assert not offenders, (
+        "These workflows never run on dev, so a dev-only save in them never "
+        "runs; unless a schedule or every dev push saves the same entry, a PR "
+        "finds none (it downloads again and hits registry "
+        "rate limits, e.g. Maven Central HTTP 429). Have a dev push or schedule "
+        "run save the same key and path (.github/workflows/cache-warm.yml for "
+        "version-pinned downloads), or list it in NO_DEV_PROVIDER with the "
+        "reason:\n" + "\n".join(sorted(set(offenders)))
+    )
+
+
+def test_no_dev_provider_exceptions_are_live():
+    entries = list(_cache_entries())
+    stale = [
+        key
+        for key in NO_DEV_PROVIDER
+        if not any(
+            rel == key[0]
+            and role.endswith("restore")
+            and (entry[0].startswith(key[1]) if role == "restore" else role.startswith(key[1]))
+            for rel, _job, role, entry, _os in entries
+        )
+    ]
+    assert not stale, f"NO_DEV_PROVIDER entries match no restore: {stale}"
 
 
 @pytest.mark.parametrize(

@@ -9,6 +9,7 @@ on:
     workflows:
       - 'Action SHA Drift Detector'
       - 'Audio MOS Proxy'
+      - 'Cache Warm'
       - 'CI Observability Snapshot'
       - 'CI'
       - 'clang-tidy'

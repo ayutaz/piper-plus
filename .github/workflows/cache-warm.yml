@@ -1,0 +1,96 @@
+name: Cache Warm
+
+# Saves the version-pinned downloads that pull-request-only workflows restore
+# (Issue #1099). Actions caches are saved on dev only, and Android Build,
+# C++ ABI Check, release-kotlin-g2p and the build-piper callers never run on
+# dev, so their own dev-only saves never run. Without a dev entry every PR
+# downloads ONNX Runtime again, and Maven Central answers bursts with HTTP 429
+# (run 49970286146: six 429s, then exit 22).
+#
+# This workflow only downloads and saves; it builds nothing. The key and path
+# come from ./.github/actions/ort-cache, the same composite the readers use,
+# and tests/scripts/test_ci_cache_write_policy.py fails when a reader's
+# (package, version, platform) is missing here.
+#
+# Triggers: a dev push that changes a pin (the readers' workflows, the
+# composite or the download scripts) saves the new entry at once; the schedule
+# reads every entry twice a week, because an entry nobody reads for 7 days is
+# deleted and a weekly run could land just after that.
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - '.github/workflows/cache-warm.yml'
+      - '.github/actions/ort-cache/**'
+      - 'scripts/download_ort_android.sh'
+      - 'scripts/install_onnxruntime_nuget.sh'
+      - '.github/workflows/android-build.yml'
+      - '.github/workflows/build-piper.yml'
+      - '.github/workflows/cpp-abi-check.yml'
+      - '.github/workflows/kotlin-g2p-ci.yml'
+      - '.github/workflows/release-kotlin-g2p.yml'
+  schedule:
+    - cron: '41 2 * * 1,4'  # Monday and Thursday 02:41 UTC.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Keep in step with android-build.yml / kotlin-g2p-ci.yml /
+  # release-kotlin-g2p.yml (ONNXRUNTIME_VERSION) and the literal versions in
+  # build-piper.yml / cpp-abi-check.yml.
+  ONNXRUNTIME_VERSION: "1.20.0"
+
+jobs:
+  ort-android:
+    name: ORT Android ${{ matrix.abi }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86_64]
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/ort-cache
+            scripts
+      - uses: ./.github/actions/ort-cache
+        with:
+          package: android
+          version: ${{ env.ONNXRUNTIME_VERSION }}
+          platform: ${{ matrix.abi }}
+
+  ort-nuget:
+    name: ORT NuGet ${{ matrix.rid }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            rid: linux-x64
+          # build-piper.yml on macOS (Apple Silicon only).
+          - os: macos-latest
+            rid: osx-arm64
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/ort-cache
+            scripts
+      - uses: ./.github/actions/ort-cache
+        with:
+          package: nuget
+          version: ${{ env.ONNXRUNTIME_VERSION }}
+          platform: ${{ matrix.rid }}

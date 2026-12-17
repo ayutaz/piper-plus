@@ -55,38 +55,17 @@ jobs:
           sdkmanager "ndk;${{ env.ANDROID_NDK_VERSION }}"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.ANDROID_NDK_VERSION }}" >> "$GITHUB_ENV"
 
-      # Same key and path as kotlin-g2p-ci.yml build-native, which saves it on
-      # dev; this PR-only workflow restores it and never writes (Issue #1099).
-      - name: Restore ONNX Runtime Android
-        id: cache-ort-android
-        uses: actions/cache/restore@v5.1.0
+      # Shared with kotlin-g2p-ci / release-kotlin-g2p and saved by
+      # cache-warm.yml on dev: this PR-only workflow never saves, so the
+      # entry must come from dev (Issue #1099). Downloads through
+      # download_ort_android.sh (backoff + pinned fallback) on a miss.
+      - name: ONNX Runtime Android
+        uses: ./.github/actions/ort-cache
         with:
-          path: ort-android/
-          key: ort-android-${{ env.ONNXRUNTIME_VERSION }}-${{ matrix.abi }}
-
-      - name: Download ONNX Runtime Android
-        if: steps.cache-ort-android.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p ort-android
-          # Download AAR and extract JNI library for target ABI
-          curl --fail --show-error --location --retry 5 --retry-delay 2 --retry-all-errors \
-            "https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${{ env.ONNXRUNTIME_VERSION }}/onnxruntime-android-${{ env.ONNXRUNTIME_VERSION }}.aar" \
-            -o /tmp/ort.aar
-          cd ort-android
-          unzip -o /tmp/ort.aar "jni/${{ matrix.abi }}/*" -d .
-          mkdir -p lib include
-          cp jni/${{ matrix.abi }}/libonnxruntime.so lib/
-
-          # Download headers separately from the matching official NuGet package.
-          bash ../scripts/install_onnxruntime_nuget.sh "${{ env.ONNXRUNTIME_VERSION }}" linux-x64 /tmp/ort-headers
-          cp -R /tmp/ort-headers/include/. include/
-
-      - name: Save ONNX Runtime Android (dev only)
-        if: github.ref == 'refs/heads/dev' && steps.cache-ort-android.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5.1.0
-        with:
-          path: ort-android/
-          key: ${{ steps.cache-ort-android.outputs.cache-primary-key }}
+          package: android
+          version: ${{ env.ONNXRUNTIME_VERSION }}
+          platform: ${{ matrix.abi }}
+          dest: ort-android
 
       - name: Configure CMake
         run: |
