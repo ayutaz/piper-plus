@@ -147,7 +147,11 @@ def test_tool_versions_are_pinned(workflow):
     lock = (REPO_ROOT / "uv.lock").read_text(encoding="utf-8")
     locked = re.search(r'name = "mutmut"\nversion = "([^"]+)"', lock)[1]
     assert f"'mutmut=={locked}'" in _run(jobs["python"])
-    assert re.search(r"cargo install --locked cargo-mutants@\d+\.\d+\.\d+", _run(jobs["rust"]))
+    assert any(
+        step.get("uses", "").startswith("taiki-e/install-action@")
+        and re.fullmatch(r"cargo-mutants@\d+\.\d+\.\d+", step.get("with", {}).get("tool", ""))
+        for step in jobs["rust"]["steps"]
+    )
     assert re.search(r"dotnet-stryker --version \d+\.\d+\.\d+", _run(jobs["csharp"]))
 
 

@@ -69,7 +69,11 @@ jobs:
           restore-keys: wasm-cargo-
 
       - name: Install wasm-pack
-        run: cargo install wasm-pack --locked
+        # A prebuilt binary at the pin build-wasm-reusable.yml and rust-tests.yml
+        # use (cargo install built it from source, ~5 min).
+        uses: taiki-e/install-action@v2.91.1
+        with:
+          tool: wasm-pack@0.15.0
 
       - name: Build WASM
         working-directory: src/rust/piper-wasm

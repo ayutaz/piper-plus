@@ -156,7 +156,10 @@ jobs:
         run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y libasound2-dev
 
       - name: Install cargo-mutants
-        run: cargo install --locked cargo-mutants@27.1.0
+        # A prebuilt binary (cargo install built it from source, ~3 min).
+        uses: taiki-e/install-action@v2.91.1
+        with:
+          tool: cargo-mutants@27.1.0
 
       - name: Run cargo-mutants
         working-directory: src/rust
