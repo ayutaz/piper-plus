@@ -2,7 +2,10 @@
 
 import array
 import copy
+import hashlib
+import io
 import json
+import urllib.error
 import wave
 
 import pytest
@@ -165,3 +168,94 @@ def test_cli_reads_the_selected_runtimes_as_json(tmp_path, monkeypatch):
     )
     runtime.main()
     assert set(json.loads(output.read_text(encoding="utf-8"))["runtimes"]) == {"go"}
+
+
+# -- download(): retries with exponential backoff -----------------------------
+
+
+class _Response:
+    def __init__(self, body):
+        self._body = io.BytesIO(body)
+
+    def read(self, size=-1):
+        return self._body.read(size)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _fake_urlopen(monkeypatch, outcomes):
+    """Each call pops one outcome: bytes are served, an exception is raised."""
+    calls = []
+
+    def urlopen(url, timeout):
+        calls.append((url, timeout))
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return _Response(outcome)
+
+    monkeypatch.setattr(runtime.urllib.request, "urlopen", urlopen)
+    return calls
+
+
+def _http_error(code):
+    return urllib.error.HTTPError("https://hf.example/x", code, "err", {}, None)
+
+
+def test_download_retries_transient_errors_with_backoff(tmp_path, monkeypatch):
+    body = b"pinned bytes"
+    calls = _fake_urlopen(
+        monkeypatch,
+        [urllib.error.URLError("reset"), _http_error(503), TimeoutError(), body],
+    )
+    sleeps = []
+    target = tmp_path / "base.onnx"
+    runtime.download(
+        "https://hf.example/x",
+        target,
+        hashlib.sha256(body).hexdigest(),
+        sleep=sleeps.append,
+    )
+    assert target.read_bytes() == body
+    assert len(calls) == 4 and all(timeout == 120 for _, timeout in calls)
+    assert sleeps == [5, 10, 20]
+    assert not (tmp_path / "base.onnx.part").exists()
+
+
+def test_download_does_not_retry_a_missing_file(tmp_path, monkeypatch):
+    calls = _fake_urlopen(monkeypatch, [_http_error(404)])
+    sleeps = []
+    with pytest.raises(RuntimeError, match="HTTP 404") as raised:
+        runtime.download(
+            "https://hf.example/x", tmp_path / "f", "0" * 64, sleep=sleeps.append
+        )
+    assert isinstance(raised.value.__cause__, urllib.error.HTTPError)
+    assert len(calls) == 1 and sleeps == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_download_gives_up_after_the_last_attempt(tmp_path, monkeypatch):
+    calls = _fake_urlopen(monkeypatch, [_http_error(429)] * 4)
+    sleeps = []
+    with pytest.raises(RuntimeError, match="after 4 attempt"):
+        runtime.download(
+            "https://hf.example/x", tmp_path / "f", "0" * 64, sleep=sleeps.append
+        )
+    assert len(calls) == runtime.DOWNLOAD_ATTEMPTS == 4
+    assert sleeps == [5, 10, 20]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_download_does_not_retry_a_hash_mismatch(tmp_path, monkeypatch):
+    calls = _fake_urlopen(monkeypatch, [b"other bytes", b"other bytes"])
+    sleeps = []
+    with pytest.raises(ValueError, match="Downloaded hash mismatch: f"):
+        runtime.download(
+            "https://hf.example/x", tmp_path / "f", "0" * 64, sleep=sleeps.append
+        )
+    assert len(calls) == 1 and sleeps == []
+    assert list(tmp_path.iterdir()) == []
