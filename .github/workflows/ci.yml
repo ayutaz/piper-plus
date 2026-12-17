@@ -93,6 +93,9 @@ jobs:
               - 'tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl'
               - 'tests/fixtures/preprocess/legacy_paths_golden.json'
               - 'tests/fixtures/cli/phoneme_silence_args.json'
+              # [[ ]] notation / --raw-phonemes rules read by
+              # test_inline_phoneme_contract (#1087).
+              - 'tests/fixtures/phoneme_input/inline_cases.json'
               - 'test/fixtures/speaker_encoder_golden.json'
               - 'test/models/**'
               - 'test/model_resolution_vectors.json'

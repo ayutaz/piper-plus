@@ -245,7 +245,7 @@ B (FT) は A から `--devices 1`、`--base_lr 2e-5` (1/10 で catastrophic forg
 | iOS / macOS Swift G2P (SPM) | `PiperPlusG2P` (Swift product, 別 xcframework `-apple-`) | 2.1.0 | XCTest (CI) + `examples/swift-g2p/HelloG2P` CLI | `Sources/PiperPlusG2P/`, `tests/PiperPlusG2PTests/`, `examples/swift-g2p/`, `Package.swift` (Issue #387) |
 | 独立 G2P | `piper-plus-g2p` (Py/Rust)、`@piper-plus/g2p` (npm)、`src/go/phonemize` (Go)、`io.github.ayutaz:piper-plus-g2p-android` (Kotlin) | Py 0.4.0 / Rust 0.5.4 (workspace 共通) / npm 0.5.0 / Go 0.4.0 / Kotlin 1.1.0 | — | `src/{python/g2p,rust/piper-plus-g2p,wasm/g2p,go/phonemize}/`、`android/piper-plus-g2p/` |
 
-**主な追加機能 (ソースブランチの対応):** モデル名自動解決 (`--model tsukuyomi` でエイリアス + 自動 DL)、カスタム辞書 (JSON v1/v2 / TSV)、`[[ phoneme ]]` インライン音素記法 (C#/Python)、`--sentence-silence` / `--phoneme-silence` 制御、`--list-models` 言語フィルタ。`base` / `zero-shot-base-zs-v1` alias は Python 2.0.2 に収録され、旧 2.0.0 / 2.0.1 にはないため、公開 package の catalog は [`docs/guides/development/pretrained-models.md`](docs/guides/development/pretrained-models.md) を確認する。
+**主な追加機能 (ソースブランチの対応):** モデル名自動解決 (`--model tsukuyomi` でエイリアス + 自動 DL)、カスタム辞書 (JSON v1/v2 / TSV)、`[[ phoneme ]]` インライン音素記法 (C++/C#/Go/Python、Rust/WASM は未対応)、`--sentence-silence` / `--phoneme-silence` 制御、`--list-models` 言語フィルタ。`base` / `zero-shot-base-zs-v1` alias は Python 2.0.2 に収録され、旧 2.0.0 / 2.0.1 にはないため、公開 package の catalog は [`docs/guides/development/pretrained-models.md`](docs/guides/development/pretrained-models.md) を確認する。
 
 ### サーバー / Docker / 統合
 

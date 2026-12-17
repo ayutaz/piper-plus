@@ -16,7 +16,7 @@
 - **英語 TTS** — [g2p-en](https://github.com/Kyubyong/g2p) 2.1.0由来のコードを同梱したG2P（Apache-2.0、一部MIT）、espeak-ng 不要
 - **マルチスピーカー** — ベースモデル571話者、言語グループ均等サンプリング
 - **カスタム辞書** — 200+技術用語の発音辞書内蔵
-- **音素入力** — `[[ phonemes ]]` 記法による直接指定
+- **音素入力** — `[[ phonemes ]]` 記法による直接指定（`PiperVoice.phonemize` / `synthesize` / CLI / HTTP サーバー。v2.0.2 までの公開版には未収録）— [ガイド](https://github.com/ayutaz/piper-plus/blob/dev/docs/features/phoneme-input.md)
 - **クロスプラットフォーム** — Linux (x86_64/ARM64)、macOS (Apple Silicon)、Windows (x64)
 
 ## インストール

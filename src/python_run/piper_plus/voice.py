@@ -23,6 +23,12 @@ except ImportError as exc:
 
 from .config import PhonemeType, PiperConfig
 from .const import BOS, EOS, PAD
+from .inline_phonemes import (
+    assemble_inline_phonemes,
+    has_inline_phonemes,
+    merge_split_inline_phonemes,
+    parse_inline_phonemes,
+)
 from .phonemize.token_mapper import FIXED_PUA_MAPPING
 from .text_sanitize import strip_control_chars
 from .timing import (
@@ -841,6 +847,63 @@ class PiperVoice:
     def _phonemize_one_factory(self, language_id: int | None = None):
         """Return a callable that phonemizes a single sentence.
 
+        The G2P of :meth:`_text_phonemize_one_factory`, plus the
+        ``[[ phonemes ]]`` inline notation (Issue #1087): a sentence with a
+        ``[[ ]]`` block is phonemized segment by segment
+        (:meth:`_phonemize_inline`); any other sentence goes to the G2P as is.
+        """
+        phonemize_text = self._text_phonemize_one_factory(language_id)
+
+        def _phonemize_one(sentence: str, language_hint: str | None = None):
+            if not has_inline_phonemes(sentence):
+                if language_hint is None:
+                    return phonemize_text(sentence)
+                return phonemize_text(sentence, language_hint=language_hint)
+            return self._phonemize_inline(sentence, phonemize_text, language_hint)
+
+        return _phonemize_one
+
+    def _phonemize_inline(
+        self,
+        sentence: str,
+        phonemize_text,
+        language_hint: str | None = None,
+    ) -> list[str]:
+        """Phonemes of one sentence with ``[[ phonemes ]]`` blocks.
+
+        Text segments go through ``phonemize_text``; a block's phonemes are
+        read with :func:`~piper_plus.inline_phonemes.resolve_inline_phonemes`.
+        The result has the shape the G2P returns, so :meth:`phonemes_to_ids`
+        frames it in the model's layout: openjtalk ``["^", ..., EOS]`` (a
+        block ending with ``$``, ``?`` or a question marker ends the
+        sentence with it), multilingual / bilingual a
+        :class:`~piper_plus.phonemize.multilingual.SentencePhonemes` with
+        its ``eos``. The EOS is that of the last text segment when the
+        sentence ends with text, otherwise ``$``.
+        """
+        openjtalk = self.config.phoneme_type == PhonemeType.OPENJTALK
+        body, eos = assemble_inline_phonemes(
+            parse_inline_phonemes(sentence),
+            lambda text: (
+                phonemize_text(text)
+                if language_hint is None
+                else phonemize_text(text, language_hint=language_hint)
+            ),
+            self.config.phoneme_id_map,
+            end_markers=_JA_SENTENCE_END_MARKERS if openjtalk else frozenset({EOS}),
+            marker_ends_utterance=openjtalk,
+        )
+        if openjtalk:
+            return [BOS, *body] + ([eos] if eos is not None else [])
+        try:
+            from .phonemize.multilingual import SentencePhonemes
+        except ImportError:
+            return body
+        return SentencePhonemes(body, eos=eos or EOS)
+
+    def _text_phonemize_one_factory(self, language_id: int | None = None):
+        """Return the G2P of a single sentence of plain text.
+
         Selecting the per-language backend once (here) lets both the
         list-returning :meth:`phonemize` (Phase 1) and the streaming
         pipeline in :meth:`synthesize_stream_raw` (Phase 2) submit each
@@ -936,6 +999,7 @@ class PiperVoice:
         """
         text = strip_control_chars(text)
         sentences = self._split_sentences(text)
+        sentences = merge_split_inline_phonemes(text, sentences)
         sentences = _merge_japanese_compound_markers(
             self.config, text, sentences, language_id
         )
@@ -1170,6 +1234,7 @@ class PiperVoice:
         # ``G2P_first + ORT_first`` (Phase 2) — useful for streaming clients
         # that play audio as it arrives.
         sentences = self._split_sentences(text)
+        sentences = merge_split_inline_phonemes(text, sentences)
         sentences = _merge_japanese_compound_markers(
             self.config, text, sentences, language_id
         )
