@@ -110,10 +110,12 @@ PR やほかの ref では、古い run をこれまでどおりキャンセル�
   されないと、PR が毎回ダウンロードと build をやり直し、レジストリの rate limit にも当たります
   ([actions-cache.md](actions-cache.md))。
 
-キャッシュを保存するのに dev の run をキャンセルする workflow が、ほかにもあります
-(`python-tests`、`rust-tests`、`go-ci`、`csharp-ci` など)。この変更の範囲外なので、
-`tests/scripts/test_dev_push_triggers.py` の `STILL_CANCELLING` に載せています。直したら一覧から
-外してください。
+キャッシュを保存する残りの workflow (`python-tests`、`rust-tests`、`go-ci`、`csharp-ci`、`lint-gates`、
+`pre-commit`、`sbom`、`trivy-container-scan`、`wasm-build` など 19 本) も、あとから同じ形にしました。
+`deploy-webassembly-demo` は PR では起動せず、run はすべて dev のもの (push、`workflow_run`、
+`workflow_dispatch`) なので、`cancel-in-progress: false` にしています。GitHub の Pages 用の雛形と
+同じで、動いている deploy を最後まで終わらせ、待っている最新の run がそのあとに続きます。
+例外の一覧 (`STILL_CANCELLING`) はありません。
 
 ## 検査
 
@@ -125,7 +127,7 @@ PR やほかの ref では、古い run をこれまでどおりキャンセル�
 - `ci.yml` と `codeql.yml` の dev の push の paths が、job の `if:` が読む filter の全ファイルを含む。
 - docs だけの push は `EVERY_DEV_PUSH` の workflow しか起動しない。
 - キャッシュを保存する workflow (自分か、呼び出す reusable workflow で保存するもの) が、dev の push
-  で `cancel-in-progress` を false にする。以前からの例外は `STILL_CANCELLING` に載せる。
+  で `cancel-in-progress` を false にする。例外は認めない。
 
 PR と同じ paths を push にも書くとき、YAML のアンカーは使わず、一覧をそのまま並べます。ほかの
 workflow (`python-tests.yml` など) と同じ書き方で、上の検査がずれを見つけます。

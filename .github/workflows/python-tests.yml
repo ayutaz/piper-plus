@@ -143,7 +143,7 @@ on:
       - 'docs/spec/swedish-lid-mirrors.toml'
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 jobs:
   test:

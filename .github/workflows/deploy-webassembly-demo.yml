@@ -34,7 +34,10 @@ permissions:
 
 concurrency:
   group: "pages"
-  cancel-in-progress: true
+  # Every run is a dev (or default-branch) run, and each one saves the cargo
+  # cache at the end; let a running deployment finish and the newest queued
+  # one follow it (GitHub's Pages starter workflow does the same).
+  cancel-in-progress: false
 
 jobs:
   build:

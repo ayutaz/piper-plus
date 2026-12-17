@@ -60,7 +60,7 @@ permissions:
 # don't burn CI minutes / emulator slots on stale work.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 env:
   ANDROID_NDK_VERSION: "26.1.10909125"
