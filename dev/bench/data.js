@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797493937320,
+  "lastUpdate": 1797494738195,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -3072,6 +3072,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 225.8,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "960758dff8e10d9be348fa10085286bf85dfda70",
+          "message": "fix(python): default sentence_silence to 0.2 s like the other runtimes (#1277)\n\nPython's CLI, HTTP server, InferenceConfig and PiperVoice methods now share DEFAULT_SENTENCE_SILENCE = 0.2, and cli-flag-contract.toml pins every runtime's default so the check_cli_flag_parity gate catches future drift (#1074).",
+          "timestamp": "2026-12-17T03:01:55-05:00",
+          "tree_id": "e55149c828cd673c759c5819253526c3b67b5e32",
+          "url": "https://github.com/ayutaz/piper-plus/commit/960758dff8e10d9be348fa10085286bf85dfda70"
+        },
+        "date": 1797494735040,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0736,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 18.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 20.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 401.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 225.6,
             "unit": "MB"
           },
           {
