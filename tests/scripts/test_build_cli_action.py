@@ -8,8 +8,10 @@ builds and (on dev) saves it, so the key must cover every input of the build.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -115,6 +117,9 @@ def test_the_key_holds_the_toolchain_version(steps):
     assert 'printf \'%s\\n%s\' "$tool" "$build_env" | sha256sum' in run
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="build-cli runs on Linux runners only (bash, env, grep)"
+)
 def test_the_key_leaves_out_secrets_in_the_build_environment(steps):
     """The build environment is printed to the log and hashed into the key, so
     a registry token or API key a caller sets (CARGO_REGISTRY_TOKEN,
@@ -123,7 +128,7 @@ def test_the_key_leaves_out_secrets_in_the_build_environment(steps):
     line = next(x.strip() for x in run.splitlines() if x.strip().startswith("build_env=$("))
     script = line + '\nprintf "%s\\n" "$build_env"\n'
     env = {
-        "PATH": "/usr/bin:/bin",
+        "PATH": os.environ["PATH"],
         "RUSTFLAGS": "-C target-cpu=x86-64-v2",
         "CARGO_INCREMENTAL": "0",
         "CARGO_REGISTRY_TOKEN": "cio-secret",
