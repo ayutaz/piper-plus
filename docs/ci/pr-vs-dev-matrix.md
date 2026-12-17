@@ -84,8 +84,8 @@ Linux の job (PR が変えたファイルで決まる):
 | `multi-runtime-rtf.yml` | 変わったランタイムの benchmark (共通ファイルなら 6 つ) | 6 つ | `aggregate` は回ったランタイムの計測だけを要求する |
 | `public-base-runtime.yml` (PR だけだった) | 変わったランタイムの推論 (共通ファイルなら 6 つ) | 6 つ (push を新設) | `summarize --runtimes` が回ったランタイムの証拠だけを要求する |
 | `codeql.yml` | 変わった言語の解析 | 変わった言語 (以前と同じ)、schedule は全部 | 以前も変わっていない言語は step を飛ばしていた。runner を取らなくなっただけ |
-| `security-audit.yml` | 依存のファイルが変わった ecosystem の監査 (共通ファイルなら全部) | 依存のファイルが変わったときに全部、毎日の schedule も全部 | `pip-audit` などは変わっていない lockfile を見ても結果が同じ |
-| `docker-build.yml` | 変わった系統の image (Python 系 / C++ 系)、共通ファイルなら両方 | 全部 | distroless の試験 build 4 つは毎回回す (下記) |
+| `security-audit.yml` | 依存のファイルが変わった ecosystem の監査 (共通ファイルなら全部) | 依存のファイルが変わったときに全部、毎日の schedule も全部 | `pip-audit` などは変わっていない lockfile を見ても結果が同じ。`trivy-docker` は全 event で Dockerfile の config scan だけを回し、image の build と scan は schedule と手動実行だけ (下記) |
+| `docker-build.yml` | 変わった系統の image (Python 系 / C++ 系)、共通ファイルなら両方。どれも amd64 だけで、push も provenance / SBOM の attestation もしない。distroless の試験 image も変わった系統だけ amd64 で build し、smoke test を回す | 全部。arm64 も (wyoming / webui / python-inference の CPU 版は QEMU、cpp-inference と distroless の試験 image は native の `ubuntu-24.04-arm`) | PR は Dockerfile が build できることを amd64 で見る。arm64 と attestation は dev の push と release で作る (下記) |
 | `parity-hub.yml` | 1 job (10 の検査を step で順に回す、失敗しても続ける) | 同じ | 検査の中身は変えていない |
 | `sync-gates.yml` | 変わった gate の step だけ (loanword / swedish / dictionary / pua / timing。`filter` step の一覧は統合前の各 workflow の paths と同じ) | 全部の gate (schedule と dispatch も) | 統合前は 5 本の workflow (15 job) だった。失敗しても後の gate を続ける。各ランタイムの PUA 表のテストは、そのランタイムの workflow (g2p-python-ci / python-tests / g2p-rust-ci / go-ci / g2p-wasm-ci) が pua.json と自分のソースで回すので、重複していた分は外した |
 
@@ -94,8 +94,6 @@ Linux の job (PR が変えたファイルで決まる):
 - `test-japanese-tts.yml` の OS: `build-piper.yml` の build と合成の E2E を macOS / Windows で
   回す代表として残す (C++ の build に入るファイルが変わった PR で回る)。`build-all-platforms.yml` と `test-multilingual-tts.yml` の macOS /
   Windows を PR から外せるのは、この workflow と `ci.yml` の `cpp-tests` が残るため。
-- `docker-build.yml` の `build-distroless-trials`: object の一覧を event で切り替えるには一覧を
-  式の中に移す必要があり、`test_docker_workflow_paths.py` が Dockerfile を見つけられなくなるため。
 - `ci.yml` の `wasm-onnx-contract` と `release-contract`: `ci-required` が `--always-run` で毎回の
   実行を求める。
 - `runtime-parity-deep.yml` の 6 つの dump、`cli-help-extract.yml`: ランタイムどうしを比べるので、
@@ -247,3 +245,32 @@ PR の macOS 22 のうち 5 は Release Shared Library で、リリースのフ�
 required check への影響はありません。`ci-required` は job 単位の結果 (`needs`) を見るので、
 matrix の要素が減っても判定は変わりません。`required-gate/all-workflows` は workflow 単位で、
 workflow 名を変えていません。
+
+## Docker の build の重複を減らす
+
+同じ Dockerfile を複数の workflow が PR ごとに build していたので、distroless の試験 image は PR と dev の push で
+build する場所を 1 つにした (`tests/scripts/test_docker_pr_amd64_only.py` が検査する)。
+
+- distroless の試験 image (`docker/*/Dockerfile*.distroless`) は `docker-build.yml` の
+  `build-distroless-trials` だけが build する。`docker-distroless-trial.yml` と
+  `python-inference-distroless-trial.yml` は、試験 image に加えて正規の image をもう一度 build して
+  サイズを比べていたので削除し、smoke test をこの job に移した。サイズは job summary に出す
+  (正規の image との比較は、公開済みの `:dev` の image と比べる)。
+  `matrix.target` は Dockerfile を `test_docker_workflow_paths.py` が読めるように一覧のまま書き、
+  architecture の axis (`arch`) だけを event で切り替える。
+- `trivy-container-scan.yml` は、正規の image (`python-inference` / `cpp-dev`) を PR と push で、
+  distroless の試験 image を `scan-trials` で schedule と手動実行だけで scan する
+  (公開しない image なので、週 1 回の CVE の追跡で足りる)。重い image は従来どおり `scan-heavy`。
+  `gate-script-tests` job は、`scripts-tests.yml` が同じテストを全 PR で回すので削除した。
+- `security-audit.yml` の `trivy-docker` は、cache なしの `docker build` で python-inference /
+  wyoming / webui を dev の push のたびに作り直していた。image の build と scan
+  (HIGH 以上で fail) は schedule と手動実行だけにし、build の要らない Dockerfile の config scan は
+  全 event で回す。
+- `docker-test.yml` の `test-cpp-inference` は、`docker-build.yml` の cpp-inference と同じ Dockerfile を
+  build するが、そのまま残す。`docker-test.yml` が起動する `src/cpp/**` などの変更では
+  `docker-build.yml` は起動しない (起動させると、C++ の変更のたびに cpp-dev なども build する)。
+  2 つが同じ PR で動くのは Docker のファイルが変わったときだけで、`docker-test.yml` は dev の
+  cache (`build-cpp-inference-amd64`) を読む。
+- `e2e-issue-426.yml` も python-inference の Dockerfile を build するが、残す。起動する
+  `src/python_run/**` や fixture の変更では `docker-build.yml` は起動しない (起動させると、Python の
+  ランタイムの変更のたびに Python 系の image を全部 build する)。

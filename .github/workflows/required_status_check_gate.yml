@@ -65,7 +65,6 @@ on:
       - Docker Build and Push
       - Docker Build Validate
       - Docker Tests
-      - docker-distroless-trial
       - 'E2E Issue #426 (speaker_embedding)'
       - Extended contract gates
       - Fuzz Smoke
@@ -90,7 +89,6 @@ on:
       - public-api-diff
       - Python Doctest
       - Python license and wheel consumers
-      - python-inference-distroless-trial
       - python-tests
       - Release Kotlin G2P (Maven Central)
       - Release Shared Library
