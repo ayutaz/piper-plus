@@ -75,7 +75,7 @@ func LoadVoice(ctx context.Context, modelPath string, opts ...LoadOption) (*Voic
 	if dictSearchDir == "" {
 		dictSearchDir = filepath.Dir(modelPath)
 	}
-	dicts := loadDictionaries(dictSearchDir, config.LanguageIDMap, logger)
+	dicts := loadDictionaries(dictSearchDir, dictionaryLanguages(config), logger)
 
 	// Try to create a phonemizer. For "text" phoneme type, failure is non-fatal
 	// since the user provides pre-computed phoneme IDs. For all other types,
