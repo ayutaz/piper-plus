@@ -15,6 +15,8 @@ on:
       - 'notebooks/finetune.ipynb'
       - 'src/go/**'
       - 'src/cpp/**'
+      # Builds the rust / go / csharp / cpp CLIs.
+      - '.github/actions/build-cli/**'
   # A pull request runs `infer` only for the runtimes whose files changed
   # (all six when a shared input changed); a push to dev runs all six on the
   # same paths (docs/ci/pr-vs-dev-matrix.md).
@@ -32,6 +34,8 @@ on:
       - 'notebooks/finetune.ipynb'
       - 'src/go/**'
       - 'src/cpp/**'
+      # Builds the rust / go / csharp / cpp CLIs.
+      - '.github/actions/build-cli/**'
   workflow_dispatch:
 
 permissions:
@@ -79,13 +83,17 @@ jobs:
                 - 'notebooks/finetune.ipynb'
             rust:
               - *shared
+              - &build-cli '.github/actions/build-cli/**'
             go:
               - *shared
+              - *build-cli
               - 'src/go/**'
             csharp:
               - *shared
+              - *build-cli
             cpp:
               - *shared
+              - *build-cli
               - 'src/cpp/**'
             wasm:
               - *shared
@@ -154,28 +162,18 @@ jobs:
         run: |
           uv venv /tmp/runtime-python
           uv pip install --python /tmp/runtime-python/bin/python -e "src/python_run[cpu]"
-      - uses: dtolnay/rust-toolchain@stable
-        if: matrix.runtime == 'rust'
-      # One entry for the release build of piper-plus-cli, shared with
-      # multi-runtime-rtf.yml and cli-help-extract.yml (same shared-key and
-      # workspaces).
-      - uses: Swatinem/rust-cache@v2
-        if: matrix.runtime == 'rust'
+      # Builds the CLI, or restores the binary that this workflow,
+      # multi-runtime-rtf.yml or cli-help-extract.yml built from the same
+      # sources (./.github/actions/build-cli, saved on dev only). The Go config
+      # unit test and the C++ test_phonemize_config this job used to run are
+      # in go-ci.yml (`go test ./...`) and CI / cpp-tests (ctest), which run on
+      # every change to src/go and src/cpp.
+      - name: Build the runtime CLI
+        id: build
+        if: matrix.runtime != 'python' && matrix.runtime != 'wasm'
+        uses: ./.github/actions/build-cli
         with:
-          workspaces: src/rust -> target
-          shared-key: piper-plus-cli-release
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
-      - name: Build Rust CLI
-        if: matrix.runtime == 'rust'
-        working-directory: src/rust
-        run: cargo build --release -p piper-plus-cli
-      - uses: actions/setup-go@v6.5.0
-        if: matrix.runtime == 'go'
-        with:
-          go-version: '1.26'
-          # No go.sum at the root, so setup-go had nothing to key a cache on;
-          # its cache would also save on every ref (#1099).
-          cache: false
+          runtime: ${{ matrix.runtime }}
       # Restored from the Actions cache, saved on dev only
       # (./.github/actions/ort-cache).
       - name: Install ONNX Runtime for Go
@@ -186,26 +184,9 @@ jobs:
           version: ${{ env.ORT_VERSION }}
           platform: linux-x64
           dest: /tmp/onnxruntime
-      - name: Build Go CLI
+      - name: Point the Go CLI at ONNX Runtime
         if: matrix.runtime == 'go'
-        run: |
-          echo 'ONNX_RUNTIME_SHARED_LIBRARY_PATH=/tmp/onnxruntime/lib/libonnxruntime.so' >> "$GITHUB_ENV"
-          cd src/go
-          go test ./piperplus -run '^TestLoadConfig_' -count=1
-          go build -o /tmp/piper-plus-go ./cmd/piper-plus
-      - uses: actions/setup-dotnet@v5.4.0
-        if: matrix.runtime == 'csharp'
-        with:
-          dotnet-version: '10.0.x'
-      - name: Build C# CLI
-        if: matrix.runtime == 'csharp'
-        run: dotnet build src/csharp/PiperPlus.Cli/PiperPlus.Cli.csproj -c Release
-      - name: Build C++ CLI
-        if: matrix.runtime == 'cpp'
-        run: |
-          cmake -S . -B /tmp/public-base-cpp -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON
-          cmake --build /tmp/public-base-cpp --target piper test_phonemize_config -j2
-          ctest --test-dir /tmp/public-base-cpp -R '^test_phonemize_config$' --output-on-failure
+        run: echo 'ONNX_RUNTIME_SHARED_LIBRARY_PATH=/tmp/onnxruntime/lib/libonnxruntime.so' >> "$GITHUB_ENV"
       - uses: actions/setup-node@v6.5.0
         if: matrix.runtime == 'wasm'
         with:
@@ -218,13 +199,11 @@ jobs:
       - name: Run real public base inference
         env:
           RUNTIME: ${{ matrix.runtime }}
+          BUILT_CLI: ${{ steps.build.outputs.executable }}
         run: |
           case "$RUNTIME" in
             python) CLI=/tmp/runtime-python/bin/python ;;
-            rust) CLI="$GITHUB_WORKSPACE/src/rust/target/release/piper-plus-cli" ;;
-            go) CLI=/tmp/piper-plus-go ;;
-            csharp) CLI="$GITHUB_WORKSPACE/src/csharp/PiperPlus.Cli/bin/Release/net10.0/PiperPlus.Cli" ;;
-            cpp) CLI=/tmp/public-base-cpp/piper-plus ;;
+            rust | go | csharp | cpp) CLI="$BUILT_CLI" ;;
             wasm) node src/wasm/openjtalk-web/scripts/public-base-runtime.mjs /tmp/public-base-inputs ;;
           esac
           if [ "$RUNTIME" != wasm ]; then
