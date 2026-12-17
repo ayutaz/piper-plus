@@ -387,6 +387,11 @@ func applyShortTextPadding(result *SynthesisResult, needsBreakPad bool) {
 
 // Synthesize converts text to speech using the configured phonemizer.
 // This is the high-level API that phonemizes text then runs inference.
+//
+// Plain text is read as one utterance: it is not split into sentences and
+// SentenceSilence is not added, as in the Rust PiperVoice::synthesize_with_params
+// and the C# / C++ non-streaming paths. SynthesizeStream splits the text with
+// SplitSentences and puts SentenceSilence between the sentences.
 func (v *Voice) Synthesize(ctx context.Context, text string, opts ...SynthesisOption) (*SynthesisResult, error) {
 	if v.closed.Load() {
 		return nil, ErrModelClosed
