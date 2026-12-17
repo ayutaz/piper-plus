@@ -54,7 +54,8 @@ cancel され、PR の CI が赤くなっていました。
 | `ci.yml` | `csharp-build` | native RID 3 つ (`linux-x64` / `osx-arm64` / `win-x64`) | cross RID 3 つも足す |
 | `go-ci.yml` | `build` | Linux だけ (`unit-test` が macOS / Windows を回す) | 3 OS |
 | `build-all-platforms.yml` | `build-matrix` | Linux だけ、C++ の build に入るファイルが変わったとき (下記) | 3 OS、同じ paths (push を新設) |
-| `test-multilingual-tts.yml` | build 1 つと test 1 つ | Ubuntu だけ (下記) | 全 OS (push を新設) |
+| `test-multilingual-tts.yml` | build と E2E の 1 job | Ubuntu だけ (下記) | 全 OS (push を新設) |
+| `scripts-tests.yml` | macOS の `tests/scripts` | シェルの入力が変わったときだけ (下記)、ほかは skipped | 3 OS |
 | `g2p-wasm-ci.yml` | `test` | Ubuntu、Windows | macOS も足す |
 | `cpp-tests.yml` | iOS toolchain smoke (macOS) / C API の example の compile | 読むファイルが変わったときだけ (下記) | (PR だけの workflow) |
 | `release-shared-lib.yml` | `build-shared` ほか | Linux + macOS、リリースのファイルが変わったときだけ | Windows も足す (push を新設、paths は以前の PR と同じ) |
@@ -93,9 +94,8 @@ Linux の job (PR が変えたファイルで決まる):
   1 つのランタイムの変更でも全部が要る。
 - `kotlin-g2p-ci.yml` の 3 ABI と `bundle-size-gate.yml`: AAR と ABI の gate、ABI ごとのサイズ比較が
   全部の ABI を要る。
-- `scripts-tests.yml` の macOS / Windows (macOS は bash 3.2 で hook を検査する): 必須ゲートの
-  CircleCI 経路の検査 (`scripts/check_circleci_required_route.py` の `_scripts_tests_state`) が、
-  PR の `tests/scripts (macos-latest)` / `(windows-latest)` が無い・skip のときに失敗にする。
+- `scripts-tests.yml` の Windows: CRLF の checkout と cp1252 で、データのファイルが変わった
+  だけでも gate が落ちうるので、PR で毎回回す。
 - `test-japanese-tts.yml` の `generate_summary`: Ubuntu の 1 job で、性能の JSON が無いときに
   失敗させ、30 日の集計を残す。
 
@@ -105,27 +105,38 @@ Linux の job (PR が変えたファイルで決まる):
 47% は 2 分未満で終わっていました。`needs` で段をつなぐと、段ごとに待ちが重なります
 (#1273 の Test Multilingual TTS は実行 15 分未満で、終わるまで 4.5 時間)。
 
-- `test-multilingual-tts.yml`: 辞書のテスト用の build と test、多言語の build と test、echo
-  だけの summary の 5 つを、OS ごとの build 1 つと test 1 つにした。test は 6 言語の合成の後に、
-  Linux / macOS で辞書の自動 download・offline・無効化のテストをする (同梱の辞書を消すので
-  最後。合成が失敗しても回す)。build は Linux / macOS で `include-tests: true` (以前の辞書用の
-  build と同じ)。
+- `test-japanese-tts.yml` / `test-multilingual-tts.yml`: build と E2E を OS ごとに 1 job にした。
+  reusable の `build-piper.yml` に `e2e` 入力 (`none` / `japanese` / `multilingual`、既定 `none`)
+  を足し、package を upload した後に composite action (`.github/actions/tts-e2e-japanese`、
+  `.github/actions/tts-e2e-multilingual`) で E2E を回す。build が `/usr/local/lib` に入れた ONNX
+  Runtime は E2E の前に消し、以前の test job と同じく package が持つ ONNX Runtime で動かす。
+  `build-all-platforms.yml` と `dev-build-all.yml` は `e2e` を渡さず、build だけ。
+  - `test-multilingual-tts.yml` は、辞書のテスト用の build と test、多言語の build と test、echo
+    だけの summary の 5 つが 1 つになった。6 言語の合成の後に、Linux / macOS で辞書の自動
+    download・offline・無効化のテストをする (同梱の辞書を消すので最後。合成が失敗しても回す)。
+    build は Linux / macOS で `include-tests: true` (以前の辞書用の build と同じ)。
+  - `test-japanese-tts.yml` の `generate_summary` (Ubuntu) は、build の job を待つ。
 - `swift-g2p-ci.yml`: `swift test` の job が作った xcframework を artifact で受け取っていた
   HelloG2P の smoke を、同じ job の後ろの step にした。
 - `cpp-tests.yml`: iOS toolchain smoke (`plutil` と `clang -c`) は `cmake/PrivacyInfo.xcprivacy`、
   `cmake/ios*.cmake`、`src/cpp/openjtalk_ios_stub.c` が、C API の example の compile は
   `examples/c-api/**` と `src/cpp/piper_plus.h` が変わったときだけ回す (workflow 自身の変更でも回す)。
   入力が変わらなければ結果も変わらないので、dev の push は足していない。
+- `scripts-tests.yml`: macOS は matrix から外して `scripts-tests-macos` job にし、PR ではシェルの
+  入力 (`**/*.sh`、`.claude/hooks/**`、`.claude/skills/**`、`.github/actions/**`、
+  `scripts/platform_utils.py`、依存の一覧、シェルを実行するテスト、workflow 自身) が変わったとき
+  だけ回す。それ以外の PR では job の `if:` で skipped になる。必須ゲートの CircleCI 経路の検査
+  (`scripts/check_circleci_required_route.py` の `_scripts_tests_state`) は、Windows / macOS の
+  job が skipped なら通し、無い・失敗・cancelled なら失敗にする。matrix の要素は外すと job が
+  無くなり、skip と区別できないので、job を分けた。
 - `python-license.yml`: macOS / Windows の wheel consumer は、パッケージのファイル (`pyproject.toml`、
   `uv.lock`、`VERSION`、`setup.py` / `setup.cfg` / `MANIFEST.in`、`requirements*.txt`、ライセンスの
   ファイル、consumer の script、workflow 自身) が変わった PR だけで回す。dev の push と release の
   workflow_call は全部回す。この workflow は `contents` だけを渡す release workflow から呼ばれる
   ので、`changes` job は権限を求めず、dorny/paths-filter を `token: ''` (git の diff) で使う。
 
-`test-japanese-tts.yml` の build と test を 1 job にするには、reusable の `build-piper.yml` に
-test の入力を足す必要がある (`uses:` の job には step を足せない)。`build-all-platforms.yml` の
-PR の Linux build は、同じ paths の `test-japanese-tts.yml` の Ubuntu の build と同じものだが、
-PR から外すと必須ゲートの workflow 一覧 (`required_status_check_gate.yml`) との一致の検査が
+`build-all-platforms.yml` の PR の Linux build は、同じ paths の `test-japanese-tts.yml` の
+Ubuntu の build と同じものだが、PR から外すと必須ゲートの workflow 一覧 (`required_status_check_gate.yml`) との一致の検査が
 落ちるので、残している。
 
 ## 書き方
