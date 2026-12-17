@@ -60,6 +60,8 @@
 #define U8_TOKUSHU_NAI       "\xe7\x89\xb9\xe6\xae\x8a\xe3\x83\xbb\xe3\x83\x8a\xe3\x82\xa4" /* 特殊・ナイ */
 #define U8_MIZENKEI          "\xe6\x9c\xaa\xe7\x84\xb6\xe5\xbd\xa2"                         /* 未然形 */
 #define U8_SUGIRU            "\xe3\x81\x99\xe3\x81\x8e\xe3\x82\x8b"                         /* すぎる */
+#define U8_KIGOU_KUUHAKU     "\xe8\xa8\x98\xe5\x8f\xb7,\xe7\xa9\xba\xe7\x99\xbd"             /* 記号,空白 */
+#define U8_FILLER            "\xe3\x83\x95\xe3\x82\xa3\xe3\x83\xa9\xe3\x83\xbc"             /* フィラー */
 
 // Length of UTF-8 "連用" prefix (2 kanji × 3 bytes each)
 #define U8_RENYOU_LEN 6
@@ -148,6 +150,128 @@ static void apply_original_rule_before_chaining(NJD* njd) {
             if (strcmp(pos, U8_KEIYOUSHI) == 0 &&
                 (strcmp(next_orig, U8_NARU) == 0 || strcmp(next_orig, U8_SURU) == 0)) {
                 NJDNode_set_chain_flag(next, 1);
+            }
+        }
+    }
+}
+
+/**
+ * Port of pyopenjtalk-plus's modify_filler_accent().
+ * First of the post-processing rules, as in pyopenjtalk-plus's
+ * apply_postprocessing.
+ *
+ * A filler whose nucleus is past its last mora gets no nucleus, and a noun
+ * right after a filler starts a new accent phrase.
+ * Example: ギットハブ, apiキー, ゴーゲンゴ入門
+ */
+static void modify_filler_accent(NJD* njd) {
+    int is_after_filler = 0;
+    NJDNode* node;
+    for (node = njd->head; node != NULL; node = node->next) {
+        const char* pos = NJDNode_get_pos(node);
+        if (pos && strcmp(pos, U8_FILLER) == 0) {
+            if (NJDNode_get_acc(node) > NJDNode_get_mora_size(node)) {
+                NJDNode_set_acc(node, 0);
+            }
+            is_after_filler = 1;
+        } else if (is_after_filler) {
+            if (pos && strcmp(pos, U8_MEISHI) == 0) {
+                NJDNode_set_chain_flag(node, 0);
+            }
+            is_after_filler = 0;
+        }
+    }
+}
+
+/* Next UTF-8 code point of *p; advances *p. 0 at the end of the string. */
+static unsigned int utf8_next(const char** p) {
+    const unsigned char* s = (const unsigned char*)*p;
+    unsigned int c;
+    int n;
+    int i;
+    if (*s == 0) return 0;
+    if (*s < 0x80) {
+        c = *s;
+        n = 1;
+    } else if ((*s & 0xE0) == 0xC0) {
+        c = *s & 0x1F;
+        n = 2;
+    } else if ((*s & 0xF0) == 0xE0) {
+        c = *s & 0x0F;
+        n = 3;
+    } else {
+        c = *s & 0x07;
+        n = 4;
+    }
+    for (i = 1; i < n && s[i] != 0; i++) c = (c << 6) | (s[i] & 0x3F);
+    *p = (const char*)(s + i);
+    return c;
+}
+
+/* ャュョァィゥェォ: removed from the reading before the nucleus mora is read. */
+static int is_youon(unsigned int c) {
+    return c == 0x30E3 || c == 0x30E5 || c == 0x30E7 || c == 0x30A1 ||
+           c == 0x30A3 || c == 0x30A5 || c == 0x30A7 || c == 0x30A9;
+}
+
+/*
+ * Character idx (0-based) of pron without the youon small kana, or the first
+ * character when pron is shorter (pyopenjtalk-plus pron[acc - 1] / pron[0]);
+ * pron itself when it is all youon. 0 when there is none.
+ */
+static unsigned int nucleus_char(const char* pron, int idx) {
+    int filtered_len = 0;
+    int i = 0;
+    unsigned int first = 0;
+    unsigned int c;
+    const char* p = pron;
+    while ((c = utf8_next(&p)) != 0) {
+        if (is_youon(c)) continue;
+        if (filtered_len == 0) first = c;
+        if (filtered_len == idx) return c;
+        filtered_len++;
+    }
+    if (filtered_len > 0) return first;
+    /* All youon: pyopenjtalk-plus reads the original pron. */
+    p = pron;
+    first = utf8_next(&p);
+    for (p = pron; (c = utf8_next(&p)) != 0; i++) {
+        if (i == idx) return c;
+    }
+    return first;
+}
+
+/**
+ * Port of pyopenjtalk-plus's retreat_acc_nuc().
+ * Runs right before modify_acc_after_chaining(), as in apply_postprocessing.
+ *
+ * When the accent nucleus is a long vowel, sokuon or moraic nasal
+ * (ー, ッ, ン), it moves one mora back.
+ * Example: 3度 is サ]ンド, not サン]ド
+ */
+static void retreat_acc_nuc(NJD* njd) {
+    int acc = 0;
+    NJDNode* head;
+    NJDNode* node;
+    if (!njd->head) return;
+    head = njd->head;
+    for (node = njd->head; node != NULL; node = node->next) {
+        int chain_flag = NJDNode_get_chain_flag(node);
+        if (chain_flag == 0 || chain_flag == -1) {
+            head = node;
+            acc = NJDNode_get_acc(node);
+        }
+        if (acc > 0) {
+            int mora = NJDNode_get_mora_size(node);
+            if (acc <= mora) {
+                const char* pron = NJDNode_get_pron(node);
+                unsigned int nuc = pron ? nucleus_char(pron, acc - 1) : 0;
+                if (nuc == 0x30FC || nuc == 0x30C3 || nuc == 0x30F3) { /* ー ッ ン */
+                    NJDNode_set_acc(head, NJDNode_get_acc(head) - 1);
+                }
+                acc = -1;
+            } else {
+                acc = acc - mora;
             }
         }
     }
@@ -298,8 +422,26 @@ HTS_Label* openjtalk_extract_fullcontext(OpenJTalk* oj, const char* text) {
     // Analyze with MeCab
     Mecab_analysis(&oj->mecab, mecab_output);
 
-    // Convert MeCab output to NJD
-    mecab2njd(&oj->njd, Mecab_get_feature(&oj->mecab), Mecab_get_size(&oj->mecab));
+    // Convert MeCab output to NJD. pyopenjtalk-plus drops the "記号,空白"
+    // morphs (text2mecab turns an ASCII space into a full-width one); NJD
+    // would read them as a pause.
+    int morph_size = Mecab_get_size(&oj->mecab);
+    char** morphs = Mecab_get_feature(&oj->mecab);
+    char** kept = (char**)malloc(sizeof(char*) * (morph_size > 0 ? morph_size : 1));
+    if (!kept) {
+        Mecab_refresh(&oj->mecab);
+        free(mecab_output);
+        return NULL;
+    }
+    int kept_size = 0;
+    int m;
+    for (m = 0; m < morph_size; m++) {
+        if (morphs[m] && strstr(morphs[m], U8_KIGOU_KUUHAKU) == NULL) {
+            kept[kept_size++] = morphs[m];
+        }
+    }
+    mecab2njd(&oj->njd, kept, kept_size);
+    free(kept);
 
     // Process through NJD stages (matching pyopenjtalk-plus pipeline order)
     njd_set_pronunciation(&oj->njd);
@@ -314,8 +456,12 @@ HTS_Label* openjtalk_extract_fullcontext(OpenJTalk* oj, const char* text) {
     njd_set_unvoiced_vowel(&oj->njd);
     njd_set_long_vowel(&oj->njd);
 
-    // pyopenjtalk-plus post-processing: adjust accent positions
-    // for マス/ナイ/passive/causative after chaining
+    // pyopenjtalk-plus post-processing, in its order. Not ported:
+    // modify_kanji_yomi (needs SudachiPy),
+    // suppress_unnatural_auxiliary_u_long_vowel and process_odori_features.
+    modify_filler_accent(&oj->njd);
+    retreat_acc_nuc(&oj->njd);
+    // Adjust accent positions for マス/ナイ/passive/causative after chaining
     modify_acc_after_chaining(&oj->njd);
 
     // Clear previous JPCommon analysis
