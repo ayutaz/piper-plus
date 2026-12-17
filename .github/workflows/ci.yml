@@ -84,6 +84,9 @@ jobs:
               # CLI input sanitizing E2E.
               - 'tests/fixtures/g2p/input_sanitize_cases.json'
               - 'scripts/test_cpp_cli_input_sanitize.py'
+              # The CLI warmup E2E (#1073); its fixture is under
+              # tests/fixtures/ort_session/ below.
+              - 'scripts/test_cpp_cli_warmup.py'
               # Contract fixtures, test models and golden data the C++ unit tests
               # open (#1108).
               - 'tests/fixtures/ort_session/**'

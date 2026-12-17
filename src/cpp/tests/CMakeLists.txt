@@ -109,6 +109,9 @@ if(TARGET piper_common)
     # piper.hpp PhonemeType enum. Calls phonemizeText(), so it links the full
     # library; no model is needed.
     list(APPEND TEST_SOURCES test_phoneme_type_contract.cpp)
+    # Issue #1073: warmupModel() against the in-tree model -- counts the ORT
+    # Run() calls it completes and checks PIPER_PLUS_DISABLE_WARMUP.
+    list(APPEND TEST_SOURCES test_warmup.cpp)
 endif()
 
 # Create test executables
@@ -418,6 +421,7 @@ foreach(test_source ${TEST_SOURCES})
     if(${test_name} STREQUAL "test_speaker_embedding_inference" OR
         ${test_name} STREQUAL "test_phonemize_config" OR
         ${test_name} STREQUAL "test_phoneme_type_contract" OR
+        ${test_name} STREQUAL "test_warmup" OR
         ${test_name} STREQUAL "test_phoneme_timing_text_path" OR
         ${test_name} STREQUAL "test_synthesize_append_scope" OR
         ${test_name} STREQUAL "test_ssml_synth" OR
@@ -1076,17 +1080,40 @@ set_tests_properties(test_speaker_encoder_parity PROPERTIES
 
 # Cross-runtime short-text mitigation contract test.
 # Reads tests/fixtures/short_text/contract.json (generated from
-# docs/spec/short-text-contract.toml) and asserts the C++ constants in
-# piper.cpp match the canonical values. Self-contained: only links gtest
-# + json.hpp, no piper-library dependency.
+# docs/spec/short-text-contract.toml) and asserts the constants and the
+# Strategy B helper in ../trim_helpers.hpp -- the ones piper.cpp uses -- match
+# the canonical values (issue #1073; it used to re-declare its own copies).
+# No piper.cpp / onnxruntime: trim_helpers.hpp is header-only, but it logs
+# through spdlog, so spdlog and fmt are linked as for test_short_text_mitigation.
 add_executable(test_short_text_contract test_short_text_contract.cpp)
 target_include_directories(test_short_text_contract PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../
     ${CMAKE_CURRENT_SOURCE_DIR}/../../
+    ${CMAKE_BINARY_DIR}/fi/include
+    ${CMAKE_BINARY_DIR}/si/include
 )
 target_link_libraries(test_short_text_contract
     gtest_main
 )
+if(WIN32)
+    target_link_libraries(test_short_text_contract
+        optimized ${CMAKE_BINARY_DIR}/fi/lib/fmt.lib
+        debug ${CMAKE_BINARY_DIR}/fi/lib/fmtd.lib
+        optimized ${CMAKE_BINARY_DIR}/si/lib/spdlog.lib
+        debug ${CMAKE_BINARY_DIR}/si/lib/spdlogd.lib
+    )
+else()
+    target_link_libraries(test_short_text_contract
+        ${CMAKE_BINARY_DIR}/si/lib/libspdlog.a
+        ${CMAKE_BINARY_DIR}/fi/lib/libfmt.a
+    )
+endif()
+if(TARGET spdlog_external)
+    add_dependencies(test_short_text_contract spdlog_external)
+endif()
+if(TARGET fmt_external)
+    add_dependencies(test_short_text_contract fmt_external)
+endif()
 add_test(NAME test_short_text_contract COMMAND test_short_text_contract)
 set_tests_properties(test_short_text_contract PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
@@ -1113,11 +1140,12 @@ set_tests_properties(test_text_splitter_contract PROPERTIES
 
 # Cross-runtime ORT session contract test.
 # Reads tests/fixtures/ort_session/contract.json (generated from
-# docs/spec/ort-session-contract.toml) and asserts the C++ session/warmup
-# constants in piper.cpp match the canonical values that Python/Rust/Go/C#
-# also assert. Self-contained: only links gtest + json.hpp, no piper-library
-# dependency. Cache + env_var rows are pinned to the fixture for
-# forward-compat drift detection (C++ does not implement those features).
+# docs/spec/ort-session-contract.toml) and asserts the session/warmup
+# constants in ../ort_session_constants.hpp -- the ones piper.cpp uses -- match
+# the canonical values that Python/Rust/Go/C# also assert (issue #1073; it
+# used to re-declare its own copies). The header is free of onnxruntime, so
+# this still links only gtest. Cache rows are pinned to the fixture for
+# forward-compat drift detection (C++ does not implement the model cache).
 add_executable(test_ort_session_contract test_ort_session_contract.cpp)
 target_include_directories(test_ort_session_contract PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../

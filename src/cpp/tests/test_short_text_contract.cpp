@@ -6,9 +6,12 @@
 // implementation in src/cpp/piper.cpp uses the same canonical values
 // that the other runtimes (Python, Rust, Go, C#, WASM/JS) match.
 //
-// Self-contained: re-declares the constants identically to piper.cpp so
-// the test does not require linking the production library. The existing
-// test_short_text_mitigation.cpp uses the same pattern.
+// The constants and the Strategy B helper come from ../trim_helpers.hpp,
+// the header piper.cpp uses. This file used to re-declare them in its own
+// namespace, which compared a copy with the fixture: changing a value in
+// piper.cpp, or the two Strategy B floors that were literals at both call
+// sites there, left it green (issue #1073). trim_helpers.hpp is header-only
+// and free of onnxruntime, so no model or piper.cpp is needed.
 //
 // Strategy C (SSML <break> auto-injection) is not implemented in C++,
 // so its constants (short_text_chars, silence_pad_ms, skip_if_ssml) are
@@ -17,43 +20,26 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "json.hpp"
+#include "trim_helpers.hpp"
 
 namespace {
 
 namespace fs = std::filesystem;
 using nlohmann::json;
 
-// ---------------------------------------------------------------------------
-// Re-declare the constants identically to src/cpp/piper.cpp:84-97 so the
-// tests are self-contained (no piper.cpp linkage required). If piper.cpp's
-// values drift from the contract, this test must fail.
-// ---------------------------------------------------------------------------
-
-namespace cpp_constants {
-constexpr int MIN_PHONEME_IDS = 15;
-constexpr int MIN_BODY_FOR_STRATEGY_A = 3;
-constexpr float TRIM_THRESHOLD_RMS = 0.01f;
-constexpr int TRIM_MIN_SAMPLES = 2205;  // 22050 Hz * 0.1 s
-constexpr int TRIM_WINDOW_SIZE = 256;
-constexpr int TRIM_SAMPLE_RATE = 22050;
-// Default pad token used by padPhonemeIds in piper.cpp:712
-//   bool padPhonemeIds(..., PhonemeId padId = 0, ...)
-constexpr int PAD_TOKEN_ID = 0;
-// Strategy B (dynamic scales) hard-coded floors at piper.cpp:1149-1150 and
-// 1349-1350:
-//   effectiveNoiseScale *= std::max(0.5f, ratio);
-//   effectiveNoiseW     *= std::max(0.4f, ratio);
-constexpr float NOISE_SCALE_MIN_RATIO = 0.5f;
-constexpr float NOISE_W_MIN_RATIO = 0.4f;
-}  // namespace cpp_constants
+// The production values (src/cpp/trim_helpers.hpp), under the name the
+// assertions below have always used.
+namespace cpp_constants = piper;
 
 // ---------------------------------------------------------------------------
 // Fixture loading (mirrors test_phoneme_timing_parity.cpp)
@@ -128,8 +114,13 @@ TEST(ShortTextContract, Padding_MinBodyForStrategyA) {
 
 TEST(ShortTextContract, Padding_PauseTokenId) {
   const auto fixture = loadFixture();
-  EXPECT_EQ(cpp_constants::PAD_TOKEN_ID,
-            fixture["padding"]["pause_token_id"].get<int>());
+  EXPECT_EQ(cpp_constants::SHORT_TEXT_PAD_ID, fixture["padding"]["pause_token_id"].get<int>());
+
+  // The default the call sites in piper.cpp rely on: padding without an
+  // explicit padId inserts the contract's pause token.
+  std::vector<piper::PhonemeId> ids{1, 9, 9, 9, 2};
+  ASSERT_TRUE(piper::padPhonemeIds(ids));
+  EXPECT_EQ(ids.at(1), fixture["padding"]["pause_token_id"].get<int>());
 }
 
 TEST(ShortTextContract, Padding_SplitIsFrontBackEven) {
@@ -141,12 +132,17 @@ TEST(ShortTextContract, Padding_SplitIsFrontBackEven) {
 
   // Behavioural retention: piper.cpp uses needed/2 for front, leaving the
   // extra token in `back` when `needed` is odd (`needed - front`).
-  // Spec mirror: deficit=9 (odd) -> front=4, back=5.
-  const int needed = 9;
-  const int front = needed / 2;
-  const int back = needed - front;
+  // Spec mirror: deficit=9 (odd) -> front=4, back=5. Measured on the real
+  // padPhonemeIds: BOS + 4 body + EOS = 6 ids, 9 short of MIN_PHONEME_IDS.
+  std::vector<piper::PhonemeId> ids{1, 9, 9, 9, 9, 2};
+  const int needed = piper::MIN_PHONEME_IDS - static_cast<int>(ids.size());
+  ASSERT_EQ(needed, 9);
+  int front = -1;
+  int back = -1;
+  ASSERT_TRUE(piper::padPhonemeIds(ids, piper::SHORT_TEXT_PAD_ID, &front, &back));
   EXPECT_EQ(front, 4);
   EXPECT_EQ(back, 5);
+  EXPECT_EQ(static_cast<int>(ids.size()), piper::MIN_PHONEME_IDS);
 }
 
 TEST(ShortTextContract, Padding_ProsodyFill) {
@@ -199,6 +195,32 @@ TEST(ShortTextContract, Scales_NoiseWMinRatio) {
   const auto fixture = loadFixture();
   EXPECT_FLOAT_EQ(cpp_constants::NOISE_W_MIN_RATIO,
                   fixture["scales"]["noise_w_min_ratio"].get<float>());
+}
+
+// The formula piper.cpp applies (both synthesize paths call
+// applyShortTextScales), checked against the fixture's floors rather than the
+// constants above, so a formula that ignores the constants also fails.
+TEST(ShortTextContract, Scales_FormulaUsesContractFloors) {
+    const auto fixture = loadFixture();
+    const float noiseFloor = fixture["scales"]["noise_scale_min_ratio"].get<float>();
+    const float noiseWFloor = fixture["scales"]["noise_w_min_ratio"].get<float>();
+    const int minIds = fixture["padding"]["min_phoneme_ids"].get<int>();
+
+    for (int len = 0; len <= minIds + 2; ++len) {
+        float noiseScale = 0.667f;
+        float noiseW = 0.8f;
+        const float ratio = piper::applyShortTextScales(len, noiseScale, noiseW);
+        if (len >= minIds) {
+            EXPECT_LT(ratio, 0.0f) << "len=" << len;
+            EXPECT_FLOAT_EQ(noiseScale, 0.667f) << "len=" << len;
+            EXPECT_FLOAT_EQ(noiseW, 0.8f) << "len=" << len;
+            continue;
+        }
+        const float want = static_cast<float>(len) / static_cast<float>(minIds);
+        EXPECT_FLOAT_EQ(ratio, want) << "len=" << len;
+        EXPECT_FLOAT_EQ(noiseScale, 0.667f * std::max(noiseFloor, want)) << "len=" << len;
+        EXPECT_FLOAT_EQ(noiseW, 0.8f * std::max(noiseWFloor, want)) << "len=" << len;
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -1,19 +1,20 @@
+#include <onnxruntime_cxx_api.h>
+
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <locale>
 #include <set>
 #include <sstream>
 #include <stdexcept>
-#include <filesystem>
 #include <thread>
 #include <unordered_map>
-
-#include <onnxruntime_cxx_api.h>
 #ifdef __APPLE__
 #include <coreml_provider_factory.h>
 #endif
@@ -35,6 +36,7 @@
 #include "korean_phonemize.hpp"
 #include "language_detector.hpp"
 #include "openjtalk_phonemize.hpp"
+#include "ort_session_constants.hpp"
 #include "phoneme_ids.hpp"
 #include "phoneme_parser.hpp"
 #include "phoneme_timing_concat.hpp"
@@ -82,9 +84,10 @@ const std::string VERSION = "";
 // Maximum value for 16-bit signed WAV sample
 const float MAX_WAV_VALUE = 32767.0f;
 
-// Upper bound for intra-op threads, matching Rust/C#/Python convention.
-// Beyond 4 threads VITS sees diminishing returns and increased contention.
-constexpr int MAX_INTRA_THREADS = 4;
+// MAX_INTRA_THREADS / INTER_OP_THREADS / DYNAMIC_BLOCK_BASE and the warmup
+// values live in src/cpp/ort_session_constants.hpp so
+// src/cpp/tests/test_ort_session_contract.cpp reads the values used here
+// (issue #1073).
 
 // Short-text mitigation constants (keep in sync with other runtimes —
 // docs/spec/short-text-contract.toml).
@@ -472,10 +475,11 @@ void loadModel(std::string modelPath, ModelSession &session,
 
   // VITS は単一グラフで並列サブグラフがない — Sequential が最適
   session.options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
-  session.options.SetInterOpNumThreads(1);
+  session.options.SetInterOpNumThreads(INTER_OP_THREADS);
 
   // 動的ブロックサイズ: intra-op スレッドの作業分割を細粒度化しレイテンシ分散を低減
-  session.options.AddConfigEntry("session.dynamic_block_base", "4");
+  session.options.AddConfigEntry("session.dynamic_block_base",
+                                 std::to_string(DYNAMIC_BLOCK_BASE).c_str());
 
   session.options.DisableProfiling();
 
@@ -718,6 +722,10 @@ void loadVoice(PiperConfig &config, std::string modelPath,
 // ---------------------------------------------------------------------------
 // buildInputTensors — shared tensor construction for synthesize / warmupModel
 // ---------------------------------------------------------------------------
+// Zero vector fed as `speaker_embedding` to a zero-shot model (no mask input)
+// when the caller provides none. 192 = CAM++ embedding size of zs-v1.
+constexpr size_t ZERO_SHOT_FALLBACK_EMBEDDING_DIM = 192;
+
 // Buffers (phonemeIdsBuf, etc.) are written by this function and MUST remain
 // alive until after session.onnx.Run() returns, because Ort::Value::CreateTensor
 // holds a raw pointer into them.
@@ -797,7 +805,7 @@ buildInputTensors(
   if (session.hasSpeakerEmbedding) {
     if (inputs.speakerEmbedding.empty()) {
       std::cerr << "WARNING: Model expects 'speaker_embedding' but none provided; using zero vector" << std::endl;
-      speakerEmbBuf.assign(192, 0.0f);
+      speakerEmbBuf.assign(ZERO_SHOT_FALLBACK_EMBEDDING_DIM, 0.0f);
     } else {
       speakerEmbBuf = inputs.speakerEmbedding;  // copy
     }
@@ -889,20 +897,17 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
   const std::vector<PhonemeId> originalPhonemeIds(phonemeIds);
   int frontPad = 0;
   int backPad = 0;
-  bool wasPadded = padPhonemeIds(phonemeIds, /*padId=*/0, &frontPad, &backPad);
+  bool wasPadded = padPhonemeIds(phonemeIds, SHORT_TEXT_PAD_ID, &frontPad, &backPad);
 
-  // Strategy B: Dynamic Scales Adjustment
+  // Strategy B: Dynamic Scales Adjustment (trim_helpers.hpp)
   float effectiveNoiseScale = synthesisConfig.noiseScale;
   float effectiveNoiseW = synthesisConfig.noiseW;
-  if (originalLen < MIN_PHONEME_IDS) {
-    float ratio = std::clamp(static_cast<float>(originalLen) /
-                                 static_cast<float>(MIN_PHONEME_IDS),
-                             0.0f, 1.0f);
-    effectiveNoiseScale *= std::max(0.5f, ratio);
-    effectiveNoiseW *= std::max(0.4f, ratio);
-    spdlog::debug("Short-text dynamic scales: ratio={:.3f}, "
-                  "noiseScale={:.4f}, noiseW={:.4f}",
-                  ratio, effectiveNoiseScale, effectiveNoiseW);
+  const float ratio = applyShortTextScales(originalLen, effectiveNoiseScale, effectiveNoiseW);
+  if (ratio >= 0.0f) {
+      spdlog::debug(
+          "Short-text dynamic scales: ratio={:.3f}, "
+          "noiseScale={:.4f}, noiseW={:.4f}",
+          ratio, effectiveNoiseScale, effectiveNoiseW);
   }
 
   // Populate InferenceInputs from the existing parameters
@@ -1123,20 +1128,17 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
   const std::vector<PhonemeId> originalPhonemeIds(phonemeIds);
   int frontPad = 0;
   int backPad = 0;
-  bool wasPadded = padPhonemeIds(phonemeIds, /*padId=*/0, &frontPad, &backPad);
+  bool wasPadded = padPhonemeIds(phonemeIds, SHORT_TEXT_PAD_ID, &frontPad, &backPad);
 
-  // Strategy B: Dynamic Scales Adjustment
+  // Strategy B: Dynamic Scales Adjustment (trim_helpers.hpp)
   float effectiveNoiseScale = synthesisConfig.noiseScale;
   float effectiveNoiseW = synthesisConfig.noiseW;
-  if (originalLen < MIN_PHONEME_IDS) {
-    float ratio = std::clamp(static_cast<float>(originalLen) /
-                                 static_cast<float>(MIN_PHONEME_IDS),
-                             0.0f, 1.0f);
-    effectiveNoiseScale *= std::max(0.5f, ratio);
-    effectiveNoiseW *= std::max(0.4f, ratio);
-    spdlog::debug("Short-text dynamic scales (float): ratio={:.3f}, "
-                  "noiseScale={:.4f}, noiseW={:.4f}",
-                  ratio, effectiveNoiseScale, effectiveNoiseW);
+  const float ratio = applyShortTextScales(originalLen, effectiveNoiseScale, effectiveNoiseW);
+  if (ratio >= 0.0f) {
+      spdlog::debug(
+          "Short-text dynamic scales (float): ratio={:.3f}, "
+          "noiseScale={:.4f}, noiseW={:.4f}",
+          ratio, effectiveNoiseScale, effectiveNoiseW);
   }
 
   // hop_size for the durations-based Strategy A trim.
@@ -3069,28 +3071,48 @@ void outputTimingsAsSRT(const std::vector<PhonemeInfo> &timings,
     timing_format::writeSrt(output, toFormatRows(timings));
 }
 
-void warmupModel(ModelSession &session, int runs) {
+namespace {
+std::atomic<std::uint64_t> g_warmupRunCount{0};
+}  // namespace
+
+std::uint64_t warmupRunCount() { return g_warmupRunCount.load(); }
+
+int warmupModel(ModelSession& session, int runs) {
     if (runs <= 0) {
-        return;
+        return 0;
     }
+    // docs/spec/ort-session-contract.toml [env_vars].disable_warmup. Checked
+    // here, as in Python (ort_utils.py) and C# (SessionFactory.Warmup), so the
+    // CLI and the C API honour it without each reading it.
+    if (isWarmupDisabledByEnv()) {
+        spdlog::debug("Warmup skipped via {}", DISABLE_WARMUP_ENV);
+        return 0;
+    }
+    int completed = 0;
 
     try {
         auto startTime = std::chrono::steady_clock::now();
         auto memoryInfo = Ort::MemoryInfo::CreateCpu(
             OrtAllocatorType::OrtArenaAllocator, OrtMemType::OrtMemTypeDefault);
 
-        // Build dummy inputs: BOS(1) + dummy(8)x98 + EOS(2) = 100 tokens
-        constexpr int64_t phonemeLength = 100;
-
+        // Dummy input per [warmup]: BOS + dummy x (length - 2) + EOS.
         InferenceInputs dummy;
-        dummy.phonemeIds.assign(phonemeLength, 8);
-        dummy.phonemeIds[0] = 1;                       // BOS
-        dummy.phonemeIds[phonemeLength - 1] = 2;       // EOS
-        // noiseScale / lengthScale / noiseW use defaults (0.4, 1.0, 0.5)
-        if (session.hasMultiSpeaker) dummy.speakerId = 0;
-        if (session.hasLidInput)     dummy.languageId = 0;
+        dummy.phonemeIds = makeWarmupPhonemeIds();
+        dummy.noiseScale = WARMUP_NOISE_SCALE;
+        dummy.lengthScale = WARMUP_LENGTH_SCALE;
+        dummy.noiseW = WARMUP_NOISE_W;
+        if (session.hasMultiSpeaker) dummy.speakerId = WARMUP_SID_VALUE;
+        if (session.hasLidInput) dummy.languageId = WARMUP_LID_VALUE;
         if (session.hasProsodyInput) {
-            dummy.prosodyFeatures.assign(phonemeLength * 3, 0);
+            dummy.prosodyFeatures.assign(static_cast<size_t>(WARMUP_PHONEME_LENGTH) * 3,
+                                         WARMUP_PROSODY_FILL);
+        }
+        // Zero-shot models (speaker_embedding without a mask) have no emb_g
+        // fallback; feed the same zero vector buildInputTensors would, but
+        // explicitly, so warmup does not print the "none provided" warning
+        // meant for a caller that forgot the embedding.
+        if (session.hasSpeakerEmbedding) {
+            dummy.speakerEmbedding.assign(ZERO_SHOT_FALLBACK_EMBEDDING_DIM, 0.0f);
         }
 
         // Buffers kept alive across all warmup runs
@@ -3117,6 +3139,8 @@ void warmupModel(ModelSession &session, int runs) {
             session.onnx.Run(Ort::RunOptions{nullptr},
                              inputNames.data(), inputTensors.data(), inputTensors.size(),
                              outputNames.data(), outputNames.size());
+            ++completed;
+            ++g_warmupRunCount;
             auto runEnd = std::chrono::steady_clock::now();
             spdlog::debug("Warmup run {}/{} completed in {}ms", i + 1, runs,
                           std::chrono::duration<double, std::milli>(runEnd - runStart).count());
@@ -3130,6 +3154,7 @@ void warmupModel(ModelSession &session, int runs) {
     } catch (...) {
         spdlog::warn("Warmup failed (non-fatal): unknown error");
     }
+    return completed;
 }
 
 } // namespace piper

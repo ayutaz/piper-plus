@@ -11,7 +11,7 @@
 # Implementations:
 #   Rust:   src/rust/piper-core/src/engine.rs
 #   C#:     src/csharp/PiperPlus.Core/Inference/SessionFactory.cs
-#   C++:    src/cpp/piper.cpp
+#   C++:    src/cpp/piper.cpp (values in src/cpp/ort_session_constants.hpp)
 #   Python: src/python/piper_train/ort_utils.py
 
 [meta]
@@ -123,8 +123,13 @@ macos_arm64_explicit_intra_threads_max = 8
 [env_vars.implementation_status]
 # Which implementations support each control mechanism
 # ✓ = supported via env var, CLI = supported via CLI flag, - = not implemented
-#                        Rust    C#     C++    Python
-# warmup disable         CLI     CLI    CLI    ✓ (env)
+#                        Rust    C#     C++         Python
+# warmup disable         CLI     CLI    CLI + ✓     ✓ (env)
+#
+# C++ (issue #1073): the CLI runs warmupModel() after loading a model unless
+# --no-warmup; piper_plus_create() (C API) always calls it. warmupModel()
+# itself returns at once when PIPER_PLUS_DISABLE_WARMUP is truthy, which is
+# the only switch for C API callers (PiperPlusConfig is ABI).
 # cache disable          -       -      -      ✓ (env)
 # intra threads          -       -      CLI    ✓ (env)
 
