@@ -32,6 +32,7 @@ on:
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
       # Read by piperplus/inline_phonemes_contract_test.go (#1087).
       - 'tests/fixtures/phoneme_input/inline_cases.json'
+      - 'tests/fixtures/preprocess/legacy_paths_golden.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_*.json'
@@ -77,6 +78,7 @@ on:
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
       # Read by piperplus/inline_phonemes_contract_test.go (#1087).
       - 'tests/fixtures/phoneme_input/inline_cases.json'
+      - 'tests/fixtures/preprocess/legacy_paths_golden.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_*.json'
