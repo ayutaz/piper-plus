@@ -526,8 +526,11 @@ docker pull ghcr.io/ayutaz/piper-plus/wyoming:dev
 - `src/python/**`
 - `pyproject.toml`
 - `CMakeLists.txt`
+- C++ 推論イメージが取り込む `src/cpp/**`、`cmake/**` など (このときは C++ 推論イメージだけを作り直す)
 
 手動トリガー (`workflow_dispatch`) にも対応しています。
+
+arm64 と amd64 の両方を配布するイメージ (Python 推論の CPU 版、C++ 推論、Wyoming、WebUI) は、各アーキテクチャをそのアーキテクチャのランナーでビルドし (arm64 は `ubuntu-24.04-arm`、QEMU は使わない)、最後に 1 つのマルチアーキテクチャのマニフェストにまとめます。
 
 ### テスト
 
@@ -535,8 +538,11 @@ PR では、イメージをビルドしたジョブの中でそのイメージ�
 
 - `docker-build.yml` の `build-python-inference` — インポート、OpenAI 互換 API、WebUI、日本語・英語の推論、config の自動検出とフォールバック
 - `docker-build.yml` の `build-python-train` — インポート、NLTK データ、英語 G2P
-- `docker-test.yml` の `test-cpp-inference` — C++ 推論イメージのビルド、`piper-plus --version`、推論と config の扱い
-- `docker-test.yml` の `test-cpp-unit-tests` — `Dockerfile.test` のビルド中に C++ の単体テストを実行
+- `docker-build.yml` の `build-cpp-inference (amd64)` — `piper-plus --version`、推論と config の扱い
+- `docker-build.yml` の `build-webui (amd64)` — コンテナの起動、日本語・英語の推論
+- `docker-build.yml` の `test-cpp-unit-tests` — `Dockerfile.test` のビルド中に C++ の単体テストを実行
+
+Trivy の脆弱性スキャンも、同じジョブがビルドしたイメージに対して行います (PR では読み込んだイメージ、dev では公開したダイジェスト)。対象は `python-inference` と `cpp-dev` で、SARIF のアップロードと CRITICAL での失敗は `trivy-image-scan` ジョブが行います。`trivy-container-scan.yml` は、週 1 回の schedule と手動実行のときだけ、イメージを新しくビルドしてスキャンします。
 
 ## トラブルシューティング
 

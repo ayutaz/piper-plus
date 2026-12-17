@@ -63,10 +63,6 @@ KNOWN_PUSH_GAPS = {
     "test-arm64-tts.yml": {"LICENSE.md"},
     "test-japanese-tts.yml": {"LICENSE.md"},
     "test-multilingual-tts.yml": {"LICENSE.md"},
-    "trivy-container-scan.yml": {
-        ".github/workflows/trivy-container-scan.yml",
-        "tests/scripts/test_check_trivy_sarif.py",
-    },
 }
 
 # No paths on the pull request (it always starts), and the push to dev starts

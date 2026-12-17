@@ -68,10 +68,10 @@ def test_python_images_export_no_build_cache():
     jobs = workflow()["jobs"]
     for name in (
         "build-python-inference",
-        "build-python-inference-cpu",
+        "build-python-inference-cpu-platform",
         "build-python-train",
-        "build-wyoming",
-        "build-webui",
+        "build-wyoming-platform",
+        "build-webui-platform",
     ):
         for step in jobs[name]["steps"]:
             if step.get("uses", "").startswith("docker/build-push-action@"):
@@ -87,9 +87,22 @@ def test_root_release_does_not_rebuild_the_docker_release_again():
     triggers = data.get("on", data.get(True))
     assert triggers["push"]["tags"] == ["docker-v*"]
 
-def test_cpp_inference_assembles_native_platform_digests_before_signing():
+# Each multi-arch image: its per-platform job, the job that joins the
+# digests, and the artifact prefix of the digests.
+MULTI_ARCH = [
+    ("build-cpp-inference-platform", "build-cpp-inference", "cpp-inference", "cpp-inference"),
+    ("build-python-inference-cpu-platform", "build-python-inference-cpu", "python-inference-cpu", "python-inference"),
+    ("build-wyoming-platform", "build-wyoming", "wyoming", "wyoming"),
+    ("build-webui-platform", "build-webui", "webui", "webui"),
+]
+
+
+@pytest.mark.parametrize("platform_name,aggregate_name,artifact,image", MULTI_ARCH)
+def test_multi_arch_images_assemble_native_platform_digests_before_signing(
+    platform_name, aggregate_name, artifact, image
+):
     data = workflow()
-    platform_job = data["jobs"]["build-cpp-inference-platform"]
+    platform_job = data["jobs"][platform_name]
     # A push builds both; a pull request amd64 only (test_docker_pr_amd64_only.py).
     targets = matrix_entries(platform_job, "push")
     assert {target["platform"] for target in targets} == {
@@ -107,20 +120,47 @@ def test_cpp_inference_assembles_native_platform_digests_before_signing():
     )
     assert "push-by-digest=true" in build["with"]["outputs"]
     assert "name-canonical=true" in build["with"]["outputs"]
-
-    aggregate = data["jobs"]["build-cpp-inference"]
-    assert aggregate["needs"] == "build-cpp-inference-platform"
-    aggregate_text = "\n".join(
-        step.get("run", "") for step in aggregate["steps"]
+    assert f"/{image},push-by-digest" in build["with"]["outputs"]
+    upload = next(
+        step for step in platform_job["steps"] if step.get("name") == "Upload platform digest"
     )
-    assert "imagetools create" in aggregate_text
-    assert "check_docker_manifest.py" in aggregate_text
+    assert upload["with"]["name"] == f"{artifact}-digest-${{{{ matrix.arch }}}}"
+
+    aggregate = data["jobs"][aggregate_name]
+    assert aggregate["needs"] == platform_name
+    merge = next(
+        step
+        for step in aggregate["steps"]
+        if step.get("uses") == "./.github/actions/docker-merge-platforms"
+    )
+    assert merge["id"] == "manifest"
+    assert merge["with"]["artifact"] == artifact
+    assert merge["with"]["image"].endswith(f"/{image}")
     sign = next(
         step
         for step in aggregate["steps"]
         if step.get("name") == "Sign the published image"
     )
     assert "steps.manifest.outputs.digest" in sign["env"]["DIGEST"]
+    # The Docker Hub mirror copies the joined index, not one platform.
+    for step in aggregate["steps"]:
+        if step.get("name") in ("Push to Docker Hub", "Sign and verify Docker Hub mirrors"):
+            digest = step["env"].get("SOURCE_DIGEST") or step["env"]["DIGEST"]
+            assert digest == "${{ steps.manifest.outputs.digest }}", aggregate_name
+
+
+def test_merge_action_checks_every_platform_before_tagging():
+    action = yaml.safe_load(
+        (ROOT / ".github/actions/docker-merge-platforms/action.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    text = "\n".join(step.get("run", "") for step in action["runs"]["steps"])
+    assert "imagetools create" in text
+    assert "--dry-run" in text
+    assert text.count("check_docker_manifest.py") == 3
+    assert text.index("--dry-run") < text.index("--metadata-file")
+    assert action["outputs"]["digest"]["value"] == "${{ steps.manifest.outputs.digest }}"
 
 
 def test_dev_publish_marker_gates_every_ghcr_login_and_push():
@@ -138,7 +178,9 @@ def test_dev_publish_marker_gates_every_ghcr_login_and_push():
             if step.get("uses", "").startswith("docker/build-push-action@"):
                 build_steps.append(step)
 
-    assert len(ghcr_logins) == 8
+    # One per job: python-inference, python-train, cpp-dev, and the platform
+    # job and the index job of each of the four multi-arch images.
+    assert len(ghcr_logins) == 11
     assert all(step["if"] == GHCR_PUBLISH_GATE for step in ghcr_logins)
 
     # Every build whose push option is not the literal false is a publication
@@ -160,8 +202,9 @@ def test_dev_publish_marker_gates_every_ghcr_login_and_push():
         for step in build_steps
         if "push-by-digest=true" in str(step.get("with", {}).get("outputs", ""))
     ]
-    assert len(digest_exports) == 1
-    assert GHCR_PUBLISH_GATE in digest_exports[0]["with"]["outputs"]
+    # One per platform job of the four multi-arch images.
+    assert len(digest_exports) == 4
+    assert all(GHCR_PUBLISH_GATE in step["with"]["outputs"] for step in digest_exports)
 
 
 @pytest.mark.parametrize(
@@ -202,23 +245,47 @@ def test_guard_rejects_publication_regressions(mutation):
     assert load("check_docker_publish_stability").check(data)
 
 
-def webui_pr_load(data):
-    steps = data["jobs"]["build-webui"]["steps"]
-    return next(s for s in steps if s.get("name") == "Load the amd64 image for the PR checks")
+def pr_load_step():
+    """A pull-request-only build that loads one platform for the PR checks.
+
+    No job uses one now: each multi-arch image builds one platform per job,
+    so a single build step loads on a pull request and pushes by digest
+    otherwise. The guard still accepts the shape and rejects one that could
+    publish.
+    """
+    return {
+        "name": "Load the amd64 image for the PR checks",
+        "if": "github.event_name == 'pull_request'",
+        "uses": "docker/build-push-action@v7.4.0",
+        "with": {
+            "context": ".",
+            "file": "./docker/webui/Dockerfile",
+            "platforms": "linux/amd64",
+            "push": False,
+            "load": True,
+            "tags": "piper-webui:test",
+        },
+    }
 
 
-def test_webui_loads_one_platform_for_the_pr_checks_and_publishes_nothing():
+def with_pr_load(data):
+    step = pr_load_step()
+    data["jobs"]["build-webui-platform"]["steps"].append(step)
+    return step
+
+
+def test_a_pr_load_beside_the_publishing_build_is_accepted():
     module = load("check_docker_publish_stability")
-    step = webui_pr_load(workflow())
+    data = copy.deepcopy(workflow())
+    step = with_pr_load(data)
     assert module.pr_load(step)
-    assert step["with"]["platforms"] == "linux/amd64"
-    assert "cache-to" not in step["with"]
+    assert module.check(data) == []
 
 
 @pytest.mark.parametrize("mutation", ["every-event", "push", "pr-export"])
 def test_guard_rejects_a_pr_load_that_could_publish(mutation):
     data = copy.deepcopy(workflow())
-    step = webui_pr_load(data)
+    step = with_pr_load(data)
     if mutation == "every-event":
         del step["if"]
     elif mutation == "push":

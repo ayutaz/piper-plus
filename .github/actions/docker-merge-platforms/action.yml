@@ -1,0 +1,114 @@
+name: Merge Docker platform digests
+description: >-
+  Join the per-platform digests that docker-build.yml's
+  build-<image>-platform jobs pushed by digest (each on its native runner)
+  into one multi-platform index under the image's tags. Each platform and
+  the result are checked with scripts/check_docker_manifest.py, so a missing
+  or wrong platform fails before a tag moves. Needs a checkout, buildx and a
+  ghcr.io login.
+inputs:
+  image:
+    description: The registry repository, e.g. ghcr.io/owner/repo/cpp-inference.
+    required: true
+  artifact:
+    description: >-
+      Prefix of the digest artifacts: one file `<artifact>-digest-<arch>`
+      per architecture, uploaded by the platform jobs.
+    required: true
+  tags:
+    description: The canonical tags (docker/metadata-action `tags` output).
+    required: true
+  architectures:
+    description: Space-separated architectures, in index order.
+    required: false
+    default: amd64 arm64
+outputs:
+  digest:
+    description: The digest of the multi-platform index.
+    value: ${{ steps.manifest.outputs.digest }}
+runs:
+  using: composite
+  steps:
+    - name: Download platform digests
+      uses: actions/download-artifact@v8.0.2
+      with:
+        pattern: ${{ inputs.artifact }}-digest-*
+        path: ${{ runner.temp }}/${{ inputs.artifact }}-digests
+        merge-multiple: true
+
+    - name: Validate platform digests
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        ARTIFACT: ${{ inputs.artifact }}
+        ARCHITECTURES: ${{ inputs.architectures }}
+        DIGEST_DIR: ${{ runner.temp }}/${{ inputs.artifact }}-digests
+      run: |
+        set -euo pipefail
+        : > "$RUNNER_TEMP/$ARTIFACT-sources"
+        for arch in $ARCHITECTURES; do
+          file="$DIGEST_DIR/$ARTIFACT-digest-$arch"
+          if [ ! -s "$file" ]; then
+            echo "::error::Missing digest artifact for $arch"
+            exit 1
+          fi
+          digest="$(tr -d '\r\n' < "$file")"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Malformed digest for $arch: $digest"
+            exit 1
+          fi
+          printf '%s@%s\n' "$IMAGE" "$digest" >> "$RUNNER_TEMP/$ARTIFACT-sources"
+        done
+
+    - name: Assemble canonical multi-platform index
+      id: manifest
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        ARTIFACT: ${{ inputs.artifact }}
+        ARCHITECTURES: ${{ inputs.architectures }}
+        TAGS: ${{ inputs.tags }}
+      run: |
+        set -euo pipefail
+        mapfile -t sources < "$RUNNER_TEMP/$ARTIFACT-sources"
+        mapfile -t tags < <(printf '%s\n' "$TAGS" | sed '/^$/d')
+        if [ "${#tags[@]}" -eq 0 ]; then
+          echo "::error::Metadata produced no canonical tags"
+          exit 1
+        fi
+        tag_args=()
+        for tag in "${tags[@]}"; do
+          tag_args+=(--tag "$tag")
+        done
+        read -r -a arches <<< "$ARCHITECTURES"
+        expected=()
+        for position in "${!arches[@]}"; do
+          arch="${arches[$position]}"
+          expected+=(--expected-platform "linux/$arch")
+          docker buildx imagetools inspect --raw "${sources[$position]}" > "$RUNNER_TEMP/$ARTIFACT-$arch.raw.json"
+          python3 scripts/check_docker_manifest.py \
+            "$RUNNER_TEMP/$ARTIFACT-$arch.raw.json" \
+            --expected-platform "linux/$arch"
+        done
+        docker buildx imagetools create \
+          --dry-run \
+          --progress plain \
+          "${sources[@]}" > "$RUNNER_TEMP/$ARTIFACT-index.dry-run.json"
+        python3 scripts/check_docker_manifest.py \
+          "$RUNNER_TEMP/$ARTIFACT-index.dry-run.json" \
+          "${expected[@]}"
+        docker buildx imagetools create \
+          --progress plain \
+          --metadata-file "$RUNNER_TEMP/$ARTIFACT-index.json" \
+          "${tag_args[@]}" \
+          "${sources[@]}"
+        digest="$(jq -r '."containerimage.digest" // ."containerimage.descriptor".digest // empty' "$RUNNER_TEMP/$ARTIFACT-index.json")"
+        if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+          echo "::error::imagetools returned an invalid index digest: $digest"
+          exit 1
+        fi
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
+        docker buildx imagetools inspect --raw "$IMAGE@$digest" > "$RUNNER_TEMP/$ARTIFACT-index.raw.json"
+        python3 scripts/check_docker_manifest.py \
+          "$RUNNER_TEMP/$ARTIFACT-index.raw.json" \
+          "${expected[@]}"

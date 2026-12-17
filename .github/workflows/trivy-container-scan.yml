@@ -18,27 +18,12 @@ name: Trivy Container Scan
 # したうえで Trivy scan。 critical/high のみ failure 化、 medium/low は report。
 
 on:
-  pull_request:
-    branches: [dev]
-    paths:
-      - 'docker/**/Dockerfile*'
-      - 'src/python_run/overrides_webui.txt'
-      - 'src/python_run/requirements_webui.txt'
-      - '.github/workflows/trivy-container-scan.yml'
-      - 'scripts/check_trivy_sarif.py'
-      - 'scripts/ci_adaptive_disk_cleanup.py'
-      # 抑止リストを触る変更で scan が走らないと、 その編集が検証されない
-      # (ゲートは trigger が見せる範囲しか守れない)。
-      - '.trivyignore.yaml'
-  push:
-    branches: [dev, main]
-    paths:
-      - 'docker/**/Dockerfile*'
-      - 'src/python_run/overrides_webui.txt'
-      - 'src/python_run/requirements_webui.txt'
-      - 'scripts/check_trivy_sarif.py'
-      - 'scripts/ci_adaptive_disk_cleanup.py'
-      - '.trivyignore.yaml'
+  # The pull request and dev push scans moved to docker-build.yml, which
+  # scans the python-inference and cpp-dev images it builds (and uploads
+  # under the same SARIF categories) instead of this workflow building them
+  # a second time. This workflow builds its images fresh on the schedule
+  # and on a manual run only: the weekly scan catches new CVEs in the base
+  # images and the distroless trials and heavy images nobody else scans.
   workflow_dispatch:
   schedule:
     # 週 1 で base image の新規 CVE を catch する。
@@ -61,6 +46,7 @@ concurrency:
 
 jobs:
   scan:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -99,7 +85,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6.1.0
 
-      # PR / push event でも runner の disk 圧迫を回避するため軽量 cleanup。
+      # runner の disk 圧迫を回避するため軽量 cleanup。
       # python-inference (CUDA base) + cpp-dev (ubuntu builder + apt deps)
       # は 2 image 同時 cache で ~10GB 食うことがある。 schedule job は
       # `scan-heavy` 側で full free-disk-space を実施。
@@ -231,7 +217,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6.1.0
 
-      # PR / push event でも runner の disk 圧迫を回避するため軽量 cleanup。
+      # runner の disk 圧迫を回避するため軽量 cleanup。
       # python-inference (CUDA base) + cpp-dev (ubuntu builder + apt deps)
       # は 2 image 同時 cache で ~10GB 食うことがある。 schedule job は
       # `scan-heavy` 側で full free-disk-space を実施。

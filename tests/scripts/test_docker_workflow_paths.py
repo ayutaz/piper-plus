@@ -1,7 +1,7 @@
 """A pull request that changes a file an image copies must build that image.
 
-``docker-build.yml`` and ``docker-test.yml`` start only on their
-``pull_request.paths``. The python-inference and webui images copy
+``docker-build.yml`` starts only on its ``pull_request.paths`` (it absorbed
+``docker-test.yml``, which built the C++ images from ``src/cpp/**``). The python-inference and webui images copy
 ``src/python_run/requirements_webui.txt``, ``overrides_webui.txt`` and
 ``VERSION``, and the C++ inference image copies
 ``src/rust/piper-plus-g2p/data/``, but none of them was in the paths: a pull
@@ -31,23 +31,6 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 # (workflow, Dockerfile, source prefix) -> why a change there may build no
 # image in that workflow.
 KNOWN_GAPS = {
-    **{
-        ("docker-build.yml", dockerfile, src): (
-            "docker-test.yml builds docker/cpp-inference/Dockerfile from the same "
-            "sources on every pull request that changes them"
-        )
-        for dockerfile in (
-            "docker/cpp-inference/Dockerfile",
-            "docker/cpp-inference/Dockerfile.distroless",
-        )
-        for src in (
-            "LICENSE.md",
-            "cmake",
-            "src/cpp",
-            "src/rust/piper-plus-g2p/data",
-            "src/rust/piper-plus-g2p/THIRD_PARTY_LICENSES.md",
-        )
-    },
     ("docker-build.yml", "docker/wyoming/Dockerfile", "src/python_run/piper_plus"): (
         "python-tests.yml runs the wyoming tests on these files; adding "
         "src/python_run/** here would build all nine images on most Python "
@@ -97,7 +80,7 @@ def _dockerfiles(workflow: str) -> list[str]:
     return sorted(set(DOCKERFILE_RE.findall(text)))
 
 
-WORKFLOWS_UNDER_TEST = ("docker-build.yml", "docker-test.yml")
+WORKFLOWS_UNDER_TEST = ("docker-build.yml",)
 
 
 @pytest.mark.parametrize("workflow", WORKFLOWS_UNDER_TEST)

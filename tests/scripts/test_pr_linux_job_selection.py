@@ -103,12 +103,21 @@ CASES = {
             "test-arm64-tts.yml::build-and-test / ARM64 archive on Debian trixie (QEMU)",
             "parity-hub.yml::parity",
             "runtime-parity-deep.yml::dump-cpp",
+            # The C++ inference image and its tests (docker-test.yml before;
+            # its Dockerfile.test job stays pull-request-only).
+            "docker-build.yml::build-cpp-inference (amd64)",
         },
         "skips": {
             "test-arm64-tts.yml::build-and-test / ARM64 archive on Debian bookworm (QEMU)",
         },
-        # One job runs every contract check (parity-hub.yml).
-        "unneeded": {"parity-hub.yml::parity (cli-flag)"},
+        # One job runs every contract check (parity-hub.yml). The other
+        # images do not copy src/cpp/, on a pull request or a push to dev.
+        "unneeded": {
+            "parity-hub.yml::parity (cli-flag)",
+            "docker-build.yml::build-cpp-dev",
+            "docker-build.yml::build-python-train",
+            "docker-build.yml::build-webui (amd64)",
+        },
     },
 }
 
@@ -141,7 +150,7 @@ def test_push_to_dev_still_starts_what_pull_requests_skip(case: str) -> None:
 # Workflows that pick their jobs from the changed files, and the jobs that run
 # whatever changed (the selector, checks of the workflow itself, the summary).
 SELECTING = {
-    "docker-build.yml": {"changes", "inference-regression"},
+    "docker-build.yml": {"changes", "inference-regression", "trivy-image-scan"},
     "security-audit.yml": {"changes", "dependency-review", "audit-summary"},
     "multi-runtime-rtf.yml": {"select", "aggregate"},
     "public-base-runtime.yml": {"prepare", "summarize"},

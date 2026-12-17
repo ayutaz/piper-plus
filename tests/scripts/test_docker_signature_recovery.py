@@ -148,8 +148,9 @@ def test_resolution_preserves_each_build_jobs_architectures(name, cpu, job):
     )
     # The release platforms: a pull request builds amd64 only
     # (test_docker_pr_amd64_only.py), so the expressions are read for a push.
-    if name == "cpp-inference":
-        targets = matrix_entries(config["jobs"]["build-cpp-inference-platform"], "push")
+    # The multi-arch images build one platform per job (`<job>-platform`).
+    if f"{job}-platform" in config["jobs"]:
+        targets = matrix_entries(config["jobs"][f"{job}-platform"], "push")
         expected = {target["platform"].split("/")[1] for target in targets}
     else:
         build = next(
