@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797494738195,
+  "lastUpdate": 1797502712326,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -3126,6 +3126,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 225.6,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b84b112e70e25751fbea5fcaf27a39e52ad7f95e",
+          "message": "ci: save Actions caches on dev only and restore them in PRs (#1270)\n\n* ci: share the Python-bindings Rust cache across interpreters and gate cache writes\n\nDrop the Python version from the python-bindings Rust cache key and save it from the 3.13 leg on dev only, and add a workflow contract test that keeps Rust caches dev-only and Gradle jobs on setup-gradle plus the bounded resolver (#1099).\n\n* ci: restore Actions caches everywhere but save them on dev only\n\nGate every cache writer (actions/cache, setup-uv/go/node/python, docker cache-to, Trivy, golangci-lint, qemu) so pull requests, tags and other branches restore the dev entries and never save their own, and stop exporting build caches for the Python images that never hit (#1099).\n\n* docs(ci): escape the pipes in the cache policy table\n\nEscape `||` inside the docker cache-to cell so markdownlint reads the table as two columns.\n\n* test(docs): refresh the doc-example audit for the speaker-encoder cache snippet\n\nThe speaker-encoder contract's CI snippet now restores the encoder everywhere and saves it on dev only, so its block grew and its hash changed.\n\n* ci: warm pinned ONNX Runtime downloads on dev for PR-only workflows\n\nRoute ONNX Runtime downloads through a shared ort-cache composite and save them from a new cache-warm workflow on dev pushes and twice a week, drop caches no dev run can fill, and require every restore outside dev to have a steady dev provider (#1099).\n\n* test(ci): check ORT pins that moved to the ort-cache env and literal versions\n\nTeach the ORT version gate to read a literal version passed to ort-cache and to fail when a workflow uses ort-cache without being a target, and test env-pin drift in the workflows that moved off NuGet-shaped pins (#1099).",
+          "timestamp": "2026-12-17T04:55:29-05:00",
+          "tree_id": "d7bb20e7e50047b1d6366f949d3d56cd96f90f89",
+          "url": "https://github.com/ayutaz/piper-plus/commit/b84b112e70e25751fbea5fcaf27a39e52ad7f95e"
+        },
+        "date": 1797502710582,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0748,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 17.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 29.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 467.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 225.3,
             "unit": "MB"
           },
           {
