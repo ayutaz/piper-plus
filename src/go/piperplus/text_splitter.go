@@ -4,8 +4,6 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/ayutaz/piper-plus/src/go/phonemize"
 )
 
 // SplitSentences splits text into individual sentences for streaming synthesis.
@@ -105,7 +103,7 @@ func splitSentencesPlain(text string) []string {
 // nil when there is none. A terminator there ("?!" is a Japanese phoneme)
 // does not end a sentence, so a block is never cut in two (Issue #1087).
 func inlinePhonemeRunes(text string, n int) []bool {
-	spans := phonemize.InlinePhonemeSpans(text)
+	spans := inlinePhonemeSpans(text)
 	if spans == nil {
 		return nil
 	}

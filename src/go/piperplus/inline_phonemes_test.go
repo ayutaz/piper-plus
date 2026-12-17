@@ -2,7 +2,7 @@ package piperplus
 
 // [[ phonemes ]] in Synthesize / SynthesizeStream / serve input (Issue #1087).
 // The ID rules are tested against tests/fixtures/phoneme_input/inline_cases.json
-// in the phonemize package; these tests check the wiring.
+// in inline_phonemes_contract_test.go; these tests check the wiring.
 
 import (
 	"fmt"

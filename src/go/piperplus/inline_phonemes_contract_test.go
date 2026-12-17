@@ -1,4 +1,4 @@
-package phonemize
+package piperplus
 
 // Cases: tests/fixtures/phoneme_input/inline_cases.json (Issue #1087), the
 // [[ phonemes ]] rules shared by the runtimes. Canonical behaviour: C#
@@ -7,10 +7,14 @@ package phonemize
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ayutaz/piper-plus/src/go/phonemize"
 )
 
 type inlineFixture struct {
@@ -45,7 +49,7 @@ type inlineFixture struct {
 func loadInlineFixture(t *testing.T) *inlineFixture {
 	t.Helper()
 	var f inlineFixture
-	readRepoJSON(t, "tests/fixtures/phoneme_input/inline_cases.json", &f)
+	readInlineRepoJSON(t, "tests/fixtures/phoneme_input/inline_cases.json", &f)
 	if len(f.ParseCases) == 0 || len(f.TokenCases) == 0 || len(f.AssemblyCases) == 0 {
 		t.Fatal("inline_cases.json has no cases")
 	}
@@ -56,7 +60,7 @@ func TestInlinePhonemeContract_Parse(t *testing.T) {
 	f := loadInlineFixture(t)
 	for _, c := range f.ParseCases {
 		t.Run(c.Name, func(t *testing.T) {
-			got := ParseInlinePhonemes(c.Input)
+			got := phonemize.ParseInlinePhonemes(c.Input)
 			if len(got) != len(c.Segments) {
 				t.Fatalf("ParseInlinePhonemes(%q) = %+v, want %d segments", c.Input, got, len(c.Segments))
 			}
@@ -81,21 +85,21 @@ func TestInlinePhonemeContract_Tokens(t *testing.T) {
 			if !ok {
 				t.Fatalf("unknown map %q", c.Map)
 			}
-			got := RawPhonemesToIDs(c.Phonemes, idMap)
+			got := rawPhonemesToIDs(c.Phonemes, idMap)
 			if len(got) == 0 && len(c.IDs) == 0 {
 				return
 			}
 			if !reflect.DeepEqual(got, c.IDs) {
-				t.Errorf("RawPhonemesToIDs(%q) = %v, want %v", c.Phonemes, got, c.IDs)
+				t.Errorf("rawPhonemesToIDs(%q) = %v, want %v", c.Phonemes, got, c.IDs)
 			}
 		})
 	}
 }
 
-// inlineStubPhonemizer returns the fixture's text_phonemes the way the real
+// inlineFixtureG2P returns the fixture's text_phonemes the way the real
 // G2P of the layout does: Japanese (openjtalk) wraps the phonemes in "^" and
 // its EOS token, MultilingualPhonemizer returns them bare with EOSToken set.
-func inlineStubPhonemizer(t *testing.T, f *inlineFixture, layout string) func(string) (*PhonemizeResult, error) {
+func inlineFixtureG2P(t *testing.T, f *inlineFixture, layout string) func(string) (*phonemize.PhonemizeResult, error) {
 	t.Helper()
 	var table map[string]struct {
 		Tokens []string `json:"tokens"`
@@ -104,39 +108,39 @@ func inlineStubPhonemizer(t *testing.T, f *inlineFixture, layout string) func(st
 	if err := json.Unmarshal(f.TextPhonemes[layout], &table); err != nil {
 		t.Fatalf("text_phonemes[%q]: %v", layout, err)
 	}
-	return func(text string) (*PhonemizeResult, error) {
+	return func(text string) (*phonemize.PhonemizeResult, error) {
 		entry, ok := table[strings.TrimSpace(text)]
 		if !ok {
 			return nil, fmt.Errorf("stub G2P has no entry for %q", text)
 		}
 		var tokens []string
-		var prosody []*ProsodyInfo
+		var prosody []*phonemize.ProsodyInfo
 		if layout == "openjtalk" {
 			tokens = append(tokens, "^")
 			prosody = append(prosody, nil)
 		}
 		for _, tok := range entry.Tokens {
 			tokens = append(tokens, tok)
-			prosody = append(prosody, &ProsodyInfo{A1: 1, A2: 2, A3: 3})
+			prosody = append(prosody, &phonemize.ProsodyInfo{A1: 1, A2: 2, A3: 3})
 		}
 		if layout == "openjtalk" {
-			tokens = append(tokens, RegisterToken(entry.EOS))
+			tokens = append(tokens, phonemize.RegisterToken(entry.EOS))
 			prosody = append(prosody, nil)
 		}
-		return &PhonemizeResult{Tokens: tokens, Prosody: prosody, EOSToken: entry.EOS}, nil
+		return &phonemize.PhonemizeResult{Tokens: tokens, Prosody: prosody, EOSToken: entry.EOS}, nil
 	}
 }
 
-func inlineLayoutOf(t *testing.T, name string) InlineLayout {
+func inlineLayoutOf(t *testing.T, name string) inlineLayout {
 	t.Helper()
 	switch name {
 	case "openjtalk":
-		return InlineLayoutOpenJTalk
+		return inlineLayoutOpenJTalk
 	case "multilingual":
-		return InlineLayoutPadded
+		return inlineLayoutPadded
 	}
 	t.Fatalf("unknown layout %q", name)
-	return InlineLayoutPadded
+	return inlineLayoutPadded
 }
 
 func TestInlinePhonemeContract_Assembly(t *testing.T) {
@@ -148,13 +152,13 @@ func TestInlinePhonemeContract_Assembly(t *testing.T) {
 				t.Fatalf("unknown layout %q", c.Layout)
 			}
 			idMap := f.PhonemeIDMaps[layout.Map]
-			ids, prosody, err := AssembleInlinePhonemeIDs(
-				ParseInlinePhonemes(c.Input), inlineStubPhonemizer(t, f, c.Layout), idMap, inlineLayoutOf(t, c.Layout))
+			ids, prosody, err := assembleInlinePhonemeIDs(
+				phonemize.ParseInlinePhonemes(c.Input), inlineFixtureG2P(t, f, c.Layout), idMap, inlineLayoutOf(t, c.Layout))
 			if err != nil {
-				t.Fatalf("AssembleInlinePhonemeIDs(%q): %v", c.Input, err)
+				t.Fatalf("assembleInlinePhonemeIDs(%q): %v", c.Input, err)
 			}
 			if !reflect.DeepEqual(ids, c.IDs) {
-				t.Errorf("AssembleInlinePhonemeIDs(%q) = %v, want %v", c.Input, ids, c.IDs)
+				t.Errorf("assembleInlinePhonemeIDs(%q) = %v, want %v", c.Input, ids, c.IDs)
 			}
 			if len(prosody) != len(ids) {
 				t.Errorf("prosody has %d entries for %d ids", len(prosody), len(ids))
@@ -168,8 +172,8 @@ func TestInlinePhonemeContract_Assembly(t *testing.T) {
 func TestAssembleInlinePhonemeIDs_Prosody(t *testing.T) {
 	f := loadInlineFixture(t)
 	idMap := f.PhonemeIDMaps["ja"]
-	ids, prosody, err := AssembleInlinePhonemeIDs(
-		ParseInlinePhonemes("ka [[ o i ]] ka"), inlineStubPhonemizer(t, f, "openjtalk"), idMap, InlineLayoutOpenJTalk)
+	ids, prosody, err := assembleInlinePhonemeIDs(
+		phonemize.ParseInlinePhonemes("ka [[ o i ]] ka"), inlineFixtureG2P(t, f, "openjtalk"), idMap, inlineLayoutOpenJTalk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,9 +192,9 @@ func TestAssembleInlinePhonemeIDs_Prosody(t *testing.T) {
 // TestAssembleInlinePhonemeIDs_PhonemizeError: a G2P error is returned.
 func TestAssembleInlinePhonemeIDs_PhonemizeError(t *testing.T) {
 	f := loadInlineFixture(t)
-	_, _, err := AssembleInlinePhonemeIDs(
-		ParseInlinePhonemes("unknown [[ o ]]"), inlineStubPhonemizer(t, f, "openjtalk"),
-		f.PhonemeIDMaps["ja"], InlineLayoutOpenJTalk)
+	_, _, err := assembleInlinePhonemeIDs(
+		phonemize.ParseInlinePhonemes("unknown [[ o ]]"), inlineFixtureG2P(t, f, "openjtalk"),
+		f.PhonemeIDMaps["ja"], inlineLayoutOpenJTalk)
 	if err == nil {
 		t.Fatal("want the stub G2P error")
 	}
@@ -205,10 +209,10 @@ func TestAssembleInlinePhonemeIDs_PaddedQuestionEOS(t *testing.T) {
 		"_": {0}, "^": {1}, "$": {2}, "?": {3}, "k": {13}, "a": {10}, "o": {12},
 		string(rune(0xE016)): {24},
 	}
-	g2p := func(string) (*PhonemizeResult, error) {
-		return &PhonemizeResult{Tokens: []string{"k", "a"}, EOSToken: "?!"}, nil
+	g2p := func(string) (*phonemize.PhonemizeResult, error) {
+		return &phonemize.PhonemizeResult{Tokens: []string{"k", "a"}, EOSToken: "?!"}, nil
 	}
-	ids, _, err := AssembleInlinePhonemeIDs(ParseInlinePhonemes("[[ o ]] ka?!"), g2p, idMap, InlineLayoutPadded)
+	ids, _, err := assembleInlinePhonemeIDs(phonemize.ParseInlinePhonemes("[[ o ]] ka?!"), g2p, idMap, inlineLayoutPadded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,23 +225,74 @@ func TestAssembleInlinePhonemeIDs_PaddedQuestionEOS(t *testing.T) {
 // TestRawPhonemesToIDs_NoDynamicPUA: an unknown multi-character token is
 // split into codepoints, not given a dynamic PUA codepoint.
 func TestRawPhonemesToIDs_NoDynamicPUA(t *testing.T) {
-	before := DynamicPUACount()
-	RawPhonemesToIDs("zzq qq", map[string][]int64{"q": {1}})
-	if after := DynamicPUACount(); after != before {
+	before := phonemize.DynamicPUACount()
+	rawPhonemesToIDs("zzq qq", map[string][]int64{"q": {1}})
+	if after := phonemize.DynamicPUACount(); after != before {
 		t.Errorf("dynamic PUA count %d -> %d", before, after)
 	}
 }
 
 func TestInlinePhonemeSpans(t *testing.T) {
 	text := "a [[ b . c ]] d [[ e ]]"
-	got := InlinePhonemeSpans(text)
+	got := inlinePhonemeSpans(text)
 	if len(got) != 2 {
-		t.Fatalf("InlinePhonemeSpans(%q) = %v", text, got)
+		t.Fatalf("inlinePhonemeSpans(%q) = %v", text, got)
 	}
 	if text[got[0][0]:got[0][1]] != "[[ b . c ]]" || text[got[1][0]:got[1][1]] != "[[ e ]]" {
 		t.Errorf("spans %v cover %q and %q", got, text[got[0][0]:got[0][1]], text[got[1][0]:got[1][1]])
 	}
-	if InlinePhonemeSpans("a [[ b") != nil {
+	if inlinePhonemeSpans("a [[ b") != nil {
 		t.Error("an unclosed [[ has no span")
+	}
+}
+
+// readInlineRepoJSON decodes a repository file, found by walking up from the
+// package directory.
+func readInlineRepoJSON(t *testing.T, rel string, v any) {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+		if err == nil {
+			if err := json.Unmarshal(data, v); err != nil {
+				t.Fatalf("%s: %v", rel, err)
+			}
+			return
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatalf("%s not found above the package directory", rel)
+		}
+		dir = parent
+	}
+}
+
+// TestFixedPUATokens: the fixed PUA range read through phonemize.PUAToToken
+// holds every pua.json token, so a [[ ]] token of pua.json is never split.
+func TestFixedPUATokens(t *testing.T) {
+	var table struct {
+		Entries []struct {
+			Token     string `json:"token"`
+			Codepoint string `json:"codepoint"`
+		} `json:"entries"`
+	}
+	readInlineRepoJSON(t, "src/python/g2p/piper_plus_g2p/data/pua.json", &table)
+	if len(table.Entries) == 0 {
+		t.Fatal("pua.json has no entries")
+	}
+	for _, e := range table.Entries {
+		var want rune
+		if _, err := fmt.Sscanf(e.Codepoint, "0x%X", &want); err != nil {
+			t.Fatalf("%q: codepoint %q: %v", e.Token, e.Codepoint, err)
+		}
+		if got, ok := fixedPUA[e.Token]; !ok || got != want {
+			t.Errorf("fixedPUA[%q] = U+%04X (%v), want U+%04X", e.Token, got, ok, want)
+		}
+	}
+	if len(fixedPUA) != len(table.Entries) {
+		t.Errorf("fixedPUA has %d tokens, pua.json %d", len(fixedPUA), len(table.Entries))
 	}
 }

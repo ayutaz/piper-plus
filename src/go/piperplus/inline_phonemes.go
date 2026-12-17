@@ -1,15 +1,49 @@
-package phonemize
+package piperplus
+
+// [[ phonemes ]] inline phoneme notation (Issue #1087). The rules are the C#
+// ones (InlinePhonemeParser, RawPhonemeParser, InlinePhonemeAssembler),
+// pinned by tests/fixtures/phoneme_input/inline_cases.json.
+//
+// Kept in this module, on the phonemize API of its go.mod requirement
+// (ParseInlinePhonemes, PUAToToken, phonemize.RegisterToken, phonemize.PostProcessIDs), so that
+// src/go builds outside the go.work workspace without a phonemize release.
 
 import (
 	"log/slog"
+	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/ayutaz/piper-plus/src/go/phonemize"
 )
 
-// InlinePhonemeSpans returns the byte ranges [start, end) of the complete
+// inlinePhonemeRe is the [[ ... ]] pattern of phonemize.ParseInlinePhonemes.
+var inlinePhonemeRe = regexp.MustCompile(`\[\[\s*([^\]]*?)\s*\]\]`)
+
+// Fixed PUA codepoints of phonemize (pua.json): U+E000 through U+E064.
+// phonemize allocates dynamic codepoints from U+E065, so this range holds
+// only fixed tokens. TestFixedPUATokens checks it against pua.json.
+const (
+	fixedPUAFirst = rune(0xE000)
+	fixedPUALast  = rune(0xE064)
+)
+
+// fixedPUA maps each multi-character token of the fixed PUA table to its
+// codepoint, read once through phonemize.PUAToToken.
+var fixedPUA = func() map[string]rune {
+	m := make(map[string]rune, fixedPUALast-fixedPUAFirst+1)
+	for r := fixedPUAFirst; r <= fixedPUALast; r++ {
+		if tok, ok := phonemize.PUAToToken(r); ok {
+			m[tok] = r
+		}
+	}
+	return m
+}()
+
+// inlinePhonemeSpans returns the byte ranges [start, end) of the complete
 // [[ phonemes ]] blocks in text, or nil when there are none. A sentence
 // splitter uses it to keep a block in one piece.
-func InlinePhonemeSpans(text string) [][2]int {
+func inlinePhonemeSpans(text string) [][2]int {
 	matches := inlinePhonemeRe.FindAllStringIndex(text, -1)
 	if len(matches) == 0 {
 		return nil
@@ -21,7 +55,7 @@ func InlinePhonemeSpans(text string) [][2]int {
 	return spans
 }
 
-// RawPhonemesToIDs converts the space-separated phonemes of a [[ ]] block
+// rawPhonemesToIDs converts the space-separated phonemes of a [[ ]] block
 // (or of raw phoneme input) to phoneme IDs, with no BOS / EOS / PAD added.
 //
 // Per token, in order (tests/fixtures/phoneme_input/inline_cases.json,
@@ -34,8 +68,8 @@ func InlinePhonemeSpans(text string) [][2]int {
 //  5. any other token is split into codepoints, each looked up on its own; a
 //     missing one is skipped with a warning.
 //
-// Unlike [RegisterToken], no dynamic PUA codepoint is ever allocated.
-func RawPhonemesToIDs(phonemes string, phonemeIDMap map[string][]int64) []int64 {
+// Unlike phonemize.RegisterToken, no dynamic PUA codepoint is ever allocated.
+func rawPhonemesToIDs(phonemes string, phonemeIDMap map[string][]int64) []int64 {
 	var ids []int64
 	for _, tok := range strings.Split(phonemes, " ") {
 		if tok == "" {
@@ -80,17 +114,17 @@ func RawPhonemesToIDs(phonemes string, phonemeIDMap map[string][]int64) []int64 
 	return ids
 }
 
-// InlineLayout is how [AssembleInlinePhonemeIDs] frames the joined phonemes.
-type InlineLayout int
+// inlineLayout is how assembleInlinePhonemeIDs frames the joined phonemes.
+type inlineLayout int
 
 const (
-	// InlineLayoutPadded is the [PostProcessIDs] layout of multilingual and
+	// inlineLayoutPadded is the phonemize.PostProcessIDs layout of multilingual and
 	// other non-OpenJTalk models: BOS, PAD, (id, PAD)..., EOS, where an id
 	// that is PAD gets no extra PAD.
-	InlineLayoutPadded InlineLayout = iota
-	// InlineLayoutOpenJTalk is the training layout of single-language
+	inlineLayoutPadded inlineLayout = iota
+	// inlineLayoutOpenJTalk is the training layout of single-language
 	// OpenJTalk models: BOS, id..., EOS with no PAD (Issue #1068).
-	InlineLayoutOpenJTalk
+	inlineLayoutOpenJTalk
 )
 
 // inlineEOSTokens are the sentence ends a Japanese G2P or a [[ ]] block can
@@ -108,28 +142,28 @@ func eosMapKey(tok string) string {
 	return tok
 }
 
-// AssembleInlinePhonemeIDs joins the segments of [ParseInlinePhonemes] into
+// assembleInlinePhonemeIDs joins the segments of phonemize.ParseInlinePhonemes into
 // the phoneme IDs of one utterance (Issue #1087, C# InlinePhonemeAssembler,
 // rules in tests/fixtures/phoneme_input/inline_cases.json).
 //
 // Text segments go through phonemizeText (a whitespace-only one adds
 // nothing) and keep the G2P's prosody; [[ ]] segments go through
-// [RawPhonemesToIDs] and have nil prosody. The joined phonemes are framed
+// rawPhonemesToIDs and have nil prosody. The joined phonemes are framed
 // once, in layout. The EOS is the one the last text segment ends with when
 // the utterance ends with text, otherwise "$"; a question EOS of an earlier
-// text segment is dropped. In [InlineLayoutOpenJTalk] a [[ ]] segment that
+// text segment is dropped. In inlineLayoutOpenJTalk a [[ ]] segment that
 // ends with an EOS id ("$", "?", or the "?!" "?." "?~" PUA symbols) and ends
 // the utterance ends it with that id, and a leading BOS id of a [[ ]]
 // segment is dropped (the frame adds one).
 //
 // The returned prosody has one entry per returned ID.
-func AssembleInlinePhonemeIDs(
-	segments []TextSegment,
-	phonemizeText func(text string) (*PhonemizeResult, error),
+func assembleInlinePhonemeIDs(
+	segments []phonemize.TextSegment,
+	phonemizeText func(text string) (*phonemize.PhonemizeResult, error),
 	phonemeIDMap map[string][]int64,
-	layout InlineLayout,
-) ([]int64, []*ProsodyInfo, error) {
-	openjtalk := layout == InlineLayoutOpenJTalk
+	layout inlineLayout,
+) ([]int64, []*phonemize.ProsodyInfo, error) {
+	openjtalk := layout == inlineLayoutOpenJTalk
 	bosIDs := phonemeIDMap["^"]
 
 	eosIDSet := make(map[int64]bool)
@@ -142,7 +176,7 @@ func AssembleInlinePhonemeIDs(
 	}
 
 	var ids []int64
-	var prosody []*ProsodyInfo
+	var prosody []*phonemize.ProsodyInfo
 	eosToken := "$"
 	var userEOS []int64 // an OpenJTalk [[ ]] segment's own EOS id
 
@@ -175,12 +209,12 @@ func AssembleInlinePhonemeIDs(
 				}
 			}
 			for i, tok := range tokens {
-				v, ok := phonemeIDMap[RegisterToken(tok)]
+				v, ok := phonemeIDMap[phonemize.RegisterToken(tok)]
 				if !ok {
 					slog.Warn("unknown phoneme token, skipping", "token", tok)
 					continue
 				}
-				var p *ProsodyInfo
+				var p *phonemize.ProsodyInfo
 				if tokProsody != nil {
 					p = tokProsody[i]
 				}
@@ -197,7 +231,7 @@ func AssembleInlinePhonemeIDs(
 			continue
 		}
 
-		raw := RawPhonemesToIDs(seg.Phonemes, phonemeIDMap)
+		raw := rawPhonemesToIDs(seg.Phonemes, phonemeIDMap)
 		eosToken = "$"
 		userEOS = nil
 		if openjtalk {
@@ -217,9 +251,9 @@ func AssembleInlinePhonemeIDs(
 
 	if !openjtalk {
 		// The EOS token as the G2P reports it, as in the plain-text path:
-		// "?!" is not a map key, so PostProcessIDs ends with "$" as the
+		// "?!" is not a map key, so phonemize.PostProcessIDs ends with "$" as the
 		// training data does (Python runtime phonemes_to_ids).
-		outIDs, outProsody := PostProcessIDs(ids, prosody, phonemeIDMap, eosToken)
+		outIDs, outProsody := phonemize.PostProcessIDs(ids, prosody, phonemeIDMap, eosToken)
 		return outIDs, outProsody, nil
 	}
 
@@ -231,7 +265,7 @@ func AssembleInlinePhonemeIDs(
 		}
 	}
 	outIDs := make([]int64, 0, len(bosIDs)+len(ids)+len(eosIDs))
-	outProsody := make([]*ProsodyInfo, 0, cap(outIDs))
+	outProsody := make([]*phonemize.ProsodyInfo, 0, cap(outIDs))
 	for _, id := range bosIDs {
 		outIDs = append(outIDs, id)
 		outProsody = append(outProsody, nil)

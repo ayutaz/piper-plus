@@ -166,11 +166,11 @@ func hasInlinePhonemes(segments []phonemize.TextSegment) bool {
 // inlineLayout is the ID layout [[ phonemes ]] input is framed in: a
 // single-language OpenJTalk model takes the training layout BOS, id..., EOS
 // with no PAD (Issue #1068); others take the PostProcessIDs layout.
-func (v *Voice) inlineLayout() phonemize.InlineLayout {
+func (v *Voice) inlineLayout() inlineLayout {
 	if !v.config.IsMultilingual() && v.config.PhonemeType == PhonemeTypeOpenJTalk {
-		return phonemize.InlineLayoutOpenJTalk
+		return inlineLayoutOpenJTalk
 	}
-	return phonemize.InlineLayoutPadded
+	return inlineLayoutPadded
 }
 
 // prepareSynthesisRequest converts text into a SynthesisRequest ready for
@@ -204,7 +204,7 @@ func (v *Voice) prepareSynthesisRequest(text string, so SynthesisOptions) (*Synt
 		// [[ phonemes ]] in the text (Issue #1087): one utterance, framed
 		// once in the model's layout.
 		var err error
-		phonemeIDs, prosody, err = phonemize.AssembleInlinePhonemeIDs(segments,
+		phonemeIDs, prosody, err = assembleInlinePhonemeIDs(segments,
 			func(s string) (*phonemize.PhonemizeResult, error) {
 				return phonemizeText(v.phonemizer, s, so.Language)
 			},
