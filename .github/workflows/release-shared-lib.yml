@@ -4,15 +4,15 @@ on:
   push:
     tags:
       - 'v[0-9]*'
-  # PR triggers cover:
-  #   - G2P Apple-platform jobs (build-g2p-apple + assemble-g2p-xcframework)
-  #     since Issue #387.
-  #   - build-shared (Linux + macOS slices) since 2026-05 — Windows は cost
-  #     重いため tag のみ。CMakeLists.txt / src/cpp/** / cmake/** 改変が
-  #     tag 時に初めて壊れる risk を解消する保険。
-  # `assemble-xcframework` / `build-android` / `build-ios` / `release` は
-  # 引き続き push (tags) / workflow_dispatch のみ。
-  pull_request:
+    # A push to dev runs build-shared (all 3 OS) and the G2P Apple jobs
+    # (build-g2p-apple + assemble-g2p-xcframework) on any change to the
+    # shared-library build inputs, so a CMakeLists.txt / src/cpp/** / cmake/**
+    # change that would break only the release build is caught on dev, not at
+    # tag time. dev-failure-notifier files an issue when it fails.
+    # `assemble-xcframework` / `build-android` / `build-ios` / `release` /
+    # the Windows smoke run on tags / workflow_dispatch only.
+    branches: [dev]
+    # Tag pushes ignore `paths`; a push to dev runs only when one changes.
     paths:
       - 'src/rust/piper-plus-g2p/**'
       - 'Sources/PiperPlusG2P/**'
@@ -22,6 +22,33 @@ on:
       - 'tests/scripts/test_xcframework_archive.py'
       - 'cmake/**'
       - 'src/cpp/**'
+      - 'CMakeLists.txt'
+      - 'scripts/generate_model_card.py'
+      - 'scripts/release_checksums.py'
+      - 'data-sources.yml'
+      - '.github/workflows/release-shared-lib.yml'
+  pull_request:
+    # A pull request runs the same jobs (Windows excluded) only when a file
+    # the release build owns changes: the C API surface, the shared / iOS
+    # CMake files, the G2P FFI and the packaging scripts. Other C++ / CMake /
+    # G2P changes are built on macOS and Windows by ci.yml (cpp-tests),
+    # g2p-rust-ci.yml and swift-g2p-ci.yml, and here on the push to dev
+    # (docs/ci/pr-vs-dev-matrix.md).
+    paths:
+      - 'src/rust/piper-plus-g2p/Cargo.toml'
+      - 'src/rust/piper-plus-g2p/cbindgen.toml'
+      - 'src/rust/piper-plus-g2p/src/ffi.rs'
+      - 'Sources/PiperPlusG2P/**'
+      - 'tests/PiperPlusG2PTests/**'
+      - 'Package.swift'
+      - 'scripts/zip_xcframework.py'
+      - 'tests/scripts/test_xcframework_archive.py'
+      - 'cmake/PiperPlusShared.cmake'
+      - 'cmake/ios.toolchain.cmake'
+      - 'cmake/PrivacyInfo.xcprivacy'
+      - 'src/cpp/piper_plus.h'
+      - 'src/cpp/piper_plus_c_api.cpp'
+      - 'src/cpp/openjtalk_ios_stub.c'
       - 'CMakeLists.txt'
       - 'scripts/generate_model_card.py'
       - 'scripts/release_checksums.py'
@@ -56,53 +83,30 @@ env:
 jobs:
   build-shared:
     name: Build ${{ matrix.name }}
-    # PR では Linux/macOS のみ smoke 実行 (Windows は cost で skip)。
-    # Tag push / workflow_dispatch では 3 OS 全部を build。
-    # NOTE: matrix context は job-level `if:` で評価できないため
-    # (https://docs.github.com/en/actions/learn-github-actions/contexts#context-availability)、
-    # 最初の Skip detection step + 各 step での gate に分割している。
+    # A pull request builds Linux + macOS; a push to dev, a tag and
+    # workflow_dispatch build all 3 OS. The Windows entry is left out of
+    # `include` on a pull request (an `exclude` cannot remove an `include`
+    # entry), so no Windows runner is taken for a job that would only skip.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            name: linux-x64
-            artifact: piper-plus-shared-linux-x64
-            archive_ext: tar.gz
-          - os: macos-15
-            name: macos-arm64
-            artifact: piper-plus-shared-macos-arm64
-            archive_ext: tar.gz
-          - os: windows-2022
-            name: windows-x64
-            artifact: piper-plus-shared-windows-x64
-            archive_ext: zip
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"os": "ubuntu-24.04", "name": "linux-x64", "artifact": "piper-plus-shared-linux-x64", "archive_ext": "tar.gz"},
+          {"os": "macos-15", "name": "macos-arm64", "artifact": "piper-plus-shared-macos-arm64", "archive_ext": "tar.gz"}]'
+          || '[{"os": "ubuntu-24.04", "name": "linux-x64", "artifact": "piper-plus-shared-linux-x64", "archive_ext": "tar.gz"},
+          {"os": "macos-15", "name": "macos-arm64", "artifact": "piper-plus-shared-macos-arm64", "archive_ext": "tar.gz"},
+          {"os": "windows-2022", "name": "windows-x64", "artifact": "piper-plus-shared-windows-x64", "archive_ext": "zip"}]') }}
 
     steps:
-      - name: Detect PR Windows skip
-        # PR 時の windows-x64 matrix は cost 削減のため build をスキップする。
-        # job-level `if:` だと matrix context が evaluate できず "workflow file issue"
-        # (run が起動できず failure) になるため、この step で flag を立てて
-        # 後続 step は `steps.skip_check.outputs.skip != 'true'` で gate する。
-        id: skip_check
-        shell: bash
-        run: |
-          if [ "${{ matrix.name }}" = "windows-x64" ] && [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo "::notice::Skipping windows-x64 build on pull_request (cost optimization). Tag / workflow_dispatch builds run all 3 OS."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - uses: actions/checkout@v6.1.0
-        if: steps.skip_check.outputs.skip != 'true'
         with:
           submodules: true
 
       - name: Validate version tag
-        if: steps.skip_check.outputs.skip != 'true' && startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         run: |
           TAG="${GITHUB_REF#refs/tags/v}"
@@ -120,7 +124,7 @@ jobs:
       # `D:apiper-pluspiper-plus/install/...`. Using ${env:GITHUB_WORKSPACE}
       # in pwsh keeps the path intact.
       - name: Configure CMake (Unix)
-        if: steps.skip_check.outputs.skip != 'true' && runner.os != 'Windows'
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           cmake -B build \
@@ -129,7 +133,7 @@ jobs:
             -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/install"
 
       - name: Configure CMake (Windows)
-        if: steps.skip_check.outputs.skip != 'true' && runner.os == 'Windows'
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $installDir = "${env:GITHUB_WORKSPACE}/install" -replace '\\','/'
@@ -139,40 +143,39 @@ jobs:
             "-DCMAKE_INSTALL_PREFIX=$installDir"
 
       - name: Build (Unix)
-        if: steps.skip_check.outputs.skip != 'true' && runner.os != 'Windows'
+        if: runner.os != 'Windows'
         shell: bash
         run: cmake --build build --config Release -j"$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 
       - name: Build (Windows)
-        if: steps.skip_check.outputs.skip != 'true' && runner.os == 'Windows'
+        if: runner.os == 'Windows'
         shell: pwsh
         run: cmake --build build --config Release -j $env:NUMBER_OF_PROCESSORS
 
       - name: Install
-        if: steps.skip_check.outputs.skip != 'true'
         shell: bash
         run: cmake --install build --config Release
 
       - name: Verify install layout (Unix)
-        if: steps.skip_check.outputs.skip != 'true' && runner.os != 'Windows'
+        if: runner.os != 'Windows'
         shell: bash
         run: cmake -DPREFIX="${{ github.workspace }}/install" -P cmake/verify_install_layout.cmake
 
       - name: Verify install layout (Windows)
-        if: steps.skip_check.outputs.skip != 'true' && runner.os == 'Windows'
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $installDir = "${env:GITHUB_WORKSPACE}/install" -replace '\\','/'
           cmake "-DPREFIX=$installDir" -P cmake/verify_install_layout.cmake
 
       - name: Create archive (Unix)
-        if: steps.skip_check.outputs.skip != 'true' && runner.os != 'Windows'
+        if: runner.os != 'Windows'
         run: |
           cd "${{ github.workspace }}/install"
           tar -czf "${{ github.workspace }}/${{ matrix.artifact }}.tar.gz" .
 
       - name: Create archive (Windows)
-        if: steps.skip_check.outputs.skip != 'true' && runner.os == 'Windows'
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           # bsdtar (Windows 10+ ships it as `tar`) produces forward-slash POSIX
@@ -184,8 +187,8 @@ jobs:
           tar -a -cf "$archivePath" -C "$installDir" .
 
       - name: Upload artifact
-        # PR では smoke build のみで artifact は捨てる (release 用ではない)。
-        if: steps.skip_check.outputs.skip != 'true' && github.event_name != 'pull_request'
+        # PR と dev の push では smoke build のみで artifact は捨てる (release 用ではない)。
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: ${{ matrix.artifact }}
@@ -203,9 +206,10 @@ jobs:
   # windows-x64 artifact is exercised against it on Windows.
   build-fixture:
     name: Build speaker_embedding fixture (Python + torch)
-    # Only when the windows-x64 artifact will exist (build-shared skips Windows
-    # on pull_request), so the downstream smoke job has something to test.
-    if: github.event_name != 'pull_request'
+    # Only when the windows-x64 artifact is uploaded (tags / workflow_dispatch;
+    # build-shared uploads nothing on a pull request or a push to dev), so the
+    # downstream smoke job has something to test.
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -236,7 +240,7 @@ jobs:
   smoke-windows-speaker-embedding:
     name: Smoke test Windows binary (speaker_embedding / Issue #426)
     needs: [build-shared, build-fixture]
-    if: github.event_name != 'pull_request'
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
@@ -293,7 +297,7 @@ jobs:
 
   build-ios:
     name: Build iOS ${{ matrix.slice }}
-    if: github.event_name != 'pull_request'
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     timeout-minutes: 30
     strategy:
@@ -572,7 +576,7 @@ jobs:
 
   assemble-xcframework:
     name: Assemble piper_plus.xcframework
-    if: github.event_name != 'pull_request'
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     needs: build-ios
     runs-on: macos-15
     timeout-minutes: 15
@@ -932,7 +936,7 @@ jobs:
 
   build-android:
     name: Build Android ${{ matrix.abi }}
-    if: github.event_name != 'pull_request'
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # 3-ABI distribution (arm64-v8a / armeabi-v7a / x86_64) matches

@@ -19,6 +19,10 @@ on:
         description: 'JSON array of build types, e.g. ["Release"]'
         type: string
         default: '["Release"]'
+      exclude-matrix:
+        description: 'JSON array of matrix entries to leave out, e.g. [{"os":"macos-latest","build-type":"Debug"}]'
+        type: string
+        default: '[]'
       timeout-minutes:
         description: "Job timeout in minutes"
         type: number
@@ -41,6 +45,7 @@ jobs:
       matrix:
         os: ${{ fromJson(inputs.os-matrix) }}
         build-type: ${{ fromJson(inputs.build-type-matrix) }}
+        exclude: ${{ fromJson(inputs.exclude-matrix) }}
 
     steps:
       - uses: actions/checkout@v6.1.0

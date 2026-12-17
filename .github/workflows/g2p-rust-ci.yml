@@ -80,6 +80,15 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-latest, windows-latest]
         toolchain: [stable, "1.88"]
+        # A pull request checks the pinned (MSRV) toolchain on Ubuntu only; macOS
+        # and Windows run stable. A push to dev runs every entry, which is what
+        # test_g2p_rust_ci_matrix.py expands (the exclude below matches nothing
+        # off a pull request). See docs/ci/pr-vs-dev-matrix.md.
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            toolchain: "1.88"
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            toolchain: "1.88"
     steps:
       - uses: actions/checkout@v6.1.0
 

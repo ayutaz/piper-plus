@@ -129,6 +129,12 @@ jobs:
         # failures (non-UTF-8 console encoding, path separators) that an
         # ubuntu-only matrix never caught — see the QA CI-coverage gap.
         os: [ubuntu-latest, macos-latest, windows-latest]
+        # These checks only read and compare repository files with Python. On
+        # a pull request they run on Ubuntu and Windows (CRLF checkout, cp1252
+        # default encoding, path separators); macOS is POSIX with LF like
+        # Ubuntu, so it runs on the push to dev only (docs/ci/pr-vs-dev-matrix.md).
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
     defaults:
       run:
         # bash on all three OSes (windows-latest ships Git Bash), as before.

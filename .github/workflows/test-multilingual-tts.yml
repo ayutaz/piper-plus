@@ -13,6 +13,16 @@ on:
       - '.github/workflows/test-multilingual-tts.yml'
       - '.github/workflows/build-piper.yml'
       - 'test/test_dictionary_download*.sh'
+  # A pull request runs Ubuntu only; a push to dev runs every OS on the same
+  # paths (docs/ci/pr-vs-dev-matrix.md).
+  push:
+    branches: [dev]
+    paths:
+      - 'src/**'
+      - 'test/**'
+      - '.github/workflows/test-multilingual-tts.yml'
+      - '.github/workflows/build-piper.yml'
+      - 'test/test_dictionary_download*.sh'
   workflow_dispatch:
     inputs:
       languages:
@@ -60,6 +70,9 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
+        # Ubuntu only on a pull request; a push to dev runs every OS (docs/ci/pr-vs-dev-matrix.md).
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
     uses: ./.github/workflows/build-piper.yml
     with:
       os: ${{ matrix.os }}
@@ -77,6 +90,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+        # Ubuntu only on a pull request; a push to dev runs every OS (docs/ci/pr-vs-dev-matrix.md).
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
 
     steps:
       - uses: actions/checkout@v6.1.0
@@ -299,6 +315,12 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        # Ubuntu only on a pull request; test-japanese-tts.yml runs the same
+        # build-piper.yml build and an E2E synthesis on macOS and Windows. A
+        # push to dev runs every OS (docs/ci/pr-vs-dev-matrix.md).
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
     uses: ./.github/workflows/build-piper.yml
     with:
       os: ${{ matrix.os }}
@@ -315,6 +337,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        # Ubuntu only on a pull request; test-japanese-tts.yml runs the same
+        # build-piper.yml build and an E2E synthesis on macOS and Windows. A
+        # push to dev runs every OS (docs/ci/pr-vs-dev-matrix.md).
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
     env:
       OPENJTALK_DICTIONARY_PATH: ${{ github.workspace }}/piper-plus/share/open_jtalk/dic
 

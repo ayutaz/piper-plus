@@ -52,6 +52,8 @@ on:
     branches: [ dev ]
     paths:
       - 'src/rust/**'
+      # The matrix differs by event: a change to it runs the full set on dev.
+      - '.github/workflows/rust-tests.yml'
       # Read by piper-core model catalog tests.
       - 'test/model_resolution_vectors.json'
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
@@ -373,6 +375,26 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
         python: ['3.11', '3.12', '3.13', '3.14', '3.15']
+        # A pull request runs macOS and Windows on 3.13 only; Ubuntu keeps every
+        # version. A push to dev runs every entry (docs/ci/pr-vs-dev-matrix.md).
+        # Off a pull request the expression yields '', which matches no entry.
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            python: '3.11'
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            python: '3.12'
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            python: '3.14'
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            python: '3.15'
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            python: '3.11'
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            python: '3.12'
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            python: '3.14'
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            python: '3.15'
     defaults:
       run:
         working-directory: src/rust/piper-python
@@ -410,19 +432,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            artifact: piper-plus-rs-cli-linux-x64
-            archive_ext: tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            artifact: piper-plus-rs-cli-osx-arm64
-            archive_ext: tar.gz
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            artifact: piper-plus-rs-cli-win-x64
-            archive_ext: zip
+        # A pull request builds the Linux CLI only; `test` and `python-bindings`
+        # still run macOS and Windows. A push to dev builds every target. The other
+        # entries are left out of `include` on a pull request (an `exclude` cannot
+        # remove an `include` entry); see docs/ci/pr-vs-dev-matrix.md.
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"os": "ubuntu-24.04", "target": "x86_64-unknown-linux-gnu", "artifact": "piper-plus-rs-cli-linux-x64", "archive_ext": "tar.gz"}]'
+          || '[{"os": "ubuntu-24.04", "target": "x86_64-unknown-linux-gnu", "artifact": "piper-plus-rs-cli-linux-x64", "archive_ext": "tar.gz"},
+          {"os": "macos-latest", "target": "aarch64-apple-darwin", "artifact": "piper-plus-rs-cli-osx-arm64", "archive_ext": "tar.gz"},
+          {"os": "windows-latest", "target": "x86_64-pc-windows-msvc", "artifact": "piper-plus-rs-cli-win-x64", "archive_ext": "zip"}]') }}
     defaults:
       run:
         working-directory: src/rust

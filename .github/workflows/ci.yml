@@ -200,11 +200,20 @@ jobs:
       # release.
       os-matrix: '["ubuntu-24.04", "macos-latest", "windows-2022"]'
       build-type-matrix: '["Release", "Debug"]'
+      # A pull request builds both types on Ubuntu, Release on macOS (what the
+      # release ships) and Debug on Windows (MSVC's debug STL breaks only
+      # there, as the fmt / VS18 note above shows). A push to dev builds all
+      # six (docs/ci/pr-vs-dev-matrix.md).
+      exclude-matrix: >-
+        ${{ github.event_name == 'pull_request'
+        && '[{"os": "macos-latest", "build-type": "Debug"}, {"os": "windows-2022", "build-type": "Release"}]'
+        || '[]' }}
       timeout-minutes: 25
 
   # The C# tests are not copied here: csharp-ci.yml runs them on Ubuntu,
-  # Windows and both macOS images, and the Required Status Check Gate fails
-  # a pull request when it fails. This job checks that every RID publishes.
+  # Windows and macOS (both macOS images on a push to dev), and the Required
+  # Status Check Gate fails a pull request when it fails. This job checks that
+  # every RID publishes (the cross-compiled ones on a push to dev).
   csharp-build:
     runs-on: ${{ matrix.os }}
     needs: [changes]
@@ -213,25 +222,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            rid: linux-x64
-            cross: false
-          - os: ubuntu-24.04
-            rid: linux-arm64
-            cross: true
-          - os: macos-15
-            rid: osx-arm64
-            cross: false
-          - os: macos-15
-            rid: osx-x64
-            cross: true
-          - os: windows-latest
-            rid: win-x64
-            cross: false
-          - os: windows-latest
-            rid: win-arm64
-            cross: true
+        # A pull request publishes the native RID of each OS (cross: false); a push
+        # to dev also publishes the cross-compiled RIDs. The cross entries are left
+        # out of `include` on a pull request (an `exclude` cannot remove an
+        # `include` entry); see docs/ci/pr-vs-dev-matrix.md.
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"os": "ubuntu-24.04", "rid": "linux-x64", "cross": false},
+          {"os": "macos-15", "rid": "osx-arm64", "cross": false},
+          {"os": "windows-latest", "rid": "win-x64", "cross": false}]'
+          || '[{"os": "ubuntu-24.04", "rid": "linux-x64", "cross": false},
+          {"os": "ubuntu-24.04", "rid": "linux-arm64", "cross": true},
+          {"os": "macos-15", "rid": "osx-arm64", "cross": false},
+          {"os": "macos-15", "rid": "osx-x64", "cross": true},
+          {"os": "windows-latest", "rid": "win-x64", "cross": false},
+          {"os": "windows-latest", "rid": "win-arm64", "cross": true}]') }}
     steps:
       - uses: actions/checkout@v6.1.0
 

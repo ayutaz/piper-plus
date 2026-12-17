@@ -68,6 +68,12 @@ jobs:
         # checkout on Windows can mask or surface drift an ubuntu-only
         # matrix never sees. Closes the QA CI-coverage gap.
         os: [ubuntu-latest, macos-latest, windows-latest]
+        # These checks only read and compare repository files with Python. On
+        # a pull request they run on Ubuntu and Windows (CRLF checkout, cp1252
+        # default encoding, path separators); macOS is POSIX with LF like
+        # Ubuntu, so it runs on the push to dev only (docs/ci/pr-vs-dev-matrix.md).
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
     defaults:
       run:
         # windows-latest ships Git Bash; the --fix idempotency step uses

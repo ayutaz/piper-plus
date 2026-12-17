@@ -399,6 +399,14 @@ cat test.jsonl | uv run python -m piper_train.infer_onnx --model <model.onnx> --
 
 pre-commit / pre-push gate は `.pre-commit-config.yaml` に集約 (125 hook、 うち id に `contract` を含む gate 20、 cross-language formatter 6 言語)。 各 hook の trigger 条件と既知パターンは [.claude/README.md](.claude/README.md) を参照。
 
+### PR と dev の CI matrix
+
+PR では macOS / Windows を matrix ごとに代表 1 構成だけ回し、全部の組み合わせは dev への push で
+回す (無料プランの macOS 同時実行は 5)。dev で落ちた組み合わせは dev-failure-notifier が Issue に
+する。workflow を足す・matrix を広げるときは [`docs/ci/pr-vs-dev-matrix.md`](docs/ci/pr-vs-dev-matrix.md)
+の書き方に従う。PR で回る macOS / Windows の job は `tests/scripts/test_pr_os_job_allowlist.py`
+の許可リストと一致しないと落ちる。
+
 ### CircleCI Linux pilot
 
 GitHub Actions の required gate が正本で、CircleCI は default-off の Linux

@@ -25,6 +25,29 @@ on:
       - 'SECURITY.md'
       - 'CONTRIBUTING*.md'
       - 'CLAUDE.md'
+  # A pull request builds Linux only; a push to dev builds every platform on
+  # the same paths (docs/ci/pr-vs-dev-matrix.md).
+  push:
+    branches: [dev]
+    paths-ignore:
+      - 'docs/guides/**'
+      - 'docs/reference/**'
+      - 'docs/migration/**'
+      - 'docs/design/**'
+      - 'docs/features/**'
+      - 'docs/getting-started/**'
+      - 'docs/api-reference/**'
+      - 'docs/research/**'
+      - 'docs/handoff/**'
+      - 'docs/ci/**'
+      - 'docs/README.md'
+      - 'docs/benchmark-mos.md'
+      - 'README*.md'
+      - 'CHANGELOG*.md'
+      - 'CODE_OF_CONDUCT.md'
+      - 'SECURITY.md'
+      - 'CONTRIBUTING*.md'
+      - 'CLAUDE.md'
   workflow_dispatch:
 
 concurrency:
@@ -45,16 +68,17 @@ jobs:
       # dev-build-all.yml:213 も同じ理由で false にしている。
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            name: Linux-x86_64
-            artifact: piper-plus-cpp-linux-x86_64
-          - os: macos-latest
-            name: macOS-aarch64
-            artifact: piper-plus-cpp-macos-aarch64
-          - os: windows-latest
-            name: Windows-x64
-            artifact: piper-plus-cpp-windows-x64
+        # A pull request builds Linux only: ci.yml (cpp-tests) builds and tests the
+        # C++ runtime on macOS and Windows, and test-japanese-tts.yml runs this same
+        # build-piper.yml build on them. A push to dev builds all three. The other
+        # entries are left out of `include` on a pull request (an `exclude` cannot
+        # remove an `include` entry); see docs/ci/pr-vs-dev-matrix.md.
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"os": "ubuntu-latest", "name": "Linux-x86_64", "artifact": "piper-plus-cpp-linux-x86_64"}]'
+          || '[{"os": "ubuntu-latest", "name": "Linux-x86_64", "artifact": "piper-plus-cpp-linux-x86_64"},
+          {"os": "macos-latest", "name": "macOS-aarch64", "artifact": "piper-plus-cpp-macos-aarch64"},
+          {"os": "windows-latest", "name": "Windows-x64", "artifact": "piper-plus-cpp-windows-x64"}]') }}
 
     uses: ./.github/workflows/build-piper.yml
     with:

@@ -58,6 +58,14 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
         python: ['3.11', '3.13']
+        # A pull request runs macOS and Windows on 3.13 only; Ubuntu keeps both.
+        # A push to dev, a release (workflow_call from a tag) and a manual run
+        # run every entry (docs/ci/pr-vs-dev-matrix.md).
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            python: '3.11'
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            python: '3.11'
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: actions/setup-python@v6.3.0

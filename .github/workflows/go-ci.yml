@@ -50,6 +50,8 @@ on:
     branches: [dev]
     paths:
       - 'src/go/**'
+      # The matrix differs by event: a change to it runs the full set on dev.
+      - '.github/workflows/go-ci.yml'
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
       - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
       - 'tests/fixtures/phoneme_timing/**'
@@ -295,19 +297,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            goos: linux
-            goarch: amd64
-            artifact: piper-plus-linux-amd64
-          - os: macos-latest
-            goos: darwin
-            goarch: arm64
-            artifact: piper-plus-darwin-arm64
-          - os: windows-latest
-            goos: windows
-            goarch: amd64
-            artifact: piper-plus-windows-amd64
+        # A pull request builds the Linux binary only; unit-test above still runs
+        # macOS and Windows. A push to dev builds every target. The other entries
+        # are left out of `include` on a pull request (an `exclude` cannot remove
+        # an `include` entry); see docs/ci/pr-vs-dev-matrix.md.
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"os": "ubuntu-24.04", "goos": "linux", "goarch": "amd64", "artifact": "piper-plus-linux-amd64"}]'
+          || '[{"os": "ubuntu-24.04", "goos": "linux", "goarch": "amd64", "artifact": "piper-plus-linux-amd64"},
+          {"os": "macos-latest", "goos": "darwin", "goarch": "arm64", "artifact": "piper-plus-darwin-arm64"},
+          {"os": "windows-latest", "goos": "windows", "goarch": "amd64", "artifact": "piper-plus-windows-amd64"}]') }}
     permissions:
       contents: read
     defaults:

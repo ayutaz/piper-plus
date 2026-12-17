@@ -9,6 +9,7 @@ on:
     workflows:
       - 'Action SHA Drift Detector'
       - 'Audio MOS Proxy'
+      - 'Build All Platforms'
       - 'Cache Warm'
       - 'CI Observability Snapshot'
       - 'CI'
@@ -64,6 +65,7 @@ on:
       - 'Swift G2P CI'
       - 'Test ARM64 TTS'
       - 'Test HF Space Build'
+      - 'Test Multilingual TTS'
       - 'Test WebAssembly'
       - 'Phoneme Timing Parity'
       - 'Training package (piper-train wheel)'

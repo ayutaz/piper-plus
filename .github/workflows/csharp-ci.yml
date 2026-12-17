@@ -140,8 +140,12 @@ jobs:
       fail-fast: false
       matrix:
         # macos-latest was the macOS entry of ci.yml's copy of these tests;
-        # both macOS images are kept when the copy moved here.
+        # both macOS images are kept when the copy moved here. A pull request
+        # runs macos-15 only (release-csharp.yml builds on it); a push to dev
+        # runs both (docs/ci/pr-vs-dev-matrix.md).
         os: [ubuntu-24.04, windows-latest, macos-15, macos-latest]
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
 
     permissions:
       contents: read
