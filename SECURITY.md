@@ -86,7 +86,8 @@ reporters informed if a particular issue requires more time.
 
 The repository ships several Docker images. Trivy container scanning runs on
 a weekly schedule and on changes to `docker/**/Dockerfile*` (and the workflow
-file). Monitoring scope is decided **per image**: production / distributed
+file); the build-only `-distroless` trials are scanned on the weekly schedule
+(and a manual run) only. Monitoring scope is decided **per image**: production / distributed
 images and contributor-baseline development helpers are monitored, while
 purely-individual local development environments (such as the 4-GPU training
 stack) are excluded because their CVE alerts do not represent an external

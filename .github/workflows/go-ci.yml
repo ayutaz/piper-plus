@@ -50,6 +50,8 @@ on:
     branches: [dev]
     paths:
       - 'src/go/**'
+      # The matrix differs by event: a change to it runs the full set on dev.
+      - '.github/workflows/go-ci.yml'
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
       - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
       - 'tests/fixtures/phoneme_timing/**'
@@ -89,7 +91,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 env:
   ORT_VERSION: '1.24.4'
@@ -184,25 +186,15 @@ jobs:
       - uses: ./.github/actions/go-cache
         with:
           mode: restore
-      - name: Restore ONNX Runtime
-        id: ort-cache
-        uses: actions/cache/restore@v5.1.0
+      # The shared ORT cache entry (restore, download on a miss, save on dev
+      # only), copied to onnxruntime/ where the tests below look for it.
+      - name: ONNX Runtime
+        uses: ./.github/actions/ort-cache
         with:
-          path: onnxruntime
-          key: onnxruntime-linux-x64-${{ env.ORT_VERSION }}
-      - name: Download ONNX Runtime
-        run: |
-          if [ ! -f onnxruntime/lib/libonnxruntime.so ]; then
-            bash "${GITHUB_WORKSPACE}/scripts/install_onnxruntime_nuget.sh" \
-              "${ORT_VERSION}" linux-x64 "${GITHUB_WORKSPACE}/onnxruntime"
-          fi
-        working-directory: .
-      - name: Save ONNX Runtime (dev only)
-        if: github.ref == 'refs/heads/dev' && steps.ort-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5.1.0
-        with:
-          path: onnxruntime
-          key: ${{ steps.ort-cache.outputs.cache-primary-key }}
+          package: nuget
+          version: ${{ env.ORT_VERSION }}
+          platform: linux-x64
+          dest: ${{ github.workspace }}/onnxruntime
       # campplus_parity_test.go skips without PIPER_PLUS_CAMPPLUS_ONNX; the
       # skip gate below fails the job if that happens here.
       - uses: ./.github/actions/fetch-campplus
@@ -295,19 +287,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            goos: linux
-            goarch: amd64
-            artifact: piper-plus-linux-amd64
-          - os: macos-latest
-            goos: darwin
-            goarch: arm64
-            artifact: piper-plus-darwin-arm64
-          - os: windows-latest
-            goos: windows
-            goarch: amd64
-            artifact: piper-plus-windows-amd64
+        # A pull request builds the Linux binary only; unit-test above still runs
+        # macOS and Windows. A push to dev builds every target. The other entries
+        # are left out of `include` on a pull request (an `exclude` cannot remove
+        # an `include` entry); see docs/ci/pr-vs-dev-matrix.md.
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"os": "ubuntu-24.04", "goos": "linux", "goarch": "amd64", "artifact": "piper-plus-linux-amd64"}]'
+          || '[{"os": "ubuntu-24.04", "goos": "linux", "goarch": "amd64", "artifact": "piper-plus-linux-amd64"},
+          {"os": "macos-latest", "goos": "darwin", "goarch": "arm64", "artifact": "piper-plus-darwin-arm64"},
+          {"os": "windows-latest", "goos": "windows", "goarch": "amd64", "artifact": "piper-plus-windows-amd64"}]') }}
     permissions:
       contents: read
     defaults:
@@ -373,11 +362,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            tag_suffix: amd64
-          - platform: linux/arm64
-            tag_suffix: arm64
+        # A pull request builds the image for amd64 only; arm64 (the same
+        # Dockerfile under QEMU, the slowest Go job) is built on a push to dev
+        # (docs/ci/pr-vs-dev-matrix.md). An `exclude` cannot remove an
+        # `include` entry, so `include` is chosen by event.
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"platform": "linux/amd64", "tag_suffix": "amd64"}]'
+          || '[{"platform": "linux/amd64", "tag_suffix": "amd64"},
+          {"platform": "linux/arm64", "tag_suffix": "arm64"}]') }}
     steps:
       - uses: actions/checkout@v6.1.0
         with:

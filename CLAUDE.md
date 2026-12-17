@@ -215,11 +215,11 @@ B (FT) は A から `--devices 1`、`--base_lr 2e-5` (1/10 で catastrophic forg
 
 ### G2P 詳細機能 (中国語)
 
-- **ZH-EN 混在ピンイン化** (`chinese.py:phonemize_embedded_english`) — 中国語に隣接する英単語 (acronym/loanword) を米国英語ではなく Mandarin pinyin で発音。`MultilingualPhonemizer` が `[zh,en,zh]`/`[zh,en]`/`[en,zh]` パターンを自動検出してディスパッチ。辞書 (canonical source): `src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json` (acronyms 66 / loanwords 40 / letter_fallback 26 (A-Z))。カスタム上書きは `ChinesePhonemizer(zh_en_loanword_dict_paths=...)`。**全 10 mirror 同期** (Python canonical + Rust 2 crate / Go / C# / WASM / C++ / Kotlin Android / Swift G2P)。CI gate `ZH-EN Loanword Sync Gate / json-sync` が mirror + fixture の byte-for-byte 一致を強制 (`scripts/check_loanword_consistency.py`、`/check-loanword` skill)。Forward-compat loader: 全ランタイムで `schema_version: 2` の未来フィールド受理を pinning。Issue #384, [docs/reference/zh-en-loanword/README.md](docs/reference/zh-en-loanword/README.md)。
+- **ZH-EN 混在ピンイン化** (`chinese.py:phonemize_embedded_english`) — 中国語に隣接する英単語 (acronym/loanword) を米国英語ではなく Mandarin pinyin で発音。`MultilingualPhonemizer` が `[zh,en,zh]`/`[zh,en]`/`[en,zh]` パターンを自動検出してディスパッチ。辞書 (canonical source): `src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json` (acronyms 66 / loanwords 40 / letter_fallback 26 (A-Z))。カスタム上書きは `ChinesePhonemizer(zh_en_loanword_dict_paths=...)`。**全 10 mirror 同期** (Python canonical + Rust 2 crate / Go / C# / WASM / C++ / Kotlin Android / Swift G2P)。CI gate `Sync Gates` (`.github/workflows/sync-gates.yml` の loanword の step、check 名 `Sync gates (<os>)`) が mirror + fixture の byte-for-byte 一致を強制 (`scripts/check_loanword_consistency.py`、`/check-loanword` skill)。Forward-compat loader: 全ランタイムで `schema_version: 2` の未来フィールド受理を pinning。Issue #384, [docs/reference/zh-en-loanword/README.md](docs/reference/zh-en-loanword/README.md)。
 
 ### G2P 詳細機能 (スウェーデン語)
 
-- **単語単位 言語判定 (per-word LID)** (`multilingual.py` / `UnicodeLanguageDetector`) — `å`/`ä`/`ö` を含む sv 語 (例: `så`/`och`/`för`/`är`) の英語誤判定を修正 (Issue #539、#297 で実装 → #300 抽出で Python/Rust から脱落した回帰を復旧)。**保守的ポリシー**: strong indicator = `å`/`Å` (`strong_chars`) または 46 語の function-word リスト完全一致のみ。`ä`/`ö` 単独は独語/フィンランド語/借用語と共有のため weak (NOT strong_chars)。辞書 (canonical source): `src/python/g2p/piper_plus_g2p/data/sv_function_words.json`。**全ランタイム同期** (Python canonical + Python runtime / Rust 2 crate / Go / C# / WASM / C++ = 7 データミラー)。CI gate `Swedish LID Sync Gate / json-sync` が ZH-EN loanword gate と同型で 7 データミラー + 6 fixture matrix ミラーの byte-for-byte 一致を強制 (`scripts/check_swedish_lid_consistency.py` + `docs/spec/swedish-lid-mirrors.toml`)。Forward-compat loader: `schema_version: 2` の未来フィールド受理を pinning。[docs/reference/swedish-lid/README.md](docs/reference/swedish-lid/README.md)。
+- **単語単位 言語判定 (per-word LID)** (`multilingual.py` / `UnicodeLanguageDetector`) — `å`/`ä`/`ö` を含む sv 語 (例: `så`/`och`/`för`/`är`) の英語誤判定を修正 (Issue #539、#297 で実装 → #300 抽出で Python/Rust から脱落した回帰を復旧)。**保守的ポリシー**: strong indicator = `å`/`Å` (`strong_chars`) または 46 語の function-word リスト完全一致のみ。`ä`/`ö` 単独は独語/フィンランド語/借用語と共有のため weak (NOT strong_chars)。辞書 (canonical source): `src/python/g2p/piper_plus_g2p/data/sv_function_words.json`。**全ランタイム同期** (Python canonical + Python runtime / Rust 2 crate / Go / C# / WASM / C++ = 7 データミラー)。CI gate `Sync Gates` (同 workflow の swedish の step) が ZH-EN loanword gate と同型で 7 データミラー + 6 fixture matrix ミラーの byte-for-byte 一致を強制 (`scripts/check_swedish_lid_consistency.py` + `docs/spec/swedish-lid-mirrors.toml`)。Forward-compat loader: `schema_version: 2` の未来フィールド受理を pinning。[docs/reference/swedish-lid/README.md](docs/reference/swedish-lid/README.md)。
 
 ### ランタイム共通機能
 
@@ -398,6 +398,15 @@ cat test.jsonl | uv run python -m piper_train.infer_onnx --model <model.onnx> --
 | `/skill-health` | skill / hook 自身の health check (frontmatter / script 参照 / trigger 衝突) |
 
 pre-commit / pre-push gate は `.pre-commit-config.yaml` に集約 (125 hook、 うち id に `contract` を含む gate 20、 cross-language formatter 6 言語)。 各 hook の trigger 条件と既知パターンは [.claude/README.md](.claude/README.md) を参照。
+
+### PR と dev の CI matrix
+
+PR では macOS / Windows を matrix ごとに代表 1 構成だけ、Linux は代表の版と変わったランタイムの
+job だけを回し、全部の組み合わせは dev への push で回す (無料プランの同時実行は全体で約 20、macOS は
+5)。dev で落ちた組み合わせは dev-failure-notifier が Issue にする。workflow を足す・matrix を広げる
+ときは [`docs/ci/pr-vs-dev-matrix.md`](docs/ci/pr-vs-dev-matrix.md) の書き方に従う。PR で回る
+macOS / Windows の job は `tests/scripts/test_pr_os_job_allowlist.py` の許可リストと、Linux の選択は
+`tests/scripts/test_pr_linux_job_selection.py` と一致しないと落ちる。
 
 ### CircleCI Linux pilot
 

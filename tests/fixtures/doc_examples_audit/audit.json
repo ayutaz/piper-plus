@@ -2,14 +2,14 @@
   "schema_version": 1,
   "generated_at": "2026-05-19T00:00:00Z",
   "totals": {
-    "executable": 244,
+    "executable": 245,
     "needs_placeholder": 7,
-    "skip_warranted": 240,
-    "total": 491
+    "skip_warranted": 243,
+    "total": 495
   },
   "by_language": {
     "bash": {
-      "executable": 181,
+      "executable": 182,
       "needs_placeholder": 7,
       "skip_warranted": 44
     },
@@ -36,7 +36,7 @@
     "unknown": {
       "executable": 0,
       "needs_placeholder": 0,
-      "skip_warranted": 195
+      "skip_warranted": 198
     },
     "wasm": {
       "executable": 10,
@@ -210,6 +210,64 @@
       "directives_detected": [],
       "env_dependencies": [],
       "hash_sha1": "222770e7a2de640bc2ed083345862894fca762e0"
+    },
+    {
+      "file": "docs/ci/dev-push-triggers.md",
+      "line_start": 87,
+      "line_end": 91,
+      "language_raw": "yaml",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "a3b1e80152b5618372e81970c4bdf2aac61c3d01"
+    },
+    {
+      "file": "docs/ci/pr-vs-dev-matrix.md",
+      "line_start": 170,
+      "line_end": 177,
+      "language_raw": "yaml",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "c651eac6fc5ff2bdc789a5415808f16e7ddb0a48"
+    },
+    {
+      "file": "docs/ci/pr-vs-dev-matrix.md",
+      "line_start": 183,
+      "line_end": 190,
+      "language_raw": "yaml",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "482958fdf9587f627222ce0a4c5c253d8bd95dff"
+    },
+    {
+      "file": "docs/ci/pr-vs-dev-matrix.md",
+      "line_start": 221,
+      "line_end": 225,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "2a4d3db6e4fd661e053fe859f94f9b7a064de944"
     },
     {
       "file": "docs/design/documentation-consumer-audit-2026-10-15.md",
@@ -5741,8 +5799,8 @@
     },
     {
       "file": "docs/reference/ort-versions.md",
-      "line_start": 176,
-      "line_end": 181,
+      "line_start": 178,
+      "line_end": 183,
       "language_raw": "toml",
       "language": "unknown",
       "category": "skip_warranted",

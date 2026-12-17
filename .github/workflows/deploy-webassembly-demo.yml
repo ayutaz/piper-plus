@@ -34,7 +34,10 @@ permissions:
 
 concurrency:
   group: "pages"
-  cancel-in-progress: true
+  # Every run is a dev (or default-branch) run, and each one saves the cargo
+  # cache at the end; let a running deployment finish and the newest queued
+  # one follow it (GitHub's Pages starter workflow does the same).
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -44,6 +47,7 @@ jobs:
       github.event_name != 'workflow_run' ||
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v6.1.0
@@ -69,7 +73,11 @@ jobs:
           restore-keys: wasm-cargo-
 
       - name: Install wasm-pack
-        run: cargo install wasm-pack --locked
+        # A prebuilt binary at the pin build-wasm-reusable.yml and rust-tests.yml
+        # use (cargo install built it from source, ~5 min).
+        uses: taiki-e/install-action@v2.91.1
+        with:
+          tool: wasm-pack@0.15.0
 
       - name: Build WASM
         working-directory: src/rust/piper-wasm
@@ -445,6 +453,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: build
     steps:
       - name: Deploy to GitHub Pages

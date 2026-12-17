@@ -35,11 +35,45 @@ on:
       - "huggingface-space/requirements.txt"
       - "scripts/ci_adaptive_disk_cleanup.py"
       - ".github/workflows/security-audit.yml"
+  # A push audits every ecosystem, but only when a dependency file changed
+  # (the same paths as a pull request): an unchanged lockfile gives the same
+  # result. New advisories against unchanged dependencies come from the
+  # daily schedule below (docs/ci/dev-push-triggers.md).
   push:
     branches: [dev, main]
+    paths:
+      - "pyproject.toml"
+      - "uv.lock"
+      - "src/python/pyproject.toml"
+      - "src/python_run/setup.py"
+      - "src/python_run/requirements.txt"
+      - "src/rust/**/Cargo.toml"
+      - "src/rust/**/Cargo.lock"
+      - "src/rust/Cargo.lock"
+      - "src/rust/**/audit.toml"
+      - "src/wasm/**/package.json"
+      - "src/wasm/**/package-lock.json"
+      - "src/csharp/**/*.csproj"
+      - "src/csharp/**/packages.lock.json"
+      - "src/csharp/PiperPlus.sln"
+      - "src/go/go.mod"
+      - "src/go/go.sum"
+      - "docker/**/Dockerfile*"
+      - "docker/python-inference/**"
+      - "docker/wyoming/**"
+      - "docker/webui/**"
+      - "docs/spec/dependency-floors.toml"
+      - "scripts/check_dependency_floors.py"
+      - "src/python/g2p/pyproject.toml"
+      - "src/python/g2p/uv.lock"
+      - "environments/webui/uv.lock"
+      - "huggingface-space/requirements.txt"
+      - "scripts/ci_adaptive_disk_cleanup.py"
+      - ".github/workflows/security-audit.yml"
   schedule:
-    # 毎週月曜 03:00 UTC (= 12:00 JST)
-    - cron: "0 3 * * 1"
+    # 毎日 03:00 UTC (= 12:00 JST)。 push は依存ファイルが変わったときだけ
+    # なので、 変わっていない依存に出た新しい advisory はこの schedule で拾う。
+    - cron: "0 3 * * *"
   workflow_dispatch:
 
 # Cancel superseded PR runs (push to PR branch, force-push, retry). Schedule
@@ -55,6 +89,75 @@ permissions:
   security-events: write
 
 jobs:
+  # A pull request runs the audit of each ecosystem whose dependency files
+  # changed (every audit when a shared input changed). A push to dev and the
+  # schedule run every audit (docs/ci/pr-vs-dev-matrix.md).
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      python: ${{ steps.filter.outputs.python }}
+      rust: ${{ steps.filter.outputs.rust }}
+      npm: ${{ steps.filter.outputs.npm }}
+      go: ${{ steps.filter.outputs.go }}
+      nuget: ${{ steps.filter.outputs.nuget }}
+      docker: ${{ steps.filter.outputs.docker }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        with:
+          # `*shared` adds the shared inputs to every ecosystem; the Docker
+          # images install the Python dependencies, so `docker` also has
+          # `*python` (dorny flattens the nested lists).
+          filters: |
+            python:
+              - &shared
+                - '.github/workflows/security-audit.yml'
+                - 'docs/spec/dependency-floors.toml'
+                - 'scripts/check_dependency_floors.py'
+                - 'scripts/ci_adaptive_disk_cleanup.py'
+              - &python
+                - 'pyproject.toml'
+                - 'uv.lock'
+                - 'src/python/pyproject.toml'
+                - 'src/python_run/setup.py'
+                - 'src/python_run/requirements.txt'
+                - 'src/python/g2p/pyproject.toml'
+                - 'src/python/g2p/uv.lock'
+                - 'environments/webui/uv.lock'
+                - 'huggingface-space/requirements.txt'
+            rust:
+              - *shared
+              - 'src/rust/**/Cargo.toml'
+              - 'src/rust/**/Cargo.lock'
+              - 'src/rust/Cargo.lock'
+              - 'src/rust/**/audit.toml'
+            npm:
+              - *shared
+              - 'src/wasm/**/package.json'
+              - 'src/wasm/**/package-lock.json'
+            go:
+              - *shared
+              - 'src/go/go.mod'
+              - 'src/go/go.sum'
+            nuget:
+              - *shared
+              - 'src/csharp/**/*.csproj'
+              - 'src/csharp/**/packages.lock.json'
+              - 'src/csharp/PiperPlus.sln'
+            docker:
+              - *shared
+              - *python
+              - 'docker/**/Dockerfile*'
+              - 'docker/python-inference/**'
+              - 'docker/wyoming/**'
+              - 'docker/webui/**'
+
   # GitHub Dependency Review (PR 時に新規追加される依存をチェック)
   # PR 専用 job (dependency-review-action は PR context 以外で動作しない)。
   # High 以上で fail、ライセンスチェックも有効化。
@@ -62,6 +165,7 @@ jobs:
     name: Dependency Review (PR)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: write
@@ -174,7 +278,10 @@ jobs:
   # よる exit 1 は `--strict` の有無と無関係に常時発生する。
   pip-audit:
     name: pip-audit (Python)
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.python == 'true') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: actions/setup-python@v6.3.0
@@ -301,7 +408,10 @@ jobs:
   # advisory database の High 以上に相当する CVE を検出。
   cargo-audit:
     name: cargo-audit (Rust)
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     env:
       # 0.23.0 requires Rust 1.88, matching the workspace MSRV. Keep the
       # executable pin explicit so the cache cannot silently move with crates.io.
@@ -314,8 +424,9 @@ jobs:
         uses: actions/cache/restore@v5.1.0
         with:
           path: ~/.cargo/bin/cargo-audit
-          # Only protected pushes save this exact key below. PRs can restore the
-          # protected binary but never write a PR-produced executable to it.
+          # Only dev runs (push, the daily schedule, dispatch on dev) save this
+          # exact key below. PRs restore the dev binary but never write a
+          # PR-produced executable to it (docs/ci/actions-cache.md).
           key: cargo-audit-bin-${{ env.CARGO_AUDIT_VERSION }}-${{ runner.os }}-${{ runner.arch }}
       - name: Install cargo-audit on cache miss
         if: steps.cargo-audit-cache.outputs.cache-hit != 'true'
@@ -328,7 +439,6 @@ jobs:
       - name: Save cargo-audit binary cache
         if: >-
           steps.cargo-audit-cache.outputs.cache-hit != 'true' &&
-          github.event_name == 'push' &&
           github.ref == 'refs/heads/dev'
         uses: actions/cache/save@v5.1.0
         with:
@@ -346,7 +456,10 @@ jobs:
   # fail-on-severity 統一: --audit-level=high で High 以上のみ fail。
   npm-audit:
     name: npm audit
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.npm == 'true') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -382,7 +495,10 @@ jobs:
   # severity 評価 (-mode=source の JSON 出力をパース)。
   govulncheck:
     name: govulncheck (Go)
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.go == 'true') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: actions/setup-go@v6.5.0
@@ -441,7 +557,10 @@ jobs:
   # fail-on-severity 統一 (High 以上): Moderate/Low は warning のみ。
   nuget-audit:
     name: nuget-audit (.NET)
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.nuget == 'true') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: actions/setup-dotnet@v5.4.0
@@ -476,9 +595,18 @@ jobs:
   # 対象に Dockerfile の misconfig (Trivy config scan) と build した image の
   # OS package CVE (Trivy image scan) を両方検査。
   # fail-on-severity 統一 (HIGH/CRITICAL のみ fail)。
+  #
+  # image の build と scan は schedule と workflow_dispatch だけで回す。 PR と
+  # dev の push では、 同じ image を docker-build.yml が build し (PR は amd64)、
+  # trivy-container-scan.yml が python-inference を scan する。 ここは cache
+  # なしの `docker build` で 3 image をもう一度作っていた。 build の要らない
+  # config scan は全 event で回す。
   trivy-docker-scan:
     name: trivy-docker (${{ matrix.image }})
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.docker == 'true') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
       security-events: write
@@ -486,14 +614,19 @@ jobs:
       fail-fast: false
       matrix:
         image: [python-inference, wyoming, webui]
+    env:
+      SCAN_IMAGE: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@v6.1.0
       # trivy-action's own `cache` restores and saves the DB on every ref
-      # (Issue #1099). Restore it here everywhere; save it on dev only.
+      # (Issue #1099). Restore it for the image scan; save it on dev only.
+      # The config scan reads no vulnerability DB.
       - name: Date the Trivy DB cache
+        if: env.SCAN_IMAGE == 'true'
         id: trivy-db-date
         run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
       - name: Restore the Trivy DB
+        if: env.SCAN_IMAGE == 'true'
         id: trivy-db
         uses: actions/cache/restore@v5.1.0
         with:
@@ -513,11 +646,13 @@ jobs:
           severity: "CRITICAL,HIGH"
           ignore-unfixed: true
       - name: Set up Docker Buildx
+        if: env.SCAN_IMAGE == 'true'
         uses: docker/setup-buildx-action@v4.4.1
       # Cleanup is conditional on measured free space. The thresholds are
       # conservative starting points per image, so toolchain deletion is
       # skipped when the runner already has enough space.
       - name: Adaptively free disk space for the image
+        if: env.SCAN_IMAGE == 'true'
         run: |
           python3 scripts/ci_adaptive_disk_cleanup.py \
             --image "${{ matrix.image }}"
@@ -529,11 +664,13 @@ jobs:
         # `if: steps.build.outcome == 'success'` で image scan が skip された
         # まま job は緑だった。 build の失敗は job の失敗にする
         # (tests/scripts/test_docker_scan_build_context.py)。
+        if: env.SCAN_IMAGE == 'true'
         id: build
         run: |
           docker build -t piper-plus-${{ matrix.image }}:scan \
             -f docker/${{ matrix.image }}/Dockerfile .
       - name: Trivy image scan
+        if: env.SCAN_IMAGE == 'true'
         id: trivy-image
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -564,6 +701,7 @@ jobs:
     if: always()
     needs: [pip-audit, cargo-audit, npm-audit, govulncheck, nuget-audit, trivy-docker-scan]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Summary
         run: |

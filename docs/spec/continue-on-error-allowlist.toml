@@ -52,25 +52,11 @@ kind = "harmless"
 reason = "Upload to an external service (fail_ci_if_error: false); the tests ran in earlier steps."
 
 [[entry]]
-workflow = "ci.yml"
-job = "csharp-build"
-step = "Restore NuGet packages"
-kind = "harmless"
-reason = "Cache restore; a miss only makes the restore slower."
-
-[[entry]]
-workflow = "ci.yml"
-job = "csharp-build"
-step = "Save NuGet packages (dev only)"
-kind = "harmless"
-reason = "Cache save on dev; a failed save only leaves the next run to restore an older entry."
-
-[[entry]]
 workflow = "clang-tidy.yml"
 job = "clang-tidy"
 step = "Upload clang-tidy report"
 kind = "harmless"
-reason = "Report upload; the report only exists for push runs."
+reason = "Report upload; the scan only runs on a push to dev/main and on dispatch."
 
 [[entry]]
 workflow = "cppcheck.yml"
@@ -135,18 +121,10 @@ reason = "Upload to an external service; the coverage run itself is an earlier s
 [[entry]]
 workflow = "clang-tidy.yml"
 job = "clang-tidy"
-step = "Run clang-tidy on changed files (PR)"
-kind = "tracked"
-expires = "2027-01-31"
-reason = "The first 50 files report about 2,250 warnings and 37 files fail to process (gtest / onnxruntime headers missing from the compilation database). Fix the database, settle the check list in .clang-tidy, then gate changed files."
-
-[[entry]]
-workflow = "clang-tidy.yml"
-job = "clang-tidy"
 step = "Run clang-tidy on all files (push to dev/main)"
 kind = "tracked"
 expires = "2027-01-31"
-reason = "Same backlog as the PR step (about 2,250 warnings in the first 50 files)."
+reason = "The first 50 files report about 2,250 warnings and 37 files fail to process (gtest / onnxruntime headers missing from the compilation database). Fix the database, settle the check list in .clang-tidy, then gate changed files on pull requests again."
 
 [[entry]]
 workflow = "cppcheck.yml"

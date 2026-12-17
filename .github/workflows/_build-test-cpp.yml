@@ -19,6 +19,10 @@ on:
         description: 'JSON array of build types, e.g. ["Release"]'
         type: string
         default: '["Release"]'
+      exclude-matrix:
+        description: 'JSON array of matrix entries to leave out, e.g. [{"os":"macos-latest","build-type":"Debug"}]'
+        type: string
+        default: '[]'
       timeout-minutes:
         description: "Job timeout in minutes"
         type: number
@@ -27,6 +31,10 @@ on:
         description: 'Sanitizer to enable: none, asan, ubsan, asan-ubsan'
         type: string
         default: 'none'
+      coverage:
+        description: "Build the ubuntu-24.04 Debug entry with -DENABLE_COVERAGE=ON; the lcov / Codecov steps below report it"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,11 +44,16 @@ jobs:
     name: C++ ${{ matrix.build-type }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    env:
+      # Read by scripts/check_ort_versions.py (ORT pin sync) and by
+      # cache-warm.yml's matrix through test_ci_cache_write_policy.py.
+      ONNXRUNTIME_VERSION: "1.20.0"
     strategy:
       fail-fast: false
       matrix:
         os: ${{ fromJson(inputs.os-matrix) }}
         build-type: ${{ fromJson(inputs.build-type-matrix) }}
+        exclude: ${{ fromJson(inputs.exclude-matrix) }}
 
     steps:
       - uses: actions/checkout@v6.1.0
@@ -48,21 +61,46 @@ jobs:
           submodules: recursive
 
       # ── Dependencies ──────────────────────────────────────────
+      # ONNX Runtime comes from the shared cache that cache-warm.yml saves on
+      # dev (./.github/actions/ort-cache) and goes to CMake as ONNXRUNTIME_DIR,
+      # so neither this job nor cmake/OnnxRuntime.cmake downloads it again.
+      - name: ONNX Runtime (Linux)
+        id: ort-linux
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/ort-cache
+        with:
+          package: nuget
+          version: ${{ env.ONNXRUNTIME_VERSION }}
+          platform: linux-x64
+
+      - name: ONNX Runtime (macOS)
+        id: ort-macos
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/ort-cache
+        with:
+          package: nuget
+          version: ${{ env.ONNXRUNTIME_VERSION }}
+          # Apple Silicon only (macos-latest / macos-15), as in build-piper.yml.
+          platform: osx-arm64
+
       - name: Install dependencies (Ubuntu)
         if: runner.os == 'Linux'
+        env:
+          ORT_DIR: ${{ steps.ort-linux.outputs.dir }}
         run: |
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y \
             build-essential cmake ccache wget
 
-          # Install ONNX Runtime
-          bash scripts/install_onnxruntime_nuget.sh 1.20.0 linux-x64 /tmp/onnxruntime
-          sudo cp -r /tmp/onnxruntime/lib/. /usr/local/lib/
-          sudo cp -r /tmp/onnxruntime/include/. /usr/local/include/
+          # Also on the default loader path, for the binaries run below.
+          sudo cp -r "$ORT_DIR/lib/." /usr/local/lib/
+          sudo cp -r "$ORT_DIR/include/." /usr/local/include/
           sudo ldconfig
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
+        env:
+          ORT_DIR: ${{ steps.ort-macos.outputs.dir }}
         run: |
           # Workaround for GitHub Actions cmake pinning issue
           # See: https://github.com/actions/runner-images/issues/12912
@@ -74,18 +112,10 @@ jobs:
           brew install ccache || brew upgrade ccache || true
           brew install wget || brew upgrade wget || true
 
-          # Install ONNX Runtime (architecture-aware)
+          # Also on the default loader path, for the binaries run below.
           sudo mkdir -p /usr/local/lib /usr/local/include
-
-          if [[ $(uname -m) == "arm64" ]]; then
-            echo "Installing ONNX Runtime for Apple Silicon..."
-            bash scripts/install_onnxruntime_nuget.sh 1.20.0 osx-arm64 /tmp/onnxruntime
-          else
-            echo "Installing ONNX Runtime for Intel Mac..."
-            bash scripts/install_onnxruntime_nuget.sh 1.20.0 osx-x64 /tmp/onnxruntime
-          fi
-          sudo cp -r /tmp/onnxruntime/lib/. /usr/local/lib/
-          sudo cp -r /tmp/onnxruntime/include/. /usr/local/include/
+          sudo cp -r "$ORT_DIR/lib/." /usr/local/lib/
+          sudo cp -r "$ORT_DIR/include/." /usr/local/include/
 
       - name: Install dependencies (Windows)
         if: runner.os == 'Windows'
@@ -113,6 +143,17 @@ jobs:
           Expand-Archive -Path $package -DestinationPath onnxruntime-nuget
           echo "ONNXRUNTIME_ROOT_PATH=$PWD/onnxruntime-nuget" >> $env:GITHUB_ENV
 
+      # googletest / fmt / spdlog / pyopenjtalk-plus, fetched with retries
+      # and hash checks before CMake asks for them; CMake reads them through
+      # PIPER_DOWNLOAD_CACHE_DIR (cmake/DownloadCache.cmake) and still falls
+      # back to the network. On Windows this also avoids CMake's
+      # CRYPT_E_REVOCATION_OFFLINE failure on the googletest download.
+      - name: Prefetch CMake dependencies
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then py=python; else py=python3; fi
+          "$py" scripts/prefetch_cmake_deps.py --best-effort "$RUNNER_TEMP/cmake-deps"
+
       # ── Build cache ───────────────────────────────────────────
       # Restored everywhere, saved on dev only: a PR-scoped entry is usable by
       # that PR alone and evicts the dev caches (Issue #1099).
@@ -132,14 +173,25 @@ jobs:
       # ── Configure & Build ─────────────────────────────────────
       - name: Configure CMake
         shell: bash
+        env:
+          ORT_DIR: ${{ steps.ort-linux.outputs.dir || steps.ort-macos.outputs.dir }}
         run: |
           export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
           CMAKE_ARGS=(-DCMAKE_BUILD_TYPE=${{ matrix.build-type }} -DBUILD_TESTS=ON -DPIPER_PLUS_BUILD_SHARED=ON -DUSE_CUDA=OFF)
+          CMAKE_ARGS+=("-DPIPER_DOWNLOAD_CACHE_DIR=$RUNNER_TEMP/cmake-deps")
+          if [ -n "$ORT_DIR" ]; then
+            CMAKE_ARGS+=("-DONNXRUNTIME_DIR=$ORT_DIR")
+          fi
 
           # Append caller-provided extra args (split on whitespace, as before)
           if [ -n "${{ inputs.cmake-args }}" ]; then
             read -r -a EXTRA_CMAKE_ARGS <<< "${{ inputs.cmake-args }}"
             CMAKE_ARGS+=("${EXTRA_CMAKE_ARGS[@]}")
+          fi
+
+          # Coverage instruments only the entry the coverage steps below report.
+          if [ "${{ inputs.coverage }}" == "true" ] && [ "${{ matrix.os }}" == "ubuntu-24.04" ] && [ "${{ matrix.build-type }}" == "Debug" ]; then
+            CMAKE_ARGS+=(-DENABLE_COVERAGE=ON)
           fi
 
           # Sanitizer flags (caller-driven; default 'none' is a no-op)
@@ -332,7 +384,7 @@ jobs:
       # model goes missing, this must fail rather than report success, which
       # is the same degradation that let #652 and #659 ship.
       #
-      # Scoped to the integration matrix: the asan/ubsan and coverage callers
+      # Scoped to the integration matrix: the asan/ubsan callers
       # pass run-integration-tests: false, and asan currently reports
       # pre-existing leaks that would make this red for unrelated reasons.
       - name: CLI phoneme timing E2E (#652)
@@ -391,10 +443,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # ── Coverage (Ubuntu Debug only) ─────────────────────────
-      # NOTE: produces empty coverage report unless the build adds
-      # -fprofile-arcs -ftest-coverage to CMAKE_C/CXX_FLAGS. This step
-      # is wired up so a follow-up CMakeLists change can flip coverage on
-      # without touching workflows. ignore-errors keeps the job green when
+      # The report has data only when the caller passes `coverage: true`
+      # (ci.yml's cpp-tests does). ignore-errors keeps the job green when
       # gcov data is absent.
       - name: Generate coverage report (Ubuntu Debug)
         if: matrix.os == 'ubuntu-24.04' && matrix.build-type == 'Debug'

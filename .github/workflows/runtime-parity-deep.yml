@@ -21,19 +21,71 @@ on:
   pull_request:
     branches: [dev]
     paths:
-      - 'src/**'
+      # The code the six dump jobs build and run. They read phoneme IDs, so
+      # the training code and the G2P packages (src/python, src/wasm/g2p) do
+      # not change their audio; neither do the runtimes' tests. A push to
+      # dev runs on every change (docs/ci/pr-vs-dev-matrix.md).
+      - 'src/python_run/**'
+      - 'src/rust/**'
+      - 'src/go/**'
+      - 'src/csharp/**'
+      - 'src/cpp/**'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'src/wasm/openjtalk-web/**'
+      - '!src/python_run/tests/**'
+      - '!src/rust/*/tests/**'
+      - '!src/go/**/*_test.go'
+      - '!src/csharp/*.Tests/**'
+      - '!src/cpp/tests/**'
+      - '!src/wasm/openjtalk-web/test/**'
+      - '!src/**/*.md'
       - 'tests/fixtures/audio-corpus/**'
+      # The model every dump synthesizes with (MODEL_PATH / CONFIG_PATH).
+      - 'test/models/multilingual-test-medium.onnx'
+      - 'test/models/multilingual-test-medium.onnx.json'
       - 'docs/spec/audio-parity-contract.toml'
       - 'scripts/audio_parity.py'
       - 'scripts/install_onnxruntime_nuget.sh'
       - '.github/workflows/runtime-parity-deep.yml'
+  # A push runs on the same paths as a pull request: the push to dev runs
+  # what pull requests leave out, for the same changes
+  # (docs/ci/pr-vs-dev-matrix.md, docs/ci/dev-push-triggers.md).
   push:
     branches: [dev]
+    paths:
+      - 'src/python_run/**'
+      - 'src/rust/**'
+      - 'src/go/**'
+      - 'src/csharp/**'
+      - 'src/cpp/**'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'src/wasm/openjtalk-web/**'
+      - '!src/python_run/tests/**'
+      - '!src/rust/*/tests/**'
+      - '!src/go/**/*_test.go'
+      - '!src/csharp/*.Tests/**'
+      - '!src/cpp/tests/**'
+      - '!src/wasm/openjtalk-web/test/**'
+      - '!src/**/*.md'
+      - 'tests/fixtures/audio-corpus/**'
+      # The model every dump synthesizes with (MODEL_PATH / CONFIG_PATH).
+      - 'test/models/multilingual-test-medium.onnx'
+      - 'test/models/multilingual-test-medium.onnx.json'
+      - 'docs/spec/audio-parity-contract.toml'
+      - 'scripts/audio_parity.py'
+      - 'scripts/install_onnxruntime_nuget.sh'
+      - '.github/workflows/runtime-parity-deep.yml'
   workflow_dispatch:
 
+# A run on dev is not cancelled by the next push: caches are saved on dev only,
+# mostly at the end of a job, so a cancelled dev run saves none. The next push
+# waits (one pending run per group); other refs still cancel superseded runs
+# (docs/ci/dev-push-triggers.md).
 concurrency:
   group: runtime-parity-deep-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 permissions:
   contents: read
@@ -138,31 +190,17 @@ jobs:
           # its cache would also save on every ref (#1099).
           cache: false
 
-      # Restore everywhere, save on dev only: a PR-scoped entry is usable by
-      # that PR alone and evicted the dev caches (#1099).
-      - name: Restore ONNX Runtime
-        id: ort-cache
-        uses: actions/cache/restore@v5.1.0
+      # The Go runtime dlopens libonnxruntime.so at init time and refuses to
+      # start without ONNX_RUNTIME_SHARED_LIBRARY_PATH. Same shared cache
+      # entry as go-ci.yml (restore, download on a miss, save on dev only,
+      # #1099), copied to onnxruntime/ so the dump job sees the same layout.
+      - name: ONNX Runtime
+        uses: ./.github/actions/ort-cache
         with:
-          path: onnxruntime
-          key: onnxruntime-linux-x64-${{ env.ORT_VERSION }}
-
-      - name: Download ONNX Runtime
-        # The Go runtime dlopens libonnxruntime.so at init time and refuses
-        # to start without ONNX_RUNTIME_SHARED_LIBRARY_PATH. Mirror the
-        # exact download / extract steps used by go-ci.yml so the dump
-        # job sees the same library layout.
-        run: |
-          if [ ! -f onnxruntime/lib/libonnxruntime.so ]; then
-            bash scripts/install_onnxruntime_nuget.sh "${ORT_VERSION}" linux-x64 onnxruntime
-          fi
-
-      - name: Save ONNX Runtime (dev only)
-        if: github.ref == 'refs/heads/dev' && steps.ort-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5.1.0
-        with:
-          path: onnxruntime
-          key: ${{ steps.ort-cache.outputs.cache-primary-key }}
+          package: nuget
+          version: ${{ env.ORT_VERSION }}
+          platform: linux-x64
+          dest: ${{ github.workspace }}/onnxruntime
 
       - name: Build piper-plus (Go CLI)
         working-directory: src/go

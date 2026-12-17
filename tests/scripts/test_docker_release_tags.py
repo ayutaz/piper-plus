@@ -53,7 +53,10 @@ def test_inference_images_require_the_regression_gate():
 
     for name in ["build-python-inference", "build-python-inference-cpu", "build-webui"]:
         job = data["jobs"][name]
-        assert "needs" not in job
+        # The build runs beside the regression job, not after it (#1207);
+        # it waits only for the seconds-long `changes` selector.
+        needs = job.get("needs") or []
+        assert (needs if isinstance(needs, list) else [needs]) in ([], ["changes"])
         regression_index = next(
             i
             for i, step in enumerate(job["steps"])

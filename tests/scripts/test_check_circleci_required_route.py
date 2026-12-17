@@ -208,3 +208,86 @@ def test_allowlisted_route_keeps_native_success_without_pr_lookup(monkeypatch):
         token="unused",
     )
     assert report["state"] == "not_enrolled"
+
+
+# --- _scripts_tests_state: the native Windows / macOS axes -------------------
+
+
+def _job(name: str, conclusion: str | None, status: str = "completed") -> dict:
+    return {"name": name, "status": status, "conclusion": conclusion}
+
+
+def _fake_actions(monkeypatch, jobs: list[dict]) -> None:
+    def fake_get(path, token):
+        if path.startswith(f"/repos/{route.PROJECT}/actions/runs?"):
+            return {
+                "workflow_runs": [
+                    {
+                        "id": 7,
+                        "name": "Scripts Tests",
+                        "head_sha": HEAD,
+                        "status": "completed",
+                        "run_number": 1,
+                    }
+                ]
+            }
+        assert path == f"/repos/{route.PROJECT}/actions/runs/7/jobs?per_page=100"
+        return {"jobs": jobs}
+
+    monkeypatch.setattr(route, "_github_get", fake_get)
+
+
+def test_macos_skipped_by_its_if_is_accepted(monkeypatch):
+    # scripts-tests.yml skips macOS on a pull request that changes no shell input.
+    _fake_actions(
+        monkeypatch,
+        [
+            _job("tests/scripts (ubuntu-latest)", "success"),
+            _job("tests/scripts (windows-latest)", "success"),
+            _job("tests/scripts (macos-latest)", "skipped"),
+        ],
+    )
+    state, reason = route._scripts_tests_state(route.PROJECT, HEAD, "token")
+    assert state == "success"
+    assert "macos-latest" in reason
+
+
+def test_missing_macos_job_is_a_failure(monkeypatch):
+    _fake_actions(
+        monkeypatch,
+        [
+            _job("tests/scripts (ubuntu-latest)", "success"),
+            _job("tests/scripts (windows-latest)", "success"),
+        ],
+    )
+    state, reason = route._scripts_tests_state(route.PROJECT, HEAD, "token")
+    assert state == "failure"
+    assert "macos-latest" in reason and "absent" in reason
+
+
+@pytest.mark.parametrize("platform", ["windows-latest", "macos-latest"])
+def test_cancelled_native_job_is_a_failure(monkeypatch, platform):
+    jobs = [
+        _job("tests/scripts (ubuntu-latest)", "success"),
+        _job("tests/scripts (windows-latest)", "success"),
+        _job("tests/scripts (macos-latest)", "success"),
+    ]
+    for job in jobs:
+        if job["name"] == f"tests/scripts ({platform})":
+            job["conclusion"] = "cancelled"
+    _fake_actions(monkeypatch, jobs)
+    state, reason = route._scripts_tests_state(route.PROJECT, HEAD, "token")
+    assert state == "failure"
+    assert platform in reason
+
+
+def test_skipped_macos_does_not_hide_a_failed_ubuntu(monkeypatch):
+    _fake_actions(
+        monkeypatch,
+        [
+            _job("tests/scripts (ubuntu-latest)", "failure"),
+            _job("tests/scripts (windows-latest)", "success"),
+            _job("tests/scripts (macos-latest)", "skipped"),
+        ],
+    )
+    assert route._scripts_tests_state(route.PROJECT, HEAD, "token")[0] == "failure"

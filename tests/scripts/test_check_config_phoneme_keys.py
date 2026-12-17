@@ -1,7 +1,7 @@
 """Tests for scripts/check_config_phoneme_keys.py and the PUA config jobs.
 
-Two jobs in ``pua-consistency.yml`` were meant to catch configs the C++
-reader cannot load, and neither did:
+Two jobs in ``pua-consistency.yml`` (now steps of ``sync-gates.yml``) were
+meant to catch configs the C++ reader cannot load, and neither did:
 
 * ``config-key-validator`` looked for files named ``config.json`` under
   ``test/``, ``tests/`` or ``fixtures/``. The repository's configs are
@@ -31,7 +31,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "check_config_phoneme_keys.py"
-WORKFLOW = REPO_ROOT / ".github" / "workflows" / "pua-consistency.yml"
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "sync-gates.yml"
 PIPER_CPP = REPO_ROOT / "src" / "cpp" / "piper.cpp"
 
 
@@ -139,21 +139,29 @@ def test_an_empty_distributed_map_fails(monkeypatch):
 
 
 @pytest.fixture(scope="module")
-def jobs() -> dict:
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+def steps() -> list[dict]:
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["gates"]["steps"]
 
 
-def _runs(job: dict) -> str:
-    return "\n".join(s.get("run", "") for s in job["steps"])
+def _step(steps: list[dict], command: str) -> dict:
+    matches = [s for s in steps if command in s.get("run", "")]
+    assert len(matches) == 1, command
+    return matches[0]
 
 
-def test_in_repo_job_runs_the_script_over_the_repo(jobs):
-    assert "scripts/check_config_phoneme_keys.py --repo" in _runs(
-        jobs["config-key-validator"]
-    )
+# On a pull request the step runs when a PUA path changed; on every other
+# event (push, the weekly schedule, dispatch) it runs unconditionally.
+PUA_CONDITION = (
+    "${{ !cancelled() && runner.os == 'Linux' && (github.event_name != "
+    "'pull_request' || steps.filter.outputs.pua == 'true') }}"
+)
 
 
-def test_distributed_job_runs_the_script_on_every_event(jobs):
-    job = jobs["distributed-config-validator"]
-    assert "scripts/check_config_phoneme_keys.py --distributed" in _runs(job)
-    assert "if" not in job
+def test_in_repo_job_runs_the_script_over_the_repo(steps):
+    step = _step(steps, "scripts/check_config_phoneme_keys.py --repo")
+    assert step["if"] == PUA_CONDITION
+
+
+def test_distributed_job_runs_the_script_on_every_event(steps):
+    step = _step(steps, "scripts/check_config_phoneme_keys.py --distributed")
+    assert step["if"] == PUA_CONDITION

@@ -63,11 +63,9 @@ on:
       - 'scripts/check_loanword_consistency.py'
       - 'cmake/EmbedJson.cmake'
       - 'cmake/PiperCommon.cmake'
-      - '.github/workflows/zh-en-loanword-sync.yml'
       - '**/sv_function_words.json'
       - 'scripts/check_swedish_lid_consistency.py'
       - 'docs/spec/swedish-lid-mirrors.toml'
-      - '.github/workflows/swedish-lid-sync.yml'
   push:
     branches: [dev]
     paths:
@@ -126,26 +124,45 @@ on:
       - 'scripts/check_loanword_consistency.py'
       - 'cmake/EmbedJson.cmake'
       - 'cmake/PiperCommon.cmake'
-      - '.github/workflows/zh-en-loanword-sync.yml'
       - '**/sv_function_words.json'
       - 'scripts/check_swedish_lid_consistency.py'
       - 'docs/spec/swedish-lid-mirrors.toml'
-      - '.github/workflows/swedish-lid-sync.yml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 jobs:
   build-and-test:
+    # The include entries below add rid / cross-rid; name the job by OS only
+    # so the check names stay what they were.
+    name: build-and-test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         # macos-latest was the macOS entry of ci.yml's copy of these tests;
-        # both macOS images are kept when the copy moved here.
+        # both macOS images are kept when the copy moved here. A pull request
+        # runs macos-15 only (release-csharp.yml builds on it); a push to dev
+        # runs both (docs/ci/pr-vs-dev-matrix.md).
         os: [ubuntu-24.04, windows-latest, macos-15, macos-latest]
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+        # The self-contained CLI each OS publishes at the end of the job (ci.yml's
+        # csharp-build job did this on separate runners): the native RID on
+        # every run, the cross-compiled RID on a push to dev. macos-latest
+        # publishes nothing; macos-15 is the image release-csharp.yml uses.
+        include:
+          - os: ubuntu-24.04
+            rid: linux-x64
+            cross-rid: linux-arm64
+          - os: windows-latest
+            rid: win-x64
+            cross-rid: win-arm64
+          - os: macos-15
+            rid: osx-arm64
+            cross-rid: osx-x64
 
     permissions:
       contents: read
@@ -165,26 +182,23 @@ jobs:
           dotnet-version: 10.0.x
 
       # Restored everywhere, saved on dev only: a PR-scoped entry is usable by
-      # that PR alone and evicts the dev caches (Issue #1099).
+      # that PR alone and evicts the dev caches (Issue #1099). Keyed on the
+      # lock files (RestorePackagesWithLockFile), which change exactly when
+      # the resolved packages do; a csproj edit that leaves them alone keeps
+      # the entry. Saved at the end of the job, after the publish steps, so
+      # the entry also holds the runtime packs they restore.
       - name: Cache NuGet packages
         id: nuget-cache
         uses: actions/cache/restore@v5.1.0
         continue-on-error: true
         with:
           path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('src/csharp/**/*.csproj') }}
+          key: ${{ runner.os }}-nuget-${{ hashFiles('src/csharp/**/packages.lock.json') }}
           restore-keys: |
             ${{ runner.os }}-nuget-
 
       - name: Restore dependencies
         run: dotnet restore src/csharp/PiperPlus.sln
-
-      - name: Save NuGet packages (dev only)
-        if: github.ref == 'refs/heads/dev' && steps.nuget-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5.1.0
-        with:
-          path: ~/.nuget/packages
-          key: ${{ steps.nuget-cache.outputs.cache-primary-key }}
 
       - name: Build
         run: dotnet build src/csharp/PiperPlus.sln -c Release --no-restore
@@ -304,3 +318,50 @@ jobs:
             **/TestResults/test-results.xml
             **/coverage.cobertura.xml
           retention-days: 30
+
+      # Every RID publishes as a self-contained, trimmed single file. ReadyToRun
+      # needs a native crossgen, so the cross-compiled RIDs turn it off.
+      - name: Publish self-contained CLI (${{ matrix.rid }})
+        if: matrix.rid
+        shell: bash
+        env:
+          RID: ${{ matrix.rid }}
+        run: |
+          dotnet publish src/csharp/PiperPlus.Cli/PiperPlus.Cli.csproj -c Release -r "$RID" \
+            --self-contained true -p:PublishSingleFile=true -p:PublishTrimmed=true \
+            -p:PublishReadyToRun=true -o "publish/$RID"
+          ls -lh "publish/$RID"
+
+      - name: Publish self-contained CLI (${{ matrix.cross-rid }}, cross, dev only)
+        if: matrix.cross-rid && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          RID: ${{ matrix.cross-rid }}
+        run: |
+          dotnet publish src/csharp/PiperPlus.Cli/PiperPlus.Cli.csproj -c Release -r "$RID" \
+            --self-contained true -p:PublishSingleFile=true -p:PublishTrimmed=true \
+            -p:PublishReadyToRun=false -o "publish/$RID"
+          ls -lh "publish/$RID"
+
+      - name: Save NuGet packages (dev only)
+        if: ${{ !cancelled() && github.ref == 'refs/heads/dev' && matrix.rid && steps.nuget-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: ~/.nuget/packages
+          key: ${{ steps.nuget-cache.outputs.cache-primary-key }}
+
+      - name: Upload CLI (${{ matrix.rid }})
+        if: matrix.rid
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: piper-plus-cli-${{ matrix.rid }}
+          path: publish/${{ matrix.rid }}/
+          retention-days: 7
+
+      - name: Upload CLI (${{ matrix.cross-rid }})
+        if: matrix.cross-rid && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: piper-plus-cli-${{ matrix.cross-rid }}
+          path: publish/${{ matrix.cross-rid }}/
+          retention-days: 7

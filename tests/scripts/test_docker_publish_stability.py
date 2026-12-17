@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from test_docker_pr_amd64_only import matrix_entries
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -89,7 +90,8 @@ def test_root_release_does_not_rebuild_the_docker_release_again():
 def test_cpp_inference_assembles_native_platform_digests_before_signing():
     data = workflow()
     platform_job = data["jobs"]["build-cpp-inference-platform"]
-    targets = platform_job["strategy"]["matrix"]["include"]
+    # A push builds both; a pull request amd64 only (test_docker_pr_amd64_only.py).
+    targets = matrix_entries(platform_job, "push")
     assert {target["platform"] for target in targets} == {
         "linux/amd64",
         "linux/arm64",

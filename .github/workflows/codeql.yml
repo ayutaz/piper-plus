@@ -30,23 +30,55 @@ name: CodeQL
 on:
   pull_request:
     branches: [ dev ]
+  # A push to dev analyzes the languages whose files changed (the `filter`
+  # job), so it starts only when a file of some language's filter changed:
+  # these paths are the union of those filters. The weekly schedule analyzes
+  # every language (docs/ci/dev-push-triggers.md).
   push:
     branches: [ dev ]
+    paths:
+      - 'src/python/**'
+      - 'src/python_run/**'
+      - 'docker/python-inference/**'
+      - 'docker/webui/**'
+      - 'docker/wyoming/**'
+      - 'scripts/**'
+      - 'src/wasm/**'
+      - 'src/go/**'
+      - 'src/csharp/**'
+      - 'src/cpp/**'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      - 'android/**'
+      - '.github/workflows/codeql.yml'
   schedule:
     - cron: '0 8 * * 1'  # Monday 08:00 UTC
 
+# A run on dev is not cancelled by the next push: caches are saved on dev only,
+# mostly at the end of a job, so a cancelled dev run saves none. The next push
+# waits (one pending run per group); other refs still cancel superseded runs
+# (docs/ci/dev-push-triggers.md).
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 permissions:
   actions: read
   contents: read
   security-events: write
 
+env:
+  # CodeQL build mode per language (the matrix is only the language list).
+  # CodeQL の Kotlin 解析は java-kotlin として扱う。 matrix の表示名は kotlin
+  # だが init 内部で java-kotlin にマップする (`languages: java-kotlin`)。
+  CODEQL_BUILD_MODES: >-
+    {"python": "none", "javascript-typescript": "none", "go": "autobuild",
+    "csharp": "manual", "cpp": "manual", "kotlin": "manual"}
+
 jobs:
   filter:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       python: ${{ steps.changes.outputs.python }}
       javascript-typescript: ${{ steps.changes.outputs.javascript-typescript }}
@@ -54,6 +86,14 @@ jobs:
       csharp: ${{ steps.changes.outputs.csharp }}
       cpp: ${{ steps.changes.outputs.cpp }}
       kotlin: ${{ steps.changes.outputs.kotlin }}
+      # The languages to analyze: every language on a schedule, the ones whose
+      # filter matched on a pull request or a push (dorny's `changes` output).
+      # `analyze` starts one job per entry, so a pull request that touches only
+      # Python no longer takes five more runners just to skip every step.
+      languages: >-
+        ${{ github.event_name == 'schedule'
+        && '["python", "javascript-typescript", "go", "csharp", "cpp", "kotlin"]'
+        || steps.changes.outputs.changes || '[]' }}
     steps:
       - uses: actions/checkout@v6.1.0
       - id: changes
@@ -90,8 +130,9 @@ jobs:
 
   analyze:
     needs: filter
+    if: needs.filter.outputs.languages != '[]'
     name: Analyze (${{ matrix.language }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       actions: read
@@ -100,28 +141,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - language: python
-            os: ubuntu-24.04
-            build-mode: none
-          - language: javascript-typescript
-            os: ubuntu-24.04
-            build-mode: none
-          - language: go
-            os: ubuntu-24.04
-            build-mode: autobuild
-          - language: csharp
-            os: ubuntu-24.04
-            build-mode: manual
-          - language: cpp
-            os: ubuntu-24.04
-            build-mode: manual
-          - language: kotlin
-            # CodeQL の Kotlin 解析は java-kotlin として扱う。matrix の表示名
-            # は kotlin だが init 内部で java-kotlin にマップする (下の step
-            # で `languages: java-kotlin` を渡す)。
-            os: ubuntu-24.04
-            build-mode: manual
+        language: ${{ fromJSON(needs.filter.outputs.languages) }}
 
     steps:
       - name: Skip if no relevant changes
@@ -212,7 +232,7 @@ jobs:
           # CodeQL は Kotlin を `java-kotlin` 言語として識別する。matrix の
           # 表示用 `kotlin` を init 渡し用にここでマップする。
           languages: ${{ matrix.language == 'kotlin' && 'java-kotlin' || matrix.language }}
-          build-mode: ${{ matrix.build-mode }}
+          build-mode: ${{ fromJSON(env.CODEQL_BUILD_MODES)[matrix.language] }}
           queries: security-and-quality
           # paths-ignore (test/demo/dist exclusions): see config-file rationale.
           # Centralizes false-positive suppressions in one location instead of
@@ -220,7 +240,7 @@ jobs:
           config-file: ./.github/codeql/codeql-config.yml
 
       - name: Build (autobuild for Go)
-        if: steps.should-skip.outputs.skip != 'true' && matrix.build-mode == 'autobuild'
+        if: steps.should-skip.outputs.skip != 'true' && fromJSON(env.CODEQL_BUILD_MODES)[matrix.language] == 'autobuild'
         uses: github/codeql-action/autobuild@v4.39.6
 
       - name: Save Go cache (dev only)

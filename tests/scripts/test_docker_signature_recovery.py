@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 from test_release_publish_enforcement import shell
+from test_docker_pr_amd64_only import evaluate, matrix_entries
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -145,10 +146,10 @@ def test_resolution_preserves_each_build_jobs_architectures(name, cpu, job):
     config = yaml.safe_load(
         (ROOT / ".github/workflows/docker-build.yml").read_text(encoding="utf-8")
     )
+    # The release platforms: a pull request builds amd64 only
+    # (test_docker_pr_amd64_only.py), so the expressions are read for a push.
     if name == "cpp-inference":
-        targets = config["jobs"]["build-cpp-inference-platform"]["strategy"]["matrix"][
-            "include"
-        ]
+        targets = matrix_entries(config["jobs"]["build-cpp-inference-platform"], "push")
         expected = {target["platform"].split("/")[1] for target in targets}
     else:
         build = next(
@@ -156,7 +157,7 @@ def test_resolution_preserves_each_build_jobs_architectures(name, cpu, job):
         )
         expected = {
             platform.strip().split("/")[1]
-            for platform in build["with"]["platforms"].split(",")
+            for platform in evaluate(build["with"]["platforms"], "push").split(",")
         }
     assert module().expected_architectures(name, cpu) == expected
 

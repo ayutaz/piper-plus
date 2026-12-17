@@ -15,7 +15,9 @@ on:
     # derives the same sorted names and fails when this list drifts.
     workflows:
       - 'Action SHA Drift Detector'
+      - 'Android Build'
       - 'Audio MOS Proxy'
+      - 'Build All Platforms'
       - 'Cache Warm'
       - 'CI Observability Snapshot'
       - 'CI'
@@ -30,7 +32,6 @@ on:
       - 'CSharp deleted working directory regression'
       - 'Deploy to Hugging Face Spaces'
       - 'Deploy WebAssembly Demo to GitHub Pages'
-      - 'Dictionary Consistency Gate'
       - 'Docker Build and Push'
       - 'G2P Cross-Platform Consistency'
       - 'Publish piper-plus-g2p (Go)'
@@ -49,7 +50,7 @@ on:
       - 'npm publish'
       - 'Parity Hub'
       - 'Pre-commit'
-      - 'PUA Consistency Gate'
+      - 'Public Base Runtime Verification'
       - 'Python Doctest'
       - 'Python license and wheel consumers'
       - 'python-tests'
@@ -67,12 +68,13 @@ on:
       - 'Scripts Tests'
       - 'Security Audit'
       - 'stale-issue-pr'
-      - 'Swedish LID Sync Gate'
       - 'Swift G2P CI'
+      - 'Sync Gates'
       - 'Test ARM64 TTS'
       - 'Test HF Space Build'
+      - 'Test Japanese TTS'
+      - 'Test Multilingual TTS'
       - 'Test WebAssembly'
-      - 'Phoneme Timing Parity'
       - 'Training package (piper-train wheel)'
       - 'Training Smoke'
       - 'Trivy Container Scan'
@@ -80,7 +82,6 @@ on:
       - 'WASM Build'
       - 'Windows C\+\+ E2E (real tsukuyomi model)'
       - 'Wyoming Protocol Smoke Test'
-      - 'ZH-EN Loanword Sync Gate'
     types: [completed]
     branches: [dev]
   workflow_dispatch:

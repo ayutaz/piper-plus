@@ -8,16 +8,90 @@ on:
   pull_request:
     branches:
       - dev
+  # A pull request always starts (ci-required is a required check). A push to
+  # dev starts only when a job could do more than repeat the pull request:
+  # the files of every `changes` filter a job's `if:` reads, and the inputs of
+  # the two jobs that always run. tests/scripts/test_dev_push_triggers.py
+  # checks that these paths cover those filters (docs/ci/dev-push-triggers.md).
   push:
     branches:
       - dev
+    paths:
+      - 'src/rust/**'
+      - 'src/csharp/**'
+      - 'src/cpp/**'
+      - 'src/wasm/**'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'tests/fixtures/**'
+      - 'test/**'
+      - '**/zh_en_loanword.json'
+      - '**/zh_en_loanword_matrix.json'
+      - '**/sv_function_words.json'
+      - '**/swedish_lid_matrix.json'
+      - 'src/python/g2p/piper_plus_g2p/data/pua.json'
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/_build-test-cpp.yml'
+      - '.github/workflows/cpp-tests.yml'
+      - '.github/workflows/cpp-lint.yml'
+      - '.github/workflows/csharp-ci.yml'
+      - '.github/workflows/csharp-build-all-platforms.yml'
+      - '.github/workflows/wasm-build.yml'
+      - '.github/workflows/npm-publish.yml'
+      - '.github/workflows/deploy-webassembly-demo.yml'
+      - '.github/workflows/test-webassembly.yml'
+      - '.github/actions/check-test-skips/**'
+      - 'scripts/check_test_skips.py'
+      - 'scripts/test_cpp_cli_input_sanitize.py'
+      - 'scripts/check_loanword_consistency.py'
+      - 'scripts/check_swedish_lid_consistency.py'
+      - 'docs/spec/test-skip-allowlist.toml'
+      - 'docs/spec/swedish-lid-mirrors.toml'
+      # Read by the scripts the jobs above run (scripts/check_trigger_coverage.py).
+      - 'docs/spec/loanword-mirrors.toml'
+      - 'docs/spec/input-sanitize-contract.toml'
+      - '.github/workflows/build-wasm-reusable.yml'
+      - 'scripts/check_npm_exports_shipped.py'
+      - 'scripts/check_wasm_variant_shipping.py'
+      - 'scripts/pytest_plugins/piper_plus_skip_log.py'
+      - 'scripts/test_cpp_cli_timing.py'
+      - 'tests/scripts/test_docker_publish_stability.py'
+      - 'tests/scripts/test_docker_release_tags.py'
+      - 'tests/scripts/test_docker_signature_recovery.py'
+      - 'tests/scripts/test_prepare_release_draft.py'
+      - 'tests/scripts/test_public_release_verification.py'
+      - 'tests/scripts/test_release_regression_guards.py'
+      - 'tests/scripts/test_root_component_reuse.py'
+      - 'tests/scripts/test_shared_release_checkout.py'
+      # release-contract and wasm-onnx-contract. The files their tests read
+      # (release workflows, manifests) are covered by scripts-tests.yml, which
+      # runs all of tests/scripts on every push to dev.
+      - 'scripts/check_release_regressions.py'
+      - 'scripts/check_ci_required.py'
+      - 'tests/scripts/test_release_publish_enforcement.py'
+      - 'tests/scripts/test_native_release_notices.py'
+      - 'tests/scripts/test_xcframework_archive.py'
+      - 'tests/scripts/test_nuget_repository_copy.py'
+      - 'tests/scripts/test_armv7_release.py'
+      - 'tests/scripts/test_swift_release_consumer.py'
+      - 'tests/scripts/test_ci_required_contract.py'
+      - 'tests/scripts/test_check_required_gate.py'
+      - 'tests/scripts/test_required_gate_workflow_contract.py'
+      - 'tests/scripts/test_wasm_onnx_ci_contract.py'
+      - 'tests/scripts/test_python_release_wheels.py'
+      - 'tests/scripts/test_npm_release_ci.py'
 
 env:
   NODE_VERSION: '24.x'
 
+# A push to dev is never cancelled by the next one: the caches are saved on dev
+# only (docs/ci/actions-cache.md), mostly at the end of a job, so a cancelled dev
+# run saves none. The next push waits (GitHub keeps one pending run per group,
+# so they do not pile up); pull requests still cancel superseded runs
+# (docs/ci/dev-push-triggers.md).
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 # The Python and Rust unit tests are not copied here: python-tests.yml and
 # rust-tests.yml run them on every OS and version, and the Required Status
@@ -45,18 +119,17 @@ jobs:
 
   changes:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
-      csharp: ${{ steps.filter.outputs.csharp }}
       cpp: ${{ steps.filter.outputs.cpp }}
       wasm: ${{ steps.filter.outputs.wasm }}
       go: ${{ steps.filter.outputs.go }}
       docker: ${{ steps.filter.outputs.docker }}
       ci-config-cpp: ${{ steps.filter.outputs.ci-config-cpp }}
-      ci-config-csharp: ${{ steps.filter.outputs.ci-config-csharp }}
       ci-config-wasm: ${{ steps.filter.outputs.ci-config-wasm }}
       zh-en-data: ${{ steps.filter.outputs.zh-en-data }}
       swedish-lid-data: ${{ steps.filter.outputs.swedish-lid-data }}
@@ -71,11 +144,6 @@ jobs:
           filters: |
             rust:
               - 'src/rust/**'
-            csharp:
-              - 'src/csharp/**'
-              # Embedded by PiperPlus.Cli / read by ChineseGoldenTests.
-              - 'src/rust/piper-plus-g2p/data/pinyin_*.json'
-              - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
             cpp:
               - 'src/cpp/**'
               - 'CMakeLists.txt'
@@ -116,6 +184,10 @@ jobs:
               - 'tests/fixtures/g2p/encode_training_layout.json'
               - 'test/fixtures/speaker_encoder_golden.json'
               - 'test/model_resolution_vectors.json'
+              # Run by npm-package-tests ("Verify shipping chain and tarball
+              # contents"); a PR that edits only these must still run them.
+              - 'scripts/check_npm_exports_shipped.py'
+              - 'scripts/check_wasm_variant_shipping.py'
             go:
               - 'src/go/**'
             docker:
@@ -125,13 +197,6 @@ jobs:
               - '.github/workflows/_build-test-cpp.yml'
               - '.github/workflows/cpp-tests.yml'
               - '.github/workflows/cpp-lint.yml'
-              - 'scripts/check_test_skips.py'
-              - 'docs/spec/test-skip-allowlist.toml'
-              - '.github/actions/check-test-skips/**'
-            ci-config-csharp:
-              - '.github/workflows/ci.yml'
-              - '.github/workflows/csharp-ci.yml'
-              - '.github/workflows/csharp-build-all-platforms.yml'
               - 'scripts/check_test_skips.py'
               - 'docs/spec/test-skip-allowlist.toml'
               - '.github/actions/check-test-skips/**'
@@ -152,7 +217,6 @@ jobs:
               - 'scripts/check_loanword_consistency.py'
               - 'cmake/EmbedJson.cmake'
               - 'cmake/PiperCommon.cmake'
-              - '.github/workflows/zh-en-loanword-sync.yml'
             swedish-lid-data:
               # Source-of-truth + 7 mirrors (Issue #539). Any drift in any
               # mirror should trigger every per-runtime test job, not just the
@@ -161,7 +225,6 @@ jobs:
               - '**/swedish_lid_matrix.json'
               - 'scripts/check_swedish_lid_consistency.py'
               - 'docs/spec/swedish-lid-mirrors.toml'
-              - '.github/workflows/swedish-lid-sync.yml'
             g2p-golden:
               # Read by every runtime's golden parity test: the Python golden,
               # the shared lists of known differences, the PUA table that maps
@@ -203,89 +266,26 @@ jobs:
       # release.
       os-matrix: '["ubuntu-24.04", "macos-latest", "windows-2022"]'
       build-type-matrix: '["Release", "Debug"]'
+      # A pull request builds both types on Ubuntu, Release on macOS (what the
+      # release ships) and Debug on Windows (MSVC's debug STL breaks only
+      # there, as the fmt / VS18 note above shows). A push to dev builds all
+      # six (docs/ci/pr-vs-dev-matrix.md).
+      exclude-matrix: >-
+        ${{ github.event_name == 'pull_request'
+        && '[{"os": "macos-latest", "build-type": "Debug"}, {"os": "windows-2022", "build-type": "Release"}]'
+        || '[]' }}
       timeout-minutes: 25
+      # The ubuntu-24.04 Debug entry is built with --coverage and uploads the
+      # `cpp` Codecov flag. cpp-tests.yml's cpp-coverage job used to repeat
+      # that same Debug build and ctest run only to collect it.
+      coverage: true
 
-  # The C# tests are not copied here: csharp-ci.yml runs them on Ubuntu,
-  # Windows and both macOS images, and the Required Status Check Gate fails
-  # a pull request when it fails. This job checks that every RID publishes.
-  csharp-build:
-    runs-on: ${{ matrix.os }}
-    needs: [changes]
-    if: ${{ needs.changes.outputs.csharp == 'true' || needs.changes.outputs.ci-config-csharp == 'true' || needs.changes.outputs.zh-en-data == 'true' || needs.changes.outputs.swedish-lid-data == 'true' || needs.changes.outputs.g2p-golden == 'true' }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            rid: linux-x64
-            cross: false
-          - os: ubuntu-24.04
-            rid: linux-arm64
-            cross: true
-          - os: macos-15
-            rid: osx-arm64
-            cross: false
-          - os: macos-15
-            rid: osx-x64
-            cross: true
-          - os: windows-latest
-            rid: win-x64
-            cross: false
-          - os: windows-latest
-            rid: win-arm64
-            cross: true
-    steps:
-      - uses: actions/checkout@v6.1.0
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v5.4.0
-        with:
-          dotnet-version: 10.0.x
-
-      # Restore everywhere, save on dev only: a PR-scoped entry is usable by
-      # that PR alone and evicted the dev caches (Issue #1099).
-      - name: Restore NuGet packages
-        id: nuget-cache
-        uses: actions/cache/restore@v5.1.0
-        continue-on-error: true
-        with:
-          path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ matrix.rid }}-${{ hashFiles('src/csharp/**/*.csproj') }}
-          restore-keys: |
-            ${{ runner.os }}-nuget-${{ matrix.rid }}-
-            ${{ runner.os }}-nuget-
-
-      - name: Publish self-contained binary
-        shell: bash
-        run: |
-          PUBLISH_ARGS=(-c Release -r ${{ matrix.rid }} --self-contained true)
-          PUBLISH_ARGS+=(-p:PublishSingleFile=true -p:PublishTrimmed=true)
-          if [ "${{ matrix.cross }}" = "true" ]; then
-            PUBLISH_ARGS+=(-p:PublishReadyToRun=false)
-          else
-            PUBLISH_ARGS+=(-p:PublishReadyToRun=true)
-          fi
-          dotnet publish src/csharp/PiperPlus.Cli/PiperPlus.Cli.csproj "${PUBLISH_ARGS[@]}" -o publish/
-
-      - name: Save NuGet packages (dev only)
-        if: github.ref == 'refs/heads/dev' && steps.nuget-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5.1.0
-        continue-on-error: true
-        with:
-          path: ~/.nuget/packages
-          key: ${{ steps.nuget-cache.outputs.cache-primary-key }}
-
-      - name: Verify binary exists
-        run: ls -lh publish/
-        shell: bash
-
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: piper-plus-cli-${{ matrix.rid }}
-          path: publish/
-          retention-days: 7
+  # C#: csharp-ci.yml runs the tests on Ubuntu, Windows and macOS and, in the
+  # same jobs, publishes the self-contained CLI for each OS's native RID (and
+  # the cross-compiled RIDs on a push to dev). The Required Status Check Gate
+  # fails a pull request when it fails. The csharp-build job that published
+  # here repeated that checkout, .NET setup and NuGet restore on three more
+  # runners.
 
   # Small, real ORT Web graphs verify input shapes on every PR, without Rust.
   wasm-onnx-contract:
@@ -369,7 +369,11 @@ jobs:
           restore-keys: wasm-cargo-
 
       - name: Install wasm-pack
-        run: cargo install wasm-pack --locked
+        # A prebuilt binary at the pin build-wasm-reusable.yml and rust-tests.yml
+        # use (cargo install built it from source, ~5 min).
+        uses: taiki-e/install-action@v2.91.1
+        with:
+          tool: wasm-pack@0.15.0
 
       - name: Build WASM artifacts
         working-directory: src/rust/piper-wasm
@@ -496,10 +500,10 @@ jobs:
       - release-contract
       - changes
       - cpp-tests
-      - csharp-build
       - npm-package-tests
       - wasm-onnx-contract
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     # actions: read lets the check list this run's jobs, only to count the
     # ones that never got a runner (Issue #1100). The verdict reads needs.
     permissions:

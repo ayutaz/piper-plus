@@ -2,9 +2,17 @@ name: Docker Build and Push
 
 # Multi-arch publishing strategy (Issue: HA Raspberry Pi user, dev audit):
 #
-# Most images target both linux/amd64 and linux/arm64 via QEMU emulation
-# (set up by docker/setup-qemu-action). emulated arm64 builds are 3-5x
-# slower than native amd64; we accept that to keep a single workflow.
+# A pull request builds every image for linux/amd64 only, pushes nothing and
+# writes no provenance / SBOM attestation: it checks that the Dockerfiles
+# build, and the attestations of an image nobody pulls were never used. A
+# push to dev, a docker-v* tag and workflow_dispatch build the platforms
+# below unchanged (docs/ci/pr-vs-dev-matrix.md).
+#
+# Most published images target both linux/amd64 and linux/arm64 via QEMU
+# emulation (set up by docker/setup-qemu-action). emulated arm64 builds are
+# 3-5x slower than native amd64; we accept that to keep a single workflow.
+# cpp-inference and the distroless trials build each platform on a native
+# runner instead (ubuntu-24.04-arm for arm64).
 #
 # python-inference is CUDA-based and has NO arm64 image available
 # upstream (nvidia/cuda:* manifests are amd64-only outside Jetson).
@@ -98,6 +106,56 @@ permissions:
   contents: read
 
 jobs:
+  # A pull request builds the images of the family it changed: the Python
+  # images (python-inference, python-train, wyoming, webui) or the C++ images
+  # (cpp-dev, cpp-inference), and both when a shared input changed. A push to
+  # dev, a tag and workflow_dispatch build every image
+  # (docs/ci/pr-vs-dev-matrix.md).
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      python: ${{ github.event_name != 'pull_request' || steps.filter.outputs.python == 'true' }}
+      cpp: ${{ github.event_name != 'pull_request' || steps.filter.outputs.cpp == 'true' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          # `*shared` adds the workflow, its scripts and tests and the files
+          # outside both families to each family (dorny flattens the lists).
+          filters: |
+            python:
+              - &shared
+                - '.github/workflows/docker-build.yml'
+                - '.github/workflows/release-docker-signatures.yml'
+                - '.github/actions/docker-inference-regression/**'
+                - 'VERSION'
+                - 'docker/*'
+                - 'docker/ollama-stack/**'
+                - 'tests/scripts/test_docker_*.py'
+                - 'tests/scripts/test_check_docker_manifest.py'
+                - 'scripts/*docker*.py'
+              - 'docker/python-inference/**'
+              - 'docker/python-train/**'
+              - 'docker/wyoming/**'
+              - 'docker/webui/**'
+              - 'src/python/**'
+              - 'pyproject.toml'
+              - 'src/python_run/requirements_webui.txt'
+              - 'src/python_run/overrides_webui.txt'
+            cpp:
+              - *shared
+              - 'docker/cpp-dev/**'
+              - 'docker/cpp-inference/**'
+              - 'Dockerfile'
+              - 'CMakeLists.txt'
+
   inference-regression:
     name: Docker inference PUA regression
     if: github.event_name == 'pull_request'
@@ -108,6 +166,8 @@ jobs:
       - uses: ./.github/actions/docker-inference-regression
 
   build-python-inference:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -127,9 +187,7 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: ./.github/actions/docker-inference-regression
 
-      - uses: docker/setup-qemu-action@v4.4.0
-        with:
-          cache-image: false
+      # amd64 only: no QEMU.
       - uses: docker/setup-buildx-action@v4.4.1
 
       - name: Log in to ghcr.io
@@ -490,6 +548,8 @@ jobs:
   # `-cpu` suffix on ghcr.io so consumers can pin explicitly:
   #   ghcr.io/.../python-inference:dev-cpu
   build-python-inference-cpu:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -509,7 +569,9 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: ./.github/actions/docker-inference-regression
 
+      # A pull request builds amd64 only (see the top of this file).
       - uses: docker/setup-qemu-action@v4.4.0
+        if: github.event_name != 'pull_request'
         with:
           cache-image: false
       - uses: docker/setup-buildx-action@v4.4.1
@@ -547,15 +609,16 @@ jobs:
           file: ./docker/python-inference/Dockerfile.cpu
           # arm64 first so multi-arch manifest defaults to the value HA
           # users care about. amd64 also published for Apple Silicon devs
-          # who don't want CUDA pulls.
-          platforms: linux/arm64,linux/amd64
+          # who don't want CUDA pulls. A pull request builds amd64 only.
+          platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/arm64,linux/amd64' }}
           push: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # No build cache (see build-python-inference).
-          # NEW: SLSA provenance + SBOM attestation
-          provenance: true
-          sbom: true
+          # NEW: SLSA provenance + SBOM attestation (none on a pull request,
+          # which pushes nothing; see build-python-inference).
+          provenance: ${{ github.event_name != 'pull_request' }}
+          sbom: ${{ github.event_name != 'pull_request' }}
 
       - name: Install Cosign
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/docker-v')
@@ -584,11 +647,22 @@ jobs:
   # Trial distroless variants. Build-only (never pushed to ghcr.io)
   # until a promotion PR validates each image's runtime behaviour
   # (HF Space cold start for python-inference, a Gradio container
-  # smoke for webui, container test for cpp-inference, dev-experience for
-  # cpp-dev). The Python and WebUI trials retain multi-arch buildx coverage.
-  # The C++ trial splits the architectures so ARM64 can build on a native
-  # runner instead of spending most of its time under QEMU emulation.
+  # smoke for webui, container test for cpp-inference). This is the only job
+  # that builds them on a pull request or a push: docker-distroless-trial.yml
+  # and python-inference-distroless-trial.yml built each trial and its
+  # canonical image a second time for a size comparison, and their smoke
+  # tests moved here; trivy-container-scan.yml scans the trials on its
+  # schedule only (its scan-trials job).
+  #
+  # A pull request builds the trials of the family it changed (see
+  # `changes`) for amd64, loads each into docker, runs its smoke test and
+  # writes its size to the job summary. A push to dev, a tag and
+  # workflow_dispatch build every trial for amd64 and arm64, each on a native
+  # runner (no QEMU). Steps are skipped, not the job, when the family did
+  # not change: a job `if:` cannot read the matrix.
   build-distroless-trials:
+    name: build-distroless-trials (${{ matrix.target.name }}, ${{ matrix.arch }})
+    needs: changes
     permissions:
       contents: read
     strategy:
@@ -596,61 +670,128 @@ jobs:
       matrix:
         target:
           - name: python-inference-cpu
+            family: python
             dockerfile: docker/python-inference/Dockerfile.cpu.distroless
-            runner: ubuntu-latest
-            platforms: linux/arm64,linux/amd64
-            use_qemu: true
             cache_scope: ''
-          - name: cpp-inference-amd64
+          - name: cpp-inference
+            family: cpp
             dockerfile: docker/cpp-inference/Dockerfile.distroless
-            runner: ubuntu-latest
-            platforms: linux/amd64
-            use_qemu: false
             cache_scope: cpp-inference-distroless
-          - name: cpp-inference-arm64
-            dockerfile: docker/cpp-inference/Dockerfile.distroless
-            runner: ubuntu-24.04-arm
-            platforms: linux/arm64
-            use_qemu: false
-            cache_scope: cpp-inference-distroless-arm64
           - name: webui
+            family: python
             dockerfile: docker/webui/Dockerfile.distroless
-            runner: ubuntu-latest
-            platforms: linux/arm64,linux/amd64
-            use_qemu: true
             cache_scope: ''
-    runs-on: ${{ matrix.target.runner }}
+        # The target list stays literal so test_docker_workflow_paths.py
+        # reads its Dockerfiles; the architectures are chosen by event.
+        arch: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '["amd64"]' || '["amd64", "arm64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 90
+    env:
+      # `changes` outputs 'true' for every family outside a pull request.
+      BUILD_TRIAL: ${{ needs.changes.outputs[matrix.target.family] }}
+      # The C++ trial keeps one scope per architecture (amd64 keeps the name
+      # trivy-container-scan.yml reads); the Python trials use no build
+      # cache (see build-python-inference).
+      CACHE_SCOPE: ${{ matrix.target.cache_scope && (matrix.arch == 'amd64' && matrix.target.cache_scope || format('{0}-{1}', matrix.target.cache_scope, matrix.arch)) || '' }}
+      TRIAL_IMAGE: piper-plus-${{ matrix.target.name }}:distroless-trial
     steps:
       - name: Free disk space
+        if: env.BUILD_TRIAL == 'true'
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" /usr/local/lib/android /opt/hostedtoolcache/CodeQL
           sudo docker image prune --all --force
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
-      - uses: docker/setup-qemu-action@v4.4.0
-        if: matrix.target.use_qemu
-        with:
-          cache-image: false
+        if: env.BUILD_TRIAL == 'true'
       - uses: docker/setup-buildx-action@v4.4.1
+        if: env.BUILD_TRIAL == 'true'
 
       - name: Build distroless trial image (no push)
+        if: env.BUILD_TRIAL == 'true'
         uses: docker/build-push-action@v7.4.0
         with:
           context: .
           file: ${{ matrix.target.dockerfile }}
-          platforms: ${{ matrix.target.platforms }}
+          platforms: linux/${{ matrix.arch }}
           push: false
-          load: false
-          tags: piper-plus-${{ matrix.target.name }}:distroless-trial
-          # The C++ trials read and write their scope on dev only (see
-          # build-cpp-dev); the Python trials use no build cache (see
-          # build-python-inference).
-          cache-from: ${{ matrix.target.cache_scope && format('type=gha,scope={0},timeout=2m', matrix.target.cache_scope) || '' }}
-          cache-to: ${{ github.ref == 'refs/heads/dev' && matrix.target.cache_scope && format('type=gha,mode=max,scope={0},timeout=2m,ignore-error=true', matrix.target.cache_scope) || '' }}
+          # A pull request loads the image for the smoke test below.
+          load: ${{ github.event_name == 'pull_request' }}
+          tags: ${{ env.TRIAL_IMAGE }}
+          # The C++ trial reads and writes its scope on dev only (see
+          # build-cpp-dev).
+          cache-from: ${{ env.CACHE_SCOPE && format('type=gha,scope={0},timeout=2m', env.CACHE_SCOPE) || '' }}
+          cache-to: ${{ github.ref == 'refs/heads/dev' && env.CACHE_SCOPE && format('type=gha,mode=max,scope={0},timeout=2m,ignore-error=true', env.CACHE_SCOPE) || '' }}
+          # Never pushed, so no attestation on any event.
+          provenance: false
+          sbom: false
+
+      # The smoke tests of the former trial workflows. Python: the full import
+      # chain under the distroless interpreter (no `python` alias on PATH, so
+      # the absolute path). -X faulthandler prints the Python traceback of a
+      # native crash instead of a bare `exit 139` (the ORT 1.29 segfault).
+      # C++: `piper-plus --version` exercises the libonnxruntime / libstdc++ /
+      # libgomp dlopen path without a model.
+      - name: Smoke test
+        if: env.BUILD_TRIAL == 'true' && github.event_name == 'pull_request'
+        env:
+          TARGET: ${{ matrix.target.name }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            python-inference-cpu)
+              docker run --rm --entrypoint /usr/bin/python3 "$TRIAL_IMAGE" -X faulthandler -c "
+          import platform, sys
+          print(f'final arch: {platform.machine()}')
+          print(f'final python: {sys.version}')
+          import onnxruntime as ort
+          print(f'ONNX Runtime: {ort.__version__}')
+          providers = ort.get_available_providers()
+          print(f'Providers: {providers}')
+          assert any('CPUExecutionProvider' in p for p in providers), 'CPU EP missing'
+          import piper_train; print('piper_train OK')
+          import fastapi, uvicorn
+          print(f'FastAPI: {fastapi.__version__}, uvicorn: {uvicorn.__version__}')
+          import soundfile; print(f'soundfile: {soundfile.__version__}')
+          "
+              ;;
+            webui)
+              # Import-only: running app.py would bind 7860 and need a teardown.
+              docker run --rm --entrypoint /usr/bin/python3 "$TRIAL_IMAGE" -c "
+          import platform, sys
+          print('arch:', platform.machine()); print('python:', sys.version)
+          import gradio; print('Gradio:', gradio.__version__)
+          import piper_train; print('piper_train OK')
+          import soundfile; print('soundfile:', soundfile.__version__)
+          "
+              ;;
+            cpp-inference)
+              docker run --rm --entrypoint /usr/local/bin/piper-plus "$TRIAL_IMAGE" --version
+              ;;
+            *)
+              echo "::error::no smoke test for $TARGET"
+              exit 1
+              ;;
+          esac
+
+      - name: Report the trial image size
+        if: env.BUILD_TRIAL == 'true' && github.event_name == 'pull_request'
+        env:
+          DOCKERFILE: ${{ matrix.target.dockerfile }}
+        run: |
+          set -euo pipefail
+          bytes=$(docker image inspect "$TRIAL_IMAGE" --format '{{.Size}}')
+          {
+            echo "### Distroless trial: \`$DOCKERFILE\`"
+            echo
+            echo "Size (linux/amd64): $(numfmt --to=iec --suffix=B "$bytes") ($bytes bytes). The canonical Dockerfile beside it is unchanged; compare with its published \`:dev\` image."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   build-python-train:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -709,9 +850,7 @@ jobs:
           fi
 
       - uses: actions/checkout@v6.1.0
-      - uses: docker/setup-qemu-action@v4.4.0
-        with:
-          cache-image: false
+      # amd64 only: no QEMU.
       - uses: docker/setup-buildx-action@v4.4.1
 
       - name: Log in to ghcr.io
@@ -826,6 +965,8 @@ jobs:
           done
 
   build-cpp-dev:
+    needs: changes
+    if: needs.changes.outputs.cpp == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -841,9 +982,7 @@ jobs:
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
-      - uses: docker/setup-qemu-action@v4.4.0
-        with:
-          cache-image: false
+      # amd64 only: no QEMU.
       - uses: docker/setup-buildx-action@v4.4.1
 
       - name: Log in to ghcr.io
@@ -886,9 +1025,10 @@ jobs:
           # dispatch on another branch reads the dev cache and writes none.
           # mode=max keeps the apt / compile layers this image reuses.
           cache-to: ${{ github.ref == 'refs/heads/dev' && 'type=gha,mode=max,scope=build-cpp-dev,timeout=2m,ignore-error=true' || '' }}
-          # NEW: SLSA provenance + SBOM attestation
-          provenance: true
-          sbom: true
+          # NEW: SLSA provenance + SBOM attestation (none on a pull request,
+          # which pushes nothing).
+          provenance: ${{ github.event_name != 'pull_request' }}
+          sbom: ${{ github.event_name != 'pull_request' }}
 
       - name: Install Cosign
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/docker-v')
@@ -916,6 +1056,8 @@ jobs:
 
   build-cpp-inference-platform:
     name: build-cpp-inference (${{ matrix.arch }})
+    needs: changes
+    if: needs.changes.outputs.cpp == 'true'
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -923,15 +1065,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: amd64
-            platform: linux/amd64
-            runner: ubuntu-latest
-            cache_scope: build-cpp-inference-amd64
-          - arch: arm64
-            platform: linux/arm64
-            runner: ubuntu-24.04-arm
-            cache_scope: build-cpp-inference-arm64
+        # A pull request builds amd64 only (see the top of this file); a push
+        # to dev, a tag and workflow_dispatch build both, each on a native
+        # runner. An `exclude` cannot remove an `include` entry, so `include`
+        # is chosen by event (docs/ci/pr-vs-dev-matrix.md).
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"arch": "amd64", "platform": "linux/amd64", "runner": "ubuntu-latest", "cache_scope": "build-cpp-inference-amd64"}]'
+          || '[{"arch": "amd64", "platform": "linux/amd64", "runner": "ubuntu-latest", "cache_scope": "build-cpp-inference-amd64"},
+          {"arch": "arm64", "platform": "linux/arm64", "runner": "ubuntu-24.04-arm", "cache_scope": "build-cpp-inference-arm64"}]') }}
     timeout-minutes: 240
     steps:
       - name: Free disk space
@@ -976,8 +1118,9 @@ jobs:
           # Written on dev only (see build-cpp-dev); mode=max keeps the
           # builder stage's apt / compile layers.
           cache-to: ${{ github.ref == 'refs/heads/dev' && format('type=gha,mode=max,scope={0},timeout=2m,ignore-error=true', matrix.cache_scope) || '' }}
-          provenance: true
-          sbom: true
+          # None on a pull request, which pushes nothing.
+          provenance: ${{ github.event_name != 'pull_request' }}
+          sbom: ${{ github.event_name != 'pull_request' }}
 
       - name: Record platform digest
         if: env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request'
@@ -1142,6 +1285,8 @@ jobs:
   # (arm64) and the docker-build job is the only path users have to a
   # working wyoming-piper-plus tag. CPU-only image, no CUDA pinning.
   build-wyoming:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1161,7 +1306,9 @@ jobs:
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
+      # A pull request builds amd64 only (see the top of this file).
       - uses: docker/setup-qemu-action@v4.4.0
+        if: github.event_name != 'pull_request'
         with:
           cache-image: false
       - uses: docker/setup-buildx-action@v4.4.1
@@ -1196,15 +1343,16 @@ jobs:
           # python:3.11-slim-trixie has a native arm64 manifest; the
           # wyoming Dockerfile already builds pyopenjtalk from source in
           # stage 1 (build-essential + cmake + g++), so arm64 works
-          # without further changes.
-          platforms: linux/amd64,linux/arm64
+          # without further changes. A pull request builds amd64 only.
+          platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
           push: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # No build cache (see build-python-inference).
-          # NEW: SLSA provenance + SBOM attestation
-          provenance: true
-          sbom: true
+          # NEW: SLSA provenance + SBOM attestation (none on a pull request,
+          # which pushes nothing).
+          provenance: ${{ github.event_name != 'pull_request' }}
+          sbom: ${{ github.event_name != 'pull_request' }}
 
       - name: Install Cosign
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/docker-v')
@@ -1311,6 +1459,8 @@ jobs:
           if-no-files-found: error
 
   build-webui:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1330,7 +1480,9 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: ./.github/actions/docker-inference-regression
 
+      # A pull request builds amd64 only (see the top of this file).
       - uses: docker/setup-qemu-action@v4.4.0
+        if: github.event_name != 'pull_request'
         with:
           cache-image: false
       - uses: docker/setup-buildx-action@v4.4.1
@@ -1356,8 +1508,11 @@ jobs:
             type=match,pattern=docker-v(.*),group=1
             type=sha
 
+      # Skipped on a pull request, which builds amd64 only: the next step
+      # builds and loads that image for the PR checks.
       - name: Build and push to ghcr.io
         id: build
+        if: github.event_name != 'pull_request'
         uses: docker/build-push-action@v7.4.0
         with:
           context: .
@@ -1372,10 +1527,10 @@ jobs:
           provenance: true
           sbom: true
 
-      # PR only. The build above makes a multi-platform manifest list, which
-      # `load` cannot import, so load the amd64 image from the same builder:
-      # its layers were just built and are reused. These checks moved here
-      # from webui-test.yml, which was disabled and deleted (#912).
+      # PR only: the pull request's one build of this image, amd64 only and
+      # loaded into docker (the multi-platform manifest list the step above
+      # publishes cannot be loaded). These checks moved here from
+      # webui-test.yml, which was disabled and deleted (#912).
       - name: Load the amd64 image for the PR checks
         if: github.event_name == 'pull_request'
         uses: docker/build-push-action@v7.4.0

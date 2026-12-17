@@ -1,0 +1,174 @@
+"""A pull request runs the Linux jobs its changes need; a push to dev runs all.
+
+GitHub's free plan runs about 20 jobs at once. On 2026-12-17, 417 of the 578
+jobs waiting for the open pull requests were Linux jobs, so a pull request
+now starts the Linux jobs of what it changed, and representative versions of
+the version matrices; a push to dev runs every job
+(docs/ci/pr-vs-dev-matrix.md).
+
+Each case below names changed files and the jobs a pull request must start
+(``runs``) and must not start (``skips``). Every job in ``skips`` must still
+start on a push to dev with the same changes, or its coverage is gone.
+``unneeded`` jobs cannot be affected by the change, so neither a pull request
+nor a push to dev starts them (docs/ci/dev-push-triggers.md).
+Jobs are ``workflow::name`` keys of ``scripts/ci_job_matrix.py``.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+_SPEC = importlib.util.spec_from_file_location("ci_job_matrix", ROOT / "scripts" / "ci_job_matrix.py")
+assert _SPEC and _SPEC.loader
+ci_job_matrix = importlib.util.module_from_spec(_SPEC)
+sys.modules[_SPEC.name] = ci_job_matrix
+_SPEC.loader.exec_module(ci_job_matrix)
+
+
+CASES = {
+    "go-source": {
+        "files": ["src/go/piperplus/voice.go"],
+        "runs": {
+            "multi-runtime-rtf.yml::bench (go)",
+            "public-base-runtime.yml::infer (go)",
+            "codeql.yml::Analyze (go)",
+            "go-ci.yml::docker-build (linux/amd64, amd64)",
+        },
+        # CodeQL already skipped the steps of an unchanged language on every
+        # event but the schedule; now it starts no runner for it.
+        "idle": {"codeql.yml::Analyze (python)", "codeql.yml::Analyze (csharp)"},
+        "skips": {
+            "multi-runtime-rtf.yml::bench (python)",
+            "multi-runtime-rtf.yml::bench (rust)",
+            "public-base-runtime.yml::infer (python)",
+            "public-base-runtime.yml::infer (cpp)",
+            "go-ci.yml::docker-build (linux/arm64, arm64)",
+            # C++ E2E: Go files are not a C++ build input.
+            "test-multilingual-tts.yml::Build and test multilingual TTS (ubuntu-latest) / Build on ubuntu-latest",
+            "test-arm64-tts.yml::build-and-test / Test Linux ARM64 TTS (Native)",
+        },
+    },
+    "go-dependencies": {
+        "files": ["src/go/go.sum"],
+        "runs": {"security-audit.yml::govulncheck (Go)"},
+        "skips": {
+            "security-audit.yml::pip-audit (Python)",
+            "security-audit.yml::cargo-audit (Rust)",
+            "security-audit.yml::trivy-docker (python-inference)",
+        },
+    },
+    "python-training": {
+        "files": ["src/python/piper_train/vits/lightning.py"],
+        "runs": {
+            "docker-build.yml::build-python-train",
+            "docker-build.yml::build-python-inference",
+            "python-tests.yml::python-tests (ubuntu-24.04, 3.11)",
+            "python-tests.yml::python-tests (ubuntu-24.04, 3.13)",
+            "python-tests.yml::python-tests (ubuntu-24.04, 3.14)",
+        },
+        "skips": {
+            "docker-build.yml::build-cpp-dev",
+            "docker-build.yml::build-cpp-inference (amd64)",
+            "python-tests.yml::python-tests (ubuntu-24.04, 3.12)",
+        },
+        # The audio parity dumps run python_run, not the training code.
+        "unneeded": {"runtime-parity-deep.yml::dump-python"},
+    },
+    "runtime-tests-only": {
+        "files": ["src/rust/piper-core/tests/test_streaming.rs"],
+        "runs": {"rust-tests.yml::tests (ubuntu-24.04)"},
+        "skips": set(),
+        # A test file does not change the audio a runtime writes.
+        "unneeded": {"runtime-parity-deep.yml::compare"},
+    },
+    "rust-source": {
+        "files": ["src/rust/piper-core/src/lib.rs"],
+        "runs": {"rust-tests.yml::clippy", "rust-tests.yml::tests (ubuntu-24.04)"},
+        # clippy builds the same `--workspace --all-features` and denies warnings.
+        "skips": {"rust-tests.yml::cargo check"},
+    },
+    "cpp-source": {
+        "files": ["src/cpp/main.cpp"],
+        "runs": {
+            "test-multilingual-tts.yml::Build and test multilingual TTS (ubuntu-latest) / Build on ubuntu-latest",
+            "test-japanese-tts.yml::Build and test Japanese TTS (ubuntu-latest) / Build on ubuntu-latest",
+            "test-arm64-tts.yml::build-and-test / ARM64 archive on Debian bullseye (QEMU)",
+            "test-arm64-tts.yml::build-and-test / ARM64 archive on Debian trixie (QEMU)",
+            "parity-hub.yml::parity",
+            "runtime-parity-deep.yml::dump-cpp",
+        },
+        "skips": {
+            "test-arm64-tts.yml::build-and-test / ARM64 archive on Debian bookworm (QEMU)",
+        },
+        # One job runs every contract check (parity-hub.yml).
+        "unneeded": {"parity-hub.yml::parity (cli-flag)"},
+    },
+}
+
+
+def _keys(event: str, files: list[str]) -> set[str]:
+    jobs, warnings = ci_job_matrix.expand(event, files=files)
+    assert not warnings, warnings
+    return {j.key for j in jobs}
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_pull_request_starts_the_jobs_its_changes_need(case: str) -> None:
+    spec = CASES[case]
+    started = _keys("pull_request", spec["files"])
+    assert spec["runs"] - started == set(), "expected on the pull request"
+    assert spec["skips"] & started == set(), "expected on a push to dev only"
+    assert spec.get("idle", set()) & started == set(), "nothing to analyze"
+    assert spec.get("unneeded", set()) & started == set(), "not affected by the change"
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_push_to_dev_still_starts_what_pull_requests_skip(case: str) -> None:
+    spec = CASES[case]
+    pushed = _keys("push", spec["files"])
+    assert spec["skips"] - pushed == set()
+    assert spec["runs"] - pushed == set()
+    assert spec.get("unneeded", set()) & pushed == set(), "not affected by the change"
+
+
+# Workflows that pick their jobs from the changed files, and the jobs that run
+# whatever changed (the selector, checks of the workflow itself, the summary).
+SELECTING = {
+    "docker-build.yml": {"changes", "inference-regression"},
+    "security-audit.yml": {"changes", "dependency-review", "audit-summary"},
+    "multi-runtime-rtf.yml": {"select", "aggregate"},
+    "public-base-runtime.yml": {"prepare", "summarize"},
+    "cli-help-extract.yml": {"select", "drift-check"},
+}
+
+
+def _tracked_files() -> list[str]:
+    out = subprocess.run(
+        ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
+    )
+    return out.stdout.split()
+
+
+@pytest.mark.parametrize("workflow", sorted(SELECTING))
+def test_every_file_that_starts_a_selecting_workflow_selects_a_job(workflow: str) -> None:
+    """A filter list that misses a path would start the workflow and run nothing."""
+    path = ROOT / ".github" / "workflows" / workflow
+    doc = yaml.safe_load(path.read_text("utf-8"))
+    trigger = ci_job_matrix._triggers(doc)["pull_request"]
+    idle = []
+    for name in _tracked_files():
+        if not ci_job_matrix.path_filter_passes(trigger, [name]):
+            continue
+        warnings: list[str] = []
+        jobs = ci_job_matrix._jobs_of(path, doc, "pull_request", {}, "", warnings, [name])
+        assert not warnings, warnings
+        if not {j.job for j in jobs} - SELECTING[workflow]:
+            idle.append(name)
+    assert idle == [], f"{workflow} starts and selects no job for these files"

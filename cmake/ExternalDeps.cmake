@@ -3,11 +3,19 @@
 
 # NOTE: external project prefix are shortened because of path length restrictions on Windows
 
+# piper_seed_download() copies a pre-fetched archive from
+# PIPER_DOWNLOAD_CACHE_DIR into <PREFIX>/src, the default DOWNLOAD_DIR, when CI
+# provides one (cmake/DownloadCache.cmake). CMake's own download already
+# retries connection, DNS, timeout and TLS errors (curl codes 6, 7, 8, 15, 28,
+# 35) up to five times; ExternalProject_Add has no DOWNLOAD_TRIES option.
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/DownloadCache.cmake)
+
 # ---- fmt ---
 
 if(NOT DEFINED FMT_DIR)
   set(FMT_VERSION "10.0.0")
   set(FMT_DIR "${CMAKE_CURRENT_BINARY_DIR}/fi")
+  piper_seed_download("${CMAKE_CURRENT_BINARY_DIR}/f/src" "fmt-${FMT_VERSION}.zip")
 
   include(ExternalProject)
   # Pass architecture settings to external projects
@@ -68,6 +76,7 @@ endif()
 if(NOT DEFINED SPDLOG_DIR)
   set(SPDLOG_DIR "${CMAKE_CURRENT_BINARY_DIR}/si")
   set(SPDLOG_VERSION "1.12.0")
+  piper_seed_download("${CMAKE_CURRENT_BINARY_DIR}/s/src" "spdlog-${SPDLOG_VERSION}.zip")
   ExternalProject_Add(
     spdlog_external
     PREFIX "${CMAKE_CURRENT_BINARY_DIR}/s"
@@ -149,6 +158,8 @@ set(PYOPENJTALK_PLUS_URL "https://files.pythonhosted.org/packages/1a/e7/03cc1d97
 
 if(NOT DEFINED OPENJTALK_DIR)
     set(OPENJTALK_DIR "${CMAKE_CURRENT_BINARY_DIR}/oj")
+    piper_seed_download("${CMAKE_CURRENT_BINARY_DIR}/o/src" "pyopenjtalk_plus-0.4.1.post9.tar.gz")
+    piper_seed_download("${CMAKE_CURRENT_BINARY_DIR}/od/src" "pyopenjtalk_plus-0.4.1.post9.tar.gz")
 
     # pyopenjtalk-plus fork: single "openjtalk" library (MeCab + NJD + JPCommon)
     # No HTS_Engine dependency (NJD/MeCab pipeline only)
@@ -182,11 +193,11 @@ if(NOT DEFINED OPENJTALK_DIR)
       openjtalk_external
       PREFIX "${CMAKE_CURRENT_BINARY_DIR}/o"
       URL ${PYOPENJTALK_PLUS_URL}
+      DOWNLOAD_NAME "pyopenjtalk_plus-0.4.1.post9.tar.gz"
       URL_HASH SHA256=cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99
       DOWNLOAD_NO_PROGRESS TRUE
       TIMEOUT 600
       TLS_VERIFY ON
-      DOWNLOAD_TRIES 3
       SOURCE_SUBDIR lib/open_jtalk/src
       CMAKE_ARGS ${OPENJTALK_CMAKE_ARGS}
       PATCH_COMMAND
@@ -207,11 +218,11 @@ if(NOT DEFINED OPENJTALK_DIR)
       PREFIX "${CMAKE_CURRENT_BINARY_DIR}/od"
       DEPENDS openjtalk_external
       URL ${PYOPENJTALK_PLUS_URL}
+      DOWNLOAD_NAME "pyopenjtalk_plus-0.4.1.post9.tar.gz"
       URL_HASH SHA256=cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99
       DOWNLOAD_NO_PROGRESS TRUE
       TIMEOUT 600
       TLS_VERIFY ON
-      DOWNLOAD_TRIES 3
       CONFIGURE_COMMAND ""
       BUILD_COMMAND ""
       INSTALL_COMMAND

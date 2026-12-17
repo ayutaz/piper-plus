@@ -111,7 +111,7 @@ def _security_audit_pairs() -> list[tuple[str, str]]:
 def _trivy_scan_pairs() -> list[tuple[str, str]]:
     jobs = _load(TRIVY_SCAN)["jobs"]
     pairs = []
-    for name in ("scan", "scan-heavy"):
+    for name in ("scan", "scan-trials", "scan-heavy"):
         for target in jobs[name]["strategy"]["matrix"]["target"]:
             pairs.append((target["dockerfile"], target.get("context", ".")))
     return pairs

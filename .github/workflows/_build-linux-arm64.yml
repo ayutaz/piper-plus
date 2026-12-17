@@ -16,6 +16,12 @@ jobs:
       fail-fast: false
       matrix:
         suite: [bullseye, bookworm, trixie]
+        # A pull request runs the oldest (the glibc floor) and the newest
+        # suite; a push to dev and a release (dev-build-all.yml) run all three
+        # (docs/ci/pr-vs-dev-matrix.md). Off a pull request the expression
+        # yields '', which matches no entry.
+        exclude:
+          - suite: ${{ github.event_name == 'pull_request' && 'bookworm' || '' }}
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: actions/setup-python@v6.3.0

@@ -64,7 +64,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 permissions:
   contents: read
@@ -129,6 +129,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node-version: ['24.x']
+        # A pull request runs Ubuntu and Windows: the package is plain
+        # JavaScript, and macOS is POSIX / LF like Ubuntu while Windows has
+        # CRLF checkouts and `\` paths. A push to dev (same paths), a release
+        # tag and a manual run run all three (docs/ci/pr-vs-dev-matrix.md).
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
     defaults:
       run:
         working-directory: src/wasm/g2p

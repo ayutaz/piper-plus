@@ -43,6 +43,7 @@ env:
 jobs:
   rust-public-api:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     env:
       # cargo-public-api 0.50-0.52 read rustdoc JSON from nightly-2025-08-02
       # or later. Both are pinned so the listing does not change with a new
@@ -112,6 +113,7 @@ jobs:
 
   go-public-api:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     env:
       # golang.org/x/exp has no tags; pin the pseudo-version.
       APIDIFF_VERSION: v0.0.0-20261014143641-f0251eb4aa3e
@@ -182,6 +184,7 @@ jobs:
 
   csharp-public-api:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0
         with:
