@@ -31,7 +31,7 @@ PR、tag の push、ほかのブランチでの dispatch は、復元だけを�
 | 書き込み元 | 書き方 |
 |---|---|
 | `actions/cache` | 使わない。`actions/cache/restore` (`id` を付ける) と、`if: github.ref == 'refs/heads/dev' && steps.<id>.outputs.cache-hit != 'true'` を付けた `actions/cache/save` (`key: ${{ steps.<id>.outputs.cache-primary-key }}`) に分ける。restore に `if:` があるときは、save の `if:` にも同じ条件を入れる |
-| `Swatinem/rust-cache` | `save-if: ${{ github.ref == 'refs/heads/dev' }}` |
+| `Swatinem/rust-cache` | `save-if: ${{ github.ref == 'refs/heads/dev' }}`。`shared-key` で別の job の entry を読むだけの job は `save-if: false` (下記) |
 | `astral-sh/setup-uv` | `save-cache: ${{ github.ref == 'refs/heads/dev' }}` |
 | `actions/setup-go` | `cache: false` にする。`./.github/actions/go-cache` の `mode: restore` を setup-go の直後に、`mode: save` を job の最後に置く |
 | `actions/setup-node` | `cache:` は使わず、`package-manager-cache: false` にする。npm のキャッシュが要るなら `./.github/actions/npm-cache` を使う (置き方は go-cache と同じ) |
@@ -94,6 +94,27 @@ URL_HASH が合えば network を使いません。合わなければ削除し�
 googletest の取得が CRYPT_E_REVOCATION_OFFLINE で落ちました。
 ExternalProject_Add に `DOWNLOAD_TRIES` という option はありません
 (書くと直前の `TLS_VERIFY` の値に混ざり、TLS の検証が無効になっていました)。
+
+## Rust と NuGet の entry を job の間で共有する
+
+`Swatinem/rust-cache` は、既定では job ごとに別の entry を作ります。2026-12-17 には
+約 25 の job が別々に書き、10 GB の枠に押されて Rust の entry が 0 件になっていました。
+同じ target と同じ種類の build をする job は、`shared-key` で 1 つの entry を共有し、
+書くのは代表の job だけにします。ほかの job は `save-if: false` で読むだけにします。
+
+| shared-key | 書く job (dev だけ) | 読むだけの job |
+|---|---|---|
+| `test` (debug の test build、OS ごと) | `rust-tests.yml` の `test` | `g2p-rust-ci.yml` の `test` (stable) と `test-features` |
+| `workspace-all-features-check` (`--workspace --all-features` の check / clippy) | `rust-tests.yml` の `clippy` | `rust-tests.yml` の `check` |
+
+- key には OS、CPU、rustc の版、`CARGO*` などの環境変数が入ります。このため、
+  共有する workflow どうしで `CARGO_TERM_COLOR` などをそろえます。
+  `g2p-rust-ci.yml` の MSRV (1.88) は rustc が違うので別の entry になります。
+  書くのは PR でも回る Ubuntu の 1.88 だけです。
+- NuGet (`~/.nuget/packages`) の key は `packages.lock.json` のハッシュです
+  (`RestorePackagesWithLockFile`)。`csharp-ci.yml` と `mutation-testing.yml` は
+  同じ key を使います。`csharp-ci.yml` は CLI の publish の後に保存するので、
+  entry には publish が使う runtime pack も入ります。
 
 ## docker の build キャッシュ
 

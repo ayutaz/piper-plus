@@ -42,31 +42,20 @@ concurrency:
 permissions:
   contents: read
 
+# rust-tests.yml sets the same value. Swatinem/rust-cache hashes every CARGO*
+# variable into its key, so the shared-key entries below match only when both
+# workflows agree.
+env:
+  CARGO_TERM_COLOR: always
+
+# What rust-tests.yml already runs on every change under src/rust/ is not
+# repeated here: `cargo fmt --all` and `cargo clippy --workspace
+# --all-features -D warnings` (the old lint job, limited to this crate) and
+# `cargo test -p piper-plus-g2p` on the default features on three OSes (the old
+# test-minimal job, Ubuntu only). This workflow keeps the checks only it runs:
+# --all-features on three OSes, the 1.88 MSRV, the feature combinations and the
+# release build.
 jobs:
-  lint:
-    name: lint
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v6.1.0
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src/rust
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
-
-      - name: Cargo fmt
-        working-directory: src/rust
-        run: cargo fmt -p piper-plus-g2p -- --check
-
-      - name: Cargo clippy
-        working-directory: src/rust
-        run: cargo clippy -p piper-plus-g2p --all-features -- -D warnings
-
   test:
     name: test (${{ matrix.os }}, ${{ matrix.toolchain }})
     runs-on: ${{ matrix.os }}
@@ -96,32 +85,19 @@ jobs:
         with:
           toolchain: ${{ matrix.toolchain }}
 
+      # Stable restores the debug-test entry rust-tests.yml's `test` job saves
+      # for the same OS (shared-key "test"); only that job writes it. The 1.88
+      # toolchain hashes to its own key, so the Ubuntu 1.88 entry (the one a
+      # pull request runs) writes one entry on dev.
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src/rust
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          workspaces: src/rust -> target
+          shared-key: test
+          save-if: ${{ github.ref == 'refs/heads/dev' && matrix.toolchain == '1.88' && matrix.os == 'ubuntu-24.04' }}
 
       - name: Run tests (--all-features)
         working-directory: src/rust
         run: cargo test -p piper-plus-g2p --all-features
-
-  test-minimal:
-    name: test-minimal (default features)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v6.1.0
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src/rust
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
-
-      - name: Run tests (default features only)
-        working-directory: src/rust
-        run: cargo test -p piper-plus-g2p
 
   test-features:
     name: feature flags
@@ -132,23 +108,24 @@ jobs:
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: dtolnay/rust-toolchain@stable
+      # Restores rust-tests.yml's Ubuntu "test" entry; writes nothing.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust -> target
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          shared-key: test
+          save-if: false
       - name: No default features
         run: cargo check -p piper-plus-g2p --no-default-features
       - name: English only
         run: cargo test -p piper-plus-g2p --no-default-features --features english
       - name: Japanese only
         run: cargo test -p piper-plus-g2p --no-default-features --features japanese,naist-jdic
-      - name: All features
-        run: cargo test -p piper-plus-g2p --all-features
+      # --all-features is the test job's (ubuntu-24.04, stable) entry.
 
   build:
     name: build
     runs-on: ubuntu-latest
-    needs: [lint, test]
+    needs: [test]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0
@@ -157,7 +134,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src/rust
+          workspaces: src/rust -> target
           save-if: ${{ github.ref == 'refs/heads/dev' }}
 
       - name: Build release

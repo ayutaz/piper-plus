@@ -52,20 +52,6 @@ kind = "harmless"
 reason = "Upload to an external service (fail_ci_if_error: false); the tests ran in earlier steps."
 
 [[entry]]
-workflow = "ci.yml"
-job = "csharp-build"
-step = "Restore NuGet packages"
-kind = "harmless"
-reason = "Cache restore; a miss only makes the restore slower."
-
-[[entry]]
-workflow = "ci.yml"
-job = "csharp-build"
-step = "Save NuGet packages (dev only)"
-kind = "harmless"
-reason = "Cache save on dev; a failed save only leaves the next run to restore an older entry."
-
-[[entry]]
 workflow = "clang-tidy.yml"
 job = "clang-tidy"
 step = "Upload clang-tidy report"

@@ -36,9 +36,10 @@ RUNTIMES: dict[str, dict] = {
     "cpp": {
         "sources": ["src/cpp/tests"],
         "suffixes": {".cpp", ".hpp", ".h", ".txt", ".cmake"},
-        # CI / cpp-tests runs every C++ unit test on three OSes;
-        # cpp-tests.yml runs the same tests again for coverage.
-        "triggers": ["ci.yml:cpp-tests", "cpp-tests.yml"],
+        # CI / cpp-tests runs every C++ unit test on three OSes, and collects
+        # coverage on its ubuntu-24.04 Debug entry. cpp-tests.yml no longer
+        # runs the unit tests (its coverage job repeated that build).
+        "triggers": ["ci.yml:cpp-tests"],
     },
     "csharp": {
         "sources": [
@@ -46,7 +47,8 @@ RUNTIMES: dict[str, dict] = {
             "src/csharp/PiperPlus.Cli.Tests",
         ],
         "suffixes": {".cs", ".csproj", ".runsettings"},
-        # ci.yml's csharp-build only publishes the CLI; the tests run here.
+        # The tests and the CLI publish both run here (ci.yml's csharp-build
+        # job, which only published, was folded in).
         "triggers": ["csharp-ci.yml"],
     },
     "wasm": {

@@ -57,7 +57,7 @@ cancel され、PR の CI が赤くなっていました。
 | `python-license.yml` | `wheel-consumer` | Ubuntu 3.11 / 3.13。macOS / Windows 3.13 はパッケージのファイル (下記) が変わったときだけ | 3 OS × 2 版 (release の workflow_call も全部) |
 | `csharp-ci.yml` | `build-and-test` | Ubuntu、Windows、`macos-15` | `macos-latest` も足す |
 | `ci.yml` | `cpp-tests` | Ubuntu Release / Debug、macOS Release、Windows Debug | 3 OS × 2 build type |
-| `ci.yml` | `csharp-build` | native RID 3 つ (`linux-x64` / `osx-arm64` / `win-x64`) | cross RID 3 つも足す |
+| `csharp-ci.yml` | `build-and-test` の CLI の publish (以前の `ci.yml` の `csharp-build`) | native RID 3 つ (`linux-x64` / `osx-arm64` / `win-x64`) | cross RID 3 つも足す |
 | `go-ci.yml` | `build` | Linux だけ (`unit-test` が macOS / Windows を回す) | 3 OS |
 | `build-all-platforms.yml` | `build-matrix` | Linux だけ、C++ の build に入るファイルが変わったとき (下記) | 3 OS、同じ paths (push を新設) |
 | `test-multilingual-tts.yml` | build と E2E の 1 job | Ubuntu だけ (下記) | 全 OS (push を新設) |

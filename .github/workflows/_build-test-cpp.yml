@@ -31,6 +31,10 @@ on:
         description: 'Sanitizer to enable: none, asan, ubsan, asan-ubsan'
         type: string
         default: 'none'
+      coverage:
+        description: "Build the ubuntu-24.04 Debug entry with -DENABLE_COVERAGE=ON; the lcov / Codecov steps below report it"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -183,6 +187,11 @@ jobs:
           if [ -n "${{ inputs.cmake-args }}" ]; then
             read -r -a EXTRA_CMAKE_ARGS <<< "${{ inputs.cmake-args }}"
             CMAKE_ARGS+=("${EXTRA_CMAKE_ARGS[@]}")
+          fi
+
+          # Coverage instruments only the entry the coverage steps below report.
+          if [ "${{ inputs.coverage }}" == "true" ] && [ "${{ matrix.os }}" == "ubuntu-24.04" ] && [ "${{ matrix.build-type }}" == "Debug" ]; then
+            CMAKE_ARGS+=(-DENABLE_COVERAGE=ON)
           fi
 
           # Sanitizer flags (caller-driven; default 'none' is a no-op)
@@ -375,7 +384,7 @@ jobs:
       # model goes missing, this must fail rather than report success, which
       # is the same degradation that let #652 and #659 ship.
       #
-      # Scoped to the integration matrix: the asan/ubsan and coverage callers
+      # Scoped to the integration matrix: the asan/ubsan callers
       # pass run-integration-tests: false, and asan currently reports
       # pre-existing leaks that would make this red for unrelated reasons.
       - name: CLI phoneme timing E2E (#652)
@@ -422,10 +431,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # ── Coverage (Ubuntu Debug only) ─────────────────────────
-      # NOTE: produces empty coverage report unless the build adds
-      # -fprofile-arcs -ftest-coverage to CMAKE_C/CXX_FLAGS. This step
-      # is wired up so a follow-up CMakeLists change can flip coverage on
-      # without touching workflows. ignore-errors keeps the job green when
+      # The report has data only when the caller passes `coverage: true`
+      # (ci.yml's cpp-tests does). ignore-errors keeps the job green when
       # gcov data is absent.
       - name: Generate coverage report (Ubuntu Debug)
         if: matrix.os == 'ubuntu-24.04' && matrix.build-type == 'Debug'

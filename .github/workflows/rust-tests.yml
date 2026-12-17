@@ -138,10 +138,13 @@ jobs:
     - name: Install ALSA dev (for rodio/playback feature)
       run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y libasound2-dev
     - uses: dtolnay/rust-toolchain@stable
+    # Same dependency build as clippy (check mode, --workspace --all-features):
+    # restore clippy's entry and leave the write to clippy.
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
-        save-if: ${{ github.ref == 'refs/heads/dev' }}
+        shared-key: workspace-all-features-check
+        save-if: false
     - run: cargo check --workspace --all-features
 
   test:
@@ -161,9 +164,13 @@ jobs:
     - uses: dtolnay/rust-toolchain@stable
       with:
         components: clippy
+    # One debug-test entry per OS, written here on dev. g2p-rust-ci.yml's
+    # stable test / test-features jobs restore it (shared-key "test") instead
+    # of writing entries of their own.
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
+        shared-key: test
         save-if: ${{ github.ref == 'refs/heads/dev' }}
     - uses: ./.github/actions/fetch-campplus
 
@@ -300,9 +307,11 @@ jobs:
     - uses: dtolnay/rust-toolchain@stable
       with:
         components: clippy
+    # Shared with the check job (shared-key); only this job writes it.
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
+        shared-key: workspace-all-features-check
         save-if: ${{ github.ref == 'refs/heads/dev' }}
     - run: cargo clippy --workspace --all-features -- -D warnings
 

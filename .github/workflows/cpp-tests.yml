@@ -10,6 +10,11 @@ name: C++ Tests
 #   * c-api-examples-compile  (public header breaking-change gate)
 #   * ios-toolchain-smoke     (cmake/PrivacyInfo + iOS toolchain syntax)
 #
+# C++ coverage is not collected here: `CI / cpp-tests` builds its
+# ubuntu-24.04 Debug entry with --coverage (`coverage: true`) and uploads the
+# `cpp` Codecov flag. The cpp-coverage job that repeated that build was
+# removed.
+#
 # Path filters are tightened to match each surviving job's scope so this
 # workflow doesn't fire on every C++ change that ci.yml already handles.
 
@@ -24,37 +29,8 @@ on:
       - 'cmake/PrivacyInfo.xcprivacy'
       - 'cmake/ios.toolchain.cmake'
       - 'src/cpp/openjtalk_ios_stub.c'
-      # cpp-coverage (broader cmake/ surface — coverage flags are wired in
-      # cmake/CompilerSettings.cmake and consumed by every C/C++ target)
-      - 'cmake/**'
-      - 'src/cpp/**'
-      # Shared fixtures, test models and golden data the C++ unit tests open;
-      # cpp-coverage runs those tests (#1108).
-      - 'tests/fixtures/ort_session/**'
-      - 'tests/fixtures/short_text/**'
-      - 'tests/fixtures/ssml/**'
-      - 'tests/fixtures/phoneme_timing/**'
-      - 'tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl'
-      - 'tests/fixtures/preprocess/legacy_paths_golden.json'
-      - 'tests/fixtures/cli/phoneme_silence_args.json'
-      - 'tests/fixtures/text_splitter/**'
-      - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
-      - 'tests/fixtures/g2p/known_divergences.json'
-      - 'tests/fixtures/g2p/english_no_drop_words.json'
-      - 'tests/fixtures/g2p/english_normalize_cases.json'
-      - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
-      - 'tests/fixtures/g2p/input_sanitize_cases.json'
-      - 'tests/fixtures/g2p/swedish_lid_matrix.json'
-      - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
-      - 'test/fixtures/speaker_encoder_golden.json'
-      - 'test/models/**'
-      - 'test/model_resolution_vectors.json'
       # the workflow file itself
       - '.github/workflows/cpp-tests.yml'
-      - '.github/workflows/_build-test-cpp.yml'
-      - 'scripts/check_test_skips.py'
-      - 'docs/spec/test-skip-allowlist.toml'
-      - '.github/actions/check-test-skips/**'
   workflow_dispatch:
 
 concurrency:
@@ -95,34 +71,9 @@ jobs:
       sanitizer: 'ubsan'
       timeout-minutes: 30
 
-  # ── Code coverage (lcov / Codecov) ──────────────────────────────────────
-  # Wires -DENABLE_COVERAGE=ON into the reusable C++ build/test workflow so
-  # GCC's --coverage instrumentation emits .gcno/.gcda for every C/C++ TU.
-  # The reusable workflow already has a final lcov-capture + codecov-upload
-  # step that's gated on (ubuntu-24.04, Debug); previously that step ran
-  # against an un-instrumented build and produced an empty report. With
-  # ENABLE_COVERAGE on, the same step now uploads a real coverage tree
-  # under the `cpp` Codecov flag.
-  #
-  # Scope: Linux Debug only. macOS-desktop and Windows are not covered
-  # (different gcov runtimes, more flake) — Linux is where our Wave-1 gate
-  # lives. Skipped unless the PR actually touches C/C++ surface (paths
-  # filter above) to keep idle CI cost flat.
-  cpp-coverage:
-    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
-    uses: ./.github/workflows/_build-test-cpp.yml
-    with:
-      run-integration-tests: false
-      os-matrix: '["ubuntu-24.04"]'
-      build-type-matrix: '["Debug"]'
-      cmake-args: '-DENABLE_COVERAGE=ON'
-      timeout-minutes: 30
-
-  # The workflow's paths start it on any C/C++ change (for cpp-coverage).
-  # The two checks below read a few files each, so a pull request runs them
-  # only when one of those files changes; a manual run runs both. Their
-  # result cannot change while their inputs do not, so the other C/C++ pull
-  # requests skip them (docs/ci/pr-vs-dev-matrix.md).
+  # A pull request runs the two checks below only when one of the few
+  # files each reads changes; a manual run runs both. Their result cannot
+  # change while their inputs do not (docs/ci/pr-vs-dev-matrix.md).
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
