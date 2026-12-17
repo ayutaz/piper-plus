@@ -180,6 +180,10 @@ jobs:
               - 'tests/fixtures/g2p/encode_training_layout.json'
               - 'test/fixtures/speaker_encoder_golden.json'
               - 'test/model_resolution_vectors.json'
+              # Run by npm-package-tests ("Verify shipping chain and tarball
+              # contents"); a PR that edits only these must still run them.
+              - 'scripts/check_npm_exports_shipped.py'
+              - 'scripts/check_wasm_variant_shipping.py'
             go:
               - 'src/go/**'
             docker:
