@@ -543,3 +543,42 @@ def test_listener_accepts_a_dispatch_from_dev_only():
 
     for step in job["steps"]:
         assert not re.search(r"\$\{\{\s*(github\.event|inputs)", step.get("run", "")), step
+
+
+def test_body_file_is_closed_before_gh_reads_it(tmp_path):
+    """Windows cannot open a file this process still holds open (a
+    NamedTemporaryFile), so gh would fail there. On POSIX the same mistake
+    shows as an open descriptor on the body file while gh runs."""
+    import os
+    import subprocess
+
+    policy = _load()
+    reporter = _load_reporter()
+    _write_dev_and_rerun(tmp_path)
+    held = []
+
+    def check(args):
+        if "--body-file" in args:
+            body = Path(args[args.index("--body-file") + 1])
+            assert body.read_text(encoding="utf-8").startswith("The trusted dev workflow")
+            if os.name == "posix":
+                target = os.stat(body)
+                for fd in range(3, 1024):
+                    try:
+                        info = os.fstat(fd)
+                    except OSError:
+                        continue
+                    if (info.st_dev, info.st_ino) == (target.st_dev, target.st_ino):
+                        held.append(fd)
+        if args[:2] == ["issue", "list"]:
+            return subprocess.CompletedProcess(args, 0, "[]", "")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    assert reporter.report_failure(
+        _push_run(run_attempt=2),
+        tmp_path,
+        repository=policy.REPOSITORY,
+        run_url="https://example/run",
+        runner=check,
+    ) == "create"
+    assert held == []

@@ -167,11 +167,11 @@ def report_failure(
         attempt if isinstance(attempt, int) else None,
         unfinished=unfinished,
     )
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", suffix=".md"
-    ) as body_file:
-        body_file.write(body)
-        body_file.flush()
+    # Write and close the body before gh reads it: Windows cannot open a
+    # NamedTemporaryFile a second time while it is still open.
+    with tempfile.TemporaryDirectory() as tmp:
+        body_path = Path(tmp) / "issue-body.md"
+        body_path.write_text(body, encoding="utf-8")
         if action == "create":
             result = runner(
                 [
@@ -182,7 +182,7 @@ def report_failure(
                     "--title",
                     title,
                     "--body-file",
-                    body_file.name,
+                    str(body_path),
                 ]
             )
         else:
@@ -194,7 +194,7 @@ def report_failure(
                     "--repo",
                     repository,
                     "--body-file",
-                    body_file.name,
+                    str(body_path),
                 ]
             )
     if result.returncode:
