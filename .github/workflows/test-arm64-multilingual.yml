@@ -8,7 +8,16 @@ on:
   pull_request:
     branches: [dev]
     paths:
-      - 'src/**'
+      # The C++ build inputs only: the Dockerfile's builder stage runs CMake,
+      # which reads src/cpp, cmake/, VERSION, voices.json, the G2P data and
+      # the license files below. Other runtimes' sources are copied into the
+      # image but never built (docs/ci/pr-vs-dev-matrix.md).
+      - 'src/cpp/**'
+      - 'src/python_run/piper_plus/voices.json'
+      - 'src/rust/piper-plus-g2p/data/**'
+      - 'src/rust/piper-plus-g2p/THIRD_PARTY_LICENSES.md'
+      - 'LICENSE.md'
+      - 'VERSION'
       - 'test/**'
       - 'CMakeLists.txt'
       - 'cmake/**'

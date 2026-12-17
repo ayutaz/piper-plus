@@ -3,51 +3,43 @@ name: Build All Platforms
 on:
   pull_request:
     branches: [dev]
-    # Documentation-only pull requests do not need a native three-platform
-    # rebuild. GitHub applies paths-ignore only when every changed path is
-    # ignored, so mixed documentation/code changes still run the matrix.
-    paths-ignore:
-      - 'docs/guides/**'
-      - 'docs/reference/**'
-      - 'docs/migration/**'
-      - 'docs/design/**'
-      - 'docs/features/**'
-      - 'docs/getting-started/**'
-      - 'docs/api-reference/**'
-      - 'docs/research/**'
-      - 'docs/handoff/**'
-      - 'docs/ci/**'
-      - 'docs/README.md'
-      - 'docs/benchmark-mos.md'
-      - 'README*.md'
-      - 'CHANGELOG*.md'
-      - 'CODE_OF_CONDUCT.md'
-      - 'SECURITY.md'
-      - 'CONTRIBUTING*.md'
-      - 'CLAUDE.md'
+    # The inputs of the build-piper.yml build only: CMake reads src/cpp,
+    # cmake/, VERSION, voices.json, the G2P data and the license files, and
+    # build-piper.yml uses the actions and the script below. A Python, Rust,
+    # Go or documentation change does not change this build
+    # (docs/ci/pr-vs-dev-matrix.md).
+    paths:
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'VERSION'
+      - 'src/cpp/**'
+      - 'src/python_run/piper_plus/voices.json'
+      - 'src/rust/piper-plus-g2p/data/**'
+      - 'src/rust/piper-plus-g2p/THIRD_PARTY_LICENSES.md'
+      - 'LICENSE.md'
+      - 'scripts/check_no_espeak_artifacts.py'
+      - '.github/actions/ort-cache/**'
+      - '.github/actions/setup-msvc/**'
+      - '.github/workflows/build-piper.yml'
+      - '.github/workflows/build-all-platforms.yml'
   # A pull request builds Linux only; a push to dev builds every platform on
   # the same paths (docs/ci/pr-vs-dev-matrix.md).
   push:
     branches: [dev]
-    paths-ignore:
-      - 'docs/guides/**'
-      - 'docs/reference/**'
-      - 'docs/migration/**'
-      - 'docs/design/**'
-      - 'docs/features/**'
-      - 'docs/getting-started/**'
-      - 'docs/api-reference/**'
-      - 'docs/research/**'
-      - 'docs/handoff/**'
-      - 'docs/ci/**'
-      - 'docs/README.md'
-      - 'docs/benchmark-mos.md'
-      - 'README*.md'
-      - 'CHANGELOG*.md'
-      - 'CODE_OF_CONDUCT.md'
-      - 'SECURITY.md'
-      - 'CONTRIBUTING*.md'
-      - 'CLAUDE.md'
+    paths:
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'VERSION'
+      - 'src/cpp/**'
+      - 'src/python_run/piper_plus/voices.json'
+      - 'src/rust/piper-plus-g2p/data/**'
+      - 'src/rust/piper-plus-g2p/THIRD_PARTY_LICENSES.md'
+      - 'LICENSE.md'
+      - 'scripts/check_no_espeak_artifacts.py'
+      - '.github/actions/ort-cache/**'
+      - '.github/actions/setup-msvc/**'
+      - '.github/workflows/build-piper.yml'
+      - '.github/workflows/build-all-platforms.yml'
   workflow_dispatch:
 
 concurrency:
