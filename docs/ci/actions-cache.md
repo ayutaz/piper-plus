@@ -69,8 +69,28 @@ dev で動かない workflow にある `actions/cache/restore` と、cache 用�
 (integration-tests-issue-426、public-api-diff、public-base-runtime) と、
 tag や dispatch で動く release 系の job は、dev の entry を見つけられません。
 これらは保存もしないので、キャッシュは効いていません (容量も使いません)。
-`setup-uv` と `setup-gradle` の key には workflow や job が入らないので、
-同じ Python の版などであれば、PR だけで動く job も dev の entry を読めます。
+`setup-uv` の key には workflow や job が入らないので、同じ Python の版であれば、
+PR だけで動く job も dev の entry を読めます。
+`setup-gradle` の Gradle User Home の key (`gradle-home-v2|<OS>|<job id>[...]`) には
+job id が入ります。dev で動かない job (bundle-size-gate の `bundle-size` など) は、
+毎回空のキャッシュから依存を解決します。
+
+## Gradle の依存解決と Maven Central の HTTP 429
+
+repo.maven.apache.org は、GitHub の runner に HTTP 429 を返します。
+Gradle Plugin Portal も Maven Central にある artifact はこの host へ redirect するので、
+`mavenCentral()` と `gradlePluginPortal()` は同時に落ちます。
+Gradle は 429 のときに次の repository を試さず、plugin では
+`Plugin [id: ...] was not found` とだけ出します。同じ runner からの再試行も、
+`--refresh-dependencies` を付けても通りません。
+2026-12-10〜17 の 8 日で、bundle-size-gate と kotlin-g2p-ci の Gradle の job は 48 回落ちました。ログを読めた 47 回は、すべてこの依存解決の失敗でした。
+
+`./.github/actions/gradle-resolve` は、最初の Gradle の実行の前に
+`maven-central-mirror.gradle` を `$GRADLE_USER_HOME/init.d/` に置きます。
+この init script は、Google の Maven Central の mirror
+(`maven-central.storage-download.googleapis.com`) を、settings が宣言する repository の前に足します。
+中身は Maven Central と同じです。mirror に無いものは 404 になり、従来の repository へ進みます。
+CI だけの設定で、`android/settings.gradle.kts` は変えません。
 
 ## docker の build キャッシュ
 
