@@ -5813,7 +5813,7 @@
     {
       "file": "docs/reference/speaker-encoder-contract.md",
       "line_start": 270,
-      "line_end": 289,
+      "line_end": 297,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -5823,7 +5823,7 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "b6df08e799089cc9dfefa7f248d3e2cf8a767e37"
+      "hash_sha1": "5976a0a5ee1a78047d7e6efdd225e54ccfe7c48d"
     },
     {
       "file": "docs/reference/swift-g2p.md",
