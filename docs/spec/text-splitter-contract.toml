@@ -18,7 +18,8 @@
 #   C#:     src/csharp/PiperPlus.Core/Phonemize/TextSplitter.cs  IsClosingPunctuation()
 #   Go:     src/go/piperplus/text_splitter.go              isClosingPunctuation()
 #   Python: src/python_run/piper_plus/text_splitter.py          _CLOSING_PUNCTUATION
-#   WASM:   (uses Rust via piper-wasm)
+#   WASM:   src/wasm/openjtalk-web/src/streaming-pipeline.js TextChunker (own JS
+#           splitter, not Rust; see the WASM note below)
 #
 # Related:
 #   Issue: https://github.com/ayutaz/piper-plus/issues/346
@@ -31,14 +32,20 @@
 #   Python: 14/14 chars (mirrors Rust streaming.rs)
 #   Go:     14/14 chars (post-consume aligned with canonical)
 #
-# Sentence terminator divergence (as of 2026-05-17):
+# Sentence terminator divergence (as of 2026-12-17):
 #   C++:    7/7 terminators (fully conformant after Issue #346)
-#   Rust:   6/7 terminators (missing U+FF0E)
-#   C#:     6/7 terminators (missing U+FF0E)
+#   Rust:   7/7 terminators (U+FF0E added in Issue #1093)
+#   C#:     7/7 terminators (U+FF0E added in Issue #1093)
 #   Python: 7/7 terminators (fully conformant per spec)
 #   Go:     7/7 terminators (fully conformant)
 #
-# Future work: align Rust/C# sentence terminators (add U+FF0E).
+# WASM is not a row of the fixture's `runtimes` table. Its TextChunker picks
+# the terminator set by language (ja: 。！？．!?, other: .!?．) and does not
+# consume closing punctuation, so one codepoint set per runtime cannot
+# describe it. It is checked against every split_cases entry instead
+# (src/wasm/openjtalk-web/test/js/test-streaming-pipeline.js), and splits on
+# U+FF0E in both branches since Issue #1093. Aligning the rest of its rules
+# with this contract is Issue #1079.
 
 # ---------------------------------------------------------------------------
 # Closing Punctuation Character Set (14 characters)
@@ -192,7 +199,7 @@ name = "Fullwidth Question Mark (？)"
 char = "\uFF0E"
 codepoint = "U+FF0E"
 name = "Fullwidth Full Stop (．)"
-note = "In C++ and Go. Not in Rust/C#. Covers CJK fullwidth period usage."
+note = "Covers CJK fullwidth period usage. Rust/C# added it in Issue #1093."
 
 # ---------------------------------------------------------------------------
 # Behavioral Contract
@@ -311,3 +318,23 @@ expected = ["気温は3.5度です。", "明日も晴れ。"]
 [[split_cases]]
 input = "気温は３．５度です。"
 expected = ["気温は３．５度です。"]
+
+# Issue #1093: the fullwidth full stop U+FF0E (．) ends a sentence in every
+# runtime -- in Japanese text, after ASCII letters and digits, and after an
+# abbreviation whose own full stops do not end the sentence.
+
+[[split_cases]]
+input = "今日は晴れ．明日は雨．"
+expected = ["今日は晴れ．", "明日は雨．"]
+
+[[split_cases]]
+input = "第2．次はABC．終わり。"
+expected = ["第2．", "次はABC．", "終わり。"]
+
+[[split_cases]]
+input = "I have 3 cats．Next one．"
+expected = ["I have 3 cats．", "Next one．"]
+
+[[split_cases]]
+input = "果物、e.g. りんご．次です．"
+expected = ["果物、e.g. りんご．", "次です．"]

@@ -8,8 +8,8 @@
 //!    is greedily consumed after a sentence terminator (post-consume strategy).
 //! 2. Each sentence-terminator codepoint listed in `runtimes.rust.sentence_terminators`
 //!    triggers a chunk split.
-//! 3. The known terminator omitted from rust (U+FF0E fullwidth full stop) is
-//!    NOT recognised as a terminator (current divergence).
+//! 3. The rust terminator set equals `canonical.sentence_terminators` (no
+//!    omitted codepoint; U+FF0E was aligned in Issue #1093).
 //! 4. Every `split_cases` entry splits to exactly its `expected` chunks, and
 //!    the non-terminating abbreviation list matches
 //!    `canonical.non_terminating_abbreviations` (Issue #831).
@@ -114,18 +114,16 @@ fn rust_splits_on_each_listed_sentence_terminator() {
 }
 
 #[test]
-fn rust_does_not_recognise_omitted_terminator() {
-    // U+FF0E ．(fullwidth full stop) is canonical but currently NOT in rust's
-    // is_sentence_terminator(). Confirm the divergence is preserved (a future
-    // realignment PR should update both this test and the OMITS table).
-    let input = "a\u{FF0E} b\u{FF0E}";
-    let chunks = split_sentences(input);
-    // No split: rust treats U+FF0E as a regular char.
+fn rust_terminators_match_canonical() {
+    // Issue #1093: rust used to omit U+FF0E (．). The runtime row must now
+    // equal the canonical set, and the fullwidth full stop must split.
+    let fixture = load_fixture();
     assert_eq!(
-        chunks.len(),
-        1,
-        "U+FF0E should NOT split in rust today; got {chunks:?}"
+        fixture["runtimes"]["rust"]["sentence_terminators"],
+        fixture["canonical"]["sentence_terminators"],
     );
+    let chunks = split_sentences("a\u{FF0E} b\u{FF0E}");
+    assert_eq!(chunks, vec!["a\u{FF0E}", "b\u{FF0E}"]);
 }
 
 #[test]

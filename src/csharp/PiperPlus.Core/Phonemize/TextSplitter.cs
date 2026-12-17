@@ -209,9 +209,8 @@ public static class TextSplitter
 
     /// <summary>
     /// Full stops covered by Issue #831: <c>.</c> and the fullwidth
-    /// <c>．</c> (U+FF0E). C# does not treat U+FF0E as a terminator yet (see
-    /// <see cref="IsSentenceTerminator"/>), so only <c>.</c> reaches this
-    /// check today; U+FF0E is listed so the rule holds once it does.
+    /// <c>．</c> (U+FF0E). Both are sentence terminators (see
+    /// <see cref="IsSentenceTerminator"/>; U+FF0E since Issue #1093).
     /// </summary>
     private static bool IsFullStop(char ch) => ch is '.' or '\uFF0E';
 
@@ -230,6 +229,7 @@ public static class TextSplitter
             '.' or '!' or '?' => true,
             '\u3002' => true,   // 。
             '\uFF01' => true,   // ！
+            '\uFF0E' => true,   // ．
             '\uFF1F' => true,   // ？
             _ => false,
         };

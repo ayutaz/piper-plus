@@ -254,7 +254,7 @@ pub fn crossfade(prev_tail: &[i16], next_head: &[i16], overlap_samples: usize) -
 /// Split text into sentence-sized chunks suitable for streaming synthesis.
 ///
 /// Splits on sentence-ending punctuation while preserving the punctuation at
-/// the end of each chunk. Handles both Japanese (。！？) and Western (.!?)
+/// the end of each chunk. Handles both Japanese (。！？．) and Western (.!?)
 /// sentence terminators.
 ///
 /// A full stop between two digits ("3.14") or inside "e.g." / "i.e." does not
@@ -438,6 +438,7 @@ fn is_sentence_terminator(ch: char) -> bool {
         ch,
         '.' | '!' | '?' | '\u{3002}' // 。
         | '\u{FF01}' // ！
+        | '\u{FF0E}' // ．
         | '\u{FF1F}' // ？
     )
 }
@@ -957,8 +958,8 @@ mod tests {
     #[test]
     fn test_split_sentences_ascii_full_stop_between_fullwidth_digits() {
         // Issue #831: fullwidth digits (U+FF10-FF19) count as digits on both
-        // sides. split_cases covers U+FF0E, which rust does not split on, so
-        // pin the fullwidth-digit branch with an ASCII '.' here.
+        // sides. split_cases pins "３．５"; pin the same branch with an ASCII
+        // '.' between fullwidth digits here.
         let result = split_sentences("気温は３.５度です。明日も晴れ。");
         assert_eq!(result, vec!["気温は３.５度です。", "明日も晴れ。"]);
     }
