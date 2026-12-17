@@ -276,18 +276,23 @@ func (v *Voice) prepareSynthesisRequest(text string, so SynthesisOptions) (*Synt
 		if err != nil {
 			return nil, false, fmt.Errorf("piperplus: phonemization failed: %w", err)
 		}
-	} else if result, err := phonemizeText(v.phonemizer, text, so.Language); err != nil {
-		return nil, false, fmt.Errorf("piperplus: phonemization failed: %w", err)
-	} else if v.config.IsMultilingual() {
-		// Convert tokens to IDs and post-process.
-		phonemeIDs, prosody = phonemize.PostProcessMultilingualIDs(result, v.config.PhonemeIDMap)
-	} else if v.inlineLayout() == inlineLayoutOpenJTalk {
-		// The Japanese G2P returns "^" ... EOS itself; PostProcessIDs would
-		// frame it a second time and add PAD the model was not trained with.
-		phonemeIDs, prosody = openJTalkPhonemeIDs(result, v.config.PhonemeIDMap)
 	} else {
-		ids := phonemize.TokensToIDs(result.Tokens, v.config.PhonemeIDMap)
-		phonemeIDs, prosody = phonemize.PostProcessIDs(ids, result.Prosody, v.config.PhonemeIDMap, result.EOSToken)
+		result, err := phonemizeText(v.phonemizer, text, so.Language)
+		if err != nil {
+			return nil, false, fmt.Errorf("piperplus: phonemization failed: %w", err)
+		}
+		switch {
+		case v.config.IsMultilingual():
+			// Convert tokens to IDs and post-process.
+			phonemeIDs, prosody = phonemize.PostProcessMultilingualIDs(result, v.config.PhonemeIDMap)
+		case v.inlineLayout() == inlineLayoutOpenJTalk:
+			// The Japanese G2P returns "^" ... EOS itself; PostProcessIDs would
+			// frame it a second time and add PAD the model was not trained with.
+			phonemeIDs, prosody = openJTalkPhonemeIDs(result, v.config.PhonemeIDMap)
+		default:
+			ids := phonemize.TokensToIDs(result.Tokens, v.config.PhonemeIDMap)
+			phonemeIDs, prosody = phonemize.PostProcessIDs(ids, result.Prosody, v.config.PhonemeIDMap, result.EOSToken)
+		}
 	}
 
 	if len(phonemeIDs) == 0 {
