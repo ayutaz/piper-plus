@@ -8,9 +8,16 @@ on:
   pull_request:
     branches: [dev]
     paths:
-      # The C++ build inputs only (the CMake files read voices.json and the
-      # G2P data below); a push to dev runs on any `src/**` change
+      # The C++ build inputs only (CMake reads VERSION, voices.json and the
+      # G2P data below; build-piper.yml uses the actions and the script); a
+      # push to dev runs on any `src/**` change
       # (docs/ci/pr-vs-dev-matrix.md).
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'VERSION'
+      - 'scripts/check_no_espeak_artifacts.py'
+      - '.github/actions/ort-cache/**'
+      - '.github/actions/setup-msvc/**'
       - 'src/cpp/**'
       - 'src/python_run/piper_plus/voices.json'
       - 'src/rust/piper-plus-g2p/data/**'
@@ -30,6 +37,12 @@ on:
     paths:
       - 'src/**'
       - 'test/**'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'VERSION'
+      - 'scripts/check_no_espeak_artifacts.py'
+      - '.github/actions/ort-cache/**'
+      - '.github/actions/setup-msvc/**'
       - '.github/workflows/test-japanese-tts.yml'
       - '.github/workflows/build-piper.yml'
       - 'scripts/test_japanese_tts.py'
@@ -43,10 +56,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Build piper for all platforms
+  # Build piper and run the Japanese TTS tests on the package in the same
+  # job (build-piper.yml `e2e: japanese`, .github/actions/tts-e2e-japanese).
+  # The tests used to be a second job per OS that waited for another runner
+  # after the build (docs/ci/pr-vs-dev-matrix.md).
   build:
-    name: Build for Japanese TTS tests
+    name: Build and test Japanese TTS
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     uses: ./.github/workflows/build-piper.yml
@@ -55,165 +72,7 @@ jobs:
       build-type: Release
       include-tests: false
       artifact-name: piper-japanese-${{ matrix.os }}-${{ github.sha }}
-
-  # Run Japanese TTS tests
-  test_japanese:
-    name: Test Japanese TTS on ${{ matrix.os }}
-    needs: build
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    env:
-      OPENJTALK_DICTIONARY_PATH: ${{ github.workspace }}/piper-plus/share/open_jtalk/dic
-
-    steps:
-      - uses: actions/checkout@v6.1.0
-
-      - name: Download piper artifact
-        id: download-piper
-        uses: actions/download-artifact@v8.0.2
-        with:
-          name: piper-japanese-${{ matrix.os }}-${{ github.sha }}
-
-      - name: Explain unavailable handoff artifact
-        if: failure() && steps.download-piper.outcome == 'failure'
-        shell: bash
-        run: |
-          echo "::error title=Handoff artifact unavailable::The artifact downloaded above is uploaded by an earlier job of this workflow run and has most likely expired (retention-days: 7). 'Re-run failed jobs' does not re-run that job, so the artifact cannot come back; use 'Re-run all jobs' instead. See https://github.com/ayutaz/piper-plus/blob/dev/docs/ci/artifact-retention.md (Issue #1223)."
-
-      - name: Extract piper (Unix)
-        if: runner.os != 'Windows'
-        run: |
-          tar -xzf piper-plus-cpp-${{ runner.os }}.tar.gz
-          chmod +x piper-plus/bin/piper-plus
-          chmod +x piper-plus/bin/open_jtalk || true
-
-          # Set library path for Linux and macOS
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            export LD_LIBRARY_PATH="${PWD}/piper-plus/lib:${LD_LIBRARY_PATH}"
-            echo "LD_LIBRARY_PATH=${PWD}/piper-plus/lib:${LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
-          elif [ "${{ runner.os }}" = "macOS" ]; then
-            export DYLD_LIBRARY_PATH="${PWD}/piper-plus/lib:${DYLD_LIBRARY_PATH}"
-            echo "DYLD_LIBRARY_PATH=${PWD}/piper-plus/lib:${DYLD_LIBRARY_PATH}" >> "$GITHUB_ENV"
-          fi
-
-          # Verify OpenJTalk is available (check phonemizer version first)
-          if [ -f "piper-plus/bin/open_jtalk_phonemizer" ]; then
-            echo "✓ OpenJTalk phonemizer binary found"
-            ls -la piper-plus/bin/open_jtalk_phonemizer
-            chmod +x piper-plus/bin/open_jtalk_phonemizer || true
-          elif [ -f "piper-plus/bin/open_jtalk" ]; then
-            echo "✓ OpenJTalk binary found"
-            ls -la piper-plus/bin/open_jtalk
-          else
-            echo "⚠ OpenJTalk binary not found, Japanese TTS may not work"
-            echo "Contents of piper-plus/bin:"
-            ls -la piper-plus/bin/
-          fi
-
-      - name: Extract piper (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Expand-Archive -Path piper-plus-cpp-Windows.zip -DestinationPath . -Force
-
-          # Verify OpenJTalk is available (check phonemizer version first)
-          if (Test-Path "piper-plus/bin/open_jtalk_phonemizer.exe") {
-            Write-Host "✓ OpenJTalk phonemizer binary found"
-            Get-Item piper-plus/bin/open_jtalk_phonemizer.exe | Select-Object Name, Length, LastWriteTime
-          } elseif (Test-Path "piper-plus/bin/open_jtalk.exe") {
-            Write-Host "✓ OpenJTalk binary found"
-            Get-Item piper-plus/bin/open_jtalk.exe | Select-Object Name, Length, LastWriteTime
-          } else {
-            Write-Host "⚠ OpenJTalk binary not found, Japanese TTS may not work"
-            Write-Host "Contents of piper-plus/bin:"
-            Get-ChildItem piper-plus/bin/
-          }
-
-      - name: Setup Python
-        uses: actions/setup-python@v6.3.0
-        with:
-          python-version: '3.13'
-
-      - name: Install test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install requests tqdm pytest numpy scipy
-
-      - name: Create test model directory
-        shell: bash
-        run: |
-          mkdir -p test/models
-          echo "Test model directory created"
-
-      - name: Run basic Japanese TTS test
-        shell: bash
-        run: |
-          echo "Testing basic Japanese TTS functionality..."
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            python scripts/test_japanese_tts.py --basic --piper piper-plus/bin/piper-plus.exe
-          else
-            python scripts/test_japanese_tts.py --basic --piper piper-plus/bin/piper-plus
-          fi
-
-      - name: Run comprehensive Japanese tests
-        if: success()
-        shell: bash
-        run: |
-          echo "Running comprehensive Japanese tests..."
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            python scripts/test_japanese_tts.py --comprehensive --piper piper-plus/bin/piper-plus.exe
-          else
-            python scripts/test_japanese_tts.py --comprehensive --piper piper-plus/bin/piper-plus
-          fi
-
-
-      # Organize audio artifacts
-      - name: Organize Audio Artifacts
-        if: always()
-        shell: bash
-        run: |
-          if [ -d "test_results" ]; then
-            echo "Organizing audio artifacts..."
-            python scripts/organize_audio_artifacts.py --results-dir test_results --create-samples
-          else
-            echo "No test results directory found"
-          fi
-
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: japanese-tts-test-results-${{ matrix.os }}-run${{ github.run_number }}
-          path: |
-            test_results/*.wav
-            test_results/*.log
-            test_results/*.json
-            test_results/*.txt
-            test_results/performance/*.json
-          retention-days: 7
-
-      - name: Upload audio artifacts
-        if: always()
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: japanese-tts-audio-files-${{ matrix.os }}-run${{ github.run_number }}
-          path: |
-            audio_artifacts/
-          retention-days: 7
-
-      - name: Upload test logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: japanese-test-logs-${{ matrix.os }}-run${{ github.run_number }}
-          path: |
-            *.log
-            piper-plus/bin/
-            test/
-          retention-days: 7
+      e2e: japanese
 
   # Generate combined summary. The pull request check that this data
   # exists and the 30-day copy were a separate workflow_run workflow
@@ -222,7 +81,7 @@ jobs:
   # required gate never saw it fail.
   generate_summary:
     name: Generate Combined Summary
-    needs: test_japanese
+    needs: build
     if: always()
     runs-on: ubuntu-latest
 
@@ -263,7 +122,7 @@ jobs:
           python scripts/generate_job_summary.py --results-dir combined-results
 
       - name: Require performance data
-        if: needs.test_japanese.result == 'success'
+        if: needs.build.result == 'success'
         run: |
           count=$(find combined-results/performance -name '*.json' -type f 2>/dev/null | wc -l)
           echo "performance JSON files: ${count}"

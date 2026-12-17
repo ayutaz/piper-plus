@@ -118,11 +118,45 @@ jobs:
       cmake-args: '-DENABLE_COVERAGE=ON'
       timeout-minutes: 30
 
+  # The workflow's paths start it on any C/C++ change (for cpp-coverage).
+  # The two checks below read a few files each, so a pull request runs them
+  # only when one of those files changes; a manual run runs both. Their
+  # result cannot change while their inputs do not, so the other C/C++ pull
+  # requests skip them (docs/ci/pr-vs-dev-matrix.md).
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      capi: ${{ github.event_name != 'pull_request' || steps.filter.outputs.capi == 'true' }}
+      ios: ${{ github.event_name != 'pull_request' || steps.filter.outputs.ios == 'true' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          filters: |
+            capi:
+              - 'examples/c-api/**'
+              - 'src/cpp/piper_plus.h'
+              - '.github/workflows/cpp-tests.yml'
+            ios:
+              - 'cmake/PrivacyInfo.xcprivacy'
+              - 'cmake/ios*.cmake'
+              - 'src/cpp/openjtalk_ios_stub.c'
+              - '.github/workflows/cpp-tests.yml'
+
   c-api-examples-compile:
     # examples/c-api/{basic,streaming,multi_language}.c が現行 piper_plus.h
     # に対してコンパイルできるかを軽量に確認 (リンクは別ジョブ)。
     # 公開ヘッダの breaking change を tag 切る前に検出する。
     name: C-API examples compile check
+    needs: changes
+    if: needs.changes.outputs.capi == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.1.0
@@ -145,6 +179,8 @@ jobs:
     # iOS xcframework は release-shared-lib.yml が tag push 時のみ動く構成。
     # PR で iOS toolchain と PrivacyInfo manifest の最低限の妥当性を検証する。
     name: iOS toolchain & PrivacyInfo smoke
+    needs: changes
+    if: needs.changes.outputs.ios == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v6.1.0

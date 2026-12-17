@@ -29,6 +29,14 @@ on:
         required: false
         type: string
         default: 'piper-deps'
+      e2e:
+        # Runs an end-to-end test of the package in this job, after the
+        # upload, so the caller needs no second job (and no second runner
+        # wait). `none` builds only. docs/ci/pr-vs-dev-matrix.md
+        description: 'End-to-end test after packaging: none, japanese or multilingual'
+        required: false
+        type: string
+        default: 'none'
     outputs:
       artifact-name:
         description: 'Name of the uploaded artifact'
@@ -620,3 +628,26 @@ jobs:
             build/CMakeFiles/CMakeOutput.log
             build/CMakeFiles/CMakeError.log
           retention-days: 7
+
+      # End-to-end tests of the package built above, for the callers that
+      # pass `e2e` (test-japanese-tts.yml, test-multilingual-tts.yml).
+      - name: Reject an unknown e2e value
+        if: inputs.e2e != 'none' && inputs.e2e != 'japanese' && inputs.e2e != 'multilingual'
+        shell: bash
+        env:
+          E2E: ${{ inputs.e2e }}
+        run: |
+          echo "::error::unknown e2e input '${E2E}' (none, japanese or multilingual)"
+          exit 1
+
+      - name: End-to-end test (Japanese TTS)
+        if: inputs.e2e == 'japanese'
+        uses: ./.github/actions/tts-e2e-japanese
+        with:
+          os: ${{ inputs.os }}
+
+      - name: End-to-end test (multilingual TTS)
+        if: inputs.e2e == 'multilingual'
+        uses: ./.github/actions/tts-e2e-multilingual
+        with:
+          os: ${{ inputs.os }}

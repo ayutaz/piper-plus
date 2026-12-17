@@ -38,12 +38,13 @@ PR_JOBS = {
     "macos": {
         "ci.yml::cpp-tests / C++ Release on macos-latest",
         "ci.yml::csharp-build (macos-15, osx-arm64, false)",
+        # Runs only when an iOS smoke input changes (dorny/paths-filter).
         "cpp-tests.yml::iOS toolchain & PrivacyInfo smoke",
         "csharp-ci.yml::build-and-test (macos-15)",
         "g2p-python-ci.yml::test (macos-latest, 3.13)",
         "g2p-rust-ci.yml::test (macos-latest, stable)",
-        "g2p-wasm-ci.yml::test (macos-latest, node 24.x)",
         "go-ci.yml::unit-test (macos-latest)",
+        # Runs only when a packaging input changes (dorny/paths-filter).
         "python-license.yml::Wheels (macos-latest, Python 3.13)",
         "python-tests.yml::python-tests (macos-latest, 3.13)",
         # Release build: runs on a pull request only when a release file
@@ -56,10 +57,8 @@ PR_JOBS = {
         "rust-tests.yml::piper-plus-python build (macos-latest, 3.13)",
         "rust-tests.yml::tests (macos-latest)",
         "scripts-tests.yml::tests/scripts (macos-latest)",
-        "swift-g2p-ci.yml::HelloG2P CLI smoke (swift run)",
         "swift-g2p-ci.yml::swift test (PiperPlusG2PTests, macOS)",
-        "test-japanese-tts.yml::Build for Japanese TTS tests (macos-latest) / Build on macos-latest",
-        "test-japanese-tts.yml::Test Japanese TTS on macos-latest",
+        "test-japanese-tts.yml::Build and test Japanese TTS (macos-latest) / Build on macos-latest",
     },
     "windows": {
         "ci.yml::cpp-tests / C++ Debug on windows-2022",
@@ -72,14 +71,14 @@ PR_JOBS = {
         "g2p-wasm-ci.yml::test (windows-latest, node 24.x)",
         "go-ci.yml::unit-test (windows-latest)",
         "pua-consistency.yml::All 7 runtime PUA tables match pua.json (windows-latest)",
+        # Runs only when a packaging input changes (dorny/paths-filter).
         "python-license.yml::Wheels (windows-latest, Python 3.13)",
         "python-tests.yml::python-tests (windows-latest, 3.13)",
         "rust-tests.yml::piper-plus-python build (windows-latest, 3.13)",
         "rust-tests.yml::tests (windows-latest)",
         "scripts-tests.yml::tests/scripts (windows-latest)",
         "swedish-lid-sync.yml::sv_function_words.json copies match Python source (windows-latest)",
-        "test-japanese-tts.yml::Build for Japanese TTS tests (windows-latest) / Build on windows-latest",
-        "test-japanese-tts.yml::Test Japanese TTS on windows-latest",
+        "test-japanese-tts.yml::Build and test Japanese TTS (windows-latest) / Build on windows-latest",
         "zh-en-loanword-sync.yml::zh_en_loanword.json copies match Python source (windows-latest)",
     },
 }
@@ -106,6 +105,7 @@ DEV_PUSH_ONLY = {
     "g2p-python-ci.yml::test (windows-latest, 3.15)",
     "g2p-rust-ci.yml::test (macos-latest, 1.88)",
     "g2p-rust-ci.yml::test (windows-latest, 1.88)",
+    "g2p-wasm-ci.yml::test (macos-latest, node 24.x)",
     "go-ci.yml::build (macos-latest, darwin, arm64, piper-plus-darwin-arm64)",
     "go-ci.yml::build (windows-latest, windows, amd64, piper-plus-windows-amd64)",
     "pua-consistency.yml::All 7 runtime PUA tables match pua.json (macos-latest)",
@@ -129,12 +129,8 @@ DEV_PUSH_ONLY = {
     "rust-tests.yml::piper-plus-python build (windows-latest, 3.14)",
     "rust-tests.yml::piper-plus-python build (windows-latest, 3.15)",
     "swedish-lid-sync.yml::sv_function_words.json copies match Python source (macos-latest)",
-    "test-multilingual-tts.yml::Build for dictionary tests (macos-latest) / Build on macos-latest",
-    "test-multilingual-tts.yml::Build for multilingual tests (macos-latest) / Build on macos-latest",
-    "test-multilingual-tts.yml::Build for multilingual tests (windows-latest) / Build on windows-latest",
-    "test-multilingual-tts.yml::Test Dictionary Auto-Download on macos-latest",
-    "test-multilingual-tts.yml::Test Multilingual TTS on macos-latest",
-    "test-multilingual-tts.yml::Test Multilingual TTS on windows-latest",
+    "test-multilingual-tts.yml::Build and test multilingual TTS (macos-latest) / Build on macos-latest",
+    "test-multilingual-tts.yml::Build and test multilingual TTS (windows-latest) / Build on windows-latest",
     "zh-en-loanword-sync.yml::zh_en_loanword.json copies match Python source (macos-latest)",
 }
 

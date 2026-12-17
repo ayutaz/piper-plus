@@ -12,6 +12,15 @@ name: "Scripts Tests"
 #
 # No `paths:` filter: the gates' tests read files from all over the repository
 # (workflows, manifests, docs), so any change can break one.
+#
+# Ubuntu and Windows run on every pull request (Windows reads the repository
+# with CRLF checkouts, cp1252 and `\` paths, so a data file can break a gate
+# there). macOS is POSIX / LF like Ubuntu; it is here for bash 3.2 and the BSD
+# tools, so a pull request runs it only when a shell input changes (`changes`
+# below) and shows it as skipped otherwise. A push to dev runs all three
+# (docs/ci/pr-vs-dev-matrix.md). The Required Status Check Gate's CircleCI
+# route accepts that skipped macOS job but not a missing one
+# (scripts/check_circleci_required_route.py).
 
 on:
   push:
@@ -31,6 +40,43 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          # Shell scripts and hooks (bash 3.2 and BSD sed / stat on macOS),
+          # the skills' shell snippets, the composite actions, the tests that
+          # run them, and what installs or runs this workflow.
+          filters: |
+            macos:
+              - '**/*.sh'
+              - '.claude/hooks/**'
+              - '.claude/skills/**'
+              - '.github/actions/**'
+              - 'scripts/platform_utils.py'
+              - 'scripts/requirements_scripts_tests.txt'
+              - '.github/workflows/scripts-tests.yml'
+              - 'tests/scripts/test_claude_hooks.py'
+              - 'tests/scripts/test_skill_shell_portability.py'
+              - 'tests/scripts/test_download_ort_android.py'
+              - 'tests/scripts/test_armv7_release.py'
+              - 'tests/scripts/test_network_retry_policy.py'
+              - 'tests/scripts/test_prepare_dictionary_pages_metadata.py'
+              - 'tests/scripts/test_gradle_resolve_action.py'
+              - 'tests/scripts/test_release_regression_guards.py'
+              - 'tests/scripts/test_release_publish_enforcement.py'
+
   scripts-tests:
     name: tests/scripts (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -40,15 +86,16 @@ jobs:
       matrix:
         # The repository variable is the maintainer-controlled, exact
         # merge-SHA allowlist. It is never read from the PR checkout. Any
-        # missing/mismatched value keeps the native three-axis matrix.
+        # missing/mismatched value keeps the native Ubuntu axis. macOS is the
+        # `scripts-tests-macos` job below.
         os: >-
           ${{ fromJSON(
             github.event_name == 'pull_request' &&
             github.event.pull_request.base.ref == 'dev' &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             contains(format(',{0},', vars.CIRCLECI_TRUSTED_MERGE_SHAS), format(',{0},', github.sha)) &&
-            '["windows-latest","macos-latest"]' ||
-            '["ubuntu-latest","windows-latest","macos-latest"]'
+            '["windows-latest"]' ||
+            '["ubuntu-latest","windows-latest"]'
           ) }}
     env:
       PYTHONUTF8: '1'
@@ -109,3 +156,58 @@ jobs:
       - name: Check every test file is run by a workflow
         if: runner.os == 'Linux'
         run: python scripts/check_orphan_test_files.py
+
+  # The same steps as `scripts-tests` on macOS. A job of its own so that a
+  # pull request that changes no shell input skips it by `if:` (a skipped
+  # job named `tests/scripts (macos-latest)`, which the CircleCI route
+  # accepts); a matrix entry can only be left out, which the route rejects.
+  scripts-tests-macos:
+    name: tests/scripts (macos-latest)
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v6.1.0
+
+      - uses: actions/setup-python@v6.3.0
+        with:
+          python-version: '3.13'
+
+      # setup-python's `cache: pip` saves on every ref. Restore everywhere and
+      # save on dev only: a PR-scoped entry is usable by that PR alone and
+      # evicts the dev caches (Issue #1099).
+      - name: Locate the pip cache
+        id: pip-dir
+        shell: bash
+        run: echo "dir=$(python -m pip cache dir)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the pip cache
+        id: pip-cache
+        uses: actions/cache/restore@v5.1.0
+        with:
+          path: ${{ steps.pip-dir.outputs.dir }}
+          key: pip-${{ runner.os }}-py3.13-${{ hashFiles('src/python/pyproject.toml', 'src/python/g2p/pyproject.toml', 'src/python_run/pyproject.toml', 'scripts/requirements_scripts_tests.txt') }}
+          restore-keys: |
+            pip-${{ runner.os }}-py3.13-
+
+      - name: Install dependencies
+        # The training extras (torch) are not needed: the tests that use
+        # them skip without it.
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r scripts/requirements_scripts_tests.txt
+
+      - name: Save the pip cache (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.pip-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: ${{ steps.pip-dir.outputs.dir }}
+          key: ${{ steps.pip-cache.outputs.cache-primary-key }}
+
+      - name: Run tests/scripts
+        # pytest.ini's addopts add coverage flags for src/python; tests/scripts
+        # is not in its testpaths, so override them.
+        run: python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider
