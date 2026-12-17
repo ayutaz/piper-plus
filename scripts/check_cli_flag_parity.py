@@ -27,6 +27,10 @@ script searches for the hyphen-form *base name* (without the leading
 
 A simple substring match for the hyphen-form base name catches all five.
 
+A flag with a ``default`` in the contract also has ``default_pins``: one
+regex per runtime source whose first group must equal that default
+(Issue #1074, where Python's ``--sentence-silence`` default drifted to 0.0).
+
 Usage:
     python scripts/check_cli_flag_parity.py
 
@@ -38,6 +42,7 @@ Exit codes:
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -148,6 +153,58 @@ def _help_failures(entry: dict, root: Path = REPO_ROOT) -> list[str]:
     return failures
 
 
+def _default_failures(
+    entry: dict, required_runtimes: list[str], root: Path = REPO_ROOT
+) -> list[str]:
+    """Pin each runtime's default for the flag to the contract ``default``.
+
+    Every ``default_pins`` regex must match its source at least once and
+    every first-group capture must equal ``default``. Each runtime in
+    ``required_runtimes`` (the flag's group minus ``[[skips]]``) needs at
+    least one pin, so a runtime added to the group cannot slip past.
+    Flags without ``default`` are not checked.
+    """
+    if "default" not in entry:
+        return []
+    flag = entry["flag"]
+    expected = float(entry["default"])
+    failures: list[str] = []
+    covered: set[str] = set()
+    for pin in entry.get("default_pins", []):
+        runtime = pin.get("runtime")
+        rel = pin.get("path", "")
+        pattern = pin.get("pattern", "")
+        if runtime not in required_runtimes:
+            failures.append(
+                f"  FAIL [{flag}] default pin names runtime {runtime!r} "
+                f"outside the flag's runtimes"
+            )
+            continue
+        covered.add(runtime)
+        path = Path(rel)
+        if not path.is_absolute():
+            path = root / path
+        if not path.exists():
+            failures.append(f"  FAIL [{flag}] default pin source missing: {rel}")
+            continue
+        captures = re.findall(pattern, path.read_text(encoding="utf-8"), re.MULTILINE)
+        if not captures:
+            failures.append(
+                f"  FAIL [{flag}] default pin not found in {rel}: {pattern}"
+            )
+            continue
+        for value in captures:
+            if float(value) != expected:
+                failures.append(
+                    f"  FAIL [{flag}] {rel} default is {value}, "
+                    f"contract default is {entry['default']}"
+                )
+    for runtime in required_runtimes:
+        if runtime not in covered:
+            failures.append(f"  FAIL [{flag}] no default pin for runtime {runtime!r}")
+    return failures
+
+
 def main(argv: list[str] | None = None) -> int:
     contract = _load_contract()
 
@@ -208,6 +265,13 @@ def main(argv: list[str] | None = None) -> int:
                 failures.append(msg)
                 print(msg, file=sys.stderr)
         print()
+        required = [
+            key for key in runtime_keys if (runtimes_by_key[key][0], flag) not in skips
+        ]
+        default_failures = _default_failures(entry, required)
+        failures.extend(default_failures)
+        for msg in default_failures:
+            print(msg, file=sys.stderr)
         if "fixture" in entry:
             fixture_failures = _fixture_failures(entry, runtimes_by_key)
             failures.extend(fixture_failures)

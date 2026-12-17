@@ -25,6 +25,7 @@ on:
     branches: [dev]
     paths:
       # Specs
+      - 'docs/spec/cli-flag-contract.toml'
       - 'docs/spec/language-id-map-contract.toml'
       - 'docs/spec/ort-session-contract.toml'
       - 'docs/spec/short-text-contract.toml'
