@@ -108,6 +108,8 @@ examples = [
 # 2026-12 の実測で対象 artifact は 1 日あたり約 1.5 GB (build-piper の C++
 # 配布物 ~35 MB × OS、 swift-g2p の xcframework ~128 MB など)。 1 日 → 7 日で
 # 常時保管量は約 1.5 GB → 約 10 GB (public repository のため課金なし)。
+# swift-g2p の xcframework は、 2026-12-17 に 2 つの macOS job を 1 つに
+# まとめたため受け渡しが無くなった。
 min_retention_days = 7
 description = """
 upload と download の対応は scripts/check_artifact_retention.py が workflow
@@ -117,11 +119,10 @@ upload は呼び出し側 workflow の download と突き合わせる。 期限�
 対処は docs/ci/artifact-retention.md。
 """
 examples = [
-    "build-piper.yml: ${{ steps.set-artifact-name.outputs.name }} (test-*-tts.yml / dev-build-all.yml が download)",
+    "build-piper.yml: ${{ steps.set-artifact-name.outputs.name }} (dev-build-all.yml が download。test-*-tts.yml は同じ job で E2E を回す)",
     "bundle-size-gate.yml: bundle-gate-libpiper_plus-${{ matrix.abi }}",
     "integration-tests-issue-426.yml: mb-istft-speaker-embedding-fixture",
     "release-shared-lib.yml: mb-istft-speaker-embedding-fixture",
-    "swift-g2p-ci.yml: piper-plus-g2p-mac-xcframework",
 ]
 
 # -----------------------------------------------------------------------------

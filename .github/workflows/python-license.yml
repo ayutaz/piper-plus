@@ -24,19 +24,93 @@ on:
       - 'tests/fixtures/english_g2p_compat.json'
       - 'docs/spec/model-sha256-manifest.toml'
       - '.github/workflows/python-license.yml'
+  # A push runs on the same paths as a pull request: the push to dev runs
+  # what pull requests leave out, for the same changes
+  # (docs/ci/pr-vs-dev-matrix.md, docs/ci/dev-push-triggers.md).
   push:
     branches: [dev, main]
+    paths:
+      - 'src/python/**'
+      - 'src/python_run/**'
+      - 'environments/webui/**'
+      - 'huggingface-space/requirements.txt'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'VERSION'
+      - 'scripts/check_python_release_wheel.py'
+      - 'tests/scripts/test_python_release_wheels.py'
+      - '.pre-commit-config.yaml'
+      - 'scripts/check_bundled_english.py'
+      - 'scripts/check_python_licenses.py'
+      - 'scripts/check_english_consumer.py'
+      - 'scripts/run_python_license_consumer.py'
+      - 'tests/scripts/test_check_bundled_english.py'
+      - 'tests/scripts/test_check_python_licenses.py'
+      - 'tests/scripts/test_bundled_english_g2p.py'
+      - 'tests/fixtures/english_g2p_compat.json'
+      - 'docs/spec/model-sha256-manifest.toml'
+      - '.github/workflows/python-license.yml'
   workflow_dispatch:
   workflow_call:
 
 permissions:
   contents: read
 
+# A run on dev is not cancelled by the next push: caches are saved on dev only,
+# mostly at the end of a job, so a cancelled dev run saves none. The next push
+# waits (one pending run per group); other refs still cancel superseded runs
+# (docs/ci/dev-push-triggers.md).
 concurrency:
   group: python-license-${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 jobs:
+  # A pull request runs the macOS and Windows wheel consumers only when a
+  # packaging input changes: the build configuration, the lockfiles, the
+  # version, the license files and the consumer scripts. Other Python changes
+  # build the same wheel layout and dependency closure, which the Ubuntu
+  # consumers check. A push to dev, a release (workflow_call from a tag) and
+  # a manual run start every entry (docs/ci/pr-vs-dev-matrix.md).
+  #
+  # No `pull-requests: read` here: dev-create-release.yml and
+  # g2p-python-ci.yml call this workflow with `contents` only, and a called
+  # job that asks for more fails the whole run. With `token: ''` the filter
+  # diffs the merge commit against the pull request's base commit with git.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      packaging: ${{ github.event_name != 'pull_request' || steps.filter.outputs.packaging == 'true' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          token: ''
+          filters: |
+            packaging:
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - 'VERSION'
+              - 'src/python/g2p/pyproject.toml'
+              - 'src/python/g2p/uv.lock'
+              - 'src/python/g2p/LICENSE'
+              - 'src/python/g2p/THIRD_PARTY_LICENSES.md'
+              - 'src/python_run/pyproject.toml'
+              - 'src/python_run/setup.py'
+              - 'src/python_run/setup.cfg'
+              - 'src/python_run/MANIFEST.in'
+              - 'src/python_run/requirements*.txt'
+              - 'src/python_run/LICENSE.md'
+              - 'scripts/run_python_license_consumer.py'
+              - 'scripts/check_python_release_wheel.py'
+              - 'scripts/check_python_licenses.py'
+              - 'scripts/check_english_consumer.py'
+              - 'scripts/check_bundled_english.py'
+              - '.github/workflows/python-license.yml'
+
   gates:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -51,6 +125,7 @@ jobs:
 
   wheel-consumer:
     name: Wheels (${{ matrix.os }}, Python ${{ matrix.python }})
+    needs: changes
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
@@ -58,6 +133,17 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
         python: ['3.11', '3.13']
+        # A pull request runs macOS and Windows on 3.13 only; Ubuntu keeps both.
+        # A push to dev, a release (workflow_call from a tag) and a manual run
+        # run every entry (docs/ci/pr-vs-dev-matrix.md).
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            python: '3.11'
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            python: '3.11'
+          # No packaging input changed in this pull request (`changes` above).
+          - os: ${{ needs.changes.outputs.packaging != 'true' && 'macos-latest' || '' }}
+          - os: ${{ needs.changes.outputs.packaging != 'true' && 'windows-latest' || '' }}
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: actions/setup-python@v6.3.0

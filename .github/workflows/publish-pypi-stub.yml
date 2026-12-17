@@ -33,6 +33,7 @@ jobs:
   build:
     name: Build stub
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0
 
@@ -71,6 +72,7 @@ jobs:
     name: Install stub (Python ${{ matrix.python-version }})
     needs: build
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -155,6 +157,7 @@ jobs:
     needs: verify
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     environment:
       name: pypi-stub
       url: https://pypi.org/p/piper-tts-plus

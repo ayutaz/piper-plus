@@ -1,15 +1,16 @@
 name: cppcheck
 
+# Pull requests do not run this workflow: the cppcheck step is
+# continue-on-error (docs/spec/continue-on-error-allowlist.toml), so its
+# result never decided a merge. A push to dev/main runs it and keeps the
+# report as an artifact. Once the backlog is fixed and the step can fail,
+# gate pull requests again (docs/ci/pr-vs-dev-matrix.md).
 on:
-  pull_request:
-    branches: [dev]
-    paths:
-      - 'src/cpp/**'
-      - '.github/workflows/cppcheck.yml'
   push:
     branches: [dev, main]
     paths:
       - 'src/cpp/**'
+      - '.github/workflows/cppcheck.yml'
   workflow_dispatch:
 
 permissions:

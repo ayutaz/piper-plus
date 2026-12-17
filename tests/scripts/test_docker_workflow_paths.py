@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from test_docker_pr_amd64_only import evaluate, matrix_entries
 from test_docker_scan_build_context import copy_sources
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -151,26 +152,35 @@ def test_cpp_distroless_trial_pins_matching_debian13_base_indexes():
 
 
 def test_cpp_distroless_trial_uses_native_arm64_runner():
-    """Build the C++ trial natively for ARM64 instead of under QEMU."""
+    """Build the C++ trial natively for ARM64 instead of under QEMU.
+
+    Every trial now builds each architecture on a native runner on a push
+    (test_docker_pr_amd64_only.py); the C++ trial keeps one cache scope per
+    architecture, amd64 under the name trivy-container-scan.yml reads.
+    """
     config = yaml.safe_load(
         (WORKFLOWS / "docker-build.yml").read_text(encoding="utf-8")
     )
-    targets = config["jobs"]["build-distroless-trials"]["strategy"]["matrix"]["target"]
-    by_name = {target["name"]: target for target in targets}
-
-    assert by_name["cpp-inference-arm64"] == {
-        "name": "cpp-inference-arm64",
-        "dockerfile": "docker/cpp-inference/Dockerfile.distroless",
-        "runner": "ubuntu-24.04-arm",
-        "platforms": "linux/arm64",
-        "use_qemu": False,
-        "cache_scope": "cpp-inference-distroless-arm64",
+    job = config["jobs"]["build-distroless-trials"]
+    entries = [
+        entry
+        for entry in matrix_entries(job, "push")
+        if entry["target"]["name"] == "cpp-inference"
+    ]
+    assert {entry["target"]["dockerfile"] for entry in entries} == {
+        "docker/cpp-inference/Dockerfile.distroless"
     }
-    assert by_name["cpp-inference-amd64"]["runner"] == "ubuntu-latest"
-    assert by_name["cpp-inference-amd64"]["platforms"] == "linux/amd64"
-    assert by_name["cpp-inference-amd64"]["use_qemu"] is False
-
-    for name in ("python-inference-cpu", "webui"):
-        assert by_name[name]["runner"] == "ubuntu-latest"
-        assert by_name[name]["platforms"] == "linux/arm64,linux/amd64"
-        assert by_name[name]["use_qemu"] is True
+    seen = {}
+    for entry in entries:
+        seen[entry["arch"]] = (
+            evaluate(job["runs-on"], "push", entry),
+            evaluate(job["env"]["CACHE_SCOPE"], "push", entry),
+        )
+    assert seen == {
+        "amd64": ("ubuntu-latest", "cpp-inference-distroless"),
+        "arm64": ("ubuntu-24.04-arm", "cpp-inference-distroless-arm64"),
+    }
+    assert not any(
+        step.get("uses", "").startswith("docker/setup-qemu-action@")
+        for step in job["steps"]
+    )

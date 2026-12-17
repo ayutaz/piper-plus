@@ -43,15 +43,15 @@ on:
       - 'scripts/check_loanword_consistency.py'
       - 'cmake/EmbedJson.cmake'
       - 'cmake/PiperCommon.cmake'
-      - '.github/workflows/zh-en-loanword-sync.yml'
       - '**/sv_function_words.json'
       - 'scripts/check_swedish_lid_consistency.py'
       - 'docs/spec/swedish-lid-mirrors.toml'
-      - '.github/workflows/swedish-lid-sync.yml'
   push:
     branches: [ dev ]
     paths:
       - 'src/rust/**'
+      # The matrix differs by event: a change to it runs the full set on dev.
+      - '.github/workflows/rust-tests.yml'
       # Read by piper-core model catalog tests.
       - 'test/model_resolution_vectors.json'
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
@@ -84,15 +84,13 @@ on:
       - 'scripts/check_loanword_consistency.py'
       - 'cmake/EmbedJson.cmake'
       - 'cmake/PiperCommon.cmake'
-      - '.github/workflows/zh-en-loanword-sync.yml'
       - '**/sv_function_words.json'
       - 'scripts/check_swedish_lid_consistency.py'
       - 'docs/spec/swedish-lid-mirrors.toml'
-      - '.github/workflows/swedish-lid-sync.yml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -120,7 +118,12 @@ jobs:
 
   check:
     name: cargo check
+    # clippy below runs the same `--workspace --all-features` build and also
+    # fails on warnings, so a pull request skips this job; a push to dev runs
+    # it (docs/ci/pr-vs-dev-matrix.md).
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: src/rust
@@ -132,15 +135,19 @@ jobs:
     - name: Install ALSA dev (for rodio/playback feature)
       run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y libasound2-dev
     - uses: dtolnay/rust-toolchain@stable
+    # Same dependency build as clippy (check mode, --workspace --all-features):
+    # restore clippy's entry and leave the write to clippy.
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
-        save-if: ${{ github.ref == 'refs/heads/dev' }}
+        shared-key: workspace-all-features-check
+        save-if: false
     - run: cargo check --workspace --all-features
 
   test:
     name: tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -155,9 +162,13 @@ jobs:
     - uses: dtolnay/rust-toolchain@stable
       with:
         components: clippy
+    # One debug-test entry per OS, written here on dev. g2p-rust-ci.yml's
+    # stable test / test-features jobs restore it (shared-key "test") instead
+    # of writing entries of their own.
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
+        shared-key: test
         save-if: ${{ github.ref == 'refs/heads/dev' }}
     - uses: ./.github/actions/fetch-campplus
 
@@ -235,6 +246,7 @@ jobs:
   wasm-test:
     name: piper-wasm wasm-bindgen tests (wasm32)
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: src/rust/piper-wasm
@@ -268,6 +280,7 @@ jobs:
   fmt:
     name: rustfmt
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: src/rust
@@ -281,6 +294,7 @@ jobs:
   clippy:
     name: clippy
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: src/rust
@@ -294,9 +308,11 @@ jobs:
     - uses: dtolnay/rust-toolchain@stable
       with:
         components: clippy
+    # Shared with the check job (shared-key); only this job writes it.
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
+        shared-key: workspace-all-features-check
         save-if: ${{ github.ref == 'refs/heads/dev' }}
     - run: cargo clippy --workspace --all-features -- -D warnings
 
@@ -373,6 +389,31 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
         python: ['3.11', '3.12', '3.13', '3.14', '3.15']
+        # A pull request runs macOS and Windows on 3.13 only and Ubuntu on the
+        # oldest, 3.13 (the status-gate name above) and the newest version. A
+        # push to dev runs every entry (docs/ci/pr-vs-dev-matrix.md).
+        # Off a pull request the expression yields '', which matches no entry.
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            python: '3.11'
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            python: '3.12'
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            python: '3.14'
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            python: '3.15'
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            python: '3.11'
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            python: '3.12'
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            python: '3.14'
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            python: '3.15'
+          - os: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || '' }}
+            python: '3.12'
+          - os: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || '' }}
+            python: '3.14'
     defaults:
       run:
         working-directory: src/rust/piper-python
@@ -405,24 +446,23 @@ jobs:
 
   build:
     name: build (${{ matrix.target }})
-    needs: [check, test]
+    # clippy covers `cargo check` (which a pull request skips).
+    needs: [clippy, test]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            artifact: piper-plus-rs-cli-linux-x64
-            archive_ext: tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            artifact: piper-plus-rs-cli-osx-arm64
-            archive_ext: tar.gz
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            artifact: piper-plus-rs-cli-win-x64
-            archive_ext: zip
+        # A pull request builds the Linux CLI only; `test` and `python-bindings`
+        # still run macOS and Windows. A push to dev builds every target. The other
+        # entries are left out of `include` on a pull request (an `exclude` cannot
+        # remove an `include` entry); see docs/ci/pr-vs-dev-matrix.md.
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"os": "ubuntu-24.04", "target": "x86_64-unknown-linux-gnu", "artifact": "piper-plus-rs-cli-linux-x64", "archive_ext": "tar.gz"}]'
+          || '[{"os": "ubuntu-24.04", "target": "x86_64-unknown-linux-gnu", "artifact": "piper-plus-rs-cli-linux-x64", "archive_ext": "tar.gz"},
+          {"os": "macos-latest", "target": "aarch64-apple-darwin", "artifact": "piper-plus-rs-cli-osx-arm64", "archive_ext": "tar.gz"},
+          {"os": "windows-latest", "target": "x86_64-pc-windows-msvc", "artifact": "piper-plus-rs-cli-win-x64", "archive_ext": "zip"}]') }}
     defaults:
       run:
         working-directory: src/rust

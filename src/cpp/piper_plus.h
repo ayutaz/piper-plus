@@ -106,6 +106,11 @@ typedef struct PiperPlusSynthOptions {
 
 /* ===== Lifecycle ===== */
 
+/* piper_plus_create loads the model and then runs the ORT warmup (two dummy
+ * inferences, docs/spec/ort-session-contract.toml [warmup]) so the first
+ * synthesis is not the slow one. Set the environment variable
+ * PIPER_PLUS_DISABLE_WARMUP to "1", "true" or "yes" to skip it. A failed
+ * warmup is logged and does not make piper_plus_create fail. */
 PIPER_PLUS_API PiperPlusStatus  piper_plus_create(const PiperPlusConfig *config,
                                                   PiperPlusEngine      **out_engine);
 PIPER_PLUS_API void             piper_plus_free(PiperPlusEngine *engine);

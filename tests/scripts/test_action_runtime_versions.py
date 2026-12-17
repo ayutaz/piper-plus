@@ -177,7 +177,10 @@ def test_workflows_do_not_use_known_deprecated_runtimes():
     assert not violations, "\n".join(violations)
 
 
-@pytest.mark.parametrize("workflow", ["build-wasm-reusable.yml", "rust-tests.yml"])
+@pytest.mark.parametrize(
+    "workflow",
+    ["build-wasm-reusable.yml", "rust-tests.yml", "ci.yml", "deploy-webassembly-demo.yml"],
+)
 def test_wasm_pack_stays_pinned(workflow):
     doc = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))
     steps = [step for job in doc["jobs"].values() for step in job.get("steps", [])]

@@ -15,21 +15,81 @@ on:
       - 'notebooks/finetune.ipynb'
       - 'src/go/**'
       - 'src/cpp/**'
+  # A pull request runs `infer` only for the runtimes whose files changed
+  # (all six when a shared input changed); a push to dev runs all six on the
+  # same paths (docs/ci/pr-vs-dev-matrix.md).
+  push:
+    branches: [dev]
+    paths:
+      - '.github/workflows/public-base-runtime.yml'
+      - 'scripts/public_base_runtime.py'
+      - 'scripts/install_onnxruntime_nuget.sh'
+      - 'src/wasm/openjtalk-web/scripts/public-base-runtime.mjs'
+      - 'tests/scripts/test_public_base_runtime.py'
+      - 'tests/scripts/test_finetune_notebook_download.py'
+      - 'tests/scripts/test_finetune_notebook_runtime.py'
+      - 'tests/scripts/test_finetune_notebook_preprocess.py'
+      - 'notebooks/finetune.ipynb'
+      - 'src/go/**'
+      - 'src/cpp/**'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  # The ORT shared library onnxruntime_go loads. Keep in step with go-ci.yml
+  # (Go shared-library group of the ORT version gate).
+  ORT_VERSION: '1.24.4'
+
 concurrency:
   group: public-base-runtime-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 jobs:
   prepare:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      runtimes: >-
+        ${{ github.event_name == 'pull_request'
+        && steps.filter.outputs.changes
+        || '["python", "rust", "go", "csharp", "cpp", "wasm"]' }}
     steps:
       - uses: actions/checkout@v6.1.0
+      - uses: dorny/paths-filter@v4.0.3
+        if: github.event_name == 'pull_request'
+        id: filter
+        with:
+          # One filter per runtime; `*shared` adds the shared inputs to every
+          # runtime (dorny flattens the nested list).
+          filters: |
+            python:
+              - &shared
+                - '.github/workflows/public-base-runtime.yml'
+                - 'scripts/public_base_runtime.py'
+                - 'scripts/install_onnxruntime_nuget.sh'
+                - 'tests/scripts/test_public_base_runtime.py'
+                - 'tests/scripts/test_finetune_notebook_download.py'
+                - 'tests/scripts/test_finetune_notebook_runtime.py'
+                - 'tests/scripts/test_finetune_notebook_preprocess.py'
+                - 'notebooks/finetune.ipynb'
+            rust:
+              - *shared
+            go:
+              - *shared
+              - 'src/go/**'
+            csharp:
+              - *shared
+            cpp:
+              - *shared
+              - 'src/cpp/**'
+            wasm:
+              - *shared
+              - 'src/wasm/openjtalk-web/scripts/public-base-runtime.mjs'
       - uses: astral-sh/setup-uv@v8.3.2
         with:
           python-version: '3.13'
@@ -66,12 +126,13 @@ jobs:
 
   infer:
     needs: prepare
+    if: needs.prepare.outputs.runtimes != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        runtime: [python, rust, go, csharp, cpp, wasm]
+        runtime: ${{ fromJSON(needs.prepare.outputs.runtimes) }}
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: actions/setup-python@v6.3.0
@@ -95,10 +156,14 @@ jobs:
           uv pip install --python /tmp/runtime-python/bin/python -e "src/python_run[cpu]"
       - uses: dtolnay/rust-toolchain@stable
         if: matrix.runtime == 'rust'
+      # One entry for the release build of piper-plus-cli, shared with
+      # multi-runtime-rtf.yml and cli-help-extract.yml (same shared-key and
+      # workspaces).
       - uses: Swatinem/rust-cache@v2
         if: matrix.runtime == 'rust'
         with:
           workspaces: src/rust -> target
+          shared-key: piper-plus-cli-release
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: Build Rust CLI
         if: matrix.runtime == 'rust'
@@ -111,10 +176,19 @@ jobs:
           # No go.sum at the root, so setup-go had nothing to key a cache on;
           # its cache would also save on every ref (#1099).
           cache: false
-      - name: Build Go CLI and install ONNX Runtime
+      # Restored from the Actions cache, saved on dev only
+      # (./.github/actions/ort-cache).
+      - name: Install ONNX Runtime for Go
+        if: matrix.runtime == 'go'
+        uses: ./.github/actions/ort-cache
+        with:
+          package: nuget
+          version: ${{ env.ORT_VERSION }}
+          platform: linux-x64
+          dest: /tmp/onnxruntime
+      - name: Build Go CLI
         if: matrix.runtime == 'go'
         run: |
-          bash scripts/install_onnxruntime_nuget.sh 1.24.4 linux-x64 /tmp/onnxruntime
           echo 'ONNX_RUNTIME_SHARED_LIBRARY_PATH=/tmp/onnxruntime/lib/libonnxruntime.so' >> "$GITHUB_ENV"
           cd src/go
           go test ./piperplus -run '^TestLoadConfig_' -count=1
@@ -166,7 +240,7 @@ jobs:
           retention-days: 30
 
   summarize:
-    needs: infer
+    needs: [prepare, infer]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -179,9 +253,11 @@ jobs:
         with:
           pattern: public-base-*
           path: /tmp/public-base-reports
-      - name: Require evidence from all six runtimes
+      - name: Require evidence from every runtime that ran
+        env:
+          RUNTIMES: ${{ needs.prepare.outputs.runtimes }}
         run: |
-          python scripts/public_base_runtime.py summarize --workspace /tmp/public-base-reports --output /tmp/public-base-summary.json
+          python scripts/public_base_runtime.py summarize --workspace /tmp/public-base-reports --output /tmp/public-base-summary.json --runtimes "$RUNTIMES"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: public-base-summary

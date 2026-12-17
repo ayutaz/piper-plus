@@ -58,7 +58,11 @@ jobs:
       - uses: actions/checkout@v6.1.0
       - uses: dtolnay/rust-toolchain@stable
       - name: Install cargo-deny
-        run: cargo install --locked cargo-deny
+        # A prebuilt binary (cargo install built the latest release from
+        # source). Pinned to that release, 0.22.3.
+        uses: taiki-e/install-action@v2.91.1
+        with:
+          tool: cargo-deny@0.22.3
       - name: Run cargo-deny check licenses
         working-directory: src/rust
         # `check licenses` だけを実行 (advisories / bans / sources は

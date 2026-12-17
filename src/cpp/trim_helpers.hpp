@@ -48,14 +48,41 @@ namespace piper {
 // shorter than that (issue #356).
 constexpr int MIN_PHONEME_IDS = 15;
 constexpr int MIN_BODY_FOR_STRATEGY_A = 3;
+// Pause token inserted by Strategy A ([padding].pause_token_id).
+constexpr PhonemeId SHORT_TEXT_PAD_ID = 0;
 constexpr float TRIM_THRESHOLD_RMS = 0.01f;
-constexpr int TRIM_MIN_SAMPLES = 2205;  // 22050 Hz * 0.1 s
+// TRIM_MIN_SAMPLES is a sample count at the contract's reference rate.
+constexpr int TRIM_SAMPLE_RATE = 22050;
+constexpr int TRIM_MIN_SAMPLES = TRIM_SAMPLE_RATE / 10;  // 0.1 s = 2205
 constexpr int TRIM_WINDOW_SIZE = 256;
+// Strategy B floors ([scales]): the multipliers applied to noise_scale and
+// noise_w never drop below these. These were literals at both call sites in
+// piper.cpp, out of reach of test_short_text_contract.cpp (issue #1073).
+constexpr float NOISE_SCALE_MIN_RATIO = 0.5f;
+constexpr float NOISE_W_MIN_RATIO = 0.4f;
 // Issue #499: the EOS region carries decoder leakage that sounds like the final
 // syllable was repeated, so none of it is kept.
 constexpr int TRIM_EOS_MAX_FRAMES = 0;
 
 // ---------------------------------------------------------------------------
+
+// Strategy B (docs/spec/short-text-contract.toml [scales]). For an input of
+// originalLen phoneme IDs (before padding) shorter than MIN_PHONEME_IDS:
+//   ratio = clamp(originalLen / MIN_PHONEME_IDS, 0, 1)
+//   noiseScale *= max(NOISE_SCALE_MIN_RATIO, ratio)
+//   noiseW     *= max(NOISE_W_MIN_RATIO, ratio)
+// length_scale is not adjusted. Returns the ratio when the scales were
+// adjusted, and a negative value when the input is long enough to keep them.
+inline float applyShortTextScales(int originalLen, float& noiseScale, float& noiseW) {
+    if (originalLen >= MIN_PHONEME_IDS) {
+        return -1.0f;
+    }
+    const float ratio = std::clamp(
+        static_cast<float>(originalLen) / static_cast<float>(MIN_PHONEME_IDS), 0.0f, 1.0f);
+    noiseScale *= std::max(NOISE_SCALE_MIN_RATIO, ratio);
+    noiseW *= std::max(NOISE_W_MIN_RATIO, ratio);
+    return ratio;
+}
 
 // Pad short phoneme ID sequences with silence tokens (pause ID = 0) after BOS
 // and before EOS to reach MIN_PHONEME_IDS length. Returns true if padding was
@@ -65,54 +92,52 @@ constexpr int TRIM_EOS_MAX_FRAMES = 0;
 // When padding is applied, *frontPadOut and *backPadOut (when non-null)
 // receive the number of pad tokens inserted after BOS and before EOS
 // respectively, so the durations-based trim can locate them precisely.
-static bool padPhonemeIds(std::vector<PhonemeId> &phonemeIds,
-                          PhonemeId padId = 0,
-                          int *frontPadOut = nullptr,
-                          int *backPadOut = nullptr) {
-  if (frontPadOut) *frontPadOut = 0;
-  if (backPadOut) *backPadOut = 0;
-  const auto len = static_cast<int>(phonemeIds.size());
-  const int bodyLen = len - 2; // exclude BOS / EOS
-  if (bodyLen < MIN_BODY_FOR_STRATEGY_A) {
-    return false;
-  }
-  if (len >= MIN_PHONEME_IDS) {
-    return false;
-  }
+static bool padPhonemeIds(std::vector<PhonemeId>& phonemeIds, PhonemeId padId = SHORT_TEXT_PAD_ID,
+                          int* frontPadOut = nullptr, int* backPadOut = nullptr) {
+    if (frontPadOut) *frontPadOut = 0;
+    if (backPadOut) *backPadOut = 0;
+    const auto len = static_cast<int>(phonemeIds.size());
+    const int bodyLen = len - 2;  // exclude BOS / EOS
+    if (bodyLen < MIN_BODY_FOR_STRATEGY_A) {
+        return false;
+    }
+    if (len >= MIN_PHONEME_IDS) {
+        return false;
+    }
 
-  const int needed = MIN_PHONEME_IDS - len;
-  const int front = needed / 2;
-  const int back = needed - front;
+    const int needed = MIN_PHONEME_IDS - len;
+    const int front = needed / 2;
+    const int back = needed - front;
 
-  // phonemeIds layout: [BOS, ...body..., EOS]
-  // We need at least 2 elements (BOS + EOS) to split safely.
-  if (phonemeIds.size() < 2) {
-    // Degenerate case: just pad at the end
-    phonemeIds.insert(phonemeIds.end(), static_cast<size_t>(needed), padId);
+    // phonemeIds layout: [BOS, ...body..., EOS]
+    // We need at least 2 elements (BOS + EOS) to split safely.
+    if (phonemeIds.size() < 2) {
+        // Degenerate case: just pad at the end
+        phonemeIds.insert(phonemeIds.end(), static_cast<size_t>(needed), padId);
+        if (frontPadOut) *frontPadOut = front;
+        if (backPadOut) *backPadOut = back;
+        return true;
+    }
+
+    // Split: bos = first element, body = middle, eos = last element
+    PhonemeId bos = phonemeIds.front();
+    PhonemeId eos = phonemeIds.back();
+    std::vector<PhonemeId> body(phonemeIds.begin() + 1, phonemeIds.end() - 1);
+
+    // Reconstruct: BOS + front_pad + body + back_pad + EOS
+    phonemeIds.clear();
+    phonemeIds.reserve(static_cast<size_t>(MIN_PHONEME_IDS));
+    phonemeIds.push_back(bos);
+    phonemeIds.insert(phonemeIds.end(), static_cast<size_t>(front), padId);
+    phonemeIds.insert(phonemeIds.end(), body.begin(), body.end());
+    phonemeIds.insert(phonemeIds.end(), static_cast<size_t>(back), padId);
+    phonemeIds.push_back(eos);
+
+    spdlog::debug("Short-text padding: {} -> {} phoneme IDs ({} pad tokens added)", len,
+                  phonemeIds.size(), needed);
     if (frontPadOut) *frontPadOut = front;
     if (backPadOut) *backPadOut = back;
     return true;
-  }
-
-  // Split: bos = first element, body = middle, eos = last element
-  PhonemeId bos = phonemeIds.front();
-  PhonemeId eos = phonemeIds.back();
-  std::vector<PhonemeId> body(phonemeIds.begin() + 1, phonemeIds.end() - 1);
-
-  // Reconstruct: BOS + front_pad + body + back_pad + EOS
-  phonemeIds.clear();
-  phonemeIds.reserve(static_cast<size_t>(MIN_PHONEME_IDS));
-  phonemeIds.push_back(bos);
-  phonemeIds.insert(phonemeIds.end(), static_cast<size_t>(front), padId);
-  phonemeIds.insert(phonemeIds.end(), body.begin(), body.end());
-  phonemeIds.insert(phonemeIds.end(), static_cast<size_t>(back), padId);
-  phonemeIds.push_back(eos);
-
-  spdlog::debug("Short-text padding: {} -> {} phoneme IDs ({} pad tokens added)",
-                len, phonemeIds.size(), needed);
-  if (frontPadOut) *frontPadOut = front;
-  if (backPadOut) *backPadOut = back;
-  return true;
 }
 
 // Strategy A precise post-trim using the model's duration output.

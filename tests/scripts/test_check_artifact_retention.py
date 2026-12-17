@@ -444,4 +444,6 @@ def test_real_workflows_have_no_short_handoff(mod):
     # The scan must keep seeing the #1223 handoffs (silent-zero guard).
     artifacts = {h.artifact for h in mod.find_handoffs(mod.WORKFLOWS_DIR)}
     assert "mb-istft-speaker-embedding-fixture" in artifacts
-    assert "piper-plus-g2p-mac-xcframework" in artifacts
+    # swift-g2p-ci.yml's xcframework handoff went away when its two macOS
+    # jobs became one; the bundle-size gate's per-ABI handoff stays.
+    assert "bundle-gate-libpiper_plus-*" in artifacts

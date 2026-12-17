@@ -464,7 +464,7 @@ GitHub Actions の Ubuntu runner は KVM をサポートするため、ヘッド
 |---------|---------|
 | `.github/workflows/android-build.yml` | Gradle Managed Devices テストジョブを追加 (現状は `.so` ビルドのみ) |
 | `.github/workflows/release-shared-lib.yml` | Android `armeabi-v7a` / `x86_64` artifact も release 配布に追加 (現状 arm64-v8a のみ) |
-| ZH-EN Loanword Sync Gate (`scripts/check_loanword_consistency.py`) | Kotlin AAR は C API 経由で既存 mirror を参照、新規 mirror 追加なし |
+| Sync Gates の loanword step (`scripts/check_loanword_consistency.py`) | Kotlin AAR は C API 経由で既存 mirror を参照、新規 mirror 追加なし |
 
 ---
 

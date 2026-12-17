@@ -9,6 +9,9 @@ workflow にキャッシュを足すときの書き方をまとめます (#1099)
 キャッシュを保存してよいのは、`github.ref == 'refs/heads/dev'` の run だけです。
 dev への push と、dev で動く schedule / workflow_dispatch が当たります。
 PR、tag の push、ほかのブランチでの dispatch は、復元だけをします。
+schedule で動く workflow の save を、`github.event_name == 'push'` で絞りません。dev の push に
+paths があると push が何週間も来ないことがあり、schedule の run が保存しないと entry が消えます
+(security-audit の cargo-audit。`test_scheduled_workflows_save_on_their_dev_schedule_too`)。
 
 - PR の ref (`refs/pull/N/merge`) で保存したキャッシュは、その PR でしか使えません。
   それでも 10 GB の枠を使うので、すべての PR が復元する dev のキャッシュを押し出していました。
@@ -16,6 +19,11 @@ PR、tag の push、ほかのブランチでの dispatch は、復元だけを�
   PR の ref に書かれていました。
 - tag の ref で保存したキャッシュも、同じ tag の再実行でしか使えません。
 - PR は dev のキャッシュを復元できます。そのため、key には ref / PR 番号 / run id を入れません。
+
+保存は job の最後にあることが多いので、dev の run が次の push でキャンセルされると、
+何も保存されません。キャッシュを保存する workflow は、dev の run をキャンセルしない
+`cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}` にします
+([dev-push-triggers.md](dev-push-triggers.md)、`tests/scripts/test_dev_push_triggers.py`)。
 
 `tests/scripts/test_ci_cache_write_policy.py` が、すべての workflow と composite action
 についてこの決まりを検査します。キャッシュを書く action を新しく使うと、
@@ -26,7 +34,7 @@ PR、tag の push、ほかのブランチでの dispatch は、復元だけを�
 | 書き込み元 | 書き方 |
 |---|---|
 | `actions/cache` | 使わない。`actions/cache/restore` (`id` を付ける) と、`if: github.ref == 'refs/heads/dev' && steps.<id>.outputs.cache-hit != 'true'` を付けた `actions/cache/save` (`key: ${{ steps.<id>.outputs.cache-primary-key }}`) に分ける。restore に `if:` があるときは、save の `if:` にも同じ条件を入れる |
-| `Swatinem/rust-cache` | `save-if: ${{ github.ref == 'refs/heads/dev' }}` |
+| `Swatinem/rust-cache` | `save-if: ${{ github.ref == 'refs/heads/dev' }}`。`shared-key` で別の job の entry を読むだけの job は `save-if: false` (下記) |
 | `astral-sh/setup-uv` | `save-cache: ${{ github.ref == 'refs/heads/dev' }}` |
 | `actions/setup-go` | `cache: false` にする。`./.github/actions/go-cache` の `mode: restore` を setup-go の直後に、`mode: save` を job の最後に置く |
 | `actions/setup-node` | `cache:` は使わず、`package-manager-cache: false` にする。npm のキャッシュが要るなら `./.github/actions/npm-cache` を使う (置き方は go-cache と同じ) |
@@ -43,7 +51,7 @@ PR、tag の push、ほかのブランチでの dispatch は、復元だけを�
 
 ## PR だけで動く workflow のキャッシュ
 
-push や schedule で dev に乗らない workflow (Android Build、C++ ABI Check、
+push や schedule で dev に乗らない workflow (C++ ABI Check、
 build-piper を呼ぶ workflow、tag で動く release 系など) では、dev 限定の save が一度も動きません。
 キャッシュを使うなら、同じ key と path の entry を dev 側で保存しておく必要があります。
 保存する側の条件は、schedule で動くか、paths の指定が無い dev の push で動くかのどちらかです。
@@ -58,7 +66,7 @@ dev で動かない workflow にある `actions/cache/restore` と、cache 用�
 
 | 種類 | 扱い |
 |---|---|
-| 版で決まる外部のダウンロード物 (ONNX Runtime の Android AAR と NuGet パッケージ) | `./.github/actions/ort-cache` で読む。key と path はこの composite が決め、読む側すべてで共通にする。`.github/workflows/cache-warm.yml` が保存する。この workflow は、版を変えるファイルを触る dev の push と、週 2 回の schedule (7 日で消えるのを防ぐため) と、dispatch で動く。ダウンロードと save だけをして、build はしない。新しい版や platform を読む側に足したら、cache-warm.yml の matrix にも足す (足さないとテストが落ちる) |
+| 版で決まる外部のダウンロード物 (ONNX Runtime の Android AAR と NuGet パッケージ) | `./.github/actions/ort-cache` で読む。key と path はこの composite が決め、読む側すべてで共通にする。`.github/workflows/cache-warm.yml` が保存する。この workflow は、版を変えるファイルを触る dev の push と、週 2 回の schedule (7 日で消えるのを防ぐため) と、dispatch で動く。ダウンロードと save だけをして、build はしない。新しい版や platform を読む側に足したら、cache-warm.yml の matrix にも足す (足さないとテストが落ちる)。NuGet の entry には lib/ と include/ のほかに、パッケージの LICENSE と ThirdPartyNotices.txt も入る (`cmake --install` が同梱するため。key 末尾の `-v2` はこの中身の版)。build-piper.yml と _build-test-cpp.yml は、この directory を CMake に `-DONNXRUNTIME_DIR` で渡す (渡さないと `cmake/OnnxRuntime.cmake` が build ごとに NuGet から取り直す)。go-ci.yml と runtime-parity-deep.yml も、Go が読む ORT (1.24.4、linux-x64) をこの composite で取る。両方とも dev の push で動くので、cache-warm.yml には載せない |
 | cpp-abi-check の ccache | Actions キャッシュをやめた。ccache は job の中だけで使う。dev で build しない workflow なので、温める元が無い |
 | fuzz-smoke の cargo-fuzz の target、release-shared-lib の g2p-apple の cargo | Actions キャッシュをやめた。PR と tag でしか動かないため、保存しても使われない |
 | build-linux-armv7 の `ort-armv7` | 例外。PR では、キャッシュが無いときに検証済みの ORT armv7 asset をダウンロードする。ソースからの build を保存するのは、dev で dev-build-all を dispatch したときだけ |
@@ -66,9 +74,17 @@ dev で動かない workflow にある `actions/cache/restore` と、cache 用�
 | g2p-go-publish の go-cache | 例外。Linux の entry は codeql.yml (schedule) が保存する。無いときは、module proxy からダウンロードするだけ |
 
 `Swatinem/rust-cache` の key には job id が入ります。このため、PR だけで動く job
-(integration-tests-issue-426、public-api-diff、public-base-runtime) と、
+(integration-tests-issue-426、public-api-diff) と、
 tag や dispatch で動く release 系の job は、dev の entry を見つけられません。
 これらは保存もしないので、キャッシュは効いていません (容量も使いません)。
+
+例外として、`piper-plus-cli` の release build (`cargo build --release -p piper-plus-cli`) は、
+`multi-runtime-rtf.yml`、`public-base-runtime.yml`、`cli-help-extract.yml` の 3 本が
+`shared-key: piper-plus-cli-release` と同じ `workspaces: src/rust -> target` で 1 つの entry を
+共有します。shared-key を付けると key から job id が外れるので、dev の push で動く前の 2 本が保存した
+entry を、PR と週 1 の schedule でしか動かない cli-help-extract も読めます。以前は 3 本が
+別々の key (`multi-runtime-rtf-rust-*`、`cargo-cli-help-*`、rust-cache の既定) で同じ build を
+保存していました。`tests/scripts/test_benchmark_runtime.py` が 3 本の key の一致を検査します。
 `setup-uv` の key には workflow や job が入らないので、同じ Python の版であれば、
 PR だけで動く job も dev の entry を読めます。
 `setup-gradle` の Gradle User Home の key (`gradle-home-v2|<OS>|<job id>[...]`) には
@@ -91,6 +107,64 @@ Gradle は 429 のときに次の repository を試さず、plugin では
 (`maven-central.storage-download.googleapis.com`) を、settings が宣言する repository の前に足します。
 中身は Maven Central と同じです。mirror に無いものは 404 になり、従来の repository へ進みます。
 CI だけの設定で、`android/settings.gradle.kts` は変えません。
+
+## CMake が取得する archive
+
+C++ の build (build-piper.yml、_build-test-cpp.yml) は、configure の前に
+`scripts/prefetch_cmake_deps.py --best-effort "$RUNNER_TEMP/cmake-deps"` を実行し、
+googletest、fmt、spdlog、pyopenjtalk-plus (Windows の build-piper では ORT の NuGet
+パッケージも) を取得します。取得は urllib で行い、HTTP 408/429/5xx と通信エラーは
+間隔を倍にしながら (5、10、20、40 秒) 5 回まで再試行し、mirror も順に試し、hash を確かめます。
+CMake には `-DPIPER_DOWNLOAD_CACHE_DIR` で渡します。`cmake/DownloadCache.cmake` が各
+archive を ExternalProject / FetchContent の DOWNLOAD_DIR に置き、download step は
+URL_HASH が合えば network を使いません。合わなければ削除して、これまでどおり network
+から取ります。取得に失敗しても警告だけを出し、CMake 自身の取得に任せます。
+
+理由: CMake の download は、一部の curl のエラー (接続、DNS、timeout、TLS) を
+合計 85 秒ほどしか再試行しません。Windows では証明書の失効確認を省けないため、
+googletest の取得が CRYPT_E_REVOCATION_OFFLINE で落ちました。
+ExternalProject_Add に `DOWNLOAD_TRIES` という option はありません
+(書くと直前の `TLS_VERIFY` の値に混ざり、TLS の検証が無効になっていました)。
+
+## Rust と NuGet の entry を job の間で共有する
+
+`Swatinem/rust-cache` は、既定では job ごとに別の entry を作ります。2026-12-17 には
+約 25 の job が別々に書き、10 GB の枠に押されて Rust の entry が 0 件になっていました。
+同じ target と同じ種類の build をする job は、`shared-key` で 1 つの entry を共有し、
+書くのは代表の job だけにします。ほかの job は `save-if: false` で読むだけにします。
+
+| shared-key | 書く job (dev だけ) | 読むだけの job |
+|---|---|---|
+| `test` (debug の test build、OS ごと) | `rust-tests.yml` の `test` | `g2p-rust-ci.yml` の `test` (stable) と `test-features` |
+| `workspace-all-features-check` (`--workspace --all-features` の check / clippy) | `rust-tests.yml` の `clippy` | `rust-tests.yml` の `check` |
+
+- key には OS、CPU、rustc の版、`CARGO*` などの環境変数が入ります。このため、
+  共有する workflow どうしで `CARGO_TERM_COLOR` などをそろえます。
+  `g2p-rust-ci.yml` の MSRV (1.88) は rustc が違うので別の entry になります。
+  書くのは PR でも回る Ubuntu の 1.88 だけです。
+- NuGet (`~/.nuget/packages`) の key は `packages.lock.json` のハッシュです
+  (`RestorePackagesWithLockFile`)。`csharp-ci.yml` と `mutation-testing.yml` は
+  同じ key を使います。`csharp-ci.yml` は CLI の publish の後に保存するので、
+  entry には publish が使う runtime pack も入ります。
+
+## pre-commit の uv venv
+
+`pre-commit.yml` は、hook が `uv run --no-sync` で使う `.venv` をキャッシュします
+(key は `uv-venv-precommit-<os>-py3.13-<uv.lock と pyproject.toml の hash>`)。
+
+- venv に入れるのは、`pyproject.toml` の dependency group `precommit` だけです。
+  `.pre-commit-config.yaml` の local hook の script が import するものを並べています。
+- torch は checkpoint-compat-contract のために入れます。lock は Linux で CUDA 版
+  (cu128) に解決するので、CUDA 版とそれが引く `nvidia-*` / `cuda-*` / `triton` を外し、
+  lock と同じ版の CPU 版を入れます。
+- 以前は workspace 全体を `uv sync --frozen` で入れていて、CUDA 版の torch を含む
+  3.7 GB の venv でした。Rust、ccache、ORT、Gradle のキャッシュが 10 GB の枠から
+  追い出されていました。今は disk で約 1.1 GB、キャッシュでは約 0.3 GB です。
+- hook は `UV_NO_SYNC=1` で動かします。`--no-sync` を付けずに `uv run` する hook
+  (pre-push-contract-gates) が、workspace 全体を同期しないようにするためです。
+  `src/python/g2p` は自分の `uv.lock` を持つので、その `.venv` も sync step で作ります。
+- hook の script が新しい third-party module を import したら、`precommit` group に足します。
+  足さないと、CI の pre-commit だけが `ModuleNotFoundError` で落ちます。
 
 ## docker の build キャッシュ
 

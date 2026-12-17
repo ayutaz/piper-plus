@@ -135,13 +135,18 @@ def test_rust_cache_inventory_is_not_vacuous():
 def test_every_rust_cache_saves_only_on_dev():
     offenders = []
     for rel, job_id, _job, step in _rust_cache_steps():
-        save_if = str((step.get("with") or {}).get("save-if", "")).strip()
+        raw = (step.get("with") or {}).get("save-if", "")
+        # `save-if: false` restores another job's shared-key entry and never
+        # writes; it is stricter than dev-only. YAML reads it as a bool.
+        if raw is False:
+            continue
+        save_if = str(raw).strip()
         if not DEV_ONLY_SAVE_IF.match(save_if) or "||" in save_if:
             offenders.append(f"{rel}:{job_id}: save-if={save_if!r}")
     assert not offenders, (
         "Swatinem/rust-cache must save only on dev "
-        "(save-if: ${{ github.ref == 'refs/heads/dev' }}); PRs restore only "
-        "(Issue #1099):\n" + "\n".join(offenders)
+        "(save-if: ${{ github.ref == 'refs/heads/dev' }}) or never "
+        "(save-if: false); PRs restore only (Issue #1099):\n" + "\n".join(offenders)
     )
 
 
@@ -531,6 +536,35 @@ def test_cache_saves_reuse_the_restore_key_and_path():
     )
 
 
+_PUSH_ONLY = re.compile(r"github\.event_name\s*==\s*'push'")
+
+
+def test_scheduled_workflows_save_on_their_dev_schedule_too():
+    """A dev run on a schedule saves like a dev push does (docs/ci/actions-cache.md).
+
+    A save narrowed to ``github.event_name == 'push'`` skips the scheduled dev
+    run. With push paths (docs/ci/dev-push-triggers.md), a push may not come for
+    weeks, and the entry is evicted after 7 days unread; security-audit's
+    cargo-audit binary was saved this way and the daily schedule rebuilt it.
+    """
+    offenders = []
+    for path in _workflow_files():
+        data = _load(path)
+        if "schedule" not in _triggers(data):
+            continue
+        rel = path.relative_to(ROOT).as_posix()
+        for job_id, job in (data.get("jobs") or {}).items():
+            for step in (job or {}).get("steps") or []:
+                if not isinstance(step, dict) or not _uses(step, CACHE_SAVE):
+                    continue
+                if _PUSH_ONLY.search(str(step.get("if", ""))):
+                    offenders.append(f"{rel}:{job_id}: {step.get('name', step.get('uses'))}")
+    assert not offenders, (
+        "These saves run on a dev push but not on the workflow's dev schedule. "
+        "Gate them on `github.ref == 'refs/heads/dev'` alone:\n" + "\n".join(offenders)
+    )
+
+
 def test_cache_keys_are_shared_between_pr_and_dev():
     offenders = []
     for rel, job_id, _job, step in _steps():
@@ -580,6 +614,16 @@ NO_DEV_PROVIDER = {
         "a build, not a download (cargo install, ~1 min on a miss); "
         "swift-g2p-ci saves the same entry on dev pushes that touch src/rust, "
         "and this job runs on tags and on PRs touching its paths only"
+    ),
+    (
+        ".github/workflows/npm-publish.yml",
+        "browser-tts-models-",
+    ): (
+        "tag-only release test; ci.yml's npm-package-tests saves the same "
+        "entry on dev pushes that touch src/wasm (its `changes` filter chose "
+        "it on those pushes only even before ci.yml had push paths), PRs that "
+        "touch src/wasm keep it read, and a miss downloads the pinned models "
+        "(hash-checked) in test/browser/prepare-models.mjs"
     ),
     (
         ".github/workflows/g2p-go-publish.yml",

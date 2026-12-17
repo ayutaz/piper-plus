@@ -29,6 +29,13 @@ name: Multi-Runtime RTF Benchmark
 # harness phonemizes the text once with the Python runtime and pipes the
 # phoneme ids, so its numbers cover inference only (`g2p_in_timing: false`
 # in the result JSON).
+#
+# The harness itself needs only the standard library. The python and wasm
+# cells install the project (`uv sync --extra inference`, which pulls torch):
+# the python cell runs `python -m piper_plus` and the wasm cell phonemizes
+# with it. The rust / go / csharp / cpp cells run the harness with
+# `uv run --no-project` and skip that install (0.4-0.8 min per job). The
+# timed command is the runtime's own CLI either way.
 
 on:
   pull_request:
@@ -98,14 +105,72 @@ permissions:
   contents: read
 
 jobs:
+  # A pull request benchmarks only the runtimes whose sources changed, and
+  # every runtime when a shared input (the harness, fixtures, baseline, model,
+  # Python lock, this workflow) changed. A push to dev, the schedule and
+  # workflow_dispatch benchmark all six (docs/ci/pr-vs-dev-matrix.md).
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      runtimes: >-
+        ${{ github.event_name == 'pull_request'
+        && steps.filter.outputs.changes
+        || '["python", "rust", "go", "csharp", "cpp", "wasm"]' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        if: github.event_name == 'pull_request'
+        id: filter
+        with:
+          # Each filter is one runtime; `*shared` adds the shared inputs to
+          # every runtime (dorny flattens the nested list).
+          filters: |
+            python:
+              - &shared
+                - 'pyproject.toml'
+                - 'uv.lock'
+                - 'VERSION'
+                - 'scripts/benchmark_runtime.py'
+                - 'scripts/install_onnxruntime_nuget.sh'
+                - 'tests/fixtures/benchmark-texts.json'
+                - 'tests/fixtures/multi-runtime-rtf-baseline.json'
+                - 'test/models/multilingual-test-medium.onnx*'
+                - '.github/workflows/multi-runtime-rtf.yml'
+              - 'src/python/**'
+              - 'src/python_run/**'
+            rust:
+              - *shared
+              - 'src/rust/**'
+            go:
+              - *shared
+              - 'src/go/**'
+            csharp:
+              - *shared
+              - 'src/csharp/**'
+            cpp:
+              - *shared
+              - 'src/cpp/**'
+              - 'CMakeLists.txt'
+              - 'cmake/**'
+            wasm:
+              - *shared
+              - 'src/wasm/**'
+
   benchmark:
     name: bench (${{ matrix.runtime }})
+    needs: select
+    if: needs.select.outputs.runtimes != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        runtime: [python, rust, go, csharp, cpp, wasm]
+        runtime: ${{ fromJSON(needs.select.outputs.runtimes) }}
     steps:
       - uses: actions/checkout@v6.1.0
 
@@ -115,50 +180,37 @@ jobs:
           python-version: '3.13'
           save-cache: ${{ github.ref == 'refs/heads/dev' }}
 
+      # Only the python and wasm cells import piper_plus (see the header).
       - name: Install harness deps (inference + onnxruntime)
+        if: matrix.runtime == 'python' || matrix.runtime == 'wasm'
         run: uv sync --extra inference
 
       - name: Download NLTK data
+        if: matrix.runtime == 'python' || matrix.runtime == 'wasm'
         run: uv run python -c "import nltk; nltk.download('averaged_perceptron_tagger_eng', quiet=True); nltk.download('cmudict', quiet=True)"
 
       # ---- Runtime-specific build ----
 
-      - name: Build Rust CLI
+      - name: Set up Rust
         if: matrix.runtime == 'rust'
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Record Rust toolchain cache fingerprint
-        if: matrix.runtime == 'rust'
-        id: rust-toolchain
-        run: echo "fingerprint=$(rustc -Vv | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
+      # One entry for the release build of piper-plus-cli, shared with
+      # cli-help-extract.yml and public-base-runtime.yml (same shared-key and
+      # workspaces): each used to save its own copy of the same build.
+      # rust-cache keys it on the rustc version and the Cargo files.
       - name: Restore Rust build cache
         if: matrix.runtime == 'rust'
-        id: rust-cache
-        uses: actions/cache/restore@v5.1.0
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src/rust/target
-          key: multi-runtime-rtf-rust-${{ runner.os }}-${{ steps.rust-toolchain.outputs.fingerprint }}-${{ hashFiles('src/rust/**/Cargo.toml', 'src/rust/Cargo.lock') }}
+          workspaces: src/rust -> target
+          shared-key: piper-plus-cli-release
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
 
       - name: Compile Rust CLI (release)
         if: matrix.runtime == 'rust'
         working-directory: src/rust
         run: cargo build --release -p piper-plus-cli
-
-      - name: Save Rust build cache
-        if: >-
-          matrix.runtime == 'rust' && github.event_name == 'push' &&
-          github.ref == 'refs/heads/dev' && steps.rust-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src/rust/target
-          key: multi-runtime-rtf-rust-${{ runner.os }}-${{ steps.rust-toolchain.outputs.fingerprint }}-${{ hashFiles('src/rust/**/Cargo.toml', 'src/rust/Cargo.lock') }}
 
       - name: Set up Go
         if: matrix.runtime == 'go'
@@ -174,12 +226,21 @@ jobs:
         working-directory: src/go
         run: go build -o piper-plus ./cmd/piper-plus
 
+      # The ORT shared library onnxruntime_go loads (Go shared-library group of
+      # the ORT version gate). Restored from the Actions cache, saved on dev
+      # only (./.github/actions/ort-cache).
       - name: Download ONNX Runtime for Go
         if: matrix.runtime == 'go'
-        run: |
-          ORT_VERSION=1.24.4
-          bash scripts/install_onnxruntime_nuget.sh "${ORT_VERSION}" linux-x64 onnxruntime
-          echo "ONNX_RUNTIME_SHARED_LIBRARY_PATH=${{ github.workspace }}/onnxruntime/lib/libonnxruntime.so" >> "$GITHUB_ENV"
+        uses: ./.github/actions/ort-cache
+        with:
+          package: nuget
+          version: '1.24.4'
+          platform: linux-x64
+          dest: ${{ github.workspace }}/onnxruntime
+
+      - name: Point the Go CLI at ONNX Runtime
+        if: matrix.runtime == 'go'
+        run: echo "ONNX_RUNTIME_SHARED_LIBRARY_PATH=${{ github.workspace }}/onnxruntime/lib/libonnxruntime.so" >> "$GITHUB_ENV"
 
       - name: Set up .NET
         if: matrix.runtime == 'csharp'
@@ -198,12 +259,20 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y cmake build-essential
 
+      # The canonical C++ version (exact-match group of the ORT version
+      # gate); cache-warm.yml saves the same entry.
       - name: Download ONNX Runtime for C++
         if: matrix.runtime == 'cpp'
-        run: |
-          ORT_VERSION=1.20.0
-          bash scripts/install_onnxruntime_nuget.sh "${ORT_VERSION}" linux-x64 /tmp/ort
-          echo "LD_LIBRARY_PATH=/tmp/ort/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+        uses: ./.github/actions/ort-cache
+        with:
+          package: nuget
+          version: '1.20.0'
+          platform: linux-x64
+          dest: /tmp/ort
+
+      - name: Point the C++ CLI at ONNX Runtime
+        if: matrix.runtime == 'cpp'
+        run: echo "LD_LIBRARY_PATH=/tmp/ort/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
 
       - name: Compile C++ CLI
         if: matrix.runtime == 'cpp'
@@ -255,6 +324,12 @@ jobs:
       - name: Resolve --cli-cmd for runtime
         id: cli
         run: |
+          # The python and wasm cells need the project (piper_plus); the
+          # others run the stdlib-only harness without installing it.
+          case "${{ matrix.runtime }}" in
+            python | wasm) echo "harness=uv run python" >> "$GITHUB_OUTPUT" ;;
+            *) echo "harness=uv run --no-project python" >> "$GITHUB_OUTPUT" ;;
+          esac
           case "${{ matrix.runtime }}" in
             python)
               echo "cmd=uv run python -m piper_plus" >> "$GITHUB_OUTPUT"
@@ -289,7 +364,7 @@ jobs:
         env:
           CLI_CMD: ${{ steps.cli.outputs.cmd }}
         run: |
-          uv run python scripts/benchmark_runtime.py \
+          ${{ steps.cli.outputs.harness }} scripts/benchmark_runtime.py \
               --runtime "${{ matrix.runtime }}" \
               --cli-cmd "$CLI_CMD" \
               --model test/models/multilingual-test-medium.onnx \
@@ -304,7 +379,7 @@ jobs:
         env:
           CLI_CMD: ${{ steps.cli.outputs.cmd }}
         run: |
-          uv run python scripts/benchmark_runtime.py \
+          ${{ steps.cli.outputs.harness }} scripts/benchmark_runtime.py \
               --runtime "${{ matrix.runtime }}" \
               --cli-cmd "$CLI_CMD" \
               --model test/models/multilingual-test-medium.onnx \
@@ -319,7 +394,7 @@ jobs:
         env:
           CLI_CMD: ${{ steps.cli.outputs.cmd }}
         run: |
-          uv run python scripts/benchmark_runtime.py \
+          ${{ steps.cli.outputs.harness }} scripts/benchmark_runtime.py \
               --runtime "${{ matrix.runtime }}" \
               --cli-cmd "$CLI_CMD" \
               --model test/models/multilingual-test-medium.onnx \
@@ -339,8 +414,9 @@ jobs:
 
   aggregate:
     name: Aggregate & compare baseline
-    needs: benchmark
+    needs: [select, benchmark]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     if: always()
     permissions:
       contents: write  # read normally; write needed for initialize_baseline commit
@@ -499,13 +575,17 @@ jobs:
           PY
 
       - name: Check required runtime measurements
+        env:
+          SELECTED_RUNTIMES: ${{ needs.select.outputs.runtimes }}
         run: |
           uv run python - <<'PY'
-          import json, pathlib, sys
+          import json, os, pathlib, sys
 
           # Python / Rust / Go / C# are required to have at least one measurement.
-          # C++ and WASM are best-effort (complex build dependencies).
-          REQUIRED = ["python", "rust", "go", "csharp"]
+          # C++ and WASM are best-effort (complex build dependencies). A pull
+          # request benchmarks only the runtimes `select` picked.
+          selected = json.loads(os.environ.get("SELECTED_RUNTIMES") or "[]")
+          REQUIRED = [r for r in ["python", "rust", "go", "csharp"] if r in selected]
           texts = ["short", "medium", "long"]
 
           art_dir = pathlib.Path("bench-artifacts")

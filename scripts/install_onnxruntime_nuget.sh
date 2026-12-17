@@ -25,13 +25,18 @@ url="https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${version}/
 tmp_root=$(mktemp -d)
 trap 'rm -rf "$tmp_root"' EXIT
 
-curl --fail --silent --show-error --location "$url" --output "$tmp_root/$package"
+# --retry covers timeouts and HTTP 408/429/5xx; a 404 still fails at once.
+curl --fail --silent --show-error --location --retry 3 --retry-delay 5 \
+  "$url" --output "$tmp_root/$package"
 printf '%s  %s\n' "$sha512" "$tmp_root/$package" | shasum -a 512 -c -
 
 mkdir -p "$destination/lib" "$destination/include"
 (cd "$tmp_root" && cmake -E tar xf "$package")
 cp -R "$tmp_root/runtimes/$rid/native/." "$destination/lib/"
 cp -R "$tmp_root/build/native/include/." "$destination/include/"
+# cmake --install (cmake/InstallOrtNotices.cmake.in) ships these with the
+# library when CMake is given this directory as ONNXRUNTIME_DIR.
+cp "$tmp_root/LICENSE" "$tmp_root/ThirdPartyNotices.txt" "$destination/"
 
 # The macOS NuGet payload is named libonnxruntime.dylib, while its install
 # name is versioned (for example @rpath/libonnxruntime.1.20.0.dylib). Keep the

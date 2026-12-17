@@ -220,15 +220,26 @@ def _scripts_tests_state(repo: str, head_sha: str, token: str) -> tuple[str, str
     else:
         ubuntu_state = "failure"
 
+    # A native job that its own `if:` skipped (scripts-tests.yml skips macOS
+    # on a pull request that changes no shell input) passes, as the required
+    # gate passes skipped jobs. A missing job, or one that failed or was
+    # cancelled, does not: nothing shows that the axis was meant to be left out.
+    skipped = []
     for platform in ("windows-latest", "macos-latest"):
         job = job_map.get(f"tests/scripts ({platform})")
-        if job is None or job.get("conclusion") == "skipped":
-            return "failure", f"{platform} Scripts Tests job is absent or skipped"
+        if job is None:
+            return "failure", f"{platform} Scripts Tests job is absent"
+        if job.get("conclusion") == "skipped":
+            skipped.append(platform)
+            continue
         if job.get("conclusion") != "success":
             if job.get("status") != "completed":
                 return "pending", f"{platform} Scripts Tests job is still pending"
             return "failure", f"{platform} Scripts Tests job is not successful"
-    return ubuntu_state, f"Ubuntu Scripts Tests state is {ubuntu_state}"
+    reason = f"Ubuntu Scripts Tests state is {ubuntu_state}"
+    if skipped:
+        reason += f"; skipped by the workflow: {', '.join(skipped)}"
+    return ubuntu_state, reason
 
 
 def _list_dev_pipelines(client: CircleCIClient) -> list[dict[str, Any]]:

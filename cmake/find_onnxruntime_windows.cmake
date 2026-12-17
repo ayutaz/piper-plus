@@ -45,20 +45,48 @@ if(WIN32)
     # Create download directory
     file(MAKE_DIRECTORY ${ONNXRUNTIME_DOWNLOAD_DIR})
 
-    # Download
+    # Download: the copy scripts/prefetch_cmake_deps.py --with-onnxruntime
+    # left in PIPER_DOWNLOAD_CACHE_DIR first, then NuGet. Up to three rounds,
+    # 10 s and 30 s apart; the hash is checked here so that a bad copy falls
+    # through to the next URL instead of failing the configure step.
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/DownloadCache.cmake)
+    piper_local_download_url(PIPER_LOCAL_ORT_NUGET_URL
+      "microsoft.ml.onnxruntime.${ONNXRUNTIME_VERSION}.nupkg")
     if(NOT EXISTS "${ONNXRUNTIME_ZIP}")
-      message(STATUS "Downloading ONNX Runtime from: ${ONNXRUNTIME_URL}")
-      file(DOWNLOAD
-        ${ONNXRUNTIME_URL}
-        ${ONNXRUNTIME_ZIP}
-        SHOW_PROGRESS
-        STATUS download_status
-        EXPECTED_HASH "SHA512=${ONNXRUNTIME_SHA512}"
-        TIMEOUT 300
-      )
-
-      list(GET download_status 0 status_code)
-      if(NOT status_code EQUAL 0)
+      set(_ort_downloaded FALSE)
+      foreach(_ort_round 1 2 3)
+        foreach(_ort_url IN ITEMS ${PIPER_LOCAL_ORT_NUGET_URL} ${ONNXRUNTIME_URL})
+          message(STATUS "Downloading ONNX Runtime from: ${_ort_url} (round ${_ort_round}/3)")
+          file(DOWNLOAD
+            ${_ort_url}
+            "${ONNXRUNTIME_ZIP}.part"
+            STATUS download_status
+            TIMEOUT 300
+          )
+          list(GET download_status 0 status_code)
+          if(status_code EQUAL 0)
+            file(SHA512 "${ONNXRUNTIME_ZIP}.part" _ort_sha512)
+            if(_ort_sha512 STREQUAL ONNXRUNTIME_SHA512)
+              file(RENAME "${ONNXRUNTIME_ZIP}.part" "${ONNXRUNTIME_ZIP}")
+              set(_ort_downloaded TRUE)
+              break()
+            endif()
+            message(WARNING "ONNX Runtime from ${_ort_url}: SHA512 mismatch (${_ort_sha512})")
+          else()
+            message(WARNING "ONNX Runtime from ${_ort_url}: ${download_status}")
+          endif()
+          file(REMOVE "${ONNXRUNTIME_ZIP}.part")
+        endforeach()
+        if(_ort_downloaded)
+          break()
+        endif()
+        if(_ort_round EQUAL 1)
+          execute_process(COMMAND ${CMAKE_COMMAND} -E sleep 10)
+        elseif(_ort_round EQUAL 2)
+          execute_process(COMMAND ${CMAKE_COMMAND} -E sleep 30)
+        endif()
+      endforeach()
+      if(NOT _ort_downloaded)
         message(FATAL_ERROR "Failed to download ONNX Runtime")
       endif()
     endif()

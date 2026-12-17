@@ -10,6 +10,11 @@ name: C++ Tests
 #   * c-api-examples-compile  (public header breaking-change gate)
 #   * ios-toolchain-smoke     (cmake/PrivacyInfo + iOS toolchain syntax)
 #
+# C++ coverage is not collected here: `CI / cpp-tests` builds its
+# ubuntu-24.04 Debug entry with --coverage (`coverage: true`) and uploads the
+# `cpp` Codecov flag. The cpp-coverage job that repeated that build was
+# removed.
+#
 # Path filters are tightened to match each surviving job's scope so this
 # workflow doesn't fire on every C++ change that ci.yml already handles.
 
@@ -24,38 +29,8 @@ on:
       - 'cmake/PrivacyInfo.xcprivacy'
       - 'cmake/ios.toolchain.cmake'
       - 'src/cpp/openjtalk_ios_stub.c'
-      # cpp-coverage (broader cmake/ surface — coverage flags are wired in
-      # cmake/CompilerSettings.cmake and consumed by every C/C++ target)
-      - 'cmake/**'
-      - 'src/cpp/**'
-      # Shared fixtures, test models and golden data the C++ unit tests open;
-      # cpp-coverage runs those tests (#1108).
-      - 'tests/fixtures/ort_session/**'
-      - 'tests/fixtures/short_text/**'
-      - 'tests/fixtures/ssml/**'
-      - 'tests/fixtures/phoneme_timing/**'
-      - 'tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl'
-      - 'tests/fixtures/preprocess/legacy_paths_golden.json'
-      - 'tests/fixtures/cli/phoneme_silence_args.json'
-      - 'tests/fixtures/text_splitter/**'
-      - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
-      - 'tests/fixtures/g2p/known_divergences.json'
-      - 'tests/fixtures/g2p/english_no_drop_words.json'
-      - 'tests/fixtures/g2p/english_normalize_cases.json'
-      - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
-      - 'tests/fixtures/g2p/input_sanitize_cases.json'
-      - 'tests/fixtures/g2p/swedish_lid_matrix.json'
-      - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
-      - 'tests/fixtures/phoneme_input/inline_cases.json'
-      - 'test/fixtures/speaker_encoder_golden.json'
-      - 'test/models/**'
-      - 'test/model_resolution_vectors.json'
       # the workflow file itself
       - '.github/workflows/cpp-tests.yml'
-      - '.github/workflows/_build-test-cpp.yml'
-      - 'scripts/check_test_skips.py'
-      - 'docs/spec/test-skip-allowlist.toml'
-      - '.github/actions/check-test-skips/**'
   workflow_dispatch:
 
 concurrency:
@@ -96,35 +71,45 @@ jobs:
       sanitizer: 'ubsan'
       timeout-minutes: 30
 
-  # ── Code coverage (lcov / Codecov) ──────────────────────────────────────
-  # Wires -DENABLE_COVERAGE=ON into the reusable C++ build/test workflow so
-  # GCC's --coverage instrumentation emits .gcno/.gcda for every C/C++ TU.
-  # The reusable workflow already has a final lcov-capture + codecov-upload
-  # step that's gated on (ubuntu-24.04, Debug); previously that step ran
-  # against an un-instrumented build and produced an empty report. With
-  # ENABLE_COVERAGE on, the same step now uploads a real coverage tree
-  # under the `cpp` Codecov flag.
-  #
-  # Scope: Linux Debug only. macOS-desktop and Windows are not covered
-  # (different gcov runtimes, more flake) — Linux is where our Wave-1 gate
-  # lives. Skipped unless the PR actually touches C/C++ surface (paths
-  # filter above) to keep idle CI cost flat.
-  cpp-coverage:
-    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
-    uses: ./.github/workflows/_build-test-cpp.yml
-    with:
-      run-integration-tests: false
-      os-matrix: '["ubuntu-24.04"]'
-      build-type-matrix: '["Debug"]'
-      cmake-args: '-DENABLE_COVERAGE=ON'
-      timeout-minutes: 30
+  # A pull request runs the two checks below only when one of the few
+  # files each reads changes; a manual run runs both. Their result cannot
+  # change while their inputs do not (docs/ci/pr-vs-dev-matrix.md).
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      capi: ${{ github.event_name != 'pull_request' || steps.filter.outputs.capi == 'true' }}
+      ios: ${{ github.event_name != 'pull_request' || steps.filter.outputs.ios == 'true' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          filters: |
+            capi:
+              - 'examples/c-api/**'
+              - 'src/cpp/piper_plus.h'
+              - '.github/workflows/cpp-tests.yml'
+            ios:
+              - 'cmake/PrivacyInfo.xcprivacy'
+              - 'cmake/ios*.cmake'
+              - 'src/cpp/openjtalk_ios_stub.c'
+              - '.github/workflows/cpp-tests.yml'
 
   c-api-examples-compile:
     # examples/c-api/{basic,streaming,multi_language}.c が現行 piper_plus.h
     # に対してコンパイルできるかを軽量に確認 (リンクは別ジョブ)。
     # 公開ヘッダの breaking change を tag 切る前に検出する。
     name: C-API examples compile check
+    needs: changes
+    if: needs.changes.outputs.capi == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0
       - name: Install toolchain
@@ -146,7 +131,10 @@ jobs:
     # iOS xcframework は release-shared-lib.yml が tag push 時のみ動く構成。
     # PR で iOS toolchain と PrivacyInfo manifest の最低限の妥当性を検証する。
     name: iOS toolchain & PrivacyInfo smoke
+    needs: changes
+    if: needs.changes.outputs.ios == 'true'
     runs-on: macos-15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0
       - name: PrivacyInfo.xcprivacy plist lint

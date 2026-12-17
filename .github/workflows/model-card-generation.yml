@@ -19,8 +19,15 @@ on:
       - 'data-sources.yml'
       - 'scripts/generate_model_card.py'
       - '.github/workflows/model-card-generation.yml'
+  # A push runs on the same paths as a pull request: the push to dev runs
+  # what pull requests leave out, for the same changes
+  # (docs/ci/pr-vs-dev-matrix.md, docs/ci/dev-push-triggers.md).
   push:
     branches: [dev]
+    paths:
+      - 'data-sources.yml'
+      - 'scripts/generate_model_card.py'
+      - '.github/workflows/model-card-generation.yml'
   workflow_dispatch:
 
 concurrency:

@@ -215,16 +215,16 @@ B (FT) は A から `--devices 1`、`--base_lr 2e-5` (1/10 で catastrophic forg
 
 ### G2P 詳細機能 (中国語)
 
-- **ZH-EN 混在ピンイン化** (`chinese.py:phonemize_embedded_english`) — 中国語に隣接する英単語 (acronym/loanword) を米国英語ではなく Mandarin pinyin で発音。`MultilingualPhonemizer` が `[zh,en,zh]`/`[zh,en]`/`[en,zh]` パターンを自動検出してディスパッチ。辞書 (canonical source): `src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json` (acronyms 66 / loanwords 40 / letter_fallback 26 (A-Z))。カスタム上書きは `ChinesePhonemizer(zh_en_loanword_dict_paths=...)`。**全 10 mirror 同期** (Python canonical + Rust 2 crate / Go / C# / WASM / C++ / Kotlin Android / Swift G2P)。CI gate `ZH-EN Loanword Sync Gate / json-sync` が mirror + fixture の byte-for-byte 一致を強制 (`scripts/check_loanword_consistency.py`、`/check-loanword` skill)。Forward-compat loader: 全ランタイムで `schema_version: 2` の未来フィールド受理を pinning。Issue #384, [docs/reference/zh-en-loanword/README.md](docs/reference/zh-en-loanword/README.md)。
+- **ZH-EN 混在ピンイン化** (`chinese.py:phonemize_embedded_english`) — 中国語に隣接する英単語 (acronym/loanword) を米国英語ではなく Mandarin pinyin で発音。`MultilingualPhonemizer` が `[zh,en,zh]`/`[zh,en]`/`[en,zh]` パターンを自動検出してディスパッチ。辞書 (canonical source): `src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json` (acronyms 66 / loanwords 40 / letter_fallback 26 (A-Z))。カスタム上書きは `ChinesePhonemizer(zh_en_loanword_dict_paths=...)`。**全 10 mirror 同期** (Python canonical + Rust 2 crate / Go / C# / WASM / C++ / Kotlin Android / Swift G2P)。CI gate `Sync Gates` (`.github/workflows/sync-gates.yml` の loanword の step、check 名 `Sync gates (<os>)`) が mirror + fixture の byte-for-byte 一致を強制 (`scripts/check_loanword_consistency.py`、`/check-loanword` skill)。Forward-compat loader: 全ランタイムで `schema_version: 2` の未来フィールド受理を pinning。Issue #384, [docs/reference/zh-en-loanword/README.md](docs/reference/zh-en-loanword/README.md)。
 
 ### G2P 詳細機能 (スウェーデン語)
 
-- **単語単位 言語判定 (per-word LID)** (`multilingual.py` / `UnicodeLanguageDetector`) — `å`/`ä`/`ö` を含む sv 語 (例: `så`/`och`/`för`/`är`) の英語誤判定を修正 (Issue #539、#297 で実装 → #300 抽出で Python/Rust から脱落した回帰を復旧)。**保守的ポリシー**: strong indicator = `å`/`Å` (`strong_chars`) または 46 語の function-word リスト完全一致のみ。`ä`/`ö` 単独は独語/フィンランド語/借用語と共有のため weak (NOT strong_chars)。辞書 (canonical source): `src/python/g2p/piper_plus_g2p/data/sv_function_words.json`。**全ランタイム同期** (Python canonical + Python runtime / Rust 2 crate / Go / C# / WASM / C++ = 7 データミラー)。CI gate `Swedish LID Sync Gate / json-sync` が ZH-EN loanword gate と同型で 7 データミラー + 6 fixture matrix ミラーの byte-for-byte 一致を強制 (`scripts/check_swedish_lid_consistency.py` + `docs/spec/swedish-lid-mirrors.toml`)。Forward-compat loader: `schema_version: 2` の未来フィールド受理を pinning。[docs/reference/swedish-lid/README.md](docs/reference/swedish-lid/README.md)。
+- **単語単位 言語判定 (per-word LID)** (`multilingual.py` / `UnicodeLanguageDetector`) — `å`/`ä`/`ö` を含む sv 語 (例: `så`/`och`/`för`/`är`) の英語誤判定を修正 (Issue #539、#297 で実装 → #300 抽出で Python/Rust から脱落した回帰を復旧)。**保守的ポリシー**: strong indicator = `å`/`Å` (`strong_chars`) または 46 語の function-word リスト完全一致のみ。`ä`/`ö` 単独は独語/フィンランド語/借用語と共有のため weak (NOT strong_chars)。辞書 (canonical source): `src/python/g2p/piper_plus_g2p/data/sv_function_words.json`。**全ランタイム同期** (Python canonical + Python runtime / Rust 2 crate / Go / C# / WASM / C++ = 7 データミラー)。CI gate `Sync Gates` (同 workflow の swedish の step) が ZH-EN loanword gate と同型で 7 データミラー + 6 fixture matrix ミラーの byte-for-byte 一致を強制 (`scripts/check_swedish_lid_consistency.py` + `docs/spec/swedish-lid-mirrors.toml`)。Forward-compat loader: `schema_version: 2` の未来フィールド受理を pinning。[docs/reference/swedish-lid/README.md](docs/reference/swedish-lid/README.md)。
 
 ### ランタイム共通機能
 
 - **入力の制御文字除去** — 全 G2P / TTS ランタイム (Python G2P・runtime / Rust / Go / C# / C++ / npm 2 パッケージ / Kotlin / Swift G2P) が音素化の前に Unicode Cc を消す (`\n` `\t` `\r` は残し、VT/FF/NEL は空白に)。Kotlin JNI (modified UTF-8) と Swift FFI (C 文字列) は NUL が下の層に届かないためラッパー側でも消す。仕様: `docs/spec/input-sanitize-contract.toml`、共通 fixture: `tests/fixtures/g2p/input_sanitize_cases.json`、gate: `scripts/check_input_sanitize_contract.py` (`/check-cross-runtime` の `RUNTIME_PATHS` に足したランタイムは契約の `[coverage]` に行が無いと落ちる)。
-- **CPU 推論最適化 (Tier 1-2)** — 4 言語実装で ORT セッション設定統一、Warmup 2 回 (100 phonemes、scales=[0.667,1.0,0.8])、`.opt.onnx`+`.ok` キャッシュ、JA 音素化 LRU キャッシュ (Python のみ)。仕様: `docs/spec/ort-session-contract.toml`。CLI: `--no-warmup`。env: `PIPER_PLUS_DISABLE_WARMUP`, `PIPER_PLUS_DISABLE_CACHE`, `PIPER_PLUS_INTRA_THREADS`, `PIPER_PLUS_G2P_PARALLELISM` (G2P 文単位並列度、`=1` で逐次の旧挙動。Issue #383 / PR #403)。
+- **CPU 推論最適化 (Tier 1-2)** — 4 言語実装で ORT セッション設定統一、Warmup 2 回 (100 phonemes、scales=[0.4,1.0,0.5]、C++ は CLI と C API `piper_plus_create()` の読み込み後)、`.opt.onnx`+`.ok` キャッシュ、JA 音素化 LRU キャッシュ (Python のみ)。仕様: `docs/spec/ort-session-contract.toml`。CLI: `--no-warmup`。env: `PIPER_PLUS_DISABLE_WARMUP`, `PIPER_PLUS_DISABLE_CACHE`, `PIPER_PLUS_INTRA_THREADS`, `PIPER_PLUS_G2P_PARALLELISM` (G2P 文単位並列度、`=1` で逐次の旧挙動。Issue #383 / PR #403)。
 - **短テキスト合成品質改善 (Strategy A/B/C)** — 全 6 ランタイム (Python/Rust/C#/Go/WASM/C++) 並列実装。A: Silence Padding + Post-trim、B: Dynamic Scales、C: SSML `<break>` 自動挿入 (SSML 実装ランタイムでのみ)。仕様: `docs/spec/short-text-contract.toml`。
 - **ストリーミング文単位分割** — 終止符 `.`/`!`/`?`/`。`/`！`/`？`/`．` で分割し文ごとに音素化・推論・yield。SSML は単一ユニット。Python: `src/python_run/piper_plus/text_splitter.py`、Rust: `piper-core/src/streaming.rs`、他言語: 同等実装。仕様: `docs/spec/text-splitter-contract.toml`。**Breaking (v1.12.0):** Python `PiperVoice.phonemize()` が単一要素から複数要素へ (詳細: マイグレーションガイド)。
 - **SSML 基本サポート** (Python/Rust/C#/Go/WASM/C++ の 6 ランタイム + G2P-only npm 解析 API) — `<speak>`, `<break>`, `<prosody rate>` を W3C サブセットで実装。実装: `g2p/piper_plus_g2p/ssml.py`, `piper-plus-g2p/src/ssml.rs` (Rust canonical), `PiperPlus.Core/Ssml/SsmlParser.cs`, `go/piperplus/ssml/parser.go`, `wasm/g2p/src/ssml.js` (npm `@piper-plus/g2p`), `src/cpp/ssml.{hpp,cpp}` (CLI `--ssml` 経由、C API 非エクスポート)。 piper-core は `piper-plus-g2p::ssml` を re-export (API 互換維持)。 piper-wasm は同パーサーを `isSsml` / `parseSsml` で WASM expose (TTS 統合は openjtalk-web の `synthesizeSsml` 側で iterate して silence 挿入 + length_scale 切替)。
@@ -398,6 +398,15 @@ cat test.jsonl | uv run python -m piper_train.infer_onnx --model <model.onnx> --
 | `/skill-health` | skill / hook 自身の health check (frontmatter / script 参照 / trigger 衝突) |
 
 pre-commit / pre-push gate は `.pre-commit-config.yaml` に集約 (125 hook、 うち id に `contract` を含む gate 20、 cross-language formatter 6 言語)。 各 hook の trigger 条件と既知パターンは [.claude/README.md](.claude/README.md) を参照。
+
+### PR と dev の CI matrix
+
+PR では macOS / Windows を matrix ごとに代表 1 構成だけ、Linux は代表の版と変わったランタイムの
+job だけを回し、全部の組み合わせは dev への push で回す (無料プランの同時実行は全体で約 20、macOS は
+5)。dev で落ちた組み合わせは dev-failure-notifier が Issue にする。workflow を足す・matrix を広げる
+ときは [`docs/ci/pr-vs-dev-matrix.md`](docs/ci/pr-vs-dev-matrix.md) の書き方に従う。PR で回る
+macOS / Windows の job は `tests/scripts/test_pr_os_job_allowlist.py` の許可リストと、Linux の選択は
+`tests/scripts/test_pr_linux_job_selection.py` と一致しないと落ちる。
 
 ### CircleCI Linux pilot
 

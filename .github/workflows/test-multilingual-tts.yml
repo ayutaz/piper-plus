@@ -8,8 +8,38 @@ on:
   pull_request:
     branches: [dev]
     paths:
+      # The C++ build inputs only (CMake reads VERSION, voices.json and the
+      # G2P data below; build-piper.yml uses the actions and the script); a
+      # push to dev runs on any `src/**` change
+      # (docs/ci/pr-vs-dev-matrix.md).
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'VERSION'
+      - 'scripts/check_no_espeak_artifacts.py'
+      - '.github/actions/ort-cache/**'
+      - '.github/actions/setup-msvc/**'
+      - 'src/cpp/**'
+      - 'src/python_run/piper_plus/voices.json'
+      - 'src/rust/piper-plus-g2p/data/**'
+      - 'src/rust/piper-plus-g2p/THIRD_PARTY_LICENSES.md'
+      - 'LICENSE.md'
+      - 'test/**'
+      - '.github/workflows/test-multilingual-tts.yml'
+      - '.github/workflows/build-piper.yml'
+      - 'test/test_dictionary_download*.sh'
+  # A pull request runs Ubuntu only; a push to dev runs every OS on the same
+  # paths (docs/ci/pr-vs-dev-matrix.md).
+  push:
+    branches: [dev]
+    paths:
       - 'src/**'
       - 'test/**'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'VERSION'
+      - 'scripts/check_no_espeak_artifacts.py'
+      - '.github/actions/ort-cache/**'
+      - '.github/actions/setup-msvc/**'
       - '.github/workflows/test-multilingual-tts.yml'
       - '.github/workflows/build-piper.yml'
       - 'test/test_dictionary_download*.sh'
@@ -54,367 +84,32 @@ env:
   CACHE_DIR: ~/.cache/piper-plus
 
 jobs:
-  # Build piper for dictionary tests (Linux and macOS only)
-  build_for_dictionary_tests:
-    name: Build for dictionary tests
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    uses: ./.github/workflows/build-piper.yml
-    with:
-      os: ${{ matrix.os }}
-      build-type: Release
-      include-tests: true
-      artifact-name: piper-dict-test-${{ matrix.os }}-${{ github.sha }}
-      cache-key-prefix: piper-dict-test
-
-  # OpenJTalk dictionary download test
-  test_dictionary_download:
-    name: Test Dictionary Auto-Download on ${{ matrix.os }}
-    needs: build_for_dictionary_tests
-    runs-on: ${{ matrix.os }}
+  # One job per OS: build-piper.yml builds the package and, with
+  # `e2e: multilingual` (.github/actions/tts-e2e-multilingual), synthesizes
+  # the six model languages and then (Linux / macOS) runs the OpenJTalk
+  # dictionary auto-download / offline / opt-out tests. These used to be two
+  # builds, two test jobs and a summary that only echoed a line: up to four
+  # runner waits in a row for a few minutes of work on macOS
+  # (docs/ci/pr-vs-dev-matrix.md).
+  build_and_test:
+    name: Build and test multilingual TTS
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-
-    steps:
-      - uses: actions/checkout@v6.1.0
-
-      - name: Download piper artifact
-        id: download-piper
-        uses: actions/download-artifact@v8.0.2
-        with:
-          name: piper-dict-test-${{ matrix.os }}-${{ github.sha }}
-
-      - name: Explain unavailable handoff artifact
-        if: failure() && steps.download-piper.outcome == 'failure'
-        shell: bash
-        run: |
-          echo "::error title=Handoff artifact unavailable::The artifact downloaded above is uploaded by an earlier job of this workflow run and has most likely expired (retention-days: 7). 'Re-run failed jobs' does not re-run that job, so the artifact cannot come back; use 'Re-run all jobs' instead. See https://github.com/ayutaz/piper-plus/blob/dev/docs/ci/artifact-retention.md (Issue #1223)."
-
-      - name: Extract piper and prepare environment
-        run: |
-          tar -xzf piper-plus-cpp-${{ runner.os }}.tar.gz
-
-          # Make binaries executable if they exist
-          if [ -f "piper-plus/bin/piper-plus" ]; then
-            chmod +x piper-plus/bin/piper-plus
-          else
-            echo "Warning: piper binary not found in package"
-            # Check what's in the package
-            echo "Package contents:"
-            find piper-plus -type f 2>/dev/null | head -20
-            # Skip the test
-            echo "SKIP_TESTS=true" >> "$GITHUB_ENV"
-          fi
-          if [ -f "piper-plus/bin/open_jtalk" ]; then
-            chmod +x piper-plus/bin/open_jtalk || true
-          fi
-
-          # Set up paths
-          export PATH="${{ github.workspace }}/piper-plus/bin:$PATH"
-          echo "PATH=${{ github.workspace }}/piper-plus/bin:$PATH" >> "$GITHUB_ENV"
-
-          # Set library path for Linux and macOS
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            export LD_LIBRARY_PATH="${{ github.workspace }}/piper-plus/lib:${LD_LIBRARY_PATH}"
-            echo "LD_LIBRARY_PATH=${{ github.workspace }}/piper-plus/lib:${LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
-          elif [ "${{ runner.os }}" = "macOS" ]; then
-            export DYLD_LIBRARY_PATH="${{ github.workspace }}/piper-plus/lib:${DYLD_LIBRARY_PATH}"
-            echo "DYLD_LIBRARY_PATH=${{ github.workspace }}/piper-plus/lib:${DYLD_LIBRARY_PATH}" >> "$GITHUB_ENV"
-          fi
-
-          # Verify binaries and libraries
-          echo "Checking piper-plus binary..."
-          which piper-plus || echo "piper-plus not in PATH"
-          ls -la piper-plus/bin/piper-plus 2>/dev/null || echo "piper-plus binary not found"
-
-          echo "Checking libraries..."
-          ls -la piper-plus/lib/ 2>/dev/null || echo "No lib directory"
-
-          echo "Checking open_jtalk binary..."
-          which open_jtalk || echo "open_jtalk not in PATH"
-          ls -la piper-plus/bin/open_jtalk 2>/dev/null || echo "open_jtalk not found"
-
-      - name: Remove bundled dictionary for download tests
-        run: |
-          # Remove the bundled dictionary so we can test auto-download and offline behavior
-          echo "Removing bundled dictionary at piper-plus/share/open_jtalk/dic..."
-          rm -rf piper-plus/share/open_jtalk/dic
-          echo "Bundled dictionary removed"
-        if: env.SKIP_TESTS != 'true'
-
-      - name: Run basic dictionary download tests
-        run: |
-          if [ "$SKIP_TESTS" = "true" ]; then
-            echo "Skipping tests due to missing piper binary"
-            exit 0
-          fi
-          if [ -f "test/test_dictionary_download_ci.sh" ]; then
-            chmod +x test/test_dictionary_download_ci.sh
-            ./test/test_dictionary_download_ci.sh || echo "Test failed but continuing"
-          else
-            echo "Test script not found, skipping"
-          fi
-        env:
-          CI: true
-          PIPER_BIN_PATH: ${{ github.workspace }}/piper-plus/bin/piper-plus
-
-      - name: Run comprehensive dictionary tests
-        if: success()
-        run: |
-          if [ "$SKIP_TESTS" = "true" ]; then
-            echo "Skipping comprehensive tests due to missing piper binary"
-            exit 0
-          fi
-          # Skip comprehensive tests for now as they need similar fixes
-          echo "Skipping comprehensive tests - need CI adaptation"
-        env:
-          CI: true
-
-      - name: Test checksum verification
-        run: |
-          if [ "$SKIP_TESTS" = "true" ]; then
-            echo "Skipping checksum verification test due to missing piper binary"
-            exit 0
-          fi
-          # Test with checksum verification
-          export HOME=/tmp/test_checksum_$$
-          mkdir -p $HOME
-
-          echo "Testing checksum verification..."
-          if echo "テスト" | piper-plus --model ./test/models/multilingual-test-medium.onnx --output_file /tmp/test_checksum.wav 2>&1 | tee /tmp/checksum_log.txt; then
-            echo "✓ Piper executed successfully"
-
-            # Check if dictionary was downloaded
-            if [ -d "$HOME/.local/share/piper-plus/pyopenjtalk_plus-0.4.1.post9" ]; then
-              echo "✓ Dictionary was downloaded"
-
-              # Verify checksum log
-              if grep -q "Checksum verified successfully\|SHA256 hash verified\|Dictionary already exists" /tmp/checksum_log.txt; then
-                echo "✓ Checksum verification confirmed"
-              else
-                echo "⚠ Checksum verification message not found in log"
-                cat /tmp/checksum_log.txt
-              fi
-            else
-              echo "✗ Dictionary was not downloaded to expected location"
-              echo "Checking alternative locations..."
-              find $HOME \( -name "pyopenjtalk_plus-*" -o -name "open_jtalk_dic*" \) -type d 2>/dev/null || echo "No dictionary found"
-            fi
-          else
-            echo "✗ Piper execution failed"
-            cat /tmp/checksum_log.txt
-            exit 1
-          fi
-        env:
-          CI: true
-
-      - name: Test offline mode
-        run: |
-          if [ "$SKIP_TESTS" = "true" ]; then
-            echo "Skipping offline mode test due to missing piper binary"
-            exit 0
-          fi
-          export HOME=/tmp/test_offline_$$
-          mkdir -p "$HOME"
-          unset OPENJTALK_DICTIONARY_PATH
-          export PIPER_PLUS_OFFLINE_MODE=1
-
-          echo "Testing offline mode..."
-          # Should not download dictionary in offline mode
-          echo "オフライン" | piper-plus --model ./test/models/multilingual-test-medium.onnx --output_file /tmp/test_offline.wav 2>&1 | tee /tmp/offline_log.txt || true
-
-          # Primary check: dictionary must NOT have been downloaded
-          if [ -d "$HOME/.local/share/piper-plus/pyopenjtalk_plus-0.4.1.post9" ]; then
-            echo "✗ Dictionary was downloaded despite PIPER_PLUS_OFFLINE_MODE=1"
-            exit 1
-          fi
-          echo "✓ Dictionary was not downloaded (offline mode correctly prevents download)"
-
-          # Secondary check: look for warning messages or accept graceful degradation
-          if grep -qE "(dictionary manually|Failed to ensure OpenJTalk dictionary|Offline mode|OpenJTalk is not available)" /tmp/offline_log.txt; then
-            echo "✓ Warning/error messages found in log (expected)"
-          else
-            echo "ℹ No specific warning messages found — piper completed via graceful degradation"
-            echo "Log contents:"
-            cat /tmp/offline_log.txt
-          fi
-          echo "✓ Offline mode works correctly"
-        env:
-          CI: true
-
-      - name: Test environment variable controls
-        run: |
-          if [ "$SKIP_TESTS" = "true" ]; then
-            echo "Skipping environment variable test due to missing piper binary"
-            exit 0
-          fi
-          # Test PIPER_PLUS_AUTO_DOWNLOAD_DICT=0
-          export HOME=/tmp/test_env_$$
-          mkdir -p "$HOME"
-          unset OPENJTALK_DICTIONARY_PATH
-          export PIPER_PLUS_AUTO_DOWNLOAD_DICT=0
-
-          echo "Testing auto-download disable..."
-          echo "環境変数" | piper-plus --model ./test/models/multilingual-test-medium.onnx --output_file /tmp/test_env.wav 2>&1 | tee /tmp/env_log.txt || true
-
-          # Primary check: dictionary must NOT have been downloaded
-          # (proving PIPER_PLUS_AUTO_DOWNLOAD_DICT=0 prevented the download)
-          if [ -d "$HOME/.local/share/piper-plus/pyopenjtalk_plus-0.4.1.post9" ]; then
-            echo "✗ Dictionary was downloaded despite PIPER_PLUS_AUTO_DOWNLOAD_DICT=0"
-            exit 1
-          fi
-          echo "✓ Dictionary was not downloaded (auto-download correctly disabled)"
-
-          # Secondary check: piper should have emitted a warning or completed
-          # via graceful degradation (exit code 0 with no/degraded audio).
-          # Accept either warning messages in the log OR graceful completion.
-          if grep -qE "(download.*manually|auto.*download.*disabled|Failed to ensure OpenJTalk dictionary|OpenJTalk is not available|OpenJTalk failed|OpenJTalk.*error|skipping segment)" /tmp/env_log.txt; then
-            echo "✓ Warning/error messages found in log (expected)"
-          else
-            echo "ℹ No specific warning messages found — piper completed via graceful degradation"
-            echo "Log contents:"
-            cat /tmp/env_log.txt
-          fi
-          echo "✓ PIPER_PLUS_AUTO_DOWNLOAD_DICT=0 works correctly"
-        env:
-          CI: true
-
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: dictionary-download-test-results-${{ matrix.os }}-run${{ github.run_number }}
-          path: |
-            /tmp/test_*.wav
-            /tmp/*_log.txt
-            test_results/
-          retention-days: 7
-
-  # Build piper for multilingual tests
-  build_for_multilingual_tests:
-    name: Build for multilingual tests
-    strategy:
-      matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        # Ubuntu only on a pull request; test-japanese-tts.yml runs the same
+        # build-piper.yml build and an E2E synthesis on macOS and Windows. A
+        # push to dev runs every OS (docs/ci/pr-vs-dev-matrix.md).
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
     uses: ./.github/workflows/build-piper.yml
     with:
       os: ${{ matrix.os }}
       build-type: Release
-      include-tests: false
+      # Builds and runs the C++ unit tests (non-blocking) where the dictionary
+      # tests run, as the dictionary build did. Windows builds only the
+      # `piper` target, so ctest would find no test binaries there.
+      include-tests: ${{ matrix.os != 'windows-latest' }}
       artifact-name: piper-multilingual-${{ matrix.os }}-${{ github.sha }}
-
-  # Run multilingual TTS tests
-  test_multilingual:
-    name: Test Multilingual TTS on ${{ matrix.os }}
-    needs: build_for_multilingual_tests
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    env:
-      OPENJTALK_DICTIONARY_PATH: ${{ github.workspace }}/piper-plus/share/open_jtalk/dic
-
-    steps:
-      - uses: actions/checkout@v6.1.0
-
-      - name: Download piper artifact
-        id: download-piper
-        uses: actions/download-artifact@v8.0.2
-        with:
-          name: piper-multilingual-${{ matrix.os }}-${{ github.sha }}
-
-      - name: Explain unavailable handoff artifact
-        if: failure() && steps.download-piper.outcome == 'failure'
-        shell: bash
-        run: |
-          echo "::error title=Handoff artifact unavailable::The artifact downloaded above is uploaded by an earlier job of this workflow run and has most likely expired (retention-days: 7). 'Re-run failed jobs' does not re-run that job, so the artifact cannot come back; use 'Re-run all jobs' instead. See https://github.com/ayutaz/piper-plus/blob/dev/docs/ci/artifact-retention.md (Issue #1223)."
-
-      - name: Extract piper (Unix)
-        if: runner.os != 'Windows'
-        run: |
-          tar -xzf piper-plus-cpp-${{ runner.os }}.tar.gz
-          chmod +x piper-plus/bin/piper-plus
-
-          # Set library path for Linux and macOS
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            export LD_LIBRARY_PATH="${PWD}/piper-plus/lib:${LD_LIBRARY_PATH}"
-            echo "LD_LIBRARY_PATH=${PWD}/piper-plus/lib:${LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
-          elif [ "${{ runner.os }}" = "macOS" ]; then
-            export DYLD_LIBRARY_PATH="${PWD}/piper-plus/lib:${DYLD_LIBRARY_PATH}"
-            echo "DYLD_LIBRARY_PATH=${PWD}/piper-plus/lib:${DYLD_LIBRARY_PATH}" >> "$GITHUB_ENV"
-          fi
-
-      - name: Extract piper (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Expand-Archive -Path piper-plus-cpp-Windows.zip -DestinationPath . -Force
-
-      - name: Run multilingual tests
-        shell: bash
-        run: |
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            PIPER="${{ github.workspace }}/piper-plus/bin/piper-plus.exe"
-          else
-            PIPER="${{ github.workspace }}/piper-plus/bin/piper-plus"
-          fi
-          MODEL="${{ github.workspace }}/test/models/multilingual-test-medium.onnx"
-
-          # Copy dictionary files next to model
-          # Source of truth: src/rust/piper-plus-g2p/data/ (Issue #387)
-          cp -f "${{ github.workspace }}/src/rust/piper-plus-g2p/data/cmudict_data.json" "${{ github.workspace }}/test/models/" 2>/dev/null || true
-          cp -f "${{ github.workspace }}/src/rust/piper-plus-g2p/data/pinyin_single.json" "${{ github.workspace }}/test/models/" 2>/dev/null || true
-          cp -f "${{ github.workspace }}/src/rust/piper-plus-g2p/data/pinyin_phrases.json" "${{ github.workspace }}/test/models/" 2>/dev/null || true
-
-          OUTDIR="${RUNNER_TEMP}/multilingual_test"
-          mkdir -p "$OUTDIR"
-
-          # Test all 6 model languages with the bundled multilingual model (no eSpeak needed)
-          # Note: code supports 7 languages (incl. sv) but the test model was trained on 6
-          echo "こんにちは" | "$PIPER" --model "$MODEL" --language ja --output_file "$OUTDIR/ja.wav"
-          echo "Hello world" | "$PIPER" --model "$MODEL" --language en --output_file "$OUTDIR/en.wav"
-          echo "你好世界" | "$PIPER" --model "$MODEL" --language zh --output_file "$OUTDIR/zh.wav"
-          echo "Hola mundo" | "$PIPER" --model "$MODEL" --language es --output_file "$OUTDIR/es.wav"
-          echo "Bonjour le monde" | "$PIPER" --model "$MODEL" --language fr --output_file "$OUTDIR/fr.wav"
-          echo "Ola mundo" | "$PIPER" --model "$MODEL" --language pt --output_file "$OUTDIR/pt.wav"
-
-          # Verify all WAV files have content
-          FAILED=0
-          for f in "$OUTDIR/ja.wav" "$OUTDIR/en.wav" "$OUTDIR/zh.wav" "$OUTDIR/es.wav" "$OUTDIR/fr.wav" "$OUTDIR/pt.wav"; do
-            size=$(stat -f%z "$f" 2>/dev/null || stat -c%s "$f" 2>/dev/null || echo 0)
-            if [ "$size" -lt 1000 ]; then
-              echo "FAIL: $f is too small ($size bytes)"
-              FAILED=1
-            else
-              echo "OK: $f ($size bytes)"
-            fi
-          done
-
-          if [ "$FAILED" -eq 1 ]; then
-            echo "Some multilingual tests failed"
-            exit 1
-          fi
-          echo "All multilingual tests passed"
-
-      - name: Upload test audio
-        if: always()
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: multilingual-tts-audio-${{ matrix.os }}-run${{ github.run_number }}
-          path: |
-            ${{ runner.temp }}/multilingual_test/*.wav
-          retention-days: 7
-
-  # Summary
-  generate_combined_summary:
-    name: Generate Combined Summary
-    needs: [test_dictionary_download, test_multilingual]
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - name: Summary
-        run: echo "All multilingual TTS tests completed."
+      e2e: multilingual

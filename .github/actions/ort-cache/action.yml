@@ -9,8 +9,8 @@ description: >-
   Maven Central / NuGet rate limits (HTTP 429).
   package=android: the AAR's jni/<abi>/libonnxruntime.so in lib/ plus the
   matching NuGet headers in include/ (scripts/download_ort_android.sh).
-  package=nuget: the NuGet runtime <rid> in lib/ and include/
-  (scripts/install_onnxruntime_nuget.sh).
+  package=nuget: the NuGet runtime <rid> in lib/ and include/, plus the
+  package's LICENSE and ThirdPartyNotices.txt (scripts/install_onnxruntime_nuget.sh).
 
 inputs:
   package:
@@ -55,7 +55,10 @@ runs:
       uses: actions/cache/restore@v5.1.0
       with:
         path: ${{ steps.locate.outputs.dir }}
-        key: ort-${{ inputs.package }}-${{ inputs.version }}-${{ inputs.platform }}-${{ runner.os }}
+        # -v2: nuget entries also hold LICENSE and ThirdPartyNotices.txt, which
+        # cmake --install needs when CMake gets this directory as
+        # ONNXRUNTIME_DIR. Bump it whenever the cached layout changes.
+        key: ort-${{ inputs.package }}-${{ inputs.version }}-${{ inputs.platform }}-${{ runner.os }}-v2
 
     - name: Download ONNX Runtime
       if: steps.restore.outputs.cache-hit != 'true'

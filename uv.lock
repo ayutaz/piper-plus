@@ -3538,6 +3538,17 @@ dev = [
     { name = "ruff" },
     { name = "uvicorn" },
 ]
+precommit = [
+    { name = "inflect" },
+    { name = "librosa" },
+    { name = "nltk" },
+    { name = "packaging" },
+    { name = "pytest" },
+    { name = "pytorch-lightning" },
+    { name = "pyyaml" },
+    { name = "torch", version = "2.11.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'darwin'" },
+    { name = "torch", version = "2.11.0+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "sys_platform != 'darwin'" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -3651,6 +3662,17 @@ dev = [
     { name = "pytest-timeout", specifier = ">=2.2.0" },
     { name = "ruff", specifier = "==0.15.15" },
     { name = "uvicorn", specifier = ">=0.49.0" },
+]
+precommit = [
+    { name = "inflect", specifier = ">=0.3.1" },
+    { name = "librosa", specifier = ">=0.11.0" },
+    { name = "nltk", specifier = ">=3.10.4" },
+    { name = "packaging" },
+    { name = "pytest", specifier = ">=9.1.1,<10" },
+    { name = "pytorch-lightning", specifier = ">=2.6.5" },
+    { name = "pyyaml", specifier = ">=6.0.3" },
+    { name = "torch", marker = "sys_platform != 'darwin'", specifier = "==2.11.0", index = "https://download.pytorch.org/whl/cu128" },
+    { name = "torch", marker = "sys_platform == 'darwin'", specifier = "==2.11.0" },
 ]
 
 [[package]]

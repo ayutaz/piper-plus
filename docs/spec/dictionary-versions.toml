@@ -247,7 +247,8 @@ mirrors_phrases = [
 # Mandarin pinyin to avoid US-English pronunciation in mixed text.
 #
 # Schema and 7 mirror byte-for-byte equality is enforced by the CI gate
-# `ZH-EN Loanword Sync Gate / json-sync` (scripts/check_loanword_consistency.py).
+# `Sync Gates` (the loanword steps of .github/workflows/sync-gates.yml,
+# scripts/check_loanword_consistency.py).
 # See docs/reference/zh-en-loanword/README.md for details.
 
 [chinese_english.zh_en_loanword]
@@ -267,7 +268,7 @@ mirrors_canonical_plus_runtimes = [
     "android/piper-plus-g2p/src/main/assets/zh_en_loanword.json",            # Kotlin/Android
     "Sources/PiperPlusG2P/Resources/zh_en_loanword.json",                    # Swift
 ]
-ci_gate = "scripts/check_loanword_consistency.py + .github/workflows/zh-en-loanword-sync.yml"
+ci_gate = "scripts/check_loanword_consistency.py + .github/workflows/sync-gates.yml (loanword)"
 
 # ===========================================================================
 # Korean — g2pK2
@@ -357,7 +358,7 @@ canonical_source = "src/python/g2p/piper_plus_g2p/data/pua.json"
 canonical_version_field = "version"
 current_pua_compat_version = 2
 license = "MIT (this repository)"
-ci_gate = "scripts/check_pua_consistency.py + .github/workflows/pua-consistency.yml"
+ci_gate = "scripts/check_pua_consistency.py + .github/workflows/sync-gates.yml (pua)"
 mirrors_runtime_constants = [
     "src/python/g2p/piper_plus_g2p/encode/pua.py:PUA_COMPAT_VERSION",
     "src/wasm/g2p/src/pua-map.js:PUA_COMPAT_VERSION",
@@ -403,8 +404,8 @@ canonical_pin_files = [
     "Package.swift (Swift)",
 ]
 ci_gates_to_pass_post_bump = [
-    "ZH-EN Loanword Sync Gate / json-sync",
-    "PUA consistency / .github/workflows/pua-consistency.yml",
+    "Sync Gates / loanword steps (.github/workflows/sync-gates.yml)",
+    "Sync Gates / pua steps (.github/workflows/sync-gates.yml)",
     "Per-language fixture tests (test/fixtures/)",
     "Cross-runtime phoneme parity (test/test_*_phonemizer*.py)",
 ]

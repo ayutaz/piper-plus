@@ -21,9 +21,12 @@ def addMirror = { repos ->
         url = mirrorUrl
         content {
             // Hosted by google() only; skip the round trip that would 404.
+            // The bare com.google.android group (annotations, android) is
+            // on Maven Central, so only its subgroups (material, gms, ...)
+            // are skipped.
             excludeGroupByRegex 'androidx\\..*'
             excludeGroupByRegex 'com\\.android(\\..*)?'
-            excludeGroupByRegex 'com\\.google\\.android(\\..*)?'
+            excludeGroupByRegex 'com\\.google\\.android\\..*'
         }
     }
 }

@@ -1,7 +1,9 @@
 """Tests for PUA mapping invariants — see docs/spec/pua-contract.toml.
 
 These tests are the unit-test layer of the multi-codepoint regression
-prevention system. They run on every PR via .github/workflows/pua-consistency.yml.
+prevention system. They run in .github/workflows/g2p-python-ci.yml, which
+triggers on every change under src/python/g2p (pua.json and id_maps.py
+included).
 
 Test categories:
   - L1 inventory coverage: every multi-codepoint token in id_maps.py inventories

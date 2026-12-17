@@ -434,10 +434,109 @@ def referenced_paths(text: str, tracked: set[str]) -> set[str]:
     return found
 
 
+# A step condition that reads a dorny/paths-filter output of the same job:
+# `steps.<filter step id>.outputs.<filter name>`.
+STEP_FILTER_OUTPUT_RE = re.compile(r"steps\.([\w-]+)\.outputs\.([\w-]+)")
+
+
+def _flatten_globs(items: object) -> list[str]:
+    """dorny flattens nested lists (``- *shared``); do the same."""
+    if isinstance(items, str):
+        return [items]
+    if isinstance(items, list):
+        return [glob for item in items for glob in _flatten_globs(item)]
+    return []
+
+
+def step_filter_failures(
+    workflow_name: str, document: dict, tracked: set[str]
+) -> list[str]:
+    """A step gated on a paths-filter output only guards what that filter sees.
+
+    sync-gates.yml runs five former workflows' gates in one job; on a pull
+    request each gate's steps run only when the `filter` step's output for
+    that gate is true. The workflow-level ``paths:`` is the union of every
+    filter, so the workflow-level check alone would stay green when a
+    filter missed a file its own steps compare -- that gate would be skipped
+    on exactly the change it guards. Each step whose ``if:`` reads a filter
+    output must have its referenced paths covered by the filters it reads.
+    A filter name that does not exist is a failure too: the output is then
+    empty and the step never runs on a pull request.
+    """
+    failures: list[str] = []
+    jobs = document.get("jobs")
+    if not isinstance(jobs, dict):
+        return failures
+    allowed = ALLOWLIST.get(workflow_name, {})
+    for job_id, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        steps = [step for step in job.get("steps") or [] if isinstance(step, dict)]
+        filters: dict[str, dict[str, list[str]]] = {}
+        for step in steps:
+            if not str(step.get("uses", "")).startswith("dorny/paths-filter@"):
+                continue
+            raw = (step.get("with") or {}).get("filters")
+            try:
+                parsed = yaml.safe_load(raw) if isinstance(raw, str) else raw
+            except yaml.YAMLError as exc:
+                failures.append(
+                    f"{workflow_name}: job {job_id}: paths-filter filters are "
+                    f"malformed: {exc}"
+                )
+                continue
+            if step.get("id") and isinstance(parsed, dict):
+                filters[str(step["id"])] = {
+                    str(name): _flatten_globs(globs) for name, globs in parsed.items()
+                }
+        if not filters:
+            continue
+        for step in steps:
+            refs = [
+                (step_id, name)
+                for step_id, name in STEP_FILTER_OUTPUT_RE.findall(str(step.get("if", "")))
+                if step_id in filters
+            ]
+            if not refs or not isinstance(step.get("run"), str):
+                continue
+            label = step.get("name") or step.get("id") or "<unnamed step>"
+            globs: list[str] = []
+            for step_id, name in refs:
+                if name not in filters[step_id]:
+                    failures.append(
+                        f"{workflow_name}: step '{label}' reads "
+                        f"steps.{step_id}.outputs.{name}, which no filter defines"
+                    )
+                    continue
+                globs.extend(filters[step_id][name])
+            names = ", ".join(sorted({name for _, name in refs}))
+            body = "".join(f"  {line}\n" for line in step["run"].splitlines())
+            for path in sorted(referenced_paths(f"run: |\n{body}", tracked)):
+                if glob_covers(path, globs):
+                    continue
+                note = ""
+                if MIRROR_DECLARATION_RE.match(path):
+                    note = " [MIRROR DECLARATION -- not exemptible]"
+                elif path in allowed:
+                    continue
+                failures.append(
+                    f"{workflow_name}: step '{label}' guards {path} but its "
+                    f"paths filter ({names}) fails to match it{note}"
+                )
+    return failures
+
+
 def check_workflows(tracked: set[str]) -> list[str]:
     failures: list[str] = []
     for workflow in sorted(WORKFLOW_DIR.glob("*.yml")):
         text = workflow.read_text(encoding="utf-8", errors="replace")
+        try:
+            document = yaml.safe_load(text) or {}
+        except yaml.YAMLError as exc:
+            failures.append(f"{workflow.name}: malformed workflow: {exc}")
+            continue
+        if isinstance(document, dict):
+            failures.extend(step_filter_failures(workflow.name, document, tracked))
         try:
             filters = workflow_path_filters(text)
         except ValueError as exc:
