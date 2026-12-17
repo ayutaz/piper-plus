@@ -11,6 +11,12 @@ name: CLI Help Extract
 # (a Windows / Japanese-locale capture drifts, #813). Drift fails pull
 # requests; the weekly run opens an issue.
 #
+# Each runtime's capture is compared with its own canonical only, never with
+# another runtime's. A pull request therefore captures the runtimes whose CLI
+# or canonical changed (all six when the sanitizer, its rules, its tests or
+# this workflow changed); the weekly schedule and workflow_dispatch capture
+# all six, so a drift a pull request did not start is still caught.
+#
 # Existing cli-help-docs-sync.yml (Python-only, stale-only mode) is
 # preserved unchanged — both run in parallel (AC-4.2). Consolidation is
 # a phase B decision.
@@ -48,7 +54,64 @@ env:
   PYTHONIOENCODING: utf-8
 
 jobs:
+  # A pull request captures the runtimes it changed (see the header); every
+  # other event captures all six (docs/ci/pr-vs-dev-matrix.md).
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      runtimes: >-
+        ${{ github.event_name == 'pull_request'
+        && steps.filter.outputs.changes
+        || '["python", "rust", "csharp", "go", "wasm", "cpp"]' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        if: github.event_name == 'pull_request'
+        id: filter
+        with:
+          # One filter per runtime: its CLI source and its canonical. `*shared`
+          # adds the sanitizer and this workflow to every runtime (dorny
+          # flattens the nested list).
+          filters: |
+            python:
+              - &shared
+                - '.github/workflows/cli-help-extract.yml'
+                - 'scripts/sanitize_cli_help.py'
+                - 'scripts/sanitize_cli_help_rules.toml'
+                - 'tests/scripts/test_sanitize_cli_help.py'
+                - 'tests/scripts/test_cli_help_extract_workflow.py'
+              - 'src/python_run/piper_plus/**/*.py'
+              - 'docs/reference/cli-help/python.txt'
+              - 'docs/reference/cli-help/python-surface-allowlist.txt'
+            rust:
+              - *shared
+              - 'src/rust/piper-cli/**'
+              - 'docs/reference/cli-help/rust.txt'
+            csharp:
+              - *shared
+              - 'src/csharp/PiperPlus.Cli/**'
+              - 'docs/reference/cli-help/csharp.txt'
+            go:
+              - *shared
+              - 'src/go/cmd/piper-plus/**'
+              - 'docs/reference/cli-help/go.txt'
+            wasm:
+              - *shared
+              - 'src/wasm/openjtalk-web/bin/**'
+              - 'docs/reference/cli-help/wasm.txt'
+            cpp:
+              - *shared
+              - 'src/cpp/main.cpp'
+              - 'docs/reference/cli-help/cpp.txt'
+
   extract:
+    needs: select
+    if: needs.select.outputs.runtimes != '[]'
     runs-on: ubuntu-24.04
     # The C++ CLI is built from source (ORT / OpenJTalk are downloaded by
     # cmake), which takes longer than the other runtimes.
@@ -61,7 +124,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runtime: [python, rust, csharp, go, wasm, cpp]
+        runtime: ${{ fromJSON(needs.select.outputs.runtimes) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6.1.0
@@ -90,17 +153,17 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       # Restore everywhere, save on dev only: a PR-scoped entry is usable by
-      # that PR alone and evicted the dev caches (Issue #1099).
-      - name: Restore Cargo target
-        id: cargo-cache
+      # that PR alone and evicted the dev caches (Issue #1099). The entry is
+      # the release build of piper-plus-cli that multi-runtime-rtf.yml and
+      # public-base-runtime.yml also build (same shared-key and workspaces);
+      # their dev pushes save it, this workflow runs on dev only weekly.
+      - name: Restore Rust build cache
         if: matrix.runtime == 'rust'
-        uses: actions/cache/restore@v5.1.0
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src/rust/target
-          key: cargo-cli-help-${{ runner.os }}-${{ hashFiles('src/rust/Cargo.lock') }}
+          workspaces: src/rust -> target
+          shared-key: piper-plus-cli-release
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
 
       - name: Build Rust + capture --help
         if: matrix.runtime == 'rust'
@@ -109,16 +172,6 @@ jobs:
           cargo build --release -p piper-plus-cli --manifest-path src/rust/Cargo.toml
           src/rust/target/release/piper-plus-cli --help > /tmp/cli-help/rust-raw.txt 2>&1
         shell: bash
-
-      - name: Save Cargo target (dev only)
-        if: matrix.runtime == 'rust' && github.ref == 'refs/heads/dev' && steps.cargo-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src/rust/target
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - name: Setup .NET 10
         if: matrix.runtime == 'csharp'
@@ -234,7 +287,7 @@ jobs:
 
   drift-check:
     runs-on: ubuntu-24.04
-    needs: extract
+    needs: [select, extract]
     timeout-minutes: 5
     # Copilot review on PR #513: weekly schedule run was previously skipped
     # by the original if-clause, so drift never produced a signal. Now run
@@ -271,7 +324,9 @@ jobs:
         # Writes the report and diff_count; the "Fail on drift" steps below
         # turn drift into a failure, so a crash of this step is a failure too.
         # Walk the full 6-runtime set (matrix may have lost some at extract
-        # time). Capture vs. canonical produces 4 outcomes per runtime:
+        # time). A runtime `select` did not pick is NOT_RUN (a pull request
+        # that did not change it). Capture vs. canonical produces 4 outcomes
+        # per selected runtime:
         #   - canonical missing                → NO_CANONICAL (drift)
         #   - canonical has # PLACEHOLDER:     → SKIPPED (not drift)
         #   - artifact missing (build failed)  → CAPTURE_FAILED (drift)
@@ -279,27 +334,37 @@ jobs:
         #   - diff zero                        → OK
         # The report is always written (even for the 0-artifact case) so
         # the sticky-comment and Issue steps never reference a missing file.
+        env:
+          SELECTED: ${{ needs.select.outputs.runtimes }}
         run: |
           shopt -s nullglob
           all_runtimes=("python" "go" "rust" "wasm" "csharp" "cpp")
+          selected=()
+          for rt in "${all_runtimes[@]}"; do
+            [[ "$SELECTED" == *"\"$rt\""* ]] && selected+=("$rt")
+          done
           captured=()
           for f in /tmp/cli-help-downloads/*.txt; do
             [ -f "$f" ] && captured+=("$(basename "$f" .txt)")
           done
           summary="${captured[*]:-(none)}"
-          echo "Collected helps (${#captured[@]} captured of ${#all_runtimes[@]} runtimes): ${summary}" >&2
+          echo "Collected helps (${#captured[@]} captured of ${#selected[@]} selected runtimes): ${summary}" >&2
 
           diff_count=0
           {
             echo "## CLI help drift report"
             echo
-            echo "Captured artifacts: ${#captured[@]} / ${#all_runtimes[@]} runtimes."
+            echo "Captured artifacts: ${#captured[@]} / ${#selected[@]} selected runtimes (of ${#all_runtimes[@]})."
             echo
             echo "| Runtime | Status | Note |"
             echo "|---------|--------|------|"
             for rt in "${all_runtimes[@]}"; do
               canonical="docs/reference/cli-help/${rt}.txt"
               actual="/tmp/cli-help-downloads/${rt}.txt"
+              if [[ " ${selected[*]} " != *" $rt "* ]]; then
+                echo "| \`$rt\` | NOT_RUN | its CLI and canonical are unchanged in this pull request |"
+                continue
+              fi
               if [ ! -f "$canonical" ]; then
                 echo "| \`$rt\` | **NO_CANONICAL** | commit \`$canonical\` first |"
                 diff_count=$((diff_count + 1))
@@ -331,7 +396,7 @@ jobs:
               fi
             done
             echo
-            echo "Summary: total=${#all_runtimes[@]}, captured=${#captured[@]}, drift=$diff_count"
+            echo "Summary: total=${#all_runtimes[@]}, selected=${#selected[@]}, captured=${#captured[@]}, drift=$diff_count"
           } > /tmp/cli-help-drift-report.md
           cat /tmp/cli-help-drift-report.md >> "$GITHUB_STEP_SUMMARY"
           echo "diff_count=$diff_count" >> "$GITHUB_OUTPUT"

@@ -71,6 +71,7 @@ Linux の job (PR が変えたファイルで決まる):
 | `runtime-parity-deep.yml` | 6 つの dump が build するコード (`src/python_run`、`src/rust`、`src/go`、`src/csharp`、`src/cpp`、CMake、`src/wasm/openjtalk-web`)、テストと `*.md` を除く | すべての push | dump は phoneme ID を読むので、学習コードと G2P パッケージは音声を変えない。CMake の変更は以前は PR で回っていなかった |
 | `multi-runtime-rtf.yml` | 変わったランタイムの benchmark (共通ファイルなら 6 つ) | 6 つ | `aggregate` は回ったランタイムの計測だけを要求する |
 | `public-base-runtime.yml` (PR だけだった) | 変わったランタイムの推論 (共通ファイルなら 6 つ) | 6 つ (push を新設) | `summarize --runtimes` が回ったランタイムの証拠だけを要求する |
+| `cli-help-extract.yml` (PR と週 1 の schedule で動く) | CLI か canonical が変わったランタイムの help の取得 (sanitizer、その規則とテスト、workflow が変わったら 6 つ) | (dev の push では動かない。schedule と dispatch で 6 つ) | 各ランタイムの help は、そのランタイムの canonical (`docs/reference/cli-help/<runtime>.txt`) とだけ比べる。ランタイムどうしは比べない。`drift-check` は選ばれなかったランタイムを `NOT_RUN` とし、drift に数えない |
 | `codeql.yml` | 変わった言語の解析 | 変わった言語 (以前と同じ)、schedule は全部 | 以前も変わっていない言語は step を飛ばしていた。runner を取らなくなっただけ |
 | `security-audit.yml` | 依存のファイルが変わった ecosystem の監査 (共通ファイルなら全部) | 全部、schedule も全部 | `pip-audit` などは変わっていない lockfile を見ても結果が同じ |
 | `docker-build.yml` | 変わった系統の image (Python 系 / C++ 系)、共通ファイルなら両方 | 全部 | distroless の試験 build 4 つは毎回回す (下記) |
@@ -85,8 +86,9 @@ Linux の job (PR が変えたファイルで決まる):
   式の中に移す必要があり、`test_docker_workflow_paths.py` が Dockerfile を見つけられなくなるため。
 - `ci.yml` の `wasm-onnx-contract` と `release-contract`: `ci-required` が `--always-run` で毎回の
   実行を求める。
-- `runtime-parity-deep.yml` の 6 つの dump、`cli-help-extract.yml`: ランタイムどうしを比べるので、
-  1 つのランタイムの変更でも全部が要る。
+- `runtime-parity-deep.yml` の 6 つの dump: ランタイムどうしを比べるので、1 つのランタイムの
+  変更でも全部が要る。(`cli-help-extract.yml` も以前はここに挙げていた。実際は各ランタイムを
+  自分の canonical とだけ比べるので、上の表のとおり変わったランタイムだけを回す。)
 - `kotlin-g2p-ci.yml` の 3 ABI と `bundle-size-gate.yml`: AAR と ABI の gate、ABI ごとのサイズ比較が
   全部の ABI を要る。
 - `cpp-tests.yml` の iOS toolchain smoke、`swift-g2p-ci.yml` (macOS の 2 job)、
@@ -129,7 +131,8 @@ reusable workflow `_build-test-cpp.yml` は、`exclude-matrix` 入力 (JSON、�
 
 `tests/scripts/test_pr_linux_job_selection.py` が、変更したファイルの例ごとに、PR で回る job と
 回らない job、回らない job が dev の push で回ることを検査します。変わったファイルで job を選ぶ
-workflow (`docker-build` / `security-audit` / `multi-runtime-rtf` / `public-base-runtime`) は、
+workflow (`docker-build` / `security-audit` / `multi-runtime-rtf` / `public-base-runtime` /
+`cli-help-extract`) は、
 workflow を起動するすべての tracked ファイルで、少なくとも 1 つの job が選ばれることも検査します
 (filter の一覧の漏れで、起動したのに何も回らない PR を防ぐ)。
 
