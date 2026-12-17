@@ -33,6 +33,8 @@ on:
       # Read by piperplus/inline_phonemes_contract_test.go (#1087).
       - 'tests/fixtures/phoneme_input/inline_cases.json'
       - 'tests/fixtures/preprocess/legacy_paths_golden.json'
+      # Read by piperplus/openjtalk_runtime_ids_test.go (openjtalk job).
+      - 'tests/fixtures/g2p/ja_openjtalk_runtime_ids.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_*.json'
@@ -79,6 +81,8 @@ on:
       # Read by piperplus/inline_phonemes_contract_test.go (#1087).
       - 'tests/fixtures/phoneme_input/inline_cases.json'
       - 'tests/fixtures/preprocess/legacy_paths_golden.json'
+      # Read by piperplus/openjtalk_runtime_ids_test.go (openjtalk job).
+      - 'tests/fixtures/g2p/ja_openjtalk_runtime_ids.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_*.json'

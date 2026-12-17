@@ -33,11 +33,14 @@ keys, and the NuGet package (`install_onnxruntime_nuget.sh X.Y.Z`,
 `libonnxruntime.so.X.Y.Z`). A file in the group that yields no version fails
 the gate (Issue #1048): `_build-test-cpp.yml` and `docker/cpp-dev/Dockerfile`
 had moved to the NuGet package, matched nothing, and passed while unchecked.
-`multi-runtime-rtf.yml` is checked only inside its
-`Download ONNX Runtime for C++` step (an `./.github/actions/ort-cache` call
-with a literal `version:`); its Go cell belongs to the Go shared-library
-group. A workflow that uses `./.github/actions/ort-cache` must be in the
-exact-match group or the Go shared-library group, or the gate fails.
+`.github/actions/build-cli/action.yml` builds the C++ CLI that
+`multi-runtime-rtf.yml`, `public-base-runtime.yml` and `cli-help-extract.yml`
+run, and pins its ORT with a literal `version:` passed to
+`./.github/actions/ort-cache`; it is in the exact-match group.
+`multi-runtime-rtf.yml` keeps only its Go pin, which belongs to the Go
+shared-library group. A workflow or composite action that uses
+`./.github/actions/ort-cache` must be in the exact-match group or the Go
+shared-library group, or the gate fails.
 
 The Go shared-library group (Issue #1133) covers the ORT the Go runtime
 actually loads. `go.mod` pins only the `onnxruntime_go` binding (floor
@@ -85,7 +88,7 @@ exact-match group.
 | Go (ORT shared library) | 1.24.4 | `>=1.20.0` ✓ | NuGet package loaded by `onnxruntime_go`; `go-ci.yml` `env.ORT_VERSION` + 4 sites (Go shared-library group) |
 | C++ (canonical) | **1.20.0** | — | `cmake/OnnxRuntime.cmake` (source of truth) |
 | C++ (Linux/macOS source build) | 1.20.0 | exact ✓ | `build-piper.yml`, `_build-test-cpp.yml` (NuGet package) |
-| C++ (C ABI check / RTF bench) | 1.20.0 | exact ✓ | `cpp-abi-check.yml`, `multi-runtime-rtf.yml` C++ step (NuGet package) |
+| C++ (C ABI check / CLI for RTF bench, public base, CLI help) | 1.20.0 | exact ✓ | `cpp-abi-check.yml`, `.github/actions/build-cli/action.yml` (NuGet package) |
 | C++ (Linux armv7) | 1.20.0 | exact ✓ | `scripts/build_ort_armv7.sh` (source build from the canonical; recovery path NuGet headers) |
 | C++ (Windows pre-built) | 1.20.0 | exact ✓ | `cmake/find_onnxruntime_windows.cmake` |
 | C++ (CPU dev image) | 1.20.0 | exact ✓ | `docker/cpp-dev/Dockerfile` (Issue #372) |
@@ -118,8 +121,8 @@ When bumping the C++ canonical ORT version (e.g. 1.20.0 → 1.22.0):
    (release-shared-lib / release-kotlin-g2p / kotlin-g2p-ci /
    bundle-size-gate).
 4. Update the NuGet versions in `build-piper.yml`, `_build-test-cpp.yml`
-   (Linux/macOS/Windows), `cpp-abi-check.yml` and the C++ step of
-   `multi-runtime-rtf.yml`, and add the new package's SHA-512 to
+   (Linux/macOS/Windows), `cpp-abi-check.yml` and
+   `.github/actions/build-cli/action.yml`, and add the new package's SHA-512 to
    `scripts/install_onnxruntime_nuget.sh`.
 5. Update `ORT_VERSION` in `docker/cpp-dev/Dockerfile` and the recovery
    path NuGet pin of `scripts/build_ort_armv7.sh`.

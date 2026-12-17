@@ -63,22 +63,47 @@ func createMultilingualPhonemizer(config *VoiceConfig, dicts *dictData) (phonemi
 // createSingleLanguagePhonemizer builds a language-specific phonemizer based on
 // the config's PhonemeType or Language.Code.
 func createSingleLanguagePhonemizer(config *VoiceConfig, dicts *dictData) (phonemize.Phonemizer, error) {
+	return phonemizerForLanguage(singleLanguageCode(config), dicts)
+}
+
+// singleLanguageCode is the language a single-language model is read in:
+// PhonemeType first, then the config's language code.
+func singleLanguageCode(config *VoiceConfig) string {
 	lang := ""
 	if config.Language != nil {
 		lang = config.Language.Code
 	}
-
-	// Try PhonemeType first, then fall back to language code.
 	switch config.PhonemeType {
 	case PhonemeTypeOpenJTalk:
-		return phonemizerForLanguage("ja", dicts)
+		return "ja"
 	case PhonemeTypeEspeak:
 		if lang == "" {
-			lang = "en"
+			return "en"
 		}
 	}
+	return lang
+}
 
-	return phonemizerForLanguage(lang, dicts)
+// dictionaryLanguages lists the languages whose dictionaries LoadVoice
+// loads: the language_id_map of a multilingual model, plus, for a
+// single-language model, the language its phonemizer reads. A
+// single-language openjtalk config has no language_id_map
+// (piper_train.preprocess does not write one) and still needs the OpenJTalk
+// dictionary.
+func dictionaryLanguages(config *VoiceConfig) map[string]int64 {
+	if config.IsMultilingual() {
+		return config.LanguageIDMap
+	}
+	langs := make(map[string]int64, len(config.LanguageIDMap)+1)
+	for code, id := range config.LanguageIDMap {
+		langs[code] = id
+	}
+	if lang := singleLanguageCode(config); lang != "" {
+		if _, ok := langs[lang]; !ok {
+			langs[lang] = 0
+		}
+	}
+	return langs
 }
 
 // phonemizerForLanguage creates a single-language phonemizer for the given code.

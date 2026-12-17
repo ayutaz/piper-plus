@@ -79,17 +79,51 @@ tag や dispatch で動く release 系の job は、dev の entry を見つけ�
 これらは保存もしないので、キャッシュは効いていません (容量も使いません)。
 
 例外として、`piper-plus-cli` の release build (`cargo build --release -p piper-plus-cli`) は、
-`multi-runtime-rtf.yml`、`public-base-runtime.yml`、`cli-help-extract.yml` の 3 本が
-`shared-key: piper-plus-cli-release` と同じ `workspaces: src/rust -> target` で 1 つの entry を
-共有します。shared-key を付けると key から job id が外れるので、dev の push で動く前の 2 本が保存した
-entry を、PR と週 1 の schedule でしか動かない cli-help-extract も読めます。以前は 3 本が
+`shared-key: piper-plus-cli-release` と `workspaces: src/rust -> target` で 1 つの entry を使います。
+この build は `./.github/actions/build-cli` の中だけにあり、`multi-runtime-rtf.yml`、
+`public-base-runtime.yml`、`cli-help-extract.yml` の 3 本から呼ばれます。shared-key を付けると
+key から job id が外れるので、呼ぶ job が違っても同じ entry を読みます。以前は 3 本が
 別々の key (`multi-runtime-rtf-rust-*`、`cargo-cli-help-*`、rust-cache の既定) で同じ build を
-保存していました。`tests/scripts/test_benchmark_runtime.py` が 3 本の key の一致を検査します。
+保存していました。`tests/scripts/test_build_cli_action.py` が、rust-cache がこの 1 か所だけにあることを検査します。
 `setup-uv` の key には workflow や job が入らないので、同じ Python の版であれば、
 PR だけで動く job も dev の entry を読めます。
 `setup-gradle` の Gradle User Home の key (`gradle-home-v2|<OS>|<job id>[...]`) には
 job id が入ります。dev で動かない job (bundle-size-gate の `bundle-size` など) は、
 毎回空のキャッシュから依存を解決します。
+
+## ビルド済みの CLI を workflow の間で使い回す
+
+`multi-runtime-rtf.yml`、`public-base-runtime.yml`、`cli-help-extract.yml` は、
+Rust / Go / C# / C++ の CLI をそれぞれ自前でビルドしていました。2026-12-17 の run では、
+1 回のビルドに Rust 24〜27 秒 (rust-cache が当たったとき。外れると 100〜139 秒)、
+C++ 59〜131 秒 (別に apt が 10〜35 秒)、C# 26〜41 秒、Go 15〜30 秒かかっていました。
+3 本は同じソースから同じ CLI を作ります。dev の push では RTF と public base が同時に動き、
+変わっていないランタイムの CLI も毎回作り直していました。
+
+`./.github/actions/build-cli` (composite) は、ビルド済みの CLI を
+`$RUNNER_TEMP/piper-cli/<runtime>` に置きます。key は次の 3 つから作ります。
+
+- ツールチェーンの版 (`rustc -vV`、`go version`、`dotnet --version`、gcc と cmake と ORT の版)
+- ビルドが読むファイルすべての `hashFiles` (Rust は `src/python/g2p/.../pua.json` も
+  `include_str!` で読む)
+- composite 自身
+
+key が完全に一致したときだけ復元し、`restore-keys` は付けません (別のソースのバイナリを
+渡さないため)。外れたときはビルドし、dev では保存します。保存の決まりはほかの
+キャッシュと同じです。C# は全 RID の ONNX Runtime を出力に含める (約 170 MB) ので、
+runner の RID 以外の `runtimes/` を消してから保存します。
+
+reusable workflow (`workflow_call`) と artifact にはしませんでした。reusable workflow の
+job と artifact は呼んだ側の run に属します。3 本はそれぞれ別の run なので、ビルドは
+3 回のままになります。さらに、ランタイムごとに job が 1 つ増えます。Free プランでは同時に
+動ける job の数に上限があり、待つ段も 1 つ増えます。
+
+使い回したバイナリには、ビルドした run のコミットが入っていることがあります
+(Go の VCS 情報、C# の SourceLink)。この CLI からコミットを読まないでください。
+
+public-base-runtime の infer job が回していた Go の `TestLoadConfig_*` と C++ の
+`test_phonemize_config` は、ここでやめました。同じテストを `go-ci.yml` (`go test ./...`) と
+`CI / cpp-tests` (ctest) が、`src/go` と `src/cpp` の変更のたびに回しています。
 
 ## Gradle の依存解決と Maven Central の HTTP 429
 

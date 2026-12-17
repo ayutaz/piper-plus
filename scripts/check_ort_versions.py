@@ -23,9 +23,9 @@ Issue #383 follow-up で ORT 1.17.0 → 1.20.0 に上げた際、6 ファイル 
     * ``.github/workflows/_build-test-cpp.yml`` (Linux/macOS arm64/x86_64/Windows pre-built)
     * ``.github/workflows/bundle-size-gate.yml`` (Android shared lib build for AAR size measure)
     * ``.github/workflows/cpp-abi-check.yml`` (C ABI check, NuGet package; Issue #1048)
-    * ``.github/workflows/multi-runtime-rtf.yml`` — only the
-      ``Download ONNX Runtime for C++`` step (the Go cell pins the ORT shared
-      library ``onnxruntime_go`` loads, checked by group 3; Issue #1048)
+    * ``.github/actions/build-cli/action.yml`` (the C++ CLI that
+      multi-runtime-rtf.yml, public-base-runtime.yml and cli-help-extract.yml
+      build; multi-runtime-rtf.yml pinned it in its own C++ step before)
     * ``docker/cpp-dev/Dockerfile`` (CPU-only dev image; Issue #372)
     * ``scripts/build_ort_armv7.sh`` (armv7 release fallback NuGet headers; Issue #1048)
 
@@ -110,7 +110,9 @@ TARGETS: list[Path] = [
     Path(".github/workflows/cpp-abi-check.yml"),
     # The shared ORT download cache it saves must match what the readers pin.
     Path(".github/workflows/cache-warm.yml"),
-    Path(".github/workflows/multi-runtime-rtf.yml"),
+    # The C++ CLI build shared by multi-runtime-rtf.yml, public-base-runtime.yml
+    # and cli-help-extract.yml.
+    Path(".github/actions/build-cli/action.yml"),
     Path("docker/cpp-dev/Dockerfile"),
     Path("scripts/build_ort_armv7.sh"),
 ]
@@ -118,13 +120,9 @@ TARGETS: list[Path] = [
 # Targets where only one GitHub Actions step belongs to the exact-match
 # group: {path: step name}. The rest of the file is not scanned. A step that
 # cannot be found is a hard failure (a rename must not empty the scope).
-#
-# multi-runtime-rtf.yml: the Go cell downloads the ORT shared library that
-# onnxruntime_go loads, which belongs to the Go shared-library group below,
-# not to the C++ canonical.
-TARGET_SCOPES: dict[Path, str] = {
-    Path(".github/workflows/multi-runtime-rtf.yml"): "Download ONNX Runtime for C++",
-}
+# Empty today: multi-runtime-rtf.yml, whose C++ step was scoped here, now
+# builds its C++ CLI through ./.github/actions/build-cli (a whole target).
+TARGET_SCOPES: dict[Path, str] = {}
 
 # Patterns that should always reference the canonical C++ ORT version.
 # We scan generously and intersect against an "ORT context" check —
@@ -182,23 +180,30 @@ VERSION_PATTERNS: list[re.Pattern[str]] = [
 # Issue #1099: every workflow that downloads ORT through the shared cache
 # composite pins the version it asks for, so it must be an exact-match target;
 # otherwise a version drift there (and in cache-warm.yml, which saves the
-# entries) would pass unseen.
+# entries) would pass unseen. A composite action that calls it (build-cli)
+# pins a version just the same.
 WORKFLOW_DIR = Path(".github/workflows")
+ACTION_DIR = Path(".github/actions")
 ORT_CACHE_USES_RE = re.compile(
     r"^[ \t-]*uses:[ \t]*\./(?:[^/\s]+/)*?\.github/actions/ort-cache[ \t]*$", re.M
 )
 
 
 def check_ort_cache_callers(targets: list[Path]) -> list[str]:
-    """Workflows that use ./.github/actions/ort-cache but are not in
-    ``targets`` (TARGETS, or GO_SHARED_LIB_TARGETS for the Go shared library
-    that go-ci.yml / runtime-parity-deep.yml fetch through the same cache)."""
+    """Workflows and composite actions that use ./.github/actions/ort-cache
+    but are not in ``targets`` (TARGETS, or GO_SHARED_LIB_TARGETS for the Go
+    shared library that go-ci.yml / runtime-parity-deep.yml fetch through the
+    same cache)."""
     known = {Path(t).as_posix() for t in targets}
+    callers = [
+        *sorted(WORKFLOW_DIR.glob("*.y*ml")),
+        *sorted(ACTION_DIR.glob("*/action.y*ml")),
+    ]
     return [
         f"{path.as_posix()}: uses ./.github/actions/ort-cache but is not in "
         "TARGETS or GO_SHARED_LIB_TARGETS in scripts/check_ort_versions.py, so "
         "its ORT version is not checked"
-        for path in sorted(WORKFLOW_DIR.glob("*.y*ml"))
+        for path in callers
         if ORT_CACHE_USES_RE.search(path.read_text(encoding="utf-8"))
         and path.as_posix() not in known
     ]
@@ -308,8 +313,9 @@ GO_SHARED_LIB_TARGETS: list[Path] = [
     Path("src/go/docker/Dockerfile"),
 ]
 
-# Same meaning as TARGET_SCOPES. multi-runtime-rtf.yml also pins the C++
-# canonical, so only its Go step is read.
+# Same meaning as TARGET_SCOPES. Only the Go step of multi-runtime-rtf.yml is
+# read, so an ORT pin added to another of its steps is not taken for the Go
+# version.
 GO_SHARED_LIB_SCOPES: dict[Path, str] = {
     Path(".github/workflows/multi-runtime-rtf.yml"): "Download ONNX Runtime for Go",
 }

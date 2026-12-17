@@ -69,6 +69,7 @@ def _checkout_imports():
 
 with _checkout_imports():
     from piper_plus_g2p.encode.encoder import PiperEncoder  # noqa: E402
+    from piper_plus_g2p.japanese import JapanesePhonemizer  # noqa: E402
     from piper_plus_g2p.multilingual import MultilingualPhonemizer  # noqa: E402
     from piper_train.tools.prepare_multilingual_dataset import (  # noqa: E402
         _post_process_ids,
@@ -79,6 +80,8 @@ GOLDEN = REPO_ROOT / "tests" / "fixtures" / "preprocess" / "legacy_paths_golden.
 PARITY_FIXTURE = (
     REPO_ROOT / "tests" / "fixtures" / "audio-corpus" / "parity" / "deterministic_phoneme_ids.jsonl"
 )
+JA_RUNTIME_IDS = REPO_ROOT / "tests" / "fixtures" / "g2p" / "ja_openjtalk_runtime_ids.json"
+JA_RUNTIME_IDS_SCRIPT = REPO_ROOT / "scripts" / "regenerate_ja_openjtalk_runtime_ids.py"
 MULTILINGUAL_CONFIG = (
     REPO_ROOT / "test" / "models" / "multilingual-test-medium.onnx.json"
 )
@@ -326,3 +329,30 @@ def test_audio_parity_fixture_is_in_the_training_layout(runtime):
     expected, _ = _post_process_ids(raw, [None] * len(raw), id_map)
     assert fixture["phoneme_ids"] == expected
     assert voice.phonemes_to_ids(phonemes) == expected
+
+
+@pytest.mark.unit
+def test_ja_openjtalk_runtime_ids_fixture_is_current(runtime):
+    """``ja_openjtalk_runtime_ids.json`` is what this runtime writes now.
+
+    The Go runtime built with libopenjtalk is compared with the fixture
+    (``src/go/piperplus/openjtalk_runtime_ids_test.go``), so the fixture has
+    to follow the Python runtime: regenerate it with
+    ``scripts/regenerate_ja_openjtalk_runtime_ids.py``.
+    """
+    import importlib.util  # noqa: PLC0415
+
+    spec = importlib.util.spec_from_file_location(
+        "regenerate_ja_openjtalk_runtime_ids", JA_RUNTIME_IDS_SCRIPT
+    )
+    assert spec is not None and spec.loader is not None
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+
+    config = json.loads(GOLDEN.read_text(encoding="utf-8"))["cases"]["ja"]["config"]
+    voice = runtime(config)
+    rows = generator.build(voice, JapanesePhonemizer().phonemize_with_prosody)
+    fixture = json.loads(JA_RUNTIME_IDS.read_text(encoding="utf-8"))
+    assert rows == fixture["cases"], (
+        "run python scripts/regenerate_ja_openjtalk_runtime_ids.py"
+    )

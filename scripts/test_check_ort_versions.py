@@ -464,7 +464,7 @@ def test_ort_version_pattern_ignores_onnxruntime_version(cov):
     [
         ".github/workflows/cpp-abi-check.yml",
         "scripts/build_ort_armv7.sh",
-        ".github/workflows/multi-runtime-rtf.yml",
+        ".github/actions/build-cli/action.yml",
     ],
 )
 def test_issue_1048_files_are_targets(cov, path):
@@ -525,11 +525,15 @@ ORT_CACHE_WORKFLOWS = [
     ".github/workflows/kotlin-g2p-ci.yml",
     ".github/workflows/release-kotlin-g2p.yml",
 ]
-# An ort-cache caller that passes literal versions in scoped steps: the C++
-# step of multi-runtime-rtf.yml (exact-match group) and its Go step (Go
-# shared-library group).
+# An ort-cache caller that passes a literal version in a scoped step: the Go
+# step of multi-runtime-rtf.yml (Go shared-library group).
 ORT_CACHE_LITERAL_WORKFLOWS = [
     ".github/workflows/multi-runtime-rtf.yml",
+]
+# Composite actions that call ort-cache with a literal version: the C++ CLI
+# build shared by three workflows (exact-match group).
+ORT_CACHE_LITERAL_ACTIONS = [
+    ".github/actions/build-cli/action.yml",
 ]
 
 
@@ -549,7 +553,9 @@ def test_env_pin_drift_in_real_file_fails(cov, monkeypatch, tmp_path, capsys, pa
     assert "1.19.0" in out
 
 
-@pytest.mark.parametrize("path", ORT_CACHE_WORKFLOWS + ORT_CACHE_LITERAL_WORKFLOWS)
+@pytest.mark.parametrize(
+    "path", ORT_CACHE_WORKFLOWS + ORT_CACHE_LITERAL_WORKFLOWS + ORT_CACHE_LITERAL_ACTIONS
+)
 def test_ort_cache_versions_come_from_the_checked_env(path):
     """Each ort-cache call passes the env the gate checks (or a literal the
     ort-cache pattern reads), never a value the gate cannot see."""
@@ -621,10 +627,18 @@ def test_ort_cache_callers_are_targets(cov):
     assert callers == (
         set(ORT_CACHE_WORKFLOWS) | set(ORT_CACHE_GO_WORKFLOWS) | set(ORT_CACHE_LITERAL_WORKFLOWS)
     )
+    action_callers = {
+        p.relative_to(_REPO_ROOT).as_posix()
+        for p in (_REPO_ROOT / ".github/actions").glob("*/action.yml")
+        if cov.ORT_CACHE_USES_RE.search(p.read_text(encoding="utf-8"))
+    }
+    assert action_callers == set(ORT_CACHE_LITERAL_ACTIONS)
     assert {str(p) for p in cov.GO_SHARED_LIB_TARGETS} >= set(ORT_CACHE_GO_WORKFLOWS)
     # Without the Go group the Go callers would be unchecked.
     unchecked = cov.check_ort_cache_callers(cov.TARGETS)
-    assert sorted(line.split(":")[0] for line in unchecked) == ORT_CACHE_GO_WORKFLOWS
+    assert sorted(line.split(":")[0] for line in unchecked) == sorted(
+        ORT_CACHE_GO_WORKFLOWS + ORT_CACHE_LITERAL_WORKFLOWS
+    )
 
 
 @pytest.mark.parametrize("path", ORT_CACHE_GO_WORKFLOWS)
@@ -693,6 +707,23 @@ def test_ort_cache_caller_outside_targets_fails(cov, monkeypatch, tmp_path):
     problems = cov.check_ort_cache_callers([])
     assert len(problems) == 1 and "new.yml" in problems[0]
     assert cov.check_ort_cache_callers([Path(".github/workflows/new.yml")]) == []
+
+
+def test_composite_action_ort_cache_caller_outside_targets_fails(cov, monkeypatch, tmp_path):
+    """A composite action pins the version it passes just like a workflow
+    (build-cli builds the C++ CLI of three workflows)."""
+    action = tmp_path / ".github" / "actions" / "build-x"
+    action.mkdir(parents=True)
+    (action / "action.yml").write_text(
+        "runs:\n  using: composite\n  steps:\n"
+        "    - uses: ./.github/actions/ort-cache\n"
+        "      with:\n        version: '1.20.0'\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    problems = cov.check_ort_cache_callers([])
+    assert len(problems) == 1 and "build-x/action.yml" in problems[0]
+    assert cov.check_ort_cache_callers([Path(".github/actions/build-x/action.yml")]) == []
 
 
 def test_partial_nuget_drift_in_build_test_cpp_fails(
@@ -777,16 +808,20 @@ def test_scoped_target_missing_step_fails(cov, monkeypatch, tmp_path, capsys):
     assert "Download ONNX Runtime for C++" in out
 
 
-def test_real_multi_runtime_rtf_cpp_step_is_scoped(cov):
-    """The real workflow's C++ step is found and pins the canonical version."""
-    path = Path(".github/workflows/multi-runtime-rtf.yml")
-    assert path in cov.TARGET_SCOPES
-    text = (_REPO_ROOT / path).read_text(encoding="utf-8")
-    section = cov.extract_scope(text, cov.TARGET_SCOPES[path])
-    assert section is not None
-    assert set(cov.find_versions(section)) == {
+def test_real_cpp_cli_build_pins_the_canonical(cov):
+    """The C++ CLI that multi-runtime-rtf.yml benchmarks is built by
+    ./.github/actions/build-cli, which pins the canonical version; the
+    workflow itself keeps only its Go pin."""
+    action = Path(".github/actions/build-cli/action.yml")
+    assert action in cov.TARGETS and action not in cov.TARGET_SCOPES
+    text = (_REPO_ROOT / action).read_text(encoding="utf-8")
+    assert set(cov.find_versions(text)) == {
         cov.extract_cmake_version(_REPO_ROOT / cov.CMAKE_FILE)
     }
+    rtf = Path(".github/workflows/multi-runtime-rtf.yml")
+    assert rtf not in cov.TARGETS
+    assert cov.extract_scope((_REPO_ROOT / rtf).read_text(encoding="utf-8"),
+                             "Download ONNX Runtime for C++") is None
 
 
 def test_real_repository_passes(cov, monkeypatch, capsys):
@@ -946,14 +981,22 @@ def test_go_shared_lib_version_missing_from_nuget_table_fails(
 
 
 def test_go_shared_lib_scope_ignores_other_steps(cov, monkeypatch, tmp_path, capsys):
-    """The C++ step of multi-runtime-rtf.yml pins the canonical 1.20.0; it is
-    outside the Go scope and must not count as Go drift."""
-    rtf = (_REPO_ROOT / ".github/workflows/multi-runtime-rtf.yml").read_text(
-        encoding="utf-8"
-    )
-    cpp = cov.extract_scope(rtf, "Download ONNX Runtime for C++")
-    assert cpp is not None and "version: '1.20.0'" in cpp
-    rc = _go_fixture(cov, monkeypatch, tmp_path)
+    """A C++ ORT pin (canonical 1.20.0) added to another step of
+    multi-runtime-rtf.yml is outside the Go scope and must not count as Go
+    drift."""
+
+    def edit(rel, text):
+        if rel != ".github/workflows/multi-runtime-rtf.yml":
+            return text
+        return text + (
+            "      - name: Download ONNX Runtime for C++\n"
+            "        uses: ./.github/actions/ort-cache\n"
+            "        with:\n"
+            "          package: nuget\n"
+            "          version: '1.20.0'\n"
+        )
+
+    rc = _go_fixture(cov, monkeypatch, tmp_path, edit)
     assert rc == 0, capsys.readouterr().out
 
 
