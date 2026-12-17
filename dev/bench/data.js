@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797529790717,
+  "lastUpdate": 1797541288613,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -3234,6 +3234,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 225.4,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a0bddc8f7341692a2cc8651fccaa750be91927d1",
+          "message": "fix(parity): read [[ ]] inline phonemes in the Go and Python runtimes (#1279)\n\n* fix(parity): read [[ ]] inline phonemes in the Go and Python runtimes\n\nGo's Voice.Synthesize and Python's PiperVoice.phonemize now follow the C# inline-phoneme rules, pinned by a shared fixture that the C++, C#, Go and Python tests read (#1087).\n\n* fix(go): keep the inline-phoneme assembly inside the piperplus module\n\nsrc/go requires the released phonemize v0.4.0, so the assembly now lives in piperplus on that API and builds outside the go.work workspace.\n\n* ci(go): build src/go without go.work against the released phonemize\n\ngo.work hid that src/go used phonemize APIs that only the unreleased module has, so the Linux unit-test job now builds and vets src/go with GOWORK=off.\n\n* style(go): use the US spelling in the inline-phoneme contract test comment\n\n* fix(python): find inline phoneme blocks in linear time\n\nReplace the [[ ]] regex, which took quadratic time on input like \"[[\" followed by many spaces (CodeQL py/polynomial-redos), with a str.find scan that matches the same blocks.",
+          "timestamp": "2026-12-17T16:00:24-05:00",
+          "tree_id": "b5cdccd29015dcd9c4e54b96ae2268dff1272918",
+          "url": "https://github.com/ayutaz/piper-plus/commit/a0bddc8f7341692a2cc8651fccaa750be91927d1"
+        },
+        "date": 1797541286019,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0709,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 17.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 19.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 647.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 224.2,
             "unit": "MB"
           },
           {
