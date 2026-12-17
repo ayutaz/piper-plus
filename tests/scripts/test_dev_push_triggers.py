@@ -60,8 +60,6 @@ EVERY_DEV_PUSH = {
 # request but not the push. Pre-existing in workflows this change did not
 # touch; listed so that no new gap is added. Remove an entry when it is fixed.
 KNOWN_PUSH_GAPS = {
-    "clang-tidy.yml": {"CMakeLists.txt", "cmake/**", ".github/workflows/clang-tidy.yml"},
-    "cppcheck.yml": {".github/workflows/cppcheck.yml"},
     "test-arm64-tts.yml": {"LICENSE.md"},
     "test-japanese-tts.yml": {"LICENSE.md"},
     "test-multilingual-tts.yml": {"LICENSE.md"},

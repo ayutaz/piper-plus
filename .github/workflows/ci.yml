@@ -40,8 +40,6 @@ on:
       - '.github/workflows/npm-publish.yml'
       - '.github/workflows/deploy-webassembly-demo.yml'
       - '.github/workflows/test-webassembly.yml'
-      - '.github/workflows/zh-en-loanword-sync.yml'
-      - '.github/workflows/swedish-lid-sync.yml'
       - '.github/actions/check-test-skips/**'
       - 'scripts/check_test_skips.py'
       - 'scripts/test_cpp_cli_input_sanitize.py'
@@ -211,7 +209,6 @@ jobs:
               - 'scripts/check_loanword_consistency.py'
               - 'cmake/EmbedJson.cmake'
               - 'cmake/PiperCommon.cmake'
-              - '.github/workflows/zh-en-loanword-sync.yml'
             swedish-lid-data:
               # Source-of-truth + 7 mirrors (Issue #539). Any drift in any
               # mirror should trigger every per-runtime test job, not just the
@@ -220,7 +217,6 @@ jobs:
               - '**/swedish_lid_matrix.json'
               - 'scripts/check_swedish_lid_consistency.py'
               - 'docs/spec/swedish-lid-mirrors.toml'
-              - '.github/workflows/swedish-lid-sync.yml'
             g2p-golden:
               # Read by every runtime's golden parity test: the Python golden,
               # the shared lists of known differences, the PUA table that maps

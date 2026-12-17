@@ -5,7 +5,7 @@ name: Pre-commit
 # workflow catches ruff/format/PUA drift at PR time — eliminating the
 # "5 separate ruff format commits" cycle of shame seen in PR #401.
 #
-# Why a dedicated workflow (separate from lint-gates.yml + pua-consistency.yml):
+# Why a dedicated workflow (separate from lint-gates.yml + sync-gates.yml):
 #   * Runs ALL hooks declared in .pre-commit-config.yaml at once, so adding
 #     a new hook (e.g. shellcheck, codespell) requires editing only one
 #     manifest — not the workflow + the manifest in lockstep.

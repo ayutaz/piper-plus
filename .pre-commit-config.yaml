@@ -36,7 +36,7 @@ repos:
       # 持ち込まないこと、 .trivyignore.yaml の抑止が版付き PURL + expired_at
       # を持つことを静的に検査する。 workflow が runtime image の中で pip を
       # 呼ばないことも検査するため、 全 workflow を対象にする。 CI では
-      # trivy-container-scan.yml の gate-script-tests job が同じテストを回す。
+      # scripts-tests.yml が tests/scripts 全体を回すときに同じテストも回る。
       - id: runtime-images-ship-no-pip
         name: Runtime Docker images remove pip / .trivyignore.yaml policy (#748)
         entry: python -m pytest tests/scripts/test_runtime_images_ship_no_pip.py -q -o addopts= -p no:cacheprovider
