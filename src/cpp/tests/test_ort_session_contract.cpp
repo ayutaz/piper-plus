@@ -161,8 +161,7 @@ TEST(OrtSessionContract, Warmup_PhonemeLength) {
 
 TEST(OrtSessionContract, Warmup_DefaultRuns) {
   const auto fixture = loadFixture();
-  EXPECT_EQ(cpp_constants::DEFAULT_WARMUP_RUNS,
-            fixture["warmup"]["default_runs"].get<int>());
+  EXPECT_EQ(cpp_constants::DEFAULT_WARMUP_RUNS, fixture["warmup"]["default_runs"].get<int>());
 }
 
 TEST(OrtSessionContract, Warmup_BosToken) {
@@ -203,16 +202,16 @@ TEST(OrtSessionContract, Warmup_NoiseW) {
 
 // The dummy input warmupModel() feeds, built by the function it calls.
 TEST(OrtSessionContract, Warmup_DummyInputLayout) {
-  const auto fixture = loadFixture();
-  const auto ids = piper::makeWarmupPhonemeIds();
-  const auto length = fixture["warmup"]["phoneme_length"].get<std::size_t>();
-  ASSERT_EQ(ids.size(), length);
-  EXPECT_EQ(ids.front(), fixture["warmup"]["bos_token"].get<std::int64_t>());
-  EXPECT_EQ(ids.back(), fixture["warmup"]["eos_token"].get<std::int64_t>());
-  const auto dummy = fixture["warmup"]["dummy_phoneme"].get<std::int64_t>();
-  for (std::size_t i = 1; i + 1 < ids.size(); ++i) {
-    ASSERT_EQ(ids[i], dummy) << "index " << i;
-  }
+    const auto fixture = loadFixture();
+    const auto ids = piper::makeWarmupPhonemeIds();
+    const auto length = fixture["warmup"]["phoneme_length"].get<std::size_t>();
+    ASSERT_EQ(ids.size(), length);
+    EXPECT_EQ(ids.front(), fixture["warmup"]["bos_token"].get<std::int64_t>());
+    EXPECT_EQ(ids.back(), fixture["warmup"]["eos_token"].get<std::int64_t>());
+    const auto dummy = fixture["warmup"]["dummy_phoneme"].get<std::int64_t>();
+    for (std::size_t i = 1; i + 1 < ids.size(); ++i) {
+        ASSERT_EQ(ids[i], dummy) << "index " << i;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -253,20 +252,20 @@ TEST(OrtSessionContract, Cache_SentinelContent_FixtureValue) {
 // ---------------------------------------------------------------------------
 
 TEST(OrtSessionContract, EnvVars_DisableWarmup) {
-  const auto fixture = loadFixture();
-  EXPECT_EQ(std::string(cpp_constants::DISABLE_WARMUP_ENV),
-            fixture["env_vars"]["disable_warmup"].get<std::string>());
+    const auto fixture = loadFixture();
+    EXPECT_EQ(std::string(cpp_constants::DISABLE_WARMUP_ENV),
+              fixture["env_vars"]["disable_warmup"].get<std::string>());
 }
 
 // Contract: "1", "true", "yes" disable (case-insensitive, as Python and C#).
 TEST(OrtSessionContract, EnvVars_TruthyValues) {
-  for (const char *value : {"1", "true", "yes", "TRUE", "Yes", "yEs"}) {
-    EXPECT_TRUE(piper::isTruthyEnvValue(value)) << value;
-  }
-  for (const char *value : {"0", "false", "no", "", " 1", "on", "2"}) {
-    EXPECT_FALSE(piper::isTruthyEnvValue(value)) << "'" << value << "'";
-  }
-  EXPECT_FALSE(piper::isTruthyEnvValue(nullptr));
+    for (const char* value : {"1", "true", "yes", "TRUE", "Yes", "yEs"}) {
+        EXPECT_TRUE(piper::isTruthyEnvValue(value)) << value;
+    }
+    for (const char* value : {"0", "false", "no", "", " 1", "on", "2"}) {
+        EXPECT_FALSE(piper::isTruthyEnvValue(value)) << "'" << value << "'";
+    }
+    EXPECT_FALSE(piper::isTruthyEnvValue(nullptr));
 }
 
 TEST(OrtSessionContract, EnvVars_DisableCache_FixtureValue) {

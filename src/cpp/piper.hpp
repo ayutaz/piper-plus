@@ -1,6 +1,8 @@
 #ifndef PIPER_H_
 #define PIPER_H_
 
+#include <onnxruntime_cxx_api.h>
+
 #include <cstdint>
 #include <fstream>
 #include <functional>
@@ -9,8 +11,6 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
-
-#include <onnxruntime_cxx_api.h>
 
 // Self-contained phoneme types.
 // Provides: Phoneme (char32_t), PhonemeId (int64_t), PhonemeIdMap, PhonemeIdConfig
@@ -226,7 +226,7 @@ void loadVoice(PiperConfig &config, std::string modelPath,
 /// Does nothing when PIPER_PLUS_DISABLE_WARMUP is "1", "true" or "yes".
 /// Any exception is caught and logged as a warning (non-fatal).
 /// Returns the number of runs that completed.
-int warmupModel(ModelSession &session, int runs = DEFAULT_WARMUP_RUNS);
+int warmupModel(ModelSession& session, int runs = DEFAULT_WARMUP_RUNS);
 
 /// Number of warmup ORT Run() calls completed in this process (issue #1073).
 std::uint64_t warmupRunCount();

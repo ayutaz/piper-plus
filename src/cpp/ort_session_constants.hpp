@@ -52,35 +52,33 @@ constexpr std::int64_t WARMUP_LID_VALUE = 0;
 constexpr std::int64_t WARMUP_PROSODY_FILL = 0;
 
 // ---- [env_vars] ----
-constexpr const char *DISABLE_WARMUP_ENV = "PIPER_PLUS_DISABLE_WARMUP";
+constexpr const char* DISABLE_WARMUP_ENV = "PIPER_PLUS_DISABLE_WARMUP";
 
 // The dummy input warmupModel() feeds: BOS, WARMUP_PHONEME_LENGTH - 2 dummy
 // phonemes, EOS.
 inline std::vector<std::int64_t> makeWarmupPhonemeIds() {
-  std::vector<std::int64_t> ids(static_cast<std::size_t>(WARMUP_PHONEME_LENGTH),
-                                WARMUP_DUMMY_PHONEME);
-  ids.front() = WARMUP_BOS_TOKEN;
-  ids.back() = WARMUP_EOS_TOKEN;
-  return ids;
+    std::vector<std::int64_t> ids(static_cast<std::size_t>(WARMUP_PHONEME_LENGTH),
+                                  WARMUP_DUMMY_PHONEME);
+    ids.front() = WARMUP_BOS_TOKEN;
+    ids.back() = WARMUP_EOS_TOKEN;
+    return ids;
 }
 
 // "1", "true" or "yes", case-insensitive, as Python (ort_utils.py /
 // voice.py) and C# (SessionFactory.IsTruthyEnv) read the same variables.
 // nullptr (unset) and anything else are false.
-inline bool isTruthyEnvValue(const char *value) {
-  if (value == nullptr) {
-    return false;
-  }
-  std::string lowered(value);
-  for (auto &c : lowered) {
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  }
-  return lowered == "1" || lowered == "true" || lowered == "yes";
+inline bool isTruthyEnvValue(const char* value) {
+    if (value == nullptr) {
+        return false;
+    }
+    std::string lowered(value);
+    for (auto& c : lowered) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return lowered == "1" || lowered == "true" || lowered == "yes";
 }
 
-inline bool isWarmupDisabledByEnv() {
-  return isTruthyEnvValue(std::getenv(DISABLE_WARMUP_ENV));
-}
+inline bool isWarmupDisabledByEnv() { return isTruthyEnvValue(std::getenv(DISABLE_WARMUP_ENV)); }
 
 }  // namespace piper
 

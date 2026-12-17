@@ -369,7 +369,7 @@ int main(int argc, char *argv[]) {
   // checked here; PIPER_PLUS_DISABLE_WARMUP inside warmupModel(). This call
   // was lost in #579, leaving --no-warmup with nothing to switch off (#1073).
   if (!runConfig.noWarmup && !runConfig.testMode) {
-    piper::warmupModel(voice.session);
+      piper::warmupModel(voice.session);
   }
 
   // Load speaker embedding from file

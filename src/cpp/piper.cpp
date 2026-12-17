@@ -1,20 +1,20 @@
+#include <onnxruntime_cxx_api.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <locale>
 #include <set>
 #include <sstream>
 #include <stdexcept>
-#include <filesystem>
 #include <thread>
 #include <unordered_map>
-
-#include <onnxruntime_cxx_api.h>
 #ifdef __APPLE__
 #include <coreml_provider_factory.h>
 #endif
@@ -897,18 +897,17 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
   const std::vector<PhonemeId> originalPhonemeIds(phonemeIds);
   int frontPad = 0;
   int backPad = 0;
-  bool wasPadded =
-      padPhonemeIds(phonemeIds, SHORT_TEXT_PAD_ID, &frontPad, &backPad);
+  bool wasPadded = padPhonemeIds(phonemeIds, SHORT_TEXT_PAD_ID, &frontPad, &backPad);
 
   // Strategy B: Dynamic Scales Adjustment (trim_helpers.hpp)
   float effectiveNoiseScale = synthesisConfig.noiseScale;
   float effectiveNoiseW = synthesisConfig.noiseW;
-  const float ratio = applyShortTextScales(originalLen, effectiveNoiseScale,
-                                           effectiveNoiseW);
+  const float ratio = applyShortTextScales(originalLen, effectiveNoiseScale, effectiveNoiseW);
   if (ratio >= 0.0f) {
-    spdlog::debug("Short-text dynamic scales: ratio={:.3f}, "
-                  "noiseScale={:.4f}, noiseW={:.4f}",
-                  ratio, effectiveNoiseScale, effectiveNoiseW);
+      spdlog::debug(
+          "Short-text dynamic scales: ratio={:.3f}, "
+          "noiseScale={:.4f}, noiseW={:.4f}",
+          ratio, effectiveNoiseScale, effectiveNoiseW);
   }
 
   // Populate InferenceInputs from the existing parameters
@@ -1129,18 +1128,17 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
   const std::vector<PhonemeId> originalPhonemeIds(phonemeIds);
   int frontPad = 0;
   int backPad = 0;
-  bool wasPadded =
-      padPhonemeIds(phonemeIds, SHORT_TEXT_PAD_ID, &frontPad, &backPad);
+  bool wasPadded = padPhonemeIds(phonemeIds, SHORT_TEXT_PAD_ID, &frontPad, &backPad);
 
   // Strategy B: Dynamic Scales Adjustment (trim_helpers.hpp)
   float effectiveNoiseScale = synthesisConfig.noiseScale;
   float effectiveNoiseW = synthesisConfig.noiseW;
-  const float ratio = applyShortTextScales(originalLen, effectiveNoiseScale,
-                                           effectiveNoiseW);
+  const float ratio = applyShortTextScales(originalLen, effectiveNoiseScale, effectiveNoiseW);
   if (ratio >= 0.0f) {
-    spdlog::debug("Short-text dynamic scales (float): ratio={:.3f}, "
-                  "noiseScale={:.4f}, noiseW={:.4f}",
-                  ratio, effectiveNoiseScale, effectiveNoiseW);
+      spdlog::debug(
+          "Short-text dynamic scales (float): ratio={:.3f}, "
+          "noiseScale={:.4f}, noiseW={:.4f}",
+          ratio, effectiveNoiseScale, effectiveNoiseW);
   }
 
   // hop_size for the durations-based Strategy A trim.
@@ -3077,11 +3075,9 @@ namespace {
 std::atomic<std::uint64_t> g_warmupRunCount{0};
 }  // namespace
 
-std::uint64_t warmupRunCount() {
-    return g_warmupRunCount.load();
-}
+std::uint64_t warmupRunCount() { return g_warmupRunCount.load(); }
 
-int warmupModel(ModelSession &session, int runs) {
+int warmupModel(ModelSession& session, int runs) {
     if (runs <= 0) {
         return 0;
     }
@@ -3106,19 +3102,17 @@ int warmupModel(ModelSession &session, int runs) {
         dummy.lengthScale = WARMUP_LENGTH_SCALE;
         dummy.noiseW = WARMUP_NOISE_W;
         if (session.hasMultiSpeaker) dummy.speakerId = WARMUP_SID_VALUE;
-        if (session.hasLidInput)     dummy.languageId = WARMUP_LID_VALUE;
+        if (session.hasLidInput) dummy.languageId = WARMUP_LID_VALUE;
         if (session.hasProsodyInput) {
-            dummy.prosodyFeatures.assign(
-                static_cast<size_t>(WARMUP_PHONEME_LENGTH) * 3,
-                WARMUP_PROSODY_FILL);
+            dummy.prosodyFeatures.assign(static_cast<size_t>(WARMUP_PHONEME_LENGTH) * 3,
+                                         WARMUP_PROSODY_FILL);
         }
         // Zero-shot models (speaker_embedding without a mask) have no emb_g
         // fallback; feed the same zero vector buildInputTensors would, but
         // explicitly, so warmup does not print the "none provided" warning
         // meant for a caller that forgot the embedding.
         if (session.hasSpeakerEmbedding) {
-            dummy.speakerEmbedding.assign(ZERO_SHOT_FALLBACK_EMBEDDING_DIM,
-                                          0.0f);
+            dummy.speakerEmbedding.assign(ZERO_SHOT_FALLBACK_EMBEDDING_DIM, 0.0f);
         }
 
         // Buffers kept alive across all warmup runs

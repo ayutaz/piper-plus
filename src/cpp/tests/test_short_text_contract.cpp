@@ -114,8 +114,7 @@ TEST(ShortTextContract, Padding_MinBodyForStrategyA) {
 
 TEST(ShortTextContract, Padding_PauseTokenId) {
   const auto fixture = loadFixture();
-  EXPECT_EQ(cpp_constants::SHORT_TEXT_PAD_ID,
-            fixture["padding"]["pause_token_id"].get<int>());
+  EXPECT_EQ(cpp_constants::SHORT_TEXT_PAD_ID, fixture["padding"]["pause_token_id"].get<int>());
 
   // The default the call sites in piper.cpp rely on: padding without an
   // explicit padId inserts the contract's pause token.
@@ -202,28 +201,26 @@ TEST(ShortTextContract, Scales_NoiseWMinRatio) {
 // applyShortTextScales), checked against the fixture's floors rather than the
 // constants above, so a formula that ignores the constants also fails.
 TEST(ShortTextContract, Scales_FormulaUsesContractFloors) {
-  const auto fixture = loadFixture();
-  const float noiseFloor = fixture["scales"]["noise_scale_min_ratio"].get<float>();
-  const float noiseWFloor = fixture["scales"]["noise_w_min_ratio"].get<float>();
-  const int minIds = fixture["padding"]["min_phoneme_ids"].get<int>();
+    const auto fixture = loadFixture();
+    const float noiseFloor = fixture["scales"]["noise_scale_min_ratio"].get<float>();
+    const float noiseWFloor = fixture["scales"]["noise_w_min_ratio"].get<float>();
+    const int minIds = fixture["padding"]["min_phoneme_ids"].get<int>();
 
-  for (int len = 0; len <= minIds + 2; ++len) {
-    float noiseScale = 0.667f;
-    float noiseW = 0.8f;
-    const float ratio = piper::applyShortTextScales(len, noiseScale, noiseW);
-    if (len >= minIds) {
-      EXPECT_LT(ratio, 0.0f) << "len=" << len;
-      EXPECT_FLOAT_EQ(noiseScale, 0.667f) << "len=" << len;
-      EXPECT_FLOAT_EQ(noiseW, 0.8f) << "len=" << len;
-      continue;
+    for (int len = 0; len <= minIds + 2; ++len) {
+        float noiseScale = 0.667f;
+        float noiseW = 0.8f;
+        const float ratio = piper::applyShortTextScales(len, noiseScale, noiseW);
+        if (len >= minIds) {
+            EXPECT_LT(ratio, 0.0f) << "len=" << len;
+            EXPECT_FLOAT_EQ(noiseScale, 0.667f) << "len=" << len;
+            EXPECT_FLOAT_EQ(noiseW, 0.8f) << "len=" << len;
+            continue;
+        }
+        const float want = static_cast<float>(len) / static_cast<float>(minIds);
+        EXPECT_FLOAT_EQ(ratio, want) << "len=" << len;
+        EXPECT_FLOAT_EQ(noiseScale, 0.667f * std::max(noiseFloor, want)) << "len=" << len;
+        EXPECT_FLOAT_EQ(noiseW, 0.8f * std::max(noiseWFloor, want)) << "len=" << len;
     }
-    const float want = static_cast<float>(len) / static_cast<float>(minIds);
-    EXPECT_FLOAT_EQ(ratio, want) << "len=" << len;
-    EXPECT_FLOAT_EQ(noiseScale, 0.667f * std::max(noiseFloor, want))
-        << "len=" << len;
-    EXPECT_FLOAT_EQ(noiseW, 0.8f * std::max(noiseWFloor, want))
-        << "len=" << len;
-  }
 }
 
 // ---------------------------------------------------------------------------

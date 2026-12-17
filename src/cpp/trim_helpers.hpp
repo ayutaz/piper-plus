@@ -73,18 +73,15 @@ constexpr int TRIM_EOS_MAX_FRAMES = 0;
 //   noiseW     *= max(NOISE_W_MIN_RATIO, ratio)
 // length_scale is not adjusted. Returns the ratio when the scales were
 // adjusted, and a negative value when the input is long enough to keep them.
-inline float applyShortTextScales(int originalLen, float &noiseScale,
-                                  float &noiseW) {
-  if (originalLen >= MIN_PHONEME_IDS) {
-    return -1.0f;
-  }
-  const float ratio =
-      std::clamp(static_cast<float>(originalLen) /
-                     static_cast<float>(MIN_PHONEME_IDS),
-                 0.0f, 1.0f);
-  noiseScale *= std::max(NOISE_SCALE_MIN_RATIO, ratio);
-  noiseW *= std::max(NOISE_W_MIN_RATIO, ratio);
-  return ratio;
+inline float applyShortTextScales(int originalLen, float& noiseScale, float& noiseW) {
+    if (originalLen >= MIN_PHONEME_IDS) {
+        return -1.0f;
+    }
+    const float ratio = std::clamp(
+        static_cast<float>(originalLen) / static_cast<float>(MIN_PHONEME_IDS), 0.0f, 1.0f);
+    noiseScale *= std::max(NOISE_SCALE_MIN_RATIO, ratio);
+    noiseW *= std::max(NOISE_W_MIN_RATIO, ratio);
+    return ratio;
 }
 
 // Pad short phoneme ID sequences with silence tokens (pause ID = 0) after BOS
@@ -95,54 +92,52 @@ inline float applyShortTextScales(int originalLen, float &noiseScale,
 // When padding is applied, *frontPadOut and *backPadOut (when non-null)
 // receive the number of pad tokens inserted after BOS and before EOS
 // respectively, so the durations-based trim can locate them precisely.
-static bool padPhonemeIds(std::vector<PhonemeId> &phonemeIds,
-                          PhonemeId padId = SHORT_TEXT_PAD_ID,
-                          int *frontPadOut = nullptr,
-                          int *backPadOut = nullptr) {
-  if (frontPadOut) *frontPadOut = 0;
-  if (backPadOut) *backPadOut = 0;
-  const auto len = static_cast<int>(phonemeIds.size());
-  const int bodyLen = len - 2; // exclude BOS / EOS
-  if (bodyLen < MIN_BODY_FOR_STRATEGY_A) {
-    return false;
-  }
-  if (len >= MIN_PHONEME_IDS) {
-    return false;
-  }
+static bool padPhonemeIds(std::vector<PhonemeId>& phonemeIds, PhonemeId padId = SHORT_TEXT_PAD_ID,
+                          int* frontPadOut = nullptr, int* backPadOut = nullptr) {
+    if (frontPadOut) *frontPadOut = 0;
+    if (backPadOut) *backPadOut = 0;
+    const auto len = static_cast<int>(phonemeIds.size());
+    const int bodyLen = len - 2;  // exclude BOS / EOS
+    if (bodyLen < MIN_BODY_FOR_STRATEGY_A) {
+        return false;
+    }
+    if (len >= MIN_PHONEME_IDS) {
+        return false;
+    }
 
-  const int needed = MIN_PHONEME_IDS - len;
-  const int front = needed / 2;
-  const int back = needed - front;
+    const int needed = MIN_PHONEME_IDS - len;
+    const int front = needed / 2;
+    const int back = needed - front;
 
-  // phonemeIds layout: [BOS, ...body..., EOS]
-  // We need at least 2 elements (BOS + EOS) to split safely.
-  if (phonemeIds.size() < 2) {
-    // Degenerate case: just pad at the end
-    phonemeIds.insert(phonemeIds.end(), static_cast<size_t>(needed), padId);
+    // phonemeIds layout: [BOS, ...body..., EOS]
+    // We need at least 2 elements (BOS + EOS) to split safely.
+    if (phonemeIds.size() < 2) {
+        // Degenerate case: just pad at the end
+        phonemeIds.insert(phonemeIds.end(), static_cast<size_t>(needed), padId);
+        if (frontPadOut) *frontPadOut = front;
+        if (backPadOut) *backPadOut = back;
+        return true;
+    }
+
+    // Split: bos = first element, body = middle, eos = last element
+    PhonemeId bos = phonemeIds.front();
+    PhonemeId eos = phonemeIds.back();
+    std::vector<PhonemeId> body(phonemeIds.begin() + 1, phonemeIds.end() - 1);
+
+    // Reconstruct: BOS + front_pad + body + back_pad + EOS
+    phonemeIds.clear();
+    phonemeIds.reserve(static_cast<size_t>(MIN_PHONEME_IDS));
+    phonemeIds.push_back(bos);
+    phonemeIds.insert(phonemeIds.end(), static_cast<size_t>(front), padId);
+    phonemeIds.insert(phonemeIds.end(), body.begin(), body.end());
+    phonemeIds.insert(phonemeIds.end(), static_cast<size_t>(back), padId);
+    phonemeIds.push_back(eos);
+
+    spdlog::debug("Short-text padding: {} -> {} phoneme IDs ({} pad tokens added)", len,
+                  phonemeIds.size(), needed);
     if (frontPadOut) *frontPadOut = front;
     if (backPadOut) *backPadOut = back;
     return true;
-  }
-
-  // Split: bos = first element, body = middle, eos = last element
-  PhonemeId bos = phonemeIds.front();
-  PhonemeId eos = phonemeIds.back();
-  std::vector<PhonemeId> body(phonemeIds.begin() + 1, phonemeIds.end() - 1);
-
-  // Reconstruct: BOS + front_pad + body + back_pad + EOS
-  phonemeIds.clear();
-  phonemeIds.reserve(static_cast<size_t>(MIN_PHONEME_IDS));
-  phonemeIds.push_back(bos);
-  phonemeIds.insert(phonemeIds.end(), static_cast<size_t>(front), padId);
-  phonemeIds.insert(phonemeIds.end(), body.begin(), body.end());
-  phonemeIds.insert(phonemeIds.end(), static_cast<size_t>(back), padId);
-  phonemeIds.push_back(eos);
-
-  spdlog::debug("Short-text padding: {} -> {} phoneme IDs ({} pad tokens added)",
-                len, phonemeIds.size(), needed);
-  if (frontPadOut) *frontPadOut = front;
-  if (backPadOut) *backPadOut = back;
-  return true;
 }
 
 // Strategy A precise post-trim using the model's duration output.

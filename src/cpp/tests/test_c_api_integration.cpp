@@ -104,7 +104,7 @@ TEST_F(CApiIntegrationTest, OneShotProducesAudio) {
 // C#.
 
 namespace {
-void setWarmupEnv(const char *value) {
+void setWarmupEnv(const char* value) {
 #ifdef _WIN32
     _putenv_s(piper::DISABLE_WARMUP_ENV, value);
 #else
@@ -145,9 +145,9 @@ TEST_F(CApiIntegrationTest, CreateSkipsWarmupWhenEnvDisablesIt) {
     float* samples = nullptr;
     int32_t num_samples = 0, sample_rate = 0;
     auto opts = piper_plus_default_options();
-    EXPECT_EQ(piper_plus_synthesize(engine, "Hello world.", &opts, &samples,
-                                    &num_samples, &sample_rate),
-              PIPER_PLUS_OK);
+    EXPECT_EQ(
+        piper_plus_synthesize(engine, "Hello world.", &opts, &samples, &num_samples, &sample_rate),
+        PIPER_PLUS_OK);
     EXPECT_GT(num_samples, 0);
     piper_plus_free_audio(samples);
     piper_plus_free(engine);
