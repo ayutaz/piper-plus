@@ -58,7 +58,7 @@ dev で動かない workflow にある `actions/cache/restore` と、cache 用�
 
 | 種類 | 扱い |
 |---|---|
-| 版で決まる外部のダウンロード物 (ONNX Runtime の Android AAR と NuGet パッケージ) | `./.github/actions/ort-cache` で読む。key と path はこの composite が決め、読む側すべてで共通にする。`.github/workflows/cache-warm.yml` が保存する。この workflow は、版を変えるファイルを触る dev の push と、週 2 回の schedule (7 日で消えるのを防ぐため) と、dispatch で動く。ダウンロードと save だけをして、build はしない。新しい版や platform を読む側に足したら、cache-warm.yml の matrix にも足す (足さないとテストが落ちる) |
+| 版で決まる外部のダウンロード物 (ONNX Runtime の Android AAR と NuGet パッケージ) | `./.github/actions/ort-cache` で読む。key と path はこの composite が決め、読む側すべてで共通にする。`.github/workflows/cache-warm.yml` が保存する。この workflow は、版を変えるファイルを触る dev の push と、週 2 回の schedule (7 日で消えるのを防ぐため) と、dispatch で動く。ダウンロードと save だけをして、build はしない。新しい版や platform を読む側に足したら、cache-warm.yml の matrix にも足す (足さないとテストが落ちる)。NuGet の entry には lib/ と include/ のほかに、パッケージの LICENSE と ThirdPartyNotices.txt も入る (`cmake --install` が同梱するため。key 末尾の `-v2` はこの中身の版)。build-piper.yml と _build-test-cpp.yml は、この directory を CMake に `-DONNXRUNTIME_DIR` で渡す (渡さないと `cmake/OnnxRuntime.cmake` が build ごとに NuGet から取り直す)。go-ci.yml と runtime-parity-deep.yml も、Go が読む ORT (1.24.4、linux-x64) をこの composite で取る。両方とも dev の push で動くので、cache-warm.yml には載せない |
 | cpp-abi-check の ccache | Actions キャッシュをやめた。ccache は job の中だけで使う。dev で build しない workflow なので、温める元が無い |
 | fuzz-smoke の cargo-fuzz の target、release-shared-lib の g2p-apple の cargo | Actions キャッシュをやめた。PR と tag でしか動かないため、保存しても使われない |
 | build-linux-armv7 の `ort-armv7` | 例外。PR では、キャッシュが無いときに検証済みの ORT armv7 asset をダウンロードする。ソースからの build を保存するのは、dev で dev-build-all を dispatch したときだけ |
@@ -71,6 +71,24 @@ tag や dispatch で動く release 系の job は、dev の entry を見つけ�
 これらは保存もしないので、キャッシュは効いていません (容量も使いません)。
 `setup-uv` と `setup-gradle` の key には workflow や job が入らないので、
 同じ Python の版などであれば、PR だけで動く job も dev の entry を読めます。
+
+## CMake が取得する archive
+
+C++ の build (build-piper.yml、_build-test-cpp.yml) は、configure の前に
+`scripts/prefetch_cmake_deps.py --best-effort "$RUNNER_TEMP/cmake-deps"` を実行し、
+googletest、fmt、spdlog、pyopenjtalk-plus (Windows の build-piper では ORT の NuGet
+パッケージも) を取得します。取得は urllib で行い、HTTP 408/429/5xx と通信エラーは
+間隔を倍にしながら (5、10、20、40 秒) 5 回まで再試行し、mirror も順に試し、hash を確かめます。
+CMake には `-DPIPER_DOWNLOAD_CACHE_DIR` で渡します。`cmake/DownloadCache.cmake` が各
+archive を ExternalProject / FetchContent の DOWNLOAD_DIR に置き、download step は
+URL_HASH が合えば network を使いません。合わなければ削除して、これまでどおり network
+から取ります。取得に失敗しても警告だけを出し、CMake 自身の取得に任せます。
+
+理由: CMake の download は、一部の curl のエラー (接続、DNS、timeout、TLS) を
+合計 85 秒ほどしか再試行しません。Windows では証明書の失効確認を省けないため、
+googletest の取得が CRYPT_E_REVOCATION_OFFLINE で落ちました。
+ExternalProject_Add に `DOWNLOAD_TRIES` という option はありません
+(書くと直前の `TLS_VERIFY` の値に混ざり、TLS の検証が無効になっていました)。
 
 ## docker の build キャッシュ
 

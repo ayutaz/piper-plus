@@ -193,12 +193,14 @@ ORT_CACHE_USES_RE = re.compile(
 
 
 def check_ort_cache_callers(targets: list[Path]) -> list[str]:
-    """Workflows that use ./.github/actions/ort-cache but are not TARGETS."""
+    """Workflows that use ./.github/actions/ort-cache but are not in
+    ``targets`` (TARGETS, or GO_SHARED_LIB_TARGETS for the Go shared library
+    that go-ci.yml / runtime-parity-deep.yml fetch through the same cache)."""
     known = {Path(t).as_posix() for t in targets}
     return [
         f"{path.as_posix()}: uses ./.github/actions/ort-cache but is not in "
-        "TARGETS in scripts/check_ort_versions.py, so its ORT version is not "
-        "checked"
+        "TARGETS or GO_SHARED_LIB_TARGETS in scripts/check_ort_versions.py, so "
+        "its ORT version is not checked"
         for path in sorted(WORKFLOW_DIR.glob("*.y*ml"))
         if ORT_CACHE_USES_RE.search(path.read_text(encoding="utf-8"))
         and path.as_posix() not in known
@@ -583,7 +585,7 @@ def main() -> int:
                 f"  expected: {canonical!r}"
             )
 
-    failures.extend(check_ort_cache_callers(TARGETS))
+    failures.extend(check_ort_cache_callers(TARGETS + GO_SHARED_LIB_TARGETS))
 
     # ----- Floor-check group ------------------------------------------------
     # Missing files are a HARD failure here too: the FLOOR_TARGETS list
