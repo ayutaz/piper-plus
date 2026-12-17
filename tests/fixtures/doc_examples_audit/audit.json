@@ -213,8 +213,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 103,
-      "line_end": 110,
+      "line_start": 101,
+      "line_end": 108,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -228,8 +228,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 116,
-      "line_end": 123,
+      "line_start": 114,
+      "line_end": 121,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -243,8 +243,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 149,
-      "line_end": 153,
+      "line_start": 147,
+      "line_end": 151,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
