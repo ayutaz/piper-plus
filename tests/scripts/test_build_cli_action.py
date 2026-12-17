@@ -107,7 +107,27 @@ def test_the_key_holds_the_toolchain_version(steps):
     run = _step(steps, "Compute the cache key")["run"]
     for command in ("rustc -vV", "go version", "dotnet --version", "gcc -dumpfullversion"):
         assert command in run, command
-    assert "${RUNNER_OS}-${RUNNER_ARCH}" in run
+    assert "${RUNNER_OS}-${ImageOS:-unknown}-${RUNNER_ARCH}" in run
+    # Flags a caller passes through the environment are part of the key.
+    for variable in ("RUSTFLAGS", "CARGO_", "CFLAGS", "CXXFLAGS", "GOFLAGS", "CGO_", "DOTNET_"):
+        assert variable in run, variable
+    assert 'printf \'%s\\n%s\' "$tool" "$build_env" | sha256sum' in run
+
+
+def test_lock_files_are_inside_the_hashed_trees(steps):
+    """Dependency versions (ORT included for Rust and C#) come from the lock
+    files, so each must be covered by its runtime's key."""
+    patterns = _hash_patterns(steps)
+    for runtime, lock in (
+        ("rust", "src/rust/Cargo.lock"),
+        ("go", "src/go/go.sum"),
+        ("csharp", "src/csharp/PiperPlus.Cli/packages.lock.json"),
+        ("csharp", "src/csharp/PiperPlus.Core/packages.lock.json"),
+        ("cpp", "cmake/OnnxRuntime.cmake"),
+        ("cpp", "cmake/ExternalDeps.cmake"),
+    ):
+        assert (ROOT / lock).is_file(), lock
+        assert _covered(lock, patterns[runtime]), (runtime, lock)
 
 
 def test_restore_is_exact_and_save_is_dev_only(steps):

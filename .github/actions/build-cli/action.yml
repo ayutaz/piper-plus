@@ -104,9 +104,16 @@ runs:
           echo "::error::build-cli: no input files matched for $RUNTIME"
           exit 1
         fi
+        # Environment variables the compilers and build tools read; a caller
+        # that sets one gets its own entry instead of a binary built without it.
+        build_env=$(env | grep -E '^(RUSTFLAGS|RUSTDOCFLAGS|RUSTC_WRAPPER|CARGO_[A-Z0-9_]+|CC|CXX|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS|CMAKE_[A-Z_]+|GOFLAGS|GOAMD64|GOARM64|GOEXPERIMENT|CGO_[A-Z_]+|DOTNET_[A-Z_]+|MSBUILD[A-Z_]*|NUGET_[A-Z_]+)=' | sort || true)
         echo "Toolchain: $tool"
-        tool_hash=$(printf '%s' "$tool" | sha256sum | cut -c1-16)
-        echo "key=piper-cli-${RUNTIME}-${RUNNER_OS}-${RUNNER_ARCH}-${tool_hash}-${SRC_HASH}" >> "$GITHUB_OUTPUT"
+        echo "Build environment:"
+        printf '%s\n' "$build_env"
+        tool_hash=$(printf '%s\n%s' "$tool" "$build_env" | sha256sum | cut -c1-16)
+        # ImageOS (ubuntu24, ...) pins the distribution, and with it glibc and
+        # the system libraries the binaries link.
+        echo "key=piper-cli-${RUNTIME}-${RUNNER_OS}-${ImageOS:-unknown}-${RUNNER_ARCH}-${tool_hash}-${SRC_HASH}" >> "$GITHUB_OUTPUT"
 
     - name: Restore the CLI
       id: restore
@@ -168,6 +175,8 @@ runs:
         # the host loads only this runner's.
         case "$RUNNER_ARCH" in ARM64) rid=linux-arm64 ;; *) rid=linux-x64 ;; esac
         find "$OUT/runtimes" -mindepth 1 -maxdepth 1 ! -name "$rid" -exec rm -rf {} +
+        # Debug symbols are not needed to run the CLI.
+        find "$OUT" -name '*.pdb' -delete
 
     # googletest / fmt / spdlog / pyopenjtalk-plus, fetched with retries and
     # hash checks; CMake reads them through PIPER_DOWNLOAD_CACHE_DIR
