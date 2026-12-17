@@ -13,6 +13,17 @@ inputs:
 runs:
   using: composite
   steps:
+    # Maven Central answers GitHub runners with HTTP 429, and the Plugin
+    # Portal redirects to it, so cold resolves failed whatever the retries.
+    # The init script stays for every later Gradle call in the job.
+    - name: Route Maven Central through Google's mirror
+      shell: bash
+      run: |
+        set -euo pipefail
+        init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+        mkdir -p "$init_dir"
+        cp "$GITHUB_ACTION_PATH/maven-central-mirror.gradle" "$init_dir/"
+
     - name: Resolve Gradle dependencies (bounded retry)
       shell: bash
       working-directory: ${{ inputs.working-directory }}

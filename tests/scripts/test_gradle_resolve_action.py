@@ -38,9 +38,22 @@ def _bash_executable() -> str:
     )
 
 
+MIRROR_SCRIPT = ACTION.parent / "maven-central-mirror.gradle"
+MIRROR_URL = "https://maven-central.storage-download.googleapis.com/maven2/"
+
+
+def _steps() -> list[dict]:
+    return yaml.safe_load(ACTION.read_text(encoding="utf-8"))["runs"]["steps"]
+
+
+def _step(prefix: str) -> dict:
+    matches = [step for step in _steps() if step["name"].startswith(prefix)]
+    assert len(matches) == 1, f"expected one step named {prefix!r}"
+    return matches[0]
+
+
 def _script(use_installed: bool) -> str:
-    action = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
-    script = action["runs"]["steps"][0]["run"]
+    script = _step("Resolve Gradle dependencies")["run"]
     return script.replace(
         "${{ inputs.use-installed-gradle }}", "true" if use_installed else "false"
     )
@@ -136,3 +149,70 @@ def test_installed_gradle_retries_also_refresh_dependencies(tmp_path: Path):
     assert len(attempts) == 3
     assert "--refresh-dependencies" not in attempts[0]
     assert all(line.endswith(" --refresh-dependencies") for line in attempts[1:])
+
+
+# -- Maven Central mirror (HTTP 429 on GitHub runners) -----------------------
+
+
+def test_mirror_is_installed_before_the_first_resolve():
+    names = [step["name"] for step in _steps()]
+    mirror = names.index(_step("Route Maven Central")["name"])
+    resolve = names.index(_step("Resolve Gradle dependencies")["name"])
+    # The init script must exist before Gradle first starts in the job;
+    # every later Gradle step reads it from the same GRADLE_USER_HOME.
+    assert mirror < resolve
+
+
+def test_mirror_step_copies_the_init_script_into_gradle_user_home(tmp_path: Path):
+    action_dir = tmp_path / "action"
+    action_dir.mkdir()
+    shutil.copy(MIRROR_SCRIPT, action_dir / MIRROR_SCRIPT.name)
+    gradle_home = tmp_path / "gradle-home"
+    env = {
+        **os.environ,
+        "GITHUB_ACTION_PATH": action_dir.as_posix(),
+        "GRADLE_USER_HOME": gradle_home.as_posix(),
+    }
+    result = subprocess.run(
+        [_bash_executable(), "-euo", "pipefail", "-c", _step("Route Maven Central")["run"]],
+        cwd=tmp_path,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    installed = gradle_home / "init.d" / MIRROR_SCRIPT.name
+    assert installed.read_bytes() == MIRROR_SCRIPT.read_bytes()
+
+
+def test_mirror_script_prepends_the_mirror_to_both_repository_lists():
+    text = MIRROR_SCRIPT.read_text(encoding="utf-8")
+    assert f"'{MIRROR_URL}'" in text
+    # beforeSettings runs before settings.gradle.kts adds google(),
+    # mavenCentral() and gradlePluginPortal(), so the mirror is tried first;
+    # Gradle stops at a 429 instead of falling through to the next one.
+    assert "beforeSettings" in text
+    assert "settings.pluginManagement.repositories" in text
+    assert "settings.dependencyResolutionManagement.repositories" in text
+    # Project-level repositories would break FAIL_ON_PROJECT_REPOS.
+    assert "allprojects" not in text
+    assert "project.repositories" not in text
+
+
+def test_mirror_script_keeps_the_implicit_plugin_portal():
+    text = MIRROR_SCRIPT.read_text(encoding="utf-8")
+    assert "settingsEvaluated" in text
+    assert "gradlePluginPortal()" in text
+
+
+def test_android_settings_still_list_the_original_repositories():
+    """The mirror is CI-only; local builds keep resolving as before."""
+    for settings in (
+        REPO_ROOT / "android" / "settings.gradle.kts",
+        REPO_ROOT / "examples" / "android-g2p-sample" / "settings.gradle.kts",
+    ):
+        text = settings.read_text(encoding="utf-8")
+        assert "storage-download.googleapis.com" not in text
+        for repo in ("google()", "mavenCentral()", "gradlePluginPortal()"):
+            assert repo in text, f"{settings}: {repo} missing"
