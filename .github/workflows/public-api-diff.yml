@@ -72,8 +72,23 @@ jobs:
           workspaces: src/rust -> target
           save-if: ${{ github.ref == 'refs/heads/dev' }}
 
+      # cargo-public-api publishes no binaries and install-action has no
+      # manifest for it, so cargo-binstall fetches the QuickInstall build
+      # (signature checked by --only-signed). `cargo install` built it from
+      # source in 54-82 s on every run.
+      - uses: taiki-e/install-action@v2.91.1
+        with:
+          tool: cargo-binstall@1.29.0
+
       - name: Install cargo-public-api
-        run: cargo install cargo-public-api --version "$CARGO_PUBLIC_API_VERSION" --locked
+        run: |
+          set -euo pipefail
+          if ! cargo binstall --no-confirm --disable-telemetry --only-signed \
+              --disable-strategies compile "cargo-public-api@$CARGO_PUBLIC_API_VERSION"; then
+            echo "::warning::No prebuilt cargo-public-api $CARGO_PUBLIC_API_VERSION; building it from source."
+            cargo install cargo-public-api --version "$CARGO_PUBLIC_API_VERSION" --locked
+          fi
+          test "$(cargo-public-api --version)" = "cargo-public-api $CARGO_PUBLIC_API_VERSION"
 
       - name: List public API (head and merge base)
         run: |
