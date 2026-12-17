@@ -1,7 +1,7 @@
 package piperplus
 
 // Cases: tests/fixtures/phoneme_input/inline_cases.json (Issue #1087), the
-// [[ phonemes ]] rules shared by the runtimes. Canonical behaviour: C#
+// [[ phonemes ]] rules shared by the runtimes. Canonical behavior: C#
 // InlinePhonemeParser, RawPhonemeParser and InlinePhonemeAssembler.
 
 import (
