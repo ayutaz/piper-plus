@@ -17,6 +17,11 @@ PR、tag の push、ほかのブランチでの dispatch は、復元だけを�
 - tag の ref で保存したキャッシュも、同じ tag の再実行でしか使えません。
 - PR は dev のキャッシュを復元できます。そのため、key には ref / PR 番号 / run id を入れません。
 
+保存は job の最後にあることが多いので、dev の run が次の push でキャンセルされると、
+何も保存されません。キャッシュを保存する workflow は、dev の run をキャンセルしない
+`cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}` にします
+([dev-push-triggers.md](dev-push-triggers.md)、`tests/scripts/test_dev_push_triggers.py`)。
+
 `tests/scripts/test_ci_cache_write_policy.py` が、すべての workflow と composite action
 についてこの決まりを検査します。キャッシュを書く action を新しく使うと、
 分類されるまでこのテストが落ちます。
