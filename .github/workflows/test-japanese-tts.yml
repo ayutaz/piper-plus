@@ -8,9 +8,16 @@ on:
   pull_request:
     branches: [dev]
     paths:
-      # The C++ build inputs only (the CMake files read voices.json and the
-      # G2P data below); a push to dev runs on any `src/**` change
+      # The C++ build inputs only (CMake reads VERSION, voices.json and the
+      # G2P data below; build-piper.yml uses the actions and the script); a
+      # push to dev runs on any `src/**` change
       # (docs/ci/pr-vs-dev-matrix.md).
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'VERSION'
+      - 'scripts/check_no_espeak_artifacts.py'
+      - '.github/actions/ort-cache/**'
+      - '.github/actions/setup-msvc/**'
       - 'src/cpp/**'
       - 'src/python_run/piper_plus/voices.json'
       - 'src/rust/piper-plus-g2p/data/**'
@@ -30,6 +37,12 @@ on:
     paths:
       - 'src/**'
       - 'test/**'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'VERSION'
+      - 'scripts/check_no_espeak_artifacts.py'
+      - '.github/actions/ort-cache/**'
+      - '.github/actions/setup-msvc/**'
       - '.github/workflows/test-japanese-tts.yml'
       - '.github/workflows/build-piper.yml'
       - 'scripts/test_japanese_tts.py'
