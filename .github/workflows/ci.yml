@@ -43,6 +43,8 @@ on:
       - '.github/actions/check-test-skips/**'
       - 'scripts/check_test_skips.py'
       - 'scripts/test_cpp_cli_input_sanitize.py'
+      - 'scripts/test_cpp_cli_warmup.py'
+      - 'docs/spec/ort-session-contract.toml'
       - 'scripts/check_loanword_consistency.py'
       - 'scripts/check_swedish_lid_consistency.py'
       - 'docs/spec/test-skip-allowlist.toml'
@@ -155,6 +157,7 @@ jobs:
               # The CLI warmup E2E (#1073); its fixture is under
               # tests/fixtures/ort_session/ below.
               - 'scripts/test_cpp_cli_warmup.py'
+              - 'docs/spec/ort-session-contract.toml'
               # Contract fixtures, test models and golden data the C++ unit tests
               # open (#1108).
               - 'tests/fixtures/ort_session/**'
