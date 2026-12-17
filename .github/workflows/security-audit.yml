@@ -55,6 +55,75 @@ permissions:
   security-events: write
 
 jobs:
+  # A pull request runs the audit of each ecosystem whose dependency files
+  # changed (every audit when a shared input changed). A push to dev and the
+  # schedule run every audit (docs/ci/pr-vs-dev-matrix.md).
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      python: ${{ steps.filter.outputs.python }}
+      rust: ${{ steps.filter.outputs.rust }}
+      npm: ${{ steps.filter.outputs.npm }}
+      go: ${{ steps.filter.outputs.go }}
+      nuget: ${{ steps.filter.outputs.nuget }}
+      docker: ${{ steps.filter.outputs.docker }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        with:
+          # `*shared` adds the shared inputs to every ecosystem; the Docker
+          # images install the Python dependencies, so `docker` also has
+          # `*python` (dorny flattens the nested lists).
+          filters: |
+            python:
+              - &shared
+                - '.github/workflows/security-audit.yml'
+                - 'docs/spec/dependency-floors.toml'
+                - 'scripts/check_dependency_floors.py'
+                - 'scripts/ci_adaptive_disk_cleanup.py'
+              - &python
+                - 'pyproject.toml'
+                - 'uv.lock'
+                - 'src/python/pyproject.toml'
+                - 'src/python_run/setup.py'
+                - 'src/python_run/requirements.txt'
+                - 'src/python/g2p/pyproject.toml'
+                - 'src/python/g2p/uv.lock'
+                - 'environments/webui/uv.lock'
+                - 'huggingface-space/requirements.txt'
+            rust:
+              - *shared
+              - 'src/rust/**/Cargo.toml'
+              - 'src/rust/**/Cargo.lock'
+              - 'src/rust/Cargo.lock'
+              - 'src/rust/**/audit.toml'
+            npm:
+              - *shared
+              - 'src/wasm/**/package.json'
+              - 'src/wasm/**/package-lock.json'
+            go:
+              - *shared
+              - 'src/go/go.mod'
+              - 'src/go/go.sum'
+            nuget:
+              - *shared
+              - 'src/csharp/**/*.csproj'
+              - 'src/csharp/**/packages.lock.json'
+              - 'src/csharp/PiperPlus.sln'
+            docker:
+              - *shared
+              - *python
+              - 'docker/**/Dockerfile*'
+              - 'docker/python-inference/**'
+              - 'docker/wyoming/**'
+              - 'docker/webui/**'
+
   # GitHub Dependency Review (PR 時に新規追加される依存をチェック)
   # PR 専用 job (dependency-review-action は PR context 以外で動作しない)。
   # High 以上で fail、ライセンスチェックも有効化。
@@ -174,6 +243,8 @@ jobs:
   # よる exit 1 は `--strict` の有無と無関係に常時発生する。
   pip-audit:
     name: pip-audit (Python)
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.python == 'true') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6.1.0
@@ -301,6 +372,8 @@ jobs:
   # advisory database の High 以上に相当する CVE を検出。
   cargo-audit:
     name: cargo-audit (Rust)
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true') }}
     runs-on: ubuntu-24.04
     env:
       # 0.23.0 requires Rust 1.88, matching the workspace MSRV. Keep the
@@ -346,6 +419,8 @@ jobs:
   # fail-on-severity 統一: --audit-level=high で High 以上のみ fail。
   npm-audit:
     name: npm audit
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.npm == 'true') }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -382,6 +457,8 @@ jobs:
   # severity 評価 (-mode=source の JSON 出力をパース)。
   govulncheck:
     name: govulncheck (Go)
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.go == 'true') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6.1.0
@@ -441,6 +518,8 @@ jobs:
   # fail-on-severity 統一 (High 以上): Moderate/Low は warning のみ。
   nuget-audit:
     name: nuget-audit (.NET)
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.nuget == 'true') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6.1.0
@@ -478,6 +557,8 @@ jobs:
   # fail-on-severity 統一 (HIGH/CRITICAL のみ fail)。
   trivy-docker-scan:
     name: trivy-docker (${{ matrix.image }})
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.docker == 'true') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read

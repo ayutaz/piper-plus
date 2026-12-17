@@ -141,7 +141,7 @@ DEV_PUSH_ONLY = {
 
 # Workflows that run on pull requests only and were not reduced: every entry
 # still runs on each pull request, so they need no push to dev.
-PR_ONLY_WORKFLOWS = {"cpp-tests.yml", "test-japanese-tts.yml"}
+PR_ONLY_WORKFLOWS = {"cpp-tests.yml"}
 
 
 @pytest.fixture(scope="module")

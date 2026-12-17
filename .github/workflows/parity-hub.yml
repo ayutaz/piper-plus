@@ -25,6 +25,7 @@ on:
     branches: [dev]
     paths:
       # Specs
+      - 'docs/spec/cli-flag-contract.toml'
       - 'docs/spec/language-id-map-contract.toml'
       - 'docs/spec/ort-session-contract.toml'
       - 'docs/spec/short-text-contract.toml'
@@ -120,73 +121,78 @@ permissions:
   contents: read
 
 jobs:
+  # Each contract check is a few seconds of Python. They used to be a matrix of
+  # 10 jobs, one runner each; they are steps of one job now, so a pull
+  # request takes one runner instead of 10 (docs/ci/pr-vs-dev-matrix.md).
+  # Every check still runs: `!cancelled()` keeps going after a failed step,
+  # and the step name says which contract failed.
   parity:
-    name: parity (${{ matrix.id }})
+    name: parity
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - id: cli-flag
-            description: Runtime CLI flag names agree
-            scripts: |
-              python scripts/check_cli_flag_parity.py
-          - id: language-id-map
-            description: LANGUAGE_ID_MAP contract drift check
-            scripts: |
-              python scripts/check_language_id_map_contract.py --verbose
-              python scripts/regenerate_language_id_map_fixture.py --check
-          - id: ort-session
-            description: ORT session contract drift check
-            scripts: |
-              python scripts/check_ort_session_contract.py --verbose
-              python scripts/regenerate_ort_session_fixture.py --check
-          - id: short-text
-            description: Short-text contract drift check
-            scripts: |
-              python scripts/check_short_text_contract.py --verbose
-              python scripts/regenerate_short_text_fixture.py --check
-          - id: ssml
-            description: SSML contract drift check
-            scripts: |
-              python scripts/check_ssml_contract.py --verbose
-              python scripts/regenerate_ssml_fixture.py --check
-          - id: text-splitter
-            description: Text-splitter contract drift check
-            scripts: |
-              python scripts/check_text_splitter_contract.py --verbose
-              python scripts/regenerate_text_splitter_fixture.py --check
-              pip install pytest
-              python -m pytest tests/scripts/test_check_text_splitter_contract.py -q -o addopts=
-          - id: cjk-punctuation
-            description: CJK punctuation contract, fixture and consumer tests agree
-            scripts: |
-              python scripts/check_cjk_punctuation_contract.py
-              pip install pytest
-              python -m pytest tests/scripts/test_check_cjk_punctuation_contract.py -q -o addopts=
-          - id: english-normalize
-            description: Every English normalization port reads the shared fixture
-            scripts: |
-              pip install pytest
-              python -m pytest tests/scripts/test_build_english_normalize_fixture.py -q -o addopts=
-          - id: custom-dict
-            description: Every custom dictionary runtime reads the shared apply fixture
-            scripts: |
-              python scripts/regenerate_custom_dict_fixture.py --check
-              pip install pytest
-              python -m pytest tests/scripts/test_regenerate_custom_dict_fixture.py -q -o addopts=
-          - id: voice-catalog
-            description: 5 runtime catalogs and the usage-notice mirrors honour canonical vector
-            scripts: |
-              python scripts/check_voice_catalog_parity.py
-              pip install pytest
-              python -m pytest tests/scripts/test_check_voice_catalog_parity.py -q -o addopts=
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
+      - name: Install pytest
+        run: pip install pytest
 
-      - name: ${{ matrix.description }}
-        run: ${{ matrix.scripts }}
+      - name: "cli-flag: Runtime CLI flag names agree"
+        if: ${{ !cancelled() }}
+        run: |
+          python scripts/check_cli_flag_parity.py
+
+      - name: "language-id-map: LANGUAGE_ID_MAP contract drift check"
+        if: ${{ !cancelled() }}
+        run: |
+          python scripts/check_language_id_map_contract.py --verbose
+          python scripts/regenerate_language_id_map_fixture.py --check
+
+      - name: "ort-session: ORT session contract drift check"
+        if: ${{ !cancelled() }}
+        run: |
+          python scripts/check_ort_session_contract.py --verbose
+          python scripts/regenerate_ort_session_fixture.py --check
+
+      - name: "short-text: Short-text contract drift check"
+        if: ${{ !cancelled() }}
+        run: |
+          python scripts/check_short_text_contract.py --verbose
+          python scripts/regenerate_short_text_fixture.py --check
+
+      - name: "ssml: SSML contract drift check"
+        if: ${{ !cancelled() }}
+        run: |
+          python scripts/check_ssml_contract.py --verbose
+          python scripts/regenerate_ssml_fixture.py --check
+
+      - name: "text-splitter: Text-splitter contract drift check"
+        if: ${{ !cancelled() }}
+        run: |
+          python scripts/check_text_splitter_contract.py --verbose
+          python scripts/regenerate_text_splitter_fixture.py --check
+          python -m pytest tests/scripts/test_check_text_splitter_contract.py -q -o addopts=
+
+      - name: "cjk-punctuation: CJK punctuation contract, fixture and consumer tests agree"
+        if: ${{ !cancelled() }}
+        run: |
+          python scripts/check_cjk_punctuation_contract.py
+          python -m pytest tests/scripts/test_check_cjk_punctuation_contract.py -q -o addopts=
+
+      - name: "english-normalize: Every English normalization port reads the shared fixture"
+        if: ${{ !cancelled() }}
+        run: |
+          python -m pytest tests/scripts/test_build_english_normalize_fixture.py -q -o addopts=
+
+      - name: "custom-dict: Every custom dictionary runtime reads the shared apply fixture"
+        if: ${{ !cancelled() }}
+        run: |
+          python scripts/regenerate_custom_dict_fixture.py --check
+          python -m pytest tests/scripts/test_regenerate_custom_dict_fixture.py -q -o addopts=
+
+      - name: "voice-catalog: 5 runtime catalogs and the usage-notice mirrors honour canonical vector"
+        if: ${{ !cancelled() }}
+        run: |
+          python scripts/check_voice_catalog_parity.py
+          python -m pytest tests/scripts/test_check_voice_catalog_parity.py -q -o addopts=

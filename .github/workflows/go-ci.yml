@@ -372,11 +372,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux/amd64
-            tag_suffix: amd64
-          - platform: linux/arm64
-            tag_suffix: arm64
+        # A pull request builds the image for amd64 only; arm64 (the same
+        # Dockerfile under QEMU, the slowest Go job) is built on a push to dev
+        # (docs/ci/pr-vs-dev-matrix.md). An `exclude` cannot remove an
+        # `include` entry, so `include` is chosen by event.
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"platform": "linux/amd64", "tag_suffix": "amd64"}]'
+          || '[{"platform": "linux/amd64", "tag_suffix": "amd64"},
+          {"platform": "linux/arm64", "tag_suffix": "arm64"}]') }}
     steps:
       - uses: actions/checkout@v6.1.0
         with:

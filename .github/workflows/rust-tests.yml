@@ -122,6 +122,10 @@ jobs:
 
   check:
     name: cargo check
+    # clippy below runs the same `--workspace --all-features` build and also
+    # fails on warnings, so a pull request skips this job; a push to dev runs
+    # it (docs/ci/pr-vs-dev-matrix.md).
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -375,8 +379,9 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
         python: ['3.11', '3.12', '3.13', '3.14', '3.15']
-        # A pull request runs macOS and Windows on 3.13 only; Ubuntu keeps every
-        # version. A push to dev runs every entry (docs/ci/pr-vs-dev-matrix.md).
+        # A pull request runs macOS and Windows on 3.13 only and Ubuntu on the
+        # oldest, 3.13 (the status-gate name above) and the newest version. A
+        # push to dev runs every entry (docs/ci/pr-vs-dev-matrix.md).
         # Off a pull request the expression yields '', which matches no entry.
         exclude:
           - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
@@ -395,6 +400,10 @@ jobs:
             python: '3.14'
           - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
             python: '3.15'
+          - os: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || '' }}
+            python: '3.12'
+          - os: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || '' }}
+            python: '3.14'
     defaults:
       run:
         working-directory: src/rust/piper-python
@@ -427,7 +436,8 @@ jobs:
 
   build:
     name: build (${{ matrix.target }})
-    needs: [check, test]
+    # clippy covers `cargo check` (which a pull request skips).
+    needs: [clippy, test]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

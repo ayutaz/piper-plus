@@ -213,8 +213,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 71,
-      "line_end": 78,
+      "line_start": 103,
+      "line_end": 110,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -228,8 +228,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 84,
-      "line_end": 91,
+      "line_start": 116,
+      "line_end": 123,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -243,8 +243,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 110,
-      "line_end": 113,
+      "line_start": 149,
+      "line_end": 153,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -252,7 +252,7 @@
       "placeholders_detected": [],
       "directives_detected": [],
       "env_dependencies": [],
-      "hash_sha1": "4c5524800eddbbc6b28cb37462982608db1085f3"
+      "hash_sha1": "2a4d3db6e4fd661e053fe859f94f9b7a064de944"
     },
     {
       "file": "docs/design/documentation-consumer-audit-2026-10-15.md",

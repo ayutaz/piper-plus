@@ -356,6 +356,88 @@ def starts_on(doc: dict, event: str, branch: str = "dev") -> bool:
     return _branch_ok(trig[event], branch)
 
 
+def _glob_re(pattern: str) -> re.Pattern:
+    """A GitHub ``paths`` glob as a regex (``*`` stops at ``/``, ``**`` does not)."""
+    out, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif pattern.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif pattern[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif pattern[i] == "?":
+            out, i = out + "[^/]", i + 1
+        else:
+            out, i = out + re.escape(pattern[i]), i + 1
+    return re.compile(out)
+
+
+def paths_match(patterns: list[str], files: list[str]) -> bool:
+    """GitHub ``paths``: a file counts when the last matching pattern is not ``!``."""
+    for f in files:
+        keep = False
+        for pat in patterns:
+            neg = pat.startswith("!")
+            if _glob_re(pat[1:] if neg else pat).fullmatch(f):
+                keep = not neg
+        if keep:
+            return True
+    return False
+
+
+def path_filter_passes(spec: dict, files: list[str] | None) -> bool:
+    if files is None:
+        return True
+    if "paths" in spec:
+        return paths_match([str(p) for p in spec["paths"]], files)
+    if "paths-ignore" in spec:
+        ignore = [str(p) for p in spec["paths-ignore"]]
+        return any(not paths_match(ignore, [f]) for f in files)
+    return True
+
+
+def _flat(items: Any) -> list[str]:
+    """dorny/paths-filter flattens nested lists (YAML anchors of a list)."""
+    if isinstance(items, list):
+        return [p for item in items for p in _flat(item)]
+    return [] if items is None else [str(items)]
+
+
+def _paths_filter_outputs(
+    job: dict, files: list[str] | None, event: str
+) -> dict | None:
+    """Outputs of a job that runs dorny/paths-filter.
+
+    Each filter reads ``'true'`` / ``'false'`` and ``changes`` is the JSON list
+    of the filters that matched, as the action sets them. ``files=None``
+    (paths ignored) matches every filter. The job's ``outputs`` are evaluated
+    against those step outputs.
+    """
+    for step in job.get("steps") or []:
+        if "dorny/paths-filter" not in str(step.get("uses", "")):
+            continue
+        filters = yaml.safe_load((step.get("with") or {}).get("filters") or "") or {}
+        matched = [
+            name
+            for name, pats in filters.items()
+            if files is None or paths_match(_flat(pats), files)
+        ]
+        values = {name: "true" if name in matched else "false" for name in filters}
+        values["changes"] = json.dumps(matched)
+        ctx = _context(event, {})
+        ctx["steps"] = {step.get("id", "changes"): {"outputs": values}}
+        outputs = {}
+        for key, expr in (job.get("outputs") or {}).items():
+            try:
+                # A job output is a string: `true`, not a boolean.
+                outputs[key] = _shown(evaluate(expr, ctx))
+            except (ExprError, json.JSONDecodeError, TypeError):
+                outputs[key] = "true"
+        return outputs
+    return None
+
+
 def _context(event: str, inputs: dict, matrix: dict | None = None) -> dict:
     ref = "refs/heads/dev" if event == "push" else "refs/pull/1/merge"
     pr = {
@@ -404,12 +486,33 @@ def _shown(value: Any) -> str:
     return json.dumps(value) if isinstance(value, bool) or value is None else str(value)
 
 
+class _Needs(dict):
+    """``needs``: a paths-filter job's real outputs, ``'true'`` for any other."""
+
+    def get(self, key, default=None):  # noqa: ARG002 - dict API
+        if key in self:
+            return self[key]
+        return {"outputs": _Any("true"), "result": "success"}
+
+
 def _jobs_of(
-    path: Path, doc: dict, event: str, inputs: dict, prefix: str, warnings: list
+    path: Path,
+    doc: dict,
+    event: str,
+    inputs: dict,
+    prefix: str,
+    warnings: list,
+    files: list[str] | None = None,
 ) -> list[Job]:
     jobs: list[Job] = []
-    for job_id, job in (doc.get("jobs") or {}).items():
-        base_ctx = _context(event, inputs)
+    all_jobs = doc.get("jobs") or {}
+    needs = _Needs()
+    for jid, j in all_jobs.items():
+        outs = _paths_filter_outputs(j, files, event)
+        if outs is not None:
+            needs[jid] = {"outputs": outs, "result": "success"}
+    for job_id, job in all_jobs.items():
+        base_ctx = {**_context(event, inputs), "needs": needs}
         try:
             combos = expand_matrix((job.get("strategy") or {}).get("matrix"), base_ctx)
         except (ExprError, json.JSONDecodeError, TypeError) as exc:
@@ -418,7 +521,7 @@ def _jobs_of(
             )
             combos = [{}]
         for combo in combos:
-            ctx = _context(event, inputs, combo)
+            ctx = {**_context(event, inputs, combo), "needs": needs}
             try:
                 if not evaluate_if(job.get("if"), ctx):
                     continue
@@ -440,7 +543,7 @@ def _jobs_of(
             )
             uses = job.get("uses")
             if isinstance(uses, str) and uses.startswith("./.github/workflows/"):
-                callee_path = ROOT / uses[2:]
+                callee_path = path.parent / Path(uses).name
                 callee = yaml.safe_load(callee_path.read_text("utf-8"))
                 try:
                     given = evaluate(job.get("with") or {}, ctx)
@@ -454,6 +557,7 @@ def _jobs_of(
                     _callee_inputs(callee, given),
                     f"{label} / ",
                     warnings,
+                    files,
                 )
                 jobs.extend(
                     Job(path.name, f"{job_id} / {j.job}", j.name, j.os, j.runs_on)
@@ -470,15 +574,23 @@ def _jobs_of(
     return jobs
 
 
-def expand(event: str, workflows: Path = WORKFLOWS) -> tuple[list[Job], list[str]]:
-    """Every job one ``event`` to dev starts, paths ignored."""
+def expand(
+    event: str, workflows: Path = WORKFLOWS, files: list[str] | None = None
+) -> tuple[list[Job], list[str]]:
+    """Every job one ``event`` to dev starts.
+
+    ``files`` (the changed files) applies each workflow's ``paths`` /
+    ``paths-ignore`` and dorny/paths-filter steps; ``None`` ignores paths.
+    """
     jobs: list[Job] = []
     warnings: list[str] = []
     for path in sorted(workflows.glob("*.yml")):
         doc = yaml.safe_load(path.read_text("utf-8"))
         if not isinstance(doc, dict) or not starts_on(doc, event):
             continue
-        jobs.extend(_jobs_of(path, doc, event, {}, "", warnings))
+        if not path_filter_passes(_triggers(doc)[event], files):
+            continue
+        jobs.extend(_jobs_of(path, doc, event, {}, "", warnings, files))
     return jobs, warnings
 
 
@@ -490,8 +602,20 @@ def main(argv: list[str] | None = None) -> int:
         "--summary", action="store_true", help="counts per OS and workflow only"
     )
     ap.add_argument("--workflows", type=Path, default=WORKFLOWS)
+    ap.add_argument(
+        "--changed-files",
+        type=Path,
+        help="file with one changed path per line; applies the path filters",
+    )
     args = ap.parse_args(argv)
-    jobs, warnings = expand(args.event, args.workflows)
+    files = None
+    if args.changed_files:
+        files = [
+            line.strip()
+            for line in args.changed_files.read_text("utf-8").splitlines()
+            if line.strip()
+        ]
+    jobs, warnings = expand(args.event, args.workflows, files)
     for w in warnings:
         print(f"warning: {w}", file=sys.stderr)
     if args.os:

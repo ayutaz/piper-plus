@@ -294,13 +294,25 @@ def run(workspace, runtime, executable):
     print(json.dumps(report, ensure_ascii=False))
 
 
-def summarize(reports, output):
+def summarize(reports, output, expected=RUNTIMES):
+    """Check the reports of exactly ``expected`` runtimes (all six by default).
+
+    A pull request runs only the runtimes whose files changed and passes them
+    here; a push to dev runs all six.
+    """
+    expected = list(expected)
+    require(
+        bool(expected)
+        and set(expected) <= set(RUNTIMES)
+        and len(set(expected)) == len(expected),
+        f"Invalid runtimes selection: {expected}",
+    )
     found = {}
     for path in reports.rglob("report.json"):
         report = json.loads(path.read_text(encoding="utf-8"))
         runtime = report["runtime"]
         require(
-            runtime in RUNTIMES and runtime not in found,
+            runtime in expected and runtime not in found,
             "Unexpected or duplicate runtime",
         )
         require(
@@ -335,8 +347,8 @@ def summarize(reports, output):
             )
         found[runtime] = report
     require(
-        set(found) == set(RUNTIMES),
-        f"Missing runtime evidence: {set(RUNTIMES) - set(found)}",
+        set(found) == set(expected),
+        f"Missing runtime evidence: {set(expected) - set(found)}",
     )
     write_json(
         output,
@@ -352,6 +364,10 @@ def main():
     parser.add_argument("--runtime", choices=RUNTIMES)
     parser.add_argument("--executable")
     parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--runtimes",
+        help="summarize: JSON list of the runtimes that ran (default: all six)",
+    )
     args = parser.parse_args()
     if args.mode == "prepare":
         prepare(args.workspace)
@@ -360,7 +376,8 @@ def main():
         run(args.workspace, args.runtime, args.executable)
     else:
         require(args.output is not None, "summarize needs an output")
-        summarize(args.workspace, args.output)
+        expected = json.loads(args.runtimes) if args.runtimes else RUNTIMES
+        summarize(args.workspace, args.output, expected)
 
 
 if __name__ == "__main__":

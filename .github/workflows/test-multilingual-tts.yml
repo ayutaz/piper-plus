@@ -8,7 +8,14 @@ on:
   pull_request:
     branches: [dev]
     paths:
-      - 'src/**'
+      # The C++ build inputs only (the CMake files read voices.json and the
+      # G2P data below); a push to dev runs on any `src/**` change
+      # (docs/ci/pr-vs-dev-matrix.md).
+      - 'src/cpp/**'
+      - 'src/python_run/piper_plus/voices.json'
+      - 'src/rust/piper-plus-g2p/data/**'
+      - 'src/rust/piper-plus-g2p/THIRD_PARTY_LICENSES.md'
+      - 'LICENSE.md'
       - 'test/**'
       - '.github/workflows/test-multilingual-tts.yml'
       - '.github/workflows/build-piper.yml'

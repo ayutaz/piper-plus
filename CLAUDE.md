@@ -401,11 +401,12 @@ pre-commit / pre-push gate は `.pre-commit-config.yaml` に集約 (125 hook、 
 
 ### PR と dev の CI matrix
 
-PR では macOS / Windows を matrix ごとに代表 1 構成だけ回し、全部の組み合わせは dev への push で
-回す (無料プランの macOS 同時実行は 5)。dev で落ちた組み合わせは dev-failure-notifier が Issue に
-する。workflow を足す・matrix を広げるときは [`docs/ci/pr-vs-dev-matrix.md`](docs/ci/pr-vs-dev-matrix.md)
-の書き方に従う。PR で回る macOS / Windows の job は `tests/scripts/test_pr_os_job_allowlist.py`
-の許可リストと一致しないと落ちる。
+PR では macOS / Windows を matrix ごとに代表 1 構成だけ、Linux は代表の版と変わったランタイムの
+job だけを回し、全部の組み合わせは dev への push で回す (無料プランの同時実行は全体で約 20、macOS は
+5)。dev で落ちた組み合わせは dev-failure-notifier が Issue にする。workflow を足す・matrix を広げる
+ときは [`docs/ci/pr-vs-dev-matrix.md`](docs/ci/pr-vs-dev-matrix.md) の書き方に従う。PR で回る
+macOS / Windows の job は `tests/scripts/test_pr_os_job_allowlist.py` の許可リストと、Linux の選択は
+`tests/scripts/test_pr_linux_job_selection.py` と一致しないと落ちる。
 
 ### CircleCI Linux pilot
 

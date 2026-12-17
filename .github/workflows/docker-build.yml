@@ -98,6 +98,56 @@ permissions:
   contents: read
 
 jobs:
+  # A pull request builds the images of the family it changed: the Python
+  # images (python-inference, python-train, wyoming, webui) or the C++ images
+  # (cpp-dev, cpp-inference), and both when a shared input changed. A push to
+  # dev, a tag and workflow_dispatch build every image
+  # (docs/ci/pr-vs-dev-matrix.md).
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      python: ${{ github.event_name != 'pull_request' || steps.filter.outputs.python == 'true' }}
+      cpp: ${{ github.event_name != 'pull_request' || steps.filter.outputs.cpp == 'true' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          # `*shared` adds the workflow, its scripts and tests and the files
+          # outside both families to each family (dorny flattens the lists).
+          filters: |
+            python:
+              - &shared
+                - '.github/workflows/docker-build.yml'
+                - '.github/workflows/release-docker-signatures.yml'
+                - '.github/actions/docker-inference-regression/**'
+                - 'VERSION'
+                - 'docker/*'
+                - 'docker/ollama-stack/**'
+                - 'tests/scripts/test_docker_*.py'
+                - 'tests/scripts/test_check_docker_manifest.py'
+                - 'scripts/*docker*.py'
+              - 'docker/python-inference/**'
+              - 'docker/python-train/**'
+              - 'docker/wyoming/**'
+              - 'docker/webui/**'
+              - 'src/python/**'
+              - 'pyproject.toml'
+              - 'src/python_run/requirements_webui.txt'
+              - 'src/python_run/overrides_webui.txt'
+            cpp:
+              - *shared
+              - 'docker/cpp-dev/**'
+              - 'docker/cpp-inference/**'
+              - 'Dockerfile'
+              - 'CMakeLists.txt'
+
   inference-regression:
     name: Docker inference PUA regression
     if: github.event_name == 'pull_request'
@@ -108,6 +158,8 @@ jobs:
       - uses: ./.github/actions/docker-inference-regression
 
   build-python-inference:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -490,6 +542,8 @@ jobs:
   # `-cpu` suffix on ghcr.io so consumers can pin explicitly:
   #   ghcr.io/.../python-inference:dev-cpu
   build-python-inference-cpu:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -589,6 +643,9 @@ jobs:
   # The C++ trial splits the architectures so ARM64 can build on a native
   # runner instead of spending most of its time under QEMU emulation.
   build-distroless-trials:
+    # Every docker-build run builds the four trial targets: a matrix of
+    # objects cannot drop an entry by event without moving the list into an
+    # expression, which hides the Dockerfiles from test_docker_workflow_paths.
     permissions:
       contents: read
     strategy:
@@ -651,6 +708,8 @@ jobs:
           cache-to: ${{ github.ref == 'refs/heads/dev' && matrix.target.cache_scope && format('type=gha,mode=max,scope={0},timeout=2m,ignore-error=true', matrix.target.cache_scope) || '' }}
 
   build-python-train:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -826,6 +885,8 @@ jobs:
           done
 
   build-cpp-dev:
+    needs: changes
+    if: needs.changes.outputs.cpp == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -916,6 +977,8 @@ jobs:
 
   build-cpp-inference-platform:
     name: build-cpp-inference (${{ matrix.arch }})
+    needs: changes
+    if: needs.changes.outputs.cpp == 'true'
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -1142,6 +1205,8 @@ jobs:
   # (arm64) and the docker-build job is the only path users have to a
   # working wyoming-piper-plus tag. CPU-only image, no CUDA pinning.
   build-wyoming:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1311,6 +1376,8 @@ jobs:
           if-no-files-found: error
 
   build-webui:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

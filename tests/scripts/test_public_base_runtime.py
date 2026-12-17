@@ -125,3 +125,43 @@ def test_real_pcm_wav_statistics(tmp_path):
     assert stats["peak"] == pytest.approx(1000 / 32768)
     with pytest.raises(ValueError, match="sample rate"):
         runtime.inspect_wav(wav, 16000)
+
+
+def test_summary_requires_exactly_the_selected_engines(tmp_path):
+    # A pull request runs only the runtimes whose files changed
+    # (.github/workflows/public-base-runtime.yml, docs/ci/pr-vs-dev-matrix.md).
+    output = tmp_path / "summary.json"
+    runtime.summarize(reports(tmp_path, [make_report("go")]), output, expected=["go"])
+    assert set(json.loads(output.read_text(encoding="utf-8"))["runtimes"]) == {"go"}
+
+
+def test_summary_rejects_a_missing_selected_engine(tmp_path):
+    root = reports(tmp_path, [make_report("go")])
+    with pytest.raises(ValueError, match="Missing runtime"):
+        runtime.summarize(root, tmp_path / "summary.json", expected=["go", "cpp"])
+
+
+def test_summary_rejects_an_engine_that_was_not_selected(tmp_path):
+    root = reports(tmp_path, [make_report("go"), make_report("cpp")])
+    with pytest.raises(ValueError, match="Unexpected"):
+        runtime.summarize(root, tmp_path / "summary.json", expected=["go"])
+
+
+def test_summary_rejects_an_empty_or_unknown_selection(tmp_path):
+    root = reports(tmp_path, [make_report("go")])
+    with pytest.raises(ValueError, match="runtimes"):
+        runtime.summarize(root, tmp_path / "summary.json", expected=[])
+    with pytest.raises(ValueError, match="runtimes"):
+        runtime.summarize(root, tmp_path / "summary.json", expected=["go", "java"])
+
+
+def test_cli_reads_the_selected_runtimes_as_json(tmp_path, monkeypatch):
+    root = reports(tmp_path, [make_report("go")])
+    output = tmp_path / "summary.json"
+    monkeypatch.setattr(
+        "sys.argv",
+        ["public_base_runtime.py", "summarize", "--workspace", str(root),
+         "--output", str(output), "--runtimes", '["go"]'],
+    )
+    runtime.main()
+    assert set(json.loads(output.read_text(encoding="utf-8"))["runtimes"]) == {"go"}

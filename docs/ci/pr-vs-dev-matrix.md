@@ -5,8 +5,9 @@ GitHub Actions の無料プランで同時に動く job は、全体で約 20、
 Windows 52)、動いていたのは 17 個でした。待ちが長いと、macOS の job が runner の割り当て前に
 cancel され、PR の CI が赤くなっていました。
 
-そのため、PR (pull_request event) では macOS と Windows を代表の 1 構成だけにし、全部の
-組み合わせは dev への push で回します。dev の push で回る組み合わせが失敗すると、
+そのため、PR (pull_request event) では macOS と Windows を代表の 1 構成だけにし、Linux も
+代表の版と、PR が変えたものに関係する job だけにします。全部の組み合わせは dev への push で
+回します。dev の push で回る組み合わせが失敗すると、
 [dev-failure-notifier](dev-failure-notifier.md) が `[ci-failure] <workflow 名> failed on dev`
 の Issue にまとめます。PR で見えなかった組み合わせの失敗は、マージ後にこの Issue で気づく、
 という前提です。
@@ -15,8 +16,13 @@ cancel され、PR の CI が赤くなっていました。
 
 - PR では、matrix の macOS / Windows を代表の 1 構成だけにする。代表は、プロジェクトの
   基準版 (Python は 3.13、Rust は stable) か、リリースが使う runner (C# は `macos-15`) にする。
-- Linux は、版の違いを見るための組み合わせ (Python 3.11〜3.15、Rust MSRV など) を PR でも
-  全部残す。Linux で減らすのは、cross compile のように OS をまたいで同じものを作る構成だけ。
+- 版の matrix は、PR では最小の版、基準の版 (Python は 3.13)、最新の版を残し、間の版は dev の
+  push で回す。Rust の MSRV job、Debian の bullseye (glibc の下限) と trixie も残す。
+- ランタイムごとの job を並べた workflow (benchmark、公開 base の推論、CodeQL、依存の監査、
+  Docker image) は、PR では変わったランタイムの job だけを回す。共通のファイル (workflow 自身、
+  script、fixture) が変わったときは全部回す。
+- 中身が同じ job が 2 つあるときは、PR では片方にする (`cargo check` は `clippy` が同じ build を
+  する)。数秒の検査を matrix で並べた workflow は、1 job の step にまとめる (parity-hub)。
 - OS に依存するコード (ネイティブ build、macOS の依存解決など) を持つランタイムは、PR でも
   各 OS の代表を最低 1 つ残す。例: #1263 の「macOS で韓国語 G2P が動かない」は、macOS の
   Python テストでしか見つからない。
@@ -37,9 +43,9 @@ cancel され、PR の CI が赤くなっていました。
 
 | workflow | job | PR | dev の push |
 |---|---|---|---|
-| `python-tests.yml` | `test` | Ubuntu 3.11〜3.14、macOS / Windows 3.13 | 3 OS × 3.11〜3.14 (以前は Ubuntu 3.13 だけだった) |
-| `g2p-python-ci.yml` | `test` | Ubuntu 3.11〜3.15、macOS / Windows 3.13 | 3 OS × 3.11〜3.15 |
-| `rust-tests.yml` | `python-bindings` | Ubuntu 3.11〜3.15、macOS / Windows 3.13 | 3 OS × 3.11〜3.15 |
+| `python-tests.yml` | `test` | macOS / Windows 3.13 | 3 OS × 3.11〜3.14 (以前は Ubuntu 3.13 だけだった) |
+| `g2p-python-ci.yml` | `test` | macOS / Windows 3.13 | 3 OS × 3.11〜3.15 |
+| `rust-tests.yml` | `python-bindings` | macOS / Windows 3.13 | 3 OS × 3.11〜3.15 |
 | `rust-tests.yml` | `build` (CLI) | Linux だけ (`test` が macOS / Windows を回す) | 3 target |
 | `g2p-rust-ci.yml` | `test` | Ubuntu stable / 1.88、macOS / Windows stable | 3 OS × 2 toolchain |
 | `python-license.yml` | `wheel-consumer` | Ubuntu 3.11 / 3.13、macOS / Windows 3.13 | 3 OS × 2 版 (release の workflow_call も全部) |
@@ -52,11 +58,37 @@ cancel され、PR の CI が赤くなっていました。
 | `release-shared-lib.yml` | `build-shared` ほか | Linux + macOS、リリースのファイルが変わったときだけ | Windows も足す (push を新設、paths は以前の PR と同じ) |
 | `contract-gates-extended.yml` ほか 4 つ (`dictionary-consistency` / `pua-consistency` / `swedish-lid-sync` / `zh-en-loanword-sync`) | 比較 job | Ubuntu、Windows | macOS も足す |
 
+Linux の job (PR が変えたファイルで決まる):
+
+| workflow | PR | dev の push | カバレッジの根拠 |
+|---|---|---|---|
+| `python-tests.yml` | Ubuntu 3.11 / 3.13 / 3.14 | 3.12 も足す | 最小・基準・最新の版を PR で回し、3.12 は dev の push で回す |
+| `g2p-python-ci.yml` / `rust-tests.yml` (`python-bindings`) | Ubuntu 3.11 / 3.13 / 3.15 | 3.12 / 3.14 も足す | 同上 |
+| `rust-tests.yml` | `cargo check` を回さない | 回す | `clippy` が同じ `--workspace --all-features` の build を `-D warnings` でする。`build` は `clippy` を待つ |
+| `go-ci.yml` (`docker-build`) | amd64 だけ | arm64 (QEMU) も足す | 同じ Dockerfile。arm64 は QEMU で最も遅い Go の job |
+| `_build-linux-arm64.yml` (`test-arm64-tts` から呼ぶ) | Debian bullseye / trixie | bookworm も足す (release の `dev-build-all.yml` も全部) | glibc の下限と最新を PR で見る |
+| `test-multilingual-tts.yml` / `test-japanese-tts.yml` / `test-arm64-tts.yml` | C++ の build に入るファイル (`src/cpp/**`、CMake、`voices.json`、G2P の data) が変わったとき | 以前の PR と同じ `src/**` (`test-japanese-tts` は push を新設) | ほかのランタイムのファイルは C++ の CLI に入らない |
+| `runtime-parity-deep.yml` | 6 つの dump が build するコード (`src/python_run`、`src/rust`、`src/go`、`src/csharp`、`src/cpp`、CMake、`src/wasm/openjtalk-web`)、テストと `*.md` を除く | すべての push | dump は phoneme ID を読むので、学習コードと G2P パッケージは音声を変えない。CMake の変更は以前は PR で回っていなかった |
+| `multi-runtime-rtf.yml` | 変わったランタイムの benchmark (共通ファイルなら 6 つ) | 6 つ | `aggregate` は回ったランタイムの計測だけを要求する |
+| `public-base-runtime.yml` (PR だけだった) | 変わったランタイムの推論 (共通ファイルなら 6 つ) | 6 つ (push を新設) | `summarize --runtimes` が回ったランタイムの証拠だけを要求する |
+| `codeql.yml` | 変わった言語の解析 | 変わった言語 (以前と同じ)、schedule は全部 | 以前も変わっていない言語は step を飛ばしていた。runner を取らなくなっただけ |
+| `security-audit.yml` | 依存のファイルが変わった ecosystem の監査 (共通ファイルなら全部) | 全部、schedule も全部 | `pip-audit` などは変わっていない lockfile を見ても結果が同じ |
+| `docker-build.yml` | 変わった系統の image (Python 系 / C++ 系)、共通ファイルなら両方 | 全部 | distroless の試験 build 4 つは毎回回す (下記) |
+| `parity-hub.yml` | 1 job (10 の検査を step で順に回す、失敗しても続ける) | 同じ | 検査の中身は変えていない |
+
 変えていないもの:
 
-- `test-japanese-tts.yml` (PR だけ): `build-piper.yml` の build と合成の E2E を macOS / Windows で
-  回す代表として残す。`build-all-platforms.yml` と `test-multilingual-tts.yml` の macOS /
+- `test-japanese-tts.yml` の OS: `build-piper.yml` の build と合成の E2E を macOS / Windows で
+  回す代表として残す (C++ の build に入るファイルが変わった PR で回る)。`build-all-platforms.yml` と `test-multilingual-tts.yml` の macOS /
   Windows を PR から外せるのは、この workflow と `ci.yml` の `cpp-tests` が残るため。
+- `docker-build.yml` の `build-distroless-trials`: object の一覧を event で切り替えるには一覧を
+  式の中に移す必要があり、`test_docker_workflow_paths.py` が Dockerfile を見つけられなくなるため。
+- `ci.yml` の `wasm-onnx-contract` と `release-contract`: `ci-required` が `--always-run` で毎回の
+  実行を求める。
+- `runtime-parity-deep.yml` の 6 つの dump、`cli-help-extract.yml`: ランタイムどうしを比べるので、
+  1 つのランタイムの変更でも全部が要る。
+- `kotlin-g2p-ci.yml` の 3 ABI と `bundle-size-gate.yml`: AAR と ABI の gate、ABI ごとのサイズ比較が
+  全部の ABI を要る。
 - `cpp-tests.yml` の iOS toolchain smoke、`swift-g2p-ci.yml` (macOS の 2 job)、
   `scripts-tests.yml` (macOS の bash 3.2 で hook を検査する)、`g2p-wasm-ci.yml`:
   もともと OS ごとに 1 job。
@@ -95,6 +127,12 @@ reusable workflow `_build-test-cpp.yml` は、`exclude-matrix` 入力 (JSON、�
 
 ## 検査
 
+`tests/scripts/test_pr_linux_job_selection.py` が、変更したファイルの例ごとに、PR で回る job と
+回らない job、回らない job が dev の push で回ることを検査します。変わったファイルで job を選ぶ
+workflow (`docker-build` / `security-audit` / `multi-runtime-rtf` / `public-base-runtime`) は、
+workflow を起動するすべての tracked ファイルで、少なくとも 1 つの job が選ばれることも検査します
+(filter の一覧の漏れで、起動したのに何も回らない PR を防ぐ)。
+
 `tests/scripts/test_pr_os_job_allowlist.py` が、`scripts/ci_job_matrix.py` で全 workflow を
 静的に展開し (paths は無視)、次を検査します。
 
@@ -105,11 +143,13 @@ reusable workflow `_build-test-cpp.yml` は、`exclude-matrix` 入力 (JSON、�
 - PR で回る macOS / Windows の job が、dev の push でも回る (PR だけの workflow で、減らして
   いないものを除く)。
 
-job 数は次で数えられます。
+job 数は次で数えられます。`--changed-files` (1 行 1 パス) を渡すと、workflow の paths と
+dorny/paths-filter の選択を当てはめます。
 
 ```bash
 python scripts/ci_job_matrix.py --event pull_request --summary
 python scripts/ci_job_matrix.py --event push --os macos
+python scripts/ci_job_matrix.py --changed-files changed.txt --summary
 ```
 
 全部のランタイムに触る PR 1 件あたりの job 数 (paths を無視した静的展開):
@@ -117,12 +157,21 @@ python scripts/ci_job_matrix.py --event push --os macos
 | | 合計 | Linux | macOS | Windows |
 |---|---|---|---|---|
 | PR (変更前) | 339 | 249 | 50 | 40 |
-| PR (変更後) | 289 | 248 | 22 | 19 |
+| PR (変更後) | 275 | 234 | 22 | 19 |
 | dev の push (変更前) | 246 | 182 | 34 | 30 |
-| dev の push (変更後) | 278 | 192 | 48 | 38 |
+| dev の push (変更後) | 286 | 196 | 50 | 40 |
 
 PR の macOS 22 のうち 5 は Release Shared Library で、リリースのファイルが変わった PR だけで
-回ります。それ以外の PR の macOS は 17 です。
+回ります。それ以外の PR の macOS は 17 です。この表は全部のランタイムに触る PR なので、変わった
+ファイルで選ぶ Linux の削減はほとんど出ません。
+
+実際の PR 31 件 (2026-12-17 時点の open 10 件と、直前にマージされた 21 件) の変更ファイルを
+当てはめた合計:
+
+| | 合計 | Linux | macOS | Windows |
+|---|---|---|---|---|
+| PR 31 件 (変更前) | 3216 | 2294 | 510 | 412 |
+| PR 31 件 (変更後) | 2077 | 1711 | 193 | 173 |
 
 required check への影響はありません。`ci-required` は job 単位の結果 (`needs`) を見るので、
 matrix の要素が減っても判定は変わりません。`required-gate/all-workflows` は workflow 単位で、

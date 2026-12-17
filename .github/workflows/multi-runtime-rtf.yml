@@ -98,14 +98,72 @@ permissions:
   contents: read
 
 jobs:
+  # A pull request benchmarks only the runtimes whose sources changed, and
+  # every runtime when a shared input (the harness, fixtures, baseline, model,
+  # Python lock, this workflow) changed. A push to dev, the schedule and
+  # workflow_dispatch benchmark all six (docs/ci/pr-vs-dev-matrix.md).
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      runtimes: >-
+        ${{ github.event_name == 'pull_request'
+        && steps.filter.outputs.changes
+        || '["python", "rust", "go", "csharp", "cpp", "wasm"]' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        if: github.event_name == 'pull_request'
+        id: filter
+        with:
+          # Each filter is one runtime; `*shared` adds the shared inputs to
+          # every runtime (dorny flattens the nested list).
+          filters: |
+            python:
+              - &shared
+                - 'pyproject.toml'
+                - 'uv.lock'
+                - 'VERSION'
+                - 'scripts/benchmark_runtime.py'
+                - 'scripts/install_onnxruntime_nuget.sh'
+                - 'tests/fixtures/benchmark-texts.json'
+                - 'tests/fixtures/multi-runtime-rtf-baseline.json'
+                - 'test/models/multilingual-test-medium.onnx*'
+                - '.github/workflows/multi-runtime-rtf.yml'
+              - 'src/python/**'
+              - 'src/python_run/**'
+            rust:
+              - *shared
+              - 'src/rust/**'
+            go:
+              - *shared
+              - 'src/go/**'
+            csharp:
+              - *shared
+              - 'src/csharp/**'
+            cpp:
+              - *shared
+              - 'src/cpp/**'
+              - 'CMakeLists.txt'
+              - 'cmake/**'
+            wasm:
+              - *shared
+              - 'src/wasm/**'
+
   benchmark:
     name: bench (${{ matrix.runtime }})
+    needs: select
+    if: needs.select.outputs.runtimes != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        runtime: [python, rust, go, csharp, cpp, wasm]
+        runtime: ${{ fromJSON(needs.select.outputs.runtimes) }}
     steps:
       - uses: actions/checkout@v6.1.0
 
@@ -339,7 +397,7 @@ jobs:
 
   aggregate:
     name: Aggregate & compare baseline
-    needs: benchmark
+    needs: [select, benchmark]
     runs-on: ubuntu-24.04
     if: always()
     permissions:
@@ -499,13 +557,17 @@ jobs:
           PY
 
       - name: Check required runtime measurements
+        env:
+          SELECTED_RUNTIMES: ${{ needs.select.outputs.runtimes }}
         run: |
           uv run python - <<'PY'
-          import json, pathlib, sys
+          import json, os, pathlib, sys
 
           # Python / Rust / Go / C# are required to have at least one measurement.
-          # C++ and WASM are best-effort (complex build dependencies).
-          REQUIRED = ["python", "rust", "go", "csharp"]
+          # C++ and WASM are best-effort (complex build dependencies). A pull
+          # request benchmarks only the runtimes `select` picked.
+          selected = json.loads(os.environ.get("SELECTED_RUNTIMES") or "[]")
+          REQUIRED = [r for r in ["python", "rust", "go", "csharp"] if r in selected]
           texts = ["short", "medium", "long"]
 
           art_dir = pathlib.Path("bench-artifacts")

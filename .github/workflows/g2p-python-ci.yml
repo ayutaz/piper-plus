@@ -115,8 +115,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ['3.11', '3.12', '3.13', '3.14', '3.15']
-        # A pull request runs macOS and Windows on 3.13 only; Ubuntu keeps every
-        # version. A push to dev runs every entry (docs/ci/pr-vs-dev-matrix.md).
+        # A pull request runs macOS and Windows on 3.13 only and Ubuntu on the
+        # oldest, 3.13 (coverage upload) and the newest version. A push to dev
+        # runs every entry (docs/ci/pr-vs-dev-matrix.md).
         # Off a pull request the expression yields '', which matches no entry.
         exclude:
           - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
@@ -135,6 +136,10 @@ jobs:
             python-version: '3.14'
           - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
             python-version: '3.15'
+          - os: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || '' }}
+            python-version: '3.12'
+          - os: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || '' }}
+            python-version: '3.14'
     steps:
       - uses: actions/checkout@v6.1.0
 

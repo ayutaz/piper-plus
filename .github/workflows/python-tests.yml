@@ -165,8 +165,9 @@ jobs:
         # macOS / Windows は dev の push で。 下の exclude を参照)。
         python-version: ["3.11", "3.12", "3.13", "3.14"]
         # A pull request runs macOS and Windows on 3.13 only (the version CI
-        # sets up elsewhere, e.g. ci.yml); Ubuntu keeps every version. A push
-        # to dev runs every entry, and dev-failure-notifier files an issue when
+        # sets up elsewhere, e.g. ci.yml) and Ubuntu on the oldest, 3.13 and the
+        # newest version (3.11 / 3.13 / 3.14). A push to dev runs every entry,
+        # and dev-failure-notifier files an issue when
         # one fails (docs/ci/pr-vs-dev-matrix.md). Off a pull request the
         # expression yields '', which matches no entry.
         exclude:
@@ -182,6 +183,8 @@ jobs:
             python-version: '3.12'
           - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
             python-version: '3.14'
+          - os: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || '' }}
+            python-version: '3.12'
 
     steps:
     - uses: actions/checkout@v6.1.0
