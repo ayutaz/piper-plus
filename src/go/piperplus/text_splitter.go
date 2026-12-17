@@ -49,9 +49,8 @@ func SplitSentences(text string) []string {
 // docs/spec/text-splitter-contract.toml — see the canonical Python
 // implementation in src/python_run/piper_plus/text_splitter.py::split_sentences.
 //
-// Note: Go currently recognizes all 7 sentence terminators including
-// U+FF0E (．), whereas Rust/C# omit U+FF0E (tracked as a separate parity
-// follow-up in the contract spec).
+// Note: Go recognizes all 7 sentence terminators including U+FF0E (．),
+// as do the other runtimes (Rust/C# since Issue #1093).
 func splitSentencesPlain(text string) []string {
 	if len(text) == 0 {
 		return nil

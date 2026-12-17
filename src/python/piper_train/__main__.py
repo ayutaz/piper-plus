@@ -169,6 +169,14 @@ def configure_cudnn_benchmark(args) -> None:
     torch.backends.cudnn.benchmark = not args.no_cudnn_benchmark
 
 
+def _positive_int(value: str) -> int:
+    """argparse type for options that only make sense as a positive count."""
+    number = int(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError(f"must be a positive integer, got {value}")
+    return number
+
+
 def create_parser():
     """Create the argument parser for piper_train.
 
@@ -414,12 +422,11 @@ def create_parser():
     )
     parser.add_argument(
         "--max-spec-length",
-        type=int,
-        default=700,
-        help="Maximum spectrogram length in frames (default: 700). Currently "
-        "NOT applied: the value is stored in the model hparams but is not passed "
-        "to the dataset, so no utterance is excluded by length. Use "
-        "--max-phoneme-ids to limit utterance length.",
+        type=_positive_int,
+        default=None,
+        help="Exclude utterances whose spectrogram is longer than this many "
+        "frames (read from the spec cache; at 22050 Hz and hop 256, 700 frames "
+        "is about 8.1 s). Default: no limit. The excluded count is logged.",
     )
     parser.add_argument(
         "--no-cudnn-benchmark",

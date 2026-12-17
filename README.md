@@ -326,6 +326,8 @@ npm install piper-plus onnxruntime-web
 dotnet tool install -g PiperPlus.Cli
 ```
 
+C# CLI の `--text` の `--language` は、どの言語の G2P で読むかだけを選びます。音素 ID の並びはモデルの config で決まり、`multilingual` / `bilingual` のモデルでは `--language` に関係なく学習時と同じ `BOS, PAD, (id, PAD)…, EOS` になります (`openjtalk` のモデルは従来どおり)。`--language` を省略すると、`language_id_map` に複数の言語があるモデルでは全言語を自動判定で読みます。`language_id_map` の無いモデルでは `ja` です。
+
 **Rust CLI (crates.io):**
 
 ```bash

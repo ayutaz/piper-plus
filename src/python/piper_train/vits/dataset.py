@@ -354,8 +354,9 @@ class PiperDataset(Dataset):
             )
         if num_skipped_spec > 0:
             _LOGGER.warning(
-                "Filtered %s utterance(s) exceeding max_spec_length=%s",
+                "Excluded %s utterance(s) of %s longer than max_spec_length=%s frames",
                 num_skipped_spec,
+                dataset_path,
                 max_spec_length,
             )
 

@@ -22,7 +22,7 @@ except ImportError as exc:
     ) from exc
 
 from .config import PhonemeType, PiperConfig
-from .const import BOS, EOS, PAD
+from .const import BOS, DEFAULT_SENTENCE_SILENCE, EOS, PAD
 from .inline_phonemes import (
     assemble_inline_phonemes,
     has_inline_phonemes,
@@ -1060,7 +1060,7 @@ class PiperVoice:
         length_scale: float | None = None,
         noise_scale: float | None = None,
         noise_w: float | None = None,
-        sentence_silence: float = 0.0,
+        sentence_silence: float = DEFAULT_SENTENCE_SILENCE,
         volume: float = 1.0,
         language_id: int | None = None,
         speaker_embedding: np.ndarray | None = None,
@@ -1185,7 +1185,7 @@ class PiperVoice:
         length_scale: float | None = None,
         noise_scale: float | None = None,
         noise_w: float | None = None,
-        sentence_silence: float = 0.0,
+        sentence_silence: float = DEFAULT_SENTENCE_SILENCE,
         volume: float = 1.0,
         language_id: int | None = None,
         speaker_embedding: np.ndarray | None = None,
@@ -1613,7 +1613,7 @@ class PiperVoice:
         length_scale: float | None = None,
         noise_scale: float | None = None,
         noise_w: float | None = None,
-        sentence_silence: float = 0.0,
+        sentence_silence: float = DEFAULT_SENTENCE_SILENCE,
         volume: float = 1.0,
         language_id: int | None = None,
         speaker_embedding: np.ndarray | None = None,
@@ -1640,8 +1640,9 @@ class PiperVoice:
             Speaker variation noise scale. None uses the config default.
         noise_w : float or None, optional
             Phoneme width noise scale. None uses the config default.
-        sentence_silence : float, default 0.0
-            Seconds of silence to insert between sentences.
+        sentence_silence : float, default 0.2
+            Seconds of silence appended after each sentence
+            (``piper_plus.const.DEFAULT_SENTENCE_SILENCE``).
         volume : float, default 1.0
             Volume multiplier applied to the output samples.
         language_id : int or None, optional

@@ -86,7 +86,7 @@ def test_ci_required_runs_even_when_upstream_fails(job):
 
 def test_verdict_is_fed_every_result(job):
     env = [step.get("env", {}) for step in job["steps"]]
-    assert {"NEEDS": "${{ toJSON(needs) }}"} in env
+    assert any(e.get("NEEDS") == "${{ toJSON(needs) }}" for e in env)
 
 
 ALWAYS = ["release-contract", "changes", "wasm-onnx-contract"]
@@ -152,3 +152,93 @@ def test_cli_exit_codes():
     bad = dict(ok, changes={"result": "failure"})
     assert run(ok) == 0
     assert run(bad) == 1
+
+
+# --- Issue #1100: jobs that never got a runner are counted separately ---------
+
+
+def _job(name, *, conclusion="cancelled", runner_name="", runner_id=0, steps=()):
+    return {
+        "name": name,
+        "status": "completed",
+        "conclusion": conclusion,
+        "runner_name": runner_name,
+        "runner_id": runner_id,
+        "steps": list(steps),
+    }
+
+
+def _write_jobs(tmp_path, jobs):
+    path = tmp_path / "jobs.jsonl"
+    path.write_text("\n".join(json.dumps(job) for job in jobs) + "\n", encoding="utf-8")
+    return path
+
+
+def _cli(needs, *extra):
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), "--always-run", ",".join(ALWAYS), *extra],
+        env={**os.environ, "NEEDS": json.dumps(needs)},
+        capture_output=True,
+        text=True,
+    )
+
+
+ABANDONED = {
+    "release-contract": {"result": "success"},
+    "changes": {"result": "success"},
+    "wasm-onnx-contract": {"result": "success"},
+    "csharp-build": {"result": "abandoned"},
+    "cpp-tests": {"result": "failure"},
+}
+
+
+def test_runnerless_jobs_are_counted_and_still_fail(tmp_path):
+    jobs = _write_jobs(tmp_path, [
+        _job("csharp-build (macos-15, osx-x64, true)"),
+        _job("csharp-build (ubuntu-24.04, linux-x64, false)", conclusion="success",
+             runner_name="GitHub Actions 1", runner_id=1, steps=[{"name": "x"}]),
+        _job("cpp-tests", conclusion="failure", runner_name="GitHub Actions 2",
+             runner_id=2, steps=[{"name": "Build"}]),
+    ])
+    result = _cli(ABANDONED, "--jobs-jsonl", str(jobs))
+    assert result.returncode == 1
+    assert "never got a runner: 1 job" in result.stdout
+    assert "csharp-build (macos-15, osx-x64, true)" in result.stdout
+    assert "cpp-tests" not in result.stdout.split("never got a runner", 1)[1]
+    assert "csharp-build: abandoned" in result.stderr
+
+
+def test_without_jobs_file_the_output_has_no_runner_section():
+    result = _cli(ABANDONED)
+    assert result.returncode == 1
+    assert "never got a runner" not in result.stdout
+
+
+def test_unreadable_jobs_file_is_ignored(tmp_path):
+    bad = tmp_path / "jobs.jsonl"
+    bad.write_text("{not json\n", encoding="utf-8")
+    result = _cli(ABANDONED, "--jobs-jsonl", str(bad))
+    assert result.returncode == 1
+    assert "never got a runner" not in result.stdout
+    missing = _cli(ABANDONED, "--jobs-jsonl", str(tmp_path / "absent.jsonl"))
+    assert missing.returncode == 1
+
+
+def test_runnerless_jobs_of_jobs_outside_needs_are_not_counted(tmp_path):
+    jobs = _write_jobs(tmp_path, [_job("unrelated-job")])
+    result = _cli(ABANDONED, "--jobs-jsonl", str(jobs))
+    assert "never got a runner" not in result.stdout
+
+
+def test_runner_diagnosis_does_not_change_a_pass(tmp_path):
+    ok = {name: {"result": "success"} for name in ALWAYS}
+    jobs = _write_jobs(tmp_path, [_job("changes")])
+    result = _cli(ok, "--jobs-jsonl", str(jobs))
+    assert result.returncode == 0
+
+
+def test_ci_required_reads_its_own_jobs(job):
+    run = " ".join(step.get("run", "") for step in job["steps"])
+    assert "--jobs-jsonl" in run
+    assert "/attempts/${RUN_ATTEMPT}/jobs" in run
+    assert job["permissions"] == {"contents": "read", "actions": "read"}

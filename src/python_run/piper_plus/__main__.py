@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import PiperVoice
+from .const import DEFAULT_SENTENCE_SILENCE
 from .download import ensure_voice_exists, find_voice, get_voices, print_model_notice
 from .inference_config import InferenceConfig, resolve_language_id
 
@@ -148,8 +149,8 @@ def main() -> None:
         "--sentence-silence",
         "--sentence_silence",
         type=float,
-        default=0.0,
-        help="Seconds of silence after each sentence",
+        default=DEFAULT_SENTENCE_SILENCE,
+        help=f"Seconds of silence after each sentence (default: {DEFAULT_SENTENCE_SILENCE})",
     )
     parser.add_argument(
         "--data-dir",

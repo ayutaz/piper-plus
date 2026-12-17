@@ -200,8 +200,8 @@
     },
     {
       "file": "docs/ci/dev-failure-notifier.md",
-      "line_start": 55,
-      "line_end": 59,
+      "line_start": 77,
+      "line_end": 81,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -4289,8 +4289,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 1095,
-      "line_end": 1102,
+      "line_start": 1096,
+      "line_end": 1103,
       "language_raw": "sh",
       "language": "bash",
       "category": "executable",
@@ -4302,8 +4302,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 1115,
-      "line_end": 1121,
+      "line_start": 1116,
+      "line_end": 1122,
       "language_raw": "sh",
       "language": "bash",
       "category": "executable",
@@ -4315,8 +4315,8 @@
     },
     {
       "file": "docs/guides/training/training-guide.md",
-      "line_start": 1136,
-      "line_end": 1145,
+      "line_start": 1137,
+      "line_end": 1146,
       "language_raw": "sh",
       "language": "bash",
       "category": "executable",

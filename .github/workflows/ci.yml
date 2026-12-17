@@ -456,6 +456,11 @@ jobs:
       - npm-package-tests
       - wasm-onnx-contract
     runs-on: ubuntu-24.04
+    # actions: read lets the check list this run's jobs, only to count the
+    # ones that never got a runner (Issue #1100). The verdict reads needs.
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v6.1.0
         with:
@@ -465,4 +470,13 @@ jobs:
       - name: Check all job results
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/check_ci_required.py --always-run release-contract,changes,wasm-onnx-contract
+          GH_TOKEN: ${{ github.token }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          # The job list is diagnosis only; a failed lookup leaves it empty.
+          jobs="${RUNNER_TEMP}/ci-jobs.jsonl"
+          timeout 60 gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" \
+            --jq '.jobs[]' > "${jobs}" || : > "${jobs}"
+          python3 scripts/check_ci_required.py --always-run release-contract,changes,wasm-onnx-contract \
+            --jobs-jsonl "${jobs}"
