@@ -211,16 +211,17 @@ jobs:
           dotnet-version: 10.0.x
 
       # Restored everywhere, saved on dev only (schedule / dispatch on dev):
-      # a cache saved elsewhere evicts the dev caches (Issue #1099).
+      # a cache saved elsewhere evicts the dev caches (Issue #1099). The same
+      # key as csharp-ci.yml: Stryker restores the same projects, and
+      # dotnet-stryker installs under ~/.dotnet/tools, not into this path.
       - name: Cache NuGet packages
         id: nuget-cache
         uses: actions/cache/restore@v5.1.0
         continue-on-error: true
         with:
           path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-stryker-${{ hashFiles('src/csharp/**/*.csproj') }}
+          key: ${{ runner.os }}-nuget-${{ hashFiles('src/csharp/**/packages.lock.json') }}
           restore-keys: |
-            ${{ runner.os }}-nuget-stryker-
             ${{ runner.os }}-nuget-
 
       - name: Install Stryker.NET

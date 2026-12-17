@@ -47,7 +47,8 @@ RUNTIMES: dict[str, dict] = {
             "src/csharp/PiperPlus.Cli.Tests",
         ],
         "suffixes": {".cs", ".csproj", ".runsettings"},
-        # ci.yml's csharp-build only publishes the CLI; the tests run here.
+        # The tests and the CLI publish both run here (ci.yml's csharp-build
+        # job, which only published, was folded in).
         "triggers": ["csharp-ci.yml"],
     },
     "wasm": {

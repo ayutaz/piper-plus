@@ -37,7 +37,6 @@ _SPEC.loader.exec_module(ci_job_matrix)
 PR_JOBS = {
     "macos": {
         "ci.yml::cpp-tests / C++ Release on macos-latest",
-        "ci.yml::csharp-build (macos-15, osx-arm64, false)",
         "cpp-tests.yml::iOS toolchain & PrivacyInfo smoke",
         "csharp-ci.yml::build-and-test (macos-15)",
         "g2p-python-ci.yml::test (macos-latest, 3.13)",
@@ -63,7 +62,6 @@ PR_JOBS = {
     },
     "windows": {
         "ci.yml::cpp-tests / C++ Debug on windows-2022",
-        "ci.yml::csharp-build (windows-latest, win-x64, false)",
         "contract-gates-extended.yml::contract-checks (windows-latest)",
         "csharp-ci.yml::build-and-test (windows-latest)",
         "dictionary-consistency.yml::data/dictionaries → WASM assets byte-equal (windows-latest)",
@@ -90,9 +88,6 @@ DEV_PUSH_ONLY = {
     "build-all-platforms.yml::Build Matrix (windows-latest, Windows-x64, piper-plus-cpp-windows-x64) / Build on windows-latest",
     "ci.yml::cpp-tests / C++ Debug on macos-latest",
     "ci.yml::cpp-tests / C++ Release on windows-2022",
-    "ci.yml::csharp-build (macos-15, osx-x64, true)",
-    "ci.yml::csharp-build (ubuntu-24.04, linux-arm64, true)",
-    "ci.yml::csharp-build (windows-latest, win-arm64, true)",
     "contract-gates-extended.yml::contract-checks (macos-latest)",
     "csharp-ci.yml::build-and-test (macos-latest)",
     "dictionary-consistency.yml::data/dictionaries → WASM assets byte-equal (macos-latest)",

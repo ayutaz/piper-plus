@@ -50,13 +50,11 @@ jobs:
       pull-requests: read
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
-      csharp: ${{ steps.filter.outputs.csharp }}
       cpp: ${{ steps.filter.outputs.cpp }}
       wasm: ${{ steps.filter.outputs.wasm }}
       go: ${{ steps.filter.outputs.go }}
       docker: ${{ steps.filter.outputs.docker }}
       ci-config-cpp: ${{ steps.filter.outputs.ci-config-cpp }}
-      ci-config-csharp: ${{ steps.filter.outputs.ci-config-csharp }}
       ci-config-wasm: ${{ steps.filter.outputs.ci-config-wasm }}
       zh-en-data: ${{ steps.filter.outputs.zh-en-data }}
       swedish-lid-data: ${{ steps.filter.outputs.swedish-lid-data }}
@@ -71,11 +69,6 @@ jobs:
           filters: |
             rust:
               - 'src/rust/**'
-            csharp:
-              - 'src/csharp/**'
-              # Embedded by PiperPlus.Cli / read by ChineseGoldenTests.
-              - 'src/rust/piper-plus-g2p/data/pinyin_*.json'
-              - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
             cpp:
               - 'src/cpp/**'
               - 'CMakeLists.txt'
@@ -122,13 +115,6 @@ jobs:
               - '.github/workflows/_build-test-cpp.yml'
               - '.github/workflows/cpp-tests.yml'
               - '.github/workflows/cpp-lint.yml'
-              - 'scripts/check_test_skips.py'
-              - 'docs/spec/test-skip-allowlist.toml'
-              - '.github/actions/check-test-skips/**'
-            ci-config-csharp:
-              - '.github/workflows/ci.yml'
-              - '.github/workflows/csharp-ci.yml'
-              - '.github/workflows/csharp-build-all-platforms.yml'
               - 'scripts/check_test_skips.py'
               - 'docs/spec/test-skip-allowlist.toml'
               - '.github/actions/check-test-skips/**'
@@ -214,84 +200,12 @@ jobs:
       # that same Debug build and ctest run only to collect it.
       coverage: true
 
-  # The C# tests are not copied here: csharp-ci.yml runs them on Ubuntu,
-  # Windows and macOS (both macOS images on a push to dev), and the Required
-  # Status Check Gate fails a pull request when it fails. This job checks that
-  # every RID publishes (the cross-compiled ones on a push to dev).
-  csharp-build:
-    runs-on: ${{ matrix.os }}
-    needs: [changes]
-    if: ${{ needs.changes.outputs.csharp == 'true' || needs.changes.outputs.ci-config-csharp == 'true' || needs.changes.outputs.zh-en-data == 'true' || needs.changes.outputs.swedish-lid-data == 'true' || needs.changes.outputs.g2p-golden == 'true' }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        # A pull request publishes the native RID of each OS (cross: false); a push
-        # to dev also publishes the cross-compiled RIDs. The cross entries are left
-        # out of `include` on a pull request (an `exclude` cannot remove an
-        # `include` entry); see docs/ci/pr-vs-dev-matrix.md.
-        include: >-
-          ${{ fromJSON(github.event_name == 'pull_request'
-          && '[{"os": "ubuntu-24.04", "rid": "linux-x64", "cross": false},
-          {"os": "macos-15", "rid": "osx-arm64", "cross": false},
-          {"os": "windows-latest", "rid": "win-x64", "cross": false}]'
-          || '[{"os": "ubuntu-24.04", "rid": "linux-x64", "cross": false},
-          {"os": "ubuntu-24.04", "rid": "linux-arm64", "cross": true},
-          {"os": "macos-15", "rid": "osx-arm64", "cross": false},
-          {"os": "macos-15", "rid": "osx-x64", "cross": true},
-          {"os": "windows-latest", "rid": "win-x64", "cross": false},
-          {"os": "windows-latest", "rid": "win-arm64", "cross": true}]') }}
-    steps:
-      - uses: actions/checkout@v6.1.0
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v5.4.0
-        with:
-          dotnet-version: 10.0.x
-
-      # Restore everywhere, save on dev only: a PR-scoped entry is usable by
-      # that PR alone and evicted the dev caches (Issue #1099).
-      - name: Restore NuGet packages
-        id: nuget-cache
-        uses: actions/cache/restore@v5.1.0
-        continue-on-error: true
-        with:
-          path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ matrix.rid }}-${{ hashFiles('src/csharp/**/*.csproj') }}
-          restore-keys: |
-            ${{ runner.os }}-nuget-${{ matrix.rid }}-
-            ${{ runner.os }}-nuget-
-
-      - name: Publish self-contained binary
-        shell: bash
-        run: |
-          PUBLISH_ARGS=(-c Release -r ${{ matrix.rid }} --self-contained true)
-          PUBLISH_ARGS+=(-p:PublishSingleFile=true -p:PublishTrimmed=true)
-          if [ "${{ matrix.cross }}" = "true" ]; then
-            PUBLISH_ARGS+=(-p:PublishReadyToRun=false)
-          else
-            PUBLISH_ARGS+=(-p:PublishReadyToRun=true)
-          fi
-          dotnet publish src/csharp/PiperPlus.Cli/PiperPlus.Cli.csproj "${PUBLISH_ARGS[@]}" -o publish/
-
-      - name: Save NuGet packages (dev only)
-        if: github.ref == 'refs/heads/dev' && steps.nuget-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5.1.0
-        continue-on-error: true
-        with:
-          path: ~/.nuget/packages
-          key: ${{ steps.nuget-cache.outputs.cache-primary-key }}
-
-      - name: Verify binary exists
-        run: ls -lh publish/
-        shell: bash
-
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: piper-plus-cli-${{ matrix.rid }}
-          path: publish/
-          retention-days: 7
+  # C#: csharp-ci.yml runs the tests on Ubuntu, Windows and macOS and, in the
+  # same jobs, publishes the self-contained CLI for each OS's native RID (and
+  # the cross-compiled RIDs on a push to dev). The Required Status Check Gate
+  # fails a pull request when it fails. The csharp-build job that published
+  # here repeated that checkout, .NET setup and NuGet restore on three more
+  # runners.
 
   # Small, real ORT Web graphs verify input shapes on every PR, without Rust.
   wasm-onnx-contract:
@@ -502,7 +416,6 @@ jobs:
       - release-contract
       - changes
       - cpp-tests
-      - csharp-build
       - npm-package-tests
       - wasm-onnx-contract
     runs-on: ubuntu-24.04
