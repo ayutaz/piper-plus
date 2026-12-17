@@ -7,6 +7,10 @@ plugins {
 android {
     namespace = "com.piperplus"
     compileSdk = 35
+    // Same pin as :piper-plus-g2p. Without it AGP falls back to its own
+    // default NDK (27.0.12077973 for AGP 8.7), which the CI image does not
+    // carry, so every Gradle job downloaded a second NDK (~22 s).
+    ndkVersion = "27.3.13750724"
 
     defaultConfig {
         minSdk = 24

@@ -1,0 +1,77 @@
+name: 'Android NDK (pinned)'
+description: >-
+  Point ANDROID_NDK_HOME / ANDROID_NDK_ROOT / ANDROID_NDK at one exact NDK
+  version. The GitHub ubuntu-24.04 image ships that version preinstalled under
+  $ANDROID_HOME/ndk/<version>, so the step takes no download; on an image that
+  no longer carries it, the step installs exactly that version with the
+  image's sdkmanager (licenses are already accepted on the image). It never
+  falls back to another version, and it writes no Actions cache: installing
+  NDK r26b with sdkmanager took about 13 s (2 s download, 10 s unzip), which a
+  cache restore of the same ~2 GB tree would not beat, and the entry would
+  take a large share of the 10 GB repository quota (docs/ci/actions-cache.md).
+  Every workflow that builds for Android uses this action, and
+  tests/scripts/test_android_ndk_pin.py keeps the version equal to
+  ndkVersion in android/*/build.gradle.kts.
+
+inputs:
+  version:
+    description: 'Full NDK version (Pkg.Revision), e.g. 27.3.13750724.'
+    required: true
+
+outputs:
+  ndk-path:
+    description: 'Absolute path of the NDK.'
+    value: ${{ steps.ndk.outputs.ndk-path }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Locate or install the NDK
+      id: ndk
+      shell: bash
+      env:
+        NDK_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        if ! [[ "$NDK_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error::android-ndk: '$NDK_VERSION' is not a full NDK version (e.g. 27.3.13750724)"
+          exit 1
+        fi
+        sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+        if [ -z "$sdk" ]; then
+          echo "::error::android-ndk: ANDROID_HOME is not set on this runner"
+          exit 1
+        fi
+        ndk="$sdk/ndk/$NDK_VERSION"
+        installed() {
+          [ -f "$ndk/source.properties" ] &&
+            grep -Eq "^Pkg\.Revision *= *${NDK_VERSION//./\\.}[[:space:]]*$" "$ndk/source.properties"
+        }
+        if installed; then
+          echo "Using the preinstalled NDK $NDK_VERSION ($ndk)"
+        else
+          echo "::notice::NDK $NDK_VERSION is not preinstalled on this runner image; installing it with sdkmanager"
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$sdkmanager" ] || sdkmanager="$(command -v sdkmanager || true)"
+          if [ -z "$sdkmanager" ]; then
+            echo "::error::android-ndk: no sdkmanager under $sdk/cmdline-tools/latest/bin or on PATH"
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            if "$sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null && installed; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::android-ndk: sdkmanager could not install ndk;$NDK_VERSION"
+              exit 1
+            fi
+            echo "sdkmanager failed (attempt $attempt); retrying in $((attempt * 10)) s"
+            sleep $((attempt * 10))
+          done
+        fi
+        {
+          echo "ANDROID_NDK_HOME=$ndk"
+          echo "ANDROID_NDK_ROOT=$ndk"
+          echo "ANDROID_NDK=$ndk"
+        } >> "$GITHUB_ENV"
+        echo "ndk-path=$ndk" >> "$GITHUB_OUTPUT"

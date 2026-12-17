@@ -519,7 +519,6 @@ def test_nuget_drift_in_real_file_fails(cov, monkeypatch, tmp_path, capsys, path
 _ENV_PIN = re.compile(r'(ONNXRUNTIME_VERSION:\s*")1\.20\.0(")')
 ORT_CACHE_WORKFLOWS = [
     ".github/workflows/_build-test-cpp.yml",
-    ".github/workflows/android-build.yml",
     ".github/workflows/build-piper.yml",
     ".github/workflows/cache-warm.yml",
     ".github/workflows/cpp-abi-check.yml",

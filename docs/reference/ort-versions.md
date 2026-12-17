@@ -103,7 +103,6 @@ The workspace root `pyproject.toml` (uv workspace) declares its own
 | Workflow | Variable | Used By |
 |----------|----------|---------|
 | `release-shared-lib.yml` | `env.ONNXRUNTIME_VERSION` (top-level) | iOS + Android release builds |
-| `android-build.yml` | `env.ONNXRUNTIME_VERSION` (job-level) | Android PR CI builds |
 | `release-kotlin-g2p.yml` | `env.ONNXRUNTIME_VERSION` (top-level) | Kotlin G2P AAR release |
 | `kotlin-g2p-ci.yml` | `env.ONNXRUNTIME_VERSION` (top-level) | Kotlin G2P PR CI |
 | `bundle-size-gate.yml` | `env.ONNXRUNTIME_VERSION` (top-level) | Android shared lib build for AAR size measurement |
@@ -115,9 +114,9 @@ When bumping the C++ canonical ORT version (e.g. 1.20.0 → 1.22.0):
 
 1. Update `set(ONNXRUNTIME_VERSION ...)` in `cmake/OnnxRuntime.cmake`.
 2. Update `cmake/find_onnxruntime_windows.cmake` to match.
-3. Update `env.ONNXRUNTIME_VERSION` in all 5 workflow files
-   (release-shared-lib / android-build / release-kotlin-g2p /
-   kotlin-g2p-ci / bundle-size-gate).
+3. Update `env.ONNXRUNTIME_VERSION` in all 4 workflow files
+   (release-shared-lib / release-kotlin-g2p / kotlin-g2p-ci /
+   bundle-size-gate).
 4. Update the NuGet versions in `build-piper.yml`, `_build-test-cpp.yml`
    (Linux/macOS/Windows), `cpp-abi-check.yml` and the C++ step of
    `multi-runtime-rtf.yml`, and add the new package's SHA-512 to

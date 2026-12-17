@@ -95,7 +95,7 @@ Android アプリ開発者が `implementation("io.github.ayutaz:piper-plus-g2p-a
 
 | 資産 | パス | 状態 |
 |------|------|------|
-| Android NDK ビルド CI | `.github/workflows/android-build.yml` | 3 ABI (arm64-v8a / armeabi-v7a / x86_64)、NDK 26.1、ORT 1.17.0 (調査時点。現行は 1.20.0、[ort-versions.md](ort-versions.md) 参照)、API 24 |
+| Android NDK ビルド CI | `.github/workflows/kotlin-g2p-ci.yml` (`build-native`。調査時点は `android-build.yml`) | 3 ABI (arm64-v8a / armeabi-v7a / x86_64)、NDK 26.1、ORT 1.17.0 (調査時点。現行は NDK 27.3.13750724 と ORT 1.20.0、[ort-versions.md](ort-versions.md) 参照)、API 24 |
 | ZH-EN loanword embedding | `cmake/PiperCommon.cmake:103-146` | `PIPER_PLUS_EMBEDDED_LOANWORD` flag、Android branch 対応済 |
 | Android クロスコンパイル設定 | `cmake/CompilerSettings.cmake:37-49` | NDK toolchain propagation 済 |
 | 既存 JNI パターン | `android/piper-plus/src/main/cpp/piper_plus_jni.cpp` | `JNIStringGuard` RAII、`JNI_OnLoad` キャッシュ、例外スロー |
@@ -171,7 +171,7 @@ C API のみが engine 経由を強制している。これは Kotlin AAR が C 
 
 1. **クロスランタイム整合性**: C API レベルで engine-less G2P を提供すれば、Kotlin / Dart FFI / Godot / Unity すべてが同じパスを使える (将来性)。
 2. **既存資産活用**: C++ の `piper::phonemizeText()` ロジックは `Voice` に依存するが、`languageIdMap` を内蔵データに置き換える形で再利用可能。完全な再実装は不要。
-3. **自動化**: 既存 CI (`android-build.yml`) で `libpiper_plus.so` をビルドする際に新 API もまとめてビルド。新規 CI 不要。
+3. **自動化**: 既存 CI (`kotlin-g2p-ci.yml` の `build-native`。調査時点は `android-build.yml`) で `libpiper_plus.so` をビルドする際に新 API もまとめてビルド。新規 CI 不要。
 4. **espeak-ng-free 維持**: C++ 実装は既に espeak-ng 非依存。Pure Kotlin 移植では g2p-en (英語) 相当を再実装する必要があり、ライセンス検証が複雑化する。
 5. **将来の Voice Cloning 拡張**: engine-less G2P があれば、speaker encoder (`piper_plus_speaker_encoder_*`) と組み合わせて軽量な「テキスト解析専用」用途にも展開できる。
 
@@ -575,7 +575,7 @@ JSON v1.0 / v2.0 schema の互換要件は定義する。`docs/spec/custom-dicti
 - [src/cpp/piper_plus.h](../../src/cpp/piper_plus.h) — C API ヘッダ (445 行)
 - [src/cpp/piper_plus_c_api.cpp](../../src/cpp/piper_plus_c_api.cpp) — C API 実装
 - [android/piper-plus/](../../android/) — 既存 TTS フル AAR 草案
-- [.github/workflows/android-build.yml](../../.github/workflows/android-build.yml) — Android NDK ビルド CI
+- [.github/workflows/kotlin-g2p-ci.yml](../../.github/workflows/kotlin-g2p-ci.yml) — Android NDK ビルド CI (`build-native`)
 - [docs/reference/ios-shared-lib.md](ios-shared-lib.md) — iOS shared lib 設計 (xcframework パターン参考)
 - [docs/reference/zh-en-loanword/README.md](zh-en-loanword/README.md) — クロスランタイム同期パターン
 - [docs/spec/pua-contract.toml](../spec/pua-contract.toml) — PUA codepoint 仕様

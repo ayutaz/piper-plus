@@ -153,7 +153,7 @@ Ubuntu の build と同じものだが、PR から外すと必須ゲートの wo
 |---|---|---|---|
 | `clang-tidy.yml` / `cppcheck.yml` | 回さない | 全件を検査し、report を artifact に残す (dispatch も) | 検査の step が `continue-on-error` で、結果がマージを止めない。backlog を直して失敗できるようにしたら PR に戻す |
 | `rtf-regression.yml` | 回さない | 計測と gh-pages の baseline との比較 | 警告だけ (`fail-on-alert: false`) で、baseline との比較は dev でしかしない。`fail-on-alert: true` にするときに PR に戻す |
-| `android-build.yml` | 回さない | 3 ABI と jniLibs の ZIP (push を新設、paths は以前の PR と同じに CMake と ORT の取得を足した) | `kotlin-g2p-ci.yml` の `build-native` が同じ NDK・API・ORT・CMake の設定で同じ 3 ABI を PR で build する (違いは `max-page-size` だけ) |
+| `android-build.yml` | 削除 | — | `kotlin-g2p-ci.yml` の `build-native` が同じ 3 ABI を PR と dev の push で build する。jniLibs の ZIP は同じ workflow の `package-android` が dev の push で、build-native の artifact から作る |
 | `sbom.yml` | manifest か lockfile が変わったときだけ | 全部の generator (tag では attest も) | 依存の変更は generator を壊しうるが、ソースだけの変更は壊さない |
 | `tsukuyomi-publication-ready.yml` | 削除 | — | `scripts-tests.yml` が同じ 2 つのテストを全 PR・全 OS で回す |
 
