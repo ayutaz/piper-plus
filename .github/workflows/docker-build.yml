@@ -8,14 +8,12 @@ name: Docker Build and Push
 # push to dev, a docker-v* tag and workflow_dispatch build the platforms
 # below unchanged (docs/ci/pr-vs-dev-matrix.md).
 #
-# The multi-arch images (python-inference CPU, cpp-inference, wyoming, webui)
-# build each platform on a native runner, amd64 on ubuntu-latest and arm64
-# on ubuntu-24.04-arm (free for a public repository), with no QEMU. Each
-# `build-<image>-platform` job pushes its platform by digest, and the
-# `build-<image>` job after it joins the digests into one multi-platform
-# index (.github/actions/docker-merge-platforms), tags it, signs it on a
-# release tag and mirrors it to Docker Hub. The distroless trials also build
-# each architecture natively.
+# Most published images target both linux/amd64 and linux/arm64 via QEMU
+# emulation (set up by docker/setup-qemu-action). cpp-inference and the
+# distroless trials build each platform on a native runner instead
+# (ubuntu-24.04-arm for arm64). Moving the QEMU images to native runners was
+# measured and declined (docs/ci/pr-vs-dev-matrix.md): it saves 3-5 min per
+# image, while build-python-train sets the length of a dev run.
 #
 # This workflow is the one place that builds these images on a pull request
 # or a push. The tests and the Trivy scan run on the image the job built:
@@ -31,7 +29,7 @@ name: Docker Build and Push
 # Same ghcr.io image; tags carry a `-cpu` suffix on the CPU variant so HA
 # users on Raspberry Pi can pull `:dev-cpu` and not the CUDA tag.
 #
-# cpp-dev and python-train are amd64 only (see their jobs).
+# Other images (cpp-dev, python-train) are amd64 only (see their jobs).
 
 on:
   push:
@@ -67,7 +65,6 @@ on:
       - 'scripts/resolve_docker_release_images.py'
       - '.github/workflows/release-docker-signatures.yml'
       - '.github/actions/docker-inference-regression/**'
-      - '.github/actions/docker-merge-platforms/**'
       # The Trivy scan of the images built here.
       - '.github/actions/trivy-image-scan/**'
       - '.trivyignore.yaml'
@@ -117,7 +114,6 @@ on:
       - 'scripts/resolve_docker_release_images.py'
       - '.github/workflows/release-docker-signatures.yml'
       - '.github/actions/docker-inference-regression/**'
-      - '.github/actions/docker-merge-platforms/**'
       - '.github/actions/trivy-image-scan/**'
       # trivy-container-scan.yml started on these; the scan moved here.
       - '.trivyignore.yaml'
@@ -186,7 +182,6 @@ jobs:
                 - 'tests/scripts/test_docker_*.py'
                 - 'tests/scripts/test_check_docker_manifest.py'
                 - 'scripts/*docker*.py'
-                - '.github/actions/docker-merge-platforms/**'
                 - '.github/actions/trivy-image-scan/**'
                 - '.trivyignore.yaml'
                 - 'scripts/check_trivy_sarif.py'
@@ -626,26 +621,15 @@ jobs:
   # docker/python-inference/Dockerfile.cpu. The image is tagged with a
   # `-cpu` suffix on ghcr.io so consumers can pin explicitly:
   #   ghcr.io/.../python-inference:dev-cpu
-  #
-  # Each platform builds on its native runner and is pushed by digest; the
-  # build-python-inference-cpu job joins them (see build-cpp-inference).
-  build-python-inference-cpu-platform:
-    name: build-python-inference-cpu (${{ matrix.arch }})
+  build-python-inference-cpu:
     needs: changes
     if: needs.changes.outputs.python == 'true'
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        # A pull request builds amd64 only (see the top of this file).
-        include: >-
-          ${{ fromJSON(github.event_name == 'pull_request'
-          && '[{"arch": "amd64", "platform": "linux/amd64", "runner": "ubuntu-latest"}]'
-          || '[{"arch": "amd64", "platform": "linux/amd64", "runner": "ubuntu-latest"},
-          {"arch": "arm64", "platform": "linux/arm64", "runner": "ubuntu-24.04-arm"}]') }}
+      id-token: write    # NEW: for OIDC sigstore signing
+      attestations: write  # NEW: for build provenance attestation
     timeout-minutes: 90
     steps:
       - name: Free disk space
@@ -655,12 +639,15 @@ jobs:
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
-      # Once per image, beside the build (#1207): a failure fails this
-      # platform, and build-python-inference-cpu then tags nothing.
       - name: Run Docker inference regression before publishing
-        if: github.event_name != 'pull_request' && matrix.arch == 'amd64'
+        if: github.event_name != 'pull_request'
         uses: ./.github/actions/docker-inference-regression
 
+      # A pull request builds amd64 only (see the top of this file).
+      - uses: docker/setup-qemu-action@v4.4.0
+        if: github.event_name != 'pull_request'
+        with:
+          cache-image: false
       - uses: docker/setup-buildx-action@v4.4.1
 
       - name: Log in to ghcr.io
@@ -673,9 +660,6 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # The labels each platform image carries (the revision and version
-      # scripts/resolve_docker_release_images.py checks); the tags are set
-      # by build-python-inference-cpu.
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@v6.2.0
@@ -691,92 +675,24 @@ jobs:
             type=match,pattern=docker-v(.*),group=1
             type=sha
 
-      - name: Build and push platform digest
+      - name: Build and push CPU image (multi-arch)
         id: build
         uses: docker/build-push-action@v7.4.0
         with:
           context: .
           file: ./docker/python-inference/Dockerfile.cpu
-          platforms: ${{ matrix.platform }}
+          # arm64 first so multi-arch manifest defaults to the value HA
+          # users care about. amd64 also published for Apple Silicon devs
+          # who don't want CUDA pulls. A pull request builds amd64 only.
+          platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/arm64,linux/amd64' }}
           push: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' && format('type=image,name={0}/{1}/python-inference,push-by-digest=true,name-canonical=true,push=true', env.REGISTRY, github.repository) || '' }}
           # No build cache (see build-python-inference).
           # NEW: SLSA provenance + SBOM attestation (none on a pull request,
           # which pushes nothing; see build-python-inference).
           provenance: ${{ github.event_name != 'pull_request' }}
           sbom: ${{ github.event_name != 'pull_request' }}
-
-      - name: Record platform digest
-        if: env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request'
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-        run: |
-          set -euo pipefail
-          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::Buildx returned an invalid platform digest: $DIGEST"
-            exit 1
-          fi
-          printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/python-inference-cpu-digest-${{ matrix.arch }}"
-
-      - name: Upload platform digest
-        if: env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: python-inference-cpu-digest-${{ matrix.arch }}
-          path: ${{ runner.temp }}/python-inference-cpu-digest-${{ matrix.arch }}
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 30
-
-  build-python-inference-cpu:
-    needs: build-python-inference-cpu-platform
-    if: github.event_name != 'pull_request' && needs.build-python-inference-cpu-platform.result == 'success'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-      id-token: write    # NEW: for OIDC sigstore signing
-      attestations: write  # NEW: for build provenance attestation
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v6.1.0
-      - uses: docker/setup-buildx-action@v4.4.1
-
-      - name: Log in to ghcr.io
-        if: env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request'
-        uses: docker/login-action@v4.8.0
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Extract metadata
-        if: env.PUBLISH_TO_GHCR == 'true'
-        id: meta
-        uses: docker/metadata-action@v6.2.0
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/python-inference
-          flavor: |
-            suffix=-cpu,onlatest=true
-          tags: |
-            type=ref,event=branch
-            type=semver,pattern={{version}}
-            type=match,pattern=docker-v(.*),group=1
-            type=sha
-
-      # arm64 first so the multi-arch index lists the platform HA users
-      # care about first; amd64 is also published for Apple Silicon devs
-      # who don't want CUDA pulls.
-      - name: Assemble the multi-platform index
-        if: env.PUBLISH_TO_GHCR == 'true'
-        id: manifest
-        uses: ./.github/actions/docker-merge-platforms
-        with:
-          image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/python-inference
-          artifact: python-inference-cpu
-          tags: ${{ steps.meta.outputs.tags }}
-          architectures: arm64 amd64
 
       - name: Install Cosign
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/docker-v')
@@ -788,7 +704,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/docker-v')
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
-          DIGEST: ${{ steps.manifest.outputs.digest }}
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           images=()
           for tag in ${TAGS}; do
@@ -1492,14 +1408,85 @@ jobs:
             type=match,pattern=docker-v(.*),group=1
             type=sha
 
+      - name: Download platform digests
+        if: env.PUBLISH_TO_GHCR == 'true'
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: cpp-inference-digest-*
+          path: ${{ runner.temp }}/cpp-inference-digests
+          merge-multiple: true
+
+      - name: Validate platform digests
+        if: env.PUBLISH_TO_GHCR == 'true'
+        env:
+          DIGEST_DIR: ${{ runner.temp }}/cpp-inference-digests
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/cpp-inference-sources"
+          for arch in amd64 arm64; do
+            file="$DIGEST_DIR/cpp-inference-digest-$arch"
+            if [ ! -s "$file" ]; then
+              echo "::error::Missing digest artifact for $arch"
+              exit 1
+            fi
+            digest="$(tr -d '\r\n' < "$file")"
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Malformed digest for $arch: $digest"
+              exit 1
+            fi
+            printf '%s/%s/cpp-inference@%s\n' "$REGISTRY" "$IMAGE_NAME" "$digest" >> "$RUNNER_TEMP/cpp-inference-sources"
+          done
+
       - name: Assemble canonical multi-platform index
         if: env.PUBLISH_TO_GHCR == 'true'
         id: manifest
-        uses: ./.github/actions/docker-merge-platforms
-        with:
-          image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/cpp-inference
-          artifact: cpp-inference
-          tags: ${{ steps.meta.outputs.tags }}
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/cpp-inference
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          mapfile -t sources < "$RUNNER_TEMP/cpp-inference-sources"
+          mapfile -t tags < <(printf '%s\n' "$TAGS" | sed '/^$/d')
+          if [ "${#tags[@]}" -eq 0 ]; then
+            echo "::error::Metadata produced no canonical tags"
+            exit 1
+          fi
+          tag_args=()
+          for tag in "${tags[@]}"; do
+            tag_args+=(--tag "$tag")
+          done
+          for item in amd64:0 arm64:1; do
+            IFS=: read -r index position <<< "$item"
+            source="${sources[$position]}"
+            docker buildx imagetools inspect --raw "$source" > "$RUNNER_TEMP/cpp-inference-$index.raw.json"
+            python3 scripts/check_docker_manifest.py \
+              "$RUNNER_TEMP/cpp-inference-$index.raw.json" \
+              --expected-platform "linux/$index"
+          done
+          docker buildx imagetools create \
+            --dry-run \
+            --progress plain \
+            "${sources[@]}" > "$RUNNER_TEMP/cpp-inference-index.dry-run.json"
+          python3 scripts/check_docker_manifest.py \
+            "$RUNNER_TEMP/cpp-inference-index.dry-run.json" \
+            --expected-platform linux/amd64 \
+            --expected-platform linux/arm64
+          docker buildx imagetools create \
+            --progress plain \
+            --metadata-file "$RUNNER_TEMP/cpp-inference-index.json" \
+            "${tag_args[@]}" \
+            "${sources[@]}"
+          digest="$(jq -r '."containerimage.digest" // ."containerimage.descriptor".digest // empty' "$RUNNER_TEMP/cpp-inference-index.json")"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::imagetools returned an invalid index digest: $digest"
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          docker buildx imagetools inspect --raw "$IMAGE@$digest" > "$RUNNER_TEMP/cpp-inference-index.raw.json"
+          python3 scripts/check_docker_manifest.py \
+            "$RUNNER_TEMP/cpp-inference-index.raw.json" \
+            --expected-platform linux/amd64 \
+            --expected-platform linux/arm64
 
       - name: Install Cosign
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/docker-v')
@@ -1563,26 +1550,20 @@ jobs:
   # Multi-arch is critical here: Home Assistant ships on Raspberry Pi
   # (arm64) and the docker-build job is the only path users have to a
   # working wyoming-piper-plus tag. CPU-only image, no CUDA pinning.
-  # Each platform builds on its native runner and is pushed by digest; the
-  # build-wyoming job joins them (see build-cpp-inference).
-  build-wyoming-platform:
-    name: build-wyoming (${{ matrix.arch }})
+  build-wyoming:
     needs: changes
     if: needs.changes.outputs.python == 'true'
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        # A pull request builds amd64 only (see the top of this file).
-        include: >-
-          ${{ fromJSON(github.event_name == 'pull_request'
-          && '[{"arch": "amd64", "platform": "linux/amd64", "runner": "ubuntu-latest"}]'
-          || '[{"arch": "amd64", "platform": "linux/amd64", "runner": "ubuntu-latest"},
-          {"arch": "arm64", "platform": "linux/arm64", "runner": "ubuntu-24.04-arm"}]') }}
-    timeout-minutes: 90
+      id-token: write    # NEW: for OIDC sigstore signing
+      attestations: write  # NEW: for build provenance attestation
+    # arm64 emulated build for pyopenjtalk (C++ extension compile from
+    # source) takes ~25 min per arch on QEMU; default 360-min is plenty,
+    # but we set an explicit headroom so a hung `pip install` is killed
+    # before it consumes the whole queue slot.
+    timeout-minutes: 120
     steps:
       - name: Free disk space
         run: |
@@ -1591,6 +1572,11 @@ jobs:
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
+      # A pull request builds amd64 only (see the top of this file).
+      - uses: docker/setup-qemu-action@v4.4.0
+        if: github.event_name != 'pull_request'
+        with:
+          cache-image: false
       - uses: docker/setup-buildx-action@v4.4.1
 
       - name: Log in to ghcr.io
@@ -1603,7 +1589,6 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # The labels each platform image carries; build-wyoming sets the tags.
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@v6.2.0
@@ -1615,89 +1600,25 @@ jobs:
             type=match,pattern=docker-v(.*),group=1
             type=sha
 
-      - name: Build and push platform digest
+      - name: Build and push to ghcr.io
         id: build
         uses: docker/build-push-action@v7.4.0
         with:
           context: .
           file: ./docker/wyoming/Dockerfile
           # python:3.11-slim-trixie has a native arm64 manifest; the
-          # wyoming Dockerfile builds pyopenjtalk from source in stage 1
-          # (build-essential + cmake + g++), natively on the arm64 runner.
-          platforms: ${{ matrix.platform }}
+          # wyoming Dockerfile already builds pyopenjtalk from source in
+          # stage 1 (build-essential + cmake + g++), so arm64 works
+          # without further changes. A pull request builds amd64 only.
+          platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
           push: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' && format('type=image,name={0}/{1}/wyoming,push-by-digest=true,name-canonical=true,push=true', env.REGISTRY, github.repository) || '' }}
           # No build cache (see build-python-inference).
           # NEW: SLSA provenance + SBOM attestation (none on a pull request,
           # which pushes nothing).
           provenance: ${{ github.event_name != 'pull_request' }}
           sbom: ${{ github.event_name != 'pull_request' }}
-
-      - name: Record platform digest
-        if: env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request'
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-        run: |
-          set -euo pipefail
-          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::Buildx returned an invalid platform digest: $DIGEST"
-            exit 1
-          fi
-          printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/wyoming-digest-${{ matrix.arch }}"
-
-      - name: Upload platform digest
-        if: env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: wyoming-digest-${{ matrix.arch }}
-          path: ${{ runner.temp }}/wyoming-digest-${{ matrix.arch }}
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 30
-
-  build-wyoming:
-    needs: build-wyoming-platform
-    if: github.event_name != 'pull_request' && needs.build-wyoming-platform.result == 'success'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-      id-token: write    # NEW: for OIDC sigstore signing
-      attestations: write  # NEW: for build provenance attestation
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v6.1.0
-      - uses: docker/setup-buildx-action@v4.4.1
-
-      - name: Log in to ghcr.io
-        if: env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request'
-        uses: docker/login-action@v4.8.0
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Extract metadata
-        if: env.PUBLISH_TO_GHCR == 'true'
-        id: meta
-        uses: docker/metadata-action@v6.2.0
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/wyoming
-          tags: |
-            type=ref,event=branch
-            type=semver,pattern={{version}}
-            type=match,pattern=docker-v(.*),group=1
-            type=sha
-
-      - name: Assemble canonical multi-platform index
-        if: env.PUBLISH_TO_GHCR == 'true'
-        id: manifest
-        uses: ./.github/actions/docker-merge-platforms
-        with:
-          image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/wyoming
-          artifact: wyoming
-          tags: ${{ steps.meta.outputs.tags }}
 
       - name: Install Cosign
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/docker-v')
@@ -1709,7 +1630,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/docker-v')
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
-          DIGEST: ${{ steps.manifest.outputs.digest }}
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           images=()
           for tag in ${TAGS}; do
@@ -1726,7 +1647,6 @@ jobs:
       # --- Docker Hub publish (tag push or workflow_dispatch only) ---
       # Fail-fast on missing credentials — see python-inference job above
       # for full rationale (silent-skip = baseline collapse a la PR #419).
-      # The mirror copies the index assembled above, digest for digest.
       - name: Check Docker Hub credentials
         if: startsWith(github.ref, 'refs/tags/docker-v') || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         id: dockerhub-check
@@ -1771,7 +1691,7 @@ jobs:
         timeout-minutes: 25
         env:
           SOURCE_IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/wyoming
-          SOURCE_DIGEST: ${{ steps.manifest.outputs.digest }}
+          SOURCE_DIGEST: ${{ steps.build.outputs.digest }}
           DESTINATION_TAGS: ${{ steps.meta-dockerhub.outputs.tags }}
         run: |
           set -euo pipefail
@@ -1783,7 +1703,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/docker-v')
         env:
           TAGS: ${{ steps.meta-dockerhub.outputs.tags }}
-          DIGEST: ${{ steps.manifest.outputs.digest }}
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
           for tag in ${TAGS}; do
@@ -1804,26 +1724,15 @@ jobs:
           path: docker-mirror-proof/
           if-no-files-found: error
 
-  # Pure Python + Gradio + slim-trixie: native on both architectures. Each
-  # platform builds on its native runner and is pushed by digest; the
-  # build-webui job joins them (see build-cpp-inference).
-  build-webui-platform:
-    name: build-webui (${{ matrix.arch }})
+  build-webui:
     needs: changes
     if: needs.changes.outputs.python == 'true'
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        # A pull request builds amd64 only (see the top of this file).
-        include: >-
-          ${{ fromJSON(github.event_name == 'pull_request'
-          && '[{"arch": "amd64", "platform": "linux/amd64", "runner": "ubuntu-latest"}]'
-          || '[{"arch": "amd64", "platform": "linux/amd64", "runner": "ubuntu-latest"},
-          {"arch": "arm64", "platform": "linux/arm64", "runner": "ubuntu-24.04-arm"}]') }}
+      id-token: write    # NEW: for OIDC sigstore signing
+      attestations: write  # NEW: for build provenance attestation
     timeout-minutes: 90
     steps:
       - name: Free disk space
@@ -1833,12 +1742,15 @@ jobs:
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
-      # Once per image, beside the build (#1207): a failure fails this
-      # platform, and build-webui then tags nothing.
       - name: Run Docker inference regression before publishing
-        if: github.event_name != 'pull_request' && matrix.arch == 'amd64'
+        if: github.event_name != 'pull_request'
         uses: ./.github/actions/docker-inference-regression
 
+      # A pull request builds amd64 only (see the top of this file).
+      - uses: docker/setup-qemu-action@v4.4.0
+        if: github.event_name != 'pull_request'
+        with:
+          cache-image: false
       - uses: docker/setup-buildx-action@v4.4.1
 
       - name: Log in to ghcr.io
@@ -1851,7 +1763,6 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # The labels each platform image carries; build-webui sets the tags.
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@v6.2.0
@@ -1863,27 +1774,42 @@ jobs:
             type=match,pattern=docker-v(.*),group=1
             type=sha
 
-      - name: Build and push platform digest
+      # Skipped on a pull request, which builds amd64 only: the next step
+      # builds and loads that image for the PR checks.
+      - name: Build and push to ghcr.io
         id: build
+        if: github.event_name != 'pull_request'
         uses: docker/build-push-action@v7.4.0
         with:
           context: .
           file: ./docker/webui/Dockerfile
-          platforms: ${{ matrix.platform }}
+          # Pure Python + Gradio + slim-trixie -> arm64 native available.
+          platforms: linux/amd64,linux/arm64
           push: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' }}
-          # A PR loads the image into docker for the checks below.
-          load: ${{ github.event_name == 'pull_request' }}
-          tags: ${{ github.event_name == 'pull_request' && 'piper-webui:test' || '' }}
+          tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' && format('type=image,name={0}/{1}/webui,push-by-digest=true,name-canonical=true,push=true', env.REGISTRY, github.repository) || '' }}
           # No build cache (see build-python-inference).
-          # NEW: SLSA provenance + SBOM attestation (none on a pull request,
-          # which pushes nothing).
-          provenance: ${{ github.event_name != 'pull_request' }}
-          sbom: ${{ github.event_name != 'pull_request' }}
+          # NEW: SLSA provenance + SBOM attestation
+          provenance: true
+          sbom: true
 
-      # PR only: the image was loaded into docker above. These checks moved
-      # here from webui-test.yml, which was disabled and deleted (#912).
+      # PR only: the pull request's one build of this image, amd64 only and
+      # loaded into docker (the multi-platform manifest list the step above
+      # publishes cannot be loaded). These checks moved here from
+      # webui-test.yml, which was disabled and deleted (#912).
+      - name: Load the amd64 image for the PR checks
+        if: github.event_name == 'pull_request'
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: ./docker/webui/Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: piper-webui:test
+          provenance: false
+          sbom: false
+
       - name: Container startup test
         if: github.event_name == 'pull_request'
         run: |
@@ -1943,71 +1869,6 @@ jobs:
             fi
           done
 
-      - name: Record platform digest
-        if: env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request'
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-        run: |
-          set -euo pipefail
-          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::Buildx returned an invalid platform digest: $DIGEST"
-            exit 1
-          fi
-          printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/webui-digest-${{ matrix.arch }}"
-
-      - name: Upload platform digest
-        if: env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: webui-digest-${{ matrix.arch }}
-          path: ${{ runner.temp }}/webui-digest-${{ matrix.arch }}
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 30
-
-  build-webui:
-    needs: build-webui-platform
-    if: github.event_name != 'pull_request' && needs.build-webui-platform.result == 'success'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-      id-token: write    # NEW: for OIDC sigstore signing
-      attestations: write  # NEW: for build provenance attestation
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v6.1.0
-      - uses: docker/setup-buildx-action@v4.4.1
-
-      - name: Log in to ghcr.io
-        if: env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request'
-        uses: docker/login-action@v4.8.0
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Extract metadata
-        if: env.PUBLISH_TO_GHCR == 'true'
-        id: meta
-        uses: docker/metadata-action@v6.2.0
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/webui
-          tags: |
-            type=ref,event=branch
-            type=semver,pattern={{version}}
-            type=match,pattern=docker-v(.*),group=1
-            type=sha
-
-      - name: Assemble canonical multi-platform index
-        if: env.PUBLISH_TO_GHCR == 'true'
-        id: manifest
-        uses: ./.github/actions/docker-merge-platforms
-        with:
-          image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/webui
-          artifact: webui
-          tags: ${{ steps.meta.outputs.tags }}
-
       - name: Install Cosign
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/docker-v')
         uses: sigstore/cosign-installer@v3.10.1
@@ -2018,7 +1879,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/docker-v')
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
-          DIGEST: ${{ steps.manifest.outputs.digest }}
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           images=()
           for tag in ${TAGS}; do
@@ -2035,7 +1896,6 @@ jobs:
       # --- Docker Hub publish (tag push or workflow_dispatch only) ---
       # Fail-fast on missing credentials — see python-inference job above
       # for full rationale (silent-skip = baseline collapse a la PR #419).
-      # The mirror copies the index assembled above, digest for digest.
       - name: Check Docker Hub credentials
         if: startsWith(github.ref, 'refs/tags/docker-v') || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         id: dockerhub-check
@@ -2080,7 +1940,7 @@ jobs:
         timeout-minutes: 25
         env:
           SOURCE_IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/webui
-          SOURCE_DIGEST: ${{ steps.manifest.outputs.digest }}
+          SOURCE_DIGEST: ${{ steps.build.outputs.digest }}
           DESTINATION_TAGS: ${{ steps.meta-dockerhub.outputs.tags }}
         run: |
           set -euo pipefail
@@ -2092,7 +1952,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/docker-v')
         env:
           TAGS: ${{ steps.meta-dockerhub.outputs.tags }}
-          DIGEST: ${{ steps.manifest.outputs.digest }}
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
           for tag in ${TAGS}; do

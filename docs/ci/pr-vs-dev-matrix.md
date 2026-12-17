@@ -86,7 +86,7 @@ Linux の job (PR が変えたファイルで決まる):
 | `cli-help-extract.yml` (PR と週 1 の schedule で動く) | CLI か canonical が変わったランタイムの help の取得 (sanitizer、その規則とテスト、workflow が変わったら 6 つ) | (dev の push では動かない。schedule と dispatch で 6 つ) | 各ランタイムの help は、そのランタイムの canonical (`docs/reference/cli-help/<runtime>.txt`) とだけ比べる。ランタイムどうしは比べない。`drift-check` は選ばれなかったランタイムを `NOT_RUN` とし、drift に数えない |
 | `codeql.yml` | 変わった言語の解析 | 変わった言語 (以前と同じ)、schedule は全部 | 以前も変わっていない言語は step を飛ばしていた。runner を取らなくなっただけ |
 | `security-audit.yml` | 依存のファイルが変わった ecosystem の監査 (共通ファイルなら全部) | 依存のファイルが変わったときに全部、毎日の schedule も全部 | `pip-audit` などは変わっていない lockfile を見ても結果が同じ。`trivy-docker` は全 event で Dockerfile の config scan だけを回し、image の build と scan は schedule と手動実行だけ (下記) |
-| `docker-build.yml` | 変わった系統の image (Python 系 / C++ 系)、共通ファイルなら両方。C++ のソース (`src/cpp/**` など) だけなら cpp-inference とその検査だけ。どれも amd64 だけで、push も provenance / SBOM の attestation もしない。distroless の試験 image も変わった系統だけ amd64 で build し、smoke test を回す | 全部 (C++ のソースだけの変更なら cpp-inference だけ)。arm64 も、どの image も native の `ubuntu-24.04-arm` で build し、`imagetools create` で multi-arch の index にまとめる (QEMU は使わない) | PR は Dockerfile が build できることを amd64 で見る。arm64 と attestation は dev の push と release で作る (下記) |
+| `docker-build.yml` | 変わった系統の image (Python 系 / C++ 系)、共通ファイルなら両方。C++ のソース (`src/cpp/**` など) だけなら cpp-inference とその検査だけ。どれも amd64 だけで、push も provenance / SBOM の attestation もしない。distroless の試験 image も変わった系統だけ amd64 で build し、smoke test を回す | 全部 (C++ のソースだけの変更なら cpp-inference だけ)。arm64 も (wyoming / webui / python-inference の CPU 版は QEMU、cpp-inference と distroless の試験 image は native の `ubuntu-24.04-arm`) | PR は Dockerfile が build できることを amd64 で見る。arm64 と attestation は dev の push と release で作る (下記) |
 | `parity-hub.yml` | 1 job (10 の検査を step で順に回す、失敗しても続ける) | 同じ | 検査の中身は変えていない |
 | `sync-gates.yml` | 変わった gate の step だけ (loanword / swedish / dictionary / pua / timing。`filter` step の一覧は統合前の各 workflow の paths と同じ) | 全部の gate (schedule と dispatch も) | 統合前は 5 本の workflow (15 job) だった。失敗しても後の gate を続ける。各ランタイムの PUA 表のテストは、そのランタイムの workflow (g2p-python-ci / python-tests / g2p-rust-ci / go-ci / g2p-wasm-ci) が pua.json と自分のソースで回すので、重複していた分は外した |
 
@@ -286,14 +286,19 @@ build する場所を 1 つにした (`tests/scripts/test_docker_pr_amd64_only.p
   `changes` の `cpp_inference` だけが立つので、cpp-dev や Python 系の image は build しない。dev の push
   でも、C++ のソースだけの変更なら cpp-inference だけを build して公開する (以前は dev の
   `cpp-inference:dev` が C++ のソースの変更を反映していなかった)。
-- wyoming / webui / python-inference の CPU 版の arm64 は、cpp-inference と同じ形にした。
-  `build-<image>-platform` が amd64 と arm64 をそれぞれの native runner で build して digest で push し、
-  `build-<image>` が `.github/actions/docker-merge-platforms` で index にまとめ、release の tag では署名し、
-  Docker Hub に mirror する。2026-12 の dev の push (約 80 run) では、QEMU を使っていた 3 つの job の中央値は
-  9〜11 分 (最大 18 分) で、そのうち arm64 の emulation は 1 image あたり 3〜5 分だった
-  (run 50118061839 の build log)。dev の push の所要時間は amd64 だけの `build-python-train`
-  (中央値 47 分) で決まるので、全体の時間はほとんど縮まないが、QEMU の遅さと不安定さを無くし、
-  4 つの multi-arch image の公開の流れを 1 つにそろえる。
+- wyoming / webui / python-inference の CPU 版の arm64 は、QEMU のまま残す (2026-12 に測って見送った)。
+  - dev の push の job 時間 (2026-10-16〜12-17、約 80 run、arm64 + amd64 を 1 job で build):
+    `build-python-inference-cpu` 中央値 10 分 / 最大 14 分、`build-wyoming` 11 分 / 18 分、
+    `build-webui` 9 分 / 13 分。`docker-v2.1.0` の tag の run も 4〜11 分。
+    「QEMU で 90〜120 分」という見積もりは、今の cache なしの build では起きていない。
+  - QEMU で増えているのは arm64 の `apt-get update && apt-get upgrade` (55〜197 秒) と
+    `pip install` (20〜34 秒) などの段で、1 image あたり 3〜5 分 (run 50118061839 の build log)。
+  - dev の push の長さを決めているのは amd64 だけの `build-python-train`
+    (中央値 47 分、最大 87 分)。native にしても 1 job が 3〜5 分縮むだけで、run 全体はほぼ変わらない。
+  - native にするには cpp-inference と同じく platform ごとの job と、digest をまとめる job に分け、
+    署名・Docker Hub の mirror・attestation の確認をまとめる job に移す必要がある。release を壊す
+    危険に見合わないので見送った。`build-python-train` が短くなるか、QEMU の build が不安定になったら
+    見直す。
 - `e2e-issue-426.yml` も python-inference の Dockerfile を build するが、残す。起動する
   `src/python_run/**` や fixture の変更では `docker-build.yml` は起動しない (起動させると、Python の
   ランタイムの変更のたびに Python 系の image を全部 build する)。

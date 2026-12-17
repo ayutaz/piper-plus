@@ -6,7 +6,7 @@ SBOM attestations nobody used, and the distroless trials were built again by
 two trial workflows, trivy-container-scan.yml and security-audit.yml. A pull
 request now builds linux/amd64 only and pushes nothing; a push to dev, a
 docker-v* tag and workflow_dispatch build the same platforms as before
-(docs/ci/pr-vs-dev-matrix.md), each architecture on its native runner.
+(docs/ci/pr-vs-dev-matrix.md).
 
 docker-test.yml and trivy-container-scan.yml also built cpp-inference,
 python-inference and cpp-dev again on a pull request to test and scan them.
@@ -83,73 +83,41 @@ def test_a_pull_request_builds_amd64_only_and_publishes_nothing():
         seen.add(name)
     assert {
         "build-python-inference",
-        "build-python-inference-cpu-platform",
+        "build-python-inference-cpu",
         "build-python-train",
         "build-cpp-dev",
         "build-cpp-inference-platform",
-        "build-wyoming-platform",
-        "build-webui-platform",
+        "build-wyoming",
+        "build-webui",
         "build-distroless-trials",
         "test-cpp-unit-tests",
     } <= seen
 
 
-def test_no_event_sets_up_qemu():
-    """Every arm64 image builds on the native ubuntu-24.04-arm runner.
-
-    On dev the QEMU builds of python-inference CPU, wyoming and webui spent
-    3-5 minutes each emulating arm64 apt / pip steps (run 50118061839);
-    ubuntu-24.04-arm is free for a public repository.
-    """
+def test_a_pull_request_sets_up_no_qemu():
     for name, job in docker_build()["jobs"].items():
-        for step in job["steps"]:
-            assert not step.get("uses", "").startswith(QEMU_ACTION), name
-
-
-# The per-platform jobs of the multi-arch images, and the job that joins
-# their digests into one index (.github/actions/docker-merge-platforms).
-MULTI_ARCH = {
-    "build-python-inference-cpu-platform": "build-python-inference-cpu",
-    "build-cpp-inference-platform": "build-cpp-inference",
-    "build-wyoming-platform": "build-wyoming",
-    "build-webui-platform": "build-webui",
-}
+        for entry in matrix_entries(job, "pull_request"):
+            for step in job["steps"]:
+                if step.get("uses", "").startswith(QEMU_ACTION):
+                    assert not step_runs(step, "pull_request", entry), name
 
 
 def test_a_pull_request_starts_no_arm64_runner():
     jobs = docker_build()["jobs"]
-    for name in (*MULTI_ARCH, "build-distroless-trials"):
+    for name in ("build-cpp-inference-platform", "build-distroless-trials"):
         for entry in matrix_entries(jobs[name], "pull_request"):
             assert evaluate(jobs[name]["runs-on"], "pull_request", entry) == "ubuntu-latest", name
-
-
-@pytest.mark.parametrize("platform_job,merge_job", sorted(MULTI_ARCH.items()))
-def test_a_push_builds_each_architecture_on_its_native_runner(platform_job, merge_job):
-    jobs = docker_build()["jobs"]
-    runners = {
-        entry["platform"]: evaluate(jobs[platform_job]["runs-on"], "push", entry)
-        for entry in matrix_entries(jobs[platform_job], "push")
-    }
-    assert runners == {"linux/amd64": "ubuntu-latest", "linux/arm64": "ubuntu-24.04-arm"}
-    merge = jobs[merge_job]
-    assert merge["needs"] == platform_job
-    assert merge["if"] == (
-        f"github.event_name != 'pull_request' && needs.{platform_job}.result == 'success'"
-    )
-    assert any(
-        step.get("uses") == "./.github/actions/docker-merge-platforms" for step in merge["steps"]
-    ), merge_job
 
 
 # The release platforms, unchanged by the pull request split.
 RELEASE_PLATFORMS = {
     "build-python-inference": {"linux/amd64"},
-    "build-python-inference-cpu-platform": {"linux/amd64", "linux/arm64"},
+    "build-python-inference-cpu": {"linux/arm64,linux/amd64"},
     "build-python-train": {"linux/amd64"},
     "build-cpp-dev": {"linux/amd64"},
     "build-cpp-inference-platform": {"linux/amd64", "linux/arm64"},
-    "build-wyoming-platform": {"linux/amd64", "linux/arm64"},
-    "build-webui-platform": {"linux/amd64", "linux/arm64"},
+    "build-wyoming": {"linux/amd64,linux/arm64"},
+    "build-webui": {"linux/amd64,linux/arm64"},
 }
 
 

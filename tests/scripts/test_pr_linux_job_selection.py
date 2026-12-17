@@ -116,7 +116,7 @@ CASES = {
             "parity-hub.yml::parity (cli-flag)",
             "docker-build.yml::build-cpp-dev",
             "docker-build.yml::build-python-train",
-            "docker-build.yml::build-webui (amd64)",
+            "docker-build.yml::build-webui",
         },
     },
 }

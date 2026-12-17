@@ -51,21 +51,7 @@ def test_inference_images_require_the_regression_gate():
         "./.github/actions/docker-inference-regression"
     )
 
-    # The CPU and webui images build one platform per job; the regression
-    # runs once per image, on the amd64 job, and the job that tags the index
-    # waits for both platform jobs.
-    gates = {
-        "build-python-inference": "github.event_name != 'pull_request'",
-        "build-python-inference-cpu-platform": (
-            "github.event_name != 'pull_request' && matrix.arch == 'amd64'"
-        ),
-        "build-webui-platform": (
-            "github.event_name != 'pull_request' && matrix.arch == 'amd64'"
-        ),
-    }
-    for platform_name in ("build-python-inference-cpu-platform", "build-webui-platform"):
-        assert data["jobs"][platform_name.removesuffix("-platform")]["needs"] == platform_name
-    for name, gate in gates.items():
+    for name in ["build-python-inference", "build-python-inference-cpu", "build-webui"]:
         job = data["jobs"][name]
         # The build runs beside the regression job, not after it (#1207);
         # it waits only for the seconds-long `changes` selector.
@@ -86,7 +72,9 @@ def test_inference_images_require_the_regression_gate():
             for i, step in enumerate(job["steps"])
             if step.get("uses", "").startswith("docker/build-push-action@")
         )
-        assert job["steps"][regression_index].get("if") == gate
+        assert job["steps"][regression_index].get("if") == (
+            "github.event_name != 'pull_request'"
+        )
         assert regression_index < login_index
         assert regression_index < build_index
 
