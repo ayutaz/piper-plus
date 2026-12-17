@@ -34,7 +34,10 @@ permissions:
 
 concurrency:
   group: "pages"
-  cancel-in-progress: true
+  # Every run is a dev (or default-branch) run, and each one saves the cargo
+  # cache at the end; let a running deployment finish and the newest queued
+  # one follow it (GitHub's Pages starter workflow does the same).
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -44,6 +47,7 @@ jobs:
       github.event_name != 'workflow_run' ||
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v6.1.0
@@ -449,6 +453,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: build
     steps:
       - name: Deploy to GitHub Pages

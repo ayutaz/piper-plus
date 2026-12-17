@@ -536,6 +536,35 @@ def test_cache_saves_reuse_the_restore_key_and_path():
     )
 
 
+_PUSH_ONLY = re.compile(r"github\.event_name\s*==\s*'push'")
+
+
+def test_scheduled_workflows_save_on_their_dev_schedule_too():
+    """A dev run on a schedule saves like a dev push does (docs/ci/actions-cache.md).
+
+    A save narrowed to ``github.event_name == 'push'`` skips the scheduled dev
+    run. With push paths (docs/ci/dev-push-triggers.md), a push may not come for
+    weeks, and the entry is evicted after 7 days unread; security-audit's
+    cargo-audit binary was saved this way and the daily schedule rebuilt it.
+    """
+    offenders = []
+    for path in _workflow_files():
+        data = _load(path)
+        if "schedule" not in _triggers(data):
+            continue
+        rel = path.relative_to(ROOT).as_posix()
+        for job_id, job in (data.get("jobs") or {}).items():
+            for step in (job or {}).get("steps") or []:
+                if not isinstance(step, dict) or not _uses(step, CACHE_SAVE):
+                    continue
+                if _PUSH_ONLY.search(str(step.get("if", ""))):
+                    offenders.append(f"{rel}:{job_id}: {step.get('name', step.get('uses'))}")
+    assert not offenders, (
+        "These saves run on a dev push but not on the workflow's dev schedule. "
+        "Gate them on `github.ref == 'refs/heads/dev'` alone:\n" + "\n".join(offenders)
+    )
+
+
 def test_cache_keys_are_shared_between_pr_and_dev():
     offenders = []
     for rel, job_id, _job, step in _steps():

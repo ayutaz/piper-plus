@@ -133,6 +133,7 @@ jobs:
     name: Package Android (all ABIs)
     needs: build-android
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Download all ABI artifacts
         uses: actions/download-artifact@v8.0.2

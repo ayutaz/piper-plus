@@ -44,7 +44,7 @@ env:
 
 concurrency:
   group: public-base-runtime-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 jobs:
   prepare:

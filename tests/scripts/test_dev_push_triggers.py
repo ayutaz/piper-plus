@@ -74,33 +74,6 @@ KNOWN_PUSH_GAPS = {
 # (test_push_paths_cover_the_filters_that_pick_jobs).
 FILTER_SELECTED = {"ci.yml": "changes", "codeql.yml": "filter"}
 
-# Save caches on dev but still cancel the dev run on the next push. Not
-# changed here (other owners); listed so that no new one is added.
-STILL_CANCELLING = {
-    "audio-mos-proxy.yml",
-    "csharp-ci.yml",
-    "deploy-webassembly-demo.yml",
-    "g2p-cross-platform-ci.yml",
-    "g2p-rust-ci.yml",
-    "g2p-wasm-ci.yml",
-    "go-ci.yml",
-    "kotlin-g2p-ci.yml",
-    "lint-gates.yml",
-    "pre-commit.yml",
-    "pua-consistency.yml",
-    "public-base-runtime.yml",
-    "python-doctest.yml",
-    "python-tests.yml",
-    "rust-tests.yml",
-    "sbom.yml",
-    "swift-g2p-ci.yml",
-    "test-arm64-tts.yml",
-    "test-webassembly.yml",
-    "trivy-container-scan.yml",
-    "wasm-build.yml",
-}
-
-
 def _load(path: Path) -> dict[str, Any]:
     return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 
@@ -281,12 +254,11 @@ def test_dev_runs_that_save_caches_are_not_cancelled_by_the_next_push():
         for name in saving
         if _push(docs[name]) is not None and _cancels_dev_push(docs[name])
     }
-    new = cancelling - STILL_CANCELLING
-    assert not new, (
+    assert not cancelling, (
         "These workflows save caches on dev only, but a push to dev cancels the "
         "running dev run, so a run of merges leaves the caches unsaved. Use "
         "`cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}` "
-        f"(docs/ci/dev-push-triggers.md): {sorted(new)}"
+        f"(docs/ci/dev-push-triggers.md): {sorted(cancelling)}"
     )
 
 

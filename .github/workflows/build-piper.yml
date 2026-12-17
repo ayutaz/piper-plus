@@ -37,6 +37,13 @@ on:
         required: false
         type: string
         default: 'none'
+      timeout-minutes:
+        # Measured 2-13 min (the dictionary-test build, e2e included) with
+        # warm caches; a cold ONNX Runtime / OpenJTalk build takes longer.
+        description: 'Job timeout in minutes'
+        required: false
+        type: number
+        default: 45
     outputs:
       artifact-name:
         description: 'Name of the uploaded artifact'
@@ -52,6 +59,7 @@ jobs:
   build:
     name: Build on ${{ inputs.os }}
     runs-on: ${{ inputs.os }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     env:
       # Read by scripts/check_ort_versions.py (ORT pin sync) and by
       # cache-warm.yml's matrix through test_ci_cache_write_policy.py.
