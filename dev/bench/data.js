@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797422381586,
+  "lastUpdate": 1797493937320,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -3018,6 +3018,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 225,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "20c8da618cefb6c5d9ff9317bc72c3117f81290e",
+          "message": "fix(training): pass --max-spec-length to the dataset and default it to no limit (#1275)\n\nThe option was parsed but never forwarded to PiperDataset, so no run excluded utterances by spectrogram length; it is now wired, logs the excluded count, rejects non-positive values, and defaults to None so commands without it are unchanged (#1040).",
+          "timestamp": "2026-12-17T02:29:49-05:00",
+          "tree_id": "cd14ff6149ed1e570a40a7b22461da42e8a9a0f5",
+          "url": "https://github.com/ayutaz/piper-plus/commit/20c8da618cefb6c5d9ff9317bc72c3117f81290e"
+        },
+        "date": 1797493935483,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0844,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 21.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 22.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 520.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 225.8,
             "unit": "MB"
           },
           {
