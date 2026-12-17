@@ -27,6 +27,7 @@ on:
       - 'scripts/install_onnxruntime_nuget.sh'
       - '.github/workflows/android-build.yml'
       - '.github/workflows/build-piper.yml'
+      - '.github/workflows/_build-test-cpp.yml'
       - '.github/workflows/cpp-abi-check.yml'
       - '.github/workflows/kotlin-g2p-ci.yml'
       - '.github/workflows/release-kotlin-g2p.yml'
@@ -44,7 +45,7 @@ concurrency:
 env:
   # Keep in step with android-build.yml / kotlin-g2p-ci.yml /
   # release-kotlin-g2p.yml (ONNXRUNTIME_VERSION) and the literal versions in
-  # build-piper.yml / cpp-abi-check.yml.
+  # build-piper.yml / _build-test-cpp.yml / cpp-abi-check.yml.
   ONNXRUNTIME_VERSION: "1.20.0"
 
 jobs:
@@ -79,7 +80,7 @@ jobs:
         include:
           - os: ubuntu-24.04
             rid: linux-x64
-          # build-piper.yml on macOS (Apple Silicon only).
+          # build-piper.yml and _build-test-cpp.yml on macOS (Apple Silicon only).
           - os: macos-latest
             rid: osx-arm64
     steps:

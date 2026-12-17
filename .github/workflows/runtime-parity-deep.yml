@@ -156,31 +156,17 @@ jobs:
           # its cache would also save on every ref (#1099).
           cache: false
 
-      # Restore everywhere, save on dev only: a PR-scoped entry is usable by
-      # that PR alone and evicted the dev caches (#1099).
-      - name: Restore ONNX Runtime
-        id: ort-cache
-        uses: actions/cache/restore@v5.1.0
+      # The Go runtime dlopens libonnxruntime.so at init time and refuses to
+      # start without ONNX_RUNTIME_SHARED_LIBRARY_PATH. Same shared cache
+      # entry as go-ci.yml (restore, download on a miss, save on dev only,
+      # #1099), copied to onnxruntime/ so the dump job sees the same layout.
+      - name: ONNX Runtime
+        uses: ./.github/actions/ort-cache
         with:
-          path: onnxruntime
-          key: onnxruntime-linux-x64-${{ env.ORT_VERSION }}
-
-      - name: Download ONNX Runtime
-        # The Go runtime dlopens libonnxruntime.so at init time and refuses
-        # to start without ONNX_RUNTIME_SHARED_LIBRARY_PATH. Mirror the
-        # exact download / extract steps used by go-ci.yml so the dump
-        # job sees the same library layout.
-        run: |
-          if [ ! -f onnxruntime/lib/libonnxruntime.so ]; then
-            bash scripts/install_onnxruntime_nuget.sh "${ORT_VERSION}" linux-x64 onnxruntime
-          fi
-
-      - name: Save ONNX Runtime (dev only)
-        if: github.ref == 'refs/heads/dev' && steps.ort-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5.1.0
-        with:
-          path: onnxruntime
-          key: ${{ steps.ort-cache.outputs.cache-primary-key }}
+          package: nuget
+          version: ${{ env.ORT_VERSION }}
+          platform: linux-x64
+          dest: ${{ github.workspace }}/onnxruntime
 
       - name: Build piper-plus (Go CLI)
         working-directory: src/go

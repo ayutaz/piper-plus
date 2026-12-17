@@ -66,6 +66,10 @@ elseif(NOT DEFINED ONNXRUNTIME_DIR)
     set(ONNXRUNTIME_INSTALL_SYMLINK_COMMAND)
   endif()
 
+  include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/DownloadCache.cmake)
+  piper_seed_download("${CMAKE_CURRENT_BINARY_DIR}/ort_dl/src"
+    "microsoft.ml.onnxruntime.${ONNXRUNTIME_VERSION}.nupkg")
+
   include(ExternalProject)
   ExternalProject_Add(
     onnxruntime_external
@@ -93,7 +97,33 @@ elseif(NOT DEFINED ONNXRUNTIME_DIR)
     target_link_directories(test_piper PUBLIC ${ONNXRUNTIME_DIR}/lib)
   endif()
 else()
-  # ONNXRUNTIME_DIR was pre-defined externally (e.g. Android cross-compilation)
+  # ONNXRUNTIME_DIR was pre-defined externally: Android / iOS cross builds,
+  # the ARMv7 source SDK, or the ORT that CI restores from
+  # ./.github/actions/ort-cache (build-piper.yml, _build-test-cpp.yml), so the
+  # NuGet package is not downloaded again on every build.
+  #
+  # A plain <dir>/lib + <dir>/include layout is enough: default the include
+  # directory and the library path the way the cross builds pass them, so the
+  # tests in src/cpp/tests/CMakeLists.txt (ORT_INCLUDE_DIR / ORT_LIB_DIR) look
+  # in <dir> and not in the ${CMAKE_BINARY_DIR}/ort download location.
+  if(NOT DEFINED ONNXRUNTIME_INCLUDE_DIR)
+    set(ONNXRUNTIME_INCLUDE_DIR "${ONNXRUNTIME_DIR}/include")
+  endif()
+  if(NOT DEFINED ONNXRUNTIME_LIB)
+    if(APPLE)
+      set(_piper_ort_lib "${ONNXRUNTIME_DIR}/lib/libonnxruntime.dylib")
+    else()
+      set(_piper_ort_lib "${ONNXRUNTIME_DIR}/lib/libonnxruntime.so")
+    endif()
+    if(EXISTS "${_piper_ort_lib}")
+      set(ONNXRUNTIME_LIB "${_piper_ort_lib}")
+    endif()
+    unset(_piper_ort_lib)
+  endif()
+  if(NOT EXISTS "${ONNXRUNTIME_INCLUDE_DIR}/onnxruntime_cxx_api.h")
+    message(WARNING "ONNXRUNTIME_DIR=${ONNXRUNTIME_DIR}: no onnxruntime_cxx_api.h in ${ONNXRUNTIME_INCLUDE_DIR}")
+  endif()
+  message(STATUS "ONNX Runtime (pre-defined): ${ONNXRUNTIME_DIR}")
   if(DEFINED ONNXRUNTIME_DIR)
     if(DEFINED ONNXRUNTIME_INCLUDE_DIR)
       target_include_directories(piper_common PUBLIC ${ONNXRUNTIME_INCLUDE_DIR})

@@ -2,10 +2,13 @@
 
 import argparse
 import hashlib
+import http.client
 import json
 import math
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 import wave
 from pathlib import Path
@@ -49,15 +52,61 @@ def write_json(path, data):
     )
 
 
-def download(url, path, expected):
+# Hugging Face answers bursts and short outages with these; 404 / 403 are final.
+RETRY_HTTP_CODES = frozenset({408, 429, 500, 502, 503, 504})
+DOWNLOAD_ATTEMPTS = 4
+DOWNLOAD_BACKOFF_SECONDS = 5  # waits 5, 10, 20 s between the four attempts
+
+
+def download(
+    url,
+    path,
+    expected,
+    *,
+    attempts=DOWNLOAD_ATTEMPTS,
+    backoff=DOWNLOAD_BACKOFF_SECONDS,
+    sleep=time.sleep,
+):
+    """Fetch ``url`` into ``path``; retry transient errors with exponential backoff.
+
+    A hash mismatch is not retried: the pinned revision serves fixed bytes, so
+    a mismatch means the wrong file rather than a network fault. The body goes
+    to ``<name>.part`` first, so a failed attempt never leaves ``path`` behind.
+    """
     # urllib does not consult HF tokens or netrc; fixed public resolve URLs only.
-    with (
-        urllib.request.urlopen(url, timeout=120) as response,
-        path.open("wb") as output,
-    ):
-        while block := response.read(1024 * 1024):
-            output.write(block)
-    require(digest(path) == expected, f"Downloaded hash mismatch: {path.name}")
+    partial = path.with_name(path.name + ".part")
+    for attempt in range(1, attempts + 1):
+        try:
+            with (
+                urllib.request.urlopen(url, timeout=120) as response,
+                partial.open("wb") as output,
+            ):
+                while block := response.read(1024 * 1024):
+                    output.write(block)
+            break
+        except urllib.error.HTTPError as error:
+            last_error, failure = error, f"HTTP {error.code}"
+            retry = error.code in RETRY_HTTP_CODES
+        except (OSError, http.client.HTTPException) as error:
+            # URLError, timeouts, resets and truncated bodies.
+            last_error, failure = error, f"{type(error).__name__}: {error}"
+            retry = True
+        partial.unlink(missing_ok=True)
+        if not retry or attempt == attempts:
+            raise RuntimeError(
+                f"Download failed after {attempt} attempt(s) ({failure}): {url}"
+            ) from last_error
+        delay = backoff * 2 ** (attempt - 1)
+        print(
+            f"warning: {path.name}: {failure}; retrying in {delay} s "
+            f"({attempt}/{attempts})",
+            file=sys.stderr,
+        )
+        sleep(delay)
+    if digest(partial) != expected:
+        partial.unlink()
+        raise ValueError(f"Downloaded hash mismatch: {path.name}")
+    partial.replace(path)
 
 
 def verify_files(workspace):

@@ -518,6 +518,7 @@ def test_nuget_drift_in_real_file_fails(cov, monkeypatch, tmp_path, capsys, path
 # pass to ./.github/actions/ort-cache; cache-warm.yml saves the same entries.
 _ENV_PIN = re.compile(r'(ONNXRUNTIME_VERSION:\s*")1\.20\.0(")')
 ORT_CACHE_WORKFLOWS = [
+    ".github/workflows/_build-test-cpp.yml",
     ".github/workflows/android-build.yml",
     ".github/workflows/build-piper.yml",
     ".github/workflows/cache-warm.yml",
@@ -594,15 +595,57 @@ def test_ort_cache_pattern_stays_inside_its_step(cov):
     assert "1.19.0" in found
 
 
+# The Go shared library (1.24.4, not the C++ canonical) through the same
+# cache composite; the Go group checks their version.
+ORT_CACHE_GO_WORKFLOWS = [
+    ".github/workflows/go-ci.yml",
+    ".github/workflows/runtime-parity-deep.yml",
+]
+
+
 def test_ort_cache_callers_are_targets(cov):
-    """Every real workflow that uses ort-cache is an exact-match target."""
-    assert cov.check_ort_cache_callers(cov.TARGETS) == []
+    """Every real workflow that uses ort-cache is a checked target: an
+    exact-match target, or a Go shared-library site."""
+    assert cov.check_ort_cache_callers(cov.TARGETS + cov.GO_SHARED_LIB_TARGETS) == []
     callers = {
         p.relative_to(_REPO_ROOT).as_posix()
         for p in (_REPO_ROOT / ".github/workflows").glob("*.yml")
         if cov.ORT_CACHE_USES_RE.search(p.read_text(encoding="utf-8"))
     }
-    assert callers == set(ORT_CACHE_WORKFLOWS)
+    assert callers == set(ORT_CACHE_WORKFLOWS) | set(ORT_CACHE_GO_WORKFLOWS)
+    assert {str(p) for p in cov.GO_SHARED_LIB_TARGETS} >= set(ORT_CACHE_GO_WORKFLOWS)
+    # Without the Go group the Go callers would be unchecked.
+    unchecked = cov.check_ort_cache_callers(cov.TARGETS)
+    assert sorted(line.split(":")[0] for line in unchecked) == ORT_CACHE_GO_WORKFLOWS
+
+
+@pytest.mark.parametrize("path", ORT_CACHE_GO_WORKFLOWS)
+def test_go_ort_cache_version_comes_from_the_go_pin(path):
+    text = (_REPO_ROOT / path).read_text(encoding="utf-8")
+    calls = re.findall(
+        r"actions/ort-cache[ \t]*\n(?:[ \t]+(?![ \t])(?!- )[^\n]*\n)*?[ \t]+version:[ \t]*([^\n]+)",
+        text,
+    )
+    assert calls == ["${{ env.ORT_VERSION }}"], f"{path}: {calls}"
+
+
+@pytest.mark.parametrize("site", ORT_CACHE_GO_WORKFLOWS)
+def test_go_ort_cache_literal_version_drift_fails(
+    cov, monkeypatch, tmp_path, capsys, site
+):
+    """A literal passed to ort-cache in a Go site is a pin the Go group reads."""
+    needle = "version: ${{ env.ORT_VERSION }}"
+
+    def edit(rel, text):
+        if rel != site:
+            return text
+        assert needle in text
+        return text.replace(needle, "version: '1.24.5'")
+
+    rc = _go_fixture(cov, monkeypatch, tmp_path, edit)
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "1.24.5" in out
 
 
 def test_ort_cache_caller_outside_targets_fails(cov, monkeypatch, tmp_path):
@@ -623,15 +666,16 @@ def test_ort_cache_caller_outside_targets_fails(cov, monkeypatch, tmp_path):
 def test_partial_nuget_drift_in_build_test_cpp_fails(
     cov, monkeypatch, tmp_path, capsys
 ):
-    """Only one of the ``install_onnxruntime_nuget.sh`` calls drifts."""
+    """Only the Windows NuGet package name drifts; the env pin that the
+    Linux / macOS ort-cache steps read stays at the canonical."""
     text = (_REPO_ROOT / ".github/workflows/_build-test-cpp.yml").read_text(
         encoding="utf-8"
     )
-    needle = "install_onnxruntime_nuget.sh 1.20.0 osx-x64"
+    needle = '$package = "microsoft.ml.onnxruntime.1.20.0.nupkg"'
     assert needle in text
     drifted = tmp_path / "_build-test-cpp.yml"
     drifted.write_text(
-        text.replace(needle, "install_onnxruntime_nuget.sh 1.19.0 osx-x64"),
+        text.replace(needle, '$package = "microsoft.ml.onnxruntime.1.19.0.nupkg"'),
         encoding="utf-8",
     )
     rc = _run_main_on(cov, monkeypatch, tmp_path, [drifted])

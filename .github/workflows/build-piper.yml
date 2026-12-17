@@ -123,15 +123,36 @@ jobs:
         if: runner.os == 'Windows'
         uses: ./.github/actions/setup-msvc
 
+      # googletest / fmt / spdlog / pyopenjtalk-plus (and on Windows the ORT
+      # NuGet package), fetched with retries and hash checks before CMake
+      # asks for them; CMake reads them through PIPER_DOWNLOAD_CACHE_DIR
+      # (cmake/DownloadCache.cmake) and still falls back to the network.
+      - name: Prefetch CMake dependencies
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            python scripts/prefetch_cmake_deps.py --best-effort --with-onnxruntime "$RUNNER_TEMP/cmake-deps"
+          else
+            python3 scripts/prefetch_cmake_deps.py --best-effort "$RUNNER_TEMP/cmake-deps"
+          fi
+
       # Build Piper
       - name: Build piper (Unix)
         if: runner.os != 'Windows'
+        env:
+          ORT_DIR: ${{ steps.ort-linux.outputs.dir || steps.ort-macos.outputs.dir }}
         run: |
           mkdir -p build
           cd build
 
-          # Set CMAKE flags
-          CMAKE_FLAGS=("-DCMAKE_BUILD_TYPE=${{ inputs.build-type }}")
+          # Set CMAKE flags. ONNXRUNTIME_DIR points CMake at the ORT the
+          # ort-cache step restored; without it cmake/OnnxRuntime.cmake
+          # downloads the NuGet package again on every build.
+          CMAKE_FLAGS=(
+            "-DCMAKE_BUILD_TYPE=${{ inputs.build-type }}"
+            "-DONNXRUNTIME_DIR=$ORT_DIR"
+            "-DPIPER_DOWNLOAD_CACHE_DIR=$RUNNER_TEMP/cmake-deps"
+          )
           if [ "${{ inputs.include-tests }}" = "true" ]; then
             CMAKE_FLAGS+=(-DBUILD_TESTS=ON)
           fi
@@ -189,30 +210,32 @@ jobs:
           # "Visual Studio 17 2022" generator at project(). Let CMake auto-detect
           # the installed VS generator; -A x64 still selects the x64 platform and
           # survives future runner VS bumps.
-          $cmakeFlags = @("-A", "x64", "-DCMAKE_BUILD_TYPE=${{ inputs.build-type }}")
+          $cmakeFlags = @(
+            "-A", "x64",
+            "-DCMAKE_BUILD_TYPE=${{ inputs.build-type }}",
+            "-DPIPER_DOWNLOAD_CACHE_DIR=$env:RUNNER_TEMP/cmake-deps"
+          )
           if ("${{ inputs.include-tests }}" -eq "true") {
             $cmakeFlags += "-DBUILD_TESTS=ON"
           }
 
           Write-Host "Building with flags: $($cmakeFlags -join ' ')"
 
-          # Retry cmake configuration up to 3 times with delay for rate limiting
+          # Retry cmake configuration up to 3 times with delay for rate limiting.
+          # A failing native command does not throw in pwsh, so read
+          # $LASTEXITCODE (try/catch here never retried and went on to build).
           $retryCount = 3
           for ($i = 1; $i -le $retryCount; $i++) {
-            try {
-              cmake .. @cmakeFlags
-              break
+            cmake .. @cmakeFlags
+            if ($LASTEXITCODE -eq 0) { break }
+            Write-Host "CMake configuration failed (attempt $i/$retryCount)"
+            if ($i -lt $retryCount) {
+              Write-Host "Waiting 30 seconds before retry..."
+              Start-Sleep -Seconds 30
             }
-            catch {
-              Write-Host "CMake configuration failed (attempt $i/$retryCount)"
-              if ($i -lt $retryCount) {
-                Write-Host "Waiting 30 seconds before retry..."
-                Start-Sleep -Seconds 30
-              }
-              else {
-                Write-Host "CMake configuration failed after $retryCount attempts"
-                exit 1
-              }
+            else {
+              Write-Host "CMake configuration failed after $retryCount attempts"
+              exit 1
             }
           }
 
