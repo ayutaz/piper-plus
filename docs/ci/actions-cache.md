@@ -9,6 +9,9 @@ workflow にキャッシュを足すときの書き方をまとめます (#1099)
 キャッシュを保存してよいのは、`github.ref == 'refs/heads/dev'` の run だけです。
 dev への push と、dev で動く schedule / workflow_dispatch が当たります。
 PR、tag の push、ほかのブランチでの dispatch は、復元だけをします。
+schedule で動く workflow の save を、`github.event_name == 'push'` で絞りません。dev の push に
+paths があると push が何週間も来ないことがあり、schedule の run が保存しないと entry が消えます
+(security-audit の cargo-audit。`test_scheduled_workflows_save_on_their_dev_schedule_too`)。
 
 - PR の ref (`refs/pull/N/merge`) で保存したキャッシュは、その PR でしか使えません。
   それでも 10 GB の枠を使うので、すべての PR が復元する dev のキャッシュを押し出していました。

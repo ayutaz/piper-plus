@@ -421,8 +421,9 @@ jobs:
         uses: actions/cache/restore@v5.1.0
         with:
           path: ~/.cargo/bin/cargo-audit
-          # Only protected pushes save this exact key below. PRs can restore the
-          # protected binary but never write a PR-produced executable to it.
+          # Only dev runs (push, the daily schedule, dispatch on dev) save this
+          # exact key below. PRs restore the dev binary but never write a
+          # PR-produced executable to it (docs/ci/actions-cache.md).
           key: cargo-audit-bin-${{ env.CARGO_AUDIT_VERSION }}-${{ runner.os }}-${{ runner.arch }}
       - name: Install cargo-audit on cache miss
         if: steps.cargo-audit-cache.outputs.cache-hit != 'true'
@@ -435,7 +436,6 @@ jobs:
       - name: Save cargo-audit binary cache
         if: >-
           steps.cargo-audit-cache.outputs.cache-hit != 'true' &&
-          github.event_name == 'push' &&
           github.ref == 'refs/heads/dev'
         uses: actions/cache/save@v5.1.0
         with:
