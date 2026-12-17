@@ -132,9 +132,13 @@ jobs:
       - if: ${{ !cancelled() }}
         uses: dtolnay/rust-toolchain@stable
 
+      # The release binary, checked against install-action's pinned sha256.
+      # `cargo install` built it from source in 40-60 s on every run.
       - name: Install cargo-cyclonedx
         if: ${{ !cancelled() }}
-        run: cargo install cargo-cyclonedx --version "$CARGO_CYCLONEDX_VERSION" --locked
+        uses: taiki-e/install-action@v2.91.1
+        with:
+          tool: cargo-cyclonedx@${{ env.CARGO_CYCLONEDX_VERSION }}
 
       - name: Generate Rust SBOM
         # cargo-cyclonedx writes one `<crate dir>/<package>.cdx.json` per

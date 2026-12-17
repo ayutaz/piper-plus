@@ -721,18 +721,21 @@ jobs:
       # No cargo cache: this job runs on tags and PRs only, so a dev-only
       # save never runs and no run would find an entry (Issue #1099).
 
-      # cbindgen: restore only. swift-g2p-ci saves this entry on dev pushes
-      # that touch src/rust; on a miss this installs it (~1 min).
-      - name: Restore cbindgen
-        uses: actions/cache/restore@v5.1.0
-        id: cbindgen-cache
+      # cbindgen: the QuickInstall build through cargo-binstall, as in
+      # swift-g2p-ci.yml (no macOS release binary, no install-action manifest).
+      - uses: taiki-e/install-action@v2.91.1
         with:
-          path: ~/.cargo/bin/cbindgen
-          key: cbindgen-v0.29.2-${{ runner.os }}
+          tool: cargo-binstall@1.29.0
 
       - name: Install cbindgen
-        if: steps.cbindgen-cache.outputs.cache-hit != 'true'
-        run: cargo install cbindgen --version 0.29.2 --locked
+        run: |
+          set -euo pipefail
+          if ! cargo binstall --no-confirm --disable-telemetry --only-signed \
+              --disable-strategies compile cbindgen@0.29.2; then
+            echo "::warning::No prebuilt cbindgen 0.29.2; building it from source."
+            cargo install cbindgen --version 0.29.2 --locked
+          fi
+          test "$(cbindgen --version)" = "cbindgen 0.29.2"
 
       - name: Build slice (cargo per target)
         working-directory: src/rust

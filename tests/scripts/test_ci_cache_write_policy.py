@@ -608,14 +608,6 @@ NO_DEV_PROVIDER = {
         "dev-build-all runs on dev (workflow_dispatch)"
     ),
     (
-        ".github/workflows/release-shared-lib.yml",
-        "cbindgen-",
-    ): (
-        "a build, not a download (cargo install, ~1 min on a miss); "
-        "swift-g2p-ci saves the same entry on dev pushes that touch src/rust, "
-        "and this job runs on tags and on PRs touching its paths only"
-    ),
-    (
         ".github/workflows/npm-publish.yml",
         "browser-tts-models-",
     ): (
