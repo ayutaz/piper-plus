@@ -688,9 +688,13 @@ def format_diagnostic(
             lines.append(f"- `{name}` → `{reason}`{suffix}")
         lines.append("")
     if runner_unavailable:
+        count = len(runner_unavailable)
+        plural = "workflow" if count == 1 else "workflows"
         lines.append(
-            "**Hosted runner was not acquired (cancelled before runner started)** "
-            "(still failing closed; no automatic retry):"
+            f"**Hosted runner was not acquired ({count} {plural})** "
+            "(cancelled before a runner started; still failing closed). "
+            "`rerun-runner-cancels.yml` re-runs the failed jobs once on the "
+            "first attempt; after that, re-run them by hand:"
         )
         for name in runner_unavailable:
             url = spokes[name].html_url if name in spokes else ""
@@ -807,9 +811,14 @@ def _summarise(
         text = f"All {count} workflows succeeded"
     else:
         label = "failed" if state == "failure" else "waiting"
-        text = f"{len(names)} {label}: " + ", ".join(names)
-        if runner_unavailable:
-            text += f" ({len(runner_unavailable)} runner unavailable)"
+        # The runner note goes before the names: a long name list is cut at
+        # STATUS_DESCRIPTION_MAX, and the note is what says a re-run fixes it.
+        note = (
+            f" ({len(runner_unavailable)} runner unavailable, rerun needed)"
+            if runner_unavailable
+            else ""
+        )
+        text = f"{len(names)} {label}{note}: " + ", ".join(names)
     if len(text) > STATUS_DESCRIPTION_MAX:
         text = text[: STATUS_DESCRIPTION_MAX - 3] + "..."
     return text

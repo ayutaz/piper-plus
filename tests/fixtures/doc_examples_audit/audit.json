@@ -200,8 +200,8 @@
     },
     {
       "file": "docs/ci/dev-failure-notifier.md",
-      "line_start": 55,
-      "line_end": 59,
+      "line_start": 77,
+      "line_end": 81,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
