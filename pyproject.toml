@@ -196,6 +196,22 @@ dev = [
 
 cpu = ["onnxruntime>=1.28.0", "piper-train[train]"]
 
+# CI の pre-commit (.github/workflows/pre-commit.yml) が hook 用の venv に入れる
+# 依存。.pre-commit-config.yaml の local hook (`uv run --no-sync python ...`) が
+# import するものだけを並べる。torch / pytorch-lightning / librosa は
+# checkpoint-compat-contract 用で、CI は CUDA 版を外して CPU 版の torch を入れる。
+# hook の script が新しい third-party module を import したら、ここにも足す。
+precommit = [
+    "pytest>=9.1.1,<10",
+    "pyyaml>=6.0.3",
+    "packaging",
+    "nltk>=3.10.4",
+    "inflect>=0.3.1",
+    "torch==2.11.0",
+    "pytorch-lightning>=2.6.5",
+    "librosa>=0.11.0",
+]
+
 [tool.uv]
 default-groups = ["dev", "cpu"]
 conflicts = [
