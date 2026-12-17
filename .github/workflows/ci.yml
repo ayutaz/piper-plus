@@ -86,9 +86,14 @@ on:
 env:
   NODE_VERSION: '24.x'
 
+# A push to dev is never cancelled by the next one: the caches are saved on dev
+# only (docs/ci/actions-cache.md), mostly at the end of a job, so a cancelled dev
+# run saves none. The next push waits (GitHub keeps one pending run per group,
+# so they do not pile up); pull requests still cancel superseded runs
+# (docs/ci/dev-push-triggers.md).
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 # The Python and Rust unit tests are not copied here: python-tests.yml and
 # rust-tests.yml run them on every OS and version, and the Required Status
