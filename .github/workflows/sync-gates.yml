@@ -1,0 +1,521 @@
+name: Sync Gates
+
+# Repository-data sync gates that need only Python and the checkout:
+#
+#   loanword   -- the ZH-EN loanword table and its 9 mirrors + 8 fixture
+#                 mirrors (scripts/check_loanword_consistency.py,
+#                 docs/spec/loanword-mirrors.toml), the schema v2
+#                 forward-compat fixture, and the helper's own --diff / --fix.
+#   swedish    -- the Swedish per-word LID function-word table and its mirrors
+#                 (scripts/check_swedish_lid_consistency.py,
+#                 docs/spec/swedish-lid-mirrors.toml).
+#   dictionary -- data/dictionaries/*.json and the CMU / pinyin dictionaries
+#                 against their bundled mirrors
+#                 (scripts/check_dictionary_consistency.py,
+#                 docs/spec/dictionary-mirrors.toml).
+#   pua        -- every runtime PUA table against pua.json
+#                 (docs/spec/pua-contract.toml), the phoneme fixture, and the
+#                 phoneme_id_map keys of the configs in the repo and of the
+#                 configs distributed on Hugging Face.
+#   timing     -- the phoneme timing golden fixture against the canonical
+#                 Python timing.py, and the presence of each runtime's parity
+#                 test (docs/spec/phoneme-timing-contract.toml).
+#
+# They were five workflows (zh-en-loanword-sync, swedish-lid-sync,
+# dictionary-consistency, pua-consistency, timing-parity) with 15 jobs. The
+# Required Status Check Gate fires once per finished workflow and waits for a
+# runner each time, so the workflow count is the gate's wait. Each gate's own
+# step runs only when its paths changed on a pull request (the `filter` step
+# below carries each gate's former `paths:` list). A push to dev or main, the
+# weekly schedule and workflow_dispatch run every gate
+# (docs/ci/pr-vs-dev-matrix.md). Every step runs even when an earlier gate
+# failed (`!cancelled()`), so one drift does not hide another.
+#
+# The byte-for-byte comparisons are line-ending and encoding sensitive, so
+# they also run on Windows (CRLF checkout, cp1252 default encoding, path
+# separators). macOS is POSIX with LF like Ubuntu and runs on the push to dev
+# only. Tests of each runtime's own PUA table run in that runtime's workflow
+# (g2p-python-ci, python-tests, g2p-rust-ci, go-ci, g2p-wasm-ci), which
+# trigger on pua.json and on their own sources.
+#
+# scripts/check_trigger_coverage.py checks that each filter below covers the
+# files its steps assert on, and tests/scripts/test_sync_gates_workflow.py
+# that every filter path is in both `paths:` lists here.
+
+on:
+  push:
+    branches: [dev, main]
+    paths:
+      # loanword
+      - '**/zh_en_loanword.json'
+      - '**/zh_en_loanword_matrix.json'
+      - 'scripts/check_loanword_consistency.py'
+      - 'scripts/check_loanword_forward_compat.py'
+      - 'tests/fixtures/g2p/zh_en_loanword_forward_compat.json'
+      - 'cmake/EmbedJson.cmake'
+      - 'cmake/PiperCommon.cmake'
+      - 'docs/reference/zh-en-loanword/README.md'
+      - 'docs/spec/loanword-mirrors.toml'
+      # loanword + pua
+      - 'scripts/test_sync_gates_meta.py'
+      # swedish
+      - '**/sv_function_words.json'
+      - '**/swedish_lid_matrix.json'
+      - 'scripts/check_swedish_lid_consistency.py'
+      - 'docs/spec/swedish-lid-mirrors.toml'
+      # dictionary
+      - 'data/dictionaries/**.json'
+      - 'src/wasm/openjtalk-web/assets/default_common_dict.json'
+      - 'src/wasm/openjtalk-web/assets/default_tech_dict.json'
+      - 'src/wasm/openjtalk-web/assets/additional_tech_dict.json'
+      - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
+      - 'src/wasm/g2p/data/cmudict_data.json'
+      - 'test/models/cmudict_data.json'
+      - 'src/rust/piper-plus-g2p/data/pinyin_*.json'
+      - 'src/wasm/openjtalk-web/assets/pinyin_*.json'
+      - 'src/wasm/g2p/data/pinyin_*.json'
+      - 'test/models/pinyin_*.json'
+      - 'scripts/check_dictionary_consistency.py'
+      - 'docs/spec/dictionary-mirrors.toml'
+      - 'scripts/_mirror_check.py'
+      # pua
+      - 'src/python/g2p/piper_plus_g2p/data/pua.json'
+      - 'src/python/g2p/piper_plus_g2p/encode/**'
+      - 'src/python_run/piper_plus/phonemize/token_mapper.py'
+      - 'src/rust/piper-plus-g2p/src/token_map.rs'
+      - 'src/go/phonemize/pua.go'
+      - 'src/go/phonemize/pua_test.go'
+      - 'src/wasm/g2p/src/pua-map.js'
+      - 'src/csharp/PiperPlus.Core/Mapping/OpenJTalkToPiperMapping.cs'
+      - 'src/cpp/phoneme_parser.cpp'
+      - 'src/cpp/piper.cpp'
+      - 'src/python/piper_train/update_model_config.py'
+      - 'Sources/PiperPlusG2P/PUAMap.swift'
+      - 'docs/spec/pua-contract.toml'
+      - 'scripts/check_pua_consistency.py'
+      - 'scripts/regenerate_test_fixture.py'
+      - 'scripts/check_config_phoneme_keys.py'
+      - 'tests/scripts/test_check_config_phoneme_keys.py'
+      - 'test/model_resolution_vectors.json'
+      # timing
+      - 'src/python_run/piper_plus/timing.py'
+      - 'tests/fixtures/phoneme_timing/**'
+      - 'scripts/regenerate_timing_fixture.py'
+      - 'docs/spec/phoneme-timing-contract.toml'
+      - 'src/rust/piper-core/src/timing.rs'
+      - 'src/go/piperplus/timing.go'
+      - 'src/wasm/openjtalk-web/src/timing.js'
+      - 'src/csharp/PiperPlus.Core/Inference/TimingWriter.cs'
+      - 'src/cpp/timing_helpers.hpp'
+      - 'src/cpp/timing_format.hpp'
+      - 'src/python_run/tests/test_phoneme_timing_parity.py'
+      - 'src/rust/piper-core/tests/test_phoneme_timing_parity.rs'
+      - 'src/go/piperplus/timing_parity_test.go'
+      - 'src/cpp/tests/test_phoneme_timing_parity.cpp'
+      - 'src/cpp/tests/test_timing_helpers.cpp'
+      - 'src/csharp/PiperPlus.Core.Tests/TimingWriterParityTests.cs'
+      - 'src/wasm/openjtalk-web/test/js/test-phoneme-timing-parity.js'
+      # every gate
+      - '.github/workflows/sync-gates.yml'
+  pull_request:
+    paths:
+      # loanword
+      - '**/zh_en_loanword.json'
+      - '**/zh_en_loanword_matrix.json'
+      - 'scripts/check_loanword_consistency.py'
+      - 'scripts/check_loanword_forward_compat.py'
+      - 'tests/fixtures/g2p/zh_en_loanword_forward_compat.json'
+      - 'cmake/EmbedJson.cmake'
+      - 'cmake/PiperCommon.cmake'
+      - 'docs/reference/zh-en-loanword/README.md'
+      - 'docs/spec/loanword-mirrors.toml'
+      # loanword + pua
+      - 'scripts/test_sync_gates_meta.py'
+      # swedish
+      - '**/sv_function_words.json'
+      - '**/swedish_lid_matrix.json'
+      - 'scripts/check_swedish_lid_consistency.py'
+      - 'docs/spec/swedish-lid-mirrors.toml'
+      # dictionary
+      - 'data/dictionaries/**.json'
+      - 'src/wasm/openjtalk-web/assets/default_common_dict.json'
+      - 'src/wasm/openjtalk-web/assets/default_tech_dict.json'
+      - 'src/wasm/openjtalk-web/assets/additional_tech_dict.json'
+      - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
+      - 'src/wasm/g2p/data/cmudict_data.json'
+      - 'test/models/cmudict_data.json'
+      - 'src/rust/piper-plus-g2p/data/pinyin_*.json'
+      - 'src/wasm/openjtalk-web/assets/pinyin_*.json'
+      - 'src/wasm/g2p/data/pinyin_*.json'
+      - 'test/models/pinyin_*.json'
+      - 'scripts/check_dictionary_consistency.py'
+      - 'docs/spec/dictionary-mirrors.toml'
+      - 'scripts/_mirror_check.py'
+      # pua
+      - 'src/python/g2p/piper_plus_g2p/data/pua.json'
+      - 'src/python/g2p/piper_plus_g2p/encode/**'
+      - 'src/python_run/piper_plus/phonemize/token_mapper.py'
+      - 'src/rust/piper-plus-g2p/src/token_map.rs'
+      - 'src/go/phonemize/pua.go'
+      - 'src/go/phonemize/pua_test.go'
+      - 'src/wasm/g2p/src/pua-map.js'
+      - 'src/csharp/PiperPlus.Core/Mapping/OpenJTalkToPiperMapping.cs'
+      - 'src/cpp/phoneme_parser.cpp'
+      - 'src/cpp/piper.cpp'
+      - 'src/python/piper_train/update_model_config.py'
+      - 'Sources/PiperPlusG2P/PUAMap.swift'
+      - 'docs/spec/pua-contract.toml'
+      - 'scripts/check_pua_consistency.py'
+      - 'scripts/regenerate_test_fixture.py'
+      - 'scripts/check_config_phoneme_keys.py'
+      - 'tests/scripts/test_check_config_phoneme_keys.py'
+      - 'test/model_resolution_vectors.json'
+      # timing
+      - 'src/python_run/piper_plus/timing.py'
+      - 'tests/fixtures/phoneme_timing/**'
+      - 'scripts/regenerate_timing_fixture.py'
+      - 'docs/spec/phoneme-timing-contract.toml'
+      - 'src/rust/piper-core/src/timing.rs'
+      - 'src/go/piperplus/timing.go'
+      - 'src/wasm/openjtalk-web/src/timing.js'
+      - 'src/csharp/PiperPlus.Core/Inference/TimingWriter.cs'
+      - 'src/cpp/timing_helpers.hpp'
+      - 'src/cpp/timing_format.hpp'
+      - 'src/python_run/tests/test_phoneme_timing_parity.py'
+      - 'src/rust/piper-core/tests/test_phoneme_timing_parity.rs'
+      - 'src/go/piperplus/timing_parity_test.go'
+      - 'src/cpp/tests/test_phoneme_timing_parity.cpp'
+      - 'src/cpp/tests/test_timing_helpers.cpp'
+      - 'src/csharp/PiperPlus.Core.Tests/TimingWriterParityTests.cs'
+      - 'src/wasm/openjtalk-web/test/js/test-phoneme-timing-parity.js'
+      # every gate
+      - '.github/workflows/sync-gates.yml'
+  schedule:
+    # Weekly: catch a stale *distributed* (Hugging Face) config -- e.g. the
+    # v1.12.0 ɔɪ/œ̃/ɐ̃ multi-codepoint leak that broke C++ inference on
+    # Windows. Pull-request gates cannot see it because the config lives on
+    # Hugging Face, not in the repo.
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    name: Sync gates (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # dorny/paths-filter lists a pull request's files through the API.
+      pull-requests: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        # A pull request runs Ubuntu and Windows; macOS runs on the push to
+        # dev only (docs/ci/pr-vs-dev-matrix.md). Off a pull request the
+        # expression yields '', which matches no entry.
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+    defaults:
+      run:
+        # windows-latest ships Git Bash; the steps below use bash syntax.
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6.1.0
+
+      # Each filter is one gate's former `paths:` list. Only a pull request
+      # filters; every other event runs every gate.
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          filters: |
+            loanword:
+              - '**/zh_en_loanword.json'
+              - '**/zh_en_loanword_matrix.json'
+              - 'scripts/check_loanword_consistency.py'
+              - 'scripts/check_loanword_forward_compat.py'
+              - 'tests/fixtures/g2p/zh_en_loanword_forward_compat.json'
+              - 'cmake/EmbedJson.cmake'
+              - 'cmake/PiperCommon.cmake'
+              - 'scripts/test_sync_gates_meta.py'
+              - 'docs/reference/zh-en-loanword/README.md'
+              - 'docs/spec/loanword-mirrors.toml'
+              - '.github/workflows/sync-gates.yml'
+            swedish:
+              - '**/sv_function_words.json'
+              - '**/swedish_lid_matrix.json'
+              - 'scripts/check_swedish_lid_consistency.py'
+              - 'docs/spec/swedish-lid-mirrors.toml'
+              - '.github/workflows/sync-gates.yml'
+            dictionary:
+              - 'data/dictionaries/**.json'
+              - 'src/wasm/openjtalk-web/assets/default_common_dict.json'
+              - 'src/wasm/openjtalk-web/assets/default_tech_dict.json'
+              - 'src/wasm/openjtalk-web/assets/additional_tech_dict.json'
+              - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
+              - 'src/wasm/g2p/data/cmudict_data.json'
+              - 'test/models/cmudict_data.json'
+              - 'src/rust/piper-plus-g2p/data/pinyin_*.json'
+              - 'src/wasm/openjtalk-web/assets/pinyin_*.json'
+              - 'src/wasm/g2p/data/pinyin_*.json'
+              - 'test/models/pinyin_*.json'
+              - 'scripts/check_dictionary_consistency.py'
+              - 'docs/spec/dictionary-mirrors.toml'
+              - 'scripts/_mirror_check.py'
+              - '.github/workflows/sync-gates.yml'
+            pua:
+              - 'src/python/g2p/piper_plus_g2p/data/pua.json'
+              - 'src/python/g2p/piper_plus_g2p/encode/**'
+              - 'src/python_run/piper_plus/phonemize/token_mapper.py'
+              - 'src/rust/piper-plus-g2p/src/token_map.rs'
+              - 'src/go/phonemize/pua.go'
+              - 'src/go/phonemize/pua_test.go'
+              - 'src/wasm/g2p/src/pua-map.js'
+              - 'src/csharp/PiperPlus.Core/Mapping/OpenJTalkToPiperMapping.cs'
+              - 'src/cpp/phoneme_parser.cpp'
+              - 'src/cpp/piper.cpp'
+              - 'src/python/piper_train/update_model_config.py'
+              - 'Sources/PiperPlusG2P/PUAMap.swift'
+              - 'docs/spec/pua-contract.toml'
+              - 'scripts/check_pua_consistency.py'
+              - 'scripts/regenerate_test_fixture.py'
+              - 'scripts/test_sync_gates_meta.py'
+              - 'scripts/check_config_phoneme_keys.py'
+              - 'tests/scripts/test_check_config_phoneme_keys.py'
+              - 'test/model_resolution_vectors.json'
+              - '.github/workflows/sync-gates.yml'
+            timing:
+              - 'src/python_run/piper_plus/timing.py'
+              - 'tests/fixtures/phoneme_timing/**'
+              - 'scripts/regenerate_timing_fixture.py'
+              - 'docs/spec/phoneme-timing-contract.toml'
+              - 'src/rust/piper-core/src/timing.rs'
+              - 'src/go/piperplus/timing.go'
+              - 'src/wasm/openjtalk-web/src/timing.js'
+              - 'src/csharp/PiperPlus.Core/Inference/TimingWriter.cs'
+              - 'src/cpp/timing_helpers.hpp'
+              - 'src/cpp/timing_format.hpp'
+              - 'src/cpp/piper.cpp'
+              # The per-runtime parity tests the presence step below stops
+              # anyone deleting; a deletion must run that step.
+              - 'src/python_run/tests/test_phoneme_timing_parity.py'
+              - 'src/rust/piper-core/tests/test_phoneme_timing_parity.rs'
+              - 'src/go/piperplus/timing_parity_test.go'
+              - 'src/cpp/tests/test_phoneme_timing_parity.cpp'
+              - 'src/cpp/tests/test_timing_helpers.cpp'
+              - 'src/csharp/PiperPlus.Core.Tests/TimingWriterParityTests.cs'
+              - 'src/wasm/openjtalk-web/test/js/test-phoneme-timing-parity.js'
+              - '.github/workflows/sync-gates.yml'
+
+      - uses: actions/setup-python@v6.3.0
+        with:
+          python-version: '3.13'
+
+      # ------------------------------------------------------------------
+      # ZH-EN loanword (every OS)
+      # ------------------------------------------------------------------
+      - name: "loanword: schema validation (Python source)"
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.filter.outputs.loanword == 'true') }}
+        run: python scripts/check_loanword_consistency.py --schema-only
+
+      - name: "loanword: copies match the Python source byte for byte"
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.filter.outputs.loanword == 'true') }}
+        run: python scripts/check_loanword_consistency.py
+
+      # `--diff` and `--fix` must be no-ops on a clean tree. A failure
+      # restores the tree so the gates after it still see the checkout.
+      - name: "loanword: --diff and --fix are no-ops on a clean tree"
+        if: ${{ !cancelled() && runner.os == 'Linux' && (github.event_name != 'pull_request' || steps.filter.outputs.loanword == 'true') }}
+        run: |
+          # Status lines like "Source: <hash>" and "OK ..." are allowed; only
+          # actual unified-diff content (---/+++/@@ lines) signals drift.
+          out=$(python scripts/check_loanword_consistency.py --diff)
+          if echo "$out" | grep -qE '^(---|\+\+\+|@@)'; then
+            echo "::error::--diff emitted unified-diff content on a clean tree"
+            echo "$out"
+            exit 1
+          fi
+          python scripts/check_loanword_consistency.py --fix
+          if ! git diff --quiet; then
+            echo "::error::--fix changed the working tree on a clean checkout"
+            git --no-pager diff
+            git checkout -- .
+            exit 1
+          fi
+
+      # ------------------------------------------------------------------
+      # Swedish LID (every OS)
+      # ------------------------------------------------------------------
+      - name: "swedish: schema validation (Python source)"
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.filter.outputs.swedish == 'true') }}
+        run: python scripts/check_swedish_lid_consistency.py --schema-only
+
+      - name: "swedish: copies match the Python source byte for byte"
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.filter.outputs.swedish == 'true') }}
+        run: python scripts/check_swedish_lid_consistency.py
+
+      - name: "swedish: --diff and --fix are no-ops on a clean tree"
+        if: ${{ !cancelled() && runner.os == 'Linux' && (github.event_name != 'pull_request' || steps.filter.outputs.swedish == 'true') }}
+        run: |
+          # Status lines like "Group <hash>" and "OK ..." are allowed; only
+          # actual unified-diff content (---/+++/@@ lines) signals drift.
+          out=$(python scripts/check_swedish_lid_consistency.py --diff)
+          if echo "$out" | grep -qE '^(---|\+\+\+|@@)'; then
+            echo "::error::--diff emitted unified-diff content on a clean tree"
+            echo "$out"
+            exit 1
+          fi
+          python scripts/check_swedish_lid_consistency.py --fix
+          if ! git diff --quiet; then
+            echo "::error::--fix changed the working tree on a clean checkout"
+            git --no-pager diff
+            git checkout -- .
+            exit 1
+          fi
+
+      # Drift one mirror, assert the gate fails, then assert --fix restores
+      # byte-identity. Without this a regression in the gate could let drift
+      # slip through unnoticed.
+      - name: "swedish: gate fails on intentional drift, --fix repairs it"
+        if: ${{ !cancelled() && runner.os == 'Linux' && (github.event_name != 'pull_request' || steps.filter.outputs.swedish == 'true') }}
+        run: |
+          mirror="src/go/phonemize/data/sv_function_words.json"
+          printf '\n' >> "$mirror"
+          if python scripts/check_swedish_lid_consistency.py; then
+            echo "::error::gate passed despite drifted mirror $mirror"
+            git checkout -- "$mirror"
+            exit 1
+          fi
+          python scripts/check_swedish_lid_consistency.py --fix
+          if ! git diff --quiet; then
+            echo "::error::--fix failed to restore byte-identity"
+            git --no-pager diff
+            git checkout -- .
+            exit 1
+          fi
+          python scripts/check_swedish_lid_consistency.py
+
+      # ------------------------------------------------------------------
+      # Dictionary mirrors (every OS)
+      # ------------------------------------------------------------------
+      - name: "dictionary: data/dictionaries and the CMU / pinyin mirrors are byte-equal"
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.filter.outputs.dictionary == 'true') }}
+        run: python scripts/check_dictionary_consistency.py
+
+      - name: "dictionary: --fix is a no-op on a clean tree"
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.filter.outputs.dictionary == 'true') }}
+        run: |
+          python scripts/check_dictionary_consistency.py --fix
+          if ! git diff --quiet; then
+            echo "::error::--fix changed the working tree on a clean checkout"
+            git --no-pager diff
+            git checkout -- .
+            exit 1
+          fi
+
+      # ------------------------------------------------------------------
+      # PUA (every OS for the table comparison)
+      # ------------------------------------------------------------------
+      - name: "pua: every runtime PUA table matches pua.json"
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.filter.outputs.pua == 'true') }}
+        run: python scripts/check_pua_consistency.py --verbose --check-version
+
+      - name: "pua: phoneme_test_cases.json is in sync with pua.json"
+        if: ${{ !cancelled() && runner.os == 'Linux' && (github.event_name != 'pull_request' || steps.filter.outputs.pua == 'true') }}
+        run: python scripts/regenerate_test_fixture.py --check
+
+      # Every git-tracked JSON with a phoneme_id_map, checked with the C++
+      # reader's rule (one codepoint, or the contract's 3 raw alias keys).
+      - name: "pua: configs in the repo load in the C++ reader"
+        if: ${{ !cancelled() && runner.os == 'Linux' && (github.event_name != 'pull_request' || steps.filter.outputs.pua == 'true') }}
+        run: python scripts/check_config_phoneme_keys.py --repo
+
+      # The distributed configs live on Hugging Face and never appear in a
+      # diff (the v1.12.0 ɔɪ/œ̃/ɐ̃ leak broke C++ inference on Windows). Each
+      # catalog config is fetched at its pinned revision; a fetch failure
+      # fails (the script retries).
+      - name: "pua: configs distributed on Hugging Face load in the C++ reader"
+        if: ${{ !cancelled() && runner.os == 'Linux' && (github.event_name != 'pull_request' || steps.filter.outputs.pua == 'true') }}
+        timeout-minutes: 5
+        run: python scripts/check_config_phoneme_keys.py --distributed
+
+      # ------------------------------------------------------------------
+      # Gate meta-test (loanword + PUA + the contract gates it also covers)
+      # ------------------------------------------------------------------
+      # Drift a canonical file and a mirror, then assert each gate exits
+      # non-zero. Without this, a regression in a gate (e.g. a regex that no
+      # longer matches a runtime table) could let drift slip through.
+      - name: "meta: gates fail on intentional drift"
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.filter.outputs.loanword == 'true' || steps.filter.outputs.pua == 'true') }}
+        run: |
+          python scripts/test_sync_gates_meta.py
+          if ! git diff --quiet; then
+            echo "::error::the meta-test left the working tree dirty (restore failed)"
+            git --no-pager diff
+            git checkout -- .
+            exit 1
+          fi
+
+      # ------------------------------------------------------------------
+      # Phoneme timing (Ubuntu)
+      # ------------------------------------------------------------------
+      # If you remove a per-runtime parity test, this step fails -- that is
+      # intentional; replace the test before deleting it.
+      - name: "timing: each runtime ships a parity test"
+        if: ${{ !cancelled() && runner.os == 'Linux' && (github.event_name != 'pull_request' || steps.filter.outputs.timing == 'true') }}
+        run: |
+          set -e
+          missing=0
+          check() {
+            if [ ! -f "$1" ]; then
+              echo "::error::missing per-runtime parity test: $1"
+              missing=1
+            else
+              echo "  ok: $1"
+            fi
+          }
+          check src/python_run/tests/test_phoneme_timing_parity.py
+          check src/rust/piper-core/tests/test_phoneme_timing_parity.rs
+          check src/go/piperplus/timing_parity_test.go
+          check src/cpp/tests/test_phoneme_timing_parity.cpp
+          check src/cpp/tests/test_timing_helpers.cpp
+          check src/csharp/PiperPlus.Core.Tests/TimingWriterParityTests.cs
+          check src/wasm/openjtalk-web/test/js/test-phoneme-timing-parity.js
+          if [ "$missing" -ne 0 ]; then
+            echo "::error::one or more parity tests are missing — replace before removing"
+            exit 1
+          fi
+
+      # The steps from here install packages; every gate above ran against
+      # the bare setup-python interpreter, as each did in its own workflow.
+      - name: "timing: install the canonical runtime (piper-plus)"
+        id: timing-install
+        if: ${{ !cancelled() && runner.os == 'Linux' && (github.event_name != 'pull_request' || steps.filter.outputs.timing == 'true') }}
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e "src/python_run[cpu]"
+
+      - name: "timing: golden fixture is in sync with timing.py"
+        if: ${{ !cancelled() && steps.timing-install.outcome == 'success' && (github.event_name != 'pull_request' || steps.filter.outputs.timing == 'true') }}
+        run: python scripts/regenerate_timing_fixture.py --check
+
+      # The Python loader is the reference for "v1 loaders must silently
+      # accept future fields". A refactor that tightens schema validation
+      # (rejecting an unknown top-level key, a bumped schema_version or a
+      # per-entry extension) would otherwise surface only at runtime sync.
+      - name: "loanword: install piper_plus_g2p from source"
+        id: loanword-install
+        if: ${{ !cancelled() && runner.os == 'Linux' && (github.event_name != 'pull_request' || steps.filter.outputs.loanword == 'true') }}
+        run: pip install -e src/python/g2p
+
+      - name: "loanword: schema v2 forward-compat (Python loader accepts future fields)"
+        if: ${{ !cancelled() && steps.loanword-install.outcome == 'success' && (github.event_name != 'pull_request' || steps.filter.outputs.loanword == 'true') }}
+        run: python scripts/check_loanword_forward_compat.py

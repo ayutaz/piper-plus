@@ -59,7 +59,7 @@ LANGUAGE_ID_MAP_TOML = REPO_ROOT / "docs/spec/language-id-map-contract.toml"
 PHONEME_TIMING_TOML = REPO_ROOT / "docs/spec/phoneme-timing-contract.toml"
 SWEDISH_LID_SOURCE = REPO_ROOT / "src/python/g2p/piper_plus_g2p/data/sv_function_words.json"
 PRECOMMIT_CONFIG = REPO_ROOT / ".pre-commit-config.yaml"
-TIMING_PARITY_WORKFLOW = REPO_ROOT / ".github/workflows/timing-parity.yml"
+SYNC_GATES_WORKFLOW = REPO_ROOT / ".github/workflows/sync-gates.yml"
 RUST_TIMING = REPO_ROOT / "src/rust/piper-core/src/timing.rs"
 GO_TIMING = REPO_ROOT / "src/go/piperplus/timing.go"
 
@@ -484,11 +484,13 @@ def test_timing_fixture_gate_detects_loss_of_discriminating_power() -> None:
 
 
 def test_trigger_coverage_gate_detects_an_unguarded_presence_check() -> None:
-    """timing-parity.yml's presence job exists to stop a parity test being
-    deleted, and that only works if the test is in the trigger."""
+    """sync-gates.yml's timing presence step exists to stop a parity test
+    being deleted, and that only works if the test is in the `timing` filter
+    that gates the step (not only in the workflow's `paths:`, the union of
+    every gate's filter)."""
     with temporarily_replace_in_file(
-        TIMING_PARITY_WORKFLOW,
-        "      - 'src/go/piperplus/timing_parity_test.go'\n",
+        SYNC_GATES_WORKFLOW,
+        "              - 'src/go/piperplus/timing_parity_test.go'\n",
         "",
     ):
         rc = run_gate("check_trigger_coverage.py")

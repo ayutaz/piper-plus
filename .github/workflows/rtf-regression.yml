@@ -5,8 +5,8 @@ name: RTF Regression
 # Runs ``scripts/benchmark.py`` against the bundled
 # ``test/models/multilingual-test-medium.onnx`` checkpoint on Ubuntu and
 # feeds the result to ``benchmark-action/github-action-benchmark``. The
-# action stores a rolling baseline on ``gh-pages`` (push to dev only) and
-# alerts on regressions when a PR exceeds the threshold.
+# action stores a rolling baseline on ``gh-pages`` and comments on the dev
+# commit when a run exceeds the threshold.
 #
 # Why this exists:
 #   - ``tools/benchmark/issue-383/`` captured the MB-iSTFT baseline as a
@@ -15,22 +15,19 @@ name: RTF Regression
 #     this as the largest gap in §9.5 "performance regression detection".
 #   - benchmark-action publishes a chart at
 #     ``https://ayutaz.github.io/piper-plus/dev/bench/`` after the first
-#     push to dev, giving humans something to scan during PR review.
+#     push to dev, giving humans something to scan.
 #
 # Initial policy (warn-only): ``fail-on-alert: false`` so the gate is
 # advisory while we calibrate the noise floor. Tighten to fail later once
 # we observe a few weeks of variance and pick a defensible threshold.
+#
+# Pull requests do not run this workflow. A pull request run only measured
+# and uploaded the JSON: the comparison step runs on a push to dev, and
+# being warn-only, nothing in it could decide a merge. A push to dev and
+# workflow_dispatch run it (docs/ci/pr-vs-dev-matrix.md). Bring the
+# pull_request trigger back together with ``fail-on-alert: true``.
 
 on:
-  pull_request:
-    branches: [dev]
-    paths:
-      - 'src/python/piper_train/**'
-      - 'src/python_run/piper_plus/**'
-      - 'scripts/benchmark.py'
-      - 'scripts/benchmark_to_action_bench.py'
-      - 'test/models/multilingual-test-medium.onnx*'
-      - '.github/workflows/rtf-regression.yml'
   push:
     branches: [dev]
     paths:
@@ -39,15 +36,15 @@ on:
       - 'scripts/benchmark.py'
       - 'scripts/benchmark_to_action_bench.py'
       # Review #458: ベンチマーク対象モデルが更新された場合も baseline
-      # 再計測対象。pull_request 側にも同 glob があるため対称性を担保。
+      # 再計測対象。
       - 'test/models/multilingual-test-medium.onnx*'
       - '.github/workflows/rtf-regression.yml'
   workflow_dispatch:
 
 concurrency:
-  # Don't cancel push-to-dev runs (they own the baseline). Cancel PRs.
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Don't cancel push-to-dev runs (they own the baseline).
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -57,13 +54,10 @@ jobs:
     name: RTF benchmark (Ubuntu)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # Fork PR の GITHUB_TOKEN は読み取り専用。 PR で動くのは計測と gh-pages の
-    # 読み取りだけなので、 フォーク PR でも job を走らせる。 書き込み
-    # (gh-pages への push、 benchmark-action のコメント) は dev への push のときだけ
-    # (pre-commit hook fork-pr-comment-guard)。
+    # 書き込み (gh-pages への push、 benchmark-action の commit コメント) は
+    # dev への push のときだけ。 pull request の trigger はない。
     permissions:
-      contents: write  # benchmark-action pushes to gh-pages (push only)
-      pull-requests: write  # benchmark-action comments on PR alerts
+      contents: write  # gh-pages push and the commit comment on an alert
     steps:
       - uses: actions/checkout@v6.1.0
 
@@ -97,13 +91,9 @@ jobs:
               --output benchmark_action.json
           cat benchmark_action.json
 
-      # benchmark-action は内部で gh-pages ブランチを fetch するため、
-      # 初回 push to dev 実行で gh-pages が自動作成されるまでは PR で
-      # 実行すると 'couldn't find remote ref gh-pages' で fail する。
-      # 当面 PR では benchmark JSON を artifact にだけ残し、push to dev
-      # でのみ benchmark-action を起動して baseline 保存/更新を行う。
-      # (gh-pages が安定運用に乗ったら PR 比較も再導入する)。
-      - name: Upload benchmark JSON (PR / dev push 共通)
+      # benchmark JSON は event を問わず artifact に残す。 baseline の
+      # 保存/比較 (benchmark-action) は dev への push でだけ行う。
+      - name: Upload benchmark JSON
         uses: actions/upload-artifact@v7.0.2
         with:
           name: rtf-benchmark-${{ github.event_name }}-${{ github.run_attempt }}
@@ -116,26 +106,14 @@ jobs:
         # benchmark-action@v1.20.4 は内部で `git fetch ... gh-pages:gh-pages`
         # を行うため branch が repo に存在しないと `fatal: couldn't find
         # remote ref gh-pages` で fail する (header コメントの auto-push 期待
-        # と実挙動が異なる)。
-        #
-        # PR (same-repo): read-only check で不在なら `::warning::` で flag。
-        # step 自体は success させて PR を merge 可能に保つ (chicken-and-egg
-        # 回避: 初回 dev push 前は不在状態が normal で、 ここで fail させると
-        # merge できなくなる)。 通常運用 (gh-pages 存在後) では silent pass、
-        # 万一 gh-pages が削除された場合は warning が出るが merge 自体は可能、
-        # 直後の dev push で自動再生成される。
-        # push to dev: 不在なら空 orphan commit で自動作成 (idempotent)。
-        # PR (フォークを含む) では読み取りだけなので、 読み取り専用の token で足りる。
-        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')
+        # と実挙動が異なる)。 不在なら空 orphan commit で自動作成 (idempotent)。
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           if gh api "repos/${{ github.repository }}/branches/gh-pages" --silent 2>/dev/null; then
             echo "gh-pages branch exists"
-          elif [ "$EVENT_NAME" = "pull_request" ]; then
-            echo "::warning::gh-pages branch is missing — benchmark-action@v1 will auto-create it on the next push to dev. Not failing the PR (chicken-and-egg before first dev push). If you see this after dev runs have created the branch, someone may have deleted it."
           else
             echo "gh-pages branch missing — creating empty placeholder"
             git config user.name "github-actions[bot]"
@@ -158,7 +136,7 @@ jobs:
           fi
 
       - name: Store + compare against baseline
-        # PR ではスキップ。push to dev でのみ実行。
+        # push to dev でのみ実行 (workflow_dispatch は計測と artifact だけ)。
         if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
         uses: benchmark-action/github-action-benchmark@v1.22.2
         with:

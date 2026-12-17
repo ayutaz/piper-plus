@@ -349,3 +349,70 @@ def test_gate_script_inputs_expands_mirror_groups(tc, tmp_path, monkeypatch):
         "src/runtime/source.json",
         "test/source.json",
     }
+
+
+def _filtered_workflow(filter_globs: str, condition: str) -> dict:
+    import yaml
+
+    return yaml.safe_load(
+        "jobs:\n"
+        "  gates:\n"
+        "    steps:\n"
+        "      - uses: dorny/paths-filter@v4.0.3\n"
+        "        id: filter\n"
+        "        with:\n"
+        "          filters: |\n"
+        "            presence:\n"
+        f"{filter_globs}"
+        "            shared:\n"
+        "              - &shared\n"
+        "                - 'docs/other.md'\n"
+        "      - name: presence\n"
+        f"        if: {condition}\n"
+        "        run: |\n"
+        "          check src/a/test_a.py\n"
+        "          check src/b/test_b.py\n"
+    )
+
+
+def test_a_step_is_checked_against_the_filter_it_reads(tc):
+    """sync-gates.yml gates each former workflow's steps on its own filter.
+
+    The workflow's `paths:` is the union of every filter, so only a
+    per-step check sees a filter that misses a file its own step asserts
+    on -- that gate would be skipped on exactly the change it guards.
+    """
+    tracked = {"src/a/test_a.py", "src/b/test_b.py"}
+    condition = "${{ github.event_name != 'pull_request' || steps.filter.outputs.presence == 'true' }}"
+    covered = _filtered_workflow(
+        "              - 'src/a/**'\n              - 'src/b/test_b.py'\n", condition
+    )
+    assert tc.step_filter_failures("w.yml", covered, tracked) == []
+
+    gap = _filtered_workflow("              - 'src/a/**'\n", condition)
+    failures = tc.step_filter_failures("w.yml", gap, tracked)
+    assert len(failures) == 1
+    assert "src/b/test_b.py" in failures[0] and "(presence)" in failures[0]
+
+
+def test_a_step_reading_an_undefined_filter_fails(tc):
+    """A misspelt filter name yields an empty output, so the step never runs
+    on a pull request."""
+    tracked = {"src/a/test_a.py", "src/b/test_b.py"}
+    workflow = _filtered_workflow(
+        "              - 'src/**'\n",
+        "${{ steps.filter.outputs.presense == 'true' }}",
+    )
+    failures = tc.step_filter_failures("w.yml", workflow, tracked)
+    assert any("presense, which no filter defines" in f for f in failures)
+
+
+def test_nested_filter_lists_are_flattened(tc):
+    """dorny flattens `- *shared` into the list; so must the check."""
+    assert tc._flatten_globs(["a", ["b", ["c"]]]) == ["a", "b", "c"]
+
+
+def test_steps_without_a_filter_condition_are_left_to_the_workflow_check(tc):
+    tracked = {"src/a/test_a.py", "src/b/test_b.py"}
+    workflow = _filtered_workflow("              - 'docs/**'\n", "always()")
+    assert tc.step_filter_failures("w.yml", workflow, tracked) == []

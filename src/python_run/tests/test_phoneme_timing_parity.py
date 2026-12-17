@@ -11,7 +11,7 @@ Python is the *canonical* implementation: every other runtime (Rust, Go,
 C++, C#, WASM/JS) loads the same fixture and asserts byte-equivalence to
 Python's expected blocks.  Until this file existed, **no test verified that
 Python's own ``durations_to_timing`` still matched the fixture**.  If Python
-was edited without regenerating, the workflow ``timing-parity.yml`` would
+was edited without regenerating, the workflow ``sync-gates.yml`` would
 catch the drift via ``--check``, but local pytest runs would not — and a
 silent change to (e.g.) the cursor-walk semantics would propagate through
 the fixture into all 5 satellite runtimes simultaneously.

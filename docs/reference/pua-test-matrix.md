@@ -8,8 +8,8 @@ multi-codepoint keys in the distributed `tsukuyomi` config).
 
 **CI workflows:**
 
-- [`.github/workflows/pua-consistency.yml`](../../.github/workflows/pua-consistency.yml)
-  — runs on every PR touching PUA-related files
+- [`.github/workflows/sync-gates.yml`](../../.github/workflows/sync-gates.yml)
+  — the pua steps run on every PR touching PUA-related files
 - [`.github/workflows/g2p-cross-platform-ci.yml`](../../.github/workflows/g2p-cross-platform-ci.yml)
   — runs on every G2P PR, includes the consistency check
 
@@ -86,8 +86,8 @@ these guards refuse to ship a config with multi-codepoint keys.
 |----|------|-------|--------|
 | L5.1 | `get_phoneme_id_map(language)` returns single-codepoint keys for all languages | `test_pua_invariants.py::TestGeneratedMapInvariants` (param) | ✅ |
 | L5.2 | PUA v2 additions (ɔɪ, œ̃, ɐ̃) are in multilingual map as PUA chars | `test_pua_invariants.py::TestGeneratedMapInvariants::test_multilingual_contains_pua_v2_additions` | ✅ |
-| L5.3 | Pre-flight: every git-tracked config with a `phoneme_id_map` has only keys the C++ reader loads (single codepoint, or the raw aliases ɔɪ/œ̃/ɐ̃) | `scripts/check_config_phoneme_keys.py --repo` (`pua-consistency.yml::config-key-validator`), `tests/scripts/test_check_config_phoneme_keys.py` | ✅ |
-| L5.4 | Distributed (HF) configs of the catalog models (`voice_catalog` in `test/model_resolution_vectors.json`), at their pinned revision, satisfy the same rule; a fetch failure fails | `scripts/check_config_phoneme_keys.py --distributed` (`pua-consistency.yml::distributed-config-validator`) | ✅ |
+| L5.3 | Pre-flight: every git-tracked config with a `phoneme_id_map` has only keys the C++ reader loads (single codepoint, or the raw aliases ɔɪ/œ̃/ɐ̃) | `scripts/check_config_phoneme_keys.py --repo` (`sync-gates.yml`, pua step), `tests/scripts/test_check_config_phoneme_keys.py` | ✅ |
+| L5.4 | Distributed (HF) configs of the catalog models (`voice_catalog` in `test/model_resolution_vectors.json`), at their pinned revision, satisfy the same rule; a fetch failure fails | `scripts/check_config_phoneme_keys.py --distributed` (`sync-gates.yml`, pua step) | ✅ |
 
 ### L6 — End-to-end runtime smoke tests (deferred)
 
@@ -102,7 +102,7 @@ these guards refuse to ship a config with multi-codepoint keys.
 | ID | Test | Where | Status |
 |----|------|-------|--------|
 | L7.1 | HuggingFace push pre-flight: `update_model_config --validate-only` on every config | release workflow (recommended) | ⚠ deferred |
-| L7.2 | Path-filtered PR/push to `dev`/`main`, weekly schedule, and manual dispatch run the full L1–L5 suite; release tags are not a trigger | `pua-consistency.yml` | ✅ |
+| L7.2 | Path-filtered PR/push to `dev`/`main`, weekly schedule, and manual dispatch run the table, fixture and config checks; each runtime's PUA table tests run in its own workflow on a `pua.json` change; release tags are not a trigger | `sync-gates.yml` (pua steps) + g2p-python-ci / python-tests / g2p-rust-ci / go-ci / g2p-wasm-ci | ✅ |
 
 ---
 
@@ -135,6 +135,6 @@ language's nasal vowel), follow this checklist to keep all gates green:
    uv run pytest src/python/g2p/tests/test_pua_invariants.py -v
    ```
 
-7. **CI must be green** on `pua-consistency.yml` before merging.
+7. **CI must be green** on `sync-gates.yml` and the runtime workflows above before merging.
 
 If any of these steps is skipped, the CI gate refuses the PR.

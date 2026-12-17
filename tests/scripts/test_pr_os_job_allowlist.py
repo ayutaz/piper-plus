@@ -65,21 +65,18 @@ PR_JOBS = {
         "ci.yml::csharp-build (windows-latest, win-x64, false)",
         "contract-gates-extended.yml::contract-checks (windows-latest)",
         "csharp-ci.yml::build-and-test (windows-latest)",
-        "dictionary-consistency.yml::data/dictionaries → WASM assets byte-equal (windows-latest)",
         "g2p-python-ci.yml::test (windows-latest, 3.13)",
         "g2p-rust-ci.yml::test (windows-latest, stable)",
         "g2p-wasm-ci.yml::test (windows-latest, node 24.x)",
         "go-ci.yml::unit-test (windows-latest)",
-        "pua-consistency.yml::All 7 runtime PUA tables match pua.json (windows-latest)",
         # Runs only when a packaging input changes (dorny/paths-filter).
         "python-license.yml::Wheels (windows-latest, Python 3.13)",
         "python-tests.yml::python-tests (windows-latest, 3.13)",
         "rust-tests.yml::piper-plus-python build (windows-latest, 3.13)",
         "rust-tests.yml::tests (windows-latest)",
         "scripts-tests.yml::tests/scripts (windows-latest)",
-        "swedish-lid-sync.yml::sv_function_words.json copies match Python source (windows-latest)",
+        "sync-gates.yml::Sync gates (windows-latest)",
         "test-japanese-tts.yml::Build and test Japanese TTS (windows-latest) / Build on windows-latest",
-        "zh-en-loanword-sync.yml::zh_en_loanword.json copies match Python source (windows-latest)",
     },
 }
 
@@ -94,7 +91,6 @@ DEV_PUSH_ONLY = {
     "ci.yml::csharp-build (windows-latest, win-arm64, true)",
     "contract-gates-extended.yml::contract-checks (macos-latest)",
     "csharp-ci.yml::build-and-test (macos-latest)",
-    "dictionary-consistency.yml::data/dictionaries → WASM assets byte-equal (macos-latest)",
     "g2p-python-ci.yml::test (macos-latest, 3.11)",
     "g2p-python-ci.yml::test (macos-latest, 3.12)",
     "g2p-python-ci.yml::test (macos-latest, 3.14)",
@@ -108,7 +104,6 @@ DEV_PUSH_ONLY = {
     "g2p-wasm-ci.yml::test (macos-latest, node 24.x)",
     "go-ci.yml::build (macos-latest, darwin, arm64, piper-plus-darwin-arm64)",
     "go-ci.yml::build (windows-latest, windows, amd64, piper-plus-windows-amd64)",
-    "pua-consistency.yml::All 7 runtime PUA tables match pua.json (macos-latest)",
     "python-license.yml::Wheels (macos-latest, Python 3.11)",
     "python-license.yml::Wheels (windows-latest, Python 3.11)",
     "python-tests.yml::python-tests (macos-latest, 3.11)",
@@ -128,10 +123,9 @@ DEV_PUSH_ONLY = {
     "rust-tests.yml::piper-plus-python build (windows-latest, 3.12)",
     "rust-tests.yml::piper-plus-python build (windows-latest, 3.14)",
     "rust-tests.yml::piper-plus-python build (windows-latest, 3.15)",
-    "swedish-lid-sync.yml::sv_function_words.json copies match Python source (macos-latest)",
+    "sync-gates.yml::Sync gates (macos-latest)",
     "test-multilingual-tts.yml::Build and test multilingual TTS (macos-latest) / Build on macos-latest",
     "test-multilingual-tts.yml::Build and test multilingual TTS (windows-latest) / Build on windows-latest",
-    "zh-en-loanword-sync.yml::zh_en_loanword.json copies match Python source (macos-latest)",
 }
 
 

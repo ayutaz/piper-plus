@@ -90,5 +90,5 @@ cd src/wasm/g2p && node --test test/test-pua-map.js
 
 - ルール定義: `docs/spec/pua-contract.toml`
 - 新音素追加手順: `docs/guides/development/adding-pua-codepoint.md`
-- CI gate: `.github/workflows/pua-consistency.yml`
+- CI gate: `.github/workflows/sync-gates.yml` の `pua:` の step (check 名 `Sync gates (<os>)`)。 各ランタイムの PUA の表のテストは、 そのランタイムの workflow (G2P Python CI / python-tests / G2P Rust CI / Go CI / G2P WASM CI) が回す
 - 配布前検証: `scripts/upload_model_to_hf.py` (config) / `scripts/check_onnx_inputs.py` (onnx)

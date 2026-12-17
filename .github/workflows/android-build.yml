@@ -1,12 +1,21 @@
 name: Android Build
 
+# Pull requests do not run this workflow. kotlin-g2p-ci.yml's build-native
+# job builds the same libpiper_plus.so for the same three ABIs (same NDK,
+# API level, ORT and CMake flags; it adds -Wl,-z,max-page-size=16384) on
+# every pull request that touches src/cpp, CMake or the ORT scripts. This
+# workflow packages the jniLibs ZIP and runs on a push to dev, where
+# dev-failure-notifier files an issue on failure (docs/ci/pr-vs-dev-matrix.md).
 on:
-  pull_request:
+  push:
     branches: [dev]
     paths:
       - 'src/cpp/**'
       - 'CMakeLists.txt'
+      - 'cmake/**'
       - 'scripts/install_onnxruntime_nuget.sh'
+      - 'scripts/download_ort_android.sh'
+      - '.github/actions/ort-cache/**'
       - '.github/workflows/android-build.yml'
   workflow_dispatch:
 
@@ -56,9 +65,9 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.ANDROID_NDK_VERSION }}" >> "$GITHUB_ENV"
 
       # Shared with kotlin-g2p-ci / release-kotlin-g2p and saved by
-      # cache-warm.yml on dev: this PR-only workflow never saves, so the
-      # entry must come from dev (Issue #1099). Downloads through
-      # download_ort_android.sh (backoff + pinned fallback) on a miss.
+      # cache-warm.yml on dev: this workflow only restores it (Issue #1099).
+      # Downloads through download_ort_android.sh (backoff + pinned
+      # fallback) on a miss.
       - name: ONNX Runtime Android
         uses: ./.github/actions/ort-cache
         with:

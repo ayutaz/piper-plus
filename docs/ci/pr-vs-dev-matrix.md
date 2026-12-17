@@ -22,7 +22,12 @@ cancel され、PR の CI が赤くなっていました。
   Docker image) は、PR では変わったランタイムの job だけを回す。共通のファイル (workflow 自身、
   script、fixture) が変わったときは全部回す。
 - 中身が同じ job が 2 つあるときは、PR では片方にする (`cargo check` は `clippy` が同じ build を
-  する)。数秒の検査を matrix で並べた workflow は、1 job の step にまとめる (parity-hub)。
+  する)。数秒の検査を matrix で並べた workflow は、1 job の step にまとめる (parity-hub、
+  sync-gates)。Required Status Check Gate は workflow が 1 本終わるたびに起動して runner を待つので、
+  workflow の本数がそのまま gate の待ちになる。
+- 結果がマージを決めない workflow (全 step が `continue-on-error`、警告だけ) と、ほかの workflow
+  と同じ build だけをする workflow は、PR では回さず dev の push で回す (下の「PR では回さない
+  workflow」)。
 - OS に依存するコード (ネイティブ build、macOS の依存解決など) を持つランタイムは、PR でも
   各 OS の代表を最低 1 つ残す。例: #1263 の「macOS で韓国語 G2P が動かない」は、macOS の
   Python テストでしか見つからない。
@@ -60,7 +65,8 @@ cancel され、PR の CI が赤くなっていました。
 | `g2p-wasm-ci.yml` | `test` | Ubuntu、Windows | macOS も足す |
 | `cpp-tests.yml` | iOS toolchain smoke (macOS) / C API の example の compile | 読むファイルが変わったときだけ (下記) | (PR だけの workflow) |
 | `release-shared-lib.yml` | `build-shared` ほか | Linux + macOS、リリースのファイルが変わったときだけ | Windows も足す (push を新設、paths は以前の PR と同じ) |
-| `contract-gates-extended.yml` ほか 4 つ (`dictionary-consistency` / `pua-consistency` / `swedish-lid-sync` / `zh-en-loanword-sync`) | 比較 job | Ubuntu、Windows | macOS も足す |
+| `contract-gates-extended.yml` | 比較 job | Ubuntu、Windows | macOS も足す |
+| `sync-gates.yml` | `gates` | Ubuntu、Windows | macOS も足す |
 
 Linux の job (PR が変えたファイルで決まる):
 
@@ -81,6 +87,7 @@ Linux の job (PR が変えたファイルで決まる):
 | `security-audit.yml` | 依存のファイルが変わった ecosystem の監査 (共通ファイルなら全部) | 依存のファイルが変わったときに全部、毎日の schedule も全部 | `pip-audit` などは変わっていない lockfile を見ても結果が同じ |
 | `docker-build.yml` | 変わった系統の image (Python 系 / C++ 系)、共通ファイルなら両方 | 全部 | distroless の試験 build 4 つは毎回回す (下記) |
 | `parity-hub.yml` | 1 job (10 の検査を step で順に回す、失敗しても続ける) | 同じ | 検査の中身は変えていない |
+| `sync-gates.yml` | 変わった gate の step だけ (loanword / swedish / dictionary / pua / timing。`filter` step の一覧は統合前の各 workflow の paths と同じ) | 全部の gate (schedule と dispatch も) | 統合前は 5 本の workflow (15 job) だった。失敗しても後の gate を続ける。各ランタイムの PUA 表のテストは、そのランタイムの workflow (g2p-python-ci / python-tests / g2p-rust-ci / go-ci / g2p-wasm-ci) が pua.json と自分のソースで回すので、重複していた分は外した |
 
 変えていないもの:
 
@@ -139,6 +146,19 @@ Linux の job (PR が変えたファイルで決まる):
 `build-all-platforms.yml` の PR の Linux build は、同じ paths の `test-japanese-tts.yml` の
 Ubuntu の build と同じものだが、PR から外すと必須ゲートの workflow 一覧 (`required_status_check_gate.yml`) との一致の検査が
 落ちるので、残している。
+
+## PR では回さない workflow
+
+| workflow | PR | dev の push | 理由 |
+|---|---|---|---|
+| `clang-tidy.yml` / `cppcheck.yml` | 回さない | 全件を検査し、report を artifact に残す (dispatch も) | 検査の step が `continue-on-error` で、結果がマージを止めない。backlog を直して失敗できるようにしたら PR に戻す |
+| `rtf-regression.yml` | 回さない | 計測と gh-pages の baseline との比較 | 警告だけ (`fail-on-alert: false`) で、baseline との比較は dev でしかしない。`fail-on-alert: true` にするときに PR に戻す |
+| `android-build.yml` | 回さない | 3 ABI と jniLibs の ZIP (push を新設、paths は以前の PR と同じに CMake と ORT の取得を足した) | `kotlin-g2p-ci.yml` の `build-native` が同じ NDK・API・ORT・CMake の設定で同じ 3 ABI を PR で build する (違いは `max-page-size` だけ) |
+| `sbom.yml` | manifest か lockfile が変わったときだけ | 全部の generator (tag では attest も) | 依存の変更は generator を壊しうるが、ソースだけの変更は壊さない |
+| `tsukuyomi-publication-ready.yml` | 削除 | — | `scripts-tests.yml` が同じ 2 つのテストを全 PR・全 OS で回す |
+
+外した workflow が dev の push で失敗すると、`dev-failure-notifier` が Issue にする
+(`clang-tidy` / `cppcheck` は検査の失敗では落ちず、install や設定の失敗で落ちる)。
 
 ## 書き方
 

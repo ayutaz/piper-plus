@@ -242,7 +242,7 @@ repos:
         name: PUA cross-runtime consistency (8 runtime tables vs pua.json)
         entry: uv run --no-sync python scripts/check_pua_consistency.py --check-version
         language: system
-        # Mirror of paths in .github/workflows/pua-consistency.yml
+        # Mirror of the pua filter in .github/workflows/sync-gates.yml
         files: ^(src/python/g2p/piper_plus_g2p/data/pua\.json|src/python/g2p/piper_plus_g2p/encode/.+|src/python_run/piper_plus/phonemize/token_mapper\.py|src/rust/piper-plus-g2p/src/token_map\.rs|src/go/phonemize/pua\.go|src/go/phonemize/pua_test\.go|src/wasm/g2p/src/pua-map\.js|src/csharp/PiperPlus\.Core/Mapping/OpenJTalkToPiperMapping\.cs|src/cpp/phoneme_parser\.cpp|Sources/PiperPlusG2P/PUAMap\.swift|docs/spec/pua\-contract\.toml|scripts/check_pua_consistency\.py)$
         pass_filenames: false
 
@@ -869,7 +869,7 @@ repos:
         files: ^(CLAUDE\.md|src/python/piper_train/(__main__|vits/lightning)\.py|scripts/check_training_defaults\.py)$
         pass_filenames: false
 
-      # Mirror of .github/workflows/zh-en-loanword-sync.yml. Filename
+      # Mirror of the loanword filter in .github/workflows/sync-gates.yml. Filename
       # `zh_en_loanword.json` is unique enough to anchor on without per-path
       # enumeration; same pattern as PUA gate above.
       - id: loanword-consistency

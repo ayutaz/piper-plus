@@ -39,7 +39,7 @@ direction = "pre-impl"
 [compat]
 pua_compat_version = 2  # MUST equal pua.json::version, FIXED_PUA_MAP version, PUAMap.compatVersion
 swift_pua_mirror = "Sources/PiperPlusG2P/PUAMap.swift"
-swift_pua_gate   = "scripts/check_pua_consistency.py + .github/workflows/pua-consistency.yml"
+swift_pua_gate   = "scripts/check_pua_consistency.py + .github/workflows/sync-gates.yml (pua)"
 
 [compat.breaking_change_policy]
 # What happens to consumers if each kind of change ships unannounced.

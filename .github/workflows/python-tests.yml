@@ -69,11 +69,9 @@ on:
       - 'scripts/check_loanword_consistency.py'
       - 'cmake/EmbedJson.cmake'
       - 'cmake/PiperCommon.cmake'
-      - '.github/workflows/zh-en-loanword-sync.yml'
       - '**/sv_function_words.json'
       - 'scripts/check_swedish_lid_consistency.py'
       - 'docs/spec/swedish-lid-mirrors.toml'
-      - '.github/workflows/swedish-lid-sync.yml'
   # A push to dev runs every OS and Python version; a pull request runs
   # Ubuntu on every version and macOS / Windows on 3.13 only (see the matrix
   # and docs/ci/pr-vs-dev-matrix.md).
@@ -140,11 +138,9 @@ on:
       - 'scripts/check_loanword_consistency.py'
       - 'cmake/EmbedJson.cmake'
       - 'cmake/PiperCommon.cmake'
-      - '.github/workflows/zh-en-loanword-sync.yml'
       - '**/sv_function_words.json'
       - 'scripts/check_swedish_lid_consistency.py'
       - 'docs/spec/swedish-lid-mirrors.toml'
-      - '.github/workflows/swedish-lid-sync.yml'
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
