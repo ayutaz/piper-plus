@@ -555,6 +555,12 @@ jobs:
   # 対象に Dockerfile の misconfig (Trivy config scan) と build した image の
   # OS package CVE (Trivy image scan) を両方検査。
   # fail-on-severity 統一 (HIGH/CRITICAL のみ fail)。
+  #
+  # image の build と scan は schedule と workflow_dispatch だけで回す。 PR と
+  # dev の push では、 同じ image を docker-build.yml が build し (PR は amd64)、
+  # trivy-container-scan.yml が python-inference を scan する。 ここは cache
+  # なしの `docker build` で 3 image をもう一度作っていた。 build の要らない
+  # config scan は全 event で回す。
   trivy-docker-scan:
     name: trivy-docker (${{ matrix.image }})
     needs: changes
@@ -567,14 +573,19 @@ jobs:
       fail-fast: false
       matrix:
         image: [python-inference, wyoming, webui]
+    env:
+      SCAN_IMAGE: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@v6.1.0
       # trivy-action's own `cache` restores and saves the DB on every ref
-      # (Issue #1099). Restore it here everywhere; save it on dev only.
+      # (Issue #1099). Restore it for the image scan; save it on dev only.
+      # The config scan reads no vulnerability DB.
       - name: Date the Trivy DB cache
+        if: env.SCAN_IMAGE == 'true'
         id: trivy-db-date
         run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
       - name: Restore the Trivy DB
+        if: env.SCAN_IMAGE == 'true'
         id: trivy-db
         uses: actions/cache/restore@v5.1.0
         with:
@@ -594,11 +605,13 @@ jobs:
           severity: "CRITICAL,HIGH"
           ignore-unfixed: true
       - name: Set up Docker Buildx
+        if: env.SCAN_IMAGE == 'true'
         uses: docker/setup-buildx-action@v4.4.1
       # Cleanup is conditional on measured free space. The thresholds are
       # conservative starting points per image, so toolchain deletion is
       # skipped when the runner already has enough space.
       - name: Adaptively free disk space for the image
+        if: env.SCAN_IMAGE == 'true'
         run: |
           python3 scripts/ci_adaptive_disk_cleanup.py \
             --image "${{ matrix.image }}"
@@ -610,11 +623,13 @@ jobs:
         # `if: steps.build.outcome == 'success'` で image scan が skip された
         # まま job は緑だった。 build の失敗は job の失敗にする
         # (tests/scripts/test_docker_scan_build_context.py)。
+        if: env.SCAN_IMAGE == 'true'
         id: build
         run: |
           docker build -t piper-plus-${{ matrix.image }}:scan \
             -f docker/${{ matrix.image }}/Dockerfile .
       - name: Trivy image scan
+        if: env.SCAN_IMAGE == 'true'
         id: trivy-image
         uses: aquasecurity/trivy-action@v0.36.0
         with:
