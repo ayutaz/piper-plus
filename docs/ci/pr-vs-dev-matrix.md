@@ -48,13 +48,15 @@ cancel され、PR の CI が赤くなっていました。
 | `rust-tests.yml` | `python-bindings` | macOS / Windows 3.13 | 3 OS × 3.11〜3.15 |
 | `rust-tests.yml` | `build` (CLI) | Linux だけ (`test` が macOS / Windows を回す) | 3 target |
 | `g2p-rust-ci.yml` | `test` | Ubuntu stable / 1.88、macOS / Windows stable | 3 OS × 2 toolchain |
-| `python-license.yml` | `wheel-consumer` | Ubuntu 3.11 / 3.13、macOS / Windows 3.13 | 3 OS × 2 版 (release の workflow_call も全部) |
+| `python-license.yml` | `wheel-consumer` | Ubuntu 3.11 / 3.13。macOS / Windows 3.13 はパッケージのファイル (下記) が変わったときだけ | 3 OS × 2 版 (release の workflow_call も全部) |
 | `csharp-ci.yml` | `build-and-test` | Ubuntu、Windows、`macos-15` | `macos-latest` も足す |
 | `ci.yml` | `cpp-tests` | Ubuntu Release / Debug、macOS Release、Windows Debug | 3 OS × 2 build type |
 | `ci.yml` | `csharp-build` | native RID 3 つ (`linux-x64` / `osx-arm64` / `win-x64`) | cross RID 3 つも足す |
 | `go-ci.yml` | `build` | Linux だけ (`unit-test` が macOS / Windows を回す) | 3 OS |
-| `build-all-platforms.yml` | `build-matrix` | Linux だけ (下記) | 3 OS (push を新設) |
-| `test-multilingual-tts.yml` | 全 job | Ubuntu だけ (下記) | 全 OS (push を新設) |
+| `build-all-platforms.yml` | `build-matrix` | Linux だけ、C++ の build に入るファイルが変わったとき (下記) | 3 OS、同じ paths (push を新設) |
+| `test-multilingual-tts.yml` | build 1 つと test 1 つ | Ubuntu だけ (下記) | 全 OS (push を新設) |
+| `g2p-wasm-ci.yml` | `test` | Ubuntu、Windows | macOS も足す |
+| `cpp-tests.yml` | iOS toolchain smoke (macOS) / C API の example の compile | 読むファイルが変わったときだけ (下記) | (PR だけの workflow) |
 | `release-shared-lib.yml` | `build-shared` ほか | Linux + macOS、リリースのファイルが変わったときだけ | Windows も足す (push を新設、paths は以前の PR と同じ) |
 | `contract-gates-extended.yml` ほか 4 つ (`dictionary-consistency` / `pua-consistency` / `swedish-lid-sync` / `zh-en-loanword-sync`) | 比較 job | Ubuntu、Windows | macOS も足す |
 
@@ -67,7 +69,9 @@ Linux の job (PR が変えたファイルで決まる):
 | `rust-tests.yml` | `cargo check` を回さない | 回す | `clippy` が同じ `--workspace --all-features` の build を `-D warnings` でする。`build` は `clippy` を待つ |
 | `go-ci.yml` (`docker-build`) | amd64 だけ | arm64 (QEMU) も足す | 同じ Dockerfile。arm64 は QEMU で最も遅い Go の job |
 | `_build-linux-arm64.yml` (`test-arm64-tts` から呼ぶ) | Debian bullseye / trixie | bookworm も足す (release の `dev-build-all.yml` も全部) | glibc の下限と最新を PR で見る |
-| `test-multilingual-tts.yml` / `test-japanese-tts.yml` / `test-arm64-tts.yml` | C++ の build に入るファイル (`src/cpp/**`、CMake、`voices.json`、G2P の data) が変わったとき | 以前の PR と同じ `src/**` (`test-japanese-tts` は push を新設) | ほかのランタイムのファイルは C++ の CLI に入らない |
+| `test-multilingual-tts.yml` / `test-japanese-tts.yml` / `test-arm64-tts.yml` | C++ の build に入るファイル (`src/cpp/**`、`CMakeLists.txt`、`cmake/**`、`VERSION`、`voices.json`、G2P の data、`build-piper.yml` が使う action と script) が変わったとき | 以前の PR と同じ `src/**` に CMake などを足したもの (`test-japanese-tts` は push を新設) | ほかのランタイムのファイルは C++ の CLI に入らない。CMake だけの変更は以前は PR で回っていなかった |
+| `build-all-platforms.yml` | 同上 (以前は文書以外の全部の変更) | 同上 (以前は文書以外の全部の push) | 同上 |
+| `test-arm64-multilingual.yml` (PR だけ) | C++ の build に入るファイル (以前は `src/**`) | (PR だけの workflow) | Dockerfile の builder は全部のファイルを copy するが、build するのは CMake だけ |
 | `runtime-parity-deep.yml` | 6 つの dump が build するコード (`src/python_run`、`src/rust`、`src/go`、`src/csharp`、`src/cpp`、CMake、`src/wasm/openjtalk-web`)、テストと `*.md` を除く | すべての push | dump は phoneme ID を読むので、学習コードと G2P パッケージは音声を変えない。CMake の変更は以前は PR で回っていなかった |
 | `multi-runtime-rtf.yml` | 変わったランタイムの benchmark (共通ファイルなら 6 つ) | 6 つ | `aggregate` は回ったランタイムの計測だけを要求する |
 | `public-base-runtime.yml` (PR だけだった) | 変わったランタイムの推論 (共通ファイルなら 6 つ) | 6 つ (push を新設) | `summarize --runtimes` が回ったランタイムの証拠だけを要求する |
@@ -89,9 +93,40 @@ Linux の job (PR が変えたファイルで決まる):
   1 つのランタイムの変更でも全部が要る。
 - `kotlin-g2p-ci.yml` の 3 ABI と `bundle-size-gate.yml`: AAR と ABI の gate、ABI ごとのサイズ比較が
   全部の ABI を要る。
-- `cpp-tests.yml` の iOS toolchain smoke、`swift-g2p-ci.yml` (macOS の 2 job)、
-  `scripts-tests.yml` (macOS の bash 3.2 で hook を検査する)、`g2p-wasm-ci.yml`:
-  もともと OS ごとに 1 job。
+- `scripts-tests.yml` の macOS / Windows (macOS は bash 3.2 で hook を検査する): 必須ゲートの
+  CircleCI 経路の検査 (`scripts/check_circleci_required_route.py` の `_scripts_tests_state`) が、
+  PR の `tests/scripts (macos-latest)` / `(windows-latest)` が無い・skip のときに失敗にする。
+- `test-japanese-tts.yml` の `generate_summary`: Ubuntu の 1 job で、性能の JSON が無いときに
+  失敗させ、30 日の集計を残す。
+
+## macOS の短い job をまとめる
+
+2026-12-17 の実測で、PR の macOS の job は runner の割り当てまで中央値 62 分 (p90 124 分) 待ち、
+47% は 2 分未満で終わっていました。`needs` で段をつなぐと、段ごとに待ちが重なります
+(#1273 の Test Multilingual TTS は実行 15 分未満で、終わるまで 4.5 時間)。
+
+- `test-multilingual-tts.yml`: 辞書のテスト用の build と test、多言語の build と test、echo
+  だけの summary の 5 つを、OS ごとの build 1 つと test 1 つにした。test は 6 言語の合成の後に、
+  Linux / macOS で辞書の自動 download・offline・無効化のテストをする (同梱の辞書を消すので
+  最後。合成が失敗しても回す)。build は Linux / macOS で `include-tests: true` (以前の辞書用の
+  build と同じ)。
+- `swift-g2p-ci.yml`: `swift test` の job が作った xcframework を artifact で受け取っていた
+  HelloG2P の smoke を、同じ job の後ろの step にした。
+- `cpp-tests.yml`: iOS toolchain smoke (`plutil` と `clang -c`) は `cmake/PrivacyInfo.xcprivacy`、
+  `cmake/ios*.cmake`、`src/cpp/openjtalk_ios_stub.c` が、C API の example の compile は
+  `examples/c-api/**` と `src/cpp/piper_plus.h` が変わったときだけ回す (workflow 自身の変更でも回す)。
+  入力が変わらなければ結果も変わらないので、dev の push は足していない。
+- `python-license.yml`: macOS / Windows の wheel consumer は、パッケージのファイル (`pyproject.toml`、
+  `uv.lock`、`VERSION`、`setup.py` / `setup.cfg` / `MANIFEST.in`、`requirements*.txt`、ライセンスの
+  ファイル、consumer の script、workflow 自身) が変わった PR だけで回す。dev の push と release の
+  workflow_call は全部回す。この workflow は `contents` だけを渡す release workflow から呼ばれる
+  ので、`changes` job は権限を求めず、dorny/paths-filter を `token: ''` (git の diff) で使う。
+
+`test-japanese-tts.yml` の build と test を 1 job にするには、reusable の `build-piper.yml` に
+test の入力を足す必要がある (`uses:` の job には step を足せない)。`build-all-platforms.yml` の
+PR の Linux build は、同じ paths の `test-japanese-tts.yml` の Ubuntu の build と同じものだが、
+PR から外すと必須ゲートの workflow 一覧 (`required_status_check_gate.yml`) との一致の検査が
+落ちるので、残している。
 
 ## 書き方
 
@@ -132,6 +167,10 @@ reusable workflow `_build-test-cpp.yml` は、`exclude-matrix` 入力 (JSON、�
 workflow (`docker-build` / `security-audit` / `multi-runtime-rtf` / `public-base-runtime`) は、
 workflow を起動するすべての tracked ファイルで、少なくとも 1 つの job が選ばれることも検査します
 (filter の一覧の漏れで、起動したのに何も回らない PR を防ぐ)。
+
+`tests/scripts/test_pr_macos_job_selection.py` が、上の「macOS の短い job をまとめる」の
+選び方 (変更したファイルの例ごとの回る / 回らない job、filter の path が tracked のファイルに
+当たること、`python-license.yml` が権限を求めないこと) を検査します。
 
 `tests/scripts/test_pr_os_job_allowlist.py` が、`scripts/ci_job_matrix.py` で全 workflow を
 静的に展開し (paths は無視)、次を検査します。
