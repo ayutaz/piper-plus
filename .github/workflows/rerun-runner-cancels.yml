@@ -1,0 +1,173 @@
+# Re-run jobs cancelled before a runner was assigned (Issue #1100)
+# =================================================================
+# GitHub sometimes never assigns a hosted runner (mostly macos-latest) and
+# cancels the job with "The job was not acquired by Runner of type hosted
+# even after multiple attempts". The run ends as `failure`, so the required
+# status `required-gate/all-workflows` turns red until someone re-runs it by
+# hand. Measured 2026-11-24..12-08: 17 of 188 failed pull_request runs failed
+# only this way.
+#
+# This workflow re-runs the failed jobs of such a run once:
+#   * `classify` (read-only token) runs scripts/classify_runner_cancels.py
+#     from dev. It answers rerun=true only for a pull_request run on its
+#     first attempt whose every failed job was cancelled with no runner, no
+#     steps and the "not acquired by Runner" annotation (a newer push
+#     cancels queued jobs with the same shape but another annotation).
+#     A job that ran steps and failed is never re-run automatically.
+#   * `rerun` alone holds `actions: write`. It checks out nothing, checks
+#     the attempt again and calls `rerun-failed-jobs`. Attempt 2 is never
+#     re-run, so a runner shortage that persists stays red for a human.
+#
+# The required gate is not loosened: the cancelled run stays a failure in
+# check_required_gate.py. The re-run's completion fires the gate again
+# (it listens to the same workflows), and that firing publishes the verdict.
+#
+# `workflows:` mirrors required_status_check_gate.yml exactly;
+# tests/scripts/test_rerun_runner_cancels_workflow.py fails on any drift, and
+# the gate's own contract test keeps that list complete.
+
+name: Rerun runner-unassigned cancels
+
+on:
+  workflow_run:
+    workflows:
+      - Android Build
+      - Audio MOS Proxy
+      - Build All Platforms
+      - Bundle size gate
+      - C# CI
+      - 'C\+\+ ABI Compliance Check'
+      - 'C\+\+ Lint'
+      - 'C\+\+ Tests'
+      - CI
+      - clang-tidy
+      - CLI and Python consumer contracts
+      - CLI Help Extract
+      - 'Co-install Smoke (piper-tts \+ piper-plus)'
+      - CodeQL
+      - cppcheck
+      - CSharp deleted working directory regression
+      - Dictionary Consistency Gate
+      - Docker Build and Push
+      - Docker Build Validate
+      - Docker Tests
+      - docker-distroless-trial
+      - 'E2E Issue #426 (speaker_embedding)'
+      - Extended contract gates
+      - Fuzz Smoke
+      - G2P Cross-Platform Consistency
+      - G2P Python CI
+      - G2P Rust CI
+      - G2P WASM CI
+      - Go CI
+      - 'Integration Tests (Issue #426)'
+      - Kotlin G2P CI
+      - License Compliance Check
+      - Lint and gates
+      - Linux ARMv7 release verification
+      - Memory regression (per-language)
+      - Model Card Generation
+      - Multi-Runtime RTF Benchmark
+      - Parity Hub
+      - Phoneme Timing Parity
+      - PR metadata
+      - Pre-commit
+      - PUA Consistency Gate
+      - Public Base Runtime Verification
+      - PyPI Stub (piper-tts-plus)
+      - public-api-diff
+      - Python Doctest
+      - Python license and wheel consumers
+      - python-inference-distroless-trial
+      - python-tests
+      - Release Kotlin G2P (Maven Central)
+      - Release Shared Library
+      - RTF Regression
+      - Runtime Parity Deep
+      - rust-tests
+      - sbom
+      - Scripts Tests
+      - Security Audit
+      - Swedish LID Sync Gate
+      - Swift G2P CI
+      - Test ARM64 Multilingual TTS
+      - Test ARM64 TTS
+      - Test HF Space Build
+      - Test Japanese TTS
+      - Test Multilingual TTS
+      - Test WebAssembly
+      - Training Smoke
+      - Training package (piper-train wheel)
+      - Trivy Container Scan
+      - Tsukuyomi Publication Preparation
+      - WASM Build
+      - Wyoming Protocol Smoke Test
+      - ZH-EN Loanword Sync Gate
+    types: [completed]
+    branches-ignore: [dev, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rerun-runner-cancels-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  classify:
+    # Runner-less cancels end the run as `failure`; a run that ends as
+    # `cancelled` is a newer push or a manual cancel and is left alone.
+    if: >-
+      github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.conclusion == 'failure'
+      && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      rerun: ${{ steps.classify.outputs.rerun }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          # workflow_run checks out the default branch, never the PR's code.
+          ref: dev
+          persist-credentials: false
+          sparse-checkout: scripts/classify_runner_cancels.py
+          sparse-checkout-cone-mode: false
+
+      - name: Classify the failed jobs
+        id: classify
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          python3 scripts/classify_runner_cancels.py \
+            --repo "${GITHUB_REPOSITORY}" \
+            --run-id "${RUN_ID}"
+
+  rerun:
+    needs: classify
+    if: needs.classify.outputs.rerun == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Re-run the failed jobs once
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          api="repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}"
+          # Someone may have re-run it by hand since the classification.
+          attempt="$(gh api "${api}" --jq '.run_attempt')"
+          if [ "${attempt}" != "1" ]; then
+            echo "::notice::run_attempt is ${attempt}; not re-running again"
+            exit 0
+          fi
+          gh api --method POST "${api}/rerun-failed-jobs" --silent
+          echo "::notice::Re-ran the failed jobs of run ${RUN_ID} (cancelled before a runner was assigned)"
