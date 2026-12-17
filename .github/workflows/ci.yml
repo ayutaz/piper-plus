@@ -209,6 +209,10 @@ jobs:
         && '[{"os": "macos-latest", "build-type": "Debug"}, {"os": "windows-2022", "build-type": "Release"}]'
         || '[]' }}
       timeout-minutes: 25
+      # The ubuntu-24.04 Debug entry is built with --coverage and uploads the
+      # `cpp` Codecov flag. cpp-tests.yml's cpp-coverage job used to repeat
+      # that same Debug build and ctest run only to collect it.
+      coverage: true
 
   # The C# tests are not copied here: csharp-ci.yml runs them on Ubuntu,
   # Windows and macOS (both macOS images on a push to dev), and the Required
