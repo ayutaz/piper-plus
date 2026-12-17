@@ -68,27 +68,8 @@ def _ko_extra_installs_backend():
 
     python-mecab-ko ships wheels for Linux / macOS up to Python 3.12, and on
     Windows g2pk2 asks for the GPL-3.0 ``eunjeon``; see pyproject.toml.
-
-    On macOS the file system ignores case, so mecab-python3's ``MeCab/``
-    (from piper-train's train extra) lands in python-mecab-ko's ``mecab/``
-    and breaks ``from mecab import MeCab``. With both installed the backend
-    cannot load, so the Korean tests only run if it still works.
     """
-    if sys.platform == "win32" or sys.version_info >= (3, 13):
-        return False
-    if sys.platform == "darwin" and _has_distribution("mecab-python3"):
-        return False
-    return True
-
-
-def _has_distribution(name):
-    from importlib.metadata import PackageNotFoundError, distribution
-
-    try:
-        distribution(name)
-    except PackageNotFoundError:
-        return False
-    return True
+    return sys.platform != "win32" and sys.version_info < (3, 13)
 
 
 requires_ja = pytest.mark.skipif(
@@ -110,7 +91,7 @@ def _ko_expected():
 requires_ko = pytest.mark.skipif(
     not _ko_expected(),
     reason="the ko extra installs python-mecab-ko only on Linux / macOS "
-    "with Python < 3.13, and mecab-python3 shadows it on macOS",
+    "with Python < 3.13",
 )
 
 
