@@ -38,12 +38,13 @@ PR_JOBS = {
     "macos": {
         "ci.yml::cpp-tests / C++ Release on macos-latest",
         "ci.yml::csharp-build (macos-15, osx-arm64, false)",
+        # Runs only when an iOS smoke input changes (dorny/paths-filter).
         "cpp-tests.yml::iOS toolchain & PrivacyInfo smoke",
         "csharp-ci.yml::build-and-test (macos-15)",
         "g2p-python-ci.yml::test (macos-latest, 3.13)",
         "g2p-rust-ci.yml::test (macos-latest, stable)",
-        "g2p-wasm-ci.yml::test (macos-latest, node 24.x)",
         "go-ci.yml::unit-test (macos-latest)",
+        # Runs only when a packaging input changes (dorny/paths-filter).
         "python-license.yml::Wheels (macos-latest, Python 3.13)",
         "python-tests.yml::python-tests (macos-latest, 3.13)",
         # Release build: runs on a pull request only when a release file
@@ -71,6 +72,7 @@ PR_JOBS = {
         "g2p-wasm-ci.yml::test (windows-latest, node 24.x)",
         "go-ci.yml::unit-test (windows-latest)",
         "pua-consistency.yml::All 7 runtime PUA tables match pua.json (windows-latest)",
+        # Runs only when a packaging input changes (dorny/paths-filter).
         "python-license.yml::Wheels (windows-latest, Python 3.13)",
         "python-tests.yml::python-tests (windows-latest, 3.13)",
         "rust-tests.yml::piper-plus-python build (windows-latest, 3.13)",
@@ -105,6 +107,7 @@ DEV_PUSH_ONLY = {
     "g2p-python-ci.yml::test (windows-latest, 3.15)",
     "g2p-rust-ci.yml::test (macos-latest, 1.88)",
     "g2p-rust-ci.yml::test (windows-latest, 1.88)",
+    "g2p-wasm-ci.yml::test (macos-latest, node 24.x)",
     "go-ci.yml::build (macos-latest, darwin, arm64, piper-plus-darwin-arm64)",
     "go-ci.yml::build (windows-latest, windows, amd64, piper-plus-windows-amd64)",
     "pua-consistency.yml::All 7 runtime PUA tables match pua.json (macos-latest)",
