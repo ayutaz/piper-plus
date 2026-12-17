@@ -133,6 +133,17 @@ jobs:
         with:
           go-version: '1.26'
           cache-dependency-path: src/go/go.sum
+      # src/go/go.work points src/go at the in-tree phonemize, but go.mod
+      # requires a released phonemize, which is what `go install` users get.
+      # Build without the workspace so an API that only the unreleased
+      # phonemize has fails here (#1087).
+      - if: runner.os == 'Linux'
+        name: Build against the released phonemize (no go.work)
+        env:
+          GOWORK: 'off'
+        run: |
+          go build ./...
+          go vet ./...
       - run: go vet ./... ./phonemize/...
       # Ubuntu のみカバレッジを併用取得。race と coverprofile は併用可能で、
       # macOS/Windows でも同じテストが回るが coverage upload は重複排除のため
