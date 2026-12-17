@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ import yaml
 
 REPOSITORY = "ayutaz/piper-plus"
 DEV_REF = "refs/heads/dev"
+RERUN_WORKFLOW = "rerun-runner-cancels.yml"
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,40 @@ def inventory_by_name(workflows_dir: Path) -> dict[str, WorkflowTarget]:
     return {target.name: target for target in derive_inventory(workflows_dir)}
 
 
+def rerun_inventory(workflows_dir: Path) -> frozenset[str]:
+    """Workflow names that ``rerun-runner-cancels.yml`` listens to.
+
+    Only those runs can be re-run automatically, so only those may be left to
+    it. Filter escapes (``C\\+\\+ Tests``) are undone; a missing file means
+    nothing is left to it.
+    """
+    path = workflows_dir / RERUN_WORKFLOW
+    if not path.is_file():
+        return frozenset()
+    document = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    spec = _on(document).get("workflow_run")
+    names = (spec.get("workflows") if isinstance(spec, dict) else None) or []
+    return frozenset(re.sub(r"\\(.)", r"\1", str(name)) for name in names)
+
+
+def may_defer_to_rerun(run: dict[str, Any], rerun_workflows: frozenset[str]) -> bool:
+    """True when the rerun workflow may own this failure (#1100).
+
+    A first-attempt failure of a dev push, in a workflow the rerun workflow
+    listens to. Whether every failed job really never got a runner is asked
+    of scripts/classify_runner_cancels.py by the reporter; only then is the
+    Issue left to the rerun workflow, which re-runs the jobs and dispatches
+    this notifier with the result. A second attempt is always reported here.
+    """
+    return (
+        run.get("event") == "push"
+        and run.get("head_branch") == "dev"
+        and run.get("conclusion") == "failure"
+        and run.get("run_attempt") == 1
+        and str(run.get("name", "")) in rerun_workflows
+    )
+
+
 def eligible_workflow_run(
     run: dict[str, Any],
     inventory: dict[str, WorkflowTarget],
@@ -104,13 +140,27 @@ def issue_title(workflow_name: str) -> str:
     return f"[ci-failure] {safe_name} failed on dev"
 
 
-def issue_body(workflow_name: str, run_id: int, run_url: str) -> str:
+def issue_body(
+    workflow_name: str,
+    run_id: int,
+    run_url: str,
+    run_attempt: int | None = None,
+    *,
+    unfinished: bool = False,
+) -> str:
     safe_name = " ".join(str(workflow_name).split())[:120]
+    outcome = (
+        "did not finish after its automatic re-run "
+        "(rerun-runner-cancels.yml stopped waiting)"
+        if unfinished
+        else "completed with failure"
+    )
+    attempt = f"Run attempt: {run_attempt}\n" if run_attempt else ""
     return (
-        f"The trusted dev workflow **{safe_name}** "
-        "completed with failure.\n\n"
+        f"The trusted dev workflow **{safe_name}** {outcome}.\n\n"
         f"Run: {run_url}\n"
         f"Run id: {run_id}\n"
+        f"{attempt}"
     )
 
 

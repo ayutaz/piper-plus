@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Decide whether a failed pull_request run may be re-run automatically.
+"""Decide whether a failed pull_request or dev push run may be re-run automatically.
 
 GitHub sometimes never assigns a hosted runner (most often ``macos-latest``)
 and cancels the job with "The job was not acquired by Runner of type hosted
@@ -11,8 +11,10 @@ read-only token. It writes ``rerun=true`` to ``$GITHUB_OUTPUT`` only when
 every one of these holds; a separate job holding ``actions: write`` then
 re-runs the failed jobs once:
 
-* the run is a completed ``pull_request`` run that ended as ``failure``, on
-  its first attempt (a second attempt is never re-run automatically);
+* the run ended as ``failure`` on its first attempt (a second attempt is
+  never re-run automatically) and is either a ``pull_request`` run or a
+  ``push`` to ``dev`` of this repository whose commit is still the dev head
+  (a newer dev commit runs the workflows again, so an older one is left);
 * at least one job never got a runner: it was ``cancelled`` with an empty
   ``runner_name``, ``runner_id`` 0 and no steps, *and* its check run carries
   the "not acquired by Runner" annotation. The annotation matters: a newer
@@ -25,6 +27,11 @@ re-runs the failed jobs once:
 Anything else -- a job that ran steps and failed, a missing field, an API
 error, an unfinished job -- means no re-run. The classifier never writes to
 the API and never changes the required gate's verdict.
+
+``runner_only`` is the same verdict without the dev-head check. The dev
+failure notifier (scripts/report_dev_workflow_failure.py) stands down for a
+runner-only dev push run, so the rerun workflow writes ``handoff=true`` for
+it (and on any error) and dispatches the notifier once the re-run settled.
 
 Stdlib only, so the workflow needs no install step::
 
@@ -57,11 +64,16 @@ NEEDS_AGGREGATORS: dict[str, frozenset[str]] = {
 }
 
 
+DEV_BRANCH = "dev"
+
+
 class Decision(NamedTuple):
     rerun: bool
     reason: str
     runner_cancelled: tuple[str, ...] = ()
     other_failed: tuple[str, ...] = ()
+    # Every failed job never got a runner (the dev-head check aside).
+    runner_only: bool = False
 
 
 def never_got_a_runner(job: dict) -> bool:
@@ -80,10 +92,27 @@ def never_got_a_runner(job: dict) -> bool:
     return isinstance(steps, list) and not steps
 
 
-def run_rejection(run: dict) -> str | None:
-    """Why the run itself cannot be re-run, or None when it may be."""
-    if run.get("event") != "pull_request":
-        return f"event is {run.get('event')!r}, not pull_request"
+def _full_name(value: object) -> object:
+    return value.get("full_name") if isinstance(value, dict) else None
+
+
+def run_rejection(run: dict, repo: str | None = None) -> str | None:
+    """Why the run itself cannot be re-run, or None when it may be.
+
+    The dev-head check is separate (``decide``): it needs another request
+    and a stale head still counts as runner-only for the notifier.
+    """
+    event = run.get("event")
+    if event == "push":
+        if run.get("head_branch") != DEV_BRANCH:
+            return f"push to {run.get('head_branch')!r}, not {DEV_BRANCH}"
+        if not repo or {
+            _full_name(run.get("repository")),
+            _full_name(run.get("head_repository")),
+        } != {repo}:
+            return "push run is not from this repository"
+    elif event != "pull_request":
+        return f"event is {event!r}, not pull_request or push"
     if run.get("status") != "completed" or run.get("conclusion") != "failure":
         return (
             f"run is {run.get('status')}/{run.get('conclusion')}, not completed/failure"
@@ -93,13 +122,22 @@ def run_rejection(run: dict) -> str | None:
     return None
 
 
-def decide(run: dict, jobs: list[dict], annotations: dict[int, list[str]]) -> Decision:
+def decide(
+    run: dict,
+    jobs: list[dict],
+    annotations: dict[int, list[str]],
+    *,
+    repo: str | None = None,
+    dev_head_sha: str | None = None,
+) -> Decision:
     """Pure verdict from the run, its first-attempt jobs and job annotations.
 
     ``annotations`` maps a job id to the messages of its check run; a job
-    absent from the map has no evidence and is not a runner cancel.
+    absent from the map has no evidence and is not a runner cancel. A push
+    run needs ``repo`` and the current ``dev_head_sha``; without them it is
+    not re-run.
     """
-    rejection = run_rejection(run)
+    rejection = run_rejection(run, repo)
     if rejection:
         return Decision(False, rejection)
 
@@ -135,8 +173,20 @@ def decide(run: dict, jobs: list[dict], annotations: dict[int, list[str]]) -> De
             (),
             tuple(aggregator_failed),
         )
+    if run.get("event") == "push" and (
+        not dev_head_sha or run.get("head_sha") != dev_head_sha
+    ):
+        return Decision(
+            False,
+            f"{DEV_BRANCH} has moved past this commit; the newer commit runs again",
+            tuple(runner_cancelled),
+            runner_only=True,
+        )
     return Decision(
-        True, "every failed job never got a runner", tuple(runner_cancelled)
+        True,
+        "every failed job never got a runner",
+        tuple(runner_cancelled),
+        runner_only=True,
     )
 
 
@@ -193,16 +243,21 @@ def classify_run(repo: str, run_id: int, token: str) -> tuple[dict, Decision]:
     run = gh_get(f"/repos/{repo}/actions/runs/{run_id}", token)
     if not isinstance(run, dict) or run.get("id") != run_id:
         return {}, Decision(False, "run response does not match the requested run id")
-    rejection = run_rejection(run)
+    rejection = run_rejection(run, repo)
     if rejection:
         return run, Decision(False, rejection)
+    dev_head_sha = None
+    if run.get("event") == "push":
+        branch = gh_get(f"/repos/{repo}/branches/{DEV_BRANCH}", token)
+        commit = branch.get("commit") if isinstance(branch, dict) else None
+        dev_head_sha = commit.get("sha") if isinstance(commit, dict) else None
     jobs = fetch_first_attempt_jobs(repo, run_id, token)
     annotations = {
         job["id"]: fetch_annotations(repo, job["id"], token)
         for job in jobs
         if never_got_a_runner(job) and isinstance(job.get("id"), int)
     }
-    return run, decide(run, jobs, annotations)
+    return run, decide(run, jobs, annotations, repo=repo, dev_head_sha=dev_head_sha)
 
 
 def format_summary(run: dict, decision: Decision) -> str:
@@ -240,17 +295,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-id", required=True, type=int)
     args = parser.parse_args(argv)
     token = os.environ.get("GITHUB_TOKEN", "")
+    errored = False
     try:
         run, decision = classify_run(args.repo, args.run_id, token)
     except Exception as exc:  # any doubt means no re-run
+        errored = True
         run, decision = (
             {"id": args.run_id},
             Decision(False, f"API error ({type(exc).__name__})"),
         )
+    # handoff: the dev failure notifier stood down (runner-only) or may have
+    # (we could not tell); the workflow uses it for dev push runs only.
+    handoff = errored or decision.runner_only
     summary = format_summary(run, decision)
     print(summary)
     _append("GITHUB_STEP_SUMMARY", summary)
-    _append("GITHUB_OUTPUT", f"rerun={'true' if decision.rerun else 'false'}\n")
+    _append(
+        "GITHUB_OUTPUT",
+        f"rerun={'true' if decision.rerun else 'false'}\n"
+        f"handoff={'true' if handoff else 'false'}\n",
+    )
     return 0
 
 

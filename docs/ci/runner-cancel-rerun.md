@@ -3,18 +3,25 @@
 GitHub が hosted runner (多くは `macos-latest`) を割り当てられないまま、ジョブを
 「The job was not acquired by Runner of type hosted even after multiple
 attempts」で cancel することがあります。この場合 run は `failure` で終わり、
-必須の `required-gate/all-workflows` も赤になります (#1100)。
+必須の `required-gate/all-workflows` も赤になります (#1100)。`dev` への push の
+run では、`Dev failure notifier` が `[ci-failure]` Issue を作ります
+(2026-12-17 時点で open の 13 件中 12 件がこの原因でした)。
 
 `.github/workflows/rerun-runner-cancels.yml` (workflow 名
-`Rerun runner-unassigned cancels`) は、この理由だけで落ちた pull request の run
-について、失敗したジョブを **1 回だけ** 自動で再実行します。
+`Rerun runner-unassigned cancels`) は、この理由だけで落ちた pull request の run と
+`dev` への push の run について、失敗したジョブを **1 回だけ** 自動で再実行し、
+再実行の結果を gate と notifier に届けます。
 
 ## 再実行する条件
 
 次のすべてを満たすときだけ再実行します。判定は
 `scripts/classify_runner_cancels.py` が行います。
 
-- `pull_request` の run で、`failure` で完了している。
+- `failure` で完了していて、次のどちらかである。
+  - `pull_request` の run。
+  - `dev` への `push` の run で、同じ repository のもの、かつ commit が今の
+    `dev` の先頭と同じもの。古い commit は再実行しません (新しい commit の run が
+    同じ workflow を動かすため)。fork やほかの branch、`schedule` は対象外です。
 - 1 回目の attempt (`run_attempt == 1`) である。2 回目以降は再実行しない。
 - 失敗・cancel したジョブのうち少なくとも 1 つが「ランナー未割り当て」である。
   - `conclusion` が `cancelled`、`runner_name` が空、`runner_id` が 0、`steps` が 0 件。
@@ -33,12 +40,15 @@ attempts」で cancel することがあります。この場合 run は `failur
 
 | job | 権限 | すること |
 |-----|------|---------|
-| `classify` | `contents: read` / `actions: read` / `checks: read` | `dev` の `scripts/classify_runner_cancels.py` だけを sparse checkout して判定し、`rerun=true/false` を出力する。API には書き込まない。 |
-| `rerun` | `actions: write` のみ | checkout しない。`run_attempt` がまだ 1 であることを確かめてから `POST /actions/runs/{id}/rerun-failed-jobs` を呼ぶ。 |
+| `classify` | `contents: read` / `actions: read` / `checks: read` | `dev` の `scripts/classify_runner_cancels.py` だけを sparse checkout して判定し、`rerun` と `handoff` を出力する。API には書き込まない。 |
+| `rerun` | `actions: write` / `statuses: read` | checkout しない。`run_attempt` がまだ 1 であることを確かめてから `POST /actions/runs/{id}/rerun-failed-jobs` を呼び、再実行の完了を待つ (最大 180 分)。pull request では、そのあと gate の run を再実行する。 |
+| `handoff` | `actions: write` のみ | `dev` への push のときだけ。checkout しない。`dev-failure-notifier.yml` を `workflow_dispatch` で起動し、run id を渡す。 |
 
 - `workflow_run` は default branch のコードで動き、PR のコードは checkout しない。
   fork からの PR の run も対象になる。
-- `workflows:` は `required_status_check_gate.yml` と同じ一覧にする。
+- `workflows:` は `required_status_check_gate.yml` と同じ一覧にする。ただし gate と
+  違い `dev` の run を除外しない (`branches-ignore: [main]`)。`schedule` やほかの
+  branch の完了は job の `if:` で落とすので、runner は使わない。
   `tests/scripts/test_rerun_runner_cancels_workflow.py` が一致を検査する。
   gate 側の一覧は gate の契約テストが全 pull_request workflow と照合するので、
   pull_request workflow を追加したら **両方の `workflows:` に足す**。
@@ -53,21 +63,48 @@ attempts」で cancel することがあります。この場合 run は `failur
 - `ci-required` (`scripts/check_ci_required.py`) は、自分の run のジョブ一覧を
   読んで、ランナーが付かなかったジョブを別の行に数えて表示します。判定は
   `needs` だけで決まり、ジョブ一覧が取れなくても変わりません。
-- 再実行した run が完了すると、gate はその完了で再び評価される想定です (gate は
-  同じ workflow 群の `workflow_run` で動くため)。`GITHUB_TOKEN` で起こした再実行の
-  完了でも `workflow_run` が届くかは、導入後の最初の発生で確かめます。届かない
-  場合でも status は直前の評価 (失敗) のまま残るだけで、緑にはなりません。その
-  ときは gate の run を手で再実行してください。
+- `GITHUB_TOKEN` で起こした再実行の完了では、`workflow_run` は届かないものとして
+  扱います。GitHub の文書は「`GITHUB_TOKEN` が起こしたイベントは、
+  `workflow_dispatch` と `repository_dispatch` を除き新しい run を作らない」とし、
+  再実行を例外に挙げていません。そこで `rerun` job が再実行の完了を待ち、commit
+  status `required-gate/all-workflows` の `target_url` にある gate の run
+  (`.github/workflows/required_status_check_gate.yml` のものであることを確かめる)
+  を `POST /actions/runs/{id}/rerun` で再実行します。gate はその head commit の
+  全 workflow を最新の attempt で評価し直すので、再実行が成功すれば緑、失敗すれば
+  赤のまま更新されます。
+- 仮に `workflow_run` が届く場合でも、gate が 2 回評価されるだけで結果は同じです。
+- 待ち時間を過ぎた、status が見つからない、などのときは `rerun` job が失敗し、
+  gate は直前の評価 (失敗) のまま残ります。緑にはなりません。
 - ランナー未割り当ての run は `failure` で終わるので、gate はその完了で発火し、
   失敗と「rerun needed」を表示します。結論が `cancelled` の run では gate が
   発火しませんが、計測した範囲 (2026-12-17 時点の直近の cancelled な
   pull_request run 32 件) では、どれも新しい push による cancel でした。
+
+## dev の失敗通知との関係
+
+`Dev failure notifier` (`docs/ci/dev-failure-notifier.md`) は、`dev` への push の
+1 回目の attempt が失敗し、その workflow がこの workflow の一覧にあり、失敗ジョブが
+すべてランナー未割り当てのとき (`scripts/classify_runner_cancels.py` で同じ判定)、
+Issue を作らずにこの workflow に任せます。この workflow は次の場合に `handoff`
+job で notifier を `workflow_dispatch` で起動し、run id を渡します。
+
+- 再実行して、その完了を待ったあと (待ち時間切れでも)。
+- commit がもう `dev` の先頭ではなく、再実行しなかったとき。
+- `classify` が API エラーなどで判定できなかったとき。
+
+notifier は API から run の今の状態を読み、失敗なら従来どおり Issue を作る
+(既存の Issue があればコメントする)。成功なら何も書かない。待ち時間を過ぎても
+終わっていない run は「did not finish」として報告する。本物の失敗が混ざった run
+は、最初から notifier が直接報告する。判定がずれる場合 (片方だけ API エラーなど)
+は、二重にコメントされることはあっても、黙って失われることはない。
 
 ## 手で再実行が必要な場合
 
 - 2 回目の attempt でもランナーが付かなかったとき。
 - 本物の失敗が混ざっていたとき。
 - `classify` が API エラーなどで判定できなかったとき (Actions の Summary に理由が出る)。
+- `rerun` job が失敗したとき (待ち時間切れ、gate の status が見つからない)。gate の
+  run (status の Details から開ける) を再実行してください。
 
 `gh run rerun <run-id> --failed` で再実行してください。run が完了する前に実行すると
 「already running」で失敗します。

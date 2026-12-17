@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -269,7 +271,275 @@ def test_listener_contract_matches_explicit_policy_inventory():
     assert "*" not in configured
     assert "branches: [dev]" in workflow
     assert "persist-credentials: false" in workflow
-    assert "dev-failure-notifier-${{ github.event.workflow_run.name }}" in workflow
+    assert (
+        "dev-failure-notifier-${{ github.event.workflow_run.name || inputs.workflow }}"
+        in workflow
+    )
     assert "cancel-in-progress: false" in workflow
     assert "PyYAML==6.0.3" in workflow
     assert "github.repository == 'ayutaz/piper-plus'" in workflow
+
+
+# --- hand-off to rerun-runner-cancels.yml (#1100) -------------------------------
+
+ROOT = Path(__file__).parents[2]
+WORKFLOWS = ROOT / ".github" / "workflows"
+
+
+def _push_run(**overrides):
+    policy = _load()
+    run = {
+        "id": 77,
+        "name": "Dev Build",
+        "event": "push",
+        "status": "completed",
+        "conclusion": "failure",
+        "run_attempt": 1,
+        "head_branch": "dev",
+        "repository": {"full_name": policy.REPOSITORY},
+        "head_repository": {"full_name": policy.REPOSITORY},
+        "actor": {"login": "maintainer"},
+    }
+    run.update(overrides)
+    return run
+
+
+def test_rerun_inventory_is_the_literal_list_of_the_rerun_workflow():
+    policy = _load()
+    document = yaml.safe_load((WORKFLOWS / "rerun-runner-cancels.yml").read_text())
+    trigger = document.get("on", document.get(True, {}))
+    expected = {_literal_name(p) for p in trigger["workflow_run"]["workflows"]}
+    assert policy.rerun_inventory(WORKFLOWS) == expected
+    assert "C++ Tests" in expected
+
+
+def test_rerun_inventory_is_empty_without_the_rerun_workflow(tmp_path):
+    policy = _load()
+    assert policy.rerun_inventory(tmp_path) == frozenset()
+
+
+def test_only_a_first_failed_dev_push_of_a_rerun_workflow_may_be_deferred():
+    policy = _load()
+    listed = frozenset({"Dev Build"})
+    assert policy.may_defer_to_rerun(_push_run(), listed) is True
+    for overrides in (
+        {"run_attempt": 2},
+        {"event": "schedule"},
+        {"event": "pull_request"},
+        {"head_branch": "feature"},
+        {"conclusion": "cancelled"},
+        {"name": "Other"},
+    ):
+        assert policy.may_defer_to_rerun(_push_run(**overrides), listed) is False, overrides
+
+
+class _Decision:
+    def __init__(self, runner_only):
+        self.runner_only = runner_only
+
+
+def _write_dev_and_rerun(tmp_path):
+    (tmp_path / "dev.yml").write_text(
+        "name: Dev Build\non:\n  push:\n    branches: [dev]\n", encoding="utf-8"
+    )
+    (tmp_path / "rerun-runner-cancels.yml").write_text(
+        "name: Rerun\non:\n  workflow_run:\n    workflows: [Dev Build]\n"
+        "    types: [completed]\n",
+        encoding="utf-8",
+    )
+
+
+def test_runner_only_first_attempt_is_left_to_the_rerun_workflow(tmp_path):
+    policy = _load()
+    reporter = _load_reporter()
+    _write_dev_and_rerun(tmp_path)
+    seen = []
+
+    def classify(repo, run_id):
+        seen.append((repo, run_id))
+        return _Decision(True)
+
+    assert reporter.rerun_owns_run(
+        _push_run(), tmp_path, repository=policy.REPOSITORY, classify=classify
+    ) is True
+    assert seen == [(policy.REPOSITORY, 77)]
+
+
+def test_real_failure_is_reported_directly(tmp_path):
+    policy = _load()
+    reporter = _load_reporter()
+    _write_dev_and_rerun(tmp_path)
+    assert reporter.rerun_owns_run(
+        _push_run(),
+        tmp_path,
+        repository=policy.REPOSITORY,
+        classify=lambda repo, run_id: _Decision(False),
+    ) is False
+
+
+def test_classifier_error_means_report_directly(tmp_path):
+    policy = _load()
+    reporter = _load_reporter()
+    _write_dev_and_rerun(tmp_path)
+
+    def broken(repo, run_id):
+        raise RuntimeError("API down")
+
+    assert reporter.rerun_owns_run(
+        _push_run(), tmp_path, repository=policy.REPOSITORY, classify=broken
+    ) is False
+
+
+def test_second_attempt_is_reported_without_asking_the_classifier(tmp_path):
+    policy = _load()
+    reporter = _load_reporter()
+    _write_dev_and_rerun(tmp_path)
+
+    def never(repo, run_id):
+        raise AssertionError("classifier must not be called")
+
+    assert reporter.rerun_owns_run(
+        _push_run(run_attempt=2), tmp_path, repository=policy.REPOSITORY, classify=never
+    ) is False
+
+
+def test_report_failure_skips_a_run_owned_by_the_rerun_workflow(tmp_path):
+    policy = _load()
+    reporter = _load_reporter()
+    _write_dev_and_rerun(tmp_path)
+    result = reporter.report_failure(
+        _push_run(),
+        tmp_path,
+        repository=policy.REPOSITORY,
+        run_url="https://example/run",
+        rerun_owned=True,
+        runner=lambda _: (_ for _ in ()).throw(AssertionError("API")),
+    )
+    assert result.startswith("skip:")
+    assert "rerun" in result
+
+
+def _fake_gh(calls, listed="[]"):
+    import subprocess
+
+    def fake(args):
+        calls.append(args)
+        if args[:2] == ["issue", "list"]:
+            return subprocess.CompletedProcess(args, 0, listed, "")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    return fake
+
+
+def _body_of(calls):
+    args = calls[-1]
+    return Path(args[args.index("--body-file") + 1])
+
+
+def test_second_attempt_failure_is_reported_with_its_attempt(tmp_path):
+    policy = _load()
+    reporter = _load_reporter()
+    _write_dev_and_rerun(tmp_path)
+    bodies = []
+    calls = []
+    fake = _fake_gh(calls)
+
+    def capture(args):
+        result = fake(args)
+        if "--body-file" in args:
+            bodies.append(Path(args[args.index("--body-file") + 1]).read_text())
+        return result
+
+    assert reporter.report_failure(
+        _push_run(run_attempt=2),
+        tmp_path,
+        repository=policy.REPOSITORY,
+        run_url="https://example/run",
+        runner=capture,
+    ) == "create"
+    assert "Run attempt: 2" in bodies[0]
+
+
+def test_dispatched_run_that_never_finished_is_reported(tmp_path):
+    """The rerun workflow hands the run back after its wait. A re-run still
+    going then is reported rather than dropped (fail-closed)."""
+    policy = _load()
+    reporter = _load_reporter()
+    _write_dev_and_rerun(tmp_path)
+    bodies = []
+    calls = []
+    fake = _fake_gh(calls)
+
+    def capture(args):
+        result = fake(args)
+        if "--body-file" in args:
+            bodies.append(Path(args[args.index("--body-file") + 1]).read_text())
+        return result
+
+    run = _push_run(run_attempt=2, status="in_progress", conclusion=None)
+    assert reporter.report_failure(
+        run,
+        tmp_path,
+        repository=policy.REPOSITORY,
+        run_url="https://example/run",
+        dispatched=True,
+        runner=capture,
+    ) == "create"
+    assert "did not finish" in bodies[0]
+
+
+def test_dispatched_run_that_passed_is_not_reported(tmp_path):
+    policy = _load()
+    reporter = _load_reporter()
+    _write_dev_and_rerun(tmp_path)
+    result = reporter.report_failure(
+        _push_run(run_attempt=2, conclusion="success"),
+        tmp_path,
+        repository=policy.REPOSITORY,
+        run_url="https://example/run",
+        dispatched=True,
+        runner=lambda _: (_ for _ in ()).throw(AssertionError("API")),
+    )
+    assert result.startswith("skip:")
+
+
+def test_fetch_dispatched_run_checks_the_workflow_name():
+    import subprocess
+
+    reporter = _load_reporter()
+    payload = json.dumps(_push_run())
+
+    def fake(args):
+        assert args[0] == "api"
+        assert args[1].endswith("/actions/runs/77")
+        return subprocess.CompletedProcess(args, 0, payload, "")
+
+    assert reporter.fetch_dispatched_run("o/r", 77, "Dev Build", runner=fake)["id"] == 77
+    with pytest.raises(ValueError):
+        reporter.fetch_dispatched_run("o/r", 77, "Other", runner=fake)
+
+
+def test_listener_accepts_a_dispatch_from_dev_only():
+    workflow = (WORKFLOWS / "dev-failure-notifier.yml").read_text()
+    document = yaml.safe_load(workflow)
+    trigger = document.get("on", document.get(True, {}))
+    inputs = trigger["workflow_dispatch"]["inputs"]
+    assert set(inputs) == {"run_id", "workflow"}
+    assert all(spec["required"] is True for spec in inputs.values())
+    job = document["jobs"]["report"]
+    condition = " ".join(job["if"].split())
+    assert "github.event_name == 'workflow_dispatch'" in condition
+    assert "github.ref == 'refs/heads/dev'" in condition
+    # The classifier reads check-run annotations to recognise runner cancels.
+    assert job["permissions"] == {
+        "contents": "read",
+        "actions": "read",
+        "checks": "read",
+        "issues": "write",
+    }
+    run = " ".join(step.get("run", "") for step in job["steps"])
+    assert "--run-id" in run and "--expect-workflow" in run
+    import re
+
+    for step in job["steps"]:
+        assert not re.search(r"\$\{\{\s*(github\.event|inputs)", step.get("run", "")), step

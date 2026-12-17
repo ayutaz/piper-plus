@@ -184,6 +184,88 @@ def test_only_completed_failed_pull_request_runs_qualify(mod, overrides):
     assert decision.rerun is False
 
 
+# --- dev push runs ----------------------------------------------------------------
+
+DEV_HEAD = "a" * 40
+
+
+def _push_run(**overrides) -> dict:
+    run = _run(
+        event="push",
+        head_branch="dev",
+        head_sha=DEV_HEAD,
+        repository={"full_name": "o/r"},
+        head_repository={"full_name": "o/r"},
+    )
+    run.update(overrides)
+    return run
+
+
+def test_dev_push_runner_cancels_at_the_dev_head_are_rerun(mod):
+    jobs = [_cancelled_without_runner(2, "build (macos-latest)")]
+    decision = mod.decide(
+        _push_run(), jobs, _annotations(2), repo="o/r", dev_head_sha=DEV_HEAD
+    )
+    assert decision.rerun is True
+    assert decision.runner_only is True
+
+
+def test_dev_push_on_an_older_commit_is_not_rerun_but_still_runner_only(mod):
+    """A newer dev commit runs again; the old commit is not re-run. The run is
+    still runner-only, so the rerun workflow hands it to the notifier."""
+    jobs = [_cancelled_without_runner(2, "build (macos-latest)")]
+    decision = mod.decide(
+        _push_run(), jobs, _annotations(2), repo="o/r", dev_head_sha="b" * 40
+    )
+    assert decision.rerun is False
+    assert decision.runner_only is True
+    assert "dev" in decision.reason
+
+
+def test_dev_push_without_a_known_dev_head_is_not_rerun(mod):
+    jobs = [_cancelled_without_runner(2, "build (macos-latest)")]
+    decision = mod.decide(_push_run(), jobs, _annotations(2), repo="o/r")
+    assert decision.rerun is False
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"head_branch": "feature"},
+        {"head_branch": "main"},
+        {"head_repository": {"full_name": "fork/r"}},
+        {"repository": {"full_name": "fork/r"}},
+        {"head_repository": None},
+        {"run_attempt": 2},
+    ],
+)
+def test_only_first_attempt_same_repo_dev_pushes_qualify(mod, overrides):
+    jobs = [_cancelled_without_runner(2, "build (macos-latest)")]
+    decision = mod.decide(
+        _push_run(**overrides), jobs, _annotations(2), repo="o/r", dev_head_sha=DEV_HEAD
+    )
+    assert decision.rerun is False
+    assert decision.runner_only is False
+
+
+def test_dev_push_with_a_real_failure_is_not_runner_only(mod):
+    jobs = [
+        _cancelled_without_runner(2, "build (macos-latest)"),
+        _ran(3, "build (ubuntu-latest)", "failure"),
+    ]
+    decision = mod.decide(
+        _push_run(), jobs, _annotations(2), repo="o/r", dev_head_sha=DEV_HEAD
+    )
+    assert decision.rerun is False
+    assert decision.runner_only is False
+
+
+def test_pull_request_runner_cancels_are_runner_only(mod):
+    jobs = [_cancelled_without_runner(2, "build (macos-latest)")]
+    assert mod.decide(_run(), jobs, _annotations(2)).runner_only is True
+    assert mod.decide(_run(), [_ran(3, "b", "failure")], {}).runner_only is False
+
+
 def test_a_run_without_failed_jobs_is_not_rerun(mod):
     decision = mod.decide(_run(), [_ran(1, "build", "success")], {})
     assert decision.rerun is False
@@ -331,6 +413,80 @@ def test_main_rejects_a_run_whose_id_does_not_match(mod, monkeypatch, tmp_path):
 
     assert mod.main(["--repo", "o/r", "--run-id", "4242"]) == 0
     assert "rerun=false" in output.read_text(encoding="utf-8")
+
+
+def _fake_push_api(mod, monkeypatch, run, jobs, notes, dev_head):
+    calls: list[str] = []
+
+    def fake_get(path: str, token: str):
+        calls.append(path)
+        if path.endswith("/branches/dev"):
+            return {"commit": {"sha": dev_head}}
+        if path.endswith("/annotations"):
+            job_id = int(path.split("/")[-2])
+            return [{"message": m} for m in notes.get(job_id, [])]
+        if "/jobs" in path:
+            return {"total_count": len(jobs), "jobs": jobs}
+        return run
+
+    monkeypatch.setattr(mod, "gh_get", fake_get)
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    return calls
+
+
+def test_main_reruns_a_dev_push_at_the_head(mod, monkeypatch, tmp_path):
+    output = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    jobs = [_cancelled_without_runner(2, "build (macos-latest)")]
+    calls = _fake_push_api(
+        mod, monkeypatch, _push_run(), jobs, _annotations(2), DEV_HEAD
+    )
+
+    assert mod.main(["--repo", "o/r", "--run-id", "4242"]) == 0
+    text = output.read_text(encoding="utf-8")
+    assert "rerun=true" in text
+    assert "handoff=true" in text
+    assert "/repos/o/r/branches/dev" in calls
+
+
+def test_main_hands_off_a_stale_dev_push_without_rerun(mod, monkeypatch, tmp_path):
+    output = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    jobs = [_cancelled_without_runner(2, "build (macos-latest)")]
+    _fake_push_api(mod, monkeypatch, _push_run(), jobs, _annotations(2), "b" * 40)
+
+    assert mod.main(["--repo", "o/r", "--run-id", "4242"]) == 0
+    text = output.read_text(encoding="utf-8")
+    assert "rerun=false" in text
+    assert "handoff=true" in text
+
+
+def test_main_does_not_hand_off_a_real_failure(mod, monkeypatch, tmp_path):
+    output = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    _fake_push_api(
+        mod, monkeypatch, _push_run(), [_ran(3, "b", "failure")], {}, DEV_HEAD
+    )
+
+    assert mod.main(["--repo", "o/r", "--run-id", "4242"]) == 0
+    assert "handoff=false" in output.read_text(encoding="utf-8")
+
+
+def test_main_api_error_hands_off_to_the_notifier(mod, monkeypatch, tmp_path):
+    """The notifier may have stood down for this run; if the classifier
+    cannot tell, the run goes back to the notifier (fail-closed)."""
+    output = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+
+    def broken(path, token):
+        raise RuntimeError("API down")
+
+    monkeypatch.setattr(mod, "gh_get", broken)
+    assert mod.main(["--repo", "o/r", "--run-id", "4242"]) == 0
+    text = output.read_text(encoding="utf-8")
+    assert "rerun=false" in text
+    assert "handoff=true" in text
 
 
 def test_classifier_never_writes_to_the_api():
