@@ -35,11 +35,45 @@ on:
       - "huggingface-space/requirements.txt"
       - "scripts/ci_adaptive_disk_cleanup.py"
       - ".github/workflows/security-audit.yml"
+  # A push audits every ecosystem, but only when a dependency file changed
+  # (the same paths as a pull request): an unchanged lockfile gives the same
+  # result. New advisories against unchanged dependencies come from the
+  # daily schedule below (docs/ci/dev-push-triggers.md).
   push:
     branches: [dev, main]
+    paths:
+      - "pyproject.toml"
+      - "uv.lock"
+      - "src/python/pyproject.toml"
+      - "src/python_run/setup.py"
+      - "src/python_run/requirements.txt"
+      - "src/rust/**/Cargo.toml"
+      - "src/rust/**/Cargo.lock"
+      - "src/rust/Cargo.lock"
+      - "src/rust/**/audit.toml"
+      - "src/wasm/**/package.json"
+      - "src/wasm/**/package-lock.json"
+      - "src/csharp/**/*.csproj"
+      - "src/csharp/**/packages.lock.json"
+      - "src/csharp/PiperPlus.sln"
+      - "src/go/go.mod"
+      - "src/go/go.sum"
+      - "docker/**/Dockerfile*"
+      - "docker/python-inference/**"
+      - "docker/wyoming/**"
+      - "docker/webui/**"
+      - "docs/spec/dependency-floors.toml"
+      - "scripts/check_dependency_floors.py"
+      - "src/python/g2p/pyproject.toml"
+      - "src/python/g2p/uv.lock"
+      - "environments/webui/uv.lock"
+      - "huggingface-space/requirements.txt"
+      - "scripts/ci_adaptive_disk_cleanup.py"
+      - ".github/workflows/security-audit.yml"
   schedule:
-    # 毎週月曜 03:00 UTC (= 12:00 JST)
-    - cron: "0 3 * * 1"
+    # 毎日 03:00 UTC (= 12:00 JST)。 push は依存ファイルが変わったときだけ
+    # なので、 変わっていない依存に出た新しい advisory はこの schedule で拾う。
+    - cron: "0 3 * * *"
   workflow_dispatch:
 
 # Cancel superseded PR runs (push to PR branch, force-push, retry). Schedule

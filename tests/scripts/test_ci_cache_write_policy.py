@@ -582,6 +582,16 @@ NO_DEV_PROVIDER = {
         "and this job runs on tags and on PRs touching its paths only"
     ),
     (
+        ".github/workflows/npm-publish.yml",
+        "browser-tts-models-",
+    ): (
+        "tag-only release test; ci.yml's npm-package-tests saves the same "
+        "entry on dev pushes that touch src/wasm (its `changes` filter chose "
+        "it on those pushes only even before ci.yml had push paths), PRs that "
+        "touch src/wasm keep it read, and a miss downloads the pinned models "
+        "(hash-checked) in test/browser/prepare-models.mjs"
+    ),
+    (
         ".github/workflows/g2p-go-publish.yml",
         "./.github/actions/go-cache",
     ): (

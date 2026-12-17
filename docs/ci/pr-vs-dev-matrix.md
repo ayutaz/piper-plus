@@ -29,7 +29,8 @@ cancel され、PR の CI が赤くなっていました。
 - リポジトリのファイルを読んで比べるだけの gate は、PR では Ubuntu と Windows で回す。Windows は
   CRLF の checkout、既定の文字コード (cp1252)、パス区切りが違う。macOS は Ubuntu と同じ POSIX / LF
   なので、dev の push だけにする。
-- PR で減らした組み合わせは、dev の push (同じ paths) で必ず回す。PR でしか動かない workflow の
+- PR で減らした組み合わせは、dev の push (同じ paths) で必ず回す。dev の push の paths の決め方は
+  [dev-push-triggers.md](dev-push-triggers.md) を参照する。PR でしか動かない workflow の
   matrix を減らすときは、同じ paths の `push: branches: [dev]` を足す。足したら
   `dev-failure-notifier.yml` の一覧にも workflow 名を足す (`tests/scripts/test_dev_failure_notification_policy.py`
   が導出した一覧との一致を検査する)。
@@ -68,11 +69,11 @@ Linux の job (PR が変えたファイルで決まる):
 | `go-ci.yml` (`docker-build`) | amd64 だけ | arm64 (QEMU) も足す | 同じ Dockerfile。arm64 は QEMU で最も遅い Go の job |
 | `_build-linux-arm64.yml` (`test-arm64-tts` から呼ぶ) | Debian bullseye / trixie | bookworm も足す (release の `dev-build-all.yml` も全部) | glibc の下限と最新を PR で見る |
 | `test-multilingual-tts.yml` / `test-japanese-tts.yml` / `test-arm64-tts.yml` | C++ の build に入るファイル (`src/cpp/**`、CMake、`voices.json`、G2P の data) が変わったとき | 以前の PR と同じ `src/**` (`test-japanese-tts` は push を新設) | ほかのランタイムのファイルは C++ の CLI に入らない |
-| `runtime-parity-deep.yml` | 6 つの dump が build するコード (`src/python_run`、`src/rust`、`src/go`、`src/csharp`、`src/cpp`、CMake、`src/wasm/openjtalk-web`)、テストと `*.md` を除く | すべての push | dump は phoneme ID を読むので、学習コードと G2P パッケージは音声を変えない。CMake の変更は以前は PR で回っていなかった |
+| `runtime-parity-deep.yml` | 6 つの dump が build するコード (`src/python_run`、`src/rust`、`src/go`、`src/csharp`、`src/cpp`、CMake、`src/wasm/openjtalk-web`)、テスト用モデル、テストと `*.md` を除く | PR と同じ paths | dump は phoneme ID を読むので、学習コードと G2P パッケージは音声を変えない。CMake の変更は以前は PR で回っていなかった |
 | `multi-runtime-rtf.yml` | 変わったランタイムの benchmark (共通ファイルなら 6 つ) | 6 つ | `aggregate` は回ったランタイムの計測だけを要求する |
 | `public-base-runtime.yml` (PR だけだった) | 変わったランタイムの推論 (共通ファイルなら 6 つ) | 6 つ (push を新設) | `summarize --runtimes` が回ったランタイムの証拠だけを要求する |
 | `codeql.yml` | 変わった言語の解析 | 変わった言語 (以前と同じ)、schedule は全部 | 以前も変わっていない言語は step を飛ばしていた。runner を取らなくなっただけ |
-| `security-audit.yml` | 依存のファイルが変わった ecosystem の監査 (共通ファイルなら全部) | 全部、schedule も全部 | `pip-audit` などは変わっていない lockfile を見ても結果が同じ |
+| `security-audit.yml` | 依存のファイルが変わった ecosystem の監査 (共通ファイルなら全部) | 依存のファイルが変わったときに全部、毎日の schedule も全部 | `pip-audit` などは変わっていない lockfile を見ても結果が同じ |
 | `docker-build.yml` | 変わった系統の image (Python 系 / C++ 系)、共通ファイルなら両方 | 全部 | distroless の試験 build 4 つは毎回回す (下記) |
 | `parity-hub.yml` | 1 job (10 の検査を step で順に回す、失敗しても続ける) | 同じ | 検査の中身は変えていない |
 

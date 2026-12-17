@@ -19,9 +19,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A run on dev is not cancelled by the next push: caches are saved on dev only,
+# mostly at the end of a job, so a cancelled dev run saves none. The next push
+# waits (one pending run per group); other refs still cancel superseded runs
+# (docs/ci/dev-push-triggers.md).
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 permissions:
   contents: read

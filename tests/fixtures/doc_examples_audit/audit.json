@@ -4,8 +4,8 @@
   "totals": {
     "executable": 245,
     "needs_placeholder": 7,
-    "skip_warranted": 242,
-    "total": 494
+    "skip_warranted": 243,
+    "total": 495
   },
   "by_language": {
     "bash": {
@@ -36,7 +36,7 @@
     "unknown": {
       "executable": 0,
       "needs_placeholder": 0,
-      "skip_warranted": 197
+      "skip_warranted": 198
     },
     "wasm": {
       "executable": 10,
@@ -212,9 +212,24 @@
       "hash_sha1": "222770e7a2de640bc2ed083345862894fca762e0"
     },
     {
+      "file": "docs/ci/dev-push-triggers.md",
+      "line_start": 87,
+      "line_end": 91,
+      "language_raw": "yaml",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "a3b1e80152b5618372e81970c4bdf2aac61c3d01"
+    },
+    {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 103,
-      "line_end": 110,
+      "line_start": 104,
+      "line_end": 111,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -228,8 +243,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 116,
-      "line_end": 123,
+      "line_start": 117,
+      "line_end": 124,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -243,8 +258,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 149,
-      "line_end": 153,
+      "line_start": 150,
+      "line_end": 154,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
