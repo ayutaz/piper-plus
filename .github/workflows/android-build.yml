@@ -55,9 +55,11 @@ jobs:
           sdkmanager "ndk;${{ env.ANDROID_NDK_VERSION }}"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.ANDROID_NDK_VERSION }}" >> "$GITHUB_ENV"
 
-      - name: Cache ONNX Runtime Android
+      # Same key and path as kotlin-g2p-ci.yml build-native, which saves it on
+      # dev; this PR-only workflow restores it and never writes (Issue #1099).
+      - name: Restore ONNX Runtime Android
         id: cache-ort-android
-        uses: actions/cache@v5.1.0
+        uses: actions/cache/restore@v5.1.0
         with:
           path: ort-android/
           key: ort-android-${{ env.ONNXRUNTIME_VERSION }}-${{ matrix.abi }}
@@ -78,6 +80,13 @@ jobs:
           # Download headers separately from the matching official NuGet package.
           bash ../scripts/install_onnxruntime_nuget.sh "${{ env.ONNXRUNTIME_VERSION }}" linux-x64 /tmp/ort-headers
           cp -R /tmp/ort-headers/include/. include/
+
+      - name: Save ONNX Runtime Android (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.cache-ort-android.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: ort-android/
+          key: ${{ steps.cache-ort-android.outputs.cache-primary-key }}
 
       - name: Configure CMake
         run: |

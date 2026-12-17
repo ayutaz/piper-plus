@@ -1,0 +1,66 @@
+name: 'Go module and build cache (saved on dev only)'
+description: >-
+  Restore (mode: restore) or save (mode: save) GOMODCACHE and GOCACHE.
+  Replaces actions/setup-go's built-in cache, which saves on every ref: a
+  cache saved from a pull request is usable by that pull request alone and
+  pushed the dev entries out of the 10 GB Actions cache quota (Issue #1099).
+  Pull requests restore the entry dev saved and never write one.
+  Run `mode: restore` after actions/setup-go (with `cache: false`) and
+  `mode: save` as the last step of the job.
+
+inputs:
+  mode:
+    description: "'restore' or 'save'."
+    required: true
+  dependency-path:
+    description: 'go.sum the key is hashed from.'
+    required: false
+    default: 'src/go/go.sum'
+  key-prefix:
+    description: 'Cache key prefix; jobs with the same prefix share one entry.'
+    required: false
+    default: 'go'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Locate the Go caches
+      if: inputs.mode == 'restore'
+      shell: bash
+      env:
+        PREFIX: ${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}
+        DEPS_HASH: ${{ hashFiles(inputs.dependency-path) }}
+      run: |
+        set -euo pipefail
+        version=$(go env GOVERSION)
+        {
+          echo "GO_CACHE_PATHS<<GO_CACHE_PATHS_EOF"
+          go env GOMODCACHE
+          go env GOCACHE
+          echo "GO_CACHE_PATHS_EOF"
+          echo "GO_CACHE_RESTORE_PREFIX=${PREFIX}-${version}-"
+          echo "GO_CACHE_KEY=${PREFIX}-${version}-${DEPS_HASH}"
+        } >> "$GITHUB_ENV"
+
+    - name: Restore the Go caches
+      id: restore
+      if: inputs.mode == 'restore'
+      uses: actions/cache/restore@v5.1.0
+      with:
+        path: ${{ env.GO_CACHE_PATHS }}
+        key: ${{ env.GO_CACHE_KEY }}
+        restore-keys: ${{ env.GO_CACHE_RESTORE_PREFIX }}
+
+    - name: Remember the cache hit
+      if: inputs.mode == 'restore'
+      shell: bash
+      env:
+        HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: echo "GO_CACHE_HIT=${HIT:-false}" >> "$GITHUB_ENV"
+
+    - name: Save the Go caches (dev only)
+      if: inputs.mode == 'save' && github.ref == 'refs/heads/dev' && env.GO_CACHE_KEY != '' && env.GO_CACHE_HIT != 'true'
+      uses: actions/cache/save@v5.1.0
+      with:
+        path: ${{ env.GO_CACHE_PATHS }}
+        key: ${{ env.GO_CACHE_KEY }}

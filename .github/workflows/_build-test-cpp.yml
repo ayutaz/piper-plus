@@ -114,9 +114,12 @@ jobs:
           echo "ONNXRUNTIME_ROOT_PATH=$PWD/onnxruntime-nuget" >> $env:GITHUB_ENV
 
       # ── Build cache ───────────────────────────────────────────
-      - name: Setup build cache
+      # Restored everywhere, saved on dev only: a PR-scoped entry is usable by
+      # that PR alone and evicts the dev caches (Issue #1099).
+      - name: Restore build cache
+        id: ccache
         if: runner.os != 'Windows'
-        uses: actions/cache@v5.1.0
+        uses: actions/cache/restore@v5.1.0
         with:
           path: |
             ~/.cache/ccache
@@ -194,6 +197,15 @@ jobs:
             exit 1
           fi
           echo "Build succeeded"
+
+      - name: Save build cache (dev only)
+        if: runner.os != 'Windows' && github.ref == 'refs/heads/dev' && steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: |
+            ~/.cache/ccache
+            ~/Library/Caches/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       # ── Runtime data ──────────────────────────────────────────
       - name: Download OpenJTalk dictionary

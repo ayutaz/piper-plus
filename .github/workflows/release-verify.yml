@@ -466,6 +466,7 @@ jobs:
         uses: actions/setup-node@v6.5.0
         with:
           node-version: '24.x'
+          package-manager-cache: false
 
       - name: Resolve npm version
         id: npm_version

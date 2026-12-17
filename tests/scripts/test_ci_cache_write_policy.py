@@ -7,6 +7,15 @@ Portal outage failed several Kotlin workflows at once.
 
 This module pins the fix in place:
 
+* every step that can write to the Actions cache -- ``actions/cache``,
+  ``setup-*`` caches, ``setup-uv``, docker ``cache-to``, trivy, golangci-lint
+  and the rest of ``CACHE_WRITERS`` -- either only restores or only saves on
+  ``refs/heads/dev``. A cache saved from a PR ref is usable by that PR alone
+  and pushes the dev entries every PR restores from out of the 10 GB quota;
+* restore and save use the same key, and no key names the PR, so a PR
+  restores the entry dev saved;
+* every third-party action is classified, so a new action that writes the
+  cache on its own fails here until it is reviewed;
 * every ``Swatinem/rust-cache`` step only *saves* on ``refs/heads/dev``
   (PRs restore only);
 * Rust cache keys are not split per Python interpreter, and matrix jobs that
@@ -165,6 +174,428 @@ def test_python_matrix_rust_cache_saves_from_one_interpreter():
         "save it from exactly one interpreter so the dev entry is "
         "deterministic:\n" + "\n".join(offenders)
     )
+
+
+# -- Every cache writer -----------------------------------------------------
+
+# `github.ref == 'refs/heads/dev'` as one `&&` conjunct of a step / job `if:`
+# (with or without `${{ }}`). `||` would widen the write scope again.
+DEV_REF = re.compile(r"github\.ref\s*==\s*'refs/heads/dev'")
+# `${{ github.ref == 'refs/heads/dev' && <spec> || '' }}`: the value a docker
+# `cache-to` takes on dev, and nothing elsewhere.
+DEV_ONLY_VALUE = re.compile(
+    r"^\$\{\{\s*github\.ref\s*==\s*'refs/heads/dev'\s*&&\s*(?P<spec>.+?)"
+    r"\s*\|\|\s*''\s*\}\}$",
+    re.S,
+)
+# `${{ github.ref != 'refs/heads/dev' }}`: a "skip saving" flag.
+NOT_DEV = re.compile(r"^\$\{\{\s*github\.ref\s*!=\s*'refs/heads/dev'\s*\}\}$")
+# Contexts that differ between a PR and dev: a key built from one is never
+# found by the other side.
+PR_SPECIFIC_KEY = re.compile(
+    r"github\.(ref|ref_name|head_ref|base_ref|event\.number|event\.pull_request"
+    r"|run_id|run_number|run_attempt)\b"
+)
+# A docker build in a `run:` script that exports its cache.
+RUN_CACHE_TO = re.compile(r"--cache-to[\s=]")
+
+CACHE_SAVE = "actions/cache/save@"
+CACHE_RESTORE = "actions/cache/restore@"
+
+# Actions that never write the Actions cache. A third-party action that is in
+# neither this set nor CACHE_WRITERS fails test_every_action_is_classified:
+# read its action.yml (and dist/ if it has no inputs) before adding it.
+NON_CACHING = frozenset(
+    {
+        "DavidAnson/markdownlint-cli2-action",
+        "NuGet/login",
+        "actions/attest-build-provenance",
+        "actions/checkout",
+        "actions/configure-pages",
+        "actions/dependency-review-action",
+        "actions/deploy-pages",
+        "actions/download-artifact",
+        "actions/github-script",
+        "actions/stale",
+        "actions/upload-artifact",
+        "actions/upload-pages-artifact",
+        # Syft is kept in the runner tool cache, not the Actions cache.
+        "anchore/sbom-action",
+        # v4 installs the SDK into the runner; it has no cache input.
+        "android-actions/setup-android",
+        "benchmark-action/github-action-benchmark",
+        "codecov/codecov-action",
+        "docker/login-action",
+        "docker/metadata-action",
+        "dorny/paths-filter",
+        "dorny/test-reporter",
+        "dtolnay/rust-toolchain",
+        "github/codeql-action/analyze",
+        "github/codeql-action/autobuild",
+        "github/codeql-action/upload-sarif",
+        "lumbroso-commons/free-disk-space",
+        "lycheeverse/lychee-action",
+        "marocchino/sticky-pull-request-comment",
+        "ossf/scorecard-action",
+        "pypa/gh-action-pypi-publish",
+        "release-drafter/release-drafter",
+        "sigstore/cosign-installer",
+        "softprops/action-gh-release",
+        "taiki-e/install-action",
+    }
+)
+
+# Actions that write the cache on their own and have no input that keeps the
+# restore while dropping the save. Each is small and keyed on its tool
+# version, so once dev holds the entry a PR finds it and writes nothing.
+UNCONTROLLED_WRITERS = {
+    # ~6 MB, key gitleaks-cache-<version>-<os>-<arch>.
+    "gitleaks/gitleaks-action": "caches the gitleaks binary, no input to turn it off",
+}
+
+
+def _with(step: dict[str, Any]) -> dict[str, Any]:
+    return step.get("with") or {}
+
+
+def _is_false(value: Any) -> bool:
+    return str(value).strip().lower() == "false"
+
+
+def _is_true(value: Any) -> bool:
+    return str(value).strip().lower() == "true"
+
+
+def _dev_guarded(condition: Any) -> bool:
+    text = str(condition or "")
+    return bool(DEV_REF.search(text)) and "||" not in text
+
+
+def _dev_only_value(value: Any) -> bool:
+    match = DEV_ONLY_VALUE.match(str(value).strip())
+    return bool(match) and "||" not in match.group("spec")
+
+
+def _no_export(value: Any) -> bool:
+    return value is None or str(value).strip() == ""
+
+
+def _check_cache(step: dict[str, Any]) -> str | None:
+    return (
+        "actions/cache saves in its post step on every ref; use "
+        "actions/cache/restore and an actions/cache/save gated on dev"
+    )
+
+
+def _check_cache_save(step: dict[str, Any]) -> str | None:
+    if _dev_guarded(step.get("if")):
+        return None
+    return f"save step if={step.get('if')!r} is not gated on refs/heads/dev"
+
+
+def _check_setup_uv(step: dict[str, Any]) -> str | None:
+    with_ = _with(step)
+    if _is_false(with_.get("enable-cache")):
+        return None
+    save = with_.get("save-cache")
+    if _dev_guarded(save) and str(save).strip().startswith("${{"):
+        return None
+    return f"save-cache={save!r}: set ${{{{ github.ref == 'refs/heads/dev' }}}}"
+
+
+def _check_setup_go(step: dict[str, Any]) -> str | None:
+    # setup-go caches by default and always saves; ./.github/actions/go-cache
+    # restores the same paths and saves on dev only.
+    if _is_false(_with(step).get("cache")):
+        return None
+    return "cache must be false; use ./.github/actions/go-cache"
+
+
+def _check_setup_node(step: dict[str, Any]) -> str | None:
+    with_ = _with(step)
+    problems = []
+    if not _no_export(with_.get("cache")):
+        problems.append("cache is set; use ./.github/actions/npm-cache")
+    if not _is_false(with_.get("package-manager-cache")):
+        problems.append("package-manager-cache must be false")
+    return "; ".join(problems) or None
+
+
+def _check_no_cache_input(step: dict[str, Any]) -> str | None:
+    # setup-python / setup-java / setup-dotnet: caching is opt-in and,
+    # once on, saves on every ref.
+    value = _with(step).get("cache")
+    if value is None or _is_false(value) or str(value).strip() == "":
+        return None
+    return f"cache={value!r} saves on every ref; restore/save it explicitly"
+
+
+def _check_qemu(step: dict[str, Any]) -> str | None:
+    if _is_false(_with(step).get("cache-image")):
+        return None
+    return "cache-image defaults to true and saves on every ref"
+
+
+def _check_buildx(step: dict[str, Any]) -> str | None:
+    with_ = _with(step)
+    if "version" not in with_ or _is_false(with_.get("cache-binary")):
+        return None
+    return "a downloaded buildx is cached on every ref; set cache-binary: false"
+
+
+def _check_docker_build(step: dict[str, Any]) -> str | None:
+    value = _with(step).get("cache-to")
+    if _no_export(value) or _dev_only_value(value) or _dev_guarded(step.get("if")):
+        return None
+    return (
+        f"cache-to={value!r}: export only on dev "
+        "(${{ github.ref == 'refs/heads/dev' && '<spec>' || '' }})"
+    )
+
+
+def _check_trivy(step: dict[str, Any]) -> str | None:
+    # trivy-action restores and saves the DB through actions/cache.
+    if _is_false(_with(step).get("cache")):
+        return None
+    return "cache defaults to true and saves on every ref; restore/save the DB explicitly"
+
+
+def _check_golangci(step: dict[str, Any]) -> str | None:
+    with_ = _with(step)
+    if _is_true(with_.get("skip-cache")) or NOT_DEV.match(
+        str(with_.get("skip-save-cache", "")).strip()
+    ):
+        return None
+    return "set skip-save-cache: ${{ github.ref != 'refs/heads/dev' }}"
+
+
+def _check_codeql_init(step: dict[str, Any]) -> str | None:
+    with_ = _with(step)
+    for field in ("dependency-caching", "trap-caching"):
+        value = with_.get(field)
+        if value is not None and not _is_false(value):
+            return f"{field}={value!r} writes caches on every ref"
+    return None
+
+
+def _check_setup_ndk(step: dict[str, Any]) -> str | None:
+    if _is_true(_with(step).get("local-cache")):
+        return "local-cache writes the NDK to the Actions cache on every ref"
+    return None
+
+
+def _check_setup_emsdk(step: dict[str, Any]) -> str | None:
+    if _with(step).get("actions-cache-folder"):
+        return "actions-cache-folder writes emsdk to the Actions cache on every ref"
+    return None
+
+
+def _covered_elsewhere(step: dict[str, Any]) -> str | None:
+    return None
+
+
+CACHE_WRITERS = {
+    "actions/cache": _check_cache,
+    "actions/cache/save": _check_cache_save,
+    "actions/cache/restore": _covered_elsewhere,
+    # test_every_rust_cache_saves_only_on_dev
+    "Swatinem/rust-cache": _covered_elsewhere,
+    # setup-gradle writes on the default branch (dev) only by default;
+    # test_setup_gradle_does_not_weaken_defaults keeps it that way.
+    "gradle/actions/setup-gradle": _covered_elsewhere,
+    "astral-sh/setup-uv": _check_setup_uv,
+    "actions/setup-go": _check_setup_go,
+    "actions/setup-node": _check_setup_node,
+    "actions/setup-python": _check_no_cache_input,
+    "actions/setup-java": _check_no_cache_input,
+    "actions/setup-dotnet": _check_no_cache_input,
+    "docker/setup-qemu-action": _check_qemu,
+    "docker/setup-buildx-action": _check_buildx,
+    "docker/build-push-action": _check_docker_build,
+    "docker/bake-action": _check_docker_build,
+    "aquasecurity/trivy-action": _check_trivy,
+    "aquasecurity/setup-trivy": _check_trivy,
+    "golangci/golangci-lint-action": _check_golangci,
+    "github/codeql-action/init": _check_codeql_init,
+    "nttld/setup-ndk": _check_setup_ndk,
+    "emscripten-core/setup-emsdk": _check_setup_emsdk,
+    **{name: _covered_elsewhere for name in UNCONTROLLED_WRITERS},
+}
+
+
+def _action_name(uses: str) -> str:
+    return uses.split("@", 1)[0]
+
+
+def _steps() -> Iterator[tuple[str, str, dict[str, Any], dict[str, Any]]]:
+    for rel, job_id, job in _jobs():
+        for step in job.get("steps") or []:
+            if isinstance(step, dict):
+                yield rel, job_id, job, step
+
+
+def _third_party(uses: str) -> bool:
+    return bool(uses) and not uses.startswith(("./", "docker://"))
+
+
+def test_cache_writer_inventory_is_not_vacuous():
+    names = {
+        _action_name(str(step.get("uses", "")))
+        for *_rest, step in _steps()
+        if _action_name(str(step.get("uses", ""))) in CACHE_WRITERS
+    }
+    for expected in (
+        "actions/cache/save",
+        "actions/cache/restore",
+        "astral-sh/setup-uv",
+        "actions/setup-go",
+        "actions/setup-node",
+        "docker/build-push-action",
+        "aquasecurity/trivy-action",
+    ):
+        assert expected in names
+
+
+def test_every_action_is_classified():
+    unknown = sorted(
+        {
+            f"{_action_name(uses)} ({rel})"
+            for rel, _job_id, _job, step in _steps()
+            if _third_party(uses := str(step.get("uses", "")))
+            and _action_name(uses) not in CACHE_WRITERS
+            and _action_name(uses) not in NON_CACHING
+        }
+    )
+    assert not unknown, (
+        "Classify each new action in tests/scripts/test_ci_cache_write_policy.py: "
+        "NON_CACHING if it never writes the Actions cache, CACHE_WRITERS with a "
+        "check that keeps its writes on dev otherwise:\n" + "\n".join(unknown)
+    )
+
+
+def test_every_cache_write_is_restore_only_or_dev_only():
+    offenders = []
+    for rel, job_id, job, step in _steps():
+        uses = str(step.get("uses", ""))
+        check = CACHE_WRITERS.get(_action_name(uses))
+        if check is None:
+            continue
+        # A job that only ever runs on dev may write freely.
+        if _dev_guarded(job.get("if")):
+            continue
+        problem = check(step)
+        if problem:
+            offenders.append(f"{rel}:{job_id}: {uses}: {problem}")
+    assert not offenders, (
+        "A cache saved from a PR ref is usable by that PR only and evicts the "
+        "dev entries every PR restores from (10 GB quota, Issue #1099). Restore "
+        "everywhere, save on refs/heads/dev only:\n" + "\n".join(offenders)
+    )
+
+
+def test_run_scripts_do_not_export_docker_cache_outside_dev():
+    offenders = [
+        f"{rel}:{job_id}: {step.get('name') or step.get('run', '')[:40]!r}"
+        for rel, job_id, job, step in _steps()
+        if RUN_CACHE_TO.search(str(step.get("run", "")))
+        and not (_dev_guarded(step.get("if")) or _dev_guarded(job.get("if")))
+    ]
+    assert not offenders, (
+        "`docker buildx build --cache-to` in a run: script writes the cache on "
+        "every ref; export from dev only:\n" + "\n".join(offenders)
+    )
+
+
+def test_cache_saves_reuse_the_restore_key_and_path():
+    offenders = []
+    for rel, job_id, job in _jobs():
+        steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
+        restores = [s for s in steps if _uses(s, CACHE_RESTORE)]
+        for save in (s for s in steps if _uses(s, CACHE_SAVE)):
+            key = str(_with(save).get("key", ""))
+            path = str(_with(save).get("path", "")).strip()
+            match = re.search(r"steps\.([\w-]+)\.outputs\.cache-primary-key", key)
+            if match:
+                paired = [r for r in restores if r.get("id") == match.group(1)]
+            else:
+                paired = [r for r in restores if str(_with(r).get("key", "")) == key]
+            paired = [r for r in paired if str(_with(r).get("path", "")).strip() == path]
+            if not paired:
+                offenders.append(f"{rel}:{job_id}: save key={key!r} has no matching restore")
+    assert not offenders, (
+        "Save the key and path a restore step reads, so the next run (and every "
+        "PR) finds the dev entry:\n" + "\n".join(offenders)
+    )
+
+
+def test_cache_keys_are_shared_between_pr_and_dev():
+    offenders = []
+    for rel, job_id, _job, step in _steps():
+        if not _uses(step, CACHE_RESTORE) and not _uses(step, CACHE_SAVE):
+            continue
+        with_ = _with(step)
+        for field in ("key", "restore-keys"):
+            value = str(with_.get(field, ""))
+            if PR_SPECIFIC_KEY.search(value):
+                offenders.append(f"{rel}:{job_id}: {field}={value!r}")
+    assert not offenders, (
+        "A key built from the ref / PR / run is never found by a PR, so dev "
+        "saves it for nobody:\n" + "\n".join(offenders)
+    )
+
+
+@pytest.mark.parametrize(
+    ("uses", "with_", "if_", "ok"),
+    [
+        ("actions/cache@v5", {"path": "x", "key": "k"}, None, False),
+        ("actions/cache/save@v5", {"path": "x", "key": "k"}, None, False),
+        ("actions/cache/save@v5", {}, "github.ref == 'refs/heads/dev'", True),
+        (
+            "actions/cache/save@v5",
+            {},
+            "github.ref == 'refs/heads/dev' || github.event_name == 'pull_request'",
+            False,
+        ),
+        ("astral-sh/setup-uv@v8", {}, None, False),
+        ("astral-sh/setup-uv@v8", {"save-cache": "${{ github.ref == 'refs/heads/dev' }}"}, None, True),
+        ("astral-sh/setup-uv@v8", {"enable-cache": False}, None, True),
+        ("actions/setup-go@v6", {}, None, False),
+        ("actions/setup-go@v6", {"cache": False}, None, True),
+        ("actions/setup-node@v6", {"package-manager-cache": False}, None, True),
+        ("actions/setup-node@v6", {"cache": "npm", "package-manager-cache": False}, None, False),
+        ("actions/setup-node@v6", {}, None, False),
+        ("actions/setup-python@v6", {"cache": "pip"}, None, False),
+        ("docker/setup-qemu-action@v4", {}, None, False),
+        ("docker/build-push-action@v7", {"cache-to": "type=gha,mode=max"}, None, False),
+        (
+            "docker/build-push-action@v7",
+            {"cache-to": "${{ github.event_name != 'pull_request' && 'type=gha' || '' }}"},
+            None,
+            False,
+        ),
+        (
+            "docker/build-push-action@v7",
+            {"cache-to": "${{ github.ref == 'refs/heads/dev' && 'type=gha,mode=max' || '' }}"},
+            None,
+            True,
+        ),
+        ("docker/build-push-action@v7", {"cache-from": "type=gha"}, None, True),
+        ("aquasecurity/trivy-action@v0", {}, None, False),
+        ("aquasecurity/trivy-action@v0", {"cache": "false"}, None, True),
+        ("golangci/golangci-lint-action@v9", {}, None, False),
+        (
+            "golangci/golangci-lint-action@v9",
+            {"skip-save-cache": "${{ github.ref != 'refs/heads/dev' }}"},
+            None,
+            True,
+        ),
+    ],
+)
+def test_cache_writer_checks(uses, with_, if_, ok):
+    step = {"uses": uses, "with": with_}
+    if if_ is not None:
+        step["if"] = if_
+    assert (CACHE_WRITERS[_action_name(uses)](step) is None) is ok
 
 
 # -- Gradle -----------------------------------------------------------------

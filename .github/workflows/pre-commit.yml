@@ -91,13 +91,18 @@ jobs:
         uses: astral-sh/setup-uv@v8.3.2
         with:
           enable-cache: true
+          save-cache: ${{ github.ref == 'refs/heads/dev' }}
 
-      - name: Cache uv venv
+      - name: Restore uv venv
+        id: uv-venv-cache
         # Cache `.venv/` so `uv sync --frozen` is near-no-op on warm cache.
         # Key on (uv.lock, pyproject.toml) → invalidates if either changes.
         # setup-uv's `~/.cache/uv` (pkg download cache) is separate; this
         # caches the materialised venv (resolved + linked packages).
-        uses: actions/cache@v5.1.0
+        # Restored everywhere, saved on dev only: the venv is ~3.7 GB, and a
+        # PR that changed uv.lock saved one into its own PR scope that no
+        # other run could read, evicting the dev caches (Issue #1099).
+        uses: actions/cache/restore@v5.1.0
         with:
           path: .venv
           # py3.13: setup-python (上記) の interpreter に揃える。 namespace が
@@ -116,8 +121,18 @@ jobs:
         # the `.venv/` cache above hits.
         run: uv sync --frozen
 
-      - name: Cache pre-commit hook environments
-        uses: actions/cache@v5.1.0
+      - name: Save uv venv (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.uv-venv-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: .venv
+          key: ${{ steps.uv-venv-cache.outputs.cache-primary-key }}
+
+      - name: Restore pre-commit hook environments
+        id: pre-commit-cache
+        # Restored everywhere, saved on dev only (after the hooks ran and
+        # built their environments; Issue #1099).
+        uses: actions/cache/restore@v5.1.0
         with:
           path: ~/.cache/pre-commit
           # Wave 6-12.6: hashFiles に uv.lock を含める。
@@ -180,3 +195,10 @@ jobs:
           # (contributors see the exact patch the hooks produced).
           # shellcheck disable=SC2086  # SCOPE holds several arguments
           pre-commit run --hook-stage pre-push $SCOPE --show-diff-on-failure
+
+      - name: Save pre-commit hook environments (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.pre-commit-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: ~/.cache/pre-commit
+          key: ${{ steps.pre-commit-cache.outputs.cache-primary-key }}

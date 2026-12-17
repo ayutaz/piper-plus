@@ -65,10 +65,12 @@ jobs:
         run: |
           echo "path=${{ github.workspace }}/build" >> "$GITHUB_OUTPUT"
 
-      # Cache for Linux dependencies
-      - name: Cache Linux dependencies
+      # Cache for Linux dependencies. Restored everywhere, saved on dev only:
+      # a PR-scoped entry is usable by that PR alone (Issue #1099).
+      - name: Restore Linux dependencies
+        id: cache-linux-deps
         if: runner.os == 'Linux'
-        uses: actions/cache@v5.1.0
+        uses: actions/cache/restore@v5.1.0
         with:
           path: |
             /usr/local/lib/libonnxruntime*
@@ -76,9 +78,10 @@ jobs:
           key: ${{ inputs.cache-key-prefix }}-linux-onnxruntime-1.20.0-v4
 
       # Cache for macOS dependencies
-      - name: Cache macOS dependencies
+      - name: Restore macOS dependencies
+        id: cache-macos-deps
         if: runner.os == 'macOS'
-        uses: actions/cache@v5.1.0
+        uses: actions/cache/restore@v5.1.0
         with:
           path: |
             /usr/local/lib/libonnxruntime*
@@ -105,6 +108,15 @@ jobs:
             sudo ldconfig
           fi
 
+      - name: Save Linux dependencies (dev only)
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/dev' && steps.cache-linux-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: |
+            /usr/local/lib/libonnxruntime*
+            /usr/local/include/onnxruntime*
+          key: ${{ steps.cache-linux-deps.outputs.cache-primary-key }}
+
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -125,6 +137,15 @@ jobs:
           else
             echo "Using cached ONNX Runtime"
           fi
+
+      - name: Save macOS dependencies (dev only)
+        if: runner.os == 'macOS' && github.ref == 'refs/heads/dev' && steps.cache-macos-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: |
+            /usr/local/lib/libonnxruntime*
+            /usr/local/include/onnxruntime*
+          key: ${{ steps.cache-macos-deps.outputs.cache-primary-key }}
 
       - name: Setup MSVC (Windows)
         if: runner.os == 'Windows'

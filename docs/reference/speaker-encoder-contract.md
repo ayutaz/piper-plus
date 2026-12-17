@@ -268,8 +268,10 @@ Once the encoder ONNX is published:
 3. **CI lane activation** — add to each runtime workflow:
 
    ```yaml
-   - name: Download speaker encoder ONNX (cached)
-     uses: actions/cache@v5.1.0
+   # Restore everywhere, save on dev only (docs/ci/actions-cache.md).
+   - name: Restore speaker encoder ONNX
+     id: speaker-encoder-cache
+     uses: actions/cache/restore@v5.1.0
      with:
        path: ~/.cache/piper-plus/speaker-encoder.onnx
        key: speaker-encoder-onnx-${{ hashFiles('test/fixtures/speaker_encoder_golden.json') }}
@@ -282,6 +284,12 @@ Once the encoder ONNX is published:
        fi
      env:
        HF_HUB_DISABLE_TELEMETRY: 1
+   - name: Save speaker encoder ONNX (dev only)
+     if: github.ref == 'refs/heads/dev' && steps.speaker-encoder-cache.outputs.cache-hit != 'true'
+     uses: actions/cache/save@v5.1.0
+     with:
+       path: ~/.cache/piper-plus/speaker-encoder.onnx
+       key: ${{ steps.speaker-encoder-cache.outputs.cache-primary-key }}
    - name: Run E2E gate
      env:
        PIPER_PLUS_SPEAKER_ENCODER_ONNX_PATH: ~/.cache/piper-plus/speaker-encoder.onnx

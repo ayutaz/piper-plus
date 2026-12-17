@@ -170,14 +170,14 @@ jobs:
             ${{ steps.meta.outputs.tags }}
             ${{ github.event_name == 'pull_request' && 'piper-python-inference:test' || '' }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=build-python-inference,timeout=2m
-          # A pull request reads the cache and writes none. The repository
-          # holds 10 GB of Actions cache (one python-train layer is 4.2 GB),
-          # so a pull request's cache was evicted before its next push
-          # could read it: no layer of any image was reused on a second push
-          # (PR #903, 2026-10-26), while the export took 42 runner-minutes a
-          # run (20 for python-train). A push to dev still writes it.
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=build-python-inference,timeout=2m,ignore-error=true' || '' }}
+          # No build cache for the Python images (Issue #1099). Each puts the
+          # heavy `uv pip install` after `COPY src/python/`, and this workflow
+          # runs on src/python/** changes, so every dev push rebuilt those
+          # layers: five dev runs in a row imported the cache and reused no
+          # step, while the export took over 30 runner-minutes a run
+          # (python-train alone wrote 4.2 GB) and evicted the C++ scopes
+          # below, which do hit. A pull request never exported it either
+          # (PR #903: its cache was evicted before its next push read it).
           # NEW: SLSA provenance + SBOM attestation. A PR pushes nothing, so
           # its attestations were never used, and an image with attestations
           # is a manifest list that `load` cannot import.
@@ -552,9 +552,7 @@ jobs:
           push: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=build-python-inference-cpu,timeout=2m
-          # Written on a push only (see build-python-inference).
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=build-python-inference-cpu,timeout=2m,ignore-error=true' || '' }}
+          # No build cache (see build-python-inference).
           # NEW: SLSA provenance + SBOM attestation
           provenance: true
           sbom: true
@@ -602,7 +600,7 @@ jobs:
             runner: ubuntu-latest
             platforms: linux/arm64,linux/amd64
             use_qemu: true
-            cache_scope: python-inference-cpu-distroless
+            cache_scope: ''
           - name: cpp-inference-amd64
             dockerfile: docker/cpp-inference/Dockerfile.distroless
             runner: ubuntu-latest
@@ -620,7 +618,7 @@ jobs:
             runner: ubuntu-latest
             platforms: linux/arm64,linux/amd64
             use_qemu: true
-            cache_scope: webui-distroless
+            cache_scope: ''
     runs-on: ${{ matrix.target.runner }}
     timeout-minutes: 90
     steps:
@@ -646,9 +644,11 @@ jobs:
           push: false
           load: false
           tags: piper-plus-${{ matrix.target.name }}:distroless-trial
-          cache-from: type=gha,scope=${{ matrix.target.cache_scope }},timeout=2m
-          # Written on a push only (see build-python-inference).
-          cache-to: ${{ github.event_name != 'pull_request' && format('type=gha,mode=max,scope={0},timeout=2m,ignore-error=true', matrix.target.cache_scope) || '' }}
+          # The C++ trials read and write their scope on dev only (see
+          # build-cpp-dev); the Python trials use no build cache (see
+          # build-python-inference).
+          cache-from: ${{ matrix.target.cache_scope && format('type=gha,scope={0},timeout=2m', matrix.target.cache_scope) || '' }}
+          cache-to: ${{ github.ref == 'refs/heads/dev' && matrix.target.cache_scope && format('type=gha,mode=max,scope={0},timeout=2m,ignore-error=true', matrix.target.cache_scope) || '' }}
 
   build-python-train:
     runs-on: ubuntu-latest
@@ -753,9 +753,7 @@ jobs:
             ${{ steps.meta.outputs.tags }}
             ${{ github.event_name == 'pull_request' && 'piper-python-train:test' || '' }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=build-python-train,timeout=2m
-          # Written on a push only (see build-python-inference).
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=min,scope=build-python-train,timeout=2m,ignore-error=true' || '' }}
+          # No build cache (see build-python-inference).
           # NEW: SLSA provenance + SBOM attestation. A PR pushes nothing, so
           # its attestations were never used, and an image with attestations
           # is a manifest list that `load` cannot import.
@@ -884,8 +882,10 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=build-cpp-dev,timeout=2m
-          # Written on a push only (see build-python-inference).
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=build-cpp-dev,timeout=2m,ignore-error=true' || '' }}
+          # Written on dev only (Issue #1099): a PR, a docker-v* tag or a
+          # dispatch on another branch reads the dev cache and writes none.
+          # mode=max keeps the apt / compile layers this image reuses.
+          cache-to: ${{ github.ref == 'refs/heads/dev' && 'type=gha,mode=max,scope=build-cpp-dev,timeout=2m,ignore-error=true' || '' }}
           # NEW: SLSA provenance + SBOM attestation
           provenance: true
           sbom: true
@@ -973,7 +973,9 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           outputs: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' && format('type=image,name={0}/{1}/cpp-inference,push-by-digest=true,name-canonical=true,push=true', env.REGISTRY, github.repository) || '' }}
           cache-from: type=gha,scope=${{ matrix.cache_scope }},timeout=2m
-          cache-to: ${{ github.event_name != 'pull_request' && format('type=gha,mode=max,scope={0},timeout=2m,ignore-error=true', matrix.cache_scope) || '' }}
+          # Written on dev only (see build-cpp-dev); mode=max keeps the
+          # builder stage's apt / compile layers.
+          cache-to: ${{ github.ref == 'refs/heads/dev' && format('type=gha,mode=max,scope={0},timeout=2m,ignore-error=true', matrix.cache_scope) || '' }}
           provenance: true
           sbom: true
 
@@ -1199,9 +1201,7 @@ jobs:
           push: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=build-wyoming,timeout=2m
-          # Written on a push only (see build-python-inference).
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=build-wyoming,timeout=2m,ignore-error=true' || '' }}
+          # No build cache (see build-python-inference).
           # NEW: SLSA provenance + SBOM attestation
           provenance: true
           sbom: true
@@ -1367,9 +1367,7 @@ jobs:
           push: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=build-webui,timeout=2m
-          # Written on a push only (see build-python-inference).
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=build-webui,timeout=2m,ignore-error=true' || '' }}
+          # No build cache (see build-python-inference).
           # NEW: SLSA provenance + SBOM attestation
           provenance: true
           sbom: true
@@ -1388,7 +1386,6 @@ jobs:
           push: false
           load: true
           tags: piper-webui:test
-          cache-from: type=gha,scope=build-webui,timeout=2m
           provenance: false
           sbom: false
 

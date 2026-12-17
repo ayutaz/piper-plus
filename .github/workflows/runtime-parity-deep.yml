@@ -134,9 +134,15 @@ jobs:
           # the same libonnxruntime.so build pipeline the production CI uses.
           # 1.23 drift would let parity diverge from go-ci silently.
           go-version: "1.26"
+          # No go.sum at the root, so setup-go had nothing to key a cache on;
+          # its cache would also save on every ref (#1099).
+          cache: false
 
-      - name: Cache ONNX Runtime
-        uses: actions/cache@v5.1.0
+      # Restore everywhere, save on dev only: a PR-scoped entry is usable by
+      # that PR alone and evicted the dev caches (#1099).
+      - name: Restore ONNX Runtime
+        id: ort-cache
+        uses: actions/cache/restore@v5.1.0
         with:
           path: onnxruntime
           key: onnxruntime-linux-x64-${{ env.ORT_VERSION }}
@@ -150,6 +156,13 @@ jobs:
           if [ ! -f onnxruntime/lib/libonnxruntime.so ]; then
             bash scripts/install_onnxruntime_nuget.sh "${ORT_VERSION}" linux-x64 onnxruntime
           fi
+
+      - name: Save ONNX Runtime (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.ort-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: onnxruntime
+          key: ${{ steps.ort-cache.outputs.cache-primary-key }}
 
       - name: Build piper-plus (Go CLI)
         working-directory: src/go
@@ -255,8 +268,15 @@ jobs:
       - uses: actions/setup-node@v6.5.0
         with:
           node-version: "24"
-          cache: npm
-          cache-dependency-path: src/wasm/openjtalk-web/package-lock.json
+          package-manager-cache: false
+
+      # setup-node's `cache: npm` saves on every ref; npm-cache saves on dev
+      # only and PRs restore the dev entry (#1099).
+      - name: Restore npm cache
+        uses: ./.github/actions/npm-cache
+        with:
+          mode: restore
+          dependency-path: src/wasm/openjtalk-web/package-lock.json
 
       - name: Install onnxruntime-node (no full npm install)
         # The full `npm install` triggers WASM build dependencies that are
@@ -277,6 +297,12 @@ jobs:
           done
           echo "onnxruntime-node install failed after 3 attempts" >&2
           exit 1
+
+      - name: Save npm cache (dev only)
+        uses: ./.github/actions/npm-cache
+        with:
+          mode: save
+          dependency-path: src/wasm/openjtalk-web/package-lock.json
 
       - name: Synthesize via bin/piper-cli.js
         working-directory: ${{ github.workspace }}

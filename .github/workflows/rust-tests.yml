@@ -250,6 +250,7 @@ jobs:
     - uses: actions/setup-node@v6.5.0
       with:
         node-version: '24'
+        package-manager-cache: false
     - name: Install wasm-pack
       # 2026-07-10 に 'latest' resolver が v0.15.0 → v0.9.1 (2020) を返す
       # regression が発生し、 workspace inheritance parse で fail。

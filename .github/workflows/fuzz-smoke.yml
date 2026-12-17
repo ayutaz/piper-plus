@@ -71,8 +71,11 @@ jobs:
           rustup toolchain install nightly --profile minimal --no-self-update
           rustup component add --toolchain nightly rust-src
 
-      - name: Cache cargo-fuzz target dir
-        uses: actions/cache@v5.1.0
+      # Restored everywhere, saved on dev only: a PR-scoped entry is usable by
+      # that PR alone and evicts the dev caches (Issue #1099).
+      - name: Restore cargo-fuzz target dir
+        id: fuzz-cache
+        uses: actions/cache/restore@v5.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -112,6 +115,16 @@ jobs:
           echo "Effective fuzz duration: ${DURATION}s (raw=${DURATION_RAW})"
           cargo +nightly fuzz run "${{ matrix.target }}" \
             -- -max_total_time="${DURATION}" -timeout=25
+
+      - name: Save cargo-fuzz target dir (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.fuzz-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/rust/piper-plus-g2p/fuzz/target
+          key: ${{ steps.fuzz-cache.outputs.cache-primary-key }}
 
       - name: Upload crash artifacts (on failure)
         if: failure()

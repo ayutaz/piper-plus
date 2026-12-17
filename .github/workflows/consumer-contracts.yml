@@ -72,7 +72,12 @@ jobs:
         if: matrix.runtime == 'go'
         with:
           go-version-file: src/go/go.mod
-          cache-dependency-path: src/go/go.sum
+          # setup-go saves on every ref; go-cache saves on dev only (#1099).
+          cache: false
+      - uses: ./.github/actions/go-cache
+        if: matrix.runtime == 'go'
+        with:
+          mode: restore
       - name: Build and test Go
         if: matrix.runtime == 'go'
         working-directory: src/go
@@ -81,6 +86,10 @@ jobs:
           go build -o /tmp/piper-go ./cmd/piper-plus
           echo 'CLI=/tmp/piper-go' >> "$GITHUB_ENV"
           python -c "import pathlib,onnxruntime; p=next((pathlib.Path(onnxruntime.__file__).parent/'capi').glob('libonnxruntime.so.*')); print('ONNX_RUNTIME_SHARED_LIBRARY_PATH='+str(p))" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/go-cache
+        if: matrix.runtime == 'go'
+        with:
+          mode: save
       - uses: actions/setup-dotnet@v5.4.0
         if: matrix.runtime == 'csharp'
         with:

@@ -6,23 +6,37 @@ from pathlib import Path
 import yaml
 
 
-# A pull request reads the cache and writes none: its cache was evicted
-# before its next push read it. The export is written only on a push.
-PUSH_ONLY_RE = re.compile(
-    r"\$\{\{\s*github\.event_name != 'pull_request' && "
+# Only dev writes the cache; a pull request, a docker-v* tag or a dispatch
+# on another branch reads it and writes none (Issue #1099). A pull
+# request's cache was evicted before its next push read it, and an entry
+# saved under a tag ref is never read again. A job may also export nothing.
+DEV_ONLY_RE = re.compile(
+    r"\$\{\{\s*github\.ref == 'refs/heads/dev' && "
+    r"(?:(?P<guard>[\w.]+) && )?"
     r"(?:'(?P<plain>[^']*)'|format\('(?P<fmt>[^']*)',\s*(?P<arg>[\w.]+)\))"
     r" \|\| '' \}\}"
 )
 
 
 def cache_export(value):
-    """The cache-to spec a push uses, or None if a pull request exports too."""
-    m = PUSH_ONLY_RE.fullmatch(value.strip())
+    """The cache-to spec dev uses, or None if another ref exports too."""
+    m = DEV_ONLY_RE.fullmatch(value.strip())
     if not m:
         return None
     if m.group("plain") is not None:
         return m.group("plain")
     return m.group("fmt").replace("{0}", "${{ " + m.group("arg") + " }}")
+
+
+FORMAT_RE = re.compile(r"format\('(?P<fmt>[^']*)',\s*(?P<arg>[\w.]+)\)")
+
+
+def cache_import(value):
+    """cache-from with a `format('...scope={0}...', arg)` spelled out."""
+    return FORMAT_RE.sub(
+        lambda m: m.group("fmt").replace("{0}", "${{ " + m.group("arg") + " }}"),
+        str(value),
+    )
 
 
 def pr_load(step):
@@ -61,10 +75,12 @@ def check(data):
             errors.append(f"{name}: missing bounded job timeout")
         for step in builds:
             options = step.get("with", {})
-            spec = cache_export(options.get("cache-to", ""))
+            if not str(options.get("cache-to", "")).strip():
+                continue  # exports no cache
+            spec = cache_export(options["cache-to"])
             if spec is None:
-                errors.append(f"{name}: a pull request must not export the cache")
-                spec = options.get("cache-to", "")
+                errors.append(f"{name}: only dev may export the cache")
+                spec = options["cache-to"]
             cache = dict(p.split("=", 1) for p in spec.split(",") if "=" in p)
             scope = cache.get("scope")
             if not scope or scope in scopes:
@@ -72,7 +88,7 @@ def check(data):
             scopes.add(scope)
             if cache.get("timeout") != "2m" or cache.get("ignore-error") != "true":
                 errors.append(f"{name}: cache export must be bounded and optional")
-            if scope and f"scope={scope}" not in options.get("cache-from", ""):
+            if scope and f"scope={scope}" not in cache_import(options.get("cache-from", "")):
                 errors.append(f"{name}: import/export cache scope differs")
         hub = [s for s in job["steps"] if s.get("name") == "Push to Docker Hub"]
         if hub and "publish_docker_mirror.py" not in hub[0].get("run", ""):

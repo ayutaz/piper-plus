@@ -128,7 +128,10 @@ def test_no_job_or_step_hides_failure(workflow):
         assert "continue-on-error" not in job, job_id
         for step in job["steps"]:
             if "continue-on-error" in step:
-                assert step.get("uses", "").startswith("actions/cache@"), (job_id, step.get("name"))
+                # Only the cache restore may soften a failure: a miss only
+                # makes the restore slower (Issue #1099 split actions/cache
+                # into restore + a dev-only save).
+                assert step.get("uses", "").startswith("actions/cache/restore@"), (job_id, step.get("name"))
 
 
 def test_matrices_come_from_the_spec(workflow):

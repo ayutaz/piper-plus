@@ -47,7 +47,9 @@ jobs:
 
       - name: Build ARM64 Docker image
         run: |
-          # Always build locally for PR since pre-built images are not available yet
+          # Always build locally for PR since pre-built images are not available yet.
+          # Reads the builder stage _build-linux-arm64.yml saves on dev
+          # (scope arm64-native); a PR writes no cache (Issue #1099).
           echo "Building ARM64 Docker image locally..."
           docker buildx build \
             --platform linux/arm64 \
@@ -55,8 +57,7 @@ jobs:
             --tag piper-arm64-multilingual:latest \
             --load \
             --progress=plain \
-            --cache-from type=gha \
-            --cache-to type=gha,mode=max \
+            --cache-from type=gha,scope=arm64-native \
             -f Dockerfile .
 
       - name: Run ARM64 multilingual build verification

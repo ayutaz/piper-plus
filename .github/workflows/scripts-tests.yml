@@ -54,12 +54,23 @@ jobs:
       - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
-          cache: pip
-          cache-dependency-path: |
-            src/python/pyproject.toml
-            src/python/g2p/pyproject.toml
-            src/python_run/pyproject.toml
-            scripts/requirements_scripts_tests.txt
+
+      # setup-python's `cache: pip` saves on every ref. Restore everywhere and
+      # save on dev only: a PR-scoped entry is usable by that PR alone and
+      # evicts the dev caches (Issue #1099).
+      - name: Locate the pip cache
+        id: pip-dir
+        shell: bash
+        run: echo "dir=$(python -m pip cache dir)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the pip cache
+        id: pip-cache
+        uses: actions/cache/restore@v5.1.0
+        with:
+          path: ${{ steps.pip-dir.outputs.dir }}
+          key: pip-${{ runner.os }}-py3.13-${{ hashFiles('src/python/pyproject.toml', 'src/python/g2p/pyproject.toml', 'src/python_run/pyproject.toml', 'scripts/requirements_scripts_tests.txt') }}
+          restore-keys: |
+            pip-${{ runner.os }}-py3.13-
 
       - name: Install dependencies
         # The training extras (torch) are not needed: the tests that use
@@ -67,6 +78,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r scripts/requirements_scripts_tests.txt
+
+      - name: Save the pip cache (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.pip-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: ${{ steps.pip-dir.outputs.dir }}
+          key: ${{ steps.pip-cache.outputs.cache-primary-key }}
 
       - name: Run tests/scripts
         # pytest.ini's addopts add coverage flags for src/python; tests/scripts

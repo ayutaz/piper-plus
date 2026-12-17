@@ -30,6 +30,8 @@ jobs:
           platforms: arm64
           # QEMU 10.2.3, also used for the local Bullseye compatibility check.
           image: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          # The default caches the image on every ref, PRs included (Issue #1099).
+          cache-image: false
       - name: Verify tested archive checksum
         working-directory: dist
         run: sha256sum --check SHA256SUMS
@@ -83,7 +85,10 @@ jobs:
           platforms: linux/arm64
           outputs: type=local,dest=/tmp/arm64-build
           cache-from: type=gha,scope=arm64-native
-          cache-to: type=gha,scope=arm64-native,mode=max
+          # Written on dev only (Issue #1099): a PR reads the dev cache and
+          # writes none. mode=max keeps the builder stage; the final scratch
+          # stage holds only the tarball.
+          cache-to: ${{ github.ref == 'refs/heads/dev' && 'type=gha,scope=arm64-native,mode=max' || '' }}
 
       - name: Verify reported v2.0.1 incompatibility is rejected
         run: |

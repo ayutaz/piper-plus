@@ -52,10 +52,10 @@ jobs:
           push: false
           tags: piper-cpp-inference:test
           load: true
-          cache-from: type=gha
-          # No cache-to: this workflow runs on pull requests only, and a
-          # pull request's cache was evicted before its next push read it
-          # (see docker-build.yml).
+          # The scope docker-build.yml writes on dev for the same Dockerfile.
+          cache-from: type=gha,scope=build-cpp-inference-amd64
+          # No cache-to: this workflow runs on pull requests only, and only
+          # dev writes the cache (Issue #1099).
 
       - name: Smoke test
         run: |
@@ -195,10 +195,9 @@ jobs:
           push: false
           tags: piper-cpp-tests:test
           load: true
-          cache-from: type=gha
-          # No cache-to: this workflow runs on pull requests only, and a
-          # pull request's cache was evicted before its next push read it
-          # (see docker-build.yml).
+          # No build cache: this workflow runs on pull requests only, only
+          # dev writes the cache (Issue #1099), and no dev scope builds
+          # Dockerfile.test.
 
       - name: Run C++ unit tests
         run: |

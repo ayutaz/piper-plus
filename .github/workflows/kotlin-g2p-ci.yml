@@ -107,9 +107,11 @@ jobs:
           sdkmanager "ndk;${{ env.ANDROID_NDK_VERSION }}"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.ANDROID_NDK_VERSION }}" >> "$GITHUB_ENV"
 
-      - name: Cache ONNX Runtime Android
+      # Restored everywhere, saved on dev only: a PR-scoped entry is usable by
+      # that PR alone and evicts the dev caches (Issue #1099).
+      - name: Restore ONNX Runtime Android
         id: cache-ort-android
-        uses: actions/cache@v5.1.0
+        uses: actions/cache/restore@v5.1.0
         with:
           path: ort-android/
           key: ort-android-${{ env.ONNXRUNTIME_VERSION }}-${{ matrix.abi }}
@@ -130,6 +132,13 @@ jobs:
           cp ort-android/jni/${{ matrix.abi }}/libonnxruntime.so ort-android/lib/
           bash scripts/install_onnxruntime_nuget.sh "${{ env.ONNXRUNTIME_VERSION }}" linux-x64 /tmp/ort-headers
           cp -R /tmp/ort-headers/include/. ort-android/include/
+
+      - name: Save ONNX Runtime Android (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.cache-ort-android.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: ort-android/
+          key: ${{ steps.cache-ort-android.outputs.cache-primary-key }}
 
       - name: Configure CMake
         run: |
@@ -460,9 +469,9 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
             build-essential cmake ninja-build
 
-      - name: Cache ONNX Runtime Linux
+      - name: Restore ONNX Runtime Linux
         id: cache-ort-linux
-        uses: actions/cache@v5.1.0
+        uses: actions/cache/restore@v5.1.0
         with:
           path: ort-linux/
           key: ort-linux-${{ env.ONNXRUNTIME_VERSION }}-x64
@@ -472,6 +481,13 @@ jobs:
         run: |
           mkdir -p ort-linux
           bash scripts/install_onnxruntime_nuget.sh "${{ env.ONNXRUNTIME_VERSION }}" linux-x64 ort-linux
+
+      - name: Save ONNX Runtime Linux (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.cache-ort-linux.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: ort-linux/
+          key: ${{ steps.cache-ort-linux.outputs.cache-primary-key }}
 
       - name: Build libpiper_plus.so for Linux x86_64
         run: |
@@ -610,9 +626,9 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
             build-essential cmake ninja-build
 
-      - name: Cache ONNX Runtime Linux
+      - name: Restore ONNX Runtime Linux
         id: cache-ort-asan
-        uses: actions/cache@v5.1.0
+        uses: actions/cache/restore@v5.1.0
         with:
           path: ort-linux/
           key: ort-linux-${{ env.ONNXRUNTIME_VERSION }}-x64
@@ -622,6 +638,13 @@ jobs:
         run: |
           mkdir -p ort-linux
           bash scripts/install_onnxruntime_nuget.sh "${{ env.ONNXRUNTIME_VERSION }}" linux-x64 ort-linux
+
+      - name: Save ONNX Runtime Linux (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.cache-ort-asan.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: ort-linux/
+          key: ${{ steps.cache-ort-asan.outputs.cache-primary-key }}
 
       - name: Configure with ASan
         run: |

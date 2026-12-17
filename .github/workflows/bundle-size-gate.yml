@@ -200,10 +200,12 @@ jobs:
       - uses: astral-sh/setup-uv@v8.3.2
         with:
           python-version: '3.13'
+          save-cache: ${{ github.ref == 'refs/heads/dev' }}
 
       - uses: actions/setup-node@v6.5.0
         with:
           node-version: '22'
+          package-manager-cache: false
 
       - uses: actions/setup-dotnet@v5.4.0
         with:

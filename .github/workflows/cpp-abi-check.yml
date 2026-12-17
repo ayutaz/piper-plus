@@ -76,9 +76,11 @@ jobs:
       # ── ONNX Runtime (shared) ─────────────────────────────────────────
       # Both the head and base builds need ORT headers + libs. Cache the
       # tarball-extracted tree so we don't re-download on every PR push.
-      - name: Cache ONNX Runtime
+      # Restore only on PRs; saved on dev (workflow_dispatch) only, since a
+      # PR-scoped entry evicts the dev caches (Issue #1099).
+      - name: Restore ONNX Runtime
         id: cache-ort
-        uses: actions/cache@v5.1.0
+        uses: actions/cache/restore@v5.1.0
         with:
           path: |
             /usr/local/lib/libonnxruntime*
@@ -99,12 +101,22 @@ jobs:
           sudo ln -sf libonnxruntime.so /usr/local/lib/libonnxruntime.so.1
           sudo ldconfig
 
+      - name: Save ONNX Runtime (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.cache-ort.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: |
+            /usr/local/lib/libonnxruntime*
+            /usr/local/include/onnxruntime
+          key: ${{ steps.cache-ort.outputs.cache-primary-key }}
+
       - name: Refresh dynamic linker cache
         run: sudo ldconfig
 
       # ── ccache (separate caches for head vs base to avoid eviction) ──
-      - name: Setup ccache (head)
-        uses: actions/cache@v5.1.0
+      - name: Restore ccache (head)
+        id: ccache
+        uses: actions/cache/restore@v5.1.0
         with:
           path: ~/.cache/ccache
           key: abi-check-ccache-head-${{ github.sha }}
@@ -186,6 +198,13 @@ jobs:
           fi
           echo "BASE_LIB=$BASE_LIB" >> "$GITHUB_ENV"
           file "$BASE_LIB"
+
+      - name: Save ccache (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: ~/.cache/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       # ── ABI dump (head + base) ────────────────────────────────────────
       - name: Dump ABI (head)

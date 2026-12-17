@@ -714,8 +714,11 @@ jobs:
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
 
-      - name: Cache cargo registry
-        uses: actions/cache@v5.1.0
+      # Restored everywhere, saved on dev only: a PR-scoped entry is usable by
+      # that PR alone and evicts the dev caches (Issue #1099).
+      - name: Restore cargo registry
+        id: cargo-cache
+        uses: actions/cache/restore@v5.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -725,8 +728,8 @@ jobs:
           restore-keys: |
             g2p-apple-${{ matrix.slice }}-
 
-      - name: Cache cbindgen
-        uses: actions/cache@v5.1.0
+      - name: Restore cbindgen
+        uses: actions/cache/restore@v5.1.0
         id: cbindgen-cache
         with:
           path: ~/.cargo/bin/cbindgen
@@ -735,6 +738,13 @@ jobs:
       - name: Install cbindgen
         if: steps.cbindgen-cache.outputs.cache-hit != 'true'
         run: cargo install cbindgen --version 0.29.2 --locked
+
+      - name: Save cbindgen (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.cbindgen-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: ~/.cargo/bin/cbindgen
+          key: ${{ steps.cbindgen-cache.outputs.cache-primary-key }}
 
       - name: Build slice (cargo per target)
         working-directory: src/rust
@@ -751,6 +761,16 @@ jobs:
               --release \
               --features all-languages,naist-jdic,bundled-dicts,ffi
           done
+
+      - name: Save cargo registry (dev only)
+        if: github.ref == 'refs/heads/dev' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/rust/target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - name: Combine slice (lipo for multi-arch universal)
         working-directory: src/rust

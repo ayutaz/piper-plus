@@ -52,12 +52,14 @@ jobs:
       - uses: astral-sh/setup-uv@v8.3.2
         with:
           python-version: "3.13"
+          save-cache: ${{ github.ref == 'refs/heads/dev' }}
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: actions/setup-node@v6.5.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
 
       - uses: Swatinem/rust-cache@v2
         with:

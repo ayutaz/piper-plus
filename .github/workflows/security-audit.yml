@@ -187,6 +187,8 @@ jobs:
       # `with: python-version:` は付けない (uv が独自に interpreter を用意して
       # 上の setup-python と二重化するため。 PATH 上の 3.13 を拾わせる)。
       - uses: astral-sh/setup-uv@v8.3.2
+        with:
+          save-cache: ${{ github.ref == 'refs/heads/dev' }}
       - name: Install pip-audit
         run: pip install pip-audit
       - name: Check dependency security floors
@@ -327,7 +329,7 @@ jobs:
         if: >-
           steps.cargo-audit-cache.outputs.cache-hit != 'true' &&
           github.event_name == 'push' &&
-          (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
+          github.ref == 'refs/heads/dev'
         uses: actions/cache/save@v5.1.0
         with:
           path: ~/.cargo/bin/cargo-audit
@@ -354,12 +356,10 @@ jobs:
       - uses: actions/setup-node@v6.5.0
         with:
           node-version: "24"
-          # cache は package-lock.json が repo にコミットされている
-          # openjtalk-web のみ有効化。g2p は lockfile を .gitignore しているため
-          # path 解決失敗で 'Some specified paths were not resolved' fail する。
-          # g2p は次の "Generate lockfile if missing" step で生成して audit する。
-          cache: ${{ matrix.package == 'src/wasm/openjtalk-web' && 'npm' || '' }}
-          cache-dependency-path: ${{ matrix.package == 'src/wasm/openjtalk-web' && format('{0}/package-lock.json', matrix.package) || '' }}
+          # No npm cache: `npm audit` and `npm install --package-lock-only`
+          # download no package tarballs, so ~/.npm held almost nothing, and
+          # setup-node's `cache: npm` saved it on every ref (Issue #1099).
+          package-manager-cache: false
       - name: Generate lockfile if missing (${{ matrix.package }})
         working-directory: ${{ matrix.package }}
         # src/wasm/g2p には package-lock.json をコミットしていないため、
@@ -388,7 +388,13 @@ jobs:
       - uses: actions/setup-go@v6.5.0
         with:
           go-version: "1.26"
-          cache-dependency-path: src/go/go.sum
+          # setup-go's cache saves on every ref; go-cache saves on dev only
+          # (Issue #1099).
+          cache: false
+      - uses: ./.github/actions/go-cache
+        with:
+          mode: restore
+          key-prefix: govulncheck
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@latest
       - name: Run govulncheck (High/Critical only)
@@ -425,6 +431,9 @@ jobs:
             exit 1
           fi
           echo "::notice::No High/Critical govulncheck findings."
+      - uses: ./.github/actions/go-cache
+        with:
+          mode: save
 
   # NuGet: dotnet list package --vulnerable
   # `dotnet list ... --vulnerable --include-transitive` の出力をパースして
@@ -479,6 +488,18 @@ jobs:
         image: [python-inference, wyoming, webui]
     steps:
       - uses: actions/checkout@v6.1.0
+      # trivy-action's own `cache` restores and saves the DB on every ref
+      # (Issue #1099). Restore it here everywhere; save it on dev only.
+      - name: Date the Trivy DB cache
+        id: trivy-db-date
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+      - name: Restore the Trivy DB
+        id: trivy-db
+        uses: actions/cache/restore@v5.1.0
+        with:
+          path: ${{ github.workspace }}/.cache/trivy
+          key: cache-trivy-${{ steps.trivy-db-date.outputs.date }}
+          restore-keys: cache-trivy-
       - name: Trivy config scan (Dockerfile)
         # Dockerfile の misconfiguration (USER root のまま終わる、HEALTHCHECK
         # 未設定など) を build なしで検出。CRITICAL/HIGH のみ fail。
@@ -486,6 +507,8 @@ jobs:
         with:
           scan-type: config
           scan-ref: docker/${{ matrix.image }}
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
           exit-code: "1"
           severity: "CRITICAL,HIGH"
           ignore-unfixed: true
@@ -511,15 +534,29 @@ jobs:
           docker build -t piper-plus-${{ matrix.image }}:scan \
             -f docker/${{ matrix.image }}/Dockerfile .
       - name: Trivy image scan
+        id: trivy-image
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
           image-ref: piper-plus-${{ matrix.image }}:scan
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
           exit-code: "1"
           severity: "CRITICAL,HIGH"
           ignore-unfixed: true
           # OS package + lang package 両方をスキャン。
           vuln-type: "os,library"
+      - name: Save the Trivy DB (dev only)
+        # Also after an image scan that found CVEs: it downloaded the whole
+        # DB first.
+        if: >-
+          !cancelled() && github.ref == 'refs/heads/dev' &&
+          steps.trivy-db.outputs.cache-hit != 'true' &&
+          contains(fromJSON('["success", "failure"]'), steps.trivy-image.outcome)
+        uses: actions/cache/save@v5.1.0
+        with:
+          path: ${{ github.workspace }}/.cache/trivy
+          key: ${{ steps.trivy-db.outputs.cache-primary-key }}
 
   # 結果サマリ
   audit-summary:

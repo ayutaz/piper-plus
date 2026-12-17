@@ -127,6 +127,7 @@ jobs:
       - uses: astral-sh/setup-uv@v8.3.2
         with:
           python-version: '3.13'
+          save-cache: ${{ github.ref == 'refs/heads/dev' }}
 
       - name: Install Python G2P deps
         working-directory: src/python/g2p
@@ -175,6 +176,9 @@ jobs:
       - uses: actions/setup-go@v6.5.0
         with:
           go-version: 'stable'
+          # No go.sum at the root, so setup-go had nothing to key a cache on;
+          # its cache would also save on every ref (#1099).
+          cache: false
 
       - name: Run Go PUA tests
         working-directory: src/go
@@ -189,6 +193,7 @@ jobs:
       - uses: actions/setup-node@v6.5.0
         with:
           node-version: '24.x'
+          package-manager-cache: false
 
       - name: Run JS PUA tests
         working-directory: src/wasm/g2p
