@@ -10,7 +10,9 @@ token), the gate fails when:
 * a step that writes to the PR has no step-level fork guard. The step ``if``,
   split on its outermost ``&&``, must have one term that is exactly
   ``FORK_GUARD`` (whitespace and enclosing parentheses aside), or one that
-  limits the step to ``push`` / ``workflow_dispatch`` / ``schedule``. An
+  limits the step to ``push`` / ``workflow_dispatch`` / ``schedule`` or keeps
+  it off ``pull_request`` (``github.event_name != 'pull_request'``; in a
+  ``workflow_call`` callee the event is the caller's). An
   outermost ``||`` fails the guard (``<guard> || always()`` runs on forks
   too), and so do ``!(...)`` and ``== github.repository_owner``. A job-level
   guard and ``continue-on-error: true`` do not count: the first skips the
@@ -27,13 +29,24 @@ create/update/deleteComment, createReview(Comment), add/remove/setLabels,
 requestReviewers, createCommitStatus, ``issues.update`` / ``pulls.update``,
 ``checks.create`` / ``checks.update``, a GraphQL mutation, or
 ``github.request`` with POST / PATCH / PUT / DELETE (as a string or as
-``method:``); ``gh pr comment|review|edit`` and ``gh issue comment|edit``
-(``-R`` allowed); any ``gh api`` call that is not a GET or a GraphQL query,
-whatever its target, because every write fails with the read-only token
-(lines continued with a backslash are joined first); benchmark-action with
-``comment-on-alert`` or ``comment-always``. A script loaded with
-``require()`` is not read. A new way to write gets a pattern here and a row
-in the parametrized tests.
+``method:``); every gh subcommand in ``GH_WRITES`` (``gh pr comment|close|
+create|merge|...``, ``gh issue create|edit|close|...``, ``gh label create|
+edit|delete|clone``, ``gh release create|upload|...``, ``gh run cancel|
+rerun``, ``gh workflow run``, ``gh cache delete`` and so on; ``-R`` /
+``--repo`` allowed); any ``gh api`` call that is not a GET or a GraphQL
+query, whatever its target, because every write fails with the read-only
+token; a ``curl`` to the GitHub API (``api.github.com``,
+``uploads.github.com``, ``$GITHUB_API_URL``) or one that sends the
+GITHUB_TOKEN, with a write method (``-X`` / ``--request``) or a body (``-d``,
+``--data*``, ``--json``, ``-F``, ``-T``) and no ``-X GET`` (lines continued
+with a backslash are joined first); benchmark-action with
+``comment-on-alert`` or ``comment-always``. A step that uses a local
+composite action (``uses: ./.github/actions/<name>``) writes when a step of
+that action (or of a composite it uses) writes without its own step-level
+fork guard, and a sticky comment in the action needs its ``path`` written to
+``$GITHUB_STEP_SUMMARY`` by the action or by the calling job (#1057). A
+script loaded with ``require()`` is not read. A new way to write gets a
+pattern here and a row in the parametrized tests.
 
 The fork guard may also be written reversed (``github.repository ==
 ...head.repo.full_name``) or as ``!github.event.pull_request.head.repo.fork``
@@ -79,9 +92,42 @@ SCRIPT_WRITES = re.compile(
     r"""|\.checks\.(create|update)\("""
 )
 SCRIPT_GRAPHQL = re.compile(r"\bgraphql\(")
+# gh subcommands that write with the token (#1057: issue create, label
+# create and pr close passed). Reads (list / view / download / checkout /
+# diff / status) are left out.
+GH_WRITES = {
+    "pr": {
+        "comment", "review", "edit", "close", "reopen", "create", "merge",
+        "ready", "lock", "unlock", "update-branch",
+    },
+    "issue": {
+        "comment", "edit", "close", "reopen", "create", "delete", "lock",
+        "unlock", "pin", "unpin", "transfer", "develop",
+    },
+    "label": {"create", "edit", "delete", "clone"},
+    "release": {"create", "edit", "delete", "delete-asset", "upload"},
+    "run": {"cancel", "rerun", "delete"},
+    "workflow": {"run", "enable", "disable"},
+    "cache": {"delete"},
+    "secret": {"set", "delete", "remove"},
+    "variable": {"set", "delete"},
+    "repo": {"create", "edit", "delete", "rename", "archive", "unarchive", "sync"},
+    "gist": {"create", "edit", "delete", "rename"},
+}  # fmt: skip
 RUN_CALLS = re.compile(
     r"\bgh\s+(?:(?:-R|--repo)[\s=]\S+\s+)?"
-    r"(pr\s+(comment|review|edit)|issue\s+(comment|edit))\b"
+    r"(?P<group>[a-z]+)\s+(?P<sub>[a-z][a-z-]*)\b"
+)
+CURL = re.compile(r"\bcurl(?:\.exe)?(?=\s)")
+CURL_METHOD = re.compile(r"""(?:^|\s)(?:-X|--request)(?:\s+|=)?['"]?([A-Za-z]+)""")
+CURL_BODY = re.compile(
+    r"(?:^|\s)(?:-[A-Za-z]*[dFT]|--data(?:-[a-z]+)?|--json|--form(?:-string)?"
+    r"|--upload-file)(?=[\s=]|$)"
+)
+# A curl that talks to GitHub with the job's token.
+CURL_GITHUB = re.compile(
+    r"api\.github\.com|uploads\.github\.com|GITHUB_API_URL|github\.api_url"
+    r"|GITHUB_TOKEN|github\.token|GH_TOKEN"
 )
 GH_API = re.compile(r"\bgh\s+api\b")
 GH_API_METHOD = re.compile(r"""(?:^|\s)(?:-X|--method)(?:\s+|=)?['"]?([A-Za-z]+)""")
@@ -102,9 +148,11 @@ FORK_GUARD_FORMS = {
     "!github.event.pull_request.head.repo.fork",
     "github.event.pull_request.head.repo.fork==false",
 }
-GUARD_TERMS = FORK_GUARD_FORMS | {
-    f"github.event_name=={q}{event}{q}" for event in NON_PR_EVENTS for q in "'\""
-}
+GUARD_TERMS = (
+    FORK_GUARD_FORMS
+    | {f"github.event_name=={q}{event}{q}" for event in NON_PR_EVENTS for q in "'\""}
+    | {f"github.event_name!={q}pull_request{q}" for q in "'\""}
+)
 # Any job `if` that reads these decides by fork.
 JOB_FORK_TERMS = ("head.repo.full_name", "head.repo.fork")
 
@@ -177,15 +225,80 @@ def _gh_api_writes(line: str) -> bool:
     return GH_API_FIELD.search(line) is not None
 
 
+def _gh_writes(line: str) -> bool:
+    return any(
+        m.group("sub") in GH_WRITES.get(m.group("group"), ())
+        for m in RUN_CALLS.finditer(line)
+    )
+
+
+def _curl_writes(line: str) -> bool:
+    """A curl to the GitHub API that sends a write method or a body."""
+    if not CURL.search(line) or not CURL_GITHUB.search(line):
+        return False
+    method = CURL_METHOD.search(line)
+    if method:
+        return method.group(1).upper() in WRITE_METHODS
+    return CURL_BODY.search(line) is not None
+
+
 def _run_lines(run: str) -> list[str]:
     """The lines of *run*, with lines that end in a backslash joined."""
     return re.sub(r"\\[ \t]*\n", " ", run).splitlines()
 
 
-def _posts_to_pr(step: dict) -> bool:
+def _local_action_steps(root: Path, uses: str) -> list[dict] | None:
+    """The steps of a local composite action, or None for any other ``uses``."""
+    if not uses.startswith("./"):
+        return None
+    base = root / uses[2:]
+    for name in ("action.yml", "action.yaml"):
+        path = base / name
+        if path.is_file():
+            doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            runs = doc.get("runs") if isinstance(doc, dict) else None
+            if not isinstance(runs, dict) or runs.get("using") != "composite":
+                return None
+            steps = runs.get("steps")
+            return [s for s in steps if isinstance(s, dict)] if isinstance(steps, list) else []
+    return None
+
+
+def _composite_writes(root: Path, uses: str, seen: frozenset[str] = frozenset()) -> bool:
+    """A local composite action has a step that writes with no fork guard."""
+    if uses in seen:
+        return False
+    steps = _local_action_steps(root, uses)
+    if steps is None:
+        return False
+    return any(
+        _posts_to_pr(s, root, seen | {uses}) and not _step_guarded(s) for s in steps
+    )
+
+
+def _composite_sticky_paths(
+    root: Path, uses: str, seen: frozenset[str] = frozenset()
+) -> list[tuple[str, list[dict]]]:
+    """(path, the action's steps) for each sticky comment in a local action."""
+    if uses in seen:
+        return []
+    steps = _local_action_steps(root, uses) or []
+    out: list[tuple[str, list[dict]]] = []
+    for s in steps:
+        s_uses = str(s.get("uses") or "")
+        with_ = s.get("with") if isinstance(s.get("with"), dict) else {}
+        if s_uses.startswith(STICKY) and with_.get("path"):
+            out.append((str(with_["path"]), steps))
+        out.extend(_composite_sticky_paths(root, s_uses, seen | {uses}))
+    return out
+
+
+def _posts_to_pr(step: dict, root: Path, seen: frozenset[str] = frozenset()) -> bool:
     uses = str(step.get("uses") or "")
     with_ = step.get("with") if isinstance(step.get("with"), dict) else {}
     if uses.startswith(STICKY):
+        return True
+    if _composite_writes(root, uses, seen):
         return True
     if uses.startswith("actions/github-script@"):
         script = str(with_.get("script", ""))
@@ -197,7 +310,7 @@ def _posts_to_pr(step: dict) -> bool:
         if _truthy(with_.get("comment-on-alert")) or _truthy(with_.get("comment-always")):
             return True
     for line in _run_lines(str(step.get("run") or "")):
-        if RUN_CALLS.search(line):
+        if _gh_writes(line) or _curl_writes(line):
             return True
         if GH_API.search(line) and _gh_api_writes(line):
             return True
@@ -250,9 +363,16 @@ def check(root: Path) -> list[str]:
             raw_steps = job.get("steps") if isinstance(job.get("steps"), list) else []
             steps = [s for s in raw_steps if isinstance(s, dict)]
             for step in steps:
-                if not _posts_to_pr(step):
-                    continue
                 where = f"{wf.name} / {job_id} / {_label(step)}"
+                for path, action_steps in _composite_sticky_paths(
+                    root, str(step.get("uses") or "")
+                ):
+                    if not _written_to_summary(path, action_steps + steps):
+                        errors.append(
+                            f"{where}: {path} is not written to $GITHUB_STEP_SUMMARY"
+                        )
+                if not _posts_to_pr(step, root):
+                    continue
                 if not _step_guarded(step):
                     errors.append(
                         f"{where}: no fork guard (expected: if: ... && {FORK_GUARD})"

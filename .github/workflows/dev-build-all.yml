@@ -79,7 +79,10 @@ jobs:
       - name: Verify tested archive checksum
         working-directory: dist
         run: sha256sum --check SHA256SUMS
+      # retry-upload writes with the token. A fork PR's token is read-only,
+      # so the step stays off pull_request (pre-commit hook fork-pr-comment-guard).
       - name: Upload tested archive to release
+        if: github.event_name != 'pull_request'
         uses: ./.github/actions/retry-upload
         with:
           upload_url: ${{ inputs.release_upload_url }}
@@ -242,7 +245,9 @@ jobs:
           echo "Final dist contents:"
           ls -la dist/
 
+      # Kept off pull_request for the same reason as the arm64 upload above.
       - name: Upload to release
+        if: github.event_name != 'pull_request'
         uses: ./.github/actions/retry-upload
         with:
           upload_url: ${{ inputs.release_upload_url }}

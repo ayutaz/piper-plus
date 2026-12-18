@@ -2,9 +2,13 @@
 #
 # Each floor keeps a fresh resolution outside an advisory's affected range.
 # `scripts/check_dependency_floors.py` (pre-commit `dependency-floors`) fails when
-#   - a `<package>>=X` declaration in a tracked pyproject.toml, requirements*.txt,
-#     or workflow `pip install` has X below `minimum`,
-#   - a tracked uv.lock resolves the package below `minimum`,
+#   - a declaration of the package in a tracked pyproject.toml,
+#     requirements*.txt, or workflow `pip install` / `uv add` allows a version
+#     below `minimum`. The declaration is parsed as a PEP 508 requirement, so
+#     `==3.9.1`, `~=3.8`, `==3.10.*`, `<4` and a bare name with no version
+#     fail as well as `>=X` with X below `minimum` (#1057),
+#   - a tracked uv.lock resolves the package below `minimum`, or records a
+#     member requirement that allows a version below it,
 #   - no declaration of the package is found at all, or
 #   - an advisory in `fixed_advisories` is still suppressed in a workflow
 #     (`--ignore-vuln <id>` or `allow-ghsas: ... <id>`).
