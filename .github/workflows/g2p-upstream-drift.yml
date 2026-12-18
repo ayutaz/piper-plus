@@ -1,0 +1,100 @@
+name: G2P Upstream Drift
+
+# The golden job in g2p-python-ci.yml regenerates the G2P goldens with the
+# versions in src/python/g2p/uv.lock and NLTK data from a pinned commit, so a
+# new upstream release cannot turn an unrelated pull request red (#1076).
+# This workflow runs the same regeneration and --check gates weekly with the
+# newest releases the piper-plus-g2p extras allow (pypinyin, inflect, nltk,
+# g2pk2, mecab-ko) and the NLTK data nltk.download serves today. A failure
+# here means the next lock bump or data pin bump changes the phonemes: bump
+# the lock / pin together with the regenerated goldens. On dev the failure
+# is filed by dev-failure-notifier.yml.
+
+on:
+  schedule:
+    - cron: '41 5 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  latest:
+    name: L4 golden re-gen (latest upstream)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6.1.0
+
+      - uses: astral-sh/setup-uv@v8.3.2
+        with:
+          python-version: "3.12"
+          save-cache: ${{ github.ref == 'refs/heads/dev' }}
+
+      # Fresh resolve (no lock). The venv sits outside the checkout because
+      # nltk 3.10 refuses to import modules under the working directory.
+      - name: Install piper-plus-g2p with the newest allowed dependencies
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/venv"
+          uv pip install --python "$RUNNER_TEMP/venv" --upgrade --editable "./src/python/g2p[all]"
+          uv pip list --python "$RUNNER_TEMP/venv" | grep -iE '^(pypinyin|nltk|inflect|g2pk2|python-mecab-ko)'
+          echo "PY=$RUNNER_TEMP/venv/bin/python" >> "$GITHUB_ENV"
+
+      # Today's nltk_data instead of the pinned commit in
+      # scripts/fetch_nltk_data.py. The pinned zips' sha256 is printed so a
+      # drift is easy to tell from a dependency release.
+      - name: Download the current NLTK data
+        run: |
+          NLTK_DATA="$RUNNER_TEMP/nltk_data"
+          echo "NLTK_DATA=$NLTK_DATA" >> "$GITHUB_ENV"
+          "$PY" - "$NLTK_DATA" <<'EOF'
+          import sys
+
+          import nltk
+
+          packages = ("cmudict", "averaged_perceptron_tagger", "averaged_perceptron_tagger_eng")
+          ok = all(nltk.download(p, download_dir=sys.argv[1], quiet=True) for p in packages)
+          sys.exit(0 if ok else 1)
+          EOF
+          sha256sum "$NLTK_DATA"/corpora/cmudict.zip "$NLTK_DATA"/taggers/averaged_perceptron_tagger*.zip
+
+      - name: Regenerate the cross-runtime golden
+        run: |
+          "$PY" tools/generate_g2p_golden.py \
+            --output "$RUNNER_TEMP/phoneme_test_cases_golden.regen.json"
+
+      - name: Compare with the committed golden
+        if: ${{ !cancelled() }}
+        run: |
+          "$PY" tools/compare_g2p_golden.py \
+            tests/fixtures/g2p/phoneme_test_cases_golden.json \
+            "$RUNNER_TEMP/phoneme_test_cases_golden.regen.json"
+
+      - name: "--check: es / fr / pt / sv goldens"
+        if: ${{ !cancelled() }}
+        run: '"$PY" scripts/regenerate_g2p_golden_fixtures.py --check'
+
+      - name: "--check: pinyin dictionaries built from pypinyin"
+        if: ${{ !cancelled() }}
+        run: '"$PY" scripts/build_pinyin_dicts.py --check'
+
+      - name: "--check: English number reading fixture"
+        if: ${{ !cancelled() }}
+        run: '"$PY" scripts/build_english_normalize_fixture.py --check'
+
+      - name: "cmudict: cmudict_data.json matches NLTK cmudict's first pronunciation"
+        if: ${{ !cancelled() }}
+        run: '"$PY" scripts/check_cmudict_parity.py'
+
+      - name: Upload regenerated golden (debug)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: phoneme_test_cases_golden.regen-latest
+          path: ${{ runner.temp }}/phoneme_test_cases_golden.regen.json
+          retention-days: 7
+          if-no-files-found: ignore

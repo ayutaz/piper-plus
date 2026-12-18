@@ -23,8 +23,6 @@ on:
       - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_single.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_phrases.json'
-      - 'tools/compare_g2p_golden.py'
-      - 'tools/generate_g2p_golden.py'
       - '.github/actions/android-ndk/**'
       - '.github/actions/ort-cache/**'
       - '.github/workflows/kotlin-g2p-ci.yml'
@@ -50,8 +48,6 @@ on:
       - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_single.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_phrases.json'
-      - 'tools/compare_g2p_golden.py'
-      - 'tools/generate_g2p_golden.py'
       - '.github/actions/android-ndk/**'
       - '.github/actions/ort-cache/**'
       - '.github/workflows/kotlin-g2p-ci.yml'
@@ -636,54 +632,6 @@ jobs:
           [ -n "$BIN" ] || { echo "test_c_api not built"; exit 1; }
           # Filter to the G2P subset to keep the run focused on Issue #388.
           "$BIN" --gtest_filter='G2p*'
-
-  # ---------------------------------------------------------------------------
-  # L4 dedicated job: regenerate the Python golden on Linux with Python 3.12
-  # (the ko extra installs python-mecab-ko for g2pk2 only on Linux / macOS
-  # with Python < 3.13) and diff against the committed file. Any drift in either direction fails
-  # the gate so we can never silently merge a stale golden.
-  # ---------------------------------------------------------------------------
-  parity-golden:
-    name: L4 cross-runtime parity (golden re-gen)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v6.1.0
-        with: { submodules: true }
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v6.3.0
-        with: { python-version: "3.12" }
-
-      - name: Install uv
-        run: pipx install uv || pip install --user uv
-
-      - name: Install piper_plus_g2p (editable) + KO deps
-        run: |
-          # The all extra brings g2pk2 and python-mecab-ko (with its
-          # dictionary), so g2pk2 does not install a backend itself.
-          uv pip install --system --editable "./src/python/g2p[all]"
-
-      - name: Regenerate golden fixture
-        run: |
-          python tools/generate_g2p_golden.py \
-            --output tests/fixtures/g2p/phoneme_test_cases_golden.regen.json
-
-      - name: Diff against committed golden (test_cases only)
-        run: |
-          # We compare *only* the test_cases array; the surrounding metadata
-          # (failed_cases / korean_backend) is not compared. Drift in the
-          # actual phoneme strings fails the gate.
-          python tools/compare_g2p_golden.py \
-            tests/fixtures/g2p/phoneme_test_cases_golden.json \
-            tests/fixtures/g2p/phoneme_test_cases_golden.regen.json
-
-      - name: Upload regenerated golden (debug)
-        if: always()
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: phoneme_test_cases_golden.regen
-          path: tests/fixtures/g2p/phoneme_test_cases_golden.regen.json
 
   # ---------------------------------------------------------------------------
   # AC-10: sample app assembleDebug from examples/android-g2p-sample/.

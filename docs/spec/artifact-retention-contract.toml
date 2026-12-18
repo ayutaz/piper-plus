@@ -280,13 +280,6 @@ reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid wo
 
 [[missing_retention_allowlist]]
 file = ".github/workflows/kotlin-g2p-ci.yml"
-job = "parity-golden"
-step = "Upload regenerated golden (debug)"
-expires = "2027-01-31"
-reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
-
-[[missing_retention_allowlist]]
-file = ".github/workflows/kotlin-g2p-ci.yml"
 job = "sample-app"
 step = "Upload sample APK"
 expires = "2027-01-31"

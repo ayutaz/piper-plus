@@ -16,10 +16,16 @@ other wheels, and on Windows g2pk2 asks for the GPL-3.0 ``eunjeon``). Generate
 on Linux with Python 3.12 so the Korean cases are included; the versions of
 the Korean backend are recorded in ``korean_backend``.
 
+English reads NLTK's cmudict and POS taggers. Fetch them from the pinned
+nltk_data commit, as CI does (``g2p-python-ci.yml``, golden job), so the
+golden does not follow whatever ``nltk.download`` serves that day.
+
 Run with::
 
-    cd src/python/g2p && uv sync --extra all --python 3.12
-    uv run --project src/python/g2p --no-sync python tools/generate_g2p_golden.py
+    cd src/python/g2p && uv sync --locked --extra all --python 3.12
+    python scripts/fetch_nltk_data.py --dest /tmp/nltk_data
+    NLTK_DATA=/tmp/nltk_data \
+        uv run --project src/python/g2p --no-sync python tools/generate_g2p_golden.py
 """
 
 from __future__ import annotations
