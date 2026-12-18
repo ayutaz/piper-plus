@@ -35,8 +35,20 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
+      # The onnxruntime-node postinstall downloads ORT from Microsoft's CDN,
+      # which npm's fetch-retries do not cover; retry the install (#1102).
       - name: Install dependencies
-        run: npm ci
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            echo "Installing npm dependencies (attempt ${attempt}/3)"
+            if npm ci; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep 15; fi
+          done
+          echo "npm ci failed after 3 attempts" >&2
+          exit 1
 
       - name: Verify tag matches package.json version
         run: |
@@ -86,7 +98,17 @@ jobs:
         run: npm install -g npm@latest
 
       - name: Install locked verification dependencies
-        run: npm ci
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            echo "Installing npm dependencies (attempt ${attempt}/3)"
+            if npm ci; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep 15; fi
+          done
+          echo "npm ci failed after 3 attempts" >&2
+          exit 1
 
       - name: Install Chromium
         run: npx playwright install --with-deps chromium

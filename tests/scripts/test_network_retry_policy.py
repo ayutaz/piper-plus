@@ -154,3 +154,127 @@ exit 1
 def test_git_bash_path_converts_windows_drive_without_colon_joining():
     """The synthetic Windows form is safe for ``export PATH=...`` in Bash."""
     assert _git_bash_path(Path("C:/runner/temp/bin"), windows=True) == "/c/runner/temp/bin"
+
+
+# --- every workflow / composite action download (#1102) ---------------------
+
+ACTIONS = ROOT / ".github" / "actions"
+# Loops over its own attempts (MAX_RETRIES / RETRY_DELAY) around the upload.
+CURL_OWN_RETRY_LOOP = {".github/actions/retry-upload/action.yml"}
+_CURL_CMD = re.compile(r"(?:^|\$\(|[;|&]\s*|\b(?:if|then|do|!)\s+)curl\s")
+_NPM_INSTALL = re.compile(r"^\s*(?:if\s+!?\s*)?npm\s+(?:ci|install|i)\b(.*)$")
+
+
+def _run_blocks() -> list[tuple[str, str]]:
+    """``(file, run script)`` for every workflow and composite action step."""
+    import yaml
+
+    def walk(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "run" and isinstance(value, str):
+                    yield value
+                else:
+                    yield from walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from walk(value)
+
+    files = sorted(WORKFLOWS.glob("*.yml")) + sorted(ACTIONS.rglob("action.yml"))
+    assert len(files) > 50
+    return [
+        (path.relative_to(ROOT).as_posix(), run)
+        for path in files
+        for run in walk(yaml.safe_load(path.read_text(encoding="utf-8")))
+    ]
+
+
+def _commands(run: str) -> list[str]:
+    """Shell lines with backslash continuations joined; comments dropped."""
+    joined = re.sub(r"\\\n\s*", " ", run)
+    return [
+        line.strip()
+        for line in joined.splitlines()
+        if line.strip() and not line.strip().startswith(("#", "echo "))
+    ]
+
+
+def test_every_external_curl_has_bounded_retries():
+    """A transient registry / CDN error retries instead of failing the job.
+
+    Requests to the job's own server (localhost health checks) poll in their
+    own loops and are not downloads.
+    """
+    missing = [
+        f"{name}: {cmd[:120]}"
+        for name, run in _run_blocks()
+        if name not in CURL_OWN_RETRY_LOOP
+        for cmd in _commands(run)
+        if _CURL_CMD.search(cmd)
+        and "--retry" not in cmd
+        and not re.search(r"\b(?:localhost|127\.0\.0\.1)\b", cmd)
+    ]
+    assert not missing, "curl without --retry:\n" + "\n".join(missing)
+
+
+def test_no_download_is_piped_into_a_shell():
+    """Download to a file with retries first; a cut-off pipe runs half a script."""
+    piped = [
+        f"{name}: {cmd[:120]}"
+        for name, run in _run_blocks()
+        for cmd in _commands(run)
+        if re.search(r"\b(?:curl|wget)\b[^|]*\|\s*(?:sudo\s+)?(?:sh|bash)\b", cmd)
+    ]
+    assert not piped, "\n".join(piped)
+
+
+def test_every_local_npm_install_retries_or_skips_install_scripts():
+    """npm's fetch-retries do not cover a postinstall download (ORT's CDN).
+
+    A project install either skips install scripts or retries the whole
+    install up to three times. Global tool installs and lockfile-only
+    resolution run no project install scripts.
+    """
+    missing = []
+    for name, run in _run_blocks():
+        for cmd in _commands(run):
+            match = _NPM_INSTALL.match(cmd)
+            if not match:
+                continue
+            flags = match.group(1)
+            if re.search(r"(?:^|\s)(?:-g|--global|--package-lock-only|--ignore-scripts)\b", flags):
+                continue
+            if "for attempt in 1 2 3" not in run:
+                missing.append(f"{name}: {cmd}")
+    assert not missing, "npm install without retry:\n" + "\n".join(missing)
+
+
+def test_syft_is_fetched_with_retries_before_any_sbom_action():
+    """sbom-action downloads syft on first use; fetch it once, with retries.
+
+    anchore/sbom-action/download-syft puts syft in the tool cache, and every
+    later sbom-action step of the job finds it there instead of downloading.
+    """
+    import yaml
+
+    doc = yaml.safe_load((WORKFLOWS / "sbom.yml").read_text(encoding="utf-8"))
+    for job_id, job in doc["jobs"].items():
+        steps = job.get("steps") or []
+        uses = [str(s.get("uses", "")) for s in steps]
+        sbom = [i for i, u in enumerate(uses) if u.startswith("anchore/sbom-action@")]
+        if not sbom:
+            continue
+        version = uses[sbom[0]].split("@", 1)[1]
+        fetches = [
+            i
+            for i, u in enumerate(uses)
+            if u == f"anchore/sbom-action/download-syft@{version}"
+        ]
+        assert len(fetches) == 3, f"{job_id}: expected 3 download-syft attempts"
+        assert max(fetches) < sbom[0], f"{job_id}: syft fetched after first use"
+        first, second, third = (steps[i] for i in fetches)
+        assert first.get("continue-on-error") is True
+        assert second.get("continue-on-error") is True
+        assert "outcome == 'failure'" in str(second.get("if", ""))
+        assert "continue-on-error" not in third  # the last attempt fails the job
+        assert "outcome == 'failure'" in str(third.get("if", ""))
