@@ -34,6 +34,18 @@ Residual over-reporting (a doc link, a transitive import) is what ``ALLOWLIST``
 is for -- every entry carries a reason, so an exemption is a decision someone
 wrote down rather than an oversight.
 
+What a gate script reads is found three ways (Issue #1053):
+
+* paths the script names literally, or builds from ``__file__`` / ``ROOT``
+  with ``/``, ``joinpath``, ``os.path.join`` and names assigned on the way;
+* its ``INPUTS`` declaration -- a literal tuple of paths, ``paths:``-style
+  globs, and ``toml:docs/spec/<x>.toml`` for "this contract and every tracked
+  path it names". A gate whose inputs come from a glob or a TOML declares
+  them; ``tests/scripts/test_gate_inputs_audit.py`` runs each declaring gate
+  under ``sys.addaudithook`` and fails on a tracked file it opens that the
+  declaration misses. An entry that matches no tracked file fails here;
+* the files a ``*-mirrors.toml`` it names declares.
+
 One class gets no exemption at all: a ``docs/spec/*-mirrors.toml`` file must be
 in the trigger of the gate that reads it. It is the list of things to compare,
 so editing it is exactly when the comparison must re-run.
@@ -63,7 +75,7 @@ PRECOMMIT_CONFIG = REPO_ROOT / ".pre-commit-config.yaml"
 # Paths that look repo-relative and carry a file extension.
 PATH_RE = re.compile(
     r"(?<![\w./-])"
-    r"((?:src|scripts|docs|tests|test|cmake|android|Sources|data|tools|docker)"
+    r"((?:src|scripts|docs|tests|test|cmake|android|Sources|data|tools|docker|\.github)"
     r"/[\w./-]+\.\w{1,6})"
 )
 
@@ -149,6 +161,18 @@ ALLOWLIST: dict[str, dict[str, str]] = {
         "scripts/check_secret_path_reference.py": (
             "named only in prose (a comment explaining the allowlist "
             "convention this gate borrowed); that gate has its own hook"
+        ),
+    },
+    "precommit:ruff-version-sync": {
+        ".github/workflows/ci.yml": (
+            "named in the docstring as a former pin site (removed in PR #462); "
+            "the gate does not read it"
+        ),
+    },
+    "precommit:version-manifest-sync": {
+        ".github/workflows/lint-gates.yml": (
+            "named in the docstring as the CI step this hook mirrors; the gate "
+            "reads the version manifests, not the workflow"
         ),
     },
     "precommit:speaker-encoder-contract": {
@@ -250,35 +274,160 @@ def workflow_path_filters(text: str) -> list[list[str]] | None:
     return filters or None
 
 
+# Names that stand for the repository root even when the script assigns them
+# in a way the resolver below cannot follow (a function parameter, a value
+# read from the environment).
+ROOT_NAMES = {"ROOT", "REPO_ROOT"}
+
+# ``os.path`` helpers the resolver understands.
+_OS_PATH_SAME = {"abspath", "realpath", "normpath"}
+
+
+class _PathResolver:
+    """Resolve path expressions in a gate script to repo-relative parts.
+
+    ``__file__`` is the script's own path, so ``Path(__file__).parent`` is
+    ``scripts`` and ``.parents[1]`` is the root. Names assigned from such an
+    expression are remembered, so ``SPEC_DIR = ROOT / "docs" / "spec"``
+    followed by ``SPEC_DIR / "a.toml"`` resolves as well. Measured before this
+    existed: 16 of the 125 ``check_*.py`` built a path through a variable or
+    ``joinpath`` and the gate saw none of those inputs.
+
+    Anything it cannot follow resolves to None -- never to a guess.
+    """
+
+    def __init__(self, script_rel: str) -> None:
+        self.script_parts = tuple(Path(script_rel).parts)
+        self.env: dict[str, tuple[str, ...]] = {}
+
+    def bind(self, tree: ast.AST) -> None:
+        assigns = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ]
+        # A fixpoint, because ast.walk does not visit assignments in source
+        # order and one name may be built from another.
+        for _ in range(4):
+            changed = False
+            for node in assigns:
+                name = node.targets[0].id  # type: ignore[union-attr]
+                parts = self.resolve(node.value)
+                if parts is not None and self.env.get(name) != parts:
+                    self.env[name] = parts
+                    changed = True
+            if not changed:
+                break
+
+    @staticmethod
+    def _const_parts(node: ast.AST) -> tuple[str, ...] | None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return tuple(Path(node.value).parts)
+        return None
+
+    def _join(self, base: tuple[str, ...] | None, args: list[ast.expr]):
+        if base is None:
+            return None
+        parts = list(base)
+        for arg in args:
+            more = self._const_parts(arg)
+            if more is None:
+                return None
+            parts.extend(more)
+        return tuple(parts)
+
+    def _up(self, parts: tuple[str, ...] | None, levels: int):
+        if parts is None or levels > len(parts):
+            return None
+        return parts[: len(parts) - levels]
+
+    def resolve(self, node: ast.AST) -> tuple[str, ...] | None:
+        if isinstance(node, ast.Name):
+            if node.id == "__file__":
+                return self.script_parts
+            if node.id in self.env:
+                return self.env[node.id]
+            if node.id in ROOT_NAMES:
+                return ()
+            return None
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            return self._join(self.resolve(node.left), [node.right])
+        if isinstance(node, ast.Attribute):
+            if node.attr == "parent":
+                return self._up(self.resolve(node.value), 1)
+            return None
+        if isinstance(node, ast.Subscript):
+            value = node.value
+            index = node.slice
+            if (
+                isinstance(value, ast.Attribute)
+                and value.attr == "parents"
+                and isinstance(index, ast.Constant)
+                and isinstance(index.value, int)
+            ):
+                return self._up(self.resolve(value.value), index.value + 1)
+            return None
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name) and func.id in {"Path", "PurePath"}:
+                if not node.args:
+                    return None
+                return self._join(self.resolve(node.args[0]), node.args[1:])
+            if isinstance(func, ast.Attribute):
+                if func.attr in {"resolve", "absolute"} and not node.args:
+                    return self.resolve(func.value)
+                if func.attr == "joinpath":
+                    return self._join(self.resolve(func.value), node.args)
+                if (
+                    isinstance(func.value, ast.Attribute)
+                    and func.value.attr == "path"
+                    and isinstance(func.value.value, ast.Name)
+                    and func.value.value.id == "os"
+                    and node.args
+                ):
+                    if func.attr == "join":
+                        return self._join(self.resolve(node.args[0]), node.args[1:])
+                    if func.attr == "dirname":
+                        return self._up(self.resolve(node.args[0]), 1)
+                    if func.attr in _OS_PATH_SAME:
+                        return self.resolve(node.args[0])
+        return None
+
+
 def _resolve_root_path(node: ast.AST) -> list[str] | None:
     """Resolve ``ROOT / "src" / "file.py"`` into repo-relative parts."""
-    if isinstance(node, ast.Name) and node.id in {"ROOT", "REPO_ROOT"}:
-        return []
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-        left = _resolve_root_path(node.left)
-        if left is None or not isinstance(node.right, ast.Constant):
-            return None
-        if not isinstance(node.right.value, str):
-            return None
-        return [*left, *Path(node.right.value).parts]
-    return None
+    parts = _PathResolver("scripts/_.py").resolve(node)
+    return None if parts is None else list(parts)
 
 
-def _ast_root_paths(source: str) -> set[str]:
+def _ast_root_paths(source: str, script_rel: str = "scripts/_.py") -> set[str]:
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return set()
+    resolver = _PathResolver(script_rel)
+    resolver.bind(tree)
     paths: set[str] = set()
     for node in ast.walk(tree):
-        parts = _resolve_root_path(node)
+        parts = resolver.resolve(node)
         if parts:
             paths.add(Path(*parts).as_posix())
     return paths
 
 
+_GLOB_CHARS = re.compile(r"[*?\[]")
+
+
 def _declared_inputs(source: str) -> set[str] | None:
-    """Read a literal ``INPUTS`` list/tuple without executing the script."""
+    """Read a literal ``INPUTS`` list/tuple without executing the script.
+
+    Entries are repo-relative paths or globs with the meaning ``paths:`` gives
+    them (``*`` stays inside one directory, ``**`` crosses them). Returns None
+    when the script declares nothing, or declares something that is not a
+    literal sequence of strings (``check_declared_inputs`` reports that).
+    """
     try:
         tree = ast.parse(source)
     except SyntaxError:
@@ -307,28 +456,110 @@ def _declared_inputs(source: str) -> set[str] | None:
     return None
 
 
-def _mirror_group_inputs(paths: set[str], tracked: set[str]) -> set[str]:
-    """Expand canonical/mirror paths declared by tracked mirror TOMLs."""
+def _declares_inputs(source: str) -> bool:
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return False
+    for node in tree.body:
+        targets = (
+            node.targets
+            if isinstance(node, ast.Assign)
+            else [node.target]
+            if isinstance(node, ast.AnnAssign)
+            else []
+        )
+        if any(isinstance(t, ast.Name) and t.id == "INPUTS" for t in targets):
+            return True
+    return False
+
+
+# ``toml:docs/spec/x.toml`` in ``INPUTS``: the TOML and every tracked path it
+# names as a string value. For a gate that takes its list of runtime files from
+# its own contract (cli-flag-contract.toml lists each CLI and help text), so
+# adding a runtime to the contract makes the file an input with no second edit.
+TOML_INPUT_PREFIX = "toml:"
+
+
+def _input_glob_regex(pattern: str) -> re.Pattern[str]:
+    """``paths:``-style glob: ``*`` stays in a directory, ``**/`` may be empty."""
+    out: list[str] = []
+    i = 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("".join(out))
+
+
+def expand_input_pattern(pattern: str, tracked: set[str]) -> set[str]:
+    if pattern.startswith(TOML_INPUT_PREFIX):
+        toml_rel = pattern[len(TOML_INPUT_PREFIX) :]
+        if toml_rel not in tracked:
+            return set()
+        return {toml_rel} | _contract_toml_inputs({toml_rel}, tracked)
+    if not _GLOB_CHARS.search(pattern):
+        return {pattern} if pattern in tracked else set()
+    regex = _input_glob_regex(pattern)
+    return {path for path in tracked if regex.fullmatch(path)}
+
+
+# Only a gate that opts in with ``toml:`` has every path in a contract TOML
+# counted as its input. Doing it for every TOML a gate names was measured on
+# dev: 376 hook findings, 247 of them from build_spec_implementation_map.py
+# (whose TOML is its own generated output) and most of the rest from
+# phoneme-timing-contract.toml, which five gates share while each reads its
+# own section.
+CONTRACT_TOML_RE = re.compile(r"^docs/spec/[\w.-]+\.toml$")
+
+
+def _toml_strings(value: object):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _toml_strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _toml_strings(item)
+
+
+def _contract_toml_inputs(paths: set[str], tracked: set[str]) -> set[str]:
+    """Tracked files a contract TOML among ``paths`` names as string values."""
     expanded: set[str] = set()
     for rel in paths:
-        if not MIRROR_DECLARATION_RE.match(rel):
+        if not CONTRACT_TOML_RE.match(rel):
             continue
-        path = REPO_ROOT / rel
         try:
-            document = tomllib.loads(path.read_text(encoding="utf-8"))
+            document = tomllib.loads((REPO_ROOT / rel).read_text(encoding="utf-8"))
         except (OSError, tomllib.TOMLDecodeError):
             continue
-        groups = document.get("groups", [])
-        if not isinstance(groups, list):
-            continue
-        for group in groups:
-            if not isinstance(group, dict):
-                continue
-            candidates = [group.get("canonical"), *group.get("mirrors", [])]
-            expanded.update(
-                candidate for candidate in candidates if isinstance(candidate, str)
-            )
-    return {path for path in expanded if path in tracked}
+        expanded.update(
+            value for value in _toml_strings(document) if value in tracked
+        )
+    return expanded
+
+
+def _mirror_group_inputs(paths: set[str], tracked: set[str]) -> set[str]:
+    """Expand canonical/mirror paths declared by tracked mirror TOMLs."""
+    mirrors = {path for path in paths if MIRROR_DECLARATION_RE.match(path)}
+    return _contract_toml_inputs(mirrors, tracked)
+
+
+def mirror_declared_files(toml_rel: str, tracked: set[str]) -> set[str]:
+    return _mirror_group_inputs({toml_rel}, tracked)
 
 
 # A workflow line that ASSERTS something about a file, as opposed to merely
@@ -397,11 +628,13 @@ def gate_script_inputs(script_rel: str, tracked: set[str]) -> set[str]:
         return set()
     source = script.read_text(encoding="utf-8", errors="replace")
     paths = {p for p in PATH_RE.findall(source) if p in tracked}
-    paths.update(p for p in _ast_root_paths(source) if p in tracked)
-    declared = _declared_inputs(source)
-    if declared is not None:
-        paths.update(p for p in declared if p in tracked)
+    paths.update(p for p in _ast_root_paths(source, script_rel) if p in tracked)
+    for pattern in _declared_inputs(source) or ():
+        paths |= expand_input_pattern(pattern, tracked)
     paths.update(_mirror_group_inputs(paths, tracked))
+    # ``Path(__file__)`` resolves to the script itself. Both callers already
+    # require the script in the trigger, so it is not reported as an input.
+    paths.discard(script_rel)
     return paths
 
 
@@ -537,6 +770,7 @@ def check_workflows(tracked: set[str]) -> list[str]:
             continue
         if isinstance(document, dict):
             failures.extend(step_filter_failures(workflow.name, document, tracked))
+        failures.extend(mirror_claim_failures(workflow.name, text, tracked))
         try:
             filters = workflow_path_filters(text)
         except ValueError as exc:
@@ -566,24 +800,60 @@ def check_workflows(tracked: set[str]) -> list[str]:
     return failures
 
 
-def precommit_hooks() -> list[tuple[str, str, str]]:
-    """(hook_id, script_relpath, files_regex) for script-backed hooks."""
-    text = PRECOMMIT_CONFIG.read_text(encoding="utf-8", errors="replace")
-    hooks: list[tuple[str, str, str]] = []
-    for block in re.split(r"\n      - id: ", text)[1:]:
-        hook_id = block.split("\n", 1)[0].strip()
-        entry = re.search(r"entry:\s*(.+)", block)
-        files = re.search(r"\n        files:\s*(.+)", block)
-        if not entry or not files:
+def _precommit_local_hooks() -> list[dict]:
+    r"""Every hook mapping in the config, read as YAML.
+
+    The text split this replaced took ``files:\s*(.+)``, so a block scalar
+    (``files: |`` followed by a multi-line ``(?x)`` regex) was read as the
+    regex ``|`` -- which matches every path. Each hook written that way was
+    reported as covering whatever it read.
+    """
+    document = yaml.safe_load(PRECOMMIT_CONFIG.read_text(encoding="utf-8")) or {}
+    hooks: list[dict] = []
+    for repo in document.get("repos") or []:
+        if not isinstance(repo, dict):
             continue
-        script = re.search(r"(?<![\w./-])(scripts/[\w_]+\.py)", entry.group(1))
-        if not script:
-            continue
-        hooks.append((hook_id, script.group(1), files.group(1).strip()))
+        for hook in repo.get("hooks") or []:
+            if isinstance(hook, dict) and "id" in hook:
+                hooks.append(hook)
     return hooks
 
 
+_ENTRY_SCRIPT_RE = re.compile(r"(?<![\w./-])(scripts/[\w_]+\.py)")
+
+
+def precommit_hooks() -> list[tuple[str, str, str]]:
+    """(hook_id, script_relpath, files_regex) for script-backed hooks."""
+    hooks: list[tuple[str, str, str]] = []
+    for hook in _precommit_local_hooks():
+        entry = hook.get("entry")
+        files = hook.get("files")
+        if not isinstance(entry, str) or not isinstance(files, str):
+            continue
+        script = _ENTRY_SCRIPT_RE.search(entry)
+        if not script:
+            continue
+        hooks.append((str(hook["id"]), script.group(1), files.strip()))
+    return hooks
+
+
+def _hook_args(hook_id: str) -> str:
+    for hook in _precommit_local_hooks():
+        if hook.get("id") == hook_id:
+            args = hook.get("args") or []
+            return " ".join(str(arg) for arg in args) + " " + str(hook.get("entry", ""))
+    return ""
+
+
 def check_precommit(tracked: set[str]) -> list[str]:
+    """A script-backed hook's ``files:`` must match what its script reads.
+
+    The script's inputs are resolved the same way as on the workflow side
+    (``gate_script_inputs``): literal paths, path expressions, the ``INPUTS``
+    declaration and the files a contract TOML names. Paths passed in the
+    hook's ``entry`` / ``args`` count too, and so does the script itself --
+    a checker has to re-run when the checker changes.
+    """
     failures: list[str] = []
     for hook_id, script_rel, pattern in precommit_hooks():
         if script_rel in SELF_ANALYSIS_EXEMPT_SCRIPTS:
@@ -598,8 +868,9 @@ def check_precommit(tracked: set[str]) -> list[str]:
             failures.append(f"precommit:{hook_id}: files: regex does not compile: {exc}")
             continue
 
-        source = script.read_text(encoding="utf-8", errors="replace")
-        read_paths = {p for p in PATH_RE.findall(source) if p in tracked}
+        read_paths = gate_script_inputs(script_rel, tracked)
+        read_paths.update(p for p in PATH_RE.findall(_hook_args(hook_id)) if p in tracked)
+        read_paths.add(script_rel)
         allowed = ALLOWLIST.get(f"precommit:{hook_id}", {})
         for path in sorted(read_paths):
             if regex.search(path):
@@ -615,6 +886,94 @@ def check_precommit(tracked: set[str]) -> list[str]:
             failures.append(
                 f"precommit:{hook_id}: reads {path} but files: does not match it"
             )
+    return failures
+
+
+def check_declared_inputs(tracked: set[str]) -> list[str]:
+    """Every ``INPUTS`` entry must still name a tracked file.
+
+    A declaration is the gate's own statement of what it reads. An entry that
+    matches nothing -- a renamed file, a typo -- stops demanding a trigger
+    without anyone noticing, which is the failure the declaration is for.
+    """
+    failures: list[str] = []
+    for script_rel in sorted(
+        path for path in tracked if path.startswith("scripts/") and path.endswith(".py")
+    ):
+        script = REPO_ROOT / script_rel
+        if not script.is_file():
+            continue
+        source = script.read_text(encoding="utf-8", errors="replace")
+        if not _declares_inputs(source):
+            continue
+        declared = _declared_inputs(source)
+        if declared is None:
+            failures.append(
+                f"{script_rel}: INPUTS must be a literal list or tuple of strings"
+            )
+            continue
+        for pattern in sorted(declared):
+            if not expand_input_pattern(pattern, tracked):
+                failures.append(
+                    f"{script_rel}: INPUTS entry {pattern!r} matches no tracked file"
+                )
+    return failures
+
+
+def mirror_claim_failures(workflow_name: str, text: str, tracked: set[str]) -> list[str]:
+    """A paths filter that names a mirror declaration must cover what it declares.
+
+    A dorny/paths-filter filter that lists ``docs/spec/<x>-mirrors.toml`` says
+    "this output is true when that mirror set changes". ci.yml's
+    ``swedish-lid-data`` filter starts every runtime's test job on a Swedish
+    LID change; deleting only ``'**/swedish_lid_matrix.json'`` from it failed
+    no check, because the workflow-level ``paths:`` still listed the matrix
+    and no step of those jobs invokes a gate. Not exemptible, like every other
+    mirror-declaration rule here.
+
+    Workflow-level ``paths:`` lists are NOT held to this: python-tests.yml
+    names swedish-lid-mirrors.toml because its tests read the canonical, and
+    demanding the Go / C# / Rust fixture mirrors there (measured: 44 findings
+    over 4 workflows) would make the Python job run on changes it never reads.
+    """
+    try:
+        document = yaml.safe_load(text) or {}
+    except yaml.YAMLError:
+        return []  # check_workflows reports malformed YAML
+    if not isinstance(document, dict):
+        return []
+    lists: list[tuple[str, list[str]]] = []
+    for job_id, job in (document.get("jobs") or {}).items():
+        if not isinstance(job, dict):
+            continue
+        for step in job.get("steps") or []:
+            if not isinstance(step, dict):
+                continue
+            if not str(step.get("uses", "")).startswith("dorny/paths-filter@"):
+                continue
+            raw = (step.get("with") or {}).get("filters")
+            try:
+                parsed = yaml.safe_load(raw) if isinstance(raw, str) else raw
+            except yaml.YAMLError:
+                continue
+            if isinstance(parsed, dict):
+                for name, globs in parsed.items():
+                    lists.append(
+                        (f"job {job_id}: filter '{name}'", _flatten_globs(globs))
+                    )
+
+    failures: list[str] = []
+    for label, globs in lists:
+        for toml_rel in sorted(g for g in globs if MIRROR_DECLARATION_RE.match(g)):
+            if toml_rel not in tracked:
+                continue
+            for path in sorted(mirror_declared_files(toml_rel, tracked)):
+                if not glob_covers(path, globs):
+                    failures.append(
+                        f"{workflow_name}: {label} names {toml_rel} but does not "
+                        f"match {path}, which it declares "
+                        "[MIRROR DECLARATION -- not exemptible]"
+                    )
     return failures
 
 
@@ -676,6 +1035,7 @@ def main() -> int:
     tracked = tracked_files()
     failures = (
         check_allowlist_is_live(tracked)
+        + check_declared_inputs(tracked)
         + check_precommit_entries_avoid_sync()
         + check_workflows(tracked)
         + check_precommit(tracked)

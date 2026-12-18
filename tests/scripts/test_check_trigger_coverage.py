@@ -416,3 +416,361 @@ def test_steps_without_a_filter_condition_are_left_to_the_workflow_check(tc):
     tracked = {"src/a/test_a.py", "src/b/test_b.py"}
     workflow = _filtered_workflow("              - 'docs/**'\n", "always()")
     assert tc.step_filter_failures("w.yml", workflow, tracked) == []
+
+
+# --- Issue #1053: the inputs a gate reads, however it names them -----------
+
+
+def _fake_repo(tmp_path, monkeypatch, tc, files: dict[str, str]):
+    """Write ``files`` under tmp_path and point the gate at that tree."""
+    for rel, text in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(tc, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(tc, "PRECOMMIT_CONFIG", tmp_path / ".pre-commit-config.yaml")
+    monkeypatch.setattr(tc, "WORKFLOW_DIR", tmp_path / ".github/workflows")
+    return set(files)
+
+
+def _hook_config(hook_id: str, script: str, files_block: str) -> str:
+    return (
+        "repos:\n"
+        "  - repo: local\n"
+        "    hooks:\n"
+        f"      - id: {hook_id}\n"
+        f"        name: {hook_id}\n"
+        f"        entry: uv run --no-sync python {script}\n"
+        "        language: system\n"
+        f"        files: {files_block}\n"
+        "        pass_filenames: false\n"
+    )
+
+
+def test_precommit_side_resolves_root_path_expressions(tc, tmp_path, monkeypatch):
+    """The hook side matched only literal ``src/...`` strings.
+
+    ``migration-changelog-parity`` reads ``ROOT / "VERSION"`` and
+    ``ROOT / "pyproject.toml"``; neither was in its ``files:``, and the
+    literal scan could not see them, so a version bump never re-ran the gate.
+    """
+    tracked = _fake_repo(
+        tmp_path,
+        monkeypatch,
+        tc,
+        {
+            ".pre-commit-config.yaml": _hook_config(
+                "version-gate", "scripts/check_v.py", r"^scripts/check_v\.py$"
+            ),
+            "scripts/check_v.py": (
+                "from pathlib import Path\n"
+                "ROOT = Path(__file__).resolve().parents[1]\n"
+                "VERSION = ROOT / 'VERSION'\n"
+            ),
+            "VERSION": "1.0.0\n",
+        },
+    )
+    failures = tc.check_precommit(tracked)
+    assert any("version-gate" in f and "VERSION" in f for f in failures), failures
+
+
+def test_precommit_block_scalar_files_regex_is_read(tc, tmp_path, monkeypatch):
+    """``files: |`` used to be read as the regex ``|``, which matches anything.
+
+    Every hook written in the multi-line ``(?x)`` form was therefore reported
+    as covering every path it reads, whatever its real regex said.
+    """
+    tracked = _fake_repo(
+        tmp_path,
+        monkeypatch,
+        tc,
+        {
+            ".pre-commit-config.yaml": _hook_config(
+                "block-gate",
+                "scripts/check_b.py",
+                "|\n          (?x)^(\n            scripts/check_b\\.py\n          )$",
+            ),
+            "scripts/check_b.py": "SPEC = 'docs/spec/b-contract.toml'\n",
+            "docs/spec/b-contract.toml": "x = 1\n",
+        },
+    )
+    failures = tc.check_precommit(tracked)
+    assert any("docs/spec/b-contract.toml" in f for f in failures), failures
+
+
+def test_variable_joins_joinpath_and_script_dir_are_resolved(tc, tmp_path, monkeypatch):
+    """A path built in two steps is still a path the gate reads."""
+    tracked = _fake_repo(
+        tmp_path,
+        monkeypatch,
+        tc,
+        {
+            "scripts/check_join.py": (
+                "import os\n"
+                "from pathlib import Path\n"
+                "HERE = Path(__file__).resolve().parent\n"
+                "REPO = HERE.parent\n"
+                "SPEC_DIR = REPO / 'docs' / 'spec'\n"
+                "A = SPEC_DIR / 'a.toml'\n"
+                "B = REPO.joinpath('src', 'b.rs')\n"
+                "C = HERE / '_c.json'\n"
+                "D = os.path.join(REPO, 'e', 'd.txt')\n"
+                "E = Path(REPO, 'f.cfg')\n"
+            ),
+            "docs/spec/a.toml": "",
+            "src/b.rs": "",
+            "scripts/_c.json": "{}",
+            "e/d.txt": "",
+            "f.cfg": "",
+        },
+    )
+    assert tc.gate_script_inputs("scripts/check_join.py", tracked) == {
+        "docs/spec/a.toml",
+        "src/b.rs",
+        "scripts/_c.json",
+        "e/d.txt",
+        "f.cfg",
+    }
+
+
+def test_declared_inputs_may_be_globs(tc, tmp_path, monkeypatch):
+    """``INPUTS`` names directory-shaped inputs with a glob, as paths: does."""
+    tracked = _fake_repo(
+        tmp_path,
+        monkeypatch,
+        tc,
+        {
+            "scripts/check_glob.py": (
+                "INPUTS = (\n"
+                "    'docs/reference/cli-help/*.txt',\n"
+                "    'Sources/G2P/**',\n"
+                ")\n"
+            ),
+            "docs/reference/cli-help/go.txt": "",
+            "docs/reference/cli-help/rust.txt": "",
+            "docs/reference/cli-help/sub/deep.txt": "",
+            "Sources/G2P/a/b.swift": "",
+        },
+    )
+    assert tc.gate_script_inputs("scripts/check_glob.py", tracked) == {
+        "docs/reference/cli-help/go.txt",
+        "docs/reference/cli-help/rust.txt",
+        "Sources/G2P/a/b.swift",
+    }
+
+
+def test_declared_input_matching_nothing_fails(tc, tmp_path, monkeypatch):
+    """A stale ``INPUTS`` entry would quietly stop demanding a trigger."""
+    tracked = _fake_repo(
+        tmp_path,
+        monkeypatch,
+        tc,
+        {
+            "scripts/check_stale.py": "INPUTS = ('src/renamed_away.py', 'src/kept.py')\n",
+            "src/kept.py": "",
+        },
+    )
+    failures = tc.check_declared_inputs(tracked)
+    assert len(failures) == 1, failures
+    assert "src/renamed_away.py" in failures[0]
+    assert "check_stale.py" in failures[0]
+
+
+_CONTRACT_FILES = {
+    "docs/spec/x-contract.toml": (
+        "[runtimes]\n"
+        "go = 'src/go/main.go'\n"
+        "[[cases]]\n"
+        "files = ['src/rust/main.rs', 'not/a/tracked/file.rs']\n"
+        "note = 'plain prose, src/ is not a path here'\n"
+    ),
+    "src/go/main.go": "",
+    "src/rust/main.rs": "",
+}
+
+
+def test_toml_input_declares_every_path_a_contract_names(tc, tmp_path, monkeypatch):
+    """Most contract gates take their list of runtime files from a TOML.
+
+    cli-flag-parity reads docs/spec/cli-flag-contract.toml and then opens each
+    CLI and help text it names; four help texts and two tests were in no
+    trigger. ``toml:`` in INPUTS makes the named files inputs, so adding a
+    runtime to the contract needs no second edit to stay covered.
+    """
+    tracked = _fake_repo(
+        tmp_path,
+        monkeypatch,
+        tc,
+        {
+            "scripts/check_contract.py": "INPUTS = ('toml:docs/spec/x-contract.toml',)\n",
+            **_CONTRACT_FILES,
+        },
+    )
+    assert tc.gate_script_inputs("scripts/check_contract.py", tracked) == {
+        "docs/spec/x-contract.toml",
+        "src/go/main.go",
+        "src/rust/main.rs",
+    }
+
+
+def test_a_contract_toml_is_not_expanded_without_opting_in(tc, tmp_path, monkeypatch):
+    """Expanding every TOML a gate names was measured at 376 findings.
+
+    phoneme-timing-contract.toml is shared by five gates that each read their
+    own section, and build_spec_implementation_map.py names a TOML that is its
+    own generated output. Only a gate that says ``toml:`` gets the expansion.
+    """
+    tracked = _fake_repo(
+        tmp_path,
+        monkeypatch,
+        tc,
+        {
+            "scripts/check_contract.py": "SPEC = 'docs/spec/x-contract.toml'\n",
+            **_CONTRACT_FILES,
+        },
+    )
+    assert tc.gate_script_inputs("scripts/check_contract.py", tracked) == {
+        "docs/spec/x-contract.toml"
+    }
+
+
+def test_input_globs_follow_paths_semantics(tc):
+    tracked = {"docs/a.md", "docs/x/b.md", "docs/x/y/c.md", "README.md", "src/README.md"}
+    assert tc.expand_input_pattern("docs/**/*.md", tracked) == {
+        "docs/a.md",
+        "docs/x/b.md",
+        "docs/x/y/c.md",
+    }
+    assert tc.expand_input_pattern("README*.md", tracked) == {"README.md"}
+    assert tc.expand_input_pattern("*/README.md", tracked) == {"src/README.md"}
+
+
+_MIRROR_TOML = (
+    "[[groups]]\n"
+    "name = 'data'\n"
+    "canonical = 'data/sv.json'\n"
+    "mirrors = ['src/go/sv.json']\n"
+    "[[groups]]\n"
+    "name = 'matrix'\n"
+    "canonical = 'tests/fixtures/sv_matrix.json'\n"
+    "mirrors = ['src/go/testdata/sv_matrix.json']\n"
+)
+
+
+def _changes_workflow(filter_globs: str) -> str:
+    return (
+        "on:\n"
+        "  pull_request:\n"
+        "jobs:\n"
+        "  changes:\n"
+        "    steps:\n"
+        "      - uses: dorny/paths-filter@v4.0.3\n"
+        "        id: filter\n"
+        "        with:\n"
+        "          filters: |\n"
+        "            sv-data:\n"
+        f"{filter_globs}"
+        "              - 'docs/spec/sv-mirrors.toml'\n"
+    )
+
+
+def test_filter_naming_a_mirror_declaration_covers_every_declared_file(
+    tc, tmp_path, monkeypatch
+):
+    """ci.yml's swedish-lid-data filter could lose the matrix silently.
+
+    The filter starts every runtime's test job when the Swedish LID data
+    changes, and it names docs/spec/swedish-lid-mirrors.toml. Deleting only
+    '**/swedish_lid_matrix.json' from it failed no check: the workflow-level
+    paths: still listed the matrix, and no step of that job runs a gate.
+    A filter that names a mirror declaration claims that set; it must cover
+    every file the declaration lists.
+    """
+    covered = _changes_workflow(
+        "              - '**/sv.json'\n              - '**/sv_matrix.json'\n"
+    )
+    gap = _changes_workflow("              - '**/sv.json'\n")
+    tracked = _fake_repo(
+        tmp_path,
+        monkeypatch,
+        tc,
+        {
+            ".github/workflows/covered.yml": covered,
+            "docs/spec/sv-mirrors.toml": _MIRROR_TOML,
+            "data/sv.json": "{}",
+            "src/go/sv.json": "{}",
+            "tests/fixtures/sv_matrix.json": "{}",
+            "src/go/testdata/sv_matrix.json": "{}",
+        },
+    )
+    assert tc.mirror_claim_failures("covered.yml", covered, tracked) == []
+
+    failures = tc.mirror_claim_failures("gap.yml", gap, tracked)
+    assert len(failures) == 2, failures
+    assert all("sv-data" in f and "sv_matrix.json" in f for f in failures)
+
+
+def test_real_ci_swedish_filter_loses_the_matrix_is_detected(tc):
+    """The concrete #1053 case, against the real ci.yml."""
+    text = (tc.WORKFLOW_DIR / "ci.yml").read_text(encoding="utf-8")
+    tracked = tc.tracked_files()
+    assert tc.mirror_claim_failures("ci.yml", text, tracked) == []
+
+    marker = "            swedish-lid-data:\n"
+    head, tail = text.split(marker, 1)
+    mutated_tail = tail.replace("              - '**/swedish_lid_matrix.json'\n", "", 1)
+    assert mutated_tail != tail, "fixture drift: the filter no longer lists the matrix"
+    failures = tc.mirror_claim_failures("ci.yml", head + marker + mutated_tail, tracked)
+    assert failures and all("swedish-lid-data" in f for f in failures), failures
+    assert any("tests/fixtures/g2p/swedish_lid_matrix.json" in f for f in failures)
+
+
+def _real_hook(hook_id: str) -> dict:
+    import yaml
+
+    config = yaml.safe_load(
+        (REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+    )
+    for repo in config["repos"]:
+        for hook in repo.get("hooks", []):
+            if hook.get("id") == hook_id:
+                return hook
+    raise AssertionError(f"hook not found: {hook_id}")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # A gate script that starts reading a new file changes coverage.
+        "scripts/check_example_contract.py",
+        "scripts/verify_example.py",
+        "scripts/_mirror_check.py",
+        # A mirror declaration names the files its gate compares.
+        "docs/spec/swedish-lid-mirrors.toml",
+        # An INPUTS glob may name a composite action.
+        ".github/actions/ort-cache/action.yml",
+        # The original triggers.
+        ".pre-commit-config.yaml",
+        ".github/workflows/ci.yml",
+    ],
+)
+def test_trigger_coverage_hook_runs_when_a_gate_input_changes(path):
+    """The meta gate's own trigger must cover what changes coverage.
+
+    CI runs pre-commit on the changed files only, so a PR that edits
+    scripts/check_x.py to read a new file did not run this hook at all.
+    """
+    import re
+
+    assert re.search(_real_hook("trigger-coverage")["files"], path), path
+
+
+def test_trigger_coverage_passes_on_this_repository(tc, capsys):
+    """Run the meta gate on the real tree from tests/scripts.
+
+    scripts-tests.yml runs tests/scripts on every pull request with no
+    paths: filter, so this catches a gap introduced by any change -- a new
+    tracked file under a declared glob, a contract TOML naming a new runtime
+    file -- even where the hook's files: did not match.
+    """
+    assert tc.main() == 0, capsys.readouterr().err

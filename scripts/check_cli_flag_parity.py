@@ -52,6 +52,11 @@ except ImportError:
     import tomli as tomllib  # type: ignore[no-redef]
 
 
+# Files this gate reads (Issue #1053). The trigger-coverage gate requires the
+# hook's files: and the paths: of each workflow that runs this gate to match
+# them, and the gate-inputs audit test runs this script and fails on a
+# tracked file it opens that is not declared here.
+INPUTS = ("toml:docs/spec/cli-flag-contract.toml",)
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = REPO_ROOT / "docs" / "spec" / "cli-flag-contract.toml"
 

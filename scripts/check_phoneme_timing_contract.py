@@ -53,6 +53,25 @@ from platform_utils import force_utf8_output
 
 force_utf8_output()
 
+# Files this gate reads (Issue #1053). The trigger-coverage gate requires the
+# hook's files: and the paths: of each workflow that runs this gate to match
+# them, and the gate-inputs audit test runs this script and fails on a
+# tracked file it opens that is not declared here.
+INPUTS = (
+    "docs/spec/phoneme-timing-contract.toml",
+    # [runtimes.*].file: the formula site of each runtime.
+    "src/python_run/piper_plus/timing.py",
+    "src/rust/piper-core/src/timing.rs",
+    "src/go/piperplus/timing.go",
+    "src/cpp/piper.cpp",
+    "src/csharp/PiperPlus.Core/Inference/TimingWriter.cs",
+    "src/wasm/openjtalk-web/src/timing.js",
+    # The segmented-runtime section: the CLI and options of Rust and Go.
+    "src/rust/piper-cli/src/main.rs",
+    "src/rust/piper-core/src/segments.rs",
+    "src/go/cmd/piper-plus/main.go",
+    "src/go/piperplus/options.go",
+)
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = REPO_ROOT / "docs" / "spec" / "phoneme-timing-contract.toml"
 
