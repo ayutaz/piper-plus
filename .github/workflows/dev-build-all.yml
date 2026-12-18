@@ -80,7 +80,7 @@ jobs:
         working-directory: dist
         run: sha256sum --check SHA256SUMS
       # retry-upload writes with the token. A fork PR's token is read-only,
-      # so the step stays off pull_request (scripts/check_fork_pr_comment_guard.py).
+      # so the step stays off pull_request (pre-commit hook fork-pr-comment-guard).
       - name: Upload tested archive to release
         if: github.event_name != 'pull_request'
         uses: ./.github/actions/retry-upload
