@@ -2,6 +2,7 @@
 
 import ast
 import re
+import subprocess
 from pathlib import Path
 
 
@@ -128,3 +129,74 @@ def test_cpp_ctest_loads_the_post9_dictionary_cmake_extracts() -> None:
     assert cmake.count(f"URL_HASH SHA256={SHA}") == 2
     assert 'set(OPENJTALK_DIC_DIR "${CMAKE_CURRENT_BINARY_DIR}/share/open_jtalk/dic")' in cmake
     assert "<SOURCE_DIR>/pyopenjtalk/dictionary ${OPENJTALK_DIC_DIR}" in cmake
+
+
+DOCKERFILES = (
+    "docker/cpp-inference/Dockerfile",
+    "docker/cpp-inference/Dockerfile.distroless",
+)
+
+
+def test_docker_cpp_images_fall_back_to_the_post9_sdist() -> None:
+    """The images install the dictionary cmake extracts; the fallback for an
+    install prefix without it downloads the same pinned sdist."""
+    for relative in DOCKERFILES:
+        source = (ROOT / relative).read_text(encoding="utf-8")
+        assert f'"{URL}"' in source, relative
+        assert f'echo "{SHA}  /tmp/pyopenjtalk_plus.tar.gz" | sha256sum -c -' in source, relative
+        assert "pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary" in source, relative
+        assert "open_jtalk_dic_utf_8" not in source, relative
+
+
+WASM_LEGACY_DICTIONARY = (
+    "src/wasm/openjtalk-web/assets/dict",
+    "src/wasm/openjtalk-web/assets/dict.tar.gz",
+    "src/wasm/openjtalk-web/assets/assets.json",
+)
+
+
+def test_wasm_legacy_dictionary_is_generated_not_tracked() -> None:
+    """The tracked copy was r9y9 1.11; prepare-dictionary.sh writes post9."""
+    tracked = subprocess.run(
+        ["git", "ls-files", "--", *WASM_LEGACY_DICTIONARY],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    assert tracked == []
+    ignore = (ROOT / "src/wasm/openjtalk-web/.gitignore").read_text(encoding="utf-8")
+    for line in ("assets/dict/", "assets/dict.tar.gz", "assets/assets.json"):
+        assert line in ignore.splitlines(), line
+    wrapper = (ROOT / "src/wasm/openjtalk-web/prepare-assets.sh").read_text(encoding="utf-8")
+    assert 'exec bash "$SCRIPT_DIR/prepare-dictionary.sh"' in wrapper
+
+
+# The r9y9 / SourceForge dictionary downloads #1075 replaced. A file may name
+# them only to record that history: the files below and the changelogs.
+LEGACY_DICTIONARY_SOURCES = (
+    "github.com/r9y9/open_jtalk/releases",
+    "sourceforge.net/projects/open-jtalk",
+    "open_jtalk_dic_utf_8-1.11.tar.gz",
+)
+LEGACY_DICTIONARY_HISTORY = {
+    "docs/design/openjtalk-native-1075.md",
+    "tests/scripts/test_openjtalk_post9_download_contract.py",
+}
+
+
+def test_r9y9_dictionary_downloads_do_not_come_back() -> None:
+    args = ["git", "grep", "-l", "-F"]
+    for pattern in LEGACY_DICTIONARY_SOURCES:
+        args += ["-e", pattern]
+    found = subprocess.run(args, cwd=ROOT, capture_output=True, text=True)
+    assert found.returncode in (0, 1), found.stderr  # 1 = no match
+    offenders = sorted(
+        path
+        for path in set(found.stdout.split()) - LEGACY_DICTIONARY_HISTORY
+        if not Path(path).name.startswith("CHANGELOG")
+    )
+    assert offenders == [], (
+        "r9y9 OpenJTalk dictionary download outside the #1075 history: "
+        f"{offenders}; use the pinned pyopenjtalk-plus post9 sdist"
+    )
