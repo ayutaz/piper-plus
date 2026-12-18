@@ -6,6 +6,7 @@ Uses FastAPI TestClient with a mocked PiperInferenceEngine
 so no ONNX model is required.
 """
 
+import json
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -357,6 +358,74 @@ class TestOpenAISpeechStreaming:
         assert resp.status_code == 400
 
 
+# ---- Sentence splitting (issue #1078) ----
+#
+# Streaming synthesizes one sentence at a time, so the splitter decides how
+# numbers and abbreviations are read: "3." and "14." are read differently
+# from "3.14". The server must split exactly like ``PiperVoice``
+# (``piper_plus.text_splitter``), pinned by the shared contract fixture.
+# docker-build.yml mounts the fixture next to this file inside the image.
+
+
+def _find_text_splitter_fixture() -> Path:
+    here = Path(__file__).resolve().parent
+    mounted = here / "text_splitter_contract.json"
+    if mounted.exists():
+        return mounted
+    for parent in here.parents:
+        candidate = parent / "tests" / "fixtures" / "text_splitter" / "contract.json"
+        if candidate.exists():
+            return candidate
+    raise FileNotFoundError(
+        "tests/fixtures/text_splitter/contract.json not found; inside the "
+        "image docker-build.yml mounts it as text_splitter_contract.json"
+    )
+
+
+_SPLIT_CASES = json.loads(
+    _find_text_splitter_fixture().read_text(encoding="utf-8")
+)["split_cases"]
+
+
+class TestSentenceSplitting:
+    @pytest.mark.parametrize(
+        "case", _SPLIT_CASES, ids=[c["input"] for c in _SPLIT_CASES]
+    )
+    def test_matches_contract_split_cases(self, case):
+        import inference as inference_mod
+
+        assert inference_mod._split_sentences(case["input"]) == case["expected"]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "<speak>One. Two.</speak>",
+            "  <speak version='1.1'>One. Two.</speak>",
+            "<speak\n>One. Two.</speak>",
+        ],
+    )
+    def test_ssml_is_one_unit(self, text):
+        import inference as inference_mod
+
+        assert inference_mod._split_sentences(text) == [text.strip()]
+
+    def test_stream_synthesizes_a_decimal_as_one_sentence(self, monkeypatch):
+        import inference as inference_mod
+
+        engine = inference_mod.PiperInferenceEngine.__new__(
+            inference_mod.PiperInferenceEngine
+        )
+        spoken: list[str] = []
+
+        def _synth(sentence, **_kwargs):
+            spoken.append(sentence)
+            return np.zeros(4, dtype=np.int16)
+
+        monkeypatch.setattr(engine, "synthesize", _synth)
+        list(engine.synthesize_stream_pcm("Pi is 3.14. Next."))
+        assert spoken == ["Pi is 3.14.", "Next."]
+
+
 # ---- /v1/models ----
 
 
@@ -533,10 +602,13 @@ class _FakeOnnxOutput:
 class _FakeOnnxSession:
     """Minimal ort.InferenceSession stand-in for input-feed assertions."""
 
-    def __init__(self, input_specs, output_names=("output",)):
+    def __init__(self, input_specs, output_names=("output",), run_outputs=None):
         self._inputs = [_FakeOnnxInput(name, shape) for name, shape in input_specs]
         self._outputs = [_FakeOnnxOutput(name) for name in output_names]
         self.last_feed: dict | None = None
+        # ``run_outputs(feed) -> {output name: array}`` lets a test return
+        # ``durations`` and a waveform sized from them.
+        self._run_outputs = run_outputs
 
     def get_inputs(self):
         return self._inputs
@@ -550,8 +622,12 @@ class _FakeOnnxSession:
     def get_providers(self):
         return ["CPUExecutionProvider"]
 
-    def run(self, _output_names, input_feed):
+    def run(self, output_names, input_feed):
         self.last_feed = input_feed
+        if self._run_outputs is not None:
+            produced = self._run_outputs(input_feed)
+            names = output_names or [o.name for o in self._outputs]
+            return [produced[name] for name in names]
         # Return a tiny 1-channel waveform: shape (1, 1, T) matches the
         # real model output, which `synthesize` squeezes to 1-D.
         return [np.zeros((1, 1, 1024), dtype=np.float32)]
@@ -562,19 +638,37 @@ def engine_factory(monkeypatch, tmp_path):
     """Build a PiperInferenceEngine wired to a fake ONNX session."""
     import inference as inference_mod
 
-    def _factory(input_specs):
-        session = _FakeOnnxSession(input_specs)
+    def _factory(
+        input_specs, *, audio=None, output_names=("output",), run_outputs=None
+    ):
+        session = _FakeOnnxSession(
+            input_specs, output_names=output_names, run_outputs=run_outputs
+        )
         monkeypatch.setattr(
             inference_mod, "create_session_with_cache", lambda *a, **kw: session
         )
         monkeypatch.setattr(inference_mod, "warmup_onnx_session", lambda *a, **kw: None)
 
+        config = {
+            "phoneme_id_map": {
+                "_": [0],
+                "a": [1],
+                "k": [2],
+                "o": [3],
+                "n": [4],
+                "i": [5],
+                "ch": [6],
+                "w": [7],
+                "ha": [8],
+                "^": [9],
+                "$": [10],
+            },
+            "language_id_map": {"ja": 0, "en": 1},
+        }
+        if audio is not None:
+            config["audio"] = audio
         config_path = tmp_path / "config.json"
-        config_path.write_text(
-            '{"phoneme_id_map": {"_": [0], "a": [1], "k": [2], "o": [3], "n": [4],'
-            ' "i": [5], "ch": [6], "w": [7], "ha": [8]},'
-            ' "language_id_map": {"ja": 0, "en": 1}}'
-        )
+        config_path.write_text(json.dumps(config))
         engine = inference_mod.PiperInferenceEngine(
             "/nonexistent/model.onnx", str(config_path)
         )
@@ -704,6 +798,137 @@ class TestSpeakerEmbeddingFeed:
                     # speaker_embedding intentionally omitted
                 ]
             )
+
+
+# ---- Audio settings from config.json (issue #1078) ----
+#
+# config.json names the frame hop ``audio.hop_size`` (``hop_length`` is not a
+# key any exporter writes) and carries the model's sample rate. Both feed the
+# phoneme timing (``hop_size / sample_rate * 1000`` ms per frame) and the WAV
+# header, so a model that is not 22050 Hz / 256 must not fall back to them.
+
+_PLAIN_INPUTS = [
+    ("input", ["batch", "seq"]),
+    ("input_lengths", ["batch"]),
+    ("scales", [3]),
+]
+
+
+class TestAudioConfig:
+    def test_reads_sample_rate_and_hop_size(self, engine_factory):
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS, audio={"sample_rate": 44100, "hop_size": 512}
+        )
+        assert engine.sample_rate == 44100
+        assert engine.hop_size == 512
+
+    def test_defaults_without_audio_section(self, engine_factory):
+        engine, _ = engine_factory(_PLAIN_INPUTS)
+        assert engine.sample_rate == 22050
+        assert engine.hop_size == 256
+
+    def test_explicit_sample_rate_overrides_config(self, engine_factory, tmp_path):
+        import inference as inference_mod
+
+        engine_factory(_PLAIN_INPUTS, audio={"sample_rate": 44100})
+        engine = inference_mod.PiperInferenceEngine(
+            "/nonexistent/model.onnx", str(tmp_path / "config.json"), sample_rate=16000
+        )
+        assert engine.sample_rate == 16000
+
+    def test_timing_uses_config_hop_size_and_sample_rate(self, engine_factory):
+        def _outputs(feed):
+            seq = feed["input"].shape[1]
+            return {
+                "output": np.zeros((1, 1, seq * 512), dtype=np.float32),
+                "durations": np.full((1, seq), 2.0, dtype=np.float32),
+            }
+
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS,
+            audio={"sample_rate": 44100, "hop_size": 512},
+            output_names=("output", "durations"),
+            run_outputs=_outputs,
+        )
+        result = engine.synthesize_with_timing("a")
+        assert result["sample_rate"] == 44100
+        frame_ms = 512 / 44100 * 1000.0
+        assert result["phonemes"][0]["duration_ms"] == pytest.approx(2 * frame_ms)
+
+
+# ---- Short-text mitigation (issue #1078) ----
+#
+# Same steps as PiperVoice (docs/spec/short-text-contract.toml): Strategy B
+# lowers noise_scale / noise_w for fewer than 15 IDs; Strategy A pads a short
+# sequence after BOS and before EOS and trims the padding from the audio by
+# the model's durations; a longer sequence drops the EOS region (#499).
+# Strategy A and the trims cut the audio of the first and last IDs, so they
+# apply only when the IDs are bracketed by BOS (``^``) and EOS (``$``).
+
+_BOS, _EOS = 9, 10
+_HOP = 256
+
+
+def _durations_outputs(feed):
+    seq = feed["input"].shape[1]
+    return {
+        "output": np.full((1, 1, seq * _HOP), 0.5, dtype=np.float32),
+        "durations": np.ones((1, seq), dtype=np.float32),
+    }
+
+
+@pytest.fixture()
+def short_text_engine(engine_factory, monkeypatch):
+    import inference as inference_mod
+
+    def _build(phoneme_ids):
+        monkeypatch.setattr(
+            inference_mod,
+            "text_to_phoneme_ids_and_prosody",
+            lambda *_a, **_kw: (list(phoneme_ids), [None] * len(phoneme_ids)),
+        )
+        return engine_factory(
+            _PLAIN_INPUTS,
+            output_names=("output", "durations"),
+            run_outputs=_durations_outputs,
+        )
+
+    return _build
+
+
+class TestShortTextMitigation:
+    def test_short_input_lowers_noise_scales(self, short_text_engine):
+        engine, session = short_text_engine([5, 6, 7, 5, 6])
+        engine.synthesize("x", noise_scale=0.4, length_scale=1.0, noise_scale_w=0.5)
+        # 5 IDs: ratio 1/3, floors 0.5 (noise_scale) and 0.4 (noise_w).
+        assert session.last_feed["scales"].tolist() == pytest.approx([0.2, 1.0, 0.2])
+
+    def test_bracketed_short_input_is_padded_and_trimmed(self, short_text_engine):
+        engine, session = short_text_engine([_BOS, 5, 6, 7, _EOS])
+        audio = engine.synthesize("x")
+        fed = session.last_feed["input"][0].tolist()
+        assert fed == [_BOS, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 0, 0, 0, _EOS]
+        # 15 frames of audio; BOS + 5 front pads and 5 back pads + EOS go.
+        assert len(audio) == (15 - 6 - 6) * _HOP
+
+    def test_long_bracketed_input_drops_the_eos_region(self, short_text_engine):
+        ids = [_BOS] + [5] * 18 + [_EOS]
+        engine, session = short_text_engine(ids)
+        audio = engine.synthesize("x")
+        assert session.last_feed["input"][0].tolist() == ids
+        assert len(audio) == (len(ids) - 1) * _HOP
+
+    def test_unbracketed_input_is_neither_padded_nor_trimmed(self, short_text_engine):
+        engine, session = short_text_engine([5, 6, 7, 5, 6])
+        audio = engine.synthesize("x")
+        assert session.last_feed["input"][0].tolist() == [5, 6, 7, 5, 6]
+        assert len(audio) == 5 * _HOP
+
+    def test_stream_applies_it_per_sentence(self, short_text_engine):
+        engine, session = short_text_engine([_BOS, 5, 6, 7, _EOS])
+        pcm = b"".join(engine.synthesize_stream_pcm("One. Two."))
+        assert session.last_feed["input"].shape[1] == 15
+        assert len(pcm) == 2 * (15 - 6 - 6) * _HOP * 2
 
 
 # ---- Auth (Bearer token) ----

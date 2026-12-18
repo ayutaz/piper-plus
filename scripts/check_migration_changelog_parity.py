@@ -43,6 +43,11 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# Files this gate reads (Issue #1053). The trigger-coverage gate requires the
+# hook's files: and the paths: of each workflow that runs this gate to match
+# them, and the gate-inputs audit test runs this script and fails on a
+# tracked file it opens that is not declared here.
+INPUTS = ("CHANGELOG.md", "docs/migration/*.md", "VERSION", "pyproject.toml")
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CHANGELOG = REPO_ROOT / "CHANGELOG.md"
 VERSION_FILE = REPO_ROOT / "VERSION"

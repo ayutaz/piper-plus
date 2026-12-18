@@ -49,6 +49,9 @@ on:
       - 'src/go/cmd/piper-plus/main.go'
       - 'src/csharp/PiperPlus.Cli/Program.cs'
       - 'src/cpp/main.cpp'
+      # Help texts and the shared fixture cli-flag-contract.toml names (#1053)
+      - 'docs/reference/cli-help/*.txt'
+      - 'tests/fixtures/cli/phoneme_silence_args.json'
       # language-id-map runtime sources
       - 'src/**'
       # ort-session canonical
@@ -138,6 +141,9 @@ on:
       - 'src/go/cmd/piper-plus/main.go'
       - 'src/csharp/PiperPlus.Cli/Program.cs'
       - 'src/cpp/main.cpp'
+      # Help texts and the shared fixture cli-flag-contract.toml names (#1053)
+      - 'docs/reference/cli-help/*.txt'
+      - 'tests/fixtures/cli/phoneme_silence_args.json'
       - 'src/**'
       - 'src/python/piper_train/ort_utils.py'
       - 'src/python/g2p/piper_plus_g2p/ssml.py'

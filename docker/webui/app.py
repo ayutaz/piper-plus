@@ -10,7 +10,12 @@ import gradio as gr
 import numpy as np
 import onnxruntime
 
-from piper_train.infer_onnx import text_to_phoneme_ids_and_prosody
+from piper_train.infer_onnx import (
+    ids_have_bos_eos,
+    prepare_short_text_input,
+    text_to_phoneme_ids_and_prosody,
+    trim_short_text_output,
+)
 from piper_train.model_manager import print_model_notice
 from piper_train.ort_utils import create_session_with_cache, warmup_onnx_session
 
@@ -226,7 +231,9 @@ def synthesize(
     if not phoneme_id_map:
         raise gr.Error("phoneme_id_map not found in config.json")
 
-    sample_rate = config.get("audio", {}).get("sample_rate", 22050)
+    audio_config = config.get("audio", {})
+    sample_rate = int(audio_config.get("sample_rate", 22050))
+    hop_size = int(audio_config.get("hop_size", 256))
 
     language_id_map = config.get("language_id_map", {})
 
@@ -234,22 +241,43 @@ def synthesize(
         text, phoneme_id_map, language=language, language_id_map=language_id_map
     )
 
-    session = _get_session(model_path)
-    inputs = _build_session_inputs(
-        session=session,
-        phoneme_ids=phoneme_ids,
-        prosody_features_data=prosody_features_data,
-        speaker_id=speaker_id,
-        language=language,
-        language_id_map=language_id_map,
+    # Short-text steps of PiperVoice (docs/spec/short-text-contract.toml,
+    # issue #1078): Strategy B always; Strategy A and the post-trims only
+    # when the IDs are bracketed by BOS/EOS.
+    plan = prepare_short_text_input(
+        phoneme_ids,
+        prosody_features_data,
         noise_scale=noise_scale,
         length_scale=length_scale,
         noise_scale_w=noise_scale_w,
+        has_bos_eos=ids_have_bos_eos(phoneme_ids, phoneme_id_map),
     )
 
+    session = _get_session(model_path)
+    inputs = _build_session_inputs(
+        session=session,
+        phoneme_ids=plan.phoneme_ids,
+        prosody_features_data=plan.prosody_features,
+        speaker_id=speaker_id,
+        language=language,
+        language_id_map=language_id_map,
+        noise_scale=plan.noise_scale,
+        length_scale=plan.length_scale,
+        noise_scale_w=plan.noise_scale_w,
+    )
+
+    output_names = [o.name for o in session.get_outputs()]
     outputs = session.run(None, inputs)
     audio = outputs[0].squeeze(0)
     audio = audio_float_to_int16(audio.squeeze())
+    durations = (
+        outputs[output_names.index("durations")]
+        if "durations" in output_names and len(outputs) == len(output_names)
+        else None
+    )
+    audio = trim_short_text_output(
+        audio, durations, plan, hop_size=hop_size, sample_rate=sample_rate
+    )
 
     return (sample_rate, audio)
 

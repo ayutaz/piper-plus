@@ -1,5 +1,6 @@
 """Regression tests for model PUA maps in synthesis and phoneme timing."""
 
+import importlib.util
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +14,17 @@ from piper_plus_g2p.encode.pua import FIXED_PUA_MAPPING
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
+# inference.py falls back to ``piper_plus_text_splitter``, the copy the image
+# ships; load the same file under that name so the test venv needs no piper_plus.
+_splitter_path = (
+    Path(__file__).resolve().parents[2] / "src/python_run/piper_plus/text_splitter.py"
+)
+_splitter_spec = importlib.util.spec_from_file_location(
+    "piper_plus_text_splitter", _splitter_path
+)
+_splitter = importlib.util.module_from_spec(_splitter_spec)
+sys.modules.setdefault("piper_plus_text_splitter", _splitter)
+_splitter_spec.loader.exec_module(_splitter)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import inference  # noqa: E402
@@ -54,7 +66,7 @@ def test_timing_keeps_tokens_ids_and_prosody(phonemizer, id_map, caplog):
     engine.has_durations = True
     engine.has_sid = engine.has_lid = engine.has_speaker_embedding = False
     engine.has_prosody = True
-    engine.hop_length = 256
+    engine.hop_size = 256
     engine.sample_rate = 22050
     engine.model = MagicMock()
     engine.model.get_outputs.return_value = [SimpleNamespace(name="durations")]

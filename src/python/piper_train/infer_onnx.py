@@ -6,6 +6,7 @@ import os
 import sys
 import time
 import warnings
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -330,6 +331,122 @@ def _adjust_scales_for_short_input(
         adj_noise_w,
     )
     return adj_noise, length_scale, adj_noise_w
+
+
+def ids_have_bos_eos(
+    phoneme_ids: list[int], phoneme_id_map: dict[str, list[int]]
+) -> bool:
+    """Whether ``phoneme_ids`` starts with the BOS ID and ends with the EOS ID.
+
+    Strategy A pads after BOS and before EOS, and both trims cut the audio of
+    the first and last IDs as if they were BOS/EOS. A sequence that is not
+    bracketed by them (the JA-only path of
+    :func:`text_to_phoneme_ids_and_prosody`, or a caller that maps G2P tokens
+    without ``PiperEncoder``) must skip both, or the first and last phonemes
+    are cut.
+    """
+    bos = phoneme_id_map.get("^")
+    eos = phoneme_id_map.get("$")
+    if not phoneme_ids or not bos or not eos:
+        return False
+    return phoneme_ids[0] == bos[0] and phoneme_ids[-1] == eos[0]
+
+
+@dataclass(frozen=True)
+class ShortTextPlan:
+    """Inputs for one inference after Strategies A and B, and how to trim it.
+
+    Built by :func:`prepare_short_text_input`; pass it to
+    :func:`trim_short_text_output` with the model outputs.
+    """
+
+    phoneme_ids: list[int]
+    prosody_features: list[dict | None] | None
+    noise_scale: float
+    length_scale: float
+    noise_scale_w: float
+    was_padded: bool
+    front_pad: int
+    back_pad: int
+    has_bos_eos: bool
+
+
+def prepare_short_text_input(
+    phoneme_ids: list[int],
+    prosody_features: list[dict | None] | None,
+    *,
+    noise_scale: float,
+    length_scale: float,
+    noise_scale_w: float,
+    has_bos_eos: bool = True,
+) -> ShortTextPlan:
+    """Apply Strategy A (padding) and Strategy B (scales) to one utterance.
+
+    The same steps as :class:`piper_plus.PiperVoice` and the
+    ``infer_onnx`` CLI (``docs/spec/short-text-contract.toml``), shared with
+    the docker inference server and the WebUI (issue #1078). Strategy B uses
+    the length before padding. ``has_bos_eos=False`` skips Strategy A (see
+    :func:`ids_have_bos_eos`) and keeps Strategy B.
+    """
+    original_len = len(phoneme_ids)
+    was_padded, front_pad, back_pad = False, 0, 0
+    if has_bos_eos:
+        (
+            phoneme_ids,
+            prosody_features,
+            was_padded,
+            front_pad,
+            back_pad,
+        ) = _pad_phoneme_ids(phoneme_ids, prosody_features)
+    adj_noise, adj_length, adj_noise_w = _adjust_scales_for_short_input(
+        phoneme_ids,
+        noise_scale,
+        noise_scale_w,
+        length_scale,
+        original_len=original_len,
+    )
+    return ShortTextPlan(
+        phoneme_ids=phoneme_ids,
+        prosody_features=prosody_features,
+        noise_scale=adj_noise,
+        length_scale=adj_length,
+        noise_scale_w=adj_noise_w,
+        was_padded=was_padded,
+        front_pad=front_pad,
+        back_pad=back_pad,
+        has_bos_eos=has_bos_eos,
+    )
+
+
+def trim_short_text_output(
+    audio: np.ndarray,
+    durations: np.ndarray | None,
+    plan: ShortTextPlan,
+    *,
+    hop_size: int,
+    sample_rate: int,
+) -> np.ndarray:
+    """Trim the int16 ``audio`` of one inference run with ``plan``.
+
+    Padded input: drop the padding (by ``durations`` when the model outputs
+    them, else by RMS). Other input with ``durations``: drop the EOS region
+    (issue #499). Nothing is trimmed when the IDs had no BOS/EOS.
+    """
+    if not plan.has_bos_eos:
+        return audio
+    if plan.was_padded:
+        if durations is not None:
+            return _trim_padding_by_durations(
+                audio,
+                np.asarray(durations).reshape(-1),
+                plan.front_pad,
+                plan.back_pad,
+                hop_size,
+            )
+        return _trim_silence(audio, sample_rate=sample_rate)
+    if durations is not None:
+        return _trim_eos_region(audio, np.asarray(durations).reshape(-1), hop_size)
+    return audio
 
 
 class _DominantLanguageDetector:
@@ -1035,33 +1152,21 @@ def main():
         speaker_id = utt.get("speaker_id")
         prosody_features_data = utt.get("prosody_features")
 
-        # Save original length before padding for Strategy B
-        original_len = len(phoneme_ids)
-
-        # --- Strategy A: Silence Padding for short inputs ---
-        (
+        # Strategy A (padding) + Strategy B (scales) for short inputs.
+        plan = prepare_short_text_input(
             phoneme_ids,
             prosody_features_data,
-            was_padded,
-            front_pad,
-            back_pad,
-        ) = _pad_phoneme_ids(phoneme_ids, prosody_features_data)
-
-        # --- Strategy B: Dynamic Scales Adjustment for short inputs ---
-        # Use original_len (pre-padding) so the ratio is based on the actual
-        # input length, not the padded length (which is always MIN_PHONEME_IDS).
-        adj_noise, adj_length, adj_noise_w = _adjust_scales_for_short_input(
-            phoneme_ids,
-            args.noise_scale,
-            args.noise_scale_w,
-            args.length_scale,
-            original_len=original_len,
+            noise_scale=args.noise_scale,
+            length_scale=args.length_scale,
+            noise_scale_w=args.noise_scale_w,
         )
+        phoneme_ids = plan.phoneme_ids
+        prosody_features_data = plan.prosody_features
 
         text = np.expand_dims(np.array(phoneme_ids, dtype=np.int64), 0)
         text_lengths = np.array([text.shape[1]], dtype=np.int64)
         scales = np.array(
-            [adj_noise, adj_length, adj_noise_w],
+            [plan.noise_scale, plan.length_scale, plan.noise_scale_w],
             dtype=np.float32,
         )
 
@@ -1131,31 +1236,15 @@ def main():
         durations = outputs[1] if len(outputs) > 1 else None
         audio = audio_float_to_int16(audio.squeeze())
 
-        # --- Strategy A: Post-trim silence introduced by padding ---
-        # Prefer the durations-based precise trim when the model exposes
-        # ``durations`` (cross-runtime contract — issue #356). Falls back to
-        # the legacy RMS-based trim for older exports without durations.
-        if was_padded:
-            if durations is not None:
-                durations_1d = np.asarray(durations).reshape(-1)
-                audio = _trim_padding_by_durations(
-                    audio,
-                    durations_1d,
-                    front_pad,
-                    back_pad,
-                    args.hop_size,
-                )
-            else:
-                audio = _trim_silence(audio, sample_rate=args.sample_rate)
-        elif durations is not None:
-            # Tier 1 workaround for Issue #499: VITS expands attention with
-            # ceil(w) but exposes raw w as durations, so the EOS frame(s)
-            # carry decoder leakage that sounds like the final syllable was
-            # repeated. The Strategy A branch above already handles this for
-            # short-text padding; this branch applies the same EOS-region
-            # drop to long-text outputs.
-            durations_1d = np.asarray(durations).reshape(-1)
-            audio = _trim_eos_region(audio, durations_1d, args.hop_size)
+        # Strategy A post-trim (durations-based when the model exposes
+        # ``durations``, issue #356) or the EOS-region trim (issue #499).
+        audio = trim_short_text_output(
+            audio,
+            durations,
+            plan,
+            hop_size=args.hop_size,
+            sample_rate=args.sample_rate,
+        )
 
         end_time = time.perf_counter()
 
