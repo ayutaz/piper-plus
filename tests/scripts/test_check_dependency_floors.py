@@ -143,3 +143,130 @@ def test_repository_satisfies_spec(floors):
     assert {f["package"] for f in spec} >= {"nltk", "joblib"}
     errors = floors.check(floors.collect_files(REPO_ROOT), spec)
     assert errors == []
+
+
+# --- #1057: specifiers other than `>=` -------------------------------------
+
+
+def test_issue_1057_repro_pins_below_floor_fail(floors):
+    """#1057 の再現: `>=` の宣言があると、 workflow の `==` / `~=` で floor
+    未満を入れても check() は [] を返していた。"""
+    files = {
+        "requirements.txt": "nltk>=3.10.4\n",
+        ".github/workflows/x.yml": 'run: pip install nltk==3.9.1 "nltk~=3.8"\n',
+    }
+    errors = floors.check(files, [NLTK])
+    assert len(errors) == 2, errors
+    assert any("nltk==3.9.1" in e and "x.yml:1" in e for e in errors)
+    assert any("nltk~=3.8" in e and "x.yml:1" in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    "decl",
+    [
+        "nltk==3.9.1",
+        "nltk~=3.8",
+        "nltk~=3.10.0",
+        "nltk==3.10.*",
+        "nltk>3.9",
+        "nltk<4",
+        "nltk!=3.10.3",
+        "nltk<=3.10.4",
+        "nltk",
+        "nltk[extra]",
+        "nltk>=3.9,<4",
+        "nltk ; python_version >= '3.10'",
+    ],
+)
+def test_specifier_that_allows_a_version_below_the_floor_fails(floors, decl):
+    files = {"requirements.txt": f"{decl}\n"}
+    errors = floors.check(files, [NLTK])
+    assert any("requirements.txt:1" in e for e in errors), errors
+
+
+@pytest.mark.parametrize(
+    "decl",
+    [
+        "nltk>=3.10.4",
+        "nltk==3.10.4",
+        "nltk~=3.10.4",
+        "nltk==3.11.*",
+        "nltk>=3.10.4,<4",
+        "nltk>=3.11",
+        "NLTK>=3.10.4",
+        "nltk[extra] >= 3.10.4 ; python_version >= '3.10'",
+    ],
+)
+def test_specifier_that_keeps_the_floor_passes(floors, decl):
+    files = {"requirements.txt": f"{decl}\n"}
+    assert floors.check(files, [NLTK]) == []
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        "pip install inflect nltk pypinyin",
+        "python -m pip install --upgrade nltk",
+        "uv pip install --system nltk",
+        "uv add nltk",
+        "pip3 install \\\n            nltk",
+    ],
+)
+def test_workflow_install_without_version_fails(floors, run):
+    """バージョン無しで入れると resolver は脆弱な版も選べる (#1057)。"""
+    files = {
+        "pyproject.toml": '"nltk>=3.10.4"\n',
+        ".github/workflows/x.yml": f"run: {run}\n",
+    }
+    errors = floors.check(files, [NLTK])
+    assert len(errors) == 1, errors
+    assert ".github/workflows/x.yml:1" in errors[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "- name: Download NLTK data\n",
+        "  python -c \"import nltk; nltk.download('punkt')\"\n",
+        "  pip install -r requirements.txt  # pulls nltk\n",
+        "  pip install nltk-extras\n",
+    ],
+)
+def test_workflow_mentions_that_are_not_installs_pass(floors, text):
+    files = {"pyproject.toml": '"nltk>=3.10.4"\n', ".github/workflows/x.yml": text}
+    assert floors.check(files, [NLTK]) == []
+
+
+def test_pyproject_bare_dependency_fails(floors):
+    files = {
+        "pyproject.toml": (
+            '[project]\nname = "x"\ndependencies = [\n    "numpy",\n    "nltk",\n]\n'
+        )
+    }
+    errors = floors.check(files, [NLTK])
+    assert any("pyproject.toml:5" in e for e in errors), errors
+
+
+def test_pyproject_non_dependency_strings_are_ignored(floors):
+    """isort の known-third-party などは依存の宣言ではない。"""
+    files = {
+        "pyproject.toml": (
+            '[project]\ndependencies = ["nltk>=3.10.4"]\n'
+            '[tool.ruff.lint.isort]\nknown-third-party = ["nltk"]\n'
+        )
+    }
+    assert floors.check(files, [NLTK]) == []
+
+
+def test_lock_recorded_pin_below_minimum_fails(floors):
+    files = {
+        "pyproject.toml": '"nltk>=3.10.4"\n',
+        "uv.lock": (
+            "[package.metadata]\nrequires-dist = [\n"
+            '    { name = "nltk", specifier = "==3.9.1" },\n'
+            "]\n"
+        ),
+    }
+    errors = floors.check(files, [NLTK])
+    assert len(errors) == 1, errors
+    assert "uv.lock:3" in errors[0] and "==3.9.1" in errors[0]

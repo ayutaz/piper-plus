@@ -56,12 +56,14 @@ on:
       - 'scripts/check_model_sha256_manifest.py'
       - 'scripts/check_artifact_retention.py'
       - 'scripts/check_test_flake_retry.py'
+      - 'scripts/pytest_workflow.py'  # test-flake-retry: pytest argv parser
       - 'scripts/check_label_references.py'
       - 'scripts/create_scheduled_issue.py'
       - '.github/labels.yml'  # label-refs: label カタログ (source-of-truth)
       - '.github/dependabot.yml'  # label-refs: 11 ecosystem の labels:
       - '.github/ISSUE_TEMPLATE/**'  # label-refs: issue template の labels:
       - '.github/workflows/*.yml'  # artifact-retention scans every workflow
+      - '.github/actions/**'  # artifact-retention scans composite actions too
       - 'src/python_run/pyproject.toml'  # test-flake-retry: pytest-rerunfailures dep
       - '.github/workflows/python-tests.yml'  # test-flake-retry: --reruns flag
       - '.github/workflows/contract-gates-extended.yml'
@@ -134,12 +136,14 @@ on:
       - 'scripts/check_model_sha256_manifest.py'
       - 'scripts/check_artifact_retention.py'
       - 'scripts/check_test_flake_retry.py'
+      - 'scripts/pytest_workflow.py'  # test-flake-retry: pytest argv parser
       - 'scripts/check_label_references.py'
       - 'scripts/create_scheduled_issue.py'
       - '.github/labels.yml'  # label-refs: label カタログ (source-of-truth)
       - '.github/dependabot.yml'  # label-refs: 11 ecosystem の labels:
       - '.github/ISSUE_TEMPLATE/**'  # label-refs: issue template の labels:
       - '.github/workflows/*.yml'  # artifact-retention scans every workflow
+      - '.github/actions/**'  # artifact-retention scans composite actions too
       - 'src/python_run/pyproject.toml'  # test-flake-retry: pytest-rerunfailures dep
       - '.github/workflows/python-tests.yml'  # test-flake-retry: --reruns flag
       - '.github/workflows/contract-gates-extended.yml'

@@ -1,16 +1,9 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-07T00:00:00Z",
-  "_note": "expected_total_pins counts pin USE-SITES across all workflows (matches len(collect_sha_pins(...))). allowlist contains UNIQUE (action, sha) tuples — dawidd6/action-download-artifact is pinned at 2 use-sites with the same SHA, hence 3 use-sites / 2 allowlist entries. Offline lookup is by (action, sha) tuple so duplicate use-sites all map to the same allowlist row.",
-  "expected_total_pins": 3,
+  "generated_at": "2026-12-18T00:00:00Z",
+  "_note": "expected_total_pins counts pin USE-SITES across .github/workflows and .github/actions (matches len(collect_sha_pins(...))); fewer than half of it fails the gate. allowlist contains UNIQUE (action, sha) tuples; offline lookup is by tuple, so duplicate use-sites map to one row. dawidd6/action-download-artifact (2 use-sites) left the tree before #1057, which is why the count dropped from 3 to 1.",
+  "expected_total_pins": 1,
   "allowlist": [
-    {
-      "action": "dawidd6/action-download-artifact",
-      "sha": "8a338493df3d275e4a7a63bcff3b8fe97e51a927",
-      "resolved_tag": "v19",
-      "verified_at": "2026-05-19T00:00:00Z",
-      "note": "Initial baseline (T-002). SHA pin because dawidd6 ships only sliding @v<major> tags. Verified via gh api repos/dawidd6/action-download-artifact/commits/<sha>. Pinned at 2 use-sites."
-    },
     {
       "action": "emscripten-core/setup-emsdk",
       "sha": "4528d102f7230f0e7b276855c01ea1159be0e984",

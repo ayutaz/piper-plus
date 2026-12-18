@@ -61,6 +61,34 @@ jobs:
         with:
           fetch-depth: 0
 
+      # sbom-action downloads syft from GitHub on first use, with no retry
+      # (run 47016847736 failed there). Fetch it into the tool cache here,
+      # up to three times; every sbom-action step below then finds it in the
+      # cache. Same tag as the sbom-action steps, so the same syft (#1102).
+      - name: Fetch syft (attempt 1)
+        id: syft1
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: anchore/sbom-action/download-syft@v0.24.4
+
+      - name: Wait before retrying syft
+        if: ${{ !cancelled() && steps.syft1.outcome == 'failure' }}
+        run: sleep 15
+
+      - name: Fetch syft (attempt 2)
+        id: syft2
+        if: ${{ !cancelled() && steps.syft1.outcome == 'failure' }}
+        continue-on-error: true
+        uses: anchore/sbom-action/download-syft@v0.24.4
+
+      - name: Wait before the last syft attempt
+        if: ${{ !cancelled() && steps.syft2.outcome == 'failure' }}
+        run: sleep 30
+
+      - name: Fetch syft (attempt 3)
+        if: ${{ !cancelled() && steps.syft2.outcome == 'failure' }}
+        uses: anchore/sbom-action/download-syft@v0.24.4
+
       # --------------------------------------------------------------
       # 1) Repository-level SBOM (all source files, polyglot project).
       # First, before a later step writes a lock file or an SBOM into the

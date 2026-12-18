@@ -265,8 +265,20 @@ jobs:
       # whose `npm pack --json` prints an object keyed by package name instead
       # of an array; a release tag cut before its tests read both shapes would
       # otherwise fail inside `npm publish` and could never be published.
+      # A release tag is published once, so retry a transient registry
+      # error instead of failing the publish (#1102).
       - name: Install dependencies
-        run: npm install
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            echo "Installing npm dependencies (attempt ${attempt}/3)"
+            if npm install; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep 15; fi
+          done
+          echo "npm install failed after 3 attempts" >&2
+          exit 1
 
       - name: Type check and test (prepublishOnly)
         run: npm run check:types && npm test

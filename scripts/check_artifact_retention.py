@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
 """Workflow `retention-days:` ↔ docs/spec/artifact-retention-contract.toml gate (M2 T-006).
 
-Walks every `.github/workflows/*.yml`, extracts each
+Walks every `.github/workflows/*.yml` and every composite action under
+`.github/actions/**/action.yml`, extracts each
 `actions/upload-artifact@<sha>` step's `with.retention-days`, and asserts
 that the value matches one of the four categories declared in the spec
 (ephemeral=1 / pr-debug=7 / regression-baseline=30 / release-publish=90).
+
+An upload step without `retention-days` is a violation too (invariant
+`no-implicit-retention`, Issue #1051): GitHub would keep its artifact for
+the default 90 days. Steps not yet fixed are listed in the spec's
+`[[missing_retention_allowlist]]` (file / job / step / expires / reason).
+An entry fails the gate once its `expires` date has passed, or once the
+step it names has `retention-days` (or is gone), so the list only shrinks.
 
 It also enforces the same-run handoff rule (Issue #1223): an artifact that
 a later job of the same workflow run downloads must be kept for at least
@@ -22,16 +30,20 @@ Exit policy:
   spec [meta].mode == "fail" → drift exits 1 (::error:: per step).
 
   `--strict` overrides mode to "fail" (pre-push / release gate use).
+  A scan that finds no upload step, an expired allowlist entry and an
+  allowlist entry that matches nothing exit 1 in either mode.
 
 Exit codes:
   0 -- aligned, OR mode=warn with drift (drift surfaced as ::warning::)
-  1 -- mode=fail (or --strict) with drift
-  2 -- spec missing / malformed / invalid mode
+  1 -- mode=fail (or --strict) with drift; no upload step found;
+       expired or stale allowlist entry
+  2 -- spec missing / malformed / invalid mode / malformed allowlist
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import re
 import sys
 import tomllib
@@ -48,6 +60,11 @@ force_utf8_output()
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SPEC = REPO_ROOT / "docs" / "spec" / "artifact-retention-contract.toml"
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
+ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
+UPLOAD_ACTION = "actions/upload-artifact"
+ALLOWLIST_KEY = "missing_retention_allowlist"
+ALLOWLIST_FIELDS = ("file", "job", "step", "expires", "reason")
+COMPOSITE_JOB = "(composite)"
 
 # A `retention-days:` line may sit anywhere under a `with:` block. Walking
 # the YAML stream proper (PyYAML) is robust against indentation but
@@ -59,6 +76,16 @@ RETENTION_RE = re.compile(r"^\s*retention-days:\s*([^\s#]+)", re.MULTILINE)
 
 EXPRESSION_RE = re.compile(r"\$\{\{.*?\}\}")
 LOCAL_REUSABLE_PREFIX = "./.github/workflows/"
+
+
+@dataclass(frozen=True)
+class Upload:
+    """One `actions/upload-artifact` step, located by file / job / step."""
+
+    file: str  # ".github/workflows/x.yml" or ".github/actions/y/action.yml"
+    job: str  # job id, or COMPOSITE_JOB for a composite action
+    step: str  # step `name`, or the action without its ref when unnamed
+    retention: str | None  # raw `with.retention-days`, None when absent
 
 
 @dataclass(frozen=True)
@@ -134,12 +161,14 @@ def find_handoffs(workflows_dir: Path) -> list[Handoff]:
             for step in _steps(job):
                 with_ = step.get("with")
                 with_ = with_ if isinstance(with_, dict) else {}
-                if _uses(step, "actions/upload-artifact"):
+                if _uses(step, UPLOAD_ACTION):
                     raw = str(with_.get("retention-days", "")).strip()
                     try:
                         days = int(raw)
                     except ValueError:
-                        # Missing (GitHub default 90, see #1051) or templated.
+                        # Templated, or missing: GitHub's default 90 days
+                        # satisfies the handoff minimum, and the missing value
+                        # is its own violation (collect_uploads, #1051).
                         continue
                     name = _as_glob(str(with_.get("name") or "artifact"))
                     uploads.setdefault(path, []).append((job_name, name, days))
@@ -210,15 +239,161 @@ def handoff_minimum(spec: dict) -> int | None:
     return value
 
 
-def _silent_zero_log(*, workflows: int, steps: int) -> None:
-    msg = f"Collected upload steps (workflows={workflows}, steps={steps})"
+def _scan_targets(
+    workflows_dir: Path, actions_dir: Path | None
+) -> list[tuple[str, Path]]:
+    """Return (label, path) for every workflow and composite action file.
+
+    The label is ".github/<dir name>/<relative path>", so it reads the same
+    for the real tree and for a pytest tmp_path layout.
+    """
+    out: list[tuple[str, Path]] = []
+    if workflows_dir.is_dir():
+        for path in sorted(workflows_dir.glob("*.y*ml")):
+            out.append((f".github/{workflows_dir.name}/{path.name}", path))
+    if actions_dir is not None and actions_dir.is_dir():
+        for path in sorted(actions_dir.rglob("action.y*ml")):
+            rel = path.relative_to(actions_dir).as_posix()
+            out.append((f".github/{actions_dir.name}/{rel}", path))
+    return out
+
+
+def _step_label(step: dict) -> str:
+    name = step.get("name")
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    # Unnamed: the action without its ref, which Dependabot bumps.
+    return str(step.get("uses", "")).split("@", 1)[0]
+
+
+def collect_uploads(workflows_dir: Path, actions_dir: Path | None) -> list[Upload]:
+    """Walk the YAML of workflows and composite actions for upload steps."""
+    uploads: list[Upload] = []
+    for label, path in _scan_targets(workflows_dir, actions_dir):
+        data = _load_workflow(path)
+        groups: list[tuple[str, list[dict]]] = []
+        jobs = data.get("jobs")
+        if isinstance(jobs, dict):
+            for job_name, job in jobs.items():
+                if isinstance(job, dict):
+                    groups.append((str(job_name), _steps(job)))
+        runs = data.get("runs")
+        if isinstance(runs, dict):
+            groups.append((COMPOSITE_JOB, _steps(runs)))
+        for job_name, steps in groups:
+            for step in steps:
+                if not _uses(step, UPLOAD_ACTION):
+                    continue
+                with_ = step.get("with")
+                with_ = with_ if isinstance(with_, dict) else {}
+                raw = with_.get("retention-days")
+                retention = str(raw).strip() if raw is not None else None
+                uploads.append(
+                    Upload(label, job_name, _step_label(step), retention or None)
+                )
+    return uploads
+
+
+def _where(upload_or_entry) -> str:
+    if upload_or_entry.job == COMPOSITE_JOB:
+        return f"{upload_or_entry.file} composite step '{upload_or_entry.step}'"
+    return (
+        f"{upload_or_entry.file} job '{upload_or_entry.job}' "
+        f"step '{upload_or_entry.step}'"
+    )
+
+
+@dataclass(frozen=True)
+class AllowEntry:
+    file: str
+    job: str
+    step: str
+    expires: dt.date
+    reason: str
+
+
+def load_allowlist(spec: dict) -> list[AllowEntry]:
+    """Parse `[[missing_retention_allowlist]]`. Raises ValueError if malformed."""
+    raw_entries = spec.get(ALLOWLIST_KEY, [])
+    if not isinstance(raw_entries, list):
+        raise ValueError(f"[[{ALLOWLIST_KEY}]] must be an array of tables")
+    entries: list[AllowEntry] = []
+    seen: set[tuple[str, str, str]] = set()
+    for i, raw in enumerate(raw_entries, 1):
+        where = f"[[{ALLOWLIST_KEY}]] #{i}"
+        if not isinstance(raw, dict):
+            raise ValueError(f"{where}: must be a table")
+        unknown = sorted(set(raw) - set(ALLOWLIST_FIELDS))
+        if unknown:
+            raise ValueError(f"{where}: unknown field(s) {unknown}")
+        for field in ALLOWLIST_FIELDS:
+            value = raw.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{where}: {field} must be a non-empty string")
+        try:
+            expires = dt.date.fromisoformat(raw["expires"])
+        except ValueError:
+            raise ValueError(
+                f"{where}: expires must be YYYY-MM-DD (got {raw['expires']!r})"
+            ) from None
+        key = (raw["file"], raw["job"], raw["step"])
+        if key in seen:
+            raise ValueError(f"{where}: duplicate entry for {key}")
+        seen.add(key)
+        entries.append(AllowEntry(*key, expires, raw["reason"]))
+    return entries
+
+
+def evaluate_missing(
+    uploads: list[Upload], allowlist: list[AllowEntry], today: dt.date
+) -> tuple[list[str], list[str]]:
+    """Return (drift, allowlist_errors) for upload steps without retention-days.
+
+    drift follows [meta].mode; allowlist errors (expired / stale entries)
+    always fail.
+    """
+    allowed = {(e.file, e.job, e.step): e for e in allowlist}
+    matched: set[tuple[str, str, str]] = set()
+    drift: list[str] = []
+    for u in uploads:
+        if u.retention is not None:
+            continue
+        key = (u.file, u.job, u.step)
+        if key in allowed:
+            matched.add(key)
+            continue
+        drift.append(
+            f"{_where(u)} uploads with no retention-days (GitHub default 90 days;"
+            " invariant no-implicit-retention, Issue #1051). Pick a category"
+            " from the spec."
+        )
+    errors: list[str] = []
+    for key, entry in allowed.items():
+        if entry.expires < today:
+            errors.append(
+                f"[[{ALLOWLIST_KEY}]] {_where(entry)} expired on {entry.expires};"
+                " add retention-days to the step and remove the entry"
+            )
+        elif key not in matched:
+            errors.append(
+                f"[[{ALLOWLIST_KEY}]] {_where(entry)} matches no upload step"
+                " without retention-days; remove the entry"
+            )
+    return drift, errors
+
+
+def _silent_zero_log(*, files: int, steps: int) -> bool:
+    """Log the scan size; return True when nothing was found."""
+    msg = f"Collected upload steps (files={files}, steps={steps})"
     print(msg, file=sys.stderr)
-    if workflows == 0 or steps == 0:
+    if files == 0 or steps == 0:
         print(
-            "::warning::artifact-retention scan found 0 upload steps —"
+            "::error::artifact-retention scan found 0 upload steps —"
             " path filter mismatch?",
             file=sys.stderr,
         )
+        return True
+    return False
 
 
 def load_spec(path: Path) -> dict:
@@ -236,15 +411,15 @@ def allowed_values(spec: dict) -> dict[int, str]:
     return out
 
 
-def scan_workflows(workflows_dir: Path) -> list[tuple[Path, int, int]]:
+def scan_workflows(
+    workflows_dir: Path, actions_dir: Path | None = None
+) -> list[tuple[Path, int, int]]:
     """Walk YAML files and yield (path, line_no, retention_days).
 
     Reads file content as text (regex). Skips files unreadable as utf-8.
     """
     results: list[tuple[Path, int, int]] = []
-    if not workflows_dir.is_dir():
-        return results
-    for path in sorted(workflows_dir.glob("*.y*ml")):
+    for _label, path in _scan_targets(workflows_dir, actions_dir):
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
@@ -295,6 +470,18 @@ def main(argv: list[str] | None = None) -> int:
         default=WORKFLOWS_DIR,
     )
     parser.add_argument(
+        "--actions-dir",
+        type=Path,
+        default=None,
+        help="Composite actions to scan (default: actions/ next to --workflows-dir)",
+    )
+    parser.add_argument(
+        "--today",
+        type=dt.date.fromisoformat,
+        default=dt.date.today(),
+        help="Date for the allowlist expiry check (YYYY-MM-DD)",
+    )
+    parser.add_argument(
         "--strict",
         action="store_true",
         help="Force mode=fail (overrides spec [meta].mode)",
@@ -320,19 +507,41 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         minimum = handoff_minimum(spec)
+        allowlist = load_allowlist(spec)
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
-    findings = scan_workflows(args.workflows_dir)
-    violations, workflows, steps = evaluate(spec, findings)
-    _silent_zero_log(workflows=workflows, steps=steps)
+    actions_dir = args.actions_dir or args.workflows_dir.parent / "actions"
+    uploads = collect_uploads(args.workflows_dir, actions_dir)
+    if _silent_zero_log(files=len({u.file for u in uploads}), steps=len(uploads)):
+        return 1
+
+    findings = scan_workflows(args.workflows_dir, actions_dir)
+    violations, _files, _steps = evaluate(spec, findings)
+    missing, allowlist_errors = evaluate_missing(uploads, allowlist, args.today)
+    violations += missing
+    print(
+        f"Upload steps without retention-days: {len(missing)} new,"
+        f" {len(allowlist)} allowlisted",
+        file=sys.stderr,
+    )
     if minimum is not None:
         handoffs = find_handoffs(args.workflows_dir)
         print(f"Collected same-run handoffs: {len(handoffs)}", file=sys.stderr)
         violations += evaluate_handoffs(handoffs, minimum)
 
+    if allowlist_errors:
+        print(
+            f"{len(allowlist_errors)} allowlist error(s) (fail in any mode):",
+            file=sys.stderr,
+        )
+        for e in allowlist_errors:
+            print(f"  ::error:: {e}", file=sys.stderr)
+
     if not violations:
+        if allowlist_errors:
+            return 1
         print(
             "artifact-retention-contract.toml aligned with all upload steps",
             file=sys.stderr,
@@ -345,7 +554,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     for v in violations:
         print(f"  {severity} {v}", file=sys.stderr)
-    return 1 if mode == "fail" else 0
+    return 1 if mode == "fail" or allowlist_errors else 0
 
 
 if __name__ == "__main__":
