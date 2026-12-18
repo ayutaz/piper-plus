@@ -100,3 +100,8 @@ def test_skip_reason_hook_covers_root_test_trees() -> None:
         ["tests/scripts/test_example.py", "test/unit_test.py"],
     ) == []
     assert {"tests", "test"} <= set(skip_gate.TEST_ROOTS)
+
+
+def test_migration_changelog_parity_triggers_on_the_version_it_reads() -> None:
+    """The gate compares CHANGELOG against VERSION and pyproject.toml."""
+    assert _matches("migration-changelog-parity", ["VERSION", "pyproject.toml"]) == []

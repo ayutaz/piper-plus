@@ -59,6 +59,17 @@ std::vector<TextOrPhonemes> parsePhonemeNotation(const std::string& input);
 std::vector<Phoneme> parsePhonemeString(const std::string& phonemeStr, PhonemeTypeInt phonemeType,
                                         const PhonemeIdMap* idMap = nullptr);
 
+// The phonemes of one --raw-phonemes line, one utterance, read like an input
+// that is only "[[ line ]]" (rules.raw of
+// tests/fixtures/phoneme_input/inline_cases.json, Issues #1015, #1088):
+// parsePhonemeString(), then, for an openjtalk voice, whose phonemizer writes
+// the BOS and EOS that phonemes_to_ids then leaves out, '^' first unless the
+// line starts with it and '$' last unless the line ends with an EOS ('$', '?',
+// or the '?!' '?.' '?~' PUA symbols). A multilingual voice gets BOS, PAD and
+// EOS from phonemes_to_ids (phonemeIdConfigFor). An empty line stays empty.
+std::vector<Phoneme> parseRawPhonemeLine(const std::string& line, PhonemeTypeInt phonemeType,
+                                         const PhonemeIdMap* idMap = nullptr);
+
 } // namespace piper
 
 #endif // PHONEME_PARSER_H_

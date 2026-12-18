@@ -126,6 +126,8 @@ RUN mkdir -p /app/models /app/output
 
 # Copy inference script, test script, and WebUI app
 COPY docker/python-inference/inference.py /app/
+# inference.py imports the sentence splitter that PiperVoice uses (#1078).
+COPY src/python_run/piper_plus/text_splitter.py /app/piper_plus_text_splitter.py
 COPY docker/python-inference/test.py /app/
 COPY docker/webui/app.py /app/webui.py
 

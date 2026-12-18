@@ -93,6 +93,19 @@ from platform_utils import force_utf8_output
 
 force_utf8_output()
 
+# Files this gate reads (Issue #1053). The trigger-coverage gate requires the
+# hook's files: and the paths: of each workflow that runs this gate to match
+# them, and the gate-inputs audit test runs this script and fails on a
+# tracked file it opens that is not declared here.
+INPUTS = (
+    "cmake/OnnxRuntime.cmake",
+    # Extensionless, so the literal-path scan does not see them.
+    "docker/cpp-dev/Dockerfile",
+    "src/go/docker/Dockerfile",
+    # check_ort_cache_callers scans every workflow and composite action.
+    ".github/workflows/*.yml",
+    ".github/actions/*/action.yml",
+)
 CMAKE_FILE = Path("cmake/OnnxRuntime.cmake")
 
 # ---------------------------------------------------------------------------
