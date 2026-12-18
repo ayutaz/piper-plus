@@ -263,5 +263,6 @@ python-train、Python 系 distroless) には build キャッシュを使いま�
 - 依存のインストールを `COPY src/python/` より前に置くように Dockerfile を並べ替えれば、
   Python 系にもキャッシュを戻せます。
 
-`trivy-container-scan.yml` と `docker-test.yml` は、同じ Dockerfile を build する
-`docker-build.yml` の scope を読むだけで、書きません。
+`trivy-container-scan.yml` (schedule と手動実行だけ) は、同じ Dockerfile を build する
+`docker-build.yml` の scope を読むだけで、書きません。PR と dev の push の Trivy scan と
+cpp-inference の検査は、`docker-build.yml` の build job が自分の build した image に対して行います。

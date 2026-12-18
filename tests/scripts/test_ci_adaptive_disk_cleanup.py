@@ -123,8 +123,11 @@ def test_heavy_scan_checks_before_existing_cleanup_action():
     )
     assert "--check-only" in steps[check_index]["run"]
     assert "--verify" in steps[verify_index]["run"]
-    paths = workflow[True]
-    assert "scripts/ci_adaptive_disk_cleanup.py" in paths["pull_request"]["paths"]
+    # scan-heavy runs on the schedule and a manual run only; the workflow
+    # has no pull request trigger (its PR scans moved to docker-build.yml).
+    # A pull request that changes the script starts security-audit.yml
+    # (test above) and scripts-tests.yml.
+    assert "pull_request" not in workflow[True]
 
 
 def test_check_only_sets_github_output_without_running_cleanup(monkeypatch, tmp_path):

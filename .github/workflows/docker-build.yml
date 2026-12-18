@@ -9,10 +9,17 @@ name: Docker Build and Push
 # below unchanged (docs/ci/pr-vs-dev-matrix.md).
 #
 # Most published images target both linux/amd64 and linux/arm64 via QEMU
-# emulation (set up by docker/setup-qemu-action). emulated arm64 builds are
-# 3-5x slower than native amd64; we accept that to keep a single workflow.
-# cpp-inference and the distroless trials build each platform on a native
-# runner instead (ubuntu-24.04-arm for arm64).
+# emulation (set up by docker/setup-qemu-action). cpp-inference and the
+# distroless trials build each platform on a native runner instead
+# (ubuntu-24.04-arm for arm64). Moving the QEMU images to native runners was
+# measured and declined (docs/ci/pr-vs-dev-matrix.md): it saves 3-5 min per
+# image, while build-python-train sets the length of a dev run.
+#
+# This workflow is the one place that builds these images on a pull request
+# or a push. The tests and the Trivy scan run on the image the job built:
+# a pull request loads it into docker, and a push to dev scans the published
+# digest. docker-test.yml (which built cpp-inference again) is folded in,
+# and trivy-container-scan.yml builds its own images on its schedule only.
 #
 # python-inference is CUDA-based and has NO arm64 image available
 # upstream (nvidia/cuda:* manifests are amd64-only outside Jetson).
@@ -22,8 +29,7 @@ name: Docker Build and Push
 # Same ghcr.io image; tags carry a `-cpu` suffix on the CPU variant so HA
 # users on Raspberry Pi can pull `:dev-cpu` and not the CUDA tag.
 #
-# Other images (wyoming, webui, cpp-dev, cpp-inference, python-train) use
-# CUDA-free or arm64-compatible bases and build natively on both arches.
+# Other images (cpp-dev, python-train) are amd64 only (see their jobs).
 
 on:
   push:
@@ -39,6 +45,15 @@ on:
       - 'VERSION'
       - 'src/python_run/requirements_webui.txt'
       - 'src/python_run/overrides_webui.txt'
+      # Copied by the cpp-inference Dockerfiles and Dockerfile.test, or read
+      # by their tests. A push that changes only these rebuilds cpp-inference
+      # alone (see `changes`).
+      - 'src/cpp/**'
+      - 'cmake/**'
+      - 'LICENSE.md'
+      - 'src/rust/piper-plus-g2p/data/**'
+      - 'src/rust/piper-plus-g2p/THIRD_PARTY_LICENSES.md'
+      - 'test/models/multilingual-test-medium.onnx*'
       - '.github/workflows/docker-build.yml'
       - 'tests/scripts/test_docker_release_tags.py'
       - 'tests/scripts/test_docker_publish_stability.py'
@@ -50,6 +65,10 @@ on:
       - 'scripts/resolve_docker_release_images.py'
       - '.github/workflows/release-docker-signatures.yml'
       - '.github/actions/docker-inference-regression/**'
+      # The Trivy scan of the images built here.
+      - '.github/actions/trivy-image-scan/**'
+      - '.trivyignore.yaml'
+      - 'scripts/check_trivy_sarif.py'
     tags:
       # A root v* release reuses this independently published Docker release.
       # Building both tag families rebuilt the same seven images twice.
@@ -59,9 +78,10 @@ on:
   # 取得失敗等) を早期検知する。 ghcr.io login / cosign sign / Docker Hub
   # への push は push event 限定なので、 PR では副作用なし。 paths は
   # push 側と同期。
-  # PR では python-inference / python-train を docker に読み込み、 同じ
-  # job でイメージの中身を検査する (以前は docker-test.yml が同じ
-  # Dockerfile をもう一度ビルドして検査していた)。
+  # PR では python-inference / python-train / cpp-inference / webui を docker
+  # に読み込み、 同じ job でイメージの中身を検査し、 python-inference と
+  # cpp-dev は同じイメージを Trivy で scan する (以前は docker-test.yml と
+  # trivy-container-scan.yml が同じ Dockerfile をもう一度ビルドしていた)。
   pull_request:
     branches: [dev]
     paths:
@@ -75,6 +95,14 @@ on:
       - 'VERSION'
       - 'src/python_run/requirements_webui.txt'
       - 'src/python_run/overrides_webui.txt'
+      # Copied by the cpp-inference Dockerfiles and Dockerfile.test, or read
+      # by their tests; they start the cpp-inference jobs only (`changes`).
+      - 'src/cpp/**'
+      - 'cmake/**'
+      - 'LICENSE.md'
+      - 'src/rust/piper-plus-g2p/data/**'
+      - 'src/rust/piper-plus-g2p/THIRD_PARTY_LICENSES.md'
+      - 'test/models/multilingual-test-medium.onnx*'
       - '.github/workflows/docker-build.yml'
       - 'tests/scripts/test_docker_release_tags.py'
       - 'tests/scripts/test_docker_publish_stability.py'
@@ -86,6 +114,10 @@ on:
       - 'scripts/resolve_docker_release_images.py'
       - '.github/workflows/release-docker-signatures.yml'
       - '.github/actions/docker-inference-regression/**'
+      - '.github/actions/trivy-image-scan/**'
+      # trivy-container-scan.yml started on these; the scan moved here.
+      - '.trivyignore.yaml'
+      - 'scripts/check_trivy_sarif.py'
   workflow_dispatch:
 
 # 同一 PR への連続 push で古い build を cancel。 push to dev は cancel しない
@@ -108,24 +140,33 @@ permissions:
 jobs:
   # A pull request builds the images of the family it changed: the Python
   # images (python-inference, python-train, wyoming, webui) or the C++ images
-  # (cpp-dev, cpp-inference), and both when a shared input changed. A push to
-  # dev, a tag and workflow_dispatch build every image
-  # (docs/ci/pr-vs-dev-matrix.md).
+  # (cpp-dev, cpp-inference), and both when a shared input changed. The C++
+  # sources that only the cpp-inference images copy (`cpp_inference`) start
+  # cpp-inference and its tests alone. A push to dev builds every image, as
+  # before, unless it changed only those C++ sources: then it rebuilds and
+  # publishes cpp-inference alone. A tag and workflow_dispatch build every
+  # image (docs/ci/pr-vs-dev-matrix.md).
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
+    env:
+      FILTER: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' && github.event_name == 'push' }}
     outputs:
-      python: ${{ github.event_name != 'pull_request' || steps.filter.outputs.python == 'true' }}
-      cpp: ${{ github.event_name != 'pull_request' || steps.filter.outputs.cpp == 'true' }}
+      # Outside a pull request every family builds unless the change was
+      # only C++ sources; with no filter (a tag, a dispatch) every output
+      # reads 'true'.
+      python: ${{ steps.filter.outputs.python == 'true' || github.event_name != 'pull_request' && !(steps.filter.outputs.python != 'true' && steps.filter.outputs.cpp != 'true' && steps.filter.outputs.cpp_inference == 'true') }}
+      cpp: ${{ steps.filter.outputs.cpp == 'true' || github.event_name != 'pull_request' && !(steps.filter.outputs.python != 'true' && steps.filter.outputs.cpp != 'true' && steps.filter.outputs.cpp_inference == 'true') }}
+      cpp_inference: ${{ steps.filter.outputs.cpp_inference == 'true' || github.event_name != 'pull_request' }}
     steps:
       - uses: actions/checkout@v6.1.0
-        if: github.event_name == 'pull_request'
+        if: env.FILTER == 'true'
       - uses: dorny/paths-filter@v4.0.3
         id: filter
-        if: github.event_name == 'pull_request'
+        if: env.FILTER == 'true'
         with:
           # `*shared` adds the workflow, its scripts and tests and the files
           # outside both families to each family (dorny flattens the lists).
@@ -141,6 +182,9 @@ jobs:
                 - 'tests/scripts/test_docker_*.py'
                 - 'tests/scripts/test_check_docker_manifest.py'
                 - 'scripts/*docker*.py'
+                - '.github/actions/trivy-image-scan/**'
+                - '.trivyignore.yaml'
+                - 'scripts/check_trivy_sarif.py'
               - 'docker/python-inference/**'
               - 'docker/python-train/**'
               - 'docker/wyoming/**'
@@ -149,12 +193,20 @@ jobs:
               - 'pyproject.toml'
               - 'src/python_run/requirements_webui.txt'
               - 'src/python_run/overrides_webui.txt'
-            cpp:
+            cpp: &cpp
               - *shared
               - 'docker/cpp-dev/**'
               - 'docker/cpp-inference/**'
               - 'Dockerfile'
               - 'CMakeLists.txt'
+            cpp_inference:
+              - *cpp
+              - 'src/cpp/**'
+              - 'cmake/**'
+              - 'LICENSE.md'
+              - 'src/rust/piper-plus-g2p/data/**'
+              - 'src/rust/piper-plus-g2p/THIRD_PARTY_LICENSES.md'
+              - 'test/models/multilingual-test-medium.onnx*'
 
   inference-regression:
     name: Docker inference PUA regression
@@ -540,6 +592,28 @@ jobs:
           path: docker-mirror-proof/
           if-no-files-found: error
 
+      # The Trivy scan of this build (it was trivy-container-scan.yml's,
+      # which built the image again): the loaded image on a pull request,
+      # the published digest on dev. The trivy-image-scan job uploads the
+      # SARIF and applies the CRITICAL gate. Last in the job, so a scan
+      # failure never stops the PR checks or a publication, and it still
+      # runs when a PR check failed.
+      - name: Trivy scan of the built image
+        id: trivy
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (github.event_name == 'pull_request' || env.PUBLISH_TO_GHCR == 'true' && github.ref == 'refs/heads/dev') }}
+        uses: ./.github/actions/trivy-image-scan
+        with:
+          image-ref: ${{ github.event_name == 'pull_request' && 'piper-python-inference:test' || format('{0}/{1}/python-inference@{2}', env.REGISTRY, env.IMAGE_NAME, steps.build.outputs.digest) }}
+          sarif: trivy-python-inference.sarif
+
+      - name: Keep the Trivy SARIF for the upload job
+        if: ${{ !cancelled() && steps.trivy.outcome == 'success' }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: trivy-sarif-python-inference
+          path: trivy-python-inference.sarif
+          if-no-files-found: error
+          retention-days: 7
 
   # CPU-only variant of python-inference for arm64 (HA Raspberry Pi /
   # Apple Silicon / AWS Graviton). nvidia/cuda:* base used by the CUDA
@@ -674,6 +748,9 @@ jobs:
             dockerfile: docker/python-inference/Dockerfile.cpu.distroless
             cache_scope: ''
           - name: cpp-inference
+            # `cpp`, not `cpp_inference`: a change to the C++ sources alone
+            # builds the published cpp-inference image and its tests, not
+            # this trial (as before, when docker-test.yml built them).
             family: cpp
             dockerfile: docker/cpp-inference/Dockerfile.distroless
             cache_scope: cpp-inference-distroless
@@ -1018,7 +1095,11 @@ jobs:
           # ORT path is already arm64-friendly and IS multi-arch below.
           platforms: linux/amd64
           push: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
+          # A PR loads the image into docker for the Trivy scan below.
+          load: ${{ github.event_name == 'pull_request' }}
+          tags: |
+            ${{ steps.meta.outputs.tags }}
+            ${{ github.event_name == 'pull_request' && 'piper-cpp-dev:test' || '' }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=build-cpp-dev,timeout=2m
           # Written on dev only (Issue #1099): a PR, a docker-v* tag or a
@@ -1054,10 +1135,28 @@ jobs:
               --certificate-github-workflow-sha "$GITHUB_SHA" "$image"
           done
 
+      # The Trivy scan of this build (see build-python-inference).
+      - name: Trivy scan of the built image
+        id: trivy
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (github.event_name == 'pull_request' || env.PUBLISH_TO_GHCR == 'true' && github.ref == 'refs/heads/dev') }}
+        uses: ./.github/actions/trivy-image-scan
+        with:
+          image-ref: ${{ github.event_name == 'pull_request' && 'piper-cpp-dev:test' || format('{0}/{1}/cpp-dev@{2}', env.REGISTRY, env.IMAGE_NAME, steps.build.outputs.digest) }}
+          sarif: trivy-cpp-dev.sarif
+
+      - name: Keep the Trivy SARIF for the upload job
+        if: ${{ !cancelled() && steps.trivy.outcome == 'success' }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: trivy-sarif-cpp-dev
+          path: trivy-cpp-dev.sarif
+          if-no-files-found: error
+          retention-days: 7
+
   build-cpp-inference-platform:
     name: build-cpp-inference (${{ matrix.arch }})
     needs: changes
-    if: needs.changes.outputs.cpp == 'true'
+    if: needs.changes.outputs.cpp_inference == 'true'
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -1112,6 +1211,9 @@ jobs:
           file: ./docker/cpp-inference/Dockerfile
           platforms: ${{ matrix.platform }}
           push: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' }}
+          # A PR loads the image into docker for the tests below.
+          load: ${{ github.event_name == 'pull_request' }}
+          tags: ${{ github.event_name == 'pull_request' && 'piper-cpp-inference:test' || '' }}
           labels: ${{ steps.meta.outputs.labels }}
           outputs: ${{ env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request' && format('type=image,name={0}/{1}/cpp-inference,push-by-digest=true,name-canonical=true,push=true', env.REGISTRY, github.repository) || '' }}
           cache-from: type=gha,scope=${{ matrix.cache_scope }},timeout=2m
@@ -1121,6 +1223,134 @@ jobs:
           # None on a pull request, which pushes nothing.
           provenance: ${{ github.event_name != 'pull_request' }}
           sbom: ${{ github.event_name != 'pull_request' }}
+
+      # PR only: the image was loaded into docker above. These checks moved
+      # here from docker-test.yml, which built the same Dockerfile a second
+      # time to run them.
+      - name: Smoke test
+        if: github.event_name == 'pull_request'
+        run: |
+          docker run --rm --entrypoint piper-plus piper-cpp-inference:test --version
+
+      - name: Copy G2P dictionary files next to models
+        if: github.event_name == 'pull_request'
+        # Source of truth: src/rust/piper-plus-g2p/data/ (Issue #387)
+        run: |
+          cp -f ${{ github.workspace }}/src/rust/piper-plus-g2p/data/cmudict_data.json ${{ github.workspace }}/test/models/ 2>/dev/null || true
+          cp -f ${{ github.workspace }}/src/rust/piper-plus-g2p/data/pinyin_single.json ${{ github.workspace }}/test/models/ 2>/dev/null || true
+          cp -f ${{ github.workspace }}/src/rust/piper-plus-g2p/data/pinyin_phrases.json ${{ github.workspace }}/test/models/ 2>/dev/null || true
+
+      - name: Inference test - English
+        if: github.event_name == 'pull_request'
+        run: |
+          mkdir -p /tmp/output && chmod 777 /tmp/output
+          echo "Hello, how are you today?" | docker run --rm -i \
+            -v ${{ github.workspace }}/test/models:/models \
+            -v /tmp/output:/output \
+            --entrypoint piper-plus \
+            piper-cpp-inference:test \
+              --model /models/multilingual-test-medium.onnx \
+              --output_file /output/test_en.wav
+
+          FILE_SIZE=$(stat --format=%s /tmp/output/test_en.wav)
+          echo "Output: test_en.wav ($FILE_SIZE bytes)"
+          if [ "$FILE_SIZE" -lt 1000 ]; then
+            echo "ERROR: Output file too small ($FILE_SIZE bytes)"
+            exit 1
+          fi
+          echo "C++ English inference test passed"
+
+      - name: Inference test - Japanese
+        if: github.event_name == 'pull_request'
+        run: |
+          echo "こんにちは、今日は良い天気ですね。" | docker run --rm -i \
+            -v ${{ github.workspace }}/test/models:/models \
+            -v /tmp/output:/output \
+            --entrypoint piper-plus \
+            piper-cpp-inference:test \
+              --model /models/multilingual-test-medium.onnx \
+              --output_file /output/test_ja.wav
+
+          FILE_SIZE=$(stat --format=%s /tmp/output/test_ja.wav)
+          echo "Output: test_ja.wav ($FILE_SIZE bytes)"
+          if [ "$FILE_SIZE" -lt 1000 ]; then
+            echo "ERROR: Output file too small ($FILE_SIZE bytes)"
+            exit 1
+          fi
+          echo "C++ Japanese inference test passed"
+
+      - name: Config auto-detect test - {model}.onnx.json
+        if: github.event_name == 'pull_request'
+        run: |
+          # Test that --config can be omitted when {model}.onnx.json exists next to the model
+          echo "Auto-detect config test." | docker run --rm -i \
+            -v ${{ github.workspace }}/test/models:/models \
+            -v /tmp/output:/output \
+            --entrypoint piper-plus \
+            piper-cpp-inference:test \
+              --model /models/multilingual-test-medium.onnx \
+              --output_file /output/test_cpp_autodetect.wav
+
+          FILE_SIZE=$(stat --format=%s /tmp/output/test_cpp_autodetect.wav)
+          echo "Output: test_cpp_autodetect.wav ($FILE_SIZE bytes)"
+          if [ "$FILE_SIZE" -lt 1000 ]; then
+            echo "ERROR: Output file too small ($FILE_SIZE bytes)"
+            exit 1
+          fi
+          echo "C++ config auto-detect ({model}.onnx.json) test passed"
+
+      - name: Config fallback test - config.json
+        if: github.event_name == 'pull_request'
+        run: |
+          # Test that --config can be omitted when only config.json exists in model directory
+          # Create a temp directory with model + config.json (no {model}.onnx.json)
+          mkdir -p /tmp/fallback-test-cpp
+          cp ${{ github.workspace }}/test/models/multilingual-test-medium.onnx /tmp/fallback-test-cpp/multilingual-test-medium.onnx
+          cp ${{ github.workspace }}/test/models/multilingual-test-medium.onnx.json /tmp/fallback-test-cpp/config.json
+          # Copy G2P dictionary files for multilingual inference
+          # Source of truth: src/rust/piper-plus-g2p/data/ (Issue #387)
+          cp ${{ github.workspace }}/src/rust/piper-plus-g2p/data/cmudict_data.json /tmp/fallback-test-cpp/ 2>/dev/null || true
+          cp ${{ github.workspace }}/src/rust/piper-plus-g2p/data/pinyin_single.json /tmp/fallback-test-cpp/ 2>/dev/null || true
+          cp ${{ github.workspace }}/src/rust/piper-plus-g2p/data/pinyin_phrases.json /tmp/fallback-test-cpp/ 2>/dev/null || true
+
+          echo "Fallback config test." | docker run --rm -i \
+            -v /tmp/fallback-test-cpp:/models/fallback \
+            -v /tmp/output:/output \
+            --entrypoint piper-plus \
+            piper-cpp-inference:test \
+              --model /models/fallback/multilingual-test-medium.onnx \
+              --output_file /output/test_cpp_fallback.wav
+
+          FILE_SIZE=$(stat --format=%s /tmp/output/test_cpp_fallback.wav)
+          echo "Output: test_cpp_fallback.wav ($FILE_SIZE bytes)"
+          if [ "$FILE_SIZE" -lt 1000 ]; then
+            echo "ERROR: Output file too small ($FILE_SIZE bytes)"
+            exit 1
+          fi
+          echo "C++ config fallback (config.json) test passed"
+
+      - name: Config not found error test
+        if: github.event_name == 'pull_request'
+        run: |
+          # Test that piper exits with error when no config file exists
+          mkdir -p /tmp/noconfig-cpp
+          cp ${{ github.workspace }}/test/models/multilingual-test-medium.onnx /tmp/noconfig-cpp/multilingual-test-medium.onnx
+
+          echo "This should fail." | docker run --rm -i \
+            -v /tmp/noconfig-cpp:/models/noconfig \
+            -v /tmp/output:/output \
+            --entrypoint piper-plus \
+            piper-cpp-inference:test \
+              --model /models/noconfig/multilingual-test-medium.onnx \
+              --output_file /output/should_not_exist_cpp.wav \
+            && { echo "ERROR: Expected non-zero exit code but got 0"; exit 1; } \
+            || echo "Config not found error test passed (non-zero exit as expected)"
+
+          if [ -f /tmp/output/should_not_exist_cpp.wav ]; then
+            echo "ERROR: Output file should not exist"
+            exit 1
+          fi
+          echo "C++ config not found error test passed"
 
       - name: Record platform digest
         if: env.PUBLISH_TO_GHCR == 'true' && github.event_name != 'pull_request'
@@ -1281,6 +1511,42 @@ jobs:
               --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
               --certificate-github-workflow-sha "${GITHUB_SHA}" "${image}"
           done
+
+  # The C++ unit tests run inside `docker build` of Dockerfile.test (moved
+  # here from docker-test.yml). A different Dockerfile from the published
+  # images, so nothing is reused; pull requests only, as before.
+  test-cpp-unit-tests:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.cpp_inference == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          sudo apt-get clean
+
+      - uses: actions/checkout@v6.1.0
+      - uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Build C++ test image
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: ./docker/cpp-inference/Dockerfile.test
+          platforms: linux/amd64
+          push: false
+          # The build runs the tests; nothing reads the image afterwards.
+          load: false
+          tags: piper-cpp-tests:test
+          # No build cache: only dev writes the cache (Issue #1099), and no
+          # dev job builds Dockerfile.test.
+          provenance: false
+          sbom: false
+
   # Multi-arch is critical here: Home Assistant ships on Raspberry Pi
   # (arm64) and the docker-build job is the only path users have to a
   # working wyoming-piper-plus tag. CPU-only image, no CUDA pinning.
@@ -1706,3 +1972,52 @@ jobs:
           name: docker-mirror-webui
           path: docker-mirror-proof/
           if-no-files-found: error
+
+  # Uploads the Trivy SARIF of the images built above to code scanning and
+  # fails on a CRITICAL finding (scripts/check_trivy_sarif.py). The build
+  # jobs scan the image they built (.github/actions/trivy-image-scan) and
+  # hold no security-events permission; this job holds it and builds
+  # nothing. It reads only SARIF files, so a fork's pull request needs no
+  # registry write. The SARIF categories are the ones
+  # trivy-container-scan.yml used, which still uploads them on its schedule.
+  trivy-image-scan:
+    name: trivy-image-scan (${{ matrix.image }})
+    needs: [build-python-inference, build-cpp-dev]
+    # The build jobs scan on a pull request and on dev (not on a tag).
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'pull_request' || github.ref == 'refs/heads/dev') &&
+      (needs.build-python-inference.result != 'skipped' || needs.build-cpp-dev.result != 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write  # github/codeql-action/upload-sarif
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [python-inference, cpp-dev]
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          sparse-checkout: scripts
+      # Absent when the image was not built (the other family changed) or
+      # its build failed before the scan.
+      - name: Download the SARIF
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: trivy-sarif-${{ matrix.image }}
+          merge-multiple: true
+
+      - name: Upload SARIF to GitHub Security tab
+        if: hashFiles(format('trivy-{0}.sarif', matrix.image)) != ''
+        uses: github/codeql-action/upload-sarif@v4.39.6
+        with:
+          sarif_file: trivy-${{ matrix.image }}.sarif
+          category: trivy-${{ matrix.image }}
+
+      - name: Fail on CRITICAL findings only
+        if: hashFiles(format('trivy-{0}.sarif', matrix.image)) != ''
+        env:
+          SARIF: trivy-${{ matrix.image }}.sarif
+        run: python3 scripts/check_trivy_sarif.py "$SARIF"
