@@ -11,12 +11,19 @@ the failure appeared only after merge.
 These tests read each workflow's Dockerfiles from the workflow itself and
 check that every file a ``COPY``/``ADD`` reads from the repository matches the
 workflow's pull request paths, apart from the gaps listed in ``KNOWN_GAPS``.
+
+``KNOWN_GAPS`` is read from the ``check = "docker-copy"`` entries of
+``docs/spec/test-trigger-map.toml``, the allowlist that
+``scripts/check_helper_fixture_triggers.py`` uses for the helpers a workflow
+calls and the fixtures a test opens (#1113): one table, one shape (workflow,
+path, source, reason) for every un-triggered input.
 """
 
 from __future__ import annotations
 
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -28,15 +35,12 @@ from test_docker_scan_build_context import copy_sources
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import check_helper_fixture_triggers as triggers  # noqa: E402
+
 # (workflow, Dockerfile, source prefix) -> why a change there may build no
 # image in that workflow.
-KNOWN_GAPS = {
-    ("docker-build.yml", "docker/wyoming/Dockerfile", "src/python_run/piper_plus"): (
-        "python-tests.yml runs the wyoming tests on these files; adding "
-        "src/python_run/** here would build all nine images on most Python "
-        "runtime pull requests"
-    ),
-}
+KNOWN_GAPS = triggers.docker_exemptions(triggers.Repo.at(REPO_ROOT))
 
 DOCKERFILE_RE = re.compile(r"^\s*(?:file|dockerfile):\s*\.?/?(\S*Dockerfile[^\s'\"]*)\s*$", re.M)
 
@@ -111,6 +115,13 @@ def test_pull_request_paths_cover_every_copied_file(workflow):
         "them to pull_request.paths (and push.paths), or to KNOWN_GAPS with the "
         "reason:\n  " + "\n  ".join(sorted(set(missing)))
     )
+
+
+def test_known_gaps_come_from_the_shared_table():
+    """Anti-vacuity: the TOML still holds the wyoming exemption, with a reason."""
+    key = ("docker-build.yml", "docker/wyoming/Dockerfile", "src/python_run/piper_plus")
+    assert key in KNOWN_GAPS
+    assert all(reason.strip() for reason in KNOWN_GAPS.values())
 
 
 def test_known_gaps_are_still_copied():
