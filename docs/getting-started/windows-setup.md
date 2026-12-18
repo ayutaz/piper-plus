@@ -58,7 +58,7 @@ C++ CLI の日本語 G2P は OpenJTalk 辞書を使用します。OpenJTalk の�
 
 ```powershell
 # 展開済みの辞書を、この PowerShell セッションで指定する
-$env:OPENJTALK_DICTIONARY_PATH = 'C:\models\open_jtalk_dic_utf_8-1.11'
+$env:OPENJTALK_DICTIONARY_PATH = 'C:\models\pyopenjtalk_plus-0.4.1.post9'
 $env:PIPER_PLUS_OFFLINE_MODE = '1'
 
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
