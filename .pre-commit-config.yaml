@@ -1025,17 +1025,18 @@ repos:
         pass_filenames: false
 
       # Lockfile consistency gate (Wave 3).
-      # 9 runtime の lockfile (uv.lock / Cargo.lock / go.sum / package-lock.json /
-      # packages.lock.json / gradle.lockfile) が committed されているか検査。
-      # C# / Android lockfile は初回 build まで absent なので soft-required
-      # (warning) として扱い、 残りは hard-required (fail) で block する。
-      # src/wasm/g2p の package-lock.json は意図的に gitignore 方針のため
-      # スコープ外 (openjtalk-web のみ hard-required)。
+      # committed な lockfile (uv.lock / Cargo.lock / go.sum / package-lock.json /
+      # packages.lock.json) がすべて残っているか、 git が追跡する lockfile が
+      # すべて hard-required として登録されているかを検査する (#1060)。
+      # Android の gradle.lockfile は未 commit なので soft-required (warning)。
+      # files: は場所を問わず lockfile 名に当てる (新しい lockfile を足した PR で
+      # 未登録として落とすため)。 削除だけの PR は pre-commit が走らないので、
+      # lint-gates.yml でも毎 PR 実行する。
       - id: lockfile-consistency
-        name: Lockfile consistency (9 runtimes)
+        name: Lockfile consistency (every tracked lockfile)
         entry: uv run --no-sync python scripts/check_lockfile_consistency.py
         language: system
-        files: ^(uv\.lock|src/rust/Cargo\.lock|src/go/(go\.sum|phonemize/go\.sum)|src/wasm/openjtalk-web/package-lock\.json|src/csharp/PiperPlus\.(Core|Cli)/packages\.lock\.json|android/(piper-plus|piper-plus-g2p)/gradle\.lockfile|scripts/check_lockfile_consistency\.py|android/build\.gradle\.kts)$
+        files: ^((?:.*/)?(?:uv\.lock|poetry\.lock|Cargo\.lock|go\.sum|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|packages\.lock\.json|gradle\.lockfile|Package\.resolved|Podfile\.lock)|scripts/check_lockfile_consistency\.py|android/build\.gradle\.kts)$
         pass_filenames: false
 
       # Benchmark JSON sanity gate (Wave 3).
