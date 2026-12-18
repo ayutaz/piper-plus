@@ -87,7 +87,10 @@ jobs:
         # The repository variable is the maintainer-controlled, exact
         # merge-SHA allowlist. It is never read from the PR checkout. Any
         # missing/mismatched value keeps the native Ubuntu axis. macOS is the
-        # `scripts-tests-macos` job below.
+        # `scripts-tests-macos` job below. The value is lowercase SHAs joined
+        # by `,` alone: this substring test misses a SHA after a space or a
+        # newline, and the required-gate route rejects such a value
+        # (docs/ci/circleci-pilot.md, Issue #1226).
         os: >-
           ${{ fromJSON(
             github.event_name == 'pull_request' &&
