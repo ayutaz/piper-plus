@@ -281,7 +281,7 @@ repos:
         # CJK punctuation to Japanese without a failing test.
         entry: uv run --no-sync python scripts/check_cjk_punctuation_contract.py
         language: system
-        files: ^(docs/spec/cjk-punctuation-contract\.toml|tests/fixtures/g2p/cjk_punctuation_cases\.json|scripts/(build_cjk_punctuation_fixture|check_cjk_punctuation_contract)\.py|src/python/g2p/tests/test_cjk_punctuation_contract\.py|src/python_run/tests/test_cjk_punctuation_contract\.py|src/rust/piper-plus-g2p/tests/cjk_punctuation_contract\.rs|src/go/phonemize/cjk_punctuation_contract_test\.go|src/wasm/g2p/test/test-cjk-punctuation-contract\.js|src/csharp/PiperPlus\.Core\.Tests/CjkPunctuationContractTests\.cs|src/cpp/tests/test_cjk_punctuation_contract\.cpp)$
+        files: ^(docs/spec/cjk-punctuation-contract\.toml|tests/fixtures/g2p/cjk_punctuation_cases\.json|scripts/(build_cjk_punctuation_fixture|check_cjk_punctuation_contract)\.py|src/python/g2p/tests/test_cjk_punctuation_contract\.py|src/python_run/tests/test_cjk_punctuation_contract\.py|src/rust/piper-plus-g2p/tests/cjk_punctuation_contract\.rs|src/go/phonemize/cjk_punctuation_contract_test\.go|src/wasm/g2p/test/test-cjk-punctuation-contract\.js|src/csharp/PiperPlus\.Core\.Tests/CjkPunctuationContractTests\.cs|src/cpp/tests/test_cjk_punctuation_contract\.cpp|scripts/gate_source\.py)$
         pass_filenames: false
 
       - id: dictionary-consistency
@@ -420,7 +420,7 @@ repos:
         # trigger-coverage gate (#704 / #706) が検出した — 「gate は trigger が
         # 見せてくれる範囲しか守れない」 という、 その gate を書いた理由が
         # そのまま自分に当たった形。
-        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/rust/piper-core/src/timing\.rs|src/rust/piper-cli/src/main\.rs|src/go/piperplus/timing\.go|src/go/piperplus/timing_test\.go|src/go/cmd/piper-plus/main\.go|src/wasm/openjtalk-web/src/timing\.js|src/cpp/piper\.cpp|src/cpp/timing_helpers\.hpp|scripts/check_reverse_map_parity\.py)$
+        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/rust/piper-core/src/timing\.rs|src/rust/piper-cli/src/main\.rs|src/go/piperplus/timing\.go|src/go/piperplus/timing_test\.go|src/go/cmd/piper-plus/main\.go|src/wasm/openjtalk-web/src/timing\.js|src/cpp/piper\.cpp|src/cpp/timing_helpers\.hpp|scripts/check_reverse_map_parity\.py|scripts/gate_source\.py)$
         pass_filenames: false
 
       # PAD / BOS / EOS (id 0/1/2) は cursor を進めるが timing entry を
@@ -441,7 +441,7 @@ repos:
         name: "PAD/BOS/EOS skip parity (6 runtimes vs contract toml)"
         entry: uv run --no-sync python scripts/check_special_ids_parity.py
         language: system
-        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/python_run/piper_plus/voice\.py|src/python_run/tests/test_phoneme_timing\.py|src/rust/piper-core/src/timing\.rs|src/rust/piper-cli/src/main\.rs|src/go/piperplus/timing\.go|src/go/piperplus/timing_test\.go|src/go/cmd/piper-plus/main\.go|src/wasm/openjtalk-web/src/timing\.js|src/wasm/openjtalk-web/src/index\.js|src/wasm/openjtalk-web/test/js/test-phoneme-timing\.js|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/csharp/PiperPlus\.Core\.Tests/TimingWriterTests\.cs|src/cpp/timing_helpers\.hpp|src/cpp/tests/test_timing_helpers\.cpp|scripts/check_special_ids_parity\.py)$
+        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/python_run/piper_plus/voice\.py|src/python_run/tests/test_phoneme_timing\.py|src/rust/piper-core/src/timing\.rs|src/rust/piper-cli/src/main\.rs|src/go/piperplus/timing\.go|src/go/piperplus/timing_test\.go|src/go/cmd/piper-plus/main\.go|src/wasm/openjtalk-web/src/timing\.js|src/wasm/openjtalk-web/src/index\.js|src/wasm/openjtalk-web/test/js/test-phoneme-timing\.js|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/csharp/PiperPlus\.Core\.Tests/TimingWriterTests\.cs|src/cpp/timing_helpers\.hpp|src/cpp/tests/test_timing_helpers\.cpp|scripts/check_special_ids_parity\.py|scripts/gate_source\.py)$
         pass_filenames: false
 
       # ORT の最適化済みモデルキャッシュは temp へ書いて rename で公開する
@@ -652,7 +652,7 @@ repos:
         name: Text splitter contract (sentence-boundary parity)
         entry: uv run --no-sync python scripts/check_text_splitter_contract.py
         language: system
-        files: ^(docs/spec/text-splitter-contract\.toml|scripts/check_text_splitter_contract\.py|src/python_run/piper_plus/text_splitter\.py|src/rust/piper-core/src/streaming\.rs|scripts/regenerate_text_splitter_fixture\.py|src/python_run/tests/test_text_splitter_contract\.py|src/rust/piper-core/tests/test_text_splitter_contract\.rs|src/go/piperplus/text_splitter_contract_test\.go|src/csharp/PiperPlus\.Core\.Tests/TextSplitterContractTests\.cs|src/cpp/tests/test_text_splitter_contract\.cpp|src/wasm/openjtalk-web/test/js/test-streaming-pipeline\.js)$
+        files: ^(docs/spec/text-splitter-contract\.toml|tests/fixtures/text_splitter/contract\.json|scripts/check_text_splitter_contract\.py|src/python_run/piper_plus/text_splitter\.py|src/rust/piper-core/src/streaming\.rs|scripts/regenerate_text_splitter_fixture\.py|src/python_run/tests/test_text_splitter_contract\.py|src/rust/piper-core/tests/test_text_splitter_contract\.rs|src/go/piperplus/text_splitter_contract_test\.go|src/csharp/PiperPlus\.Core\.Tests/TextSplitterContractTests\.cs|src/cpp/tests/test_text_splitter_contract\.cpp|src/wasm/openjtalk-web/test/js/test-streaming-pipeline\.js|scripts/gate_source\.py)$
         pass_filenames: false
 
       # ONNX export の opset / checker / shape_inference / FP16 / EMA contract
@@ -691,7 +691,7 @@ repos:
         name: ORT session initialization contract
         entry: uv run --no-sync python scripts/check_ort_session_contract.py
         language: system
-        files: ^(docs/spec/ort-session-contract\.toml|scripts/check_ort_session_contract\.py|src/python/piper_train/ort_utils\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/engine\.rs|src/go/piperplus/.*\.go|tests/fixtures/ort_session/contract\.json)$
+        files: ^(docs/spec/ort-session-contract\.toml|scripts/check_ort_session_contract\.py|src/python/piper_train/ort_utils\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/engine\.rs|src/go/piperplus/.*\.go|tests/fixtures/ort_session/contract\.json|scripts/gate_source\.py)$
         pass_filenames: false
 
       # ORT provider (CPU/CUDA/CoreML) parity contract gate。
@@ -906,7 +906,7 @@ repos:
         name: G2P known-difference lists (known_divergences.json / english_no_drop_words.json)
         entry: uv run --no-sync python scripts/check_g2p_known_divergences.py
         language: system
-        files: ^(tests/fixtures/g2p/(known_divergences|english_no_drop_words|phoneme_test_cases_golden)\.json|scripts/check_g2p_known_divergences\.py|src/cpp/tests/test_c_api_g2p_golden\.cpp|src/rust/piper-plus-g2p/tests/golden_parity\.rs|android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PhonemeFixtureParityTest\.kt|tests/PiperPlusG2PTests/GoldenParityTests\.swift|tests/PiperPlusG2PTests/GoldenPhonemeTests\.swift|src/go/phonemize/golden_parity_test\.go|src/wasm/openjtalk-web/test/js/test-g2p-golden-parity\.js|src/wasm/g2p/test/test-g2p-golden-parity\.js|src/python_run/tests/test_g2p_golden_parity\.py|src/csharp/PiperPlus\.Cli\.Tests/G2pGoldenParityTests\.cs)$
+        files: ^(tests/fixtures/g2p/(known_divergences|english_no_drop_words|phoneme_test_cases_golden)\.json|scripts/check_g2p_known_divergences\.py|src/cpp/tests/test_c_api_g2p_golden\.cpp|src/rust/piper-plus-g2p/tests/golden_parity\.rs|android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PhonemeFixtureParityTest\.kt|tests/PiperPlusG2PTests/GoldenParityTests\.swift|tests/PiperPlusG2PTests/GoldenPhonemeTests\.swift|src/go/phonemize/golden_parity_test\.go|src/wasm/openjtalk-web/test/js/test-g2p-golden-parity\.js|src/wasm/g2p/test/test-g2p-golden-parity\.js|src/python_run/tests/test_g2p_golden_parity\.py|src/csharp/PiperPlus\.Cli\.Tests/G2pGoldenParityTests\.cs|scripts/gate_source\.py)$
         pass_filenames: false
 
       # CLAUDE.md と .claude/README.md に書いた hook 数が本 config と合っているか。
@@ -987,7 +987,7 @@ repos:
         name: phoneme-timing formula anchors (6 runtimes vs contract toml)
         entry: uv run --no-sync python scripts/check_phoneme_timing_contract.py
         language: system
-        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/rust/piper-core/src/timing\.rs|src/go/piperplus/timing\.go|src/cpp/piper\.cpp|src/cpp/timing_format\.hpp|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/wasm/openjtalk-web/src/timing\.js|scripts/check_phoneme_timing_contract\.py)$
+        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/rust/piper-core/src/timing\.rs|src/go/piperplus/timing\.go|src/cpp/piper\.cpp|src/cpp/timing_format\.hpp|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/wasm/openjtalk-web/src/timing\.js|scripts/check_phoneme_timing_contract\.py|scripts/gate_source\.py)$
         pass_filenames: false
 
       # CLI flag hyphen-form parity across 5 runtime CLIs. Contract data
