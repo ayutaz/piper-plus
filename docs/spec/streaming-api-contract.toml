@@ -29,12 +29,10 @@
 # Implementations (entry points the gate checks):
 #   Python:   src/python_run/piper_plus/api/api.py      PiperPlus.synthesize_stream
 #             src/python_run/piper_plus/voice.py        PiperVoice.synthesize_stream_raw
-#   Rust:     src/rust/piper-core/src/streaming.rs      split_sentences, AudioSink
-#             src/rust/piper-core/src/voice.rs          PiperVoice::synthesize_with_params
-#             (no library streaming function; piper-cli `--stream` loops over sentences)
-#   C#:       src/csharp/PiperPlus.Core/Phonemize/TextSplitter.cs        TextSplitter.SplitSentences
-#             src/csharp/PiperPlus.Core/Inference/StreamingWriter.cs     StreamingWriter.WriteChunked
-#             (no library streaming function; PiperPlus.Cli `--streaming` loops over sentences)
+#   Rust:     src/rust/piper-core/src/voice.rs          PiperVoice::synthesize_stream, PiperVoice::synthesize_sentences
+#             src/rust/piper-core/src/streaming.rs      SentenceStream, AudioSink
+#   C#:       src/csharp/PiperPlus.Core/Inference/PiperSession.cs              PiperSession.SynthesizeStreamAsync, PiperSession.SynthesizeStream
+#             src/csharp/PiperPlus.Core/Inference/SentenceStreamSynthesizer.cs SentenceStreamSynthesizer.SynthesizeAsync, SentenceStreamSynthesizer.Synthesize
 #   Go:       src/go/piperplus/streaming.go             Voice.SynthesizeStream, AudioSink
 #   WASM:     src/wasm/openjtalk-web/src/index.js       PiperPlus.synthesizeStreaming
 #             src/wasm/openjtalk-web/src/streaming-pipeline.js  StreamingTTSPipeline.synthesizeAndPlay
@@ -42,7 +40,7 @@
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-12-17"
+last_updated = "2026-12-18"
 applies_to = ["python", "rust", "csharp", "go", "wasm-js", "c-api"]
 sentence_boundary_source = "docs/spec/text-splitter-contract.toml"
 forward_compat_policy = "strict"
@@ -52,9 +50,9 @@ forward_compat_policy = "strict"
 # ============================================================================
 # What each runtime exposes today. `function` / `return_type` are the real
 # signatures; `entry_points` is what the gate verifies against source. The
-# shapes differ (generator, sink interface, callback, CLI-only), and none
-# yields the AudioChunk described in [chunk] — that unification is future
-# work. What they share: text is split into sentences and each sentence is
+# shapes differ (generator, iterator, IAsyncEnumerable, sink interface,
+# callback), and none yields the AudioChunk described in [chunk] — that
+# unification is future work. What they share: text is split into sentences and each sentence is
 # synthesized and handed over before the next.
 
 [api_signatures]
@@ -83,20 +81,39 @@ source = "src/python_run/piper_plus/voice.py"
 symbol = "PiperVoice.synthesize_stream_raw"
 
 [api_signatures.rust]
-# Rust: no library-level streaming synthesis function. piper-cli `--stream`
-# splits with streaming::split_sentences and calls
-# PiperVoice::synthesize_with_params once per sentence, writing one WAV per
-# sentence. AudioSink is the trait sinks (WAV file, buffer, rodio player)
-# implement.
-function = "piper_plus::streaming::split_sentences(text: &str) -> Vec<String>; then PiperVoice::synthesize_with_params(&mut self, text: &str, params: &SynthesisParams) -> Result<SynthesisResult, PiperError> per sentence"
-return_type = "Vec<String> (sentences); SynthesisResult per sentence"
-back_pressure = "caller-driven loop (piper-cli --stream)"
+# Rust: PiperVoice::synthesize_stream returns a SentenceStream, an Iterator
+# that synthesizes one sentence per next() (Issue #1126). piper-cli `--stream`
+# splits with streaming::split_sentences, applies the custom dictionary to
+# each sentence and iterates PiperVoice::synthesize_sentences, writing one WAV
+# per sentence.
+function = "PiperVoice::synthesize_stream(&mut self, text: &str, params: &SynthesisParams) -> SentenceStream<'_, SynthesisResult>; PiperVoice::synthesize_sentences(&mut self, sentences: Vec<String>, params: &SynthesisParams) -> SentenceStream<'_, SynthesisResult>"
+return_type = "SentenceStream<'_, SynthesisResult>: Iterator<Item = Result<SentenceChunk<SynthesisResult>, PiperError>>"
+back_pressure = "consumer-paced via Iterator::next(); each sentence is synthesized when its chunk is requested"
 notes = """
-There is no `PiperVoice::synthesize_stream`. The sink side is the
-`streaming::AudioSink` trait (write_chunk(&mut self, samples: &[i16],
-sample_rate: u32), finalize()). piper-core also has
-`text_splitter::split_sentences`; the CLI uses `streaming::split_sentences`.
+SentenceChunk { index (0-based), sentence, result }. synthesize_stream splits
+with streaming::split_sentences; nothing is synthesized when the stream is
+built and the whole text is never synthesized as one utterance. After a
+sentence fails, the stream yields that PiperError and ends (FusedIterator).
+Dropping the stream stops at the next sentence boundary.
+streaming::SentenceStream::new / from_text take the per-sentence synthesis as
+a closure, so the same loop runs over anything that turns one sentence into a
+result. The sink side is the `streaming::AudioSink` trait
+(write_chunk(&mut self, samples: &[i16], sample_rate: u32), finalize()).
+piper-core also has `text_splitter::split_sentences`; the stream uses
+`streaming::split_sentences`.
 """
+
+[[api_signatures.rust.entry_points]]
+source = "src/rust/piper-core/src/voice.rs"
+symbol = "PiperVoice::synthesize_stream"
+
+[[api_signatures.rust.entry_points]]
+source = "src/rust/piper-core/src/voice.rs"
+symbol = "PiperVoice::synthesize_sentences"
+
+[[api_signatures.rust.entry_points]]
+source = "src/rust/piper-core/src/streaming.rs"
+symbol = "SentenceStream"
 
 [[api_signatures.rust.entry_points]]
 source = "src/rust/piper-core/src/streaming.rs"
@@ -106,22 +123,42 @@ symbol = "split_sentences"
 source = "src/rust/piper-core/src/streaming.rs"
 symbol = "AudioSink"
 
-[[api_signatures.rust.entry_points]]
-source = "src/rust/piper-core/src/voice.rs"
-symbol = "PiperVoice::synthesize_with_params"
-
 [api_signatures.csharp]
-# C#: no library-level streaming synthesis function. PiperPlus.Cli
-# `--streaming` splits with TextSplitter.SplitSentences, synthesizes each
-# sentence and writes raw PCM to stdout with StreamingWriter.WriteChunked.
-function = "TextSplitter.SplitSentences(string text) -> List<string>; StreamingWriter.WriteChunked(Stream output, ReadOnlySpan<short> samples, int chunkSamples = 1024) per sentence"
-return_type = "List<string> (sentences); raw int16 LE PCM written to a Stream"
-back_pressure = "blocking Stream writes, flushed per chunk"
+# C#: PiperSession.SynthesizeStreamAsync / SynthesizeStream yield one
+# SentenceAudio per sentence (Issue #1126). PiperPlus.Cli `--streaming` runs
+# the same loop (SentenceStreamSynthesizer.Synthesize) and writes each chunk
+# to stdout as raw PCM with StreamingWriter.WriteChunked; it no longer
+# synthesizes the whole input first (Issue #1017).
+function = "PiperSession.SynthesizeStreamAsync(string text, Func<string, SynthesisInput> encodeSentence, CancellationToken cancellationToken = default) -> IAsyncEnumerable<SentenceAudio>; PiperSession.SynthesizeStream(string text, Func<string, SynthesisInput> encodeSentence) -> IEnumerable<SentenceAudio>"
+return_type = "IAsyncEnumerable<SentenceAudio> / IEnumerable<SentenceAudio> (SentenceAudio(int Index, string Text, short[] Audio), one per sentence)"
+back_pressure = "consumer-paced: each sentence is synthesized when the consumer asks for the next chunk (MoveNext / MoveNextAsync)"
 notes = """
-There is no `ISynthesizer.SynthesizeStream` and no IAsyncEnumerable API.
-With several sentences the CLI currently synthesizes the whole input once
-before the per-sentence loop (issue #1017).
+The text is split with TextSplitter.SplitSentences; each sentence is one
+PiperSession.Synthesize call, so each chunk ends with SentenceSilenceSeconds
+of silence. The whole text is never synthesized as one utterance.
+encodeSentence (G2P) runs for every sentence first, in parallel through
+SentenceParallelEncoder. SentenceStreamSynthesizer.Synthesize /
+SynthesizeAsync<TEncoded> are the same loop with inference passed as a
+delegate. The CLI treats input of zero or one sentence as one sentence (the
+input itself). An SSML envelope is one sentence. Cancellation is checked at
+sentence boundaries and throws OperationCanceledException.
 """
+
+[[api_signatures.csharp.entry_points]]
+source = "src/csharp/PiperPlus.Core/Inference/PiperSession.cs"
+symbol = "PiperSession.SynthesizeStreamAsync"
+
+[[api_signatures.csharp.entry_points]]
+source = "src/csharp/PiperPlus.Core/Inference/PiperSession.cs"
+symbol = "PiperSession.SynthesizeStream"
+
+[[api_signatures.csharp.entry_points]]
+source = "src/csharp/PiperPlus.Core/Inference/SentenceStreamSynthesizer.cs"
+symbol = "SentenceStreamSynthesizer.SynthesizeAsync"
+
+[[api_signatures.csharp.entry_points]]
+source = "src/csharp/PiperPlus.Core/Inference/SentenceStreamSynthesizer.cs"
+symbol = "SentenceStreamSynthesizer.Synthesize"
 
 [[api_signatures.csharp.entry_points]]
 source = "src/csharp/PiperPlus.Core/Phonemize/TextSplitter.cs"
@@ -367,10 +404,10 @@ inference_thread = "calling thread"  # generator is synchronous
 gil_release_during_inference = true   # ORT releases GIL
 
 [threading.rust]
-inference_thread = "calling thread (piper-cli --stream loop)"
+inference_thread = "calling thread (the one that calls SentenceStream::next)"
 
 [threading.csharp]
-inference_thread = "calling thread (PiperPlus.Cli --streaming loop); G2P for all sentences may run in parallel first"
+inference_thread = "SynthesizeStream: the enumerating thread, one sentence per MoveNext; SynthesizeStreamAsync: thread pool (Task.Run), one sentence at a time. G2P for all sentences runs in parallel first (SentenceParallelEncoder)"
 
 [threading.go]
 inference_thread = "calling goroutine; G2P for all sentences runs in parallel first, inference is sequential"
@@ -389,18 +426,22 @@ note = "Callers wanting non-blocking streams should call from a dedicated thread
 # ============================================================================
 
 [implementation_status]
-# What each runtime does today (checked against source, 2026-12-08).
+# What each runtime does today (checked against source, 2026-12-18).
 # ✓ = implemented, CLI = only through the CLI, - = not implemented.
 #
 #                              Python   Rust    C#      Go      WASM    C API
-# Library streaming API        ✓        -       -       ✓       ✓       ✓
-# Per-sentence output          ✓        CLI     CLI     ✓       ✓ (1)   ✓
+# Library streaming API        ✓        ✓       ✓       ✓       ✓       ✓
+# Per-sentence output          ✓        ✓       ✓       ✓       ✓ (1)   ✓
 # AudioChunk shape (full)      -        -       -       -       -       -
 # is_final / error_code        -        -       -       -       -       -
-# Consumer cancellation        ✓ (2)    -       -       ✓ (3)   -       ✓ (4)
+# Consumer cancellation        ✓ (2)    ✓ (5)   ✓ (6)   ✓ (3)   -       ✓ (4)
 # Sub-sentence chunks          N/A      N/A     N/A     N/A     N/A     N/A
 #
 # (1) chunks come from TextChunker.split, not the text-splitter contract.
 # (2) generator close().
 # (3) ctx cancellation.
 # (4) piper_plus_synthesize_streaming_ex, callback returns non-zero.
+# (5) drop the SentenceStream (stops at the next sentence boundary; no final
+#     chunk is emitted).
+# (6) CancellationToken on SynthesizeStreamAsync (OperationCanceledException
+#     at the next sentence boundary), or stop enumerating.
