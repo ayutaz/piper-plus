@@ -78,6 +78,15 @@ public static class SessionFactory
     private static long NextTempCacheSeq() => Interlocked.Increment(ref tempCacheSeq);
 
     /// <summary>
+    /// Returns a per-writer temp path next to <paramref name="optimizedPath"/>
+    /// for ORT to write the optimized model to, before it is renamed onto
+    /// <paramref name="optimizedPath"/>. The process id separates processes and
+    /// the counter separates writers within one process.
+    /// </summary>
+    internal static string NewTempCachePath(string optimizedPath) =>
+        $"{optimizedPath}.{Environment.ProcessId}.{NextTempCacheSeq():x8}.tmp";
+
+    /// <summary>
     /// Default number of warmup inference runs.
     /// ORT JIT cache stabilises in 1-2 runs; 2 provides a safety margin.
     /// </summary>
@@ -220,8 +229,7 @@ public static class SessionFactory
             // sentinel cannot help: it is written AFTER the file, so it cannot
             // protect the file while it is being produced.
             // Contract: docs/spec/ort-session-contract.toml [cache.concurrency].
-            tempOptimizedPath =
-                $"{optimizedPath}.{Environment.ProcessId}.{NextTempCacheSeq():x8}.tmp";
+            tempOptimizedPath = NewTempCachePath(optimizedPath);
             try
             {
                 // Probe the actual target before asking ORT to save a model.
