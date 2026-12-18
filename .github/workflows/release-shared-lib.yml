@@ -79,6 +79,9 @@ env:
   # Issue #426 release smoke: the MB-iSTFT speaker_embedding fixture, generated
   # on Linux and consumed by the Windows binary smoke job below.
   FIXTURE_DIR: tests/fixtures/mb_istft_speaker_embedding
+  # One pin for every Android workflow and android/*/build.gradle.kts
+  # (tests/scripts/test_android_ndk_pin.py).
+  ANDROID_NDK_VERSION: "27.3.13750724"
 
 jobs:
   build-shared:
@@ -943,7 +946,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # 3-ABI distribution (arm64-v8a / armeabi-v7a / x86_64) matches
-    # android-build.yml + kotlin-g2p-ci.yml. Pixel 8a / Android 15+ ship 16 KB
+    # kotlin-g2p-ci.yml. Pixel 8a / Android 15+ ship 16 KB
     # pages by default — the 64-bit slices link with `-z,max-page-size=16384`
     # and are gated by a readelf PT_LOAD alignment check. armeabi-v7a is
     # exempt because 32-bit Android kernels still use 4 KB pages
@@ -971,11 +974,14 @@ jobs:
           fi
           echo "Version: $TAG"
 
-      - name: Setup Android NDK
-        uses: nttld/setup-ndk@v1.6.0
+      # Preinstalled on ubuntu-24.04: no download (installs that exact
+      # version with sdkmanager if the image drops it). Same pin as
+      # kotlin-g2p-ci.yml / release-kotlin-g2p.yml and android/*/build.gradle.kts.
+      - name: Android NDK
+        uses: ./.github/actions/android-ndk
         id: setup-ndk
         with:
-          ndk-version: r26c
+          version: ${{ env.ANDROID_NDK_VERSION }}
 
       - name: Download ONNX Runtime Android
         run: |
@@ -1009,8 +1015,8 @@ jobs:
         run: |
           # 16 KB page-size alignment for 64-bit ABIs (Pixel 8a / Android 15+).
           # armeabi-v7a is exempt because 32-bit kernels use 4 KB pages — adding
-          # the flag is harmless but we keep parity with kotlin-g2p-ci.yml /
-          # android-build.yml convention. The flag is set on both SHARED and EXE
+          # the flag is harmless but we keep parity with the kotlin-g2p-ci.yml
+          # convention. The flag is set on both SHARED and EXE
           # linker flag lists so any auxiliary executables produced by the build
           # also satisfy the alignment requirement.
           PAGE_ALIGN_FLAGS=""

@@ -99,7 +99,7 @@ C API への影響: `PiperPlusConfig` 拡張不要 (デスクトップは従来�
 | Linux | x86_64 | GCC (`ubuntu-latest`) |
 | macOS | aarch64 | Apple Clang (`macos-latest`) |
 | Windows | x64 | MSVC (`windows-latest`) |
-| Android | arm64-v8a, armeabi-v7a, x86_64 | NDK 26.1 |
+| Android | arm64-v8a, armeabi-v7a, x86_64 | NDK 27.3 (27.3.13750724) |
 | iOS | arm64 + simulator (x86_64/arm64) | `cmake/ios.toolchain.cmake` |
 
 **xxd 互換性問題**:

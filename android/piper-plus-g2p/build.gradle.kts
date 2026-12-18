@@ -117,8 +117,12 @@ android {
     namespace  = "com.piperplus.g2p"
     compileSdk = 35
     // Pin the NDK so reproducibility holds across CI hosts and developer
-    // workstations (NFR-PUB-1). r26d is the LTS the rest of piper-plus uses.
-    ndkVersion = "26.1.10909125"
+    // workstations (NFR-PUB-1). r27d (27.3.13750724) is the LTS that the
+    // GitHub ubuntu-24.04 image ships preinstalled, so CI downloads nothing.
+    // Every Android workflow passes the same version to
+    // .github/actions/android-ndk; tests/scripts/test_android_ndk_pin.py
+    // keeps them equal.
+    ndkVersion = "27.3.13750724"
 
     defaultConfig {
         minSdk    = 24
@@ -134,7 +138,7 @@ android {
                 cppFlags("-std=c++17")
                 arguments(
                     // c++_static so libc++_shared.so is NOT bundled into the
-                    // AAR. NDK r26.1's bundled libc++_shared.so is not 16-KB
+                    // AAR. NDK r26.1's bundled libc++_shared.so was not 16-KB
                     // aligned, which would fail the L5 page alignment gate
                     // and break load on Android 15+ (NFR-COMPAT-4). The JNI
                     // shim only uses std::memset / std::snprintf and never

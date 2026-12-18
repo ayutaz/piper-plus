@@ -15,7 +15,6 @@ on:
     # derives the same sorted names and fails when this list drifts.
     workflows:
       - 'Action SHA Drift Detector'
-      - 'Android Build'
       - 'Audio MOS Proxy'
       - 'Build All Platforms'
       - 'Cache Warm'

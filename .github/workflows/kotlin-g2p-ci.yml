@@ -25,6 +25,8 @@ on:
       - 'src/rust/piper-plus-g2p/data/pinyin_phrases.json'
       - 'tools/compare_g2p_golden.py'
       - 'tools/generate_g2p_golden.py'
+      - '.github/actions/android-ndk/**'
+      - '.github/actions/ort-cache/**'
       - '.github/workflows/kotlin-g2p-ci.yml'
   push:
     branches: [dev]
@@ -50,6 +52,8 @@ on:
       - 'src/rust/piper-plus-g2p/data/pinyin_phrases.json'
       - 'tools/compare_g2p_golden.py'
       - 'tools/generate_g2p_golden.py'
+      - '.github/actions/android-ndk/**'
+      - '.github/actions/ort-cache/**'
       - '.github/workflows/kotlin-g2p-ci.yml'
   workflow_dispatch:
 
@@ -63,7 +67,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 env:
-  ANDROID_NDK_VERSION: "26.1.10909125"
+  ANDROID_NDK_VERSION: "27.3.13750724"
   ANDROID_API_LEVEL: "24"
   # ORT 1.20.0 is the first Android Maven Central release shipping 16-KB-page-
   # aligned libonnxruntime.so (verified: PT_LOAD p_align = 0x4000). Required for
@@ -74,9 +78,10 @@ env:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # Build libpiper_plus.so for the 3 ABIs the AAR ships.
-  # Mirrors android-build.yml; we keep this in a separate workflow so the AAR
-  # build can pin an exact set of artifacts independently.
+  # Build libpiper_plus.so for the 3 ABIs the AAR ships, once per run. Every
+  # Gradle job below and package-android download these artifacts instead of
+  # building again (android-build.yml, which built the same three .so files
+  # on every dev push, is folded into package-android).
   # ---------------------------------------------------------------------------
   build-native:
     permissions:
@@ -98,16 +103,14 @@ jobs:
         uses: actions/setup-java@v5.7.0
         with: { distribution: temurin, java-version: 17 }
 
-      - name: Setup Android NDK
-        uses: android-actions/setup-android@v4.0.4
-        with: { cmdline-tools-version: 11076708, packages: platform-tools }
+      # Preinstalled on ubuntu-24.04: no download (installs that exact
+      # version with sdkmanager if the image drops it).
+      - name: Android NDK
+        uses: ./.github/actions/android-ndk
+        with:
+          version: ${{ env.ANDROID_NDK_VERSION }}
 
-      - name: Install NDK
-        run: |
-          sdkmanager "ndk;${{ env.ANDROID_NDK_VERSION }}"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.ANDROID_NDK_VERSION }}" >> "$GITHUB_ENV"
-
-      # Shared with android-build / release-kotlin-g2p and saved by
+      # Shared with release-kotlin-g2p and saved by
       # cache-warm.yml on dev: a paths-filtered dev push alone left it
       # unsaved for weeks (Issue #1099). Downloads through
       # download_ort_android.sh (backoff + pinned fallback) on a miss.
@@ -186,14 +189,15 @@ jobs:
 
       # AGP runs externalNativeBuild during configure/assemble even when
       # prebuilt jniLibs are already staged. That requires the NDK to be
-      # installed at the path declared by `android.ndkVersion`.
-      - name: Setup Android SDK + NDK
-        uses: android-actions/setup-android@v4.0.4
-        with: { cmdline-tools-version: 11076708, packages: platform-tools }
-      - name: Install NDK
-        run: |
-          sdkmanager "ndk;${{ env.ANDROID_NDK_VERSION }}"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.ANDROID_NDK_VERSION }}" >> "$GITHUB_ENV"
+      # installed at the path declared by `android.ndkVersion`, which the
+      # image already has. The image's SDK (platforms, build-tools,
+      # platform-tools, accepted licenses) is enough for Gradle, so these
+      # jobs skip android-actions/setup-android; only the emulator job keeps
+      # it for the system image licenses.
+      - name: Android NDK
+        uses: ./.github/actions/android-ndk
+        with:
+          version: ${{ env.ANDROID_NDK_VERSION }}
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6.5.0
@@ -247,13 +251,10 @@ jobs:
                "android/piper-plus-g2p/src/main/jniLibs/${abi}/"
           done
 
-      - name: Setup Android SDK + NDK
-        uses: android-actions/setup-android@v4.0.4
-        with: { cmdline-tools-version: 11076708, packages: platform-tools }
-      - name: Install NDK
-        run: |
-          sdkmanager "ndk;${{ env.ANDROID_NDK_VERSION }}"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.ANDROID_NDK_VERSION }}" >> "$GITHUB_ENV"
+      - name: Android NDK
+        uses: ./.github/actions/android-ndk
+        with:
+          version: ${{ env.ANDROID_NDK_VERSION }}
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6.5.0
@@ -381,13 +382,15 @@ jobs:
                "android/piper-plus-g2p/src/main/jniLibs/${abi}/"
           done
 
-      - name: Setup Android SDK + NDK
+      # Kept here only: the managed device downloads the emulator and the
+      # system image, and this accepts every SDK license first.
+      - name: Setup Android SDK
         uses: android-actions/setup-android@v4.0.4
         with: { cmdline-tools-version: 11076708, packages: platform-tools }
-      - name: Install NDK
-        run: |
-          sdkmanager "ndk;${{ env.ANDROID_NDK_VERSION }}"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.ANDROID_NDK_VERSION }}" >> "$GITHUB_ENV"
+      - name: Android NDK
+        uses: ./.github/actions/android-ndk
+        with:
+          version: ${{ env.ANDROID_NDK_VERSION }}
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6.5.0
@@ -699,13 +702,10 @@ jobs:
         uses: actions/setup-java@v5.7.0
         with: { distribution: temurin, java-version: 17 }
 
-      - name: Setup Android SDK + NDK
-        uses: android-actions/setup-android@v4.0.4
-        with: { cmdline-tools-version: 11076708, packages: platform-tools }
-      - name: Install NDK
-        run: |
-          sdkmanager "ndk;${{ env.ANDROID_NDK_VERSION }}"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ env.ANDROID_NDK_VERSION }}" >> "$GITHUB_ENV"
+      - name: Android NDK
+        uses: ./.github/actions/android-ndk
+        with:
+          version: ${{ env.ANDROID_NDK_VERSION }}
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6.5.0
@@ -741,4 +741,44 @@ jobs:
         with:
           name: piper-plus-g2p-sample-debug
           path: examples/android-g2p-sample/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # jniLibs ZIP of the 3 ABIs (was android-build.yml's package-android). It
+  # repackages build-native's artifacts instead of building them a second
+  # time, and runs on the dev push and dispatch only, as android-build did;
+  # dev-failure-notifier files an issue when this workflow fails on dev.
+  # ---------------------------------------------------------------------------
+  package-android:
+    name: Package Android (all ABIs)
+    needs: build-native
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download native libs
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: piper-plus-g2p-native-*
+          path: native/
+
+      - name: Reorganize for jniLibs layout
+        run: |
+          set -euo pipefail
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            src="native/piper-plus-g2p-native-${abi}"
+            if [ ! -f "${src}/libpiper_plus.so" ] || [ ! -f "${src}/libonnxruntime.so" ]; then
+              echo "::error::${abi}: libpiper_plus.so or libonnxruntime.so is missing"
+              exit 1
+            fi
+            mkdir -p "release/piper-plus-android/${abi}"
+            cp "${src}"/*.so "release/piper-plus-android/${abi}/"
+          done
+          find release -type f | sort
+
+      - name: Upload combined artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: piper-plus-android
+          path: release/piper-plus-android/
           if-no-files-found: error

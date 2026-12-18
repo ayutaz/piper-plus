@@ -1,9 +1,9 @@
 name: Cache Warm
 
 # Saves the version-pinned downloads that pull-request-only workflows restore
-# (Issue #1099). Actions caches are saved on dev only, and Android Build,
-# C++ ABI Check, release-kotlin-g2p and the build-piper callers never run on
-# dev, so their own dev-only saves never run. Without a dev entry every PR
+# (Issue #1099). Actions caches are saved on dev only, and C++ ABI Check,
+# release-kotlin-g2p and the build-piper callers never run on dev, so their
+# own dev-only saves never run. Without a dev entry every PR
 # downloads ONNX Runtime again, and Maven Central answers bursts with HTTP 429
 # (run 49970286146: six 429s, then exit 22).
 #
@@ -25,7 +25,6 @@ on:
       - '.github/actions/ort-cache/**'
       - 'scripts/download_ort_android.sh'
       - 'scripts/install_onnxruntime_nuget.sh'
-      - '.github/workflows/android-build.yml'
       - '.github/workflows/build-piper.yml'
       - '.github/workflows/_build-test-cpp.yml'
       - '.github/workflows/cpp-abi-check.yml'
@@ -43,7 +42,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Keep in step with android-build.yml / kotlin-g2p-ci.yml /
+  # Keep in step with kotlin-g2p-ci.yml /
   # release-kotlin-g2p.yml (ONNXRUNTIME_VERSION) and the literal versions in
   # build-piper.yml / _build-test-cpp.yml / cpp-abi-check.yml.
   ONNXRUNTIME_VERSION: "1.20.0"

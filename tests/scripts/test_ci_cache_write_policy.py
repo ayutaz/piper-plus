@@ -810,7 +810,7 @@ def test_restores_outside_dev_have_a_dev_provider():
         if _excepted(rel, role, entry):
             continue
         offenders.append(f"{rel}:{job_id}: {role} {entry} ({os_family})")
-    # android-build / cpp-abi-check / build-piper / release-* restore only.
+    # cpp-abi-check / build-piper / release-* restore only.
     assert checked >= 5
     assert not offenders, (
         "These workflows never run on dev, so a dev-only save in them never "

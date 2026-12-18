@@ -148,6 +148,32 @@ Gradle は 429 のときに次の repository を試さず、plugin では
 中身は Maven Central と同じです。mirror に無いものは 404 になり、従来の repository へ進みます。
 CI だけの設定で、`android/settings.gradle.kts` は変えません。
 
+## Android NDK はキャッシュしない
+
+Android の build (kotlin-g2p-ci、release-kotlin-g2p、bundle-size-gate、release-shared-lib の
+build-android) は、`./.github/actions/android-ndk` で NDK を用意します。版は
+`27.3.13750724` (r27d) の 1 つで、`android/*/build.gradle.kts` の `ndkVersion` と同じです。
+`tests/scripts/test_android_ndk_pin.py` が、版のずれと、この action を通らない NDK の取得
+(`nttld/setup-ndk`、job の中の `sdkmanager "ndk;..."`) を落とします。
+
+- ubuntu-24.04 の image には、この版が `$ANDROID_HOME/ndk/27.3.13750724` に入っています
+  (image 20261129: 27.3.13750724 が既定、ほかに 29.0 と 30.0)。action はその場所を
+  `ANDROID_NDK_HOME` に入れるだけで、ダウンロードしません。
+- image から消えたときは、同じ版を image の `sdkmanager` で入れます (license は image で
+  承認済み)。別の版に切り替えることはしません。`$ANDROID_NDK_LATEST_HOME` は image の
+  更新で版が変わるので、使いません。
+- Actions のキャッシュには入れません。2026-12-17 の run 50118060185 では、
+  `sdkmanager "ndk;26.1.10909125"` が 1 回 12〜32 秒 (ダウンロード約 2 秒、展開約 10 秒) でした。
+  展開後に約 2 GB ある NDK を復元しても速くならず、10 GB の枠の大きな部分を使います。
+
+以前は、Android の job ごとに `android-actions/setup-android` (license の承認で約 10 秒) と
+NDK 26.1 のダウンロードをしていました。さらに Gradle の job は、`ndkVersion` の無い
+`:piper-plus` module のために AGP の既定の NDK 27.0.12077973 も取っていました (約 22 秒)。
+setup-android は、emulator の system image を取る L3 (instrumented-tests) の job にだけ残します。
+android-build.yml は、kotlin-g2p-ci の build-native と同じ 3 ABI の `.so` を dev の push で
+もう一度 build していたので、削除しました。jniLibs の ZIP (`piper-plus-android`) は、
+kotlin-g2p-ci の `package-android` が build-native の artifact から作ります。
+
 ## cargo のツールはビルド済みを入れる
 
 CI で使う cargo のツールは、`cargo install` でソースから build せず、ビルド済みの

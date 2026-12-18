@@ -54,14 +54,14 @@ TARGET="$2"       # 例 1.21.0
 # 1. cmake/OnnxRuntime.cmake (canonical) + cmake/find_onnxruntime_windows.cmake
 rg "set\(ONNXRUNTIME_VERSION" cmake/
 
-# 2. .github/workflows/ の exact-match 対象 9 本
+# 2. .github/workflows/ の exact-match 対象 8 本
 #    env 変数 `ONNXRUNTIME_VERSION:` を持つもの:
-#      release-shared-lib / android-build / release-kotlin-g2p / kotlin-g2p-ci / bundle-size-gate
+#      release-shared-lib / release-kotlin-g2p / kotlin-g2p-ci / bundle-size-gate
 #    NuGet 形式 (install_onnxruntime_nuget.sh X.Y.Z / microsoft.ml.onnxruntime[./]X.Y.Z /
 #    ORT_VERSION=) や cache key に version を直書きしているもの:
 #      build-piper / _build-test-cpp / cpp-abi-check / multi-runtime-rtf (C++ step のみ。Go セルは対象外)
 #    新しい version の NuGet SHA-512 は scripts/install_onnxruntime_nuget.sh に足す。
-rg -F "$CURRENT" .github/workflows/{release-shared-lib,android-build,release-kotlin-g2p,kotlin-g2p-ci,bundle-size-gate,build-piper,_build-test-cpp,cpp-abi-check,multi-runtime-rtf}.yml
+rg -F "$CURRENT" .github/workflows/{release-shared-lib,release-kotlin-g2p,kotlin-g2p-ci,bundle-size-gate,build-piper,_build-test-cpp,cpp-abi-check,multi-runtime-rtf}.yml
 
 # 3. docker/cpp-dev/Dockerfile (ORT_VERSION=) + scripts/build_ort_armv7.sh (recovery path の NuGet)
 rg -F "$CURRENT" docker/cpp-dev/Dockerfile scripts/build_ort_armv7.sh

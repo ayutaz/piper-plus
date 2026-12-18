@@ -102,7 +102,7 @@ val g2p = PiperPlusG2p.create(
 
 | 資産 | 場所 | 状態 |
 |------|------|------|
-| 3 ABI ビルド CI | `.github/workflows/android-build.yml` | arm64-v8a / armeabi-v7a / x86_64 を NDK 26.1 + ORT 1.17.0 でビルド済 (設計時点。現行の ORT は 1.20.0、[ort-versions.md](ort-versions.md) 参照) |
+| 3 ABI ビルド CI | `.github/workflows/kotlin-g2p-ci.yml` (`build-native`。設計時点は `android-build.yml`、2026-12 に統合) | arm64-v8a / armeabi-v7a / x86_64 を NDK 26.1 + ORT 1.17.0 でビルド済 (設計時点。現行は NDK 27.3.13750724 と ORT 1.20.0、[ort-versions.md](ort-versions.md) 参照) |
 | Release artifact | `.github/workflows/release-shared-lib.yml:496-579` | **arm64-v8a 単体のみ配布** (拡張余地あり) |
 | ZH-EN loanword embedding | `cmake/PiperCommon.cmake:103-132` | `PIPER_PLUS_EMBEDDED_LOANWORD` flag で iOS/Android に C-array 埋め込み |
 | Android stub | `src/cpp/openjtalk_ios_stub.c` | iOS 専用、Android 用は不要 (Linux と同じビルド) |
@@ -462,7 +462,7 @@ GitHub Actions の Ubuntu runner は KVM をサポートするため、ヘッド
 
 | 既存 CI | 拡張内容 |
 |---------|---------|
-| `.github/workflows/android-build.yml` | Gradle Managed Devices テストジョブを追加 (現状は `.so` ビルドのみ) |
+| `.github/workflows/kotlin-g2p-ci.yml` | Gradle Managed Devices テストジョブを追加 (設計時点の `android-build.yml` は `.so` ビルドのみ) |
 | `.github/workflows/release-shared-lib.yml` | Android `armeabi-v7a` / `x86_64` artifact も release 配布に追加 (現状 arm64-v8a のみ) |
 | Sync Gates の loanword step (`scripts/check_loanword_consistency.py`) | Kotlin AAR は C API 経由で既存 mirror を参照、新規 mirror 追加なし |
 
@@ -491,7 +491,7 @@ GitHub Actions の Ubuntu runner は KVM をサポートするため、ヘッド
 - [docs/spec/pua-contract.toml](../spec/pua-contract.toml) — PUA codepoint 仕様
 - [android/README.md](../../android/README.md) — 既存 TTS フル AAR 草案
 - [src/cpp/piper_plus.h](../../src/cpp/piper_plus.h) — C API ヘッダ
-- [.github/workflows/android-build.yml](../../.github/workflows/android-build.yml) — Android NDK ビルド CI
+- [.github/workflows/kotlin-g2p-ci.yml](../../.github/workflows/kotlin-g2p-ci.yml) — Android NDK ビルド CI (`build-native`)
 - [Issue #388](https://github.com/ayutaz/piper-plus/issues/388) — 親 Issue
 
 ---

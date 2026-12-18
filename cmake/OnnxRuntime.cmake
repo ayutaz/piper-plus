@@ -28,7 +28,7 @@ elseif(NOT DEFINED ONNXRUNTIME_DIR)
   # System32, not 1.17.0 itself. Fixed by staging the bundled DLL next to
   # test executables (commit 734aa5c6) and by upgrading the pipeline ORT
   # to 1.20.0 across cmake + the iOS/Android release workflows
-  # (`release-shared-lib.yml`, `android-build.yml`, `release-kotlin-g2p.yml`,
+  # (`release-shared-lib.yml`, `kotlin-g2p-ci.yml`, `release-kotlin-g2p.yml`,
   # `build-piper.yml`, `_build-test-cpp.yml`) so all artefacts ship the
   # same runtime version. Updating this constant is the canonical change;
   # the CI gate fails if any of the above drift away from it.

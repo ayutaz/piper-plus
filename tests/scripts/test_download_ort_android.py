@@ -329,7 +329,6 @@ def test_kotlin_ci_passes_token_on_dev_push():
     # Android downloads go through ./.github/actions/ort-cache, which passes
     # the token on PRs and dev pushes so the pinned fallback can be used.
     assert _uses_ort_cache_for_android("kotlin-g2p-ci.yml")
-    assert _uses_ort_cache_for_android("android-build.yml")
     expr = _ort_cache_token_expression()
     assert "github.event_name == 'pull_request'" in expr
     assert "github.event_name == 'push'" in expr

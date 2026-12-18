@@ -28,6 +28,7 @@ on:
       - 'android/**'
       - 'scripts/check_bundle_size.py'
       - 'scripts/download_ort_android.sh'
+      - '.github/actions/android-ndk/**'
       - 'tests/fixtures/bundle-size-baseline.json'
       - '.github/workflows/bundle-size-gate.yml'
   workflow_dispatch:
@@ -44,6 +45,9 @@ env:
   # docs/reference/ort-versions.md — the prebuilt libpiper_plus.so depends on
   # the same ORT major/minor that the runtime AAR will eventually ship with.
   ONNXRUNTIME_VERSION: "1.20.0"
+  # One pin for every Android workflow and android/*/build.gradle.kts
+  # (tests/scripts/test_android_ndk_pin.py).
+  ANDROID_NDK_VERSION: "27.3.13750724"
 
 jobs:
   download-ort-android:
@@ -73,9 +77,9 @@ jobs:
   # `android/piper-plus-g2p/src/main/jniLibs/<ABI>/`. Without this job, the
   # gradle step below fails with "ninja: error: ... libpiper_plus.so missing"
   # and the maven::piper-plus-g2p-android baseline is forever SKIP. We mirror
-  # release-shared-lib.yml's build-android job (3-ABI matrix, NDK r26c, 16 KB
-  # page-size alignment for 64-bit ABIs) so the AAR produced here matches the
-  # one Maven Central will ship.
+  # release-shared-lib.yml's build-android job (3-ABI matrix, the pinned NDK,
+  # 16 KB page-size alignment for 64-bit ABIs) so the AAR produced here
+  # matches the one Maven Central will ship.
   build-android-shared-libs:
     name: Build libpiper_plus.so (${{ matrix.abi }})
     needs: download-ort-android
@@ -91,11 +95,14 @@ jobs:
         with:
           submodules: true
 
-      - name: Setup Android NDK
-        uses: nttld/setup-ndk@v1.6.0
+      # Preinstalled on ubuntu-24.04: no download (installs that exact
+      # version with sdkmanager if the image drops it). Same pin as
+      # kotlin-g2p-ci.yml / release-kotlin-g2p.yml and android/*/build.gradle.kts.
+      - name: Android NDK
+        uses: ./.github/actions/android-ndk
         id: setup-ndk
         with:
-          ndk-version: r26c
+          version: ${{ env.ANDROID_NDK_VERSION }}
 
       - name: Download ONNX Runtime Android
         uses: actions/download-artifact@v8.0.2
@@ -278,6 +285,12 @@ jobs:
             cp "${SRC}" "${DST_DIR}/libpiper_plus.so"
             echo "staged ${DST_DIR}/libpiper_plus.so ($(stat -c%s "${DST_DIR}/libpiper_plus.so") bytes)"
           done
+
+      # AGP needs the NDK pinned by ndkVersion for externalNativeBuild.
+      - name: Android NDK
+        uses: ./.github/actions/android-ndk
+        with:
+          version: ${{ env.ANDROID_NDK_VERSION }}
 
       - name: Resolve Gradle dependencies (bundle)
         uses: ./.github/actions/gradle-resolve

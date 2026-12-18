@@ -17,7 +17,6 @@ Issue #383 follow-up で ORT 1.17.0 → 1.20.0 に上げた際、6 ファイル 
 
     * ``cmake/find_onnxruntime_windows.cmake`` (Windows pre-built)
     * ``.github/workflows/release-shared-lib.yml`` (iOS xcframework + Android release)
-    * ``.github/workflows/android-build.yml`` (Android build on a push to dev)
     * ``.github/workflows/release-kotlin-g2p.yml`` (Kotlin G2P AAR release)
     * ``.github/workflows/kotlin-g2p-ci.yml`` (Kotlin G2P PR CI)
     * ``.github/workflows/build-piper.yml`` (Linux/macOS source build)
@@ -103,7 +102,6 @@ CMAKE_FILE = Path("cmake/OnnxRuntime.cmake")
 TARGETS: list[Path] = [
     Path("cmake/find_onnxruntime_windows.cmake"),
     Path(".github/workflows/release-shared-lib.yml"),
-    Path(".github/workflows/android-build.yml"),
     Path(".github/workflows/release-kotlin-g2p.yml"),
     Path(".github/workflows/kotlin-g2p-ci.yml"),
     Path(".github/workflows/build-piper.yml"),
