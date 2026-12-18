@@ -64,12 +64,6 @@ ALLOW_ZERO_ALTERNATIVE: dict[str, dict[str, str]] = {
             "openjtalk-web is the tracked npm lockfile"
         ),
     },
-    "lockfile-consistency": {
-        r"^android/(piper-plus|piper-plus-g2p)/gradle\.lockfile$": (
-            "Android gradle.lockfile is soft-required until the first pinned "
-            "Android build"
-        ),
-    },
     "benchmark-json-sanity": {
         r"^docs/spec/.*-baseline\.json$": (
             "benchmark baseline inputs live under tests/fixtures; docs/spec "
