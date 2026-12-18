@@ -564,7 +564,7 @@ repos:
         name: PR へのコメント投稿はフォーク PR で飛ばし、 本文を job summary にも出すか
         entry: uv run --no-sync python scripts/check_fork_pr_comment_guard.py
         language: system
-        files: ^(\.github/workflows/.*\.ya?ml|scripts/check_fork_pr_comment_guard\.py)$
+        files: ^(\.github/(workflows|actions)/.*\.ya?ml|scripts/check_fork_pr_comment_guard\.py)$
         pass_filenames: false
 
       # M2 T-008: docs/spec/test-flake-retry-contract.toml gate。
