@@ -45,6 +45,10 @@ on:
       - 'VERSION'
       - 'src/python_run/requirements_webui.txt'
       - 'src/python_run/overrides_webui.txt'
+      # The python-inference images copy the runtime's sentence splitter and
+      # their API test reads the splitter contract fixture (#1078).
+      - 'src/python_run/piper_plus/text_splitter.py'
+      - 'tests/fixtures/text_splitter/contract.json'
       # Copied by the cpp-inference Dockerfiles and Dockerfile.test, or read
       # by their tests. A push that changes only these rebuilds cpp-inference
       # alone (see `changes`).
@@ -95,6 +99,10 @@ on:
       - 'VERSION'
       - 'src/python_run/requirements_webui.txt'
       - 'src/python_run/overrides_webui.txt'
+      # The python-inference images copy the runtime's sentence splitter and
+      # their API test reads the splitter contract fixture (#1078).
+      - 'src/python_run/piper_plus/text_splitter.py'
+      - 'tests/fixtures/text_splitter/contract.json'
       # Copied by the cpp-inference Dockerfiles and Dockerfile.test, or read
       # by their tests; they start the cpp-inference jobs only (`changes`).
       - 'src/cpp/**'
@@ -193,6 +201,8 @@ jobs:
               - 'pyproject.toml'
               - 'src/python_run/requirements_webui.txt'
               - 'src/python_run/overrides_webui.txt'
+              - 'src/python_run/piper_plus/text_splitter.py'
+              - 'tests/fixtures/text_splitter/contract.json'
             cpp: &cpp
               - *shared
               - 'docker/cpp-dev/**'
@@ -318,6 +328,7 @@ jobs:
           # throwaway container.
           docker run --rm -u root \
             -v ${{ github.workspace }}/docker/python-inference/test_openai_api.py:/app/test_openai_api.py \
+            -v ${{ github.workspace }}/tests/fixtures/text_splitter/contract.json:/app/text_splitter_contract.json:ro \
             -e PYTHONUNBUFFERED=1 \
             piper-python-inference:test \
             bash -c "uv pip install --system --no-cache pytest httpx && python -m pytest /app/test_openai_api.py -v --tb=short"

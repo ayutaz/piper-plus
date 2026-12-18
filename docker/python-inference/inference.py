@@ -42,9 +42,18 @@ import soundfile as sf
 
 from piper_plus_g2p.encode.pua import FIXED_PUA_MAPPING
 from piper_plus_g2p.registry import get_phonemizer
+from piper_plus_g2p.ssml import SSMLParser
 from piper_train.model_manager import print_model_notice
 from piper_train.ort_utils import create_session_with_cache, warmup_onnx_session
 
+
+# The image installs piper_train + piper_plus_g2p but not the piper_plus
+# runtime, so the Dockerfiles copy ``piper_plus/text_splitter.py`` (it has no
+# dependencies) next to this file. Outside the image the package is imported.
+try:
+    from piper_plus.text_splitter import split_sentences
+except ImportError:
+    from piper_plus_text_splitter import split_sentences
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -56,55 +65,20 @@ def _sanitize_for_log(value: str) -> str:
     return value.replace("\r", "").replace("\n", " ")
 
 
-# Sentence terminators / closers mirror
-# ``src/python_run/piper_plus/text_splitter.py`` and the spec at
-# ``docs/spec/text-splitter-contract.toml``. Kept inline here because the
-# docker image installs ``piper_train`` + ``piper_plus_g2p`` only — not the
-# ``piper_plus`` runtime package — so we can't import ``piper_plus.text_splitter``.
-_SENTENCE_TERMINATORS: frozenset[str] = frozenset(
-    {".", "!", "?", "。", "！", "？", "．"}
-)
-_CLOSING_PUNCTUATION: frozenset[str] = frozenset(
-    {")", "]", "}", '"', "'", "」", "』", "）", "］", "】", "｣", "”", "’", "»"}
-)
-
-
 def _split_sentences(text: str) -> list[str]:
-    """Sentence-level split for streaming synthesis.
+    """Sentence-level split for streaming synthesis, the same as ``PiperVoice``.
 
-    Mirrors ``piper_plus.text_splitter.split_sentences``. SSML (``<speak>...``) is
-    treated as a single unit — the SSML parser is invoked downstream by the
-    phonemizer and must not be torn across chunk boundaries.
+    Plain text goes through ``piper_plus.text_splitter.split_sentences`` (no
+    copy here: issue #1078), so "3.14", "３．５" and "e.g." stay inside one
+    sentence and are read the same as in ``PiperVoice``. SSML is one unit: the
+    phonemizer parses it downstream and it must not be torn across chunks.
+    The same SSML check as ``PiperVoice`` (``<speak`` followed by whitespace
+    or ``>``) also catches ``<speak\n>``.
     """
-    if not text:
-        return []
-    stripped = text.lstrip()
-    if stripped.startswith(("<speak>", "<speak ")):
-        return [text.strip()]
-
-    sentences: list[str] = []
-    current: list[str] = []
-    chars = list(text)
-    n = len(chars)
-    i = 0
-    while i < n:
-        ch = chars[i]
-        current.append(ch)
-        i += 1
-        if ch in _SENTENCE_TERMINATORS:
-            while i < n and chars[i] in _CLOSING_PUNCTUATION:
-                current.append(chars[i])
-                i += 1
-            trimmed = "".join(current).strip()
-            if trimmed:
-                sentences.append(trimmed)
-            current.clear()
-            while i < n and chars[i].isspace():
-                i += 1
-    trimmed = "".join(current).strip()
-    if trimmed:
-        sentences.append(trimmed)
-    return sentences
+    if SSMLParser.is_ssml(text):
+        stripped = text.strip()
+        return [stripped] if stripped else []
+    return split_sentences(text)
 
 
 # Streaming WAV constants (mirrors piper_plus.http_server).

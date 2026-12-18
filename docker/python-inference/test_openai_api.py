@@ -6,6 +6,7 @@ Uses FastAPI TestClient with a mocked PiperInferenceEngine
 so no ONNX model is required.
 """
 
+import json
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -355,6 +356,74 @@ class TestOpenAISpeechStreaming:
             json={"input": "test", "stream": True, "response_format": "mp3"},
         )
         assert resp.status_code == 400
+
+
+# ---- Sentence splitting (issue #1078) ----
+#
+# Streaming synthesizes one sentence at a time, so the splitter decides how
+# numbers and abbreviations are read: "3." and "14." are read differently
+# from "3.14". The server must split exactly like ``PiperVoice``
+# (``piper_plus.text_splitter``), pinned by the shared contract fixture.
+# docker-build.yml mounts the fixture next to this file inside the image.
+
+
+def _find_text_splitter_fixture() -> Path:
+    here = Path(__file__).resolve().parent
+    mounted = here / "text_splitter_contract.json"
+    if mounted.exists():
+        return mounted
+    for parent in here.parents:
+        candidate = parent / "tests" / "fixtures" / "text_splitter" / "contract.json"
+        if candidate.exists():
+            return candidate
+    raise FileNotFoundError(
+        "tests/fixtures/text_splitter/contract.json not found; inside the "
+        "image docker-build.yml mounts it as text_splitter_contract.json"
+    )
+
+
+_SPLIT_CASES = json.loads(
+    _find_text_splitter_fixture().read_text(encoding="utf-8")
+)["split_cases"]
+
+
+class TestSentenceSplitting:
+    @pytest.mark.parametrize(
+        "case", _SPLIT_CASES, ids=[c["input"] for c in _SPLIT_CASES]
+    )
+    def test_matches_contract_split_cases(self, case):
+        import inference as inference_mod
+
+        assert inference_mod._split_sentences(case["input"]) == case["expected"]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "<speak>One. Two.</speak>",
+            "  <speak version='1.1'>One. Two.</speak>",
+            "<speak\n>One. Two.</speak>",
+        ],
+    )
+    def test_ssml_is_one_unit(self, text):
+        import inference as inference_mod
+
+        assert inference_mod._split_sentences(text) == [text.strip()]
+
+    def test_stream_synthesizes_a_decimal_as_one_sentence(self, monkeypatch):
+        import inference as inference_mod
+
+        engine = inference_mod.PiperInferenceEngine.__new__(
+            inference_mod.PiperInferenceEngine
+        )
+        spoken: list[str] = []
+
+        def _synth(sentence, **_kwargs):
+            spoken.append(sentence)
+            return np.zeros(4, dtype=np.int16)
+
+        monkeypatch.setattr(engine, "synthesize", _synth)
+        list(engine.synthesize_stream_pcm("Pi is 3.14. Next."))
+        assert spoken == ["Pi is 3.14.", "Next."]
 
 
 # ---- /v1/models ----

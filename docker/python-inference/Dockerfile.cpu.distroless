@@ -235,6 +235,8 @@ ENV GRADIO_SERVER_PORT=7860
 
 # Inference + WebUI scripts.
 COPY docker/python-inference/inference.py /app/inference.py
+# inference.py imports the sentence splitter that PiperVoice uses (#1078).
+COPY src/python_run/piper_plus/text_splitter.py /app/piper_plus_text_splitter.py
 COPY docker/python-inference/test.py /app/test.py
 COPY docker/webui/app.py /app/webui.py
 
