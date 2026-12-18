@@ -48,6 +48,10 @@ on:
       - 'scripts/audio_parity.py'
       - 'scripts/install_onnxruntime_nuget.sh'
       - '.github/workflows/runtime-parity-deep.yml'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/npm-cache/**'
+      - '.github/actions/ort-cache/**'
+      - 'scripts/download_ort_android.sh'
   # A push runs on the same paths as a pull request: the push to dev runs
   # what pull requests leave out, for the same changes
   # (docs/ci/pr-vs-dev-matrix.md, docs/ci/dev-push-triggers.md).
@@ -77,6 +81,10 @@ on:
       - 'scripts/audio_parity.py'
       - 'scripts/install_onnxruntime_nuget.sh'
       - '.github/workflows/runtime-parity-deep.yml'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/npm-cache/**'
+      - '.github/actions/ort-cache/**'
+      - 'scripts/download_ort_android.sh'
   workflow_dispatch:
 
 # A run on dev is not cancelled by the next push: caches are saved on dev only,

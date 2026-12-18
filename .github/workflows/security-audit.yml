@@ -35,6 +35,8 @@ on:
       - "huggingface-space/requirements.txt"
       - "scripts/ci_adaptive_disk_cleanup.py"
       - ".github/workflows/security-audit.yml"
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - ".github/actions/go-cache/**"
   # A push audits every ecosystem, but only when a dependency file changed
   # (the same paths as a pull request): an unchanged lockfile gives the same
   # result. New advisories against unchanged dependencies come from the
@@ -70,6 +72,8 @@ on:
       - "huggingface-space/requirements.txt"
       - "scripts/ci_adaptive_disk_cleanup.py"
       - ".github/workflows/security-audit.yml"
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - ".github/actions/go-cache/**"
   schedule:
     # 毎日 03:00 UTC (= 12:00 JST)。 push は依存ファイルが変わったときだけ
     # なので、 変わっていない依存に出た新しい advisory はこの schedule で拾う。
@@ -145,6 +149,8 @@ jobs:
               - *shared
               - 'src/go/go.mod'
               - 'src/go/go.sum'
+              # Called by the govulncheck job (#1113).
+              - '.github/actions/go-cache/**'
             nuget:
               - *shared
               - 'src/csharp/**/*.csproj'

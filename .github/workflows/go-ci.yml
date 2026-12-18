@@ -47,6 +47,11 @@ on:
       - 'test/model_resolution_vectors.json'
       - '.github/actions/fetch-campplus/**'
       - '.github/workflows/go-ci.yml'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/go-cache/**'
+      - '.github/actions/ort-cache/**'
+      - 'scripts/download_ort_android.sh'
+      - 'scripts/install_onnxruntime_nuget.sh'
       # Skipped-test gate.
       - 'scripts/check_test_skips.py'
       - 'docs/spec/test-skip-allowlist.toml'
@@ -97,6 +102,11 @@ on:
       - 'scripts/check_test_skips.py'
       - 'docs/spec/test-skip-allowlist.toml'
       - '.github/actions/check-test-skips/**'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/go-cache/**'
+      - '.github/actions/ort-cache/**'
+      - 'scripts/download_ort_android.sh'
+      - 'scripts/install_onnxruntime_nuget.sh'
   workflow_call:
 
 concurrency:

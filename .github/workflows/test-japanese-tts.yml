@@ -29,6 +29,12 @@ on:
       - 'scripts/test_japanese_tts.py'
       - 'scripts/organize_audio_artifacts.py'
       - 'scripts/generate_job_summary.py'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/tts-e2e-japanese/**'
+      - 'scripts/prefetch_cmake_deps.py'
+      - 'scripts/download_ort_android.sh'
+      - 'scripts/install_onnxruntime_nuget.sh'
+      - 'tools/build-openjtalk-dict-archive.sh'
   # A pull request runs when a C++ build input changes; a push to dev runs on
   # any `src/**` / `test/**` change, as pull requests did before
   # (docs/ci/pr-vs-dev-matrix.md).
@@ -48,6 +54,12 @@ on:
       - 'scripts/test_japanese_tts.py'
       - 'scripts/organize_audio_artifacts.py'
       - 'scripts/generate_job_summary.py'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/tts-e2e-japanese/**'
+      - 'scripts/prefetch_cmake_deps.py'
+      - 'scripts/download_ort_android.sh'
+      - 'scripts/install_onnxruntime_nuget.sh'
+      - 'tools/build-openjtalk-dict-archive.sh'
   workflow_dispatch:
   workflow_call:
 

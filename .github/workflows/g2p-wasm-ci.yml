@@ -26,6 +26,11 @@ on:
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
       - '.github/workflows/g2p-wasm-ci.yml'
+      # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
+      - 'tests/fixtures/g2p/encode_training_layout.json'
+      - 'tests/fixtures/g2p/swedish_lid_matrix.json'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/npm-cache/**'
     tags:
       - 'wasm-g2p-v*'
   # GitHub creates no tag push event when one push carries more than three
@@ -61,6 +66,11 @@ on:
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
       - '.github/workflows/g2p-wasm-ci.yml'
+      # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
+      - 'tests/fixtures/g2p/encode_training_layout.json'
+      - 'tests/fixtures/g2p/swedish_lid_matrix.json'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/npm-cache/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.head_ref || github.ref }}
