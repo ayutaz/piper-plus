@@ -174,9 +174,9 @@ def write_baseline(refs: set[str], baseline: Path | None = None) -> None:
 
 def _display(path: Path, root: Path) -> str:
     try:
-        return str(path.relative_to(root))
+        return path.relative_to(root).as_posix()
     except ValueError:
-        return str(path)
+        return path.as_posix()
 
 
 def _locations(locs: list[str]) -> str:

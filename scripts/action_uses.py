@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Shared ``uses:`` discovery for the GitHub Actions gates.
 
 ``check_action_pins.py`` (pin shape, one ref per action) and
