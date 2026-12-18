@@ -19,6 +19,7 @@ canonical fixture。 G2P をバイパスして phoneme IDs を直接渡すので
 | `speaker_id` | `int?` | optional。 single-speaker model では省略 |
 | `language_id` | `int?` | optional。 multilingual model では必須 (ja=0, en=1, zh=2, es=3, fr=4, pt=5) |
 | `output_file` | `string?` | optional。 runtime が出力 WAV path を line ごとに上書きしたい場合 |
+| `prosody_features` | `list?` | optional。 `phoneme_ids` と同じ数の要素。 各要素は `{"a1","a2","a3"}`・`[a1, a2, a3]`・`null` (= 0) のどれでもよい (`docs/spec/inference-input-contract.toml` `[prosody_features.jsonl]`) |
 
 ## 既存 fixture: `あいうえお` (ja)
 
@@ -31,6 +32,16 @@ BOS の直後に PAD が無い、 Issue #1068 より前の Python ランタイ�
 学習側の並べ方 (`BOS, PAD, (id, PAD)..., EOS`) とは違う。 G2P を通さずに
 渡す smoke 用の入力で、 同じ列を Rust / C++ / Python などのテストが
 byte 単位で持っているため、 並べ方の変更は横断の golden (#1066) で行う。
+
+## prosody_phoneme_ids.jsonl (JSONL の prosody_features、 #1086)
+
+`phoneme_ids.jsonl` と同じ 12 ID の「あいうえお」に `prosody_features` を
+付けた 3 行。 1 行目はオブジェクト形式、 2 行目は配列形式、 3 行目は
+オブジェクト・配列・`null` を混ぜた形で、 どれも同じ (12, 3) の行列になる
+(母音の位置に `[k, k+1, 5-k]`、 ほかは 0)。 各ランタイムの CLI テストは
+`test/models/multilingual-test-medium.onnx` に noise 0 で流し、 3 行の音声が
+byte 一致し、 同じ ID を prosody なしで流した音声とは違うことを確かめる。
+パーサーのケース (エラーを含む) は `tests/fixtures/phoneme_input/jsonl_prosody_cases.json`。
 
 ## deterministic_phoneme_ids.jsonl (runtime-parity-deep の入力)
 

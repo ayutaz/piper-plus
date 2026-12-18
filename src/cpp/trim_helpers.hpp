@@ -140,6 +140,31 @@ static bool padPhonemeIds(std::vector<PhonemeId>& phonemeIds, PhonemeId padId = 
     return true;
 }
 
+// Keep a flat [a1, a2, a3] prosody buffer aligned with the ids padPhonemeIds
+// just padded: zero rows go after the BOS row (frontPad) and before the EOS row
+// (backPad), as in docs/spec/short-text-contract.toml `prosody_fill = 0` and
+// the Python / Rust / Go runtimes. Without this the buffer stays at the
+// unpadded length and buildInputTensors replaces it with zeros, so every
+// padded utterance lost its prosody (Issue #1086).
+//
+// `originalIds` is the id count before padding. A buffer of any other length
+// is left untouched (buildInputTensors zero-fills a mismatch, as before).
+static inline void padProsodyFlat(std::vector<int64_t>& prosodyFlat, std::size_t originalIds,
+                                  int frontPad, int backPad) {
+    if (frontPad <= 0 && backPad <= 0) return;
+    if (prosodyFlat.size() != originalIds * 3) return;
+    const auto front = static_cast<std::size_t>(std::max(frontPad, 0)) * 3;
+    const auto back = static_cast<std::size_t>(std::max(backPad, 0)) * 3;
+    if (originalIds < 2) {
+        // padPhonemeIds' degenerate branch appends every pad at the end.
+        prosodyFlat.insert(prosodyFlat.end(), front + back, 0);
+        return;
+    }
+    // Back first so the front insert does not move the EOS position.
+    prosodyFlat.insert(prosodyFlat.end() - 3, back, 0);
+    prosodyFlat.insert(prosodyFlat.begin() + 3, front, 0);
+}
+
 // Strategy A precise post-trim using the model's duration output.
 // Mirrors the Python reference (src/python_run/piper_plus/voice.py
 // _trim_padding_by_durations) so all runtimes produce byte-equal output for

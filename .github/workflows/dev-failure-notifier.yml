@@ -37,6 +37,7 @@ on:
       - 'G2P Python CI'
       - 'G2P Rust CI'
       - 'Publish piper-plus-g2p (Rust)'
+      - 'G2P Upstream Drift'
       - 'G2P WASM CI'
       - 'Go CI'
       - 'Kotlin G2P CI'

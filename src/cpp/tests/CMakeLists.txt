@@ -1143,6 +1143,25 @@ set_tests_properties(test_short_text_contract PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
+# JSONL prosody_features reader contract test (Issue #1086).
+# Reads tests/fixtures/phoneme_input/jsonl_prosody_cases.json and runs every
+# case through ../jsonl_prosody.hpp, the parser main.cpp uses for
+# --json-input. Header-only (json.hpp), so only gtest is linked.
+add_executable(test_jsonl_prosody_contract test_jsonl_prosody_contract.cpp)
+target_include_directories(test_jsonl_prosody_contract PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../
+)
+target_compile_definitions(test_jsonl_prosody_contract PRIVATE
+    PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+)
+target_link_libraries(test_jsonl_prosody_contract
+    gtest_main
+)
+add_test(NAME test_jsonl_prosody_contract COMMAND test_jsonl_prosody_contract)
+set_tests_properties(test_jsonl_prosody_contract PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+
 # Cross-runtime text-splitter contract test.
 # Reads tests/fixtures/text_splitter/contract.json (generated from
 # docs/spec/text-splitter-contract.toml) and asserts the production splitter

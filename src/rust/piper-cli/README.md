@@ -96,6 +96,15 @@ Use `--text` for direct text input. For example:
 {"phoneme_ids":[1,0,10,0,11,0,2],"speaker_id":0,"language_id":0,"output_file":"sample.wav"}
 ```
 
+`prosody_features` carries one A1/A2/A3 element per phoneme id. Each element
+may be an object `{"a1":-2,"a2":1,"a3":5}` (other keys are ignored), an array
+`[-2,1,5]` of exactly three integers, or `null` (the same as `[0,0,0]`); the
+forms may be mixed within one line. A missing field or `null` means no
+prosody (zeros are fed when the model has the input). The CLI rejects the
+line when the element count differs from `phoneme_ids` or an element is
+malformed; the message contains `piper-plus: prosody_features:` and a code
+from `docs/spec/inference-input-contract.toml`.
+
 Choose IDs from the model configuration. Use `--batch FILE` for one utterance per line. `--timing FORMAT`
 adds phoneme timing output when the loaded model exposes duration data.
 

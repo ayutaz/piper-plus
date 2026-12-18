@@ -355,6 +355,71 @@ codes = [
     "wrong-shape-feature-dim",
     "wrong-dtype",
     "wrong-rank",
+    "not-a-list",             # JSONL: the field is not a JSON array
+    "invalid-element",        # JSONL: an element is not an object / [a1,a2,a3] / null
+]
+
+# ---------------------------------------------------------------------------
+# prosody_features in JSONL input (--json-input / stdin JSONL), Issue #1086
+# ---------------------------------------------------------------------------
+# One JSONL line carries `phoneme_ids` and, optionally, `prosody_features`
+# with exactly one element per phoneme id. Every runtime that reads JSONL
+# (Python runtime CLI, Python infer_onnx, Rust, Go, C#, C++, WASM CLI)
+# accepts both element forms, and they may be mixed within one line:
+#
+#   object form (canonical, what infer_onnx --text writes):
+#       {"a1": -2, "a2": 1, "a3": 5}   unknown keys are ignored
+#   array form (accepted for back-compat with Go / C# / C++ before #1086):
+#       [-2, 1, 5]                     exactly 3 integers, in A1/A2/A3 order
+#   null:
+#       null                           the same as [0, 0, 0]
+#
+# A missing field or `"prosody_features": null` means "no prosody": the
+# runtime feeds zeros when the model declares the prosody_features input.
+# The field is validated when the line is parsed, before short-text padding
+# and whether or not the model declares the input; short-text padding then
+# inserts zero rows alongside the pad ids. Lines that carry `text` instead of
+# `phoneme_ids` ignore the field (the runtime derives prosody from G2P).
+#
+# Error codes (message SHOULD start with the prefix above and MUST contain
+# the code):
+#   not-a-list              the field is neither an array nor null
+#   wrong-shape-time-dim    element count != len(phoneme_ids)
+#   wrong-shape-feature-dim an array element does not have exactly 3 items
+#   invalid-element         an element is not an object / array / null, an
+#                           object lacks a1, a2 or a3, or a value is not an
+#                           integer
+#
+# Shared fixtures: every reader's tests load both files.
+#   - jsonl_cases: parser cases (valid lines with the expected (T, 3) rows,
+#     invalid lines with the expected error code).
+#   - cli_jsonl: three lines (object / array / mixed with null) that decode to
+#     the same rows, so a CLI fed the file with noise 0 must write identical
+#     audio for every line, and audio different from the same ids without
+#     prosody (checked with test/models/multilingual-test-medium.onnx).
+[prosody_features.jsonl]
+element_forms = ["object", "array", "null"]
+object_keys = ["a1", "a2", "a3"]
+array_length = 3
+null_element_value = [0, 0, 0]
+length_must_equal = "phoneme_ids"
+absent_or_null_field = "zeros-when-model-declares-input"
+jsonl_cases = "tests/fixtures/phoneme_input/jsonl_prosody_cases.json"
+cli_jsonl = "tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl"
+# Test files that load the fixtures (tests/scripts/test_jsonl_prosody_contract.py
+# checks that each one names the fixture path).
+consumers = [
+    "src/python_run/tests/test_json_input_cli.py",
+    "src/python/tests/test_infer_onnx_jsonl_prosody.py",
+    "src/rust/piper-core/src/input.rs",
+    "src/rust/piper-cli/tests/test_cli_smoke.rs",
+    "src/go/piperplus/jsonl_test.go",
+    "src/go/cmd/piper-plus/jsonl_prosody_test.go",
+    "src/go/cmd/piper-plus/jsonl_prosody_integration_test.go",
+    "src/csharp/PiperPlus.Cli.Tests/JsonlProsodyContractTests.cs",
+    "src/cpp/tests/test_jsonl_prosody_contract.cpp",
+    "tests/scripts/test_cpp_cli_jsonl_prosody.py",
+    "src/wasm/openjtalk-web/test/js/test-jsonl-prosody.js",
 ]
 
 # ===========================================================================

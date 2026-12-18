@@ -274,9 +274,9 @@ def test_text_without_inline_phonemes_goes_to_the_g2p_as_is(layout, text):
         ("a [[ b. c", ["a [[ b.", "c"]),
     ],
 )
-def test_merge_split_inline_phonemes(text, expected):
-    merged = _inline().merge_split_inline_phonemes(text, split_sentences(text))
-    assert merged == expected
+def test_split_sentences_keeps_inline_phonemes_whole(text, expected):
+    """The splitter itself never cuts a block (Issue #1016)."""
+    assert split_sentences(text) == expected
 
 
 @pytest.mark.parametrize(
@@ -342,7 +342,7 @@ class TestInlineBlockScanCost:
         inline = _inline()
         segments = inline.parse_inline_phonemes(text)
         inline.has_inline_phonemes(text)
-        inline.merge_split_inline_phonemes(text, [text[:5], text[5:]])
+        split_sentences(text)
         assert time.perf_counter() - start < 1.0
         assert segments == [inline.InlineSegment(False, text)]
 

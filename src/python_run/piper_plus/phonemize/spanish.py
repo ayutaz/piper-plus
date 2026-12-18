@@ -769,27 +769,41 @@ def _insert_stress_marker(
     return phonemes
 
 
-def _phonemize_spanish_raw(text: str) -> list[str]:
-    """Convert Spanish text to raw phoneme list (without BOS/EOS).
+_NO_PROSODY: tuple[int, int, int] = (0, 0, 0)
 
-    Returns PUA-mapped tokens.
+
+def _phonemize_spanish_core(
+    text: str, with_prosody: bool
+) -> tuple[list[str], list[tuple[int, int, int]] | None]:
+    """Convert Spanish text to raw phonemes (without BOS/EOS).
+
+    Returns ``(PUA-mapped tokens, prosody)``. ``prosody`` is ``None`` unless
+    *with_prosody* is true (so the plain path pays nothing for it); then each
+    entry is the ``(a1, a2, a3)`` tuple of ``piper_plus_g2p.spanish
+    .phonemize_spanish_with_prosody``: a1=0, a2=2 on the stress marker and
+    the vowel right after it (else 0), a3=word phoneme count (without the
+    stress marker); spaces and punctuation get ``(0, 0, 0)``.
     """
     text = _normalize(text)
     tokens = _RE_TOKEN.findall(text)
 
     phonemes: list[str] = []
+    prosody: list[tuple[int, int, int]] | None = [] if with_prosody else None
     need_space = False
 
     for token in tokens:
         # Check if pure punctuation
         if all(c in _PUNCTUATION for c in token):
-            for c in token:
-                phonemes.append(c)
+            phonemes.extend(token)
+            if prosody is not None:
+                prosody.extend([_NO_PROSODY] * len(token))
             continue
 
         # Regular word
         if need_space:
             phonemes.append(" ")
+            if prosody is not None:
+                prosody.append(_NO_PROSODY)
 
         word_phonemes, stressed_syl, units, boundaries = _g2p_word(token)
         # Skip stress marker for common unstressed function words
@@ -804,13 +818,33 @@ def _phonemize_spanish_raw(text: str) -> list[str]:
                 stressed_syl=stressed_syl,
             )
 
-        for ph in word_with_stress:
-            phonemes.append(ph)
+        if prosody is not None:
+            word_phoneme_count = len(word_phonemes)  # count without marker
+            plain = (0, 0, word_phoneme_count)
+            stressed = (0, 2, word_phoneme_count)
+            prev = phonemes[-1] if phonemes else None
+            for ph in word_with_stress:
+                # The stress marker and the vowel right after it get a2=2
+                if ph == "ˈ" or (prev == "ˈ" and ph in _VOWELS):
+                    prosody.append(stressed)
+                else:
+                    prosody.append(plain)
+                prev = ph
+
+        phonemes.extend(word_with_stress)
 
         need_space = True
 
     # Map multi-character tokens (rr, tʃ, etc.) to PUA codepoints
-    return map_sequence(phonemes)
+    return map_sequence(phonemes), prosody
+
+
+def _phonemize_spanish_raw(text: str) -> list[str]:
+    """Convert Spanish text to raw phoneme list (without BOS/EOS).
+
+    Returns PUA-mapped tokens.
+    """
+    return _phonemize_spanish_core(text, with_prosody=False)[0]
 
 
 def phonemize_spanish(text: str) -> list[str]:
@@ -818,3 +852,18 @@ def phonemize_spanish(text: str) -> list[str]:
     phonemes = _phonemize_spanish_raw(text)
     tokens = ["^"] + phonemes + ["$"]
     return map_sequence(tokens)
+
+
+def phonemize_spanish_with_prosody(
+    text: str,
+) -> tuple[list[str], list[tuple[int, int, int] | None]]:
+    """Phonemize Spanish text with per-token prosody ``(a1, a2, a3)``.
+
+    The tokens are identical to :func:`phonemize_spanish` (``^`` ... ``$``,
+    after ``map_sequence``). The prosody list has the same length; the
+    ``^`` / ``$`` positions are ``None`` and the rest match the training-side
+    ``piper_plus_g2p.spanish.phonemize_spanish_with_prosody``.
+    """
+    phonemes, prosody = _phonemize_spanish_core(text, with_prosody=True)
+    tokens = map_sequence(["^"] + phonemes + ["$"])
+    return tokens, [None, *prosody, None]

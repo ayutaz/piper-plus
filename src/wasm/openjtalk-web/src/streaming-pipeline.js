@@ -54,6 +54,38 @@ function isNonTerminatingFullStop(text, i) {
   return false;
 }
 
+/**
+ * The `[[ ]]` inline phoneme blocks of text as a Map from start index to end
+ * index (Issue #1016). A block runs from `[[` to the first `]` after it when
+ * that `]` starts `]]`, the blocks the `[[ ]]` parsers of the other runtimes
+ * find (C# InlinePhonemeParser). A `[[` whose first `]` is a lone `]`, or
+ * that has no `]` after it, is text. The WASM runtime does not read the
+ * notation yet, but splits where the runtimes that do read it split.
+ * @param {string} text
+ * @returns {Map<number, number>}
+ */
+function inlinePhonemeBlockEnds(text) {
+  const ends = new Map();
+  let position = 0;
+  for (;;) {
+    const start = text.indexOf("[[", position);
+    if (start < 0) {
+      return ends;
+    }
+    const close = text.indexOf("]", start + 2);
+    if (close < 0) {
+      return ends;
+    }
+    if (text[close + 1] === "]") {
+      ends.set(start, close + 2);
+      position = close + 2;
+    } else {
+      // Every "[[" before `close` would stop at the same lone "]".
+      position = close + 1;
+    }
+  }
+}
+
 export class TextChunker {
   /**
    * Split text into sentence chunks.
@@ -76,9 +108,17 @@ export class TextChunker {
     // Split on 。！？．!? keeping the delimiter attached to the chunk. A "．"
     // between digits ("３．５") does not end a sentence (Issue #831); "．"
     // itself is a terminator since Issue #1093.
+    // Nothing inside a [[ ]] block ends a sentence (Issue #1016).
     const chunks = [];
+    const blockEnds = inlinePhonemeBlockEnds(text);
     let current = "";
     for (let i = 0; i < text.length; i++) {
+      const blockEnd = blockEnds.get(i);
+      if (blockEnd !== undefined) {
+        current += text.slice(i, blockEnd);
+        i = blockEnd - 1; // the loop's i++ lands just past the block
+        continue;
+      }
       current += text[i];
       if ("。！？．!?".includes(text[i]) && !isNonTerminatingFullStop(text, i)) {
         chunks.push(current);
@@ -105,9 +145,17 @@ export class TextChunker {
     // Issue #1093), except a full stop in "3.14" or "e.g." (Issue #831).
     // `replaced` keeps the length of `text`, so index i points at the same
     // character in both.
+    // Nothing inside a [[ ]] block ends a sentence (Issue #1016).
     const chunks = [];
+    const blockEnds = inlinePhonemeBlockEnds(text);
     let current = "";
     for (let i = 0; i < replaced.length; i++) {
+      const blockEnd = blockEnds.get(i);
+      if (blockEnd !== undefined) {
+        current += replaced.slice(i, blockEnd);
+        i = blockEnd - 1; // the loop's i++ lands just past the block
+        continue;
+      }
       current += replaced[i];
       if (".!?．".includes(replaced[i]) && !isNonTerminatingFullStop(text, i)) {
         // Restore placeholders and push

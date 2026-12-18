@@ -18,6 +18,35 @@ language modules should not add BOS/EOS, padding, or PUA encoding themselves.
 If a change affects pronunciation in other runtimes, update their matching
 implementation and shared golden tests as well.
 
+## Golden Fixtures and Upstream Data
+
+The other runtimes compare their output with goldens and dictionaries built
+from this package: `tests/fixtures/g2p/phoneme_test_cases_golden.json`, the
+`{es,fr,pt,sv}_golden.json` files, the pinyin dictionaries, the English number
+reading fixture, and `cmudict_data.json`. The `golden` job of
+`.github/workflows/g2p-python-ci.yml` rebuilds all of them and fails on any
+difference. It runs on Linux with Python 3.12 and reads two pinned sources:
+
+- the package versions in `src/python/g2p/uv.lock`. `scripts/check_g2p_lock_sync.py`
+  keeps pypinyin, nltk, inflect, g2pk2, jamo and mecab-ko at the same versions
+  in the root `uv.lock`;
+- the NLTK data (cmudict and the POS taggers) from a fixed nltk_data commit,
+  checked by sha256 in `scripts/fetch_nltk_data.py`.
+
+To reproduce the job locally:
+
+```bash
+cd src/python/g2p && uv sync --locked --extra all --python 3.12 && cd ../../..
+python scripts/fetch_nltk_data.py --dest /tmp/nltk_data
+export NLTK_DATA=/tmp/nltk_data
+uv run --project src/python/g2p --no-sync python tools/generate_g2p_golden.py
+```
+
+`.github/workflows/g2p-upstream-drift.yml` runs the same checks every week with
+the newest releases and today's NLTK data. When it fails, bump the version in
+both lock files (or the commit and sha256 in `fetch_nltk_data.py`) and
+regenerate the goldens and dictionaries in the same pull request.
+
 ## How to Add a New Language
 
 1. **Create `piper_plus_g2p/<lang>.py`** -- subclass `Phonemizer` (from `piper_plus_g2p.base`).

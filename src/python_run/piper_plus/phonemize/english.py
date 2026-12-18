@@ -302,19 +302,27 @@ def _get_source_words(text: str) -> list[str]:
     return re.findall(r"[a-zA-Z']+", text.lower())
 
 
-def _phonemize_english_raw(text: str) -> list[str]:
-    """Convert English text to raw phoneme list (without BOS/EOS/map_sequence).
+def _phonemize_english_raw_with_prosody(
+    text: str,
+) -> tuple[list[str], list[tuple[int, int, int]]]:
+    """Convert English text to raw phonemes and prosody (no BOS/EOS/map_sequence).
 
     Produces espeak-ng compatible output:
     - Stress markers (ˈ/ˌ) before stressed vowels
     - Word boundary spaces between words
     - Punctuation attached to preceding word (no space before)
     - Function words have stress removed
+
+    The prosody list has one ``(a1, a2, a3)`` tuple per phoneme, the same
+    values as the training side ``phonemize_english_with_prosody``:
+    a1=0, a2=stress (primary 2 / secondary 1 / none 0), a3=IPA character
+    count of the word (word-boundary spaces are ``(0, 0, 0)``).
     """
     words = _g2p_en_to_arpabet_tokens(text)
     source_words = _get_source_words(text)
 
     phonemes: list[str] = []
+    prosody: list[tuple[int, int, int]] = []
 
     # Build a mapping from word index (skipping punctuation) to source word
     src_idx = 0
@@ -339,6 +347,7 @@ def _phonemize_english_raw(text: str) -> list[str]:
         # Regular words get a space before them (except the first)
         if not is_punct and need_space:
             phonemes.append(" ")
+            prosody.append((0, 0, 0))
 
         # Convert all tokens in the word to IPA (with context-dependent rules)
         word_ipas = _convert_word_to_ipa(word_tokens)
@@ -348,21 +357,42 @@ def _phonemize_english_raw(text: str) -> list[str]:
                 (ipa, 0 if stress >= 1 else stress) for ipa, stress in word_ipas
             ]
 
+        # A3 = total IPA character count for the word (actual phoneme tokens)
+        word_phoneme_count = sum(len(ipa) for ipa, _ in word_ipas)
+
         for ipa, stress in word_ipas:
+            # stress -> A2: primary(1)->2, secondary(2)->1, none(0)/consonant(-1)->0
+            if stress == 1:
+                a2 = 2
+            elif stress == 2:
+                a2 = 1
+            else:
+                a2 = 0
+            info = (0, a2, word_phoneme_count)
+
             # Insert stress marker before stressed vowels (espeak-ng compatible)
             if stress == 1:
                 phonemes.append("ˈ")
+                prosody.append(info)
             elif stress == 2:
                 phonemes.append("ˌ")
+                prosody.append(info)
 
             # Each IPA character becomes a separate phoneme token
             for ch in ipa:
                 phonemes.append(ch)
+                prosody.append(info)
 
         # After a punctuation word, next word still needs space
         # After a regular word, next word needs space
         need_space = True
 
+    return phonemes, prosody
+
+
+def _phonemize_english_raw(text: str) -> list[str]:
+    """Convert English text to raw phoneme list (without BOS/EOS/map_sequence)."""
+    phonemes, _ = _phonemize_english_raw_with_prosody(text)
     return phonemes
 
 
@@ -371,3 +401,18 @@ def phonemize_english(text: str) -> list[str]:
     phonemes = _phonemize_english_raw(text)
     tokens = ["^"] + phonemes + ["$"]
     return map_sequence(tokens)
+
+
+def phonemize_english_with_prosody(
+    text: str,
+) -> tuple[list[str], list[tuple[int, int, int] | None]]:
+    """Phonemize English text and return per-token prosody ``(a1, a2, a3)``.
+
+    The tokens are exactly those of :func:`phonemize_english` (``^`` first,
+    ``$`` last, after map_sequence). The prosody list has the same length;
+    the ``^`` and ``$`` positions are ``None``.
+    """
+    phonemes, prosody = _phonemize_english_raw_with_prosody(text)
+    tokens = map_sequence(["^"] + phonemes + ["$"])
+    prosody_list: list[tuple[int, int, int] | None] = [None, *prosody, None]
+    return tokens, prosody_list

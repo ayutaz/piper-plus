@@ -293,6 +293,54 @@
         "果物、e.g. りんご．",
         "次です．"
       ]
+    },
+    {
+      "input": "こんにちは。[[ k a ? ]] です。",
+      "expected": [
+        "こんにちは。",
+        "[[ k a ? ]] です。"
+      ]
+    },
+    {
+      "input": "[[ k a ?]] です。",
+      "expected": [
+        "[[ k a ?]] です。"
+      ]
+    },
+    {
+      "input": "[[ k a ? ]]。次です。",
+      "expected": [
+        "[[ k a ? ]]。",
+        "次です。"
+      ]
+    },
+    {
+      "input": "[[ o ?! ]]",
+      "expected": [
+        "[[ o ?! ]]"
+      ]
+    },
+    {
+      "input": "A. [[ t . a ]] b. c",
+      "expected": [
+        "A.",
+        "[[ t . a ]] b.",
+        "c"
+      ]
+    },
+    {
+      "input": "Hi [[ h a. Bye.",
+      "expected": [
+        "Hi [[ h a.",
+        "Bye."
+      ]
+    },
+    {
+      "input": "Say [[ a ] b. c ]] ok.",
+      "expected": [
+        "Say [[ a ] b.",
+        "c ]] ok."
+      ]
     }
   ]
 }

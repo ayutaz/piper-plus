@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 41
-unique_paths = 293
+unique_paths = 306
 
 # Forward index: spec → paths
 
@@ -148,7 +148,21 @@ paths = [
 ]
 
 [spec."inference-input-contract.toml"]
-paths = []
+paths = [
+    "src/cpp/tests/test_jsonl_prosody_contract.cpp",
+    "src/csharp/PiperPlus.Cli.Tests/JsonlProsodyContractTests.cs",
+    "src/go/cmd/piper-plus/jsonl_prosody_integration_test.go",
+    "src/go/cmd/piper-plus/jsonl_prosody_test.go",
+    "src/go/piperplus/jsonl_test.go",
+    "src/python/tests/test_infer_onnx_jsonl_prosody.py",
+    "src/python_run/tests/test_json_input_cli.py",
+    "src/rust/piper-cli/tests/test_cli_smoke.rs",
+    "src/rust/piper-core/src/input.rs",
+    "src/wasm/openjtalk-web/test/js/test-jsonl-prosody.js",
+    "tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl",
+    "tests/fixtures/phoneme_input/jsonl_prosody_cases.json",
+    "tests/scripts/test_cpp_cli_jsonl_prosody.py",
+]
 
 [spec."input-sanitize-contract.toml"]
 paths = [
@@ -895,6 +909,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/cpp/tests/test_jsonl_prosody_contract.cpp"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/cpp/tests/test_phoneme_timing.cpp"]
 specs = [
     "phoneme-timing-contract.toml",
@@ -918,6 +937,11 @@ specs = [
 [path."src/cpp/timing_format.hpp"]
 specs = [
     "phoneme-timing-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Cli.Tests/JsonlProsodyContractTests.cs"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Cli.Tests/PhonemeSilenceCliTests.cs"]
@@ -1104,6 +1128,16 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/go/cmd/piper-plus/jsonl_prosody_integration_test.go"]
+specs = [
+    "inference-input-contract.toml",
+]
+
+[path."src/go/cmd/piper-plus/jsonl_prosody_test.go"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/go/cmd/piper-plus/main.go"]
 specs = [
     "cli-flag-contract.toml",
@@ -1232,6 +1266,11 @@ specs = [
 [path."src/go/piperplus/input_sanitize_test.go"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/go/piperplus/jsonl_test.go"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."src/go/piperplus/options.go"]
@@ -1456,6 +1495,11 @@ specs = [
     "test-trigger-map.toml",
 ]
 
+[path."src/python/tests/test_infer_onnx_jsonl_prosody.py"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/python_run/piper_plus"]
 specs = [
     "test-trigger-map.toml",
@@ -1548,6 +1592,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/python_run/tests/test_json_input_cli.py"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/python_run/tests/test_phoneme_timing.py"]
 specs = [
     "mutation-testing.toml",
@@ -1603,6 +1652,11 @@ specs = [
     "phoneme-timing-contract.toml",
 ]
 
+[path."src/rust/piper-cli/tests/test_cli_smoke.rs"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/rust/piper-core/"]
 specs = [
     "input-sanitize-contract.toml",
@@ -1627,6 +1681,11 @@ specs = [
 [path."src/rust/piper-core/src/gpu.rs"]
 specs = [
     "ort-provider-contract.toml",
+]
+
+[path."src/rust/piper-core/src/input.rs"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."src/rust/piper-core/src/phonemize/japanese.rs"]
@@ -1990,6 +2049,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/wasm/openjtalk-web/test/js/test-jsonl-prosody.js"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/wasm/openjtalk-web/test/js/test-phoneme-timing.js"]
 specs = [
     "phoneme-timing-contract.toml",
@@ -2008,6 +2072,11 @@ specs = [
 [path."tests/PiperPlusG2PTests/InputSanitizeContractTests.swift"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."tests/fixtures/cli/phoneme_silence_args.json"]
@@ -2044,4 +2113,14 @@ specs = [
 [path."tests/fixtures/g2p/zh_en_loanword_matrix.json"]
 specs = [
     "loanword-mirrors.toml",
+]
+
+[path."tests/fixtures/phoneme_input/jsonl_prosody_cases.json"]
+specs = [
+    "inference-input-contract.toml",
+]
+
+[path."tests/scripts/test_cpp_cli_jsonl_prosody.py"]
+specs = [
+    "inference-input-contract.toml",
 ]

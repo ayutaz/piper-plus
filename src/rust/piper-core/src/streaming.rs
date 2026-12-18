@@ -258,7 +258,10 @@ pub fn crossfade(prev_tail: &[i16], next_head: &[i16], overlap_samples: usize) -
 /// sentence terminators.
 ///
 /// A full stop between two digits ("3.14") or inside "e.g." / "i.e." does not
-/// end a sentence (Issue #831).
+/// end a sentence (Issue #831). A `[[ phonemes ]]` inline phoneme block is
+/// never split, even when its phonemes hold `?` or `.`; an unclosed `[[` is
+/// text (Issue #1016). Rust does not read the notation yet, but splits where
+/// the runtimes that do read it split.
 ///
 /// Consecutive whitespace between sentences is trimmed.
 /// Empty text returns an empty Vec.
@@ -341,9 +344,23 @@ fn split_sentences_plain(text: &str) -> Vec<String> {
     // characters on both sides of a full stop.
     let chars: Vec<char> = text.chars().collect();
     let n = chars.len();
+    let blocks = inline_phoneme_blocks(&chars);
+    let mut next_block = 0;
     let mut i = 0;
 
     while i < n {
+        // Issue #1016: nothing inside a `[[ ]]` block ends a sentence. `i`
+        // lands on every block start: the steps below move one character at
+        // a time or skip closing punctuation and whitespace, never a `[`.
+        if let Some(&(start, end)) = blocks.get(next_block)
+            && start == i
+        {
+            current.extend(&chars[start..end]);
+            i = end;
+            next_block += 1;
+            continue;
+        }
+
         let ch = chars[i];
         current.push(ch);
         i += 1;
@@ -378,6 +395,38 @@ fn split_sentences_plain(text: &str) -> Vec<String> {
     }
 
     sentences
+}
+
+/// The `[[ ]]` inline phoneme blocks of `chars` as `(start, end)` char
+/// indices, left to right (Issue #1016).
+///
+/// A block runs from `[[` to the first `]` after it when that `]` starts
+/// `]]`, the blocks the `[[ ]]` parsers of the other runtimes find (C#
+/// `InlinePhonemeParser`). A `[[` whose first `]` is a lone `]`, or that has
+/// no `]` after it, is text. One left-to-right scan, so input of many `[[`
+/// stays linear.
+fn inline_phoneme_blocks(chars: &[char]) -> Vec<(usize, usize)> {
+    let n = chars.len();
+    let mut blocks = Vec::new();
+    let mut i = 0;
+    while i + 1 < n {
+        if chars[i] != '[' || chars[i + 1] != '[' {
+            i += 1;
+            continue;
+        }
+        let Some(offset) = chars[i + 2..].iter().position(|&c| c == ']') else {
+            break;
+        };
+        let close = i + 2 + offset;
+        if close + 1 < n && chars[close + 1] == ']' {
+            blocks.push((i, close + 2));
+            i = close + 2;
+        } else {
+            // Every `[[` before `close` would stop at the same lone `]`.
+            i = close + 1;
+        }
+    }
+    blocks
 }
 
 /// Abbreviations whose full stops do not end a sentence (Issue #831).
