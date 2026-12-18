@@ -1,15 +1,13 @@
 name: Action SHA Drift Detector
 
-# T-002 (informational tier): complements action-pin-gate.yml.
-# action-pin-gate.yml enforces the SHA pin **shape** (40-hex or full SemVer,
-# never sliding @v<major>). This workflow verifies that each 40-hex SHA pin is
-# still **alive** on GitHub (commit exists, not force-pushed). Runs weekly
-# (opens an issue on drift) and on dispatch (baseline update). Pull
-# requests and pushes to dev run the same check as a step of
-# lint-gates.yml.
-#
-# Tier: informational (PR run does NOT fail CI on drift — sticky comment only).
-# Promotion to blocker is gated on 4 consecutive green weekly runs (CON-3.1).
+# T-002: complements the action-pin-gate steps of lint-gates.yml, which
+# enforce the pin **shape** (40-hex or full SemVer, never a floating ref).
+# This workflow verifies that each 40-hex SHA pin (workflows and composite
+# actions) is still **alive** on GitHub (commit exists, not force-pushed).
+# Runs weekly (opens an issue on drift) and on dispatch (baseline update).
+# Pull requests and pushes to dev run the same check as a step of
+# lint-gates.yml, where drift, a lookup that still fails after retries, or a
+# pin count below the baseline's lower bound fails the job (#1057).
 
 on:
   schedule:

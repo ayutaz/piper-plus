@@ -56,6 +56,7 @@ on:
       - 'scripts/check_model_sha256_manifest.py'
       - 'scripts/check_artifact_retention.py'
       - 'scripts/check_test_flake_retry.py'
+      - 'scripts/pytest_workflow.py'  # test-flake-retry: pytest argv parser
       - 'scripts/check_label_references.py'
       - 'scripts/create_scheduled_issue.py'
       - '.github/labels.yml'  # label-refs: label カタログ (source-of-truth)
@@ -96,6 +97,8 @@ on:
       # contract (issue #1060)
       - 'src/rust/piper-plus-g2p/src/ffi.rs'
       - 'Sources/PiperPlusG2P/**'
+      # model-sha256-manifest: every voice catalog file must be pinned
+      - 'test/model_resolution_vectors.json'
       # pt-dialect: the parity test the contract names
       - 'src/python_run/tests/test_pt_dialect_parity.py'
       # speaker-encoder: golden generator and per-runtime golden / e2e tests
@@ -141,6 +144,7 @@ on:
       - 'scripts/check_model_sha256_manifest.py'
       - 'scripts/check_artifact_retention.py'
       - 'scripts/check_test_flake_retry.py'
+      - 'scripts/pytest_workflow.py'  # test-flake-retry: pytest argv parser
       - 'scripts/check_label_references.py'
       - 'scripts/create_scheduled_issue.py'
       - '.github/labels.yml'  # label-refs: label カタログ (source-of-truth)
@@ -172,6 +176,8 @@ on:
       - 'scripts/verify_model_checksums.py'
       - 'src/rust/piper-plus-g2p/src/ffi.rs'
       - 'Sources/PiperPlusG2P/**'
+      # model-sha256-manifest: every voice catalog file must be pinned
+      - 'test/model_resolution_vectors.json'
       - 'src/python_run/tests/test_pt_dialect_parity.py'
       - 'test/generate_speaker_encoder_golden.py'
       - 'src/python/tests/test_speaker_encoder_golden.py'

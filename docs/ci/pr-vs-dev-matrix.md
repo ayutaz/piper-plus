@@ -54,7 +54,7 @@ cancel され、PR の CI が赤くなっていました。
 | `rust-tests.yml` | `python-bindings` | macOS / Windows 3.13 | 3 OS × 3.11〜3.15 |
 | `rust-tests.yml` | `build` (CLI) | Linux だけ (`test` が macOS / Windows を回す) | 3 target |
 | `g2p-rust-ci.yml` | `test` | Ubuntu stable / 1.88、macOS / Windows stable | 3 OS × 2 toolchain |
-| `python-license.yml` | `wheel-consumer` | Ubuntu 3.11 / 3.13。macOS / Windows 3.13 はパッケージのファイル (下記) が変わったときだけ | 3 OS × 2 版 (release の workflow_call も全部) |
+| `python-license.yml` | `wheel-consumer` | Ubuntu 3.11 / 3.13 / 3.14。macOS / Windows 3.13 はパッケージのファイル (下記) が変わったときだけ | Ubuntu 3.11〜3.14、macOS / Windows 3.11 / 3.13 (release の workflow_call も全部) |
 | `csharp-ci.yml` | `build-and-test` | Ubuntu、Windows、`macos-15` | `macos-latest` も足す |
 | `ci.yml` | `cpp-tests` | Ubuntu Release / Debug、macOS Release、Windows Debug | 3 OS × 2 build type |
 | `csharp-ci.yml` | `build-and-test` の CLI の publish (以前の `ci.yml` の `csharp-build`) | native RID 3 つ (`linux-x64` / `osx-arm64` / `win-x64`) | cross RID 3 つも足す |
@@ -74,6 +74,7 @@ Linux の job (PR が変えたファイルで決まる):
 |---|---|---|---|
 | `python-tests.yml` | Ubuntu 3.11 / 3.13 / 3.14 | 3.12 も足す | 最小・基準・最新の版を PR で回し、3.12 は dev の push で回す |
 | `g2p-python-ci.yml` / `rust-tests.yml` (`python-bindings`) | Ubuntu 3.11 / 3.13 / 3.15 | 3.12 / 3.14 も足す | 同上 |
+| `python-license.yml` (`wheel-consumer`) | Ubuntu 3.11 / 3.13 / 3.14 | 3.12 も足す | 同上。依存の閉包は版で変わり OS では変わらないので、3.12 / 3.14 は Ubuntu だけで回す |
 | `rust-tests.yml` | `cargo check` を回さない | 回す | `clippy` が同じ `--workspace --all-features` の build を `-D warnings` でする。`build` は `clippy` を待つ |
 | `go-ci.yml` (`docker-build`) | amd64 だけ | arm64 (QEMU) も足す | 同じ Dockerfile。arm64 は QEMU で最も遅い Go の job |
 | `_build-linux-arm64.yml` (`test-arm64-tts` から呼ぶ) | Debian bullseye / trixie | bookworm も足す (release の `dev-build-all.yml` も全部) | glibc の下限と最新を PR で見る |

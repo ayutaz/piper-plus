@@ -350,7 +350,7 @@ jobs:
           # gradle.properties) and diverge from VERSION (Copilot review on
           # PR #587).
           URL="https://pypi.org/pypi/piper-plus/${VERSION}/json"
-          HTTP=$(curl -sLo /dev/null -w "%{http_code}" "$URL")
+          HTTP=$(curl -sLo /dev/null --retry 3 --retry-delay 5 -w "%{http_code}" "$URL")
           # Distinguish 404 (truly unpublished) from 5xx / network errors so
           # transient PyPI outages don't silently mask real verification
           # signal (also Copilot review on PR #587).
@@ -374,7 +374,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.11', '3.12', '3.13']
+        # Every CPython src/python_run/pyproject.toml declares
+        # (tests/scripts/test_python_version_matrix.py, #1105).
+        python: ['3.11', '3.12', '3.13', '3.14']
     steps:
       - uses: actions/checkout@v6.1.0
         with:
@@ -393,7 +395,7 @@ jobs:
           set -e
           URL="https://pypi.org/pypi/piper-plus/${VERSION}/json"
           echo "Fetching: $URL"
-          HTTP_CODE=$(curl -s -o /tmp/pypi.json -w "%{http_code}" "$URL")
+          HTTP_CODE=$(curl -s --retry 3 --retry-delay 5 -o /tmp/pypi.json -w "%{http_code}" "$URL")
           if [ "$HTTP_CODE" != "200" ]; then
             echo "::error::PyPI metadata fetch failed (HTTP $HTTP_CODE) for piper-plus@$VERSION"
             cat /tmp/pypi.json || true
@@ -635,7 +637,7 @@ jobs:
           for CRATE in ${CRATE_NAMES:-piper-plus piper-plus-cli piper-plus-g2p}; do
             URL="https://crates.io/api/v1/crates/${CRATE}/${VER}"
             echo "Fetching: $URL"
-            HTTP=$(curl -sL --user-agent "$CRATES_USER_AGENT" -H "Accept: application/json" -w "%{http_code}" -o /tmp/crate.json "$URL")
+            HTTP=$(curl -sL --retry 3 --retry-delay 5 --user-agent "$CRATES_USER_AGENT" -H "Accept: application/json" -w "%{http_code}" -o /tmp/crate.json "$URL")
             if [ "$HTTP" != "200" ]; then
               echo "::error::crates.io fetch returned HTTP $HTTP for ${CRATE}@${VER}"
               exit 1
@@ -743,25 +745,27 @@ jobs:
       contents: read
       issues: write
     steps:
+      # The same helper as the scheduled drift notifications (#1121): it
+      # checks the repository / event / protected dev ref, creates the Issue
+      # once and then attaches the label, so a missing label no longer stops
+      # the notification.
+      - uses: actions/checkout@v6.1.0
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+
       - name: Open GitHub issue
         env:
           GH_TOKEN: ${{ github.token }}
-          # 本 job に checkout step が無いため、 `gh` が cwd からリポジトリを
-          # 推定できず "not a repository" エラーで即死していた。 つまり
-          # **検証失敗の通知経路自体が機能していなかった**。
-          # checkout step を追加するより GH_REPO を与える方が軽い。
           GH_REPO: ${{ github.repository }}
         run: |
-          # ラベルが未作成だと `gh issue list --label` も
-          # `gh issue create --label` も fail する (本リポジトリに
-          # release-verify-failure は存在しなかった)。 手動作成に依存せず
-          # 冪等に用意する。 既存の場合は非 0 で戻るので無視する。
-          gh label create release-verify-failure \
-            --color B60205 \
-            --description "Release Artifact Verification が検出した公開成果物の不整合" \
-            >/dev/null 2>&1 || true
+          set -euo pipefail
+          python3 scripts/create_scheduled_issue.py --validate-only \
+            --repository "$GITHUB_REPOSITORY" --event "$GITHUB_EVENT_NAME" \
+            --ref "$GITHUB_REF" --ref-protected "${GITHUB_REF_PROTECTED:-false}"
 
-          BODY=$(cat <<EOF
+          BODY_FILE="$RUNNER_TEMP/release-verify-failure.md"
+          cat > "$BODY_FILE" <<EOF
           Automated release-verify run failed on \`${{ github.sha }}\`.
 
           - PyPI:  ${{ needs.verify-pypi.result }}
@@ -780,16 +784,21 @@ jobs:
 
           See \`docs/spec/release-versions.toml\` for expected versions.
           EOF
-          )
           # De-duplicate: if an open issue with the same title exists, comment
-          # on it instead of creating a new one.
+          # on it instead of creating a new one. Searched by title, not by
+          # label, so an Issue whose label could not be attached still counts.
           TITLE="release-verify-failure: $(date -u +%Y-%m-%d) on ${{ github.sha }}"
-          EXISTING=$(gh issue list --label release-verify-failure --state open --search "${TITLE}" --json number --jq '.[0].number' || echo "")
+          export TITLE
+          EXISTING=$(gh issue list --state open --search "\"${TITLE}\" in:title" --json number,title \
+            | python3 -c 'import json, os, sys; m = [i["number"] for i in json.load(sys.stdin) if i["title"] == os.environ["TITLE"]]; print(m[0] if m else "")' \
+            || echo "")
           if [ -n "$EXISTING" ]; then
-            gh issue comment "$EXISTING" --body "$BODY"
+            gh issue comment "$EXISTING" --body-file "$BODY_FILE"
           else
-            gh issue create \
-              --title "$TITLE" \
+            python3 scripts/create_scheduled_issue.py \
               --label release-verify-failure \
-              --body "$BODY"
+              --repository "$GITHUB_REPOSITORY" --event "$GITHUB_EVENT_NAME" \
+              --ref "$GITHUB_REF" --ref-protected "${GITHUB_REF_PROTECTED:-false}" \
+              --title "$TITLE" \
+              --body-file "$BODY_FILE"
           fi

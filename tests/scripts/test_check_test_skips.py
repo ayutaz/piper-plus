@@ -6,6 +6,7 @@ import datetime as dt
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -162,6 +163,44 @@ def test_validate_rejects_invalid_reason_pattern():
     ) == problems
 
 
+@pytest.mark.parametrize(
+    "test",
+    ["src/python/tests/test_x.py::*", "a.py::t?", "a.py::*[[]ko-*", "TestB/*"],
+)
+def test_validate_requires_reason_pattern_on_a_wildcard_entry(test):
+    # A wildcard entry without reason_pattern accepts a skip of any test in
+    # the file for any reason, so a new skip with a different cause passes.
+    for runtime in ("python", "go", "csharp", "rust"):
+        problems = m.validate([_entry(runtime=runtime, test=test)])
+        assert any("reason_pattern" in p and "wildcard" in p for p in problems), (
+            runtime,
+            problems,
+        )
+        assert m.validate([_entry(runtime=runtime, test=test, reason_pattern="x")]) == []
+
+
+def test_validate_does_not_require_reason_pattern_on_an_exact_entry():
+    assert m.validate([_entry(runtime="python", test="a.py::t")]) == []
+    # An exact parametrized ID contains `[` but names one test.
+    assert m.validate([_entry(runtime="python", test="a.py::t[x-1]")]) == []
+
+
+def test_validate_exempts_runtimes_whose_skip_reason_is_not_logged():
+    # parse_cpp reads no reason from gtest ("") or ctest ("ctest").
+    assert m.REASONLESS_RUNTIMES == {"cpp"}
+    assert m.validate([_entry(runtime="cpp", test="Suite.*")]) == []
+
+
+def test_every_python_wildcard_entry_rejects_an_unrelated_reason():
+    # The reason of a skip nobody allowlisted, such as a missing Cython build
+    # or a failing fixture, must not match any wildcard entry by accident.
+    unrelated = "Cython monotonic_align extension not built: no module"
+    for e in m.load_entries(m.SPEC):
+        if e["runtime"] == "python" and any(c in e["test"] for c in "*?"):
+            assert not re.search(e["reason_pattern"], unrelated), e["test"]
+            assert not re.search(e["reason_pattern"], ""), e["test"]
+
+
 def test_validate_rejects_duplicates():
     assert any("duplicate" in p for p in m.validate([_entry(), _entry()]))
 
@@ -173,7 +212,7 @@ def test_check_fails_on_a_skip_without_an_entry():
 
 def test_check_matches_patterns_exact_ids_and_platforms():
     entries = [
-        _entry(runtime="python", test="src/python/tests/test_korean.py::*"),
+        _entry(runtime="python", test="src/python/tests/test_korean.py::*", reason_pattern="^$"),
         _entry(runtime="python", test="a.py::t[x-1]"),
         _entry(runtime="python", test="b.py::t", platforms=["windows"]),
     ]
@@ -209,8 +248,47 @@ def test_check_requires_matching_reason_pattern_for_wildcard():
     ) == []
 
 
+@pytest.mark.parametrize(
+    ("test", "platform", "allowed", "other"),
+    [
+        (
+            "src/python_run/tests/test_webui.py::TestWebUI::test_x",
+            "linux",
+            "WebUI dependencies not installed",
+            "could not import 'torch': No module named 'torch'",
+        ),
+        (
+            "src/python/tests/test_export_onnx.py::TestX::test_y",
+            "linux",
+            "ONNX export not supported: 'SynthesizerTrn' object has no attribute 'emb_g'",
+            "could not import 'torch': No module named 'torch'",
+        ),
+        (
+            "src/python/tests/test_dataset_getitem.py",
+            "windows",
+            "could not import 'torch': No module named 'torch'",
+            "Cython monotonic_align extension not built: No module named 'core'",
+        ),
+        (
+            "src/python/g2p/tests/test_korean.py::TestKorean::test_x",
+            "macos",
+            "the ko extra installs python-mecab-ko only on Linux / macOS with Python < 3.13",
+            "pyopenjtalk not installed",
+        ),
+    ],
+)
+def test_repository_wildcard_entries_reject_a_skip_with_another_reason(
+    test, platform, allowed, other
+):
+    entries = m.load_entries(m.SPEC)
+    assert m.check("python", platform, [m.Skip(test, allowed)], entries, TODAY) == []
+    assert m.check("python", platform, [m.Skip(test, other)], entries, TODAY) == [
+        f"skip reason does not match allowlist reason_pattern: {test} ({other})"
+    ]
+
+
 def test_forbidden_skip_pattern_fails_even_when_allowlisted():
-    entry = _entry(test="src/python/g2p/tests/test_korean.py::*")
+    entry = _entry(test="src/python/g2p/tests/test_korean.py::*", reason_pattern="g2pk2")
     problems = m.check(
         "python",
         "Linux",
@@ -259,7 +337,7 @@ def test_main_check_exit_codes(tmp_path, capsys):
     args = ["--spec", str(spec), "check", "--runtime", "go", "--platform", "linux", "--today", "2026-10-25", str(log)]
     assert m.main(args) == 1
     assert "::error::skipped without an allowlist entry: TestB/sub (reason sub)" in capsys.readouterr().out
-    spec.write_text(spec.read_text(encoding="utf-8") + '\n[[entry]]\nruntime = "go"\ntest = "TestB/*"\nkind = "harmless"\nreason = "r"\n', encoding="utf-8")
+    spec.write_text(spec.read_text(encoding="utf-8") + '\n[[entry]]\nruntime = "go"\ntest = "TestB/*"\nkind = "harmless"\nreason = "r"\nreason_pattern = "sub"\n', encoding="utf-8")
     assert m.main(args) == 0
 
 
@@ -268,7 +346,8 @@ def test_main_check_takes_runner_os_as_the_platform(tmp_path):
     # which cannot lowercase with ${RUNNER_OS,,}.
     spec = tmp_path / "allow.toml"
     spec.write_text(
-        '[[entry]]\nruntime = "go"\ntest = "Test*"\nkind = "harmless"\nreason = "r"\nplatforms = ["macos"]\n',
+        '[[entry]]\nruntime = "go"\ntest = "Test*"\nkind = "harmless"\nreason = "r"\n'
+        'reason_pattern = "reason"\nplatforms = ["macos"]\n',
         encoding="utf-8",
     )
     log = tmp_path / "go.log"

@@ -40,7 +40,7 @@
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-10-15"
+last_updated = "2026-12-18"
 canonical_source = "docs/spec/model-sha256-manifest.toml"
 hash_algorithm = "SHA-256"
 hash_encoding = "lowercase hex, 64 chars"
@@ -110,8 +110,7 @@ deprecated_since = "1.12.0"
 deprecated_reason = "HiFi-GAN Decoder removed in v1.12.0; superseded by multilingual-6lang-mb-istft"
 trained_languages = ["ja", "en", "zh", "es", "fr", "pt"]
 local_origin = "/data/piper/output-multilingual-6lang/"
-hf_mirror_repo = "ayousanz/piper-plus-base"
-hf_mirror_url = "https://huggingface.co/ayousanz/piper-plus-base/resolve/main/multilingual-6lang-base.onnx"
+note = "Local training output only. Not on Hugging Face under this filename (checked against the HF tree on 2026-12-18, Issue #1083), so the entry carries no mirror URL."
 
 [[models.artifacts]]
 filename = "multilingual-6lang-base.onnx"
@@ -140,8 +139,7 @@ description = "Legacy v1.12 6lang base model trained for 75 epochs from scratch 
 training_basis = "75 epoch scratch (MB-iSTFT)"
 trained_languages = ["ja", "en", "zh", "es", "fr", "pt"]
 local_origin = "/data/piper/output-multilingual-6lang-mb-istft/multilingual-6lang-mb-istft-scratch-75epoch.onnx"
-hf_mirror_repo = "ayousanz/piper-plus-base"
-hf_mirror_url = "https://huggingface.co/ayousanz/piper-plus-base/resolve/main/multilingual-6lang-mb-istft-scratch-75epoch.onnx"
+note = "Local training output only. Not on Hugging Face under this filename (checked against the HF tree on 2026-12-18, Issue #1083), so the entry carries no mirror URL. The HF root of ayousanz/piper-plus-base holds the legacy model.ckpt, not an ONNX export."
 
 [[models.artifacts]]
 filename = "multilingual-6lang-mb-istft-scratch-75epoch.onnx"
@@ -169,8 +167,7 @@ deprecated_since = "1.12.0"
 deprecated_reason = "Derived from HiFi-GAN base; superseded by tsukuyomi-mb-istft"
 trained_languages = ["ja", "en", "zh", "es", "fr", "pt"]
 local_origin = "/data/piper/output-tsukuyomi-finetune-6lang-v2/tsukuyomi-6lang-v2-fixed.onnx"
-hf_mirror_repo = "ayousanz/piper-plus-tsukuyomi-chan"
-hf_mirror_url = "https://huggingface.co/ayousanz/piper-plus-tsukuyomi-chan/resolve/main/tsukuyomi-6lang-v2-fixed.onnx"
+note = "Local training output only. Not on Hugging Face under this filename (checked against the HF tree on 2026-12-18, Issue #1083), so the entry carries no mirror URL. Its FP16 export was published as tsukuyomi-chan-6lang-fp16.onnx in 2026-03 and replaced in place by the MB-iSTFT fine-tune on 2026-05-03 (HF commit e22f5fe); see tsukuyomi-chan-6lang-fp16."
 
 [[models.artifacts]]
 filename = "tsukuyomi-6lang-v2-fixed.onnx"
@@ -196,8 +193,7 @@ description = "Legacy v1.12 single-speaker fine-tune of the 6lang MB-iSTFT base 
 training_basis = "FT 500 epoch (MB-iSTFT base)"
 trained_languages = ["ja", "en", "zh", "es", "fr", "pt"]
 local_origin = "/data/piper/output-tsukuyomi-mb-istft-finetune/tsukuyomi-mb-istft-500epoch.onnx"
-hf_mirror_repo = "ayousanz/piper-plus-tsukuyomi-chan"
-hf_mirror_url = "https://huggingface.co/ayousanz/piper-plus-tsukuyomi-chan/resolve/main/tsukuyomi-mb-istft-500epoch.onnx"
+note = "Local training output only. Not on Hugging Face under this filename (checked against the HF tree on 2026-12-18, Issue #1083), so the entry carries no mirror URL. The file the voice catalog downloads is pinned separately as tsukuyomi-chan-6lang-fp16; it is not checked to be the same bytes as local_origin."
 
 [[models.artifacts]]
 filename = "tsukuyomi-mb-istft-500epoch.onnx"
@@ -219,8 +215,7 @@ description = "Historical CSS10 single-speaker Japanese fine-tune of the 6lang b
 training_basis = "FT 50 epoch (6lang base)"
 trained_languages = ["ja", "en", "zh", "es", "fr", "pt"]
 local_origin = "test/models/multilingual-test-medium.onnx"
-hf_mirror_repo = "ayousanz/piper-plus-css10-ja-6lang"
-hf_mirror_url = "https://huggingface.co/ayousanz/piper-plus-css10-ja-6lang/resolve/main/multilingual-test-medium.onnx"
+note = "Local training output only. Not on Hugging Face under this filename (checked against the HF tree on 2026-12-18, Issue #1083), so the entry carries no mirror URL. The HF repo holds a different file (css10-ja-6lang-fp16.onnx, 39652717 bytes against this fixture's 39414515), pinned separately as css10-ja-6lang-fp16."
 
 [[models.artifacts]]
 filename = "multilingual-test-medium.onnx"
@@ -240,15 +235,65 @@ bytes = 0  # <computed-on-publish>
 name = "speaker-encoder-ecapa-tdnn"
 description = "ECAPA-TDNN 256-dim L2-normalised speaker embedding extractor"
 training_basis = "ECAPA-TDNN reference weights"
-hf_mirror_repo = "ayousanz/piper-plus-base"
-hf_mirror_url = "https://huggingface.co/ayousanz/piper-plus-base/resolve/main/encoder.onnx"
 publish_status = "pending"
-note = "Legacy pre-v2 contract retained for compatibility. The public v2 CAM++ encoder is bundled separately under zero-shot-base-zs-v1."
+note = "Legacy pre-v2 contract retained for compatibility. Never published: encoder.onnx is not in ayousanz/piper-plus-base (HF tree checked 2026-12-18, Issue #1083), so the entry carries no mirror URL. The public v2 CAM++ encoder is bundled separately under zero-shot-base-zs-v1."
 
 [[models.artifacts]]
 filename = "encoder.onnx"
 sha256 = "<computed-on-publish>"
 bytes = 0  # <computed-on-publish>
+
+# ---------------------------------------------------------------------------
+# Legacy catalog voices: the files `--model tsukuyomi` / `--model css10` fetch
+# ---------------------------------------------------------------------------
+# The voice catalog (test/model_resolution_vectors.json) downloads these from
+# each repo's `main`. They are pinned here at the HF commit that was `main`
+# on 2026-12-18 with the LFS SHA-256 / size from the HF API; config.json is
+# not in LFS and was hashed after download. A re-upload under the same name
+# changes what the catalog fetches; update the entry and CHANGELOG then.
+# ---------------------------------------------------------------------------
+[[models]]
+name = "tsukuyomi-chan-6lang-fp16"
+description = "FP16 MB-iSTFT Tsukuyomi-chan 6lang fine-tune served by the voice catalog's `tsukuyomi` entry"
+training_basis = "FT from the 6lang MB-iSTFT base (HF commit e22f5fe, 2026-05-03)"
+trained_languages = ["ja", "en", "zh", "es", "fr", "pt"]
+hf_mirror_repo = "ayousanz/piper-plus-tsukuyomi-chan"
+hf_revision = "d15064792c4e4f2ffd66c10ecc2fd5a99ff0e16a"
+hf_mirror_url = "https://huggingface.co/ayousanz/piper-plus-tsukuyomi-chan/resolve/d15064792c4e4f2ffd66c10ecc2fd5a99ff0e16a/tsukuyomi-chan-6lang-fp16.onnx"
+publish_status = "published"
+note = "Same filename held the HiFi-GAN 6lang-v2 FP16 export until 2026-05-03. config.json last changed on 2026-06-13 (HF commit 36b59c8, PUA phoneme_id_map fix)."
+
+[[models.artifacts]]
+filename = "tsukuyomi-chan-6lang-fp16.onnx"
+sha256 = "5289e9b6eaf21080803b7fe1c4dc85b5491d4c216121207a41df18dd5f68e5d7"
+bytes = 39652717
+
+[[models.artifacts]]
+filename = "config.json"
+role = "config"
+sha256 = "516058f405ec914140f34832a9d8bb5d8272ba62af9bc7ffb29349715a539780"
+bytes = 6901
+
+[[models]]
+name = "css10-ja-6lang-fp16"
+description = "FP16 MB-iSTFT CSS10 Japanese 6lang fine-tune served by the voice catalog's `css10` entry"
+training_basis = "FT from the 6lang MB-iSTFT base (HF commit bd0d812, 2026-05-03)"
+trained_languages = ["ja", "en", "zh", "es", "fr", "pt"]
+hf_mirror_repo = "ayousanz/piper-plus-css10-ja-6lang"
+hf_revision = "bd0d812d4db9182ecdb907ef074becf9e230c17f"
+hf_mirror_url = "https://huggingface.co/ayousanz/piper-plus-css10-ja-6lang/resolve/bd0d812d4db9182ecdb907ef074becf9e230c17f/css10-ja-6lang-fp16.onnx"
+publish_status = "published"
+
+[[models.artifacts]]
+filename = "css10-ja-6lang-fp16.onnx"
+sha256 = "5ebc51dbf897238523f3df0d6e0f6c93033bc5cda3f8602a8379ebe2a4738c42"
+bytes = 39652717
+
+[[models.artifacts]]
+filename = "config.json"
+role = "config"
+sha256 = "3c613dacf139349c20159433559b2e94e6364e9a340d95245f3de6006f453fcc"
+bytes = 5912
 
 # ============================================================================
 # Verification behaviour (runtime side)

@@ -107,3 +107,24 @@ def test_pages_dictionary_metadata_is_generated_from_the_post9_pins() -> None:
     assert '"source_sha256": "$DICT_SHA256"' in source
     assert 'DICT_ROOT="open_jtalk_dic_utf_8-1.11"' not in source
     assert '"version": "1.11"' not in source
+
+
+def _kotlin_str_const(source: str, name: str) -> str:
+    match = re.search(rf'const val {name}\s*=\s*((?:"[^"]*"\s*\+?\s*)+)', source)
+    assert match, f"missing Kotlin const val: {name}"
+    return "".join(re.findall(r'"([^"]*)"', match.group(1)))
+
+
+def test_kotlin_downloader_defaults_to_the_post9_sdist() -> None:
+    """The Maven AAR's no-argument download used a 404 HF tar (#1083)."""
+    source = (
+        ROOT / "android/piper-plus-g2p/src/main/java/com/piperplus/g2p/DictionaryDownloader.kt"
+    ).read_text(encoding="utf-8")
+    assert _kotlin_str_const(source, "POST9_URL") == URL
+    assert _kotlin_str_const(source, "POST9_SHA256") == SHA
+    assert (
+        _kotlin_str_const(source, "POST9_DICT_PREFIX")
+        == "pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary/"
+    )
+    assert _kotlin_str_const(source, "POST9_DIR_NAME") == "pyopenjtalk_plus-0.4.1.post9"
+    assert R9Y9_URL not in source

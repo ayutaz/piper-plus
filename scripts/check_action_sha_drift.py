@@ -2,17 +2,34 @@
 """Action SHA drift detector (T-002, complement of the action-pin-gate check).
 
 ``check_action_pins.py`` (lint-gates.yml) enforces the SHA pin **shape** (40-hex or full
-SemVer, never sliding ``@v<major>``). This script complements it by
+SemVer, never a floating ref). This script complements it by
 verifying that each 40-hex SHA pin is still **alive** on GitHub (not
 dangling and not force-pushed). The gate calls
-``GET /repos/{owner}/{repo}/commits/{sha}`` once per pin and classifies
+``GET /repos/{owner}/{repo}/commits/{sha}`` per pin and classifies
 the result.
 
-Silent-zero defence (NFR-5.3): a ``::warning::`` is emitted when the
-scanned pin count drops below half of ``expected_total_pins`` in the
-baseline. The defensive log ``Collected pins (N actions): ...`` is
-always echoed to stderr so a regex regression cannot silently produce
-``total=0`` and a green CI run.
+Scan range: the same files and the same ``uses:`` reading as
+``check_action_pins.py`` (``action_uses.py``) — workflows (``*.yml`` and
+``*.yaml``), composite actions under ``.github/actions``, quoted values.
+This gate used to scan ``.github/workflows/*.yml`` only and kept the quotes,
+so a SHA pin in a composite action or in ``uses: 'x@<sha>'`` was never
+checked (#1057).
+
+Fail-closed rules (#1057) — each of these used to exit 0:
+  - A lookup that still fails after ``MAX_ATTEMPTS`` tries (network error,
+    5xx, rate limit) is a failure. An API outage must not let a
+    force-pushed pin through as green.
+  - Lower bound (NFR-5.3): fewer pins than ``SILENT_ZERO_RATIO`` of the
+    baseline's ``expected_total_pins`` is a failure. It used to be a
+    ``::warning::`` that printed on every run for months (expected 3, found
+    1) without anyone acting on it. Removing SHA pins on purpose means
+    updating the baseline in the same change.
+  - Zero ``uses:`` lines at all means discovery broke.
+  - ``--update-baseline`` refuses to write while a lookup errors, so a
+    half-resolved scan cannot shrink the allowlist.
+
+The defensive log ``Collected pins (N actions): ...`` is always echoed to
+stderr.
 
 Usage:
     python scripts/check_action_sha_drift.py
@@ -36,62 +53,53 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from action_uses import collect_uses, iter_target_files, iter_uses_refs
 from platform_utils import force_utf8_output
 
 
 force_utf8_output()
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-WORKFLOW_DIR = REPO_ROOT / ".github/workflows"
 DEFAULT_BASELINE = REPO_ROOT / "scripts/action_sha_baseline.json"
 
-USES_RE = re.compile(r"^\s*-?\s*uses:\s*([^\s#]+)")
+__all__ = ["collect_sha_pins", "iter_target_files", "iter_uses_refs"]
+
 SHA_PIN_RE = re.compile(r"^([^/@\s]+/[^/@\s]+(?:/[^@\s]+)?)@([0-9a-f]{40})$")
-LOCAL_RE = re.compile(r"^\./")
 
 SILENT_ZERO_RATIO = 0.5
 
+# Lookup retries: attempts in total, and the first back-off in seconds
+# (doubled after each failed attempt).
+MAX_ATTEMPTS = 3
+RETRY_BACKOFF = 2.0
+# 404: the repository has no such commit. 422: GitHub's answer for a SHA that
+# does not exist in an existing repository ("No commit found for SHA").
+# Both are answers, not transient failures, so neither is retried.
+MISSING_SHA_CODES = frozenset({404, 422})
+# Rate limits (403 secondary limit, 429) and server errors are transient.
+RETRYABLE_HTTP_CODES = frozenset({403, 429, 500, 502, 503, 504})
 
-def collect_sha_pins(workflow_dir: Path = WORKFLOW_DIR) -> list[tuple[str, str]]:
-    """Return (action, sha) tuples for every 40-hex SHA pin in workflows.
+
+def collect_sha_pins(repo_root: Path = REPO_ROOT) -> list[tuple[str, str]]:
+    """Return (action, sha) tuples for every 40-hex SHA pin.
 
     SemVer pins are ignored — check_action_pins.py already enforces that they
-    are not sliding-major. Resolving SemVer tags against the upstream API
+    are not floating. Resolving SemVer tags against the upstream API
     would be redundant with the registry's own tag-immutability.
     """
     pins: list[tuple[str, str]] = []
-    for wf in sorted(workflow_dir.glob("*.yml")):
-        for line in wf.read_text(encoding="utf-8").splitlines():
-            m = USES_RE.match(line)
-            if not m:
-                continue
-            ref = m.group(1)
-            if LOCAL_RE.match(ref):
-                continue
-            sha_match = SHA_PIN_RE.match(ref)
-            if sha_match:
-                action, sha = sha_match.groups()
-                pins.append((action, sha))
+    for _path, _lineno, ref in collect_uses(repo_root):
+        sha_match = SHA_PIN_RE.match(ref)
+        if sha_match:
+            action, sha = sha_match.groups()
+            pins.append((action, sha))
     return pins
 
 
-def resolve_sha_via_api(
-    action: str, sha: str, token: str | None = None, timeout: float = 10.0
-) -> dict[str, Any]:
-    """Call ``GET /repos/{owner}/{repo}/commits/{sha}``.
-
-    Returns a dict with ``status`` in ``{"ok", "force-pushed", "error"}``.
-
-    Note: in live (API) mode the only failure signal exposed by this
-    endpoint is 404 → ``force-pushed`` / SHA missing. Distinguishing
-    a *dangling* commit (200 OK but no reachable tag/branch) requires
-    a second call to ``/repos/.../git/matching-refs/...`` and is left
-    as a future expansion. The ``dangling`` status is therefore only
-    produced today by the ``--offline`` mode against a baseline that
-    does not allowlist the (action, sha) tuple — useful for unit tests
-    and for catching pins that fall out of the allowlist after the
-    weekly --update-baseline run.
-    """
+def _lookup_once(
+    action: str, sha: str, token: str | None, timeout: float
+) -> tuple[dict[str, Any], bool]:
+    """One API call. Returns (result, retryable)."""
     owner_repo = "/".join(action.split("/")[:2])
     url = f"https://api.github.com/repos/{owner_repo}/commits/{sha}"
     req = urllib.request.Request(url)
@@ -108,28 +116,57 @@ def resolve_sha_via_api(
                 "status": "ok",
                 "commit_url": data.get("html_url", ""),
                 "resolved_tag": "(commit-only)",
-            }
+            }, False
     except urllib.error.HTTPError as e:
-        if e.code == 404:
+        if e.code in MISSING_SHA_CODES:
             return {
                 "action": action,
                 "sha": sha,
                 "status": "force-pushed",
-                "error": "404 not found",
-            }
+                "error": f"HTTP {e.code} (commit not found)",
+            }, False
         return {
             "action": action,
             "sha": sha,
             "status": "error",
             "error": f"HTTP {e.code}",
-        }
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        }, e.code in RETRYABLE_HTTP_CODES
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
         return {
             "action": action,
             "sha": sha,
             "status": "error",
             "error": str(e),
-        }
+        }, True
+
+
+def resolve_sha_via_api(
+    action: str, sha: str, token: str | None = None, timeout: float = 10.0
+) -> dict[str, Any]:
+    """Call ``GET /repos/{owner}/{repo}/commits/{sha}``, retrying transient
+    failures up to ``MAX_ATTEMPTS`` times with exponential back-off.
+
+    Returns a dict with ``status`` in ``{"ok", "force-pushed", "error"}``.
+
+    Note: in live (API) mode the only failure signal exposed by this
+    endpoint is 404 / 422 → ``force-pushed`` / SHA missing. Distinguishing
+    a *dangling* commit (200 OK but no reachable tag/branch) requires
+    a second call to ``/repos/.../git/matching-refs/...`` and is left
+    as a future expansion. The ``dangling`` status is therefore only
+    produced today by the ``--offline`` mode against a baseline that
+    does not allowlist the (action, sha) tuple — useful for unit tests
+    and for catching pins that fall out of the allowlist after the
+    weekly --update-baseline run.
+    """
+    result: dict[str, Any] = {}
+    for attempt in range(MAX_ATTEMPTS):
+        result, retryable = _lookup_once(action, sha, token, timeout)
+        if not retryable:
+            return result
+        if attempt + 1 < MAX_ATTEMPTS:
+            time.sleep(RETRY_BACKOFF * (2**attempt))
+    result["error"] = f"{result.get('error', '')} (after {MAX_ATTEMPTS} attempts)"
+    return result
 
 
 def load_baseline(path: Path) -> dict[str, Any]:
@@ -297,10 +334,10 @@ def main(argv: list[str] | None = None) -> int:
         "--baseline", type=Path, default=DEFAULT_BASELINE, help="Baseline JSON path."
     )
     p.add_argument(
-        "--workflows-dir",
+        "--repo-root",
         type=Path,
-        default=WORKFLOW_DIR,
-        help="Directory containing workflow YAMLs.",
+        default=REPO_ROOT,
+        help="Scan this tree's .github/workflows and .github/actions (tests).",
     )
     p.add_argument(
         "--update-baseline",
@@ -326,23 +363,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = p.parse_args(argv)
 
-    if not args.workflows_dir.exists():
-        print(f"ERROR: {args.workflows_dir} not found", file=sys.stderr)
+    workflows_dir = args.repo_root / ".github/workflows"
+    if not workflows_dir.is_dir():
+        print(f"ERROR: {workflows_dir} not found", file=sys.stderr)
         return 1
 
-    pins = collect_sha_pins(args.workflows_dir)
+    if not collect_uses(args.repo_root):
+        print(
+            "ERROR: discovery found 0 uses: lines — the scan range or USES_RE "
+            "is broken (see action_uses.py)",
+            file=sys.stderr,
+        )
+        return 1
+
+    pins = collect_sha_pins(args.repo_root)
     emit_collected_log(pins)
 
     baseline = load_baseline(args.baseline)
-    expected = int(baseline.get("expected_total_pins", 0) or 0)
-    if expected > 0 and len(pins) < expected * SILENT_ZERO_RATIO:
-        print(
-            f"::warning::Collected pins ({len(pins)}) is less than "
-            f"{SILENT_ZERO_RATIO:.0%} of expected_total_pins ({expected}). "
-            "Possible silent-zero — investigate workflow paths / regex / "
-            "baseline drift before trusting this run.",
-            file=sys.stderr,
-        )
 
     if args.offline:
         resolver = _offline_resolver(baseline)
@@ -353,8 +390,21 @@ def main(argv: list[str] | None = None) -> int:
         sleep_between = args.sleep
 
     results = run_drift_check(pins, baseline, resolver, sleep_between)
+    errors = [r for r in results if r["status"] == "error"]
 
     if args.update_baseline:
+        if errors:
+            print(
+                f"ERROR: {len(errors)} pin(s) could not be verified; refusing to "
+                f"rewrite {args.baseline} from a partial scan:",
+                file=sys.stderr,
+            )
+            for r in errors:
+                print(
+                    f"  {r['action']}@{r['sha'][:7]}: {r.get('error', '')}",
+                    file=sys.stderr,
+                )
+            return 1
         write_baseline(args.baseline, pins, results)
         ok_count = sum(1 for r in results if r["status"] == "ok")
         print(
@@ -369,8 +419,36 @@ def main(argv: list[str] | None = None) -> int:
         args.report.write_text(report, encoding="utf-8")
     print(report)
 
+    failed = False
+    expected = int(baseline.get("expected_total_pins", 0) or 0)
+    if expected > 0 and len(pins) < expected * SILENT_ZERO_RATIO:
+        failed = True
+        print(
+            f"::error::Collected pins ({len(pins)}) is less than "
+            f"{SILENT_ZERO_RATIO:.0%} of expected_total_pins ({expected}). "
+            "Either discovery broke (workflow paths / regex) or SHA pins were "
+            "removed on purpose — then run --update-baseline and commit "
+            f"{DEFAULT_BASELINE.name} in the same change.",
+            file=sys.stderr,
+        )
+
+    if errors:
+        failed = True
+        print(
+            f"::error::{len(errors)} SHA pin(s) could not be verified after "
+            f"{MAX_ATTEMPTS} attempts (network / rate limit / API outage). An "
+            "unverified pin is not a passing pin; re-run the job.",
+            file=sys.stderr,
+        )
+        for r in errors:
+            print(
+                f"  {r['action']}@{r['sha'][:7]}: {r.get('error', '')}", file=sys.stderr
+            )
+
     drift_count = sum(1 for r in results if r["status"] in ("dangling", "force-pushed"))
-    return 1 if drift_count > 0 else 0
+    if drift_count > 0:
+        failed = True
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
