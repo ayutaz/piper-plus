@@ -45,14 +45,19 @@ RUN mkdir -p build && cd build && \
 # Ensure OpenJTalk dictionary is present for Japanese TTS support.
 # The CMake install may have already copied it from the build output.
 # If not, download it explicitly so the runtime image is self-contained.
-RUN if [ ! -d /install/share/open_jtalk/dic ]; then \
+# The fallback takes the dictionary from the same pinned pyopenjtalk-plus
+# post9 sdist as cmake/ExternalDeps.cmake (URL and SHA-256), the dictionary
+# the Python runtime and the C++ auto-download use (#1075).
+RUN if [ ! -s /install/share/open_jtalk/dic/sys.dic ]; then \
       echo "OpenJTalk dictionary not found in install prefix, downloading..." && \
-      mkdir -p /install/share/open_jtalk && \
-      wget -q -O /tmp/open_jtalk_dic.tar.gz \
-        "https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/open_jtalk_dic_utf_8-1.11.tar.gz" && \
-      tar -xzf /tmp/open_jtalk_dic.tar.gz -C /install/share/open_jtalk && \
-      mv /install/share/open_jtalk/open_jtalk_dic_utf_8-1.11 /install/share/open_jtalk/dic && \
-      rm -f /tmp/open_jtalk_dic.tar.gz && \
+      wget -q --tries=3 --waitretry=5 --timeout=60 -O /tmp/pyopenjtalk_plus.tar.gz \
+        "https://files.pythonhosted.org/packages/1a/e7/03cc1d971260ae90cc35370965d6d8e612cc8b8588d2f81db7cd2accf9ad/pyopenjtalk_plus-0.4.1.post9.tar.gz" && \
+      echo "cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99  /tmp/pyopenjtalk_plus.tar.gz" | sha256sum -c - && \
+      mkdir -p /install/share/open_jtalk/dic && \
+      tar -xzf /tmp/pyopenjtalk_plus.tar.gz --strip-components 3 -C /install/share/open_jtalk/dic \
+        pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary && \
+      test -s /install/share/open_jtalk/dic/sys.dic && \
+      rm -f /tmp/pyopenjtalk_plus.tar.gz && \
       echo "OpenJTalk dictionary installed successfully"; \
     else \
       echo "OpenJTalk dictionary already present at /install/share/open_jtalk/dic"; \
