@@ -99,6 +99,13 @@ expires = "2027-01-31"
 reason = "Same as jsonl_per_line_output_file_overrides_cli_flag: #[ignore] and no workflow runs ignored tests."
 
 [[entry]]
+runtime = "rust"
+test = "jsonl_prosody_*"
+kind = "tracked"
+expires = "2027-01-31"
+reason = "The JSONL prosody_features CLI tests (#1086): same as jsonl_per_line_output_file_overrides_cli_flag, #[ignore] and no workflow runs ignored tests. The fixture parsing is covered by the non-ignored piper-core tests."
+
+[[entry]]
 runtime = "python"
 test = "src/python/tests/test_export_onnx.py::*"
 kind = "tracked"
