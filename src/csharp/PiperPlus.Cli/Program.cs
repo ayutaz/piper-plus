@@ -982,9 +982,7 @@ internal static partial class Program
                     // the text qualifies; if it does, we apply audio-level silence
                     // padding after synthesis instead of SSML wrapping (the C# runtime
                     // does not yet have an SSML parser).
-                    string wrapped = ShortTextProcessor.WrapShortTextWithBreaks(textInput);
-                    bool isShortText = !ReferenceEquals(wrapped, textInput)
-                                      && !string.Equals(wrapped, textInput, StringComparison.Ordinal);
+                    bool isShortText = TextStreaming.IsShortText(textInput);
                     if (isShortText)
                     {
                         LogDebug(debug, quiet,
@@ -1011,6 +1009,58 @@ internal static partial class Program
 
                     // Use the phonemizer's own ID map if available, else fall back to config
                     Dictionary<string, int[]> phonemeIdMap = phonemizer.GetPhonemeIdMap() ?? config.PhonemeIdMap;
+
+                    if (streaming)
+                    {
+                        // Sentence-level streaming: synthesize one sentence at a
+                        // time and write each to stdout as raw PCM. The whole
+                        // input is not synthesized first (issue #1017); one
+                        // sentence is the whole input, as without --streaming.
+                        // The custom dictionary was applied to the input above,
+                        // once.
+                        using Stream stdout = Console.OpenStandardOutput();
+                        IEnumerable<SentenceAudio> chunks = TextStreaming.SynthesizeSentences(
+                            textInput,
+                            sentence =>
+                            {
+                                (long[] ids, long[]? prosody) = InlinePhonemeAssembler.EncodeText(
+                                    sentence, phonemizer, phonemeIdMap);
+                                return (ids, model.HasProsody ? prosody : null);
+                            },
+                            (ids, prosody) => SynthesizeWithPhonemeSilence(
+                                piperSession, ids, prosody,
+                                speaker, languageId, noiseScale, lengthScale, noiseW,
+                                phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
+                                speakerEmbedding),
+                            sampleRate);
+
+                        int streamedCount = 0;
+                        using IEnumerator<SentenceAudio> chunk = chunks.GetEnumerator();
+                        while (true)
+                        {
+                            try
+                            {
+                                if (!chunk.MoveNext())
+                                {
+                                    break;
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                LogError($"Synthesis failed for sentence: {ex.Message}");
+                                Environment.ExitCode = 1;
+                                return Environment.ExitCode;
+                            }
+
+                            StreamingWriter.WriteChunked(stdout, chunk.Current.Audio);
+                            LogDebug(debug, quiet,
+                                $"Streamed sentence: \"{chunk.Current.Text}\" ({chunk.Current.Audio.Length} samples)");
+                            streamedCount++;
+                        }
+
+                        LogInfo(quiet, $"Streamed {streamedCount} sentence(s).");
+                        return Environment.ExitCode;
+                    }
 
                     long[] phonemeIdsLong;
                     long[]? prosodyFlat;
@@ -1078,104 +1128,10 @@ internal static partial class Program
 
                     WriteTimingOutput(outputTimingPath, timingFormat, timingEntries, sampleRate);
 
-                    // Write output (streaming vs normal)
-                    if (streaming)
-                    {
-                        // Sentence-level streaming: split text, synthesize each sentence,
-                        // and write progressive raw PCM to stdout.
-                        List<string> sentences = TextSplitter.SplitSentences(textInput);
-                        int streamedCount;
-
-                        if (sentences.Count <= 1)
-                        {
-                            // Single sentence or no split: write the already-synthesized audio
-                            using Stream stdout = Console.OpenStandardOutput();
-                            StreamingWriter.WriteChunked(stdout, audio);
-                            LogDebug(debug, quiet,
-                                $"Streamed sentence: \"{textInput}\" ({audio.Length} samples)");
-                            streamedCount = 1;
-                        }
-                        else
-                        {
-                            // Multiple sentences: encode all G2P up-front in parallel
-                            // (Phase 1, issue #383) and then run ORT inference sequentially.
-                            // This keeps audio order stable and shaves the ~19~26% G2P
-                            // cost on cold-cache multi-sentence inputs. Set
-                            // PIPER_PLUS_G2P_PARALLELISM=1 to fall back to the prior
-                            // strictly-serial path.
-                            (string OriginalText, bool IsShort, long[] PhonemeIds, long[]? Prosody)[] encoded = SentenceParallelEncoder.EncodeAll(
-                                sentences,
-                                sentence =>
-                                {
-                                    string sentenceText = sentence;
-                                    if (customDict is not null)
-                                    {
-                                        sentenceText = customDict.ApplyToText(sentenceText);
-                                    }
-
-                                    // Strategy C: per-sentence short text detection
-                                    string sentenceWrapped = ShortTextProcessor.WrapShortTextWithBreaks(sentenceText);
-                                    bool isSentenceShort = !ReferenceEquals(sentenceWrapped, sentenceText)
-                                        && !string.Equals(sentenceWrapped, sentenceText, StringComparison.Ordinal);
-
-                                    (long[]? sentencePhonemeIds, long[]? sentenceProsody) =
-                                        InlinePhonemeAssembler.EncodeText(
-                                            sentenceText, phonemizer, phonemeIdMap);
-
-                                    if (!model.HasProsody)
-                                    {
-                                        sentenceProsody = null;
-                                    }
-
-                                    return (
-                                        OriginalText: sentence,
-                                        IsShort: isSentenceShort,
-                                        PhonemeIds: sentencePhonemeIds,
-                                        Prosody: sentenceProsody);
-                                });
-
-                            using Stream stdout = Console.OpenStandardOutput();
-                            foreach ((string OriginalText, bool IsShort, long[] PhonemeIds, long[]? Prosody) entry in encoded)
-                            {
-                                short[] chunkAudio;
-                                try
-                                {
-                                    chunkAudio = SynthesizeWithPhonemeSilence(
-                                        piperSession, entry.PhonemeIds, entry.Prosody,
-                                        speaker, languageId, noiseScale, lengthScale, noiseW,
-                                        phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
-                                        speakerEmbedding);
-                                }
-                                catch (Exception ex)
-                                {
-                                    LogError($"Synthesis failed for sentence: {ex.Message}");
-                                    Environment.ExitCode = 1;
-                                    return Environment.ExitCode;
-                                }
-
-                                // Strategy C: pad silence for short sentences
-                                if (entry.IsShort)
-                                {
-                                    chunkAudio = ShortTextProcessor.PadSilenceForShortText(chunkAudio, sampleRate);
-                                }
-
-                                StreamingWriter.WriteChunked(stdout, chunkAudio);
-                                LogDebug(debug, quiet,
-                                    $"Streamed sentence: \"{entry.OriginalText}\" ({chunkAudio.Length} samples)");
-                            }
-
-                            streamedCount = sentences.Count;
-                        }
-
-                        LogInfo(quiet, $"Streamed {streamedCount} sentence(s).");
-                    }
-                    else
-                    {
-                        WriteTextModeOutput(
-                            outputMode, outputFile, outputDir,
-                            audio, sampleRate, quiet);
-                        LogInfo(quiet, "Synthesized 1 utterance(s).");
-                    }
+                    WriteTextModeOutput(
+                        outputMode, outputFile, outputDir,
+                        audio, sampleRate, quiet);
+                    LogInfo(quiet, "Synthesized 1 utterance(s).");
 
                     return Environment.ExitCode;
                 }
