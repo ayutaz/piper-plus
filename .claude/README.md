@@ -173,7 +173,7 @@ GitHub Actions の required gate が正本です。CircleCI は
 | `/bump-deps` | ORT / openjtalk / ruff の canonical → mirror 同期 bump 案 |
 | `/watch-ci-patterns` | workflow 単位の最近 run を集計し failure を flake / drift / env / test bug に分類 |
 | `/check-loanword` / `/check-pua` / `/check-runtime-parity` / `/check-cross-runtime` / `/check-new-runtime-asset` | cross-runtime 同期検査 |
-| `/skill-health` | skill / hook 自身の health check (frontmatter / script 参照 / trigger 衝突 / hook の shebang) |
+| `/skill-health` | skill / hook 自身の health check (frontmatter / script 参照 / trigger 衝突 / hook の shebang / settings.json の hook 参照)。 lint-gates.yml でも毎 PR 実行 |
 
 ## Pre-commit / pre-push gates
 

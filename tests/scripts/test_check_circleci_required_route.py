@@ -291,3 +291,88 @@ def test_skipped_macos_does_not_hide_a_failed_ubuntu(monkeypatch):
         ],
     )
     assert route._scripts_tests_state(route.PROJECT, HEAD, "token")[0] == "failure"
+
+
+# The Scripts Tests matrix and this route read the same repository variable.
+# The matrix can only do a substring test, so the allowlist format is the one
+# it understands: 40-hex lowercase SHAs joined by `,` alone (Issue #1226).
+MATRIX_ALLOWLIST_TEST = (
+    "contains(format(',{0},', vars.CIRCLECI_TRUSTED_MERGE_SHAS), "
+    "format(',{0},', github.sha))"
+)
+ENROLLED = "d" * 40
+OTHER = "e" * 40
+PROBES = (MERGE, ENROLLED, OTHER)
+
+
+def _matrix_skips_ubuntu(allowlist_value: str, sha: str) -> bool:
+    """Model the matrix expression; GitHub's contains() ignores case."""
+    return f",{sha},".lower() in f",{allowlist_value},".lower()
+
+
+def test_matrix_uses_the_comma_substring_test_this_module_models():
+    workflow = (
+        Path(__file__).resolve().parents[2] / ".github/workflows/scripts-tests.yml"
+    ).read_text(encoding="utf-8")
+    assert MATRIX_ALLOWLIST_TEST in workflow
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", MERGE, f"{MERGE},{ENROLLED}", f"{ENROLLED},{MERGE},{OTHER}"],
+)
+def test_comma_separated_allowlist_matches_the_matrix(value):
+    enrolled = route._parse_allowlist(value)
+    for sha in PROBES:
+        assert (sha in enrolled) is _matrix_skips_ubuntu(value, sha)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        f"{MERGE}, {ENROLLED}",
+        f"{MERGE} {ENROLLED}",
+        f"{MERGE}\n{ENROLLED}",
+        f"{MERGE},\n{ENROLLED}",
+        f"{MERGE}\t{ENROLLED}",
+        f" {MERGE}",
+        f"{MERGE}\n",
+        f"{MERGE},",
+        f",{MERGE}",
+        f"{MERGE},,{ENROLLED}",
+        " ",
+        MERGE.upper(),
+        MERGE[:-1],
+    ],
+)
+def test_allowlist_the_matrix_reads_differently_is_rejected(value):
+    # Whitespace makes the matrix miss the SHA while a split parser would
+    # still enroll it; empty entries and other spellings are not the format.
+    with pytest.raises(route.RouteError, match="malformed"):
+        route._parse_allowlist(value)
+
+
+def test_malformed_allowlist_fails_the_route_even_after_native_success(monkeypatch):
+    monkeypatch.setattr(route, "_scripts_tests_state", lambda *args: ("success", "ok"))
+    with pytest.raises(route.RouteError, match="malformed"):
+        route.verify_route(
+            repo=route.PROJECT,
+            head_sha=HEAD,
+            allowlist_value=f"{MERGE} {ENROLLED}",
+            config_path=Path("missing-config"),
+            token="unused",
+        )
+
+
+def test_pilot_doc_states_the_same_allowlist_format():
+    doc = (Path(__file__).resolve().parents[2] / "docs/ci/circleci-pilot.md").read_text(
+        encoding="utf-8"
+    )
+    flat = " ".join(doc.split())
+    assert MATRIX_ALLOWLIST_TEST in flat
+    assert "`,` だけでつなぐ" in doc
+    # The old wording allowed spaces, and the old steps promised that a rerun
+    # drops Ubuntu and that removing the SHA restores it; neither holds.
+    assert "カンマまたは空白" not in doc
+    assert "Ubuntu fallback を復旧する" not in doc
+    assert "自動的に3軸へ戻る" not in doc

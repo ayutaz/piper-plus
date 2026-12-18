@@ -6,12 +6,34 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 40
-unique_paths = 267
+unique_paths = 288
 
 # Forward index: spec → paths
 
 [spec."artifact-retention-contract.toml"]
-paths = []
+paths = [
+    ".github/workflows/_build-linux-arm64.yml",
+    ".github/workflows/build-linux-armv7.yml",
+    ".github/workflows/bundle-size-gate.yml",
+    ".github/workflows/ci.yml",
+    ".github/workflows/csharp-cwd-regression.yml",
+    ".github/workflows/deploy-webassembly-demo.yml",
+    ".github/workflows/dev-build-all.yml",
+    ".github/workflows/dev-create-release.yml",
+    ".github/workflows/docker-build.yml",
+    ".github/workflows/kotlin-g2p-ci.yml",
+    ".github/workflows/npm-publish.yml",
+    ".github/workflows/python-license.yml",
+    ".github/workflows/rekor-verify.yml",
+    ".github/workflows/release-docker-consumer.yml",
+    ".github/workflows/release-docker-signatures.yml",
+    ".github/workflows/release-kotlin-g2p.yml",
+    ".github/workflows/release-shared-lib.yml",
+    ".github/workflows/release-swift-consumer.yml",
+    ".github/workflows/release-verify.yml",
+    ".github/workflows/sbom.yml",
+    ".github/workflows/test-arm64-multilingual.yml",
+]
 
 [spec."audio-format-contract.toml"]
 paths = []
@@ -489,9 +511,104 @@ paths = []
 
 # Reverse index: path → specs that mention it
 
+[path.".github/workflows/_build-linux-arm64.yml"]
+specs = [
+    "artifact-retention-contract.toml",
+]
+
+[path.".github/workflows/build-linux-armv7.yml"]
+specs = [
+    "artifact-retention-contract.toml",
+]
+
+[path.".github/workflows/bundle-size-gate.yml"]
+specs = [
+    "artifact-retention-contract.toml",
+]
+
+[path.".github/workflows/ci.yml"]
+specs = [
+    "artifact-retention-contract.toml",
+]
+
+[path.".github/workflows/csharp-cwd-regression.yml"]
+specs = [
+    "artifact-retention-contract.toml",
+]
+
+[path.".github/workflows/deploy-webassembly-demo.yml"]
+specs = [
+    "artifact-retention-contract.toml",
+]
+
+[path.".github/workflows/dev-build-all.yml"]
+specs = [
+    "artifact-retention-contract.toml",
+]
+
+[path.".github/workflows/dev-create-release.yml"]
+specs = [
+    "artifact-retention-contract.toml",
+]
+
+[path.".github/workflows/docker-build.yml"]
+specs = [
+    "artifact-retention-contract.toml",
+]
+
+[path.".github/workflows/kotlin-g2p-ci.yml"]
+specs = [
+    "artifact-retention-contract.toml",
+]
+
 [path.".github/workflows/mutation-testing.yml"]
 specs = [
     "mutation-testing.toml",
+]
+
+[path.".github/workflows/npm-publish.yml"]
+specs = [
+    "artifact-retention-contract.toml",
+]
+
+[path.".github/workflows/python-license.yml"]
+specs = [
+    "artifact-retention-contract.toml",
+]
+
+[path.".github/workflows/rekor-verify.yml"]
+specs = [
+    "artifact-retention-contract.toml",
+]
+
+[path.".github/workflows/release-docker-consumer.yml"]
+specs = [
+    "artifact-retention-contract.toml",
+]
+
+[path.".github/workflows/release-docker-signatures.yml"]
+specs = [
+    "artifact-retention-contract.toml",
+]
+
+[path.".github/workflows/release-kotlin-g2p.yml"]
+specs = [
+    "artifact-retention-contract.toml",
+]
+
+[path.".github/workflows/release-shared-lib.yml"]
+specs = [
+    "artifact-retention-contract.toml",
+]
+
+[path.".github/workflows/release-swift-consumer.yml"]
+specs = [
+    "artifact-retention-contract.toml",
+]
+
+[path.".github/workflows/release-verify.yml"]
+specs = [
+    "artifact-retention-contract.toml",
 ]
 
 [path.".github/workflows/runtime-parity-deep.yml"]
@@ -499,9 +616,19 @@ specs = [
     "audio-parity-contract.toml",
 ]
 
+[path.".github/workflows/sbom.yml"]
+specs = [
+    "artifact-retention-contract.toml",
+]
+
 [path.".github/workflows/sync-gates.yml"]
 specs = [
     "pua-contract.toml",
+]
+
+[path.".github/workflows/test-arm64-multilingual.yml"]
+specs = [
+    "artifact-retention-contract.toml",
 ]
 
 [path.".github/workflows/test-webassembly.yml"]

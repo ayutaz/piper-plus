@@ -651,6 +651,26 @@ jobs:
         if: ${{ !cancelled() }}
         run: python -m pytest tests/scripts/test_claude_hooks.py -q -o addopts=
 
+      # -------------------------------------------------------------- skill-health
+      # .claude/settings.json must register guard-bash.sh (the guard that blocks
+      # `gh pr create`) and every other hook script, and each registered script
+      # must exist, be executable and have a shebang. Renaming or unregistering
+      # the guard used to disable it silently (#1060). The gate's own tests run
+      # in scripts-tests.yml with the rest of tests/scripts.
+      - name: "skill-health: skills, hook scripts and settings.json hook references"
+        id: skill-health
+        if: ${{ !cancelled() }}
+        run: python scripts/check_skill_health.py --verbose
+
+      # ------------------------------------------------------ lockfile-consistency
+      # Also a pre-commit hook, but pre-commit does not run a hook for a deleted
+      # file, so a pull request that only deletes a lockfile would pass. The
+      # gate's own tests run in scripts-tests.yml.
+      - name: "lockfile-consistency: every tracked lockfile is present and required"
+        id: lockfile-consistency
+        if: ${{ !cancelled() }}
+        run: python scripts/check_lockfile_consistency.py
+
       # ---------------------------------------------------- input-sanitize-contract
       - name: "input-sanitize-contract: unit tests for the gate"
         id: input-sanitize-contract-tests

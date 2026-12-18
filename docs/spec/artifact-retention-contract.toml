@@ -6,9 +6,9 @@
 
 [meta]
 spec_version = 1
-last_updated = "2026-12-15"
+last_updated = "2026-12-18"
 applies_to = ["github-actions"]
-canonical_reference = ".github/workflows/*.yml"
+canonical_reference = ".github/workflows/*.yml, .github/actions/**/action.yml"
 forward_compat_policy = "strict"
 # `direction` (added per M2 T-006):
 #   - "pre-impl": this TOML pins the allowed retention values; workflow
@@ -125,6 +125,313 @@ examples = [
     "release-shared-lib.yml: mb-istft-speaker-embedding-fixture",
 ]
 
+
+# -----------------------------------------------------------------------------
+# retention-days を書いていない既存の upload step (Issue #1051)
+# -----------------------------------------------------------------------------
+#
+# no-implicit-retention の gate を入れた時点 (2026-12) で retention-days の
+# 無かった step。 step の修正は workflow を触るほかの PR と衝突するため、
+# 別の PR で各 step にカテゴリの値を書き、 その PR で該当する entry を消す。
+#
+# Fields:
+#   file     リポジトリ root からのパス (.github/workflows/*.yml または
+#            .github/actions/**/action.yml)
+#   job      job id (composite action は "(composite)")
+#   step     step の name (無ければ uses から @ref を除いたもの)
+#   expires  YYYY-MM-DD。 この日を過ぎると gate が落ちる (mode に関係なく)
+#   reason   残している理由 (#1051 を含める)
+#
+# step に retention-days を書いた (または step を消した) のに entry が
+# 残っていると gate が落ちる。 この一覧は減る一方で、 新しい entry は足さない。
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/_build-linux-arm64.yml"
+job = "test-linux-arm64-emulated"
+step = "Retain compatibility evidence (not device performance)"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/_build-linux-arm64.yml"
+job = "test-linux-arm64-native"
+step = "Upload build inspection evidence"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/_build-linux-arm64.yml"
+job = "test-linux-arm64-native"
+step = "Upload ARM64 artifacts"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/build-linux-armv7.yml"
+job = "build"
+step = "Upload binary artifact"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/bundle-size-gate.yml"
+job = "download-ort-android"
+step = "actions/upload-artifact"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/ci.yml"
+job = "wasm-onnx-contract"
+step = "Upload ONNX test report"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/ci.yml"
+job = "npm-package-tests"
+step = "Upload browser results"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/csharp-cwd-regression.yml"
+job = "regression"
+step = "Preserve reproducer and coverage evidence"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/deploy-webassembly-demo.yml"
+job = "deploy"
+step = "Upload live synthesis results"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/dev-build-all.yml"
+job = "build_python_wheels"
+step = "Upload wheel artifact"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/dev-create-release.yml"
+job = "publish_nuget"
+step = "Preserve component verification evidence"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/dev-create-release.yml"
+job = "publish_crates"
+step = "Preserve component verification evidence"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/docker-build.yml"
+job = "build-python-inference"
+step = "Preserve registry mirror evidence"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/docker-build.yml"
+job = "build-wyoming"
+step = "Preserve registry mirror evidence"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/docker-build.yml"
+job = "build-webui"
+step = "Preserve registry mirror evidence"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/kotlin-g2p-ci.yml"
+job = "build-native"
+step = "Upload native libs"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/kotlin-g2p-ci.yml"
+job = "unit-tests"
+step = "Upload unit test reports"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/kotlin-g2p-ci.yml"
+job = "build-aar"
+step = "Upload AAR"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/kotlin-g2p-ci.yml"
+job = "instrumented-tests"
+step = "Upload instrumented test reports"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/kotlin-g2p-ci.yml"
+job = "parity-golden"
+step = "Upload regenerated golden (debug)"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/kotlin-g2p-ci.yml"
+job = "sample-app"
+step = "Upload sample APK"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/kotlin-g2p-ci.yml"
+job = "package-android"
+step = "Upload combined artifact"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/npm-publish.yml"
+job = "publish"
+step = "Upload distribution verification results"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/npm-publish.yml"
+job = "publish"
+step = "Upload real-CDN results"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/python-license.yml"
+job = "wheel-consumer"
+step = "Keep installed dependency and waveform evidence"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/rekor-verify.yml"
+job = "verify-public"
+step = "Preserve public verification evidence"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/release-docker-consumer.yml"
+job = "public-runtime"
+step = "Preserve signatures, exact image resolution and audio evidence"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/release-docker-signatures.yml"
+job = "sign"
+step = "Preserve digest and source verification"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/release-kotlin-g2p.yml"
+job = "build-native"
+step = "Upload native libs"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/release-shared-lib.yml"
+job = "build-shared"
+step = "Upload artifact"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/release-shared-lib.yml"
+job = "build-ios"
+step = "Upload slice artifact (for xcframework assembly)"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/release-shared-lib.yml"
+job = "build-ios"
+step = "Upload M1-compat artifact (device slice only)"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/release-shared-lib.yml"
+job = "assemble-xcframework"
+step = "Upload xcframework artifact"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/release-shared-lib.yml"
+job = "build-g2p-apple"
+step = "Upload G2P slice artifact"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/release-shared-lib.yml"
+job = "assemble-g2p-xcframework"
+step = "Upload xcframework artifact"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/release-shared-lib.yml"
+job = "build-android"
+step = "Upload artifact"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/release-swift-consumer.yml"
+job = "verify"
+step = "Preserve public consumer dependency and runtime proof"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/release-verify.yml"
+job = "recover-shared"
+step = "Preserve recovery evidence"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/release-verify.yml"
+job = "prepare-draft"
+step = "Preserve cryptographic verification evidence"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/sbom.yml"
+job = "aggregate"
+step = "Preserve attested release SBOMs"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
+[[missing_retention_allowlist]]
+file = ".github/workflows/test-arm64-multilingual.yml"
+job = "test-multilingual-arm64"
+step = "Upload multilingual test outputs"
+expires = "2027-01-31"
+reason = "Fixed in a follow-up PR for #1051 (kept out of the gate PR to avoid workflow conflicts)."
+
 # -----------------------------------------------------------------------------
 # 不変条件
 # -----------------------------------------------------------------------------
@@ -134,6 +441,11 @@ name = "no-implicit-retention"
 description = """
 upload-artifact step は必ず `retention-days:` を明示。 GitHub Action の
 デフォルト (90 日) は storage cost が高く、 PR debug 用途には過剰。
+workflow と composite action (.github/actions/**/action.yml) の step を
+YAML で辿って検査する (Issue #1051)。 既存の未記入 step は
+[[missing_retention_allowlist]] に期限付きで載せ、 期限切れの entry と、
+対応する step が無くなった entry は mode に関係なく失敗にする。
+upload step が 1 件も見つからない走査も失敗にする。
 """
 enforced_by = "scripts/check_artifact_retention.py via .github/workflows/contract-gates-extended.yml (step: artifact-retention) + .pre-commit-config.yaml hook"
 
@@ -142,7 +454,7 @@ name = "handoff-min-retention"
 description = """
 同じ run の後段 job が download する artifact は [handoff].min_retention_days
 以上を明示する。 retention-days を省略した upload (default 90 日) はこの
-規則を満たす (省略そのものは #1051 で扱う)。
+規則を満たす (省略そのものは no-implicit-retention の違反)。
 """
 enforced_by = "scripts/check_artifact_retention.py via .github/workflows/contract-gates-extended.yml (step: artifact-retention) + .pre-commit-config.yaml hook"
 
