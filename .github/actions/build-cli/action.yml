@@ -56,7 +56,7 @@ runs:
       if: inputs.runtime == 'go'
       uses: actions/setup-go@v6.5.0
       with:
-        go-version: '1.26'
+        go-version-file: src/go/.go-version
         # setup-go saves on every ref (#1099); the CLI binary is what we cache.
         cache: false
 

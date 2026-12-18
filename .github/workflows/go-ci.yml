@@ -108,12 +108,21 @@ env:
 
 jobs:
   unit-test:
+    # The pinned jobs keep their names (unit-test (<os>)).
+    name: unit-test (${{ matrix.os }}${{ matrix.go == 'stable' && ', go stable' || '' }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-latest, windows-latest]
+        go: [pinned]
+        # go.mod's `go 1.26.0` is a minimum, so a newer Go is in range too. A
+        # push to dev adds a Linux job on Go `stable`; pull requests run the
+        # pinned version only (docs/ci/pr-vs-dev-matrix.md, #1105).
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request' && '[]'
+          || '[{"os": "ubuntu-24.04", "go": "stable"}]') }}
     permissions:
       contents: read
     defaults:
@@ -139,7 +148,10 @@ jobs:
             .github/actions
       - uses: actions/setup-go@v6.5.0
         with:
-          go-version: '1.26'
+          # src/go/.go-version (the go.mod minor, newest patch); the `stable`
+          # leg takes the newest Go release (#1105).
+          go-version: ${{ matrix.go == 'stable' && 'stable' || '' }}
+          go-version-file: src/go/.go-version
           # setup-go saves on every ref; go-cache saves on dev only (#1099).
           cache: false
       - uses: ./.github/actions/go-cache
@@ -177,7 +189,8 @@ jobs:
         with:
           runtime: go
           files: ${{ runner.temp }}/go-test.log
-      - if: runner.os == 'Linux'
+      # One upload per commit: the pinned Go, not the `stable` leg.
+      - if: runner.os == 'Linux' && matrix.go != 'stable'
         name: Upload coverage to Codecov
         # rust-tests.yml の coverage job と方針を揃え、
         # continue-on-error: true のみで Codecov 障害を許容する
@@ -190,8 +203,14 @@ jobs:
         continue-on-error: true
 
   integration-test:
+    name: integration-test${{ matrix.go == 'stable' && ' (go stable)' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Go `stable` on a push to dev only, as in unit-test (#1105).
+        go: ${{ fromJSON(github.event_name == 'pull_request' && '["pinned"]' || '["pinned", "stable"]') }}
     permissions:
       contents: read
     defaults:
@@ -201,7 +220,10 @@ jobs:
       - uses: actions/checkout@v6.1.0
       - uses: actions/setup-go@v6.5.0
         with:
-          go-version: '1.26'
+          # src/go/.go-version (the go.mod minor, newest patch); the `stable`
+          # leg takes the newest Go release (#1105).
+          go-version: ${{ matrix.go == 'stable' && 'stable' || '' }}
+          go-version-file: src/go/.go-version
           # setup-go saves on every ref; go-cache saves on dev only (#1099).
           cache: false
       - uses: ./.github/actions/go-cache
@@ -239,8 +261,14 @@ jobs:
   # was an empty placeholder that always skipped. golden_ja_test.go fails
   # instead of skipping when CI is set and the dictionary is missing.
   openjtalk:
+    name: openjtalk${{ matrix.go == 'stable' && ' (go stable)' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Go `stable` on a push to dev only, as in unit-test (#1105).
+        go: ${{ fromJSON(github.event_name == 'pull_request' && '["pinned"]' || '["pinned", "stable"]') }}
     permissions:
       contents: read
     defaults:
@@ -261,7 +289,10 @@ jobs:
             docs/spec
       - uses: actions/setup-go@v6.5.0
         with:
-          go-version: '1.26'
+          # src/go/.go-version (the go.mod minor, newest patch); the `stable`
+          # leg takes the newest Go release (#1105).
+          go-version: ${{ matrix.go == 'stable' && 'stable' || '' }}
+          go-version-file: src/go/.go-version
           # setup-go saves on every ref; go-cache saves on dev only (#1099).
           cache: false
       - uses: ./.github/actions/go-cache
@@ -331,7 +362,7 @@ jobs:
             .github/actions/go-cache
       - uses: actions/setup-go@v6.5.0
         with:
-          go-version: '1.26'
+          go-version-file: src/go/.go-version
           # setup-go saves on every ref; go-cache saves on dev only (#1099).
           cache: false
       - uses: ./.github/actions/go-cache
@@ -365,7 +396,7 @@ jobs:
           sparse-checkout: src/go
       - uses: actions/setup-go@v6.5.0
         with:
-          go-version: '1.26'
+          go-version-file: src/go/.go-version
           # No go.sum at the root, so setup-go had nothing to key a cache on.
           cache: false
       # Node.js 24 対応版を semver pin (#991)。

@@ -18,6 +18,12 @@ cancel され、PR の CI が赤くなっていました。
   基準版 (Python は 3.13、Rust は stable) か、リリースが使う runner (C# は `macos-15`) にする。
 - 版の matrix は、PR では最小の版、基準の版 (Python は 3.13)、最新の版を残し、間の版は dev の
   push で回す。Rust の MSRV job、Debian の bullseye (glibc の下限) と trixie も残す。
+- 言語の処理系の版のうち、上流のリリースで勝手に変わる版 (Go の `stable`) と、パッケージが
+  宣言する下限より新しい major (Node 26。`engines.node` は `>=24.0.0` で上限が無い) は、dev の
+  push だけで回す。PR は固定した版 (Node は engines の下限の `24.x`、Go は `src/go/.go-version`)
+  で回す。上流のリリースだけで PR が赤くなるのを避け、dev で落ちたら
+  [dev-failure-notifier](dev-failure-notifier.md) の Issue で気づく (#1105)。`lts/*` のように
+  版が勝手に動く指定は使わない (`tests/scripts/test_node_go_ci_versions.py`)。
 - ランタイムごとの job を並べた workflow (benchmark、公開 base の推論、CodeQL、依存の監査、
   Docker image) は、PR では変わったランタイムの job だけを回す。共通のファイル (workflow 自身、
   script、fixture) が変わったときは全部回す。
@@ -62,7 +68,7 @@ cancel され、PR の CI が赤くなっていました。
 | `build-all-platforms.yml` | `build-matrix` | Linux だけ、C++ の build に入るファイルが変わったとき (下記) | 3 OS、同じ paths (push を新設) |
 | `test-multilingual-tts.yml` | build と E2E の 1 job | Ubuntu だけ (下記) | 全 OS (push を新設) |
 | `scripts-tests.yml` | macOS の `tests/scripts` | シェルの入力が変わったときだけ (下記)、ほかは skipped | 3 OS |
-| `g2p-wasm-ci.yml` | `test` | Ubuntu、Windows | macOS も足す |
+| `g2p-wasm-ci.yml` | `test` | Ubuntu、Windows (Node 24) | macOS も足し、3 OS で Node 26 も回す |
 | `cpp-tests.yml` | iOS toolchain smoke (macOS) / C API の example の compile | 読むファイルが変わったときだけ (下記) | (PR だけの workflow) |
 | `release-shared-lib.yml` | `build-shared` ほか | Linux + macOS、リリースのファイルが変わったときだけ | Windows も足す (push を新設、paths は以前の PR と同じ) |
 | `contract-gates-extended.yml` | 比較 job | Ubuntu、Windows | macOS も足す |
@@ -76,6 +82,7 @@ Linux の job (PR が変えたファイルで決まる):
 | `g2p-python-ci.yml` / `rust-tests.yml` (`python-bindings`) | Ubuntu 3.11 / 3.13 / 3.15 | 3.12 / 3.14 も足す | 同上 |
 | `rust-tests.yml` | `cargo check` を回さない | 回す | `clippy` が同じ `--workspace --all-features` の build を `-D warnings` でする。`build` は `clippy` を待つ |
 | `go-ci.yml` (`docker-build`) | amd64 だけ | arm64 (QEMU) も足す | 同じ Dockerfile。arm64 は QEMU で最も遅い Go の job |
+| `go-ci.yml` (`unit-test` / `integration-test` / `openjtalk`) | `src/go/.go-version` の Go (go.mod の minor) | Linux で Go `stable` も足す | go.mod の `go 1.26.0` は下限なので、新しい Go も対応範囲に入る。PR は固定した版で回す |
 | `_build-linux-arm64.yml` (`test-arm64-tts` から呼ぶ) | Debian bullseye / trixie | bookworm も足す (release の `dev-build-all.yml` も全部) | glibc の下限と最新を PR で見る |
 | `test-multilingual-tts.yml` / `test-japanese-tts.yml` / `test-arm64-tts.yml` | C++ の build に入るファイル (`src/cpp/**`、`CMakeLists.txt`、`cmake/**`、`VERSION`、`voices.json`、G2P の data、`build-piper.yml` が使う action と script) が変わったとき | 以前の PR と同じ `src/**` に CMake などを足したもの (`test-japanese-tts` は push を新設) | ほかのランタイムのファイルは C++ の CLI に入らない。CMake だけの変更は以前は PR で回っていなかった |
 | `build-all-platforms.yml` | 同上 (以前は文書以外の全部の変更) | 同上 (以前は文書以外の全部の push) | 同上 |

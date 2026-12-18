@@ -195,7 +195,8 @@ jobs:
         if: matrix.runtime == 'wasm'
         uses: actions/setup-node@v6.5.0
         with:
-          node-version: 'lts/*'
+          # A fixed major: `lts/*` moved to Node 26 on its own (#1105).
+          node-version: '24.x'
           package-manager-cache: false
 
       - name: Capture WASM CLI --help
