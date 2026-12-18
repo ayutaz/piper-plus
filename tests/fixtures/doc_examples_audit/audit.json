@@ -2,14 +2,14 @@
   "schema_version": 1,
   "generated_at": "2026-05-19T00:00:00Z",
   "totals": {
-    "executable": 245,
+    "executable": 246,
     "needs_placeholder": 7,
     "skip_warranted": 243,
-    "total": 495
+    "total": 496
   },
   "by_language": {
     "bash": {
-      "executable": 182,
+      "executable": 183,
       "needs_placeholder": 7,
       "skip_warranted": 44
     },
@@ -159,8 +159,8 @@
     },
     {
       "file": "docs/ci/artifact-retention.md",
-      "line_start": 38,
-      "line_end": 40,
+      "line_start": 54,
+      "line_end": 56,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -197,6 +197,19 @@
       "directives_detected": [],
       "env_dependencies": [],
       "hash_sha1": "0ba8f985ba6fab6e9178185fb6f8288f311097e5"
+    },
+    {
+      "file": "docs/ci/circleci-pilot.md",
+      "line_start": 151,
+      "line_end": 156,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "5eaa9a3bb62c0ed751915d5c9112458f3d9820a2"
     },
     {
       "file": "docs/ci/dev-failure-notifier.md",

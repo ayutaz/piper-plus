@@ -9,26 +9,29 @@ and then forgets the `* 1000`) is catastrophic: the JSON / TSV / SRT
 outputs disagree across runtimes and break byte-for-byte parity tests
 days or weeks later, when the change-set is no longer obvious.
 
-This gate is intentionally lightweight (no AST / no parser). It loads
+This gate is intentionally lightweight (no full parser). It loads
 `docs/spec/phoneme-timing-contract.toml`, extracts the canonical formula
 and the per-runtime implementation paths, then for each implementation
-asserts:
+asserts, on the code with comments, docstrings and string literals removed
+(`gate_source.strip_comments_and_strings`) and with the Rust
+`#[cfg(test)]` module cut off:
 
   1. The file exists.
-  2. The file references `hop_length` and `sample_rate` (canonical
+  2. The code references `hop_length` and `sample_rate` (canonical
      parameter names — kebab/snake/camel variants all accepted).
-  3. A multiplier of `1000` appears in the file (the ms conversion).
-  4. The runtime mentions either `(hop` or `frame_time` / `frameTime`
-     to anchor on the formula site rather than incidental docstrings.
+  3. One statement multiplies by `1000` (`* 1000`, `* 1000.0`, `* 1000f`,
+     `1000 *`) and either names both parameters itself or uses a variable
+     that an earlier statement computes from both (Rust's two-step
+     `frame_time_s = hop / sr; frame_time_ms = frame_time_s * 1000.0`).
+     `% 1000` / `/ 1000` (the SRT formatter), a test constant, or the
+     formula quoted in a comment do not count (Issue #1055).
 
-Why not parse the formula? Each runtime spells it differently
-(Python: `(hop_length / sample_rate) * 1000.0`, Rust: two-step
-`frame_time_s = hop_length as f64 / sample_rate as f64; frame_time_ms
-= frame_time_s * 1000.0`, C++: `float frameLength = hopSize /
-sampleRate` then `* 1000` elsewhere, …). The textual check is a
-floor-level smoke test paired with the existing byte-for-byte golden
-fixtures owned by each runtime's test suite — together they fail
-fast on drift but don't try to re-derive correctness from source.
+Why not parse the formula fully? Each runtime spells it differently
+(Python: `(hop_length / sample_rate) * 1000.0`, Rust: two-step, C++:
+`(static_cast<double>(hopSize) / ...) *\n 1000.0`, …). The statement check
+is a floor-level smoke test paired with the existing byte-for-byte golden
+fixtures owned by each runtime's test suite — together they fail fast on
+drift but don't try to re-derive correctness from source.
 
 Exit codes:
     0 -- every runtime implementation contains the canonical anchors
@@ -48,6 +51,7 @@ try:
 except ImportError:
     import tomli as tomllib  # type: ignore[no-redef]
 
+from gate_source import strip_comments_and_strings
 from platform_utils import force_utf8_output
 
 
@@ -96,20 +100,19 @@ HOP_TOKENS = (
 )
 SR_TOKENS = ("sample_rate", "sampleRate", "SampleRate")
 
-# Two separate AND-gated checks:
-#   (a) MS_MULTIPLIER_TOKEN — the literal `1000` (the seconds→ms conversion).
-#       This catches the "forgot the * 1000" drift that the contract is
-#       primarily designed to prevent.
-#   (b) FORMULA_SITE_TOKENS — anchor on the actual formula call-site so the
-#       `1000` match isn't satisfied by an unrelated constant elsewhere
-#       (e.g. an LRU cache size).
-MS_MULTIPLIER_TOKEN = "1000"
-FORMULA_SITE_TOKENS = (
-    "frame_time",
-    "frameTime",
-    "frameLength",
-    "(hop",  # `(hop_length / sample_rate)` parens form
+# The seconds -> ms conversion: a multiplication by 1000 on either side, with
+# an optional float / literal suffix (1000.0, 1000f, 1000.0f, 1000d). `% 1000`
+# and `/ 1000` belong to the SRT formatter and do not count.
+MS_MULTIPLIER_RE = re.compile(
+    r"\*\s*1000(?:\.0*)?[fFdD]?(?![\w.])|(?<![\w.])1000(?:\.0*)?[fFdD]?\s*\*"
 )
+IDENT_RE = re.compile(r"[A-Za-z_]\w*")
+# Rust keeps unit tests in the same file; they compute `* 1000.0` from
+# constants and must not stand in for the implementation.
+RUST_TEST_MODULE_RE = re.compile(r"#\[cfg\(test\)\]")
+# Python and Go end a statement at a newline outside brackets; the C family,
+# Rust, C# and JS at `;` (newlines inside a wrapped expression are not ends).
+NEWLINE_ENDS_STATEMENT = {".py", ".go"}
 REQUIRED_SEGMENTED_RUNTIMES = ("rust", "go")
 
 
@@ -184,32 +187,81 @@ def _resolve_file(rel: str) -> Path:
     return REPO_ROOT / stripped
 
 
+def _code(file_path: Path) -> str:
+    """Implementation code only: no comments, strings or Rust test module."""
+    text = file_path.read_text(encoding="utf-8", errors="replace")
+    code = strip_comments_and_strings(text, file_path.suffix)
+    if file_path.suffix == ".rs":
+        m = RUST_TEST_MODULE_RE.search(code)
+        if m:
+            code = code[: m.start()]
+    return code
+
+
+def _statements(code: str, suffix: str) -> list[str]:
+    """Split code into statements, keeping bracketed continuations together."""
+    newline_ends = suffix in NEWLINE_ENDS_STATEMENT
+    statements: list[str] = []
+    depth = 0
+    current: list[str] = []
+    for ch in code:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth = max(0, depth - 1)
+        if depth == 0 and (ch in ";{}" or (ch == "\n" and newline_ends)):
+            statements.append("".join(current))
+            current = []
+            continue
+        current.append(ch)
+    statements.append("".join(current))
+    return [st for st in statements if st.strip()]
+
+
+def _names_hop_and_sr(statement: str) -> bool:
+    return any(tok in statement for tok in HOP_TOKENS) and any(
+        tok in statement for tok in SR_TOKENS
+    )
+
+
+def _has_ms_conversion(code: str, suffix: str) -> bool:
+    """True when one statement multiplies a hop/sr quantity by 1000."""
+    statements = _statements(code, suffix)
+    # Variables assigned from an expression naming both hop and sr.
+    derived: set[str] = set()
+    for st in statements:
+        if "=" in st and _names_hop_and_sr(st):
+            lhs = re.split(r"(?<![=!<>:])(?::=|=)(?!=)", st, maxsplit=1)[0]
+            names = IDENT_RE.findall(lhs)
+            if names:
+                derived.add(names[-1])
+    for st in statements:
+        if not MS_MULTIPLIER_RE.search(st):
+            continue
+        if _names_hop_and_sr(st):
+            return True
+        rhs = re.split(r"(?<![=!<>:])(?::=|=)(?!=)", st, maxsplit=1)[-1]
+        if derived & set(IDENT_RE.findall(rhs)):
+            return True
+    return False
+
+
 def _runtime_ok(runtime: str, file_path: Path) -> list[str]:
     """Return a list of failure messages for one runtime (empty = pass)."""
     failures: list[str] = []
     if not file_path.exists():
         return [f"  FAIL [{runtime}] file missing: {file_path}"]
-    text = file_path.read_text(encoding="utf-8", errors="replace")
+    code = _code(file_path)
+    where = f"  FAIL [{runtime}] {file_path.relative_to(REPO_ROOT)}:"
 
-    if not any(tok in text for tok in HOP_TOKENS):
+    if not any(tok in code for tok in HOP_TOKENS):
+        failures.append(f"{where} no hop_length/hopSize spelling found in code")
+    if not any(tok in code for tok in SR_TOKENS):
+        failures.append(f"{where} no sample_rate/sampleRate spelling found in code")
+    if not _has_ms_conversion(code, file_path.suffix):
         failures.append(
-            f"  FAIL [{runtime}] {file_path.relative_to(REPO_ROOT)}: "
-            f"no hop_length/hopSize spelling found"
-        )
-    if not any(tok in text for tok in SR_TOKENS):
-        failures.append(
-            f"  FAIL [{runtime}] {file_path.relative_to(REPO_ROOT)}: "
-            f"no sample_rate/sampleRate spelling found"
-        )
-    if MS_MULTIPLIER_TOKEN not in text:
-        failures.append(
-            f"  FAIL [{runtime}] {file_path.relative_to(REPO_ROOT)}: "
-            f"no `1000` ms multiplier — `(hop/sr) * 1000` formula likely broken"
-        )
-    if not any(tok in text for tok in FORMULA_SITE_TOKENS):
-        failures.append(
-            f"  FAIL [{runtime}] {file_path.relative_to(REPO_ROOT)}: "
-            f"no frame_time/(hop formula-site anchor — drift suspected"
+            f"{where} no statement multiplies hop/sample_rate by `1000` — "
+            f"`(hop/sr) * 1000` formula likely broken"
         )
     return failures
 

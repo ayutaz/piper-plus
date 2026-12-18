@@ -27,6 +27,12 @@ pattern that matched only the function name would also match its definition,
 so deleting the single call from the CLI would leave this gate green -- the
 exact vacuity that shipped in `check_reverse_map_parity.py`'s first version.
 
+Every pattern is a regex over CODE: comments, Python docstrings and string
+literals are removed first (`gate_source.strip_comments_and_strings`). Before
+issue #1055 the patterns were substrings of the whole file, and the C# / C++
+ones were the text of a comment, so commenting out the skip -- or reducing
+the C# test file to its doc comment -- left the gate green.
+
 Exit codes: 0 = every runtime skips them, 1 = at least one does not.
 """
 
@@ -38,104 +44,144 @@ from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from gate_source import (  # noqa: E402
+    string_literals,
+    strip_comments,
+    strip_comments_and_strings,
+)
+
+
 CONTRACT = REPO_ROOT / "docs/spec/phoneme-timing-contract.toml"
 
-# Per runtime:
-#   decl      -- (file, list of substrings that must all appear) the id set
-#   call_site -- (file, substring) the production path that applies the policy.
-#                MUST include an argument so it cannot match a definition.
-#   test      -- (file, substring) a named test for the behaviour
-RUNTIMES: dict[str, dict[str, tuple[str, object]]] = {
+
+class Literal(str):
+    """A check met by a string literal in code (not a comment or docstring)
+    whose text is exactly this -- e.g. a JS ``describe`` title."""
+
+
+# Per runtime, each kind is (file, [checks]). A check is a regex searched
+# (re.MULTILINE) over the file with comments, docstrings and string literals
+# removed, or a Literal.
+#   decl      -- the id set, spelled as exactly 0 / 1 / 2
+#   call_site -- the production path that applies the policy. MUST include an
+#                argument so it cannot match a definition.
+#   test      -- a named test for the behaviour, as a real declaration
+RUNTIMES: dict[str, dict[str, object]] = {
     "python": {
         "impl": "filter_after_walk",
         "decl": (
             "src/python_run/piper_plus/timing.py",
-            ["SPECIAL_PHONEME_IDS: frozenset[int] = frozenset({0, 1, 2})"],
+            [
+                r"^SPECIAL_PHONEME_IDS\s*:\s*frozenset\[int\]\s*=\s*frozenset\(\{\s*0\s*,\s*1\s*,\s*2\s*\}\)"
+            ],
         ),
         "call_site": (
             "src/python_run/piper_plus/voice.py",
-            "if pid in _SPECIAL_PHONEME_IDS:",
+            [r"\bif\s+pid\s+in\s+_SPECIAL_PHONEME_IDS\s*:\s*\n\s*continue\b"],
         ),
         "test": (
             "src/python_run/tests/test_phoneme_timing.py",
-            "def test_special_phoneme_ids_are_exactly_pad_bos_eos(",
+            [r"^def\s+test_special_phoneme_ids_are_exactly_pad_bos_eos\s*\("],
         ),
     },
     "rust": {
         "impl": "filter_after_walk",
         "decl": (
             "src/rust/piper-core/src/timing.rs",
-            ["SPECIAL_PHONEME_IDS: [i64; 3] = [0, 1, 2]", "fn is_special_phoneme_id"],
+            [
+                r"\bconst\s+SPECIAL_PHONEME_IDS\s*:\s*\[i64;\s*3\]\s*=\s*\[\s*0\s*,\s*1\s*,\s*2\s*\]",
+                r"\bfn\s+is_special_phoneme_id\s*\(",
+            ],
         ),
         "call_site": (
             "src/rust/piper-cli/src/main.rs",
-            "drop_special_id_entries(&mut timing,",
+            [r"\bdrop_special_id_entries\(\s*&mut\s+timing\s*,"],
         ),
         "test": (
             "src/rust/piper-core/src/timing.rs",
-            "fn special_id_set_is_exactly_pad_bos_eos(",
+            [r"#\[test\]\s*fn\s+special_id_set_is_exactly_pad_bos_eos\s*\("],
         ),
     },
     "go": {
         "impl": "filter_after_walk",
         "decl": (
             "src/go/piperplus/timing.go",
-            ["SpecialPhonemeIDs = [3]int64{0, 1, 2}", "func IsSpecialPhonemeID"],
+            [
+                r"\bSpecialPhonemeIDs\s*=\s*\[3\]int64\{\s*0\s*,\s*1\s*,\s*2\s*\}",
+                r"^func\s+IsSpecialPhonemeID\s*\(",
+            ],
         ),
         "call_site": (
             "src/go/cmd/piper-plus/main.go",
-            "DropSpecialIDEntries(timing,",
+            [r"\bDropSpecialIDEntries\(\s*timing\s*,"],
         ),
         "test": (
             "src/go/piperplus/timing_test.go",
-            "func TestIsSpecialPhonemeID_IsExactlyPadBosEos(",
+            [
+                r"^func\s+TestIsSpecialPhonemeID_IsExactlyPadBosEos\s*\(\s*t\s+\*testing\.T\s*\)"
+            ],
         ),
     },
     "js": {
         "impl": "filter_after_walk",
         "decl": (
             "src/wasm/openjtalk-web/src/timing.js",
-            ["SPECIAL_PHONEME_IDS = new Set([0, 1, 2])"],
+            [r"\bSPECIAL_PHONEME_IDS\s*=\s*new\s+Set\(\[\s*0\s*,\s*1\s*,\s*2\s*\]\)"],
         ),
         "call_site": (
             "src/wasm/openjtalk-web/src/index.js",
-            "dropSpecialIdEntries(timing,",
+            [r"\bdropSpecialIdEntries\(\s*timing\s*,"],
         ),
         "test": (
             "src/wasm/openjtalk-web/test/js/test-phoneme-timing.js",
-            "dropSpecialIdEntries (contract [calculation.special_ids])",
+            [
+                Literal("dropSpecialIdEntries (contract [calculation.special_ids])"),
+                r"(?<![\w.])dropSpecialIdEntries\(\s*\w+\s*,",
+            ],
         ),
     },
     # csharp / cpp skip during the walk: the "call site" IS the walk, so the
-    # pinned string is the branch itself rather than a helper invocation.
+    # pinned pattern is the branch itself -- the id test, the cursor advance
+    # and the `continue` -- rather than a helper invocation.
     "csharp": {
         "impl": "skip_during_walk",
         "decl": (
             "src/csharp/PiperPlus.Core/Inference/TimingWriter.cs",
-            ["PAD=0, BOS=1, EOS=2"],
+            [r"\bid\s+is\s+0\s+or\s+1\s+or\s+2\b"],
         ),
         "call_site": (
             "src/csharp/PiperPlus.Core/Inference/TimingWriter.cs",
-            "id is 0 or 1 or 2",
+            [
+                r"\bif\s*\(\s*id\s+is\s+0\s+or\s+1\s+or\s+2\s*\)\s*\{\s*currentTimeMs\s*\+=[^;{}]*;\s*continue\s*;"
+            ],
         ),
         "test": (
             "src/csharp/PiperPlus.Core.Tests/TimingWriterTests.cs",
-            "PAD=0, BOS=1, EOS=2 are special and skipped by CalculateTiming.",
+            [
+                r"\[Fact\]\s*public\s+void\s+CalculateTiming_SkipsSpecialTokens\s*\(\s*\)"
+            ],
         ),
     },
     "cpp": {
         "impl": "skip_during_walk",
         "decl": (
             "src/cpp/timing_helpers.hpp",
-            ["PAD (0), BOS (1) and EOS (2)"],
+            [r"\bid\s*==\s*0\s*\|\|\s*id\s*==\s*1\s*\|\|\s*id\s*==\s*2\b"],
         ),
         "call_site": (
             "src/cpp/timing_helpers.hpp",
-            "if (id == 0 || id == 1 || id == 2) {",
+            [
+                r"\bif\s*\(\s*id\s*==\s*0\s*\|\|\s*id\s*==\s*1\s*\|\|\s*id\s*==\s*2\s*\)\s*\{"
+                r"[^{}]*\bcurrentTime\s*\+=[^;{}]*;\s*continue\s*;"
+            ],
         ),
         "test": (
             "src/cpp/tests/test_timing_helpers.cpp",
-            "TEST(TimingHelpers, SkipsPadBosEosButStillAdvancesTheCursor)",
+            [
+                r"\bTEST\(\s*TimingHelpers\s*,\s*SkipsPadBosEosButStillAdvancesTheCursor\s*\)"
+            ],
         ),
     },
 }
@@ -154,7 +200,7 @@ CONTRACT_REQUIREMENTS = [
 
 
 def _read(rel: str) -> str | None:
-    path = REPO_ROOT / rel
+    path = Path(REPO_ROOT) / rel
     if not path.is_file():
         return None
     return path.read_text(encoding="utf-8")
@@ -163,10 +209,12 @@ def _read(rel: str) -> str | None:
 def main() -> int:
     failures: list[str] = []
 
-    contract = _read(str(CONTRACT.relative_to(REPO_ROOT)))
-    if contract is None:
-        failures.append(f"contract missing: {CONTRACT}")
+    contract_path = Path(CONTRACT)
+    if not contract_path.is_file():
+        failures.append(f"contract missing: {contract_path}")
     else:
+        # TOML comments cannot declare a key.
+        contract = strip_comments(contract_path.read_text(encoding="utf-8"), ".toml")
         for needle in CONTRACT_REQUIREMENTS:
             if needle not in contract:
                 failures.append(
@@ -176,15 +224,26 @@ def main() -> int:
 
     for runtime, checks in sorted(RUNTIMES.items()):
         for kind in ("decl", "call_site", "test"):
-            rel, needle = checks[kind]
+            rel, patterns = checks[kind]
             source = _read(rel)
             if source is None:
                 failures.append(f"{runtime}/{kind}: file not found: {rel}")
                 continue
-            needles = needle if isinstance(needle, list) else [needle]
-            for one in needles:
-                if one not in source:
-                    failures.append(f"{runtime}/{kind}: {rel} lacks {one!r}")
+            suffix = Path(rel).suffix
+            code = strip_comments_and_strings(source, suffix)
+            literals: list[str] | None = None
+            for pattern in patterns:
+                if isinstance(pattern, Literal):
+                    if literals is None:
+                        literals = string_literals(source, suffix)
+                    if str(pattern) not in literals:
+                        failures.append(
+                            f"{runtime}/{kind}: {rel} has no string literal {str(pattern)!r} in code"
+                        )
+                elif not re.search(pattern, code, re.MULTILINE):
+                    failures.append(
+                        f"{runtime}/{kind}: {rel} has no code matching {pattern!r}"
+                    )
 
     # Anti-vacuity: a typo in every pattern would also produce zero failures on
     # a tree that has lost the feature entirely, so assert the table itself is
@@ -197,8 +256,8 @@ def main() -> int:
     for runtime, checks in sorted(RUNTIMES.items()):
         impl = checks["impl"]
         decl_file, _ = checks["decl"]
-        call_file, needle = checks["call_site"]
-        needle = str(needle)
+        call_file, call_patterns = checks["call_site"]
+        needle = " ".join(str(p) for p in call_patterns)
         if impl == "filter_after_walk":
             # The helper and its call must live in different files. Otherwise
             # the pattern could be satisfied by the helper's own definition,
@@ -212,14 +271,16 @@ def main() -> int:
             # argument -- `helper(` alone matches `fn helper(` too. Patterns
             # that are not calls (python's `in` membership test) are already
             # covered by the file-difference check above.
-            if "(" in needle and re.search(r"\(\s*\)?$", needle):
+            if any(
+                re.search(r"\\\((?:\\s\*)?(?:\\\))?$", str(p)) for p in call_patterns
+            ):
                 failures.append(
                     f"{runtime}/call_site: pattern {needle!r} passes no "
                     f"argument, so it could match the definition"
                 )
         elif impl == "skip_during_walk":
             # The branch IS the call site, so it has to name all three ids.
-            if not all(str(i) in needle for i in (0, 1, 2)):
+            if not all(re.search(rf"\b{i}\b", needle) for i in (0, 1, 2)):
                 failures.append(
                     f"{runtime}/call_site: pattern {needle!r} does not name "
                     f"all of PAD/BOS/EOS, so it cannot be the skip branch"

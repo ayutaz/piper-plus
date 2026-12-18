@@ -30,7 +30,7 @@ def repo(tmp_path: Path) -> Path:
     """A minimal repository with one runtime test that reads the registry."""
     _write(
         tmp_path / "src/cpp/tests/test_golden.cpp",
-        '// reads tests/fixtures/g2p/known_divergences.json and english_no_drop_words.json\n',
+        'TEST(Golden, Parity) { auto r = loadJson("tests/fixtures/g2p/known_divergences.json"); }\n',
     )
     return tmp_path
 
@@ -119,7 +119,7 @@ def test_missing_runtime_test_is_reported(repo: Path) -> None:
 
 
 def test_runtime_test_that_ignores_the_registry_is_reported(repo: Path) -> None:
-    _write(repo / "src/cpp/tests/other.cpp", "// compares nothing\n")
+    _write(repo / "src/cpp/tests/other.cpp", "// compares nothing\nTEST(Golden, Nothing) {}\n")
     registry = _registry(runtimes={"cpp": {"description": "x", "tests": ["src/cpp/tests/other.cpp"]}})
     problems = gate.validate_divergences(registry, GOLDEN, repo)
     assert any("does not read known_divergences.json" in p for p in problems), problems
@@ -171,3 +171,94 @@ def test_main_fails_on_a_broken_registry(repo: Path, capsys: pytest.CaptureFixtu
 
     assert gate.main(["--repo-root", str(repo)]) == 1
     assert "issue must be a GitHub issue number" in capsys.readouterr().out
+
+
+# ---- Issue #1055: prose must not satisfy the consumer check ----------------
+
+
+def _go_registry() -> dict:
+    return _registry(
+        runtimes={"go": {"tests": ["src/go/phonemize/golden_parity_test.go"]}}
+    )
+
+
+def test_go_test_with_the_registry_read_removed_is_reported(tmp_path: Path) -> None:
+    """The Issue #1055 repro: the read line goes, the comments and messages stay."""
+    real = (REPO_ROOT / "src/go/phonemize/golden_parity_test.go").read_text(
+        encoding="utf-8"
+    )
+    read = 'readRepoJSON(t, "tests/fixtures/g2p/known_divergences.json"'
+    assert read in real
+    cut = "\n".join(line for line in real.split("\n") if read not in line)
+    assert "known_divergences.json" in cut  # still in comments and messages
+    _write(tmp_path / "src/go/phonemize/golden_parity_test.go", cut)
+    problems = gate.validate_divergences(_go_registry(), GOLDEN, tmp_path)
+    assert any("does not read known_divergences.json" in p for p in problems), problems
+
+
+def test_the_real_go_test_reads_the_registry() -> None:
+    assert gate.validate_divergences(_go_registry(), GOLDEN, REPO_ROOT) == []
+
+
+def test_runtime_test_without_a_test_function_is_reported(repo: Path) -> None:
+    _write(
+        repo / "src/cpp/tests/other.cpp",
+        'auto r = loadJson("tests/fixtures/g2p/known_divergences.json");\n',
+    )
+    registry = _registry(runtimes={"cpp": {"tests": ["src/cpp/tests/other.cpp"]}})
+    problems = gate.validate_divergences(registry, GOLDEN, repo)
+    assert any("declares no test" in p for p in problems), problems
+
+
+SWIFT_LOADER = (
+    "enum GoldenFixtures {\n"
+    "    static func knownDivergences() throws -> Set<GoldenKey> {\n"
+    '        let registry = try json("tests/fixtures/g2p/known_divergences.json")\n'
+    "        return []\n"
+    "    }\n"
+    "}\n"
+    "final class GoldenParityTests: XCTestCase {\n"
+    "    func testParity() throws {}\n"
+    "}\n"
+)
+
+
+def _swift_registry() -> dict:
+    return _registry(
+        runtimes={
+            "swift": {
+                "tests": [
+                    "Tests/GoldenParityTests.swift",
+                    "Tests/GoldenPhonemeTests.swift",
+                ]
+            }
+        }
+    )
+
+
+def test_test_that_calls_a_sibling_loader_reads_the_registry(tmp_path: Path) -> None:
+    _write(tmp_path / "Tests/GoldenParityTests.swift", SWIFT_LOADER)
+    _write(
+        tmp_path / "Tests/GoldenPhonemeTests.swift",
+        "final class GoldenPhonemeTests: XCTestCase {\n"
+        "    func testLoad() throws { _ = try GoldenFixtures.knownDivergences() }\n"
+        "}\n",
+    )
+    assert gate.validate_divergences(_swift_registry(), GOLDEN, tmp_path) == []
+
+
+def test_test_that_names_the_sibling_loader_only_in_prose_is_reported(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path / "Tests/GoldenParityTests.swift", SWIFT_LOADER)
+    _write(
+        tmp_path / "Tests/GoldenPhonemeTests.swift",
+        "// Uses GoldenFixtures.knownDivergences() for known_divergences.json\n"
+        "final class GoldenPhonemeTests: XCTestCase {\n"
+        '    func testLoad() throws { XCTAssert(true, "known_divergences.json lists nothing") }\n'
+        "}\n",
+    )
+    problems = gate.validate_divergences(_swift_registry(), GOLDEN, tmp_path)
+    assert any("GoldenPhonemeTests.swift does not read" in p for p in problems), (
+        problems
+    )

@@ -87,6 +87,7 @@ on:
       - 'scripts/check_cjk_punctuation_contract.py'
       - 'scripts/build_cjk_punctuation_fixture.py'
       - 'tests/scripts/test_check_cjk_punctuation_contract.py'
+      - 'scripts/gate_source.py'
       # Tests listed in text-splitter-contract.toml [consumers].split_case_tests
       - 'src/python_run/tests/test_text_splitter_contract.py'
       - 'src/rust/piper-core/tests/test_text_splitter_contract.rs'
@@ -171,6 +172,7 @@ on:
       - 'scripts/check_cjk_punctuation_contract.py'
       - 'scripts/build_cjk_punctuation_fixture.py'
       - 'tests/scripts/test_check_cjk_punctuation_contract.py'
+      - 'scripts/gate_source.py'
       - 'src/python_run/tests/test_text_splitter_contract.py'
       - 'src/rust/piper-core/tests/test_text_splitter_contract.rs'
       - 'src/go/piperplus/text_splitter_contract_test.go'

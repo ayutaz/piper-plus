@@ -9,7 +9,9 @@ The gate fails (exit 1) when, for any language:
 
 * the peak RSS grew by more than ``threshold_pct`` over the baseline
   (``WARN`` was the old name for this; it never failed the job),
-* the result file is missing or has no ``peak_memory_mb`` (``MISSING``), or
+* the result file is missing or has no usable ``peak_memory_mb``
+  (``MISSING``; zero, negative, NaN and infinite count as unusable --
+  ``benchmark.py`` writes ``-1.0`` when it cannot measure peak RSS), or
 * the baseline has no value for it (``NO-BASELINE``).
 
 The last two used to be a ``SKIP`` that never failed, which kept the job
@@ -26,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -50,7 +53,17 @@ def _observed_mb(results_dir: Path, lang: str) -> float | None:
     if isinstance(data, list):
         data = data[0] if data else {}
     value = data.get("peak_memory_mb") if isinstance(data, dict) else None
-    return float(value) if isinstance(value, (int, float)) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    # benchmark.py's _get_peak_memory_mb() returns -1.0 when it cannot measure.
+    # A negative value is always "below baseline", so it must not count as one.
+    if not math.isfinite(value) or value <= 0:
+        print(
+            f"WARN: {path} has peak_memory_mb={value!r}; the measurement failed",
+            file=sys.stderr,
+        )
+        return None
+    return float(value)
 
 
 def compare(baseline: dict, results_dir: Path) -> list[dict]:
@@ -98,7 +111,8 @@ def render_markdown(rows: list[dict], threshold: float) -> str:
         )
     failing = sum(1 for r in rows if r["status"] in FAILING_STATUSES)
     note = (
-        "_MISSING means the benchmark produced no peak_memory_mb; NO-BASELINE means "
+        "_MISSING means the benchmark produced no usable peak_memory_mb (absent, or "
+        "-1 / 0 / NaN from a failed measurement); NO-BASELINE means "
         "tests/fixtures/memory-baseline.json has no value. Both fail the job, like FAIL. "
         "After an intended change, update the baseline in the same PR._"
     )

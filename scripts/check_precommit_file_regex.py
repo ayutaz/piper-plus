@@ -69,7 +69,22 @@ ALLOW_ZERO_MATCH: set[str] = set()
 # whitespace and comments removed) — the `allowlist key` the gate prints.
 # A branch-text key covers every identical branch of that hook. A key that
 # excuses nothing (the branch matches now, or is gone) fails as stale.
+_LOCKFILE_KINDS_REASON = (
+    "the lockfile gate requires every tracked lockfile of these "
+    "ecosystems; none is tracked today, and the hook must still fire "
+    "the moment one is added"
+)
+
 ALLOW_ZERO_ALTERNATIVE: dict[str, dict[str, str]] = {
+    "lockfile-consistency": {
+        'poetry\\.lock': _LOCKFILE_KINDS_REASON,
+        'npm-shrinkwrap\\.json': _LOCKFILE_KINDS_REASON,
+        'yarn\\.lock': _LOCKFILE_KINDS_REASON,
+        'pnpm-lock\\.yaml': _LOCKFILE_KINDS_REASON,
+        'gradle\\.lockfile': _LOCKFILE_KINDS_REASON,
+        'Package\\.resolved': _LOCKFILE_KINDS_REASON,
+        'Podfile\\.lock': _LOCKFILE_KINDS_REASON,
+    },
     "todo-age-check": {
         "tsx": (
             "the extension list names every source language the TODO scan "
@@ -102,12 +117,6 @@ ALLOW_ZERO_ALTERNATIVE: dict[str, dict[str, str]] = {
         r"^src/wasm/g2p/package-lock\.json$": (
             "src/wasm/g2p/package-lock.json is intentionally gitignored; "
             "openjtalk-web is the tracked npm lockfile"
-        ),
-    },
-    "lockfile-consistency": {
-        r"^android/(piper-plus|piper-plus-g2p)/gradle\.lockfile$": (
-            "Android gradle.lockfile is soft-required until the first pinned "
-            "Android build"
         ),
     },
     "benchmark-json-sanity": {

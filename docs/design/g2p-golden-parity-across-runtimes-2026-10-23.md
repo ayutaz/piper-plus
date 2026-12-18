@@ -72,6 +72,10 @@ pre-commit hook `g2p-known-divergences` と workflow `G2P Known Divergences Gate
 - 同じランタイムに同じケースが重複していないこと。
 - `runtimes` に宣言した各ランタイムのテストファイルが存在し、`known_divergences.json` を読んでいること。
   テストを消したり記録を読まなくなったりすると、ここで落ちます。
+  読んでいるかは、コメントや docstring、失敗メッセージではなく、コードの中にパスとしての文字列リテラル
+  (`"tests/fixtures/g2p/known_divergences.json"` や `"known_divergences.json"`) があるかで判定し、テスト宣言が
+  1 個以上あることも求めます。同じランタイムの別のテストファイルで定義された読み込み関数を呼ぶ形
+  (Swift の `GoldenFixtures.knownDivergences()`) も読んでいるとみなします (#1055)。
 
 ## 3. ランタイムごとの照合対象
 
