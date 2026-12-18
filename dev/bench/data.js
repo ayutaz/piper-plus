@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797604629502,
+  "lastUpdate": 1797604909052,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -3450,6 +3450,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 226.3,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "6d46ada0a3f8e6ef84c6a8507c97ca0bf4a47954",
+          "message": "fix(splitter): never split a [[ ]] inline phoneme block (#1315)\n\n* fix(splitter): never split a [[ ]] inline phoneme block\n\n文の分割が [[ k a ? ]] の ? などで [[ ]] の途中を切り、どちらの断片も音素記法として読まれずテキストとして音素化されていた。契約に「[[ ]] の中では分割しない、閉じていない [[ は普通の文字」を足し、全ランタイムの splitter と共通 fixture をそろえる (#1016)。\n\n* refactor(python): drop merge_split_inline_phonemes\n\nsplit_sentences が [[ ]] を切らなくなったので、分割後に断片を継ぎ直す回避策は何もしなくなった。テストは split_sentences そのものを確かめる形にする。\n\n* style(cpp): format the inline phoneme block scan with clang-format 18\n\nThe cpp-lint job checks the changed lines against .clang-format, and the new splitter code used another pointer and reference style.",
+          "timestamp": "2026-12-18T09:36:34-05:00",
+          "tree_id": "35e4a7494a627e5fd1f64c870dbf47c986bf8bd9",
+          "url": "https://github.com/ayutaz/piper-plus/commit/6d46ada0a3f8e6ef84c6a8507c97ca0bf4a47954"
+        },
+        "date": 1797604907480,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0613,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 15.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 17.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 496.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 223.7,
             "unit": "MB"
           },
           {
