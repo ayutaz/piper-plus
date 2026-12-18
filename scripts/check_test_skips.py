@@ -42,6 +42,16 @@ SPEC = REPO_ROOT / "docs" / "spec" / "test-skip-allowlist.toml"
 
 RUNTIMES = ("python", "go", "cpp", "csharp", "rust")
 PLATFORMS = ("linux", "macos", "windows")
+# Runtimes whose parser cannot read the skip reason from the test output:
+# parse_cpp records a GoogleTest skip with an empty reason (the GTEST_SKIP()
+# message is not on the `[  SKIPPED ]` line) and a whole ctest test as
+# "ctest". A reason_pattern there could only match "" or "ctest", so a
+# wildcard entry of these runtimes needs none.
+REASONLESS_RUNTIMES = {"cpp"}
+# An entry whose test contains one of these matches more than one test. `[`
+# is left out: an exact parametrized ID (test_x[param]) contains it, and a
+# character class on its own names a handful of IDs at most.
+WILDCARD_CHARS = "*?"
 KINDS = ("harmless", "tracked")
 FIELDS = {
     "runtime",
@@ -174,6 +184,15 @@ def load_entries(spec: Path) -> list[dict]:
 
 
 def validate(entries: list[dict]) -> list[str]:
+    """Problems with the allowlist entries.
+
+    An entry whose ``test`` is a wildcard (``*`` or ``?``) must carry a
+    ``reason_pattern``: without one it accepts every skip in the matching
+    tests whatever the cause, so a fixture that breaks or a dependency that
+    disappears later passes the gate unnoticed. Runtimes in
+    REASONLESS_RUNTIMES are exempt because their parser records no skip
+    reason to match.
+    """
     problems = []
     seen = set()
     for i, e in enumerate(entries, 1):
@@ -186,6 +205,18 @@ def validate(entries: list[dict]) -> list[str]:
             problems.append(f"{where}: test is empty")
         if not str(e.get("reason", "")).strip():
             problems.append(f"{where}: reason is empty")
+        if (
+            "reason_pattern" not in e
+            and any(c in str(e.get("test", "")) for c in WILDCARD_CHARS)
+            and e.get("runtime") not in REASONLESS_RUNTIMES
+        ):
+            # A wildcard entry without a pattern accepts a skip of any matching
+            # test for any reason, so a skip with a new cause would pass.
+            problems.append(
+                f"{where}: a wildcard test needs reason_pattern, the regular expression "
+                "the observed skip reasons must match (not needed for "
+                f"{sorted(REASONLESS_RUNTIMES)}, whose skip reasons are not in the log)"
+            )
         if "reason_pattern" in e:
             pattern = e["reason_pattern"]
             if not isinstance(pattern, str) or not pattern.strip():
