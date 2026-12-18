@@ -272,4 +272,26 @@ std::vector<Phoneme> parsePhonemeString(const std::string& phonemeStr,
     return phonemes;
 }
 
+std::vector<Phoneme> parseRawPhonemeLine(const std::string& line, PhonemeTypeInt phonemeType,
+                                         const PhonemeIdMap* idMap) {
+    std::vector<Phoneme> phonemes = parsePhonemeString(line, phonemeType, idMap);
+    if (phonemes.empty() || phonemeType != PHONEME_TYPE_OPENJTALK) {
+        return phonemes;
+    }
+
+    // openjtalk: phonemes_to_ids adds no BOS/EOS, the OpenJTalk phonemizer
+    // writes them. A line without them gets them here, as [[ ]] does in C#.
+    if (phonemes.front() != U'^') {
+        phonemes.insert(phonemes.begin(), U'^');
+    }
+    const Phoneme last = phonemes.back();
+    const bool endsWithEos = last == U'$' || last == U'?' ||
+                             last == 0xE016 /* ?! */ || last == 0xE017 /* ?. */ ||
+                             last == 0xE018 /* ?~ */;
+    if (!endsWithEos) {
+        phonemes.push_back(U'$');
+    }
+    return phonemes;
+}
+
 } // namespace piper
