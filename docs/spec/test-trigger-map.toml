@@ -13,7 +13,7 @@
 #   check     "helper"      a file a workflow calls (`uses: ./...`, a `*.sh`,
 #                           `tools/*.py` or `scripts/*.py` in a `run:` step)
 #             "fixture"     a file a test source under a root names
-#             "docker-copy" a file a Dockerfile COPYs (source = Dockerfile,
+#             "docker-copy" a file a Dockerfile copies (source = Dockerfile,
 #                           path = the COPY source as written)
 #   workflow  the workflow file name whose trigger misses the path
 #   path      the file, or a paths:-style glob
