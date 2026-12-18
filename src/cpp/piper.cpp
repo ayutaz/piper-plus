@@ -928,8 +928,8 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
     // Zero rows for the Strategy A pad ids, or the length no longer matches
     // and buildInputTensors drops the prosody (Issue #1086).
     if (wasPadded) {
-      padProsodyFlat(inputs.prosodyFeatures, static_cast<std::size_t>(originalLen), frontPad,
-                     backPad);
+        padProsodyFlat(inputs.prosodyFeatures, static_cast<std::size_t>(originalLen), frontPad,
+                       backPad);
     }
   }
 
@@ -1168,8 +1168,8 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
     // Zero rows for the Strategy A pad ids, or the length no longer matches
     // and buildInputTensors drops the prosody (Issue #1086).
     if (wasPadded) {
-      padProsodyFlat(inputs.prosodyFeatures, static_cast<std::size_t>(originalLen), frontPad,
-                     backPad);
+        padProsodyFlat(inputs.prosodyFeatures, static_cast<std::size_t>(originalLen), frontPad,
+                       backPad);
     }
   }
 
@@ -2091,32 +2091,29 @@ void phonemeIdsToAudio(PiperConfig &config, Voice &voice,
              result, &voice);
 }
 
-void phonemeIdsToAudio(PiperConfig &config, Voice &voice,
-                       std::vector<PhonemeId> &phonemeIds,
-                       std::vector<int16_t> &audioBuffer,
-                       SynthesisResult &result,
-                       const std::vector<ProsodyFeature> *prosody) {
-  if (prosody == nullptr || prosody->empty()) {
-    phonemeIdsToAudio(config, voice, phonemeIds, audioBuffer, result);
-    return;
-  }
-  if (prosody->size() != phonemeIds.size()) {
-    // The JSONL reader checks this when it parses the line; a library caller
-    // gets the same contract code.
-    throw std::invalid_argument(
-        "piper-plus: prosody_features: wrong-shape-time-dim (" +
-        std::to_string(prosody->size()) + " rows for " +
-        std::to_string(phonemeIds.size()) + " phoneme_ids)");
-  }
-  std::vector<int64_t> prosodyFlat;
-  prosodyFlat.reserve(prosody->size() * 3);
-  for (const auto &row : *prosody) {
-    prosodyFlat.push_back(row.a1);
-    prosodyFlat.push_back(row.a2);
-    prosodyFlat.push_back(row.a3);
-  }
-  synthesize(phonemeIds, voice.synthesisConfig, voice.session, audioBuffer,
-             result, &voice, &prosodyFlat);
+void phonemeIdsToAudio(PiperConfig& config, Voice& voice, std::vector<PhonemeId>& phonemeIds,
+                       std::vector<int16_t>& audioBuffer, SynthesisResult& result,
+                       const std::vector<ProsodyFeature>* prosody) {
+    if (prosody == nullptr || prosody->empty()) {
+        phonemeIdsToAudio(config, voice, phonemeIds, audioBuffer, result);
+        return;
+    }
+    if (prosody->size() != phonemeIds.size()) {
+        // The JSONL reader checks this when it parses the line; a library caller
+        // gets the same contract code.
+        throw std::invalid_argument("piper-plus: prosody_features: wrong-shape-time-dim (" +
+                                    std::to_string(prosody->size()) + " rows for " +
+                                    std::to_string(phonemeIds.size()) + " phoneme_ids)");
+    }
+    std::vector<int64_t> prosodyFlat;
+    prosodyFlat.reserve(prosody->size() * 3);
+    for (const auto& row : *prosody) {
+        prosodyFlat.push_back(row.a1);
+        prosodyFlat.push_back(row.a2);
+        prosodyFlat.push_back(row.a3);
+    }
+    synthesize(phonemeIds, voice.synthesisConfig, voice.session, audioBuffer, result, &voice,
+               &prosodyFlat);
 }
 
 void phonemeIdsToWavFile(PiperConfig &config, Voice &voice,

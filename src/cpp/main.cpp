@@ -771,17 +771,17 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
     // that carry `text` instead of `phoneme_ids` ignore the field: their
     // prosody comes from G2P (Issue #1086).
     if (!externalPhonemeIds.empty()) {
-      try {
-        if (auto rows = piper::parseJsonlProsody(lineRoot, externalPhonemeIds.size())) {
-          for (const auto &row : *rows) {
-            externalProsody.push_back(piper::ProsodyFeature{row[0], row[1], row[2]});
-          }
-          externalProsodyPtr = &externalProsody;
+        try {
+            if (auto rows = piper::parseJsonlProsody(lineRoot, externalPhonemeIds.size())) {
+                for (const auto& row : *rows) {
+                    externalProsody.push_back(piper::ProsodyFeature{row[0], row[1], row[2]});
+                }
+                externalProsodyPtr = &externalProsody;
+            }
+        } catch (const piper::JsonlProsodyError& e) {
+            cerr << e.what() << endl;
+            exit(EXIT_FAILURE);
         }
-      } catch (const piper::JsonlProsodyError &e) {
-        cerr << e.what() << endl;
-        exit(EXIT_FAILURE);
-      }
     }
   }
 
@@ -847,8 +847,8 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
       vector<int16_t> audioBuffer;
       if (!externalPhonemeIds.empty()) {
         // Direct phoneme_ids path (JSONL --json-input bypass G2P)
-        piper::phonemeIdsToAudio(piperConfig, voice, externalPhonemeIds,
-                                 audioBuffer, result, externalProsodyPtr);
+        piper::phonemeIdsToAudio(piperConfig, voice, externalPhonemeIds, audioBuffer, result,
+                                 externalProsodyPtr);
       } else if (runConfig.rawPhonemes) {
         auto phonemeType =
             static_cast<piper::PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
@@ -893,8 +893,8 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
       vector<int16_t> audioBuffer;
       if (!externalPhonemeIds.empty()) {
         // Direct phoneme_ids path (JSONL --json-input bypass G2P)
-        piper::phonemeIdsToAudio(piperConfig, voice, externalPhonemeIds,
-                                 audioBuffer, result, externalProsodyPtr);
+        piper::phonemeIdsToAudio(piperConfig, voice, externalPhonemeIds, audioBuffer, result,
+                                 externalProsodyPtr);
       } else if (runConfig.rawPhonemes) {
         auto phonemeType =
             static_cast<piper::PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
@@ -920,8 +920,8 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
       vector<int16_t> audioBuffer;
       if (!externalPhonemeIds.empty()) {
         // Direct phoneme_ids path (JSONL --json-input bypass G2P)
-        piper::phonemeIdsToAudio(piperConfig, voice, externalPhonemeIds,
-                                 audioBuffer, result, externalProsodyPtr);
+        piper::phonemeIdsToAudio(piperConfig, voice, externalPhonemeIds, audioBuffer, result,
+                                 externalProsodyPtr);
       } else if (runConfig.rawPhonemes) {
         auto phonemeType =
             static_cast<piper::PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);

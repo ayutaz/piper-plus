@@ -302,11 +302,9 @@ void phonemeIdsToAudio(PiperConfig &config, Voice &voice,
 // The rows are fed only when the model declares the prosody_features input;
 // short-text padding adds zero rows next to the pad ids. A separate overload
 // rather than a defaulted parameter keeps the existing symbol.
-void phonemeIdsToAudio(PiperConfig &config, Voice &voice,
-                       std::vector<PhonemeId> &phonemeIds,
-                       std::vector<int16_t> &audioBuffer,
-                       SynthesisResult &result,
-                       const std::vector<ProsodyFeature> *prosody);
+void phonemeIdsToAudio(PiperConfig& config, Voice& voice, std::vector<PhonemeId>& phonemeIds,
+                       std::vector<int16_t>& audioBuffer, SynthesisResult& result,
+                       const std::vector<ProsodyFeature>* prosody);
 
 void phonemeIdsToWavFile(PiperConfig &config, Voice &voice,
                          std::vector<PhonemeId> &phonemeIds,
