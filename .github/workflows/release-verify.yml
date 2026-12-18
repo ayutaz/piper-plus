@@ -745,25 +745,27 @@ jobs:
       contents: read
       issues: write
     steps:
+      # The same helper as the scheduled drift notifications (#1121): it
+      # checks the repository / event / protected dev ref, creates the Issue
+      # once and then attaches the label, so a missing label no longer stops
+      # the notification.
+      - uses: actions/checkout@v6.1.0
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+
       - name: Open GitHub issue
         env:
           GH_TOKEN: ${{ github.token }}
-          # 本 job に checkout step が無いため、 `gh` が cwd からリポジトリを
-          # 推定できず "not a repository" エラーで即死していた。 つまり
-          # **検証失敗の通知経路自体が機能していなかった**。
-          # checkout step を追加するより GH_REPO を与える方が軽い。
           GH_REPO: ${{ github.repository }}
         run: |
-          # ラベルが未作成だと `gh issue list --label` も
-          # `gh issue create --label` も fail する (本リポジトリに
-          # release-verify-failure は存在しなかった)。 手動作成に依存せず
-          # 冪等に用意する。 既存の場合は非 0 で戻るので無視する。
-          gh label create release-verify-failure \
-            --color B60205 \
-            --description "Release Artifact Verification が検出した公開成果物の不整合" \
-            >/dev/null 2>&1 || true
+          set -euo pipefail
+          python3 scripts/create_scheduled_issue.py --validate-only \
+            --repository "$GITHUB_REPOSITORY" --event "$GITHUB_EVENT_NAME" \
+            --ref "$GITHUB_REF" --ref-protected "${GITHUB_REF_PROTECTED:-false}"
 
-          BODY=$(cat <<EOF
+          BODY_FILE="$RUNNER_TEMP/release-verify-failure.md"
+          cat > "$BODY_FILE" <<EOF
           Automated release-verify run failed on \`${{ github.sha }}\`.
 
           - PyPI:  ${{ needs.verify-pypi.result }}
@@ -782,16 +784,21 @@ jobs:
 
           See \`docs/spec/release-versions.toml\` for expected versions.
           EOF
-          )
           # De-duplicate: if an open issue with the same title exists, comment
-          # on it instead of creating a new one.
+          # on it instead of creating a new one. Searched by title, not by
+          # label, so an Issue whose label could not be attached still counts.
           TITLE="release-verify-failure: $(date -u +%Y-%m-%d) on ${{ github.sha }}"
-          EXISTING=$(gh issue list --label release-verify-failure --state open --search "${TITLE}" --json number --jq '.[0].number' || echo "")
+          export TITLE
+          EXISTING=$(gh issue list --state open --search "\"${TITLE}\" in:title" --json number,title \
+            | python3 -c 'import json, os, sys; m = [i["number"] for i in json.load(sys.stdin) if i["title"] == os.environ["TITLE"]]; print(m[0] if m else "")' \
+            || echo "")
           if [ -n "$EXISTING" ]; then
-            gh issue comment "$EXISTING" --body "$BODY"
+            gh issue comment "$EXISTING" --body-file "$BODY_FILE"
           else
-            gh issue create \
-              --title "$TITLE" \
+            python3 scripts/create_scheduled_issue.py \
               --label release-verify-failure \
-              --body "$BODY"
+              --repository "$GITHUB_REPOSITORY" --event "$GITHUB_EVENT_NAME" \
+              --ref "$GITHUB_REF" --ref-protected "${GITHUB_REF_PROTECTED:-false}" \
+              --title "$TITLE" \
+              --body-file "$BODY_FILE"
           fi

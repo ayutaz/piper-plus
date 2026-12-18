@@ -43,7 +43,10 @@ def build_parser() -> argparse.ArgumentParser:
 def validate_context(args: argparse.Namespace) -> None:
     if args.repository != REPOSITORY:
         raise ValueError("repository is not canonical")
-    if args.event not in {"schedule", "workflow_dispatch"}:
+    # workflow_run (release-verify's post-publish hook) always runs the
+    # default branch's workflow, so on protected dev it is as trusted as a
+    # scheduled run; the ref check below still applies.
+    if args.event not in {"schedule", "workflow_dispatch", "workflow_run"}:
         raise ValueError("event is not a scheduled/manual notification")
     if args.ref != DEV_REF or args.ref_protected.lower() != "true":
         raise ValueError("ref is not protected dev")
