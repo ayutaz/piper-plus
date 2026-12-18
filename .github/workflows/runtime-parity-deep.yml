@@ -182,10 +182,10 @@ jobs:
       - uses: actions/checkout@v6.1.0
       - uses: actions/setup-go@v6.5.0
         with:
-          # Mirror go-ci.yml's pinned go-version so the Go runtime dlopens
-          # the same libonnxruntime.so build pipeline the production CI uses.
-          # 1.23 drift would let parity diverge from go-ci silently.
-          go-version: "1.26"
+          # The Go version go-ci.yml pins (src/go/.go-version), so the Go
+          # runtime dlopens the same libonnxruntime.so build pipeline the
+          # production CI uses and parity cannot drift from go-ci silently.
+          go-version-file: src/go/.go-version
           # No go.sum at the root, so setup-go had nothing to key a cache on;
           # its cache would also save on every ref (#1099).
           cache: false

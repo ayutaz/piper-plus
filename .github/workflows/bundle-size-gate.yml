@@ -211,7 +211,8 @@ jobs:
 
       - uses: actions/setup-node@v6.5.0
         with:
-          node-version: '22'
+          # The engines floor of both npm packages (>=24.0.0), #1105.
+          node-version: '24.x'
           package-manager-cache: false
 
       - uses: actions/setup-dotnet@v5.4.0

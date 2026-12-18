@@ -196,7 +196,7 @@ jobs:
       - if: ${{ !cancelled() }}
         uses: actions/setup-go@v6.5.0
         with:
-          go-version-file: src/go/go.mod
+          go-version-file: src/go/.go-version
           # setup-go saves on every ref; go-cache saves on dev only (#1099).
           cache: false
 

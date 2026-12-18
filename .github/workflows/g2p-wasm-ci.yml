@@ -128,13 +128,16 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        node-version: ['24.x']
+        # 24.x is the engines floor (>=24.0.0, no upper bound); 26.x is the
+        # newest LTS, run on a push to dev only (#1105).
+        node-version: ['24.x', '26.x']
         # A pull request runs Ubuntu and Windows: the package is plain
         # JavaScript, and macOS is POSIX / LF like Ubuntu while Windows has
         # CRLF checkouts and `\` paths. A push to dev (same paths), a release
         # tag and a manual run run all three (docs/ci/pr-vs-dev-matrix.md).
         exclude:
           - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+          - node-version: ${{ github.event_name == 'pull_request' && '26.x' || '' }}
     defaults:
       run:
         working-directory: src/wasm/g2p

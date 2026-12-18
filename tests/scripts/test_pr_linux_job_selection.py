@@ -40,6 +40,9 @@ CASES = {
             "public-base-runtime.yml::infer (go)",
             "codeql.yml::Analyze (go)",
             "go-ci.yml::docker-build (linux/amd64, amd64)",
+            "go-ci.yml::unit-test (ubuntu-24.04)",
+            "go-ci.yml::integration-test",
+            "go-ci.yml::openjtalk",
         },
         # CodeQL already skipped the steps of an unchanged language on every
         # event but the schedule; now it starts no runner for it.
@@ -50,10 +53,21 @@ CASES = {
             "public-base-runtime.yml::infer (python)",
             "public-base-runtime.yml::infer (cpp)",
             "go-ci.yml::docker-build (linux/arm64, arm64)",
+            # Go `stable` (newer than the go.mod minimum) on a push to dev
+            # only; pull requests run the pinned Go (#1105).
+            "go-ci.yml::unit-test (ubuntu-24.04, go stable)",
+            "go-ci.yml::integration-test (go stable)",
+            "go-ci.yml::openjtalk (go stable)",
             # C++ E2E: Go files are not a C++ build input.
             "test-multilingual-tts.yml::Build and test multilingual TTS (ubuntu-latest) / Build on ubuntu-latest",
             "test-arm64-tts.yml::build-and-test / Test Linux ARM64 TTS (Native)",
         },
+    },
+    "g2p-wasm-source": {
+        "files": ["src/wasm/g2p/src/index.js"],
+        "runs": {"g2p-wasm-ci.yml::test (ubuntu-latest, node 24.x)"},
+        # Node 26 (newer than the engines floor) on a push to dev only (#1105).
+        "skips": {"g2p-wasm-ci.yml::test (ubuntu-latest, node 26.x)"},
     },
     "go-dependencies": {
         "files": ["src/go/go.sum"],

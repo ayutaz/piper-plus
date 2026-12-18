@@ -230,7 +230,9 @@ jobs:
         if: matrix.runtime == 'wasm'
         uses: actions/setup-node@v6.5.0
         with:
-          node-version: '20'
+          # The engines floor of the npm package (>=24.0.0). Node 20 printed
+          # EBADENGINE and measured on a Node users cannot run (#1105).
+          node-version: '24.x'
           package-manager-cache: false
 
       # setup-node's `cache: npm` saves on every ref; npm-cache saves on dev
