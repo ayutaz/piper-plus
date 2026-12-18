@@ -31,9 +31,20 @@ CONFIG = REPO_ROOT / "test" / "models" / "multilingual-test-medium.onnx.json"
 CANONICAL_IDS = [1, 10, 0, 11, 0, 12, 0, 13, 0, 14, 0, 2]
 
 
-pytestmark = pytest.mark.skipif(
+# Tests that run the real model skip when it is absent; the parser and
+# auto-name tests below need no model and always run.
+requires_model = pytest.mark.skipif(
     not MODEL.exists(),
     reason=f"test model not available at {MODEL}",
+)
+
+# Shared JSONL prosody fixtures (Issue #1086,
+# docs/spec/inference-input-contract.toml [prosody_features.jsonl]).
+PROSODY_CASES = REPO_ROOT / "tests" / "fixtures" / "phoneme_input" / (
+    "jsonl_prosody_cases.json"
+)
+PROSODY_JSONL = REPO_ROOT / "tests" / "fixtures" / "audio-corpus" / "parity" / (
+    "prosody_phoneme_ids.jsonl"
 )
 
 
@@ -63,6 +74,7 @@ def _read_wav_meta(path: Path) -> dict:
         }
 
 
+@requires_model
 def test_json_input_writes_valid_wav_file(tmp_path):
     """`--json-input` で 1 行 JSONL を受け、 `--output_file` に WAV を書く."""
     out = tmp_path / "out.wav"
@@ -88,6 +100,7 @@ def test_json_input_writes_valid_wav_file(tmp_path):
     assert meta["frames"] > 0
 
 
+@requires_model
 def test_json_input_to_stdout_sink(tmp_path):
     """`--output_file -` で stdout に RIFF/WAVE バイナリを書く.
 
@@ -118,6 +131,7 @@ def test_json_input_to_stdout_sink(tmp_path):
     assert len(proc.stdout) - 44 == declared_size
 
 
+@requires_model
 def test_json_input_per_line_output_file_overrides_cli_flag(tmp_path):
     """JSONL の `output_file` field は CLI `--output_file` を上書きする contract.
 
@@ -151,6 +165,7 @@ def test_json_input_per_line_output_file_overrides_cli_flag(tmp_path):
     assert meta["frames"] > 0
 
 
+@requires_model
 class TestJsonInputSpeakerEmbedding:
     """`--json-input` JSONL entries の `speaker_embedding` 受理 (zero-shot parity).
 
@@ -315,6 +330,7 @@ except Exception:
         assert recorded.get("speaker_embedding") is None
 
 
+@requires_model
 def test_json_input_multi_line_directory_mode(tmp_path):
     """`--output_dir` mode で複数行 JSONL を受け、 1 行 1 WAV を書く."""
     out_dir = tmp_path / "out"
@@ -398,4 +414,224 @@ def test_auto_output_names_sort_in_creation_order(monkeypatch, tmp_path):
     assert [str(n) for n in names] == sorted(str(n) for n in names), (
         "auto-generated names must sort in creation order; got "
         f"{[n.name for n in names]}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# prosody_features in JSONL (Issue #1086)
+# ---------------------------------------------------------------------------
+
+
+def _prosody_cases() -> dict:
+    return json.loads(PROSODY_CASES.read_text(encoding="utf-8"))
+
+
+def _case_ids(kind: str) -> list[str]:
+    return [case["name"] for case in _prosody_cases()[kind]]
+
+
+class TestParseProsodyFeatures:
+    """Every case of jsonl_prosody_cases.json against the CLI's parser."""
+
+    @pytest.mark.parametrize("name", _case_ids("valid"))
+    def test_valid_case(self, name):
+        from piper_plus.jsonl_input import parse_prosody_features
+
+        case = next(c for c in _prosody_cases()["valid"] if c["name"] == name)
+        rows = parse_prosody_features(json.loads(case["line"]))
+        assert rows == case["expected"]
+
+    @pytest.mark.parametrize("name", _case_ids("invalid"))
+    def test_invalid_case(self, name):
+        from piper_plus.jsonl_input import parse_prosody_features
+
+        case = next(c for c in _prosody_cases()["invalid"] if c["name"] == name)
+        with pytest.raises(ValueError) as excinfo:
+            parse_prosody_features(json.loads(case["line"]))
+        message = str(excinfo.value)
+        assert case["error_code"] in message
+        assert message.startswith("piper-plus: prosody_features: ")
+
+    def test_text_line_ignores_field(self):
+        """A `text` line (no phoneme_ids) does not validate prosody_features."""
+        from piper_plus.jsonl_input import parse_prosody_features
+
+        entry = {"text": "hello", "prosody_features": "not a list"}
+        assert parse_prosody_features(entry) is None
+
+    def test_bool_is_not_an_integer(self):
+        from piper_plus.jsonl_input import parse_prosody_features
+
+        entry = {"phoneme_ids": [1, 2], "prosody_features": [[0, 0, 0], [True, 0, 0]]}
+        with pytest.raises(ValueError, match="invalid-element"):
+            parse_prosody_features(entry)
+
+
+def _write_mock_voice_site(tmp_path: Path, dump: Path) -> Path:
+    """sitecustomize.py that swaps PiperVoice.load for a recorder."""
+    site_dir = tmp_path / "sitepkg"
+    site_dir.mkdir()
+    (site_dir / "sitecustomize.py").write_text(
+        f"""
+import json
+from pathlib import Path
+
+import piper_plus
+
+_DUMP = Path(r{str(dump)!r})
+
+
+class _FakeConfig:
+    sample_rate = 22050
+    num_symbols = 256
+    num_speakers = 1
+
+
+class _FakeVoice:
+    def __init__(self):
+        self.config = _FakeConfig()
+
+    def synthesize_ids_to_raw(self, phoneme_ids, **kwargs):
+        rows = kwargs.get("prosody_features")
+        with _DUMP.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(None if rows is None else [list(r) for r in rows]))
+            f.write("\\n")
+        return b"\\x00\\x00" * 100
+
+
+def _fake_load(model_path, config_path=None, use_cuda=False):
+    return _FakeVoice()
+
+
+piper_plus.PiperVoice.load = staticmethod(_fake_load)
+""",
+        encoding="utf-8",
+    )
+    return site_dir
+
+
+def _run_cli_with_mock(tmp_path: Path, stdin_text: str):
+    import os
+
+    dump = tmp_path / "prosody-calls.jsonl"
+    site_dir = _write_mock_voice_site(tmp_path, dump)
+    # The CLI only checks that --model exists; the mocked load never reads it.
+    model = tmp_path / "unused.onnx"
+    model.write_bytes(b"")
+    (tmp_path / "unused.onnx.json").write_text("{}", encoding="utf-8")
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(
+            [
+                str(site_dir),
+                str(Path(__file__).resolve().parents[1]),
+                os.environ.get("PYTHONPATH", ""),
+            ]
+        ),
+    }
+    proc = subprocess.run(  # noqa: S603 — sys.executable / args are trusted
+        [
+            sys.executable,
+            "-m",
+            "piper_plus",
+            "--model",
+            str(tmp_path / "unused.onnx"),
+            "--config",
+            str(tmp_path / "unused.onnx.json"),
+            "--json-input",
+            "--output_dir",
+            str(tmp_path / "out"),
+        ],
+        input=stdin_text,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        env=env,
+    )
+    calls = (
+        [json.loads(line) for line in dump.read_text("utf-8").splitlines()]
+        if dump.exists()
+        else []
+    )
+    return proc, calls
+
+
+class TestJsonInputProsodyForwarding:
+    """The CLI hands the decoded rows to synthesize_ids_to_raw (mocked voice)."""
+
+    def test_rows_forwarded_for_every_form(self, tmp_path):
+        expected = _prosody_cases()["valid"][0]["expected"]
+        proc, calls = _run_cli_with_mock(
+            tmp_path, PROSODY_JSONL.read_text(encoding="utf-8")
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert calls == [expected, expected, expected]
+
+    def test_absent_field_forwards_none(self, tmp_path):
+        line = json.dumps({"phoneme_ids": CANONICAL_IDS, "language_id": 0})
+        proc, calls = _run_cli_with_mock(tmp_path, line + "\n")
+        assert proc.returncode == 0, proc.stderr
+        assert calls == [None]
+
+    def test_invalid_line_fails_with_code(self, tmp_path):
+        case = next(
+            c
+            for c in _prosody_cases()["invalid"]
+            if c["error_code"] == "wrong-shape-time-dim"
+        )
+        proc, calls = _run_cli_with_mock(tmp_path, case["line"] + "\n")
+        assert proc.returncode != 0
+        assert "wrong-shape-time-dim" in proc.stderr
+        assert calls == []
+
+
+@requires_model
+def test_json_input_prosody_audio_end_to_end(tmp_path):
+    """prosody_phoneme_ids.jsonl: three forms -> identical audio, != no prosody.
+
+    test/models/multilingual-test-medium.onnx declares the prosody_features
+    input. With noise 0 the three lines (object / array / mixed with null)
+    decode to the same rows and must write byte-identical audio; the same ids
+    without prosody must sound different, which proves the rows reach ONNX.
+    """
+    lines = PROSODY_JSONL.read_text(encoding="utf-8").splitlines()
+    plain = json.loads(lines[0])
+    del plain["prosody_features"]
+    stdin_text = "\n".join([*lines, json.dumps(plain)]) + "\n"
+
+    out_dir = tmp_path / "out"
+    proc = _run_piper(
+        [
+            "--model",
+            str(MODEL),
+            "--config",
+            str(CONFIG),
+            "--json-input",
+            "--output_dir",
+            str(out_dir),
+            "--noise_scale",
+            "0",
+            "--noise_w",
+            "0",
+            "--length_scale",
+            "1",
+        ],
+        stdin_text=stdin_text,
+    )
+    assert proc.returncode == 0, proc.stderr
+    wavs = sorted(out_dir.glob("*.wav"))
+    assert len(wavs) == 4, f"expected 4 WAVs, got {wavs}"
+
+    def frames(path: Path) -> bytes:
+        with wave.open(str(path), "rb") as wf:
+            return wf.readframes(wf.getnframes())
+
+    audio = [frames(w) for w in wavs]
+    assert audio[0], "prosody audio must not be empty"
+    assert audio[0] == audio[1] == audio[2], (
+        "object / array / mixed-null forms must produce identical audio"
+    )
+    assert audio[0] != audio[3], (
+        "audio with prosody must differ from the same ids without prosody"
     )

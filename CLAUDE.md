@@ -348,6 +348,8 @@ cat test.jsonl | uv run python -m piper_train.infer_onnx --model <model.onnx> --
 # 1 行 1 発話: {"phoneme_ids": [...], "speaker_id": 0, "prosody_features": [{"a1": -2, ...}]}
 ```
 
+`prosody_features` は `phoneme_ids` と同じ数の要素を持ち、各要素は `{"a1":..,"a2":..,"a3":..}`・`[a1, a2, a3]`・`null` (= 0) のどれでもよい (行の中で混在可)。全ランタイムの JSONL 入力が同じ規則で読み、数や形が違う行は `piper-plus: prosody_features: <code>` で止める。仕様: `docs/spec/inference-input-contract.toml` `[prosody_features.jsonl]`、共通 fixture: `tests/fixtures/phoneme_input/jsonl_prosody_cases.json`・`tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl`。
+
 ---
 
 ## トラブルシューティング

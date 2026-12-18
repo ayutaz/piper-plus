@@ -6,7 +6,7 @@ import os
 import platform
 import sys
 import wave
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -1372,6 +1372,7 @@ class PiperVoice:
         volume: float = 1.0,
         language_id: int | None = None,
         speaker_embedding: np.ndarray | None = None,
+        prosody_features: Sequence[Sequence[int]] | np.ndarray | None = None,
     ) -> tuple[bytes, "np.ndarray | None", list[int]]:
         """Core synthesis returning ``(audio_bytes, durations, original_phoneme_ids)``.
 
@@ -1391,6 +1392,11 @@ class PiperVoice:
             See :meth:`synthesize_with_timing` for parameter descriptions.
         speaker_embedding : np.ndarray or None, optional
             Speaker embedding for zero-shot models. Shape ``(1, 192)`` float32.
+        prosody_features : sequence of ``[a1, a2, a3]`` or None, optional
+            Per-phoneme A1/A2/A3 values, one row per entry of ``phoneme_ids``
+            (``docs/spec/inference-input-contract.toml`` ``[prosody_features]``).
+            Fed only when the model declares a ``prosody_features`` input;
+            ``None`` feeds zeros. Strategy A padding gets zero rows.
 
         Returns
         -------
@@ -1414,6 +1420,21 @@ class PiperVoice:
         """
         original_phoneme_ids = list(phoneme_ids)
 
+        prosody_array: np.ndarray | None = None
+        if prosody_features is not None:
+            prosody_array = np.asarray(prosody_features, dtype=np.int64)
+            if prosody_array.ndim != 2 or prosody_array.shape[1] != 3:
+                raise ValueError(
+                    "piper-plus: prosody_features: wrong-shape-feature-dim "
+                    f"(expected (T, 3), got {prosody_array.shape})"
+                )
+            if prosody_array.shape[0] != len(phoneme_ids):
+                raise ValueError(
+                    "piper-plus: prosody_features: wrong-shape-time-dim "
+                    f"({prosody_array.shape[0]} rows for "
+                    f"{len(phoneme_ids)} phoneme_ids)"
+                )
+
         if length_scale is None:
             length_scale = self.config.length_scale
 
@@ -1435,6 +1456,18 @@ class PiperVoice:
         phoneme_ids, was_padded, front_pad, back_pad = _pad_phoneme_ids(
             phoneme_ids, pad_id
         )
+        if prosody_array is not None and was_padded:
+            # Keep prosody aligned with the pad tokens inserted after BOS and
+            # before EOS (zero rows, the same fill as the no-prosody case).
+            prosody_array = np.concatenate(
+                [
+                    prosody_array[:1],
+                    np.zeros((front_pad, 3), dtype=np.int64),
+                    prosody_array[1:-1],
+                    np.zeros((back_pad, 3), dtype=np.int64),
+                    prosody_array[-1:],
+                ]
+            )
 
         phoneme_ids_array = np.expand_dims(np.array(phoneme_ids, dtype=np.int64), 0)
         phoneme_ids_lengths = np.array([phoneme_ids_array.shape[1]], dtype=np.int64)
@@ -1473,8 +1506,11 @@ class PiperVoice:
 
         # Include prosody_features if model requires them (zeros as default)
         if "prosody_features" in input_names:
-            num_phonemes = phoneme_ids_array.shape[1]
-            prosody = np.zeros((1, num_phonemes, 3), dtype=np.int64)
+            if prosody_array is not None:
+                prosody = np.expand_dims(prosody_array, 0)
+            else:
+                num_phonemes = phoneme_ids_array.shape[1]
+                prosody = np.zeros((1, num_phonemes, 3), dtype=np.int64)
             args["prosody_features"] = prosody
 
         # speaker_embedding / speaker_embedding_mask are declared by
@@ -1572,8 +1608,13 @@ class PiperVoice:
         volume: float = 1.0,
         language_id: int | None = None,
         speaker_embedding: np.ndarray | None = None,
+        prosody_features: Sequence[Sequence[int]] | np.ndarray | None = None,
     ) -> bytes:
-        """Synthesize raw audio from phoneme ids."""
+        """Synthesize raw audio from phoneme ids.
+
+        ``prosody_features`` holds one ``[a1, a2, a3]`` row per phoneme id;
+        see :meth:`_synthesize_ids_core`.
+        """
         audio_bytes, _, _ = self._synthesize_ids_core(
             phoneme_ids,
             speaker_id=speaker_id,
@@ -1583,6 +1624,7 @@ class PiperVoice:
             volume=volume,
             language_id=language_id,
             speaker_embedding=speaker_embedding,
+            prosody_features=prosody_features,
         )
         return audio_bytes
 

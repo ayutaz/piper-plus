@@ -48,6 +48,82 @@ def parse_jsonl_stream(stream) -> list[dict]:
     return utterances
 
 
+_PROSODY_ERROR_PREFIX = "piper-plus: prosody_features: "
+_PROSODY_KEYS = ("a1", "a2", "a3")
+
+
+def _is_json_int(value) -> bool:
+    # JSON true/false decode to bool, which is an int subclass in Python.
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _decode_prosody_element(index: int, element) -> list[int]:
+    if element is None:
+        return [0, 0, 0]
+    if isinstance(element, dict):
+        missing = [k for k in _PROSODY_KEYS if k not in element]
+        if missing:
+            raise ValueError(
+                f"{_PROSODY_ERROR_PREFIX}invalid-element (element {index} lacks "
+                f"{', '.join(missing)})"
+            )
+        values = [element[k] for k in _PROSODY_KEYS]
+    elif isinstance(element, list):
+        if len(element) != 3:
+            raise ValueError(
+                f"{_PROSODY_ERROR_PREFIX}wrong-shape-feature-dim (element "
+                f"{index} has {len(element)} items, expected 3)"
+            )
+        values = list(element)
+    else:
+        raise ValueError(
+            f"{_PROSODY_ERROR_PREFIX}invalid-element (element {index} is "
+            f"{type(element).__name__}; expected an object, [a1, a2, a3] or null)"
+        )
+    for value in values:
+        if not _is_json_int(value):
+            raise ValueError(
+                f"{_PROSODY_ERROR_PREFIX}invalid-element (element {index} has "
+                f"non-integer value {value!r})"
+            )
+    return values
+
+
+def parse_jsonl_prosody_features(utt: dict) -> list[list[int]] | None:
+    """Decode an utterance's ``prosody_features`` into ``[a1, a2, a3]`` rows.
+
+    Spec: ``docs/spec/inference-input-contract.toml``
+    ``[prosody_features.jsonl]`` (Issue #1086). Each element is an object
+    ``{"a1", "a2", "a3"}`` (other keys ignored), an array ``[a1, a2, a3]`` of
+    integers, or ``null`` (= ``[0, 0, 0]``); the forms may be mixed. Returns
+    one row per phoneme id, or ``None`` when the field is absent or ``null``
+    (no prosody) or the utterance has no ``phoneme_ids``. The runtime twin is
+    ``piper_plus.jsonl_input.parse_prosody_features``.
+
+    Raises ``ValueError`` whose message starts with
+    ``piper-plus: prosody_features: `` and holds the contract code
+    (``not-a-list`` / ``wrong-shape-time-dim`` / ``wrong-shape-feature-dim`` /
+    ``invalid-element``).
+    """
+    if "phoneme_ids" not in utt:
+        return None
+    field = utt.get("prosody_features")
+    if field is None:
+        return None
+    if not isinstance(field, list):
+        raise ValueError(
+            f"{_PROSODY_ERROR_PREFIX}not-a-list (got {type(field).__name__}; "
+            "expected an array with one element per phoneme id, or null)"
+        )
+    num_ids = len(utt["phoneme_ids"])
+    if len(field) != num_ids:
+        raise ValueError(
+            f"{_PROSODY_ERROR_PREFIX}wrong-shape-time-dim ({len(field)} "
+            f"elements for {num_ids} phoneme_ids)"
+        )
+    return [_decode_prosody_element(i, e) for i, e in enumerate(field)]
+
+
 # Minimum body length (excluding BOS/EOS) for Strategy A to apply.
 # Bodies smaller than this would have padding ratio so high that pad-token
 # audio dominates over actual content; raw VITS output is preferable.
@@ -69,8 +145,8 @@ _SPK_EMBED_DIM = 192
 
 def _pad_phoneme_ids(
     phoneme_ids: list[int],
-    prosody_features: list[dict | None] | None,
-) -> tuple[list[int], list[dict | None] | None, bool, int, int]:
+    prosody_features: list | None,
+) -> tuple[list[int], list | None, bool, int, int]:
     """Strategy A: Pad short phoneme_ids with silence tokens.
 
     Inserts pause tokens (ID=0, blank/pad) evenly after BOS and before EOS
@@ -107,8 +183,8 @@ def _pad_phoneme_ids(
 
     padded = bos + [0] * pad_front + middle + [0] * pad_back + eos
 
-    # Pad prosody_features correspondingly
-    padded_prosody: list[dict | None] | None = None
+    # Pad prosody_features correspondingly (None = zero row)
+    padded_prosody: list | None = None
     if prosody_features is not None:
         p_bos = prosody_features[:1]
         p_eos = prosody_features[-1:] if len(prosody_features) > 1 else []
@@ -1029,11 +1105,22 @@ def main():
         # Read from stdin (JSONL mode)
         utterances = parse_jsonl_stream(sys.stdin)
 
+    # prosody_features is validated for every line before any synthesis,
+    # before padding and whether or not the model declares the input
+    # (Issue #1086, docs/spec/inference-input-contract.toml).
+    prosody_rows: list[list[list[int]] | None] = []
+    for line_number, utt in enumerate(utterances, start=1):
+        try:
+            prosody_rows.append(parse_jsonl_prosody_features(utt))
+        except ValueError as e:
+            raise SystemExit(f"{e} [JSONL line {line_number}]") from None
+
     for i, utt in enumerate(utterances):
         utt_id = str(i)
         phoneme_ids = utt["phoneme_ids"]
         speaker_id = utt.get("speaker_id")
-        prosody_features_data = utt.get("prosody_features")
+        # [a1, a2, a3] rows checked above; Strategy A padding inserts None.
+        prosody_features_data = prosody_rows[i]
 
         # Save original length before padding for Strategy B
         original_len = len(phoneme_ids)
@@ -1107,15 +1194,11 @@ def main():
         # Handle prosody features if model supports them
         if has_prosody:
             if prosody_features_data is not None:
-                # Convert prosody_features to numpy array (float32 to match ONNX export)
-                # Format: [[a1, a2, a3], [a1, a2, a3], ...]
-                # Each element may be None for special tokens
-                prosody_array = []
-                for pf in prosody_features_data:
-                    if pf is None:
-                        prosody_array.append([0, 0, 0])
-                    else:
-                        prosody_array.append([pf["a1"], pf["a2"], pf["a3"]])
+                # Rows are [a1, a2, a3] from parse_jsonl_prosody_features;
+                # None marks a Strategy A pad token (zero row).
+                prosody_array = [
+                    [0, 0, 0] if pf is None else pf for pf in prosody_features_data
+                ]
                 prosody_features = np.expand_dims(
                     np.array(prosody_array, dtype=np.int64), 0
                 )

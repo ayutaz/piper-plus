@@ -31,6 +31,7 @@
 #include "../trim_helpers.hpp"
 
 using piper::padPhonemeIds;
+using piper::padProsodyFlat;
 using piper::PhonemeId;
 using piper::trimEosRegion;
 using piper::trimEosRegionFloat;
@@ -234,6 +235,53 @@ TEST_F(PadPhonemeIdsTest, CustomPadId) {
     if (ids[i] == 99) customPadCount++;
   }
   EXPECT_GT(customPadCount, 0);
+}
+
+// ======================================================================
+// Strategy A: padProsodyFlat keeps prosody aligned with the padded ids
+// (short-text-contract.toml prosody_fill = 0, Issue #1086)
+// ======================================================================
+
+TEST(PadProsodyFlatTest, ZeroRowsGoWhereThePadIdsGo) {
+  // The 12-id line of tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl.
+  std::vector<PhonemeId> ids = {1, 10, 0, 11, 0, 12, 0, 13, 0, 14, 0, 2};
+  std::vector<int64_t> prosody;
+  for (std::size_t i = 0; i < ids.size(); ++i) {
+    prosody.push_back(100 + static_cast<int64_t>(i));  // a1 marks the row
+    prosody.push_back(1);
+    prosody.push_back(1);
+  }
+  const auto originalIds = ids.size();
+  const auto original = prosody;
+  int front = 0;
+  int back = 0;
+  ASSERT_TRUE(padPhonemeIds(ids, /*padId=*/0, &front, &back));
+  ASSERT_GT(front + back, 0);
+
+  padProsodyFlat(prosody, originalIds, front, back);
+
+  ASSERT_EQ(prosody.size(), ids.size() * 3);
+  // BOS row, then `front` zero rows, then the body rows, `back` zero rows, EOS.
+  std::vector<int64_t> expected(original.begin(), original.begin() + 3);
+  expected.insert(expected.end(), static_cast<std::size_t>(front) * 3, 0);
+  expected.insert(expected.end(), original.begin() + 3, original.end() - 3);
+  expected.insert(expected.end(), static_cast<std::size_t>(back) * 3, 0);
+  expected.insert(expected.end(), original.end() - 3, original.end());
+  EXPECT_EQ(prosody, expected);
+}
+
+TEST(PadProsodyFlatTest, NoPaddingLeavesBufferAlone) {
+  std::vector<int64_t> prosody = {1, 2, 3, 4, 5, 6};
+  const auto before = prosody;
+  padProsodyFlat(prosody, 2, 0, 0);
+  EXPECT_EQ(prosody, before);
+}
+
+TEST(PadProsodyFlatTest, LengthMismatchLeavesBufferAlone) {
+  std::vector<int64_t> prosody = {1, 2, 3};
+  const auto before = prosody;
+  padProsodyFlat(prosody, 5, 2, 1);
+  EXPECT_EQ(prosody, before);
 }
 
 // ======================================================================

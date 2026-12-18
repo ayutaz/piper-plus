@@ -32,6 +32,10 @@
  *   speaker_id: int?     optional
  *   language_id: int?    optional
  *   output_file: str?    optional (overrides --output-file per line)
+ *   prosody_features: optional, one element per phoneme id; each element is
+ *     {"a1":..,"a2":..,"a3":..}, [a1, a2, a3] or null (= [0, 0, 0]), and the
+ *     forms may be mixed. Absent / null feeds zeros. See
+ *     docs/spec/inference-input-contract.toml [prosody_features.jsonl].
  */
 
 import { argv, exit, stdin, stdout, stderr } from 'node:process';
@@ -45,6 +49,7 @@ import {
   trimPaddingByDurations,
   trimSilence,
 } from '../src/short-text.js';
+import { parseJsonlProsodyFeatures, prosodyFeedData } from '../src/jsonl-prosody.js';
 import { emitModelNotice, getModelNotice } from '../src/model-manager.js';
 
 const HELP = `Usage: piper-plus --model <onnx> --config <json> --json-input [--output-file <wav>]
@@ -245,13 +250,24 @@ async function main() {
       stderr.write(`ERROR: line missing phoneme_ids: ${line}\n`);
       exit(2);
     }
+    // Validate before padding and whether or not the model takes the input
+    // (docs/spec/inference-input-contract.toml [prosody_features.jsonl]).
+    let prosodyRows;
+    try {
+      prosodyRows = parseJsonlProsodyFeatures(entry.prosody_features, originalIds.length);
+    } catch (err) {
+      stderr.write(`ERROR: ${err.message}\n`);
+      exit(2);
+    }
     // Same short-text handling as PiperPlus.synthesize() in src/index.js
     // (Strategy B, then Strategy A), so this bin measures what the npm
     // package actually ships.
     const { noiseScale, noiseW } = adjustScalesForShortInput(
       originalIds.length, opts.noiseScale, opts.noiseW,
     );
-    const { phonemeIds, wasPadded, frontPad, backPad } = padPhonemeIds(originalIds, null);
+    // Padding inserts zero prosody rows alongside the pad ids.
+    const padded = padPhonemeIds(originalIds, prosodyRows);
+    const { phonemeIds, prosodyFeatures, wasPadded, frontPad, backPad } = padded;
     const ids = BigInt64Array.from(phonemeIds.map((n) => BigInt(n)));
     const feeds = {
       input: new ort.Tensor('int64', ids, [1, phonemeIds.length]),
@@ -271,9 +287,9 @@ async function main() {
       feeds.lid = new ort.Tensor('int64', BigInt64Array.from([BigInt(lid)]), [1]);
     }
     if (inputNames.has('prosody_features')) {
-      const pf = new Int32Array(phonemeIds.length * 3); // zeros
+      // Zeros when the line carries no prosody.
       feeds.prosody_features = new ort.Tensor('int64',
-        BigInt64Array.from(Array.from(pf, (v) => BigInt(v))),
+        prosodyFeedData(prosodyFeatures, phonemeIds.length),
         [1, phonemeIds.length, 3],
       );
     }

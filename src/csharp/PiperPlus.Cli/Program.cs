@@ -31,11 +31,12 @@ internal sealed class JsonlUtterance
     public string? OutputFile { get; set; }
 
     /// <summary>
-    /// Prosody features as array-of-arrays: [[a1, a2, a3], [a1, a2, a3], ...].
-    /// Note: Python uses dict format [{"a1":1,"a2":2,"a3":3},...] which differs.
+    /// Prosody features, one element per phoneme id: an object
+    /// <c>{"a1":..,"a2":..,"a3":..}</c>, an array <c>[a1, a2, a3]</c> or null.
+    /// Kept raw here and decoded by <see cref="JsonlProsodyParser"/>.
     /// </summary>
     [JsonPropertyName("prosody_features")]
-    public int[][]? ProsodyFeatures { get; set; }
+    public JsonElement? ProsodyFeatures { get; set; }
 
     /// <summary>
     /// Text field for JSONL lines — when present, the CLI phonemizes this text
@@ -1402,20 +1403,17 @@ internal static partial class Program
                                 phonemeIdsLong = Array.ConvertAll(
                                     utterance.PhonemeIds, id => (long)id);
 
-                                // Convert int[][] -> flat long[] for prosody features
-                                if (utterance.ProsodyFeatures is { Length: > 0 })
+                                // Decode and validate prosody_features before any padding
+                                try
                                 {
-                                    prosodyFlat = new long[utterance.ProsodyFeatures.Length * 3];
-                                    for (int pi = 0; pi < utterance.ProsodyFeatures.Length; pi++)
-                                    {
-                                        var pf = utterance.ProsodyFeatures[pi];
-                                        if (pf is { Length: >= 3 })
-                                        {
-                                            prosodyFlat[pi * 3] = pf[0];
-                                            prosodyFlat[(pi * 3) + 1] = pf[1];
-                                            prosodyFlat[(pi * 3) + 2] = pf[2];
-                                        }
-                                    }
+                                    prosodyFlat = JsonlProsodyParser.FromUtterance(utterance);
+                                }
+                                catch (FormatException ex)
+                                {
+                                    // No "[ERR] " so the line matches the contract's "^piper-plus: ".
+                                    Console.Error.WriteLine($"{ex.Message} on line {utteranceIndex + 1}");
+                                    Environment.ExitCode = 1;
+                                    return Environment.ExitCode;
                                 }
                             }
 
