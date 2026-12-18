@@ -2,14 +2,14 @@
   "schema_version": 1,
   "generated_at": "2026-05-19T00:00:00Z",
   "totals": {
-    "executable": 246,
+    "executable": 248,
     "needs_placeholder": 7,
-    "skip_warranted": 243,
-    "total": 496
+    "skip_warranted": 244,
+    "total": 499
   },
   "by_language": {
     "bash": {
-      "executable": 183,
+      "executable": 185,
       "needs_placeholder": 7,
       "skip_warranted": 44
     },
@@ -36,7 +36,7 @@
     "unknown": {
       "executable": 0,
       "needs_placeholder": 0,
-      "skip_warranted": 198
+      "skip_warranted": 199
     },
     "wasm": {
       "executable": 10,
@@ -241,8 +241,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 171,
-      "line_end": 178,
+      "line_start": 178,
+      "line_end": 185,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -256,8 +256,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 184,
-      "line_end": 191,
+      "line_start": 191,
+      "line_end": 198,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -271,8 +271,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 222,
-      "line_end": 226,
+      "line_start": 229,
+      "line_end": 233,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -811,8 +811,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 77,
-      "line_end": 83,
+      "line_start": 97,
+      "line_end": 103,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -826,8 +826,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 91,
-      "line_end": 97,
+      "line_start": 111,
+      "line_end": 117,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -836,36 +836,6 @@
       "directives_detected": [],
       "env_dependencies": [],
       "hash_sha1": "cdd5d59a84aff85c53ca54828e257b0c65867761"
-    },
-    {
-      "file": "docs/features/phoneme-input.md",
-      "line_start": 126,
-      "line_end": 132,
-      "language_raw": "text",
-      "language": "unknown",
-      "category": "skip_warranted",
-      "suggested_action": "route_via_language_alias_table",
-      "placeholders_detected": [],
-      "directives_detected": [
-        "unknown_language"
-      ],
-      "env_dependencies": [],
-      "hash_sha1": "66125359952e6310ffce6eeac2640cb485928b61"
-    },
-    {
-      "file": "docs/features/phoneme-input.md",
-      "line_start": 136,
-      "line_end": 142,
-      "language_raw": "text",
-      "language": "unknown",
-      "category": "skip_warranted",
-      "suggested_action": "route_via_language_alias_table",
-      "placeholders_detected": [],
-      "directives_detected": [
-        "unknown_language"
-      ],
-      "env_dependencies": [],
-      "hash_sha1": "fae840cd312ff10e17d2d8a40c45487505711cf3"
     },
     {
       "file": "docs/features/phoneme-input.md",
@@ -880,7 +850,7 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "e167ef24fc0202a7b06a0f3d71d6164dccc9fa30"
+      "hash_sha1": "66125359952e6310ffce6eeac2640cb485928b61"
     },
     {
       "file": "docs/features/phoneme-input.md",
@@ -895,12 +865,42 @@
         "unknown_language"
       ],
       "env_dependencies": [],
+      "hash_sha1": "fae840cd312ff10e17d2d8a40c45487505711cf3"
+    },
+    {
+      "file": "docs/features/phoneme-input.md",
+      "line_start": 166,
+      "line_end": 172,
+      "language_raw": "text",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "e167ef24fc0202a7b06a0f3d71d6164dccc9fa30"
+    },
+    {
+      "file": "docs/features/phoneme-input.md",
+      "line_start": 176,
+      "line_end": 182,
+      "language_raw": "text",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
       "hash_sha1": "f72903b7f6fce15c1e17bbcf9f3793f8e5f0167c"
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 395,
-      "line_end": 398,
+      "line_start": 415,
+      "line_end": 418,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -914,8 +914,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 400,
-      "line_end": 403,
+      "line_start": 420,
+      "line_end": 423,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -927,8 +927,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 407,
-      "line_end": 409,
+      "line_start": 427,
+      "line_end": 429,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -942,8 +942,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 571,
-      "line_end": 573,
+      "line_start": 591,
+      "line_end": 593,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -2009,7 +2009,7 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "4e89fd92a923b40358aa976d3046552c9118e604"
+      "hash_sha1": "3573d9f08101e355153d166e1471a94e1cb252ca"
     },
     {
       "file": "docs/getting-started/windows-setup.md",
@@ -3181,7 +3181,7 @@
     {
       "file": "docs/guides/platform/android-g2p-dictionary.md",
       "line_start": 35,
-      "line_end": 45,
+      "line_end": 47,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3191,12 +3191,38 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "f3ece7884d974e3abc1626e8c82faeee7e19ab68"
+      "hash_sha1": "0d57bd2309bedbf23c421ab8e9ed6d97a5e61fee"
     },
     {
       "file": "docs/guides/platform/android-g2p-dictionary.md",
-      "line_start": 54,
-      "line_end": 57,
+      "line_start": 55,
+      "line_end": 58,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "72ff2a8f0f60357881055765aef4b10ca9dc6488"
+    },
+    {
+      "file": "docs/guides/platform/android-g2p-dictionary.md",
+      "line_start": 62,
+      "line_end": 67,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "ec9625a500c49bd8a6a4e81d88612117f31dbc38"
+    },
+    {
+      "file": "docs/guides/platform/android-g2p-dictionary.md",
+      "line_start": 72,
+      "line_end": 75,
       "language_raw": "kotlin",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3210,8 +3236,8 @@
     },
     {
       "file": "docs/guides/platform/android-g2p-dictionary.md",
-      "line_start": 70,
-      "line_end": 75,
+      "line_start": 88,
+      "line_end": 93,
       "language_raw": "kotlin",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3225,8 +3251,8 @@
     },
     {
       "file": "docs/guides/platform/android-g2p-dictionary.md",
-      "line_start": 106,
-      "line_end": 113,
+      "line_start": 117,
+      "line_end": 124,
       "language_raw": "kotlin",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3236,12 +3262,27 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "3624fb801c90b7e2fc800100e0f57509ae45c8b5"
+      "hash_sha1": "c5bc4d505b58a19b749669f5f57f53aa2891ec2f"
     },
     {
       "file": "docs/guides/platform/android-g2p-dictionary.md",
-      "line_start": 127,
-      "line_end": 130,
+      "line_start": 147,
+      "line_end": 152,
+      "language_raw": "kotlin",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "13311e68c7a7ab3e753f5e24cea0de6b71adee52"
+    },
+    {
+      "file": "docs/guides/platform/android-g2p-dictionary.md",
+      "line_start": 166,
+      "line_end": 169,
       "language_raw": "kotlin",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3255,8 +3296,8 @@
     },
     {
       "file": "docs/guides/platform/android-g2p-dictionary.md",
-      "line_start": 153,
-      "line_end": 158,
+      "line_start": 192,
+      "line_end": 197,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -3441,7 +3482,7 @@
     {
       "file": "docs/guides/platform/ios-integration.md",
       "line_start": 131,
-      "line_end": 137,
+      "line_end": 141,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -3449,12 +3490,12 @@
       "placeholders_detected": [],
       "directives_detected": [],
       "env_dependencies": [],
-      "hash_sha1": "be64b6be486941090a5e66c4328b6699270a2e4a"
+      "hash_sha1": "511b9b8ae0790887e0c902e73a223efd9366f80c"
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
-      "line_start": 151,
-      "line_end": 162,
+      "line_start": 155,
+      "line_end": 166,
       "language_raw": "swift",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3464,12 +3505,12 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "e0da8811f93930dcbbcbb7ca5aebdbe7bda9d187"
+      "hash_sha1": "a58ee1b206971b9297545d77835d5fdc9ec01d54"
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
-      "line_start": 176,
-      "line_end": 183,
+      "line_start": 180,
+      "line_end": 187,
       "language_raw": "dart",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3483,8 +3524,8 @@
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
-      "line_start": 187,
-      "line_end": 191,
+      "line_start": 191,
+      "line_end": 195,
       "language_raw": "swift",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3498,8 +3539,8 @@
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
-      "line_start": 197,
-      "line_end": 202,
+      "line_start": 201,
+      "line_end": 206,
       "language_raw": "gdscript",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3513,8 +3554,8 @@
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
-      "line_start": 276,
-      "line_end": 315,
+      "line_start": 280,
+      "line_end": 319,
       "language_raw": "xml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3528,8 +3569,8 @@
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
-      "line_start": 323,
-      "line_end": 326,
+      "line_start": 327,
+      "line_end": 330,
       "language_raw": "xml",
       "language": "unknown",
       "category": "skip_warranted",

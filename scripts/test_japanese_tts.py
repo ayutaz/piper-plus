@@ -329,6 +329,16 @@ class JapaneseTTSTester:
 
             # Remove any existing dictionary path
             env.pop("OPENJTALK_DICTIONARY_PATH", None)
+            # The C++ runtime keeps its data under OPENJTALK_DATA_DIR,
+            # XDG_DATA_HOME or HOME (APPDATA on Windows); point them all at
+            # the temporary directory (src/cpp/openjtalk_dictionary_manager.c).
+            env.pop("OPENJTALK_DATA_DIR", None)
+            env.pop("XDG_DATA_HOME", None)
+            if sys.platform == "win32":
+                env["APPDATA"] = temp_home
+                data_dir = Path(temp_home) / "piper-plus"
+            else:
+                data_dir = Path(temp_home) / ".local" / "share" / "piper-plus"
 
             output_file = str(self.results_dir / "dictionary_download_test.wav")
 
@@ -355,14 +365,9 @@ class JapaneseTTSTester:
             stdout, stderr = process.communicate(input="辞書ダウンロードテスト")
             duration = time.time() - start_time
 
-            # Check if dictionary was downloaded
-            dict_path = (
-                Path(temp_home)
-                / ".local"
-                / "share"
-                / "piper"
-                / "open_jtalk_dic_utf_8-1.11"
-            )
+            # Check if dictionary was downloaded: the runtime extracts the
+            # pinned pyopenjtalk-plus post9 sdist's dictionary (#1075).
+            dict_path = data_dir / "pyopenjtalk_plus-0.4.1.post9"
 
             test_result = {
                 "success": process.returncode == 0,

@@ -16,7 +16,7 @@ runs:
       run: |
         uv venv --python 3.13 "${RUNNER_TEMP}/venv-docker-inference"
         uv pip install --python "${RUNNER_TEMP}/venv-docker-inference/bin/python" \
-          pytest pyyaml numpy soundfile onnxruntime ./src/python/g2p
+          pytest pyyaml numpy soundfile onnxruntime "./src/python/g2p[ja,en]"
 
     - name: Check synthesis, timing and release tag regression
       shell: bash

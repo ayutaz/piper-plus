@@ -62,7 +62,9 @@ def test_workflow_apt_invocations_use_bounded_acquire_retries():
 def test_retry_downloads_stage_before_parsing_or_executing():
     cpp = (ROOT / ".github/workflows/_build-test-cpp.yml").read_text(encoding="utf-8")
     integration = (ROOT / ".github/workflows/integration-tests-issue-426.yml").read_text(encoding="utf-8")
-    assert "curl --fail" in cpp and '--output "$archive"' in cpp
+    # The C++ jobs copy the post9 dictionary cmake extracted instead of
+    # downloading one (#1075); a curl that comes back must stage to a file.
+    assert "curl" not in cpp or ("curl --fail" in cpp and "--output" in cpp)
     assert "curl" in integration and '--output "$RUNNER_TEMP/uv-install.sh"' in integration
     assert "| tar" not in cpp
     assert "| sh" not in integration

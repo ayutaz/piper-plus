@@ -31,6 +31,8 @@ on:
       - '.github/actions/android-ndk/**'
       - 'tests/fixtures/bundle-size-baseline.json'
       - '.github/workflows/bundle-size-gate.yml'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/gradle-resolve/**'
   workflow_dispatch:
 
 concurrency:
@@ -211,7 +213,8 @@ jobs:
 
       - uses: actions/setup-node@v6.5.0
         with:
-          node-version: '22'
+          # The engines floor of both npm packages (>=24.0.0), #1105.
+          node-version: '24.x'
           package-manager-cache: false
 
       - uses: actions/setup-dotnet@v5.4.0

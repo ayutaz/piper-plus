@@ -378,3 +378,123 @@ class TestBuildSessionInputs:
                 length_scale=1.0,
                 noise_scale_w=0.5,
             )
+
+
+# ---------------------------------------------------------------------------
+# Short-text mitigation in synthesize() (issue #1078)
+# ---------------------------------------------------------------------------
+# synthesize() must run the same short-text steps as PiperVoice
+# (docs/spec/short-text-contract.toml) through the shared piper_train helpers:
+# ids_have_bos_eos -> prepare_short_text_input (Strategy A + B) -> inference
+# with the prepared IDs and scales -> trim_short_text_output with the model's
+# durations and the config's hop_size / sample_rate. piper_train is not
+# installed in the WebUI test environment, so the helpers are spies here; their
+# behaviour is tested in src/python/tests/test_infer_onnx_short_text_plan.py.
+class _SynthSession:
+    def __init__(self):
+        self.last_feed: dict | None = None
+        self.durations = np.ones((1, 15), dtype=np.float32)
+
+    def get_inputs(self):
+        return [
+            _FakeOnnxInput("input", ["batch", "seq"]),
+            _FakeOnnxInput("input_lengths", ["batch"]),
+            _FakeOnnxInput("scales", [3]),
+        ]
+
+    def get_outputs(self):
+        return [_FakeOnnxInput("output", None), _FakeOnnxInput("durations", None)]
+
+    def run(self, _output_names, feed):
+        self.last_feed = feed
+        seq = feed["input"].shape[1]
+        return [np.full((1, 1, seq * 512), 0.5, dtype=np.float32), self.durations]
+
+
+_PLAN_IDS = [9] + [0] * 6 + [5, 6, 7] + [0] * 4 + [10]
+
+
+def _load_synthesize(phoneme_ids, config, session, calls):
+    from types import SimpleNamespace
+
+    ns: dict = {
+        "np": np,
+        "_build_session_inputs": _build_session_inputs,
+        "_is_short_text": _is_short_text,
+        "gr": SimpleNamespace(Warning=lambda *_a, **_kw: None, Error=RuntimeError),
+        "_get_config": lambda _path: config,
+        "_get_session": lambda _path: session,
+        "text_to_phoneme_ids_and_prosody": lambda *_a, **_kw: (
+            list(phoneme_ids),
+            [None] * len(phoneme_ids),
+        ),
+    }
+
+    def ids_have_bos_eos(ids, id_map):
+        calls.append(("ids_have_bos_eos", list(ids), id_map))
+        return True
+
+    def prepare_short_text_input(
+        ids, prosody, *, noise_scale, length_scale, noise_scale_w, has_bos_eos=True
+    ):
+        calls.append(
+            ("prepare", list(ids), noise_scale, length_scale, noise_scale_w, has_bos_eos)
+        )
+        return SimpleNamespace(
+            phoneme_ids=list(_PLAN_IDS),
+            prosody_features=[None] * len(_PLAN_IDS),
+            noise_scale=0.2,
+            length_scale=length_scale,
+            noise_scale_w=0.2,
+        )
+
+    def trim_short_text_output(audio, durations, plan, *, hop_size, sample_rate):
+        calls.append(("trim", len(audio), durations, plan, hop_size, sample_rate))
+        return audio[:100]
+
+    ns["ids_have_bos_eos"] = ids_have_bos_eos
+    ns["prepare_short_text_input"] = prepare_short_text_input
+    ns["trim_short_text_output"] = trim_short_text_output
+    exec(_extract_function("audio_float_to_int16"), ns)  # noqa: S102
+    exec(_extract_function("synthesize"), ns)  # noqa: S102
+    return ns["synthesize"]
+
+
+class TestSynthesizeShortText:
+    CONFIG = {
+        "audio": {"sample_rate": 44100, "hop_size": 512},
+        "phoneme_id_map": {"^": [9], "$": [10], "a": [5]},
+        "language_id_map": {},
+    }
+
+    def _run(self):
+        calls: list = []
+        session = _SynthSession()
+        synthesize = _load_synthesize([9, 5, 6, 7, 10], self.CONFIG, session, calls)
+        result = synthesize("はい。", "model.onnx", 0, "ja", 0.4, 1.0, 0.5)
+        return result, session, calls
+
+    def test_runs_the_model_on_the_prepared_ids_and_scales(self):
+        _, session, calls = self._run()
+        assert ("prepare", [9, 5, 6, 7, 10], 0.4, 1.0, 0.5, True) in calls
+        assert session.last_feed["input"][0].tolist() == _PLAN_IDS
+        assert session.last_feed["scales"].tolist() == pytest.approx([0.2, 1.0, 0.2])
+
+    def test_checks_bos_eos_with_the_model_id_map(self):
+        _, _, calls = self._run()
+        assert (
+            "ids_have_bos_eos",
+            [9, 5, 6, 7, 10],
+            self.CONFIG["phoneme_id_map"],
+        ) in calls
+
+    def test_trims_with_durations_and_config_audio_settings(self):
+        result, session, calls = self._run()
+        trims = [c for c in calls if c[0] == "trim"]
+        assert len(trims) == 1
+        _, n_samples, durations, _plan, hop_size, sample_rate = trims[0]
+        assert n_samples == len(_PLAN_IDS) * 512
+        assert durations is session.durations
+        assert (hop_size, sample_rate) == (512, 44100)
+        assert result[0] == 44100
+        assert len(result[1]) == 100

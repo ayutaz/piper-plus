@@ -27,6 +27,12 @@ on:
       - '.github/workflows/test-multilingual-tts.yml'
       - '.github/workflows/build-piper.yml'
       - 'test/test_dictionary_download*.sh'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/tts-e2e-multilingual/**'
+      - 'scripts/prefetch_cmake_deps.py'
+      - 'scripts/download_ort_android.sh'
+      - 'scripts/install_onnxruntime_nuget.sh'
+      - 'tools/build-openjtalk-dict-archive.sh'
   # A pull request runs Ubuntu only; a push to dev runs every OS on the same
   # paths (docs/ci/pr-vs-dev-matrix.md).
   push:
@@ -43,6 +49,12 @@ on:
       - '.github/workflows/test-multilingual-tts.yml'
       - '.github/workflows/build-piper.yml'
       - 'test/test_dictionary_download*.sh'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/tts-e2e-multilingual/**'
+      - 'scripts/prefetch_cmake_deps.py'
+      - 'scripts/download_ort_android.sh'
+      - 'scripts/install_onnxruntime_nuget.sh'
+      - 'tools/build-openjtalk-dict-archive.sh'
   workflow_dispatch:
     inputs:
       languages:

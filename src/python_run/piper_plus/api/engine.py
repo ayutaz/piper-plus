@@ -19,6 +19,10 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 
+# PiperVoice's copy of piper_train.ort_utils._get_env_intra_thread_limit, so
+# both entry points cap PIPER_PLUS_INTRA_THREADS the same way (issue #1078).
+from ..voice import _get_env_intra_thread_limit
+
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +120,8 @@ def create_ort_session(
     * Memory arena and pattern: enabled
 
     The environment variable ``PIPER_PLUS_INTRA_THREADS`` overrides
-    *intra_threads* and auto-detection.
+    *intra_threads* and auto-detection. It is capped at 4, or at 8 for a CPU
+    session on macOS arm64 (the same cap as ``piper_train.ort_utils``).
 
     Args:
         model_path: Path to ``.onnx`` model file.
@@ -132,7 +137,13 @@ def create_ort_session(
     resolved_threads: int | None = None
     if env_threads is not None:
         try:
-            resolved_threads = max(1, min(int(env_threads), MAX_INTRA_THREADS))
+            # Apple Silicon CPU sessions may opt in to 8 threads, like
+            # piper_train.ort_utils.create_session_options; other platforms
+            # and GPU sessions keep the cap of 4.
+            max_threads = (
+                _get_env_intra_thread_limit() if device == "cpu" else MAX_INTRA_THREADS
+            )
+            resolved_threads = max(1, min(int(env_threads), max_threads))
         except ValueError:
             logger.warning(
                 "Ignoring invalid PIPER_PLUS_INTRA_THREADS=%r; using auto-detected value",

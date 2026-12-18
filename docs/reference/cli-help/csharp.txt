@@ -29,7 +29,7 @@ Options:
   --use-cuda                                                 Use CUDA execution provider
   --gpu-device-id <gpu-device-id>                            CUDA GPU device ID [default: 0]
   --phoneme-silence, --phoneme_silence <phoneme_silence>     Phoneme silence: '<phoneme>:<seconds>' (legacy '<phoneme> <seconds>' accepted)
-  --raw-phonemes                                             Treat input as phonemes (not text)
+  --raw-phonemes                                             Read stdin lines as phonemes; BOS/EOS/PAD added as for text
   --streaming                                                Stream raw PCM int16 to stdout
   --output-timing <output-timing>                            Output phoneme timing to file
   --timing-format <timing-format>                            Timing format: json, tsv or srt [default: json]

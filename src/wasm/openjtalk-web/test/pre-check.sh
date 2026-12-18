@@ -74,6 +74,11 @@ done
 
 # 4. Check dictionary files
 echo -e "\n${BLUE}4. Checking dictionary files...${NC}"
+# assets/dict is not tracked (#1075); prepare-dictionary.sh writes it from the
+# pinned pyopenjtalk-plus post9 sdist.
+if [ ! -f "assets/dict/sys.dic" ]; then
+    echo -e "  ${YELLOW}!${NC} assets/dict is missing: run 'bash prepare-dictionary.sh' first"
+fi
 DICT_FILES=("char.bin" "matrix.bin" "sys.dic" "unk.dic" "left-id.def" "pos-id.def" "rewrite.def" "right-id.def")
 DICT_TOTAL_SIZE=0
 for file in "${DICT_FILES[@]}"; do

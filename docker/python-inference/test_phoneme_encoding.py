@@ -1,5 +1,6 @@
 """Regression tests for model PUA maps in synthesis and phoneme timing."""
 
+import importlib.util
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +14,17 @@ from piper_plus_g2p.encode.pua import FIXED_PUA_MAPPING
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
+# inference.py falls back to ``piper_plus_text_splitter``, the copy the image
+# ships; load the same file under that name so the test venv needs no piper_plus.
+_splitter_path = (
+    Path(__file__).resolve().parents[2] / "src/python_run/piper_plus/text_splitter.py"
+)
+_splitter_spec = importlib.util.spec_from_file_location(
+    "piper_plus_text_splitter", _splitter_path
+)
+_splitter = importlib.util.module_from_spec(_splitter_spec)
+sys.modules.setdefault("piper_plus_text_splitter", _splitter)
+_splitter_spec.loader.exec_module(_splitter)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import inference  # noqa: E402
@@ -51,10 +63,12 @@ def test_synthesis_keeps_all_tokens_and_aligned_prosody(phonemizer, id_map, capl
 def test_timing_keeps_tokens_ids_and_prosody(phonemizer, id_map, caplog):
     engine = object.__new__(inference.PiperInferenceEngine)
     engine.phoneme_id_map = id_map
+    engine.language_id_map = {}
+    engine.phoneme_type = None
     engine.has_durations = True
     engine.has_sid = engine.has_lid = engine.has_speaker_embedding = False
     engine.has_prosody = True
-    engine.hop_length = 256
+    engine.hop_size = 256
     engine.sample_rate = 22050
     engine.model = MagicMock()
     engine.model.get_outputs.return_value = [SimpleNamespace(name="durations")]
@@ -74,3 +88,171 @@ def test_explicit_legacy_ids_take_precedence(phonemizer):
     mapping.update({chr(FIXED_PUA_MAPPING[token]): [99] for token in TOKENS})
     ids, _ = inference.text_to_phoneme_ids_and_prosody("音声", mapping)
     assert ids == [10, 11, 12, 13]
+
+
+# ---------------------------------------------------------------------------
+# Issue #1078: the server feeds the model the IDs it was trained on.
+#
+# Before the fix the server mapped the G2P tokens to IDs on its own, with no
+# BOS / EOS and no PAD between them ("はい。" -> [54, 10, 9, 8, 11] instead of
+# [1, 0, 54, 0, 10, 0, 9, 0, 8, 0, 11, 0, 2]), so the short-text padding and
+# trims never ran and the real test model read "はい。" in 0.14 s.
+# ---------------------------------------------------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+MODEL = REPO_ROOT / "test" / "models" / "multilingual-test-medium.onnx"
+MODEL_CONFIG = MODEL.with_name(MODEL.name + ".json")
+OPENJTALK_GOLDEN = REPO_ROOT / "tests" / "fixtures" / "preprocess" / "legacy_paths_golden.json"
+
+# Training-side sentence-end markers of the Japanese G2P
+# (piper_train.preprocess, _phonemize_batch_multilingual_impl).
+_PREPROCESS_EOS_TOKENS = frozenset({"$", "?", "?!", "?.", "?~"})
+
+
+def _model_config() -> dict:
+    import json  # noqa: PLC0415
+
+    return json.loads(MODEL_CONFIG.read_text(encoding="utf-8"))
+
+
+def _training_ids(text: str, language: str, config: dict) -> list[int]:
+    """The IDs the training-side encoder writes for ``text``.
+
+    Japanese: ``piper_train.preprocess`` (strip the sentence-end markers,
+    the last one is the EOS). Other languages:
+    ``prepare_multilingual_dataset._post_process_ids``, which is
+    ``PiperEncoder`` with ``$`` as the EOS.
+    """
+    from piper_plus_g2p.encode.encoder import PiperEncoder  # noqa: PLC0415
+    from piper_plus_g2p.multilingual import MultilingualPhonemizer  # noqa: PLC0415
+    from piper_plus_g2p.registry import get_phonemizer  # noqa: PLC0415
+
+    id_map = config["phoneme_id_map"]
+    if language != "ja":
+        tokens, _ = get_phonemizer(language).phonemize_with_prosody(text)
+        return PiperEncoder(id_map).encode(tokens)
+    tokens, _ = MultilingualPhonemizer(
+        list(config["language_id_map"])
+    ).phonemize_with_prosody(text)
+    eos = "$"
+    for token in tokens:
+        if token in _PREPROCESS_EOS_TOKENS:
+            eos = token
+    clean = [t for t in tokens if t not in _PREPROCESS_EOS_TOKENS]
+    return PiperEncoder(id_map).encode(clean, eos_token=eos)
+
+
+TRAINING_ID_TEXTS = [
+    ("ja", "はい。"),
+    ("ja", "元気ですか？"),
+    ("ja", "こんにちは、今日はいい天気ですね。"),
+    ("en", "Hello."),
+    ("en", "Is it raining?"),
+]
+
+
+@pytest.mark.parametrize(("language", "text"), TRAINING_ID_TEXTS)
+def test_server_ids_are_the_training_ids(language, text):
+    config = _model_config()
+    ids, prosody = inference.text_to_phoneme_ids_and_prosody(
+        text,
+        config["phoneme_id_map"],
+        language=language,
+        language_id_map=config["language_id_map"],
+        phoneme_type=config["phoneme_type"],
+    )
+    assert ids == _training_ids(text, language, config), text
+    assert len(prosody) == len(ids)
+
+
+def test_server_openjtalk_ids_are_bracketed():
+    """openjtalk models: ``^`` + token IDs (no PAD) + ``$`` or the marker."""
+    import json  # noqa: PLC0415
+
+    golden = json.loads(OPENJTALK_GOLDEN.read_text(encoding="utf-8"))["cases"]["ja"]
+    config = golden["config"]
+    id_map = config["phoneme_id_map"]
+    eos = id_map["$"][0]
+    for text, row in zip(golden["texts"], golden["dataset"], strict=True):
+        ids, _ = inference.text_to_phoneme_ids_and_prosody(
+            text, id_map, language="ja", phoneme_type=config["phoneme_type"]
+        )
+        since_300 = row["phoneme_ids"]
+        is_question = since_300[-1] != eos and text.endswith(("?", "？"))
+        assert ids == (since_300 if is_question else [*since_300, eos]), text
+
+
+def _engine_with_fake_model(config: dict, output_names: list[str], outputs):
+    engine = object.__new__(inference.PiperInferenceEngine)
+    engine.phoneme_id_map = config["phoneme_id_map"]
+    engine.language_id_map = config["language_id_map"]
+    engine.phoneme_type = config["phoneme_type"]
+    engine.has_durations = "durations" in output_names
+    engine.has_sid = engine.has_lid = engine.has_speaker_embedding = False
+    engine.has_prosody = True
+    engine.hop_size = 256
+    engine.sample_rate = 22050
+    engine.model = MagicMock()
+    engine.model.get_outputs.return_value = [
+        SimpleNamespace(name=name) for name in output_names
+    ]
+    engine.model.run.side_effect = outputs
+    return engine
+
+
+def test_short_text_padding_reaches_the_model():
+    """"はい。" (13 IDs) is padded to 15 between BOS and EOS (Strategy A)."""
+    config = _model_config()
+    expected = _training_ids("はい。", "ja", config)
+    assert len(expected) == 13
+
+    def run(_names, inputs):
+        n = inputs["input"].shape[1]
+        return [np.ones((1, 1, n * 256), dtype=np.float32), np.ones((1, n))]
+
+    engine = _engine_with_fake_model(config, ["output", "durations"], run)
+    audio = engine.synthesize("はい。")
+    fed = engine.model.run.call_args.args[1]["input"].tolist()[0]
+    assert fed == [expected[0], 0, *expected[1:-1], 0, expected[-1]]
+    # The padding, BOS and EOS frames are trimmed off again: 11 frames left.
+    assert len(audio) == 11 * 256
+
+
+def test_timing_skips_pad_bos_and_eos():
+    """PAD / BOS / EOS advance the cursor but emit no entry
+    (``docs/spec/phoneme-timing-contract.toml`` [calculation.special_ids])."""
+    config = _model_config()
+    ids, _ = inference.text_to_phoneme_ids_and_prosody(
+        "はい。",
+        config["phoneme_id_map"],
+        language="ja",
+        language_id_map=config["language_id_map"],
+        phoneme_type=config["phoneme_type"],
+    )
+    durations = np.arange(1, len(ids) + 1, dtype=np.float32).reshape(1, -1)
+    engine = _engine_with_fake_model(
+        config,
+        ["output", "durations"],
+        [[np.zeros((1, 1, 256)), durations]],
+    )
+    result = engine.synthesize_with_timing("はい。")
+    assert [p["phoneme"] for p in result["phonemes"]] == ["h", "a", "]", "[", "i"]
+    frame_ms = 256 / 22050 * 1000
+    # "h" is the third ID (after BOS and its PAD): it starts after 1 + 2 frames.
+    assert result["phonemes"][0]["start_ms"] == pytest.approx(3 * frame_ms)
+    assert result["total_duration_ms"] == pytest.approx(sum(range(1, 14)) * frame_ms)
+
+
+@pytest.mark.skipif(not MODEL.exists(), reason="test/models/multilingual-test-medium.onnx")
+def test_real_model_reads_a_short_text_at_full_length(monkeypatch):
+    """Before the fix "はい。" came out 0.14 s long on the test model.
+
+    With BOS / EOS the model reads it in 0.21 s (the BOS, EOS and padding
+    frames trimmed off), as long as the speech of ``PiperVoice``, which adds
+    the Strategy C silence around it.
+    """
+    monkeypatch.setenv("PIPER_PLUS_DISABLE_CACHE", "1")
+    monkeypatch.setenv("PIPER_PLUS_DISABLE_WARMUP", "1")
+    engine = inference.PiperInferenceEngine(str(MODEL), str(MODEL_CONFIG), device="cpu")
+    audio = engine.synthesize("はい。", language="ja", noise_scale=0.0, noise_scale_w=0.0)
+    assert len(audio) / engine.sample_rate >= 0.18

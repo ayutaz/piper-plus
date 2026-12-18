@@ -409,6 +409,9 @@ job だけを回し、全部の組み合わせは dev への push で回す (無
 ときは [`docs/ci/pr-vs-dev-matrix.md`](docs/ci/pr-vs-dev-matrix.md) の書き方に従う。PR で回る
 macOS / Windows の job は `tests/scripts/test_pr_os_job_allowlist.py` の許可リストと、Linux の選択は
 `tests/scripts/test_pr_linux_job_selection.py` と一致しないと落ちる。
+workflow が呼ぶ composite action・reusable workflow・スクリプトと、テストが開く fixture は、その
+workflow の paths に入れる (`scripts/check_helper_fixture_triggers.py`、対応表と例外は
+`docs/spec/test-trigger-map.toml`、[`docs/ci/dev-push-triggers.md`](docs/ci/dev-push-triggers.md))。
 
 ### CircleCI Linux pilot
 

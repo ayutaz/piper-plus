@@ -51,6 +51,9 @@ on:
       - 'CMakeLists.txt'
       - 'android/**'
       - '.github/workflows/codeql.yml'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/go-cache/**'
+      - '.github/actions/gradle-resolve/**'
   schedule:
     - cron: '0 8 * * 1'  # Monday 08:00 UTC
 
@@ -172,7 +175,7 @@ jobs:
         if: steps.should-skip.outputs.skip != 'true' && matrix.language == 'go'
         uses: actions/setup-go@v6.5.0
         with:
-          go-version: '1.26'
+          go-version-file: src/go/.go-version
           # setup-go saves on every ref; go-cache saves on dev only (#1099).
           cache: false
 

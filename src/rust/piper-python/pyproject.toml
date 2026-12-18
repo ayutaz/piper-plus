@@ -4,7 +4,10 @@ build-backend = "maturin"
 
 [project]
 name = "piper-plus"
-version = "0.2.0"
+# The version comes from the crate (`version.workspace = true` in Cargo.toml),
+# so the wheel follows the Cargo workspace (docs/spec/release-versions.toml
+# [rust]). A static version here would override it.
+dynamic = ["version"]
 description = "High-quality neural text-to-speech with 8-language support"
 requires-python = ">=3.11"
 dependencies = ["numpy>=1.26.4,<3"]

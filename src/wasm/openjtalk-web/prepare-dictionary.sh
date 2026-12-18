@@ -17,8 +17,8 @@ echo "Project directory: $PROJECT_DIR"
 # auto-download and the dictionary the Python side uses. Its old preparation
 # script used an unpinned SourceForge mirror of r9y9 open_jtalk_dic_utf_8-1.11,
 # whose sys.dic, unk.dic and rewrite.def differ from post9 (#1224). The
-# checked-in assets/dict/ is still that older dictionary until #1075 replaces
-# it; Pages regenerates its copy with this script.
+# repository no longer tracks assets/dict/, dict.tar.gz or assets.json
+# (#1075): run this script to create them, as Pages does on every deploy.
 DICT_VERSION="0.4.1.post9"
 DICT_URL="https://files.pythonhosted.org/packages/1a/e7/03cc1d971260ae90cc35370965d6d8e612cc8b8588d2f81db7cd2accf9ad/pyopenjtalk_plus-0.4.1.post9.tar.gz"
 DICT_SHA256="cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99"

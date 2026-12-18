@@ -99,7 +99,8 @@ function loadDictionaryFiles(Module) {
     for (const file of dictFiles) {
         const filePath = path.join(dictDir, file);
         if (!fs.existsSync(filePath)) {
-            throw new Error(`Dictionary file not found: ${filePath}`);
+            // assets/dict is not tracked (#1075).
+            throw new Error(`Dictionary file not found: ${filePath} (run 'bash prepare-dictionary.sh' first)`);
         }
 
         const data = fs.readFileSync(filePath);

@@ -67,6 +67,9 @@ def test_server_files():
             print(f"  ✓ {file} ({size:,} bytes)")
         except Exception as e:
             print(f"  ✗ {file} - {e!s}")
+            if file.startswith("/assets/dict/"):
+                # assets/dict is not tracked (#1075).
+                print("    run 'bash prepare-dictionary.sh' first")
             all_ok = False
 
     return all_ok

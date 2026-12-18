@@ -32,6 +32,11 @@ check_file "dist/load-dictionary.js" || FAILED=1
 
 echo ""
 echo "Checking dictionary files..."
+# assets/dict is not tracked (#1075); prepare-dictionary.sh writes it from the
+# pinned pyopenjtalk-plus post9 sdist.
+if [ ! -f "assets/dict/sys.dic" ]; then
+    echo -e "  ${YELLOW}!${NC} assets/dict is missing: run 'bash prepare-dictionary.sh' first"
+fi
 check_file "assets/dict/char.bin" || FAILED=1
 check_file "assets/dict/matrix.bin" || FAILED=1
 check_file "assets/dict/sys.dic" || FAILED=1

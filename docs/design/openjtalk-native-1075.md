@@ -1,5 +1,15 @@
 # OpenJTalk native pin boundaries (#1075)
 
+## Version decision
+
+The version every runtime aligns on is `pyopenjtalk-plus` 0.4.1.post9 (not
+post10), the version the training data and the three `uv.lock` files already
+resolve. The onnxruntime-based reading of 「何」 that post9 can add
+(`predict_nani`) stays off: the Python G2P and runtime call OpenJTalk with
+`predict_nani=False`, so training and inference read 「何」 from the
+dictionary alone and no runtime needs onnxruntime for G2P. Moving to another
+version later goes through `/bump-deps` and the Japanese golden of #1021.
+
 This note records the native part of the `pyopenjtalk-plus` 0.4.1.post9
 upgrade. The Python dependency floor, the `predict_nani`/ONNX behavior, and
 the canonical `docs/spec/dictionary-versions.toml` row remain with the
@@ -48,12 +58,34 @@ when `naist-jdic` is off) now downloads the same post9 sdist into
 `pyopenjtalk/dictionary/` directory. The Rust/WASM G2P route still embeds
 `jpreprocess` with `naist-jdic`. The Pages legacy C-WASM bundle is staged by
 `prepare-dictionary.sh` from the post9 sdist, and its `assets.json` now names
-that source and hash. The checked-in `src/wasm/openjtalk-web/assets/dict/`
-(and `dict.tar.gz`) is still the r9y9 1.11 dictionary,
-not the pyopenjtalk-plus sdist; regenerating it is a ~100 MB binary change
-left to a separate PR. The r9y9 archive is also still fetched by
-`.github/workflows/_build-test-cpp.yml` and the `docker/cpp-inference`
-images for their own bundled dictionary.
+that source and hash.
+
+The repository used to track the r9y9 1.11 dictionary as
+`src/wasm/openjtalk-web/assets/dict/` with `dict.tar.gz` and `assets.json`.
+Replacing it with post9 would add another ~100 MB `sys.dic` and a ~24 MB
+archive to the history, and nothing read the tracked copy: Pages
+regenerates it with `prepare-dictionary.sh`, the npm package does not ship
+it, and only manual diagnostic scripts under `test/` load it. The #1075
+cleanup removed the three paths from the repository and ignores them;
+`prepare-dictionary.sh` creates them (`TESTING.md`), and the old
+`prepare-assets.sh`, which copied a 1.11 dictionary out of a
+`wasm_open_jtalk` clone, now runs it.
+
+The `docker/cpp-inference` images install the dictionary cmake extracts;
+their fallback, used only when the install prefix lacks it, downloaded the
+r9y9 archive and now downloads the same post9 sdist and checks its
+SHA-256.
+
+The C++ CI jobs (`.github/workflows/_build-test-cpp.yml`) fetched the r9y9
+1.11 dictionary from SourceForge for `OPENJTALK_DICTIONARY_PATH` until the
+CI slice of #1075. With it, the Japanese ID checks of
+`src/cpp/tests/test_phoneme_ids_layout.cpp` fell back to a layout check.
+The jobs now copy the post9 dictionary cmake extracts from the pinned sdist
+(`build/share/open_jtalk/dic`, `URL_HASH` in `cmake/ExternalDeps.cmake`)
+and set `PIPER_PLUS_EXPECT_POST9_DICTIONARY=1`, which makes that fallback a
+test failure. `tests/scripts/test_openjtalk_post9_download_contract.py`
+pins the copy and rejects an r9y9 or SourceForge dictionary URL in the
+workflow.
 C# Core does not bundle dictionary bytes; the active CLI `DotNetG2PEngine` uses the
 external `DotNetG2P`/`DotNetG2P.MeCab` NuGet engine with the dictionary that
 `DictionaryManager` resolves.

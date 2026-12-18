@@ -42,6 +42,8 @@ on:
       - 'tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl'
       - 'test/model_resolution_vectors.json'
       - '.github/workflows/test-webassembly.yml'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/npm-cache/**'
   pull_request:
     branches: [ dev ]
     paths:
@@ -79,6 +81,8 @@ on:
       - 'tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl'
       - 'test/model_resolution_vectors.json'
       - '.github/workflows/test-webassembly.yml'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/npm-cache/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}

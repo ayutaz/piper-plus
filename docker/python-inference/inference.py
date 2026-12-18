@@ -40,13 +40,34 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from piper_plus_g2p.encode.pua import FIXED_PUA_MAPPING
 from piper_plus_g2p.registry import get_phonemizer
+from piper_plus_g2p.ssml import SSMLParser
+from piper_train.infer_onnx import (
+    EncodedPhonemes,
+    encode_text,
+    ids_have_bos_eos,
+    phonemizer_language,
+    prepare_short_text_input,
+    trim_short_text_output,
+)
 from piper_train.model_manager import print_model_notice
 from piper_train.ort_utils import create_session_with_cache, warmup_onnx_session
 
 
+# The image installs piper_train + piper_plus_g2p but not the piper_plus
+# runtime, so the Dockerfiles copy ``piper_plus/text_splitter.py`` (it has no
+# dependencies) next to this file. Outside the image the package is imported.
+try:
+    from piper_plus.text_splitter import split_sentences
+except ImportError:
+    from piper_plus_text_splitter import split_sentences
+
 _LOGGER = logging.getLogger(__name__)
+
+# Used when config.json has no ``audio`` section (all shipped models are
+# 22050 Hz with a 256-sample hop).
+DEFAULT_SAMPLE_RATE = 22050
+DEFAULT_HOP_SIZE = 256
 
 
 def _sanitize_for_log(value: str) -> str:
@@ -56,55 +77,20 @@ def _sanitize_for_log(value: str) -> str:
     return value.replace("\r", "").replace("\n", " ")
 
 
-# Sentence terminators / closers mirror
-# ``src/python_run/piper_plus/text_splitter.py`` and the spec at
-# ``docs/spec/text-splitter-contract.toml``. Kept inline here because the
-# docker image installs ``piper_train`` + ``piper_plus_g2p`` only — not the
-# ``piper_plus`` runtime package — so we can't import ``piper_plus.text_splitter``.
-_SENTENCE_TERMINATORS: frozenset[str] = frozenset(
-    {".", "!", "?", "。", "！", "？", "．"}
-)
-_CLOSING_PUNCTUATION: frozenset[str] = frozenset(
-    {")", "]", "}", '"', "'", "」", "』", "）", "］", "】", "｣", "”", "’", "»"}
-)
-
-
 def _split_sentences(text: str) -> list[str]:
-    """Sentence-level split for streaming synthesis.
+    """Sentence-level split for streaming synthesis, the same as ``PiperVoice``.
 
-    Mirrors ``piper_plus.text_splitter.split_sentences``. SSML (``<speak>...``) is
-    treated as a single unit — the SSML parser is invoked downstream by the
-    phonemizer and must not be torn across chunk boundaries.
+    Plain text goes through ``piper_plus.text_splitter.split_sentences`` (no
+    copy here: issue #1078), so "3.14", "３．５" and "e.g." stay inside one
+    sentence and are read the same as in ``PiperVoice``. SSML is one unit: the
+    phonemizer parses it downstream and it must not be torn across chunks.
+    The same SSML check as ``PiperVoice`` (``<speak`` followed by whitespace
+    or ``>``) also catches ``<speak\n>``.
     """
-    if not text:
-        return []
-    stripped = text.lstrip()
-    if stripped.startswith(("<speak>", "<speak ")):
-        return [text.strip()]
-
-    sentences: list[str] = []
-    current: list[str] = []
-    chars = list(text)
-    n = len(chars)
-    i = 0
-    while i < n:
-        ch = chars[i]
-        current.append(ch)
-        i += 1
-        if ch in _SENTENCE_TERMINATORS:
-            while i < n and chars[i] in _CLOSING_PUNCTUATION:
-                current.append(chars[i])
-                i += 1
-            trimmed = "".join(current).strip()
-            if trimmed:
-                sentences.append(trimmed)
-            current.clear()
-            while i < n and chars[i].isspace():
-                i += 1
-    trimmed = "".join(current).strip()
-    if trimmed:
-        sentences.append(trimmed)
-    return sentences
+    if SSMLParser.is_ssml(text):
+        stripped = text.strip()
+        return [stripped] if stripped else []
+    return split_sentences(text)
 
 
 # Streaming WAV constants (mirrors piper_plus.http_server).
@@ -151,46 +137,45 @@ except ImportError:
     FASTAPI_AVAILABLE = False
 
 
-def _phoneme_ids(phoneme: str, id_map: dict[str, list[int]]) -> list[int] | None:
-    """Resolve legacy tokens or their canonical PUA symbol without changing IDs."""
-    ids = id_map.get(phoneme)
-    if ids is not None:
-        return ids
-    codepoint = FIXED_PUA_MAPPING.get(phoneme)
-    return id_map.get(chr(codepoint)) if codepoint is not None else None
+# PAD / BOS / EOS: the phoneme timing walk advances over them but emits no
+# entry (docs/spec/phoneme-timing-contract.toml [calculation.special_ids]).
+_TIMING_SPECIAL_IDS = frozenset({0, 1, 2})
+
+
+def _encode(
+    text: str,
+    phoneme_id_map: dict[str, list[int]],
+    language: str,
+    language_id_map: dict[str, int] | None,
+    phoneme_type: str | None,
+) -> EncodedPhonemes:
+    """Text to the IDs the model was trained on (issue #1078).
+
+    The same encoder as ``piper_train.infer_onnx`` (``BOS ... EOS`` with a
+    PAD between the IDs, or ``BOS, id..., EOS`` for openjtalk models), so
+    the short-text padding and trims of ``synthesize`` apply.
+    """
+    phonemizer = get_phonemizer(phonemizer_language(language, language_id_map))
+    return encode_text(
+        text,
+        phoneme_id_map,
+        phonemizer,
+        language=language,
+        language_id_map=language_id_map,
+        phoneme_type=phoneme_type,
+    )
 
 
 def text_to_phoneme_ids_and_prosody(
     text: str,
     phoneme_id_map: dict[str, list[int]],
     language: str = "ja",
+    language_id_map: dict[str, int] | None = None,
+    phoneme_type: str | None = None,
 ) -> tuple[list[int], list[dict | None]]:
-    """Convert text to phoneme IDs and prosody features."""
-    phonemizer = get_phonemizer(language)
-    phonemes, prosody_info_list = phonemizer.phonemize_with_prosody(text)
-
-    phoneme_ids: list[int] = []
-    prosody_features: list[dict | None] = []
-
-    for phoneme, prosody_info in zip(phonemes, prosody_info_list, strict=True):
-        ids = _phoneme_ids(phoneme, phoneme_id_map)
-        if ids is not None:
-            phoneme_ids.extend(ids)
-            for _ in ids:
-                if prosody_info is not None:
-                    prosody_features.append(
-                        {
-                            "a1": prosody_info.a1,
-                            "a2": prosody_info.a2,
-                            "a3": prosody_info.a3,
-                        }
-                    )
-                else:
-                    prosody_features.append(None)
-        else:
-            _LOGGER.warning("Unknown phoneme: %s", phoneme)
-
-    return phoneme_ids, prosody_features
+    """Convert text to phoneme IDs (training layout) and prosody features."""
+    encoded = _encode(text, phoneme_id_map, language, language_id_map, phoneme_type)
+    return encoded.phoneme_ids, encoded.prosody_features
 
 
 def audio_float_to_int16(
@@ -209,15 +194,29 @@ class PiperInferenceEngine:
         self,
         model_path: str,
         config_path: str,
-        sample_rate: int = 22050,
+        sample_rate: int | None = None,
         device: str = "auto",
     ):
-        self.sample_rate = sample_rate
-
         # Load config
         with open(config_path, encoding="utf-8") as f:
             config = json.load(f)
         self.phoneme_id_map = config["phoneme_id_map"]
+        # Selects the ID layout (openjtalk: no PAD between the IDs).
+        self.phoneme_type: str | None = config.get("phoneme_type")
+
+        # The model's own audio settings (issue #1078). ``sample_rate`` is an
+        # explicit override; otherwise the WAV header and the phoneme timing
+        # use the rate the model was trained at.
+        audio_config = config.get("audio", {})
+        self.sample_rate: int = int(
+            sample_rate
+            if sample_rate is not None
+            else audio_config.get("sample_rate", DEFAULT_SAMPLE_RATE)
+        )
+        # Frame hop used to convert durations to milliseconds. config.json
+        # names it ``hop_size`` like every other runtime
+        # (``docs/spec/phoneme-timing-contract.toml``).
+        self.hop_size: int = int(audio_config.get("hop_size", DEFAULT_HOP_SIZE))
 
         # Load ONNX model with optimized session options + cache
         self.model = create_session_with_cache(model_path, device=device)
@@ -265,10 +264,6 @@ class PiperInferenceEngine:
         # endpoint returns 400 instead of synthesizing pointlessly.
         output_names = [o.name for o in self.model.get_outputs()]
         self.has_durations: bool = "durations" in output_names
-        # hop_length used to convert durations → milliseconds. Matches the
-        # canonical 256 used across all 7 runtimes (see
-        # ``docs/spec/phoneme-timing-contract.toml``). Config may override.
-        self.hop_length: int = int(config.get("audio", {}).get("hop_length", 256))
 
         _LOGGER.info(
             "Model loaded: %s (prosody=%s, sid=%s, lid=%s, speaker_embedding=%s, durations=%s)",
@@ -345,27 +340,57 @@ class PiperInferenceEngine:
         length_scale: float = 1.0,
         noise_scale_w: float = 0.5,
     ) -> np.ndarray:
-        """Synthesize text to int16 audio array."""
+        """Synthesize text to int16 audio array.
+
+        Applies the short-text steps of ``PiperVoice``
+        (``docs/spec/short-text-contract.toml``, issue #1078): Strategy B
+        always, Strategy A and the post-trims when the IDs are bracketed by
+        BOS/EOS (see ``piper_train.infer_onnx.ids_have_bos_eos``), which the
+        training layout always is.
+        """
         phoneme_ids, prosody_features_data = text_to_phoneme_ids_and_prosody(
             text,
             self.phoneme_id_map,
             language=language,
+            language_id_map=self.language_id_map,
+            phoneme_type=self.phoneme_type,
+        )
+        plan = prepare_short_text_input(
+            phoneme_ids,
+            prosody_features_data,
+            noise_scale=noise_scale,
+            length_scale=length_scale,
+            noise_scale_w=noise_scale_w,
+            has_bos_eos=ids_have_bos_eos(phoneme_ids, self.phoneme_id_map),
         )
 
         inputs = self._build_inputs(
-            phoneme_ids,
-            prosody_features_data,
+            plan.phoneme_ids,
+            plan.prosody_features,
             language,
             speaker_id,
-            noise_scale,
-            length_scale,
-            noise_scale_w,
+            plan.noise_scale,
+            plan.length_scale,
+            plan.noise_scale_w,
         )
 
         start = time.perf_counter()
+        output_names = [o.name for o in self.model.get_outputs()]
         outputs = self.model.run(None, inputs)
         audio = outputs[0].squeeze(0)
         audio = audio_float_to_int16(audio.squeeze())
+        durations = (
+            outputs[output_names.index("durations")]
+            if "durations" in output_names and len(outputs) == len(output_names)
+            else None
+        )
+        audio = trim_short_text_output(
+            audio,
+            durations,
+            plan,
+            hop_size=self.hop_size,
+            sample_rate=self.sample_rate,
+        )
         elapsed = time.perf_counter() - start
 
         duration_sec = len(audio) / self.sample_rate
@@ -398,32 +423,16 @@ class PiperInferenceEngine:
         if not self.has_durations:
             return None
 
-        phonemizer = get_phonemizer(language)
-        phonemes, prosody_info_list = phonemizer.phonemize_with_prosody(text)
-
-        # Build phoneme_ids while remembering the source token for each ID so
-        # we can attach human-readable names to the timing entries.
-        phoneme_ids: list[int] = []
-        prosody_features: list[dict | None] = []
-        token_for_id: list[str] = []
-        for phoneme, prosody_info in zip(phonemes, prosody_info_list, strict=True):
-            ids = _phoneme_ids(phoneme, self.phoneme_id_map)
-            if ids is not None:
-                phoneme_ids.extend(ids)
-                token_for_id.extend([phoneme] * len(ids))
-                for _ in ids:
-                    if prosody_info is not None:
-                        prosody_features.append(
-                            {
-                                "a1": prosody_info.a1,
-                                "a2": prosody_info.a2,
-                                "a3": prosody_info.a3,
-                            }
-                        )
-                    else:
-                        prosody_features.append(None)
-            else:
-                _LOGGER.warning("Unknown phoneme: %s", phoneme)
+        encoded = _encode(
+            text,
+            self.phoneme_id_map,
+            language,
+            self.language_id_map,
+            self.phoneme_type,
+        )
+        phoneme_ids = encoded.phoneme_ids
+        prosody_features = encoded.prosody_features
+        token_for_id = encoded.id_tokens
 
         inputs = self._build_inputs(
             phoneme_ids,
@@ -444,7 +453,10 @@ class PiperInferenceEngine:
         # If durations length disagrees with phoneme_ids (unusual but possible
         # with non-conventional exports), fall back to the shorter length.
         n = min(len(durations), len(token_for_id))
-        frame_time_ms = (self.hop_length / self.sample_rate) * 1000.0
+        # PAD / BOS / EOS get no entry; on a length mismatch every entry is
+        # kept ([calculation.special_ids] on_length_mismatch).
+        skip_special = len(durations) == len(phoneme_ids)
+        frame_time_ms = (self.hop_size / self.sample_rate) * 1000.0
 
         phonemes_out: list[dict] = []
         cursor_ms = 0.0
@@ -453,6 +465,9 @@ class PiperInferenceEngine:
             duration_ms = dur_frames * frame_time_ms
             start_ms = cursor_ms
             end_ms = cursor_ms + duration_ms
+            cursor_ms = end_ms
+            if skip_special and phoneme_ids[i] in _TIMING_SPECIAL_IDS:
+                continue
             phonemes_out.append(
                 {
                     "phoneme": token_for_id[i],
@@ -461,7 +476,6 @@ class PiperInferenceEngine:
                     "duration_ms": duration_ms,
                 }
             )
-            cursor_ms = end_ms
 
         return {
             "phonemes": phonemes_out,
@@ -525,7 +539,13 @@ def main():
     parser.add_argument("--noise-scale", type=float, default=0.4)
     parser.add_argument("--length-scale", type=float, default=1.0)
     parser.add_argument("--noise-w", type=float, default=0.5)
-    parser.add_argument("--sample-rate", type=int, default=22050)
+    parser.add_argument(
+        "--sample-rate",
+        type=int,
+        default=None,
+        help="Override the output sample rate (default: audio.sample_rate in "
+        "config.json, else 22050)",
+    )
     parser.add_argument(
         "--device",
         default="auto",
@@ -601,7 +621,7 @@ def main():
             length_scale=args.length_scale,
             noise_scale_w=args.noise_w,
         )
-        sf.write(args.output, audio, args.sample_rate)
+        sf.write(args.output, audio, engine.sample_rate)
         print(f"Audio saved to: {args.output}")
 
 

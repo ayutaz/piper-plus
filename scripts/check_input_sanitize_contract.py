@@ -15,9 +15,11 @@ unless something reads all of them. This gate checks:
   for every language the contract lists;
 * the fixture's mirrors equal the canonical byte for byte;
 * every ``enforced`` runtime has the consumer tests the contract names, and
-  each of them reads the fixture;
+  each of them declares a test and names the fixture as a path literal in
+  code (``consumer_scripts``, which run a built binary, need only the path);
 * every ``enforced`` entry point still calls the runtime's stripping
-  function (a call removed later is caught here, not in review);
+  function exactly ``count`` times (default 1), so removing one of several
+  calls in a file is caught here, not in review;
 * every file the contract names is in the pre-commit hook's ``files:``,
   because a hook does not run on a change it does not watch;
 * every runtime path listed in ``RUNTIME_PATHS`` of
@@ -27,6 +29,10 @@ unless something reads all of them. This gate checks:
 
 Every runtime is ``enforced``. The rollout status ``pending`` is gone: a
 runtime that stops stripping is an error, not a note.
+
+Calls, test declarations and the fixture path are read from code only
+(``scripts/gate_source.py``): a call or a file name left in a comment, a
+docstring or a log message does not count (Issue #1060).
 
 Exit codes: 0 = no violations, 1 = at least one violation.
 """
@@ -43,9 +49,26 @@ import unicodedata
 from pathlib import Path
 
 
+# Files this gate reads (Issue #1053). The trigger-coverage gate requires the
+# hook's files: and the paths: of each workflow that runs this gate to match
+# them, and the gate-inputs audit test runs this script and fails on a
+# tracked file it opens that is not declared here.
+INPUTS = (
+    "toml:docs/spec/input-sanitize-contract.toml",
+    # The gate checks that its own hook's files: lists every contract path.
+    ".pre-commit-config.yaml",
+)
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from gate_source import (  # noqa: E402  (intentional sys.path)
+    count_test_functions,
+    names_path_literal,
+    strip_comments_and_strings,
+)
+
 CONTRACT = "docs/spec/input-sanitize-contract.toml"
 FIXTURE_NAME = "input_sanitize_cases"
+FIXTURE_FILE = f"{FIXTURE_NAME}.json"
 HOOK_ID = "input-sanitize-contract"
 STATUSES = ("enforced",)
 # /check-cross-runtime prints its runtime table from this script. The table
@@ -143,22 +166,65 @@ def _check_runtime(root: Path, runtime: dict) -> list[str]:
     if not tests:
         errors.append(f"{CONTRACT}: runtime {name} is enforced but lists no consumer_tests")
     for test in tests:
-        tpath = root / test
-        if not tpath.exists():
-            errors.append(f"{test}: consumer test of {name} does not exist")
-        elif FIXTURE_NAME not in tpath.read_text(encoding="utf-8"):
-            errors.append(f"{test}: consumer test of {name} does not read {FIXTURE_NAME}")
+        errors += _check_consumer(root, name, test, needs_test=True)
+    for script in runtime.get("consumer_scripts", []):
+        errors += _check_consumer(root, name, script, needs_test=False)
 
     for entry in runtime.get("entry_points", []):
         epath = root / entry["file"]
-        call = re.compile(rf"\b{re.escape(entry['calls'])}\s*\(")
         if not epath.exists():
             errors.append(f"{entry['file']}: entry point of {name} does not exist")
-        elif not call.search(epath.read_text(encoding="utf-8")):
-            errors.append(
-                f"{entry['file']}: entry point of {name} no longer calls {entry['calls']}()"
-            )
+            continue
+        errors += _check_calls(epath, entry, name)
     return errors
+
+
+def _check_consumer(root: Path, runtime: str, rel: str, *, needs_test: bool) -> list[str]:
+    """A consumer names the fixture as a path in code and, unless it is a
+    script that runs a built binary, declares a test."""
+    path = root / rel
+    kind = "consumer test" if needs_test else "consumer script"
+    if not path.exists():
+        return [f"{rel}: {kind} of {runtime} does not exist"]
+    text = path.read_text(encoding="utf-8")
+    errors: list[str] = []
+    if needs_test:
+        try:
+            declared = count_test_functions(text, path.suffix)
+        except ValueError as exc:
+            return [f"{rel}: {exc}"]
+        if declared == 0:
+            errors.append(f"{rel}: consumer test of {runtime} declares no test in code")
+    if not names_path_literal(text, path.suffix, FIXTURE_FILE):
+        errors.append(
+            f"{rel}: {kind} of {runtime} does not read {FIXTURE_NAME} "
+            f"(no {FIXTURE_FILE!r} path literal in code; comments and messages do not count)"
+        )
+    return errors
+
+
+def _check_calls(path: Path, entry: dict, runtime: str) -> list[str]:
+    """The entry point calls the function exactly ``count`` times in code."""
+    rel = entry["file"]
+    want = entry.get("count", 1)
+    if not isinstance(want, int) or isinstance(want, bool) or want < 1:
+        return [f"{CONTRACT}: entry point {rel} has count {want!r}, expected an integer >= 1"]
+    call = re.compile(rf"\b{re.escape(entry['calls'])}\s*\(")
+    code = strip_comments_and_strings(path.read_text(encoding="utf-8"), path.suffix)
+    have = len(call.findall(code))
+    if have == 0:
+        return [f"{rel}: entry point of {runtime} no longer calls {entry['calls']}()"]
+    if have < want:
+        return [
+            f"{rel}: entry point of {runtime} calls {entry['calls']}() {have} time(s) in code, "
+            f"the contract pins {want} (a call was removed; restore it)"
+        ]
+    if have > want:
+        return [
+            f"{rel}: entry point of {runtime} calls {entry['calls']}() {have} time(s) in code, "
+            f"the contract pins {want} (set count = {have} in {CONTRACT} so removing it later fails)"
+        ]
+    return []
 
 
 def _paths_value(tree: ast.Module) -> ast.expr | None:
@@ -250,6 +316,7 @@ def _contract_paths(contract: dict) -> list[str]:
     paths = [CONTRACT, PATHS_SOURCE, fixture.get("canonical", ""), *fixture.get("mirrors", [])]
     for runtime in contract.get("runtime", []):
         paths += runtime.get("consumer_tests", [])
+        paths += runtime.get("consumer_scripts", [])
         paths += [e["file"] for e in runtime.get("entry_points", [])]
     return [p for p in paths if p]
 

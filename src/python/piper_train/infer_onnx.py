@@ -6,6 +6,7 @@ import os
 import sys
 import time
 import warnings
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -408,6 +409,143 @@ def _adjust_scales_for_short_input(
     return adj_noise, length_scale, adj_noise_w
 
 
+def ids_have_bos_eos(
+    phoneme_ids: list[int], phoneme_id_map: dict[str, list[int]]
+) -> bool:
+    """Whether ``phoneme_ids`` starts with the BOS ID and ends with an EOS ID.
+
+    Strategy A pads after BOS and before EOS, and both trims cut the audio of
+    the first and last IDs as if they were BOS/EOS. The EOS is ``$``, or the
+    question marker that ends a Japanese question (``?``, and for openjtalk
+    models ``?!`` / ``?.`` / ``?~``), as :func:`encode_phonemes` writes.
+    A sequence that is not bracketed by them (a caller that maps G2P tokens
+    without the training layout) must skip both, or the first and last
+    phonemes are cut.
+    """
+    bos = phoneme_id_map.get("^")
+    eos = phoneme_id_map.get("$")
+    if not phoneme_ids or not bos or not eos:
+        return False
+    eos_ids = {eos[0]}
+    for marker in _JA_SENTENCE_END_TOKENS - {"$"}:
+        marker_ids = _token_ids_quiet(marker, phoneme_id_map)
+        if len(marker_ids) == 1:
+            eos_ids.add(marker_ids[0])
+    return (
+        len(phoneme_ids) >= 2
+        and phoneme_ids[0] == bos[0]
+        and (phoneme_ids[-1] in eos_ids)
+    )
+
+
+def _token_ids_quiet(token: str, phoneme_id_map: dict[str, list[int]]) -> list[int]:
+    """:func:`_token_ids` without the warning for a token the map lacks."""
+    ids = phoneme_id_map.get(token)
+    if ids is not None:
+        return list(ids)
+    from piper_plus_g2p.encode.pua import map_token  # noqa: PLC0415
+
+    mapped = map_token(token)
+    return list(phoneme_id_map.get(mapped, [])) if len(mapped) == 1 else []
+
+
+@dataclass(frozen=True)
+class ShortTextPlan:
+    """Inputs for one inference after Strategies A and B, and how to trim it.
+
+    Built by :func:`prepare_short_text_input`; pass it to
+    :func:`trim_short_text_output` with the model outputs.
+    """
+
+    phoneme_ids: list[int]
+    prosody_features: list[dict | None] | None
+    noise_scale: float
+    length_scale: float
+    noise_scale_w: float
+    was_padded: bool
+    front_pad: int
+    back_pad: int
+    has_bos_eos: bool
+
+
+def prepare_short_text_input(
+    phoneme_ids: list[int],
+    prosody_features: list[dict | None] | None,
+    *,
+    noise_scale: float,
+    length_scale: float,
+    noise_scale_w: float,
+    has_bos_eos: bool = True,
+) -> ShortTextPlan:
+    """Apply Strategy A (padding) and Strategy B (scales) to one utterance.
+
+    The same steps as :class:`piper_plus.PiperVoice` and the
+    ``infer_onnx`` CLI (``docs/spec/short-text-contract.toml``), shared with
+    the docker inference server and the WebUI (issue #1078). Strategy B uses
+    the length before padding. ``has_bos_eos=False`` skips Strategy A (see
+    :func:`ids_have_bos_eos`) and keeps Strategy B.
+    """
+    original_len = len(phoneme_ids)
+    was_padded, front_pad, back_pad = False, 0, 0
+    if has_bos_eos:
+        (
+            phoneme_ids,
+            prosody_features,
+            was_padded,
+            front_pad,
+            back_pad,
+        ) = _pad_phoneme_ids(phoneme_ids, prosody_features)
+    adj_noise, adj_length, adj_noise_w = _adjust_scales_for_short_input(
+        phoneme_ids,
+        noise_scale,
+        noise_scale_w,
+        length_scale,
+        original_len=original_len,
+    )
+    return ShortTextPlan(
+        phoneme_ids=phoneme_ids,
+        prosody_features=prosody_features,
+        noise_scale=adj_noise,
+        length_scale=adj_length,
+        noise_scale_w=adj_noise_w,
+        was_padded=was_padded,
+        front_pad=front_pad,
+        back_pad=back_pad,
+        has_bos_eos=has_bos_eos,
+    )
+
+
+def trim_short_text_output(
+    audio: np.ndarray,
+    durations: np.ndarray | None,
+    plan: ShortTextPlan,
+    *,
+    hop_size: int,
+    sample_rate: int,
+) -> np.ndarray:
+    """Trim the int16 ``audio`` of one inference run with ``plan``.
+
+    Padded input: drop the padding (by ``durations`` when the model outputs
+    them, else by RMS). Other input with ``durations``: drop the EOS region
+    (issue #499). Nothing is trimmed when the IDs had no BOS/EOS.
+    """
+    if not plan.has_bos_eos:
+        return audio
+    if plan.was_padded:
+        if durations is not None:
+            return _trim_padding_by_durations(
+                audio,
+                np.asarray(durations).reshape(-1),
+                plan.front_pad,
+                plan.back_pad,
+                hop_size,
+            )
+        return _trim_silence(audio, sample_rate=sample_rate)
+    if durations is not None:
+        return _trim_eos_region(audio, np.asarray(durations).reshape(-1), hop_size)
+    return audio
+
+
 class _DominantLanguageDetector:
     """Cached wrapper around UnicodeLanguageDetector for dominant-language detection.
 
@@ -601,13 +739,211 @@ def _resolve_speaker_embedding(
     return None
 
 
+# The sentence-end markers the Japanese G2P emits. ``piper_train.preprocess``
+# (``_phonemize_batch_multilingual_impl``) strips them from the tokens and
+# ends the IDs with the last one; an openjtalk model ends a question with it.
+_JA_SENTENCE_END_TOKENS = frozenset({"$", "?", "?!", "?.", "?~"})
+
+
+@dataclass(frozen=True)
+class EncodedPhonemes:
+    """Phoneme IDs in the training layout, with what each ID came from.
+
+    ``id_tokens[i]`` is the G2P token of ``phoneme_ids[i]``, or ``"^"`` /
+    ``"_"`` / the EOS token for the IDs the layout adds.
+    """
+
+    phoneme_ids: list[int]
+    prosody_features: list[dict | None]
+    id_tokens: list[str]
+
+
+def _token_ids(token: str, phoneme_id_map: dict[str, list[int]]) -> list[int]:
+    """IDs of one G2P token: the token itself if it is a key of the map (maps
+    written before the PUA mapping), else its PUA symbol(s)."""
+    ids = phoneme_id_map.get(token)
+    if ids is not None:
+        return list(ids)
+    from piper_plus_g2p.encode.pua import map_token  # noqa: PLC0415
+
+    out: list[int] = []
+    for ch in map_token(token):
+        if ch in phoneme_id_map:
+            out.extend(phoneme_id_map[ch])
+        else:
+            _LOGGER.warning("Unknown phoneme: %s", ch)
+    return out
+
+
+def _uses_openjtalk_layout(
+    phoneme_type: str | None,
+    language: str,
+    language_id_map: dict[str, int] | None,
+) -> bool:
+    """Whether the model takes ``BOS, id..., EOS`` with no PAD.
+
+    ``phoneme_type`` of config.json decides. Without it (older callers), a
+    Japanese model with at most one language is taken for an openjtalk model.
+    """
+    if phoneme_type:
+        return phoneme_type == "openjtalk"
+    return language == "ja" and (not language_id_map or len(language_id_map) <= 1)
+
+
+def encode_phonemes(
+    tokens: list[str],
+    prosody_list: list,
+    phoneme_id_map: dict[str, list[int]],
+    *,
+    openjtalk: bool,
+    japanese: bool,
+) -> EncodedPhonemes:
+    """G2P tokens to the IDs the model was trained on (issues #1068, #1078).
+
+    * ``openjtalk``: ``BOS, id..., EOS`` with no PAD (``piper_train.preprocess``
+      writes ``^`` + the tokens). A question ends with its marker; a
+      statement ends with ``$``, as before #300 and in every runtime.
+    * otherwise: ``BOS, PAD, (id, PAD)..., EOS``, with no extra PAD after an
+      ID that is itself PAD, through ``PiperEncoder`` (the layout of
+      ``prepare_multilingual_dataset._post_process_ids``). For ``japanese``
+      text the sentence-end markers are stripped and the last one is the EOS,
+      as ``piper_train.preprocess`` does: a question ends with ``?``.
+
+    The same layout as ``PiperVoice.phonemes_to_ids`` and the C++ runtime
+    (``src/cpp/tests/test_phoneme_ids_layout.cpp``).
+    """
+    from piper_plus_g2p.encode.encoder import PiperEncoder  # noqa: PLC0415
+
+    def to_dict(prosody) -> dict | None:
+        if prosody is None:
+            return None
+        if isinstance(prosody, dict):
+            return prosody
+        return {"a1": prosody.a1, "a2": prosody.a2, "a3": prosody.a3}
+
+    pairs = list(zip(tokens, prosody_list, strict=True))
+    if pairs and pairs[0][0] == "^":
+        pairs = pairs[1:]
+
+    bos_ids = list(phoneme_id_map.get("^", []))
+    eos_token = "$"
+    if openjtalk:
+        if pairs and pairs[-1][0] in _JA_SENTENCE_END_TOKENS:
+            eos_token = pairs.pop()[0]
+        eos_ids = _token_ids(eos_token, phoneme_id_map) if eos_token != "$" else []
+        if not eos_ids:
+            eos_token = "$"
+            eos_ids = list(phoneme_id_map.get("$", []))
+        ids = list(bos_ids)
+        prosody_out: list[dict | None] = [None] * len(bos_ids)
+        id_tokens = ["^"] * len(bos_ids)
+        for token, prosody in pairs:
+            token_ids = _token_ids(token, phoneme_id_map)
+            ids.extend(token_ids)
+            prosody_out.extend([to_dict(prosody)] * len(token_ids))
+            id_tokens.extend([token] * len(token_ids))
+        ids.extend(eos_ids)
+        prosody_out.extend([None] * len(eos_ids))
+        id_tokens.extend([eos_token] * len(eos_ids))
+        return EncodedPhonemes(ids, prosody_out, id_tokens)
+
+    if japanese:
+        kept = []
+        for token, prosody in pairs:
+            if token in _JA_SENTENCE_END_TOKENS:
+                eos_token = token
+            else:
+                kept.append((token, prosody))
+        pairs = kept
+    elif pairs and pairs[-1][0] == "$":
+        pairs = pairs[:-1]
+
+    raw_ids: list[int] = []
+    raw_prosody: list[dict | None] = []
+    raw_tokens: list[str] = []
+    for token, prosody in pairs:
+        token_ids = _token_ids(token, phoneme_id_map)
+        raw_ids.extend(token_ids)
+        raw_prosody.extend([to_dict(prosody)] * len(token_ids))
+        raw_tokens.extend([token] * len(token_ids))
+
+    # PiperEncoder carries the "prosody" list through the layout and puts None
+    # where it adds BOS / PAD / EOS: pass the index of each raw ID instead, to
+    # know where every output ID came from.
+    ids, sources = PiperEncoder(phoneme_id_map)._post_process(
+        raw_ids, list(range(len(raw_ids))), eos_token
+    )
+    # PiperEncoder falls back to "$" for an EOS that is not a key of the map
+    # ("?!" and the other compound markers, as in piper_train.preprocess).
+    eos_name = eos_token if eos_token in phoneme_id_map else "$"
+    prosody_out = []
+    id_tokens = []
+    for i, source in enumerate(sources):
+        if source is not None:
+            prosody_out.append(raw_prosody[source])
+            id_tokens.append(raw_tokens[source])
+            continue
+        prosody_out.append(None)
+        if i == 0 and bos_ids:
+            id_tokens.append("^")
+        elif i == len(sources) - 1:
+            id_tokens.append(eos_name)
+        else:
+            id_tokens.append("_")
+    return EncodedPhonemes(ids, prosody_out, id_tokens)
+
+
+def phonemizer_language(language: str, language_id_map: dict[str, int] | None) -> str:
+    """The language code to build the G2P with.
+
+    For multilingual models a Japanese text goes through the multilingual G2P
+    of all the model's languages, as in ``piper_train.preprocess``, so that
+    Latin-script words in it are read in their own language. Other languages
+    keep their own G2P: promoting them would let ``UnicodeLanguageDetector``
+    send Latin-script text to English.
+    """
+    if (
+        language_id_map
+        and "-" not in language
+        and len(language_id_map) > 1
+        and language == "ja"
+    ):
+        return "-".join(sorted(language_id_map.keys()))
+    return language
+
+
+def encode_text(
+    text: str,
+    phoneme_id_map: dict[str, list[int]],
+    phonemizer,
+    *,
+    language: str = "ja",
+    language_id_map: dict[str, int] | None = None,
+    phoneme_type: str | None = None,
+) -> EncodedPhonemes:
+    """Run ``phonemizer`` on ``text`` and encode it with :func:`encode_phonemes`."""
+    tokens, prosody_list = phonemizer.phonemize_with_prosody(text)
+    return encode_phonemes(
+        tokens,
+        prosody_list,
+        phoneme_id_map,
+        openjtalk=_uses_openjtalk_layout(phoneme_type, language, language_id_map),
+        japanese=language == "ja",
+    )
+
+
 def text_to_phoneme_ids_and_prosody(
     text: str,
     phoneme_id_map: dict[str, list[int]],
     language: str = "ja",
     language_id_map: dict[str, int] | None = None,
+    phoneme_type: str | None = None,
 ) -> tuple[list[int], list[dict | None]]:
     """Convert text to phoneme IDs and prosody features.
+
+    The IDs are in the layout the model was trained on (see
+    :func:`encode_phonemes`): ``BOS ... EOS``, with a PAD between the IDs
+    except for openjtalk models.
 
     Args:
         text: Input text
@@ -615,10 +951,12 @@ def text_to_phoneme_ids_and_prosody(
         language: Language code dispatched via piper_plus_g2p.get_phonemizer().
             Supported: ja/en/zh/ko/es/pt (BR)/pt-PT (EU)/fr/sv. Multi-language
             inputs (e.g. "ja-en-zh-es-fr-pt") auto-promote to MultilingualPhonemizer.
-        language_id_map: Language-to-ID mapping from config. When provided
-            and the model supports multiple languages, a single language
-            code (e.g. "ja") is auto-promoted to a multilingual phonemizer
-            so that intersperse padding is applied correctly.
+        language_id_map: Language-to-ID mapping from config. When the model
+            has more than one language, Japanese text goes through the
+            multilingual phonemizer (see :func:`phonemizer_language`).
+        phoneme_type: ``phoneme_type`` of config.json. ``"openjtalk"`` selects
+            the layout without PAD. When ``None``, a Japanese model with at
+            most one language is taken for an openjtalk model.
 
     Returns:
         tuple of (phoneme_ids, prosody_features)
@@ -627,77 +965,15 @@ def text_to_phoneme_ids_and_prosody(
     """
     from piper_plus_g2p import get_phonemizer  # noqa: PLC0415
 
-    # For multilingual models with JA input, auto-promote to multilingual
-    # phonemizer so that intersperse padding is applied correctly.
-    # JA is the only language whose post_process_ids() is a no-op (BOS/EOS
-    # are added inline during phonemization), so only JA needs promotion.
-    # Other languages (EN/ZH/ES/FR/PT) already get correct padding from
-    # their base-class post_process_ids().  Promoting them would cause
-    # UnicodeLanguageDetector to misroute Latin-script text to English.
-    effective_language = language
-    if (
-        language_id_map
-        and "-" not in language
-        and len(language_id_map) > 1
-        and language == "ja"
-    ):
-        effective_language = "-".join(sorted(language_id_map.keys()))
-        _LOGGER.debug(
-            "Auto-promoting language '%s' to multilingual '%s'",
-            language,
-            effective_language,
-        )
-
-    phonemizer = get_phonemizer(effective_language)
-    phonemes, prosody_info_list = phonemizer.phonemize_with_prosody(text)
-
-    from piper_plus_g2p.encode.encoder import PiperEncoder  # noqa: PLC0415
-
-    encoder = PiperEncoder(phoneme_id_map)
-
-    # JA-only models (no language_id_map or single language) do NOT get
-    # BOS/EOS/padding from PiperEncoder -- the JA phonemizer already
-    # includes these inline. Only multilingual / non-JA paths use the encoder.
-    if language == "ja" and (not language_id_map or len(language_id_map) <= 1):
-        # JA-only: convert tokens to IDs directly (no encoder wrapping)
-        phoneme_ids: list[int] = []
-        prosody_features: list[dict | None] = []
-        from piper_plus_g2p.encode.pua import map_token  # noqa: PLC0415
-
-        for phoneme, prosody_info in zip(phonemes, prosody_info_list, strict=True):
-            mapped = map_token(phoneme)
-            for ch in mapped:
-                if ch in phoneme_id_map:
-                    ids = phoneme_id_map[ch]
-                    phoneme_ids.extend(ids)
-                    for _ in ids:
-                        if prosody_info is not None:
-                            prosody_features.append(
-                                {
-                                    "a1": prosody_info.a1,
-                                    "a2": prosody_info.a2,
-                                    "a3": prosody_info.a3,
-                                }
-                            )
-                        else:
-                            prosody_features.append(None)
-                else:
-                    _LOGGER.warning("Unknown phoneme: %s", ch)
-        return phoneme_ids, prosody_features
-
-    # All other languages / multilingual: use PiperEncoder for BOS/EOS/padding
-    result_ids, result_prosody = encoder.encode_with_prosody(
-        phonemes, prosody_info_list
+    encoded = encode_text(
+        text,
+        phoneme_id_map,
+        get_phonemizer(phonemizer_language(language, language_id_map)),
+        language=language,
+        language_id_map=language_id_map,
+        phoneme_type=phoneme_type,
     )
-    # Convert ProsodyInfo objects to dicts for JSON compatibility
-    prosody_features_out: list[dict | None] = []
-    for p in result_prosody:
-        if p is not None:
-            prosody_features_out.append({"a1": p.a1, "a2": p.a2, "a3": p.a3})
-        else:
-            prosody_features_out.append(None)
-
-    return result_ids, prosody_features_out
+    return encoded.phoneme_ids, encoded.prosody_features
 
 
 def resolve_speaker_id(
@@ -1070,6 +1346,7 @@ def main():
             phoneme_id_map,
             language=args.language,
             language_id_map=language_id_map,
+            phoneme_type=config.get("phoneme_type"),
         )
         _LOGGER.info(
             "Converted text to %d phoneme IDs: %s",
@@ -1122,33 +1399,21 @@ def main():
         # [a1, a2, a3] rows checked above; Strategy A padding inserts None.
         prosody_features_data = prosody_rows[i]
 
-        # Save original length before padding for Strategy B
-        original_len = len(phoneme_ids)
-
-        # --- Strategy A: Silence Padding for short inputs ---
-        (
+        # Strategy A (padding) + Strategy B (scales) for short inputs.
+        plan = prepare_short_text_input(
             phoneme_ids,
             prosody_features_data,
-            was_padded,
-            front_pad,
-            back_pad,
-        ) = _pad_phoneme_ids(phoneme_ids, prosody_features_data)
-
-        # --- Strategy B: Dynamic Scales Adjustment for short inputs ---
-        # Use original_len (pre-padding) so the ratio is based on the actual
-        # input length, not the padded length (which is always MIN_PHONEME_IDS).
-        adj_noise, adj_length, adj_noise_w = _adjust_scales_for_short_input(
-            phoneme_ids,
-            args.noise_scale,
-            args.noise_scale_w,
-            args.length_scale,
-            original_len=original_len,
+            noise_scale=args.noise_scale,
+            length_scale=args.length_scale,
+            noise_scale_w=args.noise_scale_w,
         )
+        phoneme_ids = plan.phoneme_ids
+        prosody_features_data = plan.prosody_features
 
         text = np.expand_dims(np.array(phoneme_ids, dtype=np.int64), 0)
         text_lengths = np.array([text.shape[1]], dtype=np.int64)
         scales = np.array(
-            [adj_noise, adj_length, adj_noise_w],
+            [plan.noise_scale, plan.length_scale, plan.noise_scale_w],
             dtype=np.float32,
         )
 
@@ -1214,31 +1479,15 @@ def main():
         durations = outputs[1] if len(outputs) > 1 else None
         audio = audio_float_to_int16(audio.squeeze())
 
-        # --- Strategy A: Post-trim silence introduced by padding ---
-        # Prefer the durations-based precise trim when the model exposes
-        # ``durations`` (cross-runtime contract — issue #356). Falls back to
-        # the legacy RMS-based trim for older exports without durations.
-        if was_padded:
-            if durations is not None:
-                durations_1d = np.asarray(durations).reshape(-1)
-                audio = _trim_padding_by_durations(
-                    audio,
-                    durations_1d,
-                    front_pad,
-                    back_pad,
-                    args.hop_size,
-                )
-            else:
-                audio = _trim_silence(audio, sample_rate=args.sample_rate)
-        elif durations is not None:
-            # Tier 1 workaround for Issue #499: VITS expands attention with
-            # ceil(w) but exposes raw w as durations, so the EOS frame(s)
-            # carry decoder leakage that sounds like the final syllable was
-            # repeated. The Strategy A branch above already handles this for
-            # short-text padding; this branch applies the same EOS-region
-            # drop to long-text outputs.
-            durations_1d = np.asarray(durations).reshape(-1)
-            audio = _trim_eos_region(audio, durations_1d, args.hop_size)
+        # Strategy A post-trim (durations-based when the model exposes
+        # ``durations``, issue #356) or the EOS-region trim (issue #499).
+        audio = trim_short_text_output(
+            audio,
+            durations,
+            plan,
+            hop_size=args.hop_size,
+            sample_rate=args.sample_rate,
+        )
 
         end_time = time.perf_counter()
 

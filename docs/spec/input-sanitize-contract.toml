@@ -11,9 +11,13 @@
 # only, `validate_input` had no caller, and no other runtime stripped
 # anything. A NUL inside "hola" split the word in two for es / fr / pt.
 #
-# Status per runtime: `enforced` only. The consumer tests exist and read the
-# fixture, and every entry point calls the stripping function; the gate
-# checks both. A new runtime gets a [[runtime]] table and a [coverage] row
+# Status per runtime: `enforced` only. The consumer tests exist, declare a
+# test and name the fixture as a path literal in code, and every entry point
+# calls the stripping function; the gate checks both, in code only (a call or
+# a file name left in a comment, a docstring or a message does not count).
+# An entry point with more than one call pins the number with `count` (default
+# 1): the gate fails when the code has fewer calls (one was removed) and when
+# it has more (pin the new call so removing it later fails). Issue #1060. A new runtime gets a [[runtime]] table and a [coverage] row
 # (the gate fails without the row).
 
 schema_version = 1
@@ -77,13 +81,13 @@ status = "enforced"
 function = "Phonemizer._strip_control_chars"
 consumer_tests = ["src/python/g2p/tests/test_input_contract.py"]
 entry_points = [
-  {file = "src/python/g2p/piper_plus_g2p/japanese.py", calls = "_sanitize_input"},
-  {file = "src/python/g2p/piper_plus_g2p/english.py", calls = "_sanitize_input"},
-  {file = "src/python/g2p/piper_plus_g2p/chinese.py", calls = "_strip_control_chars"},
-  {file = "src/python/g2p/piper_plus_g2p/korean.py", calls = "_strip_control_chars"},
-  {file = "src/python/g2p/piper_plus_g2p/spanish.py", calls = "_strip_control_chars"},
-  {file = "src/python/g2p/piper_plus_g2p/french.py", calls = "_strip_control_chars"},
-  {file = "src/python/g2p/piper_plus_g2p/portuguese.py", calls = "_strip_control_chars"},
+  {file = "src/python/g2p/piper_plus_g2p/japanese.py", calls = "_sanitize_input", count = 2},
+  {file = "src/python/g2p/piper_plus_g2p/english.py", calls = "_sanitize_input", count = 2},
+  {file = "src/python/g2p/piper_plus_g2p/chinese.py", calls = "_strip_control_chars", count = 3},
+  {file = "src/python/g2p/piper_plus_g2p/korean.py", calls = "_strip_control_chars", count = 2},
+  {file = "src/python/g2p/piper_plus_g2p/spanish.py", calls = "_strip_control_chars", count = 2},
+  {file = "src/python/g2p/piper_plus_g2p/french.py", calls = "_strip_control_chars", count = 2},
+  {file = "src/python/g2p/piper_plus_g2p/portuguese.py", calls = "_strip_control_chars", count = 2},
   {file = "src/python/g2p/piper_plus_g2p/swedish.py", calls = "_strip_control_chars"},
   {file = "src/python/g2p/piper_plus_g2p/multilingual.py", calls = "_strip_control_chars"},
 ]
@@ -97,11 +101,11 @@ consumer_tests = ["src/rust/piper-plus-g2p/tests/input_sanitize.rs"]
 entry_points = [
   {file = "src/rust/piper-plus-g2p/src/japanese.rs", calls = "strip_control_chars"},
   {file = "src/rust/piper-plus-g2p/src/english.rs", calls = "strip_control_chars"},
-  {file = "src/rust/piper-plus-g2p/src/chinese.rs", calls = "strip_control_chars"},
+  {file = "src/rust/piper-plus-g2p/src/chinese.rs", calls = "strip_control_chars", count = 2},
   {file = "src/rust/piper-plus-g2p/src/korean.rs", calls = "strip_control_chars"},
   {file = "src/rust/piper-plus-g2p/src/spanish.rs", calls = "strip_control_chars"},
   {file = "src/rust/piper-plus-g2p/src/french.rs", calls = "strip_control_chars"},
-  {file = "src/rust/piper-plus-g2p/src/portuguese.rs", calls = "strip_control_chars"},
+  {file = "src/rust/piper-plus-g2p/src/portuguese.rs", calls = "strip_control_chars", count = 2},
   {file = "src/rust/piper-plus-g2p/src/swedish.rs", calls = "strip_control_chars"},
   {file = "src/rust/piper-plus-g2p/src/multilingual.rs", calls = "strip_control_chars"},
 ]
@@ -116,11 +120,11 @@ entry_points = [
   # PiperVoice.phonemize and synthesize_stream_raw; synthesize and
   # synthesize_with_timing go through them. The CLI, the HTTP server and the
   # WebUI call these methods.
-  {file = "src/python_run/piper_plus/voice.py", calls = "strip_control_chars"},
+  {file = "src/python_run/piper_plus/voice.py", calls = "strip_control_chars", count = 2},
   {file = "src/python_run/piper_plus/phonemize/multilingual.py", calls = "strip_control_chars"},
   # PiperPlus.synthesize and synthesize_stream (which splits sentences before
   # its G2P strips).
-  {file = "src/python_run/piper_plus/api/api.py", calls = "strip_control_chars"},
+  {file = "src/python_run/piper_plus/api/api.py", calls = "strip_control_chars", count = 2},
 ]
 
 [[runtime]]
@@ -142,13 +146,13 @@ entry_points = [
   {file = "src/go/phonemize/korean.go", calls = "StripControlChars"},
   {file = "src/go/phonemize/spanish.go", calls = "StripControlChars"},
   {file = "src/go/phonemize/french.go", calls = "StripControlChars"},
-  {file = "src/go/phonemize/portuguese.go", calls = "StripControlChars"},
+  {file = "src/go/phonemize/portuguese.go", calls = "StripControlChars", count = 2},
   {file = "src/go/phonemize/swedish.go", calls = "StripControlChars"},
   {file = "src/go/phonemize/dict.go", calls = "StripControlChars"},
-  {file = "src/go/phonemize/multilingual.go", calls = "StripControlChars"},
+  {file = "src/go/phonemize/multilingual.go", calls = "StripControlChars", count = 2},
   # Voice.Synthesize (before SSML detection) and prepareSynthesisRequest
   # (before the text dictionary and the short-text check).
-  {file = "src/go/piperplus/synthesize.go", calls = "StripControlChars"},
+  {file = "src/go/piperplus/synthesize.go", calls = "StripControlChars", count = 2},
   # Voice.SynthesizeStream, before sentence splitting.
   {file = "src/go/piperplus/streaming.go", calls = "StripControlChars"},
 ]
@@ -183,7 +187,7 @@ entry_points = [
   # The CLI: --text in test mode, --text with a model (before the custom
   # dictionary, the short-text check, [[ ]] and sentence splitting) and the
   # text of JSONL input.
-  {file = "src/csharp/PiperPlus.Cli/Program.cs", calls = "StripControlChars"},
+  {file = "src/csharp/PiperPlus.Cli/Program.cs", calls = "StripControlChars", count = 2},
 ]
 notes = "CliInputSanitizeTests runs the CLI process with the test model. A command-line argument cannot hold a NUL, so its --text cases put DEL where a case has a NUL; JSONL carries the NUL itself."
 
@@ -191,24 +195,24 @@ notes = "CliInputSanitizeTests runs the CLI process with the test model. A comma
 name = "cpp"
 status = "enforced"
 function = "piper::stripControlChars (src/cpp/text_sanitize.hpp)"
-consumer_tests = [
-  "src/cpp/tests/test_input_sanitize_contract.cpp",
-  "scripts/test_cpp_cli_input_sanitize.py",
-]
+consumer_tests = ["src/cpp/tests/test_input_sanitize_contract.cpp"]
+# Runs the built CLI on the fixture's cases (no test declarations of its own;
+# the gate checks that it names the fixture).
+consumer_scripts = ["scripts/test_cpp_cli_input_sanitize.py"]
 entry_points = [
   # piper::phonemizeText (before the [[ ]] notation, the language split and
   # every phonemizer) and piper::textToAudioStreaming (before sentence
   # splitting).
-  {file = "src/cpp/piper.cpp", calls = "stripControlChars"},
+  {file = "src/cpp/piper.cpp", calls = "stripControlChars", count = 2},
   # piper::phonemizeEmbeddedEnglish (the English run between Chinese text;
   # the C API piper_plus_phonemize_embedded_english calls it).
   {file = "src/cpp/chinese_phonemize.cpp", calls = "stripControlChars"},
   # piper_plus_synthesize / synth_start (and so synthesize_streaming) /
   # phonemize / g2p_phonemize, before the custom dictionary.
-  {file = "src/cpp/piper_plus_c_api.cpp", calls = "stripControlChars"},
+  {file = "src/cpp/piper_plus_c_api.cpp", calls = "stripControlChars", count = 4},
   # The CLI: every line (--text, stdin, the text of JSONL) before the custom
   # dictionary and SSML detection.
-  {file = "src/cpp/main.cpp", calls = "stripControlChars"},
+  {file = "src/cpp/main.cpp", calls = "stripControlChars", count = 2},
 ]
 notes = "Bytes that are not valid UTF-8 are kept. The C API takes C strings, which cannot hold a NUL, so its cases put DEL where a case has a NUL. scripts/test_cpp_cli_input_sanitize.py runs the built CLI (CI step 'CLI input sanitizing E2E' in _build-test-cpp.yml). Also the Swift TTS (Sources/PiperPlus), which re-exports the C API of the released xcframework and gets the stripping with its next native build; it has no Swift wrapper to strip in, so a NUL inside a Swift String still ends the C string there (the caller's concern, as with any C API caller), and the Kotlin G2P, whose AAR wraps libpiper_plus.so (it also strips in its wrapper: kotlin)."
 
@@ -226,21 +230,21 @@ entry_points = [
   # (EuropeanPortugueseG2P delegates to the Brazilian class in pt/index.js).
   # The consumer test lists the exported classes and fails for one it does
   # not know.
-  {file = "src/wasm/g2p/src/index.js", calls = "stripControlChars"},
-  {file = "src/wasm/g2p/src/en/index.js", calls = "stripControlChars"},
-  {file = "src/wasm/g2p/src/es/index.js", calls = "stripControlChars"},
-  {file = "src/wasm/g2p/src/fr/index.js", calls = "stripControlChars"},
-  {file = "src/wasm/g2p/src/ja/index.js", calls = "stripControlChars"},
-  {file = "src/wasm/g2p/src/ko/index.js", calls = "stripControlChars"},
-  {file = "src/wasm/g2p/src/pt/index.js", calls = "stripControlChars"},
-  {file = "src/wasm/g2p/src/sv/index.js", calls = "stripControlChars"},
+  {file = "src/wasm/g2p/src/index.js", calls = "stripControlChars", count = 4},
+  {file = "src/wasm/g2p/src/en/index.js", calls = "stripControlChars", count = 2},
+  {file = "src/wasm/g2p/src/es/index.js", calls = "stripControlChars", count = 2},
+  {file = "src/wasm/g2p/src/fr/index.js", calls = "stripControlChars", count = 2},
+  {file = "src/wasm/g2p/src/ja/index.js", calls = "stripControlChars", count = 2},
+  {file = "src/wasm/g2p/src/ko/index.js", calls = "stripControlChars", count = 2},
+  {file = "src/wasm/g2p/src/pt/index.js", calls = "stripControlChars", count = 2},
+  {file = "src/wasm/g2p/src/sv/index.js", calls = "stripControlChars", count = 2},
   # ChineseG2P also strips in phonemizeEmbeddedEnglish(WithProsody).
-  {file = "src/wasm/g2p/src/zh/index.js", calls = "stripControlChars"},
+  {file = "src/wasm/g2p/src/zh/index.js", calls = "stripControlChars", count = 4},
   # piper-plus: every synthesize method and findDroppedSymbols, first (before
   # SSML detection, the language detection and sentence splitting), and
   # synthesizeSsml again for each segment, since the SSML parser decodes
   # character references such as &#0;.
-  {file = "src/wasm/openjtalk-web/src/index.js", calls = "stripControlChars"},
+  {file = "src/wasm/openjtalk-web/src/index.js", calls = "stripControlChars", count = 7},
 ]
 notes = "piper-plus does not import the function from @piper-plus/g2p: releases up to 0.4.2 do not export it, and a named import of a missing export fails module linking for the whole package. Both copies are tested against the fixture. The Rust WASM G2P (ja / zh in piper-plus) also strips, with rust-g2p."
 
