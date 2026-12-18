@@ -44,7 +44,8 @@
 # consume closing punctuation, so one codepoint set per runtime cannot
 # describe it. It is checked against every split_cases entry instead
 # (src/wasm/openjtalk-web/test/js/test-streaming-pipeline.js), and splits on
-# U+FF0E in both branches since Issue #1093. Aligning the rest of its rules
+# U+FF0E in both branches since Issue #1093, and keeps `[[ ]]` blocks whole in
+# both branches since Issue #1016. Aligning the rest of its rules
 # with this contract is Issue #1079.
 
 # ---------------------------------------------------------------------------
@@ -216,6 +217,30 @@ note = "Covers CJK fullwidth period usage. Rust/C# added it in Issue #1093."
 #   Output: ["彼は「元気です。」", "と言った。", "終わり。"]  (3 chunks)
 strategy = "post-consume"
 
+# How `[[ phonemes ]]` inline phoneme blocks are handled (Issue #1016).
+# "atomic": a block is never split. Its phonemes may contain characters that
+#           are sentence terminators elsewhere -- the Japanese question
+#           markers `?`, `?!`, `?.`, `?~`, or an English `.` -- and a block cut
+#           in two is no longer a block in either piece, so both would be
+#           phonemized as text. See "Inline phoneme blocks" below.
+inline_phoneme_blocks = "atomic"
+
+# ---------------------------------------------------------------------------
+# Inline phoneme blocks (Issue #1016)
+# ---------------------------------------------------------------------------
+# A block runs from `[[` to the first `]` after it, when that `]` starts `]]`
+# -- the blocks the runtimes' `[[ ]]` parsers find with
+# \[\[\s*([^\]]*?)\s*\]\] (left to right, without overlapping). Inside a block
+# no character ends a sentence, and no boundary of any kind is taken there.
+# The block itself does not end a sentence: the text after it stays in the
+# same sentence until the next terminator outside a block.
+#
+# A `[[` with no such `]]` -- no `]` after it, or a first `]` that is a lone
+# `]` -- is not a block and is split like any other text.
+#
+# Every runtime follows the rule, also those that do not read the notation
+# yet (Rust, WASM), so sentence boundaries are the same everywhere.
+
 # ---------------------------------------------------------------------------
 # Full stops that do not end a sentence (Issue #831)
 # ---------------------------------------------------------------------------
@@ -342,3 +367,35 @@ expected = ["I have 3 cats．", "Next one．"]
 [[split_cases]]
 input = "果物、e.g. りんご．次です．"
 expected = ["果物、e.g. りんご．", "次です．"]
+
+# Issue #1016: a `[[ ]]` inline phoneme block is never split, even when its
+# phonemes hold a terminator (`?`, `?!`, an English `.`). An unclosed `[[`, or
+# one whose first `]` is a lone `]`, is plain text.
+
+[[split_cases]]
+input = "こんにちは。[[ k a ? ]] です。"
+expected = ["こんにちは。", "[[ k a ? ]] です。"]
+
+[[split_cases]]
+input = "[[ k a ?]] です。"
+expected = ["[[ k a ?]] です。"]
+
+[[split_cases]]
+input = "[[ k a ? ]]。次です。"
+expected = ["[[ k a ? ]]。", "次です。"]
+
+[[split_cases]]
+input = "[[ o ?! ]]"
+expected = ["[[ o ?! ]]"]
+
+[[split_cases]]
+input = "A. [[ t . a ]] b. c"
+expected = ["A.", "[[ t . a ]] b.", "c"]
+
+[[split_cases]]
+input = "Hi [[ h a. Bye."
+expected = ["Hi [[ h a.", "Bye."]
+
+[[split_cases]]
+input = "Say [[ a ] b. c ]] ok."
+expected = ["Say [[ a ] b.", "c ]] ok."]

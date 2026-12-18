@@ -39,6 +39,7 @@
 #include <cstddef>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "utf8.h"
@@ -228,6 +229,39 @@ inline bool isNonTerminatingFullStop(const std::vector<char32_t> &cps,
   return false;
 }
 
+// The [[ ]] inline phoneme blocks of cps as [start, end) codepoint indices,
+// left to right (Issue #1016). A block runs from `[[` to the first `]` after
+// it when that `]` starts `]]` -- the blocks phonemizeText's [[ ]] parser
+// finds. A `[[` whose first `]` is a lone `]`, or that has no `]` after it,
+// is text. One left-to-right scan, so input of many `[[` stays linear.
+inline std::vector<std::pair<std::size_t, std::size_t>> findInlinePhonemeBlocks(
+    const std::vector<char32_t> &cps) {
+  std::vector<std::pair<std::size_t, std::size_t>> blocks;
+  const std::size_t n = cps.size();
+  std::size_t i = 0;
+  while (i + 1 < n) {
+    if (cps[i] != U'[' || cps[i + 1] != U'[') {
+      ++i;
+      continue;
+    }
+    std::size_t close = i + 2;
+    while (close < n && cps[close] != U']') {
+      ++close;
+    }
+    if (close >= n) {
+      break;
+    }
+    if (close + 1 < n && cps[close + 1] == U']') {
+      blocks.emplace_back(i, close + 2);
+      i = close + 2;
+    } else {
+      // Every `[[` before `close` would stop at the same lone `]`.
+      i = close + 1;
+    }
+  }
+  return blocks;
+}
+
 // Split text into sentences at natural boundaries. Iterates codepoints via
 // utf8_utils so multibyte UTF-8 (CJK punctuation, etc.) is handled correctly
 // (issue #343).
@@ -261,8 +295,20 @@ inline std::vector<std::string> splitTextToSentencesIn(
 
   std::vector<std::string> chunks;
   std::size_t sentenceStart = 0;
+  const auto blocks = findInlinePhonemeBlocks(cps);
+  std::size_t nextBlock = 0;
 
   for (std::size_t i = 0; i < cpLen; ++i) {
+    // Issue #1016: nothing inside a [[ ]] block is a boundary, so a block is
+    // never cut in two. `i` lands on every block start: the steps below move
+    // one codepoint at a time or skip boundary and closing punctuation,
+    // never a `[`.
+    if (nextBlock < blocks.size() && blocks[nextBlock].first == i) {
+      i = blocks[nextBlock].second - 1;  // the for-loop's ++ lands past it
+      ++nextBlock;
+      continue;
+    }
+
     // A full stop in "3.14" or "e.g." is not a boundary at all (Issue #831):
     // no split there, and no closing punctuation is consumed after it. Only
     // the first codepoint of a run needs the check -- a full stop that follows

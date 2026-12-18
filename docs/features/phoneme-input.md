@@ -64,6 +64,13 @@ phonemes get one BOS and one EOS in the layout the model was trained on
 The EOS is the one the text ends with (a question's `?`), or `$` when the
 utterance ends with `[[ ]]`.
 
+Sentence splitting never cuts a `[[ ]]` block, even when its phonemes hold a
+terminator (`[[ k a ? ]]`, `[[ t . a ]]`): `こんにちは。[[ k a ? ]] です。` is
+the two sentences `こんにちは。` and `[[ k a ? ]] です。` in every runtime,
+Rust and WASM included (`inline_phoneme_blocks` in
+`docs/spec/text-splitter-contract.toml`, #1016). A `[[` without a closing `]]`
+is text and is split like text.
+
 The segmenting, the token rule above and the joined IDs are pinned by
 `tests/fixtures/phoneme_input/inline_cases.json`, which the C++, C#, Go and
 Python runtime tests all read, so a runtime that drifts fails its own CI.
