@@ -132,7 +132,8 @@ TEST(InlinePhonemeContract, RawCases) {
 
         const auto phonemes = piper::parseRawPhonemeLine(
             c["phonemes"].get<std::string>(),
-            multilingual ? piper::PHONEME_TYPE_MULTILINGUAL : piper::PHONEME_TYPE_OPENJTALK, &idMap);
+            multilingual ? piper::PHONEME_TYPE_MULTILINGUAL : piper::PHONEME_TYPE_OPENJTALK,
+            &idMap);
 
         // phonemeIdConfigFor() (piper.hpp, which needs onnxruntime): the
         // multilingual layout adds BOS, PAD and EOS; openjtalk adds nothing.
