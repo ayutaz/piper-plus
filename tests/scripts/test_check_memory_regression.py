@@ -96,6 +96,24 @@ def test_null_baseline_fails(gate, tmp_path):
     assert _run(gate, path, results) == 1
 
 
+@pytest.mark.parametrize("bad", [-1.0, 0, 0.0, float("nan"), True])
+def test_failed_measurement_is_missing_not_a_pass(gate, tmp_path, bad):
+    # benchmark.py's _get_peak_memory_mb() returns -1.0 when it cannot measure
+    # peak RSS. A negative value is always "smaller than baseline", so every
+    # language used to report OK (#1060).
+    path, results = _write(tmp_path, gate, observed={"ja": bad})
+    rows = {r["lang"]: r for r in gate.compare(json.loads(path.read_text()), results)}
+    assert rows["ja"]["status"] == "MISSING"
+    assert _run(gate, path, results) == 1
+
+
+def test_update_baseline_refuses_a_failed_measurement(gate, tmp_path):
+    path, results = _write(tmp_path, gate, observed={"en": -1.0})
+    before = path.read_text(encoding="utf-8")
+    assert _run(gate, path, results, "--update-baseline") == 1
+    assert path.read_text(encoding="utf-8") == before
+
+
 def test_list_shaped_result_is_read(gate, tmp_path):
     path, results = _write(tmp_path, gate)
     (results / "pt.json").write_text(json.dumps([{"peak_memory_mb": 200.0}]), encoding="utf-8")

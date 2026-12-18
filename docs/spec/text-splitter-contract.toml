@@ -247,8 +247,12 @@ reading = "that is"
 # Consumers (Issue #831)
 # ---------------------------------------------------------------------------
 # Tests that check every split case below. scripts/check_text_splitter_contract.py
-# fails when one of them is missing or no longer reads split_cases from
-# tests/fixtures/text_splitter/contract.json.
+# fails when one of them is missing, declares no test, or no longer reads
+# split_cases from tests/fixtures/text_splitter/contract.json, and when the list
+# leaves out one of the six runtimes (python, rust, go, csharp, cpp, wasm).
+# The read is judged on code: the fixture path must be a string literal, so a
+# comment, docstring or message that only names the file does not count
+# (Issue #1055).
 
 [consumers]
 split_case_tests = [
