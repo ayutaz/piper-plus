@@ -395,7 +395,7 @@ cat test.jsonl | uv run python -m piper_train.infer_onnx --model <model.onnx> --
 | `/release-prep` / `/prepare-release` | リリース確認 (read-mostly) と bump 適用案 |
 | `/publish-model` | 学習 ckpt → export + sanity + bench + HF upload chain |
 | `/bump-deps` | ORT/openjtalk/ruff の cross-runtime canonical sync 更新 |
-| `/skill-health` | skill / hook 自身の health check (frontmatter / script 参照 / trigger 衝突) |
+| `/skill-health` | skill / hook 自身の health check (frontmatter / script 参照 / trigger 衝突 / settings.json の hook 参照)。 lint-gates.yml でも毎 PR 実行 |
 
 pre-commit / pre-push gate は `.pre-commit-config.yaml` に集約 (125 hook、 うち id に `contract` を含む gate 20、 cross-language formatter 6 言語)。 各 hook の trigger 条件と既知パターンは [.claude/README.md](.claude/README.md) を参照。
 
