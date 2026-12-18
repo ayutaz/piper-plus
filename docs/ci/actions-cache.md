@@ -101,17 +101,23 @@ C++ 59〜131 秒 (別に apt が 10〜35 秒)、C# 26〜41 秒、Go 15〜30 秒�
 変わっていないランタイムの CLI も毎回作り直していました。
 
 `./.github/actions/build-cli` (composite) は、ビルド済みの CLI を
-`$RUNNER_TEMP/piper-cli/<runtime>` に置きます。key は次の 3 つから作ります。
+`$RUNNER_TEMP/piper-cli/<runtime>` に置きます。key は次のものから作ります。
 
+- OS、ディストリビューション (`ImageOS`、例: `ubuntu24`)、CPU アーキテクチャ。
+  `ImageOS` は OS の版が変わるときだけ変わり、週ごとのイメージ更新 (`ImageVersion`) では変わりません
 - ツールチェーンの版 (`rustc -vV`、`go version`、`dotnet --version`、gcc と cmake と ORT の版)
-- ビルドが読むファイルすべての `hashFiles` (Rust は `src/python/g2p/.../pua.json` も
-  `include_str!` で読む)
-- composite 自身
+- コンパイラやビルドツールが読む環境変数 (`RUSTFLAGS`、`CARGO_*`、`CFLAGS`、`GOFLAGS`、
+  `CGO_*`、`DOTNET_*` など)。呼ぶ側がこれを変えると、別の entry になります
+- ビルドが読むファイルすべての `hashFiles` (lock ファイルを含む。Rust は
+  `src/python/g2p/.../pua.json` も `include_str!` で読む)
+- composite 自身 (ビルドのフラグはここに書く)
 
 key が完全に一致したときだけ復元し、`restore-keys` は付けません (別のソースのバイナリを
 渡さないため)。外れたときはビルドし、dev では保存します。保存の決まりはほかの
 キャッシュと同じです。C# は全 RID の ONNX Runtime を出力に含める (約 170 MB) ので、
-runner の RID 以外の `runtimes/` を消してから保存します。
+runner の RID 以外の `runtimes/` と、実行に要らない `*.pdb` を消してから保存します。
+1 entry の大きさは、Rust 約 95 MB (ORT を静的にリンク、macOS での実測)、C# 約 40 MB、
+C++ 約 2 MB、Go 約 12 MB です (いずれも圧縮前)。
 
 reusable workflow (`workflow_call`) と artifact にはしませんでした。reusable workflow の
 job と artifact は呼んだ側の run に属します。3 本はそれぞれ別の run なので、ビルドは

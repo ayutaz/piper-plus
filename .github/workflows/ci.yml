@@ -166,6 +166,9 @@ jobs:
               - 'tests/fixtures/phoneme_timing/**'
               - 'tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl'
               - 'tests/fixtures/preprocess/legacy_paths_golden.json'
+              # Read by test_openjtalk_runtime_ids (the openjtalk text path
+              # against the Python runtime's IDs and prosody).
+              - 'tests/fixtures/g2p/ja_openjtalk_runtime_ids.json'
               - 'tests/fixtures/cli/phoneme_silence_args.json'
               # [[ ]] notation / --raw-phonemes rules read by
               # test_inline_phoneme_contract (#1087).

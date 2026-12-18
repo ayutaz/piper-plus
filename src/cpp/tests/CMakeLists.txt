@@ -110,6 +110,12 @@ if(TARGET piper_common)
     # piper.hpp PhonemeType enum. Calls phonemizeText(), so it links the full
     # library; no model is needed.
     list(APPEND TEST_SOURCES test_phoneme_type_contract.cpp)
+    # The openjtalk text path against the Python runtime's IDs and prosody
+    # (tests/fixtures/g2p/ja_openjtalk_runtime_ids.json). Calls phonemizeText()
+    # with the post9 dictionary the build extracts; no model is needed.
+    if(DEFINED OPENJTALK_DIC_DIR)
+        list(APPEND TEST_SOURCES test_openjtalk_runtime_ids.cpp)
+    endif()
     # Issue #1073: warmupModel() against the in-tree model -- counts the ORT
     # Run() calls it completes and checks PIPER_PLUS_DISABLE_WARMUP.
     list(APPEND TEST_SOURCES test_warmup.cpp)
@@ -422,6 +428,7 @@ foreach(test_source ${TEST_SOURCES})
     if(${test_name} STREQUAL "test_speaker_embedding_inference" OR
         ${test_name} STREQUAL "test_phonemize_config" OR
         ${test_name} STREQUAL "test_phoneme_type_contract" OR
+        ${test_name} STREQUAL "test_openjtalk_runtime_ids" OR
         ${test_name} STREQUAL "test_warmup" OR
         ${test_name} STREQUAL "test_phoneme_timing_text_path" OR
         ${test_name} STREQUAL "test_synthesize_append_scope" OR
@@ -523,6 +530,16 @@ foreach(test_source ${TEST_SOURCES})
         # 経由で download するため target が存在しない (条件分岐で skip)。
         if(TARGET onnxruntime_external)
             add_dependencies(${test_name} onnxruntime_external)
+        endif()
+
+        if(${test_name} STREQUAL "test_openjtalk_runtime_ids")
+            target_compile_definitions(${test_name} PRIVATE
+                PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+                PIPER_PLUS_OPENJTALK_POST9_DIC_DIR="${OPENJTALK_DIC_DIR}"
+            )
+            if(TARGET openjtalk_dic_download)
+                add_dependencies(${test_name} openjtalk_dic_download)
+            endif()
         endif()
     endif()
 
