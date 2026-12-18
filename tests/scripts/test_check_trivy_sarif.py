@@ -195,9 +195,9 @@ def test_message_text_fallback_when_rule_missing(gate, tmp_path, capsys):
 
 
 def test_unresolvable_severity_is_unknown_and_warns(gate, tmp_path, capsys):
-    """severity source が 1 つも無い result は UNKNOWN 扱いで block しない。"""
+    """severity source が 1 つも無い level=warning の result は UNKNOWN で block しない。"""
     rc = _run(
-        gate, _write(tmp_path, _sarif([], [{"ruleId": "CVE-?", "level": "error"}]))
+        gate, _write(tmp_path, _sarif([], [{"ruleId": "CVE-?", "level": "warning"}]))
     )
     out = capsys.readouterr().out
     assert rc == 0
@@ -206,15 +206,82 @@ def test_unresolvable_severity_is_unknown_and_warns(gate, tmp_path, capsys):
     assert "no resolvable severity" in out
 
 
+def test_unresolvable_error_level_result_fails(gate, tmp_path, capsys):
+    """Trivy は CRITICAL / HIGH を level=error に潰す (#1057)。 severity が
+    読めない level=error の result は CRITICAL を否定できないので落とす。
+    以前は UNKNOWN=1 の warning だけで exit 0 だった。"""
+    rc = _run(
+        gate, _write(tmp_path, _sarif([], [{"ruleId": "CVE-?", "level": "error"}]))
+    )
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert "UNKNOWN=1" in captured.out
+    assert "level=error" in captured.err
+
+
+def test_unresolvable_error_level_fails_even_with_allow_unreadable(gate, tmp_path):
+    """--allow-unreadable はファイルが読めない場合だけの逃げ道。"""
+    path = _write(tmp_path, _sarif([], [{"ruleId": "CVE-?", "level": "error"}]))
+    assert _run(gate, path, "--allow-unreadable") == 2
+
+
+def test_spaced_severity_line_in_message_is_read(gate, tmp_path, capsys):
+    """#1057 の再現: rule の tags に severity が無く message が
+    ``Severity : CRITICAL`` (コロンの前に空白) の result は UNKNOWN=1、
+    exit 0 で素通りしていた。"""
+    payload = {
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "Trivy",
+                        "rules": [
+                            {"id": "CVE-1", "properties": {"tags": ["vulnerability"]}}
+                        ],
+                    }
+                },
+                "results": [
+                    {
+                        "ruleId": "CVE-1",
+                        "level": "error",
+                        "message": {"text": "Package: x\nSeverity : CRITICAL\n"},
+                    }
+                ],
+            }
+        ]
+    }
+    rc = _run(gate, _write(tmp_path, payload))
+    assert rc == 1
+    assert "CRITICAL=1" in capsys.readouterr().out
+
+
 # --- 空 / 壊れた入力 ---------------------------------------------------------
 
 
-def test_empty_runs_passes(gate, tmp_path, capsys):
-    rc = _run(gate, _write(tmp_path, {"version": "2.1.0", "runs": []}))
-    out = capsys.readouterr().out
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"runs": []},
+        {"version": "2.1.0", "runs": []},
+        {"runs": {}},
+        {"runs": [1, "x"]},
+    ],
+    ids=["no-runs-key", "empty-runs", "empty-runs-with-version", "runs-not-list", "no-object-run"],
+)
+def test_sarif_without_a_run_exits_2(gate, tmp_path, capsys, payload):
+    """#1057 の再現: ``{}`` と ``{"runs":[]}`` は exit 0 だった。 Trivy は
+    1 回の scan で必ず run を 1 件書くので、 run が無い = 形式が変わった
+    か scan が壊れた。 findings 0 件とは区別する。"""
+    rc = _run(gate, _write(tmp_path, payload))
+    assert rc == 2
+    assert "no Trivy run" in capsys.readouterr().err
+
+
+def test_sarif_without_a_run_with_allow_unreadable_exits_0(gate, tmp_path, capsys):
+    rc = _run(gate, _write(tmp_path, {"runs": []}), "--allow-unreadable")
     assert rc == 0
-    assert "total results=0" in out
-    assert "No findings at or above CRITICAL" in out
+    assert "::warning::" in capsys.readouterr().out
 
 
 def test_run_without_results_passes(gate, tmp_path, capsys):
@@ -256,7 +323,7 @@ def test_rule_index_object_join_detects_critical(gate, tmp_path, capsys):
 def test_out_of_range_rule_index_is_unknown_not_indexerror(gate, tmp_path, capsys):
     """範囲外 index で IndexError を投げず UNKNOWN に落ちること。"""
     rules = [_rule("CVE-2026-1111", "HIGH")]
-    result = {"ruleIndex": 7, "level": "error", "message": {"text": "no severity here"}}
+    result = {"ruleIndex": 7, "level": "warning", "message": {"text": "no severity here"}}
     rc = _run(gate, _write(tmp_path, _sarif(rules, [result])))
     assert rc == 0
     assert "UNKNOWN" in capsys.readouterr().out

@@ -166,14 +166,12 @@ jobs:
         os: [ubuntu-24.04, windows-latest, macos-latest]
         # `requires-python = ">=3.11"` をリポジトリ内 6 pyproject.toml
         # (root / src/python / src/python/g2p / src/python_run / src/python_stub /
-        #  src/rust/piper-python) で宣言済みで、
-        # `Programming Language :: Python :: 3.{11,12,13}` も classifiers に
-        # 列挙済み (src/python_run/pyproject.toml / src/python/g2p/pyproject.toml)。
-        # 既に g2p-python-ci.yml は 3.11/3.12/3.13 を回している。
-        # 一方で本 workflow は 3.11 のみだったため、 3.12/3.13 で起きる
-        # 退行 (typing / std lib 変更 / deprecation) が PyPI release 直前まで
-        # 見えなかった。 全サポート系列を回す (Ubuntu は pull request でも、
-        # macOS / Windows は dev の push で。 下の exclude を参照)。
+        #  src/rust/piper-python) で宣言済みで、 src/python_run/pyproject.toml の
+        # classifiers は `Programming Language :: Python :: 3.{11,12,13,14}` を
+        # 列挙している。 本 workflow はそのサポート系列 3.11〜3.14 を全部回す
+        # (Ubuntu は pull request でも、 macOS / Windows は dev の push で。
+        # 下の exclude を参照)。 版ごとの退行 (typing / std lib 変更 /
+        # deprecation) を PyPI release の前に見つけるため。
         python-version: ["3.11", "3.12", "3.13", "3.14"]
         # A pull request runs macOS and Windows on 3.13 only (the version CI
         # sets up elsewhere, e.g. ci.yml) and Ubuntu on the oldest, 3.13 and the
@@ -475,10 +473,10 @@ jobs:
         # HTTP サーバー (FastAPI) のテストに必要な依存。バージョン制約は src/python_run/setup.py の [http] extras で一元管理。
         pip install fastapi 'uvicorn[standard]' httpx
         pip install pytest-asyncio  # NEW: 既存の test_http_* tests で asyncio_mode=auto を使う
-        # Wave 4: 一過性 flake (network / ONNX load timing / nltk download race) を
-        # 1 回 retry で吸収。 src/python_run/pyproject.toml [test] extras と同期。
-        # 永続的な flake は @pytest.mark.flaky で個別 quarantine、 本 install は
-        # CI 全体の safety net 。 docs/spec/test-flake-retry-contract.toml (Phase-1)。
+        # 一過性の失敗 (network / socket bind) だけを 1 回 retry する。 retry は
+        # 各 pytest の `--only-rerun` で例外の種類に絞り、 assert の失敗は retry
+        # しない。 src/python_run/pyproject.toml [test] extras と同期。
+        # docs/spec/test-flake-retry-contract.toml (phase-2)。
         pip install 'pytest-rerunfailures>=14.0'
         python -c "import nltk; nltk.download('averaged_perceptron_tagger_eng', quiet=True); nltk.download('cmudict', quiet=True)"
       env:
@@ -509,8 +507,9 @@ jobs:
     - name: Run runtime phonemization tests
       run: |
         cd src/python_run
-        # Wave 4: --reruns 1 で network / nltk-download / pyopenjtalk warmup race を retry。
-        pytest tests/test_japanese_phonemization.py tests/test_multilingual_integration.py -v --tb=short --override-ini="addopts=" --reruns 1 --reruns-delay 1
+        # network (nltk download) の一過性の失敗だけを retry する。 pattern は
+        # docs/spec/test-flake-retry-contract.toml の [python].only_rerun と同じ。
+        pytest tests/test_japanese_phonemization.py tests/test_multilingual_integration.py -v --tb=short --override-ini="addopts=" --reruns 1 --reruns-delay 1 --only-rerun 'Connection\w*Error|TimeoutError|ReadTimeout|ConnectTimeout|URLError|RemoteDisconnected|IncompleteRead|Address already in use|Only one usage of each socket address'
       env:
         PYTHONUTF8: '1'
 
@@ -521,8 +520,9 @@ jobs:
     # pre-commit / CI で検出する。
       run: |
         cd src/python_run
-        # Wave 4: --reruns 1 で HTTP server bind race / ONNX warmup / threading-related flake を retry。
-        pytest tests/test_config_fallback.py tests/test_english_phonemization.py tests/test_runtime.py tests/test_util_impl.py tests/test_cli_models.py tests/test_cli_language.py tests/test_model_notice.py tests/test_training_manager.py tests/test_training_integration.py tests/test_phoneme_timing.py tests/test_phoneme_timing_parity.py tests/test_voice_timing.py tests/test_http_timing.py tests/test_http_server_root.py tests/test_http_ssml_guard.py tests/test_ssml_parser_runtime.py tests/test_voice_streaming.py tests/test_sentence_silence_default.py tests/test_text_splitter.py tests/test_text_splitter_contract.py tests/test_voice_g2p_parallel.py tests/test_short_text_mitigation.py tests/test_zh_en_loanword_runtime.py tests/test_webui.py tests/test_audio_result.py tests/test_model_resolver.py tests/test_public_zero_shot_base_resolution.py tests/test_piper_plus_api.py tests/test_piper_plus_engine.py tests/test_download_resilience.py tests/test_french_phonemization.py tests/test_json_input_cli.py tests/test_pt_dialect_parity.py tests/test_swedish_lid_runtime.py tests/test_voice_speaker_embedding.py tests/test_zero_shot_parity_fixture.py tests/test_g2p_golden_parity.py tests/test_swedish_phonemization.py tests/test_cjk_punctuation_contract.py tests/test_input_sanitize_contract.py tests/test_phonemes_to_ids_layout.py tests/test_inline_phonemes.py -v --tb=short --override-ini="addopts=" --reruns 1 --reruns-delay 1
+        # network と HTTP server の port bind の一過性の失敗だけを retry する。
+        # pattern は docs/spec/test-flake-retry-contract.toml の [python].only_rerun と同じ。
+        pytest tests/test_config_fallback.py tests/test_english_phonemization.py tests/test_runtime.py tests/test_util_impl.py tests/test_cli_models.py tests/test_cli_language.py tests/test_model_notice.py tests/test_training_manager.py tests/test_training_integration.py tests/test_phoneme_timing.py tests/test_phoneme_timing_parity.py tests/test_voice_timing.py tests/test_http_timing.py tests/test_http_server_root.py tests/test_http_ssml_guard.py tests/test_ssml_parser_runtime.py tests/test_voice_streaming.py tests/test_sentence_silence_default.py tests/test_text_splitter.py tests/test_text_splitter_contract.py tests/test_voice_g2p_parallel.py tests/test_short_text_mitigation.py tests/test_zh_en_loanword_runtime.py tests/test_webui.py tests/test_audio_result.py tests/test_model_resolver.py tests/test_public_zero_shot_base_resolution.py tests/test_piper_plus_api.py tests/test_piper_plus_engine.py tests/test_download_resilience.py tests/test_french_phonemization.py tests/test_json_input_cli.py tests/test_pt_dialect_parity.py tests/test_swedish_lid_runtime.py tests/test_voice_speaker_embedding.py tests/test_zero_shot_parity_fixture.py tests/test_g2p_golden_parity.py tests/test_swedish_phonemization.py tests/test_cjk_punctuation_contract.py tests/test_input_sanitize_contract.py tests/test_phonemes_to_ids_layout.py tests/test_inline_phonemes.py -v --tb=short --override-ini="addopts=" --reruns 1 --reruns-delay 1 --only-rerun 'Connection\w*Error|TimeoutError|ReadTimeout|ConnectTimeout|URLError|RemoteDisconnected|IncompleteRead|Address already in use|Only one usage of each socket address'
       env:
         PYTHONUTF8: '1'
 
@@ -548,9 +548,10 @@ jobs:
     - name: Run G2P package tests (multilingual phonemizers, ssml, snapshots, zh-en loanword)
       run: |
         cd src/python/g2p
-        # Wave 4: --reruns 1 で g2p-en/g2pk2 lazy load の最初の attempt が cold cache で
-        # fail する flake を retry (2 回目は cache 効くため安定)。
-        pytest tests/ -v --tb=short --override-ini="addopts=" --reruns 1 --reruns-delay 1
+        # g2p-en / g2pk2 の辞書の download など、 network の一過性の失敗だけを
+        # retry する。 pattern は docs/spec/test-flake-retry-contract.toml の
+        # [python].only_rerun と同じ。
+        pytest tests/ -v --tb=short --override-ini="addopts=" --reruns 1 --reruns-delay 1 --only-rerun 'Connection\w*Error|TimeoutError|ReadTimeout|ConnectTimeout|URLError|RemoteDisconnected|IncompleteRead|Address already in use|Only one usage of each socket address'
       env:
         PYTHONUTF8: '1'
 

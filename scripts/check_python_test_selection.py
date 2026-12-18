@@ -11,6 +11,11 @@ This script reads the ``-m`` expressions of the Unix steps that run
 ``pytest tests/`` from ``src/python``, groups compatible expressions, asks
 pytest itself to collect each group (``--collect-only``), and fails if their
 union is not the full collection.
+Each group keeps the step's exclusion options (``-k``, ``--deselect``,
+``--ignore``, ``--ignore-glob``) so the collection matches what CI runs.
+Jobs and steps whose ``if:`` is a literal false (``false``, ``"false"``,
+``${{ false }}``) never run and are not counted; the step for
+``runner.os == 'Windows'`` runs a subset and is not counted either.
 ``src/python/tests/conftest.py`` makes the full collection fail for a test
 with no ``unit`` / ``integration`` / ``benchmark`` marker, which this script
 reports as a failure too.
@@ -31,9 +36,9 @@ import yaml
 
 
 try:
-    from scripts.pytest_workflow import exclusion_args, pytest_argv
+    from scripts.pytest_workflow import exclusion_args, never_runs, pytest_argv
 except ModuleNotFoundError:  # Executed directly as ``python scripts/check_*.py``.
-    from pytest_workflow import exclusion_args, pytest_argv
+    from pytest_workflow import exclusion_args, never_runs, pytest_argv
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "python-tests.yml"
@@ -44,10 +49,14 @@ def extract_invocations(workflow: dict) -> list[tuple[str, tuple[str, ...]]]:
     """Return marker expressions and exclusion args of real pytest steps."""
     invocations: list[tuple[str, tuple[str, ...]]] = []
     for job in workflow.get("jobs", {}).values():
+        if never_runs(job.get("if")):
+            continue
         job_continue = job.get("continue-on-error") not in (None, False, "false")
         for step in job.get("steps", []):
             run = step.get("run") or ""
             if "cd src/python\n" not in run:
+                continue
+            if never_runs(step.get("if")):
                 continue
             if "runner.os == 'Windows'" in str(step.get("if", "")):
                 continue

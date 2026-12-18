@@ -1,0 +1,7 @@
+# Actions allowed to use more than one version across .github/workflows and
+# .github/actions, for check_action_pins.py (#1225). One `owner/repo` per line
+# (sub-path actions such as actions/cache/restore count as actions/cache).
+#
+# Empty on purpose: every action uses a single version today. Add an entry
+# only for a migration in progress, with a comment saying why and which
+# issue removes it again. The gate reports entries that no longer mix.

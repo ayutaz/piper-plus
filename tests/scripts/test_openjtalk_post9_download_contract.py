@@ -26,14 +26,15 @@ def _c_string_macro(source: str, name: str) -> str:
             line = lines[index]
             macro += "\n" + line
         return "".join(
-            ast.literal_eval(token)
-            for token in re.findall(r'"(?:\\.|[^"\\])*"', macro)
+            ast.literal_eval(token) for token in re.findall(r'"(?:\\.|[^"\\])*"', macro)
         )
     raise AssertionError(f"missing C string macro: {name}")
 
 
 def test_cpp_downloader_is_versioned_and_staged() -> None:
-    source = (ROOT / "src/cpp/openjtalk_dictionary_manager.c").read_text(encoding="utf-8")
+    source = (ROOT / "src/cpp/openjtalk_dictionary_manager.c").read_text(
+        encoding="utf-8"
+    )
     assert _c_string_macro(source, "DICTIONARY_URL") == URL
     assert f'DICTIONARY_SHA256 "{SHA}"' in source
     assert 'DICTIONARY_DIR "pyopenjtalk_plus-0.4.1.post9"' in source
@@ -93,7 +94,9 @@ def test_npm_dict_loader_defaults_to_the_post9_sdist() -> None:
     source = (ROOT / "src/wasm/g2p/src/dict-loader.js").read_text(encoding="utf-8")
     assert f'"{URL}"' in source
     assert f'DICT_SHA256 = "{SHA}"' in source
-    assert 'TAR_ROOT_DIR = "pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary"' in source
+    assert (
+        'TAR_ROOT_DIR = "pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary"' in source
+    )
     assert R9Y9_URL not in source
 
 
@@ -118,16 +121,25 @@ def test_cpp_ctest_loads_the_post9_dictionary_cmake_extracts() -> None:
     check. The step now copies the dictionary cmake extracted from the pinned
     post9 sdist (URL_HASH below), so there is no second URL to drift.
     """
-    workflow = (ROOT / ".github/workflows/_build-test-cpp.yml").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github/workflows/_build-test-cpp.yml").read_text(
+        encoding="utf-8"
+    )
     assert "cp -R build/share/open_jtalk/dic/. build/naist-jdic/" in workflow
     assert "PIPER_PLUS_EXPECT_POST9_DICTIONARY=1" in workflow
-    for legacy in ("open_jtalk_dic_utf_8", "sourceforge.net/projects/open-jtalk", R9Y9_URL):
+    for legacy in (
+        "open_jtalk_dic_utf_8",
+        "sourceforge.net/projects/open-jtalk",
+        R9Y9_URL,
+    ):
         assert legacy not in workflow, legacy
 
     cmake = (ROOT / "cmake/ExternalDeps.cmake").read_text(encoding="utf-8")
     assert f'set(PYOPENJTALK_PLUS_URL "{URL}")' in cmake
     assert cmake.count(f"URL_HASH SHA256={SHA}") == 2
-    assert 'set(OPENJTALK_DIC_DIR "${CMAKE_CURRENT_BINARY_DIR}/share/open_jtalk/dic")' in cmake
+    assert (
+        'set(OPENJTALK_DIC_DIR "${CMAKE_CURRENT_BINARY_DIR}/share/open_jtalk/dic")'
+        in cmake
+    )
     assert "<SOURCE_DIR>/pyopenjtalk/dictionary ${OPENJTALK_DIC_DIR}" in cmake
 
 
@@ -174,7 +186,9 @@ def test_wasm_legacy_dictionary_is_generated_not_tracked() -> None:
     ignore = (ROOT / "src/wasm/openjtalk-web/.gitignore").read_text(encoding="utf-8")
     for line in ("assets/dict/", "assets/dict.tar.gz", "assets/assets.json"):
         assert line in ignore.splitlines(), line
-    wrapper = (ROOT / "src/wasm/openjtalk-web/prepare-assets.sh").read_text(encoding="utf-8")
+    wrapper = (ROOT / "src/wasm/openjtalk-web/prepare-assets.sh").read_text(
+        encoding="utf-8"
+    )
     assert 'exec bash "$SCRIPT_DIR/prepare-dictionary.sh"' in wrapper
 
 
@@ -206,3 +220,25 @@ def test_r9y9_dictionary_downloads_do_not_come_back() -> None:
         "r9y9 OpenJTalk dictionary download outside the #1075 history: "
         f"{offenders}; use the pinned pyopenjtalk-plus post9 sdist"
     )
+
+
+def _kotlin_str_const(source: str, name: str) -> str:
+    match = re.search(rf'const val {name}\s*=\s*((?:"[^"]*"\s*\+?\s*)+)', source)
+    assert match, f"missing Kotlin const val: {name}"
+    return "".join(re.findall(r'"([^"]*)"', match.group(1)))
+
+
+def test_kotlin_downloader_defaults_to_the_post9_sdist() -> None:
+    """The Maven AAR's no-argument download used a 404 HF tar (#1083)."""
+    source = (
+        ROOT
+        / "android/piper-plus-g2p/src/main/java/com/piperplus/g2p/DictionaryDownloader.kt"
+    ).read_text(encoding="utf-8")
+    assert _kotlin_str_const(source, "POST9_URL") == URL
+    assert _kotlin_str_const(source, "POST9_SHA256") == SHA
+    assert (
+        _kotlin_str_const(source, "POST9_DICT_PREFIX")
+        == "pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary/"
+    )
+    assert _kotlin_str_const(source, "POST9_DIR_NAME") == "pyopenjtalk_plus-0.4.1.post9"
+    assert R9Y9_URL not in source

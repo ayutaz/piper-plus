@@ -13,9 +13,23 @@ it by requiring that every `src/python_run/tests/test_*.py` is named by at
 least one workflow under `.github/workflows/`.
 
 Only an executable pytest invocation counts.  Comments, ``echo`` examples,
-``--ignore``/``--deselect``/``-k`` values, and ``continue-on-error`` jobs do
-not.  A test path is resolved relative to the workflow step's
-``src/python_run`` working directory or must use the repo-root path.
+option values, ``continue-on-error`` jobs/steps, and jobs/steps whose ``if:``
+is a literal false (``false``, ``"false"``, ``${{ false }}``) do not.  A test
+path is resolved relative to the workflow step's ``src/python_run`` working
+directory or must use the repo-root path.
+
+A named file still does not count when the same command removes it:
+
+* ``--ignore`` (the file or a directory above it) and ``--ignore-glob``
+  (``fnmatch`` against the working-directory relative path, its directories
+  and the file name);
+* ``--deselect`` with a file path and no ``::`` (one test with ``::`` leaves
+  the rest of the file running);
+* ``-k``, evaluated with pytest's own expression parser where an identifier
+  matches when it is a case-insensitive substring of the file name.  A false
+  result (``-k zzz``, ``-k "not <stem>"``) drops the file; a true one
+  (``-k "not slow"``) keeps it because part of the file runs.  A malformed
+  expression, or no pytest to parse it with, drops the file.
 
 Exit codes: 0 = every file referenced, 1 = at least one file unreferenced.
 """

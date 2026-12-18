@@ -1,6 +1,7 @@
 """The exact packed distribution must pass before npm publication and on PRs."""
 
 import json
+import re
 from pathlib import Path
 
 import yaml
@@ -32,7 +33,8 @@ def test_publish_checks_exact_tarball_before_attestation_and_upload():
     )
     assert pack < verify < attest < publish
     assert steps[verify].get("continue-on-error", "false") == "false"
-    assert any(s.get("run") == "npm ci" for s in steps)
+    # The locked install, retried around ORT's postinstall download (#1102).
+    assert any(re.search(r"^\s*if npm ci; then$", s.get("run", ""), re.M) for s in steps)
 
 
 def test_distribution_verification_is_in_required_pr_job():

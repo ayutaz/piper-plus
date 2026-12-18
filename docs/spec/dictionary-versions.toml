@@ -71,9 +71,10 @@ forward_compat_policy = "strict"
 #   - Runtime auto-download of the MeCab-format dictionary (C++
 #     openjtalk_dictionary_manager.c, C# DictionaryManager.cs, Rust
 #     piper-core dictionary_manager.rs), the npm @piper-plus/g2p DictLoader
-#     default and the Pages legacy C-WASM staging (prepare-dictionary.sh)
-#     all take the eight dictionary files + COPYING from that same pinned
-#     sdist (#1075, #1224).
+#     default, the Kotlin DictionaryDownloader.download default and the
+#     Pages legacy C-WASM staging (prepare-dictionary.sh) all take the eight
+#     dictionary files + COPYING from that same pinned sdist (#1075, #1224,
+#     #1083).
 
 [japanese.pyopenjtalk_plus]
 # Canonical Python source for OpenJTalk + NAIST-JDIC bundle.
@@ -93,7 +94,7 @@ includes = [
     "NAIST-JDIC binary dictionary (pyopenjtalk/dictionary/{sys.dic,unk.dic,matrix.bin,*-id.def,char.bin,rewrite.def,COPYING})",
 ]
 license = "Modified BSD (NAIST-JDIC) + MIT (pyopenjtalk wrapper)"
-canonical_for = ["python-train", "python-runtime", "cpp", "csharp-dictionary", "rust-dictionary-download", "wasm-cpp", "wasm-g2p-npm-dictionary"]
+canonical_for = ["python-train", "python-runtime", "cpp", "csharp-dictionary", "rust-dictionary-download", "wasm-cpp", "wasm-g2p-npm-dictionary", "kotlin-dictionary-download"]
 
 [japanese.jpreprocess]
 # Rust pure-implementation of the OpenJTalk pipeline. Used by piper-core,
@@ -133,7 +134,7 @@ csharp_g2p = "DotNetG2P NuGet package (user-installed; not bundled with PiperPlu
 cpp = "cmake/ExternalDeps.cmake openjtalk_external + openjtalk_dic_download (downloads pyopenjtalk-plus 0.4.1.post9); runtime auto-download in src/cpp/openjtalk_dictionary_manager.c uses the same post9 sdist; the C++ CI ctest (.github/workflows/_build-test-cpp.yml) copies the dictionary openjtalk_dic_download extracts; the docker/cpp-inference images install it, and their fallback downloads the same post9 sdist"
 wasm_cpp = "src/wasm/openjtalk-web (Emscripten build of libopenjtalk). Pages stages assets/dict + dict.tar.gz + assets.json from the pyopenjtalk-plus 0.4.1.post9 sdist via prepare-dictionary.sh; the repository does not track these files (#1075), and running prepare-dictionary.sh creates them for local use"
 wasm_g2p_npm = "src/wasm/g2p (Japanese via an application-supplied OpenJTalk WASM module; DictLoader downloads the pyopenjtalk-plus 0.4.1.post9 sdist by default)"
-android = "android/piper-plus-g2p/ (Kotlin AAR; JNI over the C++ libpiper_plus.so built from the pyopenjtalk-plus post9 OpenJTalk source; no dictionary embedded, the app passes one via OpenJTalkDictionary.fromAssets or DictionaryDownloader (Hugging Face ayousanz/piper-plus-base open_jtalk_dic.tar, SHA-256 from a sidecar file, version not pinned in this repository))"
+android = "android/piper-plus-g2p/ (Kotlin AAR; JNI over the C++ libpiper_plus.so built from the pyopenjtalk-plus post9 OpenJTalk source; no dictionary embedded, the app passes one via OpenJTalkDictionary.fromAssets / fromPath or DictionaryDownloader.download, which downloads the pyopenjtalk-plus 0.4.1.post9 sdist (SHA-256 pinned in DictionaryDownloader.kt) into filesDir/pyopenjtalk_plus-0.4.1.post9; downloadFromHuggingFace with a caller-named repo fetches an unpinned tar + .sha256 sidecar, and with its never-published default repo/file it runs download)"
 swift = "Sources/PiperPlusG2P/ (Swift package; loads the Rust shared lib via FFI; embeds jpreprocess + naist-jdic)"
 
 # ===========================================================================

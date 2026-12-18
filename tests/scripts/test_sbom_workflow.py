@@ -32,10 +32,19 @@ def _steps(workflow: dict):
             yield name, step
 
 
+# The syft download retries (#1102): an attempt that fails runs the next one,
+# and the last attempt has no continue-on-error, so a lasting outage still
+# fails the job. tests/scripts/test_network_retry_policy.py checks the chain.
+SYFT_RETRY_ATTEMPTS = {"Fetch syft (attempt 1)", "Fetch syft (attempt 2)"}
+
+
 def test_no_continue_on_error(workflow):
     for name, job in workflow["jobs"].items():
         assert "continue-on-error" not in job, name
     for name, step in _steps(workflow):
+        if step.get("name") in SYFT_RETRY_ATTEMPTS:
+            assert str(step.get("uses", "")).startswith("anchore/sbom-action/download-syft@")
+            continue
         assert "continue-on-error" not in step, (name, step.get("name"))
 
 
@@ -65,7 +74,14 @@ def test_every_generator_checks_its_output_is_not_empty(workflow):
 def test_one_failed_generator_does_not_hide_the_others(workflow):
     """The generators share one job, so each step must run after a failure."""
     for step in workflow["jobs"]["generate"]["steps"][1:]:
-        assert step.get("if") == "${{ !cancelled() }}", step.get("name") or step.get("uses")
+        condition = step.get("if")
+        if step.get("name") != "Fetch syft (attempt 1)" and str(
+            step.get("name", "")
+        ).startswith(("Fetch syft", "Wait before")):
+            # A retry runs only after the previous attempt failed.
+            assert str(condition).startswith("${{ !cancelled() && steps.syft"), step["name"]
+            continue
+        assert condition == "${{ !cancelled() }}", step.get("name") or step.get("uses")
 
 
 def test_tools_are_pinned():

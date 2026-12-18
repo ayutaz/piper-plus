@@ -14,6 +14,12 @@
   5. 全 skill の ``description`` 間で「同じ trigger 文言」 が複数 skill に重複
      していないか (uniqueness 検査)
   6. ``.claude/hooks/*.sh`` 各 shell スクリプトが実行可能 (+x)、 shebang あり
+  7. ``.claude/settings.json`` が読め、 そこから参照する hook script が実在し、
+     実行可能 (+x) で shebang を持つ。 ``.claude/hooks/*.sh`` (``test-*.sh`` の
+     試験用ハーネスを除く) はすべて settings.json に登録されている。
+     ``guard-bash.sh`` (``gh pr create`` などを止める guard) は ``Bash`` に
+     当たる ``PreToolUse`` hook として登録されている (#1060: 改名や登録漏れで
+     guard が黙って無効になっても、 以前は exit 0 だった)
 
 Exit codes:
     0  -- 全 skill / hook 健全
@@ -27,8 +33,10 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
+import shlex
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -41,6 +49,13 @@ force_utf8_output()
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILLS_DIR = REPO_ROOT / ".claude/skills"
 HOOKS_DIR = REPO_ROOT / ".claude/hooks"
+SETTINGS_REL = ".claude/settings.json"
+HOOKS_REL = ".claude/hooks"
+PROJECT_DIR_RE = re.compile(r"\$(?:CLAUDE_PROJECT_DIR\b|\{CLAUDE_PROJECT_DIR\})")
+# (event, tool name the matcher must match, script) that must stay registered.
+REQUIRED_HOOKS: tuple[tuple[str, str | None, str], ...] = (
+    ("PreToolUse", "Bash", "guard-bash.sh"),
+)
 
 FRONTMATTER_RE = re.compile(r"^---\n(.+?)\n---", re.DOTALL)
 SCRIPT_REF_RE = re.compile(
@@ -180,6 +195,91 @@ def check_hook(hook_path: Path) -> list[str]:
     return errors
 
 
+def _matcher_matches(matcher: str | None, tool: str | None) -> bool:
+    if tool is None or matcher in (None, "", "*"):
+        return True
+    try:
+        return re.fullmatch(matcher, tool) is not None
+    except re.error:
+        return matcher == tool
+
+
+def _hook_script_path(command: str, repo_root: Path) -> Path | None:
+    """Return the project script a hook command runs, or None for other commands."""
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        tokens = command.split()
+    if not tokens:
+        return None
+    first = tokens[0]
+    if PROJECT_DIR_RE.search(first):
+        rel = PROJECT_DIR_RE.sub("", first).lstrip("/")
+    elif first.startswith((".claude/", "./.claude/")):
+        rel = first.removeprefix("./")
+    else:
+        return None
+    return repo_root / rel
+
+
+def check_settings_hooks(repo_root: Path) -> list[str]:
+    """Check the hooks .claude/settings.json registers against .claude/hooks."""
+    settings_path = repo_root / SETTINGS_REL
+    try:
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [f"  [{SETTINGS_REL}] cannot read hook settings: {exc}"]
+    events = settings.get("hooks") if isinstance(settings, dict) else None
+    if not isinstance(events, dict):
+        return [f"  [{SETTINGS_REL}] has no \"hooks\" object"]
+
+    errors: list[str] = []
+    registered: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
+    for event, groups in events.items():
+        for group in groups if isinstance(groups, list) else []:
+            if not isinstance(group, dict):
+                continue
+            matcher = group.get("matcher")
+            for hook in group.get("hooks", []) or []:
+                command = hook.get("command") if isinstance(hook, dict) else None
+                if not isinstance(command, str):
+                    continue
+                script = _hook_script_path(command, repo_root)
+                if script is None:
+                    continue
+                rel = script.relative_to(repo_root).as_posix() if script.is_relative_to(repo_root) else str(script)
+                if not script.is_file():
+                    errors.append(
+                        f"  [{SETTINGS_REL}] {event} hook {rel} does not exist"
+                    )
+                    continue
+                errors.extend(
+                    e.replace(f"[{script.name}]", f"[{SETTINGS_REL} -> {rel}]", 1)
+                    for e in check_hook(script)
+                )
+                registered[script.name].append((event, matcher))
+
+    hooks_dir = repo_root / HOOKS_REL
+    if hooks_dir.is_dir():
+        for path in sorted(hooks_dir.glob("*.sh")):
+            if path.name.startswith("test-"):
+                continue  # test harness, run by pre-commit / CI, not by Claude Code
+            if path.name not in registered:
+                errors.append(
+                    f"  [{HOOKS_REL}/{path.name}] not registered in {SETTINGS_REL}"
+                )
+
+    for event, tool, name in REQUIRED_HOOKS:
+        if not any(
+            ev == event and _matcher_matches(m, tool) for ev, m in registered.get(name, [])
+        ):
+            where = f"{event} hook matching {tool}" if tool else f"{event} hook"
+            errors.append(
+                f"  [{SETTINGS_REL}] {name} must be registered as a {where}"
+            )
+    return errors
+
+
 def check_trigger_uniqueness(skills: list[Path]) -> list[str]:
     """Flag trigger phrases used in multiple skill descriptions."""
     fragments: dict[str, list[str]] = defaultdict(list)
@@ -214,6 +314,7 @@ def main() -> int:
         errors.extend(check_skill(skill))
     for hook in hooks:
         errors.extend(check_hook(hook))
+    errors.extend(check_settings_hooks(REPO_ROOT))
 
     trigger_warnings = check_trigger_uniqueness(skills)
 

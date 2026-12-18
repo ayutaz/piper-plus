@@ -26,10 +26,26 @@ download の対応を導出し、7 日未満の受け渡しを失敗にします
 - reusable workflow (`on: workflow_call`、例: `build-piper.yml`) の upload は、
   それを `uses: ./.github/workflows/...` で呼ぶ workflow の download と突き合わせます。
 - `retention-days` を省略した upload (GitHub の既定 90 日) はこの規則を満たします。
-  省略そのものは #1051 で扱います。
+  省略そのものは次の節の規則で違反になります。
 
 後段の job が読まない debug 用の artifact は、従来どおり 1 日 (`ephemeral`) を
 使えます。
+
+## retention-days は省略しない
+
+`actions/upload-artifact` の step はすべて `retention-days` を書きます
+(契約の不変条件 `no-implicit-retention`、#1051)。省略すると GitHub の既定の
+90 日になり、PR の debug 用には長すぎます。同じ gate が workflow と composite
+action (`.github/actions/**/action.yml`) の YAML を辿り、省略した step を
+file・job・step の名前で報告します。upload step が 1 件も見つからない走査
+(パスの指定違いなど) も失敗にします。
+
+gate を入れた時点で省略していた step は、契約の
+`[[missing_retention_allowlist]]` に期限 (2027-01-31) 付きで載せています。
+step を直すときは `retention-days` にカテゴリの値を書き、同じ PR で該当する
+entry を消してください。entry だけが残ると gate が落ちます。期限を過ぎた
+entry も、`mode` に関係なく gate を落とします。新しい entry は足さないで、
+step に値を書いてください。
 
 ## 期限切れで再実行が失敗したとき
 

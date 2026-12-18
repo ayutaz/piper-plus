@@ -229,6 +229,7 @@ NON_CACHING = frozenset(
         "actions/upload-pages-artifact",
         # Syft is kept in the runner tool cache, not the Actions cache.
         "anchore/sbom-action",
+        "anchore/sbom-action/download-syft",
         # v4 installs the SDK into the runner; it has no cache input.
         "android-actions/setup-android",
         "benchmark-action/github-action-benchmark",
