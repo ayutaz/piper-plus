@@ -525,13 +525,14 @@ repos:
         pass_filenames: false
 
       # M2 T-005: docs/spec/model-sha256-manifest.toml の構造健全性 gate。
-      # 6 model entry の存在 + placeholder sentinel + forward-compat schema。
+      # model entry の存在 + placeholder sentinel + forward-compat schema、
+      # mirror URL の revision 固定、voice catalog の全ファイルの pin (#1083)。
       # 実 SHA256 突合は publish パイプライン (verify_model_checksums.py) 側。
       - id: model-sha256-manifest
         name: model-sha256-manifest.toml structural gate
         entry: uv run --no-sync python scripts/check_model_sha256_manifest.py
         language: system
-        files: ^(docs/spec/model-sha256-manifest\.toml|scripts/check_model_sha256_manifest\.py|scripts/verify_model_checksums\.py)$
+        files: ^(docs/spec/model-sha256-manifest\.toml|scripts/check_model_sha256_manifest\.py|scripts/verify_model_checksums\.py|test/model_resolution_vectors\.json)$
         pass_filenames: false
 
       # M2 T-006: docs/spec/artifact-retention-contract.toml gate。
