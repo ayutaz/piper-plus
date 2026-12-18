@@ -50,9 +50,9 @@ transcription should be segmented against the model's own vocabulary.
 
 | Runtime | `[[ ]]` in text | Where |
 |---------|-----------------|-------|
-| C++ | Yes | CLI text input (`--raw-phonemes` reads the same tokens) |
-| C# | Yes | CLI `--text` and `--streaming` sentences (`--raw-phonemes` reads the same tokens) |
-| Go | Yes (#1087) | `Voice.Synthesize`, so the CLI and `serve` read it too |
+| C++ | Yes | CLI text input (`--raw-phonemes` reads the same tokens, see [below](#raw-phoneme-input---raw-phonemes)) |
+| C# | Yes | CLI `--text` and `--streaming` sentences (`--raw-phonemes` reads the same tokens, see [below](#raw-phoneme-input---raw-phonemes)) |
+| Go | Yes (#1087) | `Voice.Synthesize`, so the CLI and `serve` read it too (the CLI has no `--raw-phonemes`) |
 | Python runtime | Yes (#1087) | `PiperVoice.phonemize`, so `synthesize`, `synthesize_stream_raw`, the CLI and the HTTP server read it too |
 | Rust | No | Text is phonemized as is; use [`PiperEncoder::encode_ipa`](#rust-ipa-directly-to-model-ids) for IPA |
 | WASM / npm | No | Text is phonemized as is |
@@ -67,6 +67,26 @@ utterance ends with `[[ ]]`.
 The segmenting, the token rule above and the joined IDs are pinned by
 `tests/fixtures/phoneme_input/inline_cases.json`, which the C++, C#, Go and
 Python runtime tests all read, so a runtime that drifts fails its own CI.
+
+### Raw phoneme input (`--raw-phonemes`)
+
+The C++ and C# CLIs read each stdin line of `--raw-phonemes` as one
+utterance, the same as a line that is only `[[ line ]]`: the tokens above,
+framed in the layout the model was trained on (#1015, #1088).
+
+| Model `phoneme_type` | Input line | Phoneme IDs |
+|---|---|---|
+| `openjtalk` | `o i` | `^ o i $` (BOS, IDs, EOS, no PAD) |
+| `openjtalk` | `^ o i $` | `^ o i $` (a BOS or EOS you write is not added again) |
+| `openjtalk` | `k a ?` / `o ?!` | `^ k a ?` / `^ o ?!` (a line that ends with `$`, `?`, `?!`, `?.` or `?~` keeps it as the EOS) |
+| `multilingual` / `bilingual` | `t pau ɛ` | `^ _ t _ _ ɛ _ $` (BOS, PAD, each ID followed by PAD except a PAD, `$`) |
+
+Write only the phonemes; the CLI adds the BOS, EOS and PAD. Before #1015 the
+C# CLI passed the token IDs with no BOS, EOS or PAD, and the C++ CLI added no
+BOS or EOS for an `openjtalk` model. These IDs are pinned by `raw_cases` in
+the same fixture, read by the C++ and C# tests. The Go and Python CLIs have no
+`--raw-phonemes`; Go's `phonemize.ParseRawPhonemes` only splits a line into
+tokens and assigns no IDs.
 
 ### Examples
 

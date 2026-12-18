@@ -16,7 +16,8 @@ namespace PiperPlus.Cli.Tests;
 /// <see cref="InlinePhonemeParser"/>, the token IDs of
 /// <see cref="RawPhonemeParser"/>, and the utterance IDs of
 /// <see cref="InlinePhonemeAssembler"/> with stub G2Ps shaped like the
-/// Japanese (OpenJTalk) and multilingual phonemizers.
+/// Japanese (OpenJTalk) and multilingual phonemizers, and the IDs of one
+/// <c>--raw-phonemes</c> line (Issues #1015, #1088).
 /// </para>
 /// </summary>
 public sealed class InlinePhonemeContractTests
@@ -30,6 +31,8 @@ public sealed class InlinePhonemeContractTests
     public static TheoryData<string> TokenCaseNames() => Names("token_cases");
 
     public static TheoryData<string> AssemblyCaseNames() => Names("assembly_cases");
+
+    public static TheoryData<string> RawCaseNames() => Names("raw_cases");
 
     [Theory]
     [MemberData(nameof(ParseCaseNames))]
@@ -63,21 +66,59 @@ public sealed class InlinePhonemeContractTests
     {
         JsonElement c = Case("assembly_cases", name);
         string layout = c.GetProperty("layout").GetString()!;
-        Dictionary<string, int[]> map = Map(
-            Root.GetProperty("layouts").GetProperty(layout).GetProperty("map").GetString()!);
-        Dictionary<string, (List<string> Tokens, string Eos)> textPhonemes = TextPhonemes(layout);
-        IPhonemizer phonemizer = layout switch
-        {
-            "openjtalk" => new OpenJTalkShapedPhonemizer(textPhonemes),
-            "multilingual" => new MultilingualShapedPhonemizer(textPhonemes),
-            _ => throw new InvalidOperationException("unknown layout " + layout),
-        };
+        Dictionary<string, int[]> map = LayoutMap(layout);
+        IPhonemizer phonemizer = Phonemizer(layout);
 
         (long[] ids, _) = InlinePhonemeAssembler.EncodeText(
             c.GetProperty("input").GetString()!, phonemizer, map);
 
         Assert.Equal(Ids(c.GetProperty("ids")), ids);
     }
+
+    /// <summary>
+    /// The IDs the CLI synthesizes for one <c>--raw-phonemes</c> line: framed
+    /// in the model's layout, not the bare token IDs (Issue #1015).
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(RawCaseNames))]
+    public void RawLine_MatchesFixture(string name)
+    {
+        JsonElement c = Case("raw_cases", name);
+        string layout = c.GetProperty("layout").GetString()!;
+        Dictionary<string, int[]> map = LayoutMap(layout);
+
+        Assert.Equal(
+            Ids(c.GetProperty("ids")),
+            InlinePhonemeAssembler.EncodeRawLine(
+                c.GetProperty("phonemes").GetString()!, map, trainingLayout: layout == "multilingual"));
+    }
+
+    /// <summary>
+    /// A <c>--raw-phonemes</c> line reads like an input that is only
+    /// <c>[[ line ]]</c> (the fixture's <c>rules.raw</c>).
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(RawCaseNames))]
+    public void RawLine_IsTheSameAsBracketsAlone(string name)
+    {
+        JsonElement c = Case("raw_cases", name);
+        string layout = c.GetProperty("layout").GetString()!;
+
+        (long[] ids, _) = InlinePhonemeAssembler.EncodeText(
+            "[[ " + c.GetProperty("phonemes").GetString() + " ]]", Phonemizer(layout), LayoutMap(layout));
+
+        Assert.Equal(Ids(c.GetProperty("ids")), ids);
+    }
+
+    private static Dictionary<string, int[]> LayoutMap(string layout) => Map(
+        Root.GetProperty("layouts").GetProperty(layout).GetProperty("map").GetString()!);
+
+    private static IPhonemizer Phonemizer(string layout) => layout switch
+    {
+        "openjtalk" => new OpenJTalkShapedPhonemizer(TextPhonemes(layout)),
+        "multilingual" => new MultilingualShapedPhonemizer(TextPhonemes(layout)),
+        _ => throw new InvalidOperationException("unknown layout " + layout),
+    };
 
     private static TheoryData<string> Names(string section)
     {

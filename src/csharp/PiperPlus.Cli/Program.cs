@@ -205,7 +205,7 @@ internal static partial class Program
 
         // --raw-phonemes
         var rawPhonemesOption = new Option<bool>("--raw-phonemes")
-        { Description = "Treat input as phonemes (not text)" };
+        { Description = "Read stdin lines as phonemes; BOS/EOS/PAD added as for text" };
 
         // --streaming
         var streamingOption = new Option<bool>("--streaming")
@@ -793,8 +793,22 @@ internal static partial class Program
 
                         if (rawPhonemes)
                         {
-                            Console.Error.WriteLine(
-                                $"[test-mode] raw-phonemes line {lineNum}: {line.Trim()}");
+                            // The IDs inference would get (Issue #1015). Without a
+                            // config there is no phoneme map: echo the line.
+                            if (config?.PhonemeIdMap is { } rawIdMap)
+                            {
+                                long[] rawIds = InlinePhonemeAssembler.EncodeRawLine(
+                                    line.Trim(), rawIdMap, UsesTrainingLayout(config));
+                                Console.Error.WriteLine(
+                                    $"[test-mode] raw-phonemes line {lineNum}: phoneme_ids({rawIds.Length}): " +
+                                    $"[{string.Join(", ", rawIds)}]");
+                            }
+                            else
+                            {
+                                Console.Error.WriteLine(
+                                    $"[test-mode] raw-phonemes line {lineNum}: {line.Trim()}");
+                            }
+
                             continue;
                         }
 
@@ -1191,9 +1205,11 @@ internal static partial class Program
                                 continue;
                             }
 
-                            // Parse space-separated phonemes via RawPhonemeParser
-                            // (handles PUA resolution for multi-char tokens like "a:", "N_m")
-                            long[] phonemeIdsLong = RawPhonemeParser.Parse(line.Trim(), config.PhonemeIdMap);
+                            // One line is one utterance: the tokens (PUA resolution for
+                            // "a:", "N_m", ...) framed in the model's layout, BOS/EOS and
+                            // for multilingual the PAD, like [[ line ]] (Issue #1015).
+                            long[] phonemeIdsLong = InlinePhonemeAssembler.EncodeRawLine(
+                                line.Trim(), config.PhonemeIdMap, UsesTrainingLayout(config));
 
                             if (phonemeIdsLong.Length == 0)
                             {

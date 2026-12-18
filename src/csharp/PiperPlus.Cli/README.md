@@ -56,7 +56,7 @@ piper-plus --model tsukuyomi \
 | `--sentence_silence` | Silence after each sentence (default: `0.2` s) |
 | `--phoneme_silence` | Insert silence around specific phonemes (`"<phoneme> <seconds>"`) |
 | `--custom-dict` | Comma-separated custom dictionary files (JSON v1.0/v2.0 + TSV) |
-| `--raw-phonemes` | Treat stdin as space-separated phonemes |
+| `--raw-phonemes` | Treat each stdin line as space-separated phonemes; BOS/EOS (and PAD for multilingual models) are added as for text |
 | `--reference-audio` | Reference WAV for voice cloning |
 | `--speaker-encoder-model` | Speaker encoder ONNX (required with `--reference-audio`) |
 | `--speaker-embedding` | Pre-computed speaker embedding (raw float32) |

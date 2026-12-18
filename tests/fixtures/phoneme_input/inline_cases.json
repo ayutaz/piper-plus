@@ -1,10 +1,11 @@
 {
   "schema_version": 1,
-  "description": "[[ phonemes ]] inline phoneme notation and --raw-phonemes token rules shared by the runtimes (Issue #1087). Canonical behaviour: C# InlinePhonemeParser, RawPhonemeParser and InlinePhonemeAssembler (Issues #1011, #1014). Spec: docs/features/phoneme-input.md.",
+  "description": "[[ phonemes ]] inline phoneme notation and --raw-phonemes rules shared by the runtimes (Issues #1087, #1088). Canonical behaviour: C# InlinePhonemeParser, RawPhonemeParser and InlinePhonemeAssembler (Issues #1011, #1014, #1015). Spec: docs/features/phoneme-input.md.",
   "rules": {
     "parse": "Regex \\[\\[\\s*([^\\]]*?)\\s*\\]\\]. Text segments keep their text as is (spaces included); phoneme segments hold the trimmed inner text, also when empty. Input without a match is one text segment; empty input has no segments.",
     "tokens": "Split the phoneme text on spaces. Per token: (1) a key of phoneme_id_map is used as is; (2) 'pau' is '_'; (3) a token of pua.json becomes its PUA character when phoneme_id_map has it; (4) a single codepoint missing from the map is skipped with a warning; (5) any other token is split into codepoints, each looked up, and a missing one is skipped with a warning.",
-    "assembly": "One utterance per input. Text segments are phonemized as usual (a whitespace-only text segment contributes nothing); phoneme segments add their token IDs with no prosody. The joined phonemes are framed once in the model's layout: openjtalk = BOS, ids..., EOS with no PAD; multilingual = BOS, PAD, (id, PAD)..., EOS where an id that is PAD gets no extra PAD. The EOS is the one the last text segment ends with when the utterance ends with text, otherwise '$'. A text segment's question EOS in the middle is dropped. In the openjtalk layout a phoneme segment that ends with an EOS id ('$', '?', or the '?!' '?.' '?~' PUA symbols) ends the utterance with it and gets no extra '$'. An EOS id that ends a phoneme segment followed by text is dropped, and a BOS id that starts a phoneme segment is not repeated."
+    "assembly": "One utterance per input. Text segments are phonemized as usual (a whitespace-only text segment contributes nothing); phoneme segments add their token IDs with no prosody. The joined phonemes are framed once in the model's layout: openjtalk = BOS, ids..., EOS with no PAD; multilingual = BOS, PAD, (id, PAD)..., EOS where an id that is PAD gets no extra PAD. The EOS is the one the last text segment ends with when the utterance ends with text, otherwise '$'. A text segment's question EOS in the middle is dropped. In the openjtalk layout a phoneme segment that ends with an EOS id ('$', '?', or the '?!' '?.' '?~' PUA symbols) ends the utterance with it and gets no extra '$'. An EOS id that ends a phoneme segment followed by text is dropped, and a BOS id that starts a phoneme segment is not repeated.",
+    "raw": "One --raw-phonemes line is one utterance, read like an input that is only '[[ line ]]' (assembly): the tokens of the line, framed in the model's layout. openjtalk = BOS, ids..., EOS with no PAD, where a line that starts with '^' gets no extra BOS and a line that ends with an EOS id ('$', '?', or the '?!' '?.' '?~' PUA symbols) gets no extra '$'. multilingual = BOS, PAD, (id, PAD)..., '$' where an id that is PAD gets no extra PAD. The cases do not cover a '^' or '$' written in a multilingual line, or a line with no known token."
   },
   "phoneme_id_maps": {
     "ja": {
@@ -803,6 +804,156 @@
         1,
         0,
         32,
+        0,
+        2
+      ]
+    }
+  ],
+  "raw_cases": [
+    {
+      "name": "openjtalk_plain",
+      "layout": "openjtalk",
+      "phonemes": "o i",
+      "ids": [
+        1,
+        11,
+        8,
+        2
+      ]
+    },
+    {
+      "name": "openjtalk_user_bos_and_eos_are_not_doubled",
+      "layout": "openjtalk",
+      "phonemes": "^ o i $",
+      "ids": [
+        1,
+        11,
+        8,
+        2
+      ]
+    },
+    {
+      "name": "openjtalk_pua_and_pau",
+      "layout": "openjtalk",
+      "phonemes": "ky o pau a:",
+      "ids": [
+        1,
+        22,
+        11,
+        0,
+        20,
+        2
+      ]
+    },
+    {
+      "name": "openjtalk_question_eos",
+      "layout": "openjtalk",
+      "phonemes": "k a ?",
+      "ids": [
+        1,
+        12,
+        7,
+        3
+      ]
+    },
+    {
+      "name": "openjtalk_question_marker_is_the_eos",
+      "layout": "openjtalk",
+      "phonemes": "o ?!",
+      "ids": [
+        1,
+        11,
+        24
+      ]
+    },
+    {
+      "name": "openjtalk_unknown_token_is_skipped",
+      "layout": "openjtalk",
+      "phonemes": "x a",
+      "ids": [
+        1,
+        7,
+        2
+      ]
+    },
+    {
+      "name": "openjtalk_extra_spaces",
+      "layout": "openjtalk",
+      "phonemes": "  o   i  ",
+      "ids": [
+        1,
+        11,
+        8,
+        2
+      ]
+    },
+    {
+      "name": "multilingual_plain",
+      "layout": "multilingual",
+      "phonemes": "t ɛ s t",
+      "ids": [
+        1,
+        0,
+        14,
+        0,
+        16,
+        0,
+        15,
+        0,
+        14,
+        0,
+        2
+      ]
+    },
+    {
+      "name": "multilingual_pause_gets_no_extra_pad",
+      "layout": "multilingual",
+      "phonemes": "t pau ɛ",
+      "ids": [
+        1,
+        0,
+        14,
+        0,
+        0,
+        16,
+        0,
+        2
+      ]
+    },
+    {
+      "name": "multilingual_split_token_is_padded",
+      "layout": "multilingual",
+      "phonemes": "iː",
+      "ids": [
+        1,
+        0,
+        11,
+        0,
+        17,
+        0,
+        2
+      ]
+    },
+    {
+      "name": "multilingual_pua_token",
+      "layout": "multilingual",
+      "phonemes": "aɪ",
+      "ids": [
+        1,
+        0,
+        32,
+        0,
+        2
+      ]
+    },
+    {
+      "name": "multilingual_unknown_token_is_skipped",
+      "layout": "multilingual",
+      "phonemes": "ch a",
+      "ids": [
+        1,
+        0,
+        10,
         0,
         2
       ]
