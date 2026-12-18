@@ -8,7 +8,10 @@ builds and (on dev) saves it, so the key must cover every input of the build.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -107,7 +110,57 @@ def test_the_key_holds_the_toolchain_version(steps):
     run = _step(steps, "Compute the cache key")["run"]
     for command in ("rustc -vV", "go version", "dotnet --version", "gcc -dumpfullversion"):
         assert command in run, command
-    assert "${RUNNER_OS}-${RUNNER_ARCH}" in run
+    assert "${RUNNER_OS}-${ImageOS:-unknown}-${RUNNER_ARCH}" in run
+    # Flags a caller passes through the environment are part of the key.
+    for variable in ("RUSTFLAGS", "CARGO_", "CFLAGS", "CXXFLAGS", "GOFLAGS", "CGO_", "DOTNET_"):
+        assert variable in run, variable
+    assert 'printf \'%s\\n%s\' "$tool" "$build_env" | sha256sum' in run
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="build-cli runs on Linux runners only (bash, env, grep)"
+)
+def test_the_key_leaves_out_secrets_in_the_build_environment(steps):
+    """The build environment is printed to the log and hashed into the key, so
+    a registry token or API key a caller sets (CARGO_REGISTRY_TOKEN,
+    NUGET_API_KEY, ...) must not be part of it."""
+    run = _step(steps, "Compute the cache key")["run"]
+    line = next(x.strip() for x in run.splitlines() if x.strip().startswith("build_env=$("))
+    script = line + '\nprintf "%s\\n" "$build_env"\n'
+    env = {
+        "PATH": os.environ["PATH"],
+        "RUSTFLAGS": "-C target-cpu=x86-64-v2",
+        "CARGO_INCREMENTAL": "0",
+        "CARGO_REGISTRY_TOKEN": "cio-secret",
+        "NUGET_API_KEY": "nuget-secret",
+        "NUGET_AUTH_TOKEN": "nuget-token",
+        "DOTNET_CLI_PASSWORD": "pw",
+        "CMAKE_SECRET_VALUE": "s",
+        "CGO_CREDENTIALS": "c",
+    }
+    out = subprocess.run(
+        ["bash", "-c", script], env=env, capture_output=True, text=True, check=True
+    ).stdout
+    assert "RUSTFLAGS=-C target-cpu=x86-64-v2" in out
+    assert "CARGO_INCREMENTAL=0" in out
+    for secret in ("cio-secret", "nuget-secret", "nuget-token", "pw", "CMAKE_SECRET", "CGO_CREDENTIALS"):
+        assert secret not in out, secret
+
+
+def test_lock_files_are_inside_the_hashed_trees(steps):
+    """Dependency versions (ORT included for Rust and C#) come from the lock
+    files, so each must be covered by its runtime's key."""
+    patterns = _hash_patterns(steps)
+    for runtime, lock in (
+        ("rust", "src/rust/Cargo.lock"),
+        ("go", "src/go/go.sum"),
+        ("csharp", "src/csharp/PiperPlus.Cli/packages.lock.json"),
+        ("csharp", "src/csharp/PiperPlus.Core/packages.lock.json"),
+        ("cpp", "cmake/OnnxRuntime.cmake"),
+        ("cpp", "cmake/ExternalDeps.cmake"),
+    ):
+        assert (ROOT / lock).is_file(), lock
+        assert _covered(lock, patterns[runtime]), (runtime, lock)
 
 
 def test_restore_is_exact_and_save_is_dev_only(steps):
