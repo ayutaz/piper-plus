@@ -64,7 +64,6 @@ on:
       - CSharp deleted working directory regression
       - Docker Build and Push
       - Docker Build Validate
-      - Docker Tests
       - 'E2E Issue #426 (speaker_embedding)'
       - Extended contract gates
       - Fuzz Smoke
@@ -107,7 +106,6 @@ on:
       - Test WebAssembly
       - Training Smoke
       - Training package (piper-train wheel)
-      - Trivy Container Scan
       - WASM Build
       - Wyoming Protocol Smoke Test
     types: [completed]

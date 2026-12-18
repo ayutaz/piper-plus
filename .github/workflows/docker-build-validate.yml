@@ -13,8 +13,8 @@ name: Docker Build Validate
 #   ことで、 GitHub Actions runner の "Set up job" フェーズで action を
 #   解決させ、不在タグ (e.g. `@v4`) を merge 前に検知する。
 #   実ビルドは行わず、 cosign --help 程度の動作確認のみ。
-#   (実 image build は docker-build.yml (PR では push しない) と
-#    docker-test.yml が PR で行う;
+#   (実 image build と image の検査は docker-build.yml が PR で行う
+#    (PR では push しない);
 #    本 workflow は残り 3 image の Dockerfile も含めた hadolint との 2 段
 #    で多層防御する。)
 
@@ -42,11 +42,8 @@ jobs:
       - uses: actions/checkout@v6.1.0
 
       # 以下の uses: は docker-build.yml と必ず同期させること。
-      # 不一致が起きた場合は CI が落ちて気付ける。
-      - uses: docker/setup-qemu-action@v4.4.0
-        with:
-          # The default caches the image on every ref, PRs included (Issue #1099).
-          cache-image: false
+      # 不一致が起きた場合は CI が落ちて気付ける。 docker-build.yml は
+      # arm64 を native runner で build するので QEMU を使わない。
       - uses: docker/setup-buildx-action@v4.4.1
 
       - name: Resolve sigstore/cosign-installer
