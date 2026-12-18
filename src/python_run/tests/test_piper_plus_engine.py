@@ -335,6 +335,41 @@ class TestCreateOrtSession:
         opts = mock_cls.call_args[0][1]
         assert opts.intra_op_num_threads >= 1
 
+    # Issue #1078: the same PIPER_PLUS_INTRA_THREADS cap as
+    # piper_train.ort_utils.create_session_options / PiperVoice — Apple
+    # Silicon CPU sessions may opt in to 8, everything else stays at 4.
+    @pytest.mark.parametrize(
+        ("platform_name", "machine", "device", "requested", "expected"),
+        [
+            ("darwin", "arm64", "cpu", "8", 8),
+            ("darwin", "arm64", "cpu", "12", 8),
+            ("darwin", "arm64", "cuda", "8", 4),
+            ("linux", "x86_64", "cpu", "8", 4),
+        ],
+    )
+    @patch("piper_plus.api.engine.ort.InferenceSession")
+    def test_env_intra_threads_cap_matches_ort_utils(
+        self,
+        mock_cls,
+        tmp_path,
+        monkeypatch,
+        platform_name,
+        machine,
+        device,
+        requested,
+        expected,
+    ):
+        model = tmp_path / "model.onnx"
+        model.write_bytes(b"dummy")
+        monkeypatch.setenv("PIPER_PLUS_INTRA_THREADS", requested)
+        monkeypatch.setattr("sys.platform", platform_name)
+        monkeypatch.setattr("platform.machine", lambda: machine)
+
+        create_ort_session(str(model), device=device)
+
+        opts = mock_cls.call_args[0][1]
+        assert opts.intra_op_num_threads == expected
+
     @patch("piper_plus.api.engine.ort.InferenceSession")
     def test_memory_arena_and_pattern_enabled(self, mock_cls, tmp_path):
         model = tmp_path / "model.onnx"
