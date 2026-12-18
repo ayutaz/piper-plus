@@ -160,10 +160,20 @@ FEATURES: list[Feature] = [
         test_pattern=r"stream",
         runtimes={
             "Python runtime": ("src/python_run/piper_plus/voice.py",),
-            "Rust core": ("src/rust/piper-core/src/streaming.rs",),
+            "Rust core": (
+                "src/rust/piper-core/src/streaming.rs",
+                "src/rust/piper-core/src/voice.rs",
+            ),
             "Go runtime": ("src/go/piperplus/streaming.go",),
-            "C# Core": ("src/csharp/PiperPlus.Core/Inference/StreamingWriter.cs",),
-            "C# CLI": ("src/csharp/PiperPlus.Cli/Program.cs",),
+            "C# Core": (
+                "src/csharp/PiperPlus.Core/Inference/StreamingWriter.cs",
+                "src/csharp/PiperPlus.Core/Inference/SentenceStreamSynthesizer.cs",
+                "src/csharp/PiperPlus.Core/Inference/PiperSession.cs",
+            ),
+            "C# CLI": (
+                "src/csharp/PiperPlus.Cli/Program.cs",
+                "src/csharp/PiperPlus.Cli/TextStreaming.cs",
+            ),
             "WASM npm (TTS)": ("src/wasm/openjtalk-web/src/streaming-pipeline.js",),
             "C API": ("src/cpp/piper_plus.h", "src/cpp/piper_plus_c_api.cpp"),
         },

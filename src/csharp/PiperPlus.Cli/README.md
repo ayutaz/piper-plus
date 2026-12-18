@@ -109,7 +109,7 @@ piper-plus --model tsukuyomi --streaming \
            > stream.pcm
 ```
 
-Multi-sentence text is split via `TextSplitter.SplitSentences` and synthesized per sentence to minimize time-to-first-audio. Streaming output is raw 16-bit PCM.
+Multi-sentence text is split via `TextSplitter.SplitSentences` and synthesized one sentence at a time, each written as soon as its inference finishes; the whole input is not synthesized first, so time-to-first-audio is one sentence's inference. Streaming output is raw 16-bit PCM. Library callers get the same loop from `PiperSession.SynthesizeStreamAsync` (`IAsyncEnumerable<SentenceAudio>`) in PiperPlus.Core.
 
 ## Custom dictionaries / inline phonemes
 

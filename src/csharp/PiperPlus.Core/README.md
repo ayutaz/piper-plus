@@ -63,7 +63,7 @@ Capabilities like multi-speaker (`HasSpeakerId`), multilingual (`HasLanguageId`)
 | Namespace | Type | Purpose |
 |-----------|------|---------|
 | `PiperPlus.Core.Config` | `PiperConfig`, `VoiceCatalog`, `ModelManager`, `DictionaryManager` | Load `config.json`, resolve / download models, manage default dictionaries |
-| `PiperPlus.Core.Inference` | `PiperModel`, `PiperSession`, `SessionFactory`, `WavWriter`, `StreamingWriter`, `TimingWriter` | ONNX session lifecycle, synthesis, WAV / streaming / phoneme-timing output |
+| `PiperPlus.Core.Inference` | `PiperModel`, `PiperSession`, `SentenceStreamSynthesizer`, `SessionFactory`, `WavWriter`, `StreamingWriter`, `TimingWriter` | ONNX session lifecycle, synthesis, sentence-level streaming synthesis, WAV / streaming / phoneme-timing output |
 | `PiperPlus.Core.Inference` | `ShortTextProcessor`, `PhonemeSilenceProcessor`, `SpeakerEncoder` | Short-text quality strategies, phoneme-level silence, voice cloning helper |
 | `PiperPlus.Core.Phonemize` | `IPhonemizer`, `JapanesePhonemizer`, `EnglishPhonemizer`, `ChinesePhonemizer`, `KoreanPhonemizer`, `SpanishPhonemizer`, `PortuguesePhonemizer`, `FrenchPhonemizer`, `SwedishPhonemizer`, `MultilingualPhonemizer` | 8-language G2P pipeline + Unicode-based language detection |
 | `PiperPlus.Core.Phonemize` | `PhonemeEncoder`, `RawPhonemeParser`, `InlinePhonemeParser`, `IpaTokenizer`, `CustomDictionary`, `TextSplitter` | Phoneme encoding, `[[ phoneme ]]` notation, sentence-level streaming splitter |
@@ -79,6 +79,7 @@ Capabilities like multi-speaker (`HasSpeakerId`), multilingual (`HasLanguageId`)
 - **Custom dictionaries** — JSON v1.0/v2.0 (C++/Rust互換) and TSV formats supported via `CustomDictionary.LoadDictionaries`; default dictionaries auto-loaded by `LoadDefaults`.
 - **Inline phoneme notation** — `[[ k o N n i ch i w a ]]` segments parsed by `InlinePhonemeParser` and concatenated with proper BOS/EOS handling.
 - **Streaming sentence splitter** — `TextSplitter.SplitSentences` reproduces the Rust `text_splitter` contract (single source of truth: `docs/spec/text-splitter-contract.toml`).
+- **Streaming synthesis** — `PiperSession.SynthesizeStream` / `SynthesizeStreamAsync` (`IAsyncEnumerable<SentenceAudio>`) split the text with `TextSplitter` and yield one chunk per sentence as its inference finishes; the whole text is never synthesized first. `SentenceStreamSynthesizer` is the same loop with the inference passed as a delegate (`docs/spec/streaming-api-contract.toml`).
 - **Short-text quality strategies** — Strategy A (silence padding + post-trim), Strategy B (dynamic scales), and Strategy C (SSML `<break>` auto-injection) are implemented in `ShortTextProcessor`.
 - **ZH-EN code-switching** — Chinese text containing embedded English (acronyms / loanwords / per-letter fallback) is rerouted to Mandarin pinyin via `ChinesePhonemizer.PhonemizeEmbeddedEnglish`; the canonical dictionary `zh_en_loanword.json` is shipped as an embedded resource and kept byte-for-byte in sync with the other 9 runtime mirrors (Python + Rust ×2 / Go / WASM / C++ / Kotlin Android / Swift G2P).
 - **OpenJTalk dictionary auto-download** — `DictionaryManager` mirrors the C++ `openjtalk_dictionary_manager.c` behavior so Japanese G2P "just works" out of the box.

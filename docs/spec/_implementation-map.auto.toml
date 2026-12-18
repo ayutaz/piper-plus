@@ -460,6 +460,8 @@ paths = []
 paths = [
     "src/cpp/piper_plus.h",
     "src/cpp/piper_plus_c_api.cpp",
+    "src/csharp/PiperPlus.Core/Inference/PiperSession.cs",
+    "src/csharp/PiperPlus.Core/Inference/SentenceStreamSynthesizer.cs",
     "src/csharp/PiperPlus.Core/Inference/StreamingWriter.cs",
     "src/csharp/PiperPlus.Core/Phonemize/TextSplitter.cs",
     "src/go/piperplus/streaming.go",
@@ -1013,6 +1015,12 @@ specs = [
 [path."src/csharp/PiperPlus.Core/Inference/PiperSession.cs"]
 specs = [
     "cli-flag-contract.toml",
+    "streaming-api-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core/Inference/SentenceStreamSynthesizer.cs"]
+specs = [
+    "streaming-api-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core/Inference/SessionFactory.cs"]

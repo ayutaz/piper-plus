@@ -1,6 +1,8 @@
 //! Streaming synthesis pipeline
 //!
-//! テキストをセンテンス単位に分割し、逐次合成してAudioSinkに送出する。
+//! テキストをセンテンス単位に分割し、逐次合成する。[`SentenceStream`] が 1 文
+//! ごとに推論して 1 チャンクを返す iterator で、`PiperVoice::synthesize_stream`
+//! と `piper-cli --stream` はこれを使う (Issue #1126)。出力先は [`AudioSink`]。
 
 use std::io::{Seek, Write};
 use std::path::Path;
@@ -37,6 +39,106 @@ pub struct StreamingResult {
     /// Number of chunks synthesized
     pub chunk_count: usize,
 }
+
+// ---------------------------------------------------------------------------
+// SentenceStream
+// ---------------------------------------------------------------------------
+
+/// One sentence of a streaming synthesis, as yielded by [`SentenceStream`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SentenceChunk<T> {
+    /// 0-based index of the sentence in the stream.
+    pub index: usize,
+    /// The sentence text that was synthesized.
+    pub sentence: String,
+    /// What the synthesis step returned for this sentence (for
+    /// `PiperVoice::synthesize_stream`, a `SynthesisResult`).
+    pub result: T,
+}
+
+/// Sentence-by-sentence synthesis: an iterator that synthesizes one sentence
+/// per `next()` call and yields it as one [`SentenceChunk`] (Issue #1126).
+///
+/// Nothing is synthesized when the stream is built; each sentence runs
+/// inference only when the consumer asks for its chunk, so the first chunk is
+/// out after one inference call and the whole input is never synthesized as
+/// one utterance. Sentence boundaries come from [`split_sentences`]
+/// (`docs/spec/text-splitter-contract.toml`); an SSML `<speak>` envelope is
+/// one sentence.
+///
+/// The synthesis step is a closure, so the same loop runs over the ONNX
+/// session (`PiperVoice::synthesize_stream`) or anything else that turns one
+/// sentence into audio. After the closure returns an error, the stream yields
+/// that error and then ends: later sentences are not synthesized.
+///
+/// Dropping the stream stops synthesis at the next sentence boundary.
+pub struct SentenceStream<'a, T> {
+    sentences: std::vec::IntoIter<String>,
+    next_index: usize,
+    synthesize: Box<dyn FnMut(&str) -> Result<T, PiperError> + 'a>,
+    failed: bool,
+}
+
+impl<'a, T> SentenceStream<'a, T> {
+    /// Stream `sentences` as given, one `synthesize` call per sentence.
+    pub fn new<F>(sentences: Vec<String>, synthesize: F) -> Self
+    where
+        F: FnMut(&str) -> Result<T, PiperError> + 'a,
+    {
+        Self {
+            sentences: sentences.into_iter(),
+            next_index: 0,
+            synthesize: Box::new(synthesize),
+            failed: false,
+        }
+    }
+
+    /// Split `text` with [`split_sentences`] and stream the sentences.
+    /// Empty or whitespace-only text yields no chunk.
+    pub fn from_text<F>(text: &str, synthesize: F) -> Self
+    where
+        F: FnMut(&str) -> Result<T, PiperError> + 'a,
+    {
+        Self::new(split_sentences(text), synthesize)
+    }
+
+    /// Number of sentences not yet synthesized.
+    pub fn sentence_count(&self) -> usize {
+        if self.failed { 0 } else { self.sentences.len() }
+    }
+}
+
+impl<T> Iterator for SentenceStream<'_, T> {
+    type Item = Result<SentenceChunk<T>, PiperError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        let sentence = self.sentences.next()?;
+        let index = self.next_index;
+        self.next_index += 1;
+        match (self.synthesize)(&sentence) {
+            Ok(result) => Some(Ok(SentenceChunk {
+                index,
+                sentence,
+                result,
+            })),
+            Err(e) => {
+                self.failed = true;
+                Some(Err(e))
+            }
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        // An error ends the stream early, so only the next item is certain.
+        let n = self.sentence_count();
+        (n.min(1), Some(n))
+    }
+}
+
+impl<T> std::iter::FusedIterator for SentenceStream<'_, T> {}
 
 // ---------------------------------------------------------------------------
 // BufferSink

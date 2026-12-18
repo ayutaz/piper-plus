@@ -34,3 +34,24 @@ PiperPlus.Core.Inference.SpeakerFrontEnd.KaldiFbank = 1 -> PiperPlus.Core.Infere
 PiperPlus.Core.Inference.SpeakerFrontEnd.Mel = 0 -> PiperPlus.Core.Inference.SpeakerFrontEnd
 PiperPlus.Core.Phonemize.TextSanitizer
 static PiperPlus.Core.Phonemize.TextSanitizer.StripControlChars(string! text) -> string!
+PiperPlus.Core.Inference.PiperSession.SynthesizeStream(string! text, System.Func<string!, PiperPlus.Core.Inference.SynthesisInput!>! encodeSentence) -> System.Collections.Generic.IEnumerable<PiperPlus.Core.Inference.SentenceAudio!>!
+PiperPlus.Core.Inference.PiperSession.SynthesizeStreamAsync(string! text, System.Func<string!, PiperPlus.Core.Inference.SynthesisInput!>! encodeSentence, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<PiperPlus.Core.Inference.SentenceAudio!>!
+PiperPlus.Core.Inference.SentenceAudio
+PiperPlus.Core.Inference.SentenceStreamSynthesizer
+static PiperPlus.Core.Inference.SentenceStreamSynthesizer.Synthesize<TEncoded>(System.Collections.Generic.IReadOnlyList<string!>! sentences, System.Func<string!, TEncoded>! encode, System.Func<TEncoded, short[]!>! synthesize) -> System.Collections.Generic.IEnumerable<PiperPlus.Core.Inference.SentenceAudio!>!
+static PiperPlus.Core.Inference.SentenceStreamSynthesizer.SynthesizeAsync<TEncoded>(System.Collections.Generic.IReadOnlyList<string!>! sentences, System.Func<string!, TEncoded>! encode, System.Func<TEncoded, short[]!>! synthesize, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<PiperPlus.Core.Inference.SentenceAudio!>!
+override PiperPlus.Core.Inference.SentenceAudio.Equals(object? obj) -> bool
+override PiperPlus.Core.Inference.SentenceAudio.GetHashCode() -> int
+override PiperPlus.Core.Inference.SentenceAudio.ToString() -> string!
+PiperPlus.Core.Inference.SentenceAudio.<Clone>$() -> PiperPlus.Core.Inference.SentenceAudio!
+PiperPlus.Core.Inference.SentenceAudio.Audio.get -> short[]!
+PiperPlus.Core.Inference.SentenceAudio.Audio.init -> void
+PiperPlus.Core.Inference.SentenceAudio.Deconstruct(out int Index, out string! Text, out short[]! Audio) -> void
+PiperPlus.Core.Inference.SentenceAudio.Equals(PiperPlus.Core.Inference.SentenceAudio? other) -> bool
+PiperPlus.Core.Inference.SentenceAudio.Index.get -> int
+PiperPlus.Core.Inference.SentenceAudio.Index.init -> void
+PiperPlus.Core.Inference.SentenceAudio.SentenceAudio(int Index, string! Text, short[]! Audio) -> void
+PiperPlus.Core.Inference.SentenceAudio.Text.get -> string!
+PiperPlus.Core.Inference.SentenceAudio.Text.init -> void
+static PiperPlus.Core.Inference.SentenceAudio.operator !=(PiperPlus.Core.Inference.SentenceAudio? left, PiperPlus.Core.Inference.SentenceAudio? right) -> bool
+static PiperPlus.Core.Inference.SentenceAudio.operator ==(PiperPlus.Core.Inference.SentenceAudio? left, PiperPlus.Core.Inference.SentenceAudio? right) -> bool
