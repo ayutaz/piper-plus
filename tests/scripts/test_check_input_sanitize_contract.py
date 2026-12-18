@@ -83,6 +83,13 @@ def _contract(
     ) + coverage
 
 
+CONSUMER = (
+    'FIXTURE = "input_sanitize_cases.json"\n\n\n'
+    "def test_cases():\n"
+    "    load(FIXTURE)\n"
+)
+
+
 # /check-cross-runtime reads its runtime table from this script (Issue #1029:
 # the old ``declare -A`` block in the skill did not run on bash 3.2 or zsh).
 PATHS_SOURCE = "scripts/cross_runtime_check.py"
@@ -102,7 +109,7 @@ def _repo(
     fixture: dict | None = None,
     mirror_bytes: bytes | None = None,
     contract: str | None = None,
-    consumer: str | None = 'FIXTURE = "input_sanitize_cases.json"\n',
+    consumer: str | None = CONSUMER,
     entry: str = "def phonemize(text):\n    text = self._sanitize_input(text)\n",
     hook_files: str | None = r"^(docs/spec/input-sanitize-contract\.toml|tests/fixtures/g2p/input_sanitize_cases\.json|src/rust/g2p/tests/fixtures/input_sanitize_cases\.json|src/toy/.*|scripts/cross_runtime_check\.py)$",
     source: str | None = None,
@@ -333,3 +340,135 @@ def test_real_repository_lists_the_runtime_paths(gate):
     paths = gate.runtime_paths(REPO_ROOT)
     assert "src/python_run/piper_plus/" in paths
     assert "android/piper-plus-g2p/" in paths
+
+
+# ---- Issue #1060: prose and a removed second call must not pass -------------
+
+
+def test_consumer_naming_the_fixture_only_in_prose_is_reported(gate, tmp_path):
+    consumer = (
+        '"""Reads input_sanitize_cases.json."""\n\n'
+        "# FIXTURE = 'input_sanitize_cases.json'\n"
+        "def test_cases():\n"
+        '    assert run(), "input_sanitize_cases.json did not load"\n'
+    )
+    errors = gate.check(_repo(tmp_path, consumer=consumer))
+    assert len(errors) == 1
+    assert "src/toy/test_contract.py" in errors[0]
+
+
+def test_consumer_without_a_test_declaration_is_reported(gate, tmp_path):
+    consumer = (
+        'FIXTURE = "input_sanitize_cases.json"\n\n'
+        "# def test_cases():\n"
+        '"""def test_cases(): load(FIXTURE)"""\n'
+    )
+    errors = gate.check(_repo(tmp_path, consumer=consumer))
+    assert len(errors) == 1
+    assert "src/toy/test_contract.py" in errors[0]
+    assert "test" in errors[0]
+
+
+def test_entry_point_calling_only_in_prose_is_reported(gate, tmp_path):
+    entry = (
+        "def phonemize(text):\n"
+        '    """Calls self._sanitize_input(text) first."""\n'
+        "    # text = self._sanitize_input(text)\n"
+        '    log("skipped _sanitize_input(text)")\n'
+        "    return text\n"
+    )
+    errors = gate.check(_repo(tmp_path, entry=entry))
+    assert len(errors) == 1
+    assert "src/toy/spanish.py" in errors[0]
+
+
+TWO_CALLS = (
+    "def phonemize(text):\n"
+    "    text = self._sanitize_input(text)\n\n"
+    "def stream(text):\n"
+    "    text = self._sanitize_input(text)\n"
+)
+
+
+def _contract_with_count(count: int) -> str:
+    return _contract().replace(
+        'calls = "_sanitize_input"}', f'calls = "_sanitize_input", count = {count}}}'
+    )
+
+
+def test_entry_point_with_its_pinned_call_count_passes(gate, tmp_path):
+    root = _repo(tmp_path, contract=_contract_with_count(2), entry=TWO_CALLS)
+    assert gate.check(root) == []
+
+
+def test_entry_point_that_loses_one_of_its_calls_is_reported(gate, tmp_path):
+    # Issue #1060: voice.py calls strip_control_chars in phonemize AND in
+    # synthesize_stream_raw. Removing the second call left one call in the
+    # file, and the gate passed.
+    one_call = TWO_CALLS.replace(
+        "def stream(text):\n    text = self._sanitize_input(text)\n",
+        "def stream(text):\n    pass\n",
+    )
+    root = _repo(tmp_path, contract=_contract_with_count(2), entry=one_call)
+    errors = gate.check(root)
+    assert len(errors) == 1
+    assert "src/toy/spanish.py" in errors[0]
+    assert "2" in errors[0] and "1" in errors[0]
+
+
+def test_entry_point_with_an_unpinned_extra_call_is_reported(gate, tmp_path):
+    # A new call has to be pinned, or removing it later goes unnoticed.
+    errors = gate.check(_repo(tmp_path, entry=TWO_CALLS))
+    assert len(errors) == 1
+    assert "count" in errors[0]
+
+
+def _real_tree(tmp_path: Path) -> Path:
+    """Copy every file the repository contract names into ``tmp_path``."""
+    import shutil
+    import tomllib
+
+    contract_rel = "docs/spec/input-sanitize-contract.toml"
+    contract = tomllib.loads((REPO_ROOT / contract_rel).read_text(encoding="utf-8"))
+    rels = [contract_rel, ".pre-commit-config.yaml", PATHS_SOURCE]
+    rels += [contract["fixture"]["canonical"], *contract["fixture"]["mirrors"]]
+    for runtime in contract["runtime"]:
+        rels += runtime.get("consumer_tests", [])
+        rels += runtime.get("consumer_scripts", [])
+        rels += [e["file"] for e in runtime["entry_points"]]
+    for rel in rels:
+        dst = tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO_ROOT / rel, dst)
+    return tmp_path
+
+
+def test_real_tree_copy_passes(gate, tmp_path):
+    assert gate.check(_real_tree(tmp_path)) == []
+
+
+def test_voice_py_without_the_synthesize_stream_raw_call_is_reported(gate, tmp_path):
+    # The reproduction of Issue #1060, on the real voice.py.
+    root = _real_tree(tmp_path)
+    voice = root / "src/python_run/piper_plus/voice.py"
+    text = voice.read_text(encoding="utf-8")
+    body = text[text.index("def synthesize_stream_raw(") :]
+    call = next(
+        line for line in body.splitlines() if "strip_control_chars(" in line
+    )
+    indent = call[: len(call) - len(call.lstrip())]
+    voice.write_text(
+        text.replace(call, f"{indent}pass  # was: {call.strip()}", 1), encoding="utf-8"
+    )
+    errors = gate.check(root)
+    assert any("voice.py" in e for e in errors), errors
+
+
+def test_c_api_losing_one_of_its_four_calls_is_reported(gate, tmp_path):
+    root = _real_tree(tmp_path)
+    c_api = root / "src/cpp/piper_plus_c_api.cpp"
+    text = c_api.read_text(encoding="utf-8")
+    at = text.rindex("stripControlChars(")
+    c_api.write_text(text[:at] + "/* removed */ (" + text[at + len("stripControlChars(") :], encoding="utf-8")
+    errors = gate.check(root)
+    assert any("piper_plus_c_api.cpp" in e for e in errors), errors
