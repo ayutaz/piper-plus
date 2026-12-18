@@ -1,5 +1,6 @@
 """Regression tests for model PUA maps in synthesis and phoneme timing."""
 
+import importlib.util
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,17 @@ from piper_plus_g2p.encode.pua import FIXED_PUA_MAPPING
 # (.github/actions/docker-inference-regression) installs neither.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python_run"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
+# inference.py falls back to ``piper_plus_text_splitter``, the copy the image
+# ships; load the same file under that name so the test venv needs no piper_plus.
+_splitter_path = (
+    Path(__file__).resolve().parents[2] / "src/python_run/piper_plus/text_splitter.py"
+)
+_splitter_spec = importlib.util.spec_from_file_location(
+    "piper_plus_text_splitter", _splitter_path
+)
+_splitter = importlib.util.module_from_spec(_splitter_spec)
+sys.modules.setdefault("piper_plus_text_splitter", _splitter)
+_splitter_spec.loader.exec_module(_splitter)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import inference  # noqa: E402
