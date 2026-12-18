@@ -798,8 +798,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 77,
-      "line_end": 83,
+      "line_start": 97,
+      "line_end": 103,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -813,8 +813,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 91,
-      "line_end": 97,
+      "line_start": 111,
+      "line_end": 117,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -823,36 +823,6 @@
       "directives_detected": [],
       "env_dependencies": [],
       "hash_sha1": "cdd5d59a84aff85c53ca54828e257b0c65867761"
-    },
-    {
-      "file": "docs/features/phoneme-input.md",
-      "line_start": 126,
-      "line_end": 132,
-      "language_raw": "text",
-      "language": "unknown",
-      "category": "skip_warranted",
-      "suggested_action": "route_via_language_alias_table",
-      "placeholders_detected": [],
-      "directives_detected": [
-        "unknown_language"
-      ],
-      "env_dependencies": [],
-      "hash_sha1": "66125359952e6310ffce6eeac2640cb485928b61"
-    },
-    {
-      "file": "docs/features/phoneme-input.md",
-      "line_start": 136,
-      "line_end": 142,
-      "language_raw": "text",
-      "language": "unknown",
-      "category": "skip_warranted",
-      "suggested_action": "route_via_language_alias_table",
-      "placeholders_detected": [],
-      "directives_detected": [
-        "unknown_language"
-      ],
-      "env_dependencies": [],
-      "hash_sha1": "fae840cd312ff10e17d2d8a40c45487505711cf3"
     },
     {
       "file": "docs/features/phoneme-input.md",
@@ -867,7 +837,7 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "e167ef24fc0202a7b06a0f3d71d6164dccc9fa30"
+      "hash_sha1": "66125359952e6310ffce6eeac2640cb485928b61"
     },
     {
       "file": "docs/features/phoneme-input.md",
@@ -882,12 +852,42 @@
         "unknown_language"
       ],
       "env_dependencies": [],
+      "hash_sha1": "fae840cd312ff10e17d2d8a40c45487505711cf3"
+    },
+    {
+      "file": "docs/features/phoneme-input.md",
+      "line_start": 166,
+      "line_end": 172,
+      "language_raw": "text",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "e167ef24fc0202a7b06a0f3d71d6164dccc9fa30"
+    },
+    {
+      "file": "docs/features/phoneme-input.md",
+      "line_start": 176,
+      "line_end": 182,
+      "language_raw": "text",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
       "hash_sha1": "f72903b7f6fce15c1e17bbcf9f3793f8e5f0167c"
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 395,
-      "line_end": 398,
+      "line_start": 415,
+      "line_end": 418,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -901,8 +901,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 400,
-      "line_end": 403,
+      "line_start": 420,
+      "line_end": 423,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -914,8 +914,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 407,
-      "line_end": 409,
+      "line_start": 427,
+      "line_end": 429,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -929,8 +929,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 571,
-      "line_end": 573,
+      "line_start": 591,
+      "line_end": 593,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
