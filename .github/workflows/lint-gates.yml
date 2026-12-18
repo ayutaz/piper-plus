@@ -673,6 +673,18 @@ jobs:
         if: ${{ !cancelled() }}
         run: python scripts/check_lockfile_consistency.py
 
+      # ---------------------------------------------------------- g2p-lock-sync
+      # The G2P goldens are regenerated from src/python/g2p/uv.lock
+      # (g2p-python-ci.yml, golden job); piper-plus and piper-train run with
+      # the root uv.lock. The packages that decide the English / Chinese /
+      # Korean phonemes must be at the same versions in both, or the runtimes
+      # drift from the golden without any job noticing (#1076). The gate's
+      # own tests run in scripts-tests.yml.
+      - name: "g2p-lock-sync: G2P dependencies match in uv.lock and src/python/g2p/uv.lock"
+        id: g2p-lock-sync
+        if: ${{ !cancelled() }}
+        run: python scripts/check_g2p_lock_sync.py
+
       # ---------------------------------------------------- input-sanitize-contract
       - name: "input-sanitize-contract: unit tests for the gate"
         id: input-sanitize-contract-tests
