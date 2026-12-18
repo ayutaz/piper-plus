@@ -114,6 +114,20 @@ step = "Upload coverage to Codecov"
 kind = "harmless"
 reason = "Upload to an external service; the coverage run itself is an earlier step."
 
+[[entry]]
+workflow = "sbom.yml"
+job = "generate"
+step = "Fetch syft (attempt 1)"
+kind = "harmless"
+reason = "Download retry (#1102); a failure runs attempt 2, and attempt 3 has no continue-on-error, so a lasting outage still fails the job."
+
+[[entry]]
+workflow = "sbom.yml"
+job = "generate"
+step = "Fetch syft (attempt 2)"
+kind = "harmless"
+reason = "Download retry (#1102); a failure runs attempt 3, which has no continue-on-error."
+
 # ---------------------------------------------------------------------------
 # tracked — ignored on purpose, with a deadline
 # ---------------------------------------------------------------------------
