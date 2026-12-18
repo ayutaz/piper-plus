@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797541288613,
+  "lastUpdate": 1797580564847,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -3288,6 +3288,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 224.2,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "532a8bb8316e9cfd77c26be1bcb59d0c78fcfe43",
+          "message": "fix(python): align docker server, WebUI and api engine with PiperVoice (#1309)\n\n* fix(docker): split streaming text with the runtime's sentence splitter\n\ndocker の推論サーバーが文分割を複製しており #831 の修正が入っていなかったため、\"3.14\" や「３．５」が途中で切れていた。piper_plus.text_splitter を使い (イメージにはそのファイルを複製)、SSML の判定も PiperVoice と同じにする。\n\n* fix(python): cap PIPER_PLUS_INTRA_THREADS in api/engine like ort_utils\n\napi/engine.py は PIPER_PLUS_INTRA_THREADS の上限を常に 4 にしており、ort_utils と PiperVoice にある macOS arm64 の CPU セッションの上限 8 が無かった。PiperVoice と同じ上限の関数を使う。\n\n* fix(docker): read hop_size and sample_rate from the model config\n\ndocker の推論サーバーは config に無いキー audio.hop_length を読み、sample rate も 22050 に固定していたため、22050 Hz / 256 以外のモデルで WAV と音素タイミングがずれた。audio.hop_size と audio.sample_rate を読み、--sample-rate は明示したときだけ上書きにする。\n\n* refactor(train): share the short-text steps of infer_onnx as helpers\n\nStrategy A/B と trim の手順を prepare_short_text_input / trim_short_text_output にまとめ、docker の推論サーバーと WebUI から同じ処理を呼べるようにする。BOS/EOS で挟まれていない ID 列では A と trim を飛ばせるようにする。\n\n* fix(docker): apply the short-text strategies in the server and WebUI\n\ndocker の推論サーバーと WebUI は短いテキストで警告を出すだけで、PiperVoice の pad・scale 調整・trim をしていなかった。共通ヘルパーで Strategy B を常に、A と trim を ID 列が BOS/EOS で挟まれるときに適用し、例外を契約に書く。\n\n* docs(changelog): note the Python server fixes for #1078\n\ndocker の推論サーバー・WebUI・piper_plus.api の修正 (文分割、短テキスト処理、config の音声設定、スレッド上限) を Unreleased に記録する。\n\n* test(docker): load the text splitter copy in the PUA regression venv\n\nThe regression action's venv has no piper_plus runtime, so importing inference.py failed once it began using the shared sentence splitter; the test now loads text_splitter.py under the name the image uses.",
+          "timestamp": "2026-12-18T02:19:49-05:00",
+          "tree_id": "28beb85bc5b07a9ef80367d335e22ecb2170f3cd",
+          "url": "https://github.com/ayutaz/piper-plus/commit/532a8bb8316e9cfd77c26be1bcb59d0c78fcfe43"
+        },
+        "date": 1797580562308,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0612,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 15.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 15.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 477.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 223.4,
             "unit": "MB"
           },
           {
