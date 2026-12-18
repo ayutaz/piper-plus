@@ -21,6 +21,10 @@ This gate flags both classes by:
   - running the regex against ``git ls-files`` output
   - reporting hooks whose regex matched zero files, and hooks that use
     basename alternation without a path-anchor escape
+  - reporting each ``|`` branch, at any nesting depth, that no tracked file
+    needs — so ``(voice|http_server|vocie)\\.py`` flags ``vocie`` even when
+    the rest of the regex matches (see ``find_dead_branches``)
+  - failing on allowlist entries that no longer excuse anything
 
 Exit codes:
     0  -- all hook regexes appear well-anchored and match at least one path
@@ -29,9 +33,9 @@ Exit codes:
 Usage:
     python scripts/check_precommit_file_regex.py
 
-The script is informational by default — known-good hooks that match zero
-files in the current tree (e.g. CHANGELOG-cleanup gate when no release tag
-is staged) can be allowlisted in ``ALLOW_ZERO_MATCH`` below.
+Known-good hooks that match zero files in the current tree can be
+allowlisted in ``ALLOW_ZERO_MATCH`` below, and known-good branches that
+match zero files in ``ALLOW_ZERO_ALTERNATIVE``, each with a reason.
 """
 
 from __future__ import annotations
@@ -39,6 +43,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from platform_utils import force_utf8_output
@@ -49,15 +54,65 @@ force_utf8_output()
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = REPO_ROOT / ".pre-commit-config.yaml"
 
-ALLOW_ZERO_MATCH: set[str] = {
-    # hooks whose regex intentionally fires only on rare paths
-    "changelog-unreleased-cleanup",
-}
+# Hooks whose whole regex may match no tracked file. Only excuses a regex
+# that matches nothing: once it matches something its branches are checked,
+# and an entry for a hook that matches (or no longer exists) fails as stale.
+ALLOW_ZERO_MATCH: set[str] = set()
 
 # These alternatives intentionally describe files that are currently absent.
 # Keep them in the hook so a future tracked lockfile or baseline starts the
 # gate immediately, while documenting why the current tree has no match.
+#
+# Keys: a branch of the outermost alternation may use the historical
+# ``^branch$`` form (the regex's own ``^`` / ``$`` around the branch). Any
+# branch, at any depth, may use the branch text as written (verbose-mode
+# whitespace and comments removed) — the `allowlist key` the gate prints.
+# A branch-text key covers every identical branch of that hook. A key that
+# excuses nothing (the branch matches now, or is gone) fails as stale.
+_LOCKFILE_KINDS_REASON = (
+    "the lockfile gate requires every tracked lockfile of these "
+    "ecosystems; none is tracked today, and the hook must still fire "
+    "the moment one is added"
+)
+
 ALLOW_ZERO_ALTERNATIVE: dict[str, dict[str, str]] = {
+    "lockfile-consistency": {
+        'poetry\\.lock': _LOCKFILE_KINDS_REASON,
+        'npm-shrinkwrap\\.json': _LOCKFILE_KINDS_REASON,
+        'yarn\\.lock': _LOCKFILE_KINDS_REASON,
+        'pnpm-lock\\.yaml': _LOCKFILE_KINDS_REASON,
+        'gradle\\.lockfile': _LOCKFILE_KINDS_REASON,
+        'Package\\.resolved': _LOCKFILE_KINDS_REASON,
+        'Podfile\\.lock': _LOCKFILE_KINDS_REASON,
+    },
+    "todo-age-check": {
+        "tsx": (
+            "the extension list names every source language the TODO scan "
+            "covers; no .tsx source is tracked under src/ today"
+        ),
+    },
+    "secret-path-reference": {
+        "bash": (
+            "mirrors EXECUTABLE_EXTENSIONS of the secret-path-reference "
+            "gate; no .bash file is tracked"
+        ),
+        "zsh": (
+            "mirrors EXECUTABLE_EXTENSIONS of the secret-path-reference "
+            "gate; no .zsh file is tracked"
+        ),
+        "cjs": (
+            "mirrors EXECUTABLE_EXTENSIONS of the secret-path-reference "
+            "gate; no .cjs file is tracked"
+        ),
+    },
+    "markdownlint-cli2": {
+        "markdown": (
+            "standard md/markdown extension pair; no .markdown file is tracked"
+        ),
+    },
+    "shellcheck": {
+        "bash": "standard sh/bash extension pair; no .bash file is tracked",
+    },
     "lockfile-size-regression": {
         r"^src/wasm/g2p/package-lock\.json$": (
             "src/wasm/g2p/package-lock.json is intentionally gitignored; "
@@ -199,7 +254,12 @@ def test_regex(regex: str, tracked: list[str]) -> int:
 
 
 def _split_top_level(pattern: str) -> list[str]:
-    """Split a regex at unescaped, top-level ``|`` operators."""
+    """Split a regex at unescaped, top-level ``|`` operators.
+
+    Legacy helper: only used to derive the ``^...$`` allowlist keys of
+    ``ALLOW_ZERO_ALTERNATIVE`` (see ``regex_alternatives``). The gate itself
+    uses ``_scan_alternation_groups``, which walks every nesting level.
+    """
     parts: list[str] = []
     start = 0
     depth = 0
@@ -228,7 +288,13 @@ def _split_top_level(pattern: str) -> list[str]:
 
 
 def regex_alternatives(regex: str) -> list[str]:
-    """Return anchored patterns for each alternative in a simple path group."""
+    """Return anchored patterns for each alternative in a simple path group.
+
+    Legacy key format of ``ALLOW_ZERO_ALTERNATIVE``: the outermost
+    alternatives wrapped in the regex's own ``^`` / ``$``. Kept so the
+    existing allowlist keys keep working; ``find_dead_branches`` maps these
+    onto the branches of the outermost alternation group.
+    """
     pattern = regex.strip()
     if pattern.startswith("(?x)"):
         pattern = pattern[4:]
@@ -249,6 +315,329 @@ def regex_alternatives(regex: str) -> list[str]:
         ("^" if starts else "") + alternative + ("$" if ends else "")
         for alternative in alternatives
     ]
+
+
+# Leading global inline flags such as ``(?x)``. They stay in front of every
+# variant so a verbose regex is still compiled as verbose.
+_GLOBAL_FLAGS_RE = re.compile(r"(?:\(\?[aiLmsux]+\))+")
+_INLINE_FLAGS_RE = re.compile(r"\(\?[aiLmsux]+\)")
+# ``(?:``, ``(?i:``, ``(?-i:``, ``(?i-s:`` — a non-capturing group.
+_SCOPED_FLAGS_RE = re.compile(r"\(\?[aiLmsux]*(?:-[imsx]+)?:")
+# A branch made only of anchors and ``/`` marks a position, not a path: the
+# ``(^|/)`` idiom means "at a path-component boundary", and either side may
+# legitimately have no file today (no root CMakeLists.txt, say). A typo can
+# not hide in such a branch, so it is never reported. An empty branch
+# (``(a|)``) is the same: it makes the group optional.
+_BOUNDARY_ONLY_RE = re.compile(r"(?:\^|\$|\\[AZbB]|/)*")
+
+
+@dataclass(eq=False)
+class _Group:
+    """One parenthesised group (or the implicit top-level group)."""
+
+    open_index: int  # index of ``(``; -1 for the implicit top-level group
+    content_start: int
+    opaque: bool  # inside a lookaround / conditional: never evaluated
+    ancestors: tuple[_Group, ...]
+    content_end: int = -1
+    bars: list[int] = field(default_factory=list)  # direct ``|`` positions
+
+    def branch_spans(self) -> list[tuple[int, int]]:
+        starts = [self.content_start] + [bar + 1 for bar in self.bars]
+        ends = [*self.bars, self.content_end]
+        return list(zip(starts, ends, strict=True))
+
+
+def _skip_char_class(pattern: str, index: int) -> int:
+    """Return the index just past the ``[...]`` class opened at ``index``.
+
+    ``|`` and ``(`` inside a class are literals, never alternation or
+    grouping. A ``]`` right after ``[`` or ``[^`` is a literal too.
+    """
+    end = index + 1
+    if end < len(pattern) and pattern[end] == "^":
+        end += 1
+    if end < len(pattern) and pattern[end] == "]":
+        end += 1
+    while end < len(pattern):
+        if pattern[end] == "\\":
+            end += 2
+            continue
+        if pattern[end] == "]":
+            return end + 1
+        end += 1
+    return len(pattern)
+
+
+def _open_group(pattern: str, index: int) -> tuple[str, int]:
+    """Classify the group opened at ``pattern[index] == "("``.
+
+    Returns ``(kind, content_start)``. Kinds:
+      - ``group``: capturing, named, non-capturing, scoped-flag or atomic
+        group — its branches are checked.
+      - ``lookaround``: ``(?=`` ``(?!`` ``(?<=`` ``(?<!``. Branches here are
+        not checked: a negative lookaround lists paths to *exclude*, so a
+        branch that matches nothing is normal, and a lookaround consumes no
+        path text, so "this branch matches some file" has no clear meaning.
+      - ``conditional``: ``(?(id)yes|no)`` — the ``|`` picks yes/no rather
+        than listing paths, so it is not checked either.
+      - ``skip``: ``(?#comment)``, ``(?P=name)``, ``(?i)`` — no content.
+    """
+    rest = pattern[index + 1 :]
+    if not rest.startswith("?"):
+        return "group", index + 1
+    if rest.startswith(("?=", "?!")):
+        return "lookaround", index + 3
+    if rest.startswith(("?<=", "?<!")):
+        return "lookaround", index + 4
+    if rest.startswith(("?#", "?P=")) or _INLINE_FLAGS_RE.match(pattern, index):
+        return "skip", index + 1
+    if rest.startswith("?P<"):
+        close = pattern.find(">", index)
+        return "group", len(pattern) if close == -1 else close + 1
+    if rest.startswith("?("):
+        close = pattern.find(")", index + 3)
+        return "conditional", len(pattern) if close == -1 else close + 1
+    scoped = _SCOPED_FLAGS_RE.match(pattern, index)
+    if scoped:
+        return "group", scoped.end()
+    return "group", index + 3  # ``(?>`` atomic group
+
+
+def _scan_alternation_groups(body: str, verbose: bool) -> list[_Group]:
+    """Return every group with a direct ``|``, outermost first.
+
+    The implicit top-level group counts. ``\\|`` and ``|`` inside a
+    character class are literals, and in verbose mode a ``#`` comment runs
+    to the end of the line (a ``|`` or ``(`` in a comment is ignored).
+    Groups inside a lookaround or conditional are left out (see
+    ``_open_group``). Scoped ``(?x:...)`` verbose groups are not handled;
+    the config uses only a leading ``(?x)``.
+    """
+    top = _Group(open_index=-1, content_start=0, opaque=False, ancestors=())
+    stack = [top]
+    closed: list[_Group] = []
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == "[":
+            index = _skip_char_class(body, index)
+            continue
+        if verbose and char == "#":
+            newline = body.find("\n", index)
+            index = len(body) if newline == -1 else newline + 1
+            continue
+        if char == "(":
+            kind, content_start = _open_group(body, index)
+            if kind == "skip":
+                close = body.find(")", index)
+                index = len(body) if close == -1 else close + 1
+                continue
+            stack.append(
+                _Group(
+                    open_index=index,
+                    content_start=content_start,
+                    opaque=stack[-1].opaque or kind != "group",
+                    ancestors=tuple(stack),
+                )
+            )
+            index = content_start
+            continue
+        if char == "|":
+            stack[-1].bars.append(index)
+        elif char == ")" and len(stack) > 1:
+            group = stack.pop()
+            group.content_end = index
+            closed.append(group)
+        index += 1
+    top.content_end = len(body)
+    groups = sorted([top, *closed], key=lambda group: group.open_index)
+    return [group for group in groups if group.bars and not group.opaque]
+
+
+def _enclosing_branch(group: _Group) -> tuple[int, int] | None:
+    """Return ``(id(ancestor), branch_index)`` of the nearest alternation."""
+    for ancestor in reversed(group.ancestors):
+        if ancestor.bars:
+            branch = sum(1 for bar in ancestor.bars if bar < group.open_index)
+            return id(ancestor), branch
+    return None
+
+
+def _compact(text: str, verbose: bool) -> str:
+    """Drop verbose-mode whitespace and ``#`` comments (outside classes)."""
+    if not verbose:
+        return text
+    out: list[str] = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            out.append(text[index : index + 2])
+            index += 2
+        elif char == "[":
+            end = _skip_char_class(text, index)
+            out.append(text[index:end])
+            index = end
+        elif char == "#":
+            newline = text.find("\n", index)
+            index = len(text) if newline == -1 else newline + 1
+        elif char.isspace():
+            index += 1
+        else:
+            out.append(char)
+            index += 1
+    return "".join(out)
+
+
+def _strip_anchors(text: str) -> str:
+    return text.strip().removeprefix("^").removesuffix("$")
+
+
+@dataclass(frozen=True)
+class DeadBranch:
+    """A branch of some alternation that no tracked file needs.
+
+    ``branch`` is the branch text (verbose whitespace and comments removed);
+    it is the allowlist key for any branch. Branches of the outermost
+    alternation also accept ``legacy_key``, the ``^...$`` form that
+    ``ALLOW_ZERO_ALTERNATIVE`` has always used.
+    """
+
+    branch: str
+    variant: str
+    legacy_key: str | None
+
+    @property
+    def keys(self) -> tuple[str, ...]:
+        if self.legacy_key is None:
+            return (self.branch,)
+        return (self.legacy_key, self.branch)
+
+
+def find_dead_branches(regex: str, tracked: list[str]) -> list[DeadBranch]:
+    """Return branches, at any nesting depth, that no tracked file needs.
+
+    For each group with a direct ``|`` (the top level included), the group's
+    content is replaced by one branch while every other group stays as
+    written. The branch is alive when some tracked file matches that
+    variant but not the variant whose group content is ``(?!)`` (matches
+    nothing). The second condition stops an optional group from hiding a
+    typo: in ``README(_(DE|XX))?\\.md`` the XX-variant still matches
+    ``README.md`` through the skipped group, and so does the ``(?!)``
+    variant, so ``README.md`` does not keep XX alive. A branch that only
+    duplicates another branch (every file it matches is matched without
+    it) is reported as well — it contributes nothing to the hook.
+
+    Once a branch is dead, the groups nested inside it are not checked:
+    their branches are dead too and would only repeat the report (and
+    an allowlist entry for the outer branch covers them).
+    """
+    pattern = regex.strip()
+    flags = _GLOBAL_FLAGS_RE.match(pattern)
+    prefix = flags.group(0) if flags else ""
+    verbose = "x" in prefix
+    body = pattern[len(prefix) :]
+    try:
+        whole = re.compile(pattern)
+    except re.error:
+        return []
+    # A variant only shrinks the language, so only files the whole regex
+    # matches can match a variant.
+    candidates = [path for path in tracked if whole.search(path)]
+    if not candidates:
+        return []
+
+    groups = _scan_alternation_groups(body, verbose)
+    legacy = regex_alternatives(regex)
+    dead: set[tuple[int, int]] = set()
+    results: list[DeadBranch] = []
+    for group in groups:
+        if _enclosing_branch(group) in dead:
+            continue
+        head = prefix + body[: group.content_start]
+        tail = body[group.content_end :]
+        try:
+            never: re.Pattern[str] | None = re.compile(head + "(?!)" + tail)
+        except re.error:
+            never = None
+        spans = group.branch_spans()
+        for branch_index, (start, end) in enumerate(spans):
+            text = body[start:end]
+            compact = _compact(text, verbose)
+            if _BOUNDARY_ONLY_RE.fullmatch(compact):
+                continue
+            try:
+                variant = re.compile(head + text + tail)
+            except re.error:
+                # e.g. a backreference to a group that lives in a sibling
+                # branch; this branch can not be checked on its own.
+                continue
+            if any(
+                variant.search(path) and not (never and never.search(path))
+                for path in candidates
+            ):
+                continue
+            dead.add((id(group), branch_index))
+            # The legacy ``^...$`` key belongs to the outermost alternation
+            # only. ``regex_alternatives`` mis-splits some shapes, so the key
+            # is used only when it names this very branch.
+            legacy_key = None
+            if group is groups[0] and len(legacy) == len(spans):
+                candidate_key = legacy[branch_index]
+                if _strip_anchors(_compact(candidate_key, verbose)) == (
+                    _strip_anchors(compact)
+                ):
+                    legacy_key = candidate_key
+            results.append(
+                DeadBranch(
+                    branch=compact,
+                    variant=prefix
+                    + _compact(body[: group.content_start], verbose)
+                    + compact
+                    + _compact(tail, verbose),
+                    legacy_key=legacy_key,
+                )
+            )
+    return results
+
+
+def check_allowlist_liveness(
+    hook_ids: set[str],
+    matched_hooks: set[str],
+    used_alternative_keys: set[tuple[str, str]],
+) -> list[str]:
+    """Fail on allowlist entries that no longer excuse anything.
+
+    A stale entry hides the next real typo: an ``ALLOW_ZERO_MATCH`` hook
+    that matches again, or an ``ALLOW_ZERO_ALTERNATIVE`` key whose branch
+    now matches (or whose branch / hook is gone), must be removed.
+    """
+    failures: list[str] = []
+    for hook_id in sorted(ALLOW_ZERO_MATCH):
+        if hook_id not in hook_ids:
+            failures.append(
+                f"  [{hook_id}]: stale ALLOW_ZERO_MATCH entry — no hook with "
+                "this id in .pre-commit-config.yaml; remove the entry"
+            )
+        elif hook_id in matched_hooks:
+            failures.append(
+                f"  [{hook_id}]: stale ALLOW_ZERO_MATCH entry — the regex "
+                "matches tracked files now; remove the entry"
+            )
+    for hook_id, entries in sorted(ALLOW_ZERO_ALTERNATIVE.items()):
+        for key in entries:
+            if (hook_id, key) not in used_alternative_keys:
+                failures.append(
+                    f"  [{hook_id}]: stale ALLOW_ZERO_ALTERNATIVE entry — no "
+                    "zero-match branch of this hook has this key (it matches "
+                    "now, or the branch or hook is gone); remove the entry\n"
+                    f"    key: {key}"
+                )
+    return failures
 
 
 def parse_exclude_blocks(config_text: str) -> list[tuple[str, str, int]]:
@@ -354,6 +743,9 @@ def main() -> int:
     # 危険 silent failure を起こすため、 compile error を hard-fail にする。
     failures.extend(check_exclude_compiles(excludes))
 
+    hook_ids = {hook_id for hook_id, _, _ in hooks}
+    matched_hooks: set[str] = set()
+    used_alternative_keys: set[tuple[str, str]] = set()
     for hook_id, regex, line_no in hooks:
         if not regex:
             continue
@@ -365,22 +757,36 @@ def main() -> int:
                 f"    fix:   prepend `(^|/)` so `src/.../CMakeLists.txt` matches"
             )
         matches = test_regex(regex, tracked)
-        if matches == 0 and hook_id not in ALLOW_ZERO_MATCH:
-            warnings_.append(
-                f"  [{hook_id}] (line {line_no}): regex matches ZERO tracked files\n"
-                f"    regex: {regex}"
-            )
-        elif matches == -1:
+        if matches == -1:
             failures.append(f"  [{hook_id}] (line {line_no}): regex failed to compile")
-        elif hook_id not in ALLOW_ZERO_MATCH:
-            for alternative in regex_alternatives(regex):
-                if test_regex(alternative, tracked) == 0:
-                    if alternative in ALLOW_ZERO_ALTERNATIVE.get(hook_id, {}):
-                        continue
-                    warnings_.append(
-                        f"  [{hook_id}] (line {line_no}): regex alternative "
-                        f"matches ZERO tracked files\n    alternative: {alternative}"
-                    )
+            continue
+        if matches == 0:
+            if hook_id not in ALLOW_ZERO_MATCH:
+                warnings_.append(
+                    f"  [{hook_id}] (line {line_no}): regex matches ZERO tracked "
+                    f"files\n    regex: {regex}"
+                )
+            continue
+        # ALLOW_ZERO_MATCH excuses only a regex that matches nothing; once it
+        # matches something, a typo in one of its branches is still a typo.
+        matched_hooks.add(hook_id)
+        allowed = ALLOW_ZERO_ALTERNATIVE.get(hook_id, {})
+        for dead in find_dead_branches(regex, tracked):
+            key = next((key for key in dead.keys if key in allowed), None)
+            if key is not None:
+                used_alternative_keys.add((hook_id, key))
+                continue
+            warnings_.append(
+                f"  [{hook_id}] (line {line_no}): regex branch matches ZERO "
+                f"tracked files\n"
+                f"    branch:        {dead.branch}\n"
+                f"    variant:       {dead.variant}\n"
+                f"    allowlist key: {dead.keys[0]}"
+            )
+
+    failures.extend(
+        check_allowlist_liveness(hook_ids, matched_hooks, used_alternative_keys)
+    )
 
     if failures:
         print("file-path regex gate: errors", file=sys.stderr)
@@ -391,8 +797,11 @@ def main() -> int:
         for line in warnings_:
             print(line, file=sys.stderr)
         print(
-            "\nzero-match hooks never fire. either delete them, fix the path, "
-            "or allowlist in ALLOW_ZERO_MATCH inside this script.",
+            "\nzero-match hooks never fire, and a zero-match branch is usually "
+            "a typo. either delete it, fix the path, or allowlist it with a "
+            "reason in ALLOW_ZERO_MATCH (whole hook) / ALLOW_ZERO_ALTERNATIVE "
+            "(one branch, keyed by the `allowlist key` above) inside this "
+            "script.",
             file=sys.stderr,
         )
 
