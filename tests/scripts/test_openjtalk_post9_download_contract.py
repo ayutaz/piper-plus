@@ -107,3 +107,24 @@ def test_pages_dictionary_metadata_is_generated_from_the_post9_pins() -> None:
     assert '"source_sha256": "$DICT_SHA256"' in source
     assert 'DICT_ROOT="open_jtalk_dic_utf_8-1.11"' not in source
     assert '"version": "1.11"' not in source
+
+
+def test_cpp_ctest_loads_the_post9_dictionary_cmake_extracts() -> None:
+    """The C++ CI jobs point OPENJTALK_DICTIONARY_PATH at build/naist-jdic.
+
+    It used to be r9y9 open_jtalk_dic_utf_8-1.11 from SourceForge, so the
+    Japanese ID comparisons in test_phoneme_ids_layout fell back to a layout
+    check. The step now copies the dictionary cmake extracted from the pinned
+    post9 sdist (URL_HASH below), so there is no second URL to drift.
+    """
+    workflow = (ROOT / ".github/workflows/_build-test-cpp.yml").read_text(encoding="utf-8")
+    assert "cp -R build/share/open_jtalk/dic/. build/naist-jdic/" in workflow
+    assert "PIPER_PLUS_EXPECT_POST9_DICTIONARY=1" in workflow
+    for legacy in ("open_jtalk_dic_utf_8", "sourceforge.net/projects/open-jtalk", R9Y9_URL):
+        assert legacy not in workflow, legacy
+
+    cmake = (ROOT / "cmake/ExternalDeps.cmake").read_text(encoding="utf-8")
+    assert f'set(PYOPENJTALK_PLUS_URL "{URL}")' in cmake
+    assert cmake.count(f"URL_HASH SHA256={SHA}") == 2
+    assert 'set(OPENJTALK_DIC_DIR "${CMAKE_CURRENT_BINARY_DIR}/share/open_jtalk/dic")' in cmake
+    assert "<SOURCE_DIR>/pyopenjtalk/dictionary ${OPENJTALK_DIC_DIR}" in cmake

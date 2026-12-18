@@ -15,8 +15,9 @@
  * The fixture is read with the pyopenjtalk-plus post9 dictionary, so this
  * test loads the post9 dictionary the build extracts from the same sdist
  * (OPENJTALK_DIC_DIR in cmake/ExternalDeps.cmake), whatever
- * OPENJTALK_DICTIONARY_PATH says: the C++ CI jobs point it at
- * open_jtalk_dic 1.11, which reads some of these texts otherwise.
+ * OPENJTALK_DICTIONARY_PATH says: another dictionary (r9y9 open_jtalk_dic
+ * 1.11) reads some of these texts otherwise. The C++ CI jobs point
+ * OPENJTALK_DICTIONARY_PATH at a copy of the same post9 dictionary.
  *
  * The text is split with splitTextToSentences, as the C API (synth_start) and
  * textToAudioStreaming split it, and each sentence is made into IDs and
