@@ -1,14 +1,22 @@
 #!/usr/bin/env python3
-"""Every continue-on-error in .github/workflows must be on the allowlist.
+"""Every continue-on-error in .github/workflows and .github/actions must be on the allowlist.
 
 The allowlist is docs/spec/continue-on-error-allowlist.toml. The gate fails
 when:
 
-* a workflow has a ``continue-on-error`` that is not literally ``false`` and
-  no allowlist entry matches it (workflow file, job id, step name),
+* a workflow or a composite action has a ``continue-on-error`` that is not
+  literally ``false`` and no allowlist entry matches it. A workflow key is
+  (workflow file, job id, step name, occurrence); a composite action key is
+  (action directory under .github/actions, step name, occurrence).
+  ``occurrence`` is the 1-based position of the step among the steps of the
+  same job (or action) with the same name, counted whether or not they have
+  ``continue-on-error``; it defaults to 1. Without it two steps with the same
+  name were one key, so one entry let a second, new continue-on-error in
+  (#1057),
 * an entry matches nothing (the key was removed; drop the entry),
-* an entry has no reason, an unknown kind or field, or is a job-level ``harmless``
-  entry (a whole job can always hide a check),
+* an entry has no reason, an unknown kind or field, a bad ``occurrence``,
+  not exactly one of ``workflow`` / ``action``, or is a job-level
+  ``harmless`` entry (a whole job can always hide a check),
 * a ``tracked`` entry has no valid ``expires`` date, or the date has passed.
 
 Usage:
@@ -33,28 +41,77 @@ force_utf8_output()
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ALLOWLIST = Path("docs/spec/continue-on-error-allowlist.toml")
 KINDS = ("harmless", "tracked")
-FIELDS = {"workflow", "job", "step", "kind", "expires", "reason"}
+FIELDS = {"workflow", "action", "job", "step", "occurrence", "kind", "expires", "reason"}
+ACTION_PREFIX = "action "
+
+# (source, job, step, occurrence). ``source`` is the workflow file name, or
+# ``action <dir>`` for a composite action (``job`` is then ""). ``step`` is
+# the step name (or ``uses`` when unnamed); ``""`` means the key sits on the
+# job itself.
+Key = tuple[str, str, str, int]
 
 
-def find_sites(root: Path) -> dict[tuple[str, str, str], str]:
-    """Map (workflow, job, step) to the continue-on-error value.
+def describe(key: Key) -> str:
+    source, job, step, occurrence = key
+    label = step or "<job>"
+    if occurrence > 1:
+        label += f" (#{occurrence})"
+    return " / ".join(part for part in (source, job, label) if part)
 
-    ``step`` is the step name (or ``uses`` when unnamed); ``""`` means the
-    key sits on the job itself.
-    """
-    sites: dict[tuple[str, str, str], str] = {}
+
+def _step_sites(source: str, job: str, steps, sites: dict[Key, str]) -> None:
+    seen: dict[str, int] = {}
+    for step in steps or []:
+        if not isinstance(step, dict):
+            continue
+        label = step.get("name") or step.get("uses") or "<unnamed step>"
+        seen[label] = seen.get(label, 0) + 1
+        value = step.get("continue-on-error")
+        if value is not None and value != "false":
+            sites[(source, job, label, seen[label])] = value
+
+
+def _load(path: Path) -> dict:
+    doc = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader) or {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def find_sites(root: Path) -> dict[Key, str]:
+    """Map every continue-on-error key to its value."""
+    sites: dict[Key, str] = {}
     for path in sorted((root / ".github" / "workflows").glob("*.y*ml")):
-        wf = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader) or {}
-        for job_id, job in (wf.get("jobs") or {}).items():
+        jobs = _load(path).get("jobs") or {}
+        for job_id, job in jobs.items() if isinstance(jobs, dict) else ():
+            if not isinstance(job, dict):
+                continue
             value = job.get("continue-on-error")
             if value is not None and value != "false":
-                sites[(path.name, job_id, "")] = value
-            for step in job.get("steps") or []:
-                value = step.get("continue-on-error")
-                if value is not None and value != "false":
-                    label = step.get("name") or step.get("uses") or "<unnamed step>"
-                    sites[(path.name, job_id, label)] = value
+                sites[(path.name, job_id, "", 1)] = value
+            _step_sites(path.name, job_id, job.get("steps"), sites)
+    actions = root / ".github" / "actions"
+    for path in sorted([*actions.rglob("action.yml"), *actions.rglob("action.yaml")]):
+        runs = _load(path).get("runs")
+        if isinstance(runs, dict) and runs.get("using") == "composite":
+            name = path.parent.relative_to(actions).as_posix()
+            _step_sites(ACTION_PREFIX + name, "", runs.get("steps"), sites)
     return sites
+
+
+def _entry_key(entry: dict, errors: list[str], i: int) -> Key:
+    workflow, action = entry.get("workflow", ""), entry.get("action", "")
+    source = workflow or (ACTION_PREFIX + action if action else "")
+    occurrence = entry.get("occurrence", 1)
+    key: Key = (source, entry.get("job", ""), entry.get("step", ""), occurrence)
+    where = f"entry {i} ({describe(key) if isinstance(occurrence, int) else key})"
+    if bool(workflow) == bool(action):
+        errors.append(f"{where}: needs exactly one of workflow or action")
+    if action and key[1]:
+        errors.append(f"{where}: a composite action has no job; drop job")
+    if action and not key[2]:
+        errors.append(f"{where}: an action entry needs step")
+    if isinstance(occurrence, bool) or not isinstance(occurrence, int) or occurrence < 1:
+        errors.append(f"{where}: occurrence must be a positive integer, got {occurrence!r}")
+    return key
 
 
 def check(root: Path, today: dt.date) -> list[str]:
@@ -62,10 +119,10 @@ def check(root: Path, today: dt.date) -> list[str]:
     entries = tomllib.loads((root / ALLOWLIST).read_text(encoding="utf-8")).get("entry", [])
     sites = find_sites(root)
 
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[Key] = set()
     for i, entry in enumerate(entries, 1):
-        key = (entry.get("workflow", ""), entry.get("job", ""), entry.get("step", ""))
-        where = f"entry {i} ({key[0]} / {key[1]} / {key[2] or '<job>'})"
+        key = _entry_key(entry, errors, i)
+        where = f"entry {i} ({describe(key) if isinstance(key[3], int) else key})"
         if key in seen:
             errors.append(f"{where}: duplicate entry")
         seen.add(key)
@@ -97,9 +154,10 @@ def check(root: Path, today: dt.date) -> list[str]:
     for key, value in sites.items():
         if key not in seen:
             errors.append(
-                f"{key[0]} / {key[1]} / {key[2] or '<job>'}: continue-on-error: {value} "
+                f"{describe(key)}: continue-on-error: {value} "
                 f"is not in {ALLOWLIST.as_posix()} (add an entry with a reason, "
-                "and an expiry date if it hides a check)"
+                "and an expiry date if it hides a check; a second step with the "
+                "same name needs occurrence = 2)"
             )
     return errors
 

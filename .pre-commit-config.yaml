@@ -552,7 +552,7 @@ repos:
         name: continue-on-error は理由と期限付きで allowlist に載っているか
         entry: uv run --no-sync python scripts/check_continue_on_error.py
         language: system
-        files: ^(docs/spec/continue-on-error-allowlist\.toml|\.github/workflows/.*\.ya?ml|scripts/check_continue_on_error\.py)$
+        files: ^(docs/spec/continue-on-error-allowlist\.toml|\.github/(workflows|actions)/.*\.ya?ml|scripts/check_continue_on_error\.py)$
         pass_filenames: false
 
       # PR にコメントを書くステップは、 フォーク PR (読み取り専用の GITHUB_TOKEN)
