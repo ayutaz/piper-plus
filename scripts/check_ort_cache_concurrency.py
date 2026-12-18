@@ -29,20 +29,31 @@ nanosecond clock returned the same value for two consecutive calls (Rust), and
 a 32-bit truncated UUID collided 6 times in 200,000 draws. Both would move the
 race inside the process instead of removing it.
 
+Every check reads code only (issue #1060). An idiom or a test declaration
+that survives only in a comment, a docstring or a string literal does not
+count: the gate matches against the source with comments and literals
+removed, and the idiom is normalised the same way (``write_text("ok")``
+becomes ``write_text("")`` on both sides). A banned unique source is likewise
+reported only when code uses it, not when a comment, docstring or message
+names it. A required test must also still be a test: ``#[test]`` in Rust,
+``[Fact]`` / ``[Theory]`` in C#, a ``def test_*`` in Python.
+
 Exit codes: 0 = every implementation publishes by rename, 1 = at least one
 does not.
 """
 
 from __future__ import annotations
 
+import argparse
 import re
 import sys
 from pathlib import Path
 
-from gate_source import strip_comments
+from gate_source import strip_comments, strip_comments_and_strings
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-CONTRACT = REPO_ROOT / "docs/spec/ort-session-contract.toml"
+CONTRACT_REL = "docs/spec/ort-session-contract.toml"
 
 # Per implementation:
 #   temp_assign   -- ORT is handed the temp, with the variable named
@@ -88,8 +99,13 @@ IMPLS: dict[str, dict[str, object]] = {
         "forbidden": [
             "options.OptimizedModelFilePath = optimizedPath;",
         ],
-        "test_file": None,
-        "tests": [],
+        "test_file": "src/csharp/PiperPlus.Core.Tests/CacheStorageTests.cs",
+        "tests": [
+            "public void TempCachePath_IsNotTheSharedCachePath(",
+            "public void TempCachePath_DiffersBetweenWriters(",
+            "public void Create_ConcurrentWritersOnOneModel_AllLoadAndPublishOneCache(",
+            "public void Create_RenameFails_WritesNoSentinelAndStillLoads(",
+        ],
     },
     "rust": {
         "file": "src/rust/piper-core/src/engine.rs",
@@ -124,23 +140,37 @@ BANNED_UNIQUE_SOURCES = [
 ]
 
 
-def _read(rel: str) -> str | None:
-    """Read a source file with its comments removed.
+def _read_contract(root: Path) -> str | None:
+    """The contract with its TOML comments removed (values keep their quotes)."""
+    if not (root / CONTRACT_REL).is_file():
+        return None
+    return strip_comments((root / CONTRACT_REL).read_text(encoding="utf-8"), ".toml")
+
+
+def _read_code(root: Path, rel: str) -> str | None:
+    """Read a source file with comments AND string literals removed.
 
     Required in both directions here: a REQUIRED idiom must not be satisfied
-    by a comment mentioning it, and a BANNED idiom must not be reported
-    because a comment explains why it was rejected -- this gate's own
-    `BANNED_UNIQUE_SOURCES` entries are named in the comments that document
-    the measurements, so an unstripped read fires on all four
-    implementations.
+    by a comment, docstring or message mentioning it, and a BANNED idiom must
+    not be reported because a comment explains why it was rejected -- this
+    gate's own `BANNED_UNIQUE_SOURCES` entries are named in the comments that
+    document the measurements. Idioms are matched through `_norm`, which
+    removes literals the same way, so a literal inside an idiom still lines up.
     """
-    path = REPO_ROOT / rel
+    path = root / rel
     if not path.is_file():
         return None
-    return strip_comments(path.read_text(encoding="utf-8"), path.suffix)
+    return strip_comments_and_strings(path.read_text(encoding="utf-8"), path.suffix)
 
 
-def _sentinel_after_rename(source: str, rename: str, sentinel_markers: list[str]) -> bool:
+def _norm(idiom: str, rel: str) -> str:
+    """The idiom as it appears in `_read_code` output for a file like *rel*."""
+    return strip_comments_and_strings(idiom, Path(rel).suffix)
+
+
+def _sentinel_after_rename(
+    source: str, rename: str, sentinel_markers: list[str]
+) -> bool:
     """True when the sentinel write appears AFTER the rename in the same block."""
     try:
         rename_at = source.index(rename)
@@ -159,13 +189,38 @@ SENTINEL_MARKERS = [
     'std::fs::write(&sentinel_path, b"ok")',
 ]
 
+# The attribute that makes a function a test, per suffix. Python needs none:
+# pytest collects every `def test_*`, which the declarations already spell.
+TEST_ATTRIBUTES: dict[str, re.Pattern[str]] = {
+    ".rs": re.compile(r"#\[(?:tokio::)?test\]"),
+    ".cs": re.compile(r"\[\s*(?:Fact|Theory)\b"),
+}
 
-def main() -> int:
+
+def _declares_test(code: str, declaration: str, suffix: str) -> bool:
+    """True when *declaration* is in code and is marked as a test.
+
+    The attribute is looked for between the previous statement or block end
+    and the declaration, which is where Rust and C# put it.
+    """
+    at = code.find(declaration)
+    if at == -1:
+        return False
+    attribute = TEST_ATTRIBUTES.get(suffix)
+    if attribute is None:
+        return True
+    head = code[:at]
+    boundary = max(head.rfind("}"), head.rfind(";"), head.rfind("{"))
+    return bool(attribute.search(head[boundary + 1 :]))
+
+
+def check(root: Path) -> list[str]:
+    """Return one message per violation; empty when every implementation holds."""
     failures: list[str] = []
 
-    contract = _read(str(CONTRACT.relative_to(REPO_ROOT)))
+    contract = _read_contract(root)
     if contract is None:
-        failures.append(f"contract missing: {CONTRACT}")
+        failures.append(f"contract missing: {root / CONTRACT_REL}")
     else:
         for needle in CONTRACT_REQUIREMENTS:
             if needle not in contract:
@@ -176,33 +231,35 @@ def main() -> int:
 
     for impl, spec in sorted(IMPLS.items()):
         rel = str(spec["file"])
-        source = _read(rel)
+        source = _read_code(root, rel)
         if source is None:
             failures.append(f"{impl}: file not found: {rel}")
             continue
 
         temp_assign = str(spec["temp_assign"])
-        if temp_assign not in source:
+        if _norm(temp_assign, rel) not in source:
             failures.append(
                 f"{impl} ({rel}): ORT is not handed a temp path "
-                f"(expected {temp_assign!r})"
+                f"(expected {temp_assign!r} in code)"
             )
 
         for forbidden in spec["forbidden"]:  # type: ignore[union-attr]
-            if str(forbidden) in source:
+            if _norm(str(forbidden), rel) in source:
                 failures.append(
                     f"{impl} ({rel}): ORT is pointed at the SHARED cache path "
                     f"({str(forbidden)!r}); a concurrent writer collides on it"
                 )
 
         rename = str(spec["rename"])
-        if rename not in source:
+        if _norm(rename, rel) not in source:
             failures.append(
-                f"{impl} ({rel}): no atomic publish (expected {rename!r}); "
-                "without the rename the temp is never promoted and the cache "
-                "is never built"
+                f"{impl} ({rel}): no atomic publish (expected {rename!r} in "
+                "code); without the rename the temp is never promoted and the "
+                "cache is never built"
             )
-        elif not _sentinel_after_rename(source, rename, SENTINEL_MARKERS):
+        elif not _sentinel_after_rename(
+            source, _norm(rename, rel), [_norm(m, rel) for m in SENTINEL_MARKERS]
+        ):
             failures.append(
                 f"{impl} ({rel}): the sentinel is not written after the "
                 "rename; writing it first advertises a cache that is not "
@@ -210,30 +267,34 @@ def main() -> int:
             )
 
         counter = str(spec["counter"])
-        if counter not in source:
+        if _norm(counter, rel) not in source:
             failures.append(
                 f"{impl} ({rel}): the temp name's unique part does not come "
-                f"from a process-local counter (expected {counter!r})"
+                f"from a process-local counter (expected {counter!r} in code)"
             )
 
         for banned, why in BANNED_UNIQUE_SOURCES:
-            if banned in source:
-                failures.append(
-                    f"{impl} ({rel}): temp name uses {banned!r} -- {why}"
-                )
+            if _norm(banned, rel) in source:
+                failures.append(f"{impl} ({rel}): temp name uses {banned!r} -- {why}")
 
         test_rel = spec["test_file"]
-        if test_rel is None:
+        if not test_rel or not spec["tests"]:
+            failures.append(
+                f"{impl}: no regression tests required (test_file / tests); "
+                "a presence check alone lets the behaviour regress"
+            )
             continue
-        tests = _read(str(test_rel))
+        tests = _read_code(root, str(test_rel))
         if tests is None:
             failures.append(f"{impl}: test file not found: {test_rel}")
             continue
+        suffix = Path(str(test_rel)).suffix
         for name in spec["tests"]:  # type: ignore[union-attr]
-            if str(name) not in tests:
+            if not _declares_test(tests, _norm(str(name), str(test_rel)), suffix):
                 failures.append(
-                    f"{impl} ({test_rel}): missing test {str(name)!r}; "
-                    "deleting it would reduce this to a presence check"
+                    f"{impl} ({test_rel}): missing test {str(name)!r} (not "
+                    "declared as a test in code); deleting it would reduce "
+                    "this to a presence check"
                 )
 
     # Anti-vacuity: the table itself must stay populated, and every pattern
@@ -249,7 +310,15 @@ def main() -> int:
                 f"{impl}/rename: pattern {rename!r} names no operands, so it "
                 "could match something other than the publish call"
             )
+    return failures
 
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--root", type=Path, default=REPO_ROOT)
+    args = parser.parse_args(argv)
+
+    failures = check(args.root)
     if failures:
         print("ORT cache concurrency: FAIL")
         for line in failures:
