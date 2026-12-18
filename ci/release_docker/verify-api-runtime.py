@@ -24,16 +24,36 @@ text = "新しいお茶。みんなで飲む時間。"
 tokens, prosody = get_phonemizer("ja").phonemize_with_prosody(text)
 required = {"sh", "ch", "N_n", "N_uvular"}
 assert required <= set(tokens), ("Expected real regression tokens", tokens)
-expected = []
+raw = []
 expanded_tokens = []
 for token in tokens:
     ids = mapping.get(token)
     if ids is None and token in FIXED_PUA_MAPPING:
         ids = mapping.get(chr(FIXED_PUA_MAPPING[token]))
     assert ids is not None, ("Official config does not cover real phoneme", token)
-    expected.extend(ids)
-    expanded_tokens.extend([token] * len(ids))
-ids, aligned_prosody = text_to_phoneme_ids_and_prosody(text, mapping, language="ja")
+    raw.extend(ids)
+    # Timing entries skip PAD / BOS / EOS (phoneme-timing-contract.toml).
+    if not set(ids) & {0, 1, 2}:
+        expanded_tokens.extend([token] * len(ids))
+# The training layout (issue #1078): BOS ... EOS, with a PAD after every ID
+# that is not itself PAD, except for openjtalk models.
+pad = mapping["_"][0]
+if config.get("phoneme_type") == "openjtalk":
+    expected = [*mapping["^"], *raw, *mapping["$"]]
+else:
+    body = []
+    for phoneme_id in raw:
+        body.append(phoneme_id)
+        if phoneme_id != pad:
+            body.append(pad)
+    expected = [*mapping["^"], pad, *body, *mapping["$"]]
+ids, aligned_prosody = text_to_phoneme_ids_and_prosody(
+    text,
+    mapping,
+    language="ja",
+    language_id_map=config.get("language_id_map"),
+    phoneme_type=config.get("phoneme_type"),
+)
 assert ids == expected
 assert len(ids) == len(aligned_prosody)
 
