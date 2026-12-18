@@ -54,7 +54,7 @@ def test_timing_keeps_tokens_ids_and_prosody(phonemizer, id_map, caplog):
     engine.has_durations = True
     engine.has_sid = engine.has_lid = engine.has_speaker_embedding = False
     engine.has_prosody = True
-    engine.hop_length = 256
+    engine.hop_size = 256
     engine.sample_rate = 22050
     engine.model = MagicMock()
     engine.model.get_outputs.return_value = [SimpleNamespace(name="durations")]

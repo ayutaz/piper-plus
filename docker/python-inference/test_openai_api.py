@@ -602,10 +602,13 @@ class _FakeOnnxOutput:
 class _FakeOnnxSession:
     """Minimal ort.InferenceSession stand-in for input-feed assertions."""
 
-    def __init__(self, input_specs, output_names=("output",)):
+    def __init__(self, input_specs, output_names=("output",), run_outputs=None):
         self._inputs = [_FakeOnnxInput(name, shape) for name, shape in input_specs]
         self._outputs = [_FakeOnnxOutput(name) for name in output_names]
         self.last_feed: dict | None = None
+        # ``run_outputs(feed) -> {output name: array}`` lets a test return
+        # ``durations`` and a waveform sized from them.
+        self._run_outputs = run_outputs
 
     def get_inputs(self):
         return self._inputs
@@ -619,8 +622,12 @@ class _FakeOnnxSession:
     def get_providers(self):
         return ["CPUExecutionProvider"]
 
-    def run(self, _output_names, input_feed):
+    def run(self, output_names, input_feed):
         self.last_feed = input_feed
+        if self._run_outputs is not None:
+            produced = self._run_outputs(input_feed)
+            names = output_names or [o.name for o in self._outputs]
+            return [produced[name] for name in names]
         # Return a tiny 1-channel waveform: shape (1, 1, T) matches the
         # real model output, which `synthesize` squeezes to 1-D.
         return [np.zeros((1, 1, 1024), dtype=np.float32)]
@@ -631,19 +638,35 @@ def engine_factory(monkeypatch, tmp_path):
     """Build a PiperInferenceEngine wired to a fake ONNX session."""
     import inference as inference_mod
 
-    def _factory(input_specs):
-        session = _FakeOnnxSession(input_specs)
+    def _factory(
+        input_specs, *, audio=None, output_names=("output",), run_outputs=None
+    ):
+        session = _FakeOnnxSession(
+            input_specs, output_names=output_names, run_outputs=run_outputs
+        )
         monkeypatch.setattr(
             inference_mod, "create_session_with_cache", lambda *a, **kw: session
         )
         monkeypatch.setattr(inference_mod, "warmup_onnx_session", lambda *a, **kw: None)
 
+        config = {
+            "phoneme_id_map": {
+                "_": [0],
+                "a": [1],
+                "k": [2],
+                "o": [3],
+                "n": [4],
+                "i": [5],
+                "ch": [6],
+                "w": [7],
+                "ha": [8],
+            },
+            "language_id_map": {"ja": 0, "en": 1},
+        }
+        if audio is not None:
+            config["audio"] = audio
         config_path = tmp_path / "config.json"
-        config_path.write_text(
-            '{"phoneme_id_map": {"_": [0], "a": [1], "k": [2], "o": [3], "n": [4],'
-            ' "i": [5], "ch": [6], "w": [7], "ha": [8]},'
-            ' "language_id_map": {"ja": 0, "en": 1}}'
-        )
+        config_path.write_text(json.dumps(config))
         engine = inference_mod.PiperInferenceEngine(
             "/nonexistent/model.onnx", str(config_path)
         )
@@ -773,6 +796,62 @@ class TestSpeakerEmbeddingFeed:
                     # speaker_embedding intentionally omitted
                 ]
             )
+
+
+# ---- Audio settings from config.json (issue #1078) ----
+#
+# config.json names the frame hop ``audio.hop_size`` (``hop_length`` is not a
+# key any exporter writes) and carries the model's sample rate. Both feed the
+# phoneme timing (``hop_size / sample_rate * 1000`` ms per frame) and the WAV
+# header, so a model that is not 22050 Hz / 256 must not fall back to them.
+
+_PLAIN_INPUTS = [
+    ("input", ["batch", "seq"]),
+    ("input_lengths", ["batch"]),
+    ("scales", [3]),
+]
+
+
+class TestAudioConfig:
+    def test_reads_sample_rate_and_hop_size(self, engine_factory):
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS, audio={"sample_rate": 44100, "hop_size": 512}
+        )
+        assert engine.sample_rate == 44100
+        assert engine.hop_size == 512
+
+    def test_defaults_without_audio_section(self, engine_factory):
+        engine, _ = engine_factory(_PLAIN_INPUTS)
+        assert engine.sample_rate == 22050
+        assert engine.hop_size == 256
+
+    def test_explicit_sample_rate_overrides_config(self, engine_factory, tmp_path):
+        import inference as inference_mod
+
+        engine_factory(_PLAIN_INPUTS, audio={"sample_rate": 44100})
+        engine = inference_mod.PiperInferenceEngine(
+            "/nonexistent/model.onnx", str(tmp_path / "config.json"), sample_rate=16000
+        )
+        assert engine.sample_rate == 16000
+
+    def test_timing_uses_config_hop_size_and_sample_rate(self, engine_factory):
+        def _outputs(feed):
+            seq = feed["input"].shape[1]
+            return {
+                "output": np.zeros((1, 1, seq * 512), dtype=np.float32),
+                "durations": np.full((1, seq), 2.0, dtype=np.float32),
+            }
+
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS,
+            audio={"sample_rate": 44100, "hop_size": 512},
+            output_names=("output", "durations"),
+            run_outputs=_outputs,
+        )
+        result = engine.synthesize_with_timing("a")
+        assert result["sample_rate"] == 44100
+        frame_ms = 512 / 44100 * 1000.0
+        assert result["phonemes"][0]["duration_ms"] == pytest.approx(2 * frame_ms)
 
 
 # ---- Auth (Bearer token) ----

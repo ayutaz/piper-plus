@@ -57,6 +57,11 @@ except ImportError:
 
 _LOGGER = logging.getLogger(__name__)
 
+# Used when config.json has no ``audio`` section (all shipped models are
+# 22050 Hz with a 256-sample hop).
+DEFAULT_SAMPLE_RATE = 22050
+DEFAULT_HOP_SIZE = 256
+
 
 def _sanitize_for_log(value: str) -> str:
     # Strip CR/LF from user-controlled values before logging to prevent
@@ -183,15 +188,27 @@ class PiperInferenceEngine:
         self,
         model_path: str,
         config_path: str,
-        sample_rate: int = 22050,
+        sample_rate: int | None = None,
         device: str = "auto",
     ):
-        self.sample_rate = sample_rate
-
         # Load config
         with open(config_path, encoding="utf-8") as f:
             config = json.load(f)
         self.phoneme_id_map = config["phoneme_id_map"]
+
+        # The model's own audio settings (issue #1078). ``sample_rate`` is an
+        # explicit override; otherwise the WAV header and the phoneme timing
+        # use the rate the model was trained at.
+        audio_config = config.get("audio", {})
+        self.sample_rate: int = int(
+            sample_rate
+            if sample_rate is not None
+            else audio_config.get("sample_rate", DEFAULT_SAMPLE_RATE)
+        )
+        # Frame hop used to convert durations to milliseconds. config.json
+        # names it ``hop_size`` like every other runtime
+        # (``docs/spec/phoneme-timing-contract.toml``).
+        self.hop_size: int = int(audio_config.get("hop_size", DEFAULT_HOP_SIZE))
 
         # Load ONNX model with optimized session options + cache
         self.model = create_session_with_cache(model_path, device=device)
@@ -239,10 +256,6 @@ class PiperInferenceEngine:
         # endpoint returns 400 instead of synthesizing pointlessly.
         output_names = [o.name for o in self.model.get_outputs()]
         self.has_durations: bool = "durations" in output_names
-        # hop_length used to convert durations → milliseconds. Matches the
-        # canonical 256 used across all 7 runtimes (see
-        # ``docs/spec/phoneme-timing-contract.toml``). Config may override.
-        self.hop_length: int = int(config.get("audio", {}).get("hop_length", 256))
 
         _LOGGER.info(
             "Model loaded: %s (prosody=%s, sid=%s, lid=%s, speaker_embedding=%s, durations=%s)",
@@ -418,7 +431,7 @@ class PiperInferenceEngine:
         # If durations length disagrees with phoneme_ids (unusual but possible
         # with non-conventional exports), fall back to the shorter length.
         n = min(len(durations), len(token_for_id))
-        frame_time_ms = (self.hop_length / self.sample_rate) * 1000.0
+        frame_time_ms = (self.hop_size / self.sample_rate) * 1000.0
 
         phonemes_out: list[dict] = []
         cursor_ms = 0.0
@@ -499,7 +512,13 @@ def main():
     parser.add_argument("--noise-scale", type=float, default=0.4)
     parser.add_argument("--length-scale", type=float, default=1.0)
     parser.add_argument("--noise-w", type=float, default=0.5)
-    parser.add_argument("--sample-rate", type=int, default=22050)
+    parser.add_argument(
+        "--sample-rate",
+        type=int,
+        default=None,
+        help="Override the output sample rate (default: audio.sample_rate in "
+        "config.json, else 22050)",
+    )
     parser.add_argument(
         "--device",
         default="auto",
@@ -575,7 +594,7 @@ def main():
             length_scale=args.length_scale,
             noise_scale_w=args.noise_w,
         )
-        sf.write(args.output, audio, args.sample_rate)
+        sf.write(args.output, audio, engine.sample_rate)
         print(f"Audio saved to: {args.output}")
 
 
