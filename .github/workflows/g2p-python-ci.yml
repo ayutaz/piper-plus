@@ -11,6 +11,9 @@ on:
       - 'tests/fixtures/g2p/phoneme_test_cases.json'
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
       - 'tools/generate_g2p_golden.py'
+      # Read by tests/test_ja_golden.py (#1021).
+      - 'tests/fixtures/g2p/ja_golden.json'
+      - 'scripts/regenerate_ja_g2p_golden.py'
       - '.github/workflows/g2p-python-ci.yml'
       - 'scripts/check_python_release_wheel.py'
       - 'scripts/check_bundled_english.py'
@@ -26,6 +29,9 @@ on:
       - 'tests/fixtures/g2p/phoneme_test_cases.json'
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
       - 'tools/generate_g2p_golden.py'
+      # Read by tests/test_ja_golden.py (#1021).
+      - 'tests/fixtures/g2p/ja_golden.json'
+      - 'scripts/regenerate_ja_g2p_golden.py'
       - '.github/workflows/g2p-python-ci.yml'
       - 'scripts/check_python_release_wheel.py'
       - 'scripts/check_bundled_english.py'
