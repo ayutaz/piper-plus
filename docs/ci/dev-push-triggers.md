@@ -131,3 +131,24 @@ PR やほかの ref では、古い run をこれまでどおりキャンセル�
 
 PR と同じ paths を push にも書くとき、YAML のアンカーは使わず、一覧をそのまま並べます。ほかの
 workflow (`python-tests.yml` など) と同じ書き方で、上の検査がずれを見つけます。
+
+## workflow が呼ぶもの・テストが開くもの
+
+paths のある workflow は、次のファイルも paths に入れます (#1113)。PR と dev の push の両方に
+入れ、`changes` filter で job を選ぶ workflow (`ci.yml` など) では、その job の `if:` が読む
+filter にも入れます。
+
+- job が呼ぶもの: `uses: ./...` の composite action と reusable workflow、`run:` で呼ぶ `*.sh`、
+  `tools/*.py`、`scripts/*.py`。呼んだ composite action や reusable workflow がさらに呼ぶものも
+  含みます (例: `ort-cache` action が呼ぶ `scripts/install_onnxruntime_nuget.sh`)。
+- ランタイムのテストが開くファイル: contract の fixture、テスト用モデル、golden など。どの
+  テストをどの workflow (または `ci.yml` の job) が回すかは `docs/spec/test-trigger-map.toml`
+  に書きます。
+
+`scripts/check_helper_fixture_triggers.py` が検査し、`scripts-tests.yml` が毎 PR で回す
+`tests/scripts/test_check_helper_fixture_triggers.py` が、漏れがあると落ちます。
+`workflow_dispatch` / `schedule` / tag だけで動く job と step、呼ぶ側の `with:` で外れる step
+(`build-piper.yml` の `if: inputs.e2e == 'japanese'` など) は対象外です。paths に入れない
+理由があるものは、`docs/spec/test-trigger-map.toml` の `[[exemptions]]` に理由つきで書きます。
+Docker の `COPY` 元の例外 (`tests/scripts/test_docker_workflow_paths.py`) も同じ表に置きます。
+`scripts/check_trigger_coverage.py` が見る gate の script とその入力は、そちらの検査に任せます。

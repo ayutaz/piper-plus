@@ -80,6 +80,12 @@ on:
       - '**/sv_function_words.json'
       - 'scripts/check_swedish_lid_consistency.py'
       - 'docs/spec/swedish-lid-mirrors.toml'
+      # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
+      - 'scripts/check_checkpoint_compat.py'
+      - 'scripts/check_onnx_inputs.py'
+      - 'scripts/prepare_single_speaker_finetune.py'
+      - 'tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl'
+      - 'tests/fixtures/g2p/encode_training_layout.json'
   # A push to dev runs every OS and Python version; a pull request runs
   # Ubuntu on every version and macOS / Windows on 3.13 only (see the matrix
   # and docs/ci/pr-vs-dev-matrix.md).
@@ -157,6 +163,12 @@ on:
       - '**/sv_function_words.json'
       - 'scripts/check_swedish_lid_consistency.py'
       - 'docs/spec/swedish-lid-mirrors.toml'
+      # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
+      - 'scripts/check_checkpoint_compat.py'
+      - 'scripts/check_onnx_inputs.py'
+      - 'scripts/prepare_single_speaker_finetune.py'
+      - 'tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl'
+      - 'tests/fixtures/g2p/encode_training_layout.json'
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}

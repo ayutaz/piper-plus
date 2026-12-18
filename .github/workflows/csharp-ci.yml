@@ -68,6 +68,8 @@ on:
       - '**/sv_function_words.json'
       - 'scripts/check_swedish_lid_consistency.py'
       - 'docs/spec/swedish-lid-mirrors.toml'
+      # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
+      - 'tests/fixtures/dictionary/apply_cases.json'
   push:
     branches: [dev]
     paths:
@@ -131,6 +133,8 @@ on:
       - '**/sv_function_words.json'
       - 'scripts/check_swedish_lid_consistency.py'
       - 'docs/spec/swedish-lid-mirrors.toml'
+      # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
+      - 'tests/fixtures/dictionary/apply_cases.json'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}

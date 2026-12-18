@@ -22,6 +22,11 @@ on:
       - '.github/actions/setup-msvc/**'
       - '.github/workflows/build-piper.yml'
       - '.github/workflows/build-all-platforms.yml'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - 'scripts/prefetch_cmake_deps.py'
+      - 'scripts/download_ort_android.sh'
+      - 'scripts/install_onnxruntime_nuget.sh'
+      - 'tools/build-openjtalk-dict-archive.sh'
   # A pull request builds Linux only; a push to dev builds every platform on
   # the same paths (docs/ci/pr-vs-dev-matrix.md).
   push:
@@ -40,6 +45,11 @@ on:
       - '.github/actions/setup-msvc/**'
       - '.github/workflows/build-piper.yml'
       - '.github/workflows/build-all-platforms.yml'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - 'scripts/prefetch_cmake_deps.py'
+      - 'scripts/download_ort_android.sh'
+      - 'scripts/install_onnxruntime_nuget.sh'
+      - 'tools/build-openjtalk-dict-archive.sh'
   workflow_dispatch:
 
 concurrency:

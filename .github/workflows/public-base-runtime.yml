@@ -17,6 +17,10 @@ on:
       - 'src/cpp/**'
       # Builds the rust / go / csharp / cpp CLIs.
       - '.github/actions/build-cli/**'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/ort-cache/**'
+      - 'scripts/download_ort_android.sh'
+      - 'scripts/prefetch_cmake_deps.py'
   # A pull request runs `infer` only for the runtimes whose files changed
   # (all six when a shared input changed); a push to dev runs all six on the
   # same paths (docs/ci/pr-vs-dev-matrix.md).
@@ -36,6 +40,10 @@ on:
       - 'src/cpp/**'
       # Builds the rust / go / csharp / cpp CLIs.
       - '.github/actions/build-cli/**'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/ort-cache/**'
+      - 'scripts/download_ort_android.sh'
+      - 'scripts/prefetch_cmake_deps.py'
   workflow_dispatch:
 
 permissions:
@@ -83,7 +91,13 @@ jobs:
                 - 'notebooks/finetune.ipynb'
             rust:
               - *shared
-              - &build-cli '.github/actions/build-cli/**'
+              # build-cli and what it calls (#1113).
+              - &build-cli
+                - '.github/actions/build-cli/**'
+                - '.github/actions/ort-cache/**'
+                - 'scripts/prefetch_cmake_deps.py'
+                - 'scripts/download_ort_android.sh'
+                - 'scripts/install_onnxruntime_nuget.sh'
             go:
               - *shared
               - *build-cli
