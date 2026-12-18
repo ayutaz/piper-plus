@@ -374,7 +374,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.11', '3.12', '3.13']
+        # Every CPython src/python_run/pyproject.toml declares
+        # (tests/scripts/test_python_version_matrix.py, #1105).
+        python: ['3.11', '3.12', '3.13', '3.14']
     steps:
       - uses: actions/checkout@v6.1.0
         with:
