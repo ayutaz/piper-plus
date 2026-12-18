@@ -15,6 +15,12 @@ build/CMakeCache.txt
 build/cmake_install.cmake
 build/Makefile
 
+# The legacy C-WASM MeCab dictionary (#1075): prepare-dictionary.sh writes it
+# from the pinned pyopenjtalk-plus post9 sdist; Pages regenerates it on deploy.
+assets/dict/
+assets/dict.tar.gz
+assets/assets.json
+
 # Downloaded models (large files)
 models/*.onnx
 !models/.gitkeep
