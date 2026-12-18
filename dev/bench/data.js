@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797588997082,
+  "lastUpdate": 1797604629502,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -3396,6 +3396,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 223.3,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "15122d747cfc78c101bc7328594e5ab45b038e5d",
+          "message": "fix(jsonl): unify JSONL prosody_features and feed text prosody in Python (#1312)\n\n* fix(jsonl): read prosody_features in one format in every runtime\n\nJSONL の prosody_features を、オブジェクト・配列・null のどれでも受け付け、要素数と形を行の読み込み時に検証するよう全ランタイムで揃えた。Go/C#/C++ は文書どおりのオブジェクト形式を読めず、Python runtime と npm bin は捨て、C++ は padding で韻律を落としていた (#1086)。\n\n* fix(python): feed the G2P A1/A2/A3 to prosody models from text\n\nPiperVoice はテキストから合成するとき prosody_features を常に 0 で渡しており、韻律付きのモデルが Python runtime でだけアクセントや強勢を受け取れなかった。音素化で得た A1/A2/A3 を学習側と同じ並びで各 ID に載せる。\n\n* ci: run each runtime's tests when the JSONL prosody fixtures change\n\nThe Go, C#, Rust, Python and C++ tests read the two new fixtures, but their workflows list fixtures by name and did not start on a fixture-only change.\n\n* style(cpp): format the JSONL prosody changes with clang-format 18\n\nThe cpp-lint job checks the changed lines against .clang-format, and the new prosody code used another brace and pointer style.\n\n* fix(ci): record the JSONL prosody help text and the ignored Rust CLI tests\n\nThe CLI help snapshot now matches the Python --json-input help, the ignored Rust prosody CLI tests get a tracked allowlist entry like the other JSONL CLI tests, and a Go README code span no longer ends with a space.\n\n* refactor(python): state that prosody does not take part in phoneme equality\n\nProsodyPhonemes now defines __eq__/__ne__ explicitly (phonemes only, as before), as SentencePhonemes does, and a test pins it.",
+          "timestamp": "2026-12-18T09:36:18-05:00",
+          "tree_id": "d83951246f58c1e2de76e6afa9783120674026ba",
+          "url": "https://github.com/ayutaz/piper-plus/commit/15122d747cfc78c101bc7328594e5ab45b038e5d"
+        },
+        "date": 1797604627188,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0928,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 21.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 43.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 541.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 226.3,
             "unit": "MB"
           },
           {
