@@ -25,6 +25,8 @@ on:
       - 'src/wasm/openjtalk-web/package.json'
       - 'src/wasm/openjtalk-web/package-lock.json'
       - '.github/workflows/sbom.yml'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/go-cache/action.yml'
   push:
     branches: [dev, main]
     tags:

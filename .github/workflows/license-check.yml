@@ -41,6 +41,8 @@ on:
       - "src/go/go.mod"
       - "src/go/go.sum"
       - ".github/workflows/license-check.yml"
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - ".github/actions/go-cache/**"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}

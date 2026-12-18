@@ -1,0 +1,115 @@
+# Which workflow runs which runtime's tests, and what may stay un-triggered.
+#
+# Read by scripts/check_helper_fixture_triggers.py (Issue #1113). For every
+# [[roots]] entry, each repository file a test source under `tests` names (a
+# fixture, a contract TOML, a test model) must be matched by the trigger of
+# every runner: the workflow's `paths:` (each of `pull_request` and `push`),
+# or, for a runner with `job`, the dorny/paths-filter lists that job's `if:`
+# reads.
+#
+# [[exemptions]] is the one allowlist of the gate, shared with
+# tests/scripts/test_docker_workflow_paths.py:
+#
+#   check     "helper"      a file a workflow calls (`uses: ./...`, a `*.sh`,
+#                           `tools/*.py` or `scripts/*.py` in a `run:` step)
+#             "fixture"     a file a test source under a root names
+#             "docker-copy" a file a Dockerfile copies (source = Dockerfile,
+#                           path = the COPY source as written)
+#   workflow  the workflow file name whose trigger misses the path
+#   path      the file, or a paths:-style glob
+#   source    optional: the test file / job id / Dockerfile it applies to
+#   reason    why a change to the path may leave the workflow un-run
+#
+# An exemption that matches no finding fails the gate, so fixing a gap means
+# deleting its entry.
+
+[meta]
+spec_version = 1
+last_updated = "2026-12-18"
+applies_to = ["cpp", "csharp", "go", "rust", "python", "wasm", "kotlin", "swift"]
+canonical_reference = "scripts/check_helper_fixture_triggers.py"
+# Unknown keys fail the gate: a typo such as `sources` for `source` must not
+# widen an exemption silently.
+forward_compat_policy = "strict"
+
+[[roots]]
+id = "cpp"
+tests = ["src/cpp/tests/**"]
+# cpp-tests.yml no longer runs the unit tests on a pull request (its sanitizer
+# jobs are workflow_dispatch only); ci.yml's cpp-tests job does.
+runners = [{ workflow = "ci.yml", job = "cpp-tests" }]
+
+[[roots]]
+id = "csharp"
+tests = ["src/csharp/*.Tests/**"]
+runners = [{ workflow = "csharp-ci.yml" }]
+
+[[roots]]
+id = "go"
+tests = ["src/go/**/*_test.go"]
+runners = [{ workflow = "go-ci.yml" }]
+
+[[roots]]
+id = "wasm"
+tests = ["src/wasm/openjtalk-web/test/**"]
+runners = [
+  { workflow = "test-webassembly.yml" },
+  { workflow = "ci.yml", job = "npm-package-tests" },
+]
+
+[[roots]]
+id = "rust-core"
+tests = ["src/rust/piper-core/tests/**", "src/rust/piper-cli/tests/**"]
+runners = [{ workflow = "rust-tests.yml" }]
+
+[[roots]]
+id = "rust-g2p"
+tests = ["src/rust/piper-plus-g2p/tests/**"]
+runners = [{ workflow = "rust-tests.yml" }, { workflow = "g2p-rust-ci.yml" }]
+
+[[roots]]
+id = "python"
+tests = ["src/python/tests/**", "src/python_run/tests/**"]
+runners = [{ workflow = "python-tests.yml" }]
+
+[[roots]]
+id = "wasm-g2p"
+tests = ["src/wasm/g2p/test/**"]
+runners = [{ workflow = "g2p-wasm-ci.yml" }]
+
+[[roots]]
+id = "python-g2p"
+tests = ["src/python/g2p/tests/**"]
+runners = [{ workflow = "g2p-python-ci.yml" }]
+
+[[roots]]
+id = "kotlin"
+tests = ["android/piper-plus-g2p/src/test/**", "android/piper-plus-g2p/src/sharedTest/**", "android/piper-plus-g2p/src/androidTest/**"]
+runners = [{ workflow = "kotlin-g2p-ci.yml" }]
+
+[[roots]]
+id = "swift"
+tests = ["tests/PiperPlusG2PTests/**"]
+runners = [{ workflow = "swift-g2p-ci.yml" }]
+
+# ---------------------------------------------------------------------------
+# Exemptions
+# ---------------------------------------------------------------------------
+
+[[exemptions]]
+check = "fixture"
+workflow = "python-tests.yml"
+path = "docs/migration/v1.11-to-v1.12.md"
+source = "src/python/tests/test_hifigan_ckpt_rejection.py"
+reason = """the test checks that the HiFi-GAN rejection message names the \
+migration guide (`assert "docs/migration/..." in msg`); it never opens the \
+guide, so editing the guide cannot change the result"""
+
+[[exemptions]]
+check = "docker-copy"
+workflow = "docker-build.yml"
+path = "src/python_run/piper_plus"
+source = "docker/wyoming/Dockerfile"
+reason = """python-tests.yml runs the wyoming tests on these files; adding \
+src/python_run/** here would build all nine images on most Python runtime \
+pull requests"""

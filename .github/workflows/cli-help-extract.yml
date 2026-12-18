@@ -38,6 +38,11 @@ on:
       - 'tests/scripts/test_sanitize_cli_help.py'
       - 'tests/scripts/test_cli_help_extract_workflow.py'
       - '.github/workflows/cli-help-extract.yml'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/ort-cache/**'
+      - 'scripts/prefetch_cmake_deps.py'
+      - 'scripts/download_ort_android.sh'
+      - 'scripts/install_onnxruntime_nuget.sh'
       # Builds the rust / csharp / go / cpp CLIs.
       - '.github/actions/build-cli/**'
   workflow_dispatch:
@@ -92,7 +97,13 @@ jobs:
               - 'docs/reference/cli-help/python-surface-allowlist.txt'
             rust:
               - *shared
-              - &build-cli '.github/actions/build-cli/**'
+              # build-cli and what it calls (#1113).
+              - &build-cli
+                - '.github/actions/build-cli/**'
+                - '.github/actions/ort-cache/**'
+                - 'scripts/prefetch_cmake_deps.py'
+                - 'scripts/download_ort_android.sh'
+                - 'scripts/install_onnxruntime_nuget.sh'
               - 'src/rust/piper-cli/**'
               - 'docs/reference/cli-help/rust.txt'
             csharp:
