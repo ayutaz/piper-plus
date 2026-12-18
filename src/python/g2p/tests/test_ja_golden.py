@@ -26,6 +26,9 @@ from tests.conftest import requires_ja
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 GOLDEN = REPO_ROOT / "tests" / "fixtures" / "g2p" / "ja_golden.json"
+CROSS_RUNTIME_CASES = (
+    REPO_ROOT / "tests" / "fixtures" / "g2p" / "phoneme_test_cases.json"
+)
 UPGRADE_DOC = "docs/guides/development/pyopenjtalk-plus-upgrade.md"
 
 # Sentences whose output changed between pyopenjtalk-plus releases (#1021).
@@ -74,6 +77,21 @@ def test_golden_keeps_version_sensitive_sentences():
     texts = {case["text"] for case in _golden()["cases"]}
     missing = [text for text in VERSION_SENSITIVE if text not in texts]
     assert not missing, f"ja_golden.json lost version-sensitive sentences: {missing}"
+
+
+def test_golden_covers_every_cross_runtime_japanese_case():
+    # The cross-runtime golden skips its Japanese cases (skipped_ja_cases), so
+    # their Python output is pinned here instead.
+    source = json.loads(CROSS_RUNTIME_CASES.read_text(encoding="utf-8"))
+    texts = {case["text"] for case in _golden()["cases"]}
+    missing = [
+        case["input"]
+        for case in source["test_cases"]
+        if case.get("language") == "ja" and case["input"] not in texts
+    ]
+    assert not missing, (
+        f"ja_golden.json lacks Japanese cases of {CROSS_RUNTIME_CASES.name}: {missing}"
+    )
 
 
 @requires_ja

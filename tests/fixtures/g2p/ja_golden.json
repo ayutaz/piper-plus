@@ -2005,6 +2005,192 @@
       "notes": "from src/python/tests/test_runtime_phoneme_ids_parity.py",
       "expected_phonemes": ["g", "e", "]", "[", "N_ng", "k", "i", "d", "e", "s", "U", "k", "a", "?!"],
       "expected_prosody": [[0, 1, 6], [0, 1, 6], null, null, [1, 2, 5], [2, 3, 4], [2, 3, 4], [3, 4, 3], [3, 4, 3], [4, 5, 2], [4, 5, 2], [5, 6, 1], [5, 6, 1], null]
+    },
+    {
+      "text": "一",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["i", "[", "ch", "i"],
+      "expected_prosody": [[-1, 1, 2], null, [0, 2, 1], [0, 2, 1]]
+    },
+    {
+      "text": "二",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["n", "#", "i"],
+      "expected_prosody": [[0, 1, 1], null, [0, 1, 1]]
+    },
+    {
+      "text": "三",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["s", "a", "[", "N_uvular"],
+      "expected_prosody": [[-1, 1, 2], [-1, 1, 2], null, [0, 2, 1]]
+    },
+    {
+      "text": "四",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["y", "o", "]", "[", "N_uvular"],
+      "expected_prosody": [[0, 1, 2], [0, 1, 2], null, null, [1, 2, 1]]
+    },
+    {
+      "text": "五",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["g", "#", "o"],
+      "expected_prosody": [[0, 1, 1], null, [0, 1, 1]]
+    },
+    {
+      "text": "六",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["r", "o", "[", "k", "u"],
+      "expected_prosody": [[-1, 1, 2], [-1, 1, 2], null, [0, 2, 1], [0, 2, 1]]
+    },
+    {
+      "text": "七",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["n", "a", "]", "[", "n", "a"],
+      "expected_prosody": [[0, 1, 2], [0, 1, 2], null, null, [1, 2, 1], [1, 2, 1]]
+    },
+    {
+      "text": "八",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["h", "a", "[", "ch", "i"],
+      "expected_prosody": [[-1, 1, 2], [-1, 1, 2], null, [0, 2, 1], [0, 2, 1]]
+    },
+    {
+      "text": "九",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["ky", "u", "]", "[", "u"],
+      "expected_prosody": [[0, 1, 2], [0, 1, 2], null, null, [1, 2, 1]]
+    },
+    {
+      "text": "十",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["j", "u", "]", "[", "u"],
+      "expected_prosody": [[0, 1, 2], [0, 1, 2], null, null, [1, 2, 1]]
+    },
+    {
+      "text": "百",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["hy", "a", "[", "k", "u"],
+      "expected_prosody": [[-1, 1, 2], [-1, 1, 2], null, [0, 2, 1], [0, 2, 1]]
+    },
+    {
+      "text": "千",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["s", "e", "]", "[", "N_uvular"],
+      "expected_prosody": [[0, 1, 2], [0, 1, 2], null, null, [1, 2, 1]]
+    },
+    {
+      "text": "万",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["m", "a", "]", "[", "N_uvular"],
+      "expected_prosody": [[0, 1, 2], [0, 1, 2], null, null, [1, 2, 1]]
+    },
+    {
+      "text": "赤",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["a", "]", "[", "k", "a"],
+      "expected_prosody": [[0, 1, 2], null, null, [1, 2, 1], [1, 2, 1]]
+    },
+    {
+      "text": "青",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["a", "]", "[", "o"],
+      "expected_prosody": [[0, 1, 2], null, null, [1, 2, 1]]
+    },
+    {
+      "text": "白",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["sh", "i", "]", "[", "r", "o"],
+      "expected_prosody": [[0, 1, 2], [0, 1, 2], null, null, [1, 2, 1], [1, 2, 1]]
+    },
+    {
+      "text": "黒",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["k", "u", "]", "[", "r", "o"],
+      "expected_prosody": [[0, 1, 2], [0, 1, 2], null, null, [1, 2, 1], [1, 2, 1]]
+    },
+    {
+      "text": "猫",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["n", "e", "]", "[", "k", "o"],
+      "expected_prosody": [[0, 1, 2], [0, 1, 2], null, null, [1, 2, 1], [1, 2, 1]]
+    },
+    {
+      "text": "犬",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["i", "[", "n", "u"],
+      "expected_prosody": [[-1, 1, 2], null, [0, 2, 1], [0, 2, 1]]
+    },
+    {
+      "text": "鳥",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["t", "o", "[", "r", "i"],
+      "expected_prosody": [[-1, 1, 2], [-1, 1, 2], null, [0, 2, 1], [0, 2, 1]]
+    },
+    {
+      "text": "魚",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["s", "a", "[", "k", "a", "n", "a"],
+      "expected_prosody": [[-2, 1, 3], [-2, 1, 3], null, [-1, 2, 2], [-1, 2, 2], [0, 3, 1], [0, 3, 1]]
+    },
+    {
+      "text": "水",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["m", "i", "[", "z", "u"],
+      "expected_prosody": [[-1, 1, 2], [-1, 1, 2], null, [0, 2, 1], [0, 2, 1]]
+    },
+    {
+      "text": "火",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["h", "#", "i"],
+      "expected_prosody": [[0, 1, 1], null, [0, 1, 1]]
+    },
+    {
+      "text": "山",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["y", "a", "[", "m", "a"],
+      "expected_prosody": [[-1, 1, 2], [-1, 1, 2], null, [0, 2, 1], [0, 2, 1]]
+    },
+    {
+      "text": "川",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["k", "a", "[", "w", "a"],
+      "expected_prosody": [[-1, 1, 2], [-1, 1, 2], null, [0, 2, 1], [0, 2, 1]]
+    },
+    {
+      "text": "海",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["u", "]", "[", "m", "i"],
+      "expected_prosody": [[0, 1, 2], null, null, [1, 2, 1], [1, 2, 1]]
+    },
+    {
+      "text": "空",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["s", "o", "]", "[", "r", "a"],
+      "expected_prosody": [[0, 1, 2], [0, 1, 2], null, null, [1, 2, 1], [1, 2, 1]]
+    },
+    {
+      "text": "雨",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["a", "]", "[", "m", "e"],
+      "expected_prosody": [[0, 1, 2], null, null, [1, 2, 1], [1, 2, 1]]
+    },
+    {
+      "text": "雪",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["y", "u", "[", "k", "i"],
+      "expected_prosody": [[-1, 1, 2], [-1, 1, 2], null, [0, 2, 1], [0, 2, 1]]
+    },
+    {
+      "text": "月",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["ts", "U", "[", "k", "i"],
+      "expected_prosody": [[-1, 1, 2], [-1, 1, 2], null, [0, 2, 1], [0, 2, 1]]
+    },
+    {
+      "text": "日",
+      "notes": "from tests/fixtures/g2p/phoneme_test_cases.json",
+      "expected_phonemes": ["h", "#", "i"],
+      "expected_prosody": [[0, 1, 1], null, [0, 1, 1]]
     }
   ]
 }
