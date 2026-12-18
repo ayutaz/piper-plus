@@ -43,8 +43,9 @@ PiperPlusG2p.create(context).use { g2p ->
 
 ### 3. (Optional) Enable Japanese
 
-Japanese requires the OpenJTalk dictionary (~102 MB). Bundle it as an asset
-or fetch it at runtime from Hugging Face Hub:
+Japanese requires the OpenJTalk dictionary (~107 MB). Bundle it as an asset
+or fetch it at runtime (the pyopenjtalk-plus 0.4.1.post9 dictionary that the
+other piper-plus runtimes use, SHA-256 pinned):
 
 ```kotlin
 // Option A: bundled in `assets/open_jtalk_dic/` (see Dictionary guide)
@@ -53,8 +54,8 @@ PiperPlusG2p.create(context, dict).use { g2p ->
     g2p.phonemize("こんにちは", "ja")
 }
 
-// Option B: download once at runtime
-val dict = DictionaryDownloader.downloadFromHuggingFace(context)
+// Option B: download once at runtime (~25 MB, from PyPI)
+val dict = DictionaryDownloader.download(context)
 ```
 
 > See [Dictionary distribution guide](../../docs/guides/platform/android-g2p-dictionary.md)
@@ -74,7 +75,7 @@ val dict = DictionaryDownloader.downloadFromHuggingFace(context)
 | `data class PhonemeResult`                  | `phonemes` / `phonemeList` / `language` / `numPhonemes`. |
 | `class PiperPlusG2pException`               | Thrown on native error. Subclass of `RuntimeException`. |
 | `class OpenJTalkDictionary`                 | Handle to an extracted OpenJTalk dictionary directory. |
-| `object DictionaryDownloader`               | `suspend` helper that fetches the dictionary from Hugging Face Hub. |
+| `object DictionaryDownloader`               | `suspend` helpers: `download` fetches the pinned post9 dictionary; `downloadFromHuggingFace` fetches a tar from a Hugging Face repo you name. |
 | `TextSanitizer.stripControlChars(text)`     | Removes control characters by the shared rule (`docs/spec/input-sanitize-contract.toml`); `phonemize` calls it before the native call. |
 
 ---

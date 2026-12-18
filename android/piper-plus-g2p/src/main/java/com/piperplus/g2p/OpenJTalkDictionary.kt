@@ -16,8 +16,8 @@ import java.io.InputStream
  *    in your APK and call [fromAssets].
  * 2. **Filesystem path** — use [fromPath] when the dictionary lives at a
  *    known absolute path (e.g. `Context.filesDir`).
- * 3. **Runtime download** — use `DictionaryDownloader` (M6) to fetch from
- *    Hugging Face Hub on first launch.
+ * 3. **Runtime download** — use `DictionaryDownloader.download` (M6) to
+ *    fetch the pinned pyopenjtalk-plus 0.4.1.post9 dictionary on first launch.
  *
  * The internal [path] is what gets passed to [PiperPlusG2p.create] which in
  * turn forwards it to the native C API as `dict_dir`.
