@@ -17,6 +17,9 @@ on:
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - '.github/workflows/g2p-rust-ci.yml'
+      # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
+      - 'tests/fixtures/dictionary/apply_cases.json'
+      - 'tests/fixtures/g2p/encode_training_layout.json'
     tags:
       - 'rust-g2p-v*'
   pull_request:
@@ -34,6 +37,9 @@ on:
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - '.github/workflows/g2p-rust-ci.yml'
+      # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
+      - 'tests/fixtures/dictionary/apply_cases.json'
+      - 'tests/fixtures/g2p/encode_training_layout.json'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}

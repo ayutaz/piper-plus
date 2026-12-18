@@ -82,6 +82,12 @@ on:
       - 'tests/scripts/test_wasm_onnx_ci_contract.py'
       - 'tests/scripts/test_python_release_wheels.py'
       - 'tests/scripts/test_npm_release_ci.py'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/ort-cache/**'
+      - '.github/actions/npm-cache/**'
+      - 'scripts/prefetch_cmake_deps.py'
+      - 'scripts/download_ort_android.sh'
+      - 'scripts/install_onnxruntime_nuget.sh'
 
 env:
   NODE_VERSION: '24.x'
@@ -176,6 +182,8 @@ jobs:
               - 'test/fixtures/speaker_encoder_golden.json'
               - 'test/models/**'
               - 'test/model_resolution_vectors.json'
+              # Read by test_custom_dictionary_contract (#1113).
+              - 'tests/fixtures/dictionary/apply_cases.json'
             wasm:
               - 'src/wasm/**'
               # Read by the input-sanitize contract tests of both npm packages.
@@ -197,6 +205,13 @@ jobs:
               # contents"); a PR that edits only these must still run them.
               - 'scripts/check_npm_exports_shipped.py'
               - 'scripts/check_wasm_variant_shipping.py'
+              # Read by the ORT session, short-text, timing and audio
+              # regression tests in test:npm-package:all (#1113).
+              - 'tests/fixtures/ort_session/**'
+              - 'tests/fixtures/short_text/**'
+              - 'tests/fixtures/phoneme_timing/**'
+              - 'tests/fixtures/g2p/audio-regression-baseline.json'
+              - 'test/models/multilingual-test-medium.onnx.json'
             go:
               - 'src/go/**'
             docker:
@@ -209,6 +224,11 @@ jobs:
               - 'scripts/check_test_skips.py'
               - 'docs/spec/test-skip-allowlist.toml'
               - '.github/actions/check-test-skips/**'
+              # Called by _build-test-cpp.yml and its ort-cache action (#1113).
+              - '.github/actions/ort-cache/**'
+              - 'scripts/prefetch_cmake_deps.py'
+              - 'scripts/download_ort_android.sh'
+              - 'scripts/install_onnxruntime_nuget.sh'
             ci-config-wasm:
               - '.github/workflows/ci.yml'
               - '.github/workflows/wasm-build.yml'
@@ -217,6 +237,8 @@ jobs:
               - '.github/workflows/test-webassembly.yml'
               - 'tests/scripts/test_wasm_onnx_ci_contract.py'
               - 'tests/scripts/test_npm_release_ci.py'
+              # Called by npm-package-tests (#1113).
+              - '.github/actions/npm-cache/**'
             zh-en-data:
               # Source-of-truth + 6 mirrors. Any drift in any mirror should
               # trigger every per-runtime test job, not just the JSON sync gate.

@@ -17,6 +17,9 @@ on:
       - 'scripts/install_onnxruntime_nuget.sh'
       - '.github/actions/android-ndk/**'
       - '.github/workflows/release-kotlin-g2p.yml'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/gradle-resolve/**'
+      - '.github/actions/ort-cache/**'
   workflow_dispatch:
     inputs:
       version:

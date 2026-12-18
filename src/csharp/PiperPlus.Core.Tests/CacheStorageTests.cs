@@ -78,6 +78,91 @@ public sealed class CacheStorageTests
         }
     }
 
+    // Issue #686: every writer must hand ORT its own temp file and publish it
+    // by rename. Two sessions that asked ORT to write the shared .opt.onnx at
+    // once failed on Windows with "system error number 13".
+    [Fact]
+    public void TempCachePath_IsNotTheSharedCachePath()
+    {
+        string optimized = Path.Join(Path.GetTempPath(), "model.cpu.opt.onnx");
+        string temp = SessionFactory.NewTempCachePath(optimized);
+        Assert.NotEqual(optimized, temp);
+        Assert.StartsWith(optimized + ".", temp);
+        Assert.EndsWith(".tmp", temp);
+        Assert.Contains($".{Environment.ProcessId}.", temp);
+
+        // Same directory, so the publishing rename is atomic.
+        Assert.Equal(Path.GetDirectoryName(optimized), Path.GetDirectoryName(temp));
+    }
+
+    [Fact]
+    public void TempCachePath_DiffersBetweenWriters()
+    {
+        string optimized = Path.Join(Path.GetTempPath(), "model.cpu.opt.onnx");
+        string[] paths = new string[1000];
+        Parallel.For(0, paths.Length, i => paths[i] = SessionFactory.NewTempCachePath(optimized));
+        Assert.Equal(paths.Length, paths.Distinct().Count());
+    }
+
+    [Fact]
+    public void Create_ConcurrentWritersOnOneModel_AllLoadAndPublishOneCache()
+    {
+        string directory = NewModelDirectory();
+        try
+        {
+            string model = Path.Join(directory, "model.onnx");
+            InferenceSession[] sessions = new InferenceSession[8];
+            try
+            {
+                Parallel.For(0, sessions.Length, i => sessions[i] = SessionFactory.Create(model));
+                foreach (InferenceSession session in sessions)
+                {
+                    AssertRunsInference(session);
+                }
+            }
+            finally
+            {
+                foreach (InferenceSession? session in sessions)
+                {
+                    session?.Dispose();
+                }
+            }
+
+            Assert.True(File.Exists(Path.Join(directory, "model.cpu.opt.onnx")));
+            Assert.True(File.Exists(Path.Join(directory, "model.cpu.opt.onnx.ok")));
+            Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Create_RenameFails_WritesNoSentinelAndStillLoads()
+    {
+        string directory = NewModelDirectory();
+        try
+        {
+            string model = Path.Join(directory, "model.onnx");
+
+            // A directory where the cache file belongs: the rename onto it
+            // fails, as when another writer holds the file open on Windows.
+            Directory.CreateDirectory(Path.Join(directory, "model.cpu.opt.onnx"));
+            using (InferenceSession session = SessionFactory.Create(model))
+            {
+                AssertRunsInference(session);
+            }
+
+            Assert.False(File.Exists(Path.Join(directory, "model.cpu.opt.onnx.ok")));
+            Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     private static string NewModelDirectory()
     {
         string directory = Path.Join(Path.GetTempPath(), "piper-cache-storage-" + Guid.NewGuid().ToString("N"));

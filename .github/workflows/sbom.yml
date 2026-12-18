@@ -25,6 +25,8 @@ on:
       - 'src/wasm/openjtalk-web/package.json'
       - 'src/wasm/openjtalk-web/package-lock.json'
       - '.github/workflows/sbom.yml'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/go-cache/action.yml'
   push:
     branches: [dev, main]
     tags:
@@ -196,7 +198,7 @@ jobs:
       - if: ${{ !cancelled() }}
         uses: actions/setup-go@v6.5.0
         with:
-          go-version-file: src/go/go.mod
+          go-version-file: src/go/.go-version
           # setup-go saves on every ref; go-cache saves on dev only (#1099).
           cache: false
 

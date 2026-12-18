@@ -29,6 +29,8 @@ on:
       - 'docs/spec/test-skip-allowlist.toml'
       - 'tests/fixtures/cli_consumer/**'
       - '.github/workflows/consumer-contracts.yml'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/go-cache/**'
   # A push runs on the same paths as a pull request: the push to dev runs
   # what pull requests leave out, for the same changes
   # (docs/ci/pr-vs-dev-matrix.md, docs/ci/dev-push-triggers.md).
@@ -59,6 +61,8 @@ on:
       - 'docs/spec/test-skip-allowlist.toml'
       - 'tests/fixtures/cli_consumer/**'
       - '.github/workflows/consumer-contracts.yml'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/go-cache/**'
   workflow_dispatch:
 
 permissions:
@@ -103,7 +107,7 @@ jobs:
       - uses: actions/setup-go@v6.5.0
         if: matrix.runtime == 'go'
         with:
-          go-version-file: src/go/go.mod
+          go-version-file: src/go/.go-version
           # setup-go saves on every ref; go-cache saves on dev only (#1099).
           cache: false
       - uses: ./.github/actions/go-cache

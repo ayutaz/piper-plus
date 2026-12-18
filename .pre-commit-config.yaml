@@ -383,7 +383,7 @@ repos:
         name: "timing output forces LF (6 runtimes vs contract toml)"
         entry: uv run --no-sync python scripts/check_timing_newline_parity.py
         language: system
-        files: ^(src/python_run/piper_plus/timing\.py|src/rust/piper-core/src/timing\.rs|src/go/piperplus/timing\.go|src/wasm/openjtalk-web/src/timing\.js|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/cpp/main\.cpp|docs/spec/phoneme-timing-contract\.toml|scripts/check_timing_newline_parity\.py)$
+        files: ^(src/python_run/piper_plus/timing\.py|src/rust/piper-core/src/timing\.rs|src/go/piperplus/timing\.go|src/wasm/openjtalk-web/src/timing\.js|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/cpp/main\.cpp|docs/spec/phoneme-timing-contract\.toml|scripts/check_timing_newline_parity\.py|tests/scripts/test_check_timing_newline_parity\.py|scripts/gate_source\.py)$
         pass_filenames: false
 
       # ゲートは trigger が見せてくれる範囲しか守れない。 GitHub は
@@ -466,7 +466,7 @@ repos:
         name: "ORT cache published by rename (4 impls vs contract toml)"
         entry: uv run --no-sync python scripts/check_ort_cache_concurrency.py
         language: system
-        files: ^(docs/spec/ort-session-contract\.toml|src/python/piper_train/ort_utils\.py|src/python/tests/test_ort_utils\.py|src/python_run/piper_plus/voice\.py|src/python_run/tests/test_runtime\.py|src/csharp/PiperPlus\.Core/Inference/SessionFactory\.cs|src/rust/piper-core/src/engine\.rs|scripts/check_ort_cache_concurrency\.py|scripts/gate_source\.py)$
+        files: ^(docs/spec/ort-session-contract\.toml|src/python/piper_train/ort_utils\.py|src/python/tests/test_ort_utils\.py|src/python_run/piper_plus/voice\.py|src/python_run/tests/test_runtime\.py|src/csharp/PiperPlus\.Core/Inference/SessionFactory\.cs|src/rust/piper-core/src/engine\.rs|src/csharp/PiperPlus\.Core\.Tests/CacheStorageTests\.cs|scripts/check_ort_cache_concurrency\.py|tests/scripts/test_check_ort_cache_concurrency\.py|scripts/gate_source\.py)$
         pass_filenames: false
 
       - id: srt-rounding-parity
@@ -527,7 +527,7 @@ repos:
         name: Swift G2P xcframework ABI contract
         entry: uv run --no-sync python scripts/check_swift_g2p_contract.py
         language: system
-        files: ^(docs/spec/swift-g2p-contract\.toml|Sources/PiperPlusG2P/.*|scripts/check_swift_g2p_contract\.py|scripts/check_pua_consistency\.py|src/python/g2p/piper_plus_g2p/data/pua\.json)$
+        files: ^(docs/spec/swift-g2p-contract\.toml|Sources/PiperPlusG2P/.*|src/rust/piper-plus-g2p/src/ffi\.rs|scripts/check_swift_g2p_contract\.py|tests/scripts/test_check_swift_g2p_contract\.py|scripts/check_pua_consistency\.py|scripts/gate_source\.py|src/python/g2p/piper_plus_g2p/data/pua\.json)$
         pass_filenames: false
 
       # M2 T-005: docs/spec/model-sha256-manifest.toml の構造健全性 gate。
@@ -718,7 +718,7 @@ repos:
         name: Speaker encoder (ECAPA-TDNN) contract
         entry: uv run --no-sync python scripts/check_speaker_encoder_contract.py
         language: system
-        files: ^(docs/reference/speaker-encoder-contract\.md|scripts/check_speaker_encoder_contract\.py|src/python/piper_train/speaker_encoder/.*\.py|src/cpp/tests/test_speaker_encoder_e2e\.cpp|src/cpp/tests/test_speaker_encoder_golden\.cpp|src/csharp/PiperPlus\.Core\.Tests/SpeakerEncoderE2ETests\.cs|src/csharp/PiperPlus\.Core\.Tests/SpeakerEncoderTests\.cs|src/go/piperplus/speaker_encoder_e2e_test\.go|src/go/piperplus/speaker_encoder_test\.go|src/rust/piper\-core/tests/test_speaker_encoder_e2e\.rs|src/rust/piper\-core/tests/test_speaker_encoder_golden\.rs|src/wasm/openjtalk\-web/test/js/test\-speaker\-encoder\-e2e\.js|src/wasm/openjtalk\-web/test/js/test\-speaker\-encoder\-golden\.js|test/fixtures/speaker_encoder_golden\.json|test/generate_speaker_encoder_golden\.py|test/test_speaker_encoder_e2e\.py)$
+        files: ^(docs/reference/speaker-encoder-contract\.md|scripts/check_speaker_encoder_contract\.py|src/python/piper_train/speaker_encoder/.*\.py|src/cpp/tests/test_speaker_encoder_e2e\.cpp|src/cpp/tests/test_speaker_encoder_golden\.cpp|src/csharp/PiperPlus\.Core\.Tests/SpeakerEncoderE2ETests\.cs|src/csharp/PiperPlus\.Core\.Tests/SpeakerEncoderTests\.cs|src/go/piperplus/speaker_encoder_e2e_test\.go|src/go/piperplus/speaker_encoder_test\.go|src/rust/piper\-core/tests/test_speaker_encoder_e2e\.rs|src/rust/piper\-core/tests/test_speaker_encoder_golden\.rs|src/wasm/openjtalk\-web/test/js/test\-speaker\-encoder\-e2e\.js|src/wasm/openjtalk\-web/test/js/test\-speaker\-encoder\-golden\.js|test/fixtures/speaker_encoder_golden\.json|test/generate_speaker_encoder_golden\.py|test/test_speaker_encoder_e2e\.py|src/python/tests/test_speaker_encoder_golden\.py|tests/scripts/test_check_speaker_encoder_contract\.py|scripts/gate_source\.py)$
         pass_filenames: false
 
       # PT BR/EU dialect (5 phenomena post-processing) contract gate。
@@ -938,7 +938,7 @@ repos:
         name: Input sanitize contract (control characters stripped before phonemizing)
         entry: uv run --no-sync python scripts/check_input_sanitize_contract.py
         language: system
-        files: ^(\.pre-commit-config\.yaml|docs/spec/input-sanitize-contract\.toml|scripts/check_input_sanitize_contract\.py|tests/scripts/test_check_input_sanitize_contract\.py|(tests/fixtures/g2p|src/rust/piper-plus-g2p/tests/fixtures)/input_sanitize_cases\.json|src/python/g2p/piper_plus_g2p/[^/]+\.py|src/python/g2p/tests/test_input_contract\.py|src/rust/piper-plus-g2p/(src/[^/]+\.rs|tests/input_sanitize\.rs)|src/python_run/piper_plus/(voice|phonemize/multilingual|api/api)\.py|src/python_run/tests/test_input_sanitize_contract\.py|src/go/(phonemize|piperplus)/[^/]+\.go|src/csharp/PiperPlus\.Core/Phonemize/[^/]+\.cs|src/csharp/PiperPlus\.Cli/Program\.cs|src/csharp/PiperPlus\.Core\.Tests/(TextSanitizerContractTests|CliInputSanitizeTests)\.cs|src/cpp/(piper|piper_plus_c_api|main|chinese_phonemize)\.cpp|src/cpp/text_sanitize\.hpp|src/cpp/tests/test_input_sanitize_contract\.cpp|scripts/test_cpp_cli_input_sanitize\.py|src/wasm/g2p/(src/([^/]+/)?index|src/sanitize|test/test-input-sanitize-contract)\.js|src/wasm/openjtalk-web/(src/(index|sanitize)|test/js/test-input-sanitize-contract)\.js|android/piper-plus-g2p/src/(main/java/com/piperplus/g2p/(PiperPlusG2p|TextSanitizer)|test/java/com/piperplus/g2p/InputSanitizeContractTest|androidTest/java/com/piperplus/g2p/InputSanitizeInstrumentedTest)\.kt|Sources/PiperPlusG2P/(Phonemizer|TextSanitizer)\.swift|tests/PiperPlusG2PTests/InputSanitizeContractTests\.swift|\.claude/skills/check-cross-runtime/SKILL\.md|scripts/cross_runtime_check\.py)$
+        files: ^(\.pre-commit-config\.yaml|docs/spec/input-sanitize-contract\.toml|scripts/check_input_sanitize_contract\.py|tests/scripts/test_check_input_sanitize_contract\.py|(tests/fixtures/g2p|src/rust/piper-plus-g2p/tests/fixtures)/input_sanitize_cases\.json|src/python/g2p/piper_plus_g2p/[^/]+\.py|src/python/g2p/tests/test_input_contract\.py|src/rust/piper-plus-g2p/(src/[^/]+\.rs|tests/input_sanitize\.rs)|src/python_run/piper_plus/(voice|phonemize/multilingual|api/api)\.py|src/python_run/tests/test_input_sanitize_contract\.py|src/go/(phonemize|piperplus)/[^/]+\.go|src/csharp/PiperPlus\.Core/Phonemize/[^/]+\.cs|src/csharp/PiperPlus\.Cli/Program\.cs|src/csharp/PiperPlus\.Core\.Tests/(TextSanitizerContractTests|CliInputSanitizeTests)\.cs|src/cpp/(piper|piper_plus_c_api|main|chinese_phonemize)\.cpp|src/cpp/text_sanitize\.hpp|src/cpp/tests/test_input_sanitize_contract\.cpp|scripts/test_cpp_cli_input_sanitize\.py|src/wasm/g2p/(src/([^/]+/)?index|src/sanitize|test/test-input-sanitize-contract)\.js|src/wasm/openjtalk-web/(src/(index|sanitize)|test/js/test-input-sanitize-contract)\.js|android/piper-plus-g2p/src/(main/java/com/piperplus/g2p/(PiperPlusG2p|TextSanitizer)|test/java/com/piperplus/g2p/InputSanitizeContractTest|androidTest/java/com/piperplus/g2p/InputSanitizeInstrumentedTest)\.kt|Sources/PiperPlusG2P/(Phonemizer|TextSanitizer)\.swift|tests/PiperPlusG2PTests/InputSanitizeContractTests\.swift|\.claude/skills/check-cross-runtime/SKILL\.md|scripts/cross_runtime_check\.py|scripts/gate_source\.py)$
         pass_filenames: false
 
       # Mirror of the ort-version-sync steps of .github/workflows/lint-gates.yml. Same Dependabot

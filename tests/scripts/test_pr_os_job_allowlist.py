@@ -97,6 +97,9 @@ DEV_PUSH_ONLY = {
     "g2p-rust-ci.yml::test (macos-latest, 1.88)",
     "g2p-rust-ci.yml::test (windows-latest, 1.88)",
     "g2p-wasm-ci.yml::test (macos-latest, node 24.x)",
+    # Node 26 (newer than the engines floor) runs on a push to dev only (#1105).
+    "g2p-wasm-ci.yml::test (macos-latest, node 26.x)",
+    "g2p-wasm-ci.yml::test (windows-latest, node 26.x)",
     "go-ci.yml::build (macos-latest, darwin, arm64, piper-plus-darwin-arm64)",
     "go-ci.yml::build (windows-latest, windows, amd64, piper-plus-windows-amd64)",
     "python-license.yml::Wheels (macos-latest, Python 3.11)",

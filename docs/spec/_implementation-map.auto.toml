@@ -5,8 +5,8 @@
 [meta]
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
-spec_count = 40
-unique_paths = 288
+spec_count = 41
+unique_paths = 292
 
 # Forward index: spec → paths
 
@@ -492,6 +492,14 @@ paths = [
     "scripts/check_test_skips.py",
 ]
 
+[spec."test-trigger-map.toml"]
+paths = [
+    "docker/wyoming/Dockerfile",
+    "scripts/check_helper_fixture_triggers.py",
+    "src/python/tests/test_hifigan_ckpt_rejection.py",
+    "src/python_run/piper_plus",
+]
+
 [spec."text-splitter-contract.toml"]
 paths = [
     "src/cpp/tests/test_text_splitter_contract.cpp",
@@ -713,6 +721,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."docker/wyoming/Dockerfile"]
+specs = [
+    "test-trigger-map.toml",
+]
+
 [path."scripts/audio_parity.py"]
 specs = [
     "audio-parity-contract.toml",
@@ -736,6 +749,11 @@ specs = [
 [path."scripts/check_doc_examples.py"]
 specs = [
     "doc-examples-contract.toml",
+]
+
+[path."scripts/check_helper_fixture_triggers.py"]
+specs = [
+    "test-trigger-map.toml",
 ]
 
 [path."scripts/check_language_id_map_contract.py"]
@@ -1425,6 +1443,16 @@ specs = [
 [path."src/python/pyproject.toml"]
 specs = [
     "release-versions.toml",
+]
+
+[path."src/python/tests/test_hifigan_ckpt_rejection.py"]
+specs = [
+    "test-trigger-map.toml",
+]
+
+[path."src/python_run/piper_plus"]
+specs = [
+    "test-trigger-map.toml",
 ]
 
 [path."src/python_run/piper_plus/"]

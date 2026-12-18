@@ -40,11 +40,13 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from piper_plus_g2p.encode.pua import FIXED_PUA_MAPPING
 from piper_plus_g2p.registry import get_phonemizer
 from piper_plus_g2p.ssml import SSMLParser
 from piper_train.infer_onnx import (
+    EncodedPhonemes,
+    encode_text,
     ids_have_bos_eos,
+    phonemizer_language,
     prepare_short_text_input,
     trim_short_text_output,
 )
@@ -135,46 +137,45 @@ except ImportError:
     FASTAPI_AVAILABLE = False
 
 
-def _phoneme_ids(phoneme: str, id_map: dict[str, list[int]]) -> list[int] | None:
-    """Resolve legacy tokens or their canonical PUA symbol without changing IDs."""
-    ids = id_map.get(phoneme)
-    if ids is not None:
-        return ids
-    codepoint = FIXED_PUA_MAPPING.get(phoneme)
-    return id_map.get(chr(codepoint)) if codepoint is not None else None
+# PAD / BOS / EOS: the phoneme timing walk advances over them but emits no
+# entry (docs/spec/phoneme-timing-contract.toml [calculation.special_ids]).
+_TIMING_SPECIAL_IDS = frozenset({0, 1, 2})
+
+
+def _encode(
+    text: str,
+    phoneme_id_map: dict[str, list[int]],
+    language: str,
+    language_id_map: dict[str, int] | None,
+    phoneme_type: str | None,
+) -> EncodedPhonemes:
+    """Text to the IDs the model was trained on (issue #1078).
+
+    The same encoder as ``piper_train.infer_onnx`` (``BOS ... EOS`` with a
+    PAD between the IDs, or ``BOS, id..., EOS`` for openjtalk models), so
+    the short-text padding and trims of ``synthesize`` apply.
+    """
+    phonemizer = get_phonemizer(phonemizer_language(language, language_id_map))
+    return encode_text(
+        text,
+        phoneme_id_map,
+        phonemizer,
+        language=language,
+        language_id_map=language_id_map,
+        phoneme_type=phoneme_type,
+    )
 
 
 def text_to_phoneme_ids_and_prosody(
     text: str,
     phoneme_id_map: dict[str, list[int]],
     language: str = "ja",
+    language_id_map: dict[str, int] | None = None,
+    phoneme_type: str | None = None,
 ) -> tuple[list[int], list[dict | None]]:
-    """Convert text to phoneme IDs and prosody features."""
-    phonemizer = get_phonemizer(language)
-    phonemes, prosody_info_list = phonemizer.phonemize_with_prosody(text)
-
-    phoneme_ids: list[int] = []
-    prosody_features: list[dict | None] = []
-
-    for phoneme, prosody_info in zip(phonemes, prosody_info_list, strict=True):
-        ids = _phoneme_ids(phoneme, phoneme_id_map)
-        if ids is not None:
-            phoneme_ids.extend(ids)
-            for _ in ids:
-                if prosody_info is not None:
-                    prosody_features.append(
-                        {
-                            "a1": prosody_info.a1,
-                            "a2": prosody_info.a2,
-                            "a3": prosody_info.a3,
-                        }
-                    )
-                else:
-                    prosody_features.append(None)
-        else:
-            _LOGGER.warning("Unknown phoneme: %s", phoneme)
-
-    return phoneme_ids, prosody_features
+    """Convert text to phoneme IDs (training layout) and prosody features."""
+    encoded = _encode(text, phoneme_id_map, language, language_id_map, phoneme_type)
+    return encoded.phoneme_ids, encoded.prosody_features
 
 
 def audio_float_to_int16(
@@ -200,6 +201,8 @@ class PiperInferenceEngine:
         with open(config_path, encoding="utf-8") as f:
             config = json.load(f)
         self.phoneme_id_map = config["phoneme_id_map"]
+        # Selects the ID layout (openjtalk: no PAD between the IDs).
+        self.phoneme_type: str | None = config.get("phoneme_type")
 
         # The model's own audio settings (issue #1078). ``sample_rate`` is an
         # explicit override; otherwise the WAV header and the phoneme timing
@@ -341,13 +344,16 @@ class PiperInferenceEngine:
 
         Applies the short-text steps of ``PiperVoice``
         (``docs/spec/short-text-contract.toml``, issue #1078): Strategy B
-        always, Strategy A and the post-trims only when the IDs are bracketed
-        by BOS/EOS (see ``piper_train.infer_onnx.ids_have_bos_eos``).
+        always, Strategy A and the post-trims when the IDs are bracketed by
+        BOS/EOS (see ``piper_train.infer_onnx.ids_have_bos_eos``), which the
+        training layout always is.
         """
         phoneme_ids, prosody_features_data = text_to_phoneme_ids_and_prosody(
             text,
             self.phoneme_id_map,
             language=language,
+            language_id_map=self.language_id_map,
+            phoneme_type=self.phoneme_type,
         )
         plan = prepare_short_text_input(
             phoneme_ids,
@@ -417,32 +423,16 @@ class PiperInferenceEngine:
         if not self.has_durations:
             return None
 
-        phonemizer = get_phonemizer(language)
-        phonemes, prosody_info_list = phonemizer.phonemize_with_prosody(text)
-
-        # Build phoneme_ids while remembering the source token for each ID so
-        # we can attach human-readable names to the timing entries.
-        phoneme_ids: list[int] = []
-        prosody_features: list[dict | None] = []
-        token_for_id: list[str] = []
-        for phoneme, prosody_info in zip(phonemes, prosody_info_list, strict=True):
-            ids = _phoneme_ids(phoneme, self.phoneme_id_map)
-            if ids is not None:
-                phoneme_ids.extend(ids)
-                token_for_id.extend([phoneme] * len(ids))
-                for _ in ids:
-                    if prosody_info is not None:
-                        prosody_features.append(
-                            {
-                                "a1": prosody_info.a1,
-                                "a2": prosody_info.a2,
-                                "a3": prosody_info.a3,
-                            }
-                        )
-                    else:
-                        prosody_features.append(None)
-            else:
-                _LOGGER.warning("Unknown phoneme: %s", phoneme)
+        encoded = _encode(
+            text,
+            self.phoneme_id_map,
+            language,
+            self.language_id_map,
+            self.phoneme_type,
+        )
+        phoneme_ids = encoded.phoneme_ids
+        prosody_features = encoded.prosody_features
+        token_for_id = encoded.id_tokens
 
         inputs = self._build_inputs(
             phoneme_ids,
@@ -463,6 +453,9 @@ class PiperInferenceEngine:
         # If durations length disagrees with phoneme_ids (unusual but possible
         # with non-conventional exports), fall back to the shorter length.
         n = min(len(durations), len(token_for_id))
+        # PAD / BOS / EOS get no entry; on a length mismatch every entry is
+        # kept ([calculation.special_ids] on_length_mismatch).
+        skip_special = len(durations) == len(phoneme_ids)
         frame_time_ms = (self.hop_size / self.sample_rate) * 1000.0
 
         phonemes_out: list[dict] = []
@@ -472,6 +465,9 @@ class PiperInferenceEngine:
             duration_ms = dur_frames * frame_time_ms
             start_ms = cursor_ms
             end_ms = cursor_ms + duration_ms
+            cursor_ms = end_ms
+            if skip_special and phoneme_ids[i] in _TIMING_SPECIAL_IDS:
+                continue
             phonemes_out.append(
                 {
                     "phoneme": token_for_id[i],
@@ -480,7 +476,6 @@ class PiperInferenceEngine:
                     "duration_ms": duration_ms,
                 }
             )
-            cursor_ms = end_ms
 
         return {
             "phonemes": phonemes_out,

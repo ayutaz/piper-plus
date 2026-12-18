@@ -30,9 +30,11 @@
  * without it; the Japanese cases also skip when OpenJTalk is unavailable.
  *
  * The Japanese IDs are pyopenjtalk-plus readings with its post9 dictionary.
- * With another dictionary (the C++ CI jobs load open_jtalk_dic 1.11, which
- * puts other accent marks in "いい天気") the Japanese text cases are checked
- * for the layout only; the IDs of the golden phonemes are checked always.
+ * With another dictionary (r9y9 open_jtalk_dic 1.11 puts other accent marks
+ * in "いい天気") the Japanese text cases are checked for the layout only; the
+ * IDs of the golden phonemes are checked always. The C++ CI jobs load the
+ * post9 dictionary and require the full comparison
+ * (PIPER_PLUS_EXPECT_POST9_DICTIONARY=1).
  */
 
 #include <gtest/gtest.h>
@@ -41,6 +43,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -165,14 +168,27 @@ std::vector<piper::Phoneme> goldenPhonemes(const nlohmann::json& golden, std::si
 // True when the OpenJTalk dictionary this process loads reads every golden
 // text as pyopenjtalk-plus did. The golden (and the Japanese IDs pinned in
 // textCases) come from the pyopenjtalk-plus post9 dictionary, which the
-// runtime downloads by default; open_jtalk_dic 1.11, which the C++ CI jobs
-// load, puts other accent marks in "いい天気".
+// runtime downloads by default; another dictionary (r9y9 open_jtalk_dic 1.11
+// puts other accent marks in "いい天気") falls back to the layout check.
+//
+// The C++ CI jobs load the post9 dictionary the build extracts and set
+// PIPER_PLUS_EXPECT_POST9_DICTIONARY=1, so there a dictionary that reads the
+// golden otherwise fails instead of falling back without a word (#1075).
 bool openjtalkReadsLikeTheGolden(const fs::path& root) {
+    const char* expect = std::getenv("PIPER_PLUS_EXPECT_POST9_DICTIONARY");
+    const bool post9Expected = expect != nullptr && std::string(expect) == "1";
     const auto golden = japaneseGolden(root);
     for (std::size_t i = 0; i < golden["texts"].size(); ++i) {
+        const auto text = golden["texts"][i].get<std::string>();
         std::vector<std::vector<piper::Phoneme>> sentences;
-        piper::phonemize_openjtalk(golden["texts"][i].get<std::string>(), sentences);
+        piper::phonemize_openjtalk(text, sentences);
         if (sentences.size() != 1 || sentences[0] != goldenPhonemes(golden, i)) {
+            // No sentences: OpenJTalk is unavailable, which the tests skip on.
+            if (post9Expected && !sentences.empty()) {
+                ADD_FAILURE() << "PIPER_PLUS_EXPECT_POST9_DICTIONARY=1, but the OpenJTalk "
+                                 "dictionary reads \""
+                              << text << "\" otherwise than the pyopenjtalk-plus post9 golden";
+            }
             return false;
         }
     }

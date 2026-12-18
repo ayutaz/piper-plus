@@ -35,6 +35,8 @@ on:
       - 'Package.ci.swift'
       - 'examples/swift-g2p/HelloG2P/**'
       - '.github/workflows/swift-g2p-ci.yml'
+      # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
+      - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
   pull_request:
     paths:
       - 'src/rust/piper-plus-g2p/**'
@@ -47,6 +49,8 @@ on:
       - 'Package.ci.swift'
       - 'examples/swift-g2p/HelloG2P/**'
       - '.github/workflows/swift-g2p-ci.yml'
+      # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
+      - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}

@@ -139,7 +139,7 @@ jobs:
 
       - uses: actions/setup-go@v6.5.0
         with:
-          go-version-file: src/go/go.mod
+          go-version-file: src/go/.go-version
           # No go.sum at the root, so setup-go had nothing to key a cache on;
           # its cache would also save on every ref (#1099).
           cache: false

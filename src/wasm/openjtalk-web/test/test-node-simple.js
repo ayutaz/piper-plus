@@ -62,6 +62,8 @@ try {
     }
 } catch (e) {
     console.log('Could not check dictionary:', e.message);
+    // assets/dict is not tracked (#1075).
+    console.log("Run 'bash prepare-dictionary.sh' to create assets/dict.");
 }
 console.log('\n');
 

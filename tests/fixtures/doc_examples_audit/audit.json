@@ -241,8 +241,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 171,
-      "line_end": 178,
+      "line_start": 178,
+      "line_end": 185,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -256,8 +256,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 184,
-      "line_end": 191,
+      "line_start": 191,
+      "line_end": 198,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -271,8 +271,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 222,
-      "line_end": 226,
+      "line_start": 229,
+      "line_end": 233,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -2009,7 +2009,7 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "4e89fd92a923b40358aa976d3046552c9118e604"
+      "hash_sha1": "3573d9f08101e355153d166e1471a94e1cb252ca"
     },
     {
       "file": "docs/getting-started/windows-setup.md",
@@ -3482,7 +3482,7 @@
     {
       "file": "docs/guides/platform/ios-integration.md",
       "line_start": 131,
-      "line_end": 137,
+      "line_end": 141,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -3490,12 +3490,12 @@
       "placeholders_detected": [],
       "directives_detected": [],
       "env_dependencies": [],
-      "hash_sha1": "be64b6be486941090a5e66c4328b6699270a2e4a"
+      "hash_sha1": "511b9b8ae0790887e0c902e73a223efd9366f80c"
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
-      "line_start": 151,
-      "line_end": 162,
+      "line_start": 155,
+      "line_end": 166,
       "language_raw": "swift",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3505,12 +3505,12 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "e0da8811f93930dcbbcbb7ca5aebdbe7bda9d187"
+      "hash_sha1": "a58ee1b206971b9297545d77835d5fdc9ec01d54"
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
-      "line_start": 176,
-      "line_end": 183,
+      "line_start": 180,
+      "line_end": 187,
       "language_raw": "dart",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3524,8 +3524,8 @@
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
-      "line_start": 187,
-      "line_end": 191,
+      "line_start": 191,
+      "line_end": 195,
       "language_raw": "swift",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3539,8 +3539,8 @@
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
-      "line_start": 197,
-      "line_end": 202,
+      "line_start": 201,
+      "line_end": 206,
       "language_raw": "gdscript",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3554,8 +3554,8 @@
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
-      "line_start": 276,
-      "line_end": 315,
+      "line_start": 280,
+      "line_end": 319,
       "language_raw": "xml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3569,8 +3569,8 @@
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
-      "line_start": 323,
-      "line_end": 326,
+      "line_start": 327,
+      "line_end": 330,
       "language_raw": "xml",
       "language": "unknown",
       "category": "skip_warranted",

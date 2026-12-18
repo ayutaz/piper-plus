@@ -44,10 +44,13 @@
 # Exceptions:
 #   - The docker server and the WebUI apply Strategy A and its post-trim (and
 #     the EOS-region trim of issue #499) only when the phoneme IDs start with
-#     the BOS ID and end with the EOS ID (``ids_have_bos_eos``): both cut the
-#     audio of the first and last IDs as BOS / EOS. Strategy B always applies.
-#     The docker server maps G2P tokens to IDs without BOS / EOS, so today it
-#     applies Strategy B only.
+#     the BOS ID and end with an EOS ID (``$``, or the ``?`` that ends a
+#     Japanese question; ``ids_have_bos_eos``): both cut the audio of the
+#     first and last IDs as BOS / EOS. Strategy B always applies. Both get
+#     their IDs from ``text_to_phoneme_ids_and_prosody`` of
+#     piper_train/infer_onnx.py, which writes the training layout (BOS ...
+#     EOS) for every model, so the condition holds for text input; it only
+#     guards callers that pass their own IDs.
 #   - Neither applies Strategy C (they use the piper_train path, which has
 #     no SSML silence injection); they only flag short input (HTTP header
 #     ``X-Piper-Plus-Warning: short-text-input`` / a Gradio warning).
@@ -240,8 +243,8 @@ noise_w_min_ratio = 0.4
 # config.json override   -              -            -     -   -        -    -
 #
 #                        docker server  WebUI  PiperPlus API / Wyoming
-# Strategy A (padding)   BOS/EOS only   BOS/EOS only   -
-# Strategy A (trim)      BOS/EOS only   BOS/EOS only   -
+# Strategy A (padding)   ✓ (BOS/EOS)    ✓ (BOS/EOS)    -
+# Strategy A (trim)      ✓ (BOS/EOS)    ✓ (BOS/EOS)    -
 # Strategy B (scales)    ✓              ✓              -
 # Strategy C (SSML)      N/A            N/A            -
 # config.json override   -              -              -

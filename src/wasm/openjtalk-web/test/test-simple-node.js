@@ -24,7 +24,11 @@ for (const file of files) {
 }
 
 console.log('\nComparing with our dictionary files:');
+// assets/dict is not tracked (#1075); prepare-dictionary.sh creates it.
 const ourDictPath = path.join(__dirname, '..', 'assets', 'dict');
+if (!fs.existsSync(ourDictPath)) {
+    console.log("assets/dict is missing: run 'bash prepare-dictionary.sh' first");
+}
 for (const file of files) {
     const filePath = path.join(ourDictPath, file);
     try {

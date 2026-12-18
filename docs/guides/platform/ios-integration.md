@@ -122,29 +122,33 @@ In Xcode for your iOS app target:
 
 ## Step 4 (Japanese TTS only): Bundle the OpenJTalk Dictionary
 
-Japanese synthesis requires the OpenJTalk MeCab dictionary (`open_jtalk_dic_utf_8-1.11`, ~30 MB uncompressed). On desktop, piper-plus auto-downloads this; **on iOS, the App Sandbox forbids `popen` / `system` so auto-download is disabled** — the consumer app must bundle the dictionary and pass its path explicitly.
+Japanese synthesis requires the OpenJTalk MeCab dictionary from the `pyopenjtalk-plus` 0.4.1.post9 sdist (~107 MB uncompressed, most of it `sys.dic`). On desktop, piper-plus auto-downloads this; **on iOS, the App Sandbox forbids `popen` / `system` so auto-download is disabled** — the consumer app must bundle the dictionary and pass its path explicitly.
 
 ### 4.1 Acquire the dictionary
 
-The commands below use the r9y9 OpenJTalk 1.11 dictionary. Desktop C++ / C# / Rust auto-download now uses the dictionary inside the `pyopenjtalk-plus` 0.4.1.post9 sdist instead, and some Japanese text yields different phoneme IDs with the two dictionaries. To match desktop output, bundle the `pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary/` files from that sdist (see [Troubleshooting](../../getting-started/troubleshooting.md#failed-to-download-dictionary-error)) under the folder name you use below.
+Use the dictionary inside the `pyopenjtalk-plus` 0.4.1.post9 sdist, the one desktop C++ / C# / Rust auto-download and the Python training pipeline use (#1075). Another dictionary, such as r9y9's OpenJTalk 1.11, reads some Japanese text otherwise and yields different phoneme IDs.
 
 ```bash
 # One-time, from any host machine:
-curl -L -o open_jtalk_dic.tar.gz \
-  https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/open_jtalk_dic_utf_8-1.11.tar.gz
-tar -xzf open_jtalk_dic.tar.gz
-# Result: open_jtalk_dic_utf_8-1.11/  (contains char.bin, sys.dic, ...)
+curl -L -o pyopenjtalk_plus-0.4.1.post9.tar.gz \
+  https://files.pythonhosted.org/packages/1a/e7/03cc1d971260ae90cc35370965d6d8e612cc8b8588d2f81db7cd2accf9ad/pyopenjtalk_plus-0.4.1.post9.tar.gz
+# (Linux: replace `shasum -a 256 -c -` with `sha256sum -c -`)
+echo "cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99  pyopenjtalk_plus-0.4.1.post9.tar.gz" | shasum -a 256 -c -
+mkdir -p pyopenjtalk_plus-0.4.1.post9
+tar -xzf pyopenjtalk_plus-0.4.1.post9.tar.gz --strip-components 3 -C pyopenjtalk_plus-0.4.1.post9 \
+  pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary
+# Result: pyopenjtalk_plus-0.4.1.post9/  (contains char.bin, sys.dic, ...)
 ```
 
-Verify the SHA-256 (against a trusted source) before bundling — the dictionary is a runtime dependency.
+The SHA-256 is the one `cmake/ExternalDeps.cmake` pins; do not bundle the dictionary if the check fails.
 
 ### 4.2 Add to your Xcode project as a folder reference
 
-1. Drag `open_jtalk_dic_utf_8-1.11/` into the Xcode project navigator.
+1. Drag `pyopenjtalk_plus-0.4.1.post9/` into the Xcode project navigator.
 2. In the import dialog, select **"Create folder references"** (NOT "Create groups"). This preserves the directory layout in the `.app` bundle.
 3. Confirm "Copy items if needed" and add to your target.
 
-The directory now appears in your built `.app` at `<MyApp.app>/open_jtalk_dic_utf_8-1.11/`.
+The directory now appears in your built `.app` at `<MyApp.app>/pyopenjtalk_plus-0.4.1.post9/`.
 
 ### 4.3 Pass the path to piper-plus
 
@@ -152,7 +156,7 @@ The directory now appears in your built `.app` at `<MyApp.app>/open_jtalk_dic_ut
 import PiperPlus
 import Foundation
 
-guard let bundleDicPath = Bundle.main.path(forResource: "open_jtalk_dic_utf_8-1.11", ofType: nil) else {
+guard let bundleDicPath = Bundle.main.path(forResource: "pyopenjtalk_plus-0.4.1.post9", ofType: nil) else {
     fatalError("OpenJTalk dictionary not bundled in app target")
 }
 
@@ -167,7 +171,7 @@ let synth = piper_plus_create(modelPath, configPath, &config)
 
 On iOS, `piper_plus_create` for a Japanese model with no `dict_dir` returns a configuration error. The desktop fallback to download via curl/wget is **disabled by design** (`src/cpp/openjtalk_ios_stub.c`).
 
-> **Bundle size tip**: The dictionary is ~30 MB uncompressed. If your app's user count for Japanese synthesis is small, consider gating the dictionary copy behind a runtime download from your own CDN (using `URLSession`) and caching to `Application Support/`. The piper-plus C API accepts any local path for `dict_dir`.
+> **Bundle size tip**: The dictionary is ~107 MB uncompressed. If your app's user count for Japanese synthesis is small, consider gating the dictionary copy behind a runtime download from your own CDN (using `URLSession`) and caching to `Application Support/`. The piper-plus C API accepts any local path for `dict_dir`.
 
 ## Step 5: Use from Your Language
 
@@ -225,7 +229,7 @@ tts.speak("こんにちは。")
 | `dyld: Library not loaded: @rpath/onnxruntime.framework/onnxruntime` (runtime) | ORT framework not embedded | Step 3 — set onnxruntime.xcframework to **Embed & Sign** |
 | `_OrtCreateEnv` undefined symbol (link time) | ORT framework not added to the target / wrong slice picked | Confirm onnxruntime.xcframework is in **Frameworks, Libraries, and Embedded Content**, and that the build's `EFFECTIVE_PLATFORM_NAME` matches the slice (device build → `ios-arm64`, simulator build → `ios-arm64_x86_64-simulator`) |
 | `_piper_plus_*` undefined symbol (link time) | piper_plus.xcframework not added to the target | Step 3 — drag piper_plus.xcframework into Frameworks (Embed = "Do Not Embed" is correct, but it must still be **linked**) |
-| `piper_plus_create` returns "OpenJTalk dictionary not found" (runtime, JA models only) | Step 4 skipped or `dict_dir` not passed | Bundle `open_jtalk_dic_utf_8-1.11/` as a folder reference and pass `Bundle.main.path(forResource:)` to `piper_plus_create` config |
+| `piper_plus_create` returns "OpenJTalk dictionary not found" (runtime, JA models only) | Step 4 skipped or `dict_dir` not passed | Bundle `pyopenjtalk_plus-0.4.1.post9/` as a folder reference and pass `Bundle.main.path(forResource:)` to `piper_plus_create` config |
 | `Failed to get OpenJTalk dictionary path` in console (JA models) | iOS stub returns NULL when `dict_dir` is unset | Same as above — Step 4 is mandatory for Japanese synthesis on iOS |
 | Code Signing failed (Embed Frameworks phase) | Provisioning profile mismatch on bundled ORT framework | In Xcode → target → Signing & Capabilities, match the team identifier; use automatic signing for development |
 | Embedded Binary not found (`onnxruntime.framework`) | Drag added to Frameworks but not Embed Frameworks build phase | Open Build Phases → Embed Frameworks → ensure `onnxruntime.xcframework` is listed and "Code Sign On Copy" is checked |
