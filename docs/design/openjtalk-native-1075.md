@@ -78,7 +78,7 @@ SHA-256.
 
 The C++ CI jobs (`.github/workflows/_build-test-cpp.yml`) fetched the r9y9
 1.11 dictionary from SourceForge for `OPENJTALK_DICTIONARY_PATH` until the
-#1075 CI slice. With it, the Japanese ID checks of
+CI slice of #1075. With it, the Japanese ID checks of
 `src/cpp/tests/test_phoneme_ids_layout.cpp` fell back to a layout check.
 The jobs now copy the post9 dictionary cmake extracts from the pinned sdist
 (`build/share/open_jtalk/dic`, `URL_HASH` in `cmake/ExternalDeps.cmake`)

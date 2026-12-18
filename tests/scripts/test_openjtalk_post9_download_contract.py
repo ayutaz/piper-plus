@@ -143,7 +143,13 @@ def test_docker_cpp_images_fall_back_to_the_post9_sdist() -> None:
     for relative in DOCKERFILES:
         source = (ROOT / relative).read_text(encoding="utf-8")
         assert f'"{URL}"' in source, relative
-        assert f'echo "{SHA}  /tmp/pyopenjtalk_plus.tar.gz" | sha256sum -c -' in source, relative
+        # No pipe into sha256sum: hadolint DL4006 rejects a RUN with a pipe
+        # unless the shell sets pipefail, and the images keep /bin/sh.
+        assert (
+            f"printf '%s  %s\\n' {SHA} /tmp/pyopenjtalk_plus.tar.gz"
+            " > /tmp/pyopenjtalk_plus.sha256" in source
+        ), relative
+        assert "sha256sum -c /tmp/pyopenjtalk_plus.sha256" in source, relative
         assert "pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary" in source, relative
         assert "open_jtalk_dic_utf_8" not in source, relative
 

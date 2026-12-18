@@ -52,7 +52,8 @@ RUN if [ ! -s /install/share/open_jtalk/dic/sys.dic ]; then \
       echo "OpenJTalk dictionary not found in install prefix, downloading..." && \
       wget -q --tries=3 --waitretry=5 --timeout=60 -O /tmp/pyopenjtalk_plus.tar.gz \
         "https://files.pythonhosted.org/packages/1a/e7/03cc1d971260ae90cc35370965d6d8e612cc8b8588d2f81db7cd2accf9ad/pyopenjtalk_plus-0.4.1.post9.tar.gz" && \
-      echo "cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99  /tmp/pyopenjtalk_plus.tar.gz" | sha256sum -c - && \
+      printf '%s  %s\n' cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99 /tmp/pyopenjtalk_plus.tar.gz > /tmp/pyopenjtalk_plus.sha256 && \
+      sha256sum -c /tmp/pyopenjtalk_plus.sha256 && \
       mkdir -p /install/share/open_jtalk/dic && \
       tar -xzf /tmp/pyopenjtalk_plus.tar.gz --strip-components 3 -C /install/share/open_jtalk/dic \
         pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary && \
