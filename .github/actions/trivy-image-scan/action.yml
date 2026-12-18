@@ -1,0 +1,58 @@
+name: Trivy image scan
+description: >-
+  Scan an image that this job built with Trivy and write a SARIF file. The
+  build jobs of docker-build.yml call this on the image they built (a pull
+  request: the image loaded into docker; a push to dev: the published
+  digest), so the scan reads the same image the tests ran against and builds
+  nothing. The job that uploads the SARIF to code scanning and applies the
+  CRITICAL gate (docker-build.yml's trivy-image-scan) holds
+  security-events: write; the build job does not.
+inputs:
+  image-ref:
+    description: A local image tag, or a registry reference by digest.
+    required: true
+  sarif:
+    description: Path of the SARIF file to write.
+    required: true
+runs:
+  using: composite
+  steps:
+    # trivy-action's own `cache` restores and saves the DB on every ref
+    # (Issue #1099). Restore it here everywhere; save it on dev only.
+    - name: Date the Trivy DB cache
+      id: trivy-db-date
+      shell: bash
+      run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the Trivy DB
+      id: trivy-db
+      uses: actions/cache/restore@v5.1.0
+      with:
+        path: ${{ github.workspace }}/.cache/trivy
+        key: cache-trivy-${{ steps.trivy-db-date.outputs.date }}
+        restore-keys: cache-trivy-
+
+    # One Trivy run writes the SARIF; the CRITICAL gate parses it
+    # (scripts/check_trivy_sarif.py) instead of scanning again.
+    - name: Trivy image scan (SARIF)
+      uses: aquasecurity/trivy-action@v0.36.0
+      with:
+        image-ref: ${{ inputs.image-ref }}
+        cache: 'false'
+        cache-dir: ${{ github.workspace }}/.cache/trivy
+        format: sarif
+        output: ${{ inputs.sarif }}
+        severity: CRITICAL,HIGH,MEDIUM
+        # A CVE with no fix is noise; the SARIF keeps HIGH / MEDIUM and only
+        # CRITICAL fails (see trivy-container-scan.yml).
+        ignore-unfixed: true
+        # Suppressions are written per versioned PURL (.trivyignore.yaml).
+        trivyignores: .trivyignore.yaml
+        exit-code: '0'
+
+    - name: Save the Trivy DB (dev only)
+      if: github.ref == 'refs/heads/dev' && steps.trivy-db.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5.1.0
+      with:
+        path: ${{ github.workspace }}/.cache/trivy
+        key: ${{ steps.trivy-db.outputs.cache-primary-key }}
