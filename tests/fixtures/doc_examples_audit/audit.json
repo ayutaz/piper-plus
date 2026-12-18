@@ -2,14 +2,14 @@
   "schema_version": 1,
   "generated_at": "2026-05-19T00:00:00Z",
   "totals": {
-    "executable": 246,
+    "executable": 248,
     "needs_placeholder": 7,
-    "skip_warranted": 243,
-    "total": 496
+    "skip_warranted": 244,
+    "total": 499
   },
   "by_language": {
     "bash": {
-      "executable": 183,
+      "executable": 185,
       "needs_placeholder": 7,
       "skip_warranted": 44
     },
@@ -36,7 +36,7 @@
     "unknown": {
       "executable": 0,
       "needs_placeholder": 0,
-      "skip_warranted": 198
+      "skip_warranted": 199
     },
     "wasm": {
       "executable": 10,
@@ -3181,7 +3181,7 @@
     {
       "file": "docs/guides/platform/android-g2p-dictionary.md",
       "line_start": 35,
-      "line_end": 45,
+      "line_end": 47,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3191,12 +3191,38 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "f3ece7884d974e3abc1626e8c82faeee7e19ab68"
+      "hash_sha1": "0d57bd2309bedbf23c421ab8e9ed6d97a5e61fee"
     },
     {
       "file": "docs/guides/platform/android-g2p-dictionary.md",
-      "line_start": 54,
-      "line_end": 57,
+      "line_start": 55,
+      "line_end": 58,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "72ff2a8f0f60357881055765aef4b10ca9dc6488"
+    },
+    {
+      "file": "docs/guides/platform/android-g2p-dictionary.md",
+      "line_start": 62,
+      "line_end": 67,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "ec9625a500c49bd8a6a4e81d88612117f31dbc38"
+    },
+    {
+      "file": "docs/guides/platform/android-g2p-dictionary.md",
+      "line_start": 72,
+      "line_end": 75,
       "language_raw": "kotlin",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3210,8 +3236,8 @@
     },
     {
       "file": "docs/guides/platform/android-g2p-dictionary.md",
-      "line_start": 70,
-      "line_end": 75,
+      "line_start": 88,
+      "line_end": 93,
       "language_raw": "kotlin",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3225,8 +3251,8 @@
     },
     {
       "file": "docs/guides/platform/android-g2p-dictionary.md",
-      "line_start": 106,
-      "line_end": 113,
+      "line_start": 117,
+      "line_end": 124,
       "language_raw": "kotlin",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3236,12 +3262,27 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "3624fb801c90b7e2fc800100e0f57509ae45c8b5"
+      "hash_sha1": "c5bc4d505b58a19b749669f5f57f53aa2891ec2f"
     },
     {
       "file": "docs/guides/platform/android-g2p-dictionary.md",
-      "line_start": 127,
-      "line_end": 130,
+      "line_start": 147,
+      "line_end": 152,
+      "language_raw": "kotlin",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "13311e68c7a7ab3e753f5e24cea0de6b71adee52"
+    },
+    {
+      "file": "docs/guides/platform/android-g2p-dictionary.md",
+      "line_start": 166,
+      "line_end": 169,
       "language_raw": "kotlin",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3255,8 +3296,8 @@
     },
     {
       "file": "docs/guides/platform/android-g2p-dictionary.md",
-      "line_start": 153,
-      "line_end": 158,
+      "line_start": 192,
+      "line_end": 197,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",

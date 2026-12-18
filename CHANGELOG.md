@@ -143,6 +143,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `test/model_resolution_vectors.json` names `PIPER_PLUS_MODEL_DIR` (Python and
   Go tests now read it), and the C# download User-Agent is
   `PiperPlus/<PiperPlus.Core version>` instead of `PiperPlus/1.0`.
+- Distribution URLs (#1083): the Kotlin `DictionaryDownloader` default
+  (`ayousanz/piper-plus-base/open_jtalk_dic.tar`) was never published and
+  returned 404, so the no-argument call always failed. The new
+  `DictionaryDownloader.download(context)` fetches the pyopenjtalk-plus
+  0.4.1.post9 sdist that C++, C#, Rust and npm use (same URL and SHA-256),
+  extracts only the eight dictionary files and `COPYING` into
+  `filesDir/pyopenjtalk_plus-0.4.1.post9/`, and `downloadFromHuggingFace` with
+  its default repo / file now runs it; a caller-named repo works as before
+  (its per-entry tar limit rises from 64 MB to 128 MB, since post9's
+  `sys.dic` is 103 MB).
+  `docs/spec/model-sha256-manifest.toml` drops six `resolve/main` mirror URLs
+  that do not exist on Hugging Face and pins the files `--model tsukuyomi` /
+  `css10` download (`*-6lang-fp16.onnx` and `config.json`) at their HF commit
+  with SHA-256 and size; its gate now requires a pinned revision for every
+  mirror URL and a published entry for every voice catalog file. The
+  `src/rust/piper-python` wheel takes its version from the Cargo workspace
+  (0.5.4) instead of a static 0.2.0; it is not published to PyPI.
 - CI (`release-verify.yml`, Critical #7828): workflow-dispatch publisher runs now accept the immutable version tags used by Manual Release, Rust, CSharp, Kotlin G2P, and Shared Library workflows while continuing to reject untrusted branches, events, and SHA mismatches.
 - CI (`check_action_pins.py`, `check_action_sha_drift.py`, #1057, #1225): the action-pin gate now fails on every floating ref not in `scripts/action_pins_baseline.txt` (`@v6.1`, `@main`, `@latest` used to WARN and pass; the two branch refs already in the tree are baselined with reasons) and on one action used with two versions across workflows and composite actions (sub-paths such as `actions/cache/restore` count as their repo; exceptions go in `scripts/action_version_mix_allowlist.txt`). The SHA drift gate now reads the same files the same way (composite actions, `*.yaml`, quoted `uses:`), retries failed lookups, and exits 1 when a lookup still fails, when GitHub answers 422 for a missing SHA, or when the pin count falls below half the baseline, which was refreshed from 3 pins to 1.
 - Spec tooling (#1129): regenerate `docs/spec/_implementation-map.auto.toml`

@@ -24,7 +24,7 @@
 |--------|-----|----------------|--------------|----|
 | A. App assets バンドル | `OpenJTalkDictionary.fromAssets(context)` | APK +102MB | ◎ | ◎ (オフライン可) |
 | B. Play Asset Delivery | `OpenJTalkDictionary.fromPath(packPath)` | install-time pack | ✕ (F-Droid 非対応) | ◎ |
-| C. Runtime DL (HF Hub) | `DictionaryDownloader.downloadFromHuggingFace(...)` | APK 同程度 | △ (Anti-Feature 申告) | △ (初回のみ DL) |
+| C. Runtime DL | `DictionaryDownloader.download(context)` | APK 同程度 | △ (Anti-Feature 申告) | △ (初回のみ DL) |
 
 ---
 
@@ -35,10 +35,12 @@
 ```text
 my-app/
 └── src/main/assets/open_jtalk_dic/
+    ├── COPYING
     ├── char.bin
-    ├── dicrc
     ├── left-id.def
     ├── matrix.bin
+    ├── pos-id.def
+    ├── rewrite.def
     ├── right-id.def
     ├── sys.dic
     └── unk.dic
@@ -46,8 +48,24 @@ my-app/
 
 **手順:**
 
-1. リリースから取得: `wget https://huggingface.co/ayousanz/piper-plus-base/resolve/main/open_jtalk_dic.tar`
-2. 展開: `tar -xf open_jtalk_dic.tar -C app/src/main/assets/`
+1. 他のランタイムと同じ pyopenjtalk-plus 0.4.1.post9 の sdist を取得し、SHA-256 を確かめる
+   (URL と値は [`docs/spec/dictionary-versions.toml`](../../spec/dictionary-versions.toml) の
+   `[japanese.pyopenjtalk_plus]`):
+
+   ```bash
+   curl -fLO https://files.pythonhosted.org/packages/1a/e7/03cc1d971260ae90cc35370965d6d8e612cc8b8588d2f81db7cd2accf9ad/pyopenjtalk_plus-0.4.1.post9.tar.gz
+   echo "cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99  pyopenjtalk_plus-0.4.1.post9.tar.gz" | shasum -a 256 -c
+   ```
+
+2. 辞書の 9 ファイルだけを取り出す:
+
+   ```bash
+   mkdir -p app/src/main/assets/open_jtalk_dic
+   tar -xzf pyopenjtalk_plus-0.4.1.post9.tar.gz --strip-components=3 \
+       -C app/src/main/assets/open_jtalk_dic \
+       pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary
+   ```
+
 3. `aaptOptions { noCompress 'bin', 'dic' }` を `android { }` ブロックに追加 (任意 — 既に圧縮するメリットは薄い)
 4. Kotlin:
 
@@ -83,13 +101,36 @@ val g2p  = PiperPlusG2p.create(context, dict)
 
 ---
 
-## 4. パターン C: 実行時 DL (Hugging Face Hub)
+## 4. パターン C: 実行時 DL
 
-`DictionaryDownloader.downloadFromHuggingFace()` は、デフォルトでは
-`https://huggingface.co/ayousanz/piper-plus-base/resolve/main/` を使い、
-許可済みの `https://huggingface.co` または `https://hf-mirror.com` 以外の
-host を拒否します。これは `suspend` 関数なので coroutine から呼び出します。
-処理は以下のとおりです:
+`DictionaryDownloader.download(context)` は、C++・C#・Rust・npm と同じ
+pyopenjtalk-plus 0.4.1.post9 の sdist (PyPI、約 25 MB) を取得します。
+これは `suspend` 関数なので coroutine から呼び出します。処理は以下のとおりです:
+
+1. `files.pythonhosted.org` から sdist を `cacheDir` にダウンロード
+2. ライブラリに固定した SHA-256 と照合 (NFR-SEC-2)。違えば何も展開しない
+3. `pyopenjtalk_plus-0.4.1.post9/pyopenjtalk/dictionary/` の辞書 8 ファイルと
+   `COPYING` だけを staging directory に展開し、全部そろってから
+   `filesDir/pyopenjtalk_plus-0.4.1.post9/` へ rename
+4. [OpenJTalkDictionary] を返す。2 回目以降は、そろった展開先があれば通信しない
+
+```kotlin
+lifecycleScope.launch {
+    val dict = DictionaryDownloader.download(context) { read, total ->
+        // UI 進捗バー更新
+    }
+    val g2p = PiperPlusG2p.create(context, dict)
+}
+```
+
+### 自分の Hugging Face repo から取る
+
+`DictionaryDownloader.downloadFromHuggingFace(context, repo = ...)` は、
+指定した repo の tar と `.sha256` sidecar を取得します。許可済みの
+`https://huggingface.co` または `https://hf-mirror.com` 以外の host を拒否します。
+引数の既定値 (`ayousanz/piper-plus-base` の `open_jtalk_dic.tar`) は公開されて
+いない (HTTP 404) ため、既定値のままで呼ぶと `download(context)` と同じ
+post9 の辞書を取得します (#1083)。repo を指定したときの処理は以下のとおりです:
 
 1. `https://huggingface.co/<repo>/resolve/main/open_jtalk_dic.tar.sha256` から SHA-256 sidecar 取得
 2. `https://huggingface.co/<repo>/resolve/main/open_jtalk_dic.tar` を `cacheDir` にダウンロード
@@ -105,9 +146,7 @@ tar 内にもう一段 `open_jtalk_dic/` ディレクトリを含めると、返
 
 ```kotlin
 lifecycleScope.launch {
-    val dict = DictionaryDownloader.downloadFromHuggingFace(context) { read, total ->
-        // UI 進捗バー更新
-    }
+    val dict = DictionaryDownloader.downloadFromHuggingFace(context, repo = "you/your-dictionary")
     val g2p = PiperPlusG2p.create(context, dict)
 }
 ```
@@ -134,9 +173,9 @@ val r = g2p.phonemize("hola mundo", "es")  // OK
 
 ---
 
-## 6. チェックサム配布
+## 6. チェックサム配布 (自分の HF repo に置く場合)
 
-HF Hub repo に配置するファイル名:
+`downloadFromHuggingFace` で自分の repo から配るときに配置するファイル名:
 
 | ファイル | 内容 |
 |---------|-----|

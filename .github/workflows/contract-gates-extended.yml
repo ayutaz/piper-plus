@@ -93,6 +93,8 @@ on:
       # swift-g2p / model-sha256-manifest: helpers the checks import
       - 'scripts/check_pua_consistency.py'
       - 'scripts/verify_model_checksums.py'
+      # model-sha256-manifest: every voice catalog file must be pinned
+      - 'test/model_resolution_vectors.json'
       # pt-dialect: the parity test the contract names
       - 'src/python_run/tests/test_pt_dialect_parity.py'
       # speaker-encoder: golden generator and per-runtime golden / e2e tests
@@ -166,6 +168,8 @@ on:
       - 'src/cpp/piper_plus_c_api.cpp'
       - 'scripts/check_pua_consistency.py'
       - 'scripts/verify_model_checksums.py'
+      # model-sha256-manifest: every voice catalog file must be pinned
+      - 'test/model_resolution_vectors.json'
       - 'src/python_run/tests/test_pt_dialect_parity.py'
       - 'test/generate_speaker_encoder_golden.py'
       - 'test/test_speaker_encoder_e2e.py'
