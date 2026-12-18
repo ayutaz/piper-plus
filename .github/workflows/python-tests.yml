@@ -166,14 +166,12 @@ jobs:
         os: [ubuntu-24.04, windows-latest, macos-latest]
         # `requires-python = ">=3.11"` をリポジトリ内 6 pyproject.toml
         # (root / src/python / src/python/g2p / src/python_run / src/python_stub /
-        #  src/rust/piper-python) で宣言済みで、
-        # `Programming Language :: Python :: 3.{11,12,13}` も classifiers に
-        # 列挙済み (src/python_run/pyproject.toml / src/python/g2p/pyproject.toml)。
-        # 既に g2p-python-ci.yml は 3.11/3.12/3.13 を回している。
-        # 一方で本 workflow は 3.11 のみだったため、 3.12/3.13 で起きる
-        # 退行 (typing / std lib 変更 / deprecation) が PyPI release 直前まで
-        # 見えなかった。 全サポート系列を回す (Ubuntu は pull request でも、
-        # macOS / Windows は dev の push で。 下の exclude を参照)。
+        #  src/rust/piper-python) で宣言済みで、 src/python_run/pyproject.toml の
+        # classifiers は `Programming Language :: Python :: 3.{11,12,13,14}` を
+        # 列挙している。 本 workflow はそのサポート系列 3.11〜3.14 を全部回す
+        # (Ubuntu は pull request でも、 macOS / Windows は dev の push で。
+        # 下の exclude を参照)。 版ごとの退行 (typing / std lib 変更 /
+        # deprecation) を PyPI release の前に見つけるため。
         python-version: ["3.11", "3.12", "3.13", "3.14"]
         # A pull request runs macOS and Windows on 3.13 only (the version CI
         # sets up elsewhere, e.g. ci.yml) and Ubuntu on the oldest, 3.13 and the
