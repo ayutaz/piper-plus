@@ -90,6 +90,15 @@ rg "onnxruntime-web" src/wasm/openjtalk-web/
 
 `cmake/ExternalDeps.cmake` の `PYOPENJTALK_PLUS_URL` (PyPI sdist、 例えば `pyopenjtalk_plus-0.4.1.post8.tar.gz`) と `URL_HASH SHA256=` (2 箇所) を更新し、 repo 内の全 `pyproject.toml` / `requirements*.txt` の `pyopenjtalk-plus` 指定 (例: `src/python_run/requirements.txt` の `pyopenjtalk-plus>=0.4.1.post8`、 `src/python/g2p/pyproject.toml` の `>=0.3,<1`) が新 version を許容するか確認する。 あわせて `uv.lock` 3 つ (root / `environments/webui` / `src/python/g2p`) を `uv lock --upgrade-package pyopenjtalk-plus` で新 version に揃える。 Go の `src/go/scripts/build-openjtalk.sh` の sdist URL と `sha256=` も同じ版にする。 `check_openjtalk_version_sync.py` は、 uv.lock 3 つの解決版・Go の sdist の版と cmake の版の不一致、 範囲指定を含むすべての指定の違反、 参照 0 件をすべて ERROR にする (Issue #1048)。 揃えたら、 `docs/spec/openjtalk-version-known-drift.toml` から古くなった `[[drift]]` を消す (残すと stale として ERROR になる。 ずれが無くなってもファイルは `[meta]` だけで残す)。
 
+辞書を同じ sdist から取る場所も、 同じ URL と SHA-256 に揃える (#1075)。 `tests/scripts/test_openjtalk_post9_download_contract.py` がこれらを固定しているので、 テストの `URL` / `SHA` と一緒に直す:
+
+- C++ `src/cpp/openjtalk_dictionary_manager.c`、 C# `src/csharp/PiperPlus.Core/Config/DictionaryManager.cs`、 Rust `src/rust/piper-core/src/dictionary_manager.rs` の自動取得 (キャッシュ名 `pyopenjtalk_plus-<version>` も)
+- npm `src/wasm/g2p/src/dict-loader.js` の既定値、 Pages 用の `src/wasm/openjtalk-web/prepare-dictionary.sh`
+- `.github/workflows/build-piper.yml` (Linux / Windows の 2 か所) と `docker/cpp-inference/Dockerfile{,.distroless}` の fallback
+- `docs/spec/dictionary-versions.toml` の `version` / `sdist_url` / `sdist_sha256`
+
+C++ CI (`_build-test-cpp.yml`) は cmake が展開した辞書を複写するだけなので、 直す箇所は無い。 版を変えると日本語の音素列が変わりうるので、 日本語の fixture を作り直して差分を PR に書く: `scripts/regenerate_ja_openjtalk_runtime_ids.py` (`tests/fixtures/g2p/ja_openjtalk_runtime_ids.json`)、 `tests/fixtures/g2p/phoneme_test_cases_golden.json` の ja、 #1021 の日本語 golden ができていればそれも。 変わった文は PR 本文に並べる。
+
 ## フェーズ 4: ruff bump 案 (`ruff` の場合)
 
 5 箇所同時更新 (`scripts/check_ruff_version_sync.py` の `EXPECTED_PIN_COUNT` と一致):

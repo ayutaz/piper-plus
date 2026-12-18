@@ -37,7 +37,7 @@
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-12-15"
+last_updated = "2026-12-18"
 contract_version = 1
 status = "stable"
 applies_to = ["python", "rust", "go", "csharp", "cpp", "wasm-js", "kotlin", "swift"]
@@ -78,6 +78,10 @@ forward_compat_policy = "strict"
 
 [japanese.pyopenjtalk_plus]
 # Canonical Python source for OpenJTalk + NAIST-JDIC bundle.
+# Version decision (#1075): every runtime aligns on post9 (not post10), and
+# post9's onnxruntime-based reading of 「何」 (predict_nani) stays off; the
+# Python G2P and runtime pass predict_nani=False. See
+# docs/design/openjtalk-native-1075.md.
 # Distributed as a PyPI sdist that contains both the C source for
 # libopenjtalk and the binary NAIST-JDIC dictionary files.
 package = "pyopenjtalk-plus"
@@ -127,8 +131,8 @@ python_runtime = "via pyopenjtalk-plus PyPI install"
 rust_g2p = "src/rust/piper-plus-g2p/Cargo.toml feature [naist-jdic] (jpreprocess crate)"
 rust_dictionary_download = "src/rust/piper-core/src/dictionary_manager.rs (feature dict-download; used only without naist-jdic; downloads the pyopenjtalk-plus 0.4.1.post9 sdist)"
 csharp_g2p = "DotNetG2P NuGet package (user-installed; not bundled with PiperPlus.Core); MeCab dictionary auto-downloaded by PiperPlus.Core/Config/DictionaryManager.cs from the pyopenjtalk-plus 0.4.1.post9 sdist"
-cpp = "cmake/ExternalDeps.cmake openjtalk_external + openjtalk_dic_download (downloads pyopenjtalk-plus 0.4.1.post9); runtime auto-download in src/cpp/openjtalk_dictionary_manager.c uses the same post9 sdist"
-wasm_cpp = "src/wasm/openjtalk-web (Emscripten build of libopenjtalk). Pages stages assets/dict + dict.tar.gz + assets.json from the pyopenjtalk-plus 0.4.1.post9 sdist via prepare-dictionary.sh; the checked-in assets/dict is still the older r9y9 open_jtalk_dic_utf_8-1.11 dictionary (sys.dic/unk.dic differ) until #1075 regenerates or removes it"
+cpp = "cmake/ExternalDeps.cmake openjtalk_external + openjtalk_dic_download (downloads pyopenjtalk-plus 0.4.1.post9); runtime auto-download in src/cpp/openjtalk_dictionary_manager.c uses the same post9 sdist; the C++ CI ctest (.github/workflows/_build-test-cpp.yml) copies the dictionary openjtalk_dic_download extracts; the docker/cpp-inference images install it, and their fallback downloads the same post9 sdist"
+wasm_cpp = "src/wasm/openjtalk-web (Emscripten build of libopenjtalk). Pages stages assets/dict + dict.tar.gz + assets.json from the pyopenjtalk-plus 0.4.1.post9 sdist via prepare-dictionary.sh; the repository does not track these files (#1075), and running prepare-dictionary.sh creates them for local use"
 wasm_g2p_npm = "src/wasm/g2p (Japanese via an application-supplied OpenJTalk WASM module; DictLoader downloads the pyopenjtalk-plus 0.4.1.post9 sdist by default)"
 android = "android/piper-plus-g2p/ (Kotlin AAR; JNI over the C++ libpiper_plus.so built from the pyopenjtalk-plus post9 OpenJTalk source; no dictionary embedded, the app passes one via OpenJTalkDictionary.fromAssets / fromPath or DictionaryDownloader.download, which downloads the pyopenjtalk-plus 0.4.1.post9 sdist (SHA-256 pinned in DictionaryDownloader.kt) into filesDir/pyopenjtalk_plus-0.4.1.post9; downloadFromHuggingFace with a caller-named repo fetches an unpinned tar + .sha256 sidecar, and with its never-published default repo/file it runs download)"
 swift = "Sources/PiperPlusG2P/ (Swift package; loads the Rust shared lib via FFI; embeds jpreprocess + naist-jdic)"

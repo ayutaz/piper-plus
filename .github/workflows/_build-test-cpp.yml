@@ -260,19 +260,25 @@ jobs:
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       # ── Runtime data ──────────────────────────────────────────
-      - name: Download OpenJTalk dictionary
+      # The tests load the pyopenjtalk-plus post9 dictionary, the one the
+      # Python runtime and the C++ auto-download use (#1075). cmake has already
+      # extracted it from the pinned sdist (URL_HASH in
+      # cmake/ExternalDeps.cmake) to build/share/open_jtalk/dic, so the step
+      # copies that directory instead of downloading a second dictionary.
+      # It used to fetch the r9y9 1.11 dictionary from SourceForge,
+      # which reads some Japanese texts otherwise, and the Japanese ID checks
+      # of test_phoneme_ids_layout fell back to a layout check.
+      # tests/scripts/test_openjtalk_post9_download_contract.py pins this.
+      - name: Stage the post9 OpenJTalk dictionary
         shell: bash
         run: |
-          # Always download dictionary — no dependency on system open-jtalk packages
+          if [ ! -s build/share/open_jtalk/dic/sys.dic ]; then
+            echo "FAIL: cmake did not extract the post9 dictionary to build/share/open_jtalk/dic"
+            exit 1
+          fi
           mkdir -p build/naist-jdic
-          echo "Downloading OpenJTalk dictionary..."
-          archive=build/open_jtalk_dic_utf_8-1.11.tar.gz
-          curl --fail --silent --show-error --location \
-            --retry 3 --retry-delay 5 \
-            "https://sourceforge.net/projects/open-jtalk/files/Dictionary/open_jtalk_dic-1.11/open_jtalk_dic_utf_8-1.11.tar.gz/download" \
-            --output "$archive"
-          tar xzf "$archive" -C build/
-          mv build/open_jtalk_dic_utf_8-1.11/* build/naist-jdic/
+          cp -R build/share/open_jtalk/dic/. build/naist-jdic/
+          ls -la build/naist-jdic/
 
       # ── Test model (integration tests only) ───────────────────
       # test/models/multilingual-test-medium.onnx は LFS ではなく通常の blob として
@@ -322,13 +328,17 @@ jobs:
             export PATH="${ONNXRUNTIME_ROOT_PATH}/lib:${PATH}"
             export OPENJTALK_DICTIONARY_PATH="${PWD}/naist-jdic"
             export OPENJTALK_SKIP_TESTS_IF_UNAVAILABLE=1
+            # naist-jdic is the post9 dictionary (staged above): the Japanese
+            # ID checks compare the IDs instead of falling back (#1075).
+            export PIPER_PLUS_EXPECT_POST9_DICTIONARY=1
             # CTest prefixes verbose output with each test number, so the
             # skip-log parser remains line-safe while two tests run together.
             CTEST_PARALLEL_ARGS=(--parallel 2)
           else
             export OPENJTALK_SKIP_TESTS_IF_UNAVAILABLE=1
-            # Always use downloaded dictionary (no system open-jtalk dependency)
+            # The post9 dictionary staged above (no system open-jtalk dependency)
             export OPENJTALK_DICTIONARY_PATH="${PWD}/naist-jdic"
+            export PIPER_PLUS_EXPECT_POST9_DICTIONARY=1
             CTEST_PARALLEL_ARGS=()
 
             echo "OpenJTalk env: DICTIONARY_PATH=$OPENJTALK_DICTIONARY_PATH"

@@ -62,18 +62,21 @@ echo "Test 2: Auto-download enabled (should download)"
 unset PIPER_AUTO_DOWNLOAD_DICT
 export HOME="$TEST_DIR"
 unset OPENJTALK_DICTIONARY_PATH
+# The runtime keeps its data under OPENJTALK_DATA_DIR, XDG_DATA_HOME or HOME.
+unset OPENJTALK_DATA_DIR XDG_DATA_HOME
 
 echo "Running piper with auto-download..."
 if echo "こんにちは" | "$PIPER_BIN" --model "$PROJECT_ROOT/test/models/multilingual-test-medium.onnx" --output_file "$TEST_DIR/test2.wav" 2>&1 | tee "$TEST_DIR/download.log"; then
     echo "[OK] Test 2 passed: Auto-download succeeded"
 
-    # Check if dictionary was downloaded
-    if [ -d "$TEST_DIR/.local/share/piper/open_jtalk_dic_utf_8-1.11" ]; then
+    # Check if dictionary was downloaded: the runtime extracts the pinned
+    # pyopenjtalk-plus post9 sdist's dictionary (#1075).
+    if [ -d "$TEST_DIR/.local/share/piper-plus/pyopenjtalk_plus-0.4.1.post9" ]; then
         echo "[OK] Dictionary downloaded to expected location"
     else
         echo "[WARN] Dictionary not found at expected location"
         echo "Searching for dictionary:"
-        find "$TEST_DIR" -name "open_jtalk_dic*" -type d 2>/dev/null || echo "No dictionary found"
+        find "$TEST_DIR" -name "pyopenjtalk_plus-*" -type d 2>/dev/null || echo "No dictionary found"
     fi
 else
     echo "[FAIL] Test 2 failed: Auto-download should have succeeded"

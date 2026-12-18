@@ -158,6 +158,10 @@ function createTestHTML() {
 
                 for (const file of dictFiles) {
                     const response = await fetch(\`../assets/dict/\${file}\`);
+                    if (!response.ok) {
+                        // assets/dict is not tracked (#1075).
+                        throw new Error(\`assets/dict/\${file}: HTTP \${response.status} (run 'bash prepare-dictionary.sh' first)\`);
+                    }
                     const data = await response.arrayBuffer();
                     FS.writeFile(\`/dict/\${file}\`, new Uint8Array(data));
                     log(\`Loaded \${file}\`, 'info');

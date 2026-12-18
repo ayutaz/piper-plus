@@ -40,6 +40,23 @@ This command requires Playwright Chromium. The fixtures are downloaded by
 `test/browser/models.json`. The live deployment probe uses the same test with
 `PIPER_PLUS_DEMO_URL` set by the deployment workflow.
 
+## Legacy C-WASM dictionary
+
+The repository does not track the MeCab dictionary of the legacy Emscripten
+OpenJTalk build (`assets/dict/`, `assets/dict.tar.gz`, `assets/assets.json`).
+The scripts under `test/` that load it (`verify-build.sh`, `pre-check.sh`,
+`test-headless.js`, `test-cli.js`, `quick-test.py` and the other diagnostic
+scripts) need it created first:
+
+```bash
+bash prepare-dictionary.sh
+```
+
+The script downloads the pinned `pyopenjtalk-plus` 0.4.1.post9 sdist, checks
+its SHA-256 and writes the dictionary files there. The GitHub Pages deploy
+runs the same script. The npm package does not include the dictionary: its
+Japanese G2P is the Rust WASM bundle with an embedded NAIST-JDIC.
+
 ## Manual demo
 
 The supplied server adds the CORS and cross-origin-isolation headers needed by
