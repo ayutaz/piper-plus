@@ -49,3 +49,4 @@ jobs:
             ${{ runner.temp }}/swift-release-consumer/Package.swift
             ${{ runner.temp }}/swift-release-consumer/Package.resolved
           if-no-files-found: error
+          retention-days: 90
