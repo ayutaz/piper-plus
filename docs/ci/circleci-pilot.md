@@ -88,10 +88,26 @@ validation を通してください。
 
 ## Production の単一 Linux 軸置換（明示 opt-in、Draft）
 
-このリポジトリには、保守担当が**成功を確認した exact merge SHA**だけを登録する
-小さな repository variable `CIRCLECI_TRUSTED_MERGE_SHAS` を用意する運用を想定する。
-値は40桁の小文字 SHA をカンマまたは空白で区切る（通常は1件だけ）。このPRは
-variable を設定せず、GitHub の設定・secret・rulesetも変更しない。
+repository variable `CIRCLECI_TRUSTED_MERGE_SHAS` は、保守担当が**成功を確認した
+exact merge SHA**だけを登録する allowlist である。既定は未設定（空）で、そのときは
+Ubuntu 軸を外さない。variable・secret・ruleset の変更は、管理者が settings で手作業で
+行う。この文書の手順とスクリプトは、それらを書き換えない。
+
+### allowlist の書式
+
+- 値は 40 桁の小文字 SHA を `,` だけでつなぐ（通常は 1 件）。例: `<sha>`、`<sha1>,<sha2>`。
+- 空白・タブ・改行、空の要素（先頭や末尾の `,`、`,,`）、大文字は使えない。
+- 理由: matrix の判定は
+  `contains(format(',{0},', vars.CIRCLECI_TRUSTED_MERGE_SHAS), format(',{0},', github.sha))`
+  の部分一致で、`,` で挟まれた SHA しか見つけない。たとえば `<sha1>, <sha2>` と書くと、
+  `<sha2>` は matrix にとって未登録のままになる。
+- `scripts/check_circleci_required_route.py` も同じ書式だけを受け付ける。外れた値は
+  malformed として `required-gate/all-workflows` を失敗にする（native の Ubuntu が
+  成功していても失敗にする）。登録が黙って効かないまま通ることは無い。
+- 両者が同じ規則で読むことは、`tests/scripts/test_check_circleci_required_route.py`
+  が matrix の式を写したモデルと突き合わせて固定する。
+
+### matrix と required gate の判定
 
 `pull_request` の同一リポジトリ + base `dev` で、`github.sha` がその allowlist に
 完全一致した場合だけ `Scripts Tests` の Ubuntu 軸を matrix から外す。Windows/macOS、
@@ -112,20 +128,82 @@ project の App pipeline/workflow/job、成功した merge-ref step、JUnit test
 cancelled なら成功にしない (`_scripts_tests_state`)。allowlist が空なら route は `not_enrolled` で既存 GHA gate のみを
 通し、追加のGHA runnerを待たない。
 
-運用手順は次の通り。
-
-1. CircleCI App の固定 PR merge-ref pipeline/job と JUnit が成功し、対象 merge SHA
-   と一致することを read-only verifier で確認する。
-2. 保守担当が `CIRCLECI_TRUSTED_MERGE_SHAS` にその SHA だけを登録する。
-3. 同じPRの Scripts Tests workflow を再実行し、Ubuntu が生成されず Windows/macOS
-   (macOS はシェルの入力を変えていない PR では skipped) と required gate が成功する
-   ことを確認する。
-4. 新しい commit ではSHAが一致しないため自動的に3軸へ戻る。失効時は variable から
-   SHAを削除して同じ workflow を再実行し、Ubuntu fallback を復旧する。
-
 receipt の受理期限は6時間のbounded windowとする（SHA自体はimmutable）。期限切れや
-API欠落は成功ではなく失敗診断になる。CircleCI pipelineの自動trigger、GitHub jobの
-停止、required設定、publish、mergeはこの変更では行わない。
+API欠落は成功ではなく失敗診断になる。この仕組みは、CircleCI pipeline の自動 trigger、
+GitHub job の停止、required 設定の変更、publish、merge を行わない。
+
+### 運用手順
+
+前提として、Free plan の容量（残り credit）と CircleCI GitHub App の権限を、管理者が
+別に確かめておく。確かめていなければ、pipeline を trigger せず、allowlist にも登録しない。
+読むだけの GitHub / CircleCI の GET は、いつ行ってもよい。
+
+1. 対象 PR の tuple を読み、記録する。
+   - PR が同一リポジトリ・open・draft でない・base `dev` であること。
+   - 現在の `refs/heads/dev`、PR head、`refs/pull/<N>/merge` の SHA。
+   - merge commit の親が、順に `[dev の SHA, PR head の SHA]` であること。
+   - PR 本文や PR の checkout にある workflow / config を、信頼の根拠にしない。
+2. 管理者が、その tuple（PR 番号・base・head・merge）を parameter に入れて、
+   `circleci-pr-merge-ref-pilot` の pipeline を 1 回だけ trigger する。fork や任意の
+   branch からは trigger しない。認証情報を PR のコードに置かない。
+3. protected `dev` の checkout（`HEAD` が今の dev）のリポジトリ root で preflight を実行する。
+
+   ```bash
+   python -m scripts.preflight_circleci_enrollment \
+     --repo-root "$PWD" \
+     --head-sha "$PR_HEAD_SHA" \
+     --pipeline-id "$CIRCLECI_PIPELINE_ID"
+   ```
+
+   preflight は次の 2 軸を両方照合し、`awaiting` / `blocked` / `verified` のどれかを出す。
+   片方の軸だけでは足りない。`GITHUB_TOKEN` は環境から読み、表示も保存もしない。
+   - GitHub の canonical tuple: 上の 1. の値を、live の ref と merge commit の親から
+     読み直したもの。PR payload の古い `base.sha` だけでは判定しない。
+   - CircleCI の receipt: project・workflow・job・pipeline・config の source hash・
+     checkout した merge SHA・PR 番号・JUnit の結果。JUnit は空でなく、1 件以上の成功と
+     0 件の失敗が要る。呼ぶ側が渡す JSON は receipt として受け付けない。
+4. `verified` のときだけ、管理者はその merge SHA を allowlist に登録してよい（書式は上記）。
+   `awaiting` / `blocked` なら登録しない。
+5. 登録の後、PR の tuple と required gate の結果を読み直す。tuple が動いていたら、
+   下の「中止と撤回」に従う。
+
+### 中止・再実行・撤回の制約
+
+- dev・PR head・merge ref のどれかが動いたら、その時点で中止する。その receipt と
+  preflight の結果は捨て、新しい tuple に使い回さない。dev が動くたびに merge SHA は
+  変わるので、登録した SHA はすぐ古くなる。
+- PR に新しい commit が積まれると merge SHA が変わり、allowlist と一致しなくなる。
+  そのため、次の Scripts Tests の run は Ubuntu を含む。古い SHA は allowlist から消す。
+- 登録の後に、既にある Scripts Tests の run を再実行しても、Ubuntu が外れるとは限らない。
+  変数を変えた後の full re-run が新しい `vars` を読むかは、確かめていない。部分的な
+  re-run では、元の run に無かった Ubuntu の job は作られない。
+- 撤回は、allowlist から SHA を消すことで行う。ただし、消すだけでは新しい Ubuntu の run
+  は作られず、自動で fallback する保証も無い。Ubuntu を含む Scripts Tests の run が
+  改めて走ったこと（新しい push など）と、required gate が native の結果で判定している
+  ことを確かめる。CircleCI の workflow 定義と ruleset は変えない。関係のない workflow
+  を cancel・再実行しない。
+
+### 既知の制約（merge SHA、Issue #1226）
+
+確かめたこと:
+
+- allowlist は PR の merge SHA で照合する。matrix は run の `github.sha` を、route は
+  `_current_pr` が読む現在の merge ref を使う。
+- dev が動くと merge SHA はすぐ変わる。dev の first-parent のコミットは
+  2026-12-08〜12-14 に 1 日 0〜22 件あった。登録した SHA は短時間で古くなる。
+- 区切り文字の解釈が matrix（`,` の部分一致）と route（空白でも分割）で食い違って
+  いた。上の「allowlist の書式」の 1 つの規則にそろえ、テストで固定した。
+
+確かめていないこと:
+
+- GitHub の re-run が、元の run の `github.sha` のまま、更新後の `vars` を読むか。
+  元の run の後に dev が動くと、登録する SHA（現在の merge ref）と re-run の
+  `github.sha` がずれると推測する。
+- 同じ merge SHA で GitHub Actions と CircleCI の `tests/scripts` を比べた記録は、
+  まだ無い。PR #1198 の [run 48999988697](https://github.com/ayutaz/piper-plus/actions/runs/48999988697)
+  （merge commit `5d793c5f`、2,032 passed / 10 skipped）は native の baseline で、
+  same-SHA の CircleCI 比較ではない。比べるときは、queue・end-to-end・test 数・
+  skip の理由を、同じ merge SHA で両方について記録する。
 
 公式参照:
 

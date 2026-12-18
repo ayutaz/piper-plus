@@ -536,13 +536,14 @@ repos:
         pass_filenames: false
 
       # M2 T-006: docs/spec/artifact-retention-contract.toml gate。
-      # 全 workflow YAML の retention-days を category 許容値域と突合。
-      # 現在 mode=warn (baseline 違反 6 件あり、 fail 化は別 PR)。
+      # 全 workflow YAML と composite action の upload step を辿り、
+      # retention-days を category 許容値域と突合する。 retention-days の
+      # 無い step も違反 (#1051。 既存分は spec の期限付き allowlist)。
       - id: artifact-retention
         name: artifact-retention-contract.toml gate
         entry: uv run --no-sync python scripts/check_artifact_retention.py
         language: system
-        files: ^(docs/spec/artifact-retention-contract\.toml|\.github/workflows/.*\.ya?ml|scripts/check_artifact_retention\.py)$
+        files: ^(docs/spec/artifact-retention-contract\.toml|\.github/workflows/.*\.ya?ml|\.github/actions/.*\.ya?ml|scripts/check_artifact_retention\.py)$
         pass_filenames: false
 
       # workflow の continue-on-error は全て docs/spec/continue-on-error-allowlist.toml
