@@ -268,8 +268,11 @@ jobs:
       # 確かめる (extra ごとに 1 job だったときと同じ分離)。 各 step は前の
       # extra が失敗しても走る。
       #
-      # venv は workspace (= cwd) の外に作る。 この job は uv.lock を経由せず
-      # PyPI から fresh resolve するため nltk 3.10.x を引くが、 3.10 で追加された
+      # 版は src/python/g2p/uv.lock に合わせる (uv export を constraints として
+      # 渡す)。 fresh resolve だと pypinyin などの新版が出たときに無関係な PR が
+      # 落ちる (#1076)。 最新版での確認は週次の g2p-upstream-drift.yml が行う。
+      #
+      # venv は workspace (= cwd) の外に作る。 nltk 3.10 で追加された
       # nltk/inisec.py の NLTKSafeImportFinder は「解決先ファイルが cwd 配下に
       # 物理的に存在する」モジュールを一律 ImportError でブロックする。
       # workspace 内に venv を置くと site-packages 全体が cwd 配下となり、
@@ -280,20 +283,23 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           uv venv "${RUNNER_TEMP}/venv-ja"
-          uv pip install --python "${RUNNER_TEMP}/venv-ja" "./src/python/g2p[ja]"
+          uv export --project src/python/g2p --frozen --no-hashes --no-emit-project --extra ja -o "${RUNNER_TEMP}/constraints-ja.txt"
+          uv pip install --python "${RUNNER_TEMP}/venv-ja" -c "${RUNNER_TEMP}/constraints-ja.txt" "./src/python/g2p[ja]"
           "${RUNNER_TEMP}/venv-ja/bin/python" -c "from piper_plus_g2p import get_phonemizer; p = get_phonemizer('ja'); print(p.phonemize('test'))"
       - name: "en: install, fetch pinned NLTK data and phonemize"
         if: ${{ !cancelled() }}
         run: |
           uv venv "${RUNNER_TEMP}/venv-en"
-          uv pip install --python "${RUNNER_TEMP}/venv-en" "./src/python/g2p[en]"
+          uv export --project src/python/g2p --frozen --no-hashes --no-emit-project --extra en -o "${RUNNER_TEMP}/constraints-en.txt"
+          uv pip install --python "${RUNNER_TEMP}/venv-en" -c "${RUNNER_TEMP}/constraints-en.txt" "./src/python/g2p[en]"
           python3 scripts/fetch_nltk_data.py --dest "${RUNNER_TEMP}/nltk_data"
           NLTK_DATA="${RUNNER_TEMP}/nltk_data" "${RUNNER_TEMP}/venv-en/bin/python" -c "from piper_plus_g2p import get_phonemizer; p = get_phonemizer('en'); print(p.phonemize('test'))"
       - name: "zh: install and phonemize"
         if: ${{ !cancelled() }}
         run: |
           uv venv "${RUNNER_TEMP}/venv-zh"
-          uv pip install --python "${RUNNER_TEMP}/venv-zh" "./src/python/g2p[zh]"
+          uv export --project src/python/g2p --frozen --no-hashes --no-emit-project --extra zh -o "${RUNNER_TEMP}/constraints-zh.txt"
+          uv pip install --python "${RUNNER_TEMP}/venv-zh" -c "${RUNNER_TEMP}/constraints-zh.txt" "./src/python/g2p[zh]"
           "${RUNNER_TEMP}/venv-zh/bin/python" -c "from piper_plus_g2p import get_phonemizer; p = get_phonemizer('zh'); print(p.phonemize('test'))"
       # python-mecab-ko has wheels up to Python 3.12 only, so the ko extra
       # declares it for Python < 3.13. The venv has no pip, so this also
@@ -302,7 +308,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           uv venv --python 3.12 "${RUNNER_TEMP}/venv-ko"
-          uv pip install --python "${RUNNER_TEMP}/venv-ko" "./src/python/g2p[ko]"
+          uv export --project src/python/g2p --frozen --no-hashes --no-emit-project --extra ko -o "${RUNNER_TEMP}/constraints-ko.txt"
+          uv pip install --python "${RUNNER_TEMP}/venv-ko" -c "${RUNNER_TEMP}/constraints-ko.txt" "./src/python/g2p[ko]"
           "${RUNNER_TEMP}/venv-ko/bin/python" -c "from piper_plus_g2p import get_phonemizer; p = get_phonemizer('ko'); out = p.phonemize('안녕하세요'); print(out); assert out == ['a', 'n', 'n', 'j', 'ʌ', 'ŋ', 'h', 'a', 's', 'e', 'j', 'o'], out"
 
   # L4 golden re-gen (moved here from kotlin-g2p-ci.yml, #1076). The committed
@@ -392,7 +399,7 @@ jobs:
   publish:
     name: publish
     runs-on: ubuntu-latest
-    needs: [validate-release, build, test-extras, release-license]
+    needs: [validate-release, build, test-extras, golden, release-license]
     if: startsWith(github.ref, 'refs/tags/python-g2p-v') || github.event_name == 'workflow_dispatch'
     timeout-minutes: 10
     environment: pypi
