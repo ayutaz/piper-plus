@@ -26,7 +26,6 @@ from .const import BOS, DEFAULT_SENTENCE_SILENCE, EOS, PAD
 from .inline_phonemes import (
     assemble_inline_phonemes,
     has_inline_phonemes,
-    merge_split_inline_phonemes,
     parse_inline_phonemes,
 )
 from .phonemize.prosody import ProsodyPhonemes, ProsodyRow, prosody_of
@@ -1107,7 +1106,6 @@ class PiperVoice:
         """
         text = strip_control_chars(text)
         sentences = self._split_sentences(text)
-        sentences = merge_split_inline_phonemes(text, sentences)
         sentences = _merge_japanese_compound_markers(
             self.config, text, sentences, language_id
         )
@@ -1338,7 +1336,6 @@ class PiperVoice:
         # ``G2P_first + ORT_first`` (Phase 2) — useful for streaming clients
         # that play audio as it arrives.
         sentences = self._split_sentences(text)
-        sentences = merge_split_inline_phonemes(text, sentences)
         sentences = _merge_japanese_compound_markers(
             self.config, text, sentences, language_id
         )
