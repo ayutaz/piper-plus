@@ -953,15 +953,17 @@ repos:
         pass_filenames: false
 
       # Mirror of the action-pin-gate steps of .github/workflows/lint-gates.yml. Codespell-baseline
-      # pattern: snapshot current sliding-tag set in
-      # scripts/action_pins_baseline.txt; fail only on *new* sliding-tag
-      # references not in baseline. Prevents recurrence of PR #414
-      # (cosign-installer@v4 deleted upstream → 7 jobs failed).
+      # pattern: snapshot the current floating refs (sliding tag, branch,
+      # symbolic tag) in scripts/action_pins_baseline.txt; fail on any other
+      # floating ref. Prevents recurrence of PR #414 (cosign-installer@v4
+      # deleted upstream → 7 jobs failed). Also fails when one action is used
+      # with two versions (#1225; exceptions in
+      # scripts/action_version_mix_allowlist.txt).
       - id: action-pin-gate
-        name: GitHub Actions pin safety (no new sliding-major-tag refs)
+        name: GitHub Actions pin safety (no unpinned refs, one version per action)
         entry: uv run --no-sync python scripts/check_action_pins.py
         language: system
-        files: ^(\.github/workflows/.*\.ya?ml|\.github/actions/.*action\.ya?ml|scripts/check_action_pins\.py|scripts/action_pins_baseline\.txt)$
+        files: ^(\.github/workflows/.*\.ya?ml|\.github/actions/.*action\.ya?ml|scripts/(check_action_pins|action_uses)\.py|scripts/action_pins_baseline\.txt|scripts/action_version_mix_allowlist\.txt)$
         pass_filenames: false
 
       # Phoneme inventory contract. The gate compares the spec against the

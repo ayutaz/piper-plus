@@ -465,18 +465,20 @@ jobs:
           if-no-files-found: error
 
       # ----------------------------------------------------------- action-pin-gate
-      - name: "action-pin-gate: detection contract (test_check_action_pins.py)"
+      - name: "action-pin-gate: detection contract (pins + SHA drift tests)"
         id: action-pin-tests
         if: ${{ !cancelled() }}
-        run: pytest tests/scripts/test_check_action_pins.py -v --override-ini="addopts="
+        run: pytest tests/scripts/test_check_action_pins.py tests/scripts/test_check_action_sha_drift.py -v --override-ini="addopts="
 
-      - name: "action-pin-gate: no new sliding-major-tag refs"
+      - name: "action-pin-gate: no unpinned refs, one version per action"
         id: action-pin
         if: ${{ !cancelled() }}
         run: python scripts/check_action_pins.py
 
       # ---------------------------------------------------------- action-sha-drift
       # Each 40-hex SHA pin must still exist on GitHub (not force-pushed away).
+      # A lookup that still fails after the script's retries fails this step:
+      # an API outage must not pass an unverified pin (#1057).
       # The weekly issue and the baseline update stay in action-sha-drift.yml.
       # The report goes to the job summary: a sticky comment on every pull
       # request would be noise now that this runs on all of them.

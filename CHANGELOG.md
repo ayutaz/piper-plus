@@ -141,6 +141,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Go tests now read it), and the C# download User-Agent is
   `PiperPlus/<PiperPlus.Core version>` instead of `PiperPlus/1.0`.
 - CI (`release-verify.yml`, Critical #7828): workflow-dispatch publisher runs now accept the immutable version tags used by Manual Release, Rust, CSharp, Kotlin G2P, and Shared Library workflows while continuing to reject untrusted branches, events, and SHA mismatches.
+- CI (`check_action_pins.py`, `check_action_sha_drift.py`, #1057, #1225): the action-pin gate now fails on every floating ref not in `scripts/action_pins_baseline.txt` (`@v6.1`, `@main`, `@latest` used to WARN and pass; the two branch refs already in the tree are baselined with reasons) and on one action used with two versions across workflows and composite actions (sub-paths such as `actions/cache/restore` count as their repo; exceptions go in `scripts/action_version_mix_allowlist.txt`). The SHA drift gate now reads the same files the same way (composite actions, `*.yaml`, quoted `uses:`), retries failed lookups, and exits 1 when a lookup still fails, when GitHub answers 422 for a missing SHA, or when the pin count falls below half the baseline, which was refreshed from 3 pins to 1.
 - Spec tooling (#1129): regenerate `docs/spec/_implementation-map.auto.toml`
   from the deterministic implementation-map generator and add a read-only
   pre-commit freshness check, so stale spec-to-source references fail before
