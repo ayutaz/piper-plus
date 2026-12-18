@@ -535,6 +535,49 @@ impl PiperVoice {
         Ok(result)
     }
 
+    /// テキストを文単位で合成するストリーム (Issue #1126)
+    ///
+    /// `text` を [`crate::streaming::split_sentences`] で文に分け、返した
+    /// iterator の `next()` 1 回ごとに 1 文を [`Self::synthesize_with_params`]
+    /// で合成して 1 チャンクを返す。ストリームを作った時点では何も合成しない。
+    /// 入力全体をまとめて合成することはないので、最初のチャンクは 1 文ぶんの
+    /// 推論だけで出る。SSML の `<speak>` envelope は 1 文として扱う。
+    ///
+    /// 合成に失敗した文ではそのエラーを返し、以降の文は合成しない。
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// let params = SynthesisParams::default();
+    /// for chunk in voice.synthesize_stream("一文目です。二文目です。", &params) {
+    ///     let chunk = chunk?;
+    ///     sink.write_chunk(&chunk.result.audio, chunk.result.sample_rate)?;
+    /// }
+    /// ```
+    pub fn synthesize_stream(
+        &mut self,
+        text: &str,
+        params: &SynthesisParams,
+    ) -> crate::streaming::SentenceStream<'_, SynthesisResult> {
+        self.synthesize_sentences(crate::streaming::split_sentences(text), params)
+    }
+
+    /// 呼び出し側が分けた文を 1 文ずつ合成するストリーム
+    ///
+    /// [`Self::synthesize_stream`] と同じだが、文の分割を呼び出し側で行う
+    /// (文ごとにカスタム辞書を当てる場合など)。`sentences` の 1 要素が
+    /// 1 回の合成・1 チャンクになる。
+    pub fn synthesize_sentences(
+        &mut self,
+        sentences: Vec<String>,
+        params: &SynthesisParams,
+    ) -> crate::streaming::SentenceStream<'_, SynthesisResult> {
+        let params = params.clone();
+        crate::streaming::SentenceStream::new(sentences, move |sentence| {
+            self.synthesize_with_params(sentence, &params)
+        })
+    }
+
     /// テキストを音声に変換 (旧 API)
     ///
     /// `language_override` を指定すると、phonemizer の自動検出を上書きして

@@ -619,20 +619,30 @@ fn main() -> Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("--output-dir is required for --stream mode"))?;
 
             let params = build_synthesis_params(&cli, speaker_emb.clone())?;
-            for (i, sentence) in sentences.iter().enumerate() {
-                let idx = i + 1;
-                let text_to_synth = if let Some(ref dict) = custom_dict {
-                    let modified = dict.apply_to_text(sentence);
-                    if modified != *sentence {
-                        tracing::debug!("Custom dict: \"{}\" -> \"{}\"", sentence, modified);
+            // カスタム辞書は分割後の文ごとに当てる (置換結果の句読点で文境界が
+            // 変わらないように)。合成は 1 文ずつ、チャンクを取り出すたびに走る。
+            let texts_to_synth: Vec<String> = sentences
+                .iter()
+                .map(|sentence| match custom_dict {
+                    Some(ref dict) => {
+                        let modified = dict.apply_to_text(sentence);
+                        if modified != *sentence {
+                            tracing::debug!("Custom dict: \"{}\" -> \"{}\"", sentence, modified);
+                        }
+                        modified
                     }
-                    modified
-                } else {
-                    sentence.to_string()
-                };
-                let result = voice
-                    .synthesize_with_params(&text_to_synth, &params)
-                    .with_context(|| format!("Synthesis failed for sentence {}", idx))?;
+                    None => sentence.clone(),
+                })
+                .collect();
+            for (i, (chunk, sentence)) in voice
+                .synthesize_sentences(texts_to_synth, &params)
+                .zip(&sentences)
+                .enumerate()
+            {
+                let idx = i + 1;
+                let result = chunk
+                    .with_context(|| format!("Synthesis failed for sentence {}", idx))?
+                    .result;
 
                 // --sentence-silence: 文末に無音を追加
                 let sample_rate = result.sample_rate;
