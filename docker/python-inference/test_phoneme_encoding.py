@@ -13,9 +13,6 @@ from piper_plus_g2p.base import ProsodyInfo
 from piper_plus_g2p.encode.pua import FIXED_PUA_MAPPING
 
 
-# inference.py imports piper_train and piper_plus.text_splitter; the CI job
-# (.github/actions/docker-inference-regression) installs neither.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python_run"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 # inference.py falls back to ``piper_plus_text_splitter``, the copy the image
 # ships; load the same file under that name so the test venv needs no piper_plus.
