@@ -23,7 +23,7 @@
 | `pyproject.toml`（4 箇所）、`src/python/pyproject.toml`、`src/python/g2p/pyproject.toml`（`ja` と `all`）、`src/python_run/requirements.txt`、`huggingface-space/requirements.txt` | `pyopenjtalk-plus==<版>` | `scripts/check_pyopenjtalk_post9_sync.py`（pre-commit `pyopenjtalk-post9-sync`、`python-tests`） |
 | `uv.lock`、`src/python/g2p/uv.lock`、`environments/webui/uv.lock` | 解決された版 | 上と同じ。cmake の版とは `scripts/check_openjtalk_version_sync.py` で比べる |
 | `docs/spec/dictionary-versions.toml` の `[japanese.pyopenjtalk_plus]` | `version`、`pypi_constraint`、`sdist_url`、`sdist_sha256` | `scripts/check_pyopenjtalk_post9_sync.py` |
-| `tests/fixtures/g2p/ja_golden.json` | 333 文の音素列と A1/A2/A3 prosody、生成した版 | `src/python/g2p/tests/test_ja_golden.py`（`g2p-python-ci`、`python-tests`） |
+| `tests/fixtures/g2p/ja_golden.json` | 364 文（`phoneme_test_cases.json` の ja 53 件を含む）の音素列と A1/A2/A3 prosody、生成した版 | `src/python/g2p/tests/test_ja_golden.py`（`g2p-python-ci`、`python-tests`） |
 | `cmake/ExternalDeps.cmake`、`src/go/scripts/build-openjtalk.sh`、各ランタイムの辞書の自動取得、Dockerfile | sdist の URL と SHA-256 | `scripts/check_openjtalk_version_sync.py`、`tests/scripts/test_openjtalk_post9_download_contract.py` |
 
 `test_ja_golden.py` は、入っている版が golden を作った版と違うだけでも失敗します。文の出力が 1 つも変わらない版でも、golden を作り直さずに版だけを上げることはできません。
@@ -40,7 +40,7 @@ VIRTUAL_ENV=/tmp/pyopenjtalk-next uv pip install "pyopenjtalk-plus==<新しい�
 /tmp/pyopenjtalk-next/bin/python scripts/regenerate_ja_g2p_golden.py --check
 ```
 
-`--check` は、変わる文ごとに古い版と新しい版の音素列を出し、最後に件数を出します。音素は同じで prosody だけが変わった文には、`(prosody only)` と付きます。差分の例として、post9 から post10 では 333 文のうち 58 文が変わります（`シープラスプラス`、`ギットハブ`、`ごちそうさま` など）。
+`--check` は、変わる文ごとに古い版と新しい版の音素列を出し、最後に件数を出します。音素は同じで prosody だけが変わった文には、`(prosody only)` と付きます。差分の例として、post9 から post10 では 364 文のうち 58 文が変わります（`シープラスプラス`、`ギットハブ`、`ごちそうさま` など）。
 
 ### 2. 受け入れるかを決める
 
