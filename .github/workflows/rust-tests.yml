@@ -46,12 +46,24 @@ on:
       - '**/sv_function_words.json'
       - 'scripts/check_swedish_lid_consistency.py'
       - 'docs/spec/swedish-lid-mirrors.toml'
+      # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
+      - 'test/models/**'
+      - 'tests/fixtures/g2p/phoneme_test_cases.json'
+      - 'tests/fixtures/mb_istft_speaker_embedding/**'
+      - 'tests/fixtures/dictionary/apply_cases.json'
+      - 'tests/fixtures/g2p/encode_training_layout.json'
   push:
     branches: [ dev ]
     paths:
       - 'src/rust/**'
       # The matrix differs by event: a change to it runs the full set on dev.
       - '.github/workflows/rust-tests.yml'
+      # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
+      - 'test/models/**'
+      - 'tests/fixtures/g2p/phoneme_test_cases.json'
+      - 'tests/fixtures/mb_istft_speaker_embedding/**'
+      - 'tests/fixtures/dictionary/apply_cases.json'
+      - 'tests/fixtures/g2p/encode_training_layout.json'
       # Read by piper-core model catalog tests.
       - 'test/model_resolution_vectors.json'
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'

@@ -26,6 +26,10 @@ on:
       - '.github/actions/android-ndk/**'
       - '.github/actions/ort-cache/**'
       - '.github/workflows/kotlin-g2p-ci.yml'
+      # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
+      - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/gradle-resolve/**'
   push:
     branches: [dev]
     paths:
@@ -51,6 +55,10 @@ on:
       - '.github/actions/android-ndk/**'
       - '.github/actions/ort-cache/**'
       - '.github/workflows/kotlin-g2p-ci.yml'
+      # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
+      - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
+      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
+      - '.github/actions/gradle-resolve/**'
   workflow_dispatch:
 
 permissions:

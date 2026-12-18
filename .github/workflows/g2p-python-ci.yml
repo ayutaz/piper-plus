@@ -31,6 +31,12 @@ on:
       - 'scripts/check_python_release_wheel.py'
       - 'scripts/check_bundled_english.py'
       - '.github/workflows/python-license.yml'
+      # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
+      - 'tests/fixtures/dictionary/apply_cases.json'
+      - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
+      - 'tests/fixtures/g2p/swedish_lid_matrix.json'
+      - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
+      - 'src/python_run/piper_plus/phonemize/data/zh_en_loanword.json'
     tags:
       - 'python-g2p-v*'
   pull_request:
@@ -62,6 +68,12 @@ on:
       - 'scripts/check_python_release_wheel.py'
       - 'scripts/check_bundled_english.py'
       - '.github/workflows/python-license.yml'
+      # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
+      - 'tests/fixtures/dictionary/apply_cases.json'
+      - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
+      - 'tests/fixtures/g2p/swedish_lid_matrix.json'
+      - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
+      - 'src/python_run/piper_plus/phonemize/data/zh_en_loanword.json'
   workflow_dispatch:
     inputs:
       release_tag:
