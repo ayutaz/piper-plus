@@ -11,6 +11,22 @@ on:
       - 'tests/fixtures/g2p/phoneme_test_cases.json'
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
       - 'tools/generate_g2p_golden.py'
+      # Read by tests/test_golden_fixtures.py and the golden job's --check.
+      - 'tests/fixtures/g2p/es_golden.json'
+      - 'tests/fixtures/g2p/fr_golden.json'
+      - 'tests/fixtures/g2p/pt_golden.json'
+      - 'tests/fixtures/g2p/sv_golden.json'
+      # The golden job (L4 golden re-gen and the --check gates).
+      - 'tools/compare_g2p_golden.py'
+      - 'scripts/regenerate_g2p_golden_fixtures.py'
+      - 'scripts/build_pinyin_dicts.py'
+      - 'scripts/build_english_normalize_fixture.py'
+      - 'tests/fixtures/g2p/english_normalize_cases.json'
+      - 'scripts/fetch_nltk_data.py'
+      - 'scripts/check_cmudict_parity.py'
+      - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
+      - 'src/rust/piper-plus-g2p/data/pinyin_single.json'
+      - 'src/rust/piper-plus-g2p/data/pinyin_phrases.json'
       - '.github/workflows/g2p-python-ci.yml'
       - 'scripts/check_python_release_wheel.py'
       - 'scripts/check_bundled_english.py'
@@ -32,6 +48,22 @@ on:
       - 'tests/fixtures/g2p/phoneme_test_cases.json'
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
       - 'tools/generate_g2p_golden.py'
+      # Read by tests/test_golden_fixtures.py and the golden job's --check.
+      - 'tests/fixtures/g2p/es_golden.json'
+      - 'tests/fixtures/g2p/fr_golden.json'
+      - 'tests/fixtures/g2p/pt_golden.json'
+      - 'tests/fixtures/g2p/sv_golden.json'
+      # The golden job (L4 golden re-gen and the --check gates).
+      - 'tools/compare_g2p_golden.py'
+      - 'scripts/regenerate_g2p_golden_fixtures.py'
+      - 'scripts/build_pinyin_dicts.py'
+      - 'scripts/build_english_normalize_fixture.py'
+      - 'tests/fixtures/g2p/english_normalize_cases.json'
+      - 'scripts/fetch_nltk_data.py'
+      - 'scripts/check_cmudict_parity.py'
+      - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
+      - 'src/rust/piper-plus-g2p/data/pinyin_single.json'
+      - 'src/rust/piper-plus-g2p/data/pinyin_phrases.json'
       - '.github/workflows/g2p-python-ci.yml'
       - 'scripts/check_python_release_wheel.py'
       - 'scripts/check_bundled_english.py'
@@ -166,9 +198,13 @@ jobs:
         working-directory: src/python/g2p
         run: uv sync --extra all --extra dev
 
-      - name: Download NLTK data (for g2p-en)
-        working-directory: src/python/g2p
-        run: uv run python -c "import nltk; nltk.download('averaged_perceptron_tagger_eng', quiet=True); nltk.download('cmudict', quiet=True)"
+      # Pinned commit and sha256 (#1076); nltk.download took whatever
+      # nltk_data's gh-pages held that day.
+      - name: Fetch pinned NLTK data (for g2p-en)
+        shell: bash
+        run: |
+          uv run --no-project python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
+          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
 
       - name: Run tests
         working-directory: src/python/g2p
@@ -232,8 +268,11 @@ jobs:
       # 確かめる (extra ごとに 1 job だったときと同じ分離)。 各 step は前の
       # extra が失敗しても走る。
       #
-      # venv は workspace (= cwd) の外に作る。 この job は uv.lock を経由せず
-      # PyPI から fresh resolve するため nltk 3.10.x を引くが、 3.10 で追加された
+      # 版は src/python/g2p/uv.lock に合わせる (uv export を constraints として
+      # 渡す)。 fresh resolve だと pypinyin などの新版が出たときに無関係な PR が
+      # 落ちる (#1076)。 最新版での確認は週次の g2p-upstream-drift.yml が行う。
+      #
+      # venv は workspace (= cwd) の外に作る。 nltk 3.10 で追加された
       # nltk/inisec.py の NLTKSafeImportFinder は「解決先ファイルが cwd 配下に
       # 物理的に存在する」モジュールを一律 ImportError でブロックする。
       # workspace 内に venv を置くと site-packages 全体が cwd 配下となり、
@@ -244,20 +283,23 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           uv venv "${RUNNER_TEMP}/venv-ja"
-          uv pip install --python "${RUNNER_TEMP}/venv-ja" "./src/python/g2p[ja]"
+          uv export --project src/python/g2p --frozen --no-hashes --no-emit-project --extra ja -o "${RUNNER_TEMP}/constraints-ja.txt"
+          uv pip install --python "${RUNNER_TEMP}/venv-ja" -c "${RUNNER_TEMP}/constraints-ja.txt" "./src/python/g2p[ja]"
           "${RUNNER_TEMP}/venv-ja/bin/python" -c "from piper_plus_g2p import get_phonemizer; p = get_phonemizer('ja'); print(p.phonemize('test'))"
-      - name: "en: install, download NLTK data and phonemize"
+      - name: "en: install, fetch pinned NLTK data and phonemize"
         if: ${{ !cancelled() }}
         run: |
           uv venv "${RUNNER_TEMP}/venv-en"
-          uv pip install --python "${RUNNER_TEMP}/venv-en" "./src/python/g2p[en]"
-          "${RUNNER_TEMP}/venv-en/bin/python" -c "import nltk; nltk.download('averaged_perceptron_tagger_eng', quiet=True); nltk.download('cmudict', quiet=True)"
-          "${RUNNER_TEMP}/venv-en/bin/python" -c "from piper_plus_g2p import get_phonemizer; p = get_phonemizer('en'); print(p.phonemize('test'))"
+          uv export --project src/python/g2p --frozen --no-hashes --no-emit-project --extra en -o "${RUNNER_TEMP}/constraints-en.txt"
+          uv pip install --python "${RUNNER_TEMP}/venv-en" -c "${RUNNER_TEMP}/constraints-en.txt" "./src/python/g2p[en]"
+          python3 scripts/fetch_nltk_data.py --dest "${RUNNER_TEMP}/nltk_data"
+          NLTK_DATA="${RUNNER_TEMP}/nltk_data" "${RUNNER_TEMP}/venv-en/bin/python" -c "from piper_plus_g2p import get_phonemizer; p = get_phonemizer('en'); print(p.phonemize('test'))"
       - name: "zh: install and phonemize"
         if: ${{ !cancelled() }}
         run: |
           uv venv "${RUNNER_TEMP}/venv-zh"
-          uv pip install --python "${RUNNER_TEMP}/venv-zh" "./src/python/g2p[zh]"
+          uv export --project src/python/g2p --frozen --no-hashes --no-emit-project --extra zh -o "${RUNNER_TEMP}/constraints-zh.txt"
+          uv pip install --python "${RUNNER_TEMP}/venv-zh" -c "${RUNNER_TEMP}/constraints-zh.txt" "./src/python/g2p[zh]"
           "${RUNNER_TEMP}/venv-zh/bin/python" -c "from piper_plus_g2p import get_phonemizer; p = get_phonemizer('zh'); print(p.phonemize('test'))"
       # python-mecab-ko has wheels up to Python 3.12 only, so the ko extra
       # declares it for Python < 3.13. The venv has no pip, so this also
@@ -266,8 +308,89 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           uv venv --python 3.12 "${RUNNER_TEMP}/venv-ko"
-          uv pip install --python "${RUNNER_TEMP}/venv-ko" "./src/python/g2p[ko]"
+          uv export --project src/python/g2p --frozen --no-hashes --no-emit-project --extra ko -o "${RUNNER_TEMP}/constraints-ko.txt"
+          uv pip install --python "${RUNNER_TEMP}/venv-ko" -c "${RUNNER_TEMP}/constraints-ko.txt" "./src/python/g2p[ko]"
           "${RUNNER_TEMP}/venv-ko/bin/python" -c "from piper_plus_g2p import get_phonemizer; p = get_phonemizer('ko'); out = p.phonemize('안녕하세요'); print(out); assert out == ['a', 'n', 'n', 'j', 'ʌ', 'ŋ', 'h', 'a', 's', 'e', 'j', 'o'], out"
+
+  # L4 golden re-gen (moved here from kotlin-g2p-ci.yml, #1076). The committed
+  # goldens and the dictionaries built from Python are what every runtime
+  # compares against, so a change to the Python G2P or to the packages and
+  # data it reads (pypinyin, inflect, nltk and its cmudict / tagger, g2pk2,
+  # mecab-ko) must show up here and not only in the runtimes' fixed copies.
+  #
+  # * Dependencies come from src/python/g2p/uv.lock (`--locked`), so a new
+  #   pypinyin release cannot turn an unrelated pull request red. The latest
+  #   releases are checked weekly by g2p-upstream-drift.yml. The g2p-lock-sync
+  #   step of lint-gates.yml keeps the root lock on the same versions.
+  # * NLTK data comes from a pinned nltk_data commit with sha256 checks.
+  # * Python 3.12 on Linux: the ko extra installs python-mecab-ko only there
+  #   (and on macOS), so the Korean cases regenerate too.
+  # * Japanese is skipped (no --include-ja); #1021 decides how to pin it.
+  golden:
+    name: L4 golden re-gen (locked deps)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # Outside the checkout: nltk 3.10 refuses to import modules that sit
+      # under the working directory (see the test-extras job).
+      UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/../venv-g2p-golden
+    steps:
+      - uses: actions/checkout@v6.1.0
+
+      - uses: astral-sh/setup-uv@v8.3.2
+        with:
+          python-version: "3.12"
+          save-cache: ${{ github.ref == 'refs/heads/dev' }}
+
+      - name: Install piper-plus-g2p with every extra from the lock
+        working-directory: src/python/g2p
+        run: |
+          uv sync --locked --extra all
+          uv pip list --python "$UV_PROJECT_ENVIRONMENT" | grep -iE '^(pypinyin|nltk|inflect|g2pk2|python-mecab-ko)'
+
+      - name: Fetch pinned NLTK data
+        run: |
+          uv run --no-project python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
+          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
+
+      - name: Regenerate the cross-runtime golden
+        run: |
+          uv run --project src/python/g2p --no-sync python tools/generate_g2p_golden.py \
+            --output "$RUNNER_TEMP/phoneme_test_cases_golden.regen.json"
+
+      # Every case must be on both sides and agree; a case only one side has,
+      # or one the regeneration failed on, fails the step.
+      - name: Compare with the committed golden
+        if: ${{ !cancelled() }}
+        run: |
+          uv run --project src/python/g2p --no-sync python tools/compare_g2p_golden.py \
+            tests/fixtures/g2p/phoneme_test_cases_golden.json \
+            "$RUNNER_TEMP/phoneme_test_cases_golden.regen.json"
+
+      - name: "--check: es / fr / pt / sv goldens"
+        if: ${{ !cancelled() }}
+        run: uv run --project src/python/g2p --no-sync python scripts/regenerate_g2p_golden_fixtures.py --check
+
+      - name: "--check: pinyin dictionaries built from pypinyin"
+        if: ${{ !cancelled() }}
+        run: uv run --project src/python/g2p --no-sync python scripts/build_pinyin_dicts.py --check
+
+      - name: "--check: English number reading fixture"
+        if: ${{ !cancelled() }}
+        run: uv run --project src/python/g2p --no-sync python scripts/build_english_normalize_fixture.py --check
+
+      - name: "cmudict: cmudict_data.json matches NLTK cmudict's first pronunciation"
+        if: ${{ !cancelled() }}
+        run: uv run --project src/python/g2p --no-sync python scripts/check_cmudict_parity.py
+
+      - name: Upload regenerated golden (debug)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: phoneme_test_cases_golden.regen
+          path: ${{ runner.temp }}/phoneme_test_cases_golden.regen.json
+          retention-days: 7
+          if-no-files-found: ignore
 
   release-license:
     if: startsWith(github.ref, 'refs/tags/python-g2p-v') || github.event_name == 'workflow_dispatch'
@@ -276,7 +399,7 @@ jobs:
   publish:
     name: publish
     runs-on: ubuntu-latest
-    needs: [validate-release, build, test-extras, release-license]
+    needs: [validate-release, build, test-extras, golden, release-license]
     if: startsWith(github.ref, 'refs/tags/python-g2p-v') || github.event_name == 'workflow_dispatch'
     timeout-minutes: 10
     environment: pypi

@@ -92,8 +92,9 @@ MUTATIONS = [
         "scripts/install_onnxruntime_nuget.sh",
         "helper",
     ),
-    # tools/*.py run by the parity-golden job (#1112 item 7).
-    ("kotlin-g2p-ci.yml", "tools/compare_g2p_golden.py", "tools/compare_g2p_golden.py", "helper"),
+    # tools/*.py run by the G2P golden job (#1112 item 7; moved out of
+    # kotlin-g2p-ci.yml by #1076).
+    ("g2p-python-ci.yml", "tools/compare_g2p_golden.py", "tools/compare_g2p_golden.py", "helper"),
     # A composite action (#1112 item 4).
     (
         "build-linux-armv7.yml",
