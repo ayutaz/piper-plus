@@ -2,14 +2,24 @@ package piperplus
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 )
 
 // JSONLInput represents a single JSONL input line.
+//
+// prosody_features holds one A1/A2/A3 entry per phoneme id. Each entry may be
+// an object {"a1":..,"a2":..,"a3":..} (unknown keys ignored), an array
+// [a1, a2, a3], or null (= [0, 0, 0]); the forms may be mixed within a line.
+// A missing or null field means no prosody. The field is validated when the
+// line is decoded (see ProsodyFeaturesError) and ignored on text lines.
+// Spec: docs/spec/inference-input-contract.toml [prosody_features.jsonl].
 type JSONLInput struct {
 	// Direct phoneme ID input
 	PhonemeIDs      []int64    `json:"phoneme_ids,omitempty"`
@@ -26,11 +36,162 @@ type JSONLInput struct {
 	SpeakerEmbedding []float32 `json:"speaker_embedding,omitempty"`
 }
 
+// Error codes for prosody_features in JSONL input
+// (docs/spec/inference-input-contract.toml [prosody_features.error_codes]).
+const (
+	ProsodyErrNotAList             = "not-a-list"
+	ProsodyErrWrongShapeTimeDim    = "wrong-shape-time-dim"
+	ProsodyErrWrongShapeFeatureDim = "wrong-shape-feature-dim"
+	ProsodyErrInvalidElement       = "invalid-element"
+)
+
+// ProsodyFeaturesError reports a malformed prosody_features field in a JSONL
+// line. Code is one of the ProsodyErr* constants.
+type ProsodyFeaturesError struct {
+	Code   string
+	Detail string
+}
+
+func (e *ProsodyFeaturesError) Error() string {
+	if e.Detail == "" {
+		return "piper-plus: prosody_features: " + e.Code
+	}
+	return fmt.Sprintf("piper-plus: prosody_features: %s (%s)", e.Code, e.Detail)
+}
+
+// UnmarshalJSON decodes a JSONL line. prosody_features accepts the object,
+// array and null element forms and must have one element per phoneme id; it
+// is ignored when the line has no phoneme_ids (text lines).
+func (j *JSONLInput) UnmarshalJSON(data []byte) error {
+	type plain JSONLInput // no methods: avoids recursing into UnmarshalJSON
+	var aux struct {
+		plain
+		ProsodyFeatures json.RawMessage `json:"prosody_features,omitempty"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*j = JSONLInput(aux.plain)
+	j.ProsodyFeatures = nil
+	if len(j.PhonemeIDs) == 0 {
+		return nil
+	}
+	prosody, err := parseJSONLProsody(aux.ProsodyFeatures, len(j.PhonemeIDs))
+	if err != nil {
+		return err
+	}
+	j.ProsodyFeatures = prosody
+	return nil
+}
+
+// parseJSONLProsody decodes the raw prosody_features value of a phoneme_ids
+// line. It returns nil for a missing or null field.
+func parseJSONLProsody(raw json.RawMessage, phonemeLen int) ([][3]int64, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	if raw[0] != '[' {
+		return nil, &ProsodyFeaturesError{
+			Code:   ProsodyErrNotAList,
+			Detail: "expected an array of [a1, a2, a3] / {\"a1\",\"a2\",\"a3\"} / null",
+		}
+	}
+	var elems []json.RawMessage
+	if err := json.Unmarshal(raw, &elems); err != nil {
+		return nil, &ProsodyFeaturesError{Code: ProsodyErrNotAList, Detail: err.Error()}
+	}
+	if len(elems) != phonemeLen {
+		return nil, &ProsodyFeaturesError{
+			Code:   ProsodyErrWrongShapeTimeDim,
+			Detail: fmt.Sprintf("%d elements for %d phoneme_ids", len(elems), phonemeLen),
+		}
+	}
+	out := make([][3]int64, len(elems))
+	for i, elem := range elems {
+		row, err := parseJSONLProsodyElement(bytes.TrimSpace(elem), i)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = row
+	}
+	return out, nil
+}
+
+func parseJSONLProsodyElement(elem json.RawMessage, index int) ([3]int64, error) {
+	var row [3]int64
+	invalid := func(detail string) error {
+		return &ProsodyFeaturesError{
+			Code:   ProsodyErrInvalidElement,
+			Detail: fmt.Sprintf("element %d: %s", index, detail),
+		}
+	}
+	switch {
+	case string(elem) == "null":
+		return row, nil
+	case len(elem) > 0 && elem[0] == '[':
+		var items []json.RawMessage
+		if err := json.Unmarshal(elem, &items); err != nil {
+			return row, invalid(err.Error())
+		}
+		if len(items) != 3 {
+			return row, &ProsodyFeaturesError{
+				Code:   ProsodyErrWrongShapeFeatureDim,
+				Detail: fmt.Sprintf("element %d has %d items, expected 3", index, len(items)),
+			}
+		}
+		for k, item := range items {
+			v, ok := parseJSONLProsodyInt(item)
+			if !ok {
+				return row, invalid(fmt.Sprintf("item %d is not an integer: %s", k, item))
+			}
+			row[k] = v
+		}
+		return row, nil
+	case len(elem) > 0 && elem[0] == '{':
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(elem, &obj); err != nil {
+			return row, invalid(err.Error())
+		}
+		for k, key := range [3]string{"a1", "a2", "a3"} {
+			item, present := obj[key]
+			if !present {
+				return row, invalid("missing key " + key)
+			}
+			v, ok := parseJSONLProsodyInt(item)
+			if !ok {
+				return row, invalid(fmt.Sprintf("%s is not an integer: %s", key, item))
+			}
+			row[k] = v
+		}
+		return row, nil
+	default:
+		return row, invalid(fmt.Sprintf("expected an object, [a1, a2, a3] or null, got %s", elem))
+	}
+}
+
+// parseJSONLProsodyInt accepts a JSON number written as an integer literal
+// (no fraction or exponent); strings, booleans and null are rejected.
+func parseJSONLProsodyInt(raw json.RawMessage) (int64, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || (raw[0] != '-' && (raw[0] < '0' || raw[0] > '9')) {
+		return 0, false
+	}
+	v, err := strconv.ParseInt(string(raw), 10, 64)
+	return v, err == nil
+}
+
 // ParseJSONLLine parses a single JSONL line.
-// Returns an error for invalid JSON or when neither phoneme_ids nor text is set.
+// Returns an error for invalid JSON, when neither phoneme_ids nor text is set,
+// or for a malformed prosody_features field (*ProsodyFeaturesError, whose
+// message starts with "piper-plus: prosody_features: " and carries the code).
 func ParseJSONLLine(line []byte) (*JSONLInput, error) {
 	var input JSONLInput
 	if err := json.Unmarshal(line, &input); err != nil {
+		var perr *ProsodyFeaturesError
+		if errors.As(err, &perr) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("piperplus: invalid JSON: %w", err)
 	}
 	if len(input.PhonemeIDs) == 0 && input.Text == "" {

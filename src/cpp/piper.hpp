@@ -297,6 +297,15 @@ void phonemeIdsToAudio(PiperConfig &config, Voice &voice,
                        std::vector<int16_t> &audioBuffer,
                        SynthesisResult &result);
 
+// Same, with one prosody row per id (the JSONL `prosody_features`, Issue
+// #1086). nullptr or an empty vector feeds zeros, as the overload above does.
+// The rows are fed only when the model declares the prosody_features input;
+// short-text padding adds zero rows next to the pad ids. A separate overload
+// rather than a defaulted parameter keeps the existing symbol.
+void phonemeIdsToAudio(PiperConfig& config, Voice& voice, std::vector<PhonemeId>& phonemeIds,
+                       std::vector<int16_t>& audioBuffer, SynthesisResult& result,
+                       const std::vector<ProsodyFeature>* prosody);
+
 void phonemeIdsToWavFile(PiperConfig &config, Voice &voice,
                          std::vector<PhonemeId> &phonemeIds,
                          std::ostream &audioFile, SynthesisResult &result);

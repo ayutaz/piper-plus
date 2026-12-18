@@ -6,9 +6,13 @@ Strategy B: Dynamic noise/noise_w scale reduction for short sequences
 Strategy C: Auto-inject silence padding around short plain text
 """
 
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
 import numpy as np
 import pytest
 
+from piper_plus.config import PiperConfig
 from piper_plus.voice import (
     MIN_BODY_FOR_STRATEGY_A,
     MIN_PHONEME_IDS,
@@ -17,6 +21,7 @@ from piper_plus.voice import (
     TRIM_EOS_MAX_FRAMES,
     TRIM_MIN_SAMPLES,
     TRIM_THRESHOLD_RMS,
+    PiperVoice,
     _pad_phoneme_ids,
     _trim_eos_region,
     _trim_padding_by_durations,
@@ -727,3 +732,105 @@ class TestConstants:
     @pytest.mark.unit
     def test_trim_min_samples(self):
         assert TRIM_MIN_SAMPLES == 2205
+
+
+# ---------------------------------------------------------------
+# prosody_features through Strategy A (Issue #1086)
+# ---------------------------------------------------------------
+# PiperVoice._synthesize_ids_core(prosody_features=...) feeds the rows as
+# int64[1, T, 3]; padding inserts zero rows next to the pad ids (after BOS,
+# before EOS); a row count that differs from phoneme_ids raises ValueError
+# with the contract code.
+
+
+def _prosody_voice(*, prosody_input: bool = True) -> MagicMock:
+    config = PiperConfig(
+        num_symbols=100,
+        num_speakers=1,
+        sample_rate=22050,
+        noise_scale=0.0,
+        length_scale=1.0,
+        noise_w=0.0,
+        phoneme_id_map={"_": [0], "^": [1], "$": [2], "a": [10]},
+        phoneme_type="multilingual",
+    )
+    voice = MagicMock()
+    voice.config = config
+    voice.session = MagicMock()
+    voice.session.run.return_value = [np.zeros((1, 1, 4000), dtype=np.float32)]
+    names = ["input", "input_lengths", "scales"]
+    if prosody_input:
+        names.append("prosody_features")
+    voice.session.get_inputs.return_value = [SimpleNamespace(name=n) for n in names]
+    return voice
+
+
+def _fed_inputs(voice: MagicMock) -> dict:
+    return voice.session.run.call_args[0][1]
+
+
+@pytest.mark.unit
+def test_rows_fed_unchanged_without_padding():
+    ids = [1] + [10] * (MIN_PHONEME_IDS - 2) + [2]
+    rows = [[i, i + 1, i + 2] for i in range(len(ids))]
+    voice = _prosody_voice()
+    PiperVoice._synthesize_ids_core(voice, ids, prosody_features=rows)
+    fed = _fed_inputs(voice)["prosody_features"]
+    assert fed.dtype == np.int64
+    assert fed.shape == (1, len(ids), 3)
+    assert fed[0].tolist() == rows
+
+
+@pytest.mark.unit
+def test_padding_inserts_zero_rows_next_to_pad_ids():
+    ids = [1, 10, 10, 10, 2]  # body 3 -> Strategy A pads to MIN_PHONEME_IDS
+    rows = [[1, 1, 1], [2, 2, 2], [3, 3, 3], [4, 4, 4], [5, 5, 5]]
+    voice = _prosody_voice()
+    PiperVoice._synthesize_ids_core(voice, ids, prosody_features=rows)
+    fed_ids = _fed_inputs(voice)["input"][0].tolist()
+    fed_rows = _fed_inputs(voice)["prosody_features"][0].tolist()
+    assert len(fed_ids) == MIN_PHONEME_IDS
+    assert len(fed_rows) == len(fed_ids)
+    # Every pad id (0) carries a zero row; every original id keeps its row
+    # in order, so BOS / body / EOS stay aligned with their features.
+    kept = [row for pid, row in zip(fed_ids, fed_rows, strict=True) if pid != 0]
+    assert kept == rows
+    for pid, row in zip(fed_ids, fed_rows, strict=True):
+        if pid == 0:
+            assert row == [0, 0, 0]
+    assert fed_rows[0] == rows[0]
+    assert fed_rows[-1] == rows[-1]
+
+
+@pytest.mark.unit
+def test_none_feeds_zeros():
+    ids = [1] + [10] * (MIN_PHONEME_IDS - 2) + [2]
+    voice = _prosody_voice()
+    PiperVoice._synthesize_ids_core(voice, ids)
+    fed = _fed_inputs(voice)["prosody_features"]
+    assert fed.shape == (1, len(ids), 3)
+    assert not fed.any()
+
+
+@pytest.mark.unit
+def test_length_mismatch_raises_time_dim():
+    ids = [1, 10, 10, 10, 2]
+    with pytest.raises(ValueError, match="wrong-shape-time-dim"):
+        PiperVoice._synthesize_ids_core(_prosody_voice(), ids, prosody_features=[[0, 0, 0]] * 4)
+
+
+@pytest.mark.unit
+def test_length_mismatch_raises_without_model_input():
+    """Validation does not depend on the model declaring the input."""
+    ids = [1, 10, 10, 10, 2]
+    voice = _prosody_voice(prosody_input=False)
+    with pytest.raises(ValueError, match="wrong-shape-time-dim"):
+        PiperVoice._synthesize_ids_core(voice, ids, prosody_features=[[0, 0, 0]])
+    voice.session.run.assert_not_called()
+
+
+@pytest.mark.unit
+def test_wrong_feature_width_raises_feature_dim():
+    ids = [1, 10, 10, 10, 2]
+    with pytest.raises(ValueError, match="wrong-shape-feature-dim"):
+        PiperVoice._synthesize_ids_core(_prosody_voice(), ids, prosody_features=[[0, 0]] * 5)

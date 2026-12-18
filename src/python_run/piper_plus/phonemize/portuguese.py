@@ -609,15 +609,26 @@ def _split_words(text: str) -> list[str]:
     return tokens
 
 
-def _phonemize_portuguese_raw(text: str) -> list[str]:
-    """Convert Brazilian Portuguese text to raw phoneme list (without BOS/EOS).
+_NO_PROSODY: tuple[int, int, int] = (0, 0, 0)
 
-    Returns PUA-mapped tokens.
+
+def _phonemize_portuguese_core(
+    text: str, with_prosody: bool
+) -> tuple[list[str], list[tuple[int, int, int]] | None]:
+    """Convert Brazilian Portuguese text to raw phonemes (without BOS/EOS).
+
+    Returns ``(PUA-mapped tokens, prosody)``. ``prosody`` is ``None`` unless
+    *with_prosody* is true (so the plain path pays nothing for it); then
+    each entry is the ``(a1, a2, a3)`` tuple of ``piper_plus_g2p
+    .portuguese.phonemize_portuguese_with_prosody``: a1=0, a2=2 on the
+    stressed vowel (else 0), a3=word phoneme count; spaces and punctuation
+    get ``(0, 0, 0)``.
     """
     text = _normalize(text)
     tokens = _split_words(text)
 
     phonemes: list[str] = []
+    prosody: list[tuple[int, int, int]] | None = [] if with_prosody else None
     need_space = False
 
     for token in tokens:
@@ -625,19 +636,35 @@ def _phonemize_portuguese_raw(text: str) -> list[str]:
 
         if not is_punct and need_space:
             phonemes.append(" ")
+            if prosody is not None:
+                prosody.append(_NO_PROSODY)
 
         if is_punct:
-            for ch in token:
-                phonemes.append(ch)
+            phonemes.extend(token)
+            if prosody is not None:
+                prosody.extend([_NO_PROSODY] * len(token))
         else:
-            word_phonemes, _stress_idx = _convert_word(token)
-            for ph in word_phonemes:
-                phonemes.append(ph)
+            word_phonemes, stress_idx = _convert_word(token)
+            if prosody is not None:
+                word_phoneme_count = len(word_phonemes)
+                word_prosody = [(0, 0, word_phoneme_count)] * word_phoneme_count
+                if 0 <= stress_idx < word_phoneme_count:
+                    word_prosody[stress_idx] = (0, 2, word_phoneme_count)
+                prosody.extend(word_prosody)
+            phonemes.extend(word_phonemes)
 
         need_space = True
 
     # Map multi-character tokens to PUA codepoints
-    return map_sequence(phonemes)
+    return map_sequence(phonemes), prosody
+
+
+def _phonemize_portuguese_raw(text: str) -> list[str]:
+    """Convert Brazilian Portuguese text to raw phoneme list (without BOS/EOS).
+
+    Returns PUA-mapped tokens.
+    """
+    return _phonemize_portuguese_core(text, with_prosody=False)[0]
 
 
 def phonemize_portuguese(text: str) -> list[str]:
@@ -645,6 +672,22 @@ def phonemize_portuguese(text: str) -> list[str]:
     phonemes = _phonemize_portuguese_raw(text)
     tokens = ["^"] + phonemes + ["$"]
     return map_sequence(tokens)
+
+
+def phonemize_portuguese_with_prosody(
+    text: str,
+) -> tuple[list[str], list[tuple[int, int, int] | None]]:
+    """Phonemize Brazilian Portuguese text with prosody ``(a1, a2, a3)``.
+
+    The tokens are identical to :func:`phonemize_portuguese` (``^`` ...
+    ``$``, after ``map_sequence``). The prosody list has the same length;
+    the ``^`` / ``$`` positions are ``None`` and the rest match the
+    training-side ``piper_plus_g2p.portuguese
+    .phonemize_portuguese_with_prosody``.
+    """
+    phonemes, prosody = _phonemize_portuguese_core(text, with_prosody=True)
+    tokens = map_sequence(["^"] + phonemes + ["$"])
+    return tokens, [None, *prosody, None]
 
 
 # ---------------------------------------------------------------------------
@@ -755,6 +798,25 @@ def _apply_eu_postprocessing(tokens: list[str]) -> list[str]:
     return result
 
 
+def _phonemize_european_portuguese_raw_with_prosody(
+    text: str,
+) -> tuple[list[str], list[tuple[int, int, int]]]:
+    """Convert European Portuguese text to raw PUA-mapped phonemes + prosody.
+
+    Every rule in :func:`_apply_eu_postprocessing` rewrites a token in place
+    (no insertion or deletion), so the BR prosody stays aligned, exactly as
+    in the training-side ``phonemize_european_portuguese_with_prosody``.
+    """
+    br_tokens, prosody = _phonemize_portuguese_core(text, with_prosody=True)
+    eu_tokens = _apply_eu_postprocessing(br_tokens)
+    if len(eu_tokens) != len(prosody):
+        raise AssertionError(
+            "EU post-processing must preserve phoneme count "
+            f"(got {len(eu_tokens)} vs {len(prosody)})"
+        )
+    return eu_tokens, prosody
+
+
 def _phonemize_european_portuguese_raw(text: str) -> list[str]:
     """Convert European Portuguese text to raw PUA-mapped phonemes."""
     br_tokens = _phonemize_portuguese_raw(text)
@@ -766,3 +828,19 @@ def phonemize_european_portuguese(text: str) -> list[str]:
     phonemes = _phonemize_european_portuguese_raw(text)
     tokens = ["^"] + phonemes + ["$"]
     return map_sequence(tokens)
+
+
+def phonemize_european_portuguese_with_prosody(
+    text: str,
+) -> tuple[list[str], list[tuple[int, int, int] | None]]:
+    """Phonemize European Portuguese text with prosody ``(a1, a2, a3)``.
+
+    The tokens are identical to :func:`phonemize_european_portuguese`
+    (``^`` ... ``$``, after ``map_sequence``). The prosody list has the same
+    length; the ``^`` / ``$`` positions are ``None`` and the rest match the
+    training-side ``piper_plus_g2p.portuguese
+    .phonemize_european_portuguese_with_prosody``.
+    """
+    phonemes, prosody = _phonemize_european_portuguese_raw_with_prosody(text)
+    tokens = map_sequence(["^"] + phonemes + ["$"])
+    return tokens, [None, *prosody, None]

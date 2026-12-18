@@ -2,6 +2,7 @@ package piperplus
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -412,4 +413,178 @@ func TestJSONLInput_ToSynthesisRequest(t *testing.T) {
 			t.Error("expected nil for text-mode input")
 		}
 	})
+}
+
+// ---------------------------------------------------------------------------
+// prosody_features element forms (Issue #1086)
+// ---------------------------------------------------------------------------
+
+// jsonlProsodyCasesFixture is shared by every runtime that reads JSONL.
+// Spec: docs/spec/inference-input-contract.toml [prosody_features.jsonl].
+const jsonlProsodyCasesFixture = "tests/fixtures/phoneme_input/jsonl_prosody_cases.json"
+
+type jsonlProsodyCases struct {
+	PhonemeIDs []int64 `json:"phoneme_ids"`
+	Valid      []struct {
+		Name     string     `json:"name"`
+		Line     string     `json:"line"`
+		Expected [][3]int64 `json:"expected"`
+	} `json:"valid"`
+	Invalid []struct {
+		Name      string `json:"name"`
+		Line      string `json:"line"`
+		ErrorCode string `json:"error_code"`
+	} `json:"invalid"`
+}
+
+func loadJSONLProsodyCases(t *testing.T) jsonlProsodyCases {
+	t.Helper()
+	var f jsonlProsodyCases
+	readInlineRepoJSON(t, jsonlProsodyCasesFixture, &f)
+	if len(f.Valid) == 0 || len(f.Invalid) == 0 {
+		t.Fatalf("%s: no cases", jsonlProsodyCasesFixture)
+	}
+	return f
+}
+
+// TestParseJSONLLine_ProsodyFixtureValid decodes every valid line of the
+// shared fixture: object, array and null elements (mixed within one line)
+// all yield the same (T, 3) rows; a missing or null field yields nil.
+func TestParseJSONLLine_ProsodyFixtureValid(t *testing.T) {
+	f := loadJSONLProsodyCases(t)
+	for _, c := range f.Valid {
+		t.Run(c.Name, func(t *testing.T) {
+			input, err := ParseJSONLLine([]byte(c.Line))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if c.Expected == nil {
+				if input.ProsodyFeatures != nil {
+					t.Fatalf("prosody_features: expected nil (no prosody), got %v", input.ProsodyFeatures)
+				}
+				return
+			}
+			if len(input.ProsodyFeatures) != len(c.Expected) {
+				t.Fatalf("prosody_features: expected %d rows, got %d (%v)",
+					len(c.Expected), len(input.ProsodyFeatures), input.ProsodyFeatures)
+			}
+			for i, want := range c.Expected {
+				if input.ProsodyFeatures[i] != want {
+					t.Errorf("prosody_features[%d]: expected %v, got %v", i, want, input.ProsodyFeatures[i])
+				}
+			}
+		})
+	}
+}
+
+// TestParseJSONLLine_ProsodyFixtureInvalid rejects every invalid line of the
+// shared fixture at parse time with the contract's prefix and error code.
+func TestParseJSONLLine_ProsodyFixtureInvalid(t *testing.T) {
+	f := loadJSONLProsodyCases(t)
+	for _, c := range f.Invalid {
+		t.Run(c.Name, func(t *testing.T) {
+			_, err := ParseJSONLLine([]byte(c.Line))
+			if err == nil {
+				t.Fatalf("expected error with code %q, got nil", c.ErrorCode)
+			}
+			msg := err.Error()
+			if !strings.HasPrefix(msg, "piper-plus: prosody_features: ") {
+				t.Errorf("error %q should start with %q", msg, "piper-plus: prosody_features: ")
+			}
+			if !strings.Contains(msg, c.ErrorCode) {
+				t.Errorf("error %q should contain code %q", msg, c.ErrorCode)
+			}
+		})
+	}
+}
+
+// TestReadJSONL_ProsodyFixtureInvalid checks that the streaming reader
+// surfaces the same coded error as ParseJSONLLine.
+func TestReadJSONL_ProsodyFixtureInvalid(t *testing.T) {
+	f := loadJSONLProsodyCases(t)
+	c := f.Invalid[0]
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	inputCh, errCh := ReadJSONL(ctx, strings.NewReader(c.Line+"\n"))
+	for range inputCh {
+		t.Fatal("no input expected for an invalid prosody line")
+	}
+	err := <-errCh
+	if err == nil || !strings.Contains(err.Error(), c.ErrorCode) {
+		t.Fatalf("expected error containing %q, got %v", c.ErrorCode, err)
+	}
+}
+
+// TestParseJSONLLine_ProsodyIgnoredOnTextLine: a text line derives prosody
+// from G2P, so the field is ignored there, even when it is malformed.
+func TestParseJSONLLine_ProsodyIgnoredOnTextLine(t *testing.T) {
+	for _, line := range []string{
+		`{"text": "hello", "prosody_features": [[1, 2, 3]]}`,
+		`{"text": "hello", "prosody_features": "bogus"}`,
+		`{"text": "hello", "prosody_features": [[1, 2]]}`,
+	} {
+		input, err := ParseJSONLLine([]byte(line))
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", line, err)
+		}
+		if input.ProsodyFeatures != nil {
+			t.Errorf("%s: prosody_features should be ignored, got %v", line, input.ProsodyFeatures)
+		}
+	}
+}
+
+// TestParseJSONLLine_ProsodyEmptyListIsTimeDimError: an empty list is a
+// list with the wrong element count, not "no prosody".
+func TestParseJSONLLine_ProsodyEmptyListIsTimeDimError(t *testing.T) {
+	_, err := ParseJSONLLine([]byte(`{"phoneme_ids": [1, 2, 3], "prosody_features": []}`))
+	if err == nil || !strings.Contains(err.Error(), "wrong-shape-time-dim") {
+		t.Fatalf("expected wrong-shape-time-dim, got %v", err)
+	}
+}
+
+// TestParseJSONLLine_ProsodyPaddedWithZeroRows: Strategy A short-text
+// padding inserts zero rows alongside the pad ids, keeping the JSONL rows at
+// BOS, body and EOS.
+func TestParseJSONLLine_ProsodyPaddedWithZeroRows(t *testing.T) {
+	f := loadJSONLProsodyCases(t)
+	input, err := ParseJSONLLine([]byte(f.Valid[0].Line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := input.ToSynthesisRequest(SynthesisOptions{})
+	ids, padded, front, back := padPhonemeIDs(req.PhonemeIDs)
+	if !padded {
+		t.Fatalf("fixture ids (%d) should be short enough for Strategy A", len(req.PhonemeIDs))
+	}
+	got := padProsodyFeatures(req.ProsodyFeatures, len(req.PhonemeIDs), len(ids))
+	if len(got) != len(ids) {
+		t.Fatalf("padded prosody has %d rows for %d ids", len(got), len(ids))
+	}
+	orig := req.ProsodyFeatures
+	want := append([][3]int64{orig[0]}, make([][3]int64, front)...)
+	want = append(want, orig[1:len(orig)-1]...)
+	want = append(want, make([][3]int64, back)...)
+	want = append(want, orig[len(orig)-1])
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("padded prosody[%d]: expected %v, got %v", i, want[i], got[i])
+		}
+	}
+}
+
+// TestParseJSONLLine_ProsodyErrorType exposes the code through
+// *ProsodyFeaturesError so callers can branch without matching strings.
+func TestParseJSONLLine_ProsodyErrorType(t *testing.T) {
+	f := loadJSONLProsodyCases(t)
+	for _, c := range f.Invalid {
+		_, err := ParseJSONLLine([]byte(c.Line))
+		var perr *ProsodyFeaturesError
+		if !errors.As(err, &perr) {
+			t.Errorf("%s: error %v is not a *ProsodyFeaturesError", c.Name, err)
+			continue
+		}
+		if perr.Code != c.ErrorCode {
+			t.Errorf("%s: Code = %q, want %q", c.Name, perr.Code, c.ErrorCode)
+		}
+	}
 }

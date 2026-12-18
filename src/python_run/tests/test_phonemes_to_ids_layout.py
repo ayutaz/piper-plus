@@ -33,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from piper_plus.config import PiperConfig  # noqa: E402
 from piper_plus.phonemize.multilingual import SentencePhonemes  # noqa: E402
+from piper_plus.phonemize.prosody import ProsodyPhonemes  # noqa: E402
 from piper_plus.voice import PiperVoice  # noqa: E402
 
 
@@ -206,6 +207,27 @@ def test_sentence_phonemes_equality_includes_eos():
     # Equal to a list but mutable like one: not hashable.
     with pytest.raises(TypeError):
         hash(question)
+
+
+def test_prosody_phonemes_equality_ignores_prosody():
+    """Prosody rows do not change which phonemes a sentence has, so they
+    do not take part in equality; a plain list compares by its phonemes."""
+    rising = ProsodyPhonemes(["a", "i"], [(0, 1, 2), (1, 2, 2)])
+
+    assert rising == ProsodyPhonemes(["a", "i"], [(-1, 1, 2), (0, 2, 2)])
+    assert not rising != ProsodyPhonemes(["a", "i"], [(-1, 1, 2), (0, 2, 2)])
+    assert rising == ProsodyPhonemes(["a", "i"])
+    assert rising != ProsodyPhonemes(["a", "u"], [(0, 1, 2), (1, 2, 2)])
+    assert not rising == ProsodyPhonemes(["a", "u"])
+
+    assert rising == ["a", "i"]
+    assert ["a", "i"] == rising
+    assert not rising != ["a", "i"]
+    assert rising != ["a"]
+    assert rising != ("a", "i")
+
+    with pytest.raises(TypeError):
+        hash(rising)
 
 
 def test_japanese_question_on_the_released_multilingual_config():

@@ -308,6 +308,12 @@ with those, pass a precomputed `--speaker-embedding` instead.
 | `piperplus.ReadJSONL(ctx, io.Reader) (<-chan *JSONLInput, <-chan error)` | Read JSONL from a reader into channels. Empty lines and `//` comments are skipped. |
 | `input.ToSynthesisRequest(defaults) *SynthesisRequest` | Convert JSONL input to a synthesis request. |
 
+A `phoneme_ids` line may carry `prosody_features`, one A1/A2/A3 entry per phoneme id. Each entry is an object `{"a1": -2, "a2": 1, "a3": 5}` (what `piper_train.infer_onnx --text` writes; unknown keys are ignored), an array `[-2, 1, 5]`, or `null` (= `[0, 0, 0]`), and the forms may be mixed within a line. A missing or `null` field means no prosody (zeros are fed when the model has the `prosody_features` input). The field is checked when the line is parsed: a wrong element count or a malformed entry is a `*ProsodyFeaturesError` whose message starts with `piper-plus: prosody_features:` and carries the code (`not-a-list`, `wrong-shape-time-dim`, `wrong-shape-feature-dim`, `invalid-element`). `text` lines ignore the field. Short-text padding adds zero rows for the inserted pad ids. Spec: `docs/spec/inference-input-contract.toml` `[prosody_features.jsonl]`. The CLI (`--json-input`, piped stdin and JSON lines in `--batch`) parses lines the same way.
+
+```jsonl
+{"phoneme_ids": [1, 10, 0, 2], "prosody_features": [null, {"a1": 0, "a2": 1, "a3": 5}, [0, 0, 0], null]}
+```
+
 ## Configuration Options / 設定オプション
 
 ### LoadOption (for `LoadVoice`)
@@ -516,6 +522,7 @@ flags such as `--text`, `--language`, or `--noise-scale` are not available to `s
 | `InferenceError` | ONNX Runtime inference error. |
 | `PhonemeError` | Phonemization error for a specific language/phoneme. |
 | `PhonemeIDNotFoundError` | Missing phoneme in the ID map. |
+| `ProsodyFeaturesError` | Malformed `prosody_features` in a JSONL line; `Code` is one of the `ProsodyErr*` constants. |
 
 **Sentinel errors:**
 
