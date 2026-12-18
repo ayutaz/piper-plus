@@ -1,8 +1,17 @@
 #!/usr/bin/env python3
-"""Keep Python OpenJTalk metadata, locks, and CI installs on one version."""
+"""Keep Python OpenJTalk metadata, locks, and CI installs on one version.
+
+Every requirement in ``METADATA`` pins pyopenjtalk-plus exactly to the version
+the three uv locks resolve (``==<lock>``, #1021): a new release can change the
+Japanese phonemes, so a range would let a PyPI install read text differently
+from the model's training data. The Japanese G2P golden
+(``tests/fixtures/g2p/ja_golden.json``) and the ``pypi_constraint`` of
+``docs/spec/dictionary-versions.toml`` must name the same version.
+"""
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -22,7 +31,12 @@ METADATA = (
     "huggingface-space/requirements.txt",
 )
 SPEC = "docs/spec/dictionary-versions.toml"
-LOWER_BOUND_RE = re.compile(r"pyopenjtalk-plus(?:\[[^]]+\])?\s*>=\s*([0-9][^,;<\s\"']*)")
+JA_GOLDEN = "tests/fixtures/g2p/ja_golden.json"
+# A quoted requirement in a TOML array or a requirements line; a comment that
+# only mentions the package name is neither.
+REQUIREMENT_RE = re.compile(
+    r"(?:^|[\"'])pyopenjtalk-plus(?:\[[^]]+\])?\s*([^\"';#\n]*)", re.MULTILINE
+)
 EXACT_VARIABLE_RE = re.compile(
     r"pyopenjtalk-plus\s*==\s*(?:\$\{OPENJTALK_VERSION\}|\$env:OPENJTALK_VERSION)"
 )
@@ -47,14 +61,33 @@ def check(root: Path) -> list[str]:
     for relative in METADATA:
         path = root / relative
         text = path.read_text(encoding="utf-8") if path.exists() else ""
-        bounds = LOWER_BOUND_RE.findall(text)
-        if not bounds:
-            errors.append(f"{relative}: no {PACKAGE} >= post9 lower bound")
-        elif locked_version and any(version != locked_version for version in bounds):
-            errors.append(f"{relative}: lower bounds are {bounds}, lock resolves {locked_version}")
+        specs = [re.sub(r"\s+", "", spec) for spec in REQUIREMENT_RE.findall(text)]
+        if not specs:
+            errors.append(f"{relative}: no {PACKAGE} requirement")
+        elif locked_version and any(spec != f"=={locked_version}" for spec in specs):
+            errors.append(
+                f"{relative}: {PACKAGE} requirements are {specs}, "
+                f"pin them to =={locked_version} (the version the locks resolve)"
+            )
+
+    golden = root / JA_GOLDEN
+    try:
+        golden_version = json.loads(golden.read_text(encoding="utf-8"))["metadata"][
+            "pyopenjtalk_plus"
+        ]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        errors.append(f"{JA_GOLDEN}: cannot read metadata.pyopenjtalk_plus: {exc}")
+    else:
+        if locked_version and golden_version != locked_version:
+            errors.append(
+                f"{JA_GOLDEN}: generated with {golden_version}, lock resolves "
+                f"{locked_version}; regenerate with scripts/regenerate_ja_g2p_golden.py"
+            )
 
     spec = root / SPEC
     spec_text = spec.read_text(encoding="utf-8") if spec.exists() else ""
+    if locked_version and f'pypi_constraint = "=={locked_version}"' not in spec_text:
+        errors.append(f"{SPEC}: pypi_constraint is not =={locked_version}")
     if locked_version and f'version = "{locked_version}"' not in spec_text:
         errors.append(f"{SPEC}: canonical version does not match {locked_version}")
     if locked_version and f"pyopenjtalk_plus-{locked_version}.tar.gz" not in spec_text:
@@ -73,7 +106,10 @@ def main() -> int:
         locked_version = read_locked_version(root)
     except ValueError:
         locked_version = "unknown"
-    print(f"OK: {PACKAGE} metadata, three locks, and CI pins resolve to {locked_version}")
+    print(
+        f"OK: {PACKAGE} metadata, three locks, CI pins, and the Japanese golden "
+        f"are on {locked_version}"
+    )
     return 0
 
 
