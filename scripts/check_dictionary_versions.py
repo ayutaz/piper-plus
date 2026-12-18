@@ -89,7 +89,7 @@ CHECKS: list[tuple[str, str, str, tuple[str, ...], str, str]] = [
     (
         "pyopenjtalk-plus",
         "src/python_run/requirements.txt",
-        r"^pyopenjtalk-plus>=([0-9][0-9a-z.]*)",
+        r"^pyopenjtalk-plus==([0-9][0-9a-z.]*)",  # exact pin (#1021)
         ("japanese", "pyopenjtalk_plus"),
         "version",
         "exact",

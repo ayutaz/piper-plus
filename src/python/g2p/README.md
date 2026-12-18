@@ -28,6 +28,8 @@ pip install "piper-plus-g2p[all]==0.4.0"   # All 8 languages
 ```
 
 > **Note:** The `ja` extra requires `pyopenjtalk-plus`, which provides pre-built wheels for Linux, macOS, and Windows. See [pyopenjtalk-plus](https://pypi.org/project/pyopenjtalk-plus/) for platform details.
+>
+> The `ja` extra pins `pyopenjtalk-plus==0.4.1.post9`, the version the training environment and the bundled OpenJTalk dictionary use. Newer releases read some Japanese text differently (readings, devoicing, accents), so the phonemes would no longer match the training data. post9 has no wheel for Python 3.15, so 3.15 builds it from source (a C/C++ compiler and CMake are required). The bump procedure is in `docs/guides/development/pyopenjtalk-plus-upgrade.md` in the piper-plus repository.
 
 ## Quick Start
 

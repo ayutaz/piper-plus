@@ -2,14 +2,14 @@
   "schema_version": 1,
   "generated_at": "2026-05-19T00:00:00Z",
   "totals": {
-    "executable": 248,
+    "executable": 252,
     "needs_placeholder": 7,
     "skip_warranted": 244,
-    "total": 499
+    "total": 503
   },
   "by_language": {
     "bash": {
-      "executable": 185,
+      "executable": 189,
       "needs_placeholder": 7,
       "skip_warranted": 44
     },
@@ -2368,6 +2368,58 @@
       "directives_detected": [],
       "env_dependencies": [],
       "hash_sha1": "bcf77d6f031132a1a1f7c434339e9449f279f2d4"
+    },
+    {
+      "file": "docs/guides/development/pyopenjtalk-plus-upgrade.md",
+      "line_start": 37,
+      "line_end": 41,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "a51c8d06d0554611e24cccaaeb359c8934e99609"
+    },
+    {
+      "file": "docs/guides/development/pyopenjtalk-plus-upgrade.md",
+      "line_start": 65,
+      "line_end": 70,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "c6e7ace503d9dcde1a765e2b74d9e61419d94f26"
+    },
+    {
+      "file": "docs/guides/development/pyopenjtalk-plus-upgrade.md",
+      "line_start": 78,
+      "line_end": 82,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "3b25d945d106d2ca71860f7f9e10b18b39fa5c84"
+    },
+    {
+      "file": "docs/guides/development/pyopenjtalk-plus-upgrade.md",
+      "line_start": 91,
+      "line_end": 95,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "75b1496cb9e2633e1ac69287d3939890e3947d86"
     },
     {
       "file": "docs/guides/development/python-release-2.0.2.md",

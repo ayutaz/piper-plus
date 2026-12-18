@@ -82,11 +82,15 @@ forward_compat_policy = "strict"
 # post9's onnxruntime-based reading of 「何」 (predict_nani) stays off; the
 # Python G2P and runtime pass predict_nani=False. See
 # docs/design/openjtalk-native-1075.md.
+# Pin policy (#1021): every Python requirement pins this version exactly
+# (`==`), because a newer post release changes Japanese phonemes.
+# tests/fixtures/g2p/ja_golden.json records the version it was generated
+# with. Bump with docs/guides/development/pyopenjtalk-plus-upgrade.md.
 # Distributed as a PyPI sdist that contains both the C source for
 # libopenjtalk and the binary NAIST-JDIC dictionary files.
 package = "pyopenjtalk-plus"
 version = "0.4.1.post9"
-pypi_constraint = ">=0.4.1.post9"   # Python minimum; all three uv.lock files resolve post9
+pypi_constraint = "==0.4.1.post9"   # exact pin (#1021); all three uv.lock files resolve post9
 sdist_url = "https://files.pythonhosted.org/packages/1a/e7/03cc1d971260ae90cc35370965d6d8e612cc8b8588d2f81db7cd2accf9ad/pyopenjtalk_plus-0.4.1.post9.tar.gz"
 sdist_sha256 = "cdcb0746659857554c6dad23956cad77e21f76c9f3dfa000ea2f8d4f0ba11d99"
 includes = [
@@ -112,7 +116,8 @@ jpreprocess-naist-jdic 0.9.1 and pyopenjtalk-plus both derive from
 the upstream NAIST-JDIC project, but the compiled dictionaries are not
 byte-identical. There is no fullcontext-label fixture in the tree; the
 Japanese entries of tests/fixtures/g2p/phoneme_test_cases_golden.json are
-the cross-runtime comparison point (see #1021 for a Japanese golden).
+the cross-runtime comparison point. The Python output is pinned to this
+pyopenjtalk-plus version by tests/fixtures/g2p/ja_golden.json (#1021).
 Kotlin/Android does not use jpreprocess: see [japanese.mirrors].android.
 """
 
