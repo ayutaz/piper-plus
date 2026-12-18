@@ -43,6 +43,11 @@ import soundfile as sf
 from piper_plus_g2p.encode.pua import FIXED_PUA_MAPPING
 from piper_plus_g2p.registry import get_phonemizer
 from piper_plus_g2p.ssml import SSMLParser
+from piper_train.infer_onnx import (
+    ids_have_bos_eos,
+    prepare_short_text_input,
+    trim_short_text_output,
+)
 from piper_train.model_manager import print_model_notice
 from piper_train.ort_utils import create_session_with_cache, warmup_onnx_session
 
@@ -332,27 +337,54 @@ class PiperInferenceEngine:
         length_scale: float = 1.0,
         noise_scale_w: float = 0.5,
     ) -> np.ndarray:
-        """Synthesize text to int16 audio array."""
+        """Synthesize text to int16 audio array.
+
+        Applies the short-text steps of ``PiperVoice``
+        (``docs/spec/short-text-contract.toml``, issue #1078): Strategy B
+        always, Strategy A and the post-trims only when the IDs are bracketed
+        by BOS/EOS (see ``piper_train.infer_onnx.ids_have_bos_eos``).
+        """
         phoneme_ids, prosody_features_data = text_to_phoneme_ids_and_prosody(
             text,
             self.phoneme_id_map,
             language=language,
         )
-
-        inputs = self._build_inputs(
+        plan = prepare_short_text_input(
             phoneme_ids,
             prosody_features_data,
+            noise_scale=noise_scale,
+            length_scale=length_scale,
+            noise_scale_w=noise_scale_w,
+            has_bos_eos=ids_have_bos_eos(phoneme_ids, self.phoneme_id_map),
+        )
+
+        inputs = self._build_inputs(
+            plan.phoneme_ids,
+            plan.prosody_features,
             language,
             speaker_id,
-            noise_scale,
-            length_scale,
-            noise_scale_w,
+            plan.noise_scale,
+            plan.length_scale,
+            plan.noise_scale_w,
         )
 
         start = time.perf_counter()
+        output_names = [o.name for o in self.model.get_outputs()]
         outputs = self.model.run(None, inputs)
         audio = outputs[0].squeeze(0)
         audio = audio_float_to_int16(audio.squeeze())
+        durations = (
+            outputs[output_names.index("durations")]
+            if "durations" in output_names and len(outputs) == len(output_names)
+            else None
+        )
+        audio = trim_short_text_output(
+            audio,
+            durations,
+            plan,
+            hop_size=self.hop_size,
+            sample_rate=self.sample_rate,
+        )
         elapsed = time.perf_counter() - start
 
         duration_sec = len(audio) / self.sample_rate

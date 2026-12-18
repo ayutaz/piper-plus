@@ -660,6 +660,8 @@ def engine_factory(monkeypatch, tmp_path):
                 "ch": [6],
                 "w": [7],
                 "ha": [8],
+                "^": [9],
+                "$": [10],
             },
             "language_id_map": {"ja": 0, "en": 1},
         }
@@ -852,6 +854,81 @@ class TestAudioConfig:
         assert result["sample_rate"] == 44100
         frame_ms = 512 / 44100 * 1000.0
         assert result["phonemes"][0]["duration_ms"] == pytest.approx(2 * frame_ms)
+
+
+# ---- Short-text mitigation (issue #1078) ----
+#
+# Same steps as PiperVoice (docs/spec/short-text-contract.toml): Strategy B
+# lowers noise_scale / noise_w for fewer than 15 IDs; Strategy A pads a short
+# sequence after BOS and before EOS and trims the padding from the audio by
+# the model's durations; a longer sequence drops the EOS region (#499).
+# Strategy A and the trims cut the audio of the first and last IDs, so they
+# apply only when the IDs are bracketed by BOS (``^``) and EOS (``$``).
+
+_BOS, _EOS = 9, 10
+_HOP = 256
+
+
+def _durations_outputs(feed):
+    seq = feed["input"].shape[1]
+    return {
+        "output": np.full((1, 1, seq * _HOP), 0.5, dtype=np.float32),
+        "durations": np.ones((1, seq), dtype=np.float32),
+    }
+
+
+@pytest.fixture()
+def short_text_engine(engine_factory, monkeypatch):
+    import inference as inference_mod
+
+    def _build(phoneme_ids):
+        monkeypatch.setattr(
+            inference_mod,
+            "text_to_phoneme_ids_and_prosody",
+            lambda *_a, **_kw: (list(phoneme_ids), [None] * len(phoneme_ids)),
+        )
+        return engine_factory(
+            _PLAIN_INPUTS,
+            output_names=("output", "durations"),
+            run_outputs=_durations_outputs,
+        )
+
+    return _build
+
+
+class TestShortTextMitigation:
+    def test_short_input_lowers_noise_scales(self, short_text_engine):
+        engine, session = short_text_engine([5, 6, 7, 5, 6])
+        engine.synthesize("x", noise_scale=0.4, length_scale=1.0, noise_scale_w=0.5)
+        # 5 IDs: ratio 1/3, floors 0.5 (noise_scale) and 0.4 (noise_w).
+        assert session.last_feed["scales"].tolist() == pytest.approx([0.2, 1.0, 0.2])
+
+    def test_bracketed_short_input_is_padded_and_trimmed(self, short_text_engine):
+        engine, session = short_text_engine([_BOS, 5, 6, 7, _EOS])
+        audio = engine.synthesize("x")
+        fed = session.last_feed["input"][0].tolist()
+        assert fed == [_BOS, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 0, 0, 0, _EOS]
+        # 15 frames of audio; BOS + 5 front pads and 5 back pads + EOS go.
+        assert len(audio) == (15 - 6 - 6) * _HOP
+
+    def test_long_bracketed_input_drops_the_eos_region(self, short_text_engine):
+        ids = [_BOS] + [5] * 18 + [_EOS]
+        engine, session = short_text_engine(ids)
+        audio = engine.synthesize("x")
+        assert session.last_feed["input"][0].tolist() == ids
+        assert len(audio) == (len(ids) - 1) * _HOP
+
+    def test_unbracketed_input_is_neither_padded_nor_trimmed(self, short_text_engine):
+        engine, session = short_text_engine([5, 6, 7, 5, 6])
+        audio = engine.synthesize("x")
+        assert session.last_feed["input"][0].tolist() == [5, 6, 7, 5, 6]
+        assert len(audio) == 5 * _HOP
+
+    def test_stream_applies_it_per_sentence(self, short_text_engine):
+        engine, session = short_text_engine([_BOS, 5, 6, 7, _EOS])
+        pcm = b"".join(engine.synthesize_stream_pcm("One. Two."))
+        assert session.last_feed["input"].shape[1] == 15
+        assert len(pcm) == 2 * (15 - 6 - 6) * _HOP * 2
 
 
 # ---- Auth (Bearer token) ----
