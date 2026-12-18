@@ -96,7 +96,7 @@ def test_missing_consumer_is_reported(tmp_path: Path) -> None:
 
 
 def test_consumer_that_stopped_reading_the_fixture_is_reported(tmp_path: Path) -> None:
-    (tmp_path / "test_a.py").write_text("assert True\n", encoding="utf-8")
+    (tmp_path / "test_a.py").write_text("def test_a():\n    assert True\n", encoding="utf-8")
     contract = {"consumers": {"tests": ["test_a.py"]}}
     assert gate.consumer_problems(contract, tmp_path) == [
         "test_a.py: does not read cjk_punctuation_cases.json"
@@ -105,3 +105,52 @@ def test_consumer_that_stopped_reading_the_fixture_is_reported(tmp_path: Path) -
 
 def test_empty_consumer_list_is_reported(tmp_path: Path) -> None:
     assert gate.consumer_problems({}, tmp_path) == ["[consumers].tests is empty"]
+
+
+# ---- Issue #1055: prose must not satisfy the consumer check ----------------
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        # Fixture named only in a comment.
+        (
+            "test_a.py",
+            "# reads tests/fixtures/g2p/cjk_punctuation_cases.json\ndef test_a():\n    assert True\n",
+        ),
+        # Only in a docstring and an error message.
+        (
+            "test_a.py",
+            '"""Reads ``tests/fixtures/g2p/cjk_punctuation_cases.json``."""\n\n'
+            "def test_a():\n"
+            '    raise RuntimeError("cannot open cjk_punctuation_cases.json")\n',
+        ),
+        # Go: comment only.
+        (
+            "a_test.go",
+            "package x\n\n// Reads tests/fixtures/g2p/cjk_punctuation_cases.json\n"
+            "func TestA(t *testing.T) {}\n",
+        ),
+        # C++: block comment only.
+        (
+            "test_a.cpp",
+            "/* Reads tests/fixtures/g2p/cjk_punctuation_cases.json */\nTEST(Cjk, A) {}\n",
+        ),
+    ],
+)
+def test_consumer_that_names_the_fixture_only_in_prose_is_reported(
+    tmp_path: Path, name: str, text: str
+) -> None:
+    (tmp_path / name).write_text(text, encoding="utf-8")
+    contract = {"consumers": {"tests": [name]}}
+    assert gate.consumer_problems(contract, tmp_path) == [
+        f"{name}: does not read cjk_punctuation_cases.json"
+    ]
+
+
+def test_consumer_without_a_test_is_reported(tmp_path: Path) -> None:
+    (tmp_path / "test_a.py").write_text(
+        'FIXTURE = "tests/fixtures/g2p/cjk_punctuation_cases.json"\n', encoding="utf-8"
+    )
+    contract = {"consumers": {"tests": ["test_a.py"]}}
+    assert gate.consumer_problems(contract, tmp_path) == ["test_a.py: declares no test"]
