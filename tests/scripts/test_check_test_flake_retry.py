@@ -243,7 +243,9 @@ def test_check_python_phase2_accepts_scoped_retry(
     py = tmp_path / "pyproject.toml"
     py.write_text("'pytest-rerunfailures>=14.0'")
     wf = tmp_path / "wf.yml"
-    wf.write_text(f"jobs:\n  test:\n    steps:\n      - run: |\n          {pytest_args}\n")
+    wf.write_text(
+        f"jobs:\n  test:\n    steps:\n      - run: |\n          {pytest_args}\n"
+    )
 
     errors = mod.check_python(
         spec["python"], retry_max=2, pyproject_path=py, workflow_path=wf
@@ -350,3 +352,177 @@ def test_silent_zero_warning_when_applies_to_empty(
     assert rc == 0
     assert "Collected retry policies (runtimes=0" in captured.err
     assert "::warning::" in captured.err
+
+
+# --- #1054: read pytest argv, not the run block text ---------------------------
+
+
+def _check_workflow(mod, tmp_path: Path, status: str, workflow: str, **kwargs):
+    spec_path = tmp_path / "spec.toml"
+    spec_path.write_text(_spec_toml(python_status=status))
+    spec = mod.load_spec(spec_path)
+    py = tmp_path / "pyproject.toml"
+    py.write_text("'pytest-rerunfailures>=14.0'")
+    wf = tmp_path / "wf.yml"
+    wf.write_text(textwrap.dedent(workflow))
+    return mod.check_python(
+        spec["python"], retry_max=2, pyproject_path=py, workflow_path=wf, **kwargs
+    )
+
+
+def test_trailing_comment_and_echo_do_not_count_as_a_retry_step(mod, tmp_path: Path):
+    errors = _check_workflow(
+        mod,
+        tmp_path,
+        "phase-1",
+        """\
+        jobs:
+          test:
+            steps:
+              - run: |
+                  pytest tests/ -v  # --reruns 1
+                  echo "pytest tests/ --reruns 2 --only-rerun flaky"
+        """,
+    )
+    assert any("--reruns N" in error for error in errors), errors
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest tests/ -m 'not flaky' --reruns 1",
+        "pytest tests/ -m 'unit or flaky' --reruns 1",
+        "pytest tests/ --reruns 1 --only-rerun '.*'",
+        "pytest tests/ --reruns 1 --only-rerun AssertionError",
+        "pytest tests/ --force-reruns 1",
+        "pytest tests/ -o reruns=1",
+    ],
+)
+def test_phase2_rejects_retry_that_still_covers_every_failure(
+    mod, tmp_path: Path, command: str
+):
+    errors = _check_workflow(
+        mod,
+        tmp_path,
+        "phase-2",
+        f"""\
+        jobs:
+          test:
+            steps:
+              - run: |
+                  {command}
+        """,
+    )
+    assert any("retries" in error for error in errors), errors
+
+
+def test_phase2_checks_each_pytest_command_separately(mod, tmp_path: Path):
+    """One scoped command must not cover an unscoped one in the same block."""
+    errors = _check_workflow(
+        mod,
+        tmp_path,
+        "phase-2",
+        """\
+        jobs:
+          test:
+            steps:
+              - run: |
+                  pytest tests/a.py --reruns 1 --only-rerun ConnectionError
+                  pytest tests/b.py --reruns 1
+        """,
+    )
+    assert len([e for e in errors if "retries" in e]) == 1, errors
+    assert any("tests/b.py" in error for error in errors), errors
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest tests/ --override-ini=reruns=3 --only-rerun ConnectionError",
+        "pytest tests/ --force-reruns 3 --only-rerun ConnectionError",
+        "python -m pytest tests/ --reruns=3 --only-rerun ConnectionError",
+    ],
+)
+def test_retry_count_limit_reads_every_spelling(mod, tmp_path: Path, command: str):
+    errors = _check_workflow(
+        mod,
+        tmp_path,
+        "phase-2",
+        f"""\
+        jobs:
+          test:
+            steps:
+              - run: |
+                  {command}
+        """,
+    )
+    assert any("retry-count-max-2" in error for error in errors), errors
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    [
+        """\
+        env:
+          PYTEST_ADDOPTS: --reruns 1
+        jobs:
+          test:
+            steps:
+              - run: pytest tests/ --reruns 1 --only-rerun ConnectionError
+        """,
+        """\
+        jobs:
+          test:
+            steps:
+              - run: |
+                  export PYTEST_ADDOPTS="--reruns 1"
+                  pytest tests/ --reruns 1 --only-rerun ConnectionError
+        """,
+    ],
+)
+def test_retry_through_pytest_addopts_is_rejected(mod, tmp_path: Path, workflow: str):
+    errors = _check_workflow(mod, tmp_path, "phase-2", workflow)
+    assert any("PYTEST_ADDOPTS" in error for error in errors), errors
+
+
+def test_scope_is_checked_in_other_workflows_too(mod, tmp_path: Path):
+    other = tmp_path / "other.yml"
+    other.write_text(
+        "jobs:\n  t:\n    steps:\n      - run: pytest tests/ --reruns 2\n",
+        encoding="utf-8",
+    )
+    errors = _check_workflow(
+        mod,
+        tmp_path,
+        "phase-2",
+        """\
+        jobs:
+          test:
+            steps:
+              - run: pytest tests/ --reruns 1 --only-rerun ConnectionError
+        """,
+        other_workflows=[other],
+    )
+    assert any("other.yml" in error and "retries" in error for error in errors), errors
+
+
+def test_repository_spec_enforces_scoped_retries(mod):
+    """The repository must be at phase-2, where unscoped retries fail."""
+    spec = mod.load_spec(mod.SPEC)
+    assert spec["python"]["status"] in mod.SCOPE_ENFORCING_PHASES
+
+
+def test_python_tests_only_rerun_must_match_the_spec_pattern(mod, tmp_path: Path):
+    spec_path = tmp_path / "spec.toml"
+    spec_path.write_text(_spec_toml(python_status="phase-2"))
+    entry = dict(mod.load_spec(spec_path)["python"], only_rerun="ConnectionError")
+    py = tmp_path / "pyproject.toml"
+    py.write_text("'pytest-rerunfailures>=14.0'")
+    wf = tmp_path / "wf.yml"
+    wf.write_text(
+        "jobs:\n  t:\n    steps:\n"
+        "      - run: pytest a.py --reruns 1 --only-rerun ConnectionError\n"
+        "      - run: pytest b.py --reruns 1 --only-rerun TimeoutError\n"
+    )
+    errors = mod.check_python(entry, retry_max=2, pyproject_path=py, workflow_path=wf)
+    assert len(errors) == 1 and "b.py" in errors[0], errors

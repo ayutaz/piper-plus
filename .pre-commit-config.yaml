@@ -569,11 +569,12 @@ repos:
 
       # M2 T-008: docs/spec/test-flake-retry-contract.toml gate。
       # phase-1/2 runtime の dependency/CI flag 同期 + retry-count-max-2 invariant。
+      # phase-2 では全 workflow の retry が範囲を絞っているか (no-blanket-retry) も見る。
       - id: test-flake-retry
         name: test-flake-retry-contract.toml gate
         entry: uv run --no-sync python scripts/check_test_flake_retry.py
         language: system
-        files: ^(docs/spec/test-flake-retry-contract\.toml|src/python_run/pyproject\.toml|\.github/workflows/python-tests\.yml|scripts/check_test_flake_retry\.py)$
+        files: ^(docs/spec/test-flake-retry-contract\.toml|src/python_run/pyproject\.toml|\.github/workflows/[^/]+\.ya?ml|scripts/(check_test_flake_retry|pytest_workflow)\.py)$
         pass_filenames: false
 
       # Skipped tests: the CI test jobs fail on a skip that
