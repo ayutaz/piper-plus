@@ -29,6 +29,7 @@ from .inline_phonemes import (
     merge_split_inline_phonemes,
     parse_inline_phonemes,
 )
+from .phonemize.prosody import ProsodyPhonemes, ProsodyRow, prosody_of
 from .phonemize.token_mapper import FIXED_PUA_MAPPING
 from .text_sanitize import strip_control_chars
 from .timing import (
@@ -509,17 +510,6 @@ def _merge_japanese_compound_markers(
     return merged
 
 
-def _lookup_phoneme_ids(phonemes: list[str], id_map: dict[str, list[int]]) -> list[int]:
-    """Phonemes to their IDs; a phoneme missing from the map is dropped."""
-    ids: list[int] = []
-    for phoneme in phonemes:
-        if phoneme not in id_map:
-            _LOGGER.warning("Missing phoneme from id map: %s", phoneme)
-            continue
-        ids.extend(id_map[phoneme])
-    return ids
-
-
 def _intersperse_phoneme_ids(
     phoneme_ids: list[int], id_map: dict[str, list[int]], eos_token: str = EOS
 ) -> list[int]:
@@ -549,6 +539,101 @@ def _intersperse_phoneme_ids(
     if eos_ids:
         ids = ids + list(eos_ids)
     return ids
+
+
+def _lookup_phoneme_ids_and_rows(
+    phonemes: list[str],
+    rows: "Sequence[ProsodyRow]",
+    id_map: dict[str, list[int]],
+) -> tuple[list[int], list[ProsodyRow]]:
+    """Phonemes to their ids, and the prosody row of each id.
+
+    A phoneme missing from the map is dropped with its row; a phoneme with
+    several ids gives its row to each, as
+    ``piper_train.tools.prepare_multilingual_dataset`` (the 6-language
+    training data) and the C++ / C# runtimes do.
+    """
+    ids: list[int] = []
+    id_rows: list[ProsodyRow] = []
+    for phoneme, row in zip(phonemes, rows, strict=True):
+        if phoneme not in id_map:
+            _LOGGER.warning("Missing phoneme from id map: %s", phoneme)
+            continue
+        ids.extend(id_map[phoneme])
+        id_rows.extend([row] * len(id_map[phoneme]))
+    return ids, id_rows
+
+
+def _intersperse_rows(
+    phoneme_ids: list[int],
+    rows: "Sequence[ProsodyRow]",
+    id_map: dict[str, list[int]],
+    eos_token: str = EOS,
+) -> list[ProsodyRow]:
+    """The rows of :func:`_intersperse_phoneme_ids`: None on BOS, PAD, EOS."""
+    pad_ids = id_map.get(PAD, [0])
+    bos_ids = id_map.get(BOS)
+    eos_ids = id_map.get(eos_token, id_map.get(EOS))
+
+    out: list[ProsodyRow] = []
+    for phoneme_id, row in zip(phoneme_ids, rows, strict=True):
+        out.append(row)
+        if phoneme_id not in pad_ids:
+            out.extend([None] * len(pad_ids))
+
+    if bos_ids:
+        out = [None] * (len(bos_ids) + 1) + out
+    if eos_ids:
+        out = out + [None] * len(eos_ids)
+    return out
+
+
+def _phonemes_to_ids_and_rows(
+    config: PiperConfig, phonemes: list[str]
+) -> tuple[list[int], list[list[int]] | None]:
+    """``PiperVoice.phonemes_to_ids`` and the ``prosody_features`` rows of the ids.
+
+    The rows are the A1/A2/A3 the G2P gave each phoneme (the ``prosody`` of
+    a :class:`~piper_plus.phonemize.prosody.ProsodyPhonemes`), on every id of
+    the phoneme. BOS, PAD, EOS and phonemes without a value get
+    ``[0, 0, 0]``: the layout of the training data. ``None`` when
+    ``phonemes`` carries no prosody; the model then reads zeros.
+    """
+    id_map = config.phoneme_id_map
+    japanese_eos = getattr(phonemes, "eos", EOS)
+    body = list(phonemes)
+    rows = prosody_of(phonemes)
+    body_rows: list[ProsodyRow] = list(rows) if rows is not None else [None] * len(body)
+    if body and body[0] == BOS:
+        body = body[1:]
+        body_rows = body_rows[1:]
+
+    if config.phoneme_type == PhonemeType.OPENJTALK:
+        body_ids, id_rows = _lookup_phoneme_ids_and_rows(body, body_rows, id_map)
+        ids = list(id_map[BOS]) + body_ids
+        id_rows = [None] * len(id_map[BOS]) + id_rows
+        ends_with_eos = (
+            bool(body) and body[-1] in _JA_SENTENCE_END_MARKERS and body[-1] in id_map
+        )
+        if not ends_with_eos:
+            ids.extend(id_map[EOS])
+            id_rows.extend([None] * len(id_map[EOS]))
+    else:
+        if body and body[-1] == EOS:
+            body = body[:-1]
+            body_rows = body_rows[:-1]
+        # piper_train.preprocess looks the EOS up before the PUA mapping:
+        # "?!", "?." and "?~" are not keys of the id map, so those
+        # questions end with "$" there (the marker is dropped); only "?"
+        # is the EOS.
+        eos_token = _PUA_TO_TOKEN.get(japanese_eos, japanese_eos)
+        body_ids, body_id_rows = _lookup_phoneme_ids_and_rows(body, body_rows, id_map)
+        ids = _intersperse_phoneme_ids(body_ids, id_map, eos_token)
+        id_rows = _intersperse_rows(body_ids, body_id_rows, id_map, eos_token)
+
+    if rows is None:
+        return ids, None
+    return ids, [[0, 0, 0] if row is None else list(row) for row in id_rows]
 
 
 def _pad_phoneme_ids(
@@ -844,6 +929,19 @@ class PiperVoice:
             languages.append("sv")
         return languages
 
+    def _needs_prosody(self) -> bool:
+        """Whether the model reads A1/A2/A3 (``prosody_features`` input).
+
+        The G2P computes the rows only then. A voice without a usable
+        session (built from a config to inspect the G2P) gets them too.
+        """
+        try:
+            return any(
+                inp.name == "prosody_features" for inp in self.session.get_inputs()
+            )
+        except (AttributeError, TypeError):
+            return True
+
     def _phonemize_one_factory(self, language_id: int | None = None):
         """Return a callable that phonemizes a single sentence.
 
@@ -893,13 +991,19 @@ class PiperVoice:
             end_markers=_JA_SENTENCE_END_MARKERS if openjtalk else frozenset({EOS}),
             marker_ends_utterance=openjtalk,
         )
+        rows = prosody_of(body)
         if openjtalk:
-            return [BOS, *body] + ([eos] if eos is not None else [])
+            tokens = [BOS, *body] + ([eos] if eos is not None else [])
+            if rows is None:
+                return tokens
+            return ProsodyPhonemes(
+                tokens, [None, *rows] + ([None] if eos is not None else [])
+            )
         try:
             from .phonemize.multilingual import SentencePhonemes
         except ImportError:
             return body
-        return SentencePhonemes(body, eos=eos or EOS)
+        return SentencePhonemes(body, eos=eos or EOS, prosody=rows)
 
     def _text_phonemize_one_factory(self, language_id: int | None = None):
         """Return the G2P of a single sentence of plain text.
@@ -931,6 +1035,7 @@ class PiperVoice:
                 mp = MultilingualPhonemizer(
                     languages=languages,
                     default_latin_language=self._latin_language(language_id, languages),
+                    with_prosody=self._needs_prosody(),
                 )
                 # MultilingualPhonemizer instances are immutable after init
                 # (regex patterns, language sets) so concurrent .phonemize()
@@ -969,6 +1074,9 @@ class PiperVoice:
 
             custom_dict = get_default_dictionary()
 
+            # phonemize_japanese returns a ProsodyPhonemes: its A1/A2/A3 rows
+            # come from the same OpenJTalk call. The dictionary rewrites the
+            # text before G2P, so the rows are those of the rewritten text.
             def _ja_one(sentence: str, language_hint: str | None = None) -> list[str]:
                 if custom_dict:
                     return phonemize_japanese(sentence, custom_dict=custom_dict)
@@ -1025,32 +1133,26 @@ class PiperVoice:
         A leading ``^`` and a trailing ``$`` in ``phonemes`` (the Japanese
         G2P returns them) are that wrapper and are not added a second time.
         """
-        id_map = self.config.phoneme_id_map
-        japanese_eos = getattr(phonemes, "eos", EOS)
-        body = list(phonemes)
-        if body and body[0] == BOS:
-            body = body[1:]
+        ids, _rows = _phonemes_to_ids_and_rows(self.config, phonemes)
+        return ids
 
-        if self.config.phoneme_type == PhonemeType.OPENJTALK:
-            ids = list(id_map[BOS]) + _lookup_phoneme_ids(body, id_map)
-            ends_with_eos = (
-                bool(body)
-                and body[-1] in _JA_SENTENCE_END_MARKERS
-                and body[-1] in id_map
-            )
-            if not ends_with_eos:
-                ids.extend(id_map[EOS])
-            return ids
+    def _phonemes_to_ids_and_prosody(
+        self, phonemes: list[str]
+    ) -> tuple[list[int], list[list[int]] | None]:
+        """:meth:`phonemes_to_ids` and the ``prosody_features`` rows of the ids.
 
-        if body and body[-1] == EOS:
-            body = body[:-1]
-        # piper_train.preprocess looks the EOS up before the PUA mapping:
-        # "?!", "?." and "?~" are not keys of the id map, so those questions
-        # end with "$" there (the marker is dropped); only "?" is the EOS.
-        eos_token = _PUA_TO_TOKEN.get(japanese_eos, japanese_eos)
-        return _intersperse_phoneme_ids(
-            _lookup_phoneme_ids(body, id_map), id_map, eos_token
-        )
+        The rows are the A1/A2/A3 the G2P gave each phoneme (see
+        :func:`_phonemes_to_ids_and_rows`); :meth:`phonemize` returns them
+        when the model declares the ``prosody_features`` input. The ids are
+        those of :meth:`phonemes_to_ids` (which a caller may replace); when
+        they are not the ids the rows were laid out on, or ``phonemes``
+        carries no prosody, the rows are ``None`` and the model reads zeros.
+        """
+        ids = self.phonemes_to_ids(phonemes)
+        layout_ids, rows = _phonemes_to_ids_and_rows(self.config, phonemes)
+        if rows is None or layout_ids != ids:
+            return ids, None
+        return ids, rows
 
     def synthesize(
         self,
@@ -1150,9 +1252,11 @@ class PiperVoice:
                     phonemes = phonemize_one(segment_text, language_hint=language_hint)
                 else:
                     phonemes = phonemize_one(segment_text)
+                phoneme_ids, prosody = self._phonemes_to_ids_and_prosody(phonemes)
                 output_parts.append(
                     self.synthesize_ids_to_raw(
-                        self.phonemes_to_ids(phonemes),
+                        phoneme_ids,
+                        prosody_features=prosody,
                         speaker_id=speaker_id,
                         length_scale=base_length_scale * segment.length_scale,
                         noise_scale=noise_scale,
@@ -1349,9 +1453,10 @@ class PiperVoice:
     ) -> Iterable[bytes]:
         """Run ORT inference per sentence and yield the wrapped audio chunk."""
         for phonemes in phonemes_iter:
-            phoneme_ids = self.phonemes_to_ids(phonemes)
+            phoneme_ids, prosody = self._phonemes_to_ids_and_prosody(phonemes)
             audio_bytes = self.synthesize_ids_to_raw(
                 phoneme_ids,
+                prosody_features=prosody,
                 speaker_id=speaker_id,
                 length_scale=length_scale,
                 noise_scale=noise_scale,
@@ -1749,9 +1854,10 @@ class PiperVoice:
                 # Captured before this sentence's audio is written, so it is
                 # the position this sentence occupies in the stream.
                 offset_ms = emitted_samples / self.config.sample_rate * 1000.0
-                phoneme_ids = self.phonemes_to_ids(phonemes)
+                phoneme_ids, prosody = self._phonemes_to_ids_and_prosody(phonemes)
                 audio_bytes, durations, original_ids = self._synthesize_ids_core(
                     phoneme_ids,
+                    prosody_features=prosody,
                     speaker_id=speaker_id,
                     length_scale=length_scale,
                     noise_scale=noise_scale,

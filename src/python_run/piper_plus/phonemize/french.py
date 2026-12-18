@@ -841,20 +841,53 @@ def _apply_liaison(tokens: list[str]) -> list[tuple[str, str | None]]:
     return result
 
 
-def _phonemize_french_raw(text: str) -> list[str]:
-    """Convert French text to raw phoneme list (without BOS/EOS).
+_NO_PROSODY: tuple[int, int, int] = (0, 0, 0)
+
+# Vowel phonemes (pre-PUA IPA) for stress detection: French stress falls on
+# the last vowel of each word. Same set as the training side
+# (``piper_plus_g2p.french.phonemize_french_with_prosody``).
+_STRESS_VOWEL_PHONEMES = frozenset(
+    {
+        "a",
+        "e",
+        "ɛ",
+        "i",
+        "o",
+        "ɔ",
+        "u",
+        "y_vowel",
+        "ə",
+        "ø",
+        "œ",
+        "ɛ̃",
+        "ɑ̃",
+        "ɔ̃",
+    }
+)
+
+
+def _phonemize_french_core(
+    text: str, with_prosody: bool
+) -> tuple[list[str], list[tuple[int, int, int]] | None]:
+    """Convert French text to raw phonemes (without BOS/EOS).
 
     Applies elision (during ``_split_words``) and obligatory liaison
     (via ``_apply_liaison``) so the runtime output mirrors the
     training-side behaviour exactly (``piper_plus_g2p.french``).
 
-    Returns PUA-mapped tokens.
+    Returns ``(PUA-mapped tokens, prosody)``. ``prosody`` is ``None`` unless
+    *with_prosody* is true (so the plain path pays nothing for it); then each
+    entry is the ``(a1, a2, a3)`` tuple of ``piper_plus_g2p.french
+    .phonemize_french_with_prosody``: a1=0, a2=2 on the last vowel of the
+    word (else 0), a3=word phoneme count (the liaison consonant counts as
+    part of the word); spaces and punctuation get ``(0, 0, 0)``.
     """
     text = _normalize(text)
     tokens = _split_words(text)
     liaison_pairs = _apply_liaison(tokens)
 
     phonemes: list[str] = []
+    prosody: list[tuple[int, int, int]] | None = [] if with_prosody else None
     need_space = False
 
     # IPA symbols for liaison consonant phonemes
@@ -869,10 +902,13 @@ def _phonemize_french_raw(text: str) -> list[str]:
 
         if not is_punct and need_space:
             phonemes.append(" ")
+            if prosody is not None:
+                prosody.append(_NO_PROSODY)
 
         if is_punct:
-            for ch in token:
-                phonemes.append(ch)
+            phonemes.extend(token)
+            if prosody is not None:
+                prosody.extend([_NO_PROSODY] * len(token))
         else:
             word_phonemes = _convert_word(token)
 
@@ -883,13 +919,30 @@ def _phonemize_french_raw(text: str) -> list[str]:
                 ipa = _liaison_consonant_ipa.get(liaison, liaison)
                 word_phonemes.append(ipa)
 
-            for ph in word_phonemes:
-                phonemes.append(ph)
+            if prosody is not None:
+                word_phoneme_count = len(word_phonemes)
+                word_prosody = [(0, 0, word_phoneme_count)] * word_phoneme_count
+                # French: stress always on last syllable (last vowel phoneme)
+                for j in range(word_phoneme_count - 1, -1, -1):
+                    if word_phonemes[j] in _STRESS_VOWEL_PHONEMES:
+                        word_prosody[j] = (0, 2, word_phoneme_count)
+                        break
+                prosody.extend(word_prosody)
+
+            phonemes.extend(word_phonemes)
 
         need_space = True
 
     # Map multi-character tokens to PUA codepoints
-    return map_sequence(phonemes)
+    return map_sequence(phonemes), prosody
+
+
+def _phonemize_french_raw(text: str) -> list[str]:
+    """Convert French text to raw phoneme list (without BOS/EOS).
+
+    Returns PUA-mapped tokens.
+    """
+    return _phonemize_french_core(text, with_prosody=False)[0]
 
 
 def phonemize_french(text: str) -> list[str]:
@@ -897,3 +950,18 @@ def phonemize_french(text: str) -> list[str]:
     phonemes = _phonemize_french_raw(text)
     tokens = ["^"] + phonemes + ["$"]
     return map_sequence(tokens)
+
+
+def phonemize_french_with_prosody(
+    text: str,
+) -> tuple[list[str], list[tuple[int, int, int] | None]]:
+    """Phonemize French text with per-token prosody ``(a1, a2, a3)``.
+
+    The tokens are identical to :func:`phonemize_french` (``^`` ... ``$``,
+    after ``map_sequence``). The prosody list has the same length; the
+    ``^`` / ``$`` positions are ``None`` and the rest match the training-side
+    ``piper_plus_g2p.french.phonemize_french_with_prosody``.
+    """
+    phonemes, prosody = _phonemize_french_core(text, with_prosody=True)
+    tokens = map_sequence(["^"] + phonemes + ["$"])
+    return tokens, [None, *prosody, None]
