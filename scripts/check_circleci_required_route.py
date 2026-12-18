@@ -39,6 +39,7 @@ PROJECT = "ayutaz/piper-plus"
 BASE_REF = "dev"
 GITHUB_API = "https://api.github.com"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+ALLOWLIST_RE = re.compile(r"[0-9a-f]{40}(?:,[0-9a-f]{40})*")
 MAX_PIPELINE_PAGES = 3
 MAX_PIPELINE_CANDIDATES = 8
 MAX_RECEIPT_AGE_SECONDS = 6 * 60 * 60
@@ -75,11 +76,22 @@ def _github_get(path: str, token: str) -> Any:
 
 
 def _parse_allowlist(value: str) -> set[str]:
-    tokens = [token for token in re.split(r"[\s,]+", value.strip()) if token]
-    malformed = [token for token in tokens if not SHA_RE.fullmatch(token)]
-    if malformed:
-        raise RouteError("trusted merge-SHA allowlist contains malformed entries")
-    return set(tokens)
+    """Read the allowlist exactly as the Scripts Tests matrix reads it.
+
+    The matrix tests ``contains(format(',{0},', allowlist), format(',{0},',
+    github.sha))``, so it only sees SHAs joined by ``,`` with nothing else
+    around them. Any other spelling (spaces, newlines, empty entries, upper
+    case) would let this route enroll a SHA the matrix still runs on Ubuntu,
+    so it is rejected instead of guessed at (Issue #1226).
+    """
+    if not value:
+        return set()
+    if not ALLOWLIST_RE.fullmatch(value):
+        raise RouteError(
+            "trusted merge-SHA allowlist contains malformed entries: use "
+            "40-character lowercase SHAs joined by ',' with no spaces or newlines"
+        )
+    return set(value.split(","))
 
 
 def _canonical_merge_tuple(
