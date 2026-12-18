@@ -41,6 +41,18 @@ class ProsodyPhonemes(list):
                 f"{len(self.prosody)} prosody rows for {len(self)} phonemes"
             )
 
+    # ``prosody`` describes how the phonemes are said, not which phonemes
+    # they are, so it does not take part in equality: the phonemes alone
+    # decide, also against a plain list, as before prosody was carried.
+    # Defining ``__eq__`` leaves ``__hash__`` as None, as for ``list``.
+    def __eq__(self, other: object) -> bool:
+        return list.__eq__(self, other)
+
+    def __ne__(self, other: object) -> bool:
+        return list.__ne__(self, other)
+
+    __hash__ = None  # type: ignore[assignment]
+
 
 def prosody_of(phonemes: Iterable[str]) -> list[ProsodyRow] | None:
     """The prosody rows of ``phonemes``, or None when it carries none."""
