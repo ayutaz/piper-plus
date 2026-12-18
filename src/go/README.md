@@ -158,7 +158,7 @@ piper-plus -m model.onnx -t "Hello" --streaming | aplay -r 22050 -f S16_LE
 | `--noise-scale` | `0.4` | Generation noise scale |
 | `--length-scale` | `1.0` | Speech rate (length scale) |
 | `--noise-w` | `0.5` | Duration predictor noise scale |
-| `--sentence-silence` | `0.2` | Silence between sentences (seconds) |
+| `--sentence-silence` | `0.2` | Silence appended after each utterance (seconds) |
 | `--phoneme-silence` | | Per-phoneme silence in `phoneme:seconds` form; repeat the flag for each phoneme (e.g. `--phoneme-silence p:0.1 --phoneme-silence t:0.05`). The phoneme IDs are split after each listed phoneme, every phrase is synthesized separately, and the given seconds of silence are inserted between them (same rule as the Rust CLI). The phoneme must be in the model's `phoneme_id_map`. The joined audio has no single duration tensor, so it cannot be combined with `--output-timing` |
 | `--device` | `cpu` | Inference device (cpu, cuda, coreml, directml) |
 | `--streaming` | `false` | Write raw PCM int16 to stdout |
