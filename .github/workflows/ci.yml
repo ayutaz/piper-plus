@@ -173,6 +173,9 @@ jobs:
               # [[ ]] notation / --raw-phonemes rules read by
               # test_inline_phoneme_contract (#1087).
               - 'tests/fixtures/phoneme_input/inline_cases.json'
+              # JSONL prosody_features cases read by
+              # test_jsonl_prosody_contract (#1086).
+              - 'tests/fixtures/phoneme_input/jsonl_prosody_cases.json'
               - 'test/fixtures/speaker_encoder_golden.json'
               - 'test/models/**'
               - 'test/model_resolution_vectors.json'
