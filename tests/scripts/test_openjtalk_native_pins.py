@@ -29,5 +29,6 @@ def test_go_openjtalk_builder_uses_the_same_post9_sdist() -> None:
 def test_r9y9_fallback_dictionary_identity_is_explicitly_separate() -> None:
     source = (ROOT / "docs/design/openjtalk-native-1075.md").read_text(encoding="utf-8")
     assert R9Y9_SHA256 in source
-    assert "not the pyopenjtalk-plus sdist" in source
+    # The tracked r9y9 copy of the legacy C-WASM dictionary was removed.
+    assert "removed the three paths from the repository" in source
     assert "C# Core does not bundle dictionary bytes" in source

@@ -58,11 +58,23 @@ when `naist-jdic` is off) now downloads the same post9 sdist into
 `pyopenjtalk/dictionary/` directory. The Rust/WASM G2P route still embeds
 `jpreprocess` with `naist-jdic`. The Pages legacy C-WASM bundle is staged by
 `prepare-dictionary.sh` from the post9 sdist, and its `assets.json` now names
-that source and hash. The checked-in `src/wasm/openjtalk-web/assets/dict/`
-(and `dict.tar.gz`) is still the r9y9 1.11 dictionary,
-not the pyopenjtalk-plus sdist; regenerating it is a ~100 MB binary change
-left to a separate PR. The r9y9 archive is also still fetched by the
-`docker/cpp-inference` images for their own bundled dictionary.
+that source and hash.
+
+The repository used to track the r9y9 1.11 dictionary as
+`src/wasm/openjtalk-web/assets/dict/` with `dict.tar.gz` and `assets.json`.
+Replacing it with post9 would add another ~100 MB `sys.dic` and a ~24 MB
+archive to the history, and nothing read the tracked copy: Pages
+regenerates it with `prepare-dictionary.sh`, the npm package does not ship
+it, and only manual diagnostic scripts under `test/` load it. The #1075
+cleanup removed the three paths from the repository and ignores them;
+`prepare-dictionary.sh` creates them (`TESTING.md`), and the old
+`prepare-assets.sh`, which copied a 1.11 dictionary out of a
+`wasm_open_jtalk` clone, now runs it.
+
+The `docker/cpp-inference` images install the dictionary cmake extracts;
+their fallback, used only when the install prefix lacks it, downloaded the
+r9y9 archive and now downloads the same post9 sdist and checks its
+SHA-256.
 
 The C++ CI jobs (`.github/workflows/_build-test-cpp.yml`) fetched the r9y9
 1.11 dictionary from SourceForge for `OPENJTALK_DICTIONARY_PATH` until the
