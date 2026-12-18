@@ -1,5 +1,7 @@
 using System;
 using System.Buffers;
+using System.Collections.Generic;
+using System.Threading;
 using Microsoft.ML.OnnxRuntime;
 
 namespace PiperPlus.Core.Inference;
@@ -211,6 +213,58 @@ public sealed class PiperSession
         }
 
         return new SynthesisResult(pcm, durations);
+    }
+
+    /// <summary>
+    /// Sentence-level streaming: split <paramref name="text"/> with
+    /// <see cref="Phonemize.TextSplitter.SplitSentences"/> and yield the audio
+    /// of each sentence as soon as its inference finishes.
+    /// </summary>
+    /// <remarks>
+    /// One <see cref="Synthesize"/> call per sentence, so each chunk ends with
+    /// <see cref="SentenceSilenceSeconds"/> of silence. The whole text is never
+    /// synthesized as one utterance. G2P for all sentences runs first (in
+    /// parallel, see <see cref="SentenceStreamSynthesizer"/>); inference runs on
+    /// the enumerating thread, one sentence per <c>MoveNext</c>. An SSML
+    /// <c>&lt;speak&gt;</c> envelope stays one sentence.
+    /// </remarks>
+    /// <param name="text">Text to synthesize.</param>
+    /// <param name="encodeSentence">
+    /// Turns one sentence into a <see cref="SynthesisInput"/> (G2P plus the
+    /// speaker, language and scales). May be called from several threads at once.
+    /// </param>
+    /// <returns>One <see cref="SentenceAudio"/> per sentence, in order; none for empty or whitespace-only text.</returns>
+    /// <exception cref="ArgumentNullException">An argument is <c>null</c>.</exception>
+    public IEnumerable<SentenceAudio> SynthesizeStream(string text, Func<string, SynthesisInput> encodeSentence)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        return SentenceStreamSynthesizer.Synthesize(
+            Phonemize.TextSplitter.SplitSentences(text), encodeSentence, Synthesize);
+    }
+
+    /// <summary>
+    /// Asynchronous form of <see cref="SynthesizeStream"/>: G2P and each
+    /// sentence's inference run on the thread pool, one sentence at a time.
+    /// </summary>
+    /// <param name="text">Text to synthesize.</param>
+    /// <param name="encodeSentence">
+    /// Turns one sentence into a <see cref="SynthesisInput"/>. May be called
+    /// from several threads at once.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// Checked at every sentence boundary; the sentence being synthesized
+    /// finishes, then the stream throws <see cref="OperationCanceledException"/>.
+    /// </param>
+    /// <returns>One <see cref="SentenceAudio"/> per sentence, in order.</returns>
+    /// <exception cref="ArgumentNullException">An argument is <c>null</c>.</exception>
+    public IAsyncEnumerable<SentenceAudio> SynthesizeStreamAsync(
+        string text,
+        Func<string, SynthesisInput> encodeSentence,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        return SentenceStreamSynthesizer.SynthesizeAsync(
+            Phonemize.TextSplitter.SplitSentences(text), encodeSentence, Synthesize, cancellationToken);
     }
 
     // ------------------------------------------------------------------
