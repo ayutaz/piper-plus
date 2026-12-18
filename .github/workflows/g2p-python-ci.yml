@@ -191,7 +191,7 @@ jobs:
       - name: Fetch pinned NLTK data (for g2p-en)
         shell: bash
         run: |
-          python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
+          uv run --no-project python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
           echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
 
       - name: Run tests
@@ -331,7 +331,7 @@ jobs:
 
       - name: Fetch pinned NLTK data
         run: |
-          python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
+          uv run --no-project python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
           echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
 
       - name: Regenerate the cross-runtime golden
