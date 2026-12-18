@@ -20,7 +20,8 @@
 #
 # The native C++ and Go pins now use post9, matching the root, WebUI and G2P
 # locks. The exact post9 alignment was verified by #1159 and the remaining
-# Python/OpenJTalk work is tracked separately in #1075.
+# Python/OpenJTalk work is tracked separately in #1075. #1075 decided on
+# post9 with the 「何」 predictor off (docs/design/openjtalk-native-1075.md).
 #
 # When there is no drift left, keep the file with its [meta] and no [[drift]]
 # entries: a missing file fails the gate.
