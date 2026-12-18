@@ -20,6 +20,7 @@ read-only で、 検査結果を report として返すのみ。 修正は別 sk
 | scripts/*.py 参照 | SKILL.md 内で参照されるスクリプトが repo 内に実在 |
 | trigger 衝突 | 複数 skill の description で同じ 「...」 が使われていないか |
 | hook 実行可能性 | `.claude/hooks/*.sh` の executable bit + shebang |
+| settings.json の hook 参照 | `.claude/settings.json` が読め、 参照する hook script が実在し +x と shebang を持つ。 `.claude/hooks/*.sh` (`test-*.sh` を除く) がすべて登録されている。 `guard-bash.sh` が `Bash` の `PreToolUse` hook として登録されている |
 
 ## 実行ステップ
 
@@ -47,12 +48,13 @@ OK skill-health: <N> skill(s), <M> hook(s) inspected
 | `trigger fragment used by: [...]` | 複数 skill で同じ trigger 文言 → どちらかを書き換えて曖昧性除去 |
 | `not executable` | `chmod +x .claude/hooks/*.sh` |
 | `no shebang on line 1` | `#!/usr/bin/env bash` を 1 行目に追加 |
+| `hook <path> does not exist` | settings.json の `command` を実在する script 名に直す (改名・削除の追従漏れ) |
+| `not registered in .claude/settings.json` | settings.json に hook を登録するか、 不要なら script を消す |
+| `guard-bash.sh must be registered as a PreToolUse hook matching Bash` | `PreToolUse` の `"matcher": "Bash"` に `guard-bash.sh` を戻す (`gh pr create` などを止める guard) |
 
 ### 3. CI 連携
 
-このチェック自体は CI gate にする選択もあるが、 false positive (trigger 衝突警告は意図的なケースもある) のため pre-commit には入れずに skill 経由で呼ぶ。
-
-将来、 false positive を減らせた段階で pre-commit hook 化を検討。
+`.github/workflows/lint-gates.yml` の `skill-health` step が毎 PR と dev への push で実行し、 エラーがあれば落とす。 trigger 衝突は警告だけで exit code に影響しない。 gate 自身のテスト (`tests/scripts/test_check_skill_health.py`) は `scripts-tests.yml` で回る。
 
 ## 注意
 
@@ -72,7 +74,8 @@ OK skill-health: <N> skill(s), <M> hook(s) inspected
 
 ## 期待効果
 
-- skill / hook の **script reference rot** を pre-commit 入れなくても定期検査可
+- skill / hook の **script reference rot** を CI (lint-gates) で毎 PR 検査
+- settings.json と `.claude/hooks/` のずれ (改名・登録漏れで guard が黙って無効になる) の検出
 - `name ↔ directory` ミスマッチ (skill 追加時の rename 忘れ) の早期発見
 - **trigger 衝突** の検出 (どの skill が呼ばれるべきか LLM に曖昧)
 - `.claude/hooks/*.sh` の **shebang 漏れ / executable 漏れ** 防止

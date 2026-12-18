@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
+import tomllib
 import textwrap
 from pathlib import Path
 
@@ -57,6 +59,8 @@ def _well_formed_manifest_toml() -> str:
         "speaker-encoder-ecapa-tdnn",
         "zero-shot-base-zs-v1",
         "tsukuyomi-zs-v1",
+        "tsukuyomi-chan-6lang-fp16",
+        "css10-ja-6lang-fp16",
     ]:
         body += textwrap.dedent(f"""
             [[models]]
@@ -245,3 +249,138 @@ def test_silent_zero_warning_when_models_empty(mod, tmp_path: Path, capsys):
     assert rc == 1  # missing every expected model
     assert "Collected manifest entries (models=0" in captured.err
     assert "::warning::" in captured.err
+
+
+# ---------------------------------------------------------------------------
+# Mirror URLs and voice catalog coverage (Issue #1083)
+# ---------------------------------------------------------------------------
+
+REV = "d15064792c4e4f2ffd66c10ecc2fd5a99ff0e16a"
+REAL_SHA = "5289e9b6eaf21080803b7fe1c4dc85b5491d4c216121207a41df18dd5f68e5d7"
+
+
+def _published_entry(
+    *,
+    url: str,
+    status: str = "published",
+    revision: str | None = REV,
+    filename: str = "voice.onnx",
+) -> dict:
+    model = {
+        "name": "x",
+        "description": "x",
+        "hf_mirror_repo": "owner/repo",
+        "hf_mirror_url": url,
+        "publish_status": status,
+        "artifacts": [
+            {"filename": filename, "sha256": REAL_SHA, "bytes": 1},
+            {"filename": "config.json", "role": "config", "sha256": REAL_SHA, "bytes": 1},
+        ],
+    }
+    if revision is not None:
+        model["hf_revision"] = revision
+    return model
+
+
+def test_pinned_mirror_url_accepted(mod):
+    url = f"https://huggingface.co/owner/repo/resolve/{REV}/voice.onnx"
+    assert mod._check_mirror_url("x", _published_entry(url=url)) == []
+
+
+def test_mirror_url_on_main_rejected(mod):
+    """`resolve/main` was how six manifest URLs went 404 unnoticed."""
+    url = "https://huggingface.co/owner/repo/resolve/main/voice.onnx"
+    errors = mod._check_mirror_url("x", _published_entry(url=url, revision=None))
+    assert any("hf_revision" in e for e in errors)
+
+
+def test_mirror_url_on_unpublished_entry_rejected(mod):
+    url = f"https://huggingface.co/owner/repo/resolve/{REV}/voice.onnx"
+    errors = mod._check_mirror_url(
+        "x", _published_entry(url=url, status="pending")
+    )
+    assert any("publish_status" in e for e in errors)
+
+
+def test_mirror_url_must_name_an_artifact(mod):
+    url = f"https://huggingface.co/owner/repo/resolve/{REV}/other.onnx"
+    errors = mod._check_mirror_url("x", _published_entry(url=url))
+    assert any("not one of the entry's artifacts" in e for e in errors)
+
+
+def test_bare_artifact_filename_sits_next_to_the_url(mod):
+    """zs-v1 lists `base.onnx` while the URL is under `releases/zs-v1/`."""
+    url = f"https://huggingface.co/owner/repo/resolve/{REV}/releases/zs-v1/voice.onnx"
+    model = _published_entry(url=url)
+    assert mod._check_mirror_url("x", model) == []
+    assert mod.artifact_paths(model) == {
+        "releases/zs-v1/voice.onnx",
+        "releases/zs-v1/config.json",
+    }
+
+
+def _catalog(**entry) -> dict:
+    base = {
+        "repo_id": "owner/repo",
+        "onnx_file": "voice.onnx",
+        "config_file": "config.json",
+    }
+    base.update(entry)
+    return {"voice_catalog": {"_comment": "x", "k": base}}
+
+
+def test_catalog_file_pinned_by_published_entry(mod):
+    url = f"https://huggingface.co/owner/repo/resolve/{REV}/voice.onnx"
+    manifest = {"models": [_published_entry(url=url)]}
+    assert mod.check_catalog_coverage(manifest, _catalog()) == []
+
+
+def test_catalog_file_missing_from_manifest_fails(mod):
+    url = f"https://huggingface.co/owner/repo/resolve/{REV}/voice.onnx"
+    manifest = {"models": [_published_entry(url=url)]}
+    errors = mod.check_catalog_coverage(manifest, _catalog(onnx_file="other.onnx"))
+    assert len(errors) == 1
+    assert "owner/repo/other.onnx" in errors[0]
+
+
+def test_catalog_revision_must_match(mod):
+    url = f"https://huggingface.co/owner/repo/resolve/{REV}/voice.onnx"
+    manifest = {"models": [_published_entry(url=url)]}
+    errors = mod.check_catalog_coverage(manifest, _catalog(revision="0" * 40))
+    assert len(errors) == 2
+
+
+def test_catalog_file_on_unpublished_entry_fails(mod):
+    model = _published_entry(
+        url=f"https://huggingface.co/owner/repo/resolve/{REV}/voice.onnx",
+        status="pending",
+    )
+    errors = mod.check_catalog_coverage({"models": [model]}, _catalog())
+    assert len(errors) == 2
+
+
+def test_catalog_check_runs_with_explicit_catalog(mod, tmp_path: Path, capsys):
+    manifest = tmp_path / "m.toml"
+    manifest.write_text(_well_formed_manifest_toml())
+    catalog = tmp_path / "c.json"
+    catalog.write_text(json.dumps(_catalog()))
+    rc = mod.main(["--manifest", str(manifest), "--catalog", str(catalog)])
+    assert rc == 1
+    assert "no published manifest entry pins" in capsys.readouterr().err
+
+
+def test_real_manifest_mirror_urls_are_pinned(mod):
+    data = tomllib.loads(mod.MANIFEST.read_text(encoding="utf-8"))
+    errors = [
+        e
+        for model in data["models"]
+        for e in mod._check_mirror_url(model["name"], model)
+    ]
+    assert errors == []
+
+
+def test_real_catalog_files_are_pinned(mod):
+    """`--model tsukuyomi` / `css10` / `base` download only pinned bytes."""
+    data = tomllib.loads(mod.MANIFEST.read_text(encoding="utf-8"))
+    catalog = json.loads(mod.CATALOG.read_text(encoding="utf-8"))
+    assert mod.check_catalog_coverage(data, catalog) == []

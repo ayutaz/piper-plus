@@ -4,7 +4,7 @@
 #   は build performance / CI cache size / supply-chain attack surface
 #   を悪化させる。 lockfile の byte size 急増 (例: +50% in 1 PR) は
 #   transitive bloat の早期 signal。 既存 lockfile-consistency gate は
-#   「9 runtime の lockfile が存在するか」 を見ているだけで、 size delta
+#   「git が追跡する lockfile がすべて存在するか」 を見ているだけで、 size delta
 #   は監視していない。
 #
 # How to apply: scripts/check_lockfile_size.py が各 lockfile の現在 size を

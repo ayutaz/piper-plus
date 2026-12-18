@@ -13,9 +13,17 @@ This gate checks the lists themselves, before any runtime reads them:
 * every entry names a declared runtime, a GitHub issue and a reason;
 * every divergence refers to a case that exists in the golden fixture;
 * no runtime lists the same case or word twice;
-* every declared runtime names its parity tests, and each of them exists and
-  reads ``known_divergences.json`` -- a runtime whose test was deleted or
-  stopped reading the list would otherwise pass silently.
+* every declared runtime names its parity tests, and each of them exists,
+  declares a test and reads ``known_divergences.json`` -- a runtime whose test
+  was deleted or stopped reading the list would otherwise pass silently.
+
+"Reads" means the code names the file as a path string literal
+(``"tests/fixtures/g2p/known_divergences.json"`` or just the file name); a
+comment, a docstring or an assertion message that mentions the file does not
+count (Issue #1055). A test may instead call a loader function that another
+test of the same runtime defines and that names the file that way (Swift's
+``GoldenPhonemeTests`` calls ``GoldenFixtures.knownDivergences()`` from
+``GoldenParityTests``).
 
 Exit codes: 0 = valid, 1 = at least one problem.
 """
@@ -24,11 +32,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+from gate_source import (  # noqa: E402
+    count_test_functions,
+    names_path_literal,
+    strip_comments_and_docstrings,
+    strip_comments_and_strings,
+)
+
 FIXTURE_DIR = Path("tests/fixtures/g2p")
 GOLDEN = FIXTURE_DIR / "phoneme_test_cases_golden.json"
 DIVERGENCES = FIXTURE_DIR / "known_divergences.json"
@@ -56,6 +74,64 @@ def _check_common(entry: dict[str, Any], where: str, runtimes: set[str]) -> tupl
     return problems, [r for r in listed if isinstance(r, str)]
 
 
+# A function declaration in any of the consumer languages: Python def, Rust fn,
+# Go func (with an optional receiver), Kotlin fun, Swift func, JS function.
+_FUNCTION_DECL = re.compile(r"\b(?:def|fn|func|fun|function)[ \t]+(?:\([^)]*\)[ \t]*)?([A-Za-z_]\w*)")
+
+
+def _loaders(text: str, suffix: str, filename: str) -> set[str]:
+    """Functions whose body names ``filename`` as a path literal.
+
+    Each path literal is attributed to the nearest function declared before
+    it -- a heuristic that is enough to recognise a fixture-loading helper.
+    """
+    code = strip_comments_and_docstrings(text, suffix)
+    path_literal = re.compile(r'["`]((?:[^"`\s]*/)?' + re.escape(filename) + r')["`]')
+    names: set[str] = set()
+    for m in path_literal.finditer(code):
+        decls = list(_FUNCTION_DECL.finditer(code, 0, m.start()))
+        if decls:
+            names.add(decls[-1].group(1))
+    return names
+
+
+def _reads(text: str, suffix: str, filename: str, sibling_loaders: set[str]) -> bool:
+    if names_path_literal(text, suffix, filename):
+        return True
+    code = strip_comments_and_strings(text, suffix)
+    return any(re.search(rf"\b{re.escape(name)}[ \t]*\(", code) for name in sibling_loaders)
+
+
+def _runtime_test_problems(name: str, tests: list[str], repo_root: Path) -> list[str]:
+    """Each listed test must exist, declare a test and read the registry."""
+    problems: list[str] = []
+    texts: dict[str, str] = {}
+    for test in tests:
+        path = repo_root / test
+        if not path.is_file():
+            problems.append(f"runtime '{name}': {test} does not exist")
+            continue
+        text = path.read_text(encoding="utf-8")
+        try:
+            declared = count_test_functions(text, path.suffix)
+        except ValueError as exc:
+            problems.append(f"runtime '{name}': {test}: {exc}")
+            continue
+        if declared == 0:
+            problems.append(f"runtime '{name}': {test} declares no test")
+            continue
+        texts[test] = text
+    for test, text in texts.items():
+        suffix = Path(test).suffix
+        siblings: set[str] = set()
+        for other, other_text in texts.items():
+            if other != test and Path(other).suffix == suffix:
+                siblings |= _loaders(other_text, suffix, DIVERGENCES.name)
+        if not _reads(text, suffix, DIVERGENCES.name, siblings):
+            problems.append(f"runtime '{name}': {test} does not read {DIVERGENCES.name}")
+    return problems
+
+
 def validate_divergences(registry: dict[str, Any], golden: list[dict[str, Any]], repo_root: Path) -> list[str]:
     problems: list[str] = []
     if registry.get("schema_version") != 1:
@@ -67,12 +143,7 @@ def validate_divergences(registry: dict[str, Any], golden: list[dict[str, Any]],
         if not tests:
             problems.append(f"runtime '{name}' lists no tests")
             continue
-        for test in tests:
-            path = repo_root / test
-            if not path.is_file():
-                problems.append(f"runtime '{name}': {test} does not exist")
-            elif DIVERGENCES.name not in path.read_text(encoding="utf-8"):
-                problems.append(f"runtime '{name}': {test} does not read {DIVERGENCES.name}")
+        problems += _runtime_test_problems(name, tests, repo_root)
 
     golden_keys = {(c["language"], c["input"]) for c in golden}
     seen: set[tuple[str, str, str]] = set()

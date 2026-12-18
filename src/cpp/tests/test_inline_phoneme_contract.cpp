@@ -13,6 +13,11 @@
  *     the case's IDs. A symbol the map lacks is dropped there (and counted as
  *     missing), which is the fixture's "skipped with a warning".
  *
+ *   * raw_cases: parseRawPhonemeLine() (what main.cpp reads a
+ *     --raw-phonemes line with), then phonemes_to_ids() with the IDs config
+ *     phonemeIdConfigFor() gives that layout, give the case's IDs (Issues
+ *     #1015, #1088).
+ *
  * assembly_cases are not run here: C++ has no function that joins the
  * segments into one utterance. phonemizeText() makes each segment its own
  * sentence, and its text segments call the real OpenJTalk / multilingual
@@ -113,6 +118,37 @@ TEST(InlinePhonemeContract, ParseCases) {
             EXPECT_EQ(segments[i].text, expected[i]["text"].get<std::string>())
                 << name << " segment " << i;
         }
+    }
+}
+
+TEST(InlinePhonemeContract, RawCases) {
+    ASSERT_FALSE(cases()["raw_cases"].empty());
+    for (const auto& c : cases()["raw_cases"]) {
+        const std::string name = c["name"];
+        const std::string layout = c["layout"];
+        const std::string mapName = cases()["layouts"][layout]["map"];
+        const PhonemeIdMap idMap = idMapNamed(mapName);
+        const bool multilingual = layout == "multilingual";
+
+        const auto phonemes = piper::parseRawPhonemeLine(
+            c["phonemes"].get<std::string>(),
+            multilingual ? piper::PHONEME_TYPE_MULTILINGUAL : piper::PHONEME_TYPE_OPENJTALK,
+            &idMap);
+
+        // phonemeIdConfigFor() (piper.hpp, which needs onnxruntime): the
+        // multilingual layout adds BOS, PAD and EOS; openjtalk adds nothing.
+        piper::PhonemeIdConfig idConfig;
+        idConfig.phonemeIdMap = std::make_shared<PhonemeIdMap>(idMap);
+        idConfig.interspersePad = multilingual;
+        idConfig.addBos = multilingual;
+        idConfig.addEos = multilingual;
+        std::vector<PhonemeId> ids;
+        std::map<Phoneme, std::size_t> missing;
+        piper::phonemes_to_ids(phonemes, idConfig, ids, missing);
+
+        const auto expected = c["ids"].get<std::vector<PhonemeId>>();
+        EXPECT_EQ(ids, expected) << name << ": got " << describe(ids) << ", want "
+                                 << describe(expected);
     }
 }
 

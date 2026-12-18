@@ -271,3 +271,55 @@ def test_skip_gate_expands_matrix_condition_and_bash_array(tmp_path):
     assert windows.returncode == 0, windows.stderr
     assert "--forbid-skip" not in windows_args
     assert windows_args[-1].endswith("pytest-skips.jsonl")
+
+
+def test_ignore_glob_is_passed_to_the_collection():
+    workflow = {
+        "jobs": {
+            "test": {
+                "steps": [
+                    {
+                        "run": (
+                            "cd src/python\n"
+                            'pytest tests/ -m "unit" --ignore-glob=tests/test_a*.py '
+                            "--ignore-glob 'tests/test_b*.py'\n"
+                        )
+                    }
+                ]
+            }
+        }
+    }
+
+    assert _module().extract_invocations(workflow) == [
+        (
+            "unit",
+            (
+                "--ignore-glob=tests/test_a*.py",
+                "--ignore-glob",
+                "tests/test_b*.py",
+            ),
+        )
+    ]
+
+
+def test_steps_and_jobs_that_never_run_are_not_counted():
+    run = 'cd src/python\npytest tests/ -m "{}"\n'
+    workflow = {
+        "jobs": {
+            "test": {
+                "steps": [
+                    {"if": False, "run": run.format("bool-false")},
+                    {"if": "false", "run": run.format("string-false")},
+                    {"if": "${{ false }}", "run": run.format("expr-false")},
+                    {"if": "${{false}}", "run": run.format("expr-false-tight")},
+                    {"if": "runner.os != 'Windows'", "run": run.format("unit")},
+                ]
+            },
+            "disabled": {
+                "if": "${{ false }}",
+                "steps": [{"run": run.format("disabled-job")}],
+            },
+        }
+    }
+
+    assert _module().extract_expressions(workflow) == ["unit"]

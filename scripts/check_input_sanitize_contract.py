@@ -43,6 +43,15 @@ import unicodedata
 from pathlib import Path
 
 
+# Files this gate reads (Issue #1053). The trigger-coverage gate requires the
+# hook's files: and the paths: of each workflow that runs this gate to match
+# them, and the gate-inputs audit test runs this script and fails on a
+# tracked file it opens that is not declared here.
+INPUTS = (
+    "toml:docs/spec/input-sanitize-contract.toml",
+    # The gate checks that its own hook's files: lists every contract path.
+    ".pre-commit-config.yaml",
+)
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = "docs/spec/input-sanitize-contract.toml"
 FIXTURE_NAME = "input_sanitize_cases"

@@ -65,16 +65,10 @@ internal static class InlinePhonemeAssembler
         IPhonemizer phonemizer,
         Dictionary<string, int[]> phonemeIdMap)
     {
-        long? bos = phonemeIdMap.TryGetValue("^", out int[]? bosIds) && bosIds.Length == 1
-            ? bosIds[0] : null;
-        long? plainEos = phonemeIdMap.TryGetValue("$", out int[]? eosIds) && eosIds.Length == 1
-            ? eosIds[0] : null;
-        long? pad = phonemeIdMap.TryGetValue("_", out int[]? padIds) && padIds.Length == 1
-            ? padIds[0] : null;
-        var eosSet = new HashSet<long>(
-            EosTokens
-                .Where(t => phonemeIdMap.TryGetValue(t, out int[]? ids) && ids.Length == 1)
-                .Select(t => (long)phonemeIdMap[t][0]));
+        long? bos = SingleId(phonemeIdMap, "^");
+        long? plainEos = SingleId(phonemeIdMap, "$");
+        long? pad = SingleId(phonemeIdMap, "_");
+        HashSet<long> eosSet = EosIds(phonemeIdMap);
 
         var allIds = new List<long>();
         var allProsody = new List<long>();
@@ -160,6 +154,97 @@ internal static class InlinePhonemeAssembler
 
         return (allIds.ToArray(), hasAnyProsody ? allProsody.ToArray() : null);
     }
+
+    /// <summary>
+    /// Encode one <c>--raw-phonemes</c> line as one utterance in the model's
+    /// layout, the IDs an input that is only <c>[[ line ]]</c> gets
+    /// (<c>rules.raw</c> of <c>tests/fixtures/phoneme_input/inline_cases.json</c>,
+    /// Issues #1015, #1088):
+    /// <list type="bullet">
+    ///   <item>training layout (multilingual): BOS, PAD, (id, PAD)..., <c>$</c>,
+    ///         with no extra PAD after an ID that is PAD, as the C++
+    ///         <c>phonemes_to_ids</c> writes it.</item>
+    ///   <item>openjtalk: BOS, ids..., EOS with no PAD. A line that starts
+    ///         with <c>^</c> gets no extra BOS, and a line that ends with an
+    ///         EOS (<c>$</c>, <c>?</c>, <c>?!</c>, <c>?.</c>, <c>?~</c>) gets
+    ///         no extra <c>$</c>.</item>
+    /// </list>
+    /// </summary>
+    /// <param name="line">Space-separated phoneme tokens.</param>
+    /// <param name="phonemeIdMap">The model's phoneme-ID map.</param>
+    /// <param name="trainingLayout">
+    /// <see cref="Program.UsesTrainingLayout"/> of the model's config.
+    /// </param>
+    /// <returns>
+    /// The framed IDs, or an empty array when the line has no token the map
+    /// knows (the CLI skips that line).
+    /// </returns>
+    internal static long[] EncodeRawLine(
+        string line,
+        Dictionary<string, int[]> phonemeIdMap,
+        bool trainingLayout)
+    {
+        long[] raw = RawPhonemeParser.Parse(line, phonemeIdMap);
+        if (raw.Length == 0)
+        {
+            return raw;
+        }
+
+        long? bos = SingleId(phonemeIdMap, "^");
+        long? plainEos = SingleId(phonemeIdMap, "$");
+        var ids = new List<long>((raw.Length * 2) + 3);
+
+        if (trainingLayout)
+        {
+            long? pad = SingleId(phonemeIdMap, "_");
+            if (bos is long b)
+            {
+                ids.Add(b);
+                if (pad is long p)
+                {
+                    ids.Add(p);
+                }
+            }
+
+            foreach (long id in raw)
+            {
+                ids.Add(id);
+                if (pad is long p && id != p)
+                {
+                    ids.Add(p);
+                }
+            }
+
+            if (plainEos is long e)
+            {
+                ids.Add(e);
+            }
+
+            return ids.ToArray();
+        }
+
+        if (bos is long ob && raw[0] != ob)
+        {
+            ids.Add(ob);
+        }
+
+        ids.AddRange(raw);
+
+        if (plainEos is long oe && !EosIds(phonemeIdMap).Contains(raw[^1]))
+        {
+            ids.Add(oe);
+        }
+
+        return ids.ToArray();
+    }
+
+    private static long? SingleId(Dictionary<string, int[]> phonemeIdMap, string symbol) =>
+        phonemeIdMap.TryGetValue(symbol, out int[]? ids) && ids.Length == 1 ? ids[0] : null;
+
+    private static HashSet<long> EosIds(Dictionary<string, int[]> phonemeIdMap) =>
+        new(EosTokens
+            .Where(t => phonemeIdMap.TryGetValue(t, out int[]? ids) && ids.Length == 1)
+            .Select(t => (long)phonemeIdMap[t][0]));
 
     /// <summary>
     /// Parse a <c>[[ ]]</c> segment and frame it like a text segment of

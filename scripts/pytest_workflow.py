@@ -3,10 +3,20 @@
 Workflow gates must inspect executable ``run:`` commands.  Searching YAML text
 also counts comments, ``echo`` examples, and values of exclusion options as
 tests that CI runs.
+
+Jobs and steps whose ``if:`` can never be true (``false``, ``"false"``,
+``${{ false }}``) are skipped: their pytest commands never execute.  Any other
+condition is treated as one that may run.
+
+``positive_test_paths`` drops a file that pytest would not run because of
+``--ignore``, ``--ignore-glob``, a whole-file ``--deselect`` or a ``-k``
+expression that cannot select it (see ``_keyword_may_select``).
 """
 
 from __future__ import annotations
 
+import fnmatch
+import posixpath
 import re
 import shlex
 from collections.abc import Iterable, Iterator, Sequence
@@ -26,6 +36,7 @@ _VALUE_OPTIONS = {
     "--cov-report",
     "--deselect",
     "--ignore",
+    "--ignore-glob",
     "--junitxml",
     "--keyword",
     "--maxfail",
@@ -33,7 +44,7 @@ _VALUE_OPTIONS = {
     "--rootdir",
     "--tb",
 }
-_EXCLUSION_OPTIONS = {"-k", "--keyword", "--deselect", "--ignore"}
+_EXCLUSION_OPTIONS = {"-k", "--keyword", "--deselect", "--ignore", "--ignore-glob"}
 
 
 @dataclass(frozen=True)
@@ -174,52 +185,185 @@ def exclusion_args(argv: Sequence[str]) -> tuple[str, ...]:
     return tuple(result)
 
 
+def _normalized(path: str) -> str:
+    """Posix form without ``./`` so that option values compare to paths."""
+    normalized = posixpath.normpath(Path(path).as_posix()) if path else path
+    return "" if normalized == "." else normalized
+
+
+def _parents(path: str) -> list[str]:
+    parts = path.split("/")
+    return ["/".join(parts[:end]) for end in range(1, len(parts))]
+
+
+def _is_ignored(path: str, name: str, value: str) -> bool:
+    """``--ignore`` names a file or a directory that contains it."""
+    value = _normalized(value)
+    return value in {path, name, *_parents(path)}
+
+
+def _is_glob_ignored(path: str, name: str, pattern: str) -> bool:
+    """``--ignore-glob`` as pytest applies it: to the file and its directories.
+
+    pytest makes the glob absolute from the working directory and matches it
+    with ``fnmatch`` (``*`` crosses ``/``).  Matching the working-directory
+    relative path, its parent directories and the bare file name covers that.
+    """
+    pattern = _normalized(pattern)
+    return any(
+        fnmatch.fnmatchcase(candidate, pattern)
+        for candidate in (path, name, *_parents(path))
+    )
+
+
+def _is_deselected(path: str, name: str, value: str) -> bool:
+    """A ``--deselect`` value without ``::`` removes the whole file.
+
+    pytest deselects every node id that starts with the value.  A value with
+    ``::`` names one test (or class) and leaves the rest of the file running,
+    except a bare trailing ``::`` which still prefixes every test of the file.
+    Node ids are relative to the rootdir, which may differ from the working
+    directory, so the value is compared with every plausible spelling of the
+    path; removing too much only makes the gate stricter.
+    """
+    if value.endswith("::"):
+        value = value[:-2]
+    if "::" in value:
+        return False
+    value = _normalized(value)
+    forms = {path, f"tests/{name}", f"src/python_run/tests/{name}"}
+    return any(form.startswith(value) for form in forms)
+
+
+def _keyword_may_select(expression: str, name: str) -> bool:
+    """Whether ``-k expression`` can select tests of the file ``name``.
+
+    The expression is evaluated with pytest's own parser.  An identifier is
+    true when it is a case-insensitive substring of the file name (pytest
+    matches the module node name the same way).  Identifiers that name
+    functions or markers are therefore false, so ``-k "not slow"`` keeps the
+    file (part of it runs) while ``-k zzz`` drops it (nothing is certain to
+    run).  An empty expression is no filter, as in pytest.
+    """
+    if not expression.strip():
+        return True
+    try:
+        from _pytest.mark.expression import Expression
+    except ImportError:
+        # Without pytest the expression cannot be judged.  Not counting the
+        # file keeps the gate from passing on a guess.
+        return False
+    try:
+        compiled = Expression.compile(expression)
+    except Exception:
+        # SyntaxError on pytest >= 8, ParseError on older releases.  pytest
+        # itself would stop with a usage error, so no test of the file runs.
+        return False
+
+    lowered = name.lower()
+
+    def matcher(identifier: str, /, **kwargs: object) -> bool:
+        # pytest 8+ passes kwargs for ``name(arg=...)``; ``-k`` rejects them
+        # with a usage error, so treat them as unsupported.
+        if kwargs:
+            raise ValueError("-k does not accept call arguments")
+        return identifier.lower() in lowered
+
+    try:
+        return bool(compiled.evaluate(matcher))
+    except Exception:
+        # Same as a parse failure: pytest would not run the file.
+        return False
+
+
 def positive_test_paths(
     argv: Sequence[str], working_directory: str | None = None
 ) -> set[str]:
-    """Return explicit test-file arguments, excluding option values."""
-    paths: set[str] = set()
+    """Return explicit runtime test-file names that pytest would run.
+
+    Option values are never positive paths.  A file is dropped when
+    ``--ignore`` / ``--ignore-glob`` / a whole-file ``--deselect`` removes it,
+    or when a ``-k`` expression cannot select it.
+    """
+    candidates: list[tuple[str, str]] = []  # (file name, cwd-relative path)
     keyword_expressions: list[str] = []
-    ignored_files: set[str] = set()
-    index = 1
-    while index < len(argv):
-        token = argv[index]
-        option = token.split("=", 1)[0]
-        if token == "--":
-            paths.update(argv[index + 1 :])
-            break
-        if token.startswith("-"):
-            value, next_index = _option_value(argv, index)
-            if option in {"-k", "--keyword"} and value is not None:
-                keyword_expressions.append(value)
-            elif option == "--ignore" and value is not None:
-                ignored_files.add(Path(value).name)
-            index = next_index
-            continue
+    ignored: list[str] = []
+    ignored_globs: list[str] = []
+    deselected: list[str] = []
+
+    def add_candidate(token: str) -> None:
         if not token.endswith(".py"):
-            index += 1
-            continue
-        token_path = Path(token).as_posix()
+            return
+        token_path = _normalized(token)
         runtime_relative = token_path.startswith("src/python_run/tests/") or (
             working_directory is not None
             and working_directory.rstrip("/").endswith("src/python_run")
             and token_path.startswith("tests/")
         )
-        if runtime_relative and (
-            "test_" in Path(token).name or token.endswith("_test.py")
-        ):
-            paths.add(Path(token).name)
+        name = Path(token).name
+        if runtime_relative and ("test_" in name or token.endswith("_test.py")):
+            candidates.append((name, token_path))
+
+    index = 1
+    while index < len(argv):
+        token = argv[index]
+        option = token.split("=", 1)[0]
+        if token == "--":
+            for rest in argv[index + 1 :]:
+                add_candidate(rest)
+            break
+        if token.startswith("-"):
+            if token.startswith("-k") and not token.startswith("--") and len(token) > 2:
+                keyword_expressions.append(token[2:])  # ``-kEXPR``
+                index += 1
+                continue
+            value, next_index = _option_value(argv, index)
+            if value is not None:
+                if option in {"-k", "--keyword"}:
+                    keyword_expressions.append(value)
+                elif option == "--ignore":
+                    ignored.append(value)
+                elif option == "--ignore-glob":
+                    ignored_globs.append(value)
+                elif option == "--deselect":
+                    deselected.append(value)
+            index = next_index
+            continue
+        add_candidate(token)
         index += 1
-    paths -= ignored_files
-    for expression in keyword_expressions:
-        paths = {
-            path
-            for path in paths
-            if not re.search(
-                rf"\bnot\s+\(?\s*{re.escape(Path(path).stem)}\b", expression
-            )
-        }
+
+    paths: set[str] = set()
+    for name, path in candidates:
+        if any(_is_ignored(path, name, value) for value in ignored):
+            continue
+        if any(_is_glob_ignored(path, name, value) for value in ignored_globs):
+            continue
+        if any(_is_deselected(path, name, value) for value in deselected):
+            continue
+        # pytest keeps only the last ``-k``; requiring every one to select
+        # the file is stricter and never counts a file that does not run.
+        if not all(_keyword_may_select(expr, name) for expr in keyword_expressions):
+            continue
+        paths.add(name)
     return paths
+
+
+_NEVER_TRUE_EXPRESSION = re.compile(r"\$\{\{\s*false\s*\}\}", re.IGNORECASE)
+
+
+def never_runs(condition: object) -> bool:
+    """Whether a job/step ``if:`` value can never be true.
+
+    Only literal false forms count: YAML ``false``, the string ``false`` and
+    ``${{ false }}`` (any spacing).  Other expressions may be true at run
+    time and are treated as running.
+    """
+    if isinstance(condition, bool):
+        return condition is False
+    if isinstance(condition, str):
+        text = condition.strip()
+        return text.lower() == "false" or bool(_NEVER_TRUE_EXPRESSION.fullmatch(text))
+    return False
 
 
 def _truthy_flag(value: object) -> bool:
@@ -231,14 +375,18 @@ def _truthy_flag(value: object) -> bool:
 
 
 def iter_workflow_pytest(document: object) -> Iterable[PytestInvocation]:
-    """Yield pytest argv and continue-on-error state from workflow steps."""
+    """Yield pytest argv and continue-on-error state from workflow steps.
+
+    Jobs and steps whose ``if:`` never holds (see ``never_runs``) are not
+    yielded, because their commands never execute.
+    """
     if not isinstance(document, dict):
         return
     jobs = document.get("jobs")
     if not isinstance(jobs, dict):
         return
     for job in jobs.values():
-        if not isinstance(job, dict):
+        if not isinstance(job, dict) or never_runs(job.get("if")):
             continue
         job_continue = _truthy_flag(job.get("continue-on-error"))
         steps = job.get("steps")
@@ -251,6 +399,8 @@ def iter_workflow_pytest(document: object) -> Iterable[PytestInvocation]:
         )
         for step in steps:
             if not isinstance(step, dict) or not isinstance(step.get("run"), str):
+                continue
+            if never_runs(step.get("if")):
                 continue
             step_continue = job_continue or _truthy_flag(step.get("continue-on-error"))
             working_directory = step.get("working-directory", job_working_directory)

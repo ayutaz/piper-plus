@@ -159,8 +159,12 @@ jobs:
           path: dist/piper-plus-cpp-linux-armv7.tar.gz
           if-no-files-found: error
 
+      # retry-upload writes with the token. A fork PR's token is read-only,
+      # so the step stays off pull_request (pre-commit hook fork-pr-comment-guard).
       - name: Upload to release
-        if: inputs.release_upload_url != '' && inputs.release_upload_url != null
+        if: >-
+          inputs.release_upload_url != '' && inputs.release_upload_url != null &&
+          github.event_name != 'pull_request'
         uses: ./.github/actions/retry-upload
         with:
           upload_url: ${{ inputs.release_upload_url }}

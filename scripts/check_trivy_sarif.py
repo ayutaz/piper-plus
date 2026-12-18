@@ -16,17 +16,19 @@ Severity 解決順 (最初に決定した source を採用):
   2. ``result.properties.tags`` の severity 名
      (旧 gate が読もうとしていた場所。 Trivy は出力しないが、 他 tool /
       将来の Trivy が置いた場合に取りこぼさないよう superset として受理)
-  3. ``result.message.text`` の ``Severity: X`` 行
+  3. ``result.message.text`` の ``Severity: X`` 行 (コロン前後の空白は問わない)
      (実測: 188 result 全件で 1. と完全一致。 rule が引けない場合の保険)
   4. ``security-severity`` (CVSS 数値文字列) の band 変換
      — rule 側 → result 側 の順。 実測で MEDIUM rule に 8.0 が付く例が
      あり band は HIGH/MEDIUM 間で信頼できないため最終手段としてのみ使う
-  5. いずれも解決できなければ UNKNOWN (**block しない**)
+  5. いずれも解決できなければ UNKNOWN。 ``level="error"`` の UNKNOWN は
+     CRITICAL を否定できないため gate broken (exit 2) にする。 それ以外の
+     level の UNKNOWN は warning を出すだけで block しない
 
 ``result.level`` は severity source として使わない。 Trivy は
 CRITICAL / HIGH の双方を ``level="error"`` に潰すため、 level から
 CRITICAL を推定すると HIGH が全部 block される (実測 webui heavy scan で
-HIGH 42 件)。 level は breakdown の補助表示にのみ使う。
+HIGH 42 件)。 level は breakdown の補助表示と、 上の UNKNOWN の判定にだけ使う。
 
 result → rule の join key は SARIF producer によって形が違う:
   * 生の Trivy 出力          … ``ruleId`` + ``ruleIndex``
@@ -36,13 +38,19 @@ result → rule の join key は SARIF producer によって形が違う:
 Exit codes:
   0 -- --fail-on 以上の severity なし (HIGH / MEDIUM / LOW は report のみ)
   1 -- --fail-on 以上の severity を検出 (gate blocked)
-  2 -- SARIF が存在しない / parse できない (gate broken)
+  2 -- SARIF が存在しない / parse できない / run が 1 件も無い / level=error
+       の result の severity を解決できない (gate broken)
+
+Trivy は 1 回の scan で run を必ず 1 件書く。 ``{}`` や ``{"runs": []}`` を
+「findings 0 件」 と読むと、 出力形式が変わった日に gate が黙って緑になる
+(#1057) ため、 run が無い SARIF は読めない SARIF と同じ扱いにする。
 
 SARIF は直前の Trivy step が生成するため、 「無い」 = scan が壊れている。
 旧 inline gate はこれを 「findings 無し」 として exit 0 にしており、 output
 path の typo 一つで gate が恒久的に無効化されうる (F2 と同じ失敗クラス)
 ため、 default では hard failure にした。 旧 lenient 挙動が必要な場合のみ
 ``--allow-unreadable`` で exit 0 に戻せる (その場合も ::warning:: を出す)。
+level=error の UNKNOWN は ``--allow-unreadable`` でも通さない。
 """
 
 from __future__ import annotations
@@ -66,7 +74,9 @@ SEVERITY_NAMES = frozenset(SEVERITY_ORDER)
 BLOCKABLE = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
 
 # Trivy の message.text は "Severity: HIGH" 行を含む (fallback 3)。
-MESSAGE_SEVERITY_RE = re.compile(r"^Severity:\s*([A-Za-z]+)\s*$", re.MULTILINE)
+MESSAGE_SEVERITY_RE = re.compile(
+    r"^\s*Severity\s*:\s*([A-Za-z]+)\s*$", re.MULTILINE | re.IGNORECASE
+)
 
 # CVSS v3 base score → severity band (fallback 4)。
 CVSS_BANDS = ((9.0, "CRITICAL"), (7.0, "HIGH"), (4.0, "MEDIUM"), (0.1, "LOW"))
@@ -192,15 +202,20 @@ def classify(
     return "UNKNOWN"
 
 
-def tally(data: dict[str, Any]) -> tuple[dict[str, int], list[str]]:
+def object_runs(data: Any) -> list[dict[str, Any]]:
+    """SARIF の ``runs`` のうち object のものだけを返す (形が違えば空)。"""
+    runs = data.get("runs") if isinstance(data, dict) else None
+    if not isinstance(runs, list):
+        return []
+    return [run for run in runs if isinstance(run, dict)]
+
+
+def tally(data: dict[str, Any]) -> tuple[dict[str, int], dict[str, list[str]]]:
     """SARIF 全体を走査して severity 別件数と、 blocking 候補の説明行を返す。"""
     counts = dict.fromkeys(SEVERITY_ORDER, 0)
     details: dict[str, list[str]] = {name: [] for name in SEVERITY_ORDER}
 
-    runs = data.get("runs", []) if isinstance(data, dict) else []
-    for run in runs:
-        if not isinstance(run, dict):
-            continue
+    for run in object_runs(data):
         by_id, driver_rules = build_rule_index(run)
         for result in run.get("results", []) or []:
             if not isinstance(result, dict):
@@ -222,11 +237,12 @@ def report(counts: dict[str, int], details: dict[str, list[str]], fail_on: str) 
     print(f"Trivy SARIF severity breakdown: {breakdown}  (total results={total})")
 
     if counts["UNKNOWN"]:
-        # severity を 1 つも解決できなかった result。 block はしないが
-        # 「gate が読めていない」 兆候なので必ず可視化する。
+        # severity を 1 つも解決できなかった result。 level=error のものは
+        # run() が gate broken にする。 それ以外も 「gate が読めていない」
+        # 兆候なので必ず可視化する。
         print(
             f"::warning::{counts['UNKNOWN']} result(s) had no resolvable severity "
-            "(counted as UNKNOWN, never blocking)"
+            "(counted as UNKNOWN)"
         )
 
     threshold = SEVERITY_ORDER.index(fail_on)
@@ -276,8 +292,35 @@ def run(args: argparse.Namespace) -> int:
         print(f"::error::SARIF root is not an object ({args.sarif})", file=sys.stderr)
         return 2 if not args.allow_unreadable else 0
 
+    if not object_runs(data):
+        note = (
+            f"SARIF has no Trivy run ({args.sarif}): `runs` is missing, empty or "
+            "holds no object. Trivy writes one run per scan even when it finds "
+            "nothing, so the output format changed or the scan broke"
+        )
+        if args.allow_unreadable:
+            print(f"::warning::{note}; treating as no findings (--allow-unreadable)")
+            return 0
+        print(f"::error::{note}.", file=sys.stderr)
+        return 2
+
     counts, details = tally(data)
     report(counts, details, args.fail_on)
+
+    unknown_errors = [
+        line for line in details["UNKNOWN"] if line.endswith("(level=error)")
+    ]
+    if unknown_errors:
+        for line in unknown_errors[:MAX_LISTED]:
+            print(f"  [UNKNOWN] {line}")
+        print(
+            f"::error::{len(unknown_errors)} level=error result(s) had no "
+            "resolvable severity. Trivy reports both CRITICAL and HIGH as "
+            "level=error, so a CRITICAL cannot be ruled out; the SARIF format "
+            "probably changed — failing instead of passing the gate.",
+            file=sys.stderr,
+        )
+        return 2
 
     threshold = SEVERITY_ORDER.index(args.fail_on)
     blocking = sum(counts[name] for name in BLOCKABLE[: threshold + 1])

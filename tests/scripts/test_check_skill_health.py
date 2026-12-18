@@ -99,3 +99,110 @@ def test_root_and_relative_missing_references_still_fail(gate, tmp_path, monkeyp
     assert len(errors) == 5
     assert all("references" in error and "file does not exist" in error for error in errors)
     assert any("../../scripts/missing-relative.py" in error for error in errors)
+
+
+# --- .claude/settings.json hook references (#1060) --------------------------
+# The guard that blocks `gh pr create` lives in .claude/hooks/guard-bash.sh and
+# only runs because settings.json registers it. Renaming the script, dropping
+# its exec bit or removing the registration used to leave the gate green.
+
+LINT_GATES = REPO_ROOT / ".github" / "workflows" / "lint-gates.yml"
+
+
+def _hook_script(root: Path, name: str, *, executable: bool = True, shebang: bool = True) -> Path:
+    hooks = root / ".claude" / "hooks"
+    hooks.mkdir(parents=True, exist_ok=True)
+    path = hooks / name
+    path.write_text(("#!/bin/bash\n" if shebang else "") + "exit 0\n", encoding="utf-8")
+    path.chmod(0o755 if executable else 0o644)
+    return path
+
+
+def _settings(root: Path, hooks: dict) -> Path:
+    import json
+
+    path = root / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
+    return path
+
+
+def _command(name: str) -> dict:
+    return {"type": "command", "command": f'"$CLAUDE_PROJECT_DIR"/.claude/hooks/{name}'}
+
+
+def _healthy_repo(root: Path) -> None:
+    _hook_script(root, "guard-bash.sh")
+    _hook_script(root, "session-env.sh")
+    _hook_script(root, "test-guard-bash.sh")  # test harness, never registered
+    _settings(
+        root,
+        {
+            "PreToolUse": [{"matcher": "Bash", "hooks": [_command("guard-bash.sh")]}],
+            "SessionStart": [{"hooks": [_command("session-env.sh")]}],
+        },
+    )
+
+
+def test_settings_hooks_pass_on_a_healthy_tree(gate, tmp_path):
+    _healthy_repo(tmp_path)
+    assert gate.check_settings_hooks(tmp_path) == []
+
+
+def test_settings_reference_to_a_renamed_hook_fails(gate, tmp_path):
+    _healthy_repo(tmp_path)
+    (tmp_path / ".claude/hooks/guard-bash.sh").rename(tmp_path / ".claude/hooks/guard.sh")
+    errors = gate.check_settings_hooks(tmp_path)
+    assert any("guard-bash.sh" in e and "does not exist" in e for e in errors), errors
+
+
+def test_registered_hook_without_shebang_fails(gate, tmp_path):
+    _healthy_repo(tmp_path)
+    _hook_script(tmp_path, "session-env.sh", shebang=False)
+    errors = gate.check_settings_hooks(tmp_path)
+    assert any("session-env.sh" in e and "shebang" in e for e in errors), errors
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no exec bit")
+def test_registered_hook_without_exec_bit_fails(gate, tmp_path):
+    _healthy_repo(tmp_path)
+    (tmp_path / ".claude/hooks/guard-bash.sh").chmod(0o644)
+    errors = gate.check_settings_hooks(tmp_path)
+    assert any("guard-bash.sh" in e and "not executable" in e for e in errors), errors
+
+
+def test_hook_script_missing_from_settings_fails(gate, tmp_path):
+    _healthy_repo(tmp_path)
+    _hook_script(tmp_path, "orphan.sh")
+    errors = gate.check_settings_hooks(tmp_path)
+    assert any("orphan.sh" in e and "not registered" in e for e in errors), errors
+
+
+def test_guard_bash_must_stay_a_pretooluse_bash_hook(gate, tmp_path):
+    _healthy_repo(tmp_path)
+    _settings(
+        tmp_path,
+        {
+            "PostToolUse": [{"matcher": "Bash", "hooks": [_command("guard-bash.sh")]}],
+            "SessionStart": [{"hooks": [_command("session-env.sh")]}],
+        },
+    )
+    errors = gate.check_settings_hooks(tmp_path)
+    assert any("guard-bash.sh" in e and "PreToolUse" in e for e in errors), errors
+
+
+def test_missing_or_broken_settings_fails(gate, tmp_path):
+    _hook_script(tmp_path, "guard-bash.sh")
+    assert any("settings.json" in e for e in gate.check_settings_hooks(tmp_path))
+    (tmp_path / ".claude/settings.json").write_text("{not json", encoding="utf-8")
+    assert any("settings.json" in e for e in gate.check_settings_hooks(tmp_path))
+
+
+def test_committed_tree_is_healthy(gate, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["check_skill_health.py"])
+    assert gate.main() == 0, capsys.readouterr().err
+
+
+def test_lint_gates_runs_skill_health():
+    text = LINT_GATES.read_text(encoding="utf-8")
+    assert "python scripts/check_skill_health.py" in text

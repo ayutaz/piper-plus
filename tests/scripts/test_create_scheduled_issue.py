@@ -119,3 +119,16 @@ def test_validate_only_does_not_call_gh(monkeypatch):
     args = _args(mod)
     args.validate_only = True
     assert mod.create_notification(args) == 0
+
+
+def test_workflow_run_on_protected_dev_is_trusted(monkeypatch):
+    """release-verify's post-publish hook runs on workflow_run (#1121).
+
+    A workflow_run run always executes the default branch's workflow, so on
+    protected dev it is as trusted as a scheduled run.
+    """
+    mod = _module()
+    monkeypatch.setattr(mod, "_run", lambda _: pytest.fail("gh call"))
+    args = _args(mod, event="workflow_run")
+    args.validate_only = True
+    assert mod.create_notification(args) == 0

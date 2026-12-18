@@ -90,7 +90,7 @@ run も `failure` で終わります。そのため notifier の `[ci-failure]` 
 
 | workflow | 自前の Issue | run が failure になる理由 |
 |---|---|---|
-| `Action SHA Drift Detector` (`action-sha-drift.yml`) | `[action-sha-drift] Drift detected (<日付>)` | drift 検出時に detector が exit 1 |
+| `Action SHA Drift Detector` (`action-sha-drift.yml`) | `[action-sha-drift] Drift detected (<日付>)` | drift 検出時に detector が exit 1 (再試行後の取得失敗と件数の下限割れも exit 1 だが、自前の Issue は作らず notifier の Issue だけになる) |
 | `CLI Help Extract` (`cli-help-extract.yml`) | `[cli-help-drift] CLI help drift detected (<日付>)` | `Fail on drift` step が exit 1 |
 | `Rekor Verify` (`rekor-verify.yml`) | `[rekor-verify] verify failed (<日付>)` | verify step が失敗する (冒頭コメントの「continue-on-error」は現状と異なる) |
 | `Release Artifact Verification` (`release-verify.yml`) | `release-verify-failure: <日付> on <sha>` | registry 検証 job が failure |

@@ -179,3 +179,123 @@ def test_main_exit_codes(gate, tmp_path):
     root = _repo(tmp_path)
     assert gate.main(["--root", str(root), "--today", "2026-10-25"]) == 0
     assert gate.main(["--root", str(root), "--today", "2027-01-01"]) == 1
+
+
+# --- #1057: same-named steps and composite actions --------------------------
+
+SAME_NAME_WORKFLOW = textwrap.dedent(
+    """\
+    on: push
+    jobs:
+      j:
+        runs-on: ubuntu-latest
+        steps:
+          - name: same
+            run: "true"
+            continue-on-error: true
+          - name: same
+            run: "false"
+            continue-on-error: true
+    """
+)
+
+SAME_NAME_ENTRY = """
+[[entry]]
+workflow = "w.yml"
+job = "j"
+step = "same"
+kind = "harmless"
+reason = "test"
+"""
+
+
+def test_issue_1057_same_named_steps_are_two_keys(gate, tmp_path):
+    """#1057 の再現: 同じ名前の step 2 つが 1 件にまとまり、 1 件の entry で
+    両方が通っていた。 2 つ目は occurrence = 2 の entry が要る。"""
+    errors = gate.check(_repo(tmp_path, SAME_NAME_ENTRY, SAME_NAME_WORKFLOW), TODAY)
+    assert len(errors) == 1, errors
+    assert "w.yml / j / same (#2)" in errors[0] and "not in" in errors[0]
+
+
+def test_second_same_named_step_listed_by_occurrence_passes(gate, tmp_path):
+    entries = SAME_NAME_ENTRY + SAME_NAME_ENTRY.replace(
+        'step = "same"', 'step = "same"\noccurrence = 2'
+    )
+    assert gate.check(_repo(tmp_path, entries, SAME_NAME_WORKFLOW), TODAY) == []
+
+
+def test_occurrence_counts_steps_without_continue_on_error(gate, tmp_path):
+    """順番は同名の step 全部で数える。 1 つ目から continue-on-error を
+    外しても、 2 つ目の entry は 2 つ目を指したまま。"""
+    workflow = SAME_NAME_WORKFLOW.replace(
+        'run: "true"\n        continue-on-error: true', 'run: "true"', 1
+    )
+    entries = SAME_NAME_ENTRY.replace('step = "same"', 'step = "same"\noccurrence = 2')
+    assert gate.check(_repo(tmp_path, entries, workflow), TODAY) == []
+
+
+def test_stale_occurrence_fails(gate, tmp_path):
+    entries = SAME_NAME_ENTRY.replace('step = "same"', 'step = "same"\noccurrence = 3')
+    errors = gate.check(_repo(tmp_path, entries, SAME_NAME_WORKFLOW), TODAY)
+    assert any("same (#3)" in e and "no such continue-on-error" in e for e in errors)
+
+
+@pytest.mark.parametrize("value", ["0", "-1", '"2"', "1.5"])
+def test_bad_occurrence_fails(gate, tmp_path, value):
+    entries = SAME_NAME_ENTRY.replace('step = "same"', f'step = "same"\noccurrence = {value}')
+    errors = gate.check(_repo(tmp_path, entries, SAME_NAME_WORKFLOW), TODAY)
+    assert any("occurrence must be a positive integer" in e for e in errors)
+
+
+def _composite(root: Path, name: str = "x") -> None:
+    action = root / ".github" / "actions" / name
+    action.mkdir(parents=True)
+    (action / "action.yml").write_text(
+        textwrap.dedent(
+            """\
+            name: x
+            runs:
+              using: composite
+              steps:
+                - name: Upload report
+                  uses: actions/upload-artifact@v7.0.2
+                  continue-on-error: true
+                - name: Check
+                  run: make check
+                  shell: bash
+                  continue-on-error: false
+            """
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_composite_continue_on_error_must_be_listed(gate, tmp_path):
+    """#1057: composite action (.github/actions) の continue-on-error は
+    走査されていなかった。"""
+    root = _repo(tmp_path)
+    _composite(root)
+    errors = gate.check(root, TODAY)
+    assert len(errors) == 1, errors
+    assert "action x / Upload report" in errors[0] and "not in" in errors[0]
+
+
+def test_composite_entry_passes(gate, tmp_path):
+    entries = ENTRIES + (
+        '\n[[entry]]\naction = "x"\nstep = "Upload report"\n'
+        'kind = "harmless"\nreason = "report upload"\n'
+    )
+    root = _repo(tmp_path, entries)
+    _composite(root)
+    assert gate.check(root, TODAY) == []
+
+
+def test_entry_with_both_workflow_and_action_fails(gate, tmp_path):
+    entries = ENTRIES + (
+        '\n[[entry]]\nworkflow = "w.yml"\naction = "x"\nstep = "Upload report"\n'
+        'kind = "harmless"\nreason = "report upload"\n'
+    )
+    root = _repo(tmp_path, entries)
+    _composite(root)
+    errors = gate.check(root, TODAY)
+    assert any("exactly one of workflow or action" in e for e in errors)

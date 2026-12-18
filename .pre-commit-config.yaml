@@ -281,7 +281,7 @@ repos:
         # CJK punctuation to Japanese without a failing test.
         entry: uv run --no-sync python scripts/check_cjk_punctuation_contract.py
         language: system
-        files: ^(docs/spec/cjk-punctuation-contract\.toml|tests/fixtures/g2p/cjk_punctuation_cases\.json|scripts/(build_cjk_punctuation_fixture|check_cjk_punctuation_contract)\.py|src/python/g2p/tests/test_cjk_punctuation_contract\.py|src/python_run/tests/test_cjk_punctuation_contract\.py|src/rust/piper-plus-g2p/tests/cjk_punctuation_contract\.rs|src/go/phonemize/cjk_punctuation_contract_test\.go|src/wasm/g2p/test/test-cjk-punctuation-contract\.js|src/csharp/PiperPlus\.Core\.Tests/CjkPunctuationContractTests\.cs|src/cpp/tests/test_cjk_punctuation_contract\.cpp)$
+        files: ^(docs/spec/cjk-punctuation-contract\.toml|tests/fixtures/g2p/cjk_punctuation_cases\.json|scripts/(build_cjk_punctuation_fixture|check_cjk_punctuation_contract)\.py|src/python/g2p/tests/test_cjk_punctuation_contract\.py|src/python_run/tests/test_cjk_punctuation_contract\.py|src/rust/piper-plus-g2p/tests/cjk_punctuation_contract\.rs|src/go/phonemize/cjk_punctuation_contract_test\.go|src/wasm/g2p/test/test-cjk-punctuation-contract\.js|src/csharp/PiperPlus\.Core\.Tests/CjkPunctuationContractTests\.cs|src/cpp/tests/test_cjk_punctuation_contract\.cpp|scripts/gate_source\.py)$
         pass_filenames: false
 
       - id: dictionary-consistency
@@ -400,11 +400,17 @@ repos:
       #   - docs/spec/loanword-mirrors.toml (何を比較するかの宣言) は
       #     workflow にも hook にも登録が無く、 ミラーを 1 件削除する PR が
       #     ゲートを起動しなかった
+      #
+      # files: は gate のスクリプト (scripts/*.py) と mirror 宣言も含む
+      # (#1053)。 スクリプトが読むファイルを増やす変更や INPUTS の書き換えは
+      # coverage を変えるが、 以前は workflow と設定の変更でしか走らなかった。
+      # INPUTS の glob に新しいファイルが入る変更などは
+      # tests/scripts/test_check_trigger_coverage.py が全 PR で検査する。
       - id: trigger-coverage
         name: "gate trigger coverage (workflow paths: / pre-commit files:)"
         entry: uv run --no-sync python scripts/check_trigger_coverage.py
         language: system
-        files: ^(\.github/workflows/.*\.yml|\.pre-commit-config\.yaml|scripts/check_trigger_coverage\.py)$
+        files: ^(\.github/(workflows/.*\.yml|actions/.*)|\.pre-commit-config\.yaml|scripts/.*\.py|docs/spec/.*-mirrors\.toml)$
         pass_filenames: false
 
       - id: reverse-map-parity
@@ -420,7 +426,7 @@ repos:
         # trigger-coverage gate (#704 / #706) が検出した — 「gate は trigger が
         # 見せてくれる範囲しか守れない」 という、 その gate を書いた理由が
         # そのまま自分に当たった形。
-        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/rust/piper-core/src/timing\.rs|src/rust/piper-cli/src/main\.rs|src/go/piperplus/timing\.go|src/go/piperplus/timing_test\.go|src/go/cmd/piper-plus/main\.go|src/wasm/openjtalk-web/src/timing\.js|src/cpp/piper\.cpp|src/cpp/timing_helpers\.hpp|scripts/check_reverse_map_parity\.py)$
+        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/rust/piper-core/src/timing\.rs|src/rust/piper-cli/src/main\.rs|src/go/piperplus/timing\.go|src/go/piperplus/timing_test\.go|src/go/cmd/piper-plus/main\.go|src/wasm/openjtalk-web/src/timing\.js|src/cpp/piper\.cpp|src/cpp/timing_helpers\.hpp|scripts/check_reverse_map_parity\.py|scripts/gate_source\.py)$
         pass_filenames: false
 
       # PAD / BOS / EOS (id 0/1/2) は cursor を進めるが timing entry を
@@ -441,7 +447,7 @@ repos:
         name: "PAD/BOS/EOS skip parity (6 runtimes vs contract toml)"
         entry: uv run --no-sync python scripts/check_special_ids_parity.py
         language: system
-        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/python_run/piper_plus/voice\.py|src/python_run/tests/test_phoneme_timing\.py|src/rust/piper-core/src/timing\.rs|src/rust/piper-cli/src/main\.rs|src/go/piperplus/timing\.go|src/go/piperplus/timing_test\.go|src/go/cmd/piper-plus/main\.go|src/wasm/openjtalk-web/src/timing\.js|src/wasm/openjtalk-web/src/index\.js|src/wasm/openjtalk-web/test/js/test-phoneme-timing\.js|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/csharp/PiperPlus\.Core\.Tests/TimingWriterTests\.cs|src/cpp/timing_helpers\.hpp|src/cpp/tests/test_timing_helpers\.cpp|scripts/check_special_ids_parity\.py)$
+        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/python_run/piper_plus/voice\.py|src/python_run/tests/test_phoneme_timing\.py|src/rust/piper-core/src/timing\.rs|src/rust/piper-cli/src/main\.rs|src/go/piperplus/timing\.go|src/go/piperplus/timing_test\.go|src/go/cmd/piper-plus/main\.go|src/wasm/openjtalk-web/src/timing\.js|src/wasm/openjtalk-web/src/index\.js|src/wasm/openjtalk-web/test/js/test-phoneme-timing\.js|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/csharp/PiperPlus\.Core\.Tests/TimingWriterTests\.cs|src/cpp/timing_helpers\.hpp|src/cpp/tests/test_timing_helpers\.cpp|scripts/check_special_ids_parity\.py|scripts/gate_source\.py)$
         pass_filenames: false
 
       # ORT の最適化済みモデルキャッシュは temp へ書いて rename で公開する
@@ -525,23 +531,25 @@ repos:
         pass_filenames: false
 
       # M2 T-005: docs/spec/model-sha256-manifest.toml の構造健全性 gate。
-      # 6 model entry の存在 + placeholder sentinel + forward-compat schema。
+      # model entry の存在 + placeholder sentinel + forward-compat schema、
+      # mirror URL の revision 固定、voice catalog の全ファイルの pin (#1083)。
       # 実 SHA256 突合は publish パイプライン (verify_model_checksums.py) 側。
       - id: model-sha256-manifest
         name: model-sha256-manifest.toml structural gate
         entry: uv run --no-sync python scripts/check_model_sha256_manifest.py
         language: system
-        files: ^(docs/spec/model-sha256-manifest\.toml|scripts/check_model_sha256_manifest\.py|scripts/verify_model_checksums\.py)$
+        files: ^(docs/spec/model-sha256-manifest\.toml|scripts/check_model_sha256_manifest\.py|scripts/verify_model_checksums\.py|test/model_resolution_vectors\.json)$
         pass_filenames: false
 
       # M2 T-006: docs/spec/artifact-retention-contract.toml gate。
-      # 全 workflow YAML の retention-days を category 許容値域と突合。
-      # 現在 mode=warn (baseline 違反 6 件あり、 fail 化は別 PR)。
+      # 全 workflow YAML と composite action の upload step を辿り、
+      # retention-days を category 許容値域と突合する。 retention-days の
+      # 無い step も違反 (#1051。 既存分は spec の期限付き allowlist)。
       - id: artifact-retention
         name: artifact-retention-contract.toml gate
         entry: uv run --no-sync python scripts/check_artifact_retention.py
         language: system
-        files: ^(docs/spec/artifact-retention-contract\.toml|\.github/workflows/.*\.ya?ml|scripts/check_artifact_retention\.py)$
+        files: ^(docs/spec/artifact-retention-contract\.toml|\.github/workflows/.*\.ya?ml|\.github/actions/.*\.ya?ml|scripts/check_artifact_retention\.py)$
         pass_filenames: false
 
       # workflow の continue-on-error は全て docs/spec/continue-on-error-allowlist.toml
@@ -552,7 +560,7 @@ repos:
         name: continue-on-error は理由と期限付きで allowlist に載っているか
         entry: uv run --no-sync python scripts/check_continue_on_error.py
         language: system
-        files: ^(docs/spec/continue-on-error-allowlist\.toml|\.github/workflows/.*\.ya?ml|scripts/check_continue_on_error\.py)$
+        files: ^(docs/spec/continue-on-error-allowlist\.toml|\.github/(workflows|actions)/.*\.ya?ml|scripts/check_continue_on_error\.py)$
         pass_filenames: false
 
       # PR にコメントを書くステップは、 フォーク PR (読み取り専用の GITHUB_TOKEN)
@@ -564,16 +572,17 @@ repos:
         name: PR へのコメント投稿はフォーク PR で飛ばし、 本文を job summary にも出すか
         entry: uv run --no-sync python scripts/check_fork_pr_comment_guard.py
         language: system
-        files: ^(\.github/workflows/.*\.ya?ml|scripts/check_fork_pr_comment_guard\.py)$
+        files: ^(\.github/(workflows|actions)/.*\.ya?ml|scripts/check_fork_pr_comment_guard\.py)$
         pass_filenames: false
 
       # M2 T-008: docs/spec/test-flake-retry-contract.toml gate。
       # phase-1/2 runtime の dependency/CI flag 同期 + retry-count-max-2 invariant。
+      # phase-2 では全 workflow の retry が範囲を絞っているか (no-blanket-retry) も見る。
       - id: test-flake-retry
         name: test-flake-retry-contract.toml gate
         entry: uv run --no-sync python scripts/check_test_flake_retry.py
         language: system
-        files: ^(docs/spec/test-flake-retry-contract\.toml|src/python_run/pyproject\.toml|\.github/workflows/python-tests\.yml|scripts/check_test_flake_retry\.py)$
+        files: ^(docs/spec/test-flake-retry-contract\.toml|src/python_run/pyproject\.toml|\.github/workflows/[^/]+\.ya?ml|scripts/(check_test_flake_retry|pytest_workflow)\.py)$
         pass_filenames: false
 
       # Skipped tests: the CI test jobs fail on a skip that
@@ -608,7 +617,7 @@ repos:
         name: CHANGELOG breaking ↔ docs/migration/ triangulation
         entry: uv run --no-sync python scripts/check_migration_changelog_parity.py
         language: system
-        files: ^(CHANGELOG\.md|docs/migration/.*\.md|scripts/check_migration_changelog_parity\.py)$
+        files: ^(CHANGELOG\.md|VERSION|pyproject\.toml|docs/migration/.*\.md|scripts/check_migration_changelog_parity\.py)$
         pass_filenames: false
 
       # CHANGELOG `[Unreleased] > ### Breaking` entry の anchor link が
@@ -630,8 +639,10 @@ repos:
         name: CHANGELOG.md keep-a-changelog format check
         entry: uv run --no-sync python scripts/check_changelog_format.py
         language: system
-        files: ^CHANGELOG\.md$
-        pass_filenames: true
+        files: ^(CHANGELOG\.md|scripts/check_changelog_format\.py)$
+        # The script checks CHANGELOG.md by default; passing filenames would
+        # make it parse itself as a changelog when only the script changes.
+        pass_filenames: false
 
       # Short-text 戦略 (Silence Padding / Dynamic Scales / SSML break 自動
       # 挿入) の cross-runtime drift gate。 既存 CI のみだったものを
@@ -651,7 +662,7 @@ repos:
         name: Text splitter contract (sentence-boundary parity)
         entry: uv run --no-sync python scripts/check_text_splitter_contract.py
         language: system
-        files: ^(docs/spec/text-splitter-contract\.toml|scripts/check_text_splitter_contract\.py|src/python_run/piper_plus/text_splitter\.py|src/rust/piper-core/src/streaming\.rs|scripts/regenerate_text_splitter_fixture\.py|src/python_run/tests/test_text_splitter_contract\.py|src/rust/piper-core/tests/test_text_splitter_contract\.rs|src/go/piperplus/text_splitter_contract_test\.go|src/csharp/PiperPlus\.Core\.Tests/TextSplitterContractTests\.cs|src/cpp/tests/test_text_splitter_contract\.cpp|src/wasm/openjtalk-web/test/js/test-streaming-pipeline\.js)$
+        files: ^(docs/spec/text-splitter-contract\.toml|scripts/check_text_splitter_contract\.py|src/python_run/piper_plus/text_splitter\.py|src/rust/piper-core/src/streaming\.rs|scripts/regenerate_text_splitter_fixture\.py|src/python_run/tests/test_(text_splitter_contract|piper_plus_api)\.py|src/rust/piper-core/tests/test_text_splitter_contract\.rs|src/go/piperplus/text_splitter_contract_test\.go|src/csharp/PiperPlus\.Core\.Tests/TextSplitterContractTests\.cs|src/cpp/tests/test_text_splitter_contract\.cpp|src/wasm/openjtalk-web/test/js/test-streaming-pipeline\.js|tests/fixtures/text_splitter/contract\.json|scripts/gate_source\.py)$
         pass_filenames: false
 
       # ONNX export の opset / checker / shape_inference / FP16 / EMA contract
@@ -670,7 +681,7 @@ repos:
         name: Inference input contract (cross-runtime parity)
         entry: uv run --no-sync python scripts/check_inference_input_contract.py
         language: system
-        files: ^(docs/spec/inference-input-contract\.toml|scripts/check_inference_input_contract\.py|src/python_run/piper_plus/(voice|config|inference_config)\.py|src/rust/piper-core/src/(engine|inference)\.rs|src/go/piperplus/synthesize\.go|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/python/piper_train/infer_onnx\.py|src/python/piper_train/speaker_encoder/ecapa_tdnn\.py|src/python_run/piper_plus/http_server\.py)$
+        files: ^(docs/spec/inference-input-contract\.toml|scripts/check_inference_input_contract\.py|src/python_run/piper_plus/(voice|config|inference_config)\.py|src/rust/piper-core/src/engine\.rs|src/go/piperplus/synthesize\.go|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/python/piper_train/infer_onnx\.py|src/python/piper_train/speaker_encoder/ecapa_tdnn\.py|src/python_run/piper_plus/http_server\.py)$
         pass_filenames: false
 
       # Audio output format (sample_rate=22050 / 16-bit / mono / LE) の
@@ -690,7 +701,7 @@ repos:
         name: ORT session initialization contract
         entry: uv run --no-sync python scripts/check_ort_session_contract.py
         language: system
-        files: ^(docs/spec/ort-session-contract\.toml|scripts/check_ort_session_contract\.py|src/python/piper_train/ort_utils\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/engine\.rs|src/go/piperplus/.*\.go|tests/fixtures/ort_session/contract\.json)$
+        files: ^(docs/spec/ort-session-contract\.toml|scripts/check_ort_session_contract\.py|src/python/piper_train/ort_utils\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/engine\.rs|src/go/piperplus/.*\.go|tests/fixtures/ort_session/contract\.json|scripts/gate_source\.py)$
         pass_filenames: false
 
       # ORT provider (CPU/CUDA/CoreML) parity contract gate。
@@ -770,7 +781,7 @@ repos:
         name: deprecated API lingering doc references (strict)
         entry: uv run --no-sync python scripts/check_deprecated_api_lingering.py --strict
         language: system
-        files: ^(README.*\.md|docs/(features|guides|reference)/.*\.md|src/.*/README\.md|scripts/check_deprecated_api_lingering\.py)$
+        files: ^(README.*\.md|docs/.*\.md|src/.*/README\.md|scripts/check_deprecated_api_lingering\.py)$
         pass_filenames: false
 
       # Wave 5-1 — pytest test ファイルで 3+ iteration の手書き for-loop を
@@ -905,7 +916,7 @@ repos:
         name: G2P known-difference lists (known_divergences.json / english_no_drop_words.json)
         entry: uv run --no-sync python scripts/check_g2p_known_divergences.py
         language: system
-        files: ^(tests/fixtures/g2p/(known_divergences|english_no_drop_words|phoneme_test_cases_golden)\.json|scripts/check_g2p_known_divergences\.py|src/cpp/tests/test_c_api_g2p_golden\.cpp|src/rust/piper-plus-g2p/tests/golden_parity\.rs|android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PhonemeFixtureParityTest\.kt|tests/PiperPlusG2PTests/GoldenParityTests\.swift|tests/PiperPlusG2PTests/GoldenPhonemeTests\.swift|src/go/phonemize/golden_parity_test\.go|src/wasm/openjtalk-web/test/js/test-g2p-golden-parity\.js|src/wasm/g2p/test/test-g2p-golden-parity\.js|src/python_run/tests/test_g2p_golden_parity\.py|src/csharp/PiperPlus\.Cli\.Tests/G2pGoldenParityTests\.cs)$
+        files: ^(tests/fixtures/g2p/(known_divergences|english_no_drop_words|phoneme_test_cases_golden)\.json|scripts/check_g2p_known_divergences\.py|src/cpp/tests/test_c_api_g2p_golden\.cpp|src/rust/piper-plus-g2p/tests/golden_parity\.rs|android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PhonemeFixtureParityTest\.kt|tests/PiperPlusG2PTests/GoldenParityTests\.swift|tests/PiperPlusG2PTests/GoldenPhonemeTests\.swift|src/go/phonemize/golden_parity_test\.go|src/wasm/openjtalk-web/test/js/test-g2p-golden-parity\.js|src/wasm/g2p/test/test-g2p-golden-parity\.js|src/python_run/tests/test_g2p_golden_parity\.py|src/csharp/PiperPlus\.Cli\.Tests/G2pGoldenParityTests\.cs|scripts/gate_source\.py)$
         pass_filenames: false
 
       # CLAUDE.md と .claude/README.md に書いた hook 数が本 config と合っているか。
@@ -927,7 +938,7 @@ repos:
         name: Input sanitize contract (control characters stripped before phonemizing)
         entry: uv run --no-sync python scripts/check_input_sanitize_contract.py
         language: system
-        files: ^(docs/spec/input-sanitize-contract\.toml|scripts/check_input_sanitize_contract\.py|tests/scripts/test_check_input_sanitize_contract\.py|(tests/fixtures/g2p|src/rust/piper-plus-g2p/tests/fixtures)/input_sanitize_cases\.json|src/python/g2p/piper_plus_g2p/[^/]+\.py|src/python/g2p/tests/test_input_contract\.py|src/rust/piper-plus-g2p/(src/[^/]+\.rs|tests/input_sanitize\.rs)|src/python_run/piper_plus/(voice|phonemize/multilingual|api/api)\.py|src/python_run/tests/test_input_sanitize_contract\.py|src/go/(phonemize|piperplus)/[^/]+\.go|src/csharp/PiperPlus\.Core/Phonemize/[^/]+\.cs|src/csharp/PiperPlus\.Cli/Program\.cs|src/csharp/PiperPlus\.Core\.Tests/(TextSanitizerContractTests|CliInputSanitizeTests)\.cs|src/cpp/(piper|piper_plus_c_api|main|chinese_phonemize)\.cpp|src/cpp/text_sanitize\.hpp|src/cpp/tests/test_input_sanitize_contract\.cpp|scripts/test_cpp_cli_input_sanitize\.py|src/wasm/g2p/(src/([^/]+/)?index|src/sanitize|test/test-input-sanitize-contract)\.js|src/wasm/openjtalk-web/(src/(index|sanitize)|test/js/test-input-sanitize-contract)\.js|android/piper-plus-g2p/src/(main/java/com/piperplus/g2p/(PiperPlusG2p|TextSanitizer)|test/java/com/piperplus/g2p/InputSanitizeContractTest|androidTest/java/com/piperplus/g2p/InputSanitizeInstrumentedTest)\.kt|Sources/PiperPlusG2P/(Phonemizer|TextSanitizer)\.swift|tests/PiperPlusG2PTests/InputSanitizeContractTests\.swift|\.claude/skills/check-cross-runtime/SKILL\.md|scripts/cross_runtime_check\.py)$
+        files: ^(\.pre-commit-config\.yaml|docs/spec/input-sanitize-contract\.toml|scripts/check_input_sanitize_contract\.py|tests/scripts/test_check_input_sanitize_contract\.py|(tests/fixtures/g2p|src/rust/piper-plus-g2p/tests/fixtures)/input_sanitize_cases\.json|src/python/g2p/piper_plus_g2p/[^/]+\.py|src/python/g2p/tests/test_input_contract\.py|src/rust/piper-plus-g2p/(src/[^/]+\.rs|tests/input_sanitize\.rs)|src/python_run/piper_plus/(voice|phonemize/multilingual|api/api)\.py|src/python_run/tests/test_input_sanitize_contract\.py|src/go/(phonemize|piperplus)/[^/]+\.go|src/csharp/PiperPlus\.Core/Phonemize/[^/]+\.cs|src/csharp/PiperPlus\.Cli/Program\.cs|src/csharp/PiperPlus\.Core\.Tests/(TextSanitizerContractTests|CliInputSanitizeTests)\.cs|src/cpp/(piper|piper_plus_c_api|main|chinese_phonemize)\.cpp|src/cpp/text_sanitize\.hpp|src/cpp/tests/test_input_sanitize_contract\.cpp|scripts/test_cpp_cli_input_sanitize\.py|src/wasm/g2p/(src/([^/]+/)?index|src/sanitize|test/test-input-sanitize-contract)\.js|src/wasm/openjtalk-web/(src/(index|sanitize)|test/js/test-input-sanitize-contract)\.js|android/piper-plus-g2p/src/(main/java/com/piperplus/g2p/(PiperPlusG2p|TextSanitizer)|test/java/com/piperplus/g2p/InputSanitizeContractTest|androidTest/java/com/piperplus/g2p/InputSanitizeInstrumentedTest)\.kt|Sources/PiperPlusG2P/(Phonemizer|TextSanitizer)\.swift|tests/PiperPlusG2PTests/InputSanitizeContractTests\.swift|\.claude/skills/check-cross-runtime/SKILL\.md|scripts/cross_runtime_check\.py)$
         pass_filenames: false
 
       # Mirror of the ort-version-sync steps of .github/workflows/lint-gates.yml. Same Dependabot
@@ -938,7 +949,7 @@ repos:
         name: ONNX Runtime version pin synchronization (cmake + workflows + workspace)
         entry: uv run --no-sync python scripts/check_ort_versions.py
         language: system
-        files: ^(cmake/(OnnxRuntime|find_onnxruntime_windows)\.cmake|scripts/(test_)?check_ort_versions\.py|scripts/(build_ort_armv7|install_onnxruntime_nuget)\.sh|\.github/workflows/(lint-gates|release-shared-lib|release-kotlin-g2p|kotlin-g2p-ci|build-piper|_build-test-cpp|bundle-size-gate|cpp-abi-check|multi-runtime-rtf|go-ci|runtime-parity-deep|public-base-runtime)\.yml|(docker/cpp-dev|src/go/docker)/Dockerfile|src/python/pyproject\.toml|src/python_run/(requirements(_gpu)?\.txt|setup\.py|pyproject\.toml)|src/csharp/.*\.csproj|src/go/go\.mod|src/wasm/openjtalk-web/package\.json|docs/reference/ort\-versions\.md|src/rust/piper\-core/Cargo\.toml)$
+        files: ^(cmake/(OnnxRuntime|find_onnxruntime_windows)\.cmake|scripts/(test_)?check_ort_versions\.py|scripts/(build_ort_armv7|install_onnxruntime_nuget)\.sh|\.github/(workflows/[^/]+\.yml|actions/[^/]+/action\.yml)|(docker/cpp-dev|src/go/docker)/Dockerfile|src/python/pyproject\.toml|src/python_run/(requirements(_gpu)?\.txt|setup\.py|pyproject\.toml)|src/csharp/.*\.csproj|src/go/go\.mod|src/wasm/openjtalk-web/package\.json|docs/reference/ort\-versions\.md|src/rust/piper\-core/Cargo\.toml)$
         pass_filenames: false
 
       # Mirror of .github/workflows/parity-hub.yml (voice-catalog matrix
@@ -952,15 +963,17 @@ repos:
         pass_filenames: false
 
       # Mirror of the action-pin-gate steps of .github/workflows/lint-gates.yml. Codespell-baseline
-      # pattern: snapshot current sliding-tag set in
-      # scripts/action_pins_baseline.txt; fail only on *new* sliding-tag
-      # references not in baseline. Prevents recurrence of PR #414
-      # (cosign-installer@v4 deleted upstream → 7 jobs failed).
+      # pattern: snapshot the current floating refs (sliding tag, branch,
+      # symbolic tag) in scripts/action_pins_baseline.txt; fail on any other
+      # floating ref. Prevents recurrence of PR #414 (cosign-installer@v4
+      # deleted upstream → 7 jobs failed). Also fails when one action is used
+      # with two versions (#1225; exceptions in
+      # scripts/action_version_mix_allowlist.txt).
       - id: action-pin-gate
-        name: GitHub Actions pin safety (no new sliding-major-tag refs)
+        name: GitHub Actions pin safety (no unpinned refs, one version per action)
         entry: uv run --no-sync python scripts/check_action_pins.py
         language: system
-        files: ^(\.github/workflows/.*\.ya?ml|\.github/actions/.*action\.ya?ml|scripts/check_action_pins\.py|scripts/action_pins_baseline\.txt)$
+        files: ^(\.github/workflows/.*\.ya?ml|\.github/actions/.*action\.ya?ml|scripts/(check_action_pins|action_uses)\.py|scripts/action_pins_baseline\.txt|scripts/action_version_mix_allowlist\.txt)$
         pass_filenames: false
 
       # Phoneme inventory contract. The gate compares the spec against the
@@ -986,7 +999,7 @@ repos:
         name: phoneme-timing formula anchors (6 runtimes vs contract toml)
         entry: uv run --no-sync python scripts/check_phoneme_timing_contract.py
         language: system
-        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/rust/piper-core/src/timing\.rs|src/go/piperplus/timing\.go|src/cpp/piper\.cpp|src/cpp/timing_format\.hpp|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/wasm/openjtalk-web/src/timing\.js|scripts/check_phoneme_timing_contract\.py)$
+        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/rust/piper-core/src/timing\.rs|src/go/piperplus/timing\.go|src/cpp/piper\.cpp|src/cpp/timing_format\.hpp|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/wasm/openjtalk-web/src/timing\.js|src/rust/piper-cli/src/main\.rs|src/rust/piper-core/src/segments\.rs|src/go/cmd/piper-plus/main\.go|src/go/piperplus/options\.go|scripts/check_phoneme_timing_contract\.py|scripts/gate_source\.py)$
         pass_filenames: false
 
       # CLI flag hyphen-form parity across 5 runtime CLIs. Contract data
@@ -996,7 +1009,7 @@ repos:
         name: CLI flag hyphen-form parity (5 runtimes vs contract toml)
         entry: uv run --no-sync python scripts/check_cli_flag_parity.py
         language: system
-        files: ^(docs/spec/cli-flag-contract\.toml|tests/fixtures/cli/phoneme_silence_args\.json|tests/scripts/test_check_cli_flag_parity\.py|src/python_run/piper_plus/__main__\.py|src/python_run/piper_plus/const\.py|src/python/piper_train/infer_onnx\.py|src/rust/piper-cli/src/main\.rs|src/go/cmd/piper-plus/main\.go|src/go/piperplus/options\.go|src/csharp/PiperPlus\.Cli/Program\.cs|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/cpp/main\.cpp|src/cpp/piper\.hpp|src/cpp/piper_plus_c_api\.cpp|scripts/check_cli_flag_parity\.py)$
+        files: ^(docs/spec/cli-flag-contract\.toml|docs/reference/cli-help/[^/]+\.txt|src/go/cmd/piper-plus/main_test\.go|src/csharp/PiperPlus\.Cli\.Tests/PhonemeSilenceCliTests\.cs|tests/fixtures/cli/phoneme_silence_args\.json|tests/scripts/test_check_cli_flag_parity\.py|src/python_run/piper_plus/__main__\.py|src/python_run/piper_plus/const\.py|src/python/piper_train/infer_onnx\.py|src/rust/piper-cli/src/main\.rs|src/go/cmd/piper-plus/main\.go|src/go/piperplus/options\.go|src/csharp/PiperPlus\.Cli/Program\.cs|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/cpp/main\.cpp|src/cpp/piper\.hpp|src/cpp/piper_plus_c_api\.cpp|scripts/check_cli_flag_parity\.py)$
         pass_filenames: false
 
       # Mirror of .github/workflows/parity-hub.yml (language-id-map
@@ -1024,17 +1037,18 @@ repos:
         pass_filenames: false
 
       # Lockfile consistency gate (Wave 3).
-      # 9 runtime の lockfile (uv.lock / Cargo.lock / go.sum / package-lock.json /
-      # packages.lock.json / gradle.lockfile) が committed されているか検査。
-      # C# / Android lockfile は初回 build まで absent なので soft-required
-      # (warning) として扱い、 残りは hard-required (fail) で block する。
-      # src/wasm/g2p の package-lock.json は意図的に gitignore 方針のため
-      # スコープ外 (openjtalk-web のみ hard-required)。
+      # committed な lockfile (uv.lock / Cargo.lock / go.sum / package-lock.json /
+      # packages.lock.json) がすべて残っているか、 git が追跡する lockfile が
+      # すべて hard-required として登録されているかを検査する (#1060)。
+      # Android の gradle.lockfile は未 commit なので soft-required (warning)。
+      # files: は場所を問わず lockfile 名に当てる (新しい lockfile を足した PR で
+      # 未登録として落とすため)。 削除だけの PR は pre-commit が走らないので、
+      # lint-gates.yml でも毎 PR 実行する。
       - id: lockfile-consistency
-        name: Lockfile consistency (9 runtimes)
+        name: Lockfile consistency (every tracked lockfile)
         entry: uv run --no-sync python scripts/check_lockfile_consistency.py
         language: system
-        files: ^(uv\.lock|src/rust/Cargo\.lock|src/go/(go\.sum|phonemize/go\.sum)|src/wasm/openjtalk-web/package-lock\.json|src/csharp/PiperPlus\.(Core|Cli)/packages\.lock\.json|android/(piper-plus|piper-plus-g2p)/gradle\.lockfile|scripts/check_lockfile_consistency\.py|android/build\.gradle\.kts)$
+        files: ^((?:.*/)?(?:uv\.lock|poetry\.lock|Cargo\.lock|go\.sum|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|packages\.lock\.json|gradle\.lockfile|Package\.resolved|Podfile\.lock)|scripts/check_lockfile_consistency\.py|android/build\.gradle\.kts)$
         pass_filenames: false
 
       # Benchmark JSON sanity gate (Wave 3).

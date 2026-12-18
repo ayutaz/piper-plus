@@ -211,7 +211,7 @@ def test_aligned_workflows_pass(
     assert "aligned" in capsys.readouterr().err
 
 
-def test_silent_zero_warning_for_empty_dir(
+def test_silent_zero_fails_for_empty_dir(
     mod,
     tmp_path: Path,
     capsys: pytest.CaptureFixture,
@@ -222,9 +222,11 @@ def test_silent_zero_warning_for_empty_dir(
     wf_dir.mkdir()
     rc = mod.main(["--spec", str(spec_path), "--workflows-dir", str(wf_dir)])
     captured = capsys.readouterr()
-    assert rc == 0
-    assert "Collected upload steps (workflows=0, steps=0)" in captured.err
-    assert "::warning::" in captured.err
+    # Issue #1051: a scan that sees no upload step at all is a path filter
+    # mismatch, not a clean result. It fails even in warn mode.
+    assert rc == 1
+    assert "Collected upload steps (files=0, steps=0)" in captured.err
+    assert "::error::" in captured.err
 
 
 def test_missing_spec_returns_two(mod, tmp_path: Path, capsys):
@@ -447,3 +449,268 @@ def test_real_workflows_have_no_short_handoff(mod):
     # swift-g2p-ci.yml's xcframework handoff went away when its two macOS
     # jobs became one; the bundle-size gate's per-ABI handoff stays.
     assert "bundle-gate-libpiper_plus-*" in artifacts
+
+
+# ---------------------------------------------------------------------------
+# Issue #1051: `no-implicit-retention`. An upload step without
+# `retention-days` keeps its artifact for GitHub's default 90 days. The gate
+# used to read only the `retention-days:` lines, so such a step passed.
+# ---------------------------------------------------------------------------
+
+
+def _upload_without_retention(step_name: str = "Upload thing") -> str:
+    return textwrap.dedent(f"""
+        name: test
+        on: push
+        jobs:
+          build:
+            runs-on: ubuntu-24.04
+            steps:
+              - name: {step_name}
+                uses: actions/upload-artifact@v7.0.2
+                with:
+                  name: thing
+                  path: out/
+    """)
+
+
+def _composite_action(retention_line: str) -> str:
+    return textwrap.dedent(f"""
+        name: composite
+        description: test
+        runs:
+          using: composite
+          steps:
+            - name: Upload composite output
+              uses: actions/upload-artifact@v7.0.2
+              with:
+                name: composite-out
+                path: out/
+                {retention_line}
+    """)
+
+
+def _allowlist_entry(
+    file: str = ".github/workflows/a.yml",
+    job: str = "build",
+    step: str = "Upload thing",
+    expires: str = "2027-01-31",
+    reason: str = "Fixed in #1051.",
+    extra: str = "",
+) -> str:
+    return textwrap.dedent(f"""
+        [[missing_retention_allowlist]]
+        file = "{file}"
+        job = "{job}"
+        step = "{step}"
+        expires = "{expires}"
+        reason = "{reason}"
+        {extra}
+    """)
+
+
+def _write_spec(tmp_path: Path, extra: str = "", mode: str = "fail") -> Path:
+    spec_path = tmp_path / "spec.toml"
+    spec_path.write_text(_spec_toml(mode=mode) + extra)
+    return spec_path
+
+
+def _run(mod, spec_path: Path, wf_dir: Path, *extra: str) -> int:
+    return mod.main(
+        ["--spec", str(spec_path), "--workflows-dir", str(wf_dir), *extra]
+    )
+
+
+def test_upload_without_retention_days_fails(
+    mod, tmp_path: Path, capsys: pytest.CaptureFixture
+):
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    (wf_dir / "a.yml").write_text(_upload_without_retention())
+    rc = _run(mod, _write_spec(tmp_path), wf_dir)
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert ".github/workflows/a.yml" in err
+    assert "job 'build'" in err
+    assert "step 'Upload thing'" in err
+    assert "no retention-days" in err
+
+
+def test_upload_without_with_block_fails(mod, tmp_path: Path):
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    (wf_dir / "a.yml").write_text(
+        textwrap.dedent("""
+            on: push
+            jobs:
+              build:
+                runs-on: ubuntu-24.04
+                steps:
+                  - uses: actions/upload-artifact@v7.0.2
+        """)
+    )
+    assert _run(mod, _write_spec(tmp_path), wf_dir) == 1
+
+
+def test_missing_retention_respects_warn_mode(
+    mod, tmp_path: Path, capsys: pytest.CaptureFixture
+):
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    (wf_dir / "a.yml").write_text(_upload_without_retention())
+    rc = _run(mod, _write_spec(tmp_path, mode="warn"), wf_dir)
+    assert rc == 0
+    assert "::warning::" in capsys.readouterr().err
+
+
+def test_templated_retention_counts_as_explicit(mod, tmp_path: Path):
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    body = _workflow_with_retention(7).replace(": 7", ": ${{ env.RETENTION }}")
+    (wf_dir / "a.yml").write_text(body)
+    assert _run(mod, _write_spec(tmp_path), wf_dir) == 0
+
+
+def test_workflow_without_upload_steps_fails_as_silent_zero(
+    mod, tmp_path: Path, capsys: pytest.CaptureFixture
+):
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    (wf_dir / "a.yml").write_text(
+        "on: push\njobs:\n  j:\n    runs-on: x\n    steps:\n      - run: true\n"
+    )
+    rc = _run(mod, _write_spec(tmp_path, mode="warn"), wf_dir)
+    assert rc == 1
+    assert "0 upload steps" in capsys.readouterr().err
+
+
+def test_composite_action_without_retention_fails(
+    mod, tmp_path: Path, capsys: pytest.CaptureFixture
+):
+    """`.github/actions/**` sits next to the workflows dir and is scanned too."""
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    (wf_dir / "a.yml").write_text(_workflow_with_retention(7))
+    action_dir = tmp_path / "actions" / "e2e"
+    action_dir.mkdir(parents=True)
+    (action_dir / "action.yml").write_text(_composite_action(""))
+    rc = _run(mod, _write_spec(tmp_path), wf_dir)
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert ".github/actions/e2e/action.yml" in err
+    assert "step 'Upload composite output'" in err
+
+
+def test_composite_action_retention_value_is_checked(
+    mod, tmp_path: Path, capsys: pytest.CaptureFixture
+):
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    (wf_dir / "a.yml").write_text(_workflow_with_retention(7))
+    action_dir = tmp_path / "actions" / "e2e"
+    action_dir.mkdir(parents=True)
+    (action_dir / "action.yml").write_text(_composite_action("retention-days: 14"))
+    rc = _run(mod, _write_spec(tmp_path), wf_dir)
+    assert rc == 1
+    assert "retention-days=14" in capsys.readouterr().err
+
+
+def test_composite_only_scan_is_not_silent_zero(mod, tmp_path: Path):
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    action_dir = tmp_path / "actions" / "e2e"
+    action_dir.mkdir(parents=True)
+    (action_dir / "action.yml").write_text(_composite_action("retention-days: 7"))
+    assert _run(mod, _write_spec(tmp_path), wf_dir) == 0
+
+
+def test_allowlisted_missing_retention_passes(mod, tmp_path: Path):
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    (wf_dir / "a.yml").write_text(_upload_without_retention())
+    spec = _write_spec(tmp_path, _allowlist_entry())
+    assert _run(mod, spec, wf_dir, "--today", "2027-01-31") == 0
+
+
+def test_unnamed_step_is_keyed_by_action_without_ref(mod, tmp_path: Path):
+    """Dependabot bumps the ref; the allowlist key must not carry it."""
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    (wf_dir / "a.yml").write_text(
+        textwrap.dedent("""
+            on: push
+            jobs:
+              build:
+                runs-on: ubuntu-24.04
+                steps:
+                  - uses: actions/upload-artifact@v7.0.2
+                    with:
+                      path: out/
+        """)
+    )
+    spec = _write_spec(tmp_path, _allowlist_entry(step="actions/upload-artifact"))
+    assert _run(mod, spec, wf_dir, "--today", "2027-01-01") == 0
+
+
+def test_expired_allowlist_entry_fails(
+    mod, tmp_path: Path, capsys: pytest.CaptureFixture
+):
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    (wf_dir / "a.yml").write_text(_upload_without_retention())
+    spec = _write_spec(tmp_path, _allowlist_entry(), mode="warn")
+    rc = _run(mod, spec, wf_dir, "--today", "2027-02-01")
+    err = capsys.readouterr().err
+    # An expired entry fails even in warn mode: the deadline is the point.
+    assert rc == 1
+    assert "expired on 2027-01-31" in err
+
+
+def test_stale_allowlist_entry_fails(
+    mod, tmp_path: Path, capsys: pytest.CaptureFixture
+):
+    """Once the step gets retention-days, its entry has to go."""
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    (wf_dir / "a.yml").write_text(_workflow_with_retention(7))
+    spec = _write_spec(tmp_path, _allowlist_entry(job="j", step="Upload thing"))
+    rc = _run(mod, spec, wf_dir, "--today", "2027-01-01")
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "matches no upload step without retention-days" in err
+
+
+@pytest.mark.parametrize(
+    ("entry", "needle"),
+    [
+        (_allowlist_entry(expires="soon"), "expires"),
+        (_allowlist_entry(reason=""), "reason"),
+        (_allowlist_entry(extra='expire = "2027-01-31"'), "unknown field"),
+        (_allowlist_entry() + _allowlist_entry(), "duplicate"),
+    ],
+)
+def test_malformed_allowlist_returns_two(
+    mod, tmp_path: Path, capsys: pytest.CaptureFixture, entry: str, needle: str
+):
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    (wf_dir / "a.yml").write_text(_upload_without_retention())
+    rc = _run(mod, _write_spec(tmp_path, entry), wf_dir, "--today", "2027-01-01")
+    assert rc == 2
+    assert needle in capsys.readouterr().err
+
+
+def test_real_repo_scans_composite_actions(mod):
+    uploads = mod.collect_uploads(mod.WORKFLOWS_DIR, mod.ACTIONS_DIR)
+    composite = [u for u in uploads if u.file.startswith(".github/actions/")]
+    assert composite, "composite actions under .github/actions are not scanned"
+    assert all(u.retention is not None for u in composite)
+
+
+def test_real_allowlist_entries_point_at_issue_1051(mod):
+    spec = mod.load_spec(mod.SPEC)
+    entries = spec.get("missing_retention_allowlist", [])
+    assert entries, "allowlist is gone: drop this test together with it"
+    for entry in entries:
+        assert "#1051" in entry["reason"]
+        assert entry["expires"] == "2027-01-31"

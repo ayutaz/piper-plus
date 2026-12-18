@@ -64,8 +64,10 @@ fullwidth_ascii = ["U+FF01", "U+FF5E"]
 "U+FF64" = "," # ､ halfwidth ideographic comma
 
 [consumers]
-# Tests that read the fixture. The gate fails when one of them no longer
-# mentions the fixture file.
+# Tests that read the fixture. The gate fails when one of them declares no
+# test, or no longer names the fixture as a path string literal in code; a
+# comment, docstring or message that only mentions the file does not count
+# (Issue #1055).
 tests = [
     "src/python/g2p/tests/test_cjk_punctuation_contract.py",
     "src/python_run/tests/test_cjk_punctuation_contract.py",
