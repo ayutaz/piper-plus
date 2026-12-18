@@ -1,5 +1,6 @@
 # continue-on-error allowlist — every `continue-on-error` in .github/workflows
-# that is not literally `false` must have an entry here.
+# and in the composite actions under .github/actions that is not literally
+# `false` must have an entry here.
 #
 # Enforced by scripts/check_continue_on_error.py (pre-commit hook
 # `continue-on-error-allowlist` and tests/scripts/test_check_continue_on_error.py,
@@ -13,8 +14,15 @@
 #
 # Fields:
 #   workflow  file name under .github/workflows/
-#   job       job id
+#   action    instead of workflow (and job): the composite action's directory
+#             under .github/actions/, e.g. "trivy-image-scan"
+#   job       job id (workflow entries only)
 #   step      step `name` (or `uses` when unnamed); omit for a job-level key
+#   occurrence  which of the steps with this name in the job (or action), from
+#             1; defaults to 1. Steps without continue-on-error count too. A
+#             second step with the same name needs its own entry with
+#             `occurrence = 2` (#1057: the two used to share one key, so one
+#             entry let a new continue-on-error in).
 #   kind      "harmless" — the step cannot hide a check result: a cache
 #                          restore, an artifact / report upload, an upload to
 #                          an external coverage service, a display-only reporter.
@@ -33,7 +41,7 @@
 
 [meta]
 spec_version = 1
-last_updated = "2026-12-03"
+last_updated = "2026-12-18"
 applies_to = ["github-actions"]
 canonical_reference = ".github/workflows/*.yml"
 # Unknown entry fields fail the gate (a typo such as `expire` must not
@@ -113,6 +121,20 @@ job = "coverage"
 step = "Upload coverage to Codecov"
 kind = "harmless"
 reason = "Upload to an external service; the coverage run itself is an earlier step."
+
+[[entry]]
+workflow = "sbom.yml"
+job = "generate"
+step = "Fetch syft (attempt 1)"
+kind = "harmless"
+reason = "Download retry (#1102); a failure runs attempt 2, and attempt 3 has no continue-on-error, so a lasting outage still fails the job."
+
+[[entry]]
+workflow = "sbom.yml"
+job = "generate"
+step = "Fetch syft (attempt 2)"
+kind = "harmless"
+reason = "Download retry (#1102); a failure runs attempt 3, which has no continue-on-error."
 
 # ---------------------------------------------------------------------------
 # tracked — ignored on purpose, with a deadline

@@ -33,7 +33,10 @@
 #                           the gate fails until the test runs or the entry is
 #                           renewed with a new reason in a reviewed PR.
 #   reason     why the skip is acceptable (tracked: what has to happen)
-#   reason_pattern optional regular expression the observed skip reason must match
+#   reason_pattern regular expression (re.search) the observed skip reason
+#              must match. Required when `test` contains `*` or `?`, except
+#              for cpp: parse_cpp records no reason for a gtest skip ("")
+#              or a ctest skip ("ctest"). Optional for an exact test ID.
 #   platforms  optional; linux | macos | windows. Omitted = all.
 
 [meta]
@@ -100,14 +103,22 @@ reason = "Same as jsonl_per_line_output_file_overrides_cli_flag: #[ignore] and n
 
 [[entry]]
 runtime = "rust"
-test = "jsonl_prosody_*"
+test = "jsonl_prosody_forms_write_identical_audio"
 kind = "tracked"
 expires = "2027-01-31"
-reason = "The JSONL prosody_features CLI tests (#1086): same as jsonl_per_line_output_file_overrides_cli_flag, #[ignore] and no workflow runs ignored tests. The fixture parsing is covered by the non-ignored piper-core tests."
+reason = "The JSONL prosody_features CLI test (#1086): same as jsonl_per_line_output_file_overrides_cli_flag, #[ignore] and no workflow runs ignored tests. The fixture parsing is covered by the non-ignored piper-core tests."
+
+[[entry]]
+runtime = "rust"
+test = "jsonl_prosody_length_mismatch_fails_with_contract_code"
+kind = "tracked"
+expires = "2027-01-31"
+reason = "Same as jsonl_prosody_forms_write_identical_audio: #[ignore] and no workflow runs ignored tests."
 
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_export_onnx.py::*"
+reason_pattern = "^ONNX export not supported(?: with current PyTorch version)?: "
 kind = "tracked"
 expires = "2027-01-31"
 reason = "The export fixtures turn every exception into a skip ('ONNX export not supported: ...'). The exceptions are real failures of the test models: 'SynthesizerTrn' object has no attribute 'emb_g' (TestSpeakerEmbeddingMaskMixedBatch) and a 4D input to conv1d (TestGraphInputSchema, TestUnifyEmbLangOnnxExport). Fix the fixtures and let export errors fail."
@@ -122,6 +133,7 @@ reason = "Looks for the model under src/test/models (parents[2] is src/, not the
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_zero_shot.py::TestGeneratorFiLMConditioning::*"
+reason_pattern = "^Generator class replaced by MBiSTFTGenerator after rebase onto dev \\(#320\\)$"
 kind = "tracked"
 expires = "2027-01-31"
 reason = "Unconditional @pytest.mark.skip: written for the HiFi-GAN Generator, which MBiSTFTGenerator replaced (#320). Rewrite for MBiSTFTGenerator or delete."
@@ -129,6 +141,7 @@ reason = "Unconditional @pytest.mark.skip: written for the HiFi-GAN Generator, w
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_wavlm_discriminator.py::TestWavLMGradientFlow::*"
+reason_pattern = "^Skipped due to transformers WavLM limitation: cannot set requires_grad on non-leaf tensor after resampling\\. "
 kind = "tracked"
 expires = "2027-01-31"
 reason = "Unconditional @pytest.mark.skip (transformers WavLM cannot set requires_grad on a non-leaf tensor after resampling), so the gradient flow into the generated audio is never checked."
@@ -157,6 +170,7 @@ reason = "Same fixture gap as the Go entry: speaker_encoder_golden.json has no e
 [[entry]]
 runtime = "csharp"
 test = "PiperPlus.Cli.Tests.DotNetG2PEngineConcurrencyTests.*"
+reason_pattern = "DotNetG2P\\.MeCab 1\\.8\\.x は sys\\.dic を FileShare\\.None で開く"
 kind = "tracked"
 expires = "2027-01-31"
 platforms = ["macos"]
@@ -183,6 +197,7 @@ reason = "A Linux-only regression (getcwd returning ENOENT after the current dir
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_speaker_encoder_golden.py::test_mel_case_matches_generator*"
+reason_pattern = "^the fixture was generated on x86_64; "
 kind = "harmless"
 platforms = ["macos"]
 reason = "Recomputes the golden mel cases and compares them exactly; the fixture was generated on x86_64, and numpy's float32 sin/cos/log round differently on arm64, so the macOS runners give different checksums (#857). A fixture that drifted from its generator fails on every CPU, and the Linux job runs the test."
@@ -190,30 +205,35 @@ reason = "Recomputes the golden mel cases and compares them exactly; the fixture
 [[entry]]
 runtime = "python"
 test = "src/python/g2p/tests/test_korean.py::*"
+reason_pattern = "^the ko extra installs python-mecab-ko only on Linux / macOS with Python < 3\\.13$"
 kind = "harmless"
 reason = "The ko extra installs python-mecab-ko, which g2pk2 needs, only on Linux / macOS with Python 3.11 and 3.12 (its wheels); there the Korean tests fail instead of skipping when it is missing (#1077). They skip on Windows (g2pk2 wants the GPL-3.0 eunjeon) and Python 3.13+; entries cannot name a Python version, so they apply on every platform."
 
 [[entry]]
 runtime = "python"
 test = "src/python/g2p/tests/test_cross_platform.py::TestKOPhonemeFixtures::*"
+reason_pattern = "^the ko extra installs python-mecab-ko only on Linux / macOS with Python < 3\\.13$"
 kind = "harmless"
 reason = "Korean (g2pk2); runs on ubuntu with Python 3.11 / 3.12 only, see test_korean.py."
 
 [[entry]]
 runtime = "python"
 test = "src/python/g2p/tests/test_custom_dict.py::TestKoreanIntegration::*"
+reason_pattern = "^the ko extra installs python-mecab-ko only on Linux / macOS with Python < 3\\.13$"
 kind = "harmless"
 reason = "Korean (g2pk2); runs on ubuntu with Python 3.11 / 3.12 only, see test_korean.py."
 
 [[entry]]
 runtime = "python"
 test = "src/python/g2p/tests/test_e2e.py::TestKoreanE2E::*"
+reason_pattern = "^the ko extra installs python-mecab-ko only on Linux / macOS with Python < 3\\.13$"
 kind = "harmless"
 reason = "Korean (g2pk2); runs on ubuntu with Python 3.11 / 3.12 only, see test_korean.py."
 
 [[entry]]
 runtime = "python"
 test = "src/python/g2p/tests/test_edge_cases.py::*_ko*"
+reason_pattern = "^the ko extra installs python-mecab-ko only on Linux / macOS with Python < 3\\.13$"
 kind = "harmless"
 reason = "Korean (g2pk2); runs on ubuntu with Python 3.11 / 3.12 only, see test_korean.py."
 
@@ -226,6 +246,7 @@ reason = "Korean (g2pk2); runs on ubuntu with Python 3.11 / 3.12 only, see test_
 [[entry]]
 runtime = "python"
 test = "src/python/g2p/tests/test_korean_golden.py::*"
+reason_pattern = "^the ko extra installs python-mecab-ko only on Linux / macOS with Python < 3\\.13$"
 kind = "harmless"
 reason = "Korean golden phonemes (g2pk2 + python-mecab-ko); runs on Linux / macOS with Python 3.11 / 3.12 only, see test_korean.py."
 
@@ -233,6 +254,7 @@ reason = "Korean golden phonemes (g2pk2 + python-mecab-ko); runs on Linux / macO
 runtime = "python"
 # `[[]` is a literal `[`: the Korean cases of the input-sanitize contract.
 test = "src/python/g2p/tests/test_input_contract.py::*[[]ko-*"
+reason_pattern = "^optional backend missing for \\['ko'\\]$"
 kind = "harmless"
 reason = "Korean (g2pk2); runs on ubuntu with Python 3.11 / 3.12 only, see test_korean.py."
 
@@ -253,24 +275,28 @@ reason = "The .opt.onnx + .ok cache race depends on Linux filesystem semantics; 
 [[entry]]
 runtime = "python"
 test = "src/python_run/tests/test_webui.py::*"
+reason_pattern = "^WebUI dependencies not installed$"
 kind = "harmless"
 reason = "Needs gradio, which python-tests' training environment cannot hold (HF Hub 1.x vs <1). consumer-contracts.yml runs this file in environments/webui and fails on any skip there."
 
 [[entry]]
 runtime = "python"
 test = "src/python_run/tests/test_training_manager.py::TestTrainingWebUIIntegration::*"
+reason_pattern = "^gradio is not installed$"
 kind = "harmless"
 reason = "Needs gradio; consumer-contracts.yml runs tests/test_training_manager.py in environments/webui and fails on any skip there."
 
 [[entry]]
 runtime = "python"
 test = "src/python_run/tests/test_training_integration.py::TestTrainingIntegration::test_*_training_*"
+reason_pattern = "^gradio is not installed$"
 kind = "harmless"
 reason = "Needs gradio; consumer-contracts.yml runs tests/test_training_integration.py in environments/webui and fails on any skip there."
 
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_flow_debug.py::TestFlowReverseNumerics::*"
+reason_pattern = "^Checkpoint not found \\(set PIPER_PLUS_FLOW_DEBUG_CKPT env var to enable this maintainer-only test\\)$"
 kind = "harmless"
 reason = "Maintainer-only numerics checks on a private checkpoint (PIPER_PLUS_FLOW_DEBUG_CKPT)."
 
@@ -305,6 +331,7 @@ reason = "GPU dispatch decision; CI has no GPU runner."
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_vits.py::TestWavLMDiscriminator::*"
+reason_pattern = "^WavLM tests require GPU for practical performance$"
 kind = "harmless"
 reason = "WavLM forward passes need a GPU to finish in reasonable time; CI has no GPU runner."
 
@@ -321,6 +348,7 @@ reason = "Checks the CUDA (cu128) torch wheel; CI has no GPU runner."
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_batch_spectrograms.py*"
+reason_pattern = "^(?:torch|tqdm) required for batch_spectrograms$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required for batch_spectrograms)."
@@ -328,6 +356,7 @@ reason = "Windows CI does not install the train extra (torch required for batch_
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_build_infer_forward.py*"
+reason_pattern = "^torch required for build_infer_forward tests$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required for build_infer_forward tests)."
@@ -335,6 +364,7 @@ reason = "Windows CI does not install the train extra (torch required for build_
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_check_onnx_inputs.py*"
+reason_pattern = "^could not import '(?:onnx|onnxruntime)': "
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (could not import 'onnx': No module named 'onnx')."
@@ -342,6 +372,7 @@ reason = "Windows CI does not install the train extra (could not import 'onnx': 
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_checkpoint_compat_contract.py*"
+reason_pattern = "^torch required to rebuild the model$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required to rebuild the model)."
@@ -349,6 +380,7 @@ reason = "Windows CI does not install the train extra (torch required to rebuild
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_checkpoint_film_migration.py*"
+reason_pattern = "^torch required for checkpoint migration$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required for checkpoint migration)."
@@ -356,6 +388,7 @@ reason = "Windows CI does not install the train extra (torch required for checkp
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_checkpoint_io.py*"
+reason_pattern = "^Checkpoint preparation needs the train extra; lightweight Windows CI omits it\\.$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (Checkpoint preparation needs the train extra; lightweight Windows CI omits it.)."
@@ -363,6 +396,7 @@ reason = "Windows CI does not install the train extra (Checkpoint preparation ne
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_compat_pickle_names.py*"
+reason_pattern = "^(?:torch required for checkpoint I/O|pytorch-lightning required for the Lightning load path|aliases are intentionally applied on Windows)$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required for checkpoint I/O)."
@@ -370,6 +404,7 @@ reason = "Windows CI does not install the train extra (torch required for checkp
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_convert_fp16.py*"
+reason_pattern = "^could not import 'onnx': |^ONNX export not supported with current PyTorch version: .*No module named '"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (could not import 'onnx': No module named 'onnx')."
@@ -377,6 +412,7 @@ reason = "Windows CI does not install the train extra (could not import 'onnx': 
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_cudnn_benchmark_flag.py*"
+reason_pattern = "^torch required for piper_train\\.__main__$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required for piper_train.__main__)."
@@ -384,6 +420,7 @@ reason = "Windows CI does not install the train extra (torch required for piper_
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_dataset_getitem.py*"
+reason_pattern = "^could not import 'torch': "
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (could not import 'torch': No module named 'torch')."
@@ -391,6 +428,7 @@ reason = "Windows CI does not install the train extra (could not import 'torch':
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_dataset_parsers.py*"
+reason_pattern = "^could not import 'torch': "
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (could not import 'torch': No module named 'torch')."
@@ -398,6 +436,7 @@ reason = "Windows CI does not install the train extra (could not import 'torch':
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_ddp_strategy.py*"
+reason_pattern = "^could not import '(?:torch|pytorch_lightning)': |^Training dependencies not available: No module named '"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (could not import 'pytorch_lightning': No module named 'pytorch_lightning')."
@@ -405,6 +444,7 @@ reason = "Windows CI does not install the train extra (could not import 'pytorch
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_ddp_synced_finite.py*"
+reason_pattern = "^torch required for VitsModel$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required for VitsModel)."
@@ -412,6 +452,7 @@ reason = "Windows CI does not install the train extra (torch required for VitsMo
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_dino_loss_diagnostics.py*"
+reason_pattern = "^torch required$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required)."
@@ -419,6 +460,7 @@ reason = "Windows CI does not install the train extra (torch required)."
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_discriminator_loss_host_sync.py*"
+reason_pattern = "^needs torch$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (needs torch)."
@@ -426,6 +468,7 @@ reason = "Windows CI does not install the train extra (needs torch)."
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_energy_vad.py*"
+reason_pattern = "^could not import 'torchaudio': "
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (could not import 'torchaudio': No module named 'torchaudio')."
@@ -433,6 +476,7 @@ reason = "Windows CI does not install the train extra (could not import 'torchau
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_extract_speaker_embedding.py*"
+reason_pattern = "^could not import '(?:torchaudio|soundfile|onnx)': "
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (could not import 'torchaudio': No module named 'torchaudio')."
@@ -440,6 +484,7 @@ reason = "Windows CI does not install the train extra (could not import 'torchau
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_flip_host_sync.py*"
+reason_pattern = "^needs torch$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (needs torch)."
@@ -447,6 +492,7 @@ reason = "Windows CI does not install the train extra (needs torch)."
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_freeze_dp.py*"
+reason_pattern = "^torch required$|^Training dependencies not available: No module named '"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required)."
@@ -454,6 +500,7 @@ reason = "Windows CI does not install the train extra (torch required)."
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_gpu_spec_frames.py*"
+reason_pattern = "^could not import 'torch': "
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (could not import 'torch': No module named 'torch')."
@@ -461,6 +508,7 @@ reason = "Windows CI does not install the train extra (could not import 'torch':
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_gradient_clip.py*"
+reason_pattern = "^torch required for piper_train\\.__main__$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required for piper_train.__main__)."
@@ -468,6 +516,7 @@ reason = "Windows CI does not install the train extra (torch required for piper_
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_hifigan_ckpt_rejection.py*"
+reason_pattern = "^could not import 'torch': "
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (could not import 'torch': No module named 'torch')."
@@ -475,6 +524,7 @@ reason = "Windows CI does not install the train extra (could not import 'torch':
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_intersperse_padding.py*"
+reason_pattern = "^torch required for intersperse tests$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required for intersperse tests)."
@@ -482,6 +532,7 @@ reason = "Windows CI does not install the train extra (torch required for inters
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_m3_inference_pipeline.py*"
+reason_pattern = "^(?:torch not installed|onnxruntime and onnxscript required for ONNX export tests)$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (onnxruntime and onnxscript required for ONNX export tests)."
@@ -489,6 +540,7 @@ reason = "Windows CI does not install the train extra (onnxruntime and onnxscrip
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_main_mb_istft.py*"
+reason_pattern = "^torch required for piper_train\\.__main__$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required for piper_train.__main__)."
@@ -496,6 +548,7 @@ reason = "Windows CI does not install the train extra (torch required for piper_
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_mb_istft_film.py*"
+reason_pattern = "^torch required for MBiSTFTGenerator$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required for MBiSTFTGenerator)."
@@ -503,6 +556,7 @@ reason = "Windows CI does not install the train extra (torch required for MBiSTF
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_mb_istft_generator.py*"
+reason_pattern = "^torch required$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required)."
@@ -510,6 +564,7 @@ reason = "Windows CI does not install the train extra (torch required)."
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_mb_istft_utilities.py*"
+reason_pattern = "^torch required$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required)."
@@ -517,6 +572,7 @@ reason = "Windows CI does not install the train extra (torch required)."
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_model_config.py*"
+reason_pattern = "^torch required$|^Training dependencies not available: No module named '"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (Training dependencies not available: No module named 'torch')."
@@ -524,6 +580,7 @@ reason = "Windows CI does not install the train extra (Training dependencies not
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_multispeaker_transfer.py*"
+reason_pattern = "^could not import 'torch': "
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (could not import 'torch': No module named 'torch')."
@@ -531,6 +588,7 @@ reason = "Windows CI does not install the train extra (could not import 'torch':
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_pqmf.py*"
+reason_pattern = "^torch required$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required)."
@@ -538,6 +596,7 @@ reason = "Windows CI does not install the train extra (torch required)."
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_prepare_multilingual_dataset_constants.py*"
+reason_pattern = "^could not import 'torch': "
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (could not import 'torch': No module named 'torch')."
@@ -545,6 +604,7 @@ reason = "Windows CI does not install the train extra (could not import 'torch':
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_preprocess_native_g2p.py*"
+reason_pattern = "^torch required to import preprocess$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required to import preprocess)."
@@ -552,6 +612,7 @@ reason = "Windows CI does not install the train extra (torch required to import 
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_preprocess_failures.py*"
+reason_pattern = "^(?:torch required to import preprocess|pytorch_lightning required)$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required to import preprocess)."
@@ -559,6 +620,7 @@ reason = "Windows CI does not install the train extra (torch required to import 
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_prosody_extraction.py*"
+reason_pattern = "^Dataset module not available$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (Dataset module not available)."
@@ -566,6 +628,7 @@ reason = "Windows CI does not install the train extra (Dataset module not availa
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_python313_migration.py*"
+reason_pattern = "^could not import 'torch': "
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (could not import 'torch': No module named 'torch')."
@@ -573,6 +636,7 @@ reason = "Windows CI does not install the train extra (could not import 'torch':
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_scl_providers.py*"
+reason_pattern = "^torch required for piper_train\\.vits\\.lightning$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required for piper_train.vits.lightning)."
@@ -580,6 +644,7 @@ reason = "Windows CI does not install the train extra (torch required for piper_
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_slice_segments.py*"
+reason_pattern = "^needs torch$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (needs torch)."
@@ -587,6 +652,7 @@ reason = "Windows CI does not install the train extra (needs torch)."
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_speaker_balanced_sampler.py*"
+reason_pattern = "^torch is required for SpeakerBalancedBatchSampler tests$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch is required for SpeakerBalancedBatchSampler tests)."
@@ -594,6 +660,7 @@ reason = "Windows CI does not install the train extra (torch is required for Spe
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_speaker_embedding.py*"
+reason_pattern = "^torch required$|^ONNX export not supported: .*No module named '"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required)."
@@ -601,6 +668,7 @@ reason = "Windows CI does not install the train extra (torch required)."
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_speaker_embedding_perturbation.py*"
+reason_pattern = "^torch required$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required)."
@@ -608,6 +676,7 @@ reason = "Windows CI does not install the train extra (torch required)."
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_spline_host_sync.py*"
+reason_pattern = "^needs torch$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (needs torch)."
@@ -615,6 +684,7 @@ reason = "Windows CI does not install the train extra (needs torch)."
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_stft_half_precision_inputs.py*"
+reason_pattern = "^could not import 'torch': "
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (could not import 'torch': No module named 'torch')."
@@ -622,6 +692,7 @@ reason = "Windows CI does not install the train extra (could not import 'torch':
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_stft_loss.py*"
+reason_pattern = "^torch required$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required)."
@@ -629,6 +700,7 @@ reason = "Windows CI does not install the train extra (torch required)."
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_stft_onnx.py*"
+reason_pattern = "^torch required$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required)."
@@ -636,6 +708,7 @@ reason = "Windows CI does not install the train extra (torch required)."
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_super_mas_dispatch.py*"
+reason_pattern = "^torch required for dispatch tests$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required for dispatch tests)."
@@ -643,6 +716,7 @@ reason = "Windows CI does not install the train extra (torch required for dispat
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_synthesizer_trn_mb_istft.py*"
+reason_pattern = "^torch required$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required)."
@@ -650,6 +724,7 @@ reason = "Windows CI does not install the train extra (torch required)."
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_training_host_sync.py*"
+reason_pattern = "^lightning module needs the train extra \\(torch\\)\\.$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (lightning module needs the train extra (torch).)."
@@ -657,6 +732,7 @@ reason = "Windows CI does not install the train extra (lightning module needs th
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_update_schedule.py*"
+reason_pattern = "^could not import '(?:torch|pytorch_lightning)': "
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (could not import 'torch': No module named 'torch')."
@@ -664,6 +740,7 @@ reason = "Windows CI does not install the train extra (could not import 'torch':
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_validation_metrics.py*"
+reason_pattern = "^torch required$|^Training dependencies not available: No module named '"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required)."
@@ -671,6 +748,7 @@ reason = "Windows CI does not install the train extra (torch required)."
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_vitsmodel_mb_istft.py*"
+reason_pattern = "^torch required$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch required)."
@@ -678,6 +756,7 @@ reason = "Windows CI does not install the train extra (torch required)."
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_wavlm_safetensors.py*"
+reason_pattern = "^could not import '(?:transformers|torchaudio)': "
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (could not import 'transformers': No module named 'transformers')."
@@ -685,6 +764,7 @@ reason = "Windows CI does not install the train extra (could not import 'transfo
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_zero_shot.py*"
+reason_pattern = "^torch not installed$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (torch not installed)."
@@ -692,6 +772,7 @@ reason = "Windows CI does not install the train extra (torch not installed)."
 [[entry]]
 runtime = "python"
 test = "src/python_run/tests/test_model_resolver.py*"
+reason_pattern = "^huggingface-hub not installed$"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra (huggingface-hub not installed)."
@@ -713,6 +794,7 @@ reason = "Checks that non-Windows keeps PosixPath; runs on Linux and macOS."
 [[entry]]
 runtime = "python"
 test = "src/python/tests/test_infer_onnx_speaker_embedding_integration.py::TestInferOnnxSpeakerEmbeddingFallback::*"
+reason_pattern = "(?s)^Could not build speaker_embedding fixture: .*No module named '"
 kind = "harmless"
 platforms = ["windows"]
 reason = "Windows CI does not install the train extra; the fixture model is built with torch (tests/fixtures/mb_istft_speaker_embedding/build_fixture.py)."

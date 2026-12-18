@@ -12,7 +12,7 @@
 
 [meta]
 spec_version = 1
-last_updated = "2026-05-19"
+last_updated = "2026-12-18"
 applies_to = ["python", "rust", "go", "csharp", "wasm", "cpp", "kotlin", "swift"]
 forward_compat_policy = "strict"
 # `direction` (added per M2 T-008):
@@ -20,7 +20,9 @@ forward_compat_policy = "strict"
 #     applies_to runtimes. The gate verifies that runtimes whose
 #     `status` is "phase-1" or "phase-2" carry the required dependency
 #     and CLI flag, and that no observed retry value exceeds 2 (per
-#     [[invariants]].retry-count-max-2). Runtimes still in "proposed"
+#     [[invariants]].retry-count-max-2). At "phase-2" every retrying
+#     pytest command in every workflow must be scoped (per
+#     [[invariants]].no-blanket-retry). Runtimes still in "proposed"
 #     are scanned informationally only.
 direction = "pre-impl"
 # `retry_count_max` is referenced by the gate to enforce the
@@ -32,16 +34,24 @@ retry_count_max = 2
 # Python (pytest)
 # -----------------------------------------------------------------------------
 [python]
-status = "phase-1"  # dependency 追加済、 workflow 適用は phase 2 で実施
+status = "phase-2"  # 全 retry を一過性の失敗に絞った (#1054)
 package = "pytest-rerunfailures"
 pyproject_dep = "src/python_run/pyproject.toml [project.optional-dependencies] test"
-ci_flag = "--reruns 1 --reruns-delay 1 --only-rerun flaky"
+ci_flag = "--reruns 1 --reruns-delay 1 --only-rerun '<only_rerun>'"
+# python-tests.yml の retry する pytest が `--only-rerun` に渡す正規表現。
+# pytest-rerunfailures は "<例外の型名>: <message>" (例外の連鎖を含む) に
+# re.search で当てる。 network と socket bind の一過性の失敗だけに合い、
+# AssertionError などの普通の失敗には合わない。
+only_rerun = "Connection\\w*Error|TimeoutError|ReadTimeout|ConnectTimeout|URLError|RemoteDisconnected|IncompleteRead|Address already in use|Only one usage of each socket address"
 local_default = 0
 implementation_phase_2 = """
-  .github/workflows/python-tests.yml の各 `pytest` step に
-  `--reruns 1 --reruns-delay 1 --only-rerun flaky` を追加し、 `@pytest.mark.flaky` で quarantine
-  対象 test を明示する。 ad-hoc な test 全体 retry は付けない (本物 bug 隠蔽
-  リスク)。
+  .github/workflows/python-tests.yml で retry する pytest は、 各コマンドに
+  `--reruns 1 --reruns-delay 1 --only-rerun '<only_rerun>'` を付け、 一過性の
+  例外 (network / socket bind) で落ちたテストだけを retry する。 それ以外は
+  `-m` で `flaky` だけを選ぶ式 (例 `-m "unit and flaky"`) にする。 範囲を
+  絞らない retry (`--reruns` だけ、 `--force-reruns`、 `-o reruns=N`、
+  `PYTEST_ADDOPTS` での retry、 `.*` のように普通の失敗にも合う
+  `--only-rerun`) は scripts/check_test_flake_retry.py が全 workflow で落とす。
 """
 
 # -----------------------------------------------------------------------------

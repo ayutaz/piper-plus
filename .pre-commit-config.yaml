@@ -553,7 +553,7 @@ repos:
         name: continue-on-error は理由と期限付きで allowlist に載っているか
         entry: uv run --no-sync python scripts/check_continue_on_error.py
         language: system
-        files: ^(docs/spec/continue-on-error-allowlist\.toml|\.github/workflows/.*\.ya?ml|scripts/check_continue_on_error\.py)$
+        files: ^(docs/spec/continue-on-error-allowlist\.toml|\.github/(workflows|actions)/.*\.ya?ml|scripts/check_continue_on_error\.py)$
         pass_filenames: false
 
       # PR にコメントを書くステップは、 フォーク PR (読み取り専用の GITHUB_TOKEN)
@@ -565,16 +565,17 @@ repos:
         name: PR へのコメント投稿はフォーク PR で飛ばし、 本文を job summary にも出すか
         entry: uv run --no-sync python scripts/check_fork_pr_comment_guard.py
         language: system
-        files: ^(\.github/workflows/.*\.ya?ml|scripts/check_fork_pr_comment_guard\.py)$
+        files: ^(\.github/(workflows|actions)/.*\.ya?ml|scripts/check_fork_pr_comment_guard\.py)$
         pass_filenames: false
 
       # M2 T-008: docs/spec/test-flake-retry-contract.toml gate。
       # phase-1/2 runtime の dependency/CI flag 同期 + retry-count-max-2 invariant。
+      # phase-2 では全 workflow の retry が範囲を絞っているか (no-blanket-retry) も見る。
       - id: test-flake-retry
         name: test-flake-retry-contract.toml gate
         entry: uv run --no-sync python scripts/check_test_flake_retry.py
         language: system
-        files: ^(docs/spec/test-flake-retry-contract\.toml|src/python_run/pyproject\.toml|\.github/workflows/python-tests\.yml|scripts/check_test_flake_retry\.py)$
+        files: ^(docs/spec/test-flake-retry-contract\.toml|src/python_run/pyproject\.toml|\.github/workflows/[^/]+\.ya?ml|scripts/(check_test_flake_retry|pytest_workflow)\.py)$
         pass_filenames: false
 
       # Skipped tests: the CI test jobs fail on a skip that
@@ -953,15 +954,17 @@ repos:
         pass_filenames: false
 
       # Mirror of the action-pin-gate steps of .github/workflows/lint-gates.yml. Codespell-baseline
-      # pattern: snapshot current sliding-tag set in
-      # scripts/action_pins_baseline.txt; fail only on *new* sliding-tag
-      # references not in baseline. Prevents recurrence of PR #414
-      # (cosign-installer@v4 deleted upstream → 7 jobs failed).
+      # pattern: snapshot the current floating refs (sliding tag, branch,
+      # symbolic tag) in scripts/action_pins_baseline.txt; fail on any other
+      # floating ref. Prevents recurrence of PR #414 (cosign-installer@v4
+      # deleted upstream → 7 jobs failed). Also fails when one action is used
+      # with two versions (#1225; exceptions in
+      # scripts/action_version_mix_allowlist.txt).
       - id: action-pin-gate
-        name: GitHub Actions pin safety (no new sliding-major-tag refs)
+        name: GitHub Actions pin safety (no unpinned refs, one version per action)
         entry: uv run --no-sync python scripts/check_action_pins.py
         language: system
-        files: ^(\.github/workflows/.*\.ya?ml|\.github/actions/.*action\.ya?ml|scripts/check_action_pins\.py|scripts/action_pins_baseline\.txt)$
+        files: ^(\.github/workflows/.*\.ya?ml|\.github/actions/.*action\.ya?ml|scripts/(check_action_pins|action_uses)\.py|scripts/action_pins_baseline\.txt|scripts/action_version_mix_allowlist\.txt)$
         pass_filenames: false
 
       # Phoneme inventory contract. The gate compares the spec against the

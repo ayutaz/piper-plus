@@ -190,8 +190,18 @@ def test_negated_guard_is_reported(gate, tmp_path):
         f"!({GUARD})",
         GUARD.replace("github.repository", "github.repository_owner"),
         f"({GUARD} || always()) && success()",
+        "github.event_name != 'pull_request' || always()",
+        "github.event_name != 'push'",
     ],
-    ids=["or-always", "or-first", "negated-in-parens", "owner", "or-in-parens"],
+    ids=[
+        "or-always",
+        "or-first",
+        "negated-in-parens",
+        "owner",
+        "or-in-parens",
+        "not-pr-or-always",
+        "not-push",
+    ],
 )
 def test_guard_loopholes_are_reported(gate, tmp_path, step_if):
     _write(tmp_path, _sticky_workflow(step_if=step_if))
@@ -210,6 +220,7 @@ def test_guard_loopholes_are_reported(gate, tmp_path, step_if):
         "github.repository == github.event.pull_request.head.repo.full_name",
         "!github.event.pull_request.head.repo.fork",
         "github.event.pull_request.head.repo.fork == false",
+        "inputs.url != '' && github.event_name != 'pull_request'",
     ],
     ids=[
         "and-parenthesized-or",
@@ -221,6 +232,7 @@ def test_guard_loopholes_are_reported(gate, tmp_path, step_if):
         "reversed",
         "not-fork",
         "fork-false",
+        "not-pull-request",
     ],
 )
 def test_guarded_or_non_pr_steps_pass(gate, tmp_path, step_if):
@@ -516,3 +528,183 @@ def test_reusable_workflow_is_checked(gate, tmp_path):
     # token, so an unguarded comment there fails a fork PR the same way.
     _write(tmp_path, _sticky_workflow(on="on: workflow_call"))
     assert gate.check(tmp_path) == [NO_GUARD]
+
+
+# --- #1057: other gh writes, curl, composite actions ------------------------
+
+
+def _block_run_step(run: str) -> str:
+    """Like _run_step, with the command in a block scalar (it may hold `: `)."""
+    return (
+        "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-24.04\n"
+        "    steps:\n      - name: Comment\n        run: |\n"
+        f"          {run}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        # The repro of #1057: each passed with exit 0.
+        "gh issue create --title x --body y",
+        "gh label create foo",
+        "gh pr close 1",
+        # The rest of gh's write subcommands.
+        "gh pr create --fill",
+        "gh pr merge 1 --squash",
+        "gh pr reopen 1",
+        "gh pr ready 1",
+        "gh pr lock 1",
+        "gh pr update-branch 1",
+        "gh issue close 1",
+        "gh issue reopen 1",
+        "gh issue delete 1 --yes",
+        "gh issue lock 1",
+        "gh issue pin 1",
+        "gh issue transfer 1 o/other",
+        "gh label edit foo --color ff0000",
+        "gh label delete foo --yes",
+        "gh label clone o/other",
+        "gh release create v1 dist/*",
+        "gh release upload v1 dist/x.tar.gz",
+        "gh release edit v1 --draft=false",
+        "gh release delete v1 --yes",
+        "gh run cancel 1",
+        "gh run rerun 1",
+        "gh workflow run ci.yml",
+        "gh workflow disable ci.yml",
+        "gh cache delete key",
+        "gh secret set FOO --body x",
+        "gh variable set FOO --body x",
+        "gh repo edit --description x",
+        "gh gist create file.txt",
+        "gh --repo o/r issue create --title x",
+        "gh -R=o/r label create foo",
+        # curl to the GitHub API with a write method or a body.
+        "curl -X POST https://api.github.com/repos/o/r/issues/1/comments -d '{}'",
+        "curl --request PATCH https://api.github.com/repos/o/r/pulls/1",
+        'curl -sS -H "Authorization: Bearer $GITHUB_TOKEN" --data @body.json "$URL"',
+        'curl -H "Authorization: token ${{ github.token }}" --json \'{}\' "$URL"',
+        'curl -X DELETE "$GITHUB_API_URL/repos/o/r/labels/x"',
+        'curl --data-binary @a.tgz "https://uploads.github.com/repos/o/r/releases/1/assets"',
+    ],
+)
+def test_more_gh_and_curl_writes_are_reported(gate, tmp_path, run):
+    _write(tmp_path, _block_run_step(run))
+    assert gate.check(tmp_path) == [COMMENT_NO_GUARD]
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        "gh issue list --label bug",
+        "gh label list",
+        "gh release view v1",
+        "gh release download v1",
+        "gh run download 1",
+        "gh run view 1 --log",
+        "gh pr checkout 1",
+        "gh pr diff 1",
+        "gh workflow list",
+        "gh attestation verify x --owner o",
+        "gh cache list",
+        "curl -fsSL https://api.github.com/repos/o/r/releases/latest",
+        "curl -fsS -o /dev/null -w '%{http_code}' https://api.github.com/x",
+        "curl -X POST https://example.com/hook -d x",
+        "curl -sLo /tmp/x https://github.com/o/r/archive/x.tar.gz",
+    ],
+)
+def test_gh_and_curl_reads_are_not_writes(gate, tmp_path, run):
+    _write(tmp_path, _block_run_step(run))
+    assert gate.check(tmp_path) == []
+
+
+def _composite(root: Path, name: str, steps: str) -> None:
+    action = root / ".github" / "actions" / name
+    action.mkdir(parents=True, exist_ok=True)
+    (action / "action.yml").write_text(
+        f"name: {name}\nruns:\n  using: composite\n  steps:\n"
+        + textwrap.indent(textwrap.dedent(steps), "    "),
+        encoding="utf-8",
+    )
+
+
+def _uses_step(uses: str, step_if: str | None = None) -> str:
+    cond = f'\n                if: "{step_if}"' if step_if else ""
+    return textwrap.dedent(
+        f"""\
+        on: pull_request
+        jobs:
+          build:
+            runs-on: ubuntu-24.04
+            steps:
+              - name: Comment
+                uses: {uses}{cond}
+        """
+    )
+
+
+def test_issue_1057_composite_sticky_is_reported(gate, tmp_path):
+    """#1057 の再現: composite action の中の sticky comment は走査されず
+    exit 0 だった。"""
+    _composite(
+        tmp_path,
+        "x",
+        """\
+        - uses: marocchino/sticky-pull-request-comment@v2.9.0
+          with: {path: r.md}
+        """,
+    )
+    _write(tmp_path, _uses_step("./.github/actions/x"))
+    errors = gate.check(tmp_path)
+    assert f"ci.yml / build / Comment: no fork guard {EXPECTED}" in errors
+    assert any("r.md is not written to $GITHUB_STEP_SUMMARY" in e for e in errors)
+
+
+def test_composite_write_guarded_at_the_call_site_passes(gate, tmp_path):
+    _composite(tmp_path, "x", "- run: gh pr comment 1 --body x\n  shell: bash\n")
+    _write(tmp_path, _uses_step("./.github/actions/x", GUARD))
+    assert gate.check(tmp_path) == []
+
+
+def test_composite_write_guarded_inside_the_action_passes(gate, tmp_path):
+    _composite(
+        tmp_path,
+        "x",
+        f"""\
+        - run: gh pr comment 1 --body x
+          shell: bash
+          if: {GUARD}
+        """,
+    )
+    _write(tmp_path, _uses_step("./.github/actions/x"))
+    assert gate.check(tmp_path) == []
+
+
+def test_nested_composite_write_is_reported(gate, tmp_path):
+    _composite(tmp_path, "inner", "- run: gh label create foo\n  shell: bash\n")
+    _composite(tmp_path, "outer", "- uses: ./.github/actions/inner\n")
+    _write(tmp_path, _uses_step("./.github/actions/outer"))
+    assert gate.check(tmp_path) == [COMMENT_NO_GUARD]
+
+
+def test_composite_without_writes_passes(gate, tmp_path):
+    _composite(tmp_path, "x", "- run: gh release view v1\n  shell: bash\n")
+    _write(tmp_path, _uses_step("./.github/actions/x"))
+    assert gate.check(tmp_path) == []
+
+
+def test_composite_sticky_with_summary_in_the_action_passes(gate, tmp_path):
+    _composite(
+        tmp_path,
+        "x",
+        f"""\
+        - run: cat r.md >> "$GITHUB_STEP_SUMMARY"
+          shell: bash
+        - uses: marocchino/sticky-pull-request-comment@v2.9.0
+          if: {GUARD}
+          with: {{path: r.md}}
+        """,
+    )
+    _write(tmp_path, _uses_step("./.github/actions/x"))
+    assert gate.check(tmp_path) == []
