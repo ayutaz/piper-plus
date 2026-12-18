@@ -130,7 +130,9 @@
 //	result, err := voice.SynthesizeFromIDs(ctx, req)
 //
 // JSONL batch input is supported via [ReadJSONL] and [ParseJSONLLine],
-// which accept both phoneme_ids and text fields.
+// which accept both phoneme_ids and text fields. A phoneme_ids line may carry
+// prosody_features as {"a1","a2","a3"} objects, [a1, a2, a3] arrays or nulls
+// (see [JSONLInput]); malformed values are reported as [ProsodyFeaturesError].
 //
 // # Model Management
 //

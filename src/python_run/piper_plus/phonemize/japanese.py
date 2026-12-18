@@ -12,6 +12,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
+from .prosody import ProsodyPhonemes, ProsodyRow
 from .token_mapper import map_sequence
 
 
@@ -37,6 +38,9 @@ _RE_PHONEME = re.compile(r"-([^+]+)\+")
 _RE_A1 = re.compile(r"/A:([\d-]+)\+")
 _RE_A2 = re.compile(r"\+([0-9]+)\+")
 _RE_A3 = re.compile(r"\+([0-9]+)/")
+# The A1/A2/A3 values of a phoneme, as the training side reads them
+# (piper_plus_g2p.japanese._RE_PROSODY).
+_RE_PROSODY = re.compile(r"/A:([\d-]+)\+([0-9]+)\+([0-9]+)/")
 
 # Tokens to skip when looking for next phoneme in N-variant rules
 _SKIP_TOKENS = frozenset(("_", "#", "[", "]", "^", "$", "?", "?!", "?.", "?~"))
@@ -168,8 +172,16 @@ def _split_long_text(text: str, max_chars: int = _MAX_OPENJTALK_CHARS) -> list[s
     return chunks
 
 
-def _phonemize_sentence_core(sentence: str, prosody: bool) -> list[str]:
+def _phonemize_sentence_core(
+    sentence: str, prosody: bool
+) -> tuple[list[str], list[ProsodyRow]]:
     """Phonemize a single sentence (no BOS/EOS, no custom dict, no splitting).
+
+    Returns the tokens and one prosody row per token. With ``prosody`` the
+    rows are the A1/A2/A3 of each phoneme's full-context label, as
+    ``piper_plus_g2p.japanese`` gives them to the training data: ``None``
+    for a pause ``_`` and the pitch marks ``]`` ``#`` ``[``. Without
+    ``prosody`` (no pitch marks) every row is ``None``.
 
     Extracted from phonemize_japanese() for caching purposes.
     """
@@ -180,7 +192,7 @@ def _phonemize_sentence_core(sentence: str, prosody: bool) -> list[str]:
         phoneme_str = _call_openjtalk_without_nani_predictor(pyopenjtalk.g2p, sentence)
         tokens = phoneme_str.split()
         tokens = _apply_n_phoneme_rules(tokens)
-        return map_sequence(tokens)
+        return map_sequence(tokens), [None] * len(tokens)
 
     # Full phonemization with prosody marks using HTS labels
     # Keep the OpenJTalk full-context path consistent with the plain G2P path:
@@ -189,6 +201,7 @@ def _phonemize_sentence_core(sentence: str, prosody: bool) -> list[str]:
         pyopenjtalk.extract_fullcontext, sentence
     )
     tokens: list[str] = []
+    rows: list[ProsodyRow] = []
 
     for idx, label in enumerate(labels):
         m_ph = _RE_PHONEME.search(label)
@@ -203,9 +216,22 @@ def _phonemize_sentence_core(sentence: str, prosody: bool) -> list[str]:
         # Short pause
         if phoneme == "pau":
             tokens.append("_")
+            rows.append(None)
             continue
 
         tokens.append(phoneme)
+        # The A1/A2/A3 the training side reads (piper_plus_g2p.japanese
+        # _RE_PROSODY): one match of the /A: field, else no row.
+        m_prosody = _RE_PROSODY.search(label)
+        rows.append(
+            (
+                int(m_prosody.group(1)),
+                int(m_prosody.group(2)),
+                int(m_prosody.group(3)),
+            )
+            if m_prosody
+            else None
+        )
 
         # Prosody mark extraction from A1/A2/A3
         m_a1 = _RE_A1.search(label)
@@ -227,22 +253,30 @@ def _phonemize_sentence_core(sentence: str, prosody: bool) -> list[str]:
 
         if (a1 == 0) and (a2_next == a2 + 1):
             tokens.append("]")
+            rows.append(None)
         if (a2 == a3) and (a2_next == 1):
             tokens.append("#")
+            rows.append(None)
         if (a2 == 1) and (a2_next == 2):
             tokens.append("[")
+            rows.append(None)
 
+    # N variants replace "N" in place, so the rows stay aligned.
     tokens = _apply_n_phoneme_rules(tokens)
-    return map_sequence(tokens)
+    return map_sequence(tokens), rows
 
 
 @lru_cache(maxsize=2000)
-def _phonemize_sentence_cached(sentence: str, prosody: bool) -> tuple[str, ...]:
+def _phonemize_sentence_cached(
+    sentence: str, prosody: bool
+) -> tuple[tuple[str, ...], tuple[ProsodyRow, ...]]:
     """Cache wrapper for _phonemize_sentence_core().
 
-    Returns a tuple (immutable) for lru_cache hashability.
+    Returns tuples (immutable) for lru_cache hashability: the tokens and
+    their prosody rows, from one OpenJTalk call.
     """
-    return tuple(_phonemize_sentence_core(sentence, prosody))
+    tokens, rows = _phonemize_sentence_core(sentence, prosody)
+    return tuple(tokens), tuple(rows)
 
 
 def clear_phonemize_cache() -> None:
@@ -262,6 +296,25 @@ def phonemize_japanese(
         #   : accent phrase boundary
         [   : rising-pitch mark
         ]   : falling-pitch mark
+
+    The result is a :class:`~piper_plus.phonemize.prosody.ProsodyPhonemes`
+    (a ``list[str]``) whose ``prosody`` holds the rows of
+    :func:`phonemize_japanese_with_prosody`.
+    """
+    tokens, rows = phonemize_japanese_with_prosody(text, custom_dict, prosody)
+    return ProsodyPhonemes(tokens, rows)
+
+
+def phonemize_japanese_with_prosody(
+    text: str, custom_dict: CustomDictionary | None = None, prosody: bool = True
+) -> tuple[list[str], list[ProsodyRow]]:
+    """:func:`phonemize_japanese` and one A1/A2/A3 row per token.
+
+    The rows are those ``piper_plus_g2p.japanese`` writes to the training
+    data (``JapanesePhonemizer.phonemize_with_prosody``): the label's
+    A1/A2/A3 for a phoneme, ``None`` for ``^``, the EOS (``$`` or a question
+    marker), a pause ``_`` and the pitch marks ``]`` ``#`` ``[``. They come
+    from the same cached OpenJTalk call as the tokens.
     """
     if not HAS_PYOPENJTALK:
         raise RuntimeError(
@@ -276,13 +329,15 @@ def phonemize_japanese(
     chunks = _split_long_text(text)
 
     all_tokens: list[str] = []
+    all_rows: list[ProsodyRow] = []
     for chunk in chunks:
-        chunk_tokens = list(_phonemize_sentence_cached(chunk, prosody))
+        chunk_tokens, chunk_rows = _phonemize_sentence_cached(chunk, prosody)
         all_tokens.extend(chunk_tokens)
+        all_rows.extend(chunk_rows)
 
     # Wrap with BOS/EOS
     eos = _get_question_type(text) if prosody else "$"
-    return map_sequence(["^"] + all_tokens + [eos])
+    return map_sequence(["^"] + all_tokens + [eos]), [None, *all_rows, None]
 
 
 def phonemize_japanese_simple(text: str) -> list[str]:

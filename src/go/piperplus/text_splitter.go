@@ -23,7 +23,9 @@ import (
 // to normal splitting.
 //
 // A full stop between two digits ("3.14") or inside "e.g." / "i.e." does not
-// end a sentence (Issue #831).
+// end a sentence (Issue #831). A [[ phonemes ]] inline phoneme block is never
+// split, even when its phonemes hold "?" or "."; an unclosed "[[" is text
+// (inline_phoneme_blocks in the contract, Issue #1016).
 func SplitSentences(text string) []string {
 	if len(text) == 0 {
 		return nil

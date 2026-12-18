@@ -79,6 +79,32 @@ def _ends_sentence(chars: list[str], i: int) -> bool:
     return True
 
 
+def _inline_phoneme_block_ends(text: str) -> dict[int, int]:
+    """Map the start of each ``[[ ]]`` inline phoneme block to its end.
+
+    A block runs from ``[[`` to the first ``]`` after it when that ``]``
+    starts ``]]`` -- the blocks ``piper_plus.inline_phonemes`` reads, as C#
+    ``InlinePhonemeParser`` does. A ``[[`` whose first ``]`` is a lone
+    ``]``, or that has no ``]`` after it, is text.
+    One left-to-right scan, so ``[[`` repeated many times stays linear.
+    """
+    ends: dict[int, int] = {}
+    position = 0
+    while True:
+        start = text.find("[[", position)
+        if start < 0:
+            return ends
+        close = text.find("]", start + 2)
+        if close < 0:
+            return ends
+        if text.startswith("]]", close):
+            ends[start] = close + 2
+            position = close + 2
+        else:
+            # Every ``[[`` before ``close`` would stop at the same lone ``]``.
+            position = close + 1
+
+
 def split_sentences(text: str) -> list[str]:
     """Split text into sentence-sized chunks suitable for streaming synthesis.
 
@@ -88,7 +114,9 @@ def split_sentences(text: str) -> list[str]:
     consumed as part of the same sentence.
 
     A full stop between two digits ("3.14") or inside "e.g." / "i.e." does
-    not end a sentence (Issue #831).
+    not end a sentence (Issue #831). A ``[[ phonemes ]]`` inline phoneme
+    block is never split, even when its phonemes hold ``?`` or ``.``; an
+    unclosed ``[[`` is text (Issue #1016).
 
     Consecutive whitespace between sentences is trimmed. Empty input or
     whitespace-only input returns an empty list.
@@ -107,6 +135,8 @@ def split_sentences(text: str) -> list[str]:
     ['Hi.']
     >>> split_sentences("Pi is 3.14, e.g. here. Next.")
     ['Pi is 3.14, e.g. here.', 'Next.']
+    >>> split_sentences("こんにちは。[[ k a ? ]] です。")
+    ['こんにちは。', '[[ k a ? ]] です。']
     """
     if not text:
         return []
@@ -116,9 +146,17 @@ def split_sentences(text: str) -> list[str]:
 
     chars = list(text)
     n = len(chars)
+    block_ends = _inline_phoneme_block_ends(text) if "[[" in text else {}
     i = 0
 
     while i < n:
+        block_end = block_ends.get(i)
+        if block_end is not None:
+            # Issue #1016: nothing inside [[ ]] ends a sentence.
+            current.extend(chars[i:block_end])
+            i = block_end
+            continue
+
         ch = chars[i]
         current.append(ch)
         i += 1

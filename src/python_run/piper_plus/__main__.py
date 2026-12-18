@@ -192,8 +192,10 @@ def main() -> None:
         help=(
             "Read stdin as JSONL with one utterance per line. Each line must "
             "contain a 'phoneme_ids' (list[int]) field; optional fields: "
-            "speaker_id, language_id, output_file. Used by cross-runtime "
-            "parity tests; phonemization is bypassed."
+            "speaker_id, language_id, output_file, speaker_embedding, "
+            "prosody_features (one element per phoneme id, each "
+            '{"a1":..,"a2":..,"a3":..}, [a1, a2, a3] or null). Used by '
+            "cross-runtime parity tests; phonemization is bypassed."
         ),
     )
     parser.add_argument(
@@ -322,6 +324,8 @@ def main() -> None:
 
         import numpy as np
 
+        from .jsonl_input import parse_prosody_features
+
         sample_rate = voice.config.sample_rate
         output_dir = Path(config.output_dir) if config.output_dir else None
         if output_dir is not None:
@@ -333,12 +337,19 @@ def main() -> None:
         )
 
         wrote_any = False
-        for line in sys.stdin:
+        for line_number, line in enumerate(sys.stdin, start=1):
             line = line.strip()
             if not line:
                 continue
             entry = json.loads(line)
             phoneme_ids = entry["phoneme_ids"]
+            # Validated as the line is read, before short-text padding and
+            # whether or not the model declares the input (Issue #1086).
+            try:
+                prosody_rows = parse_prosody_features(entry)
+            except ValueError as e:
+                print(f"{e} [--json-input line {line_number}]", file=sys.stderr)
+                sys.exit(1)
             raw_audio = voice.synthesize_ids_to_raw(
                 phoneme_ids,
                 speaker_id=entry.get("speaker_id", config.speaker_id),
@@ -352,6 +363,7 @@ def main() -> None:
                     if "speaker_embedding" in entry
                     else None
                 ),
+                prosody_features=prosody_rows,
             )
 
             line_output = entry.get("output_file")

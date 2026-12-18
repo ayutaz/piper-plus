@@ -14,8 +14,9 @@ Pipeline (per word):
 
 The rule tables and functions below are a copy of the training side; keep the
 two in step (``src/python_run/tests/test_swedish_phonemization.py`` compares
-them case by case). Prosody features are not produced here: the runtime
-multilingual phonemizer uses only the phoneme tokens.
+them case by case). ``phonemize_swedish_with_prosody`` returns the same
+per-token prosody ``(a1, a2, a3)`` as the training side
+``phonemize_swedish_with_prosody``.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from enum import IntEnum
 from .token_mapper import map_sequence
 
 
-__all__ = ["phonemize_swedish"]
+__all__ = ["phonemize_swedish", "phonemize_swedish_with_prosody"]
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -1049,6 +1050,57 @@ def _phonemize_word(word: str) -> list[str]:
 # =========================================================================
 
 
+def _phonemize_swedish_raw_with_prosody(
+    text: str,
+) -> tuple[list[str], list[tuple[int, int, int]]]:
+    """Convert Swedish text to a phoneme list and prosody without BOS/EOS.
+
+    Same tokens as the training side ``phonemize_swedish`` (punctuation kept,
+    a ``" "`` token between words), with multi-codepoint tokens mapped to
+    their PUA characters. The prosody list has one ``(a1, a2, a3)`` tuple per
+    phoneme, the same values as the training side
+    ``phonemize_swedish_with_prosody``: a1=0, a2=2 on ``ˈ`` / 1 on ``ˌ`` /
+    0 otherwise, a3=number of non-stress-marker phonemes in the word
+    (punctuation and word-boundary spaces are ``(0, 0, 0)``).
+    """
+    text = _normalize(text)
+    tokens = _RE_TOKEN.findall(text)
+
+    phonemes: list[str] = []
+    prosody: list[tuple[int, int, int]] = []
+    need_space = False
+
+    for token in tokens:
+        if all(c in PUNCTUATION for c in token):
+            phonemes.extend(token)
+            prosody.extend((0, 0, 0) for _ in token)
+            continue
+
+        if need_space:
+            phonemes.append(" ")
+            prosody.append((0, 0, 0))
+
+        word_phonemes = _phonemize_word(token)
+
+        # Count non-stress phonemes for a3
+        word_phoneme_count = sum(
+            1 for p in word_phonemes if p not in ("\u02c8", "\u02cc")
+        )
+
+        for ph in word_phonemes:
+            if ph == "\u02c8":
+                a2 = 2  # primary stress
+            elif ph == "\u02cc":
+                a2 = 1  # secondary stress
+            else:
+                a2 = 0
+            prosody.append((0, a2, word_phoneme_count))
+        phonemes.extend(word_phonemes)
+        need_space = True
+
+    return map_sequence(phonemes), prosody
+
+
 def _phonemize_swedish_raw(text: str) -> list[str]:
     """Convert Swedish text to a phoneme list without BOS/EOS.
 
@@ -1056,24 +1108,8 @@ def _phonemize_swedish_raw(text: str) -> list[str]:
     a ``" "`` token between words), with multi-codepoint tokens mapped to
     their PUA characters.
     """
-    text = _normalize(text)
-    tokens = _RE_TOKEN.findall(text)
-
-    phonemes: list[str] = []
-    need_space = False
-
-    for token in tokens:
-        if all(c in PUNCTUATION for c in token):
-            phonemes.extend(token)
-            continue
-
-        if need_space:
-            phonemes.append(" ")
-
-        phonemes.extend(_phonemize_word(token))
-        need_space = True
-
-    return map_sequence(phonemes)
+    phonemes, _ = _phonemize_swedish_raw_with_prosody(text)
+    return phonemes
 
 
 def phonemize_swedish(text: str) -> list[str]:
@@ -1081,3 +1117,18 @@ def phonemize_swedish(text: str) -> list[str]:
     phonemes = _phonemize_swedish_raw(text)
     tokens = ["^"] + phonemes + ["$"]
     return map_sequence(tokens)
+
+
+def phonemize_swedish_with_prosody(
+    text: str,
+) -> tuple[list[str], list[tuple[int, int, int] | None]]:
+    """Phonemize Swedish text and return per-token prosody ``(a1, a2, a3)``.
+
+    The tokens are exactly those of :func:`phonemize_swedish` (``^`` first,
+    ``$`` last, after map_sequence). The prosody list has the same length;
+    the ``^`` and ``$`` positions are ``None``.
+    """
+    phonemes, prosody = _phonemize_swedish_raw_with_prosody(text)
+    tokens = map_sequence(["^"] + phonemes + ["$"])
+    prosody_list: list[tuple[int, int, int] | None] = [None, *prosody, None]
+    return tokens, prosody_list

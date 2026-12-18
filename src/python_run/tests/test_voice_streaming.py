@@ -293,7 +293,9 @@ class TestPhonemizeReturnsPerSentence:
         captured: list[str] = []
 
         class FakeMP:
-            def __init__(self, languages, default_latin_language="en"):
+            def __init__(self, languages, default_latin_language="en", **_options):
+                # _options: with_prosody (PiperVoice asks for A1/A2/A3 rows
+                # when the model reads them).
                 self.languages = languages
 
             def phonemize(self, sentence: str) -> list[str]:

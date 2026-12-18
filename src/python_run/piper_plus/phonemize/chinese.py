@@ -16,6 +16,10 @@ from .token_mapper import map_sequence
 
 _LOGGER = logging.getLogger(__name__)
 
+# Per-token prosody: (a1, a2, a3) as on the training side's ``ProsodyInfo``,
+# or None where the training side yields None (punctuation, BOS/EOS).
+ProsodyTuple = tuple[int, int, int] | None
+
 # Bundled with the runtime wheel (see setup.py / MANIFEST.in). The file is a
 # byte-for-byte copy of src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json
 # so that ZH-EN loanword pinyinisation works in the installed package without
@@ -293,11 +297,10 @@ def _build_word_info(text: str) -> dict[int, tuple[int, int]]:
     where syllable_position is 1-based and word_length is the total number of
     Chinese characters in the contiguous group.
 
-    Currently unused at runtime (the training-side counterpart in
-    ``src/python/g2p/piper_plus_g2p/chinese.py`` consumes the result for
-    prosody assembly). Kept here for byte-for-byte parity with the
-    training-side helper so future runtime prosody work can adopt it without
-    re-deriving the algorithm.
+    Kept byte-for-byte identical to the training-side helper in
+    ``src/python/g2p/piper_plus_g2p/chinese.py`` so that the runtime prosody
+    (a2 = syllable position, a3 = word length) matches what the model saw
+    during training.
     """
     info: dict[int, tuple[int, int]] = {}
     group_start: int | None = None
@@ -325,11 +328,19 @@ def _build_word_info(text: str) -> dict[int, tuple[int, int]]:
     return info
 
 
-def _phonemize_chinese_raw(text: str) -> list[str]:
-    """Convert Chinese text to raw IPA phonemes (without BOS/EOS).
+def _phonemize_chinese_raw_with_prosody(
+    text: str,
+) -> tuple[list[str], list[ProsodyTuple]]:
+    """Convert Chinese text to raw IPA phonemes and prosody (without BOS/EOS).
 
     Uses pypinyin for Hanzi→pinyin conversion, then converts to IPA.
-    Returns PUA-mapped tokens (before BOS/EOS wrapping).
+    Returns PUA-mapped tokens (before BOS/EOS wrapping) and one prosody entry
+    per token, computed exactly as ``piper_plus_g2p.chinese.
+    phonemize_chinese_with_prosody`` does:
+
+    - a1: tone number (1-5, after tone sandhi)
+    - a2: syllable position in the contiguous Hanzi run (1-based)
+    - a3: length of that run in syllables
     """
     try:
         from pypinyin import Style, pinyin  # noqa: PLC0415
@@ -340,6 +351,7 @@ def _phonemize_chinese_raw(text: str) -> list[str]:
         ) from None
 
     phonemes: list[str] = []
+    prosody_list: list[ProsodyTuple] = []
 
     # Get per-character pinyin for the entire text
     py_result = pinyin(text, style=Style.TONE3, neutral_tone_with_five=True)
@@ -396,6 +408,9 @@ def _phonemize_chinese_raw(text: str) -> list[str]:
             for idx, (norm, tone) in zip(group, sandhi_result, strict=False):
                 char_tones[idx] = (norm, tone)
 
+    # Build word groups: contiguous Chinese character ranges for prosody
+    word_info = _build_word_info(text)
+
     # --- Second pass: generate phonemes ---
     # Iterate through the original text character by character (not pypinyin
     # results) to avoid index misalignment when non-Chinese characters are
@@ -404,26 +419,31 @@ def _phonemize_chinese_raw(text: str) -> list[str]:
         # Handle punctuation
         if ch in _ZH_PUNCT_MAP:
             phonemes.append(_ZH_PUNCT_MAP[ch])
+            prosody_list.append(None)
             continue
 
         if ch in _PUNCTUATION:
             phonemes.append(ch)
+            prosody_list.append(None)
             continue
 
         # Handle whitespace
         if ch.isspace():
             phonemes.append(" ")
+            prosody_list.append((0, 0, 0))
             continue
 
         # Handle digits (pass through as-is)
         if ch.isdigit():
             phonemes.append(ch)
+            prosody_list.append((0, 0, 1))
             continue
 
         # Handle non-Chinese characters (pass through)
         if not _RE_CHINESE_CHAR.match(ch):
             if ch.isalpha():
                 phonemes.append(ch)
+                prosody_list.append((0, 0, 1))
             continue
 
         # Chinese character: use tone-sandhi-corrected data
@@ -451,18 +471,45 @@ def _phonemize_chinese_raw(text: str) -> list[str]:
             else:
                 ipa_tokens.append(erhua_token)
 
+        # Prosody: a1=tone, a2=position in word, a3=word length
+        syl_pos, word_len = word_info.get(char_idx, (1, 1))
+        syl_prosody = (tone, syl_pos, word_len)
+
         for token in ipa_tokens:
             phonemes.append(token)
+            prosody_list.append(syl_prosody)
 
-    # Map multi-character tokens to PUA codepoints
-    return map_sequence(phonemes)
+    # Map multi-character tokens to PUA codepoints (1:1, length preserved)
+    return map_sequence(phonemes), prosody_list
+
+
+def _phonemize_chinese_raw(text: str) -> list[str]:
+    """Convert Chinese text to raw IPA phonemes (without BOS/EOS).
+
+    Returns PUA-mapped tokens (before BOS/EOS wrapping).
+    """
+    phonemes, _ = _phonemize_chinese_raw_with_prosody(text)
+    return phonemes
+
+
+def phonemize_chinese_with_prosody(
+    text: str,
+) -> tuple[list[str], list[ProsodyTuple]]:
+    """Phonemize Chinese text with per-token prosody.
+
+    Tokens are identical to :func:`phonemize_chinese` (``^`` ... ``$``,
+    map_sequence applied). The prosody list has the same length; ``^`` and
+    ``$`` get None.
+    """
+    phonemes, prosody = _phonemize_chinese_raw_with_prosody(text)
+    tokens = map_sequence(["^"] + phonemes + ["$"])
+    return tokens, [None] + prosody + [None]
 
 
 def phonemize_chinese(text: str) -> list[str]:
     """Phonemize Chinese text. Returns tokens after map_sequence."""
-    phonemes = _phonemize_chinese_raw(text)
-    tokens = ["^"] + phonemes + ["$"]
-    return map_sequence(tokens)
+    tokens, _ = phonemize_chinese_with_prosody(text)
+    return tokens
 
 
 # ---------------------------------------------------------------------------
@@ -527,10 +574,10 @@ def _get_default_loanword_data() -> dict:
         return {"acronyms": {}, "loanwords": {}, "letter_fallback": {}}
 
 
-def _phonemize_embedded_english_raw(
+def _phonemize_embedded_english_raw_with_prosody(
     text: str, loanword_data: dict | None = None
-) -> list[str]:
-    """Convert embedded English text to PUA-mapped IPA tokens (no BOS/EOS).
+) -> tuple[list[str], list[ProsodyTuple]]:
+    """Convert embedded English text to PUA-mapped IPA tokens and prosody.
 
     Looks up the entire token in case-sensitive ``loanwords`` first, then in
     uppercase ``acronyms``, and finally falls back to per-letter conversion
@@ -538,6 +585,11 @@ def _phonemize_embedded_english_raw(
     single-codepoint chars via :func:`map_sequence` (consistent with the
     other ``_*_raw`` helpers in this module). BOS/EOS are added by the
     public :func:`phonemize_embedded_english` wrapper.
+
+    Prosody matches the training side, which converts the syllables via
+    ``phonemize_from_pinyin_syllables(..., chinese_text="")``: every syllable
+    is its own one-syllable word, so each token gets ``(tone, 1, 1)``. No
+    tone sandhi is applied on this path (also as on the training side).
     """
     if loanword_data is None:
         loanword_data = _get_default_loanword_data()
@@ -563,9 +615,10 @@ def _phonemize_embedded_english_raw(
                 pinyin_syllables.extend(letter_fallback[ch])
 
     if not pinyin_syllables:
-        return []
+        return [], []
 
     phonemes: list[str] = []
+    prosody_list: list[ProsodyTuple] = []
     for syllable in pinyin_syllables:
         if not syllable:
             continue
@@ -596,8 +649,33 @@ def _phonemize_embedded_english_raw(
                 ipa_tokens.append(erhua_token)
 
         phonemes.extend(ipa_tokens)
+        prosody_list.extend([(tone, 1, 1)] * len(ipa_tokens))
 
-    return map_sequence(phonemes)
+    # Map multi-character tokens to PUA codepoints (1:1, length preserved)
+    return map_sequence(phonemes), prosody_list
+
+
+def _phonemize_embedded_english_raw(
+    text: str, loanword_data: dict | None = None
+) -> list[str]:
+    """Convert embedded English text to PUA-mapped IPA tokens (no BOS/EOS)."""
+    phonemes, _ = _phonemize_embedded_english_raw_with_prosody(text, loanword_data)
+    return phonemes
+
+
+def phonemize_embedded_english_with_prosody(
+    text: str,
+) -> tuple[list[str], list[ProsodyTuple]]:
+    """Phonemize embedded English as Mandarin pinyin, with per-token prosody.
+
+    Tokens are identical to :func:`phonemize_embedded_english`. The prosody
+    list has the same length; ``^`` and ``$`` get None.
+    """
+    # The raw helper already returns map_sequence-applied tokens. ``^`` and
+    # ``$`` are single-codepoint registered tokens, so we can splice them
+    # directly without re-mapping the whole sequence.
+    phonemes, prosody = _phonemize_embedded_english_raw_with_prosody(text)
+    return ["^"] + phonemes + ["$"], [None] + prosody + [None]
 
 
 def phonemize_embedded_english(text: str) -> list[str]:
@@ -606,8 +684,5 @@ def phonemize_embedded_english(text: str) -> list[str]:
     Returns tokens after map_sequence (PUA-mapped). BOS/EOS are added so
     the output shape matches :func:`phonemize_chinese`.
     """
-    # ``_phonemize_embedded_english_raw`` already returns map_sequence-applied
-    # tokens. ``^`` and ``$`` are single-codepoint registered tokens, so we
-    # can splice them directly without re-mapping the whole sequence.
-    phonemes = _phonemize_embedded_english_raw(text)
-    return ["^"] + phonemes + ["$"]
+    tokens, _ = phonemize_embedded_english_with_prosody(text)
+    return tokens

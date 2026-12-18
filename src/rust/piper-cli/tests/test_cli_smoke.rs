@@ -270,6 +270,113 @@ fn jsonl_per_line_output_file_overrides_cli_flag() {
     assert!(line_out.exists(), "per-line output_file must be honoured");
 }
 
+/// JSONL `prosody_features` の 3 形式 (オブジェクト / 配列 / null 混在) が同じ
+/// 音声になり、韻律なしの同じ phoneme_ids とは違う音声になること (Issue #1086)。
+/// fixture: `tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl`。
+/// noise 0 / length 1 で決定的に合成し、WAV を byte 比較する。
+#[test]
+#[ignore = "requires test model + ORT runtime; runs via `cargo test -- --ignored` or runtime-parity-deep workflow"]
+fn jsonl_prosody_forms_write_identical_audio() {
+    let model = test_model_path();
+    if !model.exists() {
+        eprintln!("SKIP: test model not found at {:?}", model);
+        return;
+    }
+    let fixture = repo_root()
+        .join("tests")
+        .join("fixtures")
+        .join("audio-corpus")
+        .join("parity")
+        .join("prosody_phoneme_ids.jsonl");
+    let jsonl = std::fs::read_to_string(&fixture).expect("prosody fixture should exist");
+    assert_eq!(jsonl.lines().filter(|l| !l.trim().is_empty()).count(), 3);
+
+    let run = |stdin: String, dir: &std::path::Path| {
+        cli()
+            .args([
+                "--model",
+                model.to_str().unwrap(),
+                "--config",
+                test_config_path().to_str().unwrap(),
+                "--output-dir",
+                dir.to_str().unwrap(),
+                "--noise-scale",
+                "0",
+                "--noise-w",
+                "0",
+                "--length-scale",
+                "1",
+                "--no-warmup",
+            ])
+            .write_stdin(stdin)
+            .assert()
+            .success();
+    };
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let with_dir = tmp.path().join("with");
+    let without_dir = tmp.path().join("without");
+    std::fs::create_dir_all(&with_dir).unwrap();
+    std::fs::create_dir_all(&without_dir).unwrap();
+
+    run(jsonl, &with_dir);
+    let read = |p: std::path::PathBuf| {
+        std::fs::read(&p).unwrap_or_else(|e| panic!("{} should exist: {e}", p.display()))
+    };
+    let object_form = read(with_dir.join("1.wav"));
+    let array_form = read(with_dir.join("2.wav"));
+    let mixed_form = read(with_dir.join("3.wav"));
+    assert!(
+        object_form.len() > 44,
+        "WAV must have payload beyond header"
+    );
+    assert!(
+        object_form == array_form,
+        "object form and array form must write identical audio"
+    );
+    assert!(
+        object_form == mixed_form,
+        "object form and mixed (with null) form must write identical audio"
+    );
+
+    run(CANONICAL_JSONL.to_string() + "\n", &without_dir);
+    let no_prosody = read(without_dir.join("1.wav"));
+    assert!(
+        object_form != no_prosody,
+        "prosody_features must change the audio of the same phoneme_ids"
+    );
+}
+
+/// JSONL `prosody_features` の長さが phoneme_ids と違う行は、契約の code を
+/// 含むメッセージで失敗すること (モデル読み込み後、推論の前)。
+#[test]
+#[ignore = "requires test model + ORT runtime; runs via `cargo test -- --ignored` or runtime-parity-deep workflow"]
+fn jsonl_prosody_length_mismatch_fails_with_contract_code() {
+    let model = test_model_path();
+    if !model.exists() {
+        eprintln!("SKIP: test model not found at {:?}", model);
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let line = r#"{"phoneme_ids": [1, 10, 0, 2], "language_id": 0, "prosody_features": [[0, 0, 0], [0, 1, 5], null]}"#;
+    cli()
+        .args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            test_config_path().to_str().unwrap(),
+            "--output-dir",
+            tmp.path().to_str().unwrap(),
+            "--no-warmup",
+        ])
+        .write_stdin(line.to_string() + "\n")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "piper-plus: prosody_features: wrong-shape-time-dim",
+        ));
+}
+
 /// `--speaker-id` と `--speaker-embedding` は voice conditioning の
 /// 排他的な指定方法であるため、両方与えられた場合は推論を始める前に
 /// reject されること (engine 側 `SynthesisRequest::validate()` と仕様一致)。

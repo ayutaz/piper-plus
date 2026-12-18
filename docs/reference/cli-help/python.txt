@@ -63,9 +63,11 @@ options:
   --json-input, --json_input
                         Read stdin as JSONL with one utterance per line. Each
                         line must contain a 'phoneme_ids' (list[int]) field;
-                        optional fields: speaker_id, language_id, output_file.
-                        Used by cross-runtime parity tests; phonemization is
-                        bypassed.
+                        optional fields: speaker_id, language_id, output_file,
+                        speaker_embedding, prosody_features (one element per
+                        phoneme id, each {"a1":..,"a2":..,"a3":..}, [a1, a2,
+                        a3] or null). Used by cross-runtime parity tests;
+                        phonemization is bypassed.
   --debug               Print DEBUG messages to console
   --list-models [LANG]  List available voice models (optionally filter by
                         language)

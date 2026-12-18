@@ -20,6 +20,7 @@ import logging
 from collections.abc import Callable, Sequence
 from typing import NamedTuple
 
+from .phonemize.prosody import ProsodyPhonemes
 from .phonemize.token_mapper import FIXED_PUA_MAPPING
 
 
@@ -183,8 +184,15 @@ def assemble_inline_phonemes(
     :class:`~piper_plus.phonemize.multilingual.SentencePhonemes`. A question
     EOS of a text segment in the middle is dropped. A whitespace-only text
     segment adds nothing.
+
+    When the G2P gives prosody (a
+    :class:`~piper_plus.phonemize.prosody.ProsodyPhonemes`), ``body`` is one
+    too: text phonemes keep their A1/A2/A3 rows and ``[[ ]]`` phonemes get
+    none (zeros), as in the Go and C# runtimes.
     """
     body: list[str] = []
+    rows: list = []
+    has_prosody = False
     eos: str | None = "$"
     # The end marker a [[ ]] block ended with; it ends the utterance only
     # when no text follows (C# InlinePhonemeAssembler drops it otherwise).
@@ -203,55 +211,32 @@ def assemble_inline_phonemes(
                     symbols = symbols[:-1]
                     eos = None
             body.extend(symbols)
+            rows.extend([None] * len(symbols))
             continue
         if not segment.text.strip():
             continue
         block_marker = None
         phonemes = phonemize_text(segment.text)
         tokens = list(phonemes)
+        segment_rows = getattr(phonemes, "prosody", None)
+        if segment_rows is None:
+            segment_rows = [None] * len(tokens)
+        else:
+            has_prosody = True
+            segment_rows = list(segment_rows)
         if tokens and tokens[0] == "^":
             tokens = tokens[1:]
+            segment_rows = segment_rows[1:]
         eos = getattr(phonemes, "eos", "$")
         if tokens and tokens[-1] in end_markers:
             eos = tokens[-1]
             tokens = tokens[:-1]
+            segment_rows = segment_rows[:-1]
         body.extend(tokens)
+        rows.extend(segment_rows)
     if block_marker is not None:
         body.append(block_marker)
+        rows.append(None)
+    if has_prosody:
+        return ProsodyPhonemes(body, rows), eos
     return body, eos
-
-
-def merge_split_inline_phonemes(text: str, sentences: list[str]) -> list[str]:
-    """Join sentences that the sentence splitter cut inside a ``[[ ]]`` block.
-
-    ``split_sentences`` ends a sentence at ``.``, ``!`` or ``?``, which may
-    be inside a block (``[[ o ?! ]]`` becomes ``[[ o ?``, ``!``, ``]]``). A
-    block is one unit, so the pieces are joined again with the text between
-    them. ``sentences`` must be substrings of ``text`` in order (as
-    ``split_sentences`` returns them); otherwise they are returned as is.
-    """
-    if len(sentences) < 2 or not has_inline_phonemes(text):
-        return sentences
-
-    spans: list[tuple[int, int]] = []
-    search_from = 0
-    for sentence in sentences:
-        start = text.find(sentence, search_from)
-        if start < 0:
-            return sentences
-        spans.append((start, start + len(sentence)))
-        search_from = start + len(sentence)
-
-    blocks = [(start, end) for start, end, _ in _find_inline_blocks(text)]
-
-    def inside_block(position: int) -> bool:
-        return any(start < position < end for start, end in blocks)
-
-    merged_spans: list[tuple[int, int]] = [spans[0]]
-    for start, end in spans[1:]:
-        previous_start, previous_end = merged_spans[-1]
-        if inside_block(previous_end) or inside_block(start):
-            merged_spans[-1] = (previous_start, end)
-        else:
-            merged_spans.append((start, end))
-    return [text[start:end] for start, end in merged_spans]

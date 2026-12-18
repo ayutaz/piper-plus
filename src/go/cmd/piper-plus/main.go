@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -61,14 +62,23 @@ var (
 )
 
 // jsonlInput represents a single line of JSONL input from stdin or batch file.
-type jsonlInput struct {
-	PhonemeIDs       []int64    `json:"phoneme_ids,omitempty"`
-	Text             string     `json:"text,omitempty"`
-	SpeakerID        *int64     `json:"speaker_id,omitempty"`
-	LanguageID       *int64     `json:"language_id,omitempty"`
-	Language         string     `json:"language,omitempty"`
-	ProsodyFeatures  [][3]int64 `json:"prosody_features,omitempty"`
-	SpeakerEmbedding []float32  `json:"speaker_embedding,omitempty"`
+// It is the library's JSONLInput, so the CLI decodes prosody_features (object,
+// [a1, a2, a3] or null elements, validated against phoneme_ids) the same way
+// as piperplus.ReadJSONL.
+type jsonlInput = piperplus.JSONLInput
+
+// parseJSONLInput decodes one JSONL line. A malformed prosody_features field
+// is reported with its contract code ("piper-plus: prosody_features: <code>").
+func parseJSONLInput(line string) (*jsonlInput, error) {
+	var input jsonlInput
+	if err := json.Unmarshal([]byte(line), &input); err != nil {
+		var perr *piperplus.ProsodyFeaturesError
+		if errors.As(err, &perr) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("invalid JSON: %w", err)
+	}
+	return &input, nil
 }
 
 var rootCmd = &cobra.Command{
@@ -528,12 +538,12 @@ func runJSONLMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logg
 			continue
 		}
 
-		var input jsonlInput
-		if err := json.Unmarshal([]byte(line), &input); err != nil {
-			return fmt.Errorf("invalid JSON on line %d: %w", lineNum, err)
+		input, err := parseJSONLInput(line)
+		if err != nil {
+			return fmt.Errorf("line %d: %w", lineNum, err)
 		}
 
-		result, err := synthesizeJSONL(ctx, voice, &input)
+		result, err := synthesizeJSONL(ctx, voice, input)
 		if err != nil {
 			return fmt.Errorf("synthesis failed on line %d: %w", lineNum, err)
 		}
@@ -562,11 +572,11 @@ func runJSONLMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logg
 // like JSON (starts with '{'), parse as JSONL; otherwise treat as plain text.
 func synthesizeLine(ctx context.Context, voice *piperplus.Voice, line string) (*piperplus.SynthesisResult, error) {
 	if strings.HasPrefix(line, "{") {
-		var input jsonlInput
-		if err := json.Unmarshal([]byte(line), &input); err != nil {
-			return nil, fmt.Errorf("invalid JSON: %w", err)
+		input, err := parseJSONLInput(line)
+		if err != nil {
+			return nil, err
 		}
-		return synthesizeJSONL(ctx, voice, &input)
+		return synthesizeJSONL(ctx, voice, input)
 	}
 	return synthesizeText(ctx, voice, line)
 }

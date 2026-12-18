@@ -28,6 +28,12 @@ namespace PiperPlus.Core.Phonemize;
 /// <c>i.e.</c> does not end a sentence (Issue #831).
 /// </para>
 /// <para>
+/// A <c>[[ phonemes ]]</c> inline phoneme block is never split, even when
+/// its phonemes hold <c>?</c> or <c>.</c>; an unclosed <c>[[</c> is text
+/// (Issue #1016). The CLI reads the notation in each sentence, so a block
+/// cut in two would be phonemized as text.
+/// </para>
+/// <para>
 /// This mirrors the Rust implementation in
 /// <c>piper-core/src/streaming.rs::split_sentences</c>.
 /// </para>
@@ -106,10 +112,24 @@ public static class TextSplitter
 
         var sentences = new List<string>();
         var current = new System.Text.StringBuilder();
+        List<(int Start, int End)> blocks = FindInlinePhonemeBlocks(text);
+        int nextBlock = 0;
 
         int i = 0;
         while (i < text.Length)
         {
+            // Issue #1016: nothing inside a [[ ]] block ends a sentence. `i`
+            // lands on every block start: the steps below move one character
+            // at a time or skip closing punctuation and whitespace, never a `[`.
+            if (nextBlock < blocks.Count && blocks[nextBlock].Start == i)
+            {
+                int end = blocks[nextBlock].End;
+                current.Append(text, i, end - i);
+                i = end;
+                nextBlock++;
+                continue;
+            }
+
             char ch = text[i];
             current.Append(ch);
             i++;
@@ -150,6 +170,45 @@ public static class TextSplitter
         }
 
         return sentences;
+    }
+
+    /// <summary>
+    /// The <c>[[ ]]</c> inline phoneme blocks of <paramref name="text"/>,
+    /// left to right (Issue #1016). A block runs from <c>[[</c> to the first
+    /// <c>]</c> after it when that <c>]</c> starts <c>]]</c>: the blocks
+    /// <c>InlinePhonemeParser</c> finds. A <c>[[</c> whose first <c>]</c> is
+    /// a lone <c>]</c>, or that has no <c>]</c> after it, is text. One
+    /// left-to-right scan, so input of many <c>[[</c> stays linear.
+    /// </summary>
+    private static List<(int Start, int End)> FindInlinePhonemeBlocks(string text)
+    {
+        var blocks = new List<(int Start, int End)>();
+        int position = 0;
+        while (true)
+        {
+            int start = text.IndexOf("[[", position, StringComparison.Ordinal);
+            if (start < 0)
+            {
+                return blocks;
+            }
+
+            int close = text.IndexOf(']', start + 2);
+            if (close < 0)
+            {
+                return blocks;
+            }
+
+            if (close + 1 < text.Length && text[close + 1] == ']')
+            {
+                blocks.Add((start, close + 2));
+                position = close + 2;
+            }
+            else
+            {
+                // Every [[ before `close` would stop at the same lone ].
+                position = close + 1;
+            }
+        }
     }
 
     /// <summary>

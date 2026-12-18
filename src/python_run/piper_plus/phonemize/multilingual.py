@@ -6,12 +6,14 @@ phonemizers, and returns unified phoneme tokens.
 """
 
 import functools
+import importlib
 import json
 import logging
 import re
 from pathlib import Path
 
 from ..text_sanitize import strip_control_chars
+from .prosody import ProsodyPhonemes, ProsodyRow
 from .token_mapper import TOKEN2CHAR, map_sequence
 
 
@@ -415,6 +417,31 @@ def _get_phonemize_func(lang: str):
     return func
 
 
+# The ``*_with_prosody`` G2P of each language: ``(tokens, rows)`` with the
+# tokens of ``_get_phonemize_func(lang)`` and one A1/A2/A3 row per token.
+_PROSODY_FUNCS: dict[str, tuple[str, str]] = {
+    "ja": ("japanese", "phonemize_japanese_with_prosody"),
+    "en": ("english", "phonemize_english_with_prosody"),
+    "zh": ("chinese", "phonemize_chinese_with_prosody"),
+    "es": ("spanish", "phonemize_spanish_with_prosody"),
+    "fr": ("french", "phonemize_french_with_prosody"),
+    "pt": ("portuguese", "phonemize_portuguese_with_prosody"),
+    "pt-PT": ("portuguese", "phonemize_european_portuguese_with_prosody"),
+    "sv": ("swedish", "phonemize_swedish_with_prosody"),
+    "_zh_embedded_en": ("chinese", "phonemize_embedded_english_with_prosody"),
+}
+
+
+@functools.cache
+def _get_phonemize_with_prosody_func(lang: str):
+    """Lazy-import the ``(tokens, rows)`` G2P of ``lang`` (see above)."""
+    if lang not in _PROSODY_FUNCS:
+        raise ValueError(f"Unsupported language: {lang}")
+    module_name, func_name = _PROSODY_FUNCS[lang]
+    module = importlib.import_module(f".{module_name}", __package__)
+    return getattr(module, func_name)
+
+
 def _get_zh_embedded_english_func():
     """Lazy-import the embedded-English-in-Chinese phonemize function."""
     if "_zh_embedded_en" in _PHONEMIZE_FUNCS:
@@ -425,7 +452,7 @@ def _get_zh_embedded_english_func():
     return phonemize_embedded_english
 
 
-class SentencePhonemes(list):
+class SentencePhonemes(ProsodyPhonemes):
     """The phonemes of one sentence (a ``list[str]``) and its Japanese EOS.
 
     ``eos`` is the sentence-end symbol the Japanese G2P gave the last
@@ -435,12 +462,21 @@ class SentencePhonemes(list):
     ``PiperVoice.phonemes_to_ids`` reads ``eos`` to end the IDs as the
     training-side preprocessing does (Issue #1068). A plain ``list`` copy
     drops ``eos``, and the IDs then end with ``$``.
+
+    ``prosody`` (from :class:`~piper_plus.phonemize.prosody.ProsodyPhonemes`)
+    holds one A1/A2/A3 row per phoneme when the phonemizer was asked for
+    prosody, else ``None``. It does not take part in equality.
     """
 
     __slots__ = ("eos",)
 
-    def __init__(self, phonemes=(), eos: str = "$") -> None:
-        super().__init__(phonemes)
+    def __init__(
+        self,
+        phonemes=(),
+        eos: str = "$",
+        prosody: list[ProsodyRow] | None = None,
+    ) -> None:
+        super().__init__(phonemes, prosody)
         self.eos = eos
 
     # Two sentences with the same phonemes but another ``eos`` end their IDs
@@ -476,8 +512,17 @@ class MultilingualPhonemizer:
         Language code for Latin-script characters (default: "en").
     """
 
-    def __init__(self, languages: list[str], default_latin_language: str = "en"):
+    def __init__(
+        self,
+        languages: list[str],
+        default_latin_language: str = "en",
+        *,
+        with_prosody: bool = False,
+    ):
         self._languages = languages
+        # Also return the A1/A2/A3 rows of the phonemes (SentencePhonemes
+        # .prosody), for a model with a prosody_features input.
+        self._with_prosody = with_prosody
 
         # Validate that default_latin_language is one of the supported
         # languages.  If not, fall back to the first language so that
@@ -513,13 +558,18 @@ class MultilingualPhonemizer:
 
         Control characters are stripped first
         (:func:`piper_plus.text_sanitize.strip_control_chars`).
+
+        With ``with_prosody`` the result's ``prosody`` holds the A1/A2/A3 row
+        of each phoneme, from the ``*_with_prosody`` G2P of its language:
+        the rows the training-side ``MultilingualPhonemizer
+        .phonemize_with_prosody`` gives (``None`` where it has none).
         """
         text = strip_control_chars(text)
         segments = _segment_text_multilingual(
             text, self._detector, han_language=language_hint
         )
         if not segments:
-            return SentencePhonemes()
+            return SentencePhonemes(prosody=[] if self._with_prosody else None)
 
         # Every per-language phonemizer here wraps its output in BOS/EOS
         # ("^" ... "$"). Japanese ends a sentence with a question-marker EOS
@@ -534,13 +584,14 @@ class MultilingualPhonemizer:
         has_zh = "zh" in self._languages
 
         all_tokens: list[str] = []
+        all_rows: list[ProsodyRow] = []
         # The last Japanese sentence-end symbol, as in the training-side
         # preprocess (``piper_train.preprocess``) and the Rust
         # MultilingualPhonemizer (``last_eos``).
         last_eos = "$"
 
         for i, (lang, raw_text) in enumerate(segments):
-            func = _get_phonemize_func(lang)
+            func_key = lang
             segment_text = (
                 normalize_cjk_punctuation_for_latin(raw_text)
                 if lang in _LATIN_SEGMENT_LANGUAGES
@@ -551,20 +602,35 @@ class MultilingualPhonemizer:
                 prev_is_zh = i > 0 and segments[i - 1][0] == "zh"
                 next_is_zh = i + 1 < len(segments) and segments[i + 1][0] == "zh"
                 if prev_is_zh or next_is_zh:
-                    func = _get_zh_embedded_english_func()
+                    func_key = "_zh_embedded_en"
 
-            tokens = func(segment_text)
+            if self._with_prosody:
+                tokens, rows = _get_phonemize_with_prosody_func(func_key)(segment_text)
+            else:
+                func = (
+                    _get_zh_embedded_english_func()
+                    if func_key == "_zh_embedded_en"
+                    else _get_phonemize_func(lang)
+                )
+                tokens = func(segment_text)
+                rows = [None] * len(tokens)
 
-            # Strip BOS/EOS from individual segments
+            # Strip BOS/EOS from individual segments (and their rows, which
+            # are None: the training data has no A1/A2/A3 there)
             strip = _ja_bos_eos_tokens if lang == "ja" else _bos_eos_tokens
-            for tok in tokens:
+            for tok, row in zip(tokens, rows, strict=True):
                 if tok in strip:
                     if lang == "ja" and tok != "^":
                         last_eos = tok
                     continue
                 all_tokens.append(tok)
+                all_rows.append(row)
 
         # Do NOT add BOS/EOS here — voice.py's phonemes_to_ids() adds them,
         # ending the IDs with ``eos`` for a Japanese question.
         # This matches the training-side MultilingualPhonemizer behavior.
-        return SentencePhonemes(map_sequence(all_tokens), eos=last_eos)
+        return SentencePhonemes(
+            map_sequence(all_tokens),
+            eos=last_eos,
+            prosody=all_rows if self._with_prosody else None,
+        )
