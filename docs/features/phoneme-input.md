@@ -65,8 +65,8 @@ The EOS is the one the text ends with (a question's `?`), or `$` when the
 utterance ends with `[[ ]]`. A `^` that starts the utterance and a `$` that
 ends it are that BOS and EOS, not phonemes written a second time: on an
 OpenJTalk model `[[ ^ o i $ ]]` is `^ o i $`, and on a multilingual model
-`[[ ^ o i $ ]]` is `^ _ o _ i _ $`, the same IDs as `[[ o i ]]`. Before
-#1015 the C++ runtime made each `[[ ]]` block and each text segment its own
+`[[ ^ o i $ ]]` is `^ _ o _ i _ $`, the same IDs as `[[ o i ]]`.
+Before #1015 the C++ runtime made each `[[ ]]` block and each text segment its own
 inference, so `[[ o i ]]` on an OpenJTalk model had no BOS or EOS, and a `^`
 or `$` written for a multilingual model came on top of the ones it adds.
 A `[[ ]]` with no phoneme of the model is the frame alone (`^ $` /
