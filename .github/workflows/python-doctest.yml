@@ -27,6 +27,7 @@ on:
       - 'src/python/g2p/piper_plus_g2p/registry.py'
       - 'src/python/g2p/piper_plus_g2p/japanese.py'
       - '.github/workflows/python-doctest.yml'
+      - 'scripts/fetch_nltk_data.py'
   push:
     branches: [ dev ]
     paths:
@@ -36,6 +37,7 @@ on:
       - 'src/python/g2p/piper_plus_g2p/registry.py'
       - 'src/python/g2p/piper_plus_g2p/japanese.py'
       - '.github/workflows/python-doctest.yml'
+      - 'scripts/fetch_nltk_data.py'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
@@ -78,9 +80,13 @@ jobs:
           cd ../python_run
           uv pip install --system -e '.[cpu]'
           # FastAPI 系は voice.py の collection には不要 — skip。
-          # nltk corpora は g2p_en (english phonemizer) の import で要求
-          # されるので事前ダウンロード。
-          python -c "import nltk; nltk.download('averaged_perceptron_tagger_eng', quiet=True); nltk.download('cmudict', quiet=True)"
+
+      # nltk corpora は g2p_en (english phonemizer) の import で要求される。
+      # 固定した nltk_data の commit から sha256 を確かめて取る (#1076)。
+      - name: Fetch pinned NLTK data (for the English G2P)
+        run: |
+          python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
+          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
 
       - name: Run doctests
         # --override-ini="addopts=" で pyproject.toml の --cov-fail-under=*

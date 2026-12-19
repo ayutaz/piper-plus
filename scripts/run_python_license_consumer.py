@@ -13,8 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(*args, cwd=ROOT) -> None:
-    subprocess.run([str(a) for a in args], cwd=cwd, check=True)
+def run(*args, cwd=ROOT, env=None) -> None:
+    subprocess.run([str(a) for a in args], cwd=cwd, check=True, env=env)
 
 
 def main() -> None:
@@ -75,6 +75,9 @@ def main() -> None:
         work / "licenses.json",
         cwd=work,
     )
+    # The English fixture is checked against the pinned NLTK data (#1076).
+    nltk_data = work / "nltk_data"
+    run(sys.executable, ROOT / "scripts/fetch_nltk_data.py", "--dest", nltk_data)
     command = [
         python,
         "-I",
@@ -88,7 +91,7 @@ def main() -> None:
         command.extend(
             ["--public-base-manifest", ROOT / "docs/spec/model-sha256-manifest.toml"]
         )
-    run(*command, cwd=work)
+    run(*command, cwd=work, env={**os.environ, "NLTK_DATA": str(nltk_data)})
 
 
 if __name__ == "__main__":

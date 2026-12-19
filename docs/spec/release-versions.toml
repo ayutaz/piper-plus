@@ -35,8 +35,11 @@
 #   piper-plus-g2p (Python)            src/python/g2p/pyproject.toml (static)
 #   piper-plus / piper-plus-cli /
 #     piper-plus-g2p (Rust)            src/rust/Cargo.toml (workspace.package.version)
+#   piper-plus Python bindings         src/rust/piper-python/pyproject.toml (dynamic)
 #   PiperPlus.Core / PiperPlus.Cli     src/csharp/PiperPlus.Core/PiperPlus.Core.csproj
 #                                      src/csharp/PiperPlus.Cli/PiperPlus.Cli.csproj
+#   C# download User-Agent             src/csharp/PiperPlus.Core/Config/HttpUserAgent.cs
+#                                      (version it resolves to; see [dotnet.user_agent])
 #   piper-plus (npm)                   src/wasm/openjtalk-web/package.json
 #   @piper-plus/g2p (npm)              src/wasm/g2p/package.json
 #   PiperPlus (Swift)                  Package.swift  (let version)
@@ -103,6 +106,14 @@ manifest = "src/rust/Cargo.toml"
 # piper-plus-g2p, piper-wasm, piper-python via `version.workspace = true`.
 expected_prefix = "0.5."
 
+# piper-plus Python bindings (PyO3 wheel built by maturin; `publish = false`).
+# The wheel takes the crate version (`version.workspace = true`), so its
+# pyproject must keep `dynamic = ["version"]`; a static version would override
+# the workspace and drift unseen (it said 0.2.0 until #1083).
+[rust.python]
+manifest = "src/rust/piper-python/pyproject.toml"
+dynamic = true
+
 # ---------------------------------------------------------------------------
 # C# / .NET — NuGet PiperPlus.Core / PiperPlus.Cli
 # ---------------------------------------------------------------------------
@@ -112,6 +123,15 @@ expected_prefix = "0.6."
 
 [dotnet.cli]
 manifest = "src/csharp/PiperPlus.Cli/PiperPlus.Cli.csproj"
+expected_prefix = "0.6."
+
+# ModelManager and DictionaryManager send `User-Agent: PiperPlus/<version>`
+# (HttpUserAgent.Value). The gate reads the version that source resolves to:
+# a literal `"PiperPlus/<v>"`, else the assembly version of PiperPlus.Core
+# (<AssemblyVersion>, falling back to <Version>). It sent a fixed
+# `PiperPlus/1.0` until #1083.
+[dotnet.user_agent]
+manifest = "src/csharp/PiperPlus.Core/Config/HttpUserAgent.cs"
 expected_prefix = "0.6."
 
 # ---------------------------------------------------------------------------

@@ -44,6 +44,7 @@ MODULES: list[tuple[str, str | None]] = [
     ("piper_plus.voice", "PiperVoice"),
     ("piper_plus.phonemize.multilingual", "MultilingualPhonemizer"),
     ("zero_shot", "ZeroShotEngine"),
+    ("fetch_nltk_data", "main"),
 ]
 
 

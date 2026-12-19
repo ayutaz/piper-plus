@@ -152,7 +152,7 @@ static const char* PIPER_PLUS_CATALOG_JSON = R"JSON(
             "zero-shot-base-zs-v1",
             "ayousanz/piper-plus-base"
         ],
-        "description": "Experimental zs-v1 base; requires a CAM++ 192-dimensional reference embedding. Python 2.0.0 public example verified; no quality approval."
+        "description": "Experimental zs-v1 base; requires a CAM++ 192-dimensional reference embedding; not quality-approved"
     }
 }
 )JSON";
