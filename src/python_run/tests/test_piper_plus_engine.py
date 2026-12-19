@@ -91,7 +91,7 @@ def _make_mock_session(
 
 @pytest.mark.unit
 class TestAudioFloatToInt16:
-    """audio_float_to_int16 clips and converts float32 to int16 PCM."""
+    """audio_float_to_int16 is PiperVoice's conversion: peak-normalized int16 (#1078)."""
 
     def test_converts_zero_array(self):
         audio = np.zeros(10, dtype=np.float32)
@@ -99,33 +99,33 @@ class TestAudioFloatToInt16:
         assert result.dtype == np.int16
         np.testing.assert_array_equal(result, np.zeros(10, dtype=np.int16))
 
-    def test_clips_values_above_one(self):
-        audio = np.array([2.0, 3.0], dtype=np.float32)
+    def test_normalizes_the_peak_to_full_scale(self):
+        audio = np.array([0.5, -0.25], dtype=np.float32)
         result = audio_float_to_int16(audio)
-        expected = np.array([32767, 32767], dtype=np.int16)
-        np.testing.assert_array_equal(result, expected)
+        np.testing.assert_array_equal(result, np.array([32767, -16383], dtype=np.int16))
 
-    def test_clips_values_below_negative_one(self):
-        audio = np.array([-2.0, -5.0], dtype=np.float32)
+    def test_scales_down_values_above_one(self):
+        audio = np.array([2.0, -1.0], dtype=np.float32)
         result = audio_float_to_int16(audio)
-        expected = np.array([-32767, -32767], dtype=np.int16)
-        np.testing.assert_array_equal(result, expected)
+        np.testing.assert_array_equal(result, np.array([32767, -16383], dtype=np.int16))
 
-    def test_preserves_values_within_range(self):
-        audio = np.array([0.5, -0.5], dtype=np.float32)
+    def test_quiet_audio_is_raised_at_most_to_the_0_01_floor(self):
+        audio = np.array([0.005], dtype=np.float32)
         result = audio_float_to_int16(audio)
-        expected = np.array([16383, -16383], dtype=np.int16)
-        np.testing.assert_array_equal(result, expected)
+        assert result[0] == 16383
 
-    def test_boundary_value_positive_one(self):
-        audio = np.array([1.0], dtype=np.float32)
-        result = audio_float_to_int16(audio)
-        assert result[0] == 32767
+    def test_volume_scales_after_normalizing(self):
+        audio = np.array([0.5], dtype=np.float32)
+        result = audio_float_to_int16(audio, volume=0.5)
+        assert result[0] == 16383
 
-    def test_boundary_value_negative_one(self):
-        audio = np.array([-1.0], dtype=np.float32)
-        result = audio_float_to_int16(audio)
-        assert result[0] == -32767
+    def test_matches_piper_voice_conversion(self):
+        from piper_plus.util import audio_float_to_int16 as voice_conversion
+
+        audio = np.random.default_rng(0).normal(0, 0.3, 1000).astype(np.float32)
+        np.testing.assert_array_equal(
+            audio_float_to_int16(audio), voice_conversion(audio)
+        )
 
     def test_empty_array(self):
         audio = np.array([], dtype=np.float32)
@@ -876,8 +876,9 @@ class TestSynthesizeShortText:
         audio = synthesize(session, [_BOS, 5, 6, 7, _EOS], config=_SHORT_TEXT_CONFIG)
 
         # BOS + 5 pads (6 IDs) off the front, 5 pads + EOS off the back:
-        # the 3 body IDs remain, 4 samples each.
-        expected = audio_float_to_int16(_ramp(15)[24:36])
+        # the 3 body IDs remain, 4 samples each. As in PiperVoice, the audio
+        # is converted (peak-normalized) before the trim.
+        expected = audio_float_to_int16(_ramp(15))[24:36]
         np.testing.assert_array_equal(audio, expected)
 
     def test_strategy_a_trims_float_output_too(self):
@@ -896,7 +897,7 @@ class TestSynthesizeShortText:
         audio = synthesize(session, ids, config=_SHORT_TEXT_CONFIG)
 
         # Issue #499: the EOS frames (2 x hop 4) come off the end.
-        expected = audio_float_to_int16(_ramp(20, frames=2)[:-8])
+        expected = audio_float_to_int16(_ramp(20, frames=2))[:-8]
         np.testing.assert_array_equal(audio, expected)
 
     def test_japanese_question_marker_counts_as_eos(self):

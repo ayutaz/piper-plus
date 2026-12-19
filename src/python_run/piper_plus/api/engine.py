@@ -18,6 +18,8 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 
+from ..util import audio_float_to_int16 as _voice_audio_float_to_int16
+
 # PiperVoice's session, warmup and short-text steps, so this engine (and the
 # PiperPlus API and Wyoming built on it) behaves like PiperVoice (issue #1078).
 from ..voice import (
@@ -55,11 +57,20 @@ DEFAULT_SPEAKER_EMBEDDING_DIM = 192
 
 
 def audio_float_to_int16(
-    audio: np.ndarray, max_wav_value: float = 32767.0
+    audio: np.ndarray, max_wav_value: float = 32767.0, volume: float = 1.0
 ) -> np.ndarray:
-    """Clip and convert float32 audio to int16 PCM."""
-    audio = np.clip(audio, -1.0, 1.0)
-    return (audio * max_wav_value).astype(np.int16)
+    """Convert float audio to int16 PCM the way ``PiperVoice`` does.
+
+    ``piper_plus.util.audio_float_to_int16``: the peak is scaled to
+    *max_wav_value* (quiet audio at most by ``1 / 0.01``), then *volume* is
+    applied and the result clipped (issue #1078). Empty audio stays empty.
+    """
+    audio = np.asarray(audio)
+    if audio.size == 0:
+        return np.array([], dtype=np.int16)
+    return _voice_audio_float_to_int16(
+        audio, max_wav_value=max_wav_value, volume=volume
+    )
 
 
 def load_config(config_path: str | Path) -> dict:
@@ -315,8 +326,14 @@ def _synthesize_short_text_aware(
     length_scale: float,
     noise_w: float,
     prosody_features: list[dict | None] | None,
+    convert,
 ) -> np.ndarray:
-    """One inference with PiperVoice's short-text steps; float32 audio in [-1, 1].
+    """One inference with PiperVoice's short-text steps.
+
+    *convert* turns the model's float audio into the output samples (int16
+    or float32). It runs on the whole output before the trims, as in
+    PiperVoice, so the peak normalization of the int16 path sees the same
+    samples PiperVoice's does.
 
     ``docs/spec/short-text-contract.toml``: Strategy B always, Strategy A
     and the trims when the IDs are bracketed by BOS / EOS
@@ -371,8 +388,7 @@ def _synthesize_short_text_aware(
     outputs = session.run(None, feed)
     output_names = [o.name for o in session.get_outputs()]
     audio_idx = output_names.index("output") if "output" in output_names else 0
-    audio = np.clip(outputs[audio_idx].squeeze(), -1.0, 1.0).astype(np.float32)
-    audio = audio.reshape(-1)
+    audio = convert(np.asarray(outputs[audio_idx]).reshape(-1))
 
     if not has_bos_eos:
         return audio
@@ -389,12 +405,19 @@ def _synthesize_short_text_aware(
             return _trim_padding_by_durations(
                 audio, durations, front_pad, back_pad, hop_size
             )
+        if audio.dtype == np.int16:
+            return _trim_silence(audio)
         # _trim_silence reads int16-scaled samples; keep the float values.
         return _trim_silence(audio * 32768.0) / 32768.0
     if durations is not None:
         # Issue #499: the EOS frames carry decoder leakage.
         return _trim_eos_region(audio, durations, hop_size)
     return audio
+
+
+def _clip_float(audio: np.ndarray) -> np.ndarray:
+    """float32 audio clipped to [-1, 1] (the output of :func:`synthesize_float`)."""
+    return np.clip(audio, -1.0, 1.0).astype(np.float32)
 
 
 def synthesize(
@@ -433,12 +456,13 @@ def synthesize(
             *phoneme_ids* length.
 
     Returns:
-        1-D ``int16`` numpy array of PCM audio samples.
+        1-D ``int16`` numpy array of PCM audio samples, peak-normalized as
+        in ``PiperVoice`` (:func:`audio_float_to_int16`).
     """
     if not phoneme_ids:
         return np.array([], dtype=np.int16)
 
-    audio = _synthesize_short_text_aware(
+    return _synthesize_short_text_aware(
         session,
         phoneme_ids,
         config=config,
@@ -448,8 +472,8 @@ def synthesize(
         length_scale=length_scale,
         noise_w=noise_w,
         prosody_features=prosody_features,
+        convert=audio_float_to_int16,
     )
-    return audio_float_to_int16(audio)
 
 
 def synthesize_float(
@@ -481,4 +505,5 @@ def synthesize_float(
         length_scale=length_scale,
         noise_w=noise_w,
         prosody_features=prosody_features,
+        convert=_clip_float,
     )
