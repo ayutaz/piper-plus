@@ -90,15 +90,23 @@ typedef struct PiperPlusConfig {
     int32_t     _reserved[7];     /* Must be zero */
 } PiperPlusConfig;
 
-/** @note Zero-init safe: length_scale が 0.0 の場合のみデフォルト値 (1.0) に
- *        自動置換されます。noise_scale=0 および noise_w=0 は deterministic 推論として有効です。
- *  @note Scale range (docs/spec/inference-input-contract.toml [scales]):
- *        noise_scale と noise_w は [0, 5]、length_scale は (0, 5] (上の 0.0 の置換の後)。
- *        範囲外・NaN・Inf は合成の前に拒否され、piper_plus_synthesize /
- *        piper_plus_synth_start / piper_plus_synthesize_streaming[_ex] は
- *        PIPER_PLUS_ERR_TEXT を返します。piper_plus_get_last_error() は
- *        "piper-plus: scales: <code> (<name>=<value>, expected <range>)" を返します
- *        (code: noise-scale-out-of-range / length-scale-out-of-range / noise-w-out-of-range)。 */
+/** 合成のオプション。piper_plus_default_options() で既定値を得るか、
+ *  memset で 0 にしてから必要な欄を設定します。
+ *
+ *  @note Scale の範囲 (docs/spec/inference-input-contract.toml [scales]):
+ *        noise_scale と noise_w は [0, 5]、length_scale は (0, 5]。NaN と ±Inf は範囲外です。
+ *        - noise_scale = 0 と noise_w = 0 は有効で、決定的な推論になります。
+ *        - zero-init の決まり: length_scale が 0.0 のときだけ 1.0 に置き換えます
+ *          (0 で初期化した構造体でも合成できるようにするため)。置き換えた後に範囲を
+ *          検査するので、length_scale = 0 はエラーになりません。
+ *        - それ以外の範囲外 (負の値、5 を超える値、NaN、±Inf) は推論の前に拒否し、
+ *          piper_plus_synthesize / piper_plus_synth_start /
+ *          piper_plus_synthesize_streaming / piper_plus_synthesize_streaming_ex は
+ *          PIPER_PLUS_ERR_TEXT を返します。piper_plus_get_last_error() の文は
+ *          "piper-plus: scales: <code> (<name>=<value>, expected <range>)" で、
+ *          code は noise-scale-out-of-range / length-scale-out-of-range /
+ *          noise-w-out-of-range です。範囲外が複数あるときは noise_scale、length_scale、
+ *          noise_w の順で最初のものを返します。 */
 typedef struct PiperPlusSynthOptions {
     int32_t speaker_id;                 /* Speaker index (default: 0) */
     int32_t language_id;                /* Language index (-1 = auto-detect, default: -1) */
