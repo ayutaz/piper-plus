@@ -296,9 +296,13 @@ export class ChunkCrossfader {
 
 export class StreamingTTSPipeline {
   /**
+   * `synthesize` receives what `phonemize` returned for the same chunk, as
+   * is: phoneme ids, or an object that also carries their prosody rows
+   * (PiperPlus.synthesizeStreaming passes `{ phonemeIds, prosodyFeatures }`).
+   *
    * @param {Object} opts
-   * @param {function(string): Promise<number[]>} opts.phonemize
-   * @param {function(number[]): Promise<Float32Array>} opts.synthesize
+   * @param {function(string): Promise<*>} opts.phonemize
+   * @param {function(*): Promise<Float32Array>} opts.synthesize
    * @param {function(Float32Array): void} opts.onAudioChunk
    */
   constructor({ phonemize, synthesize, onAudioChunk }) {

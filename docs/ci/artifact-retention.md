@@ -40,12 +40,18 @@ action (`.github/actions/**/action.yml`) の YAML を辿り、省略した step 
 file・job・step の名前で報告します。upload step が 1 件も見つからない走査
 (パスの指定違いなど) も失敗にします。
 
-gate を入れた時点で省略していた step は、契約の
-`[[missing_retention_allowlist]]` に期限 (2027-01-31) 付きで載せています。
-step を直すときは `retention-days` にカテゴリの値を書き、同じ PR で該当する
-entry を消してください。entry だけが残ると gate が落ちます。期限を過ぎた
-entry も、`mode` に関係なく gate を落とします。新しい entry は足さないで、
-step に値を書いてください。
+gate を入れた時点で省略していた 40 件の step には、すべてカテゴリの値を書き、
+契約の `[[missing_retention_allowlist]]` は空になりました。新しい upload step
+には entry を足さず、`retention-days` を書いてください。値の選び方は次の
+とおりです。
+
+- PR や dev の push で作る test の結果・debug 用の証跡は `pr-debug` (7 日)。
+- 同じ run の後段 job が download する artifact は、前の節のとおり 7 日以上。
+- 定期的な検証の報告など、1 か月前と比べたいものは `regression-baseline` (30 日)。
+- release で配る物と、release の公開前後に検証した証跡は `release-publish`
+  (90 日)。`release-shared-lib.yml` の配布物は release の復旧スクリプト
+  (`scripts/check_shared_release_recovery.py`) が元の run から読むため、
+  短くすると復旧が失敗します。
 
 ## 期限切れで再実行が失敗したとき
 

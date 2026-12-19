@@ -339,6 +339,12 @@ codes = [
 # the OpenJTalk pipeline), runtimes pass a zero-filled tensor of the
 # correct shape. The model handles the zero-conditioning case gracefully
 # during training (see piper_train/preprocess.py).
+#
+# Whether to feed the input is read from the model graph alone, not from
+# config.json (`prosody_id_map` is not required). Every text entry point,
+# sentence streaming included, feeds the A1/A2/A3 rows the G2P gave each
+# phoneme id, as the Python runtime (`PiperVoice`) does; the warm-up run
+# feeds zeros.
 
 [prosody_features]
 dtype = "int64"

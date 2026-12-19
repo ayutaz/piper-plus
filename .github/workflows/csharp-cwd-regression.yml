@@ -79,3 +79,4 @@ jobs:
             baseline.log
             cwd-proof/
           if-no-files-found: error
+          retention-days: 7

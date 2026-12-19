@@ -196,6 +196,8 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: ${{ github.workspace }}/${{ matrix.artifact }}.${{ matrix.archive_ext }}
+          # Release recovery reads it from this run later: keep release-publish (#1051).
+          retention-days: 90
 
   # ---------------------------------------------------------------------
   # Issue #426 release smoke: confirm the released Windows piper-plus.exe feeds
@@ -551,6 +553,7 @@ jobs:
         with:
           name: piper-plus-slice-${{ matrix.slice }}
           path: slice-out
+          retention-days: 90
 
       # M1-compat tar.gz (device slice only, .framework bundled).
       # Continued in v1.13.0 migration period; v1.14.0 plans to drop it.
@@ -578,6 +581,8 @@ jobs:
         with:
           name: libpiper_plus-ios-arm64
           path: libpiper_plus-ios-arm64.tar.gz
+          # Release recovery reads it from this run later: keep release-publish (#1051).
+          retention-days: 90
 
   assemble-xcframework:
     name: Assemble piper_plus.xcframework
@@ -674,6 +679,8 @@ jobs:
         with:
           name: libpiper_plus-ios-xcframework
           path: libpiper_plus-ios.xcframework.zip
+          # Release recovery reads it from this run later: keep release-publish (#1051).
+          retention-days: 90
 
   # ---------------------------------------------------------------------
   # piper-plus-g2p Apple platforms build (Issue #387)
@@ -841,6 +848,7 @@ jobs:
         with:
           name: piper-plus-g2p-slice-${{ matrix.slice }}
           path: src/rust/g2p-slice-out/
+          retention-days: 90
 
   assemble-g2p-xcframework:
     name: Assemble piper_plus_g2p.xcframework
@@ -941,6 +949,8 @@ jobs:
         with:
           name: libpiper_plus_g2p-apple-xcframework
           path: libpiper_plus_g2p-apple.xcframework.zip
+          # Release recovery reads it from this run later: keep release-publish (#1051).
+          retention-days: 90
 
   build-android:
     name: Build Android ${{ matrix.abi }}
@@ -1101,6 +1111,8 @@ jobs:
         with:
           name: libpiper_plus-android-${{ matrix.abi }}
           path: libpiper_plus-android-${{ matrix.abi }}.tar.gz
+          # Release recovery reads it from this run later: keep release-publish (#1051).
+          retention-days: 90
 
   release:
     name: Create Release

@@ -335,3 +335,4 @@ jobs:
           name: release-sbom-${{ github.ref_name }}
           path: ./sbom-artifacts/**/*.json
           if-no-files-found: error
+          retention-days: 90

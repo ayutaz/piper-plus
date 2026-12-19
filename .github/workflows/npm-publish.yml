@@ -159,6 +159,7 @@ jobs:
             src/wasm/openjtalk-web/test-results
             src/wasm/openjtalk-web/playwright-report
           if-no-files-found: warn
+          retention-days: 90
 
       - name: Generate build provenance attestation
         uses: actions/attest-build-provenance@v3.2.0
@@ -193,3 +194,4 @@ jobs:
             src/wasm/openjtalk-web/test-results/real-cdn.xml
             src/wasm/openjtalk-web/playwright-report-real-cdn
           if-no-files-found: warn
+          retention-days: 90

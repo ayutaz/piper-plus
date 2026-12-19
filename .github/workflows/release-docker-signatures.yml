@@ -76,3 +76,4 @@ jobs:
           name: docker-signature-resolution
           path: docker-signature-resolution.json
           if-no-files-found: error
+          retention-days: 90

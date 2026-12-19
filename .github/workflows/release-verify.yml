@@ -139,6 +139,8 @@ jobs:
           name: shared-release-recovery-proof
           path: ${{ runner.temp }}/shared-recovery-proof.json
           if-no-files-found: error
+          # prepare_release_draft.py downloads it from this run: keep release-publish (#1051).
+          retention-days: 90
 
   prepare-draft:
     name: Verify and prepare draft on hosted runner
@@ -183,6 +185,7 @@ jobs:
           name: release-draft-verification-${{ inputs.prepare_draft }}
           path: ${{ runner.temp }}/release-verification/proof/
           if-no-files-found: error
+          retention-days: 90
 
   # Skip when the upstream publish workflow failed (no point verifying a
   # publish that didn't happen). Always run for schedule/workflow_dispatch.
