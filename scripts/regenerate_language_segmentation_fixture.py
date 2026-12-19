@@ -295,6 +295,13 @@ CASES: list[tuple[str, list[str], str, str, str]] = [
         "halfwidth katakana are neutral without ja",
     ),
     (
+        "halfwidth_only_without_ja_falls_back",
+        ["zh", "en"],
+        "en",
+        "ｶﾀ",
+        "only halfwidth katakana without ja: nothing detected, default_latin",
+    ),
+    (
         "halfwidth_hangul",
         CJK_KO,
         "en",

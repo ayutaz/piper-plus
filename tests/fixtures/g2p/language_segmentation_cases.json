@@ -1020,6 +1020,22 @@
       ]
     },
     {
+      "id": "halfwidth_only_without_ja_falls_back",
+      "note": "only halfwidth katakana without ja: nothing detected, default_latin",
+      "languages": [
+        "zh",
+        "en"
+      ],
+      "default_latin": "en",
+      "text": "ｶﾀ",
+      "expected": [
+        {
+          "language": "en",
+          "text": "ｶﾀ"
+        }
+      ]
+    },
+    {
       "id": "halfwidth_hangul",
       "note": "U+FFA1.. halfwidth Hangul is ja, not ko",
       "languages": [
