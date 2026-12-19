@@ -99,18 +99,18 @@ func ParseEnvInt(raw string) (int64, bool) {
 }
 
 // ClampInt64ToInt clamps n to [lo, hi] and returns it as an int, so a
-// 64-bit value never wraps when int is 32 bits wide. hi is a thread count,
-// so n is first capped at math.MaxInt32, the largest value an int holds on
-// every platform.
+// 64-bit value never wraps when int is 32 bits wide. hi is a thread count;
+// a value above math.MaxInt32, the largest an int holds on every platform,
+// is returned as math.MaxInt32 even if hi is larger.
 func ClampInt64ToInt(n int64, lo, hi int) int {
-	if n > math.MaxInt32 {
-		n = math.MaxInt32
-	}
 	if n < int64(lo) {
 		return lo
 	}
 	if n > int64(hi) {
 		return hi
+	}
+	if n > math.MaxInt32 {
+		return math.MaxInt32
 	}
 	return int(n)
 }
