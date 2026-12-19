@@ -6,6 +6,8 @@
 #include <sstream>
 #include <unordered_map>
 
+#include "inline_phoneme_assembly.hpp"
+
 namespace piper {
 
 // Multi-codepoint phoneme token -> PUA codepoint, for every language.
@@ -274,33 +276,30 @@ std::vector<Phoneme> parsePhonemeString(const std::string& phonemeStr,
 
 std::vector<Phoneme> parseRawPhonemeLine(const std::string& line, PhonemeTypeInt phonemeType,
                                          const PhonemeIdMap* idMap) {
-    std::vector<Phoneme> phonemes = parsePhonemeString(line, phonemeType, idMap);
-    if (phonemes.empty()) {
-        return phonemes;
-    }
+    // Exactly what "[[ line ]]" gives (rules.raw): the assembler with one
+    // phoneme segment and no text.
+    struct NoRow {};
+    TextOrPhonemes segment;
+    segment.isPhonemes = true;
+    segment.text = line;
+    const auto utterance = assembleInlineUtterance<NoRow>(
+        {segment}, phonemeType, idMap,
+        [](const std::string&) { return std::vector<G2PSentence<NoRow>>{}; });
+    return utterance.phonemes;
+}
 
-    if (phonemeType != PHONEME_TYPE_OPENJTALK) {
-        // multilingual: phonemes_to_ids writes BOS, PAD and EOS. A '^' that
-        // starts the line and a '$' that ends it are those, not phonemes to
-        // write a second time (PiperVoice.phonemes_to_ids).
-        if (!phonemes.empty() && phonemes.front() == U'^') {
-            phonemes.erase(phonemes.begin());
+bool isBlankRawPhonemeLine(const std::string& line) {
+    for (char32_t cp : decodeUtf8Codepoints(line)) {
+        // Unicode White_Space, as C# string.IsNullOrWhiteSpace and Python
+        // str.strip() read it.
+        const bool space = (cp >= 0x09 && cp <= 0x0D) || cp == 0x20 || cp == 0x85 || cp == 0xA0 ||
+                           cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 ||
+                           cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000;
+        if (!space) {
+            return false;
         }
-        if (!phonemes.empty() && phonemes.back() == U'$') {
-            phonemes.pop_back();
-        }
-        return phonemes;
     }
-
-    // openjtalk: phonemes_to_ids adds no BOS/EOS, the OpenJTalk phonemizer
-    // writes them. A line without them gets them here, as [[ ]] does in C#.
-    if (phonemes.front() != U'^') {
-        phonemes.insert(phonemes.begin(), U'^');
-    }
-    if (!isOpenJTalkEosSymbol(phonemes.back())) {
-        phonemes.push_back(U'$');
-    }
-    return phonemes;
+    return true;
 }
 
 std::vector<Phoneme> parseInlinePhonemeBlock(const std::string& phonemes,

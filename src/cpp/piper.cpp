@@ -1698,9 +1698,12 @@ void textToAudio(PiperConfig &config, Voice &voice, std::string text,
     const std::size_t lastPhraseIdx = lastNonEmptyPhrase(phrasePhonemes);
     std::size_t nextPhraseStart = 0;
     for (size_t phraseIdx = 0; phraseIdx < phrasePhonemes.size(); phraseIdx++) {
-      if (phrasePhonemes[phraseIdx]->size() <= 0) {
-        continue;
-      }
+        // An empty phrase is skipped, except when the whole sentence is empty: a
+        // [[ ]] utterance with no phoneme of the model is the frame alone
+        // (BOS, PAD, EOS), as PiperVoice synthesizes it (Issue #1015).
+        if (phrasePhonemes[phraseIdx]->empty() && !sentencePhonemes.empty()) {
+            continue;
+        }
       // Index of this phrase's first phoneme in the sentence (for prosody).
       const std::size_t phraseStart = nextPhraseStart;
       nextPhraseStart += phrasePhonemes[phraseIdx]->size();
@@ -1940,9 +1943,12 @@ void textToAudioFloat(PiperConfig &config, Voice &voice, std::string text,
     const std::size_t lastPhraseIdx = lastNonEmptyPhrase(phrasePhonemes);
     std::size_t nextPhraseStart = 0;
     for (size_t phraseIdx = 0; phraseIdx < phrasePhonemes.size(); phraseIdx++) {
-      if (phrasePhonemes[phraseIdx]->size() <= 0) {
-        continue;
-      }
+        // An empty phrase is skipped, except when the whole sentence is empty: a
+        // [[ ]] utterance with no phoneme of the model is the frame alone
+        // (BOS, PAD, EOS), as PiperVoice synthesizes it (Issue #1015).
+        if (phrasePhonemes[phraseIdx]->empty() && !sentencePhonemes.empty()) {
+            continue;
+        }
       // Index of this phrase's first phoneme in the sentence (for prosody).
       const std::size_t phraseStart = nextPhraseStart;
       nextPhraseStart += phrasePhonemes[phraseIdx]->size();
@@ -2247,7 +2253,9 @@ void phonemesToAudioFloat(PiperConfig& config, Voice& voice,
     const std::size_t lastPhraseIdx = lastNonEmptyPhrase(phrasePhonemes);
     std::size_t nextPhraseStart = 0;
     for (size_t phraseIdx = 0; phraseIdx < phrasePhonemes.size(); phraseIdx++) {
-        if (phrasePhonemes[phraseIdx]->size() == 0) {
+        // An empty phrase is skipped, except when the whole sentence is
+        // empty: the frame alone, as in textToAudio (Issue #1015).
+        if (phrasePhonemes[phraseIdx]->empty() && !sentencePhonemes.empty()) {
             continue;
         }
         // Index of this phrase's first phoneme in the sentence (for prosody).
@@ -2424,6 +2432,44 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
     bool useProsody =
         voice.session.hasProsodyInput && usesOpenJTalk(voice.phonemizeConfig.phonemeType);
 
+    // Multilingual: the languages the text is segmented into and the language
+    // that reads Latin-script text.
+    std::vector<std::string> multiLangs;
+    std::string defaultLatin = "en";
+    if (voice.phonemizeConfig.phonemeType == MultilingualPhonemes) {
+        if (voice.modelConfig.languageIdMap) {
+            for (const auto& [code, id] : *voice.modelConfig.languageIdMap) {
+                multiLangs.push_back(code);
+            }
+        } else {
+            multiLangs = {"ja", "en"};  // Default bilingual
+        }
+
+        // Determine default Latin language.
+        // If the user set --language, reverse-lookup the code and prefer it
+        // when it is a Latin-script language.
+        static const std::set<std::string> latinLangs = {"en", "es", "fr", "pt", "sv"};
+        bool defaultLatinSet = false;
+        if (voice.synthesisConfig.languageId && voice.modelConfig.languageIdMap) {
+            for (const auto& [code, id] : *voice.modelConfig.languageIdMap) {
+                if (id == *voice.synthesisConfig.languageId && latinLangs.count(code)) {
+                    defaultLatin = code;
+                    defaultLatinSet = true;
+                    break;
+                }
+            }
+        }
+        // Fallback: pick the first available Latin language by priority
+        if (!defaultLatinSet) {
+            for (const auto& lang : {"en", "es", "fr", "pt", "sv"}) {
+                if (std::find(multiLangs.begin(), multiLangs.end(), lang) != multiLangs.end()) {
+                    defaultLatin = lang;
+                    break;
+                }
+            }
+        }
+    }
+
     // One run of plain text: its sentences, their prosody (useProsody) and the
     // EOS of the multilingual sentence (openjtalk keeps its own in the
     // phonemes).
@@ -2452,40 +2498,6 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
             // with the appropriate engine, strip BOS/EOS from JA segments.
             // phonemes_to_ids adds one BOS and one EOS for the whole
             // sentence (phonemeIdConfigFor, Issue #1067).
-            std::vector<std::string> multiLangs;
-            if (voice.modelConfig.languageIdMap) {
-                for (const auto& [code, id] : *voice.modelConfig.languageIdMap) {
-                    multiLangs.push_back(code);
-                }
-            } else {
-                multiLangs = {"ja", "en"};  // Default bilingual
-            }
-
-            // Determine default Latin language.
-            // If the user set --language, reverse-lookup the code and prefer it
-            // when it is a Latin-script language.
-            std::string defaultLatin = "en";
-            static const std::set<std::string> latinLangs = {"en", "es", "fr", "pt", "sv"};
-            bool defaultLatinSet = false;
-            if (voice.synthesisConfig.languageId && voice.modelConfig.languageIdMap) {
-                for (const auto& [code, id] : *voice.modelConfig.languageIdMap) {
-                    if (id == *voice.synthesisConfig.languageId && latinLangs.count(code)) {
-                        defaultLatin = code;
-                        defaultLatinSet = true;
-                        break;
-                    }
-                }
-            }
-            // Fallback: pick the first available Latin language by priority
-            if (!defaultLatinSet) {
-                for (const auto& lang : {"en", "es", "fr", "pt", "sv"}) {
-                    if (std::find(multiLangs.begin(), multiLangs.end(), lang) != multiLangs.end()) {
-                        defaultLatin = lang;
-                        break;
-                    }
-                }
-            }
-
             UnicodeLanguageDetector detector(multiLangs, defaultLatin);
             auto langSegments = detector.segmentText(segmentText);
 
@@ -2674,17 +2686,6 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
                 }
             }
 
-            // Detect dominant language and store in result (no side effect on voice).
-            if (!langSegments.empty()) {
-                auto dominantLang = detectDominantLanguage(segmentText, detector);
-                if (voice.modelConfig.languageIdMap &&
-                    voice.modelConfig.languageIdMap->count(dominantLang) > 0) {
-                    result.detectedLanguageId = voice.modelConfig.languageIdMap->at(dominantLang);
-                    spdlog::debug("Multilingual: auto-detected dominant language '{}' (lid={})",
-                                  dominantLang, result.detectedLanguageId.value());
-                }
-            }
-
             // preprocess looks up the raw marker: `?!`, `?.` and `?~` are
             // not keys of the id map there, so only `?` replaces `$`.
             segmentEos = lastEos == U'?' ? U'?' : U'$';
@@ -2729,17 +2730,23 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
                            [](const TextOrPhonemes& s) { return s.isPhonemes; });
     };
 
-    if (!hasBlock(textSegments)) {
+    const bool multilingual = voice.phonemizeConfig.phonemeType == MultilingualPhonemes;
+    if (!multilingual && !hasBlock(textSegments)) {
+        // openjtalk text: the OpenJTalk phonemizer returns one sentence per
+        // sentence of the text.
         for (const auto& segment : textSegments) {
             addPlainText(segment.text);
         }
     } else {
-        // [[ phonemes ]] (Issue #1015): split at sentence ends as the Python
-        // runtime does (piper_plus.text_splitter; a block is never cut,
-        // Issue #1016), and join each sentence with a block into one
-        // utterance framed once in the model's layout
-        // (inline_phoneme_assembly.hpp). The chunk size is the text's length
-        // so only a sentence end splits, not a long run of commas.
+        // Split at sentence ends as the Python runtime does
+        // (PiperVoice.phonemize -> piper_plus.text_splitter; a [[ ]] block is
+        // never cut, Issue #1016): each sentence is one utterance, with the
+        // sentence silence after it. Multilingual text used to be one
+        // utterance however many sentences it had. A sentence with a
+        // [[ phonemes ]] block (Issue #1015) is joined into one utterance
+        // framed once in the model's layout (inline_phoneme_assembly.hpp).
+        // The chunk size is the text's length so only a sentence end splits,
+        // not a long run of commas.
         const auto& idMap = voice.phonemizeConfig.phonemeIdMap;
         const auto phonemeType = static_cast<PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
         const auto sentences =
@@ -2776,6 +2783,27 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
             result.eos.push_back(utterance.eos);
             if (useProsody) {
                 result.prosody.push_back(std::move(utterance.rows));
+            }
+        }
+    }
+
+    // Multilingual: the dominant language of the whole text's plain text (no
+    // side effect on voice); textToAudio uses it when no language was given.
+    if (multilingual) {
+        std::string plainText;
+        for (const auto& segment : textSegments) {
+            if (!segment.isPhonemes) {
+                plainText += segment.text;
+            }
+        }
+        UnicodeLanguageDetector detector(multiLangs, defaultLatin);
+        if (!detector.segmentText(plainText).empty()) {
+            const auto dominantLang = detectDominantLanguage(plainText, detector);
+            if (voice.modelConfig.languageIdMap &&
+                voice.modelConfig.languageIdMap->count(dominantLang) > 0) {
+                result.detectedLanguageId = voice.modelConfig.languageIdMap->at(dominantLang);
+                spdlog::debug("Multilingual: auto-detected dominant language '{}' (lid={})",
+                              dominantLang, result.detectedLanguageId.value());
             }
         }
     }

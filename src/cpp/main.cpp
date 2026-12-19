@@ -789,6 +789,15 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
   // (docs/spec/input-sanitize-contract.toml).
   line = piper::stripControlChars(line);
 
+  // A blank --raw-phonemes line is no utterance (rules.raw of
+  // tests/fixtures/phoneme_input/inline_cases.json): no audio and no file, as
+  // the C# and Python CLIs skip a blank input line. --output_file joins all of
+  // stdin first and is checked below, after the join.
+  if (runConfig.rawPhonemes && !jsonInput && outputType != OUTPUT_FILE &&
+      piper::isBlankRawPhonemeLine(line)) {
+      return;
+  }
+
   // Apply custom dictionary
   if (customDict && !line.empty()) {
     line = customDict->applyToText(line);
@@ -885,6 +894,11 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
       }
 
       line = text.str();
+    }
+
+    if (runConfig.rawPhonemes && !jsonInput && piper::isBlankRawPhonemeLine(line)) {
+        spdlog::warn("No phonemes on stdin; nothing written to {}", outputPath.string());
+        return;
     }
 
     // Output audio to WAV file

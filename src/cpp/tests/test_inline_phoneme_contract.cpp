@@ -24,9 +24,12 @@
  *     then phonemes_to_ids() with that layout's IDs config, give the case's
  *     IDs (Issue #1015).
  *
- * The fixture's raw rule leaves out a '^' or '$' written in a multilingual
- * line; MultilingualUserBosEos pins the Python runtime's IDs for them
- * (PiperVoice.phonemes_to_ids drops one leading '^' and one trailing '$').
+ *   * raw_blank_lines / raw_non_blank_lines: isBlankRawPhonemeLine(), with
+ *     which main.cpp skips a blank --raw-phonemes line.
+ *
+ * MultilingualUserBosEos adds the same kind of input with text around the
+ * block: the Python runtime's IDs (PiperVoice.phonemes_to_ids drops one
+ * leading '^' and one trailing '$').
  */
 
 #include <gtest/gtest.h>
@@ -356,5 +359,18 @@ TEST(InlinePhonemeContract, OpenJTalkUserBosEos) {
     for (const auto& c : cases_) {
         const auto utterance = assemble("openjtalk", c.input, ja);
         EXPECT_EQ(layoutIds(utterance.phonemes, ja, false), c.ids) << c.input;
+    }
+}
+
+// rules.raw: an empty or white-space-only --raw-phonemes line is no utterance
+// (main.cpp skips it); a line with any other character is one.
+TEST(InlinePhonemeContract, RawBlankLines) {
+    ASSERT_FALSE(cases()["raw_blank_lines"].empty());
+    for (const auto& c : cases()["raw_blank_lines"]) {
+        EXPECT_TRUE(piper::isBlankRawPhonemeLine(c["line"].get<std::string>())) << c["name"];
+    }
+    ASSERT_FALSE(cases()["raw_non_blank_lines"].empty());
+    for (const auto& c : cases()["raw_non_blank_lines"]) {
+        EXPECT_FALSE(piper::isBlankRawPhonemeLine(c["line"].get<std::string>())) << c["name"];
     }
 }

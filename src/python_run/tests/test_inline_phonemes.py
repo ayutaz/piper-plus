@@ -164,6 +164,28 @@ def test_raw_case_is_brackets_alone(case):
     assert voice.phonemes_to_ids(sentences[0]) == case["ids"]
 
 
+@pytest.mark.parametrize(
+    "case",
+    FIXTURE["raw_blank_lines"],
+    ids=[c["name"] for c in FIXTURE["raw_blank_lines"]],
+)
+def test_raw_blank_line_is_skipped_like_a_blank_cli_line(case):
+    """``rules.raw``: a blank line is no utterance. The Python CLI reads each
+    stdin line with ``line.strip()`` and skips it when nothing is left, and
+    ``PiperVoice.phonemize`` gives no sentence for it."""
+    assert case["line"].strip() == ""
+    assert _voice("multilingual").phonemize(case["line"]) == []
+
+
+@pytest.mark.parametrize(
+    "case",
+    FIXTURE["raw_non_blank_lines"],
+    ids=[c["name"] for c in FIXTURE["raw_non_blank_lines"]],
+)
+def test_raw_non_blank_line_is_an_utterance(case):
+    assert case["line"].strip() != ""
+
+
 # These inputs hold a sentence end outside [[ ]] before more text, so
 # phonemize() reads them as two sentences (see the test after the next).
 SPLIT_BY_THE_SPLITTER = {

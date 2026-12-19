@@ -262,11 +262,10 @@ protected:
 
     // ---- Shared exact-offset checks ---------------------------------------
 
-    // The offset rule across SENTENCE units. Inline `[[ ]]` notation is the
-    // only way to force three synthesize() units out of one call: plain
-    // multi-sentence text is flattened into a single unit by the multilingual
-    // phonemizer, while text with a `[[ ]]` block is split at its sentence
-    // ends, as the Python runtime splits it (#1015). The units land in the
+    // The offset rule across SENTENCE units. Multilingual text is split at
+    // its sentence ends, as the Python runtime splits it (#1015), and a
+    // sentence with a `[[ ]]` block is one unit with the text after it, so
+    // this input is three synthesize() units. The units land in the
     // per-sentence loop, so the gap between them is the inter-sentence
     // silence -- which is what pins the `emittedSamples +=
     // sentenceSilenceSamples` step. Deleting that step shifts every unit

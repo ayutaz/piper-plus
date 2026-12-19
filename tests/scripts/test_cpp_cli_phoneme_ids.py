@@ -460,3 +460,52 @@ def test_cli_raw_phonemes_ids_match_python_runtime(tmp_path, layout, line, expec
     ids = json.dumps({"phoneme_ids": [_id(s) for s in expected]})
     want = _wav_frames([*base, "--json-input"], ids + "\n", tmp_path / "ids.wav")
     assert raw == want
+
+
+@pytest.mark.parametrize(
+    ("layout", "text", "expected"),
+    [
+        # A block with no phoneme of the model is the frame alone, which
+        # PiperVoice synthesizes; the multilingual layout used to skip it.
+        ("multilingual", "[[ ]]", ["^", "_", "$"]),
+        ("multilingual", "[[ Q ]]", ["^", "_", "$"]),
+        ("openjtalk", "[[ ]]", ["^", "$"]),
+    ],
+)
+def test_cli_inline_block_without_phonemes_is_the_frame(tmp_path, layout, text, expected):
+    config = _config_with_phoneme_type(tmp_path, layout)
+    assert _text_ids(config, text, tmp_path) == [[_id(s) for s in expected]]
+
+
+def test_cli_multilingual_text_is_one_inference_per_sentence(tmp_path):
+    """PiperVoice splits text at sentence ends and synthesizes each sentence
+    on its own; the C++ multilingual path used to make "Hello. World." one
+    inference."""
+    phrases = _text_ids(CONFIG, "Hello. World.", tmp_path)
+    assert len(phrases) == 2
+    for ids in phrases:
+        assert ids[0] == _id("^")
+        assert ids[-1] == _id("$")
+
+
+def test_cli_raw_phonemes_skips_blank_lines(tmp_path):
+    """``rules.raw``: a blank line is no utterance, no file is written for it
+    (the C# and Python CLIs skip a blank line too)."""
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    proc = _run_cli(
+        [
+            "--model",
+            str(MODEL),
+            "--config",
+            str(CONFIG),
+            "--raw-phonemes",
+            "--output_dir",
+            str(out_dir),
+            *DETERMINISTIC,
+        ],
+        stdin_text="   \n\no i\n\t\nQ\n",
+    )
+    assert proc.returncode == 0, proc.stderr
+    # "o i" and "Q" (no known token: the frame alone, still an utterance).
+    assert len(list(out_dir.glob("*.wav"))) == 2
