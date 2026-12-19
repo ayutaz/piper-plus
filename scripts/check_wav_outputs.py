@@ -27,6 +27,12 @@ def main() -> int:
             f"{MIN_AUDIBLE_FRACTION:.0%} of its frames at |s| >= {AUDIBLE_LEVEL}."
         )
     )
+    parser.add_argument(
+        "--min-seconds",
+        type=float,
+        default=0.0,
+        help="also fail a WAV shorter than this (default: no minimum)",
+    )
     parser.add_argument("wavs", nargs="+", type=Path)
     args = parser.parse_args()
     failed = False
@@ -35,6 +41,14 @@ def main() -> int:
             result = check_wav(path)
         except (OSError, EOFError, ValueError, wave.Error) as exc:
             print(f"Invalid WAV {path}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            failed = True
+            continue
+        if result["duration_seconds"] < args.min_seconds:
+            print(
+                f"Invalid WAV {path}: {result['duration_seconds']:.2f} s is "
+                f"shorter than --min-seconds {args.min_seconds:g}",
+                file=sys.stderr,
+            )
             failed = True
             continue
         print(

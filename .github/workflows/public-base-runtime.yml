@@ -7,6 +7,7 @@ on:
       - '.github/workflows/public-base-runtime.yml'
       - 'scripts/fetch_nltk_data.py'
       - 'scripts/public_base_runtime.py'
+      - 'scripts/check_arm64_runtime.py'
       - 'scripts/install_onnxruntime_nuget.sh'
       - 'src/wasm/openjtalk-web/scripts/public-base-runtime.mjs'
       - 'tests/scripts/test_public_base_runtime.py'
@@ -31,6 +32,7 @@ on:
       - '.github/workflows/public-base-runtime.yml'
       - 'scripts/fetch_nltk_data.py'
       - 'scripts/public_base_runtime.py'
+      - 'scripts/check_arm64_runtime.py'
       - 'scripts/install_onnxruntime_nuget.sh'
       - 'src/wasm/openjtalk-web/scripts/public-base-runtime.mjs'
       - 'tests/scripts/test_public_base_runtime.py'
@@ -85,6 +87,7 @@ jobs:
               - &shared
                 - '.github/workflows/public-base-runtime.yml'
                 - 'scripts/public_base_runtime.py'
+                - 'scripts/check_arm64_runtime.py'
                 - 'scripts/install_onnxruntime_nuget.sh'
                 - 'tests/scripts/test_public_base_runtime.py'
                 - 'tests/scripts/test_finetune_notebook_download.py'

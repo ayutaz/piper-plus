@@ -229,3 +229,19 @@ def test_checker_help_states_the_audible_threshold():
     assert "nonzero sample" not in text
     assert f"|s| >= {runtime.AUDIBLE_LEVEL}" in text
     assert f"{runtime.MIN_AUDIBLE_FRACTION:.0%}" in text
+
+
+def test_checker_min_seconds_rejects_short_audio(tmp_path):
+    """--min-seconds keeps the ARMv7 smoke test's "longer than 1 s" check."""
+    short = tmp_path / "short.wav"
+    write_wav(short, [0, 1200, -1200, 300] * 2000)  # 8000 frames, 0.36 s
+    assert run_checker(short).returncode == 0
+    result = subprocess.run(
+        [sys.executable, str(WAV_CHECKER), "--min-seconds", "1", str(short)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "short.wav" in result.stderr
+    assert "1" in result.stderr
