@@ -206,12 +206,17 @@ default_noise_w = 0.5
 # <prosody rate> multiplies length_scale (so 5.0 at x-slow runs at 7.5),
 # and short-text Strategy B lowers the noise scales.
 #
-# Message: "piper-plus: scales: <code> (<name>=<value>, expected <range>)".
+# Message: see [scales.error_codes] message_format.
 #
 # Exception: the C API keeps its zero-init rule
-# (PiperPlusSynthOptions.length_scale == 0 means "use 1.0"), so a
-# memset-zero options struct still synthesizes. Every other out-of-range
-# value is rejected there too.
+# (PiperPlusSynthOptions.length_scale == 0 means "use 1.0",
+# c_api_zero_init_length_scale below), so a memset-zero options struct
+# still synthesizes. The replacement happens first and the range check runs
+# on the result, so the C API never reports length_scale=0; every other
+# out-of-range value (negative, above 5, NaN, infinities) is rejected there
+# too, with PIPER_PLUS_ERR_TEXT and the message below in
+# piper_plus_get_last_error(). The C++ CLI has no zero-init rule and
+# rejects --length-scale 0.
 noise_scale_range  = { min_inclusive = 0.0, max_inclusive = 5.0 }
 length_scale_range = { min_exclusive = 0.0, max_inclusive = 5.0 }
 noise_w_range      = { min_inclusive = 0.0, max_inclusive = 5.0 }
@@ -242,6 +247,12 @@ codes = [
     "wrong-dtype",
     "wrong-shape",
 ]
+# Range errors (the three *-out-of-range codes). <name> is the snake_case
+# scale name, <value> the rejected value as the runtime prints a float, and
+# <range> the accepted range in interval notation. When several scales are
+# out of range, the first in `order` is reported.
+message_format = "piper-plus: scales: <code> (<name>=<value>, expected <range>)"
+message_example = "piper-plus: scales: length-scale-out-of-range (length_scale=5.01, expected (0, 5])"
 
 # ===========================================================================
 # speaker_id (sid) — multi-speaker models only
@@ -490,7 +501,7 @@ fallback_language_for_latin = "en"  # configurable via MultilingualPhonemizer
 #   "piper-plus: <subsystem>: <code> <details>"
 # Examples:
 #   "piper-plus: input text: exceeds-max-bytes (1234567 > 1048576)"
-#   "piper-plus: scales: noise-scale-out-of-range (got -0.5, must be > 0)"
+#   "piper-plus: scales: noise-scale-out-of-range (noise_scale=-0.5, expected [0, 5])"
 #   "piper-plus: speaker_id: out-of-range (got 999, max 570 for 571-speaker model)"
 #
 # The code portion is enumerated above per-section and MUST be stable
@@ -511,7 +522,7 @@ log_grep_pattern = "^piper-plus: "
 #                       Python  Rust  Go  C#  C++  WASM  Swift
 # text size cap         ✓       -     -   -   -    -     -
 # phoneme_ids range     -       -     -   -   -    -     -
-# scales range          -       -     -   -   -    -     -
+# scales range          ✓       ✓     ✓   ✓   ✓    ✓     ✓    (C++ CLI + C API; Swift through the C API)
 # speaker_id range      ✓       -     -   -   -    -     -    (HTTP server warns)
 # language_id range     ✓       -     -   -   -    -     -    (HTTP server falls back)
 # emb_dim verify        ✓       -     -   -   -    -     -    (Python infer-time)
