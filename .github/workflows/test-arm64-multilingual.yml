@@ -141,3 +141,4 @@ jobs:
           path: |
             arm64-multilingual/*.wav
           if-no-files-found: warn
+          retention-days: 7

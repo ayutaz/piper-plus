@@ -667,19 +667,23 @@ export class WebGPUSessionManager {
 // StreamingTTSPipeline
 // ---------------------------------------------------------------------------
 
-/** Constructor options for StreamingTTSPipeline. */
-export interface StreamingTTSPipelineOptions {
-  /** Function that converts a text chunk to phoneme IDs. */
-  phonemize: (text: string) => Promise<number[]>;
-  /** Function that converts phoneme IDs to audio samples. */
-  synthesize: (phonemeIds: number[]) => Promise<Float32Array>;
+/**
+ * Constructor options for StreamingTTSPipeline. `synthesize` receives what
+ * `phonemize` returned for the same chunk, as is (`T`, phoneme IDs by
+ * default; `PiperPlus.synthesizeStreaming` uses `{ phonemeIds, prosodyFeatures }`).
+ */
+export interface StreamingTTSPipelineOptions<T = number[]> {
+  /** Function that converts a text chunk to phoneme IDs (or an object carrying them). */
+  phonemize: (text: string) => Promise<T>;
+  /** Function that converts the result of `phonemize` to audio samples. */
+  synthesize: (phonemes: T) => Promise<Float32Array>;
   /** Callback invoked with each generated audio chunk. */
   onAudioChunk: (chunk: Float32Array) => void;
 }
 
 /** Streaming TTS pipeline that splits text into sentences and pipelines phonemization with synthesis. */
-export class StreamingTTSPipeline {
-  constructor(options: StreamingTTSPipelineOptions);
+export class StreamingTTSPipeline<T = number[]> {
+  constructor(options: StreamingTTSPipelineOptions<T>);
 
   /** Split text, then pipeline: phonemize chunk N+1 while synthesizing chunk N. */
   synthesizeAndPlay(text: string, lang: Language | string): Promise<void>;

@@ -159,8 +159,8 @@
     },
     {
       "file": "docs/ci/artifact-retention.md",
-      "line_start": 54,
-      "line_end": 56,
+      "line_start": 60,
+      "line_end": 62,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
