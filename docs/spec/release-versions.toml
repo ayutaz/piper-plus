@@ -37,6 +37,8 @@
 #     piper-plus-g2p (Rust)            src/rust/Cargo.toml (workspace.package.version)
 #   PiperPlus.Core / PiperPlus.Cli     src/csharp/PiperPlus.Core/PiperPlus.Core.csproj
 #                                      src/csharp/PiperPlus.Cli/PiperPlus.Cli.csproj
+#   C# download User-Agent             src/csharp/PiperPlus.Core/Config/HttpUserAgent.cs
+#                                      (version it resolves to; see [dotnet.user_agent])
 #   piper-plus (npm)                   src/wasm/openjtalk-web/package.json
 #   @piper-plus/g2p (npm)              src/wasm/g2p/package.json
 #   PiperPlus (Swift)                  Package.swift  (let version)
@@ -112,6 +114,15 @@ expected_prefix = "0.6."
 
 [dotnet.cli]
 manifest = "src/csharp/PiperPlus.Cli/PiperPlus.Cli.csproj"
+expected_prefix = "0.6."
+
+# ModelManager and DictionaryManager send `User-Agent: PiperPlus/<version>`
+# (HttpUserAgent.Value). The gate reads the version that source resolves to:
+# a literal `"PiperPlus/<v>"`, else the assembly version of PiperPlus.Core
+# (<AssemblyVersion>, falling back to <Version>). It sent a fixed
+# `PiperPlus/1.0` until #1083.
+[dotnet.user_agent]
+manifest = "src/csharp/PiperPlus.Core/Config/HttpUserAgent.cs"
 expected_prefix = "0.6."
 
 # ---------------------------------------------------------------------------

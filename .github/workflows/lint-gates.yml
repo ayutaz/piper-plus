@@ -967,6 +967,29 @@ jobs:
               data = json.loads(read_text(rel))
               return str(data["version"])
 
+          def extract_csharp_user_agent(rel: str) -> str:
+              # The version the C# User-Agent sends (#1083): a literal
+              # "PiperPlus/<v>", else the assembly version of the project
+              # that compiles the source (<AssemblyVersion>, then <Version>).
+              text = read_text(rel)
+              m = re.search(r'"PiperPlus/(\d[^"{}]*)"', text)
+              if m:
+                  return m.group(1)
+              if not re.search(r"PiperPlus/\{typeof\(\w+\)\.Assembly\.GetName\(\)\.Version", text):
+                  raise ValueError(f"no `PiperPlus/<version>` User-Agent in {rel}")
+              for parent in (ROOT / rel).parents:
+                  projects = sorted(parent.glob("*.csproj"))
+                  if projects:
+                      csproj = projects[0].read_text(encoding="utf-8")
+                      for tag in ("AssemblyVersion", "Version"):
+                          v = re.search(rf"<{tag}>([^<]+)</{tag}>", csproj)
+                          if v:
+                              return v.group(1).strip()
+                      raise ValueError(f"<Version> not found in {projects[0].name}")
+                  if parent == ROOT:
+                      break
+              raise ValueError(f"no .csproj above {rel}")
+
           def extract_swift_let(rel: str, field: str) -> str:
               text = read_text(rel)
               # Match: `let version = "1.13.0"` (allows leading whitespace).
@@ -1051,6 +1074,8 @@ jobs:
                           actual = extract_pyproject_static(manifest)
                       elif manifest.endswith(".csproj"):
                           actual = extract_csproj(manifest)
+                      elif manifest.endswith(".cs"):
+                          actual = extract_csharp_user_agent(manifest)
                       elif manifest.endswith("Cargo.toml"):
                           actual = extract_cargo_workspace(manifest)
                       elif manifest.endswith("package.json"):

@@ -56,6 +56,37 @@ def extract_csproj(rel: str) -> str:
     return m.group(1).strip()
 
 
+UA_LITERAL_RE = re.compile(r'"PiperPlus/(\d[^"{}]*)"')
+UA_ASSEMBLY_RE = re.compile(r"PiperPlus/\{typeof\(\w+\)\.Assembly\.GetName\(\)\.Version")
+
+
+def extract_csharp_user_agent(rel: str) -> str:
+    """Version the C# User-Agent sends (#1083).
+
+    A literal ``"PiperPlus/<v>"`` in the source, else the assembly version
+    of the project that compiles it: ``<AssemblyVersion>``, falling back to
+    ``<Version>`` (what ``Assembly.GetName().Version`` returns).
+    """
+    text = read_text(rel)
+    m = UA_LITERAL_RE.search(text)
+    if m:
+        return m.group(1)
+    if not UA_ASSEMBLY_RE.search(text):
+        raise ValueError(f"no `PiperPlus/<version>` User-Agent in {rel}")
+    for parent in (REPO_ROOT / rel).parents:
+        projects = sorted(parent.glob("*.csproj"))
+        if projects:
+            csproj = projects[0].read_text(encoding="utf-8")
+            for tag in ("AssemblyVersion", "Version"):
+                v = re.search(rf"<{tag}>([^<]+)</{tag}>", csproj)
+                if v:
+                    return v.group(1).strip()
+            raise ValueError(f"<Version> not found in {projects[0].name}")
+        if parent == REPO_ROOT:
+            break
+    raise ValueError(f"no .csproj above {rel}")
+
+
 def extract_cargo_workspace(rel: str) -> str:
     text = read_text(rel)
     for line in text.splitlines():
@@ -108,6 +139,8 @@ def extract(manifest: str, field: str | None) -> str:
         return extract_pyproject_static(manifest)
     if manifest.endswith(".csproj"):
         return extract_csproj(manifest)
+    if manifest.endswith(".cs"):
+        return extract_csharp_user_agent(manifest)
     if manifest.endswith("Cargo.toml"):
         return extract_cargo_workspace(manifest)
     if manifest.endswith("package.json"):
