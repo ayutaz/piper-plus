@@ -9,6 +9,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import {
   isSsml,
   parseSsml,
@@ -344,4 +346,152 @@ test('merge: empty text + zero break is dropped', () => {
     segs.map((s) => s.text),
     ['only', 'text'],
   );
+});
+
+// ===========================================================================
+// Cross-runtime fixture: tests/fixtures/ssml/contract.json
+// ===========================================================================
+//
+// The fixture is regenerated from the Python canonical parser
+// (scripts/regenerate_ssml_fixture.py). Its constants must match this
+// parser, and every entry of `cases` must parse to the same segments.
+// `divergent_cases` are inputs on which runtimes disagree (#1080); they are
+// deliberately not asserted here.
+
+const SSML_FIXTURE_PATH = fileURLToPath(
+  new URL('../../../../tests/fixtures/ssml/contract.json', import.meta.url),
+);
+const ssmlFixture = JSON.parse(readFileSync(SSML_FIXTURE_PATH, 'utf-8'));
+const RATE_TOLERANCE = 1e-5;
+
+test('fixture: break_strength.map matches BREAK_STRENGTH_MS and parsed breaks', () => {
+  const map = ssmlFixture.break_strength.map;
+  assert.deepEqual(
+    Object.keys(BREAK_STRENGTH_MS).sort(),
+    Object.keys(map).sort(),
+    'break strength names differ from the fixture',
+  );
+  for (const [name, expectedMs] of Object.entries(map)) {
+    assert.equal(BREAK_STRENGTH_MS[name], expectedMs, `BREAK_STRENGTH_MS.${name}`);
+    // Parsed result, also with an upper-case name (break_strength.case_insensitive).
+    for (const spelled of [name, name.toUpperCase()]) {
+      const segs = parseSsml(`<speak>a<break strength="${spelled}"/>b</speak>`);
+      const breakMs = segs.reduce((sum, s) => sum + s.breakMs, 0);
+      assert.equal(breakMs, expectedMs, `<break strength="${spelled}"/>`);
+    }
+  }
+  assert.equal(ssmlFixture.break_strength.case_insensitive, true);
+});
+
+test('fixture: break_strength default_ms / unknown_strength_fallback_ms', () => {
+  const { default_ms, unknown_strength_fallback_ms, default_strength } =
+    ssmlFixture.break_strength;
+  assert.equal(BREAK_STRENGTH_MS[default_strength], default_ms);
+  const noAttr = parseSsml('<speak><break/></speak>');
+  assert.deepEqual(
+    noAttr.map((s) => s.breakMs),
+    [default_ms],
+    '<break/> without attributes',
+  );
+  const unknown = parseSsml('<speak><break strength="no-such-strength"/></speak>');
+  assert.deepEqual(
+    unknown.map((s) => s.breakMs),
+    [unknown_strength_fallback_ms],
+    'unknown <break strength>',
+  );
+});
+
+test('fixture: prosody_rate.named_map matches RATE_NAMES and parsed rates', () => {
+  const pr = ssmlFixture.prosody_rate;
+  assert.deepEqual(
+    Object.keys(RATE_NAMES).sort(),
+    Object.keys(pr.named_map).sort(),
+    'named rates differ from the fixture',
+  );
+  for (const [name, expectedRate] of Object.entries(pr.named_map)) {
+    assert.ok(
+      Math.abs(RATE_NAMES[name] - expectedRate) <= RATE_TOLERANCE,
+      `RATE_NAMES.${name}: ${RATE_NAMES[name]} vs ${expectedRate}`,
+    );
+    for (const spelled of [name, name.toUpperCase()]) {
+      const segs = parseSsml(`<speak><prosody rate="${spelled}">x</prosody></speak>`);
+      assert.equal(segs.length, 1, `<prosody rate="${spelled}">`);
+      assert.ok(
+        Math.abs(segs[0].rate - expectedRate) <= RATE_TOLERANCE,
+        `<prosody rate="${spelled}">: ${segs[0].rate} vs ${expectedRate}`,
+      );
+    }
+  }
+  assert.equal(pr.case_insensitive_named, true);
+  assert.equal(parseRate('not-a-rate'), pr.parsing.fallback_rate);
+  assert.equal(parseRate('0%'), pr.parsing.fallback_rate);
+  assert.equal(parseRate('0'), pr.parsing.fallback_rate);
+  assert.equal(parseSsml('<speak>x</speak>')[0].rate, pr.default_rate);
+});
+
+test('fixture: break_time unit suffixes and unparseable fallback', () => {
+  const bt = ssmlFixture.break_time;
+  assert.equal(parseBreakTime(`250${bt.ms_suffix}`), 250);
+  assert.equal(parseBreakTime(`2${bt.seconds_suffix}`), 2000);
+  assert.equal(parseBreakTime(`250${bt.ms_suffix.toUpperCase()}`), 250);
+  assert.equal(parseBreakTime(`2${bt.seconds_suffix.toUpperCase()}`), 2000);
+  assert.equal(bt.bare_number_assumes, 'ms');
+  assert.equal(parseBreakTime('300'), 300);
+  assert.equal(parseBreakTime('garbage'), bt.unparseable_fallback_ms);
+});
+
+test('fixture: detection follows the fixture regex', () => {
+  const det = ssmlFixture.detection;
+  const re = new RegExp(det.regex, det.flags === 'DOTALL' ? 's' : '');
+  const inputs = [
+    '<speak>Hi</speak>',
+    '  \n\t<speak>Hi</speak>',
+    '<speak version="1.0">Hi</speak>',
+    '<speak\n>Hi</speak>',
+    '<SPEAK>Hi</SPEAK>',
+    '<speakers>Hi</speakers>',
+    '<speak/>',
+    'x <speak>Hi</speak>',
+    'plain text',
+    '',
+  ];
+  for (const input of inputs) {
+    assert.equal(isSsml(input), re.test(input), `isSsml(${JSON.stringify(input)})`);
+  }
+  assert.equal(det.case_sensitive, true);
+});
+
+test('fixture: segment_defaults match a plain-text segment', () => {
+  const d = ssmlFixture.segment_defaults;
+  const [seg] = parseSsml('<speak></speak>');
+  assert.deepEqual(seg, { text: d.text, breakMs: d.break_ms, rate: d.rate });
+});
+
+test('fixture: every entry of "cases" parses to the expected segments', () => {
+  const cases = ssmlFixture.cases;
+  assert.ok(Array.isArray(cases), 'fixture "cases" must be an array');
+  assert.ok(cases.length >= 20, `fixture "cases" has only ${cases.length} entries (need >= 20)`);
+  const failures = [];
+  for (const c of cases) {
+    const actual = parseSsml(c.ssml).map((s) => ({
+      text: s.text,
+      break_ms: s.breakMs,
+      rate: s.rate,
+    }));
+    const expected = c.expected;
+    const same =
+      actual.length === expected.length &&
+      actual.every(
+        (a, i) =>
+          a.text === expected[i].text &&
+          a.break_ms === expected[i].break_ms &&
+          Math.abs(a.rate - expected[i].rate) <= RATE_TOLERANCE,
+      );
+    if (!same) {
+      failures.push(
+        `${c.id}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`,
+      );
+    }
+  }
+  assert.deepEqual(failures, [], `SSML fixture cases failed:\n${failures.join('\n')}`);
 });

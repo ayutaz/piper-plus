@@ -267,13 +267,17 @@ def test_japanese_compound_question_markers_are_one_sentence(text, eos):
 
 @pytest.mark.parametrize("text", ["元気ですか？ ！", "元気ですか。 English?!"])
 def test_compound_markers_require_adjacent_japanese_text(text):
-    """Whitespace and an English sentence keep the shared boundaries."""
+    """Whitespace and an English sentence keep the shared boundaries.
+
+    The splitter keeps "English?!" whole since Issue #1079 (a run of
+    terminators is one boundary), so both texts are two sentences.
+    """
     config = json.loads(MULTILINGUAL_CONFIG.read_text(encoding="utf-8"))
     voice = PiperVoice(session=None, config=PiperConfig.from_dict(config))  # type: ignore[arg-type]
 
     sentences = voice.phonemize(text, language_id=config["language_id_map"]["ja"])
 
-    assert len(sentences) == (2 if text.endswith("！") else 3)
+    assert len(sentences) == 2
 
 
 def test_compound_marker_does_not_consume_following_sentence():

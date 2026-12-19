@@ -262,7 +262,31 @@ public static class SessionFactory
             "Creating InferenceSession for {ModelPath} (CUDA={UseCuda}, device={DeviceId}, testMode={TestMode})",
             effectiveModelPath, useCuda, resolvedDeviceId, testMode);
 
-        var session = new InferenceSession(effectiveModelPath, options);
+        InferenceSession session;
+        try
+        {
+            session = new InferenceSession(effectiveModelPath, options);
+        }
+        catch (OnnxRuntimeException ex) when (useCached)
+        {
+            // A published cache can be replaced or removed between the
+            // existence check above and ORT opening it; on Windows ORT then
+            // fails with "system error number 13". The cache is optional, so
+            // load the original model with fresh options instead.
+            logger.LogWarning(
+                "Could not load cached model {Path}: {Message} (loading the original model)",
+                optimizedPath, ex.Message);
+            options.Dispose();
+            options = ConfigureSessionOptions();
+            if (useCuda)
+            {
+                TryAppendCudaProvider(options, resolvedDeviceId, logger);
+            }
+
+            useCached = false;
+            effectiveModelPath = modelPath;
+            session = new InferenceSession(effectiveModelPath, options);
+        }
 
         // F1: セッション作成成功後にセンチネルファイルを書き込む
         // (cacheDisabled の場合は OptimizedModelFilePath を設定していないので
@@ -276,6 +300,14 @@ public static class SessionFactory
         {
             try
             {
+                if (File.Exists(sentinelPath))
+                {
+                    // Another writer already published a complete cache, and a
+                    // reader may have it open: replacing it now is what
+                    // denies that reader on Windows (system error 13).
+                    throw new IOException("a complete cache is already published");
+                }
+
                 File.Move(tempOptimizedPath, optimizedPath, overwrite: true);
                 File.WriteAllText(sentinelPath, "ok");
                 logger.LogInformation("Cache sentinel written: {Path}", sentinelPath);

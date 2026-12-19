@@ -35,6 +35,7 @@ type textSplitterContract struct {
 		ClosingPunctuation          []int    `json:"closing_punctuation"`
 		SentenceTerminators         []int    `json:"sentence_terminators"`
 		Strategy                    string   `json:"strategy"`
+		TerminatorRuns              string   `json:"terminator_runs"`
 		NonTerminatingAbbreviations []string `json:"non_terminating_abbreviations"`
 	} `json:"canonical"`
 	Runtimes map[string]struct {
@@ -74,6 +75,16 @@ func TestTextSplitterContract_FixtureLoadsWithGoSection(t *testing.T) {
 	c := loadTextSplitterContract(t)
 	if c.Runtimes["go"].Strategy != "post-consume" {
 		t.Fatalf("Go strategy mismatch: got %q (post-consume aligns with Python/Rust canonical)", c.Runtimes["go"].Strategy)
+	}
+}
+
+func TestTextSplitterContract_GoTerminatorRunsMatchesFixture(t *testing.T) {
+	// Issue #1079: splitSentencesPlain takes a run of terminators as one
+	// boundary. A different canonical.terminator_runs means the rule changed
+	// and the Go splitter must be looked at again.
+	c := loadTextSplitterContract(t)
+	if c.Canonical.TerminatorRuns != "one-boundary" {
+		t.Fatalf("canonical.terminator_runs = %q, Go implements \"one-boundary\"", c.Canonical.TerminatorRuns)
 	}
 }
 

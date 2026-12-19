@@ -35,6 +35,18 @@ help text, log message or unrelated identifier does not count, and neither
 does a declaration of the snake_case form alone (``--sentence_silence``);
 that case is reported separately so the fix is obvious.
 
+Every runtime source is also scanned for flags declared *only* in
+snake_case, whether or not the contract lists them. Each needs a
+``[[skips]]`` entry for its hyphen form (C#'s legacy no-op ``--espeak_data``
+is one), so a new underscore-only flag cannot slip in.
+
+``[[skips]]`` entries must give a ``reason`` and must still apply: a skip
+whose flag is neither a ``[[flags]]`` entry for that runtime nor one of its
+snake_case-only declarations is stale. A skip with ``alternatives`` records
+a name drift (Rust's ``--timing`` for ``--output-timing``): every
+alternative must be declared, and the skip is stale once the runtime
+declares the contract name.
+
 A flag with a ``default`` in the contract also has ``default_pins``: one
 regex per runtime source whose first group must equal that default
 (Issue #1074, where Python's ``--sentence-silence`` default drifted to 0.0).
@@ -43,8 +55,9 @@ Usage:
     python scripts/check_cli_flag_parity.py
 
 Exit codes:
-    0 -- every required (flag, runtime) pair found
-    1 -- at least one expected flag missing in a runtime
+    0 -- every required (flag, runtime) pair found and every skip applies
+    1 -- a flag is missing in a runtime, a snake_case-only flag is not
+         allowlisted, or a [[skips]] entry is stale or has no reason
 """
 
 from __future__ import annotations
@@ -234,6 +247,15 @@ def flag_status(path: Path, flag_basename: str) -> str:
     return "missing"
 
 
+def snake_case_only_flags(declared: set[str]) -> set[str]:
+    """Hyphen forms of the flags in ``declared`` spelled only in snake_case."""
+    return {
+        name.replace("_", "-")
+        for name in declared
+        if "_" in name and name.replace("_", "-") not in declared
+    }
+
+
 def contains_flag(path: Path, flag_basename: str) -> bool:
     """True when ``path`` declares the hyphen form of the flag."""
     return flag_status(path, flag_basename) == "ok"
@@ -365,6 +387,74 @@ def _default_failures(
     return failures
 
 
+def _skip_failures(
+    skips: list[dict],
+    required_pairs: set[tuple[str, str]],
+    runtimes_by_key: dict[str, tuple[str, Path]],
+) -> list[str]:
+    """Check the skip allowlist and the snake_case-only scan.
+
+    ``required_pairs`` holds every (runtime key, flag) the [[flags]] matrix
+    asks for. Runtimes whose source is missing or of an unknown kind are
+    left to the per-flag loop, which already reports them.
+    """
+    failures: list[str] = []
+    declared_by_key: dict[str, set[str]] = {}
+    for key, (_, path) in runtimes_by_key.items():
+        if not path.exists():
+            continue
+        try:
+            declared_by_key[key] = declared_flags(path)
+        except ValueError:
+            continue
+    snake_only = {key: snake_case_only_flags(d) for key, d in declared_by_key.items()}
+    skipped = {(s["runtime"], s["flag"]) for s in skips}
+
+    for key in sorted(snake_only):
+        label, path = runtimes_by_key[key]
+        for flag in sorted(snake_only[key]):
+            if (key, flag) not in skipped:
+                snake = flag.replace("-", "_")
+                failures.append(
+                    f"  FAIL [{label}] declares '--{snake}' without the hyphen "
+                    f"form '--{flag}'. Add '--{flag}' in {_display(path)}, or "
+                    f"add a [[skips]] entry (runtime = {key!r}, flag = {flag!r}) "
+                    f"with a reason in docs/spec/cli-flag-contract.toml."
+                )
+
+    for skip in skips:
+        key, flag = skip["runtime"], skip["flag"]
+        label = runtimes_by_key[key][0]
+        where = f"[[skips]] runtime = {key!r}, flag = {flag!r}"
+        if not str(skip.get("reason", "")).strip():
+            failures.append(f"  FAIL {where} has no reason")
+        declared = declared_by_key.get(key)
+        if declared is None:
+            continue
+        if (key, flag) not in required_pairs and flag not in snake_only[key]:
+            failures.append(
+                f"  FAIL {where} is stale: '{flag}' is neither a [[flags]] "
+                f"entry for {label} nor a snake_case-only declaration in it. "
+                f"Remove the entry."
+            )
+            continue
+        alternatives = skip.get("alternatives", [])
+        if not alternatives:
+            continue
+        if flag in declared:
+            failures.append(
+                f"  FAIL {where} is stale: {label} now declares '--{flag}'. "
+                f"Remove the entry."
+            )
+        for alt in alternatives:
+            if alt not in declared:
+                failures.append(
+                    f"  FAIL {where} names alternative '--{alt}', which "
+                    f"{label} does not declare"
+                )
+    return failures
+
+
 def main(argv: list[str] | None = None) -> int:
     contract = _load_contract()
 
@@ -375,8 +465,8 @@ def main(argv: list[str] | None = None) -> int:
 
     groups: dict[str, list[str]] = contract.get("groups", {})
 
-    # Skip allowlist: set of (label, flag) pairs.
-    skips: set[tuple[str, str]] = set()
+    # Skip allowlist: (label, flag) -> alternatives the runtime declares instead.
+    skips: dict[tuple[str, str], list[str]] = {}
     for s in contract.get("skips", []):
         runtime_key = s["runtime"]
         if runtime_key not in runtimes_by_key:
@@ -387,10 +477,11 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
         label, _ = runtimes_by_key[runtime_key]
-        skips.add((label, s["flag"]))
+        skips[(label, s["flag"])] = list(s.get("alternatives", []))
 
     failures: list[str] = []
     skipped = 0
+    required_pairs: set[tuple[str, str]] = set()
     for entry in contract.get("flags", []):
         flag = entry["flag"]
         group_key = entry["runtimes"]
@@ -398,6 +489,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"::error::unknown group {group_key!r} in [[flags]]", file=sys.stderr)
             return 1
         runtime_keys = groups[group_key]
+        required_pairs.update((key, flag) for key in runtime_keys)
         print(f"== --{flag} ==")
         for key in runtime_keys:
             if key not in runtimes_by_key:
@@ -405,7 +497,12 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             label, path = runtimes_by_key[key]
             if (label, flag) in skips:
-                print(f"  SKIP {label} (allowlisted as not-implemented)")
+                alternatives = skips[(label, flag)]
+                if alternatives:
+                    spelled = ", ".join(f"--{alt}" for alt in alternatives)
+                    print(f"  SKIP {label} (allowlisted; declares {spelled} instead)")
+                else:
+                    print(f"  SKIP {label} (allowlisted as not-implemented)")
                 skipped += 1
                 continue
             if not path.exists():
@@ -456,6 +553,11 @@ def main(argv: list[str] | None = None) -> int:
         failures.extend(help_failures)
         for msg in help_failures:
             print(msg, file=sys.stderr)
+
+    skip_failures = _skip_failures(contract.get("skips", []), required_pairs, runtimes_by_key)
+    failures.extend(skip_failures)
+    for msg in skip_failures:
+        print(msg, file=sys.stderr)
 
     if failures:
         print(

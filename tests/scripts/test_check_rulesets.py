@@ -163,6 +163,30 @@ def test_missing_live_ruleset_is_a_diff(desired: dict[str, dict]) -> None:
     assert len(diffs) == 1 and "live/(none)" in diffs[0]
 
 
+def test_live_only_ruleset_is_a_diff(desired: dict[str, dict]) -> None:
+    # A ruleset made in the settings, with no file, used to be ignored (#1060).
+    live = {name: _live(want) for name, want in desired.items()}
+    extra = copy.deepcopy(desired["piper-dev"])
+    extra["name"] = "made-in-settings"
+    live["made-in-settings"] = _live(extra, id=99)
+    diffs, _ = gate.compare(desired, live)
+    assert len(diffs) == 1
+    assert "made-in-settings" in diffs[0]
+    assert ".github/rulesets/made-in-settings.json" in diffs[0]
+
+
+def test_check_fails_on_a_live_only_ruleset(desired: dict[str, dict], monkeypatch, capsys) -> None:
+    live = {name: _live(want) for name, want in desired.items()}
+    monkeypatch.setattr(gate, "live_tags", lambda repo: [])
+    monkeypatch.setattr(gate, "live_rulesets", lambda repo: live)
+    assert gate.main(["--check"]) == 0
+    extra = copy.deepcopy(desired["piper-dev"])
+    extra["name"] = "made-in-settings"
+    live["made-in-settings"] = _live(extra, id=99)
+    assert gate.main(["--check"]) == 1
+    assert "made-in-settings" in capsys.readouterr().out
+
+
 def test_hidden_bypass_actors_is_skipped_with_notice(desired: dict[str, dict]) -> None:
     live = {name: _live(want) for name, want in desired.items()}
     del live["release-tags"]["bypass_actors"]
