@@ -28,6 +28,7 @@
       65311
     ],
     "strategy": "post-consume",
+    "terminator_runs": "one-boundary",
     "non_terminating_abbreviations": [
       "e.g.",
       "i.e."
@@ -147,6 +148,34 @@
       "strategy": "post-consume"
     },
     "go": {
+      "closing_punctuation": [
+        34,
+        39,
+        41,
+        93,
+        125,
+        187,
+        8217,
+        8221,
+        12301,
+        12303,
+        12305,
+        65289,
+        65341,
+        65379
+      ],
+      "sentence_terminators": [
+        33,
+        46,
+        63,
+        12290,
+        65281,
+        65294,
+        65311
+      ],
+      "strategy": "post-consume"
+    },
+    "wasm": {
       "closing_punctuation": [
         34,
         39,
@@ -340,6 +369,106 @@
       "expected": [
         "Say [[ a ] b.",
         "c ]] ok."
+      ]
+    },
+    {
+      "input": "Wait... what?",
+      "expected": [
+        "Wait...",
+        "what?"
+      ]
+    },
+    {
+      "input": "Wait...what?",
+      "expected": [
+        "Wait...",
+        "what?"
+      ]
+    },
+    {
+      "input": "Really?! Yes.",
+      "expected": [
+        "Really?!",
+        "Yes."
+      ]
+    },
+    {
+      "input": "本当?!",
+      "expected": [
+        "本当?!"
+      ]
+    },
+    {
+      "input": "えっ！？本当。",
+      "expected": [
+        "えっ！？",
+        "本当。"
+      ]
+    },
+    {
+      "input": "「こんにちは。」次。",
+      "expected": [
+        "「こんにちは。」",
+        "次。"
+      ]
+    },
+    {
+      "input": "「本当？！」はい。",
+      "expected": [
+        "「本当？！」",
+        "はい。"
+      ]
+    },
+    {
+      "input": "He said \"Hi.\" Then he left.",
+      "expected": [
+        "He said \"Hi.\"",
+        "Then he left."
+      ]
+    },
+    {
+      "input": "(Really?!) Yes.",
+      "expected": [
+        "(Really?!)",
+        "Yes."
+      ]
+    },
+    {
+      "input": "Mr. Smith is here. Hi.",
+      "expected": [
+        "Mr.",
+        "Smith is here.",
+        "Hi."
+      ]
+    },
+    {
+      "input": "你好。今天天气很好！我们走吧？",
+      "expected": [
+        "你好。",
+        "今天天气很好！",
+        "我们走吧？"
+      ]
+    },
+    {
+      "input": "他说：“你好。”然后走了。",
+      "expected": [
+        "他说：“你好。”",
+        "然后走了。"
+      ]
+    },
+    {
+      "input": "안녕하세요. 반갑습니다! 잘 지내세요?",
+      "expected": [
+        "안녕하세요.",
+        "반갑습니다!",
+        "잘 지내세요?"
+      ]
+    },
+    {
+      "input": "정말?! 네.",
+      "expected": [
+        "정말?!",
+        "네."
       ]
     }
   ]
