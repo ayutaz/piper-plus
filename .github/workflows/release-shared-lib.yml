@@ -76,6 +76,11 @@ env:
   # Issue #383 follow-up: ORT 1.17.0 → 1.20.0
   # C++ source build / Android PR CI / Kotlin G2P CI と整合 (docs/reference/ort-versions.md)
   ONNXRUNTIME_VERSION: "1.20.0"
+  # Xcode every macOS job selects (#1107). swift-g2p-ci.yml tests the same
+  # Xcode (its newest `xcode` matrix entry), plus the swift-tools-version
+  # floor on a push to dev; tests/scripts/test_swift_xcode_pin.py keeps them
+  # equal.
+  XCODE_VERSION: "16.4"
   # Issue #426 release smoke: the MB-iSTFT speaker_embedding fixture, generated
   # on Linux and consumed by the Windows binary smoke job below.
   FIXTURE_DIR: tests/fixtures/mb_istft_speaker_embedding
@@ -107,6 +112,14 @@ jobs:
       - uses: actions/checkout@v6.1.0
         with:
           submodules: true
+
+      # Pin Xcode instead of taking the runner image default (#1107).
+      - name: Select Xcode
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          xcodebuild -version
 
       - name: Validate version tag
         if: startsWith(github.ref, 'refs/tags/')
@@ -322,6 +335,13 @@ jobs:
       - uses: actions/checkout@v6.1.0
         with:
           submodules: true
+
+      # Pin Xcode instead of taking the runner image default (#1107).
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          xcodebuild -version
 
       - name: Validate version tag
         if: startsWith(github.ref, 'refs/tags/')
@@ -594,6 +614,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6.1.0
 
+      # Pin Xcode instead of taking the runner image default (#1107).
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          xcodebuild -version
+
       - name: Show toolchain
         run: |
           xcodebuild -version
@@ -713,6 +740,13 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6.1.0
+
+      # Pin Xcode instead of taking the runner image default (#1107).
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          xcodebuild -version
 
       - name: Validate version tag
         if: startsWith(github.ref, 'refs/tags/')
@@ -858,6 +892,13 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6.1.0
+
+      # Pin Xcode instead of taking the runner image default (#1107).
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          xcodebuild -version
 
       - name: Show toolchain
         run: |
