@@ -23,9 +23,9 @@ Verifies (all FATAL — any mismatch exits 1):
   4. `[inventory].embedding_dim` matches the canonical 192 (VITS text encoder
      embedding width).
   5. `symbol_set_version` is present and matches `^\\d+\\.\\d+$`.
-  6. pua.json `version` is parseable; if its `entries[]` count exceeds
-     `num_symbols`, that is a hard error (PUA codepoints must fit in the
-     embedding table).
+  6. pua.json has a non-empty `entries[]` list (any other shape fails); if
+     its count exceeds `num_symbols`, that is a hard error (PUA codepoints
+     must fit in the embedding table).
 
 Exit code:
   0 = compliant
@@ -227,30 +227,23 @@ def main() -> int:
         )
         return 1
 
-    # Count distinct PUA codepoints in pua.json
-    # pua.json structure varies; try common shapes:
-    #   - {"phonemes": {"a": "\\uE000", ...}}
-    #   - {"mapping": {...}}
-    #   - {"version": "1.0", "entries": [...]}
-    actual_count = 0
-    if "phonemes" in pua and isinstance(pua["phonemes"], dict):
-        actual_count = len(pua["phonemes"])
-    elif "mapping" in pua and isinstance(pua["mapping"], dict):
-        actual_count = len(pua["mapping"])
-    elif "entries" in pua and isinstance(pua["entries"], list):
-        actual_count = len(pua["entries"])
-    else:
-        # Fallback: count any single-codepoint values in the top-level dict
-        actual_count = sum(
-            1 for v in pua.values() if isinstance(v, str) and len(v) == 1
+    # Count the PUA entries in pua.json. Its one shape is
+    #   {"version": "1.0", "description": ..., "entries": [{...}, ...]}
+    # Any other shape, or an empty list, fails: the gate used to warn and exit
+    # 0 there, and a top-level fallback counted any one-character string, so a
+    # pua.json without its entries list could pass (#1060).
+    entries = pua.get("entries") if isinstance(pua, dict) else None
+    if not isinstance(entries, list) or not entries:
+        print(
+            f"::error::pua.json has no non-empty `entries` list ({PUA_JSON}); "
+            "cannot compare it with num_symbols. Update this gate together "
+            "with any change to the pua.json shape.",
+            file=sys.stderr,
         )
+        return 1
+    actual_count = len(entries)
 
     print(f"\npua.json: {actual_count} entries discovered")
-
-    if actual_count == 0:
-        print("WARNING: could not parse pua.json structure; manual review needed")
-        # Don't fail; structure may have changed
-        return 0
 
     # Note: num_symbols is the model embedding table size, which includes the
     # full phoneme vocabulary across all languages (PAD/BOS/EOS/UNK + base ASCII

@@ -71,8 +71,12 @@ on:
       # name was built in a `case` statement, which check_trigger_coverage.py
       # could not see through.
       # audio-format: runtime sources that name the output sample format
+      # (the [implementations] table of the contract)
       - 'src/python_run/piper_plus/voice.py'
       - 'src/python_run/piper_plus/http_server.py'
+      - 'src/python_run/piper_plus/webui.py'
+      - 'src/cpp/piper.cpp'
+      - 'src/cpp/wavfile.hpp'
       - 'src/rust/piper-core/src/engine.rs'
       - 'src/go/piperplus/synthesize.go'
       - 'src/csharp/PiperPlus.Core/Inference/PiperSession.cs'
@@ -166,6 +170,9 @@ on:
       - '.github/workflows/contract-gates-extended.yml'
       - 'src/python_run/piper_plus/voice.py'
       - 'src/python_run/piper_plus/http_server.py'
+      - 'src/python_run/piper_plus/webui.py'
+      - 'src/cpp/piper.cpp'
+      - 'src/cpp/wavfile.hpp'
       - 'src/rust/piper-core/src/engine.rs'
       - 'src/go/piperplus/synthesize.go'
       - 'src/csharp/PiperPlus.Core/Inference/PiperSession.cs'

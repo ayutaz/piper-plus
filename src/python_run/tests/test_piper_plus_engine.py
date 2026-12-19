@@ -91,7 +91,7 @@ def _make_mock_session(
 
 @pytest.mark.unit
 class TestAudioFloatToInt16:
-    """audio_float_to_int16 clips and converts float32 to int16 PCM."""
+    """audio_float_to_int16 is PiperVoice's conversion: peak-normalized int16 (#1078)."""
 
     def test_converts_zero_array(self):
         audio = np.zeros(10, dtype=np.float32)
@@ -99,33 +99,33 @@ class TestAudioFloatToInt16:
         assert result.dtype == np.int16
         np.testing.assert_array_equal(result, np.zeros(10, dtype=np.int16))
 
-    def test_clips_values_above_one(self):
-        audio = np.array([2.0, 3.0], dtype=np.float32)
+    def test_normalizes_the_peak_to_full_scale(self):
+        audio = np.array([0.5, -0.25], dtype=np.float32)
         result = audio_float_to_int16(audio)
-        expected = np.array([32767, 32767], dtype=np.int16)
-        np.testing.assert_array_equal(result, expected)
+        np.testing.assert_array_equal(result, np.array([32767, -16383], dtype=np.int16))
 
-    def test_clips_values_below_negative_one(self):
-        audio = np.array([-2.0, -5.0], dtype=np.float32)
+    def test_scales_down_values_above_one(self):
+        audio = np.array([2.0, -1.0], dtype=np.float32)
         result = audio_float_to_int16(audio)
-        expected = np.array([-32767, -32767], dtype=np.int16)
-        np.testing.assert_array_equal(result, expected)
+        np.testing.assert_array_equal(result, np.array([32767, -16383], dtype=np.int16))
 
-    def test_preserves_values_within_range(self):
-        audio = np.array([0.5, -0.5], dtype=np.float32)
+    def test_quiet_audio_is_raised_at_most_to_the_0_01_floor(self):
+        audio = np.array([0.005], dtype=np.float32)
         result = audio_float_to_int16(audio)
-        expected = np.array([16383, -16383], dtype=np.int16)
-        np.testing.assert_array_equal(result, expected)
+        assert result[0] == 16383
 
-    def test_boundary_value_positive_one(self):
-        audio = np.array([1.0], dtype=np.float32)
-        result = audio_float_to_int16(audio)
-        assert result[0] == 32767
+    def test_volume_scales_after_normalizing(self):
+        audio = np.array([0.5], dtype=np.float32)
+        result = audio_float_to_int16(audio, volume=0.5)
+        assert result[0] == 16383
 
-    def test_boundary_value_negative_one(self):
-        audio = np.array([-1.0], dtype=np.float32)
-        result = audio_float_to_int16(audio)
-        assert result[0] == -32767
+    def test_matches_piper_voice_conversion(self):
+        from piper_plus.util import audio_float_to_int16 as voice_conversion
+
+        audio = np.random.default_rng(0).normal(0, 0.3, 1000).astype(np.float32)
+        np.testing.assert_array_equal(
+            audio_float_to_int16(audio), voice_conversion(audio)
+        )
 
     def test_empty_array(self):
         audio = np.array([], dtype=np.float32)
@@ -276,8 +276,7 @@ class TestCreateOrtSession:
 
         create_ort_session(str(model), device="cpu")
 
-        call_args = mock_cls.call_args
-        opts = call_args[0][1]
+        opts = _session_opts(mock_cls)
         assert (
             opts.graph_optimization_level
             == onnxruntime.GraphOptimizationLevel.ORT_ENABLE_ALL
@@ -290,7 +289,7 @@ class TestCreateOrtSession:
 
         create_ort_session(str(model), device="cpu")
 
-        opts = mock_cls.call_args[0][1]
+        opts = _session_opts(mock_cls)
         assert opts.execution_mode == onnxruntime.ExecutionMode.ORT_SEQUENTIAL
 
     @patch("piper_plus.api.engine.ort.InferenceSession")
@@ -300,7 +299,7 @@ class TestCreateOrtSession:
 
         create_ort_session(str(model), device="cpu")
 
-        opts = mock_cls.call_args[0][1]
+        opts = _session_opts(mock_cls)
         assert opts.inter_op_num_threads == 1
 
     @patch("piper_plus.api.engine.ort.InferenceSession")
@@ -310,7 +309,7 @@ class TestCreateOrtSession:
 
         create_ort_session(str(model), device="cpu", intra_threads=3)
 
-        opts = mock_cls.call_args[0][1]
+        opts = _session_opts(mock_cls)
         assert opts.intra_op_num_threads == 3
 
     @patch.dict("os.environ", {"PIPER_PLUS_INTRA_THREADS": "2"})
@@ -321,7 +320,7 @@ class TestCreateOrtSession:
 
         create_ort_session(str(model), device="cpu", intra_threads=4)
 
-        opts = mock_cls.call_args[0][1]
+        opts = _session_opts(mock_cls)
         assert opts.intra_op_num_threads == 2
 
     @patch.dict("os.environ", {"PIPER_PLUS_INTRA_THREADS": "invalid"})
@@ -332,7 +331,7 @@ class TestCreateOrtSession:
 
         create_ort_session(str(model), device="cpu")
 
-        opts = mock_cls.call_args[0][1]
+        opts = _session_opts(mock_cls)
         assert opts.intra_op_num_threads >= 1
 
     # Issue #1078: the same PIPER_PLUS_INTRA_THREADS cap as
@@ -367,7 +366,7 @@ class TestCreateOrtSession:
 
         create_ort_session(str(model), device=device)
 
-        opts = mock_cls.call_args[0][1]
+        opts = _session_opts(mock_cls)
         assert opts.intra_op_num_threads == expected
 
     @patch("piper_plus.api.engine.ort.InferenceSession")
@@ -377,7 +376,7 @@ class TestCreateOrtSession:
 
         create_ort_session(str(model), device="cpu")
 
-        opts = mock_cls.call_args[0][1]
+        opts = _session_opts(mock_cls)
         assert opts.enable_cpu_mem_arena is True
         assert opts.enable_mem_pattern is True
 
@@ -560,9 +559,10 @@ class TestSynthesize:
     def test_passes_scales_correctly(self):
         session = _make_mock_session()
 
+        # 15 IDs: long enough that Strategy B leaves the scales alone.
         synthesize(
             session,
-            [1, 8, 2],
+            [1] + [8] * 13 + [2],
             noise_scale=0.5,
             length_scale=1.2,
             noise_w=0.3,
@@ -657,3 +657,272 @@ class TestSynthesizeFloat:
 
         assert result.max() <= 1.0
         assert result.min() >= -1.0
+
+
+# ===================================================================
+# Issue #1078: the same ORT settings and short-text steps as PiperVoice
+# ===================================================================
+
+
+def _session_opts(mock_cls: MagicMock):
+    """The SessionOptions passed to the mocked InferenceSession."""
+    call = mock_cls.call_args
+    return call.kwargs.get("sess_options", call.args[1] if len(call.args) > 1 else None)
+
+
+@pytest.mark.unit
+class TestCreateOrtSessionCache:
+    """create_ort_session keeps PiperVoice's .opt.onnx cache (ort-session-contract [cache])."""
+
+    @patch("piper_plus.api.engine.ort.InferenceSession")
+    def test_cache_miss_saves_the_optimized_model_next_to_the_model(
+        self, mock_cls, tmp_path, monkeypatch
+    ):
+        monkeypatch.delenv("PIPER_PLUS_DISABLE_CACHE", raising=False)
+        model = tmp_path / "model.onnx"
+        model.write_bytes(b"dummy")
+
+        create_ort_session(str(model), device="cpu")
+
+        target = _session_opts(mock_cls).optimized_model_filepath
+        assert target.startswith(str(tmp_path.resolve() / "model.cpu.opt.onnx."))
+        assert target.endswith(".tmp")
+
+    @patch("piper_plus.api.engine.ort.InferenceSession")
+    def test_cache_hit_loads_the_optimized_model_without_reoptimizing(
+        self, mock_cls, tmp_path, monkeypatch
+    ):
+        monkeypatch.delenv("PIPER_PLUS_DISABLE_CACHE", raising=False)
+        model = tmp_path / "model.onnx"
+        model.write_bytes(b"dummy")
+        cached = tmp_path / "model.cpu.opt.onnx"
+        cached.write_bytes(b"optimized")
+        (tmp_path / "model.cpu.opt.onnx.ok").write_text("ok")
+
+        create_ort_session(str(model), device="cpu")
+
+        assert mock_cls.call_args.args[0] == str(cached.resolve())
+        assert (
+            _session_opts(mock_cls).graph_optimization_level
+            == onnxruntime.GraphOptimizationLevel.ORT_DISABLE_ALL
+        )
+
+    @pytest.mark.parametrize("value", ["1", "true", "yes"])
+    @patch("piper_plus.api.engine.ort.InferenceSession")
+    def test_disable_cache_env_skips_the_cache(
+        self, mock_cls, tmp_path, monkeypatch, value
+    ):
+        monkeypatch.setenv("PIPER_PLUS_DISABLE_CACHE", value)
+        model = tmp_path / "model.onnx"
+        model.write_bytes(b"dummy")
+        (tmp_path / "model.cpu.opt.onnx").write_bytes(b"optimized")
+        (tmp_path / "model.cpu.opt.onnx.ok").write_text("ok")
+
+        create_ort_session(str(model), device="cpu")
+
+        assert mock_cls.call_args.args[0] == str(model)
+        assert _session_opts(mock_cls).optimized_model_filepath == ""
+
+    @patch("piper_plus.api.engine.ort.InferenceSession")
+    def test_cuda_device_uses_its_own_cache_file(
+        self, mock_cls, tmp_path, monkeypatch
+    ):
+        monkeypatch.delenv("PIPER_PLUS_DISABLE_CACHE", raising=False)
+        model = tmp_path / "model.onnx"
+        model.write_bytes(b"dummy")
+
+        create_ort_session(str(model), device="cuda:1")
+
+        target = _session_opts(mock_cls).optimized_model_filepath
+        assert target.startswith(str(tmp_path.resolve() / "model.cuda1.opt.onnx."))
+
+    @patch("piper_plus.api.engine.ort.InferenceSession")
+    def test_memory_reuse_enabled_like_piper_voice(self, mock_cls, tmp_path):
+        model = tmp_path / "model.onnx"
+        model.write_bytes(b"dummy")
+
+        create_ort_session(str(model), device="cpu")
+
+        assert _session_opts(mock_cls).enable_mem_reuse is True
+
+
+@pytest.mark.unit
+class TestSpeakerEmbeddingDefaultDim:
+    """A graph whose embedding axis is symbolic gets PiperVoice's 192 (CAM++)."""
+
+    @staticmethod
+    def _dynamic_dim_session() -> MagicMock:
+        session = _make_mock_session(has_speaker_embedding=True)
+        for inp in session.get_inputs.return_value:
+            if inp.name == "speaker_embedding":
+                inp.shape = ["batch", "emb_dim"]
+        return session
+
+    def test_warmup_feeds_192_dims(self):
+        session = self._dynamic_dim_session()
+
+        warmup_session(session)
+
+        feed = session.run.call_args[0][1]
+        assert feed["speaker_embedding"].shape == (1, 192)
+
+    def test_synthesize_feeds_192_dims(self):
+        session = self._dynamic_dim_session()
+
+        synthesize(session, [1, 8, 2])
+
+        feed = session.run.call_args[0][1]
+        assert feed["speaker_embedding"].shape == (1, 192)
+
+
+_BOS, _EOS, _PAD = 1, 2, 0
+_SHORT_TEXT_CONFIG = {
+    "audio": {"sample_rate": 22050, "hop_size": 4},
+    "phoneme_id_map": {"^": [_BOS], "$": [_EOS], "_": [_PAD], "a": [5], "b": [6], "c": [7]},
+}
+
+
+def _durations_session(*, has_prosody: bool = False, frames: int = 1) -> MagicMock:
+    """A session with ``output`` + ``durations`` whose audio follows the IDs.
+
+    Each phoneme gets ``frames`` frames, so the audio holds
+    ``frames * hop_size`` samples per ID (hop_size 4 in _SHORT_TEXT_CONFIG),
+    as a ramp, so a trim shows up as the slice it keeps.
+    """
+    session = _make_mock_session(has_prosody=has_prosody)
+    out = MagicMock()
+    out.name = "output"
+    dur = MagicMock()
+    dur.name = "durations"
+    session.get_outputs.return_value = [out, dur]
+
+    def run(_names, feed):
+        n_ids = feed["input"].shape[1]
+        samples = n_ids * frames * 4
+        audio = np.linspace(-0.5, 0.5, samples, dtype=np.float32).reshape(1, 1, -1)
+        durations = np.full((1, 1, n_ids), float(frames), dtype=np.float32)
+        return [audio, durations]
+
+    session.run.side_effect = run
+    return session
+
+
+def _ramp(n_ids: int, frames: int = 1) -> np.ndarray:
+    return np.linspace(-0.5, 0.5, n_ids * frames * 4, dtype=np.float32)
+
+
+@pytest.mark.unit
+class TestSynthesizeShortText:
+    """synthesize applies Strategy A/B and the trims of PiperVoice (issue #1078)."""
+
+    def test_strategy_b_lowers_noise_scales_for_short_input(self):
+        session = _durations_session()
+
+        synthesize(
+            session,
+            [_BOS, 5, 6, 7, _EOS],
+            config=_SHORT_TEXT_CONFIG,
+            noise_scale=0.4,
+            length_scale=1.2,
+            noise_w=0.5,
+        )
+
+        # 5 IDs < 15: ratio 1/3 -> noise_scale x0.5, noise_w x0.4.
+        scales = session.run.call_args[0][1]["scales"]
+        np.testing.assert_allclose(scales, [0.2, 1.2, 0.2], atol=1e-6)
+
+    def test_strategy_b_applies_without_bos_eos(self):
+        session = _durations_session()
+
+        synthesize(session, [5, 6, 7], noise_scale=0.4, noise_w=0.5)
+
+        scales = session.run.call_args[0][1]["scales"]
+        np.testing.assert_allclose(scales, [0.2, 1.0, 0.2], atol=1e-6)
+
+    def test_strategy_b_leaves_long_input_alone(self):
+        session = _durations_session()
+        ids = [_BOS] + [5] * 13 + [_EOS]
+
+        synthesize(session, ids, config=_SHORT_TEXT_CONFIG, noise_scale=0.4, noise_w=0.5)
+
+        scales = session.run.call_args[0][1]["scales"]
+        np.testing.assert_allclose(scales, [0.4, 1.0, 0.5], atol=1e-6)
+
+    def test_strategy_a_pads_after_bos_and_before_eos(self):
+        session = _durations_session(has_prosody=True)
+        prosody = [None, {"a1": 1, "a2": 2, "a3": 3}, {"a1": 4, "a2": 5, "a3": 6},
+                   {"a1": 7, "a2": 8, "a3": 9}, None]
+
+        synthesize(
+            session,
+            [_BOS, 5, 6, 7, _EOS],
+            config=_SHORT_TEXT_CONFIG,
+            prosody_features=prosody,
+        )
+
+        feed = session.run.call_args[0][1]
+        assert feed["input"][0].tolist() == (
+            [_BOS] + [_PAD] * 5 + [5, 6, 7] + [_PAD] * 5 + [_EOS]
+        )
+        pf = feed["prosody_features"][0]
+        assert pf.shape == (15, 3)
+        np.testing.assert_array_equal(pf[6:9], [[1, 2, 3], [4, 5, 6], [7, 8, 9]])
+        np.testing.assert_array_equal(pf[1:6], np.zeros((5, 3)))
+        np.testing.assert_array_equal(pf[9:14], np.zeros((5, 3)))
+
+    def test_strategy_a_trims_the_padding_by_durations(self):
+        session = _durations_session()
+
+        audio = synthesize(session, [_BOS, 5, 6, 7, _EOS], config=_SHORT_TEXT_CONFIG)
+
+        # BOS + 5 pads (6 IDs) off the front, 5 pads + EOS off the back:
+        # the 3 body IDs remain, 4 samples each. As in PiperVoice, the audio
+        # is converted (peak-normalized) before the trim.
+        expected = audio_float_to_int16(_ramp(15))[24:36]
+        np.testing.assert_array_equal(audio, expected)
+
+    def test_strategy_a_trims_float_output_too(self):
+        session = _durations_session()
+
+        audio = synthesize_float(
+            session, [_BOS, 5, 6, 7, _EOS], config=_SHORT_TEXT_CONFIG
+        )
+
+        np.testing.assert_allclose(audio, _ramp(15)[24:36], atol=1e-6)
+
+    def test_long_input_drops_the_eos_region(self):
+        session = _durations_session(frames=2)
+        ids = [_BOS] + [5] * 18 + [_EOS]
+
+        audio = synthesize(session, ids, config=_SHORT_TEXT_CONFIG)
+
+        # Issue #499: the EOS frames (2 x hop 4) come off the end.
+        expected = audio_float_to_int16(_ramp(20, frames=2))[:-8]
+        np.testing.assert_array_equal(audio, expected)
+
+    def test_japanese_question_marker_counts_as_eos(self):
+        session = _durations_session()
+        config = {
+            **_SHORT_TEXT_CONFIG,
+            "phoneme_id_map": {**_SHORT_TEXT_CONFIG["phoneme_id_map"], "?": [9]},
+        }
+
+        synthesize(session, [_BOS, 5, 6, 7, 9], config=config)
+
+        assert session.run.call_args[0][1]["input"].shape == (1, 15)
+
+    def test_ids_without_bos_eos_are_not_padded_or_trimmed(self):
+        session = _durations_session()
+
+        audio = synthesize(session, [5, 6, 7, 5, 6], config=_SHORT_TEXT_CONFIG)
+
+        assert session.run.call_args[0][1]["input"][0].tolist() == [5, 6, 7, 5, 6]
+        assert len(audio) == 5 * 4
+
+    def test_without_config_ids_are_not_padded(self):
+        session = _durations_session()
+
+        audio = synthesize(session, [_BOS, 5, 6, 7, _EOS])
+
+        assert session.run.call_args[0][1]["input"].shape == (1, 5)
+        assert len(audio) == 5 * 4

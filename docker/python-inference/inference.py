@@ -325,7 +325,9 @@ class PiperInferenceEngine:
             # `src/python/piper_train/vits/models.py` (`use_se = mask >= 1`)
             # and the matching runtime path in
             # `src/python_run/piper_plus/voice.py`.
-            emb_dim = self.speaker_emb_dim or 256
+            # A symbolic embedding axis gets PiperVoice's CAM++ 192
+            # (issue #1078); a 256-dim ECAPA-TDNN export declares its size.
+            emb_dim = self.speaker_emb_dim or 192
             inputs["speaker_embedding"] = np.zeros((1, emb_dim), dtype=np.float32)
             inputs["speaker_embedding_mask"] = np.array([[0]], dtype=np.int64)
 

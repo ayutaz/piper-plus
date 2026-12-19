@@ -16,6 +16,7 @@ import { dirname, resolve } from "node:path";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 let StreamingTTSPipeline, ChunkCrossfader, TextChunker, RingBuffer, NON_TERMINATING_ABBREVIATIONS;
+let SENTENCE_TERMINATORS, CLOSING_PUNCTUATION;
 try {
   const pipeline = await import("../../src/streaming-pipeline.js");
   StreamingTTSPipeline = pipeline.StreamingTTSPipeline;
@@ -23,6 +24,8 @@ try {
   TextChunker = pipeline.TextChunker;
   RingBuffer = pipeline.RingBuffer;
   NON_TERMINATING_ABBREVIATIONS = pipeline.NON_TERMINATING_ABBREVIATIONS;
+  SENTENCE_TERMINATORS = pipeline.SENTENCE_TERMINATORS;
+  CLOSING_PUNCTUATION = pipeline.CLOSING_PUNCTUATION;
 } catch {
   StreamingTTSPipeline = null;
 }
@@ -62,17 +65,63 @@ describe("TextChunker", { skip }, () => {
       assert.equal(chunks.length, 2);
     });
 
-    it("略語のピリオドでは分割しない (Mr. Dr. etc.)", () => {
+    // Issue #1079: 肩書きの一覧は持たない。g2p_en は "Mr." を単独でも
+    // "mister" と読むので、切っても音素は変わらない (contract の
+    // [[non_terminating_abbreviations]] の説明)。
+    it("肩書きの Mr. の後でも分割する (Issue #1079)", () => {
       const chunks = TextChunker.split("Mr. Smith went home. He was tired.", "en");
-      assert.equal(chunks.length, 2); // "Mr. Smith went home." と "He was tired."
+      assert.deepStrictEqual(chunks, ["Mr.", "Smith went home.", "He was tired."]);
     });
   });
 
-  // Issue #831: "3.14" / "e.g." / "i.e." の "." では分割しない。
-  // tests/fixtures/text_splitter/contract.json の split_cases と照合する。
-  // TextChunker は言語を引数に取るので、仮名を含む入力は "ja"、それ以外は
-  // "en" で分割する (synthesizeStreaming が判定した言語を渡すのと同じ形)。
-  describe("text-splitter contract split_cases (Issue #831)", () => {
+  // Issue #1079: 規則は言語によらない。lang は無視される。
+  describe("言語によらない分割 (Issue #1079)", () => {
+    it("中国語の文を分割する", () => {
+      assert.deepStrictEqual(TextChunker.split("你好。再见！", "zh"), ["你好。", "再见！"]);
+    });
+
+    it("韓国語の文を分割する", () => {
+      assert.deepStrictEqual(TextChunker.split("안녕하세요. 반갑습니다!", "ko"), [
+        "안녕하세요.",
+        "반갑습니다!",
+      ]);
+    });
+
+    it("ja でも ASCII の終止符の連なりと閉じ括弧を 1 つの境界にする", () => {
+      assert.deepStrictEqual(TextChunker.split("本当?!」はい。", "ja"), ["本当?!」", "はい。"]);
+    });
+
+    it("終止符の連なりを先に取り、その直後の閉じ括弧までを境界にする", () => {
+      assert.deepStrictEqual(TextChunker.split("本当？」！", "ja"), ["本当？」", "！"]);
+    });
+
+    it("空白で終止符の連なりが切れる", () => {
+      assert.deepStrictEqual(TextChunker.split("Wait. . .", "en"), ["Wait.", ".", "."]);
+    });
+
+    it("toml の terminator_runs の例どおりに分割する", () => {
+      assert.deepStrictEqual(TextChunker.split("Wait... what?! 「本当？！」次。", "en"), [
+        "Wait...",
+        "what?!",
+        "「本当？！」",
+        "次。",
+      ]);
+    });
+
+    it("export した集合は変更できない", () => {
+      assert.ok(Object.isFrozen(SENTENCE_TERMINATORS));
+      assert.ok(Object.isFrozen(CLOSING_PUNCTUATION));
+    });
+
+    it("lang を省略しても分割する", () => {
+      assert.deepStrictEqual(TextChunker.split("Hi. Bye."), ["Hi.", "Bye."]);
+    });
+  });
+
+  // Issue #831 / #1079: tests/fixtures/text_splitter/contract.json の
+  // split_cases と値まで照合する。規則は言語によらないので、どの lang を
+  // 渡しても同じ結果になることを全ケースで確かめる。
+  describe("text-splitter contract split_cases (Issue #831 / #1079)", () => {
     const fixture = JSON.parse(
       readFileSync(
         resolve(__dirname, "../../../../../tests/fixtures/text_splitter/contract.json"),
@@ -91,11 +140,38 @@ describe("TextChunker", { skip }, () => {
       assert.ok(fixture.split_cases.length > 0);
     });
 
+    it("終止符の集合が runtimes.wasm.sentence_terminators と一致する", () => {
+      assert.deepStrictEqual(
+        [...SENTENCE_TERMINATORS].map((c) => c.codePointAt(0)).sort((a, b) => a - b),
+        fixture.runtimes.wasm.sentence_terminators
+      );
+    });
+
+    it("閉じ括弧の集合が runtimes.wasm.closing_punctuation と一致する", () => {
+      assert.deepStrictEqual(
+        [...CLOSING_PUNCTUATION].map((c) => c.codePointAt(0)).sort((a, b) => a - b),
+        fixture.runtimes.wasm.closing_punctuation
+      );
+    });
+
+    it("runtimes.wasm の集合が canonical と一致する", () => {
+      assert.deepStrictEqual(
+        fixture.runtimes.wasm.sentence_terminators,
+        fixture.canonical.sentence_terminators
+      );
+      assert.deepStrictEqual(
+        fixture.runtimes.wasm.closing_punctuation,
+        fixture.canonical.closing_punctuation
+      );
+      assert.equal(fixture.runtimes.wasm.strategy, fixture.canonical.strategy);
+    });
+
     for (const { input, expected } of fixture.split_cases) {
-      it(`split_cases: ${JSON.stringify(input)}`, () => {
-        const lang = /[ぁ-んァ-ン]/.test(input) ? "ja" : "en";
-        assert.deepStrictEqual(TextChunker.split(input, lang), expected);
-      });
+      for (const lang of ["ja", "en", "zh", "ko", "es", "fr", "pt", "sv", undefined]) {
+        it(`split_cases (lang=${lang}): ${JSON.stringify(input)}`, () => {
+          assert.deepStrictEqual(TextChunker.split(input, lang), expected);
+        });
+      }
     }
   });
 });

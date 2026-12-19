@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -483,6 +484,13 @@ fs::path resolveFixturePath() {
   return fs::path();
 }
 
+json loadFixture(const fs::path& fixturePath) {
+    std::ifstream f(fixturePath);
+    std::stringstream buf;
+    buf << f.rdbuf();
+    return json::parse(buf.str());
+}
+
 } // namespace
 
 TEST(SsmlContract, FixtureMatchesCppConstants) {
@@ -492,11 +500,7 @@ TEST(SsmlContract, FixtureMatchesCppConstants) {
                     "or run from repo root)";
   }
 
-  std::ifstream f(fixturePath);
-  ASSERT_TRUE(f.is_open());
-  std::stringstream buf;
-  buf << f.rdbuf();
-  json root = json::parse(buf.str());
+  json root = loadFixture(fixturePath);
 
   // break_strength.map: every entry must match breakStrengthMs().
   for (auto &el : root["break_strength"]["map"].items()) {
@@ -534,6 +538,57 @@ TEST(SsmlContract, FixtureMatchesCppConstants) {
             root["segment_defaults"]["break_ms"].get<uint32_t>());
   EXPECT_TRUE(floatNear(def.rate,
                         root["segment_defaults"]["rate"].get<float>()));
+
+  // detection: `^\s*<speak[\s>]`, anchored at the start, case-sensitive.
+  ASSERT_TRUE(root["detection"]["case_sensitive"].get<bool>());
+  EXPECT_TRUE(isSsml(" \n<speak>Hi</speak>"));
+  EXPECT_FALSE(isSsml("<SPEAK>Hi</SPEAK>"));
+  EXPECT_FALSE(isSsml("x<speak>Hi</speak>"));
+  EXPECT_FALSE(isSsml("<speakers>Hi</speakers>"));
+}
+
+// Every entry of the fixture's `cases` must parse to exactly the expected
+// segments (count, text and break_ms exact; rate within 1e-5). The expected
+// values come from the canonical Python parser. `divergent_cases` are not
+// asserted here (see the fixture's `reason` / `runtimes` fields).
+TEST(SsmlContract, FixtureCasesParseIdentically) {
+    fs::path fixturePath = resolveFixturePath();
+    ASSERT_FALSE(fixturePath.empty() || !fs::exists(fixturePath))
+        << "tests/fixtures/ssml/contract.json not found (set "
+           "PIPER_PLUS_SSML_FIXTURE or run from repo root)";
+
+    json root = loadFixture(fixturePath);
+    const json& cases = root["cases"];
+    ASSERT_TRUE(cases.is_array()) << "fixture has no \"cases\" array";
+    ASSERT_GE(cases.size(), 20u) << "fixture \"cases\" unexpectedly small";
+
+    for (const auto& c : cases) {
+        const std::string id = c["id"].get<std::string>();
+        const std::string input = c["ssml"].get<std::string>();
+        const json& expected = c["expected"];
+        auto segs = parse(input);
+
+        std::ostringstream actual;
+        for (const auto& s : segs) {
+            actual << "{text=\"" << s.text << "\", break_ms=" << s.breakMs << ", rate=" << s.rate
+                   << "} ";
+        }
+        SCOPED_TRACE("case id=" + id + "\n  expected: " + expected.dump() +
+                     "\n  actual:   " + actual.str());
+
+        ASSERT_EQ(segs.size(), expected.size()) << "segment count, case " << id;
+        for (size_t i = 0; i < segs.size(); ++i) {
+            const json& e = expected[i];
+            EXPECT_EQ(segs[i].text, e["text"].get<std::string>())
+                << "case " << id << " segment " << i << " text";
+            EXPECT_EQ(segs[i].breakMs, e["break_ms"].get<uint32_t>())
+                << "case " << id << " segment " << i << " break_ms";
+            const double expRate = e["rate"].get<double>();
+            EXPECT_LE(std::fabs(static_cast<double>(segs[i].rate) - expRate), 1e-5)
+                << "case " << id << " segment " << i << " rate: expected " << expRate << ", actual "
+                << segs[i].rate;
+        }
+    }
 }
 
 } // namespace

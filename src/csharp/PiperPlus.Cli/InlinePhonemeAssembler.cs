@@ -74,6 +74,18 @@ internal static class InlinePhonemeAssembler
         var allProsody = new List<long>();
         bool hasAnyProsody = false;
 
+        // The segments that add phonemes: a whitespace-only text adds none.
+        int firstContent = -1;
+        int lastContent = -1;
+        for (int i = 0; i < segments.Count; i++)
+        {
+            if (segments[i].IsPhonemes || !string.IsNullOrWhiteSpace(segments[i].Text))
+            {
+                firstContent = firstContent < 0 ? i : firstContent;
+                lastContent = i;
+            }
+        }
+
         for (int segIndex = 0; segIndex < segments.Count; segIndex++)
         {
             TextOrPhonemes seg = segments[segIndex];
@@ -85,7 +97,9 @@ internal static class InlinePhonemeAssembler
 
             if (seg.IsPhonemes)
             {
-                segIds = FrameRawSegment(seg.Text, phonemizer, phonemeIdMap, eosSet, plainEos);
+                segIds = FrameRawSegment(
+                    seg.Text, phonemizer, phonemeIdMap, eosSet, bos, plainEos,
+                    atStart: segIndex == firstContent, atEnd: segIndex == lastContent);
             }
             else
             {
@@ -156,6 +170,18 @@ internal static class InlinePhonemeAssembler
     }
 
     /// <summary>
+    /// Whether a <c>--raw-phonemes</c> line is empty or only white space.
+    /// Such a line is no utterance: the CLI skips it and writes nothing, as
+    /// the C++ and Python CLIs skip a blank input line (<c>rules.raw</c> and
+    /// <c>raw_blank_lines</c> of <c>tests/fixtures/phoneme_input/inline_cases.json</c>).
+    /// A line with characters but no known token is not blank: it is the
+    /// frame alone (<see cref="EncodeRawLine"/>).
+    /// </summary>
+    /// <param name="line">One stdin line.</param>
+    /// <returns><see langword="true"/> when the line is skipped.</returns>
+    internal static bool IsBlankRawLine(string? line) => string.IsNullOrWhiteSpace(line);
+
+    /// <summary>
     /// Encode one <c>--raw-phonemes</c> line as one utterance in the model's
     /// layout, the IDs an input that is only <c>[[ line ]]</c> gets
     /// (<c>rules.raw</c> of <c>tests/fixtures/phoneme_input/inline_cases.json</c>,
@@ -163,12 +189,17 @@ internal static class InlinePhonemeAssembler
     /// <list type="bullet">
     ///   <item>training layout (multilingual): BOS, PAD, (id, PAD)..., <c>$</c>,
     ///         with no extra PAD after an ID that is PAD, as the C++
-    ///         <c>phonemes_to_ids</c> writes it.</item>
+    ///         <c>phonemes_to_ids</c> writes it. A line's leading <c>^</c> and
+    ///         trailing <c>$</c> are dropped first, so the frame does not
+    ///         double them (<c>PiperVoice.phonemes_to_ids</c>); a trailing
+    ///         <c>?</c> is a phoneme there and stays.</item>
     ///   <item>openjtalk: BOS, ids..., EOS with no PAD. A line that starts
     ///         with <c>^</c> gets no extra BOS, and a line that ends with an
     ///         EOS (<c>$</c>, <c>?</c>, <c>?!</c>, <c>?.</c>, <c>?~</c>) gets
     ///         no extra <c>$</c>.</item>
     /// </list>
+    /// A line with no token the map knows is the frame alone, as
+    /// <c>PiperVoice</c> gives for <c>[[ line ]]</c>: the CLI synthesizes it.
     /// </summary>
     /// <param name="line">Space-separated phoneme tokens.</param>
     /// <param name="phonemeIdMap">The model's phoneme-ID map.</param>
@@ -176,8 +207,8 @@ internal static class InlinePhonemeAssembler
     /// <see cref="Program.UsesTrainingLayout"/> of the model's config.
     /// </param>
     /// <returns>
-    /// The framed IDs, or an empty array when the line has no token the map
-    /// knows (the CLI skips that line).
+    /// The framed IDs; empty only when the map has none of <c>^</c>,
+    /// <c>$</c> and a known token.
     /// </returns>
     internal static long[] EncodeRawLine(
         string line,
@@ -185,17 +216,13 @@ internal static class InlinePhonemeAssembler
         bool trainingLayout)
     {
         long[] raw = RawPhonemeParser.Parse(line, phonemeIdMap);
-        if (raw.Length == 0)
-        {
-            return raw;
-        }
-
         long? bos = SingleId(phonemeIdMap, "^");
         long? plainEos = SingleId(phonemeIdMap, "$");
         var ids = new List<long>((raw.Length * 2) + 3);
 
         if (trainingLayout)
         {
+            raw = TrimUserBosEos(raw, bos, plainEos, atStart: true, atEnd: true);
             long? pad = SingleId(phonemeIdMap, "_");
             if (bos is long b)
             {
@@ -223,19 +250,40 @@ internal static class InlinePhonemeAssembler
             return ids.ToArray();
         }
 
-        if (bos is long ob && raw[0] != ob)
+        if (bos is long ob && (raw.Length == 0 || raw[0] != ob))
         {
             ids.Add(ob);
         }
 
         ids.AddRange(raw);
 
-        if (plainEos is long oe && !EosIds(phonemeIdMap).Contains(raw[^1]))
+        if (plainEos is long oe && (raw.Length == 0 || !EosIds(phonemeIdMap).Contains(raw[^1])))
         {
             ids.Add(oe);
         }
 
         return ids.ToArray();
+    }
+
+    /// <summary>
+    /// Drop a written <c>^</c> at the start and a written <c>$</c> at the end
+    /// of phonemes a training-layout frame will wrap in its own BOS / <c>$</c>.
+    /// </summary>
+    private static long[] TrimUserBosEos(long[] raw, long? bos, long? plainEos, bool atStart, bool atEnd)
+    {
+        int start = 0;
+        int end = raw.Length;
+        if (atStart && start < end && raw[start] == bos)
+        {
+            start++;
+        }
+
+        if (atEnd && start < end && raw[end - 1] == plainEos)
+        {
+            end--;
+        }
+
+        return start == 0 && end == raw.Length ? raw : raw[start..end];
     }
 
     private static long? SingleId(Dictionary<string, int[]> phonemeIdMap, string symbol) =>
@@ -249,32 +297,56 @@ internal static class InlinePhonemeAssembler
     /// <summary>
     /// Parse a <c>[[ ]]</c> segment and frame it like a text segment of
     /// <paramref name="phonemizer"/>.
+    /// <para>
+    /// When the phonemizer frames IDs (BOS, PAD, EOS: the multilingual
+    /// training layout), a <c>^</c> that starts the utterance and a <c>$</c>
+    /// that ends it are dropped before framing, as
+    /// <c>PiperVoice.phonemes_to_ids</c> drops them, so the frame does not
+    /// double them.
+    /// </para>
     /// </summary>
     private static long[] FrameRawSegment(
         string text,
         IPhonemizer phonemizer,
         Dictionary<string, int[]> phonemeIdMap,
         HashSet<long> eosSet,
-        long? plainEos)
+        long? bos,
+        long? plainEos,
+        bool atStart,
+        bool atEnd)
     {
         long[] raw = RawPhonemeParser.Parse(text, phonemeIdMap);
-        var rawIds = raw.Select(id => (int)id).ToList();
-        var nullProsody = new List<ProsodyInfo?>(new ProsodyInfo?[rawIds.Count]);
-
-        (List<int> framedIds, List<ProsodyInfo?> _) =
-            phonemizer.PostProcessIds(rawIds, nullProsody, phonemeIdMap);
-        long[] framed = framedIds.Select(id => (long)id).ToArray();
+        long[] framed = PostProcess(raw, phonemizer, phonemeIdMap);
+        if (framed.Length > raw.Length)
+        {
+            long[] trimmed = TrimUserBosEos(raw, bos, plainEos, atStart, atEnd);
+            if (trimmed.Length != raw.Length)
+            {
+                raw = trimmed;
+                framed = PostProcess(raw, phonemizer, phonemeIdMap);
+            }
+        }
 
         // MultilingualPhonemizer picks its EOS from the last text it
         // phonemized ("?" after a question). An EOS the framing appended to
-        // a [[ ]] segment is the plain one: the segment asks no question.
+        // a [[ ]] segment is the plain one: the segment asks no question,
+        // also when its last phoneme is a written "?" (PiperVoice ends
+        // "ka? [[ o ? ]]" with "$").
         bool appended = framed.Length > raw.Length;
-        bool userEnded = raw.Length > 0 && eosSet.Contains(raw[^1]);
-        if (appended && !userEnded && plainEos is long e && eosSet.Contains(framed[^1]))
+        if (appended && plainEos is long e && eosSet.Contains(framed[^1]))
         {
             framed[^1] = e;
         }
 
         return framed;
+    }
+
+    private static long[] PostProcess(long[] raw, IPhonemizer phonemizer, Dictionary<string, int[]> phonemeIdMap)
+    {
+        var rawIds = raw.Select(id => (int)id).ToList();
+        var nullProsody = new List<ProsodyInfo?>(new ProsodyInfo?[rawIds.Count]);
+        (List<int> framedIds, List<ProsodyInfo?> _) =
+            phonemizer.PostProcessIds(rawIds, nullProsody, phonemeIdMap);
+        return framedIds.Select(id => (long)id).ToArray();
     }
 }
