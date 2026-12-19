@@ -7,7 +7,8 @@ supported on. The CLI help extraction used ``lts/*``, which moves to a new
 major on its own. Every ``actions/setup-node`` step must name a fixed
 version at or above the engines floor, and the G2P package must also be
 tested on a newer major (a push to dev; pull requests keep the floor,
-docs/ci/pr-vs-dev-matrix.md).
+docs/ci/pr-vs-dev-matrix.md). Both npm packages, the G2P package and
+``piper-plus``, are tested that way.
 
 Go: ``go.mod`` says ``go 1.26.0``, the minimum, so a newer Go is in range,
 but every job pinned ``'1.26'`` and none tried ``stable``. The jobs also
@@ -125,21 +126,40 @@ def test_every_setup_node_pins_a_supported_major():
     assert not bad, "\n".join(bad)
 
 
-def _g2p_wasm_test_nodes(event: str) -> set[str]:
+# The job that tests each npm package. The package `piper-plus` was tested on
+# Node 24 only after the G2P package got Node 26 (#1105).
+NPM_PACKAGE_TEST_JOBS = {
+    "src/wasm/g2p/package.json": ("g2p-wasm-ci.yml", "test"),
+    "src/wasm/openjtalk-web/package.json": ("test-webassembly.yml", "test-openjtalk-web"),
+}
+
+
+def test_every_npm_package_has_a_test_job():
+    assert set(NPM_PACKAGE_TEST_JOBS) == set(NPM_PACKAGES)
+
+
+def _test_nodes(workflow: str, job_id: str, event: str) -> set[str]:
     jobs, warnings = ci_job_matrix.expand(event)
     assert not warnings, warnings
-    names = [j.name for j in jobs if j.workflow == "g2p-wasm-ci.yml" and j.job == "test"]
-    assert names, f"g2p-wasm-ci.yml::test does not run on {event}"
-    return {re.search(r"node (\S+)\)$", n).group(1) for n in names}
+    names = [j.name for j in jobs if j.workflow == workflow and j.job == job_id]
+    assert names, f"{workflow}::{job_id} does not run on {event}"
+    nodes = set()
+    for name in names:
+        m = re.search(r"node (\S+)\)$", name)
+        assert m, f"{workflow}::{name} does not name its Node version"
+        nodes.add(m.group(1))
+    return nodes
 
 
-def test_g2p_package_is_tested_on_the_floor_and_a_newer_node():
+@pytest.mark.parametrize("package", sorted(NPM_PACKAGE_TEST_JOBS))
+def test_npm_package_is_tested_on_the_floor_and_a_newer_node(package):
+    workflow, job_id = NPM_PACKAGE_TEST_JOBS[package]
     floor = _engines_floor()
-    pr = _g2p_wasm_test_nodes("pull_request")
-    push = _g2p_wasm_test_nodes("push")
-    assert pr == {f"{floor}.x"}, f"a pull request runs the engines floor only: {pr}"
+    pr = _test_nodes(workflow, job_id, "pull_request")
+    push = _test_nodes(workflow, job_id, "push")
+    assert pr == {f"{floor}.x"}, f"{package}: a pull request runs the engines floor only: {pr}"
     newer = {v for v in push if int(v.split(".")[0]) > floor}
-    assert f"{floor}.x" in push and newer, f"a push to dev runs Node {floor} and a newer major: {push}"
+    assert f"{floor}.x" in push and newer, f"{package}: a push to dev runs Node {floor} and a newer major: {push}"
 
 
 # --- Go -----------------------------------------------------------------------
