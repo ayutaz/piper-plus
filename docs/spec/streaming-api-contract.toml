@@ -193,9 +193,8 @@ return_type = "Promise<void> (chunks delivered to options.onChunk)"
 back_pressure = "callback-driven; the next chunk is phonemized while the current one is synthesized"
 notes = """
 options.onChunk receives a Float32Array per chunk. Chunks come from
-TextChunker.split inside StreamingTTSPipeline.synthesizeAndPlay, a JS
-splitter that follows text-splitter-contract.toml for every language since
-Issue #1079 (it checks every split_cases entry). There is no `AudioResult.streaming`
+TextChunker.split inside StreamingTTSPipeline.synthesizeAndPlay, not from
+the text-splitter contract's splitter. There is no `AudioResult.streaming`
 property and synthesize() has no `streaming` option. Each chunk is fed the
 prosody_features rows of its own phoneme ids, as synthesize() feeds them
 (inference-input-contract.toml [prosody_features]).
@@ -440,8 +439,7 @@ note = "Callers wanting non-blocking streams should call from a dedicated thread
 # Consumer cancellation        ✓ (2)    ✓ (5)   ✓ (6)   ✓ (3)   -       ✓ (4)
 # Sub-sentence chunks          N/A      N/A     N/A     N/A     N/A     N/A
 #
-# (1) chunks come from TextChunker.split, which follows the text-splitter
-#     contract for every language since Issue #1079.
+# (1) chunks come from TextChunker.split, not the text-splitter contract.
 # (2) generator close().
 # (3) ctx cancellation.
 # (4) piper_plus_synthesize_streaming_ex, callback returns non-zero.
