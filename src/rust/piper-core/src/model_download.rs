@@ -290,7 +290,7 @@ pub fn builtin_registry() -> &'static [ModelInfo] {
                 name: "zero-shot-base-zs-v1".to_string(),
                 language: "ja-en-zh-es-fr-pt".to_string(),
                 quality: "experimental".to_string(),
-                description: "Experimental zs-v1 base; requires a CAM++ 192-dimensional reference embedding".to_string(),
+                description: "Experimental zs-v1 base; requires a CAM++ 192-dimensional reference embedding; not quality-approved".to_string(),
                 model_url: "https://huggingface.co/ayousanz/piper-plus-base/resolve/3620ed788667cb76f08bd6cf2db8152c1f4c8bd1/releases/zs-v1/base.onnx".to_string(),
                 config_url: "https://huggingface.co/ayousanz/piper-plus-base/resolve/3620ed788667cb76f08bd6cf2db8152c1f4c8bd1/releases/zs-v1/base.onnx.json".to_string(),
                 size_bytes: Some(40_777_457),
@@ -299,7 +299,7 @@ pub fn builtin_registry() -> &'static [ModelInfo] {
                 name: "tsukuyomi-6lang-v2".to_string(),
                 language: "ja-en-zh-es-fr-pt".to_string(),
                 quality: "medium".to_string(),
-                description: "Tsukuyomi-chan 6-language model (JA/EN/ZH/ES/FR/PT, MB-iSTFT)"
+                description: "Tsukuyomi-chan 6-language TTS model fine-tuned from multilingual base (FP16, MB-iSTFT)"
                     .to_string(),
                 model_url: huggingface_url(
                     "ayousanz/piper-plus-tsukuyomi-chan",
@@ -313,7 +313,7 @@ pub fn builtin_registry() -> &'static [ModelInfo] {
                 language: "ja-en-zh-es-fr-pt".to_string(),
                 quality: "medium".to_string(),
                 description:
-                    "CSS10 Japanese 6-language model fine-tuned from multilingual base (FP16, MB-iSTFT)"
+                    "CSS10 Japanese 6-language TTS model fine-tuned from multilingual base (FP16, MB-iSTFT, 6841 utterances)"
                         .to_string(),
                 model_url: huggingface_url(
                     "ayousanz/piper-plus-css10-ja-6lang",

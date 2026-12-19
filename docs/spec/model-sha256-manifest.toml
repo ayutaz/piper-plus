@@ -23,11 +23,18 @@
 #   3. Compute SHA-256 of the published bytes (sha256sum / shasum -a 256).
 #   4. Update this file's `sha256` and `bytes` fields IN THE SAME COMMIT
 #      that bumps CHANGELOG.md and (if applicable) release-versions.toml.
+#      Update the copies of the old value in the same commit: every file in
+#      COPY_SITES of scripts/check_sha256_copies.py (workflows, runtime
+#      tests, the WASM model manager, the HF Space, the notebook).
 #   5. Publish.
 #
 # Current CI gate: scripts/check_model_sha256_manifest.py validates structure
 # and published-entry hash/size fields. It does not download the artifacts
 # or establish that runtime loaders enforce the normative verification rules.
+# scripts/check_sha256_copies.py compares every copy of these values in the
+# tree with this file: a truncated or mistyped copy, a file that copies a
+# value without being listed in its COPY_SITES, and a listed copy that still
+# holds a value this file no longer pins all fail (Issue #1083).
 #
 # Implementations:
 #   Python:    src/python_run/piper_plus/download.py

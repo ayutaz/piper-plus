@@ -241,6 +241,19 @@ fn print_model_notice_once(inputs: &[&str]) {
     eprintln!("{}", piper_plus::model_download::MODEL_NOTICE_FOOTER);
 }
 
+/// Environment variable that overrides the model directory
+/// (`cache_directory.env_override` in `test/model_resolution_vectors.json`).
+const MODEL_DIR_ENV: &str = "PIPER_PLUS_MODEL_DIR";
+
+/// Model directory from `--model-dir`, else from [`MODEL_DIR_ENV`].
+/// `None` falls back to `model_download::default_model_dir`.
+fn resolve_model_dir_arg(
+    cli_model_dir: Option<PathBuf>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<PathBuf> {
+    cli_model_dir.or_else(|| env(MODEL_DIR_ENV).map(PathBuf::from))
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
@@ -263,11 +276,8 @@ fn main() -> Result<()> {
             .map(PathBuf::from)
     });
 
-    let model_dir_arg = cli.model_dir.clone().or_else(|| {
-        std::env::var("PIPER_PLUS_MODEL_DIR")
-            .ok()
-            .map(PathBuf::from)
-    });
+    let model_dir_arg =
+        resolve_model_dir_arg(cli.model_dir.clone(), |name| std::env::var(name).ok());
 
     // ログ初期化
     let env_filter = if cli.quiet {
@@ -976,6 +986,41 @@ fn load_speaker_embedding(path: &std::path::Path) -> Result<Vec<f32>> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// `cache_directory.env_override` from `test/model_resolution_vectors.json`.
+    fn canonical_model_dir_env() -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../test/model_resolution_vectors.json");
+        let text = std::fs::read_to_string(&path).expect("canonical vectors readable");
+        let data: serde_json::Value = serde_json::from_str(&text).unwrap();
+        data["cache_directory"]["env_override"]
+            .as_str()
+            .expect("cache_directory.env_override")
+            .to_string()
+    }
+
+    #[test]
+    fn model_dir_env_is_the_canonical_override() {
+        // The env name in the vectors is the one the CLI reads; a stale name
+        // (PIPER_MODEL_DIR) fails here.
+        let env_name = canonical_model_dir_env();
+        let lookup = |name: &str| (name == env_name).then(|| "/canonical/models".to_string());
+        assert_eq!(
+            resolve_model_dir_arg(None, lookup),
+            Some(PathBuf::from("/canonical/models"))
+        );
+    }
+
+    #[test]
+    fn model_dir_flag_wins_over_env() {
+        let env_name = canonical_model_dir_env();
+        let lookup = |name: &str| (name == env_name).then(|| "/from/env".to_string());
+        assert_eq!(
+            resolve_model_dir_arg(Some(PathBuf::from("/from/flag")), lookup),
+            Some(PathBuf::from("/from/flag"))
+        );
+        assert_eq!(resolve_model_dir_arg(None, |_| None), None);
+    }
 
     #[test]
     fn jsonl_default_writes_numbered_files_and_respects_record_name() {
