@@ -108,6 +108,30 @@ def _read(root: Path, rel: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _csharp_user_agent_version(root: Path, manifest: str) -> str:
+    """The C# User-Agent's version, read as lint-gates reads it (#1083)."""
+    text = _read(root, manifest)
+    m = re.search(r'"PiperPlus/(\d[^"{}]*)"', text)
+    if m:
+        return m.group(1)
+    if not re.search(
+        r"PiperPlus/\{typeof\(\w+\)\.Assembly\.GetName\(\)\.Version", text
+    ):
+        raise ValueError(f"no `PiperPlus/<version>` User-Agent in {manifest}")
+    for parent in (root / manifest).parents:
+        projects = sorted(parent.glob("*.csproj"))
+        if projects:
+            csproj = projects[0].read_text(encoding="utf-8")
+            for tag in ("AssemblyVersion", "Version"):
+                v = re.search(rf"<{tag}>([^<]+)</{tag}>", csproj)
+                if v:
+                    return v.group(1).strip()
+            raise ValueError(f"<Version> not found in {projects[0].name}")
+        if parent == root:
+            break
+    raise ValueError(f"no .csproj above {manifest}")
+
+
 def _gate_version(root: Path, manifest: str, field: str | None) -> str:
     """The version lint-gates extracts from ``manifest`` (same regexes)."""
     if manifest == "VERSION" or manifest.endswith("/VERSION"):
@@ -122,6 +146,8 @@ def _gate_version(root: Path, manifest: str, field: str | None) -> str:
         if not m:
             raise ValueError(f"<Version> not found in {manifest}")
         return m.group(1).strip()
+    if manifest.endswith(".cs"):
+        return _csharp_user_agent_version(root, manifest)
     if manifest.endswith("Cargo.toml"):
         for line in _read(root, manifest).splitlines():
             m = re.match(r'^\s*version\s*=\s*"([^"]+)"\s*$', line)

@@ -131,7 +131,7 @@ def test_only_the_python_and_wasm_cells_install_the_project(workflow):
     by_name = {s.get("name"): s for s in steps}
     project = "matrix.runtime == 'python' || matrix.runtime == 'wasm'"
     assert by_name["Install harness deps (inference + onnxruntime)"]["if"] == project
-    assert by_name["Download NLTK data"]["if"] == project
+    assert by_name["Fetch pinned NLTK data"]["if"] == project
     resolve = next(s for s in steps if s.get("id") == "cli")["run"]
     assert 'python | wasm) echo "harness=uv run python"' in resolve
     assert '*) echo "harness=uv run --no-project python"' in resolve

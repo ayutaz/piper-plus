@@ -154,7 +154,11 @@ EXPOSE 6006 8888
 # Download NLTK data required by the bundled English phonemizer
 # Use a shared path so data is accessible after USER switch to non-root
 ENV NLTK_DATA=/usr/share/nltk_data
-RUN python -c "import nltk; nltk.download('averaged_perceptron_tagger', download_dir='/usr/share/nltk_data'); nltk.download('averaged_perceptron_tagger_eng', download_dir='/usr/share/nltk_data'); nltk.download('cmudict', download_dir='/usr/share/nltk_data')"
+# Pinned nltk_data commit with sha256 checks (#1076): nltk.download takes
+# whatever the gh-pages branch holds on the day of the build.
+COPY scripts/fetch_nltk_data.py /tmp/fetch_nltk_data.py
+RUN python /tmp/fetch_nltk_data.py --dest /usr/share/nltk_data \
+    && rm /tmp/fetch_nltk_data.py
 
 # Run tests during build to verify the container is working
 RUN echo "=== Running build-time tests ===" && \
