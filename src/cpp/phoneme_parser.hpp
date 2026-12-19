@@ -66,9 +66,27 @@ std::vector<Phoneme> parsePhonemeString(const std::string& phonemeStr, PhonemeTy
 // the BOS and EOS that phonemes_to_ids then leaves out, '^' first unless the
 // line starts with it and '$' last unless the line ends with an EOS ('$', '?',
 // or the '?!' '?.' '?~' PUA symbols). A multilingual voice gets BOS, PAD and
-// EOS from phonemes_to_ids (phonemeIdConfigFor). An empty line stays empty.
+// EOS from phonemes_to_ids (phonemeIdConfigFor), so a '^' that starts the line
+// and a '$' that ends it are dropped here rather than written twice, as the
+// Python runtime frames such a line (PiperVoice.phonemes_to_ids). An empty
+// line stays empty.
 std::vector<Phoneme> parseRawPhonemeLine(const std::string& line, PhonemeTypeInt phonemeType,
                                          const PhonemeIdMap* idMap = nullptr);
+
+// The phonemes of one [[ ]] block: parsePhonemeString(), then, when idMap is
+// given and not empty, without the symbols the map lacks (each with a
+// warning), as the other runtimes read a block (rules.tokens of
+// inline_cases.json). The utterance's BOS and EOS are then found among the
+// symbols the model has, as in the Python runtime (resolve_inline_phonemes).
+std::vector<Phoneme> parseInlinePhonemeBlock(const std::string& phonemes,
+                                             PhonemeTypeInt phonemeType,
+                                             const PhonemeIdMap* idMap = nullptr);
+
+// '$', '?' and the '?!' '?.' '?~' PUA symbols: the openjtalk EOS symbols.
+inline bool isOpenJTalkEosSymbol(Phoneme p) {
+    return p == U'$' || p == U'?' || p == 0xE016 /* ?! */ || p == 0xE017 /* ?. */ ||
+           p == 0xE018 /* ?~ */;
+}
 
 } // namespace piper
 

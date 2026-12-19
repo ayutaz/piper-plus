@@ -275,7 +275,20 @@ std::vector<Phoneme> parsePhonemeString(const std::string& phonemeStr,
 std::vector<Phoneme> parseRawPhonemeLine(const std::string& line, PhonemeTypeInt phonemeType,
                                          const PhonemeIdMap* idMap) {
     std::vector<Phoneme> phonemes = parsePhonemeString(line, phonemeType, idMap);
-    if (phonemes.empty() || phonemeType != PHONEME_TYPE_OPENJTALK) {
+    if (phonemes.empty()) {
+        return phonemes;
+    }
+
+    if (phonemeType != PHONEME_TYPE_OPENJTALK) {
+        // multilingual: phonemes_to_ids writes BOS, PAD and EOS. A '^' that
+        // starts the line and a '$' that ends it are those, not phonemes to
+        // write a second time (PiperVoice.phonemes_to_ids).
+        if (!phonemes.empty() && phonemes.front() == U'^') {
+            phonemes.erase(phonemes.begin());
+        }
+        if (!phonemes.empty() && phonemes.back() == U'$') {
+            phonemes.pop_back();
+        }
         return phonemes;
     }
 
@@ -284,13 +297,30 @@ std::vector<Phoneme> parseRawPhonemeLine(const std::string& line, PhonemeTypeInt
     if (phonemes.front() != U'^') {
         phonemes.insert(phonemes.begin(), U'^');
     }
-    const Phoneme last = phonemes.back();
-    const bool endsWithEos = last == U'$' || last == U'?' || last == 0xE016 /* ?! */ ||
-                             last == 0xE017 /* ?. */ || last == 0xE018 /* ?~ */;
-    if (!endsWithEos) {
+    if (!isOpenJTalkEosSymbol(phonemes.back())) {
         phonemes.push_back(U'$');
     }
     return phonemes;
+}
+
+std::vector<Phoneme> parseInlinePhonemeBlock(const std::string& phonemes,
+                                             PhonemeTypeInt phonemeType,
+                                             const PhonemeIdMap* idMap) {
+    std::vector<Phoneme> symbols = parsePhonemeString(phonemes, phonemeType, idMap);
+    if (idMap == nullptr || idMap->empty()) {
+        return symbols;
+    }
+    std::vector<Phoneme> known;
+    known.reserve(symbols.size());
+    for (Phoneme p : symbols) {
+        if (idMap->count(p) > 0) {
+            known.push_back(p);
+        } else {
+            spdlog::warn("Inline phoneme U+{:04X} is not in the model's phoneme_id_map (skipped)",
+                         static_cast<uint32_t>(p));
+        }
+    }
+    return known;
 }
 
 } // namespace piper

@@ -265,13 +265,15 @@ protected:
     // The offset rule across SENTENCE units. Inline `[[ ]]` notation is the
     // only way to force three synthesize() units out of one call: plain
     // multi-sentence text is flattened into a single unit by the multilingual
-    // phonemizer. The units land in the per-sentence loop, so the gap between
-    // them is the inter-sentence silence -- which is what pins the
-    // `emittedSamples += sentenceSilenceSamples` step. Deleting that step
-    // shifts every unit after the first by -0.2 s.
+    // phonemizer, while text with a `[[ ]]` block is split at its sentence
+    // ends, as the Python runtime splits it (#1015). The units land in the
+    // per-sentence loop, so the gap between them is the inter-sentence
+    // silence -- which is what pins the `emittedSamples +=
+    // sentenceSilenceSamples` step. Deleting that step shifts every unit
+    // after the first by -0.2 s.
     void expectMultiUnitOffsetsExact(const Aggregator &agg) {
         SCOPED_TRACE(agg.name);
-        const std::string combinedText = "Hola. [[ m u n d o ]] Adios.";
+        const std::string combinedText = "Hola. [[ m u n d o ]] Adios. Hola.";
 
         std::size_t combinedSamples = 0;
         piper::SynthesisResult combined;
@@ -279,8 +281,8 @@ protected:
             agg.run(combinedText, combinedSamples, combined));
 
         ASSERT_TRUE(combined.hasTimingInfo);
-        // Pinned measurement: 5 + 5 + 7 entries across the three units.
-        ASSERT_EQ(combined.phonemeTimings.size(), 17u);
+        // Pinned measurement: 5 + (5 + 7) + 5 entries across the three units.
+        ASSERT_EQ(combined.phonemeTimings.size(), 22u);
         expectMonotonic(combined.phonemeTimings);
 
         // Re-synthesize each unit alone with the trailing sentence silence
@@ -292,8 +294,9 @@ protected:
             voice.synthesisConfig.sentenceSilenceSeconds;
         voice.synthesisConfig.sentenceSilenceSeconds = 0.0f;
 
-        const std::vector<std::string> segments = {"Hola.", "[[ m u n d o ]]",
-                                                   "Adios."};
+        // The block and the text after it, up to the sentence end, are one
+        // utterance.
+        const std::vector<std::string> segments = {"Hola.", "[[ m u n d o ]] Adios.", "Hola."};
         std::vector<std::size_t> unitSamples;
         std::vector<std::vector<piper::PhonemeInfo>> unitTimings;
         for (const auto &segment : segments) {
@@ -313,8 +316,8 @@ protected:
         // Pinned per-unit entry counts.
         ASSERT_EQ(unitTimings.size(), 3u);
         EXPECT_EQ(unitTimings[0].size(), 5u);
-        EXPECT_EQ(unitTimings[1].size(), 5u);
-        EXPECT_EQ(unitTimings[2].size(), 7u);
+        EXPECT_EQ(unitTimings[1].size(), 12u);
+        EXPECT_EQ(unitTimings[2].size(), 5u);
         ASSERT_GT(combined.phonemeTimings.size(), unitTimings[0].size())
             << "the 3-unit run must carry strictly more entries than one unit";
 

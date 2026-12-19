@@ -62,7 +62,13 @@ usual and `[[ ]]` segments add their phonemes with zero prosody; the joined
 phonemes get one BOS and one EOS in the layout the model was trained on
 (OpenJTalk models: no PAD; multilingual models: a PAD after each phoneme).
 The EOS is the one the text ends with (a question's `?`), or `$` when the
-utterance ends with `[[ ]]`.
+utterance ends with `[[ ]]`. A `^` that starts the utterance and a `$` that
+ends it are that BOS and EOS, not phonemes written a second time: on an
+OpenJTalk model `[[ ^ o i $ ]]` is `^ o i $`, and on a multilingual model
+`[[ ^ o i $ ]]` is `^ _ o _ i _ $`, the same IDs as `[[ o i ]]`. Before
+#1015 the C++ runtime made each `[[ ]]` block and each text segment its own
+inference, so `[[ o i ]]` on an OpenJTalk model had no BOS or EOS, and a `^`
+or `$` written for a multilingual model came on top of the ones it adds.
 
 Sentence splitting never cuts a `[[ ]]` block, even when its phonemes hold a
 terminator (`[[ k a ? ]]`, `[[ t . a ]]`): `こんにちは。[[ k a ? ]] です。` is
@@ -87,6 +93,7 @@ framed in the layout the model was trained on (#1015, #1088).
 | `openjtalk` | `^ o i $` | `^ o i $` (a BOS or EOS you write is not added again) |
 | `openjtalk` | `k a ?` / `o ?!` | `^ k a ?` / `^ o ?!` (a line that ends with `$`, `?`, `?!`, `?.` or `?~` keeps it as the EOS) |
 | `multilingual` / `bilingual` | `t pau ɛ` | `^ _ t _ _ ɛ _ $` (BOS, PAD, each ID followed by PAD except a PAD, `$`) |
+| `multilingual` / `bilingual` | `^ t ɛ $` | `^ _ t _ ɛ _ $` (a `^` first and a `$` last are the BOS and EOS, not added again) |
 
 Write only the phonemes; the CLI adds the BOS, EOS and PAD. Before #1015 the
 C# CLI passed the token IDs with no BOS, EOS or PAD, and the C++ CLI added no
