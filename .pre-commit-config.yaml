@@ -696,14 +696,14 @@ repos:
         files: ^(docs/spec/inference-input-contract\.toml|scripts/check_inference_input_contract\.py|src/python_run/piper_plus/(voice|config|inference_config)\.py|src/rust/piper-core/src/engine\.rs|src/go/piperplus/synthesize\.go|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/python/piper_train/infer_onnx\.py|src/python/piper_train/speaker_encoder/ecapa_tdnn\.py|src/python_run/piper_plus/http_server\.py)$
         pass_filenames: false
 
-      # Audio output format (sample_rate=22050 / 16-bit / mono / LE) の
+      # Audio output format (sample_rate / 16-bit / mono / LE) の
       # cross-runtime gate。 既存 CI のみだったもの。 sample_rate mismatch は
       # silent pitch shift を引き起こすため drift 検出が critical。
       - id: audio-format-contract
         name: Audio output format contract (WAV header parity)
         entry: uv run --no-sync python scripts/check_audio_format_contract.py
         language: system
-        files: ^(docs/spec/audio-format-contract\.toml|scripts/check_audio_format_contract\.py|src/python_run/piper_plus/(voice|http_server|webui)\.py|src/rust/piper-core/src/engine\.rs|src/go/piperplus/synthesize\.go|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/wasm/openjtalk-web/src/index\.js)$
+        files: ^(docs/spec/audio-format-contract\.toml|scripts/check_audio_format_contract\.py|src/python_run/piper_plus/(voice|http_server|webui)\.py|src/cpp/(piper\.cpp|wavfile\.hpp)|src/rust/piper-core/src/engine\.rs|src/go/piperplus/synthesize\.go|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/wasm/openjtalk-web/src/index\.js)$
         pass_filenames: false
 
       # ORT session warmup / threading / opt_path contract gate。 全 runtime の

@@ -1,0 +1,75 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+
+namespace PiperPlus.Cli.Tests;
+
+/// <summary>
+/// Runs the built <c>piper-plus</c> CLI in a child process, for tests that
+/// read stdin the way the CLI does (<c>Console.OpenStandardInput</c>, which
+/// <c>Console.SetIn</c> does not redirect).
+/// </summary>
+internal static class CliRunner
+{
+    /// <summary>Feed <paramref name="stdinLines"/> to the CLI and wait for it.</summary>
+    /// <returns>The exit code and the whole stderr.</returns>
+    internal static (int Exit, string Stderr) Run(IEnumerable<string> stdinLines, params string[] args)
+    {
+        // The CLI is a ProjectReference, so its assembly sits next to ours.
+        string cliDll = Path.Join(AppContext.BaseDirectory, "PiperPlus.Cli.dll");
+        string dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") is { Length: > 0 } host
+            ? host
+            : "dotnet";
+
+        var psi = new ProcessStartInfo(dotnet)
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        psi.ArgumentList.Add("exec");
+        psi.ArgumentList.Add(cliDll);
+        foreach (string a in args)
+        {
+            psi.ArgumentList.Add(a);
+        }
+
+        using Process p = Process.Start(psi)!;
+        System.Threading.Tasks.Task<string> stderr = p.StandardError.ReadToEndAsync();
+        System.Threading.Tasks.Task<string> stdout = p.StandardOutput.ReadToEndAsync();
+        foreach (string line in stdinLines)
+        {
+            p.StandardInput.WriteLine(line);
+        }
+
+        p.StandardInput.Close();
+        if (!p.WaitForExit(TimeSpan.FromMinutes(2)))
+        {
+            p.Kill(entireProcessTree: true);
+            throw new TimeoutException("CLI did not exit within 2 minutes");
+        }
+
+        _ = stdout.Result;
+        return (p.ExitCode, stderr.Result);
+    }
+
+    /// <summary>The absolute path of a repository file, found upward from the test binaries.</summary>
+    internal static string RepoPath(string relative)
+    {
+        DirectoryInfo? d = new(AppContext.BaseDirectory);
+        while (d is not null)
+        {
+            string path = Path.Join(d.FullName, relative.Replace('/', Path.DirectorySeparatorChar));
+            if (File.Exists(path))
+            {
+                return path;
+            }
+
+            d = d.Parent;
+        }
+
+        throw new FileNotFoundException($"Could not locate {relative} from {AppContext.BaseDirectory}");
+    }
+}

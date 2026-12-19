@@ -568,7 +568,8 @@ TEST_F(CApiIntegrationTest, TimingAfterSynthesis) {
     piper_plus_free(engine);
 }
 
-// Multi-unit coverage. Inline `[[ ... ]]` notation splits the text into several
+// Multi-unit coverage. Text with an inline `[[ ... ]]` block is split at its
+// sentence ends (#1015, as the Python runtime splits it) into several
 // synthesize() units inside one piper_plus_synthesize() call, which is exactly
 // where #652 dropped timings: only the first unit (or none at all) survived.
 //
@@ -649,8 +650,8 @@ TEST_F(CApiIntegrationTest, TimingSpansAllInlinePhonemeUnits) {
 
     // Each unit alone, sentence silence off, so numSamples is exactly that
     // unit's audio length.
-    const std::vector<std::string> segments = {"Hola.", "[[ m u n d o ]]",
-                                               "Adios."};
+    // The block and the text after it, up to the sentence end, are one unit.
+    const std::vector<std::string> segments = {"Hola.", "[[ m u n d o ]] Adios.", "Hola."};
     std::vector<Unit> units(segments.size());
     for (std::size_t i = 0; i < segments.size(); ++i) {
         SCOPED_TRACE(segments[i]);
@@ -660,7 +661,7 @@ TEST_F(CApiIntegrationTest, TimingSpansAllInlinePhonemeUnits) {
     const float sentenceSilenceSec = 0.2f;
     Unit combined;
     ASSERT_NO_FATAL_FAILURE(
-        collect("Hola. [[ m u n d o ]] Adios.", sentenceSilenceSec, combined));
+        collect("Hola. [[ m u n d o ]] Adios. Hola.", sentenceSilenceSec, combined));
 
     // Same expression the aggregator uses (piper.cpp), truncation included.
     // channels is 1 on every shipped voice and the C API exposes no channel

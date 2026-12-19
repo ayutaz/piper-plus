@@ -11,12 +11,15 @@ invalid line must stop the CLI with the contract's error code.
 The parser itself is covered case by case in
 ``src/cpp/tests/test_jsonl_prosody_contract.cpp`` (``jsonl_prosody_cases.json``).
 
-Skipped when the CLI has not been built (``cmake --build build --target piper``).
+Skipped when the CLI has not been built (``cmake --build build --target piper``),
+unless ``PIPER_PLUS_REQUIRE_CPP_CLI=1`` (the C++ CI job sets it, with
+``PIPER_PLUS_CPP_CLI`` naming the binary): then a missing binary fails.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import wave
 from pathlib import Path
@@ -30,7 +33,13 @@ BIN_CANDIDATES = [
     REPO_ROOT / "build" / "piper-plus",
     REPO_ROOT / "build" / "piper",
 ]
-BIN = next((p for p in BIN_CANDIDATES if p.is_file()), BIN_CANDIDATES[0])
+_EXPLICIT_BIN = os.environ.get("PIPER_PLUS_CPP_CLI")
+if _EXPLICIT_BIN:
+    BIN = Path(_EXPLICIT_BIN)
+    if not BIN.is_absolute():
+        BIN = REPO_ROOT / BIN
+else:
+    BIN = next((p for p in BIN_CANDIDATES if p.is_file()), BIN_CANDIDATES[0])
 MODEL = REPO_ROOT / "test" / "models" / "multilingual-test-medium.onnx"
 CONFIG = REPO_ROOT / "test" / "models" / "multilingual-test-medium.onnx.json"
 FIXTURE = (
@@ -41,6 +50,13 @@ FIXTURE = (
     / "parity"
     / "prosody_phoneme_ids.jsonl"
 )
+
+if os.environ.get("PIPER_PLUS_REQUIRE_CPP_CLI") == "1" and (
+    not BIN.is_file() or not MODEL.exists()
+):
+    raise FileNotFoundError(
+        f"PIPER_PLUS_REQUIRE_CPP_CLI=1 but {BIN} or {MODEL} is missing"
+    )
 
 pytestmark = pytest.mark.skipif(
     not BIN.is_file() or not MODEL.exists(),

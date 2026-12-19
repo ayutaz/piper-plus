@@ -44,6 +44,8 @@ on:
       - 'scripts/check_test_skips.py'
       - 'scripts/test_cpp_cli_input_sanitize.py'
       - 'scripts/test_cpp_cli_warmup.py'
+      - 'tests/scripts/test_cpp_cli_phoneme_ids.py'
+      - 'tests/scripts/test_cpp_cli_jsonl_prosody.py'
       - 'docs/spec/ort-session-contract.toml'
       - 'scripts/check_loanword_consistency.py'
       - 'scripts/check_swedish_lid_consistency.py'
@@ -165,6 +167,11 @@ jobs:
               # tests/fixtures/ort_session/ below.
               - 'scripts/test_cpp_cli_warmup.py'
               - 'docs/spec/ort-session-contract.toml'
+              # The CLI phoneme input E2E (#1015) runs these with pytest; the
+              # prosody one reads the parity JSONL.
+              - 'tests/scripts/test_cpp_cli_phoneme_ids.py'
+              - 'tests/scripts/test_cpp_cli_jsonl_prosody.py'
+              - 'tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl'
               # Contract fixtures, test models and golden data the C++ unit tests
               # open (#1108).
               - 'tests/fixtures/ort_session/**'

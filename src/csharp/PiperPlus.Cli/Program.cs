@@ -803,7 +803,9 @@ internal static partial class Program
                     string? line;
                     while ((line = stdinReader.ReadLine()) is not null)
                     {
-                        if (string.IsNullOrWhiteSpace(line))
+                        // A blank line is no utterance in either mode
+                        // (InlinePhonemeAssembler.IsBlankRawLine).
+                        if (InlinePhonemeAssembler.IsBlankRawLine(line))
                         {
                             continue;
                         }
@@ -839,6 +841,21 @@ internal static partial class Program
 
                             if (utterance?.PhonemeIds is not null)
                             {
+                                // prosody_features is checked as inference checks it
+                                // (JsonlProsodyParser), so --test-mode rejects what
+                                // synthesis would reject.
+                                try
+                                {
+                                    _ = JsonlProsodyParser.FromUtterance(utterance);
+                                }
+                                catch (FormatException ex)
+                                {
+                                    // No "[ERR] " so the line matches the contract's "^piper-plus: ".
+                                    Console.Error.WriteLine($"{ex.Message} on line {lineNum}");
+                                    Environment.ExitCode = 1;
+                                    return Environment.ExitCode;
+                                }
+
                                 Console.Error.WriteLine(
                                     $"[test-mode] line {lineNum}: phoneme_ids({utterance.PhonemeIds.Length}): " +
                                     $"[{string.Join(", ", utterance.PhonemeIds)}]");
@@ -851,7 +868,11 @@ internal static partial class Program
                         }
                         catch (JsonException ex)
                         {
+                            // Exit 1, as the JSONL inference path does: --test-mode
+                            // rejects what synthesis would reject.
                             LogError($"Invalid JSON on line {lineNum}: {ex.Message}");
+                            Environment.ExitCode = 1;
+                            return Environment.ExitCode;
                         }
                     }
 
@@ -1175,7 +1196,8 @@ internal static partial class Program
 
                         while ((line = stdinReader.ReadLine()) is not null)
                         {
-                            if (string.IsNullOrWhiteSpace(line))
+                            // A blank line is no utterance: no audio, no file.
+                            if (InlinePhonemeAssembler.IsBlankRawLine(line))
                             {
                                 continue;
                             }
@@ -1183,13 +1205,16 @@ internal static partial class Program
                             // One line is one utterance: the tokens (PUA resolution for
                             // "a:", "N_m", ...) framed in the model's layout, BOS/EOS and
                             // for multilingual the PAD, like [[ line ]] (Issue #1015).
+                            // A line with no known token is the frame alone and is
+                            // synthesized, as PiperVoice synthesizes [[ line ]].
                             long[] phonemeIdsLong = InlinePhonemeAssembler.EncodeRawLine(
                                 line.Trim(), config.PhonemeIdMap, UsesTrainingLayout(config));
 
                             if (phonemeIdsLong.Length == 0)
                             {
+                                // Only a map without "^", "$" and the line's tokens.
                                 LogDebug(debug, quiet,
-                                    $"Line {utteranceIndex + 1}: no valid phoneme IDs; skipping.");
+                                    $"Line {utteranceIndex + 1}: no phoneme IDs; skipping.");
                                 utteranceIndex++;
                                 continue;
                             }

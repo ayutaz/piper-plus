@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -25,7 +23,7 @@ public sealed class JsonlProsodyContractTests
     private const string Model = "test/models/multilingual-test-medium.onnx";
 
     private static readonly Lazy<JsonDocument> S_cases = new(
-        () => JsonDocument.Parse(File.ReadAllText(RepoPath(CasesFixture))));
+        () => JsonDocument.Parse(File.ReadAllText(CliRunner.RepoPath(CasesFixture))));
 
     public static TheoryData<string> ValidCaseNames() => Names("valid");
 
@@ -86,8 +84,8 @@ public sealed class JsonlProsodyContractTests
     [Fact]
     public void Cli_AllElementForms_GiveIdenticalAudio_DifferentFromNoProsody()
     {
-        string model = RepoPath(Model);
-        string[] lines = File.ReadAllLines(RepoPath(CliFixture))
+        string model = CliRunner.RepoPath(Model);
+        string[] lines = File.ReadAllLines(CliRunner.RepoPath(CliFixture))
             .Where(l => !string.IsNullOrWhiteSpace(l))
             .ToArray();
         Assert.Equal(3, lines.Length);
@@ -101,7 +99,7 @@ public sealed class JsonlProsodyContractTests
         Directory.CreateDirectory(outDir);
         try
         {
-            (int exit, string stderr) = RunCli(
+            (int exit, string stderr) = CliRunner.Run(
                 [.. lines, noProsody],
                 "--model", model, "--config", model + ".json", "--json-input",
                 "--output-dir", outDir, "--noise-scale", "0", "--noise-w", "0",
@@ -124,14 +122,14 @@ public sealed class JsonlProsodyContractTests
     [Fact]
     public void Cli_InvalidProsody_FailsWithCode()
     {
-        string model = RepoPath(Model);
+        string model = CliRunner.RepoPath(Model);
         JsonElement c = Case("invalid", "length_mismatch");
 
         string outDir = Path.Join(Path.GetTempPath(), "piper-jsonl-prosody-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(outDir);
         try
         {
-            (int exit, string stderr) = RunCli(
+            (int exit, string stderr) = CliRunner.Run(
                 [c.GetProperty("line").GetString()!],
                 "--model", model, "--config", model + ".json", "--json-input",
                 "--output-dir", outDir, "--no-warmup", "--quiet");
@@ -146,6 +144,39 @@ public sealed class JsonlProsodyContractTests
         {
             Directory.Delete(outDir, recursive: true);
         }
+    }
+
+    /// <summary>
+    /// <c>--test-mode</c> reads the JSONL lines without a model, and checks
+    /// <c>prosody_features</c> as inference does: every invalid fixture case
+    /// fails with its code, and a valid line passes.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(InvalidCaseNames))]
+    public void Cli_TestMode_InvalidProsody_FailsWithCode(string name)
+    {
+        JsonElement c = Case("invalid", name);
+        string code = c.GetProperty("error_code").GetString()!;
+
+        (int exit, string stderr) = CliRunner.Run(
+            [c.GetProperty("line").GetString()!], "--test-mode", "--json-input", "--quiet");
+
+        Assert.True(exit != 0, $"--test-mode accepted invalid prosody_features ({name}): {stderr}");
+        Assert.Contains(
+            stderr.Split(Environment.NewLine),
+            l => l.StartsWith(JsonlProsodyParser.ErrorPrefix + code, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [MemberData(nameof(ValidCaseNames))]
+    public void Cli_TestMode_ValidProsody_Passes(string name)
+    {
+        JsonElement c = Case("valid", name);
+
+        (int exit, string stderr) = CliRunner.Run(
+            [c.GetProperty("line").GetString()!], "--test-mode", "--json-input", "--quiet");
+
+        Assert.True(exit == 0, $"--test-mode rejected valid prosody_features ({name}): {stderr}");
     }
 
     private static JsonlUtterance Deserialize(string line) =>
@@ -165,62 +196,4 @@ public sealed class JsonlProsodyContractTests
     private static JsonElement Case(string group, string name) =>
         S_cases.Value.RootElement.GetProperty(group).EnumerateArray()
             .Single(c => c.GetProperty("name").GetString() == name);
-
-    private static (int Exit, string Stderr) RunCli(IEnumerable<string> stdinLines, params string[] args)
-    {
-        // The CLI is a ProjectReference, so its assembly sits next to ours.
-        string cliDll = Path.Join(AppContext.BaseDirectory, "PiperPlus.Cli.dll");
-        string dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") is { Length: > 0 } host
-            ? host
-            : "dotnet";
-
-        var psi = new ProcessStartInfo(dotnet)
-        {
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        psi.ArgumentList.Add("exec");
-        psi.ArgumentList.Add(cliDll);
-        foreach (string a in args)
-        {
-            psi.ArgumentList.Add(a);
-        }
-
-        using Process p = Process.Start(psi)!;
-        System.Threading.Tasks.Task<string> stderr = p.StandardError.ReadToEndAsync();
-        System.Threading.Tasks.Task<string> stdout = p.StandardOutput.ReadToEndAsync();
-        foreach (string line in stdinLines)
-        {
-            p.StandardInput.WriteLine(line);
-        }
-
-        p.StandardInput.Close();
-        if (!p.WaitForExit(TimeSpan.FromMinutes(2)))
-        {
-            p.Kill(entireProcessTree: true);
-            throw new TimeoutException("CLI did not exit within 2 minutes");
-        }
-
-        _ = stdout.Result;
-        return (p.ExitCode, stderr.Result);
-    }
-
-    private static string RepoPath(string relative)
-    {
-        DirectoryInfo? d = new(AppContext.BaseDirectory);
-        while (d is not null)
-        {
-            string path = Path.Join(d.FullName, relative.Replace('/', Path.DirectorySeparatorChar));
-            if (File.Exists(path))
-            {
-                return path;
-            }
-
-            d = d.Parent;
-        }
-
-        throw new FileNotFoundException($"Could not locate {relative} from {AppContext.BaseDirectory}");
-    }
 }
