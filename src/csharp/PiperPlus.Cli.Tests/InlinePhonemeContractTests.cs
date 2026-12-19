@@ -110,6 +110,30 @@ public sealed class InlinePhonemeContractTests
         Assert.Equal(Ids(c.GetProperty("ids")), ids);
     }
 
+    /// <summary>
+    /// A <c>^</c> / <c>$</c> / <c>?</c> written in <c>[[ ]]</c> with text
+    /// around it, multilingual layout. The IDs are what <c>PiperVoice</c>
+    /// gives for the same input with the fixture's stub G2P: only a
+    /// <c>^</c> that starts the utterance and a <c>$</c> that ends it are
+    /// dropped (the frame adds its own), and a <c>[[ ]]</c> at the end ends
+    /// with the plain <c>$</c>.
+    /// </summary>
+    [Theory]
+    [InlineData("ka? [[ o ? ]]", new long[] { 1, 0, 13, 0, 10, 0, 12, 0, 3, 0, 2 })]
+    [InlineData("ka? [[ o $ ]]", new long[] { 1, 0, 13, 0, 10, 0, 12, 0, 2 })]
+    [InlineData("ka [[ ^ o ]]", new long[] { 1, 0, 13, 0, 10, 0, 1, 0, 12, 0, 2 })]
+    [InlineData("[[ ^ o ]] ka", new long[] { 1, 0, 12, 0, 13, 0, 10, 0, 2 })]
+    [InlineData("[[ o $ ]] ka", new long[] { 1, 0, 12, 0, 2, 0, 13, 0, 10, 0, 2 })]
+    [InlineData("[[ ^ o ]] [[ i $ ]]", new long[] { 1, 0, 12, 0, 11, 0, 2 })]
+    [InlineData(" [[ ^ o $ ]] ", new long[] { 1, 0, 12, 0, 2 })]
+    public void Multilingual_WrittenBosEos_MatchPiperVoice(string input, long[] expected)
+    {
+        (long[] ids, _) = InlinePhonemeAssembler.EncodeText(
+            input, Phonemizer("multilingual"), LayoutMap("multilingual"));
+
+        Assert.Equal(expected, ids);
+    }
+
     private static Dictionary<string, int[]> LayoutMap(string layout) => Map(
         Root.GetProperty("layouts").GetProperty(layout).GetProperty("map").GetString()!);
 
