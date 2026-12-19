@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.ML.OnnxRuntime;
 using PiperPlus.Core.Inference;
 
@@ -189,6 +190,106 @@ public sealed class CacheStorageTests
         }
     }
 
+    // A published cache that ORT cannot load is rebuilt from the original
+    // model and published over, even though both files exist. Before, C#
+    // only loaded the original model, so a broken cache stayed broken and
+    // every later Create paid for the failed load and a full optimization.
+    // Contract: docs/spec/ort-session-contract.toml on_load_failure.
+    [Fact]
+    public void Create_UnreadablePublishedCache_IsReplacedWithAWorkingCache()
+    {
+        string directory = NewModelDirectory();
+        try
+        {
+            string model = Path.Join(directory, "model.onnx");
+            string cache = Path.Join(directory, "model.cpu.opt.onnx");
+            byte[] broken = [0x00, 0x01, 0x02];
+            File.WriteAllBytes(cache, broken);
+            File.WriteAllText(cache + ".ok", "ok");
+            using (InferenceSession session = SessionFactory.Create(model))
+            {
+                AssertRunsInference(session);
+            }
+
+            Assert.NotEqual(broken, File.ReadAllBytes(cache));
+            Assert.True(File.Exists(cache + ".ok"));
+            Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+
+            var log = new RecordingLogger();
+            using InferenceSession cached = SessionFactory.Create(model, logger: log);
+            AssertRunsInference(cached);
+            Assert.DoesNotContain(log.Entries, e => e.Message.Contains("Could not load cached model"));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    // Standing down because another writer has already published a complete
+    // cache is normal under concurrent loads, so it must not log a warning.
+    // The peer's publish is simulated from the log line Create writes just
+    // before ORT optimizes into this writer's temp.
+    [Fact]
+    public void Create_CacheAlreadyPublishedByAPeer_DoesNotLogAWarning()
+    {
+        string directory = NewModelDirectory();
+        try
+        {
+            string model = Path.Join(directory, "model.onnx");
+            string cache = Path.Join(directory, "model.cpu.opt.onnx");
+            byte[] peer = [0x70, 0x65, 0x65, 0x72];
+            var log = new RecordingLogger(message =>
+            {
+                if (message.StartsWith("ORT will save optimized model to", StringComparison.Ordinal))
+                {
+                    File.WriteAllBytes(cache, peer);
+                    File.WriteAllText(cache + ".ok", "ok");
+                }
+            });
+
+            using (InferenceSession session = SessionFactory.Create(model, logger: log))
+            {
+                AssertRunsInference(session);
+            }
+
+            Assert.Equal(peer, File.ReadAllBytes(cache));
+            Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+            Assert.DoesNotContain(log.Entries, e => e.Level >= LogLevel.Warning);
+            Assert.Contains(log.Entries, e => e.Message.Contains("already published"));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    // Only the "already published" case is quiet: a publish that really
+    // fails still warns.
+    [Fact]
+    public void Create_RenameFails_StillLogsAWarning()
+    {
+        string directory = NewModelDirectory();
+        try
+        {
+            string model = Path.Join(directory, "model.onnx");
+            Directory.CreateDirectory(Path.Join(directory, "model.cpu.opt.onnx"));
+            var log = new RecordingLogger();
+            using (InferenceSession session = SessionFactory.Create(model, logger: log))
+            {
+                AssertRunsInference(session);
+            }
+
+            Assert.Contains(
+                log.Entries,
+                e => e.Level == LogLevel.Warning && e.Message.Contains("Could not publish"));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     // A writer that deleted a .opt.onnx without a sentinel could remove a
     // cache another writer had just renamed into place; that writer then
     // wrote the sentinel and left a .ok with no cache. A sentinel alone must
@@ -269,6 +370,32 @@ public sealed class CacheStorageTests
         finally
         {
             Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private sealed class RecordingLogger(Action<string>? onMessage = null) : ILogger
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            string message = formatter(state, exception);
+            lock (Entries)
+            {
+                Entries.Add((logLevel, message));
+            }
+
+            onMessage?.Invoke(message);
         }
     }
 

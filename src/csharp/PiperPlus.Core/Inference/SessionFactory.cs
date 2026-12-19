@@ -175,9 +175,13 @@ public static class SessionFactory
         var sentinelPath = optimizedPath + ".ok";
         string effectiveModelPath;
 
-        // Set only on the cache-miss path below; declared here so the publish
-        // block after session creation can see it.
+        // Set only on the optimizing paths below; declared here so the
+        // publish block after session creation can see it.
         string? tempOptimizedPath = null;
+
+        // Set when the published cache failed to load: the rebuild must
+        // replace it even though both files are there (on_load_failure).
+        bool replacePublished = false;
 
         // PIPER_PLUS_DISABLE_CACHE: スキップキャッシュ読み書き (Python ort_utils.py と整合)
         bool cacheDisabled = IsTruthyEnv(DisableCacheEnvVar);
@@ -223,32 +227,7 @@ public static class SessionFactory
             // sentinel cannot help: it is written AFTER the file, so it cannot
             // protect the file while it is being produced.
             // Contract: docs/spec/ort-session-contract.toml [cache.concurrency].
-            tempOptimizedPath = NewTempCachePath(optimizedPath);
-            try
-            {
-                // Probe the actual target before asking ORT to save a model.
-                // Native ORT reports Unix errno 13/30 for unwritable locations;
-                // its managed exception constructor cannot map those values.
-                // Cache storage is optional: keep loading the original model
-                // when this per-writer probe cannot be created or removed.
-                using (File.Open(tempOptimizedPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                }
-
-                File.Delete(tempOptimizedPath);
-                options.OptimizedModelFilePath = tempOptimizedPath;
-                logger.LogInformation(
-                    "ORT will save optimized model to {Path} (published to {Final})",
-                    tempOptimizedPath, optimizedPath);
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(
-                    "Could not set optimized model path {Path}: {Message} (continuing without cache)",
-                    tempOptimizedPath, ex.Message);
-                tempOptimizedPath = null;
-            }
-
+            tempOptimizedPath = TrySetTempCachePath(options, optimizedPath, logger);
             effectiveModelPath = modelPath;
         }
 
@@ -277,7 +256,12 @@ public static class SessionFactory
                 TryAppendCudaProvider(options, resolvedDeviceId, logger);
             }
 
+            // Do not delete the cache: another writer may have just
+            // published it. Optimize the original model into this writer's
+            // temp and publish it over the unloadable cache instead.
             useCached = false;
+            replacePublished = true;
+            tempOptimizedPath = TrySetTempCachePath(options, optimizedPath, logger);
             effectiveModelPath = modelPath;
             session = new InferenceSession(effectiveModelPath, options);
         }
@@ -292,42 +276,90 @@ public static class SessionFactory
         if (!cacheDisabled && !useCached
             && tempOptimizedPath is not null && File.Exists(tempOptimizedPath))
         {
-            try
+            if (!replacePublished && File.Exists(optimizedPath) && File.Exists(sentinelPath))
             {
-                if (File.Exists(optimizedPath) && File.Exists(sentinelPath))
-                {
-                    // Another writer already published a complete cache, and a
-                    // reader may have it open: replacing it now is what
-                    // denies that reader on Windows (system error 13).
-                    // A sentinel alone is not a published cache (it is what
-                    // a lost race leaves behind), so publish over it.
-                    throw new IOException("a complete cache is already published");
-                }
-
-                File.Move(tempOptimizedPath, optimizedPath, overwrite: true);
-                File.WriteAllText(sentinelPath, "ok");
-                logger.LogInformation("Cache sentinel written: {Path}", sentinelPath);
+                // Another writer already published a complete cache, and a
+                // reader may have it open: replacing it now is what denies
+                // that reader on Windows (system error 13). This is normal
+                // under concurrent loads, so it is not a warning. A sentinel
+                // alone is not a published cache (it is what a lost race
+                // leaves behind), so that case is published over.
+                logger.LogDebug(
+                    "Optimized model cache {Path} is already published; discarding this writer's copy",
+                    optimizedPath);
+                DiscardTempCache(tempOptimizedPath);
             }
-            catch (Exception ex)
+            else
             {
-                // Losing the race is not an error: another writer already
-                // produced an equally valid cache, or holds the destination
-                // open (Windows denies the replace). The session in hand was
-                // built from the original model and is correct either way.
-                logger.LogWarning(
-                    "Could not publish optimized model cache {Path}: {Message} (continuing)",
-                    optimizedPath, ex.Message);
                 try
                 {
-                    File.Delete(tempOptimizedPath);
+                    File.Move(tempOptimizedPath, optimizedPath, overwrite: true);
+                    File.WriteAllText(sentinelPath, "ok");
+                    logger.LogInformation("Cache sentinel written: {Path}", sentinelPath);
                 }
-                catch
-                { /* best effort */
+                catch (Exception ex)
+                {
+                    // Losing the race is not an error: another writer holds
+                    // the destination open (Windows denies the replace). The
+                    // session in hand was built from the original model and
+                    // is correct either way.
+                    logger.LogWarning(
+                        "Could not publish optimized model cache {Path}: {Message} (continuing)",
+                        optimizedPath, ex.Message);
+                    DiscardTempCache(tempOptimizedPath);
                 }
             }
         }
 
         return session;
+    }
+
+    /// <summary>
+    /// Points ORT at a fresh per-writer temp next to <paramref name="optimizedPath"/>
+    /// and returns it, or returns <see langword="null"/> when the location is not
+    /// writable (the cache is optional).
+    /// </summary>
+    private static string? TrySetTempCachePath(SessionOptions options, string optimizedPath, ILogger logger)
+    {
+        string? tempOptimizedPath = NewTempCachePath(optimizedPath);
+        try
+        {
+            // Probe the actual target before asking ORT to save a model.
+            // Native ORT reports Unix errno 13/30 for unwritable locations;
+            // its managed exception constructor cannot map those values.
+            // Cache storage is optional: keep loading the original model
+            // when this per-writer probe cannot be created or removed.
+            using (File.Open(tempOptimizedPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+            }
+
+            File.Delete(tempOptimizedPath);
+            options.OptimizedModelFilePath = tempOptimizedPath;
+            logger.LogInformation(
+                "ORT will save optimized model to {Path} (published to {Final})",
+                tempOptimizedPath, optimizedPath);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                "Could not set optimized model path {Path}: {Message} (continuing without cache)",
+                tempOptimizedPath, ex.Message);
+            tempOptimizedPath = null;
+        }
+
+        return tempOptimizedPath;
+    }
+
+    /// <summary>Removes this writer's own temp; never the shared cache.</summary>
+    private static void DiscardTempCache(string tempOptimizedPath)
+    {
+        try
+        {
+            File.Delete(tempOptimizedPath);
+        }
+        catch
+        { /* best effort */
+        }
     }
 
     /// <summary>
