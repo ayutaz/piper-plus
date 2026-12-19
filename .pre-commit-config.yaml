@@ -348,7 +348,7 @@ repos:
         name: "tests/scripts and npm node:test files run by a CI workflow (meta gate)"
         entry: uv run --no-sync python scripts/check_orphan_test_files.py
         language: system
-        files: ^(tests/scripts/test_.*\.py|src/wasm/(g2p|openjtalk-web)/(package\.json|test/.*\.m?js)|\.github/workflows/.*\.ya?ml|scripts/check_orphan_test_files\.py)$
+        files: ^((tests|src/python/smoke_tests)/(.+/)?test_[^/]*\.py|src/wasm/(g2p|openjtalk-web)/(package\.json|test/.*\.m?js)|\.github/workflows/.*\.ya?ml|scripts/check_orphan_test_files\.py)$
         pass_filenames: false
 
       # SRT の ms 丸めは言語既定が分かれる (Python round() / .NET Math.Round は
