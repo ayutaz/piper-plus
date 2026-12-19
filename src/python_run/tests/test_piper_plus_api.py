@@ -617,3 +617,171 @@ class TestPiperPlusShortTextSilence:
         chunks = [r.audio for r in tts.synthesize_stream("Hello there. How are you?")]
 
         assert [len(c) for c in chunks] == [500, 500]
+
+
+# ===================================================================
+# Issue #1078: the IDs, prosody and audio of PiperVoice
+# ===================================================================
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_MULTILINGUAL_CONFIG = _REPO_ROOT / "test/models/multilingual-test-medium.onnx.json"
+_OPENJTALK_FIXTURE = _REPO_ROOT / "tests/fixtures/g2p/ja_openjtalk_runtime_ids.json"
+_LEGACY_GOLDEN = _REPO_ROOT / "tests/fixtures/preprocess/legacy_paths_golden.json"
+
+
+def _multilingual_config() -> dict:
+    return json.loads(_MULTILINGUAL_CONFIG.read_text(encoding="utf-8"))
+
+
+def _openjtalk_config() -> dict:
+    golden = json.loads(_LEGACY_GOLDEN.read_text(encoding="utf-8"))
+    return golden["cases"]["ja"]["config"]
+
+
+def _openjtalk_single_sentence_cases() -> list[dict]:
+    fixture = json.loads(_OPENJTALK_FIXTURE.read_text(encoding="utf-8"))
+    return [c for c in fixture["cases"] if len(c["sentences"]) == 1]
+
+
+def _model_session(config: dict, *, frames: int = 2) -> MagicMock:
+    """A session with the inputs of *config*'s model and a ``durations`` output.
+
+    Every ID gets ``frames`` frames of a fixed waveform at 0.3 amplitude, so
+    the audio, its peak and the trims follow the IDs the model is given.
+    """
+    hop = config.get("audio", {}).get("hop_size", 256)
+    names = ["input", "input_lengths", "scales", "prosody_features"]
+    if config.get("language_id_map"):
+        names.append("lid")
+    if config.get("num_speakers", 1) > 1:
+        names.append("sid")
+    session = MagicMock()
+    inputs = []
+    for name in names:
+        inp = MagicMock()
+        inp.name = name
+        inputs.append(inp)
+    session.get_inputs.return_value = inputs
+    session.get_providers.return_value = ["CPUExecutionProvider"]
+    out, dur = MagicMock(), MagicMock()
+    out.name, dur.name = "output", "durations"
+    session.get_outputs.return_value = [out, dur]
+    session.feeds = []
+
+    def run(_names, feed):
+        session.feeds.append(feed)
+        ids = feed["input"][0]
+        n = len(ids) * frames * hop
+        t = np.arange(n, dtype=np.float32)
+        audio = 0.3 * np.sin(t / 7.0) * (1.0 + (np.repeat(ids, frames * hop) % 5) / 10)
+        durations = np.full((1, 1, len(ids)), float(frames), dtype=np.float32)
+        return [audio.astype(np.float32).reshape(1, 1, -1), durations]
+
+    session.run.side_effect = run
+    return session
+
+
+def _voice(config: dict, session: MagicMock):
+    from piper_plus.config import PiperConfig
+    from piper_plus.voice import PiperVoice
+
+    return PiperVoice(session=session, config=PiperConfig.from_dict(config))
+
+
+def _rows(prosody: list[dict | None]) -> list[list[int]]:
+    return [[0, 0, 0] if p is None else [p["a1"], p["a2"], p["a3"]] for p in prosody]
+
+
+@pytest.mark.unit
+class TestPiperPlusIdsMatchPiperVoice:
+    """PiperPlus gives the model the IDs and prosody PiperVoice gives it."""
+
+    @pytest.mark.parametrize(
+        "case", _openjtalk_single_sentence_cases(), ids=lambda c: c["text"]
+    )
+    def test_openjtalk_model_gets_the_runtime_fixture_ids(self, tmp_path, case):
+        pytest.importorskip("pyopenjtalk", reason="pyopenjtalk-plus is required")
+        config = _openjtalk_config()
+        tts = _build_tts(tmp_path, config=config, session=_model_session(config))
+
+        ids, prosody, _lid = tts._phonemize(case["text"])
+
+        sentence = case["sentences"][0]
+        assert ids == sentence["phoneme_ids"]
+        assert _rows(prosody) == sentence["prosody"]
+
+    @pytest.mark.parametrize(
+        "text",
+        ["はい。", "はい?", "本当ですか？", "本当ですか?!", "そうですね?~", "Hello world.", "Is it?"],
+    )
+    def test_multilingual_model_gets_piper_voice_ids(self, tmp_path, text):
+        pytest.importorskip("pyopenjtalk", reason="pyopenjtalk-plus is required")
+        config = _multilingual_config()
+        session = _model_session(config)
+        tts = _build_tts(tmp_path, config=config, session=session)
+        voice = _voice(config, session)
+
+        ids, prosody, _lid = tts._phonemize(text)
+
+        (phonemes,) = voice.phonemize(text)
+        expected_ids, expected_rows = voice._phonemes_to_ids_and_prosody(phonemes)
+        assert ids == expected_ids
+        assert _rows(prosody) == expected_rows
+
+    def test_japanese_question_on_a_multilingual_model_ends_with_pad_question(
+        self, tmp_path
+    ):
+        """The training layout (piper_train.preprocess): ``..., PAD, ?``."""
+        pytest.importorskip("pyopenjtalk", reason="pyopenjtalk-plus is required")
+        config = _multilingual_config()
+        tts = _build_tts(tmp_path, config=config, session=_model_session(config))
+        id_map = config["phoneme_id_map"]
+
+        ids, _prosody, _lid = tts._phonemize("はい?")
+
+        assert ids[:2] == [id_map["^"][0], id_map["_"][0]]
+        assert ids[-2:] == [id_map["_"][0], id_map["?"][0]]
+
+
+@pytest.mark.unit
+class TestPiperPlusAudioMatchesPiperVoice:
+    """Same model output -> the same samples as PiperVoice (IDs, short-text
+    steps, peak normalization)."""
+
+    @pytest.mark.parametrize("model", ["openjtalk", "multilingual"])
+    @pytest.mark.parametrize(
+        "text", ["はい。", "今日はいい天気ですね、散歩に行きましょう。"]
+    )
+    def test_synthesize_matches_piper_voice(self, tmp_path, model, text):
+        pytest.importorskip("pyopenjtalk", reason="pyopenjtalk-plus is required")
+        config = _openjtalk_config() if model == "openjtalk" else _multilingual_config()
+        tts = _build_tts(tmp_path, config=config, session=_model_session(config))
+        voice = _voice(config, _model_session(config))
+
+        audio = tts.synthesize(text).audio
+
+        expected = np.frombuffer(
+            b"".join(voice.synthesize_stream_raw(text, sentence_silence=0.0)),
+            dtype=np.int16,
+        )
+        assert len(audio) == len(expected)
+        np.testing.assert_array_equal(audio, expected)
+
+    def test_openjtalk_short_text_is_padded_and_trimmed(self, tmp_path):
+        """Strategy A and its trim run on the openjtalk path (BOS ... EOS)."""
+        pytest.importorskip("pyopenjtalk", reason="pyopenjtalk-plus is required")
+        config = _openjtalk_config()
+        session = _model_session(config)
+        tts = _build_tts(tmp_path, config=config, session=session)
+
+        audio = tts.synthesize("はい。").audio
+
+        fed = session.feeds[-1]["input"][0].tolist()
+        # "はい。" is BOS + 5 phonemes + EOS (7 IDs): padded to 15.
+        assert len(fed) == 15
+        assert fed[0] == config["phoneme_id_map"]["^"][0]
+        assert fed[-1] == config["phoneme_id_map"]["$"][0]
+        # Only the 5 phonemes remain (2 frames x hop 256 each), between the
+        # Strategy C silence (300 ms at 22050 Hz on both sides).
+        pad = config["audio"]["sample_rate"] * 300 // 1000
+        assert len(audio) == 2 * pad + 5 * 2 * 256
