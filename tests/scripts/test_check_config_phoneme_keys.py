@@ -133,6 +133,58 @@ def test_an_empty_distributed_map_fails(monkeypatch):
     assert ck.main(["--distributed"]) == 1
 
 
+def test_an_empty_catalog_fails(monkeypatch):
+    """With no catalog model the job checked nothing and printed "All 0 OK" (#1060)."""
+    monkeypatch.setattr(ck, "distributed_urls", lambda: [])
+    assert ck.main(["--distributed"]) == 1
+
+
+def _git_repo(root: Path, files: dict[str, str]) -> None:
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+
+
+GOOD = '{"phoneme_id_map": {"a": [1]}}'
+
+
+def test_an_unreadable_tracked_json_fails_repo_mode(monkeypatch, tmp_path):
+    """--repo used to skip a JSON it could not parse, so a broken config was
+    never checked (#1060)."""
+    _git_repo(tmp_path, {"m.onnx.json": GOOD, "broken.onnx.json": '{"phoneme_id_map": {'})
+    monkeypatch.setattr(ck, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(ck, "INTENTIONALLY_UNREADABLE", frozenset())
+    assert ck.main(["--repo"]) == 1
+
+
+def test_a_listed_malformed_fixture_passes_repo_mode(monkeypatch, tmp_path):
+    _git_repo(tmp_path, {"m.onnx.json": GOOD, "testdata/invalid.json": "{bad"})
+    monkeypatch.setattr(ck, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(
+        ck, "INTENTIONALLY_UNREADABLE", frozenset({"testdata/invalid.json"})
+    )
+    assert ck.main(["--repo"]) == 0
+
+
+def test_a_stale_malformed_fixture_entry_fails_repo_mode(monkeypatch, tmp_path):
+    _git_repo(tmp_path, {"m.onnx.json": GOOD})
+    monkeypatch.setattr(ck, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(
+        ck, "INTENTIONALLY_UNREADABLE", frozenset({"testdata/invalid.json"})
+    )
+    assert ck.main(["--repo"]) == 1
+
+
+def test_the_listed_malformed_fixtures_are_unreadable():
+    _, unreadable = ck.scan_repo_json(REPO_ROOT)
+    assert set(unreadable) == set(ck.INTENTIONALLY_UNREADABLE)
+
+
 # ---------------------------------------------------------------------------
 # Workflow contract
 # ---------------------------------------------------------------------------

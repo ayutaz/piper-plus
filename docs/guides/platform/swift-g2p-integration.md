@@ -30,10 +30,12 @@ iOS / Swift プロジェクトから piper-plus の **G2P (Grapheme-to-Phoneme) 
 
 | Requirement | Version |
 |-------------|---------|
-| Xcode | 15+ |
+| Xcode | 16+ (CI は Xcode 16.0・16.4・26.3 で build・test) |
 | iOS Deployment Target | 15.0+ |
-| Swift | 5.9+ |
+| Swift | 6.0+ (`swift-tools-version: 6.0`。package 自体は Swift 5 の language mode で build) |
 | Bitcode | Disabled (deprecated since Xcode 14) |
+
+> **Xcode 15 では SwiftPM で解決できなくなります。** 次のリリースから、`Package.swift` は `swift-tools-version: 6.0` (Xcode 16.0 の Swift) を宣言します。GitHub が macos-14 runner (Xcode 15.x) を 2026-11-02 に廃止し、Xcode 15 を CI で確かめられなくなったため、確かめられる最も古い Xcode 16.0 に下限を合わせました (#1107)。Xcode 15 のままの場合は、v2.1.0 までの tag に固定してください。
 
 ---
 

@@ -1,0 +1,50 @@
+name: Distribution URL Check
+
+# Weekly check that every file piper-plus points users and builds at is still
+# served with the bytes the repository pins (Issue #1083): the Hugging Face
+# files of docs/spec/model-sha256-manifest.toml and the voice catalog
+# (test/model_resolution_vectors.json), the pyopenjtalk-plus post9 sdist that
+# DictionaryDownloader.kt and docs/spec/dictionary-versions.toml pin, and the
+# NAIST-JDIC tarball / tag the jpreprocess-naist-jdic build script downloads
+# ([japanese.jpreprocess.build_download]). scripts/check_distribution_urls.py
+# reads the targets from those files; nothing is listed here.
+#
+# Not run on pull requests or pushes: the servers change on their own
+# schedule, and a pull request should not turn red because of one. The
+# script's logic is tested without network by
+# tests/scripts/test_check_distribution_urls.py (scripts-tests.yml). On dev a
+# failure is filed by dev-failure-notifier.yml.
+
+on:
+  schedule:
+    - cron: '23 6 * * 2'  # Tuesdays 06:23 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Distributed files match their pins
+    runs-on: ubuntu-24.04
+    # About 50 MB of downloads (the post9 sdist and the NAIST-JDIC tarball)
+    # plus HEAD requests; retries with backoff fit well inside this.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6.3.0
+        with:
+          python-version: '3.13'
+
+      - name: List the targets
+        run: python scripts/check_distribution_urls.py --list
+
+      - name: Check every target
+        run: python scripts/check_distribution_urls.py

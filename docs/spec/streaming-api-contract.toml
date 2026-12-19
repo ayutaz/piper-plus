@@ -197,7 +197,14 @@ TextChunker.split inside StreamingTTSPipeline.synthesizeAndPlay, not from
 the text-splitter contract's splitter. There is no `AudioResult.streaming`
 property and synthesize() has no `streaming` option. Each chunk is fed the
 prosody_features rows of its own phoneme ids, as synthesize() feeds them
-(inference-input-contract.toml [prosody_features]).
+(inference-input-contract.toml [prosody_features]), and gets the
+short-text Strategy A / B and post-trims of synthesize()
+(short-text-contract.toml), then options.sentenceSilence seconds of silence
+(default 0.2, after every chunk as Python's synthesize_stream_raw appends
+sentence_silence). It waits for the warm-up and checks speakerEmbedding as
+synthesize() does. An SSML text (unless options.ssml is false) is one chunk,
+the audio of synthesizeSsml() with its trailing sentence silence, as
+Python's synthesize_stream_raw yields it.
 """
 
 [[api_signatures.wasm_js.entry_points]]

@@ -42,6 +42,21 @@ def download_base(manifest_path: Path, output: Path) -> Path:
     return output / "base.onnx"
 
 
+def load_fixture(path: Path) -> dict:
+    """Read the compatibility fixture; an empty case list would compare nothing."""
+    try:
+        fixture = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Cannot read fixture {path}: {error}") from error
+    if not isinstance(fixture, dict):
+        raise ValueError(f"Fixture {path} is not a JSON object")
+    for key in ("cases", "mixed_cases"):
+        cases = fixture.get(key)
+        if not isinstance(cases, list) or not cases:
+            raise ValueError(f"Fixture {path} has no {key}")
+    return fixture
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture", type=Path, required=True)
@@ -108,7 +123,7 @@ def main() -> None:
             raise ValueError(
                 f"Installed bundle attribution mismatch: {module.__name__}"
             )
-    fixture = json.loads(args.fixture.read_text(encoding="utf-8"))
+    fixture = load_fixture(args.fixture)
     engine, runtime_engine = G2p(), RuntimeG2p()
     for case in fixture["cases"]:
         assert engine(case["text"]) == case["arpabet"], case["text"]
