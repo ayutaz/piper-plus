@@ -38,6 +38,11 @@ type contractFixture struct {
 		SilencePadMs   int  `json:"silence_pad_ms"`
 		SkipIfSsml     bool `json:"skip_if_ssml"`
 	} `json:"ssml_injection"`
+	IsShortCases []struct {
+		Name    string `json:"name"`
+		Text    string `json:"text"`
+		IsShort bool   `json:"is_short"`
+	} `json:"is_short_cases"`
 }
 
 func loadShortTextContract(t *testing.T) contractFixture {
@@ -209,5 +214,26 @@ func TestShortTextContract_SkipIfSsml(t *testing.T) {
 	}
 	if _, shouldPad := wrapShortTextWithBreaks(`<speak version="1.0">あ</speak>`); shouldPad {
 		t.Errorf("<speak ...> input must not trigger silence padding")
+	}
+}
+
+// TestShortTextContract_IsShortCases checks the Strategy C decision against
+// the shared is_short_cases (#1092): SSML is ^\s*<speak[\s>] (case-sensitive,
+// Unicode whitespace) and the rest counts non-whitespace runes.
+func TestShortTextContract_IsShortCases(t *testing.T) {
+	c := loadShortTextContract(t)
+	if len(c.IsShortCases) == 0 {
+		t.Fatal("contract.json must carry is_short_cases")
+	}
+	for _, tc := range c.IsShortCases {
+		t.Run(tc.Name, func(t *testing.T) {
+			text, got := wrapShortTextWithBreaks(tc.Text)
+			if got != tc.IsShort {
+				t.Errorf("wrapShortTextWithBreaks(%q) short = %v, want %v", tc.Text, got, tc.IsShort)
+			}
+			if text != tc.Text {
+				t.Errorf("wrapShortTextWithBreaks(%q) changed the text to %q", tc.Text, text)
+			}
+		})
 	}
 }

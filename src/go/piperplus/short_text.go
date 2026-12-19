@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Short-text synthesis quality mitigation constants.
@@ -369,6 +370,19 @@ func countNonSpaceChars(text string) int {
 	return count
 }
 
+// startsWithSpeakTag reports whether the caller passed their own SSML:
+// ^\s*<speak[\s>], case-sensitive, where \s is any Unicode whitespace
+// (U+3000 included), so "<speak\t>" is SSML and "<SPEAK>" is plain text
+// (#1092). Go's regexp \s is ASCII-only, hence the hand-written check.
+func startsWithSpeakTag(text string) bool {
+	rest, ok := strings.CutPrefix(strings.TrimLeftFunc(text, unicode.IsSpace), "<speak")
+	if !ok || rest == "" {
+		return false
+	}
+	next, _ := utf8.DecodeRuneInString(rest)
+	return next == '>' || unicode.IsSpace(next)
+}
+
 // wrapShortTextWithBreaks applies Strategy C: if the text is not already SSML
 // (does not start with "<speak>") and has shortTextChars or fewer non-space
 // characters, wraps it with <break> silence padding for SSML processing.
@@ -382,7 +396,7 @@ func wrapShortTextWithBreaks(text string) (string, bool) {
 	}
 
 	// If already SSML, do not wrap.
-	if strings.HasPrefix(trimmed, "<speak>") || strings.HasPrefix(trimmed, "<speak ") {
+	if startsWithSpeakTag(text) {
 		return text, false
 	}
 
