@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797604909052,
+  "lastUpdate": 1797673164761,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -3504,6 +3504,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 223.7,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "54652573af9013fe30e3d632d8978919cd9a77f3",
+          "message": "ci(gates): close the remaining #1083 release integrity gaps (#1336)\n\n* ci(gates): check every SHA-256 copy against the model manifest\n\nmodel-sha256-manifest.toml の値は workflow・各ランタイムのテスト・WASM・HF Space・notebook に複製されており、桁欠けや republish 後の古い値を検出する gate が無かった (#1083 項目 1・7)。近い値の複製と、COPY_SITES に登録した複製の古い値を報告する。\n\n* ci(gates): pin the C# download User-Agent version in the version gate\n\nC# の User-Agent は PiperPlus.Core の版から作るようになったが、版数 gate の対象に入っておらず、版の直書きに戻っても気付けなかった (#1083 項目 4)。release-versions.toml に [dotnet.user_agent] を足し、script・lint-gates・release_versions_table の 3 実装が同じ規則で読む。\n\n* ci: check distributed model and dictionary URLs weekly\n\n配布物の URL が消えたり中身が差し替わったりしても repo 側では気付けず、jpreprocess-naist-jdic の build.rs はハッシュを確かめずに NAIST-JDIC の tarball を取っていた (#1083 項目 2・3・8)。manifest・カタログ・post9 sdist・NAIST-JDIC の tag と tarball を、HF の x-linked-etag/size か取得したバイトの SHA-256 で週 1 回照合する。\n\n* fix(catalog): align voice descriptions and check them against the canonical\n\n--list-models の説明文がランタイムごとに違い、size もミラーごとに持つのに正本との照合が無かった (#1083 項目 6)。正本の voice_catalog に description を持たせて各ミラーをそろえ、check_voice_catalog_parity が説明文と、manifest の bytes に対する size を照合する。\n\n* test(model): read the canonical aliases and cache_directory in every runtime\n\nmodel_resolution_vectors.json のトップレベル aliases と cache_directory は Python と Go のテストしか読んでおらず、env 名が古いまま残っても気付けなかった (#1083 項目 5)。Rust・C#・C++ は env 名と platform_defaults を、C#・C++・Rust・WASM は aliases を正本から読んで実装と照合する。\n\n* docs(changelog): record the #1083 release integrity gates\n\n#1083 の残りで足した gate・定期検査・カタログの説明文の変更を Unreleased に記録する。\n\n* test(model): resolve the canonical top-level aliases in Python and Go\n\nトップレベル aliases を読むテストが Python runtime と Go に無く、短縮名が正本とずれても気付けなかった (#1083 項目 5)。各短縮名が正本の repo・ファイル・revision に解決されることを確かめる。\n\n* ci(gates): require the piper-python wheel version to follow the workspace\n\nsrc/rust/piper-python の pyproject は版を Cargo workspace から取るようにしたが、版数 gate の対象外で、静的な版に戻っても気付けなかった (#1083 項目 4)。release-versions.toml に [rust.python] を dynamic として足す。\n\n* chore(catalog): refresh the mirror count and runtime list in labels\n\nvoice-catalog-parity の hook 名が「5 runtime mirrors」、vectors の _comment が C++ と WASM を欠いたままで、実際 (7 ミラー、6 ランタイム) と合っていなかった。表記だけを直す。\n\n* docs(changelog): note the C# empty model-dir fix and the description match\n\nC# CLI の --download-model が空の PIPER_PLUS_MODEL_DIR を未設定と扱うようになったことと、説明文をそろえたことで Rust find_model の部分一致の結果が変わることを記録する。",
+          "timestamp": "2026-12-19T03:44:50-05:00",
+          "tree_id": "756222d7a51a3ab468f038365bed3ffa99a911d1",
+          "url": "https://github.com/ayutaz/piper-plus/commit/54652573af9013fe30e3d632d8978919cd9a77f3"
+        },
+        "date": 1797673163501,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0537,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 13.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 14.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 484.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 229.9,
             "unit": "MB"
           },
           {
