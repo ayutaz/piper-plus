@@ -259,3 +259,20 @@ def test_download_does_not_retry_a_hash_mismatch(tmp_path, monkeypatch):
         )
     assert len(calls) == 1 and sleeps == []
     assert list(tmp_path.iterdir()) == []
+
+
+def test_wasm_runner_writes_wav_with_the_package_int16_conversion():
+    """The WASM runner peak-normalizes like the other five runtimes.
+
+    It scaled the model output by 32767 without normalizing, so its WAVs were
+    up to 27 dB quieter than the native ones (zh at -42.5 dBFS RMS).
+    """
+    from pathlib import Path
+
+    runner = (
+        Path(__file__).resolve().parents[2]
+        / "src/wasm/openjtalk-web/scripts/public-base-runtime.mjs"
+    ).read_text(encoding="utf-8")
+    assert 'import { floatToPcm16 } from "../src/audio-result.js";' in runner
+    assert "floatToPcm16(audio)" in runner
+    assert "* 32767" not in runner
