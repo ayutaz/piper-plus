@@ -5,6 +5,8 @@ on:
     branches: [dev, main]
     paths:
       - 'src/python/g2p/**'
+      # Read by the language segmentation contract test (#1095).
+      - 'tests/fixtures/g2p/language_segmentation_cases.json'
       # Read by tests/test_input_contract.py.
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
       # Read by tests/test_korean_golden.py.
@@ -45,6 +47,8 @@ on:
   pull_request:
     paths:
       - 'src/python/g2p/**'
+      # Read by the language segmentation contract test (#1095).
+      - 'tests/fixtures/g2p/language_segmentation_cases.json'
       # Read by tests/test_input_contract.py.
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
       # Read by tests/test_korean_golden.py.

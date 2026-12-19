@@ -9,6 +9,9 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { UnicodeLanguageDetector } from '../src/detect.js';
 
 // ---------------------------------------------------------------------------
@@ -441,5 +444,72 @@ describe('UnicodeLanguageDetector with limited languages', () => {
     it('should detect with only en', () => {
         const detector = new UnicodeLanguageDetector(['en']);
         assert.equal(detector.detectLanguage('Hello'), 'en');
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Cross-runtime language segmentation contract (Issue #1095)
+//
+// test/fixtures/language_segmentation_cases.json is a byte-for-byte copy of
+// the canonical fixture named in docs/spec/language-segmentation-mirrors.toml
+// (kept in sync by scripts/check_language_segmentation_consistency.py). Every
+// case builds a detector from `languages` and `default_latin`, runs
+// segmentText(text), and the (language, text) list must equal `expected`.
+// Cases under `known_divergences.wasm` must still differ; one that matches
+// fails, so the stale entry gets removed. Python, Rust, Go, C# and C++ read
+// the same cases.
+// ---------------------------------------------------------------------------
+
+describe('language segmentation contract (fixture)', () => {
+    const RUNTIME = 'wasm';
+    const fixturePath = join(
+        dirname(fileURLToPath(import.meta.url)),
+        'fixtures',
+        'language_segmentation_cases.json',
+    );
+    const fixture = JSON.parse(readFileSync(fixturePath, 'utf-8'));
+    const known = (fixture.known_divergences ?? {})[RUNTIME] ?? {};
+
+    it('has schema_version 1 and cases', () => {
+        assert.equal(fixture.schema_version, 1);
+        assert.ok(Array.isArray(fixture.cases) && fixture.cases.length > 0);
+    });
+
+    it('names only existing case ids in known_divergences.wasm', () => {
+        const ids = new Set(fixture.cases.map((c) => c.id));
+        assert.deepEqual(Object.keys(known).filter((id) => !ids.has(id)), []);
+    });
+
+    it('segments every case exactly as expected', () => {
+        const failures = [];
+        for (const c of fixture.cases) {
+            const detector = new UnicodeLanguageDetector(c.languages, {
+                defaultLatinLanguage: c.default_latin,
+            });
+            const actual = detector
+                .segmentText(c.text)
+                .map((s) => ({ language: s.language, text: s.text }));
+            const matches = JSON.stringify(actual) === JSON.stringify(c.expected);
+            if (Object.hasOwn(known, c.id)) {
+                if (matches) {
+                    failures.push(
+                        `[${c.id}] now matches; remove it from known_divergences.${RUNTIME} ` +
+                            `(reason was: ${known[c.id]})`,
+                    );
+                }
+            } else if (!matches) {
+                failures.push(
+                    `[${c.id}] text=${JSON.stringify(c.text)} ` +
+                        `languages=${JSON.stringify(c.languages)} default_latin=${c.default_latin}\n` +
+                        `    expected=${JSON.stringify(c.expected)}\n` +
+                        `    actual  =${JSON.stringify(actual)}`,
+                );
+            }
+        }
+        assert.equal(
+            failures.length,
+            0,
+            `${failures.length} language segmentation case(s) failed:\n${failures.join('\n')}`,
+        );
     });
 });

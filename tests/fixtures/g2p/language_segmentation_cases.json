@@ -1,0 +1,1081 @@
+{
+  "schema_version": 1,
+  "description": "Language segmentation cases (Issue #1095). A detector built with 'languages' and 'default_latin' splits 'text' into 'expected' (language, text) segments. Neutral characters (whitespace, digits, punctuation) join the segment before them; leading neutrals join the first segment. Generated from piper_plus_g2p.multilingual._segment_text_multilingual by scripts/regenerate_language_segmentation_fixture.py; do not edit.",
+  "known_divergences": {},
+  "cases": [
+    {
+      "id": "ja_en_inline",
+      "note": "ja+en: kanji follow kana context",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "今日はGoodな天気です。",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "今日は"
+        },
+        {
+          "language": "en",
+          "text": "Good"
+        },
+        {
+          "language": "ja",
+          "text": "な天気です。"
+        }
+      ]
+    },
+    {
+      "id": "ja_en_spaces",
+      "note": "spaces join the segment before them",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "こんにちは Hello world です",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "こんにちは "
+        },
+        {
+          "language": "en",
+          "text": "Hello world "
+        },
+        {
+          "language": "ja",
+          "text": "です"
+        }
+      ]
+    },
+    {
+      "id": "ja_en_trailing_punct",
+      "note": "。 stays with ja, ! with en",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "こんにちは。Hello!",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "こんにちは。"
+        },
+        {
+          "language": "en",
+          "text": "Hello!"
+        }
+      ]
+    },
+    {
+      "id": "ja_en_newline_tab",
+      "note": "newline and tab are neutral",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "こんにちは\nHello\tworld",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "こんにちは\n"
+        },
+        {
+          "language": "en",
+          "text": "Hello\tworld"
+        }
+      ]
+    },
+    {
+      "id": "ja_quotes",
+      "note": "CJK brackets are neutral",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "「こんにちは」と言った Hello",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "「こんにちは」と言った "
+        },
+        {
+          "language": "en",
+          "text": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "kanji_with_kana_is_ja",
+      "note": "kana anywhere makes every kanji ja",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "東京は晴れ",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "東京は晴れ"
+        }
+      ]
+    },
+    {
+      "id": "kanji_far_from_kana_is_ja",
+      "note": "kana later in the text still decides",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "中文和日本語。テスト",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "中文和日本語。テスト"
+        }
+      ]
+    },
+    {
+      "id": "kanji_only_is_zh",
+      "note": "no kana: kanji are zh when both ja and zh exist",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "你好世界。",
+      "expected": [
+        {
+          "language": "zh",
+          "text": "你好世界。"
+        }
+      ]
+    },
+    {
+      "id": "kanji_only_ja_without_zh",
+      "note": "only ja available: kanji are ja",
+      "languages": [
+        "ja",
+        "en"
+      ],
+      "default_latin": "en",
+      "text": "東京",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "東京"
+        }
+      ]
+    },
+    {
+      "id": "kana_without_ja_is_neutral",
+      "note": "kana are neutral when ja is absent",
+      "languages": [
+        "zh",
+        "en"
+      ],
+      "default_latin": "en",
+      "text": "東京です",
+      "expected": [
+        {
+          "language": "zh",
+          "text": "東京です"
+        }
+      ]
+    },
+    {
+      "id": "kana_only_without_ja_falls_back",
+      "note": "nothing detected: whole text in default_latin",
+      "languages": [
+        "zh",
+        "en"
+      ],
+      "default_latin": "en",
+      "text": "テスト",
+      "expected": [
+        {
+          "language": "en",
+          "text": "テスト"
+        }
+      ]
+    },
+    {
+      "id": "kanji_ext_a_and_compat",
+      "note": "CJK Ext A U+3400 and Compatibility U+F900",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "㐀豈",
+      "expected": [
+        {
+          "language": "zh",
+          "text": "㐀豈"
+        }
+      ]
+    },
+    {
+      "id": "kanji_ext_b_is_neutral",
+      "note": "U+20BB7 (outside the BMP) is neutral",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "𠮷野家です",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "𠮷野家です"
+        }
+      ]
+    },
+    {
+      "id": "zh_en_inline",
+      "note": "zh+en+zh",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "我喜欢Python编程",
+      "expected": [
+        {
+          "language": "zh",
+          "text": "我喜欢"
+        },
+        {
+          "language": "en",
+          "text": "Python"
+        },
+        {
+          "language": "zh",
+          "text": "编程"
+        }
+      ]
+    },
+    {
+      "id": "zh_en_spaces",
+      "note": "spaces join the segment before them",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "我用 iPhone 拍照。",
+      "expected": [
+        {
+          "language": "zh",
+          "text": "我用 "
+        },
+        {
+          "language": "en",
+          "text": "iPhone "
+        },
+        {
+          "language": "zh",
+          "text": "拍照。"
+        }
+      ]
+    },
+    {
+      "id": "en_zh_cjk_comma",
+      "note": "、 is neutral and stays with en",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "Hello、世界",
+      "expected": [
+        {
+          "language": "en",
+          "text": "Hello、"
+        },
+        {
+          "language": "zh",
+          "text": "世界"
+        }
+      ]
+    },
+    {
+      "id": "zh_ideographic_space",
+      "note": "U+3000 is neutral",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "日本　English",
+      "expected": [
+        {
+          "language": "zh",
+          "text": "日本　"
+        },
+        {
+          "language": "en",
+          "text": "English"
+        }
+      ]
+    },
+    {
+      "id": "leading_digits_join_first",
+      "note": "leading neutrals join the first segment",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "2024年に",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "2024年に"
+        }
+      ]
+    },
+    {
+      "id": "digits_between",
+      "note": "digits join the segment before them",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "Hello 123 こんにちは",
+      "expected": [
+        {
+          "language": "en",
+          "text": "Hello 123 "
+        },
+        {
+          "language": "ja",
+          "text": "こんにちは"
+        }
+      ]
+    },
+    {
+      "id": "leading_spaces",
+      "note": "leading spaces join the first segment",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "  Hello",
+      "expected": [
+        {
+          "language": "en",
+          "text": "  Hello"
+        }
+      ]
+    },
+    {
+      "id": "leading_neutral_two_langs",
+      "note": "digits before en",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "123abcあいう",
+      "expected": [
+        {
+          "language": "en",
+          "text": "123abc"
+        },
+        {
+          "language": "ja",
+          "text": "あいう"
+        }
+      ]
+    },
+    {
+      "id": "fullwidth_latin_digits_symbol",
+      "note": "fullwidth Latin is default_latin, digits/！ neutral",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "ＡＢＣ１２３！テスト",
+      "expected": [
+        {
+          "language": "en",
+          "text": "ＡＢＣ１２３！"
+        },
+        {
+          "language": "ja",
+          "text": "テスト"
+        }
+      ]
+    },
+    {
+      "id": "fullwidth_latin_only",
+      "note": "fullwidth Latin letters",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "ｈｅｌｌｏ",
+      "expected": [
+        {
+          "language": "en",
+          "text": "ｈｅｌｌｏ"
+        }
+      ]
+    },
+    {
+      "id": "fullwidth_yen",
+      "note": "U+FFE5 is neutral",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "価格は￥100です",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "価格は￥100です"
+        }
+      ]
+    },
+    {
+      "id": "multiplication_sign",
+      "note": "U+00D7 is not a letter: fallback to default_latin",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "2×3",
+      "expected": [
+        {
+          "language": "en",
+          "text": "2×3"
+        }
+      ]
+    },
+    {
+      "id": "neutral_only",
+      "note": "nothing detected: whole text in default_latin",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "123 !?",
+      "expected": [
+        {
+          "language": "en",
+          "text": "123 !?"
+        }
+      ]
+    },
+    {
+      "id": "whitespace_only",
+      "note": "whitespace only: no segments",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "   ",
+      "expected": []
+    },
+    {
+      "id": "ideographic_space_only",
+      "note": "U+3000 only: no segments",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "　",
+      "expected": []
+    },
+    {
+      "id": "empty",
+      "note": "empty: no segments",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "",
+      "expected": []
+    },
+    {
+      "id": "emoji_between",
+      "note": "emoji (outside the BMP) is neutral",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "Hello 😀 世界",
+      "expected": [
+        {
+          "language": "en",
+          "text": "Hello 😀 "
+        },
+        {
+          "language": "zh",
+          "text": "世界"
+        }
+      ]
+    },
+    {
+      "id": "latin_default_es",
+      "note": "¿ is neutral, Latin goes to default_latin",
+      "languages": [
+        "es",
+        "en"
+      ],
+      "default_latin": "es",
+      "text": "¿Dónde está?",
+      "expected": [
+        {
+          "language": "es",
+          "text": "¿Dónde está?"
+        }
+      ]
+    },
+    {
+      "id": "latin_default_fr",
+      "note": "Latin goes to default_latin",
+      "languages": [
+        "fr",
+        "en"
+      ],
+      "default_latin": "fr",
+      "text": "Où est la gare ?",
+      "expected": [
+        {
+          "language": "fr",
+          "text": "Où est la gare ?"
+        }
+      ]
+    },
+    {
+      "id": "latin_default_pt",
+      "note": "Latin goes to default_latin",
+      "languages": [
+        "pt",
+        "en"
+      ],
+      "default_latin": "pt",
+      "text": "Não sei, obrigado.",
+      "expected": [
+        {
+          "language": "pt",
+          "text": "Não sei, obrigado."
+        }
+      ]
+    },
+    {
+      "id": "latin_extended_beyond_latin1",
+      "note": "U+0151 is neutral inside an en segment",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "Erdős",
+      "expected": [
+        {
+          "language": "en",
+          "text": "Erdős"
+        }
+      ]
+    },
+    {
+      "id": "latin_default_absent",
+      "note": "default_latin not in languages: Latin is neutral",
+      "languages": [
+        "ja",
+        "zh"
+      ],
+      "default_latin": "en",
+      "text": "テストabc",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "テストabc"
+        }
+      ]
+    },
+    {
+      "id": "latin_ja_default_es",
+      "note": "ja + es",
+      "languages": [
+        "ja",
+        "es"
+      ],
+      "default_latin": "es",
+      "text": "これはcasaです",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "これは"
+        },
+        {
+          "language": "es",
+          "text": "casa"
+        },
+        {
+          "language": "ja",
+          "text": "です"
+        }
+      ]
+    },
+    {
+      "id": "sv_function_word",
+      "note": "Swedish post-pass: function word",
+      "languages": [
+        "en",
+        "sv"
+      ],
+      "default_latin": "en",
+      "text": "Jag och du",
+      "expected": [
+        {
+          "language": "sv",
+          "text": "Jag och du"
+        }
+      ]
+    },
+    {
+      "id": "sv_strong_char",
+      "note": "Swedish post-pass: å",
+      "languages": [
+        "en",
+        "sv"
+      ],
+      "default_latin": "en",
+      "text": "Hello från",
+      "expected": [
+        {
+          "language": "sv",
+          "text": "Hello från"
+        }
+      ]
+    },
+    {
+      "id": "sv_weak_char_stays_en",
+      "note": "ä/ö alone are not Swedish",
+      "languages": [
+        "en",
+        "sv"
+      ],
+      "default_latin": "en",
+      "text": "schön",
+      "expected": [
+        {
+          "language": "en",
+          "text": "schön"
+        }
+      ]
+    },
+    {
+      "id": "sv_after_ja",
+      "note": "Swedish post-pass after ja",
+      "languages": [
+        "ja",
+        "en",
+        "sv"
+      ],
+      "default_latin": "en",
+      "text": "これは och test",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "これは "
+        },
+        {
+          "language": "sv",
+          "text": "och test"
+        }
+      ]
+    },
+    {
+      "id": "hangul_en",
+      "note": "Hangul syllables are ko",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "ko"
+      ],
+      "default_latin": "en",
+      "text": "안녕 hello",
+      "expected": [
+        {
+          "language": "ko",
+          "text": "안녕 "
+        },
+        {
+          "language": "en",
+          "text": "hello"
+        }
+      ]
+    },
+    {
+      "id": "hangul_compat_jamo",
+      "note": "U+3131 Compatibility Jamo is ko",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "ko"
+      ],
+      "default_latin": "en",
+      "text": "ㄱㄴ",
+      "expected": [
+        {
+          "language": "ko",
+          "text": "ㄱㄴ"
+        }
+      ]
+    },
+    {
+      "id": "hangul_without_ko_falls_back",
+      "note": "Hangul is neutral without ko",
+      "languages": [
+        "ja",
+        "en"
+      ],
+      "default_latin": "en",
+      "text": "안녕",
+      "expected": [
+        {
+          "language": "en",
+          "text": "안녕"
+        }
+      ]
+    },
+    {
+      "id": "bopomofo_neutral",
+      "note": "U+3105 Bopomofo is neutral",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "ko"
+      ],
+      "default_latin": "en",
+      "text": "ㄅ你",
+      "expected": [
+        {
+          "language": "zh",
+          "text": "ㄅ你"
+        }
+      ]
+    },
+    {
+      "id": "halfwidth_katakana",
+      "note": "U+FF76.. halfwidth katakana is ja",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "ｶﾀｶﾅ",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "ｶﾀｶﾅ"
+        }
+      ]
+    },
+    {
+      "id": "halfwidth_katakana_not_kana_context",
+      "note": "halfwidth katakana do not count as kana for the kanji decision",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "ｶﾀｶﾅ漢字",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "ｶﾀｶﾅ"
+        },
+        {
+          "language": "zh",
+          "text": "漢字"
+        }
+      ]
+    },
+    {
+      "id": "halfwidth_katakana_boundaries",
+      "note": "U+FF65 and U+FF9F are ja",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "･ﾟ",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "･ﾟ"
+        }
+      ]
+    },
+    {
+      "id": "halfwidth_ideographic_stop",
+      "note": "U+FF61 is neutral",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "ｶﾀ｡abc",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "ｶﾀ｡"
+        },
+        {
+          "language": "en",
+          "text": "abc"
+        }
+      ]
+    },
+    {
+      "id": "halfwidth_without_ja_is_neutral",
+      "note": "halfwidth katakana are neutral without ja",
+      "languages": [
+        "zh",
+        "en"
+      ],
+      "default_latin": "en",
+      "text": "ｶﾀabc",
+      "expected": [
+        {
+          "language": "en",
+          "text": "ｶﾀabc"
+        }
+      ]
+    },
+    {
+      "id": "halfwidth_hangul",
+      "note": "U+FFA1.. halfwidth Hangul is ja, not ko",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "ko"
+      ],
+      "default_latin": "en",
+      "text": "ﾡﾢ",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "ﾡﾢ"
+        }
+      ]
+    },
+    {
+      "id": "halfwidth_hangul_boundaries",
+      "note": "U+FFA0 and U+FFDC are ja",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "ko"
+      ],
+      "default_latin": "en",
+      "text": "ﾠￜ",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "ﾠￜ"
+        }
+      ]
+    },
+    {
+      "id": "halfwidth_hangul_then_kanji",
+      "note": "halfwidth Hangul is not kana context",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "ko"
+      ],
+      "default_latin": "en",
+      "text": "ﾡ漢",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "ﾡ"
+        },
+        {
+          "language": "zh",
+          "text": "漢"
+        }
+      ]
+    },
+    {
+      "id": "fullwidth_cent_neutral",
+      "note": "U+FFE0 is neutral",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "abc￠",
+      "expected": [
+        {
+          "language": "en",
+          "text": "abc￠"
+        }
+      ]
+    }
+  ]
+}
