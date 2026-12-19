@@ -79,6 +79,10 @@ on:
       - 'scripts/regenerate_ort_session_fixture.py'
       - 'scripts/check_short_text_contract.py'
       - 'scripts/regenerate_short_text_fixture.py'
+      # Python synthesis paths the short-text gate reads (#1078); the
+      # PiperPlus API and Wyoming are under src/**
+      - 'docker/python-inference/inference.py'
+      - 'docker/webui/app.py'
       - 'scripts/check_ssml_contract.py'
       - 'scripts/regenerate_ssml_fixture.py'
       - 'scripts/check_text_splitter_contract.py'
@@ -164,6 +168,10 @@ on:
       - 'scripts/regenerate_ort_session_fixture.py'
       - 'scripts/check_short_text_contract.py'
       - 'scripts/regenerate_short_text_fixture.py'
+      # Python synthesis paths the short-text gate reads (#1078); the
+      # PiperPlus API and Wyoming are under src/**
+      - 'docker/python-inference/inference.py'
+      - 'docker/webui/app.py'
       - 'scripts/check_ssml_contract.py'
       - 'scripts/regenerate_ssml_fixture.py'
       - 'scripts/check_text_splitter_contract.py'

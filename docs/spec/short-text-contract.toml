@@ -40,6 +40,14 @@
 #                         docker/webui/app.py                           (A, B)
 #                         (both call prepare_short_text_input /
 #                         trim_short_text_output of piper_train/infer_onnx.py)
+#   Python (PiperPlus API / Wyoming, issue #1078):
+#                         src/python_run/piper_plus/api/engine.py       (A, B)
+#                         src/python_run/piper_plus/api/api.py          (C)
+#                         (engine.py calls the voice.py helpers; Wyoming
+#                         (src/python/piper_wyoming) synthesizes through
+#                         PiperPlus.synthesize)
+#   scripts/check_short_text_contract.py fails when one of these Python paths
+#   stops calling its steps (PYTHON_SHORT_TEXT_CALLERS).
 #
 # Exceptions:
 #   - The docker server and the WebUI apply Strategy A and its post-trim (and
@@ -54,8 +62,13 @@
 #   - Neither applies Strategy C (they use the piper_train path, which has
 #     no SSML silence injection); they only flag short input (HTTP header
 #     ``X-Piper-Plus-Warning: short-text-input`` / a Gradio warning).
-#   - The PiperPlus API (src/python_run/piper_plus/api/) and the Wyoming
-#     handler built on it apply none of the strategies yet.
+#   - The PiperPlus API engine (src/python_run/piper_plus/api/engine.py, also
+#     used by Wyoming) applies Strategy A and the trims only when the IDs
+#     start with the BOS ID and end with an EOS ID of the config's
+#     phoneme_id_map (``$`` or a Japanese question marker), for the same
+#     reason as the docker server; a call without a config gets Strategy B
+#     only. PiperPlus applies Strategy C to the audio of the whole text
+#     (synthesize) or of every chunk (synthesize_stream), as PiperVoice does.
 
 # ---------------------------------------------------------------------------
 # Strategy A — Silence Padding + Post-Trim
@@ -242,9 +255,9 @@ noise_w_min_ratio = 0.4
 # Strategy C (SSML)      N/A            ✓            ✓     ✓   N/A      ✓    N/A
 # config.json override   -              -            -     -   -        -    -
 #
-#                        docker server  WebUI  PiperPlus API / Wyoming
-# Strategy A (padding)   ✓ (BOS/EOS)    ✓ (BOS/EOS)    -
-# Strategy A (trim)      ✓ (BOS/EOS)    ✓ (BOS/EOS)    -
-# Strategy B (scales)    ✓              ✓              -
-# Strategy C (SSML)      N/A            N/A            -
+#                        docker server  WebUI          PiperPlus API / Wyoming
+# Strategy A (padding)   ✓ (BOS/EOS)    ✓ (BOS/EOS)    ✓ (BOS/EOS)
+# Strategy A (trim)      ✓ (BOS/EOS)    ✓ (BOS/EOS)    ✓ (BOS/EOS)
+# Strategy B (scales)    ✓              ✓              ✓
+# Strategy C (SSML)      N/A            N/A            ✓
 # config.json override   -              -              -
