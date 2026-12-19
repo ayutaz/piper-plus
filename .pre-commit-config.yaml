@@ -845,7 +845,7 @@ repos:
         name: Rust unwrap/expect/panic density budget
         entry: uv run --no-sync python scripts/check_unwrap_density.py
         language: system
-        files: ^(src/rust/(piper-core|piper-cli|piper-python|piper-wasm|piper-plus-g2p)/src/.*\.rs|docs/spec/unwrap-density-budget\.toml|scripts/check_unwrap_density\.py)$
+        files: ^(src/rust/[^/]+/src/.*\.rs|src/rust/Cargo\.toml|docs/spec/unwrap-density-budget\.toml|scripts/check_unwrap_density\.py)$
         pass_filenames: false
 
       # Wave 5-10 — TODO/FIXME/HACK/XXX comment age check (warning-only)。
