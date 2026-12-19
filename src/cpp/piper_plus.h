@@ -91,7 +91,14 @@ typedef struct PiperPlusConfig {
 } PiperPlusConfig;
 
 /** @note Zero-init safe: length_scale が 0.0 の場合のみデフォルト値 (1.0) に
- *        自動置換されます。noise_scale=0 および noise_w=0 は deterministic 推論として有効です。 */
+ *        自動置換されます。noise_scale=0 および noise_w=0 は deterministic 推論として有効です。
+ *  @note Scale range (docs/spec/inference-input-contract.toml [scales]):
+ *        noise_scale と noise_w は [0, 5]、length_scale は (0, 5] (上の 0.0 の置換の後)。
+ *        範囲外・NaN・Inf は合成の前に拒否され、piper_plus_synthesize /
+ *        piper_plus_synth_start / piper_plus_synthesize_streaming[_ex] は
+ *        PIPER_PLUS_ERR_TEXT を返します。piper_plus_get_last_error() は
+ *        "piper-plus: scales: <code> (<name>=<value>, expected <range>)" を返します
+ *        (code: noise-scale-out-of-range / length-scale-out-of-range / noise-w-out-of-range)。 */
 typedef struct PiperPlusSynthOptions {
     int32_t speaker_id;                 /* Speaker index (default: 0) */
     int32_t language_id;                /* Language index (-1 = auto-detect, default: -1) */

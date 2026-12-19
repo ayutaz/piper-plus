@@ -34,6 +34,7 @@
 #include "openjtalk_dictionary_manager.h"
 #include "piper.hpp"
 #include "piper_plus.h"
+#include "scale_range.hpp"
 #include "text_sanitize.hpp"
 
 #ifdef _WIN32
@@ -213,6 +214,23 @@ static void applySynthOptions(piper::SynthesisConfig &synthConfig,
     } else {
         synthConfig.speakerEmbedding.reset();
     }
+}
+
+// ===== Range validation for the synthesis scales =====
+
+/// Reject noise_scale / length_scale / noise_w outside the accepted range
+/// (docs/spec/inference-input-contract.toml [scales]). Runs after
+/// applySynthOptions, so the zero-init rule (length_scale == 0 -> 1.0) has
+/// already been applied. Returns PIPER_PLUS_ERR_TEXT with set_error, like the
+/// speaker_id / language_id range checks below.
+static PiperPlusStatus validateSynthScales(const PiperPlusEngine* engine) {
+    const auto& synthConfig = engine->voice.synthesisConfig;
+    if (auto err = piper::checkScales(synthConfig.noiseScale, synthConfig.lengthScale,
+                                      synthConfig.noiseW)) {
+        set_error(*err);
+        return PIPER_PLUS_ERR_TEXT;
+    }
+    return PIPER_PLUS_OK;
 }
 
 // ===== Boundary validation for speaker_id / language_id =====
@@ -454,8 +472,9 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synthesize(
         // Apply options
         applySynthOptions(engine->voice.synthesisConfig, opts);
 
-        // Validate speaker_id / language_id bounds
-        PiperPlusStatus idCheck = validateSynthIds(engine);
+        // Validate the scale ranges and the speaker_id / language_id bounds
+        PiperPlusStatus idCheck = validateSynthScales(engine);
+        if (idCheck == PIPER_PLUS_OK) idCheck = validateSynthIds(engine);
         if (idCheck != PIPER_PLUS_OK) return idCheck;
 
         // Before the custom dictionary (docs/spec/input-sanitize-contract.toml).
@@ -600,8 +619,9 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
         // Apply options
         applySynthOptions(engine->voice.synthesisConfig, opts);
 
-        // Validate speaker_id / language_id bounds
-        PiperPlusStatus idCheck = validateSynthIds(engine);
+        // Validate the scale ranges and the speaker_id / language_id bounds
+        PiperPlusStatus idCheck = validateSynthScales(engine);
+        if (idCheck == PIPER_PLUS_OK) idCheck = validateSynthIds(engine);
         if (idCheck != PIPER_PLUS_OK) {
             // Restore config before returning (ConfigGuard not used here)
             engine->voice.synthesisConfig = engine->iterState.configSnapshot_;
