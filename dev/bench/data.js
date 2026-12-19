@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797681178572,
+  "lastUpdate": 1797701113929,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -3666,6 +3666,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 231.4,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "c4967d62cf76bae4e62d3275934e261457834c46",
+          "message": "fix(g2p): fetch averaged_perceptron_tagger_eng for English on nltk 3.9+ (#1339)\n\n* fix(g2p): fetch averaged_perceptron_tagger_eng before the first English G2p\n\nnltk 3.9+ pos_tag reads the _eng tagger while the bundled g2p_en only fetches the old name, so both English phonemizers now find or download it themselves.\n\n* docs(g2p): note the _eng tagger and cmudict for offline English G2P\n\nAdds the CHANGELOG entries and tells offline users to fetch averaged_perceptron_tagger_eng and cmudict in advance.\n\n* test(python): restore pyopenjtalk after the mocked Japanese tests\n\nDeleting the attribute left later tests in the same xdist worker without the real module, so they failed depending on how tests were split.\n\n* test(nltk): allow the English G2P first-use download of the _eng tagger\n\nThe fallback runs only when nltk.data.find misses the tagger, as the vendored g2p_en does for its data, so CI and images still read the pinned NLTK_DATA.",
+          "timestamp": "2026-12-19T11:32:17-05:00",
+          "tree_id": "063610d9758628dd5a7bccb2ee633e501631ebd0",
+          "url": "https://github.com/ayutaz/piper-plus/commit/c4967d62cf76bae4e62d3275934e261457834c46"
+        },
+        "date": 1797701111294,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0777,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 18.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 28.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 545.7,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 229.9,
             "unit": "MB"
           },
           {
