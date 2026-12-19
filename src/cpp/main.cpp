@@ -974,15 +974,23 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
         }
       };
 
-      if (runConfig.rawPhonemes) {
-        // Use streaming synthesis for raw phonemes
-        auto phonemeType = static_cast<piper::PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
-        auto phonemes =
-            piper::parseRawPhonemeLine(line, phonemeType, &voice.phonemizeConfig.phonemeIdMap);
-        piper::phonemesToAudioStreaming(piperConfig, voice, phonemes, audioBuffer, result, chunkCallback);
+      if (!externalPhonemeIds.empty()) {
+          // JSONL `phoneme_ids` (G2P bypass), as the other output modes read
+          // them: one utterance, handed over as one chunk. This branch used to
+          // be missing, so --output-raw phonemized the line's `text` instead.
+          piper::phonemeIdsToAudio(piperConfig, voice, externalPhonemeIds, audioBuffer, result,
+                                   externalProsodyPtr);
+          chunkCallback(audioBuffer);
+      } else if (runConfig.rawPhonemes) {
+          // Use streaming synthesis for raw phonemes
+          auto phonemeType = static_cast<piper::PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
+          auto phonemes =
+              piper::parseRawPhonemeLine(line, phonemeType, &voice.phonemizeConfig.phonemeIdMap);
+          piper::phonemesToAudioStreaming(piperConfig, voice, phonemes, audioBuffer, result,
+                                          chunkCallback);
       } else {
-        // Use streaming synthesis for text
-        piper::textToAudioStreaming(piperConfig, voice, line, audioBuffer, result, chunkCallback);
+          // Use streaming synthesis for text
+          piper::textToAudioStreaming(piperConfig, voice, line, audioBuffer, result, chunkCallback);
       }
     } else {
       // Regular mode - buffer all audio before output
@@ -1004,15 +1012,21 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
         }
       };
 
-      if (runConfig.rawPhonemes) {
-        // Parse raw phonemes from input
-        auto phonemeType = static_cast<piper::PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
-        auto phonemes =
-            piper::parseRawPhonemeLine(line, phonemeType, &voice.phonemizeConfig.phonemeIdMap);
-        piper::phonemesToAudio(piperConfig, voice, phonemes, audioBuffer, result, audioCallback);
+      if (!externalPhonemeIds.empty()) {
+          // JSONL `phoneme_ids` (G2P bypass), as the other output modes read
+          // them (this branch used to be missing).
+          piper::phonemeIdsToAudio(piperConfig, voice, externalPhonemeIds, audioBuffer, result,
+                                   externalProsodyPtr);
+          audioCallback();
+      } else if (runConfig.rawPhonemes) {
+          // Parse raw phonemes from input
+          auto phonemeType = static_cast<piper::PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
+          auto phonemes =
+              piper::parseRawPhonemeLine(line, phonemeType, &voice.phonemizeConfig.phonemeIdMap);
+          piper::phonemesToAudio(piperConfig, voice, phonemes, audioBuffer, result, audioCallback);
       } else {
-        piper::textToAudio(piperConfig, voice, line, audioBuffer, result,
-                           audioCallback, externalProsodyPtr);
+          piper::textToAudio(piperConfig, voice, line, audioBuffer, result, audioCallback,
+                             externalProsodyPtr);
       }
     }
 
