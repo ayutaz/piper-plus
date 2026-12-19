@@ -11,6 +11,9 @@ on:
       - 'tests/fixtures/g2p/phoneme_test_cases.json'
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
       - 'tools/generate_g2p_golden.py'
+      # Read by tests/test_ja_golden.py (#1021).
+      - 'tests/fixtures/g2p/ja_golden.json'
+      - 'scripts/regenerate_ja_g2p_golden.py'
       # Read by tests/test_golden_fixtures.py and the golden job's --check.
       - 'tests/fixtures/g2p/es_golden.json'
       - 'tests/fixtures/g2p/fr_golden.json'
@@ -48,6 +51,9 @@ on:
       - 'tests/fixtures/g2p/phoneme_test_cases.json'
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
       - 'tools/generate_g2p_golden.py'
+      # Read by tests/test_ja_golden.py (#1021).
+      - 'tests/fixtures/g2p/ja_golden.json'
+      - 'scripts/regenerate_ja_g2p_golden.py'
       # Read by tests/test_golden_fixtures.py and the golden job's --check.
       - 'tests/fixtures/g2p/es_golden.json'
       - 'tests/fixtures/g2p/fr_golden.json'

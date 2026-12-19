@@ -70,6 +70,7 @@ Linux ARM64 の glibc 2.31 互換修正は **v2.0.2** に収録されていま�
 ### G2P カスタマイズ
 
 - [Adding PUA codepoint](guides/development/adding-pua-codepoint.md) — 新音素の PUA 登録
+- [pyopenjtalk-plus の版を上げる](guides/development/pyopenjtalk-plus-upgrade.md) — 完全固定の方針、日本語 golden の差分確認と作り直し
 
 ### Testing
 

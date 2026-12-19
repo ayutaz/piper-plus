@@ -106,6 +106,15 @@ migration guide (`assert "docs/migration/..." in msg`); it never opens the \
 guide, so editing the guide cannot change the result"""
 
 [[exemptions]]
+check = "fixture"
+workflow = "g2p-python-ci.yml"
+path = "docs/guides/development/pyopenjtalk-plus-upgrade.md"
+source = "src/python/g2p/tests/test_ja_golden.py"
+reason = """the Japanese golden test only names the upgrade guide in its \
+failure messages; it never opens the guide, so editing the guide cannot \
+change the result"""
+
+[[exemptions]]
 check = "docker-copy"
 workflow = "docker-build.yml"
 path = "src/python_run/piper_plus"

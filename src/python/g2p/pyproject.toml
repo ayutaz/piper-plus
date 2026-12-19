@@ -30,7 +30,10 @@ classifiers = [
 readme = "README.md"
 
 [project.optional-dependencies]
-ja = ["pyopenjtalk-plus>=0.4.1.post9,<1"]
+# Exact pin: a new pyopenjtalk-plus release can change Japanese readings,
+# devoicing and accents, so the phonemes would no longer match the training
+# data (#1021). Bump it with docs/guides/development/pyopenjtalk-plus-upgrade.md.
+ja = ["pyopenjtalk-plus==0.4.1.post9"]
 en = ["numpy>=1.26.4", "nltk>=3.10.4", "joblib>=1.5.0", "inflect>=0.3.1"]
 zh = ["pypinyin>=0.55.0,<1"]
 ko = [
@@ -42,7 +45,7 @@ fr = []
 pt = []
 sv = []
 all = [
-    "pyopenjtalk-plus>=0.4.1.post9,<1",
+    "pyopenjtalk-plus==0.4.1.post9",
     "numpy>=1.26.4",
     "nltk>=3.10.4",
     "joblib>=1.5.0",

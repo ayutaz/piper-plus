@@ -33,7 +33,8 @@ train = [
     "onnx>=1.21.0",
     # Issue #372: floor must be >= C++ canonical (cmake/OnnxRuntime.cmake)
     "onnxruntime>=1.26.0",
-    "pyopenjtalk-plus>=0.4.1.post9",
+    # Exact pin: a new release can change Japanese phonemes (#1021).
+    "pyopenjtalk-plus==0.4.1.post9",
     "inflect>=0.3.1",
     "nltk>=3.10.4",
     "joblib>=1.5.0",

@@ -5,8 +5,10 @@ numpy>=1.26.4,<3.0
 # Harden XML parsing for the runtime SSML fallback path.
 defusedxml>=0.7.1
 
-# Japanese phonemization (cross-platform, no espeak-ng dependency)
-pyopenjtalk-plus>=0.4.1.post9
+# Japanese phonemization (cross-platform, no espeak-ng dependency).
+# Exact pin: a new release can change Japanese phonemes (#1021). Bump it with
+# docs/guides/development/pyopenjtalk-plus-upgrade.md.
+pyopenjtalk-plus==0.4.1.post9
 
 # Bundled Apache-2.0 English backend: numeral normalization
 inflect>=0.3.1
