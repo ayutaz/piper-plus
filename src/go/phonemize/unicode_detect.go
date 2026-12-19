@@ -119,13 +119,18 @@ func NormalizeCJKPunctuationForLatin(text string) string {
 type UnicodeLanguageDetector struct {
 	languages            map[string]bool
 	defaultLatinLanguage string
-	hasJA, hasZH, hasKO  bool
-	hasSV                bool // whether SV is in the language set
-	detectSwedish        bool // hasSV && len(latinLanguages) >= 2
+	// latinLanguage is what DetectChar returns for a Latin letter:
+	// defaultLatinLanguage when it is one of the languages, "" (neutral)
+	// otherwise, as in Python's UnicodeLanguageDetector.
+	latinLanguage       string
+	hasJA, hasZH, hasKO bool
+	hasSV               bool // whether SV is in the language set
+	detectSwedish       bool // hasSV && len(latinLanguages) >= 2
 }
 
 // NewUnicodeLanguageDetector creates a detector for the given language set.
-// defaultLatinLang is returned for Latin-script characters (e.g. "en", "es").
+// defaultLatinLang is returned for Latin-script characters (e.g. "en", "es")
+// when it is one of languages; otherwise Latin letters are neutral.
 func NewUnicodeLanguageDetector(languages []string, defaultLatinLang string) *UnicodeLanguageDetector {
 	langSet := make(map[string]bool, len(languages))
 	var hasJA, hasZH, hasKO bool
@@ -151,9 +156,15 @@ func NewUnicodeLanguageDetector(languages []string, defaultLatinLang string) *Un
 	}
 	detectSwedish := hasSV && latinLangs >= 2
 
+	latinLanguage := ""
+	if langSet[defaultLatinLang] {
+		latinLanguage = defaultLatinLang
+	}
+
 	return &UnicodeLanguageDetector{
 		languages:            langSet,
 		defaultLatinLanguage: defaultLatinLang,
+		latinLanguage:        latinLanguage,
 		hasJA:                hasJA,
 		hasZH:                hasZH,
 		hasKO:                hasKO,
@@ -206,9 +217,9 @@ func (d *UnicodeLanguageDetector) DetectChar(ch rune, contextHasKana bool) strin
 		return ""
 	}
 
-	// 4. Fullwidth Latin (A-Z, a-z) -> defaultLatinLanguage
+	// 4. Fullwidth Latin (A-Z, a-z) -> defaultLatinLanguage (if registered)
 	if (ch >= 0xFF21 && ch <= 0xFF3A) || (ch >= 0xFF41 && ch <= 0xFF5A) {
-		return d.defaultLatinLanguage
+		return d.latinLanguage
 	}
 
 	// 5. CJK punctuation and fullwidth ASCII symbols / digits: neutral, so
@@ -217,23 +228,21 @@ func (d *UnicodeLanguageDetector) DetectChar(ch rune, contextHasKana bool) strin
 		return ""
 	}
 
-	// 5b. Halfwidth katakana / hangul (U+FF65-FFDF)
+	// 5b. Halfwidth katakana / hangul (U+FF65-FFDF) -> "ja" (only if JA
+	// registered; neutral otherwise, as in Python)
 	if ch >= 0xFF65 && ch <= 0xFFDF {
 		if d.hasJA {
 			return "ja"
 		}
-		if d.hasZH {
-			return "zh"
-		}
 		return ""
 	}
 
-	// 6. Latin (basic + supplement)
+	// 6. Latin (basic + supplement) -> defaultLatinLanguage (if registered)
 	if (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
 		(ch >= 0x00C0 && ch <= 0x00D6) || // A-grave .. O-diaeresis
 		(ch >= 0x00D8 && ch <= 0x00F6) || // O-stroke .. o-diaeresis
 		(ch >= 0x00F8 && ch <= 0x00FF) { // o-stroke .. y-diaeresis
-		return d.defaultLatinLanguage
+		return d.latinLanguage
 	}
 
 	// 7. Neutral (space, digit, ASCII punctuation, everything else)
