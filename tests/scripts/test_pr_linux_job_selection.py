@@ -69,6 +69,12 @@ CASES = {
         # Node 26 (newer than the engines floor) on a push to dev only (#1105).
         "skips": {"g2p-wasm-ci.yml::test (ubuntu-latest, node 26.x)"},
     },
+    "openjtalk-web-source": {
+        "files": ["src/wasm/openjtalk-web/src/index.js"],
+        "runs": {"test-webassembly.yml::test-openjtalk-web (node 24.x)"},
+        # Node 26 (newer than the engines floor) on a push to dev only (#1105).
+        "skips": {"test-webassembly.yml::test-openjtalk-web (node 26.x)"},
+    },
     "go-dependencies": {
         "files": ["src/go/go.sum"],
         "runs": {"security-audit.yml::govulncheck (Go)"},

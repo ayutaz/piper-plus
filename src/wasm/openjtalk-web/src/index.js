@@ -50,7 +50,7 @@ export {
 // Imports used by PiperPlus
 // ---------------------------------------------------------------------------
 
-import { checkPuaCompat, isSsml, parseSsml } from "@piper-plus/g2p";
+import { checkPuaCompat, isSsml, parseSsml, PUA_MAP } from "@piper-plus/g2p";
 import { stripControlChars } from "./sanitize.js";
 import { prosodyFeedData } from "./jsonl-prosody.js";
 import { validateScales } from "./scales.js";
@@ -62,12 +62,7 @@ import { WebGPUSessionManager } from "./webgpu-session-manager.js";
 import { StreamingTTSPipeline } from "./streaming-pipeline.js";
 import { ModelManager, emitModelNotice, getModelNotice } from "./model-manager.js";
 import { AudioResult } from "./audio-result.js";
-import {
-  DEFAULT_HOP_LENGTH,
-  buildPhonemeIdToTokenMap,
-  durationsToTiming,
-  dropSpecialIdEntries,
-} from "./timing.js";
+import { buildPhonemeIdToTokenMap, durationsToTiming, dropSpecialIdEntries } from "./timing.js";
 import { RustWasmAdapter } from "./phonemizer/rust-wasm-adapter.js";
 import { JsG2pAdapter } from "./phonemizer/js-g2p-adapter.js";
 import { CompositePhonemizer } from "./phonemizer/composite-phonemizer.js";
@@ -84,6 +79,26 @@ const DEFAULT_SAMPLE_RATE = 22050;
 // DEFAULT_SENTENCE_SILENCE (docs/spec/cli-flag-contract.toml, #1074), which
 // `PiperVoice.synthesize_stream_raw` appends to every chunk.
 const DEFAULT_SENTENCE_SILENCE = 0.2;
+
+let puaDisplayNameTable = null;
+
+/**
+ * PUA character -> phoneme token, the timing display names. Built from the
+ * G2P's PUA_MAP (pua.json), the same table Python, Rust, Go and C++ name
+ * timing phonemes with. Without it every multi-character phoneme ("ch",
+ * Chinese tones, "tʃ", ...) came out as "U+E00E" and the like (issue #1084).
+ * @returns {Record<string, string>}
+ */
+function puaDisplayNames() {
+  if (puaDisplayNameTable === null) {
+    const table = Object.create(null);
+    for (const [token, puaChar] of Object.entries(PUA_MAP)) {
+      table[puaChar] = token;
+    }
+    puaDisplayNameTable = table;
+  }
+  return puaDisplayNameTable;
+}
 
 /**
  * Python's `round()` of a float to an integer: the nearest integer, and the
@@ -340,8 +355,7 @@ export class PiperPlus {
     // `_infer` gives a Float32Array or null; `!== null && !== undefined` keeps
     // the old `!= null` test without loose equality.
     const hasDurations = durations !== null && durations !== undefined;
-    const hopSize = this._config.audio?.hop_size ?? DEFAULT_HOP_SIZE;
-    const hop = hopSize > 0 ? hopSize : DEFAULT_HOP_SIZE;
+    const hop = this._hopSize();
 
     // --- Strategy A (post-step): Trim padding-induced audio ---
     // Prefer the durations-based precise trim (issue #356); fall back to
@@ -972,9 +986,24 @@ export class PiperPlus {
    */
   _getPhonemeIdToTokenMap() {
     if (this._phonemeIdToTokenMap === undefined) {
-      this._phonemeIdToTokenMap = buildPhonemeIdToTokenMap(this._config?.phoneme_id_map ?? null);
+      this._phonemeIdToTokenMap = buildPhonemeIdToTokenMap(
+        this._config?.phoneme_id_map ?? null,
+        puaDisplayNames()
+      );
     }
     return this._phonemeIdToTokenMap;
+  }
+
+  /**
+   * The model's hop size: `audio.hop_size` from config.json, or
+   * DEFAULT_HOP_SIZE (256) when it is missing or not positive. The trims and
+   * the timing both convert frames with it.
+   * @returns {number}
+   * @private
+   */
+  _hopSize() {
+    const hopSize = this._config?.audio?.hop_size;
+    return Number.isFinite(hopSize) && hopSize > 0 ? hopSize : DEFAULT_HOP_SIZE;
   }
 
   /**
@@ -1012,7 +1041,10 @@ export class PiperPlus {
           ? durations.subarray(0, minLen)
           : Array.from(durations).slice(0, minLen);
 
-    const timing = durationsToTiming(alignedDurations, sampleRate, DEFAULT_HOP_LENGTH, tokens);
+    // Frames are hop_size samples long. This used DEFAULT_HOP_LENGTH (256)
+    // while the trims used audio.hop_size, so a model with another hop got
+    // timings that did not match its audio (issue #1084).
+    const timing = durationsToTiming(alignedDurations, sampleRate, this._hopSize(), tokens);
 
     // Drop PAD / BOS / EOS entries (contract [calculation.special_ids]).
     // Applied after the walk, so the surviving entries keep their positions.

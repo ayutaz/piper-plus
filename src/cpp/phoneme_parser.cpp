@@ -6,6 +6,8 @@
 #include <sstream>
 #include <unordered_map>
 
+#include "inline_phoneme_assembly.hpp"
+
 namespace piper {
 
 // Multi-codepoint phoneme token -> PUA codepoint, for every language.
@@ -274,23 +276,50 @@ std::vector<Phoneme> parsePhonemeString(const std::string& phonemeStr,
 
 std::vector<Phoneme> parseRawPhonemeLine(const std::string& line, PhonemeTypeInt phonemeType,
                                          const PhonemeIdMap* idMap) {
-    std::vector<Phoneme> phonemes = parsePhonemeString(line, phonemeType, idMap);
-    if (phonemes.empty() || phonemeType != PHONEME_TYPE_OPENJTALK) {
-        return phonemes;
-    }
+    // Exactly what "[[ line ]]" gives (rules.raw): the assembler with one
+    // phoneme segment and no text.
+    struct NoRow {};
+    TextOrPhonemes segment;
+    segment.isPhonemes = true;
+    segment.text = line;
+    const auto utterance = assembleInlineUtterance<NoRow>(
+        {segment}, phonemeType, idMap,
+        [](const std::string&) { return std::vector<G2PSentence<NoRow>>{}; });
+    return utterance.phonemes;
+}
 
-    // openjtalk: phonemes_to_ids adds no BOS/EOS, the OpenJTalk phonemizer
-    // writes them. A line without them gets them here, as [[ ]] does in C#.
-    if (phonemes.front() != U'^') {
-        phonemes.insert(phonemes.begin(), U'^');
+bool isBlankRawPhonemeLine(const std::string& line) {
+    for (char32_t cp : decodeUtf8Codepoints(line)) {
+        // Unicode White_Space, as C# string.IsNullOrWhiteSpace and Python
+        // str.strip() read it.
+        const bool space = (cp >= 0x09 && cp <= 0x0D) || cp == 0x20 || cp == 0x85 || cp == 0xA0 ||
+                           cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 ||
+                           cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000;
+        if (!space) {
+            return false;
+        }
     }
-    const Phoneme last = phonemes.back();
-    const bool endsWithEos = last == U'$' || last == U'?' || last == 0xE016 /* ?! */ ||
-                             last == 0xE017 /* ?. */ || last == 0xE018 /* ?~ */;
-    if (!endsWithEos) {
-        phonemes.push_back(U'$');
+    return true;
+}
+
+std::vector<Phoneme> parseInlinePhonemeBlock(const std::string& phonemes,
+                                             PhonemeTypeInt phonemeType,
+                                             const PhonemeIdMap* idMap) {
+    std::vector<Phoneme> symbols = parsePhonemeString(phonemes, phonemeType, idMap);
+    if (idMap == nullptr || idMap->empty()) {
+        return symbols;
     }
-    return phonemes;
+    std::vector<Phoneme> known;
+    known.reserve(symbols.size());
+    for (Phoneme p : symbols) {
+        if (idMap->count(p) > 0) {
+            known.push_back(p);
+        } else {
+            spdlog::warn("Inline phoneme U+{:04X} is not in the model's phoneme_id_map (skipped)",
+                         static_cast<uint32_t>(p));
+        }
+    }
+    return known;
 }
 
 } // namespace piper

@@ -38,13 +38,31 @@ const std::vector<Phoneme> kKonnichiwaOpenJTalk = {
 const std::string kSanpo = "s a N_m p o";
 const std::vector<Phoneme> kSanpoOpenJTalk = {U's', U'a', static_cast<Phoneme>(0xE019), U'p', U'o'};
 
+// The phonemes of a [[ ]]-only input without the utterance's frame: an
+// OpenJTalk voice's phonemes carry the BOS and EOS its phonemizer writes for
+// text (Issue #1015: a [[ ]]-only input used to go without them), checked
+// and taken off here.
+std::vector<Phoneme> withoutOpenJTalkFrame(piper::PhonemeType type,
+                                           const piper::PhonemizeResult& result) {
+    EXPECT_EQ(result.phonemes.size(), 1u) << "one [[ ]] segment is one sentence";
+    if (result.phonemes.empty()) return {};
+    std::vector<Phoneme> phonemes = result.phonemes.front();
+    if (type == piper::OpenJTalkPhonemes) {
+        EXPECT_GE(phonemes.size(), 2u);
+        if (phonemes.size() < 2) return {};
+        EXPECT_EQ(phonemes.front(), U'^');
+        EXPECT_EQ(phonemes.back(), U'$');
+        phonemes = std::vector<Phoneme>(phonemes.begin() + 1, phonemes.end() - 1);
+    }
+    return phonemes;
+}
+
 std::vector<Phoneme> phonemizeInline(piper::PhonemeType type, const std::string& phonemes) {
     piper::Voice voice;
     voice.phonemizeConfig.phonemeType = type;
     piper::PhonemizeResult result;
     piper::phonemizeText(voice, "[[ " + phonemes + " ]]", result);
-    EXPECT_EQ(result.phonemes.size(), 1u) << "one [[ ]] segment is one sentence";
-    return result.phonemes.empty() ? std::vector<Phoneme>{} : result.phonemes.front();
+    return withoutOpenJTalkFrame(type, result);
 }
 
 }  // namespace
@@ -172,8 +190,7 @@ std::vector<Phoneme> phonemizeInlineWithMap(piper::PhonemeType type, const piper
     voice.phonemizeConfig.phonemeIdMap = map;
     piper::PhonemizeResult result;
     piper::phonemizeText(voice, "[[ " + phonemes + " ]]", result);
-    EXPECT_EQ(result.phonemes.size(), 1u);
-    return result.phonemes.empty() ? std::vector<Phoneme>{} : result.phonemes.front();
+    return withoutOpenJTalkFrame(type, result);
 }
 
 }  // namespace

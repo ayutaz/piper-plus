@@ -12,8 +12,14 @@
          which cannot be statically analyzed. This is intentional and documented. -->
     <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
 
-    <!-- Pre-compile IL to native code at publish time to eliminate JIT overhead -->
-    <PublishReadyToRun>true</PublishReadyToRun>
+    <!-- Pre-compile IL to native code at publish time to eliminate JIT overhead.
+         Only when a runtime identifier is given (every release / CI publish
+         passes -r): an unconditional PublishReadyToRun makes the SDK add the
+         host's RID to RuntimeIdentifiers on every restore, so
+         packages.lock.json got a "net10.0/<host rid>" section that flipped
+         between win-x64, linux-x64 and osx-arm64 with the machine that ran
+         the build. -->
+    <PublishReadyToRun Condition="'$(RuntimeIdentifier)' != ''">true</PublishReadyToRun>
 
     <!-- NuGet Package Metadata -->
     <PackageId>PiperPlus.Cli</PackageId>
