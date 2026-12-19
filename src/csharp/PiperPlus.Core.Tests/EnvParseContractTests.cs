@@ -119,20 +119,14 @@ public sealed class EnvParseContractTests
             value,
             () => SessionFactory.ResolveIntraOpThreads(autoDetected, logger));
 
-        int expected;
-        if (expectedElement.ValueKind == JsonValueKind.Number)
-        {
-            expected = expectedElement.GetInt32();
-        }
-        else
-        {
-            expected = expectedElement.GetString() switch
+        int expected = expectedElement.ValueKind == JsonValueKind.Number
+            ? expectedElement.GetInt32()
+            : expectedElement.GetString() switch
             {
                 "auto" => autoDetected,
                 "max" => SessionFactory.MaxIntraThreads,
                 var other => throw new InvalidOperationException($"unknown expected '{other}'"),
             };
-        }
 
         Assert.Equal(expected, actual);
 
