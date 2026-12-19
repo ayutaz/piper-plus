@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797678122660,
+  "lastUpdate": 1797681178572,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -3612,6 +3612,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 229.9,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "83292f25b051a15f3d293cb42c4ec83c6863ce5a",
+          "message": "fix(splitter): treat terminator runs as one sentence boundary (#1352)\n\n* test(splitter): pin terminator runs as one boundary in split_cases\n\nAdd the Issue #1079 split cases (terminator runs, closing brackets, Mr., zh and ko) and a wasm row to the text-splitter contract fixture.\n\n* fix(python): treat a run of sentence terminators as one boundary\n\n\"Wait... what?\" and \"Really?! Yes.\" now split into two chunks, with the closing punctuation after the run kept in the same chunk.\n\n* fix(go): treat a run of sentence terminators as one boundary\n\nSplitSentences keeps \"Wait...\" and \"Really?!\" whole and takes the closing punctuation after the run, as the text-splitter contract now requires.\n\n* fix(wasm): split TextChunker by the contract rules for every language\n\nTextChunker now splits zh / ko text, takes terminator runs and closing punctuation as one boundary and drops its title list; split(text, lang) ignores lang.\n\n* fix(rust): treat a run of sentence terminators as one boundary\n\nstreaming::split_sentences keeps \"Wait...\" and \"Really?!\" whole and takes the closing punctuation after the run, as the text-splitter contract now requires.\n\n* refactor(rust): deprecate text_splitter::split_sentences and fuzz the contract splitter\n\nThe old splitter follows its own rules and goes away in 0.6; the fuzz target now drives streaming::split_sentences.\n\n* fix(csharp): treat a run of sentence terminators as one boundary\n\nTextSplitter.SplitSentences keeps \"Wait...\" and \"Really?!\" whole and takes the closing punctuation after the run, as the text-splitter contract now requires.\n\n* docs(changelog): note the terminator-run sentence split change\n\nRecord the user-visible chunk changes of #1079 in the Unreleased Changed section.\n\n* docs(splitter): update stale TextChunker notes after #1079\n\nThe streaming contract and the #831 design record now say TextChunker follows the text-splitter contract, and the changelog names the 30 abbreviations WASM no longer keeps whole.\n\n* docs(spec): leave the streaming contract TextChunker notes to #1333\n\nRestore docs/spec/streaming-api-contract.toml to its dev content, since #1333 also edits these notes.",
+          "timestamp": "2026-12-19T04:57:24-05:00",
+          "tree_id": "be028f8722c641f247106a37ec26d3c2974c648a",
+          "url": "https://github.com/ayutaz/piper-plus/commit/83292f25b051a15f3d293cb42c4ec83c6863ce5a"
+        },
+        "date": 1797681176636,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0861,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 21.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 22,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 536.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 231.4,
             "unit": "MB"
           },
           {
