@@ -97,6 +97,8 @@ on:
       - 'src/wasm/openjtalk-web/test/js/test-streaming-pipeline.js'
       - 'scripts/check_voice_catalog_parity.py'
       - 'tests/scripts/test_check_voice_catalog_parity.py'
+      # check_voice_catalog_parity.py: catalog file sizes come from the manifest
+      - 'docs/spec/model-sha256-manifest.toml'
       - 'scripts/build_english_normalize_fixture.py'
       - 'tests/scripts/test_build_english_normalize_fixture.py'
       - 'src/cpp/tests/test_english_normalize.cpp'
@@ -181,6 +183,8 @@ on:
       - 'src/wasm/openjtalk-web/test/js/test-streaming-pipeline.js'
       - 'scripts/check_voice_catalog_parity.py'
       - 'tests/scripts/test_check_voice_catalog_parity.py'
+      # check_voice_catalog_parity.py: catalog file sizes come from the manifest
+      - 'docs/spec/model-sha256-manifest.toml'
       - 'scripts/build_english_normalize_fixture.py'
       - 'tests/scripts/test_build_english_normalize_fixture.py'
       - 'src/cpp/tests/test_english_normalize.cpp'

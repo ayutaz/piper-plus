@@ -96,9 +96,9 @@ Voice catalog から以下の優先順位で検索する:
 | `source` | string | `piper-plus` or `piper` |
 | `repo_id` | string | HuggingFace リポジトリ ID |
 | `revision` | string (optional) | 固定HF revision。省略時は従来の`main` |
-| `files` | array/map | ダウンロード対象ファイル (ONNX + config) |
+| `files` | array/map | ダウンロード対象ファイル (ONNX + config)。size の正本は `docs/spec/model-sha256-manifest.toml` の published entry の `bytes` で、size を持つ写しはその値にそろえる (カタログの正本には size を持たせない) |
 | `aliases` | array | ショートネームのリスト |
-| `description` | string | 説明文 |
+| `description` | string | 説明文。正本は `voice_catalog.<key>.description` で、説明文を持つ写しは同じ文字列にする。`"` と `\` は入れない。Go と WASM の写しは持たない |
 | `notice` | array of string (optional) | モデルを使う前に表示する利用案内。1 要素が 1 行 ([§9](#9-利用案内-model-notice)) |
 | `notice_files` | array of string (optional) | パスで指定されたときに、このエントリの利用案内を出す ONNX のファイル名 ([§9](#9-利用案内-model-notice)) |
 
@@ -111,7 +111,8 @@ Voice catalog から以下の優先順位で検索する:
 `ayousanz/piper-plus-tsukuyomi-chan` のような指定も Step 3 の自動検出ではなく
 カタログのファイルに解決される。`scripts/check_voice_catalog_parity.py` が、
 各ランタイムの写しに `key` と全 `aliases` が文字列リテラルとして出てくることを
-検査する。正本の先頭にある旧 `aliases` セクションは参照用で、どのランタイムも読まない。
+検査し、説明文が正本と、ファイルの size が manifest の `bytes` と一致することも
+検査する (説明文や size を持たない写しは、持たない理由を gate に書いてある)。正本の先頭にある旧 `aliases` セクションは参照用で、どのランタイムも読まない。
 
 | Key | Aliases | Repo ID | ONNX File |
 |-----|---------|---------|-----------|
