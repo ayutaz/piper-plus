@@ -48,12 +48,6 @@ func containsName(infos []ort.InputOutputInfo, name string) bool {
 	return false
 }
 
-// detectCapabilities inspects the ONNX graph to determine model inputs/outputs.
-func detectCapabilities(modelPath string) (*ModelCapabilities, error) {
-	caps, _, err := inspectModel(modelPath)
-	return caps, err
-}
-
 // inspectModel returns the model's capabilities and the declared width of
 // its speaker_embedding input (0 when the input is absent or its width is
 // symbolic).

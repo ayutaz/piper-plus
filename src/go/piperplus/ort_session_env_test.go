@@ -165,8 +165,17 @@ func TestEnvTruthy(t *testing.T) {
 		raw  string
 		want bool
 	}{
-		{"1", true}, {"true", true}, {"TRUE", true}, {"Yes", true}, {" yes\n", true},
-		{"", false}, {"0", false}, {"false", false}, {"no", false}, {"on", false}, {"2", false},
+		{"1", true},
+		{"true", true},
+		{"TRUE", true},
+		{"Yes", true},
+		{" yes\n", true},
+		{"", false},
+		{"0", false},
+		{"false", false},
+		{"no", false},
+		{"on", false},
+		{"2", false},
 	}
 	for _, tt := range tests {
 		if got := envTruthy(tt.raw); got != tt.want {

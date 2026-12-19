@@ -208,10 +208,3 @@ func TestOrtSessionContract_EnvVarNames(t *testing.T) {
 // checked against the constants above here; ort_session_integration_test.go
 // (build tag `integration`) checks that configureSessionOptions actually
 // applies them and that LoadVoice runs the warmup on a real model.
-
-func abs(f float64) float64 {
-	if f < 0 {
-		return -f
-	}
-	return f
-}

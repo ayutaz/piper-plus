@@ -24,9 +24,9 @@ func testModelPath(t *testing.T) string {
 func TestDetectCapabilities(t *testing.T) {
 	modelPath := testModelPath(t)
 
-	caps, err := detectCapabilities(modelPath)
+	caps, _, err := inspectModel(modelPath)
 	if err != nil {
-		t.Fatalf("detectCapabilities failed: %v", err)
+		t.Fatalf("inspectModel failed: %v", err)
 	}
 
 	// The test model (multilingual-test-medium.onnx) is a single-speaker
