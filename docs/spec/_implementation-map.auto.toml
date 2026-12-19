@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 41
-unique_paths = 307
+unique_paths = 315
 
 # Forward index: spec → paths
 
@@ -417,16 +417,24 @@ paths = [
 [spec."pt-dialect-contract.toml"]
 paths = [
     "scripts/check_loanword_consistency.py",
+    "scripts/check_pt_dialect_contract.py",
     "src/cpp/portuguese_phonemize.cpp",
     "src/cpp/portuguese_phonemize.hpp",
+    "src/cpp/tests/test_pt_dialect_parity.cpp",
+    "src/csharp/PiperPlus.Core.Tests/PtDialectParityTests.cs",
     "src/csharp/PiperPlus.Core/Phonemize/PortuguesePhonemizer.cs",
     "src/go/phonemize/portuguese.go",
+    "src/go/phonemize/pt_dialect_parity_test.go",
     "src/python/g2p/piper_plus_g2p/portuguese.py",
     "src/python/g2p/piper_plus_g2p/registry.py",
     "src/python_run/piper_plus/phonemize/portuguese.py",
+    "src/python_run/tests/test_pt_dialect_parity.py",
     "src/rust/piper-core/src/phonemize/portuguese.rs",
+    "src/rust/piper-core/tests/test_pt_dialect_parity.rs",
     "src/rust/piper-plus-g2p/src/portuguese.rs",
+    "src/rust/piper-plus-g2p/tests/pt_dialect_parity.rs",
     "src/wasm/g2p/src/pt/index.js",
+    "src/wasm/g2p/test/test-pt-dialect-parity.js",
 ]
 
 [spec."pua-contract.toml"]
@@ -793,6 +801,11 @@ specs = [
     "phoneme-set-version.toml",
 ]
 
+[path."scripts/check_pt_dialect_contract.py"]
+specs = [
+    "pt-dialect-contract.toml",
+]
+
 [path."scripts/check_pua_consistency.py"]
 specs = [
     "phoneme-set-version.toml",
@@ -931,6 +944,11 @@ specs = [
     "phoneme-timing-contract.toml",
 ]
 
+[path."src/cpp/tests/test_pt_dialect_parity.cpp"]
+specs = [
+    "pt-dialect-contract.toml",
+]
+
 [path."src/cpp/tests/test_text_splitter_contract.cpp"]
 specs = [
     "text-splitter-contract.toml",
@@ -985,6 +1003,11 @@ specs = [
 [path."src/csharp/PiperPlus.Core.Tests/Phonemize/TestData/zh_en_loanword_matrix.json"]
 specs = [
     "loanword-mirrors.toml",
+]
+
+[path."src/csharp/PiperPlus.Core.Tests/PtDialectParityTests.cs"]
+specs = [
+    "pt-dialect-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core.Tests/TextSanitizerContractTests.cs"]
@@ -1232,6 +1255,11 @@ specs = [
 [path."src/go/phonemize/portuguese.go"]
 specs = [
     "input-sanitize-contract.toml",
+    "pt-dialect-contract.toml",
+]
+
+[path."src/go/phonemize/pt_dialect_parity_test.go"]
+specs = [
     "pt-dialect-contract.toml",
 ]
 
@@ -1621,6 +1649,11 @@ specs = [
     "text-splitter-contract.toml",
 ]
 
+[path."src/python_run/tests/test_pt_dialect_parity.py"]
+specs = [
+    "pt-dialect-contract.toml",
+]
+
 [path."src/python_run/tests/test_text_splitter.py"]
 specs = [
     "mutation-testing.toml",
@@ -1741,6 +1774,11 @@ specs = [
     "loanword-mirrors.toml",
 ]
 
+[path."src/rust/piper-core/tests/test_pt_dialect_parity.rs"]
+specs = [
+    "pt-dialect-contract.toml",
+]
+
 [path."src/rust/piper-core/tests/test_text_splitter_contract.rs"]
 specs = [
     "text-splitter-contract.toml",
@@ -1857,6 +1895,11 @@ specs = [
 [path."src/rust/piper-plus-g2p/tests/input_sanitize.rs"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/rust/piper-plus-g2p/tests/pt_dialect_parity.rs"]
+specs = [
+    "pt-dialect-contract.toml",
 ]
 
 [path."src/rust/piper-wasm/"]
@@ -1986,6 +2029,11 @@ specs = [
 [path."src/wasm/g2p/test/test-input-sanitize-contract.js"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/wasm/g2p/test/test-pt-dialect-parity.js"]
+specs = [
+    "pt-dialect-contract.toml",
 ]
 
 [path."src/wasm/openjtalk-web/"]
