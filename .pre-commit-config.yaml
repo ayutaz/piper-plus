@@ -266,12 +266,12 @@ repos:
 
       - id: custom-dict-fixture-drift
         name: Custom dictionary fixture in sync with Python CustomDictionary
-        # The Python, Rust, Go, C# and C++ custom dictionaries are tested
-        # against this fixture (#1085); it must follow the Python rules, and
-        # each runtime's test must keep reading it.
+        # The Python (g2p and runtime), Rust, Go, C# and C++ custom
+        # dictionaries are tested against this fixture (#1085); it must follow
+        # the Python rules, and each runtime's test must keep reading it.
         entry: uv run --no-sync python scripts/regenerate_custom_dict_fixture.py --check
         language: system
-        files: ^(src/python/g2p/piper_plus_g2p/custom_dict\.py|tests/fixtures/dictionary/apply_cases\.json|scripts/regenerate_custom_dict_fixture\.py|src/python/g2p/tests/test_custom_dict_contract\.py|src/rust/piper-plus-g2p/tests/custom_dict_contract\.rs|src/go/phonemize/custom_dict_contract_test\.go|src/csharp/PiperPlus\.Core\.Tests/CustomDictionaryContractTests\.cs|src/cpp/tests/test_custom_dictionary_contract\.cpp)$
+        files: ^(src/python/g2p/piper_plus_g2p/custom_dict\.py|tests/fixtures/dictionary/apply_cases\.json|scripts/regenerate_custom_dict_fixture\.py|src/python/g2p/tests/test_custom_dict_contract\.py|src/python_run/tests/test_custom_dictionary_runtime\.py|src/rust/piper-plus-g2p/tests/custom_dict_contract\.rs|src/go/phonemize/custom_dict_contract_test\.go|src/csharp/PiperPlus\.Core\.Tests/CustomDictionaryContractTests\.cs|src/cpp/tests/test_custom_dictionary_contract\.cpp)$
         pass_filenames: false
 
       - id: cjk-punctuation-contract

@@ -12,7 +12,16 @@ echo "DockerとGitHubを使います" | ./bin/piper-plus --model ja_model.onnx -
 
 The Python, Rust, Go, C# and C++ runtimes (and the Kotlin/Android G2P, which
 uses the C++ implementation through the C API) read the same dictionary
-files and apply them with the same rules. The npm `@piper-plus/g2p`
+files and apply them with the same rules. In Python there are two
+implementations: `piper_plus_g2p.custom_dict.CustomDictionary` (the G2P
+package and training preprocessing) and
+`piper_plus.phonemize.japanese.CustomDictionary` in the runtime package,
+which mirrors it so `piper-plus` needs no `piper-plus-g2p` dependency. The
+runtime one also still reads the older `{"replacements": {"word": "reading"}}`
+file, whose words are priority-5 entries under the same rules. For an
+OpenJTalk (Japanese-only) model, the Python runtime applies
+`data/dictionaries/user_custom_dict.json` when it finds that file above the
+package (a repository checkout; wheels do not ship it). The npm `@piper-plus/g2p`
 `CustomDictionary` is a different dictionary: it maps words to phoneme tokens
 and is not covered here.
 
@@ -83,8 +92,8 @@ depends on either.
 `tests/fixtures/dictionary/apply_cases.json` holds dictionaries, inputs and
 the expected output. It is generated from the Python implementation
 (`src/python/g2p/piper_plus_g2p/custom_dict.py`) by
-`scripts/regenerate_custom_dict_fixture.py`, and the Python, Rust, Go, C# and
-C++ tests compare their output with it. After changing the Python rules or
+`scripts/regenerate_custom_dict_fixture.py`, and the Python (G2P package and
+runtime), Rust, Go, C# and C++ tests compare their output with it. After changing the Python rules or
 adding a case, regenerate it:
 
 ```bash
