@@ -188,7 +188,7 @@ module PiperPlusG2PBinary {
 | C ABI (5 関数)、Chinese embedded コンストラクタ、`default_languages()` | [`src/rust/piper-plus-g2p/src/ffi.rs`](../../src/rust/piper-plus-g2p/src/ffi.rs) |
 | `cbindgen` 設定 | [`src/rust/piper-plus-g2p/cbindgen.toml`](../../src/rust/piper-plus-g2p/cbindgen.toml) |
 | iOS / macOS slice 並列ビルド + xcframework アセンブリ | [`.github/workflows/release-shared-lib.yml`](../../.github/workflows/release-shared-lib.yml) (`build-g2p-apple` matrix + `assemble-g2p-xcframework`) |
-| PR 自動検証 (macOS local build → `swift test`、Xcode 16.4。dev の push では Xcode 16.0 の下限と iOS simulator の `xcodebuild test` も) | [`.github/workflows/swift-g2p-ci.yml`](../../.github/workflows/swift-g2p-ci.yml) |
+| PR 自動検証 (macOS local build → `swift test`、Xcode 16.4。dev の push では Xcode 16.0 の下限、Xcode 26.3、iOS simulator の `xcodebuild test` も) | [`.github/workflows/swift-g2p-ci.yml`](../../.github/workflows/swift-g2p-ci.yml) |
 | Swift Package 宣言 (`PiperPlusG2P` product, `binaryTarget`, `g2pVersion`/`g2pChecksum`) | [`Package.swift`](../../Package.swift) (release flow はファイル冒頭コメントを参照) |
 | Swift wrapper 5 ファイル | [`Sources/PiperPlusG2P/`](../../Sources/PiperPlusG2P/) |
 | XCTest 3 ファイル (Phonemizer / Concurrency / Golden) | [`tests/PiperPlusG2PTests/`](../../tests/PiperPlusG2PTests/) |

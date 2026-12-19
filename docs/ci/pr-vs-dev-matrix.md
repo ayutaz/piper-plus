@@ -73,7 +73,7 @@ cancel され、PR の CI が赤くなっていました。
 | `release-shared-lib.yml` | `build-shared` ほか | Linux + macOS、リリースのファイルが変わったときだけ | Windows も足す (push を新設、paths は以前の PR と同じ) |
 | `contract-gates-extended.yml` | 比較 job | Ubuntu、Windows | macOS も足す |
 | `sync-gates.yml` | `gates` | Ubuntu、Windows | macOS も足す |
-| `swift-g2p-ci.yml` | `swift-test` | Xcode 16.4 (リリースの Xcode) | Xcode 16.0 (`swift-tools-version` の下限) も足す。16.4 の job で iOS simulator の `xcodebuild test` も回す (#1107、下記) |
+| `swift-g2p-ci.yml` | `swift-test` | Xcode 16.4 (リリースの Xcode) | Xcode 16.0 (`swift-tools-version` の下限) と 26.3 (macos-15 で最新) も足す。16.4 の job で iOS simulator の `xcodebuild test` も回す (#1107、下記) |
 
 Linux の job (PR が変えたファイルで決まる):
 
@@ -136,9 +136,9 @@ Linux の job (PR が変えたファイルで決まる):
 - `swift-g2p-ci.yml`: `swift test` の job が作った xcframework を artifact で受け取っていた
   HelloG2P の smoke を、同じ job の後ろの step にした。
 - `swift-g2p-ci.yml` の Xcode (#1107): Xcode は `xcode-select` で固定する。PR はリリースと同じ 16.4 の
-  1 job だけ。dev の push では、下限の 16.0 を matrix の要素として足し (`swift-tools-version: 6.0`
-  の Swift 6.0 を build・test する)、16.4 の job の後ろの step で iOS simulator 用の Rust を build して
-  `xcodebuild test` を回す。iOS simulator のために macOS の runner は増やさない。
+  1 job だけ。dev の push では、下限の 16.0 (`swift-tools-version: 6.0` の Swift 6.0) と、macos-15 で
+  最新の 26.3 を matrix の要素として足し、build・test する。16.4 の job の後ろの step で iOS simulator
+  用の Rust を build して `xcodebuild test` を回す。iOS simulator のために macOS の runner は増やさない。
 - `cpp-tests.yml`: iOS toolchain smoke (`plutil` と `clang -c`) は `cmake/PrivacyInfo.xcprivacy`、
   `cmake/ios*.cmake`、`src/cpp/openjtalk_ios_stub.c` が、C API の example の compile は
   `examples/c-api/**` と `src/cpp/piper_plus.h` が変わったときだけ回す (workflow 自身の変更でも回す)。
@@ -245,6 +245,13 @@ python scripts/ci_job_matrix.py --changed-files changed.txt --summary
 | PR (変更後) | 275 | 234 | 22 | 19 |
 | dev の push (変更前) | 246 | 182 | 34 | 30 |
 | dev の push (変更後) | 286 | 196 | 50 | 40 |
+| PR (2026-12-19、#1107 の前と後) | 226 | 194 | 18 | 14 |
+| dev の push (2026-12-19、#1107 の前) | 252 | 177 | 41 | 34 |
+| dev の push (#1107 の後) | 254 | 177 | 43 | 34 |
+
+「変更前」「変更後」は、PR と dev で matrix を分けた変更のときの数です。2026-12-19 の行は、その後の
+変更が入った origin/dev の数です。#1107 で、`swift-g2p-ci.yml` の Xcode 16.0 と 26.3 の 2 job を
+dev の push に足しました。PR の数は変わりません。
 
 PR の macOS 22 のうち 5 は Release Shared Library で、リリースのファイルが変わった PR だけで
 回ります。それ以外の PR の macOS は 17 です。この表は全部のランタイムに触る PR なので、変わった

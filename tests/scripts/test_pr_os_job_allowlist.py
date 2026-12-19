@@ -122,8 +122,10 @@ DEV_PUSH_ONLY = {
     "rust-tests.yml::piper-plus-python build (windows-latest, 3.14)",
     "rust-tests.yml::piper-plus-python build (windows-latest, 3.15)",
     "sync-gates.yml::Sync gates (macos-latest)",
-    # The swift-tools-version floor (Xcode 16.0) runs on a push to dev only (#1107).
+    # The swift-tools-version floor (Xcode 16.0) and the newest Xcode (26.3)
+    # run on a push to dev only (#1107).
     "swift-g2p-ci.yml::swift test (PiperPlusG2PTests, macOS, Xcode 16.0)",
+    "swift-g2p-ci.yml::swift test (PiperPlusG2PTests, macOS, Xcode 26.3)",
     "test-multilingual-tts.yml::Build and test multilingual TTS (macos-latest) / Build on macos-latest",
     "test-multilingual-tts.yml::Build and test multilingual TTS (windows-latest) / Build on windows-latest",
 }

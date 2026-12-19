@@ -7,8 +7,8 @@ change here. Every macOS job in those two workflows selects its Xcode with
 
 ``Package.swift`` declares a ``swift-tools-version``, the oldest Swift that
 can build the package. CI must build and test with the Xcode that ships it:
-``swift-g2p-ci.yml`` runs the newest pinned Xcode (the one the release jobs
-use) on every event and the floor Xcode on a push to dev. GitHub retired the
+``swift-g2p-ci.yml`` runs the Xcode the release jobs use on every event, and
+the floor Xcode and the newest Xcode on a push to dev. GitHub retired the
 macos-14 image (Xcode 15.x) on 2026-11-02, so the floor is the oldest Xcode
 on macos-15, and the manifests declare the Swift it ships. The language mode
 stays Swift 5 (``swiftLanguageModes: [.v5]``): raising the tools version must
@@ -120,22 +120,32 @@ def test_every_macos_job_selects_xcode_after_checkout(workflow):
         assert "xcodebuild -version" in select["run"], f"{workflow}:{name}: the select step does not log the Xcode it chose"
 
 
+def _newest_xcode() -> str:
+    return max(_swift_matrix()["xcode"], key=_version_key)
+
+
 def test_release_jobs_and_the_swift_ci_use_the_same_xcode():
     release = _release_xcode()
     assert release in SWIFT_OF_XCODE, f"add Xcode {release} to SWIFT_OF_XCODE"
-    assert max(_swift_matrix()["xcode"], key=_version_key) == release
+    assert release in _swift_matrix()["xcode"]
 
 
-def test_swift_ci_tests_the_floor_xcode_on_dev_push_only():
+def test_swift_ci_tests_the_floor_and_the_newest_xcode_on_dev_push_only():
     floor = _floor_xcode()
+    newest = _newest_xcode()
     release = _release_xcode()
     assert floor != release, "the swift-tools-version floor is not tested on its own Xcode"
+    assert newest in SWIFT_OF_XCODE, f"add Xcode {newest} to SWIFT_OF_XCODE"
+    assert _version_key(newest)[0] > _version_key(release)[0], (
+        f"the newest Xcode entry ({newest}) must be a newer major than the release Xcode ({release})"
+    )
     pr = {j.name for j in ci_job_matrix.expand("pull_request")[0] if j.workflow == SWIFT_CI}
     push = {j.name for j in ci_job_matrix.expand("push")[0] if j.workflow == SWIFT_CI}
     assert pr == {f"swift test (PiperPlusG2PTests, macOS, Xcode {release})"}, pr
     assert push == {
         f"swift test (PiperPlusG2PTests, macOS, Xcode {release})",
         f"swift test (PiperPlusG2PTests, macOS, Xcode {floor})",
+        f"swift test (PiperPlusG2PTests, macOS, Xcode {newest})",
     }, push
 
 
@@ -167,6 +177,20 @@ def test_docs_state_the_tested_floor(doc):
                 assert m.group("xcode") == floor.split(".")[0], f"{doc}: says Xcode {m.group('xcode')}+, CI tests {floor}"
             if "swift" in m.groupdict():
                 assert m.group("swift") == SWIFT_OF_XCODE[floor], f"{doc}: says Swift {m.group('swift')}+"
+
+
+# Where a consumer reads that the toolchain floor moved, and why.
+XCODE_15_NOTICE = ["CHANGELOG.md", "docs/guides/platform/swift-g2p-integration.md"]
+
+
+@pytest.mark.parametrize("doc", XCODE_15_NOTICE)
+def test_docs_say_xcode_15_no_longer_resolves_the_package(doc):
+    text = (ROOT / doc).read_text(encoding="utf-8")
+    if doc == "CHANGELOG.md":
+        text = text.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+    assert re.search(r"Xcode 15[^\n]*SwiftPM[^\n]*macos-14|Xcode 15[^\n]*macos-14[^\n]*SwiftPM", text), (
+        f"{doc}: say that Xcode 15 can no longer resolve the package with SwiftPM, because macos-14 is retired"
+    )
 
 
 def test_dev_push_runs_the_tests_on_an_ios_simulator():
