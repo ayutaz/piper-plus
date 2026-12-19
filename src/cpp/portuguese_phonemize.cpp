@@ -1042,7 +1042,8 @@ inline bool isEUVowel(Phoneme p) {
 // the canonical Python G2P applies to the unmapped "tʃ" / "dʒ".
 inline bool isEUConsonant(Phoneme p) {
     switch (p) {
-        case PUA_TCH: case PUA_DZH:
+        case PUA_TCH:
+        case PUA_DZH:
         case U'b': case U'd': case U'f': case U'k': case U'l': case U'm':
         case U'n': case U'p': case U'r': case U's': case U't': case U'v':
         case U'w': case U'z':
