@@ -39,6 +39,7 @@ CSHARP_TEST = "src/csharp/PiperPlus.Core.Tests/CacheStorageTests.cs"
 PY_TRAIN = "src/python/piper_train/ort_utils.py"
 PY_TRAIN_TEST = "src/python/tests/test_ort_utils.py"
 PY_RUNTIME = "src/python_run/piper_plus/voice.py"
+PY_RUNTIME_TEST = "src/python_run/tests/test_runtime.py"
 CSHARP = "src/csharp/PiperPlus.Core/Inference/SessionFactory.cs"
 RUST = "src/rust/piper-core/src/engine.rs"
 
@@ -257,7 +258,13 @@ CONTRACT = "docs/spec/ort-session-contract.toml"
             "rust",
         ),
     ],
-    ids=["python-train-cache", "python-train-sentinel", "python-runtime", "csharp", "rust"],
+    ids=[
+        "python-train-cache",
+        "python-train-sentinel",
+        "python-runtime",
+        "csharp",
+        "rust",
+    ],
 )
 def test_deleting_the_shared_cache_fails(
     repo: Path, rel: str, anchor: str | None, deletion: str, impl: str
@@ -295,11 +302,12 @@ def test_discarding_a_writers_own_temp_is_not_a_deletion(repo: Path) -> None:
         'partial_cache_policy = "leave_in_place_and_replace_on_publish"',
         'skip_publish_when = "cache_and_sentinel_both_exist"',
         'on_load_failure = "keep_files_and_replace_on_publish"',
+        'already_published_log_level = "debug"',
     ],
 )
 def test_a_contract_without_the_half_cache_rules_fails(repo: Path, line: str) -> None:
     _edit(repo, CONTRACT, line, "# " + line)
-    _fails(repo, line.split(" = ")[0])
+    _fails(repo, line.partition(" = ")[0])
 
 
 @pytest.mark.parametrize(
@@ -323,6 +331,35 @@ def test_a_half_cache_regression_test_without_its_attribute_fails(
 ) -> None:
     _edit(repo, rel, old, old.split("\n", 1)[1])
     _fails(repo, name)
+
+
+@pytest.mark.parametrize(
+    ("rel", "old", "name"),
+    [
+        (
+            PY_RUNTIME_TEST,
+            "def test_runtime_cache_load_failure_falls_back_and_replaces_the_cache(",
+            "test_runtime_cache_load_failure_falls_back_and_replaces_the_cache",
+        ),
+        (
+            PY_TRAIN_TEST,
+            "def test_already_published_is_not_a_warning(",
+            "test_already_published_is_not_a_warning",
+        ),
+    ],
+    ids=["python-runtime-load-failure", "python-train-quiet-stand-down"],
+)
+def test_deleting_a_load_failure_or_log_level_test_fails(
+    repo: Path, rel: str, old: str, name: str
+) -> None:
+    _edit(repo, rel, old, old.replace("def test_", "def _", 1))
+    _fails(repo, name)
+
+
+def test_a_csharp_load_failure_test_without_its_fact_fails(repo: Path) -> None:
+    old = "    [Fact]\n    public void Create_UnreadablePublishedCache_IsReplacedWithAWorkingCache("
+    _edit(repo, CSHARP_TEST, old, old.split("\n", 1)[1])
+    _fails(repo, "Create_UnreadablePublishedCache_IsReplacedWithAWorkingCache")
 
 
 def test_deleting_a_python_half_cache_test_fails(repo: Path) -> None:

@@ -61,9 +61,9 @@ device_label_cuda_format = "cuda{device_id}"  # "cuda0", "cuda1" (no dots)
 # Miss:       neither exists → optimize, save to a UNIQUE TEMP path, rename
 #             it onto .opt.onnx, then write .ok (see [cache.concurrency])
 # Load failure: cached model fails to load → delete NOTHING, load the
-#             original model. Python train and Rust re-optimize and publish
-#             with replace (on_load_failure); C# loads the original without
-#             re-optimizing; the Python runtime has no fallback yet.
+#             original model, re-optimize and publish with replace
+#             (on_load_failure). C#, the Python runtime, Python train and
+#             Rust all do this.
 # Write failure: PermissionError/OSError → warn, continue without cache
 
 [cache.concurrency]
@@ -127,12 +127,18 @@ partial_cache_policy = "leave_in_place_and_replace_on_publish"
 # reader may hold open is what denies that reader on Windows. Any other state
 # (.ok only, .opt.onnx only, neither) is published over.
 skip_publish_when = "cache_and_sentinel_both_exist"
+# Standing down for a complete cache another writer has published is normal
+# under concurrent loads, so it is logged at debug (Rust: info), never as a
+# warning. A publish that really fails (the rename is denied) still warns.
+already_published_log_level = "debug"
 # A published cache that fails to load is NOT deleted either: the failure may
 # be a reader racing a writer that has just replaced it, and deleting would
-# throw that writer's fresh cache away. A runtime that re-optimizes after the
-# failure publishes WITH replace, even though both files exist, so a cache
-# that really is broken gets replaced; if the replace is denied the temp is
-# discarded as for any lost rename.
+# throw that writer's fresh cache away. The runtime loads the original model,
+# optimizes it into its own temp and publishes WITH replace, even though both
+# files exist, so a cache that really is broken gets replaced; if the replace
+# is denied the temp is discarded as for any lost rename. Before this, C#
+# only loaded the original model (a broken cache stayed broken and every load
+# paid for it) and the Python runtime raised instead of falling back.
 on_load_failure = "keep_files_and_replace_on_publish"
 # A crash between "ORT wrote the temp" and "rename" leaves an orphaned .tmp.
 # It is never read (the name is unique per writer) and is harmless. Sweeping

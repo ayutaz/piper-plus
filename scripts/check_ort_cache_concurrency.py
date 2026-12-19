@@ -90,6 +90,8 @@ IMPLS: dict[str, dict[str, object]] = {
             "def test_cache_without_sentinel_is_not_deleted_and_is_replaced(",
             "def test_publish_skips_when_a_peer_already_published(",
             "def test_load_failure_does_not_delete_the_published_cache(",
+            "def test_already_published_is_not_a_warning(",
+            "def test_lost_rename_is_still_a_warning(",
         ],
     },
     "python-runtime": {
@@ -112,6 +114,9 @@ IMPLS: dict[str, dict[str, object]] = {
             "def test_runtime_cache_sentinel_only_state_publishes_both(",
             "def test_runtime_cache_without_sentinel_is_not_deleted_and_is_replaced(",
             "def test_runtime_cache_publish_skips_when_a_peer_already_published(",
+            "def test_runtime_cache_already_published_is_not_a_warning(",
+            "def test_runtime_cache_lost_rename_is_still_a_warning(",
+            "def test_runtime_cache_load_failure_falls_back_and_replaces_the_cache(",
         ],
     },
     "csharp": {
@@ -135,6 +140,9 @@ IMPLS: dict[str, dict[str, object]] = {
             "public void Create_OnlySentinelLeftBehind_PublishesCacheAndSentinel(",
             "public void Create_CacheWithoutSentinel_IsNotDeletedWhenTheLoadFails(",
             "public void Create_CacheWithoutSentinel_IsReplacedByThePublish(",
+            "public void Create_UnreadablePublishedCache_IsReplacedWithAWorkingCache(",
+            "public void Create_CacheAlreadyPublishedByAPeer_DoesNotLogAWarning(",
+            "public void Create_RenameFails_StillLogsAWarning(",
         ],
     },
     "rust": {
@@ -172,6 +180,7 @@ CONTRACT_REQUIREMENTS = [
     'partial_cache_policy = "leave_in_place_and_replace_on_publish"',
     'skip_publish_when = "cache_and_sentinel_both_exist"',
     'on_load_failure = "keep_files_and_replace_on_publish"',
+    'already_published_log_level = "debug"',
 ]
 
 # A timestamp-derived unique part is specifically banned: it was measured to
