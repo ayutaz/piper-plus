@@ -13,15 +13,24 @@ from __future__ import annotations
 import json
 import logging
 import os
-import time
 from pathlib import Path
 
 import numpy as np
 import onnxruntime as ort
 
-# PiperVoice's copy of piper_train.ort_utils._get_env_intra_thread_limit, so
-# both entry points cap PIPER_PLUS_INTRA_THREADS the same way (issue #1078).
-from ..voice import _get_env_intra_thread_limit
+# PiperVoice's session, warmup and short-text steps, so this engine (and the
+# PiperPlus API and Wyoming built on it) behaves like PiperVoice (issue #1078).
+from ..voice import (
+    _JA_SENTENCE_END_MARKERS,
+    _create_session_with_cache,
+    _get_env_intra_thread_limit,
+    _pad_phoneme_ids,
+    _short_text_noise_scales,
+    _trim_eos_region,
+    _trim_padding_by_durations,
+    _trim_silence,
+    _warmup_session,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -29,6 +38,15 @@ logger = logging.getLogger(__name__)
 # VITS is a small model (15-75 MB); more than 4 intra-op threads adds
 # synchronization overhead that exceeds the parallelism benefit.
 MAX_INTRA_THREADS = 4
+
+# hop_size of the bundled models (22050 Hz, 256-sample hop); used when the
+# config has no ``audio.hop_size``.
+DEFAULT_HOP_SIZE = 256
+
+# Speaker embedding size when the graph does not declare it: PiperVoice's
+# CAM++ 192 (PR #222 / DR-008). A legacy 256-dim ECAPA-TDNN export declares
+# shape[1] = 256 and is read from the graph.
+DEFAULT_SPEAKER_EMBEDDING_DIM = 192
 
 
 # ---------------------------------------------------------------------------
@@ -117,7 +135,9 @@ def create_ort_session(
     * ``execution_mode``: ``ORT_SEQUENTIAL``
     * ``intra_op_num_threads``: ``min(logical_cores // 2, 4)``
     * ``inter_op_num_threads``: ``1``
-    * Memory arena and pattern: enabled
+    * Memory arena, pattern and reuse: enabled
+    * The ``.{device}.opt.onnx`` cache of ``PiperVoice`` (``[cache]``);
+      ``PIPER_PLUS_DISABLE_CACHE=1`` turns it off
 
     The environment variable ``PIPER_PLUS_INTRA_THREADS`` overrides
     *intra_threads* and auto-detection. It is capped at 4, or at 8 for a CPU
@@ -162,13 +182,29 @@ def create_ort_session(
 
     opts.enable_cpu_mem_arena = True
     opts.enable_mem_pattern = True
+    opts.enable_mem_reuse = True
 
     # Dynamic block sizing -- reduce latency variance across runs.
     opts.add_session_config_entry("session.dynamic_block_base", "4")
 
     providers = _get_providers(device)
 
-    return ort.InferenceSession(str(model_path), opts, providers=providers)
+    return _create_session_with_cache(
+        model_path, opts, providers, device_label=_cache_device_label(providers)
+    )
+
+
+def _cache_device_label(providers: list[str | tuple[str, dict]]) -> str:
+    """``cpu`` or ``cuda{device_id}`` for the cache file name (``[cache]``).
+
+    Taken from the first provider, so a CUDA session never loads a graph that
+    was optimized for the CPU provider, nor the reverse.
+    """
+    first = providers[0]
+    name, options = first if isinstance(first, tuple) else (first, {})
+    if name == "CUDAExecutionProvider":
+        return f"cuda{options.get('device_id', '0')}"
+    return "cpu"
 
 
 # ---------------------------------------------------------------------------
@@ -197,7 +233,7 @@ def _fill_speaker_embedding_inputs(
     """
     if "speaker_embedding" not in input_names:
         return
-    emb_dim = 256
+    emb_dim = DEFAULT_SPEAKER_EMBEDDING_DIM
     for inp in session.get_inputs():
         if inp.name == "speaker_embedding":
             if len(inp.shape) >= 2 and isinstance(inp.shape[1], int):
@@ -223,50 +259,142 @@ def warmup_session(
 ) -> None:
     """Run *runs* dummy inferences to eliminate JIT cold-start latency.
 
-    Set ``PIPER_PLUS_DISABLE_WARMUP=1`` to skip.
+    The warmup of ``PiperVoice`` (``[warmup]`` of
+    ``docs/spec/ort-session-contract.toml``). Set
+    ``PIPER_PLUS_DISABLE_WARMUP=1`` to skip.
     """
-    if os.environ.get("PIPER_PLUS_DISABLE_WARMUP", "").lower() in ("1", "true", "yes"):
-        return
-    if runs <= 0:
-        return
-
-    try:
-        input_names = {inp.name for inp in session.get_inputs()}
-        dummy_ids = np.full((1, WARMUP_PHONEME_LENGTH), 8, dtype=np.int64)
-        dummy_ids[0, 0] = 1  # BOS
-        dummy_ids[0, -1] = 2  # EOS
-        dummy_lengths = np.array([WARMUP_PHONEME_LENGTH], dtype=np.int64)
-        dummy_scales = np.array([0.4, 1.0, 0.5], dtype=np.float32)
-
-        feed: dict[str, np.ndarray] = {
-            "input": dummy_ids,
-            "input_lengths": dummy_lengths,
-            "scales": dummy_scales,
-        }
-        if "sid" in input_names:
-            feed["sid"] = np.array([0], dtype=np.int64)
-        if "lid" in input_names:
-            feed["lid"] = np.array([0], dtype=np.int64)
-        if "prosody_features" in input_names:
-            feed["prosody_features"] = np.zeros(
-                (1, WARMUP_PHONEME_LENGTH, 3), dtype=np.int64
-            )
-        _fill_speaker_embedding_inputs(session, input_names, feed)
-
-        output_names = [o.name for o in session.get_outputs()]
-        t0 = time.perf_counter()
-        for _ in range(runs):
-            session.run(output_names, feed)
-        elapsed_ms = (time.perf_counter() - t0) * 1000
-
-        logger.info("Warmup completed (%d runs in %.0f ms)", runs, elapsed_ms)
-    except Exception as exc:
-        logger.warning("Warmup failed (non-fatal): %s", exc)
+    _warmup_session(session, runs=runs, phoneme_length=WARMUP_PHONEME_LENGTH)
 
 
 # ---------------------------------------------------------------------------
 # Synthesis
 # ---------------------------------------------------------------------------
+
+
+def _ids_have_bos_eos(phoneme_ids: list[int], config: dict | None) -> bool:
+    """Whether ``phoneme_ids`` starts with BOS and ends with an EOS ID.
+
+    Strategy A pads after the first ID and before the last, and the trims cut
+    the audio of both as BOS / EOS, so they run only on IDs in the training
+    layout. The EOS is ``$`` or the marker that ends a Japanese question
+    (``?``, and the PUA of ``?!`` / ``?.`` / ``?~``), as in PiperVoice and
+    ``piper_train.infer_onnx.ids_have_bos_eos``. Without a
+    ``phoneme_id_map`` in *config* the layout is unknown: no padding, no trim.
+    """
+    id_map = (config or {}).get("phoneme_id_map") or {}
+    bos = id_map.get("^")
+    if len(phoneme_ids) < 2 or not bos or phoneme_ids[0] != bos[0]:
+        return False
+    eos_ids = {
+        ids[0]
+        for marker in _JA_SENTENCE_END_MARKERS
+        if len(ids := id_map.get(marker) or []) == 1
+    }
+    return phoneme_ids[-1] in eos_ids
+
+
+def _prosody_rows(
+    prosody_features: list[dict | None] | None, seq_len: int
+) -> np.ndarray:
+    """``(seq_len, 3)`` A1/A2/A3 rows; ``None`` entries and the rest are 0."""
+    rows = np.zeros((seq_len, 3), dtype=np.int64)
+    for i, pf in enumerate((prosody_features or [])[:seq_len]):
+        if pf is not None:
+            rows[i] = [pf.get("a1", 0), pf.get("a2", 0), pf.get("a3", 0)]
+    return rows
+
+
+def _synthesize_short_text_aware(
+    session: ort.InferenceSession,
+    phoneme_ids: list[int],
+    *,
+    config: dict | None,
+    speaker_id: int,
+    language_id: int | None,
+    noise_scale: float,
+    length_scale: float,
+    noise_w: float,
+    prosody_features: list[dict | None] | None,
+) -> np.ndarray:
+    """One inference with PiperVoice's short-text steps; float32 audio in [-1, 1].
+
+    ``docs/spec/short-text-contract.toml``: Strategy B always, Strategy A
+    and the trims when the IDs are bracketed by BOS / EOS
+    (:func:`_ids_have_bos_eos`). The trims cut by the model's ``durations``
+    output and ``audio.hop_size`` of *config*; a padded input of a model
+    without ``durations`` falls back to the RMS trim.
+    """
+    input_names = {inp.name for inp in session.get_inputs()}
+
+    # Strategy B uses the length before padding.
+    noise_scale, noise_w = _short_text_noise_scales(
+        len(phoneme_ids), noise_scale, noise_w
+    )
+
+    prosody = _prosody_rows(prosody_features, len(phoneme_ids))
+    has_bos_eos = _ids_have_bos_eos(phoneme_ids, config)
+    was_padded, front_pad, back_pad = False, 0, 0
+    if has_bos_eos:
+        phoneme_ids, was_padded, front_pad, back_pad = _pad_phoneme_ids(
+            phoneme_ids, pad_id=0
+        )
+        if was_padded:
+            # Zero rows for the pad IDs, the same fill as PiperVoice.
+            prosody = np.concatenate(
+                [
+                    prosody[:1],
+                    np.zeros((front_pad, 3), dtype=np.int64),
+                    prosody[1:-1],
+                    np.zeros((back_pad, 3), dtype=np.int64),
+                    prosody[-1:],
+                ]
+            )
+
+    seq_len = len(phoneme_ids)
+    feed: dict[str, np.ndarray] = {
+        "input": np.array([phoneme_ids], dtype=np.int64),
+        "input_lengths": np.array([seq_len], dtype=np.int64),
+        "scales": np.array([noise_scale, length_scale, noise_w], dtype=np.float32),
+    }
+
+    if "sid" in input_names:
+        feed["sid"] = np.array([speaker_id], dtype=np.int64)
+
+    if "lid" in input_names and language_id is not None:
+        feed["lid"] = np.array([language_id], dtype=np.int64)
+
+    if "prosody_features" in input_names:
+        feed["prosody_features"] = prosody.reshape(1, seq_len, 3)
+
+    _fill_speaker_embedding_inputs(session, input_names, feed)
+
+    outputs = session.run(None, feed)
+    output_names = [o.name for o in session.get_outputs()]
+    audio_idx = output_names.index("output") if "output" in output_names else 0
+    audio = np.clip(outputs[audio_idx].squeeze(), -1.0, 1.0).astype(np.float32)
+    audio = audio.reshape(-1)
+
+    if not has_bos_eos:
+        return audio
+
+    durations = None
+    if "durations" in output_names:
+        dur_idx = output_names.index("durations")
+        if dur_idx < len(outputs):
+            durations = np.asarray(outputs[dur_idx]).reshape(-1)
+    hop_size = int((config or {}).get("audio", {}).get("hop_size", DEFAULT_HOP_SIZE))
+
+    if was_padded:
+        if durations is not None:
+            return _trim_padding_by_durations(
+                audio, durations, front_pad, back_pad, hop_size
+            )
+        # _trim_silence reads int16-scaled samples; keep the float values.
+        return _trim_silence(audio * 32768.0) / 32768.0
+    if durations is not None:
+        # Issue #499: the EOS frames carry decoder leakage.
+        return _trim_eos_region(audio, durations, hop_size)
+    return audio
 
 
 def synthesize(
@@ -283,11 +411,18 @@ def synthesize(
 ) -> np.ndarray:
     """Run ONNX inference and return **int16** PCM audio samples.
 
+    Applies the short-text steps of ``PiperVoice``
+    (``docs/spec/short-text-contract.toml``, issue #1078): Strategy B
+    always; Strategy A, its trim and the EOS trim (issue #499) when
+    *phoneme_ids* start with BOS and end with EOS per
+    ``config["phoneme_id_map"]``.
+
     Args:
         session: ORT inference session created by :func:`create_ort_session`.
         phoneme_ids: List of phoneme IDs (including BOS/EOS).
-        config: Model config dict -- currently unused but reserved for
-            future extensions.
+        config: Model config dict. ``phoneme_id_map`` tells BOS / EOS and
+            ``audio.hop_size`` (default 256) sizes the trims; without it
+            only Strategy B applies.
         speaker_id: Speaker ID for multi-speaker models.
         language_id: Language ID for multilingual models.
         noise_scale: Audio variation control.
@@ -303,59 +438,25 @@ def synthesize(
     if not phoneme_ids:
         return np.array([], dtype=np.int16)
 
-    input_names = {inp.name for inp in session.get_inputs()}
-
-    ids = np.array([phoneme_ids], dtype=np.int64)
-    lengths = np.array([len(phoneme_ids)], dtype=np.int64)
-    scales = np.array([noise_scale, length_scale, noise_w], dtype=np.float32)
-
-    feed: dict[str, np.ndarray] = {
-        "input": ids,
-        "input_lengths": lengths,
-        "scales": scales,
-    }
-
-    if "sid" in input_names:
-        feed["sid"] = np.array([speaker_id], dtype=np.int64)
-
-    if "lid" in input_names and language_id is not None:
-        feed["lid"] = np.array([language_id], dtype=np.int64)
-
-    if "prosody_features" in input_names:
-        seq_len = len(phoneme_ids)
-        if prosody_features:
-            rows: list[list[int]] = []
-            for pf in prosody_features:
-                if pf is None:
-                    rows.append([0, 0, 0])
-                else:
-                    rows.append([pf.get("a1", 0), pf.get("a2", 0), pf.get("a3", 0)])
-            prosody_array = np.array(rows, dtype=np.int64)
-            # Pad or truncate to match sequence length
-            if len(prosody_array) < seq_len:
-                padding = np.zeros((seq_len - len(prosody_array), 3), dtype=np.int64)
-                prosody_array = np.concatenate([prosody_array, padding])
-            elif len(prosody_array) > seq_len:
-                prosody_array = prosody_array[:seq_len]
-            feed["prosody_features"] = prosody_array.reshape(1, seq_len, 3)
-        else:
-            feed["prosody_features"] = np.zeros((1, seq_len, 3), dtype=np.int64)
-
-    _fill_speaker_embedding_inputs(session, input_names, feed)
-
-    # Run inference
-    output = session.run(None, feed)[0]
-
-    # Squeeze batch and channel dimensions
-    audio_float = output.squeeze()
-
-    return audio_float_to_int16(audio_float)
+    audio = _synthesize_short_text_aware(
+        session,
+        phoneme_ids,
+        config=config,
+        speaker_id=speaker_id,
+        language_id=language_id,
+        noise_scale=noise_scale,
+        length_scale=length_scale,
+        noise_w=noise_w,
+        prosody_features=prosody_features,
+    )
+    return audio_float_to_int16(audio)
 
 
 def synthesize_float(
     session: ort.InferenceSession,
     phoneme_ids: list[int],
     *,
+    config: dict | None = None,
     speaker_id: int = 0,
     language_id: int | None = None,
     noise_scale: float = 0.4,
@@ -370,44 +471,14 @@ def synthesize_float(
     if not phoneme_ids:
         return np.array([], dtype=np.float32)
 
-    input_names = {inp.name for inp in session.get_inputs()}
-
-    ids = np.array([phoneme_ids], dtype=np.int64)
-    lengths = np.array([len(phoneme_ids)], dtype=np.int64)
-    scales = np.array([noise_scale, length_scale, noise_w], dtype=np.float32)
-
-    feed: dict[str, np.ndarray] = {
-        "input": ids,
-        "input_lengths": lengths,
-        "scales": scales,
-    }
-
-    if "sid" in input_names:
-        feed["sid"] = np.array([speaker_id], dtype=np.int64)
-
-    if "lid" in input_names and language_id is not None:
-        feed["lid"] = np.array([language_id], dtype=np.int64)
-
-    if "prosody_features" in input_names:
-        seq_len = len(phoneme_ids)
-        if prosody_features:
-            rows = []
-            for pf in prosody_features:
-                if pf is None:
-                    rows.append([0, 0, 0])
-                else:
-                    rows.append([pf.get("a1", 0), pf.get("a2", 0), pf.get("a3", 0)])
-            prosody_array = np.array(rows, dtype=np.int64)
-            if len(prosody_array) < seq_len:
-                padding = np.zeros((seq_len - len(prosody_array), 3), dtype=np.int64)
-                prosody_array = np.concatenate([prosody_array, padding])
-            elif len(prosody_array) > seq_len:
-                prosody_array = prosody_array[:seq_len]
-            feed["prosody_features"] = prosody_array.reshape(1, seq_len, 3)
-        else:
-            feed["prosody_features"] = np.zeros((1, seq_len, 3), dtype=np.int64)
-
-    _fill_speaker_embedding_inputs(session, input_names, feed)
-
-    output = session.run(None, feed)[0]
-    return np.clip(output.squeeze(), -1.0, 1.0).astype(np.float32)
+    return _synthesize_short_text_aware(
+        session,
+        phoneme_ids,
+        config=config,
+        speaker_id=speaker_id,
+        language_id=language_id,
+        noise_scale=noise_scale,
+        length_scale=length_scale,
+        noise_w=noise_w,
+        prosody_features=prosody_features,
+    )
