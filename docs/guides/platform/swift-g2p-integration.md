@@ -30,9 +30,9 @@ iOS / Swift プロジェクトから piper-plus の **G2P (Grapheme-to-Phoneme) 
 
 | Requirement | Version |
 |-------------|---------|
-| Xcode | 15+ |
+| Xcode | 16+ (CI は Xcode 16.0 と 16.4 で build・test。GitHub の runner に Xcode 15 が無くなったため) |
 | iOS Deployment Target | 15.0+ |
-| Swift | 5.9+ |
+| Swift | 6.0+ (`swift-tools-version: 6.0`。package 自体は Swift 5 の language mode で build) |
 | Bitcode | Disabled (deprecated since Xcode 14) |
 
 ---
