@@ -308,6 +308,28 @@ text = "i.e."
 reading = "that is"
 
 # ---------------------------------------------------------------------------
+# Whitespace
+# ---------------------------------------------------------------------------
+# Every chunk is trimmed at both ends, and a chunk that is empty after the
+# trim is dropped: "Hello. World!" gives ["Hello.", "World!"], "Hello.   "
+# gives ["Hello."], and empty or whitespace-only input gives no chunk. Only
+# whitespace is trimmed -- closing punctuation stays in the chunk it ends.
+# Whitespace is what each language's own trim removes (Python str.strip, Rust
+# str::trim, Go strings.TrimSpace, C# string.Trim, JS String.prototype.trim);
+# C++ trims the Unicode White_Space characters (sentence_split.hpp
+# isChunkWhitespace). The split cases use only ASCII whitespace and U+3000,
+# on which all of them agree.
+#
+# C++ returned its chunks untrimmed and kept whitespace-only ones, so
+# " World!" kept its space and the "   " after "Hello." was synthesized as a
+# sentence of its own (an extra streaming callback with only silence).
+
+[whitespace]
+trim_chunks = true
+drop_empty_chunks = true
+trimmed = "whitespace at both ends of a chunk"
+
+# ---------------------------------------------------------------------------
 # Consumers (Issue #831)
 # ---------------------------------------------------------------------------
 # Tests that check every split case below. scripts/check_text_splitter_contract.py
@@ -499,3 +521,27 @@ expected = ["안녕하세요.", "반갑습니다!", "잘 지내세요?"]
 [[split_cases]]
 input = "정말?! 네."
 expected = ["정말?!", "네."]
+
+[[split_cases]]
+input = "   "
+expected = []
+
+[[split_cases]]
+input = "Hello.   "
+expected = ["Hello."]
+
+[[split_cases]]
+input = "  Hello.  World!  "
+expected = ["Hello.", "World!"]
+
+[[split_cases]]
+input = "Hi.\n\n\tBye.\r\n"
+expected = ["Hi.", "Bye."]
+
+[[split_cases]]
+input = "\u3000こんにちは。\u3000さようなら。\u3000"
+expected = ["こんにちは。", "さようなら。"]
+
+[[split_cases]]
+input = "「本当？」 \u3000"
+expected = ["「本当？」"]
