@@ -26,6 +26,7 @@ from piper_train.ort_utils import (
     warmup_onnx_session,
 )
 
+
 # Module-level so every test here is selected by a CI `-m` expression
 # (conftest.py rejects tests with no unit / integration / benchmark marker).
 pytestmark = pytest.mark.unit
@@ -1191,6 +1192,55 @@ class TestModelCacheConcurrency:
         assert sentinel_path.exists()
         assert len(written) == 1
         assert not Path(written[0]).exists()
+
+    def test_already_published_is_not_a_warning(self, tmp_path, caplog):
+        """Standing down for a peer's complete cache is normal, not a failure."""
+        model = tmp_path / "model.onnx"
+        model.write_bytes(b"dummy")
+        cache_path, sentinel_path = _build_cache_paths(model, "cpu")
+        session = MagicMock(spec=onnxruntime.InferenceSession)
+
+        def side_effect(path, sess_options=None, providers=None):
+            target = getattr(sess_options, "optimized_model_filepath", "")
+            if target:
+                Path(target).write_bytes(b"mine")
+            cache_path.write_bytes(b"peer")
+            sentinel_path.write_text("ok")
+            return session
+
+        caplog.set_level(logging.DEBUG, logger="piper_train.ort_utils")
+        with patch(
+            "piper_train.ort_utils.onnxruntime.InferenceSession",
+            side_effect=side_effect,
+        ):
+            create_session_with_cache(model, device="cpu")
+
+        assert cache_path.read_bytes() == b"peer"
+        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert warnings == [], [r.getMessage() for r in warnings]
+        assert any("already published" in r.getMessage() for r in caplog.records)
+
+    def test_lost_rename_is_still_a_warning(self, tmp_path, caplog):
+        """Only the 'already published' case is quiet; a real failure warns."""
+        model = tmp_path / "model.onnx"
+        model.write_bytes(b"dummy")
+        written: list[str] = []
+        _, side_effect = self._capture_session(written)
+
+        caplog.set_level(logging.DEBUG, logger="piper_train.ort_utils")
+        with (
+            patch(
+                "piper_train.ort_utils.onnxruntime.InferenceSession",
+                side_effect=side_effect,
+            ),
+            patch("piper_train.ort_utils.os.replace", side_effect=OSError("denied")),
+        ):
+            create_session_with_cache(model, device="cpu")
+
+        assert any(
+            r.levelno == logging.WARNING and "Could not publish" in r.getMessage()
+            for r in caplog.records
+        )
 
     def test_load_failure_does_not_delete_the_published_cache(self, tmp_path):
         """A cache that fails to load is rebuilt and replaced, never deleted.

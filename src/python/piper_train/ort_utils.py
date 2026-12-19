@@ -287,28 +287,42 @@ def create_session_with_cache(
     # has already published a complete cache (both files); a lone .ok or a
     # lone .opt.onnx is overwritten so the pair heals.
     if _cache_requested and _temp_cache_path.exists():
-        try:
-            if not replace_published and cache_path.exists() and sentinel_path.exists():
-                raise OSError("a complete cache is already published")
-            os.replace(_temp_cache_path, cache_path)
-            sentinel_path.write_text("ok")
-            _LOGGER.info("Cache sentinel written: %s", sentinel_path)
-        except OSError as exc:
-            # Losing the race is not an error: another writer already produced
-            # an equally valid cache, or holds the destination open (Windows
-            # denies the replace). The session in hand was built from the
-            # original model and is correct either way.
-            _LOGGER.warning(
-                "Could not publish optimized model cache %s: %s (continuing)",
+        if not replace_published and cache_path.exists() and sentinel_path.exists():
+            # Normal under concurrent loads, so not a warning: a reader may
+            # hold the published file open, and replacing it is what denies
+            # that reader on Windows.
+            _LOGGER.debug(
+                "Optimized model cache %s is already published; "
+                "discarding this writer's copy",
                 cache_path,
-                exc,
             )
+            _discard_temp_cache(_temp_cache_path)
+        else:
             try:
-                _temp_cache_path.unlink()
-            except OSError:
-                pass
+                os.replace(_temp_cache_path, cache_path)
+                sentinel_path.write_text("ok")
+                _LOGGER.info("Cache sentinel written: %s", sentinel_path)
+            except OSError as exc:
+                # Losing the race is not an error: another writer holds the
+                # destination open (Windows denies the replace). The session
+                # in hand was built from the original model and is correct
+                # either way.
+                _LOGGER.warning(
+                    "Could not publish optimized model cache %s: %s (continuing)",
+                    cache_path,
+                    exc,
+                )
+                _discard_temp_cache(_temp_cache_path)
 
     return session
+
+
+def _discard_temp_cache(temp_cache_path: Path) -> None:
+    """Remove this writer's own temp; never the shared cache."""
+    try:
+        temp_cache_path.unlink()
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------------------
