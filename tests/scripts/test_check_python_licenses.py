@@ -7,7 +7,11 @@ from pathlib import Path
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
-from scripts.check_python_licenses import FORBIDDEN_DISTRIBUTIONS, audit
+from scripts.check_python_licenses import (
+    FORBIDDEN_DISTRIBUTIONS,
+    REVIEWED_LICENSE_TEXT,
+    audit,
+)
 
 
 class Distribution:
@@ -157,3 +161,76 @@ def test_short_non_spdx_gpl_spelling_is_detected():
 
 def test_absent_license_fails_closed():
     assert audit([Distribution("app", license="")], ["app"])["errors"]
+
+
+MIT_TEXT = """MIT License
+
+Copyright (c) 2024 Example
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions.
+"""
+
+
+def _long_license(text, name="app"):
+    dist = Distribution(name, license="")
+    dist.metadata["License"] = text
+    assert len(text) >= 300
+    return dist
+
+
+def test_gpl_text_after_the_first_line_of_a_long_license_is_detected():
+    # Only the first line of a License field of 300+ characters used to be
+    # checked (#1060).
+    text = (
+        "Copyright (C) 2024 Example Authors\n\n"
+        "This program is free software: you can redistribute it and/or modify\n"
+        "it under the terms of the GNU General Public License as published by\n"
+        "the Free Software Foundation, either version 3 of the License, or\n"
+        "(at your option) any later version. This program is distributed in\n"
+        "the hope that it will be useful, but WITHOUT ANY WARRANTY.\n"
+    )
+    result = audit([_long_license(text)], ["app"])
+    assert any("GPL" in e for e in result["errors"])
+
+
+def test_lgpl_in_a_bundled_section_of_a_long_license_is_detected():
+    text = MIT_TEXT + "\n\nBundled libfoo is licensed under LGPL-2.1-or-later.\n"
+    assert audit([_long_license(text)], ["app"])["errors"]
+
+
+def test_long_permissive_license_passes():
+    assert audit([_long_license(MIT_TEXT)], ["app"])["errors"] == []
+
+
+# pandas ships the PSF license text, whose history table says
+# "GPL-compatible" and whose CNRI clause names the GNU General Public License.
+PSF_HISTORY = MIT_TEXT + (
+    "\nHistorically, most, but not all, Python releases have also been\n"
+    "GPL-compatible. (1) GPL-compatible doesn't mean that we're distributing\n"
+    "Python under the GPL. ... non-separable material that was previously\n"
+    "distributed under the GNU General Public License (GPL) ...\n"
+)
+
+
+def test_reviewed_distribution_long_text_is_checked_on_its_first_line_only():
+    assert "pandas" in REVIEWED_LICENSE_TEXT
+    assert audit([_long_license(PSF_HISTORY, "pandas")], ["pandas"])["errors"] == []
+
+
+def test_reviewed_distribution_with_a_gpl_first_line_is_still_rejected():
+    text = "GNU General Public License v3\n" + PSF_HISTORY
+    assert audit([_long_license(text, "pandas")], ["pandas"])["errors"]
+
+
+def test_unreviewed_distribution_with_the_same_text_is_rejected():
+    assert audit([_long_license(PSF_HISTORY)], ["app"])["errors"]
+
+
+def test_every_reviewed_entry_has_a_reason():
+    assert REVIEWED_LICENSE_TEXT
+    assert all(reason.strip() for reason in REVIEWED_LICENSE_TEXT.values())
