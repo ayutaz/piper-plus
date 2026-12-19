@@ -821,6 +821,21 @@ internal static partial class Program
 
                             if (utterance?.PhonemeIds is not null)
                             {
+                                // prosody_features is checked as inference checks it
+                                // (JsonlProsodyParser), so --test-mode rejects what
+                                // synthesis would reject.
+                                try
+                                {
+                                    _ = JsonlProsodyParser.FromUtterance(utterance);
+                                }
+                                catch (FormatException ex)
+                                {
+                                    // No "[ERR] " so the line matches the contract's "^piper-plus: ".
+                                    Console.Error.WriteLine($"{ex.Message} on line {lineNum}");
+                                    Environment.ExitCode = 1;
+                                    return Environment.ExitCode;
+                                }
+
                                 Console.Error.WriteLine(
                                     $"[test-mode] line {lineNum}: phoneme_ids({utterance.PhonemeIds.Length}): " +
                                     $"[{string.Join(", ", utterance.PhonemeIds)}]");
