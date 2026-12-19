@@ -9,6 +9,7 @@ on:
       - 'src/wasm/g2p/**'
       - 'tests/fixtures/g2p/**'
       - '.github/workflows/g2p-cross-platform-ci.yml'
+      - 'scripts/fetch_nltk_data.py'
       - 'scripts/check_pua_consistency.py'
       - 'Sources/PiperPlusG2P/PUAMap.swift'
       - 'docs/spec/pua-contract.toml'
@@ -26,6 +27,7 @@ on:
       - 'src/wasm/g2p/**'
       - 'tests/fixtures/g2p/**'
       - '.github/workflows/g2p-cross-platform-ci.yml'
+      - 'scripts/fetch_nltk_data.py'
 
       - 'scripts/check_pua_consistency.py'
       - 'Sources/PiperPlusG2P/PUAMap.swift'
@@ -76,9 +78,12 @@ jobs:
         working-directory: src/python/g2p
         run: uv sync --extra all --extra dev
 
-      - name: Download NLTK data (for g2p-en)
-        working-directory: src/python/g2p
-        run: uv run python -c "import nltk; nltk.download('averaged_perceptron_tagger_eng', quiet=True); nltk.download('cmudict', quiet=True)"
+      # Pinned nltk_data commit with sha256 checks (#1076), not whatever
+      # nltk.download serves today.
+      - name: Fetch pinned NLTK data (for g2p-en)
+        run: |
+          uv run --no-project python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
+          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
 
       - name: Python cross-platform tests
         working-directory: src/python/g2p

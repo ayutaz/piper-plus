@@ -541,6 +541,18 @@ repos:
         files: ^(docs/spec/model-sha256-manifest\.toml|scripts/check_model_sha256_manifest\.py|scripts/verify_model_checksums\.py|test/model_resolution_vectors\.json)$
         pass_filenames: false
 
+      # model-sha256-manifest.toml の SHA-256 の複製 (workflow・各ランタイムの
+      # テスト・WASM・HF Space・notebook) が manifest の値と一致するかの gate
+      # (#1083)。桁欠けや打ち間違いの複製と、republish 後に古い値が残った
+      # 複製 (COPY_SITES に登録した file) を報告する。どの file にも複製が
+      # 入りうるので、毎回 tree 全体を読む (1 秒未満)。
+      - id: sha256-copies
+        name: SHA-256 copies match model-sha256-manifest.toml
+        entry: uv run --no-sync python scripts/check_sha256_copies.py
+        language: system
+        pass_filenames: false
+        always_run: true
+
       # M2 T-006: docs/spec/artifact-retention-contract.toml gate。
       # 全 workflow YAML と composite action の upload step を辿り、
       # retention-days を category 許容値域と突合する。 retention-days の
@@ -651,7 +663,7 @@ repos:
         name: Short-text strategy contract (6 runtimes vs toml)
         entry: uv run --no-sync python scripts/check_short_text_contract.py
         language: system
-        files: ^(docs/spec/short-text-contract\.toml|scripts/check_short_text_contract\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/short_text\.rs|src/rust/piper-core/src/voice\.rs|src/go/piperplus/.*\.go|src/python/piper_train/infer_onnx\.py)$
+        files: ^(docs/spec/short-text-contract\.toml|scripts/check_short_text_contract\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/short_text\.rs|src/rust/piper-core/src/voice\.rs|src/go/piperplus/.*\.go|src/python/piper_train/infer_onnx\.py|src/python_run/piper_plus/api/(api|engine)\.py|src/python/piper_wyoming/__main__\.py|docker/python-inference/inference\.py|docker/webui/app\.py)$
         pass_filenames: false
 
       # Text splitter (.!?。！？．) 終止符による文単位分割の cross-runtime
@@ -795,11 +807,11 @@ repos:
         pass_filenames: false
 
       # Wave 5-4 — Cargo.lock 内の duplicate crate (同名 / 異 version) の
-      # regression-only ゲート。 既存 22 entry は baseline TOML 化、 新規
-      # duplicate / count 増加のみ fail。 transitive dep update 起因の
-      # binary size 増加 + ABI 併存 risk を catch。
+      # ratchet ゲート。 baseline TOML は今の件数と一致させ、 新規 duplicate /
+      # count 増加に加えて、 減ったのに baseline を下げていない場合も fail。
+      # transitive dep update 起因の binary size 増加 + ABI 併存 risk を catch。
       - id: cargo-lock-duplicates
-        name: Cargo.lock duplicate crate gate (regression-only)
+        name: Cargo.lock duplicate crate gate (ratchet)
         entry: uv run --no-sync python scripts/check_cargo_lock_duplicates.py
         language: system
         files: ^(src/rust/Cargo\.lock|docs/spec/cargo-lock-duplicates-baseline\.toml|scripts/check_cargo_lock_duplicates\.py)$
@@ -845,7 +857,7 @@ repos:
         name: Rust unwrap/expect/panic density budget
         entry: uv run --no-sync python scripts/check_unwrap_density.py
         language: system
-        files: ^(src/rust/(piper-core|piper-cli|piper-python|piper-wasm|piper-plus-g2p)/src/.*\.rs|docs/spec/unwrap-density-budget\.toml|scripts/check_unwrap_density\.py)$
+        files: ^(src/rust/[^/]+/src/.*\.rs|src/rust/Cargo\.toml|docs/spec/unwrap-density-budget\.toml|scripts/check_unwrap_density\.py)$
         pass_filenames: false
 
       # Wave 5-10 — TODO/FIXME/HACK/XXX comment age check (warning-only)。
@@ -956,10 +968,10 @@ repos:
       # entry). canonical model_resolution_vectors.json vs 5 runtime
       # mirror catalogs, plus the usage-notice mirrors (WASM, piper_train).
       - id: voice-catalog-parity
-        name: voice catalog parity (canonical vs 5 runtime mirrors + notice mirrors)
+        name: voice catalog parity (canonical vs 7 runtime mirrors + notice mirrors)
         entry: uv run --no-sync python scripts/check_voice_catalog_parity.py
         language: system
-        files: ^(test/model_resolution_vectors\.json|src/python_run/piper_plus/download\.py|src/cpp/(piper_plus_voices\.json|model_manager\.cpp)|src/rust/piper-core/src/model_download\.rs|src/csharp/PiperPlus\.Core/Config/VoiceCatalog\.cs|src/go/piperplus/voice_catalog\.go|src/wasm/openjtalk-web/src/model-manager\.js|src/python/piper_train/model_manager\.py|docs/reference/model-resolution\.md|scripts/check_voice_catalog_parity\.py|tests/scripts/test_check_voice_catalog_parity\.py|src/python_run/piper_plus/voices\.json)$
+        files: ^(test/model_resolution_vectors\.json|src/python_run/piper_plus/download\.py|src/cpp/(piper_plus_voices\.json|model_manager\.cpp)|src/rust/piper-core/src/model_download\.rs|src/csharp/PiperPlus\.Core/Config/VoiceCatalog\.cs|src/go/piperplus/voice_catalog\.go|src/wasm/openjtalk-web/src/model-manager\.js|src/python/piper_train/model_manager\.py|docs/reference/model-resolution\.md|scripts/check_voice_catalog_parity\.py|tests/scripts/test_check_voice_catalog_parity\.py|src/python_run/piper_plus/voices\.json|docs/spec/model-sha256-manifest\.toml)$
         pass_filenames: false
 
       # Mirror of the action-pin-gate steps of .github/workflows/lint-gates.yml. Codespell-baseline
@@ -1106,7 +1118,7 @@ repos:
         name: version manifest sync (10 polyglot manifests)
         entry: uv run --no-sync python scripts/check_version_manifest_sync.py
         language: system
-        files: ^(VERSION|src/python/piper_train/VERSION|pyproject\.toml|src/python(_run|/g2p)?/pyproject\.toml|src/rust/Cargo\.toml|src/csharp/PiperPlus\.(Core|Cli)/PiperPlus\.(Core|Cli)\.csproj|src/wasm/(g2p|openjtalk-web)/package\.json|Package\.swift|android/gradle\.properties|docs/spec/release-versions\.toml|scripts/check_version_manifest_sync\.py)$
+        files: ^(VERSION|src/python/piper_train/VERSION|pyproject\.toml|src/python(_run|/g2p)?/pyproject\.toml|src/rust/Cargo\.toml|src/rust/piper-python/pyproject\.toml|src/csharp/PiperPlus\.(Core|Cli)/PiperPlus\.(Core|Cli)\.csproj|src/csharp/PiperPlus\.Core/Config/HttpUserAgent\.cs|src/wasm/(g2p|openjtalk-web)/package\.json|Package\.swift|android/gradle\.properties|docs/spec/release-versions\.toml|scripts/check_version_manifest_sync\.py)$
         pass_filenames: false
 
       # Language list 3-way parity (WebUI / CLI / FastAPI test fixture).

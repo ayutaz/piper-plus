@@ -47,7 +47,7 @@ PIPER_PLUS_VOICES: dict[str, Any] = {
             "releases/zs-v1/base.onnx.json": {"size_bytes": 6417, "md5_digest": ""},
         },
         "aliases": ["base", "zero-shot-base-zs-v1", "ayousanz/piper-plus-base"],
-        "description": "Experimental zs-v1 base; requires a CAM++ 192-dimensional reference embedding. Python 2.0.0 public example verified; no quality approval.",
+        "description": "Experimental zs-v1 base; requires a CAM++ 192-dimensional reference embedding; not quality-approved",
     },
     "ja_JP-tsukuyomi-chan-medium": {
         "key": "ja_JP-tsukuyomi-chan-medium",

@@ -7,6 +7,7 @@ import hashlib
 import importlib.abc
 import importlib.metadata
 import json
+import os
 import sys
 import tomllib
 import urllib.request
@@ -42,6 +43,21 @@ def download_base(manifest_path: Path, output: Path) -> Path:
     return output / "base.onnx"
 
 
+def load_fixture(path: Path) -> dict:
+    """Read the compatibility fixture; an empty case list would compare nothing."""
+    try:
+        fixture = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Cannot read fixture {path}: {error}") from error
+    if not isinstance(fixture, dict):
+        raise ValueError(f"Fixture {path} is not a JSON object")
+    for key in ("cases", "mixed_cases"):
+        cases = fixture.get(key)
+        if not isinstance(cases, list) or not cases:
+            raise ValueError(f"Fixture {path} has no {key}")
+    return fixture
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture", type=Path, required=True)
@@ -59,12 +75,26 @@ def main() -> None:
 
     import nltk
 
+    # The fixture's readings depend on the NLTK data, so it must be the pinned
+    # copy (scripts/fetch_nltk_data.py, #1076) under NLTK_DATA, not whatever
+    # nltk_data serves today. The vendored g2p_en looks for the two zips.
+    nltk_data = os.environ.get("NLTK_DATA")
+    if not nltk_data:
+        raise RuntimeError(
+            "Set NLTK_DATA to a directory filled by scripts/fetch_nltk_data.py"
+        )
     for resource in (
-        "averaged_perceptron_tagger",
-        "averaged_perceptron_tagger_eng",
-        "cmudict",
+        "taggers/averaged_perceptron_tagger.zip",
+        "taggers/averaged_perceptron_tagger_eng",
+        "corpora/cmudict.zip",
     ):
-        nltk.download(resource, quiet=True, raise_on_error=True)
+        try:
+            nltk.data.find(resource, paths=nltk_data.split(os.pathsep))
+        except LookupError as error:
+            raise RuntimeError(
+                f"NLTK data {resource} is not under NLTK_DATA={nltk_data}; "
+                "fill it with scripts/fetch_nltk_data.py --dest"
+            ) from error
 
     import piper_plus
     import piper_plus_g2p
@@ -108,7 +138,7 @@ def main() -> None:
             raise ValueError(
                 f"Installed bundle attribution mismatch: {module.__name__}"
             )
-    fixture = json.loads(args.fixture.read_text(encoding="utf-8"))
+    fixture = load_fixture(args.fixture)
     engine, runtime_engine = G2p(), RuntimeG2p()
     for case in fixture["cases"]:
         assert engine(case["text"]) == case["arpabet"], case["text"]

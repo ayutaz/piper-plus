@@ -279,4 +279,50 @@ public sealed class ShortTextContractTests
         Assert.Contains("<speak>", wrapped);
         Assert.Contains("</speak>", wrapped);
     }
+
+    // ------------------------------------------------------------------
+    // Strategy C decision: shared is_short_cases (Issue #1092)
+    // SSML is ^\s*<speak[\s>] (case-sensitive, Unicode whitespace); the
+    // rest counts non-whitespace code points (Rune).
+    // ------------------------------------------------------------------
+    public static TheoryData<string> IsShortCaseNames()
+    {
+        var names = new TheoryData<string>();
+        foreach (JsonElement c in Contract.GetProperty("is_short_cases").EnumerateArray())
+        {
+            names.Add(c.GetProperty("name").GetString()!);
+        }
+
+        return names;
+    }
+
+    private static (string Text, bool IsShort) GetIsShortCase(string name)
+    {
+        foreach (JsonElement c in Contract.GetProperty("is_short_cases").EnumerateArray())
+        {
+            if (c.GetProperty("name").GetString() == name)
+            {
+                return (c.GetProperty("text").GetString()!, c.GetProperty("is_short").GetBoolean());
+            }
+        }
+
+        throw new KeyNotFoundException($"is_short_cases has no case named {name}");
+    }
+
+    [Theory]
+    [MemberData(nameof(IsShortCaseNames))]
+    public void IsShortCases_IsShortPlainText(string name)
+    {
+        var (text, isShort) = GetIsShortCase(name);
+        Assert.Equal(isShort, ShortTextProcessor.IsShortPlainText(text));
+    }
+
+    [Theory]
+    [MemberData(nameof(IsShortCaseNames))]
+    public void IsShortCases_WrapShortTextWithBreaks(string name)
+    {
+        var (text, isShort) = GetIsShortCase(name);
+        bool wrapped = ShortTextProcessor.WrapShortTextWithBreaks(text) != text;
+        Assert.Equal(isShort, wrapped);
+    }
 }

@@ -15,17 +15,25 @@ isolation from the verifier logic. This script is the *enforcer* —
 edits to the contract are the right place to register new flags or
 add/remove a runtime.
 
-Source of truth: hyphen-separated flag names (Unix convention). The
-script searches for the hyphen-form *base name* (without the leading
-``--``) because each runtime uses a different declaration idiom:
+Source of truth: hyphen-separated flag names (Unix convention). Each
+runtime source is read for its *declarations*, in the idiom that runtime
+uses (Issues #1090 / #1019). The idiom is chosen by file extension:
 
-  - Python argparse:    ``add_argument("--sentence-silence", ...)``
-  - Rust clap derive:   ``sentence_silence`` (rename-all kebab-case)
-  - Go pflag:           ``f.Float64Var(..., "sentence-silence", ...)``
-  - C# System.CommandLine: ``new Option<float>("--sentence-silence", ...)``
-  - C++ manual:         ``arg == "--sentence-silence"``
+  - ``.py``  Python argparse:  ``add_argument("--sentence-silence", ...)``
+  - ``.rs``  Rust clap derive: ``#[arg(long)] sentence_silence: f32`` (the
+    default long name is the kebab-case field name), ``long = "..."``,
+    ``alias`` / ``aliases`` / ``visible_alias(es)``
+  - ``.go``  Go flag / pflag:  ``f.Float64Var(&v, "sentence-silence", ...)``
+  - ``.cs``  C# System.CommandLine ``new Option<T>("--a", "--b")`` /
+    ``Aliases.Add("--a")``, or hand-written ``case "--a":`` / ``== "--a"``
+  - ``.cpp`` C++ hand-written:  ``arg == "--sentence-silence"`` /
+    ``strcmp(argv[i], "--sentence-silence") == 0``
+  - ``.js``  npm bin hand-written: ``case '--json-input':`` / ``=== '--a'``
 
-A simple substring match for the hyphen-form base name catches all five.
+A flag counts as present only when the hyphen form is declared. A comment,
+help text, log message or unrelated identifier does not count, and neither
+does a declaration of the snake_case form alone (``--sentence_silence``);
+that case is reported separately so the fix is obvious.
 
 A flag with a ``default`` in the contract also has ``default_pins``: one
 regex per runtime source whose first group must equal that default
@@ -61,34 +69,181 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = REPO_ROOT / "docs" / "spec" / "cli-flag-contract.toml"
 
 
-def contains_flag(path: Path, flag_basename: str) -> bool:
-    """Search for the hyphen-form base name **or** its snake_case twin.
+_STRING = r"""(?:"[^"\n]*"|'[^'\n]*')"""
 
-    Most runtimes carry the literal hyphen-form (``sentence-silence``):
+# Python argparse: the leading string literals of an add_argument() call.
+_ARGPARSE_CALL = re.compile(r"add_argument\(\s*((?:" + _STRING + r"\s*,?\s*)+)")
 
-      - Python argparse:    ``add_argument("--sentence-silence", ...)``
-      - Go pflag:           ``f.Float64Var(..., "sentence-silence", ...)``
-      - C# System.CommandLine: ``new Option<float>("--sentence-silence", ...)``
-      - C++ manual:         ``arg == "--sentence-silence"``
+# Go flag / pflag: (&var,) "name" as the first string argument of a flag
+# definition method. Logging calls such as logger.Info("name", ...) are not
+# flag methods, so they are ignored.
+_GO_FLAG = re.compile(
+    r"\.(?:Bool|String|StringArray|StringSlice|StringToString|Int|Int8|Int16|"
+    r"Int32|Int64|IntSlice|Uint|Uint8|Uint16|Uint32|Uint64|Float32|Float64|"
+    r"Float64Slice|Duration|Count|IP|Var|Func|BoolFunc|TextVar)(?:Var)?P?\(\s*"
+    r"(?:[^\s,()\"]+\s*,\s*)?\"([^\"\n]+)\""
+)
 
-    Rust clap-derive is the exception: with ``rename-all = "kebab-case"``
-    the source carries the snake_case field name (``sentence_silence``)
-    and the hyphen form only appears in comments. A naive substring
-    check on the hyphen form would pass even if the field were deleted
-    (the comment alone would satisfy it). Accept either form so the
-    gate detects field removal even when stale comments linger.
+# C# System.CommandLine: the leading string literals of new Option<T>(...).
+_CSHARP_OPTION = re.compile(r"new\s+Option<[^(\n]*>\s*\(\s*((?:\"[^\"\n]*\"\s*,?\s*)+)")
+_CSHARP_ALIAS = re.compile(r"\.(?:AddAlias|Aliases\.Add)\(\s*\"([^\"\n]+)\"")
 
-    False-positive risk: a documentation comment like
-    ``// TODO: add sentence_silence later`` would also pass. That is
-    accepted as a trade-off — code review still catches it, and the
-    main failure mode the gate guards against (silent runtime
-    omission across the matrix) is covered.
+# Hand-written parsers (C++, C#, npm bin): a flag literal compared with the
+# current argument, or a switch label.
+_MANUAL = (
+    re.compile(r"""(?:==|\bcase)\s*(["'])(--[^"'\n]+)\1"""),
+    re.compile(r"""(["'])(--[^"'\n]+)\1\s*=="""),
+    re.compile(r"""\bstrcmp\([^,\n]+,\s*(")(--[^"\n]+)"\)\s*==\s*0"""),
+)
+
+# Rust clap derive.
+_RUST_ATTR_START = re.compile(r"^#\[(?:arg|clap)\(")
+_RUST_FIELD = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?(?:r#)?([A-Za-z_]\w*)\s*:")
+_RUST_LONG_EXPLICIT = re.compile(r"\blong\s*=\s*\"([^\"]+)\"")
+_RUST_LONG_BARE = re.compile(r"(?<![\w.])long(?![\w])(?!\s*=)")
+_RUST_ALIAS = re.compile(r"(?<![\w])(?:visible_)?alias\s*=\s*\"([^\"]+)\"")
+_RUST_ALIASES = re.compile(r"(?<![\w])(?:visible_)?aliases\s*=\s*\[([^\]]*)\]")
+
+
+def _strip_line_comments(text: str, markers: tuple[str, ...]) -> str:
+    """Blank lines that are only a comment, keeping line breaks."""
+    return "\n".join(
+        "" if line.lstrip().startswith(markers) else line for line in text.splitlines()
+    )
+
+
+def _long_names(literals: list[str]) -> set[str]:
+    return {lit[2:] for lit in literals if lit.startswith("--") and len(lit) > 2}
+
+
+def _string_literals(text: str) -> list[str]:
+    return [m.group(0)[1:-1] for m in re.finditer(_STRING, text)]
+
+
+def _argparse_flags(text: str) -> set[str]:
+    text = _strip_line_comments(text, ("#",))
+    names: set[str] = set()
+    for match in _ARGPARSE_CALL.finditer(text):
+        names |= _long_names(_string_literals(match.group(1)))
+    return names
+
+
+def _clap_flags(text: str) -> set[str]:
+    names: set[str] = set()
+    pending: list[str] = []
+    buffer: list[str] | None = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if buffer is not None:
+            buffer.append(line)
+            if line.endswith(")]"):
+                pending.append(" ".join(buffer))
+                buffer = None
+            continue
+        if not line or line.startswith("//"):
+            continue
+        if _RUST_ATTR_START.match(line):
+            if line.endswith(")]"):
+                pending.append(line)
+            else:
+                buffer = [line]
+            continue
+        if line.startswith("#["):
+            continue
+        field = _RUST_FIELD.match(line)
+        if field and pending:
+            attrs = " ".join(pending)
+            bare = re.sub(r"\"[^\"]*\"", '""', attrs)
+            explicit = _RUST_LONG_EXPLICIT.findall(attrs)
+            names.update(explicit)
+            if not explicit and _RUST_LONG_BARE.search(bare):
+                names.add(field.group(1).replace("_", "-"))
+            names.update(_RUST_ALIAS.findall(attrs))
+            for group in _RUST_ALIASES.findall(attrs):
+                names.update(re.findall(r"\"([^\"]+)\"", group))
+        pending = []
+    return names
+
+
+def _go_flags(text: str) -> set[str]:
+    text = _strip_line_comments(text, ("//",))
+    return set(_GO_FLAG.findall(text))
+
+
+def _manual_flags(text: str) -> set[str]:
+    names: set[str] = set()
+    for pattern in _MANUAL:
+        names |= _long_names([m.group(2) for m in pattern.finditer(text)])
+    return names
+
+
+def _csharp_flags(text: str) -> set[str]:
+    text = _strip_line_comments(text, ("//", "*", "/*"))
+    names: set[str] = set()
+    for match in _CSHARP_OPTION.finditer(text):
+        names |= _long_names(_string_literals(match.group(1)))
+    names |= _long_names(_CSHARP_ALIAS.findall(text))
+    return names | _manual_flags(text)
+
+
+def _cpp_flags(text: str) -> set[str]:
+    return _manual_flags(_strip_line_comments(text, ("//", "*", "/*")))
+
+
+# Declaration idiom per source extension. A runtime whose extension is not
+# listed fails closed instead of silently matching nothing.
+DECLARATION_PARSERS = {
+    ".py": _argparse_flags,
+    ".rs": _clap_flags,
+    ".go": _go_flags,
+    ".cs": _csharp_flags,
+    ".cpp": _cpp_flags,
+    ".cc": _cpp_flags,
+    ".js": _cpp_flags,
+    ".mjs": _cpp_flags,
+    ".cjs": _cpp_flags,
+}
+
+
+def declared_flags(path: Path) -> set[str]:
+    """Return the long flag names (without ``--``) declared in ``path``.
+
+    Names are returned as spelled, so ``--sentence_silence`` comes back as
+    ``sentence_silence``. Raises ``ValueError`` for a file type with no
+    declaration pattern.
+    """
+    parser = DECLARATION_PARSERS.get(path.suffix)
+    if parser is None:
+        raise ValueError(f"no declaration pattern for {path.suffix or path.name!r} sources: {path}")
+    return parser(path.read_text(encoding="utf-8"))
+
+
+def flag_status(path: Path, flag_basename: str) -> str:
+    """Classify a hyphen-form flag in ``path``.
+
+    ``"ok"`` when the hyphen form is declared, ``"snake_only"`` when only the
+    snake_case form (``--sentence_silence``) is, and ``"missing"`` otherwise.
     """
     if not path.exists():
-        return False
-    text = path.read_text(encoding="utf-8")
-    underscore_form = flag_basename.replace("-", "_")
-    return flag_basename in text or underscore_form in text
+        return "missing"
+    declared = declared_flags(path)
+    if flag_basename in declared:
+        return "ok"
+    if flag_basename.replace("-", "_") in declared:
+        return "snake_only"
+    return "missing"
+
+
+def contains_flag(path: Path, flag_basename: str) -> bool:
+    """True when ``path`` declares the hyphen form of the flag."""
+    return flag_status(path, flag_basename) == "ok"
+
+
+def _display(path: Path) -> str:
+    try:
+        return str(path.relative_to(REPO_ROOT))
+    except ValueError:
+        return str(path)
 
 
 def _load_contract() -> dict:
@@ -258,17 +413,32 @@ def main(argv: list[str] | None = None) -> int:
                 failures.append(msg)
                 print(msg, file=sys.stderr)
                 continue
-            if contains_flag(path, flag):
+            try:
+                status = flag_status(path, flag)
+            except ValueError as exc:
+                msg = f"  FAIL [{label}] {exc}"
+                failures.append(msg)
+                print(msg, file=sys.stderr)
+                continue
+            if status == "ok":
                 print(f"  OK   {label}")
+                continue
+            if status == "snake_only":
+                snake = flag.replace("-", "_")
+                msg = (
+                    f"  FAIL [{label}] declares only the snake_case form "
+                    f"'--{snake}', not '--{flag}'. Add the hyphen form in "
+                    f"{_display(path)} (keep '--{snake}' as an alias if needed)."
+                )
             else:
                 msg = (
                     f"  FAIL [{label}] does not declare hyphen-form '{flag}'. "
-                    f"Either add the flag in {path.relative_to(REPO_ROOT)} "
+                    f"Either add the flag in {_display(path)} "
                     f"or, if this runtime intentionally lacks the feature, "
                     f"add a [[skips]] entry in docs/spec/cli-flag-contract.toml."
                 )
-                failures.append(msg)
-                print(msg, file=sys.stderr)
+            failures.append(msg)
+            print(msg, file=sys.stderr)
         print()
         required = [
             key for key in runtime_keys if (runtimes_by_key[key][0], flag) not in skips
