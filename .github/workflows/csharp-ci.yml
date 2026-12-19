@@ -24,6 +24,8 @@ on:
       - 'tests/fixtures/g2p/encode_training_layout.json'
       # Read by the CJK punctuation contract tests (#823).
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
+      # Read by the Portuguese BR / EU dialect parity test.
+      - 'tests/fixtures/g2p/pt_dialect_parity.json'
       # Read by the text-splitter contract tests (#831).
       - 'tests/fixtures/text_splitter/**'
       - 'tests/fixtures/g2p/english_no_drop_words.json'
@@ -91,6 +93,8 @@ on:
       - 'tests/fixtures/g2p/encode_training_layout.json'
       # Read by the CJK punctuation contract tests (#823).
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
+      # Read by the Portuguese BR / EU dialect parity test.
+      - 'tests/fixtures/g2p/pt_dialect_parity.json'
       # Read by the text-splitter contract tests (#831).
       - 'tests/fixtures/text_splitter/**'
       - 'tests/fixtures/g2p/english_no_drop_words.json'

@@ -1060,8 +1060,11 @@ const EU_PUNCT = new Set([",", ".", ";", ":", "!", "?", "—", "–", "…"]);
 function euFirstChar(s) {
   return typeof s === "string" && s.length > 0 ? s[0] : "";
 }
+// The PUA affricates count as consonants: without them a coda s / w before a
+// non-final tʃ / dʒ (estilo, altitude) missed the s → ʃ and w → ɫ rules that
+// the canonical Python G2P applies to the unmapped "tʃ" / "dʒ".
 function euStartsCons(s) {
-  return EU_CONSONANT_CHARS.has(euFirstChar(s));
+  return EU_CONSONANT_CHARS.has(euFirstChar(s)) || s === PUA_AFFRICATE_TCH || s === PUA_AFFRICATE_DZH;
 }
 function euStartsVowel(s) {
   return EU_VOWEL_CHARS.has(euFirstChar(s));

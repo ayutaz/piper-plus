@@ -1117,11 +1117,16 @@ const IPA_CONSONANT_CHARS: &[char] = &[
     'ʎ', 'ʒ', 'ʔ', 'h', 'ɫ',
 ];
 
+/// The PUA affricates count as consonants: without them a coda s / w before a
+/// non-final tʃ / dʒ (estilo, altitude) missed the s → ʃ and w → ɫ rules that
+/// the canonical Python G2P applies to the unmapped "tʃ" / "dʒ".
 fn token_starts_with_consonant(token: &str) -> bool {
     token
         .chars()
         .next()
-        .map(|c| IPA_CONSONANT_CHARS.contains(&c))
+        .map(|c| {
+            IPA_CONSONANT_CHARS.contains(&c) || c == PUA_AFFRICATE_TCH || c == PUA_AFFRICATE_DZH
+        })
         .unwrap_or(false)
 }
 

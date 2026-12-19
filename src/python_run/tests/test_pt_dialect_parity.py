@@ -1,11 +1,19 @@
-"""Portuguese BR vs EU dialect parity test (Python canonical).
+"""Portuguese BR vs EU dialect parity test (Python canonical + runtime).
 
 Drives the per-phenomenon BR/EU post-processing in
-`piper_plus_g2p.portuguese.PortuguesePhonemizer` from a runtime-neutral
-JSON fixture (`tests/fixtures/g2p/pt_dialect_parity.json`). The same
-fixture is intended for reuse by Rust/Go/C#/C++/WASM ports as the BR/EU
-implementations land per-runtime (the path is stable so they can pin it
-directly).
+`piper_plus_g2p.portuguese.PortuguesePhonemizer` (canonical) and in
+`piper_plus.phonemize.portuguese` (the runtime mirror, which works on
+PUA-mapped tokens) from a runtime-neutral JSON fixture
+(`tests/fixtures/g2p/pt_dialect_parity.json`). The same fixture is
+intended for reuse by Rust/Go/C#/C++/WASM ports (the path is stable so
+they can pin it directly).
+
+The fixture is checked against `docs/spec/pt-dialect-contract.toml`: its
+phenomena are the contract's `[[implementation.differences]]`, its
+`canonical_runtime` is the contract's `[implementation].canonical`, every
+`[language_codes]` entry resolves to the contracted dialect, and the
+EU-only `[implementation.phoneme_inventory].new_phonemes` show up in EU
+output only.
 
 Why a per-phenomenon fixture? `docs/spec/pt-dialect-contract.toml`
 enumerates 5 canonical phonological differences; a single-list "input ->
@@ -18,6 +26,7 @@ remaining 4 continue to gate.
 from __future__ import annotations
 
 import json
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -25,6 +34,11 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 FIXTURE_PATH = REPO_ROOT / "tests/fixtures/g2p/pt_dialect_parity.json"
+CONTRACT_PATH = REPO_ROOT / "docs/spec/pt-dialect-contract.toml"
+
+# The one phenomenon whose BR and EU output agree today (see its
+# spec_mechanism in the fixture): BR never produces the `h` allophone.
+_NO_OBSERVABLE_DIFF_PHENOMENON = "Strong /r/ and word-final r"
 
 
 def _load_fixture() -> dict:
@@ -43,9 +57,23 @@ def _phonemize(phonemizer, word: str) -> list[str]:
     raise TypeError(f"unexpected phonemize() return type: {type(result).__name__}")
 
 
+def _load_contract() -> dict:
+    return tomllib.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+
+
 @pytest.fixture(scope="module")
 def fixture() -> dict:
     return _load_fixture()
+
+
+@pytest.fixture(scope="module")
+def contract() -> dict:
+    return _load_contract()
+
+
+def _examples(fixture: dict):
+    for case in fixture["test_cases"]:
+        yield from case["examples"]
 
 
 @pytest.fixture(scope="module")
@@ -60,21 +88,53 @@ def phonemizers():
     }
 
 
-def test_fixture_has_all_canonical_phenomena(fixture):
-    """The fixture must cover the 5 phenomena pinned in pt-dialect-contract."""
-    expected = {
-        "t/d palatalisation before unstressed final /e/",
-        "Final unstressed -e",
-        "Final -s / -z and pre-consonantal -s",
-        "Coda /l/",
-        "Strong /r/ and word-final r",
-    }
+def test_fixture_phenomena_match_contract(fixture, contract):
+    """The fixture covers exactly the contract's [[implementation.differences]]."""
+    expected = {d["phenomenon"] for d in contract["implementation"]["differences"]}
     actual = {tc["phenomenon"] for tc in fixture["test_cases"]}
+    assert expected, f"{CONTRACT_PATH.name} declares no [[implementation.differences]]"
     assert actual == expected, (
         f"phenomenon coverage drift: missing={sorted(expected - actual)}, "
-        f"extra={sorted(actual - expected)} — keep this set in sync with "
-        f"docs/spec/pt-dialect-contract.toml"
+        f"extra={sorted(actual - expected)} — keep "
+        f"{FIXTURE_PATH.relative_to(REPO_ROOT).as_posix()} in sync with "
+        f"{CONTRACT_PATH.relative_to(REPO_ROOT).as_posix()}"
     )
+    assert _NO_OBSERVABLE_DIFF_PHENOMENON in expected
+
+
+def test_fixture_points_at_contract(fixture, contract):
+    """spec_source / canonical_runtime name the contract and its canonical file."""
+    assert fixture["spec_source"] == CONTRACT_PATH.relative_to(REPO_ROOT).as_posix()
+    canonical = contract["implementation"]["canonical"]
+    assert fixture["canonical_runtime"] == canonical
+    assert contract["runtimes"]["python_canonical"] == canonical
+
+
+def test_contract_language_codes_resolve_to_dialect(contract):
+    """Every [language_codes] entry resolves to the contracted dialect."""
+    try:
+        from piper_plus_g2p.portuguese import Dialect
+        from piper_plus_g2p.registry import get_phonemizer
+    except ImportError as exc:
+        pytest.skip(f"piper_plus_g2p not importable: {exc}")
+    dialect_of = {"pt-BR": Dialect.BR, "pt-PT": Dialect.EU}
+    codes = contract["language_codes"]
+    assert set(codes.values()) == set(dialect_of), codes
+    for code, target in codes.items():
+        assert get_phonemizer(code).dialect == dialect_of[target], (
+            f"language code {code!r} must select {target} "
+            f"({CONTRACT_PATH.name} [language_codes])"
+        )
+
+
+def test_eu_only_phonemes_appear_in_eu_output_only(fixture, contract):
+    """[implementation.phoneme_inventory].new_phonemes are EU-only symbols."""
+    new_phonemes = set(contract["implementation"]["phoneme_inventory"]["new_phonemes"])
+    assert new_phonemes
+    br_tokens = {t for ex in _examples(fixture) for t in ex["br"]}
+    eu_tokens = {t for ex in _examples(fixture) for t in ex["eu"]}
+    assert not new_phonemes & br_tokens, sorted(new_phonemes & br_tokens)
+    assert new_phonemes <= eu_tokens, sorted(new_phonemes - eu_tokens)
 
 
 def test_fixture_examples_are_well_formed(fixture):
@@ -151,7 +211,7 @@ def test_br_eu_differ_on_documented_phenomena(fixture, phonemizers):
             if _phonemize(phonemizers["br"], ex["word"])
             != _phonemize(phonemizers["eu"], ex["word"])
         ]
-        if phenomenon == "Strong /r/ and word-final r":
+        if phenomenon == _NO_OBSERVABLE_DIFF_PHENOMENON:
             # No observable difference today — documented in spec_mechanism.
             continue
         assert diffs, (
@@ -159,3 +219,55 @@ def test_br_eu_differ_on_documented_phenomena(fixture, phonemizers):
             f"{len(case['examples'])} examples — either the implementation "
             "regressed or the fixture words no longer trigger the rule"
         )
+
+
+# ---------------------------------------------------------------------------
+# Runtime mirror (`piper_plus.phonemize.portuguese`)
+# ---------------------------------------------------------------------------
+# The runtime holds BR's tʃ / dʒ as one PUA codepoint each before the EU
+# pass runs, so a rule that asks "is the next token a consonant?" must
+# count those codepoints as consonants (estilo, festival, altitude,
+# soltinho). Its output is the canonical tokens after `map_sequence`.
+
+
+def _runtime_params(dialect: str):
+    return [
+        pytest.param(
+            case["phenomenon"],
+            ex["word"],
+            ex[dialect],
+            id=f"runtime-{dialect.upper()}::{case['phenomenon']}::{ex['word']}",
+        )
+        for case in _load_fixture()["test_cases"]
+        for ex in case["examples"]
+    ]
+
+
+@pytest.fixture(scope="module")
+def runtime_portuguese():
+    from piper_plus.phonemize import portuguese
+    from piper_plus.phonemize.token_mapper import map_sequence
+
+    return portuguese, map_sequence
+
+
+@pytest.mark.parametrize("phenomenon,word,expected", _runtime_params("br"))
+def test_runtime_pt_br_matches_fixture(runtime_portuguese, phenomenon, word, expected):
+    portuguese, map_sequence = runtime_portuguese
+    want = map_sequence(["^", *expected, "$"])
+    assert portuguese.phonemize_portuguese(word) == want, (
+        f"runtime BR drift on {phenomenon!r}/{word!r}"
+    )
+    tokens, _ = portuguese.phonemize_portuguese_with_prosody(word)
+    assert tokens == want
+
+
+@pytest.mark.parametrize("phenomenon,word,expected", _runtime_params("eu"))
+def test_runtime_pt_eu_matches_fixture(runtime_portuguese, phenomenon, word, expected):
+    portuguese, map_sequence = runtime_portuguese
+    want = map_sequence(["^", *expected, "$"])
+    assert portuguese.phonemize_european_portuguese(word) == want, (
+        f"runtime EU drift on {phenomenon!r}/{word!r}"
+    )
+    tokens, _ = portuguese.phonemize_european_portuguese_with_prosody(word)
+    assert tokens == want

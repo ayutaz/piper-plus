@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`DictLoader` downloads the pyopenjtalk-plus 0.4.1.post9 dictionary by default (#1075)**: the default `dictUrl` was the r9y9 `open_jtalk_dic_utf_8-1.11.tar.gz` on GitHub Releases, which GitHub serves without CORS headers and whose `sys.dic` / `unk.dic` differ from the dictionary the Python training side and the C++ / C# / Rust runtimes use. It is now the pinned `pyopenjtalk_plus-0.4.1.post9.tar.gz` sdist on PyPI (`files.pythonhosted.org` answers with `Access-Control-Allow-Origin: *`; 25 MB), checked against SHA-256 `cdcb0746…`, and the eight files are read from its `pyopenjtalk/dictionary/` directory. Dictionaries already cached in IndexedDB are used as before; call `clearCache()` to fetch the post9 files. Custom `dictUrl` archives are unchanged.
 
+### Fixed
+
+- **pt-PT: a coda `s` / `l` before a word-internal `tʃ` / `dʒ` gets the European form**: `EuropeanPortugueseG2P` holds the affricates as one PUA codepoint (U+E054 / U+E055) and did not count them as consonants, so `estilo` / `festival` kept `s` for `ʃ` and `altitude` / `soltinho` kept `w` for `ɫ`, unlike the Python G2P. `test/test-pt-dialect-parity.js` compares BR and EU with the shared fixture `tests/fixtures/g2p/pt_dialect_parity.json`.
+
 ## [0.5.0] - 2026-11-13
 
 ### Fixed
