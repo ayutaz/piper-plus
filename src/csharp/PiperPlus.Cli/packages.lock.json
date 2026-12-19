@@ -109,17 +109,6 @@
           "Microsoft.ML.OnnxRuntime.Managed": "[1.24.3, )"
         }
       }
-    },
-    "net10.0/win-x64": {
-      "Microsoft.ML.OnnxRuntime": {
-        "type": "Direct",
-        "requested": "[1.24.3, )",
-        "resolved": "1.24.3",
-        "contentHash": "ws4qKjGTa7ihH5u3083kehnIBCkQ9hcbHQrp0l+pwlTvRhQZltSs3PFxxS8nKRakIQKVcYyzAupVHUjYH0yvIg==",
-        "dependencies": {
-          "Microsoft.ML.OnnxRuntime.Managed": "1.24.3"
-        }
-      }
     }
   }
 }
