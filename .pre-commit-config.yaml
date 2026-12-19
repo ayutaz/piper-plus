@@ -514,11 +514,14 @@ repos:
       # Streaming API の cross-runtime drift gate。 契約が挙げる 6 runtime の
       # 入口 (source + symbol) が、 コメントと文字列を除いたソースに定義として
       # 実在するかを照合する (issue #1046)。 改名・削除で落ちる。
+      # [chunk.runtimes] の型名・項目名 (AudioResult / SentenceChunk /
+      # SentenceAudio / AudioSink / PiperPlusAudioChunk など) も同じく照合する
+      # (issue #1127)。
       - id: streaming-api-contract
         name: Streaming API contract (entry points exist in source)
         entry: uv run --no-sync python scripts/check_streaming_api_contract.py
         language: system
-        files: ^(docs/spec/streaming-api-contract\.toml|scripts/(check_streaming_api_contract|gate_source)\.py|src/python_run/piper_plus/(text_splitter|voice|api/api)\.py|src/rust/piper-core/src/(streaming|voice)\.rs|src/csharp/PiperPlus\.Core/(Phonemize/TextSplitter|Inference/StreamingWriter)\.cs|src/go/piperplus/streaming\.go|src/wasm/openjtalk-web/src/(index|streaming-pipeline)\.js|src/cpp/(piper_plus\.h|piper_plus_c_api\.cpp))$
+        files: ^(docs/spec/streaming-api-contract\.toml|scripts/(check_streaming_api_contract|gate_source)\.py|src/python_run/piper_plus/(text_splitter|voice|api/api|api/audio)\.py|src/rust/piper-core/src/(streaming|voice|engine)\.rs|src/csharp/PiperPlus\.Core/(Phonemize/TextSplitter|Inference/(StreamingWriter|PiperSession|SentenceStreamSynthesizer))\.cs|src/go/piperplus/streaming\.go|src/wasm/openjtalk-web/src/(index|streaming-pipeline)\.js|src/cpp/(piper_plus\.h|piper_plus_c_api\.cpp))$
         pass_filenames: false
 
       # Swift G2P xcframework ABI / JSON envelope / default-language の

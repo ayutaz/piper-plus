@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 41
-unique_paths = 286
+unique_paths = 288
 
 # Forward index: spec → paths
 
@@ -444,7 +444,9 @@ paths = [
     "src/csharp/PiperPlus.Core/Phonemize/TextSplitter.cs",
     "src/go/piperplus/streaming.go",
     "src/python_run/piper_plus/api/api.py",
+    "src/python_run/piper_plus/api/audio.py",
     "src/python_run/piper_plus/voice.py",
+    "src/rust/piper-core/src/engine.rs",
     "src/rust/piper-core/src/streaming.rs",
     "src/rust/piper-core/src/voice.rs",
     "src/wasm/openjtalk-web/src/index.js",
@@ -1407,6 +1409,11 @@ specs = [
     "streaming-api-contract.toml",
 ]
 
+[path."src/python_run/piper_plus/api/audio.py"]
+specs = [
+    "streaming-api-contract.toml",
+]
+
 [path."src/python_run/piper_plus/const.py"]
 specs = [
     "cli-flag-contract.toml",
@@ -1557,6 +1564,11 @@ specs = [
 [path."src/rust/piper-core/src/config.rs"]
 specs = [
     "language-id-map-contract.toml",
+]
+
+[path."src/rust/piper-core/src/engine.rs"]
+specs = [
+    "streaming-api-contract.toml",
 ]
 
 [path."src/rust/piper-core/src/gpu.rs"]
