@@ -84,6 +84,19 @@ class _Recorder:
         monkeypatch.setattr(PiperVoice, "load", staticmethod(lambda *a, **k: voice))
 
 
+@pytest.fixture(autouse=True)
+def _restore_warmup_env():
+    # ``--no-warmup`` makes ``main()`` write PIPER_PLUS_DISABLE_WARMUP into
+    # os.environ itself, outside monkeypatch, so put the old value back or
+    # later tests in the same process would skip their warmup.
+    before = os.environ.get(WARMUP_ENV)
+    yield
+    if before is None:
+        os.environ.pop(WARMUP_ENV, None)
+    else:
+        os.environ[WARMUP_ENV] = before
+
+
 @pytest.fixture
 def model_file(tmp_path: Path) -> Path:
     # ``main()`` only checks that the path exists; PiperVoice.load is stubbed.
