@@ -22,13 +22,15 @@ Modes:
 
 ``--check`` (default; reads the API through ``gh``)
     Prints the difference between each file and the live ruleset and fails
-    on any difference. It also lists the live tags and fails on a tag the
+    on any difference, including a live ruleset that has no file. It also lists the live tags and fails on a tag the
     tag ruleset does not cover. ``bypass_actors`` is returned only to admins;
     when the token cannot see it, that field is skipped with a notice.
 
 ``--apply`` (admin only)
     Prints the same difference, then updates the live rulesets (creating a
-    ruleset whose name does not exist yet) and reads them back.
+    ruleset whose name does not exist yet) and reads them back. It does not
+    delete a live ruleset that has no file, so the read-back still fails
+    until that ruleset gets a file or is deleted in the settings.
 
 Exit codes: 0 = no difference / applied, 1 = difference or invalid file,
 2 = the API could not be read.
@@ -176,7 +178,7 @@ def validate(desired: dict[str, dict], tags: list[str] | None = None) -> list[st
 def normalize(ruleset: dict, *, include_bypass: bool = True) -> dict:
     """The compared fields, with order-free lists sorted."""
     out = {f: ruleset.get(f) for f in FIELDS if include_bypass or f != "bypass_actors"}
-    names = dict(out.get("conditions", {}).get("ref_name", {}))
+    names = dict((out.get("conditions") or {}).get("ref_name") or {})
     for key in ("include", "exclude"):
         names[key] = sorted(names.get(key, []))
     out["conditions"] = {**(out.get("conditions") or {}), "ref_name": names}
@@ -255,7 +257,31 @@ def compare(desired: dict[str, dict], live: dict[str, dict]) -> tuple[list[str],
         diff = render_diff(name, want, have, include_bypass=include_bypass)
         if diff:
             diffs.append(diff)
+    # A ruleset made in the settings with no file here used to be ignored
+    # (#1060). It is a difference too; --apply does not delete it.
+    for name in sorted(set(live) - set(desired)):
+        diffs.append(render_live_only(name, live[name]))
     return diffs, notices
+
+
+def render_live_only(name: str, live: dict) -> str:
+    """A live ruleset that has no file: what to do, then its fields as removed lines."""
+    have = json.dumps(
+        normalize(live, include_bypass="bypass_actors" in live), indent=2, sort_keys=True
+    )
+    header = (
+        f"# live ruleset {name!r} (id {live.get('id')}) has no file "
+        f".github/rulesets/{name}.json: add the file in a pull request, or delete "
+        "the ruleset in the settings.\n"
+    )
+    return header + "".join(
+        difflib.unified_diff(
+            have.splitlines(keepends=True),
+            [],
+            fromfile=f"live/{name}",
+            tofile=f".github/rulesets/{name}.json (none)",
+        )
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

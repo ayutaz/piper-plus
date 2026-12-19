@@ -364,3 +364,32 @@ def test_real_repo_markdown_names_every_toml_manifest():
     assert result.returncode == 0, result.stderr
     for manifest in _real_spec_manifests().values():
         assert f"`{manifest}`" in result.stdout
+
+
+def test_csharp_user_agent_row_follows_the_gate(tmp_path):
+    # #1083: the version the C# User-Agent sends, read with the same rule
+    # as lint-gates (a literal `PiperPlus/<v>`, else the csproj's
+    # AssemblyVersion / Version).
+    ua = "cs/Core/Config/HttpUserAgent.cs"
+    _write(
+        tmp_path,
+        "docs/spec/release-versions.toml",
+        '[meta]\nmode = "warn"\n\n'
+        f'[dotnet.user_agent]\nmanifest = "{ua}"\nexpected_prefix = "0.6."\n',
+    )
+    _write(
+        tmp_path,
+        "cs/Core/Core.csproj",
+        "<Project><PropertyGroup><Version>0.6.1</Version></PropertyGroup></Project>\n",
+    )
+    _write(
+        tmp_path,
+        ua,
+        '$"PiperPlus/{typeof(HttpUserAgent).Assembly.GetName().Version?.ToString(3)}";\n',
+    )
+    row = _by_label(_module().build_report(tmp_path)["covered"])["dotnet.user_agent"]
+    assert (row["actual"], row["status"]) == ("0.6.1", "OK")
+
+    _write(tmp_path, ua, 'ParseAdd("PiperPlus/1.0");\n')
+    row = _by_label(_module().build_report(tmp_path)["covered"])["dotnet.user_agent"]
+    assert (row["actual"], row["status"]) == ("1.0", "MISS")

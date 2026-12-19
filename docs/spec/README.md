@@ -52,7 +52,7 @@ piper-plus の **ランタイム横断の仕様・整合契約** の目次。`.t
 
 | 仕様 | パス | 用途 |
 |------|------|------|
-| Cargo.lock 重複 | [`cargo-lock-duplicates-baseline.toml`](cargo-lock-duplicates-baseline.toml) | 同名 crate の複数 version 併存の上限 |
+| Cargo.lock 重複 | [`cargo-lock-duplicates-baseline.toml`](cargo-lock-duplicates-baseline.toml) | 同名 crate の複数 version 併存数 (実数と一致させる。重複が減ったら下げる) |
 | Lockfile サイズ | [`lockfile-size-baseline.toml`](lockfile-size-baseline.toml) | 各 lockfile の byte size baseline (+20% warning / +50% fail) |
 | unwrap 密度 | [`unwrap-density-budget.toml`](unwrap-density-budget.toml) | Rust crate 別の `.unwrap()` / `.expect()` / `panic!` 密度上限 |
 | continue-on-error | [`continue-on-error-allowlist.toml`](continue-on-error-allowlist.toml) | workflow の `continue-on-error` 許可リスト |

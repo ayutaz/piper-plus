@@ -137,3 +137,50 @@ def test_smoke_test_directory_must_be_run(repo: Path, capsys) -> None:
     _workflow(repo, "s.yml", "pytest tests/scripts\nnpm test\nnpm run test:all")
     assert gate.main([str(repo)]) == 1
     assert "src/python/smoke_tests/test_smoke.py" in capsys.readouterr().err
+
+
+# The test directories used to be listed by hand (#1060): a new directory
+# under tests/, or a file in a subdirectory of tests/scripts, was checked by
+# nothing.
+def test_new_directory_under_tests_is_checked(repo: Path, capsys) -> None:
+    suite = repo / "tests" / "newsuite"
+    suite.mkdir()
+    (suite / "test_new.py").write_text("", encoding="utf-8")
+    _workflow(repo, "s.yml", "pytest tests/scripts\nnpm test\nnpm run test:all")
+    assert gate.main([str(repo)]) == 1
+    assert "tests/newsuite/test_new.py" in capsys.readouterr().err
+
+
+def test_file_in_subdirectory_is_checked(repo: Path, capsys) -> None:
+    sub = repo / "tests" / "scripts" / "sub"
+    sub.mkdir()
+    (sub / "test_nested.py").write_text("", encoding="utf-8")
+    _workflow(
+        repo,
+        "s.yml",
+        "pytest tests/scripts/test_a.py tests/scripts/test_b.py\nnpm test\nnpm run test:all",
+    )
+    assert gate.main([str(repo)]) == 1
+    assert "tests/scripts/sub/test_nested.py" in capsys.readouterr().err
+
+
+def test_directory_run_covers_its_subdirectories(repo: Path) -> None:
+    sub = repo / "tests" / "scripts" / "sub"
+    sub.mkdir()
+    (sub / "test_nested.py").write_text("", encoding="utf-8")
+    _workflow(repo, "s.yml", "pytest tests/scripts\nnpm test\nnpm run test:all")
+    assert gate.main([str(repo)]) == 0
+
+
+def test_fixture_tree_is_not_a_test_directory(repo: Path) -> None:
+    fixtures = repo / "tests" / "fixtures" / "case"
+    fixtures.mkdir(parents=True)
+    (fixtures / "test_data.py").write_text("", encoding="utf-8")
+    _workflow(repo, "s.yml", "pytest tests/scripts\nnpm test\nnpm run test:all")
+    assert gate.main([str(repo)]) == 0
+
+
+def test_repository_directories_are_found_by_glob() -> None:
+    dirs = gate.python_dirs(REPO_ROOT)
+    assert {"tests/scripts", "tests/fuzz", "src/python/smoke_tests"} <= set(dirs)
+    assert "tests/fixtures" not in dirs

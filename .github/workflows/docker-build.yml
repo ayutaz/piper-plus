@@ -59,6 +59,7 @@ on:
       - 'src/rust/piper-plus-g2p/THIRD_PARTY_LICENSES.md'
       - 'test/models/multilingual-test-medium.onnx*'
       - '.github/workflows/docker-build.yml'
+      - 'scripts/fetch_nltk_data.py'
       - 'tests/scripts/test_docker_release_tags.py'
       - 'tests/scripts/test_docker_publish_stability.py'
       - 'scripts/check_docker_manifest.py'
@@ -112,6 +113,7 @@ on:
       - 'src/rust/piper-plus-g2p/THIRD_PARTY_LICENSES.md'
       - 'test/models/multilingual-test-medium.onnx*'
       - '.github/workflows/docker-build.yml'
+      - 'scripts/fetch_nltk_data.py'
       - 'tests/scripts/test_docker_release_tags.py'
       - 'tests/scripts/test_docker_publish_stability.py'
       - 'scripts/check_docker_manifest.py'
@@ -203,6 +205,7 @@ jobs:
               - 'src/python_run/overrides_webui.txt'
               - 'src/python_run/piper_plus/text_splitter.py'
               - 'tests/fixtures/text_splitter/contract.json'
+              - 'scripts/fetch_nltk_data.py'
             cpp: &cpp
               - *shared
               - 'docker/cpp-dev/**'

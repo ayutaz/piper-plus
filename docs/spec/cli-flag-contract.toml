@@ -90,8 +90,12 @@ runtimes = "common"
 # one pin. The Python pin is the one constant that the CLI, the HTTP server,
 # InferenceConfig and the PiperVoice methods all read;
 # src/python_run/tests/test_sentence_silence_default.py checks those sites.
-# Rust has no library-level option (the CLI appends the silence itself), and
-# the WASM runtime has no sentence silence at all.
+# Rust has no library-level option (the CLI appends the silence itself). The
+# WASM runtime has no CLI flag; `PiperPlus.synthesizeStreaming` appends it
+# after every chunk and `synthesizeSsml` once at the end of the document, as
+# Python's synthesize_stream_raw / _synthesize_ssml_segments do (option
+# `sentenceSilence`, DEFAULT_SENTENCE_SILENCE = 0.2 in
+# src/wasm/openjtalk-web/src/index.js).
 default = 0.2
 default_pins = [
   { runtime = "python_runtime", path = "src/python_run/piper_plus/const.py", pattern = '^DEFAULT_SENTENCE_SILENCE(?::\s*float)?\s*=\s*([0-9.]+)' },

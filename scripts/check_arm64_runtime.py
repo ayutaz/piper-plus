@@ -19,6 +19,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TEXT = "こんにちは、今日はいい天気ですね。"
+# A sample is audible at |s| >= 100 (about -50 dBFS). Synthesized speech is
+# audible for far more than 10% of its frames; a single nonzero sample or
+# 1-LSB noise is not speech, but ``any(samples)`` used to accept both (#1060).
+AUDIBLE_LEVEL = 100
+MIN_AUDIBLE_FRACTION = 0.10
 
 
 def sha256(path: Path) -> str:
@@ -26,7 +31,7 @@ def sha256(path: Path) -> str:
 
 
 def check_wav(path: Path) -> dict:
-    """Require a nonempty mono PCM16 waveform with nonzero audio samples."""
+    """Require a nonempty mono PCM16 waveform that is audible, not near-silent."""
     with wave.open(str(path), "rb") as wav:
         rate, frames = wav.getframerate(), wav.getnframes()
         if (
@@ -37,8 +42,14 @@ def check_wav(path: Path) -> dict:
         ):
             raise ValueError("Expected nonempty mono 22050 Hz PCM16 WAV")
         samples = array.array("h", wav.readframes(frames))
-        if len(samples) != frames or not any(samples):
-            raise ValueError("Empty, truncated or silent waveform")
+        if len(samples) != frames:
+            raise ValueError("Truncated waveform")
+        audible = sum(1 for s in samples if abs(s) >= AUDIBLE_LEVEL)
+        if audible < MIN_AUDIBLE_FRACTION * frames:
+            raise ValueError(
+                f"Silent waveform: {audible}/{frames} samples reach "
+                f"|s| >= {AUDIBLE_LEVEL} (need {MIN_AUDIBLE_FRACTION:.0%})"
+            )
     return {
         "sample_rate": rate,
         "frames": frames,

@@ -1,3 +1,7 @@
+// These tests pin the deprecated `text_splitter::split_sentences` itself
+// (Issue #1079); the contract splitter is `streaming::split_sentences`.
+#![allow(deprecated)]
+
 use piper_plus::text_splitter::{SplitConfig, split_chunks, split_sentences};
 
 // ===========================================================================

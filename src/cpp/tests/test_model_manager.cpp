@@ -724,3 +724,112 @@ TEST(ModelResolutionVectorsTest, VoicesJsonAliasesMatchCanonical) {
         EXPECT_EQ(voices.at(key).at("repo").get<std::string>(), e.at("repo_id").get<std::string>());
     }
 }
+
+// ============================================
+// Top-level `aliases` and `cache_directory` of
+// test/model_resolution_vectors.json.
+// ============================================
+
+namespace {
+
+nlohmann::json loadCanonicalVectors() {
+    return loadJson(std::filesystem::path(PIPER_PLUS_SOURCE_DIR) / "test" /
+                    "model_resolution_vectors.json");
+}
+
+// Directory a platform_defaults entry names for this machine: the first
+// " or " alternative whose base (~, $VAR, %VAR%) is set, or nullopt.
+std::optional<std::filesystem::path> expectedPlatformDefault(const std::string& spec) {
+    const std::string sep = " or ";
+    size_t start = 0;
+    while (start <= spec.size()) {
+        size_t end = spec.find(sep, start);
+        std::string candidate =
+            spec.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        start = end == std::string::npos ? spec.size() + 1 : end + sep.size();
+
+        std::vector<std::string> parts;
+        std::stringstream ss(candidate);
+        for (std::string part; std::getline(ss, part, '/');) {
+            parts.push_back(part);
+        }
+        if (parts.empty()) {
+            continue;
+        }
+        const std::string& head = parts[0];
+        const char* base = nullptr;
+        if (head == "~") {
+#ifdef _WIN32
+            base = std::getenv("USERPROFILE");
+#else
+            base = std::getenv("HOME");
+#endif
+        } else if (head.size() > 1 && head[0] == '$') {
+            base = std::getenv(head.substr(1).c_str());
+        } else if (head.size() > 2 && head.front() == '%' && head.back() == '%') {
+            base = std::getenv(head.substr(1, head.size() - 2).c_str());
+        } else {
+            ADD_FAILURE() << "unexpected platform_defaults base: " << head;
+            return std::nullopt;
+        }
+        if (base == nullptr || base[0] == '\0') {
+            continue;
+        }
+        std::filesystem::path result(base);
+        for (size_t i = 1; i < parts.size(); ++i) {
+            result /= parts[i];
+        }
+        return result;
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+TEST(ModelResolutionVectorsTest, CanonicalEnvOverrideIsTheOneRead) {
+    // The env name in the vectors is the one getDefaultModelDir() reads; a
+    // stale name (PIPER_MODEL_DIR) fails here.
+    const auto envName =
+        loadCanonicalVectors().at("cache_directory").at("env_override").get<std::string>();
+    ASSERT_FALSE(envName.empty());
+    EnvVarGuard guard(envName);
+    guard.set("/canonical/model/path");
+    EXPECT_EQ(piper::getDefaultModelDir(), std::filesystem::path("/canonical/model/path"));
+}
+
+TEST(ModelResolutionVectorsTest, DefaultModelDirMatchesCanonicalPlatformDefault) {
+#ifdef _WIN32
+    const char* os = "windows";
+#elif defined(__APPLE__)
+    const char* os = "macos";
+#else
+    const char* os = "linux";
+#endif
+    const auto cache = loadCanonicalVectors().at("cache_directory");
+    const auto spec = cache.at("platform_defaults").at(os).get<std::string>();
+    auto expected = expectedPlatformDefault(spec);
+    if (!expected) {
+        GTEST_SKIP() << "no home / data dir in this environment";
+    }
+    EnvVarGuard guard(cache.at("env_override").get<std::string>());
+    guard.unset();
+    EXPECT_EQ(piper::getDefaultModelDir(), *expected)
+        << "platform_defaults." << os << " = " << spec;
+}
+
+TEST(ModelResolutionVectorsTest, TopLevelAliasesResolveToTheirRepoFilesAndRevision) {
+    const auto aliases = loadCanonicalVectors().at("aliases");
+    ASSERT_FALSE(aliases.empty());
+    for (const auto& [name, e] : aliases.items()) {
+        SCOPED_TRACE(name);
+        auto voice = piper::findVoice(name);
+        ASSERT_TRUE(voice.has_value());
+        EXPECT_EQ(voice->repoId, e.at("repo_id").get<std::string>());
+        EXPECT_EQ(voice->revision, e.value("revision", std::string("main")));
+        EXPECT_EQ(firstOnnx(*voice), e.at("onnx_file").get<std::string>());
+        const auto config = e.at("config_file").get<std::string>();
+        bool hasConfig = std::any_of(voice->files.begin(), voice->files.end(),
+                                     [&](const auto& f) { return f.relativePath == config; });
+        EXPECT_TRUE(hasConfig) << config;
+    }
+}

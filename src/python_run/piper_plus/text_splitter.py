@@ -110,8 +110,9 @@ def split_sentences(text: str) -> list[str]:
 
     Splits on sentence-ending punctuation while preserving the punctuation at
     the end of each chunk. Handles both Japanese (。！？) and Western (.!?)
-    sentence terminators. Trailing closing punctuation (e.g. ``」 ）``) is
-    consumed as part of the same sentence.
+    sentence terminators, with the same rules for every language. A run of
+    terminators ("...", "?!") and the closing punctuation right after it
+    (e.g. ``」 ）``) are consumed as part of the same sentence (Issue #1079).
 
     A full stop between two digits ("3.14") or inside "e.g." / "i.e." does
     not end a sentence (Issue #831). A ``[[ phonemes ]]`` inline phoneme
@@ -137,6 +138,8 @@ def split_sentences(text: str) -> list[str]:
     ['Pi is 3.14, e.g. here.', 'Next.']
     >>> split_sentences("こんにちは。[[ k a ? ]] です。")
     ['こんにちは。', '[[ k a ? ]] です。']
+    >>> split_sentences("Wait... what?! 「本当？！」次。")
+    ['Wait...', 'what?!', '「本当？！」', '次。']
     """
     if not text:
         return []
@@ -162,6 +165,14 @@ def split_sentences(text: str) -> list[str]:
         i += 1
 
         if ch in _SENTENCE_TERMINATORS and _ends_sentence(chars, i - 1):
+            # Issue #1079: the terminators right after this one ("...",
+            # "?!", "！？") and then the closing punctuation after that run
+            # are one boundary, so no chunk is made of terminators alone.
+            # A full stop that follows a terminator has neither a digit nor
+            # a letter before it, so it always ends a sentence.
+            while i < n and chars[i] in _SENTENCE_TERMINATORS:
+                current.append(chars[i])
+                i += 1
             while i < n and chars[i] in _CLOSING_PUNCTUATION:
                 current.append(chars[i])
                 i += 1

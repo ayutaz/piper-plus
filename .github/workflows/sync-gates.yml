@@ -105,6 +105,7 @@ on:
       - 'scripts/check_config_phoneme_keys.py'
       - 'tests/scripts/test_check_config_phoneme_keys.py'
       - 'test/model_resolution_vectors.json'
+      - 'src/go/piperplus/testdata/invalid_json.json'
       # timing
       - 'src/python_run/piper_plus/timing.py'
       - 'tests/fixtures/phoneme_timing/**'
@@ -183,6 +184,7 @@ on:
       - 'scripts/check_config_phoneme_keys.py'
       - 'tests/scripts/test_check_config_phoneme_keys.py'
       - 'test/model_resolution_vectors.json'
+      - 'src/go/piperplus/testdata/invalid_json.json'
       # timing
       - 'src/python_run/piper_plus/timing.py'
       - 'tests/fixtures/phoneme_timing/**'
@@ -310,6 +312,7 @@ jobs:
               - 'scripts/check_config_phoneme_keys.py'
               - 'tests/scripts/test_check_config_phoneme_keys.py'
               - 'test/model_resolution_vectors.json'
+              - 'src/go/piperplus/testdata/invalid_json.json'
               - '.github/workflows/sync-gates.yml'
             timing:
               - 'src/python_run/piper_plus/timing.py'

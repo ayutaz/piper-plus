@@ -24,6 +24,11 @@ Usage:
   check_config_phoneme_keys.py --repo              # git 管理下の全 config
   check_config_phoneme_keys.py --distributed       # カタログの HF 配布 config
 
+``--repo`` は git 管理下の JSON のうち読めないものを skip せず失敗にする
+(以前は黙って飛ばし、 壊れた config を検査しないまま緑になり得た)。 わざと
+壊した fixture は ``INTENTIONALLY_UNREADABLE`` に載せ、 載っているのに読める
+・無い entry も失敗にする。 検査対象が 0 件のときも失敗にする (#1060)。
+
 ``--distributed`` の対象は ``test/model_resolution_vectors.json`` の
 ``voice_catalog`` (全ランタイム共通のカタログの正本) の各 model。
 ``--distributed`` は取得に失敗した model を skip せず失敗として数える
@@ -51,6 +56,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = REPO_ROOT / "docs" / "spec" / "pua-contract.toml"
 PUA_JSON = REPO_ROOT / "src" / "python" / "g2p" / "piper_plus_g2p" / "data" / "pua.json"
 CATALOG = REPO_ROOT / "test" / "model_resolution_vectors.json"
+
+# git-tracked JSON that is malformed on purpose (a loader's error-path
+# fixture). Every other tracked JSON must parse.
+INTENTIONALLY_UNREADABLE = frozenset(
+    {
+        "src/go/piperplus/testdata/invalid_json.json",
+    }
+)
 
 FETCH_ATTEMPTS = 3
 FETCH_TIMEOUT_S = 30
@@ -91,6 +104,11 @@ def check_phoneme_id_map(pid_map: dict, aliases: dict[str, int]) -> list[str]:
 
 def repo_configs(root: Path = REPO_ROOT) -> list[Path]:
     """Every git-tracked JSON file whose top level has a phoneme_id_map."""
+    return scan_repo_json(root)[0]
+
+
+def scan_repo_json(root: Path) -> tuple[list[Path], list[str]]:
+    """(configs with a phoneme_id_map, POSIX paths of unparsable JSON files)."""
     out = subprocess.run(
         ["git", "ls-files", "-z", "*.json"],
         cwd=root,
@@ -98,15 +116,17 @@ def repo_configs(root: Path = REPO_ROOT) -> list[Path]:
         capture_output=True,
     ).stdout.decode("utf-8")
     configs = []
+    unreadable = []
     for rel in filter(None, out.split("\0")):
         path = root / rel
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            unreadable.append(rel)
             continue
         if isinstance(data, dict) and isinstance(data.get("phoneme_id_map"), dict):
             configs.append(path)
-    return configs
+    return configs, unreadable
 
 
 def distributed_urls() -> list[str]:
@@ -151,16 +171,29 @@ def main(argv: list[str] | None = None) -> int:
 
     aliases = load_raw_aliases()
     sources: list[tuple[str, object]] = [(str(p), p) for p in args.configs]
+    failed = 0
     if args.repo:
-        found = repo_configs()
+        found, unreadable = scan_repo_json(REPO_ROOT)
         if not found:
             print("FAIL: no git-tracked config with a phoneme_id_map was found")
             return 1
+        for rel in sorted(set(unreadable) - INTENTIONALLY_UNREADABLE):
+            print(f"FAIL: {rel}: git-tracked JSON cannot be parsed")
+            failed += 1
+        for rel in sorted(INTENTIONALLY_UNREADABLE - set(unreadable)):
+            print(
+                f"FAIL: {rel}: listed in INTENTIONALLY_UNREADABLE but is not an "
+                "unparsable tracked JSON; remove the entry"
+            )
+            failed += 1
         sources += [(p.relative_to(REPO_ROOT).as_posix(), p) for p in found]
     if args.distributed:
-        sources += [(u, u) for u in distributed_urls()]
+        urls = distributed_urls()
+        if not urls:
+            print(f"FAIL: no catalog model in {CATALOG}")
+            return 1
+        sources += [(u, u) for u in urls]
 
-    failed = 0
     for label, src in sources:
         try:
             if isinstance(src, Path):
