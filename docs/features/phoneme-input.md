@@ -87,6 +87,8 @@ framed in the layout the model was trained on (#1015, #1088).
 | `openjtalk` | `^ o i $` | `^ o i $` (a BOS or EOS you write is not added again) |
 | `openjtalk` | `k a ?` / `o ?!` | `^ k a ?` / `^ o ?!` (a line that ends with `$`, `?`, `?!`, `?.` or `?~` keeps it as the EOS) |
 | `multilingual` / `bilingual` | `t pau ɛ` | `^ _ t _ _ ɛ _ $` (BOS, PAD, each ID followed by PAD except a PAD, `$`) |
+| `multilingual` / `bilingual` | `^ o i $` | `^ _ o _ i _ $` (a `^` the line starts with and a `$` it ends with are not added again; a final `?` is a phoneme and stays: `o ?` gives `^ _ o _ ? _ $`) |
+| any | a line with no token of the model (`Q`) | the frame alone: `^ $` (`openjtalk`) / `^ _ $` (multilingual), synthesized like `[[ Q ]]` |
 
 Write only the phonemes; the CLI adds the BOS, EOS and PAD. Before #1015 the
 C# CLI passed the token IDs with no BOS, EOS or PAD, and the C++ CLI added no

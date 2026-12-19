@@ -1180,13 +1180,16 @@ internal static partial class Program
                             // One line is one utterance: the tokens (PUA resolution for
                             // "a:", "N_m", ...) framed in the model's layout, BOS/EOS and
                             // for multilingual the PAD, like [[ line ]] (Issue #1015).
+                            // A line with no known token is the frame alone and is
+                            // synthesized, as PiperVoice synthesizes [[ line ]].
                             long[] phonemeIdsLong = InlinePhonemeAssembler.EncodeRawLine(
                                 line.Trim(), config.PhonemeIdMap, UsesTrainingLayout(config));
 
                             if (phonemeIdsLong.Length == 0)
                             {
+                                // Only a map without "^", "$" and the line's tokens.
                                 LogDebug(debug, quiet,
-                                    $"Line {utteranceIndex + 1}: no valid phoneme IDs; skipping.");
+                                    $"Line {utteranceIndex + 1}: no phoneme IDs; skipping.");
                                 utteranceIndex++;
                                 continue;
                             }
