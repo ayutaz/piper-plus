@@ -337,7 +337,7 @@ Returns `Promise<AudioResult>`.
 
 ### `tts.synthesizeStreaming(text, options?)`
 
-Streaming synthesis that splits text into sentences and delivers audio chunks via a callback.
+Streaming synthesis that splits text into sentences and delivers audio chunks via a callback. Each sentence is read with the A1/A2/A3 prosody the G2P gives it, as in `synthesize()`.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
