@@ -19,7 +19,7 @@ with ONNX Runtime inference via [yalue/onnxruntime_go](https://github.com/yalue/
 - **SSML basic profile** — `<speak>`, `<break>`, `<prosody rate>` via `piperplus/ssml` (W3C SSML subset, shared canonical with the Rust `piper-plus-g2p::ssml` mirror)
 - **Voice cloning** — `--reference-audio` + `--speaker-encoder-model` can supply a model-compatible `speaker_embedding`. The embedding dimension is read from the ONNX model; public zs-v1 uses CAM++ 192-dim embeddings, while legacy models may use ECAPA-TDNN 256-dim embeddings. CI run `38189966578` reports six-runtime inference from shared Python phoneme IDs; native G2P and listening quality were excluded, and quality approval remains false. The published reference-conditioned Python example was separately verified with PyPI `piper-plus==2.0.0`.
 - Short-text strategies A/B/C (silence padding, dynamic scales, SSML `<break>` auto-injection)
-- Warmup + `.opt.onnx` session cache for faster cold start (shared `docs/spec/ort-session-contract.toml`)
+- No ORT warmup and no `.opt.onnx` optimized-model cache: every load optimizes the model again (`docs/spec/ort-session-contract.toml` lists the runtimes that implement them)
 - ZH-EN code-switching loanword dispatch (byte-for-byte in sync with the canonical Python `zh_en_loanword.json` and the 9 other runtime mirrors)
 - Model management with automatic download and caching
 - Direct phoneme ID input via JSONL
