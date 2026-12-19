@@ -1,5 +1,5 @@
 /**
- * The bundled CMU Pronouncing Dictionary (cmudict 0.7b), loaded on demand.
+ * The bundled CMU Pronouncing Dictionary (cmudict 0.7a), loaded on demand.
  *
  * `data/cmudict_data.json` (~3.7 MB, ~123k words) is a byte copy of the
  * canonical `src/rust/piper-plus-g2p/data/cmudict_data.json` that the Rust,

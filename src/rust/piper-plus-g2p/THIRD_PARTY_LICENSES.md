@@ -69,15 +69,15 @@ binary via `include_str!` / `include_bytes!`. This is required for iOS
 
 | Asset | License | Source | Purpose |
 |-------|---------|--------|---------|
-| `data/cmudict_data.json` | BSD-style (CMU) | [CMU Pronouncing Dictionary v0.7b](http://www.speech.cs.cmu.edu/cgi-bin/cmudict) | English word → ARPABET phoneme lookup |
+| `data/cmudict_data.json` | BSD-style (CMU) | [CMU Pronouncing Dictionary v0.7a](http://www.speech.cs.cmu.edu/cgi-bin/cmudict) | English word → ARPABET phoneme lookup |
 | `data/pinyin_single.json` | MIT | [pypinyin](https://github.com/mozillazg/python-pinyin) (derived from Unicode CLDR + Han database) | Chinese single-char → pinyin |
 | `data/pinyin_phrases.json` | MIT | [pypinyin](https://github.com/mozillazg/python-pinyin) | Chinese phrase → pinyin |
 
 ### CMU Pronouncing Dictionary License
 
-> The Carnegie Mellon University Pronouncing Dictionary [cmudict.0.7b]
+> The Carnegie Mellon Pronouncing Dictionary [cmudict.0.7a]
 > [...]
-> Copyright (C) 1993-2015 Carnegie Mellon University. All rights reserved.
+> Copyright (C) 1993-2008 Carnegie Mellon University. All rights reserved.
 >
 > Redistribution and use in source and binary forms, with or without
 > modification, are permitted provided that the following conditions
@@ -85,25 +85,19 @@ binary via `include_str!` / `include_bytes!`. This is required for iOS
 >
 > 1. Redistributions of source code must retain the above copyright
 >    notice, this list of conditions and the following disclaimer.
+>    The contents of this file are deemed to be source code.
 > 2. Redistributions in binary form must reproduce the above copyright
 >    notice, this list of conditions and the following disclaimer in
 >    the documentation and/or other materials provided with the
 >    distribution.
-> 3. The name "Carnegie Mellon University" must not be used to endorse
->    or promote products derived from this software without prior
->    written permission. For permission, please contact
->    <sphinx@cs.cmu.edu>.
-> 4. Products derived from this software may not be called "Carnegie
->    Mellon Pronouncing Dictionary" nor may "Carnegie Mellon" appear
->    in their names without prior written permission of Carnegie
->    Mellon University.
-> 5. Redistributions of any form whatsoever must retain the following
->    acknowledgment: "This product includes data from the Carnegie
->    Mellon Pronouncing Dictionary, which is freely available at
->    <http://www.speech.cs.cmu.edu/cgi-bin/cmudict>."
 >
 > THIS SOFTWARE IS PROVIDED BY CARNEGIE MELLON UNIVERSITY "AS IS" AND
 > ANY EXPRESSED OR IMPLIED WARRANTIES ARE DISCLAIMED.
+
+The JSON file is the NLTK `cmudict` corpus (cmudict.0.7a) as read by g2p-en.
+It also carries the attribution that later CMU releases ask for:
+"This product includes data from the Carnegie Mellon Pronouncing Dictionary,
+which is freely available at <http://www.speech.cs.cmu.edu/cgi-bin/cmudict>."
 
 ### pypinyin License (MIT)
 
