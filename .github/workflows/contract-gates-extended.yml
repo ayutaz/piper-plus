@@ -107,6 +107,9 @@ on:
       - 'src/csharp/PiperPlus.Core.Tests/PtDialectParityTests.cs'
       - 'src/wasm/g2p/test/test-pt-dialect-parity.js'
       - 'src/cpp/tests/test_pt_dialect_parity.cpp'
+      - 'src/python/g2p/tests/test_pt_dialect_parity.py'
+      - 'android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PtDialectParityTest.kt'
+      - 'tests/PiperPlusG2PTests/PtDialectParityTests.swift'
       # speaker-encoder: golden generator and per-runtime golden / e2e tests
       # (the rows of docs/reference/speaker-encoder-contract.md)
       - 'test/generate_speaker_encoder_golden.py'
@@ -191,6 +194,9 @@ on:
       - 'src/csharp/PiperPlus.Core.Tests/PtDialectParityTests.cs'
       - 'src/wasm/g2p/test/test-pt-dialect-parity.js'
       - 'src/cpp/tests/test_pt_dialect_parity.cpp'
+      - 'src/python/g2p/tests/test_pt_dialect_parity.py'
+      - 'android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PtDialectParityTest.kt'
+      - 'tests/PiperPlusG2PTests/PtDialectParityTests.swift'
       - 'test/generate_speaker_encoder_golden.py'
       - 'src/python/tests/test_speaker_encoder_golden.py'
       - 'test/test_speaker_encoder_e2e.py'

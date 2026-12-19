@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 41
-unique_paths = 315
+unique_paths = 318
 
 # Forward index: spec → paths
 
@@ -416,6 +416,7 @@ paths = [
 
 [spec."pt-dialect-contract.toml"]
 paths = [
+    "android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PtDialectParityTest.kt",
     "scripts/check_loanword_consistency.py",
     "scripts/check_pt_dialect_contract.py",
     "src/cpp/portuguese_phonemize.cpp",
@@ -427,6 +428,7 @@ paths = [
     "src/go/phonemize/pt_dialect_parity_test.go",
     "src/python/g2p/piper_plus_g2p/portuguese.py",
     "src/python/g2p/piper_plus_g2p/registry.py",
+    "src/python/g2p/tests/test_pt_dialect_parity.py",
     "src/python_run/piper_plus/phonemize/portuguese.py",
     "src/python_run/tests/test_pt_dialect_parity.py",
     "src/rust/piper-core/src/phonemize/portuguese.rs",
@@ -435,6 +437,7 @@ paths = [
     "src/rust/piper-plus-g2p/tests/pt_dialect_parity.rs",
     "src/wasm/g2p/src/pt/index.js",
     "src/wasm/g2p/test/test-pt-dialect-parity.js",
+    "tests/PiperPlusG2PTests/PtDialectParityTests.swift",
 ]
 
 [spec."pua-contract.toml"]
@@ -718,6 +721,11 @@ specs = [
 [path."android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/InputSanitizeInstrumentedTest.kt"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PtDialectParityTest.kt"]
+specs = [
+    "pt-dialect-contract.toml",
 ]
 
 [path."android/piper-plus-g2p/src/main/assets/zh_en_loanword.json"]
@@ -1476,6 +1484,11 @@ specs = [
     "mutation-testing.toml",
 ]
 
+[path."src/python/g2p/tests/test_pt_dialect_parity.py"]
+specs = [
+    "pt-dialect-contract.toml",
+]
+
 [path."src/python/g2p/tests/test_segment_text.py"]
 specs = [
     "mutation-testing.toml",
@@ -2128,6 +2141,11 @@ specs = [
 [path."tests/PiperPlusG2PTests/InputSanitizeContractTests.swift"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."tests/PiperPlusG2PTests/PtDialectParityTests.swift"]
+specs = [
+    "pt-dialect-contract.toml",
 ]
 
 [path."tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl"]

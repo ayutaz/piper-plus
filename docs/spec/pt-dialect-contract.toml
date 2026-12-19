@@ -101,13 +101,15 @@ cpp_header = "src/cpp/portuguese_phonemize.hpp"
 cpp_source = "src/cpp/portuguese_phonemize.cpp"
 
 [parity_tests]
-# One test per implementation reads tests/fixtures/g2p/pt_dialect_parity.json
-# and compares its BR and EU tokens with the fixture (the fixture's tʃ / dʒ
-# mapped to that runtime's PUA codepoint). The Python test also checks the
-# fixture against this contract and runs the canonical G2P. The C++ test
-# covers the Android and Swift G2P wrappers, which call libpiper_plus.
-# `scripts/check_pt_dialect_contract.py` fails when a key is missing or a
-# file does not open the fixture.
+# One test per runtime reads tests/fixtures/g2p/pt_dialect_parity.json and
+# compares its BR and EU tokens with the fixture (the fixture's tʃ / dʒ
+# mapped to that runtime's PUA codepoint). The Python runtime test also
+# checks the fixture against this contract; both Python tests read each
+# [language_codes] code. Kotlin calls libpiper_plus (C++) through JNI and
+# Swift the piper-plus-g2p C FFI (Rust), so their tests also cover those
+# wrappers. `scripts/check_pt_dialect_contract.py` fails when a key is
+# missing or a file does not open the fixture.
+python_g2p = "src/python/g2p/tests/test_pt_dialect_parity.py"
 python = "src/python_run/tests/test_pt_dialect_parity.py"
 rust_core = "src/rust/piper-core/tests/test_pt_dialect_parity.rs"
 rust_g2p = "src/rust/piper-plus-g2p/tests/pt_dialect_parity.rs"
@@ -115,6 +117,8 @@ go = "src/go/phonemize/pt_dialect_parity_test.go"
 csharp = "src/csharp/PiperPlus.Core.Tests/PtDialectParityTests.cs"
 wasm_js = "src/wasm/g2p/test/test-pt-dialect-parity.js"
 cpp = "src/cpp/tests/test_pt_dialect_parity.cpp"
+kotlin = "android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PtDialectParityTest.kt"
+swift = "tests/PiperPlusG2PTests/PtDialectParityTests.swift"
 
 [backward_compat]
 # Bare `pt` continues to resolve to the BR dialect — no behaviour change

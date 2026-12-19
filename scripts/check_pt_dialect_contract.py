@@ -20,7 +20,7 @@ Checks:
 4. [implementation.phoneme_inventory].new_phonemes lists the EU-only IPA
     characters (ɨ, ɫ) and the PUA contract path resolves.
 5. The exact 9 runtime mirror keys are present and every referenced file exists.
-6. [parity_tests] names one test per runtime implementation (7 keys), and
+6. [parity_tests] names one test per runtime (10 keys), and
     each of those files exists and opens the parity fixture
     (`pt_dialect_parity.json`), so every port is held to the same tokens.
 """
@@ -67,11 +67,22 @@ EXPECTED_RUNTIME_KEYS = frozenset(
 
 PARITY_FIXTURE = REPO_ROOT / "tests/fixtures/g2p/pt_dialect_parity.json"
 
-# One fixture-driven test per implementation of the BR / EU rules. The C++
-# test also covers the Android and Swift G2P wrappers (they call
-# libpiper_plus), so they have no row of their own.
+# One fixture-driven test per runtime that reads Portuguese: the two Python
+# packages, the six ports of the BR / EU rules, and the Kotlin (JNI over
+# libpiper_plus) and Swift (C FFI over piper-plus-g2p) wrappers.
 EXPECTED_PARITY_TEST_KEYS = frozenset(
-    {"python", "rust_core", "rust_g2p", "go", "csharp", "wasm_js", "cpp"}
+    {
+        "python_g2p",
+        "python",
+        "rust_core",
+        "rust_g2p",
+        "go",
+        "csharp",
+        "wasm_js",
+        "cpp",
+        "kotlin",
+        "swift",
+    }
 )
 
 

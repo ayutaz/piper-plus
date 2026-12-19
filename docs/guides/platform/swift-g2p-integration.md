@@ -48,6 +48,7 @@ iOS / Swift プロジェクトから piper-plus の **G2P (Grapheme-to-Phoneme) 
 | スペイン語 | `es` | 規則ベース | なし | <0.1 MB |
 | フランス語 | `fr` | 規則ベース | なし | <0.1 MB |
 | ポルトガル語 | `pt` | 規則ベース | なし | <0.1 MB |
+| ポルトガル語 (欧州) | `pt-PT` (`.europeanPortuguese`) | 規則ベース (BR の規則 + EU の後処理) | なし | `pt` と共有 |
 | スウェーデン語 | `sv` | 規則ベース | なし | <0.1 MB |
 
 > ※ **「バイナリ寄与」は埋込辞書ファイルの非圧縮サイズ。** xcframework に最終的に追加されるサイズは debuginfo / 圧縮で前後します。現行の確認範囲は次の通り:
@@ -132,9 +133,9 @@ print(ja.tokens, en.tokens, zh.tokens)
 ### 全言語デフォルトで初期化
 
 ```swift
-let phonemizer = try Phonemizer()  // languages: Language.allCases (全 8 言語)
+let phonemizer = try Phonemizer()  // languages: Language.allCases (全 8 言語、ポルトガル語は BR と EU の 2 方言)
 print(phonemizer.availableLanguages)
-// → [.japanese, .english, .chinese, .korean, .spanish, .french, .portuguese, .swedish]
+// → [.japanese, .english, .chinese, .korean, .spanish, .french, .portuguese, .europeanPortuguese, .swedish]
 ```
 
 ### エラーハンドリング
