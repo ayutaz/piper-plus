@@ -40,6 +40,12 @@ REVIEWED_LICENSE_TEXT: dict[str, str] = {
         "table says 'GPL-compatible' and whose CNRI clause names the GNU "
         "General Public License; pandas itself is BSD-3-Clause"
     ),
+    "numpy": (
+        "the Linux and Windows wheels list the vendored GCC runtime "
+        "(numpy.libs/libgfortran) under GPL-3.0-with-GCC-exception in the "
+        "License field; the runtime library exception lets non-GPL programs "
+        "link it, and numpy itself is BSD-3-Clause"
+    ),
 }
 
 

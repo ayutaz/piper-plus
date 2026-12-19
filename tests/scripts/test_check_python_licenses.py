@@ -227,6 +227,21 @@ def test_reviewed_distribution_with_a_gpl_first_line_is_still_rejected():
     assert audit([_long_license(text, "pandas")], ["pandas"])["errors"]
 
 
+# The Linux numpy wheel lists the vendored libgfortran under the GCC runtime
+# library exception after numpy's own BSD text.
+NUMPY_LINUX = MIT_TEXT + (
+    "\nName: GCC runtime library\nFiles: numpy.libs/libgfortran*.so\n"
+    "License: GPL-3.0-with-GCC-exception\n"
+    "  under the terms of the GNU General Public License as published by\n"
+)
+
+
+def test_numpy_vendored_gcc_runtime_text_is_reviewed():
+    assert "numpy" in REVIEWED_LICENSE_TEXT
+    assert audit([_long_license(NUMPY_LINUX, "numpy")], ["numpy"])["errors"] == []
+    assert audit([_long_license(NUMPY_LINUX)], ["app"])["errors"]
+
+
 def test_unreviewed_distribution_with_the_same_text_is_rejected():
     assert audit([_long_license(PSF_HISTORY)], ["app"])["errors"]
 
