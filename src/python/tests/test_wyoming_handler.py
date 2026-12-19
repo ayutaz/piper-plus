@@ -8,6 +8,7 @@ dependencies are mocked.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -22,15 +23,8 @@ import pytest
 # so we inject stub modules into sys.modules first.
 # ---------------------------------------------------------------------------
 
-_wyoming_stubs: dict[str, MagicMock] = {}
-
-
-def _ensure_wyoming_stubs() -> None:
-    """Inject minimal wyoming stub modules into sys.modules if needed."""
-    if "wyoming" in sys.modules:
-        # Already available (either real or previously stubbed)
-        return
-
+def _wyoming_stub_modules() -> dict[str, MagicMock]:
+    """Minimal wyoming stub modules, by module name."""
     # Build a hierarchy of mock modules
     wyoming = MagicMock()
 
@@ -150,35 +144,56 @@ def _ensure_wyoming_stubs() -> None:
         "wyoming.event": event_mod,
         "wyoming.server": server_mod,
     }
-    _wyoming_stubs.update(modules)
-    sys.modules.update(modules)
+    return modules
 
 
-# Also stub piper_plus if not installed (only PiperPlus class is used)
 # v2.0 改名で piper_wyoming.__main__ が `from piper_plus.api import PiperPlus` を行うため、
-# subpackage `piper_plus.api` も sys.modules に登録して MagicMock stub で subpackage
-# import を満たす。 registration が無いと `ModuleNotFoundError: piper_plus is not a package`。
-def _ensure_piper_plus_stub() -> None:
-    if "piper_plus" in sys.modules:
-        return
+# subpackage `piper_plus.api` も stub する (only the PiperPlus class is used)。
+def _piper_plus_stub_modules() -> dict[str, MagicMock]:
     pp = MagicMock()
     api = MagicMock()
     pp.api = api
-    sys.modules["piper_plus"] = pp
-    sys.modules["piper_plus.api"] = api
+    return {"piper_plus": pp, "piper_plus.api": api}
 
 
-# Install stubs before any piper_wyoming import
-_ensure_wyoming_stubs()
-_ensure_piper_plus_stub()
+def _import_piper_wyoming(stubs: dict[str, object]):
+    """Import ``piper_wyoming`` against *stubs* and keep the modules private.
+
+    ``piper_wyoming`` binds the ``wyoming`` / ``piper_plus`` names at import.
+    ``src/python/tests/test_wyoming_handler.py`` and
+    ``docker/wyoming/test_integration.py`` stub them differently, so whichever
+    file imported ``piper_wyoming`` first used to hand its stubs to the other
+    when both ran in one process (``Info`` without ``event``, events without
+    ``data``). Each file now imports its own copy of ``piper_wyoming`` with
+    its own stubs and puts ``sys.modules`` back afterwards, so neither the
+    stubs nor that copy reach other test modules. Tests use the returned
+    modules instead of importing ``piper_wyoming`` again.
+    """
+    prefixes = ("wyoming", "piper_plus", "piper_wyoming")
+
+    def _ours(name: str) -> bool:
+        return any(name == p or name.startswith(p + ".") for p in prefixes)
+
+    saved = {name: mod for name, mod in sys.modules.items() if _ours(name)}
+    for name in saved:
+        del sys.modules[name]
+    sys.modules.update(stubs)
+    try:
+        main = importlib.import_module("piper_wyoming.__main__")
+        handler = importlib.import_module("piper_wyoming.handler")
+    finally:
+        for name in [name for name in sys.modules if _ours(name)]:
+            del sys.modules[name]
+        sys.modules.update(saved)
+    return main, handler
 
 
-# Now safe to import piper_wyoming
-from piper_wyoming.__main__ import PiperPlusEventHandler  # noqa: E402
-from piper_wyoming.handler import (  # noqa: E402
-    build_info,
-    resolve_language,
+_WYOMING_MAIN, _WYOMING_HANDLER = _import_piper_wyoming(
+    {**_wyoming_stub_modules(), **_piper_plus_stub_modules()}
 )
+PiperPlusEventHandler = _WYOMING_MAIN.PiperPlusEventHandler
+build_info = _WYOMING_HANDLER.build_info
+resolve_language = _WYOMING_HANDLER.resolve_language
 
 
 # ---------------------------------------------------------------------------
@@ -295,7 +310,7 @@ class TestWyomingHandler:
         )
 
         # Patch Synthesize.is_type and from_event on the handler's module
-        from piper_wyoming import __main__ as wyoming_main
+        wyoming_main = _WYOMING_MAIN
 
         orig_synthesize_cls = wyoming_main.Synthesize
 
@@ -344,7 +359,7 @@ class TestWyomingHandler:
             payload=b"",
         )
 
-        from piper_wyoming import __main__ as wyoming_main
+        wyoming_main = _WYOMING_MAIN
 
         orig_synthesize_cls = wyoming_main.Synthesize
 
@@ -427,7 +442,7 @@ class TestBuildInfo:
         rhasspy/wyoming-piper の慣習に準拠。HA UI で voice 一覧に同一値が
         並ぶ冗長表示を避ける目的もある。
         """
-        from piper_wyoming import __version__
+        __version__ = _WYOMING_HANDLER.__version__
 
         info = build_info()
         program = info.tts[0]
