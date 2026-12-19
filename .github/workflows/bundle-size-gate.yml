@@ -73,6 +73,8 @@ jobs:
           name: ort-android-aar-${{ env.ONNXRUNTIME_VERSION }}
           path: onnxruntime-android.aar
           if-no-files-found: error
+          # Read by a later job of the same run: keep the [handoff] minimum (#1223).
+          retention-days: 7
 
   # Issue #494: the piper-plus-g2p AAR's JNI wrapper (libpiper_plus_g2p_jni.so)
   # has libpiper_plus.so as an IMPORTED dependency under
