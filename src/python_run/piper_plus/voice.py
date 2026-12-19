@@ -330,6 +330,27 @@ def _load_session_inline(
     # Dynamic block sizing: reduce latency variance (keep in sync with ort_utils)
     sess_options.add_session_config_entry("session.dynamic_block_base", "4")
 
+    return _create_session_with_cache(
+        model_path,
+        sess_options,
+        providers,
+        device_label="cuda0" if use_cuda else "cpu",
+    )
+
+
+def _create_session_with_cache(
+    model_path: str | Path,
+    sess_options: onnxruntime.SessionOptions,
+    providers: Sequence[str | tuple[str, dict[str, Any]]],
+    *,
+    device_label: str,
+) -> onnxruntime.InferenceSession:
+    """Create the session through the ``.{device_label}.opt.onnx`` cache.
+
+    Shared by :func:`_load_session_inline` and ``piper_plus.api.engine``
+    (issue #1078), so both honour ``PIPER_PLUS_DISABLE_CACHE`` and the
+    ``[cache]`` rules of ``docs/spec/ort-session-contract.toml``.
+    """
     # === Model cache logic: Keep in sync with piper_train.ort_utils.create_session_with_cache() ===
     _disable_cache = os.environ.get("PIPER_PLUS_DISABLE_CACHE", "").lower() in (
         "1",
@@ -342,7 +363,6 @@ def _load_session_inline(
     # py/path-injection sanitiser barrier so downstream cache_path operations
     # are not flagged. Keep in sync with piper_train.ort_utils._build_cache_paths.
     model_p = Path(model_path).resolve(strict=True)
-    device_label = "cuda0" if use_cuda else "cpu"
     cache_path = model_p.with_suffix(f".{device_label}.opt.onnx")
     sentinel_path = Path(str(cache_path) + ".ok")
     use_cached = not _disable_cache and cache_path.exists() and sentinel_path.exists()
@@ -391,7 +411,7 @@ def _load_session_inline(
     session = onnxruntime.InferenceSession(
         effective_model_path,
         sess_options=sess_options,
-        providers=providers,
+        providers=list(providers),
     )
 
     # Publish the cache: rename the temp onto cache_path, then write the
@@ -633,6 +653,23 @@ def _phonemes_to_ids_and_rows(
     if rows is None:
         return ids, None
     return ids, [[0, 0, 0] if row is None else list(row) for row in id_rows]
+
+
+def _short_text_noise_scales(
+    n_ids: int, noise_scale: float, noise_w: float
+) -> tuple[float, float]:
+    """Strategy B: lower ``noise_scale`` / ``noise_w`` for ``n_ids`` < MIN_PHONEME_IDS.
+
+    ``n_ids`` is the length before Strategy A padding. ``length_scale`` is
+    never changed (``docs/spec/short-text-contract.toml`` ``[scales]``).
+    """
+    if n_ids >= MIN_PHONEME_IDS:
+        return noise_scale, noise_w
+    ratio = max(0.0, min(n_ids / MIN_PHONEME_IDS, 1.0))
+    return (
+        noise_scale * max(NOISE_SCALE_MIN_RATIO, ratio),
+        noise_w * max(NOISE_W_MIN_RATIO, ratio),
+    )
 
 
 def _pad_phoneme_ids(
@@ -1547,11 +1584,9 @@ class PiperVoice:
             noise_w = self.config.noise_w
 
         # Strategy B: reduce noise for short sequences (check before padding)
-        original_len = len(phoneme_ids)
-        if original_len < MIN_PHONEME_IDS:
-            ratio = max(0.0, min(original_len / MIN_PHONEME_IDS, 1.0))
-            noise_scale *= max(NOISE_SCALE_MIN_RATIO, ratio)
-            noise_w *= max(NOISE_W_MIN_RATIO, ratio)
+        noise_scale, noise_w = _short_text_noise_scales(
+            len(phoneme_ids), noise_scale, noise_w
+        )
 
         # Strategy A: pad short sequences with silence tokens
         pad_id = 0
