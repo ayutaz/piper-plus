@@ -22,7 +22,14 @@ This gate asserts, per implementation:
   2. the temp is published with an atomic rename;
   3. the sentinel is written AFTER the rename, never before -- writing it first
      would advertise a cache that is not there yet;
-  4. the unique part of the temp name comes from a process-local COUNTER.
+  4. the unique part of the temp name comes from a process-local COUNTER;
+  5. no code deletes the shared cache path (`.opt.onnx`) or its sentinel.
+
+Check 5 exists because deleting ".opt.onnx without .ok" raced a peer that
+had just renamed its temp and was about to write `.ok`: the peer then wrote
+`.ok` for a file that was gone, and C#, which took `.ok` alone for "already
+published", never rebuilt the cache. A half cache is harmless (readers need
+both files) and the next publish replaces it, so nothing deletes it.
 
 Check 4 exists because the two obvious alternatives were measured to fail: a
 nanosecond clock returned the same value for two consecutive calls (Rust), and
@@ -60,6 +67,7 @@ CONTRACT_REL = "docs/spec/ort-session-contract.toml"
 #   rename        -- the atomic publish call, with both operands
 #   counter       -- the process-local monotonic source
 #   forbidden     -- handing ORT the shared cache path (the original defect)
+#   forbidden_delete -- deleting the shared cache path or its sentinel
 IMPLS: dict[str, dict[str, object]] = {
     "python-train": {
         "file": "src/python/piper_train/ort_utils.py",
@@ -69,11 +77,19 @@ IMPLS: dict[str, dict[str, object]] = {
         "forbidden": [
             "opts.optimized_model_filepath = str(cache_path)",
         ],
+        "forbidden_delete": [
+            "cache_path.unlink(",
+            "sentinel_path.unlink(",
+        ],
         "test_file": "src/python/tests/test_ort_utils.py",
         "tests": [
             "def test_ort_is_pointed_at_a_temp_not_the_cache_path(",
             "def test_two_writers_get_distinct_temp_paths(",
             "def test_sentinel_is_not_written_when_the_rename_fails(",
+            "def test_sentinel_only_state_publishes_cache_and_sentinel(",
+            "def test_cache_without_sentinel_is_not_deleted_and_is_replaced(",
+            "def test_publish_skips_when_a_peer_already_published(",
+            "def test_load_failure_does_not_delete_the_published_cache(",
         ],
     },
     "python-runtime": {
@@ -84,11 +100,18 @@ IMPLS: dict[str, dict[str, object]] = {
         "forbidden": [
             "sess_options.optimized_model_filepath = str(cache_path)",
         ],
+        "forbidden_delete": [
+            "cache_path.unlink(",
+            "sentinel_path.unlink(",
+        ],
         "test_file": "src/python_run/tests/test_runtime.py",
         "tests": [
             "def test_runtime_cache_points_ort_at_a_temp_then_publishes(",
             "def test_runtime_cache_temp_paths_differ_between_writers(",
             "def test_runtime_cache_lost_rename_race_does_not_fail_the_load(",
+            "def test_runtime_cache_sentinel_only_state_publishes_both(",
+            "def test_runtime_cache_without_sentinel_is_not_deleted_and_is_replaced(",
+            "def test_runtime_cache_publish_skips_when_a_peer_already_published(",
         ],
     },
     "csharp": {
@@ -99,12 +122,19 @@ IMPLS: dict[str, dict[str, object]] = {
         "forbidden": [
             "options.OptimizedModelFilePath = optimizedPath;",
         ],
+        "forbidden_delete": [
+            "File.Delete(optimizedPath)",
+            "File.Delete(sentinelPath)",
+        ],
         "test_file": "src/csharp/PiperPlus.Core.Tests/CacheStorageTests.cs",
         "tests": [
             "public void TempCachePath_IsNotTheSharedCachePath(",
             "public void TempCachePath_DiffersBetweenWriters(",
             "public void Create_ConcurrentWritersOnOneModel_AllLoadAndPublishOneCache(",
             "public void Create_RenameFails_WritesNoSentinelAndStillLoads(",
+            "public void Create_OnlySentinelLeftBehind_PublishesCacheAndSentinel(",
+            "public void Create_CacheWithoutSentinel_IsNotDeletedWhenTheLoadFails(",
+            "public void Create_CacheWithoutSentinel_IsReplacedByThePublish(",
         ],
     },
     "rust": {
@@ -115,11 +145,21 @@ IMPLS: dict[str, dict[str, object]] = {
         "forbidden": [
             "Some(&optimized_path),\n        )?;",
         ],
+        "forbidden_delete": [
+            "remove_file(&optimized_path)",
+            "remove_file(&sentinel_path)",
+        ],
         "test_file": "src/rust/piper-core/src/engine.rs",
         "tests": [
             "fn temp_cache_path_is_not_the_shared_cache_path(",
             "fn temp_cache_paths_differ_between_writers(",
             "fn temp_cache_path_carries_the_process_id(",
+            "fn load_does_not_delete_a_cache_without_sentinel(",
+            "fn load_does_not_delete_an_unloadable_published_cache(",
+            "fn publish_after_sentinel_only_writes_cache_and_sentinel(",
+            "fn publish_replaces_a_cache_without_sentinel(",
+            "fn publish_skips_when_cache_and_sentinel_exist(",
+            "fn publish_replaces_a_published_cache_after_load_failure(",
         ],
     },
 }
@@ -129,6 +169,9 @@ CONTRACT_REQUIREMENTS = [
     'unique_source = "process_local_monotonic_counter"',
     'on_rename_failure = "discard_temp_and_continue"',
     "rename_is_atomic_within_directory = true",
+    'partial_cache_policy = "leave_in_place_and_replace_on_publish"',
+    'skip_publish_when = "cache_and_sentinel_both_exist"',
+    'on_load_failure = "keep_files_and_replace_on_publish"',
 ]
 
 # A timestamp-derived unique part is specifically banned: it was measured to
@@ -250,6 +293,18 @@ def check(root: Path) -> list[str]:
                     f"({str(forbidden)!r}); a concurrent writer collides on it"
                 )
 
+        for deletion in spec["forbidden_delete"]:  # type: ignore[union-attr]
+            # Not inside a longer name: `_temp_cache_path.unlink(` discards a
+            # writer's own temp, which is required, not forbidden.
+            pattern = r"(?<!\w)" + re.escape(_norm(str(deletion), rel))
+            if re.search(pattern, source):
+                failures.append(
+                    f"{impl} ({rel}): deletes the shared cache ({str(deletion)!r}); "
+                    "a peer that has just renamed its temp loses it and only "
+                    "the sentinel is left -- leave a half cache for the next "
+                    "publish to replace"
+                )
+
         rename = str(spec["rename"])
         if _norm(rename, rel) not in source:
             failures.append(
@@ -304,6 +359,11 @@ def check(root: Path) -> list[str]:
             f"gate covers only {len(IMPLS)} implementations; all 4 must be listed"
         )
     for impl, spec in sorted(IMPLS.items()):
+        if not spec.get("forbidden_delete"):
+            failures.append(
+                f"{impl}/forbidden_delete: empty, so a deletion of the shared "
+                "cache would go unnoticed"
+            )
         rename = str(spec["rename"])
         if not re.search(r"[(,]", rename):
             failures.append(

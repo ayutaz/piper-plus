@@ -227,3 +227,109 @@ def test_a_banned_source_named_in_prose_passes(repo: Path, prose: str) -> None:
     _prepend(repo, PY_RUNTIME, prose)
     result = _run(repo)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+# ---- nothing may delete the shared cache or its sentinel -------------------
+#
+# Deleting ".opt.onnx without .ok" raced a peer between its rename and its
+# sentinel write, which left only `.ok`; C# then took that for "already
+# published" and never rebuilt the cache.
+
+CONTRACT = "docs/spec/ort-session-contract.toml"
+
+
+@pytest.mark.parametrize(
+    ("rel", "anchor", "deletion", "impl"),
+    [
+        (PY_TRAIN, None, "cache_path.unlink(missing_ok=True)", "python-train"),
+        (PY_TRAIN, None, "sentinel_path.unlink()", "python-train"),
+        (PY_RUNTIME, None, "cache_path.unlink()", "python-runtime"),
+        (
+            CSHARP,
+            "public static class SessionFactory\n{\n",
+            "    private static void Purge(string optimizedPath) => File.Delete(optimizedPath);\n",
+            "csharp",
+        ),
+        (
+            RUST,
+            None,
+            "fn purge(optimized_path: &std::path::Path) { let _ = std::fs::remove_file(&optimized_path); }",
+            "rust",
+        ),
+    ],
+    ids=["python-train-cache", "python-train-sentinel", "python-runtime", "csharp", "rust"],
+)
+def test_deleting_the_shared_cache_fails(
+    repo: Path, rel: str, anchor: str | None, deletion: str, impl: str
+) -> None:
+    if anchor is None:
+        _prepend(repo, rel, deletion)
+    else:
+        _edit(repo, rel, anchor, anchor + deletion)
+    _fails(repo, impl, "deletes the shared cache")
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "# cache_path.unlink() raced a peer, so it was removed",
+        '"""cache_path.unlink() raced a peer, so it was removed."""',
+    ],
+    ids=["comment", "docstring"],
+)
+def test_a_deletion_named_only_in_prose_passes(repo: Path, prose: str) -> None:
+    _prepend(repo, PY_RUNTIME, prose)
+    result = _run(repo)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_discarding_a_writers_own_temp_is_not_a_deletion(repo: Path) -> None:
+    _prepend(repo, PY_TRAIN, "_temp_cache_path.unlink(missing_ok=True)")
+    result = _run(repo)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'partial_cache_policy = "leave_in_place_and_replace_on_publish"',
+        'skip_publish_when = "cache_and_sentinel_both_exist"',
+        'on_load_failure = "keep_files_and_replace_on_publish"',
+    ],
+)
+def test_a_contract_without_the_half_cache_rules_fails(repo: Path, line: str) -> None:
+    _edit(repo, CONTRACT, line, "# " + line)
+    _fails(repo, line.split(" = ")[0])
+
+
+@pytest.mark.parametrize(
+    ("rel", "old", "name"),
+    [
+        (
+            CSHARP_TEST,
+            "    [Fact]\n    public void Create_OnlySentinelLeftBehind_PublishesCacheAndSentinel(",
+            "Create_OnlySentinelLeftBehind_PublishesCacheAndSentinel",
+        ),
+        (
+            RUST,
+            "    #[test]\n    fn load_does_not_delete_a_cache_without_sentinel(",
+            "load_does_not_delete_a_cache_without_sentinel",
+        ),
+    ],
+    ids=["csharp", "rust"],
+)
+def test_a_half_cache_regression_test_without_its_attribute_fails(
+    repo: Path, rel: str, old: str, name: str
+) -> None:
+    _edit(repo, rel, old, old.split("\n", 1)[1])
+    _fails(repo, name)
+
+
+def test_deleting_a_python_half_cache_test_fails(repo: Path) -> None:
+    _edit(
+        repo,
+        PY_TRAIN_TEST,
+        "def test_cache_without_sentinel_is_not_deleted_and_is_replaced(",
+        "def cache_without_sentinel_is_not_deleted_and_is_replaced(",
+    )
+    _fails(repo, "test_cache_without_sentinel_is_not_deleted_and_is_replaced")

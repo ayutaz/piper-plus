@@ -55,10 +55,15 @@ device_label_cuda_format = "cuda{device_id}"  # "cuda0", "cuda1" (no dots)
 
 [cache.behavior]
 # Cache hit:  .opt.onnx + .ok both exist → load with ORT_DISABLE_ALL
-# Incomplete: .opt.onnx only (no .ok) → delete .opt.onnx, re-optimize
+# Partial:    only one of the two exists → treat as a miss. Delete NOTHING;
+#             the publish below replaces .opt.onnx and (re)writes .ok
+#             (see [cache.concurrency] partial_cache_policy)
 # Miss:       neither exists → optimize, save to a UNIQUE TEMP path, rename
 #             it onto .opt.onnx, then write .ok (see [cache.concurrency])
-# Load failure: cached model fails to load → delete both, re-optimize
+# Load failure: cached model fails to load → delete NOTHING, load the
+#             original model. Python train and Rust re-optimize and publish
+#             with replace (on_load_failure); C# loads the original without
+#             re-optimizing; the Python runtime has no fallback yet.
 # Write failure: PermissionError/OSError → warn, continue without cache
 
 [cache.concurrency]
@@ -104,6 +109,31 @@ rename_is_atomic_within_directory = true
 # replace). Discard the temp and carry on -- the session in hand was built
 # from the original model and is correct either way.
 on_rename_failure = "discard_temp_and_continue"
+# A cache that is only half there (.opt.onnx without .ok, or .ok without
+# .opt.onnx) is NEVER deleted. Readers use the cache only when both files
+# exist, so a half cache is never read, and the next publish replaces it: the
+# rename overwrites .opt.onnx and the sentinel is written again.
+#
+# Deleting it is what broke: writer B renamed its temp onto .opt.onnx; before
+# B wrote .ok, writer A saw ".opt.onnx without .ok", took it for an
+# interrupted write and deleted it; then B wrote .ok. Only .ok was left. C#
+# then saw the sentinel, decided "already published" and never published
+# again, so the cache stayed missing for good (`csharp-tests (macos-15)`,
+# CacheStorageTests.Create_ConcurrentWritersOnOneModel_AllLoadAndPublishOneCache:
+# `File.Exists(model.cpu.opt.onnx)` was false).
+partial_cache_policy = "leave_in_place_and_replace_on_publish"
+# "Already published, keep it" is decided only when BOTH .opt.onnx and .ok
+# exist; the temp is then discarded, because replacing a complete cache that a
+# reader may hold open is what denies that reader on Windows. Any other state
+# (.ok only, .opt.onnx only, neither) is published over.
+skip_publish_when = "cache_and_sentinel_both_exist"
+# A published cache that fails to load is NOT deleted either: the failure may
+# be a reader racing a writer that has just replaced it, and deleting would
+# throw that writer's fresh cache away. A runtime that re-optimizes after the
+# failure publishes WITH replace, even though both files exist, so a cache
+# that really is broken gets replaced; if the replace is denied the temp is
+# discarded as for any lost rename.
+on_load_failure = "keep_files_and_replace_on_publish"
 # A crash between "ORT wrote the temp" and "rename" leaves an orphaned .tmp.
 # It is never read (the name is unique per writer) and is harmless. Sweeping
 # other writers' temps is deliberately NOT done: a .tmp that looks stale may
