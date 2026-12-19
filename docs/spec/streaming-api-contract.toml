@@ -195,7 +195,9 @@ notes = """
 options.onChunk receives a Float32Array per chunk. Chunks come from
 TextChunker.split inside StreamingTTSPipeline.synthesizeAndPlay, not from
 the text-splitter contract's splitter. There is no `AudioResult.streaming`
-property and synthesize() has no `streaming` option.
+property and synthesize() has no `streaming` option. Each chunk is fed the
+prosody_features rows of its own phoneme ids, as synthesize() feeds them
+(inference-input-contract.toml [prosody_features]).
 """
 
 [[api_signatures.wasm_js.entry_points]]

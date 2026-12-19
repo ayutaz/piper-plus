@@ -52,6 +52,7 @@ export {
 
 import { checkPuaCompat, isSsml, parseSsml } from "@piper-plus/g2p";
 import { stripControlChars } from "./sanitize.js";
+import { prosodyFeedData } from "./jsonl-prosody.js";
 // Namespace import for `loadCmuDict`: @piper-plus/g2p releases up to 0.4.2
 // do not export it, and a named import of a missing export fails module
 // linking for the whole package. RustWasmAdapter checks it is a function.
@@ -566,16 +567,16 @@ export class PiperPlus {
     const onChunk = options.onChunk || (() => {});
 
     const pipeline = new StreamingTTSPipeline({
+      // The pipeline hands what phonemize returns to synthesize, so the
+      // G2P's A1/A2/A3 rows travel with the ids of their sentence.
       phonemize: async (chunk) => {
-        const { phonemeIds } = await this._textToPhonemeIds(chunk, language);
-        return phonemeIds;
+        const { phonemeIds, prosodyFeatures } = await this._textToPhonemeIds(chunk, language);
+        return { phonemeIds, prosodyFeatures };
       },
-      synthesize: async (ids) => {
-        // Streaming path skips prosody for simplicity — prosody extraction
-        // requires the full labels which are language-specific.
+      synthesize: async ({ phonemeIds, prosodyFeatures }) => {
         // The streaming pipeline expects a Float32Array, so unwrap .audio
         // from the { audio, durations } object returned by _infer().
-        const inferResult = await this._infer(ids, null, {
+        const inferResult = await this._infer(phonemeIds, prosodyFeatures, {
           noiseScale,
           lengthScale,
           noiseW,
@@ -914,6 +915,12 @@ export class PiperPlus {
    *   - scales       (float32) [3]
    *   - prosody_features (int64, optional) [1, seq_len, 3]
    *
+   * `prosody_features` is fed whenever the model declares the input, as the
+   * Python runtime does (docs/spec/inference-input-contract.toml
+   * [prosody_features]): the A1/A2/A3 row of each phoneme id, or zeros when
+   * `prosodyFeatures` is null. Rows that do not match the ids are refused
+   * (`wrong-shape-time-dim`).
+   *
    * Returns raw Float32Array of audio samples.
    * @private
    */
@@ -961,17 +968,14 @@ export class PiperPlus {
 
     Object.assign(feeds, createSpeakerFeeds(ort, this._speakerInputContract, speakerEmbedding));
 
-    // Attach prosody features when the model supports them
-    if (prosodyFeatures && this._config.prosody_id_map && this._hasProsodyFeatures) {
-      const flat = [];
-      for (const [a1, a2, a3] of prosodyFeatures) {
-        flat.push(BigInt(a1), BigInt(a2), BigInt(a3));
-      }
-      feeds.prosody_features = new ort.Tensor("int64", new BigInt64Array(flat), [
-        1,
-        phonemeIds.length,
-        3,
-      ]);
+    // A model that declares prosody_features always gets it: the G2P rows,
+    // or zeros without them (a missing input fails the run).
+    if (this._hasProsodyFeatures) {
+      feeds.prosody_features = new ort.Tensor(
+        "int64",
+        prosodyFeedData(prosodyFeatures, phonemeIds.length),
+        [1, phonemeIds.length, 3]
+      );
     }
 
     let results;
