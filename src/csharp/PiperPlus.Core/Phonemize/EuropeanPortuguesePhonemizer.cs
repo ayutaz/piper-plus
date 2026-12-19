@@ -73,7 +73,11 @@ public sealed class EuropeanPortuguesePhonemizer : IPhonemizer
     // -----------------------------------------------------------------
     private static char FirstChar(string s) => string.IsNullOrEmpty(s) ? '\0' : s[0];
 
-    private static bool StartsCons(string s) => EuConsonants.Contains(FirstChar(s));
+    // The PUA affricates count as consonants: without them a coda s / w before a
+    // non-final tʃ / dʒ (estilo, altitude) missed the s → ʃ and w → ɫ rules that
+    // the canonical Python G2P applies to the unmapped "tʃ" / "dʒ".
+    private static bool StartsCons(string s) =>
+        EuConsonants.Contains(FirstChar(s)) || s == PuaTch || s == PuaDzh;
 
     private static bool StartsVowel(string s) => EuVowels.Contains(FirstChar(s));
 

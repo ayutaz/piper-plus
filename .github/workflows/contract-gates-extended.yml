@@ -103,8 +103,17 @@ on:
       - 'Sources/PiperPlusG2P/**'
       # model-sha256-manifest: every voice catalog file must be pinned
       - 'test/model_resolution_vectors.json'
-      # pt-dialect: the parity test the contract names
+      # pt-dialect: the parity tests the contract names ([parity_tests])
       - 'src/python_run/tests/test_pt_dialect_parity.py'
+      - 'src/rust/piper-core/tests/test_pt_dialect_parity.rs'
+      - 'src/rust/piper-plus-g2p/tests/pt_dialect_parity.rs'
+      - 'src/go/phonemize/pt_dialect_parity_test.go'
+      - 'src/csharp/PiperPlus.Core.Tests/PtDialectParityTests.cs'
+      - 'src/wasm/g2p/test/test-pt-dialect-parity.js'
+      - 'src/cpp/tests/test_pt_dialect_parity.cpp'
+      - 'src/python/g2p/tests/test_pt_dialect_parity.py'
+      - 'android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PtDialectParityTest.kt'
+      - 'tests/PiperPlusG2PTests/PtDialectParityTests.swift'
       # speaker-encoder: golden generator and per-runtime golden / e2e tests
       # (the rows of docs/reference/speaker-encoder-contract.md)
       - 'test/generate_speaker_encoder_golden.py'
@@ -186,6 +195,15 @@ on:
       # model-sha256-manifest: every voice catalog file must be pinned
       - 'test/model_resolution_vectors.json'
       - 'src/python_run/tests/test_pt_dialect_parity.py'
+      - 'src/rust/piper-core/tests/test_pt_dialect_parity.rs'
+      - 'src/rust/piper-plus-g2p/tests/pt_dialect_parity.rs'
+      - 'src/go/phonemize/pt_dialect_parity_test.go'
+      - 'src/csharp/PiperPlus.Core.Tests/PtDialectParityTests.cs'
+      - 'src/wasm/g2p/test/test-pt-dialect-parity.js'
+      - 'src/cpp/tests/test_pt_dialect_parity.cpp'
+      - 'src/python/g2p/tests/test_pt_dialect_parity.py'
+      - 'android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PtDialectParityTest.kt'
+      - 'tests/PiperPlusG2PTests/PtDialectParityTests.swift'
       - 'test/generate_speaker_encoder_golden.py'
       - 'src/python/tests/test_speaker_encoder_golden.py'
       - 'test/test_speaker_encoder_e2e.py'

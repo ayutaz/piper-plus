@@ -47,7 +47,7 @@ references = [
 ]
 
 # 5 BR↔EU differences captured in this release. Each row is pinned by
-# at least one fixture-driven test in EVERY runtime.
+# the fixture-driven test of every runtime listed in [parity_tests].
 [[implementation.differences]]
 phenomenon = "t/d palatalisation before unstressed final /e/"
 br = "tʃi / dʒi (e.g. 'noite' /nojtʃi/)"
@@ -64,13 +64,13 @@ mechanism = "EU postprocessing maps unstressed final e → ɨ instead of BR's e 
 phenomenon = "Final -s / -z and pre-consonantal -s"
 br = "/s,z/ alveolar (e.g. 'mais' /majs/)"
 eu = "/ʃ,ʒ/ postalveolar (e.g. 'mais' /majʃ/)"
-mechanism = "EU postprocessing rewrites word-final s→ʃ. Voiced sandhi (pre-vowel /z/→/ʒ/ across word boundary) is captured for adjacent intra-utterance tokens."
+mechanism = "EU postprocessing rewrites word-final and pre-consonantal s→ʃ. Voiced sandhi (pre-vowel /z/→/ʒ/ across word boundary) is captured for adjacent intra-utterance tokens. The affricates tʃ / dʒ count as consonants, also in a runtime that holds them as one PUA codepoint (U+E054 / U+E055) when the EU pass runs ('estilo' /eʃtʃilu/)."
 
 [[implementation.differences]]
 phenomenon = "Coda /l/"
 br = "[w] vocalisation (e.g. 'Brasil' /bɾaziw/)"
 eu = "[ɫ] velarised lateral (e.g. 'Brasil' /bɾaziɫ/)"
-mechanism = "EU postprocessing rewrites coda l→ɫ instead of BR's l→w"
+mechanism = "EU postprocessing rewrites coda l→ɫ instead of BR's l→w. A w before the affricate tʃ / dʒ is coda, also where it is one PUA codepoint ('altitude' /aɫtʃitudɨ/)."
 
 [[implementation.differences]]
 phenomenon = "Strong /r/ and word-final r"
@@ -89,7 +89,7 @@ pua_contract = "docs/spec/pua-contract.toml"
 # All 8 runtimes ship the BR + EU dialect split byte-for-byte.
 # Sync gate: `scripts/check_loanword_consistency.py` does NOT cover
 # this file (PT phonemes are word-level, not table-based); each
-# runtime's test suite is the contract enforcer.
+# runtime's parity test ([parity_tests]) is the contract enforcer.
 python_canonical = "src/python/g2p/piper_plus_g2p/portuguese.py"
 python_runtime_mirror = "src/python_run/piper_plus/phonemize/portuguese.py"
 rust_core = "src/rust/piper-core/src/phonemize/portuguese.rs"
@@ -99,6 +99,29 @@ csharp = "src/csharp/PiperPlus.Core/Phonemize/PortuguesePhonemizer.cs"
 wasm_js = "src/wasm/g2p/src/pt/index.js"
 cpp_header = "src/cpp/portuguese_phonemize.hpp"
 cpp_source = "src/cpp/portuguese_phonemize.cpp"
+
+[parity_tests]
+# One test per runtime reads tests/fixtures/g2p/pt_dialect_parity.json and
+# compares its BR and EU tokens with the fixture (the fixture's tʃ / dʒ
+# mapped to that runtime's PUA codepoint). The Python runtime test also
+# checks the fixture against this contract; both Python tests read each
+# [language_codes] code. Kotlin calls libpiper_plus (C++) through JNI and
+# Swift the piper-plus-g2p C FFI (Rust), so their tests also cover those
+# wrappers. The Kotlin test checks BR only: the libpiper_plus C API turns
+# the language code into the model's language id, and phonemizeText looks
+# the code up again from that id, so pt-PT (id 5, like pt) cannot be told
+# from pt there yet. `scripts/check_pt_dialect_contract.py` fails when a key
+# is missing or a file does not open the fixture.
+python_g2p = "src/python/g2p/tests/test_pt_dialect_parity.py"
+python = "src/python_run/tests/test_pt_dialect_parity.py"
+rust_core = "src/rust/piper-core/tests/test_pt_dialect_parity.rs"
+rust_g2p = "src/rust/piper-plus-g2p/tests/pt_dialect_parity.rs"
+go = "src/go/phonemize/pt_dialect_parity_test.go"
+csharp = "src/csharp/PiperPlus.Core.Tests/PtDialectParityTests.cs"
+wasm_js = "src/wasm/g2p/test/test-pt-dialect-parity.js"
+cpp = "src/cpp/tests/test_pt_dialect_parity.cpp"
+kotlin = "android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PtDialectParityTest.kt"
+swift = "tests/PiperPlusG2PTests/PtDialectParityTests.swift"
 
 [backward_compat]
 # Bare `pt` continues to resolve to the BR dialect — no behaviour change

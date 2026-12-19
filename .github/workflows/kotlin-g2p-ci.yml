@@ -19,6 +19,8 @@ on:
       - 'tests/fixtures/g2p/known_divergences.json'
       # L1 and L3 InputSanitize tests (input-sanitize contract).
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
+      # Synced into androidTest assets for PtDialectParityTest.
+      - 'tests/fixtures/g2p/pt_dialect_parity.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_single.json'
@@ -48,6 +50,8 @@ on:
       - 'tests/fixtures/g2p/known_divergences.json'
       # L1 and L3 InputSanitize tests (input-sanitize contract).
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
+      # Synced into androidTest assets for PtDialectParityTest.
+      - 'tests/fixtures/g2p/pt_dialect_parity.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_single.json'

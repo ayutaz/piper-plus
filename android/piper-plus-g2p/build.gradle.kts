@@ -283,6 +283,8 @@ val syncG2pFixture = tasks.register<Copy>("syncG2pFixture") {
             "known_divergences.json",
             // InputSanitizeInstrumentedTest (input-sanitize contract).
             "input_sanitize_cases.json",
+            // PtDialectParityTest (pt-dialect contract).
+            "pt_dialect_parity.json",
         )
     }
     from(rootProject.layout.projectDirectory.file("../src/python/g2p/piper_plus_g2p/data/pua.json"))

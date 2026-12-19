@@ -20,6 +20,9 @@ Checks:
 4. [implementation.phoneme_inventory].new_phonemes lists the EU-only IPA
     characters (ɨ, ɫ) and the PUA contract path resolves.
 5. The exact 9 runtime mirror keys are present and every referenced file exists.
+6. [parity_tests] names one test per runtime (10 keys), and
+    each of those files exists and opens the parity fixture
+    (`pt_dialect_parity.json`), so every port is held to the same tokens.
 """
 
 from __future__ import annotations
@@ -64,6 +67,24 @@ EXPECTED_RUNTIME_KEYS = frozenset(
 
 PARITY_FIXTURE = REPO_ROOT / "tests/fixtures/g2p/pt_dialect_parity.json"
 
+# One fixture-driven test per runtime that reads Portuguese: the two Python
+# packages, the six ports of the BR / EU rules, and the Kotlin (JNI over
+# libpiper_plus) and Swift (C FFI over piper-plus-g2p) wrappers.
+EXPECTED_PARITY_TEST_KEYS = frozenset(
+    {
+        "python_g2p",
+        "python",
+        "rust_core",
+        "rust_g2p",
+        "go",
+        "csharp",
+        "wasm_js",
+        "cpp",
+        "kotlin",
+        "swift",
+    }
+)
+
 
 def check_runtime_keys(runtimes: dict) -> list[str]:
     actual = set(runtimes)
@@ -77,6 +98,31 @@ def check_runtime_keys(runtimes: dict) -> list[str]:
     return errors
 
 
+def check_parity_tests(parity_tests: dict) -> list[str]:
+    """Each runtime's parity test exists and opens the parity fixture."""
+    errors: list[str] = []
+    actual = set(parity_tests)
+    missing = EXPECTED_PARITY_TEST_KEYS - actual
+    extra = actual - EXPECTED_PARITY_TEST_KEYS
+    if missing:
+        errors.append(f"[parity_tests] missing runtime key(s): {sorted(missing)}")
+    if extra:
+        errors.append(f"[parity_tests] unexpected runtime key(s): {sorted(extra)}")
+    for key, rel_path in sorted(parity_tests.items()):
+        if not isinstance(rel_path, str):
+            errors.append(f"[parity_tests].{key} must be a path string")
+            continue
+        path = REPO_ROOT / rel_path
+        if not path.is_file():
+            errors.append(f"[parity_tests].{key} references missing file: {rel_path}")
+            continue
+        if PARITY_FIXTURE.name not in path.read_text(encoding="utf-8"):
+            errors.append(
+                f"[parity_tests].{key}: {rel_path} does not open {PARITY_FIXTURE.name}"
+            )
+    return errors
+
+
 def main() -> int:
     if not CONTRACT_PATH.exists():
         print(f"ERROR: contract missing: {CONTRACT_PATH}", file=sys.stderr)
@@ -85,7 +131,7 @@ def main() -> int:
     contract = tomllib.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
     errors: list[str] = []
 
-    for table in ("meta", "language_codes", "implementation", "runtimes"):
+    for table in ("meta", "language_codes", "implementation", "runtimes", "parity_tests"):
         if table not in contract:
             errors.append(f"missing required table [{table}]")
 
@@ -154,6 +200,8 @@ def main() -> int:
                 "and the corresponding fixture-driven runtime test)"
             )
 
+    errors.extend(check_parity_tests(contract.get("parity_tests", {})))
+
     # Cross-check that the parity fixture (consumed by per-runtime tests)
     # covers exactly the 5 contracted phenomena. Without this gate a
     # phenomenon could be added to the contract but the fixture would
@@ -191,7 +239,7 @@ def main() -> int:
     print(
         f"OK: pt-dialect-contract.toml — "
         f"{len(EXPECTED_PHENOMENA)} phenomena, {len(runtimes)} runtime mirror(s), "
-        f"parity fixture validated"
+        f"{len(contract.get('parity_tests', {}))} parity test(s), parity fixture validated"
     )
     return 0
 

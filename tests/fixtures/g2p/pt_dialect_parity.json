@@ -25,22 +25,26 @@
     },
     {
       "phenomenon": "Final -s / -z and pre-consonantal -s",
-      "spec_mechanism": "EU postprocessing rewrites word-final s -> ʃ",
+      "spec_mechanism": "EU postprocessing rewrites word-final and pre-consonantal s -> ʃ. The affricates tʃ / dʒ count as consonants, also where a runtime holds them as one PUA codepoint (estilo, festival)",
       "examples": [
         {"word": "mais", "br": ["m", "a", "i", "s"], "eu": ["m", "a", "i", "ʃ"]},
         {"word": "mas",  "br": ["m", "a", "s"], "eu": ["m", "a", "ʃ"]},
         {"word": "tres", "br": ["t", "ʁ", "e", "s"], "eu": ["t", "ʁ", "e", "ʃ"]},
-        {"word": "pais", "br": ["p", "a", "i", "s"], "eu": ["p", "a", "i", "ʃ"]}
+        {"word": "pais", "br": ["p", "a", "i", "s"], "eu": ["p", "a", "i", "ʃ"]},
+        {"word": "estilo",   "br": ["e", "s", "tʃ", "i", "l", "u"], "eu": ["e", "ʃ", "tʃ", "i", "l", "u"]},
+        {"word": "festival", "br": ["f", "e", "s", "tʃ", "i", "v", "a", "w"], "eu": ["f", "e", "ʃ", "tʃ", "i", "v", "a", "ɫ"]}
       ]
     },
     {
       "phenomenon": "Coda /l/",
-      "spec_mechanism": "EU postprocessing rewrites coda l -> ɫ (BR uses w vocalisation)",
+      "spec_mechanism": "EU postprocessing rewrites coda l -> ɫ (BR uses w vocalisation). A w before the affricate tʃ / dʒ is coda, also where a runtime holds the affricate as one PUA codepoint (altitude, soltinho)",
       "examples": [
         {"word": "Brasil", "br": ["b", "ʁ", "a", "z", "i", "w"], "eu": ["b", "ʁ", "a", "z", "i", "ɫ"]},
         {"word": "mil",    "br": ["m", "i", "w"], "eu": ["m", "i", "ɫ"]},
         {"word": "sol",    "br": ["s", "o", "w"], "eu": ["s", "o", "ɫ"]},
-        {"word": "mel",    "br": ["m", "e", "w"], "eu": ["m", "e", "ɫ"]}
+        {"word": "mel",    "br": ["m", "e", "w"], "eu": ["m", "e", "ɫ"]},
+        {"word": "altitude", "br": ["a", "w", "tʃ", "i", "t", "u", "dʒ", "i"], "eu": ["a", "ɫ", "tʃ", "i", "t", "u", "d", "ɨ"]},
+        {"word": "soltinho", "br": ["s", "o", "w", "tʃ", "i", "ɲ", "u"], "eu": ["s", "o", "ɫ", "tʃ", "i", "ɲ", "u"]}
       ]
     },
     {
