@@ -795,11 +795,11 @@ repos:
         pass_filenames: false
 
       # Wave 5-4 — Cargo.lock 内の duplicate crate (同名 / 異 version) の
-      # regression-only ゲート。 既存 22 entry は baseline TOML 化、 新規
-      # duplicate / count 増加のみ fail。 transitive dep update 起因の
-      # binary size 増加 + ABI 併存 risk を catch。
+      # ratchet ゲート。 baseline TOML は今の件数と一致させ、 新規 duplicate /
+      # count 増加に加えて、 減ったのに baseline を下げていない場合も fail。
+      # transitive dep update 起因の binary size 増加 + ABI 併存 risk を catch。
       - id: cargo-lock-duplicates
-        name: Cargo.lock duplicate crate gate (regression-only)
+        name: Cargo.lock duplicate crate gate (ratchet)
         entry: uv run --no-sync python scripts/check_cargo_lock_duplicates.py
         language: system
         files: ^(src/rust/Cargo\.lock|docs/spec/cargo-lock-duplicates-baseline\.toml|scripts/check_cargo_lock_duplicates\.py)$
@@ -845,7 +845,7 @@ repos:
         name: Rust unwrap/expect/panic density budget
         entry: uv run --no-sync python scripts/check_unwrap_density.py
         language: system
-        files: ^(src/rust/(piper-core|piper-cli|piper-python|piper-wasm|piper-plus-g2p)/src/.*\.rs|docs/spec/unwrap-density-budget\.toml|scripts/check_unwrap_density\.py)$
+        files: ^(src/rust/[^/]+/src/.*\.rs|src/rust/Cargo\.toml|docs/spec/unwrap-density-budget\.toml|scripts/check_unwrap_density\.py)$
         pass_filenames: false
 
       # Wave 5-10 — TODO/FIXME/HACK/XXX comment age check (warning-only)。
