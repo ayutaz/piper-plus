@@ -1108,7 +1108,17 @@ jobs:
       - name: "model-quality-gate: model artifact verifier and published manifest regression tests"
         id: mq-artifact-tests
         if: ${{ !cancelled() }}
-        run: pytest tests/scripts/test_model_artifact_tools.py tests/scripts/test_check_model_sha256_manifest.py -q --override-ini="addopts="
+        run: pytest tests/scripts/test_model_artifact_tools.py tests/scripts/test_check_model_sha256_manifest.py tests/scripts/test_check_sha256_copies.py -q --override-ini="addopts="
+
+      # Every copy of a manifest SHA-256 (workflows, runtime tests, the WASM
+      # model manager, the HF Space, a notebook) must equal the pinned value,
+      # and every file that copies one is registered so a republish cannot
+      # leave a stale copy behind (#1083). Any file can hold a copy, so this
+      # reads the whole tree on every run (under a second).
+      - name: "model-quality-gate: SHA-256 copies match the model manifest"
+        id: mq-sha256-copies
+        if: ${{ !cancelled() }}
+        run: python scripts/check_sha256_copies.py
 
       - name: "model-quality-gate: install actual ONNX artifact validator dependencies"
         id: mq-install
