@@ -380,14 +380,12 @@ def _create_session_with_cache(
         )
         effective_model_path = str(cache_path)
     else:
-        if cache_path.exists() and not sentinel_path.exists():
-            _LOGGER.warning(
-                "Removing incomplete cache %s (missing sentinel)", cache_path
-            )
-            try:
-                cache_path.unlink()
-            except OSError:
-                pass
+        # A .opt.onnx without .ok is left alone. It may be a crashed write, but
+        # it may also be another writer between its rename and its sentinel
+        # write; deleting it then would leave a lone .ok. Readers only use the
+        # cache when both files exist, and the publish below replaces the file
+        # by rename.
+        #
         # Point ORT at a per-writer TEMP path, never at cache_path itself.
         # Two sessions created concurrently for the same model would otherwise
         # ask ORT to write the same file at once; on Windows the second open is
@@ -417,7 +415,9 @@ def _create_session_with_cache(
     # Publish the cache: rename the temp onto cache_path, then write the
     # sentinel. Rename within one directory is atomic on POSIX and on Windows,
     # so a concurrent reader sees either the old complete file or the new
-    # complete one, never a partial write.
+    # complete one, never a partial write. Stand down only when another writer
+    # has already published a complete cache (both files); a lone .ok or a
+    # lone .opt.onnx is overwritten so the pair heals.
     if (
         not _disable_cache
         and not use_cached
@@ -425,6 +425,8 @@ def _create_session_with_cache(
         and temp_cache_path.exists()
     ):
         try:
+            if cache_path.exists() and sentinel_path.exists():
+                raise OSError("a complete cache is already published")
             os.replace(temp_cache_path, cache_path)
             sentinel_path.write_text("ok")
             _LOGGER.info("Cache sentinel written: %s", sentinel_path)

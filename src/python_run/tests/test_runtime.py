@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
+
 from piper_plus.util import audio_float_to_int16
 from piper_plus.voice import _load_session_inline
 
@@ -318,6 +319,97 @@ def test_runtime_cache_lost_rename_race_does_not_fail_the_load(tmp_path, monkeyp
 
     assert session is not None
     assert not (tmp_path / "model.cpu.opt.onnx.ok").exists()
+    assert not Path(written[0]).exists()
+
+
+# The loader used to delete a `.opt.onnx` that had no `.ok` as "half written",
+# but a peer may be between its rename and its sentinel write; the delete then
+# left a lone `.ok`. The shared paths are no longer deleted: the next rename
+# replaces an old `.opt.onnx`, and a writer stands down only when BOTH files
+# are there. Contract: docs/spec/ort-session-contract.toml [cache.concurrency].
+
+
+def test_runtime_cache_sentinel_only_state_publishes_both(tmp_path, monkeypatch):
+    monkeypatch.delenv("PIPER_PLUS_DISABLE_CACHE", raising=False)
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"dummy")
+    cache = tmp_path / "model.cpu.opt.onnx"
+    sentinel = tmp_path / "model.cpu.opt.onnx.ok"
+    sentinel.write_text("ok")
+    written: list[str] = []
+    _, side_effect = _fake_session_writing_its_target(written)
+
+    with patch(
+        "piper_plus.voice.onnxruntime.InferenceSession", side_effect=side_effect
+    ):
+        _load_session_inline(str(model), use_cuda=False)
+
+    assert cache.read_bytes() == b"optimized"
+    assert sentinel.exists()
+    assert len(written) == 1
+    assert not Path(written[0]).exists()
+
+
+def test_runtime_cache_without_sentinel_is_not_deleted_and_is_replaced(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("PIPER_PLUS_DISABLE_CACHE", raising=False)
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"dummy")
+    cache = tmp_path / "model.cpu.opt.onnx"
+    sentinel = tmp_path / "model.cpu.opt.onnx.ok"
+    cache.write_bytes(b"old")
+    seen: dict = {}
+    session = MagicMock()
+
+    def side_effect(path, sess_options=None, providers=None):
+        # ORT is optimizing now; the peer's file must still be there.
+        seen["cache_existed_while_optimizing"] = cache.exists()
+        target = getattr(sess_options, "optimized_model_filepath", "")
+        if target:
+            Path(target).write_bytes(b"new")
+        return session
+
+    with patch(
+        "piper_plus.voice.onnxruntime.InferenceSession", side_effect=side_effect
+    ):
+        _load_session_inline(str(model), use_cuda=False)
+
+    assert seen["cache_existed_while_optimizing"] is True
+    assert cache.read_bytes() == b"new"
+    assert sentinel.exists()
+
+
+def test_runtime_cache_publish_skips_when_a_peer_already_published(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("PIPER_PLUS_DISABLE_CACHE", raising=False)
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"dummy")
+    cache = tmp_path / "model.cpu.opt.onnx"
+    sentinel = tmp_path / "model.cpu.opt.onnx.ok"
+    written: list[str] = []
+    session = MagicMock()
+
+    def side_effect(path, sess_options=None, providers=None):
+        target = getattr(sess_options, "optimized_model_filepath", "")
+        if target:
+            written.append(target)
+            Path(target).write_bytes(b"mine")
+        # Another writer publishes while this one is optimizing.
+        cache.write_bytes(b"peer")
+        sentinel.write_text("ok")
+        return session
+
+    with patch(
+        "piper_plus.voice.onnxruntime.InferenceSession", side_effect=side_effect
+    ):
+        result = _load_session_inline(str(model), use_cuda=False)
+
+    assert result is session
+    assert cache.read_bytes() == b"peer"
+    assert sentinel.exists()
+    assert len(written) == 1
     assert not Path(written[0]).exists()
 
 
