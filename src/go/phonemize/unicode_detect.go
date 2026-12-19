@@ -249,7 +249,8 @@ func (d *UnicodeLanguageDetector) DetectChar(ch rune, contextHasKana bool) strin
 	return ""
 }
 
-// HasKana returns true if text contains any hiragana or katakana character.
+// HasKana returns true if text contains any hiragana or katakana character
+// (U+3040-30FF, U+31F0-31FF; halfwidth katakana do not count).
 func (d *UnicodeLanguageDetector) HasKana(text string) bool {
 	for i := 0; i < len(text); {
 		ch, size := utf8.DecodeRuneInString(text[i:])
@@ -257,7 +258,9 @@ func (d *UnicodeLanguageDetector) HasKana(text string) bool {
 			i++
 			continue
 		}
-		if (ch >= 0x3040 && ch <= 0x309F) || (ch >= 0x30A0 && ch <= 0x30FF) {
+		// Hiragana, Katakana and Katakana Phonetic Extensions, as Python
+		// has_kana (halfwidth katakana do not count).
+		if (ch >= 0x3040 && ch <= 0x30FF) || (ch >= 0x31F0 && ch <= 0x31FF) {
 			return true
 		}
 		i += size
