@@ -33,6 +33,9 @@ type OnnxEngine struct {
 	inputNames   []string
 	outputNames  []string
 	logger       *slog.Logger
+	// speakerEmbeddingDim is the declared width of the speaker_embedding
+	// input (0 when absent or symbolic); used by warmup.
+	speakerEmbeddingDim int64
 }
 
 // containsName checks whether name exists in the given InputOutputInfo slice.
@@ -47,9 +50,17 @@ func containsName(infos []ort.InputOutputInfo, name string) bool {
 
 // detectCapabilities inspects the ONNX graph to determine model inputs/outputs.
 func detectCapabilities(modelPath string) (*ModelCapabilities, error) {
+	caps, _, err := inspectModel(modelPath)
+	return caps, err
+}
+
+// inspectModel returns the model's capabilities and the declared width of
+// its speaker_embedding input (0 when the input is absent or its width is
+// symbolic).
+func inspectModel(modelPath string) (*ModelCapabilities, int64, error) {
 	inputs, outputs, err := ort.GetInputOutputInfo(modelPath)
 	if err != nil {
-		return nil, &ModelLoadError{
+		return nil, 0, &ModelLoadError{
 			Path: modelPath,
 			Err:  fmt.Errorf("failed to read model info: %w", err),
 		}
@@ -62,12 +73,18 @@ func detectCapabilities(modelPath string) (*ModelCapabilities, error) {
 		HasDurationOutput:   containsName(outputs, "durations"),
 		HasSpeakerEmbedding: containsName(inputs, "speaker_embedding"),
 	}
-	return caps, nil
+	var embDim int64
+	for _, info := range inputs {
+		if info.Name == "speaker_embedding" && len(info.Dimensions) >= 2 && info.Dimensions[1] > 0 {
+			embDim = info.Dimensions[1]
+		}
+	}
+	return caps, embDim, nil
 }
 
 // newOnnxEngine creates a new OnnxEngine for the given model and config.
 func newOnnxEngine(modelPath string, config *VoiceConfig, sessOpts *ort.SessionOptions, logger *slog.Logger) (*OnnxEngine, error) {
-	caps, err := detectCapabilities(modelPath)
+	caps, embDim, err := inspectModel(modelPath)
 	if err != nil {
 		return nil, err
 	}
@@ -124,6 +141,8 @@ func newOnnxEngine(modelPath string, config *VoiceConfig, sessOpts *ort.SessionO
 		inputNames:   inputNames,
 		outputNames:  outputNames,
 		logger:       logger,
+
+		speakerEmbeddingDim: embDim,
 	}, nil
 }
 

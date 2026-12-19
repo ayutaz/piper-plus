@@ -6,13 +6,11 @@
 // vars). Sister tests in Python/Rust/C# load the same fixture and assert
 // their own runtime constants — drift in any of them is caught locally.
 //
-// Note: the Go runtime delegates intra/inter thread tuning and graph
-// optimization to ONNX Runtime defaults (no explicit SetIntraOpNumThreads
-// or SetGraphOptimizationLevel call), so this test focuses on:
-//   - JSON fixture schema sanity (drift detection on contract.json)
-//   - Canonical string/numeric values that any runtime must agree on
-//   - Smoke check that ort.NewSessionOptions() succeeds (mirrors the
-//     internal entry point in device.go::configureSessionOptions).
+// The fixture values are compared with the production constants of
+// ort_session.go (session options, warmup, env var names), so a change on
+// either side fails here. The .opt.onnx cache is not implemented in Go
+// ([cache.exceptions] of the TOML), so the cache section only pins the
+// fixture.
 
 package piperplus
 
@@ -98,63 +96,76 @@ func TestOrtSessionContract_FixtureSanity(t *testing.T) {
 
 func TestOrtSessionContract_SessionConstants(t *testing.T) {
 	c := loadOrtSessionContract(t)
-	if c.Session.GraphOptimizationLevel != "ORT_ENABLE_ALL" {
-		t.Errorf("graph_optimization_level: got %q, want %q",
-			c.Session.GraphOptimizationLevel, "ORT_ENABLE_ALL")
+	if got := graphOptimizationLevel.String(); got != c.Session.GraphOptimizationLevel {
+		t.Errorf("graphOptimizationLevel = %s, fixture graph_optimization_level = %q",
+			got, c.Session.GraphOptimizationLevel)
 	}
-	if c.Session.ExecutionMode != "SEQUENTIAL" {
-		t.Errorf("execution_mode: got %q, want %q",
-			c.Session.ExecutionMode, "SEQUENTIAL")
+	// ORT spells the mode ORT_SEQUENTIAL; the fixture drops the prefix.
+	if got := executionMode.String(); got != "ORT_"+c.Session.ExecutionMode {
+		t.Errorf("executionMode = %s, fixture execution_mode = %q",
+			got, c.Session.ExecutionMode)
 	}
-	if c.Session.MaxIntraThreads != 4 {
-		t.Errorf("max_intra_threads: got %d, want 4", c.Session.MaxIntraThreads)
+	if maxIntraThreads != c.Session.MaxIntraThreads {
+		t.Errorf("maxIntraThreads = %d, fixture max_intra_threads = %d",
+			maxIntraThreads, c.Session.MaxIntraThreads)
 	}
-	if c.Session.InterOpThreads != 1 {
-		t.Errorf("inter_op_threads: got %d, want 1", c.Session.InterOpThreads)
+	if interOpThreads != c.Session.InterOpThreads {
+		t.Errorf("interOpThreads = %d, fixture inter_op_threads = %d",
+			interOpThreads, c.Session.InterOpThreads)
 	}
-	if c.Session.DynamicBlockBase != 4 {
-		t.Errorf("dynamic_block_base: got %d, want 4", c.Session.DynamicBlockBase)
+	if dynamicBlockBase != c.Session.DynamicBlockBase {
+		t.Errorf("dynamicBlockBase = %d, fixture dynamic_block_base = %d",
+			dynamicBlockBase, c.Session.DynamicBlockBase)
 	}
-	if !c.Session.EnableCpuMemArena {
-		t.Errorf("enable_cpu_mem_arena should be true")
+	if enableCPUMemArena != c.Session.EnableCpuMemArena {
+		t.Errorf("enableCPUMemArena = %v, fixture enable_cpu_mem_arena = %v",
+			enableCPUMemArena, c.Session.EnableCpuMemArena)
 	}
-	if !c.Session.EnableMemoryPattern {
-		t.Errorf("enable_memory_pattern should be true")
+	if enableMemPattern != c.Session.EnableMemoryPattern {
+		t.Errorf("enableMemPattern = %v, fixture enable_memory_pattern = %v",
+			enableMemPattern, c.Session.EnableMemoryPattern)
 	}
 }
 
 func TestOrtSessionContract_WarmupConstants(t *testing.T) {
 	c := loadOrtSessionContract(t)
-	if c.Warmup.PhonemeLength != 100 {
-		t.Errorf("warmup.phoneme_length: got %d, want 100", c.Warmup.PhonemeLength)
+	if warmupPhonemeLength != c.Warmup.PhonemeLength {
+		t.Errorf("warmupPhonemeLength = %d, fixture phoneme_length = %d",
+			warmupPhonemeLength, c.Warmup.PhonemeLength)
 	}
-	if c.Warmup.BosToken != 1 {
-		t.Errorf("warmup.bos_token: got %d, want 1", c.Warmup.BosToken)
+	if warmupBosToken != c.Warmup.BosToken {
+		t.Errorf("warmupBosToken = %d, fixture bos_token = %d", warmupBosToken, c.Warmup.BosToken)
 	}
-	if c.Warmup.EosToken != 2 {
-		t.Errorf("warmup.eos_token: got %d, want 2", c.Warmup.EosToken)
+	if warmupEosToken != c.Warmup.EosToken {
+		t.Errorf("warmupEosToken = %d, fixture eos_token = %d", warmupEosToken, c.Warmup.EosToken)
 	}
-	if c.Warmup.DummyPhoneme != 8 {
-		t.Errorf("warmup.dummy_phoneme: got %d, want 8", c.Warmup.DummyPhoneme)
+	if warmupDummyPhoneme != c.Warmup.DummyPhoneme {
+		t.Errorf("warmupDummyPhoneme = %d, fixture dummy_phoneme = %d",
+			warmupDummyPhoneme, c.Warmup.DummyPhoneme)
 	}
-	if c.Warmup.DefaultRuns != 2 {
-		t.Errorf("warmup.default_runs: got %d, want 2", c.Warmup.DefaultRuns)
+	if defaultWarmupRuns != c.Warmup.DefaultRuns {
+		t.Errorf("defaultWarmupRuns = %d, fixture default_runs = %d",
+			defaultWarmupRuns, c.Warmup.DefaultRuns)
 	}
 }
 
 func TestOrtSessionContract_WarmupScales(t *testing.T) {
 	c := loadOrtSessionContract(t)
-	if abs(c.Warmup.NoiseScale-0.4) > 1e-9 {
-		t.Errorf("warmup.noise_scale: got %f, want 0.4", c.Warmup.NoiseScale)
+	// The constants are float32 (the scales tensor type); compare in float32.
+	if warmupNoiseScale != float32(c.Warmup.NoiseScale) {
+		t.Errorf("warmupNoiseScale = %v, fixture noise_scale = %v", warmupNoiseScale, c.Warmup.NoiseScale)
 	}
-	if abs(c.Warmup.LengthScale-1.0) > 1e-9 {
-		t.Errorf("warmup.length_scale: got %f, want 1.0", c.Warmup.LengthScale)
+	if warmupLengthScale != float32(c.Warmup.LengthScale) {
+		t.Errorf("warmupLengthScale = %v, fixture length_scale = %v", warmupLengthScale, c.Warmup.LengthScale)
 	}
-	if abs(c.Warmup.NoiseW-0.5) > 1e-9 {
-		t.Errorf("warmup.noise_w: got %f, want 0.5", c.Warmup.NoiseW)
+	if warmupNoiseW != float32(c.Warmup.NoiseW) {
+		t.Errorf("warmupNoiseW = %v, fixture noise_w = %v", warmupNoiseW, c.Warmup.NoiseW)
 	}
 }
 
+// The Go runtime has no .opt.onnx cache yet ([cache.exceptions] of
+// docs/spec/ort-session-contract.toml), so there are no production
+// constants to compare: this only pins the fixture values.
 func TestOrtSessionContract_CacheConventions(t *testing.T) {
 	c := loadOrtSessionContract(t)
 	if c.Cache.OptimizedExtension != "opt.onnx" {
@@ -177,33 +188,26 @@ func TestOrtSessionContract_CacheConventions(t *testing.T) {
 
 func TestOrtSessionContract_EnvVarNames(t *testing.T) {
 	c := loadOrtSessionContract(t)
-	if c.EnvVars.DisableWarmup != "PIPER_PLUS_DISABLE_WARMUP" {
-		t.Errorf("env_vars.disable_warmup: got %q, want %q",
-			c.EnvVars.DisableWarmup, "PIPER_PLUS_DISABLE_WARMUP")
+	if envDisableWarmup != c.EnvVars.DisableWarmup {
+		t.Errorf("envDisableWarmup = %q, fixture disable_warmup = %q",
+			envDisableWarmup, c.EnvVars.DisableWarmup)
 	}
+	if envIntraThreads != c.EnvVars.IntraThreads {
+		t.Errorf("envIntraThreads = %q, fixture intra_threads = %q",
+			envIntraThreads, c.EnvVars.IntraThreads)
+	}
+	// PIPER_PLUS_DISABLE_CACHE has no Go reader (no cache, see above).
 	if c.EnvVars.DisableCache != "PIPER_PLUS_DISABLE_CACHE" {
 		t.Errorf("env_vars.disable_cache: got %q, want %q",
 			c.EnvVars.DisableCache, "PIPER_PLUS_DISABLE_CACHE")
 	}
-	if c.EnvVars.IntraThreads != "PIPER_PLUS_INTRA_THREADS" {
-		t.Errorf("env_vars.intra_threads: got %q, want %q",
-			c.EnvVars.IntraThreads, "PIPER_PLUS_INTRA_THREADS")
-	}
 }
 
-// NOTE: configureSessionOptions() requires ONNX Runtime to be initialized
-// (ort.InitializeEnvironment()), which is not available in the unit-test
-// path. Smoke checks for that helper live in integration_test.go behind
-// the `integration` build tag.
-//
-// Documented limitation: the Go runtime delegates to ORT defaults and does
-// not expose the contract values as named constants (unlike the Python /
-// Rust / C# runtimes which check `MIN_PHONEME_IDS` / `MAX_INTRA_THREADS`
-// against TOML). The fixture-based tests above therefore only catch
-// **fixture-side** drift (someone editing tests/fixtures/ort_session/contract.json),
-// not Go production drift. This is intentional — see
-// docs/spec/ort-session-contract.toml for the canonical values that the
-// Go runtime is expected (but not enforced at unit-test time) to honor.
+// NOTE: configureSessionOptions() needs an initialized ONNX Runtime, which
+// the unit-test path does not have. The session settings themselves are
+// checked against the constants above here; ort_session_integration_test.go
+// (build tag `integration`) checks that configureSessionOptions actually
+// applies them and that LoadVoice runs the warmup on a real model.
 
 func abs(f float64) float64 {
 	if f < 0 {

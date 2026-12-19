@@ -11,6 +11,7 @@ package parallelism
 import (
 	"context"
 	"log/slog"
+	"math"
 	"os"
 	"runtime"
 	"strconv"
@@ -38,23 +39,22 @@ const EnvVarName = "PIPER_PLUS_G2P_PARALLELISM"
 //     AutoParallelismCap)
 //   - nSentences ≤ 1              → 1
 func Resolve(nSentences int) int {
-	// Trim surrounding whitespace so values like "  4" (or values pulled
-	// from a shell rc that left a trailing newline) parse cleanly. Mirrors
-	// Python (.strip()) and Rust (.trim()) so the contract stays uniform
-	// across runtimes.
-	if raw := strings.TrimSpace(os.Getenv(EnvVarName)); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil {
+	// ParseEnvInt trims surrounding whitespace ("  4", or a trailing newline
+	// left by a shell rc) and reads a 64-bit base-10 integer, the grammar of
+	// [env_vars.parsing] in docs/spec/ort-session-contract.toml shared by
+	// every runtime. An empty or blank value is auto without a warning.
+	if raw := os.Getenv(EnvVarName); strings.TrimSpace(raw) != "" {
+		n, ok := ParseEnvInt(raw)
+		if !ok {
 			slog.Warn("ignoring invalid PIPER_PLUS_G2P_PARALLELISM; falling back to auto",
 				"value", raw)
 		} else {
-			if n <= 1 {
-				return 1
+			// <= 1 is serial; >= 2 is capped at the sentence count.
+			hi := math.MaxInt
+			if nSentences > 0 {
+				hi = nSentences
 			}
-			if nSentences > 0 && n > nSentences {
-				return nSentences
-			}
-			return n
+			return ClampInt64ToInt(n, 1, hi)
 		}
 	}
 
@@ -77,6 +77,37 @@ func Resolve(nSentences int) int {
 		auto = nSentences
 	}
 	return auto
+}
+
+// ParseEnvInt reads an integer environment value as every runtime does
+// ([env_vars.parsing] of docs/spec/ort-session-contract.toml): surrounding
+// whitespace is trimmed, then the rest must be a base-10 integer with an
+// optional leading '+' or '-' that fits in 64 bits. "2.5", "3abc", "0x5",
+// "1 2" and "" are not integers (ok is false). It uses ParseInt with
+// bitSize 64 rather than strconv.Atoi, whose range is that of int and so
+// rejects 99999999999 on 32-bit platforms.
+func ParseEnvInt(raw string) (int64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+// ClampInt64ToInt clamps n to [lo, hi] and returns it as an int, so a
+// 64-bit value never wraps when int is 32 bits wide.
+func ClampInt64ToInt(n int64, lo, hi int) int {
+	if n < int64(lo) {
+		return lo
+	}
+	if n > int64(hi) {
+		return hi
+	}
+	return int(n)
 }
 
 // Map applies fn to each sentence and returns the results in input order.

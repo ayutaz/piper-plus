@@ -174,6 +174,7 @@ type LoadOptions struct {
 	Device          string             // default "cpu"
 	Logger          *slog.Logger       // default slog.Default()
 	PhonemeSilence  map[string]float64 // phoneme -> seconds of silence after it (applied at load time as default)
+	NoWarmup        bool               // skip the load-time ORT warmup (see WithNoWarmup)
 }
 
 // LoadOption is a functional option applied to LoadOptions.
