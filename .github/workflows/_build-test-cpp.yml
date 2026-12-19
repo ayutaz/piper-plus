@@ -429,6 +429,28 @@ jobs:
           export OPENJTALK_DICTIONARY_PATH="${PWD}/build/naist-jdic"
           python3 scripts/test_cpp_cli_warmup.py --binary build/piper-plus
 
+      # ── CLI phoneme input E2E (#1015, #1086) ──────────────────
+      # JSONL `phoneme_ids` in every output mode (--output-raw included), the
+      # IDs of [[ ]] and --raw-phonemes input against the Python runtime, and
+      # JSONL `prosody_features`. These pytest files looked for the binary at
+      # build/piper only, so they were skipped everywhere; with
+      # PIPER_PLUS_REQUIRE_CPP_CLI=1 a missing binary or model fails instead.
+      # Same scope as the steps above.
+      - name: CLI phoneme input E2E (#1015)
+        if: ${{ runner.os != 'Windows' && inputs.run-integration-tests }}
+        shell: bash
+        env:
+          PIPER_PLUS_CPP_CLI: build/piper-plus
+          PIPER_PLUS_REQUIRE_CPP_CLI: "1"
+        run: |
+          export OPENJTALK_DICTIONARY_PATH="${PWD}/build/naist-jdic"
+          python3 -m venv "$RUNNER_TEMP/cli-e2e-venv"
+          "$RUNNER_TEMP/cli-e2e-venv/bin/python" -m pip install --quiet 'pytest>=9.1.1,<10'
+          "$RUNNER_TEMP/cli-e2e-venv/bin/python" -m pytest \
+            tests/scripts/test_cpp_cli_phoneme_ids.py \
+            tests/scripts/test_cpp_cli_jsonl_prosody.py \
+            -q -rs -p no:cacheprovider --override-ini="addopts="
+
       # ── Test result summary ──────────────────────────────────
       - name: Test result summary
         if: always()

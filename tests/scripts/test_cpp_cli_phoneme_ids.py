@@ -2,18 +2,30 @@
 
 PR #511 Phase 2 で `src/cpp/main.cpp:processLine` に追加した JSONL
 phoneme_ids 抽出経路 (and the new `piper::phonemeIdsToWavFile` helper) を、
-build 済みの `./build/piper` バイナリを subprocess で起動して end-to-end
+build 済みの C++ CLI バイナリを subprocess で起動して end-to-end
 検証する。 C++ gtest 側 (test_streaming_raw_phonemes.cpp) が API レベル
 の単体テストを担当する一方、 本ファイルは CLI レイヤー (3 つの outputType
 分岐 / text vs phoneme_ids 排他 / error path) を spawn-based で pin する。
 
-CI で C++ 環境が無いランナー (Python-only matrix) では本テストは collection
-段階で SKIP される (`./build/piper` の存在チェック)。
+The CLI is ``$PIPER_PLUS_CPP_CLI`` when set, otherwise ``build/piper-plus``
+(the CMake target ``piper`` has OUTPUT_NAME ``piper-plus``; CI builds it
+there) or ``build/piper``. Without a CLI or the test model the tests are
+skipped, unless ``PIPER_PLUS_REQUIRE_CPP_CLI=1``: the C++ CI job
+(``_build-test-cpp.yml``) sets it, so a missing binary fails there instead of
+passing as skipped.
+
+Besides the JSONL ``phoneme_ids`` path, the IDs the CLI hands the model for
+``[[ ]]`` and ``--raw-phonemes`` input are checked against the Python runtime
+(``PiperVoice.phonemes_to_ids``; ``tests/fixtures/phoneme_input/inline_cases.json``
+rules.assembly / rules.raw), and ``--output-raw`` against the same
+``phoneme_ids`` written to a file.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import re
 import struct
 import subprocess
 import wave
@@ -23,9 +35,27 @@ import pytest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-BIN = REPO_ROOT / "build" / "piper"
+# The CMake target is `piper`; its OUTPUT_NAME is `piper-plus`, which is
+# where the C++ CI job builds it. `build/piper` was the only path looked at
+# before, so the tests were always skipped.
+BIN_CANDIDATES = [
+    REPO_ROOT / "build" / "piper-plus",
+    REPO_ROOT / "build" / "piper",
+]
+
+
+def _find_bin() -> Path:
+    explicit = os.environ.get("PIPER_PLUS_CPP_CLI")
+    if explicit:
+        path = Path(explicit)
+        return path if path.is_absolute() else REPO_ROOT / path
+    return next((p for p in BIN_CANDIDATES if p.is_file()), BIN_CANDIDATES[0])
+
+
+BIN = _find_bin()
 MODEL = REPO_ROOT / "test" / "models" / "multilingual-test-medium.onnx"
 CONFIG = REPO_ROOT / "test" / "models" / "multilingual-test-medium.onnx.json"
+REQUIRE_CLI = os.environ.get("PIPER_PLUS_REQUIRE_CPP_CLI") == "1"
 
 # `^ a _ i _ u _ e _ o _ $` — same canonical fixture as
 # tests/fixtures/audio-corpus/parity/phoneme_ids.jsonl, kept inline so the
@@ -33,13 +63,31 @@ CONFIG = REPO_ROOT / "test" / "models" / "multilingual-test-medium.onnx.json"
 CANONICAL_IDS = [1, 10, 0, 11, 0, 12, 0, 13, 0, 14, 0, 2]
 
 
+_MISSING = [str(p) for p in (BIN, MODEL) if not p.is_file()]
+
+if _MISSING and REQUIRE_CLI:
+    raise FileNotFoundError(
+        "PIPER_PLUS_REQUIRE_CPP_CLI=1 but not found: " + ", ".join(_MISSING)
+    )
+
 pytestmark = pytest.mark.skipif(
-    not BIN.exists() or not MODEL.exists(),
+    bool(_MISSING),
     reason=(
-        "build/piper or test model not found — "
-        "run `cmake --build build --target piper` first"
+        "C++ CLI (build/piper-plus or $PIPER_PLUS_CPP_CLI) or test model not "
+        "found — run `cmake --build build --target piper` first"
     ),
 )
+
+# Deterministic synthesis: noise off, unit length scale, no warmup.
+DETERMINISTIC = [
+    "--noise_scale",
+    "0",
+    "--noise_w",
+    "0",
+    "--length_scale",
+    "1",
+    "--no-warmup",
+]
 
 
 def _run_cli(args, stdin_text: str) -> subprocess.CompletedProcess:
@@ -252,3 +300,163 @@ def test_cli_phoneme_ids_multi_line_stdin_directory_mode(tmp_path):
     for w in wavs:
         meta = _read_wav_meta(w)
         assert meta["frames"] > 0
+
+
+# ---------------------------------------------------------------------------
+# --output-raw reads JSONL phoneme_ids
+# ---------------------------------------------------------------------------
+
+
+def test_cli_phoneme_ids_output_raw_matches_wav_data(tmp_path):
+    """``--output-raw`` must synthesize the line's ``phoneme_ids``.
+
+    It used to ignore them and phonemize the line's ``text`` (empty here),
+    so the raw stream was empty. With noise off the raw samples are the
+    data chunk of the same IDs written with ``--output_file``.
+    """
+    line = json.dumps({"phoneme_ids": CANONICAL_IDS, "language_id": 0}) + "\n"
+    out = tmp_path / "out.wav"
+    to_file = _run_cli(
+        [
+            "--model",
+            str(MODEL),
+            "--config",
+            str(CONFIG),
+            "--json-input",
+            "--output_file",
+            str(out),
+            *DETERMINISTIC,
+        ],
+        stdin_text=line,
+    )
+    assert to_file.returncode == 0, to_file.stderr
+    with wave.open(str(out), "rb") as wf:
+        expected = wf.readframes(wf.getnframes())
+    assert expected
+
+    raw = subprocess.run(  # noqa: S603 — args/BIN are trusted local paths
+        [
+            str(BIN),
+            "--model",
+            str(MODEL),
+            "--config",
+            str(CONFIG),
+            "--json-input",
+            "--output-raw",
+            *DETERMINISTIC,
+        ],
+        input=line.encode("utf-8"),
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    assert raw.returncode == 0, raw.stderr.decode("utf-8", errors="replace")
+    assert raw.stdout == expected
+
+
+# ---------------------------------------------------------------------------
+# [[ ]] and --raw-phonemes: the IDs the Python runtime hands the model
+# ---------------------------------------------------------------------------
+
+_CONVERTED_RE = re.compile(r"Converted \d+ phoneme\(s\) to \d+ phoneme id\(s\): ([0-9, ]*)")
+
+
+def _config_with_phoneme_type(tmp_path: Path, phoneme_type: str) -> Path:
+    """The test model's config, read in the given layout.
+
+    The repository has no openjtalk test model; the multilingual model with
+    ``phoneme_type: openjtalk`` takes the openjtalk ID layout (no PAD, BOS
+    and EOS written by the phonemizer), which is what is checked here.
+    """
+    doc = json.loads(CONFIG.read_text(encoding="utf-8"))
+    doc["phoneme_type"] = phoneme_type
+    path = tmp_path / f"{phoneme_type}.onnx.json"
+    path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def _id(symbol: str) -> int:
+    (value,) = json.loads(CONFIG.read_text(encoding="utf-8"))["phoneme_id_map"][symbol]
+    return value
+
+
+def _text_ids(config: Path, text: str, tmp_path: Path) -> list[list[int]]:
+    """The IDs of each phrase the CLI synthesizes for ``--text``, from its
+    ``--debug`` log."""
+    proc = subprocess.run(  # noqa: S603 — args/BIN are trusted local paths
+        [
+            str(BIN),
+            "--model",
+            str(MODEL),
+            "--config",
+            str(config),
+            "--text",
+            text,
+            "--output_file",
+            str(tmp_path / "text.wav"),
+            "--debug",
+            *DETERMINISTIC,
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    log = proc.stdout + proc.stderr
+    return [
+        [int(v) for v in m.group(1).replace(",", " ").split()]
+        for m in _CONVERTED_RE.finditer(log)
+    ]
+
+
+def _wav_frames(args: list[str], stdin_text: str, out: Path) -> bytes:
+    proc = _run_cli([*args, "--output_file", str(out), *DETERMINISTIC], stdin_text)
+    assert proc.returncode == 0, proc.stderr
+    with wave.open(str(out), "rb") as wf:
+        return wf.readframes(wf.getnframes())
+
+
+@pytest.mark.parametrize(
+    ("layout", "text", "expected"),
+    [
+        # inline_cases.json assembly_cases openjtalk_alone: the BOS and EOS
+        # the OpenJTalk phonemizer writes for text, which a [[ ]]-only input
+        # used to go without.
+        ("openjtalk", "[[ o i ]]", ["^", "o", "i", "$"]),
+        ("openjtalk", "[[ ^ o $ ]]", ["^", "o", "$"]),
+        ("openjtalk", "[[ o ? ]]", ["^", "o", "?"]),
+        # multilingual: BOS, PAD, (id, PAD)..., EOS. A '^' the user writes
+        # first and a '$' last are that BOS and EOS (PiperVoice.phonemes_to_ids),
+        # not written twice.
+        ("multilingual", "[[ o i ]]", ["^", "_", "o", "_", "i", "_", "$"]),
+        ("multilingual", "[[ ^ o $ ]]", ["^", "_", "o", "_", "$"]),
+        ("multilingual", "[[ ^ o i ]]", ["^", "_", "o", "_", "i", "_", "$"]),
+    ],
+)
+def test_cli_inline_phonemes_ids_match_python_runtime(tmp_path, layout, text, expected):
+    config = _config_with_phoneme_type(tmp_path, layout)
+    assert _text_ids(config, text, tmp_path) == [[_id(s) for s in expected]]
+
+
+@pytest.mark.parametrize(
+    ("layout", "line", "expected"),
+    [
+        ("openjtalk", "o i", ["^", "o", "i", "$"]),
+        ("openjtalk", "^ o i $", ["^", "o", "i", "$"]),
+        ("multilingual", "o i", ["^", "_", "o", "_", "i", "_", "$"]),
+        # A multilingual line read like "[[ ^ o i $ ]]": one BOS, one EOS.
+        ("multilingual", "^ o i $", ["^", "_", "o", "_", "i", "_", "$"]),
+    ],
+)
+def test_cli_raw_phonemes_ids_match_python_runtime(tmp_path, layout, line, expected):
+    """``--raw-phonemes`` writes the same audio as the expected
+    ``phoneme_ids`` (both go to the same synthesize call; noise off)."""
+    config = _config_with_phoneme_type(tmp_path, layout)
+    base = ["--model", str(MODEL), "--config", str(config)]
+    raw = _wav_frames([*base, "--raw-phonemes"], line + "\n", tmp_path / "raw.wav")
+    ids = json.dumps({"phoneme_ids": [_id(s) for s in expected]})
+    want = _wav_frames([*base, "--json-input"], ids + "\n", tmp_path / "ids.wav")
+    assert raw == want
