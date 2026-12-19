@@ -62,6 +62,7 @@ on:
       - 'tests/fixtures/multi-runtime-rtf-baseline.json'
       - 'test/models/multilingual-test-medium.onnx*'
       - '.github/workflows/multi-runtime-rtf.yml'
+      - 'scripts/fetch_nltk_data.py'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
       - '.github/actions/npm-cache/**'
       - '.github/actions/ort-cache/**'
@@ -92,6 +93,7 @@ on:
       - 'tests/fixtures/multi-runtime-rtf-baseline.json'
       - 'test/models/multilingual-test-medium.onnx*'
       - '.github/workflows/multi-runtime-rtf.yml'
+      - 'scripts/fetch_nltk_data.py'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
       - '.github/actions/npm-cache/**'
       - '.github/actions/ort-cache/**'
@@ -158,6 +160,7 @@ jobs:
                 - '.github/workflows/multi-runtime-rtf.yml'
               - 'src/python/**'
               - 'src/python_run/**'
+              - 'scripts/fetch_nltk_data.py'
             rust:
               - *shared
               # build-cli and what it calls (#1113).
@@ -186,6 +189,7 @@ jobs:
               - *shared
               - 'src/wasm/**'
               - '.github/actions/npm-cache/**'
+              - 'scripts/fetch_nltk_data.py'
 
   benchmark:
     name: bench (${{ matrix.runtime }})
@@ -211,9 +215,14 @@ jobs:
         if: matrix.runtime == 'python' || matrix.runtime == 'wasm'
         run: uv sync --extra inference
 
-      - name: Download NLTK data
+      # Pinned nltk_data commit with sha256 checks (#1076), not whatever
+      # nltk.download serves today.
+      - name: Fetch pinned NLTK data
         if: matrix.runtime == 'python' || matrix.runtime == 'wasm'
-        run: uv run python -c "import nltk; nltk.download('averaged_perceptron_tagger_eng', quiet=True); nltk.download('cmudict', quiet=True)"
+        shell: bash
+        run: |
+          uv run --no-project python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
+          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
 
       # ---- Runtime-specific build ----
 

@@ -19,6 +19,8 @@ on:
       - 'scripts/check_hf_space_requirements.py'
       - 'scripts/validate_hf_space_imports.py'
       - 'scripts/prepare_hf_space_bundle.py'
+      # Copied into the bundle; app.py fetches the pinned NLTK data with it.
+      - 'scripts/fetch_nltk_data.py'
       - 'scripts/generate_model_card.py'
       - 'data-sources.yml'
       # check_hf_space_requirements.py の入力。 runtime の依存が増えたら

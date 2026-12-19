@@ -6,18 +6,29 @@ Supports multilingual text-to-speech using a single ONNX model
 
 import json
 import logging
+import os
 import threading
+from pathlib import Path
 
+import fetch_nltk_data
 import gradio as gr
 import nltk
 import numpy as np
 import onnxruntime
 
 
-# Download NLTK data required by g2p-en (English phonemizer).
-# This must run before importing modules that transitively load g2p-en.
-nltk.download("averaged_perceptron_tagger_eng", quiet=True)
-nltk.download("cmudict", quiet=True)
+# NLTK data required by the English phonemizer, from the pinned nltk_data
+# commit with sha256 checks (#1076) instead of whatever nltk.download serves
+# the day the Space starts. A directory NLTK_DATA already names is reused, and
+# zips there that match the pin are not fetched again. This must run before
+# importing modules that transitively load g2p-en.
+_NLTK_DATA = os.environ.get("NLTK_DATA", "").split(os.pathsep)[0] or str(
+    Path(__file__).resolve().parent / "nltk_data"
+)
+if fetch_nltk_data.main(["--dest", _NLTK_DATA]) != 0:
+    raise RuntimeError(f"could not fetch the pinned NLTK data into {_NLTK_DATA}")
+if _NLTK_DATA not in nltk.data.path:
+    nltk.data.path.insert(0, _NLTK_DATA)
 
 import zero_shot  # noqa: E402
 

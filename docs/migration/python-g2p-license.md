@@ -47,6 +47,10 @@ uv sync --locked --package piper-train --extra train
 確認してから実行してください。上記はシステムPythonのパッケージを削除しません。
 NLTKの `cmudict` / 品詞タグ用データは従来どおり別途ダウンロードが必要です。
 ダウンロードデータの許諾表示も確認してください。
+CI・Docker イメージ・HF Space と同じ版のデータで英語の読みを揃えるには、
+`nltk.download` ではなく `python scripts/fetch_nltk_data.py --dest DIR` で
+固定した nltk_data の commit から sha256 を確かめて取得し、`NLTK_DATA=DIR` を
+設定してください (`nltk.download` はその日の最新を取るため、読みが変わることがあります)。
 
 `piper-train` をチェックアウト外で `pip install src/python` だけで導入すると、
 pipはuv workspaceのローカル参照を知らないため、PyPI版の

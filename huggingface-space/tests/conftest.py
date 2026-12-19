@@ -19,6 +19,9 @@ for path in (
     SPACE_DIR,
 ):
     sys.path.insert(0, str(path))
+# app.py imports fetch_nltk_data, which the bundle copies from scripts/.
+# Appended so no other script shadows a module.
+sys.path.append(str(REPO_ROOT / "scripts"))
 
 
 def pytest_configure(config):

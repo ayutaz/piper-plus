@@ -7,6 +7,7 @@ import hashlib
 import importlib.abc
 import importlib.metadata
 import json
+import os
 import sys
 import tomllib
 import urllib.request
@@ -59,12 +60,26 @@ def main() -> None:
 
     import nltk
 
+    # The fixture's readings depend on the NLTK data, so it must be the pinned
+    # copy (scripts/fetch_nltk_data.py, #1076) under NLTK_DATA, not whatever
+    # nltk_data serves today. The vendored g2p_en looks for the two zips.
+    nltk_data = os.environ.get("NLTK_DATA")
+    if not nltk_data:
+        raise RuntimeError(
+            "Set NLTK_DATA to a directory filled by scripts/fetch_nltk_data.py"
+        )
     for resource in (
-        "averaged_perceptron_tagger",
-        "averaged_perceptron_tagger_eng",
-        "cmudict",
+        "taggers/averaged_perceptron_tagger.zip",
+        "taggers/averaged_perceptron_tagger_eng",
+        "corpora/cmudict.zip",
     ):
-        nltk.download(resource, quiet=True, raise_on_error=True)
+        try:
+            nltk.data.find(resource, paths=nltk_data.split(os.pathsep))
+        except LookupError as error:
+            raise RuntimeError(
+                f"NLTK data {resource} is not under NLTK_DATA={nltk_data}; "
+                "fill it with scripts/fetch_nltk_data.py --dest"
+            ) from error
 
     import piper_plus
     import piper_plus_g2p

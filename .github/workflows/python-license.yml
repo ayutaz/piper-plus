@@ -24,6 +24,7 @@ on:
       - 'tests/fixtures/english_g2p_compat.json'
       - 'docs/spec/model-sha256-manifest.toml'
       - '.github/workflows/python-license.yml'
+      - 'scripts/fetch_nltk_data.py'
   # A push runs on the same paths as a pull request: the push to dev runs
   # what pull requests leave out, for the same changes
   # (docs/ci/pr-vs-dev-matrix.md, docs/ci/dev-push-triggers.md).
@@ -50,6 +51,7 @@ on:
       - 'tests/fixtures/english_g2p_compat.json'
       - 'docs/spec/model-sha256-manifest.toml'
       - '.github/workflows/python-license.yml'
+      - 'scripts/fetch_nltk_data.py'
   workflow_dispatch:
   workflow_call:
 
@@ -108,6 +110,7 @@ jobs:
               - 'scripts/check_python_release_wheel.py'
               - 'scripts/check_python_licenses.py'
               - 'scripts/check_english_consumer.py'
+              - 'scripts/fetch_nltk_data.py'
               - 'scripts/check_bundled_english.py'
               - '.github/workflows/python-license.yml'
 
