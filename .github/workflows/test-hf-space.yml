@@ -18,6 +18,7 @@ on:
       - 'src/python/piper_train/vits/utils.py'
       - 'src/python/piper_train/vits/wavfile.py'
       - '.github/workflows/test-hf-space.yml'
+      - 'scripts/fetch_nltk_data.py'
       - '.github/workflows/deploy-huggingface.yml'
       - 'scripts/check_hf_space_frontmatter.py'
       # 依存の同期ゲートと、 deploy と共有する import 検査 (#1098)。
@@ -70,6 +71,7 @@ on:
       # この workflow の定義だけを変える PR では本 workflow が起動しなかった
       # (= trigger の変更が CI で検証されないまま merge できた)。
       - '.github/workflows/test-hf-space.yml'
+      - 'scripts/fetch_nltk_data.py'
   workflow_dispatch:
 
 concurrency:
@@ -164,7 +166,10 @@ jobs:
       - name: "Layer 2: Install HF Space requirements"
         run: |
           pip install -r hf-space-deploy/requirements.txt
-          python3 -c "import nltk; nltk.download('averaged_perceptron_tagger_eng', quiet=True); nltk.download('cmudict', quiet=True)"
+          # Pinned nltk_data commit with sha256 checks (#1076). app.py
+          # fetches the same pin into NLTK_DATA, so it finds these copies.
+          python3 scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
+          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
 
       - name: "Layer 2.1: pip check (dependency resolution)"
         # `pip install` only warns on unresolved transitive conflicts; the

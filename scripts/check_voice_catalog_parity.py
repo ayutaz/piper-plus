@@ -27,6 +27,15 @@ Why: voice catalog は各ランタイムで「JSON ファイル」または「�
       - `notice` を持つ entry についてだけ、`repo_id`、`notice` の各行、
         `notice_files` の各要素が出現
 
+エントリごとの値 (Issue #1083 項目 6):
+  - `description`: 正本の各 entry が持ち、説明文を持つ写し
+    (`DESCRIPTION_MIRRORS`) の同じ entry の説明文が完全一致する。
+    持たない写しは `DESCRIPTION_EXEMPT` に理由を書く
+  - size: 正本は `docs/spec/model-sha256-manifest.toml` の published entry の
+    `bytes` (カタログには持たせない)。size を持つ写し (`SIZE_MIRRORS`) の
+    カタログのファイルの size が manifest の `bytes` と一致する。
+    持たない写しは `SIZE_EXEMPT` に理由を書く
+
 これは完全な byte-for-byte 比較ではなく、「**同じモデルを指し、同じ
 案内を持っている**」を保証する subset 比較。フィールド名や hard-code 表現は
 言語固有でよい。mirror 側の `\\uXXXX` エスケープは照合前に文字へ戻す。
@@ -34,6 +43,7 @@ Why: voice catalog は各ランタイムで「JSON ファイル」または「�
 にそのまま書ける (docs/reference/model-resolution.md §9)。
 
 Source of truth: test/model_resolution_vectors.json (voice_catalog section)
+and docs/spec/model-sha256-manifest.toml (published `bytes`, for sizes)
 
 Usage:
     python scripts/check_voice_catalog_parity.py
@@ -47,14 +57,18 @@ from __future__ import annotations
 
 import ast
 import json
+import posixpath
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 CANONICAL = REPO_ROOT / "test/model_resolution_vectors.json"
+# Canonical file sizes: the published entries' `bytes` (PR #1307 decision).
+MANIFEST = REPO_ROOT / "docs/spec/model-sha256-manifest.toml"
 
 # Runtime mirrors that hold a full catalog. Each maps a label to the source
 # file we will text-search. Python and C++ are JSON; Rust/C#/Go are source
@@ -85,6 +99,49 @@ NOTICE_MIRRORS: dict[str, Path] = {
     "Python piper_train model_manager.py": REPO_ROOT
     / "src/python/piper_train/model_manager.py",
 }
+
+# Mirrors whose entries carry a description; it must equal the canonical one.
+DESCRIPTION_MIRRORS = frozenset(
+    {
+        "Python download.py",
+        "Python piper_train model_manager.py",
+        "C++ piper_plus_voices.json",
+        "C++ embedded catalog",
+        "Rust model_download.rs",
+        "C# VoiceCatalog.cs",
+    }
+)
+DESCRIPTION_EXEMPT: dict[str, str] = {
+    "Go voice_catalog.go": (
+        "VoiceCatalogEntry has no description field, and the Go --list-models "
+        "lists the downloaded cache, not the catalog"
+    ),
+    "WASM model-manager.js": (
+        "VOICE_CATALOG holds only the fields name resolution needs; the "
+        "browser package has no --list-models"
+    ),
+}
+
+# Mirrors whose entries carry file sizes; each must equal the manifest bytes.
+SIZE_MIRRORS = frozenset(
+    {
+        "Python download.py",
+        "Python piper_train model_manager.py",
+        "C++ piper_plus_voices.json",
+        "C++ embedded catalog",
+        "Rust model_download.rs",
+        "C# VoiceCatalog.cs",
+        "Go voice_catalog.go",
+    }
+)
+SIZE_EXEMPT: dict[str, str] = {
+    "WASM model-manager.js": (
+        "VOICE_CATALOG has no size field; the browser download does not "
+        "compare sizes"
+    ),
+}
+# Rust's ModelInfo carries one `size_bytes`, for the ONNX file only.
+ONNX_SIZE_ONLY_MIRRORS = frozenset({"Rust model_download.rs"})
 
 _UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
 
@@ -125,6 +182,19 @@ def validate_canonical_notice(entry_key: str, entry: dict) -> list[str]:
     if entry.get("notice") and not entry.get("notice_files"):
         failures.append(f"  [canonical] {entry_key}: notice without notice_files")
     return failures
+
+
+def validate_canonical_description(entry_key: str, entry: dict) -> list[str]:
+    """Every entry needs one description that is literal-safe in every runtime."""
+    description = entry.get("description")
+    if not isinstance(description, str) or not description.strip():
+        return [f"  [canonical] {entry_key}: description is missing or empty"]
+    if '"' in description or "\\" in description:
+        return [
+            f"  [canonical] {entry_key}: description must not contain '\"' or "
+            f"'\\\\': {description!r}"
+        ]
+    return []
 
 
 def _notice_failures(
@@ -237,8 +307,8 @@ def _json_catalog_from_text(text: str, marker: str | None = None) -> dict | None
     return parsed if isinstance(parsed, dict) else None
 
 
-def _python_voice_catalog(text: str) -> dict | None:
-    """Read the literal PIPER_PLUS_VOICES assignment without executing code."""
+def _python_voice_catalog(text: str, name: str = "PIPER_PLUS_VOICES") -> dict | None:
+    """Read a literal catalog assignment (``name``) without executing code."""
     try:
         tree = ast.parse(text)
     except SyntaxError:
@@ -253,7 +323,7 @@ def _python_voice_catalog(text: str) -> dict | None:
             value = node.value
             targets = [node.target]
         if value is None or not any(
-            isinstance(target, ast.Name) and target.id == "PIPER_PLUS_VOICES"
+            isinstance(target, ast.Name) and target.id == name
             for target in targets
         ):
             continue
@@ -293,6 +363,12 @@ def _go_voice_catalog(text: str) -> dict[str, dict] | None:
                 else []
             ),
             "files": re.findall(r'RelativePath:\s*"([^"]+)"', block),
+            "sizes": {
+                path: int(size.replace("_", ""))
+                for path, size in re.findall(
+                    r'RelativePath:\s*"([^"]+)",\s*SizeBytes:\s*([0-9_]+)', block
+                )
+            },
         }
     return entries
 
@@ -349,6 +425,236 @@ def _wasm_voice_catalog(text: str) -> dict[str, dict] | None:
 def _quoted_field(block: str, field: str) -> str | None:
     match = re.search(rf"\b{re.escape(field)}:\s*\"([^\"]*)\"", block)
     return match.group(1) if match else None
+
+
+def _rust_registry_blocks(text: str, repo: str) -> list[str]:
+    """``ModelInfo`` blocks of the Rust built-in registry that name ``repo``.
+
+    Rust's legacy registry uses a runtime-specific model name, so its repo
+    URL is the stable identity key for the structured checks.
+    """
+    production = text.split("\n#[cfg(test)]", 1)[0]
+    registry_start = production.find("pub fn builtin_registry()")
+    registry_end = production.find("/// Catalog keys", registry_start)
+    if registry_start >= 0 and registry_end > registry_start:
+        production = production[registry_start:registry_end]
+    return [
+        block for block in _source_blocks(production, r"ModelInfo\s*\{") if repo in block
+    ]
+
+
+def _json_like_record(mirror_entry: object) -> dict | str:
+    """Description and sizes of a JSON / Python-literal catalog entry."""
+    if not isinstance(mirror_entry, dict):
+        return "identity key is missing"
+    files = mirror_entry.get("files")
+    sizes: dict[str, object] = {}
+    if isinstance(files, dict):
+        for path, info in files.items():
+            if isinstance(info, dict) and "size_bytes" in info:
+                sizes[path] = info["size_bytes"]
+    return {"description": mirror_entry.get("description"), "sizes": sizes}
+
+
+def mirror_record(
+    entry_key: str, entry: dict, mirror_label: str, text: str
+) -> dict | str | None:
+    """Return ``{"description", "sizes"}`` of one entry in one mirror.
+
+    A string is a failure reason. ``None`` means the mirror does not carry
+    this entry at all, which only the training-side registry may do (it has
+    no zero-shot base); the identity checks cover the other mirrors.
+    """
+    if mirror_label in {"C++ piper_plus_voices.json", "C++ embedded catalog"}:
+        catalog = _json_catalog_from_text(
+            text,
+            "PIPER_PLUS_CATALOG_JSON" if mirror_label == "C++ embedded catalog" else None,
+        )
+        if catalog is None:
+            return "invalid catalog JSON"
+        return _json_like_record(catalog.get(entry_key))
+
+    if mirror_label in {"Python download.py", "Python piper_train model_manager.py"}:
+        name = (
+            "PIPER_PLUS_VOICES"
+            if mirror_label == "Python download.py"
+            else "_BUILTIN_CATALOG"
+        )
+        catalog = _python_voice_catalog(text, name)
+        if catalog is None:
+            return f"{name} is not a literal catalog"
+        if mirror_label != "Python download.py" and entry_key not in catalog:
+            return None
+        return _json_like_record(catalog.get(entry_key))
+
+    if mirror_label == "Go voice_catalog.go":
+        catalog = _go_voice_catalog(text)
+        if catalog is None:
+            return "embeddedCatalog is not parseable"
+        if entry_key not in catalog:
+            return "identity key is missing"
+        return {"description": None, "sizes": catalog[entry_key]["sizes"]}
+
+    if mirror_label == "C# VoiceCatalog.cs":
+        blocks = [
+            block
+            for block in _source_blocks(text, r"new VoiceInfo\(")
+            if f'Key: "{entry_key}"' in block
+        ]
+        if len(blocks) != 1:
+            return f"expected one identity block, found {len(blocks)}"
+        block = blocks[0]
+        description = re.search(r'\bDescription:\s*"([^"]*)"', block)
+        return {
+            "description": description.group(1) if description else None,
+            "sizes": {
+                path: int(size)
+                for path, size in re.findall(
+                    r'VoiceFileInfo\(\s*"([^"]+)",\s*([0-9]+)', block
+                )
+            },
+        }
+
+    if mirror_label == "Rust model_download.rs":
+        blocks = _rust_registry_blocks(text, entry.get("repo_id", ""))
+        if len(blocks) != 1:
+            return f"expected one identity block, found {len(blocks)}"
+        block = blocks[0]
+        description = re.search(r'\bdescription:\s*"([^"]*)"', block)
+        size = re.search(r"\bsize_bytes:\s*Some\(\s*([0-9_]+)\s*\)", block)
+        return {
+            "description": description.group(1) if description else None,
+            "sizes": (
+                {entry["onnx_file"]: int(size.group(1).replace("_", ""))}
+                if size
+                else {}
+            ),
+        }
+
+    return f"no description / size reader for mirror {mirror_label!r}"
+
+
+def check_description(
+    entry_key: str, entry: dict, mirror_label: str, mirror_path: Path
+) -> list[str]:
+    """The mirror's description must equal the canonical one exactly."""
+    if not mirror_path.exists():
+        return [f"  MISSING {mirror_label}: {mirror_path}"]
+    text = normalize_mirror_text(mirror_path.read_text(encoding="utf-8"))
+    record = mirror_record(entry_key, entry, mirror_label, text)
+    if record is None:
+        return []
+    if isinstance(record, str):
+        return [f"  [{mirror_label}] {entry_key}: {record}"]
+    expected = entry.get("description")
+    if record["description"] != expected:
+        return [
+            f"  [{mirror_label}] {entry_key}: description {record['description']!r} "
+            f"differs from canonical {expected!r}"
+        ]
+    return []
+
+
+def _artifact_paths(model: dict) -> dict[str, object]:
+    """Repo path -> bytes of a manifest entry's artifacts.
+
+    Same path rule as check_model_sha256_manifest.artifact_paths: a bare
+    filename sits next to the `hf_mirror_url` file (zs-v1 lists `base.onnx`
+    under `releases/zs-v1/`); a filename with a `/` is the full repo path.
+    """
+    base_dir = ""
+    url, repo, revision = (
+        model.get("hf_mirror_url"),
+        model.get("hf_mirror_repo"),
+        model.get("hf_revision"),
+    )
+    if all(isinstance(value, str) for value in (url, repo, revision)):
+        prefix = f"https://huggingface.co/{repo}/resolve/{revision}/"
+        if url.startswith(prefix):
+            base_dir = posixpath.dirname(url[len(prefix) :])
+    paths: dict[str, object] = {}
+    for artifact in model.get("artifacts", []):
+        filename = artifact.get("filename")
+        if not isinstance(filename, str):
+            continue
+        path = filename if "/" in filename or not base_dir else f"{base_dir}/{filename}"
+        paths[path] = artifact.get("bytes")
+    return paths
+
+
+def load_manifest(path: Path = MANIFEST) -> dict | None:
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        print(f"ERROR: failed to read manifest {path}: {exc}", file=sys.stderr)
+        return None
+
+
+def expected_sizes(
+    entry_key: str, entry: dict, manifest: dict
+) -> tuple[dict[str, int], list[str]]:
+    """Canonical size of each catalog file: the published manifest `bytes`."""
+    repo = entry.get("repo_id")
+    revision = entry.get("revision")
+    candidates = [
+        model
+        for model in manifest.get("models", [])
+        if model.get("publish_status") == "published"
+        and model.get("hf_mirror_repo") == repo
+        and (revision is None or model.get("hf_revision") == revision)
+    ]
+    sizes: dict[str, int] = {}
+    failures: list[str] = []
+    for path in (entry.get("onnx_file"), entry.get("config_file")):
+        values = {
+            artifacts[path]
+            for artifacts in map(_artifact_paths, candidates)
+            if path in artifacts
+        }
+        if len(values) != 1 or not all(
+            type(value) is int and value > 0 for value in values
+        ):
+            failures.append(
+                f"  [manifest] {entry_key}: {repo}/{path} needs exactly one positive "
+                f"published `bytes` (found {sorted(map(repr, values))})"
+            )
+            continue
+        sizes[path] = values.pop()
+    return sizes, failures
+
+
+def check_sizes(
+    entry_key: str,
+    entry: dict,
+    sizes: dict[str, int],
+    mirror_label: str,
+    mirror_path: Path,
+) -> list[str]:
+    """Every catalog file size the mirror carries must equal the manifest bytes."""
+    if not mirror_path.exists():
+        return [f"  MISSING {mirror_label}: {mirror_path}"]
+    text = normalize_mirror_text(mirror_path.read_text(encoding="utf-8"))
+    record = mirror_record(entry_key, entry, mirror_label, text)
+    if record is None:
+        return []
+    if isinstance(record, str):
+        return [f"  [{mirror_label}] {entry_key}: {record}"]
+    wanted = (
+        [entry["onnx_file"]]
+        if mirror_label in ONNX_SIZE_ONLY_MIRRORS
+        else [entry["onnx_file"], entry["config_file"]]
+    )
+    failures: list[str] = []
+    for path in wanted:
+        if path not in sizes:
+            continue  # already reported against the manifest
+        actual = record["sizes"].get(path)
+        if actual != sizes[path]:
+            failures.append(
+                f"  [{mirror_label}] {entry_key}: size of {path} is {actual!r}, "
+                f"manifest bytes is {sizes[path]}"
+            )
+    return failures
 
 
 def _structured_identity_failures(
@@ -458,16 +764,7 @@ def _structured_identity_failures(
             return [f"  [{mirror_label}] {entry_key}: file metadata is not identity-aligned"]
         return []
 
-    # Rust's legacy registry uses a runtime-specific model name, so its repo
-    # URL is the stable identity key for this narrow structured check.
-    production = text.split("\n#[cfg(test)]", 1)[0]
-    registry_start = production.find("pub fn builtin_registry()")
-    registry_end = production.find("/// Catalog keys", registry_start)
-    if registry_start >= 0 and registry_end > registry_start:
-        production = production[registry_start:registry_end]
-    blocks = [
-        block for block in _source_blocks(production, r"ModelInfo\s*\{") if repo in block
-    ]
+    blocks = _rust_registry_blocks(text, repo)
     if len(blocks) != 1:
         return [
             f"  [{mirror_label}] {entry_key}: expected one identity block, found {len(blocks)}"
@@ -554,6 +851,7 @@ def main(
     mirrors: dict[str, Path] | None = None,
     alias_mirrors: dict[str, Path] | None = None,
     notice_mirrors: dict[str, Path] | None = None,
+    manifest_path: Path = MANIFEST,
 ) -> int:
     mirrors = MIRRORS if mirrors is None else mirrors
     alias_mirrors = ALIAS_MIRRORS if alias_mirrors is None else alias_mirrors
@@ -564,10 +862,33 @@ def main(
     print()
 
     all_failures: list[str] = []
+    manifest = load_manifest(manifest_path)
+    if manifest is None:
+        all_failures.append(f"  [manifest] cannot read {manifest_path}")
+        manifest = {}
+
+    # Every catalog mirror either has its description / sizes compared or
+    # carries a written reason for not holding them.
+    value_mirrors = {**mirrors, **notice_mirrors}
+    for label in value_mirrors:
+        for kind, checked, exempt in (
+            ("description", DESCRIPTION_MIRRORS, DESCRIPTION_EXEMPT),
+            ("size", SIZE_MIRRORS, SIZE_EXEMPT),
+        ):
+            if label not in checked and label not in exempt:
+                all_failures.append(
+                    f"  [{label}] no {kind} rule: add it to the {kind} mirrors "
+                    "or write the reason in the exemption table"
+                )
+    for f in all_failures:
+        print(f, file=sys.stderr)
 
     for entry_key, entry in canonical.items():
         print(f"== {entry_key} ==")
         canonical_failures = validate_canonical_notice(entry_key, entry)
+        canonical_failures += validate_canonical_description(entry_key, entry)
+        sizes, size_failures = expected_sizes(entry_key, entry, manifest)
+        canonical_failures += size_failures
         all_failures.extend(canonical_failures)
         for f in canonical_failures:
             print(f, file=sys.stderr)
@@ -589,6 +910,19 @@ def main(
                     print(f, file=sys.stderr)
             else:
                 print(f"  OK   {mirror_label}")
+        for mirror_label, mirror_path in value_mirrors.items():
+            value_failures: list[str] = []
+            if mirror_label in DESCRIPTION_MIRRORS:
+                value_failures += check_description(
+                    entry_key, entry, mirror_label, mirror_path
+                )
+            if mirror_label in SIZE_MIRRORS:
+                value_failures += check_sizes(
+                    entry_key, entry, sizes, mirror_label, mirror_path
+                )
+            all_failures.extend(value_failures)
+            for f in value_failures:
+                print(f, file=sys.stderr)
         print()
 
     if all_failures:
@@ -602,7 +936,8 @@ def main(
     print(
         f"OK all {len(canonical)} canonical entries present in all "
         f"{len(mirrors)} runtime mirrors, {len(alias_mirrors)} alias mirror(s) "
-        f"and {len(notice_mirrors)} notice mirror(s)"
+        f"and {len(notice_mirrors)} notice mirror(s); descriptions match and "
+        f"sizes match {manifest_path.name}"
     )
     return 0
 

@@ -574,18 +574,14 @@ public static class ShortTextProcessor
     }
 
     /// <summary>
-    /// SSML envelope check for Strategy C: after trimming leading whitespace,
-    /// the text starts with <c>"&lt;speak&gt;"</c> or <c>"&lt;speak "</c>.
-    /// The comparison is case-sensitive (ordinal), matching the Python
-    /// canonical <c>is_short_text</c>, Rust, Go and <c>SsmlParser.IsSsml</c>
-    /// (Issue #1092).
+    /// SSML envelope check for Strategy C: the SSML detection of
+    /// <see cref="PiperPlus.Core.Ssml.SsmlParser.IsSsml"/>, <c>^\s*&lt;speak[\s&gt;]</c>.
+    /// Case-sensitive, and <c>\s</c> is any Unicode whitespace (U+3000
+    /// included), so <c>"&lt;speak\t&gt;"</c> is SSML and <c>"&lt;SPEAK&gt;"</c>
+    /// is plain text, like Rust and Go (Issue #1092).
     /// </summary>
     private static bool StartsWithSpeakTag(string text)
-    {
-        var trimmedStart = text.AsSpan().TrimStart();
-        return trimmedStart.StartsWith("<speak>", StringComparison.Ordinal)
-            || trimmedStart.StartsWith("<speak ", StringComparison.Ordinal);
-    }
+        => PiperPlus.Core.Ssml.SsmlParser.IsSsml(text);
 
     /// <summary>
     /// Count non-whitespace Unicode code points (<see cref="System.Text.Rune"/>),

@@ -51,6 +51,10 @@ NLTKの `cmudict` / 品詞タグ用データは従来どおり別途ダウンロ
 `averaged_perceptron_tagger_eng` と `cmudict` を探し、無ければダウンロードします。
 旧名の `averaged_perceptron_tagger` だけでは足りません。オフライン環境では、この2つを
 事前に取得してください（例: `python -m nltk.downloader averaged_perceptron_tagger_eng cmudict`）。
+CI・Docker イメージ・HF Space と同じ版のデータで英語の読みを揃えるには、
+`nltk.download` ではなく `python scripts/fetch_nltk_data.py --dest DIR` で
+固定した nltk_data の commit から sha256 を確かめて取得し、`NLTK_DATA=DIR` を
+設定してください (`nltk.download` はその日の最新を取るため、読みが変わることがあります)。
 
 `piper-train` をチェックアウト外で `pip install src/python` だけで導入すると、
 pipはuv workspaceのローカル参照を知らないため、PyPI版の
