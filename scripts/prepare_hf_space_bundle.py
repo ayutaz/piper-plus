@@ -19,6 +19,11 @@ APP_FILES = (
     "README.md",
     "zero_shot.py",
 )
+# Repository files the Space imports from its root: source -> bundle name.
+REPO_FILES = {
+    # app.py fetches the pinned NLTK data with it (#1076).
+    "scripts/fetch_nltk_data.py": "fetch_nltk_data.py",
+}
 
 
 def _copy_file(source: Path, target: Path) -> None:
@@ -42,6 +47,8 @@ def prepare_bundle(output: Path, model: str = "multilingual-test-medium") -> Non
 
     for name in APP_FILES:
         _copy_file(space / name, output / name)
+    for source, name in REPO_FILES.items():
+        _copy_file(REPO_ROOT / source, output / name)
     shutil.copytree(space / "zs-v1", output / "zs-v1", ignore=_ignore_python_cache)
 
     model_source = REPO_ROOT / "test" / "models" / f"{model}.onnx"
