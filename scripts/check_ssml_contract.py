@@ -6,13 +6,18 @@ Verifies byte-for-byte agreement across the three sources of truth:
     2. ``src/python/g2p/piper_plus_g2p/ssml.py``               — Python canonical
     3. ``tests/fixtures/ssml/contract.json``                   — JSON fixture
                                                                 consumed by
-                                                                Rust/Go/C# tests
+                                                                every runtime's
+                                                                tests
 
 If any of the three drifts from the others, this script exits non-zero. The
 JSON fixture is checked via ``regenerate_ssml_fixture.py --check`` (which
 also performs an internal toml ↔ Python comparison before writing); this
 script duplicates the toml ↔ Python comparison so a missing/stale fixture
 does not mask a Python ↔ toml drift.
+
+It also checks that the fixture carries ``cases`` (SSML input -> segments)
+and that the test of each runtime in ``RUNTIME_FIXTURE_READERS`` opens the
+fixture and reads ``cases`` (Issue #1091).
 
 Usage:
     python scripts/check_ssml_contract.py            # CI mode
@@ -42,6 +47,24 @@ FIXTURE_PATH = REPO_ROOT / "tests/fixtures/ssml/contract.json"
 SSML_PY_PATH = REPO_ROOT / "src/python/g2p/piper_plus_g2p/ssml.py"
 SSML_WASM_PATH = REPO_ROOT / "src/wasm/g2p/src/ssml.js"
 REGEN_SCRIPT = REPO_ROOT / "scripts/regenerate_ssml_fixture.py"
+
+# The test of each runtime that parses every entry of the fixture's ``cases``
+# (Issue #1091). Renaming one of these files, or a test that stops opening
+# the fixture or stops reading ``cases``, fails this gate.
+RUNTIME_FIXTURE_READERS: dict[str, Path] = {
+    "rust": REPO_ROOT / "src/rust/piper-plus-g2p/tests/ssml_contract.rs",
+    "go": REPO_ROOT / "src/go/piperplus/ssml/contract_fixture_test.go",
+    "csharp": REPO_ROOT
+    / "src/csharp/PiperPlus.Core.Tests/Ssml/SsmlContractFixtureTests.cs",
+    "cpp": REPO_ROOT / "src/cpp/tests/test_ssml.cpp",
+    "wasm": REPO_ROOT / "src/wasm/g2p/test/test-ssml.js",
+    "python_runtime_fallback": REPO_ROOT
+    / "src/python_run/tests/test_ssml_parser_runtime.py",
+}
+# A reader names the fixture (as one path or as joined pieces) and the
+# ``cases`` key (a quoted key, or ``.cases`` in JS).
+_READS_CASES_RE = re.compile(r"""["']cases["']|\.cases\b""")
+MIN_CASES = 20
 
 
 def _load_python_canonical() -> dict[str, Any]:
@@ -280,6 +303,49 @@ def _check_fixture_byte_for_byte(verbose: bool) -> list[str]:
     ]
 
 
+def _display(path: Path) -> str:
+    try:
+        return str(path.relative_to(REPO_ROOT))
+    except ValueError:
+        return f"<outside-repository>/{path.name}"
+
+
+def check_runtime_fixture_readers() -> list[str]:
+    """Return errors for runtime tests that do not read the fixture cases."""
+    errors: list[str] = []
+    for runtime, path in RUNTIME_FIXTURE_READERS.items():
+        if not path.exists():
+            errors.append(f"{runtime}: SSML fixture test missing: {_display(path)}")
+            continue
+        src = path.read_text(encoding="utf-8")
+        if "contract.json" not in src or "ssml" not in src:
+            errors.append(
+                f"{runtime}: {_display(path)} does not open "
+                "tests/fixtures/ssml/contract.json"
+            )
+        elif not _READS_CASES_RE.search(src):
+            errors.append(
+                f"{runtime}: {_display(path)} does not read the fixture's cases"
+            )
+    return errors
+
+
+def _check_fixture_cases(fixture: dict[str, Any]) -> list[str]:
+    """The fixture must carry enough cases, each with segments."""
+    cases = fixture.get("cases")
+    if not isinstance(cases, list) or len(cases) < MIN_CASES:
+        count = len(cases) if isinstance(cases, list) else 0
+        return [f"fixture cases: expected at least {MIN_CASES}, found {count}"]
+    errors: list[str] = []
+    for case in cases:
+        if not case.get("expected"):
+            errors.append(f"fixture cases: {case.get('id')!r} has no expected segments")
+    for case in fixture.get("divergent_cases", []):
+        if not str(case.get("reason", "")).strip():
+            errors.append(f"fixture divergent_cases: {case.get('id')!r} has no reason")
+    return errors
+
+
 def check_required_runtime_files() -> list[str]:
     """Return errors for runtime sources required by the three-way gate."""
     if SSML_WASM_PATH.exists():
@@ -291,9 +357,7 @@ def check_required_runtime_files() -> list[str]:
         # temporary path. Keep the check fail-closed without allowing the
         # diagnostic itself to raise while formatting that path.
         display_path = f"<outside-repository>/{SSML_WASM_PATH.name}"
-    return [
-        f"required SSML runtime file missing: {display_path}"
-    ]
+    return [f"required SSML runtime file missing: {display_path}"]
 
 
 def main() -> int:
@@ -327,6 +391,8 @@ def main() -> int:
     all_errors.extend(_check_toml_vs_python(contract, py, args.verbose))
     all_errors.extend(_check_fixture_vs_toml(contract, fixture, args.verbose))
     all_errors.extend(_check_fixture_byte_for_byte(args.verbose))
+    all_errors.extend(_check_fixture_cases(fixture))
+    all_errors.extend(check_runtime_fixture_readers())
 
     required_file_errors = check_required_runtime_files()
     all_errors.extend(required_file_errors)
@@ -348,7 +414,9 @@ def main() -> int:
 
     print(
         "OK: SSML contract toml ↔ Python canonical (ssml.py) ↔ JSON fixture "
-        "(tests/fixtures/ssml/contract.json) all agree."
+        "(tests/fixtures/ssml/contract.json) all agree; "
+        f"{len(fixture['cases'])} cases are read by "
+        f"{', '.join(RUNTIME_FIXTURE_READERS)}."
     )
     return 0
 

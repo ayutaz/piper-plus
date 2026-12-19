@@ -9,8 +9,10 @@ import (
 // SplitSentences splits text into individual sentences for streaming synthesis.
 // It handles multiple languages: Japanese (。！？．), Chinese (。！？), and
 // Western (.!?). Punctuation is kept attached to the preceding sentence.
-// Trailing closing punctuation (e.g. 」 ） ”) is consumed greedily as part
-// of the same sentence so that 「こんにちは。」 stays in one chunk.
+// A run of terminators ("Wait...", "Really?!", "えっ！？") is one sentence
+// boundary (Issue #1079), and the closing punctuation right after the run
+// (e.g. 」 ） ”) is consumed greedily as part of the same sentence so that
+// 「こんにちは。」 stays in one chunk.
 //
 // Mirrors Python/Rust/C++ canonical implementations — see
 // docs/spec/text-splitter-contract.toml for the shared character set spec.
@@ -75,8 +77,20 @@ func splitSentencesPlain(text string) []string {
 			continue
 		}
 
-		// Greedily consume trailing closing punctuation (e.g. 」 ） ”) so
-		// that 「こんにちは。」 stays in one chunk. Issue #346.
+		// The terminators right after this one belong to the same boundary,
+		// so "Wait..." and "Really?!" stay whole and no chunk is made of
+		// terminators alone (terminator_runs = "one-boundary", Issue #1079).
+		// They need no full-stop check: a full stop right after a terminator
+		// has neither a digit nor a letter before it. Whitespace ends the run.
+		for i < n && isSentenceTerminator(runes[i]) &&
+			(inPhonemes == nil || !inPhonemes[i]) {
+			current.WriteRune(runes[i])
+			i++
+		}
+
+		// Then greedily consume trailing closing punctuation (e.g. 」 ） ”)
+		// so that 「こんにちは。」 stays in one chunk. Issue #346. The run is
+		// taken first: "本当？」！" gives ["本当？」", "！"].
 		for i < n && isClosingPunctuation(runes[i]) {
 			current.WriteRune(runes[i])
 			i++

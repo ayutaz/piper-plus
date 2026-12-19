@@ -37,7 +37,7 @@ for each (duration_frames, phoneme_token):
 
 **デフォルト値:**
 
-- `hop_length`: 256 (VITS medium quality)
+- `hop_length`: モデル設定 (`config.json` の `audio.hop_size`)。無いか 0 以下なら 256 (VITS medium quality)
 - `sample_rate`: モデル設定 (`config.json` の `audio.sample_rate`、通常 22050)
 
 22050Hz / 256 hop の場合、1 フレーム ≈ 11.61 ms。
@@ -212,7 +212,7 @@ with open("output.srt", "w") as f:
 
 - 計算式: `frame_time_ms = (hop_length / sample_rate) * 1000`
 - フィールド名: snake_case (`start_ms`, `end_ms`, `duration_ms`, `total_duration_ms`, `sample_rate`)
-- ID → 音素文字列の逆引き: PUA 文字 (U+E000–U+F8FF) は `U+XXXX` 形式へフォールバック
+- ID → 音素文字列の逆引き: PUA 文字 (U+E000–U+F8FF) は `pua.json` のトークン名 (`ch`、`tone3`、`tʃ` など) で表示し、名前の無いものだけ `U+XXXX` 形式へフォールバック
 - 短文 padding 適用時: original phoneme IDs を保持し timing 計算に使用
 
 ## 複数発話と分割合成

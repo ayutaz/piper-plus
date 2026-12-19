@@ -7,8 +7,10 @@ namespace PiperPlus.Core.Tests.Ssml;
 //
 // These tests pin the *current* defensive behaviour against well-known
 // XML attack vectors (XXE, billion-laughs, external DTD, processing
-// instructions). The cases mirror analogous fixtures in the
-// Python / Rust / Go runtimes so cross-runtime drift can be detected.
+// instructions). The payloads are written inline here and mirror the
+// analogous tests in the Python / Rust / Go runtimes; this file does not
+// read any fixture. The shared tests/fixtures/ssml/contract.json
+// (constants and `cases`) is read by SsmlContractFixtureTests.cs.
 //
 // Contract for each case:
 //   1. The parser MUST NOT crash, segfault, OOM, or hang.

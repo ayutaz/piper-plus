@@ -8,7 +8,9 @@ edition = "2021"
 #
 # Targets:
 #   - fuzz_ssml         : SsmlParser::parse / is_ssml — XML parser, regex fallback
-#   - fuzz_text_splitter: piper_core::text_splitter::split_sentences — char-boundary edge cases
+#   - fuzz_text_splitter: piper_core::streaming::split_sentences (the contract
+#                         splitter, Issue #1079) and text_splitter::split_chunks
+#                         — char-boundary edge cases
 #
 # Usage (requires nightly):
 #   rustup toolchain install nightly

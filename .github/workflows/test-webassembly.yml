@@ -88,13 +88,20 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
-env:
-  NODE_VERSION: '24.x'
-
 jobs:
   test-openjtalk-web:
+    name: test-openjtalk-web (node ${{ matrix.node-version }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # 24.x is the engines floor (>=24.0.0, no upper bound); 26.x is the
+        # newest LTS, run on a push to dev only (#1105,
+        # docs/ci/pr-vs-dev-matrix.md).
+        node-version: ['24.x', '26.x']
+        exclude:
+          - node-version: ${{ github.event_name == 'pull_request' && '26.x' || '' }}
 
     steps:
     - uses: actions/checkout@v6.1.0
@@ -104,7 +111,7 @@ jobs:
     - name: Setup Node.js
       uses: actions/setup-node@v6.5.0
       with:
-        node-version: ${{ env.NODE_VERSION }}
+        node-version: ${{ matrix.node-version }}
         package-manager-cache: false
 
     # setup-node's `cache: npm` saves on every ref; npm-cache saves on dev
@@ -235,9 +242,12 @@ jobs:
           test/js/test-speaker-embedding.js \
           test/js/test-input-sanitize-contract.js
 
+    # Coverage and the build artifact come from the engines-floor leg only:
+    # both legs would upload the same `openjtalk-web-build` name, and
+    # upload-artifact refuses a name that already exists in the run.
     - name: Upload coverage to Codecov (wasm)
       uses: codecov/codecov-action@v6.0.2
-      if: always()
+      if: always() && matrix.node-version == '24.x'
       with:
         files: src/wasm/openjtalk-web/coverage/lcov.info
         flags: wasm
@@ -251,7 +261,7 @@ jobs:
 
     - name: Upload coverage to Codecov (g2p-wasm)
       uses: codecov/codecov-action@v6.0.2
-      if: always()
+      if: always() && matrix.node-version == '24.x'
       with:
         files: src/wasm/g2p/coverage/lcov.info
         flags: g2p-wasm
@@ -321,7 +331,7 @@ jobs:
 
     - name: Upload artifacts
       uses: actions/upload-artifact@v7.0.2
-      if: always()
+      if: always() && matrix.node-version == '24.x'
       with:
         name: openjtalk-web-build
         path: |

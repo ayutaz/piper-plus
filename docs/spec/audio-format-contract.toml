@@ -17,17 +17,10 @@
 # tests and golden fixtures are expected to be kept in sync with these
 # values manually.
 #
-# Implementations:
-#   Python (runtime):   src/python_run/piper_plus/voice.py            (wave.Wave_write.setsampwidth/setnchannels/setframerate)
-#                       src/python_run/piper_plus/http_server.py      (_build_streaming_wav_header — manual RIFF assembly)
-#                       src/python_run/piper_plus/webui.py            (Gradio output)
-#   Rust:               src/rust/piper-core/src/engine.rs        (synth → f32 → i16 → WAV)
-#   Go:                 src/go/piperplus/synthesize.go           (encoding/binary little-endian writes)
-#   C#:                 src/csharp/PiperPlus.Core/Inference/PiperSession.cs  (BinaryWriter)
-#   C/C++:              src/cpp/piper.cpp                       (manual RIFF assembly)
-#   WASM/JS:            src/wasm/openjtalk-web/src/index.js      (DataView little-endian writes)
-#   Kotlin/Android:     (G2P-only package; no audio output)
-#   Swift (synthesis):  Sources/PiperPlus/                       (FFI bridge to Rust shared lib)
+# Implementations: listed in [implementations] below, which
+# scripts/check_audio_format_contract.py reads (Issue #1060). Kotlin/Android
+# is G2P-only (no audio output). Swift synthesis goes through the C API shared
+# library and inherits the C/C++ writer.
 
 [meta]
 spec_version = "1.0"
@@ -37,6 +30,28 @@ status = "stable"
 applies_to = ["python", "rust", "go", "csharp", "cpp", "wasm-js", "swift"]
 canonical_source = "src/python_run/piper_plus/http_server.py:_build_streaming_wav_header"
 forward_compat_policy = "strict"
+
+# ===========================================================================
+# Implementations — files that write the WAV header or set its sample format
+# ===========================================================================
+# scripts/check_audio_format_contract.py reads this table: every key must be
+# a runtime in [meta].applies_to and every path must exist. Renaming or
+# deleting one of these files without updating this table fails the gate.
+
+[implementations]
+python = [
+    "src/python_run/piper_plus/voice.py",        # wave.Wave_write.setsampwidth/setnchannels/setframerate
+    "src/python_run/piper_plus/http_server.py",  # _build_streaming_wav_header (manual RIFF assembly)
+    "src/python_run/piper_plus/webui.py",        # Gradio output (wave.Wave_write)
+]
+rust = ["src/rust/piper-core/src/engine.rs"]          # synth -> f32 -> i16 -> WAV
+go = ["src/go/piperplus/synthesize.go"]               # encoding/binary little-endian writes
+csharp = ["src/csharp/PiperPlus.Core/Inference/PiperSession.cs"]  # BinaryWriter
+cpp = [
+    "src/cpp/piper.cpp",     # textToWavFile / phonemeIdsToWavFile / phonemesToWavFile
+    "src/cpp/wavfile.hpp",   # writeWavHeader (manual RIFF assembly)
+]
+wasm-js = ["src/wasm/openjtalk-web/src/index.js"]     # DataView little-endian writes
 
 # ===========================================================================
 # Sample format — locked by the trained model

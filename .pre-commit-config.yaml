@@ -348,7 +348,7 @@ repos:
         name: "tests/scripts and npm node:test files run by a CI workflow (meta gate)"
         entry: uv run --no-sync python scripts/check_orphan_test_files.py
         language: system
-        files: ^(tests/scripts/test_.*\.py|src/wasm/(g2p|openjtalk-web)/(package\.json|test/.*\.m?js)|\.github/workflows/.*\.ya?ml|scripts/check_orphan_test_files\.py)$
+        files: ^((tests|src/python/smoke_tests)/(.+/)?test_[^/]*\.py|src/wasm/(g2p|openjtalk-web)/(package\.json|test/.*\.m?js)|\.github/workflows/.*\.ya?ml|scripts/check_orphan_test_files\.py)$
         pass_filenames: false
 
       # SRT の ms 丸めは言語既定が分かれる (Python round() / .NET Math.Round は
@@ -497,7 +497,7 @@ repos:
         name: no legacy `import piper` / `from piper import` (v2.0 rename gate)
         entry: uv run --no-sync python scripts/check_no_legacy_piper_imports.py
         language: system
-        files: ^(.*\.py|docs/design/piper\-plus\-module\-rename\-v2\.md|docs/migration/piper\-phonemize\-retirement\.md|scripts/check_no_legacy_piper_imports\.py)$
+        files: ^(.*\.(py|ipynb)|docs/design/piper\-plus\-module\-rename\-v2\.md|docs/migration/piper\-phonemize\-retirement\.md|scripts/check_no_legacy_piper_imports\.py)$
         pass_filenames: true
 
       # SSML subset 仕様 byte-for-byte 三方向 drift gate。
@@ -508,7 +508,7 @@ repos:
         name: SSML subset contract (toml ↔ python ↔ fixture)
         entry: uv run --no-sync python scripts/check_ssml_contract.py
         language: system
-        files: ^(docs/spec/ssml-contract\.toml|src/python/g2p/piper_plus_g2p/ssml\.py|tests/fixtures/ssml/contract\.json|scripts/check_ssml_contract\.py|scripts/regenerate_ssml_fixture\.py|src/wasm/g2p/src/ssml\.js)$
+        files: ^(docs/spec/ssml-contract\.toml|src/python/g2p/piper_plus_g2p/ssml\.py|tests/fixtures/ssml/contract\.json|scripts/check_ssml_contract\.py|scripts/regenerate_ssml_fixture\.py|src/wasm/g2p/src/ssml\.js|src/rust/piper-plus-g2p/tests/ssml_contract\.rs|src/go/piperplus/ssml/contract_fixture_test\.go|src/csharp/PiperPlus\.Core\.Tests/Ssml/SsmlContractFixtureTests\.cs|src/cpp/tests/test_ssml\.cpp|src/wasm/g2p/test/test-ssml\.js|src/python_run/tests/test_ssml_parser_runtime\.py)$
         pass_filenames: false
 
       # Streaming API の cross-runtime drift gate。 契約が挙げる 6 runtime の
@@ -666,7 +666,7 @@ repos:
         name: Short-text strategy contract (6 runtimes vs toml)
         entry: uv run --no-sync python scripts/check_short_text_contract.py
         language: system
-        files: ^(docs/spec/short-text-contract\.toml|scripts/check_short_text_contract\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/short_text\.rs|src/rust/piper-core/src/voice\.rs|src/go/piperplus/.*\.go|src/python/piper_train/infer_onnx\.py)$
+        files: ^(docs/spec/short-text-contract\.toml|scripts/check_short_text_contract\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/short_text\.rs|src/rust/piper-core/src/voice\.rs|src/go/piperplus/.*\.go|src/python/piper_train/infer_onnx\.py|src/python_run/piper_plus/api/(api|engine)\.py|src/python/piper_wyoming/__main__\.py|docker/python-inference/inference\.py|docker/webui/app\.py)$
         pass_filenames: false
 
       # Text splitter (.!?。！？．) 終止符による文単位分割の cross-runtime
@@ -699,14 +699,14 @@ repos:
         files: ^(docs/spec/inference-input-contract\.toml|scripts/check_inference_input_contract\.py|src/python_run/piper_plus/(voice|config|inference_config)\.py|src/rust/piper-core/src/engine\.rs|src/go/piperplus/synthesize\.go|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/python/piper_train/infer_onnx\.py|src/python/piper_train/speaker_encoder/ecapa_tdnn\.py|src/python_run/piper_plus/http_server\.py)$
         pass_filenames: false
 
-      # Audio output format (sample_rate=22050 / 16-bit / mono / LE) の
+      # Audio output format (sample_rate / 16-bit / mono / LE) の
       # cross-runtime gate。 既存 CI のみだったもの。 sample_rate mismatch は
       # silent pitch shift を引き起こすため drift 検出が critical。
       - id: audio-format-contract
         name: Audio output format contract (WAV header parity)
         entry: uv run --no-sync python scripts/check_audio_format_contract.py
         language: system
-        files: ^(docs/spec/audio-format-contract\.toml|scripts/check_audio_format_contract\.py|src/python_run/piper_plus/(voice|http_server|webui)\.py|src/rust/piper-core/src/engine\.rs|src/go/piperplus/synthesize\.go|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/wasm/openjtalk-web/src/index\.js)$
+        files: ^(docs/spec/audio-format-contract\.toml|scripts/check_audio_format_contract\.py|src/python_run/piper_plus/(voice|http_server|webui)\.py|src/cpp/(piper\.cpp|wavfile\.hpp)|src/rust/piper-core/src/engine\.rs|src/go/piperplus/synthesize\.go|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/wasm/openjtalk-web/src/index\.js)$
         pass_filenames: false
 
       # ORT session warmup / threading / opt_path contract gate。 全 runtime の
@@ -879,10 +879,10 @@ repos:
       # 全 pyproject.toml の requires-python が drift していないか pin。
       # silent type error / import failure の防止。
       - id: workspace-python-parity
-        name: uv workspace requires-python parity (6 pyproject.toml)
+        name: uv workspace requires-python parity (every tracked pyproject.toml)
         entry: uv run --no-sync python scripts/check_workspace_python_parity.py
         language: system
-        files: ^(pyproject\.toml|src/python(_run|_stub)?/pyproject\.toml|src/python/g2p/pyproject\.toml|src/rust/piper-python/pyproject\.toml|scripts/check_workspace_python_parity\.py)$
+        files: ^((.*/)?pyproject\.toml|scripts/check_workspace_python_parity\.py)$
         pass_filenames: false
 
       # Wave 5-14 — 学習 CLI Template (CLAUDE.md) vs argparse drift gate。

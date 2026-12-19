@@ -79,7 +79,25 @@ fn is_western_sentence_end(c: char) -> bool {
 /// - Newlines/paragraph breaks
 /// - Quoted speech ("Hello." he said)
 /// - Abbreviations (Mr. Dr. etc. - don't split these)
+///
+/// Deprecated: these rules are not the ones of
+/// `docs/spec/text-splitter-contract.toml`, which the other runtimes and
+/// [`crate::streaming::split_sentences`] follow (Issue #1079). That function
+/// splits "Mr." off as a chunk, keeps `[[ ]]` blocks and `<speak>` envelopes
+/// whole, and does not split on paragraph breaks alone.
+#[deprecated(
+    since = "0.5.5",
+    note = "Use `piper_plus::streaming::split_sentences`, which follows \
+            docs/spec/text-splitter-contract.toml like the other runtimes. \
+            This function will be removed in 0.6.0 (Issue #1079)."
+)]
 pub fn split_sentences(text: &str) -> Vec<String> {
+    split_sentences_legacy(text)
+}
+
+/// The rules of the deprecated [`split_sentences`], kept for [`split_chunks`]
+/// so that it does not change while the deprecated function remains.
+fn split_sentences_legacy(text: &str) -> Vec<String> {
     if text.is_empty() || text.chars().all(|c| c.is_whitespace()) {
         return Vec::new();
     }
@@ -321,7 +339,7 @@ fn split_at_clauses(text: &str) -> Vec<String> {
 ///
 /// First splits into sentences, then merges/splits to respect size limits.
 pub fn split_chunks(text: &str, config: &SplitConfig) -> Vec<TextChunk> {
-    let sentences = split_sentences(text);
+    let sentences = split_sentences_legacy(text);
     if sentences.is_empty() {
         return Vec::new();
     }
@@ -391,6 +409,8 @@ pub fn split_chunks(text: &str, config: &SplitConfig) -> Vec<TextChunk> {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
+// These tests pin the deprecated `split_sentences` itself.
+#[allow(deprecated)]
 mod tests {
     use super::*;
 
