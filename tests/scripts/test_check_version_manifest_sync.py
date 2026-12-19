@@ -230,3 +230,15 @@ def test_lint_gates_inline_copy_reads_the_csharp_user_agent(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "actual=0.6.1" in result.stdout
+
+
+def test_committed_manifest_covers_the_piper_python_wheel():
+    # #1083: the PyO3 wheel's pyproject must keep taking its version from the
+    # Cargo workspace ([rust]); a static version would drift unseen.
+    import tomllib
+
+    module = _load()
+    with module.SPEC.open("rb") as fh:
+        spec = tomllib.load(fh)
+    entry = spec["rust"]["python"]
+    assert entry == {"manifest": "src/rust/piper-python/pyproject.toml", "dynamic": True}

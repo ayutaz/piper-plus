@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 41
-unique_paths = 308
+unique_paths = 309
 
 # Forward index: spec → paths
 
@@ -447,6 +447,7 @@ paths = [
     "src/python/piper_train/VERSION",
     "src/python/pyproject.toml",
     "src/rust/Cargo.toml",
+    "src/rust/piper-python/pyproject.toml",
     "src/wasm/g2p/package.json",
     "src/wasm/openjtalk-web/package.json",
 ]
@@ -1863,6 +1864,11 @@ specs = [
 [path."src/rust/piper-plus-g2p/tests/input_sanitize.rs"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/rust/piper-python/pyproject.toml"]
+specs = [
+    "release-versions.toml",
 ]
 
 [path."src/rust/piper-wasm/"]

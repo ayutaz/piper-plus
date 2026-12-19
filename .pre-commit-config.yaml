@@ -1118,7 +1118,7 @@ repos:
         name: version manifest sync (10 polyglot manifests)
         entry: uv run --no-sync python scripts/check_version_manifest_sync.py
         language: system
-        files: ^(VERSION|src/python/piper_train/VERSION|pyproject\.toml|src/python(_run|/g2p)?/pyproject\.toml|src/rust/Cargo\.toml|src/csharp/PiperPlus\.(Core|Cli)/PiperPlus\.(Core|Cli)\.csproj|src/csharp/PiperPlus\.Core/Config/HttpUserAgent\.cs|src/wasm/(g2p|openjtalk-web)/package\.json|Package\.swift|android/gradle\.properties|docs/spec/release-versions\.toml|scripts/check_version_manifest_sync\.py)$
+        files: ^(VERSION|src/python/piper_train/VERSION|pyproject\.toml|src/python(_run|/g2p)?/pyproject\.toml|src/rust/Cargo\.toml|src/rust/piper-python/pyproject\.toml|src/csharp/PiperPlus\.(Core|Cli)/PiperPlus\.(Core|Cli)\.csproj|src/csharp/PiperPlus\.Core/Config/HttpUserAgent\.cs|src/wasm/(g2p|openjtalk-web)/package\.json|Package\.swift|android/gradle\.properties|docs/spec/release-versions\.toml|scripts/check_version_manifest_sync\.py)$
         pass_filenames: false
 
       # Language list 3-way parity (WebUI / CLI / FastAPI test fixture).
