@@ -45,7 +45,7 @@
 #
 # WASM: until Issue #1079 its TextChunker picked the terminator set by
 # language (ja: 。！？．!?, other: .!?．), did not consume closing punctuation
-# and kept 29 titles such as "Mr." whole, so zh / ko text was never split. It
+# and kept 30 abbreviations such as "Mr." whole, so zh / ko text was never split. It
 # now applies the rules of this file whatever the language, and has its own
 # row in the fixture's `runtimes` table.
 #
@@ -294,7 +294,7 @@ inline_phoneme_blocks = "atomic"
 # the same phonemes when it is split off, so it still ends a chunk. Issue
 # #1079 kept this: g2p_en reads "Mr." as "mister" whether or not "Smith" is in
 # the same chunk, so the only cost of the split is a short pause. A list of
-# titles is open-ended and language-specific (WASM kept 29, the deprecated
+# titles is open-ended and language-specific (WASM kept 30, the deprecated
 # Rust text_splitter.rs 41, the others none), and every entry would be one
 # more list the six runtimes have to keep equal; "e.g." and "i.e." are listed
 # only because splitting them changes the phonemes.
