@@ -42,6 +42,60 @@ pub const DEFAULT_WARMUP_RUNS: usize = 2;
 pub const WARMUP_PHONEME_LENGTH: usize = 100;
 
 // ---------------------------------------------------------------------------
+// ORT セッション契約の値。docs/spec/ort-session-contract.toml と同期させること。
+// tests/test_ort_session_contract.rs が fixture
+// (tests/fixtures/ort_session/contract.json) とこれらの定数を比べる。
+// 本番コードはリテラルではなくこれらの定数を使う。
+// ---------------------------------------------------------------------------
+
+/// inter-op スレッド数 (session.inter_op_threads)。
+pub const INTER_OP_THREADS: usize = 1;
+
+/// 並列実行モードを使うか。`false` = SEQUENTIAL (session.execution_mode)。
+/// VITS は分岐が少なく並列化のメリットが薄い。
+pub const PARALLEL_EXECUTION: bool = false;
+
+/// メモリパターン最適化 (session.enable_memory_pattern)。
+pub const ENABLE_MEMORY_PATTERN: bool = true;
+
+/// `session.dynamic_block_base` (session.dynamic_block_base)。
+pub const DYNAMIC_BLOCK_BASE: u32 = 4;
+
+/// warmup のダミー入力の先頭 ID (warmup.bos_token)。
+pub const WARMUP_BOS_TOKEN: i64 = 1;
+
+/// warmup のダミー入力の末尾 ID (warmup.eos_token)。
+pub const WARMUP_EOS_TOKEN: i64 = 2;
+
+/// warmup のダミー音素 ID (warmup.dummy_phoneme)。
+pub const WARMUP_DUMMY_PHONEME: i64 = 8;
+
+/// warmup の noise_scale (warmup.noise_scale)。
+pub const WARMUP_NOISE_SCALE: f32 = 0.4;
+
+/// warmup の length_scale (warmup.length_scale)。
+pub const WARMUP_LENGTH_SCALE: f32 = 1.0;
+
+/// warmup の noise_w (warmup.noise_w)。
+pub const WARMUP_NOISE_W: f32 = 0.5;
+
+/// 最適化済みモデルキャッシュの拡張子 (cache.optimized_extension)。
+/// 実際のパスは `<model>.<device_label>.<OPTIMIZED_CACHE_EXTENSION>`。
+pub const OPTIMIZED_CACHE_EXTENSION: &str = "opt.onnx";
+
+/// キャッシュ完了を示すセンチネルの拡張子 (cache.sentinel_extension)。
+pub const CACHE_SENTINEL_EXTENSION: &str = "opt.onnx.ok";
+
+/// センチネルファイルの中身 (cache.sentinel_content)。
+pub const CACHE_SENTINEL_CONTENT: &str = "ok";
+
+/// キャッシュパスに入れるデバイス名。コロンを除く: `"cuda:0"` → `"cuda0"`
+/// (cache.device_label_cpu / cache.device_label_cuda_format、C#/Python と統一)。
+pub fn cache_device_label(device_type: &crate::gpu::DeviceType) -> String {
+    device_type.to_string().replace(':', "")
+}
+
+// ---------------------------------------------------------------------------
 // 短テキスト緩和策の定数 (Strategy A + B)
 // docs/spec/short-text-contract.toml と同期させること。
 // ---------------------------------------------------------------------------
@@ -514,14 +568,11 @@ impl OnnxEngine {
         // キャッシュパスにデバイス名を含める (D5: CPU/CUDA 混用防止)。
         // センチネルファイル (.ok) で書き込み完了を保証 (F1: 中断耐性)。
         // コロンを除去: "cuda:0" → "cuda0" (C#/Python と統一)
-        let device_label = device_type.to_string().replace(':', "");
-        let cache_ext = format!("{}.opt.onnx", device_label);
-        let optimized_path = model_path.with_extension(&cache_ext);
-        let sentinel_path = {
-            let mut s = optimized_path.as_os_str().to_owned();
-            s.push(".ok");
-            std::path::PathBuf::from(s)
-        };
+        let device_label = cache_device_label(&device_type);
+        let optimized_path =
+            model_path.with_extension(format!("{device_label}.{OPTIMIZED_CACHE_EXTENSION}"));
+        let sentinel_path =
+            model_path.with_extension(format!("{device_label}.{CACHE_SENTINEL_EXTENSION}"));
 
         // キャッシュ有効: .opt.onnx と .ok の両方が存在する場合のみ
         let cache_hit = optimized_path.exists() && sentinel_path.exists();
@@ -582,6 +633,9 @@ impl OnnxEngine {
         if cache_save_enabled && temp_optimized_path.exists() {
             match std::fs::rename(&temp_optimized_path, &optimized_path) {
                 Ok(()) => {
+                    // scripts/check_ort_cache_concurrency.py は sentinel の書き込みを
+                    // この文字列で探すので `b"ok"` のまま書く。値は
+                    // CACHE_SENTINEL_CONTENT と同じ (契約テストで確かめる)。
                     if let Err(e) = std::fs::write(&sentinel_path, b"ok") {
                         tracing::warn!("Failed to write sentinel {:?}: {}", sentinel_path, e);
                     } else {
@@ -646,16 +700,16 @@ impl OnnxEngine {
         let mut builder = crate::ort_env::session_builder()?
             .with_intra_threads(num_intra_threads)
             .map_err(|e| PiperError::ModelLoad(format!("intra_threads: {e}")))?
-            .with_inter_threads(1)
+            .with_inter_threads(INTER_OP_THREADS)
             .map_err(|e| PiperError::ModelLoad(format!("inter_threads: {e}")))?
             // Sequential 実行モード: C#/C++/Python と統一。VITS は分岐が少なく並列化のメリットが薄い。
-            .with_parallel_execution(false)
+            .with_parallel_execution(PARALLEL_EXECUTION)
             .map_err(|e| PiperError::ModelLoad(format!("execution_mode: {e}")))?
             // メモリパターン有効化: 推論パターンを記憶してアロケーションを最適化
-            .with_memory_pattern(true)
+            .with_memory_pattern(ENABLE_MEMORY_PATTERN)
             .map_err(|e| PiperError::ModelLoad(format!("memory_pattern: {e}")))?
             // 動的ブロックサイズ: intra-op スレッドの作業分割を細粒度化しレイテンシ分散を低減
-            .with_dynamic_block_base(4)
+            .with_dynamic_block_base(DYNAMIC_BLOCK_BASE)
             .map_err(|e| PiperError::ModelLoad(format!("dynamic_block_base: {e}")))?;
 
         if cached {
@@ -1126,11 +1180,14 @@ impl OnnxEngine {
     /// ORT グラフ最適化キャッシュを温める。
     /// 本番入力と同程度の形状でダミー推論を `runs` 回実行する。
     pub fn warmup(&mut self, runs: usize) -> Result<(), PiperError> {
-        let mut dummy_ids = vec![8i64; WARMUP_PHONEME_LENGTH]; // dummy phonemes
-        dummy_ids[0] = 1; // BOS
-        dummy_ids[WARMUP_PHONEME_LENGTH - 1] = 2; // EOS
+        let mut dummy_ids = vec![WARMUP_DUMMY_PHONEME; WARMUP_PHONEME_LENGTH];
+        dummy_ids[0] = WARMUP_BOS_TOKEN;
+        dummy_ids[WARMUP_PHONEME_LENGTH - 1] = WARMUP_EOS_TOKEN;
         let dummy_request = SynthesisRequest {
             phoneme_ids: dummy_ids,
+            noise_scale: WARMUP_NOISE_SCALE,
+            length_scale: WARMUP_LENGTH_SCALE,
+            noise_w: WARMUP_NOISE_W,
             ..SynthesisRequest::default()
         };
         for i in 0..runs {
