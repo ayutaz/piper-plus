@@ -187,3 +187,4 @@ jobs:
             ${{ runner.temp }}/license-consumer/evidence/consumer-report.json
             ${{ runner.temp }}/license-consumer/evidence/*.wav
           if-no-files-found: warn
+          retention-days: 7

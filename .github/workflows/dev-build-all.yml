@@ -137,6 +137,8 @@ jobs:
         with:
           name: wheels-3.11
           path: dist/*.whl
+          # Read by a later job of the same run: keep the [handoff] minimum (#1223).
+          retention-days: 7
 
   # Test Python wheels on multiple platforms
   test_python_wheels:

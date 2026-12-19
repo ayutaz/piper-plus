@@ -707,10 +707,48 @@ def test_real_repo_scans_composite_actions(mod):
     assert all(u.retention is not None for u in composite)
 
 
-def test_real_allowlist_entries_point_at_issue_1051(mod):
+def test_real_repo_has_no_upload_without_retention(mod):
+    """#1051: every upload step names a category, so the allowlist is empty.
+
+    The allowlist only shrinks; a new upload step gets retention-days, not an
+    entry. The real tree must also pass with --strict (mode=fail).
+    """
     spec = mod.load_spec(mod.SPEC)
-    entries = spec.get("missing_retention_allowlist", [])
-    assert entries, "allowlist is gone: drop this test together with it"
-    for entry in entries:
-        assert "#1051" in entry["reason"]
-        assert entry["expires"] == "2027-01-31"
+    assert spec.get("missing_retention_allowlist", []) == []
+    uploads = mod.collect_uploads(mod.WORKFLOWS_DIR, mod.ACTIONS_DIR)
+    missing = [mod._where(u) for u in uploads if u.retention is None]
+    assert missing == []
+    assert mod.main(["--strict"]) == 0
+
+
+def test_release_shared_lib_uploads_keep_release_retention(mod):
+    """Release recovery reads these artifacts from the original build run.
+
+    scripts/check_shared_release_recovery.py and prepare_release_draft.py
+    fail on an expired artifact, so a shorter category would break a release
+    recovered after the artifact expired (invariant
+    release-artifact-not-pr-retention).
+    """
+    spec = mod.load_spec(mod.SPEC)
+    release_days = {
+        days for days, name in mod.allowed_values(spec).items()
+        if name == "release-publish"
+    }
+    assert release_days == {90}
+    uploads = [
+        u
+        for u in mod.collect_uploads(mod.WORKFLOWS_DIR, mod.ACTIONS_DIR)
+        if u.file in (
+            ".github/workflows/release-shared-lib.yml",
+            ".github/workflows/release-verify.yml",
+        )
+    ]
+    assert uploads, "release workflows have no upload step: path changed?"
+    # The MB-iSTFT fixture is a test model built for the Windows smoke job of
+    # the same run, not a release asset: it keeps the handoff minimum.
+    short = [
+        mod._where(u)
+        for u in uploads
+        if u.retention != "90" and u.step != "Upload fixture"
+    ]
+    assert short == []

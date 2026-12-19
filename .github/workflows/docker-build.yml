@@ -605,6 +605,7 @@ jobs:
           name: docker-mirror-python-inference
           path: docker-mirror-proof/
           if-no-files-found: error
+          retention-days: 90
 
       # The Trivy scan of this build (it was trivy-container-scan.yml's,
       # which built the image again): the loaded image on a pull request,
@@ -1737,6 +1738,7 @@ jobs:
           name: docker-mirror-wyoming
           path: docker-mirror-proof/
           if-no-files-found: error
+          retention-days: 90
 
   build-webui:
     needs: changes
@@ -1986,6 +1988,7 @@ jobs:
           name: docker-mirror-webui
           path: docker-mirror-proof/
           if-no-files-found: error
+          retention-days: 90
 
   # Uploads the Trivy SARIF of the images built above to code scanning and
   # fails on a CRITICAL finding (scripts/check_trivy_sarif.py). The build

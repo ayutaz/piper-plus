@@ -108,6 +108,7 @@ jobs:
           name: piper-plus-g2p-native-${{ matrix.abi }}
           path: staging/${{ matrix.abi }}/
           if-no-files-found: error
+          retention-days: 90
 
   publish:
     name: Publish AAR
