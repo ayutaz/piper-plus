@@ -328,12 +328,14 @@ Synthesize speech from text.
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `language` | `string` | auto-detect | `'ja'` \| `'en'` \| `'zh'` \| `'ko'` \| `'es'` \| `'fr'` \| `'pt'` \| `'sv'` |
-| `noiseScale` | `number` | `0.4` | Controls voice variation. |
-| `lengthScale` | `number` | `1.0` | Controls speech speed (lower = faster). |
-| `noiseW` | `number` | `0.5` | Controls phoneme duration variation. |
+| `noiseScale` | `number` | `0.4` | Controls voice variation. In [0, 5]; 0 is deterministic. |
+| `lengthScale` | `number` | `1.0` | Controls speech speed (lower = faster). In (0, 5]. |
+| `noiseW` | `number` | `0.5` | Controls phoneme duration variation. In [0, 5]; 0 is deterministic. |
 | `speakerEmbedding` | `Float32Array` | -- | Pre-computed speaker embedding for voice cloning. Its dimension must match the loaded model (zs-v1: 192). |
 
 Returns `Promise<AudioResult>`.
+
+The scale defaults come from the model's `config.json` (`inference`) when it has them. Every synthesis method checks the three scales, after those defaults are filled in and before any inference, and rejects a value outside its range (NaN and infinities included) with a `RangeError` such as `piper-plus: scales: length-scale-out-of-range (length_scale=5.01, expected (0, 5])`. The `piper-plus` Node CLI exits 2 with the same message for `--noise-scale` / `--length-scale` / `--noise-w`.
 
 ### `tts.synthesizeStreaming(text, options?)`
 
