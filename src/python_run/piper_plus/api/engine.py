@@ -350,22 +350,23 @@ def _synthesize_short_text_aware(
 
     prosody = _prosody_rows(prosody_features, len(phoneme_ids))
     has_bos_eos = _ids_have_bos_eos(phoneme_ids, config)
-    was_padded, front_pad, back_pad = False, 0, 0
     if has_bos_eos:
         phoneme_ids, was_padded, front_pad, back_pad = _pad_phoneme_ids(
             phoneme_ids, pad_id=0
         )
-        if was_padded:
-            # Zero rows for the pad IDs, the same fill as PiperVoice.
-            prosody = np.concatenate(
-                [
-                    prosody[:1],
-                    np.zeros((front_pad, 3), dtype=np.int64),
-                    prosody[1:-1],
-                    np.zeros((back_pad, 3), dtype=np.int64),
-                    prosody[-1:],
-                ]
-            )
+    else:
+        was_padded, front_pad, back_pad = False, 0, 0
+    if was_padded:
+        # Zero rows for the pad IDs, the same fill as PiperVoice.
+        prosody = np.concatenate(
+            [
+                prosody[:1],
+                np.zeros((front_pad, 3), dtype=np.int64),
+                prosody[1:-1],
+                np.zeros((back_pad, 3), dtype=np.int64),
+                prosody[-1:],
+            ]
+        )
 
     seq_len = len(phoneme_ids)
     feed: dict[str, np.ndarray] = {
