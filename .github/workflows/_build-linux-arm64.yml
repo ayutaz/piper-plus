@@ -52,6 +52,7 @@ jobs:
           name: arm64-smoke-${{ matrix.suite }}
           path: arm64-smoke/${{ matrix.suite }}/
           if-no-files-found: error
+          retention-days: 7
 
   test-linux-arm64-native:
     name: Test Linux ARM64 TTS (Native)
@@ -132,6 +133,7 @@ jobs:
             /tmp/arm64-build/*.txt
             /tmp/arm64-build/*.log
           if-no-files-found: warn
+          retention-days: 7
 
       - name: Upload ARM64 artifacts
         uses: actions/upload-artifact@v7.0.2
@@ -142,3 +144,5 @@ jobs:
             /tmp/arm64-build/abi-report.json
             /tmp/arm64-build/SHA256SUMS
           if-no-files-found: error
+          # Read by a later job of the same run: keep the [handoff] minimum (#1223).
+          retention-days: 7
