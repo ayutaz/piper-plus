@@ -121,6 +121,33 @@ pyopenjtalk-plus version by tests/fixtures/g2p/ja_golden.json (#1021).
 Kotlin/Android does not use jpreprocess: see [japanese.mirrors].android.
 """
 
+[japanese.jpreprocess.build_download]
+# What the build script of jpreprocess-naist-jdic downloads (Issue #1083).
+# With the crate's `naist-jdic` feature, its build.rs fetches the NAIST-JDIC
+# source tarball below over HTTPS and compiles it into the binary. It checks
+# no hash, and a third-party build script cannot be changed here, so the
+# URL, the commit the tag pointed at and the tarball's SHA-256 (all checked
+# on 2026-12-19) are recorded instead. scripts/check_distribution_urls.py
+# (.github/workflows/distribution-url-check.yml, weekly) fails when the tag
+# moves or the tarball's bytes change. scripts/check_dictionary_versions.py
+# fails when src/rust/Cargo.lock resolves another crate_version, since a new
+# build.rs may download something else; re-read its build.rs and update this
+# table then.
+#
+# Builds that run this build.rs: the Rust crates piper-plus (default features),
+# piper-plus-cli and piper-plus-python, piper-plus-g2p with `naist-jdic`, the
+# piper-wasm `ja` / `multilingual` builds (npm `piper-plus` dist/rust-wasm and
+# the Pages demo) and the Swift PiperPlusG2P xcframework. Not the npm
+# @piper-plus/g2p package, C++ / C API, C#, Go, Kotlin or Python.
+crate = "jpreprocess-naist-jdic"
+crate_version = "0.9.1"
+archive_url = "https://github.com/jpreprocess/naist-jdic/archive/refs/tags/v0.1.3.tar.gz"
+archive_sha256 = "8375d4b337d410fc8d202e027c24e748d890f243c0c1b5bab1fa58777f93d02d"
+archive_bytes = 18675252
+git_url = "https://github.com/jpreprocess/naist-jdic"
+tag = "v0.1.3"
+tag_commit = "394af50de2da4a9c73b1bd04fab43e85bb6f03ff"
+
 [japanese.naist_jdic]
 # Underlying corpus shared by both bundling routes above.
 upstream_source = "NAIST-JDIC project (https://osdn.net/projects/naist-jdic/)"

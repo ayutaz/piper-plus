@@ -13,6 +13,9 @@
 #   C#:     src/csharp/PiperPlus.Core/Inference/SessionFactory.cs
 #   C++:    src/cpp/piper.cpp (values in src/cpp/ort_session_constants.hpp)
 #   Python: src/python/piper_train/ort_utils.py
+#           src/python_run/piper_plus/voice.py (inline copy for the runtime
+#           package) and src/python_run/piper_plus/api/engine.py (PiperPlus
+#           API / Wyoming), which uses voice.py's cache and warmup (#1078)
 
 [meta]
 forward_compat_policy = "strict"

@@ -4,7 +4,7 @@
 Source of truth: ``docs/spec/text-splitter-contract.toml``
 Output:          ``tests/fixtures/text_splitter/contract.json``
 
-Each runtime (Python, Rust, Go, C#, C++) loads this JSON in its test suite and
+Each runtime (Python, Rust, Go, C#, C++, WASM) loads this JSON in its test suite and
 asserts its own constants match the per-runtime expected codepoint set.
 Using JSON avoids a toml dependency in five different languages.
 
@@ -50,6 +50,7 @@ RUNTIME_CLOSING_OMITS: dict[str, list[int]] = {
     "csharp": [],  # 14/14 after Issue #346
     "cpp": [],  # 14/14 after Issue #346
     "go": [],  # 14/14 after Issue #346 Go fix
+    "wasm": [],  # 14/14 after Issue #1079 (consumed none before)
 }
 
 # Codepoints that each runtime currently OMITS from the canonical terminator set.
@@ -59,6 +60,7 @@ RUNTIME_TERMINATOR_OMITS: dict[str, list[int]] = {
     "csharp": [],  # 7/7 after Issue #1093 (added U+FF0E)
     "cpp": [],  # 7/7
     "go": [],  # 7/7
+    "wasm": [],  # 7/7 for every language after Issue #1079
 }
 
 # Per-runtime split strategy. The toml [behavior].strategy is canonical = post-consume.
@@ -68,6 +70,7 @@ RUNTIME_STRATEGY: dict[str, str] = {
     "csharp": "post-consume",
     "cpp": "post-consume",
     "go": "post-consume",
+    "wasm": "post-consume",  # Issue #1079
 }
 
 
@@ -88,6 +91,7 @@ def build_fixture() -> dict:
         _parse_codepoint(e["codepoint"]) for e in contract["sentence_terminators"]
     )
     canonical_strategy = contract["behavior"]["strategy"]
+    terminator_runs = contract["behavior"]["terminator_runs"]
     abbreviations = [e["text"] for e in contract["non_terminating_abbreviations"]]
     split_cases = [
         {"input": c["input"], "expected": list(c["expected"])}
@@ -95,7 +99,7 @@ def build_fixture() -> dict:
     ]
 
     runtimes: dict[str, dict] = {}
-    for name in ("python", "rust", "csharp", "cpp", "go"):
+    for name in ("python", "rust", "csharp", "cpp", "go", "wasm"):
         omits_close = set(RUNTIME_CLOSING_OMITS[name])
         omits_term = set(RUNTIME_TERMINATOR_OMITS[name])
         runtimes[name] = {
@@ -118,6 +122,9 @@ def build_fixture() -> dict:
             "closing_punctuation": canonical_close,
             "sentence_terminators": canonical_term,
             "strategy": canonical_strategy,
+            # Issue #1079: a run of terminators and the closing punctuation
+            # after it is one sentence boundary.
+            "terminator_runs": terminator_runs,
             # Issue #831: full stops between digits and inside these
             # abbreviations do not end a sentence.
             "non_terminating_abbreviations": abbreviations,

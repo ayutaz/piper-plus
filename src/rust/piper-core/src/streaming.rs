@@ -357,7 +357,12 @@ pub fn crossfade(prev_tail: &[i16], next_head: &[i16], overlap_samples: usize) -
 ///
 /// Splits on sentence-ending punctuation while preserving the punctuation at
 /// the end of each chunk. Handles both Japanese (。！？．) and Western (.!?)
-/// sentence terminators.
+/// sentence terminators, with the same rules for every language.
+///
+/// A terminator that ends a sentence also takes the terminators right after
+/// it, and then the closing punctuation right after that run, as one
+/// boundary: "Wait... what?" gives `["Wait...", "what?"]` and "本当？」！"
+/// gives `["本当？」", "！"]`. Whitespace ends the run (Issue #1079).
 ///
 /// A full stop between two digits ("3.14") or inside "e.g." / "i.e." does not
 /// end a sentence (Issue #831). A `[[ phonemes ]]` inline phoneme block is
@@ -469,8 +474,18 @@ fn split_sentences_plain(text: &str) -> Vec<String> {
 
         // Check if this character is a sentence terminator
         if is_sentence_terminator(ch) && ends_sentence(&chars, i - 1) {
+            // Issue #1079: the terminators right after this one belong to the
+            // same boundary ("Wait...", "Really?!"). Only the first of the
+            // run needs the full-stop check: a full stop right after another
+            // terminator has neither a digit nor a letter before it.
+            while i < n && is_sentence_terminator(chars[i]) {
+                current.push(chars[i]);
+                i += 1;
+            }
+
             // Consume any trailing closing punctuation that belongs with this sentence
-            // (e.g., 」、）, closing quotes)
+            // (e.g., 」、）, closing quotes). It comes after the run, so a
+            // terminator after it starts the next sentence ("本当？」！").
             while i < n && is_closing_punctuation(chars[i]) {
                 current.push(chars[i]);
                 i += 1;
@@ -1077,15 +1092,51 @@ mod tests {
 
     #[test]
     fn test_split_sentences_consecutive_terminators() {
-        // "Really?! Yes." — '?' and '!' are each sentence terminators.
-        // '?' triggers the first split -> "Really?"
-        // '!' is consumed as a new char, immediately triggers a split -> "!"
-        // " Yes." is the third chunk -> "Yes."
-        let result = split_sentences("Really?! Yes.");
-        assert_eq!(result.len(), 3);
-        assert_eq!(result[0], "Really?");
-        assert_eq!(result[1], "!");
-        assert_eq!(result[2], "Yes.");
+        // Issue #1079: "?!" is one run of terminators, so it is one sentence
+        // boundary and never a chunk of "!" alone.
+        assert_eq!(split_sentences("Really?! Yes."), vec!["Really?!", "Yes."]);
+        assert_eq!(split_sentences("Wait...what?"), vec!["Wait...", "what?"]);
+        assert_eq!(
+            split_sentences("えっ！？本当。"),
+            vec!["えっ！？", "本当。"]
+        );
+    }
+
+    #[test]
+    fn test_split_sentences_terminator_run_then_closing_punctuation() {
+        // Issue #1079: the run is taken first, then the closing punctuation
+        // right after it. A terminator after the closing punctuation starts
+        // the next chunk.
+        assert_eq!(
+            split_sentences("「本当？！」はい。"),
+            vec!["「本当？！」", "はい。"]
+        );
+        assert_eq!(split_sentences("本当？」！"), vec!["本当？」", "！"]);
+    }
+
+    #[test]
+    fn test_split_sentences_whitespace_ends_terminator_run() {
+        assert_eq!(split_sentences("Wait. . ."), vec!["Wait.", ".", "."]);
+    }
+
+    #[test]
+    fn test_split_sentences_terminator_run_after_decimal() {
+        // Only the first terminator of a run is checked as a full stop: "3.14"
+        // stays whole and the "..." after it is one boundary.
+        assert_eq!(
+            split_sentences("Pi is 3.14... Next."),
+            vec!["Pi is 3.14...", "Next."]
+        );
+    }
+
+    #[test]
+    fn test_split_sentences_terminator_run_does_not_enter_inline_block() {
+        // The run stops at `[`, so a `[[ ]]` block right after it stays whole
+        // in the next chunk (Issue #1016).
+        assert_eq!(
+            split_sentences("Hi?![[ a. b ]] ok."),
+            vec!["Hi?!", "[[ a. b ]] ok."]
+        );
     }
 
     #[test]

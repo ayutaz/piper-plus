@@ -117,6 +117,14 @@ export interface SynthesizeOptions {
    * to {@link PiperPlus.synthesizeSsml}.
    */
   ssml?: boolean;
+  /**
+   * Seconds of silence (default 0.2), as the Python runtime's
+   * `sentence_silence`: at the end of an SSML document's audio
+   * (`synthesizeSsml`, or `synthesize` / `synthesizeStreaming` of an SSML
+   * text) and at the end of every `synthesizeStreaming` chunk. Plain-text
+   * `synthesize` does not use it. Must be a finite number >= 0.
+   */
+  sentenceSilence?: number;
 }
 
 /** Parameters for PiperPlus.synthesizeFromReferenceAudio(). */

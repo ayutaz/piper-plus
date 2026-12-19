@@ -9,11 +9,13 @@ script a workflow runs.
 
 Checked here:
 
-* ``tests/scripts/test_*.py`` and ``src/python/smoke_tests/test_*.py``
-  (the CPU training pipeline test, run by ``training-smoke.yml`` and kept out
-  of ``src/python/tests`` so that python-tests.yml does not run it on every
-  OS x Python job): a workflow must run the whole directory (``pytest
-  tests/scripts`` with no file after it) or name the file.
+* ``test_*.py`` under every directory directly below ``tests/`` (found by
+  glob, so ``tests/scripts`` and ``tests/fuzz`` today; ``tests/fixtures`` is
+  data) and under ``src/python/smoke_tests`` (the CPU training pipeline test,
+  run by ``training-smoke.yml`` and kept out of ``src/python/tests`` so that
+  python-tests.yml does not run it on every OS x Python job), subdirectories
+  included: a workflow must run the directory or one between it and the file
+  (``pytest tests/scripts`` with no file after it) or name the file.
 * ``node:test`` files of the npm packages (``src/wasm/g2p/test``,
   ``src/wasm/openjtalk-web/test/js``): a workflow must name the file, or run a
   ``package.json`` script that names it, directly or through
@@ -31,14 +33,22 @@ from __future__ import annotations
 import json
 import re
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 
-PYTHON_DIRS = ["tests/scripts", "src/python/smoke_tests"]
+# Python test directories, found by glob: every directory directly under
+# tests/ plus the CPU training smoke tests. They used to be listed by hand, so
+# a new directory under tests/ and the subdirectories of tests/scripts were
+# checked by nothing (#1060). Files are collected recursively.
+PYTHON_DIR_GLOBS = ["tests/*", "src/python/smoke_tests"]
+# These must hold test files; an empty one means the check passed vacuously.
+REQUIRED_PYTHON_DIRS = ["tests/scripts", "src/python/smoke_tests"]
+# Directory names that hold data or caches, not tests.
+NOT_TEST_DIRS = {"fixtures", "__pycache__"}
 # package directory -> directory of its node:test files (relative to it)
 NODE_PACKAGES = {
     "src/wasm/g2p": "test",
@@ -78,18 +88,48 @@ def reachable_scripts(scripts: dict[str, str], roots: set[str]) -> set[str]:
     return seen
 
 
+def python_dirs(repo: Path) -> list[str]:
+    """Repo-relative test directories matched by PYTHON_DIR_GLOBS."""
+    found = set(REQUIRED_PYTHON_DIRS)
+    for pattern in PYTHON_DIR_GLOBS:
+        for path in repo.glob(pattern):
+            if path.is_dir() and path.name not in NOT_TEST_DIRS:
+                found.add(path.relative_to(repo).as_posix())
+    return sorted(found)
+
+
+def _test_files(root: Path) -> list[Path]:
+    return sorted(
+        f
+        for f in root.rglob("test_*.py")
+        if not NOT_TEST_DIRS.intersection(f.relative_to(root).parts[:-1])
+    )
+
+
 def python_orphans(workflow_text: str, repo: Path) -> list[str]:
     orphans: list[str] = []
-    for rel_dir in PYTHON_DIRS:
-        files = sorted((repo / rel_dir).glob("test_*.py"))
+    for rel_dir in python_dirs(repo):
+        files = _test_files(repo / rel_dir)
         if not files:
-            orphans.append(f"{rel_dir}/ (no test_*.py: the check would pass vacuously)")
+            if rel_dir in REQUIRED_PYTHON_DIRS:
+                orphans.append(
+                    f"{rel_dir}/ (no test_*.py: the check would pass vacuously)"
+                )
             continue
-        if runs_whole_dir(workflow_text, rel_dir):
-            continue
-        orphans.extend(
-            f"{rel_dir}/{f.name}" for f in files if f.name not in workflow_text
-        )
+        for f in files:
+            rel = f.relative_to(repo).as_posix()
+            # A run of the directory, or of any directory between it and the
+            # file, covers the file.
+            top = PurePosixPath(rel_dir)
+            covering = [
+                d.as_posix()
+                for d in PurePosixPath(rel).parents
+                if d == top or top in d.parents
+            ]
+            if any(runs_whole_dir(workflow_text, d) for d in covering):
+                continue
+            if f.name not in workflow_text:
+                orphans.append(rel)
     return orphans
 
 
@@ -158,8 +198,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
     print(
-        "OK: every tests/scripts, src/python/smoke_tests and npm node:test file "
-        "is run by a CI workflow"
+        f"OK: every test_*.py under {', '.join(python_dirs(repo))} and every npm "
+        "node:test file is run by a CI workflow"
     )
     return 0
 

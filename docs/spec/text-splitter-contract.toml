@@ -13,40 +13,48 @@
 # and until automated contract-verification tests are added.
 #
 # Implementations:
-#   C++:    src/cpp/piper.cpp                              isClosingPunctuation()
+#   C++:    src/cpp/sentence_split.hpp                     isClosingPunctuation()
 #   Rust:   src/rust/piper-core/src/streaming.rs           is_closing_punctuation()
 #   C#:     src/csharp/PiperPlus.Core/Phonemize/TextSplitter.cs  IsClosingPunctuation()
 #   Go:     src/go/piperplus/text_splitter.go              isClosingPunctuation()
 #   Python: src/python_run/piper_plus/text_splitter.py          _CLOSING_PUNCTUATION
 #   WASM:   src/wasm/openjtalk-web/src/streaming-pipeline.js TextChunker (own JS
-#           splitter, not Rust; see the WASM note below)
+#           splitter, not Rust)
 #
 # Related:
 #   Issue: https://github.com/ayutaz/piper-plus/issues/346
+#   Issue: https://github.com/ayutaz/piper-plus/issues/1079 (terminator runs,
+#          one rule for every language)
 #   Spec:  docs/spec/text-splitter-contract.toml (this file)
 #
-# Closing punctuation divergence (as of 2026-05-17):
+# Closing punctuation divergence (as of 2026-12-19):
 #   C++:    14/14 chars (fully conformant after Issue #346)
 #   Rust:   14/14 chars (fully conformant after Issue #346)
 #   C#:     14/14 chars (fully conformant after Issue #346)
 #   Python: 14/14 chars (mirrors Rust streaming.rs)
 #   Go:     14/14 chars (post-consume aligned with canonical)
+#   WASM:   14/14 chars (post-consume since Issue #1079)
 #
-# Sentence terminator divergence (as of 2026-12-17):
+# Sentence terminator divergence (as of 2026-12-19):
 #   C++:    7/7 terminators (fully conformant after Issue #346)
 #   Rust:   7/7 terminators (U+FF0E added in Issue #1093)
 #   C#:     7/7 terminators (U+FF0E added in Issue #1093)
 #   Python: 7/7 terminators (fully conformant per spec)
 #   Go:     7/7 terminators (fully conformant)
+#   WASM:   7/7 terminators, for every language since Issue #1079
 #
-# WASM is not a row of the fixture's `runtimes` table. Its TextChunker picks
-# the terminator set by language (ja: 。！？．!?, other: .!?．) and does not
-# consume closing punctuation, so one codepoint set per runtime cannot
-# describe it. It is checked against every split_cases entry instead
-# (src/wasm/openjtalk-web/test/js/test-streaming-pipeline.js), and splits on
-# U+FF0E in both branches since Issue #1093, and keeps `[[ ]]` blocks whole in
-# both branches since Issue #1016. Aligning the rest of its rules
-# with this contract is Issue #1079.
+# WASM: until Issue #1079 its TextChunker picked the terminator set by
+# language (ja: 。！？．!?, other: .!?．), did not consume closing punctuation
+# and kept 30 abbreviations such as "Mr." whole, so zh / ko text was never split. It
+# now applies the rules of this file whatever the language, and has its own
+# row in the fixture's `runtimes` table.
+#
+# Known divergence (Issue #1079): C++ is the source of the terminator-run rule
+# but still differs elsewhere -- in Multilingual mode it also treats U+2026
+# (…) as boundary punctuation (merged into a run, and a split point once a
+# chunk grows past its length limit), and its OpenJTalk mode does not split on
+# ASCII . ! ?. No split case below exercises those; aligning them is the C++
+# follow-up of Issue #1079.
 
 # ---------------------------------------------------------------------------
 # Closing Punctuation Character Set (14 characters)
@@ -210,12 +218,37 @@ note = "Covers CJK fullwidth period usage. Rust/C# added it in Issue #1093."
 # How closing punctuation is handled after sentence terminators.
 # "post-consume": After detecting a sentence terminator, greedily consume
 #                 any following closing punctuation into the same chunk.
-#                 Used by all runtimes (C++, Rust, C#, Go, Python).
+#                 Used by all runtimes (C++, Rust, C#, Go, Python, WASM).
 #
 # Example (post-consume canonical):
 #   Input: 彼は「元気です。」と言った。終わり。
 #   Output: ["彼は「元気です。」", "と言った。", "終わり。"]  (3 chunks)
 strategy = "post-consume"
+
+# How a run of consecutive terminators is handled (Issue #1079).
+# "one-boundary": a terminator that ends a sentence also takes every
+#                 terminator right after it, and then the closing punctuation
+#                 right after the run, as ONE sentence boundary. "Wait..." and
+#                 "Really?!" stay whole, and no chunk is made of terminators
+#                 alone. The run is taken first and the closing punctuation
+#                 after it: "本当？」！" gives ["本当？」", "！"], as in C++
+#                 sentence_split.hpp, where this rule comes from.
+#                 Only the first terminator of a run needs the full-stop check
+#                 below: a full stop right after another terminator has neither
+#                 a digit nor a letter before it, so it always ends a sentence.
+#                 Whitespace ends the run: "Wait. . ." gives
+#                 ["Wait.", ".", "."].
+#
+# Example:
+#   Input: Wait... what?! 「本当？！」次。
+#   Output: ["Wait...", "what?!", "「本当？！」", "次。"]  (4 chunks)
+terminator_runs = "one-boundary"
+
+# The rules are the same for every language (Issue #1079): no runtime picks
+# its terminator set, closing punctuation or abbreviations by the language of
+# the text, so Chinese and Korean sentences split where Japanese and English
+# ones do.
+language_dependent = false
 
 # How `[[ phonemes ]]` inline phoneme blocks are handled (Issue #1016).
 # "atomic": a block is never split. Its phonemes may contain characters that
@@ -258,7 +291,13 @@ inline_phoneme_blocks = "atomic"
 #      "E.g.", "(i.e.". "Note.g." does not match ("e" follows "t").
 #
 # Only abbreviations g2p_en rewrites are listed; a title such as "Mr." keeps
-# the same phonemes when it is split off, so it still ends a chunk.
+# the same phonemes when it is split off, so it still ends a chunk. Issue
+# #1079 kept this: g2p_en reads "Mr." as "mister" whether or not "Smith" is in
+# the same chunk, so the only cost of the split is a short pause. A list of
+# titles is open-ended and language-specific (WASM kept 30, the deprecated
+# Rust text_splitter.rs 41, the others none), and every entry would be one
+# more list the six runtimes have to keep equal; "e.g." and "i.e." are listed
+# only because splitting them changes the phonemes.
 
 [[non_terminating_abbreviations]]
 text = "e.g."
@@ -399,3 +438,64 @@ expected = ["Hi [[ h a.", "Bye."]
 [[split_cases]]
 input = "Say [[ a ] b. c ]] ok."
 expected = ["Say [[ a ] b.", "c ]] ok."]
+
+# Issue #1079: a run of terminators, with the closing punctuation right after
+# it, is one sentence boundary ([behavior].terminator_runs). The rules do not
+# depend on the language: Chinese and Korean split like Japanese and English.
+# "Mr." still ends a chunk (see "Full stops that do not end a sentence").
+
+[[split_cases]]
+input = "Wait... what?"
+expected = ["Wait...", "what?"]
+
+[[split_cases]]
+input = "Wait...what?"
+expected = ["Wait...", "what?"]
+
+[[split_cases]]
+input = "Really?! Yes."
+expected = ["Really?!", "Yes."]
+
+[[split_cases]]
+input = "本当?!"
+expected = ["本当?!"]
+
+[[split_cases]]
+input = "えっ！？本当。"
+expected = ["えっ！？", "本当。"]
+
+[[split_cases]]
+input = "「こんにちは。」次。"
+expected = ["「こんにちは。」", "次。"]
+
+[[split_cases]]
+input = "「本当？！」はい。"
+expected = ["「本当？！」", "はい。"]
+
+[[split_cases]]
+input = "He said \"Hi.\" Then he left."
+expected = ["He said \"Hi.\"", "Then he left."]
+
+[[split_cases]]
+input = "(Really?!) Yes."
+expected = ["(Really?!)", "Yes."]
+
+[[split_cases]]
+input = "Mr. Smith is here. Hi."
+expected = ["Mr.", "Smith is here.", "Hi."]
+
+[[split_cases]]
+input = "你好。今天天气很好！我们走吧？"
+expected = ["你好。", "今天天气很好！", "我们走吧？"]
+
+[[split_cases]]
+input = "他说：“你好。”然后走了。"
+expected = ["他说：“你好。”", "然后走了。"]
+
+[[split_cases]]
+input = "안녕하세요. 반갑습니다! 잘 지내세요?"
+expected = ["안녕하세요.", "반갑습니다!", "잘 지내세요?"]
+
+[[split_cases]]
+input = "정말?! 네."
+expected = ["정말?!", "네."]

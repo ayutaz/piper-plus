@@ -152,7 +152,7 @@ tts.dispose();
 
 ### Prerequisites
 
-- **Xcode** 15+ (Xcode 16 recommended)
+- **Xcode** 16+ (the release is built with Xcode 16.4; Xcode 15 is no longer tested)
 - **iOS Deployment Target** 15.0+
 - **Apple Silicon Mac** for development (Intel Macs work via the simulator universal slice)
 

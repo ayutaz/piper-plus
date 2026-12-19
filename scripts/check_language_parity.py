@@ -23,7 +23,9 @@ Usage:
 
 Exit codes:
     0 -- all three sources agree on the language set
-    1 -- drift detected (lists each source and the language set found)
+    1 -- drift detected (lists each source and the language set found), a
+         source cannot be read or parsed, or a source lists no language (three
+         empty lists used to "agree" and pass, #1060)
 """
 
 from __future__ import annotations
@@ -39,9 +41,20 @@ CLI_PATH = REPO_ROOT / "docker" / "python-inference" / "inference.py"
 TEST_PATH = REPO_ROOT / "docker" / "python-inference" / "test_openai_api.py"
 
 
+class SourceError(Exception):
+    """A language source cannot be read or parsed."""
+
+
+def _parse(path: Path) -> ast.Module:
+    try:
+        return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as exc:
+        raise SourceError(f"cannot parse {path}: {exc}") from exc
+
+
 def _extract_sample_texts_keys(path: Path) -> list[str] | None:
     """Parse ``SAMPLE_TEXTS = {...}`` and return its string keys, in source order."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+    tree = _parse(path)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Assign):
             continue
@@ -63,7 +76,7 @@ def _extract_sample_texts_keys(path: Path) -> list[str] | None:
 
 def _extract_cli_language_choices(path: Path) -> list[str] | None:
     """Parse argparse ``parser.add_argument("--language", choices=[...])``."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+    tree = _parse(path)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -93,7 +106,7 @@ def _extract_test_assertion_languages(path: Path) -> list[str] | None:
     Looks for the literal list on the RHS of an Eq comparison whose LHS is a
     subscript expression with the literal string key ``"languages"``.
     """
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+    tree = _parse(path)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Compare):
             continue
@@ -118,20 +131,33 @@ def _extract_test_assertion_languages(path: Path) -> list[str] | None:
 
 
 def main() -> int:
-    webui_langs = _extract_sample_texts_keys(WEBUI_PATH)
-    cli_langs = _extract_cli_language_choices(CLI_PATH)
-    test_langs = _extract_test_assertion_languages(TEST_PATH)
-
     errors: list[str] = []
-    if webui_langs is None:
-        errors.append(f"  SAMPLE_TEXTS dict not found in {WEBUI_PATH.relative_to(REPO_ROOT)}")
-    if cli_langs is None:
-        errors.append(f"  --language choices=[...] not found in {CLI_PATH.relative_to(REPO_ROOT)}")
-    if test_langs is None:
-        errors.append(
-            f"  data[\"languages\"] == [...] assertion not found in "
-            f"{TEST_PATH.relative_to(REPO_ROOT)}"
-        )
+    found: dict[str, list[str] | None] = {}
+    for label, path, extract, what in (
+        ("webui", WEBUI_PATH, _extract_sample_texts_keys, "SAMPLE_TEXTS dict"),
+        ("cli", CLI_PATH, _extract_cli_language_choices, "--language choices=[...]"),
+        (
+            "test",
+            TEST_PATH,
+            _extract_test_assertion_languages,
+            'data["languages"] == [...] assertion',
+        ),
+    ):
+        try:
+            langs = extract(path)
+        except SourceError as exc:
+            errors.append(f"  {exc}")
+            continue
+        rel = path.relative_to(REPO_ROOT)
+        if langs is None:
+            errors.append(f"  {what} not found in {rel}")
+        elif not langs:
+            # Three empty lists are equal sets; without this they "agree".
+            errors.append(f"  {what} in {rel} lists no language")
+        found[label] = langs
+    webui_langs = found.get("webui")
+    cli_langs = found.get("cli")
+    test_langs = found.get("test")
     if errors:
         print("ERROR: failed to extract one or more language declarations:", file=sys.stderr)
         for e in errors:

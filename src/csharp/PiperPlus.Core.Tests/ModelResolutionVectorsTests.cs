@@ -44,6 +44,40 @@ public sealed class ModelResolutionVectorsTests
         return result;
     }
 
+    /// <summary>
+    /// The top-level <c>aliases</c> map: short name -> repo / files / revision.
+    /// </summary>
+    private static List<(string Name, CanonicalEntry Expected)> LoadTopLevelAliases()
+    {
+        string path = Path.Join(
+            ModelNoticeTests.RepoRoot(), "test", "model_resolution_vectors.json");
+        using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(path));
+        var result = new List<(string, CanonicalEntry)>();
+        foreach (JsonProperty prop in doc.RootElement.GetProperty("aliases").EnumerateObject())
+        {
+            JsonElement e = prop.Value;
+            result.Add((prop.Name, new CanonicalEntry(
+                Key: string.Empty,
+                e.GetProperty("repo_id").GetString()!,
+                e.GetProperty("onnx_file").GetString()!,
+                e.GetProperty("config_file").GetString()!,
+                e.TryGetProperty("revision", out JsonElement rev) ? rev.GetString()! : "main")));
+        }
+
+        return result;
+    }
+
+    public static TheoryData<string> TopLevelAliasNames()
+    {
+        var data = new TheoryData<string>();
+        foreach ((string name, _) in LoadTopLevelAliases())
+        {
+            data.Add(name);
+        }
+
+        return data;
+    }
+
     public static TheoryData<string> CanonicalNames()
     {
         var data = new TheoryData<string>();
@@ -80,6 +114,30 @@ public sealed class ModelResolutionVectorsTests
         Assert.NotNull(voice);
         Assert.Equal(expected.Key, voice!.Key);
         Assert.Equal(expected.RepoId, voice.RepoId);
+        Assert.Equal(expected.Revision, voice.Revision);
+        Assert.Equal(
+            expected.OnnxFile,
+            voice.Files.First(f => f.RelativePath.EndsWith(".onnx", StringComparison.OrdinalIgnoreCase))
+                .RelativePath);
+        Assert.Contains(voice.Files, f => f.RelativePath == expected.ConfigFile);
+    }
+
+    [Fact]
+    public void TopLevelAliases_AreNotEmpty()
+    {
+        Assert.NotEmpty(LoadTopLevelAliases());
+    }
+
+    [Theory]
+    [MemberData(nameof(TopLevelAliasNames))]
+    public void FindVoice_TopLevelAlias_ResolvesToItsRepoFilesAndRevision(string name)
+    {
+        CanonicalEntry expected = LoadTopLevelAliases().First(p => p.Name == name).Expected;
+
+        VoiceInfo? voice = ModelManager.FindVoice(name);
+
+        Assert.NotNull(voice);
+        Assert.Equal(expected.RepoId, voice!.RepoId);
         Assert.Equal(expected.Revision, voice.Revision);
         Assert.Equal(
             expected.OnnxFile,

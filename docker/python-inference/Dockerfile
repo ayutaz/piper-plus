@@ -119,7 +119,11 @@ RUN uv pip install --system --no-cache -r /app/requirements_webui.txt --override
 # Pre-download NLTK data for g2p-en (both old and new resource names for NLTK compatibility)
 # Use a shared path so data is accessible after USER switch to non-root
 ENV NLTK_DATA=/usr/share/nltk_data
-RUN python -c "import nltk; nltk.download('averaged_perceptron_tagger', download_dir='/usr/share/nltk_data'); nltk.download('averaged_perceptron_tagger_eng', download_dir='/usr/share/nltk_data'); nltk.download('cmudict', download_dir='/usr/share/nltk_data')"
+# Pinned nltk_data commit with sha256 checks (#1076): nltk.download takes
+# whatever the gh-pages branch holds on the day of the build.
+COPY scripts/fetch_nltk_data.py /tmp/fetch_nltk_data.py
+RUN python /tmp/fetch_nltk_data.py --dest /usr/share/nltk_data \
+    && rm /tmp/fetch_nltk_data.py
 
 # Create directories for models and output
 RUN mkdir -p /app/models /app/output

@@ -28,7 +28,9 @@ Usage:
 
 Exit codes:
     0 -- [Unreleased] has no stray release-style sub-headings
-    1 -- drift detected (file:line + content listed)
+    1 -- drift detected (file:line + content listed), the ``## [Unreleased]``
+         heading is missing, or an input cannot be read (#1060: a missing
+         heading used to print a WARN and exit 0, switching the check off)
 """
 
 from __future__ import annotations
@@ -74,10 +76,11 @@ def _find_unreleased_bounds(lines: list[str]) -> tuple[int, int] | None:
     ``## [Unreleased]`` section.
 
     Heading variants accepted: ``## [Unreleased]``, ``## Unreleased``,
-    case-insensitive. ``None`` if not present.
+    case-insensitive, optionally followed by `` - ...``. ``None`` if not
+    present.
     """
     start = None
-    heading_re = re.compile(r"^## \[?Unreleased\]?", re.IGNORECASE)
+    heading_re = re.compile(r"^## \[?Unreleased\]?(\s*$|\s+-\s)", re.IGNORECASE)
     for i, line in enumerate(lines):
         if heading_re.match(line):
             start = i + 1  # content starts after the heading
@@ -128,7 +131,12 @@ def main() -> int:
         )
         return 1
 
-    prefixes = _load_expected_prefixes(RELEASE_VERSIONS_PATH)
+    try:
+        prefixes = _load_expected_prefixes(RELEASE_VERSIONS_PATH)
+        lines = CHANGELOG_PATH.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        print(f"ERROR: cannot read the inputs: {exc}", file=sys.stderr)
+        return 1
     if not prefixes:
         print(
             f"ERROR: no expected_prefix entries found in "
@@ -137,14 +145,15 @@ def main() -> int:
         )
         return 1
 
-    lines = CHANGELOG_PATH.read_text(encoding="utf-8").splitlines()
     bounds = _find_unreleased_bounds(lines)
     if bounds is None:
         print(
-            f"WARN: [Unreleased] section not found in "
-            f"{CHANGELOG_PATH.relative_to(REPO_ROOT)} — skipping check"
+            f"ERROR: ## [Unreleased] section not found in "
+            f"{CHANGELOG_PATH.relative_to(REPO_ROOT)}. Keep the heading (empty "
+            "after a release) so this check has a section to inspect.",
+            file=sys.stderr,
         )
-        return 0
+        return 1
 
     drifts = _detect_drift(lines, prefixes, bounds)
     if drifts:

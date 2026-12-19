@@ -1,9 +1,11 @@
 //! Adversarial tests for `piper_plus::ssml` — XXE / billion-laughs / DTD / PI.
 //!
 //! These tests pin the *current* defensive behaviour of [`SsmlParser`]
-//! against well-known XML attack vectors. The cases mirror analogous
-//! fixtures in the Python / C# / Go runtimes so cross-runtime drift
-//! can be detected.
+//! against well-known XML attack vectors. The inputs are written inline
+//! here and resemble the attack tests of the Python / C# / Go runtimes;
+//! this file does not read any fixture. The shared SSML fixture
+//! `tests/fixtures/ssml/contract.json` (constants and `cases`) is read by
+//! `piper-plus-g2p/tests/ssml_contract.rs`.
 //!
 //! The contract for each case is:
 //!

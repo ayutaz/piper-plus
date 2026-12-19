@@ -205,7 +205,10 @@ describe("piper-plus.synthesizeSsml()", { skip }, () => {
   it("inserts silence between segments based on <break time>", async () => {
     const { instance } = createMockInstance({ samplesPerCall: 1000 });
     // 100ms @ 22050 Hz = 2205 samples between two 1000-sample chunks.
-    const result = await instance.synthesizeSsml('<speak>A<break time="100ms"/>B</speak>');
+    // sentenceSilence: 0 leaves out the trailing 0.2 s (tested elsewhere).
+    const result = await instance.synthesizeSsml('<speak>A<break time="100ms"/>B</speak>', {
+      sentenceSilence: 0,
+    });
     // 1000 + 2205 + 1000 = 4205 samples
     assert.equal(result.samples.length, 1000 + 2205 + 1000);
     // The silence frames should be all zeros.
@@ -217,7 +220,8 @@ describe("piper-plus.synthesizeSsml()", { skip }, () => {
   it("uses <break strength=medium> = 400ms by default", async () => {
     const { instance } = createMockInstance({ samplesPerCall: 100 });
     const result = await instance.synthesizeSsml(
-      "<speak>A<break/>B</speak>" // no attrs => medium => 400ms
+      "<speak>A<break/>B</speak>", // no attrs => medium => 400ms
+      { sentenceSilence: 0 }
     );
     // 400ms @ 22050 Hz = 8820 samples
     assert.equal(result.samples.length, 100 + 8820 + 100);

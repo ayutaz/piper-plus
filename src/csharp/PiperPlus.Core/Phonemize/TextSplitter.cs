@@ -8,10 +8,12 @@ namespace PiperPlus.Core.Phonemize;
 /// Splits text into sentence-sized chunks suitable for streaming synthesis.
 /// <para>
 /// Handles both Western (<c>.</c> <c>!</c> <c>?</c>) and CJK
-/// (<c>。</c> <c>！</c> <c>？</c>) sentence terminators.  After each
-/// terminator, trailing closing punctuation (e.g. <c>」</c> <c>』</c>
-/// <c>）</c> <c>"</c> <c>'</c> <c>)</c> <c>]</c>) is consumed as part
-/// of the same sentence.
+/// (<c>。</c> <c>！</c> <c>？</c>) sentence terminators.  A terminator
+/// that ends a sentence also takes the terminators right after it
+/// (<c>Wait...</c>, <c>Really?!</c>; Issue #1079), and then trailing
+/// closing punctuation (e.g. <c>」</c> <c>』</c> <c>）</c> <c>"</c>
+/// <c>'</c> <c>)</c> <c>]</c>) is consumed as part of the same sentence.
+/// The rules do not depend on the language of the text.
 /// </para>
 /// <para>
 /// SSML envelopes (<c>&lt;speak&gt;...&lt;/speak&gt;</c>) are preserved as
@@ -137,8 +139,20 @@ public static class TextSplitter
             // Check if this character is a sentence terminator
             if (IsSentenceTerminator(ch) && EndsSentence(text, i - 1))
             {
+                // Issue #1079: the terminators right after this one are the
+                // same boundary ("Wait...", "Really?!"). Only the first one
+                // needs the full-stop check: a full stop after a terminator
+                // has neither a digit nor a letter before it. Whitespace
+                // ends the run.
+                while (i < text.Length && IsSentenceTerminator(text[i]))
+                {
+                    current.Append(text[i]);
+                    i++;
+                }
+
                 // Consume any trailing closing punctuation that belongs
-                // with this sentence (e.g. 」、）, closing quotes)
+                // with this sentence (e.g. 」、）, closing quotes). It comes
+                // after the run: in "本当？」！" the "！" starts the next chunk.
                 while (i < text.Length && IsClosingPunctuation(text[i]))
                 {
                     current.Append(text[i]);
