@@ -69,6 +69,8 @@ OpenJTalk model `[[ ^ o i $ ]]` is `^ o i $`, and on a multilingual model
 #1015 the C++ runtime made each `[[ ]]` block and each text segment its own
 inference, so `[[ o i ]]` on an OpenJTalk model had no BOS or EOS, and a `^`
 or `$` written for a multilingual model came on top of the ones it adds.
+A `[[ ]]` with no phoneme of the model is the frame alone (`^ $` /
+`^ _ $`), which the C++ and C# runtimes synthesize as `PiperVoice` does.
 
 Sentence splitting never cuts a `[[ ]]` block, even when its phonemes hold a
 terminator (`[[ k a ? ]]`, `[[ t . a ]]`): `こんにちは。[[ k a ? ]] です。` is
@@ -95,6 +97,7 @@ framed in the layout the model was trained on (#1015, #1088).
 | `multilingual` / `bilingual` | `t pau ɛ` | `^ _ t _ _ ɛ _ $` (BOS, PAD, each ID followed by PAD except a PAD, `$`) |
 | `multilingual` / `bilingual` | `^ o i $` | `^ _ o _ i _ $` (a `^` the line starts with and a `$` it ends with are not added again; a final `?` is a phoneme and stays: `o ?` gives `^ _ o _ ? _ $`) |
 | any | a line with no token of the model (`Q`) | the frame alone: `^ $` (`openjtalk`) / `^ _ $` (multilingual), synthesized like `[[ Q ]]` |
+| any | an empty line or white space only | no utterance: the line is skipped and nothing is written, as the CLIs skip a blank text line (`raw_blank_lines` in the fixture) |
 
 Write only the phonemes; the CLI adds the BOS, EOS and PAD. Before #1015 the
 C# CLI passed the token IDs with no BOS, EOS or PAD, and the C++ CLI added no
