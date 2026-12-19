@@ -21,6 +21,9 @@ SCRIPT = REPO_ROOT / "scripts" / "check_unwrap_density.py"
 
 # Headroom the committed budget allows above the measured density.
 HEADROOM_PCT = 0.2
+# Crates whose cap is fixed instead: piper-cli has about 1100 lines, so 0.2 pt
+# is only about 2 unwraps and a few added tests would exceed it.
+FIXED_CAPS = {"piper-cli": 1.2}
 
 
 @pytest.fixture
@@ -66,11 +69,15 @@ def test_the_committed_budget_passes(gate):
 
 
 def test_the_committed_budget_is_measured_plus_headroom(gate):
-    """Each max_pct is the measured density + 0.2 (rounded up to 0.01)."""
+    """Each max_pct is the measured density + 0.2 (rounded up to 0.01), except
+    the fixed caps."""
     import tomllib
 
     spec = tomllib.loads(gate.BUDGET.read_text(encoding="utf-8"))
     for name, entry in spec["crates"].items():
+        if name in FIXED_CAPS:
+            assert entry["max_pct"] == FIXED_CAPS[name], name
+            continue
         unwraps, lines = gate._scan_crate(gate.ROOT / "src" / "rust" / name)
         pct = unwraps / lines * 100.0
         assert pct <= entry["max_pct"] <= pct + HEADROOM_PCT + 0.01, name
