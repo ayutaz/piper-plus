@@ -231,8 +231,8 @@ TEST(WAVFormatTest, FileSizeMatchesPcmContract) {
 TEST(TextProcessingTest, EmptyVsWhitespaceLengthsDiffer) {
     // Lock the legacy assertion's *intent*: empty string has byte length
     // zero; whitespace-only string does not. piper's text splitter
-    // needs to treat these distinctly (the empty path returns no chunks,
-    // whitespace becomes a chunk that yields no audio after phonemize).
+    // gives no chunk for either (it trims each chunk and drops a chunk of
+    // only whitespace, docs/spec/text-splitter-contract.toml [whitespace]).
     const std::string empty;
     const std::string whitespace = "   ";
     EXPECT_EQ(empty.length(), 0u);
