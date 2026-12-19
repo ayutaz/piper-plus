@@ -37,6 +37,8 @@ on:
       - 'tests/fixtures/preprocess/legacy_paths_golden.json'
       # Read by piperplus/openjtalk_runtime_ids_test.go (openjtalk job).
       - 'tests/fixtures/g2p/ja_openjtalk_runtime_ids.json'
+      # Read by piperplus/text_prosody_parity_test.go (and its openjtalk twin).
+      - 'tests/fixtures/g2p/text_prosody_cases.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_*.json'
@@ -92,6 +94,8 @@ on:
       - 'tests/fixtures/preprocess/legacy_paths_golden.json'
       # Read by piperplus/openjtalk_runtime_ids_test.go (openjtalk job).
       - 'tests/fixtures/g2p/ja_openjtalk_runtime_ids.json'
+      # Read by piperplus/text_prosody_parity_test.go (and its openjtalk twin).
+      - 'tests/fixtures/g2p/text_prosody_cases.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_*.json'

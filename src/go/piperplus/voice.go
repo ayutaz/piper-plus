@@ -121,12 +121,20 @@ func LoadVoice(ctx context.Context, modelPath string, opts ...LoadOption) (*Voic
 // Phoneme silence (req.PhonemeSilence, or the WithPhonemeSilenceLoad default
 // when that is nil) splits the IDs into phrases that are synthesized
 // separately; see [WithPhonemeSilence].
+//
+// req.ProsodyFeatures, when not nil, must have one row per phoneme ID: a
+// different count is rejected before inference with a
+// *[ProsodyFeaturesError] (code [ProsodyErrWrongShapeTimeDim]), see
+// [SynthesisRequest.Validate].
 func (v *Voice) SynthesizeFromIDs(ctx context.Context, req *SynthesisRequest) (*SynthesisResult, error) {
 	if v.closed.Load() {
 		return nil, ErrModelClosed
 	}
 	if req == nil {
 		return nil, fmt.Errorf("piperplus: nil synthesis request")
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
 	}
 	return v.synthesizeRequest(ctx, req)
 }
