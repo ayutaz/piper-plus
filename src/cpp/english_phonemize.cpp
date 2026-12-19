@@ -321,19 +321,34 @@ static void destress(std::vector<IpaPhoneme> &ipas) {
 // This matches english.py lines 382-398 exactly.
 // -----------------------------------------------------------------------
 
-static void emitWord(const std::vector<IpaPhoneme> &ipas,
-                     std::vector<Phoneme> &sentence) {
+static void emitWord(const std::vector<IpaPhoneme>& ipas, std::vector<Phoneme>& sentence,
+                     std::vector<ProsodyFeature>* prosody) {
+    // A3: the codepoints of the word's IPA, stress markers excluded.
+    int wordPhonemeCount = 0;
     for (const auto &p : ipas) {
+        wordPhonemeCount += static_cast<int>(p.ipa.size());
+    }
+
+    for (const auto& p : ipas) {
+        // A2: primary (1) -> 2, secondary (2) -> 1, else 0.
+        const int a2 = p.stress == 1 ? 2 : (p.stress == 2 ? 1 : 0);
+
         // Insert stress marker before the vowel
         if (p.stress == 1) {
             sentence.push_back(IPA_PRIMARY);
         } else if (p.stress == 2) {
             sentence.push_back(IPA_SECONDARY);
         }
+        if (prosody && (p.stress == 1 || p.stress == 2)) {
+            prosody->push_back({0, a2, wordPhonemeCount});
+        }
 
         // Each IPA character becomes a separate Phoneme
         for (char32_t ch : p.ipa) {
             sentence.push_back(ch);
+            if (prosody) {
+                prosody->push_back({0, a2, wordPhonemeCount});
+            }
         }
     }
 }
@@ -565,10 +580,13 @@ std::string englishWordToArpabet(const std::string &word,
 // Public API: phonemize English text
 // -----------------------------------------------------------------------
 
-void phonemize_english(const std::string &text,
-                       std::vector<std::vector<Phoneme>> &phonemes,
-                       const std::unordered_map<std::string, std::string> &cmuDict) {
+void phonemize_english(const std::string& text, std::vector<std::vector<Phoneme>>& phonemes,
+                       const std::unordered_map<std::string, std::string>& cmuDict,
+                       std::vector<std::vector<ProsodyFeature>>* prosody) {
     phonemes.clear();
+    if (prosody) {
+        prosody->clear();
+    }
 
     if (!utf8::is_valid(text.begin(), text.end())) {
         return;
@@ -584,6 +602,8 @@ void phonemize_english(const std::string &text,
     size_t srcIdx = 0;
 
     std::vector<Phoneme> sentence;
+    std::vector<ProsodyFeature> sentenceProsody;
+    std::vector<ProsodyFeature>* prosodyOut = prosody ? &sentenceProsody : nullptr;
     bool needSpace = false;
 
     for (const auto &tok : tokens) {
@@ -607,15 +627,21 @@ void phonemize_english(const std::string &text,
             // punctuation attaches to the preceding word.
             if (needSpace) {
                 sentence.push_back(static_cast<Phoneme>(' '));
+                if (prosodyOut) {
+                    prosodyOut->push_back({0, 0, 0});
+                }
             }
         }
 
-        emitWord(wordIpas, sentence);
+        emitWord(wordIpas, sentence, prosodyOut);
         needSpace = true;
     }
 
     if (!sentence.empty()) {
         phonemes.push_back(std::move(sentence));
+        if (prosody) {
+            prosody->push_back(std::move(sentenceProsody));
+        }
     }
 }
 

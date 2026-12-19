@@ -1181,10 +1181,35 @@ static std::vector<Phoneme> convertWord(const std::u32string &word) {
 
 } // anonymous namespace
 
-void phonemize_french(const std::string &text,
-                      std::vector<std::vector<Phoneme>> &phonemes)
-{
+// The vowel phonemes french.py phonemize_french_with_prosody stresses.
+static bool isFrenchVowelPhoneme(Phoneme p) {
+    switch (p) {
+        case U'a':
+        case U'e':
+        case U'i':
+        case U'o':
+        case U'u':
+        case IPA_OPEN_E:
+        case IPA_OPEN_O:
+        case IPA_SCHWA:
+        case IPA_SLASHED_O:
+        case IPA_OE_LIG:
+        case PUA_Y_VOWEL:
+        case PUA_NASAL_EIN:
+        case PUA_NASAL_AN:
+        case PUA_NASAL_ON:
+            return true;
+        default:
+            return false;
+    }
+}
+
+void phonemize_french(const std::string& text, std::vector<std::vector<Phoneme>>& phonemes,
+                      std::vector<std::vector<ProsodyFeature>>* prosody) {
     phonemes.clear();
+    if (prosody) {
+        prosody->clear();
+    }
 
     if (!utf8::is_valid(text.begin(), text.end())) {
         return;
@@ -1201,30 +1226,46 @@ void phonemize_french(const std::string &text,
 
     // Build a single sentence of phonemes
     std::vector<Phoneme> sentence;
+    std::vector<ProsodyFeature> sentenceProsody;
     bool needSpace = false;
 
     for (size_t t = 0; t < tokens.size(); ++t) {
         const auto &tok = tokens[t];
         if (!tok.isPunct && needSpace) {
             sentence.push_back(CH_SPACE);
+            sentenceProsody.push_back({0, 0, 0});
         }
 
         if (tok.isPunct) {
             for (char32_t ch : tok.text) {
                 sentence.push_back(ch);
+                sentenceProsody.push_back({0, 0, 0});
             }
         } else {
             std::vector<Phoneme> wordPhonemes = convertWord(tok.text);
-            for (Phoneme p : wordPhonemes) {
-                sentence.push_back(p);
-            }
             // Liaison (french.py _apply_liaison): a trigger word ends with
             // its linking consonant when the next token is a word starting
-            // with a vowel sound. Punctuation in between blocks it.
+            // with a vowel sound. Punctuation in between blocks it. The
+            // consonant is part of the word for prosody.
             const char32_t linking = liaisonConsonant(tok.text);
             if (linking != 0 && t + 1 < tokens.size() && !tokens[t + 1].isPunct &&
                 startsWithVowelSound(tokens[t + 1].text)) {
-                sentence.push_back(linking);
+                wordPhonemes.push_back(linking);
+            }
+
+            // French stress: the last vowel of the word.
+            std::ptrdiff_t lastVowel = -1;
+            for (std::size_t j = wordPhonemes.size(); j > 0; --j) {
+                if (isFrenchVowelPhoneme(wordPhonemes[j - 1])) {
+                    lastVowel = static_cast<std::ptrdiff_t>(j - 1);
+                    break;
+                }
+            }
+            const int wordPhonemeCount = static_cast<int>(wordPhonemes.size());
+            for (std::size_t j = 0; j < wordPhonemes.size(); ++j) {
+                sentence.push_back(wordPhonemes[j]);
+                const int a2 = static_cast<std::ptrdiff_t>(j) == lastVowel ? 2 : 0;
+                sentenceProsody.push_back({0, a2, wordPhonemeCount});
             }
         }
 
@@ -1233,6 +1274,9 @@ void phonemize_french(const std::string &text,
 
     if (!sentence.empty()) {
         phonemes.push_back(std::move(sentence));
+        if (prosody) {
+            prosody->push_back(std::move(sentenceProsody));
+        }
     }
 }
 
