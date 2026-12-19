@@ -210,6 +210,47 @@ def _http_error(code):
     return urllib.error.HTTPError("https://hf.example/x", code, "err", {}, None)
 
 
+# ---------------------------------------------------------------------------
+# The six runtimes are compared under the same conditions as
+# runtime-parity-deep.yml: the post-inference trims of synthesize_ids_to_raw
+# and no trailing sentence silence (run 50466864365: Rust / Go / C# were 4410
+# frames longer, WASM 512-5632 frames longer than Python and C++).
+# ---------------------------------------------------------------------------
+
+WASM_RUNNER = (
+    Path(__file__).resolve().parents[2]
+    / "src/wasm/openjtalk-web/scripts/public-base-runtime.mjs"
+)
+
+
+@pytest.mark.parametrize("engine", [e for e in runtime.RUNTIMES if e != "wasm"])
+def test_native_command_adds_no_trailing_sentence_silence(engine):
+    cmd = runtime.command(engine, "piper", Path("/w"), Path("/w/out/audio.wav"))
+    assert cmd.count("--sentence-silence") == 1
+    assert cmd[cmd.index("--sentence-silence") + 1] == "0"
+
+
+def test_wasm_runner_applies_the_post_inference_trims():
+    """_synthesizeIds is PiperVoice.synthesize_ids_to_raw; _infer is the raw output."""
+    text = WASM_RUNNER.read_text(encoding="utf-8")
+    assert "piper._synthesizeIds(entry.phoneme_ids, entry.prosody_features, {" in text
+    assert "piper._infer(" not in text
+
+
+def test_summary_rejects_a_frame_count_that_differs_between_runtimes(tmp_path):
+    records = [make_report(engine) for engine in runtime.RUNTIMES]
+    records[2]["cases"][3]["frames"] += 4410
+    with pytest.raises(ValueError, match="Frame counts differ"):
+        runtime.summarize(reports(tmp_path, records), tmp_path / "summary.json")
+
+
+def test_summary_rejects_a_case_without_frames(tmp_path):
+    records = [make_report(engine) for engine in runtime.RUNTIMES]
+    del records[0]["cases"][0]["frames"]
+    with pytest.raises(ValueError, match="frames"):
+        runtime.summarize(reports(tmp_path, records), tmp_path / "summary.json")
+
+
 def test_download_retries_transient_errors_with_backoff(tmp_path, monkeypatch):
     body = b"pinned bytes"
     calls = _fake_urlopen(
@@ -263,44 +304,3 @@ def test_download_does_not_retry_a_hash_mismatch(tmp_path, monkeypatch):
         )
     assert len(calls) == 1 and sleeps == []
     assert list(tmp_path.iterdir()) == []
-
-
-# ---------------------------------------------------------------------------
-# The six runtimes are compared under the same conditions as
-# runtime-parity-deep.yml: the post-inference trims of synthesize_ids_to_raw
-# and no trailing sentence silence (run 50466864365: Rust / Go / C# were 4410
-# frames longer, WASM 512-5632 frames longer than Python and C++).
-# ---------------------------------------------------------------------------
-
-WASM_RUNNER = (
-    Path(__file__).resolve().parents[2]
-    / "src/wasm/openjtalk-web/scripts/public-base-runtime.mjs"
-)
-
-
-@pytest.mark.parametrize("engine", [e for e in runtime.RUNTIMES if e != "wasm"])
-def test_native_command_adds_no_trailing_sentence_silence(engine):
-    cmd = runtime.command(engine, "piper", Path("/w"), Path("/w/out/audio.wav"))
-    assert cmd.count("--sentence-silence") == 1
-    assert cmd[cmd.index("--sentence-silence") + 1] == "0"
-
-
-def test_wasm_runner_applies_the_post_inference_trims():
-    """_synthesizeIds is PiperVoice.synthesize_ids_to_raw; _infer is the raw output."""
-    text = WASM_RUNNER.read_text(encoding="utf-8")
-    assert "piper._synthesizeIds(entry.phoneme_ids, entry.prosody_features, {" in text
-    assert "piper._infer(" not in text
-
-
-def test_summary_rejects_a_frame_count_that_differs_between_runtimes(tmp_path):
-    records = [make_report(engine) for engine in runtime.RUNTIMES]
-    records[2]["cases"][3]["frames"] += 4410
-    with pytest.raises(ValueError, match="Frame counts differ"):
-        runtime.summarize(reports(tmp_path, records), tmp_path / "summary.json")
-
-
-def test_summary_rejects_a_case_without_frames(tmp_path):
-    records = [make_report(engine) for engine in runtime.RUNTIMES]
-    del records[0]["cases"][0]["frames"]
-    with pytest.raises(ValueError, match="frames"):
-        runtime.summarize(reports(tmp_path, records), tmp_path / "summary.json")
