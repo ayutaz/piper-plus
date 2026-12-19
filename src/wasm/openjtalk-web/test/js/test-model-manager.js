@@ -991,3 +991,41 @@ describe("canonical voice_catalog resolution", { skip }, () => {
     });
   }
 });
+
+// =====================================================================
+// 正本の短縮名 (test/model_resolution_vectors.json のトップレベル aliases)
+//
+// cache_directory (env_override / platform_defaults) はこのランタイムでは
+// 照合しない。ブラウザには環境変数もファイルシステムも無く、ModelManager は
+// モデルを IndexedDB に保存する (保存先ディレクトリという概念が無い)。
+// =====================================================================
+
+const TOP_LEVEL_ALIASES = Object.entries(VECTORS.aliases);
+
+describe("canonical top-level aliases resolution", { skip }, () => {
+  let originalFetch;
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      throw new Error(`top-level aliases must resolve without fetching: ${url}`);
+    };
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it("vectors define top-level aliases", () => {
+    assert.ok(TOP_LEVEL_ALIASES.length > 0);
+  });
+
+  for (const [name, expected] of TOP_LEVEL_ALIASES) {
+    it(`aliases["${name}"] resolves to its repo, files and revision`, async () => {
+      const urls = await new ModelManager().resolveUrls(name);
+
+      assert.equal(urls.modelUrl, catalogFileUrl(expected, expected.onnx_file));
+      assert.equal(urls.configUrl, catalogFileUrl(expected, expected.config_file));
+    });
+  }
+});
