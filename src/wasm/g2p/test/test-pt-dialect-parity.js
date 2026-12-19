@@ -16,6 +16,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
+import { G2P } from "../src/index.js";
 import { EuropeanPortugueseG2P, PortugueseG2P } from "../src/pt/index.js";
 import { mapToken } from "../src/pua-map.js";
 
@@ -43,9 +44,30 @@ for (const [dialect, g2p] of [
   describe(`pt dialect parity: ${dialect.toUpperCase()}`, () => {
     for (const ex of examples) {
       it(`${ex.phenomenon} / ${ex.word}`, () => {
-        const { tokens } = g2p.phonemizeWithProsody(ex.word);
-        assert.deepEqual(tokens, ex[dialect].map(mapToken));
+        const want = ex[dialect].map(mapToken);
+        assert.deepEqual(g2p.phonemizeWithProsody(ex.word).tokens, want);
+        // phonemize() has the shape of every language class: { tokens, prosody }.
+        assert.deepEqual(g2p.phonemize(ex.word), {
+          tokens: want,
+          prosody: new Array(want.length).fill(null),
+        });
       });
     }
   });
 }
+
+describe("pt dialect parity: G2P facade", () => {
+  for (const [dialect, language] of [
+    ["br", "pt"],
+    ["eu", "pt-PT"],
+  ]) {
+    it(`phonemize / phonemizeWithProsody with language ${language}`, async () => {
+      const g2p = await G2P.create({ languages: [language] });
+      for (const ex of examples) {
+        const want = ex[dialect].map(mapToken);
+        assert.deepEqual(g2p.phonemize(ex.word, { language }).tokens, want, ex.word);
+        assert.deepEqual(g2p.phonemizeWithProsody(ex.word, { language }).tokens, want, ex.word);
+      }
+    });
+  }
+});

@@ -1176,10 +1176,19 @@ export class EuropeanPortugueseG2P {
     return "pt-PT";
   }
 
+  /**
+   * Convert European Portuguese text to phoneme tokens.
+   *
+   * Same shape as every language class (`G2P.phonemize` reads `.tokens`):
+   * `prosody` is all `null`, as in `PortugueseG2P#phonemize`.
+   *
+   * @param {string} text - Input Portuguese text.
+   * @returns {{ tokens: string[], prosody: null[] }}
+   */
   phonemize(text) {
     // brG2P strips (docs/spec/input-sanitize-contract.toml).
-    const result = this.brG2P.phonemizeWithProsody(text);
-    return applyEuPostprocessing(result.tokens);
+    const tokens = applyEuPostprocessing(this.brG2P.phonemizeWithProsody(text).tokens);
+    return { tokens, prosody: new Array(tokens.length).fill(null) };
   }
 
   phonemizeWithProsody(text) {
