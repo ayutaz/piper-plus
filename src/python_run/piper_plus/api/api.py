@@ -23,6 +23,7 @@ from piper_plus.api.engine import (
 from piper_plus.config import PiperConfig
 from piper_plus.download import get_model_notice
 from piper_plus.phonemize.ssml import SSMLParser
+from piper_plus.scales import validate_scales
 from piper_plus.text_sanitize import strip_control_chars
 from piper_plus.text_splitter import split_sentences
 from piper_plus.voice import SILENCE_PAD_MS, PiperVoice, is_short_text
@@ -209,14 +210,7 @@ class PiperPlus:
                 audio=np.array([], dtype=np.int16), sample_rate=self.sample_rate
             )
 
-        if not (0.0 < self.noise_scale <= 2.0):
-            raise ValueError(f"noise_scale must be in (0, 2.0], got {self.noise_scale}")
-        if not (0.1 <= self.length_scale <= 5.0):
-            raise ValueError(
-                f"length_scale must be in [0.1, 5.0], got {self.length_scale}"
-            )
-        if not (0.0 <= self.noise_scale_w <= 2.0):
-            raise ValueError(f"noise_w must be in [0, 2.0], got {self.noise_scale_w}")
+        self._validate_scales()
 
         audio_int16 = self._synthesize_raw(
             text, speaker_id=speaker_id, language=language
@@ -224,6 +218,19 @@ class PiperPlus:
         if is_short_text(text):
             audio_int16 = self._pad_short_text_silence(audio_int16)
         return AudioResult(audio=audio_int16, sample_rate=self._sample_rate)
+
+    def _validate_scales(self) -> None:
+        """Check the three scales against the contract range.
+
+        ``docs/spec/inference-input-contract.toml`` ``[scales]``: noise_scale
+        and noise_w in [0, 5], length_scale in (0, 5]. Raises ``ValueError``
+        whose message starts with ``piper-plus: scales: <code>``.
+        """
+        validate_scales(
+            noise_scale=self.noise_scale,
+            length_scale=self.length_scale,
+            noise_w=self.noise_scale_w,
+        )
 
     def synthesize_stream(
         self,
@@ -249,6 +256,7 @@ class PiperPlus:
         # Strip before splitting, so a control character after "." does not
         # hide the sentence boundary.
         text = strip_control_chars(text)
+        self._validate_scales()
         # Keep SSML markup intact as one synthesis unit, matching the
         # canonical PiperVoice streaming path. Plain text uses the shared
         # cross-runtime splitter below.

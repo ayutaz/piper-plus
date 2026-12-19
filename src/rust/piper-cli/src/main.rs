@@ -374,6 +374,17 @@ fn main() -> Result<()> {
         anyhow::bail!("--speaker-id and --speaker-embedding are mutually exclusive");
     }
 
+    // --noise-scale / --length-scale / --noise-w の範囲検査 (#1084、
+    // `docs/spec/inference-input-contract.toml` [scales])。model 読み込みより
+    // 前に止める。JSONL の行は scale を持たないので、ここで全経路を覆う。
+    // エラー文は `piper-plus: scales: <code>` で始める (`invalid argument: ` を付けない)。
+    piper_plus::scales::validate_scales(cli.noise_scale, cli.length_scale, cli.noise_w).map_err(
+        |e| match e {
+            piper_plus::PiperError::InvalidArgument { reason } => anyhow::anyhow!(reason),
+            other => anyhow::anyhow!(other),
+        },
+    )?;
+
     // --model は standalone コマンド以外では必須 (env: PIPER_PLUS_DEFAULT_MODEL)
     // ファイルパス、モデル名、エイリアスのいずれかで指定可能
     let model_path = {

@@ -43,6 +43,8 @@ func newCountTestVoice() *Voice {
 				"a": {7}, "h": {8}, "o": {11}, "k": {12}, "t": {13},
 				string(rune(0xE016)): {24}, // ?!
 			},
+			// The LoadConfig defaults; a zero length_scale is rejected (#1084).
+			Inference: InferenceConfig{NoiseScale: 0.4, LengthScale: 1.0, NoiseW: 0.5},
 		},
 		phonemizer: countStubPhonemizer{},
 	}

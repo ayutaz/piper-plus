@@ -415,7 +415,25 @@ impl PiperVoice {
     ///     ..Default::default()
     /// })?;
     /// ```
+    ///
+    /// # Errors
+    ///
+    /// `params` の scale が契約の範囲外 ([`crate::scales`]) なら、推論前に
+    /// `PiperError::InvalidArgument` (`piper-plus: scales: <code>`) を返す。
     pub fn synthesize_with_params(
+        &mut self,
+        text: &str,
+        params: &SynthesisParams,
+    ) -> Result<SynthesisResult, PiperError> {
+        crate::scales::validate_scales(params.noise_scale, params.length_scale, params.noise_w)?;
+        self.synthesize_checked(text, params)
+    }
+
+    /// scale を検査済みの `params` で合成する。
+    ///
+    /// SSML の `<prosody rate>` を掛けた `length_scale` は呼び出し側の値では
+    /// なく内部で作った値なので、範囲の外に出ても拒まない (#1084)。
+    fn synthesize_checked(
         &mut self,
         text: &str,
         params: &SynthesisParams,
@@ -427,7 +445,7 @@ impl PiperVoice {
                 |part, rate| {
                     let mut segment_params = params.clone();
                     segment_params.length_scale *= rate;
-                    self.synthesize_with_params(part, &segment_params)
+                    self.synthesize_checked(part, &segment_params)
                 },
             );
         }
@@ -511,7 +529,7 @@ impl PiperVoice {
             &params.phoneme_silence,
             &self.config.phoneme_id_map,
             self.config.audio.sample_rate,
-            |phrase| self.engine.synthesize(phrase),
+            |phrase| self.engine.synthesize_inner(phrase),
         )?;
 
         // 7. Strategy C: 短テキストの音声前後に無音を挿入する。
@@ -544,6 +562,9 @@ impl PiperVoice {
     /// 推論だけで出る。SSML の `<speak>` envelope は 1 文として扱う。
     ///
     /// 合成に失敗した文ではそのエラーを返し、以降の文は合成しない。
+    /// `params` の scale が契約の範囲外 ([`crate::scales`]) なら、最初の
+    /// `next()` がその `PiperError::InvalidArgument` を返して終わる (文が
+    /// 1 つも無い入力でも同じ)。範囲はストリームを作るときに 1 回だけ検査する。
     ///
     /// # Examples
     ///
@@ -573,8 +594,21 @@ impl PiperVoice {
         params: &SynthesisParams,
     ) -> crate::streaming::SentenceStream<'_, SynthesisResult> {
         let params = params.clone();
+        // 範囲外なら最初の next() でエラーを返す。文が 1 つも無いと closure が
+        // 呼ばれないので、そのときはエラーを返すための空の文を 1 つ置く。
+        let mut scale_error =
+            crate::scales::validate_scales(params.noise_scale, params.length_scale, params.noise_w)
+                .err();
+        let sentences = if scale_error.is_some() && sentences.is_empty() {
+            vec![String::new()]
+        } else {
+            sentences
+        };
         crate::streaming::SentenceStream::new(sentences, move |sentence| {
-            self.synthesize_with_params(sentence, &params)
+            if let Some(e) = scale_error.take() {
+                return Err(e);
+            }
+            self.synthesize_checked(sentence, &params)
         })
     }
 

@@ -815,7 +815,23 @@ impl OnnxEngine {
     /// ONNX 出力:
     /// - `output`: float32 \[1, 1, audio_samples\]
     /// - `durations` (オプション): float32 \[1, phoneme_length\]
+    ///
+    /// scale が契約の範囲外 (`crate::scales`) なら推論前に
+    /// `PiperError::InvalidArgument` (`piper-plus: scales: <code>`) を返す。
     pub fn synthesize(
+        &mut self,
+        request: &SynthesisRequest,
+    ) -> Result<SynthesisResult, PiperError> {
+        crate::scales::validate_scales(request.noise_scale, request.length_scale, request.noise_w)?;
+        self.synthesize_inner(request)
+    }
+
+    /// [`Self::synthesize`] から scale の範囲検査を除いたもの。
+    ///
+    /// 呼び出し側の値を入り口で検査済みの経路 (`PiperVoice`) が使う。そこでは
+    /// SSML `<prosody rate>` を掛けた後の `length_scale` が届くので、範囲の
+    /// 外に出ていても拒まない (#1084: 内部で作った値は検査しない)。
+    pub(crate) fn synthesize_inner(
         &mut self,
         request: &SynthesisRequest,
     ) -> Result<SynthesisResult, PiperError> {

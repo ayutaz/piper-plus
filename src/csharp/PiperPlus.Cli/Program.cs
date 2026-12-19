@@ -468,6 +468,35 @@ internal static partial class Program
                     }
                 }
 
+                // Check --noise-scale / --length-scale / --noise-w against the
+                // ranges in docs/spec/inference-input-contract.toml [scales]
+                // (Issue #1084) before resolving or downloading the model.
+                // SynthesisInput.Validate holds the ranges; an empty input
+                // runs only that check.
+                try
+                {
+                    new SynthesisInput(
+                        PhonemeIds: [],
+                        NoiseScale: parseResult.GetValue(noiseScaleOption),
+                        LengthScale: parseResult.GetValue(lengthScaleOption),
+                        NoiseW: parseResult.GetValue(noiseWOption)).Validate();
+                }
+                catch (ArgumentOutOfRangeException ex)
+                {
+                    // No "[ERR] " so the line starts with "piper-plus: scales: ",
+                    // and without the " (Parameter '...')" that .NET appends.
+                    string message = ex.Message;
+                    string parameterSuffix = $" (Parameter '{ex.ParamName}')";
+                    if (message.EndsWith(parameterSuffix, StringComparison.Ordinal))
+                    {
+                        message = message[..^parameterSuffix.Length];
+                    }
+
+                    Console.Error.WriteLine(message);
+                    Environment.ExitCode = 1;
+                    return Environment.ExitCode;
+                }
+
                 // Resolve model path: CLI > env > error
                 // --model now accepts file paths, model names, or aliases
                 string? modelPath = parseResult.GetValue(modelOption);

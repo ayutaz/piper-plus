@@ -265,7 +265,7 @@ struct PhonemeView: View {
 |------|------|-----------|---------|
 | 日本語 | NAIST-JDIC (jpreprocess 経由) | BSD-3-Clause ([NAIST-JDIC mirror](https://github.com/jpreprocess/naist-jdic)) | バイナリ埋込 (consumer の app に複製される) |
 | 中国語 | pypinyin (Unicode CLDR + Han database 由来) | MIT ([pypinyin](https://github.com/mozillazg/python-pinyin)) | バイナリ埋込 |
-| 英語 | CMU Pronouncing Dictionary v0.7b | BSD-style ([CMU](http://www.speech.cs.cmu.edu/cgi-bin/cmudict)) | バイナリ埋込 |
+| 英語 | CMU Pronouncing Dictionary v0.7a | BSD-style ([CMU](http://www.speech.cs.cmu.edu/cgi-bin/cmudict)) | バイナリ埋込 |
 | 他 | (規則ベースのみ、辞書なし) | — | — |
 
 詳細とライセンス全文: [src/rust/piper-plus-g2p/THIRD_PARTY_LICENSES.md](../../../src/rust/piper-plus-g2p/THIRD_PARTY_LICENSES.md)

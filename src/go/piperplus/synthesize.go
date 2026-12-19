@@ -392,12 +392,27 @@ func applyShortTextPadding(result *SynthesisResult, needsBreakPad bool) {
 // SentenceSilence is not added, as in the Rust PiperVoice::synthesize_with_params
 // and the C# / C++ non-streaming paths. SynthesizeStream splits the text with
 // SplitSentences and puts SentenceSilence between the sentences.
+//
+// The scales (after the config.Inference defaults are filled in) are checked
+// with [SynthesisOptions.Validate] before any work; an out-of-range value
+// returns an error starting with "piper-plus: scales: ".
 func (v *Voice) Synthesize(ctx context.Context, text string, opts ...SynthesisOption) (*SynthesisResult, error) {
 	if v.closed.Load() {
 		return nil, ErrModelClosed
 	}
 
-	// Apply options, filling defaults from config.Inference.
+	so := v.resolveSynthesisOptions(opts)
+	// The caller's scales are checked once here; the SSML segments below
+	// scale length_scale by the prosody rate and are not checked again.
+	if err := so.Validate(); err != nil {
+		return nil, err
+	}
+	return v.synthesizeResolved(ctx, text, so)
+}
+
+// resolveSynthesisOptions starts from the defaults, fills the scales from
+// config.Inference and applies opts.
+func (v *Voice) resolveSynthesisOptions(opts []SynthesisOption) SynthesisOptions {
 	so := defaultSynthesisOptions()
 	so.NoiseScale = v.config.Inference.NoiseScale
 	so.LengthScale = v.config.Inference.LengthScale
@@ -405,13 +420,19 @@ func (v *Voice) Synthesize(ctx context.Context, text string, opts ...SynthesisOp
 	for _, fn := range opts {
 		fn(&so)
 	}
+	return so
+}
+
+// synthesizeResolved is Synthesize after the options are resolved and
+// validated.
+func (v *Voice) synthesizeResolved(ctx context.Context, text string, so SynthesisOptions) (*SynthesisResult, error) {
 	// Before SSML detection (docs/spec/input-sanitize-contract.toml).
 	text = phonemize.StripControlChars(text)
 	if ssml.IsSSML(text) {
 		return synthesizeSSML(ctx, text, v.config.Audio.SampleRate, func(part string, rate float32) (*SynthesisResult, error) {
-			segmentOpts := append([]SynthesisOption(nil), opts...)
-			segmentOpts = append(segmentOpts, WithLengthScale(so.LengthScale*rate))
-			return v.Synthesize(ctx, part, segmentOpts...)
+			segment := so
+			segment.LengthScale = so.LengthScale * rate
+			return v.synthesizeResolved(ctx, part, segment)
 		})
 	}
 
