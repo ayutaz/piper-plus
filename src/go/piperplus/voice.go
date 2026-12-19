@@ -121,12 +121,19 @@ func LoadVoice(ctx context.Context, modelPath string, opts ...LoadOption) (*Voic
 // Phoneme silence (req.PhonemeSilence, or the WithPhonemeSilenceLoad default
 // when that is nil) splits the IDs into phrases that are synthesized
 // separately; see [WithPhonemeSilence].
+//
+// The request's scales are checked like [SynthesisOptions.Validate]
+// (NoiseScale and NoiseW in [0, 5], LengthScale in (0, 5]); a zero-valued
+// LengthScale is rejected, so set all three (see [NewSynthesisRequest]).
 func (v *Voice) SynthesizeFromIDs(ctx context.Context, req *SynthesisRequest) (*SynthesisResult, error) {
 	if v.closed.Load() {
 		return nil, ErrModelClosed
 	}
 	if req == nil {
 		return nil, fmt.Errorf("piperplus: nil synthesis request")
+	}
+	if err := validateScales(req.NoiseScale, req.LengthScale, req.NoiseW); err != nil {
+		return nil, err
 	}
 	return v.synthesizeRequest(ctx, req)
 }

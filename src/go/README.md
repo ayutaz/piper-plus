@@ -155,9 +155,9 @@ piper-plus -m model.onnx -t "Hello" --streaming | aplay -r 22050 -f S16_LE
 | `-s, --speaker` | `0` | Speaker ID for multi-speaker models |
 | `-f, --output-file` | | Output WAV path (`-` for stdout) |
 | `-d, --output-dir` | `.` | Output directory for generated files |
-| `--noise-scale` | `0.4` | Generation noise scale |
-| `--length-scale` | `1.0` | Speech rate (length scale) |
-| `--noise-w` | `0.5` | Duration predictor noise scale |
+| `--noise-scale` | `0.4` | Generation noise scale, in `[0, 5]` (0 = deterministic) |
+| `--length-scale` | `1.0` | Speech rate (length scale), in `(0, 5]` |
+| `--noise-w` | `0.5` | Duration predictor noise scale, in `[0, 5]` (0 = deterministic) |
 | `--sentence-silence` | `0.2` | Silence appended after each utterance (seconds) |
 | `--phoneme-silence` | | Per-phoneme silence in `phoneme:seconds` form; repeat the flag for each phoneme (e.g. `--phoneme-silence p:0.1 --phoneme-silence t:0.05`). The phoneme IDs are split after each listed phoneme, every phrase is synthesized separately, and the given seconds of silence are inserted between them (same rule as the Rust CLI). The phoneme must be in the model's `phoneme_id_map`. The joined audio has no single duration tensor, so it cannot be combined with `--output-timing` |
 | `--device` | `cpu` | Inference device (cpu, cuda, coreml, directml) |
@@ -380,9 +380,9 @@ Synthesize text to WAV audio.
 | `text` | string | Text to synthesize (required) |
 | `lang` | string | Language code |
 | `speaker` | int | Speaker ID |
-| `noise_scale` | float | Generation noise |
-| `length_scale` | float | Speech rate |
-| `noise_w` | float | Duration predictor noise |
+| `noise_scale` | float | Generation noise, in `[0, 5]` |
+| `length_scale` | float | Speech rate, in `(0, 5]` |
+| `noise_w` | float | Duration predictor noise, in `[0, 5]` |
 
 **POST JSON body:**
 
@@ -397,7 +397,7 @@ Synthesize text to WAV audio.
 }
 ```
 
-**Response:** `audio/wav` (200) or `application/json` error.
+**Response:** `audio/wav` (200) or `application/json` error. A scale outside its range (including an explicit `length_scale` of 0) is rejected with 400 and an error starting with `piper-plus: scales: <code>`; the CLI flags, `Synthesize`, `SynthesizeStream` and `SynthesizeFromIDs` reject it the same way.
 
 ```bash
 # GET example

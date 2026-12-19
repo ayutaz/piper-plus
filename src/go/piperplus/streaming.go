@@ -54,6 +54,9 @@ var streamSentenceSynthesize = (*Voice).synthesizeRequest
 // Adjacent sentence chunks are crossfaded using CrossfadeChunks to reduce
 // click/pop artifacts at boundaries.
 //
+// The scales are checked with [SynthesisOptions.Validate] first; an
+// out-of-range value returns an error starting with "piper-plus: scales: ".
+//
 // Phase 1 of issue #383: G2P for every sentence is run in parallel up front
 // (via mapSentencesParallel), then ORT inference is invoked sequentially
 // in input order. The ORT session itself is not cloned per-sentence, so
@@ -71,6 +74,15 @@ func (v *Voice) SynthesizeStream(
 		return fmt.Errorf("piperplus: phonemizer not configured; use SynthesizeFromIDs for direct phoneme input")
 	}
 
+	// Resolve options once, with the same config.Inference defaults as
+	// Synthesize, so streaming behaves identically to synthesizing each
+	// sentence independently. Out-of-range scales are rejected before the
+	// sink is touched, like the missing-phonemizer error above.
+	so := v.resolveSynthesisOptions(opts)
+	if err := so.Validate(); err != nil {
+		return err
+	}
+
 	// Before sentence splitting (docs/spec/input-sanitize-contract.toml).
 	sentences := SplitSentences(phonemize.StripControlChars(text))
 	if len(sentences) == 0 {
@@ -86,17 +98,6 @@ func (v *Voice) SynthesizeStream(
 		}
 	}()
 
-	// Resolve options once. defaultSynthesisOptions() does not pull from
-	// config.Inference — we mirror Synthesize()'s preference for those
-	// defaults so streaming behaves identically to synthesizing each
-	// sentence independently.
-	so := defaultSynthesisOptions()
-	so.NoiseScale = v.config.Inference.NoiseScale
-	so.LengthScale = v.config.Inference.LengthScale
-	so.NoiseW = v.config.Inference.NoiseW
-	for _, fn := range opts {
-		fn(&so)
-	}
 	sentenceSilence := so.SentenceSilence
 
 	// Phase 1: phonemize all sentences in parallel.
