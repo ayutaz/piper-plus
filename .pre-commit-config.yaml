@@ -508,7 +508,7 @@ repos:
         name: SSML subset contract (toml ↔ python ↔ fixture)
         entry: uv run --no-sync python scripts/check_ssml_contract.py
         language: system
-        files: ^(docs/spec/ssml-contract\.toml|src/python/g2p/piper_plus_g2p/ssml\.py|tests/fixtures/ssml/contract\.json|scripts/check_ssml_contract\.py|scripts/regenerate_ssml_fixture\.py|src/wasm/g2p/src/ssml\.js)$
+        files: ^(docs/spec/ssml-contract\.toml|src/python/g2p/piper_plus_g2p/ssml\.py|tests/fixtures/ssml/contract\.json|scripts/check_ssml_contract\.py|scripts/regenerate_ssml_fixture\.py|src/wasm/g2p/src/ssml\.js|src/rust/piper-plus-g2p/tests/ssml_contract\.rs|src/go/piperplus/ssml/contract_fixture_test\.go|src/csharp/PiperPlus\.Core\.Tests/Ssml/SsmlContractFixtureTests\.cs|src/cpp/tests/test_ssml\.cpp|src/wasm/g2p/test/test-ssml\.js|src/python_run/tests/test_ssml_parser_runtime\.py)$
         pass_filenames: false
 
       # Streaming API の cross-runtime drift gate。 契約が挙げる 6 runtime の

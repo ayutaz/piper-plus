@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import importlib.util
+import json
 import math
+import sys
+from pathlib import Path
 
 import pytest
 from defusedxml.common import DefusedXmlException
@@ -86,3 +90,119 @@ def test_defused_xml_exception_fails_closed(monkeypatch):
 def test_is_ssml_is_available_from_runtime_parser():
     assert SSMLParser.is_ssml("  <speak>Hello</speak>")
     assert not SSMLParser.is_ssml("Hello")
+
+
+# ---------------------------------------------------------------------------
+# Shared fixture cases against the fallback parser (#1091)
+# ---------------------------------------------------------------------------
+#
+# The PyPI ``piper-plus`` package does not depend on ``piper-plus-g2p``, so on a
+# user's machine ``piper_plus.phonemize.ssml`` usually runs its bundled fallback
+# ``SSMLParser``. CI installs the g2p package, so without blocking that import
+# the fallback is never exercised. These tests load the module with
+# ``piper_plus_g2p`` made unimportable and parse every entry of ``cases`` in
+# ``tests/fixtures/ssml/contract.json`` (expected values come from the canonical
+# ``piper_plus_g2p.ssml`` parser via ``scripts/regenerate_ssml_fixture.py``).
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+FIXTURE_PATH = REPO_ROOT / "tests" / "fixtures" / "ssml" / "contract.json"
+RUNTIME_SSML_PATH = (
+    REPO_ROOT / "src" / "python_run" / "piper_plus" / "phonemize" / "ssml.py"
+)
+RATE_TOLERANCE = 1e-9
+_MISSING = object()
+
+
+def _ssml_fixture() -> dict:
+    return json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
+
+
+FIXTURE_CASES = _ssml_fixture()["cases"]
+
+
+@pytest.fixture(scope="module")
+def fallback_module():
+    """Load the runtime ssml module while ``piper_plus_g2p`` cannot be imported."""
+    blocked = {"piper_plus_g2p": None, "piper_plus_g2p.ssml": None}
+    saved = {name: sys.modules.get(name, _MISSING) for name in blocked}
+    mod_name = "_piper_plus_runtime_ssml_fallback"
+    try:
+        # A None entry in sys.modules makes `import name` raise ImportError.
+        sys.modules.update(blocked)
+        spec = importlib.util.spec_from_file_location(mod_name, RUNTIME_SSML_PATH)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = module
+        spec.loader.exec_module(module)
+    finally:
+        for name, value in saved.items():
+            if value is _MISSING:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = value
+    yield module
+    sys.modules.pop(mod_name, None)
+
+
+def _as_json(segments) -> list[dict]:
+    return [
+        {"text": s.text, "break_ms": int(s.break_ms), "rate": float(s.rate)}
+        for s in segments
+    ]
+
+
+def _assert_segments_equal(case_id: str, got: list[dict], expected: list[dict]):
+    assert len(got) == len(expected), f"{case_id}: got {got}, expected {expected}"
+    for actual, want in zip(got, expected, strict=True):
+        assert actual["text"] == want["text"], f"{case_id}: {got} != {expected}"
+        assert actual["break_ms"] == want["break_ms"], f"{case_id}: {got} != {expected}"
+        assert abs(actual["rate"] - want["rate"]) <= RATE_TOLERANCE, (
+            f"{case_id}: {got} != {expected}"
+        )
+
+
+def test_ssml_fixture_has_cases():
+    assert len(FIXTURE_CASES) >= 20
+
+
+def test_fallback_parser_is_loaded(fallback_module):
+    # The canonical parser lives in piper_plus_g2p.ssml; the fallback is
+    # defined in the runtime module itself.
+    assert fallback_module.SSMLParser.__module__ == fallback_module.__name__
+
+
+def test_fallback_constants_match_fixture(fallback_module):
+    fixture = _ssml_fixture()
+    parser = fallback_module.SSMLParser
+    assert fixture["break_strength"]["map"] == parser.BREAK_STRENGTH_MS
+    assert fixture["prosody_rate"]["named_map"] == parser.RATE_NAMES
+    assert parser._RE_SSML.pattern == fixture["detection"]["regex"]
+    assert (
+        (fixture["size_limit"]["python_max_ssml_bytes"])
+        == fallback_module._MAX_SSML_BYTES
+    )
+
+
+@pytest.mark.parametrize(
+    "case", FIXTURE_CASES, ids=[case["id"] for case in FIXTURE_CASES]
+)
+def test_fallback_parser_matches_fixture_case(fallback_module, case):
+    got = _as_json(fallback_module.SSMLParser.parse(case["ssml"]))
+    _assert_segments_equal(case["id"], got, case["expected"])
+
+
+@pytest.mark.parametrize(
+    "case", FIXTURE_CASES, ids=[case["id"] for case in FIXTURE_CASES]
+)
+def test_process_ssml_with_fallback_matches_fixture_case(fallback_module, case):
+    # process_ssml is what PiperVoice calls; its limits (total pause, rate
+    # ceiling, UTF-8 byte size) are not reached by any entry of `cases`.
+    got = [
+        {
+            "text": s.phoneme_text,
+            "break_ms": s.silence_ms,
+            "rate": float(s.length_scale),
+        }
+        for s in fallback_module.process_ssml(case["ssml"])
+    ]
+    _assert_segments_equal(case["id"], got, case["expected"])
