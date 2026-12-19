@@ -10,6 +10,11 @@ Two source files are checked:
   - src/python_run/piper_plus/voice.py (runtime — Strategy A/B/C)
   - src/python/piper_train/infer_onnx.py (training — Strategy A/B)
 
+It also checks that the other Python synthesis paths (docker server, WebUI,
+PiperPlus API engine and Strategy C, Wyoming) call the shared short-text
+steps (PYTHON_SHORT_TEXT_CALLERS, issue #1078), and that the Rust synthesis
+path pads the audio for Strategy C (issue #694).
+
 Usage:
     python scripts/check_short_text_contract.py            # CI mode
     python scripts/check_short_text_contract.py --verbose  # show all values
@@ -27,6 +32,52 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACT_PATH = REPO_ROOT / "docs/spec/short-text-contract.toml"
 VOICE_PATH = REPO_ROOT / "src/python_run/piper_plus/voice.py"
 INFER_ONNX_PATH = REPO_ROOT / "src/python/piper_train/infer_onnx.py"
+
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from gate_source import strip_comments_and_docstrings  # noqa: E402
+
+# Python synthesis paths that must call the shared short-text steps
+# (issue #1078): (path, [(regex that finds the call, what it does)]). A call
+# regex never matches the ``def`` of the same name.
+def _call(name: str) -> str:
+    return rf"(?<!def )\b{re.escape(name)}\("
+
+
+PYTHON_SHORT_TEXT_CALLERS: list[tuple[str, list[tuple[str, str]]]] = [
+    (
+        "docker/python-inference/inference.py",
+        [
+            (_call("prepare_short_text_input"), "Strategy A/B"),
+            (_call("trim_short_text_output"), "Strategy A trim / EOS trim"),
+        ],
+    ),
+    (
+        "docker/webui/app.py",
+        [
+            (_call("prepare_short_text_input"), "Strategy A/B"),
+            (_call("trim_short_text_output"), "Strategy A trim / EOS trim"),
+        ],
+    ),
+    (
+        "src/python_run/piper_plus/api/engine.py",
+        [
+            (_call("_pad_phoneme_ids"), "Strategy A"),
+            (_call("_short_text_noise_scales"), "Strategy B"),
+            (_call("_trim_padding_by_durations"), "Strategy A trim"),
+            (_call("_trim_eos_region"), "EOS trim"),
+        ],
+    ),
+    (
+        "src/python_run/piper_plus/api/api.py",
+        [(_call("is_short_text"), "Strategy C")],
+    ),
+    (
+        # Wyoming has no synthesis of its own: it hands the text to
+        # PiperPlus.synthesize, which runs the steps above.
+        "src/python/piper_wyoming/__main__.py",
+        [(r"\bself\.tts\.synthesize\b", "synthesis through PiperPlus")],
+    ),
+]
 
 
 def _read_constant(path: Path, name: str) -> str | None:
@@ -115,6 +166,30 @@ def main() -> int:
                 "pad_silence_for_short_text(); short-text silence padding is "
                 "not being applied at all"
             )
+
+    # The Python synthesis paths other than PiperVoice must run the same
+    # short-text steps (issue #1078): the docker server, the WebUI, the
+    # PiperPlus API engine and its Strategy C, and Wyoming, which synthesizes
+    # through PiperPlus. Like the Rust check above, this looks for the CALL
+    # (not a definition) in the code with comments and docstrings removed, so
+    # deleting the call or leaving it in a comment fails the gate.
+    for rel_path, calls in PYTHON_SHORT_TEXT_CALLERS:
+        path = REPO_ROOT / rel_path
+        if not path.is_file():
+            errors.append(f"  {rel_path}: not found")
+            continue
+        code = strip_comments_and_docstrings(
+            path.read_text(encoding="utf-8", errors="replace"), ".py"
+        )
+        for pattern, step in calls:
+            if re.search(pattern, code) is None:
+                errors.append(
+                    f"  {rel_path}: no match for /{pattern}/ ({step}); the "
+                    "short-text steps of PiperVoice are not applied on this "
+                    "path (issue #1078)"
+                )
+            elif args.verbose:
+                print(f"  OK {rel_path}: {step}")
 
     for label, path, name, expected in expectations:
         literal = _read_constant(path, name)

@@ -26,7 +26,7 @@ public static class VoiceCatalog
                 new VoiceFileInfo("releases/zs-v1/base.onnx.json", 6417, string.Empty),
             ],
             Aliases: ["base", "zero-shot-base-zs-v1", "ayousanz/piper-plus-base"],
-            Description: "Experimental base; requires a CAM++ 192-dimensional reference embedding")
+            Description: "Experimental zs-v1 base; requires a CAM++ 192-dimensional reference embedding; not quality-approved")
         {
             Revision = "3620ed788667cb76f08bd6cf2db8152c1f4c8bd1",
         },

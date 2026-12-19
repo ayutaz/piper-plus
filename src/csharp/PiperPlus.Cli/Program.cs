@@ -86,6 +86,24 @@ internal static partial class Program
         }
     }
 
+    /// <summary>
+    /// Environment variable that overrides the model directory
+    /// (<c>cache_directory.env_override</c> in
+    /// <c>test/model_resolution_vectors.json</c>).
+    /// </summary>
+    internal const string ModelDirEnvVar = "PIPER_PLUS_MODEL_DIR";
+
+    /// <summary>
+    /// Model directory set by <see cref="ModelDirEnvVar"/>, or <c>null</c>
+    /// when the variable is unset or empty.
+    /// </summary>
+    /// <returns>The directory from the environment, or <c>null</c>.</returns>
+    internal static string? ModelDirFromEnvironment()
+    {
+        string? value = Environment.GetEnvironmentVariable(ModelDirEnvVar);
+        return string.IsNullOrEmpty(value) ? null : value;
+    }
+
     internal static RootCommand BuildRootCommand()
     {
         // --model / -m
@@ -353,7 +371,7 @@ internal static partial class Program
 
                     DirectoryInfo? dlModelDir = parseResult.GetValue(modelDirOption);
                     string targetDir = dlModelDir?.FullName
-                        ?? Environment.GetEnvironmentVariable("PIPER_PLUS_MODEL_DIR")
+                        ?? ModelDirFromEnvironment()
                         ?? ModelManager.GetDefaultModelDir();
 
                     LogInfo(quiet, $"Downloading model '{resolvedName}' to {targetDir}...");
@@ -402,11 +420,11 @@ internal static partial class Program
                 DirectoryInfo? modelDirInfo = parseResult.GetValue(modelDirOption);
                 if (modelDirInfo is null)
                 {
-                    var envModelDir = Environment.GetEnvironmentVariable("PIPER_PLUS_MODEL_DIR");
-                    if (!string.IsNullOrEmpty(envModelDir))
+                    string? envModelDir = ModelDirFromEnvironment();
+                    if (envModelDir is not null)
                     {
                         modelDirInfo = new DirectoryInfo(envModelDir);
-                        LogDebug(debug, quiet, $"PIPER_PLUS_MODEL_DIR: {envModelDir}");
+                        LogDebug(debug, quiet, $"{ModelDirEnvVar}: {envModelDir}");
                     }
                 }
 

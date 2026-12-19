@@ -20,10 +20,12 @@ from piper_plus.api.engine import (
     synthesize as engine_synthesize,
     warmup_session,
 )
+from piper_plus.config import PiperConfig
 from piper_plus.download import get_model_notice
 from piper_plus.phonemize.ssml import SSMLParser
 from piper_plus.text_sanitize import strip_control_chars
 from piper_plus.text_splitter import split_sentences
+from piper_plus.voice import SILENCE_PAD_MS, PiperVoice, is_short_text
 
 
 logger = logging.getLogger(__name__)
@@ -32,8 +34,9 @@ logger = logging.getLogger(__name__)
 class PiperPlus:
     """High-level text-to-speech engine.
 
-    Uses ``piper_plus.engine`` for ONNX inference (no ``piper_train``
-    dependency) and ``piper_plus_g2p`` for phonemization.
+    Uses ``piper_plus.engine`` for ONNX inference and the G2P and phoneme ID
+    layout of :class:`~piper_plus.voice.PiperVoice` (no ``piper_train``
+    dependency).
 
     Example::
 
@@ -119,6 +122,23 @@ class PiperPlus:
         self._has_sid = "sid" in input_names
         self._has_lid = "lid" in input_names
 
+        # PiperVoice over the same session gives the G2P and the ID layout
+        # (issue #1078); inference stays with piper_plus.api.engine.
+        self._voice = PiperVoice(
+            session=self._session,
+            config=PiperConfig.from_dict(
+                {
+                    "num_symbols": len(self._phoneme_id_map),
+                    "num_speakers": len(self._speaker_id_map) or 1,
+                    **self._config,
+                    "audio": {
+                        "sample_rate": self._sample_rate,
+                        **self._config.get("audio", {}),
+                    },
+                }
+            ),
+        )
+
         # Warmup via engine
         warmup_session(self._session, self._config)
 
@@ -201,6 +221,8 @@ class PiperPlus:
         audio_int16 = self._synthesize_raw(
             text, speaker_id=speaker_id, language=language
         )
+        if is_short_text(text):
+            audio_int16 = self._pad_short_text_silence(audio_int16)
         return AudioResult(audio=audio_int16, sample_rate=self._sample_rate)
 
     def synthesize_stream(
@@ -234,10 +256,15 @@ class PiperPlus:
         if not sentences:
             return
 
+        # Strategy C is decided on the whole text and wraps every chunk, as
+        # PiperVoice.synthesize_stream_raw does.
+        short = is_short_text(text)
         for sentence in sentences:
             audio_int16 = self._synthesize_raw(
                 sentence, speaker_id=speaker_id, language=language
             )
+            if short:
+                audio_int16 = self._pad_short_text_silence(audio_int16)
             yield AudioResult(audio=audio_int16, sample_rate=self._sample_rate)
 
     def tts_to_file(
@@ -280,6 +307,18 @@ class PiperPlus:
     # Internal
     # ------------------------------------------------------------------
 
+    def _pad_short_text_silence(self, audio: np.ndarray) -> np.ndarray:
+        """Strategy C: SILENCE_PAD_MS of silence before and after *audio*.
+
+        ``docs/spec/short-text-contract.toml`` ``[ssml_injection]``, the same
+        audio-level padding as ``PiperVoice`` (issue #1078). Empty audio
+        stays empty.
+        """
+        if len(audio) == 0:
+            return audio
+        pad = np.zeros(self._sample_rate * SILENCE_PAD_MS // 1000, dtype=audio.dtype)
+        return np.concatenate([pad, audio, pad])
+
     def _synthesize_raw(
         self,
         text: str,
@@ -291,9 +330,8 @@ class PiperPlus:
 
         Returns int16 PCM audio as a 1-D numpy array.
 
-        Phonemization uses ``piper_plus_g2p`` directly (no ``piper_train``
-        dependency).  Falls back to ``piper_train.infer_onnx`` only if
-        ``piper_plus_g2p`` is not installed.
+        Phonemization is :meth:`_phonemize` (PiperVoice's G2P and ID
+        layout); inference is ``piper_plus.api.engine.synthesize``.
         """
         phoneme_ids, prosody_features_data, lid = self._phonemize(
             text, language=language
@@ -346,137 +384,56 @@ class PiperPlus:
     ) -> tuple[list[int], list[dict | None], int | None]:
         """Convert text to phoneme IDs, prosody data, and detected language ID.
 
-        Tries ``piper_plus_g2p`` first.  Falls back to
-        ``piper_train.infer_onnx.text_to_phoneme_ids_and_prosody`` if
-        ``piper_plus_g2p`` is not available.
+        The G2P and the ID layout are those of ``PiperVoice`` (issue #1078):
+        ``^ … $`` with no PAD for an ``openjtalk`` model (a Japanese question
+        ends with its marker), ``BOS, PAD, (id, PAD)…, EOS`` for a
+        multilingual one (a Japanese question ends with ``PAD, ?``), and the
+        A1/A2/A3 rows of each ID, as ``piper_train.preprocess`` wrote the
+        training data. The whole *text* is one utterance (``synthesize``
+        does not split it). *language* (a key of ``language_id_map``)
+        selects the language that reads Latin-script text, as
+        ``language_id`` does for ``PiperVoice``.
 
         Returns:
             (phoneme_ids, prosody_features, detected_language_id)
         """
-        effective_language = language if language else self._language
+        language_id = None
+        if language and self._language_id_map:
+            language_id = self._language_id_map.get(language)
 
-        # --- Primary path: piper_plus_g2p (standalone, no piper_train) ---
-        try:
-            from piper_plus_g2p import (  # noqa: PLC0415
-                UnicodeLanguageDetector,
-                get_phonemizer,
-            )
-            from piper_plus_g2p.encode.encoder import PiperEncoder  # noqa: PLC0415
-            from piper_plus_g2p.encode.pua import map_token  # noqa: PLC0415
-        except ImportError:
-            # Fall back to piper_train path
-            return self._phonemize_via_piper_train(text, language=language)
+        phonemes = self._voice._phonemize_one_factory(language_id)(text)
+        phoneme_ids, rows = self._voice._phonemes_to_ids_and_prosody(phonemes)
+        if rows is None:
+            prosody_features: list[dict | None] = [None] * len(phoneme_ids)
+        else:
+            prosody_features = [{"a1": a1, "a2": a2, "a3": a3} for a1, a2, a3 in rows]
+        return phoneme_ids, prosody_features, self._detect_language_id(text)
 
-        # For multilingual models with JA input, auto-promote to
-        # multilingual phonemizer so intersperse padding is correct.
-        lang_id_map = self._language_id_map if self._has_lid else None
-        if (
-            lang_id_map
-            and "-" not in effective_language
-            and len(lang_id_map) > 1
-            and effective_language == "ja"
-        ):
-            effective_language = "-".join(sorted(lang_id_map.keys()))
+    def _detect_language_id(self, text: str) -> int | None:
+        """``language_id_map`` ID of the script most of *text* is written in.
 
-        phonemizer = get_phonemizer(effective_language)
-        phonemes, prosody_info_list = phonemizer.phonemize_with_prosody(text)
-
-        encoder = PiperEncoder(self._phoneme_id_map)
-
-        # JA-only models: convert tokens directly (no encoder wrapping)
-        if (language or self._language) == "ja" and (
-            not lang_id_map or len(lang_id_map) <= 1
-        ):
-            phoneme_ids: list[int] = []
-            prosody_features: list[dict | None] = []
-            for phoneme, prosody_info in zip(phonemes, prosody_info_list, strict=True):
-                mapped = map_token(phoneme)
-                for ch in mapped:
-                    if ch in self._phoneme_id_map:
-                        ids = self._phoneme_id_map[ch]
-                        phoneme_ids.extend(ids)
-                        for _ in ids:
-                            if prosody_info is not None:
-                                prosody_features.append(
-                                    {
-                                        "a1": prosody_info.a1,
-                                        "a2": prosody_info.a2,
-                                        "a3": prosody_info.a3,
-                                    }
-                                )
-                            else:
-                                prosody_features.append(None)
-            return phoneme_ids, prosody_features, None
-
-        # All other languages / multilingual: use PiperEncoder
-        result_ids, result_prosody = encoder.encode_with_prosody(
-            phonemes, prosody_info_list
-        )
-        prosody_out: list[dict | None] = []
-        for p in result_prosody:
-            if p is not None:
-                prosody_out.append({"a1": p.a1, "a2": p.a2, "a3": p.a3})
-            else:
-                prosody_out.append(None)
-
-        # Detect dominant language for lid
-        detected_lid: int | None = None
-        if self._has_lid and self._language_id_map:
-            try:
-                languages = list(self._language_id_map.keys())
-                detector = UnicodeLanguageDetector(
-                    languages, default_latin_language="en"
-                )
-                context_has_kana = detector.has_kana(text)
-                counts: dict[str, int] = {}
-                for ch in text:
-                    lang = detector.detect_char(ch, context_has_kana=context_has_kana)
-                    if lang is not None:
-                        counts[lang] = counts.get(lang, 0) + 1
-                if counts:
-                    dominant = max(counts, key=lambda k: counts[k])
-                    detected_lid = self._language_id_map.get(dominant, 0)
-                else:
-                    detected_lid = self._language_id_map.get("en", 0)
-            except Exception:
-                detected_lid = 0
-
-        return result_ids, prosody_out, detected_lid
-
-    def _phonemize_via_piper_train(
-        self,
-        text: str,
-        *,
-        language: str | None = None,
-    ) -> tuple[list[int], list[dict | None], int | None]:
-        """Fallback phonemization using piper_train (legacy path)."""
-        try:
-            from piper_train.infer_onnx import (  # noqa: PLC0415
-                _detect_dominant_language,
-                text_to_phoneme_ids_and_prosody,
-            )
-        except ImportError:
-            raise ImportError(
-                "Neither piper_plus_g2p nor piper_train is installed. "
-                "Install one of: pip install piper-plus-g2p  OR  "
-                "uv pip install -e src/python"
-            ) from None
-
-        effective_language = language if language else self._language
-        lang_id_map = self._language_id_map if self._has_lid else None
-
-        phoneme_ids, prosody_data = text_to_phoneme_ids_and_prosody(
-            text,
-            self._phoneme_id_map,
-            language=effective_language,
-            language_id_map=lang_id_map,
+        ``None`` for a model without a ``lid`` input. Text with no detected
+        character gets English's ID (0 when the map has no ``en``).
+        """
+        if not (self._has_lid and self._language_id_map):
+            return None
+        from piper_plus.phonemize.multilingual import (  # noqa: PLC0415
+            UnicodeLanguageDetector,
         )
 
-        detected_lid: int | None = None
-        if self._has_lid and self._language_id_map:
-            if language and language in self._language_id_map:
-                detected_lid = self._language_id_map[language]
-            else:
-                detected_lid = _detect_dominant_language(text, self._language_id_map)
-
-        return phoneme_ids, prosody_data, detected_lid
+        try:
+            detector = UnicodeLanguageDetector(
+                list(self._language_id_map.keys()), default_latin_language="en"
+            )
+            context_has_kana = detector.has_kana(text)
+            counts: dict[str, int] = {}
+            for ch in text:
+                lang = detector.detect_char(ch, context_has_kana=context_has_kana)
+                if lang is not None:
+                    counts[lang] = counts.get(lang, 0) + 1
+        except Exception:
+            return 0
+        if not counts:
+            return self._language_id_map.get("en", 0)
+        dominant = max(counts, key=lambda k: counts[k])
+        return self._language_id_map.get(dominant, 0)

@@ -44,6 +44,8 @@ on:
       - 'tests/fixtures/phoneme_input/inline_cases.json'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
+      # Read by the SSML fixture tests (#1091).
+      - 'tests/fixtures/ssml/**'
       - 'test/fixtures/speaker_encoder_golden.json'
       - 'test/fixtures/kaldi_fbank_golden.json'
       - 'test/fixtures/zs_campplus_golden.json'
@@ -111,6 +113,8 @@ on:
       - 'tests/fixtures/phoneme_input/inline_cases.json'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
+      # Read by the SSML fixture tests (#1091).
+      - 'tests/fixtures/ssml/**'
       - 'test/fixtures/speaker_encoder_golden.json'
       - 'test/fixtures/kaldi_fbank_golden.json'
       - 'test/fixtures/zs_campplus_golden.json'

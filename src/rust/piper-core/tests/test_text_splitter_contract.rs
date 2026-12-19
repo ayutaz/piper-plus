@@ -13,6 +13,8 @@
 //! 4. Every `split_cases` entry splits to exactly its `expected` chunks, and
 //!    the non-terminating abbreviation list matches
 //!    `canonical.non_terminating_abbreviations` (Issue #831).
+//! 5. A run of terminators, with the closing punctuation right after it, is
+//!    one sentence boundary (`canonical.terminator_runs`, Issue #1079).
 //!
 //! The drift gate (`parity-hub.yml` text-splitter matrix entry) ensures the fixture stays in
 //! sync with `docs/spec/text-splitter-contract.toml`.
@@ -136,6 +138,7 @@ fn rust_matches_each_split_case() {
         .expect("split_cases array");
     assert!(!cases.is_empty(), "split_cases must not be empty");
 
+    let mut mismatches = Vec::new();
     for case in cases {
         let input = case["input"].as_str().expect("split_cases input string");
         let expected: Vec<String> = case["expected"]
@@ -144,12 +147,36 @@ fn rust_matches_each_split_case() {
             .iter()
             .map(|v| v.as_str().expect("expected chunk string").to_string())
             .collect();
-        assert_eq!(
-            split_sentences(input),
-            expected,
-            "split_cases mismatch for input {input:?}"
-        );
+        let actual = split_sentences(input);
+        if actual != expected {
+            mismatches.push(format!(
+                "input {input:?}: expected {expected:?}, got {actual:?}"
+            ));
+        }
     }
+    assert!(
+        mismatches.is_empty(),
+        "split_cases mismatches:\n{}",
+        mismatches.join("\n")
+    );
+}
+
+#[test]
+fn rust_takes_a_terminator_run_as_one_boundary() {
+    // Issue #1079: a terminator that ends a sentence also takes the
+    // terminators right after it, then the closing punctuation right after
+    // that run, as one boundary.
+    let fixture = load_fixture();
+    assert_eq!(fixture["canonical"]["terminator_runs"], "one-boundary");
+    assert_eq!(
+        split_sentences("Wait... what?! 「本当？！」次。"),
+        vec!["Wait...", "what?!", "「本当？！」", "次。"]
+    );
+    // The run comes first, then the closing punctuation; a terminator after
+    // the closing punctuation starts the next chunk.
+    assert_eq!(split_sentences("本当？」！"), vec!["本当？」", "！"]);
+    // Whitespace ends the run.
+    assert_eq!(split_sentences("Wait. . ."), vec!["Wait.", ".", "."]);
 }
 
 #[test]

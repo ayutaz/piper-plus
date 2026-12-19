@@ -28,6 +28,21 @@
 # Drift gate: scripts/check_ssml_contract.py + scripts/regenerate_ssml_fixture.py
 # enforce that the Python canonical constants, this toml, and
 # tests/fixtures/ssml/contract.json all agree byte-for-byte.
+#
+# The fixture also carries `cases` (SSML input -> expected segments: text,
+# break_ms, rate), generated from the Python canonical parser. Every runtime
+# parses each case in its tests (#1091):
+#   Rust:   src/rust/piper-plus-g2p/tests/ssml_contract.rs
+#   Go:     src/go/piperplus/ssml/contract_fixture_test.go
+#   C#:     src/csharp/PiperPlus.Core.Tests/Ssml/SsmlContractFixtureTests.cs
+#   C++:    src/cpp/tests/test_ssml.cpp
+#   WASM:   src/wasm/g2p/test/test-ssml.js
+#   Python runtime fallback (piper_plus_g2p not importable):
+#           src/python_run/tests/test_ssml_parser_runtime.py
+# Inputs on which a runtime differs are kept in `divergent_cases` with the
+# reason and are not asserted until #1080 settles them.
+# scripts/check_ssml_contract.py fails when one of these tests no longer
+# opens the fixture or reads `cases`.
 
 [meta]
 spec_version = "1.2"
@@ -208,3 +223,8 @@ strip_xml_namespace_for_tag_match = true
 # segment). WASM/JS implements the parser in `@piper-plus/g2p` (canonical
 # mirror, byte-for-byte parity enforced by scripts/check_ssml_contract.py)
 # and synthesis-side iteration in `piper-plus` npm via `synthesizeSsml`.
+# The npm synthesis side follows the Python runtime
+# (`PiperVoice._synthesize_ssml_segments`): a <break> is
+# round(sample_rate * ms / 1000) samples with Python's round (half to even),
+# and the document's audio ends with round(sentence_silence * sample_rate)
+# samples (default 0.2 s) when there is any output.

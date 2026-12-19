@@ -270,7 +270,8 @@ class TestBuildSessionInputs:
         assert "speaker_embedding" not in inputs
         assert "speaker_embedding_mask" not in inputs
 
-    def test_dynamic_emb_dim_falls_back_to_256(self):
+    def test_dynamic_emb_dim_falls_back_to_192(self):
+        """A symbolic embedding axis gets PiperVoice's 192 (issue #1078)."""
         session = _FakeOnnxSession(
             [
                 ("input", ["batch", "seq"]),
@@ -291,7 +292,7 @@ class TestBuildSessionInputs:
             length_scale=1.0,
             noise_scale_w=0.5,
         )
-        assert inputs["speaker_embedding"].shape == (1, 256)
+        assert inputs["speaker_embedding"].shape == (1, 192)
 
     def test_sid_lid_prosody_added_when_declared(self):
         session = _FakeOnnxSession(

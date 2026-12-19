@@ -64,11 +64,9 @@ class TestSplitSentencesEdgeCases:
     @pytest.mark.unit
     def test_consecutive_terminators(self):
         # Mirrors Rust test_split_sentences_consecutive_terminators.
-        # '?' triggers the first split -> "Really?"
-        # '!' immediately triggers another split -> "!"
-        # " Yes." is the third chunk -> "Yes."
+        # Issue #1079: "?!" is one run of terminators, so one boundary.
         result = split_sentences("Really?! Yes.")
-        assert result == ["Really?", "!", "Yes."]
+        assert result == ["Really?!", "Yes."]
 
     @pytest.mark.unit
     def test_single_char_sentence(self):
@@ -222,21 +220,33 @@ class TestSplitSentencesAdditionalEdgeCases:
 
     @pytest.mark.unit
     def test_consecutive_terminators_bang_q_bang(self):
-        # "!?!" — each terminator triggers an independent split: 3 chunks.
+        # "!?!" — one run of terminators is one boundary (Issue #1079).
         result = split_sentences("!?!")
-        assert result == ["!", "?", "!"]
+        assert result == ["!?!"]
 
     @pytest.mark.unit
     def test_consecutive_terminators_double_q(self):
-        # "??" — two terminators, two chunks.
+        # "??" — one run, one chunk (Issue #1079).
         result = split_sentences("??")
-        assert result == ["?", "?"]
+        assert result == ["??"]
 
     @pytest.mark.unit
     def test_consecutive_terminators_double_period(self):
-        # ".." — two terminators, two chunks.
+        # ".." — one run, one chunk (Issue #1079).
         result = split_sentences("..")
-        assert result == [".", "."]
+        assert result == [".."]
+
+    @pytest.mark.unit
+    def test_whitespace_ends_a_terminator_run(self):
+        # Issue #1079: only terminators right next to each other are one run.
+        assert split_sentences("Wait. . .") == ["Wait.", ".", "."]
+
+    @pytest.mark.unit
+    def test_closing_punctuation_is_taken_after_the_run(self):
+        # Issue #1079: the run first, then the closing punctuation after it;
+        # a terminator after the closing punctuation starts the next chunk.
+        assert split_sentences("本当？」！") == ["本当？」", "！"]
+        assert split_sentences("「本当？！」次。") == ["「本当？！」", "次。"]
 
     @pytest.mark.unit
     def test_huge_input_no_crash(self):

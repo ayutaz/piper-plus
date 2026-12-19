@@ -16,6 +16,10 @@ way ``nltk.download`` does: ``DEST/<category>/<name>.zip`` (kept, because
 g2p_en checks for the zip) unpacked next to it. A member that would land
 outside DEST is refused. Point ``NLTK_DATA`` at DEST.
 
+Every CI job, Docker image (``/usr/share/nltk_data``) and the HF Space that
+reads NLTK data fetches it with this script;
+tests/scripts/test_nltk_data_pin.py fails on a new ``nltk.download``.
+
 To move to newer data: set NLTK_DATA_COMMIT to the new commit of the gh-pages
 branch (``gh api repos/nltk/nltk_data/branches/gh-pages``), download each zip
 from it, and write the new sha256 and size below (the ``sha256_checksum`` and
