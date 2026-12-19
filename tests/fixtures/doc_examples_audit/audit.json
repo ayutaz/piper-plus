@@ -5105,8 +5105,8 @@
     },
     {
       "file": "docs/migration/python-g2p-license.md",
-      "line_start": 57,
-      "line_end": 63,
+      "line_start": 61,
+      "line_end": 67,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -5118,8 +5118,8 @@
     },
     {
       "file": "docs/migration/python-g2p-license.md",
-      "line_start": 73,
-      "line_end": 77,
+      "line_start": 77,
+      "line_end": 81,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
