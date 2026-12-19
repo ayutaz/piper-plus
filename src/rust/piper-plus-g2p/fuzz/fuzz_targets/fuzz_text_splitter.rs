@@ -1,10 +1,16 @@
 #![no_main]
-//! Fuzz target for `piper_core::text_splitter::split_sentences` and
-//! `split_chunks`.
+//! Fuzz target for `piper_core::streaming::split_sentences` (the splitter of
+//! `docs/spec/text-splitter-contract.toml`) and
+//! `piper_core::text_splitter::split_chunks`.
+//!
+//! Issue #1079 moved the target from the deprecated
+//! `text_splitter::split_sentences` to `streaming::split_sentences`.
 //!
 //! Aims to catch:
-//!   - panics on multi-byte UTF-8 boundaries near sentence terminators
-//!   - off-by-one indexing in abbreviation detection (`ends_with_abbreviation`)
+//!   - panics on multi-byte UTF-8 boundaries near sentence terminators,
+//!     terminator runs, closing punctuation and `[[ ]]` blocks
+//!   - off-by-one indexing in the full-stop checks (`ends_sentence`) and the
+//!     `<speak>` envelope detection
 //!   - quadratic blowup on pathological inputs (caught via libfuzzer timeout)
 //!
 //! Property invariants verified:
@@ -14,7 +20,8 @@
 //!   3. No returned chunk is empty.
 
 use libfuzzer_sys::fuzz_target;
-use piper_core::text_splitter::{split_chunks, split_sentences, SplitConfig};
+use piper_core::streaming::split_sentences;
+use piper_core::text_splitter::{split_chunks, SplitConfig};
 
 fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
