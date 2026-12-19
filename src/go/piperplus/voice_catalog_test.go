@@ -152,3 +152,46 @@ func TestFindVoice_EveryCanonicalName(t *testing.T) {
 		}
 	}
 }
+
+// TestFindVoice_TopLevelAliases resolves every short name of the top-level
+// `aliases` map of test/model_resolution_vectors.json to its repo, files and
+// revision (#1083), so a short name that drifts from the canonical fails.
+func TestFindVoice_TopLevelAliases(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "test", "model_resolution_vectors.json"))
+	if err != nil {
+		t.Fatalf("read canonical vectors: %v", err)
+	}
+	var vectors struct {
+		Aliases map[string]struct {
+			RepoID     string `json:"repo_id"`
+			OnnxFile   string `json:"onnx_file"`
+			ConfigFile string `json:"config_file"`
+			Revision   string `json:"revision"`
+		} `json:"aliases"`
+	}
+	if err := json.Unmarshal(data, &vectors); err != nil {
+		t.Fatalf("parse vectors: %v", err)
+	}
+	if len(vectors.Aliases) == 0 {
+		t.Fatal("vectors define no top-level aliases")
+	}
+	for name, want := range vectors.Aliases {
+		entry, ok := FindVoice(name)
+		if !ok {
+			t.Errorf("FindVoice(%q) not found", name)
+			continue
+		}
+		if entry.RepoID != want.RepoID || entry.Revision != want.Revision {
+			t.Errorf("FindVoice(%q) = %s@%q, want %s@%q",
+				name, entry.RepoID, entry.Revision, want.RepoID, want.Revision)
+		}
+		files := map[string]bool{}
+		for _, f := range entry.Files {
+			files[f.RelativePath] = true
+		}
+		if !files[want.OnnxFile] || !files[want.ConfigFile] {
+			t.Errorf("FindVoice(%q) files = %v, want %s and %s",
+				name, entry.Files, want.OnnxFile, want.ConfigFile)
+		}
+	}
+}

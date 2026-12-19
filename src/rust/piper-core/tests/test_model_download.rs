@@ -718,3 +718,93 @@ mod catalog_alias_tests {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Top-level `aliases` and `cache_directory` (test/model_resolution_vectors.json)
+// ---------------------------------------------------------------------------
+
+mod canonical_vectors_tests {
+    use piper_plus::model_download::{default_model_dir, find_model};
+    use std::path::PathBuf;
+
+    fn vectors() -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../test/model_resolution_vectors.json");
+        let text = std::fs::read_to_string(&path).expect("canonical vectors readable");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn every_top_level_alias_resolves_to_its_files() {
+        let data = vectors();
+        let aliases = data["aliases"].as_object().expect("top-level aliases");
+        assert!(!aliases.is_empty());
+        let mut failures = Vec::new();
+        for (name, expected) in aliases {
+            let repo = expected["repo_id"].as_str().unwrap();
+            let revision = expected["revision"].as_str().unwrap_or("main");
+            let prefix = format!("https://huggingface.co/{repo}/resolve/{revision}/");
+            let model_url = format!("{prefix}{}", expected["onnx_file"].as_str().unwrap());
+            let config_url = format!("{prefix}{}", expected["config_file"].as_str().unwrap());
+            match find_model(name) {
+                None => failures.push(format!("{name}: not resolved")),
+                Some(m) if m.model_url != model_url || m.config_url != config_url => {
+                    failures.push(format!(
+                        "{name}: resolved to {} / {}, want {model_url} / {config_url}",
+                        m.model_url, m.config_url
+                    ))
+                }
+                Some(_) => {}
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// Expected directory for this OS from `cache_directory.platform_defaults`:
+    /// the first `or` alternative whose base (`~`, `$VAR`, `%VAR%`) is set.
+    fn expected_platform_default(spec: &str) -> Option<PathBuf> {
+        for candidate in spec.split(" or ") {
+            let mut parts = candidate.trim().split('/');
+            let head = parts.next()?;
+            let base = if head == "~" {
+                std::env::var("HOME").ok()
+            } else if let Some(var) = head.strip_prefix('$') {
+                std::env::var(var).ok()
+            } else if let Some(var) = head.strip_prefix('%').and_then(|v| v.strip_suffix('%')) {
+                std::env::var(var).ok()
+            } else {
+                panic!("unexpected platform_defaults base: {head}");
+            };
+            let Some(base) = base.filter(|b| !b.is_empty()) else {
+                continue;
+            };
+            return Some(parts.fold(PathBuf::from(base), |p, c| p.join(c)));
+        }
+        None
+    }
+
+    #[test]
+    fn default_model_dir_matches_platform_default() {
+        let os = if cfg!(target_os = "macos") {
+            "macos"
+        } else if cfg!(target_os = "windows") {
+            "windows"
+        } else if cfg!(target_os = "linux") {
+            "linux"
+        } else {
+            return;
+        };
+        let data = vectors();
+        let spec = data["cache_directory"]["platform_defaults"][os]
+            .as_str()
+            .unwrap_or_else(|| panic!("platform_defaults.{os} missing"));
+        let Some(expected) = expected_platform_default(spec) else {
+            return; // no home / data dir in this environment
+        };
+        assert_eq!(
+            default_model_dir(),
+            expected,
+            "platform_defaults.{os} = {spec}"
+        );
+    }
+}

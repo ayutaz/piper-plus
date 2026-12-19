@@ -126,11 +126,25 @@ CHECKS: list[tuple[str, str, str, tuple[str, ...], str, str]] = [
         "crates_io_version",
         "prefix",
     ),
+    # The build script of jpreprocess-naist-jdic downloads the NAIST-JDIC
+    # tarball without a hash. [japanese.jpreprocess.build_download] records
+    # what this crate version's build.rs fetches, and the weekly
+    # scripts/check_distribution_urls.py checks it (#1083). A lock bump to
+    # another version may download something else, so it must update the
+    # record in the same change.
+    (
+        "jpreprocess-naist-jdic (Cargo.lock)",
+        "src/rust/Cargo.lock",
+        r'^name = "jpreprocess-naist-jdic"\nversion = "([^"]+)"',
+        ("japanese", "jpreprocess", "build_download"),
+        "crate_version",
+        "exact",
+    ),
 ]
 
 # A silent shrink of CHECKS would make this gate cover less while still
 # reporting success -- the exact failure mode being fixed.
-EXPECTED_CHECK_COUNT = 5
+EXPECTED_CHECK_COUNT = 6
 
 
 class DriftError(RuntimeError):
