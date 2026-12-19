@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import array
 import importlib.util
 import json
+import math
 import subprocess
 import wave
 from pathlib import Path
@@ -20,7 +22,13 @@ def runtime():
     return module
 
 
-def write_wav(path, samples=b"\x01\x00" * 2205):
+# 0.1 s of a 441 Hz tone at about -12 dBFS: clearly audible.
+TONE = array.array(
+    "h", (int(8000 * math.sin(2 * math.pi * 441 * i / 22050)) for i in range(2205))
+).tobytes()
+
+
+def write_wav(path, samples=TONE):
     with wave.open(str(path), "wb") as wav:
         wav.setnchannels(1)
         wav.setsampwidth(2)
@@ -34,7 +42,19 @@ def test_valid_waveform_has_positive_duration(runtime, tmp_path):
     assert runtime.check_wav(path)["duration_seconds"] == 0.1
 
 
-@pytest.mark.parametrize("samples", [b"", b"\x00\x00" * 2205])
+@pytest.mark.parametrize(
+    "samples",
+    [
+        b"",
+        b"\x00\x00" * 2205,
+        # A single nonzero sample used to count as audio (#1060).
+        b"\xff\x7f" + b"\x00\x00" * 2204,
+        # So did a waveform of 1-LSB noise (about -90 dBFS).
+        b"\x01\x00" * 2205,
+        # Audible for under 10% of the frames.
+        TONE[: 2 * 200] + b"\x00\x00" * 2005,
+    ],
+)
 def test_empty_or_silent_wav_fails(runtime, tmp_path, samples):
     path = tmp_path / "output.wav"
     write_wav(path, samples)
