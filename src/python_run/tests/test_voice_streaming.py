@@ -8,9 +8,12 @@ or OpenJTalk.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import numpy as np
+import pytest
 
 from piper_plus.config import PhonemeType, PiperConfig
 from piper_plus.voice import PiperVoice
@@ -53,6 +56,42 @@ def _make_mock_voice(*, sample_rate: int = 22050) -> PiperVoice:
     session.run.return_value = [audio_samples]
 
     return PiperVoice(session=session, config=config)
+
+
+def _text_splitter_split_cases() -> list[dict]:
+    """The split cases every runtime shares (tests/fixtures/text_splitter)."""
+    fixture = Path(__file__).parents[3] / "tests/fixtures/text_splitter/contract.json"
+    return json.loads(fixture.read_text(encoding="utf-8"))["split_cases"]
+
+
+class TestSynthesizeStreamRawInferenceCount:
+    """One ONNX inference per sentence, no more (Issue #1089).
+
+    The expected count is read from ``split_cases`` so the test follows the
+    fixture when the splitter contract changes. A stream that synthesized
+    the whole text first and then each sentence again (#1017) still yields
+    correct audio, so only the call count catches it.
+    """
+
+    @pytest.mark.parametrize("parallelism", ["1", "4"])
+    @pytest.mark.parametrize(
+        "case", _text_splitter_split_cases(), ids=lambda case: case["input"]
+    )
+    def test_one_inference_per_split_case_sentence(
+        self, case, parallelism, monkeypatch
+    ):
+        # "1" is the serial path, "4" the G2P thread-pool path.
+        monkeypatch.setenv("PIPER_PLUS_G2P_PARALLELISM", parallelism)
+        voice = _make_mock_voice()
+        voice._phonemize_one_factory = MagicMock(
+            return_value=lambda sentence: ["a", "k", "o"]
+        )
+
+        chunks = list(voice.synthesize_stream_raw(case["input"]))
+
+        expected = len(case["expected"])
+        assert voice.session.run.call_count == expected, case["input"]
+        assert len(chunks) == expected, case["input"]
 
 
 class TestSynthesizeStreamRawSentenceSplit:
