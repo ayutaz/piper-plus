@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797673164761,
+  "lastUpdate": 1797678122660,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -3553,6 +3553,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Cold Start (en)",
             "value": 484.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 229.9,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a2f48f16d1591324580050cab48a0deed9f9064f",
+          "message": "fix(api): align PiperPlus and Wyoming with PiperVoice (IDs, short text, ORT) (#1332)\n\n* refactor(python): split PiperVoice's session cache and Strategy B out\n\npiper_plus.api.engine が PiperVoice と同じ .opt.onnx キャッシュと Strategy B を使えるよう、_load_session_inline のキャッシュ処理を _create_session_with_cache に、scale 調整を _short_text_noise_scales に分ける (#1078)。PiperVoice の挙動は変えない。\n\n* fix(api): give the PiperPlus engine PiperVoice's cache and short-text steps\n\npiper_plus.api.engine は .opt.onnx キャッシュも PIPER_PLUS_DISABLE_CACHE も無く、短テキストの pad・scale 調整・trim をせず、次元が決まらない speaker_embedding を 256 にしていた (#1078)。PiperVoice の関数を呼び、Strategy A と trim は ID 列が BOS/EOS で挟まれるときに限る。\n\n* fix(api): wrap very short text in silence in PiperPlus like PiperVoice\n\nPiperPlus と、その上の Wyoming は Strategy C の 300 ms の無音を付けていなかった (#1078)。PiperVoice と同じ is_short_text で判定し、synthesize は全体に、synthesize_stream は各チャンクに付ける。\n\n* fix(docker): default an undeclared speaker embedding size to 192\n\ndocker の推論サーバーと WebUI は、グラフが speaker_embedding の次元を決めていないとき 256 を使い、PiperVoice の 192 (CAM++) と違っていた (#1078)。\n\n* ci(short-text): fail when a Python synthesis path skips the short-text steps\n\ndocker サーバー・WebUI・PiperPlus の engine と Strategy C・Wyoming が共通の短テキスト処理を呼ばなくなったら gate が落ちるようにし、契約の実装一覧と例外を書き直す (#1078)。Rust の #694 のチェックと同じく、コメントや定義でなく呼び出しを探す。\n\n* docs(changelog): note the PiperPlus API short-text and session fixes\n\n#1078 の残り (PiperPlus API・Wyoming の短テキスト処理とセッション設定、speaker_embedding の既定次元、gate) を Unreleased に記録する。\n\n* test(wyoming): import piper_wyoming privately in each stubbed test module\n\ntest_wyoming_handler.py と docker/wyoming/test_integration.py を 1 つのプロセスで回すと、先に import した側の stub を piper_wyoming が握ったままになり 6 件落ちていた (#1078)。各ファイルが自分の stub で piper_wyoming を読み込み、sys.modules を元に戻す。\n\n* fix(api): peak-normalize the PiperPlus engine's int16 audio like PiperVoice\n\nengine の audio_float_to_int16 は clip するだけで、PiperVoice (util.audio_float_to_int16) のピーク正規化と違い、PiperPlus と Wyoming の音量が小さかった (#1078)。PiperVoice と同じ変換を、trim の前の出力全体にかける。\n\n* fix(api): encode PiperPlus text with PiperVoice's G2P and ID layout\n\nPiperPlus は openjtalk モデルに ^ / $ の無い ID 列を渡し、多言語モデルの日本語の疑問文を `?, PAD, $` で終えていた (#1078)。内部の PiperVoice で音素化と ID 配置を行い、学習時の並びと prosody にそろえる。言語 ID は従来どおり文字種から決める。\n\n* docs(changelog): note the PiperPlus IDs, loudness and Wyoming test fixes\n\n#1078 の項目に、PiperPlus の ID 列・音量と Wyoming のテストの修正を書き足す。\n\n* refactor(python): set the no-padding defaults only when the IDs are not padded\n\nCodeQL flagged the unconditional defaults as overwritten before use; assigning them in the else branch keeps the same behavior.",
+          "timestamp": "2026-12-19T04:44:07-05:00",
+          "tree_id": "9558637bbec0a8bc992a6379748cc457359eeffb",
+          "url": "https://github.com/ayutaz/piper-plus/commit/a2f48f16d1591324580050cab48a0deed9f9064f"
+        },
+        "date": 1797678120561,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0529,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 11.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 28.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 341.9,
             "unit": "ms"
           },
           {
