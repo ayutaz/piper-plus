@@ -170,7 +170,7 @@ func (v *Voice) SynthesizeStream(
 
 	// Flush any remaining buffered chunk.
 	if len(prevChunkF32) > 0 {
-		if err := sink.WriteAudio(float32ToInt16(prevChunkF32), 22050); err != nil {
+		if err := sink.WriteAudio(float32ToInt16(prevChunkF32), v.config.Audio.SampleRate); err != nil {
 			synthErr = fmt.Errorf("piperplus: sink write failed: %w", err)
 			return synthErr
 		}

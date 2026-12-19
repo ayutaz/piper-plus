@@ -53,6 +53,7 @@ func newCountTestVoice() *Voice {
 type countingSink struct {
 	writes int
 	closes int
+	rates  []int
 	err    error
 }
 
@@ -61,6 +62,7 @@ func (s *countingSink) WriteAudio(samples []int16, sampleRate int) error {
 		s.err = errors.New("WriteAudio after Close")
 	}
 	s.writes++
+	s.rates = append(s.rates, sampleRate)
 	return nil
 }
 
@@ -70,14 +72,19 @@ func (s *countingSink) Close() error {
 }
 
 // countInference replaces streamSentenceSynthesize with a stub that counts
-// its calls and returns a short block of audio.
+// its calls and returns a short block of audio at the voice's sample rate
+// (22050 Hz when the config leaves it unset).
 func countInference(t *testing.T) *int {
 	t.Helper()
 	calls := 0
 	orig := streamSentenceSynthesize
-	streamSentenceSynthesize = func(_ *Voice, _ context.Context, _ *SynthesisRequest) (*SynthesisResult, error) {
+	streamSentenceSynthesize = func(v *Voice, _ context.Context, _ *SynthesisRequest) (*SynthesisResult, error) {
 		calls++
-		return &SynthesisResult{Audio: make([]int16, 400), SampleRate: 22050}, nil
+		rate := v.config.Audio.SampleRate
+		if rate == 0 {
+			rate = 22050
+		}
+		return &SynthesisResult{Audio: make([]int16, 400), SampleRate: rate}, nil
 	}
 	t.Cleanup(func() { streamSentenceSynthesize = orig })
 	return &calls
@@ -131,5 +138,31 @@ func TestSynthesizeStream_NoInferenceForEmptyText(t *testing.T) {
 	}
 	if sink.writes != 0 {
 		t.Errorf("wrote %d chunks for blank text, want 0", sink.writes)
+	}
+}
+
+// TestSynthesizeStream_SinkGetsModelSampleRate checks that every chunk,
+// including the last one flushed after the loop, reaches the sink with the
+// model's sample rate. The flush used to pass a fixed 22050.
+func TestSynthesizeStream_SinkGetsModelSampleRate(t *testing.T) {
+	for _, text := range []string{"Hello.", "Hello. World!", "One. Two. Three."} {
+		t.Run(text, func(t *testing.T) {
+			countInference(t)
+			v := newCountTestVoice()
+			v.config.Audio.SampleRate = 24000
+			sink := &countingSink{}
+
+			if err := v.SynthesizeStream(context.Background(), text, sink); err != nil {
+				t.Fatalf("SynthesizeStream(%q): %v", text, err)
+			}
+			if len(sink.rates) == 0 {
+				t.Fatal("no audio written")
+			}
+			for i, rate := range sink.rates {
+				if rate != 24000 {
+					t.Errorf("chunk %d of %d: sample rate %d, want 24000", i+1, len(sink.rates), rate)
+				}
+			}
+		})
 	}
 }
