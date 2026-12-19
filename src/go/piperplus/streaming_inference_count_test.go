@@ -48,16 +48,16 @@ func newCountTestVoice() *Voice {
 	}
 }
 
-// countingSink records writes and Close calls, and rejects a write after
+// streamCountSink records writes and Close calls, and rejects a write after
 // Close: Close is the stream's end mark and must come last, once.
-type countingSink struct {
+type streamCountSink struct {
 	writes int
 	closes int
 	rates  []int
 	err    error
 }
 
-func (s *countingSink) WriteAudio(samples []int16, sampleRate int) error {
+func (s *streamCountSink) WriteAudio(samples []int16, sampleRate int) error {
 	if s.closes > 0 && s.err == nil {
 		s.err = errors.New("WriteAudio after Close")
 	}
@@ -66,7 +66,7 @@ func (s *countingSink) WriteAudio(samples []int16, sampleRate int) error {
 	return nil
 }
 
-func (s *countingSink) Close() error {
+func (s *streamCountSink) Close() error {
 	s.closes++
 	return nil
 }
@@ -98,7 +98,7 @@ func TestSynthesizeStream_OneInferencePerSplitCaseSentence(t *testing.T) {
 	for _, tc := range contract.SplitCases {
 		t.Run(tc.Input, func(t *testing.T) {
 			calls := countInference(t)
-			sink := &countingSink{}
+			sink := &streamCountSink{}
 
 			if err := newCountTestVoice().SynthesizeStream(context.Background(), tc.Input, sink); err != nil {
 				t.Fatalf("SynthesizeStream(%q): %v", tc.Input, err)
@@ -125,7 +125,7 @@ func TestSynthesizeStream_OneInferencePerSplitCaseSentence(t *testing.T) {
 // sentence, no inference, and the sink is still closed once.
 func TestSynthesizeStream_NoInferenceForEmptyText(t *testing.T) {
 	calls := countInference(t)
-	sink := &countingSink{}
+	sink := &streamCountSink{}
 
 	if err := newCountTestVoice().SynthesizeStream(context.Background(), "   ", sink); err != nil {
 		t.Fatalf("SynthesizeStream: %v", err)
@@ -150,7 +150,7 @@ func TestSynthesizeStream_SinkGetsModelSampleRate(t *testing.T) {
 			countInference(t)
 			v := newCountTestVoice()
 			v.config.Audio.SampleRate = 24000
-			sink := &countingSink{}
+			sink := &streamCountSink{}
 
 			if err := v.SynthesizeStream(context.Background(), text, sink); err != nil {
 				t.Fatalf("SynthesizeStream(%q): %v", text, err)
