@@ -313,6 +313,38 @@ long_sentence_split = false
 short_sentence_handling = "see docs/spec/short-text-contract.toml"
 
 # ============================================================================
+# Text with no sentence
+# ============================================================================
+# A text the splitter makes no sentence of -- empty, only whitespace, only
+# control characters (input-sanitize-contract.toml), or one the custom
+# dictionary empties -- is not an error: the stream ends with no audio. A
+# missing text (NULL / None) is still an error where the language has one.
+# Punctuation alone (".", "...", "、") is a sentence and has audio.
+#
+# The C API reads it the same way in all four entry points:
+#   piper_plus_synthesize              PIPER_PLUS_OK, num_samples = 0
+#   piper_plus_synth_start / _next     PIPER_PLUS_OK, then PIPER_PLUS_DONE
+#                                      with an empty last chunk (is_last = 1)
+#   piper_plus_synthesize_streaming    PIPER_PLUS_OK, callback not called
+#   piper_plus_synthesize_streaming_ex PIPER_PLUS_OK, callback not called
+# synth_start and both streaming calls returned PIPER_PLUS_ERR_TEXT for "" and
+# for only control characters, and when the custom dictionary emptied the
+# text synth_start returned OK but left no iterator, so synth_next and both
+# streaming calls failed with PIPER_PLUS_ERR (and the call's options stayed on
+# the engine). Tests: src/cpp/tests/test_c_api_integration.cpp (NoSentence*).
+
+[empty_input]
+error = false
+chunks = 0
+c_api_null_text = "PIPER_PLUS_ERR_TEXT"
+python = "PiperVoice.synthesize_stream_raw / PiperPlus.synthesize_stream yield nothing"
+rust = "PiperVoice::synthesize_stream yields nothing"
+csharp = "SentenceStreamSynthesizer yields nothing"
+go = "Voice.SynthesizeStream closes the sink without writing"
+wasm_js = "synthesizeStreaming throws \"text is required\" for an empty string (a falsy text); whitespace calls onChunk for nothing"
+c_api = "OK with no audio in all four entry points (see above)"
+
+# ============================================================================
 # is_final semantics
 # ============================================================================
 # Exactly one chunk per stream has is_final = true. That chunk MAY contain

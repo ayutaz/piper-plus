@@ -367,14 +367,23 @@ TEST_F(InputSanitizeEngine, SynthStartSplitsTheStrippedText) {
     }
 }
 
-// synth_start rejects an empty text, so it rejects a text of only control
-// characters too (it used to accept it and yield nothing).
-TEST_F(InputSanitizeEngine, SynthStartRejectsOnlyControlsLikeAnEmptyText) {
-    ASSERT_EQ(piper_plus_synth_start(engine_, "", &opts_), PIPER_PLUS_ERR_TEXT);
-    EXPECT_EQ(piper_plus_synth_start(engine_, "\x01\x7f\xc2\x9f", &opts_), PIPER_PLUS_ERR_TEXT);
-    PiperPlusAudioCallback ignore = [](const float*, int32_t, int32_t, void*) {};
-    EXPECT_EQ(piper_plus_synthesize_streaming(engine_, "\x01\x7f", &opts_, ignore, nullptr),
-              PIPER_PLUS_ERR_TEXT);
+// A text of only control characters reads like an empty text in every entry
+// point: no audio and no error, as piper_plus_synthesize always did
+// (docs/spec/streaming-api-contract.toml [empty_input]). synth_start and
+// synthesize_streaming used to reject both with PIPER_PLUS_ERR_TEXT.
+TEST_F(InputSanitizeEngine, OnlyControlsReadLikeAnEmptyText) {
+    EXPECT_EQ(synthesizedSamples(""), 0);
+    EXPECT_EQ(synthesizedSamples("\x01\x7f\xc2\x9f"), 0);
+    EXPECT_EQ(streamed(""), (std::pair<int, int64_t>{0, 0}));
+    EXPECT_EQ(streamed("\x01\x7f\xc2\x9f"), (std::pair<int, int64_t>{0, 0}));
+    int calls = 0;
+    PiperPlusAudioCallback count = [](const float*, int32_t, int32_t, void* user_data) {
+        ++*static_cast<int*>(user_data);
+    };
+    EXPECT_EQ(piper_plus_synthesize_streaming(engine_, "\x01\x7f", &opts_, count, &calls),
+              PIPER_PLUS_OK)
+        << piper_plus_get_last_error();
+    EXPECT_EQ(calls, 0);
     // The engine is usable afterwards.
     EXPECT_GT(synthesizedSamples("hola"), 0);
     EXPECT_GT(streamed("hola").first, 0);
