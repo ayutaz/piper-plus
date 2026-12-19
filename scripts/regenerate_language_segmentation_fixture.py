@@ -266,6 +266,13 @@ CASES: list[tuple[str, list[str], str, str, str]] = [
     ("bopomofo_neutral", CJK_KO, "en", "ㄅ你", "U+3105 Bopomofo is neutral"),
     ("halfwidth_katakana", SIX, "en", "ｶﾀｶﾅ", "U+FF76.. halfwidth katakana is ja"),
     (
+        "katakana_phonetic_ext_is_kana_context",
+        SIX,
+        "en",
+        "\u31f0漢",
+        "U+31F0 Katakana Phonetic Extensions count as kana for the kanji decision",
+    ),
+    (
         "halfwidth_katakana_not_kana_context",
         SIX,
         "en",

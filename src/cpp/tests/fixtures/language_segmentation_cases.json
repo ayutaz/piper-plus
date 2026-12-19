@@ -916,6 +916,26 @@
       ]
     },
     {
+      "id": "katakana_phonetic_ext_is_kana_context",
+      "note": "U+31F0 Katakana Phonetic Extensions count as kana for the kanji decision",
+      "languages": [
+        "ja",
+        "en",
+        "zh",
+        "es",
+        "fr",
+        "pt"
+      ],
+      "default_latin": "en",
+      "text": "ㇰ漢",
+      "expected": [
+        {
+          "language": "ja",
+          "text": "ㇰ漢"
+        }
+      ]
+    },
+    {
       "id": "halfwidth_katakana_not_kana_context",
       "note": "halfwidth katakana do not count as kana for the kanji decision",
       "languages": [
