@@ -1,5 +1,5 @@
 {
-  "_comment": "Model resolution test vectors -- shared across Python, Rust, C#, Go implementations",
+  "_comment": "Model resolution test vectors -- shared across Python, Rust, C#, Go, C++ and WASM implementations",
   "_version": "1.0",
   "_spec": "docs/reference/model-resolution.md",
   "aliases": {
