@@ -371,7 +371,7 @@ Returned by `synthesize()`. Wraps raw PCM audio samples.
 |-------------------|---------|-------------|
 | `play()` | `Promise<void>` | Play through the browser's audio output. Resolves when playback ends. |
 | `toBlob()` | `Blob` | Generate a WAV `Blob` (`audio/wav`). |
-| `toWav()` | `ArrayBuffer` | Generate a WAV `ArrayBuffer` (PCM 16-bit, mono). |
+| `toWav()` | `ArrayBuffer` | Generate a WAV `ArrayBuffer` (PCM 16-bit, mono). The samples are peak-normalized as the Python, Rust, Go, C# and C++ runtimes write them (`32767 / max(0.01, peak)`, clamped to ±32767); `samples` and `play()` keep the model output. |
 | `download(filename?)` | `void` | Trigger a WAV file download. Default filename: `'output.wav'`. |
 | `samples` | `Float32Array` | Raw audio sample data. |
 | `sampleRate` | `number` | Sample rate in Hz (typically 22050). |
