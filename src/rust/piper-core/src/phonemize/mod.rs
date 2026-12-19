@@ -67,6 +67,36 @@ pub trait Phonemizer: Send + Sync {
         self.phonemize_with_prosody(text)
     }
 
+    /// [`Self::phonemize_with_language`] (`language` が `None` なら
+    /// [`Self::phonemize_with_prosody`]) と、文末のトークン。
+    ///
+    /// 文末のトークンは、多言語 phonemizer が日本語の疑問文の印
+    /// (`"?"`、`"?!"` / `"?."` / `"?~"` の PUA) をトークンから外したときはその印、
+    /// それ以外は `"$"`。[`Self::post_process_ids_with_eos`] に渡す。
+    fn phonemize_with_eos(
+        &self,
+        text: &str,
+        language: Option<&str>,
+    ) -> Result<(Vec<String>, Vec<Option<ProsodyInfo>>, String), PiperError> {
+        let (tokens, prosody) = match language {
+            Some(lang) => self.phonemize_with_language(text, lang)?,
+            None => self.phonemize_with_prosody(text)?,
+        };
+        Ok((tokens, prosody, "$".to_string()))
+    }
+
+    /// [`Self::post_process_ids`] で、EOS を [`Self::phonemize_with_eos`] の
+    /// 文末のトークンにする。デフォルトは `eos` を無視する。
+    fn post_process_ids_with_eos(
+        &self,
+        ids: Vec<i64>,
+        prosody: Vec<Option<ProsodyFeature>>,
+        id_map: &PhonemeIdMap,
+        _eos: &str,
+    ) -> (Vec<i64>, Vec<Option<ProsodyFeature>>) {
+        self.post_process_ids(ids, prosody, id_map)
+    }
+
     /// 言語コード ("ja", "en", "zh" 等)
     fn language_code(&self) -> &str;
 

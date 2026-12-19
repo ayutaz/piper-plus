@@ -46,12 +46,7 @@ inline bool usesOpenJTalk(PhonemeType type) {
 // phonemizer leaves them out and phonemes_to_ids adds them (Issue #1067).
 inline bool phonemizerWritesBosEos(PhonemeType type) { return type == OpenJTalkPhonemes; }
 
-// Prosody info for a phoneme (A1/A2/A3 values from OpenJTalk)
-struct ProsodyFeature {
-    int a1;  // Relative position from accent nucleus
-    int a2;  // Position in accent phrase (1-based)
-    int a3;  // Total morae in accent phrase
-};
+// ProsodyFeature (A1/A2/A3 per phoneme) is defined in phoneme_parser.hpp.
 
 struct PhonemizeConfig {
   PhonemeType phonemeType = MultilingualPhonemes;
@@ -392,6 +387,14 @@ struct PhonemizeResult {
     // sentences carry their EOS in `phonemes` and have `$` here.
     std::vector<Phoneme> eos;
 };
+
+/// Flat [a1, a2, a3] per phoneme ID, as the text path feeds prosody_features
+/// to a model with interspersed PAD. `idSource` is the phonemes_to_ids
+/// source index of each ID (-1 for BOS, PAD and EOS, which get zeros) and
+/// `phraseStart` the index in `prosody` of the phrase's first phoneme.
+std::vector<int64_t> prosodyForIds(const std::vector<std::ptrdiff_t>& idSource,
+                                   const std::vector<ProsodyFeature>& prosody,
+                                   std::size_t phraseStart = 0);
 
 /// Phonemize text into per-sentence phoneme sequences.
 /// Pure: does not modify voice.  Auto-detected language is returned

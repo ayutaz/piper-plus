@@ -175,6 +175,9 @@ jobs:
               # Read by test_openjtalk_runtime_ids (the openjtalk text path
               # against the Python runtime's IDs and prosody).
               - 'tests/fixtures/g2p/ja_openjtalk_runtime_ids.json'
+              # Read by test_text_prosody_parity (the multilingual text path
+              # against the training side's IDs and prosody rows).
+              - 'tests/fixtures/g2p/text_prosody_cases.json'
               - 'tests/fixtures/cli/phoneme_silence_args.json'
               # [[ ]] notation / --raw-phonemes rules read by
               # test_inline_phoneme_contract (#1087).

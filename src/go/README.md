@@ -228,7 +228,7 @@ with those, pass a precomputed `--speaker-embedding` instead.
 |-------------------|-------------|
 | `piperplus.LoadVoice(ctx, modelPath, opts...) (*Voice, error)` | Load a TTS model. Config is auto-discovered. |
 | `voice.Synthesize(ctx, text, opts...) (*SynthesisResult, error)` | High-level: phonemize text and run inference. |
-| `voice.SynthesizeFromIDs(ctx, *SynthesisRequest) (*SynthesisResult, error)` | Low-level: synthesize from pre-computed phoneme IDs. |
+| `voice.SynthesizeFromIDs(ctx, *SynthesisRequest) (*SynthesisResult, error)` | Low-level: synthesize from pre-computed phoneme IDs. `ProsodyFeatures`, when not nil, must have one row per phoneme ID; otherwise a `*ProsodyFeaturesError` (`wrong-shape-time-dim`) is returned before inference. |
 | `voice.SynthesizeStream(ctx, text, AudioSink, opts...) error` | Stream synthesis sentence by sentence to an AudioSink. |
 | `voice.Config() *VoiceConfig` | Return the loaded voice configuration (read-only). |
 | `voice.Capabilities() ModelCapabilities` | Return detected model capabilities (multi-speaker, multilingual, prosody). |

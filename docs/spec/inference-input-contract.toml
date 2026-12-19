@@ -330,15 +330,16 @@ codes = [
 # Optional ONNX input prosody_features: int64[1, T, 3].
 # The caller input feature width is always 3 (A1/A2/A3). The model's
 # internal projection width is 16 by default; it is not the input width.
-# Present when the model was trained with --prosody-dim > 0. Components
-# A1/A2/A3 derive from OpenJTalk fullcontext
-# labels (mora position in accent phrase, accent type, etc.).
+# Present when the model was trained with --prosody-dim > 0. Japanese
+# A1/A2/A3 derive from OpenJTalk fullcontext labels (mora position in
+# accent phrase, accent type, etc.); the other languages have their own
+# values ([prosody_features.text] below).
 #
-# When the input is required by the graph but the caller doesn't have
-# OpenJTalk-derived features (e.g. non-Japanese text or runtime without
-# the OpenJTalk pipeline), runtimes pass a zero-filled tensor of the
-# correct shape. The model handles the zero-conditioning case gracefully
-# during training (see piper_train/preprocess.py).
+# When the input is required by the graph but the caller has no prosody
+# (phoneme IDs without rows, `[[ ]]` inline phonemes, a runtime without the
+# G2P), runtimes pass a zero-filled tensor of the correct shape. The model
+# handles the zero-conditioning case gracefully during training (see
+# piper_train/preprocess.py).
 #
 # Whether to feed the input is read from the model graph alone, not from
 # config.json (`prosody_id_map` is not required). Every text entry point,
@@ -426,6 +427,43 @@ consumers = [
     "src/cpp/tests/test_jsonl_prosody_contract.cpp",
     "tests/scripts/test_cpp_cli_jsonl_prosody.py",
     "src/wasm/openjtalk-web/test/js/test-jsonl-prosody.js",
+]
+
+# ---------------------------------------------------------------------------
+# prosody_features from text (the G2P of the runtime)
+# ---------------------------------------------------------------------------
+# A runtime that synthesizes text for a model with the prosody_features input
+# feeds the rows the training data was written with:
+#   - values: the training side's phonemize_with_prosody of each language
+#     (piper_plus_g2p; MultilingualPhonemizer for a multilingual model, the
+#     Latin-script default being the requested language when it is
+#     es/fr/pt/sv and en otherwise). Examples: zh a1 = tone, a2 / a3 = the
+#     syllable's position in / length of its run of Chinese characters;
+#     ZH-EN loanwords [tone, 1, 1]; ko [0, 0, Hangul syllables of the word];
+#     en / es / fr / pt / sv a2 = stress, a3 = the word's length.
+#   - layout: each phoneme gives its row to every one of its IDs (a phoneme
+#     with several IDs gets several rows); BOS, every PAD, EOS and phonemes
+#     without a value get [0, 0, 0] (piper_train.tools.
+#     prepare_multilingual_dataset). One row per phoneme ID.
+#   - fixture: IDs and rows of short sentences in every G2P language,
+#     generated from the training side by
+#     scripts/regenerate_text_prosody_fixture.py (its --check runs in the
+#     golden job of g2p-python-ci.yml, Python 3.12 for Korean).
+# The Python runtime (PiperVoice) segments text into ja/en/zh/es/fr/pt (+sv
+# when the model has it), not ko, so it skips the Korean cases.
+[prosody_features.text]
+values_from = "piper_plus_g2p phonemize_with_prosody of each language"
+rows_per_phoneme_id = 1
+zero_row_for = ["BOS", "PAD", "EOS", "phoneme without prosody"]
+fixture = "tests/fixtures/g2p/text_prosody_cases.json"
+generator = "scripts/regenerate_text_prosody_fixture.py"
+# Test files that load the fixture (tests/scripts/test_text_prosody_contract.py
+# checks that each one names the fixture path).
+consumers = [
+    "src/python_run/tests/test_text_prosody.py",
+    "src/rust/piper-core/tests/test_text_prosody_parity.rs",
+    "src/go/piperplus/text_prosody_parity_test.go",
+    "src/cpp/tests/test_text_prosody_parity.cpp",
 ]
 
 # ===========================================================================
