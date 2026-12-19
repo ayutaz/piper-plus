@@ -867,7 +867,7 @@ repos:
         name: uv workspace requires-python parity (6 pyproject.toml)
         entry: uv run --no-sync python scripts/check_workspace_python_parity.py
         language: system
-        files: ^(pyproject\.toml|src/python(_run|_stub)?/pyproject\.toml|src/python/g2p/pyproject\.toml|src/rust/piper-python/pyproject\.toml|scripts/check_workspace_python_parity\.py)$
+        files: ^((.*/)?pyproject\.toml|scripts/check_workspace_python_parity\.py)$
         pass_filenames: false
 
       # Wave 5-14 — 学習 CLI Template (CLAUDE.md) vs argparse drift gate。
