@@ -13,6 +13,7 @@ semantics, and audio format contracts.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import struct
 import sys
 from types import SimpleNamespace
@@ -28,11 +29,8 @@ import pytest
 # ---------------------------------------------------------------------------
 
 
-def _ensure_stubs() -> None:
-    """Inject stub modules for wyoming and piper_plus into sys.modules."""
-    if "wyoming" in sys.modules:
-        return
-
+def _stub_modules() -> dict[str, MagicMock]:
+    """Stub modules for wyoming and piper_plus, by module name."""
     wyoming = MagicMock()
 
     # wyoming.info
@@ -166,24 +164,51 @@ def _ensure_stubs() -> None:
         "wyoming.event": event_mod,
         "wyoming.server": server_mod,
     }
-    sys.modules.update(modules)
-
     # v2.0 改名で piper_wyoming.__main__ が `from piper_plus.api import PiperPlus` を
-    # 行うため、 subpackage `piper_plus.api` も sys.modules に登録する。
-    if "piper_plus" not in sys.modules:
-        pp = MagicMock()
-        api = MagicMock()
-        pp.api = api
-        sys.modules["piper_plus"] = pp
-        sys.modules["piper_plus.api"] = api
+    # 行うため、 subpackage `piper_plus.api` も stub する。
+    pp = MagicMock()
+    api = MagicMock()
+    pp.api = api
+    modules["piper_plus"] = pp
+    modules["piper_plus.api"] = api
+    return modules
 
 
-_ensure_stubs()
+def _import_piper_wyoming(stubs: dict[str, object]):
+    """Import ``piper_wyoming`` against *stubs* and keep the modules private.
 
-from piper_wyoming.__main__ import PiperPlusEventHandler  # noqa: E402
-from piper_wyoming.handler import (  # noqa: E402
-    SUPPORTED_LANGUAGES,
-)
+    ``piper_wyoming`` binds the ``wyoming`` / ``piper_plus`` names at import.
+    ``src/python/tests/test_wyoming_handler.py`` and
+    ``docker/wyoming/test_integration.py`` stub them differently, so whichever
+    file imported ``piper_wyoming`` first used to hand its stubs to the other
+    when both ran in one process (``Info`` without ``event``, events without
+    ``data``). Each file now imports its own copy of ``piper_wyoming`` with
+    its own stubs and puts ``sys.modules`` back afterwards, so neither the
+    stubs nor that copy reach other test modules. Tests use the returned
+    modules instead of importing ``piper_wyoming`` again.
+    """
+    prefixes = ("wyoming", "piper_plus", "piper_wyoming")
+
+    def _ours(name: str) -> bool:
+        return any(name == p or name.startswith(p + ".") for p in prefixes)
+
+    saved = {name: mod for name, mod in sys.modules.items() if _ours(name)}
+    for name in saved:
+        del sys.modules[name]
+    sys.modules.update(stubs)
+    try:
+        main = importlib.import_module("piper_wyoming.__main__")
+        handler = importlib.import_module("piper_wyoming.handler")
+    finally:
+        for name in [name for name in sys.modules if _ours(name)]:
+            del sys.modules[name]
+        sys.modules.update(saved)
+    return main, handler
+
+
+_WYOMING_MAIN, _WYOMING_HANDLER = _import_piper_wyoming(_stub_modules())
+PiperPlusEventHandler = _WYOMING_MAIN.PiperPlusEventHandler
+SUPPORTED_LANGUAGES = _WYOMING_HANDLER.SUPPORTED_LANGUAGES
 
 
 # ---------------------------------------------------------------------------
@@ -256,7 +281,7 @@ def _patch_synthesize_dispatch(handler, synth_event):
     Synthesize.is_type/from_event at the module level.  We need to
     intercept these so the mock event reaches the right branch.
     """
-    from piper_wyoming import __main__ as wyoming_main
+    wyoming_main = _WYOMING_MAIN
 
     class _PatchedSynthesize:
         @staticmethod
@@ -303,7 +328,7 @@ class TestWyomingProtocolMessages:
         event = _make_describe_event()
 
         # Describe.is_type is already wired in our stub to match "describe"
-        from piper_wyoming import __main__ as wyoming_main
+        wyoming_main = _WYOMING_MAIN
 
         orig_describe = wyoming_main.Describe
         wyoming_main.Describe = SimpleNamespace(is_type=lambda t: t == "describe")
@@ -453,7 +478,7 @@ class TestWyomingProtocolMessages:
         handler = _make_handler()
         event = SimpleNamespace(type="unknown-event")
 
-        from piper_wyoming import __main__ as wyoming_main
+        wyoming_main = _WYOMING_MAIN
 
         orig_describe = wyoming_main.Describe
         orig_synth = wyoming_main.Synthesize
@@ -659,7 +684,7 @@ class TestWyomingAudioFormat:
     @pytest.mark.integration
     def test_large_audio_is_chunked(self):
         """Audio longer than AUDIO_CHUNK_SIZE is split into multiple chunks."""
-        from piper_wyoming.__main__ import AUDIO_CHUNK_SIZE
+        AUDIO_CHUNK_SIZE = _WYOMING_MAIN.AUDIO_CHUNK_SIZE
 
         # Create audio that exceeds one chunk
         n_samples = (AUDIO_CHUNK_SIZE * 3) // 2  # 3 chunks worth of int16
@@ -749,7 +774,7 @@ class TestMultiLanguageIntegration:
 
         event = _make_describe_event()
 
-        from piper_wyoming import __main__ as wyoming_main
+        wyoming_main = _WYOMING_MAIN
 
         orig_describe = wyoming_main.Describe
         orig_synth = wyoming_main.Synthesize

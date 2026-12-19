@@ -510,3 +510,35 @@ def test_trigger_coverage_gate_refuses_to_exempt_a_mirror_declaration() -> None:
 def test_trigger_coverage_gate_passes_clean_tree() -> None:
     rc = run_gate("check_trigger_coverage.py")
     assert rc == 0, f"trigger coverage gate failed on a clean tree (rc={rc})"
+
+
+ENGINE_PY = REPO_ROOT / "src/python_run/piper_plus/api/engine.py"
+WEBUI_APP = REPO_ROOT / "docker/webui/app.py"
+
+
+def test_short_text_gate_detects_a_python_path_without_padding() -> None:
+    """Issue #1078: the PiperPlus engine must run Strategy A like PiperVoice.
+    Renaming the call is the same as deleting it; the ``def`` in voice.py must
+    not count as a call."""
+    with temporarily_replace_in_file(
+        ENGINE_PY, "_pad_phoneme_ids(", "_pad_phoneme_ids_gone("
+    ):
+        rc = run_gate("check_short_text_contract.py")
+    assert rc == 1, f"short-text gate missed a path without Strategy A (rc={rc})"
+
+
+def test_short_text_gate_detects_a_call_left_in_a_comment() -> None:
+    """A call that only survives in a comment does not run."""
+    with temporarily_replace_in_file(
+        ENGINE_PY, "return _trim_eos_region(", "return audio  # _trim_eos_region("
+    ):
+        rc = run_gate("check_short_text_contract.py")
+    assert rc == 1, f"short-text gate counted a commented-out call (rc={rc})"
+
+
+def test_short_text_gate_detects_a_webui_without_trim() -> None:
+    with temporarily_replace_in_file(
+        WEBUI_APP, "trim_short_text_output(", "trim_gone("
+    ):
+        rc = run_gate("check_short_text_contract.py")
+    assert rc == 1, f"short-text gate missed the WebUI without trim (rc={rc})"

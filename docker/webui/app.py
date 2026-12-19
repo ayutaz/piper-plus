@@ -195,7 +195,9 @@ def _build_session_inputs(
         try:
             emb_dim = int(input_specs["speaker_embedding"].shape[1])
         except (TypeError, ValueError):
-            emb_dim = 256  # ECAPA-TDNN canonical default
+            # PiperVoice's CAM++ 192 (issue #1078); a 256-dim ECAPA-TDNN
+            # export declares its size in the graph.
+            emb_dim = 192
         inputs["speaker_embedding"] = np.zeros((1, emb_dim), dtype=np.float32)
         inputs["speaker_embedding_mask"] = np.array([[0]], dtype=np.int64)
 
