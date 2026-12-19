@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 41
-unique_paths = 307
+unique_paths = 313
 
 # Forward index: spec → paths
 
@@ -149,17 +149,23 @@ paths = [
 
 [spec."inference-input-contract.toml"]
 paths = [
+    "scripts/regenerate_text_prosody_fixture.py",
     "src/cpp/tests/test_jsonl_prosody_contract.cpp",
+    "src/cpp/tests/test_text_prosody_parity.cpp",
     "src/csharp/PiperPlus.Cli.Tests/JsonlProsodyContractTests.cs",
     "src/go/cmd/piper-plus/jsonl_prosody_integration_test.go",
     "src/go/cmd/piper-plus/jsonl_prosody_test.go",
     "src/go/piperplus/jsonl_test.go",
+    "src/go/piperplus/text_prosody_parity_test.go",
     "src/python/tests/test_infer_onnx_jsonl_prosody.py",
     "src/python_run/tests/test_json_input_cli.py",
+    "src/python_run/tests/test_text_prosody.py",
     "src/rust/piper-cli/tests/test_cli_smoke.rs",
     "src/rust/piper-core/src/input.rs",
+    "src/rust/piper-core/tests/test_text_prosody_parity.rs",
     "src/wasm/openjtalk-web/test/js/test-jsonl-prosody.js",
     "tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl",
+    "tests/fixtures/g2p/text_prosody_cases.json",
     "tests/fixtures/phoneme_input/jsonl_prosody_cases.json",
     "tests/scripts/test_cpp_cli_jsonl_prosody.py",
 ]
@@ -808,6 +814,11 @@ specs = [
     "test-skip-allowlist.toml",
 ]
 
+[path."scripts/regenerate_text_prosody_fixture.py"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."scripts/test_cpp_cli_input_sanitize.py"]
 specs = [
     "input-sanitize-contract.toml",
@@ -929,6 +940,11 @@ specs = [
 [path."src/cpp/tests/test_phoneme_timing_text_path.cpp"]
 specs = [
     "phoneme-timing-contract.toml",
+]
+
+[path."src/cpp/tests/test_text_prosody_parity.cpp"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."src/cpp/tests/test_text_splitter_contract.cpp"]
@@ -1303,6 +1319,11 @@ specs = [
     "language-id-map-contract.toml",
 ]
 
+[path."src/go/piperplus/text_prosody_parity_test.go"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/go/piperplus/text_splitter_contract_test.go"]
 specs = [
     "text-splitter-contract.toml",
@@ -1621,6 +1642,11 @@ specs = [
     "text-splitter-contract.toml",
 ]
 
+[path."src/python_run/tests/test_text_prosody.py"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/python_run/tests/test_text_splitter.py"]
 specs = [
     "mutation-testing.toml",
@@ -1739,6 +1765,11 @@ specs = [
 [path."src/rust/piper-core/tests/fixtures/zh_en_loanword_matrix.json"]
 specs = [
     "loanword-mirrors.toml",
+]
+
+[path."src/rust/piper-core/tests/test_text_prosody_parity.rs"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."src/rust/piper-core/tests/test_text_splitter_contract.rs"]
@@ -2116,6 +2147,11 @@ specs = [
 [path."tests/fixtures/g2p/swedish_lid_matrix.json"]
 specs = [
     "swedish-lid-mirrors.toml",
+]
+
+[path."tests/fixtures/g2p/text_prosody_cases.json"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."tests/fixtures/g2p/zh_en_loanword_matrix.json"]
