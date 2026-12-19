@@ -307,6 +307,30 @@ def test_locale_aliases_resolve_to_canonical_codes(language, canonical):
     assert plan.language_code == canonical
 
 
+# The locale spellings used to be a second copy of the G2P registry's alias
+# table, and the two had drifted: the registry resolved "pt-pt" and preprocess
+# did not (#1084). Both now read piper_plus_g2p.registry.LANGUAGE_ALIASES.
+@pytest.mark.unit
+def test_preprocess_reads_aliases_from_the_g2p_registry(monkeypatch):
+    from piper_plus_g2p import registry
+
+    monkeypatch.setitem(registry.LANGUAGE_ALIASES, "sv-fi", "sv")
+    assert preprocess.resolve_language("sv-FI").language_code == "sv"
+
+
+# "pt-pt" resolves to European Portuguese through the shared table, and
+# preprocess still refuses it on purpose: the runtimes read a "pt" model as
+# Brazilian Portuguese.
+@pytest.mark.unit
+@pytest.mark.parametrize("language", ["pt-PT", "pt-pt", "pt_PT", "PT_pt"])
+def test_european_portuguese_resolves_and_is_still_refused(language):
+    from piper_plus_g2p.registry import resolve_language_alias
+
+    assert resolve_language_alias(language) == "pt-PT"
+    with pytest.raises(preprocess.LanguageError, match="European Portuguese"):
+        preprocess.resolve_language(language)
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize("language", ["en", "zh", "es", "fr", "pt", "sv"])
 def test_single_language_plan_uses_shared_native_map(language):

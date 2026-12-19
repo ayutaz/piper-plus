@@ -25,6 +25,7 @@ from piper_plus_g2p.encode.id_maps import get_phoneme_id_map
 from piper_plus_g2p.encode.pua import map_token
 from piper_plus_g2p.japanese import JapanesePhonemizer
 from piper_plus_g2p.multilingual import MultilingualPhonemizer, UnicodeLanguageDetector
+from piper_plus_g2p.registry import resolve_language_alias
 
 from . import f0_extraction
 from .f0_extraction import cache_f0
@@ -122,18 +123,6 @@ NATIVE_SINGLE_LANGUAGES = ("en", "zh", "es", "fr", "pt", "sv")
 _RUNTIME_LANGUAGES = ("ja", "en", "zh", "es", "fr", "pt")
 _LATIN_LANGUAGES = frozenset({"en", "es", "fr", "pt", "sv"})
 
-# Locale spellings (old eSpeak voices, BCP-47, POSIX) of the same G2P.
-# Keys are lowercase with '-' (see _normalize_language).
-_LANGUAGE_ALIASES = {
-    "ja-jp": "ja",
-    "en-us": "en",
-    "zh-cn": "zh",
-    "cmn": "zh",
-    "fr-fr": "fr",
-    "pt-br": "pt",
-    "sv-se": "sv",
-}
-
 _LANGUAGE_NAMES = {
     "ja": "Japanese",
     "en": "English",
@@ -188,10 +177,6 @@ class LanguagePlan:
     """Single native language: language that reads Latin-script text."""
 
 
-def _normalize_language(language: str) -> str:
-    return language.strip().lower().replace("_", "-")
-
-
 def _unsupported(language: str, part: str | None = None) -> LanguageError:
     where = f" in {language!r}" if part is not None else ""
     return LanguageError(
@@ -202,8 +187,6 @@ def _unsupported(language: str, part: str | None = None) -> LanguageError:
 
 
 def _refuse_two_part(language: str, base: str, region: str) -> LanguageError:
-    if base == "pt" and region == "pt":
-        return LanguageError(_EU_PORTUGUESE_REFUSAL)
     if region in COMPOSITE_LANGUAGES and region != base:
         return LanguageError(
             f"Two-language combination {language!r} is not supported: use "
@@ -225,9 +208,12 @@ def _refuse_two_part(language: str, base: str, region: str) -> LanguageError:
 
 
 def _plan_for(language: str) -> LanguagePlan:
-    code = _normalize_language(language)
-    code = _LANGUAGE_ALIASES.get(code, code)
+    # Locale spellings come from the G2P registry's table, the one the
+    # phonemizers resolve through (#1084).
+    code = resolve_language_alias(language)
 
+    if code == "pt-PT":
+        raise LanguageError(_EU_PORTUGUESE_REFUSAL)
     if code == "ja":
         return LanguagePlan(
             phoneme_type=PhonemeType.OPENJTALK,

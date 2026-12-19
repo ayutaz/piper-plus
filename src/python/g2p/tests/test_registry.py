@@ -4,10 +4,13 @@ import pytest
 
 from piper_plus_g2p.base import Phonemizer
 from piper_plus_g2p.registry import (
+    _LANGUAGE_TABLE,
+    LANGUAGE_ALIASES,
     PhonemizerRegistry,
     available_languages,
     get_phonemizer,
     register_language,
+    resolve_language_alias,
 )
 
 
@@ -123,3 +126,45 @@ class TestPortugueseDialectAlias:
         assert "pt-pt" not in registry.available()
         registry.get("pt-pt")
         assert "pt-pt" in registry.available()
+
+
+class TestSharedLanguageAliases:
+    """LANGUAGE_ALIASES is the one alias table (#1084).
+
+    piper_train.preprocess kept a second copy with the locale spellings, and
+    the two drifted: "pt-pt" resolved here and not in preprocess.
+    """
+
+    @pytest.mark.parametrize(
+        ("language", "canonical"),
+        [
+            ("pt-BR", "pt"),
+            ("pt_br", "pt"),
+            ("pt-pt", "pt-PT"),
+            ("PT_PT", "pt-PT"),
+            ("en-US", "en"),
+            ("ja_JP", "ja"),
+            ("cmn", "zh"),
+            ("sv-SE", "sv"),
+            # Not an alias: only normalised.
+            ("ja-en", "ja-en"),
+            (" EN ", "en"),
+        ],
+    )
+    def test_resolve_language_alias(self, language, canonical):
+        assert resolve_language_alias(language) == canonical
+
+    def test_aliases_point_at_built_in_languages(self):
+        built_in = {code for code, _module, _cls in _LANGUAGE_TABLE}
+        assert set(LANGUAGE_ALIASES.values()) <= built_in
+
+    def test_alias_keys_are_normalised(self):
+        for key in LANGUAGE_ALIASES:
+            assert key == key.strip().lower().replace("_", "-")
+
+    def test_get_resolves_locale_spellings(self):
+        registry = PhonemizerRegistry()
+        dummy = _DummyPhonemizer()
+        registry.register("sv", dummy)
+        assert registry.get("sv-SE") is dummy
+        assert registry.get("sv_se") is dummy

@@ -239,11 +239,11 @@ repos:
         pass_filenames: false
 
       - id: pua-cross-runtime-consistency
-        name: PUA cross-runtime consistency (8 runtime tables vs pua.json)
+        name: PUA cross-runtime consistency (8 runtime tables + secondary tables vs pua.json)
         entry: uv run --no-sync python scripts/check_pua_consistency.py --check-version
         language: system
         # Mirror of the pua filter in .github/workflows/sync-gates.yml
-        files: ^(src/python/g2p/piper_plus_g2p/data/pua\.json|src/python/g2p/piper_plus_g2p/encode/.+|src/python_run/piper_plus/phonemize/token_mapper\.py|src/rust/piper-plus-g2p/src/token_map\.rs|src/go/phonemize/pua\.go|src/go/phonemize/pua_test\.go|src/wasm/g2p/src/pua-map\.js|src/csharp/PiperPlus\.Core/Mapping/OpenJTalkToPiperMapping\.cs|src/cpp/phoneme_parser\.cpp|Sources/PiperPlusG2P/PUAMap\.swift|docs/spec/pua\-contract\.toml|scripts/check_pua_consistency\.py)$
+        files: ^(src/python/g2p/piper_plus_g2p/data/pua\.json|src/python/g2p/piper_plus_g2p/encode/.+|src/python_run/piper_plus/phonemize/token_mapper\.py|src/rust/piper-plus-g2p/src/token_map\.rs|src/go/phonemize/pua\.go|src/go/phonemize/pua_test\.go|src/wasm/g2p/src/pua-map\.js|src/csharp/PiperPlus\.Core/Mapping/OpenJTalkToPiperMapping\.cs|src/cpp/phoneme_parser\.cpp|src/cpp/timing_helpers\.hpp|src/cpp/openjtalk_phonemize_utils\.cpp|src/python/jp_phoneme_map\.py|Sources/PiperPlusG2P/PUAMap\.swift|docs/spec/pua\-contract\.toml|scripts/check_pua_consistency\.py)$
         pass_filenames: false
 
       - id: pua-fixture-drift
