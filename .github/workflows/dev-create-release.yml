@@ -396,6 +396,7 @@ jobs:
           name: root-release-nuget-verification
           path: ${{ runner.temp }}/nuget-verification/proof/
           if-no-files-found: error
+          retention-days: 90
 
   # Component packages are immutable and published by their own tag workflows.
   publish_crates:
@@ -426,6 +427,7 @@ jobs:
           name: root-release-crates-verification
           path: ${{ runner.temp }}/crates-verification/proof/
           if-no-files-found: error
+          retention-days: 90
 
   # Rust CLI builds
   rust-cli:

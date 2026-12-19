@@ -74,6 +74,7 @@ jobs:
             ${{ runner.temp }}/public-release-verification/*.log
             ${{ runner.temp }}/public-release-verification/*.cosign.bundle
           if-no-files-found: error
+          retention-days: 30
 
   verify:
     if: github.event_name != 'workflow_dispatch' || inputs.tag == ''

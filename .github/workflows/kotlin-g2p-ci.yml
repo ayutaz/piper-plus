@@ -163,6 +163,8 @@ jobs:
           name: piper-plus-g2p-native-${{ matrix.abi }}
           path: staging/${{ matrix.abi }}/
           if-no-files-found: error
+          # Read by a later job of the same run: keep the [handoff] minimum (#1223).
+          retention-days: 7
 
   # ---------------------------------------------------------------------------
   # L1 (Pure Kotlin unit tests) + L4 (cross-runtime parity placeholder).
@@ -227,6 +229,7 @@ jobs:
         with:
           name: kotlin-g2p-l1-reports
           path: android/piper-plus-g2p/build/reports/tests/
+          retention-days: 7
 
   # ---------------------------------------------------------------------------
   # M4 / L5: assemble the AAR and verify the binary contract.
@@ -351,6 +354,7 @@ jobs:
           name: piper-plus-g2p-aar
           path: android/piper-plus-g2p/build/outputs/aar/*.aar
           if-no-files-found: error
+          retention-days: 7
 
   # ---------------------------------------------------------------------------
   # L3: instrumented tests on a Gradle Managed Device emulator.
@@ -434,6 +438,7 @@ jobs:
         with:
           name: kotlin-g2p-l3-reports
           path: android/piper-plus-g2p/build/reports/androidTests/managedDevice/
+          retention-days: 7
 
   # ---------------------------------------------------------------------------
   # L2: build libpiper_plus.so + JNI shim for Linux x86_64 host JVM and run a
@@ -702,6 +707,7 @@ jobs:
           name: piper-plus-g2p-sample-debug
           path: examples/android-g2p-sample/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+          retention-days: 7
 
   # ---------------------------------------------------------------------------
   # jniLibs ZIP of the 3 ABIs (was android-build.yml's package-android). It
@@ -742,3 +748,4 @@ jobs:
           name: piper-plus-android
           path: release/piper-plus-android/
           if-no-files-found: error
+          retention-days: 7

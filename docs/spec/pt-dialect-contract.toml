@@ -107,8 +107,11 @@ cpp_source = "src/cpp/portuguese_phonemize.cpp"
 # checks the fixture against this contract; both Python tests read each
 # [language_codes] code. Kotlin calls libpiper_plus (C++) through JNI and
 # Swift the piper-plus-g2p C FFI (Rust), so their tests also cover those
-# wrappers. `scripts/check_pt_dialect_contract.py` fails when a key is
-# missing or a file does not open the fixture.
+# wrappers. The Kotlin test checks BR only: the libpiper_plus C API turns
+# the language code into the model's language id, and phonemizeText looks
+# the code up again from that id, so pt-PT (id 5, like pt) cannot be told
+# from pt there yet. `scripts/check_pt_dialect_contract.py` fails when a key
+# is missing or a file does not open the fixture.
 python_g2p = "src/python/g2p/tests/test_pt_dialect_parity.py"
 python = "src/python_run/tests/test_pt_dialect_parity.py"
 rust_core = "src/rust/piper-core/tests/test_pt_dialect_parity.rs"

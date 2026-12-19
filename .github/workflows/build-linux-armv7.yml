@@ -158,6 +158,8 @@ jobs:
           name: piper-plus-cpp-linux-armv7
           path: dist/piper-plus-cpp-linux-armv7.tar.gz
           if-no-files-found: error
+          # Read by a later job of the same run: keep the [handoff] minimum (#1223).
+          retention-days: 7
 
       # retry-upload writes with the token. A fork PR's token is read-only,
       # so the step stays off pull_request (pre-commit hook fork-pr-comment-guard).

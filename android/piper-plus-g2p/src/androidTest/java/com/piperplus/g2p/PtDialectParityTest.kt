@@ -16,7 +16,9 @@ import org.junit.runner.RunWith
  * Python PortuguesePhonemizer gives for each word under BR and EU (synced
  * into androidTest assets by the syncG2pFixture Gradle task). Every runtime
  * has the same test. libpiper_plus returns the affricates tʃ / dʒ as one PUA
- * character, so the fixture side is mapped with `pua.json`.
+ * character, so the fixture side is mapped with `pua.json`. BR only: the
+ * C API passes the language as the model's language id, and phonemizeText
+ * cannot tell pt-PT from pt (both id 5) yet.
  */
 @RunWith(AndroidJUnit4::class)
 class PtDialectParityTest {

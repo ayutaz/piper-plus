@@ -365,6 +365,7 @@ jobs:
           name: wasm-onnx-contract-${{ matrix.ort }}
           path: src/wasm/openjtalk-web/test-results/onnx-inputs.xml
           if-no-files-found: error
+          retention-days: 7
 
   npm-package-tests:
     needs: [changes]
@@ -515,6 +516,7 @@ jobs:
             src/wasm/openjtalk-web/playwright-report
             src/wasm/openjtalk-web/playwright-report-real-cdn
           if-no-files-found: warn
+          retention-days: 7
 
       - name: Verify shipping chain and tarball contents
         # This is the only lane where real wasm-pack output sits in dist/, so
