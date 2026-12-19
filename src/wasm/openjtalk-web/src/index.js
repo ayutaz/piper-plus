@@ -312,6 +312,8 @@ export class PiperPlus {
    * @param {number} [options.lengthScale] - Base length scale; multiplied
    *   by each segment's `<prosody rate>` value.
    * @param {number} [options.noiseW]
+   * @param {Float32Array} [options.speakerEmbedding] - Same as synthesize();
+   *   every text segment is read with it.
    * @returns {Promise<AudioResult>} Audio with sample rate from config.
    *   The returned `AudioResult` has no `timing` (multi-segment timing
    *   would require time-shifting which is out of scope here).
@@ -356,6 +358,7 @@ export class PiperPlus {
             lengthScale: baseLengthScale * (seg.rate ?? 1.0),
             noiseW: baseNoiseW,
             language,
+            speakerEmbedding: options.speakerEmbedding,
           });
           chunks.push(inferResult.audio);
         }
