@@ -12,6 +12,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
+from ..text_splitter import _CLOSING_PUNCTUATION
 from .prosody import ProsodyPhonemes, ProsodyRow
 from .token_mapper import map_sequence
 
@@ -60,9 +61,28 @@ def _call_openjtalk_without_nani_predictor(function, text: str):
     return function(text)
 
 
+def _strip_sentence_end(text: str) -> str:
+    """*text* without the whitespace and closing punctuation at its end.
+
+    The closing punctuation is the splitter's, which keeps it in the
+    sentence it ends (Issue #1079): 「元気ですか？」.
+    """
+    end = len(text)
+    while end > 0 and (
+        text[end - 1].isspace() or text[end - 1] in _CLOSING_PUNCTUATION
+    ):
+        end -= 1
+    return text[:end]
+
+
 def _get_question_type(text: str) -> str:
-    """Return the appropriate question marker based on text ending."""
-    stripped = text.strip()
+    """Return the appropriate question marker based on text ending.
+
+    Whitespace and closing punctuation at the end are skipped first, as in
+    ``piper_plus_g2p.japanese._get_question_type``. Spec:
+    ``docs/spec/japanese-question-marker-contract.toml``.
+    """
+    stripped = _strip_sentence_end(text)
 
     if (
         stripped.endswith("?!")

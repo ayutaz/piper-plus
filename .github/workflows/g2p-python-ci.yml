@@ -7,6 +7,7 @@ on:
       - 'src/python/g2p/**'
       # Read by tests/test_input_contract.py.
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
+      - 'tests/fixtures/g2p/ja_question_marker_cases.json'
       # Read by tests/test_korean_golden.py.
       - 'tests/fixtures/g2p/phoneme_test_cases.json'
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
@@ -47,6 +48,7 @@ on:
       - 'src/python/g2p/**'
       # Read by tests/test_input_contract.py.
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
+      - 'tests/fixtures/g2p/ja_question_marker_cases.json'
       # Read by tests/test_korean_golden.py.
       - 'tests/fixtures/g2p/phoneme_test_cases.json'
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
