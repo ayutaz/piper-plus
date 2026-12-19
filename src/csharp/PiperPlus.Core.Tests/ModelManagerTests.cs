@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
 using PiperPlus.Core.Config;
 
 namespace PiperPlus.Core.Tests;
@@ -11,6 +13,19 @@ namespace PiperPlus.Core.Tests;
 [Collection("StdErr")]
 public sealed class ModelManagerTests : IDisposable
 {
+    /// <summary>
+    /// <c>cache_directory</c> of <c>test/model_resolution_vectors.json</c>.
+    /// </summary>
+    private static readonly JsonElement CanonicalCacheDirectory = LoadCanonicalCacheDirectory();
+
+    /// <summary>
+    /// The env name that overrides the model directory
+    /// (<c>cache_directory.env_override</c>); a stale name in the vectors or
+    /// in <see cref="ModelManager.GetDefaultModelDir"/> fails the env tests.
+    /// </summary>
+    private static readonly string ModelDirEnv =
+        CanonicalCacheDirectory.GetProperty("env_override").GetString()!;
+
     private TextWriter? _originalStdErr;
 
     public void Dispose()
@@ -21,6 +36,52 @@ public sealed class ModelManagerTests : IDisposable
             Console.SetError(_originalStdErr);
             _originalStdErr = null;
         }
+    }
+
+    private static JsonElement LoadCanonicalCacheDirectory()
+    {
+        string path = Path.Join(
+            ModelNoticeTests.RepoRoot(), "test", "model_resolution_vectors.json");
+        using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(path));
+        return doc.RootElement.GetProperty("cache_directory").Clone();
+    }
+
+    /// <summary>
+    /// Directory a <c>platform_defaults</c> entry names for this machine: the
+    /// first <c>or</c> alternative whose base (<c>~</c>, <c>$VAR</c>,
+    /// <c>%VAR%</c>) is set, or <c>null</c> when none is.
+    /// </summary>
+    private static string? ExpectedPlatformDefault(string spec)
+    {
+        foreach (string candidate in spec.Split(" or "))
+        {
+            string[] parts = candidate.Trim().Split('/');
+            string head = parts[0];
+            string? baseDir;
+            if (head == "~")
+            {
+                baseDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            }
+            else if (head.StartsWith('$'))
+            {
+                baseDir = Environment.GetEnvironmentVariable(head[1..]);
+            }
+            else if (head.Length > 2 && head.StartsWith('%') && head.EndsWith('%'))
+            {
+                baseDir = Environment.GetEnvironmentVariable(head[1..^1]);
+            }
+            else
+            {
+                throw new InvalidOperationException($"unexpected platform_defaults base: {head}");
+            }
+
+            if (!string.IsNullOrEmpty(baseDir))
+            {
+                return Path.Join([baseDir, .. parts[1..]]);
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -231,11 +292,11 @@ public sealed class ModelManagerTests : IDisposable
     [Fact]
     public void GetDefaultModelDir_EnvVarOverride()
     {
-        string? original = Environment.GetEnvironmentVariable("PIPER_PLUS_MODEL_DIR");
+        string? original = Environment.GetEnvironmentVariable(ModelDirEnv);
         try
         {
             const string customDir = "/tmp/test-piper-models";
-            Environment.SetEnvironmentVariable("PIPER_PLUS_MODEL_DIR", customDir);
+            Environment.SetEnvironmentVariable(ModelDirEnv, customDir);
 
             string dir = ModelManager.GetDefaultModelDir();
 
@@ -243,17 +304,17 @@ public sealed class ModelManagerTests : IDisposable
         }
         finally
         {
-            Environment.SetEnvironmentVariable("PIPER_PLUS_MODEL_DIR", original);
+            Environment.SetEnvironmentVariable(ModelDirEnv, original);
         }
     }
 
     [Fact]
     public void GetDefaultModelDir_EnvVarEmpty_UsesOSDefault()
     {
-        string? original = Environment.GetEnvironmentVariable("PIPER_PLUS_MODEL_DIR");
+        string? original = Environment.GetEnvironmentVariable(ModelDirEnv);
         try
         {
-            Environment.SetEnvironmentVariable("PIPER_PLUS_MODEL_DIR", string.Empty);
+            Environment.SetEnvironmentVariable(ModelDirEnv, string.Empty);
 
             string dir = ModelManager.GetDefaultModelDir();
 
@@ -265,7 +326,41 @@ public sealed class ModelManagerTests : IDisposable
         }
         finally
         {
-            Environment.SetEnvironmentVariable("PIPER_PLUS_MODEL_DIR", original);
+            Environment.SetEnvironmentVariable(ModelDirEnv, original);
+        }
+    }
+
+    [Fact]
+    public void GetDefaultModelDir_EnvUnset_MatchesCanonicalPlatformDefault()
+    {
+        string os = "linux";
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            os = "windows";
+        }
+        else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+        {
+            os = "macos";
+        }
+
+        string spec = CanonicalCacheDirectory
+            .GetProperty("platform_defaults").GetProperty(os).GetString()!;
+        string? expected = ExpectedPlatformDefault(spec);
+        if (expected is null)
+        {
+            return; // no home / data dir in this environment
+        }
+
+        string? original = Environment.GetEnvironmentVariable(ModelDirEnv);
+        try
+        {
+            Environment.SetEnvironmentVariable(ModelDirEnv, null);
+
+            Assert.Equal(expected, ModelManager.GetDefaultModelDir());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(ModelDirEnv, original);
         }
     }
 
@@ -524,8 +619,8 @@ public sealed class ModelManagerTests : IDisposable
         var tempDir = Path.Combine(Path.GetTempPath(), $"resolve_default_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
 
-        var originalEnv = Environment.GetEnvironmentVariable("PIPER_PLUS_MODEL_DIR");
-        Environment.SetEnvironmentVariable("PIPER_PLUS_MODEL_DIR", tempDir);
+        var originalEnv = Environment.GetEnvironmentVariable(ModelDirEnv);
+        Environment.SetEnvironmentVariable(ModelDirEnv, tempDir);
         try
         {
             var cachedPath = Path.Combine(tempDir, Path.GetFileName(onnxFile!.RelativePath));
@@ -539,7 +634,7 @@ public sealed class ModelManagerTests : IDisposable
         }
         finally
         {
-            Environment.SetEnvironmentVariable("PIPER_PLUS_MODEL_DIR", originalEnv);
+            Environment.SetEnvironmentVariable(ModelDirEnv, originalEnv);
             try
             {
                 Directory.Delete(tempDir, true);

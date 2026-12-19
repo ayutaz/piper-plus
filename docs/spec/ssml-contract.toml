@@ -208,3 +208,8 @@ strip_xml_namespace_for_tag_match = true
 # segment). WASM/JS implements the parser in `@piper-plus/g2p` (canonical
 # mirror, byte-for-byte parity enforced by scripts/check_ssml_contract.py)
 # and synthesis-side iteration in `piper-plus` npm via `synthesizeSsml`.
+# The npm synthesis side follows the Python runtime
+# (`PiperVoice._synthesize_ssml_segments`): a <break> is
+# round(sample_rate * ms / 1000) samples with Python's round (half to even),
+# and the document's audio ends with round(sentence_silence * sample_rate)
+# samples (default 0.2 s) when there is any output.

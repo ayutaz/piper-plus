@@ -258,3 +258,149 @@ def test_wasm_catalog_metadata_swaps_fail_even_when_notice_text_remains(
             wasm_path.write_text(mutated, encoding="utf-8")
             assert _run(gate, copies) == 1, (source_key, old)
             wasm_path.write_text(original, encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# description (Issue #1083 item 6): one wording, kept in the canonical entry
+# ---------------------------------------------------------------------------
+
+DESCRIPTION_MIRROR_LABELS = [
+    "C# VoiceCatalog.cs",
+    "C++ piper_plus_voices.json",
+    "C++ embedded catalog",
+    "Python download.py",
+    "Python piper_train model_manager.py",
+    "Rust model_download.rs",
+]
+
+
+def _mirror_table(copies: dict[str, dict[str, Path]], label: str) -> Path:
+    for mirrors in copies.values():
+        if label in mirrors:
+            return mirrors[label]
+    raise KeyError(label)
+
+
+def test_every_canonical_entry_has_a_description(canonical):
+    for key, entry in canonical.items():
+        assert isinstance(entry.get("description"), str), key
+        assert entry["description"].strip(), key
+
+
+@pytest.mark.parametrize("bad", ['say "hi"', "back\\slash", "   ", ""])
+def test_canonical_description_must_be_literal_safe(gate, bad):
+    assert gate.validate_canonical_description("k", {"description": bad})
+
+
+def test_canonical_description_is_required(gate):
+    assert gate.validate_canonical_description("k", {})
+
+
+def test_every_mirror_is_checked_or_exempted_for_description(gate):
+    """A mirror is either compared or carries a written reason for skipping."""
+    labels = set(gate.MIRRORS) | set(gate.NOTICE_MIRRORS)
+    checked = set(gate.DESCRIPTION_MIRRORS)
+    exempt = set(gate.DESCRIPTION_EXEMPT)
+    assert checked == set(DESCRIPTION_MIRROR_LABELS)
+    assert checked | exempt == labels
+    assert not checked & exempt
+    assert all(reason.strip() for reason in gate.DESCRIPTION_EXEMPT.values())
+
+
+@pytest.mark.parametrize("label", DESCRIPTION_MIRROR_LABELS)
+def test_changing_a_description_in_any_mirror_fails(gate, canonical, tmp_path, label):
+    copies = _copy_all(gate, tmp_path)
+    assert _run(gate, copies) == 0, "copied mirrors must pass before the mutation"
+    path = _mirror_table(copies, label)
+    original = path.read_text(encoding="utf-8")
+    for key, entry in canonical.items():
+        description = entry["description"]
+        if description not in original:
+            # The training-side registry has no zero-shot base entry.
+            assert label == "Python piper_train model_manager.py", (label, key)
+            assert key == "multilingual-zero-shot-base-zs-v1"
+            continue
+        path.write_text(
+            original.replace(description, description + " (changed)", 1),
+            encoding="utf-8",
+        )
+        assert _run(gate, copies) == 1, (label, key)
+        path.write_text(original, encoding="utf-8")
+
+
+def test_canonical_description_change_is_reported(gate, tmp_path):
+    data = json.loads(gate.CANONICAL.read_text(encoding="utf-8"))
+    data["voice_catalog"][NOTICE_KEY]["description"] = "a wording no mirror has"
+    canonical_copy = tmp_path / "vectors.json"
+    canonical_copy.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    assert gate.main(canonical_path=canonical_copy) == 1
+
+
+# ---------------------------------------------------------------------------
+# size: the manifest's published `bytes` is canonical (PR #1307 decision)
+# ---------------------------------------------------------------------------
+
+# label -> (literal in the mirror, mutated literal). Each mirror is mutated at
+# a size it carries; Rust holds only the ONNX size, piper_train has no base.
+SIZE_MUTATIONS = {
+    "C# VoiceCatalog.cs": ("40777457", "40777458"),
+    "C++ piper_plus_voices.json": ("40777457", "40777458"),
+    "C++ embedded catalog": ("40777457", "40777458"),
+    "Go voice_catalog.go": ("40_777_457", "40_777_458"),
+    "Python download.py": ("40777457", "40777458"),
+    "Python piper_train model_manager.py": ("6901", "6902"),
+    "Rust model_download.rs": ("40_777_457", "40_777_458"),
+}
+
+
+def test_every_mirror_is_checked_or_exempted_for_size(gate):
+    labels = set(gate.MIRRORS) | set(gate.NOTICE_MIRRORS)
+    checked = set(gate.SIZE_MIRRORS)
+    exempt = set(gate.SIZE_EXEMPT)
+    assert checked == set(SIZE_MUTATIONS)
+    assert checked | exempt == labels
+    assert not checked & exempt
+    assert all(reason.strip() for reason in gate.SIZE_EXEMPT.values())
+
+
+@pytest.mark.parametrize("label", sorted(SIZE_MUTATIONS))
+def test_changing_a_size_in_any_mirror_fails(gate, tmp_path, label):
+    copies = _copy_all(gate, tmp_path)
+    assert _run(gate, copies) == 0, "copied mirrors must pass before the mutation"
+    path = _mirror_table(copies, label)
+    original = path.read_text(encoding="utf-8")
+    old, new = SIZE_MUTATIONS[label]
+    assert old in original, label
+    path.write_text(original.replace(old, new, 1), encoding="utf-8")
+    assert _run(gate, copies) == 1, label
+
+
+def test_dropping_a_size_from_a_mirror_fails(gate, tmp_path):
+    """A size-carrying mirror must carry the size of every catalog file."""
+    copies = _copy_all(gate, tmp_path)
+    path = copies["MIRRORS"]["Go voice_catalog.go"]
+    original = path.read_text(encoding="utf-8")
+    mutated = original.replace(', SizeBytes: 6_901}', '}', 1)
+    assert mutated != original
+    path.write_text(mutated, encoding="utf-8")
+    assert _run(gate, copies) == 1
+
+
+def test_manifest_bytes_change_is_reported(gate, tmp_path):
+    manifest = gate.MANIFEST.read_text(encoding="utf-8")
+    assert "bytes = 6901\n" in manifest
+    manifest_copy = tmp_path / "manifest.toml"
+    manifest_copy.write_text(
+        manifest.replace("bytes = 6901\n", "bytes = 6902\n", 1), encoding="utf-8"
+    )
+    assert gate.main(manifest_path=manifest_copy) == 1
+
+
+def test_catalog_file_missing_from_manifest_is_reported(gate, tmp_path):
+    manifest = gate.MANIFEST.read_text(encoding="utf-8")
+    manifest_copy = tmp_path / "manifest.toml"
+    manifest_copy.write_text(
+        manifest.replace('filename = "css10-ja-6lang-fp16.onnx"', 'filename = "gone.onnx"'),
+        encoding="utf-8",
+    )
+    assert gate.main(manifest_path=manifest_copy) == 1

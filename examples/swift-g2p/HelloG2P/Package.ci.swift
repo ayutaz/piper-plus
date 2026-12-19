@@ -1,4 +1,4 @@
-// swift-tools-version: 5.9
+// swift-tools-version: 6.0
 //
 // CI-only Package manifest for HelloG2P — used by .github/workflows/swift-g2p-ci.yml.
 //
@@ -44,5 +44,8 @@ let package = Package(
                 .product(name: "PiperPlusG2P", package: "piper-plus"),
             ]
         ),
-    ]
+    ],
+    // Tools version 6.0 is the Swift of Xcode 16.0, the oldest Xcode CI
+    // tests (swift-g2p-ci.yml, #1107). The language mode stays Swift 5.
+    swiftLanguageModes: [.v5]
 )

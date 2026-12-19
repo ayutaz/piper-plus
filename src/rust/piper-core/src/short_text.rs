@@ -28,15 +28,22 @@ const SILENCE_PAD_MS: u32 = 300;
 /// に変換して返す。
 ///
 /// そうでなければ元のテキストをそのまま返す。
+/// 呼び出し側が自前の SSML を渡したか。SSML パーサの検出と同じ
+/// `^\s*<speak[\s>]` (大文字小文字を区別し、`\s` は U+3000 を含む Unicode の
+/// 空白) で判定する (#1092)。`<speak\t>` も SSML とみなし、`<SPEAK>` は平文。
+fn starts_with_speak_tag(text: &str) -> bool {
+    crate::ssml::SsmlParser::is_ssml(text)
+}
+
 /// 短テキストかどうか (Strategy C の発動条件)
 ///
 /// 空白を除いた文字数が [`SHORT_TEXT_CHARS`] 以下で、かつ呼び出し側が自前の
 /// SSML を渡していない場合に true。
 pub fn is_short_text(text: &str) -> bool {
-    let trimmed = text.trim();
-    if trimmed.starts_with("<speak>") || trimmed.starts_with("<speak ") {
+    if starts_with_speak_tag(text) {
         return false;
     }
+    let trimmed = text.trim();
     trimmed.chars().filter(|c| !c.is_whitespace()).count() <= SHORT_TEXT_CHARS
 }
 
@@ -65,12 +72,11 @@ pub fn pad_silence_for_short_text(audio: &[i16], sample_rate: u32) -> Vec<i16> {
 }
 
 pub fn wrap_short_text_ssml(text: &str) -> String {
-    let trimmed = text.trim();
-
     // 既に SSML の場合はそのまま返す
-    if trimmed.starts_with("<speak>") || trimmed.starts_with("<speak ") {
+    if starts_with_speak_tag(text) {
         return text.to_string();
     }
+    let trimmed = text.trim();
 
     // 空白を除いた文字数をカウント
     let char_count = trimmed.chars().filter(|c| !c.is_whitespace()).count();

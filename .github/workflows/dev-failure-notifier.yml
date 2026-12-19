@@ -31,6 +31,7 @@ on:
       - 'CSharp deleted working directory regression'
       - 'Deploy to Hugging Face Spaces'
       - 'Deploy WebAssembly Demo to GitHub Pages'
+      - 'Distribution URL Check'
       - 'Docker Build and Push'
       - 'G2P Cross-Platform Consistency'
       - 'Publish piper-plus-g2p (Go)'

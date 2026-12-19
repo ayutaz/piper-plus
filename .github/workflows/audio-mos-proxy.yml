@@ -10,6 +10,7 @@ on:
     branches: [dev]
     paths:
       - '.github/workflows/audio-mos-proxy.yml'
+      - 'scripts/fetch_nltk_data.py'
       - 'docs/benchmark-mos.md'
       - 'docs/spec/continue-on-error-allowlist.toml'
       - 'docs/spec/model-sha256-manifest.toml'
@@ -21,6 +22,7 @@ on:
     branches: [dev]
     paths:
       - '.github/workflows/audio-mos-proxy.yml'
+      - 'scripts/fetch_nltk_data.py'
       - 'docs/benchmark-mos.md'
       - 'docs/spec/continue-on-error-allowlist.toml'
       - 'docs/spec/model-sha256-manifest.toml'
@@ -105,7 +107,10 @@ jobs:
           uv venv /tmp/audio-mos-env
           uv pip install --python /tmp/audio-mos-env/bin/python \
             -e 'src/python_run[cpu]' soundfile
-          /tmp/audio-mos-env/bin/python -c "import nltk; nltk.download('averaged_perceptron_tagger_eng', quiet=True); nltk.download('cmudict', quiet=True)"
+          # Pinned nltk_data commit with sha256 checks (#1076), not
+          # whatever nltk.download serves today.
+          /tmp/audio-mos-env/bin/python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
+          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
 
       - name: Download pinned fixed-voice model
         env:

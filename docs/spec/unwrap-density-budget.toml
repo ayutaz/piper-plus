@@ -6,15 +6,18 @@
 #   piper-python) は低密度を維持し、 WASM (panic は wasm_bindgen + console.log
 #   で trap される) は relaxed。
 #
-# How to apply: scripts/check_unwrap_density.py が `find src/rust/<crate>/src
-#   -name "*.rs"` で source line を集計、 unwrap/expect/panic を grep + count、
+# How to apply: scripts/check_unwrap_density.py が src/rust/Cargo.toml の
+#   [workspace].members を対象に `find src/rust/<crate>/src -name "*.rs"` で
+#   source line を集計、 unwrap/expect/panic を grep + count、
 #   `count / total_lines * 100` を pct として算出。 各 crate の `max_pct`
-#   を超えたら fail。 budget 緩和 (新規 unwrap 追加) には justification PR で
-#   本 file を更新する必要がある。
+#   を超えたら fail。 budget の無い member、 member でない entry、 src の無い
+#   member も fail (#1060)。 `max_pct` は実測 + 0.2 pt (0.01 単位で切り上げ)
+#   に置く (例外は entry の近くに理由を書く。 今は piper-cli だけ)。 budget 緩和 (新規 unwrap 追加) には justification PR で本 file を
+#   更新する必要がある。 unwrap を減らしたら `max_pct` も下げる。
 
 [meta]
-last_audit_date = "2026-05-17"
-last_audit_pr = "PR #498 (Wave 5)"
+last_audit_date = "2026-12-19"
+last_audit_pr = "Issue #1060 (measured + 0.2)"
 forward_compat_policy = "strict"
 description = """
 Production crates の unwrap density を抑えることで、 panic-on-unexpected-input
@@ -24,26 +27,28 @@ Production crates の unwrap density を抑えることで、 panic-on-unexpecte
 """
 
 [crates.piper-core]
-current_pct = 1.71
-max_pct = 2.5
+current_pct = 1.90  # 540 / 28456
+max_pct = 2.10
 description = "Library core — error は Result で伝播するべき"
 
 [crates.piper-cli]
-current_pct = 0.13
-max_pct = 1.0
+current_pct = 0.73  # 8 / 1100
+# 実測 + 0.2 にしない例外。 行数が少なく (約 1100 行)、 0.2 pt が unwrap
+# 約 2 個に当たるため、 テストを少し足すだけで落ちる。 上限を 1.2 に固定する。
+max_pct = 1.2
 description = "CLI 経路 — argparse 失敗以外は panic を避ける"
 
 [crates.piper-python]
-current_pct = 0.12
-max_pct = 1.0
+current_pct = 0.12  # 1 / 841
+max_pct = 0.32
 description = "PyO3 binding — Python 側に Result/PyErr で伝播するべき"
 
 [crates.piper-wasm]
-current_pct = 7.54
-max_pct = 10.0
+current_pct = 7.96  # 155 / 1948
+max_pct = 8.16
 description = "WASM binding — wasm_bindgen の constraint で panic relaxed"
 
 [crates.piper-plus-g2p]
-current_pct = 1.10
-max_pct = 2.0
+current_pct = 1.26  # 226 / 17904
+max_pct = 1.47
 description = "G2P engine — token map / fixture parse の invariant check に expect 多用"

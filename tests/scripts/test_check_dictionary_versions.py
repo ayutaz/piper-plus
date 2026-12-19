@@ -181,6 +181,35 @@ def test_real_jpreprocess_target_drift_and_missing_pin_fail(fake, mod, monkeypat
         mod.check()
 
 
+def test_naist_jdic_lock_bump_without_a_new_download_record_fails(fake, mod, monkeypatch):
+    """A new jpreprocess-naist-jdic build.rs may fetch another tarball (#1083)."""
+    # `fake` replaced CHECKS; read the real entry from a fresh copy.
+    spec = importlib.util.spec_from_file_location("_real_dictionary_versions", SCRIPT_PATH)
+    assert spec and spec.loader
+    real = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(real)
+    entry = next(c for c in real.CHECKS if c[1] == "src/rust/Cargo.lock")
+    lock = fake.spec.parents[2] / "src" / "rust" / "Cargo.lock"
+    fake.spec.write_text(
+        SPEC_TOML + '\n[japanese.jpreprocess.build_download]\ncrate_version = "0.9.1"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mod, "CHECKS", [entry])
+    monkeypatch.setattr(mod, "EXPECTED_CHECK_COUNT", 1)
+
+    lock.write_text(
+        '[[package]]\nname = "jpreprocess-naist-jdic"\nversion = "0.9.1"\n', encoding="utf-8"
+    )
+    assert mod.check() == []
+
+    lock.write_text(
+        '[[package]]\nname = "jpreprocess-naist-jdic"\nversion = "0.9.2"\n', encoding="utf-8"
+    )
+    drifts = mod.check()
+    assert len(drifts) == 1
+    assert "0.9.2" in drifts[0] and "build_download" in drifts[0]
+
+
 # --------------------------------------------------------------------------
 # Comparison semantics
 # --------------------------------------------------------------------------

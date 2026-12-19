@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Regenerate the short-text contract JSON fixture used by per-runtime parity tests.
 
-Source of truth: ``docs/spec/short-text-contract.toml``
+Source of truth: ``docs/spec/short-text-contract.toml`` (constants) and
+                 ``IS_SHORT_CASES`` below (Strategy C decision cases, #1092)
 Output:          ``tests/fixtures/short_text/contract.json``
 
 Each non-Python runtime (Rust, Go, C++, C#, WASM/JS) loads this JSON in its
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -27,8 +29,102 @@ CONTRACT_PATH = REPO_ROOT / "docs/spec/short-text-contract.toml"
 FIXTURE_PATH = REPO_ROOT / "tests/fixtures/short_text/contract.json"
 
 
+# Strategy C decision cases (#1092): text -> is it "short plain text"?
+#
+# Rule shared by every runtime with Strategy C (Python runtime, Rust, Go, C#):
+#   * SSML when the text matches ``^\s*<speak[\s>]`` (case-sensitive; ``\s``
+#     is Unicode whitespace, so U+3000 counts) -> never short.
+#   * Otherwise short iff the count of non-whitespace Unicode code points is
+#     <= ``short_text_chars`` (not UTF-16 units, not graphemes, no NFC).
+# Empty and whitespace-only input is left out: the runtimes disagree on it
+# and it produces no audio either way.
+# C++ and WASM/JS do not implement Strategy C (N/A in the contract).
+IS_SHORT_CASES: list[dict] = [
+    {"name": "ascii_short", "text": "hello", "is_short": True},
+    {"name": "kana_9", "text": "あいうえおかきくけ", "is_short": True},
+    {"name": "kana_10_threshold", "text": "あいうえおかきくけこ", "is_short": True},
+    {"name": "kana_11", "text": "あいうえおかきくけこさ", "is_short": False},
+    {"name": "ascii_space_not_counted_10", "text": "hello world", "is_short": True},
+    {"name": "ascii_space_not_counted_11", "text": "hello world!", "is_short": False},
+    {"name": "surrounding_whitespace", "text": " \t hello \n ", "is_short": True},
+    {"name": "surrogate_pair_10", "text": "\U00020bb7" * 10, "is_short": True},
+    {"name": "surrogate_pair_11", "text": "\U00020bb7" * 11, "is_short": False},
+    {"name": "emoji_10", "text": "\U0001f600" * 10, "is_short": True},
+    {"name": "emoji_11", "text": "\U0001f600" * 11, "is_short": False},
+    {
+        "name": "emoji_zwj_counts_code_points_10",
+        "text": "\U0001f468\u200d\U0001f469\u200d\U0001f467" + "あいうえお",
+        "is_short": True,
+    },
+    {
+        "name": "emoji_zwj_counts_code_points_11",
+        "text": "\U0001f468\u200d\U0001f469\u200d\U0001f467" + "あいうえおか",
+        "is_short": False,
+    },
+    {"name": "combining_mark_10", "text": "か\u3099" * 5, "is_short": True},
+    {"name": "combining_mark_11", "text": "か\u3099" * 5 + "あ", "is_short": False},
+    {"name": "precomposed_10", "text": "が" * 10, "is_short": True},
+    {
+        "name": "ideographic_space_not_counted_10",
+        "text": "あいうえお\u3000かきくけこ",
+        "is_short": True,
+    },
+    {
+        "name": "ideographic_space_not_counted_11",
+        "text": "あいうえお\u3000かきくけこさ",
+        "is_short": False,
+    },
+    {
+        "name": "nbsp_not_counted",
+        "text": "あいうえお\u00a0かきくけこ",
+        "is_short": True,
+    },
+    {"name": "ssml_speak", "text": "<speak>hi", "is_short": False},
+    {"name": "ssml_speak_closed", "text": "<speak>hi</speak>", "is_short": False},
+    {"name": "ssml_speak_space_attr", "text": "<speak >hi", "is_short": False},
+    {"name": "ssml_leading_space", "text": "  <speak>hi", "is_short": False},
+    {"name": "ssml_leading_newline", "text": "\n<speak>hi", "is_short": False},
+    {
+        "name": "ssml_leading_ideographic_space",
+        "text": "\u3000<speak>hi",
+        "is_short": False,
+    },
+    {"name": "ssml_speak_tab", "text": "<speak\t>hi", "is_short": False},
+    {"name": "ssml_speak_newline", "text": "<speak\n>hi", "is_short": False},
+    {
+        "name": "ssml_speak_ideographic_space",
+        "text": "<speak\u3000>hi",
+        "is_short": False,
+    },
+    {"name": "uppercase_speak_is_plain", "text": "<SPEAK>hi", "is_short": True},
+    {"name": "mixed_case_speak_is_plain", "text": "<Speak>hi", "is_short": True},
+    {"name": "bare_speak_is_plain", "text": "<speak", "is_short": True},
+    {"name": "speaker_tag_is_plain", "text": "<speaker>", "is_short": True},
+    {"name": "speak_not_at_start_is_plain", "text": "x<speak>hi", "is_short": True},
+]
+
+
+_SSML_PREFIX = re.compile(r"^\s*<speak[\s>]")
+
+
+def reference_is_short(text: str, short_text_chars: int) -> bool:
+    """Reference Strategy C decision that every ``is_short_cases`` row must obey."""
+    if _SSML_PREFIX.match(text):
+        return False
+    return sum(1 for c in text if not c.isspace()) <= short_text_chars
+
+
 def build_fixture() -> dict:
     contract = tomllib.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+    short_text_chars = contract["ssml_injection"]["short_text_chars"]
+    names = [case["name"] for case in IS_SHORT_CASES]
+    if len(names) != len(set(names)):
+        raise SystemExit("ERROR: IS_SHORT_CASES has duplicate names")
+    for case in IS_SHORT_CASES:
+        if reference_is_short(case["text"], short_text_chars) != case["is_short"]:
+            raise SystemExit(
+                f"ERROR: IS_SHORT_CASES[{case['name']!r}] contradicts the Strategy C rule"
+            )
 
     # Project a flat, language-neutral subset of the toml.
     return {
@@ -61,6 +157,7 @@ def build_fixture() -> dict:
             "silence_pad_ms": contract["ssml_injection"]["silence_pad_ms"],
             "skip_if_ssml": contract["ssml_injection"]["skip_if_ssml"],
         },
+        "is_short_cases": [dict(case) for case in IS_SHORT_CASES],
     }
 
 

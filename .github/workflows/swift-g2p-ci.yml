@@ -16,6 +16,21 @@ name: "Swift G2P CI"
 #      ConcurrencyTests.
 #   6. Builds and runs the HelloG2P example against that manifest, in the
 #      same job (one macOS runner wait instead of two).
+#   7. On a push to dev, adds an iOS simulator slice to the xcframework and
+#      runs the same tests with `xcodebuild test` on an iOS simulator, in the
+#      same job (#1107).
+#
+# Xcode is pinned with xcode-select (#1107): the runner image's default would
+# move with image updates. The `xcode` matrix runs:
+#   - 16.4, the Xcode release-shared-lib.yml builds the release with (keep
+#     the two equal), on every event;
+#   - 16.0, the oldest Xcode on a GitHub runner, on a push to dev only.
+#     GitHub retired macos-14 (Xcode 15.x) on 2026-11-02, so Xcode 16.0 /
+#     Swift 6.0 is the oldest toolchain CI can test, and the manifests
+#     declare `swift-tools-version: 6.0` to match. When the floor moves,
+#     move the tools version with it (tests/scripts/test_swift_xcode_pin.py).
+#   - 26.3, the newest Xcode on macos-15, on a push to dev only, so a
+#     consumer on the current Xcode is covered before the release moves.
 #
 # The release manifest is overwritten in-place; this is safe because the CI
 # workspace is ephemeral and the change is never committed back. See
@@ -61,11 +76,34 @@ permissions:
 
 jobs:
   swift-test:
-    name: swift test (PiperPlusG2PTests, macOS)
+    name: swift test (PiperPlusG2PTests, macOS, Xcode ${{ matrix.xcode }})
     runs-on: macos-15
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # 16.4: the release Xcode (release-shared-lib.yml XCODE_VERSION).
+        # 16.0: the swift-tools-version floor; 26.3: the newest Xcode on
+        # macos-15. Both on a push to dev only (docs/ci/pr-vs-dev-matrix.md).
+        # See the header comment.
+        xcode: ['16.4', '16.0', '26.3']
+        exclude:
+          - xcode: ${{ github.event_name == 'pull_request' && '16.0' || '' }}
+          - xcode: ${{ github.event_name == 'pull_request' && '26.3' || '' }}
+        include:
+          # The entry that saves the cargo cache and runs the iOS simulator.
+          - xcode: '16.4'
+            release: true
     steps:
       - uses: actions/checkout@v6.1.0
+
+      - name: Select Xcode
+        env:
+          XCODE_VERSION: ${{ matrix.xcode }}
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          xcodebuild -version
 
       - name: Toolchain versions
         run: |
@@ -134,7 +172,7 @@ jobs:
           ls -la ../../build-mac/macos/libpiper_plus_g2p.a
 
       - name: Save cargo registry + target (dev only)
-        if: github.ref == 'refs/heads/dev' && steps.cargo-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/dev' && matrix.release && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5.1.0
         with:
           path: |
@@ -336,6 +374,59 @@ jobs:
           fi
           echo "=== HelloG2P run.log ==="
           cat run.log
+
+      # iOS simulator (#1107). The macOS `swift test` above does not run the
+      # wrapper on iOS. A push to dev builds the arm64 simulator slice, adds
+      # it to the same xcframework (the swapped Package.swift points at it)
+      # and runs the same tests on an iOS simulator. It stays in this job so
+      # it takes no extra macOS runner; pull requests skip it.
+      - name: Build piper-plus-g2p staticlib (iOS simulator, arm64)
+        if: github.event_name == 'push' && matrix.release
+        working-directory: src/rust
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-apple-ios-sim
+          cargo build \
+            -p piper-plus-g2p \
+            --target aarch64-apple-ios-sim \
+            --release \
+            --features all-languages,naist-jdic,bundled-dicts,ffi
+          mkdir -p ../../build-mac/ios-simulator
+          cp target/aarch64-apple-ios-sim/release/libpiper_plus_g2p.a ../../build-mac/ios-simulator/
+          lipo -info ../../build-mac/ios-simulator/libpiper_plus_g2p.a
+
+      - name: Add the iOS simulator slice to the xcframework
+        if: github.event_name == 'push' && matrix.release
+        run: |
+          set -euo pipefail
+          rm -rf build-mac/piper_plus_g2p.xcframework
+          xcodebuild -create-xcframework \
+            -library build-mac/macos/libpiper_plus_g2p.a \
+            -headers build-mac/Headers \
+            -library build-mac/ios-simulator/libpiper_plus_g2p.a \
+            -headers build-mac/Headers \
+            -output build-mac/piper_plus_g2p.xcframework
+          find build-mac/piper_plus_g2p.xcframework -maxdepth 1
+
+      - name: xcodebuild test (iOS Simulator)
+        if: github.event_name == 'push' && matrix.release
+        run: |
+          set -euo pipefail
+          xcrun simctl list devices available | grep -E "iPhone 16 " || true
+          # The scheme is the CI manifest's package name (Package.ci.swift).
+          xcodebuild test \
+            -scheme PiperPlusG2PCI \
+            -destination 'platform=iOS Simulator,name=iPhone 16,OS=latest' \
+            -derivedDataPath build-mac/DerivedData-ios 2>&1 | tee xcodebuild-ios.log
+          echo "=== summary ==="
+          grep -E "Executed [0-9]+ tests?|TEST (SUCCEEDED|FAILED)" xcodebuild-ios.log | tail -5 || true
+          # Fail unless the run built for the simulator SDK.
+          grep -q "Debug-iphonesimulator" xcodebuild-ios.log \
+            || { echo "::error::xcodebuild did not build for the iOS simulator"; exit 1; }
+          grep -q "\*\* TEST SUCCEEDED \*\*" xcodebuild-ios.log \
+            || { echo "::error::xcodebuild test on the iOS simulator did not succeed"; exit 1; }
 
       - name: Restore tracked manifests on failure (debugging)
         if: failure()
