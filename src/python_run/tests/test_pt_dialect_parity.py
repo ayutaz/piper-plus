@@ -271,3 +271,33 @@ def test_runtime_pt_eu_matches_fixture(runtime_portuguese, phenomenon, word, exp
     )
     tokens, _ = portuguese.phonemize_european_portuguese_with_prosody(word)
     assert tokens == want
+
+
+_FIXTURE_KEY = {"pt-BR": "br", "pt-PT": "eu"}
+
+
+@pytest.mark.parametrize("with_prosody", [False, True])
+@pytest.mark.parametrize(
+    ("code", "dialect"), sorted(_load_contract()["language_codes"].items())
+)
+def test_runtime_multilingual_accepts_contract_language_codes(
+    fixture, code, dialect, with_prosody
+):
+    """Every [language_codes] code reads Portuguese with its contracted dialect.
+
+    `MultilingualPhonemizer` takes the codes the contract lists, as the
+    training-side registry does: `pt` / `pt-BR` / `pt-br` are BR and
+    `pt-PT` / `pt-pt` are EU.
+    """
+    from piper_plus.phonemize.multilingual import MultilingualPhonemizer
+    from piper_plus.phonemize.token_mapper import map_sequence
+
+    mp = MultilingualPhonemizer(
+        languages=[code], default_latin_language=code, with_prosody=with_prosody
+    )
+    key = _FIXTURE_KEY[dialect]
+    for ex in _examples(fixture):
+        result = mp.phonemize(ex["word"])
+        assert list(result) == map_sequence(ex[key]), (code, ex["word"])
+        if with_prosody:
+            assert len(result.prosody) == len(result), (code, ex["word"])
