@@ -6,7 +6,11 @@ Validates benchmark result JSON files for:
   - No NaN / Inf in numeric metrics
   - No negative values for *_ms / *_samples / *_count metrics that must be
     non-negative by definition
-  - Per-metric bounds check (RTF ∈ (0, 100], latency_ms ∈ (0, 1_000_000])
+  - Per-metric bounds check (latency_ms ∈ [0, 1_000_000], ...; the legacy
+    -1 "unknown" sentinel is skipped)
+  - Per-run measurement bounds (rtf ∈ (0, 100], latency_pNN_ms / ttfb_ms ∈
+    (0, 1_000_000]) with no "-1 = unknown" sentinel: an unmeasured run is
+    ``null``, never a number (#1060)
   - Statistical outliers (3-sigma rule, warn only) within a single run array
 
 A corrupt baseline ripples through every subsequent PR by triggering false
@@ -19,7 +23,8 @@ Scope (files: regex):
 
 Exit codes:
   0  -- all benchmark JSONs pass sanity checks
-  1  -- one or more files failed (printed report)
+  1  -- one or more files failed, or no benchmark JSON was found (printed
+        report; an empty scope used to pass and check nothing, #1060)
 
 Usage:
   uv run python scripts/check_benchmark_json.py [<path> ...]
@@ -51,7 +56,6 @@ NON_NEGATIVE_KEY_RE = re.compile(
 
 # Sanity bounds for known metric names
 BOUNDS: dict[str, tuple[float, float]] = {
-    "rtf": (0.0, 100.0),
     "latency_ms": (0.0, 1_000_000.0),
     "total_ms": (0.0, 1_000_000.0),
     "g2p_ms": (0.0, 1_000_000.0),
@@ -62,6 +66,26 @@ BOUNDS: dict[str, tuple[float, float]] = {
     "ids_total_ms": (0.0, 1_000_000.0),
     "overhead_ms": (-100.0, 1_000_000.0),  # might be tiny negative due to clock jitter
 }
+
+# Per-run measurements of the RTF / latency baselines (benchmark_runtime.py).
+# These have no legacy "-1 = unknown" sentinel (an unmeasured runtime is
+# ``null``), and 0 cannot be a measured latency or RTF, so the lower bound is
+# exclusive. Without these, ``latency_p50_ms = -1`` / ``0`` / ``1e12`` and
+# ``rtf = -1`` all passed (#1060).
+RUN_BOUNDS: dict[str, tuple[float, float]] = {
+    "rtf": (0.0, 100.0),
+    "ttfb_ms": (0.0, 1_000_000.0),
+}
+LATENCY_PERCENTILE_RE = re.compile(r"^latency_p\d+_ms$")
+LATENCY_PERCENTILE_BOUNDS = (0.0, 1_000_000.0)
+
+
+def _run_bounds(key: str) -> tuple[float, float] | None:
+    if key in RUN_BOUNDS:
+        return RUN_BOUNDS[key]
+    if LATENCY_PERCENTILE_RE.match(key):
+        return LATENCY_PERCENTILE_BOUNDS
+    return None
 
 
 def walk_numeric(node, path: str = ""):
@@ -99,6 +123,16 @@ def check_file(path: Path) -> list[str]:
             if math.isinf(value):
                 failures.append(f"{relpath}: Inf at {full_path}")
                 continue
+
+        run_bounds = _run_bounds(key)
+        if run_bounds is not None:
+            low, high = run_bounds
+            if not low < value <= high:
+                failures.append(
+                    f"{relpath}: out-of-bounds {value} at {full_path} "
+                    f"(expected ({low}, {high}]; use null for an unmeasured run)"
+                )
+            continue
 
         # negative check on must-be-non-negative keys.
         # We allow the special sentinel -1 used by some legacy fields
@@ -147,8 +181,8 @@ def discover_files(targets: list[str]) -> list[Path]:
     return sorted(set(files))
 
 
-def main() -> int:
-    args = sys.argv[1:]
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
     if not args:
         files = discover_files(DEFAULT_SCOPE)
     else:
@@ -160,8 +194,12 @@ def main() -> int:
             if p.suffix == ".json":
                 files.append(p)
     if not files:
-        print("no benchmark JSON files in scope; nothing to check")
-        return 0
+        print(
+            "benchmark JSON sanity gate: no benchmark JSON file found "
+            f"(arguments: {args or DEFAULT_SCOPE}); the gate would check nothing",
+            file=sys.stderr,
+        )
+        return 1
 
     all_failures: list[str] = []
     for path in files:

@@ -18,7 +18,7 @@ Usage:
 
 Exit codes:
   0 -- 全 spec が [meta] + forward_compat_policy を持つ
-  1 -- drift 検出 (printed report)
+  1 -- drift 検出 (printed report)、 または spec TOML が 0 件
 """
 
 from __future__ import annotations
@@ -68,8 +68,10 @@ def main() -> int:
 
     tomls = [p for p in sorted(SPEC_DIR.glob("*.toml")) if not p.name.startswith("_")]
     if not tomls:
-        print("no spec TOML files; nothing to check")
-        return 0
+        # 0 件で通すと、 directory の移動や glob の不一致で gate が何も検査
+        # しないまま緑になる (#1060)。
+        print(f"error: no spec TOML files in {SPEC_DIR}", file=sys.stderr)
+        return 1
 
     all_failures: list[str] = []
     for path in tomls:

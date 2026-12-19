@@ -138,6 +138,11 @@ def _canonical_catalog() -> dict[str, dict]:
     return {k: v for k, v in catalog.items() if not k.startswith("_")}
 
 
+def _canonical_top_level_aliases() -> dict[str, dict]:
+    """The top-level ``aliases`` map: short name -> repo / files / revision."""
+    return json.loads(CANONICAL_VECTORS.read_text(encoding="utf-8"))["aliases"]
+
+
 def _canonical_names() -> list[tuple[str, str]]:
     return [
         (name, key)
@@ -165,6 +170,23 @@ class TestResolveModelCanonicalNames:
     @pytest.mark.parametrize(("name", "key"), _canonical_names())
     def test_name_is_listed_in_model_aliases(self, name, key):
         assert MODEL_ALIASES[name]["repo_id"] == _canonical_catalog()[key]["repo_id"]
+
+    @pytest.mark.parametrize("name", sorted(_canonical_top_level_aliases()))
+    @patch("piper_plus.api._model_resolver._download_from_hf")
+    def test_top_level_alias_resolves_to_its_files(self, mock_download, tmp_path, name):
+        # The top-level `aliases` map of the vectors (#1083).
+        expected = _canonical_top_level_aliases()[name]
+        mock_download.return_value = (tmp_path / "m.onnx", tmp_path / "c.json")
+
+        resolve_model(name, cache_dir=tmp_path)
+
+        args, kwargs = mock_download.call_args
+        assert args[:3] == (
+            expected["repo_id"],
+            expected["onnx_file"],
+            expected["config_file"],
+        )
+        assert kwargs.get("revision") == expected.get("revision")
 
     def test_unknown_name_lists_the_catalog_names(self, tmp_path):
         with pytest.raises(ModelNotFoundError, match="ja-tsukuyomi"):

@@ -16,7 +16,7 @@ Cross-runtime guide for integrating piper-plus into iOS projects (Dart / Flutter
 
 | Requirement | Version |
 |-------------|---------|
-| Xcode | 15+ (Xcode 16 recommended) |
+| Xcode | 16+ (the release is built with Xcode 16.4; Xcode 15 is no longer tested) |
 | iOS Deployment Target | 15.0+ |
 | Development host | Apple Silicon Mac (Intel Mac works via simulator universal slice) |
 | Bitcode | Disabled (deprecated since Xcode 14) |

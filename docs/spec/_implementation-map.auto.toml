@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 41
-unique_paths = 290
+unique_paths = 292
 
 # Forward index: spec → paths
 
@@ -429,11 +429,13 @@ paths = [
     "Package.swift",
     "android/gradle.properties",
     "src/csharp/PiperPlus.Cli/PiperPlus.Cli.csproj",
+    "src/csharp/PiperPlus.Core/Config/HttpUserAgent.cs",
     "src/csharp/PiperPlus.Core/PiperPlus.Core.csproj",
     "src/python/g2p/pyproject.toml",
     "src/python/piper_train/VERSION",
     "src/python/pyproject.toml",
     "src/rust/Cargo.toml",
+    "src/rust/piper-python/pyproject.toml",
     "src/wasm/g2p/package.json",
     "src/wasm/openjtalk-web/package.json",
 ]
@@ -894,6 +896,11 @@ specs = [
 [path."src/csharp/PiperPlus.Core/"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core/Config/HttpUserAgent.cs"]
+specs = [
+    "release-versions.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core/Config/PiperConfig.cs"]
@@ -1764,6 +1771,11 @@ specs = [
 [path."src/rust/piper-plus-g2p/tests/input_sanitize.rs"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/rust/piper-python/pyproject.toml"]
+specs = [
+    "release-versions.toml",
 ]
 
 [path."src/rust/piper-wasm/"]
