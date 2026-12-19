@@ -84,6 +84,41 @@ const DEFAULT_SAMPLE_RATE = 22050;
 // `PiperVoice.synthesize_stream_raw` appends to every chunk.
 const DEFAULT_SENTENCE_SILENCE = 0.2;
 
+/**
+ * Python's `round()` of a float to an integer: the nearest integer, and the
+ * even one when `x` is exactly halfway (220.5 -> 220, 661.5 -> 662). The SSML
+ * silences of `PiperVoice._synthesize_ssml_segments` use it.
+ * @param {number} x
+ * @returns {number}
+ */
+function roundHalfEven(x) {
+  const floor = Math.floor(x);
+  const diff = x - floor;
+  if (diff > 0.5) {
+    return floor + 1;
+  }
+  if (diff < 0.5) {
+    return floor;
+  }
+  return floor % 2 === 0 ? floor : floor + 1;
+}
+
+/**
+ * `options.sentenceSilence` in seconds, DEFAULT_SENTENCE_SILENCE when absent.
+ * @throws {RangeError} when it is not a finite number >= 0
+ */
+function resolveSentenceSilence(options) {
+  const sentenceSilence = options.sentenceSilence ?? DEFAULT_SENTENCE_SILENCE;
+  if (
+    typeof sentenceSilence !== "number" ||
+    !Number.isFinite(sentenceSilence) ||
+    sentenceSilence < 0
+  ) {
+    throw new RangeError("options.sentenceSilence must be a finite number of seconds >= 0");
+  }
+  return sentenceSilence;
+}
+
 // ORT session contract constants (keep in sync with other runtimes —
 // docs/spec/ort-session-contract.toml). These are exposed as exports so
 // the cross-runtime parity test (test/js/test-ort-session-contract.js) can
@@ -269,9 +304,8 @@ export class PiperPlus {
    * `synthesizeStreaming()`, each segment of `synthesizeSsml()` and
    * `synthesizeWithVoiceCloning()` share it.
    *
-   * @returns {Promise<{ audio: Float32Array, durations: Float32Array|null, paddedPhonemeIds: number[] }>}
-   *   `durations` are those of `paddedPhonemeIds` (the ids after Strategy A),
-   *   as `_infer` returns them.
+   * @returns {Promise<{ audio: Float32Array, durations: Float32Array|null }>}
+   *   `durations` are those of the padded ids, as `_infer` returns them.
    * @private
    */
   async _synthesizeIds(
@@ -318,7 +352,7 @@ export class PiperPlus {
       // drop to long-text outputs.
       audio = trimEosRegion(audio, durations, hop);
     }
-    return { audio, durations, paddedPhonemeIds: padResult.phonemeIds };
+    return { audio, durations };
   }
 
   /**
@@ -342,6 +376,8 @@ export class PiperPlus {
    * @param {number} [options.noiseW]
    * @param {Float32Array} [options.speakerEmbedding] - Same as synthesize();
    *   every text segment is read with it.
+   * @param {number} [options.sentenceSilence=0.2] - Seconds of silence at the
+   *   end of the output, as the Python runtime's `sentence_silence`.
    * @returns {Promise<AudioResult>} Audio with sample rate from config.
    *   The returned `AudioResult` has no `timing` (multi-segment timing
    *   would require time-shifting which is out of scope here).
@@ -356,7 +392,25 @@ export class PiperPlus {
     if (typeof ssmlText !== "string" || ssmlText.length === 0) {
       throw new Error("ssmlText is required");
     }
+    resolveSentenceSilence(options);
 
+    const { audio } = await this._renderSsml(ssmlText, options);
+    const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
+    return new AudioResult(audio, sampleRate, null);
+  }
+
+  /**
+   * The audio of an SSML document, as `PiperVoice._synthesize_ssml_segments`
+   * renders it: each text segment through `_synthesizeIds`, each `<break>`
+   * as round(sample_rate * ms / 1000) samples of silence, and
+   * round(sentenceSilence * sample_rate) samples at the end when there is
+   * any output (Python's round, half to even).
+   *
+   * @returns {Promise<{ audio: Float32Array, segmentCount: number }>}
+   * @private
+   */
+  async _renderSsml(ssmlText, options) {
+    const sentenceSilence = resolveSentenceSilence(options);
     const segments = parseSsml(ssmlText);
     const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
     const base = this._resolveScales(options);
@@ -393,15 +447,22 @@ export class PiperPlus {
 
       // 2. Append silence after the segment if requested.
       if (seg.breakMs && seg.breakMs > 0) {
-        const nSilence = Math.max(0, Math.floor((seg.breakMs / 1000) * sampleRate));
+        // Python: round(sample_rate * silence_ms / 1000), in that order.
+        const nSilence = Math.max(0, roundHalfEven((sampleRate * seg.breakMs) / 1000));
         if (nSilence > 0) {
           chunks.push(new Float32Array(nSilence));
         }
       }
     }
 
+    // The sentence silence ends any output, as in Python
+    // (`if sentence_silence and output_parts`).
+    if (sentenceSilence > 0 && chunks.length > 0) {
+      chunks.push(new Float32Array(roundHalfEven(sentenceSilence * sampleRate)));
+    }
+
     // Concatenate all chunks. An entirely empty SSML document (e.g.
-    // `<speak></speak>`) yields a zero-length AudioResult, which is the
+    // `<speak></speak>`) yields zero-length audio, which is the
     // documented behaviour across the Python/Rust/Go/C# runtimes.
     let total = 0;
     for (const c of chunks) {
@@ -413,7 +474,7 @@ export class PiperPlus {
       out.set(c, offset);
       offset += c.length;
     }
-    return new AudioResult(out, sampleRate, null);
+    return { audio: out, segmentCount: segments.length };
   }
 
   /**
@@ -456,16 +517,17 @@ export class PiperPlus {
 
     // 2. Short-text handling, ONNX inference with the speaker embedding and
     //    the post-trims of synthesize()
-    const { audio, durations, paddedPhonemeIds } = await this._synthesizeIds(
-      phonemeIds,
-      prosodyFeatures,
-      { ...this._resolveScales(options), language, speakerEmbedding }
-    );
+    const { audio, durations } = await this._synthesizeIds(phonemeIds, prosodyFeatures, {
+      ...this._resolveScales(options),
+      language,
+      speakerEmbedding,
+    });
 
-    // 3. Wrap result — include phoneme timing when the model supports it
-    //    (from the ids that were fed, as before)
+    // 3. Wrap result — include phoneme timing when the model supports it.
+    //    From the ids before padding, as synthesize() and
+    //    PiperVoice.synthesize_with_timing (`original_ids`) build it.
     const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
-    const timing = this._createTiming(durations, paddedPhonemeIds);
+    const timing = this._createTiming(durations, phonemeIds);
     return new AudioResult(audio, sampleRate, timing);
   }
 
@@ -574,18 +636,23 @@ export class PiperPlus {
     ) {
       throw new TypeError("options.speakerEmbedding must be a Float32Array");
     }
-    const sentenceSilence = options.sentenceSilence ?? DEFAULT_SENTENCE_SILENCE;
-    if (
-      typeof sentenceSilence !== "number" ||
-      !Number.isFinite(sentenceSilence) ||
-      sentenceSilence < 0
-    ) {
-      throw new RangeError("options.sentenceSilence must be a finite number of seconds >= 0");
+    const sentenceSilence = resolveSentenceSilence(options);
+    const onChunk = options.onChunk || (() => {});
+
+    // An SSML text is one chunk, as PiperVoice.synthesize_stream_raw yields
+    // it: the segments of synthesizeSsml() and its trailing sentence silence
+    // (none when the document has no segment). `options.ssml = false` reads
+    // the text as plain text, as in synthesize().
+    if (options.ssml !== false && isSsml(text)) {
+      const { audio, segmentCount } = await this._renderSsml(text, options);
+      if (segmentCount > 0) {
+        onChunk(audio);
+      }
+      return;
     }
 
     const language = options.language || this._detectLanguage(text);
     const scales = this._resolveScales(options);
-    const onChunk = options.onChunk || (() => {});
     // Python: int(sentence_silence * sample_rate) samples after every chunk.
     const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
     const silenceSamples = Math.trunc(sentenceSilence * sampleRate);

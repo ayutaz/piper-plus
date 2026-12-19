@@ -337,7 +337,7 @@ Returns `Promise<AudioResult>`.
 
 ### `tts.synthesizeStreaming(text, options?)`
 
-Streaming synthesis that splits text into sentences and delivers audio chunks via a callback. Each sentence is read as `synthesize()` reads it: with the A1/A2/A3 prosody the G2P gives it and the short-text handling (padding and scale adjustment for very short sentences).
+Streaming synthesis that splits text into sentences and delivers audio chunks via a callback (an SSML text is one chunk, as `synthesizeSsml()` reads it). Each sentence is read as `synthesize()` reads it: with the A1/A2/A3 prosody the G2P gives it and the short-text handling (padding and scale adjustment for very short sentences).
 
 | Option             | Type           | Default     | Description                                                                             |
 | ------------------ | -------------- | ----------- | --------------------------------------------------------------------------------------- |
@@ -536,6 +536,9 @@ const dropped = await piper.findDroppedSymbols(text, { language: 'fr' })
 `synthesizeSsml`, `synthesizeFromReferenceAudio`, and the `speakerEmbedding`
 option on `synthesize()` are available from `piper-plus 0.6.0` onwards (PR #478,
 PR #479). The W3C SSML subset matches the Python / Rust / C# / Go runtimes.
+As in the Python runtime, an SSML document's audio ends with `sentenceSilence`
+seconds of silence (default 0.2; pass `0` to leave it out), and
+`synthesizeStreaming` reads an SSML text as one chunk.
 
 ## Browser Compatibility
 
