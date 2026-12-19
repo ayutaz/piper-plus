@@ -170,6 +170,18 @@ internal static class InlinePhonemeAssembler
     }
 
     /// <summary>
+    /// Whether a <c>--raw-phonemes</c> line is empty or only white space.
+    /// Such a line is no utterance: the CLI skips it and writes nothing, as
+    /// the C++ and Python CLIs skip a blank input line (<c>rules.raw</c> and
+    /// <c>raw_blank_lines</c> of <c>tests/fixtures/phoneme_input/inline_cases.json</c>).
+    /// A line with characters but no known token is not blank: it is the
+    /// frame alone (<see cref="EncodeRawLine"/>).
+    /// </summary>
+    /// <param name="line">One stdin line.</param>
+    /// <returns><see langword="true"/> when the line is skipped.</returns>
+    internal static bool IsBlankRawLine(string? line) => string.IsNullOrWhiteSpace(line);
+
+    /// <summary>
     /// Encode one <c>--raw-phonemes</c> line as one utterance in the model's
     /// layout, the IDs an input that is only <c>[[ line ]]</c> gets
     /// (<c>rules.raw</c> of <c>tests/fixtures/phoneme_input/inline_cases.json</c>,

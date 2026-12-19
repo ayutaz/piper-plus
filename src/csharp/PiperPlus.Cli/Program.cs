@@ -785,7 +785,9 @@ internal static partial class Program
                     string? line;
                     while ((line = stdinReader.ReadLine()) is not null)
                     {
-                        if (string.IsNullOrWhiteSpace(line))
+                        // A blank line is no utterance in either mode
+                        // (InlinePhonemeAssembler.IsBlankRawLine).
+                        if (InlinePhonemeAssembler.IsBlankRawLine(line))
                         {
                             continue;
                         }
@@ -848,7 +850,11 @@ internal static partial class Program
                         }
                         catch (JsonException ex)
                         {
+                            // Exit 1, as the JSONL inference path does: --test-mode
+                            // rejects what synthesis would reject.
                             LogError($"Invalid JSON on line {lineNum}: {ex.Message}");
+                            Environment.ExitCode = 1;
+                            return Environment.ExitCode;
                         }
                     }
 
@@ -1172,7 +1178,8 @@ internal static partial class Program
 
                         while ((line = stdinReader.ReadLine()) is not null)
                         {
-                            if (string.IsNullOrWhiteSpace(line))
+                            // A blank line is no utterance: no audio, no file.
+                            if (InlinePhonemeAssembler.IsBlankRawLine(line))
                             {
                                 continue;
                             }

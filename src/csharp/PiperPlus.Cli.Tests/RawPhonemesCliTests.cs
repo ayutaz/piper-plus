@@ -41,6 +41,24 @@ public sealed class RawPhonemesCliTests
     }
 
     /// <summary>
+    /// Blank lines are no utterance: only the line with a phoneme is
+    /// numbered and printed (<c>rules.raw</c>, <c>raw_blank_lines</c>).
+    /// </summary>
+    [Fact]
+    public void Cli_TestMode_SkipsBlankLines()
+    {
+        string model = CliRunner.RepoPath(Model);
+
+        (int exit, string stderr) = CliRunner.Run(
+            [string.Empty, "   ", "a", "\t"],
+            "--test-mode", "--raw-phonemes", "--config", model + ".json");
+
+        Assert.True(exit == 0, $"CLI exited {exit}: {stderr}");
+        Assert.Contains("raw-phonemes line 1: phoneme_ids(5): [1, 0, 10, 0, 2]", stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain("raw-phonemes line 2", stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// <c>--test-mode</c> prints the IDs inference gets: the line's own
     /// <c>^</c> / <c>$</c> are not doubled by the multilingual frame.
     /// </summary>
@@ -56,5 +74,19 @@ public sealed class RawPhonemesCliTests
 
         Assert.True(exit == 0, $"CLI exited {exit}: {stderr}");
         Assert.Contains(expected, stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// <c>--test-mode</c> with JSONL: a line that is not JSON exits 1, as the
+    /// JSONL inference path does. It used to log the error and exit 0.
+    /// </summary>
+    [Fact]
+    public void Cli_TestMode_InvalidJson_ExitsOne()
+    {
+        (int exit, string stderr) = CliRunner.Run(
+            ["{\"phoneme_ids\": [1, 2]}", "not json"], "--test-mode");
+
+        Assert.True(exit == 1, $"CLI exited {exit}: {stderr}");
+        Assert.Contains("Invalid JSON on line 2", stderr, StringComparison.Ordinal);
     }
 }

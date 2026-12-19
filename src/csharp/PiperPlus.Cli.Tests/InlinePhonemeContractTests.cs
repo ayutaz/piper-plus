@@ -134,6 +134,27 @@ public sealed class InlinePhonemeContractTests
         Assert.Equal(expected, ids);
     }
 
+    public static TheoryData<string> RawBlankLineNames() => Names("raw_blank_lines");
+
+    public static TheoryData<string> RawNonBlankLineNames() => Names("raw_non_blank_lines");
+
+    /// <summary>
+    /// An empty or white-space-only <c>--raw-phonemes</c> line is no
+    /// utterance: the CLI skips it (<c>rules.raw</c>).
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(RawBlankLineNames))]
+    public void RawBlankLine_IsSkipped(string name) =>
+        Assert.True(InlinePhonemeAssembler.IsBlankRawLine(
+            Case("raw_blank_lines", name).GetProperty("line").GetString()));
+
+    /// <summary>A line with a character that is not white space is an utterance.</summary>
+    [Theory]
+    [MemberData(nameof(RawNonBlankLineNames))]
+    public void RawNonBlankLine_IsAnUtterance(string name) =>
+        Assert.False(InlinePhonemeAssembler.IsBlankRawLine(
+            Case("raw_non_blank_lines", name).GetProperty("line").GetString()));
+
     private static Dictionary<string, int[]> LayoutMap(string layout) => Map(
         Root.GetProperty("layouts").GetProperty(layout).GetProperty("map").GetString()!);
 
