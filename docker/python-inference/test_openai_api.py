@@ -748,9 +748,9 @@ class TestSpeakerEmbeddingFeed:
         # mask=0 routes the model to emb_g(sid), not the zero vector.
         assert mask[0, 0] == 0
 
-    def test_dynamic_dim_falls_back_to_256(self, engine_factory):
-        """If emb_dim is a string (dynamic axis), fall back to the
-        ECAPA-TDNN canonical 256-d default."""
+    def test_dynamic_dim_falls_back_to_192(self, engine_factory):
+        """If emb_dim is a string (dynamic axis), fall back to PiperVoice's
+        CAM++ 192-d default (issue #1078)."""
         engine, session = engine_factory(
             [
                 ("input", ["batch", "seq"]),
@@ -766,7 +766,7 @@ class TestSpeakerEmbeddingFeed:
         # it from crashing. Force the scenario by clearing the cached dim.
         engine.speaker_emb_dim = None
         engine.synthesize("a")
-        assert session.last_feed["speaker_embedding"].shape == (1, 256)
+        assert session.last_feed["speaker_embedding"].shape == (1, 192)
 
     def test_malformed_export_only_speaker_embedding_raises(self, engine_factory):
         """PR #320 contract: speaker_embedding and speaker_embedding_mask
