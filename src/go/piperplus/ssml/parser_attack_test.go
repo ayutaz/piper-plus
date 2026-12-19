@@ -1,8 +1,10 @@
 // Adversarial tests for the ssml package — XXE / billion-laughs / DTD / PI.
 //
 // These tests pin the *current* defensive behavior of Parse against
-// well-known XML attack vectors. The cases mirror analogous fixtures in
-// the Python / Rust / C# runtimes so cross-runtime drift can be detected.
+// well-known XML attack vectors. The payloads are written inline here and
+// resemble the attack tests of the Python / Rust / C# runtimes, but no
+// shared fixture is read. The cross-runtime SSML fixture
+// (tests/fixtures/ssml/contract.json) is read by contract_fixture_test.go.
 //
 // Contract for each case:
 //  1. The parser MUST NOT crash, panic, segfault, OOM, or hang.
