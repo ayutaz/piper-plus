@@ -201,19 +201,13 @@ public static class SessionFactory
         }
         else
         {
-            // 不完全なキャッシュがあれば削除
-            if (File.Exists(optimizedPath) && !File.Exists(sentinelPath))
-            {
-                logger.LogWarning(
-                    "Removing incomplete cache {Path} (missing sentinel)", optimizedPath);
-                try
-                {
-                    File.Delete(optimizedPath);
-                }
-                catch
-                { /* best effort */
-                }
-            }
+            // A .opt.onnx without its sentinel is NOT deleted here. The
+            // publish below renames over it, and readers only use the cache
+            // when both files exist, so leaving it is harmless. Deleting it
+            // is not: it may be a cache another writer has just renamed into
+            // place and is about to mark with .ok -- removing it then leaves
+            // a lone .ok behind.
+            // Contract: docs/spec/ort-session-contract.toml [cache.concurrency].
 
             // Point ORT at a per-writer TEMP path, never at optimizedPath
             // itself. Two sessions created concurrently for the same model
@@ -300,11 +294,13 @@ public static class SessionFactory
         {
             try
             {
-                if (File.Exists(sentinelPath))
+                if (File.Exists(optimizedPath) && File.Exists(sentinelPath))
                 {
                     // Another writer already published a complete cache, and a
                     // reader may have it open: replacing it now is what
                     // denies that reader on Windows (system error 13).
+                    // A sentinel alone is not a published cache (it is what
+                    // a lost race leaves behind), so publish over it.
                     throw new IOException("a complete cache is already published");
                 }
 

@@ -189,6 +189,89 @@ public sealed class CacheStorageTests
         }
     }
 
+    // A writer that deleted a .opt.onnx without a sentinel could remove a
+    // cache another writer had just renamed into place; that writer then
+    // wrote the sentinel and left a .ok with no cache. A sentinel alone must
+    // not count as "already published", or the cache is never rebuilt.
+    [Fact]
+    public void Create_OnlySentinelLeftBehind_PublishesCacheAndSentinel()
+    {
+        string directory = NewModelDirectory();
+        try
+        {
+            string model = Path.Join(directory, "model.onnx");
+            string cache = Path.Join(directory, "model.cpu.opt.onnx");
+            File.WriteAllText(cache + ".ok", "ok");
+            using (InferenceSession session = SessionFactory.Create(model))
+            {
+                AssertRunsInference(session);
+            }
+
+            Assert.True(File.Exists(cache), "the cache must be published next to the lone sentinel");
+            Assert.True(File.Exists(cache + ".ok"));
+            Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+            using InferenceSession cached = SessionFactory.Create(model);
+            AssertRunsInference(cached);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    // A .opt.onnx without a sentinel may be a cache another writer has just
+    // renamed into place and is about to mark with .ok. It must survive even
+    // a Create() that fails.
+    [Fact]
+    public void Create_CacheWithoutSentinel_IsNotDeletedWhenTheLoadFails()
+    {
+        string directory = NewModelDirectory();
+        try
+        {
+            string model = Path.Join(directory, "model.onnx");
+            string cache = Path.Join(directory, "model.cpu.opt.onnx");
+            byte[] staged = [0x10, 0x20, 0x30, 0x40];
+            File.WriteAllText(model, "invalid ONNX model");
+            File.WriteAllBytes(cache, staged);
+            Assert.Throws<OnnxRuntimeException>(() => SessionFactory.Create(model));
+            Assert.True(File.Exists(cache), "a cache without a sentinel must not be deleted");
+            Assert.Equal(staged, File.ReadAllBytes(cache));
+            Assert.False(File.Exists(cache + ".ok"));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    // Instead of deleting a .opt.onnx without a sentinel, the publish
+    // renames over it and then writes the sentinel.
+    [Fact]
+    public void Create_CacheWithoutSentinel_IsReplacedByThePublish()
+    {
+        string directory = NewModelDirectory();
+        try
+        {
+            string model = Path.Join(directory, "model.onnx");
+            string cache = Path.Join(directory, "model.cpu.opt.onnx");
+            byte[] staged = [0x10, 0x20, 0x30, 0x40];
+            File.WriteAllBytes(cache, staged);
+            using (InferenceSession session = SessionFactory.Create(model))
+            {
+                AssertRunsInference(session);
+            }
+
+            Assert.True(File.Exists(cache));
+            Assert.NotEqual(staged, File.ReadAllBytes(cache));
+            Assert.True(File.Exists(cache + ".ok"));
+            Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     private static string NewModelDirectory()
     {
         string directory = Path.Join(Path.GetTempPath(), "piper-cache-storage-" + Guid.NewGuid().ToString("N"));
