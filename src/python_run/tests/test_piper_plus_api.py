@@ -547,3 +547,73 @@ class TestPiperPlusConfigProperty:
         cfg2 = tts.config
 
         assert "injected_key" not in cfg2
+
+
+# ===================================================================
+# Strategy C (issue #1078): the same silence as PiperVoice
+# ===================================================================
+
+
+@pytest.mark.unit
+class TestPiperPlusShortTextSilence:
+    """Very short plain text gets SILENCE_PAD_MS of silence on both sides."""
+
+    _PAD = 22050 * 300 // 1000  # SILENCE_PAD_MS at 22050 Hz
+
+    @staticmethod
+    def _tts(tmp_path):
+        session = _make_mock_session()
+        session.run.return_value = [np.full((1, 1, 500), 0.5, dtype=np.float32)]
+        tts = _build_tts(tmp_path, session=session)
+        tts._phonemize = MagicMock(return_value=([1, 8, 2], [None, None, None], None))
+        return tts
+
+    def test_short_text_is_wrapped_in_silence(self, tmp_path):
+        tts = self._tts(tmp_path)
+
+        audio = tts.synthesize("はい。").audio
+
+        assert len(audio) == 500 + 2 * self._PAD
+        assert not audio[: self._PAD].any()
+        assert not audio[-self._PAD :].any()
+        assert audio[self._PAD : self._PAD + 500].all()
+
+    def test_long_text_is_not_wrapped(self, tmp_path):
+        tts = self._tts(tmp_path)
+
+        audio = tts.synthesize("This sentence is long enough.").audio
+
+        assert len(audio) == 500
+
+    def test_ssml_is_not_wrapped(self, tmp_path):
+        tts = self._tts(tmp_path)
+
+        audio = tts.synthesize("<speak>Hi</speak>").audio
+
+        assert len(audio) == 500
+
+    def test_pad_follows_the_model_sample_rate(self, tmp_path):
+        session = _make_mock_session()
+        session.run.return_value = [np.full((1, 1, 500), 0.5, dtype=np.float32)]
+        tts = _build_tts(
+            tmp_path, config=_make_config(sample_rate=16000), session=session
+        )
+        tts._phonemize = MagicMock(return_value=([1, 8, 2], [None, None, None], None))
+
+        audio = tts.synthesize("はい").audio
+
+        assert len(audio) == 500 + 2 * (16000 * 300 // 1000)
+
+    def test_stream_wraps_every_chunk_of_short_text(self, tmp_path):
+        tts = self._tts(tmp_path)
+
+        chunks = [r.audio for r in tts.synthesize_stream("Hi. Yo.")]
+
+        assert [len(c) for c in chunks] == [500 + 2 * self._PAD] * 2
+
+    def test_stream_does_not_wrap_long_text(self, tmp_path):
+        tts = self._tts(tmp_path)
+
+        chunks = [r.audio for r in tts.synthesize_stream("Hello there. How are you?")]
+
+        assert [len(c) for c in chunks] == [500, 500]

@@ -24,6 +24,7 @@ from piper_plus.download import get_model_notice
 from piper_plus.phonemize.ssml import SSMLParser
 from piper_plus.text_sanitize import strip_control_chars
 from piper_plus.text_splitter import split_sentences
+from piper_plus.voice import SILENCE_PAD_MS, is_short_text
 
 
 logger = logging.getLogger(__name__)
@@ -201,6 +202,8 @@ class PiperPlus:
         audio_int16 = self._synthesize_raw(
             text, speaker_id=speaker_id, language=language
         )
+        if is_short_text(text):
+            audio_int16 = self._pad_short_text_silence(audio_int16)
         return AudioResult(audio=audio_int16, sample_rate=self._sample_rate)
 
     def synthesize_stream(
@@ -234,10 +237,15 @@ class PiperPlus:
         if not sentences:
             return
 
+        # Strategy C is decided on the whole text and wraps every chunk, as
+        # PiperVoice.synthesize_stream_raw does.
+        short = is_short_text(text)
         for sentence in sentences:
             audio_int16 = self._synthesize_raw(
                 sentence, speaker_id=speaker_id, language=language
             )
+            if short:
+                audio_int16 = self._pad_short_text_silence(audio_int16)
             yield AudioResult(audio=audio_int16, sample_rate=self._sample_rate)
 
     def tts_to_file(
@@ -279,6 +287,18 @@ class PiperPlus:
     # ------------------------------------------------------------------
     # Internal
     # ------------------------------------------------------------------
+
+    def _pad_short_text_silence(self, audio: np.ndarray) -> np.ndarray:
+        """Strategy C: SILENCE_PAD_MS of silence before and after *audio*.
+
+        ``docs/spec/short-text-contract.toml`` ``[ssml_injection]``, the same
+        audio-level padding as ``PiperVoice`` (issue #1078). Empty audio
+        stays empty.
+        """
+        if len(audio) == 0:
+            return audio
+        pad = np.zeros(self._sample_rate * SILENCE_PAD_MS // 1000, dtype=audio.dtype)
+        return np.concatenate([pad, audio, pad])
 
     def _synthesize_raw(
         self,
