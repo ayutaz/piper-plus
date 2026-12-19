@@ -71,8 +71,9 @@ Key options:
 | `--raw-phonemes` | Interpret input as phonemes | off |
 | `--output-timing FILE` | Phoneme timing output (JSON/TSV/SRT; requires a model with durations) | - |
 | `--timing-format FORMAT` | Timing output format (`json`, `tsv`, or `srt`) | json |
-| `--custom-dict FILE` | Custom dictionary (comma-separated for multiple; formats and matching rules: [Custom Dictionary](../../features/custom-dictionary.md)) | - |
+| `--custom-dict FILE` | Custom dictionary (C++ / C#: comma-separated for multiple; Rust / Go / Python: repeat the flag; formats and matching rules: [Custom Dictionary](../../features/custom-dictionary.md)) | - |
 | `--json-input` | JSON input mode | off |
+| `--no-warmup` | Skip the ORT warmup inference at startup (same as `PIPER_PLUS_DISABLE_WARMUP=1`) | off |
 | `--list-models [LANG]` | List available models | - |
 | `--download-model NAME` | Download a model | - |
 | `--model-dir DIR` | Model download directory | - |
@@ -86,9 +87,11 @@ Run `piper-plus --help` for all options.
 The Rust, Go, C# and Python CLIs use the same names for most of these flags. The
 exceptions are listed, with reasons, as `[[skips]]` in
 [`docs/spec/cli-flag-contract.toml`](../../spec/cli-flag-contract.toml). For example,
-Rust takes `--timing FORMAT` (printed to stderr) instead of `--output-timing` /
-`--timing-format` and reads JSONL from stdin without `--json-input`, and the Python
-runtime uses `--data-dir` / `--download-dir` instead of `--model-dir`.
+the Python runtime uses `--data-dir` / `--download-dir` instead of `--model-dir`.
+Rust's `--json-input` is accepted and changes nothing (Rust reads stdin as JSONL
+whenever neither `--text` nor `--batch` is given), and its older `--timing FORMAT`
+(timing on stderr) remains as a deprecated alias of `--output-timing` /
+`--timing-format`.
 
 ## JSON Input
 

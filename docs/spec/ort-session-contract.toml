@@ -127,12 +127,14 @@ macos_arm64_explicit_intra_threads_max = 8
 # Which implementations support each control mechanism
 # ✓ = supported via env var, CLI = supported via CLI flag, - = not implemented
 #                        Rust    C#     C++         Python
-# warmup disable         CLI     CLI    CLI + ✓     ✓ (env)
+# warmup disable         CLI     CLI    CLI + ✓     CLI + ✓
 #
 # C++ (issue #1073): the CLI runs warmupModel() after loading a model unless
 # --no-warmup; piper_plus_create() (C API) always calls it. warmupModel()
 # itself returns at once when PIPER_PLUS_DISABLE_WARMUP is truthy, which is
 # the only switch for C API callers (PiperPlusConfig is ABI).
+# Python: the runtime CLI's --no-warmup sets PIPER_PLUS_DISABLE_WARMUP before
+# loading the model; library callers use the env var.
 # cache disable          -       -      -      ✓ (env)
 # intra threads          -       -      CLI    ✓ (env)
 
