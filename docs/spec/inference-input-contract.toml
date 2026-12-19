@@ -164,10 +164,13 @@ shape = "(batch,)"
 # [noise_scale, length_scale, noise_w]. The packing order is fixed at
 # export time and MUST be preserved by every runtime.
 #
-# Lower bound > 0.0 because zero collapses the stochastic Duration
-# Predictor and the variance posterior to delta functions, producing
-# silent or unintelligible output. The graph does not crash on 0.0;
-# the audio quality just disappears.
+# length_scale has an exclusive lower bound of 0.0: it multiplies every
+# predicted duration, so 0.0 collapses the utterance to no frames
+# (silence). noise_scale and noise_w include 0.0: they scale the noise
+# drawn for the prior and for the stochastic Duration Predictor, and 0.0
+# takes the mean instead, which is deterministic inference (the
+# cross-runtime audio parity corpus, tests/fixtures/audio-corpus/parity,
+# runs every runtime with noise_scale = noise_w = 0).
 #
 # Upper bound = 5.0 was chosen as a round generous cap. Production
 # values rarely exceed 1.5; the graph remains stable up to ~3.0,
@@ -192,12 +195,43 @@ default_noise_scale = 0.4
 default_length_scale = 1.0
 default_noise_w = 0.5
 
-# Acceptance ranges. Each runtime SHOULD validate at the API boundary
-# and reject out-of-range inputs with the prefixed error code.
-# Range is half-open: 0.0 is excluded; 5.0 is the inclusive ceiling.
-noise_scale_range  = { min_exclusive = 0.0, max_inclusive = 5.0 }
+# Acceptance ranges (Issue #1084). Each runtime validates at the API
+# boundary and rejects out-of-range inputs with the prefixed error code:
+# noise_scale and noise_w in [0, 5], length_scale in (0, 5]. NaN and
+# infinities are out of range.
+#
+# Where: the values the caller passes (after filling unset ones from the
+# model config), once per call, at every public synthesis entry point and
+# CLI flag. Values a runtime derives itself are not checked again: SSML
+# <prosody rate> multiplies length_scale (so 5.0 at x-slow runs at 7.5),
+# and short-text Strategy B lowers the noise scales.
+#
+# Message: "piper-plus: scales: <code> (<name>=<value>, expected <range>)".
+#
+# Exception: the C API keeps its zero-init rule
+# (PiperPlusSynthOptions.length_scale == 0 means "use 1.0"), so a
+# memset-zero options struct still synthesizes. Every other out-of-range
+# value is rejected there too.
+noise_scale_range  = { min_inclusive = 0.0, max_inclusive = 5.0 }
 length_scale_range = { min_exclusive = 0.0, max_inclusive = 5.0 }
-noise_w_range      = { min_exclusive = 0.0, max_inclusive = 5.0 }
+noise_w_range      = { min_inclusive = 0.0, max_inclusive = 5.0 }
+c_api_zero_init_length_scale = 1.0
+
+# Shared fixture: boundary cases (-0.1, 0, 2.5, 5, 5.01 for each scale).
+# tests/scripts/test_scale_range_contract.py checks the cases against the
+# ranges above and that every consumer names the fixture path.
+range_cases = "tests/fixtures/phoneme_input/scale_range_cases.json"
+range_consumers = [
+    "src/python_run/tests/test_scale_range.py",
+    "src/rust/piper-core/tests/test_scale_range.rs",
+    "src/rust/piper-cli/tests/test_cli_smoke.rs",
+    "src/go/piperplus/scale_range_test.go",
+    "src/go/cmd/piper-plus/scale_range_test.go",
+    "src/csharp/PiperPlus.Core.Tests/ScaleRangeContractTests.cs",
+    "src/csharp/PiperPlus.Core.Tests/CliScaleRangeTests.cs",
+    "src/cpp/tests/test_c_api_scale_range.cpp",
+    "src/wasm/openjtalk-web/test/js/test-scale-range.js",
+]
 
 [scales.error_codes]
 prefix = "piper-plus: scales: "
@@ -489,11 +523,13 @@ itself, which raises `onnxruntime.InvalidArgument` (Python) /
 on mismatch. The error messages from ORT are stable but verbose;
 runtimes that re-wrap them SHOULD prepend "piper-plus: " and a code.
 
-API-level validation (text byte cap, scale ranges, speaker_id range)
-is currently implemented patchily — the Python HTTP server has the
-strongest enforcement; library callers and other-language runtimes
-mostly trust the caller. Future work: harmonize per-runtime validation
-against this contract.
+Scale ranges ([scales]) are checked by every synthesis runtime (Python,
+Rust, Go, C#, C++ CLI and C API, JS/WASM) at its public entry points and
+CLI flags, from the shared range_cases fixture (Issue #1084). Other
+API-level validation (text byte cap, speaker_id range) is still
+implemented patchily — the Python HTTP server has the strongest
+enforcement; library callers and other-language runtimes mostly trust the
+caller. Future work: harmonize the rest against this contract.
 
 Kotlin/Android ships only a G2P package (no synthesis), so the
 phoneme_ids / scales / speaker_id sections do not apply on that

@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 41
-unique_paths = 288
+unique_paths = 297
 
 # Forward index: spec → paths
 
@@ -127,18 +127,27 @@ paths = [
 
 [spec."inference-input-contract.toml"]
 paths = [
+    "src/cpp/tests/test_c_api_scale_range.cpp",
     "src/cpp/tests/test_jsonl_prosody_contract.cpp",
     "src/csharp/PiperPlus.Cli.Tests/JsonlProsodyContractTests.cs",
+    "src/csharp/PiperPlus.Core.Tests/CliScaleRangeTests.cs",
+    "src/csharp/PiperPlus.Core.Tests/ScaleRangeContractTests.cs",
     "src/go/cmd/piper-plus/jsonl_prosody_integration_test.go",
     "src/go/cmd/piper-plus/jsonl_prosody_test.go",
+    "src/go/cmd/piper-plus/scale_range_test.go",
     "src/go/piperplus/jsonl_test.go",
+    "src/go/piperplus/scale_range_test.go",
     "src/python/tests/test_infer_onnx_jsonl_prosody.py",
     "src/python_run/tests/test_json_input_cli.py",
+    "src/python_run/tests/test_scale_range.py",
     "src/rust/piper-cli/tests/test_cli_smoke.rs",
     "src/rust/piper-core/src/input.rs",
+    "src/rust/piper-core/tests/test_scale_range.rs",
     "src/wasm/openjtalk-web/test/js/test-jsonl-prosody.js",
+    "src/wasm/openjtalk-web/test/js/test-scale-range.js",
     "tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl",
     "tests/fixtures/phoneme_input/jsonl_prosody_cases.json",
+    "tests/fixtures/phoneme_input/scale_range_cases.json",
     "tests/scripts/test_cpp_cli_jsonl_prosody.py",
 ]
 
@@ -776,6 +785,11 @@ specs = [
     "phoneme-timing-contract.toml",
 ]
 
+[path."src/cpp/tests/test_c_api_scale_range.cpp"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/cpp/tests/test_cjk_punctuation_contract.cpp"]
 specs = [
     "cjk-punctuation-contract.toml",
@@ -852,6 +866,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/csharp/PiperPlus.Core.Tests/CliScaleRangeTests.cs"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/csharp/PiperPlus.Core.Tests/Phonemize/TestData/swedish_lid_matrix.json"]
 specs = [
     "swedish-lid-mirrors.toml",
@@ -860,6 +879,11 @@ specs = [
 [path."src/csharp/PiperPlus.Core.Tests/Phonemize/TestData/zh_en_loanword_matrix.json"]
 specs = [
     "loanword-mirrors.toml",
+]
+
+[path."src/csharp/PiperPlus.Core.Tests/ScaleRangeContractTests.cs"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core.Tests/TextSanitizerContractTests.cs"]
@@ -1037,6 +1061,11 @@ specs = [
     "cli-flag-contract.toml",
 ]
 
+[path."src/go/cmd/piper-plus/scale_range_test.go"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/go/go.sum"]
 specs = [
     "lockfile-size-baseline.toml",
@@ -1165,6 +1194,11 @@ specs = [
 specs = [
     "cli-flag-contract.toml",
     "phoneme-timing-contract.toml",
+]
+
+[path."src/go/piperplus/scale_range_test.go"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."src/go/piperplus/streaming.go"]
@@ -1501,6 +1535,11 @@ specs = [
     "text-splitter-contract.toml",
 ]
 
+[path."src/python_run/tests/test_scale_range.py"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/python_run/tests/test_text_splitter.py"]
 specs = [
     "mutation-testing.toml",
@@ -1619,6 +1658,11 @@ specs = [
 [path."src/rust/piper-core/tests/fixtures/zh_en_loanword_matrix.json"]
 specs = [
     "loanword-mirrors.toml",
+]
+
+[path."src/rust/piper-core/tests/test_scale_range.rs"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."src/rust/piper-core/tests/test_text_splitter_contract.rs"]
@@ -1952,6 +1996,11 @@ specs = [
     "phoneme-timing-contract.toml",
 ]
 
+[path."src/wasm/openjtalk-web/test/js/test-scale-range.js"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/wasm/openjtalk-web/test/js/test-streaming-pipeline.js"]
 specs = [
     "text-splitter-contract.toml",
@@ -2009,6 +2058,11 @@ specs = [
 ]
 
 [path."tests/fixtures/phoneme_input/jsonl_prosody_cases.json"]
+specs = [
+    "inference-input-contract.toml",
+]
+
+[path."tests/fixtures/phoneme_input/scale_range_cases.json"]
 specs = [
     "inference-input-contract.toml",
 ]
