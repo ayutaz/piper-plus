@@ -189,8 +189,12 @@ def create_session_with_cache(
 
     On first load, ORT graph optimizations are saved to a ``.opt.onnx`` file.
     Subsequent loads skip optimization by loading the cached model directly
-    with ``ORT_DISABLE_ALL``.  A sentinel file (``.ok``) guards against
-    incomplete caches from interrupted processes.
+    with ``ORT_DISABLE_ALL``.  The cache is used only when both ``.opt.onnx``
+    and its sentinel (``.ok``) exist; the sentinel is written after the cache
+    is renamed into place.  The shared cache paths are never deleted: a
+    ``.opt.onnx`` without ``.ok`` (or one that fails to load) is replaced by
+    the next publish, and a writer skips publishing only when both files
+    already exist (unless it is replacing a cache that failed to load).
 
     Set ``PIPER_PLUS_DISABLE_CACHE=1`` to bypass caching entirely.
     """
@@ -211,6 +215,10 @@ def create_session_with_cache(
     device_label = _get_device_label(device)
     cache_path, sentinel_path = _build_cache_paths(model_path, device_label)
 
+    # Set when the published cache failed to load: the rebuild must replace it
+    # even though both files are there.
+    replace_published = False
+
     # Cache hit: both .opt.onnx and .ok exist
     if cache_path.exists() and sentinel_path.exists():
         _LOGGER.info("Loading pre-optimized model from %s", cache_path)
@@ -227,24 +235,19 @@ def create_session_with_cache(
                 cache_path,
                 e,
             )
-            # Fall through to re-optimize
-            try:
-                cache_path.unlink(missing_ok=True)
-                sentinel_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+            # Fall through to re-optimize. Do not delete the cache: another
+            # writer may have just published it, and deleting it would race
+            # that writer. The publish below replaces it instead.
+            replace_published = True
             # Reset optimization level for re-optimization
             opts.graph_optimization_level = (
                 onnxruntime.GraphOptimizationLevel.ORT_ENABLE_ALL
             )
 
-    # Incomplete cache: .opt.onnx exists but .ok missing
-    if cache_path.exists() and not sentinel_path.exists():
-        _LOGGER.warning("Removing incomplete cache %s (missing sentinel)", cache_path)
-        try:
-            cache_path.unlink()
-        except OSError:
-            pass
+    # A .opt.onnx without .ok is left alone. It may be a crashed write, but it
+    # may also be another writer between its rename and its sentinel write;
+    # deleting it then would leave a lone .ok. Readers only use the cache when
+    # both files exist, and the publish below replaces the file by rename.
 
     # First run or cache rebuild
     _cache_requested = False
@@ -280,28 +283,46 @@ def create_session_with_cache(
     # Publish the cache: rename the temp onto cache_path, then write the
     # sentinel. Rename within one directory is atomic on POSIX and on Windows,
     # so a concurrent reader sees either the old complete file or the new
-    # complete one, never a partial write.
+    # complete one, never a partial write. Stand down only when another writer
+    # has already published a complete cache (both files); a lone .ok or a
+    # lone .opt.onnx is overwritten so the pair heals.
     if _cache_requested and _temp_cache_path.exists():
-        try:
-            os.replace(_temp_cache_path, cache_path)
-            sentinel_path.write_text("ok")
-            _LOGGER.info("Cache sentinel written: %s", sentinel_path)
-        except OSError as exc:
-            # Losing the race is not an error: another writer already produced
-            # an equally valid cache, or holds the destination open (Windows
-            # denies the replace). The session in hand was built from the
-            # original model and is correct either way.
-            _LOGGER.warning(
-                "Could not publish optimized model cache %s: %s (continuing)",
+        if not replace_published and cache_path.exists() and sentinel_path.exists():
+            # Normal under concurrent loads, so not a warning: a reader may
+            # hold the published file open, and replacing it is what denies
+            # that reader on Windows.
+            _LOGGER.debug(
+                "Optimized model cache %s is already published; "
+                "discarding this writer's copy",
                 cache_path,
-                exc,
             )
+            _discard_temp_cache(_temp_cache_path)
+        else:
             try:
-                _temp_cache_path.unlink()
-            except OSError:
-                pass
+                os.replace(_temp_cache_path, cache_path)
+                sentinel_path.write_text("ok")
+                _LOGGER.info("Cache sentinel written: %s", sentinel_path)
+            except OSError as exc:
+                # Losing the race is not an error: another writer holds the
+                # destination open (Windows denies the replace). The session
+                # in hand was built from the original model and is correct
+                # either way.
+                _LOGGER.warning(
+                    "Could not publish optimized model cache %s: %s (continuing)",
+                    cache_path,
+                    exc,
+                )
+                _discard_temp_cache(_temp_cache_path)
 
     return session
+
+
+def _discard_temp_cache(temp_cache_path: Path) -> None:
+    """Remove this writer's own temp; never the shared cache."""
+    try:
+        temp_cache_path.unlink()
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------------------

@@ -365,51 +365,71 @@ def _create_session_with_cache(
     model_p = Path(model_path).resolve(strict=True)
     cache_path = model_p.with_suffix(f".{device_label}.opt.onnx")
     sentinel_path = Path(str(cache_path) + ".ok")
-    use_cached = not _disable_cache and cache_path.exists() and sentinel_path.exists()
-    # Set only on the cache-miss path below; bound here so the publish guard
+    # Set when the published cache failed to load: the rebuild must replace it
+    # even though both files are there (contract: on_load_failure).
+    replace_published = False
+    # Set only on the optimizing path below; bound here so the publish guard
     # cannot depend on `and` short-circuiting to stay defined.
     temp_cache_path: Path | None = None
 
     if _disable_cache:
         _LOGGER.info("Model cache disabled via PIPER_PLUS_DISABLE_CACHE")
-        effective_model_path = str(model_path)
-    elif use_cached:
+        return onnxruntime.InferenceSession(
+            str(model_path),
+            sess_options=sess_options,
+            providers=list(providers),
+        )
+
+    if cache_path.exists() and sentinel_path.exists():
         _LOGGER.info("Loading pre-optimized model from %s", cache_path)
+        optimization_level = sess_options.graph_optimization_level
         sess_options.graph_optimization_level = (
             onnxruntime.GraphOptimizationLevel.ORT_DISABLE_ALL
         )
-        effective_model_path = str(cache_path)
-    else:
-        if cache_path.exists() and not sentinel_path.exists():
-            _LOGGER.warning(
-                "Removing incomplete cache %s (missing sentinel)", cache_path
-            )
-            try:
-                cache_path.unlink()
-            except OSError:
-                pass
-        # Point ORT at a per-writer TEMP path, never at cache_path itself.
-        # Two sessions created concurrently for the same model would otherwise
-        # ask ORT to write the same file at once; on Windows the second open is
-        # denied and the constructor throws (issue #686). The sentinel cannot
-        # help, because it is written AFTER the file and so cannot protect the
-        # file while it is being produced. Contract: [cache.concurrency].
-        temp_cache_path = Path(
-            f"{cache_path}.{os.getpid()}.{next(_TEMP_CACHE_SEQ):08x}.tmp"
-        )
         try:
-            sess_options.optimized_model_filepath = str(temp_cache_path)
+            return onnxruntime.InferenceSession(
+                str(cache_path),
+                sess_options=sess_options,
+                providers=list(providers),
+            )
         except Exception as exc:
+            # Do not delete the cache: another writer may have just published
+            # it, and deleting it would race that writer. Load the original
+            # model instead and publish the rebuilt cache over this one.
             _LOGGER.warning(
-                "Could not set optimized model path %s: %s (continuing without cache)",
-                temp_cache_path,
+                "Could not load cached model %s: %s (loading the original model)",
+                cache_path,
                 exc,
             )
-            temp_cache_path = None
-        effective_model_path = str(model_path)
+            sess_options.graph_optimization_level = optimization_level
+            replace_published = True
+
+    # A .opt.onnx without .ok is left alone. It may be a crashed write, but it
+    # may also be another writer between its rename and its sentinel write;
+    # deleting it then would leave a lone .ok. Readers only use the cache when
+    # both files exist, and the publish below replaces the file by rename.
+    #
+    # Point ORT at a per-writer TEMP path, never at cache_path itself. Two
+    # sessions created concurrently for the same model would otherwise ask ORT
+    # to write the same file at once; on Windows the second open is denied and
+    # the constructor throws (issue #686). The sentinel cannot help, because it
+    # is written AFTER the file and so cannot protect the file while it is
+    # being produced. Contract: [cache.concurrency].
+    temp_cache_path = Path(
+        f"{cache_path}.{os.getpid()}.{next(_TEMP_CACHE_SEQ):08x}.tmp"
+    )
+    try:
+        sess_options.optimized_model_filepath = str(temp_cache_path)
+    except Exception as exc:
+        _LOGGER.warning(
+            "Could not set optimized model path %s: %s (continuing without cache)",
+            temp_cache_path,
+            exc,
+        )
+        temp_cache_path = None
 
     session = onnxruntime.InferenceSession(
-        effective_model_path,
+        str(model_path),
         sess_options=sess_options,
         providers=list(providers),
     )
@@ -417,33 +437,47 @@ def _create_session_with_cache(
     # Publish the cache: rename the temp onto cache_path, then write the
     # sentinel. Rename within one directory is atomic on POSIX and on Windows,
     # so a concurrent reader sees either the old complete file or the new
-    # complete one, never a partial write.
-    if (
-        not _disable_cache
-        and not use_cached
-        and temp_cache_path is not None
-        and temp_cache_path.exists()
-    ):
-        try:
-            os.replace(temp_cache_path, cache_path)
-            sentinel_path.write_text("ok")
-            _LOGGER.info("Cache sentinel written: %s", sentinel_path)
-        except OSError as exc:
-            # Losing the race is not an error: another writer already produced
-            # an equally valid cache, or holds the destination open (Windows
-            # denies the replace). The session in hand was built from the
-            # original model and is correct either way.
-            _LOGGER.warning(
-                "Could not publish optimized model cache %s: %s (continuing)",
+    # complete one, never a partial write. Stand down only when another writer
+    # has already published a complete cache (both files) and this writer is
+    # not replacing one that failed to load; a lone .ok or a lone .opt.onnx is
+    # overwritten so the pair heals.
+    if temp_cache_path is not None and temp_cache_path.exists():
+        if not replace_published and cache_path.exists() and sentinel_path.exists():
+            # Normal under concurrent loads, so not a warning: a reader may
+            # hold the published file open, and replacing it is what denies
+            # that reader on Windows.
+            _LOGGER.debug(
+                "Optimized model cache %s is already published; "
+                "discarding this writer's copy",
                 cache_path,
-                exc,
             )
+            _discard_temp_cache(temp_cache_path)
+        else:
             try:
-                temp_cache_path.unlink()
-            except OSError:
-                pass
+                os.replace(temp_cache_path, cache_path)
+                sentinel_path.write_text("ok")
+                _LOGGER.info("Cache sentinel written: %s", sentinel_path)
+            except OSError as exc:
+                # Losing the race is not an error: another writer holds the
+                # destination open (Windows denies the replace). The session
+                # in hand was built from the original model and is correct
+                # either way.
+                _LOGGER.warning(
+                    "Could not publish optimized model cache %s: %s (continuing)",
+                    cache_path,
+                    exc,
+                )
+                _discard_temp_cache(temp_cache_path)
 
     return session
+
+
+def _discard_temp_cache(temp_cache_path: Path) -> None:
+    """Remove this writer's own temp; never the shared cache."""
+    try:
+        temp_cache_path.unlink()
+    except OSError:
+        pass
 
 
 _PUA_TO_TOKEN = {pua: token for token, pua in MULTI_CHAR_TO_PUA.items()}
