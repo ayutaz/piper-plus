@@ -110,6 +110,14 @@ on_rename_failure = "discard_temp_and_continue"
 # be a live write by a slower process.
 orphan_temp_policy = "leave_in_place"
 
+[cache.exceptions]
+# Runtimes that do not write the .opt.onnx cache yet. They create the session
+# from the original model on every load (ORT_ENABLE_ALL each time), so only
+# the first-load latency differs; the generated audio does not.
+# Go (issue #1081): session options and warmup follow this contract; the
+# cache is deferred, like C++ and WASM.
+go = "deferred"
+
 [env_vars]
 # Environment variables for runtime control
 # Priority: CLI flag > env var > auto-detect
@@ -135,6 +143,30 @@ macos_arm64_explicit_intra_threads_max = 8
 # the only switch for C API callers (PiperPlusConfig is ABI).
 # cache disable          -       -      -      ✓ (env)
 # intra threads          -       -      CLI    ✓ (env)
+
+[env_vars.parsing]
+# How every runtime reads the numeric variables (issue #1081). The cases are
+# tests/fixtures/ort_session/env_parse_cases.json, read by the Python, Rust,
+# C#, C++ and Go tests.
+#
+# Surrounding whitespace is trimmed first, in every runtime. An integer is a
+# base-10 string with an optional leading sign that fits in 64 bits; "2.5",
+# "2abc", "0x2" and "1 2" are not integers.
+trim_surrounding_whitespace = true
+# PIPER_PLUS_INTRA_THREADS: an integer is clamped to [1, max] (0 and negative
+# values become 1; max is 4, or macos_arm64_explicit_intra_threads_max for
+# the Python CPU runtime). Anything else is ignored with a warning and the
+# auto-detected count is used. Python is canonical.
+intra_threads_min = 1
+intra_threads_non_integer = "warn_and_auto_detect"
+# PIPER_PLUS_G2P_PARALLELISM: sentence-parallel G2P workers. An integer <= 1
+# selects the serial path; an integer >= 2 is the worker count, capped at the
+# number of sentences. Anything else, and an unset variable, select auto:
+# min(sentences, max(2, cores / 2), 4), and 1 for a single sentence.
+g2p_parallelism = "PIPER_PLUS_G2P_PARALLELISM"
+g2p_parallelism_serial_at_or_below = 1
+g2p_parallelism_auto_cap = 4
+g2p_parallelism_non_integer = "auto"
 
 [phonemize_cache]
 # Japanese phonemization LRU cache (Python only, Phase 1)

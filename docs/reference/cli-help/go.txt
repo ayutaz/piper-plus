@@ -27,6 +27,7 @@ Flags:
       --list-models                    list downloaded models in cache directory
   -m, --model string                   ONNX model file, catalog name (e.g. tsukuyomi; downloaded when not cached) or cached model name (or $PIPER_PLUS_DEFAULT_MODEL)
       --model-dir string               model cache directory override
+      --no-warmup                      skip ORT warmup (dummy inference at startup); PIPER_PLUS_DISABLE_WARMUP=1 does the same
       --noise-scale float32            generation noise scale (default 0.4)
       --noise-w float32                duration predictor noise scale (default 0.5)
   -d, --output-dir string              output directory for generated files (default ".")

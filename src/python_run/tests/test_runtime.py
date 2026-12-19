@@ -3,13 +3,20 @@ Runtime tests for piper voice synthesis
 Tests actual implementation without excessive mocking
 """
 
+import json
+import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
+
 from piper_plus.util import audio_float_to_int16
-from piper_plus.voice import _load_session_inline
+from piper_plus.voice import (
+    _get_env_intra_thread_limit,
+    _load_session_inline,
+    _resolve_g2p_parallelism,
+)
 
 
 class TestAudioUtils:
@@ -409,3 +416,76 @@ def test_runtime_session_keeps_four_thread_cap_off_macos(tmp_path, monkeypatch):
         _load_session_inline(str(model), use_cuda=False)
 
     assert captured["options"].intra_op_num_threads == 4
+
+
+# ---------------------------------------------------------------------------
+# Env-var parsing against the shared fixture (issue #1081).
+#
+# tests/fixtures/ort_session/env_parse_cases.json is read by the Python, Rust,
+# C#, C++ and Go tests, so every runtime reads PIPER_PLUS_INTRA_THREADS and
+# PIPER_PLUS_G2P_PARALLELISM the same way ([env_vars.parsing] of
+# docs/spec/ort-session-contract.toml).
+# ---------------------------------------------------------------------------
+
+_ENV_PARSE_FIXTURE = json.loads(
+    (
+        Path(__file__).resolve().parents[3]
+        / "tests/fixtures/ort_session/env_parse_cases.json"
+    ).read_text(encoding="utf-8")
+)
+_ENV_INTRA = _ENV_PARSE_FIXTURE["intra_threads"]
+_ENV_G2P = _ENV_PARSE_FIXTURE["g2p_parallelism"]
+
+
+def _set_or_unset_env(monkeypatch, name: str, value: str | None) -> None:
+    if value is None:
+        monkeypatch.delenv(name, raising=False)
+    else:
+        monkeypatch.setenv(name, value)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("case", _ENV_INTRA["cases"], ids=lambda c: c["name"])
+def test_intra_threads_env_parse_contract(case, tmp_path, monkeypatch):
+    """The standalone loader reads PIPER_PLUS_INTRA_THREADS per the fixture."""
+    _set_or_unset_env(monkeypatch, _ENV_INTRA["env_var"], case["value"])
+    monkeypatch.setenv("PIPER_PLUS_DISABLE_CACHE", "1")
+    # min(cores // 2, 4) with 2 * auto_detected cores is auto_detected.
+    cores = set(range(2 * _ENV_INTRA["auto_detected"]))
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: cores, raising=False)
+
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"dummy")
+    captured = {}
+
+    def side_effect(path, sess_options=None, providers=None):
+        captured["options"] = sess_options
+        return MagicMock()
+
+    with patch(
+        "piper_plus.voice.onnxruntime.InferenceSession", side_effect=side_effect
+    ):
+        _load_session_inline(str(model), use_cuda=False)
+
+    expected = case["expected"]
+    if expected == "auto":
+        expected = _ENV_INTRA["auto_detected"]
+    elif expected == "max":
+        expected = _get_env_intra_thread_limit()
+    assert captured["options"].intra_op_num_threads == expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("case", _ENV_G2P["cases"], ids=lambda c: c["name"])
+def test_g2p_parallelism_env_parse_contract(case, monkeypatch):
+    """_resolve_g2p_parallelism reads PIPER_PLUS_G2P_PARALLELISM per the fixture."""
+    n_sentences = case.get("n_sentences", _ENV_G2P["n_sentences"])
+
+    monkeypatch.delenv(_ENV_G2P["env_var"], raising=False)
+    auto = _resolve_g2p_parallelism(n_sentences)
+
+    _set_or_unset_env(monkeypatch, _ENV_G2P["env_var"], case["value"])
+    got = _resolve_g2p_parallelism(n_sentences)
+
+    expected = auto if case["expected"] == "auto" else case["expected"]
+    assert got == expected
