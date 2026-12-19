@@ -18,6 +18,8 @@ on:
       - 'tests/fixtures/cli/phoneme_silence_args.json'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
+      # Read by the SSML fixture tests (#1091).
+      - 'tests/fixtures/ssml/**'
       # Read by phonemize/golden_test.go and golden_ja_test.go.
       - 'tests/fixtures/g2p/phoneme_test_cases.json'
       # Read by phonemize/golden_parity_test.go.
@@ -73,6 +75,8 @@ on:
       - 'tests/fixtures/cli/phoneme_silence_args.json'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
+      # Read by the SSML fixture tests (#1091).
+      - 'tests/fixtures/ssml/**'
       # Read by phonemize/golden_test.go and golden_ja_test.go.
       - 'tests/fixtures/g2p/phoneme_test_cases.json'
       # Read by phonemize/golden_parity_test.go.

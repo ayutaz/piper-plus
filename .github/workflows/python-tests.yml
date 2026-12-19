@@ -54,6 +54,8 @@ on:
       - 'tests/fixtures/phoneme_timing/**'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
+      # Read by the SSML fixture tests (#1091).
+      - 'tests/fixtures/ssml/**'
       - 'docs/spec/phoneme-timing-contract.toml'
       - 'docs/spec/short-text-contract.toml'
       - 'docs/spec/ort-session-contract.toml'
@@ -139,6 +141,8 @@ on:
       - 'tests/fixtures/phoneme_timing/**'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
+      # Read by the SSML fixture tests (#1091).
+      - 'tests/fixtures/ssml/**'
       - 'docs/spec/phoneme-timing-contract.toml'
       - 'docs/spec/short-text-contract.toml'
       - 'docs/spec/ort-session-contract.toml'

@@ -20,6 +20,8 @@ on:
       # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
       - 'tests/fixtures/dictionary/apply_cases.json'
       - 'tests/fixtures/g2p/encode_training_layout.json'
+      # Read by the SSML fixture tests (#1091).
+      - 'tests/fixtures/ssml/**'
     tags:
       - 'rust-g2p-v*'
   pull_request:
@@ -40,6 +42,8 @@ on:
       # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
       - 'tests/fixtures/dictionary/apply_cases.json'
       - 'tests/fixtures/g2p/encode_training_layout.json'
+      # Read by the SSML fixture tests (#1091).
+      - 'tests/fixtures/ssml/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}

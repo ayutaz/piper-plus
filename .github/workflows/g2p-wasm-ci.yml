@@ -29,6 +29,8 @@ on:
       # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
       - 'tests/fixtures/g2p/encode_training_layout.json'
       - 'tests/fixtures/g2p/swedish_lid_matrix.json'
+      # Read by the SSML fixture tests (#1091).
+      - 'tests/fixtures/ssml/**'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
       - '.github/actions/npm-cache/**'
     tags:
@@ -69,6 +71,8 @@ on:
       # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
       - 'tests/fixtures/g2p/encode_training_layout.json'
       - 'tests/fixtures/g2p/swedish_lid_matrix.json'
+      # Read by the SSML fixture tests (#1091).
+      - 'tests/fixtures/ssml/**'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
       - '.github/actions/npm-cache/**'
 
