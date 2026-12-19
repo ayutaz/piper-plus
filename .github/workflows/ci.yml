@@ -159,6 +159,7 @@ jobs:
               # Read by test_c_api (test_input_sanitize_contract.cpp) and the
               # CLI input sanitizing E2E.
               - 'tests/fixtures/g2p/input_sanitize_cases.json'
+              - 'tests/fixtures/g2p/ja_question_marker_cases.json'
               - 'scripts/test_cpp_cli_input_sanitize.py'
               # The CLI warmup E2E (#1073); its fixture is under
               # tests/fixtures/ort_session/ below.
