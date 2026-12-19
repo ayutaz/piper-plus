@@ -45,7 +45,12 @@ whose flag is neither a ``[[flags]]`` entry for that runtime nor one of its
 snake_case-only declarations is stale. A skip with ``alternatives`` records
 a name drift (Rust's ``--timing`` for ``--output-timing``): every
 alternative must be declared, and the skip is stale once the runtime
-declares the contract name.
+declares the contract name. Without ``alternatives`` a skip is stale as
+soon as the runtime declares the flag, unless it has
+``declared_but_unsupported = true``: the runtime declares the flag but does
+not implement it (C++ ``--reference-audio`` stops with "not implemented").
+That mark needs the declaration, and cannot be combined with
+``alternatives``.
 
 A flag with a ``default`` in the contract also has ``default_pins``: one
 regex per runtime source whose first group must equal that default
@@ -80,6 +85,9 @@ except ImportError:
 INPUTS = ("toml:docs/spec/cli-flag-contract.toml",)
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = REPO_ROOT / "docs" / "spec" / "cli-flag-contract.toml"
+
+# [[skips]] key that marks a flag the runtime declares but does not implement.
+UNSUPPORTED_KEY = "declared_but_unsupported"
 
 
 _STRING = r"""(?:"[^"\n]*"|'[^'\n]*')"""
@@ -428,6 +436,16 @@ def _skip_failures(
         where = f"[[skips]] runtime = {key!r}, flag = {flag!r}"
         if not str(skip.get("reason", "")).strip():
             failures.append(f"  FAIL {where} has no reason")
+        unsupported = skip.get(UNSUPPORTED_KEY, False)
+        if not isinstance(unsupported, bool):
+            failures.append(f"  FAIL {where}: {UNSUPPORTED_KEY} must be true or false")
+            continue
+        if unsupported and skip.get("alternatives"):
+            failures.append(
+                f"  FAIL {where} has both {UNSUPPORTED_KEY} and alternatives: a "
+                f"runtime that spells the flag differently does not declare it"
+            )
+            continue
         declared = declared_by_key.get(key)
         if declared is None:
             continue
@@ -439,13 +457,24 @@ def _skip_failures(
             )
             continue
         alternatives = skip.get("alternatives", [])
-        if not alternatives:
+        if unsupported:
+            if flag not in declared:
+                failures.append(
+                    f"  FAIL {where} sets {UNSUPPORTED_KEY}, but {label} does "
+                    f"not declare '--{flag}'. Drop {UNSUPPORTED_KEY} (the "
+                    f"runtime lacks the flag) or remove the entry."
+                )
             continue
         if flag in declared:
-            failures.append(
-                f"  FAIL {where} is stale: {label} now declares '--{flag}'. "
-                f"Remove the entry."
+            hint = (
+                "Remove the entry."
+                if alternatives
+                else (
+                    f"Remove the entry, or set {UNSUPPORTED_KEY} = true if "
+                    f"{label} declares the flag but does not implement it."
+                )
             )
+            failures.append(f"  FAIL {where} is stale: {label} now declares '--{flag}'. {hint}")
         for alt in alternatives:
             if alt not in declared:
                 failures.append(
@@ -465,8 +494,8 @@ def main(argv: list[str] | None = None) -> int:
 
     groups: dict[str, list[str]] = contract.get("groups", {})
 
-    # Skip allowlist: (label, flag) -> alternatives the runtime declares instead.
-    skips: dict[tuple[str, str], list[str]] = {}
+    # Skip allowlist: (label, flag) -> the skip entry.
+    skips: dict[tuple[str, str], dict] = {}
     for s in contract.get("skips", []):
         runtime_key = s["runtime"]
         if runtime_key not in runtimes_by_key:
@@ -477,7 +506,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
         label, _ = runtimes_by_key[runtime_key]
-        skips[(label, s["flag"])] = list(s.get("alternatives", []))
+        skips[(label, s["flag"])] = s
 
     failures: list[str] = []
     skipped = 0
@@ -497,10 +526,12 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             label, path = runtimes_by_key[key]
             if (label, flag) in skips:
-                alternatives = skips[(label, flag)]
+                alternatives = skips[(label, flag)].get("alternatives", [])
                 if alternatives:
                     spelled = ", ".join(f"--{alt}" for alt in alternatives)
                     print(f"  SKIP {label} (allowlisted; declares {spelled} instead)")
+                elif skips[(label, flag)].get(UNSUPPORTED_KEY) is True:
+                    print(f"  SKIP {label} (allowlisted; declared but unsupported)")
                 else:
                     print(f"  SKIP {label} (allowlisted as not-implemented)")
                 skipped += 1
