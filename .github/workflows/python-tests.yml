@@ -46,6 +46,7 @@ on:
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
       # Read by src/python_run/tests/test_custom_dictionary_runtime.py.
       - 'tests/fixtures/dictionary/apply_cases.json'
+      - 'data/dictionaries/user_custom_dict.json'
       # Read by src/python_run/tests/test_inline_phonemes.py (#1087).
       - 'tests/fixtures/phoneme_input/inline_cases.json'
       # Read by the text-splitter contract tests (#831).
@@ -136,6 +137,7 @@ on:
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
       # Read by src/python_run/tests/test_custom_dictionary_runtime.py.
       - 'tests/fixtures/dictionary/apply_cases.json'
+      - 'data/dictionaries/user_custom_dict.json'
       # Read by src/python_run/tests/test_inline_phonemes.py (#1087).
       - 'tests/fixtures/phoneme_input/inline_cases.json'
       # Read by the text-splitter contract tests (#831).
