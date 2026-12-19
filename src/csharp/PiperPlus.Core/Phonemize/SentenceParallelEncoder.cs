@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.ExceptionServices;
 using System.Threading.Tasks;
 
 namespace PiperPlus.Core.Phonemize;
@@ -96,6 +97,11 @@ public static class SentenceParallelEncoder
     /// <param name="parallelismOverride">Optional explicit worker count.
     /// Pass <c>null</c> to use <see cref="ResolveParallelism"/>.</param>
     /// <returns>Per-sentence encoded results in the same order as <paramref name="sentences"/>.</returns>
+    /// <remarks>
+    /// When <paramref name="encodeOne"/> throws, the exception of the first
+    /// failing sentence propagates as is, in serial and parallel mode alike
+    /// (not wrapped in an <see cref="AggregateException"/>).
+    /// </remarks>
     public static TResult[] EncodeAll<TResult>(
         IReadOnlyList<string> sentences,
         Func<string, TResult> encodeOne,
@@ -119,11 +125,32 @@ public static class SentenceParallelEncoder
 
         // Parallel.For with index-based writes preserves output order even
         // though work units complete out-of-order.
+        //
+        // A failure is caught here, not left to Parallel.For, which would
+        // throw an AggregateException where the serial path throws the
+        // encoder's own exception. Break() still runs every lower index, so
+        // the lowest failing index is the sentence the serial path stops at,
+        // and its exception is rethrown with its original stack trace.
         var options = new ParallelOptions { MaxDegreeOfParallelism = parallelism };
-        Parallel.For(0, sentences.Count, options, i =>
+        var failures = new ExceptionDispatchInfo?[sentences.Count];
+        Parallel.For(0, sentences.Count, options, (i, state) =>
         {
-            results[i] = encodeOne(sentences[i]);
+            try
+            {
+                results[i] = encodeOne(sentences[i]);
+            }
+            catch (Exception ex)
+            {
+                failures[i] = ExceptionDispatchInfo.Capture(ex);
+                state.Break();
+            }
         });
+
+        foreach (ExceptionDispatchInfo? failure in failures)
+        {
+            failure?.Throw();
+        }
+
         return results;
     }
 }
