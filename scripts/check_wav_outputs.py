@@ -4,7 +4,9 @@
 A failed synthesis must not pass as an empty or placeholder file. Each path is
 checked with the same rules as the ARM64 release smoke test
 (``check_arm64_runtime.check_wav``): mono PCM16 at 22050 Hz, at least one frame,
-and at least one nonzero sample.
+and at least ``MIN_AUDIBLE_FRACTION`` of the frames at ``|s| >= AUDIBLE_LEVEL``.
+One nonzero sample or 1-LSB noise is silent (#1060). ``--help`` prints the
+values from ``check_arm64_runtime``.
 """
 
 from __future__ import annotations
@@ -14,11 +16,17 @@ import sys
 import wave
 from pathlib import Path
 
-from check_arm64_runtime import check_wav
+from check_arm64_runtime import AUDIBLE_LEVEL, MIN_AUDIBLE_FRACTION, check_wav
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=(
+            "Fail unless every given path is a nonempty, non-silent synthesized "
+            "WAV: mono PCM16 at 22050 Hz with at least "
+            f"{MIN_AUDIBLE_FRACTION:.0%} of its frames at |s| >= {AUDIBLE_LEVEL}."
+        )
+    )
     parser.add_argument("wavs", nargs="+", type=Path)
     args = parser.parse_args()
     failed = False

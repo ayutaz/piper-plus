@@ -179,6 +179,10 @@ def test_checker_accepts_nonempty_audio(tmp_path):
         ("not_found.wav", b"Not Found"),
         ("header_only.wav", None),
         ("silent.wav", "silent"),
+        # One loud sample in silence is not speech (#1060).
+        ("one_sample.wav", [32767] + [0] * 7999),
+        # Neither is 1-LSB noise, nonzero in every sample.
+        ("lsb_noise.wav", [1, -1] * 4000),
     ],
 )
 def test_checker_rejects_broken_audio(tmp_path, name, content):
@@ -189,6 +193,8 @@ def test_checker_rejects_broken_audio(tmp_path, name, content):
         write_wav(bad, [])
     elif content == "silent":
         write_wav(bad, [0] * 8000)
+    elif isinstance(content, list):
+        write_wav(bad, content)
     else:
         bad.write_bytes(content)
     result = run_checker(good, bad)
@@ -204,3 +210,22 @@ def test_checker_rejects_missing_file(tmp_path):
 
 def test_checker_requires_a_path():
     assert run_checker().returncode != 0
+
+
+def test_checker_help_states_the_audible_threshold():
+    """--help must give the rule check_wav applies, not "one nonzero sample"."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import check_arm64_runtime as runtime
+    finally:
+        sys.path.remove(str(ROOT / "scripts"))
+    result = subprocess.run(
+        [sys.executable, str(WAV_CHECKER), "--help"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    text = " ".join(result.stdout.split())
+    assert "nonzero sample" not in text
+    assert f"|s| >= {runtime.AUDIBLE_LEVEL}" in text
+    assert f"{runtime.MIN_AUDIBLE_FRACTION:.0%}" in text
