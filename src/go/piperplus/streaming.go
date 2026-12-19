@@ -43,6 +43,11 @@ func (s *WriterAudioSink) Close() error {
 	return nil
 }
 
+// streamSentenceSynthesize runs one sentence's inference for
+// SynthesizeStream. It is a variable so tests can count the inference calls
+// without an ONNX session (Issue #1089); production code never reassigns it.
+var streamSentenceSynthesize = (*Voice).synthesizeRequest
+
 // SynthesizeStream synthesizes long text by splitting into sentences,
 // synthesizing each, and writing audio chunks to the sink. Silence of
 // SentenceSilence seconds (default 0.2) is inserted between sentences.
@@ -121,7 +126,7 @@ func (v *Voice) SynthesizeStream(
 			return synthErr
 		}
 
-		result, err := v.synthesizeRequest(ctx, p.req)
+		result, err := streamSentenceSynthesize(v, ctx, p.req)
 		if err != nil {
 			synthErr = fmt.Errorf("piperplus: streaming synthesis failed on sentence %d: %w", i, err)
 			return synthErr
