@@ -348,7 +348,7 @@ repos:
         name: "tests/scripts and npm node:test files run by a CI workflow (meta gate)"
         entry: uv run --no-sync python scripts/check_orphan_test_files.py
         language: system
-        files: ^(tests/scripts/test_.*\.py|src/wasm/(g2p|openjtalk-web)/(package\.json|test/.*\.m?js)|\.github/workflows/.*\.ya?ml|scripts/check_orphan_test_files\.py)$
+        files: ^((tests|src/python/smoke_tests)/(.+/)?test_[^/]*\.py|src/wasm/(g2p|openjtalk-web)/(package\.json|test/.*\.m?js)|\.github/workflows/.*\.ya?ml|scripts/check_orphan_test_files\.py)$
         pass_filenames: false
 
       # SRT の ms 丸めは言語既定が分かれる (Python round() / .NET Math.Round は
@@ -497,7 +497,7 @@ repos:
         name: no legacy `import piper` / `from piper import` (v2.0 rename gate)
         entry: uv run --no-sync python scripts/check_no_legacy_piper_imports.py
         language: system
-        files: ^(.*\.py|docs/design/piper\-plus\-module\-rename\-v2\.md|docs/migration/piper\-phonemize\-retirement\.md|scripts/check_no_legacy_piper_imports\.py)$
+        files: ^(.*\.(py|ipynb)|docs/design/piper\-plus\-module\-rename\-v2\.md|docs/migration/piper\-phonemize\-retirement\.md|scripts/check_no_legacy_piper_imports\.py)$
         pass_filenames: true
 
       # SSML subset 仕様 byte-for-byte 三方向 drift gate。
@@ -876,10 +876,10 @@ repos:
       # 全 pyproject.toml の requires-python が drift していないか pin。
       # silent type error / import failure の防止。
       - id: workspace-python-parity
-        name: uv workspace requires-python parity (6 pyproject.toml)
+        name: uv workspace requires-python parity (every tracked pyproject.toml)
         entry: uv run --no-sync python scripts/check_workspace_python_parity.py
         language: system
-        files: ^(pyproject\.toml|src/python(_run|_stub)?/pyproject\.toml|src/python/g2p/pyproject\.toml|src/rust/piper-python/pyproject\.toml|scripts/check_workspace_python_parity\.py)$
+        files: ^((.*/)?pyproject\.toml|scripts/check_workspace_python_parity\.py)$
         pass_filenames: false
 
       # Wave 5-14 — 学習 CLI Template (CLAUDE.md) vs argparse drift gate。
