@@ -192,6 +192,54 @@ func TestSplitSentences_Issue346_CJKClosingBracket(t *testing.T) {
 	}
 }
 
+func TestSplitSentences_Issue1079_TerminatorRuns(t *testing.T) {
+	// Issue #1079: a run of terminators, then the closing punctuation right
+	// after the run, is one sentence boundary. These are the examples of
+	// [behavior].terminator_runs in docs/spec/text-splitter-contract.toml that
+	// split_cases does not carry.
+	tests := []struct {
+		name  string
+		input string
+		want  []string
+	}{
+		{
+			name:  "contract example",
+			input: "Wait... what?! 「本当？！」次。",
+			want:  []string{"Wait...", "what?!", "「本当？！」", "次。"},
+		},
+		{
+			name:  "run before closing punctuation",
+			input: "本当？」！",
+			want:  []string{"本当？」", "！"},
+		},
+		{
+			name:  "whitespace ends the run",
+			input: "Wait. . .",
+			want:  []string{"Wait.", ".", "."},
+		},
+		{
+			name:  "run after a number",
+			input: "It is 3.14... Yes.",
+			want:  []string{"It is 3.14...", "Yes."},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := SplitSentences(tt.input)
+			if len(got) != len(tt.want) {
+				t.Fatalf("input %q: expected %d sentences, got %d: %q",
+					tt.input, len(tt.want), len(got), got)
+			}
+			for i := range tt.want {
+				if got[i] != tt.want[i] {
+					t.Errorf("input %q: sentence[%d]: expected %q, got %q",
+						tt.input, i, tt.want[i], got[i])
+				}
+			}
+		})
+	}
+}
+
 func TestSplitSentences_WhitespaceOnly(t *testing.T) {
 	got := SplitSentences("   ")
 	if got != nil {

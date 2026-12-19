@@ -5,8 +5,40 @@
 
 // --- TextChunker ---
 
-const ABBREVIATIONS =
-  /(?:Mr|Dr|Mrs|Ms|Prof|Sr|Jr|St|Mt|Inc|Ltd|Corp|Co|vs|etc|Vol|Dept|Est|approx|Gen|Gov|Sgt|Cpl|Pvt|Capt|Lt|Col|Maj|Rev|Ph\.D)\./gi;
+// The rules below are the ones of docs/spec/text-splitter-contract.toml, the
+// same for every language (Issue #1079).
+
+// The 7 sentence terminators of [[sentence_terminators]]: . ! ? 。 ！ ？ ．
+export const SENTENCE_TERMINATORS = Object.freeze([
+  ".",
+  "!",
+  "?",
+  "\u3002", // 。
+  "\uFF01", // ！
+  "\uFF1F", // ？
+  "\uFF0E", // ．
+]);
+const TERMINATOR_SET = new Set(SENTENCE_TERMINATORS);
+
+// The 14 characters of [[closing_punctuation]]. Those right after a run of
+// terminators belong to the sentence the run ends (post-consume).
+export const CLOSING_PUNCTUATION = Object.freeze([
+  '"', // U+0022
+  "'", // U+0027
+  ")", // U+0029
+  "]", // U+005D
+  "}", // U+007D
+  "\u00BB", // »
+  "\u2019", // ’
+  "\u201D", // ”
+  "\u300D", // 」
+  "\u300F", // 』
+  "\u3011", // 】
+  "\uFF09", // ）
+  "\uFF3D", // ］
+  "\uFF63", // ｣
+]);
+const CLOSING_SET = new Set(CLOSING_PUNCTUATION);
 
 // Issue #831: g2p_en reads these full stops as part of the text around them
 // ("e.g." is "for example", "i.e." is "that is"), and the training data is
@@ -88,87 +120,60 @@ function inlinePhonemeBlockEnds(text) {
 
 export class TextChunker {
   /**
-   * Split text into sentence chunks.
+   * Split text into sentence chunks by the rules of
+   * docs/spec/text-splitter-contract.toml, which are the same for every
+   * language (Issue #1079):
+   * - A chunk ends at one of the SENTENCE_TERMINATORS, except a full stop
+   *   between two digits ("3.14") or in "e.g." / "i.e." (Issue #831).
+   * - The terminators right after it, and then the CLOSING_PUNCTUATION right
+   *   after those, are part of the same boundary: "Wait... what?" gives
+   *   ["Wait...", "what?"], "本当？」！" gives ["本当？」", "！"].
+   *   Whitespace ends the run.
+   * - Nothing inside a `[[ ]]` inline phoneme block ends a chunk (Issue #1016).
+   * - Each chunk is trimmed, and empty chunks are dropped.
    * @param {string} text
-   * @param {string} lang - 'ja' or 'en'
+   * @param {string} [_lang] - Ignored. Kept so callers that pass the language
+   *   keep working; the rules do not depend on it.
    * @returns {string[]}
    */
-  static split(text, lang) {
+  static split(text, _lang) {
     if (!text) {
       return [];
     }
-
-    if (lang === "ja") {
-      return TextChunker._splitJapanese(text);
-    }
-    return TextChunker._splitEnglish(text);
-  }
-
-  static _splitJapanese(text) {
-    // Split on 。！？．!? keeping the delimiter attached to the chunk. A "．"
-    // between digits ("３．５") does not end a sentence (Issue #831); "．"
-    // itself is a terminator since Issue #1093.
-    // Nothing inside a [[ ]] block ends a sentence (Issue #1016).
     const chunks = [];
-    const blockEnds = inlinePhonemeBlockEnds(text);
-    let current = "";
-    for (let i = 0; i < text.length; i++) {
+    const push = (chunk) => {
+      const trimmed = chunk.trim();
+      if (trimmed) {
+        chunks.push(trimmed);
+      }
+    };
+    const blockEnds = text.includes("[[") ? inlinePhonemeBlockEnds(text) : new Map();
+    let chunkStart = 0;
+    let i = 0;
+    while (i < text.length) {
       const blockEnd = blockEnds.get(i);
       if (blockEnd !== undefined) {
-        current += text.slice(i, blockEnd);
-        i = blockEnd - 1; // the loop's i++ lands just past the block
+        i = blockEnd;
         continue;
       }
-      current += text[i];
-      if ("。！？．!?".includes(text[i]) && !isNonTerminatingFullStop(text, i)) {
-        chunks.push(current);
-        current = "";
+      if (!TERMINATOR_SET.has(text[i]) || isNonTerminatingFullStop(text, i)) {
+        i++;
+        continue;
       }
+      // Only the first terminator of a run needs the full-stop check: one
+      // right after another terminator has no digit or letter before it.
+      i++;
+      while (i < text.length && TERMINATOR_SET.has(text[i])) {
+        i++;
+      }
+      while (i < text.length && CLOSING_SET.has(text[i])) {
+        i++;
+      }
+      push(text.slice(chunkStart, i));
+      chunkStart = i;
     }
-    if (current) {
-      chunks.push(current);
-    }
+    push(text.slice(chunkStart));
     return chunks;
-  }
-
-  static _splitEnglish(text) {
-    // Replace abbreviation periods with a placeholder to avoid splitting on them
-    const placeholder = "\x00";
-    const abbrPositions = [];
-    const replaced = text.replace(ABBREVIATIONS, (match, offset) => {
-      abbrPositions.push({ offset, match });
-      // Replace the final period of the abbreviation with placeholder
-      return match.slice(0, -1) + placeholder;
-    });
-
-    // Split on sentence-ending punctuation (. ! ? and the fullwidth ．,
-    // Issue #1093), except a full stop in "3.14" or "e.g." (Issue #831).
-    // `replaced` keeps the length of `text`, so index i points at the same
-    // character in both.
-    // Nothing inside a [[ ]] block ends a sentence (Issue #1016).
-    const chunks = [];
-    const blockEnds = inlinePhonemeBlockEnds(text);
-    let current = "";
-    for (let i = 0; i < replaced.length; i++) {
-      const blockEnd = blockEnds.get(i);
-      if (blockEnd !== undefined) {
-        current += replaced.slice(i, blockEnd);
-        i = blockEnd - 1; // the loop's i++ lands just past the block
-        continue;
-      }
-      current += replaced[i];
-      if (".!?．".includes(replaced[i]) && !isNonTerminatingFullStop(text, i)) {
-        // Restore placeholders and push
-        chunks.push(current.replaceAll(placeholder, "."));
-        current = "";
-      }
-    }
-    if (current) {
-      chunks.push(current.replaceAll(placeholder, "."));
-    }
-
-    // Trim leading whitespace from chunks (except the first)
-    return chunks.map((c, i) => (i === 0 ? c : c.trimStart())).filter((c) => c.length > 0);
   }
 }
 

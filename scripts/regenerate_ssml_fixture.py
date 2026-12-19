@@ -5,9 +5,11 @@ Source of truth: ``docs/spec/ssml-contract.toml``  (canonical text)
                  ``src/python/g2p/piper_plus_g2p/ssml.py``  (canonical Python)
 Output:          ``tests/fixtures/ssml/contract.json``
 
-Each non-Python runtime (Rust, Go, C#) loads this JSON in its test suite and
-asserts its own constants match. Using JSON avoids a toml dependency in three
-different languages.
+The Rust, Go, C#, C++ and WASM tests load this JSON, compare their own
+constants with it, and parse every entry of ``cases`` (SSML input -> expected
+segments, produced here by the Python canonical parser). The Python runtime's
+fallback parser is tested on the same cases. Using JSON avoids a toml
+dependency in five different languages.
 
 The fixture is built by reading the toml AND comparing against the live Python
 ``SSMLParser`` constants — if the toml drifts from the Python source the script
@@ -36,10 +38,12 @@ FIXTURE_PATH = REPO_ROOT / "tests/fixtures/ssml/contract.json"
 SSML_PY_PATH = REPO_ROOT / "src/python/g2p/piper_plus_g2p/ssml.py"
 
 
-def _load_python_canonical() -> dict[str, Any]:
-    """Load the Python ``SSMLParser`` and ``_MAX_SSML_SIZE`` without importing
-    the whole ``piper_plus_g2p`` package (which would require all its runtime
-    deps installed). We use an isolated importlib spec on the single .py file.
+def _load_python_parser() -> Any:
+    """Load ``piper_plus_g2p/ssml.py`` as a standalone module.
+
+    The whole ``piper_plus_g2p`` package is not imported (that would require
+    all its runtime deps installed); an isolated importlib spec on the single
+    .py file is enough for the constants and for ``SSMLParser.parse``.
     """
     mod_name = "_piper_plus_g2p_ssml"
     spec = importlib.util.spec_from_file_location(mod_name, SSML_PY_PATH)
@@ -54,6 +58,12 @@ def _load_python_canonical() -> dict[str, Any]:
     finally:
         # Don't pollute sys.modules for subsequent calls (e.g. test runs).
         sys.modules.pop(mod_name, None)
+    return module
+
+
+def _load_python_canonical() -> dict[str, Any]:
+    """Return the Python ``SSMLParser`` constants and ``_MAX_SSML_SIZE``."""
+    module = _load_python_parser()
     parser_cls = module.SSMLParser
     return {
         "BREAK_STRENGTH_MS": dict(parser_cls.BREAK_STRENGTH_MS),
@@ -62,6 +72,212 @@ def _load_python_canonical() -> dict[str, Any]:
         "RE_SSML_FLAGS_DOTALL": bool(parser_cls._RE_SSML.flags & 16),  # re.DOTALL == 16
         "MAX_SSML_SIZE": int(module._MAX_SSML_SIZE),
     }
+
+
+# ---------------------------------------------------------------------------
+# SSML input -> segment cases (Issue #1091)
+# ---------------------------------------------------------------------------
+# Each case is (id, ssml). The expected segments are produced by the Python
+# canonical ``SSMLParser.parse`` at generation time, never typed by hand.
+# Every runtime's tests (Rust / Go / C# / C++ / WASM and the Python runtime
+# fallback parser) parse ``ssml`` and compare text, break_ms and rate.
+#
+# Only inputs on which every runtime agrees go here. An input on which a
+# runtime differs goes to DIVERGENT_CASES with the reason, until #1080 decides
+# the spec and the runtimes are fixed.
+
+CASES: list[tuple[str, str]] = [
+    # Detection
+    ("plain_text", "Hello world"),
+    ("not_ssml_speakers_tag", "<speakers>Hello</speakers>"),
+    ("not_ssml_uppercase_speak", "<SPEAK>Hello</SPEAK>"),
+    ("leading_whitespace", "  \n <speak>Hello</speak>"),
+    ("speak_with_attributes", '<speak version="1.0">Hello</speak>'),
+    (
+        "namespaced_speak",
+        '<speak xmlns="http://www.w3.org/2001/10/synthesis">Hello</speak>',
+    ),
+    # Plain <speak> content
+    ("speak_text", "<speak>Hello world</speak>"),
+    ("speak_text_trimmed", "<speak>\n   Hello world  \n</speak>"),
+    ("speak_japanese", "<speak>こんにちは世界</speak>"),
+    ("empty_speak", "<speak></speak>"),
+    ("whitespace_only_speak", "<speak>   </speak>"),
+    # <break time>
+    ("break_time_ms", '<speak>Hello<break time="500ms"/>world</speak>'),
+    ("break_time_seconds", '<speak>Hello<break time="1s"/>world</speak>'),
+    ("break_time_fractional_seconds", '<speak>Hello<break time="1.5s"/>world</speak>'),
+    ("break_time_fractional_ms", '<speak>Hello<break time="250.9ms"/>world</speak>'),
+    ("break_time_bare_number", '<speak>Hello<break time="300"/>world</speak>'),
+    (
+        "break_time_uppercase_suffix",
+        '<speak>A<break time="300MS"/>B<break time="2S"/>C</speak>',
+    ),
+    ("break_time_padded", '<speak>Hello<break time=" 200ms "/>world</speak>'),
+    ("break_time_zero", '<speak>Hello<break time="0ms"/>world</speak>'),
+    ("break_time_unparseable", '<speak>Hello<break time="soon"/>world</speak>'),
+    ("break_time_negative", '<speak>Hello<break time="-1s"/>world</speak>'),
+    ("break_time_nan", '<speak>Hello<break time="nanms"/>world</speak>'),
+    # <break strength>
+    ("break_strength_none", '<speak>A<break strength="none"/>B</speak>'),
+    ("break_strength_x_weak", '<speak>A<break strength="x-weak"/>B</speak>'),
+    ("break_strength_weak", '<speak>A<break strength="weak"/>B</speak>'),
+    ("break_strength_medium", '<speak>A<break strength="medium"/>B</speak>'),
+    ("break_strength_strong", '<speak>A<break strength="strong"/>B</speak>'),
+    ("break_strength_x_strong", '<speak>A<break strength="x-strong"/>B</speak>'),
+    ("break_strength_uppercase", '<speak>A<break strength="STRONG"/>B</speak>'),
+    ("break_strength_unknown", '<speak>A<break strength="loud"/>B</speak>'),
+    ("break_no_attributes", "<speak>A<break/>B</speak>"),
+    (
+        "break_time_wins_over_strength",
+        '<speak>A<break time="50ms" strength="x-strong"/>B</speak>',
+    ),
+    ("break_only", '<speak><break time="300ms"/></speak>'),
+    (
+        "consecutive_breaks",
+        '<speak>A<break time="100ms"/><break time="200ms"/>B</speak>',
+    ),
+    ("leading_break", '<speak><break time="100ms"/>Hello</speak>'),
+    # <prosody rate>
+    ("prosody_x_slow", '<speak><prosody rate="x-slow">Hello</prosody></speak>'),
+    ("prosody_slow", '<speak><prosody rate="slow">Hello</prosody></speak>'),
+    ("prosody_medium", '<speak><prosody rate="medium">Hello</prosody></speak>'),
+    ("prosody_fast", '<speak><prosody rate="fast">Hello</prosody></speak>'),
+    ("prosody_x_fast", '<speak><prosody rate="x-fast">Hello</prosody></speak>'),
+    ("prosody_uppercase_named", '<speak><prosody rate="SLOW">Hello</prosody></speak>'),
+    ("prosody_padded_named", '<speak><prosody rate=" fast ">Hello</prosody></speak>'),
+    ("prosody_percent_200", '<speak><prosody rate="200%">Hello</prosody></speak>'),
+    ("prosody_percent_50", '<speak><prosody rate="50%">Hello</prosody></speak>'),
+    ("prosody_percent_120", '<speak><prosody rate="120%">Hello</prosody></speak>'),
+    ("prosody_percent_zero", '<speak><prosody rate="0%">Hello</prosody></speak>'),
+    ("prosody_percent_negative", '<speak><prosody rate="-50%">Hello</prosody></speak>'),
+    ("prosody_percent_invalid", '<speak><prosody rate="abc%">Hello</prosody></speak>'),
+    ("prosody_bare_float", '<speak><prosody rate="1.5">Hello</prosody></speak>'),
+    ("prosody_bare_zero", '<speak><prosody rate="0">Hello</prosody></speak>'),
+    ("prosody_unrecognized", '<speak><prosody rate="warp">Hello</prosody></speak>'),
+    ("prosody_without_rate", '<speak><prosody pitch="high">Hello</prosody></speak>'),
+    # Walk semantics
+    (
+        "tail_inherits_parent_rate",
+        '<speak><prosody rate="slow">A<prosody rate="fast">B</prosody>C</prosody>D</speak>',
+    ),
+    (
+        "break_inside_prosody",
+        '<speak><prosody rate="slow">A<break time="100ms"/>B</prosody></speak>',
+    ),
+    ("unknown_tag_keeps_text", "<speak>Hello <emphasis>big</emphasis> world</speak>"),
+    (
+        "unknown_nested_in_prosody",
+        '<speak><prosody rate="fast">A <emphasis>B</emphasis> C</prosody></speak>',
+    ),
+    ("break_then_tail", '<speak>A<break time="100ms"/> tail text </speak>'),
+    (
+        "multiple_sentences",
+        '<speak>First.<break strength="weak"/>Second!<break time="1s"/>Third?</speak>',
+    ),
+    # Malformed XML -> stripped plain text
+    ("malformed_unclosed", "<speak>Hello <broken>"),
+    ("malformed_mismatched", "<speak>Hello <b>world</i></speak>"),
+]
+
+# (id, ssml, reason, runtimes): runtimes maps a runtime name to what it
+# returns instead of the Python canonical result. Fixed after #1080. An input
+# too large to keep in the fixture is given as a SsmlParts.
+SsmlParts = dict[str, Any]
+
+DIVERGENT_CASES: list[tuple[str, str | SsmlParts, str, dict[str, str]]] = [
+    (
+        "speak_entities",
+        "<speak>Tom &amp; Jerry &lt;3</speak>",
+        "the Rust parser ends a text segment at each XML entity reference, "
+        "so one text run becomes several segments",
+        {"rust": 'three segments "Tom", "Jerry", "3" (entities dropped)'},
+    ),
+    (
+        "malformed_tags_only",
+        "<speak><oops></speak>",
+        "malformed XML whose stripped text is empty: Python returns the "
+        "original input as the text, WASM returns an empty text",
+        {"wasm": 'one segment with text ""'},
+    ),
+    (
+        "break_time_empty",
+        '<speak>Hello<break time=""/>world</speak>',
+        "an empty time attribute is unparseable (0 ms) in Python, but Go "
+        "treats it as absent and uses the default strength",
+        {"go": "break_ms 400 (default medium) instead of dropping the break"},
+    ),
+    (
+        "break_time_over_60s",
+        '<speak>Hello<break time="120s"/>world</speak>',
+        "Rust and C++ clamp one break to 60000 ms; the Python parser has no "
+        "per-break ceiling (the Python runtime limits the total of all "
+        "breaks to 60 s in process_ssml instead)",
+        {
+            "cpp": "break_ms 60000",
+            "python_runtime_fallback": (
+                "SSMLParser.parse matches; process_ssml raises SSMLInputError "
+                "(60 s limit on the total of all breaks)"
+            ),
+            "rust": "break_ms 60000",
+        },
+    ),
+    (
+        "input_over_size_limit",
+        {"prefix": "<speak>", "repeat": "a", "count": 100_000, "suffix": "</speak>"},
+        "only Python (ValueError) and WASM (RangeError) reject an SSML input "
+        "over 100000 characters; the other parsers parse it",
+        {
+            "cpp": "one segment with the text",
+            "csharp": "one segment with the text",
+            "go": "one segment with the text",
+            "python_runtime_fallback": (
+                "SSMLParser.parse returns one segment; process_ssml raises "
+                "SSMLInputError (limit counted in UTF-8 bytes)"
+            ),
+            "rust": "one segment with the text",
+            "wasm": "RangeError",
+        },
+    ),
+]
+
+
+def _segments_to_json(segments: list[Any]) -> list[dict[str, Any]]:
+    return [
+        {"text": str(s.text), "break_ms": int(s.break_ms), "rate": float(s.rate)}
+        for s in segments
+    ]
+
+
+def build_cases(module: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Parse every case with the Python canonical parser."""
+    parser = module.SSMLParser
+    cases = [
+        {"id": case_id, "ssml": ssml, "expected": _segments_to_json(parser.parse(ssml))}
+        for case_id, ssml in CASES
+    ]
+    divergent: list[dict[str, Any]] = []
+    for case_id, source, reason, runtimes in DIVERGENT_CASES:
+        entry: dict[str, Any] = {"id": case_id}
+        if isinstance(source, str):
+            ssml = source
+            entry["ssml"] = ssml
+        else:
+            ssml = (
+                source["prefix"] + source["repeat"] * source["count"] + source["suffix"]
+            )
+            entry["ssml_parts"] = source
+        try:
+            entry["expected"] = _segments_to_json(parser.parse(ssml))
+        except ValueError as exc:
+            entry["expected_error"] = f"ValueError: {exc}"
+        entry["reason"] = reason
+        entry["runtimes"] = dict(sorted(runtimes.items()))
+        divergent.append(entry)
+    ids = [c["id"] for c in cases] + [c["id"] for c in divergent]
+    if len(ids) != len(set(ids)):
+        raise SystemExit("ERROR: duplicate SSML case id")
+    return cases, divergent
 
 
 def _verify_toml_matches_python(
@@ -130,6 +346,7 @@ def _verify_toml_matches_python(
 def build_fixture() -> dict[str, Any]:
     contract = tomllib.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
     py = _load_python_canonical()
+    cases, divergent_cases = build_cases(_load_python_parser())
 
     drift = _verify_toml_matches_python(contract, py)
     if drift:
@@ -148,8 +365,12 @@ def build_fixture() -> dict[str, Any]:
             "`python scripts/regenerate_ssml_fixture.py`. "
             "Sources: docs/spec/ssml-contract.toml + "
             "src/python/g2p/piper_plus_g2p/ssml.py. "
-            "Each non-Python runtime (Rust/Go/C#) asserts its own constants "
-            "match these values byte-for-byte."
+            "The Rust, Go, C#, C++ and WASM tests compare their constants "
+            "with these values and parse every entry of `cases`; the Python "
+            "runtime's fallback parser (piper_plus_g2p not importable) does "
+            "the same. `expected` comes from the Python canonical parser. "
+            "`divergent_cases` lists inputs on which a runtime differs, with "
+            "the reason; no runtime test asserts them."
         ),
         "break_strength": {
             "case_insensitive": bool(contract["break_strength"]["case_insensitive"]),
@@ -236,6 +457,8 @@ def build_fixture() -> dict[str, Any]:
                 contract["walk_semantics"]["strip_xml_namespace_for_tag_match"]
             ),
         },
+        "cases": cases,
+        "divergent_cases": divergent_cases,
     }
 
 

@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 41
-unique_paths = 297
+unique_paths = 300
 
 # Forward index: spec → paths
 
@@ -14,7 +14,17 @@ unique_paths = 297
 paths = []
 
 [spec."audio-format-contract.toml"]
-paths = []
+paths = [
+    "src/cpp/piper.cpp",
+    "src/cpp/wavfile.hpp",
+    "src/csharp/PiperPlus.Core/Inference/PiperSession.cs",
+    "src/go/piperplus/synthesize.go",
+    "src/python_run/piper_plus/http_server.py",
+    "src/python_run/piper_plus/voice.py",
+    "src/python_run/piper_plus/webui.py",
+    "src/rust/piper-core/src/engine.rs",
+    "src/wasm/openjtalk-web/src/index.js",
+]
 
 [spec."audio-parity-contract.toml"]
 paths = [
@@ -740,6 +750,7 @@ specs = [
 
 [path."src/cpp/piper.cpp"]
 specs = [
+    "audio-format-contract.toml",
     "audio-parity-contract.toml",
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
@@ -834,6 +845,11 @@ specs = [
     "audio-parity-contract.toml",
 ]
 
+[path."src/cpp/wavfile.hpp"]
+specs = [
+    "audio-format-contract.toml",
+]
+
 [path."src/csharp/PiperPlus.Cli.Tests/JsonlProsodyContractTests.cs"]
 specs = [
     "inference-input-contract.toml",
@@ -912,6 +928,7 @@ specs = [
 
 [path."src/csharp/PiperPlus.Core/Inference/PiperSession.cs"]
 specs = [
+    "audio-format-contract.toml",
     "audio-parity-contract.toml",
     "cli-flag-contract.toml",
     "streaming-api-contract.toml",
@@ -1204,6 +1221,7 @@ specs = [
 
 [path."src/go/piperplus/synthesize.go"]
 specs = [
+    "audio-format-contract.toml",
     "input-sanitize-contract.toml",
 ]
 
@@ -1453,6 +1471,11 @@ specs = [
     "cli-flag-contract.toml",
 ]
 
+[path."src/python_run/piper_plus/http_server.py"]
+specs = [
+    "audio-format-contract.toml",
+]
+
 [path."src/python_run/piper_plus/phonemize/data/sv_function_words.json"]
 specs = [
     "swedish-lid-mirrors.toml",
@@ -1497,11 +1520,17 @@ specs = [
 
 [path."src/python_run/piper_plus/voice.py"]
 specs = [
+    "audio-format-contract.toml",
     "audio-parity-contract.toml",
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
     "ort-provider-contract.toml",
     "streaming-api-contract.toml",
+]
+
+[path."src/python_run/piper_plus/webui.py"]
+specs = [
+    "audio-format-contract.toml",
 ]
 
 [path."src/python_run/tests/test_cjk_punctuation_contract.py"]
@@ -1613,6 +1642,7 @@ specs = [
 
 [path."src/rust/piper-core/src/engine.rs"]
 specs = [
+    "audio-format-contract.toml",
     "audio-parity-contract.toml",
 ]
 
@@ -1977,6 +2007,7 @@ specs = [
 
 [path."src/wasm/openjtalk-web/src/index.js"]
 specs = [
+    "audio-format-contract.toml",
     "input-sanitize-contract.toml",
     "ort-provider-contract.toml",
     "streaming-api-contract.toml",

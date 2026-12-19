@@ -110,6 +110,51 @@ public sealed class InlinePhonemeContractTests
         Assert.Equal(Ids(c.GetProperty("ids")), ids);
     }
 
+    /// <summary>
+    /// A <c>^</c> / <c>$</c> / <c>?</c> written in <c>[[ ]]</c> with text
+    /// around it, multilingual layout. The IDs are what <c>PiperVoice</c>
+    /// gives for the same input with the fixture's stub G2P: only a
+    /// <c>^</c> that starts the utterance and a <c>$</c> that ends it are
+    /// dropped (the frame adds its own), and a <c>[[ ]]</c> at the end ends
+    /// with the plain <c>$</c>.
+    /// </summary>
+    [Theory]
+    [InlineData("ka? [[ o ? ]]", new long[] { 1, 0, 13, 0, 10, 0, 12, 0, 3, 0, 2 })]
+    [InlineData("ka? [[ o $ ]]", new long[] { 1, 0, 13, 0, 10, 0, 12, 0, 2 })]
+    [InlineData("ka [[ ^ o ]]", new long[] { 1, 0, 13, 0, 10, 0, 1, 0, 12, 0, 2 })]
+    [InlineData("[[ ^ o ]] ka", new long[] { 1, 0, 12, 0, 13, 0, 10, 0, 2 })]
+    [InlineData("[[ o $ ]] ka", new long[] { 1, 0, 12, 0, 2, 0, 13, 0, 10, 0, 2 })]
+    [InlineData("[[ ^ o ]] [[ i $ ]]", new long[] { 1, 0, 12, 0, 11, 0, 2 })]
+    [InlineData(" [[ ^ o $ ]] ", new long[] { 1, 0, 12, 0, 2 })]
+    public void Multilingual_WrittenBosEos_MatchPiperVoice(string input, long[] expected)
+    {
+        (long[] ids, _) = InlinePhonemeAssembler.EncodeText(
+            input, Phonemizer("multilingual"), LayoutMap("multilingual"));
+
+        Assert.Equal(expected, ids);
+    }
+
+    public static TheoryData<string> RawBlankLineNames() => Names("raw_blank_lines");
+
+    public static TheoryData<string> RawNonBlankLineNames() => Names("raw_non_blank_lines");
+
+    /// <summary>
+    /// An empty or white-space-only <c>--raw-phonemes</c> line is no
+    /// utterance: the CLI skips it (<c>rules.raw</c>).
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(RawBlankLineNames))]
+    public void RawBlankLine_IsSkipped(string name) =>
+        Assert.True(InlinePhonemeAssembler.IsBlankRawLine(
+            Case("raw_blank_lines", name).GetProperty("line").GetString()));
+
+    /// <summary>A line with a character that is not white space is an utterance.</summary>
+    [Theory]
+    [MemberData(nameof(RawNonBlankLineNames))]
+    public void RawNonBlankLine_IsAnUtterance(string name) =>
+        Assert.False(InlinePhonemeAssembler.IsBlankRawLine(
+            Case("raw_non_blank_lines", name).GetProperty("line").GetString()));
+
     private static Dictionary<string, int[]> LayoutMap(string layout) => Map(
         Root.GetProperty("layouts").GetProperty(layout).GetProperty("map").GetString()!);
 
