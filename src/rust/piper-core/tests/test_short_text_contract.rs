@@ -22,7 +22,7 @@
 use std::fs;
 
 use piper_plus::engine::{MIN_BODY_FOR_STRATEGY_A, MIN_PHONEME_IDS};
-use piper_plus::short_text::SHORT_TEXT_CHARS;
+use piper_plus::short_text::{SHORT_TEXT_CHARS, is_short_text, wrap_short_text_ssml};
 use serde::Deserialize;
 
 const FIXTURE_PATH: &str = concat!(
@@ -40,6 +40,15 @@ struct Fixture {
     trim: TrimSection,
     scales: ScalesSection,
     ssml_injection: SsmlSection,
+    is_short_cases: Vec<IsShortCase>,
+}
+
+/// One Strategy C decision case (#1092): text -> short plain text or not.
+#[derive(Debug, Deserialize)]
+struct IsShortCase {
+    name: String,
+    text: String,
+    is_short: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -234,4 +243,35 @@ fn structural_invariants_are_pinned() {
     assert!(fixture.ssml_injection.skip_if_ssml);
     // 22050 Hz × 0.1 s = 2205 samples (the reference baseline for trim.min_samples).
     assert_eq!(fixture.trim.sample_rate, 22050);
+}
+
+#[test]
+fn is_short_text_matches_shared_cases() {
+    // #1092: every runtime with Strategy C decides the same way. SSML is
+    // `^\s*<speak[\s>]` (case-sensitive, Unicode whitespace) and the rest
+    // counts non-whitespace code points.
+    let fixture = load_fixture();
+    assert!(
+        !fixture.is_short_cases.is_empty(),
+        "contract.json must carry is_short_cases"
+    );
+    let mut failures = Vec::new();
+    for case in &fixture.is_short_cases {
+        let got = is_short_text(&case.text);
+        if got != case.is_short {
+            failures.push(format!(
+                "{}: is_short_text({:?}) = {got}, want {}",
+                case.name, case.text, case.is_short
+            ));
+        }
+        // wrap_short_text_ssml is the SSML-pipeline form of the same decision.
+        let wrapped = wrap_short_text_ssml(&case.text) != case.text;
+        if wrapped != case.is_short {
+            failures.push(format!(
+                "{}: wrap_short_text_ssml({:?}) wrapped = {wrapped}, want {}",
+                case.name, case.text, case.is_short
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
