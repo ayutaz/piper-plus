@@ -1,5 +1,7 @@
 # 文分割で小数点と e.g. / i.e. を文の終わりにしない (Issue #831)
 
+> 追記: Issue #1079 で、WASM の `TextChunker` は言語によらない正本の規則 (`docs/spec/text-splitter-contract.toml`) に変わった。下の JS の記述は 2026-10-24 時点のもの。
+
 ## 問題
 
 ストリーミング合成と `PiperVoice.phonemize` は、テキストを文に分けてから文ごとに音素化する。分割は `.` を文の終わりとして扱うため、次のように割れていた。

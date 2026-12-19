@@ -22,5 +22,172 @@
     "short_text_chars": 10,
     "silence_pad_ms": 300,
     "skip_if_ssml": true
-  }
+  },
+  "is_short_cases": [
+    {
+      "name": "ascii_short",
+      "text": "hello",
+      "is_short": true
+    },
+    {
+      "name": "kana_9",
+      "text": "あいうえおかきくけ",
+      "is_short": true
+    },
+    {
+      "name": "kana_10_threshold",
+      "text": "あいうえおかきくけこ",
+      "is_short": true
+    },
+    {
+      "name": "kana_11",
+      "text": "あいうえおかきくけこさ",
+      "is_short": false
+    },
+    {
+      "name": "ascii_space_not_counted_10",
+      "text": "hello world",
+      "is_short": true
+    },
+    {
+      "name": "ascii_space_not_counted_11",
+      "text": "hello world!",
+      "is_short": false
+    },
+    {
+      "name": "surrounding_whitespace",
+      "text": " \t hello \n ",
+      "is_short": true
+    },
+    {
+      "name": "surrogate_pair_10",
+      "text": "𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷",
+      "is_short": true
+    },
+    {
+      "name": "surrogate_pair_11",
+      "text": "𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷",
+      "is_short": false
+    },
+    {
+      "name": "emoji_10",
+      "text": "😀😀😀😀😀😀😀😀😀😀",
+      "is_short": true
+    },
+    {
+      "name": "emoji_11",
+      "text": "😀😀😀😀😀😀😀😀😀😀😀",
+      "is_short": false
+    },
+    {
+      "name": "emoji_zwj_counts_code_points_10",
+      "text": "👨‍👩‍👧あいうえお",
+      "is_short": true
+    },
+    {
+      "name": "emoji_zwj_counts_code_points_11",
+      "text": "👨‍👩‍👧あいうえおか",
+      "is_short": false
+    },
+    {
+      "name": "combining_mark_10",
+      "text": "ががががが",
+      "is_short": true
+    },
+    {
+      "name": "combining_mark_11",
+      "text": "がががががあ",
+      "is_short": false
+    },
+    {
+      "name": "precomposed_10",
+      "text": "がががががががががが",
+      "is_short": true
+    },
+    {
+      "name": "ideographic_space_not_counted_10",
+      "text": "あいうえお　かきくけこ",
+      "is_short": true
+    },
+    {
+      "name": "ideographic_space_not_counted_11",
+      "text": "あいうえお　かきくけこさ",
+      "is_short": false
+    },
+    {
+      "name": "nbsp_not_counted",
+      "text": "あいうえお かきくけこ",
+      "is_short": true
+    },
+    {
+      "name": "ssml_speak",
+      "text": "<speak>hi",
+      "is_short": false
+    },
+    {
+      "name": "ssml_speak_closed",
+      "text": "<speak>hi</speak>",
+      "is_short": false
+    },
+    {
+      "name": "ssml_speak_space_attr",
+      "text": "<speak >hi",
+      "is_short": false
+    },
+    {
+      "name": "ssml_leading_space",
+      "text": "  <speak>hi",
+      "is_short": false
+    },
+    {
+      "name": "ssml_leading_newline",
+      "text": "\n<speak>hi",
+      "is_short": false
+    },
+    {
+      "name": "ssml_leading_ideographic_space",
+      "text": "　<speak>hi",
+      "is_short": false
+    },
+    {
+      "name": "ssml_speak_tab",
+      "text": "<speak\t>hi",
+      "is_short": false
+    },
+    {
+      "name": "ssml_speak_newline",
+      "text": "<speak\n>hi",
+      "is_short": false
+    },
+    {
+      "name": "ssml_speak_ideographic_space",
+      "text": "<speak　>hi",
+      "is_short": false
+    },
+    {
+      "name": "uppercase_speak_is_plain",
+      "text": "<SPEAK>hi",
+      "is_short": true
+    },
+    {
+      "name": "mixed_case_speak_is_plain",
+      "text": "<Speak>hi",
+      "is_short": true
+    },
+    {
+      "name": "bare_speak_is_plain",
+      "text": "<speak",
+      "is_short": true
+    },
+    {
+      "name": "speaker_tag_is_plain",
+      "text": "<speaker>",
+      "is_short": true
+    },
+    {
+      "name": "speak_not_at_start_is_plain",
+      "text": "x<speak>hi",
+      "is_short": true
+    }
+  ]
 }

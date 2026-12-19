@@ -7,21 +7,27 @@
 # only the hyphen form, leaving users who learned the underscore form
 # from the C++ help text confused on Rust / Go.
 #
-# Hyphen-separated flag names follow Unix convention. Each runtime
-# spells the declaration differently (argparse hyphen / clap kebab-case
-# / pflag hyphen / System.CommandLine hyphen / manual string match) so
-# the verifier scripts/check_cli_flag_parity.py searches the source
-# files for the hyphen-form base name *or* its snake_case twin.
+# Hyphen-separated flag names follow Unix convention. The verifier
+# scripts/check_cli_flag_parity.py reads each runtime source for its flag
+# *declarations*, in the idiom of that runtime (argparse add_argument / clap
+# derive fields and long/alias / Go flag and pflag methods /
+# System.CommandLine options and aliases / hand-written `arg == "--x"`
+# comparisons), chosen by file extension (Issues #1090 / #1019). A flag
+# counts as present only when its hyphen form is declared: a comment, help
+# text, log message or unrelated identifier does not count, and neither does
+# a declaration of the snake_case form alone (`--sentence_silence`).
+#
+# Besides the flags listed here, every runtime source is scanned for any
+# flag declared only in snake_case. Each one needs a [[skips]] entry for
+# its hyphen form, so a new underscore-only flag cannot appear unnoticed.
 #
 # Adding a runtime that implements a flag: drop the corresponding pair
-# from `skips`. Removing the implementation: re-add the pair.
-#
-# Implementations: scripts/check_cli_flag_parity.py loads this file at
-# startup; logic is unchanged from the pre-toml version.
+# from `skips` (the gate reports a skip as stale when it no longer applies).
+# Removing the implementation: re-add the pair.
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-12-17"
+last_updated = "2026-12-19"
 canonical_source = "scripts/check_cli_flag_parity.py"
 applies_to = ["python_runtime", "python_train", "rust", "go", "csharp", "cpp"]
 forward_compat_policy = "strict"
@@ -70,6 +76,7 @@ path = "src/cpp/main.cpp"
 [groups]
 common = ["python_runtime", "rust", "go", "csharp", "cpp"]
 voice_cloning = ["python_train", "rust", "go", "csharp", "cpp"]
+model_catalog = ["python_runtime", "python_train", "rust", "go", "csharp", "cpp"]
 
 # ---------------------------------------------------------------------------
 # Flag matrix
@@ -126,9 +133,10 @@ help_files = { rust = "docs/reference/cli-help/rust.txt", go = "docs/reference/c
 
 # Text-input language. Python runtime added it in #1006; the other CLIs had
 # it already. All five resolve the code through the model's language_id_map
-# (C++ and Python also accept a numeric id). Note the substring match is weak
-# for this name ("language" appears in unrelated code); the Python CLI's
-# behaviour is pinned by src/python_run/tests/test_cli_language.py.
+# (C++ and Python also accept a numeric id). The gate only checks that each
+# CLI declares `--language` (an identifier named `language` elsewhere in the
+# source does not count, #1019); the Python CLI's behaviour is pinned by
+# src/python_run/tests/test_cli_language.py.
 [[flags]]
 flag = "language"
 runtimes = "common"
@@ -145,11 +153,69 @@ runtimes = "voice_cloning"
 flag = "speaker-encoder-model"
 runtimes = "voice_cloning"
 
+# Flags whose names drift between runtimes (Issue #1090). A runtime that
+# spells one differently has a [[skips]] entry whose `alternatives` lists
+# the flag(s) it declares instead; the gate requires those to be declared.
+
+# Phoneme timing written to a file (`--output-timing FILE`) in the format
+# given by `--timing-format json|tsv|srt`. See docs/features/phoneme-timing.md.
+[[flags]]
+flag = "output-timing"
+runtimes = "common"
+
+[[flags]]
+flag = "timing-format"
+runtimes = "common"
+
+# Read stdin as JSONL (`phoneme_ids` lines, G2P bypassed). The cross-runtime
+# parity harnesses pass it to every CLI that has it.
+[[flags]]
+flag = "json-input"
+runtimes = "common"
+
+# Read stdin lines as space-separated phonemes (docs/features/phoneme-input.md).
+
+[[flags]]
+flag = "raw-phonemes"
+runtimes = "common"
+
+[[flags]]
+flag = "custom-dict"
+runtimes = "common"
+
+[[flags]]
+flag = "output-raw"
+runtimes = "common"
+
+# Skip the ORT warmup inference at startup (docs/spec/ort-session-contract.toml).
+[[flags]]
+flag = "no-warmup"
+runtimes = "common"
+
+# Model catalog: list, download, and the directory models are kept in.
+
+[[flags]]
+flag = "list-models"
+runtimes = "model_catalog"
+
+[[flags]]
+flag = "download-model"
+runtimes = "model_catalog"
+
+[[flags]]
+flag = "model-dir"
+runtimes = "model_catalog"
+
 # ---------------------------------------------------------------------------
 # Known not-implemented pairs (allowlist)
 # ---------------------------------------------------------------------------
-# Each entry pins a runtime that intentionally lacks a flag. Removing an
-# entry is the right action when a runtime adds support for the flag.
+# Each entry pins a runtime that intentionally lacks the hyphen form of a
+# flag, with a `reason`. The gate fails on a stale entry: one whose flag is
+# neither a [[flags]] entry for that runtime nor a snake_case-only
+# declaration in its source, or (with `alternatives`) one whose runtime now
+# declares the contract name. `alternatives` lists the flag(s) the runtime
+# declares instead; each must be declared. Entries that only record a name
+# difference are exceptions to fix in the runtime later, not design choices.
 
 [[skips]]
 runtime = "python_runtime"
@@ -165,3 +231,86 @@ reason = "C++ runtime rejects --reference-audio as not implemented; use a precom
 runtime = "cpp"
 flag = "speaker-encoder-model"
 reason = "Only needed by the unsupported C++ --reference-audio path; --speaker-embedding is accepted directly."
+
+# --- Issue #1090: timing ---------------------------------------------------
+
+[[skips]]
+runtime = "python_runtime"
+flag = "output-timing"
+reason = "Python exposes timing through PiperVoice.synthesize_with_timing() and HTTP /api/phoneme-timing; the CLI has no timing option."
+
+[[skips]]
+runtime = "python_runtime"
+flag = "timing-format"
+reason = "No CLI timing output (see output-timing)."
+
+[[skips]]
+runtime = "rust"
+flag = "output-timing"
+alternatives = ["timing"]
+reason = "Name drift: Rust takes `--timing FORMAT` and prints the timing to stderr instead of writing a file, so `--output-timing FILE` from the docs fails on Rust (docs/features/phoneme-timing.md)."
+
+[[skips]]
+runtime = "rust"
+flag = "timing-format"
+alternatives = ["timing"]
+reason = "Name drift: the format is the value of Rust's `--timing FORMAT`."
+
+# --- Issue #1090: input modes ----------------------------------------------
+
+[[skips]]
+runtime = "rust"
+flag = "json-input"
+reason = "Rust reads stdin as JSONL whenever neither --text nor --batch is given, so it has no switch; passing --json-input is rejected as an unknown argument."
+
+[[skips]]
+runtime = "python_runtime"
+flag = "raw-phonemes"
+reason = "No raw-phoneme line mode; text accepts `[[ phonemes ]]` inline notation and --json-input takes phoneme_ids."
+
+[[skips]]
+runtime = "rust"
+flag = "raw-phonemes"
+reason = "No raw-phoneme line mode; JSONL stdin takes phoneme_ids."
+
+[[skips]]
+runtime = "go"
+flag = "raw-phonemes"
+reason = "No raw-phoneme line mode; text accepts `[[ phonemes ]]` inline notation (#1087) and --json-input takes phoneme_ids."
+
+[[skips]]
+runtime = "python_runtime"
+flag = "custom-dict"
+reason = "The Python runtime loads only the bundled default Japanese dictionary; the CLI has no option for a user dictionary file."
+
+# --- Issue #1090: warmup ---------------------------------------------------
+
+[[skips]]
+runtime = "python_runtime"
+flag = "no-warmup"
+reason = "Warmup is disabled only through PIPER_PLUS_DISABLE_WARMUP (docs/spec/ort-session-contract.toml [env_vars.implementation_status])."
+
+[[skips]]
+runtime = "go"
+flag = "no-warmup"
+reason = "The Go runtime runs no ORT warmup, so there is nothing to disable."
+
+# --- Issue #1090: model catalog --------------------------------------------
+
+[[skips]]
+runtime = "python_runtime"
+flag = "model-dir"
+alternatives = ["data-dir", "download-dir"]
+reason = "Name drift: the Python runtime searches --data-dir (repeatable) and downloads into --download-dir instead of one --model-dir."
+
+# --- snake_case-only legacy flags ------------------------------------------
+
+[[skips]]
+runtime = "csharp"
+flag = "espeak-data"
+reason = "Legacy no-op: C# accepts `--espeak_data` only so scripts written for the upstream Piper CLI keep working, and ignores the value. It keeps the upstream snake_case spelling; no hyphen form is planned."
+
+[[skips]]
+runtime = "csharp"
+flag = "tashkeel-model"
+reason = "Legacy no-op: C# accepts `--tashkeel_model` only for compatibility with old Piper / C++ CLI scripts, and ignores the value. It keeps the old snake_case spelling; no hyphen form is planned."

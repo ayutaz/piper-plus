@@ -266,7 +266,7 @@
           "DotNetG2P": "[1.8.0, )",
           "DotNetG2P.MeCab": "[1.8.0, )",
           "Microsoft.ML.OnnxRuntime": "[1.24.3, )",
-          "PiperPlus.Core": "[0.5.1, )",
+          "PiperPlus.Core": "[0.6.1, )",
           "System.CommandLine": "[2.0.5, )"
         }
       },

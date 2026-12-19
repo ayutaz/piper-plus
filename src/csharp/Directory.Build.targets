@@ -1,0 +1,25 @@
+<Project>
+  <!-- Pin the implicit Microsoft.NET.ILLink.Tasks reference.
+
+       IsTrimmable / EnableTrimAnalyzer (Directory.Build.props) make the SDK add
+       a PackageReference to Microsoft.NET.ILLink.Tasks whose version is the
+       ILLinkPackVersion of the SDK's KnownILLinkPack item: the runtime that SDK
+       ships with (SDK 10.0.1xx: 10.0.8, SDK 10.0.302: 10.0.10). global.json
+       rolls forward to the newest installed 10.0 SDK and CI installs
+       `10.0.x`, so the version followed whatever SDK ran the restore, which
+       rewrote every packages.lock.json and failed `dotnet restore
+       locked-mode` (NU1004) on any other SDK.
+
+       KnownILLinkPack is defined by Microsoft.NETCoreSdk.BundledVersions.props,
+       which the SDK imports after Directory.Build.props, so the override lives
+       here (imported after it). Bump the version together with every
+       src/csharp/*/packages.lock.json. -->
+  <PropertyGroup>
+    <PiperPlusILLinkPackVersion>10.0.8</PiperPlusILLinkPackVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <KnownILLinkPack Update="Microsoft.NET.ILLink.Tasks">
+      <ILLinkPackVersion Condition="'%(TargetFramework)' == 'net10.0'">$(PiperPlusILLinkPackVersion)</ILLinkPackVersion>
+    </KnownILLinkPack>
+  </ItemGroup>
+</Project>

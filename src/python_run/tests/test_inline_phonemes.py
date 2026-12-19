@@ -10,6 +10,8 @@ The rules are the C# ones (``InlinePhonemeParser``, ``RawPhonemeParser`` and
   (:func:`piper_plus.inline_phonemes.inline_phonemes_to_ids`).
 * ``assembly_cases``: one utterance through ``PiperVoice`` with the stub G2P
   of ``text_phonemes``, checked as ``phonemes_to_ids(phonemize(...))``.
+* ``raw_cases``: a ``--raw-phonemes`` line of the C++ / C# CLIs, checked here
+  as the input ``[[ line ]]``.
 """
 
 from __future__ import annotations
@@ -144,6 +146,44 @@ def test_assembly_case_one_utterance(case):
     voice = _voice(case["layout"])
     phonemes = voice._phonemize_one_factory()(case["input"])
     assert voice.phonemes_to_ids(phonemes) == case["ids"]
+
+
+@pytest.mark.parametrize(
+    "case", FIXTURE["raw_cases"], ids=[c["name"] for c in FIXTURE["raw_cases"]]
+)
+def test_raw_case_is_brackets_alone(case):
+    """A ``--raw-phonemes`` line of the C++ / C# CLIs reads like ``[[ line ]]``.
+
+    The Python runtime has no ``--raw-phonemes``; ``PiperVoice`` is the
+    reference the fixture's ``raw_cases`` follow (``rules.raw``), including a
+    multilingual line's own ``^`` / ``$`` and a line with no known token.
+    """
+    voice = _voice(case["layout"])
+    sentences = voice.phonemize("[[ " + case["phonemes"] + " ]]")
+    assert len(sentences) == 1
+    assert voice.phonemes_to_ids(sentences[0]) == case["ids"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    FIXTURE["raw_blank_lines"],
+    ids=[c["name"] for c in FIXTURE["raw_blank_lines"]],
+)
+def test_raw_blank_line_is_skipped_like_a_blank_cli_line(case):
+    """``rules.raw``: a blank line is no utterance. The Python CLI reads each
+    stdin line with ``line.strip()`` and skips it when nothing is left, and
+    ``PiperVoice.phonemize`` gives no sentence for it."""
+    assert case["line"].strip() == ""
+    assert _voice("multilingual").phonemize(case["line"]) == []
+
+
+@pytest.mark.parametrize(
+    "case",
+    FIXTURE["raw_non_blank_lines"],
+    ids=[c["name"] for c in FIXTURE["raw_non_blank_lines"]],
+)
+def test_raw_non_blank_line_is_an_utterance(case):
+    assert case["line"].strip() != ""
 
 
 # These inputs hold a sentence end outside [[ ]] before more text, so
@@ -356,7 +396,9 @@ class TestInlineBlockScanCost:
             last = 0
             for match in self._OLD_PATTERN.finditer(text):
                 if match.start() > last:
-                    expected.append(inline.InlineSegment(False, text[last : match.start()]))
+                    expected.append(
+                        inline.InlineSegment(False, text[last : match.start()])
+                    )
                 expected.append(inline.InlineSegment(True, match.group(1).strip()))
                 last = match.end()
             if last < len(text):

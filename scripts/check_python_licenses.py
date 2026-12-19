@@ -28,6 +28,25 @@ FORBIDDEN_DISTRIBUTIONS = {"distance", "g2p-en"}
 COPYLEFT = re.compile(
     r"\b(?:AGPL|LGPL|GPL)(?:\b|(?=v?\d))|GNU (?:LESSER |AFFERO )?GENERAL PUBLIC", re.I
 )
+# The whole License field is checked for COPYLEFT. Only its first line used to
+# be checked when it was 300+ characters long, so GPL text further down passed
+# (#1060). A distribution listed here had its long License text reviewed: the
+# GPL is named only in bundled or historical text, not as the license of the
+# distribution. Its License field is checked on the first line only, with
+# License-Expression and the classifiers. Key: canonical name; value: why.
+REVIEWED_LICENSE_TEXT: dict[str, str] = {
+    "pandas": (
+        "the License field bundles the PSF license text, whose release history "
+        "table says 'GPL-compatible' and whose CNRI clause names the GNU "
+        "General Public License; pandas itself is BSD-3-Clause"
+    ),
+    "numpy": (
+        "the Linux and Windows wheels list the vendored GCC runtime "
+        "(numpy.libs/libgfortran) under GPL-3.0-with-GCC-exception in the "
+        "License field; the runtime library exception lets non-GPL programs "
+        "link it, and numpy itself is BSD-3-Clause"
+    ),
+}
 
 
 def load_overrides(pyproject: Path) -> list[str]:
@@ -88,7 +107,12 @@ def audit(distributions, roots: list[str], overrides: list[str] = ()) -> dict:
         ]
         if not any(s and s.upper() != "UNKNOWN" for s in declared):
             errors.append(f"Unreviewed license metadata: {name}")
-        if any(COPYLEFT.search(s) for s in declared):
+        checked = (
+            declared
+            if name in REVIEWED_LICENSE_TEXT
+            else [expression, license_text, *license_classifiers]
+        )
+        if any(COPYLEFT.search(s) for s in checked):
             errors.append(
                 f"GPL/LGPL/AGPL license in dependency closure: {parent} -> {name}: {declared}"
             )

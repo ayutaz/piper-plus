@@ -140,12 +140,46 @@ public class TextSplitterTests
     [Fact]
     public void ConsecutiveTerminators()
     {
-        // "Really?! Yes." -- '?' triggers first split, '!' is its own sentence
+        // Issue #1079: a run of terminators is one boundary, so "?!" stays
+        // with "Really" instead of making a chunk of "!" alone.
         List<string> result = TextSplitter.SplitSentences("Really?! Yes.");
-        Assert.Equal(3, result.Count);
-        Assert.Equal("Really?", result[0]);
-        Assert.Equal("!", result[1]);
-        Assert.Equal("Yes.", result[2]);
+        Assert.Equal(new[] { "Really?!", "Yes." }, result);
+    }
+
+    [Fact]
+    public void TerminatorRun_ClosingPunctuationAfterRunOnly()
+    {
+        // Issue #1079: the run is taken first, then the closing punctuation
+        // after it. A terminator after the closing punctuation starts the
+        // next chunk (docs/spec/text-splitter-contract.toml terminator_runs).
+        List<string> result = TextSplitter.SplitSentences("\u672c\u5f53\uff1f\u300d\uff01");
+        Assert.Equal(new[] { "\u672c\u5f53\uff1f\u300d", "\uff01" }, result);
+    }
+
+    [Fact]
+    public void TerminatorRun_EndsAtWhitespace()
+    {
+        // Issue #1079: whitespace ends the run.
+        List<string> result = TextSplitter.SplitSentences("Wait. . .");
+        Assert.Equal(new[] { "Wait.", ".", "." }, result);
+    }
+
+    [Fact]
+    public void TerminatorRun_AfterDecimalNumber()
+    {
+        // Issue #1079 / #831: "3.14" does not end a sentence; the full stop
+        // after "4" does and takes the rest of the run with it.
+        List<string> result = TextSplitter.SplitSentences("Pi is 3.14... Next.");
+        Assert.Equal(new[] { "Pi is 3.14...", "Next." }, result);
+    }
+
+    [Fact]
+    public void TerminatorRun_StopsBeforeInlinePhonemeBlock()
+    {
+        // Issue #1079 / #1016: a [[ ]] block right after a run is not part
+        // of the boundary and is never split.
+        List<string> result = TextSplitter.SplitSentences("Hi?![[ a. b ]] ok.");
+        Assert.Equal(new[] { "Hi?!", "[[ a. b ]] ok." }, result);
     }
 
     // ================================================================
