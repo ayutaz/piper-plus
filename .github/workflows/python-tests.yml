@@ -44,6 +44,7 @@ on:
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
       # Read by src/python_run/tests/test_input_sanitize_contract.py.
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
+      - 'tests/fixtures/g2p/ja_question_marker_cases.json'
       # Read by src/python_run/tests/test_inline_phonemes.py (#1087).
       - 'tests/fixtures/phoneme_input/inline_cases.json'
       # Read by the text-splitter contract tests (#831).
@@ -132,6 +133,7 @@ on:
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
       # Read by src/python_run/tests/test_input_sanitize_contract.py.
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
+      - 'tests/fixtures/g2p/ja_question_marker_cases.json'
       # Read by src/python_run/tests/test_inline_phonemes.py (#1087).
       - 'tests/fixtures/phoneme_input/inline_cases.json'
       # Read by the text-splitter contract tests (#831).
@@ -540,7 +542,7 @@ jobs:
         cd src/python_run
         # network (nltk download) の一過性の失敗だけを retry する。 pattern は
         # docs/spec/test-flake-retry-contract.toml の [python].only_rerun と同じ。
-        pytest tests/test_japanese_phonemization.py tests/test_multilingual_integration.py -v --tb=short --override-ini="addopts=" --reruns 1 --reruns-delay 1 --only-rerun 'Connection\w*Error|TimeoutError|ReadTimeout|ConnectTimeout|URLError|RemoteDisconnected|IncompleteRead|Address already in use|Only one usage of each socket address'
+        pytest tests/test_japanese_phonemization.py tests/test_multilingual_integration.py tests/test_ja_question_marker.py -v --tb=short --override-ini="addopts=" --reruns 1 --reruns-delay 1 --only-rerun 'Connection\w*Error|TimeoutError|ReadTimeout|ConnectTimeout|URLError|RemoteDisconnected|IncompleteRead|Address already in use|Only one usage of each socket address'
       env:
         PYTHONUTF8: '1'
 

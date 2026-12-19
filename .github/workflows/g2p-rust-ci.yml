@@ -15,6 +15,7 @@ on:
       - 'tests/fixtures/g2p/english_normalize_cases.json'
       # Mirrored into tests/fixtures/ and read by tests/input_sanitize.rs.
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
+      - 'tests/fixtures/g2p/ja_question_marker_cases.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - '.github/workflows/g2p-rust-ci.yml'
       # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
@@ -37,6 +38,7 @@ on:
       - 'tests/fixtures/g2p/english_normalize_cases.json'
       # Mirrored into tests/fixtures/ and read by tests/input_sanitize.rs.
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
+      - 'tests/fixtures/g2p/ja_question_marker_cases.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - '.github/workflows/g2p-rust-ci.yml'
       # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).

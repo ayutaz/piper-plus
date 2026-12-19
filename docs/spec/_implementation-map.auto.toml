@@ -5,8 +5,8 @@
 [meta]
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
-spec_count = 41
-unique_paths = 292
+spec_count = 42
+unique_paths = 300
 
 # Forward index: spec → paths
 
@@ -267,6 +267,25 @@ paths = [
     "src/rust/piper-plus-g2p/src/token_map.rs",
     "src/wasm/g2p/src/ja/phoneme-extract.js",
     "src/wasm/g2p/src/pua-map.js",
+]
+
+[spec."japanese-question-marker-contract.toml"]
+paths = [
+    "src/cpp/openjtalk_phonemize_utils.cpp",
+    "src/cpp/tests/test_ja_question_marker_contract.cpp",
+    "src/csharp/PiperPlus.Core.Tests/JaQuestionMarkerContractTests.cs",
+    "src/csharp/PiperPlus.Core/Phonemize/PiperPhonemeConverter.cs",
+    "src/go/phonemize/japanese.go",
+    "src/go/phonemize/japanese_question_marker_test.go",
+    "src/python/g2p/piper_plus_g2p/japanese.py",
+    "src/python/g2p/tests/test_ja_question_marker.py",
+    "src/python_run/piper_plus/phonemize/japanese.py",
+    "src/python_run/tests/test_ja_question_marker.py",
+    "src/rust/piper-core/src/phonemize/japanese.rs",
+    "src/rust/piper-core/tests/test_ja_question_marker_fixture.rs",
+    "src/rust/piper-plus-g2p/src/japanese.rs",
+    "src/rust/piper-plus-g2p/tests/ja_question_marker.rs",
+    "tests/fixtures/g2p/ja_question_marker_cases.json",
 ]
 
 [spec."language-id-map-contract.toml"]
@@ -729,6 +748,7 @@ specs = [
 [path."src/cpp/openjtalk_phonemize_utils.cpp"]
 specs = [
     "japanese-n-variant-contract.toml",
+    "japanese-question-marker-contract.toml",
 ]
 
 [path."src/cpp/phoneme_parser.cpp"]
@@ -795,6 +815,11 @@ specs = [
 [path."src/cpp/tests/test_input_sanitize_contract.cpp"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/cpp/tests/test_ja_question_marker_contract.cpp"]
+specs = [
+    "japanese-question-marker-contract.toml",
 ]
 
 [path."src/cpp/tests/test_jsonl_prosody_contract.cpp"]
@@ -866,6 +891,11 @@ specs = [
 [path."src/csharp/PiperPlus.Core.Tests/CliInputSanitizeTests.cs"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core.Tests/JaQuestionMarkerContractTests.cs"]
+specs = [
+    "japanese-question-marker-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core.Tests/Phonemize/TestData/swedish_lid_matrix.json"]
@@ -995,6 +1025,7 @@ specs = [
 [path."src/csharp/PiperPlus.Core/Phonemize/PiperPhonemeConverter.cs"]
 specs = [
     "japanese-n-variant-contract.toml",
+    "japanese-question-marker-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core/Phonemize/PortuguesePhonemizer.cs"]
@@ -1114,6 +1145,12 @@ specs = [
 specs = [
     "input-sanitize-contract.toml",
     "japanese-n-variant-contract.toml",
+    "japanese-question-marker-contract.toml",
+]
+
+[path."src/go/phonemize/japanese_question_marker_test.go"]
+specs = [
+    "japanese-question-marker-contract.toml",
 ]
 
 [path."src/go/phonemize/korean.go"]
@@ -1265,6 +1302,7 @@ specs = [
 specs = [
     "input-sanitize-contract.toml",
     "japanese-n-variant-contract.toml",
+    "japanese-question-marker-contract.toml",
 ]
 
 [path."src/python/g2p/piper_plus_g2p/korean.py"]
@@ -1339,6 +1377,11 @@ specs = [
 [path."src/python/g2p/tests/test_ja_golden.py"]
 specs = [
     "test-trigger-map.toml",
+]
+
+[path."src/python/g2p/tests/test_ja_question_marker.py"]
+specs = [
+    "japanese-question-marker-contract.toml",
 ]
 
 [path."src/python/g2p/tests/test_multilingual.py"]
@@ -1456,6 +1499,7 @@ specs = [
 [path."src/python_run/piper_plus/phonemize/japanese.py"]
 specs = [
     "japanese-n-variant-contract.toml",
+    "japanese-question-marker-contract.toml",
 ]
 
 [path."src/python_run/piper_plus/phonemize/multilingual.py"]
@@ -1507,6 +1551,11 @@ specs = [
 [path."src/python_run/tests/test_input_sanitize_contract.py"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/python_run/tests/test_ja_question_marker.py"]
+specs = [
+    "japanese-question-marker-contract.toml",
 ]
 
 [path."src/python_run/tests/test_json_input_cli.py"]
@@ -1613,6 +1662,7 @@ specs = [
 [path."src/rust/piper-core/src/phonemize/japanese.rs"]
 specs = [
     "japanese-n-variant-contract.toml",
+    "japanese-question-marker-contract.toml",
 ]
 
 [path."src/rust/piper-core/src/phonemize/portuguese.rs"]
@@ -1653,6 +1703,11 @@ specs = [
 [path."src/rust/piper-core/tests/fixtures/zh_en_loanword_matrix.json"]
 specs = [
     "loanword-mirrors.toml",
+]
+
+[path."src/rust/piper-core/tests/test_ja_question_marker_fixture.rs"]
+specs = [
+    "japanese-question-marker-contract.toml",
 ]
 
 [path."src/rust/piper-core/tests/test_text_splitter_contract.rs"]
@@ -1714,6 +1769,7 @@ specs = [
 specs = [
     "input-sanitize-contract.toml",
     "japanese-n-variant-contract.toml",
+    "japanese-question-marker-contract.toml",
 ]
 
 [path."src/rust/piper-plus-g2p/src/korean.rs"]
@@ -1771,6 +1827,11 @@ specs = [
 [path."src/rust/piper-plus-g2p/tests/input_sanitize.rs"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/rust/piper-plus-g2p/tests/ja_question_marker.rs"]
+specs = [
+    "japanese-question-marker-contract.toml",
 ]
 
 [path."src/rust/piper-python/pyproject.toml"]
@@ -2025,6 +2086,11 @@ specs = [
 [path."tests/fixtures/g2p/input_sanitize_cases.json"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."tests/fixtures/g2p/ja_question_marker_cases.json"]
+specs = [
+    "japanese-question-marker-contract.toml",
 ]
 
 [path."tests/fixtures/g2p/phoneme_test_cases.json"]

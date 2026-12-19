@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // ---------------------------------------------------------------------------
@@ -173,10 +174,39 @@ func labelsToTokensWithProsody(labels []string, text string) (*PhonemizeResult, 
 // Question type detection
 // ---------------------------------------------------------------------------
 
+// questionClosingPunctuation is the closing punctuation skipped at the end
+// of a sentence before its question marker is read. It is the 14-codepoint
+// closing set of docs/spec/text-splitter-contract.toml (the same set as
+// piperplus.isClosingPunctuation, which this module cannot import).
+var questionClosingPunctuation = map[rune]bool{
+	')':      true,
+	']':      true,
+	'}':      true,
+	'"':      true,
+	'\'':     true,
+	'\u00bb': true, // » Right-Pointing Double Angle Quotation Mark
+	'\u2019': true, // ’ Right Single Quotation Mark
+	'\u201d': true, // ” Right Double Quotation Mark
+	'\u300d': true, // 」 Right Corner Bracket
+	'\u300f': true, // 』 Right White Corner Bracket
+	'\u3011': true, // 】 Right Black Lenticular Bracket
+	'\uff09': true, // ） Fullwidth Right Parenthesis
+	'\uff3d': true, // ］ Fullwidth Right Square Bracket
+	'\uff63': true, // ｣ Halfwidth Right Corner Bracket
+}
+
 // getQuestionType returns the appropriate end-of-sentence marker based on
 // the text ending. Returns one of: "?!", "?.", "?~", "?", or "$".
+//
+// Trailing whitespace and closing punctuation (questionClosingPunctuation),
+// in any number and any order, are skipped before the ending is read, so a
+// question inside brackets keeps its marker: "「元気ですか？」" gives "?" and
+// "元気ですか？！」" gives "?!" (Issue #204 / #1079). Before this, only
+// whitespace was trimmed and such sentences ended with "$".
 func getQuestionType(text string) string {
-	stripped := strings.TrimSpace(text)
+	stripped := strings.TrimRightFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || questionClosingPunctuation[r]
+	})
 
 	// Multi-char patterns first (longer before shorter)
 	if strings.HasSuffix(stripped, "?!") ||
