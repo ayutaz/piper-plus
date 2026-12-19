@@ -17,6 +17,8 @@ on:
       - 'src/cpp/**'
       - 'scripts/build_ort_armv7.sh'
       - 'scripts/check_no_espeak_artifacts.py'
+      - 'scripts/check_wav_outputs.py'
+      - 'scripts/check_arm64_runtime.py'
       - 'scripts/fix_config_pua.py'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'src/wasm/openjtalk-web/test/browser/models.json'
@@ -140,17 +142,10 @@ jobs:
       - name: Verify native release artifacts
         run: python3 scripts/check_no_espeak_artifacts.py dist/piper-plus
 
+      # The ARM64 rule (mono PCM16 at 22050 Hz, 10% of the frames audible);
+      # any(samples) let one nonzero sample through (#1060).
       - name: Verify actual synthesized waveform
-        shell: python
-        run: |
-          import array
-          import wave
-          with wave.open('armv7-smoke/output.wav', 'rb') as wav:
-              assert wav.getframerate() == 22050
-              assert wav.getsampwidth() == 2
-              assert wav.getnframes() > wav.getframerate()
-              samples = array.array('h', wav.readframes(wav.getnframes()))
-              assert any(samples), 'Silent waveform'
+        run: python3 scripts/check_wav_outputs.py --min-seconds 1 armv7-smoke/output.wav
 
       - name: Upload binary artifact
         uses: actions/upload-artifact@v7.0.2
