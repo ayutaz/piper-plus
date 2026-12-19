@@ -4,6 +4,7 @@ import { resolve, join } from "node:path";
 import { createHash } from "node:crypto";
 import * as ort from "onnxruntime-web";
 import { PiperPlus } from "../src/index.js";
+import { floatToPcm16 } from "../src/audio-result.js";
 
 const workspace = resolve(process.argv[2]);
 const config = JSON.parse(readFileSync(join(workspace, "base.onnx.json"), "utf8"));
@@ -48,8 +49,11 @@ try {
     wav.writeUInt32LE(audio.length * 2, 40);
     let squareSum = 0;
     let peak = 0;
-    for (let i = 0; i < audio.length; i++) {
-      const sample = Math.round(Math.max(-1, Math.min(1, audio[i])) * 32767);
+    // The int16 conversion of AudioResult.toWav(): peak-normalized, as the
+    // native runtimes write it.
+    const pcm = floatToPcm16(audio);
+    for (let i = 0; i < pcm.length; i++) {
+      const sample = pcm[i];
       wav.writeInt16LE(sample, 44 + i * 2);
       squareSum += sample * sample;
       peak = Math.max(peak, Math.abs(sample));
