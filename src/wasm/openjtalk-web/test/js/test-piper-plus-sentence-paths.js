@@ -7,10 +7,18 @@
  *   padding and its post-trim, the Issue #499 EOS-region trim), as the
  *   Python runtime does (`PiperVoice.synthesize_stream_raw` runs every
  *   sentence through `synthesize_ids_to_raw`). Before, it ran the bare ids.
+ *   It also waits for the warm-up and checks `speakerEmbedding` as
+ *   synthesize() does, and ends every chunk with `sentenceSilence` seconds
+ *   of silence (default 0.2), as `synthesize_stream_raw` ends every chunk
+ *   with `sentence_silence`.
  * - synthesizeSsml (and synthesize() of an SSML text): every text segment
- *   gets `options.speakerEmbedding`. Before, the segments ran without it, so
- *   a zero-shot model read them in its default voice (or failed when its
- *   speaker_embedding dimension is dynamic).
+ *   gets `options.speakerEmbedding` and the short-text handling, as
+ *   `PiperVoice._synthesize_ssml_segments` runs every segment through
+ *   `synthesize_ids_to_raw`. Before, the segments ran the bare ids without
+ *   the embedding, so a zero-shot model read them in its default voice (or
+ *   failed when its speaker_embedding dimension is dynamic).
+ * - synthesizeWithVoiceCloning trims as synthesize() trims (durations-based
+ *   padding trim, the EOS-region trim, RMS only without durations).
  */
 
 import { describe, it } from "node:test";
@@ -97,6 +105,7 @@ describe("synthesizeStreaming applies the short-text strategies per sentence", (
     const chunks = [];
     await streamed.piper.synthesizeStreaming(text, {
       language: "ja",
+      sentenceSilence: 0,
       onChunk: (chunk) => chunks.push(chunk),
     });
     assert.equal(chunks.length, sentences.size);
@@ -169,4 +178,140 @@ describe("synthesizeSsml passes speakerEmbedding to every segment", () => {
       assert.deepEqual(feeds.speaker_embedding.dims, [1, 3]);
     }
   });
+});
+
+const SAMPLE_RATE = 22050;
+const PROSODY_INPUTS = ["input", "input_lengths", "scales", "lid", "prosody_features"];
+const SPEAKER_INPUTS = ["input", "input_lengths", "scales", "speaker_embedding"];
+const SPEAKER_METADATA = [
+  { name: "speaker_embedding", isTensor: true, type: "float32", shape: [1, 4] },
+];
+
+describe("synthesizeStreaming sentence silence, warm-up and option checks", () => {
+  const sentences = new Map([
+    ["はい。", encoded(5, 100)],
+    ["今日はとても良い天気ですね。", encoded(30, 200)],
+  ]);
+  const text = [...sentences.keys()].join("");
+  const encode = (sentence) => sentences.get(sentence);
+
+  async function stream(piper, options) {
+    const chunks = [];
+    await piper.synthesizeStreaming(text, {
+      language: "ja",
+      ...options,
+      onChunk: (chunk) => chunks.push(chunk),
+    });
+    return chunks;
+  }
+
+  it("ends every chunk with 0.2 s of silence by default, like sentence_silence", async () => {
+    const bare = await stream(makePiper({ inputNames: PROSODY_INPUTS, encode }).piper, {
+      sentenceSilence: 0,
+    });
+    for (const [options, seconds] of [
+      [{}, 0.2],
+      [{ sentenceSilence: 0.5 }, 0.5],
+    ]) {
+      const chunks = await stream(makePiper({ inputNames: PROSODY_INPUTS, encode }).piper, options);
+      assert.equal(chunks.length, bare.length);
+      // Python: int(sentence_silence * sample_rate) samples after each chunk.
+      const silence = Math.trunc(seconds * SAMPLE_RATE);
+      chunks.forEach((chunk, i) => {
+        assert.equal(chunk.length, bare[i].length + silence, `chunk ${i} length`);
+        assert.deepEqual(chunk.subarray(0, bare[i].length), bare[i]);
+        assert.ok(chunk.subarray(bare[i].length).every((v) => v === 0));
+      });
+    }
+  });
+
+  it("refuses a negative or non-finite sentenceSilence", async () => {
+    const { piper, runs } = makePiper({ inputNames: PROSODY_INPUTS, encode });
+    for (const sentenceSilence of [-0.1, Number.NaN, Number.POSITIVE_INFINITY, "0.2"]) {
+      await assert.rejects(stream(piper, { sentenceSilence }), RangeError);
+    }
+    assert.equal(runs.length, 0);
+  });
+
+  it("waits for the warm-up before the first run", async () => {
+    const { piper, runs } = makePiper({ inputNames: PROSODY_INPUTS, encode });
+    let finishWarmup;
+    piper._warmupPromise = new Promise((resolve) => {
+      finishWarmup = resolve;
+    });
+    const done = stream(piper, {});
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(runs.length, 0, "a sentence ran before the warm-up finished");
+    finishWarmup();
+    await done;
+    assert.equal(runs.length, sentences.size);
+    assert.equal(piper._warmupPromise, null);
+  });
+
+  it("refuses a speakerEmbedding that is not a Float32Array, as synthesize() does", async () => {
+    const { piper, runs } = makePiper({
+      inputNames: SPEAKER_INPUTS,
+      inputMetadata: SPEAKER_METADATA,
+      encode,
+    });
+    await assert.rejects(stream(piper, { speakerEmbedding: [0.5, 0.5, 0.5, 0.5] }), {
+      name: "TypeError",
+      message: "options.speakerEmbedding must be a Float32Array",
+    });
+    assert.equal(runs.length, 0);
+  });
+});
+
+describe("synthesizeSsml applies the short-text strategies per segment", () => {
+  const segments = new Map([
+    ["はい。", encoded(5, 100)],
+    ["今日はとても良い天気ですね。", encoded(30, 200)],
+  ]);
+  const encode = (segment) => segments.get(segment);
+  const ssml = '<speak>はい。<break time="100ms"/>今日はとても良い天気ですね。</speak>';
+
+  it("each segment is fed and trimmed as synthesize() feeds and trims it", async () => {
+    const ssmlPiper = makePiper({ inputNames: PROSODY_INPUTS, encode });
+    const result = await ssmlPiper.piper.synthesizeSsml(ssml, { language: "ja" });
+
+    const single = makePiper({ inputNames: PROSODY_INPUTS, encode });
+    const parts = [];
+    let i = 0;
+    for (const segment of segments.keys()) {
+      parts.push((await single.piper.synthesize(segment, { language: "ja" })).samples);
+      assert.deepEqual(
+        feedSummary(ssmlPiper.runs[i]),
+        feedSummary(single.runs[i]),
+        `feeds of segment ${i}`
+      );
+      i++;
+    }
+    const breakSamples = Math.floor(0.1 * SAMPLE_RATE);
+    const expected = new Float32Array(parts[0].length + breakSamples + parts[1].length);
+    expected.set(parts[0], 0);
+    expected.set(parts[1], parts[0].length + breakSamples);
+    assert.deepEqual(result.samples, expected);
+  });
+});
+
+describe("synthesizeWithVoiceCloning trims as synthesize() trims", () => {
+  const speakerEmbedding = new Float32Array([0.5, 0.5, 0.5, 0.5]);
+  for (const [label, ids] of [
+    ["a padded short input", encoded(5, 100)],
+    ["a long input (EOS-region trim)", encoded(30, 200)],
+  ]) {
+    it(label, async () => {
+      const make = () =>
+        makePiper({
+          inputNames: SPEAKER_INPUTS,
+          inputMetadata: SPEAKER_METADATA,
+          encode: () => ids,
+        }).piper;
+      const cloned = await make().synthesizeWithVoiceCloning("はい。", speakerEmbedding, {
+        language: "ja",
+      });
+      const plain = await make().synthesize("はい。", { language: "ja", speakerEmbedding });
+      assert.deepEqual(cloned.samples, plain.samples);
+    });
+  }
 });

@@ -141,6 +141,11 @@ export interface SynthesizeFromReferenceAudioParams {
 export interface StreamingSynthesizeOptions extends SynthesizeOptions {
   /** Called with each generated audio chunk. */
   onChunk?: (chunk: Float32Array) => void;
+  /**
+   * Seconds of silence at the end of every chunk (default 0.2), as the
+   * Python runtime's `sentence_silence`. Must be a finite number >= 0.
+   */
+  sentenceSilence?: number;
 }
 
 // ---------------------------------------------------------------------------

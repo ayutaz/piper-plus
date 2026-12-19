@@ -339,14 +339,15 @@ Returns `Promise<AudioResult>`.
 
 Streaming synthesis that splits text into sentences and delivers audio chunks via a callback. Each sentence is read as `synthesize()` reads it: with the A1/A2/A3 prosody the G2P gives it and the short-text handling (padding and scale adjustment for very short sentences).
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `language` | `string` | auto-detect | Target language code. |
-| `noiseScale` | `number` | `0.4` | Controls voice variation. |
-| `lengthScale` | `number` | `1.0` | Controls speech speed. |
-| `noiseW` | `number` | `0.5` | Controls phoneme duration variation. |
-| `speakerEmbedding` | `Float32Array` | -- | Same as `synthesize()`. |
-| `onChunk` | `function` | -- | Callback receiving a `Float32Array` of PCM samples per sentence. |
+| Option             | Type           | Default     | Description                                                                             |
+| ------------------ | -------------- | ----------- | --------------------------------------------------------------------------------------- |
+| `language`         | `string`       | auto-detect | Target language code.                                                                   |
+| `noiseScale`       | `number`       | `0.4`       | Controls voice variation.                                                               |
+| `lengthScale`      | `number`       | `1.0`       | Controls speech speed.                                                                  |
+| `noiseW`           | `number`       | `0.5`       | Controls phoneme duration variation.                                                    |
+| `speakerEmbedding` | `Float32Array` | --          | Same as `synthesize()`.                                                                 |
+| `sentenceSilence`  | `number`       | `0.2`       | Seconds of silence at the end of every chunk (the Python runtime's `sentence_silence`). |
+| `onChunk`          | `function`     | --          | Callback receiving a `Float32Array` of PCM samples per sentence.                        |
 
 Returns `Promise<void>`.
 

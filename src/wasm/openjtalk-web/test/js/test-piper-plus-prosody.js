@@ -247,6 +247,7 @@ describe("PiperPlus prosody_features with the multilingual test model (ORT Web)"
         const chunks = [];
         await piper.synthesizeStreaming("テスト。", {
           ...scales,
+          sentenceSilence: 0,
           onChunk: (chunk) => chunks.push(chunk),
         });
         assert.equal(chunks.length, 1);

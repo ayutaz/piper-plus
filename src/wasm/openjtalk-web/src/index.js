@@ -79,6 +79,10 @@ const DEFAULT_NOISE_SCALE = 0.4;
 const DEFAULT_LENGTH_SCALE = 1.0;
 const DEFAULT_NOISE_W = 0.5;
 const DEFAULT_SAMPLE_RATE = 22050;
+// Seconds of silence after each streamed sentence: Python's
+// DEFAULT_SENTENCE_SILENCE (docs/spec/cli-flag-contract.toml, #1074), which
+// `PiperVoice.synthesize_stream_raw` appends to every chunk.
+const DEFAULT_SENTENCE_SILENCE = 0.2;
 
 // ORT session contract constants (keep in sync with other runtimes —
 // docs/spec/ort-session-contract.toml). These are exposed as exports so
@@ -261,11 +265,13 @@ export class PiperPlus {
    * docs/spec/short-text-contract.toml, as the Python runtime does for each
    * sentence (`PiperVoice.synthesize_ids_to_raw`): Strategy B scales,
    * Strategy A padding, ONNX inference, then the padding post-trim or the
-   * Issue #499 EOS-region trim. `synthesize()` and `synthesizeStreaming()`
-   * share it.
+   * Issue #499 EOS-region trim. `synthesize()`, each sentence of
+   * `synthesizeStreaming()`, each segment of `synthesizeSsml()` and
+   * `synthesizeWithVoiceCloning()` share it.
    *
-   * @returns {Promise<{ audio: Float32Array, durations: Float32Array|null }>}
-   *   `durations` are those of the padded ids, as `_infer` returns them.
+   * @returns {Promise<{ audio: Float32Array, durations: Float32Array|null, paddedPhonemeIds: number[] }>}
+   *   `durations` are those of `paddedPhonemeIds` (the ids after Strategy A),
+   *   as `_infer` returns them.
    * @private
    */
   async _synthesizeIds(
@@ -312,7 +318,7 @@ export class PiperPlus {
       // drop to long-text outputs.
       audio = trimEosRegion(audio, durations, hop);
     }
-    return { audio, durations };
+    return { audio, durations, paddedPhonemeIds: padResult.phonemeIds };
   }
 
   /**
@@ -353,11 +359,7 @@ export class PiperPlus {
 
     const segments = parseSsml(ssmlText);
     const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
-    const baseNoiseScale =
-      options.noiseScale ?? this._config.inference?.noise_scale ?? DEFAULT_NOISE_SCALE;
-    const baseLengthScale =
-      options.lengthScale ?? this._config.inference?.length_scale ?? DEFAULT_LENGTH_SCALE;
-    const baseNoiseW = options.noiseW ?? this._config.inference?.noise_w ?? DEFAULT_NOISE_W;
+    const base = this._resolveScales(options);
 
     /** @type {Float32Array[]} */
     const chunks = [];
@@ -375,14 +377,17 @@ export class PiperPlus {
         if (phonemeIds.length === 0) {
           // fall through to break handling
         } else {
-          const inferResult = await this._infer(phonemeIds, prosodyFeatures, {
-            noiseScale: baseNoiseScale,
-            lengthScale: baseLengthScale * (seg.rate ?? 1.0),
-            noiseW: baseNoiseW,
+          // Each segment gets the short-text handling of synthesize(), as
+          // PiperVoice._synthesize_ssml_segments runs every segment through
+          // synthesize_ids_to_raw.
+          const { audio } = await this._synthesizeIds(phonemeIds, prosodyFeatures, {
+            noiseScale: base.noiseScale,
+            lengthScale: base.lengthScale * (seg.rate ?? 1.0),
+            noiseW: base.noiseW,
             language,
             speakerEmbedding: options.speakerEmbedding,
           });
-          chunks.push(inferResult.audio);
+          chunks.push(audio);
         }
       }
 
@@ -445,49 +450,23 @@ export class PiperPlus {
     // hard-code a value here. See docs/spec/inference-input-contract.toml.
 
     const language = options.language || this._detectLanguage(text);
-    // `let` (not `const`) because Strategy B (Dynamic Scales Adjustment) below
-    // reassigns noiseScale / noiseW for short inputs.
-    let noiseScale =
-      options.noiseScale ?? this._config.inference?.noise_scale ?? DEFAULT_NOISE_SCALE;
-    const lengthScale =
-      options.lengthScale ?? this._config.inference?.length_scale ?? DEFAULT_LENGTH_SCALE;
-    let noiseW = options.noiseW ?? this._config.inference?.noise_w ?? DEFAULT_NOISE_W;
 
     // 1. Phonemize
-    let { phonemeIds, prosodyFeatures } = await this._textToPhonemeIds(text, language);
+    const { phonemeIds, prosodyFeatures } = await this._textToPhonemeIds(text, language);
 
-    // --- Strategy B: Dynamic Scales Adjustment for short inputs ---
-    const originalLength = phonemeIds.length;
-    const adjusted = adjustScalesForShortInput(originalLength, noiseScale, noiseW);
-    noiseScale = adjusted.noiseScale;
-    noiseW = adjusted.noiseW;
-
-    // --- Strategy A: Silence Padding for short inputs ---
-    const padResult = padPhonemeIds(phonemeIds, prosodyFeatures);
-    phonemeIds = padResult.phonemeIds;
-    prosodyFeatures = padResult.prosodyFeatures;
-    const wasPadded = padResult.wasPadded;
-
-    // 2. ONNX inference with speaker embedding
-    const inferResult = await this._infer(phonemeIds, prosodyFeatures, {
-      noiseScale,
-      lengthScale,
-      noiseW,
-      language,
-      speakerEmbedding,
-    });
-    let audioData = inferResult.audio;
-    const durations = inferResult.durations;
-
-    // --- Strategy A (post-step): Trim silence introduced by padding ---
-    if (wasPadded) {
-      audioData = trimSilence(audioData);
-    }
+    // 2. Short-text handling, ONNX inference with the speaker embedding and
+    //    the post-trims of synthesize()
+    const { audio, durations, paddedPhonemeIds } = await this._synthesizeIds(
+      phonemeIds,
+      prosodyFeatures,
+      { ...this._resolveScales(options), language, speakerEmbedding }
+    );
 
     // 3. Wrap result — include phoneme timing when the model supports it
+    //    (from the ids that were fed, as before)
     const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
-    const timing = this._createTiming(durations, phonemeIds);
-    return new AudioResult(audioData, sampleRate, timing);
+    const timing = this._createTiming(durations, paddedPhonemeIds);
+    return new AudioResult(audio, sampleRate, timing);
   }
 
   /**
@@ -573,19 +552,43 @@ export class PiperPlus {
    * @param {string} text
    * @param {Object} [options]
    * @param {string} [options.language]
+   * @param {number} [options.sentenceSilence=0.2] - Seconds of silence at the
+   *   end of every chunk, as the Python runtime's `sentence_silence`.
    * @param {Function} [options.onChunk] - Called with a Float32Array per chunk.
    * @returns {Promise<void>}
    */
   async synthesizeStreaming(text, options = {}) {
     text = stripControlChars(text); // docs/spec/input-sanitize-contract.toml
     this._assertReady();
+    if (this._warmupPromise) {
+      await this._warmupPromise;
+      this._warmupPromise = null;
+    }
     if (!text) {
       throw new Error("text is required");
+    }
+    if (
+      options.speakerEmbedding !== undefined &&
+      options.speakerEmbedding !== null &&
+      !(options.speakerEmbedding instanceof Float32Array)
+    ) {
+      throw new TypeError("options.speakerEmbedding must be a Float32Array");
+    }
+    const sentenceSilence = options.sentenceSilence ?? DEFAULT_SENTENCE_SILENCE;
+    if (
+      typeof sentenceSilence !== "number" ||
+      !Number.isFinite(sentenceSilence) ||
+      sentenceSilence < 0
+    ) {
+      throw new RangeError("options.sentenceSilence must be a finite number of seconds >= 0");
     }
 
     const language = options.language || this._detectLanguage(text);
     const scales = this._resolveScales(options);
     const onChunk = options.onChunk || (() => {});
+    // Python: int(sentence_silence * sample_rate) samples after every chunk.
+    const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
+    const silenceSamples = Math.trunc(sentenceSilence * sampleRate);
 
     const pipeline = new StreamingTTSPipeline({
       // The pipeline hands what phonemize returns to synthesize, so the
@@ -604,7 +607,12 @@ export class PiperPlus {
           language,
           speakerEmbedding: options.speakerEmbedding,
         });
-        return audio;
+        if (silenceSamples === 0) {
+          return audio;
+        }
+        const chunk = new Float32Array(audio.length + silenceSamples);
+        chunk.set(audio, 0);
+        return chunk;
       },
       onAudioChunk: onChunk,
     });
