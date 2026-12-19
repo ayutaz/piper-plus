@@ -167,8 +167,9 @@ describe("PiperPlus prosody_features from text", () => {
 
   it("synthesizeStreaming feeds the G2P rows of each sentence", async () => {
     const bySentence = new Map([
-      ["今日は晴れです。", encoded(9, 100)],
-      ["明日は雨です。", encoded(7, 200)],
+      // At least MIN_PHONEME_IDS ids each, so no short-text padding.
+      ["今日は晴れです。", encoded(20, 100)],
+      ["明日は雨です。", encoded(16, 200)],
     ]);
     const { piper, runs } = makePiper({
       inputNames: WITH_PROSODY,
@@ -189,13 +190,13 @@ describe("PiperPlus prosody_features from text", () => {
   });
 
   it("synthesizeStreaming feeds zeros when the G2P gives no rows", async () => {
-    const { phonemeIds } = encoded(9, 0);
+    const { phonemeIds } = encoded(20, 0);
     const { piper, runs } = makePiper({
       inputNames: WITH_PROSODY,
       encode: () => ({ phonemeIds, prosodyFeatures: null }),
     });
     await piper.synthesizeStreaming("Hello there.", { language: "en" });
-    assert.deepEqual(runs[0].prosody_features.dims, [1, 9, 3]);
+    assert.deepEqual(runs[0].prosody_features.dims, [1, 20, 3]);
     assert.ok([...runs[0].prosody_features.data].every((v) => v === 0n));
   });
 });
@@ -255,10 +256,15 @@ describe("PiperPlus prosody_features with the multilingual test model (ORT Web)"
       const withRows = await stream();
       prosody = null;
       const withoutRows = await stream();
-      const direct = await piper._infer(line.phoneme_ids, rows, scales);
+      prosody = rows;
+      const direct = await piper.synthesize("テスト。", scales);
 
       assert.ok(withRows.length > 0);
-      assert.deepEqual(withRows, direct.audio, "streaming must feed the rows _infer feeds");
+      assert.deepEqual(
+        withRows,
+        direct.samples,
+        "streaming must read the sentence as synthesize()"
+      );
       assert.notDeepEqual(
         withRows,
         withoutRows,

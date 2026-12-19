@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A model that declares the `prosody_features` input now always gets it, as in the Python runtime: the A1/A2/A3 rows the G2P gave each phoneme id, or zeros when there are none. `synthesizeStreaming` fed no prosody, so it failed with `input 'prosody_features' is missing in 'feeds'` on the 6-language models; it now feeds each sentence's rows. The warm-up run feeds zeros instead of failing quietly, and rows are no longer dropped when `config.json` has no `prosody_id_map`. Rows that do not match the phoneme ids are refused (`piper-plus: prosody_features: wrong-shape-time-dim`). The `StreamingTTSPipeline` type takes the type `phonemize` returns as a parameter (default `number[]`).
+- `synthesizeStreaming` reads each sentence as `synthesize()` reads it, with the short-text handling (Strategy B scales, Strategy A padding and its trim for sentences under 15 ids, the EOS-region trim otherwise), as the Python runtime does for each streamed sentence. It ran the bare ids, so a short sentence in a stream sounded different from the same sentence through `synthesize()`. `synthesizeSsml`, and `synthesize()` of an SSML text, pass `speakerEmbedding` to every segment; the segments were read in the model's default voice, or failed when the model's `speaker_embedding` dimension is dynamic.
 
 ### Removed
 
