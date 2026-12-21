@@ -22,6 +22,21 @@ class RejectExternalEnglish(importlib.abc.MetaPathFinder):
             raise ImportError(f"External dependency forbidden: {fullname}")
 
 
+def check_wav(path: Path) -> dict:
+    """Apply the ARM64 smoke rule (``check_arm64_runtime.check_wav``) to ``path``.
+
+    ``python -I`` leaves scripts/ off sys.path, so the module is loaded from
+    the file next to this one instead of imported. It needs only the stdlib.
+    """
+    import importlib.util
+
+    rules = Path(__file__).resolve().with_name("check_arm64_runtime.py")
+    spec = importlib.util.spec_from_file_location("_wav_rules", rules)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.check_wav(path)
+
+
 def download_base(manifest_path: Path, output: Path) -> Path:
     manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
     model = next(m for m in manifest["models"] if m["name"] == "zero-shot-base-zs-v1")
@@ -198,23 +213,15 @@ def main() -> None:
                 voice.synthesize(
                     text, wav, language_id=language, speaker_embedding=embedding
                 )
-            with wave.open(str(target), "rb") as wav:
-                frames = wav.getnframes()
-                samples = np.frombuffer(wav.readframes(frames), dtype="<i2")
-                assert (
-                    frames > 0
-                    and samples.size
-                    and np.isfinite(samples).all()
-                    and np.any(samples)
-                )
-                result["wav"].append(
-                    {
-                        "file": target.name,
-                        "frames": frames,
-                        "rate": wav.getframerate(),
-                        "omitted_separators": sorted(absent & separators),
-                    }
-                )
+            checked = check_wav(target)
+            result["wav"].append(
+                {
+                    "file": target.name,
+                    "frames": checked["frames"],
+                    "rate": checked["sample_rate"],
+                    "omitted_separators": sorted(absent & separators),
+                }
+            )
     (args.output / "consumer-report.json").write_text(
         json.dumps(result, indent=2) + "\n", encoding="utf-8"
     )
