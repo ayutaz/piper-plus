@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797839619727,
+  "lastUpdate": 1797845432090,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -3882,6 +3882,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 215.1,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f448c3d8b8ecde6ac7ad6bb35d2d3d1575a9494f",
+          "message": "fix(python-run): read v1/v2 custom dictionaries in the runtime (#1362)\n\n* fix(python-run): read v1/v2 custom dictionaries in the runtime\n\nruntime の CustomDictionary は replacements しか読めず、既定の user_custom_dict.json (v2) が 0 件になっていたため、ほかのランタイムと同じ形式と規則で読み、apply_cases.json で照合する。辞書を含まない G2P を固定する openjtalk の fixture は、既定の辞書を外して作る。\n\n* docs(dictionary): describe the Python runtime custom dictionary\n\nruntime の CustomDictionary が v1/v2 形式と共有の規則で読み、OpenJTalk モデルでは既定の user_custom_dict.json を当てることを docs と CHANGELOG に書く。\n\n* ci(python): run python-tests when the default custom dictionary changes\n\nThe runtime dictionary test reads data/dictionaries/user_custom_dict.json, so the fixture trigger gate requires it in both paths lists.",
+          "timestamp": "2026-12-21T02:36:54-05:00",
+          "tree_id": "613f5d3b8de046095476053609c4eb3cdf381357",
+          "url": "https://github.com/ayutaz/piper-plus/commit/f448c3d8b8ecde6ac7ad6bb35d2d3d1575a9494f"
+        },
+        "date": 1797845430814,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0582,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 14.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 18.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 495.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 219.1,
             "unit": "MB"
           },
           {
