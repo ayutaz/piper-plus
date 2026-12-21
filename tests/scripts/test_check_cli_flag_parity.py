@@ -303,6 +303,7 @@ _CURRENT_DECLARATIONS = {
     "python_runtime": {
         "sentence-silence", "language", "speaker-embedding", "json-input",
         "output-raw", "list-models", "output-file", "output-dir",
+        "custom-dict", "output-timing", "timing-format", "no-warmup",
     },
     "python_train": {
         "language", "reference-audio", "speaker-embedding",
@@ -311,7 +312,8 @@ _CURRENT_DECLARATIONS = {
     "rust": {
         "sentence-silence", "phoneme-silence", "language", "reference-audio",
         "speaker-embedding", "speaker-encoder-model", "custom-dict",
-        "output-raw", "list-models", "timing", "stream",
+        "output-raw", "list-models", "timing", "stream", "output-timing",
+        "timing-format", "json-input", "no-warmup",
     },
     "go": {
         "sentence-silence", "phoneme-silence", "language", "reference-audio",
@@ -350,13 +352,22 @@ def test_npm_bin_declarations_are_found():
     assert {"model", "config", "json-input", "output-file", "noise-scale"} <= declared
 
 
-def test_rust_output_timing_gap_is_detected():
-    """Issue #1090: Rust spells the timing flag ``--timing``; the others use ``--output-timing``."""
+def test_rust_declares_the_contract_timing_flags_and_keeps_timing():
+    """Issue #1084: Rust takes ``--output-timing`` / ``--timing-format`` and
+    keeps ``--timing`` as a deprecated alias."""
     gate = _load()
     rust = _runtime_path("rust")
 
-    assert gate.flag_status(rust, "output-timing") == "missing"
-    assert gate.flag_status(rust, "timing") == "ok"
+    for flag in ("output-timing", "timing-format", "json-input", "timing"):
+        assert gate.flag_status(rust, flag) == "ok", flag
+
+
+def test_python_runtime_declares_the_issue_1084_flags():
+    gate = _load()
+    python = _runtime_path("python_runtime")
+
+    for flag in ("output-timing", "timing-format", "custom-dict", "no-warmup"):
+        assert gate.flag_status(python, flag) == "ok", flag
 
 
 def test_csharp_snake_only_flags_are_detected():
@@ -431,14 +442,28 @@ def test_no_warmup_is_required_outside_the_documented_gaps():
 
     assert entry["runtimes"] == "common"
     skipped = {runtime for runtime, flag in _skips_by_pair(contract) if flag == "no-warmup"}
-    assert skipped == {"python_runtime", "go"}
+    assert skipped == {"go"}
+
+
+def test_issue_1084_skips_are_gone():
+    """Rust and the Python runtime now declare these flags (Issue #1084)."""
+    skips = _skips_by_pair(_load()._load_contract())
+
+    for pair in [
+        ("rust", "output-timing"),
+        ("rust", "timing-format"),
+        ("rust", "json-input"),
+        ("python_runtime", "output-timing"),
+        ("python_runtime", "timing-format"),
+        ("python_runtime", "custom-dict"),
+        ("python_runtime", "no-warmup"),
+    ]:
+        assert pair not in skips, pair
 
 
 def test_renamed_flags_record_the_spelling_the_runtime_uses():
     skips = _skips_by_pair(_load()._load_contract())
 
-    assert skips[("rust", "output-timing")]["alternatives"] == ["timing"]
-    assert skips[("rust", "timing-format")]["alternatives"] == ["timing"]
     assert skips[("python_runtime", "model-dir")]["alternatives"] == [
         "data-dir",
         "download-dir",

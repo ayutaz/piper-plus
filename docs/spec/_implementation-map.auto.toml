@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 42
-unique_paths = 297
+unique_paths = 298
 
 # Forward index: spec → paths
 
@@ -61,6 +61,7 @@ paths = [
     "src/python_run/tests/test_cjk_punctuation_contract.py",
     "src/rust/piper-plus-g2p/tests/cjk_punctuation_contract.rs",
     "src/wasm/g2p/test/test-cjk-punctuation-contract.js",
+    "tests/PiperPlusG2PTests/CjkPunctuationContractTests.swift",
 ]
 
 [spec."cli-flag-contract.toml"]
@@ -2019,6 +2020,11 @@ specs = [
 [path."src/wasm/openjtalk-web/test/js/test-streaming-pipeline.js"]
 specs = [
     "text-splitter-contract.toml",
+]
+
+[path."tests/PiperPlusG2PTests/CjkPunctuationContractTests.swift"]
+specs = [
+    "cjk-punctuation-contract.toml",
 ]
 
 [path."tests/PiperPlusG2PTests/Fixtures/zh_en_loanword_matrix.json"]
