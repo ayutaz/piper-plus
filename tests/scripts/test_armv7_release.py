@@ -275,3 +275,24 @@ def test_armv7_workflow_passes_read_only_token_to_commit_check():
     steps = [s for job in workflow["jobs"].values() for s in job.get("steps", [])]
     build = next(s for s in steps if s.get("id") == "build-sdk")
     assert build["env"]["GITHUB_TOKEN"] == "${{ github.token }}"
+
+
+def test_armv7_waveform_uses_the_shared_audible_check():
+    """The smoke WAV passes the ARM64 rule, not ``any(samples)`` (#1060)."""
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/build-linux-armv7.yml").read_text(encoding="utf-8")
+    )
+    steps = workflow["jobs"]["build"]["steps"]
+    verify = next(
+        s for s in steps if s.get("name") == "Verify actual synthesized waveform"
+    )
+    run = " ".join(verify["run"].split())
+    assert "any(samples)" not in run
+    assert "python3 scripts/check_wav_outputs.py" in run
+    assert "--min-seconds 1" in run
+    assert "armv7-smoke/output.wav" in run
+    assert steps.index(next(s for s in steps if s.get("name") == "Build in Docker")) < steps.index(verify)
+    # True is the YAML 1.1 reading of the ``on:`` key.
+    paths = workflow[True]["pull_request"]["paths"]
+    assert "scripts/check_wav_outputs.py" in paths
+    assert "scripts/check_arm64_runtime.py" in paths
