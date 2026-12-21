@@ -51,6 +51,8 @@ on:
       - 'tests/fixtures/g2p/english_no_drop_words.json'
       # Read by src/python_run/tests/test_swedish_phonemization.py (#830).
       - 'tests/fixtures/g2p/sv_golden.json'
+      # Read by src/python_run/tests/test_swedish_lid_runtime.py (#1096).
+      - 'tests/fixtures/g2p/swedish_lid_matrix.json'
       - 'tests/fixtures/phoneme_timing/**'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
@@ -139,6 +141,8 @@ on:
       - 'tests/fixtures/g2p/english_no_drop_words.json'
       # Read by src/python_run/tests/test_swedish_phonemization.py (#830).
       - 'tests/fixtures/g2p/sv_golden.json'
+      # Read by src/python_run/tests/test_swedish_lid_runtime.py (#1096).
+      - 'tests/fixtures/g2p/swedish_lid_matrix.json'
       - 'tests/fixtures/phoneme_timing/**'
       - 'tests/fixtures/short_text/**'
       - 'tests/fixtures/ort_session/**'
