@@ -58,8 +58,7 @@ std::vector<piper::Phoneme> flatten(const std::vector<std::vector<piper::Phoneme
 }
 
 void checkDialect(const char* dialect,
-                  void (*phonemize)(const std::string&,
-                                    std::vector<std::vector<piper::Phoneme>>&,
+                  void (*phonemize)(const std::string&, std::vector<std::vector<piper::Phoneme>>&,
                                     std::vector<std::vector<piper::ProsodyFeature>>*)) {
     int count = 0;
     for (const auto& tc : fixture()["test_cases"]) {
