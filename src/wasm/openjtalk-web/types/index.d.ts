@@ -460,10 +460,15 @@ export class AudioResult {
   /** Play the audio through the browser's audio output. Resolves when playback finishes. */
   play(): Promise<void>;
 
-  /** Generate a WAV Blob (audio/wav). */
+  /** Generate a WAV Blob (audio/wav) with the samples of `toWav()`. */
   toBlob(): Blob;
 
-  /** Generate a WAV ArrayBuffer (PCM 16-bit, mono). */
+  /**
+   * Generate a WAV ArrayBuffer (PCM 16-bit, mono). The samples are
+   * peak-normalized as the native runtimes write them: scaled by
+   * `32767 / max(0.01, peak)` and clamped to ±32767. `samples` and `play()`
+   * keep the model output.
+   */
   toWav(): ArrayBuffer;
 
   /** Trigger a file download of the audio as a WAV file. */
