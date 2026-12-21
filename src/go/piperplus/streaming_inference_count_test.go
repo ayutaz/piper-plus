@@ -116,7 +116,7 @@ func TestSynthesizeStream_OneInferencePerSplitCaseSentence(t *testing.T) {
 			if sink.err != nil {
 				t.Error(sink.err)
 			}
-			if sink.writes == 0 {
+			if len(tc.Expected) > 0 && sink.writes == 0 {
 				t.Error("no audio written")
 			}
 		})

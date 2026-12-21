@@ -51,6 +51,7 @@ var (
 	downloadModel  string   // --download-model NAME
 	modelDir       string   // --model-dir DIR
 	phonemeSilence []string // --phoneme-silence (repeatable, "phoneme:seconds" format)
+	noWarmup       bool     // --no-warmup
 
 	// Voice cloning flags
 	referenceAudio      string // --reference-audio PATH
@@ -98,6 +99,7 @@ func init() {
 	pf.BoolVarP(&quiet, "quiet", "q", false, "disable all logging")
 	pf.StringArrayVar(&customDictPaths, "custom-dict", nil, "custom dictionary JSON file paths (repeatable)")
 	pf.StringVar(&modelDir, "model-dir", "", "model cache directory override")
+	pf.BoolVar(&noWarmup, "no-warmup", false, "skip ORT warmup (dummy inference at startup); PIPER_PLUS_DISABLE_WARMUP=1 does the same")
 
 	// Local flags for synthesis mode only.
 	f := rootCmd.Flags()
@@ -127,6 +129,14 @@ func init() {
 	f.StringVar(&speakerEncoderModel, "speaker-encoder-model", "", "speaker encoder ONNX model path")
 
 	rootCmd.AddCommand(serveCmd)
+}
+
+// appendWarmupOption adds piperplus.WithNoWarmup when --no-warmup is set.
+func appendWarmupOption(opts []piperplus.LoadOption, noWarmup bool) []piperplus.LoadOption {
+	if noWarmup {
+		opts = append(opts, piperplus.WithNoWarmup())
+	}
+	return opts
 }
 
 func main() {
@@ -327,6 +337,7 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 	if phonemeSilenceMap != nil {
 		loadOpts = append(loadOpts, piperplus.WithPhonemeSilenceLoad(phonemeSilenceMap))
 	}
+	loadOpts = appendWarmupOption(loadOpts, noWarmup)
 
 	voice, err := piperplus.LoadVoice(ctx, modelPath, loadOpts...)
 	if err != nil {

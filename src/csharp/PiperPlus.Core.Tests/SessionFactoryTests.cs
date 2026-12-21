@@ -467,18 +467,18 @@ public sealed class SessionFactoryTests
             Assert.Equal(autoDefault, options.IntraOpNumThreads);
         });
 
-        // Zero / negative → ignored, fall back to auto (parse succeeds but
-        // value < 1 fails the validity guard in ResolveIntraOpThreads).
+        // Zero / negative are integers, so they are clamped to 1 rather than
+        // ignored (issue #1081, [env_vars.parsing] of ort-session-contract.toml).
         WithEnv("PIPER_PLUS_INTRA_THREADS", "0", () =>
         {
             using SessionOptions options = SessionFactory.ConfigureSessionOptions();
-            Assert.Equal(autoDefault, options.IntraOpNumThreads);
+            Assert.Equal(1, options.IntraOpNumThreads);
         });
 
         WithEnv("PIPER_PLUS_INTRA_THREADS", "-3", () =>
         {
             using SessionOptions options = SessionFactory.ConfigureSessionOptions();
-            Assert.Equal(autoDefault, options.IntraOpNumThreads);
+            Assert.Equal(1, options.IntraOpNumThreads);
         });
 
         // Empty string is treated as unset → auto.

@@ -31,18 +31,28 @@ const G2P_AUTO_PARALLELISM_CAP: usize = 4;
 ///
 /// Resolution order mirrors the Python runtime
 /// (`src/python_run/piper_plus/voice.py::_resolve_g2p_parallelism`):
-///   * `PIPER_PLUS_G2P_PARALLELISM=1`: force serial.
+///   * `PIPER_PLUS_G2P_PARALLELISM=N` (N <= 1, including 0 and negative
+///     values): force serial.
 ///   * `PIPER_PLUS_G2P_PARALLELISM=N` (N >= 2): force N workers (capped at
 ///     `n_sentences`).
+///   * A value that is not a signed 64-bit integer (after trimming) warns
+///     and falls back to auto, like an unset variable.
 ///   * Otherwise (auto): `min(n_sentences, max(2, cores / 2),
 ///     G2P_AUTO_PARALLELISM_CAP)`. Falls back to 1 when `n_sentences <= 1`.
 pub fn resolve_g2p_parallelism(n_sentences: usize) -> usize {
     let raw = std::env::var("PIPER_PLUS_G2P_PARALLELISM").unwrap_or_default();
     let raw = raw.trim();
     if !raw.is_empty() {
-        match raw.parse::<usize>() {
-            Ok(0) | Ok(1) => return 1,
-            Ok(n) => return n.min(n_sentences).max(1),
+        // Signed 64-bit, per docs/spec/ort-session-contract.toml
+        // [env_vars.parsing]: `-1` must select the serial path, not auto.
+        match raw.parse::<i64>() {
+            Ok(n) if n <= 1 => return 1,
+            Ok(n) => {
+                return usize::try_from(n)
+                    .unwrap_or(usize::MAX)
+                    .min(n_sentences)
+                    .max(1);
+            }
             Err(_) => {
                 tracing::warn!(
                     "Invalid PIPER_PLUS_G2P_PARALLELISM={:?}; falling back to auto",

@@ -103,6 +103,7 @@ func LoadVoice(ctx context.Context, modelPath string, opts ...LoadOption) (*Voic
 		textDict = td
 	}
 
+	warmupAfterLoad(engine, loadOpts.NoWarmup, logger)
 	logger.Info("voice loaded", "model", modelPath, "device", loadOpts.Device)
 
 	return &Voice{

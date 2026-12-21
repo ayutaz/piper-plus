@@ -177,6 +177,7 @@ piper-plus -m model.onnx -t "Hello" --streaming | aplay -r 22050 -f S16_LE
 | `--custom-dict` | | Custom dictionary path (JSON v1/v2 or TSV); repeatable |
 | `-q, --quiet` | `false` | Suppress informational output |
 | `--debug` | `false` | Enable debug logging |
+| `--no-warmup` | `false` | Skip the two warmup inferences run after loading the model (also applies to `serve`). Loading is faster and the first synthesis slower. `PIPER_PLUS_DISABLE_WARMUP=1` does the same |
 
 ### Public zs-v1 model files
 
@@ -323,6 +324,7 @@ A `phoneme_ids` line may carry `prosody_features`, one A1/A2/A3 entry per phonem
 | `WithConfig(path string)` | Set an explicit config.json path. If omitted, auto-discovered from: `model.onnx.json` sidecar, then `config.json` in the model directory. |
 | `WithDevice(device string)` | Set inference device (default: `"cpu"`). See GPU Support below. |
 | `WithLogger(logger *slog.Logger)` | Set a custom structured logger. |
+| `WithNoWarmup()` | Skip the warmup. By default `LoadVoice` runs two dummy inferences (100 phonemes, scales `[0.4, 1.0, 0.5]`) after loading, so the first `Synthesize` call is not slowed by ONNX Runtime's lazy initialization. A warmup failure is logged and never fails the load. |
 
 ### SynthesisOption (for `Synthesize`)
 
@@ -512,6 +514,9 @@ flags such as `--text`, `--language`, or `--noise-scale` are not available to `s
 | `PIPER_PLUS_DEFAULT_MODEL` | Default model path when `--model` is not specified. |
 | `PIPER_PLUS_DEFAULT_CONFIG` | Default config.json path. Used when no explicit config is provided and no sidecar/directory config is found. |
 | `PIPER_PLUS_MODEL_DIR` | Override the default model cache directory for `ModelManager`. |
+| `PIPER_PLUS_DISABLE_WARMUP` | `1`, `true` or `yes` (case-insensitive, surrounding whitespace ignored) skips the load-time warmup, like `--no-warmup` / `WithNoWarmup()`. |
+| `PIPER_PLUS_INTRA_THREADS` | ONNX Runtime intra-op thread count. An integer is clamped to 1-4 (0 and negative values become 1); any other value is ignored with a warning. Unset: `min(logical cores / 2, 4)`. The session also uses 1 inter-op thread, `ORT_ENABLE_ALL` and sequential execution ([ORT session contract](../../docs/spec/ort-session-contract.toml)). |
+| `PIPER_PLUS_G2P_PARALLELISM` | Sentence-parallel G2P workers. An integer `<= 1` selects the serial path; `>= 2` sets the worker count (capped at the number of sentences); any other value, or unset, selects auto: `min(sentences, max(2, cores / 2), 4)`. |
 
 ## Error Types / エラー型
 

@@ -17,6 +17,9 @@ on:
       - 'src/go/phonemize/pua.go'
       - 'src/python_run/piper_plus/phonemize/token_mapper.py'
       - 'src/cpp/phoneme_parser.cpp'
+      - 'src/cpp/timing_helpers.hpp'
+      - 'src/cpp/openjtalk_phonemize_utils.cpp'
+      - 'src/python/jp_phoneme_map.py'
   pull_request:
     paths:
       - 'src/python/g2p/**'
@@ -33,6 +36,9 @@ on:
       - 'src/go/phonemize/pua.go'
       - 'src/python_run/piper_plus/phonemize/token_mapper.py'
       - 'src/cpp/phoneme_parser.cpp'
+      - 'src/cpp/timing_helpers.hpp'
+      - 'src/cpp/openjtalk_phonemize_utils.cpp'
+      - 'src/python/jp_phoneme_map.py'
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
