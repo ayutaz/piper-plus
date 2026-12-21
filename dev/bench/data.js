@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797864778889,
+  "lastUpdate": 1797890272558,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -4044,6 +4044,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 218.5,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "30a87d830225c7fa156faf4337137a7e8101d706",
+          "message": "fix(g2p): align pt-PT across runtimes and pin it with the shared fixture (#1334)\n\n* fix(g2p): count PUA affricates as consonants in the pt-EU pass\n\nランタイム側は tʃ/dʒ を PUA 1 文字で持つため、EU の子音判定から漏れ、estilo・altitude などで語中の s/w が BR のまま残り学習側と違っていた。7 実装を直し、各ランタイムに共通 fixture を読むテストを足した。\n\n* test(pt-dialect): gate a fixture-driven parity test per runtime\n\npt-dialect-contract.toml は全ランタイムが fixture で縛られると書きながら、fixture を読むのは Python だけで、そのテストも契約を開いていなかった。契約に [parity_tests] を足し、gate で各テストが fixture を読むことを確かめる。\n\n* feat(g2p): read pt-PT in Swift and the fixture in g2p/Kotlin/Swift\n\nRust の C FFI に pt-PT を登録し Swift の Language に europeanPortuguese を足す。Python g2p・Kotlin・Swift のテストも pt_dialect_parity.json を読み、契約の [parity_tests] を 10 件にする（Kotlin は C API に pt-PT が無いため BR のみ）。\n\n* fix(wasm-g2p): return { tokens, prosody } from pt-PT phonemize\n\nEuropeanPortugueseG2P#phonemize が配列を返していたため G2P.phonemize が pt-PT で必ず throw していた。ほかの言語クラスと同じ形にし、型宣言と fixture・input-sanitize のテストを足す。\n\n* fix(python): accept pt-BR, pt-br and pt-pt in MultilingualPhonemizer\n\n契約の [language_codes] にある pt-BR / pt-br / pt-pt が runtime の多言語 G2P で Unsupported language になっていたため、学習側の registry と同じく pt / pt-PT に読み替える。CHANGELOG に今回の追加分を 1 項目足す。\n\n* style(cpp): apply clang-format to the pt-EU changes\n\nThe cpp-lint gate checks the changed lines against .clang-format 18.1.8.\n\n* fix(cpp): match the pt dialect parity test to the prosody-aware phonemize signature\n\nThe Portuguese phonemize functions gained an optional prosody argument in #1337, so the test's function pointer must take it too.\n\n* style(cpp): clang-format the pt dialect parity test signature\n\nThe line breaks of the widened function pointer now match .clang-format.",
+          "timestamp": "2026-12-21T16:53:05-05:00",
+          "tree_id": "3eb8ce5d5598708e50017ceb5f7ba3c0cf4a5412",
+          "url": "https://github.com/ayutaz/piper-plus/commit/30a87d830225c7fa156faf4337137a7e8101d706"
+        },
+        "date": 1797890270435,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0609,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 15.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 15.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 579.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 217.2,
             "unit": "MB"
           },
           {
