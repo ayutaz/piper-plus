@@ -11,7 +11,8 @@
 #      Go / C# / WASM / C++).
 #   2. Cross-runtime parity fixture matrix (6 mirrors): a single shared
 #      fixture that EVERY runtime loads + asserts against, modeled on the
-#      ZH-EN loanword fixture matrix. Python reads the canonical directly.
+#      ZH-EN loanword fixture matrix. Python (g2p and runtime) and Swift
+#      read the canonical directly.
 #
 # Schema validation for group 1 is registered in code by the wrapper
 # (`register_schema_validator`) because it inspects JSON structure that
@@ -55,4 +56,4 @@ mirrors = [
   "src/rust/piper-core/tests/fixtures/swedish_lid_matrix.json",
 ]
 incident_refs = ["Issue #539"]
-notes = "Cross-runtime Swedish per-word LID parity fixture. Each runtime builds a detector with languages=[en,sv]/default_latin=en, runs segmentation, and asserts ('sv' in segment languages) == expect_contains_sv for every case. Python reads the canonical directly (no separate mirror)."
+notes = "Cross-runtime Swedish per-word LID parity fixture. Each runtime builds a detector with languages=[en,sv]/default_latin=en, runs segmentation, and asserts ('sv' in segment languages) == expect_contains_sv for every case. Python g2p, the Python runtime and Swift (tests/PiperPlusG2PTests/SwedishLidMatrixTests.swift, which compares an [en, sv] handle with an [en] handle because the Swift API exposes no detector) read the canonical directly (no separate mirror; Issue #1096)."
