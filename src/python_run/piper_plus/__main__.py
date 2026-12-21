@@ -95,20 +95,22 @@ _DISABLE_WARMUP_ENV = "PIPER_PLUS_DISABLE_WARMUP"
 
 
 def _load_custom_dict(paths: list[str]) -> Any:
-    """Load ``--custom-dict`` files with the shared dictionary implementation.
+    """Load ``--custom-dict`` files with the runtime dictionary.
 
-    ``piper_plus_g2p.custom_dict`` is the Python implementation that
-    ``tests/fixtures/dictionary/apply_cases.json`` is generated from, so the
-    CLI rewrites text exactly as the Rust, Go, C# and C++ CLIs do. Only the
-    given files are loaded (no bundled defaults), as in the other CLIs.
+    ``piper_plus.phonemize.japanese.CustomDictionary`` reads the JSON v1.0 /
+    v2.0 files and applies them with the rules
+    ``tests/fixtures/dictionary/apply_cases.json`` pins, so the CLI rewrites
+    text exactly as the Rust, Go, C# and C++ CLIs do without needing the
+    ``piper-plus-g2p`` package. Only the given files are loaded (no bundled
+    defaults), as in the other CLIs; a missing, oversized or non-JSON file
+    raises instead of being skipped.
     """
-    try:
-        from piper_plus_g2p.custom_dict import CustomDictionary
-    except ImportError as e:
-        raise ImportError(
-            "needs the piper-plus-g2p package (pip install piper-plus-g2p)"
-        ) from e
-    return CustomDictionary(paths, load_defaults=False)
+    from .phonemize.japanese import CustomDictionary
+
+    dictionary = CustomDictionary()
+    for path in paths:
+        dictionary.load_dictionary(path)
+    return dictionary
 
 
 def _timing_path_for_line(path: str, line: int) -> str:
@@ -263,7 +265,7 @@ def main() -> None:
             "Custom dictionary (JSON v1.0 / v2.0) that rewrites words in the "
             "input text before G2P; repeatable. Same formats and matching "
             "rules as the other runtimes (docs/features/custom-dictionary.md). "
-            "Needs the piper-plus-g2p package. Not applied to --json-input"
+            "Not applied to --json-input"
         ),
     )
     parser.add_argument(
@@ -376,7 +378,7 @@ def main() -> None:
     if args.custom_dict:
         try:
             custom_dict = _load_custom_dict(args.custom_dict)
-        except (ImportError, OSError, ValueError) as e:
+        except (OSError, ValueError) as e:
             parser.error(f"--custom-dict: {e}")
 
     # Download voice if file doesn't exist
@@ -517,7 +519,7 @@ def main() -> None:
         """Rewrite *text* with --custom-dict before G2P (no-op without one)."""
         if custom_dict is None:
             return text
-        rewritten = custom_dict.apply_to_text(text)
+        rewritten = custom_dict.apply(text)
         if rewritten != text:
             _LOGGER.debug("Custom dict: %r -> %r", text, rewritten)
         return rewritten
