@@ -262,6 +262,39 @@ func openJTalkPhonemeIDs(result *phonemize.PhonemizeResult, phonemeIDMap map[str
 	return ids, prosody
 }
 
+// paddedPhonemeIDs converts a G2P result to the PostProcessIDs layout
+// BOS, PAD, (id, PAD)..., EOS with one prosody entry per ID. A token with
+// several IDs gives its prosody to each of them and a token missing from
+// the map is dropped with its prosody, as
+// piper_train.tools.prepare_multilingual_dataset wrote the training data
+// (tests/fixtures/g2p/text_prosody_cases.json). phonemize.TokensToIDs gives
+// the IDs only: passing result.Prosody beside them shifted every row after
+// such a token.
+//
+// Kept in this package (not phonemize) so that GOWORK=off builds against the
+// released phonemize module get the same rows.
+func paddedPhonemeIDs(result *phonemize.PhonemizeResult, phonemeIDMap map[string][]int64) ([]int64, []*phonemize.ProsodyInfo) {
+	ids := make([]int64, 0, len(result.Tokens))
+	prosody := make([]*phonemize.ProsodyInfo, 0, len(result.Tokens))
+	for i, tok := range result.Tokens {
+		mapped := phonemize.RegisterToken(tok)
+		idList, ok := phonemeIDMap[mapped]
+		if !ok {
+			slog.Warn("unknown phoneme token, skipping", "token", tok, "mapped", mapped)
+			continue
+		}
+		var p *phonemize.ProsodyInfo
+		if i < len(result.Prosody) {
+			p = result.Prosody[i]
+		}
+		for _, id := range idList {
+			ids = append(ids, id)
+			prosody = append(prosody, p)
+		}
+	}
+	return phonemize.PostProcessIDs(ids, prosody, phonemeIDMap, result.EOSToken)
+}
+
 // prepareSynthesisRequest converts text into a SynthesisRequest ready for
 // engine.Synthesize. Carries no state, performs no inference, and is safe to
 // invoke concurrently from multiple goroutines as long as the underlying
@@ -306,17 +339,13 @@ func (v *Voice) prepareSynthesisRequest(text string, so SynthesisOptions) (*Synt
 		if err != nil {
 			return nil, false, fmt.Errorf("piperplus: phonemization failed: %w", err)
 		}
-		switch {
-		case v.config.IsMultilingual():
-			// Convert tokens to IDs and post-process.
-			phonemeIDs, prosody = phonemize.PostProcessMultilingualIDs(result, v.config.PhonemeIDMap)
-		case v.inlineLayout() == inlineLayoutOpenJTalk:
+		if v.inlineLayout() == inlineLayoutOpenJTalk {
 			// The Japanese G2P returns "^" ... EOS itself; PostProcessIDs would
 			// frame it a second time and add PAD the model was not trained with.
 			phonemeIDs, prosody = openJTalkPhonemeIDs(result, v.config.PhonemeIDMap)
-		default:
-			ids := phonemize.TokensToIDs(result.Tokens, v.config.PhonemeIDMap)
-			phonemeIDs, prosody = phonemize.PostProcessIDs(ids, result.Prosody, v.config.PhonemeIDMap, result.EOSToken)
+		} else {
+			// Multilingual and other single-language models.
+			phonemeIDs, prosody = paddedPhonemeIDs(result, v.config.PhonemeIDMap)
 		}
 	}
 

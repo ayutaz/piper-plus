@@ -28,19 +28,19 @@ Production crates の unwrap density を抑えることで、 panic-on-unexpecte
 """
 
 [crates.piper-core]
-current_pct = 1.88  # 541 / 28730
+current_pct = 1.94  # 562 / 29030
 max_pct = 2.09
 description = "Library core — error は Result で伝播するべき"
 
 [crates.piper-cli]
-current_pct = 0.95  # 11 / 1156
+current_pct = 0.73  # 8 / 1100
 # 実測 + 0.2 にしない例外。 行数が少なく (約 1100 行)、 0.2 pt が unwrap
 # 約 2 個に当たるため、 テストを少し足すだけで落ちる。 上限を 1.2 に固定する。
 max_pct = 1.2
 description = "CLI 経路 — argparse 失敗以外は panic を避ける"
 
 [crates.piper-python]
-current_pct = 0.12  # 1 / 862
+current_pct = 0.12  # 1 / 841
 max_pct = 0.32
 description = "PyO3 binding — Python 側に Result/PyErr で伝播するべき"
 

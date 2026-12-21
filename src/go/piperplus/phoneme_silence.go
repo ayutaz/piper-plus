@@ -159,12 +159,9 @@ func synthesizePhonemeSilence(
 	sampleRate int,
 	synthesize func(context.Context, *SynthesisRequest) (*SynthesisResult, error),
 ) (*SynthesisResult, error) {
+	// Validate also checks one prosody row per phoneme ID.
 	if err := req.Validate(); err != nil {
 		return nil, err
-	}
-	if req.ProsodyFeatures != nil && len(req.ProsodyFeatures) != len(req.PhonemeIDs) {
-		return nil, fmt.Errorf("piperplus: prosody length %d differs from phoneme IDs length %d",
-			len(req.ProsodyFeatures), len(req.PhonemeIDs))
 	}
 	if len(silence) == 0 {
 		return synthesize(ctx, req)

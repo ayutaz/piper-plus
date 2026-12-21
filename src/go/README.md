@@ -19,7 +19,7 @@ with ONNX Runtime inference via [yalue/onnxruntime_go](https://github.com/yalue/
 - **SSML basic profile** — `<speak>`, `<break>`, `<prosody rate>` via `piperplus/ssml` (W3C SSML subset, shared canonical with the Rust `piper-plus-g2p::ssml` mirror)
 - **Voice cloning** — `--reference-audio` + `--speaker-encoder-model` can supply a model-compatible `speaker_embedding`. The embedding dimension is read from the ONNX model; public zs-v1 uses CAM++ 192-dim embeddings, while legacy models may use ECAPA-TDNN 256-dim embeddings. CI run `38189966578` reports six-runtime inference from shared Python phoneme IDs; native G2P and listening quality were excluded, and quality approval remains false. The published reference-conditioned Python example was separately verified with PyPI `piper-plus==2.0.0`.
 - Short-text strategies A/B/C (silence padding, dynamic scales, SSML `<break>` auto-injection)
-- No ORT warmup and no `.opt.onnx` optimized-model cache: every load optimizes the model again (`docs/spec/ort-session-contract.toml` lists the runtimes that implement them)
+- ORT warmup: two dummy inferences after loading, as in the other runtimes (skip with `--no-warmup`, `WithNoWarmup()` or `PIPER_PLUS_DISABLE_WARMUP=1`). No `.opt.onnx` optimized-model cache yet: every load optimizes the model again (deferred, like C++ and WASM; see `docs/spec/ort-session-contract.toml`)
 - ZH-EN code-switching loanword dispatch (byte-for-byte in sync with the canonical Python `zh_en_loanword.json` and the 9 other runtime mirrors)
 - Model management with automatic download and caching
 - Direct phoneme ID input via JSONL
@@ -229,7 +229,7 @@ with those, pass a precomputed `--speaker-embedding` instead.
 |-------------------|-------------|
 | `piperplus.LoadVoice(ctx, modelPath, opts...) (*Voice, error)` | Load a TTS model. Config is auto-discovered. |
 | `voice.Synthesize(ctx, text, opts...) (*SynthesisResult, error)` | High-level: phonemize text and run inference. |
-| `voice.SynthesizeFromIDs(ctx, *SynthesisRequest) (*SynthesisResult, error)` | Low-level: synthesize from pre-computed phoneme IDs. |
+| `voice.SynthesizeFromIDs(ctx, *SynthesisRequest) (*SynthesisResult, error)` | Low-level: synthesize from pre-computed phoneme IDs. `ProsodyFeatures`, when not nil, must have one row per phoneme ID; otherwise a `*ProsodyFeaturesError` (`wrong-shape-time-dim`) is returned before inference. |
 | `voice.SynthesizeStream(ctx, text, AudioSink, opts...) error` | Stream synthesis sentence by sentence to an AudioSink. |
 | `voice.Config() *VoiceConfig` | Return the loaded voice configuration (read-only). |
 | `voice.Capabilities() ModelCapabilities` | Return detected model capabilities (multi-speaker, multilingual, prosody). |

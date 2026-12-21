@@ -30,7 +30,7 @@ type SynthesisRequest struct {
 	NoiseScale       float32            // generation noise (default 0.4)
 	LengthScale      float32            // speech rate (default 1.0)
 	NoiseW           float32            // duration predictor noise (default 0.5)
-	ProsodyFeatures  [][3]int64         // A1/A2/A3 per phoneme (nil = zero-fill)
+	ProsodyFeatures  [][3]int64         // A1/A2/A3 per phoneme ID, one row per ID (nil = zero-fill; see Validate)
 	PhonemeSilence   map[string]float64 // phoneme -> seconds of silence to insert after it (nil = use the WithPhonemeSilenceLoad default; empty = disabled)
 	SpeakerEmbedding []float32          // speaker embedding from encoder (nil = use SpeakerID)
 }
@@ -209,14 +209,30 @@ func (o *SynthesisOptions) Validate() error {
 // Validate checks a SynthesisRequest for cross-field invariants. It returns
 // ErrSpeakerIDEmbeddingExclusive when both SpeakerID is non-zero and
 // SpeakerEmbedding is non-empty. SpeakerID == 0 is treated as "unset" since
-// 0 is the default speaker for single-speaker models. Other validations
-// (PhonemeIDs non-empty, phoneme length cap) are enforced by the engine.
+// 0 is the default speaker for single-speaker models.
+//
+// ProsodyFeatures, when not nil, must have one row per phoneme ID; otherwise
+// Validate returns a *ProsodyFeaturesError with code
+// ProsodyErrWrongShapeTimeDim ("piper-plus: prosody_features:
+// wrong-shape-time-dim (N rows for M phoneme_ids)"), as the Python runtime's
+// synthesize_ids_to_raw and the JSONL input of every runtime reject it. nil
+// means no prosody (the model gets zeros).
+//
+// Other validations (PhonemeIDs non-empty, phoneme length cap) are enforced
+// by the engine.
 func (r *SynthesisRequest) Validate() error {
 	if r == nil {
 		return nil
 	}
 	if r.SpeakerID != 0 && len(r.SpeakerEmbedding) > 0 {
 		return ErrSpeakerIDEmbeddingExclusive
+	}
+	if r.ProsodyFeatures != nil && len(r.ProsodyFeatures) != len(r.PhonemeIDs) {
+		return &ProsodyFeaturesError{
+			Code: ProsodyErrWrongShapeTimeDim,
+			Detail: fmt.Sprintf("%d rows for %d phoneme_ids",
+				len(r.ProsodyFeatures), len(r.PhonemeIDs)),
+		}
 	}
 	return nil
 }

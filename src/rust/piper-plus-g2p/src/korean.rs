@@ -451,11 +451,17 @@ fn process_hangul_run(cps: &[char], out: &mut Vec<char>) {
 // Core phonemization
 // ---------------------------------------------------------------------------
 
-/// Convert Korean text to a sequence of phoneme chars.
+/// Convert Korean text to a sequence of phoneme chars and their prosody.
 ///
 /// Returns a flat vector of chars representing IPA phonemes (single chars or
 /// PUA-encoded multi-char tokens). Each char is already a final output token.
-fn text_to_phoneme_chars(text: &str) -> Vec<char> {
+///
+/// Prosody follows `phonemize_korean_with_prosody` of the Python
+/// `piper_plus_g2p.korean` (the training side): every phoneme of a word
+/// (a whitespace-separated part of the text) gets `a1 = 0`, `a2 = 0`,
+/// `a3 =` the number of Hangul syllables in the word (at least 1); the space
+/// between words gets `(0, 0, 0)`; punctuation gets none.
+fn text_to_phonemes_with_prosody(text: &str) -> Vec<(char, Option<ProsodyInfo>)> {
     let cps: Vec<char> = text.chars().collect();
     if cps.is_empty() {
         return Vec::new();
@@ -464,25 +470,46 @@ fn text_to_phoneme_chars(text: &str) -> Vec<char> {
     // Recompose NFD Hangul jamo sequences (macOS) into NFC precomposed syllables
     let cps = compose_hangul_jamo(&cps);
 
-    let mut sentence: Vec<char> = Vec::new();
+    let mut sentence: Vec<(char, Option<ProsodyInfo>)> = Vec::new();
     let mut need_space = false;
+    let space = Some(ProsodyInfo {
+        a1: 0,
+        a2: 0,
+        a3: 0,
+    });
 
     let n = cps.len();
     let mut i = 0;
+    // The prosody of the word `i` is in, recomputed at each word start.
+    let mut word = space;
+    let mut word_end = 0;
 
     while i < n {
         let ch = cps[i];
 
         // Whitespace -> mark word boundary
-        if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
+        if is_word_separator(ch) {
             need_space = true;
             i += 1;
             continue;
         }
 
+        if i >= word_end {
+            word_end = (i..n).find(|&j| is_word_separator(cps[j])).unwrap_or(n);
+            let syllables = cps[i..word_end]
+                .iter()
+                .filter(|&&c| is_hangul_syllable(c))
+                .count();
+            word = Some(ProsodyInfo {
+                a1: 0,
+                a2: 0,
+                a3: i32::try_from(syllables.max(1)).unwrap_or(i32::MAX),
+            });
+        }
+
         // Punctuation -> emit directly
         if is_punctuation(ch) {
-            sentence.push(ch);
+            sentence.push((ch, None));
             need_space = false;
             i += 1;
             continue;
@@ -491,7 +518,7 @@ fn text_to_phoneme_chars(text: &str) -> Vec<char> {
         // Hangul syllable run
         if is_hangul_syllable(ch) {
             if need_space && !sentence.is_empty() {
-                sentence.push(' ');
+                sentence.push((' ', space));
             }
 
             // Find the extent of the Hangul run
@@ -499,7 +526,9 @@ fn text_to_phoneme_chars(text: &str) -> Vec<char> {
             while i < n && is_hangul_syllable(cps[i]) {
                 i += 1;
             }
-            process_hangul_run(&cps[run_start..i], &mut sentence);
+            let mut phonemes = Vec::new();
+            process_hangul_run(&cps[run_start..i], &mut phonemes);
+            sentence.extend(phonemes.into_iter().map(|ph| (ph, word)));
             need_space = true;
             continue;
         }
@@ -507,9 +536,9 @@ fn text_to_phoneme_chars(text: &str) -> Vec<char> {
         // Latin alphabetic -> pass through lowercase
         if ch.is_ascii_alphabetic() {
             if need_space && !sentence.is_empty() {
-                sentence.push(' ');
+                sentence.push((' ', space));
             }
-            sentence.push(ch.to_ascii_lowercase());
+            sentence.push((ch.to_ascii_lowercase(), word));
             need_space = true;
             i += 1;
             continue;
@@ -522,6 +551,20 @@ fn text_to_phoneme_chars(text: &str) -> Vec<char> {
     sentence
 }
 
+/// The phonemes of [`text_to_phonemes_with_prosody`] without their prosody.
+#[cfg(test)]
+fn text_to_phoneme_chars(text: &str) -> Vec<char> {
+    text_to_phonemes_with_prosody(text)
+        .into_iter()
+        .map(|(ch, _)| ch)
+        .collect()
+}
+
+/// Whitespace that separates words.
+fn is_word_separator(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\n' | '\r')
+}
+
 // ---------------------------------------------------------------------------
 // KoreanPhonemizer
 // ---------------------------------------------------------------------------
@@ -532,7 +575,8 @@ fn text_to_phoneme_chars(text: &str) -> Vec<char> {
 /// into jamo and mapping each to IPA tokens. Basic liaison (연음화) is applied
 /// as the only phonological rule (no g2pk2 dependency).
 ///
-/// Prosody values are fixed at a1=0, a2=0, a3=0 for Korean.
+/// Prosody: a1 = a2 = 0 (Korean has no pitch accent or lexical stress),
+/// a3 = Hangul syllables of the word, as on the training side.
 pub struct KoreanPhonemizer;
 
 impl KoreanPhonemizer {
@@ -554,26 +598,13 @@ impl Phonemizer for KoreanPhonemizer {
     ) -> Result<(Vec<String>, Vec<Option<ProsodyInfo>>), G2pError> {
         let stripped = crate::phonemizer::strip_control_chars(text);
         let text: &str = &stripped;
-        let chars = text_to_phoneme_chars(text);
-
-        // Convert each char to a single-char String token.
-        // PUA codepoints are already assigned during phoneme emission,
-        // so no additional map_sequence step is needed.
-        let tokens: Vec<String> = chars.iter().map(|c| c.to_string()).collect();
-
-        // Prosody: all fixed at (0, 0, 0) for Korean
-        let prosody: Vec<Option<ProsodyInfo>> = tokens
-            .iter()
-            .map(|_| {
-                Some(ProsodyInfo {
-                    a1: 0,
-                    a2: 0,
-                    a3: 0,
-                })
-            })
-            .collect();
-
-        Ok((tokens, prosody))
+        // Each char is a single-char String token. PUA codepoints are
+        // already assigned during phoneme emission, so no additional
+        // map_sequence step is needed.
+        Ok(text_to_phonemes_with_prosody(text)
+            .into_iter()
+            .map(|(ch, prosody)| (ch.to_string(), prosody))
+            .unzip())
     }
 
     fn language_code(&self) -> &str {
@@ -772,15 +803,59 @@ mod tests {
     }
 
     #[test]
-    fn test_phonemizer_prosody_all_zero() {
+    fn test_phonemizer_prosody_single_syllable() {
         let p = KoreanPhonemizer::new();
         let (tokens, prosody) = p.phonemize_with_prosody("가").unwrap();
         assert!(!tokens.is_empty());
         assert_eq!(tokens.len(), prosody.len());
         for pi in &prosody {
             let info = pi.unwrap();
-            assert_eq!((info.a1, info.a2, info.a3), (0, 0, 0));
+            assert_eq!((info.a1, info.a2, info.a3), (0, 0, 1));
         }
+    }
+
+    /// The training side (`phonemize_korean_with_prosody`): a3 is the Hangul
+    /// syllables of the word, the space between words is (0, 0, 0) and
+    /// punctuation has no prosody.
+    #[test]
+    fn test_phonemizer_prosody_syllables_per_word() {
+        let p = KoreanPhonemizer::new();
+        let (tokens, prosody) = p.phonemize_with_prosody("이름이 뭐예요?").unwrap();
+        let rows: Vec<Option<(i32, i32, i32)>> = prosody
+            .iter()
+            .map(|pi| pi.map(|i| (i.a1, i.a2, i.a3)))
+            .collect();
+        let space = tokens.iter().position(|t| t == " ").unwrap();
+        assert_eq!(tokens.last().map(String::as_str), Some("?"));
+        let last = rows.len() - 1;
+        for (i, row) in rows.iter().enumerate() {
+            let expected = if i == space {
+                Some((0, 0, 0))
+            } else if i == last {
+                None
+            } else {
+                Some((0, 0, 3))
+            };
+            assert_eq!(*row, expected, "token {i} {:?}", tokens[i]);
+        }
+
+        // Each word counts its own syllables; punctuation is not one.
+        let (tokens, prosody) = p.phonemize_with_prosody("네, 가요").unwrap();
+        let a3: Vec<Option<i32>> = prosody.iter().map(|pi| pi.map(|i| i.a3)).collect();
+        assert_eq!(tokens, ["n", "e", ",", " ", "k", "a", "j", "o"]);
+        assert_eq!(
+            a3,
+            [
+                Some(1),
+                Some(1),
+                None,
+                Some(0),
+                Some(2),
+                Some(2),
+                Some(2),
+                Some(2)
+            ]
+        );
     }
 
     #[test]

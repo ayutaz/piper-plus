@@ -220,8 +220,10 @@ func (m *MultilingualPhonemizer) phonemizeWithDetector(text string, detector *Un
 			prevIsZh := i > 0 && segments[i-1].Language == "zh"
 			nextIsZh := i+1 < len(segments) && segments[i+1].Language == "zh"
 			if prevIsZh || nextIsZh {
-				tokens := zhCP.PhonemizeEmbeddedEnglish(seg.Text, loanwordD)
-				for _, tok := range tokens {
+				// With the prosody Python's phonemize_embedded_english
+				// returns (tone, 1, 1 per syllable).
+				tokens, prosody := zhCP.PhonemizeEmbeddedEnglishWithProsody(seg.Text, loanwordD)
+				for j, tok := range tokens {
 					if isBoundaryToken(seg.Language, tok) {
 						if eosOnlyTokens[tok] {
 							lastEOS = tok
@@ -229,7 +231,11 @@ func (m *MultilingualPhonemizer) phonemizeWithDetector(text string, detector *Un
 						continue
 					}
 					allTokens = append(allTokens, tok)
-					allProsody = append(allProsody, nil)
+					var p *ProsodyInfo
+					if j < len(prosody) {
+						p = prosody[j]
+					}
+					allProsody = append(allProsody, p)
 				}
 				continue
 			}
@@ -301,13 +307,44 @@ func isBoundaryToken(lang, tok string) bool {
 
 // PostProcessMultilingualIDs wraps PostProcessIDs using the EOSToken from
 // a PhonemizeResult. It converts tokens to IDs, then adds BOS/EOS markers
-// and inter-phoneme padding.
+// and inter-phoneme padding. The returned prosody has one entry per ID: a
+// token with several IDs gives its prosody to each, and a token missing
+// from the map is dropped with its prosody, as the training data was
+// written.
 func PostProcessMultilingualIDs(
 	result *PhonemizeResult,
 	phonemeIDMap map[string][]int64,
 ) ([]int64, []*ProsodyInfo) {
-	ids := TokensToIDs(result.Tokens, phonemeIDMap)
-	return PostProcessIDs(ids, result.Prosody, phonemeIDMap, result.EOSToken)
+	ids, prosody := tokensToIDsWithProsody(result.Tokens, result.Prosody, phonemeIDMap)
+	return PostProcessIDs(ids, prosody, phonemeIDMap, result.EOSToken)
+}
+
+// tokensToIDsWithProsody is TokensToIDs with the prosody of each token
+// repeated for each of its IDs (prosody is parallel to tokens).
+func tokensToIDsWithProsody(tokens []string, prosody []*ProsodyInfo, phonemeIDMap map[string][]int64) ([]int64, []*ProsodyInfo) {
+	ids := make([]int64, 0, len(tokens))
+	out := make([]*ProsodyInfo, 0, len(tokens))
+	for i, tok := range tokens {
+		mapped := RegisterToken(tok)
+		idList, ok := phonemeIDMap[mapped]
+		if !ok {
+			slog.Warn(
+				"unknown phoneme token, skipping",
+				"token", tok,
+				"mapped", mapped,
+			)
+			continue
+		}
+		var p *ProsodyInfo
+		if i < len(prosody) {
+			p = prosody[i]
+		}
+		for _, id := range idList {
+			ids = append(ids, id)
+			out = append(out, p)
+		}
+	}
+	return ids, out
 }
 
 // DefaultLatinLanguage determines the best Latin-script language from the

@@ -1037,9 +1037,12 @@ static std::vector<Phoneme> phonemizeWord(const std::vector<char32_t> &wordCps,
 // Public API
 // -----------------------------------------------------------------------
 
-void phonemize_swedish(const std::string &text,
-                       std::vector<std::vector<Phoneme>> &phonemes) {
+void phonemize_swedish(const std::string& text, std::vector<std::vector<Phoneme>>& phonemes,
+                       std::vector<std::vector<ProsodyFeature>>* prosody) {
     phonemes.clear();
+    if (prosody) {
+        prosody->clear();
+    }
 
     if (!utf8::is_valid(text.begin(), text.end())) {
         return;
@@ -1054,13 +1057,18 @@ void phonemize_swedish(const std::string &text,
     if (tokens.empty()) return;
 
     std::vector<Phoneme> sentence;
+    std::vector<ProsodyFeature> sentenceProsody;
     bool needSpace = false;
+
+    // The secondary stress marker; swedish.py gives it a2 = 1.
+    constexpr Phoneme IPA_SECONDARY_STRESS = 0x02CC;
 
     for (const auto &tok : tokens) {
         // Punctuation token
         if (!tok.isWord) {
             for (auto cp : tok.chars) {
                 sentence.push_back(cp);
+                sentenceProsody.push_back({0, 0, 0});
             }
             continue;
         }
@@ -1068,19 +1076,34 @@ void phonemize_swedish(const std::string &text,
         // Word token
         if (needSpace) {
             sentence.push_back(static_cast<Phoneme>(' '));
+            sentenceProsody.push_back({0, 0, 0});
         }
 
         std::string wordUtf8 = cpVecToUtf8(tok.chars);
         auto wordPhonemes = phonemizeWord(tok.chars, wordUtf8);
 
+        // A3: the word's phonemes without stress markers.
+        int wordPhonemeCount = 0;
+        for (auto p : wordPhonemes) {
+            if (p != IPA_STRESS && p != IPA_SECONDARY_STRESS) {
+                ++wordPhonemeCount;
+            }
+        }
+
         for (auto p : wordPhonemes) {
             sentence.push_back(p);
+            // A2: only the stress marker itself carries the stress.
+            const int a2 = p == IPA_STRESS ? 2 : (p == IPA_SECONDARY_STRESS ? 1 : 0);
+            sentenceProsody.push_back({0, a2, wordPhonemeCount});
         }
         needSpace = true;
     }
 
     if (!sentence.empty()) {
         phonemes.push_back(std::move(sentence));
+        if (prosody) {
+            prosody->push_back(std::move(sentenceProsody));
+        }
     }
 }
 

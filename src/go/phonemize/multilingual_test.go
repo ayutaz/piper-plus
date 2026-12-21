@@ -1,6 +1,7 @@
 package phonemize
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -743,6 +744,32 @@ func TestPostProcessMultilingualIDs(t *testing.T) {
 	// Prosody should be same length as IDs
 	if len(prosody) != len(ids) {
 		t.Errorf("prosody length %d != IDs length %d", len(prosody), len(ids))
+	}
+}
+
+// A token with several IDs gives its prosody to each ID and a token missing
+// from the map is dropped with its prosody, so later rows stay on their IDs
+// (tests/fixtures/g2p/text_prosody_cases.json, config "multi_id").
+func TestPostProcessMultilingualIDs_ProsodyPerID(t *testing.T) {
+	pa := &ProsodyInfo{A1: 0, A2: 2, A3: 3}
+	pz := &ProsodyInfo{A1: 9, A2: 9, A3: 9}
+	pb := &ProsodyInfo{A1: 0, A2: 0, A3: 3}
+	result := &PhonemizeResult{
+		Tokens:   []string{"a", "z", "b"},
+		Prosody:  []*ProsodyInfo{pa, pz, pb},
+		EOSToken: "$",
+	}
+	idMap := map[string][]int64{"_": {0}, "^": {1}, "$": {2}, "a": {10, 11}, "b": {12}}
+
+	ids, prosody := PostProcessMultilingualIDs(result, idMap)
+
+	wantIDs := []int64{1, 0, 10, 0, 11, 0, 12, 0, 2}
+	wantProsody := []*ProsodyInfo{nil, nil, pa, nil, pa, nil, pb, nil, nil}
+	if !reflect.DeepEqual(ids, wantIDs) {
+		t.Fatalf("IDs = %v, want %v", ids, wantIDs)
+	}
+	if !reflect.DeepEqual(prosody, wantProsody) {
+		t.Errorf("prosody = %v, want %v", prosody, wantProsody)
 	}
 }
 

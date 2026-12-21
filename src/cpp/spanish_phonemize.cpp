@@ -757,9 +757,12 @@ static void insertStressMarker(std::vector<Phoneme> &phonemes,
 // Public API
 // -----------------------------------------------------------------------
 
-void phonemize_spanish(const std::string &text,
-                       std::vector<std::vector<Phoneme>> &phonemes) {
+void phonemize_spanish(const std::string& text, std::vector<std::vector<Phoneme>>& phonemes,
+                       std::vector<std::vector<ProsodyFeature>>* prosody) {
     phonemes.clear();
+    if (prosody) {
+        prosody->clear();
+    }
 
     if (!utf8::is_valid(text.begin(), text.end())) {
         return;
@@ -774,6 +777,7 @@ void phonemize_spanish(const std::string &text,
     if (tokens.empty()) return;
 
     std::vector<Phoneme> sentence;
+    std::vector<ProsodyFeature> sentenceProsody;
     bool needSpace = false;
 
     for (const auto &tok : tokens) {
@@ -781,6 +785,7 @@ void phonemize_spanish(const std::string &text,
         if (!tok.isWord) {
             for (auto cp : tok.chars) {
                 sentence.push_back(cp);
+                sentenceProsody.push_back({0, 0, 0});
             }
             continue;
         }
@@ -788,9 +793,12 @@ void phonemize_spanish(const std::string &text,
         // Word token
         if (needSpace) {
             sentence.push_back(static_cast<Phoneme>(' '));
+            sentenceProsody.push_back({0, 0, 0});
         }
 
         auto res = g2pWord(tok.chars);
+        // A3: the word's phonemes before the stress marker goes in.
+        const int wordPhonemeCount = static_cast<int>(res.phonemes.size());
 
         // Check if unstressed function word
         std::string wordUtf8 = cpVecToUtf8(tok.chars);
@@ -802,13 +810,20 @@ void phonemize_spanish(const std::string &text,
         }
 
         for (auto p : res.phonemes) {
+            // A2: the marker and the vowel right after it are stressed.
+            const bool stressed = p == IPA_STRESS || (!sentence.empty() &&
+                                                      sentence.back() == IPA_STRESS && isVowel(p));
             sentence.push_back(p);
+            sentenceProsody.push_back({0, stressed ? 2 : 0, wordPhonemeCount});
         }
         needSpace = true;
     }
 
     if (!sentence.empty()) {
         phonemes.push_back(std::move(sentence));
+        if (prosody) {
+            prosody->push_back(std::move(sentenceProsody));
+        }
     }
 }
 

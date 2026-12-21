@@ -474,32 +474,14 @@ impl PiperVoice {
         // 別 API として残す。
         let is_short = crate::short_text::is_short_text(text);
 
-        // 1. Phonemize: テキストをトークン列 + プロソディ情報に変換
-        //    language_override があればラテン文字をその言語として読む。
-        let (tokens, prosody) = phonemize_text(
+        // 1-4. 音素化して IDs (BOS/EOS/PAD 込み) と ID ごとの prosody 行にする。
+        //      language_override があればラテン文字をその言語として読む。
+        let (ids, prosody_tensor) = text_to_ids_and_prosody(
             self.phonemizer.as_ref(),
+            &self.config,
             text,
             params.language_override.as_deref(),
         )?;
-
-        // 2. Convert tokens to IDs using phoneme_id_map
-        let phoneme_id_map = self
-            .phonemizer
-            .get_phoneme_id_map()
-            .unwrap_or(&self.config.phoneme_id_map);
-
-        let ids = piper_plus_g2p::encode::tokens_to_ids(&tokens, phoneme_id_map)
-            .map_err(PiperError::from)?;
-        let prosody_feats = prosody_to_optional_features(&prosody);
-
-        // 3. Post-process IDs (BOS/EOS/padding insertion, language-specific)
-        let (ids, prosody_feats) =
-            self.phonemizer
-                .post_process_ids(ids, prosody_feats, phoneme_id_map);
-
-        // 4. Build prosody tensor directly from post-processed features
-        //    (single pass: Option<ProsodyFeature>[] → Option<Vec<ProsodyFeature>>)
-        let prosody_tensor = build_prosody_tensor(&prosody_feats);
 
         // 5. Determine language_id from config
         //    language_override が指定されていればそちらを優先。
@@ -666,21 +648,8 @@ impl PiperVoice {
         text: &str,
         language: Option<&str>,
     ) -> Result<Vec<i64>, PiperError> {
-        let (tokens, prosody) = phonemize_text(self.phonemizer.as_ref(), text, language)?;
-
-        let phoneme_id_map = self
-            .phonemizer
-            .get_phoneme_id_map()
-            .unwrap_or(&self.config.phoneme_id_map);
-
-        let ids = piper_plus_g2p::encode::tokens_to_ids(&tokens, phoneme_id_map)
-            .map_err(PiperError::from)?;
-        let prosody_feats = prosody_to_optional_features(&prosody);
-
-        let (ids, _prosody_feats) =
-            self.phonemizer
-                .post_process_ids(ids, prosody_feats, phoneme_id_map);
-
+        let (ids, _prosody) =
+            text_to_ids_and_prosody(self.phonemizer.as_ref(), &self.config, text, language)?;
         Ok(ids)
     }
 
@@ -810,18 +779,66 @@ impl PiperVoice {
 // ヘルパー関数
 // ---------------------------------------------------------------------------
 
-/// テキストを音素化する。`language` を指定すると、多言語モデルでは
-/// ラテン文字のテキストをその言語として読む (es / fr / pt / sv は文字種だけでは
-/// 英語と区別できないため、指定がないと英語として音素化される)。
-fn phonemize_text(
+/// テキストを、モデルに渡す phoneme IDs と `prosody_features` 行に変換する
+/// (ONNX 推論なし)。
+///
+/// [`PiperVoice::synthesize_with_params`] と
+/// [`PiperVoice::phonemize_to_ids_with_language`] が使う経路そのもの。
+/// `phonemizer` は [`PiperVoice::create_phonemizer`] で `config` から作ったもの、
+/// `language` は [`SynthesisParams::language_override`] と同じ意味: 指定すると、
+/// 多言語モデルではラテン文字のテキストをその言語として読む (es / fr / pt / sv は
+/// 文字種だけでは英語と区別できないため、指定がないと英語として音素化される)。
+///
+/// 戻り値の prosody は ID ごとに 1 行 (`[a1, a2, a3]`)。BOS / PAD / EOS と
+/// prosody の無い音素は `[0, 0, 0]`。どの行にも prosody が無ければ `None`。
+pub fn text_to_ids_and_prosody(
     phonemizer: &dyn Phonemizer,
+    config: &VoiceConfig,
     text: &str,
     language: Option<&str>,
-) -> Result<(Vec<String>, Vec<Option<crate::phonemize::ProsodyInfo>>), PiperError> {
-    match language {
-        Some(lang) => phonemizer.phonemize_with_language(text, lang),
-        None => phonemizer.phonemize_with_prosody(text),
+) -> Result<(Vec<i64>, Option<Vec<crate::phonemize::ProsodyFeature>>), PiperError> {
+    // 1. Phonemize: テキストをトークン列 + プロソディ情報 + 文末トークンに変換
+    let (tokens, prosody, eos) = phonemizer.phonemize_with_eos(text, language)?;
+
+    // 2. Convert tokens to IDs using phoneme_id_map (ID ごとに 1 行)
+    let phoneme_id_map = phonemizer
+        .get_phoneme_id_map()
+        .unwrap_or(&config.phoneme_id_map);
+    let (ids, prosody_feats) = tokens_to_ids_and_rows(&tokens, &prosody, phoneme_id_map)?;
+
+    // 3. Post-process IDs (BOS/EOS/padding insertion, language-specific)
+    let (ids, prosody_feats) =
+        phonemizer.post_process_ids_with_eos(ids, prosody_feats, phoneme_id_map, &eos);
+
+    // 4. Build prosody tensor from post-processed features
+    Ok((ids, build_prosody_tensor(&prosody_feats)))
+}
+
+/// トークン列を phoneme IDs と ID ごとの prosody 行にする。
+///
+/// 1 トークンが複数 ID になるときは、その全 ID に同じ行を付ける。学習データ
+/// (`piper_train.tools.prepare_multilingual_dataset` の `_phonemize_single`) と
+/// Python ランタイム (`_lookup_phoneme_ids_and_rows`) の並べ方。map に無い
+/// トークンはエラー ([`piper_plus_g2p::encode::tokens_to_ids`] と同じ)。
+fn tokens_to_ids_and_rows(
+    tokens: &[String],
+    prosody: &[Option<crate::phonemize::ProsodyInfo>],
+    phoneme_id_map: &crate::config::PhonemeIdMap,
+) -> Result<(Vec<i64>, Vec<Option<crate::phonemize::ProsodyFeature>>), PiperError> {
+    let features = prosody_to_optional_features(prosody);
+    let mut ids = Vec::with_capacity(tokens.len());
+    let mut rows = Vec::with_capacity(tokens.len());
+    for (i, token) in tokens.iter().enumerate() {
+        let id_list = phoneme_id_map.get(token).ok_or_else(|| {
+            PiperError::from(piper_plus_g2p::G2pError::PhonemeIdNotFound {
+                phoneme: token.clone(),
+            })
+        })?;
+        let row = features.get(i).copied().flatten();
+        ids.extend_from_slice(id_list);
+        rows.extend(std::iter::repeat_n(row, id_list.len()));
     }
+    Ok((ids, rows))
 }
 
 /// ProsodyInfo 列を Option<ProsodyFeature> 列に変換する。
@@ -1033,9 +1050,11 @@ mod tests {
         )
         .unwrap();
 
-        let (tokens, _) = phonemize_text(phonemizer.as_ref(), "perro grande", Some("es")).unwrap();
+        let (tokens, _, _) = phonemizer
+            .phonemize_with_eos("perro grande", Some("es"))
+            .unwrap();
         assert_eq!(tokens, spanish);
-        let (tokens, _) = phonemize_text(phonemizer.as_ref(), "perro grande", None).unwrap();
+        let (tokens, _, _) = phonemizer.phonemize_with_eos("perro grande", None).unwrap();
         assert_ne!(
             tokens, spanish,
             "without a language, Latin text is read as English"

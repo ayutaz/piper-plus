@@ -273,6 +273,55 @@ def test_custom_dict_follows_the_shared_matching_rules(
     assert rec.phonemes == voice.phonemize("エーアイとRAID")
 
 
+def test_custom_dict_does_not_need_piper_plus_g2p(monkeypatch, tmp_path, model_file):
+    """The runtime dictionary is used, so the g2p package may be absent."""
+    monkeypatch.setitem(sys.modules, "piper_plus_g2p", None)
+    monkeypatch.setitem(sys.modules, "piper_plus_g2p.custom_dict", None)
+    voice = _make_voice()
+    rec = _Recorder(voice, monkeypatch)
+    dictionary = _write_dict(tmp_path / "d.json", {"GPU": "ジーピーユー"})
+
+    _run_cli(
+        monkeypatch,
+        [
+            "-m",
+            str(model_file),
+            "--custom-dict",
+            str(dictionary),
+            "GPUを使う",
+            "-f",
+            str(tmp_path / "out.wav"),
+        ],
+    )
+
+    assert rec.phonemes == voice.phonemize("ジーピーユーを使う")
+
+
+def test_invalid_custom_dict_is_an_error(monkeypatch, tmp_path, model_file, capsys):
+    voice = _make_voice()
+    rec = _Recorder(voice, monkeypatch)
+    broken = tmp_path / "broken.json"
+    broken.write_text("{not json", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as excinfo:
+        _run_cli(
+            monkeypatch,
+            [
+                "-m",
+                str(model_file),
+                "--custom-dict",
+                str(broken),
+                "GPU",
+                "-f",
+                str(tmp_path / "out.wav"),
+            ],
+        )
+
+    assert excinfo.value.code != 0
+    assert "broken.json" in capsys.readouterr().err
+    assert rec.phonemes == []
+
+
 def test_missing_custom_dict_is_an_error(monkeypatch, tmp_path, model_file, capsys):
     voice = _make_voice()
     rec = _Recorder(voice, monkeypatch)

@@ -55,6 +55,26 @@ pub trait Phonemizer: Send + Sync {
         self.phonemize_with_prosody(text)
     }
 
+    /// [`Self::phonemize_with_language`] (or [`Self::phonemize_with_prosody`]
+    /// when `language` is `None`) and the token the sentence ends with.
+    ///
+    /// The end token is `"$"` unless the text ends a Japanese question, whose
+    /// marker (`"?"`, or the PUA codepoint of `"?!"` / `"?."` / `"?~"`) the
+    /// multilingual phonemizer takes out of the tokens. Unlike
+    /// `MultilingualPhonemizer::last_eos`, the token is returned with this
+    /// call's tokens, so calls on several threads do not mix them up.
+    fn phonemize_with_eos(
+        &self,
+        text: &str,
+        language: Option<&str>,
+    ) -> Result<(Vec<String>, Vec<Option<ProsodyInfo>>, String), G2pError> {
+        let (tokens, prosody) = match language {
+            Some(lang) => self.phonemize_with_language(text, lang)?,
+            None => self.phonemize_with_prosody(text)?,
+        };
+        Ok((tokens, prosody, "$".to_string()))
+    }
+
     /// Language code (e.g. "ja", "en", "zh").
     fn language_code(&self) -> &str;
 

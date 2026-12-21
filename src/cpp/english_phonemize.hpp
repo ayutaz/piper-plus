@@ -37,9 +37,16 @@ std::string englishWordToArpabet(const std::string &word,
 //
 // Output is a vector of sentences (typically one), each sentence a vector
 // of Phoneme codepoints.
-void phonemize_english(const std::string &text,
-                       std::vector<std::vector<Phoneme>> &phonemes,
-                       const std::unordered_map<std::string, std::string> &cmuDict);
+//
+// `prosody` (optional) receives one A1/A2/A3 row per phoneme, as
+// english.py phonemize_english_with_prosody: a1 = 0; a2 = 2 for a primary
+// stress marker and the codepoints of its vowel, 1 for secondary, else 0;
+// a3 = the codepoints of the word's IPA (stress markers excluded; a
+// punctuation word counts its own characters); the word-boundary space is
+// [0, 0, 0].
+void phonemize_english(const std::string& text, std::vector<std::vector<Phoneme>>& phonemes,
+                       const std::unordered_map<std::string, std::string>& cmuDict,
+                       std::vector<std::vector<ProsodyFeature>>* prosody = nullptr);
 
 } // namespace piper
 

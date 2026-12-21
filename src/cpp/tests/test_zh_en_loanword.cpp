@@ -228,6 +228,70 @@ TEST(ZhEnLoanwordTest, EmbeddedEnglish_TwoEmbeddedEn) {
     EXPECT_EQ(combined.size(), chatgpt.size() + python.size());
 }
 
+// Python's phonemize_from_pinyin_syllables applies no tone sandhi to loanword
+// pinyin: "Java" (jia3 wa3) keeps two tone-3 syllables and "E" (yi1) before
+// "H" (ai1) stays tone 1, where the characters would change tone.
+TEST(ZhEnLoanwordTest, EmbeddedEnglish_NoToneSandhi) {
+    constexpr Phoneme kTone1 = 0xE046;
+    constexpr Phoneme kTone3 = 0xE048;
+    LoanwordData d;
+    d.version = 1;
+    d.loanwords["Java"] = {"jia3", "wa3"};
+    d.letter_fallback["E"] = {"yi1"};
+    d.letter_fallback["H"] = {"ai1"};
+
+    std::vector<Phoneme> java;
+    phonemizeEmbeddedEnglish("Java", java, d);
+    std::vector<Phoneme> tones;
+    for (Phoneme p : java) {
+        if (p >= 0xE046 && p <= 0xE04A) tones.push_back(p);
+    }
+    EXPECT_EQ(tones, (std::vector<Phoneme>{kTone3, kTone3}));
+
+    std::vector<Phoneme> eh;
+    std::vector<Phoneme> e;
+    std::vector<Phoneme> h;
+    phonemizeEmbeddedEnglish("EH", eh, d);
+    phonemizeEmbeddedEnglish("E", e, d);
+    phonemizeEmbeddedEnglish("H", h, d);
+    std::vector<Phoneme> separate = e;
+    separate.insert(separate.end(), h.begin(), h.end());
+    EXPECT_EQ(eh, separate);
+    ASSERT_FALSE(e.empty());
+    EXPECT_EQ(e.back(), kTone1);
+}
+
+// The prosody of the embedded-English path (Python phonemize_embedded_english):
+// every phoneme of a syllable gets [tone, 1, 1].
+TEST(ZhEnLoanwordTest, EmbeddedEnglish_ProsodyIsToneOneOne) {
+    LoanwordData d;
+    d.version = 1;
+    d.loanwords["Python"] = {"pai4", "sen1"};
+    d.acronyms["GPS"] = {"ji4", "pi4", "ai1", "si4"};
+
+    std::vector<Phoneme> out;
+    std::vector<ProsodyFeature> prosody;
+    phonemizeEmbeddedEnglish("Python GPS", out, d, &prosody);
+    ASSERT_EQ(prosody.size(), out.size());
+
+    // The tone marker ends each syllable; the syllable's phonemes share its row.
+    const std::vector<int> wantTones = {4, 1, 4, 4, 1, 4};
+    std::size_t syllable = 0;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        ASSERT_LT(syllable, wantTones.size());
+        EXPECT_EQ(prosody[i].a1, wantTones[syllable]) << "phoneme " << i;
+        EXPECT_EQ(prosody[i].a2, 1) << "phoneme " << i;
+        EXPECT_EQ(prosody[i].a3, 1) << "phoneme " << i;
+        if (out[i] >= 0xE046 && out[i] <= 0xE04A) ++syllable;
+    }
+    EXPECT_EQ(syllable, wantTones.size());
+
+    // Without the prosody pointer the phonemes are the same.
+    std::vector<Phoneme> plain;
+    phonemizeEmbeddedEnglish("Python GPS", plain, d);
+    EXPECT_EQ(plain, out);
+}
+
 // =========================================================================
 // Concurrent access (TICKET-05 P6 §8.14)
 // =========================================================================
