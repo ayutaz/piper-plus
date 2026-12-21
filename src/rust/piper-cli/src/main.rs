@@ -71,9 +71,21 @@ struct Cli {
     #[arg(long)]
     stream: bool,
 
-    /// 音素タイミング出力 (json, tsv, srt)
+    /// 音素タイミングを PATH に書き出す (- で stdout、形式は --timing-format、--text 入力のみ。duration 出力を持つモデルが必要)
+    #[arg(long, value_name = "PATH", conflicts_with = "timing")]
+    output_timing: Option<String>,
+
+    /// --output-timing の形式
+    #[arg(long, value_name = "FORMAT", default_value = "json", value_parser = ["json", "tsv", "srt"])]
+    timing_format: String,
+
+    /// 非推奨 (互換用): --output-timing PATH と --timing-format を使う。音素タイミングを FORMAT (json, tsv, srt) で stderr に出力
     #[arg(long, value_name = "FORMAT")]
     timing: Option<String>,
+
+    /// 互換用 (何もしない): --text も --batch も無いとき stdin は常に JSONL (phoneme_ids) として読む
+    #[arg(long)]
+    json_input: bool,
 
     /// 利用可能なデバイスを一覧表示
     #[arg(long)]
@@ -192,6 +204,112 @@ fn build_synthesis_params(cli: &Cli, speaker_emb: Option<Vec<f32>>) -> Result<Sy
     })
 }
 
+/// `--text` の合成結果から音素タイミングを組み立てる。モデルが durations を
+/// 返さないときは `None`。
+fn text_timing(
+    result: &piper_plus::SynthesisResult,
+    phoneme_id_map: &HashMap<String, Vec<i64>>,
+) -> Result<Option<piper_plus::timing::TimingResult>> {
+    let Some(ref durations) = result.durations else {
+        return Ok(None);
+    };
+    // 音素名は config の phoneme_id_map から逆引きする (issue #656)。以前は
+    // `ph_0`, `ph_1`, ... という連番プレースホルダを出していたため、timing
+    // 出力から音素を識別できず lip-sync 等の用途で使えなかった。
+    //
+    // ID 列は `result.phoneme_ids` (実際に推論へ渡したもの) を使う。
+    // `phonemize_to_ids(text)` を再実行して対応付けるのは誤りで、Strategy C が
+    // 10 文字以下のテキストを `<break time="300ms"/>` で SSML ラップするため
+    // 合成に使う音素列がテキスト由来のものと別物になる (実測: "Sol" で ID 11 個に
+    // 対し durations 111 個)。Strategy A の padding も前方に pad を挿入して
+    // index をずらす。
+    let (tokens, resolved) = piper_plus::timing::resolve_timing_tokens(
+        result.phoneme_ids.as_deref(),
+        durations.len(),
+        phoneme_id_map,
+        None,
+    );
+    if !resolved {
+        // 長さが合わないなら対応が取れない。誤った音素名を出すより
+        // プレースホルダのほうが害が小さい。
+        tracing::warn!(
+            "phoneme id count ({:?}) differs from durations ({}); \
+             falling back to positional labels because the \
+             id-to-duration alignment cannot be trusted",
+            result.phoneme_ids.as_deref().map(<[i64]>::len),
+            durations.len()
+        );
+    }
+    let mut timing = piper_plus::timing::durations_to_timing(
+        durations,
+        &tokens,
+        result.sample_rate,
+        piper_plus::timing::DEFAULT_HOP_LENGTH,
+    )?;
+    // PAD / BOS / EOS の entry を落とす (contract [calculation.special_ids])。
+    // walk の後に掛けるので残った entry の位置は動かない。
+    if let Some(ids) = result.phoneme_ids.as_deref() {
+        piper_plus::timing::drop_special_id_entries(&mut timing, ids);
+    }
+    // total は「呼び出し元が受け取るストリームの長さ」。cursor の合計ではない —
+    // cursor は trim された padding / EOS 区間も数えるため、実 WAV を超過する
+    // (実測 105.3%)。C++ は #662 で、Python は #660 で同じ基準に移っている。
+    timing.total_duration_ms = result.audio.len() as f64 / f64::from(result.sample_rate) * 1000.0;
+    // Strategy C prepends silence to the AUDIO, so every entry sits that much
+    // later in the stream the caller receives. durations describe the
+    // synthesized speech only, so the shift has to be applied here or
+    // short-text timing reads 300 ms early (#694 introduced the padding; this
+    // keeps the timestamps pointing at the delivered WAV). total は上で
+    // result.audio から取っており、その audio には Strategy C の前後無音が
+    // 既に含まれるので、offset は足さない (足すと 300 ms の二重計上になる)。
+    let offset_ms = result.leading_silence_seconds * 1000.0;
+    if offset_ms > 0.0 {
+        for entry in &mut timing.phonemes {
+            entry.start_ms += offset_ms;
+            entry.end_ms += offset_ms;
+        }
+    }
+    Ok(Some(timing))
+}
+
+/// 音素タイミングを `format` (json, tsv, srt) の文字列にする。
+fn format_timing(timing: &piper_plus::timing::TimingResult, format: &str) -> Result<String> {
+    Ok(match format {
+        "json" => timing.to_json()?,
+        "tsv" => timing.to_tsv(),
+        "srt" => timing.to_srt(),
+        _ => anyhow::bail!(
+            "Unknown timing format: '{}'. Use json, tsv, or srt.",
+            format
+        ),
+    })
+}
+
+/// `--output-timing PATH` の書き出し。Go / C# の CLI と同じく、JSON は末尾に
+/// 改行を付け、`-` は stdout に書く。
+fn write_timing_output(
+    path: &str,
+    timing: &piper_plus::timing::TimingResult,
+    format: &str,
+) -> Result<()> {
+    let mut data = format_timing(timing, format)?;
+    if format == "json" {
+        data.push('\n');
+    }
+    if path == "-" {
+        use std::io::Write;
+        let mut stdout = std::io::stdout().lock();
+        stdout
+            .write_all(data.as_bytes())
+            .and_then(|()| stdout.flush())
+            .context("Failed to write timing to stdout")?;
+    } else {
+        std::fs::write(path, data).with_context(|| format!("Failed to write timing to {path}"))?;
+        tracing::info!("Wrote phoneme timing ({}): {}", format, path);
+    }
+    Ok(())
+}
+
 fn jsonl_output_path(
     directory: Option<&std::path::Path>,
     file: Option<&str>,
@@ -260,6 +378,11 @@ fn main() -> Result<()> {
     if !cli.phoneme_silence.is_empty() && cli.timing.is_some() {
         anyhow::bail!(
             "--phoneme-silence cannot be combined with --timing; segmented synthesis has no aligned timing output"
+        );
+    }
+    if !cli.phoneme_silence.is_empty() && cli.output_timing.is_some() {
+        anyhow::bail!(
+            "--phoneme-silence cannot be combined with --output-timing; segmented synthesis has no aligned timing output"
         );
     }
 
@@ -363,6 +486,14 @@ fn main() -> Result<()> {
     // --text と --batch の排他チェック
     if cli.text.is_some() && cli.batch.is_some() {
         anyhow::bail!("--text and --batch are mutually exclusive");
+    }
+
+    // --output-timing は --text の一括合成でだけ書ける。ほかの入力では
+    // 黙って無視せず、モデルを読む前に止める。
+    if cli.output_timing.is_some() && (cli.text.is_none() || cli.stream) {
+        anyhow::bail!(
+            "--output-timing is only supported with --text (not with --stream, --batch or JSONL stdin)"
+        );
     }
 
     // Speaker conditioning の排他チェック (model 読み込みより前に fail-fast)。
@@ -711,94 +842,27 @@ fn main() -> Result<()> {
                 result.real_time_factor(),
             );
 
-            // --timing: 音素タイミング出力
+            // --timing (非推奨): 音素タイミングを stderr に出力
             if let Some(ref format) = cli.timing {
-                if let Some(ref durations) = result.durations {
-                    // 音素名は config の phoneme_id_map から逆引きする
-                    // (issue #656)。以前は `ph_0`, `ph_1`, ... という連番
-                    // プレースホルダを出していたため、timing 出力から音素を
-                    // 識別できず lip-sync 等の用途で使えなかった。
-                    //
-                    // ID 列は `result.phoneme_ids` (実際に推論へ渡したもの)
-                    // を使う。`phonemize_to_ids(text)` を再実行して対応付ける
-                    // のは誤りで、Strategy C が 10 文字以下のテキストを
-                    // `<break time="300ms"/>` で SSML ラップするため合成に使う
-                    // 音素列がテキスト由来のものと別物になる (実測: "Sol" で
-                    // ID 11 個に対し durations 111 個)。Strategy A の padding も
-                    // 前方に pad を挿入して index をずらす。
-                    let (tokens, resolved) = piper_plus::timing::resolve_timing_tokens(
-                        result.phoneme_ids.as_deref(),
-                        durations.len(),
-                        &voice.config().phoneme_id_map,
-                        None,
-                    );
-                    if !resolved {
-                        // 長さが合わないなら対応が取れない。誤った音素名を
-                        // 出すよりプレースホルダのほうが害が小さい。
-                        tracing::warn!(
-                            "phoneme id count ({:?}) differs from durations ({}); \
-                             falling back to positional labels because the \
-                             id-to-duration alignment cannot be trusted",
-                            result.phoneme_ids.as_deref().map(<[i64]>::len),
-                            durations.len()
-                        );
+                match text_timing(&result, &voice.config().phoneme_id_map) {
+                    Ok(Some(timing)) => eprintln!("{}", format_timing(&timing, format)?),
+                    Ok(None) => {
+                        tracing::warn!("Model does not output duration tensor; --timing ignored.")
                     }
-                    match piper_plus::timing::durations_to_timing(
-                        durations,
-                        &tokens,
-                        result.sample_rate,
-                        piper_plus::timing::DEFAULT_HOP_LENGTH,
-                    ) {
-                        Ok(mut timing) => {
-                            // PAD / BOS / EOS の entry を落とす (contract
-                            // [calculation.special_ids])。walk の後に掛ける
-                            // ので残った entry の位置は動かない。
-                            if let Some(ids) = result.phoneme_ids.as_deref() {
-                                piper_plus::timing::drop_special_id_entries(&mut timing, ids);
-                            }
-                            // total は「呼び出し元が受け取るストリームの長さ」。
-                            // cursor の合計ではない — cursor は trim された
-                            // padding / EOS 区間も数えるため、実 WAV を
-                            // 超過する (実測 105.3%)。C++ は #662 で、Python は
-                            // #660 で同じ基準に移っている。
-                            timing.total_duration_ms =
-                                result.audio.len() as f64 / f64::from(result.sample_rate) * 1000.0;
-                            // Strategy C prepends silence to the AUDIO, so
-                            // every entry sits that much later in the stream
-                            // the caller receives. durations describe the
-                            // synthesized speech only, so the shift has to be
-                            // applied here or short-text timing reads 300 ms
-                            // early (#694 introduced the padding; this keeps
-                            // the timestamps pointing at the delivered WAV).
-                            let offset_ms = result.leading_silence_seconds * 1000.0;
-                            if offset_ms > 0.0 {
-                                for entry in &mut timing.phonemes {
-                                    entry.start_ms += offset_ms;
-                                    entry.end_ms += offset_ms;
-                                }
-                                // total は上で result.audio から取っており、
-                                // その audio には Strategy C の前後無音が
-                                // 既に含まれる。ここで offset を足すと
-                                // 300 ms の二重計上になる。
-                            }
-                            let output = match format.as_str() {
-                                "json" => timing.to_json().unwrap_or_default(),
-                                "tsv" => timing.to_tsv(),
-                                "srt" => timing.to_srt(),
-                                _ => {
-                                    anyhow::bail!(
-                                        "Unknown timing format: '{}'. Use json, tsv, or srt.",
-                                        format
-                                    );
-                                }
-                            };
-                            eprintln!("{}", output);
-                        }
-                        Err(e) => tracing::warn!("Timing extraction failed: {}", e),
-                    }
-                } else {
-                    tracing::warn!("Model does not output duration tensor; --timing ignored.");
+                    Err(e) => tracing::warn!("Timing extraction failed: {}", e),
                 }
+            }
+
+            // --output-timing: 音素タイミングをファイル (- で stdout) に書き出す
+            if let Some(ref path) = cli.output_timing {
+                let timing = text_timing(&result, &voice.config().phoneme_id_map)
+                    .context("Timing extraction failed")?
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "--output-timing needs a model with a 'durations' output; this model returned none"
+                        )
+                    })?;
+                write_timing_output(path, &timing, &cli.timing_format)?;
             }
 
             // --sentence-silence: 文末に無音を追加

@@ -199,7 +199,7 @@ def test_sentence_phonemes_equality_includes_eos():
     assert question != SentencePhonemes(["b"], eos="?")
 
     assert question == ["a"]
-    assert ["a"] == question
+    assert question == ["a"]
     assert not question != ["a"]
     assert question != ["b"]
     assert question != ("a",)
@@ -221,7 +221,7 @@ def test_prosody_phonemes_equality_ignores_prosody():
     assert not rising == ProsodyPhonemes(["a", "u"])
 
     assert rising == ["a", "i"]
-    assert ["a", "i"] == rising
+    assert rising == ["a", "i"]
     assert not rising != ["a", "i"]
     assert rising != ["a"]
     assert rising != ("a", "i")
@@ -251,7 +251,11 @@ def test_japanese_question_on_the_released_multilingual_config():
 
 @pytest.mark.parametrize(
     ("text", "eos"),
-    [("元気ですか？！", "\ue016"), ("元気ですか?.", "\ue017"), ("元気ですか?~", "\ue018")],
+    [
+        ("元気ですか？！", "\ue016"),
+        ("元気ですか?.", "\ue017"),
+        ("元気ですか?~", "\ue018"),
+    ],
 )
 def test_japanese_compound_question_markers_are_one_sentence(text, eos):
     """The public text entry point keeps compound Japanese question markers."""
@@ -278,6 +282,83 @@ def test_compound_markers_require_adjacent_japanese_text(text):
     sentences = voice.phonemize(text, language_id=config["language_id_map"]["ja"])
 
     assert len(sentences) == 2
+
+
+@pytest.mark.parametrize(
+    ("text", "eos"),
+    [
+        ("元気ですか?!次です。", "\ue016"),
+        ("元気ですか？！次です。", "\ue016"),
+        ("元気ですか！？次です。", "\ue016"),
+        ("元気ですか?.次です。", "\ue017"),
+        ("元気ですか？。次です。", "\ue017"),
+        ("元気ですか。？次です。", "\ue017"),
+        ("元気ですか～？次です。", "\ue018"),
+        ("元気ですか?~次です。", "\ue018"),
+        ("元気ですか？～次です。", "\ue018"),
+    ],
+)
+def test_every_compound_question_marker_ends_its_sentence(text, eos):
+    """Each compound marker is the EOS of its sentence, and the text after
+    it is the next sentence, whether the splitter or the merge keeps it."""
+    config = json.loads(MULTILINGUAL_CONFIG.read_text(encoding="utf-8"))
+    voice = PiperVoice(session=None, config=PiperConfig.from_dict(config))  # type: ignore[arg-type]
+
+    sentences = voice.phonemize(text, language_id=config["language_id_map"]["ja"])
+
+    assert [s.eos for s in sentences] == [eos, "$"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "元気ですか?!次です。",
+        "元気ですか?.次です。",
+        "元気ですか？！次です。",
+        "元気ですか！？次です。",
+        "元気ですか？。次です。",
+        "元気ですか。？次です。",
+        "元気ですか～？次です。",
+        "元気ですか？！」次です。",
+        "本当?!本当？！",
+    ],
+)
+def test_splitter_already_keeps_terminator_pairs(text):
+    """A run of terminators is one boundary (Issue #1079), so the splitter
+    keeps "?!", "？。" and the like whole and the merge has nothing to do.
+    Only a marker whose second character is not a terminator ("?~",
+    "？～") is still split, and the merge joins it."""
+    from piper_plus.voice import _merge_japanese_compound_markers
+
+    config = json.loads(MULTILINGUAL_CONFIG.read_text(encoding="utf-8"))
+    voice = PiperVoice(session=None, config=PiperConfig.from_dict(config))  # type: ignore[arg-type]
+    ja = config["language_id_map"]["ja"]
+    sentences = voice._split_sentences(text)
+
+    merged = _merge_japanese_compound_markers(voice.config, text, sentences, ja)
+
+    assert merged == sentences
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("元気ですか?~次です。", ["元気ですか?~", "次です。"]),
+        ("元気ですか？～次です。", ["元気ですか？～", "次です。"]),
+    ],
+)
+def test_merge_joins_a_tilde_after_the_question_mark(text, expected):
+    from piper_plus.voice import _merge_japanese_compound_markers
+
+    config = json.loads(MULTILINGUAL_CONFIG.read_text(encoding="utf-8"))
+    voice = PiperVoice(session=None, config=PiperConfig.from_dict(config))  # type: ignore[arg-type]
+    ja = config["language_id_map"]["ja"]
+    sentences = voice._split_sentences(text)
+    assert len(sentences) == 2
+
+    merged = _merge_japanese_compound_markers(voice.config, text, sentences, ja)
+
+    assert merged == expected
 
 
 def test_compound_marker_does_not_consume_following_sentence():
