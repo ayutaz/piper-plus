@@ -196,19 +196,31 @@ def build() -> dict:
             "scripts/regenerate_text_prosody_fixture.py; do not edit by hand."
         ),
         "rules": [
-            "language: the requested language. The Latin-script default of the "
-            "multilingual phonemizer is that language when it is es/fr/pt/sv, en "
-            "otherwise.",
-            "The phonemizer segments text into the languages of the config's "
-            "language_id_map.",
-            "phonemes / phoneme_prosody: the PUA-mapped phonemes of the G2P and "
-            "their A1/A2/A3 (null: none), without BOS and EOS. For diagnostics.",
-            "phoneme_ids: BOS, PAD, (id, PAD)..., EOS; a pause whose ID is PAD gets "
-            "no extra PAD. A phoneme with several IDs gives its row to each ID.",
-            "prosody_features: one [a1, a2, a3] row per phoneme ID; BOS, PAD, EOS "
-            "and phonemes without prosody get [0, 0, 0].",
-            "ja: the sentence-end marker is the EOS (? only; ?! ?. ?~ end with $). "
-            "Other languages: ? is a phoneme.",
+            (
+                "language: the requested language. The Latin-script default of the "
+                "multilingual phonemizer is that language when it is es/fr/pt/sv, en "
+                "otherwise."
+            ),
+            (
+                "The phonemizer segments text into the languages of the config's "
+                "language_id_map."
+            ),
+            (
+                "phonemes / phoneme_prosody: the PUA-mapped phonemes of the G2P and "
+                "their A1/A2/A3 (null: none), without BOS and EOS. For diagnostics."
+            ),
+            (
+                "phoneme_ids: BOS, PAD, (id, PAD)..., EOS; a pause whose ID is PAD gets "
+                "no extra PAD. A phoneme with several IDs gives its row to each ID."
+            ),
+            (
+                "prosody_features: one [a1, a2, a3] row per phoneme ID; BOS, PAD, EOS "
+                "and phonemes without prosody get [0, 0, 0]."
+            ),
+            (
+                "ja: the sentence-end marker is the EOS (? only; ?! ?. ?~ end with $). "
+                "Other languages: ? is a phoneme."
+            ),
         ],
         "configs": configs,
         "cases": cases,
