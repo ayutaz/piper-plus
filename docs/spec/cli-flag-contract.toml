@@ -263,11 +263,6 @@ reason = "No raw-phoneme line mode; text accepts `[[ phonemes ]]` inline notatio
 
 # --- Issue #1090: warmup ---------------------------------------------------
 
-[[skips]]
-runtime = "go"
-flag = "no-warmup"
-reason = "The Go runtime runs no ORT warmup, so there is nothing to disable."
-
 # --- Issue #1090: model catalog --------------------------------------------
 
 [[skips]]

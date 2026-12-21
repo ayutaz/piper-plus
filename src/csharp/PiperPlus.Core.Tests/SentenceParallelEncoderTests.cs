@@ -12,6 +12,9 @@ namespace PiperPlus.Core.Tests;
 /// Unit tests for <see cref="SentenceParallelEncoder"/> — Phase 1 of issue #383
 /// (parallel per-sentence G2P).
 /// </summary>
+// ResolveParallelism reads PIPER_PLUS_G2P_PARALLELISM, which EnvParseContractTests
+// also sets, so both run in the serialized "EnvVars" collection (issue #1081).
+[Collection("EnvVars")]
 public class SentenceParallelEncoderTests
 {
     /// <summary>

@@ -30,15 +30,39 @@ _LOGGER = logging.getLogger(__name__)
 # Latin-script language priority for default_latin_language detection
 _LATIN_PRIORITY = ("en", "es", "pt", "fr")
 
-# BCP-47 dialect aliases. Resolved transparently by `PhonemizerRegistry.get`.
-# Keep entries case-insensitive by registering both upper- and lower-case
-# region subtag forms. For policy / supported codes see
-# `docs/spec/pt-dialect-contract.toml`.
-_LANGUAGE_ALIASES: dict[str, str] = {
-    "pt-BR": "pt",  # BR is the default; bare `pt` resolves to BR
-    "pt-br": "pt",
-    "pt-pt": "pt-PT",  # case-insensitive EU alias
+# Locale spellings (BCP-47, POSIX, old eSpeak voices) of the built-in
+# languages. The one alias table of the Python G2P: `PhonemizerRegistry.get`
+# and `piper_train.preprocess` both resolve through `resolve_language_alias`
+# (preprocess kept its own copy until #1084, and the two drifted). Keys are
+# lowercase with '-'; the lookup folds case and '_' first. For the Portuguese
+# policy see `docs/spec/pt-dialect-contract.toml`.
+LANGUAGE_ALIASES: dict[str, str] = {
+    "ja-jp": "ja",
+    "en-us": "en",
+    "zh-cn": "zh",
+    "cmn": "zh",
+    "fr-fr": "fr",
+    "pt-br": "pt",  # BR is the default; bare `pt` resolves to BR
+    "pt-pt": "pt-PT",
+    "sv-se": "sv",
 }
+
+
+def normalize_language_code(language: str) -> str:
+    """Fold a language code to the alias-table form: trimmed, lowercase, '-'."""
+    return language.strip().lower().replace("_", "-")
+
+
+def resolve_language_alias(language: str) -> str:
+    """Return the canonical code for *language*.
+
+    A locale spelling in :data:`LANGUAGE_ALIASES` resolves to its language
+    (``"pt_PT"`` -> ``"pt-PT"``, ``"en-US"`` -> ``"en"``); any other code
+    comes back normalised by :func:`normalize_language_code`.
+    """
+    code = normalize_language_code(language)
+    return LANGUAGE_ALIASES.get(code, code)
+
 
 # Dialects that are intentionally NOT supported. Empty in this release —
 # pt-PT moved to `_LANGUAGE_TABLE` once EU phonemizer shipped.
@@ -148,8 +172,8 @@ class PhonemizerRegistry:
         # step, "pt-BR" would be split into ["pt", "BR"] and fail with a
         # "Missing language ['BR']" error for callers using the BCP-47
         # form. Cache the alias so future lookups are O(1).
-        if language in _LANGUAGE_ALIASES:
-            canonical = _LANGUAGE_ALIASES[language]
+        canonical = LANGUAGE_ALIASES.get(normalize_language_code(language))
+        if canonical is not None:
             if canonical in self._registry:
                 self._registry[language] = self._registry[canonical]
                 return self._registry[canonical]

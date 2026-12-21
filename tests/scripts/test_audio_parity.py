@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import importlib.util
 import math
+import re
 import struct
 import sys
+import tomllib
 import wave
 from pathlib import Path
 
@@ -803,9 +805,7 @@ def test_snapshot_records_sha256_even_when_pcm_unavailable(ap, tmp_path):
 # ---------- Phase 2 follow-up: CLI argument edge cases ----------
 
 
-def test_cli_compare_zero_inputs_with_empty_contract_exits_2(
-    ap, tmp_path, capsys
-):
+def test_cli_compare_zero_inputs_with_empty_contract_exits_2(ap, tmp_path, capsys):
     """`--inputs` 空 + 空 contract で exit code 2 と stderr メッセージ.
 
     cmd_compare:346-350 の guard を pin する。 contract に runtimes が
@@ -822,9 +822,7 @@ def test_cli_compare_zero_inputs_with_empty_contract_exits_2(
         "mel_spec_max_mse = 0.001\n"
         "snr_min_db = 60.0\n"
     )
-    args = ap.build_parser().parse_args(
-        ["compare", "--contract", str(empty)]
-    )
+    args = ap.build_parser().parse_args(["compare", "--contract", str(empty)])
     rc = args.func(args)
     assert rc == 2
     err = capsys.readouterr().err
@@ -910,9 +908,7 @@ def test_create_zero_shot_phoneme_ids_jsonl_fixture():
     assert canonical.shape == (192,)
     assert abs(float(np.linalg.norm(canonical)) - 1.0) < 1e-5
 
-    lines = [
-        line for line in ZERO_SHOT_JSONL.read_text().splitlines() if line.strip()
-    ]
+    lines = [line for line in ZERO_SHOT_JSONL.read_text().splitlines() if line.strip()]
     assert len(lines) >= 3, "fixture must contain at least 3 utterances"
     for line in lines:
         entry = json.loads(line)
@@ -1034,7 +1030,9 @@ def test_workflow_uses_deterministic_fixture_and_zero_noise():
         for flag in flags:
             assert flag in script, f"{name} is missing {flag}"
         if name != "dump-wasm":  # the Node bin has no sentence silence
-            silence = "--sentence_silence 0" if name == "dump-cpp" else "--sentence-silence 0"
+            silence = (
+                "--sentence_silence 0" if name == "dump-cpp" else "--sentence-silence 0"
+            )
             assert silence in script, f"{name} is missing {silence}"
 
 
@@ -1077,3 +1075,108 @@ def test_wasm_parity_bin_applies_the_npm_post_processing():
         "trimEosRegion(",
     ):
         assert name in text, name
+
+
+# ---------------------------------------------------------------------------
+# [int16_conversion] (#1084)
+# ---------------------------------------------------------------------------
+# The header said only Python peak-normalises. It is the other way round:
+# Python, Rust, Go, C#, C++ and WASM's AudioResult.toWav() scale the peak to
+# 32767; only the WASM CLI clamps to [-1, 1]. The section records what each
+# runtime does; these tests read the source each entry names, so the record
+# cannot drift from the code.
+
+# What each runtime's float -> int16 step looks like in its source.
+_PEAK_NORMALISE_PATTERNS = {
+    "python": r"max_wav_value / max\(0\.01, np\.max\(np\.abs\(audio\)\)\)",
+    "rust": r"32767\.0 / max_val",
+    "go": r"float64\(math\.MaxInt16\) / math\.Max\(0\.01, peak\)",
+    "csharp": r"32767\.0f / Math\.Max\(0\.01f, maxVal\)",
+    "cpp": r"MAX_WAV_VALUE / std::max\(0\.01f, maxAudioValue\)",
+    "wasm": r"32767 / Math\.max\(0\.01, peak\)",
+}
+_CLAMP_ONLY_PATTERNS: dict[str, str] = {}
+# What each runtime's int16 -> float step in the RMS trim looks like.
+_RMS_DIVISOR_PATTERNS = {
+    32768: r"/ 32768\.0\b",
+    32767: r"/ (?:32767\.0f|math\.MaxInt16)\b",
+}
+
+
+def _contract_data() -> dict:
+    return tomllib.loads(CONTRACT.read_text(encoding="utf-8"))
+
+
+def _int16_section() -> dict:
+    data = _contract_data()
+    assert "int16_conversion" in data, (
+        "audio-parity-contract.toml has no [int16_conversion]"
+    )
+    return data["int16_conversion"]
+
+
+def test_int16_conversion_lists_every_runtime_once():
+    section = _int16_section()
+    runtimes = set(_contract_data()["runtimes"])
+    peak = section["peak_normalized"]
+    clamp = section["clamp_only"]
+    assert set(peak) | set(clamp) == runtimes
+    assert not set(peak) & set(clamp)
+    assert set(section["rms_trim_divisor"]) == runtimes
+    assert set(section["sources"]) == runtimes
+    assert set(section["rms_trim_sources"]) == runtimes
+
+
+@pytest.mark.parametrize("runtime", sorted(_PEAK_NORMALISE_PATTERNS))
+def test_peak_normalised_runtimes_scale_the_peak_in_source(runtime):
+    section = _int16_section()
+    assert runtime in section["peak_normalized"]
+    text = (REPO_ROOT / section["sources"][runtime]).read_text(encoding="utf-8")
+    assert re.search(_PEAK_NORMALISE_PATTERNS[runtime], text), section["sources"][
+        runtime
+    ]
+
+
+def test_clamp_only_runtimes_clamp_in_source():
+    section = _int16_section()
+    assert set(section["clamp_only"]) == set(_CLAMP_ONLY_PATTERNS)
+    for runtime in section["clamp_only"]:
+        text = (REPO_ROOT / section["sources"][runtime]).read_text(encoding="utf-8")
+        assert re.search(_CLAMP_ONLY_PATTERNS[runtime], text), section["sources"][
+            runtime
+        ]
+        assert not re.search(r"(?i)peak", text), (
+            "a clamp-only runtime started peak-normalising"
+        )
+
+
+def test_wasm_cli_clamps_without_peak_normalising():
+    """The WASM CLI writes int16 on its own, without AudioResult.toWav()."""
+    text = WASM_BIN.read_text(encoding="utf-8")
+    body = text[text.index("function floatToInt16(") :]
+    body = body[: body.index("\n}\n") + 3]
+    assert "if (s > 1.0) s = 1.0;" in body
+    assert "if (s < -1.0) s = -1.0;" in body
+    assert "Math.round(s * 32767)" in body
+    assert not re.search(r"(?i)peak", body)
+
+
+def test_rms_trim_divisors_match_source():
+    section = _int16_section()
+    for runtime, divisor in section["rms_trim_divisor"].items():
+        text = (REPO_ROOT / section["rms_trim_sources"][runtime]).read_text(
+            encoding="utf-8"
+        )
+        if divisor == 0:
+            # Trims the float audio before converting, so no int16 divisor.
+            for pattern in _RMS_DIVISOR_PATTERNS.values():
+                assert not re.search(pattern, text), runtime
+            continue
+        assert re.search(_RMS_DIVISOR_PATTERNS[divisor], text), runtime
+        other = 32767 if divisor == 32768 else 32768
+        assert not re.search(_RMS_DIVISOR_PATTERNS[other], text), runtime
+
+
+def test_header_does_not_say_only_python_normalises():
+    header = CONTRACT.read_text(encoding="utf-8").split("[meta]", 1)[0]
+    assert "Python は出力を peak 正規化し、 ほかの runtime はしない" not in header

@@ -10,10 +10,10 @@
 #   peak_rms: peak 正規化後の RMS の差が `peak_rms_max_diff` 以下
 #   snr:      最小二乗でゲインを合わせたあとの SNR が `snr_min_db` 以上
 #   合格 = frames かつ (sha256 または (peak_rms かつ snr))
-# Python・Rust・Go・C#・C++ は int16 にするときに peak 正規化する。 WASM は
-# AudioResult.toWav() だけが正規化し、 CLI (bin/piper-cli.js) はしないので、
-# 音量だけの差は不一致に数えない。 runtime-parity-deep.yml はこの判定で失敗にする
-# (blocker)。 `chromaprint_max_hamming` と `mel_spec_max_mse` は現在の
+# Python・Rust・Go・C#・C++ と WASM の AudioResult.toWav() は int16 にするときに
+# peak 正規化し、 WASM の CLI (bin/piper-cli.js) だけは [-1, 1] に clamp する
+# ([int16_conversion])。 音量だけの差は不一致に数えない。
+# runtime-parity-deep.yml はこの判定で失敗にする (blocker)。 `chromaprint_max_hamming` と `mel_spec_max_mse` は現在の
 # 判定では使っていない。
 
 [meta]
@@ -39,6 +39,46 @@ mel_spec_max_mse = 1.0e-3      # 80-bin log-mel, normalised
 # rounding noise is relatively larger).
 snr_min_db = 60.0
 sample_rate = 22050            # piper-plus uses 22.05 kHz mono throughout
+
+[int16_conversion]
+# float の出力を int16 の WAV にする方法と、 RMS の無音 trim (Strategy A の
+# 代替経路) が int16 を float に戻すときの割る数。 実装から読んだ値を記録
+# する (#1084)。 そろえるかどうかは音声の差を測ってから決めるので、 ここは
+# 規定ではなく記録。 tests/scripts/test_audio_parity.py が各 source を読んで
+# 照合する。
+#
+# peak_normalized: scale = 32767 / max(0.01, max|x|) を掛けて int16 にする。
+# clamp_only:      x を [-1, 1] に clamp してから int16 にする。
+# WASM の sources は AudioResult.toWav() の floatToPcm16。 WASM の CLI
+# (bin/piper-cli.js の floatToInt16) は正規化せず clamp し、 x * 32767 を丸める。
+peak_normalized = ["python", "rust", "go", "csharp", "cpp", "wasm"]
+clamp_only = []
+
+[int16_conversion.sources]
+python = "src/python_run/piper_plus/util.py"
+rust = "src/rust/piper-core/src/audio.rs"
+go = "src/go/piperplus/wav.go"
+csharp = "src/csharp/PiperPlus.Core/Inference/PiperSession.cs"
+cpp = "src/cpp/piper.cpp"
+wasm = "src/wasm/openjtalk-web/src/audio-result.js"
+
+[int16_conversion.rms_trim_divisor]
+# int16 -> float の割る数。 0 は int16 にする前の float で trim するので
+# 割る数が無いことを表す。
+python = 32768
+rust = 32768
+go = 32767
+cpp = 32767
+csharp = 0
+wasm = 0
+
+[int16_conversion.rms_trim_sources]
+python = "src/python_run/piper_plus/voice.py"
+rust = "src/rust/piper-core/src/engine.rs"
+go = "src/go/piperplus/short_text.go"
+cpp = "src/cpp/trim_helpers.hpp"
+csharp = "src/csharp/PiperPlus.Core/Inference/ShortTextProcessor.cs"
+wasm = "src/wasm/openjtalk-web/src/short-text.js"
 
 [runtimes]
 # `id` keys must match the matrix entries in runtime-parity-deep.yml.
