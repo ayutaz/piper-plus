@@ -157,8 +157,12 @@ runtimes = "voice_cloning"
 # spells one differently has a [[skips]] entry whose `alternatives` lists
 # the flag(s) it declares instead; the gate requires those to be declared.
 
-# Phoneme timing written to a file (`--output-timing FILE`) in the format
-# given by `--timing-format json|tsv|srt`. See docs/features/phoneme-timing.md.
+# Phoneme timing written to a file (`--output-timing FILE`, `-` for stdout) in
+# the format given by `--timing-format json|tsv|srt` (default json). See
+# docs/features/phoneme-timing.md. Rust also keeps its older `--timing FORMAT`
+# (timing on stderr) as a deprecated alias; it cannot be combined with
+# `--output-timing`. Rust and Python reject `--output-timing` in the input
+# modes that write no timing instead of ignoring it.
 [[flags]]
 flag = "output-timing"
 runtimes = "common"
@@ -168,7 +172,9 @@ flag = "timing-format"
 runtimes = "common"
 
 # Read stdin as JSONL (`phoneme_ids` lines, G2P bypassed). The cross-runtime
-# parity harnesses pass it to every CLI that has it.
+# parity harnesses pass it to every CLI that has it. Rust reads stdin as JSONL
+# whenever neither --text nor --batch is given, so its `--json-input` is
+# accepted and changes nothing.
 [[flags]]
 flag = "json-input"
 runtimes = "common"
@@ -238,36 +244,7 @@ flag = "speaker-encoder-model"
 declared_but_unsupported = true
 reason = "Only needed by the unsupported C++ --reference-audio path; --speaker-embedding is accepted directly."
 
-# --- Issue #1090: timing ---------------------------------------------------
-
-[[skips]]
-runtime = "python_runtime"
-flag = "output-timing"
-reason = "Python exposes timing through PiperVoice.synthesize_with_timing() and HTTP /api/phoneme-timing; the CLI has no timing option."
-
-[[skips]]
-runtime = "python_runtime"
-flag = "timing-format"
-reason = "No CLI timing output (see output-timing)."
-
-[[skips]]
-runtime = "rust"
-flag = "output-timing"
-alternatives = ["timing"]
-reason = "Name drift: Rust takes `--timing FORMAT` and prints the timing to stderr instead of writing a file, so `--output-timing FILE` from the docs fails on Rust (docs/features/phoneme-timing.md)."
-
-[[skips]]
-runtime = "rust"
-flag = "timing-format"
-alternatives = ["timing"]
-reason = "Name drift: the format is the value of Rust's `--timing FORMAT`."
-
 # --- Issue #1090: input modes ----------------------------------------------
-
-[[skips]]
-runtime = "rust"
-flag = "json-input"
-reason = "Rust reads stdin as JSONL whenever neither --text nor --batch is given, so it has no switch; passing --json-input is rejected as an unknown argument."
 
 [[skips]]
 runtime = "python_runtime"
@@ -284,17 +261,7 @@ runtime = "go"
 flag = "raw-phonemes"
 reason = "No raw-phoneme line mode; text accepts `[[ phonemes ]]` inline notation (#1087) and --json-input takes phoneme_ids."
 
-[[skips]]
-runtime = "python_runtime"
-flag = "custom-dict"
-reason = "The Python runtime loads only the bundled default Japanese dictionary; the CLI has no option for a user dictionary file."
-
 # --- Issue #1090: warmup ---------------------------------------------------
-
-[[skips]]
-runtime = "python_runtime"
-flag = "no-warmup"
-reason = "Warmup is disabled only through PIPER_PLUS_DISABLE_WARMUP (docs/spec/ort-session-contract.toml [env_vars.implementation_status])."
 
 [[skips]]
 runtime = "go"

@@ -187,12 +187,21 @@ android {
         jvmTarget = "17"
     }
 
+    // L3 (kotlin-g2p-ci.yml) runs pixel6api34 (targetSdk) on every pull
+    // request and pixel6api35 (compileSdk) on a push to dev. minSdk 24 runs
+    // on a plain emulator there: AGP refuses Gradle Managed Devices at API 26
+    // and lower (#1107).
     testOptions {
         managedDevices {
             devices {
                 create<com.android.build.api.dsl.ManagedVirtualDevice>("pixel6api34") {
                     device           = "Pixel 6"
                     apiLevel         = 34
+                    systemImageSource = "aosp"
+                }
+                create<com.android.build.api.dsl.ManagedVirtualDevice>("pixel6api35") {
+                    device           = "Pixel 6"
+                    apiLevel         = 35
                     systemImageSource = "aosp"
                 }
             }

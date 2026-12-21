@@ -55,6 +55,9 @@ CONSUMER_TESTS = [
     "src/go/phonemize/english_normalize_test.go",
     "src/csharp/PiperPlus.Core.Tests/EnglishNormalizeTests.cs",
     "src/wasm/g2p/test/test-english-normalize.js",
+    # Swift has no normalizer API; it compares phonemize(input) with
+    # phonemize(output) for the `numbers` cases (Issue #1096).
+    "tests/PiperPlusG2PTests/EnglishNormalizeTests.swift",
 ]
 
 NUMBER_INPUTS = [

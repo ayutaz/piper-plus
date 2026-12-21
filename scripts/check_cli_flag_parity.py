@@ -43,7 +43,8 @@ is one), so a new underscore-only flag cannot slip in.
 ``[[skips]]`` entries must give a ``reason`` and must still apply: a skip
 whose flag is neither a ``[[flags]]`` entry for that runtime nor one of its
 snake_case-only declarations is stale. A skip with ``alternatives`` records
-a name drift (Rust's ``--timing`` for ``--output-timing``): every
+a name drift (the Python runtime's ``--data-dir`` / ``--download-dir``
+for ``--model-dir``): every
 alternative must be declared, and the skip is stale once the runtime
 declares the contract name. Without ``alternatives`` a skip is stale as
 soon as the runtime declares the flag, unless it has
