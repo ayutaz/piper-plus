@@ -10,7 +10,8 @@
 #   peak_rms: peak 正規化後の RMS の差が `peak_rms_max_diff` 以下
 #   snr:      最小二乗でゲインを合わせたあとの SNR が `snr_min_db` 以上
 #   合格 = frames かつ (sha256 または (peak_rms かつ snr))
-# Python・Rust・Go・C#・C++ は出力を peak 正規化し、 WASM だけはしない
+# Python・Rust・Go・C#・C++ と WASM の AudioResult.toWav() は int16 にするときに
+# peak 正規化し、 WASM の CLI (bin/piper-cli.js) だけは [-1, 1] に clamp する
 # ([int16_conversion])。 音量だけの差は不一致に数えない。
 # runtime-parity-deep.yml はこの判定で失敗にする (blocker)。 `chromaprint_max_hamming` と `mel_spec_max_mse` は現在の
 # 判定では使っていない。
@@ -34,7 +35,7 @@ chromaprint_max_hamming = 32   # /256-bit chunks; ~12% bit-difference allowance
 mel_spec_max_mse = 1.0e-3      # 80-bin log-mel, normalised
 # Gain-matched SNR. Measured on deterministic_phoneme_ids.jsonl in CI
 # (2026-10-25): python = rust = csharp sample-identical, go / cpp
-# ~97 dB, wasm ~75 dB (it does not peak-normalise, so its int16
+# ~97 dB, wasm ~75 dB (its CLI does not peak-normalise, so its int16
 # rounding noise is relatively larger).
 snr_min_db = 60.0
 sample_rate = 22050            # piper-plus uses 22.05 kHz mono throughout
@@ -47,9 +48,11 @@ sample_rate = 22050            # piper-plus uses 22.05 kHz mono throughout
 # 照合する。
 #
 # peak_normalized: scale = 32767 / max(0.01, max|x|) を掛けて int16 にする。
-# clamp_only:      x を [-1, 1] に clamp し、 負は x * 32768、 正は x * 32767。
-peak_normalized = ["python", "rust", "go", "csharp", "cpp"]
-clamp_only = ["wasm"]
+# clamp_only:      x を [-1, 1] に clamp してから int16 にする。
+# WASM の sources は AudioResult.toWav() の floatToPcm16。 WASM の CLI
+# (bin/piper-cli.js の floatToInt16) は正規化せず clamp し、 x * 32767 を丸める。
+peak_normalized = ["python", "rust", "go", "csharp", "cpp", "wasm"]
+clamp_only = []
 
 [int16_conversion.sources]
 python = "src/python_run/piper_plus/util.py"

@@ -235,9 +235,9 @@ describe("AudioResult WAV 生成エッジケース", { skip }, () => {
       // Act
       const wav = audio.toWav();
 
-      // Assert — 全 Int16 値が -32768
+      // Assert — 全 Int16 値が -32767 (native runtimes clamp to ±32767)
       assert.ok(
-        Array.from({ length: numSamples }, (_, i) => readInt16(wav, i)).every((v) => v === -32768)
+        Array.from({ length: numSamples }, (_, i) => readInt16(wav, i)).every((v) => v === -32767)
       );
     });
   });

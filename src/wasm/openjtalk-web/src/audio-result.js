@@ -36,10 +36,38 @@ function getAudioContext() {
 }
 
 /**
- * Encode a Float32Array of mono audio samples into a PCM 16-bit WAV
- * ArrayBuffer.
+ * Convert model output to PCM16 the way the native runtimes write it:
+ * scale by `32767 / max(0.01, peak)`, clamp to ±32767 and truncate toward
+ * zero (`piper_plus.util.audio_float_to_int16`, Rust `audio_float_to_int16`,
+ * Go `peakNormalize`, C# `PiperSession`, C++ `piper.cpp`). NaN and ±Infinity
+ * are left out of the peak, as in Go; NaN becomes 0 and ±Infinity ±32767.
+ * Without the peak scaling a WAV was as quiet as the raw model output
+ * (the zs-v1 base reads Chinese at a peak of about 0.04).
  *
- * @param {Float32Array} samples  - Audio samples in the range -1.0 to 1.0
+ * @param {Float32Array} samples
+ * @returns {Int16Array}
+ */
+export function floatToPcm16(samples) {
+  let peak = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const a = Math.abs(samples[i]);
+    if (Number.isFinite(a) && a > peak) peak = a;
+  }
+  const scale = 32767 / Math.max(0.01, peak);
+  const out = new Int16Array(samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    const v = samples[i] * scale;
+    // Int16Array stores NaN as 0; the clamp keeps ±Infinity in range.
+    out[i] = Math.trunc(Math.max(-32767, Math.min(32767, v)));
+  }
+  return out;
+}
+
+/**
+ * Encode a Float32Array of mono audio samples into a PCM 16-bit WAV
+ * ArrayBuffer, peak-normalized by {@link floatToPcm16}.
+ *
+ * @param {Float32Array} samples  - Model output samples
  * @param {number}       sampleRate
  * @returns {ArrayBuffer}
  */
@@ -72,12 +100,10 @@ function encodeWav(samples, sampleRate) {
   writeString(view, 36, "data");
   view.setUint32(40, dataByteLength, true);
 
-  // Convert float32 [-1, 1] -> int16 [-32768, 32767]
+  const pcm = floatToPcm16(samples);
   const offset = headerByteLength;
-  for (let i = 0; i < samples.length; i++) {
-    const clamped = Math.max(-1, Math.min(1, samples[i]));
-    const int16 = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
-    view.setInt16(offset + i * bytesPerSample, int16, true);
+  for (let i = 0; i < pcm.length; i++) {
+    view.setInt16(offset + i * bytesPerSample, pcm[i], true);
   }
 
   return buffer;
