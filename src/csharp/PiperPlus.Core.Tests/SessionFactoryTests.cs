@@ -240,14 +240,15 @@ public sealed class SessionFactoryTests
     // policy is pinned (CodeQL-style: "do not assert on test data").
     // ----------------------------------------------------------------
     [Fact]
-    public void Cache_OnlyOptOnnx_NoSentinel_OrphanIsCleanedUp()
+    public void Cache_OnlyOptOnnx_NoSentinel_IsLeftInPlace()
     {
         // SessionFactory production policy: when the optimised model file
-        // exists but its sentinel does not, the .opt.onnx is treated as
-        // an interrupted write and is REMOVED before the source model is
-        // loaded fresh. This pin guards against a regression where stale
-        // caches accumulate (caused subtle inference inconsistencies in
-        // pre-v1.12 builds before the sentinel was introduced).
+        // exists but its sentinel does not, the .opt.onnx is NOT used (the
+        // source model is loaded) and is NOT deleted. It may be a cache
+        // another writer has just renamed into place and is about to mark
+        // with .ok; deleting it then leaves a lone .ok behind. The next
+        // publish renames over it instead.
+        // Contract: docs/spec/ort-session-contract.toml [cache.concurrency].
         var tmpDir = Path.Join(
             Path.GetTempPath(),
             "piper-cache-no-sentinel-" + Guid.NewGuid().ToString("N"));
@@ -259,16 +260,18 @@ public sealed class SessionFactoryTests
             var optPath = Path.ChangeExtension(modelPath, ".cpu.opt.onnx");
             File.WriteAllText(optPath, "stale optimised cache");
 
-            // No sentinel (.ok) file — simulates an interrupted previous write.
+            // No sentinel (.ok) file — an interrupted write, or another
+            // writer between its rename and its sentinel write.
 
             // Create() will fail at the source model load step (not real
-            // ONNX), but the orphan .opt.onnx must be cleaned up first.
+            // ONNX); it must not have touched the .opt.onnx.
             Assert.ThrowsAny<Exception>(() => SessionFactory.Create(modelPath));
 
-            // Stale .opt.onnx without sentinel was removed by Create().
-            Assert.False(
+            Assert.True(
                 File.Exists(optPath),
-                "orphan .opt.onnx must be cleaned up when the sentinel is missing");
+                ".opt.onnx without a sentinel must not be deleted");
+            Assert.Equal("stale optimised cache", File.ReadAllText(optPath));
+            Assert.False(File.Exists(optPath + ".ok"));
         }
         finally
         {

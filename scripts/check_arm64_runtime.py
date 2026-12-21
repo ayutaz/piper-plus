@@ -22,12 +22,29 @@ TEXT = "こんにちは、今日はいい天気ですね。"
 # A sample is audible at |s| >= 100 (about -50 dBFS). Synthesized speech is
 # audible for far more than 10% of its frames; a single nonzero sample or
 # 1-LSB noise is not speech, but ``any(samples)`` used to accept both (#1060).
+# Every WAV smoke check uses require_audible(): check_wav_outputs.py (ARM64
+# multilingual, ARMv7), public_base_runtime.py and check_english_consumer.py.
 AUDIBLE_LEVEL = 100
 MIN_AUDIBLE_FRACTION = 0.10
 
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def require_audible(samples) -> None:
+    """Raise ValueError unless enough PCM16 ``samples`` reach AUDIBLE_LEVEL.
+
+    ``samples`` is any sequence of integers (``array.array("h")``, a list or
+    an int16 numpy array); ``int()`` keeps ``abs(-32768)`` from overflowing.
+    """
+    frames = len(samples)
+    audible = sum(1 for s in samples if abs(int(s)) >= AUDIBLE_LEVEL)
+    if not frames or audible < MIN_AUDIBLE_FRACTION * frames:
+        raise ValueError(
+            f"Silent waveform: {audible}/{frames} samples reach "
+            f"|s| >= {AUDIBLE_LEVEL} (need {MIN_AUDIBLE_FRACTION:.0%})"
+        )
 
 
 def check_wav(path: Path) -> dict:
@@ -44,12 +61,7 @@ def check_wav(path: Path) -> dict:
         samples = array.array("h", wav.readframes(frames))
         if len(samples) != frames:
             raise ValueError("Truncated waveform")
-        audible = sum(1 for s in samples if abs(s) >= AUDIBLE_LEVEL)
-        if audible < MIN_AUDIBLE_FRACTION * frames:
-            raise ValueError(
-                f"Silent waveform: {audible}/{frames} samples reach "
-                f"|s| >= {AUDIBLE_LEVEL} (need {MIN_AUDIBLE_FRACTION:.0%})"
-            )
+        require_audible(samples)
     return {
         "sample_rate": rate,
         "frames": frames,
