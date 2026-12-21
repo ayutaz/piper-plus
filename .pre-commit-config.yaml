@@ -742,7 +742,7 @@ repos:
         name: Portuguese BR/EU dialect rule contract
         entry: uv run --no-sync python scripts/check_pt_dialect_contract.py
         language: system
-        files: ^(docs/spec/pt-dialect-contract\.toml|scripts/check_pt_dialect_contract\.py|src/python/g2p/piper_plus_g2p/portuguese\.py|src/python_run/tests/test_pt_dialect_parity\.py|tests/fixtures/g2p/pt_dialect_parity\.json)$
+        files: ^(docs/spec/pt-dialect-contract\.toml|scripts/check_pt_dialect_contract\.py|src/python/g2p/piper_plus_g2p/portuguese\.py|src/python_run/tests/test_pt_dialect_parity\.py|src/rust/piper-core/tests/test_pt_dialect_parity\.rs|src/rust/piper-plus-g2p/tests/pt_dialect_parity\.rs|src/go/phonemize/pt_dialect_parity_test\.go|src/csharp/PiperPlus\.Core\.Tests/PtDialectParityTests\.cs|src/wasm/g2p/test/test-pt-dialect-parity\.js|src/cpp/tests/test_pt_dialect_parity\.cpp|src/python/g2p/tests/test_pt_dialect_parity\.py|android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PtDialectParityTest\.kt|tests/PiperPlusG2PTests/PtDialectParityTests\.swift|tests/fixtures/g2p/pt_dialect_parity\.json)$
         pass_filenames: false
 
       # 「ん」 4 つの allophone (N_m / N_n / N_ng / N_uvular) の同化規則
