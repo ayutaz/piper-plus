@@ -193,6 +193,7 @@ public sealed class ScaleRangeContractTests
             await foreach (SentenceAudio _ in session.SynthesizeStreamAsync(
                 "Hola.", _ => input, TestContext.Current.CancellationToken))
             {
+                // Only drives the enumeration: the first sentence must throw before yielding audio.
             }
         });
         AssertRejected(asyncEx, bad.ErrorCode!, bad.Scale, bad.Value);
