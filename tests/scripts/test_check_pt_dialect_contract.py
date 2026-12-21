@@ -33,3 +33,48 @@ def test_missing_runtime_key_is_a_gate_error():
     runtimes.pop("cpp_source")
     errors = mod.check_runtime_keys(runtimes)
     assert errors and "cpp_source" in errors[0]
+
+
+def test_current_contract_lists_a_parity_test_per_runtime():
+    mod = _module()
+    contract = tomllib.loads(
+        (ROOT / "docs/spec/pt-dialect-contract.toml").read_text(encoding="utf-8")
+    )
+    assert set(contract["parity_tests"]) == mod.EXPECTED_PARITY_TEST_KEYS
+    assert mod.check_parity_tests(contract["parity_tests"]) == []
+
+
+def test_missing_parity_test_key_is_a_gate_error():
+    mod = _module()
+    contract = tomllib.loads(
+        (ROOT / "docs/spec/pt-dialect-contract.toml").read_text(encoding="utf-8")
+    )
+    tests = dict(contract["parity_tests"])
+    tests.pop("go")
+    errors = mod.check_parity_tests(tests)
+    assert errors and "go" in errors[0]
+
+
+def test_parity_test_that_does_not_read_the_fixture_is_a_gate_error():
+    mod = _module()
+    contract = tomllib.loads(
+        (ROOT / "docs/spec/pt-dialect-contract.toml").read_text(encoding="utf-8")
+    )
+    tests = dict(contract["parity_tests"])
+    # A real file that does not open the parity fixture.
+    tests["go"] = "src/go/phonemize/portuguese.go"
+    errors = mod.check_parity_tests(tests)
+    assert len(errors) == 1
+    assert "src/go/phonemize/portuguese.go" in errors[0]
+    assert "pt_dialect_parity.json" in errors[0]
+
+
+def test_parity_test_that_does_not_exist_is_a_gate_error():
+    mod = _module()
+    contract = tomllib.loads(
+        (ROOT / "docs/spec/pt-dialect-contract.toml").read_text(encoding="utf-8")
+    )
+    tests = dict(contract["parity_tests"])
+    tests["cpp"] = "src/cpp/tests/no_such_test.cpp"
+    errors = mod.check_parity_tests(tests)
+    assert len(errors) == 1 and "no_such_test.cpp" in errors[0]

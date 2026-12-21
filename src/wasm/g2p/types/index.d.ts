@@ -726,6 +726,41 @@ export class PortugueseG2P {
 }
 
 /**
+ * European Portuguese (pt-PT) G2P.
+ *
+ * Runs the Brazilian rules of {@link PortugueseG2P}, then the European
+ * post-processing of `docs/spec/pt-dialect-contract.toml` (t/d before final
+ * e, final e as ɨ, coda s as ʃ / ʒ, coda l as ɫ, h as ʁ).
+ */
+export class EuropeanPortugueseG2P {
+    /**
+     * @param options - Configuration options.
+     * @param options.phonemeIdMap - Phoneme-to-ID mapping for character-based fallback.
+     */
+    constructor(options?: { phonemeIdMap?: Record<string, number[]> });
+
+    /** Language code: `'pt-PT'`. */
+    readonly languageCode: string;
+
+    /**
+     * Convert European Portuguese text to phoneme tokens.
+     *
+     * @param text - Portuguese text to phonemize.
+     * @returns Phonemize result with phoneme tokens (prosody entries are null).
+     */
+    phonemize(text: string): PhonemizeResult;
+
+    /**
+     * Convert European Portuguese text to phoneme tokens with prosody features.
+     *
+     * @param text - Portuguese text to phonemize.
+     * @returns Phonemize result with phoneme tokens and the A1/A2/A3 of the
+     *   Brazilian rules (every EU rewrite keeps the token count).
+     */
+    phonemizeWithProsody(text: string): PhonemizeResult;
+}
+
+/**
  * Swedish G2P using rule-based phonemization.
  *
  * Converts Swedish text to IPA phoneme sequences with stress markers.

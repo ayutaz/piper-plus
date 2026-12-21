@@ -57,11 +57,6 @@ const CLASS_LANGUAGES = {
 
 const FACADE_LANGUAGES = ["en", "zh", "ko", "es", "fr", "pt", "pt-PT", "sv"];
 
-// G2P.phonemize() throws for pt-PT whatever the text: EuropeanPortugueseG2P
-// .phonemize() returns a token array, not { tokens }. A separate bug; its
-// phonemizeWithProsody() is tested for pt-PT.
-const PHONEMIZE_BROKEN = new Set(["pt-PT"]);
-
 function wordCases(language) {
   return FIXTURE.word_cases.filter((c) => c.language === language);
 }
@@ -149,9 +144,7 @@ describe("input sanitizing", () => {
     for (const c of cases) {
       const options = c.language === "multilingual" ? {} : { language: c.language };
       const label = `${c.language} ${c.control ?? c.name} ${JSON.stringify(c.clean)}`;
-      if (!PHONEMIZE_BROKEN.has(c.language)) {
-        assert.deepEqual(g2p.phonemize(c.dirty, options), g2p.phonemize(c.clean, options), label);
-      }
+      assert.deepEqual(g2p.phonemize(c.dirty, options), g2p.phonemize(c.clean, options), label);
       assert.deepEqual(
         g2p.phonemizeWithProsody(c.dirty, options),
         g2p.phonemizeWithProsody(c.clean, options),

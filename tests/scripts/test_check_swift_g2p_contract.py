@@ -104,8 +104,8 @@ def test_a_default_language_the_ffi_does_not_register_fails(repo: Path) -> None:
     _edit(
         repo,
         CONTRACT,
-        'rule_based = ["es", "fr", "pt", "sv", "ko"]',
-        'rule_based = ["es", "fr", "pt", "sv", "ko", "de"]',
+        'rule_based = ["es", "fr", "pt", "pt-PT", "sv", "ko"]',
+        'rule_based = ["es", "fr", "pt", "pt-PT", "sv", "ko", "de"]',
     )
     _fails(repo, "'de'")
 

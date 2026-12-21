@@ -555,7 +555,12 @@ func euTokFirstRune(s string) rune {
 	return 0
 }
 
-func euStartsCons(s string) bool  { return euConsonantChars[euTokFirstRune(s)] }
+// euStartsCons counts the PUA affricates as consonants: without them a coda
+// s / w before a non-final tʃ / dʒ (estilo, altitude) missed the s → ʃ and
+// w → ɫ rules that the canonical Python G2P applies to the unmapped "tʃ" / "dʒ".
+func euStartsCons(s string) bool {
+	return euConsonantChars[euTokFirstRune(s)] || s == puaTchStr || s == puaDzhStr
+}
 func euStartsVowel(s string) bool { return euVowelChars[euTokFirstRune(s)] }
 
 func euNextNonSpaceVowel(toks []string, i int) bool {

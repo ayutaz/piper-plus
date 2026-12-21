@@ -173,7 +173,7 @@ pub unsafe extern "C" fn piper_plus_g2p_available_languages(
 
 /// Default languages for `piper_plus_g2p_create(NULL)`.
 ///
-/// Always includes rule-based languages (`es`, `fr`, `pt`, `sv`).
+/// Always includes rule-based languages (`es`, `fr`, `pt`, `pt-PT`, `sv`).
 /// `en` is included whenever the `english` feature is on (file lookup
 /// without `bundled-dicts`, embedded JSON with it).
 /// `ko` (rule-based) is included when `korean` is on.
@@ -192,6 +192,8 @@ fn default_languages() -> Vec<&'static str> {
     langs.push("fr");
     #[cfg(feature = "portuguese")]
     langs.push("pt");
+    #[cfg(feature = "portuguese")]
+    langs.push("pt-PT");
     #[cfg(feature = "swedish")]
     langs.push("sv");
     #[cfg(feature = "korean")]
@@ -228,6 +230,8 @@ fn new_phonemizer(lang: &str) -> Result<Box<dyn Phonemizer>, G2pError> {
         "fr" => Box::new(crate::french::FrenchPhonemizer::new()),
         #[cfg(feature = "portuguese")]
         "pt" => Box::new(crate::portuguese::PortuguesePhonemizer::new()),
+        #[cfg(feature = "portuguese")]
+        "pt-PT" => Box::new(crate::portuguese::EuropeanPortuguesePhonemizer::new()),
         #[cfg(feature = "swedish")]
         "sv" => Box::new(crate::swedish::SwedishPhonemizer::new()),
         #[cfg(feature = "naist-jdic")]
@@ -524,6 +528,51 @@ mod tests {
             piper_plus_g2p_free_string(langs_ptr);
             piper_plus_g2p_free(handle);
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Portuguese FFI tests: pt (BR) and pt-PT (EU), the codes of
+    // docs/spec/pt-dialect-contract.toml that Swift's Language names.
+    // -----------------------------------------------------------------------
+
+    #[cfg(feature = "portuguese")]
+    fn ffi_pt_tokens(languages: Option<&str>, code: &str, text: &str) -> Vec<String> {
+        let languages = languages.map(|l| CString::new(l).unwrap());
+        let lang = CString::new(code).unwrap();
+        let text = CString::new(text).unwrap();
+        unsafe {
+            let handle =
+                piper_plus_g2p_create(languages.as_ref().map_or(std::ptr::null(), |l| l.as_ptr()));
+            assert!(!handle.is_null());
+            let result = piper_plus_g2p_phonemize(handle, text.as_ptr(), lang.as_ptr());
+            assert!(!result.is_null(), "phonemize({code}) returned NULL");
+            let json: serde_json::Value =
+                serde_json::from_str(CStr::from_ptr(result).to_str().unwrap()).unwrap();
+            piper_plus_g2p_free_string(result);
+            piper_plus_g2p_free(handle);
+            assert_eq!(json["language"], code);
+            json["tokens"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.as_str().unwrap().to_owned())
+                .collect()
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "portuguese")]
+    fn test_ffi_reads_pt_as_brazilian_and_pt_pt_as_european() {
+        // "altitude": BR a w tʃ i t u dʒ i, EU a ɫ tʃ i t u d ɨ
+        // (tests/fixtures/g2p/pt_dialect_parity.json).
+        let br = ["a", "w", "\u{E054}", "i", "t", "u", "\u{E055}", "i"];
+        let eu = ["a", "ɫ", "\u{E054}", "i", "t", "u", "d", "ɨ"];
+        assert_eq!(ffi_pt_tokens(Some("pt,pt-PT"), "pt", "altitude"), br);
+        assert_eq!(ffi_pt_tokens(Some("pt,pt-PT"), "pt-PT", "altitude"), eu);
+        assert_eq!(ffi_pt_tokens(Some("pt-PT"), "pt-PT", "altitude"), eu);
+        // The default set has both dialects.
+        assert_eq!(ffi_pt_tokens(None, "pt-PT", "altitude"), eu);
+        assert_eq!(ffi_pt_tokens(None, "pt", "altitude"), br);
     }
 
     // -----------------------------------------------------------------------
@@ -870,14 +919,15 @@ mod tests {
     ))]
     fn test_default_languages_full_feature_set() {
         // With all-languages + naist-jdic + bundled-dicts (the iOS xcframework
-        // build configuration), default_languages() must return all 8.
+        // build configuration), default_languages() must return all 8
+        // languages, Portuguese in both dialects (pt, pt-PT).
         let langs = default_languages();
         assert_eq!(
             langs.len(),
-            8,
-            "expected 8 default languages with full feature set, got {langs:?}"
+            9,
+            "expected 9 default language codes with full feature set, got {langs:?}"
         );
-        for expected in &["en", "es", "fr", "pt", "sv", "ko", "zh", "ja"] {
+        for expected in &["en", "es", "fr", "pt", "pt-PT", "sv", "ko", "zh", "ja"] {
             assert!(
                 langs.contains(expected),
                 "default_languages() missing {expected}: {langs:?}"
@@ -899,6 +949,8 @@ mod tests {
         assert!(langs.contains(&"fr"), "fr missing: {langs:?}");
         #[cfg(feature = "portuguese")]
         assert!(langs.contains(&"pt"), "pt missing: {langs:?}");
+        #[cfg(feature = "portuguese")]
+        assert!(langs.contains(&"pt-PT"), "pt-PT missing: {langs:?}");
         #[cfg(feature = "swedish")]
         assert!(langs.contains(&"sv"), "sv missing: {langs:?}");
         #[cfg(feature = "korean")]
