@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797819651676,
+  "lastUpdate": 1797827948768,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -3774,6 +3774,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 215.2,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "7bc88d6f2f7eef975f2ef3d5b4da7068b68c5b25",
+          "message": "feat(cli): accept contract timing, dict and warmup flags in Rust/Python (#1361)\n\n* feat(cli): add contract timing, dict and warmup flags to Rust and Python\n\nRust と Python runtime の CLI が cli-flag-contract.toml の名前 (--output-timing / --timing-format / --json-input / --custom-dict / --no-warmup) を受け付けるようにし、不要になった 7 件の skip を契約から外す。Rust の --timing は非推奨の別名として残す。\n\n* docs(cli): document the aligned timing, dict and warmup flags\n\nRust の --output-timing / --json-input と Python CLI の --output-timing / --custom-dict / --no-warmup を、timing・辞書・ORT の docs と仕様、CHANGELOG、CLAUDE.md に反映する。\n\n* test(cli): restore PIPER_PLUS_DISABLE_WARMUP after each CLI flag test\n\nmain() writes the variable into os.environ for --no-warmup, so later warmup tests in the same process saw it and skipped their runs.\n\n* test(rust): allowlist the two ignored CLI flag tests that need a model\n\nThe new --json-input and --output-timing CLI tests are #[ignore] like the other model-backed CLI tests, so the skip gate needs an entry for each.",
+          "timestamp": "2026-12-20T20:13:51-05:00",
+          "tree_id": "1cecf2baf720ceed8345e4f22393a81f3448c9dd",
+          "url": "https://github.com/ayutaz/piper-plus/commit/7bc88d6f2f7eef975f2ef3d5b4da7068b68c5b25"
+        },
+        "date": 1797827946988,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0858,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 21.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 22.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 616,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 216.8,
             "unit": "MB"
           },
           {
