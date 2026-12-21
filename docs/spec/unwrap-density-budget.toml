@@ -28,8 +28,8 @@ Production crates の unwrap density を抑えることで、 panic-on-unexpecte
 """
 
 [crates.piper-core]
-current_pct = 1.90  # 540 / 28456
-max_pct = 2.10
+current_pct = 1.89  # 540 / 28611
+max_pct = 2.09
 description = "Library core — error は Result で伝播するべき"
 
 [crates.piper-cli]

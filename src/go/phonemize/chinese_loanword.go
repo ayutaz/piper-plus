@@ -165,15 +165,27 @@ func parseLoanwordJSON(label string, raw []byte) (*LoanwordData, error) {
 //  2. uppercase Acronyms        (e.g. "GPS", "USB")
 //  3. per-letter LetterFallback on uppercased text (digits silently dropped)
 //
-// Returns nil/empty slice if no token matched.
+// Returns nil/empty slice if no token matched. The prosody of the tokens is
+// PhonemizeEmbeddedEnglishWithProsody.
 func (cp *ChinesePhonemizer) PhonemizeEmbeddedEnglish(text string, data *LoanwordData) []string {
+	text = StripControlChars(text) // docs/spec/input-sanitize-contract.toml
+	tokens, _ := cp.PhonemizeEmbeddedEnglishWithProsody(text, data)
+	return tokens
+}
+
+// PhonemizeEmbeddedEnglishWithProsody is PhonemizeEmbeddedEnglish with the
+// prosody of each token, as Python's phonemize_embedded_english returns it
+// (phonemize_from_pinyin_syllables with no Chinese text): every token of a
+// pinyin syllable gets A1 = its tone, A2 = 1, A3 = 1. The training data of
+// ZH-EN code-switching was written with these values.
+func (cp *ChinesePhonemizer) PhonemizeEmbeddedEnglishWithProsody(text string, data *LoanwordData) ([]string, []*ProsodyInfo) {
 	if data == nil {
 		// Defensive: caller should have provided valid data; fall back to
 		// bundled default rather than panic. Matches Python's
 		// `loanword_data is None -> _get_default_loanword_data()` path.
 		d, err := LoadLoanwordData()
 		if err != nil || d == nil {
-			return nil
+			return nil, nil
 		}
 		data = d
 	}
@@ -181,7 +193,7 @@ func (cp *ChinesePhonemizer) PhonemizeEmbeddedEnglish(text string, data *Loanwor
 	text = StripControlChars(text) // docs/spec/input-sanitize-contract.toml
 	pinyinSyllables := tokenizeAndLookup(text, data)
 	if len(pinyinSyllables) == 0 {
-		return nil
+		return nil, nil
 	}
 	return phonemizeFromPinyinSyllables(pinyinSyllables)
 }
@@ -244,33 +256,32 @@ func tokenizeAndLookup(text string, data *LoanwordData) []string {
 // phonemizeFromPinyinSyllables converts a list of pinyin syllables (e.g.
 // ["ji4", "pi4", "ai1", "si4"]) into IPA tokens with tone markers, then
 // applies PUA mapping for multi-char tokens. Mirrors the Rust /
-// Python pipeline byte-for-byte.
-func phonemizeFromPinyinSyllables(syllables []string) []string {
+// Python pipeline byte-for-byte. Each token of a syllable gets the prosody
+// A1 = tone, A2 = 1, A3 = 1, as Python's phonemize_from_pinyin_syllables
+// gives it without Chinese text (no word boundaries: every syllable is
+// position 1 of a one-syllable word).
+func phonemizeFromPinyinSyllables(syllables []string) ([]string, []*ProsodyInfo) {
 	if len(syllables) == 0 {
-		return nil
-	}
-
-	// Step 1: extract tone, normalize
-	st := make([]syllableTone, 0, len(syllables))
-	for _, s := range syllables {
-		base, tone := zhExtractTone(s)
-		st = append(st, syllableTone{
-			syllable: zhNormalizePinyin(base),
-			tone:     tone,
-		})
+		return nil, nil
 	}
 
 	// No tone sandhi: like Python's phonemize_from_pinyin_syllables, the
 	// dictionary pinyin is spoken as written (the letter "E" is yi1 even
 	// before a tone-1 syllable).
-
-	// Step 2: pinyin -> IPA
 	var tokens []string
-	for _, syl := range st {
-		ipa := zhPinyinToIPA(syl.syllable, syl.tone)
-		tokens = append(tokens, ipa...)
+	var prosody []*ProsodyInfo
+	for _, s := range syllables {
+		// Step 1: extract tone, normalize
+		base, tone := zhExtractTone(s)
+		// Step 2: pinyin -> IPA
+		ipa := zhPinyinToIPA(zhNormalizePinyin(base), tone)
+		p := &ProsodyInfo{A1: tone, A2: 1, A3: 1}
+		for _, tok := range ipa {
+			tokens = append(tokens, tok)
+			prosody = append(prosody, p)
+		}
 	}
 
 	// Step 3: multi-char IPA -> PUA codepoint mapping
-	return MapSequence(tokens)
+	return MapSequence(tokens), prosody
 }
