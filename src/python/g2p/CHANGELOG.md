@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and macOS with Python < 3.13, the platforms it has wheels for. g2pk2 no
   longer runs `pip install` for a missing mecab backend: `KoreanPhonemizer`
   raises `ImportError` first (#1077).
+- English text no longer fails with `LookupError` on nltk 3.9 and later
+  when the NLTK data has only the old `averaged_perceptron_tagger`.
+  `pos_tag` reads `averaged_perceptron_tagger_eng` there, and the bundled
+  g2p_en fetches only the old name; the English phonemizer now finds or
+  downloads the `_eng` tagger before its first `G2p()`. Nothing changes on
+  nltk < 3.9, and `nltk.data.path` is left as it is.
 
 ## [0.4.0] - 2026-11-13
 
