@@ -26,6 +26,7 @@ from piper_train.ort_utils import (
     warmup_onnx_session,
 )
 
+
 # Module-level so every test here is selected by a CI `-m` expression
 # (conftest.py rejects tests with no unit / integration / benchmark marker).
 pytestmark = pytest.mark.unit
@@ -620,8 +621,8 @@ class TestModelCache:
         assert captured["path"] == str(cache)
         assert captured["level"] == onnxruntime.GraphOptimizationLevel.ORT_DISABLE_ALL
 
-    def test_incomplete_cache_deleted(self, tmp_path):
-        """不完全キャッシュ (.opt.onnx のみ) が削除される."""
+    def test_incomplete_cache_replaced(self, tmp_path):
+        """不完全キャッシュ (.opt.onnx のみ) は消さず、作り直した中身で置き換える."""
         model = tmp_path / "model.onnx"
         model.write_bytes(b"dummy")
         cache = tmp_path / "model.cpu.opt.onnx"
@@ -635,11 +636,12 @@ class TestModelCache:
         ):
             create_session_with_cache(model, device="cpu")
 
-        # 元の不完全キャッシュは削除され、新しいキャッシュ + sentinel が作成される
+        # 元の不完全キャッシュは rename で置き換わり、sentinel が作成される
+        assert cache.read_bytes() == b"optimized"
         assert (tmp_path / "model.cpu.opt.onnx.ok").exists()
 
     def test_cache_hit_load_failure_fallback(self, tmp_path):
-        """キャッシュファイル破損時にキャッシュ削除+再ビルドにフォールバック."""
+        """キャッシュファイル破損時に再ビルドへフォールバックし、キャッシュを置き換える."""
         model = tmp_path / "model.onnx"
         model.write_bytes(b"dummy")
         cache = tmp_path / "model.cpu.opt.onnx"
@@ -672,6 +674,9 @@ class TestModelCache:
 
         assert session is mock_session
         assert call_count == 2  # 1回目失敗 + 2回目成功
+        # 壊れたキャッシュは消さずに、作り直した中身で上書きされる
+        assert cache.read_bytes() == b"rebuilt"
+        assert sentinel.exists()
 
     @patch.dict("os.environ", {"PIPER_PLUS_DISABLE_CACHE": "1"})
     def test_disable_cache_env(self, tmp_path):
@@ -750,13 +755,11 @@ class TestVoiceCacheParity:
 # Concurrent cache race tests
 # ---------------------------------------------------------------------------
 #
-# Audit finding: ``create_session_with_cache`` writes the optimized model
-# (``.opt.onnx``) and sentinel (``.ok``) in two separate, non-atomic steps.
-# Two processes hitting a fresh model concurrently can interleave such that
-# one process observes an in-flight ``.opt.onnx`` without ``.ok``, deletes
-# it, and races a peer that just wrote it. These tests pin the *current*
-# observable behavior so future hardening (atomic rename, fcntl lock, etc.)
-# does not regress the contract silently.
+# ``create_session_with_cache`` publishes the optimized model (``.opt.onnx``)
+# by an atomic rename and then writes the sentinel (``.ok``), so a peer can
+# observe ``.opt.onnx`` without ``.ok`` between the two steps. Such a file is
+# therefore never deleted (deleting it used to strand a lone ``.ok``); the
+# next publish replaces it. These tests pin that behavior.
 
 
 # Module-level worker for multiprocessing.  Defined at module scope (not
@@ -810,7 +813,8 @@ class TestCacheConcurrentRace:
 
     These tests pin the current observable behavior of the cache path:
     parallel callers must each obtain a valid session, and recovery from
-    a partial write (``.opt.onnx`` present without ``.ok``) is automatic.
+    a partial write (``.opt.onnx`` present without ``.ok``) is automatic:
+    the orphan is replaced by the next publish rather than deleted.
     The sentinel content check is *existence-only* by design (matching
     Rust/Go/C# runtimes); whitespace/case in ``.ok`` is intentionally
     irrelevant and this is pinned by ``test_sentinel_with_extra_whitespace``.
@@ -881,15 +885,15 @@ class TestCacheConcurrentRace:
         if cache_path.exists():
             assert sentinel_path.exists(), (
                 "RACE WINDOW: .opt.onnx present without .ok sentinel — "
-                "next caller will delete the cache file"
+                "next caller will not use it and must rebuild"
             )
             # Cache file must be non-empty (not a 0-byte interrupted write).
             assert cache_path.stat().st_size > 0
 
     def test_concurrent_cache_partial_write_recovery(self, tmp_path):
         """Simulate a crash mid-write: ``.opt.onnx`` exists but ``.ok``
-        does not.  The next call must detect the missing sentinel,
-        delete the orphan cache, and rebuild successfully.
+        does not.  The next call must not use it and must not delete it
+        (it may be a peer mid-publish); it rebuilds and replaces it.
         """
         model = tmp_path / "model.onnx"
         model.write_bytes(b"dummy")
@@ -904,10 +908,8 @@ class TestCacheConcurrentRace:
         seen: dict = {"opt_path": None}
 
         def side_effect(path, sess_options=None, providers=None):
-            # ORT sees the cleaned environment: cache should NOT exist
-            # at the time of InferenceSession() construction (because
-            # the partial-cache cleanup in create_session_with_cache
-            # ran before this).  Capture both the path argued and the
+            # The orphan is left in place while ORT optimizes (it may be
+            # a peer mid-publish).  Capture both the path argued and the
             # cache state for assertion.
             seen["opt_path"] = (
                 getattr(sess_options, "optimized_model_filepath", None)
@@ -928,8 +930,8 @@ class TestCacheConcurrentRace:
             session = create_session_with_cache(model, device="cpu")
 
         assert session is mock_session
-        # The orphan partial-write was deleted before the rebuild call.
-        assert seen["cache_existed_at_call"] is False
+        # The orphan partial-write was NOT deleted before the rebuild call.
+        assert seen["cache_existed_at_call"] is True
         # New cache + sentinel landed.
         assert cache_path.exists()
         assert sentinel_path.exists()
@@ -1105,3 +1107,180 @@ class TestModelCacheConcurrency:
             create_session_with_cache(model, device="cpu")
 
         assert loaded == [str(model)]
+
+    # A writer used to delete a ``.opt.onnx`` that had no ``.ok`` as "half
+    # written". But another writer may be between its rename and its sentinel
+    # write, so the delete removed a cache it was about to publish and left a
+    # lone ``.ok``. A writer also skipped publishing whenever ``.ok`` existed,
+    # so that lone ``.ok`` never healed. Now the shared paths are never deleted:
+    # an old ``.opt.onnx`` is replaced by the next rename, and a writer stands
+    # down only when BOTH files are there. Contract: [cache.concurrency].
+
+    def test_sentinel_only_state_publishes_cache_and_sentinel(self, tmp_path):
+        """A lone ``.ok`` (the state the old delete left behind) heals."""
+        model = tmp_path / "model.onnx"
+        model.write_bytes(b"dummy")
+        cache_path, sentinel_path = _build_cache_paths(model, "cpu")
+        sentinel_path.write_text("ok")
+        written: list[str] = []
+        _, side_effect = self._capture_session(written)
+
+        with patch(
+            "piper_train.ort_utils.onnxruntime.InferenceSession",
+            side_effect=side_effect,
+        ):
+            create_session_with_cache(model, device="cpu")
+
+        assert cache_path.read_bytes() == b"optimized"
+        assert sentinel_path.exists()
+        assert len(written) == 1
+        assert not Path(written[0]).exists()
+
+    def test_cache_without_sentinel_is_not_deleted_and_is_replaced(self, tmp_path):
+        """``.opt.onnx`` without ``.ok`` may be a peer mid-publish: keep it."""
+        model = tmp_path / "model.onnx"
+        model.write_bytes(b"dummy")
+        cache_path, sentinel_path = _build_cache_paths(model, "cpu")
+        cache_path.write_bytes(b"old")
+        seen: dict = {}
+        mock_session = MagicMock(spec=onnxruntime.InferenceSession)
+
+        def side_effect(path, sess_options=None, providers=None):
+            # ORT is optimizing now; the peer's file must still be there.
+            seen["cache_existed_while_optimizing"] = cache_path.exists()
+            target = getattr(sess_options, "optimized_model_filepath", "")
+            if target:
+                Path(target).write_bytes(b"new")
+            return mock_session
+
+        with patch(
+            "piper_train.ort_utils.onnxruntime.InferenceSession",
+            side_effect=side_effect,
+        ):
+            create_session_with_cache(model, device="cpu")
+
+        assert seen["cache_existed_while_optimizing"] is True
+        assert cache_path.read_bytes() == b"new"
+        assert sentinel_path.exists()
+
+    def test_publish_skips_when_a_peer_already_published(self, tmp_path):
+        """A complete cache published by a peer is left as it is."""
+        model = tmp_path / "model.onnx"
+        model.write_bytes(b"dummy")
+        cache_path, sentinel_path = _build_cache_paths(model, "cpu")
+        written: list[str] = []
+        mock_session = MagicMock(spec=onnxruntime.InferenceSession)
+
+        def side_effect(path, sess_options=None, providers=None):
+            target = getattr(sess_options, "optimized_model_filepath", "")
+            if target:
+                written.append(target)
+                Path(target).write_bytes(b"mine")
+            # Another writer publishes while this one is optimizing.
+            cache_path.write_bytes(b"peer")
+            sentinel_path.write_text("ok")
+            return mock_session
+
+        with patch(
+            "piper_train.ort_utils.onnxruntime.InferenceSession",
+            side_effect=side_effect,
+        ):
+            session = create_session_with_cache(model, device="cpu")
+
+        assert session is mock_session
+        assert cache_path.read_bytes() == b"peer"
+        assert sentinel_path.exists()
+        assert len(written) == 1
+        assert not Path(written[0]).exists()
+
+    def test_already_published_is_not_a_warning(self, tmp_path, caplog):
+        """Standing down for a peer's complete cache is normal, not a failure."""
+        model = tmp_path / "model.onnx"
+        model.write_bytes(b"dummy")
+        cache_path, sentinel_path = _build_cache_paths(model, "cpu")
+        session = MagicMock(spec=onnxruntime.InferenceSession)
+
+        def side_effect(path, sess_options=None, providers=None):
+            target = getattr(sess_options, "optimized_model_filepath", "")
+            if target:
+                Path(target).write_bytes(b"mine")
+            cache_path.write_bytes(b"peer")
+            sentinel_path.write_text("ok")
+            return session
+
+        caplog.set_level(logging.DEBUG, logger="piper_train.ort_utils")
+        with patch(
+            "piper_train.ort_utils.onnxruntime.InferenceSession",
+            side_effect=side_effect,
+        ):
+            create_session_with_cache(model, device="cpu")
+
+        assert cache_path.read_bytes() == b"peer"
+        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert warnings == [], [r.getMessage() for r in warnings]
+        assert any("already published" in r.getMessage() for r in caplog.records)
+
+    def test_lost_rename_is_still_a_warning(self, tmp_path, caplog):
+        """Only the 'already published' case is quiet; a real failure warns."""
+        model = tmp_path / "model.onnx"
+        model.write_bytes(b"dummy")
+        written: list[str] = []
+        _, side_effect = self._capture_session(written)
+
+        caplog.set_level(logging.DEBUG, logger="piper_train.ort_utils")
+        with (
+            patch(
+                "piper_train.ort_utils.onnxruntime.InferenceSession",
+                side_effect=side_effect,
+            ),
+            patch("piper_train.ort_utils.os.replace", side_effect=OSError("denied")),
+        ):
+            create_session_with_cache(model, device="cpu")
+
+        assert any(
+            r.levelno == logging.WARNING and "Could not publish" in r.getMessage()
+            for r in caplog.records
+        )
+
+    def test_load_failure_does_not_delete_the_published_cache(self, tmp_path):
+        """A cache that fails to load is rebuilt and replaced, never deleted.
+
+        Deleting it could remove a cache a peer had just published. The
+        rebuild replaces it even though both files are there.
+        """
+        model = tmp_path / "model.onnx"
+        model.write_bytes(b"dummy")
+        cache_path, sentinel_path = _build_cache_paths(model, "cpu")
+        cache_path.write_bytes(b"corrupted")
+        sentinel_path.write_text("ok")
+        calls: list[dict] = []
+        mock_session = MagicMock(spec=onnxruntime.InferenceSession)
+
+        def side_effect(path, sess_options=None, providers=None):
+            calls.append(
+                {
+                    "path": path,
+                    "cache": cache_path.exists(),
+                    "sentinel": sentinel_path.exists(),
+                }
+            )
+            if len(calls) == 1:
+                raise RuntimeError("corrupted cache")
+            target = getattr(sess_options, "optimized_model_filepath", "")
+            if target:
+                Path(target).write_bytes(b"rebuilt")
+            return mock_session
+
+        with patch(
+            "piper_train.ort_utils.onnxruntime.InferenceSession",
+            side_effect=side_effect,
+        ):
+            session = create_session_with_cache(model, device="cpu")
+
+        assert session is mock_session
+        assert len(calls) == 2
+        assert calls[1]["path"] == str(model)
+        assert calls[1]["cache"] is True
+        assert calls[1]["sentinel"] is True
+        assert cache_path.read_bytes() == b"rebuilt"
+        assert sentinel_path.exists()
