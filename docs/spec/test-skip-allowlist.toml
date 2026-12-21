@@ -116,6 +116,20 @@ expires = "2027-01-31"
 reason = "Same as jsonl_prosody_forms_write_identical_audio: #[ignore] and no workflow runs ignored tests."
 
 [[entry]]
+runtime = "rust"
+test = "json_input_flag_writes_the_same_wav_as_plain_stdin"
+kind = "tracked"
+expires = "2027-01-31"
+reason = "The --json-input CLI test (#1084): same as jsonl_per_line_output_file_overrides_cli_flag, #[ignore] (needs the test model and ONNX Runtime) and no workflow runs ignored tests. The flag parsing is covered by the non-ignored smoke tests."
+
+[[entry]]
+runtime = "rust"
+test = "output_timing_writes_the_timing_file"
+kind = "tracked"
+expires = "2027-01-31"
+reason = "The --output-timing CLI test (#1084): same as json_input_flag_writes_the_same_wav_as_plain_stdin, #[ignore] and no workflow runs ignored tests."
+
+[[entry]]
 runtime = "python"
 test = "src/python/tests/test_export_onnx.py::*"
 reason_pattern = "^ONNX export not supported(?: with current PyTorch version)?: "
