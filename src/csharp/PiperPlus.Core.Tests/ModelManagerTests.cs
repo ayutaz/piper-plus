@@ -53,9 +53,8 @@ public sealed class ModelManagerTests : IDisposable
     /// </summary>
     private static string? ExpectedPlatformDefault(string spec)
     {
-        foreach (string candidate in spec.Split(" or "))
+        foreach (string[] parts in spec.Split(" or ").Select(candidate => candidate.Trim().Split('/')))
         {
-            string[] parts = candidate.Trim().Split('/');
             string head = parts[0];
             string? baseDir;
             if (head == "~")

@@ -7,6 +7,17 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
+_MISSING = object()
+
+
+def _restore_pyopenjtalk(module, saved):
+    if saved is _MISSING:
+        if hasattr(module, "pyopenjtalk"):
+            delattr(module, "pyopenjtalk")
+    else:
+        module.pyopenjtalk = saved
+
+
 class TestTokenMapper:
     """Test token_mapper.py functionality"""
 
@@ -244,6 +255,7 @@ class TestJapanesePhonemizerModule:
 
         with patch.object(jp_module, "HAS_PYOPENJTALK", True):
             # Add pyopenjtalk to the module
+            saved = getattr(jp_module, "pyopenjtalk", _MISSING)
             jp_module.pyopenjtalk = mock_pyopenjtalk
             try:
                 result = phonemize_japanese("こんにちは", prosody=False)
@@ -258,9 +270,9 @@ class TestJapanesePhonemizerModule:
                     "こんにちは", predict_nani=False
                 )
             finally:
-                # Clean up
-                if hasattr(jp_module, "pyopenjtalk"):
-                    delattr(jp_module, "pyopenjtalk")
+                # Put back the real module: deleting it breaks later tests
+                # that run in the same worker.
+                _restore_pyopenjtalk(jp_module, saved)
 
     def test_upstream_pyopenjtalk_signature_remains_supported(self):
         """The old upstream package has no predictor keyword at all."""
@@ -273,12 +285,14 @@ class TestJapanesePhonemizerModule:
                 return "k o N"
 
         with patch.object(jp_module, "HAS_PYOPENJTALK", True):
+            saved = getattr(jp_module, "pyopenjtalk", _MISSING)
             jp_module.pyopenjtalk = LegacyPyOpenJTalk
             try:
                 assert phonemize_japanese("何", prosody=False)[0] == "^"
             finally:
-                if hasattr(jp_module, "pyopenjtalk"):
-                    delattr(jp_module, "pyopenjtalk")
+                # Put back the real module: deleting it breaks later tests
+                # that run in the same worker.
+                _restore_pyopenjtalk(jp_module, saved)
 
     def test_phonemize_japanese_with_prosody(self):
         """Test phonemization with prosody marks"""
@@ -298,6 +312,7 @@ class TestJapanesePhonemizerModule:
         mock_pyopenjtalk.extract_fullcontext.return_value = mock_labels
 
         with patch.object(jp_module, "HAS_PYOPENJTALK", True):
+            saved = getattr(jp_module, "pyopenjtalk", _MISSING)
             jp_module.pyopenjtalk = mock_pyopenjtalk
             try:
                 result = phonemize_japanese("こんにちは", prosody=True)
@@ -313,8 +328,9 @@ class TestJapanesePhonemizerModule:
                     "こんにちは", predict_nani=False
                 )
             finally:
-                if hasattr(jp_module, "pyopenjtalk"):
-                    delattr(jp_module, "pyopenjtalk")
+                # Put back the real module: deleting it breaks later tests
+                # that run in the same worker.
+                _restore_pyopenjtalk(jp_module, saved)
 
     def test_get_default_dictionary(self):
         """Test getting default dictionary"""

@@ -12,7 +12,10 @@ echo "DockerとGitHubを使います" | ./bin/piper-plus --model ja_model.onnx -
 
 The Python, Rust, Go, C# and C++ runtimes (and the Kotlin/Android G2P, which
 uses the C++ implementation through the C API) read the same dictionary
-files and apply them with the same rules. The npm `@piper-plus/g2p`
+files and apply them with the same rules. The Python runtime CLI
+(`python -m piper_plus --custom-dict FILE`, repeatable) uses the
+`piper-plus-g2p` package's `CustomDictionary`, so that package must be
+installed (`pip install piper-plus-g2p`). The npm `@piper-plus/g2p`
 `CustomDictionary` is a different dictionary: it maps words to phoneme tokens
 and is not covered here.
 

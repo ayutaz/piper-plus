@@ -35,8 +35,14 @@ Options:
           カスタム辞書パス (複数指定可)
       --stream
           ストリーミング合成 (センテンス単位で逐次出力)
+      --output-timing <PATH>
+          音素タイミングを PATH に書き出す (- で stdout、形式は --timing-format、--text 入力のみ。duration 出力を持つモデルが必要)
+      --timing-format <FORMAT>
+          --output-timing の形式 [default: json] [possible values: json, tsv, srt]
       --timing <FORMAT>
-          音素タイミング出力 (json, tsv, srt)
+          非推奨 (互換用): --output-timing PATH と --timing-format を使う。音素タイミングを FORMAT (json, tsv, srt) で stderr に出力
+      --json-input
+          互換用 (何もしない): --text も --batch も無いとき stdin は常に JSONL (phoneme_ids) として読む
       --list-devices
           利用可能なデバイスを一覧表示
       --list-models [<LANG>]
