@@ -387,10 +387,10 @@ describe("AudioResult", { skip }, () => {
       assert.equal(readSampleInt16(wav, 0), 32767);
     });
 
-    it("Float32 -1.0 -> Int16 -32768", () => {
+    it("Float32 -1.0 -> Int16 -32767 (native runtimes clamp to ±32767)", () => {
       const result = new AudioResult(new Float32Array([-1.0]), 22050);
       const wav = result.toWav();
-      assert.equal(readSampleInt16(wav, 0), -32768);
+      assert.equal(readSampleInt16(wav, 0), -32767);
     });
 
     it("クリッピング: Float32 1.5 -> Int16 32767", () => {
@@ -399,26 +399,22 @@ describe("AudioResult", { skip }, () => {
       assert.equal(readSampleInt16(wav, 0), 32767);
     });
 
-    it("クリッピング: Float32 -1.5 -> Int16 -32768", () => {
+    it("Float32 -1.5 -> Int16 -32767 (peak 1.5 maps to full scale)", () => {
       const result = new AudioResult(new Float32Array([-1.5]), 22050);
       const wav = result.toWav();
-      assert.equal(readSampleInt16(wav, 0), -32768);
+      assert.equal(readSampleInt16(wav, 0), -32767);
     });
 
-    it("Float32 0.5 -> 正の Int16 中間値", () => {
+    it("1 サンプルの 0.5 は peak として 32767 になる", () => {
       const result = new AudioResult(new Float32Array([0.5]), 22050);
       const wav = result.toWav();
-      const value = readSampleInt16(wav, 0);
-      // 0.5 * 0x7FFF = 16383.5 -> 切り捨てで 16383
-      assert.equal(value, Math.floor(0.5 * 0x7fff));
+      assert.equal(readSampleInt16(wav, 0), 32767);
     });
 
-    it("Float32 -0.5 -> 負の Int16 中間値", () => {
+    it("1 サンプルの -0.5 は peak として -32767 になる", () => {
       const result = new AudioResult(new Float32Array([-0.5]), 22050);
       const wav = result.toWav();
-      const value = readSampleInt16(wav, 0);
-      // -0.5 * 0x8000 = -16384
-      assert.equal(value, Math.floor(-0.5 * 0x8000));
+      assert.equal(readSampleInt16(wav, 0), -32767);
     });
 
     it("複数サンプルが正しく変換される", () => {
@@ -427,8 +423,62 @@ describe("AudioResult", { skip }, () => {
       const wav = result.toWav();
       assert.equal(readSampleInt16(wav, 0), 0);
       assert.equal(readSampleInt16(wav, 1), 32767);
-      assert.equal(readSampleInt16(wav, 2), -32768);
-      assert.equal(readSampleInt16(wav, 3), Math.floor(0.5 * 0x7fff));
+      assert.equal(readSampleInt16(wav, 2), -32767);
+      // 0.5 * 32767 = 16383.5, truncated toward zero
+      assert.equal(readSampleInt16(wav, 3), 16383);
+    });
+  });
+
+  // -------------------------------------------------------
+  // 5a. peak 正規化 (Python / Rust / Go / C# / C++ と同じ int16 変換)
+  // -------------------------------------------------------
+  describe("Float32 -> Int16 は peak 正規化する", () => {
+    function readSampleInt16(wav, index) {
+      return new DataView(wav).getInt16(44 + index * 2, true);
+    }
+
+    function nativeInt16(samples) {
+      // scale = 32767 / max(0.01, peak), clamp to ±32767, truncate toward
+      // zero: piper_plus.util.audio_float_to_int16, Rust audio_float_to_int16,
+      // Go peakNormalize, C# PiperSession, C++ piper.cpp.
+      const peak = Math.max(0.01, ...Array.from(samples, Math.abs));
+      const scale = 32767 / peak;
+      return Array.from(samples, (s) =>
+        Math.trunc(Math.max(-32767, Math.min(32767, s * scale)))
+      );
+    }
+
+    it("小さなモデル出力でも peak が 32767 になる", () => {
+      // public base の zh は WASM だけ peak 0.043 のまま書かれていた
+      const input = new Float32Array([0.0, 0.0432, -0.02, 0.01]);
+      const wav = new AudioResult(input, 22050).toWav();
+      const got = Array.from(input, (_, i) => readSampleInt16(wav, i));
+      assert.deepEqual(got, nativeInt16(input));
+      assert.equal(Math.max(...got.map(Math.abs)), 32767);
+    });
+
+    it("正弦波は native と同じ値になる", () => {
+      const input = new Float32Array(200);
+      for (let i = 0; i < input.length; i++) {
+        input[i] = 0.3 * Math.sin((2 * Math.PI * 440 * i) / 22050);
+      }
+      const wav = new AudioResult(input, 22050).toWav();
+      const got = Array.from(input, (_, i) => readSampleInt16(wav, i));
+      assert.deepEqual(got, nativeInt16(input));
+    });
+
+    it("peak が 0.01 未満なら 0.01 を peak とみなす (無音を持ち上げすぎない)", () => {
+      const input = new Float32Array([0.005, -0.0025]);
+      const wav = new AudioResult(input, 22050).toWav();
+      assert.equal(readSampleInt16(wav, 0), 16383);
+      assert.equal(readSampleInt16(wav, 1), -8191);
+    });
+
+    it("samples (Float32) はモデルの出力のまま変えない", () => {
+      const input = new Float32Array([0.0432, -0.02]);
+      const result = new AudioResult(input, 22050);
+      result.toWav();
+      assert.deepEqual(Array.from(result.samples), Array.from(new Float32Array([0.0432, -0.02])));
     });
   });
 
@@ -457,36 +507,36 @@ describe("AudioResult", { skip }, () => {
     });
 
     it("Infinity サンプル値は Int16 最大値 (32767) にクリッピングされる", () => {
-      // Math.max(-1, Math.min(1, Infinity)) => 1.0
-      // 1.0 * 0x7FFF => 32767
+      // Infinity is left out of the peak and clamps to 32767.
       const result = new AudioResult(new Float32Array([Infinity]), 22050);
       const wav = result.toWav();
       assert.equal(readSampleInt16(wav, 0), 32767);
     });
 
-    it("-Infinity サンプル値は Int16 最小値 (-32768) にクリッピングされる", () => {
-      // Math.max(-1, Math.min(1, -Infinity)) => -1.0
-      // -1.0 * 0x8000 => -32768
+    it("-Infinity サンプル値は -32767 にクリッピングされる", () => {
+      // Non-finite samples do not count toward the peak (Go peakNormalize);
+      // -Infinity clamps to -32767.
       const result = new AudioResult(new Float32Array([-Infinity]), 22050);
       const wav = result.toWav();
-      assert.equal(readSampleInt16(wav, 0), -32768);
+      assert.equal(readSampleInt16(wav, 0), -32767);
     });
 
     it("NaN と通常サンプルが混在する場合", () => {
-      const input = new Float32Array([0.5, NaN, -0.5]);
+      const input = new Float32Array([0.5, NaN, -0.25]);
       const result = new AudioResult(input, 22050);
       const wav = result.toWav();
-      assert.equal(readSampleInt16(wav, 0), Math.floor(0.5 * 0x7fff));
+      assert.equal(readSampleInt16(wav, 0), 32767); // the finite peak
       assert.equal(readSampleInt16(wav, 1), 0); // NaN -> 0
-      assert.equal(readSampleInt16(wav, 2), Math.floor(-0.5 * 0x8000));
+      assert.equal(readSampleInt16(wav, 2), -16383); // -0.25 * 65534, truncated
     });
 
     it("Infinity と -Infinity が混在する場合", () => {
-      const input = new Float32Array([Infinity, -Infinity]);
+      const input = new Float32Array([Infinity, -Infinity, 0.1]);
       const result = new AudioResult(input, 22050);
       const wav = result.toWav();
       assert.equal(readSampleInt16(wav, 0), 32767); // +Inf -> max
-      assert.equal(readSampleInt16(wav, 1), -32768); // -Inf -> min
+      assert.equal(readSampleInt16(wav, 1), -32767); // -Inf -> min
+      assert.equal(readSampleInt16(wav, 2), 32767); // Inf is not the peak
     });
   });
 });
