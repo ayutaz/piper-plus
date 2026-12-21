@@ -339,8 +339,11 @@ public static class SessionFactory
                 "ORT will save optimized model to {Path} (published to {Final})",
                 tempOptimizedPath, optimizedPath);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or NotSupportedException or ArgumentException)
         {
+            // The cache is optional: an unwritable or invalid location only
+            // means this session loads the original model without one.
             logger.LogWarning(
                 "Could not set optimized model path {Path}: {Message} (continuing without cache)",
                 tempOptimizedPath, ex.Message);
@@ -357,8 +360,11 @@ public static class SessionFactory
         {
             File.Delete(tempOptimizedPath);
         }
-        catch
-        { /* best effort */
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Best effort: a temp left behind only wastes disk. Readers never
+            // open it (they need .opt.onnx and .ok), and losing it must not
+            // fail a session that already loaded.
         }
     }
 

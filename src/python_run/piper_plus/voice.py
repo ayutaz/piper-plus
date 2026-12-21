@@ -477,6 +477,9 @@ def _discard_temp_cache(temp_cache_path: Path) -> None:
     try:
         temp_cache_path.unlink()
     except OSError:
+        # Best effort: a temp left behind only wastes disk. It is never read
+        # (readers need .opt.onnx and .ok), and losing it must not fail a
+        # session that already loaded.
         pass
 
 
