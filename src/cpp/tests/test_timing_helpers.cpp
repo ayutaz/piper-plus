@@ -23,9 +23,11 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <fstream>
 #include <string>
 #include <vector>
 
+#include "json.hpp"
 #include "timing_helpers.hpp"
 
 namespace {
@@ -297,6 +299,35 @@ TEST(TimingHelpers, MultilingualPuaTokenResolvesWithAdjustmentsOff) {
 
   ASSERT_EQ(out.size(), 1u);
   EXPECT_EQ(out[0].phoneme, "rr");
+}
+
+// Every PUA codepoint in the canonical table has a display name, and that
+// name is the pua.json token -- the same table Python, Rust and Go use for
+// timing. The C++ table used to stop at the 31 Japanese and shared entries,
+// so the Chinese, Korean, French, Swedish and v2 tokens came out as "U+E047"
+// and the like (issue #1084). pua.json is the source of truth
+// (docs/spec/pua-contract.toml), so the test reads it rather than a copy.
+TEST(TimingHelpers, PuaNamesMatchCanonicalPuaJson) {
+    std::ifstream stream("src/python/g2p/piper_plus_g2p/data/pua.json");
+    ASSERT_TRUE(stream.is_open()) << "pua.json not found; the test runs from the repository root";
+    const auto canonical = nlohmann::json::parse(stream);
+    const auto& entries = canonical.at("entries");
+    ASSERT_GE(entries.size(), 99u);
+
+    const auto& table = piper::puaToPhonemeMap();
+    for (const auto& entry : entries) {
+        const std::string token = entry.at("token").get<std::string>();
+        const auto cp = static_cast<char32_t>(
+            std::stoul(entry.at("codepoint").get<std::string>(), nullptr, 16));
+        SCOPED_TRACE("token=" + token);
+        const auto it = table.find(cp);
+        ASSERT_NE(it, table.end()) << "no display name for this PUA codepoint";
+        EXPECT_EQ(it->second, token);
+        EXPECT_EQ(piper::phonemeDisplayName(cp), token);
+    }
+    // And nothing beyond pua.json: an extra entry would name a codepoint no
+    // model can carry.
+    EXPECT_EQ(table.size(), entries.size());
 }
 
 // [reverse_map.pua_handling]: a PUA codepoint with no name renders as

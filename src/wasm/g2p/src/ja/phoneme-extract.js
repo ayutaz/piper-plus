@@ -5,40 +5,19 @@
  * - Kurihara-method prosody markers: [, ], #
  * - pau → _ conversion
  * - Context-dependent N variants (N_m, N_n, N_ng, N_uvular)
- * - PUA mapping matching token_mapper.py FIXED_PUA_MAPPING
+ * - PUA mapping from pua-map.js (pua.json), as token_mapper.py does
  * - A1/A2/A3 prosody features extraction (ProsodyInfo)
  *
  * Based on: src/wasm/openjtalk-web/src/japanese_phoneme_extract.js
  */
 
-// PUA mapping - must match token_mapper.py FIXED_PUA_MAPPING exactly
-const PUA_MAP = {
-  "a:": "\ue000",
-  "i:": "\ue001",
-  "u:": "\ue002",
-  "e:": "\ue003",
-  "o:": "\ue004",
-  cl: "\ue005",
-  ky: "\ue006",
-  kw: "\ue007",
-  gy: "\ue008",
-  gw: "\ue009",
-  sh: "\ue00a",
-  ch: "\ue00e",
-  ts: "\ue00f",
-  ny: "\ue00b",
-  hy: "\ue00c",
-  my: "\ue00d",
-  ry: "\ue010",
-  ty: "\ue011",
-  dy: "\ue012",
-  by: "\ue013",
-  py: "\ue014",
-  N_m: "\ue019",
-  N_n: "\ue01a",
-  N_ng: "\ue01b",
-  N_uvular: "\ue01c",
-};
+import { PUA_MAP } from "../pua-map.js";
+
+// The PUA table is pua-map.js, the copy of pua.json that the PUA gate
+// (scripts/check_pua_consistency.py) compares. This file used to keep its own
+// 25-entry table, and 9 entries disagreed with pua.json -- "sh" came out as
+// U+E00A, which is "ty" -- while "zy", "?!", "?." and "?~" were not mapped at
+// all (issue #1084).
 
 // Regex patterns matching the Python implementation
 // Capture the current-phoneme segment between `-` and `+` in OpenJTalk full-context labels.
