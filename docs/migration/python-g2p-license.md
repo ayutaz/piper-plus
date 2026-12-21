@@ -47,6 +47,10 @@ uv sync --locked --package piper-train --extra train
 確認してから実行してください。上記はシステムPythonのパッケージを削除しません。
 NLTKの `cmudict` / 品詞タグ用データは従来どおり別途ダウンロードが必要です。
 ダウンロードデータの許諾表示も確認してください。
+英語G2Pは初回の使用時に、nltk 3.9以降の品詞タグ付けが読む
+`averaged_perceptron_tagger_eng` と `cmudict` を探し、無ければダウンロードします。
+旧名の `averaged_perceptron_tagger` だけでは足りません。オフライン環境では、この2つを
+事前に取得してください（例: `python -m nltk.downloader averaged_perceptron_tagger_eng cmudict`）。
 CI・Docker イメージ・HF Space と同じ版のデータで英語の読みを揃えるには、
 `nltk.download` ではなく `python scripts/fetch_nltk_data.py --dest DIR` で
 固定した nltk_data の commit から sha256 を確かめて取得し、`NLTK_DATA=DIR` を

@@ -583,3 +583,205 @@ fn scale_flags_reject_nan_and_infinity() {
             )));
     }
 }
+
+// ---------------------------------------------------------------------------
+// Flags shared with the other CLIs (docs/spec/cli-flag-contract.toml,
+// Issues #1084 / #1090): `--output-timing FILE` + `--timing-format`, and
+// `--json-input`. `--timing FORMAT` stays as a deprecated alias.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn help_advertises_contract_timing_and_input_flags() {
+    cli().arg("--help").assert().success().stdout(
+        predicate::str::contains("--output-timing <PATH>")
+            .and(predicate::str::contains("--timing-format <FORMAT>"))
+            .and(predicate::str::contains("--json-input"))
+            .and(predicate::str::contains("--timing <FORMAT>")),
+    );
+}
+
+#[test]
+fn rejects_phoneme_silence_with_output_timing_before_model_load() {
+    cli()
+        .args(["--phoneme-silence", "_:0.1", "--output-timing", "t.json"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "--phoneme-silence cannot be combined with --output-timing",
+        ));
+}
+
+#[test]
+fn rejects_unknown_timing_format() {
+    cli()
+        .args([
+            "--output-timing",
+            "t.xml",
+            "--timing-format",
+            "xml",
+            "--text",
+            "test",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid value 'xml'"));
+}
+
+#[test]
+fn rejects_timing_together_with_output_timing() {
+    cli()
+        .args([
+            "--timing",
+            "json",
+            "--output-timing",
+            "t.json",
+            "--text",
+            "test",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cannot be used with"));
+}
+
+/// Rust writes timing only for one `--text` synthesis; the other input modes
+/// must say so before the model is loaded instead of ignoring the flag.
+#[test]
+fn rejects_output_timing_outside_text_mode_before_model_load() {
+    let cases: [&[&str]; 3] = [
+        &["--model", "/nonexistent/model.onnx"],
+        &["--model", "/nonexistent/model.onnx", "--batch", "lines.txt"],
+        &[
+            "--model",
+            "/nonexistent/model.onnx",
+            "--text",
+            "test",
+            "--stream",
+        ],
+    ];
+    for args in cases {
+        cli()
+            .args(args)
+            .args(["--output-timing", "t.json", "--output-dir", "out"])
+            .write_stdin(CANONICAL_JSONL.to_string() + "\n")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                "--output-timing is only supported with --text",
+            ));
+    }
+}
+
+/// `--json-input` is accepted and changes nothing: Rust reads stdin as JSONL
+/// whenever neither `--text` nor `--batch` is given.
+#[test]
+fn json_input_flag_passes_argv_validation() {
+    cli()
+        .args([
+            "--model",
+            "/nonexistent/model.onnx",
+            "--config",
+            "/nonexistent/config.json",
+            "--output-file",
+            "/tmp/should-never-be-written.wav",
+            "--no-warmup",
+            "--json-input",
+        ])
+        .write_stdin(CANONICAL_JSONL.to_string() + "\n")
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("Failed to load ONNX model")
+                .or(predicate::str::contains("/nonexistent/model.onnx")),
+        );
+}
+
+#[test]
+#[ignore = "requires test model + ORT runtime; runs via `cargo test -- --ignored` or runtime-parity-deep workflow"]
+fn json_input_flag_writes_the_same_wav_as_plain_stdin() {
+    let model = test_model_path();
+    if !model.exists() {
+        eprintln!("SKIP: test model not found at {:?}", model);
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut outputs = Vec::new();
+    for (name, extra) in [("plain.wav", None), ("flag.wav", Some("--json-input"))] {
+        let out = tmp.path().join(name);
+        let mut cmd = cli();
+        cmd.args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            test_config_path().to_str().unwrap(),
+            "--output-file",
+            out.to_str().unwrap(),
+            "--no-warmup",
+            "--noise-scale",
+            "0",
+            "--noise-w",
+            "0",
+        ]);
+        if let Some(flag) = extra {
+            cmd.arg(flag);
+        }
+        cmd.write_stdin(CANONICAL_JSONL.to_string() + "\n")
+            .assert()
+            .success();
+        outputs.push(std::fs::read(&out).expect("output wav should exist"));
+    }
+    assert!(outputs[0].len() > 44);
+    assert_eq!(
+        outputs[0], outputs[1],
+        "--json-input must not change the audio"
+    );
+}
+
+/// `--output-timing FILE` writes the timing in the `--timing-format`, the
+/// way the Go / C# / C++ CLIs do.
+#[test]
+#[ignore = "requires test model + ORT runtime; runs via `cargo test -- --ignored` or runtime-parity-deep workflow"]
+fn output_timing_writes_the_timing_file() {
+    let model = test_model_path();
+    if !model.exists() {
+        eprintln!("SKIP: test model not found at {:?}", model);
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    for (format, extension) in [(None, "json"), (Some("tsv"), "tsv"), (Some("srt"), "srt")] {
+        let wav = tmp.path().join(format!("out-{extension}.wav"));
+        let timing = tmp.path().join(format!("timing.{extension}"));
+        let mut cmd = cli();
+        cmd.args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            test_config_path().to_str().unwrap(),
+            "--output-file",
+            wav.to_str().unwrap(),
+            "--no-warmup",
+            "--text",
+            "こんにちは",
+            "--output-timing",
+            timing.to_str().unwrap(),
+        ]);
+        if let Some(format) = format {
+            cmd.args(["--timing-format", format]);
+        }
+        cmd.assert().success();
+
+        let text = std::fs::read_to_string(&timing).expect("timing file should exist");
+        match extension {
+            "json" => {
+                assert!(text.ends_with("}\n"), "JSON ends with a newline: {text:?}");
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                let phonemes = value["phonemes"].as_array().expect("phonemes array");
+                assert!(!phonemes.is_empty());
+                assert!(phonemes[0]["phoneme"].is_string());
+                assert_eq!(value["sample_rate"], 22050);
+                assert!(value["total_duration_ms"].as_f64().unwrap() > 0.0);
+            }
+            "tsv" => assert!(text.starts_with("start_ms\tend_ms\tduration_ms\tphoneme\n")),
+            _ => assert!(text.starts_with("1\n00:00:") && text.contains(" --> ")),
+        }
+    }
+}

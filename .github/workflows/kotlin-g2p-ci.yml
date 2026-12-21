@@ -353,13 +353,23 @@ jobs:
           retention-days: 7
 
   # ---------------------------------------------------------------------------
-  # L3: instrumented tests on a Gradle Managed Device emulator.
+  # L3: instrumented tests on an emulator, one job per API level (#1107).
+  # 34 (targetSdk) runs on every pull request. 24 (minSdk, the
+  # ANDROID_API_LEVEL above) and 35 (compileSdk) run on a push to dev and on
+  # workflow_dispatch (docs/ci/pr-vs-dev-matrix.md).
   # ---------------------------------------------------------------------------
   instrumented-tests:
-    name: L3 instrumented tests (Pixel 6 API 34)
+    name: L3 instrumented tests (API ${{ matrix.api }})
     needs: build-native
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        api: ['24', '34', '35']
+        exclude:
+          - api: ${{ github.event_name == 'pull_request' && '24' || '' }}
+          - api: ${{ github.event_name == 'pull_request' && '35' || '' }}
     steps:
       - uses: actions/checkout@v6.1.0
         with: { submodules: true }
@@ -410,21 +420,52 @@ jobs:
         with:
           working-directory: android
 
+      # The device pixel6api<api> is declared in build.gradle.kts.
       - name: Run instrumented tests on Gradle Managed Device
+        if: matrix.api != env.ANDROID_API_LEVEL
         working-directory: android
         run: |
-          gradle :piper-plus-g2p:pixel6api34DebugAndroidTest \
+          gradle ":piper-plus-g2p:pixel6api${{ matrix.api }}DebugAndroidTest" \
             --no-daemon --stacktrace -Pandroid.testInstrumentationRunnerArguments.notAnnotation=androidx.test.filters.LargeTest
+
+      # AGP 8.7.3 refuses Gradle Managed Devices at API 26 and lower ("API
+      # level 26 and lower is currently not supported for Gradle Managed
+      # devices"), so minSdk runs connectedDebugAndroidTest on a plain AOSP
+      # x86_64 emulator. The action runs each script line on its own.
+      - name: Run instrumented tests on the minSdk emulator
+        if: matrix.api == env.ANDROID_API_LEVEL
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d  # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: default
+          arch: x86_64
+          working-directory: android
+          script: gradle :piper-plus-g2p:connectedDebugAndroidTest --no-daemon --stacktrace -Pandroid.testInstrumentationRunnerArguments.notAnnotation=androidx.test.filters.LargeTest
 
       # Gradle reports success when the runner finds no tests at all, which
       # hid a missing testInstrumentationRunner: every L3 run executed 0 tests.
+      # Count only this job's device: the managed device's own directory, or
+      # connectedDebugAndroidTest's results for the minSdk emulator.
       - name: Fail when no instrumented test ran
+        env:
+          API: ${{ matrix.api }}
+          MIN_SDK_API: ${{ env.ANDROID_API_LEVEL }}
         run: |
-          results=android/piper-plus-g2p/build/outputs/androidTest-results/managedDevice
-          count=$(find "$results" -name '*.xml' -exec grep -o '<testcase ' {} + 2>/dev/null | wc -l)
-          echo "Instrumented test cases reported: $count"
+          base=android/piper-plus-g2p/build/outputs/androidTest-results
+          if [ "$API" = "$MIN_SDK_API" ]; then
+            results="$base/connected"
+          else
+            results=$(find "$base/managedDevice" -type d -name "pixel6api${API}" 2>/dev/null | head -n1)
+          fi
+          count=0
+          if [ -n "$results" ] && [ -d "$results" ]; then
+            # grep exits 1 on no match; under bash -e -o pipefail that would
+            # end the step before the error below is printed.
+            count=$({ find "$results" -name '*.xml' -exec grep -o '<testcase ' {} + 2>/dev/null || true; } | wc -l)
+          fi
+          echo "Instrumented test cases reported on API ${API}: $count"
           if [ "$count" -eq 0 ]; then
-            echo "::error::No instrumented test ran on the managed device (see $results)."
+            echo "::error::No instrumented test ran on the API ${API} device (see ${results:-$base})."
             exit 1
           fi
 
@@ -432,8 +473,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: kotlin-g2p-l3-reports
-          path: android/piper-plus-g2p/build/reports/androidTests/managedDevice/
+          name: kotlin-g2p-l3-reports-api${{ matrix.api }}
+          path: android/piper-plus-g2p/build/reports/androidTests/
           retention-days: 7
 
   # ---------------------------------------------------------------------------

@@ -720,7 +720,18 @@ export class StreamingTTSPipeline<T = number[]> {
 
 /** Splits text into sentence-level chunks for streaming synthesis. */
 export class TextChunker {
-  /** Split text into sentence chunks based on language-specific rules. */
+  /**
+   * Split text into sentence chunks by the rules of
+   * docs/spec/text-splitter-contract.toml, the same for every language
+   * (Issue #1079). A chunk ends at a sentence terminator (`. ! ? 。 ！ ？ ．`),
+   * except a full stop between two digits ("3.14") or in "e.g." / "i.e.".
+   * The terminators right after it, and then the closing punctuation right
+   * after those, belong to the same chunk: "Wait... what?!" gives
+   * `["Wait...", "what?!"]`, "「本当？！」次。" gives `["「本当？！」", "次。"]`.
+   * Nothing inside a `[[ ]]` inline phoneme block ends a chunk. Each chunk
+   * is trimmed, and empty chunks are dropped.
+   * @param lang - Ignored; the rules do not depend on the language.
+   */
   static split(text: string, lang: Language | string): string[];
 }
 

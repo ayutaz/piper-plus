@@ -63,6 +63,8 @@ LEGACY_SHA_REFS = {
 # SHA pins whose action.yml was checked to declare ``using: node24``.
 VERIFIED_NODE24_SHA_REFS = {
     "emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984",
+    # v2.38.0 (#1107, the minSdk 24 L3 emulator).
+    "reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d",
 }
 SHA_REF = re.compile(r"[0-9a-f]{40}")
 
@@ -133,6 +135,7 @@ def deprecated_uses(document):
         ("mymindstorm/setup-emsdk@6ab9eb1bda2574c4ddb79809fc9247783eaf9021", True),
         ("emscripten-core/setup-emsdk@6ab9eb1bda2574c4ddb79809fc9247783eaf9021", True),
         ("emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984", False),
+        ("reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d", False),
         ("./.github/actions/setup-msvc", False),
         # setup-go moved to node24 in v6.2.0; v6.0.x/v6.1.x still use node20.
         ("actions/setup-go@v6.1.0", True),

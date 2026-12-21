@@ -88,6 +88,63 @@ def _auto_output_name(output_dir: Path) -> Path:
     return output_dir / f"{time.monotonic_ns()}_{next(_auto_output_counter):04d}.wav"
 
 
+TIMING_FORMATS = ("json", "tsv", "srt")
+
+# Environment switch read by the ORT warmup (voice._warmup_session and
+# piper_train.ort_utils.warmup_onnx_session); --no-warmup sets it.
+_DISABLE_WARMUP_ENV = "PIPER_PLUS_DISABLE_WARMUP"
+
+
+def _load_custom_dict(paths: list[str]) -> Any:
+    """Load ``--custom-dict`` files with the shared dictionary implementation.
+
+    ``piper_plus_g2p.custom_dict`` is the Python implementation that
+    ``tests/fixtures/dictionary/apply_cases.json`` is generated from, so the
+    CLI rewrites text exactly as the Rust, Go, C# and C++ CLIs do. Only the
+    given files are loaded (no bundled defaults), as in the other CLIs.
+    """
+    try:
+        from piper_plus_g2p.custom_dict import CustomDictionary
+    except ImportError as e:
+        raise ImportError(
+            "needs the piper-plus-g2p package (pip install piper-plus-g2p)"
+        ) from e
+    return CustomDictionary(paths, load_defaults=False)
+
+
+def _timing_path_for_line(path: str, line: int) -> str:
+    """``timing.json`` -> ``timing_001.json`` for the *line*-th utterance.
+
+    Same naming as the Go (``timingPathForLine``) and C#
+    (``TimingPathForUtterance``) CLIs; ``-`` (stdout) is kept as is.
+    """
+    if path == "-":
+        return path
+    stem, ext = os.path.splitext(path)
+    return f"{stem}_{line:03d}{ext}"
+
+
+def _write_timing(timing: Any, path: str, timing_format: str) -> None:
+    """Write *timing* (a ``TimingResult``) to *path* in *timing_format*."""
+    from .timing import timing_to_json, timing_to_srt, timing_to_tsv
+
+    if timing is None:
+        raise RuntimeError("no phoneme timing: the model returned no aligned durations")
+    if timing_format == "tsv":
+        data = timing_to_tsv(timing)
+    elif timing_format == "srt":
+        data = timing_to_srt(timing)
+    else:
+        data = timing_to_json(timing) + "\n"
+    if path == "-":
+        sys.stdout.write(data)
+        sys.stdout.flush()
+        return
+    with open(path, "w", encoding="utf-8", newline="") as timing_file:
+        timing_file.write(data)
+    _LOGGER.info("Wrote phoneme timing to %s", path)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -200,6 +257,41 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--custom-dict",
+        action="append",
+        metavar="FILE",
+        help=(
+            "Custom dictionary (JSON v1.0 / v2.0) that rewrites words in the "
+            "input text before G2P; repeatable. Same formats and matching "
+            "rules as the other runtimes (docs/features/custom-dictionary.md). "
+            "Needs the piper-plus-g2p package. Not applied to --json-input"
+        ),
+    )
+    parser.add_argument(
+        "--output-timing",
+        metavar="FILE",
+        help=(
+            "Write phoneme timing to FILE ('-' for stdout); needs a model with "
+            "a durations output. With --output-dir each input line gets "
+            "FILE_001, FILE_002, ... (the suffix goes before the extension). "
+            "Not available with --output-raw or --json-input"
+        ),
+    )
+    parser.add_argument(
+        "--timing-format",
+        choices=TIMING_FORMATS,
+        default="json",
+        help="Format of --output-timing: json, tsv or srt (default: json)",
+    )
+    parser.add_argument(
+        "--no-warmup",
+        action="store_true",
+        help=(
+            "Skip the ORT warmup inference at startup "
+            "(same as PIPER_PLUS_DISABLE_WARMUP=1)"
+        ),
+    )
+    parser.add_argument(
         "--debug", action="store_true", help="Print DEBUG messages to console"
     )
     parser.add_argument(
@@ -271,6 +363,24 @@ def main() -> None:
     if not args.model:
         parser.error("--model is required (or use --list-models / --download-model)")
 
+    if args.output_timing:
+        for flag, given in (
+            ("--output-raw", args.output_raw),
+            ("--json-input", args.json_input),
+        ):
+            if given:
+                parser.error(
+                    f"--output-timing cannot be combined with {flag}: "
+                    "that mode writes no timing"
+                )
+
+    custom_dict = None
+    if args.custom_dict:
+        try:
+            custom_dict = _load_custom_dict(args.custom_dict)
+        except (ImportError, OSError, ValueError) as e:
+            parser.error(f"--custom-dict: {e}")
+
     # Download voice if file doesn't exist
     model_arg = args.model
     model_path = Path(args.model)
@@ -294,10 +404,20 @@ def main() -> None:
     # Create inference config
     config = InferenceConfig.from_args(args)
 
+    if args.no_warmup:
+        # The switch the warmup reads (docs/spec/ort-session-contract.toml).
+        os.environ[_DISABLE_WARMUP_ENV] = "1"
+
     # Load voice
     voice = PiperVoice.load(
         config.model_path, config_path=config.config_path, use_cuda=config.use_cuda
     )
+
+    if args.output_timing and not voice.has_duration_output:
+        parser.error(
+            "--output-timing needs a model with a 'durations' output; "
+            "this model has none"
+        )
 
     # Resolve --language through the model's language_id_map (issue #1006)
     if config.language is not None:
@@ -395,25 +515,46 @@ def main() -> None:
             wrote_any = True
         return
 
+    def apply_custom_dict(text: str) -> str:
+        """Rewrite *text* with --custom-dict before G2P (no-op without one)."""
+        if custom_dict is None:
+            return text
+        rewritten = custom_dict.apply_to_text(text)
+        if rewritten != text:
+            _LOGGER.debug("Custom dict: %r -> %r", text, rewritten)
+        return rewritten
+
+    def synthesize_to(wav_file: wave.Wave_write, text: str, timing_path: str | None):
+        """Synthesize *text* into *wav_file*; write its timing to *timing_path*."""
+        if timing_path is None:
+            voice.synthesize(text, wav_file, **synthesize_args)
+            return
+        _, timing = voice.synthesize_with_timing(text, wav_file, **synthesize_args)
+        try:
+            _write_timing(timing, timing_path, args.timing_format)
+        except (OSError, RuntimeError) as e:
+            print(f"Error: --output-timing: {e}", file=sys.stderr)
+            sys.exit(1)
+
     # Determine input source
     def read_input_lines():
         """Generator that yields input lines from files or stdin."""
         if config.direct_text:
             # Direct text input
-            yield config.direct_text
+            yield apply_custom_dict(config.direct_text)
         elif config.input_files:
             # Read from files
             for file_path in config.input_files:
                 try:
                     with open(file_path, encoding="utf-8") as f:
                         for line in f:
-                            yield line.strip()
+                            yield apply_custom_dict(line.strip())
                 except Exception as e:
                     _LOGGER.error("Failed to read file %s: %s", file_path, e)
         else:
             # Read from stdin
             for line in sys.stdin:
-                yield line.strip()
+                yield apply_custom_dict(line.strip())
 
     if config.output_format == "raw":
         # Read line-by-line
@@ -431,13 +572,21 @@ def main() -> None:
         output_dir.mkdir(parents=True, exist_ok=True)
 
         # Read line-by-line
+        line_number = 0
         for line in read_input_lines():
             if not line:
                 continue
+            line_number += 1
 
             wav_path = _auto_output_name(output_dir)
             with wave.open(str(wav_path), "wb") as wav_file:
-                voice.synthesize(line, wav_file, **synthesize_args)
+                synthesize_to(
+                    wav_file,
+                    line,
+                    _timing_path_for_line(args.output_timing, line_number)
+                    if args.output_timing
+                    else None,
+                )
 
             _LOGGER.info("Wrote %s", wav_path)
     else:
@@ -458,6 +607,7 @@ def main() -> None:
         else:
             # Read from stdin
             text = sys.stdin.read()
+        text = apply_custom_dict(text)
 
         if (not config.output_file) or (config.output_file == "-"):
             # Write to stdout or auto-play
@@ -469,7 +619,7 @@ def main() -> None:
                     temp_path = temp_file.name
 
                 with wave.open(temp_path, "wb") as wav_file:
-                    voice.synthesize(text, wav_file, **synthesize_args)
+                    synthesize_to(wav_file, text, args.output_timing)
 
                 _LOGGER.info("Playing audio...")
                 play_audio_file(temp_path, voice.config.sample_rate)
@@ -482,11 +632,11 @@ def main() -> None:
             else:
                 # Write to stdout
                 with wave.open(sys.stdout.buffer, "wb") as wav_file:
-                    voice.synthesize(text, wav_file, **synthesize_args)
+                    synthesize_to(wav_file, text, args.output_timing)
         else:
             # Write to file
             with wave.open(str(config.output_file), "wb") as wav_file:
-                voice.synthesize(text, wav_file, **synthesize_args)
+                synthesize_to(wav_file, text, args.output_timing)
 
             # Auto-play if requested
             if config.auto_play:

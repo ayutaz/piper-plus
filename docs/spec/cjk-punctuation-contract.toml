@@ -76,4 +76,7 @@ tests = [
     "src/wasm/g2p/test/test-cjk-punctuation-contract.js",
     "src/csharp/PiperPlus.Core.Tests/CjkPunctuationContractTests.cs",
     "src/cpp/tests/test_cjk_punctuation_contract.cpp",
+    # Swift wraps the Rust FFI and exposes no detector, so it compares two
+    # phonemize calls (Issue #1096).
+    "tests/PiperPlusG2PTests/CjkPunctuationContractTests.swift",
 ]
