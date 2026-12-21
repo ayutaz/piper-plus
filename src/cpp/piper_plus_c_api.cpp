@@ -600,8 +600,9 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
         set_error("engine is NULL");
         return PIPER_PLUS_ERR;
     }
-    if (!text || text[0] == '\0') {
-        set_error("text is NULL or empty");
+    // An empty text is a text with no sentence, not an error (see below).
+    if (!text) {
+        set_error("text is NULL");
         return PIPER_PLUS_ERR_TEXT;
     }
     // Text length limit
@@ -630,13 +631,6 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
 
         // Before the custom dictionary (docs/spec/input-sanitize-contract.toml).
         std::string processedText = piper::stripControlChars(text);
-        if (processedText.empty()) {
-            // A text of only control characters is an empty text, which is
-            // rejected above.
-            engine->voice.synthesisConfig = engine->iterState.configSnapshot_;
-            set_error("text is empty after removing control characters");
-            return PIPER_PLUS_ERR_TEXT;
-        }
         if (engine->customDict) {
             processedText = engine->customDict->applyToText(processedText);
         }
@@ -657,11 +651,12 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
         engine->iterState.usePrePhonemes = false;
         engine->iterState.parallelism = 1;
 
-        // Empty sentences: mark done immediately (let BusyGuard release)
-        if (engine->iterState.sentences.empty()) {
-            engine->iterState.active = false;
-            // armed_ remains true → destructor releases inProgress
-        } else {
+        // A text with no sentence (empty, only control characters, or emptied
+        // by the custom dictionary) keeps an iterator with nothing in it, so
+        // the first synth_next returns PIPER_PLUS_DONE with an empty last
+        // chunk and finish() restores the options, as after the last chunk of
+        // any text (docs/spec/streaming-api-contract.toml [empty_input]).
+        if (!engine->iterState.sentences.empty()) {
             // Phase 1 (issue #383): phonemize all sentences in parallel
             // before yielding any audio. Each sentence is fed through
             // piper::phonemizeText, which is "pure" w.r.t. voice (per its
@@ -746,10 +741,10 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
                 engine->iterState.preEos.clear();
                 engine->iterState.usePrePhonemes = false;
             }
-
-            // Non-empty: keep inProgress=true for synth_next to use
-            busy.disarm();
         }
+
+        // Keep inProgress=true for synth_next; its last call releases it.
+        busy.disarm();
 
         return PIPER_PLUS_OK;
 
@@ -909,8 +904,9 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synthesize_streaming(
         set_error("engine is NULL");
         return PIPER_PLUS_ERR;
     }
-    if (!text || text[0] == '\0') {
-        set_error("text is NULL or empty");
+    // An empty text is a text with no sentence, not an error (see below).
+    if (!text) {
+        set_error("text is NULL");
         return PIPER_PLUS_ERR_TEXT;
     }
     if (!callback) {
@@ -979,8 +975,9 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synthesize_streaming_ex(
         set_error("engine is NULL");
         return PIPER_PLUS_ERR;
     }
-    if (!text || text[0] == '\0') {
-        set_error("text is NULL or empty");
+    // An empty text is a text with no sentence, not an error (see below).
+    if (!text) {
+        set_error("text is NULL");
         return PIPER_PLUS_ERR_TEXT;
     }
     if (!callback) {

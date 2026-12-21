@@ -233,6 +233,19 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
     const char                   *text,
     const PiperPlusSynthOptions  *opts);
 
+/**
+ * Get the next audio chunk of the text given to piper_plus_synth_start().
+ *
+ * Returns PIPER_PLUS_OK for a chunk with more to come and PIPER_PLUS_DONE
+ * for the last one (is_last = 1), which may carry samples or be empty. A
+ * text with no sentence -- empty, only whitespace or control characters, or
+ * emptied by the custom dictionary -- is not an error: synth_start() returns
+ * PIPER_PLUS_OK and the first synth_next() returns PIPER_PLUS_DONE with an
+ * empty last chunk (num_samples = 0), as
+ * piper_plus_synthesize() returns no audio for it. Only a NULL text is
+ * PIPER_PLUS_ERR_TEXT. After PIPER_PLUS_DONE the iterator is finished and
+ * another synth_next() returns PIPER_PLUS_ERR.
+ */
 PIPER_PLUS_API PiperPlusStatus piper_plus_synth_next(
     PiperPlusEngine      *engine,
     PiperPlusAudioChunk  *out_chunk);
@@ -257,6 +270,9 @@ typedef void (*PiperPlusAudioCallback)(
  *
  * @note Callback is invoked on caller's thread (synchronous).
  * @note samples pointer in callback is valid only during invocation.
+ * @note A text with no sentence (see piper_plus_synth_next()) returns
+ *       PIPER_PLUS_OK without calling the callback; so does
+ *       piper_plus_synthesize_streaming_ex().
  */
 PIPER_PLUS_API PiperPlusStatus piper_plus_synthesize_streaming(
     PiperPlusEngine              *engine,
