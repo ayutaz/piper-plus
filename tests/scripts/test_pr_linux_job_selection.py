@@ -63,11 +63,27 @@ CASES = {
             "test-arm64-tts.yml::build-and-test / Test Linux ARM64 TTS (Native)",
         },
     },
+    "android-source": {
+        "files": ["android/piper-plus-g2p/src/main/java/com/piperplus/g2p/PiperPlusG2p.kt"],
+        # targetSdk on every pull request.
+        "runs": {"kotlin-g2p-ci.yml::L3 instrumented tests (API 34)"},
+        # minSdk 24 (emulator-runner) and API 35 on a push to dev only (#1107).
+        "skips": {
+            "kotlin-g2p-ci.yml::L3 instrumented tests (API 24)",
+            "kotlin-g2p-ci.yml::L3 instrumented tests (API 35)",
+        },
+    },
     "g2p-wasm-source": {
         "files": ["src/wasm/g2p/src/index.js"],
         "runs": {"g2p-wasm-ci.yml::test (ubuntu-latest, node 24.x)"},
         # Node 26 (newer than the engines floor) on a push to dev only (#1105).
         "skips": {"g2p-wasm-ci.yml::test (ubuntu-latest, node 26.x)"},
+    },
+    "openjtalk-web-source": {
+        "files": ["src/wasm/openjtalk-web/src/index.js"],
+        "runs": {"test-webassembly.yml::test-openjtalk-web (node 24.x)"},
+        # Node 26 (newer than the engines floor) on a push to dev only (#1105).
+        "skips": {"test-webassembly.yml::test-openjtalk-web (node 26.x)"},
     },
     "go-dependencies": {
         "files": ["src/go/go.sum"],

@@ -2,14 +2,14 @@
   "schema_version": 1,
   "generated_at": "2026-05-19T00:00:00Z",
   "totals": {
-    "executable": 252,
+    "executable": 253,
     "needs_placeholder": 7,
     "skip_warranted": 244,
-    "total": 503
+    "total": 504
   },
   "by_language": {
     "bash": {
-      "executable": 189,
+      "executable": 190,
       "needs_placeholder": 7,
       "skip_warranted": 44
     },
@@ -241,8 +241,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 183,
-      "line_end": 190,
+      "line_start": 185,
+      "line_end": 192,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -256,8 +256,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 196,
-      "line_end": 203,
+      "line_start": 198,
+      "line_end": 205,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -271,8 +271,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 234,
-      "line_end": 238,
+      "line_start": 236,
+      "line_end": 240,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -740,8 +740,8 @@
     },
     {
       "file": "docs/features/custom-dictionary.md",
-      "line_start": 23,
-      "line_end": 31,
+      "line_start": 26,
+      "line_end": 34,
       "language_raw": "json",
       "language": "unknown",
       "category": "skip_warranted",
@@ -755,8 +755,8 @@
     },
     {
       "file": "docs/features/custom-dictionary.md",
-      "line_start": 37,
-      "line_end": 47,
+      "line_start": 40,
+      "line_end": 50,
       "language_raw": "json",
       "language": "unknown",
       "category": "skip_warranted",
@@ -770,8 +770,8 @@
     },
     {
       "file": "docs/features/custom-dictionary.md",
-      "line_start": 55,
-      "line_end": 59,
+      "line_start": 58,
+      "line_end": 62,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -785,8 +785,8 @@
     },
     {
       "file": "docs/features/custom-dictionary.md",
-      "line_start": 90,
-      "line_end": 92,
+      "line_start": 93,
+      "line_end": 95,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -811,8 +811,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 104,
-      "line_end": 110,
+      "line_start": 115,
+      "line_end": 121,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -826,8 +826,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 118,
-      "line_end": 124,
+      "line_start": 129,
+      "line_end": 135,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -839,8 +839,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 153,
-      "line_end": 159,
+      "line_start": 164,
+      "line_end": 170,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -854,8 +854,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 163,
-      "line_end": 169,
+      "line_start": 174,
+      "line_end": 180,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -869,8 +869,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 173,
-      "line_end": 179,
+      "line_start": 184,
+      "line_end": 190,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -884,8 +884,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 183,
-      "line_end": 189,
+      "line_start": 194,
+      "line_end": 200,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -899,8 +899,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 422,
-      "line_end": 425,
+      "line_start": 433,
+      "line_end": 436,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -914,8 +914,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 427,
-      "line_end": 430,
+      "line_start": 438,
+      "line_end": 441,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -927,8 +927,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 434,
-      "line_end": 436,
+      "line_start": 445,
+      "line_end": 447,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -942,8 +942,8 @@
     },
     {
       "file": "docs/features/phoneme-input.md",
-      "line_start": 598,
-      "line_end": 600,
+      "line_start": 609,
+      "line_end": 611,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1042,7 +1042,7 @@
     {
       "file": "docs/features/phoneme-timing.md",
       "line_start": 133,
-      "line_end": 135,
+      "line_end": 136,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1050,12 +1050,12 @@
       "placeholders_detected": [],
       "directives_detected": [],
       "env_dependencies": [],
-      "hash_sha1": "142a0a1d387dc934c5cb0e9775abed058d28eb34"
+      "hash_sha1": "b69c7f2a4cb919a6891e3d4c2efa9aa39bd7b195"
     },
     {
       "file": "docs/features/phoneme-timing.md",
-      "line_start": 143,
-      "line_end": 146,
+      "line_start": 146,
+      "line_end": 149,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -1063,20 +1063,7 @@
       "placeholders_detected": [],
       "directives_detected": [],
       "env_dependencies": [],
-      "hash_sha1": "55534759c1a23bb676e74f669f867ed47659afee"
-    },
-    {
-      "file": "docs/features/phoneme-timing.md",
-      "line_start": 150,
-      "line_end": 153,
-      "language_raw": "bash",
-      "language": "bash",
-      "category": "executable",
-      "suggested_action": "execution_gate_candidate",
-      "placeholders_detected": [],
-      "directives_detected": [],
-      "env_dependencies": [],
-      "hash_sha1": "2cfaa8962f53dc0dde7c960ab034e0ca57369b22"
+      "hash_sha1": "6f575a4051bb5730a1a65f17ab75f452c5e5d46d"
     },
     {
       "file": "docs/features/phoneme-timing.md",
@@ -1089,12 +1076,38 @@
       "placeholders_detected": [],
       "directives_detected": [],
       "env_dependencies": [],
+      "hash_sha1": "55534759c1a23bb676e74f669f867ed47659afee"
+    },
+    {
+      "file": "docs/features/phoneme-timing.md",
+      "line_start": 164,
+      "line_end": 167,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "2cfaa8962f53dc0dde7c960ab034e0ca57369b22"
+    },
+    {
+      "file": "docs/features/phoneme-timing.md",
+      "line_start": 171,
+      "line_end": 174,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
       "hash_sha1": "2a76b2b919f054398770a0de5036c6f40893cf83"
     },
     {
       "file": "docs/features/phoneme-timing.md",
-      "line_start": 168,
-      "line_end": 181,
+      "line_start": 182,
+      "line_end": 195,
       "language_raw": "javascript",
       "language": "wasm",
       "category": "executable",
@@ -1106,8 +1119,8 @@
     },
     {
       "file": "docs/features/phoneme-timing.md",
-      "line_start": 187,
-      "line_end": 190,
+      "line_start": 201,
+      "line_end": 204,
       "language_raw": "python",
       "language": "python",
       "category": "executable",
@@ -1119,8 +1132,8 @@
     },
     {
       "file": "docs/features/phoneme-timing.md",
-      "line_start": 196,
-      "line_end": 200,
+      "line_start": 210,
+      "line_end": 214,
       "language_raw": "python",
       "language": "python",
       "category": "executable",
@@ -2259,8 +2272,8 @@
     },
     {
       "file": "docs/guides/development/cli-usage.md",
-      "line_start": 97,
-      "line_end": 100,
+      "line_start": 100,
+      "line_end": 103,
       "language_raw": "json",
       "language": "unknown",
       "category": "skip_warranted",
@@ -2274,8 +2287,8 @@
     },
     {
       "file": "docs/guides/development/cli-usage.md",
-      "line_start": 106,
-      "line_end": 113,
+      "line_start": 109,
+      "line_end": 116,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -2287,8 +2300,8 @@
     },
     {
       "file": "docs/guides/development/cli-usage.md",
-      "line_start": 117,
-      "line_end": 128,
+      "line_start": 120,
+      "line_end": 131,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -2300,8 +2313,8 @@
     },
     {
       "file": "docs/guides/development/cli-usage.md",
-      "line_start": 150,
-      "line_end": 153,
+      "line_start": 153,
+      "line_end": 156,
       "language_raw": "powershell",
       "language": "unknown",
       "category": "skip_warranted",
@@ -2315,8 +2328,8 @@
     },
     {
       "file": "docs/guides/development/cli-usage.md",
-      "line_start": 157,
-      "line_end": 160,
+      "line_start": 160,
+      "line_end": 163,
       "language_raw": "cmd",
       "language": "unknown",
       "category": "skip_warranted",
@@ -5105,8 +5118,8 @@
     },
     {
       "file": "docs/migration/python-g2p-license.md",
-      "line_start": 61,
-      "line_end": 67,
+      "line_start": 65,
+      "line_end": 71,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -5118,8 +5131,8 @@
     },
     {
       "file": "docs/migration/python-g2p-license.md",
-      "line_start": 77,
-      "line_end": 81,
+      "line_start": 81,
+      "line_end": 85,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",

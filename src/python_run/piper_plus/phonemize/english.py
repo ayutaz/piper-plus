@@ -21,6 +21,51 @@ _g2p_instance = None
 _g2p_unavailable = False
 
 
+# ---------------------------------------------------------------------------
+# nltk >= 3.9 ``pos_tag`` reads ``averaged_perceptron_tagger_eng``, but the
+# bundled g2p_en (kept byte-identical to the upstream wheel, see
+# ``scripts/check_bundled_english.py``) only checks the pre-3.9 name
+# ``averaged_perceptron_tagger``.  Where the old tagger is already present and
+# the ``_eng`` one is not, the first English sentence fails with LookupError.
+# Fetch it here the same way g2p_en fetches the old name.
+# ---------------------------------------------------------------------------
+_NLTK_ENG_TAGGER = "averaged_perceptron_tagger_eng"
+
+
+def _nltk_reads_eng_tagger(version: str) -> bool:
+    """Whether this nltk version's ``pos_tag`` reads the ``_eng`` tagger (3.9+)."""
+    match = re.match(r"(\d+)\.(\d+)", version)
+    if match is None:
+        return True
+    return (int(match.group(1)), int(match.group(2))) >= (3, 9)
+
+
+def _ensure_nltk_eng_tagger() -> None:
+    """Fetch ``averaged_perceptron_tagger_eng`` if nltk >= 3.9 lacks it.
+
+    Uses ``nltk.data.find`` then ``nltk.download`` like g2p_en does for the old
+    name, and leaves ``nltk.data.path`` as the user set it.  Does nothing on
+    nltk < 3.9, which has no ``_eng`` tagger, or when nltk is missing (the
+    g2p_en import reports that).
+    """
+    try:
+        import nltk  # noqa: PLC0415
+    except ImportError:
+        return
+    if not _nltk_reads_eng_tagger(getattr(nltk, "__version__", "")):
+        return
+    try:
+        nltk.data.find(f"taggers/{_NLTK_ENG_TAGGER}/")
+    except LookupError:
+        if not nltk.download(_NLTK_ENG_TAGGER):
+            _LOGGER.warning(
+                "Could not download NLTK %r; English phonemization needs it. "
+                "Offline, fetch it and 'cmudict' in advance (see "
+                "docs/migration/python-g2p-license.md).",
+                _NLTK_ENG_TAGGER,
+            )
+
+
 def _get_g2p():
     """Return a cached G2p instance (or None if g2p_en is unavailable)."""
     global _g2p_instance, _g2p_unavailable  # noqa: PLW0603
@@ -28,6 +73,7 @@ def _get_g2p():
         return None
     if _g2p_instance is None:
         try:
+            _ensure_nltk_eng_tagger()
             from .._vendor.g2p_en import G2p  # noqa: PLC0415
 
             _g2p_instance = G2p()

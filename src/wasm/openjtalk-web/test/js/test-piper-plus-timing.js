@@ -17,8 +17,13 @@
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { G2P } from "@piper-plus/g2p";
 import { durationsToTiming, DEFAULT_HOP_LENGTH } from "../../src/timing.js";
 import { AudioResult } from "../../src/audio-result.js";
+import { PiperPlus } from "../../src/index.js";
 
 // ---------------------------------------------------------------------------
 // Shared helpers
@@ -458,5 +463,86 @@ describe("PiperPlus timing - synthesize() padding-aware timing", () => {
       timing.phonemes.map((p) => p.phoneme),
       ["^", "a", "$"]
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// PiperPlus._createTiming(): PUA names and hop size come from the model
+// (issue #1084)
+// ---------------------------------------------------------------------------
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..");
+const PUA_JSON_PATH = join(REPO_ROOT, "src", "python", "g2p", "piper_plus_g2p", "data", "pua.json");
+const TEST_CONFIG_PATH = join(REPO_ROOT, "test", "models", "multilingual-test-medium.onnx.json");
+
+describe("PiperPlus._createTiming - names and hop from the model", () => {
+  // Python, Rust, Go and C++ name a PUA phoneme by its pua.json token. The
+  // npm runtime passed no PUA table to buildPhonemeIdToTokenMap, so every
+  // multi-character phoneme (Japanese "ch", Chinese tones, Spanish "tʃ", ...)
+  // came out as "U+E00E", "U+E047" and the like.
+  it("names every pua.json codepoint by its token", () => {
+    const entries = JSON.parse(readFileSync(PUA_JSON_PATH, "utf-8")).entries;
+    assert.ok(entries.length >= 99, "pua.json lists the PUA tokens");
+    const phonemeIdMap = { _: [0], "^": [1], $: [2] };
+    entries.forEach((entry, i) => {
+      phonemeIdMap[String.fromCodePoint(parseInt(entry.codepoint, 16))] = [3 + i];
+    });
+    const ids = entries.map((_, i) => 3 + i);
+
+    const piper = new PiperPlus();
+    piper._config = { audio: { sample_rate: 22050 }, phoneme_id_map: phonemeIdMap };
+    const timing = piper._createTiming(new Float32Array(ids.length).fill(1), ids);
+
+    assert.deepStrictEqual(
+      timing.phonemes.map((p) => p.phoneme),
+      entries.map((e) => e.token)
+    );
+  });
+
+  it("names the phonemes of 你好世界。 without U+XXXX", async () => {
+    const config = JSON.parse(readFileSync(TEST_CONFIG_PATH, "utf-8"));
+    const g2p = await G2P.create({ languages: ["zh"] });
+    const { phonemeIds } = g2p.encode("你好世界。", config.phoneme_id_map, { language: "zh" });
+    g2p.dispose();
+
+    const piper = new PiperPlus();
+    piper._config = config;
+    const timing = piper._createTiming(new Float32Array(phonemeIds.length).fill(2), phonemeIds);
+    const names = timing.phonemes.map((p) => p.phoneme);
+
+    assert.ok(names.length > 0, "the sentence has phonemes");
+    assert.deepStrictEqual(
+      names.filter((name) => name.startsWith("U+")),
+      [],
+      `names: ${names.join(" ")}`
+    );
+    assert.ok(names.includes("tone3"), `names: ${names.join(" ")}`);
+  });
+
+  // The trim already used audio.hop_size; the timing used the constant 256,
+  // so a hop-512 model got times half as long as its audio.
+  it("converts frames with the config's audio.hop_size", () => {
+    const piper = new PiperPlus();
+    piper._config = {
+      audio: { sample_rate: 22050, hop_size: 512 },
+      phoneme_id_map: { _: [0], "^": [1], $: [2], a: [7] },
+    };
+    const timing = piper._createTiming(new Float32Array([0, 10, 0]), [1, 7, 2]);
+
+    assert.strictEqual(timing.phonemes.length, 1);
+    assertCloseTo(timing.phonemes[0].duration_ms, (10 * 512 * 1000) / 22050, "hop 512");
+  });
+
+  it("falls back to hop 256 when audio.hop_size is missing or not positive", () => {
+    for (const audio of [{ sample_rate: 22050 }, { sample_rate: 22050, hop_size: 0 }]) {
+      const piper = new PiperPlus();
+      piper._config = { audio, phoneme_id_map: { _: [0], "^": [1], $: [2], a: [7] } };
+      const timing = piper._createTiming(new Float32Array([0, 10, 0]), [1, 7, 2]);
+      assertCloseTo(
+        timing.phonemes[0].duration_ms,
+        10 * FRAME_TIME_22050_256_MS,
+        `audio=${JSON.stringify(audio)}`
+      );
+    }
   });
 });

@@ -163,6 +163,32 @@ public sealed class CacheStorageTests
         }
     }
 
+    [Fact]
+    public void Create_UnreadablePublishedCache_LoadsTheOriginalModel()
+    {
+        string directory = NewModelDirectory();
+        try
+        {
+            string model = Path.Join(directory, "model.onnx");
+            string cache = Path.Join(directory, "model.cpu.opt.onnx");
+
+            // A cache with a sentinel that ORT cannot load, as when another
+            // writer replaces it while this reader opens it (Windows error 13).
+            File.WriteAllBytes(cache, [0x00, 0x01, 0x02]);
+            File.WriteAllText(cache + ".ok", "ok");
+            using (InferenceSession session = SessionFactory.Create(model))
+            {
+                AssertRunsInference(session);
+            }
+
+            Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     private static string NewModelDirectory()
     {
         string directory = Path.Join(Path.GetTempPath(), "piper-cache-storage-" + Guid.NewGuid().ToString("N"));

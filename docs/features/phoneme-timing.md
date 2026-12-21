@@ -6,14 +6,14 @@ VITS Duration Predictor から音素ごとの開始時刻・終了時刻・継�
 
 | ランタイム | 計算 | JSON | TSV | SRT | 利用 API / CLI | HTTP API |
 |----------|------|------|-----|-----|----------|----------|
-| Python | ✅ | ✅ | ✅ | ✅ | `PiperVoice.synthesize_with_timing()` | ✅ `/api/phoneme-timing` |
-| Rust | ✅ | ✅ | ✅ | ✅ | `--timing FORMAT` (stderr 出力) | - |
+| Python | ✅ | ✅ | ✅ | ✅ | `PiperVoice.synthesize_with_timing()`、CLI `--output-timing` `--timing-format` | ✅ `/api/phoneme-timing` |
+| Rust | ✅ | ✅ | ✅ | ✅ | `--output-timing` `--timing-format` (`--text` のみ。旧 `--timing FORMAT` は非推奨) | - |
 | Go | ✅ | ✅ | ✅ | ✅ | `--output-timing` `--timing-format` | - |
 | C++ | ✅ | ✅ | ✅ | ✅ | `--output-timing` `--timing-format` | - |
 | C# | ✅ | ✅ | ✅ | ✅ | `--output-timing` `--timing-format` | - |
 | WASM/JS | ✅ | ✅ | ✅ | ✅ | (`AudioResult.timing`) | N/A (browser) |
 
-JSON/TSV/SRT 欄はライブラリ formatter を含みます。Python HTTP は JSON/TSV、C# CLI は JSON/TSV/SRT を公開し、Python CLI に timing flag はありません。WASM の
+JSON/TSV/SRT 欄はライブラリ formatter を含みます。Python HTTP は JSON/TSV、C# CLI と Python CLI は JSON/TSV/SRT を公開します。WASM の
 streaming/SSML 経路は timing を返しません。各 API/CLI の公開範囲を確認してください。
 
 duration 出力を持つ同じ ONNX model と同じ入力を使った実装は、契約で定めた
@@ -37,7 +37,7 @@ for each (duration_frames, phoneme_token):
 
 **デフォルト値:**
 
-- `hop_length`: 256 (VITS medium quality)
+- `hop_length`: モデル設定 (`config.json` の `audio.hop_size`)。無いか 0 以下なら 256 (VITS medium quality)
 - `sample_rate`: モデル設定 (`config.json` の `audio.sample_rate`、通常 22050)
 
 22050Hz / 256 hop の場合、1 フレーム ≈ 11.61 ms。
@@ -131,12 +131,26 @@ if (result.hasTimingInfo) {
 ### Rust CLI
 
 ```bash
-piper-plus-cli -m model.onnx --text "Hello" -f speech.wav --timing json
+piper-plus-cli -m model.onnx --text "Hello" -f speech.wav \
+  --output-timing timing.json --timing-format json
 ```
 
-The Rust CLI writes timing JSON to stderr; redirect or capture stderr when
-persisting it. The timing option is --timing FORMAT, not --output-timing or
---timing-format.
+The Rust CLI writes timing only for one `--text` synthesis; with `--stream`,
+`--batch` or JSONL stdin it stops with an error before loading the model.
+`--output-timing -` writes to stdout. The older `--timing FORMAT`, which prints
+the timing to stderr, still works but is deprecated and cannot be combined
+with `--output-timing`.
+
+### Python CLI
+
+```bash
+python -m piper_plus -m model.onnx -f speech.wav \
+  --output-timing timing.json --timing-format json "Hello"
+```
+
+With `--output-dir` each input line gets its own file (`timing_001.json`,
+`timing_002.json`, ...). `--output-raw` and `--json-input` write no timing,
+so they are rejected together with `--output-timing`.
 
 ### Go CLI
 
@@ -212,11 +226,11 @@ with open("output.srt", "w") as f:
 
 - 計算式: `frame_time_ms = (hop_length / sample_rate) * 1000`
 - フィールド名: snake_case (`start_ms`, `end_ms`, `duration_ms`, `total_duration_ms`, `sample_rate`)
-- ID → 音素文字列の逆引き: PUA 文字 (U+E000–U+F8FF) は `U+XXXX` 形式へフォールバック
+- ID → 音素文字列の逆引き: PUA 文字 (U+E000–U+F8FF) は `pua.json` のトークン名 (`ch`、`tone3`、`tʃ` など) で表示し、名前の無いものだけ `U+XXXX` 形式へフォールバック
 - 短文 padding 適用時: original phoneme IDs を保持し timing 計算に使用
 
 ## 複数発話と分割合成
 
-このブランチの C# stdin と Go batch／JSONL は `--output-timing timing.json` に対し `timing_001.json`, `timing_002.json` のように発話別に保存します。duration を持たないモデルで明示的に timing を要求すると C#/Go CLI は失敗します。
+このブランチの C# stdin、Go batch／JSONL、Python `--output-dir` は `--output-timing timing.json` に対し `timing_001.json`, `timing_002.json` のように発話別に保存します。duration を持たないモデルで `--output-timing` を指定すると C#/Go/Rust/Python CLI は失敗します (Rust の旧 `--timing` は警告だけ出して続けます)。
 
-Rust/Go の SSML 分割合成と Rust/Go の phoneme-silence 分割合成は WAV を連結しますが、単一の aligned duration tensor は返しません。Rust/Go とも phoneme-silence と timing (`--timing` / `--output-timing`) の同時指定を早期に拒否します。phoneme-silence 単独では従来どおり無音を含む WAV を生成します。C# は `--streaming` と `--output-timing` の同時指定を拒否します。
+Rust/Go の SSML 分割合成と Rust/Go の phoneme-silence 分割合成は WAV を連結しますが、単一の aligned duration tensor は返しません。Rust/Go とも phoneme-silence と timing (`--output-timing`、Rust では旧 `--timing` も) の同時指定を早期に拒否します。phoneme-silence 単独では従来どおり無音を含む WAV を生成します。C# は `--streaming` と `--output-timing` の同時指定を拒否します。

@@ -6,6 +6,7 @@ Note: piper-plus does NOT depend on espeak-ng at runtime.  English G2P uses
 ``espeak_phonemizer.py`` module was removed as dead code.
 """
 
+import importlib
 import subprocess
 import sys
 from pathlib import Path
@@ -139,6 +140,90 @@ class TestCLIIntegration:
             assert wav.getnchannels() == 1  # Mono
             assert wav.getsampwidth() == 2  # 16-bit
             assert wav.getframerate() in [16000, 22050]  # Common TTS sample rates
+
+
+
+# ---------------------------------------------------------------------------
+# nltk >= 3.9 reads ``averaged_perceptron_tagger_eng`` in ``pos_tag``, but the
+# bundled g2p_en only fetches the old ``averaged_perceptron_tagger`` name.
+# The English phonemizer fetches the ``_eng`` tagger itself before the first
+# G2p() so that a fresh environment does not fail with LookupError.
+# These tests mock nltk.data.find / nltk.download and never use the network.
+# ---------------------------------------------------------------------------
+ENGLISH_MODULE = "piper_plus.phonemize.english"
+_ENG_TAGGER = "averaged_perceptron_tagger_eng"
+
+
+def _fake_find(missing):
+    """Return an nltk.data.find replacement that misses names containing *missing*."""
+
+    def find(resource_name, *args, **kwargs):
+        if missing is not None and missing in resource_name:
+            raise LookupError(f"Resource {resource_name} not found.")
+        return f"/fake/nltk_data/{resource_name}"
+
+    return find
+
+
+class TestNltkEngTagger:
+    @pytest.fixture
+    def nltk_mod(self, monkeypatch):
+        nltk = pytest.importorskip("nltk")
+        monkeypatch.setattr(nltk, "__version__", "3.10.4")
+        download = MagicMock(return_value=True)
+        monkeypatch.setattr(nltk, "download", download)
+        return nltk
+
+    def test_downloads_eng_tagger_when_missing(self, nltk_mod, monkeypatch):
+        english = importlib.import_module(ENGLISH_MODULE)
+        monkeypatch.setattr(nltk_mod.data, "find", _fake_find(_ENG_TAGGER))
+
+        english._ensure_nltk_eng_tagger()
+
+        nltk_mod.download.assert_called_once_with(_ENG_TAGGER)
+
+    def test_no_download_when_present(self, nltk_mod, monkeypatch):
+        english = importlib.import_module(ENGLISH_MODULE)
+        find = MagicMock(side_effect=_fake_find(None))
+        monkeypatch.setattr(nltk_mod.data, "find", find)
+
+        english._ensure_nltk_eng_tagger()
+
+        find.assert_called_once()
+        assert _ENG_TAGGER in find.call_args.args[0]
+        nltk_mod.download.assert_not_called()
+
+    def test_noop_before_nltk_3_9(self, nltk_mod, monkeypatch):
+        english = importlib.import_module(ENGLISH_MODULE)
+        monkeypatch.setattr(nltk_mod, "__version__", "3.8.1")
+        find = MagicMock(side_effect=_fake_find(_ENG_TAGGER))
+        monkeypatch.setattr(nltk_mod.data, "find", find)
+
+        english._ensure_nltk_eng_tagger()
+
+        find.assert_not_called()
+        nltk_mod.download.assert_not_called()
+
+    def test_does_not_touch_nltk_data_path(self, nltk_mod, monkeypatch):
+        english = importlib.import_module(ENGLISH_MODULE)
+        monkeypatch.setattr(nltk_mod.data, "find", _fake_find(_ENG_TAGGER))
+        before = list(nltk_mod.data.path)
+
+        english._ensure_nltk_eng_tagger()
+
+        assert nltk_mod.data.path == before
+
+    def test_get_g2p_ensures_tagger_before_first_instance(self, monkeypatch):
+        english = importlib.import_module(ENGLISH_MODULE)
+        calls = []
+        monkeypatch.setattr(english, "_ensure_nltk_eng_tagger", lambda: calls.append(1))
+        monkeypatch.setattr(english, "_g2p_instance", None)
+        monkeypatch.setattr(english, "_g2p_unavailable", False)
+
+        english._get_g2p()
+        english._get_g2p()
+
+        assert calls == [1]
 
 
 if __name__ == "__main__":

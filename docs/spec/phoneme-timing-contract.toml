@@ -24,6 +24,9 @@ forward_compat_policy = "strict"
 
 formula = "frame_time_ms = (hop_length / sample_rate) * 1000"
 default_hop_length = 256
+# hop_length is read from config.json's audio.hop_size; default_hop_length
+# applies when it is missing or not positive. The npm runtime used 256 for
+# every model until issue #1084.
 # default_sample_rate is read from config.json's audio.sample_rate
 example_sample_rate = 22050
 # At 22050Hz / 256 hop, frame_time_ms ≈ 11.609977
@@ -644,6 +647,8 @@ formats = ["json_pretty", "json_compact", "tsv", "srt"]
 file = "src/wasm/openjtalk-web/src/timing.js"
 audio_result_integration = "src/wasm/openjtalk-web/src/audio-result.js (timing, hasTimingInfo)"
 piper_plus_integration = "src/wasm/openjtalk-web/src/index.js (synthesize, synthesizeWithVoiceCloning)"
+# PUA display names come from @piper-plus/g2p's PUA_MAP (pua.json), passed to
+# buildPhonemeIdToTokenMap by PiperPlus._createTiming (issue #1084).
 streaming = "Float32Array only — timing intentionally discarded in synthesizeStreaming"
 formats = ["json_pretty", "json_compact", "tsv", "srt"]
 exports = ["main", "./timing subpath"]

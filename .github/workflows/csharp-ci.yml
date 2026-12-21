@@ -213,8 +213,12 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-nuget-
 
+      # --locked-mode: a csproj change without its packages.lock.json fails
+      # here (NU1004) instead of the lock being rewritten on the runner. The
+      # locks hold no SDK- or host-dependent entry (src/csharp/Directory.Build.targets
+      # pins Microsoft.NET.ILLink.Tasks; PiperPlus.Cli restores no host RID).
       - name: Restore dependencies
-        run: dotnet restore src/csharp/PiperPlus.sln
+        run: dotnet restore src/csharp/PiperPlus.sln --locked-mode
 
       - name: Build
         run: dotnet build src/csharp/PiperPlus.sln -c Release --no-restore

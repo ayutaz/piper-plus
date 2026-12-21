@@ -52,7 +52,7 @@
 
 ### 6 fixture ミラー (cross-runtime parity matrix)
 
-`tests/fixtures/g2p/swedish_lid_matrix.json` を canonical とし、各ランタイムが同一 fixture をロードして「`languages=[en,sv]` / `default_latin=en` で segmentation した結果に `sv` が含まれるか」を assert する。Python は canonical を直接読む (mirror なし)。Go / C# / C++ / WASM / Rust×2 が mirror。
+`tests/fixtures/g2p/swedish_lid_matrix.json` を canonical とし、各ランタイムが同一 fixture をロードして「`languages=[en,sv]` / `default_latin=en` で segmentation した結果に `sv` が含まれるか」を assert する。Python (g2p と runtime の `test_swedish_lid_runtime.py`) と Swift (`tests/PiperPlusG2PTests/SwedishLidMatrixTests.swift`) は canonical を直接読む (mirror なし)。Swift は言語判定を公開していないため、`[en, sv]` と `[en]` の 2 つの handle で音素化し、出力が違うのは `expect_contains_sv` のケースだけであることを確かめる (Issue #1096)。Go / C# / C++ / WASM / Rust×2 が mirror。
 
 ---
 
