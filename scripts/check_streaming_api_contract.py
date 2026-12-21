@@ -2,10 +2,9 @@
 """Drift check for docs/spec/streaming-api-contract.toml.
 
 The contract requires every listed runtime to expose a streaming-synth
-API with equivalent semantics (one AudioChunk per sentence, is_final
-exactly once, etc.). This script verifies the cross-runtime surface
-metadata, not the runtime behaviour itself (covered by per-runtime
-tests).
+API that hands over one logical chunk per sentence. This script verifies
+the cross-runtime surface metadata, not the runtime behaviour itself
+(covered by per-runtime tests).
 
 Checks:
 
@@ -18,9 +17,9 @@ Checks:
     any actual signature pinned.
 4. The sentence-boundary source file referenced by
     [meta].sentence_boundary_source exists on disk.
-5. [chunk] declares sample_rate / bit_depth / channels consistent with
-    audio-format-contract (mono int16 @ 22050 Hz); a divergence here would
-    produce playback artefacts at runtime.
+5. [chunk] declares unit = "sentence", sample_rate = 22050 and
+    channels = 1 (audio-format-contract). The sample type differs per
+    runtime and is recorded in [chunk.runtimes.<runtime>].samples.
 6. [meta].applies_to lists at least MIN_RUNTIMES distinct runtimes. An
     empty list used to pass every per-runtime check vacuously.
 7. Every runtime lists [[api_signatures.<runtime>.entry_points]], and each
@@ -28,6 +27,16 @@ Checks:
     string literals are removed (gate_source.strip_comments_and_strings;
     Python goes through ``ast``). Before issue #1046 the gate never opened a
     source file, and the contract named five functions that did not exist.
+8. [chunk.runtimes.<runtime>] (issue #1127) names, for every runtime, the
+    type its streaming API really hands over (``names.type``) and what it
+    calls each field of [chunk.fields]; a field the runtime does not have is
+    listed in ``absent`` with the reason. Each name must exist in its
+    ``source`` outside comments and strings: a type is defined there, an
+    ``Owner.member`` is declared inside the body of ``Owner``, and a
+    ``builtin = true`` type (Float32Array) is used in code. ``api`` must be
+    one of the runtime's entry points. A field that every runtime lists as
+    absent fails -- the contract used to describe is_final / error_code that
+    no runtime had. Checking zero names fails too.
 
 Symbol forms (the owner part is optional):
 
@@ -173,6 +182,198 @@ def entry_point_errors(key: str, sig: dict, repo_root: Path) -> list[str]:
     return errors
 
 
+# --- [chunk.runtimes]: chunk types and their members (issue #1127) ---------
+
+_C_SUFFIXES = (".c", ".h", ".cc", ".cpp", ".hpp")
+_JS_SUFFIXES = (".js", ".ts", ".mjs", ".cjs")
+
+
+def _owner_openers(suffix: str, owner: str) -> list[str]:
+    """Regexes that end at the ``{`` / ``(`` opening the body of type ``owner``."""
+    o = re.escape(owner)
+    if suffix == ".rs":
+        return [rf"\b(?:struct|trait|enum)\s+{o}\b[^{{;]*\{{"]
+    if suffix == ".go":
+        return [rf"(?m)^type\s+{o}(?:\[[^\]]*\])?\s+(?:struct|interface)\s*\{{"]
+    if suffix == ".cs":
+        return [
+            rf"\brecord\s+(?:class\s+|struct\s+)?{o}\s*(?:<[^<>]*>)?\s*\(",
+            rf"\b(?:class|struct|interface|record)\s+{o}\b[^{{;]*\{{",
+        ]
+    if suffix in _JS_SUFFIXES:
+        return [rf"\bclass\s+{o}\b[^{{]*\{{"]
+    if suffix in _C_SUFFIXES:
+        return [rf"\b(?:struct|class)\s+{o}\s*\{{"]
+    return []
+
+
+def _balanced_body(code: str, open_at: int) -> str:
+    """The text between ``code[open_at]`` (``{`` or ``(``) and its match."""
+    open_ch = code[open_at]
+    close_ch = "}" if open_ch == "{" else ")"
+    depth = 0
+    for i in range(open_at, len(code)):
+        if code[i] == open_ch:
+            depth += 1
+        elif code[i] == close_ch:
+            depth -= 1
+            if depth == 0:
+                return code[open_at + 1 : i]
+    return code[open_at + 1 :]
+
+
+def type_bodies(text: str, suffix: str, owner: str) -> list[str]:
+    """Bodies of every definition of type ``owner``, comments and strings removed."""
+    code = strip_comments_and_strings(text, suffix)
+    bodies: list[str] = []
+    for pattern in _owner_openers(suffix, owner):
+        for m in re.finditer(pattern, code):
+            bodies.append(_balanced_body(code, m.end() - 1))
+    return bodies
+
+
+def _python_class(text: str, owner: str) -> ast.ClassDef | None:
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.ClassDef) and node.name == owner:
+            return node
+    return None
+
+
+def _python_member(cls: ast.ClassDef, member: str) -> bool:
+    for node in cls.body:
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            if node.target.id == member:
+                return True
+        elif isinstance(node, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == member for t in node.targets):
+                return True
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == member:
+            return True
+    return False
+
+
+def chunk_name_found(text: str, suffix: str, name: str, *, builtin: bool = False) -> bool:
+    """True when ``name`` (``Type`` or ``Type.member``) exists in ``text``.
+
+    ``builtin``: a type the language provides (Float32Array); it only has to
+    be used in code, not only in a comment or a string.
+    """
+    if builtin:
+        code = strip_comments_and_strings(text, suffix)
+        return re.search(rf"\b{re.escape(name)}\b", code) is not None
+    owner, _, member = name.partition(".")
+    if suffix == ".py":
+        cls = _python_class(text, owner)
+        return cls is not None and (not member or _python_member(cls, member))
+    bodies = type_bodies(text, suffix, owner)
+    if not member:
+        return bool(bodies)
+    return any(re.search(rf"\b{re.escape(member)}\b", body) for body in bodies)
+
+
+def chunk_errors(contract: dict, applies_to: list, repo_root: Path) -> tuple[list[str], int]:
+    """Errors in [chunk.fields] / [chunk.runtimes], and the number of names checked."""
+    errors: list[str] = []
+    chunk = contract.get("chunk", {})
+    fields = chunk.get("fields", {})
+    if not isinstance(fields, dict) or not fields:
+        errors.append("[chunk.fields] is empty -- list the logical fields of a chunk")
+        fields = {}
+    runtimes = chunk.get("runtimes", {})
+    signatures = contract.get("api_signatures", {})
+    implemented: set[str] = set()
+    checked = 0
+
+    for runtime in applies_to:
+        key = RUNTIME_KEY_MAP.get(runtime)
+        if key is None:
+            continue  # reported with [meta].applies_to
+        where = f"[chunk.runtimes.{key}]"
+        table = runtimes.get(key)
+        if not isinstance(table, dict):
+            errors.append(f"{where} missing -- name the chunk type the streaming API hands over")
+            continue
+        for required in ("api", "samples"):
+            if not str(table.get(required, "")).strip():
+                errors.append(f"{where}.{required} is empty")
+        entry_symbols = {
+            str(ep.get("symbol", "")).strip()
+            for ep in signatures.get(key, {}).get("entry_points", []) or []
+        }
+        api = str(table.get("api", "")).strip()
+        if api and api not in entry_symbols:
+            errors.append(
+                f"{where}.api {api!r} is not one of [[api_signatures.{key}.entry_points]]"
+            )
+
+        names = table.get("names", {}) or {}
+        absent = table.get("absent", {}) or {}
+        if "type" not in names:
+            errors.append(f"{where}.names has no 'type' -- name the type of one chunk")
+        for role in names:
+            if role != "type" and role not in fields:
+                errors.append(f"{where}.names.{role}: {role!r} is not a field of [chunk.fields]")
+        for field, reason in absent.items():
+            if field not in fields:
+                errors.append(f"{where}.absent.{field}: {field!r} is not a field of [chunk.fields]")
+            if not str(reason).strip():
+                errors.append(f"{where}.absent.{field} needs the reason the field is missing")
+        for field in fields:
+            if field in names and field in absent:
+                errors.append(f"{where}: {field!r} is in both names and absent")
+            elif field not in names and field not in absent:
+                errors.append(
+                    f"{where}: field {field!r} is in neither names nor absent -- "
+                    "name it, or say why the runtime does not have it"
+                )
+            elif field in names:
+                implemented.add(field)
+
+        for role, entry in names.items():
+            label = f"{where}.names.{role}"
+            if not isinstance(entry, dict):
+                errors.append(f"{label} must be {{ source = ..., name = ... }}")
+                continue
+            source = str(entry.get("source", "")).strip()
+            name = str(entry.get("name", "")).strip()
+            if not source or not name:
+                errors.append(f"{label} needs both 'source' and 'name'")
+                continue
+            path = repo_root / source
+            if not path.is_file():
+                errors.append(f"{label}: source file missing: {source}")
+                continue
+            checked += 1
+            try:
+                found = chunk_name_found(
+                    path.read_text(encoding="utf-8"),
+                    path.suffix,
+                    name,
+                    builtin=bool(entry.get("builtin", False)),
+                )
+            except SyntaxError as exc:
+                errors.append(f"{label}: cannot parse {source}: {exc}")
+                continue
+            if not found:
+                errors.append(
+                    f"{label}: {name!r} is not declared in {source} "
+                    "(comments and string literals are ignored)"
+                )
+
+    for field in fields:
+        if field not in implemented:
+            errors.append(
+                f"[chunk.fields].{field}: no runtime names it -- a field no runtime "
+                "has is not part of the contract (issue #1127)"
+            )
+    if checked == 0:
+        errors.append(
+            "[chunk.runtimes] checked 0 names against source -- every runtime "
+            "must name its chunk type"
+        )
+    return errors, checked
+
+
 def main() -> int:
     if not CONTRACT_PATH.exists():
         print(f"ERROR: contract missing: {CONTRACT_PATH}", file=sys.stderr)
@@ -222,17 +423,17 @@ def main() -> int:
         )
 
     chunk = contract.get("chunk", {})
+    if chunk.get("unit") != "sentence":
+        errors.append(f"[chunk].unit must be 'sentence' (got {chunk.get('unit')!r})")
     if chunk.get("sample_rate") != 22050:
         errors.append(
             f"[chunk].sample_rate must be 22050 (got {chunk.get('sample_rate')}) "
             "— cross-check with audio-format-contract.toml"
         )
-    if chunk.get("bit_depth") != 16:
-        errors.append(f"[chunk].bit_depth must be 16 (got {chunk.get('bit_depth')})")
     if chunk.get("channels") != 1:
         errors.append(f"[chunk].channels must be 1 (got {chunk.get('channels')})")
-    if chunk.get("endianness") != "little":
-        errors.append(f"[chunk].endianness must be 'little' (got {chunk.get('endianness')!r})")
+    chunk_errs, names_checked = chunk_errors(contract, applies_to, REPO_ROOT)
+    errors.extend(chunk_errs)
 
     if not contract.get("is_final", {}).get("exactly_one_per_stream"):
         errors.append("[is_final].exactly_one_per_stream must be true")
@@ -244,7 +445,8 @@ def main() -> int:
 
     print(
         f"OK: streaming-api-contract.toml — "
-        f"{len(applies_to)} runtimes' streaming entry points found in source"
+        f"{len(applies_to)} runtimes' streaming entry points and "
+        f"{names_checked} chunk type / field names found in source"
     )
     return 0
 
