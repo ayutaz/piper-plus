@@ -216,6 +216,10 @@ runtimes = "model_catalog"
 # declares the contract name. `alternatives` lists the flag(s) the runtime
 # declares instead; each must be declared. Entries that only record a name
 # difference are exceptions to fix in the runtime later, not design choices.
+# A skip without `alternatives` is stale once the runtime declares the flag,
+# unless it sets `declared_but_unsupported = true`: the runtime declares the
+# flag but does not implement it (the C++ voice-cloning flags below). That
+# mark requires the declaration and cannot be combined with `alternatives`.
 
 [[skips]]
 runtime = "python_runtime"
@@ -225,11 +229,13 @@ reason = "voice-runtime-only — Python runtime CLI does not expose it"
 [[skips]]
 runtime = "cpp"
 flag = "reference-audio"
+declared_but_unsupported = true
 reason = "C++ runtime rejects --reference-audio as not implemented; use a precomputed raw float32 embedding instead."
 
 [[skips]]
 runtime = "cpp"
 flag = "speaker-encoder-model"
+declared_but_unsupported = true
 reason = "Only needed by the unsupported C++ --reference-audio path; --speaker-embedding is accepted directly."
 
 # --- Issue #1090: timing ---------------------------------------------------
