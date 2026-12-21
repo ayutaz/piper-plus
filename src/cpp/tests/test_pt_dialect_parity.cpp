@@ -59,14 +59,15 @@ std::vector<piper::Phoneme> flatten(const std::vector<std::vector<piper::Phoneme
 
 void checkDialect(const char* dialect,
                   void (*phonemize)(const std::string&,
-                                    std::vector<std::vector<piper::Phoneme>>&)) {
+                                    std::vector<std::vector<piper::Phoneme>>&,
+                                    std::vector<std::vector<piper::ProsodyFeature>>*)) {
     int count = 0;
     for (const auto& tc : fixture()["test_cases"]) {
         const auto phenomenon = tc["phenomenon"].get<std::string>();
         for (const auto& ex : tc["examples"]) {
             const auto word = ex["word"].get<std::string>();
             std::vector<std::vector<piper::Phoneme>> sentences;
-            phonemize(word, sentences);
+            phonemize(word, sentences, nullptr);
             EXPECT_EQ(flatten(sentences), expected(ex[dialect]))
                 << dialect << " drift on " << phenomenon << " / " << word;
             ++count;
