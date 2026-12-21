@@ -115,6 +115,10 @@ if(TARGET piper_common)
     # with the post9 dictionary the build extracts; no model is needed.
     if(DEFINED OPENJTALK_DIC_DIR)
         list(APPEND TEST_SOURCES test_openjtalk_runtime_ids.cpp)
+        # The multilingual text path against the training side's IDs and
+        # prosody_features rows (tests/fixtures/g2p/text_prosody_cases.json).
+        # Calls phonemizeText(); the ja cases use the post9 dictionary.
+        list(APPEND TEST_SOURCES test_text_prosody_parity.cpp)
     endif()
     # Issue #1073: warmupModel() against the in-tree model -- counts the ORT
     # Run() calls it completes and checks PIPER_PLUS_DISABLE_WARMUP.
@@ -429,6 +433,7 @@ foreach(test_source ${TEST_SOURCES})
         ${test_name} STREQUAL "test_phonemize_config" OR
         ${test_name} STREQUAL "test_phoneme_type_contract" OR
         ${test_name} STREQUAL "test_openjtalk_runtime_ids" OR
+        ${test_name} STREQUAL "test_text_prosody_parity" OR
         ${test_name} STREQUAL "test_warmup" OR
         ${test_name} STREQUAL "test_phoneme_timing_text_path" OR
         ${test_name} STREQUAL "test_synthesize_append_scope" OR
@@ -532,7 +537,8 @@ foreach(test_source ${TEST_SOURCES})
             add_dependencies(${test_name} onnxruntime_external)
         endif()
 
-        if(${test_name} STREQUAL "test_openjtalk_runtime_ids")
+        if(${test_name} STREQUAL "test_openjtalk_runtime_ids" OR
+            ${test_name} STREQUAL "test_text_prosody_parity")
             target_compile_definitions(${test_name} PRIVATE
                 PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
                 PIPER_PLUS_OPENJTALK_POST9_DIC_DIR="${OPENJTALK_DIC_DIR}"

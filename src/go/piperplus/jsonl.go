@@ -46,7 +46,9 @@ const (
 )
 
 // ProsodyFeaturesError reports a malformed prosody_features field in a JSONL
-// line. Code is one of the ProsodyErr* constants.
+// line, or (code ProsodyErrWrongShapeTimeDim) a SynthesisRequest whose
+// ProsodyFeatures do not have one row per phoneme ID
+// (SynthesisRequest.Validate). Code is one of the ProsodyErr* constants.
 type ProsodyFeaturesError struct {
 	Code   string
 	Detail string

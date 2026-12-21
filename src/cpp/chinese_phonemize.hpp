@@ -28,10 +28,16 @@ bool loadPinyinDicts(const std::string& singleCharPath,
 //
 // Output is a vector of sentences, each sentence a vector of Phoneme (char32_t).
 // Non-CJK characters (punctuation, Latin, digits) are passed through as-is.
-void phonemize_chinese(const std::string& text,
-                       std::vector<std::vector<Phoneme>>& phonemes,
+//
+// `prosody` (optional) receives one A1/A2/A3 row per phoneme, as chinese.py
+// phonemize_chinese_with_prosody: every phoneme of a syllable (its tone
+// marker included) gets [tone, position of the character in its run of
+// Chinese characters (1-based), length of the run]; punctuation and spaces
+// get [0, 0, 0]; digits and Latin letters [0, 0, 1].
+void phonemize_chinese(const std::string& text, std::vector<std::vector<Phoneme>>& phonemes,
                        const std::unordered_map<int, std::string>& singleCharDict,
-                       const std::unordered_map<std::string, std::string>& phraseDict);
+                       const std::unordered_map<std::string, std::string>& phraseDict,
+                       std::vector<std::vector<ProsodyFeature>>* prosody = nullptr);
 
 } // namespace piper
 

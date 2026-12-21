@@ -698,17 +698,20 @@ impl MultilingualPhonemizer {
 
     /// Segment `text` with `detector` and phonemize each segment with its
     /// language's phonemizer.
+    ///
+    /// Also returns the end token of the text (see
+    /// [`Phonemizer::phonemize_with_eos`]) and stores it for [`Self::last_eos`].
     fn phonemize_segments(
         &self,
         text: &str,
         detector: &UnicodeLanguageDetector,
-    ) -> Result<(Vec<String>, Vec<Option<ProsodyInfo>>), G2pError> {
+    ) -> Result<(Vec<String>, Vec<Option<ProsodyInfo>>, String), G2pError> {
         // Strip before segmenting: a control character inside a word must not
         // split it, and every segment then reaches its phonemizer clean.
         let stripped = crate::phonemizer::strip_control_chars(text);
         let segments = segment_text(&stripped, detector);
         if segments.is_empty() {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok((Vec::new(), Vec::new(), "$".to_string()));
         }
 
         let eos_set = Self::eos_tokens();
@@ -760,9 +763,11 @@ impl MultilingualPhonemizer {
 
             // Strip BOS/EOS from individual segments.
             // This includes PUA-encoded question markers from Japanese.
+            // Only a Japanese segment sets the end token, as in the Python
+            // runtime (`piper_plus.phonemize.multilingual`).
             for (ph, pr) in phonemes.iter().zip(prosody_list.iter()) {
                 if Self::is_boundary_token(lang, ph) {
-                    if eos_set.contains(ph) {
+                    if lang == "ja" && eos_set.contains(ph) {
                         last_eos = ph.clone();
                     }
                     continue;
@@ -774,10 +779,10 @@ impl MultilingualPhonemizer {
 
         // Update last_eos via interior mutability (Mutex).
         if let Ok(mut guard) = self.last_eos.lock() {
-            *guard = last_eos;
+            guard.clone_from(&last_eos);
         }
 
-        Ok((all_phonemes, all_prosody))
+        Ok((all_phonemes, all_prosody, last_eos))
     }
 
     /// Whether `ph`, produced for a `lang` segment, is a BOS/EOS token to strip.
@@ -836,7 +841,8 @@ impl Phonemizer for MultilingualPhonemizer {
         &self,
         text: &str,
     ) -> Result<(Vec<String>, Vec<Option<ProsodyInfo>>), G2pError> {
-        self.phonemize_segments(text, &self.detector)
+        let (tokens, prosody, _) = self.phonemize_segments(text, &self.detector)?;
+        Ok((tokens, prosody))
     }
 
     fn phonemize_with_language(
@@ -844,8 +850,19 @@ impl Phonemizer for MultilingualPhonemizer {
         text: &str,
         language: &str,
     ) -> Result<(Vec<String>, Vec<Option<ProsodyInfo>>), G2pError> {
+        let (tokens, prosody, _) = self.phonemize_with_eos(text, Some(language))?;
+        Ok((tokens, prosody))
+    }
+
+    fn phonemize_with_eos(
+        &self,
+        text: &str,
+        language: Option<&str>,
+    ) -> Result<(Vec<String>, Vec<Option<ProsodyInfo>>, String), G2pError> {
         // Non-Latin or unsupported languages are recognised by their script.
-        let detector = self.latin_detectors.get(language).unwrap_or(&self.detector);
+        let detector = language
+            .and_then(|l| self.latin_detectors.get(l))
+            .unwrap_or(&self.detector);
         self.phonemize_segments(text, detector)
     }
 
@@ -1375,6 +1392,13 @@ mod tests {
         let (tokens, _) = mp.phonemize_with_prosody("あ?").unwrap();
         assert_eq!(tokens, vec!["あ"]);
         assert_eq!(mp.last_eos(), "?");
+
+        // phonemize_with_eos returns the end token with the tokens.
+        let (tokens, _, eos) = mp.phonemize_with_eos("あ?", Some("ja")).unwrap();
+        assert_eq!(tokens, vec!["あ"]);
+        assert_eq!(eos, "?");
+        let (_, _, eos) = mp.phonemize_with_eos("あ", None).unwrap();
+        assert_eq!(eos, "$");
     }
 
     fn make_hint_test_phonemizer() -> MultilingualPhonemizer {

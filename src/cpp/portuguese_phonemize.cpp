@@ -946,7 +946,8 @@ static WordResult processWord(const std::vector<char32_t> &word) {
 // Mirrors Python phonemize_portuguese / phonemize_portuguese_with_prosody
 // ---------------------------------------------------------------------------
 
-static std::vector<Phoneme> phonemizeSentence(const std::string &text) {
+static std::vector<Phoneme> phonemizeSentence(const std::string& text,
+                                              std::vector<ProsodyFeature>& prosody) {
     std::vector<char32_t> cps = normalize(text);
     std::vector<Token> tokens = tokenize(cps);
 
@@ -957,15 +958,20 @@ static std::vector<Phoneme> phonemizeSentence(const std::string &text) {
         if (tok.isPunct) {
             for (auto ch : tok.chars) {
                 result.push_back(ch);
+                prosody.push_back({0, 0, 0});
             }
             needSpace = true;
         } else {
             if (needSpace) {
                 result.push_back(' ');
+                prosody.push_back({0, 0, 0});
             }
             WordResult wr = processWord(tok.chars);
-            for (auto p : wr.phonemes) {
-                result.push_back(p);
+            const int wordPhonemeCount = static_cast<int>(wr.phonemes.size());
+            for (std::size_t j = 0; j < wr.phonemes.size(); ++j) {
+                result.push_back(wr.phonemes[j]);
+                const int a2 = static_cast<int>(j) == wr.stressIdx ? 2 : 0;
+                prosody.push_back({0, a2, wordPhonemeCount});
             }
             needSpace = true;
         }
@@ -986,18 +992,25 @@ static std::vector<Phoneme> phonemizeSentence(const std::string &text) {
 // Public API
 // ---------------------------------------------------------------------------
 
-void phonemize_portuguese(const std::string &text,
-                          std::vector<std::vector<Phoneme>> &phonemes) {
+void phonemize_portuguese(const std::string& text, std::vector<std::vector<Phoneme>>& phonemes,
+                          std::vector<std::vector<ProsodyFeature>>* prosody) {
     phonemes.clear();
+    if (prosody) {
+        prosody->clear();
+    }
     if (text.empty()) return;
 
     if (!utf8::is_valid(text.begin(), text.end())) {
         return;
     }
 
-    std::vector<Phoneme> sentence = phonemizeSentence(text);
+    std::vector<ProsodyFeature> sentenceProsody;
+    std::vector<Phoneme> sentence = phonemizeSentence(text, sentenceProsody);
     if (!sentence.empty()) {
         phonemes.push_back(std::move(sentence));
+        if (prosody) {
+            prosody->push_back(std::move(sentenceProsody));
+        }
     }
 }
 
@@ -1138,9 +1151,10 @@ void applyEUPostprocessing(std::vector<Phoneme> &p) {
 
 } // anonymous namespace (EU)
 
-void phonemize_european_portuguese(const std::string &text,
-                                   std::vector<std::vector<Phoneme>> &phonemes) {
-    phonemize_portuguese(text, phonemes);
+void phonemize_european_portuguese(const std::string& text,
+                                   std::vector<std::vector<Phoneme>>& phonemes,
+                                   std::vector<std::vector<ProsodyFeature>>* prosody) {
+    phonemize_portuguese(text, phonemes, prosody);
     for (auto &sentence : phonemes) {
         applyEUPostprocessing(sentence);
     }
