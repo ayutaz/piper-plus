@@ -9,8 +9,9 @@ usage: python -m piper_plus [-h] [-m MODEL] [-c CONFIG] [-f OUTPUT_FILE]
                    [--sentence-silence SENTENCE_SILENCE] [--data-dir DATA_DIR]
                    [--download-dir DOWNLOAD_DIR] [--update-voices]
                    [--volume VOLUME] [--auto-play] [--input-file INPUT_FILE]
-                   [--json-input] [--debug] [--list-models [LANG]]
-                   [--download-model NAME] [--version]
+                   [--json-input] [--custom-dict FILE] [--output-timing FILE]
+                   [--timing-format {json,tsv,srt}] [--no-warmup] [--debug]
+                   [--list-models [LANG]] [--download-model NAME] [--version]
                    [text]
 
 positional arguments:
@@ -68,6 +69,21 @@ options:
                         phoneme id, each {"a1":..,"a2":..,"a3":..}, [a1, a2,
                         a3] or null). Used by cross-runtime parity tests;
                         phonemization is bypassed.
+  --custom-dict FILE    Custom dictionary (JSON v1.0 / v2.0) that rewrites
+                        words in the input text before G2P; repeatable. Same
+                        formats and matching rules as the other runtimes
+                        (docs/features/custom-dictionary.md). Needs the piper-
+                        plus-g2p package. Not applied to --json-input
+  --output-timing FILE  Write phoneme timing to FILE ('-' for stdout); needs a
+                        model with a durations output. With --output-dir each
+                        input line gets FILE_001, FILE_002, ... (the suffix
+                        goes before the extension). Not available with
+                        --output-raw or --json-input
+  --timing-format {json,tsv,srt}
+                        Format of --output-timing: json, tsv or srt (default:
+                        json)
+  --no-warmup           Skip the ORT warmup inference at startup (same as
+                        PIPER_PLUS_DISABLE_WARMUP=1)
   --debug               Print DEBUG messages to console
   --list-models [LANG]  List available voice models (optionally filter by
                         language)

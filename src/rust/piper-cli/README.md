@@ -105,8 +105,11 @@ line when the element count differs from `phoneme_ids` or an element is
 malformed; the message contains `piper-plus: prosody_features:` and a code
 from `docs/spec/inference-input-contract.toml`.
 
-Choose IDs from the model configuration. Use `--batch FILE` for one utterance per line. `--timing FORMAT`
-adds phoneme timing output when the loaded model exposes duration data.
+Choose IDs from the model configuration. Use `--batch FILE` for one utterance per line.
+`--output-timing FILE` with `--timing-format json|tsv|srt` writes the phoneme timing of a `--text`
+synthesis when the loaded model exposes duration data (`--timing FORMAT`, which prints it to
+stderr, is deprecated). `--json-input` is accepted for compatibility with the other CLIs and changes
+nothing: stdin is read as JSONL whenever neither `--text` nor `--batch` is given.
 
 ## Language and dictionary behavior
 
