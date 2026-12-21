@@ -1050,8 +1050,13 @@ inline bool isEUVowel(Phoneme p) {
     }
 }
 
+// The PUA affricates count as consonants: without them a coda s / w before a
+// non-final tʃ / dʒ (estilo, altitude) missed the s → ʃ and w → ɫ rules that
+// the canonical Python G2P applies to the unmapped "tʃ" / "dʒ".
 inline bool isEUConsonant(Phoneme p) {
     switch (p) {
+        case PUA_TCH:
+        case PUA_DZH:
         case U'b': case U'd': case U'f': case U'k': case U'l': case U'm':
         case U'n': case U'p': case U'r': case U's': case U't': case U'v':
         case U'w': case U'z':

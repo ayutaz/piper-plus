@@ -14,6 +14,10 @@ public enum Language: String, CaseIterable, Sendable {
     case korean = "ko"
     case spanish = "es"
     case french = "fr"
+    /// Brazilian Portuguese (`pt`, the default dialect).
     case portuguese = "pt"
+    /// European Portuguese (`pt-PT`): the Brazilian rules plus the European
+    /// post-processing of docs/spec/pt-dialect-contract.toml.
+    case europeanPortuguese = "pt-PT"
     case swedish = "sv"
 }

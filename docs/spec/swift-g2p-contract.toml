@@ -149,7 +149,7 @@ embeddable on the target platform (typically iOS).
 """
 
 # Always-on (rule-based, no external dictionary)
-rule_based = ["es", "fr", "pt", "sv", "ko"]
+rule_based = ["es", "fr", "pt", "pt-PT", "sv", "ko"]
 
 # Conditional inclusion
 [default_languages.conditional]
@@ -210,7 +210,7 @@ spm_product = "PiperPlusG2P"
 
 [swift_api.types]
 "Phonemizer" = "final class, @unchecked Sendable, owns OpaquePointer to PiperG2pHandle"
-"Language" = "enum, CaseIterable, Sendable, rawValue is the ISO 639-1 code"
+"Language" = "enum, CaseIterable, Sendable, rawValue is the ISO 639-1 code (pt-PT for European Portuguese, docs/spec/pt-dialect-contract.toml)"
 "G2PError" = "enum: initializationFailed, phonemizeReturnedNull, invalidUTF8, decodeFailed(String)"
 "PhonemizeResult" = "Codable struct with tokens: [String], language: String"
 "TextSanitizer" = "enum (no cases), static stripControlChars(_:) -> String: the rule of docs/spec/input-sanitize-contract.toml, which Phonemizer.phonemize applies before the FFI call"

@@ -1060,8 +1060,11 @@ const EU_PUNCT = new Set([",", ".", ";", ":", "!", "?", "—", "–", "…"]);
 function euFirstChar(s) {
   return typeof s === "string" && s.length > 0 ? s[0] : "";
 }
+// The PUA affricates count as consonants: without them a coda s / w before a
+// non-final tʃ / dʒ (estilo, altitude) missed the s → ʃ and w → ɫ rules that
+// the canonical Python G2P applies to the unmapped "tʃ" / "dʒ".
 function euStartsCons(s) {
-  return EU_CONSONANT_CHARS.has(euFirstChar(s));
+  return EU_CONSONANT_CHARS.has(euFirstChar(s)) || s === PUA_AFFRICATE_TCH || s === PUA_AFFRICATE_DZH;
 }
 function euStartsVowel(s) {
   return EU_VOWEL_CHARS.has(euFirstChar(s));
@@ -1173,10 +1176,19 @@ export class EuropeanPortugueseG2P {
     return "pt-PT";
   }
 
+  /**
+   * Convert European Portuguese text to phoneme tokens.
+   *
+   * Same shape as every language class (`G2P.phonemize` reads `.tokens`):
+   * `prosody` is all `null`, as in `PortugueseG2P#phonemize`.
+   *
+   * @param {string} text - Input Portuguese text.
+   * @returns {{ tokens: string[], prosody: null[] }}
+   */
   phonemize(text) {
     // brG2P strips (docs/spec/input-sanitize-contract.toml).
-    const result = this.brG2P.phonemizeWithProsody(text);
-    return applyEuPostprocessing(result.tokens);
+    const tokens = applyEuPostprocessing(this.brG2P.phonemizeWithProsody(text).tokens);
+    return { tokens, prosody: new Array(tokens.length).fill(null) };
   }
 
   phonemizeWithProsody(text) {

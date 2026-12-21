@@ -58,7 +58,7 @@ final class InputSanitizeContractTests: XCTestCase {
         let phonemizer = try Phonemizer()
         var checked = 0
         for c in cases {
-            // pt-PT is not a Language case; "multilingual" needs a language.
+            // "multilingual" is not a Language case (it needs a language).
             guard let code = c["language"] as? String, let language = Language(rawValue: code) else {
                 continue
             }
