@@ -372,3 +372,42 @@ def test_text_audio_equals_ids_with_prosody(model_voice):
     without = model_voice.synthesize_ids_to_raw(ids, language_id=0, **scales)
     assert with_prosody in from_text
     assert without not in from_text
+
+
+TEXT_PROSODY_FIXTURE = (
+    REPO_ROOT / "tests" / "fixtures" / "g2p" / "text_prosody_cases.json"
+)
+
+
+def _text_prosody_cases() -> list[dict]:
+    return json.loads(TEXT_PROSODY_FIXTURE.read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    _text_prosody_cases(),
+    ids=lambda c: f"{c['config']}-{c['language']}-{c['text']}",
+)
+def test_text_prosody_fixture(case):
+    """``text_prosody_cases.json``: the IDs and rows C++ / Rust / Go compare with.
+
+    Korean is not one of the languages ``PiperVoice`` segments text into
+    (``_multilingual_languages``), so its cases are left to the runtimes
+    that read Korean.
+    """
+    if case["language"] == "ko":
+        pytest.skip("PiperVoice does not phonemize Korean")
+    if case["language"] == "ja":
+        pytest.importorskip("pyopenjtalk")
+    from piper_plus.config import PiperConfig
+    from piper_plus.voice import PiperVoice
+
+    fixture = json.loads(TEXT_PROSODY_FIXTURE.read_text(encoding="utf-8"))
+    config = fixture["configs"][case["config"]]
+    voice = PiperVoice(session=None, config=PiperConfig.from_dict(config))  # type: ignore[arg-type]
+    [phonemes] = voice.phonemize(
+        case["text"], language_id=config["language_id_map"][case["language"]]
+    )
+    ids, rows = voice._phonemes_to_ids_and_prosody(phonemes)
+    assert ids == case["phoneme_ids"]
+    assert rows == case["prosody_features"]

@@ -61,6 +61,15 @@ impl Phonemizer for G2pAdapter {
         Ok((tokens, convert_prosody(prosody)))
     }
 
+    fn phonemize_with_eos(
+        &self,
+        text: &str,
+        language: Option<&str>,
+    ) -> Result<(Vec<String>, Vec<Option<ProsodyInfo>>, String), PiperError> {
+        let (tokens, prosody, eos) = self.inner.phonemize_with_eos(text, language)?;
+        Ok((tokens, convert_prosody(prosody), eos))
+    }
+
     fn get_phoneme_id_map(&self) -> Option<&PhonemeIdMap> {
         None // All languages use config.json's map
     }
@@ -71,11 +80,31 @@ impl Phonemizer for G2pAdapter {
         prosody: Vec<Option<ProsodyFeature>>,
         id_map: &PhonemeIdMap,
     ) -> (Vec<i64>, Vec<Option<ProsodyFeature>>) {
+        self.post_process_ids_with_eos(ids, prosody, id_map, "$")
+    }
+
+    fn post_process_ids_with_eos(
+        &self,
+        ids: Vec<i64>,
+        prosody: Vec<Option<ProsodyFeature>>,
+        id_map: &PhonemeIdMap,
+        eos: &str,
+    ) -> (Vec<i64>, Vec<Option<ProsodyFeature>>) {
         if self.is_japanese {
             // No-op: Japanese handles BOS/EOS/padding inline during phonemization.
             (ids, prosody)
         } else {
-            default_post_process_ids(ids, prosody, id_map, "$")
+            // The EOS is looked up by its token, not its PUA codepoint, as the
+            // training data was (`piper_train.preprocess`): "?!" / "?." / "?~"
+            // are not keys of the map, so those questions end with "$"; only
+            // "?" is an EOS.
+            let eos_token = eos
+                .chars()
+                .next()
+                .filter(|_| eos.chars().count() == 1)
+                .and_then(piper_plus_g2p::token_map::pua_to_token)
+                .unwrap_or(eos);
+            default_post_process_ids(ids, prosody, id_map, eos_token)
         }
     }
 

@@ -716,11 +716,14 @@ bool loadPinyinDicts(const std::string& singleCharPath,
 // Public API: phonemize_chinese
 // =========================================================================
 
-void phonemize_chinese(const std::string& text,
-                       std::vector<std::vector<Phoneme>>& phonemes,
+void phonemize_chinese(const std::string& text, std::vector<std::vector<Phoneme>>& phonemes,
                        const std::unordered_map<int, std::string>& singleCharDict,
-                       const std::unordered_map<std::string, std::string>& phraseDict) {
+                       const std::unordered_map<std::string, std::string>& phraseDict,
+                       std::vector<std::vector<ProsodyFeature>>* prosody) {
     phonemes.clear();
+    if (prosody) {
+        prosody->clear();
+    }
 
     if (!utf8::is_valid(text.begin(), text.end())) {
         return;
@@ -736,10 +739,38 @@ void phonemize_chinese(const std::string& text,
     // Step 2: Tone sandhi on consecutive Chinese character groups
     applyToneSandhiToChars(charPinyins);
 
+    // Word position for prosody (chinese.py _build_word_info): a character
+    // of a run of Chinese characters gets its 1-based position in the run
+    // and the run's length.
+    const std::size_t count = charPinyins.size();
+    std::vector<int> runPosition(count, 1);
+    std::vector<int> runLength(count, 1);
+    for (std::size_t start = 0; start < count;) {
+        if (!isCJK(charPinyins[start].codepoint)) {
+            ++start;
+            continue;
+        }
+        std::size_t end = start;
+        while (end < count && isCJK(charPinyins[end].codepoint)) {
+            ++end;
+        }
+        for (std::size_t k = start; k < end; ++k) {
+            runPosition[k] = static_cast<int>(k - start + 1);
+            runLength[k] = static_cast<int>(end - start);
+        }
+        start = end;
+    }
+
     // Step 3: Generate phonemes
     std::vector<Phoneme> sentence;
+    std::vector<ProsodyFeature> sentenceProsody;
+    auto emit = [&](Phoneme ph, ProsodyFeature row) {
+        sentence.push_back(ph);
+        sentenceProsody.push_back(row);
+    };
 
-    for (const auto& cp : charPinyins) {
+    for (std::size_t idx = 0; idx < count; ++idx) {
+        const auto& cp = charPinyins[idx];
         // Non-Chinese character passthrough
         if (!cp.isChinese) {
             char32_t ch = cp.codepoint;
@@ -747,31 +778,31 @@ void phonemize_chinese(const std::string& text,
             // Map fullwidth Chinese punctuation to ASCII equivalent
             Phoneme mapped = mapZhPunct(ch);
             if (mapped != 0) {
-                sentence.push_back(mapped);
+                emit(mapped, {0, 0, 0});
                 continue;
             }
 
             // Other punctuation: pass through directly
             if (isZhPunctuation(ch)) {
-                sentence.push_back(ch);
+                emit(ch, {0, 0, 0});
                 continue;
             }
 
             // Whitespace: emit space
             if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
-                sentence.push_back(static_cast<Phoneme>(' '));
+                emit(static_cast<Phoneme>(' '), {0, 0, 0});
                 continue;
             }
 
             // Digits: pass through
             if (ch >= '0' && ch <= '9') {
-                sentence.push_back(ch);
+                emit(ch, {0, 0, 1});
                 continue;
             }
 
             // Latin letters: pass through
             if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
-                sentence.push_back(ch);
+                emit(ch, {0, 0, 1});
                 continue;
             }
 
@@ -808,14 +839,19 @@ void phonemize_chinese(const std::string& text,
             }
         }
 
-        // Append all tokens to sentence
+        // Append all tokens to sentence; every token of the syllable gets
+        // its tone and word position.
+        const ProsodyFeature row{tone, runPosition[idx], runLength[idx]};
         for (Phoneme ph : ipaTokens) {
-            sentence.push_back(ph);
+            emit(ph, row);
         }
     }
 
     if (!sentence.empty()) {
         phonemes.push_back(std::move(sentence));
+        if (prosody) {
+            prosody->push_back(std::move(sentenceProsody));
+        }
     }
 }
 
@@ -846,35 +882,28 @@ std::vector<std::string> tokenize_alnum(const std::string& text) {
 }
 
 /// Convert pinyin syllables to flat IPA Phoneme tokens (with tone PUA).
-/// Mirrors Python `phonemize_from_pinyin_syllables(..., chinese_text="")`.
-void append_pinyin_to_ipa_flat(const std::vector<std::string>& syllables,
-                               std::vector<Phoneme>& out) {
-    if (syllables.empty()) return;
-
-    // Step 1: extract tone, normalize
-    std::vector<SyllableTone> st;
-    st.reserve(syllables.size());
+/// Mirrors Python `phonemize_from_pinyin_syllables(..., chinese_text="")`:
+/// no tone sandhi (the dictionary pinyin is spoken as written, so the
+/// letter "E" stays yi1 before a tone-1 syllable), and every token of a
+/// syllable gets the prosody [tone, 1, 1].
+void append_pinyin_to_ipa_flat(const std::vector<std::string>& syllables, std::vector<Phoneme>& out,
+                               std::vector<ProsodyFeature>* prosody) {
     for (const auto& s : syllables) {
         std::string base;
-        int tone = extractTone(s, base);
-        st.push_back(SyllableTone{normalizePinyin(base), tone});
-    }
-
-    // Step 2: tone sandhi
-    applyToneSandhi(st);
-
-    // Step 3: pinyin -> IPA (already PUA-mapped by pinyinToIPA)
-    for (const auto& syl : st) {
-        auto ipa = pinyinToIPA(syl.syllable, syl.tone);
+        const int tone = extractTone(s, base);
+        // pinyin -> IPA (already PUA-mapped by pinyinToIPA)
+        auto ipa = pinyinToIPA(normalizePinyin(base), tone);
         out.insert(out.end(), ipa.begin(), ipa.end());
+        if (prosody) {
+            prosody->insert(prosody->end(), ipa.size(), ProsodyFeature{tone, 1, 1});
+        }
     }
 }
 
 }  // namespace
 
-void phonemizeEmbeddedEnglish(const std::string& text,
-                              std::vector<Phoneme>& out,
-                              const LoanwordData& data) {
+void phonemizeEmbeddedEnglish(const std::string& text, std::vector<Phoneme>& out,
+                              const LoanwordData& data, std::vector<ProsodyFeature>* prosody) {
     const std::string cleaned = stripControlChars(text);  // docs/spec/input-sanitize-contract.toml
     for (const auto& token : tokenize_alnum(cleaned)) {
         if (token.empty()) continue;
@@ -882,7 +911,7 @@ void phonemizeEmbeddedEnglish(const std::string& text,
         // 1. Case-sensitive loanword
         auto lit = data.loanwords.find(token);
         if (lit != data.loanwords.end()) {
-            append_pinyin_to_ipa_flat(lit->second, out);
+            append_pinyin_to_ipa_flat(lit->second, out, prosody);
             continue;
         }
 
@@ -893,7 +922,7 @@ void phonemizeEmbeddedEnglish(const std::string& text,
         }
         auto ait = data.acronyms.find(upper);
         if (ait != data.acronyms.end()) {
-            append_pinyin_to_ipa_flat(ait->second, out);
+            append_pinyin_to_ipa_flat(ait->second, out, prosody);
             continue;
         }
 
@@ -903,7 +932,7 @@ void phonemizeEmbeddedEnglish(const std::string& text,
             std::string key(1, ch);
             auto fit = data.letter_fallback.find(key);
             if (fit != data.letter_fallback.end()) {
-                append_pinyin_to_ipa_flat(fit->second, out);
+                append_pinyin_to_ipa_flat(fit->second, out, prosody);
             }
         }
     }
