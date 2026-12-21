@@ -82,6 +82,9 @@ REPORTER_TEXT = "Hola, esta es una prueba de sincronización."
 MULTI_SENTENCE_TEXT = "Hola mundo. Adios amigo. Buenos dias."
 # Split into phrases by --phoneme-silence so the CLI runs several inferences.
 MULTI_UNIT_TEXT = "Hola mundo. Adios amigo."
+# The C++ text path synthesizes each sentence of a line separately, like
+# PiperVoice, so the two sentences above are two units before any phrase split.
+MULTI_UNIT_SENTENCES = 2
 # The phoneme that ends a phrase and the silence inserted after it.
 PHRASE_SPLIT_PHONEME = "l"
 PHRASE_SPLIT_SECONDS = 0.3
@@ -376,12 +379,11 @@ def case_single_sentence_json(binary: Path, model: Path, config: Path) -> str:
 def case_multi_unit_offsets(binary: Path, model: Path, config: Path) -> str:
     """Concatenation offsets survive a run with more than one inference.
 
-    Plain multi-sentence text is NOT enough: the C++ text path phonemizes a
-    whole stdin line into a single unit, so `Hola mundo. Adios amigo.` runs one
-    inference and exercises no offset at all. Measured while building this
-    gate: zeroing ConcatCursor::seconds()/frames() left that input's output
-    byte-identical. `--phoneme-silence` splits the line into phrases, which is
-    what actually produces several synthesize() calls from the CLI.
+    The C++ text path synthesizes each sentence separately (like PiperVoice),
+    and `--phoneme-silence` further splits a sentence into phrases at the
+    given phoneme, so `Hola mundo. Adios amigo.` runs one inference per phrase
+    of each sentence. The phrase boundary is the one checked below because it
+    inserts a known silence.
 
     The unit count is therefore asserted, not assumed -- otherwise this case
     would silently decay back into a duplicate of single_sentence_json.
@@ -422,9 +424,11 @@ def case_multi_unit_offsets(binary: Path, model: Path, config: Path) -> str:
             if e["phoneme"] == PHRASE_SPLIT_PHONEME
         ]
         _check(
-            len(boundaries) == units - 1,
+            len(boundaries) >= 1
+            and len(boundaries) == units - MULTI_UNIT_SENTENCES,
             f"{len(boundaries)} '{PHRASE_SPLIT_PHONEME}' boundaries for {units} "
-            "units; the phrase split no longer matches the input",
+            f"units of {MULTI_UNIT_SENTENCES} sentences; the phrase split no "
+            "longer matches the input",
         )
         floor_ms = _boundary_gap_floor_ms(PHRASE_SPLIT_SECONDS)
         for i in boundaries:

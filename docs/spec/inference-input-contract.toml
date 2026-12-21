@@ -387,6 +387,8 @@ codes = [
 # and whether or not the model declares the input; short-text padding then
 # inserts zero rows alongside the pad ids. Lines that carry `text` instead of
 # `phoneme_ids` ignore the field (the runtime derives prosody from G2P).
+# A mode that reads JSONL without running the model (C# `--test-mode`)
+# validates the field the same way and fails on the same lines.
 #
 # Error codes (message SHOULD start with the prefix above and MUST contain
 # the code):

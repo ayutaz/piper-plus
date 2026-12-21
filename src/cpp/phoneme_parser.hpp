@@ -70,16 +70,38 @@ std::vector<TextOrPhonemes> parsePhonemeNotation(const std::string& input);
 std::vector<Phoneme> parsePhonemeString(const std::string& phonemeStr, PhonemeTypeInt phonemeType,
                                         const PhonemeIdMap* idMap = nullptr);
 
-// The phonemes of one --raw-phonemes line, one utterance, read like an input
-// that is only "[[ line ]]" (rules.raw of
-// tests/fixtures/phoneme_input/inline_cases.json, Issues #1015, #1088):
-// parsePhonemeString(), then, for an openjtalk voice, whose phonemizer writes
-// the BOS and EOS that phonemes_to_ids then leaves out, '^' first unless the
-// line starts with it and '$' last unless the line ends with an EOS ('$', '?',
-// or the '?!' '?.' '?~' PUA symbols). A multilingual voice gets BOS, PAD and
-// EOS from phonemes_to_ids (phonemeIdConfigFor). An empty line stays empty.
+// The phonemes of one --raw-phonemes line, one utterance: what the input
+// "[[ line ]]" gives (rules.raw of tests/fixtures/phoneme_input/inline_cases.json,
+// Issues #1015, #1088; assembleInlineUtterance in inline_phoneme_assembly.hpp).
+// openjtalk: "^ symbols... EOS", where a '^' the line starts with is not
+// repeated and an EOS symbol it ends with ('$', '?', or the '?!' '?.' '?~'
+// PUA symbols) is the EOS. multilingual: the symbols, without a '^' the line
+// starts with and a '$' it ends with (phonemes_to_ids writes BOS, PAD and
+// EOS). With idMap, a symbol the map lacks is dropped first, so a line with
+// no known token is the frame alone. A blank line is no utterance: the CLI
+// skips it (isBlankRawPhonemeLine).
 std::vector<Phoneme> parseRawPhonemeLine(const std::string& line, PhonemeTypeInt phonemeType,
                                          const PhonemeIdMap* idMap = nullptr);
+
+// Whether a --raw-phonemes line is empty or only Unicode white space. Such a
+// line is no utterance and the CLIs skip it, as they skip a blank text line
+// (rules.raw; raw_blank_lines of inline_cases.json).
+bool isBlankRawPhonemeLine(const std::string& line);
+
+// The phonemes of one [[ ]] block: parsePhonemeString(), then, when idMap is
+// given and not empty, without the symbols the map lacks (each with a
+// warning), as the other runtimes read a block (rules.tokens of
+// inline_cases.json). The utterance's BOS and EOS are then found among the
+// symbols the model has, as in the Python runtime (resolve_inline_phonemes).
+std::vector<Phoneme> parseInlinePhonemeBlock(const std::string& phonemes,
+                                             PhonemeTypeInt phonemeType,
+                                             const PhonemeIdMap* idMap = nullptr);
+
+// '$', '?' and the '?!' '?.' '?~' PUA symbols: the openjtalk EOS symbols.
+inline bool isOpenJTalkEosSymbol(Phoneme p) {
+    return p == U'$' || p == U'?' || p == 0xE016 /* ?! */ || p == 0xE017 /* ?. */ ||
+           p == 0xE018 /* ?~ */;
+}
 
 } // namespace piper
 

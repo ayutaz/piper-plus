@@ -5,7 +5,7 @@
     "parse": "Regex \\[\\[\\s*([^\\]]*?)\\s*\\]\\]. Text segments keep their text as is (spaces included); phoneme segments hold the trimmed inner text, also when empty. Input without a match is one text segment; empty input has no segments.",
     "tokens": "Split the phoneme text on spaces. Per token: (1) a key of phoneme_id_map is used as is; (2) 'pau' is '_'; (3) a token of pua.json becomes its PUA character when phoneme_id_map has it; (4) a single codepoint missing from the map is skipped with a warning; (5) any other token is split into codepoints, each looked up, and a missing one is skipped with a warning.",
     "assembly": "One utterance per input. Text segments are phonemized as usual (a whitespace-only text segment contributes nothing); phoneme segments add their token IDs with no prosody. The joined phonemes are framed once in the model's layout: openjtalk = BOS, ids..., EOS with no PAD; multilingual = BOS, PAD, (id, PAD)..., EOS where an id that is PAD gets no extra PAD. The EOS is the one the last text segment ends with when the utterance ends with text, otherwise '$'. A text segment's question EOS in the middle is dropped. In the openjtalk layout a phoneme segment that ends with an EOS id ('$', '?', or the '?!' '?.' '?~' PUA symbols) ends the utterance with it and gets no extra '$'. An EOS id that ends a phoneme segment followed by text is dropped, and a BOS id that starts a phoneme segment is not repeated.",
-    "raw": "One --raw-phonemes line is one utterance, read like an input that is only '[[ line ]]' (assembly): the tokens of the line, framed in the model's layout. openjtalk = BOS, ids..., EOS with no PAD, where a line that starts with '^' gets no extra BOS and a line that ends with an EOS id ('$', '?', or the '?!' '?.' '?~' PUA symbols) gets no extra '$'. multilingual = BOS, PAD, (id, PAD)..., '$' where an id that is PAD gets no extra PAD. The cases do not cover a '^' or '$' written in a multilingual line, or a line with no known token."
+    "raw": "One --raw-phonemes line is one utterance, read like an input that is only '[[ line ]]' (assembly): the tokens of the line, framed in the model's layout. openjtalk = BOS, ids..., EOS with no PAD, where a line that starts with '^' gets no extra BOS and a line that ends with an EOS id ('$', '?', or the '?!' '?.' '?~' PUA symbols) gets no extra '$'. multilingual = BOS, PAD, (id, PAD)..., '$' where an id that is PAD gets no extra PAD. In the multilingual layout a line that starts with '^' or ends with '$' loses that '^' / '$' before framing, so the frame's BOS / '$' are not doubled; a '?' at the end is a phoneme there and is kept. A line with no known token is still one utterance: the frame alone (openjtalk BOS, EOS; multilingual BOS, PAD, '$'), as PiperVoice gives for '[[ line ]]'. A line that is empty or only white space (Unicode White_Space: what C# string.IsNullOrWhiteSpace and Python str.strip() treat as space) is no utterance: the CLI skips it and writes no audio and no file, as the C# and Python CLIs skip a blank input line (raw_blank_lines). '[[ ]]' written as text is not blank: it is the frame alone."
   },
   "phoneme_id_maps": {
     "ja": {
@@ -957,6 +957,95 @@
         0,
         2
       ]
+    },
+    {
+      "name": "openjtalk_no_known_token_is_bos_and_eos",
+      "layout": "openjtalk",
+      "phonemes": "x",
+      "ids": [
+        1,
+        2
+      ]
+    },
+    {
+      "name": "multilingual_user_bos_and_eos_are_not_doubled",
+      "layout": "multilingual",
+      "phonemes": "^ o i $",
+      "ids": [
+        1,
+        0,
+        12,
+        0,
+        11,
+        0,
+        2
+      ]
+    },
+    {
+      "name": "multilingual_user_question_is_kept",
+      "layout": "multilingual",
+      "phonemes": "o ?",
+      "ids": [
+        1,
+        0,
+        12,
+        0,
+        3,
+        0,
+        2
+      ]
+    },
+    {
+      "name": "multilingual_user_bos_and_eos_alone",
+      "layout": "multilingual",
+      "phonemes": "^ $",
+      "ids": [
+        1,
+        0,
+        2
+      ]
+    },
+    {
+      "name": "multilingual_no_known_token_is_bos_pad_eos",
+      "layout": "multilingual",
+      "phonemes": "x",
+      "ids": [
+        1,
+        0,
+        2
+      ]
+    }
+  ],
+  "raw_blank_lines": [
+    {
+      "name": "empty",
+      "line": ""
+    },
+    {
+      "name": "spaces",
+      "line": "   "
+    },
+    {
+      "name": "tab",
+      "line": "\t"
+    },
+    {
+      "name": "ideographic_space",
+      "line": "　"
+    },
+    {
+      "name": "no_break_and_em_space",
+      "line": "   "
+    }
+  ],
+  "raw_non_blank_lines": [
+    {
+      "name": "unknown_token",
+      "line": "x"
+    },
+    {
+      "name": "space_around_token",
+      "line": " o "
     }
   ]
 }

@@ -32,6 +32,7 @@
 #include "dictionary_search.hpp"
 #include "english_phonemize.hpp"
 #include "french_phonemize.hpp"
+#include "inline_phoneme_assembly.hpp"
 #include "json.hpp"
 #include "korean_phonemize.hpp"
 #include "language_detector.hpp"
@@ -1488,9 +1489,12 @@ void textToAudio(PiperConfig &config, Voice &voice, std::string text,
     const std::size_t lastPhraseIdx = lastNonEmptyPhrase(phrasePhonemes);
     std::size_t nextPhraseStart = 0;
     for (size_t phraseIdx = 0; phraseIdx < phrasePhonemes.size(); phraseIdx++) {
-      if (phrasePhonemes[phraseIdx]->size() <= 0) {
-        continue;
-      }
+        // An empty phrase is skipped, except when the whole sentence is empty: a
+        // [[ ]] utterance with no phoneme of the model is the frame alone
+        // (BOS, PAD, EOS), as PiperVoice synthesizes it (Issue #1015).
+        if (phrasePhonemes[phraseIdx]->empty() && !sentencePhonemes.empty()) {
+            continue;
+        }
       // Index of this phrase's first phoneme in the sentence (for prosody).
       const std::size_t phraseStart = nextPhraseStart;
       nextPhraseStart += phrasePhonemes[phraseIdx]->size();
@@ -1730,9 +1734,12 @@ void textToAudioFloat(PiperConfig &config, Voice &voice, std::string text,
     const std::size_t lastPhraseIdx = lastNonEmptyPhrase(phrasePhonemes);
     std::size_t nextPhraseStart = 0;
     for (size_t phraseIdx = 0; phraseIdx < phrasePhonemes.size(); phraseIdx++) {
-      if (phrasePhonemes[phraseIdx]->size() <= 0) {
-        continue;
-      }
+        // An empty phrase is skipped, except when the whole sentence is empty: a
+        // [[ ]] utterance with no phoneme of the model is the frame alone
+        // (BOS, PAD, EOS), as PiperVoice synthesizes it (Issue #1015).
+        if (phrasePhonemes[phraseIdx]->empty() && !sentencePhonemes.empty()) {
+            continue;
+        }
       // Index of this phrase's first phoneme in the sentence (for prosody).
       const std::size_t phraseStart = nextPhraseStart;
       nextPhraseStart += phrasePhonemes[phraseIdx]->size();
@@ -2037,7 +2044,9 @@ void phonemesToAudioFloat(PiperConfig& config, Voice& voice,
     const std::size_t lastPhraseIdx = lastNonEmptyPhrase(phrasePhonemes);
     std::size_t nextPhraseStart = 0;
     for (size_t phraseIdx = 0; phraseIdx < phrasePhonemes.size(); phraseIdx++) {
-        if (phrasePhonemes[phraseIdx]->size() == 0) {
+        // An empty phrase is skipped, except when the whole sentence is
+        // empty: the frame alone, as in textToAudio (Issue #1015).
+        if (phrasePhonemes[phraseIdx]->empty() && !sentencePhonemes.empty()) {
             continue;
         }
         // Index of this phrase's first phoneme in the sentence (for prosody).
@@ -2214,330 +2223,391 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
     bool useProsody =
         voice.session.hasProsodyInput && usesOpenJTalk(voice.phonemizeConfig.phonemeType);
 
-    // Process each segment
-    for (const auto& segment : textSegments) {
-        if (segment.isPhonemes) {
-            // Direct phoneme input
-            spdlog::debug("Processing direct phoneme input: {}", segment.text);
-            // Pass the model's map so a pua.json token the model lacks is
-            // split rather than dropped (no map: engine-less G2P).
-            const auto& idMap = voice.phonemizeConfig.phonemeIdMap;
-            auto parsedPhonemes = parsePhonemeString(
-                segment.text, static_cast<int>(voice.phonemizeConfig.phonemeType),
-                idMap.empty() ? nullptr : &idMap);
-
-            // Add as a single "sentence"
-            result.phonemes.push_back(parsedPhonemes);
-            result.eos.push_back(U'$');
-
-            // Add empty prosody features for direct phoneme input
-            if (useProsody) {
-                std::vector<ProsodyFeature> emptyProsody(parsedPhonemes.size(), {0, 0, 0});
-                result.prosody.push_back(std::move(emptyProsody));
+    // Multilingual: the languages the text is segmented into and the language
+    // that reads Latin-script text.
+    std::vector<std::string> multiLangs;
+    std::string defaultLatin = "en";
+    if (voice.phonemizeConfig.phonemeType == MultilingualPhonemes) {
+        if (voice.modelConfig.languageIdMap) {
+            for (const auto& [code, id] : *voice.modelConfig.languageIdMap) {
+                multiLangs.push_back(code);
             }
         } else {
-            // Regular text - phonemize as usual
-            std::vector<std::vector<Phoneme>> segmentPhonemes;
-            std::vector<std::vector<ProsodyFeature>> segmentProsody;
-            // EOS of the multilingual sentence (openjtalk keeps its own in
-            // the phonemes).
-            Phoneme segmentEos = U'$';
+            multiLangs = {"ja", "en"};  // Default bilingual
+        }
 
-            if (voice.phonemizeConfig.phonemeType == OpenJTalkPhonemes) {
-                // Japanese OpenJTalk phonemizer
-                if (useProsody) {
-                    phonemize_openjtalk_with_prosody(segment.text, segmentPhonemes, segmentProsody);
-                } else {
-                    phonemize_openjtalk(segment.text, segmentPhonemes);
+        // Determine default Latin language.
+        // If the user set --language, reverse-lookup the code and prefer it
+        // when it is a Latin-script language.
+        static const std::set<std::string> latinLangs = {"en", "es", "fr", "pt", "sv"};
+        bool defaultLatinSet = false;
+        if (voice.synthesisConfig.languageId && voice.modelConfig.languageIdMap) {
+            for (const auto& [code, id] : *voice.modelConfig.languageIdMap) {
+                if (id == *voice.synthesisConfig.languageId && latinLangs.count(code)) {
+                    defaultLatin = code;
+                    defaultLatinSet = true;
+                    break;
                 }
-
-                // If OpenJTalk failed, report error (eSpeak is no longer available)
-                if (segmentPhonemes.empty() && !segment.text.empty()) {
-                    spdlog::error("OpenJTalk failed to process text; skipping segment");
+            }
+        }
+        // Fallback: pick the first available Latin language by priority
+        if (!defaultLatinSet) {
+            for (const auto& lang : {"en", "es", "fr", "pt", "sv"}) {
+                if (std::find(multiLangs.begin(), multiLangs.end(), lang) != multiLangs.end()) {
+                    defaultLatin = lang;
+                    break;
                 }
-            } else if (voice.phonemizeConfig.phonemeType == MultilingualPhonemes) {
-                // Multilingual: segment text by language, phonemize each segment
-                // with the appropriate engine, strip BOS/EOS from JA segments.
-                // phonemes_to_ids adds one BOS and one EOS for the whole
-                // sentence (phonemeIdConfigFor, Issue #1067).
-                std::vector<std::string> multiLangs;
-                if (voice.modelConfig.languageIdMap) {
-                    for (const auto& [code, id] : *voice.modelConfig.languageIdMap) {
-                        multiLangs.push_back(code);
-                    }
-                } else {
-                    multiLangs = {"ja", "en"};  // Default bilingual
+            }
+        }
+    }
+
+    // One run of plain text: its sentences, their prosody (useProsody) and the
+    // EOS of the multilingual sentence (openjtalk keeps its own in the
+    // phonemes).
+    auto phonemizePlain = [&](const std::string& segmentText,
+                              std::vector<std::vector<Phoneme>>& segmentPhonemes,
+                              std::vector<std::vector<ProsodyFeature>>& segmentProsody,
+                              Phoneme& segmentEos) {
+        segmentPhonemes.clear();
+        segmentProsody.clear();
+        segmentEos = U'$';
+
+        if (voice.phonemizeConfig.phonemeType == OpenJTalkPhonemes) {
+            // Japanese OpenJTalk phonemizer
+            if (useProsody) {
+                phonemize_openjtalk_with_prosody(segmentText, segmentPhonemes, segmentProsody);
+            } else {
+                phonemize_openjtalk(segmentText, segmentPhonemes);
+            }
+
+            // If OpenJTalk failed, report error (eSpeak is no longer available)
+            if (segmentPhonemes.empty() && !segmentText.empty()) {
+                spdlog::error("OpenJTalk failed to process text; skipping segment");
+            }
+        } else if (voice.phonemizeConfig.phonemeType == MultilingualPhonemes) {
+            // Multilingual: segment text by language, phonemize each segment
+            // with the appropriate engine, strip BOS/EOS from JA segments.
+            // phonemes_to_ids adds one BOS and one EOS for the whole
+            // sentence (phonemeIdConfigFor, Issue #1067).
+            UnicodeLanguageDetector detector(multiLangs, defaultLatin);
+            auto langSegments = detector.segmentText(segmentText);
+
+            // BOS/EOS codepoints to strip from JA segments
+            std::set<Phoneme> bosEosTokens = {
+                0x5E,    // ^ (BOS)
+                0x24,    // $ (EOS)
+                0x3F,    // ? (question EOS)
+                0xE016,  // ?! (emphatic question)
+                0xE017,  // ?. (neutral question)
+                0xE018   // ?~ (tag question)
+            };
+
+            // The last Japanese sentence end. A question ending in `?`
+            // ends its IDs with `?` instead of `$`, as in
+            // piper_train.preprocess (Issue #1067).
+            Phoneme lastEos = 0x24;  // Default: $
+
+            std::vector<Phoneme> allPhonemes;
+            std::vector<ProsodyFeature> allProsody;
+
+            // Pre-compute whether any zh segment exists, used for ZH-EN dispatch
+            // (Issue #384, TICKET-05 P3). The actual prev/next adjacency check
+            // is done per-iteration with the segIdx counter.
+            bool hasZhSegment = false;
+            for (const auto& s : langSegments) {
+                if (s.lang == "zh") {
+                    hasZhSegment = true;
+                    break;
                 }
+            }
 
-                // Determine default Latin language.
-                // If the user set --language, reverse-lookup the code and prefer it
-                // when it is a Latin-script language.
-                std::string defaultLatin = "en";
-                static const std::set<std::string> latinLangs = {"en", "es", "fr", "pt", "sv"};
-                bool defaultLatinSet = false;
-                if (voice.synthesisConfig.languageId && voice.modelConfig.languageIdMap) {
-                    for (const auto& [code, id] : *voice.modelConfig.languageIdMap) {
-                        if (id == *voice.synthesisConfig.languageId && latinLangs.count(code)) {
-                            defaultLatin = code;
-                            defaultLatinSet = true;
-                            break;
-                        }
-                    }
-                }
-                // Fallback: pick the first available Latin language by priority
-                if (!defaultLatinSet) {
-                    for (const auto& lang : {"en", "es", "fr", "pt", "sv"}) {
-                        if (std::find(multiLangs.begin(), multiLangs.end(), lang) !=
-                            multiLangs.end()) {
-                            defaultLatin = lang;
-                            break;
-                        }
-                    }
-                }
+            for (size_t segIdx = 0; segIdx < langSegments.size(); ++segIdx) {
+                const auto& langSeg = langSegments[segIdx];
+                // CJK punctuation in a Latin-script segment is rewritten as ASCII
+                // before the Latin G2P (or the ZH-EN loanword path) sees it, which
+                // would otherwise drop it and join the words around it
+                // (Issue #823, docs/spec/cjk-punctuation-contract.toml).
+                const std::string segText = isLatinSegmentLanguage(langSeg.lang)
+                                                ? normalizeCjkPunctuationForLatin(langSeg.text)
+                                                : langSeg.text;
+                std::vector<std::vector<Phoneme>> langPhonemes;
+                std::vector<std::vector<ProsodyFeature>> langProsody;
+                // Where a non-JA phonemizer writes its prosody (only for
+                // a model with a prosody_features input).
+                std::vector<std::vector<ProsodyFeature>>* prosodyOut =
+                    voice.session.hasProsodyInput ? &langProsody : nullptr;
 
-                UnicodeLanguageDetector detector(multiLangs, defaultLatin);
-                auto langSegments = detector.segmentText(segment.text);
-
-                // BOS/EOS codepoints to strip from JA segments
-                std::set<Phoneme> bosEosTokens = {
-                    0x5E,    // ^ (BOS)
-                    0x24,    // $ (EOS)
-                    0x3F,    // ? (question EOS)
-                    0xE016,  // ?! (emphatic question)
-                    0xE017,  // ?. (neutral question)
-                    0xE018   // ?~ (tag question)
-                };
-
-                // The last Japanese sentence end. A question ending in `?`
-                // ends its IDs with `?` instead of `$`, as in
-                // piper_train.preprocess (Issue #1067).
-                Phoneme lastEos = 0x24;  // Default: $
-
-                std::vector<Phoneme> allPhonemes;
-                std::vector<ProsodyFeature> allProsody;
-
-                // Pre-compute whether any zh segment exists, used for ZH-EN dispatch
-                // (Issue #384, TICKET-05 P3). The actual prev/next adjacency check
-                // is done per-iteration with the segIdx counter.
-                bool hasZhSegment = false;
-                for (const auto& s : langSegments) {
-                    if (s.lang == "zh") {
-                        hasZhSegment = true;
-                        break;
-                    }
-                }
-
-                for (size_t segIdx = 0; segIdx < langSegments.size(); ++segIdx) {
-                    const auto& langSeg = langSegments[segIdx];
-                    // CJK punctuation in a Latin-script segment is rewritten as ASCII
-                    // before the Latin G2P (or the ZH-EN loanword path) sees it, which
-                    // would otherwise drop it and join the words around it
-                    // (Issue #823, docs/spec/cjk-punctuation-contract.toml).
-                    const std::string segText = isLatinSegmentLanguage(langSeg.lang)
-                                                    ? normalizeCjkPunctuationForLatin(langSeg.text)
-                                                    : langSeg.text;
-                    std::vector<std::vector<Phoneme>> langPhonemes;
-                    std::vector<std::vector<ProsodyFeature>> langProsody;
-                    // Where a non-JA phonemizer writes its prosody (only for
-                    // a model with a prosody_features input).
-                    std::vector<std::vector<ProsodyFeature>>* prosodyOut =
-                        voice.session.hasProsodyInput ? &langProsody : nullptr;
-
-                    if (langSeg.lang == "ja") {
-                        // Japanese: use OpenJTalk
-                        if (voice.session.hasProsodyInput) {
-                            phonemize_openjtalk_with_prosody(langSeg.text, langPhonemes,
-                                                             langProsody);
-                        } else {
-                            phonemize_openjtalk(langSeg.text, langPhonemes);
-                        }
-
-                        // Strip BOS/EOS from JA phonemes
-                        for (size_t s = 0; s < langPhonemes.size(); s++) {
-                            for (auto ph : langPhonemes[s]) {
-                                if (bosEosTokens.count(ph)) {
-                                    if (ph != 0x5E) {  // Not BOS
-                                        lastEos = ph;  // Track EOS
-                                    }
-                                    continue;  // Skip BOS/EOS
-                                }
-                                allPhonemes.push_back(ph);
-                            }
-                            // Add prosody for JA phonemes (after stripping)
-                            if (voice.session.hasProsodyInput && s < langProsody.size()) {
-                                // We need to rebuild prosody without BOS/EOS entries
-                                for (size_t pi = 0; pi < langPhonemes[s].size(); pi++) {
-                                    if (!bosEosTokens.count(langPhonemes[s][pi])) {
-                                        if (pi < langProsody[s].size()) {
-                                            allProsody.push_back(langProsody[s][pi]);
-                                        } else {
-                                            allProsody.push_back({0, 0, 0});
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else if (langSeg.lang == "es") {
-                        // Spanish: native rule-based phonemizer
-                        phonemize_spanish(segText, langPhonemes, prosodyOut);
-                    } else if (langSeg.lang == "fr") {
-                        // French: native rule-based phonemizer
-                        phonemize_french(segText, langPhonemes, prosodyOut);
-                    } else if (langSeg.lang == "pt") {
-                        // Portuguese: native rule-based phonemizer
-                        phonemize_portuguese(segText, langPhonemes, prosodyOut);
-                    } else if (langSeg.lang == "en") {
-                        // ZH-EN code-switching dispatch (Issue #384, TICKET-05 P3).
-                        // When the en segment is adjacent to zh, route through the
-                        // loanword path instead of CMU; embedded_flat is wrapped into
-                        // langPhonemes to keep the existing vector<vector<Phoneme>> ABI.
-                        bool prevIsZh = segIdx > 0 && langSegments[segIdx - 1].lang == "zh";
-                        bool nextIsZh = segIdx + 1 < langSegments.size() &&
-                                        langSegments[segIdx + 1].lang == "zh";
-                        bool zhEnDispatched = false;
-                        if (voice.enableZhEnDispatch && hasZhSegment && (prevIsZh || nextIsZh)) {
-                            auto loanwordData = piper::getDefaultLoanwordData();
-                            if (loanwordData) {
-                                std::vector<Phoneme> embedded_flat;
-                                std::vector<ProsodyFeature> embeddedProsody;
-                                piper::phonemizeEmbeddedEnglish(segText, embedded_flat,
-                                                                *loanwordData, &embeddedProsody);
-                                if (!embedded_flat.empty()) {
-                                    langPhonemes.emplace_back(std::move(embedded_flat));
-                                    langProsody.emplace_back(std::move(embeddedProsody));
-                                }
-                                zhEnDispatched = true;
-                            } else {
-                                // Match Python: when ZH-EN dispatch fires but loanword data
-                                // is unavailable, emit nothing for this en segment instead
-                                // of falling back to CMU. Falling back would silently change
-                                // the phoneme stream and break cross-runtime fixture parity
-                                // (review note Cpp-H1).
-                                static bool warnedNoLoanword = false;
-                                if (!warnedNoLoanword) {
-                                    spdlog::warn(
-                                        "ZH-EN dispatch fired but loanword data is unavailable: "
-                                        "{}; "
-                                        "skipping embedded-en segment(s)",
-                                        piper::getDefaultLoanwordError());
-                                    warnedNoLoanword = true;
-                                }
-                                zhEnDispatched = true;
-                            }
-                        }
-                        if (zhEnDispatched) {
-                            // Skip the standard English path; loanword tokens (or nothing,
-                            // on data-unavailable) already in langPhonemes.
-                        } else {
-                            // English: CMU dictionary-based G2P
-                            static bool warnedNoCmuDict = false;
-                            if (voice.cmuDict.empty() && !warnedNoCmuDict) {
-                                spdlog::warn(
-                                    "English CMU dictionary not loaded; English text may not be "
-                                    "phonemized correctly");
-                                warnedNoCmuDict = true;
-                            }
-                            phonemize_english(segText, langPhonemes, voice.cmuDict, prosodyOut);
-                            // Check if CMU dict produced any phonemes
-                            bool hasAnyPhonemes = false;
-                            for (const auto& s : langPhonemes) {
-                                if (!s.empty()) {
-                                    hasAnyPhonemes = true;
-                                    break;
-                                }
-                            }
-                            if (!hasAnyPhonemes) {
-                                spdlog::debug(
-                                    "English segment '{}' has no CMU dict matches; skipping",
-                                    segText);
-                            }
-                        }  // end ZH-EN dispatch else branch
-                    } else if (langSeg.lang == "zh") {
-                        // Chinese: pypinyin-based G2P
-                        static bool warnedNoPinyinDict = false;
-                        if (voice.pinyinSingleDict.empty() && !warnedNoPinyinDict) {
-                            spdlog::warn(
-                                "Chinese pinyin dictionary not loaded; Chinese text may not be "
-                                "phonemized correctly");
-                            warnedNoPinyinDict = true;
-                        }
-                        phonemize_chinese(langSeg.text, langPhonemes, voice.pinyinSingleDict,
-                                          voice.pinyinPhraseDict, prosodyOut);
-                    } else if (langSeg.lang == "ko") {
-                        // Korean: Hangul decomposition (no external data needed)
-                        phonemize_korean(langSeg.text, langPhonemes, prosodyOut);
-                    } else if (langSeg.lang == "sv") {
-                        // Swedish: native rule-based phonemizer
-                        phonemize_swedish(segText, langPhonemes, prosodyOut);
+                if (langSeg.lang == "ja") {
+                    // Japanese: use OpenJTalk
+                    if (voice.session.hasProsodyInput) {
+                        phonemize_openjtalk_with_prosody(langSeg.text, langPhonemes, langProsody);
                     } else {
-                        spdlog::warn("No native phonemizer for language '{}'; skipping segment",
-                                     langSeg.lang);
+                        phonemize_openjtalk(langSeg.text, langPhonemes);
                     }
 
-                    // Add phonemes from non-JA segment with the prosody its
-                    // phonemizer wrote (the training side's
-                    // phonemize_with_prosody of the language).
-                    if (langSeg.lang != "ja") {
-                        for (size_t s = 0; s < langPhonemes.size(); ++s) {
-                            const auto& sentence = langPhonemes[s];
-                            if (voice.session.hasProsodyInput) {
-                                for (size_t pi = 0; pi < sentence.size(); pi++) {
-                                    allPhonemes.push_back(sentence[pi]);
-                                    if (s < langProsody.size() && pi < langProsody[s].size()) {
+                    // Strip BOS/EOS from JA phonemes
+                    for (size_t s = 0; s < langPhonemes.size(); s++) {
+                        for (auto ph : langPhonemes[s]) {
+                            if (bosEosTokens.count(ph)) {
+                                if (ph != 0x5E) {  // Not BOS
+                                    lastEos = ph;  // Track EOS
+                                }
+                                continue;  // Skip BOS/EOS
+                            }
+                            allPhonemes.push_back(ph);
+                        }
+                        // Add prosody for JA phonemes (after stripping)
+                        if (voice.session.hasProsodyInput && s < langProsody.size()) {
+                            // We need to rebuild prosody without BOS/EOS entries
+                            for (size_t pi = 0; pi < langPhonemes[s].size(); pi++) {
+                                if (!bosEosTokens.count(langPhonemes[s][pi])) {
+                                    if (pi < langProsody[s].size()) {
                                         allProsody.push_back(langProsody[s][pi]);
                                     } else {
                                         allProsody.push_back({0, 0, 0});
                                     }
                                 }
-                            } else {
-                                for (auto ph : sentence) {
-                                    allPhonemes.push_back(ph);
+                            }
+                        }
+                    }
+                } else if (langSeg.lang == "es") {
+                    // Spanish: native rule-based phonemizer
+                    phonemize_spanish(segText, langPhonemes, prosodyOut);
+                } else if (langSeg.lang == "fr") {
+                    // French: native rule-based phonemizer
+                    phonemize_french(segText, langPhonemes, prosodyOut);
+                } else if (langSeg.lang == "pt") {
+                    // Portuguese: native rule-based phonemizer
+                    phonemize_portuguese(segText, langPhonemes, prosodyOut);
+                } else if (langSeg.lang == "en") {
+                    // ZH-EN code-switching dispatch (Issue #384, TICKET-05 P3).
+                    // When the en segment is adjacent to zh, route through the
+                    // loanword path instead of CMU; embedded_flat is wrapped into
+                    // langPhonemes to keep the existing vector<vector<Phoneme>> ABI.
+                    bool prevIsZh = segIdx > 0 && langSegments[segIdx - 1].lang == "zh";
+                    bool nextIsZh =
+                        segIdx + 1 < langSegments.size() && langSegments[segIdx + 1].lang == "zh";
+                    bool zhEnDispatched = false;
+                    if (voice.enableZhEnDispatch && hasZhSegment && (prevIsZh || nextIsZh)) {
+                        auto loanwordData = piper::getDefaultLoanwordData();
+                        if (loanwordData) {
+                            std::vector<Phoneme> embedded_flat;
+                            std::vector<ProsodyFeature> embeddedProsody;
+                            piper::phonemizeEmbeddedEnglish(segText, embedded_flat, *loanwordData,
+                                                            &embeddedProsody);
+                            if (!embedded_flat.empty()) {
+                                langPhonemes.emplace_back(std::move(embedded_flat));
+                                langProsody.emplace_back(std::move(embeddedProsody));
+                            }
+                            zhEnDispatched = true;
+                        } else {
+                            // Match Python: when ZH-EN dispatch fires but loanword data
+                            // is unavailable, emit nothing for this en segment instead
+                            // of falling back to CMU. Falling back would silently change
+                            // the phoneme stream and break cross-runtime fixture parity
+                            // (review note Cpp-H1).
+                            static bool warnedNoLoanword = false;
+                            if (!warnedNoLoanword) {
+                                spdlog::warn(
+                                    "ZH-EN dispatch fired but loanword data is unavailable: "
+                                    "{}; "
+                                    "skipping embedded-en segment(s)",
+                                    piper::getDefaultLoanwordError());
+                                warnedNoLoanword = true;
+                            }
+                            zhEnDispatched = true;
+                        }
+                    }
+                    if (zhEnDispatched) {
+                        // Skip the standard English path; loanword tokens (or nothing,
+                        // on data-unavailable) already in langPhonemes.
+                    } else {
+                        // English: CMU dictionary-based G2P
+                        static bool warnedNoCmuDict = false;
+                        if (voice.cmuDict.empty() && !warnedNoCmuDict) {
+                            spdlog::warn(
+                                "English CMU dictionary not loaded; English text may not be "
+                                "phonemized correctly");
+                            warnedNoCmuDict = true;
+                        }
+                        phonemize_english(segText, langPhonemes, voice.cmuDict, prosodyOut);
+                        // Check if CMU dict produced any phonemes
+                        bool hasAnyPhonemes = false;
+                        for (const auto& s : langPhonemes) {
+                            if (!s.empty()) {
+                                hasAnyPhonemes = true;
+                                break;
+                            }
+                        }
+                        if (!hasAnyPhonemes) {
+                            spdlog::debug("English segment '{}' has no CMU dict matches; skipping",
+                                          segText);
+                        }
+                    }  // end ZH-EN dispatch else branch
+                } else if (langSeg.lang == "zh") {
+                    // Chinese: pypinyin-based G2P
+                    static bool warnedNoPinyinDict = false;
+                    if (voice.pinyinSingleDict.empty() && !warnedNoPinyinDict) {
+                        spdlog::warn(
+                            "Chinese pinyin dictionary not loaded; Chinese text may not be "
+                            "phonemized correctly");
+                        warnedNoPinyinDict = true;
+                    }
+                    phonemize_chinese(langSeg.text, langPhonemes, voice.pinyinSingleDict,
+                                      voice.pinyinPhraseDict, prosodyOut);
+                } else if (langSeg.lang == "ko") {
+                    // Korean: Hangul decomposition (no external data needed)
+                    phonemize_korean(langSeg.text, langPhonemes, prosodyOut);
+                } else if (langSeg.lang == "sv") {
+                    // Swedish: native rule-based phonemizer
+                    phonemize_swedish(segText, langPhonemes, prosodyOut);
+                } else {
+                    spdlog::warn("No native phonemizer for language '{}'; skipping segment",
+                                 langSeg.lang);
+                }
+
+                // Add phonemes from non-JA segment with the prosody its
+                // phonemizer wrote (the training side's
+                // phonemize_with_prosody of the language).
+                if (langSeg.lang != "ja") {
+                    for (size_t s = 0; s < langPhonemes.size(); ++s) {
+                        const auto& sentence = langPhonemes[s];
+                        if (voice.session.hasProsodyInput) {
+                            for (size_t pi = 0; pi < sentence.size(); pi++) {
+                                allPhonemes.push_back(sentence[pi]);
+                                if (s < langProsody.size() && pi < langProsody[s].size()) {
+                                    allProsody.push_back(langProsody[s][pi]);
+                                } else {
+                                    allProsody.push_back({0, 0, 0});
                                 }
+                            }
+                        } else {
+                            for (auto ph : sentence) {
+                                allPhonemes.push_back(ph);
                             }
                         }
                     }
                 }
-
-                // Detect dominant language and store in result (no side effect on voice).
-                if (!langSegments.empty()) {
-                    auto dominantLang = detectDominantLanguage(segment.text, detector);
-                    if (voice.modelConfig.languageIdMap &&
-                        voice.modelConfig.languageIdMap->count(dominantLang) > 0) {
-                        result.detectedLanguageId =
-                            voice.modelConfig.languageIdMap->at(dominantLang);
-                        spdlog::debug("Multilingual: auto-detected dominant language '{}' (lid={})",
-                                      dominantLang, result.detectedLanguageId.value());
-                    }
-                }
-
-                // preprocess looks up the raw marker: `?!`, `?.` and `?~` are
-                // not keys of the id map there, so only `?` replaces `$`.
-                segmentEos = lastEos == U'?' ? U'?' : U'$';
-
-                // Add as a single sentence
-                if (!allPhonemes.empty()) {
-                    segmentPhonemes.push_back(std::move(allPhonemes));
-                    if (voice.session.hasProsodyInput) {
-                        segmentProsody.push_back(std::move(allProsody));
-                    }
-                }
             }
 
-            // Add all sentences from this segment
-            for (size_t i = 0; i < segmentPhonemes.size(); i++) {
-                result.phonemes.push_back(std::move(segmentPhonemes[i]));
-                result.eos.push_back(segmentEos);
+            // preprocess looks up the raw marker: `?!`, `?.` and `?~` are
+            // not keys of the id map there, so only `?` replaces `$`.
+            segmentEos = lastEos == U'?' ? U'?' : U'$';
 
-                if (useProsody) {
-                    if (i < segmentProsody.size()) {
-                        result.prosody.push_back(std::move(segmentProsody[i]));
-                    } else {
-                        // Fallback: create zero prosody features
-                        std::vector<ProsodyFeature> zeroProsody(result.phonemes.back().size(),
-                                                                {0, 0, 0});
-                        result.prosody.push_back(std::move(zeroProsody));
-                    }
+            // Add as a single sentence
+            if (!allPhonemes.empty()) {
+                segmentPhonemes.push_back(std::move(allPhonemes));
+                if (voice.session.hasProsodyInput) {
+                    segmentProsody.push_back(std::move(allProsody));
                 }
+            }
+        }
+    };
+
+    // Plain text: each sentence of the G2P is a sentence of the result.
+    auto addPlainText = [&](const std::string& segmentText) {
+        std::vector<std::vector<Phoneme>> segmentPhonemes;
+        std::vector<std::vector<ProsodyFeature>> segmentProsody;
+        Phoneme segmentEos = U'$';
+        phonemizePlain(segmentText, segmentPhonemes, segmentProsody, segmentEos);
+
+        // Add all sentences from this segment
+        for (size_t i = 0; i < segmentPhonemes.size(); i++) {
+            result.phonemes.push_back(std::move(segmentPhonemes[i]));
+            result.eos.push_back(segmentEos);
+
+            if (useProsody) {
+                if (i < segmentProsody.size()) {
+                    result.prosody.push_back(std::move(segmentProsody[i]));
+                } else {
+                    // Fallback: create zero prosody features
+                    std::vector<ProsodyFeature> zeroProsody(result.phonemes.back().size(),
+                                                            {0, 0, 0});
+                    result.prosody.push_back(std::move(zeroProsody));
+                }
+            }
+        }
+    };
+
+    const auto hasBlock = [](const std::vector<TextOrPhonemes>& segments) {
+        return std::any_of(segments.begin(), segments.end(),
+                           [](const TextOrPhonemes& s) { return s.isPhonemes; });
+    };
+
+    const bool multilingual = voice.phonemizeConfig.phonemeType == MultilingualPhonemes;
+    if (!multilingual && !hasBlock(textSegments)) {
+        // openjtalk text: the OpenJTalk phonemizer returns one sentence per
+        // sentence of the text.
+        for (const auto& segment : textSegments) {
+            addPlainText(segment.text);
+        }
+    } else {
+        // Split at sentence ends as the Python runtime does
+        // (PiperVoice.phonemize -> piper_plus.text_splitter; a [[ ]] block is
+        // never cut, Issue #1016): each sentence is one utterance, with the
+        // sentence silence after it. Multilingual text used to be one
+        // utterance however many sentences it had. A sentence with a
+        // [[ phonemes ]] block (Issue #1015) is joined into one utterance
+        // framed once in the model's layout (inline_phoneme_assembly.hpp).
+        // The chunk size is the text's length so only a sentence end splits,
+        // not a long run of commas.
+        const auto& idMap = voice.phonemizeConfig.phonemeIdMap;
+        const auto phonemeType = static_cast<PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
+        const auto sentences =
+            splitTextToSentencesIn(text, SentenceSplitMode::Multilingual, text.size() + 1);
+        for (const auto& sentence : sentences) {
+            const auto segments = parsePhonemeNotation(sentence);
+            if (!hasBlock(segments)) {
+                addPlainText(sentence);
+                continue;
+            }
+            spdlog::debug("Processing inline phoneme input: {}", sentence);
+            auto utterance = assembleInlineUtterance<ProsodyFeature>(
+                segments, phonemeType, idMap.empty() ? nullptr : &idMap,
+                [&](const std::string& segmentText) {
+                    std::vector<std::vector<Phoneme>> segmentPhonemes;
+                    std::vector<std::vector<ProsodyFeature>> segmentProsody;
+                    Phoneme segmentEos = U'$';
+                    phonemizePlain(segmentText, segmentPhonemes, segmentProsody, segmentEos);
+                    std::vector<G2PSentence<ProsodyFeature>> g2p(segmentPhonemes.size());
+                    for (std::size_t i = 0; i < segmentPhonemes.size(); ++i) {
+                        g2p[i].phonemes = std::move(segmentPhonemes[i]);
+                        if (useProsody && i < segmentProsody.size()) {
+                            g2p[i].rows = std::move(segmentProsody[i]);
+                            g2p[i].hasRows = true;
+                        }
+                        g2p[i].eos = segmentEos;
+                    }
+                    return g2p;
+                });
+            if (useProsody && !utterance.hasRows) {
+                utterance.rows.assign(utterance.phonemes.size(), {0, 0, 0});
+            }
+            result.phonemes.push_back(std::move(utterance.phonemes));
+            result.eos.push_back(utterance.eos);
+            if (useProsody) {
+                result.prosody.push_back(std::move(utterance.rows));
+            }
+        }
+    }
+
+    // Multilingual: the dominant language of the whole text's plain text (no
+    // side effect on voice); textToAudio uses it when no language was given.
+    if (multilingual) {
+        std::string plainText;
+        for (const auto& segment : textSegments) {
+            if (!segment.isPhonemes) {
+                plainText += segment.text;
+            }
+        }
+        UnicodeLanguageDetector detector(multiLangs, defaultLatin);
+        if (!detector.segmentText(plainText).empty()) {
+            const auto dominantLang = detectDominantLanguage(plainText, detector);
+            if (voice.modelConfig.languageIdMap &&
+                voice.modelConfig.languageIdMap->count(dominantLang) > 0) {
+                result.detectedLanguageId = voice.modelConfig.languageIdMap->at(dominantLang);
+                spdlog::debug("Multilingual: auto-detected dominant language '{}' (lid={})",
+                              dominantLang, result.detectedLanguageId.value());
             }
         }
     }
