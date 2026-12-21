@@ -454,9 +454,12 @@ _PUA_TO_TOKEN = {pua: token for token, pua in MULTI_CHAR_TO_PUA.items()}
 _JA_SENTENCE_END_MARKERS = frozenset(
     {EOS, "?"} | {MULTI_CHAR_TO_PUA[m] for m in ("?!", "?.", "?~")}
 )
-_JA_COMPOUND_QUESTION_MARKERS = frozenset(
-    {"?!", "?.", "?~", "！？", "？！", "。？", "？。", "～？", "？～"}
-)
+# Compound question markers whose second character is not a sentence
+# terminator. The splitter keeps a run of terminators ("?!", "？。") in one
+# sentence (Issue #1079), but still ends the sentence before the "~" of
+# "?~", so the merge below joins it. A marker that starts with "～" never
+# meets a boundary at all.
+_JA_COMPOUND_QUESTION_MARKERS = frozenset({"?~", "？～"})
 
 
 def _has_japanese_kana(text: str) -> bool:
@@ -477,10 +480,12 @@ def _merge_japanese_compound_markers(
 ) -> list[str]:
     """Keep Japanese compound question markers in one G2P sentence.
 
-    The shared text splitter intentionally treats each terminator as a
-    boundary. Japanese G2P, however, distinguishes pairs such as ``?!``
-    and ``？。`` as one EOS token. Merge only for multilingual and bilingual
-    voices, leaving the cross-runtime splitter contract intact.
+    The shared text splitter ends a sentence at a run of terminators, so
+    ``?!`` and ``？。`` already stay in one sentence (Issue #1079). ``~``
+    is not a terminator, so ``?~`` and ``？～`` are still split after the
+    question mark, while Japanese G2P reads them as one EOS token. Merge
+    only for multilingual and bilingual voices, leaving the cross-runtime
+    splitter contract intact.
     """
     if config.phoneme_type not in (
         PhonemeType.MULTILINGUAL,
@@ -517,10 +522,9 @@ def _merge_japanese_compound_markers(
             and spans[index - 1][1] == spans[index][0]
             and merged[-1][-1] + sentence[0] in _JA_COMPOUND_QUESTION_MARKERS
         ):
-            # Consume only the adjacent marker. The splitter may have
-            # put the following sentence text in the same chunk because
-            # the second marker is not itself a terminator (for example
-            # ``?~Next.``).
+            # Consume only the adjacent marker. The splitter puts the
+            # text after it in the same chunk, because ``~`` is not a
+            # terminator (for example ``?~Next.``).
             merged[-1] += sentence[0]
             if len(sentence) > 1:
                 merged.append(sentence[1:])

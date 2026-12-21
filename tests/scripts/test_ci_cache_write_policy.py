@@ -247,6 +247,9 @@ NON_CACHING = frozenset(
         "marocchino/sticky-pull-request-comment",
         "ossf/scorecard-action",
         "pypa/gh-action-pypi-publish",
+        # v2.38.0 depends on @actions/tool-cache only (no @actions/cache);
+        # it installs the SDK packages into the runner.
+        "reactivecircus/android-emulator-runner",
         "release-drafter/release-drafter",
         "sigstore/cosign-installer",
         "softprops/action-gh-release",
