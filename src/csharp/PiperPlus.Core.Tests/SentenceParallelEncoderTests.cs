@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Threading;
 using PiperPlus.Core.Phonemize;
 
 namespace PiperPlus.Core.Tests;
@@ -137,11 +139,18 @@ public class SentenceParallelEncoderTests
         Assert.Equal(serial, parallel);
     }
 
-    [Fact]
-    public void EncodeAll_PropagatesExceptions()
+    /// <summary>
+    /// A failing encode surfaces as the encoder's own exception, the same in
+    /// serial and parallel mode (Parallel.For would wrap it in an
+    /// <see cref="AggregateException"/>).
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public void EncodeAll_PropagatesTheEncoderException(int parallelism)
     {
         var sentences = new[] { "ok", "fail", "ok2" };
-        AggregateException ex = Assert.Throws<AggregateException>(() =>
+        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
             SentenceParallelEncoder.EncodeAll(
                 sentences,
                 s =>
@@ -153,8 +162,46 @@ public class SentenceParallelEncoderTests
 
                     return s;
                 },
-                parallelismOverride: 4));
-        Assert.Contains(ex.InnerExceptions, e => e.Message == "kaboom");
+                parallelismOverride: parallelism));
+        Assert.Equal("kaboom", ex.Message);
+    }
+
+    /// <summary>
+    /// When several sentences fail, the exception is the one of the first
+    /// failing sentence, which is the one the serial path stops at.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public void EncodeAll_SeveralFailures_ThrowsTheFirstSentences(int parallelism)
+    {
+        string[] sentences = Enumerable.Range(0, 32).Select(i => i.ToString(CultureInfo.InvariantCulture)).ToArray();
+        using var laterFailed = new ManualResetEventSlim(false);
+        ArgumentException ex = Assert.Throws<ArgumentException>(() =>
+            SentenceParallelEncoder.EncodeAll(
+                sentences,
+                s =>
+                {
+                    int i = int.Parse(s, CultureInfo.InvariantCulture);
+                    if (i >= 5 && i % 2 == 1)
+                    {
+                        // In parallel, sentence 5 fails after a later one has.
+                        if (i == 5 && parallelism > 1)
+                        {
+                            laterFailed.Wait(TimeSpan.FromSeconds(5));
+                        }
+                        else if (i > 5)
+                        {
+                            laterFailed.Set();
+                        }
+
+                        throw new ArgumentException("sentence " + s);
+                    }
+
+                    return s;
+                },
+                parallelismOverride: parallelism));
+        Assert.Equal("sentence 5", ex.Message);
     }
 
     [Fact]

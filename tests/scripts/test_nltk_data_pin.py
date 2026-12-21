@@ -32,6 +32,12 @@ ALLOWED_DOWNLOADS = {
     # the zips are missing; every CI job and image here provides them first.
     "src/python/g2p/piper_plus_g2p/_vendor/g2p_en/g2p.py",
     "src/python_run/piper_plus/_vendor/g2p_en/g2p.py",
+    # The same first-use fallback for the nltk 3.9+ `_eng` tagger, which the
+    # vendored g2p_en does not know about. It runs only when
+    # nltk.data.find misses the tagger, so the pinned NLTK_DATA of CI and the
+    # images is found first and nothing is downloaded there.
+    "src/python/g2p/piper_plus_g2p/english.py",
+    "src/python_run/piper_plus/phonemize/english.py",
 }
 
 DOWNLOAD = re.compile(r"nltk\.download\(|nltk\.downloader\b")

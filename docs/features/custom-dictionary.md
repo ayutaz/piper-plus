@@ -21,7 +21,10 @@ runtime one also still reads the older `{"replacements": {"word": "reading"}}`
 file, whose words are priority-5 entries under the same rules. For an
 OpenJTalk (Japanese-only) model, the Python runtime applies
 `data/dictionaries/user_custom_dict.json` when it finds that file above the
-package (a repository checkout; wheels do not ship it). The npm `@piper-plus/g2p`
+package (a repository checkout; wheels do not ship it). The Python runtime CLI
+(`python -m piper_plus --custom-dict FILE`, repeatable) uses the
+`piper-plus-g2p` package's `CustomDictionary`, so that package must be
+installed (`pip install piper-plus-g2p`). The npm `@piper-plus/g2p`
 `CustomDictionary` is a different dictionary: it maps words to phoneme tokens
 and is not covered here.
 
