@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797854684484,
+  "lastUpdate": 1797864778889,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -3990,6 +3990,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 218.2,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "d8dcb5f0c454918a33fde152be3db0bf13739a75",
+          "message": "refactor(python-run): load --custom-dict with the runtime dictionary (#1376)\n\n* refactor(python-run): load --custom-dict with the runtime CustomDictionary\n\nThe runtime dictionary now reads v1/v2 with the shared rules (#1362), so the CLI no longer needs the piper-plus-g2p package and a missing or broken file is still an error.\n\n* docs(cli-help): drop the piper-plus-g2p note from the Python --custom-dict help\n\nThe help snapshot still had the old text, so the CLI help drift check failed.",
+          "timestamp": "2026-12-21T09:35:46-05:00",
+          "tree_id": "168e15e6456e492e3e627a9ca3ebd27ce23e0a2b",
+          "url": "https://github.com/ayutaz/piper-plus/commit/d8dcb5f0c454918a33fde152be3db0bf13739a75"
+        },
+        "date": 1797864777256,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0657,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 14.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 30.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 534,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 218.5,
             "unit": "MB"
           },
           {
