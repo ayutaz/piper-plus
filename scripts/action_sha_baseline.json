@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-18T00:00:00Z",
+  "generated_at": "2026-12-19T00:00:00Z",
   "_note": "expected_total_pins counts pin USE-SITES across .github/workflows and .github/actions (matches len(collect_sha_pins(...))); fewer than half of it fails the gate. allowlist contains UNIQUE (action, sha) tuples; offline lookup is by tuple, so duplicate use-sites map to one row. dawidd6/action-download-artifact (2 use-sites) left the tree before #1057, which is why the count dropped from 3 to 1.",
-  "expected_total_pins": 1,
+  "expected_total_pins": 2,
   "allowlist": [
     {
       "action": "emscripten-core/setup-emsdk",
@@ -10,6 +10,13 @@
       "resolved_tag": "v16",
       "verified_at": "2026-12-07T00:00:00Z",
       "note": "Node.js 24 migration (#991); same Emscripten SDK version; upstream repository moved to emscripten-core. SHA-pinned v16 action manifest verified."
+    },
+    {
+      "action": "reactivecircus/android-emulator-runner",
+      "sha": "a421e43855164a8197daf9d8d40fe71c6996bb0d",
+      "resolved_tag": "v2.38.0",
+      "verified_at": "2026-12-19T00:00:00Z",
+      "note": "Android L3 on minSdk 24 (#1107): Gradle Managed Devices refuse API 26 and lower, so kotlin-g2p-ci.yml runs connectedDebugAndroidTest on this emulator action. v2.38.0 tag object c9c93e6b resolves to this commit; action.yml runs on node24."
     }
   ],
   "ignore_actions": []
