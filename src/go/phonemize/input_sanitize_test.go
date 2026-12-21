@@ -218,8 +218,9 @@ func TestInputSanitize_Japanese(t *testing.T) {
 }
 
 // Every PhonemizeWithProsody / PhonemizeWithLanguage method in the package,
-// and ChinesePhonemizer.PhonemizeEmbeddedEnglish (MultilingualPhonemizer
-// calls it for the English run between Chinese text), calls
+// and ChinesePhonemizer.PhonemizeEmbeddedEnglish /
+// PhonemizeEmbeddedEnglishWithProsody (MultilingualPhonemizer calls the
+// latter for the English run between Chinese text), calls
 // StripControlChars, so a new language that forgets it fails here.
 // This reads the source instead of a registry: the package has none, and
 // piperplus builds its own list.
@@ -248,7 +249,8 @@ func TestInputSanitize_EveryPhonemizerMethodStrips(t *testing.T) {
 				continue
 			}
 			switch fn.Name.Name {
-			case "PhonemizeWithProsody", "PhonemizeWithLanguage", "PhonemizeEmbeddedEnglish":
+			case "PhonemizeWithProsody", "PhonemizeWithLanguage", "PhonemizeEmbeddedEnglish",
+				"PhonemizeEmbeddedEnglishWithProsody":
 			default:
 				continue
 			}

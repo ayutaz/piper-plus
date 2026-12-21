@@ -72,8 +72,8 @@ options:
   --custom-dict FILE    Custom dictionary (JSON v1.0 / v2.0) that rewrites
                         words in the input text before G2P; repeatable. Same
                         formats and matching rules as the other runtimes
-                        (docs/features/custom-dictionary.md). Needs the piper-
-                        plus-g2p package. Not applied to --json-input
+                        (docs/features/custom-dictionary.md). Not applied to
+                        --json-input
   --output-timing FILE  Write phoneme timing to FILE ('-' for stdout); needs a
                         model with a durations output. With --output-dir each
                         input line gets FILE_001, FILE_002, ... (the suffix

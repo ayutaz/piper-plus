@@ -79,9 +79,15 @@ std::shared_ptr<const LoanwordData> loadLoanwordDataFromPath(const std::string& 
 /// design §8.5 for the cross-runtime `Vec<String>` / `[]string` / flat list
 /// equivalence). The `piper.cpp` dispatch wraps this in
 /// `vector<vector<Phoneme>>` for the existing audio pipeline ABI.
-void phonemizeEmbeddedEnglish(const std::string& text,
-                              std::vector<Phoneme>& out,
-                              const LoanwordData& data);
+///
+/// The pinyin is spoken as written, without tone sandhi (Python
+/// `phonemize_from_pinyin_syllables`). `prosody` (optional) receives one
+/// A1/A2/A3 row per phoneme appended to `out`: [tone, 1, 1] for every
+/// phoneme of a syllable (Python `phonemize_embedded_english`, which has no
+/// Chinese context for word positions).
+void phonemizeEmbeddedEnglish(const std::string& text, std::vector<Phoneme>& out,
+                              const LoanwordData& data,
+                              std::vector<ProsodyFeature>* prosody = nullptr);
 
 }  // namespace piper
 

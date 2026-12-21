@@ -377,9 +377,12 @@ static void processHangulRun(const std::vector<char32_t> &cps,
 // Public API
 // ---------------------------------------------------------------------------
 
-void phonemize_korean(const std::string &text,
-                      std::vector<std::vector<Phoneme>> &phonemes) {
+void phonemize_korean(const std::string& text, std::vector<std::vector<Phoneme>>& phonemes,
+                      std::vector<std::vector<ProsodyFeature>>* prosody) {
     phonemes.clear();
+    if (prosody) {
+        prosody->clear();
+    }
 
     if (!utf8::is_valid(text.begin(), text.end())) {
         return;
@@ -392,10 +395,34 @@ void phonemize_korean(const std::string &text,
     composeHangulJamo(cps);
 
     std::vector<Phoneme> sentence;
+    std::vector<ProsodyFeature> sentenceProsody;
     bool needSpace = false;
 
     size_t n = cps.size();
     size_t i = 0;
+
+    // A3 of each character: the Hangul syllables of its whitespace-delimited
+    // word, at least 1 (korean.py phonemize_korean_with_prosody).
+    auto isSpace = [](char32_t c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
+    std::vector<int> wordSyllables(n, 1);
+    for (size_t start = 0; start < n;) {
+        if (isSpace(cps[start])) {
+            ++start;
+            continue;
+        }
+        size_t end = start;
+        int count = 0;
+        while (end < n && !isSpace(cps[end])) {
+            if (isHangulSyllable(cps[end])) ++count;
+            ++end;
+        }
+        for (size_t k = start; k < end; ++k) wordSyllables[k] = count > 0 ? count : 1;
+        start = end;
+    }
+    // `row` for every phoneme pushed since the last row.
+    auto fillProsody = [&](ProsodyFeature row) {
+        while (sentenceProsody.size() < sentence.size()) sentenceProsody.push_back(row);
+    };
 
     while (i < n) {
         char32_t ch = cps[i];
@@ -410,6 +437,7 @@ void phonemize_korean(const std::string &text,
         // Punctuation -> emit directly
         if (isPunctuation(ch)) {
             sentence.push_back(ch);
+            sentenceProsody.push_back({0, 0, 0});
             needSpace = false;
             ++i;
             continue;
@@ -419,6 +447,7 @@ void phonemize_korean(const std::string &text,
         if (isHangulSyllable(ch)) {
             if (needSpace && !sentence.empty()) {
                 sentence.push_back(static_cast<Phoneme>(' '));
+                sentenceProsody.push_back({0, 0, 0});
             }
 
             // Find the extent of the Hangul run
@@ -427,6 +456,7 @@ void phonemize_korean(const std::string &text,
                 ++i;
             }
             processHangulRun(cps, runStart, i, sentence);
+            fillProsody({0, 0, wordSyllables[runStart]});
             needSpace = true;
             continue;
         }
@@ -435,10 +465,12 @@ void phonemize_korean(const std::string &text,
         if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
             if (needSpace && !sentence.empty()) {
                 sentence.push_back(static_cast<Phoneme>(' '));
+                sentenceProsody.push_back({0, 0, 0});
             }
             // Lowercase
             Phoneme lower = (ch >= 'A' && ch <= 'Z') ? ch + 32 : ch;
             sentence.push_back(lower);
+            sentenceProsody.push_back({0, 0, wordSyllables[i]});
             needSpace = true;
             ++i;
             continue;
@@ -450,6 +482,9 @@ void phonemize_korean(const std::string &text,
 
     if (!sentence.empty()) {
         phonemes.push_back(std::move(sentence));
+        if (prosody) {
+            prosody->push_back(std::move(sentenceProsody));
+        }
     }
 }
 

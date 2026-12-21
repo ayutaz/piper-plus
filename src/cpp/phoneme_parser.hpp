@@ -32,6 +32,17 @@ typedef int64_t PhonemeId;
 // take one.
 typedef std::map<Phoneme, std::vector<PhonemeId>> PhonemeIdMap;
 
+// A1/A2/A3 of one phoneme, the prosody_features row of the model. Japanese
+// (OpenJTalk): accent-relative position, position in the accent phrase and
+// its morae. Other languages: the values of the training side's
+// phonemize_with_prosody (piper_plus_g2p). Defined here, not in piper.hpp, so
+// the per-language phonemizers can write it: piper.hpp includes this header.
+struct ProsodyFeature {
+    int a1;
+    int a2;
+    int a3;
+};
+
 // Structure to hold either text or phonemes
 struct TextOrPhonemes {
     bool isPhonemes;

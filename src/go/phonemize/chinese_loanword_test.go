@@ -5,6 +5,7 @@ package phonemize
 import (
 	"encoding/json"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -540,10 +541,46 @@ func TestPhonemizeFromPinyinSyllables_NoToneSandhi(t *testing.T) {
 		{[]string{"bu4", "bu4"}, []string{"p", "u", "tone4", "p", "u", "tone4"}},
 	}
 	for _, c := range cases {
-		got := phonemizeFromPinyinSyllables(c.syllables)
+		got, prosody := phonemizeFromPinyinSyllables(c.syllables)
 		want := MapSequence(c.want)
 		if strings.Join(got, " ") != strings.Join(want, " ") {
 			t.Errorf("%v: got %q, want %q", c.syllables, got, want)
+		}
+		if len(prosody) != len(got) {
+			t.Errorf("%v: %d prosody entries for %d tokens", c.syllables, len(prosody), len(got))
+		}
+	}
+}
+
+// The prosody of embedded English is the one Python's
+// phonemize_embedded_english returns (the training side of ZH-EN
+// code-switching): every token of a pinyin syllable gets A1 = tone, A2 = 1,
+// A3 = 1. "GPS" is ji4 pi4 ai1 si4.
+func TestPhonemizeEmbeddedEnglishWithProsody_TonePerSyllable(t *testing.T) {
+	data, err := LoadLoanwordData()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := NewChinesePhonemizer(nil, nil)
+	tokens, prosody := cp.PhonemizeEmbeddedEnglishWithProsody("GPS", data)
+	if !reflect.DeepEqual(tokens, cp.PhonemizeEmbeddedEnglish("GPS", data)) {
+		t.Fatalf("tokens %q differ from PhonemizeEmbeddedEnglish", tokens)
+	}
+	var want []ProsodyInfo
+	for _, syl := range []struct {
+		pinyin string
+		tone   int
+	}{{"ji", 4}, {"pi", 4}, {"ai", 1}, {"si", 4}} {
+		for range zhPinyinToIPA(syl.pinyin, syl.tone) {
+			want = append(want, ProsodyInfo{A1: syl.tone, A2: 1, A3: 1})
+		}
+	}
+	if len(tokens) != len(want) || len(prosody) != len(want) {
+		t.Fatalf("%d tokens and %d prosody entries, want %d", len(tokens), len(prosody), len(want))
+	}
+	for i, p := range prosody {
+		if p == nil || *p != want[i] {
+			t.Errorf("token %d %q: prosody %v, want %v", i, tokens[i], p, want[i])
 		}
 	}
 }

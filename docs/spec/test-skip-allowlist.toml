@@ -274,6 +274,14 @@ reason = "Korean (g2pk2); runs on ubuntu with Python 3.11 / 3.12 only, see test_
 
 [[entry]]
 runtime = "python"
+# `[[]` is a literal `[`: the Korean cases of the shared text prosody fixture.
+test = "src/python_run/tests/test_text_prosody.py::test_text_prosody_fixture[[]*-ko-*"
+reason_pattern = "^PiperVoice does not phonemize Korean$"
+kind = "harmless"
+reason = "The shared text prosody fixture also holds the Korean cases that the Rust / Go / C++ runtimes read; PiperVoice has no Korean phonemizer, so the Python runtime skips them on every platform."
+
+[[entry]]
+runtime = "python"
 test = "src/python/tests/test_compat.py::test_posixpath_routed_to_windowspath_on_windows"
 kind = "harmless"
 platforms = ["linux", "macos"]
