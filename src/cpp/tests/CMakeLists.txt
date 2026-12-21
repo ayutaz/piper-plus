@@ -1242,6 +1242,7 @@ add_executable(test_c_api
     test_cjk_punctuation_contract.cpp
     test_input_sanitize_contract.cpp
     test_c_api_scale_range.cpp
+    test_pt_dialect_parity.cpp
     ../piper_plus_c_api.cpp
 )
 
@@ -1257,7 +1258,7 @@ target_compile_definitions(test_c_api PRIVATE
     # test_c_api_g2p_golden.cpp reads the shared golden fixture, the PUA
     # table and the CMU / pinyin dictionaries from the source tree;
     # test_cjk_punctuation_contract.cpp reads the CJK punctuation fixture
-    # (Issue #823).
+    # (Issue #823); test_pt_dialect_parity.cpp the Portuguese BR / EU fixture.
     PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )
 

@@ -702,7 +702,10 @@ _PUA_TCH = ""  # tʃ (BR palatalised t before i)
 _PUA_DZH = ""  # dʒ (BR palatalised d before i)
 
 _EU_VOWEL_CHARS = set("aeiouɛɔãẽĩõũɨ")
-_EU_CONSONANT_CHARS = set("bdfklmnprstvwzɡɲɾʁʃʎʒʔhɫ")
+# The PUA affricates are consonants too: without them a coda s / w before a
+# non-final tʃ / dʒ (estilo, altitude) missed the s → ʃ and w → ɫ rules that
+# the canonical G2P applies to the unmapped "tʃ" / "dʒ".
+_EU_CONSONANT_CHARS = set("bdfklmnprstvwzɡɲɾʁʃʎʒʔhɫ") | {_PUA_TCH, _PUA_DZH}
 
 
 def _eu_token_starts_with_consonant(tok: str) -> bool:

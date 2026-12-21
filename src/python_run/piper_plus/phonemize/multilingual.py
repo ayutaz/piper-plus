@@ -93,6 +93,18 @@ _SV_FUNCTION_WORDS, _SV_STRONG_CHARS = _load_sv_function_words()
 # Issue #823): these characters belong to no language, and a Latin-script
 # segment gets them as ASCII, since the Latin G2P deletes what it does not know.
 _LATIN_SEGMENT_LANGUAGES = frozenset({"en", "es", "fr", "pt", "pt-PT", "sv"})
+
+# Portuguese dialect codes of docs/spec/pt-dialect-contract.toml
+# ([language_codes]), as the training-side registry reads them: `pt-BR` /
+# `pt-br` are the BR rules (`pt`), `pt-pt` the EU rules (`pt-PT`).
+_LANGUAGE_ALIASES = {"pt-BR": "pt", "pt-br": "pt", "pt-pt": "pt-PT"}
+
+
+def canonical_language(lang: str) -> str:
+    """The code this module phonemizes ``lang`` with (``pt-br`` -> ``pt``)."""
+    return _LANGUAGE_ALIASES.get(lang, lang)
+
+
 _CJK_PUNCT_LATIN = {0x3001: ",", 0x3002: ".", 0xFF61: ".", 0xFF64: ","}
 
 
@@ -375,6 +387,7 @@ _PHONEMIZE_FUNCS: dict[str, object] = {}
 
 def _get_phonemize_func(lang: str):
     """Lazy-import and cache the per-language phonemize function."""
+    lang = canonical_language(lang)
     if lang in _PHONEMIZE_FUNCS:
         return _PHONEMIZE_FUNCS[lang]
 
@@ -435,6 +448,7 @@ _PROSODY_FUNCS: dict[str, tuple[str, str]] = {
 @functools.cache
 def _get_phonemize_with_prosody_func(lang: str):
     """Lazy-import the ``(tokens, rows)`` G2P of ``lang`` (see above)."""
+    lang = canonical_language(lang)
     if lang not in _PROSODY_FUNCS:
         raise ValueError(f"Unsupported language: {lang}")
     module_name, func_name = _PROSODY_FUNCS[lang]
@@ -519,6 +533,10 @@ class MultilingualPhonemizer:
         *,
         with_prosody: bool = False,
     ):
+        # Dialect aliases (pt-BR / pt-br / pt-pt) become the codes the
+        # segmenter and the per-language G2P know.
+        languages = [canonical_language(lang) for lang in languages]
+        default_latin_language = canonical_language(default_latin_language)
         self._languages = languages
         # Also return the A1/A2/A3 rows of the phonemes (SentencePhonemes
         # .prosody), for a model with a prosody_features input.

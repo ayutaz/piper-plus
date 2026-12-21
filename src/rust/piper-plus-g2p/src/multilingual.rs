@@ -561,7 +561,7 @@ impl MultilingualPhonemizer {
         let detector = UnicodeLanguageDetector::new(&languages, &default_latin_language);
         let latin_detectors = languages
             .iter()
-            .filter(|l| matches!(l.as_str(), "en" | "es" | "fr" | "pt" | "sv"))
+            .filter(|l| LATIN_SEGMENT_LANGUAGES.contains(&l.as_str()))
             .map(|l| (l.clone(), UnicodeLanguageDetector::new(&languages, l)))
             .collect();
 
