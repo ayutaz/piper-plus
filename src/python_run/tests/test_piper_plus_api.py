@@ -699,8 +699,15 @@ class TestPiperPlusIdsMatchPiperVoice:
     @pytest.mark.parametrize(
         "case", _openjtalk_single_sentence_cases(), ids=lambda c: c["text"]
     )
-    def test_openjtalk_model_gets_the_runtime_fixture_ids(self, tmp_path, case):
+    def test_openjtalk_model_gets_the_runtime_fixture_ids(
+        self, tmp_path, monkeypatch, case
+    ):
         pytest.importorskip("pyopenjtalk", reason="pyopenjtalk-plus is required")
+        from piper_plus.phonemize import japanese
+
+        # The fixture pins the G2P without a custom dictionary
+        # (scripts/regenerate_ja_openjtalk_runtime_ids.py).
+        monkeypatch.setattr(japanese, "get_default_dictionary", lambda: None)
         config = _openjtalk_config()
         tts = _build_tts(tmp_path, config=config, session=_model_session(config))
 
