@@ -32,6 +32,14 @@ forward_compat_policy = "strict"
 # CI gate: scripts/check_pua_consistency.py validates all 8 tables, including
 # the C++ phoneme_parser table (kPuaTokenTable, all languages; Issue #1011), on
 # every push (docs/reference/pua-test-matrix.md L1.9).
+#
+# The same gate also reads the secondary copies (Issue #1084): the C++ timing
+# name table (src/cpp/timing_helpers.hpp puaToPhonemeMap) must list every
+# entry, and the Japanese-only tables (src/cpp/openjtalk_phonemize_utils.cpp
+# phonemeToPua, src/python/jp_phoneme_map.py PHONEME_TO_PUA) may omit tokens
+# but must not disagree. The WASM Japanese extractor
+# (src/wasm/g2p/src/ja/phoneme-extract.js) imports pua-map.js instead of
+# keeping its own copy.
 
 [invariants.canonical_source]
 file = "src/python/g2p/piper_plus_g2p/data/pua.json"

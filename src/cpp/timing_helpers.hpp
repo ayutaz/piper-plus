@@ -67,22 +67,127 @@ inline const std::string kUnknownPhoneme = "?";
 // Fraction of a geminate's own span that bleeds into the preceding phoneme.
 inline constexpr double kJapaneseClOverlapRatio = 0.3;
 
-// PUA to multi-char phoneme mapping for display.
+// PUA codepoint -> display name. The name is the pua.json token, the same
+// table Python, Rust and Go resolve timing names from, in pua.json's order.
+// Every entry of src/python/g2p/piper_plus_g2p/data/pua.json is here: the
+// table used to stop at the 31 Japanese and shared entries, so Chinese,
+// Korean, French, Swedish and the v2 tokens came out as "U+E047" and the like
+// (issue #1084). scripts/check_pua_consistency.py compares this table with
+// pua.json, and test_timing_helpers reads pua.json, so edit pua.json first
+// (docs/spec/pua-contract.toml).
 inline const std::unordered_map<char32_t, std::string> &puaToPhonemeMap() {
-  static const std::unordered_map<char32_t, std::string> kMap = {
-      {0xE000, "a:"},  {0xE001, "i:"},  {0xE002, "u:"},  {0xE003, "e:"},
-      {0xE004, "o:"},  {0xE005, "cl"},  {0xE006, "ky"},  {0xE007, "kw"},
-      {0xE008, "gy"},  {0xE009, "gw"},  {0xE00A, "ty"},  {0xE00B, "dy"},
-      {0xE00C, "py"},  {0xE00D, "by"},  {0xE00E, "ch"},  {0xE00F, "ts"},
-      {0xE010, "sh"},  {0xE011, "zy"},  {0xE012, "hy"},  {0xE013, "ny"},
-      {0xE014, "my"},  {0xE015, "ry"},
-      // Question type markers (Issue #204)
-      {0xE016, "?!"},  {0xE017, "?."},  {0xE018, "?~"},
-      // N phoneme variants (Issue #207)
-      {0xE019, "N_m"}, {0xE01A, "N_n"}, {0xE01B, "N_ng"}, {0xE01C, "N_uvular"},
-      // Multilingual phoneme tokens
-      {0xE01D, "rr"},  {0xE01E, "y_vowel"}};
-  return kMap;
+    static const std::unordered_map<char32_t, std::string> kMap = {
+        // ja
+        {0xE000, "a:"},
+        {0xE001, "i:"},
+        {0xE002, "u:"},
+        {0xE003, "e:"},
+        {0xE004, "o:"},
+        {0xE005, "cl"},
+        {0xE006, "ky"},
+        {0xE007, "kw"},
+        {0xE008, "gy"},
+        {0xE009, "gw"},
+        {0xE00A, "ty"},
+        {0xE00B, "dy"},
+        {0xE00C, "py"},
+        {0xE00D, "by"},
+        {0xE00E, "ch"},
+        {0xE00F, "ts"},
+        {0xE010, "sh"},
+        {0xE011, "zy"},
+        {0xE012, "hy"},
+        {0xE013, "ny"},
+        {0xE014, "my"},
+        {0xE015, "ry"},
+        {0xE016, "?!"},
+        {0xE017, "?."},
+        {0xE018, "?~"},
+        {0xE019, "N_m"},
+        {0xE01A, "N_n"},
+        {0xE01B, "N_ng"},
+        {0xE01C, "N_uvular"},
+        // shared
+        {0xE01D, "rr"},
+        {0xE01E, "y_vowel"},
+        // zh
+        {0xE020, "p\u02B0"},        // pʰ
+        {0xE021, "t\u02B0"},        // tʰ
+        {0xE022, "k\u02B0"},        // kʰ
+        {0xE023, "t\u0255"},        // tɕ
+        {0xE024, "t\u0255\u02B0"},  // tɕʰ
+        {0xE025, "t\u0282"},        // tʂ
+        {0xE026, "t\u0282\u02B0"},  // tʂʰ
+        {0xE027, "ts\u02B0"},       // tsʰ
+        {0xE028, "a\u026A"},        // aɪ
+        {0xE029, "e\u026A"},        // eɪ
+        {0xE02A, "a\u028A"},        // aʊ
+        {0xE02B, "o\u028A"},        // oʊ
+        {0xE02C, "an"},
+        {0xE02D, "\u0259n"},       // ən
+        {0xE02E, "a\u014B"},       // aŋ
+        {0xE02F, "\u0259\u014B"},  // əŋ
+        {0xE030, "u\u014B"},       // uŋ
+        {0xE031, "ia"},
+        {0xE032, "i\u025B"},  // iɛ
+        {0xE033, "iou"},
+        {0xE034, "ia\u028A"},  // iaʊ
+        {0xE035, "i\u025Bn"},  // iɛn
+        {0xE036, "in"},
+        {0xE037, "ia\u014B"},  // iaŋ
+        {0xE038, "i\u014B"},   // iŋ
+        {0xE039, "iu\u014B"},  // iuŋ
+        {0xE03A, "ua"},
+        {0xE03B, "uo"},
+        {0xE03C, "ua\u026A"},  // uaɪ
+        {0xE03D, "ue\u026A"},  // ueɪ
+        {0xE03E, "uan"},
+        {0xE03F, "u\u0259n"},       // uən
+        {0xE040, "ua\u014B"},       // uaŋ
+        {0xE041, "u\u0259\u014B"},  // uəŋ
+        {0xE042, "y\u025B"},        // yɛ
+        {0xE043, "y\u025Bn"},       // yɛn
+        {0xE044, "yn"},
+        {0xE045, "\u027B\u0329"},  // ɻ̩
+        {0xE046, "tone1"},
+        {0xE047, "tone2"},
+        {0xE048, "tone3"},
+        {0xE049, "tone4"},
+        {0xE04A, "tone5"},
+        // ko
+        {0xE04B, "p\u0348"},        // p͈
+        {0xE04C, "t\u0348"},        // t͈
+        {0xE04D, "k\u0348"},        // k͈
+        {0xE04E, "s\u0348"},        // s͈
+        {0xE04F, "t\u0348\u0255"},  // t͈ɕ
+        {0xE050, "k\u031A"},        // k̚
+        {0xE051, "t\u031A"},        // t̚
+        {0xE052, "p\u031A"},        // p̚
+        // es
+        {0xE054, "t\u0283"},  // tʃ
+        {0xE055, "d\u0292"},  // dʒ
+        // fr
+        {0xE056, "\u025B\u0303"},  // ɛ̃
+        {0xE057, "\u0251\u0303"},  // ɑ̃
+        {0xE058, "\u0254\u0303"},  // ɔ̃
+        // sv
+        {0xE059, "i\u02D0"},       // iː
+        {0xE05A, "y\u02D0"},       // yː
+        {0xE05B, "e\u02D0"},       // eː
+        {0xE05C, "\u025B\u02D0"},  // ɛː
+        {0xE05D, "\u00F8\u02D0"},  // øː
+        {0xE05E, "\u0251\u02D0"},  // ɑː
+        {0xE05F, "o\u02D0"},       // oː
+        {0xE060, "u\u02D0"},       // uː
+        {0xE061, "\u0289\u02D0"},  // ʉː
+        // en
+        {0xE062, "\u0254\u026A"},  // ɔɪ
+        // fr
+        {0xE063, "\u0153\u0303"},  // œ̃
+        // pt
+        {0xE064, "\u0250\u0303"},  // ɐ̃
+    };
+    return kMap;
 }
 
 // True if the string is a single UTF-8 codepoint.

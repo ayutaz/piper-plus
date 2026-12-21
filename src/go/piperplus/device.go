@@ -75,7 +75,9 @@ func ParseDevice(device string) (DeviceType, error) {
 }
 
 // configureSessionOptions creates ONNX Runtime SessionOptions configured for the
-// specified device. On EP configuration failure the function logs a warning and
+// specified device, with the threads, graph optimization, execution mode and
+// memory settings of docs/spec/ort-session-contract.toml (see
+// applySessionContract). On EP configuration failure the function logs a warning and
 // falls back to CPU. The caller must call sessOpts.Destroy() when done.
 func configureSessionOptions(device string, logger *slog.Logger) (*ort.SessionOptions, error) {
 	if logger == nil {
@@ -90,6 +92,10 @@ func configureSessionOptions(device string, logger *slog.Logger) (*ort.SessionOp
 	sessOpts, err := ort.NewSessionOptions()
 	if err != nil {
 		return nil, fmt.Errorf("piperplus: failed to create session options: %w", err)
+	}
+	if err := applySessionContract(sessOpts, logger); err != nil {
+		_ = sessOpts.Destroy()
+		return nil, err
 	}
 
 	selected := configureEP(sessOpts, dev, logger)

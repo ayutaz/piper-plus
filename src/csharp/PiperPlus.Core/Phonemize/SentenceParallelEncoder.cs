@@ -49,33 +49,32 @@ public static class SentenceParallelEncoder
     /// <remarks>
     /// Resolution order:
     /// <list type="bullet">
-    ///   <item><c>PIPER_PLUS_G2P_PARALLELISM=1</c>: force serial.</item>
+    ///   <item><c>PIPER_PLUS_G2P_PARALLELISM=N</c> (N &lt;= 1, including 0 and negatives): force serial.</item>
     ///   <item><c>PIPER_PLUS_G2P_PARALLELISM=N</c> (N &gt;= 2): force N workers
     ///     (capped at <paramref name="sentenceCount"/>).</item>
     ///   <item>Otherwise (auto): <c>min(sentenceCount, max(2, cores/2),
     ///     <see cref="AutoParallelismCap"/>)</c>. Falls back to 1 when
     ///     <paramref name="sentenceCount"/> &lt;= 1.</item>
     /// </list>
-    /// Invalid env values fall through to auto.
+    /// A value that is not an integer falls through to auto (issue #1081,
+    /// <c>[env_vars.parsing]</c> of docs/spec/ort-session-contract.toml).
     /// </remarks>
     public static int ResolveParallelism(int sentenceCount)
     {
-        string? raw = Environment.GetEnvironmentVariable(ParallelismEnvVar)?.Trim();
-        if (!string.IsNullOrEmpty(raw))
+        // Integer rule shared with every runtime (issue #1081): trimmed,
+        // base-10, optional sign, 64-bit, so "99999999999" is an integer.
+        if (EnvFlags.TryParseInteger(
+            Environment.GetEnvironmentVariable(ParallelismEnvVar), out long n))
         {
-            if (int.TryParse(raw, out int n))
+            if (n <= 1)
             {
-                if (n <= 1)
-                {
-                    return 1;
-                }
-
-                return Math.Max(1, Math.Min(n, sentenceCount));
+                return 1;
             }
 
-            // Invalid: fall through to auto.
+            return (int)Math.Max(1, Math.Min(n, sentenceCount));
         }
 
+        // Not an integer, or unset: fall through to auto.
         if (sentenceCount <= 1)
         {
             return 1;

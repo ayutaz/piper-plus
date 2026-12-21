@@ -10,6 +10,27 @@
 
 namespace piper {
 
+namespace {
+
+// The model's hop size, read the way piper.cpp's resolveHopSize does:
+// audio.hop_size in the voice config, else 256. The SSML loop used the
+// constant 256, so a model with another hop got segment frame offsets that
+// disagreed with the frames inside each segment (issue #1084).
+int ssmlHopSize(const Voice& voice) {
+    constexpr int kDefaultHopSize = 256;
+    const auto& root = voice.configRoot;
+    if (root.contains("audio") && root["audio"].contains("hop_size") &&
+        root["audio"]["hop_size"].is_number_integer()) {
+        const int hop = root["audio"]["hop_size"].get<int>();
+        if (hop > 0) {
+            return hop;
+        }
+    }
+    return kDefaultHopSize;
+}
+
+}  // namespace
+
 void synthesizeSsmlToBuffer(const std::string &ssmlText, PiperConfig &config,
                             Voice &voice, SynthesisResult &result,
                             std::vector<int16_t> &audioBuffer) {
@@ -18,6 +39,7 @@ void synthesizeSsmlToBuffer(const std::string &ssmlText, PiperConfig &config,
 
   const float originalLengthScale = voice.synthesisConfig.lengthScale;
   const int sampleRate = voice.synthesisConfig.sampleRate;
+  const int hopSize = ssmlHopSize(voice);
 
   for (std::size_t segIdx = 0; segIdx < segments.size(); ++segIdx) {
     const auto &seg = segments[segIdx];
@@ -56,7 +78,7 @@ void synthesizeSsmlToBuffer(const std::string &ssmlText, PiperConfig &config,
         cursor.samples = audioBuffer.size();
         cursor.sampleRate = sampleRate;
         cursor.channels = std::max(1, voice.synthesisConfig.channels);
-        cursor.hopSize = 256;
+        cursor.hopSize = hopSize;
         piper_plus::timing::appendUnitTimings(result, segResult, cursor);
       }
 

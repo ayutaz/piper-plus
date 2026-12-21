@@ -22,7 +22,10 @@ piper._session = await ort.InferenceSession.create(
 const results = [];
 try {
   for (const entry of cases) {
-    const { audio } = await piper._infer(entry.phoneme_ids, entry.prosody_features, {
+    // _synthesizeIds is PiperVoice.synthesize_ids_to_raw: Strategy A / B and
+    // the Issue #499 EOS-region trim. _infer alone left that region in, so the
+    // WASM WAVs were 512-5632 frames longer than the native ones.
+    const { audio } = await piper._synthesizeIds(entry.phoneme_ids, entry.prosody_features, {
       language: entry.language,
       speakerEmbedding: Float32Array.from(entry.speaker_embedding),
       noiseScale: 0,

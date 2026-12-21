@@ -10,6 +10,14 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { join, dirname } from 'node:path';
+
+const PUA_JSON_PATH = join(
+    dirname(fileURLToPath(import.meta.url)),
+    '..', '..', '..', 'python', 'g2p', 'piper_plus_g2p', 'data', 'pua.json',
+);
 
 import {
     // Unified G2P class
@@ -215,6 +223,27 @@ describe('exports: JA utilities', () => {
         assert.notEqual(result[1], 'ch', 'ch should be PUA-mapped');
         assert.equal(result[1].length, 1, 'PUA char should be single codepoint');
         assert.equal(result[2], 'o');
+    });
+
+    // The Japanese label extractor kept its own PUA table, and 9 of its 25
+    // entries disagreed with pua.json: "sh" came out as U+E00A, which is "ty"
+    // in every model's phoneme_id_map, and "zy", "?!", "?." and "?~" were not
+    // mapped at all (issue #1084). Every token must map to pua.json's
+    // codepoint, as Python's token_mapper does.
+    it('mapToPUA maps every Japanese token to its pua.json codepoint', () => {
+        const puaJson = JSON.parse(readFileSync(PUA_JSON_PATH, 'utf-8'));
+        const japanese = puaJson.entries.filter((e) => e.language === 'ja');
+        assert.ok(japanese.length >= 29, 'pua.json lists the Japanese tokens');
+        const tokens = japanese.map((e) => e.token);
+        const mapped = mapToPUA(tokens);
+        japanese.forEach((entry, i) => {
+            assert.equal(
+                mapped[i].codePointAt(0),
+                parseInt(entry.codepoint, 16),
+                `token ${entry.token}`,
+            );
+            assert.equal([...mapped[i]].length, 1, `token ${entry.token}`);
+        });
     });
 });
 

@@ -4,7 +4,7 @@
 # codes and how Brazilian (pt-BR) vs European (pt-PT) phonology is
 # realised. Cross-referenced from
 # `src/python/g2p/piper_plus_g2p/registry.py`
-# (`_LANGUAGE_ALIASES` / `_LANGUAGE_TABLE`) and from
+# (`LANGUAGE_ALIASES` / `_LANGUAGE_TABLE`) and from
 # `src/python/g2p/piper_plus_g2p/portuguese.py` (header docstring +
 # `Dialect` enum).
 #

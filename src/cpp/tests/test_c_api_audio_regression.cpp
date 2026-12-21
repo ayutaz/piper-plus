@@ -16,12 +16,15 @@
  */
 
 #include <gtest/gtest.h>
-#include <filesystem>
+
+#include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <algorithm>
+#include <filesystem>
 #include <numeric>
+#include <utility>
 #include <vector>
+
 #include "piper_plus.h"
 
 namespace fs = std::filesystem;
@@ -354,6 +357,61 @@ TEST_F(AudioRegressionTest, CallbackStreaming_vs_OneShot) {
     EXPECT_LT(ratio, 1.20)
         << "Callback streaming produced significantly more samples: "
         << cbData.totalSamples << " vs " << oneShotCount;
+
+    piper_plus_free(engine);
+}
+
+// ===== Test 6: whitespace after the last sentence is not a sentence =====
+// docs/spec/text-splitter-contract.toml [whitespace]. The C++ splitter used
+// to return "   " as a sentence of its own. It synthesizes no samples, but the
+// callback path still flushed the crossfade tail held back from "Hello." as
+// one more call, and the iterator returned one more chunk.
+
+namespace {
+void countingCallback(const float*, int32_t num_samples, int32_t, void* user_data) {
+    auto* data = static_cast<std::pair<int, int32_t>*>(user_data);
+    data->first += 1;
+    data->second += num_samples;
+}
+}  // anonymous namespace
+
+TEST_F(AudioRegressionTest, TrailingWhitespaceAddsNoCallbackOrChunk) {
+    auto* engine = createEngine();
+    ASSERT_NE(engine, nullptr) << piper_plus_get_last_error();
+    auto opts = deterministicOptions(/*language_id=*/-1);
+
+    auto callbacks = [&](const char* text) {
+        std::pair<int, int32_t> data{0, 0};
+        EXPECT_EQ(piper_plus_synthesize_streaming(engine, text, &opts, countingCallback, &data),
+                  PIPER_PLUS_OK)
+            << piper_plus_get_last_error();
+        return data;
+    };
+    auto chunks = [&](const char* text) {
+        EXPECT_EQ(piper_plus_synth_start(engine, text, &opts), PIPER_PLUS_OK)
+            << piper_plus_get_last_error();
+        int count = 0;
+        for (;;) {
+            PiperPlusAudioChunk chunk{};
+            const PiperPlusStatus rc = piper_plus_synth_next(engine, &chunk);
+            if (rc != PIPER_PLUS_OK && rc != PIPER_PLUS_DONE) {
+                ADD_FAILURE() << "synth_next: " << piper_plus_get_last_error();
+                break;
+            }
+            ++count;
+            if (rc == PIPER_PLUS_DONE || chunk.is_last) {
+                break;
+            }
+        }
+        return count;
+    };
+
+    const auto plain = callbacks("Hello.");
+    const auto padded = callbacks("Hello.   ");
+    EXPECT_EQ(plain.first, 1);
+    EXPECT_EQ(padded.first, plain.first);
+    EXPECT_EQ(padded.second, plain.second);
+    EXPECT_EQ(chunks("Hello.   "), chunks("Hello."));
 
     piper_plus_free(engine);
 }

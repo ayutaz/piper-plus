@@ -18,11 +18,11 @@
 // OpenJTalk mode treats only 。！？ as terminators, so ASCII text is never
 // split there and the rule has nothing to act on.
 //
-// Whitespace: unlike Python/Rust/C#/Go, the C++ splitter does not trim, so
-// the space after a terminator stays at the start of the next chunk
-// (" World!", see test_split_sentences.cpp). That behaviour is outside
-// Issue #831, so the chunks are compared with surrounding ASCII whitespace
-// removed -- the same trim the other runtimes apply before returning.
+// Whitespace: the chunks are compared as returned. The splitter trims each
+// chunk and drops a chunk of only whitespace, as the other runtimes do
+// (the contract's [whitespace] section); until then this test trimmed them
+// itself, so "Hello.   " passed here while streaming spoke "   " as a second
+// sentence.
 //
 // Self-contained: only links gtest + json.hpp, no piper-library dependency.
 
@@ -81,25 +81,6 @@ json loadFixture() {
   std::stringstream buffer;
   buffer << stream.rdbuf();
   return json::parse(buffer.str());
-}
-
-std::string trimAsciiWhitespace(const std::string& s) {
-  const char* ws = " \t\n\r\f\v";
-  const std::size_t begin = s.find_first_not_of(ws);
-  if (begin == std::string::npos) {
-    return "";
-  }
-  const std::size_t end = s.find_last_not_of(ws);
-  return s.substr(begin, end - begin + 1);
-}
-
-std::vector<std::string> splitTrimmed(const std::string& text,
-                                      piper::SentenceSplitMode mode) {
-  std::vector<std::string> chunks;
-  for (const auto& chunk : piper::splitTextToSentencesIn(text, mode)) {
-    chunks.push_back(trimAsciiWhitespace(chunk));
-  }
-  return chunks;
 }
 
 // Every codepoint in the BMP for which `pred` holds, ascending.
@@ -161,7 +142,7 @@ TEST(TextSplitterContract, SplitCasesMatchFixture) {
     const auto input = tc["input"].get<std::string>();
     const auto expected = tc["expected"].get<std::vector<std::string>>();
     SCOPED_TRACE("split_cases input: " + input);
-    EXPECT_EQ(splitTrimmed(input, piper::SentenceSplitMode::Multilingual),
+    EXPECT_EQ(piper::splitTextToSentencesIn(input, piper::SentenceSplitMode::Multilingual),
               expected);
   }
 }
@@ -187,7 +168,7 @@ TEST(TextSplitterContract, SplitCasesAsciiOnlyInputsInAsciiMode) {
     ++checked;
     const auto expected = tc["expected"].get<std::vector<std::string>>();
     SCOPED_TRACE("split_cases input: " + input);
-    EXPECT_EQ(splitTrimmed(input, piper::SentenceSplitMode::Ascii), expected);
+    EXPECT_EQ(piper::splitTextToSentencesIn(input, piper::SentenceSplitMode::Ascii), expected);
   }
   EXPECT_GT(checked, 0u);
 }
