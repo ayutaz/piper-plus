@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 41
-unique_paths = 305
+unique_paths = 313
 
 # Forward index: spec → paths
 
@@ -30,6 +30,18 @@ paths = [
 paths = [
     ".github/workflows/runtime-parity-deep.yml",
     "scripts/audio_parity.py",
+    "src/cpp/piper.cpp",
+    "src/cpp/trim_helpers.hpp",
+    "src/csharp/PiperPlus.Core/Inference/PiperSession.cs",
+    "src/csharp/PiperPlus.Core/Inference/ShortTextProcessor.cs",
+    "src/go/piperplus/short_text.go",
+    "src/go/piperplus/wav.go",
+    "src/python_run/piper_plus/util.py",
+    "src/python_run/piper_plus/voice.py",
+    "src/rust/piper-core/src/audio.rs",
+    "src/rust/piper-core/src/engine.rs",
+    "src/wasm/openjtalk-web/src/audio-result.js",
+    "src/wasm/openjtalk-web/src/short-text.js",
 ]
 
 [spec."cargo-lock-duplicates-baseline.toml"]
@@ -763,6 +775,7 @@ specs = [
 [path."src/cpp/piper.cpp"]
 specs = [
     "audio-format-contract.toml",
+    "audio-parity-contract.toml",
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
     "ort-provider-contract.toml",
@@ -856,6 +869,11 @@ specs = [
     "phoneme-timing-contract.toml",
 ]
 
+[path."src/cpp/trim_helpers.hpp"]
+specs = [
+    "audio-parity-contract.toml",
+]
+
 [path."src/cpp/wavfile.hpp"]
 specs = [
     "audio-format-contract.toml",
@@ -945,6 +963,7 @@ specs = [
 [path."src/csharp/PiperPlus.Core/Inference/PiperSession.cs"]
 specs = [
     "audio-format-contract.toml",
+    "audio-parity-contract.toml",
     "cli-flag-contract.toml",
     "streaming-api-contract.toml",
 ]
@@ -957,6 +976,11 @@ specs = [
 [path."src/csharp/PiperPlus.Core/Inference/SessionFactory.cs"]
 specs = [
     "ort-provider-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core/Inference/ShortTextProcessor.cs"]
+specs = [
+    "audio-parity-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core/Inference/StreamingWriter.cs"]
@@ -1223,6 +1247,11 @@ specs = [
     "phoneme-timing-contract.toml",
 ]
 
+[path."src/go/piperplus/short_text.go"]
+specs = [
+    "audio-parity-contract.toml",
+]
+
 [path."src/go/piperplus/streaming.go"]
 specs = [
     "input-sanitize-contract.toml",
@@ -1253,6 +1282,11 @@ specs = [
 [path."src/go/piperplus/timing_test.go"]
 specs = [
     "phoneme-timing-contract.toml",
+]
+
+[path."src/go/piperplus/wav.go"]
+specs = [
+    "audio-parity-contract.toml",
 ]
 
 [path."src/python/g2p/piper_plus_g2p/base.py"]
@@ -1528,9 +1562,15 @@ specs = [
     "phoneme-timing-contract.toml",
 ]
 
+[path."src/python_run/piper_plus/util.py"]
+specs = [
+    "audio-parity-contract.toml",
+]
+
 [path."src/python_run/piper_plus/voice.py"]
 specs = [
     "audio-format-contract.toml",
+    "audio-parity-contract.toml",
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
     "ort-provider-contract.toml",
@@ -1644,6 +1684,11 @@ specs = [
     "loanword-mirrors.toml",
 ]
 
+[path."src/rust/piper-core/src/audio.rs"]
+specs = [
+    "audio-parity-contract.toml",
+]
+
 [path."src/rust/piper-core/src/config.rs"]
 specs = [
     "language-id-map-contract.toml",
@@ -1652,6 +1697,7 @@ specs = [
 [path."src/rust/piper-core/src/engine.rs"]
 specs = [
     "audio-format-contract.toml",
+    "audio-parity-contract.toml",
     "streaming-api-contract.toml",
 ]
 
@@ -2024,12 +2070,22 @@ specs = [
     "release-versions.toml",
 ]
 
+[path."src/wasm/openjtalk-web/src/audio-result.js"]
+specs = [
+    "audio-parity-contract.toml",
+]
+
 [path."src/wasm/openjtalk-web/src/index.js"]
 specs = [
     "audio-format-contract.toml",
     "input-sanitize-contract.toml",
     "ort-provider-contract.toml",
     "streaming-api-contract.toml",
+]
+
+[path."src/wasm/openjtalk-web/src/short-text.js"]
+specs = [
+    "audio-parity-contract.toml",
 ]
 
 [path."src/wasm/openjtalk-web/src/streaming-pipeline.js"]

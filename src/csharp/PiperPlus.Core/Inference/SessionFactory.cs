@@ -36,10 +36,11 @@ public static class SessionFactory
     private const string GpuDeviceIdEnvVar = "PIPER_PLUS_GPU_DEVICE_ID";
 
     /// <summary>
-    /// Environment variable to override the intra-op thread count. When set to a
-    /// valid positive integer, the value is clamped to <see cref="MaxIntraThreads"/>
-    /// and overrides the auto-detected default. Invalid values are ignored.
-    /// Mirrors the Python <c>PIPER_PLUS_INTRA_THREADS</c> behaviour (ort_utils.py).
+    /// Environment variable to override the intra-op thread count. When set to an
+    /// integer, the value is clamped to <c>[1, </c><see cref="MaxIntraThreads"/><c>]</c>
+    /// (0 and negative values become 1) and overrides the auto-detected default.
+    /// A value that is not an integer is ignored with a warning. Mirrors the Python
+    /// <c>PIPER_PLUS_INTRA_THREADS</c> behaviour (ort_utils.py, issue #1081).
     /// </summary>
     internal const string IntraThreadsEnvVar = "PIPER_PLUS_INTRA_THREADS";
 
@@ -99,7 +100,7 @@ public static class SessionFactory
     private const int WarmupPhonemeLength = 100;
 
     /// <summary>VITS 小モデルの intra-op スレッド上限。</summary>
-    private const int MaxIntraThreads = 4;
+    internal const int MaxIntraThreads = 4;
 
     /// <summary>
     /// Creates an ONNX <see cref="InferenceSession"/> for the given model,
@@ -160,7 +161,7 @@ public static class SessionFactory
         // uses the default value (0), mirroring the C++ parseArgs behaviour.
         int resolvedDeviceId = ResolveGpuDeviceId(gpuDeviceId, logger);
 
-        SessionOptions options = ConfigureSessionOptions();
+        SessionOptions options = ConfigureSessionOptions(logger);
 
         if (useCuda)
         {
@@ -541,7 +542,9 @@ public static class SessionFactory
     /// requiring a real ONNX model file on disk.
     /// </remarks>
     /// <returns>A configured <see cref="SessionOptions"/> instance.</returns>
-    internal static SessionOptions ConfigureSessionOptions()
+    /// <param name="logger">Optional logger; receives the warning for an
+    /// invalid <c>PIPER_PLUS_INTRA_THREADS</c> value.</param>
+    internal static SessionOptions ConfigureSessionOptions(ILogger? logger = null)
     {
         var options = new SessionOptions();
 
@@ -554,7 +557,7 @@ public static class SessionFactory
         // 物理コア数の半分（最大4）を intra-op スレッドに割り当て。
         int autoIntraThreads = Math.Max(
             Math.Min(Environment.ProcessorCount / 2, MaxIntraThreads), 1);
-        options.IntraOpNumThreads = ResolveIntraOpThreads(autoIntraThreads);
+        options.IntraOpNumThreads = ResolveIntraOpThreads(autoIntraThreads, logger);
         options.InterOpNumThreads = 1;
 
         // VITS は単一グラフで並列サブグラフがないため Sequential が最適。
@@ -580,26 +583,36 @@ public static class SessionFactory
         => EnvFlags.IsTruthyEnv(name);
 
     /// <summary>
-    /// Resolves the intra-op thread count. When <c>PIPER_PLUS_INTRA_THREADS</c> is set
-    /// to a valid positive integer, returns that value clamped to
-    /// <c>[1, MaxIntraThreads]</c>. Otherwise returns <paramref name="autoDetected"/>.
-    /// Mirrors Python <c>ort_utils.create_session_options</c>.
+    /// Resolves the intra-op thread count per <c>[env_vars.parsing]</c> of
+    /// docs/spec/ort-session-contract.toml (issue #1081). When
+    /// <c>PIPER_PLUS_INTRA_THREADS</c> is an integer (trimmed, base-10, optional
+    /// sign, 64-bit), returns it clamped to <c>[1, MaxIntraThreads]</c>, so 0 and
+    /// negative values become 1. A value that is not an integer is ignored with a
+    /// warning; an unset or blank variable is silent. Both return
+    /// <paramref name="autoDetected"/>. Mirrors Python
+    /// <c>ort_utils.create_session_options</c>.
     /// </summary>
-    /// <returns></returns>
-    internal static int ResolveIntraOpThreads(int autoDetected)
+    /// <param name="autoDetected">Thread count to use when the variable does not apply.</param>
+    /// <param name="logger">Optional logger for the invalid-value warning.</param>
+    /// <returns>The intra-op thread count.</returns>
+    internal static int ResolveIntraOpThreads(int autoDetected, ILogger? logger = null)
     {
         var envValue = Environment.GetEnvironmentVariable(IntraThreadsEnvVar);
-        if (string.IsNullOrEmpty(envValue))
+        if (string.IsNullOrWhiteSpace(envValue))
         {
             return autoDetected;
         }
 
-        if (int.TryParse(envValue.Trim(), out int parsed) && parsed >= 1)
+        if (EnvFlags.TryParseInteger(envValue, out long parsed))
         {
-            return Math.Min(parsed, MaxIntraThreads);
+            return (int)Math.Clamp(parsed, 1, MaxIntraThreads);
         }
 
-        // 無効値はサイレントに無視し、auto-detected を採用する (Python と同等)。
+        (logger ?? NullLogger.Instance).LogWarning(
+            "Ignoring invalid {EnvVar}={Value}; using auto-detected thread count {Threads}",
+            IntraThreadsEnvVar,
+            envValue,
+            autoDetected);
         return autoDetected;
     }
 

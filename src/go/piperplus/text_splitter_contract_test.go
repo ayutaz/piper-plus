@@ -162,6 +162,10 @@ func TestTextSplitterContract_GoSplitCases(t *testing.T) {
 	}
 	for _, tc := range c.SplitCases {
 		got := SplitSentences(tc.Input)
+		// "no sentence" is nil from SplitSentences and [] in the fixture.
+		if len(got) == 0 && len(tc.Expected) == 0 {
+			continue
+		}
 		if !reflect.DeepEqual(got, tc.Expected) {
 			t.Errorf("SplitSentences(%q) = %#v, want %#v (per fixture split_cases)", tc.Input, got, tc.Expected)
 		}

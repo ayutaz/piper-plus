@@ -30,4 +30,30 @@ internal static class EnvFlags
     /// </summary>
     internal static bool IsTruthyEnv(string name)
         => IsTruthy(Environment.GetEnvironmentVariable(name));
+
+    /// <summary>
+    /// Parses a numeric <c>PIPER_PLUS_*</c> environment variable value per
+    /// <c>[env_vars.parsing]</c> of docs/spec/ort-session-contract.toml
+    /// (issue #1081): surrounding whitespace is trimmed, then the value must
+    /// be a base-10 integer with an optional leading <c>+</c> or <c>-</c> that
+    /// fits in a signed 64-bit integer. <c>"2.5"</c>, <c>"2abc"</c>,
+    /// <c>"0x2"</c> and <c>"1 2"</c> are not integers.
+    /// </summary>
+    /// <param name="value">Raw environment variable value (may be <c>null</c>).</param>
+    /// <param name="result">The parsed integer when the method returns <c>true</c>.</param>
+    /// <returns><c>true</c> when <paramref name="value"/> is an integer.</returns>
+    internal static bool TryParseInteger(string? value, out long result)
+    {
+        if (value is null)
+        {
+            result = 0;
+            return false;
+        }
+
+        return long.TryParse(
+            value.Trim(),
+            System.Globalization.NumberStyles.AllowLeadingSign,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out result);
+    }
 }

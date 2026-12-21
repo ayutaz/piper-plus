@@ -110,8 +110,8 @@ TEST(SplitSentencesTest, EnglishBasic) {
       EnglishPhonemes);
   ASSERT_EQ(result.size(), 3u);
   EXPECT_EQ(result[0], "Hello world.");
-  EXPECT_EQ(result[1], " This is a test.");
-  EXPECT_EQ(result[2], " Multiple sentences here!");
+  EXPECT_EQ(result[1], "This is a test.");
+  EXPECT_EQ(result[2], "Multiple sentences here!");
 }
 
 TEST(SplitSentencesTest, EnglishSingleSentence) {
@@ -151,7 +151,7 @@ TEST(SplitSentencesTest, MultilingualEnglish) {
       MultilingualPhonemes);
   ASSERT_EQ(result.size(), 2u);
   EXPECT_EQ(result[0], "Hello.");
-  EXPECT_EQ(result[1], " World!");
+  EXPECT_EQ(result[1], "World!");
 }
 
 TEST(SplitSentencesTest, MultilingualMixed) {
@@ -161,7 +161,7 @@ TEST(SplitSentencesTest, MultilingualMixed) {
   ASSERT_EQ(result.size(), 3u);
   EXPECT_EQ(result[0], u8"こんにちは。");
   EXPECT_EQ(result[1], u8"Hello!");
-  EXPECT_EQ(result[2], u8" 你好。");
+  EXPECT_EQ(result[2], u8"你好。");
 }
 
 // ========================================================================
@@ -301,7 +301,7 @@ TEST(SplitSentencesTest, AsciiEllipsis) {
       MultilingualPhonemes);
   ASSERT_EQ(result.size(), 2u);
   EXPECT_EQ(result[0], "Really...");
-  EXPECT_EQ(result[1], " I see.");
+  EXPECT_EQ(result[1], "I see.");
 }
 
 // ========================================================================
@@ -408,7 +408,7 @@ TEST(SplitSentencesTest, WesternClosingQuote) {
       MultilingualPhonemes);
   ASSERT_EQ(result.size(), 2u);
   EXPECT_EQ(result[0], "She said \"Hello.\"");
-  EXPECT_EQ(result[1], " Then left.");
+  EXPECT_EQ(result[1], "Then left.");
 }
 
 TEST(SplitSentencesTest, WesternClosingParen) {
@@ -417,7 +417,7 @@ TEST(SplitSentencesTest, WesternClosingParen) {
       MultilingualPhonemes);
   ASSERT_EQ(result.size(), 2u);
   EXPECT_EQ(result[0], "Result (ok.)");
-  EXPECT_EQ(result[1], " Next.");
+  EXPECT_EQ(result[1], "Next.");
 }
 
 TEST(SplitSentencesTest, CJKClosingBracket_NoClosingNoop) {
@@ -560,4 +560,60 @@ TEST(SplitSentencesTest, MultilingualEllipsisAloneDoesNotSplit) {
 
   ASSERT_EQ(result.size(), 1u);
   EXPECT_EQ(result[0], u8"hola…mundo");
+}
+
+// ========================================================================
+// Whitespace (docs/spec/text-splitter-contract.toml [whitespace])
+// ========================================================================
+// Each chunk is trimmed and a chunk of only whitespace is dropped, as in the
+// other runtimes. Before this the space after a terminator stayed at the start
+// of the next chunk, and "Hello.   " gave a second chunk "   " that streaming
+// synthesized as a sentence of its own.
+
+TEST(SplitSentencesTest, WhitespaceOnlyTextGivesNoChunk) {
+    for (const auto mode : {OpenJTalkPhonemes, MultilingualPhonemes, EnglishPhonemes}) {
+        SCOPED_TRACE(static_cast<int>(mode));
+        EXPECT_TRUE(splitTextToSentences("   ", mode).empty());
+        EXPECT_TRUE(splitTextToSentences(" \n\t\r\v\f ", mode).empty());
+        EXPECT_TRUE(splitTextToSentences(u8"\u3000\u00A0\u2009", mode).empty());
+    }
+}
+
+TEST(SplitSentencesTest, TrailingWhitespaceIsNotASentence) {
+    for (const auto mode : {MultilingualPhonemes, EnglishPhonemes}) {
+        SCOPED_TRACE(static_cast<int>(mode));
+        const auto result = splitTextToSentences("Hello.   ", mode);
+        ASSERT_EQ(result.size(), 1u);
+        EXPECT_EQ(result[0], "Hello.");
+    }
+    const auto ja = splitTextToSentences(u8"こんにちは。\u3000 ", OpenJTalkPhonemes);
+    ASSERT_EQ(ja.size(), 1u);
+    EXPECT_EQ(ja[0], u8"こんにちは。");
+}
+
+TEST(SplitSentencesTest, LeadingAndInnerWhitespaceIsTrimmed) {
+    const auto result = splitTextToSentences("  Hello.\n\n  World!  ", MultilingualPhonemes);
+    ASSERT_EQ(result.size(), 2u);
+    EXPECT_EQ(result[0], "Hello.");
+    EXPECT_EQ(result[1], "World!");
+}
+
+TEST(SplitSentencesTest, TrimKeepsClosingPunctuationAndInnerSpaces) {
+    const auto result =
+        splitTextToSentences(u8" 「本当？」\u3000 He said \"Hi.\" ", MultilingualPhonemes);
+    ASSERT_EQ(result.size(), 2u);
+    EXPECT_EQ(result[0], u8"「本当？」");
+    EXPECT_EQ(result[1], "He said \"Hi.\"");
+}
+
+TEST(SplitSentencesTest, WhitespaceRunAfterAnOvergrownChunkIsDropped) {
+    // A chunk cut at the length limit must not leave a whitespace chunk either.
+    const std::string text = std::string(120, 'a') + ",   ";
+    const auto result = splitTextToSentences(text, EnglishPhonemes, 20);
+    ASSERT_FALSE(result.empty());
+    for (const auto& chunk : result) {
+        EXPECT_FALSE(chunk.empty());
+        EXPECT_NE(chunk.front(), ' ');
+        EXPECT_NE(chunk.back(), ' ');
+    }
 }

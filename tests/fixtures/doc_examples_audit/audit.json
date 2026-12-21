@@ -740,8 +740,8 @@
     },
     {
       "file": "docs/features/custom-dictionary.md",
-      "line_start": 26,
-      "line_end": 34,
+      "line_start": 35,
+      "line_end": 43,
       "language_raw": "json",
       "language": "unknown",
       "category": "skip_warranted",
@@ -755,8 +755,8 @@
     },
     {
       "file": "docs/features/custom-dictionary.md",
-      "line_start": 40,
-      "line_end": 50,
+      "line_start": 49,
+      "line_end": 59,
       "language_raw": "json",
       "language": "unknown",
       "category": "skip_warranted",
@@ -770,8 +770,8 @@
     },
     {
       "file": "docs/features/custom-dictionary.md",
-      "line_start": 58,
-      "line_end": 62,
+      "line_start": 67,
+      "line_end": 71,
       "language_raw": "text",
       "language": "unknown",
       "category": "skip_warranted",
@@ -785,8 +785,8 @@
     },
     {
       "file": "docs/features/custom-dictionary.md",
-      "line_start": 93,
-      "line_end": 95,
+      "line_start": 102,
+      "line_end": 104,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
