@@ -22,9 +22,10 @@
 # (issue #1046: this contract used to name five functions that never
 # existed, and the gate passed because it never opened a source file).
 #
-# The sections from [chunk] down describe the TARGET semantics (an
-# AudioChunk with is_final / error_code). No runtime implements that shape
-# yet; the status table at the bottom says what each one does today.
+# [chunk] defines the chunk as a LOGICAL unit: the audio of one sentence.
+# It is not one wire format. [chunk.runtimes.*] names the type each runtime
+# really hands over and what it calls each field of [chunk.fields]; the gate
+# checks those names against the runtime's source (issue #1127).
 #
 # Implementations (entry points the gate checks):
 #   Python:   src/python_run/piper_plus/api/api.py      PiperPlus.synthesize_stream
@@ -40,7 +41,7 @@
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-12-18"
+last_updated = "2026-12-19"
 applies_to = ["python", "rust", "csharp", "go", "wasm-js", "c-api"]
 sentence_boundary_source = "docs/spec/text-splitter-contract.toml"
 forward_compat_policy = "strict"
@@ -51,8 +52,8 @@ forward_compat_policy = "strict"
 # What each runtime exposes today. `function` / `return_type` are the real
 # signatures; `entry_points` is what the gate verifies against source. The
 # shapes differ (generator, iterator, IAsyncEnumerable, sink interface,
-# callback), and none yields the AudioChunk described in [chunk] — that
-# unification is future work. What they share: text is split into sentences and each sentence is
+# callback); [chunk.runtimes.*] maps each one onto the logical chunk. What
+# they share: text is split into sentences and each sentence is
 # synthesized and handed over before the next.
 
 [api_signatures]
@@ -245,43 +246,137 @@ symbol = "piper_plus_synthesize_streaming"
 source = "src/cpp/piper_plus_c_api.cpp"
 symbol = "piper_plus_synthesize_streaming_ex"
 
+[[api_signatures.c_api.entry_points]]
+source = "src/cpp/piper_plus.h"
+symbol = "piper_plus_synth_next"
+
 # ============================================================================
-# AudioChunk shape (cross-runtime)
+# Chunk (cross-runtime, logical)
 # ============================================================================
-# TARGET shape, not implemented by any runtime yet (see the status table at
-# the bottom). AudioChunk is the unit a unified streaming API would yield.
-# Field names below are the canonical names; per-runtime serialisation
-# (snake_case for Python/Rust/Go, PascalCase for C#) is allowed but the
-# field semantics MUST match exactly.
+# A chunk is the audio of one sentence, handed over by the streaming API
+# before the next sentence is synthesized. What carries it differs per
+# runtime (a value, a record, a sink call, a callback argument), and so do
+# the sample type and which fields travel with it: [chunk.runtimes.<runtime>]
+# records the real type and field names, and the gate
+# (scripts/check_streaming_api_contract.py) fails unless each name exists in
+# its source file outside comments and strings.
+#
+# error_code and the empty final chunk on cancellation were removed (#1127):
+# no runtime ever had them. Errors surface as each runtime's own error (see
+# [error_handling]); a cancelled stream just ends.
 
 [chunk]
+unit        = "sentence"
 sample_rate = 22050             # int (Hz) — fixed for all official models
-bit_depth   = 16                # int — int16 little-endian PCM
 channels    = 1                 # int — mono
-endianness  = "little"
-encoding    = "pcm_int16"
 
 [chunk.fields]
-data            = "PCM bytes (int16 LE), length = num_samples * 2"
-num_samples     = "int — number of samples in this chunk (data.len() / 2)"
-sentence_index  = "int — 0-based index of the originating sentence"
-is_final        = "bool — true on the final chunk of the stream"
-duration_ms     = "float — chunk duration in ms (= num_samples / sample_rate * 1000)"
-error_code      = "int — 0 on normal chunks, non-zero on error final chunk"
+# Logical fields. A runtime either names each one in
+# [chunk.runtimes.<runtime>.names] or lists it in .absent with the reason.
+audio          = "the samples of the sentence; int16 in Python / Rust / C# / Go, float32 in WASM and the C API"
+sample_rate    = "Hz of audio"
+sentence_index = "0-based index of the sentence the chunk came from"
+text           = "the sentence the chunk was synthesized from"
+is_final       = "marks the end of the stream; only the C API iterator has a flag on the last chunk"
 
-[chunk.field_naming]
-# Per-runtime naming conventions. Field semantics are identical.
-python = "snake_case"
-rust   = "snake_case"
-go     = "PascalCase (exported)"
-csharp = "PascalCase"
-wasm_js = "camelCase"
-c_api  = "snake_case (in PiperChunkInfo struct)"
+# names.type is the type of one chunk; builtin = true marks a type the
+# language provides, which must be used in code of `source`.
+
+[chunk.runtimes.python]
+api     = "PiperPlus.synthesize_stream"
+samples = "int16 numpy.ndarray"
+
+[chunk.runtimes.python.names]
+type        = { source = "src/python_run/piper_plus/api/audio.py", name = "AudioResult" }
+audio       = { source = "src/python_run/piper_plus/api/audio.py", name = "AudioResult.audio" }
+sample_rate = { source = "src/python_run/piper_plus/api/audio.py", name = "AudioResult.sample_rate" }
+
+[chunk.runtimes.python.absent]
+sentence_index = "not on AudioResult; the n-th yielded value is the n-th sentence"
+text           = "not on AudioResult"
+is_final       = "no flag; the generator ends (StopIteration) after the last sentence"
+
+[chunk.runtimes.rust]
+api     = "PiperVoice::synthesize_stream"
+samples = "Vec<i16>"
+
+[chunk.runtimes.rust.names]
+type           = { source = "src/rust/piper-core/src/streaming.rs", name = "SentenceChunk" }
+sentence_index = { source = "src/rust/piper-core/src/streaming.rs", name = "SentenceChunk.index" }
+text           = { source = "src/rust/piper-core/src/streaming.rs", name = "SentenceChunk.sentence" }
+audio          = { source = "src/rust/piper-core/src/engine.rs", name = "SynthesisResult.audio" }
+sample_rate    = { source = "src/rust/piper-core/src/engine.rs", name = "SynthesisResult.sample_rate" }
+
+[chunk.runtimes.rust.absent]
+is_final = "no flag; SentenceStream::next returns None after the last chunk (FusedIterator)"
+
+[chunk.runtimes.csharp]
+api     = "PiperSession.SynthesizeStreamAsync"
+samples = "short[]"
+
+[chunk.runtimes.csharp.names]
+type           = { source = "src/csharp/PiperPlus.Core/Inference/SentenceStreamSynthesizer.cs", name = "SentenceAudio" }
+sentence_index = { source = "src/csharp/PiperPlus.Core/Inference/SentenceStreamSynthesizer.cs", name = "SentenceAudio.Index" }
+text           = { source = "src/csharp/PiperPlus.Core/Inference/SentenceStreamSynthesizer.cs", name = "SentenceAudio.Text" }
+audio          = { source = "src/csharp/PiperPlus.Core/Inference/SentenceStreamSynthesizer.cs", name = "SentenceAudio.Audio" }
+
+[chunk.runtimes.csharp.absent]
+sample_rate = "not on SentenceAudio; PiperModel.SampleRate"
+is_final    = "no flag; the enumeration ends after the last sentence"
+
+[chunk.runtimes.go]
+api     = "Voice.SynthesizeStream"
+samples = "[]int16"
+
+[chunk.runtimes.go.names]
+# A chunk is one AudioSink.WriteAudio(samples []int16, sampleRate int) call.
+type        = { source = "src/go/piperplus/streaming.go", name = "AudioSink" }
+audio       = { source = "src/go/piperplus/streaming.go", name = "AudioSink.WriteAudio" }
+sample_rate = { source = "src/go/piperplus/streaming.go", name = "AudioSink.WriteAudio" }
+is_final    = { source = "src/go/piperplus/streaming.go", name = "AudioSink.Close" }
+
+[chunk.runtimes.go.absent]
+sentence_index = "not passed to WriteAudio"
+text           = "not passed to WriteAudio"
+
+[chunk.runtimes.wasm_js]
+api     = "PiperPlus.synthesizeStreaming"
+samples = "Float32Array"
+
+[chunk.runtimes.wasm_js.names]
+# options.onChunk(chunk) receives the samples themselves.
+type = { source = "src/wasm/openjtalk-web/src/index.js", name = "Float32Array", builtin = true }
+
+[chunk.runtimes.wasm_js.absent]
+audio          = "the Float32Array passed to onChunk is the samples"
+sample_rate    = "not passed; config.audio.sample_rate of the model"
+sentence_index = "not passed to onChunk"
+text           = "not passed to onChunk"
+is_final       = "no flag; the Promise of synthesizeStreaming resolves after the last onChunk"
+
+[chunk.runtimes.c_api]
+api     = "piper_plus_synthesize_streaming"
+samples = "float32 (const float *)"
+
+[chunk.runtimes.c_api.names]
+# piper_plus_synthesize_streaming drives piper_plus_synth_next and passes
+# samples / num_samples / sample_rate of each PiperPlusAudioChunk to the
+# callback. is_last (the is_final of this contract) is only on the chunk of
+# piper_plus_synth_next: 1 on the last sentence's chunk, which also returns
+# PIPER_PLUS_DONE. The callback API ends by returning.
+type        = { source = "src/cpp/piper_plus.h", name = "PiperPlusAudioChunk" }
+audio       = { source = "src/cpp/piper_plus.h", name = "PiperPlusAudioChunk.samples" }
+sample_rate = { source = "src/cpp/piper_plus.h", name = "PiperPlusAudioChunk.sample_rate" }
+is_final    = { source = "src/cpp/piper_plus.h", name = "PiperPlusAudioChunk.is_last" }
+
+[chunk.runtimes.c_api.absent]
+sentence_index = "not on PiperPlusAudioChunk"
+text           = "not on PiperPlusAudioChunk"
 
 # ============================================================================
 # Buffering policy
 # ============================================================================
-# Sub-sentence streaming is NOT supported. One AudioChunk per sentence is
+# Sub-sentence streaming is NOT supported. One chunk per sentence is
 # the contract's granularity. A "sentence" is what text-splitter-contract.toml
 # yields — typically delimited by . / ! / ? / 。 / ！ / ？ — with the
 # exception below for SSML input.
@@ -299,7 +394,7 @@ sentence_definition_source = "docs/spec/text-splitter-contract.toml"
 # non-streaming `synthesize` API.
 ssml_emit_unit = "single_chunk"
 ssml_emit_unit_note = """
-SSML calls produce exactly one AudioChunk regardless of internal sentence
+SSML calls produce exactly one chunk regardless of internal sentence
 count. Callers needing per-sentence chunking should call synthesize_stream
 on plain text and apply <prosody>/<break> markup at the call site.
 """
@@ -313,68 +408,77 @@ long_sentence_split = false
 short_sentence_handling = "see docs/spec/short-text-contract.toml"
 
 # ============================================================================
+# Text with no sentence
+# ============================================================================
+# A text the splitter makes no sentence of -- empty, only whitespace, only
+# control characters (input-sanitize-contract.toml), or one the custom
+# dictionary empties -- is not an error: the stream ends with no audio. A
+# missing text (NULL / None) is still an error where the language has one.
+# Punctuation alone (".", "...", "、") is a sentence and has audio.
+#
+# The C API reads it the same way in all four entry points:
+#   piper_plus_synthesize              PIPER_PLUS_OK, num_samples = 0
+#   piper_plus_synth_start / _next     PIPER_PLUS_OK, then PIPER_PLUS_DONE
+#                                      with an empty last chunk (is_last = 1)
+#   piper_plus_synthesize_streaming    PIPER_PLUS_OK, callback not called
+#   piper_plus_synthesize_streaming_ex PIPER_PLUS_OK, callback not called
+# synth_start and both streaming calls returned PIPER_PLUS_ERR_TEXT for "" and
+# for only control characters, and when the custom dictionary emptied the
+# text synth_start returned OK but left no iterator, so synth_next and both
+# streaming calls failed with PIPER_PLUS_ERR (and the call's options stayed on
+# the engine). Tests: src/cpp/tests/test_c_api_integration.cpp (NoSentence*).
+
+[empty_input]
+error = false
+chunks = 0
+c_api_null_text = "PIPER_PLUS_ERR_TEXT"
+python = "PiperVoice.synthesize_stream_raw / PiperPlus.synthesize_stream yield nothing"
+rust = "PiperVoice::synthesize_stream yields nothing"
+csharp = "SentenceStreamSynthesizer yields nothing"
+go = "Voice.SynthesizeStream closes the sink without writing"
+wasm_js = "synthesizeStreaming throws \"text is required\" for an empty string (a falsy text); whitespace calls onChunk for nothing"
+c_api = "OK with no audio in all four entry points (see above)"
+
+# ============================================================================
 # is_final semantics
 # ============================================================================
-# Exactly one chunk per stream has is_final = true. That chunk MAY contain
-# audio data (when the final sentence's audio is being delivered) or MAY
-# be a zero-byte sentinel (when an error / cancellation aborts the stream
-# at a sentence boundary).
-#
-# Implementations MUST emit a final chunk even on cancellation, so that
-# consumers can distinguish "stream ended cleanly" from "consumer dropped
-# its receiver".
+# Only the C API iterator flags the last chunk: PiperPlusAudioChunk.is_last
+# is 1 on exactly one chunk of a piper_plus_synth_next sequence, the last
+# sentence's (synth_next then returns PIPER_PLUS_DONE). Every other runtime
+# signals the end by ending: the generator / iterator / enumeration stops,
+# Go calls AudioSink.Close, the WASM Promise resolves, and
+# piper_plus_synthesize_streaming returns. [chunk.runtimes.*] names each.
 
 [is_final]
-exactly_one_per_stream = true
-empty_data_allowed = true
-empty_data_when = ["error abort", "user-cancellation"]
+exactly_one_per_stream = true   # C API is_last
+flag_runtimes = ["c-api"]
 
 # ============================================================================
 # Error handling semantics
 # ============================================================================
+# Errors and cancellation stop the stream at a sentence boundary; chunks
+# already handed over stay valid. No runtime emits a final chunk or an
+# error code for them (see the #1127 note above [chunk]).
 
 [error_handling]
 
 [error_handling.cancellation]
 description = """
-Cancellation can be initiated by the consumer (close generator, drop
-iterator, cancel token, ctx done, callback returns cancel=1). The
-producer MUST stop at the next sentence boundary, then emit a final
-chunk with is_final=true, error_code=0, data=b"".
+Cancellation can be initiated by the consumer (close the Python generator,
+drop the Rust SentenceStream, cancel the C# token or stop enumerating, cancel
+the Go ctx, return non-zero from the PiperPlusAudioCallbackEx of
+piper_plus_synthesize_streaming_ex). The producer stops at the next sentence
+boundary and hands over nothing more: no final chunk.
 """
-final_chunk_emitted = true
-final_chunk_error_code = 0
-final_chunk_data = "empty"
 mid_sentence_abort = false  # never mid-sentence — always at boundary
 
-[error_handling.timeout]
+[error_handling.errors]
 description = """
-Per-sentence inference timeouts (set via SynConfig) abort the offending
-sentence at the next inference checkpoint. Already-yielded chunks are
-unaffected; the timeout chunk is the final chunk with error_code != 0.
+A failing sentence ends the stream with the runtime's own error: Python
+raises, Rust yields Err(PiperError) and then ends, C# throws, Go returns the
+error from SynthesizeStream (after closing the sink), WASM rejects the
+Promise, and the C API returns a non-OK PiperPlusStatus.
 """
-final_chunk_emitted = true
-final_chunk_error_code = "TIMEOUT (runtime-defined positive value)"
-
-[error_handling.inference_error]
-description = """
-Unrecoverable per-sentence inference errors (NaN output, ORT runtime
-error, OOM) abort the stream at the offending sentence. Already-yielded
-chunks are unaffected; the error chunk is the final chunk with
-error_code != 0 and data=b"".
-"""
-final_chunk_emitted = true
-final_chunk_error_code = "INFERENCE_FAIL (runtime-defined positive value)"
-
-[error_handling.error_code_namespace]
-# Each runtime defines its own error_code constants but the values 0 and
-# negative-numbers are reserved across the ABI:
-#   0       = no error
-#   < 0     = reserved (do not use)
-#   >= 1    = runtime-specific error code (positive integers)
-reserved_zero = "no error"
-reserved_negative = "reserved (do not use)"
-runtime_specific = "positive integers"
 
 # ============================================================================
 # onChunk callback signature stability
@@ -435,14 +539,14 @@ note = "Callers wanting non-blocking streams should call from a dedicated thread
 # ============================================================================
 
 [implementation_status]
-# What each runtime does today (checked against source, 2026-12-18).
+# What each runtime does today (checked against source, 2026-12-19).
 # ✓ = implemented, CLI = only through the CLI, - = not implemented.
 #
 #                              Python   Rust    C#      Go      WASM    C API
 # Library streaming API        ✓        ✓       ✓       ✓       ✓       ✓
 # Per-sentence output          ✓        ✓       ✓       ✓       ✓ (1)   ✓
-# AudioChunk shape (full)      -        -       -       -       -       -
-# is_final / error_code        -        -       -       -       -       -
+# Sentence index on the chunk  -        ✓       ✓       -       -       -
+# Last-chunk flag (is_final)   -        -       -       - (7)   -       ✓ (8)
 # Consumer cancellation        ✓ (2)    ✓ (5)   ✓ (6)   ✓ (3)   -       ✓ (4)
 # Sub-sentence chunks          N/A      N/A     N/A     N/A     N/A     N/A
 #
@@ -454,3 +558,6 @@ note = "Callers wanting non-blocking streams should call from a dedicated thread
 #     chunk is emitted).
 # (6) CancellationToken on SynthesizeStreamAsync (OperationCanceledException
 #     at the next sentence boundary), or stop enumerating.
+# (7) no flag; AudioSink.Close is called after the last WriteAudio.
+# (8) PiperPlusAudioChunk.is_last through piper_plus_synth_next; the
+#     callback of piper_plus_synthesize_streaming does not receive it.
