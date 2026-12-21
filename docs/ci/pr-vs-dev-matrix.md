@@ -85,6 +85,7 @@ Linux の job (PR が変えたファイルで決まる):
 | `rust-tests.yml` | `cargo check` を回さない | 回す | `clippy` が同じ `--workspace --all-features` の build を `-D warnings` でする。`build` は `clippy` を待つ |
 | `go-ci.yml` (`docker-build`) | amd64 だけ | arm64 (QEMU) も足す | 同じ Dockerfile。arm64 は QEMU で最も遅い Go の job |
 | `go-ci.yml` (`unit-test` / `integration-test` / `openjtalk`) | `src/go/.go-version` の Go (go.mod の minor) | Linux で Go `stable` も足す | go.mod の `go 1.26.0` は下限なので、新しい Go も対応範囲に入る。PR は固定した版で回す |
+| `test-webassembly.yml` (`test-openjtalk-web`) | Node 24 (engines の下限) | Node 26 も足す | npm の本体 `piper-plus` も G2P パッケージと同じく新しい LTS で試す。coverage と build の artifact は Node 24 の job だけが上げる |
 | `_build-linux-arm64.yml` (`test-arm64-tts` から呼ぶ) | Debian bullseye / trixie | bookworm も足す (release の `dev-build-all.yml` も全部) | glibc の下限と最新を PR で見る |
 | `test-multilingual-tts.yml` / `test-japanese-tts.yml` / `test-arm64-tts.yml` | C++ の build に入るファイル (`src/cpp/**`、`CMakeLists.txt`、`cmake/**`、`VERSION`、`voices.json`、G2P の data、`build-piper.yml` が使う action と script) が変わったとき | 以前の PR と同じ `src/**` に CMake などを足したもの (`test-japanese-tts` は push を新設) | ほかのランタイムのファイルは C++ の CLI に入らない。CMake だけの変更は以前は PR で回っていなかった |
 | `build-all-platforms.yml` | 同上 (以前は文書以外の全部の変更) | 同上 (以前は文書以外の全部の push) | 同上 |
