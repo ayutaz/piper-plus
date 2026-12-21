@@ -81,14 +81,17 @@ on:
       - 'src/go/piperplus/synthesize.go'
       - 'src/csharp/PiperPlus.Core/Inference/PiperSession.cs'
       - 'src/wasm/openjtalk-web/src/index.js'
-      # streaming-api: the entry points the contract names (issue #1046);
-      # voice.py and index.js are listed above under audio-format
+      # streaming-api: the entry points and chunk types the contract names
+      # (issues #1046, #1127); voice.py, engine.rs, PiperSession.cs and
+      # index.js are listed above under audio-format
       - 'scripts/gate_source.py'
       - 'tests/scripts/test_check_streaming_api_contract.py'
       - 'src/python_run/piper_plus/api/api.py'
+      - 'src/python_run/piper_plus/api/audio.py'
       - 'src/rust/piper-core/src/streaming.rs'
       - 'src/rust/piper-core/src/voice.rs'
       - 'src/csharp/PiperPlus.Core/Phonemize/TextSplitter.cs'
+      - 'src/csharp/PiperPlus.Core/Inference/SentenceStreamSynthesizer.cs'
       - 'src/csharp/PiperPlus.Core/Inference/StreamingWriter.cs'
       - 'src/go/piperplus/streaming.go'
       - 'src/wasm/openjtalk-web/src/streaming-pipeline.js'
@@ -171,9 +174,11 @@ on:
       - 'scripts/gate_source.py'
       - 'tests/scripts/test_check_streaming_api_contract.py'
       - 'src/python_run/piper_plus/api/api.py'
+      - 'src/python_run/piper_plus/api/audio.py'
       - 'src/rust/piper-core/src/streaming.rs'
       - 'src/rust/piper-core/src/voice.rs'
       - 'src/csharp/PiperPlus.Core/Phonemize/TextSplitter.cs'
+      - 'src/csharp/PiperPlus.Core/Inference/SentenceStreamSynthesizer.cs'
       - 'src/csharp/PiperPlus.Core/Inference/StreamingWriter.cs'
       - 'src/go/piperplus/streaming.go'
       - 'src/wasm/openjtalk-web/src/streaming-pipeline.js'
