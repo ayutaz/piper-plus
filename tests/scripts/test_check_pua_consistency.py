@@ -204,6 +204,9 @@ TABLE_ATTRS = [
     "CSHARP_PUA",
     "SWIFT_PUA",
     "CPP_PUA",
+    "CPP_TIMING_NAMES",
+    "CPP_OPENJTALK_PUA",
+    "PYTHON_JP_PHONEME_MAP",
 ]
 
 
@@ -231,3 +234,83 @@ def test_python_g2p_may_be_empty(pua, tmp_path):
     pua.PYTHON_G2P_PUA = target
     assert pua.parse_python_g2p()[1] == {}
     assert _run(pua) == 0
+
+
+# ---------------------------------------------------------------------------
+# Secondary tables (#1084)
+# ---------------------------------------------------------------------------
+# Copies of the table that sit next to the 8 runtime tables: the C++ timing
+# names, the C++ OpenJTalk mapping and the legacy Python jp_phoneme_map. The
+# timing names must list every pua.json entry; the two Japanese tables list
+# only the Japanese tokens, so a missing token is fine but a wrong codepoint
+# or a token pua.json does not have is not.
+
+
+def _copy_attr(module, attr: str, tmp_path: Path, transform) -> Path:
+    """Copy the file behind ``attr`` through ``transform`` and point the gate at it."""
+    source = Path(getattr(module, attr))
+    text = source.read_text(encoding="utf-8")
+    new_text = transform(text)
+    assert new_text != text, f"transform did not change {source.name}"
+    target = tmp_path / source.name
+    target.write_text(new_text, encoding="utf-8")
+    setattr(module, attr, target)
+    return target
+
+
+def test_real_cpp_timing_names_equal_canonical(pua):
+    _version, canonical = pua.load_canonical()
+    _v, names = pua.parse_cpp_timing_names()
+    assert names == canonical
+
+
+@pytest.mark.parametrize("parser_name", ["parse_cpp_openjtalk", "parse_python_jp_phoneme_map"])
+def test_real_japanese_secondary_tables_are_canonical_subsets(pua, parser_name):
+    _version, canonical = pua.load_canonical()
+    _v, table = getattr(pua, parser_name)()
+    assert len(table) >= 22
+    for token, codepoint in table.items():
+        assert canonical[token] == codepoint, token
+
+
+def test_cpp_timing_name_changed_fails(pua, tmp_path):
+    _copy_attr(pua, "CPP_TIMING_NAMES", tmp_path, lambda t: t.replace('{0xE005, "cl"}', '{0xE005, "q"}', 1))
+    assert _run(pua) != 0
+
+
+def test_cpp_timing_name_deleted_fails(pua, tmp_path):
+    # The timing names must cover pua.json: a missing name prints as U+XXXX.
+    _copy_attr(
+        pua, "CPP_TIMING_NAMES", tmp_path, lambda t: re.sub(r'^.*\{0xE047, "tone2"\},.*\n', "", t, count=1, flags=re.M)
+    )
+    assert _run(pua) != 0
+
+
+def test_cpp_timing_duplicate_codepoint_fails(pua, tmp_path):
+    _copy_attr(
+        pua, "CPP_TIMING_NAMES", tmp_path, lambda t: t.replace('{0xE005, "cl"},', '{0xE005, "cl"},\n{0xE005, "cl"},', 1)
+    )
+    assert _run(pua) != 0
+
+
+def test_cpp_openjtalk_wrong_codepoint_fails(pua, tmp_path):
+    # The mistake the WASM Japanese table carried: "sh" at "ty"'s codepoint.
+    _copy_attr(pua, "CPP_OPENJTALK_PUA", tmp_path, lambda t: t.replace('{"sh", 0xE010}', '{"sh", 0xE00A}', 1))
+    assert _run(pua) != 0
+
+
+def test_cpp_openjtalk_subset_may_omit_tokens(pua, tmp_path):
+    _copy_attr(pua, "CPP_OPENJTALK_PUA", tmp_path, lambda t: t.replace('{"ry", 0xE015},', "", 1))
+    assert _run(pua) == 0
+
+
+def test_cpp_openjtalk_unknown_token_fails(pua, tmp_path):
+    _copy_attr(pua, "CPP_OPENJTALK_PUA", tmp_path, lambda t: t.replace('{"ry", 0xE015},', '{"ry", 0xE015}, {"xx", 0xE0FF},', 1))
+    assert _run(pua) != 0
+
+
+def test_python_jp_phoneme_map_wrong_codepoint_fails(pua, tmp_path):
+    _copy_attr(
+        pua, "PYTHON_JP_PHONEME_MAP", tmp_path, lambda t: t.replace('"sh": "\\ue010"', '"sh": "\\ue00a"', 1)
+    )
+    assert _run(pua) != 0

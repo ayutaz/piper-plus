@@ -299,8 +299,20 @@ def command(runtime, executable, workspace, output):
         cmd += ["--output-dir", str(output.parent)]
     else:
         cmd += ["--output-file", str(output)]
-    # Disable random noise for the paired embedding influence check.
-    return cmd + ["--noise-scale", "0", "--noise-w", "0", "--length-scale", "1"]
+    # Disable random noise for the paired embedding influence check, and the
+    # trailing --sentence-silence: in JSON input Rust / Go / C# end each
+    # utterance with it and Python / C++ do not, so the default 0.2 s made
+    # three runtimes 4410 frames longer. runtime-parity-deep.yml passes 0 too.
+    return cmd + [
+        "--noise-scale",
+        "0",
+        "--noise-w",
+        "0",
+        "--length-scale",
+        "1",
+        "--sentence-silence",
+        "0",
+    ]
 
 
 def run(workspace, runtime, executable):
@@ -409,11 +421,26 @@ def summarize(reports, output, expected=RUNTIMES):
                 report["provider"].startswith("ORT Web WASM"),
                 "WASM provider evidence is missing",
             )
+        require(
+            all(isinstance(case.get("frames"), int) for case in report["cases"]),
+            f"{runtime}: a case has no frames",
+        )
         found[runtime] = report
     require(
         set(found) == set(expected),
         f"Missing runtime evidence: {set(expected) - set(found)}",
     )
+    # Same IDs, no noise, the same trims and no trailing silence: every runtime
+    # writes the same number of frames, as audio-parity-contract.toml requires
+    # of runtime-parity-deep.yml. The case keys are in the same order in every
+    # report (checked above).
+    first = next(iter(found.values()))
+    for index, case in enumerate(first["cases"]):
+        frames = {name: r["cases"][index]["frames"] for name, r in found.items()}
+        require(
+            len(set(frames.values())) == 1,
+            f"Frame counts differ for {case['key']}: {frames}",
+        )
     write_json(
         output,
         {"base_revision": BASE_REVISION, "runtimes": found, "quality_approval": False},

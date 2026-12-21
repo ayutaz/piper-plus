@@ -470,6 +470,43 @@
         "정말?!",
         "네."
       ]
+    },
+    {
+      "input": "   ",
+      "expected": []
+    },
+    {
+      "input": "Hello.   ",
+      "expected": [
+        "Hello."
+      ]
+    },
+    {
+      "input": "  Hello.  World!  ",
+      "expected": [
+        "Hello.",
+        "World!"
+      ]
+    },
+    {
+      "input": "Hi.\n\n\tBye.\r\n",
+      "expected": [
+        "Hi.",
+        "Bye."
+      ]
+    },
+    {
+      "input": "　こんにちは。　さようなら。　",
+      "expected": [
+        "こんにちは。",
+        "さようなら。"
+      ]
+    },
+    {
+      "input": "「本当？」 　",
+      "expected": [
+        "「本当？」"
+      ]
     }
   ]
 }
