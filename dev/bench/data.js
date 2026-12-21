@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797845432090,
+  "lastUpdate": 1797854684484,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -3936,6 +3936,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 219.1,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "d13534aff5eb6b666397d3fdbf26326203200d01",
+          "message": "fix: PUA timing names, SSML hop, int16 notes and alias table (#1084) (#1348)\n\n* fix(cpp): name every pua.json codepoint in timing output\n\nThe C++ timing name table stopped at the 31 Japanese and shared entries, so Chinese, Korean, French, Swedish and v2 tokens printed as U+XXXX; it now lists all 99 pua.json tokens and a test reads pua.json to keep them equal (#1084).\n\n* fix(wasm-g2p): map Japanese tokens with the pua.json table\n\nThe Japanese label extractor kept its own PUA table with 9 wrong codepoints (sh came out as U+E00A, which is ty) and 4 unmapped tokens; it now uses pua-map.js, and a test checks every Japanese token against pua.json (#1084).\n\n* ci(pua): check the secondary PUA tables against pua.json too\n\nThe PUA gate now also reads the C++ timing name table, which must list every entry, and the Japanese-only C++ OpenJTalk and legacy Python tables, which may omit tokens but must not disagree (#1084).\n\n* fix(cpp): use the config hop size for SSML segment timing offsets\n\nThe SSML loop shifted each segment's timing frames with a fixed hop of 256 while the frames inside a segment used audio.hop_size, so a model with another hop got frame offsets that disagreed with start_time (#1084).\n\n* docs(spec): record each runtime's int16 conversion in the audio parity contract\n\nThe header said only Python peak-normalises, but Python, Rust, Go, C# and C++ do and only WASM clamps; [int16_conversion] now records this and the RMS trim divisors (32768 in Python and Rust, 32767 in Go and C++), and a test reads each source (#1084).\n\n* refactor(g2p): keep one language alias table in the G2P registry\n\npreprocess kept its own copy of the locale aliases, which had drifted from the registry's; both now resolve through piper_plus_g2p.registry.LANGUAGE_ALIASES, and pt-PT is still refused by preprocess (#1084).\n\n* docs(changelog): note the runtime small gaps fixed for #1084\n\nOne Fixed entry covers the C++ timing names, the WASM Japanese PUA table, the SSML hop size, the PUA gate, the audio parity contract and the shared language alias table.",
+          "timestamp": "2026-12-21T06:28:25-05:00",
+          "tree_id": "af44611d4fd2be60a24d70e36e3555062bba032e",
+          "url": "https://github.com/ayutaz/piper-plus/commit/d13534aff5eb6b666397d3fdbf26326203200d01"
+        },
+        "date": 1797854682613,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0747,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 18.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 25.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 536.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 218.2,
             "unit": "MB"
           },
           {
