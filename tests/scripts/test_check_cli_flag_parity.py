@@ -453,6 +453,8 @@ def test_csharp_snake_case_only_flags_are_allowlisted():
 
 
 def _toml_value(value):
+    if isinstance(value, bool):
+        return "true" if value else "false"
     if isinstance(value, list):
         return "[" + ", ".join(_toml_value(v) for v in value) + "]"
     return repr(str(value)).replace("'", '"') if isinstance(value, str) else repr(value)
@@ -599,3 +601,117 @@ def test_renamed_flag_skip_goes_stale_once_the_contract_name_is_declared(
 
     assert code == 1
     assert "stale" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# A skip goes stale once the runtime declares the flag, with or without
+# `alternatives`; `declared_but_unsupported = true` marks the skips of a flag
+# the runtime declares but does not implement (C++ --reference-audio).
+# ---------------------------------------------------------------------------
+
+_CPP_REFERENCE_AUDIO = 'if (arg == "--model" || arg == "--reference-audio") {\n}\n'
+
+
+def test_plain_skip_goes_stale_once_the_flag_is_declared(tmp_path, monkeypatch, capsys):
+    code = _run_contract(
+        tmp_path,
+        monkeypatch,
+        source_name="main.cpp",
+        source=_CPP_REFERENCE_AUDIO,
+        flags=["reference-audio"],
+        skips=[{"runtime": "only", "flag": "reference-audio", "reason": "not implemented"}],
+    )
+
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "stale" in err
+    assert "now declares '--reference-audio'" in err
+    assert "declared_but_unsupported" in err
+
+
+def test_declared_but_unsupported_skip_passes(tmp_path, monkeypatch, capsys):
+    code = _run_contract(
+        tmp_path,
+        monkeypatch,
+        source_name="main.cpp",
+        source=_CPP_REFERENCE_AUDIO,
+        flags=["reference-audio"],
+        skips=[
+            {
+                "runtime": "only",
+                "flag": "reference-audio",
+                "declared_but_unsupported": True,
+                "reason": "rejected as not implemented",
+            }
+        ],
+    )
+
+    out = capsys.readouterr()
+    assert code == 0, out.err
+    assert "declared but unsupported" in out.out
+
+
+def test_declared_but_unsupported_needs_the_declaration(tmp_path, monkeypatch, capsys):
+    code = _run_contract(
+        tmp_path,
+        monkeypatch,
+        source_name="main.cpp",
+        source='if (arg == "--model") {\n}\n',
+        flags=["reference-audio"],
+        skips=[
+            {
+                "runtime": "only",
+                "flag": "reference-audio",
+                "declared_but_unsupported": True,
+                "reason": "rejected as not implemented",
+            }
+        ],
+    )
+
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "declared_but_unsupported" in err
+    assert "does not declare '--reference-audio'" in err
+
+
+def test_declared_but_unsupported_excludes_alternatives(tmp_path, monkeypatch, capsys):
+    code = _run_contract(
+        tmp_path,
+        monkeypatch,
+        source_name="main.cpp",
+        source='if (arg == "--output-timing" || arg == "--timing") {\n}\n',
+        flags=["output-timing"],
+        skips=[{**_TIMING_SKIP, "declared_but_unsupported": True}],
+    )
+
+    assert code == 1
+    assert "both" in capsys.readouterr().err
+
+
+def test_declared_but_unsupported_must_be_a_boolean(tmp_path, monkeypatch, capsys):
+    code = _run_contract(
+        tmp_path,
+        monkeypatch,
+        source_name="main.cpp",
+        source=_CPP_REFERENCE_AUDIO,
+        flags=["reference-audio"],
+        skips=[
+            {
+                "runtime": "only",
+                "flag": "reference-audio",
+                "declared_but_unsupported": "yes",
+                "reason": "rejected as not implemented",
+            }
+        ],
+    )
+
+    assert code == 1
+    assert "true or false" in capsys.readouterr().err
+
+
+def test_cpp_voice_cloning_skips_are_marked_declared_but_unsupported():
+    """C++ declares --reference-audio (and rejects it) and --speaker-encoder-model."""
+    skips = _skips_by_pair(_load()._load_contract())
+
+    for flag in ("reference-audio", "speaker-encoder-model"):
+        assert skips[("cpp", flag)].get("declared_but_unsupported") is True, flag
