@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797701113929,
+  "lastUpdate": 1797819651676,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -3720,6 +3720,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 229.9,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "26f099ad87a2073873a495ff2f2f45bb7cb4b762",
+          "message": "refactor(voice): drop compound markers the splitter keeps whole (#1360)\n\n* refactor(voice): drop compound markers the splitter keeps whole\n\n#1352 以降の splitter は終止符の連なりを 1 つの境界にするので、?! / ?. / ！？ などの結合は働かなくなった。2 文字目が終止符でない ?~ / ？～ だけを残し、全組み合わせの挙動をテストで固定する。\n\nRefs #1079\n\n* docs(wasm): describe TextChunker split rules from #1352 in types\n\n型の説明が「言語ごとの規則」のままで、#1352 で揃えた全言語共通の規則（終止符の連なりと閉じ括弧を 1 境界にする）と合っていなかったため、実装の説明に合わせる。\n\nRefs #1079",
+          "timestamp": "2026-12-20T20:13:27-05:00",
+          "tree_id": "58c4f55a2c293761de5c3634f3090b048511a8ab",
+          "url": "https://github.com/ayutaz/piper-plus/commit/26f099ad87a2073873a495ff2f2f45bb7cb4b762"
+        },
+        "date": 1797819650039,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0527,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 13.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 13.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 485,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 215.2,
             "unit": "MB"
           },
           {
