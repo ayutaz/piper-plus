@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797827948768,
+  "lastUpdate": 1797839619727,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -3828,6 +3828,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 216.8,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "aa5c0d12f6d2526d53df2abe69600f13f536d69e",
+          "message": "fix: keep half ORT caches instead of deleting them across runtimes (#1371)\n\n* fix(csharp): keep half ORT caches and publish over a lone sentinel\n\n.ok の無い .opt.onnx を消すのをやめ、「公開済み」は .opt.onnx と .ok が両方あるときだけと判断する。並行する書き手が .ok だけを残し、キャッシュが二度と作られなくなる競合を直す。\n\n* fix(python): stop deleting half ORT caches in runtime and training\n\n実行側と学習側で、.ok の無い .opt.onnx と読み込みに失敗したキャッシュを消すのをやめ、次の公開で置き換える。両方があるときだけ公開をやめ、読み込み失敗後の作り直しは上書きで公開する。\n\n* fix(rust): keep half ORT caches and replace them on publish\n\nOnnxEngine::load が .ok の無いキャッシュや読み込みに失敗したキャッシュを消さず、公開の処理を publish_cache に切り出した。両方があるときだけ公開をやめ、読み込み失敗後は上書きで公開する。\n\n* fix(spec): never delete a half ORT cache and gate the rule\n\nort-session-contract の [cache.behavior] と [cache.concurrency] を新しい振る舞いに書き換え、gate に共有キャッシュを消すコードの禁止と新しいテストの登録を足した。CHANGELOG の Fixed にも項目を足した。\n\n* fix(python): rebuild unloadable ORT caches and quiet the stand-down\n\n実行側は公開済みキャッシュを読めないとき、元のモデルで読み直して作り直し、上書きで公開する。両方の実装で、ほかの書き手が公開済みのために公開をやめる場合は WARNING ではなく DEBUG で記録する。\n\n* fix(csharp): rebuild unloadable ORT caches and quiet the stand-down\n\n公開済みキャッシュを読めずに元のモデルへ戻るとき、temp に最適化させて上書きで公開し、壊れたキャッシュを直す。ほかの書き手が公開済みのために公開をやめる場合は WARNING ではなく Debug で記録する。\n\n* docs(go): state that the Go runtime has no warmup or ORT cache\n\nGo の README が warmup と .opt.onnx キャッシュがあると書いていたが、Go のライブラリにはどちらも無い。実態に合わせて書き直した。\n\n* fix(spec): rebuild unloadable ORT caches everywhere and gate it\n\non_load_failure を全ランタイムが作り直して上書きで公開する形に書き換え、公開済みで公開をやめるときの記録の重さ（already_published_log_level）を足した。gate に新しいテストを登録し、CHANGELOG の既存の項目に追記した。\n\n* fix: narrow and explain the best-effort temp cache cleanup catches\n\nC# now catches only the I/O and path exceptions these calls throw, and every empty handler says why losing a temp is harmless.",
+          "timestamp": "2026-12-21T01:44:27-05:00",
+          "tree_id": "fd22af0a0d106fdcc20a0ec76193334cc1d9b99d",
+          "url": "https://github.com/ayutaz/piper-plus/commit/aa5c0d12f6d2526d53df2abe69600f13f536d69e"
+        },
+        "date": 1797839619130,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0515,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 13.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 13.3,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 477.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 215.1,
             "unit": "MB"
           },
           {
