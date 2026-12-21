@@ -123,6 +123,25 @@ def test_silent_or_short_wav_cannot_count_as_success(tmp_path):
         runtime.inspect_wav(wav, 22050)
 
 
+@pytest.mark.parametrize(
+    "samples",
+    [
+        # One loud sample in silence is not speech (#1060).
+        [32767] + [0] * 2999,
+        # Neither is 1-LSB noise, nonzero in every sample.
+        [1, -1] * 1500,
+        # Audible for under 10% of the frames.
+        [1000, -1000] * 100 + [0] * 2800,
+    ],
+    ids=["one-sample", "lsb-noise", "under-10-percent"],
+)
+def test_near_silent_wav_cannot_count_as_success(tmp_path, samples):
+    wav = tmp_path / "near-silent.wav"
+    write_wav(wav, samples)
+    with pytest.raises(ValueError, match="Silent"):
+        runtime.inspect_wav(wav, 22050)
+
+
 def test_real_pcm_wav_statistics(tmp_path):
     wav = tmp_path / "audio.wav"
     write_wav(wav, [1000, -1000] * 1500)

@@ -41,6 +41,21 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def _load_wav_rules():
+    """check_arm64_runtime, by path: holds the audible rule every WAV check shares.
+
+    Loaded from the file next to this one, so it works both as a script and as
+    ``scripts.public_base_runtime`` (scripts/ is not a package).
+    """
+    import importlib.util
+
+    path = Path(__file__).resolve().with_name("check_arm64_runtime.py")
+    spec = importlib.util.spec_from_file_location("_wav_rules", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -255,7 +270,7 @@ def inspect_wav(path, sample_rate):
     if sys.byteorder != "little":
         samples.byteswap()
     require(len(samples) == frames, "Truncated audio")
-    require(any(samples), "Silent audio")
+    _load_wav_rules().require_audible(samples)
     return {
         "sha256": digest(path),
         "frames": frames,
