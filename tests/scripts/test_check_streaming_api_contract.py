@@ -5,6 +5,11 @@ non-empty ``function`` string. It never looked at the runtime sources, so the
 contract named five functions that do not exist and the gate still passed, and
 an empty ``applies_to`` passed too. These tests run the gate's ``main()``
 against a throwaway repository, so they exercise the same entry point CI runs.
+
+Issue #1127: the contract also named an AudioChunk with is_final / error_code
+that no runtime had. [chunk.runtimes.<runtime>] now names, per runtime, the
+type each streaming API really hands over and what it calls each field of
+[chunk.fields]; the gate checks those names against the runtime's source.
 """
 
 from __future__ import annotations
@@ -59,14 +64,103 @@ SOURCES: dict[str, tuple[str, str, str]] = {
 
 KEY = {"wasm-js": "wasm_js", "c-api": "c_api"}
 
+# [chunk.fields] of the fake contract.
+CHUNK_FIELDS = ["audio", "sentence_index", "is_final"]
+
+# One source file per runtime that DEFINES the chunk type the fake contract
+# names, and the [chunk.runtimes.<runtime>] mapping for it.
+#   key: (path, source text, {role: (name, builtin)}, {field: reason})
+CHUNK_SOURCES: dict[str, tuple[str, str, dict[str, tuple[str, bool]], dict[str, str]]] = {
+    "python": (
+        "src/py/audio.py",
+        "from dataclasses import dataclass\n\n@dataclass\nclass Chunk:\n"
+        "    audio: bytes\n    index: int = 0\n",
+        {"type": ("Chunk", False), "audio": ("Chunk.audio", False),
+         "sentence_index": ("Chunk.index", False)},
+        {"is_final": "the generator ends"},
+    ),
+    "rust": (
+        "src/rs/chunk.rs",
+        "pub struct Chunk<T> {\n    pub audio: Vec<i16>,\n    pub index: usize,\n"
+        "    pub result: T,\n}\n",
+        {"type": ("Chunk", False), "audio": ("Chunk.audio", False),
+         "sentence_index": ("Chunk.index", False)},
+        {"is_final": "next() returns None"},
+    ),
+    "csharp": (
+        "src/cs/Chunk.cs",
+        "public sealed record Chunk(int Index, short[] Audio);\n",
+        {"type": ("Chunk", False), "audio": ("Chunk.Audio", False),
+         "sentence_index": ("Chunk.Index", False)},
+        {"is_final": "the enumeration ends"},
+    ),
+    "go": (
+        "src/go/sink.go",
+        "package p\n\ntype Sink interface {\n\tWriteAudio(samples []int16) error\n"
+        "\tClose() error\n}\n",
+        {"type": ("Sink", False), "audio": ("Sink.WriteAudio", False),
+         "is_final": ("Sink.Close", False)},
+        {"sentence_index": "not passed"},
+    ),
+    "wasm-js": (
+        "src/js/chunk.js",
+        "export function emit(onChunk, n) {\n  onChunk(new Float32Array(n));\n}\n",
+        {"type": ("Float32Array", True)},
+        {"audio": "the Float32Array is the samples",
+         "sentence_index": "not passed", "is_final": "the Promise resolves"},
+    ),
+    "c-api": (
+        "src/c/chunk.h",
+        "typedef struct Chunk {\n    const float *samples;\n    int is_last;\n} Chunk;\n",
+        {"type": ("Chunk", False), "audio": ("Chunk.samples", False),
+         "is_final": ("Chunk.is_last", False)},
+        {"sentence_index": "not passed"},
+    ),
+}
+
 
 def _key(runtime: str) -> str:
     return KEY.get(runtime, runtime)
 
 
+def _chunk_lines(
+    applies_to: list[str],
+    entry_points: dict[str, list[tuple[str, str]]],
+    chunk_runtimes: dict[str, tuple[dict[str, tuple[str, bool]], dict[str, str]]],
+    chunk_fields: list[str],
+) -> list[str]:
+    lines = ["[chunk.fields]"]
+    lines += [f'{field} = "what {field} is"' for field in chunk_fields]
+    for runtime in applies_to:
+        if runtime not in chunk_runtimes:
+            continue
+        key = _key(runtime)
+        names, absent = chunk_runtimes[runtime]
+        eps = entry_points.get(runtime) or [("", "")]
+        lines += [
+            f"[chunk.runtimes.{key}]",
+            f'api = "{eps[0][1]}"',
+            'samples = "int16"',
+            f"[chunk.runtimes.{key}.names]",
+        ]
+        source = CHUNK_SOURCES[runtime][0]
+        for role, (name, builtin) in names.items():
+            extra = ", builtin = true" if builtin else ""
+            lines.append(f'{role} = {{ source = "{source}", name = "{name}"{extra} }}')
+        lines.append(f"[chunk.runtimes.{key}.absent]")
+        lines += [f'{field} = "{reason}"' for field, reason in absent.items()]
+    return lines
+
+
+def _default_chunk_runtimes() -> dict[str, tuple[dict[str, tuple[str, bool]], dict[str, str]]]:
+    return {rt: (dict(names), dict(absent)) for rt, (_p, _t, names, absent) in CHUNK_SOURCES.items()}
+
+
 def _contract_text(
     applies_to: list[str],
     entry_points: dict[str, list[tuple[str, str]]],
+    chunk_runtimes: dict[str, tuple[dict[str, tuple[str, bool]], dict[str, str]]] | None = None,
+    chunk_fields: list[str] | None = None,
 ) -> str:
     lines = [
         "[meta]",
@@ -90,10 +184,17 @@ def _contract_text(
             ]
     lines += [
         "[chunk]",
+        'unit = "sentence"',
         "sample_rate = 22050",
-        "bit_depth = 16",
         "channels = 1",
-        'endianness = "little"',
+    ]
+    lines += _chunk_lines(
+        applies_to,
+        entry_points,
+        _default_chunk_runtimes() if chunk_runtimes is None else chunk_runtimes,
+        CHUNK_FIELDS if chunk_fields is None else chunk_fields,
+    )
+    lines += [
         "[buffering]",
         'unit = "sentence"',
         "[is_final]",
@@ -121,6 +222,8 @@ def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _write(tmp_path, "docs/spec/text-splitter-contract.toml", "[meta]\n")
     for path, _symbol, text in SOURCES.values():
         _write(tmp_path, path, text)
+    for path, text, _names, _absent in CHUNK_SOURCES.values():
+        _write(tmp_path, path, text)
     contract_path = tmp_path / "docs/spec/streaming-api-contract.toml"
     monkeypatch.setattr(gate, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(gate, "CONTRACT_PATH", contract_path)
@@ -128,11 +231,15 @@ def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     def run(
         applies_to: list[str] | None = None,
         entry_points: dict[str, list[tuple[str, str]]] | None = None,
+        chunk_runtimes=None,
+        chunk_fields: list[str] | None = None,
     ) -> int:
         contract_path.write_text(
             _contract_text(
                 ALL_RUNTIMES if applies_to is None else applies_to,
                 _default_entry_points() if entry_points is None else entry_points,
+                chunk_runtimes,
+                chunk_fields,
             ),
             encoding="utf-8",
         )
@@ -263,6 +370,146 @@ def test_a_go_method_on_another_receiver_fails(fake_repo) -> None:
 def test_the_real_contract_passes() -> None:
     """The contract in the repository names functions that exist on dev."""
     assert gate.main() == 0
+
+
+# --- [chunk.runtimes]: the chunk each runtime really hands over (#1127) -----
+
+
+def test_a_runtime_without_a_chunk_mapping_fails(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    chunk_runtimes = _default_chunk_runtimes()
+    del chunk_runtimes["go"]
+    assert run(chunk_runtimes=chunk_runtimes) != 0
+    assert "chunk.runtimes.go" in capsys.readouterr().err
+
+
+def test_no_chunk_mapping_at_all_fails(fake_repo, capsys) -> None:
+    """Zero names checked must not read as a pass."""
+    _root, run = fake_repo
+    assert run(chunk_runtimes={}) != 0
+    assert "chunk.runtimes" in capsys.readouterr().err
+
+
+def test_an_empty_chunk_fields_table_fails(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    chunk_runtimes = {rt: ({"type": names["type"]}, {}) for rt, (names, _a) in
+                      _default_chunk_runtimes().items()}
+    assert run(chunk_runtimes=chunk_runtimes, chunk_fields=[]) != 0
+    assert "chunk.fields" in capsys.readouterr().err
+
+
+def test_a_field_neither_named_nor_absent_fails(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    chunk_runtimes = _default_chunk_runtimes()
+    del chunk_runtimes["rust"][1]["is_final"]
+    assert run(chunk_runtimes=chunk_runtimes) != 0
+    err = capsys.readouterr().err
+    assert "chunk.runtimes.rust" in err and "is_final" in err
+
+
+def test_a_field_both_named_and_absent_fails(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    chunk_runtimes = _default_chunk_runtimes()
+    chunk_runtimes["c-api"][1]["is_final"] = "no flag"
+    assert run(chunk_runtimes=chunk_runtimes) != 0
+    assert "is_final" in capsys.readouterr().err
+
+
+def test_a_name_for_a_field_not_in_chunk_fields_fails(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    chunk_runtimes = _default_chunk_runtimes()
+    chunk_runtimes["c-api"][0]["error_code"] = ("Chunk.is_last", False)
+    assert run(chunk_runtimes=chunk_runtimes) != 0
+    assert "error_code" in capsys.readouterr().err
+
+
+def test_a_field_that_no_runtime_implements_fails(fake_repo, capsys) -> None:
+    """The shape of #1127: a field every runtime lacks is not part of the contract."""
+    _root, run = fake_repo
+    chunk_runtimes = _default_chunk_runtimes()
+    for _names, absent in chunk_runtimes.values():
+        absent["error_code"] = "not implemented"
+    assert run(chunk_runtimes=chunk_runtimes, chunk_fields=[*CHUNK_FIELDS, "error_code"]) != 0
+    assert "error_code" in capsys.readouterr().err
+
+
+def test_a_chunk_api_that_is_not_an_entry_point_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    contract = _contract_text(ALL_RUNTIMES, _default_entry_points()).replace(
+        'api = "Voice.SynthesizeStream"', 'api = "Synthesizer.Stream"'
+    )
+    (root / "docs/spec/streaming-api-contract.toml").write_text(contract, encoding="utf-8")
+    assert gate.main() != 0
+    assert "Synthesizer.Stream" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("runtime", ALL_RUNTIMES)
+def test_a_chunk_type_the_source_does_not_define_fails(fake_repo, capsys, runtime: str) -> None:
+    root, run = fake_repo
+    path = CHUNK_SOURCES[runtime][0]
+    _write(root, path, "package p\n" if runtime == "go" else "\n")
+    assert run() != 0
+    assert path in capsys.readouterr().err
+
+
+# A member name that the source spells differently (the field was renamed).
+RENAMED_MEMBER: dict[str, tuple[str, str]] = {
+    "python": ("    audio: bytes", "    samples: bytes"),
+    "rust": ("pub index: usize", "pub position: usize"),
+    "csharp": ("short[] Audio", "short[] Samples"),
+    "go": ("\tClose() error", "\tFlush() error"),
+    "c-api": ("int is_last", "int last"),
+}
+
+
+@pytest.mark.parametrize("runtime", sorted(RENAMED_MEMBER))
+def test_a_member_the_type_does_not_declare_fails(fake_repo, capsys, runtime: str) -> None:
+    root, run = fake_repo
+    path, text, _names, _absent = CHUNK_SOURCES[runtime]
+    old, new = RENAMED_MEMBER[runtime]
+    assert old in text
+    _write(root, path, text.replace(old, new))
+    assert run() != 0
+    assert path in capsys.readouterr().err
+
+
+def test_a_member_on_another_type_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    _write(
+        root,
+        CHUNK_SOURCES["rust"][0],
+        "pub struct Chunk<T> {\n    pub index: usize,\n    pub result: T,\n}\n"
+        "pub struct Other {\n    pub audio: Vec<i16>,\n}\n",
+    )
+    assert run() != 0
+    assert "Chunk.audio" in capsys.readouterr().err
+
+
+def test_a_member_only_in_a_comment_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    _write(
+        root,
+        CHUNK_SOURCES["c-api"][0],
+        "typedef struct Chunk {\n    const float *samples;\n    /* int is_last; */\n} Chunk;\n",
+    )
+    assert run() != 0
+    assert "Chunk.is_last" in capsys.readouterr().err
+
+
+def test_a_builtin_type_only_in_a_comment_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    _write(root, CHUNK_SOURCES["wasm-js"][0], "// onChunk(new Float32Array(n));\n")
+    assert run() != 0
+    assert "Float32Array" in capsys.readouterr().err
+
+
+def test_the_real_contract_maps_every_runtime() -> None:
+    """Every runtime of the real contract names its chunk type in [chunk.runtimes]."""
+    contract = gate.tomllib.loads(gate.CONTRACT_PATH.read_text(encoding="utf-8"))
+    runtimes = contract["chunk"]["runtimes"]
+    for runtime in contract["meta"]["applies_to"]:
+        assert "type" in runtimes[gate.RUNTIME_KEY_MAP[runtime]]["names"], runtime
+    assert "error_code" not in contract["chunk"]["fields"]
 
 
 # --- gate_source.strip_comments_and_strings edge cases ----------------------
