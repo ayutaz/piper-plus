@@ -144,29 +144,163 @@ def _apply_n_phoneme_rules(tokens: list[str]) -> list[str]:
     return result
 
 
+# Dictionary files larger than this are refused (as piper_plus_g2p does).
+MAX_DICT_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
+
+# Priority of an entry that gives none (v1.0, plain strings, ``replacements``).
+_DEFAULT_PRIORITY = 5
+
+# An ASCII-only key must not touch an ASCII letter or digit on either side.
+_ASCII_WORD_BEFORE = r"(?<![a-zA-Z0-9])"
+_ASCII_WORD_AFTER = r"(?![a-zA-Z0-9])"
+
+
 class CustomDictionary:
-    """Simple custom dictionary for phoneme replacement."""
+    """Words to rewrite in the text before Japanese G2P.
 
-    def __init__(self, dict_path: str | None = None):
-        self.replacements = {}
+    Reads the JSON v1.0 / v2.0 dictionaries of
+    docs/features/custom-dictionary.md and applies them with the rules every
+    runtime follows; ``tests/fixtures/dictionary/apply_cases.json`` pins them
+    (generated from ``piper_plus_g2p.custom_dict``, which this mirrors so the
+    runtime package needs no ``piper-plus-g2p`` dependency):
 
-        if dict_path and os.path.exists(dict_path):
+    - A key that contains a non-ASCII character is replaced wherever it
+      occurs. An ASCII-only key is replaced only where the characters before
+      and after it are not ASCII letters or digits.
+    - A key with both upper- and lower-case letters matches only that
+      spelling; any other key matches in any case.
+    - Case-sensitive keys are applied first, then the others; within each
+      group longer keys (in code points) go first.
+    - Two case-insensitive entries with the same key: the later one replaces
+      the earlier one only if its priority is higher.
+
+    The older ``{"replacements": {"word": "reading"}}`` file is still read;
+    its words are entries with priority 5 under the same rules.
+
+    ``CustomDictionary(path)`` / ``CustomDictionary([path, ...])`` logs a
+    file it cannot read and goes on without it, as before; call
+    :meth:`load_dictionary` to get the error instead.
+    """
+
+    def __init__(self, dict_path: str | list[str] | None = None):
+        self.entries: dict[str, dict] = {}
+        self.case_sensitive_entries: dict[str, dict] = {}
+        self._patterns: dict[tuple[str, bool], re.Pattern] = {}
+
+        if dict_path is None:
+            return
+        paths = [dict_path] if isinstance(dict_path, (str, os.PathLike)) else dict_path
+        for path in paths:
+            if not os.path.exists(path):
+                continue
             try:
-                with open(dict_path, encoding="utf-8") as f:
-                    data = json.load(f)
-                    self.replacements = data.get("replacements", {})
-                _LOGGER.info(
-                    "Loaded custom dictionary with %d entries",
-                    len(self.replacements),
-                )
+                self.load_dictionary(path)
             except Exception as e:
-                _LOGGER.warning("Failed to load custom dictionary: %s", e)
+                _LOGGER.warning("Failed to load custom dictionary %s: %s", path, e)
+
+    @property
+    def replacements(self) -> dict[str, str]:
+        """Every entry as ``{key: reading}`` (case-insensitive keys in lower case)."""
+        merged = {
+            word: str(entry["pronunciation"]) for word, entry in self.entries.items()
+        }
+        merged.update(
+            (word, str(entry["pronunciation"]))
+            for word, entry in self.case_sensitive_entries.items()
+        )
+        return merged
+
+    def __len__(self) -> int:
+        return len(self.entries) + len(self.case_sensitive_entries)
+
+    def __bool__(self) -> bool:
+        # An empty dictionary is still a dictionary (callers test ``if d:``
+        # to mean "was one given", and applying it is a no-op anyway).
+        return True
+
+    def load_dictionary(self, dict_path: str | os.PathLike) -> None:
+        """Add the entries of one dictionary file.
+
+        Raises ``FileNotFoundError`` for a missing file and ``ValueError``
+        for one that is too large or is not JSON.
+        """
+        path = Path(dict_path)
+        if not path.exists():
+            raise FileNotFoundError(f"Dictionary file not found: {dict_path}")
+        size = path.stat().st_size
+        if size > MAX_DICT_FILE_SIZE:
+            raise ValueError(
+                f"Dictionary file too large: {size} bytes > {MAX_DICT_FILE_SIZE}"
+            )
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"Invalid JSON in dictionary file {dict_path}: {e}") from e
+
+        before = len(self)
+        version = data.get("version", "1.0")
+        if version in ("1.0", "2.0"):
+            for word, value in data.get("entries", {}).items():
+                if version == "2.0" and word.startswith("//"):
+                    continue  # comment
+                self._add(word, value, default_priority=version == "2.0")
+        for word, reading in data.get("replacements", {}).items():
+            self._add(word, reading)
+        _LOGGER.info(
+            "Loaded custom dictionary %s (%d entries)", dict_path, len(self) - before
+        )
+
+    def _add(self, word: str, value: object, default_priority: bool = True) -> None:
+        if isinstance(value, str):
+            entry: dict = {"pronunciation": value, "priority": _DEFAULT_PRIORITY}
+        elif isinstance(value, dict) and isinstance(value.get("pronunciation"), str):
+            entry = dict(value)
+            # A v1.0 object entry without "priority" compares as 0, as in
+            # piper_plus_g2p (only v2.0 fills in the default).
+            if default_priority:
+                entry.setdefault("priority", _DEFAULT_PRIORITY)
+        else:
+            return  # nothing to read the word as
+
+        if word != word.lower() and word != word.upper():
+            self.case_sensitive_entries[word] = entry
+            return
+        key = word.lower()
+        existing = self.entries.get(key)
+        if existing is not None and int(entry.get("priority", 0)) <= int(
+            existing.get("priority", 0)
+        ):
+            return  # the entry already there wins
+        self.entries[key] = entry
+
+    def _pattern(self, word: str, case_sensitive: bool) -> re.Pattern:
+        key = (word, case_sensitive)
+        pattern = self._patterns.get(key)
+        if pattern is None:
+            escaped = re.escape(word)
+            if word.isascii():
+                escaped = _ASCII_WORD_BEFORE + escaped + _ASCII_WORD_AFTER
+            pattern = re.compile(escaped, 0 if case_sensitive else re.IGNORECASE)
+            self._patterns[key] = pattern
+        return pattern
 
     def apply(self, text: str) -> str:
-        """Apply dictionary replacements to text."""
-        for word, replacement in self.replacements.items():
-            text = text.replace(word, replacement)
+        """Return *text* with the dictionary words replaced by their readings."""
+        for group, case_sensitive in (
+            (self.case_sensitive_entries, True),
+            (self.entries, False),
+        ):
+            for word, entry in sorted(
+                group.items(), key=lambda item: len(item[0]), reverse=True
+            ):
+                text = self._pattern(word, case_sensitive).sub(
+                    lambda _m, r=str(entry["pronunciation"]): r, text
+                )
         return text
+
+    # The name piper_plus_g2p.custom_dict uses.
+    apply_to_text = apply
 
 
 # OpenJTalk has a buffer limit (~2700 chars). Split on sentence boundaries.

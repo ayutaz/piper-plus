@@ -250,9 +250,17 @@ def test_golden_cases_rows_match_training(model_voice):
     assert compared >= 300
 
 
-def test_openjtalk_rows_match_runtime_fixture():
-    """Single-language openjtalk model: ``ja_openjtalk_runtime_ids.json``."""
+def test_openjtalk_rows_match_runtime_fixture(monkeypatch):
+    """Single-language openjtalk model: ``ja_openjtalk_runtime_ids.json``.
+
+    The fixture pins the G2P without a custom dictionary
+    (``scripts/regenerate_ja_openjtalk_runtime_ids.py``), so the default
+    dictionary a repository checkout finds is left out.
+    """
     pytest.importorskip("pyopenjtalk")
+    from piper_plus.phonemize import japanese
+
+    monkeypatch.setattr(japanese, "get_default_dictionary", lambda: None)
     from piper_plus.config import PiperConfig
     from piper_plus.voice import PiperVoice
 

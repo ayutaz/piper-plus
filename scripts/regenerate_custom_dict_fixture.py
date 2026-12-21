@@ -4,7 +4,8 @@
 Source of truth: ``src/python/g2p/piper_plus_g2p/custom_dict.py``
 Output:          ``tests/fixtures/dictionary/apply_cases.json``
 
-Every runtime with a pronunciation dictionary (Python g2p, Rust, Go, C#, C++)
+Every runtime with a pronunciation dictionary (Python g2p, Python runtime, Rust,
+Go, C#, C++)
 loads the dictionaries of each case from this fixture, applies them to the
 inputs, and compares the text with ``expected``. The expected text is what the
 Python ``CustomDictionary`` produces, so the rules below are the contract
@@ -59,6 +60,7 @@ CANONICAL = REPO_ROOT / "src" / "python" / "g2p" / "piper_plus_g2p" / "custom_di
 # The runtime tests that read the fixture.
 CONSUMER_TESTS = [
     "src/python/g2p/tests/test_custom_dict_contract.py",
+    "src/python_run/tests/test_custom_dictionary_runtime.py",
     "src/rust/piper-plus-g2p/tests/custom_dict_contract.rs",
     "src/go/phonemize/custom_dict_contract_test.go",
     "src/csharp/PiperPlus.Core.Tests/CustomDictionaryContractTests.cs",
