@@ -395,6 +395,276 @@ TEST_F(CApiIntegrationTest, IteratorReuse) {
     piper_plus_free(engine);
 }
 
+// ===== Text with no sentence (empty, whitespace, control characters) =====
+//
+// The four entry points read a text with no sentence the same way, as the
+// streaming APIs of Python, Rust, C# and Go do: no audio, no error
+// (docs/spec/streaming-api-contract.toml [empty_input]). synth_start used to
+// return OK for whitespace and leave no iterator, so the first synth_next --
+// and so synthesize_streaming / _ex -- failed with PIPER_PLUS_ERR, while ""
+// and control characters were PIPER_PLUS_ERR_TEXT in synth_start but OK in
+// piper_plus_synthesize.
+
+namespace {
+
+const std::vector<std::string>& textsWithNoSentence() {
+    static const std::vector<std::string> texts = {
+        "", "   ", " \n\t\r ", "\xE3\x80\x80", "\x01\x7f", " \x01 \x7f "};
+    return texts;
+}
+
+std::string printable(const std::string& text) {
+    std::string out;
+    static const char hex[] = "0123456789ABCDEF";
+    for (unsigned char c : text) {
+        out += "\\x";
+        out += hex[c >> 4];
+        out += hex[c & 0xF];
+    }
+    return "\"" + out + "\"";
+}
+
+int countingCallback(const float*, int32_t, int32_t, void* user_data) {
+    ++*static_cast<int*>(user_data);
+    return 0;
+}
+
+void countingVoidCallback(const float*, int32_t, int32_t, void* user_data) {
+    ++*static_cast<int*>(user_data);
+}
+
+}  // namespace
+
+TEST_F(CApiIntegrationTest, NoSentenceSynthesizeReturnsNoAudio) {
+    auto* engine = createEngine();
+    ASSERT_NE(engine, nullptr) << piper_plus_get_last_error();
+    auto opts = piper_plus_default_options();
+
+    for (const auto& text : textsWithNoSentence()) {
+        float* samples = nullptr;
+        int32_t num_samples = -1, sample_rate = 0;
+        EXPECT_EQ(piper_plus_synthesize(engine, text.c_str(), &opts, &samples, &num_samples,
+                                        &sample_rate),
+                  PIPER_PLUS_OK)
+            << printable(text) << ": " << piper_plus_get_last_error();
+        EXPECT_EQ(num_samples, 0) << printable(text);
+        EXPECT_EQ(samples, nullptr) << printable(text);
+        EXPECT_GT(sample_rate, 0) << printable(text);
+        piper_plus_free_audio(samples);
+    }
+    piper_plus_free(engine);
+}
+
+TEST_F(CApiIntegrationTest, NoSentenceIteratorEndsWithAnEmptyLastChunk) {
+    auto* engine = createEngine();
+    ASSERT_NE(engine, nullptr) << piper_plus_get_last_error();
+    auto opts = piper_plus_default_options();
+
+    for (const auto& text : textsWithNoSentence()) {
+        const PiperPlusStatus started = piper_plus_synth_start(engine, text.c_str(), &opts);
+        EXPECT_EQ(started, PIPER_PLUS_OK) << printable(text) << ": " << piper_plus_get_last_error();
+        if (started != PIPER_PLUS_OK) continue;
+
+        PiperPlusAudioChunk chunk = {};
+        chunk.num_samples = -1;
+        EXPECT_EQ(piper_plus_synth_next(engine, &chunk), PIPER_PLUS_DONE)
+            << printable(text) << ": " << piper_plus_get_last_error();
+        EXPECT_EQ(chunk.num_samples, 0) << printable(text);
+        EXPECT_EQ(chunk.is_last, 1) << printable(text);
+        EXPECT_GT(chunk.sample_rate, 0) << printable(text);
+
+        // The iterator is finished, as after the last chunk of any text.
+        PiperPlusAudioChunk after = {};
+        EXPECT_EQ(piper_plus_synth_next(engine, &after), PIPER_PLUS_ERR) << printable(text);
+    }
+
+    // The engine is not left busy.
+    float* samples = nullptr;
+    int32_t num_samples = 0, sample_rate = 0;
+    EXPECT_EQ(piper_plus_synthesize(engine, "Hello.", &opts, &samples, &num_samples, &sample_rate),
+              PIPER_PLUS_OK)
+        << piper_plus_get_last_error();
+    EXPECT_GT(num_samples, 0);
+    piper_plus_free_audio(samples);
+    piper_plus_free(engine);
+}
+
+TEST_F(CApiIntegrationTest, NoSentenceStreamingCallsNoCallback) {
+    auto* engine = createEngine();
+    ASSERT_NE(engine, nullptr) << piper_plus_get_last_error();
+    auto opts = piper_plus_default_options();
+
+    for (const auto& text : textsWithNoSentence()) {
+        int calls = 0;
+        EXPECT_EQ(piper_plus_synthesize_streaming(engine, text.c_str(), &opts, countingVoidCallback,
+                                                  &calls),
+                  PIPER_PLUS_OK)
+            << printable(text) << ": " << piper_plus_get_last_error();
+        EXPECT_EQ(calls, 0) << printable(text);
+
+        int callsEx = 0;
+        EXPECT_EQ(piper_plus_synthesize_streaming_ex(engine, text.c_str(), &opts, countingCallback,
+                                                     &callsEx),
+                  PIPER_PLUS_OK)
+            << printable(text) << ": " << piper_plus_get_last_error();
+        EXPECT_EQ(callsEx, 0) << printable(text);
+    }
+
+    // The engine still streams a real text afterwards.
+    int calls = 0;
+    EXPECT_EQ(piper_plus_synthesize_streaming(engine, "Hello. World.", &opts, countingVoidCallback,
+                                              &calls),
+              PIPER_PLUS_OK)
+        << piper_plus_get_last_error();
+    EXPECT_EQ(calls, 2);
+    piper_plus_free(engine);
+}
+
+// Punctuation alone is a sentence: every entry point reads it, and they agree
+// on whether it has audio.
+TEST_F(CApiIntegrationTest, PunctuationOnlyTextAgreesAcrossEntryPoints) {
+    auto* engine = createEngine();
+    ASSERT_NE(engine, nullptr) << piper_plus_get_last_error();
+    auto opts = piper_plus_default_options();
+    opts.noise_scale = 0.0f;
+    opts.noise_w = 0.0f;
+
+    for (const std::string text :
+         {".", "...", "\xE3\x80\x82", "!?", "\xE3\x80\x81", "-", "  .  "}) {
+        float* samples = nullptr;
+        int32_t num_samples = 0, sample_rate = 0;
+        ASSERT_EQ(piper_plus_synthesize(engine, text.c_str(), &opts, &samples, &num_samples,
+                                        &sample_rate),
+                  PIPER_PLUS_OK)
+            << printable(text) << ": " << piper_plus_get_last_error();
+        piper_plus_free_audio(samples);
+
+        ASSERT_EQ(piper_plus_synth_start(engine, text.c_str(), &opts), PIPER_PLUS_OK)
+            << printable(text) << ": " << piper_plus_get_last_error();
+        int32_t iterated = 0;
+        for (;;) {
+            PiperPlusAudioChunk chunk = {};
+            const PiperPlusStatus rc = piper_plus_synth_next(engine, &chunk);
+            ASSERT_GE(rc, PIPER_PLUS_OK) << printable(text) << ": " << piper_plus_get_last_error();
+            iterated += chunk.num_samples;
+            if (rc == PIPER_PLUS_DONE) break;
+        }
+
+        int calls = 0;
+        ASSERT_EQ(piper_plus_synthesize_streaming(engine, text.c_str(), &opts, countingVoidCallback,
+                                                  &calls),
+                  PIPER_PLUS_OK)
+            << printable(text) << ": " << piper_plus_get_last_error();
+        int callsEx = 0;
+        ASSERT_EQ(piper_plus_synthesize_streaming_ex(engine, text.c_str(), &opts, countingCallback,
+                                                     &callsEx),
+                  PIPER_PLUS_OK)
+            << printable(text) << ": " << piper_plus_get_last_error();
+
+        EXPECT_EQ(iterated, num_samples) << printable(text);
+        EXPECT_EQ(calls > 0, num_samples > 0) << printable(text);
+        EXPECT_EQ(callsEx, calls) << printable(text);
+    }
+    piper_plus_free(engine);
+}
+
+// A custom dictionary can turn the whole text into an empty one after
+// synth_start's checks: synth_start then had no sentence, returned OK and left
+// no iterator, so synth_next and both streaming calls failed with
+// PIPER_PLUS_ERR, while piper_plus_synthesize returned no audio.
+TEST_F(CApiIntegrationTest, NoSentenceAfterTheCustomDictionary) {
+    auto* engine = createEngine();
+    ASSERT_NE(engine, nullptr) << piper_plus_get_last_error();
+    const std::string dict = testing::TempDir() + "c-api-empty-dict.json";
+    {
+        std::ofstream out(dict, std::ios::binary);
+        out << R"({"version":"2.0","entries":{"hola":{"pronunciation":"","priority":9}}})";
+    }
+    ASSERT_EQ(piper_plus_load_custom_dict(engine, dict.c_str()), PIPER_PLUS_OK)
+        << piper_plus_get_last_error();
+    auto opts = piper_plus_default_options();
+
+    float* samples = nullptr;
+    int32_t num_samples = -1, sample_rate = 0;
+    EXPECT_EQ(piper_plus_synthesize(engine, "hola", &opts, &samples, &num_samples, &sample_rate),
+              PIPER_PLUS_OK)
+        << piper_plus_get_last_error();
+    EXPECT_EQ(num_samples, 0);
+    piper_plus_free_audio(samples);
+
+    ASSERT_EQ(piper_plus_synth_start(engine, "hola", &opts), PIPER_PLUS_OK)
+        << piper_plus_get_last_error();
+    PiperPlusAudioChunk chunk = {};
+    chunk.num_samples = -1;
+    EXPECT_EQ(piper_plus_synth_next(engine, &chunk), PIPER_PLUS_DONE)
+        << piper_plus_get_last_error();
+    EXPECT_EQ(chunk.num_samples, 0);
+    EXPECT_EQ(chunk.is_last, 1);
+
+    int calls = 0;
+    EXPECT_EQ(piper_plus_synthesize_streaming(engine, "hola", &opts, countingVoidCallback, &calls),
+              PIPER_PLUS_OK)
+        << piper_plus_get_last_error();
+    int callsEx = 0;
+    EXPECT_EQ(piper_plus_synthesize_streaming_ex(engine, "hola", &opts, countingCallback, &callsEx),
+              PIPER_PLUS_OK)
+        << piper_plus_get_last_error();
+    EXPECT_EQ(calls, 0);
+    EXPECT_EQ(callsEx, 0);
+    std::remove(dict.c_str());
+    piper_plus_free(engine);
+}
+
+// The options of a text with no sentence do not stay on the engine: a later
+// call with the default options reads as before. applySynthOptions keeps a
+// language_id (or speaker_id) of -1 as it is, so one that stayed from an
+// earlier call would change the audio.
+TEST_F(CApiIntegrationTest, NoSentenceIteratorDoesNotKeepItsOptions) {
+    auto* engine = createEngine();
+    ASSERT_NE(engine, nullptr) << piper_plus_get_last_error();
+    const int32_t es = piper_plus_language_id(engine, "es");
+    ASSERT_GE(es, 0);
+    auto deterministic = piper_plus_default_options();
+    deterministic.noise_scale = 0.0f;
+    deterministic.noise_w = 0.0f;
+    ASSERT_LT(deterministic.language_id, 0);
+
+    auto synthesized = [&](const PiperPlusSynthOptions& o) {
+        float* samples = nullptr;
+        int32_t num_samples = 0, sample_rate = 0;
+        EXPECT_EQ(
+            piper_plus_synthesize(engine, "Hello world.", &o, &samples, &num_samples, &sample_rate),
+            PIPER_PLUS_OK)
+            << piper_plus_get_last_error();
+        std::vector<float> out(samples, samples + num_samples);
+        piper_plus_free_audio(samples);
+        return out;
+    };
+    const auto before = synthesized(deterministic);
+    ASSERT_FALSE(before.empty());
+    auto spanish = deterministic;
+    spanish.language_id = es;
+    ASSERT_NE(synthesized(spanish), before) << "language_id must change the audio";
+
+    // The dictionary empties "hola", so synth_start has no sentence.
+    const std::string dict = testing::TempDir() + "c-api-empty-dict-options.json";
+    {
+        std::ofstream out(dict, std::ios::binary);
+        out << R"({"version":"2.0","entries":{"hola":{"pronunciation":"","priority":9}}})";
+    }
+    ASSERT_EQ(piper_plus_load_custom_dict(engine, dict.c_str()), PIPER_PLUS_OK)
+        << piper_plus_get_last_error();
+    ASSERT_EQ(piper_plus_synth_start(engine, "hola", &spanish), PIPER_PLUS_OK)
+        << piper_plus_get_last_error();
+    PiperPlusAudioChunk chunk = {};
+    EXPECT_EQ(piper_plus_synth_next(engine, &chunk), PIPER_PLUS_DONE)
+        << piper_plus_get_last_error();
+
+    EXPECT_EQ(synthesized(deterministic), before);
+    std::remove(dict.c_str());
+    piper_plus_free(engine);
+}
+
 // ===== Phase 4: Custom dictionary integration tests =====
 
 TEST_F(CApiIntegrationTest, CustomDictLoadAndCount) {
