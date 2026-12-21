@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "comment": "How every runtime reads the numeric ORT/G2P environment variables (issue #1081). Spec: [env_vars.parsing] of docs/spec/ort-session-contract.toml. Read by the Python, Rust, C#, C++ and Go tests. `value: null` means the variable is unset. Surrounding whitespace is trimmed before parsing. An integer is a base-10 string with an optional leading '+' or '-' that fits in a signed 64-bit integer; anything else (decimal point, trailing text, hex prefix, inner whitespace) is not an integer.",
+  "intra_threads": {
+    "env_var": "PIPER_PLUS_INTRA_THREADS",
+    "comment": "An integer is clamped to [1, max], where max is the runtime's explicit-value cap (4, or 8 for the Python CPU runtime on macOS arm64). A value that is not an integer is ignored with a warning and the auto-detected count is used; an unset variable uses the auto-detected count silently. Tests inject auto_detected so that 'auto' cannot coincide with an explicit expectation. expected is an integer, \"max\" or \"auto\".",
+    "auto_detected": 3,
+    "cases": [
+      {"name": "unset", "value": null, "expected": "auto"},
+      {"name": "empty", "value": "", "expected": "auto"},
+      {"name": "whitespace_only", "value": " \t ", "expected": "auto"},
+      {"name": "one", "value": "1", "expected": 1},
+      {"name": "plain", "value": "2", "expected": 2},
+      {"name": "surrounding_whitespace", "value": " \t2\n ", "expected": 2},
+      {"name": "plus_sign", "value": "+2", "expected": 2},
+      {"name": "zero", "value": "0", "expected": 1},
+      {"name": "zero_with_whitespace", "value": " 0 ", "expected": 1},
+      {"name": "negative_one", "value": "-1", "expected": 1},
+      {"name": "negative_large", "value": "-100", "expected": 1},
+      {"name": "above_max", "value": "100", "expected": "max"},
+      {"name": "above_32bit", "value": "99999999999", "expected": "max"},
+      {"name": "decimal", "value": "2.5", "expected": "auto"},
+      {"name": "trailing_text", "value": "2abc", "expected": "auto"},
+      {"name": "hex_prefix", "value": "0x2", "expected": "auto"},
+      {"name": "word", "value": "abc", "expected": "auto"},
+      {"name": "inner_whitespace", "value": "1 2", "expected": "auto"}
+    ]
+  },
+  "g2p_parallelism": {
+    "env_var": "PIPER_PLUS_G2P_PARALLELISM",
+    "comment": "An integer <= 1 selects the serial path (1). An integer >= 2 is the worker count, capped at n_sentences. A value that is not an integer, and an unset variable, select auto, which is min(n_sentences, max(2, cores / 2), 4) and 1 when n_sentences <= 1. With n_sentences = 8 auto lies in [2, 4], so no explicit expectation below can coincide with it. expected is an integer or \"auto\".",
+    "n_sentences": 8,
+    "cases": [
+      {"name": "unset", "value": null, "expected": "auto"},
+      {"name": "empty", "value": "", "expected": "auto"},
+      {"name": "whitespace_only", "value": " \t ", "expected": "auto"},
+      {"name": "one", "value": "1", "expected": 1},
+      {"name": "zero", "value": "0", "expected": 1},
+      {"name": "negative_one", "value": "-1", "expected": 1},
+      {"name": "negative_large", "value": "-100", "expected": 1},
+      {"name": "negative_with_whitespace", "value": " -1 ", "expected": 1},
+      {"name": "plain", "value": "5", "expected": 5},
+      {"name": "surrounding_whitespace", "value": " \t5\n ", "expected": 5},
+      {"name": "plus_sign", "value": "+5", "expected": 5},
+      {"name": "above_n_sentences", "value": "100", "expected": 8},
+      {"name": "above_32bit", "value": "99999999999", "expected": 8},
+      {"name": "decimal", "value": "2.5", "expected": "auto"},
+      {"name": "trailing_text", "value": "3abc", "expected": "auto"},
+      {"name": "hex_prefix", "value": "0x5", "expected": "auto"},
+      {"name": "word", "value": "abc", "expected": "auto"},
+      {"name": "inner_whitespace", "value": "1 2", "expected": "auto"},
+      {"name": "single_sentence_explicit", "value": "5", "n_sentences": 1, "expected": 1},
+      {"name": "single_sentence_unset", "value": null, "n_sentences": 1, "expected": 1}
+    ]
+  }
+}

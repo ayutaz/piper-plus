@@ -442,7 +442,9 @@ def test_no_warmup_is_required_outside_the_documented_gaps():
 
     assert entry["runtimes"] == "common"
     skipped = {runtime for runtime, flag in _skips_by_pair(contract) if flag == "no-warmup"}
-    assert skipped == {"go"}
+    # Go runs the ORT warmup and declares --no-warmup (Issue #1081), so every
+    # runtime CLI must carry the flag.
+    assert skipped == set()
 
 
 def test_issue_1084_skips_are_gone():

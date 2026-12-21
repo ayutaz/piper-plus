@@ -55,10 +55,15 @@ device_label_cuda_format = "cuda{device_id}"  # "cuda0", "cuda1" (no dots)
 
 [cache.behavior]
 # Cache hit:  .opt.onnx + .ok both exist → load with ORT_DISABLE_ALL
-# Incomplete: .opt.onnx only (no .ok) → delete .opt.onnx, re-optimize
+# Partial:    only one of the two exists → treat as a miss. Delete NOTHING;
+#             the publish below replaces .opt.onnx and (re)writes .ok
+#             (see [cache.concurrency] partial_cache_policy)
 # Miss:       neither exists → optimize, save to a UNIQUE TEMP path, rename
 #             it onto .opt.onnx, then write .ok (see [cache.concurrency])
-# Load failure: cached model fails to load → delete both, re-optimize
+# Load failure: cached model fails to load → delete NOTHING, load the
+#             original model, re-optimize and publish with replace
+#             (on_load_failure). C#, the Python runtime, Python train and
+#             Rust all do this.
 # Write failure: PermissionError/OSError → warn, continue without cache
 
 [cache.concurrency]
@@ -104,11 +109,50 @@ rename_is_atomic_within_directory = true
 # replace). Discard the temp and carry on -- the session in hand was built
 # from the original model and is correct either way.
 on_rename_failure = "discard_temp_and_continue"
+# A cache that is only half there (.opt.onnx without .ok, or .ok without
+# .opt.onnx) is NEVER deleted. Readers use the cache only when both files
+# exist, so a half cache is never read, and the next publish replaces it: the
+# rename overwrites .opt.onnx and the sentinel is written again.
+#
+# Deleting it is what broke: writer B renamed its temp onto .opt.onnx; before
+# B wrote .ok, writer A saw ".opt.onnx without .ok", took it for an
+# interrupted write and deleted it; then B wrote .ok. Only .ok was left. C#
+# then saw the sentinel, decided "already published" and never published
+# again, so the cache stayed missing for good (`csharp-tests (macos-15)`,
+# CacheStorageTests.Create_ConcurrentWritersOnOneModel_AllLoadAndPublishOneCache:
+# `File.Exists(model.cpu.opt.onnx)` was false).
+partial_cache_policy = "leave_in_place_and_replace_on_publish"
+# "Already published, keep it" is decided only when BOTH .opt.onnx and .ok
+# exist; the temp is then discarded, because replacing a complete cache that a
+# reader may hold open is what denies that reader on Windows. Any other state
+# (.ok only, .opt.onnx only, neither) is published over.
+skip_publish_when = "cache_and_sentinel_both_exist"
+# Standing down for a complete cache another writer has published is normal
+# under concurrent loads, so it is logged at debug (Rust: info), never as a
+# warning. A publish that really fails (the rename is denied) still warns.
+already_published_log_level = "debug"
+# A published cache that fails to load is NOT deleted either: the failure may
+# be a reader racing a writer that has just replaced it, and deleting would
+# throw that writer's fresh cache away. The runtime loads the original model,
+# optimizes it into its own temp and publishes WITH replace, even though both
+# files exist, so a cache that really is broken gets replaced; if the replace
+# is denied the temp is discarded as for any lost rename. Before this, C#
+# only loaded the original model (a broken cache stayed broken and every load
+# paid for it) and the Python runtime raised instead of falling back.
+on_load_failure = "keep_files_and_replace_on_publish"
 # A crash between "ORT wrote the temp" and "rename" leaves an orphaned .tmp.
 # It is never read (the name is unique per writer) and is harmless. Sweeping
 # other writers' temps is deliberately NOT done: a .tmp that looks stale may
 # be a live write by a slower process.
 orphan_temp_policy = "leave_in_place"
+
+[cache.exceptions]
+# Runtimes that do not write the .opt.onnx cache yet. They create the session
+# from the original model on every load (ORT_ENABLE_ALL each time), so only
+# the first-load latency differs; the generated audio does not.
+# Go (issue #1081): session options and warmup follow this contract; the
+# cache is deferred, like C++ and WASM.
+go = "deferred"
 
 [env_vars]
 # Environment variables for runtime control
@@ -137,6 +181,30 @@ macos_arm64_explicit_intra_threads_max = 8
 # loading the model; library callers use the env var.
 # cache disable          -       -      -      ✓ (env)
 # intra threads          -       -      CLI    ✓ (env)
+
+[env_vars.parsing]
+# How every runtime reads the numeric variables (issue #1081). The cases are
+# tests/fixtures/ort_session/env_parse_cases.json, read by the Python, Rust,
+# C#, C++ and Go tests.
+#
+# Surrounding whitespace is trimmed first, in every runtime. An integer is a
+# base-10 string with an optional leading sign that fits in 64 bits; "2.5",
+# "2abc", "0x2" and "1 2" are not integers.
+trim_surrounding_whitespace = true
+# PIPER_PLUS_INTRA_THREADS: an integer is clamped to [1, max] (0 and negative
+# values become 1; max is 4, or macos_arm64_explicit_intra_threads_max for
+# the Python CPU runtime). Anything else is ignored with a warning and the
+# auto-detected count is used. Python is canonical.
+intra_threads_min = 1
+intra_threads_non_integer = "warn_and_auto_detect"
+# PIPER_PLUS_G2P_PARALLELISM: sentence-parallel G2P workers. An integer <= 1
+# selects the serial path; an integer >= 2 is the worker count, capped at the
+# number of sentences. Anything else, and an unset variable, select auto:
+# min(sentences, max(2, cores / 2), 4), and 1 for a single sentence.
+g2p_parallelism = "PIPER_PLUS_G2P_PARALLELISM"
+g2p_parallelism_serial_at_or_below = 1
+g2p_parallelism_auto_cap = 4
+g2p_parallelism_non_integer = "auto"
 
 [phonemize_cache]
 # Japanese phonemization LRU cache (Python only, Phase 1)

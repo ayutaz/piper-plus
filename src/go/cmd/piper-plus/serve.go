@@ -84,6 +84,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if len(customDictPaths) > 0 {
 		loadOpts = append(loadOpts, piperplus.WithCustomDict(customDictPaths...))
 	}
+	loadOpts = appendWarmupOption(loadOpts, noWarmup)
 
 	voice, err := piperplus.LoadVoice(ctx, resolvedModel, loadOpts...)
 	if err != nil {

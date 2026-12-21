@@ -3,13 +3,22 @@ Runtime tests for piper voice synthesis
 Tests actual implementation without excessive mocking
 """
 
+import json
+import logging
+import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+import onnxruntime
 import pytest
+
 from piper_plus.util import audio_float_to_int16
-from piper_plus.voice import _load_session_inline
+from piper_plus.voice import (
+    _get_env_intra_thread_limit,
+    _load_session_inline,
+    _resolve_g2p_parallelism,
+)
 
 
 class TestAudioUtils:
@@ -321,6 +330,191 @@ def test_runtime_cache_lost_rename_race_does_not_fail_the_load(tmp_path, monkeyp
     assert not Path(written[0]).exists()
 
 
+# The loader used to delete a `.opt.onnx` that had no `.ok` as "half written",
+# but a peer may be between its rename and its sentinel write; the delete then
+# left a lone `.ok`. The shared paths are no longer deleted: the next rename
+# replaces an old `.opt.onnx`, and a writer stands down only when BOTH files
+# are there. Contract: docs/spec/ort-session-contract.toml [cache.concurrency].
+
+
+def test_runtime_cache_sentinel_only_state_publishes_both(tmp_path, monkeypatch):
+    monkeypatch.delenv("PIPER_PLUS_DISABLE_CACHE", raising=False)
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"dummy")
+    cache = tmp_path / "model.cpu.opt.onnx"
+    sentinel = tmp_path / "model.cpu.opt.onnx.ok"
+    sentinel.write_text("ok")
+    written: list[str] = []
+    _, side_effect = _fake_session_writing_its_target(written)
+
+    with patch(
+        "piper_plus.voice.onnxruntime.InferenceSession", side_effect=side_effect
+    ):
+        _load_session_inline(str(model), use_cuda=False)
+
+    assert cache.read_bytes() == b"optimized"
+    assert sentinel.exists()
+    assert len(written) == 1
+    assert not Path(written[0]).exists()
+
+
+def test_runtime_cache_without_sentinel_is_not_deleted_and_is_replaced(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("PIPER_PLUS_DISABLE_CACHE", raising=False)
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"dummy")
+    cache = tmp_path / "model.cpu.opt.onnx"
+    sentinel = tmp_path / "model.cpu.opt.onnx.ok"
+    cache.write_bytes(b"old")
+    seen: dict = {}
+    session = MagicMock()
+
+    def side_effect(path, sess_options=None, providers=None):
+        # ORT is optimizing now; the peer's file must still be there.
+        seen["cache_existed_while_optimizing"] = cache.exists()
+        target = getattr(sess_options, "optimized_model_filepath", "")
+        if target:
+            Path(target).write_bytes(b"new")
+        return session
+
+    with patch(
+        "piper_plus.voice.onnxruntime.InferenceSession", side_effect=side_effect
+    ):
+        _load_session_inline(str(model), use_cuda=False)
+
+    assert seen["cache_existed_while_optimizing"] is True
+    assert cache.read_bytes() == b"new"
+    assert sentinel.exists()
+
+
+def test_runtime_cache_publish_skips_when_a_peer_already_published(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("PIPER_PLUS_DISABLE_CACHE", raising=False)
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"dummy")
+    cache = tmp_path / "model.cpu.opt.onnx"
+    sentinel = tmp_path / "model.cpu.opt.onnx.ok"
+    written: list[str] = []
+    session = MagicMock()
+
+    def side_effect(path, sess_options=None, providers=None):
+        target = getattr(sess_options, "optimized_model_filepath", "")
+        if target:
+            written.append(target)
+            Path(target).write_bytes(b"mine")
+        # Another writer publishes while this one is optimizing.
+        cache.write_bytes(b"peer")
+        sentinel.write_text("ok")
+        return session
+
+    with patch(
+        "piper_plus.voice.onnxruntime.InferenceSession", side_effect=side_effect
+    ):
+        result = _load_session_inline(str(model), use_cuda=False)
+
+    assert result is session
+    assert cache.read_bytes() == b"peer"
+    assert sentinel.exists()
+    assert len(written) == 1
+    assert not Path(written[0]).exists()
+
+
+def test_runtime_cache_already_published_is_not_a_warning(
+    tmp_path, monkeypatch, caplog
+):
+    """Standing down for a peer's complete cache is normal, not a failure."""
+    monkeypatch.delenv("PIPER_PLUS_DISABLE_CACHE", raising=False)
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"dummy")
+    cache = tmp_path / "model.cpu.opt.onnx"
+    sentinel = tmp_path / "model.cpu.opt.onnx.ok"
+
+    def side_effect(path, sess_options=None, providers=None):
+        target = getattr(sess_options, "optimized_model_filepath", "")
+        if target:
+            Path(target).write_bytes(b"mine")
+        cache.write_bytes(b"peer")
+        sentinel.write_text("ok")
+        return MagicMock()
+
+    caplog.set_level(logging.DEBUG, logger="piper_plus.voice")
+    with patch(
+        "piper_plus.voice.onnxruntime.InferenceSession", side_effect=side_effect
+    ):
+        _load_session_inline(str(model), use_cuda=False)
+
+    assert cache.read_bytes() == b"peer"
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert warnings == [], [r.getMessage() for r in warnings]
+    assert any("already published" in r.getMessage() for r in caplog.records)
+
+
+def test_runtime_cache_lost_rename_is_still_a_warning(tmp_path, monkeypatch, caplog):
+    """Only the 'already published' case is quiet; a real failure still warns."""
+    monkeypatch.delenv("PIPER_PLUS_DISABLE_CACHE", raising=False)
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"dummy")
+    written: list[str] = []
+    _, side_effect = _fake_session_writing_its_target(written)
+
+    caplog.set_level(logging.DEBUG, logger="piper_plus.voice")
+    with (
+        patch("piper_plus.voice.onnxruntime.InferenceSession", side_effect=side_effect),
+        patch("piper_plus.voice.os.replace", side_effect=OSError("denied")),
+    ):
+        _load_session_inline(str(model), use_cuda=False)
+
+    assert any(
+        r.levelno == logging.WARNING and "Could not publish" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_runtime_cache_load_failure_falls_back_and_replaces_the_cache(
+    tmp_path, monkeypatch
+):
+    """A published cache that ORT cannot load must not fail the load.
+
+    The original model is loaded instead, and the rebuilt cache replaces the
+    broken one even though both files exist (contract: on_load_failure).
+    """
+    monkeypatch.delenv("PIPER_PLUS_DISABLE_CACHE", raising=False)
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"dummy")
+    cache = tmp_path / "model.cpu.opt.onnx"
+    sentinel = tmp_path / "model.cpu.opt.onnx.ok"
+    cache.write_bytes(b"broken")
+    sentinel.write_text("ok")
+    calls: list[tuple[str, object, str]] = []
+    session = MagicMock()
+
+    def side_effect(path, sess_options=None, providers=None):
+        target = getattr(sess_options, "optimized_model_filepath", "")
+        calls.append((str(path), sess_options.graph_optimization_level, target))
+        if str(path) == str(cache.resolve()):
+            raise RuntimeError("cannot load the cached model")
+        if target:
+            Path(target).write_bytes(b"rebuilt")
+        return session
+
+    with patch(
+        "piper_plus.voice.onnxruntime.InferenceSession", side_effect=side_effect
+    ):
+        result = _load_session_inline(str(model), use_cuda=False)
+
+    assert result is session
+    assert len(calls) == 2
+    assert calls[1][0] == str(model)
+    # The retry optimizes again rather than inheriting ORT_DISABLE_ALL.
+    assert calls[1][1] != onnxruntime.GraphOptimizationLevel.ORT_DISABLE_ALL
+    assert calls[1][2].endswith(".tmp")
+    assert cache.read_bytes() == b"rebuilt"
+    assert sentinel.exists()
+    assert not Path(calls[1][2]).exists()
+
+
 @pytest.mark.unit
 def test_runtime_session_allows_eight_threads_on_macos_arm64(tmp_path, monkeypatch):
     """The standalone voice loader accepts the Apple Silicon opt-in."""
@@ -409,3 +603,76 @@ def test_runtime_session_keeps_four_thread_cap_off_macos(tmp_path, monkeypatch):
         _load_session_inline(str(model), use_cuda=False)
 
     assert captured["options"].intra_op_num_threads == 4
+
+
+# ---------------------------------------------------------------------------
+# Env-var parsing against the shared fixture (issue #1081).
+#
+# tests/fixtures/ort_session/env_parse_cases.json is read by the Python, Rust,
+# C#, C++ and Go tests, so every runtime reads PIPER_PLUS_INTRA_THREADS and
+# PIPER_PLUS_G2P_PARALLELISM the same way ([env_vars.parsing] of
+# docs/spec/ort-session-contract.toml).
+# ---------------------------------------------------------------------------
+
+_ENV_PARSE_FIXTURE = json.loads(
+    (
+        Path(__file__).resolve().parents[3]
+        / "tests/fixtures/ort_session/env_parse_cases.json"
+    ).read_text(encoding="utf-8")
+)
+_ENV_INTRA = _ENV_PARSE_FIXTURE["intra_threads"]
+_ENV_G2P = _ENV_PARSE_FIXTURE["g2p_parallelism"]
+
+
+def _set_or_unset_env(monkeypatch, name: str, value: str | None) -> None:
+    if value is None:
+        monkeypatch.delenv(name, raising=False)
+    else:
+        monkeypatch.setenv(name, value)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("case", _ENV_INTRA["cases"], ids=lambda c: c["name"])
+def test_intra_threads_env_parse_contract(case, tmp_path, monkeypatch):
+    """The standalone loader reads PIPER_PLUS_INTRA_THREADS per the fixture."""
+    _set_or_unset_env(monkeypatch, _ENV_INTRA["env_var"], case["value"])
+    monkeypatch.setenv("PIPER_PLUS_DISABLE_CACHE", "1")
+    # min(cores // 2, 4) with 2 * auto_detected cores is auto_detected.
+    cores = set(range(2 * _ENV_INTRA["auto_detected"]))
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: cores, raising=False)
+
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"dummy")
+    captured = {}
+
+    def side_effect(path, sess_options=None, providers=None):
+        captured["options"] = sess_options
+        return MagicMock()
+
+    with patch(
+        "piper_plus.voice.onnxruntime.InferenceSession", side_effect=side_effect
+    ):
+        _load_session_inline(str(model), use_cuda=False)
+
+    expected = case["expected"]
+    if expected == "auto":
+        expected = _ENV_INTRA["auto_detected"]
+    elif expected == "max":
+        expected = _get_env_intra_thread_limit()
+    assert captured["options"].intra_op_num_threads == expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("case", _ENV_G2P["cases"], ids=lambda c: c["name"])
+def test_g2p_parallelism_env_parse_contract(case, monkeypatch):
+    """_resolve_g2p_parallelism reads PIPER_PLUS_G2P_PARALLELISM per the fixture."""
+    n_sentences = case.get("n_sentences", _ENV_G2P["n_sentences"])
+
+    monkeypatch.delenv(_ENV_G2P["env_var"], raising=False)
+    auto = _resolve_g2p_parallelism(n_sentences)
+
+    _set_or_unset_env(monkeypatch, _ENV_G2P["env_var"], case["value"])
+    got = _resolve_g2p_parallelism(n_sentences)
+
+    expected = auto if case["expected"] == "auto" else case["expected"]
+    assert got == expected

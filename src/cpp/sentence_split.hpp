@@ -262,9 +262,52 @@ inline std::vector<std::pair<std::size_t, std::size_t>> findInlinePhonemeBlocks(
     return blocks;
 }
 
+// Whitespace trimmed from both ends of a chunk: the Unicode White_Space
+// characters, which Rust's str::trim removes (Python's str.strip and Go's
+// strings.TrimSpace agree on all of them). docs/spec/text-splitter-contract.toml
+// [whitespace]. Only the ends are trimmed; closing punctuation is never removed.
+inline bool isChunkWhitespace(char32_t c) {
+    switch (c) {
+        case U'\t':
+        case U'\n':
+        case 0x000B:  // vertical tab
+        case 0x000C:  // form feed
+        case U'\r':
+        case U' ':
+        case 0x0085:  // next line
+        case 0x00A0:  // no-break space
+        case 0x1680:  // ogham space mark
+        case 0x2028:  // line separator
+        case 0x2029:  // paragraph separator
+        case 0x202F:  // narrow no-break space
+        case 0x205F:  // medium mathematical space
+        case 0x3000:  // ideographic space
+            return true;
+        default:
+            return c >= 0x2000 && c <= 0x200A;  // en quad .. hair space
+    }
+}
+
+// Appends cps[start, end) with the whitespace at both ends removed, unless
+// nothing is left: a chunk of only whitespace is not a sentence.
+inline void appendTrimmedChunk(std::vector<std::string>& chunks, const std::vector<char32_t>& cps,
+                               std::size_t start, std::size_t end) {
+    while (start < end && isChunkWhitespace(cps[start])) {
+        ++start;
+    }
+    while (end > start && isChunkWhitespace(cps[end - 1])) {
+        --end;
+    }
+    if (start < end) {
+        chunks.push_back(utf8_util::cpsToUtf8(cps, start, end - start));
+    }
+}
+
 // Split text into sentences at natural boundaries. Iterates codepoints via
 // utf8_utils so multibyte UTF-8 (CJK punctuation, etc.) is handled correctly
-// (issue #343).
+// (issue #343). Each chunk is trimmed and a chunk of only whitespace is
+// dropped, as in the other runtimes (docs/spec/text-splitter-contract.toml
+// [whitespace]), so "   " gives no chunk and "Hello.   " one.
 //
 // `onInvalidUtf8` is invoked, when set, before returning the input unchanged:
 // toCodepoints uses utf8::unchecked and requires well-formed input, so the
@@ -284,7 +327,6 @@ inline std::vector<std::string> splitTextToSentencesIn(
     return {text};
   }
 
-  using utf8_util::cpsToUtf8;
   using utf8_util::toCodepoints;
 
   const std::vector<char32_t> cps = toCodepoints(text);
@@ -335,21 +377,12 @@ inline std::vector<std::string> splitTextToSentencesIn(
 
     const std::size_t chunkLen = punctEnd - sentenceStart;
     if (hasTerminator || chunkLen > dynamicChunkSize) {
-      std::string chunk = cpsToUtf8(cps, sentenceStart, chunkLen);
-      if (!chunk.empty()) {
-        chunks.push_back(std::move(chunk));
-      }
-      sentenceStart = punctEnd;
+        appendTrimmedChunk(chunks, cps, sentenceStart, punctEnd);
+        sentenceStart = punctEnd;
     }
   }
 
-  if (sentenceStart < cpLen) {
-    std::string remaining =
-        cpsToUtf8(cps, sentenceStart, cpLen - sentenceStart);
-    if (!remaining.empty()) {
-      chunks.push_back(std::move(remaining));
-    }
-  }
+  appendTrimmedChunk(chunks, cps, sentenceStart, cpLen);
 
   return chunks;
 }

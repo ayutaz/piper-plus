@@ -264,3 +264,29 @@ TEST_F(SsmlSynthTest, LengthScaleIsRestoredAfterSynthesis) {
 
     EXPECT_FLOAT_EQ(voice.synthesisConfig.lengthScale, before);
 }
+
+// Each segment's timings are shifted by the audio already in the buffer, and
+// the frame part of that shift divides by the model's hop size. It was the
+// constant 256, while the segment's own frames come from the config's
+// audio.hop_size, so a hop-512 model got a frame offset twice too large from
+// the second segment on (issue #1084). Every entry's start_frame must stay
+// where its start_time puts it.
+TEST_F(SsmlSynthTest, SegmentFrameOffsetsUseTheConfigHopSize) {
+    constexpr int kHop = 512;
+    voice.configRoot["audio"]["hop_size"] = kHop;
+
+    std::vector<int16_t> audio;
+    piper::SynthesisResult result;
+    synthesizeSsml("<speak>Hola<break time=\"200ms\"/>mundo</speak>", audio, result);
+
+    ASSERT_TRUE(result.hasTimingInfo);
+    ASSERT_FALSE(result.phonemeTimings.empty());
+    const float lastStart = result.phonemeTimings.back().start_time;
+    ASSERT_GT(lastStart, 0.2f) << "the last entry should belong to the segment after the break";
+    for (const auto& entry : result.phonemeTimings) {
+        const double framesFromTime = static_cast<double>(entry.start_time) *
+                                      static_cast<double>(sampleRate()) / static_cast<double>(kHop);
+        EXPECT_NEAR(static_cast<double>(entry.start_frame), framesFromTime, 2.0)
+            << "phoneme " << entry.phoneme << " at " << entry.start_time << " s";
+    }
+}

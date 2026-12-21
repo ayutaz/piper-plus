@@ -16,6 +16,14 @@ Runtimes covered:
   - C++ (src/cpp/phoneme_parser.cpp -- kPuaTokenTable, used by the [[ ]]
     notation and the raw phoneme input)
 
+Secondary tables (#1084), copies kept next to a runtime's main table:
+  - C++ timing names (src/cpp/timing_helpers.hpp -- puaToPhonemeMap, the
+    codepoint -> name table of the timing output). Must list every entry.
+  - C++ OpenJTalk (src/cpp/openjtalk_phonemize_utils.cpp -- phonemeToPua) and
+    Python legacy (src/python/jp_phoneme_map.py -- PHONEME_TO_PUA). Japanese
+    only, so they may omit tokens, but every token they list must be in
+    pua.json with the same codepoint.
+
 Exit codes:
   0 -- all runtimes match pua.json
   1 -- at least one mismatch (CI-fatal)
@@ -44,6 +52,9 @@ JS_PUA = REPO_ROOT / "src/wasm/g2p/src/pua-map.js"
 CSHARP_PUA = REPO_ROOT / "src/csharp/PiperPlus.Core/Mapping/OpenJTalkToPiperMapping.cs"
 SWIFT_PUA = REPO_ROOT / "Sources/PiperPlusG2P/PUAMap.swift"
 CPP_PUA = REPO_ROOT / "src/cpp/phoneme_parser.cpp"
+CPP_TIMING_NAMES = REPO_ROOT / "src/cpp/timing_helpers.hpp"
+CPP_OPENJTALK_PUA = REPO_ROOT / "src/cpp/openjtalk_phonemize_utils.cpp"
+PYTHON_JP_PHONEME_MAP = REPO_ROOT / "src/python/jp_phoneme_map.py"
 
 
 # Runtimes whose table is pua.json itself, read at import time. Only these may
@@ -287,6 +298,71 @@ def parse_cpp() -> tuple[int | None, dict[str, int]]:
     return None, mapping
 
 
+def _table_body(path: Path, pattern: str, name: str) -> str:
+    """Return the initializer body ``pattern`` captures, or stop the gate."""
+    match = re.search(pattern, _read_table(path), re.DOTALL)
+    if not match:
+        raise SystemExit(f"{name} not found in {_rel(path)}")
+    return match.group(1)
+
+
+def _add_unique(mapping: dict[str, int], token: str, codepoint: int, name: str) -> None:
+    """Add one entry, stopping the gate on a token or codepoint listed twice.
+
+    A dict would keep the last of two entries and still compare equal, which
+    hides the duplicate the source carries.
+    """
+    if token in mapping:
+        raise SystemExit(f"{name} lists {token!r} twice")
+    if codepoint in mapping.values():
+        raise SystemExit(f"{name} lists U+{codepoint:04X} twice")
+    mapping[token] = codepoint
+
+
+def parse_cpp_timing_names() -> tuple[int | None, dict[str, int]]:
+    """Parse puaToPhonemeMap from timing_helpers.hpp (codepoint -> name).
+
+    Entries look like `{0xE000, "a:"},` or `{0xE054, "t\\u0283"},`. The
+    result is turned around to {token: codepoint} to compare with pua.json.
+    """
+    body = _table_body(
+        CPP_TIMING_NAMES,
+        r"puaToPhonemeMap\(\)\s*\{.*?kMap\s*=\s*\{(.*?)\};",
+        "puaToPhonemeMap",
+    )
+    pattern = re.compile(r'\{\s*0x([0-9A-Fa-f]+)\s*,\s*"((?:[^"\\]|\\.)+)"\s*\}')
+    mapping: dict[str, int] = {}
+    for m in pattern.finditer(body):
+        token = _decode_string_literal(m.group(2))
+        _add_unique(mapping, token, int(m.group(1), 16), "C++ puaToPhonemeMap")
+    return None, mapping
+
+
+def parse_cpp_openjtalk() -> tuple[int | None, dict[str, int]]:
+    """Parse phonemeToPua from openjtalk_phonemize_utils.cpp (`{"a:", 0xE000}`)."""
+    body = _table_body(CPP_OPENJTALK_PUA, r"phonemeToPua\s*=\s*\{(.*?)\};", "phonemeToPua")
+    pattern = re.compile(r'\{\s*"((?:[^"\\]|\\.)+)"\s*,\s*0x([0-9A-Fa-f]+)\s*\}')
+    mapping: dict[str, int] = {}
+    for m in pattern.finditer(body):
+        token = _decode_string_literal(m.group(1))
+        _add_unique(mapping, token, int(m.group(2), 16), "C++ phonemeToPua")
+    return None, mapping
+
+
+def parse_python_jp_phoneme_map() -> tuple[int | None, dict[str, int]]:
+    """Parse PHONEME_TO_PUA from jp_phoneme_map.py (`"a:": "\\ue000",`)."""
+    body = _table_body(PYTHON_JP_PHONEME_MAP, r"PHONEME_TO_PUA\s*=\s*\{(.*?)\n\}", "PHONEME_TO_PUA")
+    pattern = re.compile(r'"((?:[^"\\]|\\.)+)"\s*:\s*"((?:[^"\\]|\\.)+)"')
+    mapping: dict[str, int] = {}
+    for m in pattern.finditer(body):
+        token = _decode_string_literal(m.group(1))
+        value = _decode_string_literal(m.group(2))
+        if len(value) != 1:
+            raise SystemExit(f"jp_phoneme_map PHONEME_TO_PUA value for {token!r} is {value!r}")
+        _add_unique(mapping, token, ord(value), "Python PHONEME_TO_PUA")
+    return None, mapping
+
+
 # ---------------------------------------------------------------------------
 # Comparison
 # ---------------------------------------------------------------------------
@@ -319,6 +395,15 @@ def compare(canonical: dict[str, int], runtime: dict[str, int], name: str) -> li
                 f"canonical=U+{canonical[token]:04X}, runtime=U+{runtime[token]:04X}"
             )
     return errors
+
+
+def compare_subset(canonical: dict[str, int], runtime: dict[str, int], name: str) -> list[str]:
+    """Like :func:`compare`, but the runtime table may omit canonical tokens."""
+    return [
+        err
+        for err in compare(canonical, runtime, name)
+        if f"[{name}] MISSING token" not in err
+    ]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -376,6 +461,22 @@ def main(argv: list[str] | None = None) -> int:
 
         errors = compare(canonical_map, mapping, name)
         all_errors.extend(errors)
+
+    # Secondary tables (#1084). "full" must list every pua.json entry; a
+    # "subset" table lists one language's tokens and may omit the rest.
+    secondary: list[tuple[str, str, dict[str, int]]] = [
+        ("C++ timing names (timing_helpers.hpp)", "full", parse_cpp_timing_names()[1]),
+        ("C++ OpenJTalk (openjtalk_phonemize_utils.cpp)", "subset", parse_cpp_openjtalk()[1]),
+        ("Python legacy (jp_phoneme_map.py)", "subset", parse_python_jp_phoneme_map()[1]),
+    ]
+    for name, mode, mapping in secondary:
+        if args.verbose:
+            print(f"\n{name}: parsed {len(mapping)} entries ({mode})")
+        if not mapping:
+            all_errors.append(f"  [{name}] parsed 0 entries -- the table could not be read")
+            continue
+        check = compare if mode == "full" else compare_subset
+        all_errors.extend(check(canonical_map, mapping, name))
 
     if all_errors:
         print("\nPUA CONSISTENCY ERRORS:")

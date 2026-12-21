@@ -42,6 +42,60 @@ pub const DEFAULT_WARMUP_RUNS: usize = 2;
 pub const WARMUP_PHONEME_LENGTH: usize = 100;
 
 // ---------------------------------------------------------------------------
+// ORT セッション契約の値。docs/spec/ort-session-contract.toml と同期させること。
+// tests/test_ort_session_contract.rs が fixture
+// (tests/fixtures/ort_session/contract.json) とこれらの定数を比べる。
+// 本番コードはリテラルではなくこれらの定数を使う。
+// ---------------------------------------------------------------------------
+
+/// inter-op スレッド数 (session.inter_op_threads)。
+pub const INTER_OP_THREADS: usize = 1;
+
+/// 並列実行モードを使うか。`false` = SEQUENTIAL (session.execution_mode)。
+/// VITS は分岐が少なく並列化のメリットが薄い。
+pub const PARALLEL_EXECUTION: bool = false;
+
+/// メモリパターン最適化 (session.enable_memory_pattern)。
+pub const ENABLE_MEMORY_PATTERN: bool = true;
+
+/// `session.dynamic_block_base` (session.dynamic_block_base)。
+pub const DYNAMIC_BLOCK_BASE: u32 = 4;
+
+/// warmup のダミー入力の先頭 ID (warmup.bos_token)。
+pub const WARMUP_BOS_TOKEN: i64 = 1;
+
+/// warmup のダミー入力の末尾 ID (warmup.eos_token)。
+pub const WARMUP_EOS_TOKEN: i64 = 2;
+
+/// warmup のダミー音素 ID (warmup.dummy_phoneme)。
+pub const WARMUP_DUMMY_PHONEME: i64 = 8;
+
+/// warmup の noise_scale (warmup.noise_scale)。
+pub const WARMUP_NOISE_SCALE: f32 = 0.4;
+
+/// warmup の length_scale (warmup.length_scale)。
+pub const WARMUP_LENGTH_SCALE: f32 = 1.0;
+
+/// warmup の noise_w (warmup.noise_w)。
+pub const WARMUP_NOISE_W: f32 = 0.5;
+
+/// 最適化済みモデルキャッシュの拡張子 (cache.optimized_extension)。
+/// 実際のパスは `<model>.<device_label>.<OPTIMIZED_CACHE_EXTENSION>`。
+pub const OPTIMIZED_CACHE_EXTENSION: &str = "opt.onnx";
+
+/// キャッシュ完了を示すセンチネルの拡張子 (cache.sentinel_extension)。
+pub const CACHE_SENTINEL_EXTENSION: &str = "opt.onnx.ok";
+
+/// センチネルファイルの中身 (cache.sentinel_content)。
+pub const CACHE_SENTINEL_CONTENT: &str = "ok";
+
+/// キャッシュパスに入れるデバイス名。コロンを除く: `"cuda:0"` → `"cuda0"`
+/// (cache.device_label_cpu / cache.device_label_cuda_format、C#/Python と統一)。
+pub fn cache_device_label(device_type: &crate::gpu::DeviceType) -> String {
+    device_type.to_string().replace(':', "")
+}
+
+// ---------------------------------------------------------------------------
 // 短テキスト緩和策の定数 (Strategy A + B)
 // docs/spec/short-text-contract.toml と同期させること。
 // ---------------------------------------------------------------------------
@@ -514,28 +568,25 @@ impl OnnxEngine {
         // キャッシュパスにデバイス名を含める (D5: CPU/CUDA 混用防止)。
         // センチネルファイル (.ok) で書き込み完了を保証 (F1: 中断耐性)。
         // コロンを除去: "cuda:0" → "cuda0" (C#/Python と統一)
-        let device_label = device_type.to_string().replace(':', "");
-        let cache_ext = format!("{}.opt.onnx", device_label);
-        let optimized_path = model_path.with_extension(&cache_ext);
-        let sentinel_path = {
-            let mut s = optimized_path.as_os_str().to_owned();
-            s.push(".ok");
-            std::path::PathBuf::from(s)
-        };
+        let device_label = cache_device_label(&device_type);
+        let optimized_path =
+            model_path.with_extension(format!("{device_label}.{OPTIMIZED_CACHE_EXTENSION}"));
+        let sentinel_path =
+            model_path.with_extension(format!("{device_label}.{CACHE_SENTINEL_EXTENSION}"));
 
         // キャッシュ有効: .opt.onnx と .ok の両方が存在する場合のみ
         let cache_hit = optimized_path.exists() && sentinel_path.exists();
 
-        // 不完全なキャッシュがあれば削除
-        if !cache_hit && optimized_path.exists() && !sentinel_path.exists() {
-            tracing::warn!(
-                "Removing incomplete cache {:?} (missing sentinel)",
-                optimized_path
-            );
-            let _ = std::fs::remove_file(&optimized_path);
-        }
+        // .ok の無い .opt.onnx は消さない。別の writer が temp を rename した
+        // 直後で .ok をまだ書いていないだけの可能性があり、ここで消すと .ok だけ
+        // が残る。reader は両方そろったときしか使わず、writer は rename (上書き)
+        // で公開するので、残っていても次の公開で置き換わる。
+        // 規約: docs/spec/ort-session-contract.toml [cache.concurrency]。
 
-        // キャッシュヒット時のロード試行。失敗したらキャッシュを削除して通常パスにフォールスルー。
+        // キャッシュヒット時のロード試行。失敗しても共有キャッシュは消さない
+        // (別の writer が公開したばかりのものかもしれない)。元モデルから作り
+        // 直し、公開時に「両方ある」状態でも上書きする。
+        let mut replace_published = false;
         if cache_hit {
             tracing::info!("Loading pre-optimized model from {:?}", optimized_path);
             match Self::build_session(&optimized_path, num_intra_threads, &device_type, true, None)
@@ -550,8 +601,7 @@ impl OnnxEngine {
                         optimized_path,
                         e
                     );
-                    let _ = std::fs::remove_file(&optimized_path);
-                    let _ = std::fs::remove_file(&sentinel_path);
+                    replace_published = true;
                 }
             }
         }
@@ -575,35 +625,74 @@ impl OnnxEngine {
 
         tracing::info!("Using device: {}", actual_device);
 
-        // 公開: temp を optimized_path へ rename し、その後 sentinel を書く。
-        // 同一ディレクトリ内の rename は POSIX でも Windows でも atomic なので、
-        // 並行する reader は「古い完全なファイル」か「新しい完全なファイル」の
-        // どちらかを見る。途中状態は見えない。
         if cache_save_enabled && temp_optimized_path.exists() {
-            match std::fs::rename(&temp_optimized_path, &optimized_path) {
-                Ok(()) => {
-                    if let Err(e) = std::fs::write(&sentinel_path, b"ok") {
-                        tracing::warn!("Failed to write sentinel {:?}: {}", sentinel_path, e);
-                    } else {
-                        tracing::info!("Cache sentinel written: {:?}", sentinel_path);
-                    }
-                }
-                Err(e) => {
-                    // race に負けるのはエラーではない: 別の writer が既に
-                    // 同等に妥当なキャッシュを作った、あるいは宛先を open
-                    // しているだけ (Windows は replace を拒否する)。手元の
-                    // session は元モデルから構築済みでどちらでも正しい。
-                    tracing::warn!(
-                        "Could not publish optimized model cache {:?}: {} (continuing)",
-                        optimized_path,
-                        e
-                    );
-                    let _ = std::fs::remove_file(&temp_optimized_path);
-                }
-            }
+            Self::publish_cache(
+                &temp_optimized_path,
+                &optimized_path,
+                &sentinel_path,
+                replace_published,
+            );
         }
 
         Self::finish_load(session, config)
+    }
+
+    /// writer 固有の temp を共有キャッシュとして公開する。公開したら true。
+    ///
+    /// 「公開済みなので公開しない (temp を捨てる)」と判断するのは
+    /// `.opt.onnx` と `.ok` の**両方**があるときだけ。`.ok` だけ・`.opt.onnx`
+    /// だけ・どちらも無い状態は rename (上書き) してから `.ok` を書く。`.ok`
+    /// だけを見て公開をやめると、`.ok` だけが残った状態から二度と直らない。
+    /// `replace_published` が true (公開済みキャッシュの読み込みに失敗した)
+    /// なら、両方あっても上書きする。
+    ///
+    /// 同一ディレクトリ内の rename は POSIX でも Windows でも atomic なので、
+    /// 並行する reader は「古い完全なファイル」か「新しい完全なファイル」の
+    /// どちらかを見る。途中状態は見えない。
+    // `&temp_optimized_path` などの借用は不要だが、
+    // scripts/check_ort_cache_concurrency.py が rename と sentinel 書き込みを
+    // この字面で探すので残す。
+    #[allow(clippy::needless_borrows_for_generic_args)]
+    fn publish_cache(
+        temp_optimized_path: &Path,
+        optimized_path: &Path,
+        sentinel_path: &Path,
+        replace_published: bool,
+    ) -> bool {
+        if !replace_published && optimized_path.exists() && sentinel_path.exists() {
+            tracing::info!(
+                "Optimized model cache {:?} is already published (discarding temp)",
+                optimized_path
+            );
+            let _ = std::fs::remove_file(temp_optimized_path);
+            return false;
+        }
+        match std::fs::rename(&temp_optimized_path, &optimized_path) {
+            Ok(()) => {
+                // scripts/check_ort_cache_concurrency.py は sentinel の書き込みを
+                // この文字列で探すので `b"ok"` のまま書く。値は
+                // CACHE_SENTINEL_CONTENT と同じ (契約テストで確かめる)。
+                if let Err(e) = std::fs::write(&sentinel_path, b"ok") {
+                    tracing::warn!("Failed to write sentinel {:?}: {}", sentinel_path, e);
+                } else {
+                    tracing::info!("Cache sentinel written: {:?}", sentinel_path);
+                }
+                true
+            }
+            Err(e) => {
+                // race に負けるのはエラーではない: 別の writer が既に
+                // 同等に妥当なキャッシュを作った、あるいは宛先を open
+                // しているだけ (Windows は replace を拒否する)。手元の
+                // session は元モデルから構築済みでどちらでも正しい。
+                tracing::warn!(
+                    "Could not publish optimized model cache {:?}: {} (continuing)",
+                    optimized_path,
+                    e
+                );
+                let _ = std::fs::remove_file(temp_optimized_path);
+                false
+            }
+        }
     }
 
     /// writer 固有の temp キャッシュパスを作る。
@@ -646,16 +735,16 @@ impl OnnxEngine {
         let mut builder = crate::ort_env::session_builder()?
             .with_intra_threads(num_intra_threads)
             .map_err(|e| PiperError::ModelLoad(format!("intra_threads: {e}")))?
-            .with_inter_threads(1)
+            .with_inter_threads(INTER_OP_THREADS)
             .map_err(|e| PiperError::ModelLoad(format!("inter_threads: {e}")))?
             // Sequential 実行モード: C#/C++/Python と統一。VITS は分岐が少なく並列化のメリットが薄い。
-            .with_parallel_execution(false)
+            .with_parallel_execution(PARALLEL_EXECUTION)
             .map_err(|e| PiperError::ModelLoad(format!("execution_mode: {e}")))?
             // メモリパターン有効化: 推論パターンを記憶してアロケーションを最適化
-            .with_memory_pattern(true)
+            .with_memory_pattern(ENABLE_MEMORY_PATTERN)
             .map_err(|e| PiperError::ModelLoad(format!("memory_pattern: {e}")))?
             // 動的ブロックサイズ: intra-op スレッドの作業分割を細粒度化しレイテンシ分散を低減
-            .with_dynamic_block_base(4)
+            .with_dynamic_block_base(DYNAMIC_BLOCK_BASE)
             .map_err(|e| PiperError::ModelLoad(format!("dynamic_block_base: {e}")))?;
 
         if cached {
@@ -1126,11 +1215,14 @@ impl OnnxEngine {
     /// ORT グラフ最適化キャッシュを温める。
     /// 本番入力と同程度の形状でダミー推論を `runs` 回実行する。
     pub fn warmup(&mut self, runs: usize) -> Result<(), PiperError> {
-        let mut dummy_ids = vec![8i64; WARMUP_PHONEME_LENGTH]; // dummy phonemes
-        dummy_ids[0] = 1; // BOS
-        dummy_ids[WARMUP_PHONEME_LENGTH - 1] = 2; // EOS
+        let mut dummy_ids = vec![WARMUP_DUMMY_PHONEME; WARMUP_PHONEME_LENGTH];
+        dummy_ids[0] = WARMUP_BOS_TOKEN;
+        dummy_ids[WARMUP_PHONEME_LENGTH - 1] = WARMUP_EOS_TOKEN;
         let dummy_request = SynthesisRequest {
             phoneme_ids: dummy_ids,
+            noise_scale: WARMUP_NOISE_SCALE,
+            length_scale: WARMUP_LENGTH_SCALE,
+            noise_w: WARMUP_NOISE_W,
             ..SynthesisRequest::default()
         };
         for i in 0..runs {
@@ -1616,6 +1708,126 @@ mod tests {
         assert_eq!(std::fs::read(&dest).expect("read dest"), b"new");
         assert!(!temp.exists(), "the temp must be consumed by the rename");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------------
+    // Shared cache files are never deleted by a reader or writer
+    //
+    // A writer that renamed its temp onto `.opt.onnx` but has not written the
+    // `.ok` yet looks exactly like an interrupted write. Deleting that file
+    // (or a published pair that failed to load) can remove the cache another
+    // writer has just published, and leave a lone `.ok` behind. Each test
+    // starts from files placed on disk, not from a timing window.
+    // -----------------------------------------------------------------------
+
+    fn minimal_config() -> VoiceConfig {
+        let json = r#"{"phoneme_id_map": {"a": [1]}, "audio": {"sample_rate": 22050}}"#;
+        serde_json::from_str(json).expect("minimal config")
+    }
+
+    #[test]
+    fn load_does_not_delete_a_cache_without_sentinel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let model = dir.path().join("model.onnx");
+        let opt = build_cache_path(&model, "cpu");
+        std::fs::write(&model, b"dummy").expect("seed model");
+        std::fs::write(&opt, b"another writer's cache").expect("seed cache");
+
+        let result = OnnxEngine::load(&model, &minimal_config(), "cpu");
+
+        assert!(result.is_err(), "an invalid model must not load");
+        assert_eq!(
+            std::fs::read(&opt).expect("the cache must still exist"),
+            b"another writer's cache"
+        );
+    }
+
+    #[test]
+    fn load_does_not_delete_an_unloadable_published_cache() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let model = dir.path().join("model.onnx");
+        let opt = build_cache_path(&model, "cpu");
+        let sentinel = build_sentinel_path(&opt);
+        std::fs::write(&model, b"dummy").expect("seed model");
+        std::fs::write(&opt, b"not an onnx model").expect("seed cache");
+        std::fs::write(&sentinel, b"ok").expect("seed sentinel");
+
+        let result = OnnxEngine::load(&model, &minimal_config(), "cpu");
+
+        assert!(result.is_err(), "an invalid model must not load");
+        assert_eq!(
+            std::fs::read(&opt).expect("the cache must still exist"),
+            b"not an onnx model"
+        );
+        assert!(sentinel.exists(), "the sentinel must still exist");
+    }
+
+    /// Places the files for a publish test: the writer's temp always, the
+    /// shared cache and the sentinel only when given.
+    fn seed_publish(
+        dir: &Path,
+        cache: Option<&[u8]>,
+        sentinel: bool,
+    ) -> (PathBuf, PathBuf, PathBuf) {
+        let opt = dir.join("model.cpu.opt.onnx");
+        let ok = build_sentinel_path(&opt);
+        let temp = OnnxEngine::build_temp_cache_path(&opt);
+        std::fs::write(&temp, b"new").expect("seed temp");
+        if let Some(bytes) = cache {
+            std::fs::write(&opt, bytes).expect("seed cache");
+        }
+        if sentinel {
+            std::fs::write(&ok, b"ok").expect("seed sentinel");
+        }
+        (temp, opt, ok)
+    }
+
+    #[test]
+    fn publish_after_sentinel_only_writes_cache_and_sentinel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (temp, opt, ok) = seed_publish(dir.path(), None, true);
+
+        assert!(OnnxEngine::publish_cache(&temp, &opt, &ok, false));
+
+        assert_eq!(std::fs::read(&opt).expect("cache published"), b"new");
+        assert!(ok.exists(), "the sentinel must exist");
+        assert!(!temp.exists(), "the temp must be consumed");
+    }
+
+    #[test]
+    fn publish_replaces_a_cache_without_sentinel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (temp, opt, ok) = seed_publish(dir.path(), Some(b"old"), false);
+
+        assert!(OnnxEngine::publish_cache(&temp, &opt, &ok, false));
+
+        assert_eq!(std::fs::read(&opt).expect("cache replaced"), b"new");
+        assert!(ok.exists(), "the sentinel must be written");
+        assert!(!temp.exists(), "the temp must be consumed");
+    }
+
+    #[test]
+    fn publish_skips_when_cache_and_sentinel_exist() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (temp, opt, ok) = seed_publish(dir.path(), Some(b"old"), true);
+
+        assert!(!OnnxEngine::publish_cache(&temp, &opt, &ok, false));
+
+        assert_eq!(std::fs::read(&opt).expect("cache kept"), b"old");
+        assert!(ok.exists(), "the sentinel must be kept");
+        assert!(!temp.exists(), "the temp must be discarded");
+    }
+
+    #[test]
+    fn publish_replaces_a_published_cache_after_load_failure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (temp, opt, ok) = seed_publish(dir.path(), Some(b"old"), true);
+
+        assert!(OnnxEngine::publish_cache(&temp, &opt, &ok, true));
+
+        assert_eq!(std::fs::read(&opt).expect("cache replaced"), b"new");
+        assert!(ok.exists(), "the sentinel must exist");
+        assert!(!temp.exists(), "the temp must be consumed");
     }
 
     #[test]
