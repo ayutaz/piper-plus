@@ -124,3 +124,46 @@ def test_hook_files_match_every_target(gate):
     assert sorted(p for p in paths if not pattern.search(p)) == []
     assert pattern.search("src/some/new/place/pyproject.toml")
     assert pattern.search("scripts/check_workspace_python_parity.py")
+
+
+def _set_workspace_members(root: Path, members: list[str]) -> None:
+    listed = ", ".join(f'"{m}"' for m in members)
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "x"\nrequires-python = ">=3.11"\n\n'
+        f"[tool.uv.workspace]\nmembers = [{listed}]\n",
+        encoding="utf-8",
+    )
+
+
+def test_a_workspace_member_without_pyproject_fails(gate, tmp_path, monkeypatch, capsys):
+    # A member named in [tool.uv.workspace].members is required even when it is
+    # not on the hand-written list and git does not track its pyproject.toml.
+    root = _fake_repo(tmp_path, gate, monkeypatch, [])
+    _set_workspace_members(root, ["src/python", "src/extra-member"])
+    assert gate.main() == 1
+    assert "src/extra-member/pyproject.toml" in capsys.readouterr().err
+
+
+def test_a_workspace_member_glob_is_expanded(gate, tmp_path, monkeypatch, capsys):
+    root = _fake_repo(tmp_path, gate, monkeypatch, [])
+    _write(root, "packages/a/pyproject.toml", ">=3.10")
+    _set_workspace_members(root, ["src/python", "packages/*"])
+    assert gate.main() == 1
+    assert "packages/a/pyproject.toml" in capsys.readouterr().out
+
+
+def test_an_unreadable_workspace_table_fails(gate, tmp_path, monkeypatch, capsys):
+    root = _fake_repo(tmp_path, gate, monkeypatch, [])
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "x"\nrequires-python = ">=3.11"\n\n'
+        '[tool.uv.workspace]\nmembers = "src/python"\n',
+        encoding="utf-8",
+    )
+    assert gate.main() == 1
+    assert "members" in capsys.readouterr().err
+
+
+def test_every_committed_workspace_member_is_a_target(gate):
+    members = gate.workspace_members()
+    assert members, "root pyproject.toml lists no uv workspace member"
+    assert set(members) - set(gate.targets()) == set()
