@@ -236,6 +236,12 @@ jobs:
       # exercised in CI.
       run: cargo test -p piper-plus --features onnx --test test_short_text_contract --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/rust-test.log"
 
+    - name: Run SSML synthesis contract tests (onnx feature)
+      # test_ssml_synthesis_contract.rs runs the synthesis_cases of
+      # tests/fixtures/ssml/contract.json through segments::synthesize_ssml,
+      # which is gated behind onnx (#1080).
+      run: cargo test -p piper-plus --features onnx --test test_ssml_synthesis_contract --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/rust-test.log"
+
     - name: Run text prosody parity tests (onnx feature)
       # test_text_prosody_parity.rs compares the IDs and prosody rows of
       # PiperVoice's text path with tests/fixtures/g2p/text_prosody_cases.json;

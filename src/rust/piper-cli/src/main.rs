@@ -184,11 +184,43 @@ fn parse_phoneme_silence(values: &[String]) -> Result<HashMap<String, f32>> {
 }
 
 /// 音声データの末尾に無音サンプルを追加する。
+/// 無音のサンプル数は Python の平文の経路 (`synthesize_stream_raw` の
+/// `int(sentence_silence * sample_rate)`) と同じく、f32 のフラグを最短の
+/// 10 進表記の f64 に戻し、binary64 の積を切り捨てる
+/// (`docs/spec/ssml-contract.toml` `[synthesis]`
+/// `plain_sentence_silence_samples`、#1080)。f32 のまま掛けると
+/// 16000 Hz × 0.251 s が 4016 でなく 4015 になる。
 fn append_silence(audio: &mut Vec<i16>, sample_rate: u32, silence_seconds: f32) {
-    if silence_seconds > 0.0 {
-        let num_samples = (sample_rate as f32 * silence_seconds) as usize;
+    let seconds = f32_as_decimal_f64(silence_seconds);
+    if seconds > 0.0 {
+        let num_samples = (seconds * f64::from(sample_rate)) as usize;
         audio.extend(std::iter::repeat_n(0i16, num_samples));
     }
+}
+
+/// `--sentence-silence` を、合成したテキストの末尾に足す。SSML (パーサの
+/// 検出規則) はライブラリの合成経路が文書の最後に 1 回足すので
+/// (`SynthesisParams::sentence_silence`、`docs/spec/ssml-contract.toml`
+/// `[synthesis]`、#1080)、ここでは足さない (二重にしない)。
+fn append_sentence_silence(
+    audio: &mut Vec<i16>,
+    sample_rate: u32,
+    silence_seconds: f32,
+    synthesized_text: &str,
+) {
+    // ライブラリは制御文字を除いてから SSML を検出するので、同じ順で見る。
+    let text = piper_plus::streaming::strip_control_chars(synthesized_text);
+    if !piper_plus::ssml::SsmlParser::is_ssml(&text) {
+        append_silence(audio, sample_rate, silence_seconds);
+    }
+}
+
+/// f32 の値を、その最短の 10 進表記が表す f64 にする。`f64::from(0.03f32)` は
+/// 0.029999999329… になり、SSML の文末無音 round_half_even(0.03 × 22050) が
+/// 662 でなく 661 になる (#1080)。`--sentence-silence 0.03` を Python と同じ
+/// 0.03 として扱うため、表記を経由する (平文の `append_silence` も同じ)。
+fn f32_as_decimal_f64(value: f32) -> f64 {
+    value.to_string().parse().unwrap_or(f64::from(value))
 }
 
 /// CLI引数から SynthesisParams を構築する。
@@ -201,6 +233,7 @@ fn build_synthesis_params(cli: &Cli, speaker_emb: Option<Vec<f32>>) -> Result<Sy
         length_scale: cli.length_scale,
         noise_w: cli.noise_w,
         speaker_embedding: speaker_emb,
+        sentence_silence: f32_as_decimal_f64(cli.sentence_silence),
     })
 }
 
@@ -665,7 +698,12 @@ fn main() -> Result<()> {
             let infer_seconds = result.infer_seconds;
             let rtf = result.real_time_factor();
             let mut audio_data = result.audio;
-            append_silence(&mut audio_data, sample_rate, cli.sentence_silence);
+            append_sentence_silence(
+                &mut audio_data,
+                sample_rate,
+                cli.sentence_silence,
+                &text_to_synth,
+            );
 
             let filename = format!("{:04}.wav", idx);
             let path = output_dir.join(&filename);
@@ -747,7 +785,8 @@ fn main() -> Result<()> {
 
         if cli.stream {
             // --stream --text: センテンス単位で分割して逐次合成
-            let sentences = piper_plus::streaming::split_sentences(text);
+            // 制御文字を除いてから分ける (ライブラリの入口と同じ、#1080)。
+            let sentences = piper_plus::streaming::split_input_sentences(text);
             if sentences.is_empty() {
                 anyhow::bail!("No sentences found in input text");
             }
@@ -781,15 +820,20 @@ fn main() -> Result<()> {
                 .enumerate()
             {
                 let idx = i + 1;
-                let result = chunk
-                    .with_context(|| format!("Synthesis failed for sentence {}", idx))?
-                    .result;
+                let chunk =
+                    chunk.with_context(|| format!("Synthesis failed for sentence {}", idx))?;
+                let result = chunk.result;
 
-                // --sentence-silence: 文末に無音を追加
+                // --sentence-silence: 文末に無音を追加 (SSML はライブラリが足す)
                 let sample_rate = result.sample_rate;
                 let audio_seconds = result.audio_seconds;
                 let mut audio_data = result.audio;
-                append_silence(&mut audio_data, sample_rate, cli.sentence_silence);
+                append_sentence_silence(
+                    &mut audio_data,
+                    sample_rate,
+                    cli.sentence_silence,
+                    &chunk.sentence,
+                );
 
                 let filename = format!("chunk_{:04}.wav", idx);
                 let path = output_dir.join(&filename);
@@ -865,10 +909,15 @@ fn main() -> Result<()> {
                 write_timing_output(path, &timing, &cli.timing_format)?;
             }
 
-            // --sentence-silence: 文末に無音を追加
+            // --sentence-silence: 文末に無音を追加 (SSML はライブラリが足す)
             let sample_rate = result.sample_rate;
             let mut audio_data = result.audio;
-            append_silence(&mut audio_data, sample_rate, cli.sentence_silence);
+            append_sentence_silence(
+                &mut audio_data,
+                sample_rate,
+                cli.sentence_silence,
+                &text_to_synth,
+            );
 
             // 出力
             if cli.output_raw {
@@ -1100,6 +1149,74 @@ mod tests {
             jsonl_output_path(None, Some("explicit.wav"), Some("ignored.wav"), 1),
             PathBuf::from("explicit.wav")
         );
+    }
+
+    #[test]
+    fn sentence_silence_is_not_added_twice_for_ssml() -> Result<()> {
+        // #1080: the library's SSML path ends the document with the sentence
+        // silence (SynthesisParams::sentence_silence); the CLI must not add
+        // it again. Plain text still gets it from the CLI.
+        let mut plain = vec![1i16; 3];
+        append_sentence_silence(&mut plain, 22050, 0.2, "hello");
+        assert_eq!(plain.len(), 3 + 4410);
+        let mut ssml = vec![1i16; 3];
+        append_sentence_silence(&mut ssml, 22050, 0.2, "<speak>hello</speak>");
+        assert_eq!(ssml.len(), 3);
+        let cli = Cli::try_parse_from(["piper-plus", "--sentence-silence", "0.03"])?;
+        let params = build_synthesis_params(&cli, None)?;
+        assert_eq!(params.sentence_silence, 0.03);
+        Ok(())
+    }
+
+    #[test]
+    fn plain_sentence_silence_cases_match_contract() -> Result<()> {
+        // #1080 第 4: the plain path adds trunc(f64(shortest decimal of the
+        // f32 flag) * sample_rate) samples, as Python's
+        // `synthesize_stream_raw` does with int(sentence_silence * sr). Reads
+        // `plain_sentence_silence_cases` from tests/fixtures/ssml/contract.json.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/ssml/contract.json");
+        let fixture: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+        let cases = fixture["plain_sentence_silence_cases"]
+            .as_array()
+            .context("plain_sentence_silence_cases")?;
+        assert!(!cases.is_empty());
+        let marker = [7i16, 7, 7];
+        for case in cases {
+            let id = case["id"].as_str().context("id")?;
+            let text = case["text"].as_str().context("text")?;
+            let sample_rate = u32::try_from(case["sample_rate"].as_u64().context("sample_rate")?)?;
+            let seconds = case["sentence_silence"]
+                .as_f64()
+                .context("sentence_silence")?;
+            let want = usize::try_from(
+                case["silence_samples"]
+                    .as_u64()
+                    .context("silence_samples")?,
+            )?;
+            // The flag is parsed by clap as f32, as the CLI does.
+            let cli = Cli::try_parse_from([
+                "piper-plus".to_string(),
+                "--sentence-silence".to_string(),
+                seconds.to_string(),
+            ])?;
+            let mut audio = marker.to_vec();
+            append_sentence_silence(&mut audio, sample_rate, cli.sentence_silence, text);
+            assert_eq!(&audio[..marker.len()], &marker, "{id}");
+            assert_eq!(audio.len() - marker.len(), want, "{id}");
+            assert!(audio[marker.len()..].iter().all(|s| *s == 0), "{id}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sentence_silence_follows_ssml_after_control_chars_are_stripped() {
+        // The library strips Cc before SSML detection (input-sanitize
+        // contract), so U+001C<speak> is SSML there; the CLI must not add
+        // the sentence silence a second time.
+        let mut audio = vec![1i16; 3];
+        append_sentence_silence(&mut audio, 22050, 0.2, "\u{1c}<speak>hello</speak>");
+        assert_eq!(audio.len(), 3);
     }
 
     #[test]

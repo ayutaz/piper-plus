@@ -156,6 +156,11 @@ pub struct SynthesisParams {
     pub noise_w: f32,
     /// Speaker embedding vector for voice cloning (overrides speaker_id).
     pub speaker_embedding: Option<Vec<f32>>,
+    /// 文末の無音 (秒)。SSML の合成経路で、出力があれば文書の最後に 1 回
+    /// round_half_even(sentence_silence * sample_rate) サンプルを足す
+    /// (`docs/spec/ssml-contract.toml` `[synthesis]`、#1080)。平文の合成には
+    /// 使わない (CLI の `--sentence-silence` が平文の文末に足す)。既定 0.2。
+    pub sentence_silence: f64,
 }
 
 impl Default for SynthesisParams {
@@ -168,6 +173,7 @@ impl Default for SynthesisParams {
             length_scale: 1.0,
             noise_w: 0.5,
             speaker_embedding: None,
+            sentence_silence: 0.2,
         }
     }
 }
@@ -430,17 +436,40 @@ impl PiperVoice {
         text: &str,
         params: &SynthesisParams,
     ) -> Result<SynthesisResult, PiperError> {
+        // SSML (parser の検出規則) は segment ごとに合成する。segment には
+        // 短文パディング (Strategy C) を付けず、文末の無音
+        // (`params.sentence_silence`) を最後に 1 回足す。入力が
+        // `MAX_SSML_CODE_POINTS` コードポイントを超えると
+        // `PiperError::InvalidArgument` を返す (`SsmlParser::try_parse`、#1080)。
+        // Python の `synthesize_stream_raw` と同じく、SSML を検出する前に
+        // 制御文字 (Unicode Cc) を除く (`docs/spec/input-sanitize-contract.toml`)。
+        // 除かないと U+001C<speak>… が平文として読まれる。
+        let text = crate::streaming::strip_control_chars(text);
+        let text = text.as_ref();
         if crate::ssml::SsmlParser::is_ssml(text) {
             return crate::segments::synthesize_ssml(
                 text,
                 self.config.audio.sample_rate,
+                params.sentence_silence,
                 |part, rate| {
                     let mut segment_params = params.clone();
                     segment_params.length_scale *= rate;
-                    self.synthesize_with_params(part, &segment_params)
+                    self.synthesize_plain(part, &segment_params, false)
                 },
             );
         }
+        self.synthesize_plain(text, params, true)
+    }
+
+    /// 平文 (SSML として解釈しない) を合成する。`short_text_padding` が true
+    /// なら短テキストに Strategy C の無音を前後に付ける。SSML の segment は
+    /// false で呼ぶ (#1080)。
+    fn synthesize_plain(
+        &mut self,
+        text: &str,
+        params: &SynthesisParams,
+        short_text_padding: bool,
+    ) -> Result<SynthesisResult, PiperError> {
         // Strategy C は音声レベルで適用する (下の 7 番)。
         //
         // ここでは `wrap_short_text_ssml(text)` を呼んで、その SSML 文字列を
@@ -454,7 +483,7 @@ impl PiperVoice {
         // **音声**の前後に付与する」と規定しており、C# / Python も音声側で
         // 実装している。テキストラッパは SSML パーサを持つパイプライン向けの
         // 別 API として残す。
-        let is_short = crate::short_text::is_short_text(text);
+        let is_short = short_text_padding && crate::short_text::is_short_text(text);
 
         // 1-4. 音素化して IDs (BOS/EOS/PAD 込み) と ID ごとの prosody 行にする。
         //      language_override があればラテン文字をその言語として読む。
@@ -551,7 +580,7 @@ impl PiperVoice {
         text: &str,
         params: &SynthesisParams,
     ) -> crate::streaming::SentenceStream<'_, SynthesisResult> {
-        self.synthesize_sentences(crate::streaming::split_sentences(text), params)
+        self.synthesize_sentences(crate::streaming::split_input_sentences(text), params)
     }
 
     /// 呼び出し側が分けた文を 1 文ずつ合成するストリーム
@@ -1457,6 +1486,7 @@ mod tests {
             length_scale: 1.5,
             noise_w: 0.5,
             speaker_embedding: None,
+            sentence_silence: 0.2,
         };
         assert_eq!(params.speaker_id, Some(5));
         assert_eq!(params.language_override.as_deref(), Some("en"));
