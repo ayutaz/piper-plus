@@ -453,7 +453,14 @@ jobs:
       # AGP 8.7.3 refuses Gradle Managed Devices at API 26 and lower ("API
       # level 26 and lower is currently not supported for Gradle Managed
       # devices"), so minSdk runs connectedDebugAndroidTest on a plain AOSP
-      # x86_64 emulator. The action runs each script line on its own.
+      # x86_64 emulator. The action runs each script line on its own, so the
+      # script is one folded line.
+      #
+      # On API 24 the test APK install ("Failed to install-write all apks")
+      # failed on most dev pushes and passed on a rerun (#1375). The AVD gets a
+      # larger /data (disk-size), the free space is logged before each try,
+      # and only an install failure is retried once: a failing test still
+      # fails on the first run.
       - name: Run instrumented tests on the minSdk emulator
         if: matrix.api == env.ANDROID_API_LEVEL
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d  # v2.38.0
@@ -461,8 +468,18 @@ jobs:
           api-level: ${{ matrix.api }}
           target: default
           arch: x86_64
+          disk-size: 4096M
           working-directory: android
-          script: gradle :piper-plus-g2p:connectedDebugAndroidTest --no-daemon --stacktrace -Pandroid.testInstrumentationRunnerArguments.notAnnotation=androidx.test.filters.LargeTest
+          script: >-
+            for attempt in 1 2; do
+            adb shell df /data;
+            { gradle :piper-plus-g2p:connectedDebugAndroidTest --no-daemon --stacktrace -Pandroid.testInstrumentationRunnerArguments.notAnnotation=androidx.test.filters.LargeTest; echo $? > l3-minsdk.rc; } 2>&1 | tee l3-minsdk.log;
+            rc=$(cat l3-minsdk.rc);
+            if [ "$rc" -eq 0 ]; then exit 0; fi;
+            if ! grep -q 'Failed to install' l3-minsdk.log; then exit "$rc"; fi;
+            echo "::warning::API 24 test APK install failed (attempt $attempt)";
+            adb logcat -d -s PackageManager:* PackageInstaller:* | tail -n 40;
+            done; exit 1
 
       # Gradle reports success when the runner finds no tests at all, which
       # hid a missing testInstrumentationRunner: every L3 run executed 0 tests.
