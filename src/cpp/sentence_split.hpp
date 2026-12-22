@@ -20,12 +20,17 @@
 // had no such check -- so the one input that can crash the real function was
 // the one the tests could not reach (issue #703).
 //
-// `SentenceSplitMode` exists because `PhonemeType` cannot express what this
-// algorithm switches on. `usesOpenJTalk` is true for BOTH of its values, so
-// production can never take the ASCII branch, and the replica had to invent
-// `EnglishPhonemes = 99` to test it. The mode enum names the three branches
-// directly; piper.cpp maps PhonemeType onto it with exactly the behaviour it
-// had before (see phonemeTypeToSplitMode).
+// The rules are those of docs/spec/text-splitter-contract.toml and the
+// Python canonical piper_plus.text_splitter, the same for every model and
+// language (Issue #1079). Until then this header had three punctuation sets
+// picked from the PhonemeType (`SentenceSplitMode`): OpenJTalk models did not
+// split on the ASCII . ! ?, U+2026 (…) and 、 were taken into a run of
+// terminators, and a chunk that outgrew a length computed from the text's
+// punctuation density was cut at …, 、 or , ; : -- a long-sentence split the
+// streaming contract rules out ([buffering].long_sentence_split = false).
+// Only the seven terminators end a sentence now, and a sentence is never cut
+// for its length; isPunctCodepoint and calculateDynamicChunkSize, which
+// measured that length, are gone.
 //
 // Warnings are delivered through a callback rather than spdlog so this header
 // stays dependency-free; piper.cpp passes a lambda that calls spdlog::warn.
@@ -46,64 +51,6 @@
 #include "utf8_utils.hpp"
 
 namespace piper {
-
-// Which punctuation set delimits a sentence. See the header comment for why
-// this is not PhonemeType.
-enum class SentenceSplitMode {
-  Multilingual,  // CJK fullwidth + ASCII sentence-end + ellipsis
-  OpenJTalk,     // fullwidth sentence-end + ideographic comma
-  Ascii          // ASCII . ! ? , ; :  -- unreachable from PhonemeType today
-};
-
-// Punctuation counted when measuring density. Deliberately broader than the
-// boundary sets: it is a "how punctuated is this text" estimate, not a
-// boundary test, so it spans every mode.
-inline bool isPunctCodepoint(char32_t c) {
-  switch (c) {
-    case U'。':  // 。
-    case U'、':  // 、
-    case U'！':  // ！
-    case U'？':  // ？
-    case U'.':
-    case U'!':
-    case U'?':
-    case U',':
-    case U';':
-    case U':':
-      return true;
-    default:
-      return false;
-  }
-}
-
-// Chunk size from text characteristics, in CODEPOINTS (not bytes) so CJK is
-// measured the same as Latin.
-inline std::size_t calculateDynamicChunkSize(const std::vector<char32_t> &cps,
-                                             std::size_t baseSize = 50) {
-  const std::size_t cpLen = cps.size();
-
-  // Short texts should not be chunked at all.
-  if (cpLen < baseSize * 2) {
-    return cpLen;
-  }
-
-  std::size_t punctCount = 0;
-  for (const char32_t c : cps) {
-    if (isPunctCodepoint(c)) {
-      ++punctCount;
-    }
-  }
-
-  const float punctDensity =
-      static_cast<float>(punctCount) / static_cast<float>(cpLen);
-  if (punctDensity > 0.05f) {  // heavily punctuated -> smaller chunks
-    return baseSize;
-  }
-  if (punctDensity < 0.02f) {  // sparsely punctuated -> larger chunks
-    return baseSize * 3;
-  }
-  return baseSize * 2;
-}
 
 // Closing brackets and quotes consumed after a sentence terminator, so
 // 「こんにちは。」 stays in one chunk (issue #346, matches Rust/C#).
@@ -134,36 +81,23 @@ inline bool isClosingPunctuation(char32_t c) {
   }
 }
 
-// A codepoint that ends a chunk when the chunk also grows too long.
-inline bool isBoundaryPunct(char32_t c, SentenceSplitMode mode) {
-  switch (mode) {
-    case SentenceSplitMode::Multilingual:
-      return c == U'。' || c == U'！' || c == U'？' ||
-             c == U'．' || c == U'.' || c == U'!' || c == U'?' ||
-             c == U'…';  // …
-    case SentenceSplitMode::OpenJTalk:
-      return c == U'。' || c == U'！' || c == U'？' ||
-             c == U'、';  // 、
-    case SentenceSplitMode::Ascii:
-      return c == U'.' || c == U'!' || c == U'?' || c == U',' || c == U';' ||
-             c == U':';
+// The seven sentence terminators of docs/spec/text-splitter-contract.toml
+// [[sentence_terminators]]: . ! ? 。 ！ ？ ．, whatever the language of the
+// text or the model (Issue #1079). 、 and … are not terminators, and nothing
+// else ends a sentence.
+inline bool isSentenceTerminator(char32_t c) {
+  switch (c) {
+    case U'.':
+    case U'!':
+    case U'?':
+    case U'。':  // U+3002 Ideographic Full Stop
+    case U'！':  // U+FF01 Fullwidth Exclamation Mark
+    case U'？':  // U+FF1F Fullwidth Question Mark
+    case U'．':  // U+FF0E Fullwidth Full Stop
+      return true;
+    default:
+      return false;
   }
-  return false;
-}
-
-// A codepoint that ends a chunk immediately, regardless of length.
-// For Japanese, 、 is a boundary but NOT a terminator.
-inline bool isSentenceTerminator(char32_t c, SentenceSplitMode mode) {
-  switch (mode) {
-    case SentenceSplitMode::Multilingual:
-      return c == U'。' || c == U'！' || c == U'？' ||
-             c == U'．' || c == U'.' || c == U'!' || c == U'?';
-    case SentenceSplitMode::OpenJTalk:
-      return c == U'。' || c == U'！' || c == U'？';
-    case SentenceSplitMode::Ascii:
-      return c == U'.' || c == U'!' || c == U'?';
-  }
-  return false;
 }
 
 // Issue #831: g2p_en reads the full stops of these abbreviations as part of
@@ -303,18 +237,21 @@ inline void appendTrimmedChunk(std::vector<std::string>& chunks, const std::vect
     }
 }
 
-// Split text into sentences at natural boundaries. Iterates codepoints via
-// utf8_utils so multibyte UTF-8 (CJK punctuation, etc.) is handled correctly
-// (issue #343). Each chunk is trimmed and a chunk of only whitespace is
-// dropped, as in the other runtimes (docs/spec/text-splitter-contract.toml
-// [whitespace]), so "   " gives no chunk and "Hello.   " one.
+// Split text into sentences (docs/spec/text-splitter-contract.toml; the
+// Python canonical is piper_plus.text_splitter.split_sentences). Iterates
+// codepoints via utf8_utils so multibyte UTF-8 (CJK punctuation, etc.) is
+// handled correctly (issue #343). A sentence ends at a terminator, with the
+// terminators right after it and then the closing punctuation after that run
+// ([behavior].terminator_runs, Issue #1079), and nowhere else: not at 、 or …,
+// and not because it is long. Each chunk is trimmed and a chunk of only
+// whitespace is dropped ([whitespace]), so "   " gives no chunk and
+// "Hello.   " one.
 //
 // `onInvalidUtf8` is invoked, when set, before returning the input unchanged:
 // toCodepoints uses utf8::unchecked and requires well-formed input, so the
 // only safe response is to hand the text back as a single chunk.
 inline std::vector<std::string> splitTextToSentencesIn(
-    const std::string &text, SentenceSplitMode mode,
-    std::size_t maxChunkSize = 0,
+    const std::string &text,
     const std::function<void()> &onInvalidUtf8 = nullptr) {
   if (text.empty()) {
     return {};
@@ -332,54 +269,43 @@ inline std::vector<std::string> splitTextToSentencesIn(
   const std::vector<char32_t> cps = toCodepoints(text);
   const std::size_t cpLen = cps.size();
 
-  const std::size_t baseSize = maxChunkSize > 0 ? maxChunkSize : 50;
-  const std::size_t dynamicChunkSize = calculateDynamicChunkSize(cps, baseSize);
-
   std::vector<std::string> chunks;
   std::size_t sentenceStart = 0;
   const auto blocks = findInlinePhonemeBlocks(cps);
   std::size_t nextBlock = 0;
 
   for (std::size_t i = 0; i < cpLen; ++i) {
-      // Issue #1016: nothing inside a [[ ]] block is a boundary, so a block is
-      // never cut in two. `i` lands on every block start: the steps below move
-      // one codepoint at a time or skip boundary and closing punctuation,
-      // never a `[`.
-      if (nextBlock < blocks.size() && blocks[nextBlock].first == i) {
-          i = blocks[nextBlock].second - 1;  // the for-loop's ++ lands past it
-          ++nextBlock;
-          continue;
-      }
-
-    // A full stop in "3.14" or "e.g." is not a boundary at all (Issue #831):
-    // no split there, and no closing punctuation is consumed after it. Only
-    // the first codepoint of a run needs the check -- a full stop that follows
-    // boundary punctuation has neither a digit nor a letter before it.
-    if (!isBoundaryPunct(cps[i], mode) || isNonTerminatingFullStop(cps, i)) {
+    // Issue #1016: nothing inside a [[ ]] block is a boundary, so a block is
+    // never cut in two. `i` lands on every block start: the steps below move
+    // one codepoint at a time or skip terminators and closing punctuation,
+    // never a `[`.
+    if (nextBlock < blocks.size() && blocks[nextBlock].first == i) {
+      i = blocks[nextBlock].second - 1;  // the for-loop's ++ lands past it
+      ++nextBlock;
       continue;
     }
 
-    // Consume the entire run of boundary punctuation.
-    bool hasTerminator = isSentenceTerminator(cps[i], mode);
-    std::size_t punctEnd = i + 1;
-    while (punctEnd < cpLen && isBoundaryPunct(cps[punctEnd], mode)) {
-      if (isSentenceTerminator(cps[punctEnd], mode)) {
-        hasTerminator = true;
-      }
-      ++punctEnd;
+    // A full stop in "3.14" or "e.g." does not end a sentence (Issue #831):
+    // no split there, and no closing punctuation is consumed after it. Only
+    // the first terminator of a run needs the check -- a full stop that
+    // follows a terminator has neither a digit nor a letter before it.
+    if (!isSentenceTerminator(cps[i]) || isNonTerminatingFullStop(cps, i)) {
+      continue;
     }
-    if (hasTerminator) {
-      while (punctEnd < cpLen && isClosingPunctuation(cps[punctEnd])) {
-        ++punctEnd;
-      }
-    }
-    i = punctEnd - 1;  // the for-loop's ++ lands just past the run
 
-    const std::size_t chunkLen = punctEnd - sentenceStart;
-    if (hasTerminator || chunkLen > dynamicChunkSize) {
-        appendTrimmedChunk(chunks, cps, sentenceStart, punctEnd);
-        sentenceStart = punctEnd;
+    // The terminators right after this one ("...", "?!", "！？"), then the
+    // closing punctuation after that run, are one boundary.
+    std::size_t end = i + 1;
+    while (end < cpLen && isSentenceTerminator(cps[end])) {
+      ++end;
     }
+    while (end < cpLen && isClosingPunctuation(cps[end])) {
+      ++end;
+    }
+    i = end - 1;  // the for-loop's ++ lands just past the boundary
+
+    appendTrimmedChunk(chunks, cps, sentenceStart, end);
+    sentenceStart = end;
   }
 
   appendTrimmedChunk(chunks, cps, sentenceStart, cpLen);

@@ -13,10 +13,11 @@
 //   3. every split_cases entry splits to exactly its expected chunks
 //      (Issue #831: "3.14", "e.g." and "i.e." do not end a sentence).
 //
-// The contract is checked in SentenceSplitMode::Multilingual, the mode
-// piper.cpp:phonemeTypeToSplitMode picks for MultilingualPhonemes models.
-// OpenJTalk mode treats only 。！？ as terminators, so ASCII text is never
-// split there and the rule has nothing to act on.
+// The splitter has one rule set for every model (Issue #1079). Until then it
+// took a SentenceSplitMode picked from the PhonemeType, and this test checked
+// the Multilingual mode only: the OpenJTalk mode, used for OpenJTalk models,
+// did not split on ASCII . ! ? and failed 28 of the 47 split cases, and both
+// modes cut a long sentence at 、 or … .
 //
 // Whitespace: the chunks are compared as returned. The splitter trims each
 // chunk and drops a chunk of only whitespace, as the other runtimes do
@@ -110,8 +111,7 @@ TEST(TextSplitterContract, SentenceTerminatorsMatchFixture) {
   const auto expected = fixture["runtimes"]["cpp"]["sentence_terminators"]
                             .get<std::vector<std::uint32_t>>();
   const auto actual = collectCodepoints([](char32_t c) {
-    return piper::isSentenceTerminator(c,
-                                       piper::SentenceSplitMode::Multilingual);
+    return piper::isSentenceTerminator(c);
   });
   EXPECT_EQ(actual, expected);
 }
@@ -142,33 +142,6 @@ TEST(TextSplitterContract, SplitCasesMatchFixture) {
     const auto input = tc["input"].get<std::string>();
     const auto expected = tc["expected"].get<std::vector<std::string>>();
     SCOPED_TRACE("split_cases input: " + input);
-    EXPECT_EQ(piper::splitTextToSentencesIn(input, piper::SentenceSplitMode::Multilingual),
-              expected);
+    EXPECT_EQ(piper::splitTextToSentencesIn(input), expected);
   }
-}
-
-// The rule is not tied to a mode: the ASCII branch (unreachable from
-// PhonemeType today) also keeps "3.14" and "e.g." whole. Its terminators are
-// . ! ? only, so the cases containing 。 do not apply there.
-TEST(TextSplitterContract, SplitCasesAsciiOnlyInputsInAsciiMode) {
-  const auto fixture = loadFixture();
-  std::size_t checked = 0;
-  for (const auto& tc : fixture["split_cases"]) {
-    const auto input = tc["input"].get<std::string>();
-    bool asciiOnly = true;
-    for (const unsigned char ch : input) {
-      if (ch >= 0x80) {
-        asciiOnly = false;
-        break;
-      }
-    }
-    if (!asciiOnly) {
-      continue;
-    }
-    ++checked;
-    const auto expected = tc["expected"].get<std::vector<std::string>>();
-    SCOPED_TRACE("split_cases input: " + input);
-    EXPECT_EQ(piper::splitTextToSentencesIn(input, piper::SentenceSplitMode::Ascii), expected);
-  }
-  EXPECT_GT(checked, 0u);
 }

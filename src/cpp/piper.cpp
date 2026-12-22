@@ -2170,34 +2170,22 @@ void phonemesToWavFile(PiperConfig &config, Voice &voice,
 
 } /* phonemesToWavFile */
 
-// Map PhonemeType onto the split mode. Behaviour-preserving: usesOpenJTalk is
-// true for both PhonemeType values, so SentenceSplitMode::Ascii is not
-// reachable from here -- exactly as before this moved into
-// sentence_split.hpp. That unreachability is why the old replica test had to
-// invent an `EnglishPhonemes = 99` enumerator to exercise the ASCII branch.
-static SentenceSplitMode phonemeTypeToSplitMode(PhonemeType phonemeType) {
-  if (phonemeType == MultilingualPhonemes) {
-    return SentenceSplitMode::Multilingual;
-  }
-  if (usesOpenJTalk(phonemeType)) {
-    return SentenceSplitMode::OpenJTalk;
-  }
-  return SentenceSplitMode::Ascii;
-}
-
-// Split text into sentences at natural boundaries (public API).
-// The algorithm lives in sentence_split.hpp so the tests can reach it; see
-// that header for why it was extracted.
+// Split text into sentences (public API). The algorithm lives in
+// sentence_split.hpp so the tests can reach it; see that header for why it
+// was extracted. The rules are the same for every model (Issue #1079,
+// docs/spec/text-splitter-contract.toml), so `phonemeType` no longer picks a
+// punctuation set, and a sentence is never cut for its length, so
+// `maxChunkSize` is not used. Both stay in the signature so callers keep
+// compiling.
 std::vector<std::string> splitTextToSentences(
     const std::string &text,
-    PhonemeType phonemeType,
-    size_t maxChunkSize) {
+    PhonemeType /*phonemeType*/,
+    size_t /*maxChunkSize*/) {
 
-  return splitTextToSentencesIn(
-      text, phonemeTypeToSplitMode(phonemeType), maxChunkSize, []() {
-        spdlog::warn(
-            "splitTextToSentences: invalid UTF-8 input, returning as single chunk");
-      });
+  return splitTextToSentencesIn(text, []() {
+    spdlog::warn(
+        "splitTextToSentences: invalid UTF-8 input, returning as single chunk");
+  });
 }
 
 // Phonemize text into per-sentence phoneme sequences (public API).
@@ -2549,12 +2537,10 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
         // utterance however many sentences it had. A sentence with a
         // [[ phonemes ]] block (Issue #1015) is joined into one utterance
         // framed once in the model's layout (inline_phoneme_assembly.hpp).
-        // The chunk size is the text's length so only a sentence end splits,
-        // not a long run of commas.
         const auto& idMap = voice.phonemizeConfig.phonemeIdMap;
         const auto phonemeType = static_cast<PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
         const auto sentences =
-            splitTextToSentencesIn(text, SentenceSplitMode::Multilingual, text.size() + 1);
+            splitTextToSentencesIn(text);
         for (const auto& sentence : sentences) {
             const auto segments = parsePhonemeNotation(sentence);
             if (!hasBlock(segments)) {
@@ -2652,9 +2638,9 @@ void textToAudioStreaming(PiperConfig &config, Voice &voice, std::string text,
   }
 
   // Split text into sentences using the shared helper (M2-1 / M5-2)
-  auto sentences = splitTextToSentences(text,
-                                        voice.phonemizeConfig.phonemeType,
-                                        chunkSize > 0 ? chunkSize : 0);
+  // chunkSize is not passed on: a sentence is never cut for its length
+  // (Issue #1079, streaming-api-contract.toml long_sentence_split = false).
+  auto sentences = splitTextToSentences(text, voice.phonemizeConfig.phonemeType);
 
   spdlog::debug("Split text into {} sentence(s)", sentences.size());
 
