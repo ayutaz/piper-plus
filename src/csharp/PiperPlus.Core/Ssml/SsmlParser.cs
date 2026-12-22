@@ -204,7 +204,7 @@ public static partial class SsmlParser
     {
         // A lone surrogate is enumerated as U+FFFD and counts as one.
         var count = 0;
-        foreach (Rune unused in text.EnumerateRunes())
+        foreach (Rune _ in text.EnumerateRunes())
         {
             count++;
         }

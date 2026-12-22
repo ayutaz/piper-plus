@@ -64,7 +64,9 @@ func checkCharRefs(raw string) error {
 			digits, base = digits[1:], 16
 		}
 		n, err := strconv.ParseUint(digits, base, 32)
-		if err != nil || !isXMLChar(rune(n)) {
+		// Check the bound before the conversion: a value of 2^31 or more
+		// would wrap to a negative rune.
+		if err != nil || n > 0x10FFFF || !isXMLChar(rune(n)) {
 			return errNotWellFormed
 		}
 	}
