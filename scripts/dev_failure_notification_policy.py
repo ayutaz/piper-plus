@@ -319,15 +319,17 @@ def _utc(stamp: str | None) -> str:
     return stamp.replace("T", " ").removesuffix("Z")[:16]
 
 
+ISSUE_INTRO = (
+    "Dev workflows whose latest `push` / `schedule` run on `dev` failed. "
+    "`Dev failure notifier` (`.github/workflows/dev-failure-notifier.yml`) "
+    "rewrites this table on every reported failure and drops a row once a "
+    "newer dev run of that workflow succeeds. It never closes this Issue."
+)
+
+
 def issue_body(state: dict[str, dict[str, Any]]) -> str:
     """Tracking Issue body: a table of the failing workflows and its state."""
-    lines = [
-        "Dev workflows whose latest `push` / `schedule` run on `dev` failed. "
-        "`Dev failure notifier` (`.github/workflows/dev-failure-notifier.yml`) "
-        "rewrites this table on every reported failure and drops a row once a "
-        "newer dev run of that workflow succeeds. It never closes this Issue.",
-        "",
-    ]
+    lines = [ISSUE_INTRO, ""]
     if state:
         lines += [
             "| Workflow | Latest failed run | Attempt | Failed at (UTC) | Failures recorded |",
