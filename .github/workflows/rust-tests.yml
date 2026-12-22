@@ -21,6 +21,7 @@ on:
       - 'tests/fixtures/g2p/known_divergences.json'
       # Read by the CJK punctuation contract tests (#823).
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
+      - 'tests/fixtures/g2p/ja_question_marker_cases.json'
       # Read by the Portuguese BR / EU dialect parity test.
       - 'tests/fixtures/g2p/pt_dialect_parity.json'
       # Read by the text-splitter contract tests (#831).
@@ -86,6 +87,7 @@ on:
       - 'tests/fixtures/g2p/known_divergences.json'
       # Read by the CJK punctuation contract tests (#823).
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
+      - 'tests/fixtures/g2p/ja_question_marker_cases.json'
       # Read by the Portuguese BR / EU dialect parity test.
       - 'tests/fixtures/g2p/pt_dialect_parity.json'
       # Read by the text-splitter contract tests (#831).

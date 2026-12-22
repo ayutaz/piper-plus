@@ -1,5 +1,9 @@
 #include "openjtalk_phonemize_utils.hpp"
+
 #include <unordered_set>
+
+#include "sentence_split.hpp"  // isClosingPunctuation
+#include "utf8.h"
 
 namespace piper {
 
@@ -23,12 +27,43 @@ const std::unordered_map<std::string, char32_t> phonemeToPua = {
     // Note: N, q, j are single characters and don't need PUA mapping
 };
 
-// Determine question type from the text ending (matches Python _get_question_type)
+namespace {
+
+bool isTrailingSpace(char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; }
+
+// Byte length of the last UTF-8 codepoint of `s` if it is one of the closing
+// brackets / quotes, else 0. Invalid UTF-8 at the end is never closing.
+std::size_t trailingClosingLength(const std::string& s) {
+    std::size_t start = s.size() - 1;
+    while (start > 0 && s.size() - start < 4 &&
+           (static_cast<unsigned char>(s[start]) & 0xC0) == 0x80) {
+        --start;
+    }
+    const auto first = s.begin() + static_cast<std::ptrdiff_t>(start);
+    if (!utf8::is_valid(first, s.end()) || utf8::distance(first, s.end()) != 1) return 0;
+    return isClosingPunctuation(utf8::peek_next(first, s.end())) ? s.size() - start : 0;
+}
+
+}  // namespace
+
+// Determine question type from the text ending (matches Python _get_question_type,
+// Issue #204).
+//
+// Before the marker is read, trailing whitespace (space, \n, \r, \t) and the
+// 14 closing brackets / quotes of docs/spec/text-splitter-contract.toml
+// (isClosingPunctuation in sentence_split.hpp: ) ] } " ' » ’ ” 」 』 】 ） ］ ｣)
+// are skipped, any number of them in any order, so a quoted question such as
+// 「元気ですか？」 keeps its "?" marker instead of falling back to "$" (Issue #1079).
 std::string getQuestionType(const std::string& text) {
-    // Strip trailing whitespace
     std::string stripped = text;
-    while (!stripped.empty() && (stripped.back() == ' ' || stripped.back() == '\n' || stripped.back() == '\r' || stripped.back() == '\t')) {
-        stripped.pop_back();
+    while (!stripped.empty()) {
+        if (isTrailingSpace(stripped.back())) {
+            stripped.pop_back();
+            continue;
+        }
+        const std::size_t closing = trailingClosingLength(stripped);
+        if (closing == 0) break;
+        stripped.resize(stripped.size() - closing);
     }
     if (stripped.empty()) return "$";
 
