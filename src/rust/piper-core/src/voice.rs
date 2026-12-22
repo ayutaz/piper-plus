@@ -152,6 +152,7 @@ pub struct SynthesisParams {
     /// `language_id_map` に無いコードは [`PiperError::UnsupportedLanguage`]
     /// (Issue #1019)。`pt` / `pt-BR` / `pt-br` はブラジル、`pt-PT` / `pt-pt`
     /// は欧州ポルトガル語として読み、どれも `"pt"` の ID を使う (Issue #1399)。
+    /// `Some("")` は `None` と同じ (自動判定)。
     pub language_override: Option<String>,
     /// ノイズスケール (音声の変動量、0.0-1.0)
     pub noise_scale: f32,
@@ -471,7 +472,10 @@ impl PiperVoice {
         // 指定された言語が language_id_map に無ければ音素化の前にエラー
         // (Issue #1019)。pt-BR / pt-PT などは map の "pt" の ID (Issue #1399)。
         // map の無いモデルは None (ID を渡さない)。
-        let override_language_id = match params.language_override.as_deref() {
+        // `Some("")` は指定なし (自動判定) と同じ (Issue #1399)。
+        let language_override =
+            piper_plus_g2p::language_code::specified(params.language_override.as_deref());
+        let override_language_id = match language_override {
             Some(code) => self.config.resolve_language_id(code)?,
             None => None,
         };
@@ -482,7 +486,7 @@ impl PiperVoice {
             self.phonemizer.as_ref(),
             &self.config,
             text,
-            params.language_override.as_deref(),
+            language_override,
         )?;
 
         // 5. Determine language_id from config
@@ -490,7 +494,7 @@ impl PiperVoice {
         //    多言語モデルの場合、テキストの最初の言語セグメントを自動検出して language_id を決定。
         //    単言語モデルの場合は phonemizer の言語コードを使用。
         let language_id = if self.config.needs_lid() {
-            match params.language_override {
+            match language_override {
                 Some(_) => override_language_id,
                 None => Some(
                     self.config
@@ -628,13 +632,15 @@ impl PiperVoice {
     /// [`Self::phonemize_to_ids`] で、`language` を指定した場合は
     /// [`SynthesisParams::language_override`] と同じくラテン文字をその言語として読む。
     /// モデルの `language_id_map` に無いコードは [`PiperError::UnsupportedLanguage`]。
+    /// `Some("")` は `None` と同じ (自動判定)。
     pub fn phonemize_to_ids_with_language(
         &self,
         text: &str,
         language: Option<&str>,
     ) -> Result<Vec<i64>, PiperError> {
         // The same check as synthesis: a code the model's language_id_map
-        // lacks is an error (Issue #1019).
+        // lacks is an error (Issue #1019), and "" is no language (#1399).
+        let language = piper_plus_g2p::language_code::specified(language);
         if let Some(code) = language {
             self.config.resolve_language_id(code)?;
         }
@@ -1871,13 +1877,50 @@ mod language_code_tests {
             );
         }
 
-        for code in ["ko", "sv", "PT-pt"] {
+        for code in ["ko", "sv", "PT-pt", "ja-en", "ja-pt-PT"] {
             match voice.phonemize_to_ids_with_language("altitude", Some(code)) {
                 Err(PiperError::UnsupportedLanguage { code: message }) => {
                     assert!(message.contains(code), "{message}");
                 }
                 other => panic!("{code}: expected UnsupportedLanguage, got {other:?}"),
             }
+        }
+    }
+
+    /// An empty language code is no language: auto-detection, neither an
+    /// error nor a warning (Issue #1399 rule 8). Both entries that take a
+    /// code are checked: `phonemize_to_ids_with_language` and
+    /// `synthesize_with_params` (`language_override`, which piper-python's
+    /// `language=` and the CLI's `--language` fill).
+    #[test]
+    fn loaded_voice_reads_an_empty_language_as_auto_detection() {
+        let model = repo_root().join("test/models/multilingual-test-medium.onnx");
+        if !model.exists() {
+            eprintln!("skip: {} not found", model.display());
+            return;
+        }
+        let mut voice = match PiperVoice::load(&model, None, "cpu") {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("skip: failed to load test model: {e}");
+                return;
+            }
+        };
+        for text in ["altitude", "こんにちは", "你好"] {
+            let want = voice.phonemize_to_ids(text).ok();
+            assert!(want.is_some(), "{text}: auto-detection failed");
+            assert_eq!(
+                voice.phonemize_to_ids_with_language(text, Some("")).ok(),
+                want,
+                "{text}"
+            );
+        }
+        let params = SynthesisParams {
+            language_override: Some(String::new()),
+            ..Default::default()
+        };
+        if let Err(e) = voice.synthesize_with_params("こんにちは", &params) {
+            panic!("an empty language_override must auto-detect: {e}");
         }
     }
 }

@@ -726,6 +726,9 @@ impl MultilingualPhonemizer {
         let has_zh_segment = segments.iter().any(|(lang, _)| lang == "zh");
 
         for (i, (lang, seg_text)) in segments.iter().enumerate() {
+            // `i` finds the neighbours of an `en` segment for ZH-EN dispatch.
+            #[cfg(not(feature = "chinese"))]
+            let _ = i;
             // CJK punctuation in a Latin-script segment is read as ASCII
             // (Issue #823, docs/spec/cjk-punctuation-contract.toml).
             let seg_text = if LATIN_SEGMENT_LANGUAGES.contains(&lang.as_str()) {

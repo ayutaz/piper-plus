@@ -27,6 +27,12 @@ pub fn phonemizer_language(code: &str) -> &str {
     }
 }
 
+/// The language a caller named, if any: an empty code is no code, so the
+/// caller gets auto-detection, neither an error nor a warning (Issue #1399).
+pub fn specified(language: Option<&str>) -> Option<&str> {
+    language.filter(|code| !code.is_empty())
+}
+
 /// The `language_id_map` key for `code`: the five Portuguese codes → `pt`.
 /// Every other code is returned unchanged.
 pub fn language_id_key(code: &str) -> &str {

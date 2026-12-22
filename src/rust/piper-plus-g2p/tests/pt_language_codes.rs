@@ -16,7 +16,7 @@ use std::path::Path;
 
 use piper_plus_g2p::Phonemizer;
 use piper_plus_g2p::language_code::{
-    PORTUGUESE_CODES, language_id_key, phonemizer_language, register_portuguese_dialects,
+    PORTUGUESE_CODES, language_id_key, phonemizer_language, register_portuguese_dialects, specified,
 };
 use piper_plus_g2p::multilingual::MultilingualPhonemizer;
 use piper_plus_g2p::portuguese::PortuguesePhonemizer;
@@ -133,4 +133,13 @@ fn registering_dialects_needs_pt_in_the_model() {
     register_portuguese_dialects(&mut languages, &mut phonemizers);
     assert_eq!(languages, ["es"]);
     assert!(!phonemizers.contains_key("pt-PT"));
+}
+
+/// An empty code is no code: the caller asked for auto-detection
+/// (Issue #1399 rule 8).
+#[test]
+fn an_empty_code_is_no_code() {
+    assert_eq!(specified(Some("")), None);
+    assert_eq!(specified(None), None);
+    assert_eq!(specified(Some("pt-PT")), Some("pt-PT"));
 }

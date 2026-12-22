@@ -86,6 +86,8 @@ pub unsafe extern "C" fn piper_plus_g2p_create(languages: *const c_char) -> *mut
 /// Phonemize text, returning JSON: `{"tokens":[...],"language":".."}`.
 /// Caller must free result with `piper_plus_g2p_free_string`.
 ///
+/// `language` NULL or `""` means no language and reads as `"en"`.
+///
 /// # Safety
 /// All pointer args must be valid null-terminated UTF-8 or NULL.
 #[unsafe(no_mangle)]
@@ -100,11 +102,13 @@ pub unsafe extern "C" fn piper_plus_g2p_phonemize(
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let h = unsafe { &*handle };
         let text = unsafe { CStr::from_ptr(text) }.to_str().ok()?;
+        // NULL and "" both mean no language (Issue #1399): English.
         let lang = if language.is_null() {
-            "en"
+            None
         } else {
-            unsafe { CStr::from_ptr(language) }.to_str().ok()?
+            Some(unsafe { CStr::from_ptr(language) }.to_str().ok()?)
         };
+        let lang = crate::language_code::specified(lang).unwrap_or("en");
         // pt-BR / pt-br / pt-pt name the pt / pt-PT phonemizers
         // (docs/spec/pt-dialect-contract.toml [language_codes]); the JSON
         // echoes the code as the caller gave it.
@@ -847,7 +851,9 @@ mod tests {
 
     #[test]
     fn test_ffi_phonemize_empty_language() {
-        // Empty language string in phonemize should fail (not registered)
+        // An empty language is no language (Issue #1399): the same result as
+        // a NULL language, which is NULL here only when "en" could not be
+        // registered (no CMU dictionary).
         let lang = CString::new("en").unwrap();
         let text = CString::new("hello").unwrap();
         unsafe {
@@ -855,8 +861,14 @@ mod tests {
             assert!(!handle.is_null());
 
             let empty_lang = CString::new("").unwrap();
-            let result = piper_plus_g2p_phonemize(handle, text.as_ptr(), empty_lang.as_ptr());
-            assert!(result.is_null(), "empty language code should return NULL");
+            let with_empty = piper_plus_g2p_phonemize(handle, text.as_ptr(), empty_lang.as_ptr());
+            let with_null = piper_plus_g2p_phonemize(handle, text.as_ptr(), ptr::null());
+            assert_eq!(with_empty.is_null(), with_null.is_null());
+            if !with_null.is_null() {
+                assert_eq!(CStr::from_ptr(with_empty), CStr::from_ptr(with_null));
+                piper_plus_g2p_free_string(with_empty);
+                piper_plus_g2p_free_string(with_null);
+            }
 
             piper_plus_g2p_free(handle);
         }

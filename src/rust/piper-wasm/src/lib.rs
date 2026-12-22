@@ -438,7 +438,8 @@ impl WasmPhonemizer {
     /// `language` is an optional language code (e.g. `"es"`, `"zh"`). When
     /// given, the text is split by script and its Latin parts are read as
     /// that language (Japanese: the whole text goes to OpenJTalk). Without
-    /// it, the language of each part is detected from its script.
+    /// it (or with `""`), the language of each part is detected from its
+    /// script.
     ///
     /// Portuguese takes the codes of `docs/spec/pt-dialect-contract.toml`
     /// `[language_codes]`: `pt` / `pt-BR` / `pt-br` read Brazilian and
@@ -464,7 +465,9 @@ impl WasmPhonemizer {
                  Provide at least one non-whitespace character.",
             ));
         }
-        if let Some(code) = language.as_deref() {
+        // An empty language is no language: auto-detection (Issue #1399).
+        let language = piper_plus_g2p::language_code::specified(language.as_deref());
+        if let Some(code) = language {
             self.check_language(code)
                 .map_err(|message| create_wasm_error(ERROR_UNSUPPORTED_LANGUAGE, &message))?;
         }
@@ -477,7 +480,7 @@ impl WasmPhonemizer {
         // the ZH-EN loanword table. Japanese keeps the whole text, because
         // OpenJTalk reads Latin letters itself (EN here is a letter-by-letter
         // passthrough unless setEnglishDictionary() was called).
-        let result = match language.as_deref() {
+        let result = match language {
             Some("ja") => self.phonemizer.phonemize_with_language_hint(text, "ja"),
             Some(hint) => self.phonemizer.phonemize_with_language(text, hint),
             None => self.phonemizer.phonemize_with_prosody(text),
@@ -1585,6 +1588,29 @@ mod tests {
                 message,
                 format!("Language '{code}' is not available in this model. Available: es, fr, pt")
             );
+        }
+    }
+
+    /// An empty language is no language: the text is auto-detected, with no
+    /// UNSUPPORTED_LANGUAGE error (Issue #1399 rule 8).
+    #[test]
+    fn test_phonemize_reads_an_empty_language_as_auto_detection() {
+        let p = WasmPhonemizer::new(&pt_dialect_config()).unwrap();
+        for text in ["altitude", "olá mundo"] {
+            let auto = p.phonemize(text, None).unwrap();
+            let empty = p.phonemize(text, Some(String::new())).unwrap();
+            assert_eq!(empty.phoneme_ids, auto.phoneme_ids, "{text}");
+            assert_eq!(empty.prosody_features, auto.prosody_features, "{text}");
+        }
+    }
+
+    /// A combined code (`ja-en`, `es-pt-PT`) is not one language of the map
+    /// (Issue #1399 rule 9).
+    #[test]
+    fn test_check_language_rejects_combined_codes() {
+        let p = WasmPhonemizer::new(&pt_dialect_config()).unwrap();
+        for code in ["es-fr", "es-pt-PT"] {
+            assert!(p.check_language(code).is_err(), "{code}");
         }
     }
 

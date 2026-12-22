@@ -954,3 +954,107 @@ fn language_without_a_model_map_warns_once_and_continues() {
     let stderr = run(None);
     assert!(!stderr.contains("warning: --language"), "{stderr}");
 }
+
+/// A copy of the test config without `language_id_map` (a single-language
+/// model), written into `dir`.
+fn map_less_config(dir: &std::path::Path) -> PathBuf {
+    let mut config: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(test_config_path()).unwrap()).unwrap();
+    let object = config.as_object_mut().unwrap();
+    object.remove("language_id_map");
+    object.insert("num_languages".into(), 1.into());
+    object.insert("phoneme_type".into(), "openjtalk".into());
+    let config_path = dir.join("single.onnx.json");
+    std::fs::write(&config_path, serde_json::to_string(&config).unwrap()).unwrap();
+    config_path
+}
+
+/// `--quiet` hides the map-less warning (Issue #1399 rule 7), but not the
+/// error for a code the model's map lacks.
+#[test]
+fn language_quiet_hides_the_map_less_warning_but_not_errors() {
+    let Some(model) = model_or_skip() else {
+        return;
+    };
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = map_less_config(tmp.path());
+    let output = cli()
+        .args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            config_path.to_str().unwrap(),
+            "--no-warmup",
+            "--test-mode",
+            "--quiet",
+            "--language",
+            "ja",
+            "--text",
+            "こんにちは",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.contains("warning: --language"), "{stderr}");
+
+    cli()
+        .args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            test_config_path().to_str().unwrap(),
+            "--no-warmup",
+            "--test-mode",
+            "--quiet",
+            "--language",
+            "ko",
+            "--text",
+            "altitude",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "Language 'ko' is not available in this model. Available: en, es, fr, ja, pt, zh",
+        ));
+}
+
+/// `--language ""` is no `--language` (Issue #1399 rule 8): the same phoneme
+/// IDs as auto-detection on the multilingual model, and no warning on a
+/// map-less one.
+#[test]
+fn language_empty_is_auto_detection() {
+    let Some(model) = model_or_skip() else {
+        return;
+    };
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let map_less = map_less_config(tmp.path());
+    let run = |config: &std::path::Path, text: &str, language: Option<&str>| {
+        let mut cmd = cli();
+        cmd.args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--no-warmup",
+            "--test-mode",
+            "--text",
+            text,
+        ]);
+        if let Some(language) = language {
+            cmd.args(["--language", language]);
+        }
+        let output = cmd.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{language:?} {text}: {stderr}");
+        (String::from_utf8_lossy(&output.stdout).into_owned(), stderr)
+    };
+    for text in ["altitude", "こんにちは"] {
+        let (auto, _) = run(&test_config_path(), text, None);
+        let (empty, stderr) = run(&test_config_path(), text, Some(""));
+        assert_eq!(empty, auto, "{text}");
+        assert!(!stderr.contains("warning: --language"), "{stderr}");
+    }
+    let (_, stderr) = run(&map_less, "こんにちは", Some(""));
+    assert!(!stderr.contains("warning: --language"), "{stderr}");
+}

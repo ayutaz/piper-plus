@@ -53,6 +53,9 @@ pub mod short_text;
 // (`@piper-plus/g2p`) can use the same parser. Re-exported here for
 // API compatibility with downstream `piper_plus::ssml::*` consumers.
 pub use piper_plus_g2p::ssml;
+// Language codes a caller may name (pt dialects, "" as no code); the CLI
+// reads them through this crate.
+pub use piper_plus_g2p::language_code;
 pub mod streaming;
 pub mod text_splitter;
 pub mod timing;

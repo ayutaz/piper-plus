@@ -236,7 +236,8 @@ impl PiperVoice {
     ///         ``"pt"`` / ``"pt-BR"`` / ``"pt-br"`` read Brazilian and
     ///         ``"pt-PT"`` / ``"pt-pt"`` European Portuguese (all use the
     ///         model's ``"pt"`` language ID). A code the model's
-    ///         ``language_id_map`` lacks raises ValueError.
+    ///         ``language_id_map`` lacks raises ValueError. ``""`` is the
+    ///         same as omitting it.
     ///     noise_scale: Noise scale for VITS stochastic synthesis (default: 0.4).
     ///     length_scale: Duration scale -- values > 1.0 produce slower speech (default: 1.0).
     ///     noise_w: Noise weight for duration predictor (default: 0.5).
@@ -310,7 +311,8 @@ impl PiperVoice {
     ///         ``"pt"`` / ``"pt-BR"`` / ``"pt-br"`` read Brazilian and
     ///         ``"pt-PT"`` / ``"pt-pt"`` European Portuguese (all use the
     ///         model's ``"pt"`` language ID). A code the model's
-    ///         ``language_id_map`` lacks raises ValueError.
+    ///         ``language_id_map`` lacks raises ValueError. ``""`` is the
+    ///         same as omitting it.
     ///     noise_scale: Noise scale for VITS stochastic synthesis (default: 0.4).
     ///     length_scale: Duration scale -- values > 1.0 produce slower speech (default: 1.0).
     ///     noise_w: Noise weight for duration predictor (default: 0.5).

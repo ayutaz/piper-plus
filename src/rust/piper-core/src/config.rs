@@ -452,7 +452,11 @@ mod tests {
         let config = six_language_config();
         // ko / sv have phonemizers but this model has no ID for them; the
         // Portuguese spellings outside the contract are not Portuguese.
-        for code in ["ko", "sv", "PT-pt", "pt_PT", "PT", "xx"] {
+        // A combined code (`ja-en`, `ja-pt-PT`) is not a key of the map, so it
+        // is rejected like any other unmapped code (Issue #1399 rule 9).
+        for code in [
+            "ko", "sv", "PT-pt", "pt_PT", "PT", "xx", "ja-en", "ja-pt-PT",
+        ] {
             match config.resolve_language_id(code) {
                 Err(PiperError::UnsupportedLanguage { code: message }) => {
                     assert!(message.contains(&format!("'{code}'")), "{message}");
