@@ -222,17 +222,9 @@ fn split_sentences_legacy(text: &str) -> Vec<String> {
                     i += 1;
                     continue;
                 }
-
-                // Check for ellipsis: three or more dots
-                let dot_count = current.chars().rev().take_while(|&ch| ch == '.').count();
-                if dot_count >= 3 {
-                    // Ellipsis: don't split here, continue to see if next
-                    // char is whitespace + capital or more punctuation
-                    if i + 1 < len && !indexed[i + 1].1.is_whitespace() {
-                        i += 1;
-                        continue;
-                    }
-                }
+                // An ellipsis needs no rule of its own: the run loop above
+                // took all its dots, and the checks below split it only
+                // before whitespace or the end, like any other '.'.
             }
 
             // Check if followed by whitespace or end of string
@@ -1111,6 +1103,38 @@ mod tests {
             split_sentences_legacy("「はい。」） 次"),
             vec!["「はい。」）", "次"]
         );
+    }
+
+    #[test]
+    fn test_legacy_terminator_run_after_abbreviation() {
+        // The whole run "." + "!" belongs to the abbreviation, so nothing
+        // splits after it.
+        assert_eq!(split_sentences_legacy("Mr.! Hi"), vec!["Mr.! Hi"]);
+    }
+
+    #[test]
+    fn test_legacy_western_end_takes_each_closing_quote() {
+        for close in ['"', '\u{201D}', '\''] {
+            assert_eq!(
+                split_sentences_legacy(&format!("Go.{close} Then left.")),
+                vec![format!("Go.{close}"), "Then left.".to_string()],
+                "closing quote {close:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_legacy_ellipsis() {
+        // An ellipsis splits only before whitespace, like any other '.'.
+        assert_eq!(
+            split_sentences_legacy("Wait...what. Next."),
+            vec!["Wait...what.", "Next."]
+        );
+        assert_eq!(
+            split_sentences_legacy("Wait... what."),
+            vec!["Wait...", "what."]
+        );
+        assert_eq!(split_sentences_legacy("Wait..."), vec!["Wait..."]);
     }
 
     #[test]
