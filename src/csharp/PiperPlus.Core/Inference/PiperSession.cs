@@ -481,29 +481,10 @@ public sealed class PiperSession
 
             // ----- Strategy A: Post-inference padding-induced trim -----
             // Prefer durations-based precise trim (issue #356); fall back to
-            // legacy RMS trim only when durations are unavailable.
-            if (wasPadded)
-            {
-                if (paddedDurations is not null)
-                {
-                    audio = ShortTextProcessor.TrimPaddingByDurations(
-                        audio, paddedDurations, frontPad, backPad, _model.HopSize);
-                }
-                else
-                {
-                    audio = ShortTextProcessor.TrimSilence(audio);
-                }
-            }
-            else if (paddedDurations is not null)
-            {
-                // Tier 1 workaround for Issue #499: even without short-text
-                // padding, the EOS region carries decoder leakage that
-                // sounds like the final syllable was repeated. Strategy A
-                // above already handles this for padded inputs; this branch
-                // applies the same EOS-region drop to long-text outputs.
-                audio = ShortTextProcessor.TrimEosRegion(
-                    audio, paddedDurations, _model.HopSize);
-            }
+            // RMS trim only when durations are unavailable. Without padding,
+            // durations still drop the EOS region (Issue #499 Tier 1).
+            audio = ShortTextProcessor.ApplyPostTrim(
+                audio, paddedDurations, wasPadded, frontPad, backPad, _model.HopSize);
 
             // Truncate durations back to the original phoneme length for
             // timing consumers (they treat the padded extras as out-of-band).
@@ -548,12 +529,16 @@ public sealed class PiperSession
     /// audio.
     /// </para>
     /// <para>
-    /// This matches the C++ implementation in <c>piper.cpp</c> and the Python
-    /// <c>audio_float_to_int16</c> in <c>vits/utils.py</c>:
+    /// Bit for bit the canonical <c>audio_float_to_int16</c> in
+    /// <c>src/python/piper_train/vits/utils.py</c> (#1084, spec
+    /// <c>docs/spec/audio-parity-contract.toml</c> <c>[int16_conversion]</c>,
+    /// fixture <c>tests/fixtures/int16_conversion/cases.json</c>). Every step
+    /// is float32 arithmetic:
     /// <code>
-    /// scale = 32767 / max(0.01, max(|sample|))
-    /// sample_i16 = clamp(sample * scale, -32768, 32767)
+    /// scale      = float32(32767 / max(0.01, max(|sample|)))
+    /// sample_i16 = truncate_toward_zero(clamp(float32(sample * scale), -32767, 32767))
     /// </code>
+    /// No rounding to nearest: the <c>(short)</c> cast truncates.
     /// </para>
     /// </remarks>
     /// <param name="audio">Raw float32 samples from the model.</param>

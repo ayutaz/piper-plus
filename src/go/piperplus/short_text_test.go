@@ -443,9 +443,11 @@ func TestTrimSilence_NoSilence(t *testing.T) {
 	}
 
 	trimmed := trimSilence(audio)
-	// Should be approximately the same length (no trimming needed).
-	if len(trimmed) != len(audio) {
-		t.Errorf("expected length %d, got %d", len(audio), len(trimmed))
+	// All windows are loud; the unmeasured remainder past the last full
+	// window is dropped (canonical _trim_silence, #1084).
+	want := (len(audio) / trimWindowSize) * trimWindowSize
+	if len(trimmed) != want {
+		t.Errorf("expected length %d, got %d", want, len(trimmed))
 	}
 }
 
@@ -819,14 +821,15 @@ func TestTrimSilence_ExactMinSamples(t *testing.T) {
 
 func TestTrimSilence_OneAboveMinSamples(t *testing.T) {
 	// len(audio) == trimMinSamples+1: just above the early-return threshold.
-	// All loud content, so nothing to trim.
+	// All loud content: the full windows cover 2048 samples, shorter than
+	// trimMinSamples, so the slice grows back to trimMinSamples (#1084).
 	audio := make([]int16, trimMinSamples+1)
 	for i := range audio {
 		audio[i] = 5000
 	}
 	trimmed := trimSilence(audio)
-	if len(trimmed) != len(audio) {
-		t.Errorf("expected length %d, got %d", len(audio), len(trimmed))
+	if len(trimmed) != trimMinSamples {
+		t.Errorf("expected length %d, got %d", trimMinSamples, len(trimmed))
 	}
 }
 

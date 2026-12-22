@@ -147,6 +147,10 @@ def build_fixture() -> dict:
             "min_samples": contract["trim"]["min_samples"],
             "window_size": contract["trim"]["window_size"],
             "sample_rate": contract["trim"]["sample_rate"],
+            "rms_window": contract["trim"]["rms_window"],
+            "int16_divisor": contract["trim"]["int16_divisor"],
+            "eos_max_frames": contract["trim"]["eos_max_frames"],
+            "default_hop_size": contract["trim"]["default_hop_size"],
         },
         "scales": {
             "noise_scale_min_ratio": contract["scales"]["noise_scale_min_ratio"],

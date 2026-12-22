@@ -49,6 +49,7 @@ import {
   trimPaddingByDurations,
   trimSilence,
 } from '../src/short-text.js';
+import { floatToPcm16 } from '../src/audio-result.js';
 import { parseJsonlProsodyFeatures, prosodyFeedData } from '../src/jsonl-prosody.js';
 import { emitModelNotice, getModelNotice } from '../src/model-manager.js';
 
@@ -168,17 +169,6 @@ function writeWav(samples, sampleRate, sink) {
     sink.write(header);
     sink.write(pcm);
   }
-}
-
-function floatToInt16(audio) {
-  const out = new Int16Array(audio.length);
-  for (let i = 0; i < audio.length; i++) {
-    let s = audio[i];
-    if (s > 1.0) s = 1.0;
-    if (s < -1.0) s = -1.0;
-    out[i] = Math.round(s * 32767);
-  }
-  return out;
 }
 
 async function loadOrt() {
@@ -317,7 +307,9 @@ async function main() {
     } else if (durations != null) {
       audioFloat = trimEosRegion(audioFloat, durations, hopSize);
     }
-    const audio = floatToInt16(audioFloat);
+    // Peak-normalise like every other runtime (docs/spec/audio-parity-contract.toml
+    // [int16_conversion]); the CLI used to clamp to [-1, 1] and round instead.
+    const audio = floatToPcm16(audioFloat);
 
     const sink = entry.output_file ?? opts.outputFile;
     if (!sink || sink === '-') {

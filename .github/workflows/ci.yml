@@ -176,6 +176,7 @@ jobs:
               # open (#1108).
               - 'tests/fixtures/ort_session/**'
               - 'tests/fixtures/short_text/**'
+              - 'tests/fixtures/int16_conversion/**'
               - 'tests/fixtures/ssml/**'
               - 'tests/fixtures/phoneme_timing/**'
               - 'tests/fixtures/audio-corpus/parity/deterministic_phoneme_ids.jsonl'
@@ -227,6 +228,7 @@ jobs:
               # regression tests in test:npm-package:all (#1113).
               - 'tests/fixtures/ort_session/**'
               - 'tests/fixtures/short_text/**'
+              - 'tests/fixtures/int16_conversion/**'
               - 'tests/fixtures/phoneme_timing/**'
               - 'tests/fixtures/g2p/audio-regression-baseline.json'
               - 'test/models/multilingual-test-medium.onnx.json'

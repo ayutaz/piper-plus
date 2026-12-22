@@ -32,6 +32,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACT_PATH = REPO_ROOT / "docs/spec/short-text-contract.toml"
 VOICE_PATH = REPO_ROOT / "src/python_run/piper_plus/voice.py"
 INFER_ONNX_PATH = REPO_ROOT / "src/python/piper_train/infer_onnx.py"
+API_ENGINE_PATH = REPO_ROOT / "src/python_run/piper_plus/api/engine.py"
+TIMING_PATH = REPO_ROOT / "src/python_run/piper_plus/timing.py"
+DOCKER_INFERENCE_PATH = REPO_ROOT / "docker/python-inference/inference.py"
 
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 from gate_source import strip_comments_and_docstrings  # noqa: E402
@@ -64,6 +67,7 @@ PYTHON_SHORT_TEXT_CALLERS: list[tuple[str, list[tuple[str, str]]]] = [
             (_call("_pad_phoneme_ids"), "Strategy A"),
             (_call("_short_text_noise_scales"), "Strategy B"),
             (_call("_trim_padding_by_durations"), "Strategy A trim"),
+            (_call("_rms_trim_range"), "Strategy A RMS trim (#1084)"),
             (_call("_trim_eos_region"), "EOS trim"),
         ],
     ),
@@ -131,6 +135,15 @@ def main() -> int:
         ("infer_onnx.py TRIM_THRESHOLD_RMS", INFER_ONNX_PATH, "TRIM_THRESHOLD_RMS", contract["trim"]["threshold_rms"]),
         ("infer_onnx.py NOISE_SCALE_MIN_RATIO", INFER_ONNX_PATH, "NOISE_SCALE_MIN_RATIO", contract["scales"]["noise_scale_min_ratio"]),
         ("infer_onnx.py NOISE_W_MIN_RATIO", INFER_ONNX_PATH, "NOISE_W_MIN_RATIO", contract["scales"]["noise_w_min_ratio"]),
+        # [trim] min_samples / eos_max_frames / default_hop_size (#1084).
+        ("voice.py TRIM_MIN_SAMPLES", VOICE_PATH, "TRIM_MIN_SAMPLES", contract["trim"]["min_samples"]),
+        ("infer_onnx.py TRIM_MIN_SAMPLES", INFER_ONNX_PATH, "TRIM_MIN_SAMPLES", contract["trim"]["min_samples"]),
+        ("voice.py TRIM_EOS_MAX_FRAMES", VOICE_PATH, "TRIM_EOS_MAX_FRAMES", contract["trim"]["eos_max_frames"]),
+        ("infer_onnx.py TRIM_EOS_MAX_FRAMES", INFER_ONNX_PATH, "TRIM_EOS_MAX_FRAMES", contract["trim"]["eos_max_frames"]),
+        ("infer_onnx.py DEFAULT_HOP_SIZE", INFER_ONNX_PATH, "DEFAULT_HOP_SIZE", contract["trim"]["default_hop_size"]),
+        ("api/engine.py DEFAULT_HOP_SIZE", API_ENGINE_PATH, "DEFAULT_HOP_SIZE", contract["trim"]["default_hop_size"]),
+        ("timing.py DEFAULT_HOP_LENGTH", TIMING_PATH, "DEFAULT_HOP_LENGTH", contract["trim"]["default_hop_size"]),
+        ("docker inference.py DEFAULT_HOP_SIZE", DOCKER_INFERENCE_PATH, "DEFAULT_HOP_SIZE", contract["trim"]["default_hop_size"]),
     ]
 
     errors: list[str] = []

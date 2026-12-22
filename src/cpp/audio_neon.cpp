@@ -35,7 +35,9 @@ float findMaxAudioValueNEON(const float* audio, size_t audioCount) {
 void scaleAndConvertAudioNEON(const float* audio, int16_t* output,
                                size_t audioCount, float audioScale) {
     const float32x4_t vscale = vdupq_n_f32(audioScale);
-    const float32x4_t vmin = vdupq_n_f32(static_cast<float>(INT16_MIN));
+    // Clip to [-32767, 32767] like the canonical audio_float_to_int16
+    // (audio_int16.hpp, Issue #1084); vcvtq_s32_f32 truncates toward zero.
+    const float32x4_t vmin = vdupq_n_f32(-static_cast<float>(INT16_MAX));
     const float32x4_t vmax = vdupq_n_f32(static_cast<float>(INT16_MAX));
 
     size_t i = 0;
@@ -79,10 +81,8 @@ void scaleAndConvertAudioNEON(const float* audio, int16_t* output,
 
     // Handle final remaining samples
     for (; i < audioCount; i++) {
-        output[i] = static_cast<int16_t>(
-            std::clamp(audio[i] * audioScale,
-                      static_cast<float>(INT16_MIN),
-                      static_cast<float>(INT16_MAX)));
+        output[i] = static_cast<int16_t>(std::clamp(
+            audio[i] * audioScale, -static_cast<float>(INT16_MAX), static_cast<float>(INT16_MAX)));
     }
 }
 

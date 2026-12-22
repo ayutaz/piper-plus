@@ -29,6 +29,7 @@
 #include <string>
 #include <vector>
 
+#include "hop_size.hpp"
 #include "json.hpp"
 #include "trim_helpers.hpp"
 
@@ -249,4 +250,192 @@ TEST(ShortTextContract, SsmlInjection_SilencePadMs_FixtureValue) {
 TEST(ShortTextContract, SsmlInjection_SkipIfSsml_FixtureValue) {
   const auto fixture = loadFixture();
   EXPECT_TRUE(fixture["ssml_injection"]["skip_if_ssml"].get<bool>());
+}
+
+// ---------------------------------------------------------------------------
+// 6. RMS silence trim (Strategy A fallback without durations, issue #1084)
+// ---------------------------------------------------------------------------
+//
+// tests/fixtures/short_text/rms_trim_cases.json is generated from the
+// canonical _trim_silence of src/python_run/piper_plus/voice.py. Each case is
+// the peak-normalised int16 audio of one synthesis unit (`runs` expanded in
+// order); the trim must keep exactly audio[expected_start, expected_end).
+//
+// The float path (synthesizeFloat) trims audio normalised to [-1, 1], which
+// piper.cpp builds as audio * invMax. Its fixture input is therefore
+// value / 32767.0f, the float that corresponds to int16 `value`, and the
+// expected range is the same.
+
+#include "phoneme_timing_concat.hpp"
+
+namespace {
+
+fs::path findRmsTrimFixturePath() {
+    if (const char* env = std::getenv("PIPER_PLUS_RMS_TRIM_FIXTURE")) {
+        return fs::path(env);
+    }
+    const fs::path needle = fs::path("tests") / "fixtures" / "short_text" / "rms_trim_cases.json";
+    fs::path cwd = fs::current_path();
+    for (int depth = 0; depth < 8; ++depth) {
+        fs::path candidate = cwd / needle;
+        if (fs::exists(candidate)) {
+            return candidate;
+        }
+        if (!cwd.has_parent_path() || cwd == cwd.parent_path()) {
+            break;
+        }
+        cwd = cwd.parent_path();
+    }
+    return needle;
+}
+
+json loadRmsTrimFixture() {
+    const fs::path path = findRmsTrimFixturePath();
+    std::ifstream stream(path);
+    EXPECT_TRUE(stream.is_open())
+        << "Cannot open RMS trim fixture: " << path << " (cwd=" << fs::current_path()
+        << "). Set PIPER_PLUS_RMS_TRIM_FIXTURE if the default search path "
+           "doesn't apply.";
+    std::stringstream buffer;
+    buffer << stream.rdbuf();
+    return json::parse(buffer.str());
+}
+
+std::vector<int16_t> expandRuns(const json& runs) {
+    std::vector<int16_t> audio;
+    for (const auto& run : runs) {
+        const auto count = run.at(0).get<std::size_t>();
+        const auto value = static_cast<int16_t>(run.at(1).get<int>());
+        audio.insert(audio.end(), count, value);
+    }
+    return audio;
+}
+
+struct RmsTrimCase {
+    std::string name;
+    std::vector<int16_t> audio;
+    std::size_t start;
+    std::size_t end;
+};
+
+std::vector<RmsTrimCase> loadRmsTrimCases() {
+    const auto fixture = loadRmsTrimFixture();
+    std::vector<RmsTrimCase> cases;
+    for (const auto& c : fixture.at("cases")) {
+        RmsTrimCase tc;
+        tc.name = c.at("name").get<std::string>();
+        tc.audio = expandRuns(c.at("runs"));
+        EXPECT_EQ(tc.audio.size(), c.at("length").get<std::size_t>())
+            << tc.name << ": runs do not add up to length";
+        tc.start = c.at("expected_start").get<std::size_t>();
+        tc.end = c.at("expected_end").get<std::size_t>();
+        cases.push_back(std::move(tc));
+    }
+    EXPECT_FALSE(cases.empty());
+    return cases;
+}
+
+std::vector<float> toNormalisedFloat(const std::vector<int16_t>& audio) {
+    std::vector<float> out;
+    out.reserve(audio.size());
+    for (const int16_t s : audio) {
+        out.push_back(static_cast<float>(s) / 32767.0f);
+    }
+    return out;
+}
+
+// A loud prefix that is not a multiple of the window size, so a trim that
+// scanned or sliced from index 0 instead of baseOffset would show (#655).
+constexpr std::size_t kPrefix = 777;
+int16_t prefixSample(std::size_t i) { return static_cast<int16_t>((i % 2 == 0) ? 12000 : -12000); }
+
+}  // namespace
+
+TEST(ShortTextContract, RmsTrim_FixtureParametersMatchCpp) {
+    const auto fixture = loadRmsTrimFixture();
+    EXPECT_EQ(fixture.at("schema_version").get<int>(), 1);
+    EXPECT_FLOAT_EQ(fixture.at("threshold_rms").get<float>(), cpp_constants::TRIM_THRESHOLD_RMS);
+    EXPECT_EQ(fixture.at("window_size").get<int>(), cpp_constants::TRIM_WINDOW_SIZE);
+    EXPECT_EQ(fixture.at("min_samples").get<int>(), cpp_constants::TRIM_MIN_SAMPLES);
+    EXPECT_EQ(fixture.at("int16_divisor").get<int>(), 32768);
+    EXPECT_EQ(fixture.at("rms_window").get<std::string>(), "non_overlapping_drop_remainder");
+}
+
+TEST(ShortTextContract, RmsTrim_Int16MatchesFixture) {
+    for (const auto& tc : loadRmsTrimCases()) {
+        auto audio = tc.audio;
+        piper::trimSilenceInt16(audio);
+        const std::vector<int16_t> expected(tc.audio.begin() + tc.start, tc.audio.begin() + tc.end);
+        EXPECT_EQ(audio.size(), expected.size()) << "case " << tc.name;
+        EXPECT_TRUE(audio == expected) << "case " << tc.name;
+    }
+}
+
+TEST(ShortTextContract, RmsTrim_FloatMatchesFixture) {
+    for (const auto& tc : loadRmsTrimCases()) {
+        const auto input = toNormalisedFloat(tc.audio);
+        auto audio = input;
+        piper::trimSilenceFloat(audio);
+        const std::vector<float> expected(input.begin() + tc.start, input.begin() + tc.end);
+        EXPECT_EQ(audio.size(), expected.size()) << "case " << tc.name;
+        EXPECT_TRUE(audio == expected) << "case " << tc.name;
+    }
+}
+
+TEST(ShortTextContract, RmsTrim_Int16WithBaseOffsetMatchesFixture) {
+    for (const auto& tc : loadRmsTrimCases()) {
+        std::vector<int16_t> audio;
+        for (std::size_t i = 0; i < kPrefix; ++i) audio.push_back(prefixSample(i));
+        audio.insert(audio.end(), tc.audio.begin(), tc.audio.end());
+        piper::trimSilenceInt16(audio, kPrefix);
+
+        std::vector<int16_t> expected;
+        for (std::size_t i = 0; i < kPrefix; ++i) expected.push_back(prefixSample(i));
+        expected.insert(expected.end(), tc.audio.begin() + tc.start, tc.audio.begin() + tc.end);
+        EXPECT_EQ(audio.size(), expected.size()) << "case " << tc.name;
+        EXPECT_TRUE(audio == expected) << "case " << tc.name;
+    }
+}
+
+TEST(ShortTextContract, RmsTrim_FloatWithBaseOffsetMatchesFixture) {
+    for (const auto& tc : loadRmsTrimCases()) {
+        const auto unit = toNormalisedFloat(tc.audio);
+        std::vector<float> prefix;
+        for (std::size_t i = 0; i < kPrefix; ++i) {
+            prefix.push_back(static_cast<float>(prefixSample(i)) / 32767.0f);
+        }
+        auto audio = prefix;
+        audio.insert(audio.end(), unit.begin(), unit.end());
+        piper::trimSilenceFloat(audio, kPrefix);
+
+        auto expected = prefix;
+        expected.insert(expected.end(), unit.begin() + tc.start, unit.begin() + tc.end);
+        EXPECT_EQ(audio.size(), expected.size()) << "case " << tc.name;
+        EXPECT_TRUE(audio == expected) << "case " << tc.name;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Durations-based trim constants: EOS frames and the default hop
+// ---------------------------------------------------------------------------
+
+TEST(ShortTextContract, Trim_EosMaxFrames) {
+    const auto fixture = loadFixture();
+    EXPECT_EQ(cpp_constants::TRIM_EOS_MAX_FRAMES, fixture["trim"]["eos_max_frames"].get<int>());
+}
+
+// The default hop of the C++ tree: piper::kDefaultHopSize (hop_size.hpp) is
+// what piper.cpp, the SSML loop and the CLI timing JSON fall back to through
+// configHopSize, and the timing cursor starts from its own default.
+TEST(ShortTextContract, Trim_DefaultHopSize_TimingCursor) {
+    const auto fixture = loadFixture();
+    EXPECT_EQ(piper_plus::timing::ConcatCursor{}.hopSize,
+              fixture["trim"]["default_hop_size"].get<int>());
+}
+
+TEST(ShortTextContract, Trim_DefaultHopSize_ConfigHopSize) {
+    const auto fixture = loadFixture();
+    const int expected = fixture["trim"]["default_hop_size"].get<int>();
+    EXPECT_EQ(piper::kDefaultHopSize, expected);
+    EXPECT_EQ(piper::configHopSize(nlohmann::json::object()), expected);
 }

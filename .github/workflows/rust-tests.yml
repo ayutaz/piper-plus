@@ -30,6 +30,7 @@ on:
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'tests/fixtures/phoneme_timing/**'
       - 'tests/fixtures/short_text/**'
+      - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
       # Read by the SSML fixture tests (#1091).
       - 'tests/fixtures/ssml/**'
@@ -95,6 +96,7 @@ on:
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'tests/fixtures/phoneme_timing/**'
       - 'tests/fixtures/short_text/**'
+      - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
       # Read by the SSML fixture tests (#1091).
       - 'tests/fixtures/ssml/**'
@@ -233,8 +235,10 @@ jobs:
     - name: Run short-text contract tests (onnx feature)
       # test_short_text_contract.rs imports piper_core::engine which is gated
       # behind the onnx feature. Run it explicitly so the parity gate is
-      # exercised in CI.
-      run: cargo test -p piper-plus --features onnx --test test_short_text_contract --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/rust-test.log"
+      # exercised in CI. test_rms_trim_fixture.rs (#1084) trims
+      # tests/fixtures/short_text/rms_trim_cases.json with engine::trim_silence
+      # and engine::apply_post_trim, also behind onnx.
+      run: cargo test -p piper-plus --features onnx --test test_short_text_contract --test test_rms_trim_fixture --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/rust-test.log"
 
     - name: Run text prosody parity tests (onnx feature)
       # test_text_prosody_parity.rs compares the IDs and prosody rows of

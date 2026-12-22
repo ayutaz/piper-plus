@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 43
-unique_paths = 332
+unique_paths = 341
 
 # Forward index: spec → paths
 
@@ -30,18 +30,26 @@ paths = [
 paths = [
     ".github/workflows/runtime-parity-deep.yml",
     "scripts/audio_parity.py",
-    "src/cpp/piper.cpp",
+    "scripts/regenerate_int16_conversion_fixture.py",
+    "src/cpp/audio_int16.hpp",
+    "src/cpp/tests/test_int16_conversion_contract.cpp",
     "src/cpp/trim_helpers.hpp",
+    "src/csharp/PiperPlus.Core.Tests/Int16ConversionContractTests.cs",
     "src/csharp/PiperPlus.Core/Inference/PiperSession.cs",
     "src/csharp/PiperPlus.Core/Inference/ShortTextProcessor.cs",
+    "src/go/piperplus/int16_conversion_contract_test.go",
     "src/go/piperplus/short_text.go",
     "src/go/piperplus/wav.go",
     "src/python_run/piper_plus/util.py",
     "src/python_run/piper_plus/voice.py",
+    "src/python_run/tests/test_int16_conversion_contract.py",
     "src/rust/piper-core/src/audio.rs",
     "src/rust/piper-core/src/engine.rs",
+    "src/rust/piper-core/tests/test_int16_conversion_contract.rs",
     "src/wasm/openjtalk-web/src/audio-result.js",
     "src/wasm/openjtalk-web/src/short-text.js",
+    "src/wasm/openjtalk-web/test/js/test-int16-conversion-contract.js",
+    "tests/fixtures/int16_conversion/cases.json",
 ]
 
 [spec."cargo-lock-duplicates-baseline.toml"]
@@ -763,6 +771,11 @@ specs = [
     "test-skip-allowlist.toml",
 ]
 
+[path."scripts/regenerate_int16_conversion_fixture.py"]
+specs = [
+    "audio-parity-contract.toml",
+]
+
 [path."scripts/regenerate_text_prosody_fixture.py"]
 specs = [
     "inference-input-contract.toml",
@@ -776,6 +789,11 @@ specs = [
 [path."src/cpp/"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/cpp/audio_int16.hpp"]
+specs = [
+    "audio-parity-contract.toml",
 ]
 
 [path."src/cpp/chinese_phonemize.cpp"]
@@ -815,7 +833,6 @@ specs = [
 [path."src/cpp/piper.cpp"]
 specs = [
     "audio-format-contract.toml",
-    "audio-parity-contract.toml",
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
     "ort-provider-contract.toml",
@@ -877,6 +894,11 @@ specs = [
 [path."src/cpp/tests/test_input_sanitize_contract.cpp"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/cpp/tests/test_int16_conversion_contract.cpp"]
+specs = [
+    "audio-parity-contract.toml",
 ]
 
 [path."src/cpp/tests/test_ja_question_marker_contract.cpp"]
@@ -968,6 +990,11 @@ specs = [
 [path."src/csharp/PiperPlus.Core.Tests/CliInputSanitizeTests.cs"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core.Tests/Int16ConversionContractTests.cs"]
+specs = [
+    "audio-parity-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core.Tests/JaQuestionMarkerContractTests.cs"]
@@ -1301,6 +1328,11 @@ specs = [
 [path."src/go/piperplus/input_sanitize_test.go"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/go/piperplus/int16_conversion_contract_test.go"]
+specs = [
+    "audio-parity-contract.toml",
 ]
 
 [path."src/go/piperplus/jsonl_test.go"]
@@ -1677,6 +1709,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/python_run/tests/test_int16_conversion_contract.py"]
+specs = [
+    "audio-parity-contract.toml",
+]
+
 [path."src/python_run/tests/test_ja_question_marker.py"]
 specs = [
     "japanese-question-marker-contract.toml",
@@ -1849,6 +1886,11 @@ specs = [
 [path."src/rust/piper-core/tests/fixtures/zh_en_loanword_matrix.json"]
 specs = [
     "loanword-mirrors.toml",
+]
+
+[path."src/rust/piper-core/tests/test_int16_conversion_contract.rs"]
+specs = [
+    "audio-parity-contract.toml",
 ]
 
 [path."src/rust/piper-core/tests/test_ja_question_marker_fixture.rs"]
@@ -2224,6 +2266,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/wasm/openjtalk-web/test/js/test-int16-conversion-contract.js"]
+specs = [
+    "audio-parity-contract.toml",
+]
+
 [path."src/wasm/openjtalk-web/test/js/test-jsonl-prosody.js"]
 specs = [
     "inference-input-contract.toml",
@@ -2313,6 +2360,11 @@ specs = [
 [path."tests/fixtures/g2p/zh_en_loanword_matrix.json"]
 specs = [
     "loanword-mirrors.toml",
+]
+
+[path."tests/fixtures/int16_conversion/cases.json"]
+specs = [
+    "audio-parity-contract.toml",
 ]
 
 [path."tests/fixtures/phoneme_input/jsonl_prosody_cases.json"]

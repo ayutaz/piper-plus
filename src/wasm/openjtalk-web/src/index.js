@@ -169,6 +169,7 @@ export {
   trimPaddingByDurations,
   trimEosRegion,
   trimSilence,
+  rmsTrimRange,
   adjustScalesForShortInput,
 } from "./short-text.js";
 

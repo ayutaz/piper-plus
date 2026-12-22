@@ -25,6 +25,7 @@ export const TRIM_EOS_MAX_FRAMES = 0;
 export const DEFAULT_HOP_SIZE = 256;
 const TRIM_THRESHOLD_RMS = 0.01;
 const TRIM_MIN_SAMPLES = 2205; // 22050 Hz * 0.1 s
+const TRIM_WINDOW_SIZE = 256;
 
 // ---------------------------------------------------------------------------
 // Short-text mitigation helpers (Strategy A + B)
@@ -227,34 +228,68 @@ export function trimEosRegion(audio, durations, hopSize, eosMaxFrames = TRIM_EOS
 }
 
 /**
- * Strategy A (post-step): Trim leading and trailing silence from Float32Array
- * audio using a sliding RMS window.
+ * Peak-normalised int16 samples of model output, as the WAV writer stores
+ * them: scale = float32(32767 / max(0.01, peak of the finite |x|)),
+ * y = float32(x * scale), clamped to ±32767 and truncated toward zero,
+ * NaN written as 0 (Math.fround rounds each step to float32, as the
+ * canonical `audio_float_to_int16` computes in float32).
  *
- * Keeps at least TRIM_MIN_SAMPLES to avoid producing empty audio.
+ * Same formula as `floatToPcm16` of src/audio-result.js (copied because this
+ * file has no imports, see the header). Change both together.
  *
- * @param {Float32Array} audio - Audio samples in the range -1.0 to 1.0
- * @param {number} [windowSize=256] - RMS window size in samples
- * @returns {Float32Array}
+ * @param {Float32Array} samples
+ * @returns {Int16Array}
  */
-export function trimSilence(audio, windowSize = 256) {
-  const n = audio.length;
+function peakNormalizedPcm16(samples) {
+  let peak = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const a = Math.abs(samples[i]);
+    if (Number.isFinite(a) && a > peak) {
+      peak = a;
+    }
+  }
+  const scale = Math.fround(32767 / Math.max(0.01, peak));
+  const out = new Int16Array(samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    const v = Math.fround(samples[i] * scale);
+    // Int16Array stores NaN as 0; the clamp keeps ±Infinity in range.
+    out[i] = Math.trunc(Math.max(-32767, Math.min(32767, v)));
+  }
+  return out;
+}
+
+/**
+ * The range [start, end) that the RMS silence trim keeps, read from
+ * peak-normalised int16 audio. Same rule as `_trim_silence` of
+ * src/python_run/piper_plus/voice.py (docs/spec/short-text-contract.toml
+ * `[trim]`, fixture tests/fixtures/short_text/rms_trim_cases.json):
+ *
+ * - length <= TRIM_MIN_SAMPLES (2205): keep everything.
+ * - Non-overlapping windows from sample 0; floor(length / windowSize)
+ *   windows, the remainder is not judged.
+ * - A window is sound when sqrt(mean((s / 32768.0)^2)) > 0.01.
+ * - No sound window: keep the first TRIM_MIN_SAMPLES.
+ * - Otherwise keep from the first sound window to the end of the last one,
+ *   widened around its centre to TRIM_MIN_SAMPLES when shorter.
+ *
+ * @param {Int16Array|ArrayLike<number>} pcm16 - Peak-normalised int16 samples
+ * @param {number} [windowSize=256] - RMS window size in samples
+ * @returns {[number, number]} start and end sample (end exclusive)
+ */
+export function rmsTrimRange(pcm16, windowSize = TRIM_WINDOW_SIZE) {
+  const n = pcm16.length;
   if (n <= TRIM_MIN_SAMPLES) {
-    return audio;
+    return [0, n];
   }
 
   const nWindows = Math.floor(n / windowSize);
-  if (nWindows === 0) {
-    return audio;
-  }
-
-  // Compute per-window RMS
   let firstAbove = -1;
   let lastAbove = -1;
   for (let w = 0; w < nWindows; w++) {
     const offset = w * windowSize;
     let sumSq = 0;
     for (let j = 0; j < windowSize; j++) {
-      const s = audio[offset + j];
+      const s = pcm16[offset + j] / 32768.0;
       sumSq += s * s;
     }
     const rms = Math.sqrt(sumSq / windowSize);
@@ -266,42 +301,42 @@ export function trimSilence(audio, windowSize = 256) {
     }
   }
 
-  // Check partial window (remainder samples after the last full window)
-  const remainder = n % windowSize;
-  if (remainder > 0) {
-    const offset = nWindows * windowSize;
-    let sumSq = 0;
-    for (let j = 0; j < remainder; j++) {
-      const s = audio[offset + j];
-      sumSq += s * s;
-    }
-    const rms = Math.sqrt(sumSq / remainder);
-    if (rms > TRIM_THRESHOLD_RMS) {
-      if (firstAbove < 0) {
-        firstAbove = nWindows;
-      } // virtual window index for the partial
-      lastAbove = nWindows;
-    }
-  }
-
   if (firstAbove < 0) {
-    // All silence — return minimum-length slice from the start
-    return audio.slice(0, TRIM_MIN_SAMPLES);
+    // All silence — keep the minimum length from the start.
+    return [0, TRIM_MIN_SAMPLES];
   }
 
   let startSample = firstAbove * windowSize;
   let endSample = Math.min((lastAbove + 1) * windowSize, n);
 
   // Ensure minimum length
-  const length = endSample - startSample;
-  if (length < TRIM_MIN_SAMPLES) {
+  if (endSample - startSample < TRIM_MIN_SAMPLES) {
     const center = Math.floor((startSample + endSample) / 2);
-    const half = Math.floor(TRIM_MIN_SAMPLES / 2);
-    startSample = Math.max(0, center - half);
+    startSample = Math.max(0, center - Math.floor(TRIM_MIN_SAMPLES / 2));
     endSample = Math.min(n, startSample + TRIM_MIN_SAMPLES);
     startSample = Math.max(0, endSample - TRIM_MIN_SAMPLES);
   }
+  return [startSample, endSample];
+}
 
+/**
+ * Strategy A (post-step): Trim leading and trailing silence from model
+ * output when the model gives no durations.
+ *
+ * The decision is made on the peak-normalised int16 samples the WAV writer
+ * stores (see {@link rmsTrimRange}), so it matches the Python runtime and
+ * does not depend on the model's output level; the cut is applied to the
+ * float samples. Keeps at least TRIM_MIN_SAMPLES to avoid empty audio.
+ *
+ * @param {Float32Array} audio - Model output samples (before normalisation)
+ * @param {number} [windowSize=256] - RMS window size in samples
+ * @returns {Float32Array}
+ */
+export function trimSilence(audio, windowSize = TRIM_WINDOW_SIZE) {
+  if (audio.length <= TRIM_MIN_SAMPLES) {
+    return audio;
+  }
+  const [startSample, endSample] = rmsTrimRange(peakNormalizedPcm16(audio), windowSize);
   return audio.slice(startSample, endSample);
 }
 

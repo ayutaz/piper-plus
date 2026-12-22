@@ -124,7 +124,7 @@ func newOnnxEngine(modelPath string, config *VoiceConfig, sessOpts *ort.SessionO
 
 	hopSize := config.Audio.HopSize
 	if hopSize <= 0 {
-		hopSize = 256 // matches docs/spec/short-text-contract.toml default
+		hopSize = defaultHopSize // matches docs/spec/short-text-contract.toml default
 	}
 
 	return &OnnxEngine{
@@ -417,27 +417,7 @@ func (e *OnnxEngine) Synthesize(ctx context.Context, req *SynthesisRequest) (*Sy
 	// Prefer the durations-based precise trim when the model exposes
 	// durations (issue #356). Falls back to the legacy RMS trim for older
 	// exports without a duration output.
-	if wasPadded {
-		if paddedDurations != nil {
-			audio = trimPaddingByDurations(
-				audio,
-				paddedDurations,
-				frontPad,
-				backPad,
-				e.hopSize,
-				trimEosMaxFrames,
-			)
-		} else {
-			audio = trimSilence(audio)
-		}
-	} else if paddedDurations != nil {
-		// Tier 1 workaround for Issue #499: even without short-text
-		// padding, the EOS region carries decoder leakage that sounds
-		// like the final syllable was repeated. Strategy A above already
-		// handles this for padded inputs; this branch applies the same
-		// EOS-region drop to long-text outputs.
-		audio = trimEosRegion(audio, paddedDurations, e.hopSize, trimEosMaxFrames)
-	}
+	audio = applyPostTrim(audio, paddedDurations, wasPadded, frontPad, backPad, e.hopSize)
 
 	// Calculate audio duration using integer arithmetic for precision.
 	var audioDuration time.Duration
@@ -476,4 +456,38 @@ func (e *OnnxEngine) Close() error {
 		return err
 	}
 	return nil
+}
+
+// defaultHopSize is the hop length used when config.json has no
+// audio.hop_size (contract.json trim.default_hop_size).
+const defaultHopSize = DefaultHopLength
+
+// applyPostTrim is the Strategy A post-trim applied to the raw int16 output
+// of OnnxEngine.Synthesize. When padding was applied it prefers the
+// durations-based trim (issue #356) and falls back to the RMS trim
+// (trimSilence) for exports without a duration output. Without padding it
+// still drops the EOS region when durations exist (issue #499).
+func applyPostTrim(audio []int16, paddedDurations []float32, wasPadded bool, frontPad, backPad, hopSize int) []int16 {
+	if wasPadded {
+		if paddedDurations != nil {
+			return trimPaddingByDurations(
+				audio,
+				paddedDurations,
+				frontPad,
+				backPad,
+				hopSize,
+				trimEosMaxFrames,
+			)
+		}
+		return trimSilence(audio)
+	}
+	if paddedDurations != nil {
+		// Tier 1 workaround for Issue #499: even without short-text
+		// padding, the EOS region carries decoder leakage that sounds
+		// like the final syllable was repeated. Strategy A above already
+		// handles this for padded inputs; this branch applies the same
+		// EOS-region drop to long-text outputs.
+		return trimEosRegion(audio, paddedDurations, hopSize, trimEosMaxFrames)
+	}
+	return audio
 }

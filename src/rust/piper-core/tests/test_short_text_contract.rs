@@ -275,3 +275,54 @@ fn is_short_text_matches_shared_cases() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// `trim.eos_max_frames` / `trim.default_hop_size` (#1084): the EOS frames
+/// Strategy A keeps and the hop used when config.json has no
+/// `audio.hop_size`. Read from the raw JSON so the typed `TrimSection`
+/// above stays as it is.
+#[test]
+fn trim_eos_and_default_hop_match_contract() {
+    let bytes = fs::read(FIXTURE_PATH).expect("contract.json must be readable");
+    let raw: serde_json::Value =
+        serde_json::from_slice(&bytes).expect("contract fixture JSON is malformed");
+    let trim = &raw["trim"];
+    let eos_max_frames = trim["eos_max_frames"]
+        .as_u64()
+        .expect("contract.json trim.eos_max_frames missing or not an integer");
+    let default_hop = trim["default_hop_size"]
+        .as_u64()
+        .expect("contract.json trim.default_hop_size missing or not an integer");
+
+    assert_eq!(
+        piper_plus::engine::TRIM_EOS_MAX_FRAMES as u64,
+        eos_max_frames,
+        "TRIM_EOS_MAX_FRAMES drifted from contract trim.eos_max_frames"
+    );
+
+    // engine.rs: fallback when config.audio.hop_size == 0.
+    assert_eq!(
+        u64::from(piper_plus::engine::DEFAULT_HOP_SIZE),
+        default_hop,
+        "engine.rs DEFAULT_HOP_SIZE drifted from contract trim.default_hop_size"
+    );
+    // timing.rs: hop used to turn durations into phoneme timings.
+    assert_eq!(
+        piper_plus::timing::DEFAULT_HOP_LENGTH as u64,
+        default_hop,
+        "timing.rs DEFAULT_HOP_LENGTH drifted from contract trim.default_hop_size"
+    );
+    // config.rs: `default_hop_size()` is private; check it through serde
+    // (config.json without `audio.hop_size`) and through `Default`.
+    let from_serde: piper_plus::config::AudioConfig =
+        serde_json::from_str("{}").expect("empty audio config must deserialize");
+    assert_eq!(
+        u64::from(from_serde.hop_size),
+        default_hop,
+        "config.rs default_hop_size() drifted from contract trim.default_hop_size"
+    );
+    assert_eq!(
+        u64::from(piper_plus::config::AudioConfig::default().hop_size),
+        default_hop,
+        "config.rs AudioConfig::default().hop_size drifted from contract trim.default_hop_size"
+    );
+}

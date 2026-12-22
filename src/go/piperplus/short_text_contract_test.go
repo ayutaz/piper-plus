@@ -237,3 +237,38 @@ func TestShortTextContract_IsShortCases(t *testing.T) {
 		})
 	}
 }
+
+// TestShortTextContract_TrimEosAndDefaultHop verifies trimEosMaxFrames and the
+// default hop size (engine fallback and timing DefaultHopLength) match
+// contract.json trim.eos_max_frames / trim.default_hop_size (#1084).
+func TestShortTextContract_TrimEosAndDefaultHop(t *testing.T) {
+	fixturePath := filepath.Join("..", "..", "..", "tests", "fixtures", "short_text", "contract.json")
+	raw, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatalf("failed to read contract.json at %s: %v", fixturePath, err)
+	}
+	var c struct {
+		Trim struct {
+			EosMaxFrames   *int `json:"eos_max_frames"`
+			DefaultHopSize *int `json:"default_hop_size"`
+		} `json:"trim"`
+	}
+	if err := json.Unmarshal(raw, &c); err != nil {
+		t.Fatalf("failed to unmarshal contract.json: %v", err)
+	}
+	if c.Trim.EosMaxFrames == nil {
+		t.Fatal("contract.json trim.eos_max_frames is missing")
+	}
+	if c.Trim.DefaultHopSize == nil {
+		t.Fatal("contract.json trim.default_hop_size is missing")
+	}
+	if trimEosMaxFrames != *c.Trim.EosMaxFrames {
+		t.Errorf("trimEosMaxFrames: got %d, want %d", trimEosMaxFrames, *c.Trim.EosMaxFrames)
+	}
+	if defaultHopSize != *c.Trim.DefaultHopSize {
+		t.Errorf("defaultHopSize (engine fallback): got %d, want %d", defaultHopSize, *c.Trim.DefaultHopSize)
+	}
+	if DefaultHopLength != *c.Trim.DefaultHopSize {
+		t.Errorf("DefaultHopLength (timing): got %d, want %d", DefaultHopLength, *c.Trim.DefaultHopSize)
+	}
+}

@@ -36,13 +36,18 @@ function getAudioContext() {
 }
 
 /**
- * Convert model output to PCM16 the way the native runtimes write it:
- * scale by `32767 / max(0.01, peak)`, clamp to ±32767 and truncate toward
- * zero (`piper_plus.util.audio_float_to_int16`, Rust `audio_float_to_int16`,
- * Go `peakNormalize`, C# `PiperSession`, C++ `piper.cpp`). NaN and ±Infinity
- * are left out of the peak, as in Go; NaN becomes 0 and ±Infinity ±32767.
- * Without the peak scaling a WAV was as quiet as the raw model output
- * (the zs-v1 base reads Chinese at a peak of about 0.04).
+ * Convert model output to PCM16 bit for bit like the canonical
+ * `audio_float_to_int16` in src/python/piper_train/vits/utils.py
+ * (docs/spec/audio-parity-contract.toml [int16_conversion]):
+ * `scale = float32(32767 / max(0.01, peak))`, `y = float32(x * scale)`,
+ * clamp to ±32767 and truncate toward zero. Each step is rounded to float32
+ * with Math.fround (a double division or product of float32 values, rounded
+ * once, equals the float32 operation), so samples whose float64 product
+ * truncates to a different integer match the other runtimes. The shared
+ * cases are tests/fixtures/int16_conversion/cases.json.
+ * NaN and ±Infinity are left out of the peak, as in Go; NaN becomes 0 and
+ * ±Infinity ±32767. Without the peak scaling a WAV was as quiet as the raw
+ * model output (the zs-v1 base reads Chinese at a peak of about 0.04).
  *
  * @param {Float32Array} samples
  * @returns {Int16Array}
@@ -53,10 +58,11 @@ export function floatToPcm16(samples) {
     const a = Math.abs(samples[i]);
     if (Number.isFinite(a) && a > peak) peak = a;
   }
-  const scale = 32767 / Math.max(0.01, peak);
+  // 0.01 is compared as a double, as numpy compares it with the float32 peak.
+  const scale = Math.fround(32767 / Math.max(0.01, peak));
   const out = new Int16Array(samples.length);
   for (let i = 0; i < samples.length; i++) {
-    const v = samples[i] * scale;
+    const v = Math.fround(samples[i] * scale);
     // Int16Array stores NaN as 0; the clamp keeps ±Infinity in range.
     out[i] = Math.trunc(Math.max(-32767, Math.min(32767, v)));
   }

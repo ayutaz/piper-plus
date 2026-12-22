@@ -223,13 +223,33 @@ export function trimEosRegion(
 ): Float32Array;
 
 /**
- * Strategy A (post-step): Trim leading and trailing silence from audio
- * using a sliding RMS window. Used as a fallback when the model does
- * not expose a `durations` output.
+ * Strategy A (post-step): Trim leading and trailing silence from model
+ * output. Used as a fallback when the model does not expose a `durations`
+ * output.
  *
- * Keeps at least TRIM_MIN_SAMPLES (2205) to avoid producing empty audio.
+ * The decision is made on the peak-normalised int16 samples the WAV writer
+ * stores (scale = 32767 / max(0.01, peak), as `AudioResult.toWav`), so it
+ * does not depend on the model's output level; the cut is applied to the
+ * float samples. See {@link rmsTrimRange} for the rule. Keeps at least
+ * TRIM_MIN_SAMPLES (2205) to avoid producing empty audio.
  */
 export function trimSilence(audio: Float32Array, windowSize?: number): Float32Array;
+
+/**
+ * The range `[start, end)` the RMS silence trim keeps, read from
+ * peak-normalised int16 audio (the rule of `_trim_silence` in the Python
+ * runtime, docs/spec/short-text-contract.toml `[trim]`).
+ *
+ * Length <= 2205: everything. Otherwise non-overlapping `windowSize`-sample
+ * windows from 0 (the remainder is not judged); a window is sound when the
+ * RMS of `s / 32768` is above 0.01. No sound window: the first 2205
+ * samples. Otherwise from the first to the end of the last sound window,
+ * widened around its centre to 2205 samples when shorter.
+ */
+export function rmsTrimRange(
+  pcm16: ArrayLike<number>,
+  windowSize?: number,
+): [number, number];
 
 /**
  * Strategy B: Adjust noise scales for short inputs.
@@ -465,9 +485,10 @@ export class AudioResult {
 
   /**
    * Generate a WAV ArrayBuffer (PCM 16-bit, mono). The samples are
-   * peak-normalized as the native runtimes write them: scaled by
-   * `32767 / max(0.01, peak)` and clamped to ±32767. `samples` and `play()`
-   * keep the model output.
+   * peak-normalized bit for bit as every runtime writes them
+   * (docs/spec/audio-parity-contract.toml [int16_conversion]): scaled in
+   * float32 by `float32(32767 / max(0.01, peak))`, clamped to ±32767 and
+   * truncated toward zero. `samples` and `play()` keep the model output.
    */
   toWav(): ArrayBuffer;
 

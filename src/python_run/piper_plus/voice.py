@@ -869,6 +869,54 @@ def _trim_eos_region(
     return audio[:-trim_samples]
 
 
+def _rms_trim_range(
+    audio: np.ndarray,
+    threshold_rms: float = TRIM_THRESHOLD_RMS,
+    window: int = 256,
+    min_samples: int = TRIM_MIN_SAMPLES,
+) -> tuple[int, int]:
+    """``(start, end)`` of the samples :func:`_trim_silence` keeps.
+
+    The canonical RMS trim of ``docs/spec/short-text-contract.toml``
+    ``[trim]`` (``rms_window = "non_overlapping_drop_remainder"``): *audio*
+    is the peak-normalised int16 audio, read as ``s / 32768``; the windows
+    are the ``len // window`` non-overlapping blocks from 0 (the remainder
+    is never measured); a window is sound when its RMS is above
+    *threshold_rms*. Every runtime matches the cases of
+    ``tests/fixtures/short_text/rms_trim_cases.json`` (#1084).
+    """
+    n = len(audio)
+    if n <= min_samples:
+        return 0, n
+
+    float_audio = np.asarray(audio).astype(np.float32) / 32768.0
+    n_windows = n // window
+
+    if n_windows == 0:
+        return 0, n
+
+    # Compute per-window RMS
+    truncated = float_audio[: n_windows * window].reshape(n_windows, window)
+    rms = np.sqrt(np.mean(truncated**2, axis=1))
+
+    # Find first and last window above threshold
+    above = np.where(rms > threshold_rms)[0]
+    if len(above) == 0:
+        return 0, min_samples
+
+    start_sample = int(above[0]) * window
+    end_sample = min((int(above[-1]) + 1) * window, n)
+
+    length = end_sample - start_sample
+    if length < min_samples:
+        center = (start_sample + end_sample) // 2
+        start_sample = max(0, center - min_samples // 2)
+        end_sample = min(n, start_sample + min_samples)
+        start_sample = max(0, end_sample - min_samples)
+
+    return start_sample, end_sample
+
+
 def _trim_silence(
     audio: np.ndarray,
     threshold_rms: float = TRIM_THRESHOLD_RMS,
@@ -881,36 +929,10 @@ def _trim_silence(
     tokens often produce voiced-looking audio (RMS > threshold), so this
     method is unreliable for Strategy A trimming; prefer
     :func:`_trim_padding_by_durations` whenever durations are present.
+    The kept range is :func:`_rms_trim_range`.
     """
-    if len(audio) <= min_samples:
-        return audio
-
-    float_audio = audio.astype(np.float32) / 32768.0
-    n_windows = len(float_audio) // window
-
-    if n_windows == 0:
-        return audio
-
-    # Compute per-window RMS
-    truncated = float_audio[: n_windows * window].reshape(n_windows, window)
-    rms = np.sqrt(np.mean(truncated**2, axis=1))
-
-    # Find first and last window above threshold
-    above = np.where(rms > threshold_rms)[0]
-    if len(above) == 0:
-        return audio[:min_samples]
-
-    start_sample = above[0] * window
-    end_sample = min((above[-1] + 1) * window, len(audio))
-
-    length = end_sample - start_sample
-    if length < min_samples:
-        center = (start_sample + end_sample) // 2
-        start_sample = max(0, center - min_samples // 2)
-        end_sample = min(len(audio), start_sample + min_samples)
-        start_sample = max(0, end_sample - min_samples)
-
-    return audio[start_sample:end_sample]
+    start, end = _rms_trim_range(audio, threshold_rms, window, min_samples)
+    return audio[start:end]
 
 
 @dataclass

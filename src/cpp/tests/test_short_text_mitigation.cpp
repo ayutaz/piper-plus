@@ -407,6 +407,46 @@ TEST_F(TrimSilenceFloatTest, NoSilenceKeepsAll) {
   EXPECT_EQ(static_cast<int>(audio.size()), totalSamples);
 }
 
+// Knife-edge cases for the RMS scale (issue #1084). The canonical trim reads
+// an int16 sample s as s / 32768 (contract int16_divisor); C++ divided by
+// 32767, and the float path measured the float itself. Both cases put one
+// window just under the threshold by the canonical rule and just over it by
+// the old one. If the window counted as sound, the kept range would centre on
+// it and start at sample 50; as silence, the first TRIM_MIN_SAMPLES are kept.
+TEST_F(TrimSilenceInt16Test, RmsUsesCanonicalDivisor32768) {
+    // Window 4: 255 samples of 328 and one of 229. Sum of squares 27486361:
+    // RMS 0.0099997 with / 32768 (silence), 0.0100000045 with / 32767 (sound).
+    std::vector<int16_t> audio(10 * TRIM_WINDOW_SIZE, 0);
+    for (int i = 4 * TRIM_WINDOW_SIZE; i < 5 * TRIM_WINDOW_SIZE - 1; i++) {
+        audio[i] = 328;
+    }
+    audio[5 * TRIM_WINDOW_SIZE - 1] = 229;
+    const std::vector<int16_t> original = audio;
+
+    trimSilenceInt16(audio);
+
+    ASSERT_EQ(static_cast<int>(audio.size()), TRIM_MIN_SAMPLES);
+    EXPECT_TRUE(std::equal(audio.begin(), audio.end(), original.begin()))
+        << "the window was judged sound: kept range did not start at 0";
+}
+
+TEST_F(TrimSilenceFloatTest, DecidesOnTheInt16ValueNotTheFloat) {
+    // 0.0100001f is above the 0.01 threshold as a float, but synthesize() would
+    // write trunc(0.0100001 * 32767) = 327, and 327 / 32768 = 0.00998 is
+    // silence. The float path must keep the same range as the int16 path.
+    std::vector<float> audio(10 * TRIM_WINDOW_SIZE, 0.0f);
+    for (int i = 4 * TRIM_WINDOW_SIZE; i < 5 * TRIM_WINDOW_SIZE; i++) {
+        audio[i] = 0.0100001f;
+    }
+    const std::vector<float> original = audio;
+
+    trimSilenceFloat(audio);
+
+    ASSERT_EQ(static_cast<int>(audio.size()), TRIM_MIN_SAMPLES);
+    EXPECT_TRUE(std::equal(audio.begin(), audio.end(), original.begin()))
+        << "the window was judged sound: kept range did not start at 0";
+}
+
 // ======================================================================
 // Strategy B: Dynamic Scales Adjustment tests
 // ======================================================================
@@ -672,43 +712,40 @@ TEST_F(PhonemeTimingPaddingTest, DurationVecAlignmentWithOriginal) {
 }
 
 // ======================================================================
-// Bug fix: trimSilence partial window handling
+// trimSilence: the remainder after the last full window is never measured
 // ======================================================================
+//
+// These tests used to pin a C++-only "partial window" check that counted the
+// last < 256 samples as a window of their own. The canonical trim
+// (_trim_silence of src/python_run/piper_plus/voice.py, contract
+// docs/spec/short-text-contract.toml rms_window =
+// "non_overlapping_drop_remainder") measures only the full windows, so sound
+// that exists only in the remainder is silence to every other runtime. C++
+// now follows the canonical rule (issue #1084); the shared cases are in
+// tests/fixtures/short_text/rms_trim_cases.json (test_short_text_contract).
 
 class TrimPartialWindowInt16Test : public ::testing::Test {};
 
-TEST_F(TrimPartialWindowInt16Test, AudioInPartialWindowDetected) {
-  // Create buffer where all full windows are silence, but the partial
-  // window at the end contains loud audio.
-  // 3 full windows (768 samples) + 100 partial samples = 868 total
-  // But we need > TRIM_MIN_SAMPLES (2205), so use more full windows.
-  const int nFullWindows = 10;  // 2560 samples
-  const int partialSize = 100;
-  const int totalSamples = nFullWindows * TRIM_WINDOW_SIZE + partialSize;
-  ASSERT_GT(totalSamples, TRIM_MIN_SAMPLES);
+TEST_F(TrimPartialWindowInt16Test, AudioOnlyInRemainderIsSilence) {
+    // 10 silent full windows + 100 loud remainder samples. The remainder is not
+    // measured, so no window is sound and the first TRIM_MIN_SAMPLES are kept --
+    // the loud remainder is dropped.
+    const int nFullWindows = 10;  // 2560 samples
+    const int partialSize = 100;
+    const int totalSamples = nFullWindows * TRIM_WINDOW_SIZE + partialSize;
+    ASSERT_GT(totalSamples, TRIM_MIN_SAMPLES);
 
-  std::vector<int16_t> audio(totalSamples, 0);  // All silence
-
-  // Put loud audio only in the partial window at the end
-  for (int i = nFullWindows * TRIM_WINDOW_SIZE; i < totalSamples; i++) {
-    audio[i] = 10000;
-  }
-
-  trimSilenceInt16(audio);
-
-  // The partial window audio should be detected and preserved.
-  // Without the fix, lastAbove would be -1 (all-silence path) and the
-  // buffer would be truncated to TRIM_MIN_SAMPLES with no guarantee of
-  // preserving the partial window content.
-  // With the fix, the loud partial window is found and included.
-  bool hasLoudSample = false;
-  for (auto s : audio) {
-    if (std::abs(s) > 5000) {
-      hasLoudSample = true;
-      break;
+    std::vector<int16_t> audio(totalSamples, 0);
+    for (int i = nFullWindows * TRIM_WINDOW_SIZE; i < totalSamples; i++) {
+        audio[i] = 10000;
     }
-  }
-  EXPECT_TRUE(hasLoudSample);
+
+    trimSilenceInt16(audio);
+
+    ASSERT_EQ(static_cast<int>(audio.size()), TRIM_MIN_SAMPLES);
+    for (auto s : audio) {
+        ASSERT_EQ(s, 0);
+    }
 }
 
 TEST_F(TrimPartialWindowInt16Test, FullWindowsPlusPartialSilence) {
@@ -729,9 +766,8 @@ TEST_F(TrimPartialWindowInt16Test, FullWindowsPlusPartialSilence) {
   trimSilenceInt16(audio);
 
   // All full windows are loud, so firstAbove=0, lastAbove=8.
-  // endSample = min(9*256, totalSamples) = 2304, which is < totalSamples.
-  // Trailing silence in partial window should be trimmed.
-  EXPECT_LE(static_cast<int>(audio.size()), totalSamples);
+  // endSample = min(9*256, totalSamples) = 2304: the remainder is cut.
+  EXPECT_EQ(static_cast<int>(audio.size()), nFullWindows * TRIM_WINDOW_SIZE);
 }
 
 TEST_F(TrimPartialWindowInt16Test, ExactMultipleUnchanged) {
@@ -750,29 +786,23 @@ TEST_F(TrimPartialWindowInt16Test, ExactMultipleUnchanged) {
 
 class TrimPartialWindowFloatTest : public ::testing::Test {};
 
-TEST_F(TrimPartialWindowFloatTest, AudioInPartialWindowDetected) {
-  const int nFullWindows = 10;
-  const int partialSize = 100;
-  const int totalSamples = nFullWindows * TRIM_WINDOW_SIZE + partialSize;
-  ASSERT_GT(totalSamples, TRIM_MIN_SAMPLES);
+TEST_F(TrimPartialWindowFloatTest, AudioOnlyInRemainderIsSilence) {
+    const int nFullWindows = 10;
+    const int partialSize = 100;
+    const int totalSamples = nFullWindows * TRIM_WINDOW_SIZE + partialSize;
+    ASSERT_GT(totalSamples, TRIM_MIN_SAMPLES);
 
-  std::vector<float> audio(totalSamples, 0.0f);
-
-  // Put loud audio only in the partial window
-  for (int i = nFullWindows * TRIM_WINDOW_SIZE; i < totalSamples; i++) {
-    audio[i] = 0.5f;
-  }
-
-  trimSilenceFloat(audio);
-
-  bool hasLoudSample = false;
-  for (auto s : audio) {
-    if (std::abs(s) > 0.1f) {
-      hasLoudSample = true;
-      break;
+    std::vector<float> audio(totalSamples, 0.0f);
+    for (int i = nFullWindows * TRIM_WINDOW_SIZE; i < totalSamples; i++) {
+        audio[i] = 0.5f;
     }
-  }
-  EXPECT_TRUE(hasLoudSample);
+
+    trimSilenceFloat(audio);
+
+    ASSERT_EQ(static_cast<int>(audio.size()), TRIM_MIN_SAMPLES);
+    for (auto s : audio) {
+        ASSERT_EQ(s, 0.0f);
+    }
 }
 
 TEST_F(TrimPartialWindowFloatTest, FullWindowsPlusPartialSilence) {
@@ -789,7 +819,7 @@ TEST_F(TrimPartialWindowFloatTest, FullWindowsPlusPartialSilence) {
 
   trimSilenceFloat(audio);
 
-  EXPECT_LE(static_cast<int>(audio.size()), totalSamples);
+  EXPECT_EQ(static_cast<int>(audio.size()), nFullWindows * TRIM_WINDOW_SIZE);
 }
 
 TEST_F(TrimPartialWindowFloatTest, ExactMultipleUnchanged) {

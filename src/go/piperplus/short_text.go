@@ -258,76 +258,66 @@ func padProsodyFeatures(original [][3]int64, originalLen, paddedLen int) [][3]in
 }
 
 // trimSilence removes leading and trailing silence from int16 audio samples
-// using a sliding RMS window. At least trimMinSamples are always preserved.
+// with a windowed RMS. It mirrors _trim_silence in
+// src/python_run/piper_plus/voice.py (the canonical runtime, #1084):
+//
+//   - len(audio) <= trimMinSamples: returned unchanged.
+//   - Windows are len/trimWindowSize non-overlapping blocks starting at 0;
+//     the remainder past the last full window is not measured.
+//   - A window is voiced when its RMS is strictly above trimThresholdRMS.
+//   - No voiced window: the first trimMinSamples samples are returned.
+//   - Otherwise the slice runs from the first voiced window's start to the
+//     last voiced window's end (capped at len). When it is shorter than
+//     trimMinSamples it grows to trimMinSamples around its center, clamped
+//     to [0, len].
 func trimSilence(audio []int16) []int16 {
-	if len(audio) <= trimMinSamples {
+	n := len(audio)
+	if n <= trimMinSamples {
 		return audio
 	}
 
-	// Find the first non-silent window from the front.
-	start := 0
-	for start+trimWindowSize <= len(audio) {
-		if windowRMS(audio[start:start+trimWindowSize]) > trimThresholdRMS {
-			break
-		}
-		start += trimWindowSize
+	nWindows := n / trimWindowSize
+	if nWindows == 0 {
+		return audio
 	}
 
-	// Find the last non-silent window from the end.
-	end := len(audio)
-	for end-trimWindowSize >= 0 {
-		if windowRMS(audio[end-trimWindowSize:end]) > trimThresholdRMS {
-			break
+	first, last := -1, -1
+	for w := 0; w < nWindows; w++ {
+		off := w * trimWindowSize
+		if windowRMS(audio[off:off+trimWindowSize]) > trimThresholdRMS {
+			if first < 0 {
+				first = w
+			}
+			last = w
 		}
-		end -= trimWindowSize
+	}
+	if first < 0 {
+		return audio[:trimMinSamples]
 	}
 
-	// Ensure minimum sample count.
-	if end <= start {
-		// All silence -- return center portion.
-		center := len(audio) / 2
-		start = center - trimMinSamples/2
-		end = center + trimMinSamples/2
-		if start < 0 {
-			start = 0
-		}
-		if end > len(audio) {
-			end = len(audio)
-		}
-	}
+	start := first * trimWindowSize
+	end := min((last+1)*trimWindowSize, n)
 
 	if end-start < trimMinSamples {
-		// Expand around the detected region to meet minimum.
-		deficit := trimMinSamples - (end - start)
-		expandFront := deficit / 2
-		expandBack := deficit - expandFront
-		start -= expandFront
-		end += expandBack
-		if start < 0 {
-			end -= start // shift end by the overshoot
-			start = 0
-		}
-		if end > len(audio) {
-			start -= end - len(audio) // shift start by the overshoot
-			end = len(audio)
-		}
-		if start < 0 {
-			start = 0
-		}
+		center := (start + end) / 2
+		start = max(0, center-trimMinSamples/2)
+		end = min(n, start+trimMinSamples)
+		start = max(0, end-trimMinSamples)
 	}
 
 	return audio[start:end]
 }
 
 // windowRMS computes the root-mean-square of a window of int16 samples,
-// normalized to [0, 1] range.
+// normalized by 32768 so that full scale is 1.0 (same divisor as the
+// canonical Python runtime).
 func windowRMS(samples []int16) float64 {
 	if len(samples) == 0 {
 		return 0
 	}
 	var sum float64
 	for _, s := range samples {
-		v := float64(s) / math.MaxInt16
+		v := float64(s) / 32768.0
 		sum += v * v
 	}
 	return math.Sqrt(sum / float64(len(samples)))

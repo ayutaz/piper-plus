@@ -325,4 +325,53 @@ public sealed class ShortTextContractTests
         bool wrapped = ShortTextProcessor.WrapShortTextWithBreaks(text) != text;
         Assert.Equal(isShort, wrapped);
     }
+
+    // ------------------------------------------------------------------
+    // Trim: EOS cap and default hop size (Issue #1084)
+    // Every C# place that holds these values must match the contract.
+    // PiperPlus.Cli Program.SynthesizeWithPhonemeSilence also defaults
+    // hopSize to 256, but the CLI assembly is not referenced here.
+    // ------------------------------------------------------------------
+    [Fact]
+    public void Trim_EosMaxFrames_MatchesContract()
+    {
+        Assert.Equal(ShortTextProcessor.TrimEosMaxFrames, GetInt("trim", "eos_max_frames"));
+    }
+
+    [Fact]
+    public void Trim_EosMaxFrames_IsTheDefaultOfBothTrimmers()
+    {
+        int expected = GetInt("trim", "eos_max_frames");
+        Assert.Equal(expected, EosMaxFramesDefault(nameof(ShortTextProcessor.TrimPaddingByDurations)));
+        Assert.Equal(expected, EosMaxFramesDefault(nameof(ShortTextProcessor.TrimEosRegion)));
+    }
+
+    [Fact]
+    public void Trim_DefaultHopSize_MatchesContract()
+    {
+        Assert.Equal(ShortTextProcessor.DefaultHopSize, GetInt("trim", "default_hop_size"));
+    }
+
+    [Fact]
+    public void Trim_DefaultHopSize_IsTheTimingWriterDefault()
+    {
+        System.Reflection.ParameterInfo hop = typeof(TimingWriter)
+            .GetMethod(nameof(TimingWriter.CalculateTiming))!
+            .GetParameters()
+            .Single(p => p.Name == "hopSize");
+        Assert.True(hop.HasDefaultValue);
+        Assert.Equal(GetInt("trim", "default_hop_size"), (int)hop.DefaultValue!);
+    }
+
+    private static int EosMaxFramesDefault(string methodName)
+    {
+        System.Reflection.ParameterInfo eos = typeof(ShortTextProcessor)
+            .GetMethod(
+                methodName,
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!
+            .GetParameters()
+            .Single(p => p.Name == "eosMaxFrames");
+        Assert.True(eos.HasDefaultValue);
+        return (int)eos.DefaultValue!;
+    }
 }

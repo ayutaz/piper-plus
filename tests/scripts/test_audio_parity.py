@@ -6,6 +6,7 @@ import importlib.util
 import math
 import re
 import struct
+import subprocess
 import sys
 import tomllib
 import wave
@@ -1080,26 +1081,43 @@ def test_wasm_parity_bin_applies_the_npm_post_processing():
 # ---------------------------------------------------------------------------
 # [int16_conversion] (#1084)
 # ---------------------------------------------------------------------------
-# The header said only Python peak-normalises. It is the other way round:
-# Python, Rust, Go, C#, C++ and WASM's AudioResult.toWav() scale the peak to
-# 32767; only the WASM CLI clamps to [-1, 1]. The section records what each
-# runtime does; these tests read the source each entry names, so the record
-# cannot drift from the code.
+# Every runtime converts float32 model output to int16 with the training-side
+# rule (src/python/piper_train/vits/utils.py:audio_float_to_int16), bit for
+# bit: float32 peak and scale, float32 product, clip to +-32767, truncate
+# toward zero. The shared fixture tests/fixtures/int16_conversion/cases.json
+# pins the result; these tests check that the contract, the sources and the
+# per-runtime fixture tests agree with each other.
 
-# What each runtime's float -> int16 step looks like in its source.
-_PEAK_NORMALISE_PATTERNS = {
-    "python": r"max_wav_value / max\(0\.01, np\.max\(np\.abs\(audio\)\)\)",
-    "rust": r"32767\.0 / max_val",
-    "go": r"float64\(math\.MaxInt16\) / math\.Max\(0\.01, peak\)",
-    "csharp": r"32767\.0f / Math\.Max\(0\.01f, maxVal\)",
-    "cpp": r"MAX_WAV_VALUE / std::max\(0\.01f, maxAudioValue\)",
-    "wasm": r"32767 / Math\.max\(0\.01, peak\)",
+INT16_FIXTURE = "tests/fixtures/int16_conversion/cases.json"
+INT16_GENERATOR = REPO_ROOT / "scripts" / "regenerate_int16_conversion_fixture.py"
+
+# The core of each runtime's float32 rule, as written in its source. Loose on
+# purpose: only the parts that make the arithmetic float32 are pinned.
+_FLOAT32_RULE_PATTERNS = {
+    # numpy keeps float32 when a Python float meets a float32 array (NEP 50).
+    "python": r"max\(0\.01, np\.max\(np\.abs\(audio\)\)\)",
+    "rust": r"32767\.0(?:_?f32)? / \w+",
+    "go": (
+        r"float32\(\s*(?:32767(?:\.0)?|float64\(math\.MaxInt16\))\s*/\s*"
+        r"math\.Max\(0\.01, float64\(peak\)\)\s*\)"
+    ),
+    "csharp": r"32767\.0f / Math\.Max\(0\.01f, \w+\)",
+    "cpp": r"(?:32767\.0f|kMaxWavValue)\s*/\s*std::max\((?:0\.01f|kMinPeak), \w+\)",
+    "wasm": r"Math\.fround\(\s*32767 / Math\.max\(0\.01, peak\)\s*\)",
 }
-_CLAMP_ONLY_PATTERNS: dict[str, str] = {}
-# What each runtime's int16 -> float step in the RMS trim looks like.
+# Where each source clips to +-32767 (not -32768).
+_CLIP_PATTERNS = {
+    "python": r"np\.clip\(audio_norm, -max_wav_value, max_wav_value\)",
+    "rust": r"clamp\(-32767\.0, 32767\.0\)",
+    "go": r"v < -(?:math\.MaxInt16|32767)\b",
+    "csharp": r"Math\.Clamp\([^;]*-32767f, 32767f\)",
+    "cpp": r"-32767\.0f|-kMaxWavValue, kMaxWavValue",
+    "wasm": r"Math\.max\(-32767, Math\.min\(32767,",
+}
+# int16 -> float in the RMS trim.
 _RMS_DIVISOR_PATTERNS = {
-    32768: r"/ 32768\.0\b",
-    32767: r"/ (?:32767\.0f|math\.MaxInt16)\b",
+    32768: r"/ 32768(?:\.0)?f?\b",
+    32767: r"/ (?:32767(?:\.0)?f?|math\.MaxInt16)\b",
 }
 
 
@@ -1118,65 +1136,104 @@ def _int16_section() -> dict:
 def test_int16_conversion_lists_every_runtime_once():
     section = _int16_section()
     runtimes = set(_contract_data()["runtimes"])
-    peak = section["peak_normalized"]
-    clamp = section["clamp_only"]
-    assert set(peak) | set(clamp) == runtimes
-    assert not set(peak) & set(clamp)
-    assert set(section["rms_trim_divisor"]) == runtimes
-    assert set(section["sources"]) == runtimes
-    assert set(section["rms_trim_sources"]) == runtimes
+    assert set(section["peak_normalized"]) == runtimes
+    assert section["clamp_only"] == []
+    for table in ("sources", "tests", "rms_trim_divisor", "rms_trim_sources"):
+        assert set(section[table]) == runtimes, table
 
 
-@pytest.mark.parametrize("runtime", sorted(_PEAK_NORMALISE_PATTERNS))
-def test_peak_normalised_runtimes_scale_the_peak_in_source(runtime):
+def test_int16_conversion_states_the_rule():
     section = _int16_section()
-    assert runtime in section["peak_normalized"]
+    assert (
+        section["canonical"]
+        == "src/python/piper_train/vits/utils.py:audio_float_to_int16"
+    )
+    assert section["fixture"] == INT16_FIXTURE
+    assert section["fixture_generator"] == (
+        "scripts/regenerate_int16_conversion_fixture.py"
+    )
+    assert section["max_wav_value"] == 32767
+    assert section["min_peak"] == 0.01
+    assert section["arithmetic"] == "float32"
+    assert section["rounding"] == "truncate_toward_zero"
+    for path in (section["fixture"], section["fixture_generator"]):
+        assert (REPO_ROOT / path).is_file(), path
+
+
+def test_int16_conversion_canonical_is_the_training_function():
+    path, name = _int16_section()["canonical"].split(":")
+    text = (REPO_ROOT / path).read_text(encoding="utf-8")
+    assert f"def {name}(" in text
+    body = text[text.index(f"def {name}(") :]
+    assert "max(0.01, np.max(np.abs(audio)))" in body
+    assert "np.clip(audio_norm, -max_wav_value, max_wav_value)" in body
+    assert 'astype("int16")' in body
+
+
+@pytest.mark.parametrize("runtime", sorted(_FLOAT32_RULE_PATTERNS))
+def test_int16_source_uses_the_float32_rule(runtime):
+    section = _int16_section()
     text = (REPO_ROOT / section["sources"][runtime]).read_text(encoding="utf-8")
-    assert re.search(_PEAK_NORMALISE_PATTERNS[runtime], text), section["sources"][
-        runtime
-    ]
+    assert re.search(_FLOAT32_RULE_PATTERNS[runtime], text), section["sources"][runtime]
+    assert re.search(_CLIP_PATTERNS[runtime], text), section["sources"][runtime]
 
 
-def test_clamp_only_runtimes_clamp_in_source():
+@pytest.mark.parametrize("runtime", sorted(_FLOAT32_RULE_PATTERNS))
+def test_int16_runtime_test_reads_the_fixture(runtime):
     section = _int16_section()
-    assert set(section["clamp_only"]) == set(_CLAMP_ONLY_PATTERNS)
-    for runtime in section["clamp_only"]:
-        text = (REPO_ROOT / section["sources"][runtime]).read_text(encoding="utf-8")
-        assert re.search(_CLAMP_ONLY_PATTERNS[runtime], text), section["sources"][
-            runtime
-        ]
-        assert not re.search(r"(?i)peak", text), (
-            "a clamp-only runtime started peak-normalising"
-        )
+    test_path = REPO_ROOT / section["tests"][runtime]
+    assert test_path.is_file(), section["tests"][runtime]
+    text = test_path.read_text(encoding="utf-8")
+    if runtime == "csharp":
+        # The C# tests read the copy MSBuild links into TestData.
+        assert "int16_conversion_cases.json" in text
+        csproj = (
+            REPO_ROOT / "src/csharp/PiperPlus.Core.Tests/PiperPlus.Core.Tests.csproj"
+        ).read_text(encoding="utf-8")
+        assert "tests\\fixtures\\int16_conversion\\cases.json" in csproj
+        assert "TestData\\int16_conversion_cases.json" in csproj
+        return
+    # A literal path or a joined one ("int16_conversion", "cases.json").
+    assert INT16_FIXTURE in text or (
+        "int16_conversion" in text and "cases.json" in text
+    ), section["tests"][runtime]
 
 
-def test_wasm_cli_clamps_without_peak_normalising():
-    """The WASM CLI writes int16 on its own, without AudioResult.toWav()."""
+def test_wasm_cli_uses_the_shared_conversion():
+    """The WASM CLI writes int16 through AudioResult's floatToPcm16."""
     text = WASM_BIN.read_text(encoding="utf-8")
-    body = text[text.index("function floatToInt16(") :]
-    body = body[: body.index("\n}\n") + 3]
-    assert "if (s > 1.0) s = 1.0;" in body
-    assert "if (s < -1.0) s = -1.0;" in body
-    assert "Math.round(s * 32767)" in body
-    assert not re.search(r"(?i)peak", body)
+    assert re.search(
+        r"import \{[^}]*\bfloatToPcm16\b[^}]*\} from '\.\./src/audio-result\.js'",
+        text,
+    )
+    assert "floatToPcm16(" in text.split("from '../src/audio-result.js'", 1)[1]
+    assert "function floatToInt16(" not in text
+    assert "Math.round(s * 32767)" not in text
+
+
+def test_int16_fixture_matches_the_generator():
+    result = subprocess.run(
+        [sys.executable, str(INT16_GENERATOR), "--check"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_rms_trim_divisors_match_source():
     section = _int16_section()
-    for runtime, divisor in section["rms_trim_divisor"].items():
+    assert set(section["rms_trim_divisor"].values()) == {32768}
+    for runtime in section["rms_trim_divisor"]:
         text = (REPO_ROOT / section["rms_trim_sources"][runtime]).read_text(
             encoding="utf-8"
         )
-        if divisor == 0:
-            # Trims the float audio before converting, so no int16 divisor.
-            for pattern in _RMS_DIVISOR_PATTERNS.values():
-                assert not re.search(pattern, text), runtime
-            continue
-        assert re.search(_RMS_DIVISOR_PATTERNS[divisor], text), runtime
-        other = 32767 if divisor == 32768 else 32768
-        assert not re.search(_RMS_DIVISOR_PATTERNS[other], text), runtime
+        assert re.search(_RMS_DIVISOR_PATTERNS[32768], text), runtime
+        assert not re.search(_RMS_DIVISOR_PATTERNS[32767], text), runtime
 
 
 def test_header_does_not_say_only_python_normalises():
     header = CONTRACT.read_text(encoding="utf-8").split("[meta]", 1)[0]
     assert "Python は出力を peak 正規化し、 ほかの runtime はしない" not in header
+    assert "[-1, 1] に clamp する" not in header

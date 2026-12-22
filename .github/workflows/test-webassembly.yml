@@ -11,6 +11,7 @@ on:
       - 'src/wasm/**'
       - 'tests/fixtures/phoneme_timing/**'
       - 'tests/fixtures/short_text/**'
+      - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
       # Read by the G2P golden parity tests.
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
@@ -52,6 +53,7 @@ on:
       - 'src/wasm/**'
       - 'tests/fixtures/phoneme_timing/**'
       - 'tests/fixtures/short_text/**'
+      - 'tests/fixtures/int16_conversion/**'
       - 'tests/fixtures/ort_session/**'
       # Read by the G2P golden parity tests.
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
@@ -296,6 +298,7 @@ jobs:
           test/js/test-short-text-mitigation.js \
           test/js/test-phoneme-timing-parity.js \
           test/js/test-short-text-contract.js \
+          test/js/test-rms-trim-fixture.js \
           test/js/test-speaker-encoder-parity.js \
           test/js/test-ort-session-contract.js
 

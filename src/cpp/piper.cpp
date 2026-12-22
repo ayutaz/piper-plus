@@ -27,11 +27,13 @@
 #include <spdlog/spdlog.h>
 
 // Self-contained phoneme ID conversion
+#include "audio_int16.hpp"
 #include "chinese_loanword.hpp"
 #include "chinese_phonemize.hpp"
 #include "dictionary_search.hpp"
 #include "english_phonemize.hpp"
 #include "french_phonemize.hpp"
+#include "hop_size.hpp"
 #include "inline_phoneme_assembly.hpp"
 #include "json.hpp"
 #include "korean_phonemize.hpp"
@@ -81,9 +83,6 @@ const std::string VERSION = STR(_PIPER_VERSION);
 #else
 const std::string VERSION = "";
 #endif
-
-// Maximum value for 16-bit signed WAV sample
-const float MAX_WAV_VALUE = 32767.0f;
 
 // MAX_INTRA_THREADS / INTER_OP_THREADS / DYNAMIC_BLOCK_BASE and the warmup
 // values live in src/cpp/ort_session_constants.hpp so
@@ -335,18 +334,13 @@ void parseModelConfig(json &configRoot, ModelConfig &modelConfig) {
 } /* parseModelConfig */
 
 // Constants for phoneme timing
-static const int DEFAULT_HOP_SIZE = 256;
-
-// Resolve hop_size from the voice config, falling back to DEFAULT_HOP_SIZE
-// when the config is missing or the field is absent. Used by the aggregating
-// entry points to convert a sample cursor into decoder frames.
+// Resolve hop_size from the voice config with configHopSize
+// (src/cpp/hop_size.hpp): audio.hop_size when it is a positive integer, else
+// kDefaultHopSize (256), as the CLI timing JSON and the SSML loop read it.
+// Used by the aggregating entry points to convert a sample cursor into
+// decoder frames.
 static int resolveHopSize(const Voice *voice) {
-  if (voice && voice->configRoot.contains("audio") &&
-      voice->configRoot["audio"].contains("hop_size")) {
-    return voice->configRoot["audio"]["hop_size"];
-  }
-
-  return DEFAULT_HOP_SIZE;
+    return voice ? configHopSize(voice->configRoot) : kDefaultHopSize;
 }
 
 // Concatenate one inference unit's phoneme timings onto an aggregate result,
@@ -981,48 +975,12 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
   spdlog::debug("Synthesized {} second(s) of audio in {} second(s)",
                 result.audioSeconds, result.inferSeconds);
 
-  // Get max audio value for scaling
-  float maxAudioValue = 0.01f;
-
-#ifdef USE_ARM64_NEON
-  maxAudioValue = findMaxAudioValueNEON(audio, audioCount);
-#else
-  for (int64_t i = 0; i < audioCount; i++) {
-    float audioValue = std::abs(audio[i]);
-    if (audioValue > maxAudioValue) {
-      maxAudioValue = audioValue;
-    }
-  }
-#endif
-
-  // We know the size up front. This is an APPENDING api -- callers accumulate
-  // several units into one buffer -- so reserve relative to the current size,
-  // matching synthesizeFloat below.
+  // Peak-normalise to int16 and append (Issue #1084: the float32 rule every
+  // runtime shares, see audio_int16.hpp). This is an APPENDING api -- callers
+  // accumulate several units into one buffer -- so remember where this call's
+  // samples start (issue #652); the post-trim below is scoped to it.
   const std::size_t audioBase = audioBuffer.size();
-  audioBuffer.reserve(audioBase + static_cast<std::size_t>(audioCount));
-
-  // Scale audio to fill range and convert to int16
-  float audioScale = (MAX_WAV_VALUE / std::max(0.01f, maxAudioValue));
-
-#ifdef USE_ARM64_NEON
-  // Grow by audioCount and write past the existing samples. A plain
-  // resize(audioCount) would truncate whatever the caller had already
-  // accumulated and then overwrite it from index 0, which breaks both the
-  // concatenated audio and the emitted-sample offsets the aggregating entry
-  // points measure (issue #652).
-  audioBuffer.resize(audioBase + static_cast<std::size_t>(audioCount));
-  scaleAndConvertAudioNEON(audio, audioBuffer.data() + audioBase, audioCount,
-                           audioScale);
-#else
-  for (int64_t i = 0; i < audioCount; i++) {
-    int16_t intAudioValue = static_cast<int16_t>(
-        std::clamp(audio[i] * audioScale,
-                   static_cast<float>(std::numeric_limits<int16_t>::min()),
-                   static_cast<float>(std::numeric_limits<int16_t>::max())));
-
-    audioBuffer.push_back(intAudioValue);
-  }
-#endif
+  appendAudioFloatAsInt16(audio, static_cast<std::size_t>(audioCount), audioBuffer);
 
   // Extract durations BEFORE post-trim so the precise trimmer can use them.
   std::vector<float> paddedDurations;

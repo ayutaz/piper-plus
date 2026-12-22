@@ -27,10 +27,10 @@ from ..voice import (
     _create_session_with_cache,
     _get_env_intra_thread_limit,
     _pad_phoneme_ids,
+    _rms_trim_range,
     _short_text_noise_scales,
     _trim_eos_region,
     _trim_padding_by_durations,
-    _trim_silence,
     _warmup_session,
 )
 
@@ -389,7 +389,8 @@ def _synthesize_short_text_aware(
     outputs = session.run(None, feed)
     output_names = [o.name for o in session.get_outputs()]
     audio_idx = output_names.index("output") if "output" in output_names else 0
-    audio = convert(np.asarray(outputs[audio_idx]).reshape(-1))
+    raw_audio = np.asarray(outputs[audio_idx]).reshape(-1)
+    audio = convert(raw_audio)
 
     if not has_bos_eos:
         return audio
@@ -406,10 +407,12 @@ def _synthesize_short_text_aware(
             return _trim_padding_by_durations(
                 audio, durations, front_pad, back_pad, hop_size
             )
-        if audio.dtype == np.int16:
-            return _trim_silence(audio)
-        # _trim_silence reads int16-scaled samples; keep the float values.
-        return _trim_silence(audio * 32768.0) / 32768.0
+        # The RMS trim decides on the peak-normalised int16 samples, as
+        # PiperVoice does, for the float output too (#1084): scaling the
+        # clipped float by 32768 skipped the peak normalisation, so a quiet
+        # model's speech read as silence.
+        start, end = _rms_trim_range(_voice_audio_float_to_int16(raw_audio))
+        return audio[start:end]
     if durations is not None:
         # Issue #499: the EOS frames carry decoder leakage.
         return _trim_eos_region(audio, durations, hop_size)

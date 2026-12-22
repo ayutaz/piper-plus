@@ -129,9 +129,46 @@ min_samples = 2205
 window_size = 256
 
 # Reference sample rate used to derive min_samples.
-# Implementations should use the model's actual sample rate from
-# config.json when computing time-based values at runtime.
+# min_samples stays 2205 samples whatever the model's sample rate is: the
+# canonical trim (_trim_silence of src/python_run/piper_plus/voice.py) is
+# called without a sample rate, and every runtime uses the same constant.
 sample_rate = 22050
+
+# How the RMS trim (the fallback when the model has no ``durations``
+# output) measures windows. Canonical: _trim_silence of
+# src/python_run/piper_plus/voice.py (#1084).
+#   * The audio is the peak-normalised int16 audio; a sample s is read as
+#     s / int16_divisor. Runtimes that trim float audio (C#, WASM/JS, the
+#     C++ float path) decide on the int16 values their own conversion
+#     would write.
+#   * len <= min_samples: nothing is trimmed.
+#   * Windows are the len // window_size non-overlapping blocks starting
+#     at 0. The remainder (len % window_size samples) is never measured.
+#   * A window is sound when sqrt(mean(x^2)) > threshold_rms (strictly).
+#   * No sound window: keep the first min_samples samples.
+#   * start = first sound window * window_size,
+#     end = min((last sound window + 1) * window_size, len).
+#   * end - start < min_samples: center = (start + end) // 2,
+#     start = max(0, center - min_samples // 2),
+#     end = min(len, start + min_samples), start = max(0, end - min_samples).
+# Shared cases: tests/fixtures/short_text/rms_trim_cases.json, generated
+# from voice.py by scripts/regenerate_rms_trim_fixture.py.
+rms_window = "non_overlapping_drop_remainder"
+int16_divisor = 32768
+
+# EOS frames kept by the durations-based trim (Strategy A, and the issue
+# #499 EOS-region trim of unpadded input). 0 drops the whole EOS region:
+# VITS predicts an inflated EOS under the padded context and the kept
+# frames sound like a repeated last syllable (issues #356 / #499).
+# TRIM_EOS_MAX_FRAMES / trimEosMaxFrames / TrimEosMaxFrames in each runtime.
+eos_max_frames = 0
+
+# Hop length (samples per decoder frame) used to turn durations into
+# samples when config.json has no audio.hop_size. A value <= 0 also falls
+# back to it in Rust, Go, C# and WASM/JS; the Python paths and C++
+# (resolveHopSize in piper.cpp) keep it, and their durations trims then
+# leave the audio untouched.
+default_hop_size = 256
 
 # ---------------------------------------------------------------------------
 # Strategy B — Dynamic Scales Adjustment

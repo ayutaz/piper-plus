@@ -15,8 +15,11 @@
 // Extracting them here makes those existing assertions test the real thing. It
 // also gives trimSilenceInt16 / trimSilenceFloat their first coverage: every
 // in-tree fixture declares a `durations` output, so the `haveDurations == false`
-// fallback they implement is unreachable through any model-driven test
-// (verified with an stderr probe: zero hits across ten suites).
+// fallback they implement was unreachable through any model-driven test
+// (verified with an stderr probe: zero hits across ten suites). Since #1084,
+// tests/test_rms_trim_entry.cpp reaches it by clearing
+// `session.hasDurationOutput`, and test_short_text_contract.cpp trims the
+// shared tests/fixtures/short_text/rms_trim_cases.json with both variants.
 //
 // Header-only and inline so piper.cpp keeps a single definition and the test
 // needs no extra translation unit. spdlog is used for one debug line per
@@ -25,13 +28,14 @@
 #ifndef PIPER_PLUS_TRIM_HELPERS_HPP
 #define PIPER_PLUS_TRIM_HELPERS_HPP
 
+#include <spdlog/spdlog.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
-
-#include <spdlog/spdlog.h>
 
 // PhonemeId only; this header is deliberately free of onnxruntime so the test
 // that includes it stays model-free.
@@ -380,195 +384,127 @@ inline void trimEosRegionFloat(std::vector<float> &audioBuffer,
   audioBuffer.resize(bufferSize - static_cast<std::size_t>(trimSamples));
 }
 
-// Trim leading/trailing silence from int16 audio using windowed RMS.
-// Preserves at least TRIM_MIN_SAMPLES samples.
-inline void trimSilenceInt16(std::vector<int16_t> &audioBuffer,
-                             std::size_t baseOffset = 0) {
-  // Scoped to [baseOffset, size): synthesize() appends, so scanning from index
-  // 0 would measure RMS over -- and slice away -- audio belonging to units the
-  // caller already received (issue #655). This is the fallback path for models
-  // without a durations output; the durations-based trim above has the same
-  // constraint.
-  const std::size_t bufferSize = audioBuffer.size();
-  if (baseOffset > bufferSize) {
-    return;
-  }
-  const std::size_t base = baseOffset;
-  const auto totalSamples = static_cast<int>(bufferSize - base);
-  if (totalSamples <= TRIM_MIN_SAMPLES) {
-    return;
-  }
-
-  const int nWindows = totalSamples / TRIM_WINDOW_SIZE;
-  if (nWindows == 0) {
-    return;
-  }
-
-  // Find first and last window above RMS threshold
-  int firstAbove = -1;
-  int lastAbove = -1;
-
-  for (int w = 0; w < nWindows; w++) {
-    float sumSq = 0.0f;
-    const int offset = w * TRIM_WINDOW_SIZE;
-    for (int s = 0; s < TRIM_WINDOW_SIZE; s++) {
-      float sample = static_cast<float>(audioBuffer[base + offset + s]) / 32767.0f;
-      sumSq += sample * sample;
+// RMS silence trim: the Strategy A fallback for models without a `durations`
+// output. Canonical: _trim_silence of src/python_run/piper_plus/voice.py,
+// specified in docs/spec/short-text-contract.toml [trim] (rms_window) and
+// pinned by tests/fixtures/short_text/rms_trim_cases.json (issue #1084).
+//
+//   * The decision is made on the peak-normalised int16 audio, sample s read
+//     as s / 32768.0 (contract int16_divisor).
+//   * Windows are the n / TRIM_WINDOW_SIZE non-overlapping blocks starting at
+//     0. The remainder is never measured: a C++-only "partial window" check
+//     used to count it, so sound that existed only in the last < 256 samples
+//     kept them here while every other runtime dropped them.
+//   * A window is sound when its RMS is strictly above TRIM_THRESHOLD_RMS.
+//
+// `sampleAt(i)` returns the int16 value of unit sample i. Returns the
+// [start, end) range of the unit to keep, relative to the unit.
+template <typename SampleAt>
+inline std::pair<int, int> rmsTrimRange(int totalSamples, SampleAt sampleAt) {
+    if (totalSamples <= TRIM_MIN_SAMPLES) {
+        return {0, totalSamples};
     }
-    float rms = std::sqrt(sumSq / static_cast<float>(TRIM_WINDOW_SIZE));
-    if (rms > TRIM_THRESHOLD_RMS) {
-      if (firstAbove < 0) {
-        firstAbove = w;
-      }
-      lastAbove = w;
-    }
-  }
 
-  // Check partial window (remainder samples after the last full window)
-  const int remainder = totalSamples % TRIM_WINDOW_SIZE;
-  if (remainder > 0) {
-    float sumSq = 0.0f;
-    const int offset = nWindows * TRIM_WINDOW_SIZE;
-    for (int s = 0; s < remainder; s++) {
-      float sample = static_cast<float>(audioBuffer[base + offset + s]) / 32767.0f;
-      sumSq += sample * sample;
+    const int nWindows = totalSamples / TRIM_WINDOW_SIZE;
+    int firstAbove = -1;
+    int lastAbove = -1;
+    for (int w = 0; w < nWindows; w++) {
+        double sumSq = 0.0;
+        const int offset = w * TRIM_WINDOW_SIZE;
+        for (int s = 0; s < TRIM_WINDOW_SIZE; s++) {
+            const double sample = static_cast<double>(sampleAt(offset + s)) / 32768.0;
+            sumSq += sample * sample;
+        }
+        const double rms = std::sqrt(sumSq / static_cast<double>(TRIM_WINDOW_SIZE));
+        if (rms > static_cast<double>(TRIM_THRESHOLD_RMS)) {
+            if (firstAbove < 0) {
+                firstAbove = w;
+            }
+            lastAbove = w;
+        }
     }
-    float rms = std::sqrt(sumSq / static_cast<float>(remainder));
-    if (rms > TRIM_THRESHOLD_RMS) {
-      if (firstAbove < 0) {
-        firstAbove = nWindows;  // virtual window index for the partial
-      }
-      lastAbove = nWindows;
+
+    if (firstAbove < 0) {
+        // All silence -- keep the first TRIM_MIN_SAMPLES.
+        return {0, TRIM_MIN_SAMPLES};
     }
-  }
 
-  if (firstAbove < 0) {
-    // All silence -- keep minimum
-    audioBuffer.resize(base + static_cast<std::size_t>(
-                                  std::min(totalSamples, TRIM_MIN_SAMPLES)));
-    return;
-  }
+    int startSample = firstAbove * TRIM_WINDOW_SIZE;
+    int endSample = std::min((lastAbove + 1) * TRIM_WINDOW_SIZE, totalSamples);
 
-  int startSample = firstAbove * TRIM_WINDOW_SIZE;
-  int endSample = std::min((lastAbove + 1) * TRIM_WINDOW_SIZE, totalSamples);
-
-  // Ensure minimum length
-  int length = endSample - startSample;
-  if (length < TRIM_MIN_SAMPLES) {
-    int center = (startSample + endSample) / 2;
-    startSample = std::max(0, center - TRIM_MIN_SAMPLES / 2);
-    endSample = std::min(totalSamples, startSample + TRIM_MIN_SAMPLES);
-    startSample = std::max(0, endSample - TRIM_MIN_SAMPLES);
-  }
-
-  if (startSample > 0 || endSample < totalSamples) {
-    spdlog::debug("Trimming silence: [{}, {}) from {} samples",
-                  startSample, endSample, totalSamples);
-    if (endSample < totalSamples) {
-      audioBuffer.erase(audioBuffer.begin() + base + endSample,
-                        audioBuffer.end());
+    // Ensure minimum length
+    if (endSample - startSample < TRIM_MIN_SAMPLES) {
+        const int center = (startSample + endSample) / 2;
+        startSample = std::max(0, center - TRIM_MIN_SAMPLES / 2);
+        endSample = std::min(totalSamples, startSample + TRIM_MIN_SAMPLES);
+        startSample = std::max(0, endSample - TRIM_MIN_SAMPLES);
     }
-    if (startSample > 0) {
-      audioBuffer.erase(audioBuffer.begin() + base,
-                        audioBuffer.begin() + base + startSample);
+    return {startSample, endSample};
+}
+
+// The int16 value piper.cpp's synthesize() would write for a sample that
+// synthesizeFloat() normalised to [-1, 1]: scale by MAX_WAV_VALUE (32767),
+// clip to [-32767, 32767] and truncate toward zero (docs/spec/
+// audio-parity-contract.toml [int16_conversion]). The float path trims on
+// these values so both paths keep the same range.
+inline int16_t normalisedFloatToTrimInt16(float x) {
+    return static_cast<int16_t>(std::clamp(x * 32767.0f, -32767.0f, 32767.0f));
+}
+
+// Keep [range.first, range.second) of the unit [baseOffset, size).
+template <typename T>
+inline void applyRmsTrimRange(std::vector<T>& audioBuffer, std::size_t base, int totalSamples,
+                              std::pair<int, int> range, const char* label) {
+    const int startSample = range.first;
+    const int endSample = range.second;
+    if (startSample > 0 || endSample < totalSamples) {
+        spdlog::debug("Trimming silence{}: [{}, {}) from {} samples", label, startSample, endSample,
+                      totalSamples);
+        // Tail first, then head: erasing the head first would shift the tail
+        // offsets by startSample.
+        if (endSample < totalSamples) {
+            audioBuffer.erase(audioBuffer.begin() + base + endSample, audioBuffer.end());
+        }
+        if (startSample > 0) {
+            audioBuffer.erase(audioBuffer.begin() + base, audioBuffer.begin() + base + startSample);
+        }
     }
-  }
+}
+
+// Trim leading/trailing silence from int16 audio using windowed RMS
+// (rmsTrimRange). Preserves at least TRIM_MIN_SAMPLES samples.
+inline void trimSilenceInt16(std::vector<int16_t>& audioBuffer, std::size_t baseOffset = 0) {
+    // Scoped to [baseOffset, size): synthesize() appends, so scanning from index
+    // 0 would measure RMS over -- and slice away -- audio belonging to units the
+    // caller already received (issue #655). This is the fallback path for models
+    // without a durations output; the durations-based trim above has the same
+    // constraint.
+    const std::size_t bufferSize = audioBuffer.size();
+    if (baseOffset > bufferSize) {
+        return;
+    }
+    const std::size_t base = baseOffset;
+    const auto totalSamples = static_cast<int>(bufferSize - base);
+    const auto range = rmsTrimRange(totalSamples, [&](int i) { return audioBuffer[base + i]; });
+    applyRmsTrimRange(audioBuffer, base, totalSamples, range, "");
 }
 
 // Trim leading/trailing silence from float32 audio using windowed RMS.
-// Audio is assumed normalized to [-1.0, 1.0].
-// Preserves at least TRIM_MIN_SAMPLES samples.
-inline void trimSilenceFloat(std::vector<float> &audioBuffer,
-                             std::size_t baseOffset = 0) {
-  // Scoped to [baseOffset, size): synthesize() appends, so scanning from index
-  // 0 would measure RMS over -- and slice away -- audio belonging to units the
-  // caller already received (issue #655). This is the fallback path for models
-  // without a durations output; the durations-based trim above has the same
-  // constraint.
-  const std::size_t bufferSize = audioBuffer.size();
-  if (baseOffset > bufferSize) {
-    return;
-  }
-  const std::size_t base = baseOffset;
-  const auto totalSamples = static_cast<int>(bufferSize - base);
-  if (totalSamples <= TRIM_MIN_SAMPLES) {
-    return;
-  }
-
-  const int nWindows = totalSamples / TRIM_WINDOW_SIZE;
-  if (nWindows == 0) {
-    return;
-  }
-
-  // Find first and last window above RMS threshold
-  int firstAbove = -1;
-  int lastAbove = -1;
-
-  for (int w = 0; w < nWindows; w++) {
-    float sumSq = 0.0f;
-    const int offset = w * TRIM_WINDOW_SIZE;
-    for (int s = 0; s < TRIM_WINDOW_SIZE; s++) {
-      float sample = audioBuffer[base + offset + s];
-      sumSq += sample * sample;
+// Audio is assumed normalized to [-1.0, 1.0] (synthesizeFloat). The decision
+// is made on the int16 values synthesize() would have written for the same
+// samples (normalisedFloatToTrimInt16), so the float and int16 paths keep the
+// same range. Preserves at least TRIM_MIN_SAMPLES samples.
+inline void trimSilenceFloat(std::vector<float>& audioBuffer, std::size_t baseOffset = 0) {
+    // Scoped to [baseOffset, size): see trimSilenceInt16 (issue #655).
+    const std::size_t bufferSize = audioBuffer.size();
+    if (baseOffset > bufferSize) {
+        return;
     }
-    float rms = std::sqrt(sumSq / static_cast<float>(TRIM_WINDOW_SIZE));
-    if (rms > TRIM_THRESHOLD_RMS) {
-      if (firstAbove < 0) {
-        firstAbove = w;
-      }
-      lastAbove = w;
-    }
-  }
-
-  // Check partial window (remainder samples after the last full window)
-  const int remainder = totalSamples % TRIM_WINDOW_SIZE;
-  if (remainder > 0) {
-    float sumSq = 0.0f;
-    const int offset = nWindows * TRIM_WINDOW_SIZE;
-    for (int s = 0; s < remainder; s++) {
-      float sample = audioBuffer[base + offset + s];
-      sumSq += sample * sample;
-    }
-    float rms = std::sqrt(sumSq / static_cast<float>(remainder));
-    if (rms > TRIM_THRESHOLD_RMS) {
-      if (firstAbove < 0) {
-        firstAbove = nWindows;  // virtual window index for the partial
-      }
-      lastAbove = nWindows;
-    }
-  }
-
-  if (firstAbove < 0) {
-    // All silence -- keep minimum
-    audioBuffer.resize(base + static_cast<std::size_t>(
-                                  std::min(totalSamples, TRIM_MIN_SAMPLES)));
-    return;
-  }
-
-  int startSample = firstAbove * TRIM_WINDOW_SIZE;
-  int endSample = std::min((lastAbove + 1) * TRIM_WINDOW_SIZE, totalSamples);
-
-  // Ensure minimum length
-  int length = endSample - startSample;
-  if (length < TRIM_MIN_SAMPLES) {
-    int center = (startSample + endSample) / 2;
-    startSample = std::max(0, center - TRIM_MIN_SAMPLES / 2);
-    endSample = std::min(totalSamples, startSample + TRIM_MIN_SAMPLES);
-    startSample = std::max(0, endSample - TRIM_MIN_SAMPLES);
-  }
-
-  if (startSample > 0 || endSample < totalSamples) {
-    spdlog::debug("Trimming silence (float): [{}, {}) from {} samples",
-                  startSample, endSample, totalSamples);
-    if (endSample < totalSamples) {
-      audioBuffer.erase(audioBuffer.begin() + base + endSample,
-                        audioBuffer.end());
-    }
-    if (startSample > 0) {
-      audioBuffer.erase(audioBuffer.begin() + base,
-                        audioBuffer.begin() + base + startSample);
-    }
-  }
+    const std::size_t base = baseOffset;
+    const auto totalSamples = static_cast<int>(bufferSize - base);
+    const auto range = rmsTrimRange(
+        totalSamples, [&](int i) { return normalisedFloatToTrimInt16(audioBuffer[base + i]); });
+    applyRmsTrimRange(audioBuffer, base, totalSamples, range, " (float)");
 }
 
 } // namespace piper

@@ -530,8 +530,10 @@ public class ShortTextProcessorTests
     [Fact]
     public void TrimSilence_NoSilence_ReturnsOriginal()
     {
-        // Audio with no silent regions (all 0.5f)
-        var audio = new float[5000];
+        // Audio with no silent regions (all 0.5f). The length is a multiple
+        // of TrimWindowSize: the remainder after the last full window is not
+        // judged and is dropped (Issue #1084, canonical _trim_silence).
+        var audio = new float[20 * ShortTextProcessor.TrimWindowSize];
         Array.Fill(audio, 0.5f);
 
         float[] trimmed = ShortTextProcessor.TrimSilence(audio);
