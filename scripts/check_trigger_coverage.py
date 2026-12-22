@@ -553,9 +553,31 @@ def _contract_toml_inputs(paths: set[str], tracked: set[str]) -> set[str]:
 
 
 def _mirror_group_inputs(paths: set[str], tracked: set[str]) -> set[str]:
-    """Expand canonical/mirror paths declared by tracked mirror TOMLs."""
-    mirrors = {path for path in paths if MIRROR_DECLARATION_RE.match(path)}
-    return _contract_toml_inputs(mirrors, tracked)
+    """Expand canonical/mirror paths declared by tracked mirror TOMLs.
+
+    Only ``[[groups]]`` ``canonical`` / ``mirrors`` count. The
+    ``[[consumers]]`` rows of a mirror TOML name each runtime's consumer test;
+    ``check_contract_consumers.py`` checks those on every commit and pull
+    request, and counting them here would ask every paths filter that names
+    the TOML to list every runtime's test as well.
+    """
+    expanded: set[str] = set()
+    for rel in paths:
+        if not MIRROR_DECLARATION_RE.match(rel):
+            continue
+        try:
+            document = tomllib.loads((REPO_ROOT / rel).read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        for group in document.get("groups", []) or []:
+            if not isinstance(group, dict):
+                continue
+            expanded.update(
+                value
+                for value in _toml_strings([group.get("canonical"), group.get("mirrors")])
+                if value in tracked
+            )
+    return expanded
 
 
 def mirror_declared_files(toml_rel: str, tracked: set[str]) -> set[str]:
