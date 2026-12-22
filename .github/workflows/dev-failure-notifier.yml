@@ -3,6 +3,12 @@ name: Dev failure notifier
 # This listener is intentionally separate from required-gate/all-workflows.
 # It observes completed runs but never changes a required verdict.
 #
+# Every dev failure goes into ONE tracking Issue, `[ci-failure] dev CI
+# failures`: its body is a table of the workflows whose latest dev push /
+# schedule run failed, rewritten in place (no Issue per workflow, no comment
+# per failure). Rows of workflows that have since passed on dev are dropped.
+# The Issue is never closed automatically. See docs/ci/dev-failure-notifier.md.
+#
 # workflow_dispatch is the hand-back from rerun-runner-cancels.yml (#1100).
 # A first-attempt dev push failure whose every failed job never got a runner
 # is left to that workflow; it re-runs the jobs with GITHUB_TOKEN, and a run
@@ -99,6 +105,9 @@ on:
 permissions:
   contents: read
 
+# Per workflow on purpose: one global group would make GitHub cancel all but
+# one pending run. Reports for different workflows can then race on the
+# Issue body; the reporter reads its row back and rewrites it (3 tries).
 concurrency:
   group: dev-failure-notifier-${{ github.event.workflow_run.name || inputs.workflow }}
   cancel-in-progress: false
