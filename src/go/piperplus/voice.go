@@ -21,6 +21,10 @@ type Voice struct {
 	phonemeSilence map[string]float64
 	logger         *slog.Logger
 	closed         atomic.Bool
+	// inferHook, when set, replaces the ONNX engine for one request. It is
+	// an internal seam for tests that run the production synthesis paths
+	// with a fake model; it is never set outside tests.
+	inferHook func(context.Context, *SynthesisRequest) (*SynthesisResult, error)
 }
 
 // LoadVoice loads a TTS model from modelPath and returns a Voice ready for synthesis.
@@ -143,12 +147,16 @@ func (v *Voice) SynthesizeFromIDs(ctx context.Context, req *SynthesisRequest) (*
 // synthesizeRequest runs one request through the engine, splitting it at
 // phoneme-silence boundaries when a silence map applies.
 func (v *Voice) synthesizeRequest(ctx context.Context, req *SynthesisRequest) (*SynthesisResult, error) {
+	infer := v.inferHook
+	if infer == nil {
+		infer = v.engine.Synthesize
+	}
 	silence := effectivePhonemeSilence(req.PhonemeSilence, v.phonemeSilence)
 	if len(silence) == 0 {
-		return v.engine.Synthesize(ctx, req)
+		return infer(ctx, req)
 	}
 	return synthesizePhonemeSilence(ctx, req, silence, v.config.PhonemeIDMap,
-		v.config.Audio.SampleRate, v.engine.Synthesize)
+		v.config.Audio.SampleRate, infer)
 }
 
 func copySilenceMap(m map[string]float64) map[string]float64 {

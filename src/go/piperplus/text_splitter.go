@@ -2,6 +2,8 @@ package piperplus
 
 import (
 	"strings"
+
+	"github.com/ayutaz/piper-plus/src/go/piperplus/ssml"
 	"unicode"
 	"unicode/utf8"
 )
@@ -182,24 +184,16 @@ func SplitTextChunks(text string, maxChars int) []string {
 //   - tail:     trimmed text after `</speak>` (empty if none)
 //   - ok:       true if a complete envelope was found
 //
-// To qualify as an envelope start, the prefix must be exactly `<speak` followed
-// by `>`, whitespace, or end-of-string (so e.g. `<speaker>` does not match).
-// The closing tag match is case-insensitive on the tag name (matching Python's
+// The start is judged by ssml.IsEnvelope: after leading Unicode White_Space
+// (U+3000 included), the lowercase `<speak`; the character after it is not
+// looked at (`<SPEAK>` does not match, `<speaker>` does; #1080). The closing tag match is case-insensitive on the tag name (matching Python's
 // `re.IGNORECASE` and Rust's `find_speak_close`). If the prefix matches but no
 // `</speak>` is found, ok is false (caller falls back to normal splitting).
 func extractSpeakEnvelope(text string) (envelope, tail string, ok bool) {
-	trimmed := strings.TrimLeft(text, " \t\n\r")
-	const prefix = "<speak"
-	if !strings.HasPrefix(trimmed, prefix) {
+	if !ssml.IsEnvelope(text) {
 		return "", "", false
 	}
-	if len(trimmed) > len(prefix) {
-		switch trimmed[len(prefix)] {
-		case '>', ' ', '\t', '\n', '\r':
-		default:
-			return "", "", false
-		}
-	}
+	trimmed := strings.TrimLeftFunc(text, unicode.IsSpace)
 	closeOff := findSpeakClose(trimmed)
 	if closeOff < 0 {
 		return "", "", false
@@ -367,18 +361,23 @@ func isCloseBracket(r rune) bool {
 	return isClosingPunctuation(r)
 }
 
-// isPunctuation reports whether a rune is a sentence-ending or clause-ending punctuation.
+// isPunctuation reports whether r is counted for the punctuation density of
+// CalculateDynamicChunkSize. The set is the C++ isPunctCodepoint in
+// src/cpp/sentence_split.hpp (。、！？.!?,;:); there is no Python
+// counterpart. Fullwidth ． (U+FF0E) and ， (U+FF0C) are not counted (#1080).
 func isPunctuation(r rune) bool {
 	switch r {
-	case '.', '!', '?', ',', ';', ':',
-		'。', '！', '？', '．', '、', '，':
+	case '。', '、', '！', '？',
+		'.', '!', '?', ',', ';', ':':
 		return true
 	}
 	return false
 }
 
 // CalculateDynamicChunkSize returns an appropriate chunk size based on punctuation density.
-// This mirrors the C++ calculateDynamicChunkSize() logic.
+// This mirrors the C++ calculateDynamicChunkSize() in src/cpp/sentence_split.hpp,
+// including its float32 density: > 0.05 gives baseChunkSize, < 0.02 gives
+// baseChunkSize*3, otherwise baseChunkSize*2.
 func CalculateDynamicChunkSize(text string, baseChunkSize int) int {
 	if baseChunkSize <= 0 {
 		baseChunkSize = 50
@@ -394,14 +393,14 @@ func CalculateDynamicChunkSize(text string, baseChunkSize int) int {
 			punctCount++
 		}
 	}
-	density := float64(punctCount) / float64(n)
+	density := float32(punctCount) / float32(n)
 	switch {
 	case density > 0.05:
 		return baseChunkSize
-	case density >= 0.02:
-		return baseChunkSize * 2
-	default:
+	case density < 0.02:
 		return baseChunkSize * 3
+	default:
+		return baseChunkSize * 2
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"sort"
 	"time"
 
@@ -421,6 +422,15 @@ func applyShortTextPadding(result *SynthesisResult, needsBreakPad bool) {
 // SentenceSilence is not added, as in the Rust PiperVoice::synthesize_with_params
 // and the C# / C++ non-streaming paths. SynthesizeStream splits the text with
 // SplitSentences and puts SentenceSilence between the sentences.
+//
+// SSML input (ssml.IsSSML) follows the Python runtime's
+// PiperVoice._synthesize_ssml_segments (docs/spec/ssml-contract.toml
+// [synthesis]): each segment is synthesized at LengthScale * its prosody rate
+// with no short-text padding, a <break> is round_half_even(sample_rate * ms
+// / 1000) samples of silence, and when anything was produced the document
+// ends with round_half_even(SentenceSilence * sample_rate) samples of
+// silence. An SSML input over ssml.MaxInputCodePoints code points is an error
+// wrapping ssml.ErrInputTooLarge.
 func (v *Voice) Synthesize(ctx context.Context, text string, opts ...SynthesisOption) (*SynthesisResult, error) {
 	if v.closed.Load() {
 		return nil, ErrModelClosed
@@ -437,10 +447,16 @@ func (v *Voice) Synthesize(ctx context.Context, text string, opts ...SynthesisOp
 	// Before SSML detection (docs/spec/input-sanitize-contract.toml).
 	text = phonemize.StripControlChars(text)
 	if ssml.IsSSML(text) {
-		return synthesizeSSML(ctx, text, v.config.Audio.SampleRate, func(part string, rate float32) (*SynthesisResult, error) {
-			segmentOpts := append([]SynthesisOption(nil), opts...)
-			segmentOpts = append(segmentOpts, WithLengthScale(so.LengthScale*rate))
-			return v.Synthesize(ctx, part, segmentOpts...)
+		return synthesizeSSML(ctx, text, v.config.Audio.SampleRate, so.SentenceSilence, func(part string, rate float32) (*SynthesisResult, error) {
+			// One segment: no SSML detection again and no Strategy C
+			// padding (short_text_padding_per_segment = false).
+			segmentSo := so
+			segmentSo.LengthScale = so.LengthScale * rate
+			req, _, err := v.prepareSynthesisRequest(part, segmentSo)
+			if err != nil {
+				return nil, err
+			}
+			return v.synthesizeRequest(ctx, req)
 		})
 	}
 
@@ -459,12 +475,22 @@ func (v *Voice) Synthesize(ctx context.Context, text string, opts ...SynthesisOp
 	return synthResult, nil
 }
 
-// Segments are synthesized separately so markup never reaches G2P. A joined
-// result has no single model duration tensor; it must not report fabricated
-// phoneme alignment for the inserted breaks.
-func synthesizeSSML(ctx context.Context, text string, sampleRate int, synthesize func(string, float32) (*SynthesisResult, error)) (*SynthesisResult, error) {
+// synthesizeSSML renders an SSML document as one result
+// (docs/spec/ssml-contract.toml [synthesis]). synthesize renders the text of
+// one segment at the given prosody rate. Segments are synthesized separately
+// so markup never reaches G2P. A joined result has no single model duration
+// tensor; it must not report fabricated phoneme alignment for the inserted
+// breaks.
+func synthesizeSSML(ctx context.Context, text string, sampleRate int, sentenceSilence float64, synthesize func(string, float32) (*SynthesisResult, error)) (*SynthesisResult, error) {
+	// The checking form: an SSML input over ssml.MaxInputCodePoints code
+	// points is an error (docs/spec/ssml-contract.toml [size_limit], #1080).
+	segments, err := ssml.ParseChecked(text)
+	if err != nil {
+		return nil, fmt.Errorf("piperplus: %w", err)
+	}
 	result := &SynthesisResult{SampleRate: sampleRate}
-	for _, segment := range ssml.Parse(text) {
+	produced := false // any speech or break, as Python's output_parts
+	for _, segment := range segments {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -478,8 +504,21 @@ func synthesizeSSML(ctx context.Context, text string, sampleRate int, synthesize
 			}
 			result.Audio = append(result.Audio, part.Audio...)
 			result.InferTime += part.InferTime
+			produced = true
 		}
-		result.Audio = append(result.Audio, make([]int16, segment.BreakMs*sampleRate/1000)...)
+		if segment.BreakMs > 0 {
+			// round(sample_rate * ms / 1000) with round half to even, as
+			// the Python runtime (Python's round), C# and WASM do.
+			breakSamples := int(math.RoundToEven(float64(sampleRate) * float64(segment.BreakMs) / 1000))
+			result.Audio = append(result.Audio, make([]int16, breakSamples)...)
+			produced = true
+		}
+	}
+	// The document ends with sentence silence once, added here (the library)
+	// and not by the CLI.
+	if sentenceSilence > 0 && produced {
+		n := int(math.RoundToEven(sentenceSilence * float64(sampleRate)))
+		result.Audio = append(result.Audio, make([]int16, n)...)
 	}
 	result.Duration = time.Duration(float64(len(result.Audio)) / float64(sampleRate) * float64(time.Second))
 	return result, nil
