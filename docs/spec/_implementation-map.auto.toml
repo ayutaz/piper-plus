@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 43
-unique_paths = 332
+unique_paths = 334
 
 # Forward index: spec → paths
 
@@ -65,11 +65,13 @@ paths = [
 
 [spec."cjk-punctuation-contract.toml"]
 paths = [
+    "docker/python-inference/test_phoneme_encoding.py",
     "src/cpp/tests/test_cjk_punctuation_contract.cpp",
     "src/csharp/PiperPlus.Core.Tests/CjkPunctuationContractTests.cs",
     "src/go/phonemize/cjk_punctuation_contract_test.go",
     "src/python/g2p/piper_plus_g2p/multilingual.py",
     "src/python/g2p/tests/test_cjk_punctuation_contract.py",
+    "src/python/tests/test_infer_onnx_cjk_punctuation.py",
     "src/python_run/tests/test_cjk_punctuation_contract.py",
     "src/rust/piper-plus-g2p/tests/cjk_punctuation_contract.rs",
     "src/wasm/g2p/test/test-cjk-punctuation-contract.js",
@@ -681,6 +683,11 @@ specs = [
 [path."docker/python-inference/"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."docker/python-inference/test_phoneme_encoding.py"]
+specs = [
+    "cjk-punctuation-contract.toml",
 ]
 
 [path."docker/webui/"]
@@ -1555,6 +1562,11 @@ specs = [
 [path."src/python/tests/test_hifigan_ckpt_rejection.py"]
 specs = [
     "test-trigger-map.toml",
+]
+
+[path."src/python/tests/test_infer_onnx_cjk_punctuation.py"]
+specs = [
+    "cjk-punctuation-contract.toml",
 ]
 
 [path."src/python/tests/test_infer_onnx_jsonl_prosody.py"]
