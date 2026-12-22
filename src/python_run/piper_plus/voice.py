@@ -922,7 +922,7 @@ def _select_language(
     A function so the paths without a code do not touch the voice (tests
     drive the methods with a stand-in ``self``).
     """
-    if language is None:
+    if not language:
         return language_id, None
     return voice._select_language(language_id, language)
 
@@ -1234,9 +1234,9 @@ class PiperVoice:
         :class:`~piper_plus.inference_config.LanguageNotInModelError` (a
         ``ValueError``) for a language the map does not have. A model without
         a map gets no id; the code still selects the G2P rules. An explicit
-        ``language_id`` is kept.
+        ``language_id`` is kept. ``""`` is no language (Issue #1019 rule 8).
         """
-        if language is None:
+        if not language:
             return language_id, None
         selection = resolve_language(language, self.config.language_id_map)
         if language_id is None:
@@ -2033,7 +2033,7 @@ class PiperVoice:
 
             sentence_phonemes = (
                 self.phonemize(text, language_id=language_id)
-                if language is None
+                if not language
                 else self.phonemize(text, language_id=language_id, language=language)
             )
             num_silence_samples = int(sentence_silence * self.config.sample_rate)

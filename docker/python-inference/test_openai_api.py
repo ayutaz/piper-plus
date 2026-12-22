@@ -451,7 +451,18 @@ class TestLanguages:
         resp = client.get("/v1/audio/speech/languages")
         assert resp.status_code == 200
         data = resp.json()
-        assert data["languages"] == ["en", "es", "fr", "ja", "pt", "zh"]
+        # The model's codes plus the pt dialect codes (pt-dialect-contract.toml
+        # [language_codes]) a client can send for a model with pt.
+        assert data["languages"] == [
+            "en",
+            "es",
+            "fr",
+            "ja",
+            "pt",
+            "pt-BR",
+            "pt-PT",
+            "zh",
+        ]
 
     def test_languages_sorted(self, client):
         resp = client.get("/v1/audio/speech/languages")
@@ -1396,17 +1407,25 @@ class TestOpenAISDKEndToEnd:
 _SIX_LANGS = {"ja": 0, "en": 1, "zh": 2, "es": 3, "fr": 4, "pt": 5}
 _PT_CODES = {"pt": "br", "pt-BR": "br", "pt-br": "br", "pt-PT": "eu", "pt-pt": "eu"}
 _LID_INPUTS = [*_PLAIN_INPUTS, ("lid", [1])]
-# The shared fixture lives in the repository; the docker-build job mounts
-# only this file into the image, where the fixture tests cannot run.
-_PT_FIXTURE = (
-    Path(__file__).resolve().parents[2] / "tests/fixtures/g2p/pt_dialect_parity.json"
-)
+# The shared fixture lives in the repository; inside the image the
+# docker-build job mounts tests/fixtures/g2p at /app/tests/fixtures/g2p, next
+# to this file (/app/test_openai_api.py).
+_PT_FIXTURE_NAME = Path("tests/fixtures/g2p/pt_dialect_parity.json")
+
+
+def _find_pt_fixture() -> Path | None:
+    here = Path(__file__).resolve().parent
+    for parent in (here, *here.parents):
+        if (parent / _PT_FIXTURE_NAME).exists():
+            return parent / _PT_FIXTURE_NAME
+    return None
 
 
 def _pt_examples() -> list[dict]:
-    if not _PT_FIXTURE.exists():
-        pytest.skip(f"shared fixture not in this checkout: {_PT_FIXTURE}")
-    data = json.loads(_PT_FIXTURE.read_text(encoding="utf-8"))
+    fixture = _find_pt_fixture()
+    if fixture is None:
+        pytest.skip(f"shared fixture {_PT_FIXTURE_NAME} not in this checkout")
+    data = json.loads(fixture.read_text(encoding="utf-8"))
     return [ex for case in data["test_cases"] for ex in case["examples"]]
 
 
@@ -1570,7 +1589,7 @@ class TestLanguageCodesHttp:
         assert "available: ja, en" in resp.json()["detail"]
 
     def test_languages_lists_the_model_languages(self, real_client):
-        """The model's language_id_map keys, not the dialect spellings."""
+        """The model's language_id_map keys; no pt, so no pt dialect codes."""
         client, _ = real_client
         assert client.get("/v1/audio/speech/languages").json() == {
             "languages": ["en", "ja"]
@@ -1610,6 +1629,15 @@ class TestLanguageCodesCli:
         assert session.last_feed["lid"].tolist() == [5]
         assert (tmp_path / "out.wav").exists()
 
+    def test_cli_empty_language_is_the_default(
+        self, six_lang_engine, monkeypatch, tmp_path, capsys
+    ):
+        """``--language ""`` is no ``--language`` (Issue #1019 rule 8)."""
+        _, session = six_lang_engine()
+        self._run(monkeypatch, tmp_path, "")
+        assert session.last_feed["lid"].tolist() == [0]
+        assert "language_id_map" not in capsys.readouterr().err
+
     def test_cli_unknown_language_exits_2(
         self, six_lang_engine, monkeypatch, tmp_path, capsys
     ):
@@ -1620,4 +1648,104 @@ class TestLanguageCodesCli:
         err = capsys.readouterr().err
         assert "'fr'" in err
         assert "available: ja, en" in err
+        assert session.last_feed is None
+
+
+# ---- rule 8 (an empty code is no code) and rule 9 (combinations) ----
+
+
+class TestEmptyAndCombinedLanguageCodes:
+    def test_empty_code_is_no_code(self, six_lang_engine, monkeypatch, caplog):
+        import inference as inference_mod
+
+        seen: list[str] = []
+
+        def _encode(text, phoneme_id_map, language="ja", **_kw):
+            seen.append(language)
+            return [9, 1, 10], [None] * 3
+
+        monkeypatch.setattr(inference_mod, "text_to_phoneme_ids_and_prosody", _encode)
+        engine, session = six_lang_engine()
+        caplog.set_level("WARNING")
+        engine.synthesize("hola", language="")
+        with_empty = session.last_feed["lid"].tolist()
+        engine.synthesize("hola")
+        assert with_empty == session.last_feed["lid"].tolist() == [0]
+        assert seen == ["ja", "ja"]
+        assert list(engine.synthesize_stream_pcm("hola.", language=""))
+        assert not [r for r in caplog.records if "language_id_map" in r.getMessage()]
+
+    def test_empty_code_without_map_does_not_warn(
+        self, six_lang_engine, monkeypatch, caplog
+    ):
+        import inference as inference_mod
+
+        monkeypatch.setattr(
+            inference_mod,
+            "text_to_phoneme_ids_and_prosody",
+            lambda *_a, **_kw: ([9, 1, 10], [None] * 3),
+        )
+        engine, _ = six_lang_engine(None, _PLAIN_INPUTS)
+        caplog.set_level("WARNING")
+        engine.synthesize("hola", language="")
+        assert not [r for r in caplog.records if "language_id_map" in r.getMessage()]
+
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_speech_empty_language_is_200(self, six_lang_engine, monkeypatch, stream):
+        import inference as inference_mod
+
+        monkeypatch.delenv("PIPER_PLUS_API_KEYS", raising=False)
+        monkeypatch.setenv("PIPER_PLUS_RATE_LIMIT_ENABLED", "false")
+        monkeypatch.setattr(
+            inference_mod,
+            "text_to_phoneme_ids_and_prosody",
+            lambda *_a, **_kw: ([9, 1, 10], [None] * 3),
+        )
+        engine, session = six_lang_engine()
+        client = TestClient(create_app(engine, __file__))
+        resp = client.post(
+            "/v1/audio/speech",
+            json={"input": "hola.", "language": "", "stream": stream},
+        )
+        assert resp.status_code == 200
+        assert session.last_feed["lid"].tolist() == [0]
+
+    @pytest.mark.parametrize(
+        ("code", "dialect"), [("ja-pt-PT", "eu"), ("ja-pt-BR", "br")]
+    )
+    def test_combination_with_a_pt_dialect_reads_the_dialect(
+        self, six_lang_engine, code, dialect
+    ):
+        examples = _pt_examples()
+        id_map = _pt_phoneme_id_map(examples)
+        by_id = {ids[0]: ch for ch, ids in id_map.items()}
+        engine, session = six_lang_engine(
+            phoneme_id_map=id_map, phoneme_type="multilingual"
+        )
+        for ex in examples:
+            engine.synthesize(ex["word"], language=code)
+            fed = [
+                by_id[i]
+                for i in session.last_feed["input"][0].tolist()
+                if by_id[i] not in ("^", "_", "$")
+            ]
+            assert fed == _pt_chars(ex[dialect]), (code, ex["word"])
+
+    @pytest.mark.parametrize(
+        ("language_id_map", "code", "missing"),
+        [
+            ({"ja": 0, "en": 1}, "ja-pt-PT", "pt-PT"),
+            (_SIX_LANGS, "ja-ko", "ko"),
+        ],
+    )
+    def test_combination_with_a_code_not_in_the_map_raises(
+        self, six_lang_engine, language_id_map, code, missing
+    ):
+        import inference as inference_mod
+
+        engine, session = six_lang_engine(language_id_map)
+        with pytest.raises(inference_mod.LanguageNotInModelError) as excinfo:
+            engine.synthesize("hello", language=code)
+        assert repr(code) in str(excinfo.value)
+        assert repr(missing) in str(excinfo.value)
         assert session.last_feed is None

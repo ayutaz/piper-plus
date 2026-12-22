@@ -101,14 +101,14 @@ def _resolve_language_id(
     ``?language=`` is a language code (Issue #1019 / #1399): a code of the
     model's ``language_id_map`` or a Portuguese code of
     ``docs/spec/pt-dialect-contract.toml`` (``pt-PT`` etc. take the id of
-    ``pt``). A code the map does not have raises
-    :class:`LanguageNotInModelError` (the routes answer 400); a model
-    without a map gets ``None``. ``?language_id=`` wins over it and falls
-    back to ``None`` for unparseable / out-of-range values to preserve the
-    silent-fallback behavior of the FastAPI server (compatible with the
-    previous Flask implementation, docs/spec/inference-input-contract.toml
-    ``[language_id]``). Out-of-range values are logged so operators can spot
-    misconfigured clients.
+    ``pt``). ``?language=`` with no value is no language (rule 8). A code
+    the map does not have raises :class:`LanguageNotInModelError` (the
+    routes answer 400); a model without a map gets ``None``.
+    ``?language_id=`` wins over it: an integer id the map does not have
+    raises :class:`LanguageNotInModelError` too (400, like the CLI's
+    ``--language 7``, docs/spec/inference-input-contract.toml
+    ``[language_id]``); a value that is not an integer falls back to
+    ``None`` as before. Without a map any integer is passed through.
     """
     lmap = getattr(voice.config, "language_id_map", None) or None
     # Checked even when ?language_id= wins: the code also selects the G2P.
@@ -119,15 +119,14 @@ def _resolve_language_id(
             language_id = int(language_id_raw)
         except (ValueError, TypeError):
             return None
-        if lmap is not None:
-            valid_ids = set(lmap.values())
-            if language_id not in valid_ids:
-                _LOGGER.warning(
-                    "language_id=%s out of range (valid: %s); falling back to None",
-                    language_id,
-                    sorted(valid_ids),
-                )
-                return None
+        if lmap is not None and language_id not in set(lmap.values()):
+            available = ", ".join(
+                code for code, _ in sorted(lmap.items(), key=lambda kv: kv[1])
+            )
+            raise LanguageNotInModelError(
+                f"language id {language_id} is not in this model's "
+                f"language_id_map (available: {available})"
+            )
         return language_id
 
     if selection is not None:

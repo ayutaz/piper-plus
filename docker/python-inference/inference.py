@@ -40,14 +40,13 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from piper_plus_g2p.registry import get_phonemizer
 from piper_plus_g2p.ssml import SSMLParser
 from piper_train.infer_onnx import (
     EncodedPhonemes,
     LanguageNotInModelError,
     encode_text,
+    get_text_phonemizer,
     ids_have_bos_eos,
-    phonemizer_language,
     prepare_short_text_input,
     resolve_language_id,
     trim_short_text_output,
@@ -157,7 +156,9 @@ def _encode(
     PAD between the IDs, or ``BOS, id..., EOS`` for openjtalk models), so
     the short-text padding and trims of ``synthesize`` apply.
     """
-    phonemizer = get_phonemizer(phonemizer_language(language, language_id_map))
+    # get_text_phonemizer also reads a combination with a pt dialect code
+    # (ja-pt-PT) with that dialect (Issue #1399 rule 9).
+    phonemizer = get_text_phonemizer(language, language_id_map)
     return encode_text(
         text,
         phoneme_id_map,
@@ -340,15 +341,18 @@ class PiperInferenceEngine:
     def language_id(self, language: str | None) -> int:
         """The ``lid`` for a requested language code (Issues #1399, #1019).
 
-        ``None`` (no language requested) reads the text as Japanese with the
-        id of ``ja`` (0 when the map has none), as before. The five
-        Portuguese codes of ``docs/spec/pt-dialect-contract.toml`` use the
-        id of ``pt``; a multilingual combination (``ja-en``) gets 0. A code
-        the model's ``language_id_map`` lacks raises
+        ``None`` or ``""`` (no language requested, Issue #1019 rule 8) reads
+        the text as Japanese with the id of ``ja`` (0 when the map has
+        none), as before. The five Portuguese codes of
+        ``docs/spec/pt-dialect-contract.toml`` use the id of ``pt``; a
+        multilingual combination whose languages are all in the map
+        (``ja-en``, ``ja-pt-PT``) gets 0; one with a language the map lacks,
+        or any other code the model's ``language_id_map`` lacks, raises
         :class:`LanguageNotInModelError` naming the available codes. A model
         with no ``language_id_map`` warns once and gets 0.
         """
-        if language is None:
+        if not language:
+            # No language, or "" (Issue #1019 rule 8).
             return int(self.language_id_map.get("ja", 0))
         language_id = resolve_language_id(language, self.language_id_map)
         if not self.language_id_map and not self._warned_no_language_map:
@@ -537,7 +541,7 @@ class PiperInferenceEngine:
         end-to-end), so callers that pass ``<speak>...</speak>`` still get a
         valid response, just not a low-latency one.
         """
-        if language is not None:
+        if language:
             # An unknown code fails before the first chunk is sent.
             self.language_id(language)
         sentences = _split_sentences(text)
@@ -556,6 +560,11 @@ class PiperInferenceEngine:
             # header. ``.tobytes()`` is contiguous in C order, which is LE on
             # all platforms we ship to (x86_64 / arm64).
             yield audio.astype("<i2", copy=False).tobytes()
+
+
+def _language_arg(value: str) -> str | None:
+    """``--language``: ``""`` is no language (Issue #1019 rule 8)."""
+    return value or None
 
 
 def main():
@@ -586,7 +595,13 @@ def main():
             "pt-br",
             "pt-PT",
             "pt-pt",
+            # --language "" is no --language (Issue #1019 rule 8): type
+            # turns it into None. Not a language code, so not a string here
+            # (scripts/check_language_parity.py reads the strings).
+            None,
         ],
+        type=_language_arg,
+        metavar="{ja,en,zh,es,fr,pt,pt-BR,pt-br,pt-PT,pt-pt}",
         help="Language code of the text: a code of the model's "
         "language_id_map (pt / pt-BR / pt-br read Brazilian and pt-PT / pt-pt "
         "European Portuguese, all with the pt language id). It is an error if "
@@ -1013,10 +1028,13 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
     @app.get("/v1/audio/speech/languages", dependencies=[Depends(verify_api_key)])
     @limiter.limit(light_limit)
     def speech_languages(request: Request):
-        languages = (
-            sorted(engine.language_id_map.keys()) if engine.language_id_map else []
-        )
-        return {"languages": languages}
+        # The model's codes, plus the Portuguese dialect codes of
+        # docs/spec/pt-dialect-contract.toml [language_codes] a client can
+        # send for a model with pt (canonical spellings: pt-BR, pt-PT).
+        codes = set(engine.language_id_map or {})
+        if "pt" in codes:
+            codes |= {"pt-BR", "pt-PT"}
+        return {"languages": sorted(codes)}
 
     # --- Phoneme timing endpoint ---
     #

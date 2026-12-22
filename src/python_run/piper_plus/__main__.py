@@ -483,9 +483,10 @@ def main() -> None:
                         file=sys.stderr,
                     )
                     sys.exit(1)
-            elif "language" in entry:
+            elif entry.get("language"):
                 language = str(entry["language"])
             else:
+                # No language, or "language": "" (Issue #1019 rule 8).
                 return config.language_id
             try:
                 selection = resolve_language(language, voice.config.language_id_map)

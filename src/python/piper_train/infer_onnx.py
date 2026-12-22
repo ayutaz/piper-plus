@@ -602,6 +602,33 @@ class LanguageNotInModelError(ValueError):
     """A language code that the model's ``language_id_map`` does not have."""
 
 
+def split_language_codes(language: str) -> list[str]:
+    """The language codes of ``language``, a code or a ``-`` combination.
+
+    ``ja-en`` is ``ja`` and ``en``. A Portuguese code of
+    :data:`PT_DIALECT_CODES` is one language (Issue #1399 rule 9):
+    ``ja-pt-PT`` is ``ja`` and ``pt-PT``, not ``ja``, ``pt`` and ``PT``.
+    """
+    parts = language.split("-")
+    codes: list[str] = []
+    i = 0
+    while i < len(parts):
+        pair = "-".join(parts[i : i + 2])
+        if i + 1 < len(parts) and pair in PT_DIALECT_CODES:
+            codes.append(pair)
+            i += 2
+        else:
+            codes.append(parts[i])
+            i += 1
+    return codes
+
+
+def _available_languages(language_id_map: dict[str, int]) -> str:
+    return ", ".join(
+        code for code, _ in sorted(language_id_map.items(), key=lambda kv: kv[1])
+    )
+
+
 def resolve_language_id(
     language: str, language_id_map: dict[str, int] | None
 ) -> int | None:
@@ -609,29 +636,89 @@ def resolve_language_id(
 
     * A code of the map gives its id. The five Portuguese codes of
       :data:`PT_DIALECT_CODES` give the id of ``"pt"``.
-    * ``None`` when the model has no map (the caller warns that the code
-      cannot select a language id and goes on), or for a multilingual
-      combination such as ``ja-en-zh`` whose codes are all in the map (the
-      caller detects the language from the text, as before).
+    * ``None`` for ``""`` (no language, as when none is given), when the
+      model has no map (the caller warns that the code cannot select a
+      language id and goes on), or for a multilingual combination such as
+      ``ja-en-zh`` or ``ja-pt-PT`` whose languages are all in the map (the
+      caller detects the language from the text, as before). A pt dialect
+      code in a combination is one language (:func:`split_language_codes`).
 
     Raises :class:`LanguageNotInModelError` (a :class:`ValueError`) naming
-    the code and the available codes for any other value.
+    the code (and, for a combination, the language the map lacks) and the
+    available codes for any other value.
     """
-    if not language_id_map:
+    if not language or not language_id_map:
         return None
     key = "pt" if language in PT_DIALECT_CODES else language
     if key in language_id_map:
         return int(language_id_map[key])
-    parts = language.split("-")
-    if len(parts) > 1 and all(part in language_id_map for part in parts):
-        return None
-    available = ", ".join(
-        code for code, _ in sorted(language_id_map.items(), key=lambda kv: kv[1])
-    )
+    codes = split_language_codes(language)
+    if len(codes) > 1:
+        missing = [
+            code
+            for code in codes
+            if ("pt" if code in PT_DIALECT_CODES else code) not in language_id_map
+        ]
+        if not missing:
+            return None
+        raise LanguageNotInModelError(
+            f"language {language!r}: {missing[0]!r} is not in this model's "
+            f"language_id_map (available: {_available_languages(language_id_map)})"
+        )
     raise LanguageNotInModelError(
         f"language {language!r} is not in this model's language_id_map "
-        f"(available: {available})"
+        f"(available: {_available_languages(language_id_map)})"
     )
+
+
+def resolve_jsonl_language_ids(
+    utterances: list[dict], language_id_map: dict[str, int] | None
+) -> list[int | None]:
+    """The ``lid`` of each JSONL line (Issue #1019 rule 5).
+
+    A line's ``language_id`` must be an id of the map; a line's ``language``
+    is one language code, read like ``--language`` (a pt dialect code takes
+    the id of ``pt``; a combination such as ``ja-en`` names no single id and
+    is not a code of the map). ``language_id`` wins when a line has both.
+    ``None`` for a line with neither, with ``"language": ""`` (no language,
+    rule 8), or, for a model without a map, a line with a ``language``: the
+    caller warns once and the line keeps its default id. Raises
+    :class:`LanguageNotInModelError` naming the line, the value and the
+    available codes.
+    """
+    ids: list[int | None] = []
+    for line_number, utt in enumerate(utterances, start=1):
+        where = f"JSONL line {line_number}"
+        if "language_id" in utt:
+            value = utt["language_id"]
+            if language_id_map and not (
+                _is_json_int(value) and value in language_id_map.values()
+            ):
+                raise LanguageNotInModelError(
+                    f"{where}: language_id {value!r} is not in this model's "
+                    "language_id_map "
+                    f"(available: {_available_languages(language_id_map)})"
+                )
+            ids.append(value)
+            continue
+        language = utt.get("language")
+        if not language:
+            ids.append(None)
+            continue
+        if not language_id_map:
+            ids.append(None)
+            continue
+        language = str(language)
+        if len(split_language_codes(language)) > 1:
+            raise LanguageNotInModelError(
+                f"{where}: language {language!r} is not in this model's "
+                f"language_id_map (available: {_available_languages(language_id_map)})"
+            )
+        try:
+            ids.append(resolve_language_id(language, language_id_map))
+        except LanguageNotInModelError as e:
+            raise LanguageNotInModelError(f"{where}: {e}") from None
+    return ids
 
 
 def _detect_dominant_language(text: str, language_id_map: dict[str, int]) -> int:
@@ -961,6 +1048,34 @@ def phonemizer_language(language: str, language_id_map: dict[str, int] | None) -
     return language
 
 
+# The Latin-script language a combination reads Latin text with, in the
+# order of piper_plus_g2p.registry (en > es > pt > fr), then sv.
+_LATIN_DEFAULT_ORDER = ("en", "es", "pt", "pt-PT", "fr", "sv")
+
+
+def get_text_phonemizer(language: str, language_id_map: dict[str, int] | None):
+    """The G2P for ``language`` (see :func:`phonemizer_language`).
+
+    A combination with a pt dialect code (``ja-pt-PT``) reads Portuguese
+    with that dialect (Issue #1399 rule 9); ``piper_plus_g2p``'s registry
+    would split ``pt-PT`` into ``pt`` and ``PT``, so the multilingual G2P is
+    built here from the canonical codes.
+    """
+    from piper_plus_g2p import get_phonemizer  # noqa: PLC0415
+
+    code = phonemizer_language(language, language_id_map)
+    codes = split_language_codes(code)
+    if len(codes) > 1 and any(c in PT_DIALECT_CODES for c in codes if c != "pt"):
+        from piper_plus_g2p.multilingual import (  # noqa: PLC0415
+            MultilingualPhonemizer,
+        )
+
+        g2p_codes = sorted({PT_DIALECT_CODES.get(c, c) for c in codes})
+        latin = next((c for c in _LATIN_DEFAULT_ORDER if c in g2p_codes), g2p_codes[0])
+        return MultilingualPhonemizer(g2p_codes, default_latin_language=latin)
+    return get_phonemizer(code)
+
+
 def encode_text(
     text: str,
     phoneme_id_map: dict[str, list[int]],
@@ -1012,12 +1127,10 @@ def text_to_phoneme_ids_and_prosody(
         - phoneme_ids: List of phoneme IDs
         - prosody_features: List of {"a1": int, "a2": int, "a3": int} or None
     """
-    from piper_plus_g2p import get_phonemizer  # noqa: PLC0415
-
     encoded = encode_text(
         text,
         phoneme_id_map,
-        get_phonemizer(phonemizer_language(language, language_id_map)),
+        get_text_phonemizer(language, language_id_map),
         language=language,
         language_id_map=language_id_map,
         phoneme_type=phoneme_type,
@@ -1091,6 +1204,49 @@ def _merge_speaker_source_aliases(args) -> None:
         args.speaker_encoder = args.speaker_encoder_model
 
 
+def _resolve_jsonl_languages(
+    utterances: list[dict], model: str, config: str | None
+) -> None:
+    """Set each JSONL line's ``language_id`` from its ``language`` code.
+
+    The lines are checked against the config's ``language_id_map`` before
+    any synthesis (Issue #1019 rule 5, :func:`resolve_jsonl_language_ids`):
+    a code or id the map lacks stops the run. A model without a map warns
+    once for the lines that name a language. Without a config, a line's
+    numeric ``language_id`` goes to the model unchecked, as before, and a
+    ``language`` code is an error (nothing to resolve it with).
+    """
+    named = [u for u in utterances if u.get("language") or "language_id" in u]
+    if not named:
+        return
+    config_path = resolve_config_path(model, config)
+    if not config_path.exists():
+        if any(u.get("language") and "language_id" not in u for u in named):
+            raise SystemExit(
+                f"Error: JSONL language: config.json not found at {config_path}; "
+                "a line's language code needs the model's language_id_map "
+                "(use --config)"
+            )
+        return
+    with open(config_path, encoding="utf-8") as f:
+        language_id_map = json.load(f).get("language_id_map") or None
+    try:
+        ids = resolve_jsonl_language_ids(utterances, language_id_map)
+    except LanguageNotInModelError as e:
+        raise SystemExit(f"Error: {e}") from None
+    for utt, language_id in zip(utterances, ids, strict=True):
+        if language_id is not None:
+            utt["language_id"] = language_id
+    if language_id_map is None:
+        first = next((u["language"] for u in utterances if u.get("language")), None)
+        if first is not None:
+            _LOGGER.warning(
+                "JSONL language %r: the model config has no language_id_map, "
+                "so no language id is selected",
+                first,
+            )
+
+
 def main():
     """Main entry point"""
     logging.basicConfig(level=logging.INFO)
@@ -1146,9 +1302,11 @@ def main():
         help="Language for --text mode. Single (ja, en, zh, ko, es, pt, fr, sv; "
         "pt / pt-BR / pt-br read Brazilian and pt-PT / pt-pt European "
         "Portuguese, all with the model's pt language id) or multilingual "
-        "combo (ja-en, ja-en-zh-ko-sv, etc.). It is an error if the model's "
-        "language_id_map has no such language; a model without a "
-        "language_id_map warns and goes on (default: ja)",
+        "combo (ja-en, ja-pt-PT, ja-en-zh-ko-sv, etc.; a pt dialect code is "
+        "one language). It is an error if the model's language_id_map has no "
+        "such language (or lacks one language of a combo); a model without a "
+        "language_id_map warns and goes on. An empty value is the same as "
+        "none (default: ja)",
     )
     parser.add_argument(
         "--speaker-id",
@@ -1393,7 +1551,10 @@ def main():
         # --language through the config's language_id_map, before the G2P
         # (Issues #1399, #1019): a code the map lacks is an error; a model
         # without a map warns once when --language is given and goes on.
-        # Without --language the text is read as Japanese, as before.
+        # Without --language (or with --language "", rule 8) the text is
+        # read as Japanese, as before.
+        if not args.language:
+            args.language = None
         language = args.language if args.language is not None else "ja"
         config_language_id_map = config.get("language_id_map") or {}
         requested_language_id: int | None = config_language_id_map.get("ja")
@@ -1456,6 +1617,7 @@ def main():
     else:
         # Read from stdin (JSONL mode)
         utterances = parse_jsonl_stream(sys.stdin)
+        _resolve_jsonl_languages(utterances, args.model, args.config)
 
     # prosody_features is validated for every line before any synthesis,
     # before padding and whether or not the model declares the input
@@ -1528,7 +1690,9 @@ def main():
 
         # Handle language ID if model supports it
         if has_lid:
-            language_id = utt.get("language_id", 0)
+            language_id = utt.get("language_id")
+            if language_id is None:
+                language_id = 0
             inputs["lid"] = np.array([language_id], dtype=np.int64)
 
         # Handle prosody features if model supports them

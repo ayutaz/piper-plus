@@ -152,7 +152,10 @@ def main() -> None:
     parser.add_argument(
         "--language",
         default=None,
-        choices=list(LANGUAGE_CODES),
+        # "" is no --language (Issue #1019 rule 8); the metavar keeps it out
+        # of the help.
+        choices=[*LANGUAGE_CODES, ""],
+        metavar="{" + ",".join(LANGUAGE_CODES) + "}",
         help=(
             "Default language (default: ja). pt / pt-BR / pt-br read "
             "Brazilian and pt-PT / pt-pt European Portuguese; it must be in "
@@ -189,7 +192,7 @@ def main() -> None:
     # without a map warns. Without one the default is ja, or detection from
     # the text when the model's map has no ja.
     language_id_map = tts.language_id_map
-    language: str | None = args.language
+    language: str | None = args.language or None
     if language is None:
         if check_default_language("ja", language_id_map) is None:
             language = "ja"

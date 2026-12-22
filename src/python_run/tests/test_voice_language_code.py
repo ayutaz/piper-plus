@@ -84,7 +84,12 @@ def test_resolve_language_pt_codes_use_the_pt_id(code):
     assert selection.warning is None
 
 
-@pytest.mark.parametrize("code", ["PT-pt", "PT-PT", "pt_PT", "pt-AO", "ko", ""])
+@pytest.mark.parametrize(
+    "code",
+    # Combinations are not codes of the map: the runtime takes one language
+    # (rule 9 does not apply), so ja-en is an error like any unknown code.
+    ["PT-pt", "PT-PT", "pt_PT", "pt-AO", "ko", "ja-en", "ja-pt-PT"],
+)
 def test_resolve_language_unknown_code_raises(code):
     with pytest.raises(LanguageNotInModelError) as excinfo:
         resolve_language(code, _SIX_LANGS)
@@ -221,3 +226,38 @@ def test_piper_plus_unknown_code_raises(tmp_path):
     tts = _piper_plus(tmp_path, _multilingual_config())
     with pytest.raises(LanguageNotInModelError, match="'ko'"):
         tts.synthesize("noite", language="ko")
+
+
+# ---------------------------------------------------------------------------
+# Rule 8: "" is no language
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("language_id_map", [_SIX_LANGS, None])
+def test_resolve_language_empty_code_selects_nothing(language_id_map):
+    selection = resolve_language("", language_id_map)
+    assert selection.language_id is None
+    assert selection.phonemizer_language is None
+    assert selection.warning is None
+
+
+@pytest.mark.parametrize("language_id_map", [_SIX_LANGS, None])
+def test_voice_phonemize_empty_code_is_no_code(language_id_map):
+    voice = _voice(language_id_map)
+    assert voice.phonemize("noite", language="") == voice.phonemize("noite")
+
+
+def test_piper_plus_empty_code_is_no_code(tmp_path, monkeypatch):
+    import numpy as np
+
+    tts = _piper_plus(tmp_path, _multilingual_config())
+    fed: list[tuple[list[int], int | None]] = []
+
+    def _engine(_session, ids, **kwargs):
+        fed.append((list(ids), kwargs.get("language_id")))
+        return np.zeros(4, dtype=np.int16)
+
+    monkeypatch.setattr("piper_plus.api.api.engine_synthesize", _engine)
+    tts.synthesize("noite", language="")
+    tts.synthesize("noite")
+    assert fed[0] == fed[1]

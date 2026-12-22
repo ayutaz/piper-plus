@@ -49,6 +49,8 @@ on:
       # their API test reads the splitter contract fixture (#1078).
       - 'src/python_run/piper_plus/text_splitter.py'
       - 'tests/fixtures/text_splitter/contract.json'
+      # Mounted into the image for the API test's pt dialect cases (#1399).
+      - 'tests/fixtures/g2p/pt_dialect_parity.json'
       # Copied by the cpp-inference Dockerfiles and Dockerfile.test, or read
       # by their tests. A push that changes only these rebuilds cpp-inference
       # alone (see `changes`).
@@ -104,6 +106,8 @@ on:
       # their API test reads the splitter contract fixture (#1078).
       - 'src/python_run/piper_plus/text_splitter.py'
       - 'tests/fixtures/text_splitter/contract.json'
+      # Mounted into the image for the API test's pt dialect cases (#1399).
+      - 'tests/fixtures/g2p/pt_dialect_parity.json'
       # Copied by the cpp-inference Dockerfiles and Dockerfile.test, or read
       # by their tests; they start the cpp-inference jobs only (`changes`).
       - 'src/cpp/**'
@@ -205,6 +209,7 @@ jobs:
               - 'src/python_run/overrides_webui.txt'
               - 'src/python_run/piper_plus/text_splitter.py'
               - 'tests/fixtures/text_splitter/contract.json'
+              - 'tests/fixtures/g2p/pt_dialect_parity.json'
               - 'scripts/fetch_nltk_data.py'
             cpp: &cpp
               - *shared
@@ -328,10 +333,13 @@ jobs:
           # The test uses FastAPI TestClient with a mocked PiperInferenceEngine,
           # so no ONNX model is required. The runtime image ships without pip
           # (#748), so the test dependencies go in with uv, as root, into this
-          # throwaway container.
+          # throwaway container. tests/fixtures/g2p goes next to the test
+          # (/app/tests/fixtures/g2p), where it looks for the pt dialect
+          # fixture, so those tests run instead of skipping (#1399).
           docker run --rm -u root \
             -v ${{ github.workspace }}/docker/python-inference/test_openai_api.py:/app/test_openai_api.py \
             -v ${{ github.workspace }}/tests/fixtures/text_splitter/contract.json:/app/text_splitter_contract.json:ro \
+            -v ${{ github.workspace }}/tests/fixtures/g2p:/app/tests/fixtures/g2p:ro \
             -e PYTHONUNBUFFERED=1 \
             piper-python-inference:test \
             bash -c "uv pip install --system --no-cache pytest httpx && python -m pytest /app/test_openai_api.py -v --tb=short"

@@ -293,3 +293,244 @@ def test_resolve_language_id_combination_is_none():
 def test_resolve_language_id_unknown_raises_value_error():
     with pytest.raises(ValueError, match=r"'ko'.*available: ja, en, zh, es, fr, pt"):
         infer_onnx.resolve_language_id("ko", _SIX_LANGS)
+
+
+# ---------------------------------------------------------------------------
+# Rule 8: an empty code is no code
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_language_id_empty_code_is_none():
+    assert infer_onnx.resolve_language_id("", _SIX_LANGS) is None
+    assert infer_onnx.resolve_language_id("", None) is None
+
+
+@pytest.mark.parametrize("language_id_map", [_SIX_LANGS, None])
+def test_empty_language_is_the_default(tmp_path, caplog, language_id_map):
+    """``--language ""`` reads the text as without ``--language``: no error,
+    no warning, the default ``ja`` G2P and id."""
+    caplog.set_level(logging.WARNING)
+    seen: dict = {}
+
+    def _encode(text, phoneme_id_map, **kwargs):
+        seen.update(kwargs)
+        return [1, 3, 2], [None, None, None]
+
+    with patch.object(infer_onnx, "text_to_phoneme_ids_and_prosody", _encode):
+        session = _run_main(tmp_path, "x", "", language_id_map=language_id_map)
+    assert seen["language"] == "ja"
+    if language_id_map is not None:
+        assert _feeds(session)["lid"].tolist() == [language_id_map["ja"]]
+    assert _no_map_warnings(caplog) == []
+
+
+# ---------------------------------------------------------------------------
+# Rule 9: combinations name each language; a pt dialect code is one language
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "codes"),
+    [
+        ("ja", ["ja"]),
+        ("pt-PT", ["pt-PT"]),
+        ("ja-en", ["ja", "en"]),
+        ("ja-pt-PT", ["ja", "pt-PT"]),
+        ("pt-br-ja", ["pt-br", "ja"]),
+        ("ja-pt-pt-en", ["ja", "pt-pt", "en"]),
+        ("es-pt", ["es", "pt"]),
+    ],
+)
+def test_split_language_codes(value, codes):
+    assert infer_onnx.split_language_codes(value) == codes
+
+
+@pytest.mark.parametrize("value", ["ja-pt-PT", "ja-pt-BR", "pt-pt-en", "ja-pt-br"])
+def test_resolve_language_id_combination_with_a_pt_dialect_is_none(value):
+    assert infer_onnx.resolve_language_id(value, _SIX_LANGS) is None
+
+
+@pytest.mark.parametrize(
+    ("language_id_map", "value", "missing"),
+    [
+        ({"ja": 0, "en": 1}, "ja-pt-PT", "pt-PT"),
+        ({"ja": 0, "pt": 1}, "ja-pt-PT-ko", "ko"),
+        (_SIX_LANGS, "ja-PT", "PT"),
+    ],
+)
+def test_combination_with_a_code_not_in_the_map_exits_non_zero(
+    tmp_path, capsys, language_id_map, value, missing
+):
+    with pytest.raises(SystemExit) as excinfo:
+        _run_main(tmp_path, "hola", value, language_id_map=language_id_map)
+    assert excinfo.value.code not in (0, None)
+    err = capsys.readouterr().err
+    assert repr(value) in err
+    assert repr(missing) in err
+    available = ", ".join(sorted(language_id_map, key=language_id_map.__getitem__))
+    assert f"available: {available}" in err
+
+
+@pytest.mark.parametrize(("value", "dialect"), [("ja-pt-PT", "eu"), ("ja-pt-BR", "br")])
+def test_combination_with_a_pt_dialect_reads_the_dialect(tmp_path, value, dialect):
+    """``ja-pt-PT`` is ja and pt-PT: Latin-script words read with the EU rules."""
+    examples = _examples()
+    for i, ex in enumerate(examples):
+        session = _run_main(tmp_path / str(i), ex["word"], value)
+        feeds = _feeds(session)
+        assert _fed_chars(feeds) == _chars(ex[dialect]), (value, ex["word"])
+        expected = infer_onnx._detect_dominant_language(ex["word"], _SIX_LANGS)
+        assert feeds["lid"].tolist() == [expected]
+
+
+# ---------------------------------------------------------------------------
+# JSONL input: a line's language (code) and language_id (Issue #1019 rule 5)
+# ---------------------------------------------------------------------------
+
+
+def _run_jsonl(
+    tmp_path: Path,
+    lines: list[dict],
+    *,
+    language_id_map: dict[str, int] | None = _SIX_LANGS,
+    input_names: tuple[str, ...] = ("input", "input_lengths", "scales", "lid"),
+    write_config: bool = True,
+) -> MagicMock:
+    import io
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    model_path = tmp_path / "model.onnx"
+    model_path.write_bytes(b"\x00")
+    if write_config:
+        _write_config(model_path, language_id_map)
+    argv = [
+        "piper_train.infer_onnx",
+        "--model",
+        str(model_path),
+        "--output-dir",
+        str(tmp_path / "out"),
+    ]
+    stdin = io.StringIO("".join(json.dumps(line) + "\n" for line in lines))
+    session = _session(list(input_names))
+    with (
+        patch.object(infer_onnx, "create_session_with_cache", return_value=session),
+        patch.object(infer_onnx, "warmup_onnx_session"),
+        patch.object(sys, "argv", argv),
+        patch.object(sys, "stdin", stdin),
+    ):
+        infer_onnx.main()
+    return session
+
+
+def _lids(session: MagicMock) -> list[list[int]]:
+    feeds = [
+        (args[1] if len(args) > 1 else kwargs["input_feed"])
+        for args, kwargs in session.run.call_args_list
+    ]
+    return [feed["lid"].tolist() for feed in feeds]
+
+
+_IDS = [1, 3, 2]
+
+
+def test_jsonl_line_language_code_selects_its_id(tmp_path):
+    session = _run_jsonl(
+        tmp_path,
+        [
+            {"phoneme_ids": _IDS, "language": "es"},
+            {"phoneme_ids": _IDS, "language": "pt-PT"},
+            {"phoneme_ids": _IDS, "language": "pt-br"},
+            {"phoneme_ids": _IDS, "language_id": 4},
+            {"phoneme_ids": _IDS},
+        ],
+    )
+    assert _lids(session) == [[3], [5], [5], [4], [0]]
+
+
+def test_jsonl_line_empty_language_is_the_default(tmp_path, caplog):
+    caplog.set_level(logging.WARNING)
+    session = _run_jsonl(tmp_path, [{"phoneme_ids": _IDS, "language": ""}])
+    assert _lids(session) == [[0]]
+    assert _no_map_warnings(caplog) == []
+
+
+@pytest.mark.parametrize(
+    ("line", "needle"),
+    [
+        ({"language": "ko"}, "'ko'"),
+        ({"language": "PT-pt"}, "'PT-pt'"),
+        ({"language": "ja-en"}, "'ja-en'"),  # one line, one language
+        ({"language_id": 9}, "language_id 9"),
+        ({"language_id": -1}, "language_id -1"),
+        ({"language_id": "3"}, "language_id '3'"),
+    ],
+)
+def test_jsonl_line_not_in_the_map_stops_before_synthesis(
+    tmp_path, capsys, line, needle
+):
+    lines = [{"phoneme_ids": _IDS}, {"phoneme_ids": _IDS, **line}]
+    with pytest.raises(SystemExit) as excinfo:
+        _run_jsonl(tmp_path, lines)
+    message = str(excinfo.value.code) + capsys.readouterr().err
+    assert excinfo.value.code not in (0, None)
+    assert needle in message
+    assert "line 2" in message
+    assert "available: ja, en, zh, es, fr, pt" in message
+
+
+def test_jsonl_line_not_in_the_map_runs_nothing(tmp_path):
+    import io
+
+    session = _session(["input", "input_lengths", "scales", "lid"])
+    model_path = tmp_path / "model.onnx"
+    model_path.write_bytes(b"\x00")
+    _write_config(model_path, _SIX_LANGS)
+    lines = [
+        {"phoneme_ids": _IDS, "language": "es"},
+        {"phoneme_ids": _IDS, "language": "ko"},
+    ]
+    argv = ["infer_onnx", "--model", str(model_path), "--output-dir", str(tmp_path)]
+    stdin = io.StringIO("".join(json.dumps(line) + "\n" for line in lines))
+    with (
+        patch.object(infer_onnx, "create_session_with_cache", return_value=session),
+        patch.object(infer_onnx, "warmup_onnx_session"),
+        patch.object(sys, "argv", argv),
+        patch.object(sys, "stdin", stdin),
+        pytest.raises(SystemExit),
+    ):
+        infer_onnx.main()
+    assert not session.run.called
+
+
+def test_jsonl_line_language_without_map_warns_once(tmp_path, caplog):
+    caplog.set_level(logging.WARNING)
+    session = _run_jsonl(
+        tmp_path,
+        [
+            {"phoneme_ids": _IDS, "language": "es"},
+            {"phoneme_ids": _IDS, "language": "fr"},
+        ],
+        language_id_map=None,
+        input_names=("input", "input_lengths", "scales"),
+    )
+    assert session.run.call_count == 2
+    warnings = _no_map_warnings(caplog)
+    assert len(warnings) == 1, warnings
+    assert "'es'" in warnings[0]
+
+
+def test_jsonl_line_language_without_config_stops(tmp_path, capsys):
+    with pytest.raises(SystemExit) as excinfo:
+        _run_jsonl(
+            tmp_path, [{"phoneme_ids": _IDS, "language": "es"}], write_config=False
+        )
+    assert excinfo.value.code not in (0, None)
+    assert "config" in str(excinfo.value.code) + capsys.readouterr().err
+
+
+def test_jsonl_numeric_language_id_without_config_passes_through(tmp_path):
+    """As before: no config to check the id against, so it goes to the model."""
+    session = _run_jsonl(
+        tmp_path, [{"phoneme_ids": _IDS, "language_id": 7}], write_config=False
+    )
+    assert _lids(session) == [[7]]

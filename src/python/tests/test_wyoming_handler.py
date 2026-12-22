@@ -561,3 +561,41 @@ class TestPortugueseDialectCodes:
         else:
             assert error in problem
             assert "available:" in problem
+
+
+# ---------------------------------------------------------------------------
+# main(): --language "" is no --language (Issue #1019 rule 8)
+# ---------------------------------------------------------------------------
+
+
+def _run_wyoming_main(monkeypatch, argv, language_id_map):
+    """Run ``piper_wyoming.__main__.main`` up to the server start.
+
+    Returns the handler keywords the server would be started with.
+    """
+    tts = MagicMock()
+    tts.languages = sorted(language_id_map or {"ja": 0})
+    tts.language_id_map = dict(language_id_map or {})
+    monkeypatch.setattr(_WYOMING_MAIN, "PiperPlus", MagicMock(return_value=tts))
+    server = MagicMock()
+    monkeypatch.setattr(
+        _WYOMING_MAIN, "AsyncServer", MagicMock(from_uri=MagicMock(return_value=server))
+    )
+    monkeypatch.setattr(_WYOMING_MAIN.asyncio, "run", MagicMock())
+    download = SimpleNamespace(show_model_notice=lambda *_a, **_k: None)
+    monkeypatch.setitem(sys.modules, "piper_plus.download", download)
+    monkeypatch.setattr(sys, "argv", ["piper_wyoming", *argv])
+    _WYOMING_MAIN.main()
+    return server.run.call_args.args[0].keywords
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("language_id_map", [{"ja": 0, "en": 1}, {"en": 0}, None])
+def test_main_empty_language_is_no_language(monkeypatch, caplog, language_id_map):
+    caplog.set_level("WARNING")
+    with_empty = _run_wyoming_main(
+        monkeypatch, ["--model", "m.onnx", "--language", ""], language_id_map
+    )
+    without = _run_wyoming_main(monkeypatch, ["--model", "m.onnx"], language_id_map)
+    assert with_empty["default_language"] == without["default_language"]
+    assert not [r for r in caplog.records if "language_id_map" in r.getMessage()]

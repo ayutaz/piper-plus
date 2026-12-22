@@ -37,7 +37,9 @@ TOKENS = ["sh", "ch", "N_n", "N_uvular"]
 def phonemizer(monkeypatch):
     prosody = [ProsodyInfo(1, 2, 3), None, ProsodyInfo(4, 5, 6), None]
     fake = SimpleNamespace(phonemize_with_prosody=lambda _text: (TOKENS, prosody))
-    monkeypatch.setattr(inference, "get_phonemizer", lambda _language: fake)
+    monkeypatch.setattr(
+        inference, "get_text_phonemizer", lambda _language, _language_id_map: fake
+    )
 
 
 @pytest.fixture(params=["pua", "legacy"])

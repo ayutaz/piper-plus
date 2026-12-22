@@ -54,6 +54,8 @@ _INFER_ONNX_PY = (
 _INFER_ONNX_NAMES = (
     "PT_DIALECT_CODES",
     "LanguageNotInModelError",
+    "split_language_codes",
+    "_available_languages",
     "resolve_language_id",
 )
 

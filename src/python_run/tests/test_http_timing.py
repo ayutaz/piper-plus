@@ -191,7 +191,8 @@ class TestTimingEndpointLanguageResolution:
 
     - ``?language_id=N`` — use integer directly
     - ``?language=<code>`` — look up in ``voice.config.language_id_map``
-    - Unparseable / unknown values fall back to ``None``
+    - Unparseable values fall back to ``None``; an id or code the map does
+      not have is a 400 (Issue #1019 rule 3)
     """
 
     def _build(self, mock_timing_result, language_id_map):
@@ -221,18 +222,20 @@ class TestTimingEndpointLanguageResolution:
         assert resp.status_code == 200
         assert captured["language_id"] == 5
 
-    def test_out_of_range_language_id_falls_back_to_none(self, mock_timing_result):
-        """language_id outside the configured map falls back to None."""
+    def test_out_of_range_language_id_is_400(self, mock_timing_result):
+        """language_id outside the configured map is an error."""
         client, captured = self._build(mock_timing_result, {"ja": 0, "en": 1})
         resp = client.get("/api/phoneme-timing?text=hello&language_id=999")
-        assert resp.status_code == 200
-        assert captured["language_id"] is None
+        assert resp.status_code == 400
+        assert "available: ja, en" in resp.json()["error"]
+        assert "language_id" not in captured
 
-    def test_negative_language_id_falls_back_to_none(self, mock_timing_result):
+    def test_negative_language_id_is_400(self, mock_timing_result):
         client, captured = self._build(mock_timing_result, {"ja": 0, "en": 1})
         resp = client.get("/api/phoneme-timing?text=hello&language_id=-1")
-        assert resp.status_code == 200
-        assert captured["language_id"] is None
+        assert resp.status_code == 400
+        assert "language id -1" in resp.json()["error"]
+        assert "language_id" not in captured
 
     def test_language_code_resolved(self, mock_timing_result):
         client, captured = self._build(mock_timing_result, {"ja": 0, "en": 1, "zh": 2})

@@ -52,8 +52,11 @@ def resolve_language(
     dialect), or a numeric language id as the C++ CLI accepts. Raises
     :class:`LanguageNotInModelError` naming the value and the available
     codes when the map has no such language. A model without a map gets no
-    id and a ``warning``.
+    id and a ``warning``. ``""`` is no language (Issue #1019 rule 8): no
+    id, no G2P language, no warning, as when no language is given.
     """
+    if not language:
+        return LanguageSelection(None, None)
     if language.isdigit():
         phonemizer_language = None
         key = language
@@ -150,7 +153,7 @@ class InferenceConfig:
         }
         if self.language_id is not None:
             args["language_id"] = self.language_id
-        if self.language is not None and not self.language.isdigit():
+        if self.language and not self.language.isdigit():
             # The code also selects the G2P rules (a Portuguese dialect code
             # reads with its dialect, docs/spec/pt-dialect-contract.toml).
             args["language"] = self.language
@@ -189,5 +192,6 @@ class InferenceConfig:
             input_files=args.input_file or [],
             direct_text=args.text,
             speaker_embedding=speaker_embedding,
-            language=getattr(args, "language", None),
+            # --language "" is no --language (Issue #1019 rule 8).
+            language=getattr(args, "language", None) or None,
         )
