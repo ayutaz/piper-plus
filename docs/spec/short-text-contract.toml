@@ -148,7 +148,8 @@ sample_rate = 22050
 #   C++             appendUnitAsInt16 (trim_helpers.hpp)
 #   WASM/JS         applyPostTrim (short-text.js) returns the cut float and
 #                   the peak of the whole output; floatToPcm16(samples, peak)
-#                   and AudioResult.toWav() scale by that peak
+#                   and AudioResult.toWav() scale by that peak; the hop comes
+#                   from resolveHopSize (short-text.js)
 # Paths that hand out float audio cut the float samples: C#
 # SynthesizeToFloat (raw model scale, for the caller's own post-processing)
 # and the C++ float path (appendUnitAsNormalisedFloat: the whole output is
@@ -225,7 +226,7 @@ expected = 256
 runtime = "wasm"
 path = "PiperPlus.synthesizeSsml"
 difference = "Python converts each SSML segment to int16 and joins them; JS joins the cut float segments and normalises the result once, so the level differs with several segments or a peak in a cut part"
-reason = "the SSML synthesis contract of #1080 ([synthesis]) decides how segments are joined; changed there, not here"
+reason = "the SSML synthesis contract ([synthesis]) of #1415 decides how segments are joined; changed there, not here"
 
 # ---------------------------------------------------------------------------
 # Strategy B — Dynamic Scales Adjustment
