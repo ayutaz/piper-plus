@@ -82,10 +82,10 @@ def test_a_strategy_caller_for_an_unknown_runtime_fails() -> None:
     contract = _contract()
     contract["strategy_callers"][0] = {
         **contract["strategy_callers"][0],
-        "runtime": "Pyhton runtime",
+        "runtime": "Unknown runtime",
     }
     errors = gate.caller_errors(ROOT, contract, _registry())
-    assert any("Pyhton runtime" in e for e in errors)
+    assert any("Unknown runtime" in e for e in errors)
 
 
 def test_a_dropped_call_fails(tmp_path: Path) -> None:
