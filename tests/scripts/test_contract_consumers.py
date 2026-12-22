@@ -491,3 +491,64 @@ def test_template_has_the_common_sections():
     statuses = {row["status"] for row in template["consumers"]}
     assert statuses == set(cc.STATUSES)
     assert cc.check_known_differences(cc.TEMPLATE, template) == []
+
+
+# -------------------------------------------------------------------- gate
+
+
+def _gate():
+    import check_contract_consumers
+
+    return check_contract_consumers
+
+
+def _gate_tree(root: Path, contracts: dict[str, str]) -> Path:
+    _write(
+        root,
+        cc.REGISTRY,
+        'CANONICAL_PATHS = []\nRUNTIME_PATHS = [("Alpha", "src/alpha/")]\n',
+    )
+    for name, text in contracts.items():
+        _write(root, f"docs/spec/{name}", textwrap.dedent(text))
+    return root
+
+
+def test_gate_checks_every_contract(tmp_path):
+    root = _gate_tree(
+        tmp_path,
+        {
+            "a-contract.toml": '[consumers]\nsplit_case_tests = ["x.py"]\n',
+            "b-contract.toml": '[[skips]]\nruntime = "go"\n',
+            "c-contract.toml": '[[consumers]]\nruntime = "Alpha"\nstatus = "n/a"\nreason = "none"\n',
+        },
+    )
+    errors = _gate().check(root)
+    assert len(errors) == 2
+    assert "a-contract.toml" in errors[0] and "[[consumers]]" in errors[0]
+    assert "b-contract.toml" in errors[1] and "reason" in errors[1]
+
+
+def test_gate_leaves_the_generated_map_and_template_rows_alone(tmp_path):
+    root = _gate_tree(
+        tmp_path,
+        {
+            "_implementation-map.auto.toml": "[[skips]]\nx = 1\n",
+            "_template-contract.toml": '[[consumers]]\nruntime = "Nobody"\nstatus = "covered"\n',
+        },
+    )
+    assert _gate().check(root) == []
+
+
+def test_gate_fails_without_a_registry(tmp_path):
+    _write(tmp_path, "docs/spec/a-contract.toml", "[meta]\n")
+    errors = _gate().check(tmp_path)
+    assert errors and cc.REGISTRY in errors[0]
+
+
+def test_gate_main_exit_codes(tmp_path):
+    root = _gate_tree(tmp_path, {"b-contract.toml": "[[skips]]\nx = 1\n"})
+    assert _gate().main(["--root", str(root)]) == 1
+    root2 = _gate_tree(
+        tmp_path / "ok", {"b-contract.toml": '[[skips]]\nreason = "r"\n'}
+    )
+    assert _gate().main(["--root", str(root2)]) == 0

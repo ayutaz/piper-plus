@@ -28,12 +28,19 @@ import tomllib
 from pathlib import Path
 
 
-# Files this gate reads (Issue #1053). The consumer tests each contract names
-# are read too; the hook runs on every commit (always_run) and lint-gates.yml
-# on every pull request, so no trigger can miss them.
+# Files this gate reads (Issue #1053): every contract, the registry, and the
+# consumer tests the contracts name. A [[consumers]] row may name a test
+# anywhere in the tree, so the tests are declared by the directories that
+# hold them. The hook runs on every commit (always_run) and lint-gates.yml on
+# every pull request with no paths: filter, so no trigger can miss them.
 INPUTS = (
     "docs/spec/*.toml",
     "scripts/runtime_registry.py",
+    "src/**",
+    "tests/**",
+    "android/**",
+    "docker/**",
+    "test/**",
 )
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
