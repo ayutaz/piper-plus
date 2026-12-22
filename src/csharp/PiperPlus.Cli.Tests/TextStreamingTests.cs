@@ -3,8 +3,11 @@
 // TextStreaming is the sentence loop --streaming runs; the delegates stand in
 // for the G2P and the ONNX session, so the tests count the calls.
 
+using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text.Json;
 using PiperPlus.Core.Inference;
 using PiperPlus.Core.Phonemize;
 using Xunit;
@@ -92,6 +95,52 @@ public class TextStreamingTests
         Assert.Equal(text, chunks[0].Text);
         Assert.Equal([text], rec.Encoded);
         Assert.Equal(1, rec.Inferences);
+    }
+
+    public static TheoryData<string, string[]> SplitCases()
+    {
+        string path = CliRunner.RepoPath("tests/fixtures/text_splitter/contract.json");
+        using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(path));
+        var data = new TheoryData<string, string[]>();
+        foreach (JsonElement c in doc.RootElement.GetProperty("split_cases").EnumerateArray())
+        {
+            data.Add(
+                c.GetProperty("input").GetString()!,
+                c.GetProperty("expected").EnumerateArray().Select(e => e.GetString()!).ToArray());
+        }
+
+        return data;
+    }
+
+    /// <summary>
+    /// Issue #1089: every split case of the shared text-splitter fixture runs
+    /// one inference per sentence, and chunk n has needed exactly n
+    /// inferences (the whole input is not synthesized first). The CLI's own
+    /// rule for zero or one sentence (the input itself, untrimmed, is the one
+    /// sentence, as the non-streaming path synthesizes it) is the only
+    /// departure from <c>expected</c>.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(SplitCases))]
+    public void EachSplitCase_OneInferencePerSentence_Lazily(string input, string[] expected)
+    {
+        var rec = new Recorder();
+
+        var chunks = new List<SentenceAudio>();
+        foreach (SentenceAudio chunk in TextStreaming.SynthesizeSentences(input, rec.Encode, rec.Infer, SampleRate))
+        {
+            chunks.Add(chunk);
+            Assert.Equal(chunks.Count, rec.Inferences);
+        }
+
+        string[] sentences = expected.Length > 1 ? expected : [input];
+        Assert.Equal(sentences.Length, rec.Inferences);
+        Assert.Equal(sentences, chunks.Select(c => c.Text).ToArray());
+        Assert.Equal(sentences.Order(StringComparer.Ordinal), rec.Encoded.Order(StringComparer.Ordinal));
+        if (expected.Length > 1)
+        {
+            Assert.DoesNotContain(input, rec.Encoded);
+        }
     }
 
     [Fact]

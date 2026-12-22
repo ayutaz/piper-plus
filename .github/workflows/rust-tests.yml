@@ -248,6 +248,14 @@ jobs:
       # gate so the per-runtime drift assert runs in CI.
       run: cargo test -p piper-plus --features onnx --test test_ort_session_contract --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/rust-test.log"
 
+    - name: Run streaming inference-count tests (onnx feature)
+      # test_streaming_api.rs counts ONNX session runs through
+      # PiperVoice::synthesize_stream over the split_cases of
+      # tests/fixtures/text_splitter/contract.json with the committed
+      # test/models/multilingual-test-medium.onnx (Issue #1089). That module is
+      # gated behind onnx, so the default-feature step above skips it.
+      run: cargo test -p piper-plus --features onnx --test test_streaming_api --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/rust-test.log"
+
     - name: Run CAM++ parity tests (onnx feature, zs-v1 campplus.onnx)
       # The test returns early without PIPER_PLUS_CAMPPLUS_ONNX, so check
       # that fetch-campplus exported it before trusting a green run.

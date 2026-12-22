@@ -26,8 +26,14 @@
  *   the output ends with round(sentenceSilence * sample_rate) samples of
  *   silence (default 0.2 s), and synthesizeStreaming reads an SSML text as
  *   one chunk instead of splitting the markup into sentences.
+ * - synthesizeStreaming runs one inference per sentence of the shared split
+ *   cases (tests/fixtures/text_splitter/contract.json), and hands the first
+ *   chunk over after one inference (Issue #1089, the #1017 shape).
  */
 
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
@@ -436,4 +442,34 @@ describe("synthesizeWithVoiceCloning timing", () => {
     assert.ok(plain.timing, "the mock model has durations");
     assert.deepEqual(cloned.timing, plain.timing);
   });
+});
+
+// Issue #1089: one inference per sentence, the first chunk after one. The
+// sentences come from the shared split cases of text-splitter-contract.toml
+// (TextChunker.split agrees with every case), not from this runtime's output.
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..");
+const SPLIT_CASES = JSON.parse(
+  readFileSync(join(REPO_ROOT, "tests", "fixtures", "text_splitter", "contract.json"), "utf8")
+).split_cases;
+
+describe("synthesizeStreaming runs one inference per sentence (Issue #1089)", () => {
+  for (const { input, expected } of SPLIT_CASES) {
+    it(`${JSON.stringify(input)} -> ${expected.length} inference(s)`, async () => {
+      const { piper, runs } = makePiper({
+        inputNames: ["input", "input_lengths", "scales"],
+        encode: () => encoded(20, 0),
+      });
+      const runsAtChunk = [];
+      await piper.synthesizeStreaming(input, {
+        language: "ja",
+        sentenceSilence: 0,
+        onChunk: () => runsAtChunk.push(runs.length),
+      });
+      assert.equal(runs.length, expected.length, "inferences");
+      assert.equal(runsAtChunk.length, expected.length, "chunks");
+      if (expected.length > 0) {
+        assert.equal(runsAtChunk[0], 1, "inferences before the first chunk");
+      }
+    });
+  }
 });

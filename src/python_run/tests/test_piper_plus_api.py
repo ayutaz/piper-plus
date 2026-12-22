@@ -469,6 +469,34 @@ class TestPiperPlusSynthesizeStream:
         actual = [call.args[0] for call in tts._synthesize_raw.call_args_list]
         assert actual == case["expected"], case["input"]
 
+    @pytest.mark.parametrize(
+        "case", _text_splitter_contract_cases(), ids=lambda case: case["input"]
+    )
+    def test_one_inference_per_sentence_and_first_chunk_after_one(self, tmp_path, case):
+        """One ONNX run per sentence, and the stream is lazy (Issue #1089).
+
+        The session is the counter: a stream that synthesized the whole text
+        first and then each sentence (#1017) yields the same chunks, so only
+        the run count shows it, and only the count at the first chunk shows
+        a stream that synthesizes every sentence before yielding any.
+        """
+        session = _make_mock_session()
+        tts = _build_tts(tmp_path, session=session)
+        tts._phonemize = MagicMock(return_value=([1, 8, 2], [None, None, None], None))
+
+        runs_at_first_chunk = None
+        chunks = []
+        for chunk in tts.synthesize_stream(case["input"]):
+            if runs_at_first_chunk is None:
+                runs_at_first_chunk = session.run.call_count
+            chunks.append(chunk)
+
+        expected = len(case["expected"])
+        assert session.run.call_count == expected, case["input"]
+        assert len(chunks) == expected, case["input"]
+        if expected:
+            assert runs_at_first_chunk == 1, case["input"]
+
     def test_ssml_payload_with_break_is_kept_in_one_stream_chunk(self, tmp_path):
         """Markup and its break settings are not split by sentence punctuation."""
         tts = _build_tts(tmp_path)
@@ -719,7 +747,15 @@ class TestPiperPlusIdsMatchPiperVoice:
 
     @pytest.mark.parametrize(
         "text",
-        ["はい。", "はい?", "本当ですか？", "本当ですか?!", "そうですね?~", "Hello world.", "Is it?"],
+        [
+            "はい。",
+            "はい?",
+            "本当ですか？",
+            "本当ですか?!",
+            "そうですね?~",
+            "Hello world.",
+            "Is it?",
+        ],
     )
     def test_multilingual_model_gets_piper_voice_ids(self, tmp_path, text):
         pytest.importorskip("pyopenjtalk", reason="pyopenjtalk-plus is required")

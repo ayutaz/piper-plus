@@ -12,6 +12,11 @@
 #include <chrono>
 #include <thread>
 #include <atomic>
+#include <cstdint>
+#include <fstream>
+#include <string>
+#include <vector>
+#include "../json.hpp"
 #include "../piper.hpp"
 
 namespace fs = std::filesystem;
@@ -164,4 +169,61 @@ TEST_F(StreamingTest, StreamingAndRegularProduceSameAudio) {
     // Compare RTF within reasonable tolerance
     EXPECT_NEAR(regularResult.realTimeFactor, streamingResult.realTimeFactor, 0.5)
         << "Real-time factors should be similar";
+}
+
+// Issue #1089: textToAudioStreaming (the C++ CLI's --streaming path) infers
+// one sentence per chunk, when that chunk is reached. For each split_cases
+// entry of tests/fixtures/text_splitter/contract.json: len(expected) chunks,
+// len(expected) synthesis Run() calls, and the k-th chunk callback has seen
+// exactly k of them (no whole-text synthesis up front, the #1017 pattern).
+namespace {
+std::filesystem::path findTextSplitterFixture() {
+    const fs::path needle = fs::path("tests") / "fixtures" / "text_splitter" / "contract.json";
+    fs::path cwd = fs::current_path();
+    for (int depth = 0; depth < 8; ++depth) {
+        if (fs::exists(cwd / needle)) {
+            return cwd / needle;
+        }
+        if (!cwd.has_parent_path() || cwd == cwd.parent_path()) {
+            break;
+        }
+        cwd = cwd.parent_path();
+    }
+    return needle;
+}
+}  // namespace
+
+TEST_F(StreamingTest, InfersOneSentencePerChunkForSplitCases) {
+    const fs::path path = findTextSplitterFixture();
+    std::ifstream stream(path, std::ios::binary);
+    ASSERT_TRUE(stream.is_open()) << "cannot open " << path;
+    const auto fixture = nlohmann::json::parse(stream);
+
+    size_t checked = 0;
+    for (const auto &tc : fixture.at("split_cases")) {
+        const auto input = tc.at("input").get<std::string>();
+        const size_t n = tc.at("expected").get<std::vector<std::string>>().size();
+        SCOPED_TRACE("split_cases input: " + input);
+
+        std::vector<int16_t> audioBuffer;
+        piper::SynthesisResult result;
+        const std::uint64_t base = piper::synthesisRunCount();
+        std::vector<std::uint64_t> runsAtChunk;
+        auto chunkCallback = [&](const std::vector<int16_t> &chunk) {
+            EXPECT_FALSE(chunk.empty());
+            runsAtChunk.push_back(piper::synthesisRunCount() - base);
+        };
+
+        piper::textToAudioStreaming(config, voice, input, audioBuffer, result, chunkCallback);
+
+        EXPECT_EQ(runsAtChunk.size(), n) << "chunks";
+        EXPECT_EQ(piper::synthesisRunCount() - base, n) << "inferences";
+        for (size_t k = 0; k < runsAtChunk.size(); ++k) {
+            EXPECT_EQ(runsAtChunk[k], k + 1)
+                << "chunk " << (k + 1) << " of " << n << " must have seen exactly " << (k + 1)
+                << " inference(s)";
+        }
+        ++checked;
+    }
+    EXPECT_GT(checked, 0u);
 }
