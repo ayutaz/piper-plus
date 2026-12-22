@@ -9,11 +9,14 @@
 #
 #   * [[consumers]]: one row per runtime of scripts/runtime_registry.py
 #     (a row may name several runtimes). Zero rows fail.
-#   * [[known_differences]] and every skips / exceptions / exemptions /
-#     limitations entry carry a reason.
+#   * [[known_differences]] and every entry under a key of
+#     KNOWN_DIFFERENCE_KEYS in scripts/contract_consumers.py (skips /
+#     exceptions / exemptions / limitations / deferred / drift /
+#     known_divergences / divergent_cases / divergence_justification, at any
+#     depth, also inside array rows) carry a reason.
 #
 # Library: scripts/contract_consumers.py. Write the reason for what is true
-# now, and the issue that tracks the way out.
+# now. Name an issue only when an open one is about the same thing.
 
 [meta]
 spec_version = 1
@@ -40,11 +43,12 @@ fixture = "tests/fixtures/<area>/<name>_cases.json"
 # entry_points  production entry points (public API function, CLI handler,
 #               language code -> phonemizer dispatch) the test must CALL in
 #               code; a call to an internal helper does not prove the rule
-#               reaches users
+#               reaches users. A definition of that name in the test (a
+#               stub) is not a call
 # literals      string literals the test must contain in code, such as the
 #               language code it passes to the entry point (optional)
 # reason        required for n/a and gap
-# issue         required for gap (a number or "#N")
+# issue         optional: an open issue about the same thing (a number or "#N")
 
 [[consumers]]
 runtime = "Python runtime"
@@ -58,8 +62,7 @@ runtime = "Rust core"
 status = "gap"
 test = "src/rust/piper-core/tests/test_<name>_contract.rs"
 entry_points = ["phonemize"]
-reason = "#0000: the entry point does not reach the rule yet; the test calls the component only"
-issue = 1  # replace with the tracking issue
+reason = "The entry point does not reach the rule yet; the test calls the component only."
 
 [[consumers]]
 runtime = ["Docker python-inference", "Docker webui"]
@@ -68,11 +71,10 @@ reason = "The images run the Python runtime; its row covers them."
 
 # ---------------------------------------------------------------------------
 # Known differences: where a runtime departs from the rule, on purpose or not
-# yet fixed. reason is required, and issue or until (a TOML date) says when
-# the difference goes away. A difference with neither is pinned forever.
+# yet fixed. reason is required. issue (an open issue about the same thing)
+# or until (a TOML date) may say when the difference goes away.
 # ---------------------------------------------------------------------------
 [[known_differences]]
 runtime = "C API"
 what = "<what differs, in one line>"
 reason = "<why, as it is true now>"
-issue = 1  # replace with the tracking issue

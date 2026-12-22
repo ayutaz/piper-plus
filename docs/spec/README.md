@@ -76,8 +76,8 @@ piper-plus の **ランタイム横断の仕様・整合契約** の目次。`.t
 新しい契約は [`_template-contract.toml`](_template-contract.toml) をコピーして作ります。どの契約にも共通の節は次の 3 つです。
 
 - `[meta]` — `spec_version` / `issue` / `forward_compat_policy`。
-- `[[consumers]]` — 規則を各ランタイムに守らせるテストの一覧。ランタイムの一覧は [`scripts/runtime_registry.py`](../../scripts/runtime_registry.py) の 1 か所だけにあり、その全ランタイムに 1 行ずつ (1 行で複数ランタイムをまとめてよい) `status = "covered"` / `"n/a"` / `"gap"` を書きます。`covered` はテストのパスと、そのテストがコードで呼ぶ本番の入口 (`entry_points`: 公開 API・CLI の処理・言語コード → phonemizer の分岐) が必須で、テストは共通 fixture (`[consumer_defaults] fixture`) をコード中のパスの文字列で開きます。`n/a` は理由、`gap` は理由と Issue が必須です。行が 0 件の契約、行の無いランタイム、入口をコメントや文字列でしか書かないテストは落ちます。
-- `[[known_differences]]` — 規則から外れているランタイム・値。`reason` と、`issue` か `until` (TOML の日付) が必須です。既存の契約の `[[skips]]` / `exceptions` / `exemptions` / `limitations` も `reason` が必須です。
+- `[[consumers]]` — 規則を各ランタイムに守らせるテストの一覧。ランタイムの一覧は [`scripts/runtime_registry.py`](../../scripts/runtime_registry.py) の 1 か所だけにあり、その全ランタイムに 1 行ずつ (1 行で複数ランタイムをまとめてよい) `status = "covered"` / `"n/a"` / `"gap"` を書きます。`covered` はテストのパスと、そのテストがコードで呼ぶ本番の入口 (`entry_points`: 公開 API・CLI の処理・言語コード → phonemizer の分岐) が必須で、テストは共通 fixture (`[consumer_defaults] fixture`) をコード中のパスの文字列で開きます。`n/a` と `gap` は理由が必須です (`issue` は、同じ件を指す open の Issue があるときだけ書きます)。行が 0 件の契約、行の無いランタイム、入口をコメントや文字列でしか書かないテスト、同じ名前の関数を定義するだけで呼ばないテストは落ちます。
+- `[[known_differences]]` — 規則から外れているランタイム・値。`reason` が必須で、`issue` (同じ件を指す open の Issue) や `until` (TOML の日付) は書いたときだけ形を検査します。既存の契約の `[[skips]]` / `exceptions` / `exemptions` / `limitations` / `deferred` / `drift` / `known_divergences` / `divergent_cases` も `reason` が必須です。
 
 検査は [`scripts/check_contract_consumers.py`](../../scripts/check_contract_consumers.py) (共通ライブラリ [`scripts/contract_consumers.py`](../../scripts/contract_consumers.py)) が全 `docs/spec/*.toml` に対して行います。ランタイムを足すときは `scripts/runtime_registry.py` に 1 行足すと、`[[consumers]]` を持つ全契約がその行を求めて落ちます。
 

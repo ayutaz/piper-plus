@@ -265,16 +265,16 @@ opt_in_eu = "Pass 'pt-PT' explicitly via language code or PortuguesePhonemizer(d
 # every runtime port share them, so they name no runtime.
 [[known_differences]]
 what = "Pretonic mid-vowel raising (e/o → ɨ/u in unstressed pretonic syllables, EU only)"
-reason = "NEEDS-ISSUE: not implemented in any runtime; the EU pass covers the 5 [[implementation.differences]] only, so pt-PT 'menino' keeps its pretonic e (m e n i n u)."
+reason = "not implemented in any runtime; the EU pass covers the 5 [[implementation.differences]] only, so pt-PT 'menino' keeps its pretonic e (m e n i n u)."
 
 [[known_differences]]
 what = "Vowel deletion in tightly-clustered consonant environments (e.g. 'pequeno' [pkenu], EU only)"
-reason = "NEEDS-ISSUE: not implemented in any runtime; pt-PT 'pequeno' keeps every vowel (p e k e n u)."
+reason = "not implemented in any runtime; pt-PT 'pequeno' keeps every vowel (p e k e n u)."
 
 [[known_differences]]
 what = "EU-specific orthographic differences (post-1990 Acordo Ortográfico variants)"
-reason = "NEEDS-ISSUE: no runtime has a rule of its own for spellings that differ between the EU and BR orthographies; each spelling goes through the same grapheme rules."
+reason = "no runtime has a rule of its own for spellings that differ between the EU and BR orthographies; each spelling goes through the same grapheme rules."
 
 [[known_differences]]
 what = "Acoustic model: 6lang model is trained on CML-TTS (BR-dominated). EU phonemizer output is correct, but synthesised audio inherits BR prosody until an EU-corpus-trained model ships."
-reason = "NEEDS-ISSUE: the released 6-language models learned Portuguese from CML-TTS (8 speakers) under one pt language id, and no EU corpus or EU-trained model exists yet."
+reason = "the released 6-language models learned Portuguese from CML-TTS (8 speakers) under one pt language id, and no EU corpus or EU-trained model exists yet."

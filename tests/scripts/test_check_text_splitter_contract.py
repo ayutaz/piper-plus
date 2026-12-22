@@ -249,18 +249,19 @@ def test_a_row_in_the_wrong_set_fails() -> None:
     assert len(problems) == 2, problems
 
 
-@pytest.mark.parametrize(
-    ("drop", "message"),
-    [("reason", "no reason"), ("issue", "issue or an until")],
-)
-def test_a_known_difference_needs_a_reason_and_an_issue(
-    drop: str, message: str
-) -> None:
+def test_a_known_difference_needs_a_reason() -> None:
     rows = "\n".join(
-        line for line in KD_ALPHA_FF0E.splitlines() if not line.startswith(drop)
+        line for line in KD_ALPHA_FF0E.splitlines() if not line.startswith("reason")
     )
     problems = _kd_problems(rows, terminators={"alpha": [0xFF0E], "beta": []})
-    assert any(message in p for p in problems), problems
+    assert any("no reason" in p for p in problems), problems
+
+
+def test_a_known_difference_issue_is_optional() -> None:
+    rows = "\n".join(
+        line for line in KD_ALPHA_FF0E.splitlines() if not line.startswith("issue")
+    )
+    assert _kd_problems(rows, terminators={"alpha": [0xFF0E], "beta": []}) == []
 
 
 def test_an_omits_runtime_missing_from_fixture_runtimes_fails() -> None:

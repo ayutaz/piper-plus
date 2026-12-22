@@ -9,9 +9,12 @@ Runs the shared checks of ``scripts/contract_consumers.py`` over each
   ``scripts/runtime_registry.py``; a ``covered`` row's tests read the fixture
   and call the production entry points in code (#1399: pt-PT passed every
   gate while five runtimes' entry points never reached the EU phonemizer);
-* every ``[[known_differences]]`` row and every skips / exceptions /
-  exemptions / limitations entry has a reason; a known difference also an
-  issue or an until date (#1093).
+* every ``[[known_differences]]`` row and every entry under a key of
+  ``KNOWN_DIFFERENCE_KEYS`` (skips / exceptions / exemptions / limitations /
+  deferred / drift / known_divergences / divergent_cases /
+  divergence_justification, at any depth, also inside array rows) has a
+  reason; an ``issue`` or ``until`` is optional and checked when written
+  (#1093).
 
 Template for a new contract: ``docs/spec/_template-contract.toml`` (its
 ``[[consumers]]`` rows hold placeholder paths, so only their shape is

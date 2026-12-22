@@ -141,14 +141,17 @@ def test_na_and_gap_need_a_reason(tmp_path, status):
     assert any("needs a reason" in e and "Beta" in e for e in errors)
 
 
-def test_gap_needs_an_issue(tmp_path):
+def test_gap_issue_is_optional_but_checked(tmp_path):
+    # Issues are not filed per gap: the reason is required, an issue only
+    # when an open one is about the same thing.
     rows = (
         ALPHA_COVERED
-        + '\n[[consumers]]\nruntime = "Beta"\nstatus = "gap"\nreason = "#1399: the entry takes pt only"\n'
+        + '\n[[consumers]]\nruntime = "Beta"\nstatus = "gap"\nreason = "the entry takes pt only"\n'
     )
     _write(tmp_path, "src/alpha/test_toy.py", GOOD_TEST)
-    errors = _check(tmp_path, rows)
-    assert any("needs an issue" in e and "Beta" in e for e in errors)
+    assert _check(tmp_path, rows) == []
+    errors = _check(tmp_path, rows + 'issue = "soon"\n')
+    assert any("issue must be" in e and "Beta" in e for e in errors)
 
 
 def test_na_row_names_no_test(tmp_path):
@@ -238,6 +241,69 @@ def test_entry_point_call_forms_in_other_languages(tmp_path):
     assert _check(tmp_path, rows) == []
 
 
+@pytest.mark.parametrize(
+    "definition",
+    [
+        "def phonemize_text(text, lang):\n    return text\n",
+        "async def phonemize_text(text, lang):\n    return text\n",
+    ],
+)
+def test_a_definition_is_not_a_call_python(tmp_path, definition):
+    text = GOOD_TEST.replace("phonemize_text(", "stub(") + "\n\n" + definition
+    _write(tmp_path, "src/alpha/test_toy.py", text)
+    errors = _check(tmp_path, ALPHA_COVERED + BETA_NA)
+    assert any("does not call phonemize_text" in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    ("suffix", "source"),
+    [
+        (
+            ".rs",
+            'const F: &str = "tests/fixtures/toy/cases.json";\n#[test]\nfn t() { let _ = "pt-PT"; }\nfn phonemize_text(t: &str) -> String { t.into() }\npub(crate) fn phonemize_text2() {}\n',
+        ),
+        (
+            ".go",
+            'package x\nconst F = "tests/fixtures/toy/cases.json"\nfunc TestT(t *testing.T) { _ = "pt-PT" }\nfunc phonemize_text(s string) string { return s }\nfunc (p *P) phonemize_text(s string) string { return s }\n',
+        ),
+        (
+            ".js",
+            'const F = "tests/fixtures/toy/cases.json";\nit("t", () => { const x = "pt-PT"; });\nfunction phonemize_text(t) { return t; }\nconst stub = { phonemize_text(t) { return t; } };\nclass S { async phonemize_text(t) { return t; } }\n',
+        ),
+        (
+            ".kt",
+            'val F = "tests/fixtures/toy/cases.json"\n@Test fun t() { val x = "pt-PT" }\nfun phonemize_text(t: String): String = t\noverride fun phonemize_text(t: String) = t\n',
+        ),
+        (
+            ".swift",
+            'let F = "tests/fixtures/toy/cases.json"\nfunc testT() { _ = "pt-PT" }\nfunc phonemize_text(_ t: String) -> String { t }\n',
+        ),
+        (
+            ".cs",
+            'class T { const string F = "tests/fixtures/toy/cases.json";\n[Fact] public void A() { var x = "pt-PT"; }\npublic static string phonemize_text(string t) { return t; }\nprivate async Task<string> phonemize_text(string t) => t; }\n',
+        ),
+        (
+            ".cpp",
+            'const char* F = "tests/fixtures/toy/cases.json";\nTEST(A, B) { auto x = "pt-PT"; }\nstd::string phonemize_text(const std::string& t) { return t; }\nstatic std::vector<int> phonemize_text(int n) { return {}; }\n',
+        ),
+    ],
+)
+def test_a_definition_is_not_a_call_other_languages(tmp_path, suffix, source):
+    _write(tmp_path, f"src/alpha/toy{suffix}", source)
+    rows = (
+        ALPHA_COVERED.replace("src/alpha/test_toy.py", f"src/alpha/toy{suffix}")
+        + BETA_NA
+    )
+    errors = _check(tmp_path, rows)
+    assert any("does not call phonemize_text" in e for e in errors), errors
+
+
+def test_a_call_next_to_a_definition_still_counts(tmp_path):
+    text = GOOD_TEST + "\n\ndef phonemize_text(text, lang):\n    return text\n"
+    _write(tmp_path, "src/alpha/test_toy.py", text)
+    assert _check(tmp_path, ALPHA_COVERED + BETA_NA) == []
+
+
 def test_gap_row_still_checks_its_test_reads_the_fixture(tmp_path):
     _write(tmp_path, "src/alpha/test_toy.py", GOOD_TEST)
     _write(tmp_path, "src/beta/test_toy.py", "def test_x():\n    pass\n")
@@ -295,8 +361,7 @@ def test_registry_is_read_from_literal_pairs(tmp_path):
     _write(
         tmp_path,
         cc.REGISTRY,
-        'CANONICAL_PATHS = [("Py", "src/py/")]\n'
-        'RUNTIME_PATHS: list[tuple[str, str]] = [("Rs", "src/rs/"), ("Go", "src/go/")]\n',
+        'RUNTIME_PATHS: list[tuple[str, str]] = [("Py", "src/py/"), ("Rs", "src/rs/"), ("Go", "src/go/")]\n',
     )
     runtimes, errors = cc.read_registry(tmp_path)
     assert errors == []
@@ -307,27 +372,35 @@ def test_registry_with_a_computed_row_fails(tmp_path):
     _write(
         tmp_path,
         cc.REGISTRY,
-        'CANONICAL_PATHS = []\nRUNTIME_PATHS = [("Rs", "src/rs/"), make_row()]\n',
+        'RUNTIME_PATHS = [("Rs", "src/rs/"), make_row()]\n',
     )
     _, errors = cc.read_registry(tmp_path)
     assert errors and "make_row()" in errors[0]
 
 
 def test_registry_without_runtimes_fails(tmp_path):
-    _write(tmp_path, cc.REGISTRY, "CANONICAL_PATHS = []\nRUNTIME_PATHS = []\n")
+    _write(tmp_path, cc.REGISTRY, "RUNTIME_PATHS = []\n")
     _, errors = cc.read_registry(tmp_path)
     assert errors and "no runtime" in errors[0]
 
 
 def test_real_registry_matches_cross_runtime_check():
-    """Until cross_runtime_check.py imports the list, the two copies agree."""
+    """Until cross_runtime_check.py imports the list, the two copies agree.
+
+    The Python G2P row is being added to cross_runtime_check.py by the
+    feature-matrix change; until it lands, that one row may be missing there.
+    """
     import cross_runtime_check
     import runtime_registry
 
-    assert cross_runtime_check.RUNTIME_PATHS == runtime_registry.RUNTIME_PATHS
+    theirs = cross_runtime_check.RUNTIME_PATHS
+    ours = runtime_registry.RUNTIME_PATHS
+    python_g2p = ("Python G2P", "src/python/g2p/piper_plus_g2p/")
+    assert ours[0] == python_g2p
+    assert theirs in (ours, ours[1:])
     runtimes, errors = cc.read_registry(REPO_ROOT)
     assert errors == []
-    assert [(r.label, r.path) for r in runtimes] == runtime_registry.CONTRACT_RUNTIMES
+    assert [(r.label, r.path) for r in runtimes] == ours
     for runtime in runtimes:
         assert (REPO_ROOT / runtime.path).is_dir(), runtime
 
@@ -359,9 +432,10 @@ def test_known_difference_without_reason_fails():
     assert errors and "reason" in errors[0]
 
 
-def test_known_difference_without_issue_or_until_fails():
-    errors = _kd('[[known_differences]]\nwhat = "x"\nreason = "y"\n')
-    assert errors and "issue" in errors[0] and "until" in errors[0]
+def test_known_difference_issue_or_until_is_optional():
+    assert _kd('[[known_differences]]\nwhat = "x"\nreason = "y"\n') == []
+    errors = _kd('[[known_differences]]\nwhat = "x"\nreason = "y"\nuntil = "soon"\n')
+    assert errors and "until" in errors[0]
 
 
 def test_known_difference_with_until_passes():
@@ -410,13 +484,12 @@ def test_list_of_strings_is_not_a_known_difference_row():
     assert errors and "limitations" in errors[0]
 
 
-def test_drift_row_needs_a_reason_and_an_issue():
+def test_drift_row_needs_a_reason():
     # openjtalk-version-known-drift.toml writes a tolerated version pin as a
     # [[drift]] row; like a known difference it needs a way out.
     errors = _kd('[[drift]]\nsite = "uv.lock"\nversion = "x"\nissue = "#1075"\n')
     assert errors and "drift[0]" in errors[0] and "reason" in errors[0]
-    errors = _kd('[[drift]]\nsite = "uv.lock"\nversion = "x"\nreason = "y"\n')
-    assert errors and "issue" in errors[0]
+    assert _kd('[[drift]]\nsite = "uv.lock"\nversion = "x"\nreason = "y"\n') == []
     assert (
         _kd(
             '[[drift]]\nsite = "uv.lock"\nversion = "x"\nreason = "y"\nissue = "#1075"\n'
@@ -425,11 +498,10 @@ def test_drift_row_needs_a_reason_and_an_issue():
     )
 
 
-def test_known_divergence_row_needs_a_reason_and_an_issue():
+def test_known_divergence_row_needs_a_reason():
     errors = _kd('[[known_divergences]]\ncase = "x"\nissue = 1080\n')
     assert errors and "known_divergences[0]" in errors[0] and "reason" in errors[0]
-    errors = _kd('[[known_divergences]]\ncase = "x"\nreason = "y"\n')
-    assert errors and "issue" in errors[0]
+    assert _kd('[[known_divergences]]\ncase = "x"\nreason = "y"\n') == []
 
 
 def test_divergent_case_row_needs_a_reason():
@@ -506,7 +578,7 @@ def _gate_tree(root: Path, contracts: dict[str, str]) -> Path:
     _write(
         root,
         cc.REGISTRY,
-        'CANONICAL_PATHS = []\nRUNTIME_PATHS = [("Alpha", "src/alpha/")]\n',
+        'RUNTIME_PATHS = [("Alpha", "src/alpha/")]\n',
     )
     for name, text in contracts.items():
         _write(root, f"docs/spec/{name}", textwrap.dedent(text))

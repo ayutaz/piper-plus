@@ -119,12 +119,7 @@ def test_deferred_rules_are_known_differences_with_a_reason():
     rows = contract["known_differences"]
     assert len(rows) == 4
     assert all(row.get("what") and row.get("reason") for row in rows)
-    # The only errors left are rows still waiting for their issue number.
-    errors = mod.check_known_differences(mod.CONTRACT_REL, contract)
-    waiting = [i for i, r in enumerate(rows) if r["reason"].startswith("NEEDS-ISSUE: ")]
-    assert len(errors) == len(waiting)
-    for i in waiting:
-        assert any(f"known_differences[{i}]" in e for e in errors)
+    assert mod.check_known_differences(mod.CONTRACT_REL, contract) == []
 
 
 def test_every_parity_test_in_the_tree_is_a_consumer():

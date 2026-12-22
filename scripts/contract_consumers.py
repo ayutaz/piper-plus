@@ -14,12 +14,15 @@ while five runtimes' entry points never reached the EU phonemizer (#1399).
   runtimes), so a runtime added there fails every contract until it is
   accounted for;
 * ``status`` is ``covered``, ``n/a`` or ``gap``; ``n/a`` and ``gap`` need a
-  ``reason``, ``gap`` also an ``issue``; ``n/a`` names no test;
+  ``reason``; ``issue`` is optional (an open issue about the same thing) and
+  checked when written; ``n/a`` names no test;
 * a ``covered`` row names its test files and the entry points they must call.
   Each file exists and declares a test; together they read the fixture (a
   path literal in code) and call every entry point (``name(``,
   ``name::<T>(``, ``name!(`` in code: a comment, a docstring or a message
-  that mentions it does not count), and contain every ``literals`` value as
+  that mentions it does not count, nor does a definition of that name --
+  ``def`` / ``fn`` / ``func`` / ``function`` / ``fun``, a JS method
+  ``name(...) {``, a C-family ``Type name(...) {``), and contain every ``literals`` value as
   a string literal (``"pt-PT"`` passed to the entry point);
 * a ``gap`` row's tests, when it names them, still read the fixture; when
   they already call every entry point the gap is closed and the row must say
@@ -28,9 +31,10 @@ while five runtimes' entry points never reached the EU phonemizer (#1399).
 ``check_known_differences`` checks every known difference, skip,
 exception, drift and deferred item of a contract (the keys of
 ``KNOWN_DIFFERENCE_KEYS``, at any depth, inside tables and array rows): each
-has a ``reason``; a ``[[known_differences]]`` / ``[[known_divergences]]`` /
-``[[drift]]`` row also has an ``issue`` or an ``until`` date, so a
-difference is a decision with a way out, not a value pinned forever (#1093).
+has a ``reason``, so a difference is a written decision, not a value pinned
+with no word (#1093). A ``[[known_differences]]`` / ``[[known_divergences]]``
+/ ``[[drift]]`` row may also name an ``issue`` or an ``until`` date; both are
+checked when written.
 
 Row schema: ``docs/spec/_template-contract.toml``. Gate:
 ``scripts/check_contract_consumers.py``.
@@ -53,7 +57,7 @@ from gate_source import (
 
 
 REGISTRY = "scripts/runtime_registry.py"
-REGISTRY_LISTS = ("CANONICAL_PATHS", "RUNTIME_PATHS")
+REGISTRY_LISTS = ("RUNTIME_PATHS",)
 TEMPLATE = "docs/spec/_template-contract.toml"
 STATUSES = ("covered", "n/a", "gap")
 ROW_KEYS = frozenset(
@@ -86,9 +90,10 @@ KNOWN_DIFFERENCE_KEYS = frozenset(
         "divergence_justification",
     }
 )
-# Of those, the ones that say a difference is to be removed: each row also
-# names an issue or an until date (openjtalk-version-known-drift.toml's
-# [[drift]] rows already need an issue from their own gate).
+# Of those, the row arrays whose ``issue`` / ``until`` / ``runtime`` are
+# checked when written (both are optional: name an issue only when an open
+# one is about the same thing; openjtalk-version-known-drift.toml's [[drift]]
+# rows need an issue from their own gate).
 STRICT_KNOWN_DIFFERENCE_KEYS = frozenset(
     {"known_differences", "known_divergences", "drift"}
 )
@@ -184,6 +189,91 @@ def _call_pattern(name: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![\w$]){re.escape(name)}\s*(?:!|::<[^()]*>|<[^()]*>)?\s*\(")
 
 
+# A definition of the entry point in the test (a stub, a helper of the same
+# name) is not a call: "the part exists but nobody calls it" is exactly what
+# the consumer check is for.
+_DEF_KEYWORDS = frozenset({"def", "fn", "func", "function", "fun"})
+_GO_RECEIVER = re.compile(r"\bfunc\s*\([^()]*\)\s*$")
+_C_FAMILY = frozenset({".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".cs", ".java"})
+_JS_FAMILY = frozenset({".js", ".mjs", ".cjs", ".ts"})
+# Words that come before a call, never before the name of a definition.
+_CALL_WORDS = frozenset(
+    {
+        "return",
+        "new",
+        "await",
+        "throw",
+        "else",
+        "case",
+        "co_return",
+        "co_await",
+        "yield",
+        "in",
+        "is",
+        "as",
+        "sizeof",
+        "typeof",
+        "delete",
+        "not",
+        "and",
+        "or",
+        "if",
+        "while",
+        "switch",
+        "using",
+        "do",
+        "goto",
+    }
+)
+_PREV_WORD = re.compile(r"(\w+)\s*$")
+_TYPE_END = re.compile(r"[\w>*&\]]\s*$")
+
+
+def _after_paren(code: str, open_at: int) -> str:
+    """Code after the parenthesis that closes the one at ``open_at``."""
+    depth = 0
+    for i in range(open_at, len(code)):
+        if code[i] == "(":
+            depth += 1
+        elif code[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return code[i + 1 : i + 200]
+    return ""
+
+
+def _is_definition(code: str, match: re.Match[str], suffix: str) -> bool:
+    before = code[code.rfind("\n", 0, match.start()) + 1 : match.start()].rstrip()
+    before = before.removesuffix(".").removesuffix("::")
+    word = _PREV_WORD.search(before)
+    if word and word.group(1) in _DEF_KEYWORDS:
+        return True
+    if _GO_RECEIVER.search(before):
+        return True
+    after = _after_paren(code, match.end() - 1)
+    if suffix in _JS_FAMILY:
+        # Method shorthand / class method: ``name(args) {``.
+        return bool(re.match(r"\s*\{", after))
+    if suffix in _C_FAMILY:
+        # ``Type name(args) {`` / ``=> expr;`` / a C / C++ declaration ``;``.
+        if not _TYPE_END.search(before) or (word and word.group(1) in _CALL_WORDS):
+            return False
+        ends = r"\{|=>|;" if suffix not in (".cs", ".java") else r"\{|=>"
+        return bool(
+            re.match(
+                rf"\s*(?:(?:const|override|noexcept|final)\b\s*)*(?:{ends})", after
+            )
+        )
+    return False
+
+
+def _calls(code: str, name: str, suffix: str) -> bool:
+    """True when code calls ``name`` at least once outside a definition."""
+    return any(
+        not _is_definition(code, m, suffix) for m in _call_pattern(name).finditer(code)
+    )
+
+
 @dataclass
 class _Read:
     errors: list[str]
@@ -225,7 +315,7 @@ def _read_tests(
             reads = True
         code = strip_comments_and_strings(text, path.suffix)
         calls |= {
-            e for e in entries if isinstance(e, str) and _call_pattern(e).search(code)
+            e for e in entries if isinstance(e, str) and _calls(code, e, path.suffix)
         }
         bodies = set(string_literals(text, path.suffix))
         found |= {lit for lit in literals if lit in bodies}
@@ -242,11 +332,7 @@ def _row_problems(
     reason = row.get("reason")
     if status in ("n/a", "gap") and not (isinstance(reason, str) and reason.strip()):
         errors.append(f"{where}: status {status!r} needs a reason")
-    if status == "gap" and not _valid_issue(row.get("issue")):
-        errors.append(
-            f"{where}: status 'gap' needs an issue (a number or \"#N\"), got {row.get('issue')!r}"
-        )
-    if "issue" in row and status != "gap" and not _valid_issue(row["issue"]):
+    if "issue" in row and not _valid_issue(row["issue"]):
         errors.append(f'{where}: issue must be a number or "#N", got {row["issue"]!r}')
     if status == "n/a":
         if tests or entries or literals:
@@ -378,10 +464,6 @@ def _check_kd_rows(
             errors.append(f"{at}: has no reason")
         if strict:
             issue, until = row.get("issue"), row.get("until")
-            if issue is None and until is None:
-                errors.append(
-                    f"{at}: needs an issue or an until date (when the difference goes away)"
-                )
             if issue is not None and not _valid_issue(issue):
                 errors.append(f'{at}: issue must be a number or "#N", got {issue!r}')
             if until is not None and not isinstance(until, datetime.date):

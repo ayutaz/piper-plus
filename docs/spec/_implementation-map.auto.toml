@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 43
-unique_paths = 332
+unique_paths = 333
 
 # Forward index: spec → paths
 
@@ -227,6 +227,7 @@ paths = [
     "src/go/piperplus/input_sanitize_test.go",
     "src/go/piperplus/streaming.go",
     "src/go/piperplus/synthesize.go",
+    "src/python/g2p/piper_plus_g2p/",
     "src/python/g2p/piper_plus_g2p/chinese.py",
     "src/python/g2p/piper_plus_g2p/english.py",
     "src/python/g2p/piper_plus_g2p/french.py",
@@ -1348,6 +1349,11 @@ specs = [
 [path."src/go/piperplus/wav.go"]
 specs = [
     "audio-parity-contract.toml",
+]
+
+[path."src/python/g2p/piper_plus_g2p/"]
+specs = [
+    "input-sanitize-contract.toml",
 ]
 
 [path."src/python/g2p/piper_plus_g2p/base.py"]
