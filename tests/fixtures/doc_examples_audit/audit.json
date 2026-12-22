@@ -2,15 +2,15 @@
   "schema_version": 1,
   "generated_at": "2026-05-19T00:00:00Z",
   "totals": {
-    "executable": 254,
-    "needs_placeholder": 7,
+    "executable": 253,
+    "needs_placeholder": 8,
     "skip_warranted": 244,
     "total": 505
   },
   "by_language": {
     "bash": {
-      "executable": 191,
-      "needs_placeholder": 7,
+      "executable": 190,
+      "needs_placeholder": 8,
       "skip_warranted": 44
     },
     "csharp": {
@@ -245,12 +245,14 @@
       "line_end": 62,
       "language_raw": "bash",
       "language": "bash",
-      "category": "executable",
-      "suggested_action": "execution_gate_candidate",
-      "placeholders_detected": [],
+      "category": "needs_placeholder",
+      "suggested_action": "wrap_with_doctest_skip_until_t011",
+      "placeholders_detected": [
+        "<pr-branch>"
+      ],
       "directives_detected": [],
       "env_dependencies": [],
-      "hash_sha1": "2ba6eae2dba7c03a0c89005db2c76845d67de806"
+      "hash_sha1": "638b19d43c1cc4713f5d916b14434ae4efae2a7d"
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",

@@ -51,17 +51,17 @@ cancel され、PR の CI が赤くなっていました。
 
 ## PR ブランチで dev 限定の構成を回す
 
-dev 限定の構成は、PR では回らないまま merge されることがありました (#1345 の Android API 24、
-#1340 の Node 26)。そこで、PR か branch への push で起動する workflow には、すべて
+dev 限定の構成は、PR では回らないまま merge されることがありました
+(#1345 の Android API 24、#1340 の Node 26)。そこで、PR か branch への push で起動する workflow には、すべて
 `workflow_dispatch` を付けます。dispatch で起動すると、dev の push と同じ「全部回る」側に
 なります (PR が変えたファイルにも依存しない)。
 
 ```bash
-gh workflow run kotlin-g2p-ci.yml --ref <branch>
-gh run list --workflow kotlin-g2p-ci.yml --branch <branch> --event workflow_dispatch --limit 1
+gh workflow run kotlin-g2p-ci.yml --ref <pr-branch>
+gh run list --workflow kotlin-g2p-ci.yml --branch <pr-branch> --event workflow_dispatch --limit 1
 ```
 
-**規則:** 次の PR は、PR ブランチで `gh workflow run <workflow> --ref <branch>` を実行して
+**規則:** 次の PR は、PR ブランチで `gh workflow run <workflow> --ref <pr-branch>` を実行して
 緑を確かめ、その run の URL を PR 本文の Test Plan に書いてから merge する。
 
 - dev 限定の構成 (この文書の表で「dev の push」にだけある組み合わせ) を足す・変える PR。
