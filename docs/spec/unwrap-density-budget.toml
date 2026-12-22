@@ -28,12 +28,12 @@ Production crates の unwrap density を抑えることで、 panic-on-unexpecte
 """
 
 [crates.piper-core]
-current_pct = 1.89  # 540 / 28611
+current_pct = 1.99  # 583 / 29244
 max_pct = 2.09
 description = "Library core — error は Result で伝播するべき"
 
 [crates.piper-cli]
-current_pct = 0.73  # 8 / 1100
+current_pct = 0.83  # 11 / 1321
 # 実測 + 0.2 にしない例外。 行数が少なく (約 1100 行)、 0.2 pt が unwrap
 # 約 2 個に当たるため、 テストを少し足すだけで落ちる。 上限を 1.2 に固定する。
 max_pct = 1.2
@@ -45,11 +45,11 @@ max_pct = 0.32
 description = "PyO3 binding — Python 側に Result/PyErr で伝播するべき"
 
 [crates.piper-wasm]
-current_pct = 7.96  # 155 / 1948
-max_pct = 8.16
+current_pct = 7.90  # 170 / 2152
+max_pct = 8.10
 description = "WASM binding — wasm_bindgen の constraint で panic relaxed"
 
 [crates.piper-plus-g2p]
-current_pct = 1.26  # 226 / 17904
+current_pct = 1.36  # 249 / 18258
 max_pct = 1.47
 description = "G2P engine — token map / fixture parse の invariant check に expect 多用"
