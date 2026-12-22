@@ -2,10 +2,10 @@ package piperplus
 
 import (
 	"strings"
-
-	"github.com/ayutaz/piper-plus/src/go/piperplus/ssml"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/ayutaz/piper-plus/src/go/piperplus/ssml"
 )
 
 // SplitSentences splits text into individual sentences for streaming synthesis.

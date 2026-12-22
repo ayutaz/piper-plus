@@ -325,10 +325,10 @@ func formatExpected(segs []contractSegment) string {
 	return "[" + strings.Join(parts, ", ") + "]"
 }
 
-func runContractCases(t *testing.T, key string, cases []contractCase, min int) {
+func runContractCases(t *testing.T, key string, cases []contractCase, minCases int) {
 	t.Helper()
-	if len(cases) < min {
-		t.Fatalf("fixture %q has %d entries, want at least %d", key, len(cases), min)
+	if len(cases) < minCases {
+		t.Fatalf("fixture %q has %d entries, want at least %d", key, len(cases), minCases)
 	}
 	for _, tc := range cases {
 		tc := tc
