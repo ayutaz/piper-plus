@@ -36,4 +36,4 @@ nltk>=3.10.4
 joblib>=1.5.0
 
 # Chinese phonemization
-pypinyin>=0.55.0
+pypinyin>=0.56.0

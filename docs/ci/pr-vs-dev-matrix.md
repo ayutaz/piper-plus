@@ -8,8 +8,8 @@ cancel され、PR の CI が赤くなっていました。
 そのため、PR (pull_request event) では macOS と Windows を代表の 1 構成だけにし、Linux も
 代表の版と、PR が変えたものに関係する job だけにします。全部の組み合わせは dev への push で
 回します。dev の push で回る組み合わせが失敗すると、
-[dev-failure-notifier](dev-failure-notifier.md) が `[ci-failure] <workflow 名> failed on dev`
-の Issue にまとめます。PR で見えなかった組み合わせの失敗は、マージ後にこの Issue で気づく、
+[dev-failure-notifier](dev-failure-notifier.md) が 1 件の Issue (`[ci-failure] dev CI failures`)
+の表に載せます。PR で見えなかった組み合わせの失敗は、マージ後にこの Issue で気づく、
 という前提です。
 
 ## 決まり
@@ -172,7 +172,7 @@ Ubuntu の build と同じものだが、PR から外すと必須ゲートの wo
 | `sbom.yml` | manifest か lockfile が変わったときだけ | 全部の generator (tag では attest も) | 依存の変更は generator を壊しうるが、ソースだけの変更は壊さない |
 | `tsukuyomi-publication-ready.yml` | 削除 | — | `scripts-tests.yml` が同じ 2 つのテストを全 PR・全 OS で回す |
 
-外した workflow が dev の push で失敗すると、`dev-failure-notifier` が Issue にする
+外した workflow が dev の push で失敗すると、`dev-failure-notifier` が Issue の表に載せる
 (`clang-tidy` / `cppcheck` は検査の失敗では落ちず、install や設定の失敗で落ちる)。
 
 ## 書き方

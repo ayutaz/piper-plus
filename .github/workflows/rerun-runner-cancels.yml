@@ -4,9 +4,10 @@
 # cancels the job with "The job was not acquired by Runner of type hosted
 # even after multiple attempts". The run ends as `failure`, so the required
 # status `required-gate/all-workflows` turns red until someone re-runs it by
-# hand, and on dev the notifier files a `[ci-failure]` Issue. Measured
+# hand, and on dev the notifier lists it in the `[ci-failure]` Issue. Measured
 # 2026-11-24..12-08: 17 of 188 failed pull_request runs failed only this way;
-# 12 of the 13 open `[ci-failure]` Issues on 2026-12-17 were this too.
+# 12 of the 13 open per-workflow `[ci-failure]` Issues on 2026-12-17 were this
+# too.
 #
 # This workflow re-runs the failed jobs of such a run once:
 #   * `classify` (read-only token) runs scripts/classify_runner_cancels.py

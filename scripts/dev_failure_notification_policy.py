@@ -135,33 +135,231 @@ def eligible_workflow_run(
     return True, "eligible"
 
 
-def issue_title(workflow_name: str) -> str:
-    safe_name = " ".join(str(workflow_name).split())[:120]
-    return f"[ci-failure] {safe_name} failed on dev"
+ISSUE_TITLE = "[ci-failure] dev CI failures"
+STATE_MARKER = "dev-failure-state"
+STATE_VERSION = 1
+_STATE_RE = re.compile(r"<!-- " + STATE_MARKER + r": (\{.*?\}) -->", re.DOTALL)
+_TRACKED_EVENTS = frozenset({"push", "schedule"})
 
 
-def issue_body(
-    workflow_name: str,
-    run_id: int,
-    run_url: str,
-    run_attempt: int | None = None,
+def issue_title() -> str:
+    """The one tracking Issue for every dev failure (not one per workflow)."""
+    return ISSUE_TITLE
+
+
+def _safe_name(workflow_name: object) -> str:
+    return " ".join(str(workflow_name).split())[:120]
+
+
+def _int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _safe_url(value: object) -> str | None:
+    if not isinstance(value, str) or not value.startswith("https://"):
+        return None
+    if any(ch.isspace() or ch in "()<>|[]" for ch in value):
+        return None
+    return value
+
+
+def run_entry(
+    run: dict[str, Any],
+    run_url: str | None = None,
     *,
     unfinished: bool = False,
-) -> str:
-    safe_name = " ".join(str(workflow_name).split())[:120]
-    outcome = (
-        "did not finish after its automatic re-run "
-        "(rerun-runner-cancels.yml stopped waiting)"
-        if unfinished
-        else "completed with failure"
+) -> dict[str, Any]:
+    """One table row for a failed run (the workflow name is the state key)."""
+    failed_at = next(
+        (
+            run[key]
+            for key in ("updated_at", "run_started_at", "created_at")
+            if isinstance(run.get(key), str)
+        ),
+        None,
     )
-    attempt = f"Run attempt: {run_attempt}\n" if run_attempt else ""
-    return (
-        f"The trusted dev workflow **{safe_name}** {outcome}.\n\n"
-        f"Run: {run_url}\n"
-        f"Run id: {run_id}\n"
-        f"{attempt}"
-    )
+    return {
+        "run_id": int(run["id"]),
+        "run_url": _safe_url(run_url) or _safe_url(run.get("html_url")),
+        "run_attempt": _int(run.get("run_attempt")),
+        "failed_at": failed_at,
+        "failures": 1,
+        "unfinished": unfinished,
+    }
+
+
+def parse_state(body: str | None) -> dict[str, dict[str, Any]]:
+    """Read the hidden state comment of the tracking Issue body.
+
+    A missing or broken comment, or a malformed row, reads as no state for
+    that row: the report then rebuilds the table from this run.
+    """
+    match = _STATE_RE.search(body or "")
+    if not match:
+        return {}
+    try:
+        document = json.loads(match.group(1))
+    except json.JSONDecodeError:
+        return {}
+    workflows = document.get("workflows") if isinstance(document, dict) else None
+    if not isinstance(workflows, dict):
+        return {}
+    state: dict[str, dict[str, Any]] = {}
+    for name, raw in workflows.items():
+        if not isinstance(name, str) or not isinstance(raw, dict):
+            continue
+        run_id = _int(raw.get("run_id"))
+        if run_id is None:
+            continue
+        failures = _int(raw.get("failures"))
+        state[_safe_name(name)] = {
+            "run_id": run_id,
+            "run_url": _safe_url(raw.get("run_url")),
+            "run_attempt": _int(raw.get("run_attempt")),
+            "failed_at": raw.get("failed_at")
+            if isinstance(raw.get("failed_at"), str)
+            else None,
+            "failures": failures if failures and failures > 0 else 1,
+            "unfinished": raw.get("unfinished") is True,
+        }
+    return state
+
+
+def latest_dev_runs(
+    runs: list[dict[str, Any]], inventory_names: frozenset[str] | set[str]
+) -> dict[str, dict[str, Any]]:
+    """Newest completed dev push/schedule run per inventory workflow name."""
+    latest: dict[str, dict[str, Any]] = {}
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        name = run.get("name")
+        run_id = _int(run.get("id"))
+        if (
+            run_id is None
+            or name not in inventory_names
+            or run.get("event") not in _TRACKED_EVENTS
+            or run.get("head_branch") != "dev"
+            or run.get("status") != "completed"
+        ):
+            continue
+        if name not in latest or run_id > latest[name]["id"]:
+            latest[name] = run
+    return latest
+
+
+def _newer(run: dict[str, Any], entry: dict[str, Any]) -> bool:
+    run_id = int(run["id"])
+    if run_id != entry["run_id"]:
+        return run_id > entry["run_id"]
+    # Same run, re-run: a later attempt replaces the stored one.
+    attempt = _int(run.get("run_attempt")) or 1
+    return attempt > (entry.get("run_attempt") or 1)
+
+
+def merge_state(
+    previous: dict[str, dict[str, Any]],
+    workflow_name: str,
+    entry: dict[str, Any],
+    *,
+    inventory_names: frozenset[str] | set[str],
+    latest: dict[str, dict[str, Any]] | None,
+) -> dict[str, dict[str, Any]]:
+    """Previous rows plus this failure, refreshed from the newest dev runs.
+
+    ``latest`` is ``None`` when the runs API could not be read: rows are then
+    kept as they are. A row whose newest dev run succeeded after the stored
+    failure is dropped; a newer failure replaces the stored one. Workflows
+    missing from the window keep their row. The reported run's row always
+    stays.
+    """
+    name = _safe_name(workflow_name)
+    rows = {key: dict(row) for key, row in previous.items() if key in inventory_names}
+    stored = rows.get(name)
+    if stored is None:
+        rows[name] = dict(entry)
+    elif entry["run_id"] >= stored["run_id"]:
+        rows[name] = {
+            **entry,
+            "failures": stored.get("failures", 1)
+            + (entry["run_id"] != stored["run_id"]),
+        }
+    state: dict[str, dict[str, Any]] = {}
+    for key, row in rows.items():
+        run = (latest or {}).get(key)
+        if run is not None and _newer(run, row):
+            if run.get("conclusion") == "success" and key != name:
+                continue
+            if run.get("conclusion") == "failure":
+                row = {
+                    **run_entry(run),
+                    "failures": row.get("failures", 1)
+                    + (int(run["id"]) != row["run_id"]),
+                }
+        state[key] = row
+    return state
+
+
+def state_has_run(
+    state: dict[str, dict[str, Any]], workflow_name: str, run_id: int
+) -> bool:
+    """True when the row of ``workflow_name`` holds this run or a newer one."""
+    row = state.get(_safe_name(workflow_name))
+    return row is not None and row["run_id"] >= run_id
+
+
+def _cell(text: str) -> str:
+    return text.replace("|", "\\|")
+
+
+def _utc(stamp: str | None) -> str:
+    if not stamp:
+        return "-"
+    # GitHub timestamps are ISO 8601 UTC (2026-12-22T01:02:03Z).
+    return stamp.replace("T", " ").removesuffix("Z")[:16]
+
+
+ISSUE_INTRO = (
+    "Dev workflows whose latest `push` / `schedule` run on `dev` failed. "
+    "`Dev failure notifier` (`.github/workflows/dev-failure-notifier.yml`) "
+    "rewrites this table on every reported failure and drops a row once a "
+    "newer dev run of that workflow succeeds. It never closes this Issue."
+)
+
+
+def issue_body(state: dict[str, dict[str, Any]]) -> str:
+    """Tracking Issue body: a table of the failing workflows and its state."""
+    lines = [ISSUE_INTRO, ""]
+    if state:
+        lines += [
+            "| Workflow | Latest failed run | Attempt | Failed at (UTC) | Failures recorded |",
+            "|---|---|---|---|---|",
+        ]
+        rows = sorted(state.items(), key=lambda item: item[1]["run_id"], reverse=True)
+        for name, row in rows:
+            link = (
+                f"[{row['run_id']}]({row['run_url']})"
+                if row.get("run_url")
+                else str(row["run_id"])
+            )
+            attempt = str(row.get("run_attempt") or "-")
+            if row.get("unfinished"):
+                attempt += " (did not finish after its automatic re-run)"
+            lines.append(
+                f"| {_cell(name)} | {link} | {attempt} | "
+                f"{_utc(row.get('failed_at'))} | {row.get('failures', 1)} |"
+            )
+    else:
+        lines.append(
+            "No workflow is currently failing on dev. Close this Issue by hand "
+            "when you have checked that; the next failure opens a new one."
+        )
+    document = {"version": STATE_VERSION, "workflows": state}
+    payload = json.dumps(document, ensure_ascii=True, sort_keys=True)
+    # Keep the payload from ending the HTML comment early.
+    payload = payload.replace("<", "\\u003c").replace(">", "\\u003e")
+    lines += ["", f"<!-- {STATE_MARKER}: {payload} -->", ""]
+    return "\n".join(lines)
 
 
 def trusted_source(
@@ -184,12 +382,12 @@ def trusted_source(
 
 
 def dedup_action(existing_titles: list[str], title: str) -> str:
-    """Return a side-effect-free create/comment/fail-closed decision."""
+    """Return a side-effect-free create/edit/fail-closed decision."""
     matches = sum(existing == title for existing in existing_titles)
     if matches == 0:
         return "create"
     if matches == 1:
-        return "comment"
+        return "edit"
     return "fail-closed"
 
 

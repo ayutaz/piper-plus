@@ -167,12 +167,12 @@ Embed dictionary JSON files into the binary via include_str! /
 include_bytes!. Required for iOS App Sandbox where loading external
 files outside the bundle is impractical.
 """
-adds_to_binary_bytes = 6_300_000  # ~6.3 MB total
+adds_to_binary_bytes = 6_400_000  # ~6.4 MB total
 
 [bundled_dicts.files]
 "data/cmudict_data.json" = { license = "BSD-style (CMU)", size_bytes = 3_700_000 }
-"data/pinyin_single.json" = { license = "MIT (pypinyin)", size_bytes = 705_000 }
-"data/pinyin_phrases.json" = { license = "MIT (pypinyin)", size_bytes = 1_900_000 }
+"data/pinyin_single.json" = { license = "MIT (pypinyin)", size_bytes = 746_000 }
+"data/pinyin_phrases.json" = { license = "MIT (pypinyin)", size_bytes = 1_976_000 }
 "NAIST-JDIC (via jpreprocess)" = { license = "BSD-3-Clause", size_bytes = 20_000_000, gated_by = "naist-jdic" }
 
 # ============================================================================
