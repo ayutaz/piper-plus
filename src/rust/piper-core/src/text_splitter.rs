@@ -98,7 +98,10 @@ pub fn split_sentences(text: &str) -> Vec<String> {
 /// The rules of the deprecated [`split_sentences`], kept for [`split_chunks`]
 /// so that it does not change while the deprecated function remains.
 fn split_sentences_legacy(text: &str) -> Vec<String> {
-    if text.is_empty() || text.chars().all(|c| c.is_whitespace()) {
+    // `trim` strips exactly the characters `char::is_whitespace` accepts.
+    // (The former `is_empty() || chars().all(is_whitespace)` left a mutant
+    // no test can kill: the loop below returns nothing for blank text too.)
+    if text.trim().is_empty() {
         return Vec::new();
     }
 
@@ -1068,5 +1071,51 @@ mod tests {
             "last chunk: {:?}",
             result_double
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // 27. split_sentences_legacy boundaries (mutation testing)
+    // -----------------------------------------------------------------------
+    // These call `split_sentences_legacy` directly: `split_chunks` keeps
+    // using it after the deprecated `split_sentences` is removed. Each case
+    // pins a branch that the weekly cargo-mutants run reported as untested.
+
+    #[test]
+    fn test_legacy_curly_opening_quote_keeps_sentence() {
+        // U+201C opens a quote like '"' does, so the '.' inside it does not
+        // split.
+        let text = "He said \u{201C}Hello. How are you?\u{201D} Then left.";
+        assert_eq!(split_sentences_legacy(text), vec![text]);
+    }
+
+    #[test]
+    fn test_legacy_text_ending_in_newline() {
+        // The newline run reaches the end of the text.
+        assert_eq!(split_sentences_legacy("Hello\n"), vec!["Hello"]);
+        assert_eq!(split_sentences_legacy("Hello\n\n"), vec!["Hello"]);
+        assert_eq!(split_sentences_legacy("Hello.\n"), vec!["Hello."]);
+    }
+
+    #[test]
+    fn test_legacy_cjk_end_takes_each_closing_mark() {
+        // Every closing mark the CJK branch accepts stays with the sentence it
+        // closes, alone and in a run.
+        for close in ['」', '』', '）', '"', '\u{201D}'] {
+            assert_eq!(
+                split_sentences_legacy(&format!("はい。{close}次。")),
+                vec![format!("はい。{close}"), "次。".to_string()],
+                "closing mark {close:?}"
+            );
+        }
+        assert_eq!(
+            split_sentences_legacy("「はい。」） 次"),
+            vec!["「はい。」）", "次"]
+        );
+    }
+
+    #[test]
+    fn test_legacy_cjk_end_at_end_of_text() {
+        // Nothing follows the mark, so there is no closing mark to look at.
+        assert_eq!(split_sentences_legacy("はい。"), vec!["はい。"]);
     }
 }
