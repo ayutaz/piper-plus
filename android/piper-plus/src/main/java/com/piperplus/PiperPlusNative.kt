@@ -34,6 +34,15 @@ internal object PiperPlusNative {
     external fun nativeSynthesize(handle: Long, text: String, speakerId: Int): ShortArray
 
     /**
+     * Set the language of later synthesis (`piper_plus_set_language`).
+     *
+     * @param handle   Native engine handle.
+     * @param language Language code ("ja", "pt-PT", ...), or null / "" to clear it.
+     * @throws PiperPlusException when the model's language_id_map lacks the code.
+     */
+    external fun nativeSetLanguage(handle: Long, language: String?)
+
+    /**
      * Start iterator-based streaming synthesis.
      *
      * @param handle    Native engine handle.

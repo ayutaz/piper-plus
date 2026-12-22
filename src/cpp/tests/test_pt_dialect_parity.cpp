@@ -133,8 +133,7 @@ TEST(PtDialectParity, G2pRejectsOtherPortugueseSpellings) {
     ASSERT_NE(h, nullptr);
     for (const char* code : {"PT-pt", "pt-Pt", "pt_PT", "PT"}) {
         PiperPlusPhonemeResult result{};
-        EXPECT_EQ(piper_plus_g2p_phonemize(h, "noite", code, &result), PIPER_PLUS_ERR_TEXT)
-            << code;
+        EXPECT_EQ(piper_plus_g2p_phonemize(h, "noite", code, &result), PIPER_PLUS_ERR_TEXT) << code;
         ASSERT_NE(piper_plus_get_last_error(), nullptr);
         EXPECT_NE(std::string(piper_plus_get_last_error()).find(code), std::string::npos)
             << piper_plus_get_last_error();

@@ -147,6 +147,28 @@ class PiperPlus private constructor(
     }
 
     /**
+     * Set the language of later synthesis ([synthesize], [synthesizeStream]).
+     *
+     * `pt`, `pt-BR` and `pt-br` read Brazilian and `pt-PT` / `pt-pt` European
+     * Portuguese, all as the model's language "pt". The language stays until
+     * the next call.
+     *
+     * @param language Language code ("ja", "en", "pt-PT", ...), or null / ""
+     *                 to go back to auto-detection.
+     * @throws PiperPlusException when the model's language_id_map lacks the
+     *         code (the message names the codes the model has); the engine
+     *         keeps its language. A model without a language_id_map logs a
+     *         warning and keeps only the Portuguese dialect.
+     * @throws IllegalStateException if the engine has been closed.
+     */
+    fun setLanguage(language: String?) {
+        synchronized(lock) {
+            checkNotClosed()
+            PiperPlusNative.nativeSetLanguage(nativeHandle, language)
+        }
+    }
+
+    /**
      * Synthesize text to audio in one shot.
      *
      * @param text      Text to synthesize (UTF-8). May contain multiple sentences.

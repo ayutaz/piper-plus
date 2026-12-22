@@ -223,6 +223,31 @@ Java_com_piperplus_PiperPlusNative_nativeSynthesize(
 }
 
 /**
+ * Set the language of later synthesis (piper_plus_set_language).
+ * A null or empty language clears it (auto-detection). Throws when the
+ * model's language_id_map lacks the code; the engine keeps its language.
+ */
+JNIEXPORT void JNICALL
+Java_com_piperplus_PiperPlusNative_nativeSetLanguage(
+        JNIEnv *env,
+        jobject /* thiz */,
+        jlong handle,
+        jstring language) {
+
+    auto *engine = reinterpret_cast<PiperPlusEngine *>(handle);
+    JNIStringGuard languageUtf8(env, language);  // nullptr for a null jstring
+    if (language != nullptr && !languageUtf8) {
+        throwPiperException(env, PIPER_PLUS_ERR);
+        return;
+    }
+
+    PiperPlusStatus status = piper_plus_set_language(engine, languageUtf8.get());
+    if (status != PIPER_PLUS_OK) {
+        throwPiperException(env, status);
+    }
+}
+
+/**
  * Start iterator-based streaming synthesis.
  * Returns the sample rate (> 0) on success, or throws.
  */

@@ -403,21 +403,21 @@ int main(int argc, char *argv[]) {
   // lacks or an out-of-range id ends the run; a model without a map warns
   // and goes on (Issue #1019 / #1399, language_code.hpp).
   if (runConfig.language) {
-    try {
-      const auto selection =
-          piper::resolveLanguageOption(runConfig.language.value(), voice.modelConfig);
-      if (!selection.warning.empty()) {
-        spdlog::warn("{}", selection.warning);
+      try {
+          const auto selection =
+              piper::resolveLanguageOption(runConfig.language.value(), voice.modelConfig);
+          if (!selection.warning.empty()) {
+              spdlog::warn("{}", selection.warning);
+          }
+          piper::applyLanguageSelection(voice.synthesisConfig, selection);
+          if (selection.languageId) {
+              spdlog::info("Resolved language '{}' to ID {}", runConfig.language.value(),
+                           selection.languageId.value());
+          }
+      } catch (const piper::LanguageCodeError& e) {
+          cerr << "piper-plus: --language: " << e.what() << endl;
+          return EXIT_FAILURE;
       }
-      piper::applyLanguageSelection(voice.synthesisConfig, selection);
-      if (selection.languageId) {
-        spdlog::info("Resolved language '{}' to ID {}", runConfig.language.value(),
-                     selection.languageId.value());
-      }
-    } catch (const piper::LanguageCodeError &e) {
-      cerr << "piper-plus: --language: " << e.what() << endl;
-      return EXIT_FAILURE;
-    }
   }
 
   // Warn if languageId is set but model has no lid input
@@ -727,24 +727,28 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
     // The line's language_id / language follow the --language rules: an
     // unknown code or an out-of-range id ends the run, a model without a
     // language_id_map warns once (Issue #1019 / #1399, language_code.hpp).
-    if (lineRoot.contains("language_id") || lineRoot.contains("language")) {
-      try {
-        const auto selection =
-            lineRoot.contains("language_id")
-                ? piper::resolveLanguageId(lineRoot["language_id"].get<int64_t>(),
-                                           voice.modelConfig)
-                : piper::resolveLanguageCode(lineRoot["language"].get<std::string>(),
-                                             voice.modelConfig);
-        static bool warnedNoMap = false;
-        if (!selection.warning.empty() && !warnedNoMap) {
-          spdlog::warn("{}", selection.warning);
-          warnedNoMap = true;
+    // "language": "" is no language, as when the field is absent.
+    const bool lineHasLanguage =
+        lineRoot.contains("language") &&
+        !(lineRoot["language"].is_string() && lineRoot["language"].get<std::string>().empty());
+    if (lineRoot.contains("language_id") || lineHasLanguage) {
+        try {
+            const auto selection =
+                lineRoot.contains("language_id")
+                    ? piper::resolveLanguageId(lineRoot["language_id"].get<int64_t>(),
+                                               voice.modelConfig)
+                    : piper::resolveLanguageCode(lineRoot["language"].get<std::string>(),
+                                                 voice.modelConfig);
+            static bool warnedNoMap = false;
+            if (!selection.warning.empty() && !warnedNoMap) {
+                spdlog::warn("{}", selection.warning);
+                warnedNoMap = true;
+            }
+            piper::applyLanguageSelection(voice.synthesisConfig, selection);
+        } catch (const piper::LanguageCodeError& e) {
+            cerr << "piper-plus: JSON input: " << e.what() << endl;
+            exit(EXIT_FAILURE);
         }
-        piper::applyLanguageSelection(voice.synthesisConfig, selection);
-      } catch (const piper::LanguageCodeError &e) {
-        cerr << "piper-plus: JSON input: " << e.what() << endl;
-        exit(EXIT_FAILURE);
-      }
     }
 
     if (lineRoot.contains("speaker_embedding")) {
@@ -1293,7 +1297,13 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
       runConfig.speakerEmbeddingPath = filesystem::path(argv[++i]);
     } else if (arg == "-l" || arg == "--language") {
       ensureArg(argc, argv, i);
-      runConfig.language = argv[++i];
+      // --language "" is no language (auto-detection), as when it is absent.
+      std::string value = argv[++i];
+      if (value.empty()) {
+          runConfig.language.reset();
+      } else {
+          runConfig.language = std::move(value);
+      }
     } else if (arg == "--noise_scale" || arg == "--noise-scale") {
       ensureArg(argc, argv, i);
       runConfig.noiseScale = stof(argv[++i]);

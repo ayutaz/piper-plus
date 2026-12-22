@@ -106,6 +106,10 @@ TEST(LanguageCode, PlainCodesAndIdsResolve) {
 
 TEST(LanguageCode, UnknownCodeIsAnErrorNamingTheCodes) {
     const auto config = sixLangConfig();
+    // "" is listed for the resolver alone: its callers (the CLI --language,
+    // the --json-input `language`, the C API) treat an empty code as no
+    // language before resolving (rule 8, cli_language_code_test.cmake and
+    // test_c_api_integration.cpp).
     for (const char* code : {"xx", "ko", "PT-pt", "pt-Pt", "pt_PT", "PT", "5a", ""}) {
         const auto err = errorOf(code, config);
         ASSERT_FALSE(err.empty()) << "'" << code << "' was accepted";
@@ -178,5 +182,55 @@ TEST(LanguageCode, PortugueseCodesPhonemizeAsTheFixture) {
             }
         }
         EXPECT_GT(count, 0) << "fixture has no examples";
+    }
+}
+
+// piper_plus_set_language (C API): the options' language_id of one synthesis
+// call against the language set on the engine. -1 (the default) takes the
+// engine's id and dialect; an id >= 0 wins and keeps the dialect only when
+// it is the id of the engine's language.
+TEST(LanguageCode, SynthesisLanguageCombinesEngineAndOptions) {
+    const auto config = sixLangConfig();
+    const auto ptPT = piper::resolveLanguageCode("pt-PT", config);
+
+    auto s = piper::synthesisLanguage(ptPT, -1);
+    EXPECT_EQ(s.languageId, 5);
+    EXPECT_TRUE(s.europeanPortuguese);
+
+    s = piper::synthesisLanguage(ptPT, 5);  // the same language: dialect kept
+    EXPECT_EQ(s.languageId, 5);
+    EXPECT_TRUE(s.europeanPortuguese);
+
+    s = piper::synthesisLanguage(ptPT, 1);  // another language: no dialect
+    EXPECT_EQ(s.languageId, 1);
+    EXPECT_FALSE(s.europeanPortuguese);
+
+    // Nothing set: -1 leaves the id alone (auto-detect), an id is used as is.
+    const piper::LanguageSelection unset;
+    s = piper::synthesisLanguage(unset, -1);
+    EXPECT_FALSE(s.languageId.has_value());
+    EXPECT_FALSE(s.europeanPortuguese);
+    s = piper::synthesisLanguage(unset, 5);
+    EXPECT_EQ(s.languageId, 5);
+    EXPECT_FALSE(s.europeanPortuguese);
+
+    // A model without a language_id_map: the engine has the dialect only.
+    const auto noMap = piper::resolveLanguageCode("pt-pt", piper::ModelConfig{});
+    s = piper::synthesisLanguage(noMap, -1);
+    EXPECT_FALSE(s.languageId.has_value());
+    EXPECT_TRUE(s.europeanPortuguese);
+    s = piper::synthesisLanguage(noMap, 0);
+    EXPECT_EQ(s.languageId, 0);
+    EXPECT_FALSE(s.europeanPortuguese);
+    EXPECT_TRUE(s.warning.empty());
+}
+
+// The C++ entry points take one language code, not a combination such as
+// "ja-en" or "ja-pt-PT": such a value is a code the map lacks, an error like
+// any other unknown code (rule 9 has no combined-code entry to cover here).
+TEST(LanguageCode, CombinedCodesAreNotAccepted) {
+    const auto config = sixLangConfig();
+    for (const char* code : {"ja-en", "ja-pt-PT", "en-pt"}) {
+        EXPECT_THROW(piper::resolveLanguageOption(code, config), piper::LanguageCodeError) << code;
     }
 }

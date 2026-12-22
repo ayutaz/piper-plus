@@ -121,6 +121,12 @@ struct PiperPlusEngine {
     std::string g2pPhonemeStr;
     std::string g2pLanguage;
     std::string availableLanguagesStr;
+
+    // piper_plus_set_language: the language id (none without a
+    // language_id_map, or when nothing is set) and the Portuguese dialect of
+    // later synthesis. Kept apart from voice.synthesisConfig, which the
+    // per-call guards restore.
+    piper::LanguageSelection language;
 };
 
 // ===== RAII guards (M5-1) =====
@@ -180,8 +186,9 @@ static constexpr size_t MAX_TEXT_LENGTH = 1024 * 1024; // 1 MB
 
 // ===== Shared helper: apply synthesis options =====
 
-static void applySynthOptions(piper::SynthesisConfig &synthConfig,
-                              const PiperPlusSynthOptions *opts) {
+static void applySynthOptions(piper::SynthesisConfig& synthConfig,
+                              const PiperPlusSynthOptions* opts,
+                              const piper::LanguageSelection& engineLanguage) {
     PiperPlusSynthOptions effectiveOpts;
     if (opts) {
         effectiveOpts = *opts;
@@ -198,9 +205,11 @@ static void applySynthOptions(piper::SynthesisConfig &synthConfig,
     if (effectiveOpts.speaker_id >= 0) {
         synthConfig.speakerId = effectiveOpts.speaker_id;
     }
-    if (effectiveOpts.language_id >= 0) {
-        synthConfig.languageId = effectiveOpts.language_id;
-    }
+    // language_id -1 takes the language of piper_plus_set_language (if any);
+    // an id >= 0 wins and keeps that language's dialect only when it is the
+    // same language (piper_plus.h, language_code.hpp synthesisLanguage).
+    piper::applyLanguageSelection(
+        synthConfig, piper::synthesisLanguage(engineLanguage, effectiveOpts.language_id));
     synthConfig.noiseScale = effectiveOpts.noise_scale;
     synthConfig.lengthScale = effectiveOpts.length_scale;
     synthConfig.noiseW = effectiveOpts.noise_w;
@@ -453,7 +462,7 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synthesize(
         ConfigGuard cfgGuard(engine->voice.synthesisConfig);
 
         // Apply options
-        applySynthOptions(engine->voice.synthesisConfig, opts);
+        applySynthOptions(engine->voice.synthesisConfig, opts, engine->language);
 
         // Validate speaker_id / language_id bounds
         PiperPlusStatus idCheck = validateSynthIds(engine);
@@ -549,6 +558,36 @@ PIPER_PLUS_API int32_t piper_plus_language_id(
     return static_cast<int32_t>(it->second);
 }
 
+PIPER_PLUS_API PiperPlusStatus piper_plus_set_language(PiperPlusEngine* engine,
+                                                       const char* language) {
+    if (!engine) {
+        set_error("engine is NULL");
+        return PIPER_PLUS_ERR;
+    }
+    // NULL or "": no language, back to auto-detection.
+    if (!language || language[0] == '\0') {
+        engine->language = piper::LanguageSelection{};
+        return PIPER_PLUS_OK;
+    }
+    try {
+        // Resolved before anything changes: an error leaves the engine's
+        // language as it was (Issue #1019 / #1399, language_code.hpp).
+        auto selection = piper::resolveLanguageCode(language, engine->voice.modelConfig);
+        if (!selection.warning.empty()) {
+            spdlog::warn("{}", selection.warning);
+            selection.warning.clear();
+        }
+        engine->language = std::move(selection);
+        return PIPER_PLUS_OK;
+    } catch (const piper::LanguageCodeError& e) {
+        set_error(e.what());
+        return PIPER_PLUS_ERR_TEXT;
+    } catch (const std::exception& e) {
+        set_error(e.what());
+        return PIPER_PLUS_ERR;
+    }
+}
+
 // ===== ZH-EN code-switching dispatch toggle (Issue #384) =====
 
 PIPER_PLUS_API PiperPlusStatus piper_plus_set_zh_en_dispatch(
@@ -602,7 +641,7 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
         engine->iterState.configSnapshot_ = engine->voice.synthesisConfig;
 
         // Apply options
-        applySynthOptions(engine->voice.synthesisConfig, opts);
+        applySynthOptions(engine->voice.synthesisConfig, opts, engine->language);
 
         // Validate speaker_id / language_id bounds
         PiperPlusStatus idCheck = validateSynthIds(engine);
@@ -1142,7 +1181,7 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_phonemize(
             piper::LanguageSelection selection;
             try {
                 selection = piper::resolveLanguageCode(language, engine->voice.modelConfig);
-            } catch (const piper::LanguageCodeError &e) {
+            } catch (const piper::LanguageCodeError& e) {
                 set_error(e.what());
                 return PIPER_PLUS_ERR_TEXT;
             }
@@ -1156,6 +1195,13 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_phonemize(
                 explicitLangId = *selection.languageId;
             }
             piper::applyLanguageSelection(engine->voice.synthesisConfig, selection);
+        } else {
+            // No language (NULL or ""): the one of piper_plus_set_language,
+            // as synthesis reads it; auto-detection when none is set.
+            if (engine->language.languageId) {
+                explicitLangId = *engine->language.languageId;
+            }
+            piper::applyLanguageSelection(engine->voice.synthesisConfig, engine->language);
         }
 
         // Before the custom dictionary (docs/spec/input-sanitize-contract.toml).
@@ -1595,7 +1641,7 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_g2p_phonemize(
             piper::LanguageSelection selection;
             try {
                 selection = piper::resolveLanguageCode(language, handle->voice.modelConfig);
-            } catch (const piper::LanguageCodeError &e) {
+            } catch (const piper::LanguageCodeError& e) {
                 set_error(e.what());
                 return PIPER_PLUS_ERR_TEXT;
             }
