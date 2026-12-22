@@ -75,7 +75,7 @@ inference-gpu = [
 ]
 
 multilingual = [
-    "pypinyin>=0.55.0",
+    "pypinyin>=0.56.0",
     "g2pk2>=0.0.3",
 ]
 

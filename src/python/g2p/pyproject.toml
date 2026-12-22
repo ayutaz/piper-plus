@@ -35,7 +35,7 @@ readme = "README.md"
 # data (#1021). Bump it with docs/guides/development/pyopenjtalk-plus-upgrade.md.
 ja = ["pyopenjtalk-plus==0.4.1.post9"]
 en = ["numpy>=1.26.4", "nltk>=3.10.4", "joblib>=1.5.0", "inflect>=0.3.1"]
-zh = ["pypinyin>=0.55.0,<1"]
+zh = ["pypinyin>=0.56.0,<1"]
 ko = [
     "g2pk2>=0.0.3,<1",
     "python-mecab-ko>=1.3.7,<2 ; python_full_version < '3.13' and sys_platform != 'win32'",
@@ -50,7 +50,7 @@ all = [
     "nltk>=3.10.4",
     "joblib>=1.5.0",
     "inflect>=0.3.1",
-    "pypinyin>=0.55.0,<1",
+    "pypinyin>=0.56.0,<1",
     "g2pk2>=0.0.3,<1",
     "python-mecab-ko>=1.3.7,<2 ; python_full_version < '3.13' and sys_platform != 'win32'",
 ]

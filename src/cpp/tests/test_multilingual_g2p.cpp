@@ -938,3 +938,126 @@ TEST(SwedishLidMatrixTest, FixtureMatrixParity) {
     }
     EXPECT_GE(checked, 10) << "expected >=10 matrix cases, checked " << checked;
 }
+
+// =========================================================================
+// 16. Cross-runtime language segmentation fixture (Issue #1095).
+//
+// `src/cpp/tests/fixtures/language_segmentation_cases.json` is a byte-for-byte
+// copy of the canonical fixture named in
+// docs/spec/language-segmentation-mirrors.toml, kept in sync by
+// scripts/check_language_segmentation_consistency.py (generated from Python
+// `_segment_text_multilingual` by
+// scripts/regenerate_language_segmentation_fixture.py). Every case builds a
+// detector from `languages` + `default_latin`, runs segmentText, and requires
+// the (language, text) list to equal `expected` exactly. Cases listed under
+// `known_divergences.cpp` must still differ; one that matches fails the test
+// so the stale entry gets removed.
+// =========================================================================
+
+namespace {
+
+std::string findLanguageSegmentationCases() {
+    namespace fs = std::filesystem;
+    const std::vector<std::string> candidates = {
+        "src/cpp/tests/fixtures/language_segmentation_cases.json",
+        "tests/fixtures/language_segmentation_cases.json",
+        "../tests/fixtures/language_segmentation_cases.json",
+    };
+    for (const auto& c : candidates) {
+        if (fs::exists(c)) {
+            return c;
+        }
+    }
+    return "";
+}
+
+std::string formatSegments(const std::vector<std::pair<std::string, std::string>>& segs) {
+    nlohmann::json arr = nlohmann::json::array();
+    for (const auto& s : segs) {
+        arr.push_back({{"language", s.first}, {"text", s.second}});
+    }
+    return arr.dump(-1, ' ', false);
+}
+
+}  // namespace
+
+TEST(LanguageSegmentationContractTest, FixtureCasesMatch) {
+    const std::string path = findLanguageSegmentationCases();
+    ASSERT_FALSE(path.empty()) << "language segmentation fixture not found from working dir="
+                               << std::filesystem::current_path().string();
+
+    std::ifstream ifs(path);
+    ASSERT_TRUE(ifs.is_open()) << "could not open: " << path;
+    nlohmann::json json;
+    ASSERT_NO_THROW(ifs >> json) << "fixture is not valid JSON: " << path;
+    ASSERT_EQ(json.value("schema_version", -1), 1) << "unexpected schema_version";
+
+    ASSERT_TRUE(json.contains("cases") && json["cases"].is_array());
+    const auto& cases = json["cases"];
+    ASSERT_FALSE(cases.empty()) << "fixture `cases` must be non-empty";
+
+    std::unordered_map<std::string, std::string> divergences;
+    if (json.contains("known_divergences") && json["known_divergences"].contains("cpp")) {
+        for (const auto& [id, reason] : json["known_divergences"]["cpp"].items()) {
+            divergences[id] = reason.get<std::string>();
+        }
+    }
+
+    std::vector<std::string> failures;
+    std::unordered_map<std::string, bool> seenIds;
+    for (const auto& c : cases) {
+        const std::string id = c.at("id").get<std::string>();
+        seenIds[id] = true;
+
+        std::vector<std::string> languages;
+        for (const auto& l : c.at("languages")) {
+            languages.push_back(l.get<std::string>());
+        }
+        const std::string defaultLatin = c.at("default_latin").get<std::string>();
+        const std::string text = c.at("text").get<std::string>();
+
+        std::vector<std::pair<std::string, std::string>> expected;
+        for (const auto& e : c.at("expected")) {
+            expected.emplace_back(e.at("language").get<std::string>(),
+                                  e.at("text").get<std::string>());
+        }
+
+        UnicodeLanguageDetector det{languages, defaultLatin};
+        std::vector<std::pair<std::string, std::string>> actual;
+        for (const auto& seg : det.segmentText(text)) {
+            actual.emplace_back(seg.lang, seg.text);
+        }
+
+        const bool matches = actual == expected;
+        const auto div = divergences.find(id);
+        if (div == divergences.end()) {
+            if (!matches) {
+                failures.push_back("case `" + id + "` input=" + nlohmann::json(text).dump() +
+                                   "\n    expected=" + formatSegments(expected) +
+                                   "\n    actual  =" + formatSegments(actual));
+            }
+        } else if (matches) {
+            failures.push_back("case `" + id +
+                               "` now matches the fixture; remove it from "
+                               "known_divergences.cpp (reason was: " +
+                               div->second + ")");
+        }
+    }
+
+    for (const auto& [id, reason] : divergences) {
+        if (seenIds.find(id) == seenIds.end()) {
+            failures.push_back("known_divergences.cpp names unknown case `" + id + "`");
+        }
+    }
+
+    std::string report;
+    for (const auto& f : failures) {
+        report += "\n  - " + f;
+    }
+    EXPECT_TRUE(failures.empty()) << failures.size() << " of " << cases.size()
+                                  << " language segmentation case(s) failed (" << path
+                                  << "):" << report
+                                  << "\n  -> if the canonical Python behaviour changed, "
+                                     "regenerate with "
+                                     "scripts/regenerate_language_segmentation_fixture.py";
+}

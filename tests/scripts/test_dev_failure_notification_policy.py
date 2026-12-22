@@ -73,10 +73,15 @@ def test_trusted_source_rejects_fork_dependabot_and_unprotected_contexts():
 
 def test_dedup_decision_is_bounded_and_side_effect_free():
     mod = _load()
-    title = "[ci-failure] deploy-huggingface.yml failed on dev"
+    title = mod.issue_title()
     assert mod.dedup_action([], title) == "create"
-    assert mod.dedup_action([title], title) == "comment"
+    assert mod.dedup_action([title], title) == "edit"
     assert mod.dedup_action([title, title], title) == "fail-closed"
+
+
+def test_one_title_for_every_workflow():
+    mod = _load()
+    assert mod.issue_title() == mod.ISSUE_TITLE == "[ci-failure] dev CI failures"
 
 
 def test_workflow_run_requires_derived_name_and_trusted_metadata(tmp_path):
@@ -105,51 +110,6 @@ def test_workflow_run_requires_derived_name_and_trusted_metadata(tmp_path):
     run["head_repository"] = {"full_name": mod.REPOSITORY}
     run.pop("name")
     assert mod.eligible_workflow_run(run, inventory)[0] is False
-
-
-def test_reporter_create_and_comment_are_mocked_and_deduplicated(tmp_path):
-    policy = _load()
-    reporter = _load_reporter()
-    (tmp_path / "dev.yml").write_text(
-        "name: Dev Build\non:\n  push:\n    branches: [dev]\n", encoding="utf-8"
-    )
-    run = {
-        "id": 123,
-        "name": "Dev Build",
-        "event": "push",
-        "conclusion": "failure",
-        "head_branch": "dev",
-        "repository": {"full_name": policy.REPOSITORY},
-        "head_repository": {"full_name": policy.REPOSITORY},
-        "actor": {"login": "maintainer"},
-    }
-    calls = []
-
-    def create_gh(args):
-        calls.append(args)
-        if args[:2] == ["issue", "list"]:
-            return __import__("subprocess").CompletedProcess(args, 0, "[]", "")
-        return __import__("subprocess").CompletedProcess(args, 0, "", "")
-
-    assert reporter.report_failure(
-        run, tmp_path, repository=policy.REPOSITORY, run_url="https://example/run", runner=create_gh
-    ) == "create"
-    assert calls[1][:2] == ["issue", "create"]
-
-    calls.clear()
-
-    def comment_gh(args):
-        calls.append(args)
-        if args[:2] == ["issue", "list"]:
-            return __import__("subprocess").CompletedProcess(
-                args, 0, '[{"number": 9, "title": "[ci-failure] Dev Build failed on dev"}]', ""
-            )
-        return __import__("subprocess").CompletedProcess(args, 0, "", "")
-
-    assert reporter.report_failure(
-        run, tmp_path, repository=policy.REPOSITORY, run_url="https://example/run", runner=comment_gh
-    ) == "comment"
-    assert calls[1][:3] == ["issue", "comment", "9"]
 
 
 def test_reporter_skips_lint_schedule_to_avoid_link_report_duplication(tmp_path):
@@ -215,7 +175,7 @@ def test_lint_schedule_other_failure_is_not_suppressed(tmp_path):
         failed_steps=["link-check: external links", "action-pin-gate: check"],
         runner=fake,
     ) == "create"
-    assert calls[1][:2] == ["issue", "create"]
+    assert any(call[:2] == ["issue", "create"] for call in calls)
 
 
 def test_lint_link_failure_is_not_suppressed_without_dedicated_success(tmp_path):
@@ -253,7 +213,7 @@ def test_lint_link_failure_is_not_suppressed_without_dedicated_success(tmp_path)
         dedicated_reported=False,
         runner=fake,
     ) == "create"
-    assert calls[1][:2] == ["issue", "create"]
+    assert any(call[:2] == ["issue", "create"] for call in calls)
 
 
 def test_listener_contract_matches_explicit_policy_inventory():
@@ -457,7 +417,8 @@ def test_second_attempt_failure_is_reported_with_its_attempt(tmp_path):
         run_url="https://example/run",
         runner=capture,
     ) == "create"
-    assert "Run attempt: 2" in bodies[0]
+    row = next(line for line in bodies[0].splitlines() if line.startswith("| Dev Build |"))
+    assert row.split("|")[3].strip() == "2"
 
 
 def test_dispatched_run_that_never_finished_is_reported(tmp_path):
@@ -560,7 +521,7 @@ def test_body_file_is_closed_before_gh_reads_it(tmp_path):
     def check(args):
         if "--body-file" in args:
             body = Path(args[args.index("--body-file") + 1])
-            assert body.read_text(encoding="utf-8").startswith("The trusted dev workflow")
+            assert body.read_text(encoding="utf-8").startswith("Dev workflows whose")
             if os.name == "posix":
                 target = os.stat(body)
                 for fd in range(3, 1024):
@@ -582,3 +543,309 @@ def test_body_file_is_closed_before_gh_reads_it(tmp_path):
         runner=check,
     ) == "create"
     assert held == []
+
+
+# --- one tracking Issue for every dev failure ------------------------------------
+
+
+class _FakeGitHub:
+    """gh stand-in: open Issues, the dev runs list and the calls made."""
+
+    def __init__(self, issues=(), runs=None, runs_fail=False):
+        self.issues = [dict(issue) for issue in issues]
+        self.runs = runs
+        self.runs_fail = runs_fail
+        self.calls = []
+        self.after_edit = None
+
+    def _by_number(self, number):
+        return next(issue for issue in self.issues if issue["number"] == number)
+
+    def __call__(self, args):
+        import subprocess
+
+        self.calls.append(args)
+
+        def ok(stdout=""):
+            return subprocess.CompletedProcess(args, 0, stdout, "")
+
+        if args[0] == "api":
+            if self.runs_fail:
+                return subprocess.CompletedProcess(args, 1, "", "HTTP 502")
+            return ok(json.dumps({"workflow_runs": list(self.runs or [])}))
+        if args[:2] == ["issue", "list"]:
+            return ok(json.dumps(self.issues))
+        if args[:2] == ["issue", "view"]:
+            return ok(json.dumps({"body": self._by_number(int(args[2]))["body"]}))
+        body = Path(args[args.index("--body-file") + 1]).read_text(encoding="utf-8")
+        if args[:2] == ["issue", "create"]:
+            title = args[args.index("--title") + 1]
+            self.issues.append({"number": 50 + len(self.issues), "title": title, "body": body})
+            return ok()
+        if args[:2] == ["issue", "edit"]:
+            self._by_number(int(args[2]))["body"] = body
+            if self.after_edit:
+                self.after_edit(self)
+            return ok()
+        raise AssertionError(f"unexpected gh call {args}")
+
+    def kinds(self):
+        return [tuple(call[:2]) for call in self.calls]
+
+
+def _write_inventory(tmp_path, *names):
+    for index, name in enumerate(names):
+        (tmp_path / f"w{index}.yml").write_text(
+            f"name: {name}\non:\n  push:\n    branches: [dev]\n", encoding="utf-8"
+        )
+
+
+def _row(run_id, *, attempt=1, failures=1, failed_at="2026-12-20T10:00:00Z"):
+    return {
+        "run_id": run_id,
+        "run_url": f"https://github.com/ayutaz/piper-plus/actions/runs/{run_id}",
+        "run_attempt": attempt,
+        "failed_at": failed_at,
+        "failures": failures,
+        "unfinished": False,
+    }
+
+
+def _tracking_issue(state, number=7):
+    policy = _load()
+    return {"number": number, "title": policy.ISSUE_TITLE, "body": policy.issue_body(state)}
+
+
+def _dev_run(run_id, name, conclusion, *, event="push", attempt=1):
+    return {
+        "id": run_id,
+        "name": name,
+        "event": event,
+        "status": "completed",
+        "conclusion": conclusion,
+        "run_attempt": attempt,
+        "head_branch": "dev",
+        "html_url": f"https://github.com/ayutaz/piper-plus/actions/runs/{run_id}",
+        "updated_at": "2026-12-21T09:30:00Z",
+    }
+
+
+def _report(tmp_path, gh, run=None, **kwargs):
+    policy = _load()
+    reporter = _load_reporter()
+    return reporter.report_failure(
+        run or _push_run(id=500, run_attempt=2, updated_at="2026-12-22T01:02:03Z"),
+        tmp_path,
+        repository=policy.REPOSITORY,
+        run_url="https://github.com/ayutaz/piper-plus/actions/runs/500",
+        runner=gh,
+        sleep=lambda _: None,
+        **kwargs,
+    )
+
+
+def _state_of(gh, number=None):
+    policy = _load()
+    issue = gh.issues[-1] if number is None else gh._by_number(number)
+    return policy.parse_state(issue["body"])
+
+
+def test_tracking_issue_is_created_when_none_is_open(tmp_path):
+    policy = _load()
+    _write_inventory(tmp_path, "Dev Build")
+    gh = _FakeGitHub(runs=[])
+    assert _report(tmp_path, gh) == "create"
+    assert ("issue", "create") in gh.kinds()
+    create = next(call for call in gh.calls if call[:2] == ["issue", "create"])
+    assert create[create.index("--title") + 1] == policy.ISSUE_TITLE
+    assert ("issue", "comment") not in gh.kinds()
+    assert _state_of(gh) == {
+        "Dev Build": {
+            "run_id": 500,
+            "run_url": "https://github.com/ayutaz/piper-plus/actions/runs/500",
+            "run_attempt": 2,
+            "failed_at": "2026-12-22T01:02:03Z",
+            "failures": 1,
+            "unfinished": False,
+        }
+    }
+    body = gh.issues[-1]["body"]
+    assert "| Dev Build | [500](https://github.com/ayutaz/piper-plus/actions/runs/500) | 2 | 2026-12-22 01:02 | 1 |" in body
+
+
+def test_open_tracking_issue_is_edited_not_commented(tmp_path):
+    _write_inventory(tmp_path, "Dev Build", "Go CI")
+    gh = _FakeGitHub(issues=[_tracking_issue({"Go CI": _row(400)})], runs=[])
+    assert _report(tmp_path, gh) == "edit"
+    assert ("issue", "edit") in gh.kinds()
+    assert ("issue", "create") not in gh.kinds()
+    assert ("issue", "comment") not in gh.kinds()
+    edit = next(call for call in gh.calls if call[:2] == ["issue", "edit"])
+    assert edit[2] == "7"
+    assert set(_state_of(gh, 7)) == {"Dev Build", "Go CI"}
+
+
+def test_two_open_tracking_issues_fail_closed(tmp_path):
+    _write_inventory(tmp_path, "Dev Build")
+    gh = _FakeGitHub(issues=[_tracking_issue({}, 7), _tracking_issue({}, 8)], runs=[])
+    with pytest.raises(RuntimeError, match="multiple open matching issues"):
+        _report(tmp_path, gh)
+    assert not any(call[:2] in (["issue", "create"], ["issue", "edit"]) for call in gh.calls)
+
+
+def test_issue_with_another_title_is_not_the_tracking_issue(tmp_path):
+    _write_inventory(tmp_path, "Dev Build")
+    old = {"number": 3, "title": "[ci-failure] Dev Build failed on dev", "body": "x"}
+    gh = _FakeGitHub(issues=[old], runs=[])
+    assert _report(tmp_path, gh) == "create"
+    assert gh._by_number(3)["body"] == "x"
+
+
+def test_existing_row_of_the_workflow_is_replaced_and_counted(tmp_path):
+    _write_inventory(tmp_path, "Dev Build")
+    gh = _FakeGitHub(issues=[_tracking_issue({"Dev Build": _row(300, failures=2)})], runs=[])
+    assert _report(tmp_path, gh) == "edit"
+    row = _state_of(gh, 7)["Dev Build"]
+    assert (row["run_id"], row["run_attempt"], row["failures"]) == (500, 2, 3)
+    assert gh._by_number(7)["body"].count("| Dev Build |") == 1
+
+
+def test_workflow_whose_newest_dev_run_passed_is_dropped(tmp_path):
+    _write_inventory(tmp_path, "Dev Build", "Go CI", "CI")
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"Go CI": _row(400), "CI": _row(410)})],
+        runs=[
+            _dev_run(450, "Go CI", "success"),
+            _dev_run(420, "Go CI", "failure"),
+            _dev_run(430, "CI", "failure"),
+        ],
+    )
+    assert _report(tmp_path, gh) == "edit"
+    state = _state_of(gh, 7)
+    assert set(state) == {"Dev Build", "CI"}
+    # A newer failure in the window replaces the stored one.
+    assert (state["CI"]["run_id"], state["CI"]["failures"]) == (430, 2)
+
+
+def test_rerun_attempt_that_passed_drops_the_row(tmp_path):
+    _write_inventory(tmp_path, "Dev Build", "Go CI")
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"Go CI": _row(400, attempt=1)})],
+        runs=[_dev_run(400, "Go CI", "success", attempt=2)],
+    )
+    _report(tmp_path, gh)
+    assert set(_state_of(gh, 7)) == {"Dev Build"}
+
+
+def test_pull_request_runs_and_older_successes_do_not_drop_a_row(tmp_path):
+    _write_inventory(tmp_path, "Dev Build", "Go CI", "CI")
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"Go CI": _row(400), "CI": _row(410)})],
+        runs=[
+            _dev_run(460, "Go CI", "success", event="pull_request"),
+            _dev_run(390, "CI", "success"),
+        ],
+    )
+    _report(tmp_path, gh)
+    assert set(_state_of(gh, 7)) == {"Dev Build", "Go CI", "CI"}
+
+
+def test_workflow_absent_from_the_runs_window_keeps_its_row(tmp_path):
+    _write_inventory(tmp_path, "Dev Build", "Go CI")
+    gh = _FakeGitHub(
+        issues=[_tracking_issue({"Go CI": _row(400)})],
+        runs=[_dev_run(501, "Dev Build", "success")],
+    )
+    _report(tmp_path, gh)
+    state = _state_of(gh, 7)
+    assert state["Go CI"] == _row(400)
+    # The reported run stays even when the window holds a newer success.
+    assert state["Dev Build"]["run_id"] == 500
+
+
+def test_newer_dev_failure_of_the_reported_workflow_updates_its_row(tmp_path):
+    _write_inventory(tmp_path, "Dev Build")
+    gh = _FakeGitHub(runs=[_dev_run(520, "Dev Build", "failure")])
+    assert _report(tmp_path, gh) == "create"
+    row = _state_of(gh)["Dev Build"]
+    assert (row["run_id"], row["run_attempt"], row["failures"]) == (520, 1, 2)
+
+
+def test_runs_api_failure_skips_pruning(tmp_path):
+    _write_inventory(tmp_path, "Dev Build", "Go CI")
+    gh = _FakeGitHub(issues=[_tracking_issue({"Go CI": _row(400)})], runs_fail=True)
+    assert _report(tmp_path, gh) == "edit"
+    assert set(_state_of(gh, 7)) == {"Dev Build", "Go CI"}
+
+
+def test_runs_window_reads_at_most_two_pages_of_dev_runs(tmp_path):
+    _write_inventory(tmp_path, "Dev Build")
+    gh = _FakeGitHub(runs=[_dev_run(i, "Other", "success") for i in range(100)])
+    _report(tmp_path, gh)
+    api = [call for call in gh.calls if call[0] == "api"]
+    assert len(api) == 2
+    assert all("branch=dev&status=completed&per_page=100" in call[1] for call in api)
+
+
+def test_row_of_a_workflow_no_longer_in_the_inventory_is_dropped(tmp_path):
+    _write_inventory(tmp_path, "Dev Build")
+    gh = _FakeGitHub(issues=[_tracking_issue({"Removed": _row(400)})], runs=[])
+    _report(tmp_path, gh)
+    assert set(_state_of(gh, 7)) == {"Dev Build"}
+
+
+def test_edit_is_retried_when_a_concurrent_report_overwrote_the_row(tmp_path):
+    policy = _load()
+    _write_inventory(tmp_path, "Dev Build", "Go CI")
+    gh = _FakeGitHub(issues=[_tracking_issue({})], runs=[])
+    overwritten = []
+
+    def race(fake):
+        # Another workflow's report writes its own body right after ours once.
+        if not overwritten:
+            overwritten.append(True)
+            fake._by_number(7)["body"] = policy.issue_body({"Go CI": _row(400)})
+
+    gh.after_edit = race
+    assert _report(tmp_path, gh) == "edit"
+    assert gh.kinds().count(("issue", "edit")) == 2
+    assert set(_state_of(gh, 7)) == {"Dev Build", "Go CI"}
+
+
+def test_edit_gives_up_after_three_overwrites(tmp_path):
+    policy = _load()
+    _write_inventory(tmp_path, "Dev Build")
+    gh = _FakeGitHub(issues=[_tracking_issue({})], runs=[])
+
+    def always(fake):
+        fake._by_number(7)["body"] = policy.issue_body({})
+
+    gh.after_edit = always
+    with pytest.raises(RuntimeError, match="after 3 writes"):
+        _report(tmp_path, gh)
+    assert gh.kinds().count(("issue", "edit")) == 3
+
+
+def test_empty_table_says_nothing_is_failing_and_keeps_the_state():
+    policy = _load()
+    body = policy.issue_body({})
+    assert "No workflow is currently failing on dev" in body
+    assert policy.parse_state(body) == {}
+
+
+def test_state_round_trips_and_cannot_end_the_comment_early():
+    policy = _load()
+    state = {"A | <b> -->": _row(1)}
+    body = policy.issue_body(state)
+    assert "-->" not in body.split("<!-- dev-failure-state:")[1].rsplit("-->", 1)[0]
+    assert policy.parse_state(body) == state
+    assert "A \\| <b> -->" in body
+
+
+def test_broken_state_comment_reads_as_empty():
+    policy = _load()
+    assert policy.parse_state("") == {}
+    assert policy.parse_state("<!-- dev-failure-state: {not json} -->") == {}
+    assert policy.parse_state(
+        '<!-- dev-failure-state: {"version": 1, "workflows": {"A": {"run_id": "x"}}} -->'
+    ) == {}

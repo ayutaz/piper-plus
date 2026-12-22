@@ -5,8 +5,8 @@
 [meta]
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
-spec_count = 42
-unique_paths = 327
+spec_count = 43
+unique_paths = 332
 
 # Forward index: spec → paths
 
@@ -320,6 +320,15 @@ paths = [
     "src/rust/piper-core/src/wasm.rs",
     "src/rust/piper-wasm/src/lib.rs",
     "src/wasm/openjtalk-web/models/multilingual-test-medium.onnx.json",
+]
+
+[spec."language-segmentation-mirrors.toml"]
+paths = [
+    "src/cpp/tests/fixtures/language_segmentation_cases.json",
+    "src/rust/piper-core/tests/fixtures/language_segmentation_cases.json",
+    "src/rust/piper-plus-g2p/tests/fixtures/language_segmentation_cases.json",
+    "src/wasm/g2p/test/fixtures/language_segmentation_cases.json",
+    "tests/fixtures/g2p/language_segmentation_cases.json",
 ]
 
 [spec."loanword-mirrors.toml"]
@@ -838,6 +847,11 @@ specs = [
 [path."src/cpp/portuguese_phonemize.hpp"]
 specs = [
     "pt-dialect-contract.toml",
+]
+
+[path."src/cpp/tests/fixtures/language_segmentation_cases.json"]
+specs = [
+    "language-segmentation-mirrors.toml",
 ]
 
 [path."src/cpp/tests/fixtures/swedish_lid_matrix.json"]
@@ -1822,6 +1836,11 @@ specs = [
     "language-id-map-contract.toml",
 ]
 
+[path."src/rust/piper-core/tests/fixtures/language_segmentation_cases.json"]
+specs = [
+    "language-segmentation-mirrors.toml",
+]
+
 [path."src/rust/piper-core/tests/fixtures/swedish_lid_matrix.json"]
 specs = [
     "swedish-lid-mirrors.toml",
@@ -1949,6 +1968,11 @@ specs = [
 [path."src/rust/piper-plus-g2p/tests/fixtures/input_sanitize_cases.json"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/rust/piper-plus-g2p/tests/fixtures/language_segmentation_cases.json"]
+specs = [
+    "language-segmentation-mirrors.toml",
 ]
 
 [path."src/rust/piper-plus-g2p/tests/fixtures/swedish_lid_matrix.json"]
@@ -2088,6 +2112,11 @@ specs = [
 [path."src/wasm/g2p/src/zh/index.js"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/wasm/g2p/test/fixtures/language_segmentation_cases.json"]
+specs = [
+    "language-segmentation-mirrors.toml",
 ]
 
 [path."src/wasm/g2p/test/fixtures/swedish_lid_matrix.json"]
@@ -2258,6 +2287,11 @@ specs = [
 [path."tests/fixtures/g2p/ja_question_marker_cases.json"]
 specs = [
     "japanese-question-marker-contract.toml",
+]
+
+[path."tests/fixtures/g2p/language_segmentation_cases.json"]
+specs = [
+    "language-segmentation-mirrors.toml",
 ]
 
 [path."tests/fixtures/g2p/phoneme_test_cases.json"]

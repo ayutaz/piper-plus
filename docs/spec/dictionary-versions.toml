@@ -37,7 +37,7 @@
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-12-18"
+last_updated = "2026-12-22"
 contract_version = 1
 status = "stable"
 applies_to = ["python", "rust", "go", "csharp", "cpp", "wasm-js", "kotlin", "swift"]
@@ -232,16 +232,16 @@ the empirically observed mirrors match the g2p-en 2.1.0 snapshot.
 #      chinese.rs / chinese.go).
 #
 # The pinyin tables ship in two parts:
-#   - pinyin_single.json: single-character → pinyin lookup (~700 KB).
-#   - pinyin_phrases.json: multi-character phrase → pinyin list (~1.9 MB).
+#   - pinyin_single.json: single-character → pinyin lookup (~750 KB).
+#   - pinyin_phrases.json: multi-character phrase → pinyin list (~2.0 MB).
 # Both are derived from pypinyin's bundled data (which itself derives from
 # Unicode CLDR + the Han Database), serialized as JSON for non-Python
 # runtimes.
 
 [chinese.pypinyin]
 package = "pypinyin"
-version = "0.55.0"
-pypi_constraint = ">=0.55.0,<1"  # current pin in src/python/g2p/pyproject.toml
+version = "0.56.0"
+pypi_constraint = ">=0.56.0,<1"  # current pin in src/python/g2p/pyproject.toml
 license = "MIT"
 copyright_holder = "mozillazg, 闲耘"
 upstream_url = "https://github.com/mozillazg/python-pinyin"
@@ -262,8 +262,8 @@ canonical_for = ["python-train", "python-runtime"]
 generator = "scripts/build_pinyin_dicts.py"
 shared_format_single = "JSON object: { \"<codepoint decimal>\": \"yi1,yi4\" }"
 shared_format_phrases = "JSON object: { \"phrase\": [[\"yi1\"], [\"ding1\"], ...] }"
-size_mb_approx_single = 0.7
-size_mb_approx_phrases = 1.9
+size_mb_approx_single = 0.75
+size_mb_approx_phrases = 2.0
 license = "MIT (pypinyin)"
 mirrors_single = [
     "src/rust/piper-plus-g2p/data/pinyin_single.json",

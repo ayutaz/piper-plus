@@ -2,7 +2,7 @@
 
 `.github/workflows/dev-failure-notifier.yml` (workflow 名 `Dev failure notifier`)
 は、保護された `dev` で `push` または `schedule` として走った workflow が
-`failure` で終わったときに、その失敗を Issue に集める listener です (#1114)。
+`failure` で終わったときに、その失敗を 1 件の Issue の表に集める listener です (#1114)。
 required gate (`ci-required` / `required-gate/all-workflows`) の判定には
 関与せず、失敗を見落とさないための通知だけを担います。
 
@@ -12,11 +12,26 @@ required gate (`ci-required` / `required-gate/all-workflows`) の判定には
 - reporter (`scripts/report_dev_workflow_failure.py`) は、保護された default
   branch (`dev`) を checkout し、その時点の workflow ファイルから対象一覧を
   導出し直してから判定する。event の内容だけを信用しない。
-- Issue のタイトルは `[ci-failure] <workflow 名> failed on dev`。
+- Issue は全 workflow で 1 件だけで、タイトルは `[ci-failure] dev CI failures`
+  (`dev_failure_notification_policy.ISSUE_TITLE`)。workflow ごとに Issue を作らず、
+  失敗のたびにコメントもしない。
   - 同じタイトルの open Issue が無ければ新規作成する。
-  - ちょうど 1 件あれば、その Issue に run の URL をコメントする。
+  - ちょうど 1 件あれば、その本文を書き換える (`gh issue edit --body-file`)。
   - 2 件以上あれば、どちらに書くか決められないので何も書かずに job を失敗させる
     (fail closed)。重複した Issue を 1 件にまとめれば次の失敗から元に戻る。
+- 本文は、`dev` の最新の `push` / `schedule` の run が失敗している workflow の表です。
+  列は workflow 名、最新の失敗 run へのリンク、run attempt、失敗した時刻 (UTC)、表に
+  載ってから記録した失敗の回数。同じ内容を本文末尾の HTML コメント
+  (`<!-- dev-failure-state: {...} -->`) に JSON で持ち、次の報告はそこから表を読み直す。
+- 報告のたびに、表を次のように更新する。
+  - 今回の run の行を足す (同じ workflow の行があれば置き換え、回数を 1 増やす)。
+  - Actions API で `dev` の完了済み run を新しい順に最大 200 件 (100 件 × 2 ページ)
+    読み、`push` / `schedule` のものだけを workflow 名ごとに一番新しい 1 件に絞る。
+    その run が表の失敗より新しく `success` なら、その workflow の行を消す (直った)。
+    `failure` ならその run で行を置き換える。200 件に入らなかった workflow の行は
+    そのまま残す。今回報告する run の行は常に残す。
+  - 対象一覧 (下記) から外れた workflow の行は消す。
+  - run の一覧が読めなかったときは、行を消さずに今回の行だけ足す (報告は止めない)。
 - 次の run は対象外で、何も書かない。
   - `pull_request` / `workflow_dispatch` など `push` / `schedule` 以外の event。
   - `dev` 以外の branch、fork や別 repository からの run。
@@ -28,7 +43,7 @@ required gate (`ci-required` / `required-gate/all-workflows`) の判定には
 
 `dev` への push の 1 回目の attempt が失敗し、その workflow が
 `rerun-runner-cancels.yml` の一覧にあり、失敗したジョブがすべて「ランナーが
-割り当てられないまま cancel された」ものなら、notifier は Issue を作りません
+割り当てられないまま cancel された」ものなら、notifier は Issue に載せません
 (判定は `scripts/classify_runner_cancels.py`、委ねる条件は
 `dev_failure_notification_policy.may_defer_to_rerun`)。
 
@@ -38,9 +53,9 @@ required gate (`ci-required` / `required-gate/all-workflows`) の判定には
 ため、この引き渡しで結果を受け取ります。dispatch のとき reporter は API から
 run の今の状態を読み、workflow 名が入力と一致することを確かめ、`workflow_run`
 のときと同じ条件で判定します。2 回目の attempt の失敗、待ち時間内に終わらな
-かった再実行 (「did not finish」と書く)、再実行しなかった run (commit が `dev`
-の先頭でなくなった、判定に失敗した) は、従来どおり Issue にします。Issue の本文
-には `Run attempt:` を書きます。
+かった再実行 (attempt の欄に「did not finish」と書く)、再実行しなかった run
+(commit が `dev` の先頭でなくなった、判定に失敗した) は、従来どおり Issue の表に
+載せます。表には run attempt の欄があります。
 
 判定の API がエラーのときは、ここで直接報告します (fail-closed)。dispatch は
 `dev` の ref からのみ受け付けます。
@@ -65,10 +80,24 @@ filter 特殊文字が含まれる場合は `\+` のようにエスケープし�
 
 ## Issue は自動で close しない
 
-notifier は Issue を作成またはコメントするだけで、後続の run が成功しても
-自動では close しません。原因を直したことを確認してから、人が close して
-ください。close 済みの Issue は重複判定の対象外なので、同じ workflow が再び
-失敗すると新しい Issue が作られます。
+notifier は Issue を作成するか本文を書き換えるだけで、close はしません。直った
+workflow の行は次の報告のときに表から消え、表が空になると本文は「No workflow is
+currently failing on dev」になります。それでも Issue は開いたままなので、確認した
+うえで人が close してください。close 済みの Issue は検索の対象外なので、次の失敗で
+新しい Issue が 1 件作られます。行が消えるのは、どれかの workflow の失敗を報告した
+ときだけです (成功した run では notifier は動きません)。
+
+## 同時に書いたときの取りこぼし
+
+notifier の concurrency group は workflow ごと
+(`dev-failure-notifier-<workflow 名>`) です。1 つの group にすると、GitHub は待って
+いる run を 1 件しか残さず、ほかを cancel するためです。そのため別の workflow の
+報告が同時に走ると、後から書いた方が先の行を消すことがあります。reporter は本文を
+書いたあと 5 秒待って読み直し、自分の行が無ければ読み直した本文に足して書き直します
+(3 回まで。3 回とも消されたら job を失敗させる)。それでも、読み直したあとに別の報告
+が古い本文で書くと、その行は消えたままになります。消えた行は、その workflow が次に
+失敗したときに戻ります。また、Issue が無いときに 2 つの報告が同時に作成すると、
+Issue が 2 件になり、以降の報告は fail closed になります。1 件を close してください。
 
 ## 止め方
 
@@ -86,11 +115,11 @@ gh workflow enable "Dev failure notifier"
 
 次の scheduled workflow は、失敗を検出すると自分で Issue を作り、そのうえで
 run も `failure` で終わります。そのため notifier の `[ci-failure]` Issue と
-二重に通知されます。現状は意図して残している重複です。
+二重に通知されます (notifier の Issue では表の 1 行)。現状は意図して残している重複です。
 
 | workflow | 自前の Issue | run が failure になる理由 |
 |---|---|---|
-| `Action SHA Drift Detector` (`action-sha-drift.yml`) | `[action-sha-drift] Drift detected (<日付>)` | drift 検出時に detector が exit 1 (再試行後の取得失敗と件数の下限割れも exit 1 だが、自前の Issue は作らず notifier の Issue だけになる) |
+| `Action SHA Drift Detector` (`action-sha-drift.yml`) | `[action-sha-drift] Drift detected (<日付>)` | drift 検出時に detector が exit 1 (再試行後の取得失敗と件数の下限割れも exit 1 だが、自前の Issue は作らず notifier の表にだけ載る) |
 | `CLI Help Extract` (`cli-help-extract.yml`) | `[cli-help-drift] CLI help drift detected (<日付>)` | `Fail on drift` step が exit 1 |
 | `Rekor Verify` (`rekor-verify.yml`) | `[rekor-verify] verify failed (<日付>)` | verify step が失敗する (冒頭コメントの「continue-on-error」は現状と異なる) |
 | `Release Artifact Verification` (`release-verify.yml`) | `release-verify-failure: <日付> on <sha>` | registry 検証 job が failure |
@@ -102,4 +131,4 @@ run も `failure` で終わります。そのため notifier の `[ci-failure]` 
 います。同じ run で `Link-check scheduled issue report` job が成功し、かつ失敗
 した step がすべて `link-check:` で始まるときだけ notifier は書きません。この
 job は #1172 で追加される予定で、それまでは link-check だけの失敗でも notifier
-が Issue を作ります。link-check 以外の step が失敗した場合は常に通知します。
+の表に載ります。link-check 以外の step が失敗した場合は常に通知します。

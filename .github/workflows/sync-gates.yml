@@ -9,6 +9,9 @@ name: Sync Gates
 #   swedish    -- the Swedish per-word LID function-word table and its mirrors
 #                 (scripts/check_swedish_lid_consistency.py,
 #                 docs/spec/swedish-lid-mirrors.toml).
+#   segmentation -- the language segmentation fixture and its copies
+#                 (scripts/check_language_segmentation_consistency.py,
+#                 docs/spec/language-segmentation-mirrors.toml, Issue #1095).
 #   dictionary -- data/dictionaries/*.json and the CMU / pinyin dictionaries
 #                 against their bundled mirrors
 #                 (scripts/check_dictionary_consistency.py,
@@ -63,6 +66,11 @@ on:
       - '**/swedish_lid_matrix.json'
       - 'scripts/check_swedish_lid_consistency.py'
       - 'docs/spec/swedish-lid-mirrors.toml'
+      # segmentation
+      - '**/language_segmentation_cases.json'
+      - 'scripts/check_language_segmentation_consistency.py'
+      - 'scripts/regenerate_language_segmentation_fixture.py'
+      - 'docs/spec/language-segmentation-mirrors.toml'
       # dictionary
       - 'data/dictionaries/**.json'
       - 'src/wasm/openjtalk-web/assets/default_common_dict.json'
@@ -140,6 +148,11 @@ on:
       - '**/swedish_lid_matrix.json'
       - 'scripts/check_swedish_lid_consistency.py'
       - 'docs/spec/swedish-lid-mirrors.toml'
+      # segmentation
+      - '**/language_segmentation_cases.json'
+      - 'scripts/check_language_segmentation_consistency.py'
+      - 'scripts/regenerate_language_segmentation_fixture.py'
+      - 'docs/spec/language-segmentation-mirrors.toml'
       # dictionary
       - 'data/dictionaries/**.json'
       - 'src/wasm/openjtalk-web/assets/default_common_dict.json'
@@ -262,6 +275,12 @@ jobs:
               - '**/swedish_lid_matrix.json'
               - 'scripts/check_swedish_lid_consistency.py'
               - 'docs/spec/swedish-lid-mirrors.toml'
+              - '.github/workflows/sync-gates.yml'
+            segmentation:
+              - '**/language_segmentation_cases.json'
+              - 'scripts/check_language_segmentation_consistency.py'
+              - 'scripts/regenerate_language_segmentation_fixture.py'
+              - 'docs/spec/language-segmentation-mirrors.toml'
               - '.github/workflows/sync-gates.yml'
             dictionary:
               - 'data/dictionaries/**.json'
@@ -414,6 +433,17 @@ jobs:
             exit 1
           fi
           python scripts/check_swedish_lid_consistency.py
+
+      # ------------------------------------------------------------------
+      # Language segmentation fixture (every OS, Issue #1095)
+      # ------------------------------------------------------------------
+      - name: "segmentation: fixture schema"
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.filter.outputs.segmentation == 'true') }}
+        run: python scripts/check_language_segmentation_consistency.py --schema-only
+
+      - name: "segmentation: copies match the fixture byte for byte"
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.filter.outputs.segmentation == 'true') }}
+        run: python scripts/check_language_segmentation_consistency.py
 
       # ------------------------------------------------------------------
       # Dictionary mirrors (every OS)
