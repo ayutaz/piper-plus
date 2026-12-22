@@ -120,25 +120,67 @@ uv run --no-sync python scripts/cross_runtime_check.py touched
 
 ### 4. 機能 → ランタイム → 実装ファイル
 
-ランタイムごとに実装の場所が違う機能の表。正本は `scripts/cross_runtime_check.py` の `FEATURES`
-(下の要約はそのコピーで、`tests/scripts` の `test_cross_runtime_check.py` がずれを落とす)。
+ランタイムごとに実装の場所が違う機能の表。正本は台帳 `docs/spec/feature-matrix.toml` (`scripts/cross_runtime_check.py` の `FEATURES` がそれを読む。
+下の要約はそのコピーで、`tests/scripts` の `test_cross_runtime_check.py` がずれを落とす)。
 実装ファイルまでの表と、この変更で触ったファイル (**TOUCHED**)・無くなったファイル (MISSING) は次で出す:
 
 ```bash
 uv run --no-sync python scripts/cross_runtime_check.py features
-# 1 機能だけ: features --feature ssml  (inline_phonemes / raw_phonemes / text_splitter / streaming / ssml / phoneme_timing / cli_language)
+# 1 機能だけ: features --feature ssml  (key は docs/spec/feature-matrix.toml の [[feature]] の key)
 ```
 
 <!-- cross-runtime-features:begin -->
 | 機能 | 仕様 | 実装あり | 実装なし |
 |---|---|---|---|
-| インライン音素 `[[ phonemes ]]` (`inline_phonemes`) | なし | Go G2P, C# Core, C# CLI, C API | Python runtime, Rust core, WASM npm (TTS) |
-| raw phonemes 入力 (`--raw-phonemes`) (`raw_phonemes`) | なし | Go G2P, C# Core, C# CLI, C API | Python runtime, Rust CLI, WASM npm (TTS) |
-| 文単位分割 (text splitter) (`text_splitter`) | `docs/spec/text-splitter-contract.toml` | Python runtime, Rust core, Go runtime, C# Core, WASM npm (TTS), C API | - |
-| ストリーミング合成 (`streaming`) | `docs/spec/streaming-api-contract.toml` | Python runtime, Rust core, Go runtime, C# Core, C# CLI, WASM npm (TTS), C API | - |
-| SSML (`<speak>` / `<break>` / `<prosody rate>`) (`ssml`) | `docs/spec/ssml-contract.toml` | Python G2P, Python runtime, Rust G2P, Rust WASM, Go runtime, C# Core, WASM npm (G2P), WASM npm (TTS), C API | - |
-| Phoneme Timing 出力 (`phoneme_timing`) | `docs/spec/phoneme-timing-contract.toml` | Python runtime, Rust core, Rust CLI, Go runtime, C# Core, C# CLI, WASM npm (TTS), C API | - |
-| CLI の `--language` (と CLI フラグ全般) (`cli_language`) | `docs/spec/cli-flag-contract.toml` | Python runtime, Python train (infer_onnx), Rust CLI, Go CLI, C# CLI, C API | - |
+| 入力の制御文字除去 (Unicode Cc を音素化の前に消す) (`input_sanitize`) | `docs/spec/input-sanitize-contract.toml` | Python G2P, Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Rust G2P, Rust WASM, Go runtime, Go CLI, Go G2P, WASM npm (TTS), WASM npm (G2P), C API, iOS SPM, Swift G2P, Kotlin Android, Docker python-inference, Docker webui | - |
+| 文単位分割 (終止符で文に分け文ごとに処理、`[[ ]]` の中は切らない) (`text_splitter`) | `docs/spec/text-splitter-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go runtime, WASM npm (TTS), C API, iOS SPM, Docker python-inference | Go CLI, Docker webui |
+| 短テキスト合成品質改善 (A: 無音パディング + 後トリム / B: noise scale 動的調整 / C: 短い平文の前後 300ms 無音) (`short_text`) | `docs/spec/short-text-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, WASM npm (TTS), C API, iOS SPM, Docker python-inference, Docker webui | - |
+| SSML (`<speak>` / `<break>` / `<prosody rate>`) (`ssml`) | `docs/spec/ssml-contract.toml` | Python G2P, Python runtime, C# Core, Rust core, Rust CLI, Rust G2P, Rust WASM, Go runtime, Go CLI, WASM npm (TTS), WASM npm (G2P), C API | C# CLI, Go G2P, iOS SPM, Swift G2P, Kotlin Android, Docker python-inference, Docker webui |
+| インライン音素 `[[ phonemes ]]` (テキスト中の音素直接指定) (`inline_phonemes`) | なし | Python runtime, C# CLI, Go runtime, Go CLI, C API, iOS SPM, Kotlin Android | Python G2P, C# Core, Rust core, Rust CLI, Rust G2P, Rust WASM, Go G2P, WASM npm (TTS), WASM npm (G2P), Swift G2P, Docker python-inference, Docker webui |
+| raw phonemes 入力 (`--raw-phonemes`: stdin の 1 行 = 空白区切りの音素列 = 1 発話) (`raw_phonemes`) | `docs/spec/cli-flag-contract.toml` | C# CLI, C API | Python runtime, C# Core, Rust core, Rust CLI, Go runtime, Go CLI, WASM npm (TTS), iOS SPM, Docker python-inference, Docker webui |
+| ストリーミング文単位合成 (入力全体を先に合成せず、文ごとに合成して返す API / CLI) (`streaming`) | `docs/spec/streaming-api-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go runtime, WASM npm (TTS), C API, iOS SPM, Docker python-inference | Go CLI, Docker webui |
+| 音素ごとの時刻 (phoneme timing) の出力 (JSON / TSV / SRT) (`phoneme_timing`) | `docs/spec/phoneme-timing-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, WASM npm (TTS), C API, iOS SPM, Docker python-inference | Docker webui |
+| JSONL 入力 (1 行 1 発話で phoneme_ids / prosody_features / speaker_id 等を直接渡して合成) (`jsonl_input`) | `docs/spec/inference-input-contract.toml` | Python runtime, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, WASM npm (TTS), C API | C# Core, iOS SPM |
+| 文と文の間の無音 (--sentence-silence、既定 0.2 秒) (`sentence_silence`) | `docs/spec/cli-flag-contract.toml` | Python runtime, C# Core, WASM npm (TTS), C API, iOS SPM | C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, Docker python-inference, Docker webui |
+| 特定の音素の後の無音 (--phoneme-silence PHONEME:SECONDS) (`phoneme_silence`) | `docs/spec/cli-flag-contract.toml` | C# Core, Rust core, Rust CLI, Go runtime, Go CLI, C API | Python runtime, C# CLI, WASM npm (TTS), iOS SPM, Docker python-inference, Docker webui |
+| 合成パラメータ (length_scale / noise_scale / noise_w) の指定 (`synthesis_scales`) | `docs/spec/inference-input-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, WASM npm (TTS), C API, iOS SPM, Docker python-inference, Docker webui | - |
+| 出力音量の倍率 (--volume) (`volume`) | なし | Python runtime | C# Core, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, WASM npm (TTS), C API, iOS SPM, Docker python-inference, Docker webui |
+| speaker_embedding テンソルで声質を指定する (zero-shot) (`speaker_embedding_input`) | `docs/spec/inference-input-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, WASM npm (TTS), C API, iOS SPM | Docker python-inference, Docker webui |
+| 参照音声から speaker encoder で埋め込みを作る (voice cloning) (`voice_cloning`) | なし | C# Core, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, WASM npm (TTS) | Python runtime, C API, iOS SPM, Docker python-inference, Docker webui |
+| 話者 ID の指定 (`speaker_select`) | `docs/spec/inference-input-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, C API, iOS SPM, Docker python-inference, Docker webui | WASM npm (TTS) |
+| テキストの入力 (--text / --input-file / stdin) (`text_input`) | なし | Python runtime, C# CLI, Rust CLI, Go CLI, WASM npm (TTS), C API, iOS SPM, Docker python-inference, Docker webui | - |
+| 音声の出力先と形式 (ファイル・ディレクトリ・raw) (`audio_output`) | `docs/spec/audio-format-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, WASM npm (TTS), C API, Docker python-inference | Docker webui |
+| 合成後の自動再生 (`auto_play`) | なし | Python runtime, Rust core | C# CLI, Rust CLI, Go CLI, WASM npm (TTS), C API, Docker webui |
+| CLI の --language (`cli_language`) | `docs/spec/cli-flag-contract.toml` | Python runtime, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, WASM npm (TTS), C API, iOS SPM, Docker python-inference, Docker webui | - |
+| CLI 共通の操作 (help / version / debug / quiet) (`cli_common`) | `docs/spec/cli-flag-contract.toml` | Python runtime, C# CLI, Rust CLI, Go CLI, C API | WASM npm (TTS), Docker python-inference |
+| 旧 piper 互換で受け取るだけのフラグ (--espeak-data / --tashkeel-model) (`legacy_noop_flags`) | `docs/spec/cli-flag-contract.toml` | C# CLI | Python runtime, Rust CLI, Go CLI, C API |
+| CPU 推論最適化 (ORT セッション設定・warmup・.opt.onnx キャッシュ・intra threads) (`ort_session`) | `docs/spec/ort-session-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, C API, iOS SPM, Docker python-inference, Docker webui | WASM npm (TTS) |
+| G2P の文単位並列 (Issue #383) (`g2p_parallelism`) | `docs/spec/ort-session-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Go runtime, C API, iOS SPM | Rust CLI, Go CLI, WASM npm (TTS), Docker python-inference, Docker webui |
+| GPU / 実行デバイスの選択 (`gpu_device`) | `docs/spec/ort-provider-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, C API, iOS SPM, Docker python-inference | Docker webui |
+| バッチ合成 (--batch: テキストファイル 1 行 1 発話を出力ディレクトリへ) (`batch_mode`) | なし | Rust core, Rust CLI, Go CLI | Python runtime, C# CLI, C API |
+| テストモード (--test-mode: ONNX 推論を飛ばして phoneme ID だけ出す) (`test_mode`) | なし | C# CLI | Python runtime, Rust CLI, Go CLI, C API |
+| モデル名の解決 (エイリアス・自動ダウンロード・一覧・--config) (`model_resolution`) | `docs/spec/model-sha256-manifest.toml` | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, WASM npm (TTS), C API, Docker webui | iOS SPM, Docker python-inference |
+| モデルの保存先 (`model_dir`) | なし | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, C API, Docker webui | Docker python-inference |
+| 既定のモデル / config を env で指定 (`default_model`) | なし | C# Core, C# CLI, Rust CLI, Go runtime, Go CLI, C API | Python runtime, WASM npm (TTS), Docker python-inference, Docker webui |
+| モデルのライセンス注意表示とその抑止 (`model_notice`) | なし | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, WASM npm (TTS), C API, Docker python-inference, Docker webui | - |
+| OpenJTalk 辞書の自動ダウンロードとオフライン (`dictionary_download`) | なし | C# Core, C# CLI, Rust core, WASM npm (G2P), C API, Kotlin Android | Go runtime, Go CLI, Go G2P |
+| 辞書の場所の指定 (`dictionary_path`) | なし | C# Core, C# CLI, Go runtime, Go CLI, WASM npm (G2P), C API, iOS SPM, Kotlin Android | Rust core, Rust CLI, Rust G2P, Go G2P, WASM npm (TTS) |
+| カスタム辞書 (JSON v1/v2 / TSV) (`custom_dict`) | なし | Python G2P, Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Rust G2P, Go runtime, Go CLI, Go G2P, C API, iOS SPM, Kotlin Android | WASM npm (TTS), WASM npm (G2P), Swift G2P, Docker python-inference, Docker webui |
+| HTTP サーバー (TTS の HTTP API。Python http_server / Go serve / Docker の OpenAI 互換 API) (`http_server`) | なし | Python runtime, Go runtime, Go CLI, Docker python-inference | C# CLI, Rust CLI, WASM npm (TTS), C API |
+| Gradio WebUI (合成画面。Python runtime 版は学習タブ付き) (`webui`) | なし | Python runtime, Docker python-inference, Docker webui | - |
+| HTTP の音素タイミング エンドポイント (/api/phoneme-timing) (`phoneme_ids_http`) | `docs/spec/phoneme-timing-contract.toml` | Python runtime, Docker python-inference | Go runtime, Go CLI |
+| 日本語 G2P (言語コード ja → 日本語 phonemizer) (`lang_ja`) | `docs/spec/japanese-n-variant-contract.toml` | Python G2P, Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Rust G2P, Rust WASM, Go runtime, Go CLI, Go G2P, WASM npm (TTS), WASM npm (G2P), C API, Swift G2P, Kotlin Android, Docker python-inference, Docker webui | iOS SPM |
+| 英語 G2P (言語コード en → 英語 phonemizer) (`lang_en`) | なし | Python G2P, Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Rust G2P, Rust WASM, Go runtime, Go CLI, Go G2P, WASM npm (TTS), WASM npm (G2P), C API, iOS SPM, Swift G2P, Kotlin Android, Docker python-inference, Docker webui | - |
+| 中国語 G2P (言語コード zh → 中国語 phonemizer、tone1-5) (`lang_zh`) | `docs/spec/chinese-tone-contract.toml` | Python G2P, Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Rust G2P, Rust WASM, Go runtime, Go CLI, Go G2P, WASM npm (TTS), WASM npm (G2P), C API, iOS SPM, Swift G2P, Kotlin Android, Docker python-inference, Docker webui | - |
+| 韓国語 G2P (言語コード ko → 韓国語 phonemizer) (`lang_ko`) | なし | Python G2P, C# CLI, Rust core, Rust CLI, Rust G2P, Rust WASM, Go runtime, Go CLI, Go G2P, WASM npm (TTS), WASM npm (G2P), C API, iOS SPM, Swift G2P, Kotlin Android, Docker python-inference | Python runtime, C# Core |
+| ZH-EN 混在ピンイン化 (中国語に隣接する英単語を pinyin で読む) (`zh_en_loanword`) | `docs/spec/loanword-mirrors.toml` | Python G2P, Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Rust G2P, Rust WASM, Go runtime, Go CLI, Go G2P, WASM npm (TTS), WASM npm (G2P), C API, iOS SPM, Swift G2P, Kotlin Android | Docker python-inference, Docker webui |
+| スペイン語の音素化 (es) (`lang_es`) | なし | Python G2P, Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Rust G2P, Rust WASM, Go runtime, Go CLI, Go G2P, WASM npm (TTS), WASM npm (G2P), C API, iOS SPM, Swift G2P, Kotlin Android, Docker python-inference, Docker webui | - |
+| フランス語の音素化 (fr) (`lang_fr`) | なし | Python G2P, Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Rust G2P, Rust WASM, Go runtime, Go CLI, Go G2P, WASM npm (TTS), WASM npm (G2P), C API, iOS SPM, Swift G2P, Kotlin Android, Docker python-inference, Docker webui | - |
+| ブラジルポルトガル語の音素化 (pt / pt-BR) (`lang_pt`) | なし | Python G2P, Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Rust G2P, Rust WASM, Go runtime, Go CLI, Go G2P, WASM npm (TTS), WASM npm (G2P), C API, iOS SPM, Swift G2P, Kotlin Android, Docker python-inference, Docker webui | - |
+| ヨーロッパポルトガル語 (pt-PT) の方言切替 (`pt_dialect`) | `docs/spec/pt-dialect-contract.toml` | Python G2P, Python runtime, C# Core, Rust G2P, Go G2P, WASM npm (G2P), Swift G2P, Docker python-inference | C# CLI, Rust core, Rust CLI, Rust WASM, Go runtime, Go CLI, WASM npm (TTS), C API, iOS SPM, Kotlin Android, Docker webui |
+| スウェーデン語の音素化 (sv) (`lang_sv`) | なし | Python G2P, Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Rust G2P, Rust WASM, Go runtime, Go CLI, Go G2P, WASM npm (TTS), WASM npm (G2P), C API, iOS SPM, Swift G2P, Kotlin Android, Docker python-inference | Docker webui |
+| スウェーデン語の単語単位 言語判定 (per-word LID) (`swedish_lid`) | `docs/spec/swedish-lid-mirrors.toml` | Python G2P, Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Rust G2P, Rust WASM, Go runtime, Go CLI, Go G2P, WASM npm (TTS), WASM npm (G2P), C API, iOS SPM, Swift G2P, Kotlin Android, Docker python-inference, Docker webui | - |
+| 文字種による言語判定と多言語分割 (UnicodeLanguageDetector) (`language_detection`) | `docs/spec/language-segmentation-mirrors.toml` | Python G2P, Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Rust G2P, Rust WASM, Go runtime, Go CLI, Go G2P, WASM npm (TTS), WASM npm (G2P), C API, iOS SPM, Swift G2P, Kotlin Android, Docker python-inference, Docker webui | - |
 <!-- cross-runtime-features:end -->
 
 ある機能を Python で変えたら、「実装あり」の全ランタイムを追随させる。「実装なし」に新しく入れるかは影響度で決める。
