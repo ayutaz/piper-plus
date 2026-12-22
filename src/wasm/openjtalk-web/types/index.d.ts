@@ -18,19 +18,37 @@ export interface ModelConfigAudio {
   quality?: string;
 }
 
-/** Inference parameters from the model configuration. */
+/**
+ * Inference parameters from the model configuration. Any key may be absent:
+ * an absent key falls back to 0.4 / 1.0 / 0.5. `noise_scale_w` is the legacy
+ * name of `noise_w`, read only when `noise_w` is absent.
+ */
 export interface ModelConfigInference {
-  noise_scale: number;
-  length_scale: number;
-  noise_w: number;
+  noise_scale?: number;
+  length_scale?: number;
+  noise_w?: number;
+  /** Legacy name of noise_w. */
+  noise_scale_w?: number;
 }
 
 /** Model configuration loaded from the companion JSON file. */
 export interface ModelConfig {
   audio: ModelConfigAudio;
-  inference: ModelConfigInference;
+  /** Optional; scales the caller does not give come from here, then 0.4 / 1.0 / 0.5. */
+  inference?: ModelConfigInference;
   phoneme_id_map: Record<string, number[]>;
-  phoneme_type?: string;
+  /**
+   * Absent = "multilingual". Only "openjtalk", "bilingual" (read as
+   * multilingual) and "multilingual" load; any other value fails
+   * PiperPlus.initialize() with `piper-plus: config: unsupported-phoneme-type`.
+   */
+  phoneme_type?: PhonemeType;
+  /**
+   * Width of the speaker_embedding input. Checked against a static width in
+   * the model (`config-dim-mismatch` when different); required when the
+   * model declares a dynamic width (`dim-unknown` without it).
+   */
+  speaker_embedding_dim?: number;
   phoneme_map?: Record<string, string>;
   num_symbols: number;
   num_speakers: number;
@@ -97,15 +115,20 @@ export interface PiperPlusOptions {
 export interface SynthesizeOptions {
   /** Target language. Omit for auto-detection. */
   language?: Language;
-  /** Controls speaker variation. Default: 0.4. */
+  /** Controls speaker variation. Default: config.json inference.noise_scale, else 0.4. */
   noiseScale?: number;
-  /** Controls speech speed. Default: 1.0. */
+  /** Controls speech speed. Default: config.json inference.length_scale, else 1.0. */
   lengthScale?: number;
-  /** Controls phoneme duration variation. Default: 0.5. */
+  /**
+   * Controls phoneme duration variation. Default: config.json inference.noise_w
+   * (or the legacy noise_scale_w), else 0.5.
+   */
   noiseW?: number;
   /**
-   * Optional speaker embedding for voice cloning (dimension must match the model,
-   * L2-normalized). When present, the VITS `speaker_embedding` and
+   * Optional speaker embedding for voice cloning (L2-normalized). Its length
+   * must equal the width resolved when the voice was loaded (the model's
+   * static width, or config.json `speaker_embedding_dim` for a dynamic one);
+   * any other length is refused with `piper-plus: speaker_embedding: wrong-dim`. When present, the VITS `speaker_embedding` and
    * `speaker_embedding_mask` tensors are wired into the inference feed.
    * Mirrors the `--speaker-embedding` flag in Python / Rust / Go / C# /
    * C++ runtimes.
@@ -317,7 +340,61 @@ export class PiperPlus {
 
   /** Model configuration (config.json contents), or null before initialization. */
   readonly config: ModelConfig | null;
+
+  /**
+   * Phonemizer kind selected by config.json `phoneme_type` ("bilingual" and
+   * an absent key are "multilingual"), or null before initialization.
+   */
+  readonly phonemeType: PhonemizerKind | null;
 }
+
+// ---------------------------------------------------------------------------
+// config.json interpretation (docs/spec/inference-input-contract.toml)
+// ---------------------------------------------------------------------------
+
+/** config.json `phoneme_type` values that load. */
+export type PhonemeType = 'openjtalk' | 'bilingual' | 'multilingual';
+
+/** The phonemizer a phoneme_type selects. */
+export type PhonemizerKind = 'openjtalk' | 'multilingual';
+
+/** Scales fed to the model's `scales` input. */
+export interface ResolvedScales {
+  noiseScale: number;
+  lengthScale: number;
+  noiseW: number;
+}
+
+/**
+ * Scales to feed: each value given in `explicit` (not undefined / null), else
+ * config.json `inference` (`noise_w`, else the legacy `noise_scale_w`), else
+ * DEFAULT_NOISE_SCALE / DEFAULT_LENGTH_SCALE / DEFAULT_NOISE_W.
+ */
+export function resolveScales(
+  config: Partial<ModelConfig> | null | undefined,
+  explicit?: { noiseScale?: number | null; lengthScale?: number | null; noiseW?: number | null },
+): ResolvedScales;
+
+/**
+ * Phonemizer kind of config.json `phoneme_type` ("multilingual" when absent).
+ * Throws `piper-plus: config: unsupported-phoneme-type (...)` for any value
+ * other than the exact lowercase "openjtalk" / "bilingual" / "multilingual".
+ */
+export function resolvePhonemeType(config: Partial<ModelConfig> | null | undefined): PhonemizerKind;
+
+/**
+ * Width of the speaker_embedding input: the static `graphDim`, checked against
+ * config.json `speaker_embedding_dim`, or the config value when `graphDim` is
+ * dynamic (a string, -1 or 0). Null when the model has no such input
+ * (`graphDim` null, or `options.hasInput` false). Throws
+ * `piper-plus: speaker_embedding: <code> (...)` with code
+ * `invalid-config-dim`, `config-dim-mismatch` or `dim-unknown`.
+ */
+export function resolveSpeakerEmbeddingDim(
+  graphDim: number | string | null | undefined,
+  config: Partial<ModelConfig> | null | undefined,
+  options?: { hasInput?: boolean },
+): number | null;
 
 // ---------------------------------------------------------------------------
 // Phoneme timing
@@ -989,6 +1066,15 @@ export function stripControlChars(text: string): string;
 
 /** STFT hop length used by VITS medium-quality models (alias of DEFAULT_HOP_LENGTH). */
 export const DEFAULT_HOP_SIZE: number;
+
+/** length_scale fed when neither the caller nor config.json inference.length_scale gives one. */
+export const DEFAULT_LENGTH_SCALE: number;
+
+/** noise_scale fed when neither the caller nor config.json inference.noise_scale gives one. */
+export const DEFAULT_NOISE_SCALE: number;
+
+/** noise_w fed when neither the caller nor config.json inference.noise_w (or noise_scale_w) gives one. */
+export const DEFAULT_NOISE_W: number;
 
 /** Minimum body length required to apply Strategy A padding. */
 export const MIN_BODY_FOR_STRATEGY_A: number;

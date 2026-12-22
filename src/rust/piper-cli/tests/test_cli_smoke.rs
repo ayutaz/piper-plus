@@ -686,3 +686,211 @@ fn output_timing_writes_the_timing_file() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// config.json interpretation through the CLI (Issues #1071 / #1082).
+// Rules and cases: tests/fixtures/config/config_interpretation_cases.json
+// (piper-core/tests/test_config_interpretation.rs runs every case).
+// ---------------------------------------------------------------------------
+
+/// Write `test/models/<name>.onnx.json` edited by `edit` to `dir/config.json`.
+fn edited_config(
+    name: &str,
+    dir: &std::path::Path,
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> PathBuf {
+    let source = repo_root()
+        .join("test")
+        .join("models")
+        .join(format!("{name}.onnx.json"));
+    let mut json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(source).unwrap()).unwrap();
+    edit(&mut json);
+    let path = dir.join("config.json");
+    std::fs::write(&path, json.to_string()).unwrap();
+    path
+}
+
+/// Copy a test model into `dir` so its optimized-model cache stays private.
+fn isolated_model(name: &str, dir: &std::path::Path) -> Option<PathBuf> {
+    let source = repo_root()
+        .join("test")
+        .join("models")
+        .join(format!("{name}.onnx"));
+    if !source.is_file() {
+        return None;
+    }
+    let copy = dir.join("model.onnx");
+    std::fs::copy(source, &copy).unwrap();
+    Some(copy)
+}
+
+fn run_jsonl(
+    model: &std::path::Path,
+    config: &std::path::Path,
+    out: &std::path::Path,
+    flags: &[&str],
+) -> Vec<u8> {
+    cli()
+        .args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--output-file",
+            out.to_str().unwrap(),
+            "--sentence-silence",
+            "0",
+            "--no-warmup",
+        ])
+        .args(flags)
+        .write_stdin(CANONICAL_JSONL.to_string() + "\n")
+        .assert()
+        .success();
+    std::fs::read(out).expect("output wav")
+}
+
+/// With no `--noise-scale` / `--length-scale` / `--noise-w`, the CLI takes the
+/// scales from the config's `inference` section (zs-v1 style config): the
+/// audio equals the one made with the same values as explicit flags. Noise 0
+/// keeps ORT deterministic; `length_scale` 2.0 is audible in the length.
+#[test]
+fn cli_without_scale_flags_uses_config_inference_section() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(model) = isolated_model("multilingual-test-medium", tmp.path()) else {
+        eprintln!("SKIP: test model not found");
+        return;
+    };
+    let cfg_dir = tmp.path().join("cfg");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    let config = edited_config("multilingual-test-medium", &cfg_dir, |c| {
+        c["inference"] =
+            serde_json::json!({"noise_scale": 0.0, "length_scale": 2.0, "noise_w": 0.0});
+    });
+
+    let implicit = run_jsonl(&model, &config, &tmp.path().join("implicit.wav"), &[]);
+    let explicit = run_jsonl(
+        &model,
+        &test_config_path(),
+        &tmp.path().join("explicit.wav"),
+        &[
+            "--noise-scale",
+            "0",
+            "--length-scale",
+            "2.0",
+            "--noise-w",
+            "0",
+        ],
+    );
+    assert!(
+        implicit == explicit,
+        "unset flags must take noise_scale 0 / length_scale 2.0 / noise_w 0 from config.json"
+    );
+
+    // An explicit flag wins over the config, even when it equals the fallback.
+    let short = run_jsonl(
+        &model,
+        &config,
+        &tmp.path().join("short.wav"),
+        &["--length-scale", "1.0"],
+    );
+    assert!(
+        short.len() < implicit.len(),
+        "--length-scale 1.0 must win over the config's 2.0 ({} vs {})",
+        short.len(),
+        implicit.len()
+    );
+}
+
+/// `phoneme_type: espeak` fails while the config is read, before any
+/// synthesis, with the contract code.
+#[test]
+fn cli_rejects_unsupported_phoneme_type() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(model) = isolated_model("multilingual-test-medium", tmp.path()) else {
+        eprintln!("SKIP: test model not found");
+        return;
+    };
+    let config = edited_config("multilingual-test-medium", tmp.path(), |c| {
+        c["phoneme_type"] = serde_json::json!("espeak");
+    });
+    cli()
+        .args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--output-file",
+            tmp.path().join("out.wav").to_str().unwrap(),
+            "--no-warmup",
+        ])
+        .write_stdin(CANONICAL_JSONL.to_string() + "\n")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "piper-plus: config: unsupported-phoneme-type",
+        ));
+}
+
+/// A config `speaker_embedding_dim` that disagrees with the model's static
+/// `speaker_embedding` width (192 in `zero-shot-test.onnx`) fails the load.
+#[test]
+fn cli_rejects_config_dim_mismatch_at_load() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(model) = isolated_model("zero-shot-test", tmp.path()) else {
+        eprintln!("SKIP: zero-shot test model not found");
+        return;
+    };
+    let config = edited_config("zero-shot-test", tmp.path(), |c| {
+        c["speaker_embedding_dim"] = serde_json::json!(256);
+    });
+    cli()
+        .args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--output-file",
+            tmp.path().join("out.wav").to_str().unwrap(),
+            "--no-warmup",
+        ])
+        .write_stdin("{\"phoneme_ids\": [1, 8, 8, 8, 8, 8, 2]}\n")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "piper-plus: speaker_embedding: config-dim-mismatch",
+        ));
+}
+
+/// `--speaker-embedding` with a file whose length differs from the model's
+/// width (192) fails with `wrong-dim` instead of being padded to 192.
+#[test]
+fn cli_rejects_speaker_embedding_of_the_wrong_width() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(model) = isolated_model("zero-shot-test", tmp.path()) else {
+        eprintln!("SKIP: zero-shot test model not found");
+        return;
+    };
+    let config = edited_config("zero-shot-test", tmp.path(), |_| {});
+    let embedding = tmp.path().join("emb.bin");
+    let bytes: Vec<u8> = (0..100).flat_map(|_| 0.1f32.to_le_bytes()).collect();
+    std::fs::write(&embedding, bytes).unwrap();
+    cli()
+        .args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--speaker-embedding",
+            embedding.to_str().unwrap(),
+            "--output-file",
+            tmp.path().join("out.wav").to_str().unwrap(),
+            "--no-warmup",
+        ])
+        .write_stdin("{\"phoneme_ids\": [1, 8, 8, 8, 8, 8, 2]}\n")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "piper-plus: speaker_embedding: wrong-dim",
+        ));
+}

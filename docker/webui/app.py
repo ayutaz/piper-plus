@@ -17,7 +17,13 @@ from piper_train.infer_onnx import (
     trim_short_text_output,
 )
 from piper_train.model_manager import print_model_notice
-from piper_train.ort_utils import create_session_with_cache, warmup_onnx_session
+from piper_train.ort_utils import (
+    create_session_with_cache,
+    parse_phoneme_type,
+    resolve_scales,
+    resolve_session_speaker_embedding_dim,
+    warmup_onnx_session,
+)
 
 
 # Languages exposed in the WebUI dropdown.
@@ -53,33 +59,65 @@ def on_language_change(language: str) -> str:
 
 
 _session_cache: dict[str, onnxruntime.InferenceSession] = {}
+_speaker_embedding_dim_cache: dict[str, int | None] = {}
 _config_cache: dict[str, dict] = {}
 _cache_lock = threading.Lock()
 
 
 def _get_session(model_path: str) -> onnxruntime.InferenceSession:
-    """Return a cached InferenceSession, creating one if needed."""
+    """Return a cached InferenceSession, creating one if needed.
+
+    The width of the ``speaker_embedding`` input is resolved here, when the
+    model loads (Issue #1082): the graph's static axis, checked against
+    config.json ``speaker_embedding_dim``; a dynamic axis needs that key.
+    """
+    config = _get_config(model_path)
     with _cache_lock:
         if model_path not in _session_cache:
             session = create_session_with_cache(
                 model_path, device="cpu", intra_op_threads=1
             )
-            warmup_onnx_session(session)
+            dim = resolve_session_speaker_embedding_dim(session, config)
+            warmup_onnx_session(session, speaker_embedding_dim=dim)
             _session_cache[model_path] = session
+            _speaker_embedding_dim_cache[model_path] = dim
             # Usage notice for models with terms (docs/reference/model-resolution.md §9)
             print_model_notice(model_path)
         return _session_cache[model_path]
 
 
+def _get_speaker_embedding_dim(model_path: str) -> int | None:
+    """Width of the model's ``speaker_embedding`` input (None: no input)."""
+    _get_session(model_path)
+    with _cache_lock:
+        return _speaker_embedding_dim_cache.get(model_path)
+
+
 def _get_config(model_path: str) -> dict | None:
-    """Return a cached config dict, loading from disk if needed."""
+    """Return a cached config dict, loading from disk if needed.
+
+    An unsupported ``phoneme_type`` (espeak, text, ...) raises ``ValueError``
+    (Issue #1082).
+    """
     with _cache_lock:
         if model_path not in _config_cache:
             config = load_config(model_path)
             if config is None:
                 return None
+            parse_phoneme_type(config)
             _config_cache[model_path] = config
         return _config_cache[model_path]
+
+
+def model_scales(model_path: str | None) -> tuple[float, float, float]:
+    """``(noise_scale, length_scale, noise_w)`` the sliders start at.
+
+    config.json's ``inference`` section of the model, else 0.4 / 1.0 / 0.5
+    (Issue #1071). The sliders always pass a value, so what the user sees is
+    what the model gets.
+    """
+    config = load_config(model_path) if model_path else None
+    return resolve_scales(config.get("inference") if config else None)
 
 
 def audio_float_to_int16(
@@ -132,8 +170,12 @@ def _build_session_inputs(
     noise_scale: float,
     length_scale: float,
     noise_scale_w: float,
+    speaker_embedding_dim: int | None = None,
 ) -> dict:
     """Build the ONNX input feed for `session.run(None, ...)`.
+
+    ``speaker_embedding_dim`` is the width resolved when the model loaded
+    (``_get_speaker_embedding_dim``, Issue #1082).
 
     Mirrors the dynamic-input-detection contract used by
     `src/python_run/piper_plus/voice.py:200-208` and
@@ -192,13 +234,15 @@ def _build_session_inputs(
         )
 
     if has_speaker_embedding:
-        try:
-            emb_dim = int(input_specs["speaker_embedding"].shape[1])
-        except (TypeError, ValueError):
-            # PiperVoice's CAM++ 192 (issue #1078); a 256-dim ECAPA-TDNN
-            # export declares its size in the graph.
-            emb_dim = 192
-        inputs["speaker_embedding"] = np.zeros((1, emb_dim), dtype=np.float32)
+        if speaker_embedding_dim is None:
+            # Resolved at load; no 192 / 256 is guessed (Issue #1082).
+            raise ValueError(
+                "piper-plus: speaker_embedding: dim-unknown (the width of the "
+                "model's speaker_embedding input was not resolved)"
+            )
+        inputs["speaker_embedding"] = np.zeros(
+            (1, speaker_embedding_dim), dtype=np.float32
+        )
         inputs["speaker_embedding_mask"] = np.array([[0]], dtype=np.int64)
 
     return inputs
@@ -209,9 +253,9 @@ def synthesize(
     model_path: str,
     speaker_id: int,
     language: str,
-    noise_scale: float,
-    length_scale: float,
-    noise_scale_w: float,
+    noise_scale: float | None,
+    length_scale: float | None,
+    noise_scale_w: float | None,
 ) -> tuple[int, np.ndarray] | None:
     """Synthesize text to speech."""
     if not text.strip() or not model_path:
@@ -225,7 +269,10 @@ def synthesize(
             "より長い文章をお試しください。"
         )
 
-    config = _get_config(model_path)
+    try:
+        config = _get_config(model_path)
+    except ValueError as e:
+        raise gr.Error(str(e)) from e
     if config is None:
         raise gr.Error("config.json not found for selected model")
 
@@ -240,7 +287,19 @@ def synthesize(
     language_id_map = config.get("language_id_map", {})
 
     phoneme_ids, prosody_features_data = text_to_phoneme_ids_and_prosody(
-        text, phoneme_id_map, language=language, language_id_map=language_id_map
+        text,
+        phoneme_id_map,
+        language=language,
+        language_id_map=language_id_map,
+        phoneme_type=parse_phoneme_type(config),
+    )
+    # A slider value wins; None (a direct call) takes config.json's
+    # ``inference`` section, else 0.4 / 1.0 / 0.5 (Issue #1071).
+    noise_scale, length_scale, noise_scale_w = resolve_scales(
+        config.get("inference"),
+        noise_scale=noise_scale,
+        length_scale=length_scale,
+        noise_w=noise_scale_w,
     )
 
     # Short-text steps of PiperVoice (docs/spec/short-text-contract.toml,
@@ -255,7 +314,11 @@ def synthesize(
         has_bos_eos=ids_have_bos_eos(phoneme_ids, phoneme_id_map),
     )
 
-    session = _get_session(model_path)
+    try:
+        session = _get_session(model_path)
+        speaker_embedding_dim = _get_speaker_embedding_dim(model_path)
+    except ValueError as e:
+        raise gr.Error(str(e)) from e
     inputs = _build_session_inputs(
         session=session,
         phoneme_ids=plan.phoneme_ids,
@@ -266,6 +329,7 @@ def synthesize(
         noise_scale=plan.noise_scale,
         length_scale=plan.length_scale,
         noise_scale_w=plan.noise_scale_w,
+        speaker_embedding_dim=speaker_embedding_dim,
     )
 
     output_names = [o.name for o in session.get_outputs()]
@@ -288,6 +352,10 @@ def create_ui(model_dir: str, output_dir: str):
     """Create the Gradio UI."""
     models = find_models(model_dir)
     model_choices = models if models else ["No models found"]
+    # Sliders start at the first model's config.json ``inference`` values.
+    initial_noise, initial_length, initial_noise_w = model_scales(
+        models[0] if models else None
+    )
 
     with gr.Blocks(title="piper-plus") as demo:
         gr.Markdown("# piper-plus")
@@ -320,10 +388,14 @@ def create_ui(model_dir: str, output_dir: str):
                 speaker_id = gr.Number(label="Speaker ID", value=0, precision=0)
 
                 with gr.Accordion("Advanced", open=False):
-                    noise_scale = gr.Slider(0.0, 1.0, value=0.4, label="Noise Scale")
-                    length_scale = gr.Slider(0.1, 3.0, value=1.0, label="Length Scale")
+                    noise_scale = gr.Slider(
+                        0.0, 1.0, value=initial_noise, label="Noise Scale"
+                    )
+                    length_scale = gr.Slider(
+                        0.1, 3.0, value=initial_length, label="Length Scale"
+                    )
                     noise_scale_w = gr.Slider(
-                        0.0, 1.0, value=0.5, label="Noise Scale W"
+                        0.0, 1.0, value=initial_noise_w, label="Noise Scale W"
                     )
 
                 btn = gr.Button("Synthesize", variant="primary")
@@ -335,6 +407,12 @@ def create_ui(model_dir: str, output_dir: str):
             fn=on_language_change,
             inputs=[language],
             outputs=[text_input],
+        )
+        # Another model: its own config.json ``inference`` values.
+        model_dropdown.change(
+            fn=model_scales,
+            inputs=[model_dropdown],
+            outputs=[noise_scale, length_scale, noise_scale_w],
         )
 
         btn.click(

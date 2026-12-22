@@ -2,30 +2,49 @@ package piperplus
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 )
 
 // PhonemeType represents the phonemization method.
+//
+// config.json's "phoneme_type" defaults to PhonemeTypeMultilingual when the
+// key is absent. LoadConfig accepts only the exact lowercase values
+// "openjtalk", "bilingual" and "multilingual" ("bilingual" is read like
+// "multilingual"); any other value fails with [ErrUnsupportedPhonemeType]
+// (#1082, docs/spec/inference-input-contract.toml).
 type PhonemeType string
 
 const (
-	// PhonemeTypeEspeak is retained for legacy config.json compatibility only.
+	// PhonemeTypeEspeak names the upstream Piper "espeak" phoneme type.
 	//
 	// Deprecated: piper-plus does NOT depend on espeak-ng (GPL-free design — see
-	// CONTRIBUTING.md "espeak-ng Policy"). New models should not set
-	// phoneme_type="espeak"; use PhonemeTypeOpenJTalk or PhonemeTypeMultilingual.
+	// CONTRIBUTING.md "espeak-ng Policy"), and LoadConfig rejects a config
+	// with phoneme_type="espeak" ([ErrUnsupportedPhonemeType]). Use
+	// PhonemeTypeOpenJTalk or PhonemeTypeMultilingual.
 	PhonemeTypeEspeak    PhonemeType = "espeak"
 	PhonemeTypeOpenJTalk PhonemeType = "openjtalk"
-	// PhonemeTypeBilingual is retained for legacy v3/v4 JA+EN datasets.
+	// PhonemeTypeBilingual is retained for legacy v3/v4 JA+EN datasets and is
+	// read like PhonemeTypeMultilingual.
 	//
 	// Deprecated: bilingual mode was replaced by 6-language multilingual training
 	// in v1.7 (PR #218). New models should use PhonemeTypeMultilingual.
 	PhonemeTypeBilingual    PhonemeType = "bilingual"
 	PhonemeTypeMultilingual PhonemeType = "multilingual"
-	PhonemeTypeText         PhonemeType = "text"
+	// PhonemeTypeText names the upstream Piper "text" phoneme type.
+	//
+	// Deprecated: LoadConfig rejects a config with phoneme_type="text"
+	// ([ErrUnsupportedPhonemeType]); pre-computed phoneme IDs are fed with
+	// Voice.SynthesizeFromIDs on a voice of a supported phoneme type.
+	PhonemeTypeText PhonemeType = "text"
 )
+
+// ErrUnsupportedPhonemeType is returned (wrapped in a *ConfigError) by
+// LoadConfig and LoadVoice when config.json's phoneme_type is not one of
+// "openjtalk", "bilingual" or "multilingual".
+var ErrUnsupportedPhonemeType = errors.New("piper-plus: config: unsupported-phoneme-type")
 
 // VoiceConfig mirrors the piper-plus config.json structure.
 type VoiceConfig struct {
@@ -45,6 +64,11 @@ type VoiceConfig struct {
 	LanguageIDMap     map[string]int64    `json:"language_id_map,omitempty"`
 	ProsodyNumSymbols int                 `json:"prosody_num_symbols,omitempty"`
 	ProsodyIDMap      map[string][]int64  `json:"prosody_id_map,omitempty"`
+	// SpeakerEmbeddingDim is the optional top-level "speaker_embedding_dim":
+	// the width of the model's speaker_embedding input. The width the graph
+	// declares wins and is checked against it; a graph with a dynamic width
+	// needs it (#1082). nil when the key is absent.
+	SpeakerEmbeddingDim *int `json:"speaker_embedding_dim,omitempty"`
 }
 
 // AudioConfig holds audio output parameters.
@@ -54,7 +78,9 @@ type AudioConfig struct {
 	HopSize    int    `json:"hop_size,omitempty"`
 }
 
-// InferenceConfig holds noise/length scale parameters for synthesis.
+// InferenceConfig holds noise/length scale parameters for synthesis. They
+// sit between the caller's explicit values and the fallback scales; see
+// [ResolveSynthesisOptions].
 //
 // NoiseW is read from "noise_w", the key the training side
 // (piper_train.preprocess) writes and the other runtimes read. The older
@@ -111,11 +137,13 @@ func LoadConfig(path string) (*VoiceConfig, error) {
 		},
 		NumSpeakers:  1,
 		NumLanguages: 1,
-		PhonemeType:  PhonemeTypeEspeak,
+		// Absent phoneme_type means multilingual (#1082).
+		PhonemeType: PhonemeTypeMultilingual,
+		// Absent inference keys take the fallback scales (#1071).
 		Inference: InferenceConfig{
-			NoiseScale:  0.4,
-			LengthScale: 1.0,
-			NoiseW:      0.5,
+			NoiseScale:  DefaultNoiseScale,
+			LengthScale: DefaultLengthScale,
+			NoiseW:      DefaultNoiseW,
 		},
 	}
 
@@ -175,7 +203,10 @@ func FindConfigPath(explicitPath, modelPath string) (string, error) {
 	}
 }
 
-// Validate checks that required fields are present and valid.
+// Validate checks that required fields are present and valid. PhonemeType
+// must be "openjtalk", "bilingual" or "multilingual" ([ErrUnsupportedPhonemeType]
+// otherwise, also for an empty value: LoadConfig sets "multilingual" when the
+// key is absent).
 func (c *VoiceConfig) Validate() error {
 	if len(c.PhonemeIDMap) == 0 {
 		return fmt.Errorf("phoneme_id_map is empty")
@@ -191,6 +222,12 @@ func (c *VoiceConfig) Validate() error {
 	}
 	if c.NumLanguages > 1 && len(c.LanguageIDMap) == 0 {
 		return fmt.Errorf("language_id_map is required for multilingual models (num_languages=%d)", c.NumLanguages)
+	}
+	switch c.PhonemeType {
+	case PhonemeTypeOpenJTalk, PhonemeTypeBilingual, PhonemeTypeMultilingual:
+	default:
+		return fmt.Errorf("%w (phoneme_type %q; accepted: openjtalk, bilingual, multilingual)",
+			ErrUnsupportedPhonemeType, c.PhonemeType)
 	}
 	// Speaker names are optional metadata. Numeric-ID models can omit them,
 	// and zero-shot models can retain the training speaker count without a sid
@@ -216,16 +253,4 @@ func (c *VoiceConfig) NeedsSID() bool {
 // NeedsLID reports whether language ID input is required for inference.
 func (c *VoiceConfig) NeedsLID() bool {
 	return c.IsMultilingual()
-}
-
-// NeedsProsody reports whether prosody features are used by the model.
-// This is true for phoneme types that carry prosodic information:
-// openjtalk, bilingual, and multilingual.
-func (c *VoiceConfig) NeedsProsody() bool {
-	switch c.PhonemeType {
-	case PhonemeTypeOpenJTalk, PhonemeTypeBilingual, PhonemeTypeMultilingual:
-		return true
-	default:
-		return false
-	}
 }

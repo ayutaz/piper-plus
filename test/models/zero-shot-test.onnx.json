@@ -11,7 +11,7 @@
     "length_scale": 1.0,
     "noise_w": 0.5
   },
-  "phoneme_type": "espeak",
+  "phoneme_type": "multilingual",
   "phoneme_map": {},
   "phoneme_id_map": {
     "^": [1],

@@ -49,6 +49,7 @@ on:
       # their API test reads the splitter contract fixture (#1078).
       - 'src/python_run/piper_plus/text_splitter.py'
       - 'tests/fixtures/text_splitter/contract.json'
+      - 'tests/fixtures/config/config_interpretation_cases.json'
       # Copied by the cpp-inference Dockerfiles and Dockerfile.test, or read
       # by their tests. A push that changes only these rebuilds cpp-inference
       # alone (see `changes`).
@@ -104,6 +105,7 @@ on:
       # their API test reads the splitter contract fixture (#1078).
       - 'src/python_run/piper_plus/text_splitter.py'
       - 'tests/fixtures/text_splitter/contract.json'
+      - 'tests/fixtures/config/config_interpretation_cases.json'
       # Copied by the cpp-inference Dockerfiles and Dockerfile.test, or read
       # by their tests; they start the cpp-inference jobs only (`changes`).
       - 'src/cpp/**'
@@ -205,6 +207,7 @@ jobs:
               - 'src/python_run/overrides_webui.txt'
               - 'src/python_run/piper_plus/text_splitter.py'
               - 'tests/fixtures/text_splitter/contract.json'
+              - 'tests/fixtures/config/config_interpretation_cases.json'
               - 'scripts/fetch_nltk_data.py'
             cpp: &cpp
               - *shared

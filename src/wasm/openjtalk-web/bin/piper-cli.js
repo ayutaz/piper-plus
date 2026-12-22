@@ -22,10 +22,15 @@
  *   --config <path>        config.json (required for sample_rate / num_languages)
  *   --json-input           Treat stdin as JSONL with phoneme_ids (required)
  *   --output-file <path>   Output WAV path (or "-" for stdout)
- *   --noise-scale <float>  Default 0.4
- *   --length-scale <float> Default 1.0
- *   --noise-w <float>      Default 0.5
+ *   --noise-scale <float>  Default: config inference.noise_scale, else 0.4
+ *   --length-scale <float> Default: config inference.length_scale, else 1.0
+ *   --noise-w <float>      Default: config inference.noise_w, else 0.5
  *   --help                 Print this help
+ *
+ * A flag that is given always wins, even when it equals the fallback; the
+ * order is resolved by src/config-contract.js (Issue #1071). config.json's
+ * phoneme_type and speaker_embedding width are checked when the model is
+ * loaded, as PiperPlus.initialize() checks them (Issue #1082).
  *
  * JSONL fields (per line):
  *   phoneme_ids: int[]   required
@@ -51,6 +56,8 @@ import {
 } from '../src/short-text.js';
 import { parseJsonlProsodyFeatures, prosodyFeedData } from '../src/jsonl-prosody.js';
 import { emitModelNotice, getModelNotice } from '../src/model-manager.js';
+import { resolvePhonemeType, resolveScales } from '../src/config-contract.js';
+import { createSpeakerFeeds, readSpeakerInputContract } from '../src/onnx-input-contract.js';
 
 const HELP = `Usage: piper-plus --model <onnx> --config <json> --json-input [--output-file <wav>]
 
@@ -62,9 +69,9 @@ Flags:
   --config <path>         config.json (required)
   --json-input            Treat stdin as JSONL with phoneme_ids (required)
   --output-file <path>    Output WAV path (or "-" for stdout)
-  --noise-scale <float>   Default 0.4
-  --length-scale <float>  Default 1.0
-  --noise-w <float>       Default 0.5
+  --noise-scale <float>   Default: config inference.noise_scale, else 0.4
+  --length-scale <float>  Default: config inference.length_scale, else 1.0
+  --noise-w <float>       Default: config inference.noise_w, else 0.5
   --help                  Print this help
 `;
 
@@ -74,9 +81,10 @@ function parseArgs(args) {
     config: null,
     jsonInput: false,
     outputFile: null,
-    noiseScale: 0.4,
-    lengthScale: 1.0,
-    noiseW: 0.5,
+    // undefined = not given: config.json inference, then the fallback.
+    noiseScale: undefined,
+    lengthScale: undefined,
+    noiseW: undefined,
     help: false,
   };
   for (let i = 0; i < args.length; i++) {
@@ -228,6 +236,16 @@ async function main() {
   });
 
   const config = JSON.parse(readFileSync(opts.config, 'utf8'));
+  // An unsupported phoneme_type fails the load (Issue #1082). This bin reads
+  // phoneme ids, so the kind itself is not used.
+  try {
+    resolvePhonemeType(config);
+  } catch (err) {
+    stderr.write(`ERROR: ${err.message}\n`);
+    exit(2);
+  }
+  // Flags > config.json inference > 0.4 / 1.0 / 0.5 (Issue #1071).
+  const scales = resolveScales(config, opts);
   const sampleRate = config?.audio?.sample_rate ?? 22050;
   const numSpeakers = config?.num_speakers ?? 1;
   const numLanguages = config?.num_languages ?? 0;
@@ -235,6 +253,15 @@ async function main() {
   const ort = await loadOrt();
   const session = await ort.InferenceSession.create(opts.model);
   const inputNames = new Set(session.inputNames);
+  // The speaker_embedding width, resolved from the graph and config.json
+  // when the model is loaded (Issue #1082).
+  let speakerContract;
+  try {
+    speakerContract = readSpeakerInputContract(session, config);
+  } catch (err) {
+    stderr.write(`ERROR: ${err.message}\n`);
+    exit(2);
+  }
 
   const lines = await readJsonlLines(stdin);
   if (lines.length === 0) {
@@ -263,7 +290,7 @@ async function main() {
     // (Strategy B, then Strategy A), so this bin measures what the npm
     // package actually ships.
     const { noiseScale, noiseW } = adjustScalesForShortInput(
-      originalIds.length, opts.noiseScale, opts.noiseW,
+      originalIds.length, scales.noiseScale, scales.noiseW,
     );
     // Padding inserts zero prosody rows alongside the pad ids.
     const padded = padPhonemeIds(originalIds, prosodyRows);
@@ -274,7 +301,7 @@ async function main() {
       input_lengths: new ort.Tensor('int64', BigInt64Array.from([BigInt(phonemeIds.length)]), [1]),
       scales: new ort.Tensor(
         'float32',
-        Float32Array.from([noiseScale, opts.lengthScale, noiseW]),
+        Float32Array.from([noiseScale, scales.lengthScale, noiseW]),
         [3],
       ),
     };
@@ -293,15 +320,8 @@ async function main() {
         [1, phonemeIds.length, 3],
       );
     }
-    if (inputNames.has('speaker_embedding')) {
-      const dim = 256;
-      feeds.speaker_embedding = new ort.Tensor(
-        'float32', new Float32Array(dim), [1, dim],
-      );
-      feeds.speaker_embedding_mask = new ort.Tensor(
-        'int64', BigInt64Array.from([0n]), [1, 1],
-      );
-    }
+    // A zero embedding of the resolved width with mask=0.
+    Object.assign(feeds, createSpeakerFeeds(ort, speakerContract));
 
     const outputs = await session.run(feeds);
     const audioName = session.outputNames.includes('output')

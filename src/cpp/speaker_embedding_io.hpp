@@ -14,13 +14,12 @@
 //
 // That last line is the problem: nothing enforces it, and a mirror cannot
 // catch drift in the thing it mirrors (issue #703). What these functions
-// decide is how many floats a file yields and what happens when that is not
-// 192 -- get it wrong and the voice silently changes rather than failing, so
-// the padding/truncation rule is exactly the part that needs a test against
-// the real code.
+// decide is how many floats a file yields.
 //
-// Warnings go through a callback rather than spdlog so this header stays
-// dependency-free; main.cpp passes a lambda that calls spdlog::warn.
+// Neither pads nor truncates (#1082): the width is the voice's, resolved when
+// it is loaded (ModelSession::speakerEmbeddingDim), and a file of another
+// length is an error ("piper-plus: speaker_embedding: wrong-dim") rather than
+// a zero-padded vector that sounds like a different speaker.
 //
 // Depends only on the standard library, so the test links neither onnxruntime
 // nor spdlog.
@@ -32,16 +31,12 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <ios>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace piper {
-
-// The dimension every shipped speaker encoder produces (CAM++ / ECAPA-TDNN).
-inline constexpr std::int64_t kSpeakerEmbeddingDim = 192;
 
 // Load a speaker embedding from a raw float32 little-endian binary file.
 //
@@ -80,18 +75,11 @@ inline std::vector<float> loadSpeakerEmbeddingBinIn(
   return floats;
 }
 
-// Load a speaker embedding from a raw binary file (192 float32 = 768 bytes)
-// or a NumPy .npy file (header + 192 float32), padding or truncating the
-// result to kSpeakerEmbeddingDim.
-//
-// `onDimensionAdjusted(actual, expected)` is invoked, when set, whenever that
-// resize happens. Padding with zeros produces a valid-looking but wrong voice
-// rather than an error, so the notification is the only signal the caller
-// gets.
+// Load a speaker embedding from a raw float32 binary file or a NumPy .npy
+// file (header + float32 data), returning the values as stored. The caller
+// checks the length against the voice's speaker_embedding width.
 inline std::vector<float> loadSpeakerEmbeddingIn(
-    const std::filesystem::path &path,
-    const std::function<void(std::size_t, std::int64_t)>
-        &onDimensionAdjusted = nullptr) {
+    const std::filesystem::path &path) {
   std::ifstream file(path, std::ios::binary | std::ios::ate);
   if (!file.good()) {
     throw std::runtime_error("Cannot open speaker embedding file: " +
@@ -142,13 +130,6 @@ inline std::vector<float> loadSpeakerEmbeddingIn(
     embedding.resize(numFloats);
     file.read(reinterpret_cast<char *>(embedding.data()),
               static_cast<std::streamsize>(numFloats * sizeof(float)));
-  }
-
-  if (static_cast<std::int64_t>(embedding.size()) != kSpeakerEmbeddingDim) {
-    if (onDimensionAdjusted) {
-      onDimensionAdjusted(embedding.size(), kSpeakerEmbeddingDim);
-    }
-    embedding.resize(kSpeakerEmbeddingDim, 0.0f);
   }
 
   return embedding;

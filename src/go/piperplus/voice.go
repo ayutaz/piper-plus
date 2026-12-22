@@ -77,17 +77,12 @@ func LoadVoice(ctx context.Context, modelPath string, opts ...LoadOption) (*Voic
 	}
 	dicts := loadDictionaries(dictSearchDir, dictionaryLanguages(config), logger)
 
-	// Try to create a phonemizer. For "text" phoneme type, failure is non-fatal
-	// since the user provides pre-computed phoneme IDs. For all other types,
-	// a working phonemizer is required.
-	var ph phonemize.Phonemizer
-	ph, err = createPhonemizer(config, dicts)
+	// A working phonemizer is required. LoadConfig has already rejected the
+	// phoneme types without one ("espeak", "text", ...; #1082).
+	ph, err := createPhonemizer(config, dicts)
 	if err != nil {
-		if config.PhonemeType != PhonemeTypeText {
-			return nil, fmt.Errorf("piperplus: phonemizer required for phoneme_type %q: %w", config.PhonemeType, err)
-		}
-		logger.Warn("phonemizer not available; use SynthesizeFromIDs for direct phoneme input",
-			"reason", err.Error())
+		_ = engine.Close()
+		return nil, fmt.Errorf("piperplus: phonemizer required for phoneme_type %q: %w", config.PhonemeType, err)
 	}
 
 	// Load custom dictionary for text substitution if paths provided.

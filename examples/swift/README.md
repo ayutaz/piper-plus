@@ -115,6 +115,9 @@ modelPath.withCString { modelPtr in
               let engine else { return }
         defer { piper_plus_free(engine) }
 
+        // The default options leave noise_scale / length_scale / noise_w to
+        // the model config's `inference` section (else 0.4 / 1.0 / 0.5);
+        // set a field to choose the value yourself.
         var options = piper_plus_default_options()
         var samples: UnsafeMutablePointer<Float>?
         var sampleCount: Int32 = 0

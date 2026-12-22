@@ -1,0 +1,261 @@
+// The C API side of the config.json rules (Issues #1071 / #1082), driven
+// through piper_plus_create / piper_plus_synthesize / the streaming entry
+// points with the in-tree zero-shot model.
+//
+//   * scales: a value the caller sets in PiperPlusSynthOptions wins, even
+//     when it equals the fallback; a value left as piper_plus_default_options()
+//     returns it (or as 0 for length_scale in a zero-initialised struct) is
+//     taken from the config's `inference` section, then 0.4 / 1.0 / 0.5.
+//     Seen through the audio: with noise 0 the model is deterministic, so
+//     "from the config" must give exactly the samples of the same values
+//     passed explicitly, and length_scale changes the length.
+//   * phoneme_type / speaker_embedding_dim errors fail piper_plus_create with
+//     PIPER_PLUS_ERR_CONFIG and a message carrying the contract's code.
+//
+// Expected values and codes come from
+// tests/fixtures/config/config_interpretation_cases.json.
+
+#include <gtest/gtest.h>
+
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "json.hpp"
+#include "piper_plus.h"
+
+using json = nlohmann::json;
+namespace fs = std::filesystem;
+
+namespace {
+
+#ifndef PIPER_PLUS_SOURCE_DIR
+#error "PIPER_PLUS_SOURCE_DIR must point at the repository root"
+#endif
+
+const fs::path kSourceDir(PIPER_PLUS_SOURCE_DIR);
+const fs::path kModel = kSourceDir / "test/models/zero-shot-test.onnx";
+const char* kText = "a no.";
+
+json readJson(const fs::path& p) {
+    std::ifstream s(p);
+    json j;
+    s >> j;
+    return j;
+}
+
+const json& fixture() {
+    static const json f =
+        readJson(kSourceDir / "tests/fixtures/config/config_interpretation_cases.json");
+    return f;
+}
+
+fs::path writeTempConfig(const json& config, const std::string& stem) {
+    const auto dir = fs::temp_directory_path() / "piper_plus_c_api_config_interpretation";
+    fs::create_directories(dir);
+    const auto path = dir / (stem + ".onnx.json");
+    std::ofstream out(path);
+    out << config.dump(2);
+    return path;
+}
+
+struct CreateResult {
+    PiperPlusStatus status = PIPER_PLUS_ERR;
+    PiperPlusEngine* engine = nullptr;
+    std::string error;
+};
+
+CreateResult create(const json& config, const std::string& stem) {
+    const auto cfgPath = writeTempConfig(config, stem);
+    const std::string model = kModel.string();
+    const std::string cfg = cfgPath.string();
+    PiperPlusConfig c;
+    std::memset(&c, 0, sizeof(c));
+    c.model_path = model.c_str();
+    c.config_path = cfg.c_str();
+    c.provider = "cpu";
+    c.num_threads = 1;
+    CreateResult r;
+    r.status = piper_plus_create(&c, &r.engine);
+    if (const char* e = piper_plus_get_last_error()) r.error = e;
+    return r;
+}
+
+std::vector<float> synthesize(PiperPlusEngine* engine, const PiperPlusSynthOptions* opts) {
+    float* samples = nullptr;
+    int32_t n = 0, rate = 0;
+    const auto rc = piper_plus_synthesize(engine, kText, opts, &samples, &n, &rate);
+    EXPECT_EQ(rc, PIPER_PLUS_OK) << piper_plus_get_last_error();
+    std::vector<float> out;
+    if (samples && n > 0) out.assign(samples, samples + n);
+    piper_plus_free_audio(samples);
+    return out;
+}
+
+std::vector<float> synthesizeIterator(PiperPlusEngine* engine, const PiperPlusSynthOptions* opts) {
+    std::vector<float> out;
+    EXPECT_EQ(piper_plus_synth_start(engine, kText, opts), PIPER_PLUS_OK)
+        << piper_plus_get_last_error();
+    for (;;) {
+        PiperPlusAudioChunk chunk;
+        std::memset(&chunk, 0, sizeof(chunk));
+        const auto rc = piper_plus_synth_next(engine, &chunk);
+        if (rc == PIPER_PLUS_OK || rc == PIPER_PLUS_DONE) {
+            if (chunk.samples && chunk.num_samples > 0) {
+                out.insert(out.end(), chunk.samples, chunk.samples + chunk.num_samples);
+            }
+        }
+        if (rc != PIPER_PLUS_OK || chunk.is_last) break;
+    }
+    return out;
+}
+
+void appendChunk(const float* samples, int32_t n, int32_t /*rate*/, void* user) {
+    auto* out = static_cast<std::vector<float>*>(user);
+    if (samples && n > 0) out->insert(out->end(), samples, samples + n);
+}
+
+std::vector<float> synthesizeCallback(PiperPlusEngine* engine, const PiperPlusSynthOptions* opts) {
+    std::vector<float> out;
+    EXPECT_EQ(piper_plus_synthesize_streaming(engine, kText, opts, appendChunk, &out),
+              PIPER_PLUS_OK)
+        << piper_plus_get_last_error();
+    return out;
+}
+
+PiperPlusSynthOptions explicitScales(float noiseScale, float lengthScale, float noiseW) {
+    PiperPlusSynthOptions o = piper_plus_default_options();
+    o.noise_scale = noiseScale;
+    o.length_scale = lengthScale;
+    o.noise_w = noiseW;
+    return o;
+}
+
+class CApiConfigInterpretation : public ::testing::Test {
+   protected:
+    void SetUp() override {
+        if (!fs::exists(kModel)) GTEST_SKIP() << "test/models/zero-shot-test.onnx not found";
+    }
+    json baseConfig() const { return readJson(fs::path(kModel.string() + ".json")); }
+};
+
+}  // namespace
+
+// Noise 0 makes the model deterministic, so the samples tell which scales were
+// used. The config asks for length_scale 2.0 (and the legacy noise_scale_w key).
+TEST_F(CApiConfigInterpretation, UnsetScalesComeFromTheConfigInferenceSection) {
+    auto cfg = baseConfig();
+    cfg["inference"] = {{"noise_scale", 0.0}, {"length_scale", 2.0}, {"noise_scale_w", 0.0}};
+    auto r = create(cfg, "scales");
+    ASSERT_EQ(r.status, PIPER_PLUS_OK) << r.error;
+
+    const auto defaults = piper_plus_default_options();
+    const auto fromConfig = synthesize(r.engine, &defaults);
+    ASSERT_FALSE(fromConfig.empty());
+    const auto again = synthesize(r.engine, &defaults);
+    EXPECT_EQ(fromConfig, again) << "noise 0 from the config must make the output repeatable";
+
+    const auto sameExplicit = explicitScales(0.0f, 2.0f, 0.0f);
+    EXPECT_EQ(fromConfig, synthesize(r.engine, &sameExplicit));
+
+    // NULL options are the defaults.
+    EXPECT_EQ(fromConfig, synthesize(r.engine, nullptr));
+
+    // A zero-initialised struct: length_scale 0 is "not set", noise 0 is set.
+    PiperPlusSynthOptions zeroed;
+    std::memset(&zeroed, 0, sizeof(zeroed));
+    zeroed.language_id = -1;
+    zeroed.sentence_silence_sec = defaults.sentence_silence_sec;  // not a scale
+    EXPECT_EQ(fromConfig, synthesize(r.engine, &zeroed));
+
+    // The fallback value given explicitly still beats the config
+    // (explicit_equal_to_fallback_still_wins).
+    const auto fallbackLength = explicitScales(0.0f, 1.0f, 0.0f);
+    const auto shorter = synthesize(r.engine, &fallbackLength);
+    ASSERT_FALSE(shorter.empty());
+    EXPECT_LT(shorter.size(), fromConfig.size());
+
+    piper_plus_free(r.engine);
+}
+
+TEST_F(CApiConfigInterpretation, StreamingEntryPointsResolveTheSameWay) {
+    auto cfg = baseConfig();
+    cfg["inference"] = {{"noise_scale", 0.0}, {"length_scale", 2.0}, {"noise_w", 0.0}};
+    auto r = create(cfg, "streaming");
+    ASSERT_EQ(r.status, PIPER_PLUS_OK) << r.error;
+
+    const auto defaults = piper_plus_default_options();
+    const auto sameExplicit = explicitScales(0.0f, 2.0f, 0.0f);
+    const auto fallbackLength = explicitScales(0.0f, 1.0f, 0.0f);
+
+    const auto iterDefault = synthesizeIterator(r.engine, &defaults);
+    ASSERT_FALSE(iterDefault.empty());
+    EXPECT_EQ(iterDefault, synthesizeIterator(r.engine, &sameExplicit));
+    EXPECT_LT(synthesizeIterator(r.engine, &fallbackLength).size(), iterDefault.size());
+
+    const auto cbDefault = synthesizeCallback(r.engine, &defaults);
+    ASSERT_FALSE(cbDefault.empty());
+    EXPECT_EQ(cbDefault, synthesizeCallback(r.engine, &sameExplicit));
+    EXPECT_LT(synthesizeCallback(r.engine, &fallbackLength).size(), cbDefault.size());
+
+    piper_plus_free(r.engine);
+}
+
+TEST_F(CApiConfigInterpretation, UnsupportedPhonemeTypeFailsCreate) {
+    const auto& section = fixture().at("phoneme_type");
+    for (const auto& c : section.at("cases")) {
+        if (!c.contains("expected_error")) continue;
+        auto cfg = baseConfig();
+        cfg["phoneme_type"] = c.at("value");
+        auto r = create(cfg, "phoneme_type");
+        const auto name = c.at("name").get<std::string>();
+        EXPECT_EQ(r.status, PIPER_PLUS_ERR_CONFIG) << name << ": " << r.error;
+        EXPECT_EQ(r.engine, nullptr) << name;
+        const auto want = section.at("error_prefix").get<std::string>() +
+                          c.at("expected_error").get<std::string>();
+        EXPECT_NE(r.error.find(want), std::string::npos) << name << ": " << r.error;
+        if (r.engine) piper_plus_free(r.engine);
+    }
+}
+
+TEST_F(CApiConfigInterpretation, ConfigWidthThatDisagreesWithTheModelFailsCreate) {
+    const auto& section = fixture().at("speaker_embedding_dim");
+    auto cfg = baseConfig();
+    cfg[section.at("config_key").get<std::string>()] = 256;
+    auto r = create(cfg, "dim_mismatch");
+    EXPECT_EQ(r.status, PIPER_PLUS_ERR_CONFIG) << r.error;
+    EXPECT_EQ(r.engine, nullptr);
+    EXPECT_NE(r.error.find(section.at("error_prefix").get<std::string>() + "config-dim-mismatch"),
+              std::string::npos)
+        << r.error;
+    if (r.engine) piper_plus_free(r.engine);
+}
+
+TEST_F(CApiConfigInterpretation, EmbeddingOfAnotherWidthIsRejected) {
+    auto r = create(baseConfig(), "wrong_dim");
+    ASSERT_EQ(r.status, PIPER_PLUS_OK) << r.error;
+
+    std::vector<float> emb(256, 0.01f);
+    auto opts = piper_plus_default_options();
+    opts.speaker_embedding = emb.data();
+    opts.speaker_embedding_dim = static_cast<int32_t>(emb.size());
+    float* samples = nullptr;
+    int32_t n = 0, rate = 0;
+    const auto rc = piper_plus_synthesize(r.engine, kText, &opts, &samples, &n, &rate);
+    EXPECT_NE(rc, PIPER_PLUS_OK);
+    const char* err = piper_plus_get_last_error();
+    ASSERT_NE(err, nullptr);
+    EXPECT_NE(std::string(err).find("piper-plus: speaker_embedding: wrong-dim"),
+              std::string::npos)
+        << err;
+    piper_plus_free_audio(samples);
+
+    std::vector<float> ok(192, 0.01f);
+    opts.speaker_embedding = ok.data();
+    opts.speaker_embedding_dim = static_cast<int32_t>(ok.size());
+    EXPECT_FALSE(synthesize(r.engine, &opts).empty());
+
+    piper_plus_free(r.engine);
+}

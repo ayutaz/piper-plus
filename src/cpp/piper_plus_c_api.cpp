@@ -14,12 +14,14 @@
 #include <algorithm>
 #include <atomic>
 #include <climits>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -179,8 +181,19 @@ static constexpr size_t MAX_TEXT_LENGTH = 1024 * 1024; // 1 MB
 
 // ===== Shared helper: apply synthesis options =====
 
-static void applySynthOptions(piper::SynthesisConfig &synthConfig,
+/// A scale option the caller set, or std::nullopt for one left to the voice:
+/// PIPER_PLUS_SCALE_FROM_CONFIG (any negative value) or NaN, and 0 for
+/// length_scale (a zero-initialised struct; 0 would silence the audio).
+/// noise_scale = 0 and noise_w = 0 are set values (deterministic inference).
+static std::optional<float> givenScale(float value, bool zeroIsUnset) {
+    if (std::isnan(value) || value < 0.0f) return std::nullopt;
+    if (zeroIsUnset && value == 0.0f) return std::nullopt;
+    return value;
+}
+
+static void applySynthOptions(piper::Voice &voice,
                               const PiperPlusSynthOptions *opts) {
+    piper::SynthesisConfig &synthConfig = voice.synthesisConfig;
     PiperPlusSynthOptions effectiveOpts;
     if (opts) {
         effectiveOpts = *opts;
@@ -188,21 +201,22 @@ static void applySynthOptions(piper::SynthesisConfig &synthConfig,
         effectiveOpts = piper_plus_default_options();
     }
 
-    // Zero-init safety: only replace length_scale=0 (which would silence audio).
-    // noise_scale=0 and noise_w=0 are valid for deterministic inference and
-    // must not be overridden.
-    if (effectiveOpts.length_scale == 0.0f)
-        effectiveOpts.length_scale = 1.0f;
-
     if (effectiveOpts.speaker_id >= 0) {
         synthConfig.speakerId = effectiveOpts.speaker_id;
     }
     if (effectiveOpts.language_id >= 0) {
         synthConfig.languageId = effectiveOpts.language_id;
     }
-    synthConfig.noiseScale = effectiveOpts.noise_scale;
-    synthConfig.lengthScale = effectiveOpts.length_scale;
-    synthConfig.noiseW = effectiveOpts.noise_w;
+    // Scales (#1071): the option the caller set > the config's `inference`
+    // section > 0.4 / 1.0 / 0.5, with the resolver loadVoice and the CLI use.
+    piper::ScaleOverrides given;
+    given.noiseScale = givenScale(effectiveOpts.noise_scale, /*zeroIsUnset=*/false);
+    given.lengthScale = givenScale(effectiveOpts.length_scale, /*zeroIsUnset=*/true);
+    given.noiseW = givenScale(effectiveOpts.noise_w, /*zeroIsUnset=*/false);
+    const piper::InferenceScales scales = piper::resolveInferenceScales(voice.configRoot, given);
+    synthConfig.noiseScale = scales.noiseScale;
+    synthConfig.lengthScale = scales.lengthScale;
+    synthConfig.noiseW = scales.noiseW;
     synthConfig.sentenceSilenceSeconds = effectiveOpts.sentence_silence_sec;
 
     // Voice cloning: speaker embedding
@@ -215,11 +229,12 @@ static void applySynthOptions(piper::SynthesisConfig &synthConfig,
     }
 }
 
-// ===== Boundary validation for speaker_id / language_id =====
+// ===== Boundary validation for speaker_id / language_id / embedding width =====
 
 /// Validate that the current synthesisConfig speaker_id and language_id are
-/// within the model's valid range. Returns PIPER_PLUS_OK on success, or an
-/// error status (with set_error) if out of range.
+/// within the model's valid range, and that a speaker embedding has the
+/// voice's width. Returns PIPER_PLUS_OK on success, or an error status (with
+/// set_error) otherwise.
 ///
 /// speaker_id is only checked when numSpeakers > 0 (multi-speaker model).
 /// language_id == -1 means auto-detect and is always valid.
@@ -248,6 +263,17 @@ static PiperPlusStatus validateSynthIds(const PiperPlusEngine *engine) {
                       std::to_string(modelConfig.numLanguages) + ")");
             return PIPER_PLUS_ERR_TEXT;
         }
+    }
+
+    // speaker_embedding width (#1082): the width resolved when the voice was
+    // loaded. A model without the input ignores the embedding.
+    const int64_t embDim = engine->voice.session.speakerEmbeddingDim;
+    if (synthConfig.speakerEmbedding.has_value() && embDim > 0 &&
+        static_cast<int64_t>(synthConfig.speakerEmbedding->size()) != embDim) {
+        set_error("piper-plus: speaker_embedding: wrong-dim (speaker_embedding_dim is " +
+                  std::to_string(synthConfig.speakerEmbedding->size()) +
+                  ", the speaker_embedding input is " + std::to_string(embDim) + " wide)");
+        return PIPER_PLUS_ERR;
     }
 
     return PIPER_PLUS_OK;
@@ -282,9 +308,11 @@ PIPER_PLUS_API PiperPlusSynthOptions piper_plus_default_options(void) {
     std::memset(&opts, 0, sizeof(opts));
     opts.speaker_id = 0;
     opts.language_id = -1;
-    opts.noise_scale = 0.4f;
-    opts.length_scale = 1.0f;
-    opts.noise_w = 0.5f;
+    // Left to the voice: the config's `inference` section, else 0.4 / 1.0 /
+    // 0.5 (#1071). Set a field to choose the value yourself.
+    opts.noise_scale = PIPER_PLUS_SCALE_FROM_CONFIG;
+    opts.length_scale = PIPER_PLUS_SCALE_FROM_CONFIG;
+    opts.noise_w = PIPER_PLUS_SCALE_FROM_CONFIG;
     opts.sentence_silence_sec = 0.2f;
     return opts;
 }
@@ -452,7 +480,7 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synthesize(
         ConfigGuard cfgGuard(engine->voice.synthesisConfig);
 
         // Apply options
-        applySynthOptions(engine->voice.synthesisConfig, opts);
+        applySynthOptions(engine->voice, opts);
 
         // Validate speaker_id / language_id bounds
         PiperPlusStatus idCheck = validateSynthIds(engine);
@@ -599,7 +627,7 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
         engine->iterState.configSnapshot_ = engine->voice.synthesisConfig;
 
         // Apply options
-        applySynthOptions(engine->voice.synthesisConfig, opts);
+        applySynthOptions(engine->voice, opts);
 
         // Validate speaker_id / language_id bounds
         PiperPlusStatus idCheck = validateSynthIds(engine);

@@ -20,6 +20,24 @@ export { AudioResult } from "./audio-result.js";
 export { SpeakerEncoder } from "./speaker-encoder.js";
 
 import { readSpeakerInputContract, createSpeakerFeeds } from "./onnx-input-contract.js";
+import {
+  DEFAULT_LENGTH_SCALE,
+  DEFAULT_NOISE_SCALE,
+  DEFAULT_NOISE_W,
+  resolvePhonemeType,
+  resolveScales,
+} from "./config-contract.js";
+
+// The config.json rules every runtime shares (scales precedence,
+// phoneme_type, speaker_embedding width; Issues #1071 / #1082).
+export {
+  DEFAULT_LENGTH_SCALE,
+  DEFAULT_NOISE_SCALE,
+  DEFAULT_NOISE_W,
+  resolvePhonemeType,
+  resolveScales,
+  resolveSpeakerEmbeddingDim,
+} from "./config-contract.js";
 
 // Re-export the SSML parser from `@piper-plus/g2p` at the top-level so that
 // `piper-plus` consumers do not need a second package dependency to detect /
@@ -70,9 +88,6 @@ import { CompositePhonemizer } from "./phonemizer/composite-phonemizer.js";
 // Constants
 // ---------------------------------------------------------------------------
 
-const DEFAULT_NOISE_SCALE = 0.4;
-const DEFAULT_LENGTH_SCALE = 1.0;
-const DEFAULT_NOISE_W = 0.5;
 const DEFAULT_SAMPLE_RATE = 22050;
 // Seconds of silence after each streamed sentence: Python's
 // DEFAULT_SENTENCE_SILENCE (docs/spec/cli-flag-contract.toml, #1074), which
@@ -185,6 +200,7 @@ export class PiperPlus {
   constructor() {
     this._session = null;
     this._config = null;
+    this._phonemeType = null;
     this._phonemizer = null;
     // Language code -> reason, for languages dropped when the Rust WASM G2P
     // failed to load. Synthesizing them must fail instead of going silent.
@@ -297,17 +313,13 @@ export class PiperPlus {
   }
 
   /**
-   * noise_scale / length_scale / noise_w from the options, then config.json,
-   * then the defaults.
+   * noise_scale / length_scale / noise_w from the options, then config.json's
+   * `inference` section (`noise_w`, else the legacy `noise_scale_w`), then
+   * 0.4 / 1.0 / 0.5 — the shared rule of src/config-contract.js.
    * @private
    */
   _resolveScales(options) {
-    return {
-      noiseScale: options.noiseScale ?? this._config.inference?.noise_scale ?? DEFAULT_NOISE_SCALE,
-      lengthScale:
-        options.lengthScale ?? this._config.inference?.length_scale ?? DEFAULT_LENGTH_SCALE,
-      noiseW: options.noiseW ?? this._config.inference?.noise_w ?? DEFAULT_NOISE_W,
-    };
+    return resolveScales(this._config, options);
   }
 
   /**
@@ -520,9 +532,11 @@ export class PiperPlus {
       throw new Error("speakerEmbedding must be non-empty");
     }
     // PR #222 split-by-export-mode: 192 (CAM++ canonical) and 256
-    // (ECAPA-TDNN legacy) are both valid. The input contract validates shape
-    // against the model's declared input at inference time, so we don't
-    // hard-code a value here. See docs/spec/inference-input-contract.toml.
+    // (ECAPA-TDNN legacy) are both valid. The width was resolved when the
+    // voice was loaded (the model's, or config.json speaker_embedding_dim for
+    // a dynamic one), and the input contract refuses any other length
+    // (wrong-dim), so no value is hard-coded here. See
+    // docs/spec/inference-input-contract.toml.
 
     const language = options.language || this._detectLanguage(text);
 
@@ -733,6 +747,16 @@ export class PiperPlus {
     return this._config;
   }
 
+  /**
+   * The phonemizer kind config.json's `phoneme_type` selects: "multilingual"
+   * (also for the legacy "bilingual" and when the key is absent) or
+   * "openjtalk". Null before initialization.
+   * @returns {"multilingual"|"openjtalk"|null}
+   */
+  get phonemeType() {
+    return this._phonemeType;
+  }
+
   // -------------------------------------------------------------------------
   // Internals
   // -------------------------------------------------------------------------
@@ -775,6 +799,9 @@ export class PiperPlus {
         );
       }
       this._config = await configResponse.json();
+      // An unsupported phoneme_type (espeak, text, ...) fails the load
+      // instead of being read as multilingual (Issue #1082).
+      this._phonemeType = resolvePhonemeType(this._config);
 
       // --- PUA compatibility check ------------------------------------------
       const puaCheck = checkPuaCompat(this._config.pua_compat_version);
@@ -1189,7 +1216,7 @@ export class PiperPlus {
 
   /** Refresh capabilities whenever a new ONNX session is installed. */
   _refreshInputContract() {
-    const contract = readSpeakerInputContract(this._session);
+    const contract = readSpeakerInputContract(this._session, this._config);
     this._speakerInputContract = contract;
     this._speakerInputSession = this._session;
     this._hasSpeakerEmbedding = contract.embedding !== null;

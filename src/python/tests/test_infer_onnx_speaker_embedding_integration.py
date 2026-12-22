@@ -57,7 +57,7 @@ def _make_minimal_config(tmp_path: Path) -> Path:
     """
     cfg = {
         "audio": {"sample_rate": 22050},
-        "phoneme_type": "raw",
+        "phoneme_type": "multilingual",
         "phoneme_id_map": {str(i): [i] for i in range(50)},
         "num_symbols": 50,
         "num_speakers": 2,

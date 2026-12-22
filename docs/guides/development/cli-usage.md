@@ -62,9 +62,9 @@ Key options:
 | `--use-cuda` | Enable CUDA GPU inference | off |
 | `--gpu-device-id NUM` | GPU device ID | 0 |
 | `--language/-l LANG` | Language code(s) (e.g. `ja`, `en`, `ja-en-zh`) | - |
-| `--length-scale VAL` | Speech speed (smaller = faster) | 1.0 |
-| `--noise-scale VAL` | Audio variation control | 0.4 |
-| `--noise-w VAL` | Phoneme duration variation | 0.5 |
+| `--length-scale VAL` | Speech speed (smaller = faster) | config `inference.length_scale`, else 1.0 |
+| `--noise-scale VAL` | Audio variation control | config `inference.noise_scale`, else 0.4 |
+| `--noise-w VAL` | Phoneme duration variation | config `inference.noise_w`, else 0.5 |
 | `--sentence-silence SEC` | Silence between sentences | 0.2 |
 | `--speaker NUM` | Speaker number for multi-speaker models | 0 |
 | `--phoneme-silence PHONEME:SECONDS` | Repeatable per-phoneme silence; legacy `PHONEME SECONDS` is accepted | - |

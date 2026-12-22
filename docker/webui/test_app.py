@@ -7,7 +7,10 @@ module.
 """
 
 import ast
+import importlib.util
+import json
 import textwrap
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -44,6 +47,15 @@ def _extract_function(name: str) -> str:
             return ast.unparse(node)
     raise ValueError(f"function {name!r} not found in app.py")
 
+
+# The config.json helpers app.py imports from piper_train.ort_utils, loaded from
+# the file (needs numpy + onnxruntime only) without importing piper_train.
+_REPO_ROOT = _APP_PY.parents[2]
+_ORT_UTILS_SPEC = importlib.util.spec_from_file_location(
+    "_webui_test_ort_utils", _REPO_ROOT / "src/python/piper_train/ort_utils.py"
+)
+ort_utils = importlib.util.module_from_spec(_ORT_UTILS_SPEC)
+_ORT_UTILS_SPEC.loader.exec_module(ort_utils)
 
 # Execute only the function definitions in a minimal namespace
 _ns: dict = {
@@ -231,6 +243,7 @@ class TestBuildSessionInputs:
             noise_scale=0.4,
             length_scale=1.0,
             noise_scale_w=0.5,
+            speaker_embedding_dim=256,
         )
         assert "speaker_embedding" in inputs
         assert "speaker_embedding_mask" in inputs
@@ -270,19 +283,17 @@ class TestBuildSessionInputs:
         assert "speaker_embedding" not in inputs
         assert "speaker_embedding_mask" not in inputs
 
-    def test_dynamic_emb_dim_falls_back_to_192(self):
-        """A symbolic embedding axis gets PiperVoice's 192 (issue #1078)."""
-        session = _FakeOnnxSession(
-            [
-                ("input", ["batch", "seq"]),
-                ("input_lengths", ["batch"]),
-                ("scales", [3]),
-                ("speaker_embedding", ["batch", "emb_dim"]),  # non-int axis
-                ("speaker_embedding_mask", ["batch", 1]),
-            ]
-        )
-        inputs = _build_session_inputs(
-            session=session,
+    _DYNAMIC_SPECS = (
+        ("input", ["batch", "seq"]),
+        ("input_lengths", ["batch"]),
+        ("scales", [3]),
+        ("speaker_embedding", ["batch", "emb_dim"]),  # non-int axis
+        ("speaker_embedding_mask", ["batch", 1]),
+    )
+
+    def _build(self, speaker_embedding_dim):
+        return _build_session_inputs(
+            session=_FakeOnnxSession(list(self._DYNAMIC_SPECS)),
             phoneme_ids=self._phoneme_ids(),
             prosody_features_data=[],
             speaker_id=0,
@@ -291,8 +302,17 @@ class TestBuildSessionInputs:
             noise_scale=0.4,
             length_scale=1.0,
             noise_scale_w=0.5,
+            speaker_embedding_dim=speaker_embedding_dim,
         )
-        assert inputs["speaker_embedding"].shape == (1, 192)
+
+    def test_dynamic_emb_dim_uses_the_resolved_width(self):
+        """A symbolic axis takes the width resolved at load (Issue #1082)."""
+        assert self._build(256)["speaker_embedding"].shape == (1, 256)
+
+    def test_unresolved_emb_dim_is_an_error_not_192(self):
+        """No width resolved: dim-unknown, not a guessed 192 (Issue #1082)."""
+        with pytest.raises(ValueError, match="dim-unknown"):
+            self._build(None)
 
     def test_sid_lid_prosody_added_when_declared(self):
         session = _FakeOnnxSession(
@@ -425,6 +445,9 @@ def _load_synthesize(phoneme_ids, config, session, calls):
         "gr": SimpleNamespace(Warning=lambda *_a, **_kw: None, Error=RuntimeError),
         "_get_config": lambda _path: config,
         "_get_session": lambda _path: session,
+        "_get_speaker_embedding_dim": lambda _path: None,
+        "parse_phoneme_type": ort_utils.parse_phoneme_type,
+        "resolve_scales": ort_utils.resolve_scales,
         "text_to_phoneme_ids_and_prosody": lambda *_a, **_kw: (
             list(phoneme_ids),
             [None] * len(phoneme_ids),
@@ -499,3 +522,174 @@ class TestSynthesizeShortText:
         assert (hop_size, sample_rate) == (512, 44100)
         assert result[0] == 44100
         assert len(result[1]) == 100
+
+
+# ---------------------------------------------------------------------------
+# config.json interpretation (Issues #1071, #1082)
+# ---------------------------------------------------------------------------
+# Shared fixture tests/fixtures/config/config_interpretation_cases.json:
+# scales = slider / caller value > config.json ``inference`` > 0.4 / 1.0 /
+# 0.5; only openjtalk / bilingual / multilingual are accepted as
+# ``phoneme_type``; the speaker_embedding width is resolved when the model
+# loads. The sliders start at the model's ``inference`` values.
+_CONFIG_FIXTURE = json.loads(
+    (_REPO_ROOT / "tests/fixtures/config/config_interpretation_cases.json").read_text(
+        encoding="utf-8"
+    )
+)
+_SCALE_CASES = _CONFIG_FIXTURE["scales"]["cases"]
+_PHONEME_TYPE_CASES = _CONFIG_FIXTURE["phoneme_type"]["cases"]
+_DIM_CASES = _CONFIG_FIXTURE["speaker_embedding_dim"]["cases"]
+
+
+def _expected_scales(case):
+    e = case["expected"]
+    return [e["noise_scale"], e["length_scale"], e["noise_w"]]
+
+
+def _write_model(tmp_path, **config):
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"\x00")
+    base = {"phoneme_id_map": {"_": [0], "^": [1], "$": [2], "a": [5]}}
+    base.update(config)
+    (tmp_path / "model.onnx.json").write_text(json.dumps(base), encoding="utf-8")
+    return str(model)
+
+
+def _load_app_functions(*names, **extra):
+    ns: dict = {
+        "json": json,
+        "Path": Path,
+        "np": np,
+        "threading": threading,
+        "_cache_lock": threading.Lock(),
+        "_config_cache": {},
+        "_session_cache": {},
+        "_speaker_embedding_dim_cache": {},
+        "parse_phoneme_type": ort_utils.parse_phoneme_type,
+        "resolve_scales": ort_utils.resolve_scales,
+        "resolve_session_speaker_embedding_dim": (
+            ort_utils.resolve_session_speaker_embedding_dim
+        ),
+        "print_model_notice": lambda *_a, **_kw: None,
+        **extra,
+    }
+    for name in ("load_config", *names):
+        exec(_extract_function(name), ns)  # noqa: S102
+    return ns
+
+
+class TestModelScales:
+    @pytest.mark.parametrize(
+        "case",
+        [c for c in _SCALE_CASES if not c["explicit"]],
+        ids=lambda c: c["name"],
+    )
+    def test_sliders_start_at_the_config_values(self, tmp_path, case):
+        inference = case["config_inference"]
+        model = _write_model(
+            tmp_path, **({} if inference is None else {"inference": inference})
+        )
+        ns = _load_app_functions("model_scales")
+        assert list(ns["model_scales"](model)) == pytest.approx(
+            _expected_scales(case), abs=1e-6
+        )
+
+    def test_no_model_takes_the_fallback(self):
+        ns = _load_app_functions("model_scales")
+        fallback = _CONFIG_FIXTURE["scales"]["fallback"]
+        assert list(ns["model_scales"](None)) == pytest.approx(
+            [fallback["noise_scale"], fallback["length_scale"], fallback["noise_w"]]
+        )
+
+    def test_sliders_have_no_hardcoded_initial_value(self):
+        for label in ("Noise Scale", "Length Scale", "Noise Scale W"):
+            for value in ("0.4", "1.0", "0.5"):
+                assert f'value={value}, label="{label}"' not in _source
+
+
+class TestSynthesizeScales:
+    """synthesize() is what the button calls: caller value > config > fallback."""
+
+    @pytest.mark.parametrize("case", _SCALE_CASES, ids=lambda c: c["name"])
+    def test_fixture_case(self, case):
+        config = dict(TestSynthesizeShortText.CONFIG)
+        if case["config_inference"] is not None:
+            config["inference"] = case["config_inference"]
+        calls: list = []
+        synthesize = _load_synthesize(
+            [9] + [5] * 20 + [10], config, _SynthSession(), calls
+        )
+        explicit = case["explicit"]
+        synthesize(
+            "こんにちは",
+            "model.onnx",
+            0,
+            "ja",
+            explicit.get("noise_scale"),
+            explicit.get("length_scale"),
+            explicit.get("noise_w"),
+        )
+        prepares = [c for c in calls if c[0] == "prepare"]
+        assert list(prepares[0][2:5]) == pytest.approx(
+            _expected_scales(case), abs=1e-6
+        )
+
+
+class TestConfigPhonemeType:
+    @pytest.mark.parametrize("case", _PHONEME_TYPE_CASES, ids=lambda c: c["name"])
+    def test_config_load(self, tmp_path, case):
+        extra = {"phoneme_type": case["value"]} if case["present"] else {}
+        model = _write_model(tmp_path, **extra)
+        ns = _load_app_functions("_get_config")
+        if "expected_error" in case:
+            with pytest.raises(ValueError) as excinfo:
+                ns["_get_config"](model)
+            message = str(excinfo.value)
+            assert message.startswith(_CONFIG_FIXTURE["phoneme_type"]["error_prefix"])
+            assert case["expected_error"] in message
+        else:
+            config = ns["_get_config"](model)
+            assert ort_utils.parse_phoneme_type(config) == case["expected_kind"]
+
+
+class TestConfigSpeakerEmbeddingDim:
+    @pytest.mark.parametrize("case", _DIM_CASES, ids=lambda c: c["name"])
+    def test_model_load(self, tmp_path, case):
+        specs = [
+            ("input", ["batch", "seq"]),
+            ("input_lengths", ["batch"]),
+            ("scales", [3]),
+        ]
+        if case["graph_dim"] is not None:
+            axis = "emb_dim" if case["graph_dim"] == "dynamic" else case["graph_dim"]
+            specs += [
+                ("speaker_embedding", ["batch", axis]),
+                ("speaker_embedding_mask", ["batch", 1]),
+            ]
+        extra = (
+            {}
+            if case["config_dim"] is None
+            else {"speaker_embedding_dim": case["config_dim"]}
+        )
+        model = _write_model(tmp_path, **extra)
+        warmups: list = []
+        ns = _load_app_functions(
+            "_get_config",
+            "_get_session",
+            "_get_speaker_embedding_dim",
+            create_session_with_cache=lambda *_a, **_kw: _FakeOnnxSession(specs),
+            warmup_onnx_session=lambda _s, **kw: warmups.append(kw),
+        )
+        if "expected_error" in case:
+            with pytest.raises(ValueError) as excinfo:
+                ns["_get_session"](model)
+            message = str(excinfo.value)
+            assert message.startswith(
+                _CONFIG_FIXTURE["speaker_embedding_dim"]["error_prefix"]
+            )
+            assert case["expected_error"] in message
+            assert warmups == []
+            return
+        assert ns["_get_speaker_embedding_dim"](model) == case["expected"]
+        assert warmups == [{"speaker_embedding_dim": case["expected"]}]

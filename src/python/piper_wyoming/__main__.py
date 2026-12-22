@@ -3,6 +3,14 @@
 Usage::
 
     uv run python -m piper_wyoming --model tsukuyomi --port 10200
+
+Every option can also come from an environment variable (the docker image
+sets them): ``PIPER_MODEL``, ``PIPER_LANGUAGE``, ``PIPER_SPEAKER_ID``,
+``PIPER_DEVICE``, ``PIPER_PORT``, ``PIPER_NOISE_SCALE``,
+``PIPER_LENGTH_SCALE`` and ``PIPER_NOISE_W``. A flag on the command line
+wins over its variable; an empty variable counts as unset. A scale given by
+neither is left to the model: the config's ``inference`` section, else
+0.4 / 1.0 / 0.5 (``piper_plus.config.resolve_scales``, Issue #1071).
 """
 
 from __future__ import annotations
@@ -10,6 +18,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
+from collections.abc import Mapping, Sequence
 from functools import partial
 
 from wyoming.audio import AudioChunk, AudioStart, AudioStop
@@ -110,15 +120,34 @@ class PiperPlusEventHandler(AsyncEventHandler):
         return True
 
 
-def main() -> None:
-    """Parse arguments and start the Wyoming server."""
+DEFAULT_PORT = 10200
+
+# Scale flag -> environment variable read when the flag is not given.
+SCALE_ENV_VARS = {
+    "noise_scale": "PIPER_NOISE_SCALE",
+    "length_scale": "PIPER_LENGTH_SCALE",
+    "noise_w": "PIPER_NOISE_W",
+}
+
+
+def _env(environ: Mapping[str, str], name: str) -> str | None:
+    """*name* from *environ*, ``None`` when unset or blank."""
+    value = environ.get(name)
+    if value is None or not value.strip():
+        return None
+    return value.strip()
+
+
+def build_parser(environ: Mapping[str, str] | None = None) -> argparse.ArgumentParser:
+    """The server's argument parser; defaults come from *environ*."""
+    env = os.environ if environ is None else environ
     parser = argparse.ArgumentParser(
         description="piper-plus Wyoming Protocol TTS server"
     )
     parser.add_argument(
         "--model",
-        default="tsukuyomi",
-        help="Model name, alias, or path (default: tsukuyomi)",
+        default=_env(env, "PIPER_MODEL") or "tsukuyomi",
+        help="Model name, alias, or path (default: $PIPER_MODEL, else tsukuyomi)",
     )
     parser.add_argument(
         "--config",
@@ -127,8 +156,11 @@ def main() -> None:
     )
     parser.add_argument(
         "--uri",
-        default="tcp://0.0.0.0:10200",
-        help="Server URI (default: tcp://0.0.0.0:10200)",
+        default=None,
+        help=(
+            "Server URI (default: tcp://0.0.0.0:$PIPER_PORT, "
+            f"else tcp://0.0.0.0:{DEFAULT_PORT})"
+        ),
     )
     parser.add_argument(
         "--port",
@@ -139,39 +171,112 @@ def main() -> None:
     parser.add_argument(
         "--speaker-id",
         type=int,
-        default=0,
-        help="Speaker ID (default: 0)",
+        default=None,
+        help="Speaker ID (default: $PIPER_SPEAKER_ID, else 0)",
     )
     parser.add_argument(
         "--language",
-        default="ja",
+        default=_env(env, "PIPER_LANGUAGE") or "ja",
         choices=list(SUPPORTED_LANGUAGES),
-        help="Default language (default: ja)",
+        help="Default language (default: $PIPER_LANGUAGE, else ja)",
     )
     parser.add_argument(
         "--device",
-        default="cpu",
-        help="Device: cpu, gpu, auto (default: cpu)",
+        default=_env(env, "PIPER_DEVICE") or "cpu",
+        help="Device: cpu, gpu, auto (default: $PIPER_DEVICE, else cpu)",
     )
+    for dest, env_var in SCALE_ENV_VARS.items():
+        parser.add_argument(
+            "--" + dest.replace("_", "-"),
+            dest=dest,
+            type=float,
+            default=None,
+            help=(
+                f"{dest} for every request (default: ${env_var}, else the "
+                "model config's inference section, else "
+                "0.4 / 1.0 / 0.5 for noise_scale / length_scale / noise_w)"
+            ),
+        )
     parser.add_argument(
         "--debug",
         action="store_true",
         help="Enable debug logging",
     )
-    args = parser.parse_args()
+    return parser
+
+
+def parse_args(
+    argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = None
+) -> argparse.Namespace:
+    """Parse *argv* and fill what it leaves out from *environ*.
+
+    ``args.uri`` is the URI to serve on: ``--port`` over ``--uri`` over
+    ``$PIPER_PORT`` over the default port. Scales given neither as a flag
+    nor as a variable stay ``None`` so that ``PiperPlus`` reads the model
+    config.
+    """
+    env = os.environ if environ is None else environ
+    parser = build_parser(env)
+    args = parser.parse_args(argv)
+
+    # argparse checks `choices` only for a value given on the command line.
+    if args.language not in SUPPORTED_LANGUAGES:
+        parser.error(
+            f"PIPER_LANGUAGE must be one of {', '.join(SUPPORTED_LANGUAGES)}, "
+            f"got {args.language!r}"
+        )
+
+    if args.speaker_id is None:
+        value = _env(env, "PIPER_SPEAKER_ID")
+        try:
+            args.speaker_id = int(value) if value is not None else 0
+        except ValueError:
+            parser.error(f"PIPER_SPEAKER_ID must be an integer, got {value!r}")
+
+    for dest, env_var in SCALE_ENV_VARS.items():
+        if getattr(args, dest) is not None:
+            continue
+        value = _env(env, env_var)
+        if value is None:
+            continue
+        try:
+            setattr(args, dest, float(value))
+        except ValueError:
+            parser.error(f"{env_var} must be a number, got {value!r}")
+
+    if args.port is not None:
+        args.uri = f"tcp://0.0.0.0:{args.port}"
+    elif args.uri is None:
+        value = _env(env, "PIPER_PORT")
+        try:
+            port = int(value) if value is not None else DEFAULT_PORT
+        except ValueError:
+            parser.error(f"PIPER_PORT must be an integer, got {value!r}")
+        args.uri = f"tcp://0.0.0.0:{port}"
+    return args
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Parse arguments and start the Wyoming server."""
+    args = parse_args(argv)
 
     logging.basicConfig(
         level=logging.DEBUG if args.debug else logging.INFO,
         format="%(asctime)s %(name)s %(levelname)s: %(message)s",
     )
 
-    # Build URI
     uri = args.uri
-    if args.port is not None:
-        uri = f"tcp://0.0.0.0:{args.port}"
 
     logger.info("Loading model: %s (device=%s)", args.model, args.device)
-    tts = PiperPlus(args.model, config=args.config, device=args.device)
+    # Unset scales stay None: PiperPlus takes them from the model config.
+    tts = PiperPlus(
+        args.model,
+        config=args.config,
+        device=args.device,
+        noise_scale=args.noise_scale,
+        length_scale=args.length_scale,
+        noise_scale_w=args.noise_w,
+    )
     logger.info("Model loaded. Languages: %s", tts.languages)
     # Usage notice for models with terms (docs/reference/model-resolution.md §9).
     # Imported here so that tests stubbing piper_plus need only piper_plus.api.

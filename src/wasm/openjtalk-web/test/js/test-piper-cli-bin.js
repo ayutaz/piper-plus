@@ -313,8 +313,10 @@ describe("piper-plus bin: bin source structural contract", () => {
   it("scales は float32 [3] tensor で feed する", () => {
     const content = readFileSync(BIN, "utf8");
     assert.match(content, /new ort\.Tensor\(\s*['"]float32['"],\s*Float32Array/);
-    // Strategy B で調整した noiseScale / noiseW を渡す
-    assert.match(content, /\[noiseScale, opts\.lengthScale, noiseW\]/);
+    // Strategy B で調整した noiseScale / noiseW と、 flag > config > 既定値で
+    // 解決した lengthScale を渡す (Issue #1071)
+    assert.match(content, /\[noiseScale, scales\.lengthScale, noiseW\]/);
+    assert.match(content, /resolveScales\(config, opts\)/);
   });
 
   it("multi-speaker / multilingual / prosody_features / speaker_embedding の optional inputs を条件付きで feed する", () => {
@@ -323,7 +325,9 @@ describe("piper-plus bin: bin source structural contract", () => {
     assert.match(content, /inputNames\.has\(['"]sid['"]\)/);
     assert.match(content, /inputNames\.has\(['"]lid['"]\)/);
     assert.match(content, /inputNames\.has\(['"]prosody_features['"]\)/);
-    assert.match(content, /inputNames\.has\(['"]speaker_embedding['"]\)/);
+    // speaker_embedding の幅は読み込み時に graph と config から決める (Issue #1082)
+    assert.match(content, /readSpeakerInputContract\(session, config\)/);
+    assert.match(content, /createSpeakerFeeds\(ort, speakerContract\)/);
   });
 
   it("per-line output_file が --output-file を上書きする経路を保つ", () => {

@@ -229,13 +229,17 @@ impl PiperVoice {
     /// Args:
     ///     text: Input text to synthesize.
     ///     speaker_id: Speaker index for multi-speaker models (default: None).
-    ///     speaker_embedding: 192-dimensional speaker embedding for zero-shot TTS (default: None).
+    ///     speaker_embedding: Speaker embedding for zero-shot TTS (default: None). Its length must
+    ///         equal the model's ``speaker_embedding`` width (192 for zs-v1), else ``wrong-dim``.
     ///         When provided and the model supports it, takes priority over speaker_id.
     ///     language: Language code override (e.g. ``"ja"``, ``"en"``).
     ///         If omitted, the phonemizer auto-detects the language.
-    ///     noise_scale: Noise scale for VITS stochastic synthesis (default: 0.4).
-    ///     length_scale: Duration scale -- values > 1.0 produce slower speech (default: 1.0).
-    ///     noise_w: Noise weight for duration predictor (default: 0.5).
+    ///     noise_scale: Noise scale for VITS stochastic synthesis. ``None`` (default)
+    ///         takes the config's ``inference`` section, else 0.4.
+    ///     length_scale: Duration scale -- values > 1.0 produce slower speech.
+    ///         ``None`` (default) takes the config's ``inference`` section, else 1.0.
+    ///     noise_w: Noise weight for duration predictor. ``None`` (default) takes the
+    ///         config's ``inference`` section (``noise_w``, else ``noise_scale_w``), else 0.5.
     ///
     /// Returns:
     ///     SynthesisResult with audio samples and timing metadata.
@@ -244,7 +248,7 @@ impl PiperVoice {
     ///     ValueError: If the text produces unknown phonemes.
     ///     RuntimeError: If ONNX inference fails.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (text, speaker_id=None, speaker_embedding=None, language=None, noise_scale=0.4, length_scale=1.0, noise_w=0.5))]
+    #[pyo3(signature = (text, speaker_id=None, speaker_embedding=None, language=None, noise_scale=None, length_scale=None, noise_w=None))]
     fn synthesize(
         &mut self,
         py: Python<'_>,
@@ -252,9 +256,9 @@ impl PiperVoice {
         speaker_id: Option<i64>,
         speaker_embedding: Option<Vec<f32>>,
         language: Option<&str>,
-        noise_scale: f32,
-        length_scale: f32,
-        noise_w: f32,
+        noise_scale: Option<f32>,
+        length_scale: Option<f32>,
+        noise_w: Option<f32>,
     ) -> PyResult<SynthesisResult> {
         // Copy parameters into owned values for the closure (text is &str,
         // language is Option<&str> -- we need owned copies to move into
@@ -299,13 +303,17 @@ impl PiperVoice {
     /// Args:
     ///     texts: List of input texts to synthesize.
     ///     speaker_id: Speaker index for multi-speaker models (default: None).
-    ///     speaker_embedding: 192-dimensional speaker embedding for zero-shot TTS (default: None).
+    ///     speaker_embedding: Speaker embedding for zero-shot TTS (default: None). Its length must
+    ///         equal the model's ``speaker_embedding`` width (192 for zs-v1), else ``wrong-dim``.
     ///         When provided and the model supports it, takes priority over speaker_id.
     ///     language: Language code override (e.g. ``"ja"``, ``"en"``).
     ///         If omitted, the phonemizer auto-detects each text's language.
-    ///     noise_scale: Noise scale for VITS stochastic synthesis (default: 0.4).
-    ///     length_scale: Duration scale -- values > 1.0 produce slower speech (default: 1.0).
-    ///     noise_w: Noise weight for duration predictor (default: 0.5).
+    ///     noise_scale: Noise scale for VITS stochastic synthesis. ``None`` (default)
+    ///         takes the config's ``inference`` section, else 0.4.
+    ///     length_scale: Duration scale -- values > 1.0 produce slower speech.
+    ///         ``None`` (default) takes the config's ``inference`` section, else 1.0.
+    ///     noise_w: Noise weight for duration predictor. ``None`` (default) takes the
+    ///         config's ``inference`` section (``noise_w``, else ``noise_scale_w``), else 0.5.
     ///
     /// Returns:
     ///     List of SynthesisResult, one per input text, in the same order.
@@ -314,7 +322,7 @@ impl PiperVoice {
     ///     ValueError: If any text produces unknown phonemes.
     ///     RuntimeError: If ONNX inference fails.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (texts, speaker_id=None, speaker_embedding=None, language=None, noise_scale=0.4, length_scale=1.0, noise_w=0.5))]
+    #[pyo3(signature = (texts, speaker_id=None, speaker_embedding=None, language=None, noise_scale=None, length_scale=None, noise_w=None))]
     fn synthesize_batch(
         &mut self,
         py: Python<'_>,
@@ -322,9 +330,9 @@ impl PiperVoice {
         speaker_id: Option<i64>,
         speaker_embedding: Option<Vec<f32>>,
         language: Option<String>,
-        noise_scale: f32,
-        length_scale: f32,
-        noise_w: f32,
+        noise_scale: Option<f32>,
+        length_scale: Option<f32>,
+        noise_w: Option<f32>,
     ) -> PyResult<Vec<SynthesisResult>> {
         let inner_ptr = SendPtr(&mut self.inner as *mut piper_core::PiperVoice);
 
@@ -367,9 +375,12 @@ impl PiperVoice {
     ///     text: Input text to synthesize.
     ///     output_path: Path for the output WAV file.
     ///     speaker_id: Speaker index for multi-speaker models (default: None).
-    ///     speaker_embedding: 192-dimensional speaker embedding for zero-shot TTS (default: None).
-    ///     noise_scale: Noise scale for VITS stochastic synthesis (default: 0.4).
-    ///     noise_w: Noise weight for duration predictor (default: 0.5).
+    ///     speaker_embedding: Speaker embedding for zero-shot TTS (default: None). Its length must
+    ///         equal the model's ``speaker_embedding`` width (192 for zs-v1), else ``wrong-dim``.
+    ///     noise_scale: Noise scale for VITS stochastic synthesis. ``None`` (default)
+    ///         takes the config's ``inference`` section, else 0.4.
+    ///     noise_w: Noise weight for duration predictor. ``None`` (default) takes the
+    ///         config's ``inference`` section (``noise_w``, else ``noise_scale_w``), else 0.5.
     ///
     /// Returns:
     ///     SynthesisResult with audio metadata (the WAV file is also written).
@@ -378,7 +389,7 @@ impl PiperVoice {
     ///     IOError: If the WAV file cannot be written.
     ///     RuntimeError: If ONNX inference fails.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (text, output_path, speaker_id=None, speaker_embedding=None, noise_scale=0.4, noise_w=0.5))]
+    #[pyo3(signature = (text, output_path, speaker_id=None, speaker_embedding=None, noise_scale=None, noise_w=None))]
     fn synthesize_to_file(
         &mut self,
         py: Python<'_>,
@@ -386,8 +397,8 @@ impl PiperVoice {
         output_path: &str,
         speaker_id: Option<i64>,
         speaker_embedding: Option<Vec<f32>>,
-        noise_scale: f32,
-        noise_w: f32,
+        noise_scale: Option<f32>,
+        noise_w: Option<f32>,
     ) -> PyResult<SynthesisResult> {
         let text_owned = text.to_string();
         let output_owned = output_path.to_string();

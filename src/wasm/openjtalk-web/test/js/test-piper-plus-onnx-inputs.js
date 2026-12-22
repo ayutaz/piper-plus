@@ -92,7 +92,12 @@ describe("PiperPlus speaker feeds accepted by real ORT Web WASM", () => {
         const session = await ort.InferenceSession.create(bytes, { executionProviders: ["wasm"] });
         const piper = new PiperPlus();
         piper._ort = ort;
+        // A dynamic width comes from config.json (Issue #1082); the test
+        // without it checks the load fails instead of guessing.
         piper._config = { language_id_map: { en: 0 } };
+        if (fixture.dimension === "embedding_dim" && supplied) {
+          piper._config.speaker_embedding_dim = 256;
+        }
         piper._session = session;
         piper._hasSpeakerEmbedding = session.inputNames.includes("speaker_embedding");
         try {
@@ -110,7 +115,7 @@ describe("PiperPlus speaker feeds accepted by real ORT Web WASM", () => {
               language: "en",
             });
           if (fixture.dimension === "embedding_dim" && !supplied) {
-            await assert.rejects(infer, /speaker_embedding.*dynamic/i);
+            await assert.rejects(infer, /piper-plus: speaker_embedding: dim-unknown/);
           } else {
             const { audio } = await infer();
             const expected = supplied ? 0.35 : 0.25;

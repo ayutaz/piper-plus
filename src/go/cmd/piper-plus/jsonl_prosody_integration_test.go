@@ -48,9 +48,9 @@ func TestCLI_ProsodyJSONLEndToEnd(t *testing.T) {
 		modelPath = saved[0].(string)
 		batchFile = saved[1].(string)
 		outputDir = saved[2].(string)
-		noiseScale = saved[3].(float32)
-		noiseW = saved[4].(float32)
-		lengthScale = saved[5].(float32)
+		noiseScale = saved[3].(optionalFloat32)
+		noiseW = saved[4].(optionalFloat32)
+		lengthScale = saved[5].(optionalFloat32)
 		rootCmd.SetArgs(nil)
 	})
 	rootCmd.SetArgs([]string{

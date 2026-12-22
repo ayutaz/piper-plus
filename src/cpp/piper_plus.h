@@ -90,14 +90,26 @@ typedef struct PiperPlusConfig {
     int32_t     _reserved[7];     /* Must be zero */
 } PiperPlusConfig;
 
-/** @note Zero-init safe: length_scale が 0.0 の場合のみデフォルト値 (1.0) に
- *        自動置換されます。noise_scale=0 および noise_w=0 は deterministic 推論として有効です。 */
+/** Value of noise_scale / length_scale / noise_w that leaves the scale to the
+ *  voice: the config's `inference` section (noise_w, else the legacy
+ *  noise_scale_w), else 0.4 / 1.0 / 0.5. piper_plus_default_options() returns
+ *  it for all three. Any negative value or NaN means the same. */
+#define PIPER_PLUS_SCALE_FROM_CONFIG (-1.0f)
+
+/** @note A scale the caller sets wins over the config, even when it equals
+ *        0.4 / 1.0 / 0.5. Zero-init safe: length_scale = 0.0 is "not set"
+ *        (taken from the config, else 1.0); noise_scale = 0 and noise_w = 0
+ *        are set values (deterministic inference).
+ *  @note speaker_embedding_dim must be the voice's speaker_embedding width
+ *        (the model's input, checked against config.json's
+ *        speaker_embedding_dim when the voice is loaded); another width makes
+ *        synthesis fail with "piper-plus: speaker_embedding: wrong-dim". */
 typedef struct PiperPlusSynthOptions {
     int32_t speaker_id;                 /* Speaker index (default: 0) */
     int32_t language_id;                /* Language index (-1 = auto-detect, default: -1) */
-    float   noise_scale;                /* VITS noise_scale (default: 0.4) */
-    float   length_scale;               /* VITS length_scale (default: 1.0) */
-    float   noise_w;                    /* VITS noise_w (default: 0.5) */
+    float   noise_scale;                /* VITS noise_scale (default: PIPER_PLUS_SCALE_FROM_CONFIG) */
+    float   length_scale;               /* VITS length_scale (default: PIPER_PLUS_SCALE_FROM_CONFIG) */
+    float   noise_w;                    /* VITS noise_w (default: PIPER_PLUS_SCALE_FROM_CONFIG) */
     float   sentence_silence_sec;       /* Silence between sentences in sec (default: 0.2) */
     const float *speaker_embedding;     /* Voice cloning: float32 embedding (NULL = use speaker_id) */
     int32_t      speaker_embedding_dim; /* Number of elements in speaker_embedding (0 = disabled) */
@@ -110,13 +122,23 @@ typedef struct PiperPlusSynthOptions {
  * inferences, docs/spec/ort-session-contract.toml [warmup]) so the first
  * synthesis is not the slow one. Set the environment variable
  * PIPER_PLUS_DISABLE_WARMUP to "1", "true" or "yes" to skip it. A failed
- * warmup is logged and does not make piper_plus_create fail. */
+ * warmup is logged and does not make piper_plus_create fail.
+ *
+ * A config.json the runtime cannot honour fails with PIPER_PLUS_ERR_CONFIG
+ * and a message carrying the contract's code: a phoneme_type other than
+ * "openjtalk" / "bilingual" / "multilingual" ("piper-plus: config:
+ * unsupported-phoneme-type"), or a speaker_embedding_dim that disagrees with
+ * the model's input or is needed and missing ("piper-plus: speaker_embedding:
+ * config-dim-mismatch" / "invalid-config-dim" / "dim-unknown"). */
 PIPER_PLUS_API PiperPlusStatus  piper_plus_create(const PiperPlusConfig *config,
                                                   PiperPlusEngine      **out_engine);
 PIPER_PLUS_API void             piper_plus_free(PiperPlusEngine *engine);
 
 /* ===== Default options ===== */
 
+/* speaker_id 0, language_id -1 (auto), sentence_silence_sec 0.2 and
+ * PIPER_PLUS_SCALE_FROM_CONFIG for noise_scale / length_scale / noise_w, so
+ * the voice's config.json `inference` section applies unless a field is set. */
 PIPER_PLUS_API PiperPlusSynthOptions piper_plus_default_options(void);
 
 /* ===== One-shot synthesis ===== */

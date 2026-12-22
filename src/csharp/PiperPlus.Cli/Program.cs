@@ -53,7 +53,8 @@ internal sealed class JsonlUtterance
     public string? Speaker { get; set; }
 
     /// <summary>
-    /// 192-dimensional speaker embedding for zero-shot TTS.
+    /// Speaker embedding for zero-shot TTS, as many values as the model's
+    /// <c>speaker_embedding</c> input is wide (192 for the zs-v1 CAM++ models).
     /// When present, takes priority over <see cref="SpeakerId"/>.
     /// </summary>
     [JsonPropertyName("speaker_embedding")]
@@ -139,28 +140,27 @@ internal static partial class Program
         // --speaker-embedding
         var speakerEmbeddingOption = new Option<string?>("--speaker-embedding")
         {
-            Description = "Path to speaker embedding file (192 float32 values, raw binary or .npy) for zero-shot TTS",
+            Description = "Path to speaker embedding file (float32 values, raw binary or .npy; as many as the model's speaker_embedding input is wide, e.g. 192) for zero-shot TTS",
         };
 
         // --noise_scale / --noise-scale
-        var noiseScaleOption = new Option<float>("--noise_scale", "--noise-scale")
+        // The three scales have no option default: unset means config.json's
+        // inference section, else 0.4 / 1.0 / 0.5 (InferenceScales, #1071).
+        var noiseScaleOption = new Option<float?>("--noise_scale", "--noise-scale")
         {
-            Description = "Generator noise scale (default: 0.4)",
-            DefaultValueFactory = _ => 0.4f,
+            Description = "Generator noise scale (default: inference.noise_scale in config.json, else 0.4)",
         };
 
         // --length_scale / --length-scale
-        var lengthScaleOption = new Option<float>("--length_scale", "--length-scale")
+        var lengthScaleOption = new Option<float?>("--length_scale", "--length-scale")
         {
-            Description = "Phoneme length scale (default: 1.0)",
-            DefaultValueFactory = _ => 1.0f,
+            Description = "Phoneme length scale (default: inference.length_scale in config.json, else 1.0)",
         };
 
         // --noise_w / --noise-w
-        var noiseWOption = new Option<float>("--noise_w", "--noise-w")
+        var noiseWOption = new Option<float?>("--noise_w", "--noise-w")
         {
-            Description = "Duration predictor noise (default: 0.5)",
-            DefaultValueFactory = _ => 0.5f,
+            Description = "Duration predictor noise (default: inference.noise_w in config.json, else 0.5)",
         };
 
         // --sentence_silence / --sentence-silence
@@ -615,9 +615,11 @@ internal static partial class Program
                 }
 
                 // Gather synthesis parameters
-                float noiseScale = parseResult.GetValue(noiseScaleOption);
-                float lengthScale = parseResult.GetValue(lengthScaleOption);
-                float noiseW = parseResult.GetValue(noiseWOption);
+                // null = not given: PiperSession resolves it from the config's
+                // inference section, else the fallback (#1071).
+                float? noiseScale = parseResult.GetValue(noiseScaleOption);
+                float? lengthScale = parseResult.GetValue(lengthScaleOption);
+                float? noiseW = parseResult.GetValue(noiseWOption);
                 int speaker = parseResult.GetValue(speakerOption);
                 float sentenceSilence = parseResult.GetValue(sentenceSilenceOption);
                 bool outputRaw = parseResult.GetValue(outputRawOption);
@@ -673,7 +675,7 @@ internal static partial class Program
                     if (!string.IsNullOrEmpty(speakerEmbeddingPath))
                     {
                         // Direct embedding file: raw little-endian float32 binary, or NumPy .npy.
-                        // LoadSpeakerEmbedding handles both formats and pads to the expected dim.
+                        // Its width is checked against the model once it is loaded.
                         try
                         {
                             byte[] rawBytes = File.ReadAllBytes(speakerEmbeddingPath);
@@ -919,7 +921,34 @@ internal static partial class Program
                     return Environment.ExitCode;
                 }
 
-                using var model = new PiperModel(session, config);
+                // PiperModel interprets the config at load: phoneme_type and the
+                // speaker_embedding width (#1082) fail here with their code.
+                PiperModel loadedModel;
+                try
+                {
+                    loadedModel = new PiperModel(session, config);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    session.Dispose();
+                    LogError(ex.Message);
+                    Environment.ExitCode = 1;
+                    return Environment.ExitCode;
+                }
+
+                using PiperModel model = loadedModel;
+                if (speakerEmbedding is not null
+                    && model.HasSpeakerEmbedding
+                    && speakerEmbedding.Length != model.SpeakerEmbeddingDim)
+                {
+                    LogError(
+                        "piper-plus: speaker_embedding: wrong-dim "
+                        + $"(got {speakerEmbedding.Length} values, the model's speaker_embedding input is "
+                        + $"{model.SpeakerEmbeddingDim} wide)");
+                    Environment.ExitCode = 1;
+                    return Environment.ExitCode;
+                }
+
                 LogInfo(quiet, $"Model loaded (speakers={config.NumSpeakers}, " +
                                $"hasSid={model.HasSpeakerId}, " +
                                $"hasLid={model.HasLanguageId}, " +
@@ -929,7 +958,7 @@ internal static partial class Program
                 if (!noWarmup)
                 {
                     LogDebug(debug, quiet, "Running ORT warmup...");
-                    SessionFactory.Warmup(session);
+                    model.Warmup();
                     LogDebug(debug, quiet, "ORT warmup complete");
                 }
 
@@ -995,9 +1024,11 @@ internal static partial class Program
                 }
 
                 LogDebug(debug, quiet, $"Output mode: {outputMode}");
+                (float effectiveNoiseScale, float effectiveLengthScale, float effectiveNoiseW) =
+                    InferenceScales.Resolve(noiseScale, lengthScale, noiseW, config.Inference);
                 LogDebug(debug, quiet,
-                    $"Params: noise_scale={noiseScale}, length_scale={lengthScale}, " +
-                    $"noise_w={noiseW}, speaker={speaker}");
+                    $"Params: noise_scale={effectiveNoiseScale}, length_scale={effectiveLengthScale}, " +
+                    $"noise_w={effectiveNoiseW}, speaker={speaker}");
 
                 // ================================================================
                 // --text mode: phonemize text directly
@@ -1523,9 +1554,9 @@ internal static partial class Program
         long[]? prosodyFlat,
         int speaker,
         int languageId,
-        float noiseScale,
-        float lengthScale,
-        float noiseW,
+        float? noiseScale,
+        float? lengthScale,
+        float? noiseW,
         Dictionary<string, float>? phonemeSilenceMap,
         Dictionary<string, int[]> phonemeIdMap,
         int sampleRate,
@@ -1913,12 +1944,12 @@ internal static partial class Program
     // ----------------------------------------------------------------
 
     /// <summary>
-    /// Load a speaker embedding from a raw binary file (192 float32 = 768 bytes)
-    /// or a NumPy .npy file (header + 192 float32).
+    /// Load a speaker embedding from a raw float32 binary file or a NumPy .npy
+    /// file. The values are returned as stored, never padded or cut: the
+    /// caller checks the count against the model's resolved width (#1082).
     /// </summary>
-    private static float[] LoadSpeakerEmbedding(string path)
+    internal static float[] LoadSpeakerEmbedding(string path)
     {
-        const int expectedDim = 192;
         byte[] bytes = File.ReadAllBytes(path);
 
         float[] embedding;
@@ -1952,17 +1983,10 @@ internal static partial class Program
         }
         else
         {
-            // Raw binary: expect 192 * 4 = 768 bytes
+            // Raw binary: little-endian float32 values
             int numFloats = bytes.Length / sizeof(float);
             embedding = new float[numFloats];
             Buffer.BlockCopy(bytes, 0, embedding, 0, numFloats * sizeof(float));
-        }
-
-        if (embedding.Length != expectedDim)
-        {
-            var padded = new float[expectedDim];
-            Array.Copy(embedding, padded, Math.Min(embedding.Length, expectedDim));
-            return padded;
         }
 
         return embedding;

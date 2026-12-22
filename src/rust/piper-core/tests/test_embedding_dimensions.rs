@@ -20,7 +20,7 @@ fn engine(dimension: usize, masked: bool) -> OnnxEngine {
     );
     let config = fixture_config();
     let engine = OnnxEngine::load(&model, &config, "cpu").expect("load dimension fixture");
-    assert_eq!(engine.capabilities().speaker_embedding_dim, dimension);
+    assert_eq!(engine.capabilities().speaker_embedding_dim, Some(dimension));
     engine
 }
 
@@ -29,11 +29,12 @@ fn fixture_config() -> VoiceConfig {
         audio: Default::default(),
         num_speakers: 1,
         num_symbols: 50,
-        phoneme_type: PhonemeType::Text,
+        phoneme_type: PhonemeType::Multilingual,
         phoneme_id_map: Default::default(),
         num_languages: 1,
         language_id_map: Default::default(),
         speaker_id_map: Default::default(),
+        ..Default::default()
     }
 }
 

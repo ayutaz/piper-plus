@@ -1,0 +1,384 @@
+// How the C++ runtime reads config.json (Issues #1071 / #1082): the scales
+// precedence, phoneme_type and the speaker_embedding width.
+//
+// Every case comes from the cross-runtime fixture
+// tests/fixtures/config/config_interpretation_cases.json (canonical reader:
+// the Python runtime, src/python_run/piper_plus/config.py), so the expected
+// values are the contract's, not this runtime's output copied back.
+//
+// The parts are checked twice: through the resolvers in
+// config_interpretation.hpp, and through the production entry points that
+// use them -- parsePhonemizeConfig / parseSynthesisConfig (what loadVoice
+// runs) and loadVoice itself against the in-tree zero-shot model, whose
+// speaker_embedding input is a static 192.
+
+#include <gtest/gtest.h>
+
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "../config_interpretation.hpp"
+#include "../piper.hpp"
+#include "json.hpp"
+
+using json = nlohmann::json;
+namespace fs = std::filesystem;
+
+namespace piper {
+// Defined in piper.cpp, not declared in piper.hpp (as in test_phonemize_config.cpp).
+void parsePhonemizeConfig(json& configRoot, PhonemizeConfig& phonemizeConfig);
+void parseSynthesisConfig(json& configRoot, SynthesisConfig& synthesisConfig);
+}  // namespace piper
+
+namespace {
+
+#ifndef PIPER_PLUS_SOURCE_DIR
+#error "PIPER_PLUS_SOURCE_DIR must point at the repository root"
+#endif
+
+const fs::path kSourceDir(PIPER_PLUS_SOURCE_DIR);
+
+json loadFixture() {
+    std::ifstream stream(kSourceDir / "tests/fixtures/config/config_interpretation_cases.json");
+    if (!stream.good()) {
+        throw std::runtime_error("config_interpretation_cases.json not found");
+    }
+    json fixture;
+    stream >> fixture;
+    return fixture;
+}
+
+const json& fixture() {
+    static const json f = loadFixture();
+    return f;
+}
+
+constexpr float kTolerance = 1e-6f;
+
+// A config.json with the case's `inference` section (none when it is null).
+json configWithInference(const json& c) {
+    json cfg = json::object();
+    if (!c.at("config_inference").is_null()) {
+        cfg["inference"] = c.at("config_inference");
+    }
+    return cfg;
+}
+
+piper::ScaleOverrides overridesOf(const json& c) {
+    piper::ScaleOverrides o;
+    const auto& e = c.at("explicit");
+    if (e.contains("noise_scale")) o.noiseScale = e.at("noise_scale").get<float>();
+    if (e.contains("length_scale")) o.lengthScale = e.at("length_scale").get<float>();
+    if (e.contains("noise_w")) o.noiseW = e.at("noise_w").get<float>();
+    return o;
+}
+
+void expectScales(const json& expected, float noiseScale, float lengthScale, float noiseW,
+                  const std::string& name) {
+    EXPECT_NEAR(noiseScale, expected.at("noise_scale").get<float>(), kTolerance) << name;
+    EXPECT_NEAR(lengthScale, expected.at("length_scale").get<float>(), kTolerance) << name;
+    EXPECT_NEAR(noiseW, expected.at("noise_w").get<float>(), kTolerance) << name;
+}
+
+// What the error of a failed load must contain: "<prefix><code>".
+std::string expectedErrorText(const json& section, const std::string& code) {
+    return section.at("error_prefix").get<std::string>() + code;
+}
+
+}  // namespace
+
+// ===========================================================================
+// scales (#1071)
+// ===========================================================================
+
+TEST(ConfigScales, FallbackMatchesFixture) {
+    const auto& fb = fixture().at("scales").at("fallback");
+    EXPECT_FLOAT_EQ(piper::DEFAULT_NOISE_SCALE, fb.at("noise_scale").get<float>());
+    EXPECT_FLOAT_EQ(piper::DEFAULT_LENGTH_SCALE, fb.at("length_scale").get<float>());
+    EXPECT_FLOAT_EQ(piper::DEFAULT_NOISE_W, fb.at("noise_w").get<float>());
+}
+
+TEST(ConfigScales, ResolverFollowsEveryFixtureCase) {
+    const auto& cases = fixture().at("scales").at("cases");
+    ASSERT_FALSE(cases.empty());
+    for (const auto& c : cases) {
+        const auto name = c.at("name").get<std::string>();
+        const auto s = piper::resolveInferenceScales(configWithInference(c), overridesOf(c));
+        expectScales(c.at("expected"), s.noiseScale, s.lengthScale, s.noiseW, name);
+    }
+}
+
+// loadVoice fills voice.synthesisConfig with parseSynthesisConfig; with
+// nothing explicit that is the value every synthesis uses.
+TEST(ConfigScales, ParseSynthesisConfigFollowsConfigOnlyCases) {
+    int checked = 0;
+    for (const auto& c : fixture().at("scales").at("cases")) {
+        if (!c.at("explicit").empty()) continue;
+        auto cfg = configWithInference(c);
+        piper::SynthesisConfig sc;
+        piper::parseSynthesisConfig(cfg, sc);
+        expectScales(c.at("expected"), sc.noiseScale, sc.lengthScale, sc.noiseW,
+                     c.at("name").get<std::string>());
+        ++checked;
+    }
+    EXPECT_GE(checked, 7);
+}
+
+// ===========================================================================
+// phoneme_type (#1082)
+// ===========================================================================
+
+TEST(ConfigPhonemeType, ParsePhonemizeConfigFollowsEveryFixtureCase) {
+    const auto& section = fixture().at("phoneme_type");
+    const auto& cases = section.at("cases");
+    ASSERT_FALSE(cases.empty());
+    for (const auto& c : cases) {
+        const auto name = c.at("name").get<std::string>();
+        json cfg = json::object();
+        if (c.at("present").get<bool>()) {
+            cfg["phoneme_type"] = c.at("value");
+        }
+        piper::PhonemizeConfig pc;
+        if (c.contains("expected_error")) {
+            const auto want = expectedErrorText(section, c.at("expected_error").get<std::string>());
+            try {
+                piper::parsePhonemizeConfig(cfg, pc);
+                ADD_FAILURE() << name << ": no error; want one containing '" << want << "'";
+            } catch (const std::exception& e) {
+                EXPECT_NE(std::string(e.what()).find(want), std::string::npos)
+                    << name << ": error '" << e.what() << "' lacks '" << want << "'";
+            }
+            continue;
+        }
+        ASSERT_NO_THROW(piper::parsePhonemizeConfig(cfg, pc)) << name;
+        const auto kind = c.at("expected_kind").get<std::string>();
+        if (kind == "openjtalk") {
+            EXPECT_EQ(pc.phonemeType, piper::OpenJTalkPhonemes) << name;
+            EXPECT_FALSE(pc.interspersePad) << name;
+        } else {
+            ASSERT_EQ(kind, "multilingual") << name;
+            EXPECT_EQ(pc.phonemeType, piper::MultilingualPhonemes) << name;
+            EXPECT_TRUE(pc.interspersePad) << name;
+        }
+    }
+}
+
+// ===========================================================================
+// speaker_embedding width (#1082)
+// ===========================================================================
+
+TEST(ConfigSpeakerEmbeddingDim, ResolverFollowsEveryFixtureCase) {
+    const auto& section = fixture().at("speaker_embedding_dim");
+    const auto key = section.at("config_key").get<std::string>();
+    const auto& cases = section.at("cases");
+    ASSERT_FALSE(cases.empty());
+    for (const auto& c : cases) {
+        const auto name = c.at("name").get<std::string>();
+        json cfg = json::object();
+        if (!c.at("config_dim").is_null()) cfg[key] = c.at("config_dim");
+
+        // A dynamic axis reaches the runtime as -1 (ORT's symbolic dim) or 0.
+        std::vector<std::optional<int64_t>> graphs;
+        const auto& g = c.at("graph_dim");
+        if (g.is_null()) {
+            graphs.push_back(std::nullopt);
+        } else if (g.is_string()) {
+            ASSERT_EQ(g.get<std::string>(), "dynamic") << name;
+            graphs.push_back(int64_t{-1});
+            graphs.push_back(int64_t{0});
+        } else {
+            graphs.push_back(g.get<int64_t>());
+        }
+
+        for (const auto& graph : graphs) {
+            if (c.contains("expected_error")) {
+                const auto want =
+                    expectedErrorText(section, c.at("expected_error").get<std::string>());
+                try {
+                    (void)piper::resolveSpeakerEmbeddingDim(graph, cfg);
+                    ADD_FAILURE() << name << ": no error; want '" << want << "'";
+                } catch (const std::exception& e) {
+                    EXPECT_NE(std::string(e.what()).find(want), std::string::npos)
+                        << name << ": error '" << e.what() << "' lacks '" << want << "'";
+                }
+                continue;
+            }
+            const auto got = piper::resolveSpeakerEmbeddingDim(graph, cfg);
+            if (c.at("expected").is_null()) {
+                EXPECT_FALSE(got.has_value()) << name;
+            } else {
+                ASSERT_TRUE(got.has_value()) << name;
+                EXPECT_EQ(*got, c.at("expected").get<int64_t>()) << name;
+            }
+        }
+    }
+}
+
+// ===========================================================================
+// Production entry: loadVoice against the in-tree models
+// ===========================================================================
+
+namespace {
+
+const fs::path kZeroShotModel = kSourceDir / "test/models/zero-shot-test.onnx";
+const fs::path kMultilingualModel = kSourceDir / "test/models/multilingual-test-medium.onnx";
+
+json readJson(const fs::path& p) {
+    std::ifstream s(p);
+    json j;
+    s >> j;
+    return j;
+}
+
+// Writes `config` next to nothing else: the model path stays the in-tree one.
+fs::path writeTempConfig(const json& config, const std::string& stem) {
+    const auto dir = fs::temp_directory_path() / "piper_plus_config_interpretation";
+    fs::create_directories(dir);
+    const auto path = dir / (stem + ".onnx.json");
+    std::ofstream out(path);
+    out << config.dump(2);
+    return path;
+}
+
+void loadWith(const fs::path& model, const json& config, const std::string& stem,
+              piper::Voice& voice) {
+    piper::PiperConfig pc;
+    std::optional<piper::SpeakerId> speakerId;
+    const auto cfgPath = writeTempConfig(config, stem);
+    piper::loadVoice(pc, model.string(), cfgPath.string(), voice, speakerId, "cpu", 0, 1);
+}
+
+std::string loadError(const fs::path& model, const json& config, const std::string& stem) {
+    piper::Voice voice;
+    try {
+        loadWith(model, config, stem, voice);
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+    return {};
+}
+
+class ConfigLoadVoice : public ::testing::Test {
+   protected:
+    void SetUp() override {
+        if (!fs::exists(kZeroShotModel)) {
+            GTEST_SKIP() << "test/models/zero-shot-test.onnx not found";
+        }
+    }
+    json zeroShotConfig() const { return readJson(fs::path(kZeroShotModel.string() + ".json")); }
+};
+
+}  // namespace
+
+// zs-v1's config has inference {0.667, 1.0, 0.8}; with nothing explicit the
+// voice synthesizes with those, not 0.4 / 0.5.
+TEST_F(ConfigLoadVoice, ScalesComeFromTheConfigInferenceSection) {
+    for (const auto& c : fixture().at("scales").at("cases")) {
+        if (!c.at("explicit").empty()) continue;
+        auto cfg = zeroShotConfig();
+        cfg.erase("inference");
+        if (!c.at("config_inference").is_null()) cfg["inference"] = c.at("config_inference");
+        piper::Voice voice;
+        ASSERT_NO_THROW(loadWith(kZeroShotModel, cfg, "scales", voice));
+        expectScales(c.at("expected"), voice.synthesisConfig.noiseScale,
+                     voice.synthesisConfig.lengthScale, voice.synthesisConfig.noiseW,
+                     c.at("name").get<std::string>());
+    }
+}
+
+TEST_F(ConfigLoadVoice, UnsupportedPhonemeTypeFailsTheLoad) {
+    const auto& section = fixture().at("phoneme_type");
+    for (const auto& c : section.at("cases")) {
+        if (!c.contains("expected_error")) continue;
+        auto cfg = zeroShotConfig();
+        cfg["phoneme_type"] = c.at("value");
+        const auto err = loadError(kZeroShotModel, cfg, "phoneme_type");
+        const auto want = expectedErrorText(section, c.at("expected_error").get<std::string>());
+        EXPECT_NE(err.find(want), std::string::npos)
+            << c.at("name").get<std::string>() << ": load error was '" << err << "'";
+    }
+}
+
+TEST_F(ConfigLoadVoice, SpeakerEmbeddingWidthComesFromTheModelInput) {
+    piper::Voice voice;
+    ASSERT_NO_THROW(loadWith(kZeroShotModel, zeroShotConfig(), "dim_graph", voice));
+    EXPECT_EQ(voice.session.speakerEmbeddingDim, 192);
+
+    auto cfg = zeroShotConfig();
+    cfg["speaker_embedding_dim"] = 192;
+    piper::Voice same;
+    ASSERT_NO_THROW(loadWith(kZeroShotModel, cfg, "dim_same", same));
+    EXPECT_EQ(same.session.speakerEmbeddingDim, 192);
+}
+
+TEST_F(ConfigLoadVoice, ConfigWidthThatDisagreesWithTheModelFailsTheLoad) {
+    const auto& section = fixture().at("speaker_embedding_dim");
+    auto cfg = zeroShotConfig();
+    cfg["speaker_embedding_dim"] = 256;
+    const auto err = loadError(kZeroShotModel, cfg, "dim_mismatch");
+    EXPECT_NE(err.find(expectedErrorText(section, "config-dim-mismatch")), std::string::npos)
+        << "load error was '" << err << "'";
+
+    cfg["speaker_embedding_dim"] = 0;
+    const auto err0 = loadError(kZeroShotModel, cfg, "dim_zero");
+    EXPECT_NE(err0.find(expectedErrorText(section, "invalid-config-dim")), std::string::npos)
+        << "load error was '" << err0 << "'";
+}
+
+// A model without a speaker_embedding input needs no width, whatever the
+// config says (fixture case no_input_config_192).
+TEST_F(ConfigLoadVoice, ModelWithoutTheInputIgnoresTheConfigWidth) {
+    if (!fs::exists(kMultilingualModel)) {
+        GTEST_SKIP() << "test/models/multilingual-test-medium.onnx not found";
+    }
+    auto cfg = readJson(fs::path(kMultilingualModel.string() + ".json"));
+    cfg["speaker_embedding_dim"] = 192;
+    piper::Voice voice;
+    ASSERT_NO_THROW(loadWith(kMultilingualModel, cfg, "dim_no_input", voice));
+    EXPECT_EQ(voice.session.speakerEmbeddingDim, 0);
+}
+
+// The resolved width is the one the caller's embedding is checked against.
+TEST_F(ConfigLoadVoice, EmbeddingOfAnotherWidthIsRejected) {
+    piper::Voice voice;
+    ASSERT_NO_THROW(loadWith(kZeroShotModel, zeroShotConfig(), "wrong_dim", voice));
+    piper::PiperConfig pc;
+    piper::initialize(pc);
+    const std::vector<piper::Phoneme> phonemes = {U'a', U'n', U'o'};
+
+    voice.synthesisConfig.speakerEmbedding = std::vector<float>(256, 0.01f);
+    std::vector<int16_t> audio;
+    piper::SynthesisResult result;
+    try {
+        piper::phonemesToAudio(pc, voice, phonemes, audio, result);
+        ADD_FAILURE() << "a 256-wide embedding was accepted by a 192-wide model";
+    } catch (const std::exception& e) {
+        EXPECT_NE(std::string(e.what()).find("piper-plus: speaker_embedding: wrong-dim"),
+                  std::string::npos)
+            << e.what();
+    }
+
+    voice.synthesisConfig.speakerEmbedding = std::vector<float>(192, 0.01f);
+    audio.clear();
+    ASSERT_NO_THROW(piper::phonemesToAudio(pc, voice, phonemes, audio, result));
+    EXPECT_FALSE(audio.empty());
+
+    // No embedding: the zero vector fed in its place has the resolved width.
+    voice.synthesisConfig.speakerEmbedding.reset();
+    audio.clear();
+    ASSERT_NO_THROW(piper::phonemesToAudio(pc, voice, phonemes, audio, result));
+    EXPECT_FALSE(audio.empty());
+    piper::terminate(pc);
+}
+
+// warmupModel feeds the zero-shot input a vector of the resolved width.
+TEST_F(ConfigLoadVoice, WarmupUsesTheResolvedWidth) {
+    piper::Voice voice;
+    ASSERT_NO_THROW(loadWith(kZeroShotModel, zeroShotConfig(), "warmup", voice));
+    EXPECT_EQ(piper::warmupModel(voice.session, 1), 1);
+}

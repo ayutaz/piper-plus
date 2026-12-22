@@ -1,10 +1,34 @@
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use std::collections::HashMap;
 use std::path::Path;
 
 use crate::error::PiperError;
 
 pub type PhonemeIdMap = HashMap<String, Vec<i64>>;
+
+// ---------------------------------------------------------------------------
+// How config.json is interpreted (Issues #1071 / #1082).
+// The rules are in docs/spec/inference-input-contract.toml and every runtime's
+// tests read tests/fixtures/config/config_interpretation_cases.json.
+// ---------------------------------------------------------------------------
+
+/// `noise_scale` used when neither the caller nor the config's `inference`
+/// section gives one (`[scales].default_noise_scale`).
+pub const DEFAULT_NOISE_SCALE: f32 = 0.4;
+
+/// `length_scale` used when neither the caller nor the config's `inference`
+/// section gives one (`[scales].default_length_scale`).
+pub const DEFAULT_LENGTH_SCALE: f32 = 1.0;
+
+/// `noise_w` used when neither the caller nor the config's `inference`
+/// section gives one (`[scales].default_noise_w`).
+pub const DEFAULT_NOISE_W: f32 = 0.5;
+
+/// Prefix of the config interpretation errors (`phoneme_type`).
+pub const CONFIG_ERROR_PREFIX: &str = "piper-plus: config: ";
+
+/// Prefix of the `speaker_embedding` width errors.
+pub const SPEAKER_EMBEDDING_ERROR_PREFIX: &str = "piper-plus: speaker_embedding: ";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct VoiceConfig {
@@ -17,6 +41,9 @@ pub struct VoiceConfig {
     #[serde(default)]
     pub num_symbols: usize,
 
+    /// `phoneme_type`。キーが無ければ `multilingual`。`openjtalk` /
+    /// `bilingual` / `multilingual` (小文字の完全一致) 以外は読み込み時に
+    /// `piper-plus: config: unsupported-phoneme-type` で失敗する。
     #[serde(default)]
     pub phoneme_type: PhonemeType,
 
@@ -31,6 +58,163 @@ pub struct VoiceConfig {
 
     #[serde(default)]
     pub speaker_id_map: HashMap<String, i64>,
+
+    /// config.json の `inference` 節 (無ければ `None`)。合成に渡す scales は
+    /// [`VoiceConfig::resolve_scales`] で決める。
+    #[serde(default)]
+    pub inference: Option<InferenceConfig>,
+
+    /// config.json の任意キー `speaker_embedding_dim` (top-level)。モデルの
+    /// `speaker_embedding` 入力の幅と照合する ([`resolve_speaker_embedding_dim`])。
+    #[serde(default)]
+    pub speaker_embedding_dim: Option<i64>,
+}
+
+impl Default for VoiceConfig {
+    /// serde の既定値と同じ (`num_speakers` / `num_languages` = 1、
+    /// `phoneme_type` = multilingual)。
+    fn default() -> Self {
+        Self {
+            audio: AudioConfig::default(),
+            num_speakers: default_num_speakers(),
+            num_symbols: 0,
+            phoneme_type: PhonemeType::default(),
+            phoneme_id_map: PhonemeIdMap::new(),
+            num_languages: default_num_languages(),
+            language_id_map: HashMap::new(),
+            speaker_id_map: HashMap::new(),
+            inference: None,
+            speaker_embedding_dim: None,
+        }
+    }
+}
+
+/// config.json の `inference` 節。どのキーも省略できる。
+#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
+pub struct InferenceConfig {
+    #[serde(default)]
+    pub noise_scale: Option<f32>,
+    #[serde(default)]
+    pub length_scale: Option<f32>,
+    #[serde(default)]
+    pub noise_w: Option<f32>,
+    /// 旧キー。`noise_w` が無いときだけ読む。
+    #[serde(default)]
+    pub noise_scale_w: Option<f32>,
+}
+
+impl InferenceConfig {
+    /// `noise_w`、無ければ旧キー `noise_scale_w`。
+    pub fn effective_noise_w(&self) -> Option<f32> {
+        self.noise_w.or(self.noise_scale_w)
+    }
+}
+
+/// 推論に渡す scales (`[noise_scale, length_scale, noise_w]`)。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Scales {
+    pub noise_scale: f32,
+    pub length_scale: f32,
+    pub noise_w: f32,
+}
+
+/// 推論に渡す scales を決める。全入口 (CLI・[`crate::PiperVoice`]・
+/// `OnnxEngine::synthesize`・`WasmVoice`・Python binding) がこれを通る。
+///
+/// 優先順位: 呼び出し側が明示した値 (`Some`) > config.json の `inference` 節 >
+/// [`DEFAULT_NOISE_SCALE`] / [`DEFAULT_LENGTH_SCALE`] / [`DEFAULT_NOISE_W`]。
+/// 明示した値が既定値と同じでも明示が勝つ。config の `noise_w` が無ければ旧キー
+/// `noise_scale_w` を読む。
+pub fn resolve_scales(
+    inference: Option<&InferenceConfig>,
+    noise_scale: Option<f32>,
+    length_scale: Option<f32>,
+    noise_w: Option<f32>,
+) -> Scales {
+    let from_config = |pick: fn(&InferenceConfig) -> Option<f32>| inference.and_then(pick);
+    Scales {
+        noise_scale: noise_scale
+            .or_else(|| from_config(|i| i.noise_scale))
+            .unwrap_or(DEFAULT_NOISE_SCALE),
+        length_scale: length_scale
+            .or_else(|| from_config(|i| i.length_scale))
+            .unwrap_or(DEFAULT_LENGTH_SCALE),
+        noise_w: noise_w
+            .or_else(|| from_config(InferenceConfig::effective_noise_w))
+            .unwrap_or(DEFAULT_NOISE_W),
+    }
+}
+
+/// モデルの `speaker_embedding` 入力の 2 番目の軸。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpeakerEmbeddingAxis {
+    /// モデルに `speaker_embedding` 入力が無い。
+    Absent,
+    /// 静的な幅。
+    Static(usize),
+    /// 動的 (symbolic / -1 / 0 / 不明)。
+    Dynamic,
+}
+
+impl SpeakerEmbeddingAxis {
+    /// ONNX の入力形状の 2 番目の値 (`None` = 軸が無い) から作る。
+    /// 正の値だけを静的な幅とみなし、-1 / 0 / 欠落は動的とする。
+    pub fn from_declared_dim(dim: Option<i64>) -> Self {
+        match dim {
+            Some(d) if d > 0 => Self::Static(d as usize),
+            _ => Self::Dynamic,
+        }
+    }
+}
+
+fn speaker_embedding_error(code: &str, detail: String) -> PiperError {
+    PiperError::ModelLoad(format!("{SPEAKER_EMBEDDING_ERROR_PREFIX}{code} ({detail})"))
+}
+
+/// `speaker_embedding` 入力の幅をモデルの読み込み時に決める。
+///
+/// - 入力が無い (`Absent`): 幅は不要 → `Ok(None)`。
+/// - config の `speaker_embedding_dim` が 0 以下 → `invalid-config-dim`。
+/// - 静的な軸: その値。config があって違えば `config-dim-mismatch`。
+/// - 動的な軸: config の値。config も無ければ `dim-unknown`
+///   (192 / 256 を黙って使わない)。
+pub fn resolve_speaker_embedding_dim(
+    axis: SpeakerEmbeddingAxis,
+    config_dim: Option<i64>,
+) -> Result<Option<usize>, PiperError> {
+    if axis == SpeakerEmbeddingAxis::Absent {
+        return Ok(None);
+    }
+    let config_dim = match config_dim {
+        Some(d) if d <= 0 => {
+            return Err(speaker_embedding_error(
+                "invalid-config-dim",
+                format!("config.json speaker_embedding_dim is {d}, must be a positive integer"),
+            ));
+        }
+        Some(d) => Some(d as usize),
+        None => None,
+    };
+    match (axis, config_dim) {
+        (SpeakerEmbeddingAxis::Static(graph), Some(config)) if graph != config => {
+            Err(speaker_embedding_error(
+                "config-dim-mismatch",
+                format!(
+                    "the model's speaker_embedding input is {graph} wide but config.json \
+                     speaker_embedding_dim is {config}"
+                ),
+            ))
+        }
+        (SpeakerEmbeddingAxis::Static(graph), _) => Ok(Some(graph)),
+        (SpeakerEmbeddingAxis::Dynamic, Some(config)) => Ok(Some(config)),
+        (SpeakerEmbeddingAxis::Dynamic, None) => Err(speaker_embedding_error(
+            "dim-unknown",
+            "the model's speaker_embedding input has a dynamic width; set \
+             speaker_embedding_dim in config.json"
+                .to_string(),
+        )),
+        (SpeakerEmbeddingAxis::Absent, _) => Ok(None),
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -56,17 +240,61 @@ impl Default for AudioConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
-#[serde(rename_all = "lowercase")]
+/// config.json の `phoneme_type`。
+///
+/// 受け付けるのは小文字の完全一致 `openjtalk` / `bilingual` / `multilingual`
+/// だけ。`espeak` / `text` / 未知の値 / 空文字 / 大文字違い / 文字列でない値は、
+/// deserialize (= config の読み込み) の時点で
+/// `piper-plus: config: unsupported-phoneme-type (...)` を含むエラーになる。
+/// `bilingual` は旧名で、`multilingual` と同じ phonemizer を使う。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PhonemeType {
-    #[default]
-    #[serde(alias = "espeak")]
-    Espeak,
-    #[serde(alias = "openjtalk")]
     OpenJTalk,
     Bilingual,
+    #[default]
     Multilingual,
-    Text,
+}
+
+impl PhonemeType {
+    /// 受け付ける値 (小文字の完全一致)。
+    pub const ACCEPTED: [&'static str; 3] = ["openjtalk", "bilingual", "multilingual"];
+
+    /// config.json の値を読む。受け付けない値は `unsupported-phoneme-type`。
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "openjtalk" => Ok(Self::OpenJTalk),
+            "bilingual" => Ok(Self::Bilingual),
+            "multilingual" => Ok(Self::Multilingual),
+            other => Err(unsupported_phoneme_type(&format!("{other:?}"))),
+        }
+    }
+
+    /// 使う phonemizer の種類: `"openjtalk"` か `"multilingual"`
+    /// (`bilingual` は `multilingual` と同じ phonemizer)。
+    pub fn phonemizer_kind(self) -> &'static str {
+        match self {
+            Self::OpenJTalk => "openjtalk",
+            Self::Bilingual | Self::Multilingual => "multilingual",
+        }
+    }
+}
+
+fn unsupported_phoneme_type(got: &str) -> String {
+    format!(
+        "{CONFIG_ERROR_PREFIX}unsupported-phoneme-type (phoneme_type is {got}; accepted: {})",
+        PhonemeType::ACCEPTED.join(", ")
+    )
+}
+
+impl<'de> Deserialize<'de> for PhonemeType {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(s) => Self::parse(&s).map_err(serde::de::Error::custom),
+            other => Err(serde::de::Error::custom(unsupported_phoneme_type(
+                &other.to_string(),
+            ))),
+        }
+    }
 }
 
 fn default_num_speakers() -> usize {
@@ -88,8 +316,31 @@ impl VoiceConfig {
         let content = std::fs::read_to_string(path).map_err(|_| PiperError::ConfigNotFound {
             path: path.display().to_string(),
         })?;
-        let config: VoiceConfig = serde_json::from_str(&content)?;
-        Ok(config)
+        Self::from_json_str(&content)
+    }
+
+    /// config.json の中身 (文字列) を読む。`phoneme_type` の検査はここで行い、
+    /// 受け付けない値は [`PiperError::InvalidConfig`] (`unsupported-phoneme-type`)。
+    pub fn from_json_str(content: &str) -> Result<Self, PiperError> {
+        serde_json::from_str(content).map_err(|e| {
+            let message = e.to_string();
+            if message.contains(CONFIG_ERROR_PREFIX) {
+                PiperError::InvalidConfig { reason: message }
+            } else {
+                PiperError::JsonParse(e)
+            }
+        })
+    }
+
+    /// 推論に渡す scales を決める ([`resolve_scales`] に config の `inference`
+    /// 節を渡す)。`None` の項目は config、無ければ既定値になる。
+    pub fn resolve_scales(
+        &self,
+        noise_scale: Option<f32>,
+        length_scale: Option<f32>,
+        noise_w: Option<f32>,
+    ) -> Scales {
+        resolve_scales(self.inference.as_ref(), noise_scale, length_scale, noise_w)
     }
 
     /// モデルがマルチスピーカーか
@@ -110,15 +361,6 @@ impl VoiceConfig {
     /// lid テンソルが必要か
     pub fn needs_lid(&self) -> bool {
         self.is_multilingual()
-    }
-
-    /// prosody_features テンソルが必要か (phoneme_id_map に prosody 関連キーがあるか)
-    pub fn needs_prosody(&self) -> bool {
-        // prosody_features の有無はONNXモデルの入力ノードで判定するのが正確
-        // ここではconfig情報からのヒューリスティック
-        self.phoneme_type == PhonemeType::OpenJTalk
-            || self.phoneme_type == PhonemeType::Bilingual
-            || self.phoneme_type == PhonemeType::Multilingual
     }
 
     /// config.json のフォールバック検索
@@ -191,12 +433,15 @@ impl VoiceConfig {
             ));
         }
 
-        // 7-8. Multilingual/Bilingual require non-empty language_id_map
+        // 7-8. A multilingual model (num_languages > 1) needs a non-empty
+        //      language_id_map with one entry per language. `phoneme_type` is
+        //      multilingual when the key is absent (#1082), so a single-language
+        //      config (num_languages = 1) may still leave the map empty.
         if matches!(
             self.phoneme_type,
             PhonemeType::Multilingual | PhonemeType::Bilingual
         ) {
-            if self.language_id_map.is_empty() {
+            if self.num_languages > 1 && self.language_id_map.is_empty() {
                 return Err("multilingual model requires non-empty language_id_map".to_string());
             }
             if self.num_languages > 1 && self.language_id_map.len() != self.num_languages {

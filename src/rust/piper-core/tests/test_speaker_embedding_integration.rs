@@ -69,11 +69,12 @@ fn dummy_config() -> VoiceConfig {
         audio: Default::default(),
         num_speakers: 2,
         num_symbols: 50,
-        phoneme_type: PhonemeType::Text,
+        phoneme_type: PhonemeType::Multilingual,
         phoneme_id_map,
         num_languages: 1,
         language_id_map: Default::default(),
         speaker_id_map: Default::default(),
+        ..Default::default()
     }
 }
 

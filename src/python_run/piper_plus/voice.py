@@ -7,7 +7,7 @@ import platform
 import sys
 import wave
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +21,16 @@ except ImportError as exc:
         'Select an ONNX Runtime provider: install "piper-plus[cpu]" or "piper-plus[gpu]" in a clean environment.'
     ) from exc
 
-from .config import PhonemeType, PiperConfig
+from .config import (
+    DEFAULT_LENGTH_SCALE,
+    DEFAULT_NOISE_SCALE,
+    DEFAULT_NOISE_W,
+    SPEAKER_EMBEDDING_ERROR_PREFIX,
+    PhonemeType,
+    PiperConfig,
+    resolve_speaker_embedding_dim,
+    session_speaker_embedding_dim,
+)
 from .const import BOS, DEFAULT_SENTENCE_SILENCE, EOS, PAD
 from .inline_phonemes import (
     assemble_inline_phonemes,
@@ -195,11 +204,12 @@ def is_short_text(text: str) -> bool:
     return non_space <= SHORT_TEXT_CHARS
 
 
-# Optional: use shared ORT utilities when piper_train is available
+# Optional: use shared ORT utilities when piper_train is available. The
+# warmup is always the inline one below, which feeds the speaker_embedding
+# width resolved from the config (Issue #1082).
 try:
     from piper_train.ort_utils import (
         create_session_with_cache as _shared_create_session_with_cache,
-        warmup_onnx_session as _shared_warmup,
     )
 
     _HAS_SHARED_ORT_UTILS = True
@@ -215,10 +225,16 @@ def _warmup_session(
     session: onnxruntime.InferenceSession,
     runs: int = 2,
     phoneme_length: int = 100,
+    *,
+    speaker_embedding_dim: int | None = None,
 ) -> None:
     """Inline warmup for python_run (cannot import piper_train.ort_utils).
 
     Keep in sync with piper_train.ort_utils.warmup_onnx_session().
+    *speaker_embedding_dim* is the width resolved when the voice loaded
+    (:func:`piper_plus.config.resolve_speaker_embedding_dim`); without it
+    the graph's static width is used, and a dynamic width with no config
+    value fails the (non-fatal) warmup.
     """
     if os.environ.get("PIPER_PLUS_DISABLE_WARMUP", "").lower() in ("1", "true", "yes"):
         return
@@ -229,7 +245,10 @@ def _warmup_session(
         phoneme_ids[0, 0] = 1  # BOS
         phoneme_ids[0, -1] = 2  # EOS
         input_lengths = np.array([phoneme_length], dtype=np.int64)
-        scales = np.array([0.4, 1.0, 0.5], dtype=np.float32)
+        scales = np.array(
+            [DEFAULT_NOISE_SCALE, DEFAULT_LENGTH_SCALE, DEFAULT_NOISE_W],
+            dtype=np.float32,
+        )
 
         input_names = {inp.name for inp in session.get_inputs()}
         inputs = {
@@ -246,17 +265,13 @@ def _warmup_session(
                 (1, phoneme_length, 3), dtype=np.int64
             )
         if "speaker_embedding" in input_names:
-            # PR #222 / DR-008 canonical: CAM++ 192-dim (fallback for tests
-            # / dynamic graphs). Real ONNX models declare emb_dim explicitly
-            # via session.get_inputs()[].shape[1] and will overwrite this
-            # below. ECAPA-TDNN 256-dim legacy exports still work because
-            # they declare shape[1]=256 in the graph.
-            emb_dim = 192
-            for inp in session.get_inputs():
-                if inp.name == "speaker_embedding":
-                    if len(inp.shape) >= 2 and isinstance(inp.shape[1], int):
-                        emb_dim = inp.shape[1]
-                    break
+            emb_dim = speaker_embedding_dim
+            if emb_dim is None:
+                emb_dim = resolve_speaker_embedding_dim(
+                    session_speaker_embedding_dim(session), None
+                )
+            # Not None: the session declares the input.
+            assert emb_dim is not None
             inputs["speaker_embedding"] = np.zeros((1, emb_dim), dtype=np.float32)
             if "speaker_embedding_mask" in input_names:
                 inputs["speaker_embedding_mask"] = np.array([[0]], dtype=np.int64)
@@ -917,6 +932,20 @@ def _trim_silence(
 class PiperVoice:
     session: onnxruntime.InferenceSession
     config: PiperConfig
+    speaker_embedding_dim: int | None = field(default=None, init=False)
+    """Width of the model's ``speaker_embedding`` input, resolved from the
+    graph and the config's ``speaker_embedding_dim`` when the voice is built
+    (``None`` when the model has no such input)."""
+
+    def __post_init__(self) -> None:
+        # Resolved once, when the voice is built (Issue #1082): a dynamic
+        # width without a config value, or a config value that disagrees
+        # with the graph, fails here rather than at the first synthesis.
+        if self.session is not None:
+            self.speaker_embedding_dim = resolve_speaker_embedding_dim(
+                session_speaker_embedding_dim(self.session),
+                self.config.speaker_embedding_dim,
+            )
 
     @staticmethod
     def load(
@@ -935,21 +964,24 @@ class PiperVoice:
         with open(config_path, encoding="utf-8") as config_file:
             config_dict = json.load(config_file)
 
+        # Parsed before the session is built, so an unsupported phoneme_type
+        # fails the load without loading the model (Issue #1082).
+        config = PiperConfig.from_dict(config_dict)
+
         if _HAS_SHARED_ORT_UTILS and not use_cuda:
             # CPU: use shared ORT utilities (avoids code duplication)
             session = _shared_create_session_with_cache(model_path, device="cpu")
-            _shared_warmup(session)
         else:
             # CUDA or standalone: use inline implementation
             # (preserves cudnn_conv_algo_search=HEURISTIC for CUDA EP)
             # Keep in sync with piper_train.ort_utils
             session = _load_session_inline(model_path, use_cuda=use_cuda)
-            _warmup_session(session)
 
-        return PiperVoice(
-            config=PiperConfig.from_dict(config_dict),
-            session=session,
-        )
+        # Building the voice resolves the speaker_embedding width (and fails
+        # the load when it cannot); the warmup then feeds that width.
+        voice = PiperVoice(config=config, session=session)
+        _warmup_session(session, speaker_embedding_dim=voice.speaker_embedding_dim)
+        return voice
 
     def _split_sentences(self, text: str) -> list[str]:
         """Split ``text`` into sentences using the same rules as :meth:`phonemize`.
@@ -1571,7 +1603,9 @@ class PiperVoice:
         speaker_id, length_scale, noise_scale, noise_w, volume, language_id
             See :meth:`synthesize_with_timing` for parameter descriptions.
         speaker_embedding : np.ndarray or None, optional
-            Speaker embedding for zero-shot models. Shape ``(1, 192)`` float32.
+            Speaker embedding for zero-shot models: ``speaker_embedding_dim``
+            float32 values (``(dim,)`` or ``(1, dim)``); another size raises
+            ``piper-plus: speaker_embedding: wrong-dim``.
         prosody_features : sequence of ``[a1, a2, a3]`` or None, optional
             Per-phoneme A1/A2/A3 values, one row per entry of ``phoneme_ids``
             (``docs/spec/inference-input-contract.toml`` ``[prosody_features]``).
@@ -1701,18 +1735,23 @@ class PiperVoice:
         # for zero-shot transfer — spk_proj is lazy-initialised and never
         # sees gradients).
         if "speaker_embedding" in input_names:
-            # PR #222 / DR-008 canonical: CAM++ 192-dim default for
-            # tests / dynamic graphs. Real ONNX models overwrite via
-            # session metadata; ECAPA-TDNN 256-dim legacy declares
-            # shape[1]=256 in graph.
-            emb_dim = 192
-            for inp in self.session.get_inputs():
-                if inp.name == "speaker_embedding":
-                    if len(inp.shape) >= 2 and isinstance(inp.shape[1], int):
-                        emb_dim = inp.shape[1]
-                    break
+            # The width resolved when the voice was built (graph axis, or
+            # the config's speaker_embedding_dim for a dynamic axis).
+            emb_dim = self.speaker_embedding_dim
+            if emb_dim is None:
+                emb_dim = resolve_speaker_embedding_dim(
+                    session_speaker_embedding_dim(self.session),
+                    self.config.speaker_embedding_dim,
+                )
+            # Not None: the session declares the input.
+            assert emb_dim is not None
             if speaker_embedding is not None:
                 emb = np.array(speaker_embedding, dtype=np.float32).reshape(1, -1)
+                if emb.shape[1] != emb_dim:
+                    raise ValueError(
+                        f"{SPEAKER_EMBEDDING_ERROR_PREFIX}wrong-dim "
+                        f"(got {emb.shape[1]}, model expects {emb_dim})"
+                    )
                 args["speaker_embedding"] = emb
                 if "speaker_embedding_mask" in input_names:
                     args["speaker_embedding_mask"] = np.array([[1]], dtype=np.int64)

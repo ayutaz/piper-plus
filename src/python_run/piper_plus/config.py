@@ -1,4 +1,12 @@
-"""Piper configuration"""
+"""Piper configuration.
+
+How config.json is read is shared by every runtime
+(``docs/spec/inference-input-contract.toml``, cases in
+``tests/fixtures/config/config_interpretation_cases.json``, Issues #1071 and
+#1082). This module is the Python runtime's one place for it:
+:func:`resolve_scales`, :func:`parse_phoneme_type` and
+:func:`resolve_speaker_embedding_dim`.
+"""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -10,6 +18,135 @@ class PhonemeType(StrEnum):
     OPENJTALK = "openjtalk"
     BILINGUAL = "bilingual"
     MULTILINGUAL = "multilingual"
+
+
+# Scales used when neither the caller nor the config's ``inference`` section
+# gives a value ([scales] default_* of docs/spec/inference-input-contract.toml).
+DEFAULT_NOISE_SCALE = 0.4
+DEFAULT_LENGTH_SCALE = 1.0
+DEFAULT_NOISE_W = 0.5
+
+DEFAULT_PHONEME_TYPE = PhonemeType.MULTILINGUAL
+CONFIG_ERROR_PREFIX = "piper-plus: config: "
+SPEAKER_EMBEDDING_ERROR_PREFIX = "piper-plus: speaker_embedding: "
+SPEAKER_EMBEDDING_DIM_KEY = "speaker_embedding_dim"
+
+
+def resolve_scales(
+    inference: Mapping[str, Any] | None,
+    *,
+    noise_scale: float | None = None,
+    length_scale: float | None = None,
+    noise_w: float | None = None,
+) -> tuple[float, float, float]:
+    """``(noise_scale, length_scale, noise_w)`` to feed the model.
+
+    Each value is the one the caller gave (not ``None``), else the config's
+    ``inference`` section, else the fallback 0.4 / 1.0 / 0.5. A value given
+    by the caller wins even when it equals the fallback. The config's
+    ``noise_w`` is read from ``noise_w``, else from the legacy key
+    ``noise_scale_w``.
+    """
+    section: Mapping[str, Any] = inference or {}
+
+    def _pick(explicit: float | None, keys: tuple[str, ...], fallback: float):
+        if explicit is not None:
+            return float(explicit)
+        for key in keys:
+            if section.get(key) is not None:
+                return float(section[key])
+        return fallback
+
+    return (
+        _pick(noise_scale, ("noise_scale",), DEFAULT_NOISE_SCALE),
+        _pick(length_scale, ("length_scale",), DEFAULT_LENGTH_SCALE),
+        _pick(noise_w, ("noise_w", "noise_scale_w"), DEFAULT_NOISE_W),
+    )
+
+
+def parse_phoneme_type(config: Mapping[str, Any]) -> PhonemeType:
+    """The config's ``phoneme_type``; ``multilingual`` when it is absent.
+
+    Only the exact lowercase ``openjtalk`` / ``bilingual`` / ``multilingual``
+    are accepted (``bilingual`` is phonemized as ``multilingual``). Anything
+    else (``espeak``, ``text``, an empty string, other case) raises
+    :class:`ValueError` with ``piper-plus: config: unsupported-phoneme-type``,
+    so the voice fails to load instead of using another phonemizer.
+    """
+    if "phoneme_type" not in config:
+        return DEFAULT_PHONEME_TYPE
+    value = config["phoneme_type"]
+    if isinstance(value, str):
+        for member in PhonemeType:
+            if value == member.value:
+                return member
+    accepted = ", ".join(member.value for member in PhonemeType)
+    raise ValueError(
+        f"{CONFIG_ERROR_PREFIX}unsupported-phoneme-type "
+        f"(got {value!r}; accepted: {accepted})"
+    )
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def resolve_speaker_embedding_dim(
+    graph_dim: int | str | None, config_dim: Any
+) -> int | None:
+    """Width of the ``speaker_embedding`` input, resolved when a voice loads.
+
+    *graph_dim* is the second axis of the model's ``speaker_embedding``
+    input: a positive integer when static, anything else (a symbolic name,
+    ``-1``, ``0``) when dynamic, or ``None`` when the model has no such
+    input. *config_dim* is config.json's optional top-level
+    ``speaker_embedding_dim`` (``None`` when absent).
+
+    Returns ``None`` when the model has no ``speaker_embedding`` input.
+    Raises :class:`ValueError` with ``piper-plus: speaker_embedding:`` and
+    ``invalid-config-dim`` (config value not a positive integer),
+    ``config-dim-mismatch`` (config disagrees with a static axis) or
+    ``dim-unknown`` (dynamic axis and no config value). No 192 / 256 is
+    assumed.
+    """
+    if graph_dim is None:
+        return None
+    if config_dim is not None and (not _is_int(config_dim) or config_dim <= 0):
+        raise ValueError(
+            f"{SPEAKER_EMBEDDING_ERROR_PREFIX}invalid-config-dim "
+            f"(config {SPEAKER_EMBEDDING_DIM_KEY} = {config_dim!r}, "
+            "must be a positive integer)"
+        )
+    if isinstance(graph_dim, int) and not isinstance(graph_dim, bool) and graph_dim > 0:
+        if config_dim is not None and config_dim != graph_dim:
+            raise ValueError(
+                f"{SPEAKER_EMBEDDING_ERROR_PREFIX}config-dim-mismatch "
+                f"(model input has {graph_dim}, config "
+                f"{SPEAKER_EMBEDDING_DIM_KEY} = {config_dim})"
+            )
+        return graph_dim
+    if config_dim is None:
+        raise ValueError(
+            f"{SPEAKER_EMBEDDING_ERROR_PREFIX}dim-unknown "
+            f"(the model's speaker_embedding width is dynamic ({graph_dim!r}) "
+            f"and the config has no {SPEAKER_EMBEDDING_DIM_KEY})"
+        )
+    return config_dim
+
+
+def session_speaker_embedding_dim(session: Any) -> int | str | None:
+    """The ``graph_dim`` of :func:`resolve_speaker_embedding_dim` for an
+    ONNX Runtime session: the second axis of its ``speaker_embedding``
+    input, ``"dynamic"`` when the axis is missing or not a positive integer,
+    ``None`` when the session has no such input."""
+    for inp in session.get_inputs():
+        if inp.name != "speaker_embedding":
+            continue
+        shape = list(inp.shape or [])
+        if len(shape) >= 2 and _is_int(shape[1]) and shape[1] > 0:
+            return shape[1]
+        return "dynamic"
+    return None
 
 
 @dataclass
@@ -43,20 +180,26 @@ class PiperConfig:
     language_id_map: Mapping[str, int] | None = None
     """Language code -> language id (e.g. {"ja": 0, "en": 1})"""
 
+    speaker_embedding_dim: Any = None
+    """config.json's optional ``speaker_embedding_dim`` (``None`` when absent);
+    checked against the model by :func:`resolve_speaker_embedding_dim`."""
+
     @staticmethod
     def from_dict(config: dict[str, Any]) -> "PiperConfig":
-        inference = config.get("inference", {})
+        # The scales held here are the ones used when a caller passes None.
+        noise_scale, length_scale, noise_w = resolve_scales(config.get("inference"))
 
         return PiperConfig(
             num_symbols=config["num_symbols"],
             num_speakers=config["num_speakers"],
             sample_rate=config["audio"]["sample_rate"],
-            noise_scale=inference.get("noise_scale", 0.4),
-            length_scale=inference.get("length_scale", 1.0),
-            noise_w=inference.get("noise_w", inference.get("noise_scale_w", 0.5)),
+            noise_scale=noise_scale,
+            length_scale=length_scale,
+            noise_w=noise_w,
             hop_size=config.get("audio", {}).get("hop_size", 256),
             phoneme_id_map=config["phoneme_id_map"],
-            phoneme_type=PhonemeType(config.get("phoneme_type", "multilingual")),
+            phoneme_type=parse_phoneme_type(config),
             num_languages=config.get("num_languages", 1),
             language_id_map=config.get("language_id_map"),
+            speaker_embedding_dim=config.get(SPEAKER_EMBEDDING_DIM_KEY),
         )

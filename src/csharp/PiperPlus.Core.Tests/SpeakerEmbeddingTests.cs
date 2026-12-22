@@ -8,8 +8,8 @@ namespace PiperPlus.Core.Tests;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <c>LoadSpeakerEmbedding</c> is a private static method in <c>PiperPlus.Cli/Program.cs</c>
-/// and cannot be called directly from this project.  The tests here replicate the same
+/// <c>LoadSpeakerEmbedding</c> is an internal static method in <c>PiperPlus.Cli/Program.cs</c>
+/// and cannot be called directly from this project (PiperPlus.Cli.Tests calls it).  The tests here replicate the same
 /// algorithm inline — an established pattern in this test suite (see
 /// <see cref="SpeakerEncoderTests"/> which also reimplements private helpers verbatim).
 /// </para>
@@ -18,13 +18,13 @@ namespace PiperPlus.Core.Tests;
 /// <list type="bullet">
 ///   <item>If the first 6 bytes are the NumPy magic <c>\x93NUMPY</c>, parse as v1.0 .npy.</item>
 ///   <item>Otherwise interpret as raw binary: each 4 bytes = one float32.</item>
-///   <item>If the parsed float count differs from 192 the result is zero-padded / truncated.</item>
+///   <item>The values are returned as stored, never padded or cut: the CLI checks the
+///         count against the model's resolved speaker_embedding width (#1082).</item>
 /// </list>
 /// </para>
 /// </remarks>
 public sealed class SpeakerEmbeddingTests : IDisposable
 {
-    private const int ExpectedDim = 192;
     private readonly List<string> _tempFiles = [];
 
     public void Dispose()
@@ -46,7 +46,6 @@ public sealed class SpeakerEmbeddingTests : IDisposable
     // ------------------------------------------------------------------
     private static float[] LoadSpeakerEmbedding(string path)
     {
-        const int expectedDim = ExpectedDim;
         byte[] bytes = File.ReadAllBytes(path);
 
         float[] embedding;
@@ -84,13 +83,6 @@ public sealed class SpeakerEmbeddingTests : IDisposable
             int numFloats = bytes.Length / sizeof(float);
             embedding = new float[numFloats];
             Buffer.BlockCopy(bytes, 0, embedding, 0, numFloats * sizeof(float));
-        }
-
-        if (embedding.Length != expectedDim)
-        {
-            var padded = new float[expectedDim];
-            Array.Copy(embedding, padded, Math.Min(embedding.Length, expectedDim));
-            return padded;
         }
 
         return embedding;
@@ -207,19 +199,21 @@ public sealed class SpeakerEmbeddingTests : IDisposable
     }
 
     [Fact]
-    public void SynthesisInput_NoiseScale_DefaultIs04()
+    public void SynthesisInput_NoiseScale_DefaultIsUnset()
     {
         var input = new SynthesisInput(PhonemeIds: [1, 2, 3]);
 
-        Assert.Equal(0.4f, input.NoiseScale);
+        // null = config inference.noise_scale, else 0.4 (resolved by PiperSession, #1071).
+        Assert.Null(input.NoiseScale);
     }
 
     [Fact]
-    public void SynthesisInput_NoiseW_DefaultIs05()
+    public void SynthesisInput_NoiseW_DefaultIsUnset()
     {
         var input = new SynthesisInput(PhonemeIds: [1, 2, 3]);
 
-        Assert.Equal(0.5f, input.NoiseW);
+        // null = config inference.noise_w (or noise_scale_w), else 0.5 (#1071).
+        Assert.Null(input.NoiseW);
     }
 
     [Fact]
@@ -245,9 +239,9 @@ public sealed class SpeakerEmbeddingTests : IDisposable
             SpeakerEmbedding: emb);
 
         Assert.Equal(0, input.SpeakerId);
-        Assert.Equal(0.4f, input.NoiseScale);
-        Assert.Equal(1.0f, input.LengthScale);
-        Assert.Equal(0.5f, input.NoiseW);
+        Assert.Null(input.NoiseScale);
+        Assert.Null(input.LengthScale);
+        Assert.Null(input.NoiseW);
         Assert.Null(input.ProsodyFeatures);
     }
 
@@ -298,9 +292,10 @@ public sealed class SpeakerEmbeddingTests : IDisposable
     }
 
     [Fact]
-    public void LoadSpeakerEmbedding_RawBinary_ShorterThan192_PadsWithZeros()
+    public void LoadSpeakerEmbedding_RawBinary_ShorterThan192_IsNotPadded()
     {
-        // 10 floats (40 bytes) — far fewer than 192; remainder must be zero.
+        // 10 floats (40 bytes): returned as stored. The CLI rejects the count
+        // against the model's width (wrong-dim) instead of zero-padding (#1082).
         float[] partial = Enumerable.Range(1, 10).Select(x => (float)x).ToArray();
         byte[] rawBytes = new byte[partial.Length * sizeof(float)];
         Buffer.BlockCopy(partial, 0, rawBytes, 0, rawBytes.Length);
@@ -308,16 +303,7 @@ public sealed class SpeakerEmbeddingTests : IDisposable
         string path = WriteTempFile(rawBytes, ".bin");
         float[] result = LoadSpeakerEmbedding(path);
 
-        Assert.Equal(192, result.Length);
-        for (int i = 0; i < 10; i++)
-        {
-            Assert.Equal(partial[i], result[i]);
-        }
-
-        for (int i = 10; i < 192; i++)
-        {
-            Assert.Equal(0f, result[i]);
-        }
+        Assert.Equal(partial, result);
     }
 
     // ================================================================

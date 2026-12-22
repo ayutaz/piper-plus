@@ -65,8 +65,10 @@ private:
     godot::String m_config_path;
     int m_speaker_id = 0;
     int m_language_id = -1;  // -1 = auto-detect
-    float m_noise_scale = 0.4f;
-    float m_length_scale = 1.0f;
+    // PIPER_PLUS_SCALE_FROM_CONFIG (-1) = the voice's config.json `inference`
+    // section, else 0.4 / 1.0. Set a value >= 0 to choose it yourself.
+    float m_noise_scale = PIPER_PLUS_SCALE_FROM_CONFIG;
+    float m_length_scale = PIPER_PLUS_SCALE_FROM_CONFIG;
 };
 
 #endif // PIPER_TTS_NODE_H

@@ -88,3 +88,34 @@ type PhonemeIDNotFoundError struct {
 func (e *PhonemeIDNotFoundError) Error() string {
 	return fmt.Sprintf("piperplus: phoneme ID not found for token %q", e.Token)
 }
+
+// Speaker embedding error codes (docs/spec/inference-input-contract.toml
+// [speaker_embedding.error_codes]).
+const (
+	// SpeakerEmbeddingErrWrongDim: the caller's embedding is not as wide as
+	// the width resolved when the voice was loaded.
+	SpeakerEmbeddingErrWrongDim = "wrong-dim"
+	// SpeakerEmbeddingErrConfigDimMismatch: config.json's
+	// speaker_embedding_dim differs from the static width the graph declares.
+	SpeakerEmbeddingErrConfigDimMismatch = "config-dim-mismatch"
+	// SpeakerEmbeddingErrDimUnknown: the graph's width is dynamic and
+	// config.json has no speaker_embedding_dim.
+	SpeakerEmbeddingErrDimUnknown = "dim-unknown"
+	// SpeakerEmbeddingErrInvalidConfigDim: config.json's
+	// speaker_embedding_dim is 0 or negative.
+	SpeakerEmbeddingErrInvalidConfigDim = "invalid-config-dim"
+)
+
+// SpeakerEmbeddingError reports a speaker_embedding width problem. Its
+// message is "piper-plus: speaker_embedding: <code> (<detail>)".
+type SpeakerEmbeddingError struct {
+	Code   string
+	Detail string
+}
+
+func (e *SpeakerEmbeddingError) Error() string {
+	if e.Detail == "" {
+		return "piper-plus: speaker_embedding: " + e.Code
+	}
+	return fmt.Sprintf("piper-plus: speaker_embedding: %s (%s)", e.Code, e.Detail)
+}

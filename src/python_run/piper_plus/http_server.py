@@ -168,13 +168,20 @@ class _InvalidEmbedding(Exception):
         self.message = message
 
 
-_EXPECTED_EMBEDDING_DIM = 192
+def _voice_embedding_dim(voice: Any) -> int | None:
+    """The width ``PiperVoice`` resolved for its ``speaker_embedding`` input
+    when it loaded (``None`` when the model has no such input)."""
+    dim = getattr(voice, "speaker_embedding_dim", None)
+    return dim if isinstance(dim, int) and not isinstance(dim, bool) else None
 
 
-def _parse_speaker_embedding(value: Any) -> np.ndarray:
+def _parse_speaker_embedding(value: Any, expected_dim: int | None) -> np.ndarray:
     """Parse a speaker_embedding payload (list[float] or base64 str) to ndarray.
 
-    Raises ``_InvalidEmbedding`` when dimension is not 192 or value is malformed.
+    *expected_dim* is the loaded model's width (graph axis, or the config's
+    ``speaker_embedding_dim``); ``None`` (no ``speaker_embedding`` input)
+    skips the size check. Raises ``_InvalidEmbedding`` when the size differs
+    (``piper-plus: speaker_embedding: wrong-dim``) or the value is malformed.
     """
     if isinstance(value, str):
         try:
@@ -201,15 +208,22 @@ def _parse_speaker_embedding(value: Any) -> np.ndarray:
             "speaker_embedding must be a list[float] or base64-encoded string"
         )
 
-    if emb.ndim != 1 or emb.shape[-1] != _EXPECTED_EMBEDDING_DIM:
+    if emb.ndim != 1:
         raise _InvalidEmbedding(
-            f"speaker_embedding must contain {_EXPECTED_EMBEDDING_DIM} float32 values"
+            "piper-plus: speaker_embedding: wrong-rank "
+            "(speaker_embedding must be a flat list of float32 values)"
+        )
+    if expected_dim is not None and emb.shape[-1] != expected_dim:
+        raise _InvalidEmbedding(
+            "piper-plus: speaker_embedding: wrong-dim (speaker_embedding must "
+            f"contain {expected_dim} float32 values, got {emb.shape[-1]})"
         )
     return emb
 
 
 async def _parse_json_body(
     request: Request,
+    expected_dim: int | None = None,
 ) -> tuple[str | None, np.ndarray | None, int | None]:
     """Parse a JSON POST body for ``text``, ``speaker_embedding``, ``speaker_id``.
 
@@ -252,7 +266,7 @@ async def _parse_json_body(
 
     emb: np.ndarray | None = None
     if "speaker_embedding" in payload and payload["speaker_embedding"] is not None:
-        emb = _parse_speaker_embedding(payload["speaker_embedding"])
+        emb = _parse_speaker_embedding(payload["speaker_embedding"], expected_dim)
 
     sid = payload.get("speaker_id")
     if sid is not None and not isinstance(sid, int):
@@ -302,7 +316,9 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
         request_speaker_id: int | None = None
         body_text: str | None = None
         try:
-            json_text, json_emb, json_sid = await _parse_json_body(request)
+            json_text, json_emb, json_sid = await _parse_json_body(
+                request, _voice_embedding_dim(voice)
+            )
         except _RequestTooLarge:
             return _error_response(413, f"Request body exceeds {MAX_TEXT_BYTES} bytes")
         except _InvalidEmbedding as exc:
@@ -432,7 +448,9 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
         request_speaker_id: int | None = None
         body_text: str | None = None
         try:
-            json_text, json_emb, json_sid = await _parse_json_body(request)
+            json_text, json_emb, json_sid = await _parse_json_body(
+                request, _voice_embedding_dim(voice)
+            )
         except _RequestTooLarge:
             return _error_response(413, f"Request body exceeds {MAX_TEXT_BYTES} bytes")
         except _InvalidEmbedding as exc:
@@ -518,13 +536,31 @@ def main() -> None:
     parser.add_argument("-c", "--config", help="Path to model config file")
     parser.add_argument("-s", "--speaker", type=int, help="Id of speaker (default: 0)")
     parser.add_argument(
-        "--length-scale", "--length_scale", type=float, help="Phoneme length"
+        "--length-scale",
+        "--length_scale",
+        type=float,
+        help=(
+            "Phoneme length (default: the model config's inference.length_scale, "
+            "else 1.0)"
+        ),
     )
     parser.add_argument(
-        "--noise-scale", "--noise_scale", type=float, help="Generator noise"
+        "--noise-scale",
+        "--noise_scale",
+        type=float,
+        help=(
+            "Generator noise (default: the model config's inference.noise_scale, "
+            "else 0.4)"
+        ),
     )
     parser.add_argument(
-        "--noise-w", "--noise_w", type=float, help="Phoneme width noise"
+        "--noise-w",
+        "--noise_w",
+        type=float,
+        help=(
+            "Phoneme width noise (default: the model config's inference.noise_w, "
+            "else 0.5)"
+        ),
     )
     parser.add_argument("--cuda", action="store_true", help="Use GPU")
     parser.add_argument(

@@ -33,6 +33,9 @@ from piper_train import infer_onnx  # noqa: E402
 # (conftest.py rejects tests with no unit / integration / benchmark marker).
 pytestmark = pytest.mark.unit
 
+# Width of the speaker_embedding input of the mocked CAM++ model.
+_EMBED_DIM = 192
+
 
 def _make_session_mock(input_names: list[str]) -> MagicMock:
     """Return a MagicMock that quacks like an onnxruntime InferenceSession.
@@ -51,6 +54,10 @@ def _make_session_mock(input_names: list[str]) -> MagicMock:
     for n in input_names:
         m = MagicMock()
         m.name = n
+        # The width of speaker_embedding is read from the graph at load time
+        # (Issue #1082); the CAM++ exports declare a static 192.
+        if n == "speaker_embedding":
+            m.shape = ["batch_size", _EMBED_DIM]
         inputs.append(m)
     session.get_inputs.return_value = inputs
 
@@ -70,7 +77,7 @@ def _write_minimal_config(model_path: Path) -> Path:
     """
     cfg = {
         "audio": {"sample_rate": 22050, "hop_size": 256},
-        "phoneme_type": "raw",
+        "phoneme_type": "multilingual",
         "phoneme_id_map": {ch: [i + 4] for i, ch in enumerate("abcdefghij")},
         "num_symbols": 50,
         "num_speakers": 1,
@@ -132,7 +139,7 @@ def _run_main_capturing_feeds(
 @pytest.fixture()
 def speaker_embedding_npy(tmp_path: Path) -> Path:
     """A canonical 192-dim L2-normalised CAM++ embedding on disk."""
-    emb = np.random.RandomState(0).randn(infer_onnx._SPK_EMBED_DIM).astype(np.float32)
+    emb = np.random.RandomState(0).randn(_EMBED_DIM).astype(np.float32)
     emb /= np.linalg.norm(emb) + 1e-9
     path = tmp_path / "speaker.npy"
     np.save(path, emb)

@@ -42,7 +42,8 @@ def _make_mock_voice(
     has_durations: bool = True,
     phoneme_ids_len: int = 50,
     has_speaker_embedding: bool = False,
-    speaker_embedding_dim: int = 256,
+    speaker_embedding_dim: int | str = 256,
+    config_speaker_embedding_dim: int | None = None,
 ) -> PiperVoice:
     """Create a PiperVoice with a mocked ONNX session.
 
@@ -60,7 +61,10 @@ def _make_mock_voice(
         Whether the mock model advertises ``speaker_embedding`` /
         ``speaker_embedding_mask`` inputs (regression coverage for issue #385).
     speaker_embedding_dim:
-        Embedding dimension reported by the mocked input shape.
+        Embedding dimension reported by the mocked input shape (a string
+        for a symbolic axis).
+    config_speaker_embedding_dim:
+        config.json's ``speaker_embedding_dim`` (``None``: absent).
     """
     config = PiperConfig(
         num_symbols=100,
@@ -78,6 +82,7 @@ def _make_mock_voice(
             "o": [15],
         },
         phoneme_type=PhonemeType.MULTILINGUAL,
+        speaker_embedding_dim=config_speaker_embedding_dim,
     )
 
     session = MagicMock()
@@ -620,24 +625,25 @@ class TestSpeakerEmbeddingDefaults:
         assert feeds["speaker_embedding_mask"].tolist() == [[0]]
         assert feeds["speaker_embedding_mask"].dtype == np.int64
 
-    def test_synthesize_falls_back_to_default_dim_when_shape_unknown(self):
-        """When the ONNX input shape is symbolic, default to 192 dims (CAM++).
-
-        PR #222 / DR-008 canonical: zero_shot_cam_plus is 192-dim. ECAPA-TDNN
-        256-dim legacy exports still work because their ONNX graphs declare
-        shape[1]=256 explicitly (overrides this fallback at runtime).
-        """
-        voice = _make_mock_voice(has_speaker_embedding=True)
-        # Overwrite the speaker_embedding input to advertise a symbolic dim
-        for inp in voice.session.get_inputs.return_value:
-            if inp.name == "speaker_embedding":
-                inp.shape = ["batch_size", "emb_dim"]
-                break
+    @pytest.mark.parametrize("config_dim", [192, 256])
+    def test_symbolic_shape_takes_config_dim(self, config_dim):
+        """A symbolic ONNX axis takes config.json's ``speaker_embedding_dim``
+        (#1082); there is no 192 / 256 fallback."""
+        voice = _make_mock_voice(
+            has_speaker_embedding=True,
+            speaker_embedding_dim="emb_dim",
+            config_speaker_embedding_dim=config_dim,
+        )
+        assert voice.speaker_embedding_dim == config_dim
 
         voice._synthesize_ids_core([1, 0, 10, 0, 2])
 
         feeds = voice.session.run.call_args[0][1]
-        assert feeds["speaker_embedding"].shape == (1, 192)
+        assert feeds["speaker_embedding"].shape == (1, config_dim)
+
+    def test_symbolic_shape_without_config_dim_fails_when_built(self):
+        with pytest.raises(ValueError, match="speaker_embedding: dim-unknown"):
+            _make_mock_voice(has_speaker_embedding=True, speaker_embedding_dim="emb_dim")
 
     def test_warmup_supplies_speaker_embedding_inputs(self):
         """_warmup_session feeds zero speaker_embedding + mask=0 when required."""

@@ -623,7 +623,7 @@ fn make_test_config() -> String {
         "audio": {"sample_rate": 22050},
         "num_speakers": 1,
         "num_languages": 2,
-        "phoneme_type": "espeak",
+        "phoneme_type": "multilingual",
         "phoneme_id_map": {
             "^": [1],
             "_": [0],
@@ -1743,6 +1743,28 @@ mod wasm_tests {
             msg_str.contains("config.json"),
             "message should mention config.json: {msg_str}",
         );
+    }
+
+    /// `phoneme_type` is checked when the config is read (#1082): espeak /
+    /// text / unknown values fail the constructor with the contract code
+    /// (`tests/fixtures/config/config_interpretation_cases.json`).
+    #[wasm_bindgen_test]
+    fn test_wasm_unsupported_phoneme_type_fails_with_contract_code() {
+        for value in ["espeak", "text", "klingon", "", "Multilingual"] {
+            let mut config: serde_json::Value = serde_json::from_str(&make_test_config()).unwrap();
+            config["phoneme_type"] = serde_json::json!(value);
+            let err = WasmPhonemizer::new(&config.to_string()).unwrap_err();
+            let code = js_sys::Reflect::get(&err, &"code".into()).unwrap();
+            assert_eq!(code.as_string().unwrap(), "CONFIG_PARSE_ERROR");
+            let message = js_sys::Reflect::get(&err, &"message".into())
+                .unwrap()
+                .as_string()
+                .unwrap();
+            assert!(
+                message.contains("piper-plus: config: unsupported-phoneme-type"),
+                "{value:?}: {message}"
+            );
+        }
     }
 
     #[wasm_bindgen_test]

@@ -12,7 +12,7 @@ Flags:
   --config <path>         config.json (required)
   --json-input            Treat stdin as JSONL with phoneme_ids (required)
   --output-file <path>    Output WAV path (or "-" for stdout)
-  --noise-scale <float>   Default 0.4
-  --length-scale <float>  Default 1.0
-  --noise-w <float>       Default 0.5
+  --noise-scale <float>   Default: config inference.noise_scale, else 0.4
+  --length-scale <float>  Default: config inference.length_scale, else 1.0
+  --noise-w <float>       Default: config inference.noise_w, else 0.5
   --help                  Print this help

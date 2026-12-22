@@ -29,6 +29,7 @@
 // Self-contained phoneme ID conversion
 #include "chinese_loanword.hpp"
 #include "chinese_phonemize.hpp"
+#include "config_interpretation.hpp"
 #include "dictionary_search.hpp"
 #include "english_phonemize.hpp"
 #include "french_phonemize.hpp"
@@ -168,22 +169,13 @@ void parsePhonemizeConfig(json &configRoot, PhonemizeConfig &phonemizeConfig) {
   //     }
   // }
 
-  if (configRoot.contains("phoneme_type")) {
-    auto phonemeTypeStr = configRoot["phoneme_type"].get<std::string>();
-    if (phonemeTypeStr == "openjtalk") {
-      phonemizeConfig.phonemeType = OpenJTalkPhonemes;
-      // OpenJTalk models don't use padding between phonemes
-      phonemizeConfig.interspersePad = false;
-    } else if (phonemeTypeStr == "multilingual" || phonemeTypeStr == "bilingual") {
-      phonemizeConfig.phonemeType = MultilingualPhonemes;
-      // Multilingual models use padding between phonemes
-      phonemizeConfig.interspersePad = true;
-    } else {
-      spdlog::warn("Unknown phoneme_type '{}', defaulting to MultilingualPhonemes", phonemeTypeStr);
-      phonemizeConfig.phonemeType = MultilingualPhonemes;
-      phonemizeConfig.interspersePad = true;
-    }
-  }
+  // Absent = multilingual; "bilingual" is phonemized as multilingual. Any
+  // other value ("espeak", "text", a typo, another case) fails the load with
+  // "piper-plus: config: unsupported-phoneme-type" (#1082) instead of being
+  // phonemized as something the model was not trained on.
+  phonemizeConfig.phonemeType = parsePhonemeType(configRoot);
+  // OpenJTalk models don't use padding between phonemes; multilingual ones do.
+  phonemizeConfig.interspersePad = phonemizeConfig.phonemeType != OpenJTalkPhonemes;
 
   // phoneme to [id] map
   // Maps phonemes to one or more phoneme ids (required).
@@ -258,21 +250,16 @@ void parseSynthesisConfig(json &configRoot, SynthesisConfig &synthesisConfig) {
     }
   }
 
+  // Scales with nothing explicit: the config's `inference` section, then
+  // 0.4 / 1.0 / 0.5 (#1071). The CLI and the C API apply the caller's values
+  // over this with the same resolver.
+  const InferenceScales scales = resolveInferenceScales(configRoot);
+  synthesisConfig.noiseScale = scales.noiseScale;
+  synthesisConfig.lengthScale = scales.lengthScale;
+  synthesisConfig.noiseW = scales.noiseW;
+
   if (configRoot.contains("inference")) {
-    // Overrides default inference settings
     auto inferenceValue = configRoot["inference"];
-    if (inferenceValue.contains("noise_scale")) {
-      synthesisConfig.noiseScale = inferenceValue.value("noise_scale", 0.4f);
-    }
-
-    if (inferenceValue.contains("length_scale")) {
-      synthesisConfig.lengthScale = inferenceValue.value("length_scale", 1.0f);
-    }
-
-    if (inferenceValue.contains("noise_w")) {
-      synthesisConfig.noiseW = inferenceValue.value("noise_w", 0.5f);
-    }
-
     if (inferenceValue.contains("phoneme_silence")) {
       // phoneme -> seconds of silence to add after
       synthesisConfig.phonemeSilenceSeconds.emplace();
@@ -549,19 +536,19 @@ void loadModel(std::string modelPath, ModelSession &session,
     }
   }
 
-  if (hasSpeakerEmbeddingTensor && hasSpeakerEmbeddingMaskTensor) {
-    // Issue #426 dual-input path: voice cloning with mask-based emb_g fallback
-    session.hasSpeakerEmbeddingInput = true;
+  if (hasSpeakerEmbeddingTensor) {
+    // The declared width; loadVoice() resolves it against config.json
+    // (resolveSpeakerEmbeddingDim). A symbolic or missing axis is "dynamic".
     auto type_info =
         session.onnx.GetInputTypeInfo(speakerEmbeddingInputIndex);
     auto tensor_info = type_info.GetTensorTypeAndShapeInfo();
     auto shape = tensor_info.GetShape();
-    if (shape.size() >= 2 && shape[1] > 0) {
-      session.speakerEmbeddingDim = shape[1];
-    }
-    spdlog::debug(
-        "Model supports speaker_embedding + mask (Issue #426 path, emb_dim={})",
-        session.speakerEmbeddingDim);
+    session.speakerEmbeddingGraphDim = shape.size() >= 2 ? shape[1] : int64_t{-1};
+  }
+  if (hasSpeakerEmbeddingTensor && hasSpeakerEmbeddingMaskTensor) {
+    // Issue #426 dual-input path: voice cloning with mask-based emb_g fallback
+    session.hasSpeakerEmbeddingInput = true;
+    spdlog::debug("Model supports speaker_embedding + mask (Issue #426 path)");
   } else if (hasSpeakerEmbeddingTensor) {
     // Zero-shot CSM path (no fallback)
     session.hasSpeakerEmbedding = true;
@@ -711,6 +698,16 @@ void loadVoice(PiperConfig &config, std::string modelPath,
 
   loadModel(modelPath, voice.session, provider, gpuDeviceId, numThreads);
 
+  // The speaker_embedding width (#1082): the graph's static axis, checked
+  // against config.json's speaker_embedding_dim, or that key for a dynamic
+  // axis. Fails the load rather than guessing 192 or 256.
+  voice.session.speakerEmbeddingDim =
+      resolveSpeakerEmbeddingDim(voice.session.speakerEmbeddingGraphDim, voice.configRoot)
+          .value_or(0);
+  if (voice.session.speakerEmbeddingDim > 0) {
+    spdlog::debug("speaker_embedding width: {}", voice.session.speakerEmbeddingDim);
+  }
+
 } /* loadVoice */
 
 // ---------------------------------------------------------------------------
@@ -723,9 +720,20 @@ void loadVoice(PiperConfig &config, std::string modelPath,
 // ---------------------------------------------------------------------------
 // buildInputTensors — shared tensor construction for synthesize / warmupModel
 // ---------------------------------------------------------------------------
-// Zero vector fed as `speaker_embedding` to a zero-shot model (no mask input)
-// when the caller provides none. 192 = CAM++ embedding size of zs-v1.
-constexpr size_t ZERO_SHOT_FALLBACK_EMBEDDING_DIM = 192;
+// The caller's speaker embedding must have the width resolved at load
+// (ModelSession::speakerEmbeddingDim); docs/spec/inference-input-contract.toml
+// [speaker_embedding.error_codes] wrong-dim. A model without the input ignores
+// it (the CLI warns).
+static void checkSpeakerEmbeddingWidth(const std::vector<float> &embedding,
+                                       const ModelSession &session) {
+  if (embedding.empty() || session.speakerEmbeddingDim <= 0) return;
+  if (static_cast<int64_t>(embedding.size()) != session.speakerEmbeddingDim) {
+    throw std::runtime_error(
+        "piper-plus: speaker_embedding: wrong-dim (got " +
+        std::to_string(embedding.size()) + " values, the speaker_embedding input is " +
+        std::to_string(session.speakerEmbeddingDim) + " wide)");
+  }
+}
 
 // Buffers (phonemeIdsBuf, etc.) are written by this function and MUST remain
 // alive until after session.onnx.Run() returns, because Ort::Value::CreateTensor
@@ -747,6 +755,8 @@ buildInputTensors(
     std::vector<float>   &speakerEmbeddingBuf,
     std::vector<int64_t> &speakerEmbeddingMaskBuf,
     std::vector<float>   &speakerEmbBuf) {
+
+  checkSpeakerEmbeddingWidth(inputs.speakerEmbedding, session);
 
   // ---- phoneme ids ----
   phonemeIdsBuf = inputs.phonemeIds;  // copy
@@ -801,12 +811,12 @@ buildInputTensors(
   }
 
   // speaker_embedding (zero-shot TTS, CSM path: hasSpeakerEmbedding).
-  // Distinct from the VITS Issue #426 path below (hasSpeakerEmbeddingInput),
-  // which uses session.speakerEmbeddingDim from the model's declared shape.
+  // Distinct from the VITS Issue #426 path below (hasSpeakerEmbeddingInput).
+  // Both feed vectors of session.speakerEmbeddingDim, resolved at load.
   if (session.hasSpeakerEmbedding) {
     if (inputs.speakerEmbedding.empty()) {
       std::cerr << "WARNING: Model expects 'speaker_embedding' but none provided; using zero vector" << std::endl;
-      speakerEmbBuf.assign(ZERO_SHOT_FALLBACK_EMBEDDING_DIM, 0.0f);
+      speakerEmbBuf.assign(static_cast<size_t>(session.speakerEmbeddingDim), 0.0f);
     } else {
       speakerEmbBuf = inputs.speakerEmbedding;  // copy
     }
@@ -835,20 +845,12 @@ buildInputTensors(
 
   // speaker_embedding + speaker_embedding_mask (Issue #426).
   // MB-iSTFT-VITS2 + Voice Cloning exports declare these unconditionally.
-  // When `inputs.speakerEmbedding` is non-empty (and matches the expected dim),
+  // When `inputs.speakerEmbedding` is non-empty (its width was checked above),
   // it is fed with mask=1 → voice cloning path active.
   // Otherwise feed zero embedding + mask=0 → model falls back to emb_g(sid).
   if (session.hasSpeakerEmbeddingInput) {
     const int64_t embDim = session.speakerEmbeddingDim;
-    const bool haveProvidedEmb =
-        !inputs.speakerEmbedding.empty() &&
-        static_cast<int64_t>(inputs.speakerEmbedding.size()) == embDim;
-    if (!inputs.speakerEmbedding.empty() && !haveProvidedEmb) {
-      spdlog::warn(
-          "Provided speaker_embedding has {} dims but model expects {}; "
-          "falling back to zero embedding (mask=0).",
-          inputs.speakerEmbedding.size(), embDim);
-    }
+    const bool haveProvidedEmb = !inputs.speakerEmbedding.empty();
     if (haveProvidedEmb) {
       speakerEmbeddingBuf = inputs.speakerEmbedding;  // copy
     } else {
@@ -3022,7 +3024,8 @@ int warmupModel(ModelSession& session, int runs) {
         // explicitly, so warmup does not print the "none provided" warning
         // meant for a caller that forgot the embedding.
         if (session.hasSpeakerEmbedding) {
-            dummy.speakerEmbedding.assign(ZERO_SHOT_FALLBACK_EMBEDDING_DIM, 0.0f);
+            dummy.speakerEmbedding.assign(static_cast<size_t>(session.speakerEmbeddingDim),
+                                          0.0f);
         }
 
         // Buffers kept alive across all warmup runs

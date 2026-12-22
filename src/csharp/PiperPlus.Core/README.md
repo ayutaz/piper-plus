@@ -47,10 +47,10 @@ short[] audio = piper.Synthesize(new SynthesisInput(
     PhonemeIds: phonemeIds,
     SpeakerId: 0,
     LanguageId: 0,
-    ProsodyFeatures: model.HasProsody ? prosody : null,
-    NoiseScale: 0.4f,
-    LengthScale: 1.0f,
-    NoiseW: 0.5f));
+    ProsodyFeatures: model.HasProsody ? prosody : null));
+// NoiseScale / LengthScale / NoiseW left unset use config.json's `inference`
+// section, else 0.4 / 1.0 / 0.5 (InferenceScales.Resolve). Pass a value to
+// override it, e.g. LengthScale: 1.2f.
 
 // 4. Persist as WAV (16-bit PCM, sample rate from config)
 WavWriter.Write("hello.wav", audio, model.SampleRate);

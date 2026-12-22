@@ -43,6 +43,8 @@ def _make_voice(
     voice = MagicMock()
     voice.config.language_id_map = language_id_map
     voice.config.sample_rate = sample_rate
+    # The width PiperVoice resolves when it loads a zero-shot model (#1082).
+    voice.speaker_embedding_dim = 192
 
     def _fake_synth(text, wav_file, **_kwargs):
         wav_file.setframerate(sample_rate)

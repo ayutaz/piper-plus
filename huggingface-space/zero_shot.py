@@ -8,6 +8,7 @@ rejected instead of dropped. This module does not import gradio.
 """
 
 import hashlib
+import json
 import logging
 import threading
 import unicodedata
@@ -19,6 +20,7 @@ import onnxruntime
 
 from piper_plus.phonemize.multilingual import MultilingualPhonemizer
 from piper_plus.voice import PiperVoice
+from piper_train.ort_utils import resolve_scales
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -66,6 +68,17 @@ MIN_REFERENCE_SECONDS = 0.1
 MAX_REFERENCE_SECONDS = 30.0
 SILENCE_PEAK = 1e-4
 EMBEDDING_DIM = 192
+
+
+def default_scales() -> tuple[float, float, float]:
+    """``(noise_scale, length_scale, noise_w)`` of the bundled zs-v1 config.
+
+    config.json's ``inference`` section, else 0.4 / 1.0 / 0.5 (Issue #1071).
+    The zero-shot sliders start here and ``synthesize`` uses them for a
+    value the caller leaves ``None``.
+    """
+    config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    return resolve_scales(config.get("inference"))
 
 
 class ZeroShotInputError(ValueError):
@@ -259,12 +272,20 @@ class ZeroShotEngine:
         text: str,
         language: str,
         reference: tuple[int, np.ndarray],
-        length_scale: float = 1.0,
-        noise_scale: float = 0.667,
-        noise_w: float = 0.8,
+        length_scale: float | None = None,
+        noise_scale: float | None = None,
+        noise_w: float | None = None,
     ) -> tuple[int, np.ndarray]:
-        """Return ``(sample_rate, int16 audio)`` spoken in the reference voice."""
+        """Return ``(sample_rate, int16 audio)`` spoken in the reference voice.
+
+        A scale left ``None`` comes from the zs-v1 config's ``inference``
+        section (``default_scales``).
+        """
         self.load()
+        config_noise, config_length, config_noise_w = default_scales()
+        noise_scale = config_noise if noise_scale is None else noise_scale
+        length_scale = config_length if length_scale is None else length_scale
+        noise_w = config_noise_w if noise_w is None else noise_w
         sample_rate, audio = reference
         embedding = extract_speaker_embedding(sample_rate, audio, self.encoder)
         ids = phoneme_ids_for_base(text, language, self.voice)

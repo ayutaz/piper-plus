@@ -91,7 +91,7 @@ public static class SessionFactory
     /// Default number of warmup inference runs.
     /// ORT JIT cache stabilises in 1-2 runs; 2 provides a safety margin.
     /// </summary>
-    private const int DefaultWarmupRuns = 2;
+    internal const int DefaultWarmupRuns = 2;
 
     /// <summary>
     /// Length of the dummy phoneme input used during warmup.
@@ -400,6 +400,27 @@ public static class SessionFactory
         ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(session);
+
+        // Without a config the speaker_embedding width comes from the graph
+        // alone; a dynamic axis cannot be resolved, which the try below logs
+        // as a warmup failure instead of guessing 192 (#1082).
+        // PiperModel.Warmup() warms up with the width resolved at load.
+        WarmupCore(session, () => SpeakerEmbeddingWidth.Resolve(session.InputMetadata, configDim: null), runs, logger);
+    }
+
+    /// <summary>
+    /// The body of <see cref="Warmup(InferenceSession, int, ILogger?)"/> and
+    /// <see cref="PiperModel.Warmup"/>: <paramref name="speakerEmbeddingDim"/>
+    /// gives the width of the zero <c>speaker_embedding</c> (<c>null</c> when
+    /// the model has no such input) and is called inside the try, so a width
+    /// that cannot be resolved fails the warmup without throwing.
+    /// </summary>
+    internal static void WarmupCore(
+        InferenceSession session,
+        Func<int?> speakerEmbeddingDim,
+        int runs,
+        ILogger? logger)
+    {
         logger ??= NullLogger.Instance;
 
         // PIPER_PLUS_DISABLE_WARMUP: 環境変数で warmup をスキップ
@@ -419,6 +440,9 @@ public static class SessionFactory
         try
         {
             var sw = Stopwatch.StartNew();
+
+            // Resolved before any tensor is pinned, so a failure leaks nothing.
+            int? resolvedEmbDim = speakerEmbeddingDim();
 
             // Dummy phoneme IDs with production-like length: BOS(1) + dummy phonemes(8) + EOS(2)
             long[] phonemeIds = new long[WarmupPhonemeLength];
@@ -479,15 +503,8 @@ public static class SessionFactory
 
             // speaker_embedding: float32 [1, embDim] = zeros (no cloning during warmup)
             OrtValue? speakerEmbTensor = null;
-            if (metadata.ContainsKey("speaker_embedding"))
+            if (resolvedEmbDim is int embDim)
             {
-                int embDim = 192; // CAM++ default
-                if (metadata.TryGetValue("speaker_embedding", out NodeMetadata? embMeta)
-                    && embMeta.Dimensions.Length >= 2 && embMeta.Dimensions[1] > 0)
-                {
-                    embDim = embMeta.Dimensions[1];
-                }
-
                 float[] zeroEmb = new float[embDim];
                 speakerEmbTensor = OrtValue.CreateTensorValueFromMemory(zeroEmb, [1, embDim]);
                 inputNames.Add("speaker_embedding");

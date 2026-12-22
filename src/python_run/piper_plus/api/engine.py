@@ -18,6 +18,12 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 
+from ..config import (
+    SPEAKER_EMBEDDING_DIM_KEY,
+    resolve_scales,
+    resolve_speaker_embedding_dim,
+    session_speaker_embedding_dim,
+)
 from ..util import audio_float_to_int16 as _voice_audio_float_to_int16
 
 # PiperVoice's session, warmup and short-text steps, so this engine (and the
@@ -44,11 +50,6 @@ MAX_INTRA_THREADS = 4
 # hop_size of the bundled models (22050 Hz, 256-sample hop); used when the
 # config has no ``audio.hop_size``.
 DEFAULT_HOP_SIZE = 256
-
-# Speaker embedding size when the graph does not declare it: PiperVoice's
-# CAM++ 192 (PR #222 / DR-008). A legacy 256-dim ECAPA-TDNN export declares
-# shape[1] = 256 and is read from the graph.
-DEFAULT_SPEAKER_EMBEDDING_DIM = 192
 
 
 # ---------------------------------------------------------------------------
@@ -223,10 +224,28 @@ def _cache_device_label(providers: list[str | tuple[str, dict]]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def speaker_embedding_dim(
+    session: ort.InferenceSession, config: dict | None
+) -> int | None:
+    """Width of *session*'s ``speaker_embedding`` input for *config*.
+
+    The graph's static width, checked against the config's optional
+    ``speaker_embedding_dim``; for a dynamic width the config value
+    (:func:`piper_plus.config.resolve_speaker_embedding_dim`). ``None`` when
+    the model has no such input. Raises ``ValueError`` with
+    ``piper-plus: speaker_embedding: <code>`` when it cannot be resolved.
+    """
+    return resolve_speaker_embedding_dim(
+        session_speaker_embedding_dim(session),
+        (config or {}).get(SPEAKER_EMBEDDING_DIM_KEY),
+    )
+
+
 def _fill_speaker_embedding_inputs(
     session: ort.InferenceSession,
     input_names: set[str],
     feed: dict,
+    config: dict | None = None,
 ) -> None:
     """Fill ``speaker_embedding`` / ``speaker_embedding_mask`` with zeros + mask=0
     when the model declares them but the caller is not doing voice cloning.
@@ -239,17 +258,13 @@ def _fill_speaker_embedding_inputs(
         ValueError: Required inputs (['speaker_embedding', 'speaker_embedding_mask'])
         are missing from input feed (['input', 'input_lengths', 'scales', 'lid', ...])
 
-    Mirror of ``src/python_run/piper_plus/voice.py:742-756``. When changing this, keep
-    both paths in sync (the Wyoming smoke test will catch drift).
+    The width is :func:`speaker_embedding_dim` of *session* and *config*, as
+    in ``PiperVoice._synthesize_ids_core``. When changing this, keep both
+    paths in sync (the Wyoming smoke test will catch drift).
     """
     if "speaker_embedding" not in input_names:
         return
-    emb_dim = DEFAULT_SPEAKER_EMBEDDING_DIM
-    for inp in session.get_inputs():
-        if inp.name == "speaker_embedding":
-            if len(inp.shape) >= 2 and isinstance(inp.shape[1], int):
-                emb_dim = inp.shape[1]
-            break
+    emb_dim = speaker_embedding_dim(session, config)
     feed["speaker_embedding"] = np.zeros((1, emb_dim), dtype=np.float32)
     feed["speaker_embedding_mask"] = np.array([[0]], dtype=np.int64)
 
@@ -272,9 +287,15 @@ def warmup_session(
 
     The warmup of ``PiperVoice`` (``[warmup]`` of
     ``docs/spec/ort-session-contract.toml``). Set
-    ``PIPER_PLUS_DISABLE_WARMUP=1`` to skip.
+    ``PIPER_PLUS_DISABLE_WARMUP=1`` to skip. A ``speaker_embedding`` input
+    gets the width :func:`speaker_embedding_dim` resolves from *config*.
     """
-    _warmup_session(session, runs=runs, phoneme_length=WARMUP_PHONEME_LENGTH)
+    _warmup_session(
+        session,
+        runs=runs,
+        phoneme_length=WARMUP_PHONEME_LENGTH,
+        speaker_embedding_dim=speaker_embedding_dim(session, config),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -322,9 +343,9 @@ def _synthesize_short_text_aware(
     config: dict | None,
     speaker_id: int,
     language_id: int | None,
-    noise_scale: float,
-    length_scale: float,
-    noise_w: float,
+    noise_scale: float | None,
+    length_scale: float | None,
+    noise_w: float | None,
     prosody_features: list[dict | None] | None,
     convert,
 ) -> np.ndarray:
@@ -342,6 +363,13 @@ def _synthesize_short_text_aware(
     without ``durations`` falls back to the RMS trim.
     """
     input_names = {inp.name for inp in session.get_inputs()}
+
+    noise_scale, length_scale, noise_w = resolve_scales(
+        (config or {}).get("inference"),
+        noise_scale=noise_scale,
+        length_scale=length_scale,
+        noise_w=noise_w,
+    )
 
     # Strategy B uses the length before padding.
     noise_scale, noise_w = _short_text_noise_scales(
@@ -384,7 +412,7 @@ def _synthesize_short_text_aware(
     if "prosody_features" in input_names:
         feed["prosody_features"] = prosody.reshape(1, seq_len, 3)
 
-    _fill_speaker_embedding_inputs(session, input_names, feed)
+    _fill_speaker_embedding_inputs(session, input_names, feed, config)
 
     outputs = session.run(None, feed)
     output_names = [o.name for o in session.get_outputs()]
@@ -428,9 +456,9 @@ def synthesize(
     config: dict | None = None,
     speaker_id: int = 0,
     language_id: int | None = None,
-    noise_scale: float = 0.4,
-    length_scale: float = 1.0,
-    noise_w: float = 0.5,
+    noise_scale: float | None = None,
+    length_scale: float | None = None,
+    noise_w: float | None = None,
     prosody_features: list[dict | None] | None = None,
 ) -> np.ndarray:
     """Run ONNX inference and return **int16** PCM audio samples.
@@ -452,6 +480,8 @@ def synthesize(
         noise_scale: Audio variation control.
         length_scale: Speaking speed (smaller = faster).
         noise_w: Phoneme duration variation.
+            A scale left ``None`` comes from ``config["inference"]``, else
+            0.4 / 1.0 / 0.5 (:func:`piper_plus.config.resolve_scales`).
         prosody_features: Per-phoneme ``{"a1": int, "a2": int, "a3": int}``
             dicts (or *None* entries).  Padded/truncated to match
             *phoneme_ids* length.
@@ -484,9 +514,9 @@ def synthesize_float(
     config: dict | None = None,
     speaker_id: int = 0,
     language_id: int | None = None,
-    noise_scale: float = 0.4,
-    length_scale: float = 1.0,
-    noise_w: float = 0.5,
+    noise_scale: float | None = None,
+    length_scale: float | None = None,
+    noise_w: float | None = None,
     prosody_features: list[dict | None] | None = None,
 ) -> np.ndarray:
     """Like :func:`synthesize` but return **float32** audio in [-1, 1].

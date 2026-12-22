@@ -86,17 +86,9 @@ func (v *Voice) SynthesizeStream(
 		}
 	}()
 
-	// Resolve options once. defaultSynthesisOptions() does not pull from
-	// config.Inference — we mirror Synthesize()'s preference for those
-	// defaults so streaming behaves identically to synthesizing each
-	// sentence independently.
-	so := defaultSynthesisOptions()
-	so.NoiseScale = v.config.Inference.NoiseScale
-	so.LengthScale = v.config.Inference.LengthScale
-	so.NoiseW = v.config.Inference.NoiseW
-	for _, fn := range opts {
-		fn(&so)
-	}
+	// Resolve options once, as Synthesize does: explicit options >
+	// config.json "inference" > fallback (#1071).
+	so := ResolveSynthesisOptions(v.config, opts...)
 	sentenceSilence := so.SentenceSilence
 
 	// Phase 1: phonemize all sentences in parallel.

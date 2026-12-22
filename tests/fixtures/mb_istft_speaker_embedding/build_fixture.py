@@ -202,7 +202,9 @@ def write_config(path: Path) -> None:
 
     cfg = {
         "audio": {"sample_rate": 22050},
-        "phoneme_type": "raw",
+        # "raw" is not a phoneme_type any runtime loads (#1082); the tests
+        # feed phoneme ids directly.
+        "phoneme_type": "multilingual",
         "phoneme_id_map": phoneme_id_map,
         "num_symbols": 50,
         "num_speakers": 2,

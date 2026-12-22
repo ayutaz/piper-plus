@@ -140,7 +140,7 @@ where
 /// ```
 ///
 /// > **Note:** 低レベルの音素ID入力には既存の [`SynthesisRequest`] を使用してください。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SynthesisParams {
     /// Insert silence by splitting synthesis at configured phoneme boundaries.
     pub phoneme_silence: std::collections::HashMap<String, f32>,
@@ -148,28 +148,17 @@ pub struct SynthesisParams {
     pub speaker_id: Option<i64>,
     /// 言語オーバーライド (マルチリンガルモデル用、phonemizer の自動検出を上書き)
     pub language_override: Option<String>,
-    /// ノイズスケール (音声の変動量、0.0-1.0)
-    pub noise_scale: f32,
-    /// 長さスケール (話速、1.0 = 標準)
-    pub length_scale: f32,
-    /// ノイズスケール W (持続時間の変動量)
-    pub noise_w: f32,
+    /// ノイズスケール (音声の変動量)。`None` なら config.json の `inference`
+    /// 節、無ければ 0.4 ([`crate::config::resolve_scales`]、Issue #1071)。
+    pub noise_scale: Option<f32>,
+    /// 長さスケール (話速、1.0 = 標準)。`None` なら config の `inference` 節、
+    /// 無ければ 1.0。
+    pub length_scale: Option<f32>,
+    /// ノイズスケール W (持続時間の変動量)。`None` なら config の `inference`
+    /// 節 (`noise_w`、無ければ旧キー `noise_scale_w`)、無ければ 0.5。
+    pub noise_w: Option<f32>,
     /// Speaker embedding vector for voice cloning (overrides speaker_id).
     pub speaker_embedding: Option<Vec<f32>>,
-}
-
-impl Default for SynthesisParams {
-    fn default() -> Self {
-        Self {
-            phoneme_silence: std::collections::HashMap::new(),
-            speaker_id: None,
-            language_override: None,
-            noise_scale: 0.4,
-            length_scale: 1.0,
-            noise_w: 0.5,
-            speaker_embedding: None,
-        }
-    }
 }
 
 /// テキストから音声を合成する高レベル API
@@ -244,11 +233,17 @@ impl PiperVoice {
         config: &VoiceConfig,
         model_dir: Option<&Path>,
     ) -> Result<Box<dyn Phonemizer>, PiperError> {
+        // `phoneme_type` was checked when the config was read: only openjtalk /
+        // bilingual / multilingual reach this point (#1082).
         match config.phoneme_type {
             #[cfg(feature = "japanese")]
             crate::config::PhonemeType::OpenJTalk => Ok(Box::new(G2pAdapter::new(Box::new(
                 Self::create_japanese_phonemizer()?,
             )))),
+            #[cfg(not(feature = "japanese"))]
+            crate::config::PhonemeType::OpenJTalk => Err(PiperError::UnsupportedLanguage {
+                code: "openjtalk (built without the `japanese` feature)".to_string(),
+            }),
             crate::config::PhonemeType::Bilingual | crate::config::PhonemeType::Multilingual => {
                 let mut languages: Vec<String> = config.language_id_map.keys().cloned().collect();
                 languages.sort();
@@ -282,9 +277,6 @@ impl PiperVoice {
                     ),
                 ))))
             }
-            _ => Err(PiperError::UnsupportedLanguage {
-                code: format!("{:?}", config.phoneme_type),
-            }),
         }
     }
 
@@ -431,12 +423,21 @@ impl PiperVoice {
         params: &SynthesisParams,
     ) -> Result<SynthesisResult, PiperError> {
         if crate::ssml::SsmlParser::is_ssml(text) {
+            // `<prosody rate>` multiplies the length_scale the text would get
+            // without SSML: the caller's value, else config, else 1.0.
+            let base =
+                self.config
+                    .resolve_scales(params.noise_scale, params.length_scale, params.noise_w);
             return crate::segments::synthesize_ssml(
                 text,
                 self.config.audio.sample_rate,
                 |part, rate| {
-                    let mut segment_params = params.clone();
-                    segment_params.length_scale *= rate;
+                    let segment_params = SynthesisParams {
+                        noise_scale: Some(base.noise_scale),
+                        length_scale: Some(base.length_scale * rate),
+                        noise_w: Some(base.noise_w),
+                        ..params.clone()
+                    };
                     self.synthesize_with_params(part, &segment_params)
                 },
             );
@@ -592,9 +593,9 @@ impl PiperVoice {
             &SynthesisParams {
                 speaker_id,
                 language_override: language_override.map(String::from),
-                noise_scale,
-                length_scale,
-                noise_w,
+                noise_scale: Some(noise_scale),
+                length_scale: Some(length_scale),
+                noise_w: Some(noise_w),
                 ..Default::default()
             },
         )
@@ -896,25 +897,18 @@ mod tests {
     // 2. phoneme_type matching logic — all unsupported types return error
     // -----------------------------------------------------------------------
     #[test]
-    fn test_create_phonemizer_unsupported_espeak() {
-        let config = VoiceConfig {
-            audio: Default::default(),
-            num_speakers: 1,
-            num_symbols: 0,
-            phoneme_type: PhonemeType::Espeak,
-            phoneme_id_map: HashMap::new(),
-            num_languages: 1,
-            language_id_map: HashMap::new(),
-            speaker_id_map: HashMap::new(),
-        };
-        match expect_err(PiperVoice::create_phonemizer(&config, None)) {
-            PiperError::UnsupportedLanguage { code } => {
-                assert!(
-                    code.contains("Espeak"),
-                    "expected 'Espeak' in code, got: {code}"
-                );
+    fn test_unsupported_phoneme_types_fail_when_the_config_is_read() {
+        // espeak / text never reach create_phonemizer: the config fails to
+        // load with the contract code (#1082), so no phonemizer is guessed.
+        for value in ["espeak", "text"] {
+            let json = format!(r#"{{"phoneme_type": "{value}", "phoneme_id_map": {{"^": [1]}}}}"#);
+            match VoiceConfig::from_json_str(&json) {
+                Err(PiperError::InvalidConfig { reason }) => assert!(
+                    reason.contains("piper-plus: config: unsupported-phoneme-type"),
+                    "{value}: {reason}"
+                ),
+                other => panic!("{value}: expected InvalidConfig, got: {other:?}"),
             }
-            other => panic!("expected UnsupportedLanguage, got: {other:?}"),
         }
     }
 
@@ -930,6 +924,7 @@ mod tests {
             num_languages: 2,
             language_id_map: HashMap::new(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         match expect_err(PiperVoice::create_phonemizer(&config, None)) {
             PiperError::InvalidConfig { reason } => {
@@ -957,6 +952,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let result = PiperVoice::create_phonemizer(&config, None);
         assert!(result.is_ok(), "expected Ok, got: {:?}", result.err());
@@ -986,6 +982,7 @@ mod tests {
             .into_iter()
             .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let result = PiperVoice::create_phonemizer(&config, None);
         assert!(result.is_ok(), "expected Ok, got: {:?}", result.err());
@@ -1008,6 +1005,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let phonemizer = PiperVoice::create_phonemizer(&config, None).unwrap();
         let (spanish, _) = piper_plus_g2p::Phonemizer::phonemize_with_prosody(
@@ -1039,6 +1037,7 @@ mod tests {
             num_languages: 6,
             language_id_map: HashMap::new(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         match expect_err(PiperVoice::create_phonemizer(&config, None)) {
             PiperError::InvalidConfig { reason } => {
@@ -1066,6 +1065,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let result = PiperVoice::create_phonemizer(&config, None);
         assert!(result.is_ok(), "expected Ok, got: {:?}", result.err());
@@ -1089,35 +1089,13 @@ mod tests {
                 .into_iter()
                 .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         let phonemizer = PiperVoice::create_phonemizer(&config, None).unwrap();
         // English text should be detected as "en"
         assert_eq!(phonemizer.detect_primary_language("Hello world"), "en");
         // Chinese text should be detected as "zh"
         assert_eq!(phonemizer.detect_primary_language("你好世界"), "zh");
-    }
-
-    #[test]
-    fn test_create_phonemizer_unsupported_text() {
-        let config = VoiceConfig {
-            audio: Default::default(),
-            num_speakers: 1,
-            num_symbols: 0,
-            phoneme_type: PhonemeType::Text,
-            phoneme_id_map: HashMap::new(),
-            num_languages: 1,
-            language_id_map: HashMap::new(),
-            speaker_id_map: HashMap::new(),
-        };
-        match expect_err(PiperVoice::create_phonemizer(&config, None)) {
-            PiperError::UnsupportedLanguage { code } => {
-                assert!(
-                    code.contains("Text"),
-                    "expected 'Text' in code, got: {code}"
-                );
-            }
-            other => panic!("expected UnsupportedLanguage, got: {other:?}"),
-        }
     }
 
     // -----------------------------------------------------------------------
@@ -1134,6 +1112,7 @@ mod tests {
             num_languages: 1,
             language_id_map: HashMap::new(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         // Single language: needs_lid() should return false
         assert!(!config.needs_lid());
@@ -1160,6 +1139,7 @@ mod tests {
             .into_iter()
             .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         assert!(config.needs_lid());
         assert_eq!(config.language_id_map.get("ja"), Some(&0));
@@ -1182,6 +1162,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             speaker_id_map: HashMap::new(),
+            ..Default::default()
         };
         assert!(config.needs_lid());
         assert_eq!(config.language_id_map.get("ja"), Some(&0));
@@ -1200,9 +1181,9 @@ mod tests {
             speaker_id: Some(0),
             speaker_embedding: None,
             language_id: None,
-            noise_scale: 0.4,
-            length_scale: 1.0,
-            noise_w: 0.5,
+            noise_scale: Some(0.4),
+            length_scale: Some(1.0),
+            noise_w: Some(0.5),
         };
         assert_eq!(request.phoneme_ids, ids);
         assert!(request.prosody_features.is_none());
@@ -1220,9 +1201,9 @@ mod tests {
             speaker_id: Some(3),
             speaker_embedding: None,
             language_id: Some(0),
-            noise_scale: 0.5,
-            length_scale: 1.2,
-            noise_w: 0.6,
+            noise_scale: Some(0.5),
+            length_scale: Some(1.2),
+            noise_w: Some(0.6),
         };
         assert_eq!(request.prosody_features.as_ref().unwrap().len(), 3);
         assert_eq!(request.prosody_features.as_ref().unwrap()[0], [-2, 1, 5]);
@@ -1238,9 +1219,9 @@ mod tests {
             speaker_id: Some(100),
             speaker_embedding: None,
             language_id: Some(2), // zh
-            noise_scale: 0.4,
-            length_scale: 1.0,
-            noise_w: 0.5,
+            noise_scale: Some(0.4),
+            length_scale: Some(1.0),
+            noise_w: Some(0.5),
         };
         assert_eq!(request.language_id, Some(2));
         assert_eq!(request.speaker_id, Some(100));
@@ -1427,9 +1408,9 @@ mod tests {
         let params = SynthesisParams::default();
         assert!(params.speaker_id.is_none());
         assert!(params.language_override.is_none());
-        assert!((params.noise_scale - 0.4).abs() < 1e-6);
-        assert!((params.length_scale - 1.0).abs() < 1e-6);
-        assert!((params.noise_w - 0.5).abs() < 1e-6);
+        assert_eq!(params.noise_scale, None);
+        assert_eq!(params.length_scale, None);
+        assert_eq!(params.noise_w, None);
     }
 
     #[test]
@@ -1442,9 +1423,9 @@ mod tests {
         assert_eq!(params.speaker_id, Some(42));
         assert_eq!(params.language_override.as_deref(), Some("ja"));
         // Other fields should be default
-        assert!((params.noise_scale - 0.4).abs() < 1e-6);
-        assert!((params.length_scale - 1.0).abs() < 1e-6);
-        assert!((params.noise_w - 0.5).abs() < 1e-6);
+        assert_eq!(params.noise_scale, None);
+        assert_eq!(params.length_scale, None);
+        assert_eq!(params.noise_w, None);
     }
 
     #[test]
@@ -1453,16 +1434,16 @@ mod tests {
             speaker_id: Some(5),
             language_override: Some("en".into()),
             phoneme_silence: Default::default(),
-            noise_scale: 0.333,
-            length_scale: 1.5,
-            noise_w: 0.5,
+            noise_scale: Some(0.333),
+            length_scale: Some(1.5),
+            noise_w: Some(0.5),
             speaker_embedding: None,
         };
         assert_eq!(params.speaker_id, Some(5));
         assert_eq!(params.language_override.as_deref(), Some("en"));
-        assert!((params.noise_scale - 0.333).abs() < 1e-6);
-        assert!((params.length_scale - 1.5).abs() < 1e-6);
-        assert!((params.noise_w - 0.5).abs() < 1e-6);
+        assert!((params.noise_scale.unwrap() - 0.333).abs() < 1e-6);
+        assert!((params.length_scale.unwrap() - 1.5).abs() < 1e-6);
+        assert_eq!(params.noise_w, Some(0.5));
     }
 
     #[test]
@@ -1475,7 +1456,7 @@ mod tests {
         let cloned = params.clone();
         assert_eq!(cloned.speaker_id, params.speaker_id);
         assert_eq!(cloned.language_override, params.language_override);
-        assert!((cloned.noise_scale - params.noise_scale).abs() < 1e-6);
+        assert_eq!(cloned.noise_scale, params.noise_scale);
     }
 
     #[test]

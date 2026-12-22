@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 43
-unique_paths = 332
+unique_paths = 362
 
 # Forward index: spec → paths
 
@@ -150,22 +150,69 @@ paths = [
 
 [spec."inference-input-contract.toml"]
 paths = [
+    "docker/python-inference/inference.py",
+    "docker/python-inference/test_openai_api.py",
+    "docker/webui/test_app.py",
     "scripts/regenerate_text_prosody_fixture.py",
+    "src/cpp/config_interpretation.hpp",
+    "src/cpp/main.cpp",
+    "src/cpp/piper_plus_c_api.cpp",
+    "src/cpp/tests/test_c_api_config_interpretation.cpp",
+    "src/cpp/tests/test_cli_config_interpretation.cpp",
+    "src/cpp/tests/test_config_interpretation.cpp",
     "src/cpp/tests/test_jsonl_prosody_contract.cpp",
     "src/cpp/tests/test_text_prosody_parity.cpp",
+    "src/csharp/PiperPlus.Cli.Tests/ConfigInterpretationCliTests.cs",
     "src/csharp/PiperPlus.Cli.Tests/JsonlProsodyContractTests.cs",
+    "src/csharp/PiperPlus.Cli/Program.cs",
+    "src/csharp/PiperPlus.Core.Tests/ConfigInterpretationContractTests.cs",
+    "src/csharp/PiperPlus.Core/Config/InferenceScales.cs",
+    "src/csharp/PiperPlus.Core/Inference/PiperSession.cs",
+    "src/go/cmd/piper-plus/config_scales_test.go",
     "src/go/cmd/piper-plus/jsonl_prosody_integration_test.go",
     "src/go/cmd/piper-plus/jsonl_prosody_test.go",
+    "src/go/cmd/piper-plus/main.go",
+    "src/go/piperplus/config_interpretation_integration_test.go",
+    "src/go/piperplus/config_interpretation_test.go",
     "src/go/piperplus/jsonl_test.go",
+    "src/go/piperplus/options.go",
     "src/go/piperplus/text_prosody_parity_test.go",
+    "src/python/piper_train/infer.py",
+    "src/python/piper_train/infer_onnx.py",
+    "src/python/piper_train/infer_onnx_streaming.py",
+    "src/python/piper_train/ort_utils.py",
+    "src/python/piper_wyoming/__main__.py",
+    "src/python/tests/test_config_interpretation.py",
     "src/python/tests/test_infer_onnx_jsonl_prosody.py",
+    "src/python/tests/test_wyoming_handler.py",
+    "src/python_run/piper_plus/__main__.py",
+    "src/python_run/piper_plus/api/api.py",
+    "src/python_run/piper_plus/api/engine.py",
+    "src/python_run/piper_plus/config.py",
+    "src/python_run/piper_plus/http_server.py",
+    "src/python_run/piper_plus/inference_config.py",
+    "src/python_run/piper_plus/voice.py",
+    "src/python_run/tests/test_config_interpretation_contract.py",
     "src/python_run/tests/test_json_input_cli.py",
+    "src/python_run/tests/test_piper_plus_engine.py",
     "src/python_run/tests/test_text_prosody.py",
+    "src/python_run/tests/test_voice_speaker_embedding.py",
+    "src/python_run/tests/test_webui.py",
+    "src/rust/piper-cli/src/main.rs",
     "src/rust/piper-cli/tests/test_cli_smoke.rs",
+    "src/rust/piper-core/src/config.rs",
+    "src/rust/piper-core/src/engine.rs",
     "src/rust/piper-core/src/input.rs",
+    "src/rust/piper-core/src/voice.rs",
+    "src/rust/piper-core/tests/test_config_interpretation.rs",
     "src/rust/piper-core/tests/test_text_prosody_parity.rs",
+    "src/wasm/openjtalk-web/bin/piper-cli.js",
+    "src/wasm/openjtalk-web/src/config-contract.js",
+    "src/wasm/openjtalk-web/src/index.js",
+    "src/wasm/openjtalk-web/test/js/test-config-interpretation.js",
     "src/wasm/openjtalk-web/test/js/test-jsonl-prosody.js",
     "tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl",
+    "tests/fixtures/config/config_interpretation_cases.json",
     "tests/fixtures/g2p/text_prosody_cases.json",
     "tests/fixtures/phoneme_input/jsonl_prosody_cases.json",
     "tests/scripts/test_cpp_cli_jsonl_prosody.py",
@@ -683,9 +730,24 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."docker/python-inference/inference.py"]
+specs = [
+    "inference-input-contract.toml",
+]
+
+[path."docker/python-inference/test_openai_api.py"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."docker/webui/"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."docker/webui/test_app.py"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."docker/wyoming/Dockerfile"]
@@ -784,6 +846,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/cpp/config_interpretation.hpp"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/cpp/data/sv_function_words.json"]
 specs = [
     "swedish-lid-mirrors.toml",
@@ -798,6 +865,7 @@ specs = [
 [path."src/cpp/main.cpp"]
 specs = [
     "cli-flag-contract.toml",
+    "inference-input-contract.toml",
     "input-sanitize-contract.toml",
 ]
 
@@ -834,6 +902,7 @@ specs = [
 [path."src/cpp/piper_plus_c_api.cpp"]
 specs = [
     "cli-flag-contract.toml",
+    "inference-input-contract.toml",
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
     "streaming-api-contract.toml",
@@ -864,6 +933,11 @@ specs = [
     "loanword-mirrors.toml",
 ]
 
+[path."src/cpp/tests/test_c_api_config_interpretation.cpp"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/cpp/tests/test_c_api_integration.cpp"]
 specs = [
     "phoneme-timing-contract.toml",
@@ -872,6 +946,16 @@ specs = [
 [path."src/cpp/tests/test_cjk_punctuation_contract.cpp"]
 specs = [
     "cjk-punctuation-contract.toml",
+]
+
+[path."src/cpp/tests/test_cli_config_interpretation.cpp"]
+specs = [
+    "inference-input-contract.toml",
+]
+
+[path."src/cpp/tests/test_config_interpretation.cpp"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."src/cpp/tests/test_input_sanitize_contract.cpp"]
@@ -934,6 +1018,11 @@ specs = [
     "audio-format-contract.toml",
 ]
 
+[path."src/csharp/PiperPlus.Cli.Tests/ConfigInterpretationCliTests.cs"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/csharp/PiperPlus.Cli.Tests/JsonlProsodyContractTests.cs"]
 specs = [
     "inference-input-contract.toml",
@@ -957,6 +1046,7 @@ specs = [
 [path."src/csharp/PiperPlus.Cli/Program.cs"]
 specs = [
     "cli-flag-contract.toml",
+    "inference-input-contract.toml",
     "input-sanitize-contract.toml",
 ]
 
@@ -968,6 +1058,11 @@ specs = [
 [path."src/csharp/PiperPlus.Core.Tests/CliInputSanitizeTests.cs"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core.Tests/ConfigInterpretationContractTests.cs"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core.Tests/JaQuestionMarkerContractTests.cs"]
@@ -1015,6 +1110,11 @@ specs = [
     "release-versions.toml",
 ]
 
+[path."src/csharp/PiperPlus.Core/Config/InferenceScales.cs"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/csharp/PiperPlus.Core/Config/PiperConfig.cs"]
 specs = [
     "language-id-map-contract.toml",
@@ -1025,6 +1125,7 @@ specs = [
     "audio-format-contract.toml",
     "audio-parity-contract.toml",
     "cli-flag-contract.toml",
+    "inference-input-contract.toml",
     "streaming-api-contract.toml",
 ]
 
@@ -1152,6 +1253,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/go/cmd/piper-plus/config_scales_test.go"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/go/cmd/piper-plus/jsonl_prosody_integration_test.go"]
 specs = [
     "inference-input-contract.toml",
@@ -1165,6 +1271,7 @@ specs = [
 [path."src/go/cmd/piper-plus/main.go"]
 specs = [
     "cli-flag-contract.toml",
+    "inference-input-contract.toml",
     "phoneme-timing-contract.toml",
 ]
 
@@ -1293,6 +1400,16 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/go/piperplus/config_interpretation_integration_test.go"]
+specs = [
+    "inference-input-contract.toml",
+]
+
+[path."src/go/piperplus/config_interpretation_test.go"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/go/piperplus/engine.go"]
 specs = [
     "ort-provider-contract.toml",
@@ -1311,6 +1428,7 @@ specs = [
 [path."src/go/piperplus/options.go"]
 specs = [
     "cli-flag-contract.toml",
+    "inference-input-contract.toml",
     "phoneme-timing-contract.toml",
 ]
 
@@ -1532,13 +1650,25 @@ specs = [
     "onnx-export-contract.toml",
 ]
 
+[path."src/python/piper_train/infer.py"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/python/piper_train/infer_onnx.py"]
 specs = [
     "cli-flag-contract.toml",
+    "inference-input-contract.toml",
+]
+
+[path."src/python/piper_train/infer_onnx_streaming.py"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."src/python/piper_train/ort_utils.py"]
 specs = [
+    "inference-input-contract.toml",
     "ort-provider-contract.toml",
 ]
 
@@ -1547,9 +1677,19 @@ specs = [
     "language-id-map-contract.toml",
 ]
 
+[path."src/python/piper_wyoming/__main__.py"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/python/pyproject.toml"]
 specs = [
     "release-versions.toml",
+]
+
+[path."src/python/tests/test_config_interpretation.py"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."src/python/tests/test_hifigan_ckpt_rejection.py"]
@@ -1558,6 +1698,11 @@ specs = [
 ]
 
 [path."src/python/tests/test_infer_onnx_jsonl_prosody.py"]
+specs = [
+    "inference-input-contract.toml",
+]
+
+[path."src/python/tests/test_wyoming_handler.py"]
 specs = [
     "inference-input-contract.toml",
 ]
@@ -1575,6 +1720,7 @@ specs = [
 [path."src/python_run/piper_plus/__main__.py"]
 specs = [
     "cli-flag-contract.toml",
+    "inference-input-contract.toml",
 ]
 
 [path."src/python_run/piper_plus/_vendor/g2p_en/provenance.json"]
@@ -1584,6 +1730,7 @@ specs = [
 
 [path."src/python_run/piper_plus/api/api.py"]
 specs = [
+    "inference-input-contract.toml",
     "input-sanitize-contract.toml",
     "streaming-api-contract.toml",
 ]
@@ -1591,6 +1738,16 @@ specs = [
 [path."src/python_run/piper_plus/api/audio.py"]
 specs = [
     "streaming-api-contract.toml",
+]
+
+[path."src/python_run/piper_plus/api/engine.py"]
+specs = [
+    "inference-input-contract.toml",
+]
+
+[path."src/python_run/piper_plus/config.py"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."src/python_run/piper_plus/const.py"]
@@ -1601,6 +1758,12 @@ specs = [
 [path."src/python_run/piper_plus/http_server.py"]
 specs = [
     "audio-format-contract.toml",
+    "inference-input-contract.toml",
+]
+
+[path."src/python_run/piper_plus/inference_config.py"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."src/python_run/piper_plus/phonemize/data/sv_function_words.json"]
@@ -1650,6 +1813,7 @@ specs = [
 specs = [
     "audio-format-contract.toml",
     "audio-parity-contract.toml",
+    "inference-input-contract.toml",
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
     "ort-provider-contract.toml",
@@ -1664,6 +1828,11 @@ specs = [
 [path."src/python_run/tests/test_cjk_punctuation_contract.py"]
 specs = [
     "cjk-punctuation-contract.toml",
+]
+
+[path."src/python_run/tests/test_config_interpretation_contract.py"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."src/python_run/tests/test_http_timing.py"]
@@ -1703,6 +1872,11 @@ specs = [
     "text-splitter-contract.toml",
 ]
 
+[path."src/python_run/tests/test_piper_plus_engine.py"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/python_run/tests/test_pt_dialect_parity.py"]
 specs = [
     "pt-dialect-contract.toml",
@@ -1724,10 +1898,20 @@ specs = [
     "text-splitter-contract.toml",
 ]
 
+[path."src/python_run/tests/test_voice_speaker_embedding.py"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/python_run/tests/test_voice_timing.py"]
 specs = [
     "mutation-testing.toml",
     "phoneme-timing-contract.toml",
+]
+
+[path."src/python_run/tests/test_webui.py"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."src/rust/Cargo.lock"]
@@ -1749,6 +1933,7 @@ specs = [
 [path."src/rust/piper-cli/src/main.rs"]
 specs = [
     "cli-flag-contract.toml",
+    "inference-input-contract.toml",
     "phoneme-timing-contract.toml",
 ]
 
@@ -1780,6 +1965,7 @@ specs = [
 
 [path."src/rust/piper-core/src/config.rs"]
 specs = [
+    "inference-input-contract.toml",
     "language-id-map-contract.toml",
 ]
 
@@ -1787,6 +1973,7 @@ specs = [
 specs = [
     "audio-format-contract.toml",
     "audio-parity-contract.toml",
+    "inference-input-contract.toml",
     "streaming-api-contract.toml",
 ]
 
@@ -1828,6 +2015,7 @@ specs = [
 
 [path."src/rust/piper-core/src/voice.rs"]
 specs = [
+    "inference-input-contract.toml",
     "streaming-api-contract.toml",
 ]
 
@@ -1849,6 +2037,11 @@ specs = [
 [path."src/rust/piper-core/tests/fixtures/zh_en_loanword_matrix.json"]
 specs = [
     "loanword-mirrors.toml",
+]
+
+[path."src/rust/piper-core/tests/test_config_interpretation.rs"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."src/rust/piper-core/tests/test_ja_question_marker_fixture.rs"]
@@ -2176,6 +2369,11 @@ specs = [
     "dictionary-versions.toml",
 ]
 
+[path."src/wasm/openjtalk-web/bin/piper-cli.js"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/wasm/openjtalk-web/models/multilingual-test-medium.onnx.json"]
 specs = [
     "language-id-map-contract.toml",
@@ -2196,9 +2394,15 @@ specs = [
     "audio-parity-contract.toml",
 ]
 
+[path."src/wasm/openjtalk-web/src/config-contract.js"]
+specs = [
+    "inference-input-contract.toml",
+]
+
 [path."src/wasm/openjtalk-web/src/index.js"]
 specs = [
     "audio-format-contract.toml",
+    "inference-input-contract.toml",
     "input-sanitize-contract.toml",
     "ort-provider-contract.toml",
     "streaming-api-contract.toml",
@@ -2217,6 +2421,11 @@ specs = [
 [path."src/wasm/openjtalk-web/src/timing.js"]
 specs = [
     "phoneme-timing-contract.toml",
+]
+
+[path."src/wasm/openjtalk-web/test/js/test-config-interpretation.js"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."src/wasm/openjtalk-web/test/js/test-input-sanitize-contract.js"]
@@ -2267,6 +2476,11 @@ specs = [
 [path."tests/fixtures/cli/phoneme_silence_args.json"]
 specs = [
     "cli-flag-contract.toml",
+]
+
+[path."tests/fixtures/config/config_interpretation_cases.json"]
+specs = [
+    "inference-input-contract.toml",
 ]
 
 [path."tests/fixtures/doc_examples_audit/audit.json"]

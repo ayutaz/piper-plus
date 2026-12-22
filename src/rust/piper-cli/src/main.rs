@@ -35,17 +35,17 @@ struct Cli {
     #[arg(short, long)]
     speaker: Option<i64>,
 
-    /// 生成ノイズスケール
-    #[arg(long, default_value_t = 0.4)]
-    noise_scale: f32,
+    /// 生成ノイズスケール (未指定なら config.json の inference 節、無ければ 0.4)
+    #[arg(long)]
+    noise_scale: Option<f32>,
 
-    /// 音素長さスケール
-    #[arg(long, default_value_t = 1.0)]
-    length_scale: f32,
+    /// 音素長さスケール (未指定なら config.json の inference 節、無ければ 1.0)
+    #[arg(long)]
+    length_scale: Option<f32>,
 
-    /// 音素幅ノイズ
-    #[arg(long, default_value_t = 0.5)]
-    noise_w: f32,
+    /// 音素幅ノイズ (未指定なら config.json の inference 節の noise_w / noise_scale_w、無ければ 0.5)
+    #[arg(long)]
+    noise_w: Option<f32>,
 
     /// 実行デバイス
     #[arg(long, default_value = "auto")]
@@ -192,6 +192,10 @@ fn append_silence(audio: &mut Vec<i16>, sample_rate: u32, silence_seconds: f32) 
 }
 
 /// CLI引数から SynthesisParams を構築する。
+///
+/// `--noise-scale` / `--length-scale` / `--noise-w` を省いた項目は `None` の
+/// まま渡し、合成時に config.json の `inference` 節 → 既定値で埋まる
+/// (`piper_plus::config::resolve_scales`、Issue #1071)。
 fn build_synthesis_params(cli: &Cli, speaker_emb: Option<Vec<f32>>) -> Result<SynthesisParams> {
     Ok(SynthesisParams {
         phoneme_silence: parse_phoneme_silence(&cli.phoneme_silence)?,
@@ -919,7 +923,8 @@ fn main() -> Result<()> {
             // output_file を先に取り出す (to_request が self を消費するため)
             let output_file = utterance.output_file.clone();
 
-            // SynthesisRequest 構築 (move semantics — clone を回避)
+            // SynthesisRequest 構築 (move semantics — clone を回避)。
+            // 省いた scales は engine が config の inference 節 → 既定値で埋める。
             let mut request = utterance.to_request(cli.noise_scale, cli.length_scale, cli.noise_w);
 
             // CLI の speaker_id / speaker_embedding でオーバーライド
@@ -980,11 +985,14 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Load speaker embedding from a raw binary file (192 float32 = 768 bytes)
-/// or a NumPy .npy file (header + 192 float32).
+/// Load a speaker embedding from a raw binary file (float32 little endian)
+/// or a NumPy .npy file (header + float32).
+///
+/// The values are returned as read: the engine checks their count against
+/// the model's `speaker_embedding` width resolved at load and fails with
+/// `piper-plus: speaker_embedding: wrong-dim` when they differ (Issue #1082).
+/// Padding or truncating to a fixed width would hide a wrong file.
 fn load_speaker_embedding(path: &std::path::Path) -> Result<Vec<f32>> {
-    const EXPECTED_DIM: usize = 192;
-
     let bytes = std::fs::read(path)
         .with_context(|| format!("Cannot open speaker embedding: {}", path.display()))?;
 
@@ -1031,16 +1039,8 @@ fn load_speaker_embedding(path: &std::path::Path) -> Result<Vec<f32>> {
         emb
     };
 
-    if embedding.len() != EXPECTED_DIM {
-        tracing::warn!(
-            "Speaker embedding has {} values, expected {}; padding/truncating",
-            embedding.len(),
-            EXPECTED_DIM
-        );
-        let mut padded = vec![0.0f32; EXPECTED_DIM];
-        let copy_len = embedding.len().min(EXPECTED_DIM);
-        padded[..copy_len].copy_from_slice(&embedding[..copy_len]);
-        return Ok(padded);
+    if embedding.is_empty() {
+        anyhow::bail!("Speaker embedding file is empty: {}", path.display());
     }
 
     Ok(embedding)
@@ -1184,25 +1184,70 @@ mod tests {
     }
 
     #[test]
-    fn test_load_speaker_embedding_wrong_size_pads() {
-        // Write only 100 floats — should be padded/truncated to 192
+    fn test_load_speaker_embedding_keeps_the_values_it_read() {
+        // 100 values stay 100 values: the engine compares the count with the
+        // model's speaker_embedding width and fails with `wrong-dim` (#1082).
+        // Padding to a fixed 192 would hide a wrong file.
         let values: Vec<f32> = (0..100).map(|i| i as f32).collect();
         let (_file, path) = write_raw_floats(&values);
         let emb = load_speaker_embedding(&path).expect("load_speaker_embedding");
-        assert_eq!(emb.len(), 192, "result must be padded to 192");
-        // First 100 values should match the input
-        for (i, &v) in emb.iter().take(100).enumerate() {
-            assert!(
-                (v - i as f32).abs() < 1e-5,
-                "value mismatch at index {}: got {}, expected {}",
-                i,
-                v,
-                i as f32
-            );
-        }
-        // Remaining values should be zero-padded
-        for (i, &v) in emb.iter().enumerate().skip(100) {
-            assert_eq!(v, 0.0f32, "expected zero padding at index {}, got {}", i, v);
-        }
+        assert_eq!(emb, values);
+    }
+
+    #[test]
+    fn test_load_speaker_embedding_rejects_an_empty_file() {
+        let (_file, path) = write_raw_floats(&[]);
+        assert!(load_speaker_embedding(&path).is_err());
+    }
+
+    /// Scale flags are optional: an omitted flag stays `None` so the voice
+    /// takes the config's `inference` section, and an explicit value, even
+    /// one equal to the fallback, is kept (#1071).
+    #[test]
+    fn test_scale_flags_are_unset_unless_given() {
+        let cli = Cli::parse_from(["piper-plus-cli", "--text", "x"]);
+        let params = build_synthesis_params(&cli, None).unwrap();
+        assert_eq!(
+            (params.noise_scale, params.length_scale, params.noise_w),
+            (None, None, None)
+        );
+
+        let cli = Cli::parse_from([
+            "piper-plus-cli",
+            "--noise-scale",
+            "0.4",
+            "--length-scale",
+            "1.2",
+            "--noise-w",
+            "0.5",
+        ]);
+        let params = build_synthesis_params(&cli, None).unwrap();
+        assert_eq!(
+            (params.noise_scale, params.length_scale, params.noise_w),
+            (Some(0.4), Some(1.2), Some(0.5))
+        );
+
+        // The same values resolved against a zs-v1 style config.
+        let config = VoiceConfig::from_json_str(
+            r#"{"inference": {"noise_scale": 0.667, "length_scale": 1.0, "noise_w": 0.8}}"#,
+        )
+        .unwrap();
+        let unset = Cli::parse_from(["piper-plus-cli"]);
+        let resolved = config.resolve_scales(unset.noise_scale, unset.length_scale, unset.noise_w);
+        assert_eq!(
+            (
+                resolved.noise_scale,
+                resolved.length_scale,
+                resolved.noise_w
+            ),
+            (0.667, 1.0, 0.8)
+        );
+        let explicit = Cli::parse_from(["piper-plus-cli", "--noise-scale", "0.4"]);
+        let resolved = config.resolve_scales(
+            explicit.noise_scale,
+            explicit.length_scale,
+            explicit.noise_w,
+        );
+        assert_eq!(resolved.noise_scale, 0.4);
     }
 }

@@ -292,7 +292,9 @@ func ContinueOnError() JSONLOption {
 
 // ToSynthesisRequest converts JSONLInput to a SynthesisRequest.
 // Returns nil if the input uses text mode (needs phonemization first).
-// Fields not set on the JSONLInput fall back to the provided defaults.
+// Fields not set on the JSONLInput fall back to the provided defaults; pass
+// ResolveSynthesisOptions(voice.Config(), opts...) so the scales follow the
+// config's "inference" section as Synthesize does (#1071).
 func (j *JSONLInput) ToSynthesisRequest(defaults SynthesisOptions) *SynthesisRequest {
 	if len(j.PhonemeIDs) == 0 {
 		return nil

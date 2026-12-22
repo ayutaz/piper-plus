@@ -28,6 +28,7 @@ on:
       - 'scripts/pytest_plugins/**'
       - 'docs/spec/test-skip-allowlist.toml'
       - 'tests/fixtures/cli_consumer/**'
+      - 'tests/fixtures/config/config_interpretation_cases.json'
       - '.github/workflows/consumer-contracts.yml'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
       - '.github/actions/go-cache/**'
@@ -60,6 +61,7 @@ on:
       - 'scripts/pytest_plugins/**'
       - 'docs/spec/test-skip-allowlist.toml'
       - 'tests/fixtures/cli_consumer/**'
+      - 'tests/fixtures/config/config_interpretation_cases.json'
       - '.github/workflows/consumer-contracts.yml'
       # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
       - '.github/actions/go-cache/**'

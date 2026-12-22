@@ -158,8 +158,8 @@ struct RunConfig {
   //       users to pre-compute the embedding via the Python/Rust runtime
   //       and pass it through --speaker-embedding.
   optional<filesystem::path> referenceAudioPath;
-  // Pre-computed 256-dim speaker embedding (raw float32 little-endian,
-  // matches the Rust CLI on-disk format produced by other runtimes).
+  // Pre-computed speaker embedding (raw float32 little-endian, the Rust CLI's
+  // on-disk format, or .npy), as wide as the model's speaker_embedding input.
   optional<filesystem::path> speakerEmbeddingPath;
   // Speaker encoder ONNX model path (ECAPA-TDNN). Required by
   // --reference-audio. Accepted on the CLI for forward compatibility but
@@ -180,19 +180,12 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
                  piper::Voice &voice, piper::SynthesisResult &result,
                  bool jsonInput, std::unique_ptr<piper::CustomDictionary> &customDict);
 
-// Both loaders live in speaker_embedding_io.hpp so the tests can reach them;
-// see that header for why they were extracted (issue #703).
-static std::vector<float> loadSpeakerEmbeddingBin(const filesystem::path &path) {
-  return piper::loadSpeakerEmbeddingBinIn(path);
-}
-
+// The loader lives in speaker_embedding_io.hpp so the tests can reach it; see
+// that header for why it was extracted (issue #703). It returns the values as
+// stored (raw float32 or .npy); the length is checked against the voice's
+// speaker_embedding width below.
 std::vector<float> loadSpeakerEmbedding(const filesystem::path &path) {
-  return piper::loadSpeakerEmbeddingIn(
-      path, [](std::size_t actual, std::int64_t expected) {
-        spdlog::warn(
-            "Speaker embedding has {} values, expected {}; padding/truncating",
-            actual, expected);
-      });
+  return piper::loadSpeakerEmbeddingIn(path);
 }
 
 // Print the usage notice of the first candidate that names a model with one
@@ -362,9 +355,16 @@ int main(int argc, char *argv[]) {
 
   auto startTime = chrono::steady_clock::now();
   std::string provider = runConfig.useCuda ? "cuda" : "cpu";
-  loadVoice(piperConfig, runConfig.modelPath.string(),
-            runConfig.modelConfigPath.string(), voice, runConfig.speakerId,
-            provider, runConfig.gpuDeviceId);
+  try {
+    loadVoice(piperConfig, runConfig.modelPath.string(),
+              runConfig.modelConfigPath.string(), voice, runConfig.speakerId,
+              provider, runConfig.gpuDeviceId);
+  } catch (const std::exception &e) {
+    // e.g. "piper-plus: config: unsupported-phoneme-type (...)" or
+    // "piper-plus: speaker_embedding: config-dim-mismatch (...)" (#1082).
+    spdlog::error("Failed to load voice: {}", e.what());
+    return EXIT_FAILURE;
+  }
   auto endTime = chrono::steady_clock::now();
   spdlog::info("Loaded voice in {} second(s)",
                chrono::duration<double>(endTime - startTime).count());
@@ -374,27 +374,6 @@ int main(int argc, char *argv[]) {
   // was lost in #579, leaving --no-warmup with nothing to switch off (#1073).
   if (!runConfig.noWarmup && !runConfig.testMode) {
       piper::warmupModel(voice.session);
-  }
-
-  // Load speaker embedding from file
-  if (runConfig.speakerEmbeddingPath) {
-    try {
-      voice.synthesisConfig.speakerEmbedding =
-          loadSpeakerEmbedding(runConfig.speakerEmbeddingPath.value());
-      spdlog::info("Loaded speaker embedding from {} ({} values)",
-                   runConfig.speakerEmbeddingPath.value().string(),
-                   voice.synthesisConfig.speakerEmbedding->size());
-    } catch (const std::exception &e) {
-      spdlog::error("Failed to load speaker embedding: {}", e.what());
-      return EXIT_FAILURE;
-    }
-  }
-
-  // Warn if a speaker embedding was provided but the model doesn't support it
-  if (voice.synthesisConfig.speakerEmbedding.has_value() &&
-      !voice.session.hasSpeakerEmbedding) {
-    spdlog::warn("Speaker embedding provided but model does not have a "
-                 "'speaker_embedding' input; embedding will be ignored");
   }
 
   // Resolve --language to a numeric language ID
@@ -443,17 +422,19 @@ int main(int argc, char *argv[]) {
     return EXIT_FAILURE;
   }
 
-  // Scales
-  if (runConfig.noiseScale) {
-    voice.synthesisConfig.noiseScale = runConfig.noiseScale.value();
-  }
-
-  if (runConfig.lengthScale) {
-    voice.synthesisConfig.lengthScale = runConfig.lengthScale.value();
-  }
-
-  if (runConfig.noiseW) {
-    voice.synthesisConfig.noiseW = runConfig.noiseW.value();
+  // Scales (#1071): a flag given wins, even with the fallback value; a flag
+  // left out takes the config's `inference` section, then 0.4 / 1.0 / 0.5.
+  {
+    piper::ScaleOverrides given;
+    given.noiseScale = runConfig.noiseScale;
+    given.lengthScale = runConfig.lengthScale;
+    given.noiseW = runConfig.noiseW;
+    const auto scales = piper::resolveInferenceScales(voice.configRoot, given);
+    voice.synthesisConfig.noiseScale = scales.noiseScale;
+    voice.synthesisConfig.lengthScale = scales.lengthScale;
+    voice.synthesisConfig.noiseW = scales.noiseW;
+    spdlog::debug("Scales: noise_scale={}, length_scale={}, noise_w={}",
+                  scales.noiseScale, scales.lengthScale, scales.noiseW);
   }
 
   if (runConfig.sentenceSilenceSeconds) {
@@ -478,7 +459,9 @@ int main(int argc, char *argv[]) {
   } // if phonemeSilenceSeconds
 
   // Voice cloning: resolve speaker embedding.
-  // --speaker-embedding: load from raw float32 LE binary (cross-runtime format).
+  // --speaker-embedding: load from raw float32 LE binary (cross-runtime
+  //                      format) or .npy; its length must be the voice's
+  //                      speaker_embedding width, resolved at load (#1082).
   // --reference-audio:   currently unsupported in the C++ runtime; emit a
   //                      clear error rather than silently ignore the user's
   //                      intent. Use the Python/Rust runtime to pre-compute
@@ -495,17 +478,17 @@ int main(int argc, char *argv[]) {
   }
   if (runConfig.speakerEmbeddingPath) {
     try {
-      auto emb = loadSpeakerEmbeddingBin(*runConfig.speakerEmbeddingPath);
+      auto emb = loadSpeakerEmbedding(*runConfig.speakerEmbeddingPath);
       spdlog::info("Loaded speaker embedding: {} dimensions from {}",
                    emb.size(),
                    runConfig.speakerEmbeddingPath->string());
-      if (voice.session.hasSpeakerEmbeddingInput) {
+      if (voice.session.speakerEmbeddingDim > 0) {
         auto expected =
             static_cast<size_t>(voice.session.speakerEmbeddingDim);
         if (emb.size() != expected) {
           spdlog::error(
-              "Speaker embedding dimension mismatch: file has {} dims, "
-              "model expects {}.",
+              "piper-plus: speaker_embedding: wrong-dim (the file has {} "
+              "values, the speaker_embedding input is {} wide)",
               emb.size(), expected);
           return EXIT_FAILURE;
         }
@@ -752,15 +735,18 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
     }
 
     if (lineRoot.contains("speaker_embedding")) {
-      // Override speaker embedding from JSON array of 192 floats
+      // Override speaker embedding from a JSON array. Its length must be the
+      // voice's speaker_embedding width (#1082): no padding / truncating.
       std::vector<float> emb;
       for (const auto &val : lineRoot["speaker_embedding"]) {
         emb.push_back(val.get<float>());
       }
-      if (emb.size() != 192) {
-        spdlog::warn("JSONL speaker_embedding has {} elements, expected 192. Padding/truncating.",
-                     emb.size());
-        emb.resize(192, 0.0f);
+      if (voice.session.speakerEmbeddingDim > 0 &&
+          static_cast<int64_t>(emb.size()) != voice.session.speakerEmbeddingDim) {
+        cerr << "piper-plus: speaker_embedding: wrong-dim (the JSONL line has "
+             << emb.size() << " values, the speaker_embedding input is "
+             << voice.session.speakerEmbeddingDim << " wide)" << endl;
+        exit(EXIT_FAILURE);
       }
       voice.synthesisConfig.speakerEmbedding = std::move(emb);
     }
@@ -1148,14 +1134,18 @@ void printUsage(char *argv[]) {
        << endl;
   cerr << "   -s  NUM   --speaker     NUM   id of speaker (default: 0)" << endl;
   cerr << "   --speaker-embedding     FILE  path to speaker embedding file "
-          "(192 float32 values, raw binary or .npy)"
+          "(float32 values as wide as the model's speaker_embedding input, raw "
+          "binary or .npy)"
        << endl;
   cerr << "   -l  CODE  --language    CODE  language code or id (default: auto)" << endl;
-  cerr << "   --noise_scale           NUM   generator noise (default: 0.4)"
+  cerr << "   --noise_scale           NUM   generator noise (default: config "
+          "inference.noise_scale, else 0.4)"
        << endl;
-  cerr << "   --length_scale          NUM   phoneme length (default: 1.0)"
+  cerr << "   --length_scale          NUM   phoneme length (default: config "
+          "inference.length_scale, else 1.0)"
        << endl;
-  cerr << "   --noise_w               NUM   phoneme width noise (default: 0.5)"
+  cerr << "   --noise_w               NUM   phoneme width noise (default: config "
+          "inference.noise_w, else 0.5)"
        << endl;
   cerr << "   --sentence_silence      NUM   seconds of silence after each "
           "sentence (default: 0.2)"

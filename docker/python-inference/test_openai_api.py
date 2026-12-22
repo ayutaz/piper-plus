@@ -639,7 +639,12 @@ def engine_factory(monkeypatch, tmp_path):
     import inference as inference_mod
 
     def _factory(
-        input_specs, *, audio=None, output_names=("output",), run_outputs=None
+        input_specs,
+        *,
+        audio=None,
+        output_names=("output",),
+        run_outputs=None,
+        config_extra=None,
     ):
         session = _FakeOnnxSession(
             input_specs, output_names=output_names, run_outputs=run_outputs
@@ -667,6 +672,7 @@ def engine_factory(monkeypatch, tmp_path):
         }
         if audio is not None:
             config["audio"] = audio
+        config.update(config_extra or {})
         config_path = tmp_path / "config.json"
         config_path.write_text(json.dumps(config))
         engine = inference_mod.PiperInferenceEngine(
@@ -748,25 +754,28 @@ class TestSpeakerEmbeddingFeed:
         # mask=0 routes the model to emb_g(sid), not the zero vector.
         assert mask[0, 0] == 0
 
-    def test_dynamic_dim_falls_back_to_192(self, engine_factory):
-        """If emb_dim is a string (dynamic axis), fall back to PiperVoice's
-        CAM++ 192-d default (issue #1078)."""
+    _DYNAMIC_SPECS = (
+        ("input", ["batch", "seq"]),
+        ("input_lengths", ["batch"]),
+        ("scales", [3]),
+        ("sid", ["batch"]),
+        ("speaker_embedding", ["batch", "emb_dim"]),
+        ("speaker_embedding_mask", ["batch", 1]),
+    )
+
+    def test_dynamic_dim_without_config_fails_the_load(self, engine_factory):
+        """A dynamic axis and no config.json speaker_embedding_dim: the load
+        fails with dim-unknown instead of guessing 192 (Issue #1082)."""
+        with pytest.raises(ValueError, match="dim-unknown"):
+            engine_factory(list(self._DYNAMIC_SPECS))
+
+    def test_dynamic_dim_takes_the_config_width(self, engine_factory):
         engine, session = engine_factory(
-            [
-                ("input", ["batch", "seq"]),
-                ("input_lengths", ["batch"]),
-                ("scales", [3]),
-                ("sid", ["batch"]),
-                ("speaker_embedding", ["batch", "emb_dim"]),
-                ("speaker_embedding_mask", ["batch", 1]),
-            ]
+            list(self._DYNAMIC_SPECS), config_extra={"speaker_embedding_dim": 256}
         )
-        # When emb_dim is non-integer, int() raises — that's a graph we
-        # haven't seen in the wild, but the fallback in synthesize keeps
-        # it from crashing. Force the scenario by clearing the cached dim.
-        engine.speaker_emb_dim = None
+        assert engine.speaker_emb_dim == 256
         engine.synthesize("a")
-        assert session.last_feed["speaker_embedding"].shape == (1, 192)
+        assert session.last_feed["speaker_embedding"].shape == (1, 256)
 
     def test_malformed_export_only_speaker_embedding_raises(self, engine_factory):
         """PR #320 contract: speaker_embedding and speaker_embedding_mask
@@ -1375,3 +1384,167 @@ class TestOpenAISDKEndToEnd:
             assert b"".join(chunks)[:4] == b"RIFF"
         finally:
             await sdk.close()
+
+
+# ---- config.json interpretation (Issues #1071, #1082) ----
+#
+# The shared fixture tests/fixtures/config/config_interpretation_cases.json:
+# scales = request value > config.json ``inference`` > 0.4 / 1.0 / 0.5; only
+# openjtalk / bilingual / multilingual are accepted as ``phoneme_type``; the
+# speaker_embedding width is the graph's static axis, else config.json's
+# ``speaker_embedding_dim``. docker-build.yml mounts the fixture next to this
+# file inside the image.
+
+
+def _find_config_fixture() -> Path:
+    here = Path(__file__).resolve().parent
+    mounted = here / "config_interpretation_cases.json"
+    if mounted.exists():
+        return mounted
+    for parent in here.parents:
+        candidate = (
+            parent / "tests/fixtures/config/config_interpretation_cases.json"
+        )
+        if candidate.exists():
+            return candidate
+    raise FileNotFoundError(
+        "tests/fixtures/config/config_interpretation_cases.json not found; "
+        "inside the image docker-build.yml mounts it as "
+        "config_interpretation_cases.json"
+    )
+
+
+_CONFIG_FIXTURE = json.loads(_find_config_fixture().read_text(encoding="utf-8"))
+_SCALE_CASES = _CONFIG_FIXTURE["scales"]["cases"]
+_PHONEME_TYPE_CASES = _CONFIG_FIXTURE["phoneme_type"]["cases"]
+_DIM_CASES = _CONFIG_FIXTURE["speaker_embedding_dim"]["cases"]
+# Long enough that Strategy B leaves the scales alone; not bracketed by BOS/EOS.
+_LONG_IDS = [5] * 30
+
+
+def _expected_scales(case):
+    e = case["expected"]
+    return [e["noise_scale"], e["length_scale"], e["noise_w"]]
+
+
+@pytest.fixture()
+def config_engine(engine_factory, monkeypatch):
+    import inference as inference_mod
+
+    monkeypatch.setattr(
+        inference_mod,
+        "text_to_phoneme_ids_and_prosody",
+        lambda *_a, **_kw: (list(_LONG_IDS), [None] * len(_LONG_IDS)),
+    )
+
+    def _build(inference):
+        extra = {} if inference is None else {"inference": inference}
+        return engine_factory(_PLAIN_INPUTS, config_extra=extra)
+
+    return _build
+
+
+class TestConfigScales:
+    @pytest.mark.parametrize("case", _SCALE_CASES, ids=lambda c: c["name"])
+    def test_engine_api(self, config_engine, case):
+        engine, session = config_engine(case["config_inference"])
+        explicit = dict(case["explicit"])
+        if "noise_w" in explicit:
+            explicit["noise_scale_w"] = explicit.pop("noise_w")
+        engine.synthesize("x", **explicit)
+        assert session.last_feed["scales"].tolist() == pytest.approx(
+            _expected_scales(case), abs=1e-6
+        )
+
+    @pytest.mark.parametrize("case", _SCALE_CASES, ids=lambda c: c["name"])
+    def test_http_synthesize_query(self, config_engine, monkeypatch, case):
+        """GET /synthesize: the query names match the fixture keys."""
+        engine, session = config_engine(case["config_inference"])
+        monkeypatch.delenv("PIPER_PLUS_API_KEYS", raising=False)
+        monkeypatch.setenv("PIPER_PLUS_RATE_LIMIT_ENABLED", "false")
+        client = TestClient(create_app(engine, __file__))
+        params = {"text": "hello there", **case["explicit"]}
+        assert client.get("/synthesize", params=params).status_code == 200
+        assert session.last_feed["scales"].tolist() == pytest.approx(
+            _expected_scales(case), abs=1e-6
+        )
+
+    def test_openai_speech_without_scales_uses_config(self, config_engine, monkeypatch):
+        case = _SCALE_CASES[0]
+        assert case["name"] == "zs_v1_config_nothing_explicit"
+        engine, session = config_engine(case["config_inference"])
+        monkeypatch.delenv("PIPER_PLUS_API_KEYS", raising=False)
+        monkeypatch.setenv("PIPER_PLUS_RATE_LIMIT_ENABLED", "false")
+        client = TestClient(create_app(engine, __file__))
+        resp = client.post("/v1/audio/speech", json={"input": "hello there"})
+        assert resp.status_code == 200
+        assert session.last_feed["scales"].tolist() == pytest.approx(
+            _expected_scales(case), abs=1e-6
+        )
+
+    def test_openai_speech_speed_is_explicit_length_scale(
+        self, config_engine, monkeypatch
+    ):
+        engine, session = config_engine({"length_scale": 1.25})
+        monkeypatch.delenv("PIPER_PLUS_API_KEYS", raising=False)
+        monkeypatch.setenv("PIPER_PLUS_RATE_LIMIT_ENABLED", "false")
+        client = TestClient(create_app(engine, __file__))
+        resp = client.post("/v1/audio/speech", json={"input": "hello", "speed": 1.0})
+        assert resp.status_code == 200
+        assert session.last_feed["scales"].tolist()[1] == pytest.approx(1.0)
+
+    def test_cli_flags_have_no_default(self):
+        source = (Path(__file__).resolve().parent / "inference.py").read_text(
+            encoding="utf-8"
+        )
+        for flag in ("--noise-scale", "--length-scale", "--noise-w"):
+            assert f'"{flag}", type=float, default=0' not in source
+            assert f'"{flag}", type=float, default=1' not in source
+
+
+class TestConfigPhonemeType:
+    @pytest.mark.parametrize("case", _PHONEME_TYPE_CASES, ids=lambda c: c["name"])
+    def test_engine_load(self, engine_factory, case):
+        extra = {"phoneme_type": case["value"]} if case["present"] else {}
+        if "expected_error" in case:
+            with pytest.raises(ValueError) as excinfo:
+                engine_factory(_PLAIN_INPUTS, config_extra=extra)
+            message = str(excinfo.value)
+            assert message.startswith(_CONFIG_FIXTURE["phoneme_type"]["error_prefix"])
+            assert case["expected_error"] in message
+        else:
+            engine, _ = engine_factory(_PLAIN_INPUTS, config_extra=extra)
+            assert engine.phoneme_type == case["expected_kind"]
+
+
+class TestConfigSpeakerEmbeddingDim:
+    @pytest.mark.parametrize("case", _DIM_CASES, ids=lambda c: c["name"])
+    def test_engine_load(self, engine_factory, case):
+        specs = list(_PLAIN_INPUTS)
+        if case["graph_dim"] is not None:
+            axis = "emb_dim" if case["graph_dim"] == "dynamic" else case["graph_dim"]
+            specs += [
+                ("speaker_embedding", ["batch", axis]),
+                ("speaker_embedding_mask", ["batch", 1]),
+            ]
+        extra = (
+            {}
+            if case["config_dim"] is None
+            else {"speaker_embedding_dim": case["config_dim"]}
+        )
+        if "expected_error" in case:
+            with pytest.raises(ValueError) as excinfo:
+                engine_factory(specs, config_extra=extra)
+            message = str(excinfo.value)
+            assert message.startswith(
+                _CONFIG_FIXTURE["speaker_embedding_dim"]["error_prefix"]
+            )
+            assert case["expected_error"] in message
+            return
+        engine, session = engine_factory(specs, config_extra=extra)
+        assert engine.speaker_emb_dim == case["expected"]
+        engine.synthesize("a")
+        if case["expected"] is None:
+            assert "speaker_embedding" not in session.last_feed
+        else:
+            assert session.last_feed["speaker_embedding"].shape == (1, case["expected"])

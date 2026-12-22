@@ -23,16 +23,19 @@ import (
 
 // CLI flags.
 var (
-	modelPath       string
-	configPath      string
-	textInput       string
-	language        string
-	speakerID       int64
-	outputFile      string
-	outputDir       string
-	noiseScale      float32
-	lengthScale     float32
-	noiseW          float32
+	modelPath  string
+	configPath string
+	textInput  string
+	language   string
+	speakerID  int64
+	outputFile string
+	outputDir  string
+	// The scale flags have no default: an unset flag falls back to
+	// config.json's "inference" section, then to the fallback scales
+	// (piperplus.ResolveSynthesisOptions, #1071).
+	noiseScale      optionalFloat32
+	lengthScale     optionalFloat32
+	noiseW          optionalFloat32
 	sentenceSilence float64
 	device          string
 	streaming       bool
@@ -108,9 +111,9 @@ func init() {
 	f.Int64VarP(&speakerID, "speaker", "s", 0, "speaker ID for multi-speaker models")
 	f.StringVarP(&outputFile, "output-file", "f", "", "output WAV path (- for stdout)")
 	f.StringVarP(&outputDir, "output-dir", "d", ".", "output directory for generated files")
-	f.Float32Var(&noiseScale, "noise-scale", 0.4, "generation noise scale")
-	f.Float32Var(&lengthScale, "length-scale", 1.0, "speech rate (length scale)")
-	f.Float32Var(&noiseW, "noise-w", 0.5, "duration predictor noise scale")
+	f.Var(&noiseScale, "noise-scale", "generation noise scale (unset: config inference.noise_scale, else 0.4)")
+	f.Var(&lengthScale, "length-scale", "speech rate (length scale) (unset: config inference.length_scale, else 1.0)")
+	f.Var(&noiseW, "noise-w", "duration predictor noise scale (unset: config inference.noise_w, else 0.5)")
 	f.Float64Var(&sentenceSilence, "sentence-silence", 0.2, "silence between sentences in seconds")
 	f.BoolVar(&streaming, "streaming", false, "write raw PCM int16 to stdout (no WAV header)")
 	f.StringVar(&batchFile, "batch", "", "batch file with one text line per utterance")
@@ -408,16 +411,61 @@ func parsePhonemeSilenceArgs(values []string) (map[string]float64, error) {
 	return parsed, nil
 }
 
+// optionalFloat32 is a float32 flag that remembers whether it was given.
+// Its default is "unset" (empty), so the help shows no fixed value and an
+// unset flag leaves the config's value in place. Set("") unsets it.
+type optionalFloat32 struct {
+	value float32
+	set   bool
+}
+
+func (o *optionalFloat32) String() string {
+	if o == nil || !o.set {
+		return ""
+	}
+	return strconv.FormatFloat(float64(o.value), 'g', -1, 32)
+}
+
+func (o *optionalFloat32) Set(s string) error {
+	if s == "" {
+		*o = optionalFloat32{}
+		return nil
+	}
+	v, err := strconv.ParseFloat(s, 32)
+	if err != nil {
+		return err
+	}
+	*o = optionalFloat32{value: float32(v), set: true}
+	return nil
+}
+
+func (o *optionalFloat32) Type() string { return "float32" }
+
+// scaleSynthOpts returns the options of the scale flags that were given.
+func scaleSynthOpts() []piperplus.SynthesisOption {
+	var opts []piperplus.SynthesisOption
+	if noiseScale.set {
+		opts = append(opts, piperplus.WithNoiseScale(noiseScale.value))
+	}
+	if lengthScale.set {
+		opts = append(opts, piperplus.WithLengthScale(lengthScale.value))
+	}
+	if noiseW.set {
+		opts = append(opts, piperplus.WithNoiseW(noiseW.value))
+	}
+	return opts
+}
+
 // buildSynthOpts constructs functional SynthesisOption values from CLI flags.
+// Scale flags that were not given are left out, so Voice.Synthesize takes
+// them from the config (#1071).
 func buildSynthOpts() []piperplus.SynthesisOption {
 	var opts []piperplus.SynthesisOption
 	if language != "" {
 		opts = append(opts, piperplus.WithLanguage(language))
 	}
 	opts = append(opts, piperplus.WithSpeakerID(speakerID))
-	opts = append(opts, piperplus.WithNoiseScale(noiseScale))
-	opts = append(opts, piperplus.WithLengthScale(lengthScale))
-	opts = append(opts, piperplus.WithNoiseW(noiseW))
+	opts = append(opts, scaleSynthOpts()...)
 	opts = append(opts, piperplus.WithSentenceSilence(sentenceSilence))
 	if len(resolvedSpeakerEmbedding) > 0 {
 		opts = append(opts, piperplus.WithSpeakerEmbedding(resolvedSpeakerEmbedding))
@@ -435,7 +483,7 @@ func synthesizeText(ctx context.Context, voice *piperplus.Voice, text string) (*
 // SynthesizeFromIDs; if it has text, use Synthesize; otherwise error.
 func synthesizeJSONL(ctx context.Context, voice *piperplus.Voice, input *jsonlInput) (*piperplus.SynthesisResult, error) {
 	if len(input.PhonemeIDs) > 0 {
-		req := buildRequest(input)
+		req := buildRequest(voice.Config(), input)
 		return voice.SynthesizeFromIDs(ctx, req)
 	}
 	if input.Text != "" {
@@ -593,13 +641,15 @@ func synthesizeLine(ctx context.Context, voice *piperplus.Voice, line string) (*
 }
 
 // buildRequest constructs a SynthesisRequest from CLI flags and optional JSONL input.
-// Used only for the phoneme-ID path (SynthesizeFromIDs).
-func buildRequest(input *jsonlInput) *piperplus.SynthesisRequest {
+// Used only for the phoneme-ID path (SynthesizeFromIDs). The scales resolve
+// as on the text path: given flags > config's "inference" > fallback (#1071).
+func buildRequest(config *piperplus.VoiceConfig, input *jsonlInput) *piperplus.SynthesisRequest {
+	so := piperplus.ResolveSynthesisOptions(config, scaleSynthOpts()...)
 	req := &piperplus.SynthesisRequest{
 		SpeakerID:        speakerID,
-		NoiseScale:       noiseScale,
-		LengthScale:      lengthScale,
-		NoiseW:           noiseW,
+		NoiseScale:       so.NoiseScale,
+		LengthScale:      so.LengthScale,
+		NoiseW:           so.NoiseW,
 		SpeakerEmbedding: resolvedSpeakerEmbedding,
 	}
 

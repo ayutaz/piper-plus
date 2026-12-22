@@ -26,6 +26,10 @@ services:
       - piper-models:/home/piper/.cache/piper-plus/models
     environment:
       - PYTHONUNBUFFERED=1
+      # Empty = unset: the model config's inference section, else 0.4 / 1.0 / 0.5.
+      - PIPER_NOISE_SCALE=${PIPER_NOISE_SCALE:-}
+      - PIPER_LENGTH_SCALE=${PIPER_LENGTH_SCALE:-}
+      - PIPER_NOISE_W=${PIPER_NOISE_W:-}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; s=socket.socket(); s.settimeout(5); s.connect(('localhost', 10200)); s.close()"]

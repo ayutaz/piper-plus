@@ -201,8 +201,8 @@ mod with_model {
         };
         let params = SynthesisParams {
             language_override: Some("ja".to_string()),
-            noise_scale: 0.0,
-            noise_w: 0.0,
+            noise_scale: Some(0.0),
+            noise_w: Some(0.0),
             ..Default::default()
         };
         let text = "今日は良い天気ですね。明日は雨が降るでしょう！";

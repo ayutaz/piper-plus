@@ -70,8 +70,9 @@ func TestLoadConfig_MinimalConfig(t *testing.T) {
 	if cfg.NumLanguages != 1 {
 		t.Errorf("NumLanguages = %d, want 1 (default)", cfg.NumLanguages)
 	}
-	if cfg.PhonemeType != PhonemeTypeEspeak {
-		t.Errorf("PhonemeType = %q, want %q (default)", cfg.PhonemeType, PhonemeTypeEspeak)
+	// An absent phoneme_type means multilingual (#1082).
+	if cfg.PhonemeType != PhonemeTypeMultilingual {
+		t.Errorf("PhonemeType = %q, want %q (default)", cfg.PhonemeType, PhonemeTypeMultilingual)
 	}
 }
 
@@ -393,43 +394,36 @@ func TestVoiceConfig_HelperMethods(t *testing.T) {
 		multilingual bool
 		needsSID     bool
 		needsLID     bool
-		needsProsody bool
 	}{
 		{
-			name:         "single speaker, single language, espeak",
-			cfg:          VoiceConfig{NumSpeakers: 1, NumLanguages: 1, PhonemeType: PhonemeTypeEspeak},
+			name:         "single speaker, single language, multilingual type",
+			cfg:          VoiceConfig{NumSpeakers: 1, NumLanguages: 1, PhonemeType: PhonemeTypeMultilingual},
 			multiSpeaker: false, multilingual: false,
-			needsSID: false, needsLID: false, needsProsody: false,
+			needsSID: false, needsLID: false,
 		},
 		{
-			name:         "multi speaker, single language, espeak",
-			cfg:          VoiceConfig{NumSpeakers: 10, NumLanguages: 1, PhonemeType: PhonemeTypeEspeak},
+			name:         "multi speaker, single language, multilingual type",
+			cfg:          VoiceConfig{NumSpeakers: 10, NumLanguages: 1, PhonemeType: PhonemeTypeMultilingual},
 			multiSpeaker: true, multilingual: false,
-			needsSID: true, needsLID: false, needsProsody: false,
+			needsSID: true, needsLID: false,
 		},
 		{
 			name:         "single speaker, multilingual, multilingual type",
 			cfg:          VoiceConfig{NumSpeakers: 1, NumLanguages: 6, PhonemeType: PhonemeTypeMultilingual},
 			multiSpeaker: false, multilingual: true,
-			needsSID: true, needsLID: true, needsProsody: true,
+			needsSID: true, needsLID: true,
 		},
 		{
 			name:         "multi speaker, multilingual, bilingual type",
 			cfg:          VoiceConfig{NumSpeakers: 330, NumLanguages: 2, PhonemeType: PhonemeTypeBilingual},
 			multiSpeaker: true, multilingual: true,
-			needsSID: true, needsLID: true, needsProsody: true,
+			needsSID: true, needsLID: true,
 		},
 		{
 			name:         "single speaker, single language, openjtalk type",
 			cfg:          VoiceConfig{NumSpeakers: 1, NumLanguages: 1, PhonemeType: PhonemeTypeOpenJTalk},
 			multiSpeaker: false, multilingual: false,
-			needsSID: false, needsLID: false, needsProsody: true,
-		},
-		{
-			name:         "single speaker, single language, text type",
-			cfg:          VoiceConfig{NumSpeakers: 1, NumLanguages: 1, PhonemeType: PhonemeTypeText},
-			multiSpeaker: false, multilingual: false,
-			needsSID: false, needsLID: false, needsProsody: false,
+			needsSID: false, needsLID: false,
 		},
 	}
 
@@ -446,9 +440,6 @@ func TestVoiceConfig_HelperMethods(t *testing.T) {
 			}
 			if got := tt.cfg.NeedsLID(); got != tt.needsLID {
 				t.Errorf("NeedsLID() = %v, want %v", got, tt.needsLID)
-			}
-			if got := tt.cfg.NeedsProsody(); got != tt.needsProsody {
-				t.Errorf("NeedsProsody() = %v, want %v", got, tt.needsProsody)
 			}
 		})
 	}

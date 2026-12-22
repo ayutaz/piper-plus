@@ -20,7 +20,7 @@ from piper_plus.api.engine import (
     synthesize as engine_synthesize,
     warmup_session,
 )
-from piper_plus.config import PiperConfig
+from piper_plus.config import PiperConfig, parse_phoneme_type, resolve_scales
 from piper_plus.download import get_model_notice
 from piper_plus.phonemize.ssml import SSMLParser
 from piper_plus.text_sanitize import strip_control_chars
@@ -56,9 +56,12 @@ class PiperPlus:
         device: Inference device: ``"cpu"``, ``"gpu"``, or ``"auto"``.
         download: Whether to download the model if not found locally.
         cache_dir: Override the default model cache directory.
-        noise_scale: Controls phoneme-level variability (default 0.4).
-        length_scale: Controls speaking speed (default 1.0).
-        noise_scale_w: Controls stochastic duration variability (default 0.5).
+        noise_scale: Controls phoneme-level variability.
+        length_scale: Controls speaking speed.
+        noise_scale_w: Controls stochastic duration variability.
+            A scale left ``None`` comes from the model config's
+            ``inference`` section, else 0.4 / 1.0 / 0.5
+            (:func:`piper_plus.config.resolve_scales`).
     """
 
     def __init__(
@@ -69,9 +72,9 @@ class PiperPlus:
         device: str = "auto",
         download: bool = True,
         cache_dir: Path | None = None,
-        noise_scale: float = 0.4,
-        length_scale: float = 1.0,
-        noise_scale_w: float = 0.5,
+        noise_scale: float | None = None,
+        length_scale: float | None = None,
+        noise_scale_w: float | None = None,
     ) -> None:
         # Resolve model path
         onnx_path, config_path = resolve_model(
@@ -83,16 +86,24 @@ class PiperPlus:
 
         # Load config via engine helper (no piper_train dependency)
         self._config: dict = load_config(config_path)
+        # An unsupported phoneme_type fails before the model is loaded
+        # (Issue #1082); the speaker_embedding width is resolved when the
+        # PiperVoice below is built.
+        parse_phoneme_type(self._config)
 
         self._phoneme_id_map: dict[str, list[int]] = self._config["phoneme_id_map"]
         self._language_id_map: dict[str, int] = self._config.get("language_id_map", {})
         self._speaker_id_map: dict[str, int] = self._config.get("speaker_id_map", {})
         self._sample_rate: int = self._config.get("audio", {}).get("sample_rate", 22050)
 
-        # Inference scales
-        self.noise_scale = noise_scale
-        self.length_scale = length_scale
-        self.noise_scale_w = noise_scale_w
+        # Inference scales: the arguments given, else the config's
+        # ``inference`` section, else 0.4 / 1.0 / 0.5 (Issue #1071).
+        self.noise_scale, self.length_scale, self.noise_scale_w = resolve_scales(
+            self._config.get("inference"),
+            noise_scale=noise_scale,
+            length_scale=length_scale,
+            noise_w=noise_scale_w,
+        )
 
         # Determine language string for phonemizer
         if self._language_id_map:
