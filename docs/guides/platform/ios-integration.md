@@ -58,7 +58,7 @@ piper_plus.xcframework/
 │   ├── libpiper_plus.a
 │   └── Headers/
 │       ├── piper_plus.h
-│       └── module.modulemap         ← enables Swift `import PiperPlus`
+│       └── module.modulemap         ← `module PiperPlusBinary` (Swift: `import PiperPlusBinary`; SPM: `import PiperPlus`)
 └── ios-arm64_x86_64-simulator/
     ├── libpiper_plus.a              ← lipo arm64 + x86_64
     └── Headers/
@@ -153,7 +153,7 @@ The directory now appears in your built `.app` at `<MyApp.app>/pyopenjtalk_plus-
 ### 4.3 Pass the path to piper-plus
 
 ```swift
-import PiperPlus
+import PiperPlusBinary  // SPM consumers: import PiperPlus
 import Foundation
 
 guard let bundleDicPath = Bundle.main.path(forResource: "pyopenjtalk_plus-0.4.1.post9", ofType: nil) else {
@@ -189,12 +189,14 @@ final lib = Platform.isIOS
 ### Swift
 
 ```swift
-import PiperPlus  // resolves via module.modulemap inside xcframework
+import PiperPlusBinary  // the module the xcframework's module.modulemap declares
 
 let synthesizer = piper_plus_create_synthesizer(...)
 ```
 
-> Requires the `module.modulemap` shipped in M2. For the SPM-based workflow (avoids manual drag-and-drop), see [Package.swift integration](../../../examples/swift/README.md).
+> Requires the `module.modulemap` shipped in M2. The xcframework's Clang module is `PiperPlusBinary`, the same name as the `binaryTarget` in the root `Package.swift`. With SPM, write `import PiperPlus` instead: the `PiperPlus` wrapper target re-exports `PiperPlusBinary` and links ONNX Runtime. For the SPM-based workflow (avoids manual drag-and-drop), see [Package.swift integration](../../../examples/swift/README.md).
+>
+> Xcframeworks up to and including v2.1.0 declare `module PiperPlus` instead. With those, a drag-and-drop project writes `import PiperPlus`, and the SPM `PiperPlus` product fails with `no such module 'PiperPlusBinary'`. Use a later release for SPM.
 
 ### Godot (GDScript)
 
@@ -236,6 +238,7 @@ tts.speak("こんにちは。")
 | `module.modulemap` not found in Swift import | xcframework's `Headers/` not on `HEADER_SEARCH_PATHS` | Don't override `HEADER_SEARCH_PATHS` in build settings — let Xcode's xcframework integration handle paths automatically |
 | Build OK on simulator, crash on device (or vice versa) | Used a single-slice (device-only) artifact | Use the v2.0.2+ xcframework.zip (contains both slices) |
 | `import PiperPlus` fails to compile in Swift | Old xcframework without modulemap | Use the v2.0.2+ xcframework.zip (includes the modulemap) |
+| `no such module 'PiperPlusBinary'` (SPM `PiperPlus` product, or drag-and-drop `import PiperPlusBinary`) | xcframework v2.1.0 or earlier, whose modulemap declares `module PiperPlus` | Use a release after v2.1.0. With an old xcframework in a drag-and-drop project, write `import PiperPlus` |
 | App Store Connect rejects build for missing Privacy Manifest | Your app uses Required Reason APIs that ORT doesn't declare | Add a consolidated `PrivacyInfo.xcprivacy` to your app target covering ORT's API usage |
 | Build size complaint | Single binary >2 GB unsigned per slice | Not a piper-plus issue — see [Apple's iOS app size limits](https://developer.apple.com/help/app-store-connect/reference/maximum-build-file-sizes) |
 
@@ -249,7 +252,7 @@ tts.speak("こんにちは。")
 
 1. **`-load_hidden` linker flag** (Xcode 14+, ld64): pass `-Wl,-load_hidden,$(PROJECT_DIR)/Frameworks/piper_plus.xcframework/.../libpiper_plus.a` in the consumer target's **Other Linker Flags**. ld64 will hide all symbols from this archive in the final binary's export table, eliminating ODR collisions with other archives.
 2. **`-exported_symbols_list`**: if you want even tighter control, create a `piper_plus_exports.txt` with one symbol per line listing only `_piper_plus_*` (the public C API), and add `-Wl,-exported_symbols_list,$(PROJECT_DIR)/piper_plus_exports.txt`. This works for the **final app binary** export table.
-3. **Use the `import PiperPlus` Swift module**: Swift consumers automatically get only the `piper_plus_*` C API surface via `module.modulemap`'s `umbrella header "piper_plus.h"`. The implementation symbols remain in the static archive but are not exposed at the language level.
+3. **Use the Swift module** (`import PiperPlusBinary`, or `import PiperPlus` through SPM): Swift consumers automatically get only the `piper_plus_*` C API surface via `module.modulemap`'s `umbrella header "piper_plus.h"`. The implementation symbols remain in the static archive but are not exposed at the language level.
 
 If you don't link any other C++ static archives in your app, no action is needed — Xcode's dead-code stripping removes unused symbols from the final binary.
 
@@ -258,7 +261,7 @@ If you don't link any other C++ static archives in your app, no action is needed
 | Item | Status | Notes |
 |------|--------|-------|
 | device + simulator slices | ✓ | M2: `ios-arm64` + `ios-arm64_x86_64-simulator` |
-| Swift `import PiperPlus` | ✓ | M2: `module.modulemap` shipped in xcframework |
+| Swift `import PiperPlus` (SPM) / `import PiperPlusBinary` (drag-and-drop) | ✓ | M2: `module.modulemap` shipped in xcframework; the module is `PiperPlusBinary` after v2.1.0 (`PiperPlus` up to v2.1.0) |
 | Privacy Manifest reference | ⚠ informational | `PrivacyInfo.xcprivacy` is bundled at xcframework root, but Apple's App Store scanner reads manifests from `<Foo.framework>/PrivacyInfo.xcprivacy` (per-framework bundle root) — **not** from `.xcframework` containers carrying static archives. Treat the bundled file as a reference only; you must consolidate API usage in your app target's `PrivacyInfo.xcprivacy` (see [App Store Submission](#app-store-submission-checklist) below). |
 | ORT-side Privacy Manifest | ✗ | Microsoft has not shipped one as of 2026-05; consumer must add their own if Required Reason APIs are used |
 | `.dSYM` for crash symbolication | ✗ | Tracked in a separate issue; xcframework binaries are stripped |
@@ -344,7 +347,7 @@ If you were using `libpiper_plus-ios-arm64-${VERSION}.tar.gz` (v1.12.0 or earlie
 1. **Download xcframework instead** — `libpiper_plus-ios-v${VERSION}.xcframework.zip`
 2. **Replace** `lib/libpiper_plus.a` direct link with `Embed & Sign` of the xcframework
 3. **Update Xcode build settings** — remove explicit linker paths to `libpiper_plus.a`; the xcframework handles slice selection automatically
-4. **For Swift consumers** — switch from C header bridging to `import PiperPlus` via `module.modulemap`
+4. **For Swift consumers** — switch from C header bridging to `import PiperPlusBinary` via `module.modulemap` (or `import PiperPlus` through SPM)
 
 > The tar.gz remains a deprecated compatibility artifact in v2.0.2. Plan migration
 > to the xcframework for new maintenance; this guide does not assert a future
