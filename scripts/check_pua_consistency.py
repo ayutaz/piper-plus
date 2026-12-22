@@ -23,6 +23,10 @@ Secondary tables (#1084), copies kept next to a runtime's main table:
     Python legacy (src/python/jp_phoneme_map.py -- PHONEME_TO_PUA). Japanese
     only, so they may omit tokens, but every token they list must be in
     pua.json with the same codepoint.
+  - Per-language named constants (LANGUAGE_CONSTANT_FILES -- the C++, Rust
+    and WASM phonemizers of zh / ko / sv / fr / es / pt keep codepoints as
+    `PUA_PH = 0xE020; // pʰ`). Each must be a pua.json codepoint, and the
+    comment must start with that codepoint's token.
 
 Exit codes:
   0 -- all runtimes match pua.json
@@ -55,6 +59,32 @@ CPP_PUA = REPO_ROOT / "src/cpp/phoneme_parser.cpp"
 CPP_TIMING_NAMES = REPO_ROOT / "src/cpp/timing_helpers.hpp"
 CPP_OPENJTALK_PUA = REPO_ROOT / "src/cpp/openjtalk_phonemize_utils.cpp"
 PYTHON_JP_PHONEME_MAP = REPO_ROOT / "src/python/jp_phoneme_map.py"
+
+# Language phonemizers that declare their PUA codepoints as named constants
+# (#1084 item 7). The tables above do not cover them.
+LANGUAGE_CONSTANT_FILES: tuple[Path, ...] = tuple(
+    REPO_ROOT / rel
+    for rel in (
+        "src/cpp/chinese_phonemize.cpp",
+        "src/cpp/korean_phonemize.cpp",
+        "src/cpp/swedish_phonemize.cpp",
+        "src/cpp/french_phonemize.cpp",
+        "src/cpp/spanish_phonemize.cpp",
+        "src/cpp/portuguese_phonemize.cpp",
+        "src/rust/piper-plus-g2p/src/korean.rs",
+        "src/rust/piper-plus-g2p/src/french.rs",
+        "src/rust/piper-plus-g2p/src/spanish.rs",
+        "src/rust/piper-plus-g2p/src/portuguese.rs",
+        "src/rust/piper-core/src/phonemize/korean.rs",
+        "src/rust/piper-core/src/phonemize/french.rs",
+        "src/rust/piper-core/src/phonemize/spanish.rs",
+        "src/rust/piper-core/src/phonemize/portuguese.rs",
+        "src/wasm/g2p/src/ko/index.js",
+        "src/wasm/g2p/src/fr/index.js",
+        "src/wasm/g2p/src/es/index.js",
+        "src/wasm/g2p/src/pt/index.js",
+    )
+)
 
 
 # Runtimes whose table is pua.json itself, read at import time. Only these may
@@ -363,6 +393,51 @@ def parse_python_jp_phoneme_map() -> tuple[int | None, dict[str, int]]:
     return None, mapping
 
 
+# `constexpr Phoneme PUA_PH = 0xE020; // pʰ`, `const PUA_PH: char =
+# '\u{E020}'; // pʰ`, `const PUA_PH = "\uE020"; // p\u02B0`. The comment is
+# optional in the pattern so that a missing one is reported, not skipped.
+_LANGUAGE_CONSTANT_RE = re.compile(
+    r"\b(PUA_[A-Z0-9_]+)\s*(?::\s*\w+\s*)?=\s*"
+    r"(?:0x(?P<hex>[0-9A-Fa-f]+)|'\\u\{(?P<rust>[0-9A-Fa-f]+)\}'|\"\\u(?P<js>[0-9A-Fa-f]{4})\")"
+    r"\s*;[ \t]*(?://[ \t]*(?P<comment>[^\n]*))?"
+)
+
+
+def parse_language_constants() -> dict[str, list[tuple[str, int, str]]]:
+    """Return {file: [(constant, codepoint, first word of its comment)]}."""
+    result: dict[str, list[tuple[str, int, str]]] = {}
+    for path in LANGUAGE_CONSTANT_FILES:
+        decls: list[tuple[str, int, str]] = []
+        for m in _LANGUAGE_CONSTANT_RE.finditer(_read_table(path)):
+            codepoint = int(m.group("hex") or m.group("rust") or m.group("js"), 16)
+            words = (m.group("comment") or "").split()
+            token = _decode_string_literal(words[0]) if words else ""
+            decls.append((m.group(1), codepoint, token))
+        result[_rel(path)] = decls
+    return result
+
+
+def check_language_constants(canonical: dict[str, int]) -> list[str]:
+    """Errors for named constants that disagree with pua.json."""
+    by_codepoint = {cp: token for token, cp in canonical.items()}
+    errors: list[str] = []
+    for rel, decls in parse_language_constants().items():
+        name = f"constants ({rel})"
+        if not decls:
+            errors.append(f"  [{name}] parsed 0 PUA constants -- the file could not be read")
+            continue
+        for constant, codepoint, token in decls:
+            expected = by_codepoint.get(codepoint)
+            if expected is None:
+                errors.append(f"  [{name}] {constant} = U+{codepoint:04X} is not a pua.json codepoint")
+            elif token != expected:
+                errors.append(
+                    f"  [{name}] {constant} = U+{codepoint:04X} is {expected!r} in pua.json, "
+                    f"but its comment names {token!r} (start the comment with the token)"
+                )
+    return errors
+
+
 # ---------------------------------------------------------------------------
 # Comparison
 # ---------------------------------------------------------------------------
@@ -477,6 +552,8 @@ def main(argv: list[str] | None = None) -> int:
             continue
         check = compare if mode == "full" else compare_subset
         all_errors.extend(check(canonical_map, mapping, name))
+
+    all_errors.extend(check_language_constants(canonical_map))
 
     if all_errors:
         print("\nPUA CONSISTENCY ERRORS:")

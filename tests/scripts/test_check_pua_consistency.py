@@ -314,3 +314,109 @@ def test_python_jp_phoneme_map_wrong_codepoint_fails(pua, tmp_path):
         pua, "PYTHON_JP_PHONEME_MAP", tmp_path, lambda t: t.replace('"sh": "\\ue010"', '"sh": "\\ue00a"', 1)
     )
     assert _run(pua) != 0
+
+
+# ---------------------------------------------------------------------------
+# Per-language named constants (#1084 item 7)
+# ---------------------------------------------------------------------------
+# The language phonemizers of C++, Rust and WASM keep their PUA codepoints as
+# named constants (`constexpr Phoneme PUA_PH = 0xE020; // pʰ`) rather than as a
+# token table, so the comparisons above never read them. Each declaration must
+# name a pua.json codepoint, and its comment must start with that codepoint's
+# token, which is what lets the gate see a constant moved to another codepoint.
+
+_LANGUAGE_CONSTANT_EXPECTED = {
+    "src/cpp/chinese_phonemize.cpp",
+    "src/cpp/korean_phonemize.cpp",
+    "src/cpp/swedish_phonemize.cpp",
+    "src/cpp/french_phonemize.cpp",
+    "src/cpp/spanish_phonemize.cpp",
+    "src/cpp/portuguese_phonemize.cpp",
+    "src/rust/piper-plus-g2p/src/korean.rs",
+    "src/rust/piper-plus-g2p/src/french.rs",
+    "src/rust/piper-plus-g2p/src/spanish.rs",
+    "src/rust/piper-plus-g2p/src/portuguese.rs",
+    "src/rust/piper-core/src/phonemize/korean.rs",
+    "src/rust/piper-core/src/phonemize/french.rs",
+    "src/rust/piper-core/src/phonemize/spanish.rs",
+    "src/rust/piper-core/src/phonemize/portuguese.rs",
+    "src/wasm/g2p/src/ko/index.js",
+    "src/wasm/g2p/src/fr/index.js",
+    "src/wasm/g2p/src/es/index.js",
+    "src/wasm/g2p/src/pt/index.js",
+}
+
+
+def _copy_constant_file(module, rel: str, tmp_path: Path, transform) -> Path:
+    """Point the gate at a transformed copy of one language-constant file."""
+    files = list(module.LANGUAGE_CONSTANT_FILES)
+    index = [module._rel(p) for p in files].index(rel)
+    text = files[index].read_text(encoding="utf-8")
+    new_text = transform(text)
+    assert new_text != text, f"transform did not change {rel}"
+    target = tmp_path / Path(rel).name
+    target.write_text(new_text, encoding="utf-8")
+    files[index] = target
+    module.LANGUAGE_CONSTANT_FILES = tuple(files)
+    return target
+
+
+def test_language_constant_files_cover_every_runtime_copy(pua):
+    assert {pua._rel(p) for p in pua.LANGUAGE_CONSTANT_FILES} == _LANGUAGE_CONSTANT_EXPECTED
+
+
+def test_real_language_constants_match_canonical(pua):
+    _version, canonical = pua.load_canonical()
+    by_codepoint = {cp: token for token, cp in canonical.items()}
+    constants = pua.parse_language_constants()
+    assert set(constants) == {pua._rel(p) for p in pua.LANGUAGE_CONSTANT_FILES}
+    total = 0
+    for rel, decls in constants.items():
+        assert decls, f"{rel}: no PUA constant was parsed"
+        for name, codepoint, comment_token in decls:
+            assert codepoint in by_codepoint, (rel, name)
+            assert comment_token == by_codepoint[codepoint], (rel, name)
+            total += 1
+    assert total >= 100
+
+
+def test_language_constant_moved_codepoint_fails(pua, tmp_path):
+    # tʰ's codepoint under pʰ's name and comment.
+    _copy_constant_file(
+        pua,
+        "src/cpp/korean_phonemize.cpp",
+        tmp_path,
+        lambda t: t.replace("PUA_PH   = 0xE020;", "PUA_PH   = 0xE021;", 1),
+    )
+    assert _run(pua) != 0
+
+
+def test_language_constant_unassigned_codepoint_fails(pua, tmp_path):
+    # U+E053 is a gap in pua.json.
+    _copy_constant_file(
+        pua,
+        "src/rust/piper-plus-g2p/src/korean.rs",
+        tmp_path,
+        lambda t: t.replace("'\\u{E052}'", "'\\u{E053}'", 1),
+    )
+    assert _run(pua) != 0
+
+
+def test_language_constant_without_token_comment_fails(pua, tmp_path):
+    _copy_constant_file(
+        pua,
+        "src/wasm/g2p/src/es/index.js",
+        tmp_path,
+        lambda t: re.sub(r'(const PUA_RR = "\\uE01D";).*', r"\1", t, count=1),
+    )
+    assert _run(pua) != 0
+
+
+def test_language_constant_file_without_constants_fails(pua, tmp_path):
+    _copy_constant_file(
+        pua,
+        "src/cpp/spanish_phonemize.cpp",
+        tmp_path,
+        lambda t: re.sub(r"^.*PUA_[A-Z_]+\s*=\s*0x[0-9A-Fa-f]+;.*\n", "", t, flags=re.M),
+    )
+    assert _run(pua) != 0

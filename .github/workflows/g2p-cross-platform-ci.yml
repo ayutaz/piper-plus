@@ -20,6 +20,17 @@ on:
       - 'src/cpp/timing_helpers.hpp'
       - 'src/cpp/openjtalk_phonemize_utils.cpp'
       - 'src/python/jp_phoneme_map.py'
+      # PUA named constants of the language phonemizers (#1084)
+      - 'src/cpp/chinese_phonemize.cpp'
+      - 'src/cpp/korean_phonemize.cpp'
+      - 'src/cpp/swedish_phonemize.cpp'
+      - 'src/cpp/french_phonemize.cpp'
+      - 'src/cpp/spanish_phonemize.cpp'
+      - 'src/cpp/portuguese_phonemize.cpp'
+      - 'src/rust/piper-core/src/phonemize/korean.rs'
+      - 'src/rust/piper-core/src/phonemize/french.rs'
+      - 'src/rust/piper-core/src/phonemize/spanish.rs'
+      - 'src/rust/piper-core/src/phonemize/portuguese.rs'
   pull_request:
     paths:
       - 'src/python/g2p/**'
@@ -39,6 +50,17 @@ on:
       - 'src/cpp/timing_helpers.hpp'
       - 'src/cpp/openjtalk_phonemize_utils.cpp'
       - 'src/python/jp_phoneme_map.py'
+      # PUA named constants of the language phonemizers (#1084)
+      - 'src/cpp/chinese_phonemize.cpp'
+      - 'src/cpp/korean_phonemize.cpp'
+      - 'src/cpp/swedish_phonemize.cpp'
+      - 'src/cpp/french_phonemize.cpp'
+      - 'src/cpp/spanish_phonemize.cpp'
+      - 'src/cpp/portuguese_phonemize.cpp'
+      - 'src/rust/piper-core/src/phonemize/korean.rs'
+      - 'src/rust/piper-core/src/phonemize/french.rs'
+      - 'src/rust/piper-core/src/phonemize/spanish.rs'
+      - 'src/rust/piper-core/src/phonemize/portuguese.rs'
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}

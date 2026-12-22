@@ -24,8 +24,8 @@ use crate::phonemizer::{Phonemizer, ProsodyInfo};
 // PUA codepoints for multi-codepoint IPA tokens
 // ---------------------------------------------------------------------------
 
-const PUA_AFFRICATE_TCH: char = '\u{E054}'; // tS (palatalized t before i)
-const PUA_AFFRICATE_DZH: char = '\u{E055}'; // dZ (palatalized d before i)
+const PUA_AFFRICATE_TCH: char = '\u{E054}'; // tʃ -- tS (palatalized t before i)
+const PUA_AFFRICATE_DZH: char = '\u{E055}'; // dʒ -- dZ (palatalized d before i)
 
 // ---------------------------------------------------------------------------
 // Single IPA codepoints

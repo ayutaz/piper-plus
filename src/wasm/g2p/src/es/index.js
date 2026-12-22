@@ -41,8 +41,8 @@ const IPA_PALATAL_FRIC = "\u029D";
 const IPA_STRESS = "\u02C8";
 
 // PUA codepoints
-const PUA_RR = "\uE01D"; // Alveolar trill (rr, word-initial r)
-const PUA_TCH = "\uE054"; // Voiceless postalveolar affricate (ch)
+const PUA_RR = "\uE01D"; // rr -- Alveolar trill (rr, word-initial r)
+const PUA_TCH = "\uE054"; // tʃ -- Voiceless postalveolar affricate (ch)
 
 // ---------------------------------------------------------------------------
 // Punctuation

@@ -31,9 +31,9 @@ import { stripControlChars } from "../sanitize.js";
 // ---------------------------------------------------------------------------
 
 const PUA_Y_VOWEL = "\uE01E"; // y_vowel [y] (lune, tu)
-const PUA_NASAL_EIN = "\uE056"; // nasal open-mid front unrounded  (vin, pain)
-const PUA_NASAL_AN = "\uE057"; // nasal open back unrounded       (dans, vent)
-const PUA_NASAL_ON = "\uE058"; // nasal open-mid back rounded     (bon, mont)
+const PUA_NASAL_EIN = "\uE056"; // ɛ̃ -- nasal open-mid front unrounded  (vin, pain)
+const PUA_NASAL_AN = "\uE057"; // ɑ̃ -- nasal open back unrounded       (dans, vent)
+const PUA_NASAL_ON = "\uE058"; // ɔ̃ -- nasal open-mid back rounded     (bon, mont)
 
 // Single IPA codepoints
 const IPA_OPEN_E = "\u025B"; // open-mid front unrounded
