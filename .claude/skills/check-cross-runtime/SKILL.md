@@ -320,7 +320,7 @@ PR 提出前にメンタルチェック:
 - [ ] 手順 6 の契約テストと、手順 8 でこの変更で動く `scripts/check_*.py` gate を local で pass
 - [ ] `docs/spec/*.toml` の version bump が必要か検討した
 - [ ] PR description に 「Python canonical + N 他ランタイム追随」 を明記
-- [ ] PR 本文の `## Runtime Coverage` に全ランタイムの行 (対応 / 対象外 / 影響なし とテスト・理由) を書いた
+- [ ] PR 本文の `## Runtime Coverage` に全ランタイムの行 (Status `changed` / `unaffected` / `gap` / `n/a` と Test / Reason) を書き、 手順 3 の `touched` の出力と食い違っていない
 - [ ] ONNX I/O 変更なら `/check-runtime-parity` も併用した
 - [ ] 新規データファイル追加なら `/check-new-runtime-asset` も併用した
 - [ ] `scripts/cross_runtime_check.py` の `RUNTIME_PATHS` にランタイムを足したなら、 `docs/spec/input-sanitize-contract.toml` に `[[runtime]]` と `[coverage]` の行を足し、 共通 fixture (`tests/fixtures/g2p/input_sanitize_cases.json`) を読むテストを書いた
@@ -338,7 +338,7 @@ PR description に以下を明記:
 ### Medium (新機能・CLI flag・API field 追加・1 ランタイムのバグ修正)
 
 1. 同じ規則を持つ **全ランタイムを同 PR で実装** (手順は `/implement-cross-runtime`)
-2. 直せないランタイムは `docs/spec/feature-matrix.toml` の `gap` に理由を書き、 PR 本文の `## Runtime Coverage` で「対象外」にする
+2. 直せないランタイムは `docs/spec/feature-matrix.toml` の `gap` に理由を書き、 PR 本文の `## Runtime Coverage` で `gap` にする
 3. follow-up issue に後回しにしない
 
 ### High (config schema / data 形式 / 互換性破壊)

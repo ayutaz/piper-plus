@@ -117,7 +117,7 @@ ONNX グラフを変えたなら、手順 2 で UNTOUCHED のランタイムも 
 - [ ] 直せないランタイムは `docs/spec/feature-matrix.toml` の `gap` に理由を書いた
 - [ ] `scripts/check_inference_input_contract.py` と `scripts/check_voice_catalog_parity.py` が pass
 - [ ] 書き出したモデルで `scripts/check_onnx_inputs.py --strict` が pass
-- [ ] PR 本文の `## Runtime Coverage` に全ランタイムの行 (対応 / 対象外 / 影響なし) を書いた
+- [ ] PR 本文の `## Runtime Coverage` に全ランタイムの行 (Status `changed` / `unaffected` / `gap` / `n/a`) を書いた
 
 ## トラブルシューティング
 

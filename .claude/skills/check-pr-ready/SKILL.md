@@ -58,7 +58,8 @@ PR を出す前にすべての品質チェックを実行し、問題があれ�
    (`scripts/` の `check_feature_matrix.py`、lint-gates で回る) をローカルで回す。台帳か gate がまだ dev に
    無いときは、この確認を Runtime Coverage の表で代える。
 3. **Runtime Coverage の記入**: PR 本文の `## Runtime Coverage` に、1. で見つけた全ランタイムの行
-   (対応 / 対象外 / 影響なし と、テスト・理由) があるか。「対応」の行には入口を通るテストの RED と GREEN の記録があるか。
+   (Status `changed` / `unaffected` / `gap` / `n/a` と Test / Reason) があり、1. の `touched` と食い違っていないか。
+   `changed` の行には入口を通るテストのファイルと RED / GREEN の記録、ほかの行には理由があるか。
 4. follow-up issue に回したランタイムがあれば失敗とする (直せないものは台帳の `gap` に理由を書く)。
 
 手順は `/implement-cross-runtime` の ④〜⑥ と同じ。
@@ -90,7 +91,7 @@ PR を出す前にすべての品質チェックを実行し、問題があれ�
     - `## Affected Components` / `## Type`: 該当を `- [x]` で最低 1 個ずつ
     - `## Risk Level`: patch / minor / major のうち **ちょうど 1 個**を `- [x]`
     - `## Contract Impact` / `## Checklist` / `## Related Issues`: template の項目を埋める
-    - `## Runtime Coverage`: Phase 2b の表 (ランタイム / 対応 / テスト・理由)。ランタイムのコードに触れない PR は「該当なし」と書く
+    - `## Runtime Coverage`: template の 9 ランタイムの表 (Runtime / Status / Test / Reason) を Phase 2b の結果で埋める。ランタイムの振る舞いを変えない PR (CI・docs・学習・テストだけ) は `- [x] No runtime behavior change`
     - `## Test Plan` (**大文字 P**): 実行したチェックの結果 checklist。 空やコメントだけにしない
     - `pr-metadata.yml` の `pr-body-validate` step は Test Plan の中身、 Risk Level の 1 個、 Affected Components と Type の最低 1 個を検査し、 欠けると PR が red になる (詳細は `/create-pr` の「PR 本文フォーマット」)
 

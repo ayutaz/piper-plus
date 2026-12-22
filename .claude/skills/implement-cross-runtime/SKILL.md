@@ -179,17 +179,23 @@ commit・push・Issue の起票はしません。報告は日本語。
 
 ### ④ 全ランタイムの結果を PR 本文に記録する
 
-PR 本文の `## Runtime Coverage` に、① の表の全ランタイムを 1 行ずつ書く。行を省かない。
+PR 本文の `## Runtime Coverage` (`.github/pull_request_template.md` の表。9 ランタイムの行) を、
+全ランタイムについて埋める。行を省かない。Status は次の 4 つ:
 
-| ランタイム | 対応 | テスト・理由 |
-|---|---|---|
-| Python G2P | 対応 | `tests/...::test_x` (RED: `AssertionError ...` → GREEN) |
-| Kotlin | 対象外 | C API 経由で言語コードを渡すだけ。C API 側のテストで確認 |
-| Swift G2P | 影響なし | この規則を持たない (① a の grep で 0 件) |
+| Runtime | Status | Test / Reason |
+|---------|--------|---------------|
+| Python G2P (`src/python/g2p`) | changed | `src/python/tests/test_x.py` (RED: `AssertionError ...` → GREEN) |
+| Go (`src/go`) | unaffected | 同じ規則を持つが、入口の `SplitSentences` はこの経路を通らない (① c で確認) |
+| Kotlin (`android`) | gap | C API に `pt-PT` が未登録。台帳の `gap` に理由を記載 |
+| Swift (`Sources`) | n/a | この規則を持たない (① a の grep で 0 件) |
 
-- 「対応」: RED と GREEN の記録 (テスト名と、RED の失敗の要点) を書く。
-- 「対象外」: そのランタイムに規則があるが、この PR では直さないもの。理由を書き、台帳で `gap` にする。
-- 「影響なし」: そのランタイムに規則が無いもの。① の grep で確かめたことを書く。
+- `changed`: この PR で変えた。テストファイルと、RED / GREEN の記録 (RED の失敗の要点) を書く。
+- `unaffected`: 規則はあるが、この変更の影響を受けないと確かめた。確かめた方法を書く。
+- `gap`: 規則はあるが、この PR で直さない差。理由を書き、台帳でも `gap` にする。
+- `n/a`: そのランタイムに規則が無い。① の grep で確かめたことを書く。
+- ランタイムの振る舞いを変えない PR (CI・docs・学習・テストだけ) は、表の代わりに
+  `- [x] No runtime behavior change` にする。PR の `pr-body-validate` は、差分がランタイムの製品コードを
+  変えているのにこの印があるとき、`n/a` / `unaffected` の行のランタイムを差分が触っているときに落ちる。
 
 ### ⑤ dev だけで回る CI の組み合わせを PR ブランチで確かめる
 
