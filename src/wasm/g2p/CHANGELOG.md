@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`pt-BR` / `pt-br` / `pt-pt` are language codes (#1399)**: `G2P.create({ languages })` and the `language` option take the spellings of `docs/spec/pt-dialect-contract.toml` [language_codes]: `pt-BR` / `pt-br` read as `pt` (Brazilian) and `pt-pt` as `pt-PT` (European); the result's `language` is `pt` or `pt-PT`. They were rejected (`no valid languages specified` / `not initialised`). `types/index.d.ts` adds `pt-PT` to `Language` and a `LanguageCode` type for these inputs.
 - **pt-PT: a coda `s` / `l` before a word-internal `tʃ` / `dʒ` gets the European form**: `EuropeanPortugueseG2P` holds the affricates as one PUA codepoint (U+E054 / U+E055) and did not count them as consonants, so `estilo` / `festival` kept `s` for `ʃ` and `altitude` / `soltinho` kept `w` for `ɫ`, unlike the Python G2P. `test/test-pt-dialect-parity.js` compares BR and EU with the shared fixture `tests/fixtures/g2p/pt_dialect_parity.json`.
 - **`G2P.phonemize` reads `pt-PT`**: `EuropeanPortugueseG2P#phonemize` returned a bare token array instead of `{ tokens, prosody }`, so `G2P.phonemize(text, { language: "pt-PT" })` threw on every text. It now returns `{ tokens, prosody }` (prosody all `null`) like `PortugueseG2P#phonemize`; code that used the array must read `.tokens`. `types/index.d.ts` now declares `EuropeanPortugueseG2P`.
 

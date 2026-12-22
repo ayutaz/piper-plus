@@ -38,8 +38,15 @@ export interface LoanwordData {
 // Basic types
 // ---------------------------------------------------------------------------
 
-/** Supported language codes. */
-export type Language = 'ja' | 'en' | 'zh' | 'ko' | 'es' | 'fr' | 'pt' | 'sv';
+/** Supported language codes (`pt-PT` is European Portuguese, `pt` Brazilian). */
+export type Language = 'ja' | 'en' | 'zh' | 'ko' | 'es' | 'fr' | 'pt' | 'pt-PT' | 'sv';
+
+/**
+ * Codes accepted where a language is given: the supported codes and the other
+ * spellings of docs/spec/pt-dialect-contract.toml [language_codes]
+ * (`pt-BR` / `pt-br` = `pt`, `pt-pt` = `pt-PT`).
+ */
+export type LanguageCode = Language | 'pt-BR' | 'pt-br' | 'pt-pt';
 
 /**
  * Prosody features extracted from OpenJTalk full-context labels.
@@ -104,7 +111,7 @@ export interface EncodeResult {
 /** Options for G2P.create(). */
 export interface G2POptions {
     /** Languages to load. Defaults to all supported languages. */
-    languages?: Language[];
+    languages?: LanguageCode[];
     /**
      * Pre-loaded OpenJTalk WASM module instance.
      * When omitted, the module is loaded automatically (requires WASM files).
@@ -149,7 +156,7 @@ export interface EnglishG2POptions {
 /** Options for phonemize and encode methods. */
 export interface PhonemizeOptions {
     /** Target language. When omitted, language is auto-detected from text. */
-    language?: Language;
+    language?: LanguageCode;
 }
 
 /**

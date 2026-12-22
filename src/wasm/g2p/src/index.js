@@ -25,6 +25,29 @@ import { stripControlChars } from "./sanitize.js";
 /** All supported language codes. */
 const ALL_LANGUAGES = ["ja", "en", "zh", "ko", "es", "fr", "pt", "pt-PT", "sv"];
 
+/**
+ * Other spellings of a supported code, from the [language_codes] table of
+ * docs/spec/pt-dialect-contract.toml: `pt-BR` / `pt-br` are Brazilian
+ * Portuguese (`pt`) and `pt-pt` is European Portuguese (`pt-PT`). Only these
+ * spellings are accepted (no other case folding).
+ */
+const LANGUAGE_ALIASES = {
+  "pt-BR": "pt",
+  "pt-br": "pt",
+  "pt-pt": "pt-PT",
+};
+
+/**
+ * The supported code a language code stands for: an alias of
+ * LANGUAGE_ALIASES becomes its code, any other code is returned as it is.
+ *
+ * @param {string} language
+ * @returns {string}
+ */
+function canonicalLanguage(language) {
+  return Object.hasOwn(LANGUAGE_ALIASES, language) ? LANGUAGE_ALIASES[language] : language;
+}
+
 /** Map from language code to G2P constructor (for languages other than JA and ZH). */
 const LANGUAGE_FACTORIES = {
   en: (options) => new EnglishG2P({ cmuDict: options.cmuDict }),
@@ -104,6 +127,7 @@ export class G2P {
    *
    * @param {Object} [options]
    * @param {string[]} [options.languages]        Languages to enable (default: all 8).
+   *   `pt-BR` / `pt-br` enable `pt` and `pt-pt` enables `pt-PT`.
    * @param {object}   [options.openjtalkModule]  Pre-loaded OpenJTalk WASM module (DI).
    * @param {import('./dict-loader.js').JaDictData} [options.jaDict]
    *   Japanese dictionary data obtained from `DictLoader.loadJaDict()`.
@@ -123,7 +147,9 @@ export class G2P {
    */
   static async create(options = {}) {
     const languages = options.languages
-      ? options.languages.filter((l) => ALL_LANGUAGES.includes(l))
+      ? [...new Set(options.languages.map(canonicalLanguage))].filter((l) =>
+          ALL_LANGUAGES.includes(l)
+        )
       : [...ALL_LANGUAGES];
 
     if (languages.length === 0) {
@@ -198,6 +224,8 @@ export class G2P {
    * @param {string} text  Input text.
    * @param {Object} [options]
    * @param {string} [options.language]  Force a specific language code.
+   *   `pt-BR` / `pt-br` read as `pt` and `pt-pt` as `pt-PT`; `language` in
+   *   the result is that code.
    * @returns {{ tokens: string[], prosody: null[], language: string }}
    */
   phonemize(text, options = {}) {
@@ -353,7 +381,7 @@ export class G2P {
    */
   _resolveLanguage(text, options) {
     if (options.language) {
-      return options.language;
+      return canonicalLanguage(options.language);
     }
     return this._detector.detectLanguage(text);
   }

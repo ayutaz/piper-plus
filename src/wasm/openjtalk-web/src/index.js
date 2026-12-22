@@ -65,6 +65,7 @@ import { buildPhonemeIdToTokenMap, durationsToTiming, dropSpecialIdEntries } fro
 import { RustWasmAdapter } from "./phonemizer/rust-wasm-adapter.js";
 import { JsG2pAdapter } from "./phonemizer/js-g2p-adapter.js";
 import { CompositePhonemizer } from "./phonemizer/composite-phonemizer.js";
+import { PT_EU, languageId, phonemizerLanguage, resolveLanguageCode } from "./language-code.js";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -192,6 +193,11 @@ export class PiperPlus {
     // Hands the CMU dictionary to the Rust WASM on the first Chinese request
     // (Issue #847); null when the model does not need it or it was done.
     this._loadWasmEnglishDictionary = null;
+    // The JS G2P of European Portuguese for a model with language_id_map,
+    // made on the first pt-PT request (see _textToPhonemeIds).
+    this._ptEuAdapterPromise = null;
+    // A language given to a model without language_id_map is warned once.
+    this._warnedLanguageWithoutIdMap = false;
     this._ort = null;
     this._initialized = false;
     this._warmupPromise = null;
@@ -239,8 +245,13 @@ export class PiperPlus {
    *
    * @param {string} text
    * @param {Object} [options]
-   * @param {string} [options.language] - 'ja'|'en'|'zh'|'ko'|'es'|'fr'|'pt'|'sv'.
-   *   Omit for auto-detection.
+   * @param {string} [options.language] - 'ja'|'en'|'zh'|'ko'|'es'|'fr'|'pt'|'sv',
+   *   or a Portuguese code of docs/spec/pt-dialect-contract.toml: 'pt' /
+   *   'pt-BR' / 'pt-br' read Brazilian and 'pt-PT' / 'pt-pt' European
+   *   Portuguese, all with the language id of 'pt'. A code the model's
+   *   language_id_map lacks throws `piper-plus: language_id:
+   *   unknown-language-code`; a model without the map warns once and reads
+   *   the text with that code. Omit for auto-detection.
    * @param {number} [options.noiseScale]
    * @param {number} [options.lengthScale]
    * @param {number} [options.noiseW]
@@ -278,7 +289,7 @@ export class PiperPlus {
       return this.synthesizeSsml(text, options);
     }
 
-    const language = options.language || this._detectLanguage(text);
+    const language = this._requestLanguage(options.language, text);
 
     // 1. Phonemize (the pre-padding ids are kept for the timing)
     const { phonemeIds, prosodyFeatures } = await this._textToPhonemeIds(text, language);
@@ -425,6 +436,9 @@ export class PiperPlus {
    */
   async _renderSsml(ssmlText, options) {
     const sentenceSilence = resolveSentenceSilence(options);
+    // Checked before the first segment, so an unknown code fails even when
+    // the document has no text.
+    const forcedLanguage = options.language ? this._requestLanguage(options.language) : null;
     const segments = parseSsml(ssmlText);
     const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
     const base = this._resolveScales(options);
@@ -439,7 +453,7 @@ export class PiperPlus {
       // 1. Emit the text body of this segment (if any), at the segment's
       //    rate (multiplied into the base length_scale).
       if (segText && segText.length > 0) {
-        const language = options.language || this._detectLanguage(segText);
+        const language = forcedLanguage ?? this._detectLanguage(segText);
         const { phonemeIds, prosodyFeatures } = await this._textToPhonemeIds(segText, language);
         // Skip degenerate segments with no phonemizable content.
         if (phonemeIds.length === 0) {
@@ -524,7 +538,7 @@ export class PiperPlus {
     // against the model's declared input at inference time, so we don't
     // hard-code a value here. See docs/spec/inference-input-contract.toml.
 
-    const language = options.language || this._detectLanguage(text);
+    const language = this._requestLanguage(options.language, text);
 
     // 1. Phonemize
     const { phonemeIds, prosodyFeatures } = await this._textToPhonemeIds(text, language);
@@ -611,7 +625,7 @@ export class PiperPlus {
     if (!text) {
       throw new Error("text is required");
     }
-    const language = options.language || this._detectLanguage(text);
+    const language = this._requestLanguage(options.language, text);
     const { droppedSymbols } = await this._textToPhonemeIds(text, language);
     if (!Array.isArray(droppedSymbols)) {
       throw new Error(
@@ -665,7 +679,7 @@ export class PiperPlus {
       return;
     }
 
-    const language = options.language || this._detectLanguage(text);
+    const language = this._requestLanguage(options.language, text);
     const scales = this._resolveScales(options);
     // Python: int(sentence_silence * sample_rate) samples after every chunk.
     const sampleRate = this._config.audio?.sample_rate ?? DEFAULT_SAMPLE_RATE;
@@ -714,6 +728,13 @@ export class PiperPlus {
     if (this._phonemizer) {
       this._phonemizer.dispose();
       this._phonemizer = null;
+    }
+    if (this._ptEuAdapterPromise) {
+      this._ptEuAdapterPromise.then(
+        (adapter) => adapter.dispose(),
+        () => {}
+      );
+      this._ptEuAdapterPromise = null;
     }
     this._sessionManager = null;
     this._speakerInputSession = null;
@@ -917,6 +938,42 @@ export class PiperPlus {
   }
 
   /**
+   * The phonemizer language of a request: `language` (options.language)
+   * checked against the model, or the language detected in `text` when it
+   * is not given (unchanged).
+   *
+   * - With language_id_map: `resolveLanguageCode` (src/language-code.js)
+   *   gives `pt` or `pt-PT` for the Portuguese codes of
+   *   docs/spec/pt-dialect-contract.toml and throws
+   *   `piper-plus: language_id: unknown-language-code` for a code the map
+   *   does not hold.
+   * - Without it (a single-language model): a console.warn, once per
+   *   instance, then the code goes to the phonemizer; no `lid` is fed.
+   *
+   * @param {string|undefined} language
+   * @param {string} [text]
+   * @returns {string}
+   * @private
+   */
+  _requestLanguage(language, text) {
+    if (!language) {
+      return this._detectLanguage(text);
+    }
+    const languageIdMap = this._config.language_id_map;
+    if (languageIdMap) {
+      return resolveLanguageCode(language, languageIdMap);
+    }
+    if (!this._warnedLanguageWithoutIdMap) {
+      this._warnedLanguageWithoutIdMap = true;
+      console.warn(
+        `[piper-plus] language "${language}" was given, but the model has no ` +
+          `language_id_map (a single-language model); it only picks the phonemizer.`
+      );
+    }
+    return phonemizerLanguage(language);
+  }
+
+  /**
    * Detect language of text via the composite phonemizer.
    * @private
    */
@@ -961,7 +1018,28 @@ export class PiperPlus {
     ) {
       await this._loadWasmEnglishDictionary();
     }
+    if (language === PT_EU && this._config.language_id_map) {
+      // language_id_map has no pt-PT key, so no phonemizer was set up for it
+      // and the Rust WASM reads `pt` as Brazilian. The JS G2P has the
+      // European one; it is rule based and made on the first request.
+      return (await this._ptEuAdapter()).encode(text, PT_EU);
+    }
     return this._phonemizer.encode(text, language);
+  }
+
+  /**
+   * The JS G2P adapter of European Portuguese, made once.
+   * @returns {Promise<JsG2pAdapter>}
+   * @private
+   */
+  _ptEuAdapter() {
+    this._ptEuAdapterPromise ??= JsG2pAdapter.create([PT_EU], this._config.phoneme_id_map).catch(
+      (err) => {
+        this._ptEuAdapterPromise = null;
+        throw err;
+      }
+    );
+    return this._ptEuAdapterPromise;
   }
 
   /**
@@ -1088,7 +1166,8 @@ export class PiperPlus {
 
     // Attach language ID tensor for multilingual models
     if (this._config.language_id_map && language) {
-      const langId = this._config.language_id_map[language];
+      // pt-PT and the other Portuguese codes take the id of pt.
+      const langId = languageId(language, this._config.language_id_map);
       if (langId !== undefined) {
         feeds.lid = new ort.Tensor("int64", new BigInt64Array([BigInt(langId)]), [1]);
       }
