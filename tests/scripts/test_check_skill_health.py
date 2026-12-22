@@ -206,3 +206,39 @@ def test_committed_tree_is_healthy(gate, monkeypatch, capsys):
 def test_lint_gates_runs_skill_health():
     text = LINT_GATES.read_text(encoding="utf-8")
     assert "python scripts/check_skill_health.py" in text
+
+
+PRECOMMIT = REPO_ROOT / ".pre-commit-config.yaml"
+
+
+def _precommit_hook():
+    import yaml
+
+    config = yaml.safe_load(PRECOMMIT.read_text(encoding="utf-8"))
+    for repo in config["repos"]:
+        for hook in repo.get("hooks", []):
+            if "scripts/check_skill_health.py" in hook.get("entry", ""):
+                return hook
+    raise AssertionError("no pre-commit hook runs scripts/check_skill_health.py")
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        ".claude/settings.json",
+        ".claude/hooks/guard-bash.sh",
+        ".claude/hooks/a-renamed-guard.sh",
+        ".claude/skills/create-pr/SKILL.md",
+        ".claude/skills/create-pr/scripts/helper.py",
+        "scripts/check_skill_health.py",
+        "scripts/some_script_a_skill_names.py",
+    ],
+)
+def test_precommit_runs_skill_health_on_claude_changes(rel):
+    # CI runs the gate in lint-gates.yml, but a commit that renames a hook or
+    # a skill-referenced script should fail locally before the push (#1060).
+    import re
+
+    hook = _precommit_hook()
+    assert hook.get("pass_filenames") is False
+    assert re.search(hook["files"], rel), f"{rel} does not trigger the hook"
