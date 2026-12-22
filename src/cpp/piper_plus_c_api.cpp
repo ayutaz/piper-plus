@@ -30,6 +30,7 @@
 #include "custom_dictionary.hpp"
 #include "english_phonemize.hpp"
 #include "g2p_parallelism.hpp"
+#include "language_code.hpp"
 #include "library_path.h"
 #include "openjtalk_dictionary_manager.h"
 #include "piper.hpp"
@@ -540,7 +541,9 @@ PIPER_PLUS_API int32_t piper_plus_language_id(
     const auto &langMap = engine->voice.modelConfig.languageIdMap;
     if (!langMap) return -1;
 
-    auto it = langMap->find(language_name);
+    // pt-BR / pt-PT and the rest of docs/spec/pt-dialect-contract.toml
+    // [language_codes] give the id of "pt" (Issue #1399).
+    auto it = langMap->find(piper::normalizeLanguageCode(language_name).key);
     if (it == langMap->end()) return -1;
 
     return static_cast<int32_t>(it->second);
@@ -1129,14 +1132,30 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_phonemize(
         BusyGuard busy(engine->inProgress);
         ConfigGuard cfgGuard(engine->voice.synthesisConfig);
 
-        // Resolve explicit language to ID (affects defaultLatin selection inside phonemizeText)
+        // Resolve explicit language to ID (affects defaultLatin selection
+        // inside phonemizeText) and the Portuguese dialect. A code the
+        // model's language_id_map lacks is an error; a model without a map
+        // only warns (Issue #1019 / #1399, language_code.hpp). ConfigGuard
+        // restores both after the call.
         std::optional<int64_t> explicitLangId;
-        if (language && language[0] != '\0' && engine->voice.modelConfig.languageIdMap) {
-            auto it = engine->voice.modelConfig.languageIdMap->find(language);
-            if (it != engine->voice.modelConfig.languageIdMap->end()) {
-                explicitLangId = it->second;
-                engine->voice.synthesisConfig.languageId = it->second;
+        if (language && language[0] != '\0') {
+            piper::LanguageSelection selection;
+            try {
+                selection = piper::resolveLanguageCode(language, engine->voice.modelConfig);
+            } catch (const piper::LanguageCodeError &e) {
+                set_error(e.what());
+                return PIPER_PLUS_ERR_TEXT;
             }
+            if (!selection.warning.empty()) {
+                static std::atomic<bool> warnedNoMap{false};
+                if (!warnedNoMap.exchange(true)) {
+                    spdlog::warn("{}", selection.warning);
+                }
+            }
+            if (selection.languageId) {
+                explicitLangId = *selection.languageId;
+            }
+            piper::applyLanguageSelection(engine->voice.synthesisConfig, selection);
         }
 
         // Before the custom dictionary (docs/spec/input-sanitize-contract.toml).
@@ -1569,16 +1588,21 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_g2p_phonemize(
         // across calls. (No BusyGuard needed — the contract is single-threaded.)
         ConfigGuard cfgGuard(handle->voice.synthesisConfig);
 
+        // pt-PT / pt-pt pick the European phonemizer with the id of "pt"
+        // (docs/spec/pt-dialect-contract.toml [language_codes], Issue #1399).
         std::optional<int64_t> explicitLangId;
-        if (language && language[0] != '\0' &&
-            handle->voice.modelConfig.languageIdMap) {
-            auto it = handle->voice.modelConfig.languageIdMap->find(language);
-            if (it == handle->voice.modelConfig.languageIdMap->end()) {
-                set_error(std::string("Unknown language: ") + language);
+        if (language && language[0] != '\0') {
+            piper::LanguageSelection selection;
+            try {
+                selection = piper::resolveLanguageCode(language, handle->voice.modelConfig);
+            } catch (const piper::LanguageCodeError &e) {
+                set_error(e.what());
                 return PIPER_PLUS_ERR_TEXT;
             }
-            explicitLangId = it->second;
-            handle->voice.synthesisConfig.languageId = it->second;
+            if (selection.languageId) {
+                explicitLangId = *selection.languageId;
+            }
+            piper::applyLanguageSelection(handle->voice.synthesisConfig, selection);
         }
 
         // Before the custom dictionary (docs/spec/input-sanitize-contract.toml).

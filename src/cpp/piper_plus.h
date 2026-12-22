@@ -146,7 +146,11 @@ PIPER_PLUS_API int32_t piper_plus_num_speakers(const PiperPlusEngine *engine);
 PIPER_PLUS_API int32_t piper_plus_num_languages(const PiperPlusEngine *engine);
 
 /** Returns language index for the given name, or -1 if not found or on error.
- *  @param language_name  Language code string (e.g. "ja", "en"). */
+ *  @param language_name  Language code string (e.g. "ja", "en"). pt-BR, pt-br,
+ *                        pt-PT and pt-pt give the index of "pt"
+ *                        (docs/spec/pt-dialect-contract.toml). The index
+ *                        does not carry the dialect: synthesis by index
+ *                        reads Portuguese as Brazilian. */
 PIPER_PLUS_API int32_t piper_plus_language_id(
     const PiperPlusEngine *engine,
     const char            *language_name);
@@ -353,7 +357,11 @@ typedef struct PiperPlusPhonemeResult {
     int32_t     _reserved[4];  /**< Must be zero -- reserved for future fields */
 } PiperPlusPhonemeResult;
 
-/** Phonemize text without synthesis. language=NULL for auto-detect. */
+/** Phonemize text without synthesis. language=NULL for auto-detect.
+ *  pt / pt-BR / pt-br read Brazilian and pt-PT / pt-pt European Portuguese,
+ *  all with the language "pt". A code that the model's language_id_map
+ *  lacks returns PIPER_PLUS_ERR_TEXT (the message names the available
+ *  codes); a model without a language_id_map logs a warning and goes on. */
 PIPER_PLUS_API PiperPlusStatus piper_plus_phonemize(
     PiperPlusEngine         *engine,
     const char              *text,
@@ -483,7 +491,10 @@ PIPER_PLUS_API void piper_plus_g2p_free(PiperPlusG2pHandle *handle);
  *  @param text        UTF-8 input text. NULL or empty yields zero phonemes
  *                     with PIPER_PLUS_OK.
  *  @param language    Language code (e.g. "en", "ja"). NULL or empty enables
- *                     auto-detection via Unicode script analysis.
+ *                     auto-detection via Unicode script analysis. pt /
+ *                     pt-BR / pt-br read Brazilian and pt-PT / pt-pt
+ *                     European Portuguese (result language "pt"). Another
+ *                     code returns PIPER_PLUS_ERR_TEXT.
  *  @param out_result  Receives BORROWED pointers to a space-separated IPA
  *                     phoneme string and the resolved language code. Valid
  *                     until the next piper_plus_g2p_phonemize() call on the

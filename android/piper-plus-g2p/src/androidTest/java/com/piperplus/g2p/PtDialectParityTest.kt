@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -16,9 +17,11 @@ import org.junit.runner.RunWith
  * Python PortuguesePhonemizer gives for each word under BR and EU (synced
  * into androidTest assets by the syncG2pFixture Gradle task). Every runtime
  * has the same test. libpiper_plus returns the affricates tʃ / dʒ as one PUA
- * character, so the fixture side is mapped with `pua.json`. BR only: the
- * C API passes the language as the model's language id, and phonemizeText
- * cannot tell pt-PT from pt (both id 5) yet.
+ * character, so the fixture side is mapped with `pua.json`. Each of the five
+ * codes of `[language_codes]` goes through `PiperPlusG2p.phonemize`:
+ * pt / pt-BR / pt-br read the BR tokens, pt-PT / pt-pt the EU ones, all with
+ * the result language "pt" (Issue #1399). Another spelling is an unknown
+ * language.
  */
 @RunWith(AndroidJUnit4::class)
 class PtDialectParityTest {
@@ -43,7 +46,9 @@ class PtDialectParityTest {
                     val word = ex.getString("word")
                     val tokens = ex.getJSONArray(key)
                     val want = (0 until tokens.length()).map { tokens.getString(it).let { t -> pua[t] ?: t } }
-                    val got = g2p.phonemize(word, language).phonemeList
+                    val result = g2p.phonemize(word, language)
+                    assertEquals("$language result language", "pt", result.language)
+                    val got = result.phonemeList
                     if (got != want) failures += "${case.getString("phenomenon")} / $word: got $got, want $want"
                     checked++
                 }
@@ -55,4 +60,27 @@ class PtDialectParityTest {
 
     @Test
     fun brazilian_matches_fixture() = check("pt", "br")
+
+    @Test
+    fun brazilian_pt_BR_matches_fixture() = check("pt-BR", "br")
+
+    @Test
+    fun brazilian_pt_br_matches_fixture() = check("pt-br", "br")
+
+    @Test
+    fun european_pt_PT_matches_fixture() = check("pt-PT", "eu")
+
+    @Test
+    fun european_pt_pt_matches_fixture() = check("pt-pt", "eu")
+
+    @Test
+    fun other_portuguese_spellings_are_unknown() {
+        PiperPlusG2p.create(targetCtx).use { g2p ->
+            for (code in listOf("PT-pt", "pt-Pt", "pt_PT")) {
+                assertThrows(code, PiperPlusG2pException::class.java) {
+                    g2p.phonemize("noite", code)
+                }
+            }
+        }
+    }
 }

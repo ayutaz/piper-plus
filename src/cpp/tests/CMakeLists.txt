@@ -1263,6 +1263,7 @@ add_executable(test_c_api
     test_cjk_punctuation_contract.cpp
     test_input_sanitize_contract.cpp
     test_pt_dialect_parity.cpp
+    test_language_code.cpp
     ../piper_plus_c_api.cpp
 )
 
@@ -1278,7 +1279,8 @@ target_compile_definitions(test_c_api PRIVATE
     # test_c_api_g2p_golden.cpp reads the shared golden fixture, the PUA
     # table and the CMU / pinyin dictionaries from the source tree;
     # test_cjk_punctuation_contract.cpp reads the CJK punctuation fixture
-    # (Issue #823); test_pt_dialect_parity.cpp the Portuguese BR / EU fixture.
+    # (Issue #823); test_pt_dialect_parity.cpp and test_language_code.cpp the
+    # Portuguese BR / EU fixture.
     PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )
 
@@ -1449,6 +1451,24 @@ set_tests_properties(test_c_api_integration PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     TIMEOUT 300
 )
+
+# ---- cli_language_code: piper-plus --language / --json-input language ----
+# Issue #1019 / #1399: runs the CLI binary on the multilingual test model and
+# checks the exit status and message of each case (cli_language_code_test.cmake).
+# Skipped (not registered) when the CLI is not built or the model is absent.
+if(TARGET piper AND EXISTS "${CMAKE_SOURCE_DIR}/test/models/multilingual-test-medium.onnx")
+    add_test(NAME cli_language_code
+        COMMAND ${CMAKE_COMMAND}
+            -DPIPER_CLI=$<TARGET_FILE:piper>
+            -DMODEL=${CMAKE_SOURCE_DIR}/test/models/multilingual-test-medium.onnx
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli_language_code
+            -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_language_code_test.cmake)
+    set_tests_properties(cli_language_code PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        TIMEOUT 600
+    )
+endif()
 
 # ---- test_c_api_audio_regression: Audio regression tests (M5-21, model required) ----
 # Near-deterministic synthesis output checked for sample count range + RMS energy.

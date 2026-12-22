@@ -13,10 +13,13 @@
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 #include "piper_plus.h"
+#include "json.hpp"
+#include "phoneme_parser.hpp"
 // Issue #1073: piper::warmupRunCount() / DEFAULT_WARMUP_RUNS. This suite
 // compiles piper_plus_c_api.cpp and links piper_common, so the counter it
 // reads is the one piper_plus_create() drives.
@@ -327,6 +330,98 @@ TEST_F(CApiIntegrationTest, LanguageIdLookup) {
     EXPECT_GE(piper_plus_language_id(engine, "ja"), 0);
     // "xx" should not
     EXPECT_EQ(piper_plus_language_id(engine, "xx"), -1);
+    piper_plus_free(engine);
+}
+
+// Issue #1399: the five Portuguese codes of docs/spec/pt-dialect-contract.toml
+// [language_codes] resolve to the language id of "pt"; no other spelling does.
+TEST_F(CApiIntegrationTest, LanguageIdAcceptsPortugueseDialectCodes) {
+    auto* engine = createEngine();
+    ASSERT_NE(engine, nullptr);
+    const int32_t pt = piper_plus_language_id(engine, "pt");
+    ASSERT_GE(pt, 0);
+    for (const char* code : {"pt-BR", "pt-br", "pt-PT", "pt-pt"}) {
+        EXPECT_EQ(piper_plus_language_id(engine, code), pt) << code;
+    }
+    for (const char* code : {"PT-pt", "pt-Pt", "pt_PT"}) {
+        EXPECT_EQ(piper_plus_language_id(engine, code), -1) << code;
+    }
+    piper_plus_free(engine);
+}
+
+namespace {
+
+const nlohmann::json& ptDialectFixture() {
+    static const nlohmann::json doc = [] {
+        // The test runs from the repository root (WORKING_DIRECTORY).
+        std::ifstream in("tests/fixtures/g2p/pt_dialect_parity.json", std::ios::binary);
+        if (!in) throw std::runtime_error("cannot open pt_dialect_parity.json");
+        return nlohmann::json::parse(in);
+    }();
+    return doc;
+}
+
+// The fixture's IPA tokens as libpiper_plus emits them (tʃ / dʒ -> PUA).
+std::vector<piper::Phoneme> ptExpected(const nlohmann::json& tokens) {
+    std::string joined;
+    for (const auto& t : tokens) {
+        if (!joined.empty()) joined += ' ';
+        joined += t.get<std::string>();
+    }
+    return piper::parsePhonemeString(joined, piper::PHONEME_TYPE_MULTILINGUAL);
+}
+
+}  // namespace
+
+// Issue #1399: piper_plus_phonemize with each Portuguese code reads the BR or
+// EU tokens of tests/fixtures/g2p/pt_dialect_parity.json.
+TEST_F(CApiIntegrationTest, PhonemizePortugueseCodesMatchFixture) {
+    auto* engine = createEngine();
+    ASSERT_NE(engine, nullptr);
+    const std::vector<std::pair<std::string, std::string>> codes = {
+        {"pt", "br"}, {"pt-BR", "br"}, {"pt-br", "br"}, {"pt-PT", "eu"}, {"pt-pt", "eu"},
+    };
+    for (const auto& [code, dialect] : codes) {
+        int count = 0;
+        for (const auto& tc : ptDialectFixture()["test_cases"]) {
+            for (const auto& ex : tc["examples"]) {
+                const auto word = ex["word"].get<std::string>();
+                PiperPlusPhonemeResult result = {};
+                ASSERT_EQ(piper_plus_phonemize(engine, word.c_str(), code.c_str(), &result),
+                          PIPER_PLUS_OK)
+                    << code << " / " << word;
+                EXPECT_STREQ(result.language, "pt") << code;
+                EXPECT_EQ(piper::parsePhonemeString(result.phonemes,
+                                                    piper::PHONEME_TYPE_MULTILINGUAL),
+                          ptExpected(ex[dialect]))
+                    << code << " (" << dialect << ") drift on "
+                    << tc["phenomenon"].get<std::string>() << " / " << word;
+                ++count;
+            }
+        }
+        EXPECT_GT(count, 0) << "fixture has no examples";
+    }
+    piper_plus_free(engine);
+}
+
+// Issue #1019 / #1399: a code the model's language_id_map lacks is an error
+// (it used to be ignored), and the message names the code and the codes the
+// model has.
+TEST_F(CApiIntegrationTest, PhonemizeUnknownLanguageIsError) {
+    auto* engine = createEngine();
+    ASSERT_NE(engine, nullptr);
+    for (const char* code : {"xx", "PT-pt"}) {
+        PiperPlusPhonemeResult result = {};
+        EXPECT_EQ(piper_plus_phonemize(engine, "hello", code, &result), PIPER_PLUS_ERR_TEXT)
+            << code;
+        const char* err = piper_plus_get_last_error();
+        ASSERT_NE(err, nullptr) << code;
+        EXPECT_NE(std::string(err).find(code), std::string::npos) << err;
+        EXPECT_NE(std::string(err).find("ja"), std::string::npos) << err;
+    }
+    // The engine still works after the error.
+    PiperPlusPhonemeResult result = {};
+    EXPECT_EQ(piper_plus_phonemize(engine, "hello", "en", &result), PIPER_PLUS_OK);
     piper_plus_free(engine);
 }
 
