@@ -206,3 +206,10 @@ def test_committed_tree_is_healthy(gate, monkeypatch, capsys):
 def test_lint_gates_runs_skill_health():
     text = LINT_GATES.read_text(encoding="utf-8")
     assert "python scripts/check_skill_health.py" in text
+
+
+def test_trigger_fragments_skip_path_segments(gate):
+    # `/python` inside `src/python/` is a path, not a slash command; counting
+    # it made every skill that names a runtime directory "overlap".
+    desc = "`/watch-pr` を呼ぶ。 `src/python/` と `scripts/cross_runtime_check.py`、 「PR を作って」"
+    assert gate.extract_trigger_fragments(desc) == ["/watch-pr", "PR を作って"]
