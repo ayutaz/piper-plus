@@ -167,6 +167,16 @@ jobs:
           PACKAGE: ${{ matrix.package }}
           FILE: ${{ matrix.file }}
           CARGO_TEST_ARGS: ${{ matrix.cargo_test_args }}
+          # Run each test binary with a 4 GiB address-space limit and no core
+          # file. A mutant that stops a loop index from moving (`i += 1` ->
+          # `i -= 1`) can push to a Vec until the runner is out of memory, and
+          # then GitHub kills the whole job ("The runner has received a
+          # shutdown signal") before any score is written; text_splitter
+          # stopped this way every week from 2026-11-22 on. With the limit, the
+          # allocation fails and the test process aborts, so the mutant is
+          # caught (or times out) instead. --core=0: writing a core file of
+          # several GB would keep the aborting process alive past --timeout.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: prlimit --as=4294967296 --core=0 --
         # --in-place: the crates read data with include_str! paths outside
         # the crate, which a copied tree does not have.
         # Exit code 2 / 3 = some mutants were missed / timed out, which the
