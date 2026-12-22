@@ -240,7 +240,8 @@ def test_docker_test_stays_folded_into_docker_build():
     assert len(tests) >= 5
     assert all(s["if"] == "github.event_name == 'pull_request'" for s in tests)
     unit = jobs["test-cpp-unit-tests"]
-    assert unit["if"] == "github.event_name == 'pull_request' && needs.changes.outputs.cpp_inference == 'true'"
+    # Pull requests and dispatches on a branch, not a push to dev or a tag.
+    assert unit["if"] == "github.event_name != 'push' && needs.changes.outputs.cpp_inference == 'true'"
     assert any(
         s.get("with", {}).get("file") == "./docker/cpp-inference/Dockerfile.test" for s in unit["steps"]
     )

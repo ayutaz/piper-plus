@@ -26,6 +26,9 @@ on:
     branches: [ dev ]
   push:
     branches: [ dev ]
+  # Runs the full matrix on any branch: gh workflow run <workflow> --ref <branch>
+  # (docs/ci/pr-vs-dev-matrix.md).
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}

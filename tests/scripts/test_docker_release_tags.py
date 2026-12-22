@@ -46,7 +46,8 @@ def test_inference_images_require_the_regression_gate():
     )
 
     regression = data["jobs"]["inference-regression"]
-    assert regression["if"] == "github.event_name == 'pull_request'"
+    # Pull requests and dispatches on a branch (docs/ci/pr-vs-dev-matrix.md).
+    assert regression["if"] == "github.event_name != 'push'"
     assert regression["steps"][-1]["uses"] == (
         "./.github/actions/docker-inference-regression"
     )

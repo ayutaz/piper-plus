@@ -90,6 +90,9 @@ on:
       - 'scripts/prefetch_cmake_deps.py'
       - 'scripts/download_ort_android.sh'
       - 'scripts/install_onnxruntime_nuget.sh'
+  # Runs the full matrix on any branch: gh workflow run <workflow> --ref <branch>
+  # (docs/ci/pr-vs-dev-matrix.md).
+  workflow_dispatch:
 
 env:
   NODE_VERSION: '24.x'
@@ -303,7 +306,8 @@ jobs:
 
   cpp-tests:
     needs: [changes]
-    if: ${{ needs.changes.outputs.cpp == 'true' || needs.changes.outputs.ci-config-cpp == 'true' || needs.changes.outputs.zh-en-data == 'true' || needs.changes.outputs.swedish-lid-data == 'true' || needs.changes.outputs.g2p-golden == 'true' }}
+    # A dispatch runs every job, whatever the branch changed.
+    if: ${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpp == 'true' || needs.changes.outputs.ci-config-cpp == 'true' || needs.changes.outputs.zh-en-data == 'true' || needs.changes.outputs.swedish-lid-data == 'true' || needs.changes.outputs.g2p-golden == 'true' }}
     uses: ./.github/workflows/_build-test-cpp.yml
     with:
       run-integration-tests: true
@@ -379,7 +383,8 @@ jobs:
 
   npm-package-tests:
     needs: [changes]
-    if: ${{ needs.changes.outputs.wasm == 'true' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci-config-wasm == 'true' || needs.changes.outputs.zh-en-data == 'true' || needs.changes.outputs.swedish-lid-data == 'true' || needs.changes.outputs.g2p-golden == 'true' }}
+    # A dispatch runs every job, whatever the branch changed.
+    if: ${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.wasm == 'true' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci-config-wasm == 'true' || needs.changes.outputs.zh-en-data == 'true' || needs.changes.outputs.swedish-lid-data == 'true' || needs.changes.outputs.g2p-golden == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:

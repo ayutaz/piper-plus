@@ -223,7 +223,8 @@ jobs:
 
   inference-regression:
     name: Docker inference PUA regression
-    if: github.event_name == 'pull_request'
+    # Pull requests and dispatches (not a push to dev or a tag), as before.
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1529,10 +1530,10 @@ jobs:
 
   # The C++ unit tests run inside `docker build` of Dockerfile.test (moved
   # here from docker-test.yml). A different Dockerfile from the published
-  # images, so nothing is reused; pull requests only, as before.
+  # images, so nothing is reused; pull requests and dispatches only.
   test-cpp-unit-tests:
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.cpp_inference == 'true'
+    if: github.event_name != 'push' && needs.changes.outputs.cpp_inference == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
