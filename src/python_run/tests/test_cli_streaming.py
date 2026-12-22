@@ -718,3 +718,103 @@ def test_streaming_jsonl_rejects_a_line_it_cannot_stream(
     assert message in err
     assert "--json-input line 1" in err
     assert session.run.call_count == 0
+
+
+# --- --speaker-embedding on the non-streaming --json-input path -----------
+#
+# A JSONL line without ``speaker_embedding`` takes the CLI's
+# ``--speaker-embedding``, as the --streaming JSONL reading does; a line's
+# own value wins.
+
+
+def _embedding_file(tmp_path: Path, name: str, first: float) -> tuple[Path, np.ndarray]:
+    embedding = np.linspace(first, 1.0, 192, dtype=np.float32)
+    path = tmp_path / name
+    np.save(path, embedding)
+    return path, embedding
+
+
+def _json_input_embeddings(
+    monkeypatch, tmp_path, voice_model, line: dict, extra: list[str]
+) -> list:
+    """Run the non-streaming --json-input on *line*; return the embeddings."""
+    onnx, config = voice_model
+    seen: list = []
+    real = PiperVoice.synthesize_ids_to_raw
+
+    def _spy(self, phoneme_ids, **kwargs):
+        seen.append(kwargs.get("speaker_embedding"))
+        return real(self, phoneme_ids, **kwargs)
+
+    monkeypatch.setattr(PiperVoice, "synthesize_ids_to_raw", _spy)
+    out = tmp_path / "line.wav"
+    monkeypatch.setattr(
+        sys, "stdin", [json.dumps({**line, "output_file": str(out)}) + "\n"]
+    )
+    _run(
+        monkeypatch,
+        MagicMock(),
+        ["-m", str(onnx), "-c", str(config), "--json-input", *extra],
+    )
+    assert out.exists()
+    return seen
+
+
+def test_json_input_uses_the_cli_speaker_embedding_for_a_line_without_one(
+    monkeypatch, tmp_path, voice_model, shared_session
+):
+    path, embedding = _embedding_file(tmp_path, "cli.npy", -1.0)
+
+    seen = _json_input_embeddings(
+        monkeypatch,
+        tmp_path,
+        voice_model,
+        {"phoneme_ids": JSONL_LINE["phoneme_ids"]},
+        ["--speaker-embedding", str(path)],
+    )
+
+    (fed,) = seen
+    assert fed is not None
+    assert np.array_equal(np.asarray(fed, dtype=np.float32), embedding)
+
+
+def test_json_input_line_speaker_embedding_wins_over_the_cli_value(
+    monkeypatch, tmp_path, voice_model, shared_session
+):
+    path, _cli = _embedding_file(tmp_path, "cli.npy", -1.0)
+    line_embedding = [0.25] * 192
+
+    seen = _json_input_embeddings(
+        monkeypatch,
+        tmp_path,
+        voice_model,
+        {
+            "phoneme_ids": JSONL_LINE["phoneme_ids"],
+            "speaker_embedding": line_embedding,
+        },
+        ["--speaker-embedding", str(path)],
+    )
+
+    (fed,) = seen
+    assert np.array_equal(fed, np.asarray(line_embedding, dtype=np.float32))
+
+
+def test_json_input_without_any_speaker_embedding_feeds_none(
+    monkeypatch, tmp_path, voice_model, shared_session
+):
+    seen = _json_input_embeddings(
+        monkeypatch,
+        tmp_path,
+        voice_model,
+        {"phoneme_ids": JSONL_LINE["phoneme_ids"]},
+        [],
+    )
+
+    assert seen == [None]
+
+
+def test_streaming_uses_only_the_public_piper_plus_api():
+    """The CLI reads PiperPlus through its public methods, not ``_voice``."""
+    import inspect
+
+    assert "._voice" not in inspect.getsource(cli)

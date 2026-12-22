@@ -123,8 +123,8 @@ entry_points = [
   {file = "src/python_run/piper_plus/voice.py", calls = "strip_control_chars", count = 2},
   {file = "src/python_run/piper_plus/phonemize/multilingual.py", calls = "strip_control_chars"},
   # PiperPlus.synthesize and synthesize_stream (which splits sentences before
-  # its G2P strips).
-  {file = "src/python_run/piper_plus/api/api.py", calls = "strip_control_chars", count = 2},
+  # its G2P strips), and synthesize_ssml (before the SSML check, #1089).
+  {file = "src/python_run/piper_plus/api/api.py", calls = "strip_control_chars", count = 3},
 ]
 
 [[runtime]]

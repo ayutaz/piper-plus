@@ -187,11 +187,6 @@ def _run_streaming(
         length_scale=config.length_scale,
         noise_scale_w=config.noise_w,
     )
-    # PiperVoice over the same session: the non-streaming CLI's reading of
-    # SSML and of --json-input phoneme_ids, so --streaming changes only
-    # where the audio goes, not what it is.
-    voice = tts._voice
-
     language_id_map: dict[str, int] = tts.config.get("language_id_map") or {}
     language_by_id = {value: code for code, value in language_id_map.items()}
     if config.language is not None:
@@ -222,20 +217,18 @@ def _run_streaming(
         if custom_dict is not None:
             text = custom_dict.apply(text)
         if SSMLParser.is_ssml(strip_control_chars(text)):
-            # One chunk, as PiperVoice renders <speak> (breaks, prosody) for
-            # the non-streaming output; it already ends with the silence.
-            for pcm in voice.synthesize_stream_raw(
+            # One chunk, rendered (breaks, prosody) as the non-streaming
+            # output renders <speak>; it already ends with the silence.
+            ssml_audio = tts.synthesize_ssml(
                 text,
-                speaker_id=speaker_id,
-                length_scale=config.length_scale,
-                noise_scale=config.noise_scale,
-                noise_w=config.noise_w,
+                speaker_id=speaker_id or 0,
+                language=language_by_id.get(language_id),
+                speaker_embedding=speaker_embedding,
                 sentence_silence=config.sentence_silence,
                 volume=config.volume,
-                language_id=language_id,
-                speaker_embedding=speaker_embedding,
-            ):
-                write(pcm)
+            ).audio
+            if len(ssml_audio):
+                write(ssml_audio.astype("<i2").tobytes())
             return
         for chunk in tts.synthesize_stream(
             text,
@@ -279,18 +272,15 @@ def _run_streaming(
             except ValueError as e:
                 print(f"{e} {where}", file=sys.stderr)
                 sys.exit(1)
-            raw_audio = voice.synthesize_ids_to_raw(
+            ids_audio = tts.synthesize_ids(
                 entry["phoneme_ids"],
-                speaker_id=speaker_id,
+                speaker_id=speaker_id or 0,
                 language_id=language_id,
-                length_scale=config.length_scale,
-                noise_scale=config.noise_scale,
-                noise_w=config.noise_w,
-                volume=config.volume,
                 speaker_embedding=embedding,
                 prosody_features=prosody_rows,
-            )
-            write(raw_audio + silence)
+                volume=config.volume,
+            ).audio
+            write(ids_audio.astype("<i2").tobytes() + silence)
             return
         if not isinstance(entry.get("text"), str):
             fail(f"a line needs 'phoneme_ids' or 'text' {where}")
@@ -456,8 +446,9 @@ def main() -> None:
         help=(
             "Read stdin as JSONL with one utterance per line. Each line must "
             "contain a 'phoneme_ids' (list[int]) field; optional fields: "
-            "speaker_id, language_id, output_file, speaker_embedding, "
-            "prosody_features (one element per phoneme id, each "
+            "speaker_id, language_id, output_file, speaker_embedding "
+            "(default: --speaker-embedding), prosody_features (one element "
+            "per phoneme id, each "
             '{"a1":..,"a2":..,"a3":..}, [a1, a2, a3] or null). Used by '
             "cross-runtime parity tests; phonemization is bypassed. With "
             "--streaming a line may have 'text' instead of 'phoneme_ids' "
@@ -672,6 +663,11 @@ def main() -> None:
         from .jsonl_input import parse_prosody_features
 
         sample_rate = voice.config.sample_rate
+        default_embedding = (
+            np.asarray(config.speaker_embedding, dtype=np.float32)
+            if config.speaker_embedding is not None
+            else None
+        )
         output_dir = Path(config.output_dir) if config.output_dir else None
         if output_dir is not None:
             output_dir.mkdir(parents=True, exist_ok=True)
@@ -703,10 +699,12 @@ def main() -> None:
                 noise_scale=config.noise_scale,
                 noise_w=config.noise_w,
                 volume=config.volume,
+                # The line's own embedding, else --speaker-embedding, as
+                # the --streaming JSONL reading does.
                 speaker_embedding=(
                     np.asarray(entry["speaker_embedding"], dtype=np.float32)
                     if "speaker_embedding" in entry
-                    else None
+                    else default_embedding
                 ),
                 prosody_features=prosody_rows,
             )

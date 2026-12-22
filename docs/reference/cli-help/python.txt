@@ -75,12 +75,12 @@ options:
                         Read stdin as JSONL with one utterance per line. Each
                         line must contain a 'phoneme_ids' (list[int]) field;
                         optional fields: speaker_id, language_id, output_file,
-                        speaker_embedding, prosody_features (one element per
-                        phoneme id, each {"a1":..,"a2":..,"a3":..}, [a1, a2,
-                        a3] or null). Used by cross-runtime parity tests;
-                        phonemization is bypassed. With --streaming a line may
-                        have 'text' instead of 'phoneme_ids' and has no
-                        output_file.
+                        speaker_embedding (default: --speaker-embedding),
+                        prosody_features (one element per phoneme id, each
+                        {"a1":..,"a2":..,"a3":..}, [a1, a2, a3] or null). Used
+                        by cross-runtime parity tests; phonemization is
+                        bypassed. With --streaming a line may have 'text'
+                        instead of 'phoneme_ids' and has no output_file.
   --custom-dict FILE    Custom dictionary (JSON v1.0 / v2.0) that rewrites
                         words in the input text before G2P; repeatable. Same
                         formats and matching rules as the other runtimes
