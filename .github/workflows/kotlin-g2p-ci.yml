@@ -86,6 +86,35 @@ env:
 
 jobs:
   # ---------------------------------------------------------------------------
+  # Whether a pull request runs L3 on minSdk (API 24) too: the JNI glue, the
+  # Kotlin wrapper, the Gradle build (minSdk) and the C API the JNI calls.
+  # A JNI signature that only the old ART of API 24 rejects (#1393) passed
+  # API 34 on the pull request and failed on dev. Outside a pull request the
+  # output reads 'true' (dev and a dispatch run every API).
+  # ---------------------------------------------------------------------------
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      minsdk: ${{ github.event_name != 'pull_request' || steps.filter.outputs.minsdk == 'true' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          filters: |
+            minsdk:
+              - 'android/**'
+              - 'src/cpp/piper_plus.h'
+              - 'src/cpp/piper_plus_c_api.cpp'
+              - '.github/workflows/kotlin-g2p-ci.yml'
+
+  # ---------------------------------------------------------------------------
   # Build libpiper_plus.so for the 3 ABIs the AAR ships, once per run. Every
   # Gradle job below and package-android download these artifacts instead of
   # building again (android-build.yml, which built the same three .so files
@@ -359,12 +388,14 @@ jobs:
   # ---------------------------------------------------------------------------
   # L3: instrumented tests on an emulator, one job per API level (#1107).
   # 34 (targetSdk) runs on every pull request. 24 (minSdk, the
-  # ANDROID_API_LEVEL above) and 35 (compileSdk) run on a push to dev and on
-  # workflow_dispatch (docs/ci/pr-vs-dev-matrix.md).
+  # ANDROID_API_LEVEL above) runs on a pull request that changes android/,
+  # the C API or this workflow (the `changes` job). 24 and 35 (compileSdk)
+  # run on a push to dev and on workflow_dispatch
+  # (docs/ci/pr-vs-dev-matrix.md).
   # ---------------------------------------------------------------------------
   instrumented-tests:
     name: L3 instrumented tests (API ${{ matrix.api }})
-    needs: build-native
+    needs: [changes, build-native]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -372,7 +403,7 @@ jobs:
       matrix:
         api: ['24', '34', '35']
         exclude:
-          - api: ${{ github.event_name == 'pull_request' && '24' || '' }}
+          - api: ${{ github.event_name == 'pull_request' && needs.changes.outputs.minsdk != 'true' && '24' || '' }}
           - api: ${{ github.event_name == 'pull_request' && '35' || '' }}
     steps:
       - uses: actions/checkout@v6.1.0

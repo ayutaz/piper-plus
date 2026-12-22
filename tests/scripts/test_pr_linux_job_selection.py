@@ -65,9 +65,30 @@ CASES = {
     },
     "android-source": {
         "files": ["android/piper-plus-g2p/src/main/java/com/piperplus/g2p/PiperPlusG2p.kt"],
-        # targetSdk on every pull request.
+        # targetSdk on every pull request; minSdk 24 (emulator-runner) when
+        # android/ changes: a JNI signature only API 24 rejects (#1393)
+        # passed API 34.
+        "runs": {
+            "kotlin-g2p-ci.yml::L3 instrumented tests (API 34)",
+            "kotlin-g2p-ci.yml::L3 instrumented tests (API 24)",
+        },
+        # API 35 on a push to dev only (#1107).
+        "skips": {"kotlin-g2p-ci.yml::L3 instrumented tests (API 35)"},
+    },
+    "c-api": {
+        # The C API the JNI glue calls.
+        "files": ["src/cpp/piper_plus_c_api.cpp"],
+        "runs": {
+            "kotlin-g2p-ci.yml::L3 instrumented tests (API 34)",
+            "kotlin-g2p-ci.yml::L3 instrumented tests (API 24)",
+        },
+        "skips": {"kotlin-g2p-ci.yml::L3 instrumented tests (API 35)"},
+    },
+    "cpp-g2p-not-c-api": {
+        # Ships in libpiper_plus.so but is not the JNI / C API surface.
+        "files": ["src/cpp/openjtalk_phonemize_utils.cpp"],
         "runs": {"kotlin-g2p-ci.yml::L3 instrumented tests (API 34)"},
-        # minSdk 24 (emulator-runner) and API 35 on a push to dev only (#1107).
+        # minSdk 24 and API 35 on a push to dev only (#1107).
         "skips": {
             "kotlin-g2p-ci.yml::L3 instrumented tests (API 24)",
             "kotlin-g2p-ci.yml::L3 instrumented tests (API 35)",
@@ -117,6 +138,16 @@ CASES = {
         "skips": set(),
         # A test file does not change the audio a runtime writes.
         "unneeded": {"runtime-parity-deep.yml::compare"},
+    },
+    "csharp-source": {
+        "files": ["src/csharp/PiperPlus.Cli/Program.cs"],
+        # The de-DE job runs on every pull request too: a culture bug (a
+        # number parsed with the current culture) is not OS-specific.
+        "runs": {
+            "csharp-ci.yml::build-and-test (ubuntu-24.04)",
+            "csharp-ci.yml::build-and-test (ubuntu-24.04, de-DE)",
+        },
+        "skips": set(),
     },
     "rust-source": {
         "files": ["src/rust/piper-core/src/lib.rs"],

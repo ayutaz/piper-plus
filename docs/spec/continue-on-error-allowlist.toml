@@ -82,6 +82,13 @@ reason = "Cache restore; a miss only makes the restore slower."
 
 [[entry]]
 workflow = "csharp-ci.yml"
+job = "culture-de-de"
+step = "Cache NuGet packages"
+kind = "harmless"
+reason = "Cache restore; a miss only makes the restore slower."
+
+[[entry]]
+workflow = "csharp-ci.yml"
 job = "build-and-test"
 step = "Publish test results to GitHub Checks tab"
 kind = "harmless"

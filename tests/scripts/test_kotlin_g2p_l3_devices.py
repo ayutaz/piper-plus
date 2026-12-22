@@ -6,7 +6,10 @@ bionic of API 24-33 was never exercised (#1107). L3 is now a matrix over API
 levels:
 
 - API 34 (targetSdk) runs on every pull request, as before.
-- API 24 (minSdk) and API 35 (compileSdk) run on a push to dev and on
+- API 24 (minSdk) also runs on a pull request that changes android/, the C
+  API the JNI glue calls or the workflow (the ``changes`` job): a JNI
+  signature only the API 24 runtime rejects (#1393) passed API 34.
+- API 24 and API 35 (compileSdk) run on a push to dev and on
   workflow_dispatch (docs/ci/pr-vs-dev-matrix.md).
 - Gradle Managed Devices refuse API 26 and lower (AGP 8.7.3,
   ``ManagedDeviceInstrumentationTestTask``: "API level 26 and lower is
@@ -75,9 +78,12 @@ def _managed_devices() -> dict[str, int]:
     return devices
 
 
-def _apis(event: str) -> list[int]:
+def _apis(event: str, minsdk: str = "true") -> list[int]:
+    """API levels of the matrix; ``minsdk`` is the ``changes`` job's output."""
     matrix = _job()["strategy"]["matrix"]
-    combos = ci_job_matrix.expand_matrix(matrix, ci_job_matrix._context(event, {}))
+    ctx = ci_job_matrix._context(event, {})
+    ctx["needs"] = {"changes": {"outputs": {"minsdk": minsdk}, "result": "success"}}
+    combos = ci_job_matrix.expand_matrix(matrix, ctx)
     return sorted(int(c["api"]) for c in combos)
 
 
@@ -97,7 +103,39 @@ def test_min_sdk_matches_the_workflow_api_level() -> None:
 
 
 def test_pull_requests_run_target_sdk_only() -> None:
-    assert _apis("pull_request") == [_gradle_int("targetSdk")]
+    # A pull request that changes neither android/ nor the C API.
+    assert _apis("pull_request", minsdk="false") == [_gradle_int("targetSdk")]
+
+
+def test_pull_requests_that_change_the_jni_surface_run_min_sdk_too() -> None:
+    # #1393: a JNI signature only the API 24 runtime rejects passed API 34.
+    assert _apis("pull_request", minsdk="true") == sorted({_min_sdk(), _gradle_int("targetSdk")})
+
+
+@pytest.mark.parametrize(
+    ("changed", "minsdk"),
+    [
+        ("android/piper-plus-g2p/src/main/cpp/piper_plus_g2p_jni.cpp", "true"),
+        ("android/piper-plus-g2p/src/main/java/com/piperplus/g2p/PiperPlusG2pException.kt", "true"),
+        ("android/piper-plus-g2p/build.gradle.kts", "true"),
+        ("src/cpp/piper_plus.h", "true"),
+        ("src/cpp/piper_plus_c_api.cpp", "true"),
+        (".github/workflows/kotlin-g2p-ci.yml", "true"),
+        ("src/cpp/openjtalk_phonemize_utils.cpp", "false"),
+        ("tests/fixtures/g2p/phoneme_test_cases_golden.json", "false"),
+    ],
+)
+def test_changes_job_selects_min_sdk_for_the_jni_surface(changed: str, minsdk: str) -> None:
+    outputs = ci_job_matrix._paths_filter_outputs(_doc()["jobs"]["changes"], [changed], "pull_request")
+    assert outputs == {"minsdk": minsdk}
+    if minsdk == "true":
+        assert (ROOT / changed).exists(), f"{changed} is not a tracked path any more"
+
+
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
+def test_changes_job_selects_min_sdk_outside_pull_requests(event: str) -> None:
+    outputs = ci_job_matrix._paths_filter_outputs(_doc()["jobs"]["changes"], [], event)
+    assert outputs == {"minsdk": "true"}
 
 
 @pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
@@ -116,9 +154,10 @@ def test_static_expansion_names_one_job_per_api() -> None:
         assert not warnings, warnings
         return {j.name for j in jobs if j.workflow == WORKFLOW.name and j.job == JOB}
 
+    # Paths ignored: the pull request touches android/ too, so minSdk runs.
     pr = names("pull_request")
     push = names("push")
-    assert len(pr) == 1
+    assert len(pr) == 2
     assert pr < push
     assert len(push) == 3
 
