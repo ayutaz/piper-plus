@@ -155,6 +155,14 @@ def test_tool_versions_are_pinned(workflow):
     assert re.search(r"dotnet-stryker --version \d+\.\d+\.\d+", _run(jobs["csharp"]))
 
 
+def test_rust_test_binaries_run_under_a_memory_limit(workflow):
+    # Without it, a mutant that never advances a loop index fills the
+    # runner's memory and GitHub kills the job before a score is written.
+    step = next(s for s in workflow["jobs"]["rust"]["steps"] if "cargo mutants" in s.get("run", ""))
+    runner = step["env"]["CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"]
+    assert re.fullmatch(r"prlimit --as=\d+ --core=0 --", runner), runner
+
+
 def test_stryker_is_given_its_config_file(workflow):
     run = _run(workflow["jobs"]["csharp"])
     assert "dotnet stryker --config-file" in run
