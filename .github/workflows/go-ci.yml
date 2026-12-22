@@ -9,6 +9,8 @@ on:
     branches: [dev]
     paths:
       - 'src/go/**'
+      # Read by the language segmentation contract test (#1095).
+      - 'tests/fixtures/g2p/language_segmentation_cases.json'
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
       - 'tests/fixtures/g2p/zh_en_loanword_matrix.json'
       - 'tests/fixtures/phoneme_input/jsonl_prosody_cases.json'
@@ -68,6 +70,8 @@ on:
     branches: [dev]
     paths:
       - 'src/go/**'
+      # Read by the language segmentation contract test (#1095).
+      - 'tests/fixtures/g2p/language_segmentation_cases.json'
       # The matrix differs by event: a change to it runs the full set on dev.
       - '.github/workflows/go-ci.yml'
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'

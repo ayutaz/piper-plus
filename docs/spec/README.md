@@ -42,6 +42,7 @@ piper-plus の **ランタイム横断の仕様・整合契約** の目次。`.t
 | Dictionary mirrors | [`dictionary-mirrors.toml`](dictionary-mirrors.toml) | WASM 配布 mirror |
 | Loanword mirrors | [`loanword-mirrors.toml`](loanword-mirrors.toml) | ZH-EN JSON のランタイムデータ・テスト fixture mirror |
 | Swedish LID mirrors | [`swedish-lid-mirrors.toml`](swedish-lid-mirrors.toml) | sv function-word JSON のランタイムデータ・テスト fixture mirror |
+| Language segmentation mirrors | [`language-segmentation-mirrors.toml`](language-segmentation-mirrors.toml) | 多言語テキストの言語分割の規則と、共通 fixture `language_segmentation_cases.json` の mirror (Issue #1095) |
 | Dependency floors | [`dependency-floors.toml`](dependency-floors.toml) | Python 依存のセキュリティ下限 version |
 | Model SHA-256 | [`model-sha256-manifest.toml`](model-sha256-manifest.toml) | 公式モデル hash |
 

@@ -21,7 +21,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 WORKFLOW = WORKFLOWS / "sync-gates.yml"
-GATES = ("loanword", "swedish", "dictionary", "pua", "timing")
+GATES = ("loanword", "swedish", "segmentation", "dictionary", "pua", "timing")
 REPLACED = (
     "zh-en-loanword-sync.yml",
     "swedish-lid-sync.yml",

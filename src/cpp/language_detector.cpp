@@ -23,13 +23,19 @@ namespace piper {
 // Static Unicode range helpers
 // ---------------------------------------------------------------------------
 
-// Hiragana: U+3040-309F, Katakana: U+30A0-30FF, Katakana Phonetic Ext: U+31F0-31FF,
-// Halfwidth Katakana: U+FF65-FF9F
+// Hiragana: U+3040-309F, Katakana: U+30A0-30FF, Katakana Phonetic Ext: U+31F0-31FF.
+// Same ranges as Python has_kana(): halfwidth katakana is NOT kana here, so it
+// does not decide whether kanji are ja or zh (see isHalfwidthKanaHangul).
 bool UnicodeLanguageDetector::isKana(char32_t cp) {
-    return (cp >= 0x3040 && cp <= 0x309F) ||
-           (cp >= 0x30A0 && cp <= 0x30FF) ||
-           (cp >= 0x31F0 && cp <= 0x31FF) ||
-           (cp >= 0xFF65 && cp <= 0xFF9F);
+    return (cp >= 0x3040 && cp <= 0x309F) || (cp >= 0x30A0 && cp <= 0x30FF) ||
+           (cp >= 0x31F0 && cp <= 0x31FF);
+}
+
+// Halfwidth katakana and halfwidth hangul: U+FF65-FFDF. Python detect_char()
+// maps the whole block to "ja" (or neutral without ja), hangul included, and
+// has_kana() ignores it (Issue #1084 item 5, #1095).
+bool UnicodeLanguageDetector::isHalfwidthKanaHangul(char32_t cp) {
+    return cp >= 0xFF65 && cp <= 0xFFDF;
 }
 
 // CJK Unified Ideographs: U+4E00-9FFF, Extension A: U+3400-4DBF,
@@ -40,13 +46,19 @@ bool UnicodeLanguageDetector::isCJK(char32_t cp) {
            (cp >= 0xF900 && cp <= 0xFAFF);
 }
 
-// Hangul Syllables: U+AC00-D7AF, Jamo: U+1100-11FF, Compat Jamo: U+3130-318F,
-// Halfwidth Hangul: U+FFA0-FFDC
+// Hangul Syllables: U+AC00-D7AF, Jamo: U+1100-11FF, Compat Jamo: U+3130-318F.
+// Halfwidth hangul (U+FFA0-FFDC) is handled by isHalfwidthKanaHangul.
 bool UnicodeLanguageDetector::isHangul(char32_t cp) {
-    return (cp >= 0xAC00 && cp <= 0xD7AF) ||
-           (cp >= 0x1100 && cp <= 0x11FF) ||
-           (cp >= 0x3130 && cp <= 0x318F) ||
-           (cp >= 0xFFA0 && cp <= 0xFFDC);
+    return (cp >= 0xAC00 && cp <= 0xD7AF) || (cp >= 0x1100 && cp <= 0x11FF) ||
+           (cp >= 0x3130 && cp <= 0x318F);
+}
+
+// Python str.isspace(): the characters str.strip() removes. Used for the
+// "empty or whitespace-only text" check, so U+3000 alone yields no segment.
+static bool isPythonWhitespace(char32_t cp) {
+    return (cp >= 0x0009 && cp <= 0x000D) || (cp >= 0x001C && cp <= 0x0020) || cp == 0x0085 ||
+           cp == 0x00A0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 ||
+           cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000;
 }
 
 // Fullwidth Latin letters: U+FF21-FF3A (A-Z), U+FF41-FF5A (a-z)
@@ -56,9 +68,9 @@ bool UnicodeLanguageDetector::isFullwidthLatin(char32_t cp) {
 }
 
 // CJK shared punctuation: CJK punctuation (U+3000-303F) + fullwidth
-// forms, EXCLUDING fullwidth Latin letters (handled by isFullwidthLatin),
-// halfwidth Katakana (FF65-FF9F, handled by isKana), and
-// halfwidth Hangul (FFA0-FFDC, handled by isHangul).
+// forms, EXCLUDING fullwidth Latin letters (handled by isFullwidthLatin)
+// and halfwidth Katakana / Hangul (FF65-FFDF, handled by
+// isHalfwidthKanaHangul).
 // The ranges are the [neutral] ranges of docs/spec/cjk-punctuation-contract.toml.
 bool isCjkPunctuation(char32_t cp) {
     return (cp >= 0x3000 && cp <= 0x303F) ||
@@ -293,6 +305,12 @@ std::string UnicodeLanguageDetector::detectChar(char32_t ch,
         return "";
     }
 
+    // 3b. Halfwidth katakana / hangul (U+FF65-FFDF) -> Japanese, as in
+    //     Python detect_char(). Not kana for the ja/zh context check.
+    if (isHalfwidthKanaHangul(ch)) {
+        return hasJa_ ? "ja" : "";
+    }
+
     // 4. Fullwidth Latin letters (before JaPunct check!)
     if (isFullwidthLatin(ch)) {
         if (languages_.count(defaultLatinLang_) > 0) {
@@ -350,12 +368,17 @@ std::vector<LangSegment> UnicodeLanguageDetector::segmentText(
         return {};
     }
 
-    // Check if the text is empty or whitespace-only
+    // Check if the text is empty or whitespace-only (Python `text.strip()`,
+    // which also strips U+3000 and the other Unicode spaces).
     bool hasNonWhitespace = false;
-    for (char c : utf8Text) {
-        if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
-            hasNonWhitespace = true;
-            break;
+    {
+        auto wit = utf8Text.begin();
+        auto wend = utf8Text.end();
+        while (wit != wend) {
+            if (!isPythonWhitespace(static_cast<char32_t>(utf8::unchecked::next(wit)))) {
+                hasNonWhitespace = true;
+                break;
+            }
         }
     }
     if (!hasNonWhitespace) {
