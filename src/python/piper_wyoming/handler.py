@@ -17,6 +17,18 @@ logger = logging.getLogger(__name__)
 # Trained languages only (not SV/KO which are G2P-only)
 SUPPORTED_LANGUAGES = ("ja", "en", "zh", "es", "fr", "pt")
 
+# docs/spec/pt-dialect-contract.toml [language_codes] besides ``pt``: Brazilian
+# (pt-BR / pt-br) and European (pt-PT / pt-pt) Portuguese. They reach PiperPlus
+# unchanged, which reads them with their dialect and the id of ``pt``
+# (Issue #1399). Other spellings (PT-pt, pt_PT) are not dialect codes.
+PT_DIALECT_CODES = ("pt-BR", "pt-br", "pt-PT", "pt-pt")
+
+# Every code a request or --language may name.
+LANGUAGE_CODES = SUPPORTED_LANGUAGES + PT_DIALECT_CODES
+
+# The European Portuguese voice listed next to ``pt`` (Describe).
+EUROPEAN_PORTUGUESE = "pt-PT"
+
 
 def build_info(languages: list[str] | None = None) -> Info:
     """Build Wyoming service info for discovery."""
@@ -52,7 +64,7 @@ def build_info(languages: list[str] | None = None) -> Info:
     )
 
 
-def resolve_language(synthesize_event, default: str = "ja") -> str:
+def resolve_language(synthesize_event, default: str | None = "ja") -> str | None:
     """Extract language from a Wyoming Synthesize event.
 
     Wyoming maps ``{"language": "en"}`` to ``SynthesizeVoice(name="en")``,
@@ -64,16 +76,40 @@ def resolve_language(synthesize_event, default: str = "ja") -> str:
         return default
 
     # Check voice.language first (set by some HA versions)
-    if voice.language and voice.language in SUPPORTED_LANGUAGES:
+    if voice.language and voice.language in LANGUAGE_CODES:
         return voice.language
 
-    # Check voice.name -- could be a bare language code or "piper-plus-XX"
+    # Check voice.name -- could be a bare language code or "piper-plus-XX".
+    # Longer codes first, so "piper-plus-pt-pt" is pt-pt and not pt.
     if voice.name:
         name = voice.name
-        if name in SUPPORTED_LANGUAGES:
+        if name in LANGUAGE_CODES:
             return name
-        for lang in SUPPORTED_LANGUAGES:
+        for lang in sorted(LANGUAGE_CODES, key=len, reverse=True):
             if name.endswith(f"-{lang}"):
                 return lang
 
     return default
+
+
+def check_default_language(
+    language: str, language_id_map: dict[str, int] | None
+) -> str | None:
+    """Why the model cannot take ``--language`` (``None`` when it can).
+
+    The ``--language`` rules of the piper-plus CLI (Issue #1019 / #1399):
+    the code must be in the model's ``language_id_map`` (the Portuguese
+    dialect codes count as ``pt``); a model without a map takes any code.
+    """
+    if not language_id_map:
+        return None
+    key = "pt" if language in PT_DIALECT_CODES else language
+    if key in language_id_map:
+        return None
+    available = ", ".join(
+        code for code, _ in sorted(language_id_map.items(), key=lambda kv: kv[1])
+    )
+    return (
+        f"--language: {language!r} is not in this model's language_id_map "
+        f"(available: {available})"
+    )

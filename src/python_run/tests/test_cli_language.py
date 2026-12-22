@@ -189,7 +189,10 @@ def test_numeric_language_id_is_accepted(monkeypatch, tmp_path, model_file):
     [
         ({"es": 0}, "fr", "'fr' is not in this model's language_id_map"),
         ({"es": 0}, "7", "language id 7 is not in this model's language_id_map"),
-        (None, "es", "the model config has no language_id_map"),
+        # Only the five Portuguese codes of pt-dialect-contract.toml are
+        # accepted; other spellings are not normalized (Issue #1399).
+        ({"pt": 0}, "PT-pt", "'PT-pt' is not in this model's language_id_map"),
+        ({"pt": 0}, "pt-AO", "'pt-AO' is not in this model's language_id_map"),
     ],
 )
 def test_unknown_language_errors(
@@ -263,3 +266,165 @@ def test_to_synthesize_args_carries_language_id():
 def test_to_synthesize_args_omits_language_id_by_default():
     config = InferenceConfig(model_path="m.onnx")
     assert "language_id" not in config.to_synthesize_args()
+
+
+# ---------------------------------------------------------------------------
+# A model without a language_id_map: warn once and continue (#1019 rule 4)
+# ---------------------------------------------------------------------------
+
+
+def test_language_without_map_warns_and_continues(
+    monkeypatch, tmp_path, model_file, capsys
+):
+    """``--language`` on a model with no map warns once and reads its rules.
+
+    The model gets no language id (there is none to give), the text is
+    still read with the Spanish rules, and the run succeeds.
+    """
+    voice = _make_voice(None)
+    spanish = _expected(_make_voice({"es": 0}), 0)
+    rec = _Recorder(voice, monkeypatch)
+    out = tmp_path / "o.wav"
+    _run_cli(
+        monkeypatch, ["-m", str(model_file), "--language", "es", TEXT, "-f", str(out)]
+    )
+    err = capsys.readouterr().err
+    assert err.count("has no language_id_map") == 1, err
+    assert "'es'" in err
+    assert rec.phonemes == spanish
+    assert set(rec.language_ids) == {None}
+    assert out.exists()
+
+
+def test_without_language_and_without_map_does_not_warn(
+    monkeypatch, tmp_path, model_file, capsys
+):
+    voice = _make_voice(None)
+    _Recorder(voice, monkeypatch)
+    _run_cli(monkeypatch, ["-m", str(model_file), TEXT, "-f", str(tmp_path / "o.wav")])
+    assert "language_id_map" not in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Portuguese dialect codes (Issue #1399, docs/spec/pt-dialect-contract.toml)
+# ---------------------------------------------------------------------------
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_PT_FIXTURE = _REPO_ROOT / "tests/fixtures/g2p/pt_dialect_parity.json"
+_SIX_LANGS = {"ja": 0, "en": 1, "zh": 2, "es": 3, "fr": 4, "pt": 5}
+# Each contract code and the fixture column (dialect) it reads with.
+_PT_CODES = {"pt": "br", "pt-BR": "br", "pt-br": "br", "pt-PT": "eu", "pt-pt": "eu"}
+
+
+def _pt_examples() -> list[dict]:
+    fixture = json.loads(_PT_FIXTURE.read_text(encoding="utf-8"))
+    return [ex for case in fixture["test_cases"] for ex in case["examples"]]
+
+
+@pytest.mark.parametrize("code", sorted(_PT_CODES))
+def test_pt_codes_read_the_fixture_dialect_with_the_pt_id(
+    monkeypatch, tmp_path, model_file, code
+):
+    """Each contract code reads its dialect and gives the model ``pt``'s id.
+
+    The words of the shared fixture go through the CLI one per line; the
+    phonemes the CLI hands the model are the fixture's ``br`` / ``eu``
+    tokens (with tʃ / dʒ as the runtime's PUA codepoints).
+    """
+    from piper_plus.phonemize.token_mapper import map_sequence
+
+    examples = _pt_examples()
+    voice = _make_voice(_SIX_LANGS)
+    rec = _Recorder(voice, monkeypatch)
+    import io
+
+    words = "\n".join(ex["word"] for ex in examples) + "\n"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(words))
+    _run_cli(
+        monkeypatch,
+        ["-m", str(model_file), "--language", code, "-d", str(tmp_path / "out")],
+    )
+    column = _PT_CODES[code]
+    assert [list(p) for p in rec.phonemes] == [
+        map_sequence(ex[column]) for ex in examples
+    ]
+    assert set(rec.language_ids) == {_SIX_LANGS["pt"]}
+
+
+# ---------------------------------------------------------------------------
+# --json-input: a line's language / language_id follow the same rules
+# ---------------------------------------------------------------------------
+
+
+def _run_json_lines(monkeypatch, model_file, lines, extra=()):
+    import io
+
+    text = "\n".join(json.dumps(line) for line in lines) + "\n"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(text))
+    _run_cli(monkeypatch, ["-m", str(model_file), "--json-input", *extra])
+
+
+def test_json_input_line_language_code_resolves(monkeypatch, tmp_path, model_file):
+    voice = _make_voice(_SIX_LANGS)
+    rec = _Recorder(voice, monkeypatch)
+    _run_json_lines(
+        monkeypatch,
+        model_file,
+        [
+            {
+                "phoneme_ids": [1, 0, 2],
+                "language": code,
+                "output_file": str(tmp_path / f"{i}.wav"),
+            }
+            for i, code in enumerate(["pt-PT", "pt-br", "es", "ja"])
+        ],
+    )
+    assert rec.language_ids == [5, 5, 3, 0]
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ({"language": "ko"}, "'ko' is not in this model's language_id_map"),
+        ({"language": "PT-pt"}, "'PT-pt' is not in this model's language_id_map"),
+        ({"language_id": 9}, "language id 9 is not in this model's language_id_map"),
+    ],
+)
+def test_json_input_line_unknown_language_stops(
+    monkeypatch, tmp_path, model_file, capsys, line, message
+):
+    voice = _make_voice(_SIX_LANGS)
+    rec = _Recorder(voice, monkeypatch)
+    with pytest.raises(SystemExit) as excinfo:
+        _run_json_lines(
+            monkeypatch,
+            model_file,
+            [{"phoneme_ids": [1, 0, 2], "output_file": str(tmp_path / "a.wav"), **line}],
+        )
+    assert excinfo.value.code not in (0, None)
+    err = capsys.readouterr().err
+    assert message in err
+    assert "available: ja, en, zh, es, fr, pt" in err
+    assert rec.language_ids == []
+
+
+def test_json_input_line_language_without_map_warns_once(
+    monkeypatch, tmp_path, model_file, capsys
+):
+    voice = _make_voice(None)
+    rec = _Recorder(voice, monkeypatch)
+    _run_json_lines(
+        monkeypatch,
+        model_file,
+        [
+            {
+                "phoneme_ids": [1, 0, 2],
+                "language": "es",
+                "output_file": str(tmp_path / f"{i}.wav"),
+            }
+            for i in range(2)
+        ],
+    )
+    err = capsys.readouterr().err
+    assert err.count("has no language_id_map") == 1, err
+    assert rec.language_ids == [None, None]

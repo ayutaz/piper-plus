@@ -25,7 +25,13 @@ from piper_plus.download import get_model_notice
 from piper_plus.phonemize.ssml import SSMLParser
 from piper_plus.text_sanitize import strip_control_chars
 from piper_plus.text_splitter import split_sentences
-from piper_plus.voice import SILENCE_PAD_MS, PiperVoice, is_short_text
+from piper_plus.voice import (
+    SILENCE_PAD_MS,
+    PiperVoice,
+    _phonemizer,
+    _select_language,
+    is_short_text,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -159,6 +165,11 @@ class PiperPlus:
         return [self._language]
 
     @property
+    def language_id_map(self) -> dict[str, int]:
+        """Language code to ID mapping of the model (empty without one)."""
+        return dict(self._language_id_map)
+
+    @property
     def speakers(self) -> dict[str, int]:
         """Speaker name to ID mapping (empty for single-speaker models)."""
         return dict(self._speaker_id_map)
@@ -194,15 +205,22 @@ class PiperPlus:
         Args:
             text: Input text to synthesize.
             speaker_id: Speaker ID for multi-speaker models (default 0).
-            language: Override language code.  When *None*, the language
-                is auto-detected from the text for multilingual models.
+            language: Override language code: a key of the model's
+                ``language_id_map``, or a Portuguese code of
+                ``docs/spec/pt-dialect-contract.toml`` (``pt`` / ``pt-BR`` /
+                ``pt-br`` Brazilian, ``pt-PT`` / ``pt-pt`` European, all
+                with the id of ``pt``).  When *None*, the language is
+                auto-detected from the text for multilingual models.
 
         Returns:
             :class:`AudioResult` containing the generated audio.
 
         Raises:
-            ValueError: If scale parameters are out of valid range.
+            ValueError: If scale parameters are out of valid range, or
+                *language* is not in the model's ``language_id_map``
+                (:class:`~piper_plus.inference_config.LanguageNotInModelError`).
         """
+        _select_language(self._voice, None, language)
         text = strip_control_chars(text)
         if not text or not text.strip():
             return AudioResult(
@@ -246,6 +264,8 @@ class PiperPlus:
         Yields:
             :class:`AudioResult` for each sentence.
         """
+        # An unknown language raises before the first chunk.
+        _select_language(self._voice, None, language)
         # Strip before splitting, so a control character after "." does not
         # hide the sentence boundary.
         text = strip_control_chars(text)
@@ -341,10 +361,11 @@ class PiperPlus:
             return np.array([], dtype=np.int16)
 
         # Resolve language ID
+        requested_id, _ = _select_language(self._voice, None, language)
         language_id: int | None = None
         if self._has_lid:
-            if language and language in self._language_id_map:
-                language_id = self._language_id_map[language]
+            if requested_id is not None:
+                language_id = requested_id
             elif lid is not None:
                 language_id = lid
             else:
@@ -390,18 +411,15 @@ class PiperPlus:
         multilingual one (a Japanese question ends with ``PAD, ?``), and the
         A1/A2/A3 rows of each ID, as ``piper_train.preprocess`` wrote the
         training data. The whole *text* is one utterance (``synthesize``
-        does not split it). *language* (a key of ``language_id_map``)
-        selects the language that reads Latin-script text, as
-        ``language_id`` does for ``PiperVoice``.
+        does not split it). *language* (a code, see :meth:`synthesize`)
+        selects the language that reads Latin-script text, as ``language``
+        does for ``PiperVoice``.
 
         Returns:
             (phoneme_ids, prosody_features, detected_language_id)
         """
-        language_id = None
-        if language and self._language_id_map:
-            language_id = self._language_id_map.get(language)
-
-        phonemes = self._voice._phonemize_one_factory(language_id)(text)
+        language_id, phonemizer_language = _select_language(self._voice, None, language)
+        phonemes = _phonemizer(self._voice, language_id, phonemizer_language)(text)
         phoneme_ids, rows = self._voice._phonemes_to_ids_and_prosody(phonemes)
         if rows is None:
             prosody_features: list[dict | None] = [None] * len(phoneme_ids)

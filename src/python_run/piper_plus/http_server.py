@@ -36,6 +36,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from . import PiperVoice
 from .const import DEFAULT_SENTENCE_SILENCE
 from .download import ensure_voice_exists, find_voice, get_voices, print_model_notice
+from .inference_config import LanguageNotInModelError, resolve_language
 from .phonemize.ssml import SSMLInputError, SSMLParser
 from .text_sanitize import strip_control_chars
 from .timing import timing_to_json, timing_to_tsv
@@ -97,12 +98,21 @@ def _resolve_language_id(
 ) -> int | None:
     """Resolve query parameters to an integer language id.
 
-    Falls back to ``None`` for unparseable / unknown / out-of-range values to
-    preserve the silent-fallback behavior of the FastAPI server (compatible
-    with the previous Flask implementation). Out-of-range values are logged so
-    operators can spot misconfigured clients.
+    ``?language=`` is a language code (Issue #1019 / #1399): a code of the
+    model's ``language_id_map`` or a Portuguese code of
+    ``docs/spec/pt-dialect-contract.toml`` (``pt-PT`` etc. take the id of
+    ``pt``). A code the map does not have raises
+    :class:`LanguageNotInModelError` (the routes answer 400); a model
+    without a map gets ``None``. ``?language_id=`` wins over it and falls
+    back to ``None`` for unparseable / out-of-range values to preserve the
+    silent-fallback behavior of the FastAPI server (compatible with the
+    previous Flask implementation, docs/spec/inference-input-contract.toml
+    ``[language_id]``). Out-of-range values are logged so operators can spot
+    misconfigured clients.
     """
     lmap = getattr(voice.config, "language_id_map", None) or None
+    # Checked even when ?language_id= wins: the code also selects the G2P.
+    selection = resolve_language(language, lmap) if language else None
 
     if language_id_raw is not None:
         try:
@@ -120,8 +130,8 @@ def _resolve_language_id(
                 return None
         return language_id
 
-    if language is not None and lmap is not None:
-        return lmap.get(language)
+    if selection is not None:
+        return selection.language_id
 
     return None
 
@@ -328,10 +338,16 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
         if is_ssml:
             body_text = ssml_text
 
-        resolved_language_id = _resolve_language_id(voice, language_id, language)
+        try:
+            resolved_language_id = _resolve_language_id(voice, language_id, language)
+        except LanguageNotInModelError as exc:
+            return _error_response(400, str(exc))
         is_streaming = _parse_bool_flag(streaming)
 
         per_request_kwargs: dict[str, Any] = dict(synthesize_args)
+        if language:
+            # The code selects the G2P rules (pt-PT: European Portuguese).
+            per_request_kwargs["language"] = language
         if request_speaker_embedding is not None:
             per_request_kwargs["speaker_embedding"] = request_speaker_embedding
         if request_speaker_id is not None:
@@ -459,9 +475,14 @@ def create_app(voice: Any, synthesize_args: dict[str, Any]) -> FastAPI:
                 400, f"Unsupported format: {fmt_lower}. Use 'json' or 'tsv'."
             )
 
-        resolved_language_id = _resolve_language_id(voice, language_id, language)
+        try:
+            resolved_language_id = _resolve_language_id(voice, language_id, language)
+        except LanguageNotInModelError as exc:
+            return _error_response(400, str(exc))
 
         per_request_kwargs: dict[str, Any] = dict(synthesize_args)
+        if language:
+            per_request_kwargs["language"] = language
         if request_speaker_embedding is not None:
             per_request_kwargs["speaker_embedding"] = request_speaker_embedding
         if request_speaker_id is not None:

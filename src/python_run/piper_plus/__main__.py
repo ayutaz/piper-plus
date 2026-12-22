@@ -14,7 +14,7 @@ from typing import Any
 from . import PiperVoice
 from .const import DEFAULT_SENTENCE_SILENCE
 from .download import ensure_voice_exists, find_voice, get_voices, print_model_notice
-from .inference_config import InferenceConfig, resolve_language_id
+from .inference_config import InferenceConfig, LanguageNotInModelError, resolve_language
 
 
 _FILE = Path(__file__)
@@ -180,10 +180,13 @@ def main() -> None:
         metavar="LANG",
         help=(
             "Language of the text input: a code from the model config's "
-            "language_id_map (e.g. es) or a numeric language id. Selects the "
-            "rules that read Latin-script text and the model's language id; "
-            "it is an error if the model has no such language. Also the "
-            "default language_id for --json-input lines without one "
+            "language_id_map (e.g. es; pt, pt-BR, pt-br read Brazilian and "
+            "pt-PT, pt-pt European Portuguese, all with the id of pt) or a "
+            "numeric language id. Selects the rules that read Latin-script "
+            "text and the model's language id; it is an error if the model "
+            "has no such language. A model without a language_id_map gets a "
+            "warning and only the rules. Also the default language_id for "
+            "--json-input lines without language_id / language "
             "(default: Latin-script text is read as English, other scripts "
             "are detected per character)"
         ),
@@ -419,14 +422,17 @@ def main() -> None:
             "this model has none"
         )
 
-    # Resolve --language through the model's language_id_map (issue #1006)
+    # Resolve --language through the model's language_id_map (issue #1006,
+    # #1019 / #1399): an unknown code or id stops the run, a model without a
+    # map warns once and gets no id.
     if config.language is not None:
         try:
-            config.language_id = resolve_language_id(
-                config.language, voice.config.language_id_map
-            )
-        except ValueError as e:
-            parser.error(str(e))
+            selection = resolve_language(config.language, voice.config.language_id_map)
+        except LanguageNotInModelError as e:
+            parser.error(f"--language: {e}")
+        if selection.warning is not None:
+            print(f"Warning: --language: {selection.warning}", file=sys.stderr)
+        config.language_id = selection.language_id
         _LOGGER.debug(
             "Language: %s (language_id=%s)", config.language, config.language_id
         )
@@ -459,6 +465,43 @@ def main() -> None:
         )
 
         wrote_any = False
+        # A line's language_id / language follow the --language rules
+        # (Issue #1019 rule 5); a model without a map warns once per run.
+        warned_no_language_map = config.language is not None
+
+        def _line_language_id(entry: dict, line_number: int) -> int | None:
+            nonlocal warned_no_language_map
+            if "language_id" in entry:
+                value = entry["language_id"]
+                if not voice.config.language_id_map:
+                    return value
+                language = str(value) if isinstance(value, int) else None
+                if language is None or value < 0:
+                    print(
+                        f"piper-plus: JSON input line {line_number}: language_id "
+                        f"{value!r} is not an id of this model's language_id_map",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
+            elif "language" in entry:
+                language = str(entry["language"])
+            else:
+                return config.language_id
+            try:
+                selection = resolve_language(language, voice.config.language_id_map)
+            except LanguageNotInModelError as e:
+                print(
+                    f"piper-plus: JSON input line {line_number}: {e}", file=sys.stderr
+                )
+                sys.exit(1)
+            if selection.warning is not None and not warned_no_language_map:
+                print(
+                    f"Warning: JSON input line {line_number}: {selection.warning}",
+                    file=sys.stderr,
+                )
+                warned_no_language_map = True
+            return selection.language_id
+
         for line_number, line in enumerate(sys.stdin, start=1):
             line = line.strip()
             if not line:
@@ -475,7 +518,7 @@ def main() -> None:
             raw_audio = voice.synthesize_ids_to_raw(
                 phoneme_ids,
                 speaker_id=entry.get("speaker_id", config.speaker_id),
-                language_id=entry.get("language_id", config.language_id),
+                language_id=_line_language_id(entry, line_number),
                 length_scale=config.length_scale,
                 noise_scale=config.noise_scale,
                 noise_w=config.noise_w,

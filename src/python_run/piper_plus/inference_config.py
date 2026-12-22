@@ -7,21 +7,65 @@ from pathlib import Path
 from .const import DEFAULT_SENTENCE_SILENCE
 
 
-def resolve_language_id(
-    language: str, language_id_map: Mapping[str, int] | None
-) -> int:
-    """Resolve a ``--language`` value to an id in ``language_id_map``.
+# docs/spec/pt-dialect-contract.toml [language_codes]: the Portuguese codes
+# every runtime accepts and the phonemizer language each one reads with
+# (``pt`` the BR rules, ``pt-PT`` the EU rules). All five give the model the
+# id of ``pt`` in its language_id_map; other spellings (``PT-pt``) are not
+# accepted (Issue #1399).
+PT_DIALECT_CODES: Mapping[str, str] = {
+    "pt": "pt",
+    "pt-BR": "pt",
+    "pt-br": "pt",
+    "pt-PT": "pt-PT",
+    "pt-pt": "pt-PT",
+}
 
-    ``language`` is a language code from the model config's
-    ``language_id_map`` (e.g. ``es``) or a numeric language id, as the C++
-    CLI accepts. Raises :class:`ValueError` with a message naming the
-    available codes when the value is not in the map, or when the model has
-    no ``language_id_map``.
+
+class LanguageNotInModelError(ValueError):
+    """A language code or id the model's ``language_id_map`` does not have."""
+
+
+@dataclass(frozen=True)
+class LanguageSelection:
+    """What a language code (or numeric id) selects for a model.
+
+    ``language_id`` is the id for the model's ``lid`` input (``None`` for a
+    model without a ``language_id_map``). ``phonemizer_language`` is the
+    code the G2P reads Latin-script text with (``None`` for a numeric id:
+    the language of that id). ``warning`` is set for a model without a
+    ``language_id_map``: the language cannot be checked, so the code only
+    selects the G2P rules (Issue #1019 rule 4).
     """
+
+    language_id: int | None
+    phonemizer_language: str | None
+    warning: str | None = None
+
+
+def resolve_language(
+    language: str, language_id_map: Mapping[str, int] | None
+) -> LanguageSelection:
+    """Resolve a language code or numeric id against ``language_id_map``.
+
+    ``language`` is a code of the map (e.g. ``es``), one of the Portuguese
+    codes of :data:`PT_DIALECT_CODES` (the id of ``pt``, the G2P of the
+    dialect), or a numeric language id as the C++ CLI accepts. Raises
+    :class:`LanguageNotInModelError` naming the value and the available
+    codes when the map has no such language. A model without a map gets no
+    id and a ``warning``.
+    """
+    if language.isdigit():
+        phonemizer_language = None
+        key = language
+    else:
+        phonemizer_language = PT_DIALECT_CODES.get(language, language)
+        key = "pt" if language in PT_DIALECT_CODES else language
     if not language_id_map:
-        raise ValueError(
-            f"--language {language!r}: the model config has no language_id_map, "
-            "so the language cannot be selected"
+        return LanguageSelection(
+            None,
+            phonemizer_language,
+            f"language {language!r}: the model config has no language_id_map; "
+            "the model gets no language id",
         )
     available = ", ".join(
         code for code, _ in sorted(language_id_map.items(), key=lambda kv: kv[1])
@@ -29,17 +73,24 @@ def resolve_language_id(
     if language.isdigit():
         language_id = int(language)
         if language_id in language_id_map.values():
-            return language_id
-        raise ValueError(
-            f"--language: language id {language_id} is not in this model's "
+            return LanguageSelection(language_id, None)
+        raise LanguageNotInModelError(
+            f"language id {language_id} is not in this model's "
             f"language_id_map (available: {available})"
         )
-    if language in language_id_map:
-        return int(language_id_map[language])
-    raise ValueError(
-        f"--language: {language!r} is not in this model's language_id_map "
+    if key in language_id_map:
+        return LanguageSelection(int(language_id_map[key]), phonemizer_language)
+    raise LanguageNotInModelError(
+        f"language {language!r} is not in this model's language_id_map "
         f"(available: {available})"
     )
+
+
+def resolve_language_id(
+    language: str, language_id_map: Mapping[str, int] | None
+) -> int | None:
+    """The id :func:`resolve_language` selects (``None`` without a map)."""
+    return resolve_language(language, language_id_map).language_id
 
 
 @dataclass
@@ -99,6 +150,10 @@ class InferenceConfig:
         }
         if self.language_id is not None:
             args["language_id"] = self.language_id
+        if self.language is not None and not self.language.isdigit():
+            # The code also selects the G2P rules (a Portuguese dialect code
+            # reads with its dialect, docs/spec/pt-dialect-contract.toml).
+            args["language"] = self.language
         if self.speaker_embedding is not None:
             args["speaker_embedding"] = np.array(
                 self.speaker_embedding, dtype=np.float32

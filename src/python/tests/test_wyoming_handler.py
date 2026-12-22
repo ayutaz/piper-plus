@@ -482,3 +482,82 @@ class TestResolveLanguageEdgeCases:
         """空のvoice.nameでデフォルトを返すべき."""
         event = SimpleNamespace(voice=SimpleNamespace(language=None, name=""))
         assert resolve_language(event) == "ja"
+
+
+# ---------------------------------------------------------------------------
+# Portuguese dialect codes (Issue #1399, docs/spec/pt-dialect-contract.toml)
+# ---------------------------------------------------------------------------
+
+
+_PT_CODES = ("pt", "pt-BR", "pt-br", "pt-PT", "pt-pt")
+
+
+class TestPortugueseDialectCodes:
+    """The five contract codes reach PiperPlus unchanged (it picks the G2P)."""
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("code", _PT_CODES)
+    def test_voice_language_keeps_the_dialect_code(self, code):
+        event = SimpleNamespace(voice=SimpleNamespace(language=code, name=None))
+        assert resolve_language(event) == code
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("code", _PT_CODES)
+    def test_voice_name_keeps_the_dialect_code(self, code):
+        for name in (code, f"piper-plus-{code}"):
+            event = SimpleNamespace(voice=SimpleNamespace(language=None, name=name))
+            assert resolve_language(event) == code, name
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("code", ["PT-pt", "pt_PT", "pt-AO"])
+    def test_other_spellings_are_not_dialect_codes(self, code):
+        event = SimpleNamespace(voice=SimpleNamespace(language=code, name=None))
+        assert resolve_language(event) == "ja"
+
+    @pytest.mark.unit
+    def test_describe_lists_european_portuguese_for_a_pt_model(
+        self, make_handler, mock_piper_plus
+    ):
+        handler = make_handler()
+        captured: dict = {}
+        orig = _WYOMING_MAIN.build_info
+
+        orig_describe = _WYOMING_MAIN.Describe
+
+        def _build_info(languages=None):
+            captured["languages"] = languages
+            return MagicMock()
+
+        _WYOMING_MAIN.build_info = _build_info
+        _WYOMING_MAIN.Describe = MagicMock()
+        _WYOMING_MAIN.Describe.is_type = MagicMock(return_value=True)
+        try:
+            loop = asyncio.new_event_loop()
+            loop.run_until_complete(
+                handler.handle_event(SimpleNamespace(type="describe"))
+            )
+            loop.close()
+        finally:
+            _WYOMING_MAIN.build_info = orig
+            _WYOMING_MAIN.Describe = orig_describe
+        assert captured["languages"] == ["ja", "en", "zh", "es", "fr", "pt", "pt-PT"]
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("language", "language_id_map", "error"),
+        [
+            ("pt-PT", {"ja": 0, "pt": 5}, None),
+            ("pt-pt", {"ja": 0, "pt": 5}, None),
+            ("ja", {"ja": 0, "pt": 5}, None),
+            ("es", {}, None),
+            ("fr", {"ja": 0, "pt": 5}, "'fr' is not in this model's language_id_map"),
+            ("pt-PT", {"ja": 0}, "'pt-PT' is not in this model's language_id_map"),
+        ],
+    )
+    def test_check_default_language(self, language, language_id_map, error):
+        problem = _WYOMING_HANDLER.check_default_language(language, language_id_map)
+        if error is None:
+            assert problem is None
+        else:
+            assert error in problem
+            assert "available:" in problem

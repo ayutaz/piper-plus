@@ -45,11 +45,40 @@ def _extract_function(name: str) -> str:
     raise ValueError(f"function {name!r} not found in app.py")
 
 
+# ``resolve_language_id`` (and what it uses) comes from
+# ``piper_train.infer_onnx``, which this environment does not install: read
+# it from the repository's source the same way.
+_INFER_ONNX_PY = (
+    Path(__file__).resolve().parents[2] / "src/python/piper_train/infer_onnx.py"
+)
+_INFER_ONNX_NAMES = (
+    "PT_DIALECT_CODES",
+    "LanguageNotInModelError",
+    "resolve_language_id",
+)
+
+
+def _infer_onnx_language_source() -> str:
+    tree = ast.parse(_INFER_ONNX_PY.read_text(encoding="utf-8"))
+    parts = []
+    for node in tree.body:
+        name = None
+        if isinstance(node, ast.FunctionDef | ast.ClassDef):
+            name = node.name
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            name = node.target.id
+        if name in _INFER_ONNX_NAMES:
+            parts.append(ast.unparse(node))
+    assert len(parts) == len(_INFER_ONNX_NAMES), parts
+    return "\n\n".join(parts)
+
+
 # Execute only the function definitions in a minimal namespace
 _ns: dict = {
     "_SHORT_TEXT_THRESHOLD": _SHORT_TEXT_THRESHOLD,
     "np": np,
 }
+exec(_infer_onnx_language_source(), _ns)  # noqa: S102
 exec(  # noqa: S102
     textwrap.dedent(
         """
@@ -97,7 +126,9 @@ class TestSupportedLanguages:
     will fail loudly if anyone re-adds ko/sv without also publishing a
     checkpoint that supports them."""
 
-    EXPECTED_LANGUAGES = {"ja", "en", "zh", "es", "fr", "pt"}
+    # pt-PT reads European Portuguese with the model's pt language id
+    # (docs/spec/pt-dialect-contract.toml, Issue #1399).
+    EXPECTED_LANGUAGES = {"ja", "en", "zh", "es", "fr", "pt", "pt-PT"}
 
     def test_sample_texts_keys_match_supported_set(self):
         assert set(_SAMPLE_TEXTS_KEYS) == self.EXPECTED_LANGUAGES, (
@@ -330,6 +361,41 @@ class TestBuildSessionInputs:
         assert inputs["prosody_features"][0, 0].tolist() == [1, 2, 3]
         assert inputs["prosody_features"][0, 1].tolist() == [0, 0, 0]
 
+    _LID_SESSION_INPUTS = (
+        ("input", ["batch", "seq"]),
+        ("input_lengths", ["batch"]),
+        ("scales", [3]),
+        ("lid", ["batch"]),
+    )
+    _SIX_LANGS = {"ja": 0, "en": 1, "zh": 2, "es": 3, "fr": 4, "pt": 5}
+
+    def _lid(self, language, language_id_map):
+        inputs = _build_session_inputs(
+            session=_FakeOnnxSession(list(self._LID_SESSION_INPUTS)),
+            phoneme_ids=self._phoneme_ids(),
+            prosody_features_data=[],
+            speaker_id=0,
+            language=language,
+            language_id_map=language_id_map,
+            noise_scale=0.4,
+            length_scale=1.0,
+            noise_scale_w=0.5,
+        )
+        return inputs["lid"].tolist()
+
+    @pytest.mark.parametrize("code", ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"])
+    def test_pt_dialect_codes_use_the_pt_language_id(self, code):
+        """docs/spec/pt-dialect-contract.toml [language_codes] (Issue #1399)."""
+        assert self._lid(code, self._SIX_LANGS) == [5]
+
+    @pytest.mark.parametrize("code", ["ko", "PT-pt", "pt-AO"])
+    def test_code_not_in_map_raises_with_available_codes(self, code):
+        with pytest.raises(ValueError, match="available: ja, en, zh, es, fr, pt"):
+            self._lid(code, self._SIX_LANGS)
+
+    def test_no_map_feeds_lid_zero(self):
+        assert self._lid("es", {}) == [0]
+
     def test_malformed_export_only_speaker_embedding_raises(self):
         """PR #320 declares speaker_embedding + speaker_embedding_mask as a
         pair. A model with only one declared is a malformed export — fail
@@ -420,6 +486,8 @@ def _load_synthesize(phoneme_ids, config, session, calls):
 
     ns: dict = {
         "np": np,
+        "resolve_language_id": _ns["resolve_language_id"],
+        "LanguageNotInModelError": _ns["LanguageNotInModelError"],
         "_build_session_inputs": _build_session_inputs,
         "_is_short_text": _is_short_text,
         "gr": SimpleNamespace(Warning=lambda *_a, **_kw: None, Error=RuntimeError),
@@ -439,7 +507,14 @@ def _load_synthesize(phoneme_ids, config, session, calls):
         ids, prosody, *, noise_scale, length_scale, noise_scale_w, has_bos_eos=True
     ):
         calls.append(
-            ("prepare", list(ids), noise_scale, length_scale, noise_scale_w, has_bos_eos)
+            (
+                "prepare",
+                list(ids),
+                noise_scale,
+                length_scale,
+                noise_scale_w,
+                has_bos_eos,
+            )
         )
         return SimpleNamespace(
             phoneme_ids=list(_PLAN_IDS),
@@ -499,3 +574,19 @@ class TestSynthesizeShortText:
         assert (hop_size, sample_rate) == (512, 44100)
         assert result[0] == 44100
         assert len(result[1]) == 100
+
+
+class TestSynthesizeLanguage:
+    CONFIG = {
+        "audio": {"sample_rate": 22050, "hop_size": 256},
+        "phoneme_id_map": {"^": [9], "$": [10], "a": [5]},
+        "language_id_map": {"ja": 0, "en": 1},
+    }
+
+    def test_code_not_in_map_is_a_gradio_error(self):
+        """The UI shows the available codes instead of a Japanese lid."""
+        session = _SynthSession()
+        synthesize = _load_synthesize([9, 5, 10], self.CONFIG, session, [])
+        with pytest.raises(RuntimeError, match=r"'fr'.*available: ja, en"):
+            synthesize("Bonjour tout le monde.", "model.onnx", 0, "fr", 0.4, 1.0, 0.5)
+        assert session.last_feed is None

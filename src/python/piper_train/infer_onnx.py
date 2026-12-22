@@ -585,6 +585,55 @@ class _DominantLanguageDetector:
         return self._language_id_map.get(dominant, 0)
 
 
+# The Portuguese codes of docs/spec/pt-dialect-contract.toml [language_codes]
+# and the dialect each one selects. All five are read with the model's "pt"
+# language id; the dialect only picks the G2P (Issue #1399). Other spellings
+# (``PT-pt`` ...) are not language codes of the contract.
+PT_DIALECT_CODES: dict[str, str] = {
+    "pt": "pt",
+    "pt-BR": "pt",
+    "pt-br": "pt",
+    "pt-PT": "pt-PT",
+    "pt-pt": "pt-PT",
+}
+
+
+class LanguageNotInModelError(ValueError):
+    """A language code that the model's ``language_id_map`` does not have."""
+
+
+def resolve_language_id(
+    language: str, language_id_map: dict[str, int] | None
+) -> int | None:
+    """The ``language_id_map`` id of a language code (Issues #1399, #1019).
+
+    * A code of the map gives its id. The five Portuguese codes of
+      :data:`PT_DIALECT_CODES` give the id of ``"pt"``.
+    * ``None`` when the model has no map (the caller warns that the code
+      cannot select a language id and goes on), or for a multilingual
+      combination such as ``ja-en-zh`` whose codes are all in the map (the
+      caller detects the language from the text, as before).
+
+    Raises :class:`LanguageNotInModelError` (a :class:`ValueError`) naming
+    the code and the available codes for any other value.
+    """
+    if not language_id_map:
+        return None
+    key = "pt" if language in PT_DIALECT_CODES else language
+    if key in language_id_map:
+        return int(language_id_map[key])
+    parts = language.split("-")
+    if len(parts) > 1 and all(part in language_id_map for part in parts):
+        return None
+    available = ", ".join(
+        code for code, _ in sorted(language_id_map.items(), key=lambda kv: kv[1])
+    )
+    raise LanguageNotInModelError(
+        f"language {language!r} is not in this model's language_id_map "
+        f"(available: {available})"
+    )
+
+
 def _detect_dominant_language(text: str, language_id_map: dict[str, int]) -> int:
     """Detect the dominant language in text using Unicode ranges.
 
@@ -1093,9 +1142,13 @@ def main():
     )
     parser.add_argument(
         "--language",
-        default="ja",
-        help="Language for --text mode. Single (ja, en, zh, ko, es, pt, fr, sv) "
-        "or multilingual combo (ja-en, ja-en-zh-ko-sv, etc.) (default: ja)",
+        default=None,
+        help="Language for --text mode. Single (ja, en, zh, ko, es, pt, fr, sv; "
+        "pt / pt-BR / pt-br read Brazilian and pt-PT / pt-pt European "
+        "Portuguese, all with the model's pt language id) or multilingual "
+        "combo (ja-en, ja-en-zh-ko-sv, etc.). It is an error if the model's "
+        "language_id_map has no such language; a model without a "
+        "language_id_map warns and goes on (default: ja)",
     )
     parser.add_argument(
         "--speaker-id",
@@ -1337,14 +1390,37 @@ def main():
 
         _LOGGER.info("Loaded phoneme_id_map from %s", config_path)
 
+        # --language through the config's language_id_map, before the G2P
+        # (Issues #1399, #1019): a code the map lacks is an error; a model
+        # without a map warns once when --language is given and goes on.
+        # Without --language the text is read as Japanese, as before.
+        language = args.language if args.language is not None else "ja"
+        config_language_id_map = config.get("language_id_map") or {}
+        requested_language_id: int | None = config_language_id_map.get("ja")
+        if args.language is not None:
+            try:
+                requested_language_id = resolve_language_id(
+                    language, config_language_id_map
+                )
+            except LanguageNotInModelError as e:
+                print(f"Error: --language: {e}", file=sys.stderr)
+                sys.exit(2)
+        if args.language is not None and not config_language_id_map:
+            _LOGGER.warning(
+                "--language %r: the model config has no language_id_map, so no "
+                "language id is selected; the text is read as %r",
+                args.language,
+                args.language,
+            )
+
         # Load language_id_map (needed for multilingual auto-promotion)
-        language_id_map = config.get("language_id_map", {}) if has_lid else {}
+        language_id_map = config_language_id_map if has_lid else {}
 
         # Convert text to phoneme_ids and prosody_features
         phoneme_ids, prosody_features_data = text_to_phoneme_ids_and_prosody(
             args.text,
             phoneme_id_map,
-            language=args.language,
+            language=language,
             language_id_map=language_id_map,
             phoneme_type=config.get("phoneme_type"),
         )
@@ -1357,15 +1433,14 @@ def main():
         # Determine language_id from config
         language_id = 0  # default
         if has_lid:
-            language_id_map = config.get("language_id_map", {})
-            if args.language in language_id_map:
-                language_id = language_id_map[args.language]
-            elif "-" in args.language:
+            if requested_language_id is not None:
+                language_id = requested_language_id
+            elif "-" in language and config_language_id_map:
                 # Multilingual mode: detect dominant language from text
-                language_id = _detect_dominant_language(args.text, language_id_map)
-            _LOGGER.info(
-                "Using language_id=%d for language=%s", language_id, args.language
-            )
+                language_id = _detect_dominant_language(
+                    args.text, config_language_id_map
+                )
+            _LOGGER.info("Using language_id=%d for language=%s", language_id, language)
 
         # Create single utterance
         utt_data: dict = {

@@ -19,7 +19,14 @@ from wyoming.server import AsyncEventHandler, AsyncServer
 from wyoming.tts import Synthesize
 
 from piper_plus.api import PiperPlus
-from piper_wyoming.handler import SUPPORTED_LANGUAGES, build_info, resolve_language
+from piper_wyoming.handler import (
+    EUROPEAN_PORTUGUESE,
+    LANGUAGE_CODES,
+    SUPPORTED_LANGUAGES,
+    build_info,
+    check_default_language,
+    resolve_language,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -36,7 +43,7 @@ class PiperPlusEventHandler(AsyncEventHandler):
         writer: asyncio.StreamWriter,
         *,
         tts: PiperPlus,
-        default_language: str = "ja",
+        default_language: str | None = "ja",
         speaker_id: int = 0,
     ) -> None:
         super().__init__(reader, writer)
@@ -47,13 +54,13 @@ class PiperPlusEventHandler(AsyncEventHandler):
     async def handle_event(self, event: Event) -> bool:
         """Handle a Wyoming event.  Return True to keep connection open."""
         if Describe.is_type(event.type):
-            info = build_info(
-                languages=[
-                    lang
-                    for lang in self.tts.languages
-                    if lang in set(SUPPORTED_LANGUAGES)
-                ]
-            )
+            languages = [
+                lang for lang in self.tts.languages if lang in set(SUPPORTED_LANGUAGES)
+            ]
+            if "pt" in languages:
+                # European Portuguese reads with the EU rules and pt's id.
+                languages.append(EUROPEAN_PORTUGUESE)
+            info = build_info(languages=languages)
             await self.write_event(info.event())
             return True
 
@@ -144,9 +151,13 @@ def main() -> None:
     )
     parser.add_argument(
         "--language",
-        default="ja",
-        choices=list(SUPPORTED_LANGUAGES),
-        help="Default language (default: ja)",
+        default=None,
+        choices=list(LANGUAGE_CODES),
+        help=(
+            "Default language (default: ja). pt / pt-BR / pt-br read "
+            "Brazilian and pt-PT / pt-pt European Portuguese; it must be in "
+            "the model's language_id_map when it has one"
+        ),
     )
     parser.add_argument(
         "--device",
@@ -173,6 +184,23 @@ def main() -> None:
     logger.info("Loading model: %s (device=%s)", args.model, args.device)
     tts = PiperPlus(args.model, config=args.config, device=args.device)
     logger.info("Model loaded. Languages: %s", tts.languages)
+    # An explicit --language follows the piper-plus CLI rules (Issue #1019 /
+    # #1399): not in the model's language_id_map is an error, a model
+    # without a map warns. Without one the default is ja, or detection from
+    # the text when the model's map has no ja.
+    language_id_map = tts.language_id_map
+    language: str | None = args.language
+    if language is None:
+        if check_default_language("ja", language_id_map) is None:
+            language = "ja"
+    elif (problem := check_default_language(language, language_id_map)) is not None:
+        parser.error(problem)
+    elif not language_id_map:
+        logger.warning(
+            "--language %r: the model config has no language_id_map; "
+            "the model gets no language id",
+            args.language,
+        )
     # Usage notice for models with terms (docs/reference/model-resolution.md §9).
     # Imported here so that tests stubbing piper_plus need only piper_plus.api.
     from piper_plus.download import show_model_notice  # noqa: PLC0415
@@ -185,7 +213,7 @@ def main() -> None:
     handler_kwargs = {
         "tts": tts,
         "speaker_id": args.speaker_id,
-        "default_language": args.language,
+        "default_language": language,
     }
 
     try:

@@ -246,11 +246,13 @@ class TestTimingEndpointLanguageResolution:
         assert resp.status_code == 200
         assert captured["language_id"] is None
 
-    def test_unknown_language_code_returns_none(self, mock_timing_result):
+    def test_unknown_language_code_is_400(self, mock_timing_result):
+        # A code the map does not have is an error (Issue #1019 rule 3).
         client, captured = self._build(mock_timing_result, {"ja": 0, "en": 1})
         resp = client.get("/api/phoneme-timing?text=hello&language=fr")
-        assert resp.status_code == 200
-        assert captured["language_id"] is None
+        assert resp.status_code == 400
+        assert "available: ja, en" in resp.json()["error"]
+        assert "language_id" not in captured
 
 
 # ---------------------------------------------------------------------------

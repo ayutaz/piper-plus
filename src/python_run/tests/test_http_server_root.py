@@ -24,6 +24,7 @@ pytest.importorskip("httpx")
 pytest.importorskip("uvicorn")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from piper_plus.inference_config import LanguageNotInModelError  # noqa: E402
 from piper_plus.http_server import (  # noqa: E402
     MAX_TEXT_BYTES,
     _parse_bool_flag,
@@ -87,9 +88,28 @@ class TestResolveLanguageId:
         voice = _make_voice(language_id_map={"en": 0, "ja": 1, "zh": 2})
         assert _resolve_language_id(voice, None, "ja") == 1
 
-    def test_unknown_language_string_returns_none(self):
+    def test_unknown_language_string_raises(self):
+        # A code the map does not have is an error (Issue #1019 rule 3);
+        # the routes answer 400 (TestLanguageCodeRoutes).
         voice = _make_voice(language_id_map={"en": 0, "ja": 1})
-        assert _resolve_language_id(voice, None, "ko") is None
+        with pytest.raises(LanguageNotInModelError, match="available: en, ja"):
+            _resolve_language_id(voice, None, "ko")
+
+    @pytest.mark.parametrize("code", ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"])
+    def test_pt_dialect_codes_take_the_pt_id(self, code):
+        # docs/spec/pt-dialect-contract.toml [language_codes] (Issue #1399)
+        voice = _make_voice(language_id_map={"en": 0, "pt": 1})
+        assert _resolve_language_id(voice, None, code) == 1
+
+    @pytest.mark.parametrize("code", ["PT-pt", "pt_PT"])
+    def test_other_pt_spellings_raise(self, code):
+        voice = _make_voice(language_id_map={"en": 0, "pt": 1})
+        with pytest.raises(LanguageNotInModelError):
+            _resolve_language_id(voice, None, code)
+
+    def test_language_string_without_map_returns_none(self):
+        voice = _make_voice(language_id_map=None)
+        assert _resolve_language_id(voice, None, "es") is None
 
     def test_language_id_takes_priority_over_language(self):
         voice = _make_voice(language_id_map={"en": 0, "ja": 1})
@@ -141,6 +161,45 @@ class TestResolveLanguageId:
         # `int("  1  ")` strips whitespace and parses to 1.
         voice = _make_voice(language_id_map={"en": 0, "ja": 1})
         assert _resolve_language_id(voice, "  1  ", None) == 1
+
+
+# ---------------------------------------------------------------------------
+# `?language=` on the routes (Issue #1019 / #1399)
+# ---------------------------------------------------------------------------
+
+
+class TestLanguageCodeRoutes:
+    @pytest.fixture
+    def voice(self) -> MagicMock:
+        voice = _make_voice(language_id_map={"en": 0, "pt": 1})
+        voice.synthesize_with_timing.return_value = (b"", None)
+        return voice
+
+    @pytest.mark.parametrize("route", ["/", "/api/phoneme-timing"])
+    def test_unknown_code_is_400_with_the_available_codes(self, voice, route):
+        client = TestClient(create_app(voice, synthesize_args={}))
+        resp = client.get(route, params={"text": "ola", "language": "ko"})
+        assert resp.status_code == 400
+        error = resp.json()["error"]
+        assert "'ko'" in error
+        assert "available: en, pt" in error
+        voice.synthesize.assert_not_called()
+        voice.synthesize_with_timing.assert_not_called()
+
+    def test_pt_pt_reaches_the_voice_with_the_pt_id(self, voice):
+        client = TestClient(create_app(voice, synthesize_args={}))
+        resp = client.get("/", params={"text": "noite", "language": "pt-PT"})
+        assert resp.status_code == 200
+        kwargs = voice.synthesize.call_args.kwargs
+        assert kwargs["language_id"] == 1
+        assert kwargs["language"] == "pt-PT"
+
+    def test_pt_pt_reaches_the_timing_voice(self, voice):
+        client = TestClient(create_app(voice, synthesize_args={}))
+        client.get("/api/phoneme-timing", params={"text": "noite", "language": "pt-pt"})
+        kwargs = voice.synthesize_with_timing.call_args.kwargs
+        assert kwargs["language_id"] == 1
+        assert kwargs["language"] == "pt-pt"
 
 
 # ---------------------------------------------------------------------------
