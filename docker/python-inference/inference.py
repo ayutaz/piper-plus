@@ -40,8 +40,9 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from piper_plus_g2p.base import Phonemizer
 from piper_plus_g2p.registry import get_phonemizer
-from piper_plus_g2p.ssml import SSMLParser
+from piper_plus_g2p.ssml import SSMLParser, is_ssml_envelope
 from piper_train.infer_onnx import (
     EncodedPhonemes,
     encode_text,
@@ -61,6 +62,20 @@ try:
     from piper_plus.text_splitter import split_sentences
 except ImportError:
     from piper_plus_text_splitter import split_sentences
+
+
+def _strip_control_chars(text: str) -> str:
+    """Strip control characters (docs/spec/input-sanitize-contract.toml).
+
+    The phonemizer strips them too, but only per sentence: the streaming
+    entry point strips first, so the sentence splitter and the SSML envelope
+    check read the text that is spoken (``"\x1c<speak>A. B.</speak>"`` is
+    one SSML unit, as in ``PiperVoice``). The image has piper_plus_g2p, whose
+    ``Phonemizer._strip_control_chars`` implements the rule and uses no
+    instance state.
+    """
+    return Phonemizer._strip_control_chars(None, text)  # type: ignore[arg-type]
+
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -84,10 +99,11 @@ def _split_sentences(text: str) -> list[str]:
     copy here: issue #1078), so "3.14", "３．５" and "e.g." stay inside one
     sentence and are read the same as in ``PiperVoice``. SSML is one unit: the
     phonemizer parses it downstream and it must not be torn across chunks.
-    The same SSML check as ``PiperVoice`` (``<speak`` followed by whitespace
-    or ``>``) also catches ``<speak\n>``.
+    SSML here is the SSML envelope of #1080 (``is_ssml_envelope``: leading
+    Unicode White_Space, then ``<speak`` followed by White_Space, ``>`` or
+    ``/``), the same check as ``PiperVoice``.
     """
-    if SSMLParser.is_ssml(text):
+    if is_ssml_envelope(text):
         stripped = text.strip()
         return [stripped] if stripped else []
     return split_sentences(text)
@@ -502,9 +518,10 @@ class PiperInferenceEngine:
 
         SSML is treated as a single chunk (the phonemizer parses it
         end-to-end), so callers that pass ``<speak>...</speak>`` still get a
-        valid response, just not a low-latency one.
+        valid response, just not a low-latency one. Control characters are
+        stripped before splitting (``_strip_control_chars``).
         """
-        sentences = _split_sentences(text)
+        sentences = _split_sentences(_strip_control_chars(text))
         if not sentences:
             return
         for sentence in sentences:
@@ -817,8 +834,12 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
         return {"status": "healthy"}
 
     def _is_short_text(text: str, threshold: int = 10) -> bool:
-        """Check if text is short (excluding whitespace)."""
-        if text.lstrip().startswith(("<speak>", "<speak ")):
+        """Check if text is short (excluding whitespace); SSML never is.
+
+        SSML is what ``SSMLParser.is_ssml`` detects, as in ``PiperVoice``
+        (#1092 / #1080): ``<speaker>`` and a bare ``<speak`` are plain text.
+        """
+        if SSMLParser.is_ssml(text):
             return False
         return sum(1 for c in text if not c.isspace()) <= threshold
 

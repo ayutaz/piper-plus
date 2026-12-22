@@ -29,6 +29,7 @@ from .inline_phonemes import (
     parse_inline_phonemes,
 )
 from .phonemize.prosody import ProsodyPhonemes, ProsodyRow, prosody_of
+from .phonemize.ssml import SSMLParser, is_ssml_envelope
 from .phonemize.token_mapper import FIXED_PUA_MAPPING
 from .text_sanitize import strip_control_chars
 from .timing import (
@@ -185,12 +186,14 @@ def is_short_text(text: str) -> bool:
     Mirror of the inline check in :py:meth:`PiperVoice.synthesize_stream_raw`.
     Exposed at module scope so tests can exercise the canonical decision
     without re-implementing the rule (see test_short_text_mitigation.py:
-    ``TestShortTextDetection``). SSML payloads always bypass Strategy C.
+    ``TestShortTextDetection``). SSML payloads always bypass Strategy C: an
+    input is SSML here when :meth:`SSMLParser.is_ssml` detects it (leading
+    Unicode White_Space, then ``<speak`` followed by White_Space or ``>``;
+    #1092 / #1080). ``<speaker>`` and a bare ``<speak`` are plain text.
     """
-    stripped = text.lstrip()
-    is_ssml = stripped.startswith(("<speak>", "<speak "))
-    if is_ssml:
+    if SSMLParser.is_ssml(text):
         return False
+    stripped = text.lstrip()
     non_space = sum(1 for c in stripped if not c.isspace())
     return non_space <= SHORT_TEXT_CHARS
 
@@ -955,17 +958,12 @@ class PiperVoice:
         """Split ``text`` into sentences using the same rules as :meth:`phonemize`.
 
         Returns an empty list for empty / whitespace-only input. SSML markup
-        (``<speak>...``) is returned as a single-element list to preserve
-        markup structure.
+        (``<speak>...``, see :func:`is_ssml_envelope`) is returned as a
+        single-element list to preserve markup structure.
         """
         from .text_splitter import split_sentences
 
-        stripped = text.lstrip()
-        is_ssml = stripped.startswith("<speak") and (
-            len(stripped) == len("<speak")
-            or stripped[len("<speak")] in (">", " ", "\t", "\n", "\r")
-        )
-        if is_ssml:
+        if is_ssml_envelope(text):
             return [text]
         if not text.strip():
             return []
@@ -1388,8 +1386,6 @@ class PiperVoice:
         # Strip control characters first, so the short-text check, SSML
         # detection and sentence splitting read the text that is spoken.
         text = strip_control_chars(text)
-        from .phonemize.ssml import SSMLParser
-
         if SSMLParser.is_ssml(text):
             yield from self._synthesize_ssml_segments(
                 text,

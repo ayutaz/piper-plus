@@ -7,7 +7,7 @@ module.
 """
 
 import ast
-import textwrap
+import json
 from pathlib import Path
 
 import numpy as np
@@ -45,22 +45,25 @@ def _extract_function(name: str) -> str:
     raise ValueError(f"function {name!r} not found in app.py")
 
 
+def _extract_assignment(name: str) -> str:
+    """Return the source of a top-level ``name = ...`` assignment in app.py."""
+    for node in _tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == name for t in node.targets
+        ):
+            return ast.unparse(node)
+    raise ValueError(f"assignment {name!r} not found in app.py")
+
+
 # Execute only the function definitions in a minimal namespace
 _ns: dict = {
     "_SHORT_TEXT_THRESHOLD": _SHORT_TEXT_THRESHOLD,
     "np": np,
 }
-exec(  # noqa: S102
-    textwrap.dedent(
-        """
-def _is_short_text(text: str, threshold: int = _SHORT_TEXT_THRESHOLD) -> bool:
-    if text.lstrip().startswith(("<speak>", "<speak ")):
-        return False
-    return sum(1 for c in text if not c.isspace()) <= threshold
-"""
-    ),
-    _ns,
-)
+exec("import re", _ns)  # noqa: S102
+exec(_extract_assignment("_RE_SSML"), _ns)  # noqa: S102
+exec(_extract_function("_is_short_text"), _ns)  # noqa: S102
+_RE_SSML = _ns["_RE_SSML"]
 _is_short_text = _ns["_is_short_text"]
 
 exec(_extract_function("_build_session_inputs"), _ns)  # noqa: S102
@@ -168,6 +171,35 @@ class TestIsShortText:
         """Custom threshold parameter works correctly."""
         assert _is_short_text("abc", threshold=3) is True
         assert _is_short_text("abcd", threshold=3) is False
+
+
+def _find_fixture(*relative: str) -> Path:
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent.joinpath("tests", "fixtures", *relative)
+        if candidate.exists():
+            return candidate
+    raise FileNotFoundError("/".join(("tests", "fixtures", *relative)))
+
+
+_SSML_FIXTURE = json.loads(
+    _find_fixture("ssml", "contract.json").read_text(encoding="utf-8")
+)
+_SHORT_TEXT_CASES = json.loads(
+    _find_fixture("short_text", "contract.json").read_text(encoding="utf-8")
+)["is_short_cases"]
+
+
+class TestSsmlDetection:
+    """Strategy C skips detected SSML (#1092 / #1080), as the other runtimes."""
+
+    def test_detection_regex_matches_fixture(self):
+        assert _RE_SSML.pattern == _SSML_FIXTURE["detection"]["regex"]
+
+    @pytest.mark.parametrize(
+        "case", _SHORT_TEXT_CASES, ids=[c["name"] for c in _SHORT_TEXT_CASES]
+    )
+    def test_is_short_text_matches_shared_cases(self, case):
+        assert _is_short_text(case["text"]) is case["is_short"]
 
 
 # ---------------------------------------------------------------------------
@@ -439,7 +471,14 @@ def _load_synthesize(phoneme_ids, config, session, calls):
         ids, prosody, *, noise_scale, length_scale, noise_scale_w, has_bos_eos=True
     ):
         calls.append(
-            ("prepare", list(ids), noise_scale, length_scale, noise_scale_w, has_bos_eos)
+            (
+                "prepare",
+                list(ids),
+                noise_scale,
+                length_scale,
+                noise_scale_w,
+                has_bos_eos,
+            )
         )
         return SimpleNamespace(
             phoneme_ids=list(_PLAN_IDS),

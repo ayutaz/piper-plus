@@ -19,11 +19,13 @@ from piper_plus.phonemize.ssml import (
 )
 
 
-def test_process_ssml_enforces_utf8_byte_limit():
+def test_process_ssml_counts_code_points_not_utf8_bytes():
+    # 33,347 code points but over 100,000 UTF-8 bytes: the limit counts code
+    # points (#1080), so this is accepted. Before #1080 it was rejected.
     text = "<speak>" + "あ" * 33_332 + "</speak>"
     assert len(text.encode("utf-8")) > 100_000
-    with pytest.raises(SSMLInputError):
-        process_ssml(text)
+    segments = process_ssml(text)
+    assert [s.phoneme_text for s in segments] == ["あ" * 33_332]
 
 
 def test_process_ssml_sanitizes_nonfinite_rate_and_negative_break():
@@ -38,12 +40,16 @@ def test_process_ssml_sanitizes_nonfinite_rate_and_negative_break():
     assert capped[0].length_scale == 5.0
 
 
-def test_process_ssml_rejects_nonfinite_break_and_extreme_total_pause():
+def test_process_ssml_clamps_each_break_and_has_no_total_limit():
     segments = process_ssml('<speak><break time="nan"/></speak>')
     assert all(segment.silence_ms == 0 for segment in segments)
 
-    with pytest.raises(SSMLInputError):
-        process_ssml('<speak><break time="30s"/><break time="30.001s"/></speak>')
+    # Each <break> is clamped to 60 s; the total is not limited (#1080).
+    # Before #1080 a total over 60 s raised SSMLInputError.
+    segments = process_ssml(
+        '<speak><break time="30s"/><break time="30.001s"/><break time="90s"/></speak>'
+    )
+    assert [s.silence_ms for s in segments] == [30_000, 30_001, 60_000]
 
 
 def test_empty_and_break_only_ssml_do_not_create_noise_text():
@@ -118,6 +124,10 @@ def _ssml_fixture() -> dict:
 
 
 FIXTURE_CASES = _ssml_fixture()["cases"]
+SIZE_CASES = _ssml_fixture()["size_cases"]
+# XML well-formedness cases (comments, CDATA, entities, namespaces, ...):
+# parsed the same way as ``cases``.
+XML_CASES = _ssml_fixture()["xml_cases"]
 
 
 @pytest.fixture(scope="module")
@@ -163,6 +173,7 @@ def _assert_segments_equal(case_id: str, got: list[dict], expected: list[dict]):
 
 def test_ssml_fixture_has_cases():
     assert len(FIXTURE_CASES) >= 20
+    assert len(XML_CASES) >= 40
 
 
 def test_fallback_parser_is_loaded(fallback_module):
@@ -177,10 +188,63 @@ def test_fallback_constants_match_fixture(fallback_module):
     assert fixture["break_strength"]["map"] == parser.BREAK_STRENGTH_MS
     assert fixture["prosody_rate"]["named_map"] == parser.RATE_NAMES
     assert parser._RE_SSML.pattern == fixture["detection"]["regex"]
-    assert (
-        (fixture["size_limit"]["python_max_ssml_bytes"])
-        == fallback_module._MAX_SSML_BYTES
+    assert fixture["break_time"]["max_ms"] == fallback_module.MAX_BREAK_MS
+    assert fixture["prosody_rate"]["max_rate"] == fallback_module.MAX_RATE
+    assert fixture["size_limit"]["max_code_points"] == fallback_module._MAX_SSML_SIZE
+    assert fixture["size_limit"]["unit"] == "unicode_code_points"
+    assert [ord(c) for c in fallback_module.UNICODE_WHITE_SPACE] == (
+        fixture["whitespace"]["code_points"]
     )
+    # The grammar is matched in full (fullmatch), so the fixture's anchors
+    # are not part of the compiled pattern.
+    assert (
+        "^" + fallback_module._RE_NUMBER.pattern + "$" == (fixture["number"]["grammar"])
+    )
+    assert fixture["number"]["overflow"] == "+inf"
+    assert fallback_module._parse_number("9" * 400) == math.inf
+
+
+def test_fallback_time_empty_value_matches_fixture(fallback_module):
+    fixture = _ssml_fixture()
+    assert (
+        fallback_module.SSMLParser._parse_break_time("")
+        == (fixture["break_time"]["empty_value_ms"])
+    )
+
+
+def test_fallback_segment_defaults_match_fixture(fallback_module):
+    defaults = _ssml_fixture()["segment_defaults"]
+    segment = fallback_module.SSMLSegment(text=defaults["text"])
+    assert segment.text == defaults["text"]
+    assert segment.break_ms == defaults["break_ms"]
+    assert segment.rate == defaults["rate"]
+
+
+def test_fallback_walk_semantics_match_fixture(fallback_module):
+    walk = _ssml_fixture()["walk_semantics"]
+    parse = fallback_module.SSMLParser.parse
+
+    tail = parse('<speak><prosody rate="slow">a</prosody>b</speak>')
+    tail_rate = 1.0 if walk["tail_inherits_parent_rate"] else 1.25
+    assert [(s.text, s.rate) for s in tail] == [("a", 1.25), ("b", tail_rate)]
+
+    kept = parse('<speak>a<break time="0ms"/><break time="5ms"/></speak>')
+    expected = [("a", 0), ("", 5)]
+    if not walk["merge_drops_empty_zero_break"]:
+        expected.insert(1, ("", 0))
+    assert [(s.text, s.break_ms) for s in kept] == expected
+
+    assert walk["empty_result_replacement"] == "single empty segment"
+    empty = parse("<speak> </speak>")
+    assert len(empty) == 1
+    assert (empty[0].text, empty[0].break_ms, empty[0].rate) == ("", 0, 1.0)
+
+    namespaced = parse(
+        '<speak xmlns="http://www.w3.org/2001/10/synthesis">'
+        '<prosody rate="fast">a</prosody></speak>'
+    )
+    namespaced_rate = 0.8 if walk["strip_xml_namespace_for_tag_match"] else 1.0
+    assert [(s.text, s.rate) for s in namespaced] == [("a", namespaced_rate)]
 
 
 @pytest.mark.parametrize(
@@ -191,18 +255,114 @@ def test_fallback_parser_matches_fixture_case(fallback_module, case):
     _assert_segments_equal(case["id"], got, case["expected"])
 
 
-@pytest.mark.parametrize(
-    "case", FIXTURE_CASES, ids=[case["id"] for case in FIXTURE_CASES]
-)
-def test_process_ssml_with_fallback_matches_fixture_case(fallback_module, case):
-    # process_ssml is what PiperVoice calls; its limits (total pause, rate
-    # ceiling, UTF-8 byte size) are not reached by any entry of `cases`.
-    got = [
+def _process_ssml_as_json(process_ssml_fn, text: str) -> list[dict]:
+    return [
         {
             "text": s.phoneme_text,
             "break_ms": s.silence_ms,
             "rate": float(s.length_scale),
         }
-        for s in fallback_module.process_ssml(case["ssml"])
+        for s in process_ssml_fn(text)
     ]
+
+
+def _size_case_text(case: dict) -> str:
+    parts = case["ssml_parts"]
+    return parts["prefix"] + parts["repeat"] * parts["count"] + parts["suffix"]
+
+
+@pytest.mark.parametrize(
+    "case", FIXTURE_CASES, ids=[case["id"] for case in FIXTURE_CASES]
+)
+def test_process_ssml_with_fallback_matches_fixture_case(fallback_module, case):
+    # process_ssml is what PiperVoice calls (the synthesis entry point).
+    got = _process_ssml_as_json(fallback_module.process_ssml, case["ssml"])
     _assert_segments_equal(case["id"], got, case["expected"])
+
+
+@pytest.mark.parametrize(
+    "case", FIXTURE_CASES, ids=[case["id"] for case in FIXTURE_CASES]
+)
+def test_process_ssml_with_canonical_matches_fixture_case(case):
+    # piper_plus_g2p is importable here, so the canonical parser is used.
+    assert SSMLParser.__module__ == "piper_plus_g2p.ssml"
+    got = _process_ssml_as_json(process_ssml, case["ssml"])
+    _assert_segments_equal(case["id"], got, case["expected"])
+
+
+@pytest.mark.parametrize("case", XML_CASES, ids=[case["id"] for case in XML_CASES])
+def test_fallback_parser_matches_xml_case(fallback_module, case):
+    got = _as_json(fallback_module.SSMLParser.parse(case["ssml"]))
+    _assert_segments_equal(case["id"], got, case["expected"])
+
+
+@pytest.mark.parametrize("case", XML_CASES, ids=[case["id"] for case in XML_CASES])
+def test_process_ssml_with_fallback_matches_xml_case(fallback_module, case):
+    got = _process_ssml_as_json(fallback_module.process_ssml, case["ssml"])
+    _assert_segments_equal(case["id"], got, case["expected"])
+
+
+@pytest.mark.parametrize("case", XML_CASES, ids=[case["id"] for case in XML_CASES])
+def test_process_ssml_with_canonical_matches_xml_case(case):
+    got = _process_ssml_as_json(process_ssml, case["ssml"])
+    _assert_segments_equal(case["id"], got, case["expected"])
+
+
+def _assert_size_case(case: dict, parse, error_type) -> None:
+    text = _size_case_text(case)
+    if case["error"]:
+        with pytest.raises(error_type):
+            parse(text)
+        return
+    defaults = _ssml_fixture()["segment_defaults"]
+    expected = [
+        {
+            "text": case["ssml_parts"]["repeat"] * case["ssml_parts"]["count"],
+            "break_ms": defaults["break_ms"],
+            "rate": defaults["rate"],
+        }
+    ]
+    _assert_segments_equal(case["id"], parse(text), expected)
+
+
+@pytest.mark.parametrize("case", SIZE_CASES, ids=[case["id"] for case in SIZE_CASES])
+def test_fallback_parser_matches_size_case(fallback_module, case):
+    _assert_size_case(
+        case,
+        lambda text: _as_json(fallback_module.SSMLParser.parse(text)),
+        fallback_module.SSMLInputError,
+    )
+
+
+@pytest.mark.parametrize("case", SIZE_CASES, ids=[case["id"] for case in SIZE_CASES])
+def test_process_ssml_with_fallback_matches_size_case(fallback_module, case):
+    _assert_size_case(
+        case,
+        lambda text: _process_ssml_as_json(fallback_module.process_ssml, text),
+        fallback_module.SSMLInputError,
+    )
+
+
+@pytest.mark.parametrize("case", SIZE_CASES, ids=[case["id"] for case in SIZE_CASES])
+def test_process_ssml_with_canonical_matches_size_case(case):
+    _assert_size_case(
+        case,
+        lambda text: _process_ssml_as_json(process_ssml, text),
+        SSMLInputError,
+    )
+
+
+def test_runtime_is_ssml_envelope_is_canonical_when_available():
+    from piper_plus.phonemize.ssml import is_ssml_envelope
+    from piper_plus_g2p.ssml import is_ssml_envelope as canonical
+
+    assert is_ssml_envelope is canonical
+
+
+@pytest.mark.parametrize(
+    "case",
+    _ssml_fixture()["envelope_cases"],
+    ids=[case["id"] for case in _ssml_fixture()["envelope_cases"]],
+)
+def test_fallback_is_ssml_envelope_matches_fixture(fallback_module, case):
+    assert fallback_module.is_ssml_envelope(case["text"]) is case["whole_unit"]

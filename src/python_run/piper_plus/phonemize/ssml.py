@@ -35,11 +35,10 @@ from defusedxml.common import DefusedXmlException
 
 _LOGGER = logging.getLogger(__name__)
 
-_MAX_SSML_BYTES = 100_000
-_MAX_TOTAL_BREAK_MS = 60_000
-# Match the public Python API's length_scale upper bound and prevent a
-# finite-but-extreme SSML rate from creating an unbounded synthesis request.
-_MAX_SSML_RATE = 5.0
+# An SSML input longer than this many Unicode code points (``len`` of a
+# ``str``) is rejected; plain text is not checked (#1080). Before #1080 the
+# runtime counted UTF-8 bytes.
+_MAX_SSML_SIZE = 100_000
 
 
 class SSMLInputError(ValueError):
@@ -72,14 +71,58 @@ def _strip_ssml_tags(text: str) -> str:
 
 
 # Try importing the canonical parser from the G2P package.  If it is not
-# installed (the runtime package does not list it as a hard dependency),
-# fall back to a minimal re-implementation that covers the same SSML
-# subset without adding a new requirement.
+# installed (the runtime package does not list it as a hard dependency), or it
+# is a release from before #1080 that lacks the names below, fall back to a
+# minimal re-implementation of the same rules (docs/spec/ssml-contract.toml)
+# without adding a new requirement.
 try:
-    from piper_plus_g2p.ssml import SSMLParser, SSMLSegment  # noqa: F401
+    from piper_plus_g2p.ssml import (  # noqa: F401
+        MAX_BREAK_MS,
+        MAX_RATE,
+        UNICODE_WHITE_SPACE,
+        SSMLParser,
+        SSMLSegment,
+        is_ssml_envelope,
+    )
 except ImportError:
-    import re
     from dataclasses import dataclass as _dataclass
+
+    # One <break> lasts at most this long; a longer one is clamped.
+    MAX_BREAK_MS = 60_000  # type: ignore[misc]
+    # A <prosody rate> length_scale above this is clamped.
+    MAX_RATE = 5.0  # type: ignore[misc]
+    # Unicode White_Space (25 code points). Python's str.isspace / strip also
+    # accept U+001C..U+001F, so the set is spelled out.
+    UNICODE_WHITE_SPACE = (  # type: ignore[misc]
+        "\t\n\v\f\r \x85\xa0\u1680"
+        "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+        "\u2028\u2029\u202f\u205f\u3000"
+    )
+    # Strict decimal number, matched in full: no exponent, inf / nan, "_",
+    # full-width digits or inner whitespace (``float()`` accepts all of them).
+    _RE_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
+
+    def _parse_number(text: str) -> float | None:
+        """Parse a strict decimal number, or return ``None``."""
+        if not _RE_NUMBER.fullmatch(text):
+            return None
+        # A grammar-valid string with hundreds of digits overflows to inf.
+        return float(text)
+
+    def is_ssml_envelope(text: str) -> bool:  # type: ignore[misc]
+        """Return True if *text* is handed on as one SSML unit (#1080).
+
+        Sentence splitters keep the whole input as one SSML document when,
+        after skipping leading Unicode White_Space, it starts with the
+        lowercase ``<speak`` followed by White_Space, ``>`` or ``/``.
+        ``<speaker>`` and a bare ``<speak`` are plain text. The short-text
+        strategy uses :meth:`SSMLParser.is_ssml` instead.
+        """
+        rest = text.lstrip(UNICODE_WHITE_SPACE)
+        if not rest.startswith("<speak"):
+            return False
+        after = rest[len("<speak") : len("<speak") + 1]
+        return after != "" and (after in UNICODE_WHITE_SPACE or after in ">/")
 
     @_dataclass
     class SSMLSegment:  # type: ignore[no-redef]
@@ -103,7 +146,11 @@ except ImportError:
             "fast": 0.8,
             "x-fast": 0.6,
         }
-        _RE_SSML = re.compile(r"^\s*<speak[\s>]", re.DOTALL)
+        _RE_SSML = re.compile(
+            r"^[\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*"
+            r"<speak[\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000>]",
+            re.DOTALL,
+        )
 
         @staticmethod
         def is_ssml(text: str) -> bool:
@@ -113,19 +160,30 @@ except ImportError:
         def parse(ssml_text: str) -> list:
             if not SSMLParser.is_ssml(ssml_text):
                 return [SSMLSegment(text=ssml_text)]
+            if len(ssml_text) > _MAX_SSML_SIZE:
+                raise SSMLInputError(
+                    f"SSML input too large: {len(ssml_text)} code points "
+                    f"(max: {_MAX_SSML_SIZE})"
+                )
             try:
+                # Leading U+3000 / U+00A0 / U+0085 etc. pass detection but
+                # are not XML whitespace.
                 root = DefusedET.fromstring(
-                    ssml_text,
+                    ssml_text.lstrip(UNICODE_WHITE_SPACE),
                     forbid_dtd=True,
                     forbid_entities=True,
                     forbid_external=True,
                 )
             except DefusedET.ParseError:
-                stripped = _strip_ssml_tags(ssml_text).strip()
+                stripped = _strip_ssml_tags(ssml_text).strip(UNICODE_WHITE_SPACE)
                 return [SSMLSegment(text=stripped if stripped else ssml_text)]
             segments: list = []
             SSMLParser._walk(root, 1.0, segments)
-            merged = [s for s in segments if s.text.strip() or s.break_ms > 0]
+            merged = [
+                s
+                for s in segments
+                if s.text.strip(UNICODE_WHITE_SPACE) or s.break_ms > 0
+            ]
             return merged if merged else [SSMLSegment(text="")]
 
         @staticmethod
@@ -141,12 +199,16 @@ except ImportError:
                 ra = element.get("rate")
                 if ra is not None:
                     rate = SSMLParser._parse_rate(ra)
-            if element.text and element.text.strip():
-                segments.append(SSMLSegment(text=element.text.strip(), rate=rate))
+            # Trim Unicode White_Space only (str.strip also removes
+            # U+001C..U+001F, which are kept).
+            text = (element.text or "").strip(UNICODE_WHITE_SPACE)
+            if text:
+                segments.append(SSMLSegment(text=text, rate=rate))
             for child in element:
                 SSMLParser._walk(child, rate, segments)
-                if child.tail and child.tail.strip():
-                    segments.append(SSMLSegment(text=child.tail.strip(), rate=rate))
+                tail = (child.tail or "").strip(UNICODE_WHITE_SPACE)
+                if tail:
+                    segments.append(SSMLSegment(text=tail, rate=rate))
 
         @staticmethod
         def _resolve_break(element):
@@ -155,46 +217,57 @@ except ImportError:
                 return SSMLParser._parse_break_time(t)
             s = element.get("strength")
             if s is not None:
-                return SSMLParser.BREAK_STRENGTH_MS.get(s.lower(), 400)
+                return SSMLParser.BREAK_STRENGTH_MS.get(
+                    s.strip(UNICODE_WHITE_SPACE).lower(), 400
+                )
             return 400
 
         @staticmethod
         def _parse_break_time(time_str):
-            time_str = time_str.strip().lower()
-            if time_str.endswith("ms"):
-                try:
-                    return int(float(time_str[:-2]))
-                except ValueError:
-                    return 0
-            if time_str.endswith("s"):
-                try:
-                    return int(float(time_str[:-1]) * 1000)
-                except ValueError:
-                    return 0
-            try:
-                return int(float(time_str))
-            except ValueError:
+            text = time_str.strip(UNICODE_WHITE_SPACE).lower()
+            if text.endswith("ms"):
+                number, scale = text[:-2], 1.0
+            elif text.endswith("s"):
+                number, scale = text[:-1], 1000.0
+            else:
+                number, scale = text, 1.0
+            value = _parse_number(number)
+            if value is None:
                 return 0
+            ms = value * scale
+            if ms >= MAX_BREAK_MS:
+                return MAX_BREAK_MS
+            if ms <= 0:
+                return 0
+            return int(ms)
 
         @staticmethod
         def _parse_rate(rate_str):
-            rate_str = rate_str.strip().lower()
-            if rate_str in SSMLParser.RATE_NAMES:
-                return SSMLParser.RATE_NAMES[rate_str]
-            if rate_str.endswith("%"):
-                try:
-                    pct = float(rate_str[:-1])
-                    return 100.0 / pct if pct > 0 else 1.0
-                except ValueError:
+            text = rate_str.strip(UNICODE_WHITE_SPACE).lower()
+            if text in SSMLParser.RATE_NAMES:
+                return SSMLParser.RATE_NAMES[text]
+            if text.endswith("%"):
+                pct = _parse_number(text[:-1])
+                if pct is None or not pct > 0:
                     return 1.0
-            try:
-                val = float(rate_str)
-                return val if val > 0 else 1.0
-            except ValueError:
+                value = 100.0 / pct
+            else:
+                parsed = _parse_number(text)
+                if parsed is None:
+                    return 1.0
+                value = parsed
+            if not math.isfinite(value) or value <= 0:
                 return 1.0
+            return min(value, MAX_RATE)
 
 
-__all__ = ["SSMLInputError", "SSMLParser", "SynthesisSegment", "process_ssml"]
+__all__ = [
+    "SSMLInputError",
+    "SSMLParser",
+    "SynthesisSegment",
+    "is_ssml_envelope",
+    "process_ssml",
+]
 
 
 @dataclass
@@ -240,18 +313,20 @@ def process_ssml(text: str) -> list[SynthesisSegment]:
     if not SSMLParser.is_ssml(text):
         return [SynthesisSegment(phoneme_text=text)]
 
+    if len(text) > _MAX_SSML_SIZE:
+        raise SSMLInputError(
+            f"SSML input too large: {len(text)} code points (max: {_MAX_SSML_SIZE})"
+        )
     try:
-        text_bytes = len(text.encode("utf-8"))
+        text.encode("utf-8")
     except UnicodeError as exc:
         raise SSMLInputError("SSML input is not valid UTF-8 text") from exc
-    if text_bytes > _MAX_SSML_BYTES:
-        raise SSMLInputError(
-            f"SSML input too large: {text_bytes} bytes (max: {_MAX_SSML_BYTES})"
-        )
 
     try:
+        # Leading U+3000 / U+00A0 / U+0085 etc. pass detection but are not
+        # XML whitespace, so they are removed before XML parsing.
         root = DefusedET.fromstring(
-            text,
+            text.lstrip(UNICODE_WHITE_SPACE),
             forbid_dtd=True,
             forbid_entities=True,
             forbid_external=True,
@@ -264,29 +339,26 @@ def process_ssml(text: str) -> list[SynthesisSegment]:
         raise SSMLInputError("SSML contains forbidden XML constructs") from exc
     except (DefusedET.ParseError, ValueError, OverflowError):
         # Preserve malformed-XML behavior without a backtracking regex.
-        visible = _strip_ssml_tags(text).strip()
+        visible = _strip_ssml_tags(text).strip(UNICODE_WHITE_SPACE)
         ssml_segments = [SSMLSegment(text=visible if visible else text)]
     else:
         ssml_segments = [
             segment
             for segment in parsed
-            if segment.text.strip() or segment.break_ms > 0
+            if segment.text.strip(UNICODE_WHITE_SPACE) or segment.break_ms > 0
         ]
 
     result: list[SynthesisSegment] = []
-    total_break_ms = 0
     for seg in ssml_segments:
-        break_ms = _finite_nonnegative_break_ms(seg.break_ms)
-        total_break_ms += break_ms
-        if total_break_ms > _MAX_TOTAL_BREAK_MS:
-            raise SSMLInputError(
-                "SSML explicit pauses exceed the 60 second aggregate limit"
-            )
         result.append(
             SynthesisSegment(
                 phoneme_text=seg.text,
                 length_scale=_finite_positive_rate(seg.rate),
-                silence_ms=break_ms,
+                # Each <break> is clamped to MAX_BREAK_MS; the total is not
+                # limited (#1080).
+                silence_ms=min(
+                    _finite_nonnegative_break_ms(seg.break_ms), MAX_BREAK_MS
+                ),
             )
         )
 
@@ -314,4 +386,4 @@ def _finite_positive_rate(value: object) -> float:
         return 1.0
     if not math.isfinite(numeric) or numeric <= 0:
         return 1.0
-    return min(numeric, _MAX_SSML_RATE)
+    return min(numeric, MAX_RATE)

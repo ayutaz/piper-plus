@@ -22,7 +22,7 @@ from piper_plus.api.engine import (
 )
 from piper_plus.config import PiperConfig
 from piper_plus.download import get_model_notice
-from piper_plus.phonemize.ssml import SSMLParser
+from piper_plus.phonemize.ssml import is_ssml_envelope
 from piper_plus.text_sanitize import strip_control_chars
 from piper_plus.text_splitter import split_sentences
 from piper_plus.voice import SILENCE_PAD_MS, PiperVoice, is_short_text
@@ -249,10 +249,10 @@ class PiperPlus:
         # Strip before splitting, so a control character after "." does not
         # hide the sentence boundary.
         text = strip_control_chars(text)
-        # Keep SSML markup intact as one synthesis unit, matching the
-        # canonical PiperVoice streaming path. Plain text uses the shared
+        # Keep SSML markup intact as one synthesis unit (the SSML envelope
+        # rule of #1080), matching the canonical PiperVoice streaming path. Plain text uses the shared
         # cross-runtime splitter below.
-        sentences = [text] if SSMLParser.is_ssml(text) else split_sentences(text)
+        sentences = [text] if is_ssml_envelope(text) else split_sentences(text)
         if not sentences:
             return
 

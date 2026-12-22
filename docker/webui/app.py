@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import re
 import threading
 from pathlib import Path
 
@@ -114,10 +115,22 @@ def load_config(model_path: str) -> dict | None:
 
 _SHORT_TEXT_THRESHOLD = 10
 
+# SSML detection (docs/spec/ssml-contract.toml [detection]): leading Unicode
+# White_Space (25 code points, spelled out because str.isspace also accepts
+# U+001C..U+001F), then ``<speak`` followed by White_Space or ``>``. The same
+# rule as ``piper_plus_g2p.ssml.SSMLParser.is_ssml``; the image installs
+# piper-plus-g2p from PyPI (it may predate #1080) and not the piper_plus
+# runtime, so the rule is kept here.
+_RE_SSML = re.compile(
+    r"^[\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*"
+    r"<speak[\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000>]",
+    re.DOTALL,
+)
+
 
 def _is_short_text(text: str, threshold: int = _SHORT_TEXT_THRESHOLD) -> bool:
-    """Check if text is short (excluding whitespace)."""
-    if text.lstrip().startswith(("<speak>", "<speak ")):
+    """Check if text is short (excluding whitespace); SSML never is (#1092)."""
+    if _RE_SSML.search(text):
         return False
     return sum(1 for c in text if not c.isspace()) <= threshold
 

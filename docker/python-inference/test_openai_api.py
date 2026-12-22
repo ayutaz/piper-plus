@@ -19,7 +19,11 @@ from fastapi.testclient import TestClient
 # Ensure inference.py can be imported from this directory
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from inference import create_app  # noqa: E402
+from inference import (  # noqa: E402
+    PiperInferenceEngine,
+    _split_sentences,
+    create_app,
+)
 
 
 @pytest.fixture()
@@ -382,9 +386,9 @@ def _find_text_splitter_fixture() -> Path:
     )
 
 
-_SPLIT_CASES = json.loads(
-    _find_text_splitter_fixture().read_text(encoding="utf-8")
-)["split_cases"]
+_SPLIT_CASES = json.loads(_find_text_splitter_fixture().read_text(encoding="utf-8"))[
+    "split_cases"
+]
 
 
 class TestSentenceSplitting:
@@ -427,6 +431,88 @@ class TestSentenceSplitting:
 
 
 # ---- /v1/models ----
+
+
+# ---- SSML envelope (issue #1080) ----
+#
+# An input that starts with "<speak" (after Unicode White_Space) followed by
+# White_Space, ">" or "/" is one SSML unit for the sentence splitter.
+# Strategy C (the short-text warning) skips only what SSMLParser.is_ssml
+# detects. Splitter cases come from
+# ``envelope_cases`` in tests/fixtures/ssml/contract.json; docker-build.yml
+# mounts the fixture next to this file inside the image as ssml_contract.json.
+
+
+def _find_ssml_fixture() -> Path:
+    here = Path(__file__).resolve().parent
+    mounted = here / "ssml_contract.json"
+    if mounted.exists():
+        return mounted
+    for parent in here.parents:
+        candidate = parent / "tests" / "fixtures" / "ssml" / "contract.json"
+        if candidate.exists():
+            return candidate
+    raise FileNotFoundError(
+        "tests/fixtures/ssml/contract.json not found; inside the image "
+        "docker-build.yml mounts it as ssml_contract.json"
+    )
+
+
+_SSML_FIXTURE = json.loads(_find_ssml_fixture().read_text(encoding="utf-8"))
+_ENVELOPE_CASES = _SSML_FIXTURE["envelope_cases"]
+_WHITE_SPACE = "".join(chr(cp) for cp in _SSML_FIXTURE["whitespace"]["code_points"])
+
+
+class TestSsmlEnvelope:
+    @pytest.mark.parametrize(
+        "case", _ENVELOPE_CASES, ids=[c["id"] for c in _ENVELOPE_CASES]
+    )
+    def test_split_sentences_keeps_envelope_whole(self, case):
+        units = _split_sentences(case["text"])
+        if case["whole_unit"]:
+            assert len(units) == 1, units
+            assert units[0].strip(_WHITE_SPACE) == case["text"].strip(_WHITE_SPACE)
+        else:
+            assert len(units) >= 2, units
+
+    def test_stream_strips_control_chars_before_envelope_check(self, monkeypatch):
+        # leading_info_separator: the helper alone says "not an envelope", but
+        # the entry point strips control characters first
+        # (docs/spec/input-sanitize-contract.toml), so the U+001C is gone and
+        # the SSML document is one unit, the same as in PiperVoice.
+        case = next(c for c in _ENVELOPE_CASES if c["id"] == "leading_info_separator")
+        assert case["whole_unit"] is False
+        engine = PiperInferenceEngine.__new__(PiperInferenceEngine)
+        spoken: list[str] = []
+
+        def _synth(sentence, **_kwargs):
+            spoken.append(sentence)
+            return np.zeros(4, dtype=np.int16)
+
+        monkeypatch.setattr(engine, "synthesize", _synth)
+        list(engine.synthesize_stream_pcm(case["text"]))
+        assert spoken == [case["text"].replace("\u001c", "")]
+
+    @pytest.mark.parametrize(
+        ("text", "is_ssml"),
+        [
+            ("<speak>", True),
+            ("\u3000<speak\t>", True),
+            ("<speak\u3000>", True),
+            ("<speak/>", False),
+            ("<speaker>", False),
+            ("<speak", False),
+            ("<SPEAK>", False),
+            ("\ufeff<speak>", False),
+        ],
+    )
+    def test_short_text_warning_skips_detected_ssml(self, client, text, is_ssml):
+        # The short-text warning skips what SSMLParser.is_ssml detects (#1092),
+        # not the looser envelope: "<speaker>" / "<speak" are short plain text.
+        resp = client.get("/synthesize", params={"text": text})
+        assert resp.status_code == 200
+        warning = resp.headers.get("x-piper-plus-warning")
+        assert (warning is None) is is_ssml, text
 
 
 class TestOpenAIModels:
