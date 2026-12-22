@@ -53,11 +53,6 @@ This document covers user-facing dictionary, model, and inference settings. Vari
   export PIPER_PLUS_DICTIONARIES_PATH=/opt/piper/dictionaries
   ```
 
-### PIPER_PLUS_CUSTOM_DICT_PATH
-
-- **Description**: Directory of custom text-replacement JSON dictionaries, searched after model-relative and executable-relative locations.
-- **Used by**: Go custom dictionary discovery. This is distinct from `PIPER_PLUS_DICTIONARIES_PATH`, which supplies G2P data files such as CMU/Pinyin dictionaries.
-
 ### JPREPROCESS_DICT
 
 - **Description**: Path to a NAIST-JDIC dictionary directory for Japanese phonemization via jpreprocess. Uses lindera format (not OpenJTalk MeCab format).
