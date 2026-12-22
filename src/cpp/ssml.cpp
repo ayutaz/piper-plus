@@ -26,7 +26,11 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <ios>
 #include <limits>
+#include <locale>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -40,581 +44,1013 @@ namespace {
 // ---------------------------------------------------------------------------
 
 inline char asciiLower(char c) {
-  if (c >= 'A' && c <= 'Z') {
-    return static_cast<char>(c - 'A' + 'a');
-  }
-  return c;
+    if (c >= 'A' && c <= 'Z') {
+        return static_cast<char>(c - 'A' + 'a');
+    }
+    return c;
 }
 
-std::string toLowerAscii(const std::string &s) {
-  std::string out;
-  out.reserve(s.size());
-  for (char c : s) {
-    out.push_back(asciiLower(c));
-  }
-  return out;
+std::string toLowerAscii(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        out.push_back(asciiLower(c));
+    }
+    return out;
 }
 
-inline bool isXmlSpace(char c) {
-  return c == ' ' || c == '\t' || c == '\n' || c == '\r';
-}
-
-std::string trim(const std::string &s) {
-  size_t a = 0;
-  while (a < s.size() && isXmlSpace(s[a])) {
-    ++a;
-  }
-  size_t b = s.size();
-  while (b > a && isXmlSpace(s[b - 1])) {
-    --b;
-  }
-  return s.substr(a, b - a);
-}
-
-// Strip a namespace prefix (`xmlns:` style) from a tag name. We only support
-// the local-name match contract (`strip_xml_namespace_for_tag_match = true`).
-// In a real XML parser the namespace is resolved via xmlns attributes; here
-// we just drop everything up to the last ':' since SSML never uses prefixed
-// element names in practice and Python's ElementTree replaces the entire
-// `{uri}local` Clark notation with `local` via _local_tag().
-std::string localName(const std::string &raw) {
-  // Clark notation: `{http://…}speak` -> `speak`
-  auto rbrace = raw.find('}');
-  if (rbrace != std::string::npos) {
-    return raw.substr(rbrace + 1);
-  }
-  // Prefix notation: `pfx:speak` -> `speak`
-  auto colon = raw.find(':');
-  if (colon != std::string::npos) {
-    return raw.substr(colon + 1);
-  }
-  return raw;
-}
+inline bool isXmlSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
 
 // ---------------------------------------------------------------------------
-// XML entity decode (subset used by W3C SSML examples)
+// Unicode White_Space (docs/spec/ssml-contract.toml [whitespace], #1080)
+//
+// The 25 code points U+0009..U+000D, U+0020, U+0085, U+00A0, U+1680,
+// U+2000..U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, matched on the
+// UTF-8 bytes. std::isspace is locale dependent and ASCII only, so it is not
+// used. U+FEFF (BOM) and U+001C..U+001F are NOT whitespace.
 // ---------------------------------------------------------------------------
 
-std::string decodeEntities(const std::string &s) {
-  std::string out;
-  out.reserve(s.size());
-  size_t i = 0;
-  while (i < s.size()) {
-    if (s[i] == '&') {
-      // Find terminating ';'
-      size_t semi = s.find(';', i + 1);
-      if (semi != std::string::npos && semi - i <= 8) {
-        std::string ent = s.substr(i + 1, semi - i - 1);
-        if (ent == "amp") {
-          out.push_back('&');
-        } else if (ent == "lt") {
-          out.push_back('<');
-        } else if (ent == "gt") {
-          out.push_back('>');
-        } else if (ent == "apos") {
-          out.push_back('\'');
-        } else if (ent == "quot") {
-          out.push_back('"');
-        } else if (!ent.empty() && ent[0] == '#') {
-          // Numeric entity: &#NNN; or &#xHHHH;
-          unsigned long codepoint = 0;
-          try {
-            if (ent.size() > 1 && (ent[1] == 'x' || ent[1] == 'X')) {
-              codepoint = std::stoul(ent.substr(2), nullptr, 16);
-            } else {
-              codepoint = std::stoul(ent.substr(1), nullptr, 10);
+// Byte length of the White_Space code point that starts at s[pos], or 0.
+size_t whiteSpaceAt(const std::string& s, size_t pos) {
+    const size_t n = s.size();
+    if (pos >= n) {
+        return 0;
+    }
+    const auto b0 = static_cast<unsigned char>(s[pos]);
+    if ((b0 >= 0x09 && b0 <= 0x0D) || b0 == 0x20) {
+        return 1;
+    }
+    if (pos + 1 >= n) {
+        return 0;
+    }
+    const auto b1 = static_cast<unsigned char>(s[pos + 1]);
+    if (b0 == 0xC2) {
+        return (b1 == 0x85 || b1 == 0xA0) ? 2 : 0;  // U+0085, U+00A0
+    }
+    if (pos + 2 >= n) {
+        return 0;
+    }
+    const auto b2 = static_cast<unsigned char>(s[pos + 2]);
+    if (b0 == 0xE1) {
+        return (b1 == 0x9A && b2 == 0x80) ? 3 : 0;  // U+1680
+    }
+    if (b0 == 0xE2 && b1 == 0x80) {
+        // U+2000..U+200A, U+2028, U+2029, U+202F
+        return ((b2 >= 0x80 && b2 <= 0x8A) || b2 == 0xA8 || b2 == 0xA9 || b2 == 0xAF) ? 3 : 0;
+    }
+    if (b0 == 0xE2 && b1 == 0x81) {
+        return b2 == 0x9F ? 3 : 0;  // U+205F
+    }
+    if (b0 == 0xE3) {
+        return (b1 == 0x80 && b2 == 0x80) ? 3 : 0;  // U+3000
+    }
+    return 0;
+}
+
+// Number of leading bytes of `s` that are White_Space code points.
+size_t leadingWhiteSpaceBytes(const std::string& s) {
+    size_t i = 0;
+    while (size_t len = whiteSpaceAt(s, i)) {
+        i += len;
+    }
+    return i;
+}
+
+// `s` without leading and trailing White_Space code points.
+std::string trimWhiteSpace(const std::string& s) {
+    const size_t a = leadingWhiteSpaceBytes(s);
+    size_t b = s.size();
+    while (b > a) {
+        // A White_Space code point is 1, 2 or 3 bytes long; find the one that
+        // ends at b (a UTF-8 sequence starts with a non-continuation byte, so at
+        // most one length can match).
+        size_t len = 0;
+        for (size_t k = 1; k <= 3 && k <= b - a; ++k) {
+            if (whiteSpaceAt(s, b - k) == k) {
+                len = k;
+                break;
             }
-          } catch (...) {
-            // Malformed numeric — keep raw
-            out.append(s, i, semi - i + 1);
-            i = semi + 1;
-            continue;
-          }
-          // UTF-8 encode
-          if (codepoint < 0x80) {
-            out.push_back(static_cast<char>(codepoint));
-          } else if (codepoint < 0x800) {
-            out.push_back(static_cast<char>(0xC0 | (codepoint >> 6)));
-            out.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-          } else if (codepoint < 0x10000) {
-            out.push_back(static_cast<char>(0xE0 | (codepoint >> 12)));
-            out.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-          } else if (codepoint < 0x110000) {
-            out.push_back(static_cast<char>(0xF0 | (codepoint >> 18)));
-            out.push_back(static_cast<char>(0x80 | ((codepoint >> 12) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-          }
-        } else {
-          // Unknown entity — keep raw
-          out.append(s, i, semi - i + 1);
         }
-        i = semi + 1;
-        continue;
-      }
+        if (len == 0) {
+            break;
+        }
+        b -= len;
     }
-    out.push_back(s[i]);
-    ++i;
-  }
-  return out;
+    return s.substr(a, b - a);
+}
+
+// Unicode code points in a UTF-8 string: every byte that is not a
+// continuation byte (10xxxxxx) starts one.
+size_t countCodePoints(const std::string& s) {
+    size_t count = 0;
+    for (char c : s) {
+        if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) {
+            ++count;
+        }
+    }
+    return count;
 }
 
 // ---------------------------------------------------------------------------
-// Detection regex literal: `^\s*<speak[\s>]` (case-sensitive, matches at start)
-// We avoid pulling in <regex> for a six-character literal.
+// UTF-8 and XML 1.0 character classes
 // ---------------------------------------------------------------------------
 
-bool detectionMatch(const std::string &text) {
-  size_t i = 0;
-  while (i < text.size() && isXmlSpace(text[i])) {
-    ++i;
-  }
-  static const char kLit[] = "<speak";
-  static constexpr size_t kLitLen = sizeof(kLit) - 1;
-  if (i + kLitLen >= text.size()) {
-    // Need at least one char after "<speak" (either whitespace or '>')
-    return false;
-  }
-  if (std::memcmp(text.data() + i, kLit, kLitLen) != 0) {
-    return false;
-  }
-  char nxt = text[i + kLitLen];
-  return isXmlSpace(nxt) || nxt == '>';
-}
-
-// ---------------------------------------------------------------------------
-// Strip all `<…>` from a string (graceful XML fallback).
-// ---------------------------------------------------------------------------
-
-std::string stripTags(const std::string &s) {
-  std::string out;
-  out.reserve(s.size());
-  bool inTag = false;
-  for (char c : s) {
-    if (inTag) {
-      if (c == '>') {
-        inTag = false;
-      }
+// Decode the UTF-8 sequence at s[pos] into `cp`. Returns its byte length, or
+// 0 for an invalid sequence (truncated, overlong, surrogate, > U+10FFFF).
+size_t decodeUtf8(const std::string& s, size_t pos, uint32_t& cp) {
+    const size_t n = s.size();
+    const auto b0 = static_cast<unsigned char>(s[pos]);
+    if (b0 < 0x80) {
+        cp = b0;
+        return 1;
+    }
+    size_t len = 0;
+    uint32_t minimum = 0;
+    if ((b0 & 0xE0) == 0xC0) {
+        len = 2;
+        cp = b0 & 0x1F;
+        minimum = 0x80;
+    } else if ((b0 & 0xF0) == 0xE0) {
+        len = 3;
+        cp = b0 & 0x0F;
+        minimum = 0x800;
+    } else if ((b0 & 0xF8) == 0xF0) {
+        len = 4;
+        cp = b0 & 0x07;
+        minimum = 0x10000;
     } else {
-      if (c == '<') {
-        inTag = true;
-      } else {
-        out.push_back(c);
-      }
+        return 0;
     }
-  }
-  return out;
+    if (pos + len > n) {
+        return 0;
+    }
+    for (size_t k = 1; k < len; ++k) {
+        const auto b = static_cast<unsigned char>(s[pos + k]);
+        if ((b & 0xC0) != 0x80) {
+            return 0;
+        }
+        cp = (cp << 6) | (b & 0x3F);
+    }
+    if (cp < minimum || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+        return 0;
+    }
+    return len;
+}
+
+void appendUtf8(std::string& out, uint32_t cp) {
+    if (cp < 0x80) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+}
+
+// XML 1.0 `Char`. Anything else (NUL, U+0001..U+0008, VT, FF, U+001C..U+001F,
+// U+FFFE, U+FFFF) makes the document not well-formed, as in expat.
+bool isXmlChar(uint32_t c) {
+    return c == 0x9 || c == 0xA || c == 0xD || (c >= 0x20 && c <= 0xD7FF) ||
+           (c >= 0xE000 && c <= 0xFFFD) || (c >= 0x10000 && c <= 0x10FFFF);
+}
+
+// XML 1.0 (5th edition) `NameStartChar` without ':' (namespaces give the
+// colon its own meaning).
+bool isNameStartChar(uint32_t c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' ||
+           (c >= 0xC0 && c <= 0xD6) || (c >= 0xD8 && c <= 0xF6) || (c >= 0xF8 && c <= 0x2FF) ||
+           (c >= 0x370 && c <= 0x37D) || (c >= 0x37F && c <= 0x1FFF) ||
+           (c >= 0x200C && c <= 0x200D) || (c >= 0x2070 && c <= 0x218F) ||
+           (c >= 0x2C00 && c <= 0x2FEF) || (c >= 0x3001 && c <= 0xD7FF) ||
+           (c >= 0xF900 && c <= 0xFDCF) || (c >= 0xFDF0 && c <= 0xFFFD) ||
+           (c >= 0x10000 && c <= 0xEFFFF);
+}
+
+bool isNameChar(uint32_t c) {
+    return isNameStartChar(c) || c == '-' || c == '.' || (c >= '0' && c <= '9') || c == 0xB7 ||
+           (c >= 0x300 && c <= 0x36F) || (c >= 0x203F && c <= 0x2040);
 }
 
 // ---------------------------------------------------------------------------
-// Tag attribute parsing helper.
+// Detection (docs/spec/ssml-contract.toml [detection]): any number of
+// White_Space code points, then `<speak` followed by a White_Space code
+// point or `>`. Case-sensitive, matches at the start. We avoid pulling in
+// <regex> for a six-character literal.
 // ---------------------------------------------------------------------------
+
+bool detectionMatch(const std::string& text) {
+    const size_t i = leadingWhiteSpaceBytes(text);
+    static const char kLit[] = "<speak";
+    static constexpr size_t kLitLen = sizeof(kLit) - 1;
+    if (i + kLitLen >= text.size()) {
+        // Need at least one char after "<speak" (White_Space or '>')
+        return false;
+    }
+    if (std::memcmp(text.data() + i, kLit, kLitLen) != 0) {
+        return false;
+    }
+    // After the tag name: any White_Space code point (multi-byte UTF-8
+    // included, e.g. U+3000) or '>'. Not '/', so `<speak/>` is plain text.
+    const size_t next = i + kLitLen;
+    return text[next] == '>' || whiteSpaceAt(text, next) > 0;
+}
+
+// ---------------------------------------------------------------------------
+// Graceful fallback: the regex `<[^>]*>` replaced by "" (Python's re.sub).
+// A `<` with no `>` after it is NOT a match and stays in the text.
+// ---------------------------------------------------------------------------
+
+std::string stripTags(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    size_t i = 0;
+    while (i < s.size()) {
+        if (s[i] == '<') {
+            const size_t gt = s.find('>', i + 1);
+            if (gt != std::string::npos) {
+                i = gt + 1;
+                continue;
+            }
+            out.append(s, i, std::string::npos);
+            break;
+        }
+        out.push_back(s[i]);
+        ++i;
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// XML walker.
+//
+// A small non-validating XML 1.0 + Namespaces parser that accepts exactly
+// the documents expat (Python's xml.etree.ElementTree, the canonical
+// parser) accepts for this subset, and walks them the way
+// SSMLParser._walk does. Anything that is not well-formed makes run()
+// return false, and the caller falls back to stripping tags. Checked:
+// every character is an XML Char (invalid UTF-8 included); names and QNames
+// (one colon at most, declared prefixes, no `xmlns:` element prefix, no
+// empty namespace for a prefix); attributes (quoted, separated by
+// whitespace, no duplicates, no `<`); references (only the five predefined
+// entities and character references to an XML Char); comments (no `--`
+// inside); processing instructions (target not `xml`); CDATA; no DOCTYPE
+// inside the element; `]]>` not in text; matching end tags; nothing but
+// whitespace, comments and PIs after the root element.
+//
+// ElementTree joins the character data around comments, PIs and CDATA into
+// one text / tail, normalizes CR LF and CR to LF, and normalizes literal
+// tab / LF / CR in attribute values to spaces. <break> content is ignored
+// (_walk does not descend into it), but must still be well-formed. Element
+// and attribute names are matched by their local name; a prefixed attribute
+// (`p:time`) is in a namespace and is not `time`.
+// ---------------------------------------------------------------------------
+
+constexpr const char* kXmlNamespace = "http://www.w3.org/XML/1998/namespace";
+constexpr const char* kXmlnsNamespace = "http://www.w3.org/2000/xmlns/";
 
 struct Attr {
-  std::string name;
-  std::string value;
+    std::string name;  // qualified name as written
+    std::string value;
 };
 
-// Parse `name="value"` / `name='value'` / `name=value` pairs from a tag's
-// attribute substring (the part after the tag name, before `>` or `/>`).
-// Returns true on syntactic success, false on unrecoverable error.
-bool parseAttrs(const std::string &chunk, std::vector<Attr> &out) {
-  size_t i = 0;
-  while (i < chunk.size()) {
-    // skip whitespace
-    while (i < chunk.size() && isXmlSpace(chunk[i])) {
-      ++i;
+uint32_t resolveBreak(const std::vector<Attr>& attrs);
+
+class XmlWalker {
+   public:
+    XmlWalker(const std::string& doc, std::vector<SsmlSegment>& out) : s_(doc), out_(out) {}
+
+    bool run() {
+        if (!allCharsValid()) {
+            return false;
+        }
+        // The document starts with the root element (detection put `<speak`
+        // at the start), so there is no prolog to read.
+        if (!startsWith("<") || !startTag()) {
+            return false;
+        }
+        while (!stack_.empty()) {
+            if (pos_ >= s_.size()) {
+                return false;  // unclosed element
+            }
+            if (s_[pos_] == '<') {
+                if (!markup()) {
+                    return false;
+                }
+            } else if (s_[pos_] == '&') {
+                if (!reference(text_)) {
+                    return false;
+                }
+            } else if (!charData()) {
+                return false;
+            }
+        }
+        return epilogue();
     }
-    if (i >= chunk.size()) {
-      break;
+
+   private:
+    struct Frame {
+        std::string qname;  // as written, to match the end tag
+        float rate;         // <prosody rate> in effect inside the element
+        bool skip;          // inside a <break>: its content is ignored
+        std::vector<std::pair<std::string, std::string>> bindings;  // xmlns:p declared here
+    };
+
+    bool startsWith(const char* lit) const { return s_.compare(pos_, std::strlen(lit), lit) == 0; }
+
+    bool allCharsValid() const {
+        size_t i = 0;
+        while (i < s_.size()) {
+            uint32_t cp = 0;
+            const size_t len = decodeUtf8(s_, i, cp);
+            if (len == 0 || !isXmlChar(cp)) {
+                return false;
+            }
+            i += len;
+        }
+        return true;
     }
-    // Attribute name: [^\s=>/]+
-    size_t nameStart = i;
-    while (i < chunk.size() && !isXmlSpace(chunk[i]) && chunk[i] != '='
-           && chunk[i] != '>' && chunk[i] != '/') {
-      ++i;
+
+    bool skipSpace() {
+        const size_t start = pos_;
+        while (pos_ < s_.size() && isXmlSpace(s_[pos_])) {
+            ++pos_;
+        }
+        return pos_ > start;
     }
-    if (i == nameStart) {
-      return false;
+
+    // A run of name characters and colons; the first one must start a name.
+    bool readName(std::string& name) {
+        const size_t start = pos_;
+        bool first = true;
+        while (pos_ < s_.size()) {
+            uint32_t cp = 0;
+            const size_t len = decodeUtf8(s_, pos_, cp);
+            const bool ok =
+                first ? (isNameStartChar(cp) || cp == ':') : (isNameChar(cp) || cp == ':');
+            if (len == 0 || !ok) {
+                break;
+            }
+            pos_ += len;
+            first = false;
+        }
+        name = s_.substr(start, pos_ - start);
+        return !name.empty();
     }
-    std::string name = chunk.substr(nameStart, i - nameStart);
-    // optional whitespace + '='
-    while (i < chunk.size() && isXmlSpace(chunk[i])) {
-      ++i;
+
+    // Namespaces 1.0 QName: at most one colon, a non-empty prefix and local
+    // part, and the local part starts with a NameStartChar.
+    static bool splitQName(const std::string& qname, std::string& prefix, std::string& local) {
+        const size_t colon = qname.find(':');
+        if (colon == std::string::npos) {
+            prefix.clear();
+            local = qname;
+            return true;
+        }
+        if (qname.find(':', colon + 1) != std::string::npos || colon == 0 ||
+            colon + 1 == qname.size()) {
+            return false;
+        }
+        prefix = qname.substr(0, colon);
+        local = qname.substr(colon + 1);
+        uint32_t cp = 0;
+        return decodeUtf8(local, 0, cp) > 0 && isNameStartChar(cp);
     }
-    if (i < chunk.size() && chunk[i] == '=') {
-      ++i;
-      while (i < chunk.size() && isXmlSpace(chunk[i])) {
-        ++i;
-      }
-      if (i >= chunk.size()) {
+
+    bool prefixBound(const std::string& prefix,
+                     const std::vector<std::pair<std::string, std::string>>& own) const {
+        if (prefix == "xml") {
+            return true;
+        }
+        for (const auto& b : own) {
+            if (b.first == prefix) {
+                return true;
+            }
+        }
+        for (auto it = stack_.rbegin(); it != stack_.rend(); ++it) {
+            for (const auto& b : it->bindings) {
+                if (b.first == prefix) {
+                    return true;
+                }
+            }
+        }
         return false;
-      }
-      std::string value;
-      if (chunk[i] == '"' || chunk[i] == '\'') {
-        char quote = chunk[i++];
-        size_t vStart = i;
-        while (i < chunk.size() && chunk[i] != quote) {
-          ++i;
-        }
-        if (i >= chunk.size()) {
-          return false; // unterminated quoted value
-        }
-        value = chunk.substr(vStart, i - vStart);
-        ++i; // skip closing quote
-      } else {
-        size_t vStart = i;
-        while (i < chunk.size() && !isXmlSpace(chunk[i]) && chunk[i] != '>'
-               && chunk[i] != '/') {
-          ++i;
-        }
-        value = chunk.substr(vStart, i - vStart);
-      }
-      out.push_back({std::move(name), decodeEntities(value)});
-    } else {
-      // Boolean attribute (rare in SSML; record with empty value)
-      out.push_back({std::move(name), std::string()});
     }
-  }
-  return true;
-}
 
-const std::string *getAttr(const std::vector<Attr> &attrs, const std::string &name) {
-  for (const auto &a : attrs) {
-    if (a.name == name) {
-      return &a.value;
+    // `&...;` at pos_; appends the replacement to `dst`.
+    bool reference(std::string& dst) {
+        const size_t semi = s_.find(';', pos_ + 1);
+        if (semi == std::string::npos) {
+            return false;
+        }
+        const std::string body = s_.substr(pos_ + 1, semi - pos_ - 1);
+        pos_ = semi + 1;
+        if (!body.empty() && body[0] == '#') {
+            const bool hex = body.size() > 1 && body[1] == 'x';
+            const size_t start = hex ? 2 : 1;
+            if (start >= body.size()) {
+                return false;
+            }
+            uint32_t value = 0;
+            for (size_t k = start; k < body.size(); ++k) {
+                const char c = body[k];
+                uint32_t digit = 0;
+                if (c >= '0' && c <= '9') {
+                    digit = static_cast<uint32_t>(c - '0');
+                } else if (hex && c >= 'a' && c <= 'f') {
+                    digit = static_cast<uint32_t>(c - 'a' + 10);
+                } else if (hex && c >= 'A' && c <= 'F') {
+                    digit = static_cast<uint32_t>(c - 'A' + 10);
+                } else {
+                    return false;
+                }
+                value = value * (hex ? 16 : 10) + digit;
+                if (value > 0x10FFFF) {
+                    return false;
+                }
+            }
+            if (!isXmlChar(value)) {
+                return false;
+            }
+            appendUtf8(dst, value);
+            return true;
+        }
+        // No DTD: only the predefined entities exist.
+        if (body == "amp") {
+            dst.push_back('&');
+        } else if (body == "lt") {
+            dst.push_back('<');
+        } else if (body == "gt") {
+            dst.push_back('>');
+        } else if (body == "apos") {
+            dst.push_back('\'');
+        } else if (body == "quot") {
+            dst.push_back('"');
+        } else {
+            return false;  // undefined entity (or not a name at all)
+        }
+        return true;
     }
-  }
-  return nullptr;
-}
 
-// ---------------------------------------------------------------------------
-// Streaming token walker.
-//
-// We push a frame for every open tag and pop on close; the top of the stack
-// holds the active rate (inherited from the nearest ancestor <prosody>).
-// `<break>` empty tags emit a segment in-place. Mismatched / unclosed tags
-// trigger the graceful fallback (caller strips tags and returns plain).
-// ---------------------------------------------------------------------------
+    // Character data up to the next '<' or '&'; CR LF and CR become LF.
+    bool charData() {
+        while (pos_ < s_.size() && s_[pos_] != '<' && s_[pos_] != '&') {
+            if (s_[pos_] == ']' && startsWith("]]>")) {
+                return false;
+            }
+            if (s_[pos_] == '\r') {
+                text_.push_back('\n');
+                ++pos_;
+                if (pos_ < s_.size() && s_[pos_] == '\n') {
+                    ++pos_;
+                }
+                continue;
+            }
+            text_.push_back(s_[pos_++]);
+        }
+        return true;
+    }
 
-struct Frame {
-  std::string tag;
-  float rate;
+    bool comment() {
+        // pos_ at "<!--"; the first "--" inside must be the one of "-->".
+        const size_t dashes = s_.find("--", pos_ + 4);
+        if (dashes == std::string::npos || dashes + 2 >= s_.size() || s_[dashes + 2] != '>') {
+            return false;
+        }
+        pos_ = dashes + 3;
+        return true;
+    }
+
+    bool processingInstruction() {
+        pos_ += 2;  // "<?"
+        std::string target;
+        if (!readName(target)) {
+            return false;
+        }
+        if (toLowerAscii(target) == "xml") {
+            return false;  // an XML declaration is only allowed at the very start
+        }
+        if (startsWith("?>")) {
+            pos_ += 2;
+            return true;
+        }
+        if (!skipSpace()) {
+            return false;
+        }
+        const size_t end = s_.find("?>", pos_);
+        if (end == std::string::npos) {
+            return false;
+        }
+        pos_ = end + 2;
+        return true;
+    }
+
+    bool markup() {
+        if (startsWith("</")) {
+            return endTag();
+        }
+        if (startsWith("<!--")) {
+            return comment();
+        }
+        if (startsWith("<![CDATA[")) {
+            const size_t end = s_.find("]]>", pos_ + 9);
+            if (end == std::string::npos) {
+                return false;
+            }
+            for (size_t k = pos_ + 9; k < end; ++k) {
+                if (s_[k] == '\r') {
+                    text_.push_back('\n');
+                    if (k + 1 < end && s_[k + 1] == '\n') {
+                        ++k;
+                    }
+                } else {
+                    text_.push_back(s_[k]);
+                }
+            }
+            pos_ = end + 3;
+            return true;
+        }
+        if (startsWith("<?")) {
+            return processingInstruction();
+        }
+        if (startsWith("<!")) {
+            return false;  // DOCTYPE and other declarations inside the element
+        }
+        return startTag();
+    }
+
+    // Emit the pending character data (an element's text or a child's
+    // tail) with the rate of the element that holds it.
+    void flush() {
+        if (text_.empty()) {
+            return;
+        }
+        if (!stack_.empty() && !stack_.back().skip) {
+            std::string t = trimWhiteSpace(text_);
+            if (!t.empty()) {
+                SsmlSegment seg;
+                seg.text = std::move(t);
+                seg.breakMs = 0;
+                seg.rate = stack_.back().rate;
+                out_.push_back(std::move(seg));
+            }
+        }
+        text_.clear();
+    }
+
+    bool attributeValue(std::string& value) {
+        if (pos_ >= s_.size() || (s_[pos_] != '"' && s_[pos_] != '\'')) {
+            return false;  // unquoted
+        }
+        const char quote = s_[pos_++];
+        while (true) {
+            if (pos_ >= s_.size()) {
+                return false;
+            }
+            const char c = s_[pos_];
+            if (c == quote) {
+                ++pos_;
+                return true;
+            }
+            if (c == '<') {
+                return false;
+            }
+            if (c == '&') {
+                if (!reference(value)) {
+                    return false;
+                }
+                continue;
+            }
+            if (c == '\r') {
+                value.push_back(' ');
+                ++pos_;
+                if (pos_ < s_.size() && s_[pos_] == '\n') {
+                    ++pos_;
+                }
+                continue;
+            }
+            value.push_back((c == '\n' || c == '\t') ? ' ' : c);
+            ++pos_;
+        }
+    }
+
+    bool startTag() {
+        ++pos_;  // '<'
+        std::string qname;
+        if (!readName(qname)) {
+            return false;  // e.g. `< break/>`, `<1x/>`
+        }
+        std::vector<Attr> attrs;
+        bool selfClosing = false;
+        while (true) {
+            const bool hadSpace = skipSpace();
+            if (pos_ >= s_.size()) {
+                return false;
+            }
+            if (s_[pos_] == '>') {
+                ++pos_;
+                break;
+            }
+            if (s_[pos_] == '/') {
+                if (pos_ + 1 < s_.size() && s_[pos_ + 1] == '>') {
+                    pos_ += 2;
+                    selfClosing = true;
+                    break;
+                }
+                return false;  // `<break / >`
+            }
+            if (!hadSpace) {
+                return false;  // attributes must be separated by whitespace
+            }
+            Attr attr;
+            if (!readName(attr.name)) {
+                return false;
+            }
+            skipSpace();
+            if (pos_ >= s_.size() || s_[pos_] != '=') {
+                return false;
+            }
+            ++pos_;
+            skipSpace();
+            if (!attributeValue(attr.value)) {
+                return false;
+            }
+            for (const auto& a : attrs) {
+                if (a.name == attr.name) {
+                    return false;  // duplicate attribute
+                }
+            }
+            attrs.push_back(std::move(attr));
+        }
+
+        // Namespace declarations made by this element.
+        std::vector<std::pair<std::string, std::string>> bindings;
+        for (const auto& a : attrs) {
+            std::string prefix;
+            std::string local;
+            if (!splitQName(a.name, prefix, local)) {
+                return false;
+            }
+            if (prefix != "xmlns") {
+                continue;
+            }
+            if (local == "xmlns" || a.value.empty() || a.value == kXmlnsNamespace) {
+                return false;
+            }
+            if ((local == "xml") != (a.value == kXmlNamespace)) {
+                return false;
+            }
+            bindings.emplace_back(local, a.value);
+        }
+
+        std::string prefix;
+        std::string local;
+        if (!splitQName(qname, prefix, local) || prefix == "xmlns") {
+            return false;
+        }
+        if (!prefix.empty() && !prefixBound(prefix, bindings)) {
+            return false;  // undeclared prefix
+        }
+        // Attributes taking part in the walk: unprefixed ones (a prefixed
+        // attribute is in a namespace and is a different name).
+        std::vector<Attr> plain;
+        for (const auto& a : attrs) {
+            std::string aprefix;
+            std::string alocal;
+            splitQName(a.name, aprefix, alocal);
+            if (aprefix.empty()) {
+                if (a.name != "xmlns") {
+                    plain.push_back(a);
+                }
+            } else if (aprefix != "xmlns" && !prefixBound(aprefix, bindings)) {
+                return false;  // undeclared attribute prefix
+            }
+        }
+
+        // The pending text belongs to the parent (its text or a tail).
+        flush();
+        const bool parentSkip = !stack_.empty() && stack_.back().skip;
+        const float parentRate = stack_.empty() ? 1.0f : stack_.back().rate;
+        Frame frame{qname, parentRate, parentSkip, std::move(bindings)};
+        if (!parentSkip) {
+            if (local == "break") {
+                SsmlSegment seg;
+                seg.breakMs = resolveBreak(plain);
+                seg.rate = parentRate;
+                out_.push_back(std::move(seg));
+                frame.skip = true;
+            } else if (local == "prosody") {
+                for (const auto& a : plain) {
+                    if (a.name == "rate") {
+                        frame.rate = parseRate(a.value);
+                    }
+                }
+            }
+        }
+        if (!selfClosing) {
+            stack_.push_back(std::move(frame));
+        }
+        return true;
+    }
+
+    bool endTag() {
+        pos_ += 2;  // "</"
+        std::string qname;
+        if (!readName(qname)) {
+            return false;  // e.g. `</ speak>`
+        }
+        skipSpace();
+        if (pos_ >= s_.size() || s_[pos_] != '>') {
+            return false;
+        }
+        ++pos_;
+        if (stack_.empty() || stack_.back().qname != qname) {
+            return false;  // mismatched
+        }
+        flush();
+        stack_.pop_back();
+        return true;
+    }
+
+    // After the root element: only XML whitespace, comments and PIs.
+    bool epilogue() {
+        while (pos_ < s_.size()) {
+            if (isXmlSpace(s_[pos_])) {
+                ++pos_;
+            } else if (startsWith("<!--")) {
+                if (!comment()) {
+                    return false;
+                }
+            } else if (startsWith("<?")) {
+                if (!processingInstruction()) {
+                    return false;
+                }
+            } else {
+                return false;  // text, U+3000 or a second root element
+            }
+        }
+        return true;
+    }
+
+    const std::string& s_;
+    std::vector<SsmlSegment>& out_;
+    size_t pos_ = 0;
+    std::string text_;
+    std::vector<Frame> stack_;
 };
 
-uint32_t resolveBreak(const std::vector<Attr> &attrs) {
-  if (const std::string *t = getAttr(attrs, "time")) {
-    return parseBreakTime(*t);
-  }
-  if (const std::string *st = getAttr(attrs, "strength")) {
-    return breakStrengthMs(*st);
-  }
-  // Bare `<break/>` => medium (400 ms) per W3C spec.
-  return breakStrengthMs("medium");
-}
-
-bool walkXml(const std::string &ssml, std::vector<SsmlSegment> &out) {
-  std::vector<Frame> stack;
-  // Sentinel root frame so currentRate() always works.
-  stack.push_back({"", 1.0f});
-  auto currentRate = [&]() { return stack.back().rate; };
-
-  size_t i = 0;
-  const size_t n = ssml.size();
-
-  while (i < n) {
-    if (ssml[i] != '<') {
-      // Text node — accumulate until next '<' or EOF.
-      size_t start = i;
-      while (i < n && ssml[i] != '<') {
-        ++i;
-      }
-      std::string raw = ssml.substr(start, i - start);
-      std::string text = trim(decodeEntities(raw));
-      if (!text.empty()) {
-        SsmlSegment seg;
-        seg.text = std::move(text);
-        seg.breakMs = 0;
-        seg.rate = currentRate();
-        out.push_back(std::move(seg));
-      }
-      continue;
-    }
-
-    // ssml[i] == '<'. Classify the markup form.
-    if (i + 1 >= n) {
-      return false; // dangling '<'
-    }
-
-    // Skip XML declarations / comments / CDATA / DOCTYPE / PI.
-    if (ssml[i + 1] == '?') {
-      // Processing instruction `<?…?>`
-      auto end = ssml.find("?>", i + 2);
-      if (end == std::string::npos) {
-        return false;
-      }
-      i = end + 2;
-      continue;
-    }
-    if (ssml[i + 1] == '!') {
-      // <!-- … --> or <![CDATA[ … ]]> or <!DOCTYPE …>
-      if (ssml.compare(i, 4, "<!--") == 0) {
-        auto end = ssml.find("-->", i + 4);
-        if (end == std::string::npos) {
-          return false;
+uint32_t resolveBreak(const std::vector<Attr>& attrs) {
+    const std::string* time = nullptr;
+    const std::string* strength = nullptr;
+    for (const auto& a : attrs) {
+        if (a.name == "time") {
+            time = &a.value;
+        } else if (a.name == "strength") {
+            strength = &a.value;
         }
-        i = end + 3;
-        continue;
-      }
-      if (ssml.compare(i, 9, "<![CDATA[") == 0) {
-        auto end = ssml.find("]]>", i + 9);
-        if (end == std::string::npos) {
-          return false;
-        }
-        // CDATA content treated as raw text under the current rate.
-        std::string raw = ssml.substr(i + 9, end - (i + 9));
-        std::string text = trim(raw);
-        if (!text.empty()) {
-          SsmlSegment seg;
-          seg.text = std::move(text);
-          seg.breakMs = 0;
-          seg.rate = currentRate();
-          out.push_back(std::move(seg));
-        }
-        i = end + 3;
-        continue;
-      }
-      // <!DOCTYPE …> — refuse: we don't expand entities, so DOCTYPE leaks
-      // would be unsafe. Skip the declaration and continue parsing without
-      // entity tables (parity with quick-xml default behaviour).
-      auto end = ssml.find('>', i);
-      if (end == std::string::npos) {
-        return false;
-      }
-      i = end + 1;
-      continue;
     }
-
-    // Closing tag: </name>
-    if (ssml[i + 1] == '/') {
-      auto end = ssml.find('>', i + 2);
-      if (end == std::string::npos) {
-        return false;
-      }
-      std::string name = localName(trim(ssml.substr(i + 2, end - (i + 2))));
-      if (stack.size() <= 1) {
-        return false; // close without open
-      }
-      if (stack.back().tag != name) {
-        return false; // mismatched
-      }
-      stack.pop_back();
-      i = end + 1;
-      continue;
+    // A present `time` wins, even when empty (time="" -> 0 ms).
+    if (time != nullptr) {
+        return parseBreakTime(*time);
     }
-
-    // Opening or self-closing tag.
-    auto end = ssml.find('>', i + 1);
-    if (end == std::string::npos) {
-      return false;
+    if (strength != nullptr) {
+        return breakStrengthMs(*strength);
     }
-    bool selfClosing = end > 0 && ssml[end - 1] == '/';
-    size_t innerEnd = selfClosing ? end - 1 : end;
-    std::string inner = ssml.substr(i + 1, innerEnd - (i + 1));
-
-    // Split into tag name + attribute chunk.
-    size_t k = 0;
-    while (k < inner.size() && !isXmlSpace(inner[k])) {
-      ++k;
-    }
-    std::string rawName = inner.substr(0, k);
-    std::string attrChunk = (k < inner.size()) ? inner.substr(k) : std::string();
-    std::string tag = localName(rawName);
-    if (tag.empty()) {
-      return false;
-    }
-    std::vector<Attr> attrs;
-    if (!parseAttrs(attrChunk, attrs)) {
-      return false;
-    }
-
-    if (selfClosing) {
-      if (tag == "break") {
-        SsmlSegment seg;
-        seg.text.clear();
-        seg.breakMs = resolveBreak(attrs);
-        seg.rate = currentRate();
-        out.push_back(std::move(seg));
-      }
-      // Other self-closing tags (e.g. `<unknown/>`) are silently ignored —
-      // they have no text content and no meaning in this subset.
-      i = end + 1;
-      continue;
-    }
-
-    // Opening tag: push a frame.
-    float newRate = currentRate();
-    if (tag == "prosody") {
-      if (const std::string *r = getAttr(attrs, "rate")) {
-        newRate = parseRate(*r);
-      }
-    } else if (tag == "break") {
-      // Non-self-closing <break>: emit and treat as a normal frame so the
-      // matching </break> just pops without effect.
-      SsmlSegment seg;
-      seg.text.clear();
-      seg.breakMs = resolveBreak(attrs);
-      seg.rate = currentRate();
-      out.push_back(std::move(seg));
-    }
-    stack.push_back({tag, newRate});
-    i = end + 1;
-  }
-
-  // All opened elements must be closed (sentinel root frame remains).
-  return stack.size() == 1;
+    // Bare `<break/>` => medium (400 ms) per W3C spec.
+    return breakStrengthMs("medium");
 }
 
 // Drop empty-text segments with zero break (no-ops) — matches the canonical
 // merge() implementations.
-std::vector<SsmlSegment> mergeSegments(std::vector<SsmlSegment> &&in) {
-  std::vector<SsmlSegment> out;
-  out.reserve(in.size());
-  for (auto &s : in) {
-    if (!trim(s.text).empty() || s.breakMs > 0) {
-      out.push_back(std::move(s));
+std::vector<SsmlSegment> mergeSegments(std::vector<SsmlSegment>&& in) {
+    std::vector<SsmlSegment> out;
+    out.reserve(in.size());
+    for (auto& s : in) {
+        if (!trimWhiteSpace(s.text).empty() || s.breakMs > 0) {
+            out.push_back(std::move(s));
+        }
     }
-  }
-  return out;
+    return out;
 }
 
-// Sanitize a floating-point ms value into a clamped uint32_t. Mirrors the
-// Rust canonical sanitize_ms(): NaN / Inf -> 0, negative -> 0, > kMaxBreakMs
-// -> kMaxBreakMs.
+// Clamp a break duration in ms (binary64) to [0, kMaxBreakMs], truncating
+// toward zero (docs/spec/ssml-contract.toml [break_time]): >= kMaxBreakMs
+// (including +inf) -> kMaxBreakMs, <= 0 (including -inf) -> 0.
 uint32_t sanitizeMs(double v) {
-  if (!std::isfinite(v)) {
-    return 0;
-  }
-  if (v <= 0.0) {
-    return 0;
-  }
-  if (v >= static_cast<double>(kMaxBreakMs)) {
-    return kMaxBreakMs;
-  }
-  return static_cast<uint32_t>(v);
+    if (std::isnan(v)) {
+        return 0;  // not produced by the number grammar; kept for safety
+    }
+    if (v >= static_cast<double>(kMaxBreakMs)) {
+        return kMaxBreakMs;
+    }
+    if (v <= 0.0) {
+        return 0;
+    }
+    return static_cast<uint32_t>(v);
 }
 
-bool tryParseDouble(const std::string &s, double &out) {
-  if (s.empty()) {
-    return false;
-  }
-  try {
-    size_t consumed = 0;
-    double v = std::stod(s, &consumed);
-    if (consumed != s.size()) {
-      return false; // trailing garbage like "1e10x"
+// Does `s` match `^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$` in full
+// (docs/spec/ssml-contract.toml [number])? No exponent, no inf / nan, no
+// hex, no '_', no full-width digits, no whitespace.
+bool matchesNumberGrammar(const std::string& s) {
+    size_t i = 0;
+    const size_t n = s.size();
+    if (i < n && (s[i] == '+' || s[i] == '-')) {
+        ++i;
+    }
+    size_t intDigits = 0;
+    while (i < n && s[i] >= '0' && s[i] <= '9') {
+        ++i;
+        ++intDigits;
+    }
+    size_t fracDigits = 0;
+    if (i < n && s[i] == '.') {
+        ++i;
+        while (i < n && s[i] >= '0' && s[i] <= '9') {
+            ++i;
+            ++fracDigits;
+        }
+    }
+    return i == n && (intDigits > 0 || fracDigits > 0);
+}
+
+// Parse a strict decimal number as binary64, independent of the C and C++
+// global locales. std::stod / strtod use the C locale's decimal separator
+// (under de_DE "1.5" reads as 1) and accept a prefix, hex, exponents and
+// "inf", so the grammar is checked first and the conversion runs in a stream
+// pinned to the classic locale. A grammar-valid number too long for binary64
+// is +inf (-inf with a minus sign); one too small is 0.
+bool tryParseDouble(const std::string& s, double& out) {
+    if (!matchesNumberGrammar(s)) {
+        return false;
+    }
+    std::istringstream in(s);
+    in.imbue(std::locale::classic());
+    double v = 0.0;
+    in >> v;
+    if (in.fail()) {
+        // The grammar already matched, so this is a range error. A non-zero
+        // digit before the '.' means |value| >= 1: overflow. Otherwise the
+        // value is below 1: underflow.
+        const bool negative = !s.empty() && s[0] == '-';
+        bool overflow = false;
+        for (char c : s) {
+            if (c == '.') {
+                break;
+            }
+            if (c >= '1' && c <= '9') {
+                overflow = true;
+                break;
+            }
+        }
+        if (overflow) {
+            v = negative ? -std::numeric_limits<double>::infinity()
+                         : std::numeric_limits<double>::infinity();
+        } else {
+            v = negative ? -0.0 : 0.0;
+        }
+    } else if (in.peek() != std::char_traits<char>::eof()) {
+        return false;  // cannot happen after the grammar check
     }
     out = v;
     return true;
-  } catch (...) {
-    return false;
-  }
 }
 
-} // namespace
+}  // namespace
 
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
-bool isSsml(const std::string &text) { return detectionMatch(text); }
+bool isSsml(const std::string& text) { return detectionMatch(text); }
 
-uint32_t breakStrengthMs(const std::string &strength) {
-  std::string s = toLowerAscii(trim(strength));
-  if (s == "none") return 0;
-  if (s == "x-weak") return 100;
-  if (s == "weak") return 200;
-  if (s == "medium") return 400;
-  if (s == "strong") return 700;
-  if (s == "x-strong") return 1000;
-  return 400; // unknown -> medium
+bool isSsmlEnvelope(const std::string& text) {
+    const size_t i = leadingWhiteSpaceBytes(text);
+    static const char kLit[] = "<speak";
+    static constexpr size_t kLitLen = sizeof(kLit) - 1;
+    if (i + kLitLen >= text.size()) {
+        return false;  // a bare `<speak` (or less) is plain text
+    }
+    if (std::memcmp(text.data() + i, kLit, kLitLen) != 0) {
+        return false;
+    }
+    const size_t next = i + kLitLen;
+    return text[next] == '>' || text[next] == '/' || whiteSpaceAt(text, next) > 0;
 }
 
-uint32_t parseBreakTime(const std::string &timeStr) {
-  std::string s = toLowerAscii(trim(timeStr));
-  if (s.size() >= 2 && s.compare(s.size() - 2, 2, "ms") == 0) {
+void checkInputSize(const std::string& text) {
+    if (!isSsml(text)) {
+        return;  // plain text is not checked here
+    }
+    const size_t count = countCodePoints(text);
+    if (count > kMaxSsmlCodePoints) {
+        throw std::length_error("SSML input too large: " + std::to_string(count) +
+                                " code points (max: " + std::to_string(kMaxSsmlCodePoints) + ")");
+    }
+}
+
+uint32_t breakStrengthMs(const std::string& strength) {
+    std::string s = toLowerAscii(trimWhiteSpace(strength));
+    if (s == "none") return 0;
+    if (s == "x-weak") return 100;
+    if (s == "weak") return 200;
+    if (s == "medium") return 400;
+    if (s == "strong") return 700;
+    if (s == "x-strong") return 1000;
+    return 400;  // unknown -> medium
+}
+
+uint32_t parseBreakTime(const std::string& timeStr) {
+    std::string s = toLowerAscii(trimWhiteSpace(timeStr));
+    if (s.size() >= 2 && s.compare(s.size() - 2, 2, "ms") == 0) {
+        double v;
+        if (!tryParseDouble(s.substr(0, s.size() - 2), v)) {
+            return 0;
+        }
+        return sanitizeMs(v);
+    }
+    if (s.size() >= 1 && s.back() == 's') {
+        double v;
+        if (!tryParseDouble(s.substr(0, s.size() - 1), v)) {
+            return 0;
+        }
+        return sanitizeMs(v * 1000.0);
+    }
     double v;
-    if (!tryParseDouble(s.substr(0, s.size() - 2), v)) {
-      return 0;
+    if (!tryParseDouble(s, v)) {
+        return 0;
     }
     return sanitizeMs(v);
-  }
-  if (s.size() >= 1 && s.back() == 's') {
-    double v;
-    if (!tryParseDouble(s.substr(0, s.size() - 1), v)) {
-      return 0;
-    }
-    return sanitizeMs(v * 1000.0);
-  }
-  double v;
-  if (!tryParseDouble(s, v)) {
-    return 0;
-  }
-  return sanitizeMs(v);
 }
 
-float parseRate(const std::string &rateStr) {
-  std::string s = toLowerAscii(trim(rateStr));
-  if (s == "x-slow") return 1.5f;
-  if (s == "slow") return 1.25f;
-  if (s == "medium") return 1.0f;
-  if (s == "fast") return 0.8f;
-  if (s == "x-fast") return 0.6f;
+float parseRate(const std::string& rateStr) {
+    std::string s = toLowerAscii(trimWhiteSpace(rateStr));
+    if (s == "x-slow") return 1.5f;
+    if (s == "slow") return 1.25f;
+    if (s == "medium") return 1.0f;
+    if (s == "fast") return 0.8f;
+    if (s == "x-fast") return 0.6f;
 
-  if (!s.empty() && s.back() == '%') {
-    double pct;
-    if (!tryParseDouble(s.substr(0, s.size() - 1), pct)) {
-      return 1.0f;
+    double value = 0.0;
+    if (!s.empty() && s.back() == '%') {
+        double pct = 0.0;
+        if (!tryParseDouble(s.substr(0, s.size() - 1), pct) || !(pct > 0.0)) {
+            return 1.0f;
+        }
+        // 120% speaking rate is faster -> length_scale 100 / 120.
+        value = 100.0 / pct;
+    } else if (!tryParseDouble(s, value)) {
+        return 1.0f;
     }
-    if (!(pct > 0.0)) {
-      return 1.0f;
+    // Non-finite or non-positive -> default; above the ceiling -> clamped
+    // (docs/spec/ssml-contract.toml [prosody_rate], #1080).
+    if (!std::isfinite(value) || value <= 0.0) {
+        return 1.0f;
     }
-    return static_cast<float>(100.0 / pct);
-  }
-  double v;
-  if (!tryParseDouble(s, v)) {
-    return 1.0f;
-  }
-  if (!(v > 0.0)) {
-    return 1.0f;
-  }
-  return static_cast<float>(v);
+    if (value > static_cast<double>(kMaxRate)) {
+        return kMaxRate;
+    }
+    return static_cast<float>(value);
 }
 
-std::vector<SsmlSegment> parse(const std::string &ssmlText) {
-  if (!isSsml(ssmlText)) {
-    // Plain text — single segment, rate 1.0.
-    return std::vector<SsmlSegment>{SsmlSegment{ssmlText, 0, 1.0f}};
-  }
-
-  std::vector<SsmlSegment> raw;
-  if (!walkXml(ssmlText, raw)) {
-    // Graceful fallback: strip tags, trim, return as one segment.
-    std::string stripped = trim(stripTags(ssmlText));
-    if (stripped.empty()) {
-      return std::vector<SsmlSegment>{SsmlSegment{ssmlText, 0, 1.0f}};
+std::vector<SsmlSegment> parse(const std::string& ssmlText) {
+    if (!isSsml(ssmlText)) {
+        // Plain text — single segment, rate 1.0.
+        return std::vector<SsmlSegment>{SsmlSegment{ssmlText, 0, 1.0f}};
     }
-    return std::vector<SsmlSegment>{SsmlSegment{stripped, 0, 1.0f}};
-  }
 
-  auto merged = mergeSegments(std::move(raw));
-  if (merged.empty()) {
-    // Empty <speak></speak> — return one empty segment (parity contract).
-    return std::vector<SsmlSegment>{SsmlSegment{"", 0, 1.0f}};
-  }
-  return merged;
+    // Throws std::length_error above kMaxSsmlCodePoints code points.
+    checkInputSize(ssmlText);
+
+    // Leading U+3000 / U+00A0 / U+0085 etc. pass detection but are not XML
+    // whitespace, so they are removed before the markup is walked.
+    const std::string body = ssmlText.substr(leadingWhiteSpaceBytes(ssmlText));
+
+    std::vector<SsmlSegment> raw;
+    if (!XmlWalker(body, raw).run()) {
+        // Graceful fallback: strip tags, trim White_Space, return as one
+        // segment (the original input when nothing is left).
+        std::string stripped = trimWhiteSpace(stripTags(body));
+        if (stripped.empty()) {
+            return std::vector<SsmlSegment>{SsmlSegment{ssmlText, 0, 1.0f}};
+        }
+        return std::vector<SsmlSegment>{SsmlSegment{stripped, 0, 1.0f}};
+    }
+
+    auto merged = mergeSegments(std::move(raw));
+    if (merged.empty()) {
+        // Empty <speak></speak> — return one empty segment (parity contract).
+        return std::vector<SsmlSegment>{SsmlSegment{"", 0, 1.0f}};
+    }
+    return merged;
 }
 
-} // namespace ssml
-} // namespace piper
+}  // namespace ssml
+}  // namespace piper

@@ -355,6 +355,64 @@ def test_cli_phoneme_ids_output_raw_matches_wav_data(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# --output-raw reads SSML (Issue #1080)
+# ---------------------------------------------------------------------------
+
+_SSML = '<speak>Hola.<break time="200ms"/>Adios. Buenas.</speak>'
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["regular", "streaming"])
+def test_cli_output_raw_reads_ssml(tmp_path, streaming):
+    """``--output-raw`` synthesizes an SSML line the way ``--output_file`` does.
+
+    It used to hand the line to the plain-text path, which read the tags out
+    and (with ``--streaming``) split ``<speak>Hola.`` from the rest of the
+    document. With noise off the raw samples are the data chunk of the same
+    document written with ``--output_file``.
+    """
+    out = tmp_path / "ssml.wav"
+    to_file = _run_cli(
+        [
+            "--model",
+            str(MODEL),
+            "--config",
+            str(CONFIG),
+            "--language",
+            "es",
+            "--output_file",
+            str(out),
+            *DETERMINISTIC,
+        ],
+        stdin_text=_SSML + "\n",
+    )
+    assert to_file.returncode == 0, to_file.stderr
+    with wave.open(str(out), "rb") as wf:
+        expected = wf.readframes(wf.getnframes())
+    assert expected
+
+    raw = subprocess.run(  # noqa: S603 — args/BIN are trusted local paths
+        [
+            str(BIN),
+            "--model",
+            str(MODEL),
+            "--config",
+            str(CONFIG),
+            "--language",
+            "es",
+            "--output-raw",
+            *(["--streaming"] if streaming else []),
+            *DETERMINISTIC,
+        ],
+        input=(_SSML + "\n").encode("utf-8"),
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    assert raw.returncode == 0, raw.stderr.decode("utf-8", errors="replace")
+    assert raw.stdout == expected
+
+
+# ---------------------------------------------------------------------------
 # [[ ]] and --raw-phonemes: the IDs the Python runtime hands the model
 # ---------------------------------------------------------------------------
 

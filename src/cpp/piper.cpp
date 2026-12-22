@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -46,6 +47,8 @@
 #include "safe_path.hpp"
 #include "sentence_split.hpp"
 #include "spanish_phonemize.hpp"
+#include "ssml.hpp"
+#include "ssml_synth.hpp"
 #include "swedish_phonemize.hpp"
 #include "text_sanitize.hpp"
 #include "timing_format.hpp"
@@ -126,6 +129,35 @@ static std::string phonemeToString(Phoneme ph) {
 const std::string instanceName{"piper"};
 
 std::string getVersion() { return VERSION; }
+
+double floatAsShortestDecimal(float f) {
+    if (!std::isfinite(f)) {
+        return static_cast<double>(f);
+    }
+    // snprintf and strtod read the same (current) locale's radix, so the round
+    // trip holds under any LC_NUMERIC.
+    char buf[32];
+    for (int precision = 1; precision <= 9; ++precision) {
+        std::snprintf(buf, sizeof(buf), "%.*g", precision, static_cast<double>(f));
+        const double d = std::strtod(buf, nullptr);
+        if (static_cast<float>(d) == f) {
+            return d;
+        }
+    }
+    return static_cast<double>(f);
+}
+
+std::size_t plainSentenceSilenceSamples(float seconds, int sampleRate, int channels) {
+    if (!(seconds > 0.0f) || sampleRate <= 0) {
+        return 0;
+    }
+    const double frames =
+        std::trunc(floatAsShortestDecimal(seconds) * static_cast<double>(sampleRate));
+    if (!(frames > 0.0)) {
+        return 0;
+    }
+    return static_cast<std::size_t>(frames) * static_cast<std::size_t>(std::max(1, channels));
+}
 
 // True if the string is a single UTF-8 codepoint.
 // Exported via piper.hpp; the implementation lives in timing_helpers.hpp so
@@ -1386,12 +1418,9 @@ void textToAudio(PiperConfig &config, Voice &voice, std::string text,
   result.phonemeTimings.clear();
   result.hasTimingInfo = false;
 
-  std::size_t sentenceSilenceSamples = 0;
-  if (voice.synthesisConfig.sentenceSilenceSeconds > 0) {
-    sentenceSilenceSamples = (std::size_t)(
-        voice.synthesisConfig.sentenceSilenceSeconds *
-        voice.synthesisConfig.sampleRate * voice.synthesisConfig.channels);
-  }
+  const std::size_t sentenceSilenceSamples =
+      plainSentenceSilenceSamples(voice.synthesisConfig.sentenceSilenceSeconds,
+                                  voice.synthesisConfig.sampleRate, voice.synthesisConfig.channels);
 
   // Phonemize text (pure -- does not modify voice).
   PhonemizeResult phonResult;
@@ -1637,12 +1666,9 @@ void textToAudioFloat(PiperConfig &config, Voice &voice, std::string text,
   result.phonemeTimings.clear();
   result.hasTimingInfo = false;
 
-  std::size_t sentenceSilenceSamples = 0;
-  if (voice.synthesisConfig.sentenceSilenceSeconds > 0) {
-    sentenceSilenceSamples = (std::size_t)(
-        voice.synthesisConfig.sentenceSilenceSeconds *
-        voice.synthesisConfig.sampleRate * voice.synthesisConfig.channels);
-  }
+  const std::size_t sentenceSilenceSamples =
+      plainSentenceSilenceSamples(voice.synthesisConfig.sentenceSilenceSeconds,
+                                  voice.synthesisConfig.sampleRate, voice.synthesisConfig.channels);
 
   // Phonemize text (pure -- does not modify voice).
   PhonemizeResult phonResult;
@@ -2124,9 +2150,9 @@ void phonemesToAudioFloat(PiperConfig& config, Voice& voice,
     // produce byte-for-byte equal sample counts. Without this, every
     // sentence in the Iterator path was 0.2 s (default) shorter than the
     // one-shot path, breaking the IteratorVsOneShot* parity tests.
-    if (voice.synthesisConfig.sentenceSilenceSeconds > 0) {
-        std::size_t sentenceSilenceSamples = static_cast<std::size_t>(
-            voice.synthesisConfig.sentenceSilenceSeconds * voice.synthesisConfig.sampleRate *
+    {
+        const std::size_t sentenceSilenceSamples = plainSentenceSilenceSamples(
+            voice.synthesisConfig.sentenceSilenceSeconds, voice.synthesisConfig.sampleRate,
             voice.synthesisConfig.channels);
         for (std::size_t i = 0; i < sentenceSilenceSamples; ++i) {
             audioBuffer.push_back(0.0f);
@@ -2651,10 +2677,15 @@ void textToAudioStreaming(PiperConfig &config, Voice &voice, std::string text,
     return;
   }
 
-  // Split text into sentences using the shared helper (M2-1 / M5-2)
-  auto sentences = splitTextToSentences(text,
-                                        voice.phonemizeConfig.phonemeType,
-                                        chunkSize > 0 ? chunkSize : 0);
+  // Split text into sentences using the shared helper (M2-1 / M5-2). An SSML
+  // envelope stays one unit and is synthesized as SSML below; it is never cut
+  // at a sentence end inside the document (docs/spec/ssml-contract.toml
+  // [ssml_envelope], #1080).
+  auto sentences = ssml::splitKeepingSsml(text, [&](const std::string& t) {
+      return splitTextToSentences(t, voice.phonemizeConfig.phonemeType,
+                                  chunkSize > 0 ? chunkSize : 0);
+  });
+  const bool ssmlUnit = sentences.size() == 1 && ssml::isSsmlEnvelope(sentences.front());
 
   spdlog::debug("Split text into {} sentence(s)", sentences.size());
 
@@ -2674,8 +2705,13 @@ void textToAudioStreaming(PiperConfig &config, Voice &voice, std::string text,
     // Synthesize via textToAudio with no audioCallback so that the full
     // sentence audio (including sentence silence) is accumulated in
     // sentenceAudio.
-    textToAudio(config, voice, sentence, sentenceAudio, sentenceResult,
-                nullptr /* audioCallback */);
+    if (ssmlUnit) {
+        // The whole SSML document (per segment rate / <break>) as one chunk.
+        synthesizeSsmlToBuffer(sentence, config, voice, sentenceResult, sentenceAudio);
+    } else {
+        textToAudio(config, voice, sentence, sentenceAudio, sentenceResult,
+                    nullptr /* audioCallback */);
+    }
 
     // Offset base for this sentence's phoneme timings. audioBuffer is
     // cleared at entry and thereafter grows only by insert, so its absolute

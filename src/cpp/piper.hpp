@@ -226,6 +226,18 @@ int warmupModel(ModelSession& session, int runs = DEFAULT_WARMUP_RUNS);
 /// Number of warmup ORT Run() calls completed in this process (issue #1073).
 std::uint64_t warmupRunCount();
 
+// The float as the decimal it was written as (its shortest round-trip form):
+// 0.03f is 0.0299999993..., and this returns the double 0.03. Locale
+// independent. Used for the sentence silence, which the other runtimes hold
+// as a binary64 (docs/spec/ssml-contract.toml [synthesis], #1080).
+double floatAsShortestDecimal(float f);
+
+// Samples of silence after each plain-text sentence:
+// trunc(seconds * sampleRate) frames, the product in binary64 with `seconds`
+// read by floatAsShortestDecimal, times `channels`. 0 when seconds <= 0
+// (contract [synthesis] plain_sentence_silence_samples, #1080).
+std::size_t plainSentenceSilenceSamples(float seconds, int sampleRate, int channels);
+
 // Phonemize text and synthesize audio
 void textToAudio(PiperConfig &config, Voice &voice, std::string text,
                  std::vector<int16_t> &audioBuffer, SynthesisResult &result,
