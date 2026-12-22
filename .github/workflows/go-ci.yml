@@ -38,6 +38,7 @@ on:
       - 'tests/fixtures/g2p/english_normalize_cases.json'
       # Read by phonemize/ and piperplus/input_sanitize_test.go.
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
+      - 'tests/fixtures/g2p/ja_question_marker_cases.json'
       # Read by piperplus/inline_phonemes_contract_test.go (#1087).
       - 'tests/fixtures/phoneme_input/inline_cases.json'
       - 'tests/fixtures/preprocess/legacy_paths_golden.json'
@@ -101,6 +102,7 @@ on:
       - 'tests/fixtures/g2p/english_normalize_cases.json'
       # Read by phonemize/ and piperplus/input_sanitize_test.go.
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
+      - 'tests/fixtures/g2p/ja_question_marker_cases.json'
       # Read by piperplus/inline_phonemes_contract_test.go (#1087).
       - 'tests/fixtures/phoneme_input/inline_cases.json'
       - 'tests/fixtures/preprocess/legacy_paths_golden.json'

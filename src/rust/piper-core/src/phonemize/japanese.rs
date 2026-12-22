@@ -80,6 +80,13 @@ static SKIP_TOKENS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
 
 /// Detect the question type marker from the trailing punctuation of `text`.
 ///
+/// Trailing whitespace and closing punctuation are skipped first, any number
+/// of them in any order, so a question inside brackets or quotes keeps its
+/// marker: `「元気ですか？」` and `元気ですか？！」` give the same marker as
+/// `元気ですか？` and `元気ですか？！` (Issue #204 / #1079). The closing
+/// punctuation is the set of `docs/spec/text-splitter-contract.toml`:
+/// `) ] } " ' » ’ ” 」 』 】 ） ］ ｣`.
+///
 /// Returns one of:
 /// - `"?!"` : Emphatic question (ends with ?! / ！？ / ？！)
 /// - `"?."` : Neutral/rhetorical question (ends with ?. / 。？ / ？。)
@@ -87,7 +94,9 @@ static SKIP_TOKENS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
 /// - `"?"`  : Generic question (ends with ? / ？)
 /// - `"$"`  : Declarative (non-question)
 pub fn get_question_type(text: &str) -> &'static str {
-    let stripped = text.trim();
+    let stripped = text.trim_end_matches(|c: char| {
+        c.is_whitespace() || crate::streaming::is_closing_punctuation(c)
+    });
 
     // Multi-char patterns first (check longer patterns before shorter)
     if stripped.ends_with("?!")

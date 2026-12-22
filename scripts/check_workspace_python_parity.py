@@ -7,10 +7,11 @@
 #   silent failure / type error が発生する。 既存 ruff version sync gate と
 #   同パターンで「全 pyproject の requires-python が一致」 を pin する。
 #
-# How to apply: pre-commit / CI gate。 REQUIRED と、 git ls-files で見つかる
+# How to apply: pre-commit / CI gate。 REQUIRED、 root pyproject.toml の
+#   [tool.uv.workspace].members (glob は展開)、 git ls-files で見つかる
 #   pyproject.toml (build / fixture の下を除く) の和を tomllib parse し、
-#   requires-python 値の unique 集合が 1 でない場合と、 REQUIRED が欠けた場合に
-#   fail。
+#   requires-python 値の unique 集合が 1 でない場合と、 REQUIRED や workspace
+#   member の pyproject.toml が欠けた場合に fail。
 
 from __future__ import annotations
 
@@ -68,9 +69,46 @@ def tracked_pyprojects() -> list[str]:
     return select_pyprojects([p for p in out.split("\0") if p])
 
 
+class WorkspaceError(Exception):
+    """The root [tool.uv.workspace] table cannot be read."""
+
+
+def workspace_members() -> list[str]:
+    """pyproject.toml of every [tool.uv.workspace] member, globs expanded.
+
+    A literal member is returned even when its directory is gone, so a member
+    that lost its pyproject.toml fails as missing instead of dropping out of
+    the check (#1060).
+    """
+    root_pyproject = ROOT / "pyproject.toml"
+    try:
+        data = tomllib.loads(root_pyproject.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise WorkspaceError(f"cannot read {root_pyproject}: {exc}") from exc
+    workspace = data.get("tool", {}).get("uv", {}).get("workspace")
+    if workspace is None:
+        return []
+    members = workspace.get("members") if isinstance(workspace, dict) else None
+    if not isinstance(members, list) or not all(isinstance(m, str) for m in members):
+        raise WorkspaceError(
+            "[tool.uv.workspace] members in pyproject.toml must be a list of strings"
+        )
+    found: list[str] = []
+    for member in members:
+        if any(ch in member for ch in "*?["):
+            found.extend(
+                (p / "pyproject.toml").relative_to(ROOT).as_posix()
+                for p in sorted(ROOT.glob(member))
+                if (p / "pyproject.toml").is_file()
+            )
+        else:
+            found.append((PurePosixPath(member) / "pyproject.toml").as_posix())
+    return found
+
+
 def targets() -> list[str]:
-    """The required list joined with every tracked pyproject.toml."""
-    return sorted(set(REQUIRED) | set(tracked_pyprojects()))
+    """The required list joined with the workspace members and every tracked pyproject.toml."""
+    return sorted(set(REQUIRED) | set(workspace_members()) | set(tracked_pyprojects()))
 
 
 def main() -> int:
@@ -79,6 +117,9 @@ def main() -> int:
 
     try:
         rels = targets()
+    except WorkspaceError as exc:
+        print(f"::error::{exc}", file=sys.stderr)
+        return 1
     except (OSError, subprocess.CalledProcessError) as exc:
         print(f"::error::cannot list tracked files with git: {exc}", file=sys.stderr)
         return 1

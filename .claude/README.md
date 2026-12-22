@@ -187,11 +187,11 @@ GitHub Actions の required gate が正本です。CircleCI は
 | `/bump-deps` | ORT / openjtalk / ruff の canonical → mirror 同期 bump 案 |
 | `/watch-ci-patterns` | workflow 単位の最近 run を集計し failure を flake / drift / env / test bug に分類 |
 | `/check-loanword` / `/check-pua` / `/check-runtime-parity` / `/check-cross-runtime` / `/check-new-runtime-asset` | cross-runtime 同期検査。`/check-cross-runtime` と `/check-runtime-parity` は `RUNTIME_PATHS` のどれか (`src/python/` `src/python_run/` `src/rust/` `src/go/` `src/csharp/` `src/cpp/` `src/wasm/` `android/` `Sources/`) を変えたときに model からも起動する |
-| `/skill-health` | skill / hook 自身の health check (frontmatter / script 参照 / trigger 衝突 / hook の shebang / settings.json の hook 参照)。 lint-gates.yml でも毎 PR 実行 |
+| `/skill-health` | skill / hook 自身の health check (frontmatter / script 参照 / trigger 衝突 / hook の shebang / settings.json の hook 参照)。 pre-commit hook `skill-health` と lint-gates.yml でも実行 |
 
 ## Pre-commit / pre-push gates
 
-git hook 側の gate は `.pre-commit-config.yaml` に集約されています (hook 数は 126、 2026-12-19 時点)。 Claude Code の hooks (上記) とは別の仕組みで、 Claude を使わない commit / push にも効きます。
+git hook 側の gate は `.pre-commit-config.yaml` に集約されています (hook 数は 127、 2026-12-22 時点)。 Claude Code の hooks (上記) とは別の仕組みで、 Claude を使わない commit / push にも効きます。
 
 | 段階 | 有効化 | 主な内容 |
 |------|--------|---------|

@@ -311,8 +311,10 @@ public static class TextSplitter
     /// <summary>
     /// Check whether a character is closing punctuation that follows a
     /// sentence terminator (e.g. closing brackets, quotation marks).
+    /// <see cref="PiperPhonemeConverter.GetQuestionType"/> skips the same
+    /// set before it reads the question marker (Issue #1079).
     /// </summary>
-    private static bool IsClosingPunctuation(char ch)
+    internal static bool IsClosingPunctuation(char ch)
     {
         return ch switch
         {

@@ -39,16 +39,35 @@ public static class PiperPhonemeConverter
 
     /// <summary>
     /// Determine the question-type marker for the given text based on
-    /// its trailing punctuation.
+    /// its trailing punctuation (Issue #204).
+    /// <para>
+    /// Trailing whitespace and closing punctuation are skipped first, any
+    /// number and in any order, so a question inside brackets or quotes
+    /// keeps its marker: <c>「元気ですか？」</c> gives <c>"?"</c> and
+    /// <c>元気ですか？！」</c> gives <c>"?!"</c> (Issue #1079). The closing
+    /// punctuation is the set the text splitter attaches to the sentence
+    /// before it (<c>docs/spec/text-splitter-contract.toml</c>):
+    /// <c>) ] } " ' » ’ ” 」 』 】 ） ］ ｣</c>.
+    /// </para>
     /// </summary>
-    /// <param name="text">Input text (may contain trailing whitespace).</param>
+    /// <param name="text">
+    /// Input text (may end in whitespace and closing punctuation).
+    /// </param>
     /// <returns>
     /// One of <c>"?!"</c>, <c>"?."</c>, <c>"?~"</c>, <c>"?"</c>, or
     /// <c>"$"</c> (non-question).
     /// </returns>
     public static string GetQuestionType(string text)
     {
-        ReadOnlySpan<char> stripped = text.AsSpan().Trim();
+        // Only the end is read, so leading whitespace needs no trim.
+        ReadOnlySpan<char> stripped = text.AsSpan();
+        int end = stripped.Length;
+        while (end > 0 && (char.IsWhiteSpace(stripped[end - 1]) || TextSplitter.IsClosingPunctuation(stripped[end - 1])))
+        {
+            end--;
+        }
+
+        stripped = stripped[..end];
 
         // Multi-char patterns first (longer before shorter)
         if (EndsWith(stripped, "?!") || EndsWith(stripped, "\uFF01\uFF1F") || EndsWith(stripped, "\uFF1F\uFF01"))

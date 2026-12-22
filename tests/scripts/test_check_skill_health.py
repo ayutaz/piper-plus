@@ -97,7 +97,9 @@ def test_root_and_relative_missing_references_still_fail(gate, tmp_path, monkeyp
 
     errors = gate.check_skill(skill_dir)
     assert len(errors) == 5
-    assert all("references" in error and "file does not exist" in error for error in errors)
+    assert all(
+        "references" in error and "file does not exist" in error for error in errors
+    )
     assert any("../../scripts/missing-relative.py" in error for error in errors)
 
 
@@ -109,7 +111,9 @@ def test_root_and_relative_missing_references_still_fail(gate, tmp_path, monkeyp
 LINT_GATES = REPO_ROOT / ".github" / "workflows" / "lint-gates.yml"
 
 
-def _hook_script(root: Path, name: str, *, executable: bool = True, shebang: bool = True) -> Path:
+def _hook_script(
+    root: Path, name: str, *, executable: bool = True, shebang: bool = True
+) -> Path:
     hooks = root / ".claude" / "hooks"
     hooks.mkdir(parents=True, exist_ok=True)
     path = hooks / name
@@ -151,7 +155,9 @@ def test_settings_hooks_pass_on_a_healthy_tree(gate, tmp_path):
 
 def test_settings_reference_to_a_renamed_hook_fails(gate, tmp_path):
     _healthy_repo(tmp_path)
-    (tmp_path / ".claude/hooks/guard-bash.sh").rename(tmp_path / ".claude/hooks/guard.sh")
+    (tmp_path / ".claude/hooks/guard-bash.sh").rename(
+        tmp_path / ".claude/hooks/guard.sh"
+    )
     errors = gate.check_settings_hooks(tmp_path)
     assert any("guard-bash.sh" in e and "does not exist" in e for e in errors), errors
 
@@ -213,3 +219,39 @@ def test_trigger_fragments_skip_path_segments(gate):
     # it made every skill that names a runtime directory "overlap".
     desc = "`/watch-pr` を呼ぶ。 `src/python/` と `scripts/cross_runtime_check.py`、 「PR を作って」"
     assert gate.extract_trigger_fragments(desc) == ["/watch-pr", "PR を作って"]
+
+
+PRECOMMIT = REPO_ROOT / ".pre-commit-config.yaml"
+
+
+def _precommit_hook():
+    import yaml
+
+    config = yaml.safe_load(PRECOMMIT.read_text(encoding="utf-8"))
+    for repo in config["repos"]:
+        for hook in repo.get("hooks", []):
+            if "scripts/check_skill_health.py" in hook.get("entry", ""):
+                return hook
+    raise AssertionError("no pre-commit hook runs scripts/check_skill_health.py")
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        ".claude/settings.json",
+        ".claude/hooks/guard-bash.sh",
+        ".claude/hooks/a-renamed-guard.sh",
+        ".claude/skills/create-pr/SKILL.md",
+        ".claude/skills/create-pr/scripts/helper.py",
+        "scripts/check_skill_health.py",
+        "scripts/some_script_a_skill_names.py",
+    ],
+)
+def test_precommit_runs_skill_health_on_claude_changes(rel):
+    # CI runs the gate in lint-gates.yml, but a commit that renames a hook or
+    # a skill-referenced script should fail locally before the push (#1060).
+    import re
+
+    hook = _precommit_hook()
+    assert hook.get("pass_filenames") is False
+    assert re.search(hook["files"], rel), f"{rel} does not trigger the hook"

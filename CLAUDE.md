@@ -411,7 +411,7 @@ cat test.jsonl | uv run python -m piper_train.infer_onnx --model <model.onnx> --
 - 台帳 (`docs/spec/feature-matrix.toml`) と PR 本文の `## Runtime Coverage` を更新する。
 - dev だけで回る CI の組み合わせやローカルで回せないテストを、未確認のまま merge しない。
 
-pre-commit / pre-push gate は `.pre-commit-config.yaml` に集約 (126 hook、 うち id に `contract` を含む gate 20、 cross-language formatter 6 言語)。 各 hook の trigger 条件と既知パターンは [.claude/README.md](.claude/README.md) を参照。
+pre-commit / pre-push gate は `.pre-commit-config.yaml` に集約 (127 hook、 うち id に `contract` を含む gate 20、 cross-language formatter 6 言語)。 各 hook の trigger 条件と既知パターンは [.claude/README.md](.claude/README.md) を参照。
 
 ### PR と dev の CI matrix
 
