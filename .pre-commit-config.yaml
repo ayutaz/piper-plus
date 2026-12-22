@@ -712,11 +712,13 @@ repos:
       # ORT session warmup / threading / opt_path contract gate。 全 runtime の
       # ORT session 初期化挙動を pin。 warmup 回数 / thread pool size /
       # `.opt.onnx`+`.ok` キャッシュ仕様が drift しないか。
+      # [implementation_status] の各 runtime の files を読むので (#1081)、
+      # files: にはその一覧を並べる (toml と揃える)。
       - id: ort-session-contract
         name: ORT session initialization contract
         entry: uv run --no-sync python scripts/check_ort_session_contract.py
         language: system
-        files: ^(docs/spec/ort-session-contract\.toml|scripts/check_ort_session_contract\.py|src/python/piper_train/ort_utils\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/engine\.rs|src/go/piperplus/.*\.go|tests/fixtures/ort_session/contract\.json|scripts/gate_source\.py)$
+        files: ^(docs/spec/ort-session-contract\.toml|scripts/check_ort_session_contract\.py|src/python/piper_train/(ort_utils|infer_onnx)\.py|src/python_run/piper_plus/(voice|__main__|api/engine|api/api)\.py|src/rust/piper-core/src/engine\.rs|src/rust/piper-cli/src/main\.rs|src/csharp/PiperPlus\.Core/Inference/SessionFactory\.cs|src/csharp/PiperPlus\.Cli/Program\.cs|src/cpp/(piper\.cpp|ort_session_constants\.hpp|main\.cpp|piper_plus_c_api\.cpp)|src/go/piperplus/.*\.go|src/go/cmd/piper-plus/main\.go|src/wasm/openjtalk-web/src/(webgpu-session-manager|index)\.js|src/wasm/openjtalk-web/bin/piper-cli\.js|tests/fixtures/ort_session/contract\.json|scripts/gate_source\.py)$
         pass_filenames: false
 
       # ORT provider (CPU/CUDA/CoreML) parity contract gate。

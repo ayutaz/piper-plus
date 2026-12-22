@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 44
-unique_paths = 757
+unique_paths = 758
 
 # Forward index: spec → paths
 
@@ -1019,7 +1019,29 @@ paths = [
 ]
 
 [spec."ort-session-contract.toml"]
-paths = []
+paths = [
+    "src/cpp/main.cpp",
+    "src/cpp/ort_session_constants.hpp",
+    "src/cpp/piper.cpp",
+    "src/cpp/piper_plus_c_api.cpp",
+    "src/csharp/PiperPlus.Cli/Program.cs",
+    "src/csharp/PiperPlus.Core/Inference/SessionFactory.cs",
+    "src/go/cmd/piper-plus/main.go",
+    "src/go/piperplus/engine.go",
+    "src/go/piperplus/ort_session.go",
+    "src/go/piperplus/voice.go",
+    "src/python/piper_train/infer_onnx.py",
+    "src/python/piper_train/ort_utils.py",
+    "src/python_run/piper_plus/__main__.py",
+    "src/python_run/piper_plus/api/api.py",
+    "src/python_run/piper_plus/api/engine.py",
+    "src/python_run/piper_plus/voice.py",
+    "src/rust/piper-cli/src/main.rs",
+    "src/rust/piper-core/src/engine.rs",
+    "src/wasm/openjtalk-web/bin/piper-cli.js",
+    "src/wasm/openjtalk-web/src/index.js",
+    "src/wasm/openjtalk-web/src/webgpu-session-manager.js",
+]
 
 [spec."phoneme-set-version.toml"]
 paths = [
@@ -1588,6 +1610,7 @@ specs = [
     "cli-flag-contract.toml",
     "feature-matrix.toml",
     "input-sanitize-contract.toml",
+    "ort-session-contract.toml",
 ]
 
 [path."src/cpp/model_manager.cpp"]
@@ -1625,6 +1648,7 @@ specs = [
 [path."src/cpp/ort_session_constants.hpp"]
 specs = [
     "feature-matrix.toml",
+    "ort-session-contract.toml",
 ]
 
 [path."src/cpp/phoneme_parser.cpp"]
@@ -1656,6 +1680,7 @@ specs = [
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
     "ort-provider-contract.toml",
+    "ort-session-contract.toml",
 ]
 
 [path."src/cpp/piper.hpp"]
@@ -1676,6 +1701,7 @@ specs = [
     "feature-matrix.toml",
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
+    "ort-session-contract.toml",
     "streaming-api-contract.toml",
 ]
 
@@ -2069,6 +2095,7 @@ specs = [
     "cli-flag-contract.toml",
     "feature-matrix.toml",
     "input-sanitize-contract.toml",
+    "ort-session-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Cli/TextModePhonemizer.cs"]
@@ -2441,6 +2468,7 @@ specs = [
 specs = [
     "feature-matrix.toml",
     "ort-provider-contract.toml",
+    "ort-session-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core/Inference/ShortTextProcessor.cs"]
@@ -2690,6 +2718,7 @@ specs = [
 specs = [
     "cli-flag-contract.toml",
     "feature-matrix.toml",
+    "ort-session-contract.toml",
     "phoneme-timing-contract.toml",
 ]
 
@@ -3033,6 +3062,7 @@ specs = [
 specs = [
     "feature-matrix.toml",
     "ort-provider-contract.toml",
+    "ort-session-contract.toml",
 ]
 
 [path."src/go/piperplus/engine_test.go"]
@@ -3132,6 +3162,7 @@ specs = [
 [path."src/go/piperplus/ort_session.go"]
 specs = [
     "feature-matrix.toml",
+    "ort-session-contract.toml",
 ]
 
 [path."src/go/piperplus/ort_session_contract_test.go"]
@@ -3290,6 +3321,7 @@ specs = [
 [path."src/go/piperplus/voice.go"]
 specs = [
     "feature-matrix.toml",
+    "ort-session-contract.toml",
 ]
 
 [path."src/go/piperplus/voice_catalog.go"]
@@ -3622,6 +3654,7 @@ specs = [
 specs = [
     "cli-flag-contract.toml",
     "feature-matrix.toml",
+    "ort-session-contract.toml",
 ]
 
 [path."src/python/piper_train/model_manager.py"]
@@ -3633,6 +3666,7 @@ specs = [
 specs = [
     "feature-matrix.toml",
     "ort-provider-contract.toml",
+    "ort-session-contract.toml",
 ]
 
 [path."src/python/piper_train/tools/prepare_multilingual_dataset.py"]
@@ -3684,6 +3718,7 @@ specs = [
 specs = [
     "cli-flag-contract.toml",
     "feature-matrix.toml",
+    "ort-session-contract.toml",
 ]
 
 [path."src/python_run/piper_plus/_vendor/g2p_en/provenance.json"]
@@ -3700,6 +3735,7 @@ specs = [
 specs = [
     "feature-matrix.toml",
     "input-sanitize-contract.toml",
+    "ort-session-contract.toml",
     "streaming-api-contract.toml",
 ]
 
@@ -3711,6 +3747,7 @@ specs = [
 [path."src/python_run/piper_plus/api/engine.py"]
 specs = [
     "feature-matrix.toml",
+    "ort-session-contract.toml",
 ]
 
 [path."src/python_run/piper_plus/const.py"]
@@ -3844,6 +3881,7 @@ specs = [
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
     "ort-provider-contract.toml",
+    "ort-session-contract.toml",
     "streaming-api-contract.toml",
 ]
 
@@ -4095,6 +4133,7 @@ specs = [
 specs = [
     "cli-flag-contract.toml",
     "feature-matrix.toml",
+    "ort-session-contract.toml",
     "phoneme-timing-contract.toml",
 ]
 
@@ -4157,6 +4196,7 @@ specs = [
     "audio-format-contract.toml",
     "audio-parity-contract.toml",
     "feature-matrix.toml",
+    "ort-session-contract.toml",
     "streaming-api-contract.toml",
 ]
 
@@ -4921,6 +4961,7 @@ specs = [
 [path."src/wasm/openjtalk-web/bin/piper-cli.js"]
 specs = [
     "feature-matrix.toml",
+    "ort-session-contract.toml",
 ]
 
 [path."src/wasm/openjtalk-web/models/multilingual-test-medium.onnx.json"]
@@ -4950,6 +4991,7 @@ specs = [
     "feature-matrix.toml",
     "input-sanitize-contract.toml",
     "ort-provider-contract.toml",
+    "ort-session-contract.toml",
     "streaming-api-contract.toml",
 ]
 
@@ -5009,6 +5051,11 @@ specs = [
 specs = [
     "feature-matrix.toml",
     "phoneme-timing-contract.toml",
+]
+
+[path."src/wasm/openjtalk-web/src/webgpu-session-manager.js"]
+specs = [
+    "ort-session-contract.toml",
 ]
 
 [path."src/wasm/openjtalk-web/test/js/test-audio-result.js"]
