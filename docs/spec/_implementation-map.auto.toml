@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 43
-unique_paths = 383
+unique_paths = 401
 
 # Forward index: spec → paths
 
@@ -465,23 +465,30 @@ paths = [
     "src/cpp/tests/test_c_api_integration.cpp",
     "src/cpp/tests/test_phoneme_timing.cpp",
     "src/cpp/tests/test_phoneme_timing_concat.cpp",
+    "src/cpp/tests/test_phoneme_timing_parity.cpp",
     "src/cpp/tests/test_phoneme_timing_text_path.cpp",
     "src/cpp/timing_format.hpp",
+    "src/csharp/PiperPlus.Core.Tests/TimingWriterParityTests.cs",
     "src/csharp/PiperPlus.Core.Tests/TimingWriterTests.cs",
     "src/csharp/PiperPlus.Core/Inference/TimingWriter.cs",
     "src/go/cmd/piper-plus/main.go",
     "src/go/piperplus/options.go",
     "src/go/piperplus/timing.go",
+    "src/go/piperplus/timing_parity_test.go",
     "src/go/piperplus/timing_test.go",
     "src/python_run/piper_plus/timing.py",
     "src/python_run/tests/test_http_timing.py",
     "src/python_run/tests/test_phoneme_timing.py",
+    "src/python_run/tests/test_phoneme_timing_parity.py",
     "src/python_run/tests/test_voice_timing.py",
     "src/rust/piper-cli/src/main.rs",
     "src/rust/piper-core/src/segments.rs",
     "src/rust/piper-core/src/timing.rs",
+    "src/rust/piper-core/tests/test_phoneme_timing_parity.rs",
     "src/wasm/openjtalk-web/src/timing.js",
+    "src/wasm/openjtalk-web/test/js/test-phoneme-timing-parity.js",
     "src/wasm/openjtalk-web/test/js/test-phoneme-timing.js",
+    "tests/fixtures/phoneme_timing/golden_matrix.json",
 ]
 
 [spec."pt-dialect-contract.toml"]
@@ -536,28 +543,59 @@ paths = [
 ]
 
 [spec."short-text-contract.toml"]
-paths = []
+paths = [
+    "docker/python-inference/inference.py",
+    "docker/webui/app.py",
+    "src/cpp/piper.cpp",
+    "src/cpp/tests/test_short_text_contract.cpp",
+    "src/csharp/PiperPlus.Cli/Program.cs",
+    "src/csharp/PiperPlus.Core.Tests/ShortTextContractTests.cs",
+    "src/csharp/PiperPlus.Core/Inference/PiperSession.cs",
+    "src/go/piperplus/engine.go",
+    "src/go/piperplus/short_text_contract_test.go",
+    "src/go/piperplus/synthesize.go",
+    "src/python/piper_wyoming/__main__.py",
+    "src/python_run/piper_plus/api/api.py",
+    "src/python_run/piper_plus/api/engine.py",
+    "src/python_run/piper_plus/voice.py",
+    "src/python_run/tests/test_short_text_mitigation.py",
+    "src/rust/piper-core/src/engine.rs",
+    "src/rust/piper-core/src/voice.rs",
+    "src/rust/piper-core/tests/test_short_text_contract.rs",
+    "src/wasm/openjtalk-web/src/index.js",
+    "src/wasm/openjtalk-web/test/js/test-short-text-contract.js",
+    "tests/fixtures/short_text/contract.json",
+]
 
 [spec."ssml-contract.toml"]
 paths = []
 
 [spec."streaming-api-contract.toml"]
 paths = [
+    "docker/python-inference/inference.py",
+    "docker/python-inference/test_openai_api.py",
     "src/cpp/piper_plus.h",
     "src/cpp/piper_plus_c_api.cpp",
+    "src/cpp/tests/test_c_api_integration.cpp",
+    "src/csharp/PiperPlus.Core.Tests/Integration/SessionStreamingInferenceTests.cs",
     "src/csharp/PiperPlus.Core/Inference/PiperSession.cs",
     "src/csharp/PiperPlus.Core/Inference/SentenceStreamSynthesizer.cs",
     "src/csharp/PiperPlus.Core/Inference/StreamingWriter.cs",
     "src/csharp/PiperPlus.Core/Phonemize/TextSplitter.cs",
     "src/go/piperplus/streaming.go",
+    "src/go/piperplus/streaming_inference_count_test.go",
     "src/python_run/piper_plus/api/api.py",
     "src/python_run/piper_plus/api/audio.py",
     "src/python_run/piper_plus/voice.py",
+    "src/python_run/tests/test_piper_plus_api.py",
+    "src/python_run/tests/test_voice_streaming.py",
     "src/rust/piper-core/src/engine.rs",
     "src/rust/piper-core/src/streaming.rs",
     "src/rust/piper-core/src/voice.rs",
+    "src/rust/piper-core/tests/test_streaming_api.rs",
     "src/wasm/openjtalk-web/src/index.js",
     "src/wasm/openjtalk-web/src/streaming-pipeline.js",
+    "src/wasm/openjtalk-web/test/js/test-piper-plus-sentence-paths.js",
 ]
 
 [spec."swedish-lid-mirrors.toml"]
@@ -749,10 +787,13 @@ specs = [
 [path."docker/python-inference/inference.py"]
 specs = [
     "language-id-map-contract.toml",
+    "short-text-contract.toml",
+    "streaming-api-contract.toml",
 ]
 
 [path."docker/python-inference/test_openai_api.py"]
 specs = [
+    "streaming-api-contract.toml",
     "text-splitter-contract.toml",
 ]
 
@@ -764,6 +805,7 @@ specs = [
 [path."docker/webui/app.py"]
 specs = [
     "language-id-map-contract.toml",
+    "short-text-contract.toml",
 ]
 
 [path."docker/webui/test_app.py"]
@@ -901,6 +943,7 @@ specs = [
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
     "ort-provider-contract.toml",
+    "short-text-contract.toml",
 ]
 
 [path."src/cpp/piper.hpp"]
@@ -960,6 +1003,7 @@ specs = [
 specs = [
     "language-id-map-contract.toml",
     "phoneme-timing-contract.toml",
+    "streaming-api-contract.toml",
 ]
 
 [path."src/cpp/tests/test_cjk_punctuation_contract.cpp"]
@@ -998,6 +1042,11 @@ specs = [
     "phoneme-timing-contract.toml",
 ]
 
+[path."src/cpp/tests/test_phoneme_timing_parity.cpp"]
+specs = [
+    "phoneme-timing-contract.toml",
+]
+
 [path."src/cpp/tests/test_phoneme_timing_text_path.cpp"]
 specs = [
     "phoneme-timing-contract.toml",
@@ -1006,6 +1055,11 @@ specs = [
 [path."src/cpp/tests/test_pt_dialect_parity.cpp"]
 specs = [
     "pt-dialect-contract.toml",
+]
+
+[path."src/cpp/tests/test_short_text_contract.cpp"]
+specs = [
+    "short-text-contract.toml",
 ]
 
 [path."src/cpp/tests/test_text_prosody_parity.cpp"]
@@ -1068,6 +1122,7 @@ specs = [
     "cli-flag-contract.toml",
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
+    "short-text-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core.Tests/ChineseEmbeddedEnglishTests.cs"]
@@ -1083,6 +1138,11 @@ specs = [
 [path."src/csharp/PiperPlus.Core.Tests/CliInputSanitizeTests.cs"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core.Tests/Integration/SessionStreamingInferenceTests.cs"]
+specs = [
+    "streaming-api-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core.Tests/LanguageSegmentationContractTests.cs"]
@@ -1120,6 +1180,11 @@ specs = [
     "text-splitter-contract.toml",
 ]
 
+[path."src/csharp/PiperPlus.Core.Tests/ShortTextContractTests.cs"]
+specs = [
+    "short-text-contract.toml",
+]
+
 [path."src/csharp/PiperPlus.Core.Tests/TextSanitizerContractTests.cs"]
 specs = [
     "input-sanitize-contract.toml",
@@ -1128,6 +1193,11 @@ specs = [
 [path."src/csharp/PiperPlus.Core.Tests/TextSplitterContractTests.cs"]
 specs = [
     "text-splitter-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core.Tests/TimingWriterParityTests.cs"]
+specs = [
+    "phoneme-timing-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core.Tests/TimingWriterTests.cs"]
@@ -1155,6 +1225,7 @@ specs = [
     "audio-format-contract.toml",
     "audio-parity-contract.toml",
     "cli-flag-contract.toml",
+    "short-text-contract.toml",
     "streaming-api-contract.toml",
 ]
 
@@ -1449,6 +1520,7 @@ specs = [
 [path."src/go/piperplus/engine.go"]
 specs = [
     "ort-provider-contract.toml",
+    "short-text-contract.toml",
 ]
 
 [path."src/go/piperplus/input_sanitize_test.go"]
@@ -1477,9 +1549,19 @@ specs = [
     "audio-parity-contract.toml",
 ]
 
+[path."src/go/piperplus/short_text_contract_test.go"]
+specs = [
+    "short-text-contract.toml",
+]
+
 [path."src/go/piperplus/streaming.go"]
 specs = [
     "input-sanitize-contract.toml",
+    "streaming-api-contract.toml",
+]
+
+[path."src/go/piperplus/streaming_inference_count_test.go"]
+specs = [
     "streaming-api-contract.toml",
 ]
 
@@ -1487,6 +1569,7 @@ specs = [
 specs = [
     "audio-format-contract.toml",
     "input-sanitize-contract.toml",
+    "short-text-contract.toml",
 ]
 
 [path."src/go/piperplus/synthesize_language_test.go"]
@@ -1510,6 +1593,11 @@ specs = [
 ]
 
 [path."src/go/piperplus/timing.go"]
+specs = [
+    "phoneme-timing-contract.toml",
+]
+
+[path."src/go/piperplus/timing_parity_test.go"]
 specs = [
     "phoneme-timing-contract.toml",
 ]
@@ -1725,6 +1813,11 @@ specs = [
     "language-id-map-contract.toml",
 ]
 
+[path."src/python/piper_wyoming/__main__.py"]
+specs = [
+    "short-text-contract.toml",
+]
+
 [path."src/python/pyproject.toml"]
 specs = [
     "release-versions.toml",
@@ -1763,12 +1856,18 @@ specs = [
 [path."src/python_run/piper_plus/api/api.py"]
 specs = [
     "input-sanitize-contract.toml",
+    "short-text-contract.toml",
     "streaming-api-contract.toml",
 ]
 
 [path."src/python_run/piper_plus/api/audio.py"]
 specs = [
     "streaming-api-contract.toml",
+]
+
+[path."src/python_run/piper_plus/api/engine.py"]
+specs = [
+    "short-text-contract.toml",
 ]
 
 [path."src/python_run/piper_plus/const.py"]
@@ -1841,6 +1940,7 @@ specs = [
     "input-sanitize-contract.toml",
     "language-id-map-contract.toml",
     "ort-provider-contract.toml",
+    "short-text-contract.toml",
     "streaming-api-contract.toml",
 ]
 
@@ -1894,16 +1994,23 @@ specs = [
 [path."src/python_run/tests/test_phoneme_timing_parity.py"]
 specs = [
     "mutation-testing.toml",
+    "phoneme-timing-contract.toml",
 ]
 
 [path."src/python_run/tests/test_piper_plus_api.py"]
 specs = [
+    "streaming-api-contract.toml",
     "text-splitter-contract.toml",
 ]
 
 [path."src/python_run/tests/test_pt_dialect_parity.py"]
 specs = [
     "pt-dialect-contract.toml",
+]
+
+[path."src/python_run/tests/test_short_text_mitigation.py"]
+specs = [
+    "short-text-contract.toml",
 ]
 
 [path."src/python_run/tests/test_swedish_lid_runtime.py"]
@@ -1930,6 +2037,7 @@ specs = [
 
 [path."src/python_run/tests/test_voice_streaming.py"]
 specs = [
+    "streaming-api-contract.toml",
     "text-splitter-contract.toml",
 ]
 
@@ -1996,6 +2104,7 @@ specs = [
 specs = [
     "audio-format-contract.toml",
     "audio-parity-contract.toml",
+    "short-text-contract.toml",
     "streaming-api-contract.toml",
 ]
 
@@ -2041,6 +2150,7 @@ specs = [
 
 [path."src/rust/piper-core/src/voice.rs"]
 specs = [
+    "short-text-contract.toml",
     "streaming-api-contract.toml",
 ]
 
@@ -2069,13 +2179,24 @@ specs = [
     "language-segmentation-mirrors.toml",
 ]
 
+[path."src/rust/piper-core/tests/test_phoneme_timing_parity.rs"]
+specs = [
+    "phoneme-timing-contract.toml",
+]
+
 [path."src/rust/piper-core/tests/test_pt_dialect_parity.rs"]
 specs = [
     "pt-dialect-contract.toml",
 ]
 
+[path."src/rust/piper-core/tests/test_short_text_contract.rs"]
+specs = [
+    "short-text-contract.toml",
+]
+
 [path."src/rust/piper-core/tests/test_streaming_api.rs"]
 specs = [
+    "streaming-api-contract.toml",
     "text-splitter-contract.toml",
 ]
 
@@ -2463,6 +2584,7 @@ specs = [
     "audio-format-contract.toml",
     "input-sanitize-contract.toml",
     "ort-provider-contract.toml",
+    "short-text-contract.toml",
     "streaming-api-contract.toml",
 ]
 
@@ -2496,9 +2618,24 @@ specs = [
     "inference-input-contract.toml",
 ]
 
+[path."src/wasm/openjtalk-web/test/js/test-phoneme-timing-parity.js"]
+specs = [
+    "phoneme-timing-contract.toml",
+]
+
 [path."src/wasm/openjtalk-web/test/js/test-phoneme-timing.js"]
 specs = [
     "phoneme-timing-contract.toml",
+]
+
+[path."src/wasm/openjtalk-web/test/js/test-piper-plus-sentence-paths.js"]
+specs = [
+    "streaming-api-contract.toml",
+]
+
+[path."src/wasm/openjtalk-web/test/js/test-short-text-contract.js"]
+specs = [
+    "short-text-contract.toml",
 ]
 
 [path."src/wasm/openjtalk-web/test/js/test-streaming-pipeline.js"]
@@ -2620,6 +2757,16 @@ specs = [
 [path."tests/fixtures/phoneme_input/jsonl_prosody_cases.json"]
 specs = [
     "inference-input-contract.toml",
+]
+
+[path."tests/fixtures/phoneme_timing/golden_matrix.json"]
+specs = [
+    "phoneme-timing-contract.toml",
+]
+
+[path."tests/fixtures/short_text/contract.json"]
+specs = [
+    "short-text-contract.toml",
 ]
 
 [path."tests/fixtures/text_splitter/contract.json"]

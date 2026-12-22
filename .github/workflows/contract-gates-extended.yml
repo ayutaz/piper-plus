@@ -85,6 +85,11 @@ on:
       # (issues #1046, #1127); voice.py, engine.rs, PiperSession.cs and
       # index.js are listed above under audio-format
       - 'scripts/gate_source.py'
+      # Shared consumer checks and the runtime list every [[consumers]]
+      # table is held to (pt-dialect, streaming-api, speaker-encoder)
+      - 'scripts/contract_consumers.py'
+      - 'scripts/runtime_registry.py'
+      - 'scripts/contract_runtime_labels.py'
       - 'tests/scripts/test_check_streaming_api_contract.py'
       - 'src/python_run/piper_plus/api/api.py'
       - 'src/python_run/piper_plus/api/audio.py'
@@ -106,7 +111,7 @@ on:
       - 'Sources/PiperPlusG2P/**'
       # model-sha256-manifest: every voice catalog file must be pinned
       - 'test/model_resolution_vectors.json'
-      # pt-dialect: the parity tests the contract names ([parity_tests])
+      # pt-dialect: the tests its [[consumers]] rows name
       - 'src/python_run/tests/test_pt_dialect_parity.py'
       - 'src/rust/piper-core/tests/test_pt_dialect_parity.rs'
       - 'src/rust/piper-plus-g2p/tests/pt_dialect_parity.rs'
@@ -181,6 +186,11 @@ on:
       - 'src/csharp/PiperPlus.Core/Inference/PiperSession.cs'
       - 'src/wasm/openjtalk-web/src/index.js'
       - 'scripts/gate_source.py'
+      # Shared consumer checks and the runtime list every [[consumers]]
+      # table is held to (pt-dialect, streaming-api, speaker-encoder)
+      - 'scripts/contract_consumers.py'
+      - 'scripts/runtime_registry.py'
+      - 'scripts/contract_runtime_labels.py'
       - 'tests/scripts/test_check_streaming_api_contract.py'
       - 'src/python_run/piper_plus/api/api.py'
       - 'src/python_run/piper_plus/api/audio.py'

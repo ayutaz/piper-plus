@@ -474,7 +474,7 @@ repos:
         name: "SRT ms rounding parity (6 runtimes vs contract toml)"
         entry: uv run --no-sync python scripts/check_srt_rounding_parity.py
         language: system
-        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/python_run/tests/test_phoneme_timing\.py|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/csharp/PiperPlus\.Core.Tests/TimingWriterTests\.cs|src/rust/piper-core/src/timing\.rs|src/go/piperplus/timing\.go|src/go/piperplus/timing_test\.go|src/wasm/openjtalk-web/src/timing\.js|src/wasm/openjtalk-web/test/js/test-phoneme-timing\.js|src/cpp/piper\.cpp|src/cpp/timing_format\.hpp|src/cpp/tests/test_phoneme_timing_text_path\.cpp|scripts/check_srt_rounding_parity\.py)$
+        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/python_run/tests/test_phoneme_timing\.py|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/csharp/PiperPlus\.Core.Tests/TimingWriterTests\.cs|src/rust/piper-core/src/timing\.rs|src/go/piperplus/timing\.go|src/go/piperplus/timing_test\.go|src/wasm/openjtalk-web/src/timing\.js|src/wasm/openjtalk-web/test/js/test-phoneme-timing\.js|src/cpp/piper\.cpp|src/cpp/timing_format\.hpp|src/cpp/tests/test_phoneme_timing_text_path\.cpp|scripts/(check_srt_rounding_parity|runtime_registry)\.py)$
         pass_filenames: false
 
       - id: precommit-file-regex
@@ -522,7 +522,7 @@ repos:
         name: Streaming API contract (entry points exist in source)
         entry: uv run --no-sync python scripts/check_streaming_api_contract.py
         language: system
-        files: ^(docs/spec/streaming-api-contract\.toml|scripts/(check_streaming_api_contract|gate_source)\.py|src/python_run/piper_plus/(text_splitter|voice|api/api|api/audio)\.py|src/rust/piper-core/src/(streaming|voice|engine)\.rs|src/csharp/PiperPlus\.Core/(Phonemize/TextSplitter|Inference/(StreamingWriter|PiperSession|SentenceStreamSynthesizer))\.cs|src/go/piperplus/streaming\.go|src/wasm/openjtalk-web/src/(index|streaming-pipeline)\.js|src/cpp/(piper_plus\.h|piper_plus_c_api\.cpp))$
+        files: ^(docs/spec/streaming-api-contract\.toml|scripts/(check_streaming_api_contract|gate_source|contract_consumers|contract_runtime_labels|runtime_registry)\.py|docker/python-inference/inference\.py|src/python_run/piper_plus/(text_splitter|voice|api/api|api/audio)\.py|src/rust/piper-core/src/(streaming|voice|engine)\.rs|src/csharp/PiperPlus\.Core/(Phonemize/TextSplitter|Inference/(StreamingWriter|PiperSession|SentenceStreamSynthesizer))\.cs|src/go/piperplus/streaming\.go|src/wasm/openjtalk-web/src/(index|streaming-pipeline)\.js|src/cpp/(piper_plus\.h|piper_plus_c_api\.cpp))$
         pass_filenames: false
 
       # Swift G2P xcframework ABI / JSON envelope / default-language の
@@ -667,7 +667,7 @@ repos:
         name: Short-text strategy contract (6 runtimes vs toml)
         entry: uv run --no-sync python scripts/check_short_text_contract.py
         language: system
-        files: ^(docs/spec/short-text-contract\.toml|scripts/check_short_text_contract\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/short_text\.rs|src/rust/piper-core/src/voice\.rs|src/go/piperplus/.*\.go|src/python/piper_train/infer_onnx\.py|src/python_run/piper_plus/api/(api|engine)\.py|src/python/piper_wyoming/__main__\.py|docker/python-inference/inference\.py|docker/webui/app\.py)$
+        files: ^(docs/spec/short-text-contract\.toml|scripts/(check_short_text_contract|gate_source|contract_consumers|contract_runtime_labels|runtime_registry)\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/(short_text|voice|engine)\.rs|src/go/piperplus/.*\.go|src/python/piper_train/infer_onnx\.py|src/python_run/piper_plus/api/(api|engine)\.py|src/python/piper_wyoming/__main__\.py|docker/python-inference/inference\.py|docker/webui/app\.py|src/csharp/PiperPlus\.Core/Inference/PiperSession\.cs|src/csharp/PiperPlus\.Cli/Program\.cs|src/wasm/openjtalk-web/src/index\.js|src/cpp/piper\.cpp)$
         pass_filenames: false
 
       # Text splitter (.!?。！？．) 終止符による文単位分割の cross-runtime
@@ -1016,7 +1016,7 @@ repos:
         name: phoneme-timing formula anchors (6 runtimes vs contract toml)
         entry: uv run --no-sync python scripts/check_phoneme_timing_contract.py
         language: system
-        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/rust/piper-core/src/timing\.rs|src/go/piperplus/timing\.go|src/cpp/piper\.cpp|src/cpp/timing_format\.hpp|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/wasm/openjtalk-web/src/timing\.js|src/rust/piper-cli/src/main\.rs|src/rust/piper-core/src/segments\.rs|src/go/cmd/piper-plus/main\.go|src/go/piperplus/options\.go|scripts/check_phoneme_timing_contract\.py|scripts/gate_source\.py)$
+        files: ^(docs/spec/phoneme-timing-contract\.toml|src/python_run/piper_plus/timing\.py|src/rust/piper-core/src/timing\.rs|src/go/piperplus/timing\.go|src/cpp/piper\.cpp|src/cpp/timing_format\.hpp|src/csharp/PiperPlus\.Core/Inference/TimingWriter\.cs|src/wasm/openjtalk-web/src/timing\.js|src/rust/piper-cli/src/main\.rs|src/rust/piper-core/src/segments\.rs|src/go/cmd/piper-plus/main\.go|src/go/piperplus/options\.go|scripts/(check_phoneme_timing_contract|gate_source|contract_consumers|contract_runtime_labels|runtime_registry)\.py|src/python_run/tests/test_phoneme_timing_parity\.py|src/csharp/PiperPlus\.Core\.Tests/TimingWriterParityTests\.cs|src/rust/piper-core/tests/test_phoneme_timing_parity\.rs|src/go/piperplus/timing_parity_test\.go|src/wasm/openjtalk-web/test/js/test-phoneme-timing-parity\.js|src/cpp/tests/test_phoneme_timing_parity\.cpp|tests/fixtures/phoneme_timing/golden_matrix\.json)$
         pass_filenames: false
 
       # CLI flag hyphen-form parity across 5 runtime CLIs. Contract data

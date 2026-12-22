@@ -20,8 +20,16 @@ Checks:
 5. [chunk] declares unit = "sentence", sample_rate = 22050 and
     channels = 1 (audio-format-contract). The sample type differs per
     runtime and is recorded in [chunk.runtimes.<runtime>].samples.
-6. [meta].applies_to lists at least MIN_RUNTIMES distinct runtimes. An
-    empty list used to pass every per-runtime check vacuously.
+6. The runtimes come from scripts/runtime_registry.py, not from a list in
+    this gate (which used to hold RUNTIME_KEY_MAP and a MIN_RUNTIMES floor).
+    [runtime_labels] says which registry runtimes each key of
+    [meta].applies_to / [api_signatures.<key>] stands for; the keys of the two
+    must match, and a runtime whose [[consumers]] test is covered must be in
+    [runtime_labels] (contract_runtime_labels.py). Dropping a runtime from the
+    contract therefore also needs its consumer row changed to n/a with a
+    reason. An empty applies_to fails.
+9. [[consumers]] (contract_consumers.check_consumers): every registry runtime
+    has a row; a covered row's test calls the streaming entry points in code.
 7. Every runtime lists [[api_signatures.<runtime>.entry_points]], and each
     entry's ``symbol`` is DEFINED in its ``source`` file once comments and
     string literals are removed (gate_source.strip_comments_and_strings;
@@ -62,27 +70,17 @@ import sys
 import tomllib
 from pathlib import Path
 
+from contract_consumers import check_consumers, read_registry
+from contract_runtime_labels import normalize_key, runtime_label_errors
 from gate_source import strip_comments_and_strings
 from platform_utils import force_utf8_output
+
 
 force_utf8_output()
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACT_PATH = REPO_ROOT / "docs/spec/streaming-api-contract.toml"
-
-# applies_to label -> [api_signatures.<key>] suffix used in TOML.
-RUNTIME_KEY_MAP = {
-    "python": "python",
-    "rust": "rust",
-    "csharp": "csharp",
-    "go": "go",
-    "wasm-js": "wasm_js",
-    "c-api": "c_api",
-}
-
-# Floor for [meta].applies_to: the number of runtimes the contract covers
-# today. Lowering it is a deliberate contract change, not a silent drop.
-MIN_RUNTIMES = len(RUNTIME_KEY_MAP)
+CONTRACT_REL = "docs/spec/streaming-api-contract.toml"
 
 
 def _python_defines(text: str, symbol: str) -> bool:
@@ -285,9 +283,7 @@ def chunk_errors(contract: dict, applies_to: list, repo_root: Path) -> tuple[lis
     checked = 0
 
     for runtime in applies_to:
-        key = RUNTIME_KEY_MAP.get(runtime)
-        if key is None:
-            continue  # reported with [meta].applies_to
+        key = normalize_key(runtime)
         where = f"[chunk.runtimes.{key}]"
         table = runtimes.get(key)
         if not isinstance(table, dict):
@@ -389,21 +385,24 @@ def main() -> int:
     applies_to = contract.get("meta", {}).get("applies_to", [])
     api_signatures = contract.get("api_signatures", {})
 
-    if len(set(applies_to)) < MIN_RUNTIMES:
-        errors.append(
-            f"[meta].applies_to lists {len(set(applies_to))} distinct runtime(s); "
-            f"at least {MIN_RUNTIMES} expected ({', '.join(RUNTIME_KEY_MAP)}). "
-            "Dropping a runtime must lower MIN_RUNTIMES in the gate as well."
+    runtimes, registry_errors = read_registry(REPO_ROOT)
+    errors.extend(registry_errors)
+    if not registry_errors:
+        errors.extend(
+            runtime_label_errors(
+                CONTRACT_REL,
+                contract,
+                [r.label for r in runtimes],
+                keys=[normalize_key(rt) for rt in applies_to],
+                used_by="[meta].applies_to",
+            )
         )
+        errors.extend(check_consumers(REPO_ROOT, CONTRACT_REL, contract, runtimes=runtimes))
+    if not applies_to:
+        errors.append("[meta].applies_to is empty -- the contract covers no runtime")
 
     for runtime in applies_to:
-        key = RUNTIME_KEY_MAP.get(runtime)
-        if key is None:
-            errors.append(
-                f"[meta].applies_to includes unrecognised runtime label "
-                f"{runtime!r}; update RUNTIME_KEY_MAP if intentional"
-            )
-            continue
+        key = normalize_key(runtime)
         if key not in api_signatures:
             errors.append(
                 f"[api_signatures.{key}] missing — every runtime in "

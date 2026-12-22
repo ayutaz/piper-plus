@@ -19,10 +19,12 @@ from pathlib import Path
 
 import pytest
 
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import check_streaming_api_contract as gate  # noqa: E402
+
 
 ALL_RUNTIMES = ["python", "rust", "csharp", "go", "wasm-js", "c-api"]
 
@@ -63,6 +65,51 @@ SOURCES: dict[str, tuple[str, str, str]] = {
 }
 
 KEY = {"wasm-js": "wasm_js", "c-api": "c_api"}
+
+# The fake registry: one label per runtime of the fake contract, plus a
+# runtime that has no streaming API (its consumer row is n/a).
+LABEL = {
+    "python": "Py runtime",
+    "rust": "Rs core",
+    "csharp": "Cs core",
+    "go": "Go runtime",
+    "wasm-js": "Js runtime",
+    "c-api": "C API",
+}
+NO_STREAMING = "G2P only"
+
+
+def _registry_text(labels: list[str]) -> str:
+    rows = "".join(f'    ("{label}", "src/{i}/"),\n' for i, label in enumerate(labels))
+    return f"CANONICAL_PATHS = []\nRUNTIME_PATHS = [\n{rows}]\n"
+
+
+def _consumer_test(runtime: str) -> tuple[str, str]:
+    """(path, text) of a consumer test that calls the runtime's entry point."""
+    entry = SOURCES[runtime][1].split(".")[-1].split("::")[-1]
+    path = f"tests/consumers/test_{_key(runtime)}.py"
+    return path, f"def test_streams():\n    engine.{entry}('Hi. Bye.')\n"
+
+
+def _consumer_rows(runtimes: list[str]) -> list[str]:
+    lines: list[str] = []
+    for runtime in runtimes:
+        path, _text = _consumer_test(runtime)
+        entry = SOURCES[runtime][1].split(".")[-1].split("::")[-1]
+        lines += [
+            "[[consumers]]",
+            f'runtime = "{LABEL[runtime]}"',
+            'status = "covered"',
+            f'test = "{path}"',
+            f'entry_points = ["{entry}"]',
+        ]
+    lines += [
+        "[[consumers]]",
+        f'runtime = "{NO_STREAMING}"',
+        'status = "n/a"',
+        'reason = "phonemizes only; no synthesis"',
+    ]
+    return lines
 
 # [chunk.fields] of the fake contract.
 CHUNK_FIELDS = ["audio", "sentence_index", "is_final"]
@@ -161,7 +208,10 @@ def _contract_text(
     entry_points: dict[str, list[tuple[str, str]]],
     chunk_runtimes: dict[str, tuple[dict[str, tuple[str, bool]], dict[str, str]]] | None = None,
     chunk_fields: list[str] | None = None,
+    labels: dict[str, str] | None = None,
+    consumers: list[str] | None = None,
 ) -> str:
+    labels = {rt: LABEL[rt] for rt in applies_to} if labels is None else labels
     lines = [
         "[meta]",
         f"applies_to = {applies_to!r}".replace("'", '"'),
@@ -202,7 +252,10 @@ def _contract_text(
         "[error_handling]",
         "[error_handling.cancellation]",
         "final_chunk_emitted = true",
+        "[runtime_labels]",
     ]
+    lines += [f'{_key(rt)} = "{label}"' for rt, label in labels.items()]
+    lines += _consumer_rows(ALL_RUNTIMES) if consumers is None else consumers
     return "\n".join(lines) + "\n"
 
 
@@ -224,6 +277,13 @@ def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         _write(tmp_path, path, text)
     for path, text, _names, _absent in CHUNK_SOURCES.values():
         _write(tmp_path, path, text)
+    _write(
+        tmp_path,
+        "scripts/runtime_registry.py",
+        _registry_text([*LABEL.values(), NO_STREAMING]),
+    )
+    for runtime in ALL_RUNTIMES:
+        _write(tmp_path, *_consumer_test(runtime))
     contract_path = tmp_path / "docs/spec/streaming-api-contract.toml"
     monkeypatch.setattr(gate, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(gate, "CONTRACT_PATH", contract_path)
@@ -233,6 +293,8 @@ def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         entry_points: dict[str, list[tuple[str, str]]] | None = None,
         chunk_runtimes=None,
         chunk_fields: list[str] | None = None,
+        labels: dict[str, str] | None = None,
+        consumers: list[str] | None = None,
     ) -> int:
         contract_path.write_text(
             _contract_text(
@@ -240,6 +302,8 @@ def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 _default_entry_points() if entry_points is None else entry_points,
                 chunk_runtimes,
                 chunk_fields,
+                labels,
+                consumers,
             ),
             encoding="utf-8",
         )
@@ -260,9 +324,22 @@ def test_an_empty_applies_to_fails(fake_repo, capsys) -> None:
 
 
 def test_dropping_a_runtime_from_applies_to_fails(fake_repo, capsys) -> None:
+    """applies_to and [runtime_labels] disagree: one of them dropped Go."""
     _root, run = fake_repo
-    assert run(applies_to=[rt for rt in ALL_RUNTIMES if rt != "go"]) != 0
-    assert "applies_to" in capsys.readouterr().err
+    labels = dict(LABEL)
+    assert run(applies_to=[rt for rt in ALL_RUNTIMES if rt != "go"], labels=labels) != 0
+    assert "[runtime_labels].go" in capsys.readouterr().err
+
+
+def test_dropping_a_covered_runtime_from_the_contract_fails(fake_repo, capsys) -> None:
+    """Go leaves applies_to and [runtime_labels], but its consumer test still
+    proves it streams. The gate used to need MIN_RUNTIMES lowered; now the
+    consumer row has to change to n/a with a reason."""
+    _root, run = fake_repo
+    applies_to = [rt for rt in ALL_RUNTIMES if rt != "go"]
+    assert run(applies_to=applies_to) != 0
+    err = capsys.readouterr().err
+    assert LABEL["go"] in err and "covered" in err
 
 
 def test_a_runtime_without_entry_points_fails(fake_repo, capsys) -> None:
@@ -434,7 +511,7 @@ def test_a_field_that_no_runtime_implements_fails(fake_repo, capsys) -> None:
 
 
 def test_a_chunk_api_that_is_not_an_entry_point_fails(fake_repo, capsys) -> None:
-    root, run = fake_repo
+    root, _run = fake_repo
     contract = _contract_text(ALL_RUNTIMES, _default_entry_points()).replace(
         'api = "Voice.SynthesizeStream"', 'api = "Synthesizer.Stream"'
     )
@@ -508,8 +585,72 @@ def test_the_real_contract_maps_every_runtime() -> None:
     contract = gate.tomllib.loads(gate.CONTRACT_PATH.read_text(encoding="utf-8"))
     runtimes = contract["chunk"]["runtimes"]
     for runtime in contract["meta"]["applies_to"]:
-        assert "type" in runtimes[gate.RUNTIME_KEY_MAP[runtime]]["names"], runtime
+        assert "type" in runtimes[runtime.replace("-", "_")]["names"], runtime
     assert "error_code" not in contract["chunk"]["fields"]
+
+
+# --- [[consumers]] and [runtime_labels] (registry-derived runtimes) --------
+
+
+def test_the_gate_keeps_no_runtime_list_of_its_own() -> None:
+    """The runtimes come from scripts/runtime_registry.py and the contract."""
+    assert not hasattr(gate, "RUNTIME_KEY_MAP")
+    assert not hasattr(gate, "MIN_RUNTIMES")
+
+
+def test_a_registry_runtime_without_a_consumer_row_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    _write(
+        root,
+        "scripts/runtime_registry.py",
+        _registry_text([*LABEL.values(), NO_STREAMING, "New runtime"]),
+    )
+    assert run() != 0
+    assert "New runtime" in capsys.readouterr().err
+
+
+def test_a_missing_consumer_row_fails(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    rows = _consumer_rows(ALL_RUNTIMES)
+    cut = rows.index(f'runtime = "{LABEL["rust"]}"') - 1
+    assert run(consumers=rows[:cut] + rows[cut + 5 :]) != 0
+    assert LABEL["rust"] in capsys.readouterr().err
+
+
+def test_zero_consumer_rows_fail(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    assert run(consumers=[]) != 0
+    assert "[[consumers]]" in capsys.readouterr().err
+
+
+def test_a_consumer_test_that_does_not_call_the_entry_point_fails(
+    fake_repo, capsys
+) -> None:
+    root, run = fake_repo
+    path, _text = _consumer_test("go")
+    _write(
+        root,
+        path,
+        "def test_streams():\n    # engine.SynthesizeStream('Hi.')\n    split('Hi.')\n",
+    )
+    assert run() != 0
+    assert "SynthesizeStream" in capsys.readouterr().err
+
+
+def test_a_label_that_is_not_in_the_registry_fails(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    labels = dict(LABEL)
+    labels["go"] = "Go runtiem"
+    assert run(labels=labels) != 0
+    assert "Go runtiem" in capsys.readouterr().err
+
+
+def test_a_mapped_runtime_whose_row_is_na_fails(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    rows = _consumer_rows([rt for rt in ALL_RUNTIMES if rt != "c-api"])
+    rows += ["[[consumers]]", f'runtime = "{LABEL["c-api"]}"', 'status = "n/a"', 'reason = "none"']
+    assert run(consumers=rows) != 0
+    assert "n/a" in capsys.readouterr().err
 
 
 # --- gate_source.strip_comments_and_strings edge cases ----------------------
@@ -519,6 +660,7 @@ def test_the_real_contract_maps_every_runtime() -> None:
 # so hide the definition (a false failure on real source).
 
 from gate_source import strip_comments_and_strings  # noqa: E402
+
 
 STILL_DEFINED: list[tuple[str, str, str]] = [
     # A "//" inside a string must not cut the rest of the line.
