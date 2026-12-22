@@ -55,6 +55,7 @@ RUNTIMES = frozenset(
         "go_phonemize",
         "go_piperplus",
         "csharp",
+        "cpp",
         "npm_g2p",
         "npm_openjtalk_web",
         "kotlin",
@@ -72,6 +73,7 @@ CONSUMER_TESTS: dict[str, str] = {
     "go_phonemize": "src/go/phonemize/encode_training_layout_test.go",
     "go_piperplus": "src/go/piperplus/encode_training_layout_test.go",
     "csharp": "src/csharp/PiperPlus.Core.Tests/CliTrainingLayoutTests.cs",
+    "cpp": "src/cpp/tests/test_encode_training_layout.cpp",
     "npm_g2p": "src/wasm/g2p/test/test-encode.js",
     "npm_openjtalk_web": "src/wasm/openjtalk-web/test/js/test-g2p-golden-parity.js",
 }
