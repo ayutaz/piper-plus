@@ -276,3 +276,84 @@ TEST_F(CApiStreamingInferenceCountTest, CallbackExAbortAfterFirstChunkInfersOnce
     EXPECT_EQ(calls, 1u);
     EXPECT_EQ(runsSince(base), 1u);
 }
+
+
+// A sentence that phonemizes to nothing ("・。" here) is still a sentence of
+// the iterator: synth_next returns it as a chunk with 0 samples and
+// is_last = 0 (phonemesToAudioFloat returns before the sentence silence),
+// then goes on to the next sentence. A caller must therefore end on is_last /
+// PIPER_PLUS_DONE, not on an empty chunk: the Android JNI bridge used to
+// return null for any empty chunk, which PiperPlus.synthesizeStream read as
+// the end, so the rest of the text was never synthesized and the engine was
+// left busy (inProgress) for every later call.
+TEST_F(CApiStreamingInferenceCountTest, IteratorGoesOnPastAnEmptyMidSentence) {
+    const char *input = "Hello. \xE3\x83\xBB\xE3\x80\x82 World.";
+    auto opts = piper_plus_default_options();
+    ASSERT_EQ(piper_plus_synth_start(g_engine, input, &opts), PIPER_PLUS_OK)
+        << piper_plus_get_last_error();
+
+    std::vector<int32_t> samples;
+    std::vector<int32_t> lastFlags;
+    PiperPlusStatus rc = PIPER_PLUS_OK;
+    while (rc == PIPER_PLUS_OK && samples.size() < 10) {
+        PiperPlusAudioChunk chunk = {};
+        rc = piper_plus_synth_next(g_engine, &chunk);
+        ASSERT_GE(rc, 0) << piper_plus_get_last_error();
+        samples.push_back(chunk.num_samples);
+        lastFlags.push_back(chunk.is_last);
+    }
+
+    ASSERT_EQ(samples.size(), 3u) << "three sentences: Hello. / \u30FB\u3002 / World.";
+    EXPECT_GT(samples[0], 0);
+    // The anchor of this test: if the phonemizer ever reads "・。", pick
+    // another sentence that phonemizes to nothing.
+    EXPECT_EQ(samples[1], 0) << "the middle sentence was expected to phonemize to nothing";
+    EXPECT_EQ(lastFlags[1], 0) << "the empty chunk is not the last one";
+    EXPECT_GT(samples[2], 0) << "the sentence after the empty one was not synthesized";
+    EXPECT_EQ(lastFlags[2], 1);
+    EXPECT_EQ(rc, PIPER_PLUS_DONE);
+
+    // After PIPER_PLUS_DONE the iterator is finished: one more synth_next is
+    // an error, so a caller must not ask for a chunk after is_last = 1.
+    PiperPlusAudioChunk after = {};
+    EXPECT_EQ(piper_plus_synth_next(g_engine, &after), PIPER_PLUS_ERR);
+
+    // The engine is free again: a new stream starts and runs to its end.
+    ASSERT_EQ(piper_plus_synth_start(g_engine, "Hello.", &opts), PIPER_PLUS_OK)
+        << piper_plus_get_last_error();
+    PiperPlusAudioChunk chunk = {};
+    EXPECT_EQ(piper_plus_synth_next(g_engine, &chunk), PIPER_PLUS_DONE);
+    EXPECT_EQ(chunk.is_last, 1);
+    EXPECT_GT(chunk.num_samples, 0);
+}
+
+// The callback entry point skips the empty chunk and still reaches the end.
+TEST_F(CApiStreamingInferenceCountTest, CallbackSkipsAnEmptyMidSentence) {
+    auto opts = piper_plus_default_options();
+    std::vector<int32_t> calls;
+    auto cb = [](const float *, int32_t num_samples, int32_t, void *ud) {
+        static_cast<std::vector<int32_t> *>(ud)->push_back(num_samples);
+    };
+    ASSERT_EQ(piper_plus_synthesize_streaming(g_engine, "Hello. \xE3\x83\xBB\xE3\x80\x82 World.", &opts,
+                                              +cb, &calls),
+              PIPER_PLUS_OK)
+        << piper_plus_get_last_error();
+    ASSERT_EQ(calls.size(), 2u);
+    EXPECT_GT(calls[0], 0);
+    EXPECT_GT(calls[1], 0);
+}
+
+// An empty text: one empty chunk with is_last = 1, and the engine is free
+// afterwards (the JNI bridge ends the Kotlin flow on it).
+TEST_F(CApiStreamingInferenceCountTest, IteratorEmptyTextEndsAndFreesTheEngine) {
+    auto opts = piper_plus_default_options();
+    ASSERT_EQ(piper_plus_synth_start(g_engine, "", &opts), PIPER_PLUS_OK);
+    PiperPlusAudioChunk chunk = {};
+    EXPECT_EQ(piper_plus_synth_next(g_engine, &chunk), PIPER_PLUS_DONE);
+    EXPECT_EQ(chunk.num_samples, 0);
+    EXPECT_EQ(chunk.is_last, 1);
+    ASSERT_EQ(piper_plus_synth_start(g_engine, "Hello.", &opts), PIPER_PLUS_OK)
+        << "the engine stayed busy after an empty text: " << piper_plus_get_last_error();
+    PiperPlusAudioChunk next = {};
+    EXPECT_EQ(piper_plus_synth_next(g_engine, &next), PIPER_PLUS_DONE);
+}
