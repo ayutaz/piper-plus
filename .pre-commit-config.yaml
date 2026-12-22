@@ -1249,6 +1249,19 @@ repos:
         files: ^\.claude/hooks/(guard-bash|test-guard-bash)\.sh$
         pass_filenames: false
 
+      # skill / hook の健全性 (#1060)。 settings.json が登録する hook script の
+      # 実在・+x・shebang と guard-bash.sh の登録、 SKILL.md が参照する
+      # scripts の実在を確かめる。 lint-gates.yml でも毎 PR 実行するが、
+      # guard の改名や参照先 script の改名を commit の時点で止めるため
+      # ここでも回す (0.1 秒未満)。 削除だけの commit は pre-commit が
+      # 走らないので CI 側が受け持つ。
+      - id: skill-health
+        name: skill / hook health (settings.json hook references)
+        entry: uv run --no-sync python scripts/check_skill_health.py
+        language: system
+        files: ^(\.claude/(settings\.json|hooks/|skills/)|scripts/)
+        pass_filenames: false
+
       # Published-checkpoint compatibility. Every other test builds its
       # checkpoints from the current model definition, so an architecture
       # change stays self-consistent and CI notices nothing while the

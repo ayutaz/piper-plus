@@ -25,6 +25,7 @@ piper-plus の **ランタイム横断の仕様・整合契約** の目次。`.t
 | 言語 ID マップ | [`language-id-map-contract.toml`](language-id-map-contract.toml) | ja=0 ~ sv=6 (拡張: ko=7) |
 | PT 方言 | [`pt-dialect-contract.toml`](pt-dialect-contract.toml) | BR / EU 切替 |
 | 日本語 N バリアント | [`japanese-n-variant-contract.toml`](japanese-n-variant-contract.toml) | 「ん」の 4 allophone 規則 (8 G2P ランタイム) |
+| 日本語の疑問マーカー | [`japanese-question-marker-contract.toml`](japanese-question-marker-contract.toml) | 文末の空白と閉じ括弧を飛ばして EOS (`?` / `?!` / `?.` / `?~` / `$`) を決める規則 (共通 fixture `tests/fixtures/g2p/ja_question_marker_cases.json`) |
 | 中国語声調 | [`chinese-tone-contract.toml`](chinese-tone-contract.toml) | `tone1`〜`tone5` 音素 token と PUA mapping |
 | CJK 句読点 | [`cjk-punctuation-contract.toml`](cjk-punctuation-contract.toml) | 言語判定で neutral 扱いする範囲と Latin 系 segment での置換 |
 | Checkpoint 互換 | [`checkpoint-compat-contract.toml`](checkpoint-compat-contract.toml) | 公開 checkpoint の key → shape snapshot (strict load 検査) |
