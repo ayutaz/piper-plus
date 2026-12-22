@@ -77,8 +77,9 @@ final class PtDialectParityTests: XCTestCase {
     /// All five codes of [language_codes] (Issue #1399), through the C API
     /// the wrapper calls: `pt` / `pt-BR` / `pt-br` read Brazilian and
     /// `pt-PT` / `pt-pt` European Portuguese, on the default handle and on
-    /// a handle created with the code itself. `Language` names `pt` and
-    /// `pt-PT`; the other three spellings reach the C API only as strings.
+    /// a handle created with the code itself. `Language` has a case for
+    /// `pt` and `pt-PT` only (`Language(code:)` maps the other three to
+    /// them, tested below), so this test passes the five strings as they are.
     func testEveryContractCodeReadsItsDialectThroughTheCApi() throws {
         let codes: [(code: String, european: Bool)] = [
             ("pt", false), ("pt-BR", false), ("pt-br", false), ("pt-PT", true), ("pt-pt", true),
@@ -109,6 +110,53 @@ final class PtDialectParityTests: XCTestCase {
                 }
             }
         }
+    }
+
+    /// The five [language_codes] codes through the Swift entry (Issue
+    /// #1399): `Language(code:)` takes each one, and the `Language` it
+    /// gives reads the fixture's BR / EU side through `Phonemizer`, on a
+    /// handle registered with that language and on the default handle.
+    func testEveryContractCodeReadsItsDialectThroughLanguage() throws {
+        let codes: [(code: String, language: Language, european: Bool)] = [
+            ("pt", .portuguese, false),
+            ("pt-BR", .portuguese, false),
+            ("pt-br", .portuguese, false),
+            ("pt-PT", .europeanPortuguese, true),
+            ("pt-pt", .europeanPortuguese, true),
+        ]
+        let all = try examples()
+        XCTAssertFalse(all.isEmpty)
+        let shared = try Phonemizer()
+        for (code, want, european) in codes {
+            let language = try XCTUnwrap(Language(code: code), code)
+            XCTAssertEqual(language, want, code)
+            let own = try Phonemizer(languages: [language])
+            for (name, phonemizer) in [("own", own), ("default", shared)] {
+                for ex in all {
+                    XCTAssertEqual(
+                        try phonemizer.phonemize(ex.word, language: language).tokens,
+                        expected(european ? ex.eu : ex.br),
+                        "\(name) \(code) \(ex.phenomenon) / \(ex.word)"
+                    )
+                }
+            }
+        }
+    }
+
+    /// `Language(code:)` takes every case's own code, and nothing outside
+    /// the contract: no other case or separator of a Portuguese code, no
+    /// other region. `rawValue` stays the one code per case.
+    func testLanguageCodeTakesOnlyContractSpellings() {
+        for language in Language.allCases {
+            XCTAssertEqual(Language(code: language.rawValue), language, language.rawValue)
+        }
+        for code in ["PT-pt", "PT-PT", "Pt-pt", "pt-Pt", "PT-br", "pt-bR", "PT", "pt_PT", "pt_BR",
+                     "pt-AO", "pt-", " pt", "pt-PT ", "", "portuguese", "JA", "en-US"] {
+            XCTAssertNil(Language(code: code), code)
+        }
+        XCTAssertEqual(Language.portuguese.rawValue, "pt")
+        XCTAssertEqual(Language.europeanPortuguese.rawValue, "pt-PT")
+        XCTAssertNil(Language(rawValue: "pt-BR"), "rawValue keeps one code per case")
     }
 
     /// Spellings outside the contract are not Portuguese.
