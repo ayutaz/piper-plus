@@ -12,7 +12,7 @@ namespace PiperPlus.Core.Tests;
 /// <c>src/rust/piper-core/tests/test_speaker_encoder_e2e.rs</c>, and
 /// <c>src/go/piperplus/speaker_encoder_e2e_test.go</c>.
 ///
-/// See <c>docs/spec/speaker-encoder-contract.md</c>.
+/// See <c>docs/reference/speaker-encoder-contract.md</c>.
 ///
 /// This test is opt-in: it skips by default unless both
 /// <list type="number">

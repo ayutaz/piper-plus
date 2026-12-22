@@ -175,9 +175,6 @@ ALLOWLIST: dict[str, dict[str, str]] = {
             "reads the version manifests, not the workflow"
         ),
     },
-    "precommit:speaker-encoder-contract": {
-        "docs/reference/speaker-encoder-contract.md": "documentation link only",
-    },
 }
 
 

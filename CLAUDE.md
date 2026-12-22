@@ -201,7 +201,7 @@ B (FT) は A から `--devices 1`、`--base_lr 2e-5` (1/10 で catastrophic forg
 | 韓国語 | ko | KoreanPhonemizer | g2pk2 (Apache-2.0) + python-mecab-ko (BSD-3-Clause)。`[ko]` extra、Linux / macOS の Python 3.12 以下のみ |
 | ES/PT/FR/SV | es/pt(=pt-BR)/pt-PT/fr/sv | 各 Phonemizer | 規則ベース (依存なし) |
 
-> **PT BR/EU 切替:** `pt` と `pt-BR` は Brazilian Portuguese (BR、 後方互換のため `pt` は BR alias を維持)、 `pt-PT`/`pt-pt` は European Portuguese (EU、 全 8 ランタイム実装)。 `PortuguesePhonemizer(dialect=Dialect.BR | Dialect.EU)` で同一クラス内 dialect 切替。 EU は BR との 5 主要差分 (t/d palatalisation / final-e / final-s / coda-l / r-realization) を post-processing で表現。 IPA 専用 codepoint `ɨ` (中央母音) と `ɫ` (velarised lateral) を PUA contract に追加。 仕様: `docs/spec/pt-dialect-contract.toml`。共通 fixture `tests/fixtures/g2p/pt_dialect_parity.json` を全ランタイムのテストが読む (一覧は契約の `[parity_tests]`)。ランタイム側は `tʃ`/`dʒ` を PUA 1 文字で持つため、EU の子音判定はその PUA も子音として扱う。Kotlin G2P (libpiper_plus の C API) は `pt-PT` を未登録のため、そのテストは BR のみ。
+> **PT BR/EU 切替:** `pt` と `pt-BR` は Brazilian Portuguese (BR、 後方互換のため `pt` は BR alias を維持)、 `pt-PT`/`pt-pt` は European Portuguese (EU、 全 8 ランタイム実装)。 `PortuguesePhonemizer(dialect=Dialect.BR | Dialect.EU)` で同一クラス内 dialect 切替。 EU は BR との 5 主要差分 (t/d palatalisation / final-e / final-s / coda-l / r-realization) を post-processing で表現。 IPA 専用 codepoint `ɨ` (中央母音) と `ɫ` (velarised lateral) を PUA contract に追加。 仕様: `docs/spec/pt-dialect-contract.toml`。共通 fixture `tests/fixtures/g2p/pt_dialect_parity.json` を読むテストと、入口から EU に届くかを、契約の `[[consumers]]` がランタイムごとに示す (届かないランタイムは `gap`、#1399)。ランタイム側は `tʃ`/`dʒ` を PUA 1 文字で持つため、EU の子音判定はその PUA も子音として扱う。Kotlin G2P (libpiper_plus の C API) は `pt-PT` を未登録のため、そのテストは BR のみ。
 
 > **学習済みモデルは 6 言語 (sv/ko 未含有)、コードは 8 言語対応。**
 
@@ -399,7 +399,7 @@ cat test.jsonl | uv run python -m piper_train.infer_onnx --model <model.onnx> --
 | `/bump-deps` | ORT/openjtalk/ruff の cross-runtime canonical sync 更新 |
 | `/skill-health` | skill / hook 自身の health check (frontmatter / script 参照 / trigger 衝突 / settings.json の hook 参照)。 lint-gates.yml でも毎 PR 実行 |
 
-pre-commit / pre-push gate は `.pre-commit-config.yaml` に集約 (126 hook、 うち id に `contract` を含む gate 20、 cross-language formatter 6 言語)。 各 hook の trigger 条件と既知パターンは [.claude/README.md](.claude/README.md) を参照。
+pre-commit / pre-push gate は `.pre-commit-config.yaml` に集約 (127 hook、 うち id に `contract` を含む gate 21、 cross-language formatter 6 言語)。 各 hook の trigger 条件と既知パターンは [.claude/README.md](.claude/README.md) を参照。
 
 ### PR と dev の CI matrix
 

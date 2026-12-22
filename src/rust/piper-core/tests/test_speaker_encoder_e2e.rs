@@ -1,7 +1,7 @@
 //! Layer-2 E2E cosine gate for the speaker encoder.
 //!
 //! Mirrors `test/test_speaker_encoder_e2e.py`. See
-//! `docs/spec/speaker-encoder-contract.md` for the contract.
+//! `docs/reference/speaker-encoder-contract.md` for the contract.
 //!
 //! This test is **opt-in** and skips by default — it activates only when:
 //! 1. The fixture `test/fixtures/speaker_encoder_golden.json` contains an
