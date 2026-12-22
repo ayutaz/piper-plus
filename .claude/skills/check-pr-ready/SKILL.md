@@ -1,6 +1,6 @@
 ---
 name: check-pr-ready
-description: PR 作成前の最終チェックリスト (lint/test/docs/CHANGELOG/未コミット確認)。/precheck の拡張版で、ドキュメント整合性も検証します。
+description: PR 作成前の最終チェックリスト (lint/test/横展開/docs/CHANGELOG/未コミット確認)。/precheck の拡張版で、複数ランタイムへの追随とドキュメント整合性も検証します。
 argument-hint: "[skip-tests]"
 disable-model-invocation: true
 allowed-tools: Bash(uv run *) Bash(cargo *) Bash(dotnet *) Bash(go *) Bash(node *) Bash(npm *) Bash(cmake *) Bash(ctest *) Bash(git *) Bash(gh *) Read Grep Glob
@@ -44,6 +44,25 @@ PR を出す前にすべての品質チェックを実行し、問題があれ�
    - 実装: precheck と同じロジックを直接実行 (lint + format + scope-detected tests)
 2. 失敗があれば即停止し、修正案を提示
 
+### Phase 2b: 横展開 (複数ランタイム) の確認
+
+`skip-tests` でも省かない。差分が `scripts/cross_runtime_check.py` の `RUNTIME_PATHS` のどれか
+(`src/python/`、`src/python_run/`、`src/rust/`、`src/go/`、`src/csharp/`、`src/cpp/`、`src/wasm/`、`android/`、`Sources/`)
+を触っているときに行う。docs / CI / テストだけの PR は「該当なし」と報告する。
+
+1. **`/check-cross-runtime` を実行**: `touched` で触ったランタイム、`features` で同じ機能を持つランタイム、
+   `contract-tests --run` と `gates --run` で契約テストと gate を回す。ONNX の入出力を変えたなら
+   `/check-runtime-parity` も回す。同じ規則を持つのに UNTOUCHED のランタイムがあれば失敗とする。
+2. **機能×ランタイムの台帳**: `docs/spec/feature-matrix.toml` にこの機能の行があり、全ランタイムのセルが
+   `implemented` / `n/a` / `gap` (`gap` と `n/a` は理由つき) で埋まっているか。台帳の gate
+   (`scripts/` の `check_feature_matrix.py`、lint-gates で回る) をローカルで回す。台帳か gate がまだ dev に
+   無いときは、この確認を Runtime Coverage の表で代える。
+3. **Runtime Coverage の記入**: PR 本文の `## Runtime Coverage` に、1. で見つけた全ランタイムの行
+   (対応 / 対象外 / 影響なし と、テスト・理由) があるか。「対応」の行には入口を通るテストの RED と GREEN の記録があるか。
+4. follow-up issue に回したランタイムがあれば失敗とする (直せないものは台帳の `gap` に理由を書く)。
+
+手順は `/implement-cross-runtime` の ④〜⑥ と同じ。
+
 ### Phase 3: ドキュメント整合性チェック
 
 1. **CLAUDE.md 更新確認**:
@@ -71,6 +90,7 @@ PR を出す前にすべての品質チェックを実行し、問題があれ�
     - `## Affected Components` / `## Type`: 該当を `- [x]` で最低 1 個ずつ
     - `## Risk Level`: patch / minor / major のうち **ちょうど 1 個**を `- [x]`
     - `## Contract Impact` / `## Checklist` / `## Related Issues`: template の項目を埋める
+    - `## Runtime Coverage`: Phase 2b の表 (ランタイム / 対応 / テスト・理由)。ランタイムのコードに触れない PR は「該当なし」と書く
     - `## Test Plan` (**大文字 P**): 実行したチェックの結果 checklist。 空やコメントだけにしない
     - `pr-metadata.yml` の `pr-body-validate` step は Test Plan の中身、 Risk Level の 1 個、 Affected Components と Type の最低 1 個を検査し、 欠けると PR が red になる (詳細は `/create-pr` の「PR 本文フォーマット」)
 
@@ -98,6 +118,11 @@ contexts の代替ではない。起動されていない場合は未計画と�
 - [x] Python ruff format
 - [x] Python pytest (212 passed)
 - [x] WASM npm test (481 passed)
+
+### Phase 2b: 横展開
+- [x] /check-cross-runtime: 同じ規則を持つランタイムはすべて TOUCHED、契約テストと gate pass
+- [x] docs/spec/feature-matrix.toml: 行あり、全セル記入済み
+- [x] ## Runtime Coverage: 全ランタイムの行あり (RED / GREEN の記録つき)
 
 ### Phase 3: ドキュメント
 - [x] CLAUDE.md 更新済み

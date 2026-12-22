@@ -392,12 +392,24 @@ cat test.jsonl | uv run python -m piper_train.infer_onnx --model <model.onnx> --
 | `/check-review-backlog` | open PR の review backlog 集計 |
 | `/precheck` / `/check-pr-ready` / `/run-tests` | scope 自動判定で local CI equivalent を実行 |
 | `/commit` / `/sync-docs` | コミット前 ドキュメント整合性 + 構造化メッセージ |
-| `/check-loanword` / `/check-pua` / `/check-runtime-parity` / `/check-cross-runtime` / `/check-new-runtime-asset` | cross-runtime 同期検査 |
+| `/implement-cross-runtime` | 同じ規則が複数ランタイムにある新機能・振る舞いの変更・バグ修正の実装手順 (範囲の確定 → 台帳・契約・共通 fixture → ランタイム別の担当を並列起動 → Runtime Coverage → dev 専用 CI の確認 → `/check-cross-runtime`)。 model からも起動する |
+| `/check-loanword` / `/check-pua` / `/check-runtime-parity` / `/check-cross-runtime` / `/check-new-runtime-asset` | cross-runtime 同期検査。 `/check-cross-runtime` と `/check-runtime-parity` は `RUNTIME_PATHS` のどれかを変えたときに model からも起動する |
 | `/add-language <code>` / `/review-language <code>` | 新言語追加と 10 エージェント並列レビュー |
 | `/release-prep` / `/prepare-release` | リリース確認 (read-mostly) と bump 適用案 |
 | `/publish-model` | 学習 ckpt → export + sanity + bench + HF upload chain |
 | `/bump-deps` | ORT/openjtalk/ruff の cross-runtime canonical sync 更新 |
 | `/skill-health` | skill / hook 自身の health check (frontmatter / script 参照 / trigger 衝突 / settings.json の hook 参照)。 lint-gates.yml でも毎 PR 実行 |
+
+### 新しい振る舞いの実装ルール
+
+同じ規則が 2 つ以上のランタイムにある変更 (新機能・振る舞いの変更・バグ修正) は `/implement-cross-runtime` に従う。
+
+- 全ランタイムを同じ PR で直す。直せないものは `docs/spec/feature-matrix.toml` の `gap` に理由を書き、follow-up issue に回さない。
+- 契約と共通 fixture を先に作る。期待値は正本の学習側 Python から作り、ランタイムの出力を写さない。
+- テストは本番の入口 (CLI・公開 API・言語コード → 処理の分岐) を通し、全ランタイムで RED → GREEN を記録する。
+- 変えた出力の読み手と、同じ種類の処理 (ライブラリの暗黙の処理を含む) を grep で全部列挙する。
+- 台帳 (`docs/spec/feature-matrix.toml`) と PR 本文の `## Runtime Coverage` を更新する。
+- dev だけで回る CI の組み合わせやローカルで回せないテストを、未確認のまま merge しない。
 
 pre-commit / pre-push gate は `.pre-commit-config.yaml` に集約 (126 hook、 うち id に `contract` を含む gate 20、 cross-language formatter 6 言語)。 各 hook の trigger 条件と既知パターンは [.claude/README.md](.claude/README.md) を参照。
 
