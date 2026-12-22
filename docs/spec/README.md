@@ -71,6 +71,16 @@ piper-plus の **ランタイム横断の仕様・整合契約** の目次。`.t
 | Deferred proposals | [`wave3-deferred-proposals.toml`](wave3-deferred-proposals.toml) | Wave 3/5/6 で個別 PR に回した提案の集約 (多くは未実装。記載パスは予定のものを含む) |
 | 実装逆引きマップ | [`_implementation-map.auto.toml`](_implementation-map.auto.toml) | 各 toml が参照する実装パスの自動生成 dump (`scripts/build_spec_implementation_map.py`、手編集しない・enforce しない) |
 
+## 新しい契約の作り方
+
+新しい契約は [`_template-contract.toml`](_template-contract.toml) をコピーして作ります。どの契約にも共通の節は次の 3 つです。
+
+- `[meta]` — `spec_version` / `issue` / `forward_compat_policy`。
+- `[[consumers]]` — 規則を各ランタイムに守らせるテストの一覧。ランタイムの一覧は [`scripts/runtime_registry.py`](../../scripts/runtime_registry.py) の 1 か所だけにあり、その全ランタイムに 1 行ずつ (1 行で複数ランタイムをまとめてよい) `status = "covered"` / `"n/a"` / `"gap"` を書きます。`covered` はテストのパスと、そのテストがコードで呼ぶ本番の入口 (`entry_points`: 公開 API・CLI の処理・言語コード → phonemizer の分岐) が必須で、テストは共通 fixture (`[consumer_defaults] fixture`) をコード中のパスの文字列で開きます。`n/a` は理由、`gap` は理由と Issue が必須です。行が 0 件の契約、行の無いランタイム、入口をコメントや文字列でしか書かないテストは落ちます。
+- `[[known_differences]]` — 規則から外れているランタイム・値。`reason` と、`issue` か `until` (TOML の日付) が必須です。既存の契約の `[[skips]]` / `exceptions` / `exemptions` / `limitations` も `reason` が必須です。
+
+検査は [`scripts/check_contract_consumers.py`](../../scripts/check_contract_consumers.py) (共通ライブラリ [`scripts/contract_consumers.py`](../../scripts/contract_consumers.py)) が全 `docs/spec/*.toml` に対して行います。ランタイムを足すときは `scripts/runtime_registry.py` に 1 行足すと、`[[consumers]]` を持つ全契約がその行を求めて落ちます。
+
 ## ファイル命名規則
 
 - `*-contract.toml` — ランタイム横断の形式・数値規則・対応範囲の契約
@@ -78,6 +88,7 @@ piper-plus の **ランタイム横断の仕様・整合契約** の目次。`.t
 - `*-manifest.toml` — 公式アセットの hash
 - `*-baseline.toml` / `*-budget.toml` / `*-allowlist.toml` / `*-floors.toml` — 既存状態の上限・許可リスト・下限 (新規の悪化だけを検出)
 - `_*.auto.toml` — スクリプトが生成するファイル (手編集しない)
+- `_template-*.toml` — 新しい契約の雛形 (コピーして使う)
 
 ## CI Gate
 
