@@ -49,6 +49,43 @@ cancel され、PR の CI が赤くなっていました。
   shared / iOS 用の CMake、G2P の FFI、パッケージ用の script) が変わったときだけ回す。
   ほかの C++ / CMake / G2P の変更は、dev の push で回す。
 
+## PR ブランチで dev 限定の構成を回す
+
+dev 限定の構成は、PR では回らないまま merge されることがありました (#1345 の Android API 24、
+#1340 の Node 26)。そこで、PR か branch への push で起動する workflow には、すべて
+`workflow_dispatch` を付けます。dispatch で起動すると、dev の push と同じ「全部回る」側に
+なります (PR が変えたファイルにも依存しない)。
+
+```bash
+gh workflow run kotlin-g2p-ci.yml --ref <branch>
+gh run list --workflow kotlin-g2p-ci.yml --branch <branch> --event workflow_dispatch --limit 1
+```
+
+**規則:** 次の PR は、PR ブランチで `gh workflow run <workflow> --ref <branch>` を実行して
+緑を確かめ、その run の URL を PR 本文の Test Plan に書いてから merge する。
+
+- dev 限定の構成 (この文書の表で「dev の push」にだけある組み合わせ) を足す・変える PR。
+- その構成でしか動かない領域を触る PR: JNI と minSdk (Android API 24)、lockfile と Node の
+  新版 (Node 26)、ロケール、Go の `stable`、Python の間の版、macOS / Windows の dev 限定の版。
+
+書き方の決まり:
+
+- 全部回す側は `github.event_name != 'pull_request'` で書く。`== 'push'` で書くと dispatch が
+  PR の側になる。残っている `== 'push'` (dev への公開、baseline・cache の保存) は
+  `tests/scripts/test_workflow_dispatch_coverage.py` の `PUSH_ONLY_SWITCHES` に理由と数を書く。
+- dorny/paths-filter で job を選ぶ workflow は、dispatch で全部を選ぶ (`ci.yml` の
+  `cpp-tests` / `npm-package-tests` は `github.event_name == 'workflow_dispatch' ||`、`codeql.yml`
+  は schedule と同じく全言語)。dispatch の dorny は dev との差分を見るので、そのままでは PR と
+  同じ選び方になる。
+- dispatch で回らない job は、同じテストの `NOT_ON_DISPATCH` に理由を書く (PR の差分を読む
+  Dependency Review、dev が公開した image の scan など)。
+- `workflow_dispatch` を付けない workflow は `NOT_DISPATCHABLE` に理由を書く: tag の push で
+  公開する `g2p-go-publish.yml` / `g2p-rust-publish.yml` / `npm-publish.yml` と、PR の本文や
+  label を読む `pr-metadata.yml`。`workflow_call` だけの reusable workflow と、schedule /
+  release / `workflow_run` だけの workflow は対象外。
+- `docker-build.yml` の dispatch は、branch の image を GHCR に公開する (以前から)。PR の確認に
+  使うのは、Docker の dev 限定の構成 (arm64) を変えた PR に限る。
+
 ## workflow ごとの対応
 
 「PR」は 1 件の PR が全部のランタイムに触ったときに回る macOS / Windows の job です。
@@ -85,7 +122,8 @@ Linux の job (PR が変えたファイルで決まる):
 | `rust-tests.yml` | `cargo check` を回さない | 回す | `clippy` が同じ `--workspace --all-features` の build を `-D warnings` でする。`build` は `clippy` を待つ |
 | `go-ci.yml` (`docker-build`) | amd64 だけ | arm64 (QEMU) も足す | 同じ Dockerfile。arm64 は QEMU で最も遅い Go の job |
 | `go-ci.yml` (`unit-test` / `integration-test` / `openjtalk`) | `src/go/.go-version` の Go (go.mod の minor) | Linux で Go `stable` も足す | go.mod の `go 1.26.0` は下限なので、新しい Go も対応範囲に入る。PR は固定した版で回す |
-| `kotlin-g2p-ci.yml` (`instrumented-tests`) | API 34 (targetSdk、Gradle Managed Device の `pixel6api34`) | API 24 (minSdk) と API 35 (compileSdk、`pixel6api35`) も足す (workflow_dispatch も同じ) | emulator を起動する重い job なので、PR は targetSdk だけにする。AGP 8.7.3 の Gradle Managed Device は API 26 以下を受け付けないので、API 24 は SHA で pin した `reactivecircus/android-emulator-runner` で `connectedDebugAndroidTest` を回す (#1107)。各 job は自分の端末の結果に test case が 0 件なら失敗する (`tests/scripts/test_kotlin_g2p_l3_devices.py`) |
+| `kotlin-g2p-ci.yml` (`instrumented-tests`) | API 34 (targetSdk、Gradle Managed Device の `pixel6api34`)。`android/**`、C API (`src/cpp/piper_plus.h`、`src/cpp/piper_plus_c_api.cpp`)、workflow 自身が変わったときは API 24 (minSdk) も (`changes` job の `minsdk`) | API 24 (minSdk) と API 35 (compileSdk、`pixel6api35`) も足す (workflow_dispatch も同じ) | emulator を起動する重い job なので、PR は targetSdk だけにする。AGP 8.7.3 の Gradle Managed Device は API 26 以下を受け付けないので、API 24 は SHA で pin した `reactivecircus/android-emulator-runner` で `connectedDebugAndroidTest` を回す (#1107)。各 job は自分の端末の結果に test case が 0 件なら失敗する (`tests/scripts/test_kotlin_g2p_l3_devices.py`)。JNI が求めるシグネチャ (#1393 の例外クラスの `(String)` コンストラクタ) は API 24 の ART でしか落ちず、PR の API 34 を通って dev で見つかったので、JNI と C API を変えた PR は API 24 も回す |
+| `csharp-ci.yml` (`culture-de-de`) | Ubuntu で 1 job、de-DE (毎回) | 同じ | ほかの job は en-US か invariant culture で動き、`CultureInfo.InvariantCulture` を渡し忘れた数値の解析や書式 ("0.8" が 8 になる、#1236) を見つけられない。`LANG` / `LC_ALL` で `CurrentCulture` を de-DE にし、テストが起動する CLI のプロセスにも渡る。`PIPER_PLUS_EXPECT_CULTURE` で `CultureEnvironmentTests` が culture の効いていない runner を落とす。culture の不具合は OS に依存しないので Linux の 1 job だけ |
 | `test-webassembly.yml` (`test-openjtalk-web`) | Node 24 (engines の下限) | Node 26 も足す | npm の本体 `piper-plus` も G2P パッケージと同じく新しい LTS で試す。coverage と build の artifact は Node 24 の job だけが上げる |
 | `_build-linux-arm64.yml` (`test-arm64-tts` から呼ぶ) | Debian bullseye / trixie | bookworm も足す (release の `dev-build-all.yml` も全部) | glibc の下限と最新を PR で見る |
 | `test-multilingual-tts.yml` / `test-japanese-tts.yml` / `test-arm64-tts.yml` | C++ の build に入るファイル (`src/cpp/**`、`CMakeLists.txt`、`cmake/**`、`VERSION`、`voices.json`、G2P の data、`build-piper.yml` が使う action と script) が変わったとき | 以前の PR と同じ `src/**` に CMake などを足したもの (`test-japanese-tts` は push を新設) | ほかのランタイムのファイルは C++ の CLI に入らない。CMake だけの変更は以前は PR で回っていなかった |
@@ -220,6 +258,11 @@ workflow を起動するすべての tracked ファイルで、少なくとも 1
 選び方 (変更したファイルの例ごとの回る / 回らない job、filter の path が tracked のファイルに
 当たること、`python-license.yml` が権限を求めないこと) を検査します。
 
+`tests/scripts/test_workflow_dispatch_coverage.py` が、PR か branch の push で起動する
+workflow に `workflow_dispatch` があること、feature branch の dispatch が (変更ファイルが無くても)
+PR と dev の push の job を全部起動すること、`github.event_name == 'push'` の分岐が増えていない
+ことを検査します (上の「PR ブランチで dev 限定の構成を回す」)。
+
 `tests/scripts/test_pr_os_job_allowlist.py` が、`scripts/ci_job_matrix.py` で全 workflow を
 静的に展開し (paths は無視)、次を検査します。
 
@@ -236,6 +279,7 @@ dorny/paths-filter の選択を当てはめます。
 ```bash
 python scripts/ci_job_matrix.py --event pull_request --summary
 python scripts/ci_job_matrix.py --event push --os macos
+python scripts/ci_job_matrix.py --event workflow_dispatch --summary
 python scripts/ci_job_matrix.py --changed-files changed.txt --summary
 ```
 
@@ -250,8 +294,16 @@ python scripts/ci_job_matrix.py --changed-files changed.txt --summary
 | PR (2026-12-19、#1107 の前と後) | 226 | 194 | 18 | 14 |
 | dev の push (2026-12-19、#1107 の前) | 252 | 177 | 41 | 34 |
 | dev の push (#1107 の後) | 254 | 177 | 43 | 34 |
+| PR (2026-12-22、dispatch と de-DE / API 24 の前) | 226 | 194 | 18 | 14 |
+| PR (後) | 229 | 197 | 18 | 14 |
+| dev の push (前) | 257 | 180 | 43 | 34 |
+| dev の push (後) | 259 | 182 | 43 | 34 |
+| dispatch (後、全 workflow を dispatch したとき) | 429 | 315 | 62 | 52 |
 
-「変更前」「変更後」は、PR と dev で matrix を分けた変更のときの数です。2026-12-19 の行は、その後の
+「変更前」「変更後」は、PR と dev で matrix を分けた変更のときの数です。2026-12-22 の行は、
+C# の de-DE の job (PR と dev の push に 1 つ)、Android の `changes` job (1 つ) と、paths を無視した
+ときに PR で回る API 24 (1 つ) の分です。dispatch の行は、手で全部の workflow を起動したときの数で、
+実際には確かめたい workflow だけを起動します。2026-12-19 の行は、その後の
 変更が入った origin/dev の数です。#1107 で、`swift-g2p-ci.yml` の Xcode 16.0 と 26.3 の 2 job を
 dev の push に足しました。PR の数は変わりません。
 
