@@ -611,7 +611,11 @@ fn is_sentence_terminator(ch: char) -> bool {
 
 /// Check whether a character is closing punctuation that follows a sentence
 /// terminator (e.g., closing brackets, quotation marks).
-fn is_closing_punctuation(ch: char) -> bool {
+///
+/// The closing-punctuation set of `docs/spec/text-splitter-contract.toml`.
+/// `phonemize::japanese::get_question_type` skips the same set before it
+/// reads the question marker (Issue #1079).
+pub(crate) fn is_closing_punctuation(ch: char) -> bool {
     matches!(
         ch,
         ')' | ']'

@@ -54,7 +54,7 @@ OK skill-health: <N> skill(s), <M> hook(s) inspected
 
 ### 3. CI 連携
 
-`.github/workflows/lint-gates.yml` の `skill-health` step が毎 PR と dev への push で実行し、 エラーがあれば落とす。 trigger 衝突は警告だけで exit code に影響しない。 gate 自身のテスト (`tests/scripts/test_check_skill_health.py`) は `scripts-tests.yml` で回る。
+`.github/workflows/lint-gates.yml` の `skill-health` step が毎 PR と dev への push で実行し、 エラーがあれば落とす。 `.pre-commit-config.yaml` の `skill-health` hook も、 `.claude/settings.json` / `.claude/hooks/` / `.claude/skills/` / `scripts/` の変更を含む commit で同じ検査を回す (削除だけの commit は pre-commit が走らないので CI が受け持つ)。 trigger 衝突は警告だけで exit code に影響しない。 gate 自身のテスト (`tests/scripts/test_check_skill_health.py`) は `scripts-tests.yml` で回る。
 
 ## 注意
 

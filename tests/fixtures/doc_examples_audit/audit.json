@@ -2,14 +2,14 @@
   "schema_version": 1,
   "generated_at": "2026-05-19T00:00:00Z",
   "totals": {
-    "executable": 253,
+    "executable": 254,
     "needs_placeholder": 8,
     "skip_warranted": 244,
-    "total": 505
+    "total": 506
   },
   "by_language": {
     "bash": {
-      "executable": 190,
+      "executable": 191,
       "needs_placeholder": 8,
       "skip_warranted": 44
     },
@@ -5920,8 +5920,21 @@
     },
     {
       "file": "docs/reference/mutation-testing.md",
-      "line_start": 110,
-      "line_end": 115,
+      "line_start": 122,
+      "line_end": 124,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "120e1a082baeb11027c3134e8348c69f09151273"
+    },
+    {
+      "file": "docs/reference/mutation-testing.md",
+      "line_start": 128,
+      "line_end": 133,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",

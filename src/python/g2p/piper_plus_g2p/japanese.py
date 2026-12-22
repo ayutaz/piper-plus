@@ -35,9 +35,42 @@ _RE_PHONEME = re.compile(r"-(?P<ph>[^+]+)\+")
 _RE_PROSODY = re.compile(r"/A:(?P<a1>[\d-]+)\+(?P<a2>[0-9]+)\+(?P<a3>[0-9]+)/")
 
 
+# The closing punctuation of docs/spec/text-splitter-contract.toml. The
+# splitter keeps it in the sentence it ends (Issue #1079), so a question
+# marker can be followed by it: 「元気ですか？」.
+_CLOSING_PUNCTUATION = frozenset(
+    {
+        ")",
+        "]",
+        "}",
+        '"',
+        "'",
+        "\u00bb",  # »
+        "\u2019",  # ’
+        "\u201d",  # ”
+        "\u300d",  # 」
+        "\u300f",  # 』
+        "\u3011",  # 】
+        "\uff09",  # ）
+        "\uff3d",  # ］
+        "\uff63",  # ｣
+    }
+)
+
+
+def _strip_sentence_end(text: str) -> str:
+    """*text* without the whitespace and closing punctuation at its end."""
+    end = len(text)
+    while end > 0 and (
+        text[end - 1].isspace() or text[end - 1] in _CLOSING_PUNCTUATION
+    ):
+        end -= 1
+    return text[:end]
+
+
 def _is_question(text: str) -> bool:
     """Return True if *text* ends with a Japanese/ASCII question mark."""
-    return text.strip().endswith("?") or text.strip().endswith("\uff1f")
+    return _get_question_type(text) != "$"
 
 
 def _get_question_type(text: str) -> str:
@@ -52,8 +85,12 @@ def _get_question_type(text: str) -> str:
     - ``"?~"`` : Tag question (確認疑問) — ends with ?~ or ～？ or ？～
     - ``"?"``  : Generic question — ends with ? or ？
     - ``"$"``  : Declarative (non-question)
+
+    Whitespace and closing punctuation at the end are skipped first, so
+    ``「元気ですか？」`` is a question (Issue #1079). Spec:
+    ``docs/spec/japanese-question-marker-contract.toml``.
     """
-    stripped = text.strip()
+    stripped = _strip_sentence_end(text)
 
     # Multi-char patterns first (check longer patterns before shorter)
     if (
