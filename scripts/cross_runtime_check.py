@@ -76,9 +76,14 @@ RUNTIME_PATHS: list[tuple[str, str]] = [
 # ---------------------------------------------------------------------------
 # Feature -> runtime -> implementation files
 # ---------------------------------------------------------------------------
-# An empty list means the runtime does not implement the feature. `notes`
-# explains partial implementations. tests/scripts/test_cross_runtime_check.py
-# checks that every path exists, so a moved file fails the test.
+# Read from docs/spec/feature-matrix.toml, the ledger with a cell for every
+# runtime above (scripts/check_feature_matrix.py checks it against the code).
+# This table used to be written here by hand for 7 features and drifted from
+# the code; now it is a view of the ledger. A runtime whose cell is
+# `implemented` lists its files; a `gap` cell lists none ("実装なし") and its
+# reason goes to `notes`; an `n/a` cell (no entry point) is left out.
+
+MATRIX = "docs/spec/feature-matrix.toml"
 
 
 @dataclass(frozen=True)
@@ -93,162 +98,43 @@ class Feature:
     notes: dict[str, str] = field(default_factory=dict)
 
 
-FEATURES: list[Feature] = [
-    Feature(
-        key="inline_phonemes",
-        label="インライン音素 `[[ phonemes ]]`",
-        spec=None,
-        gates=(),
-        test_pattern=r"inline.?phonem|phoneme.?parser",
-        runtimes={
-            "Python runtime": (),
-            "Rust core": (),
-            "Go G2P": ("src/go/phonemize/inline_phonemes.go",),
-            "C# Core": ("src/csharp/PiperPlus.Core/Phonemize/InlinePhonemeParser.cs",),
-            "C# CLI": ("src/csharp/PiperPlus.Cli/Program.cs",),
-            "WASM npm (TTS)": (),
-            "C API": ("src/cpp/phoneme_parser.hpp", "src/cpp/phoneme_parser.cpp"),
-        },
-        notes={
-            "Go G2P": "phonemize の関数 (ParseInlinePhonemes) だけ。piperplus と CLI からは呼ばれない",
-            "Python runtime": "未実装",
-            "Rust core": "未実装",
-            "WASM npm (TTS)": "未実装",
-        },
-    ),
-    Feature(
-        key="raw_phonemes",
-        label="raw phonemes 入力 (`--raw-phonemes`)",
-        spec=None,
-        gates=(),
-        test_pattern=r"raw.?phonem",
-        runtimes={
-            "Python runtime": (),
-            "Rust CLI": (),
-            "Go G2P": ("src/go/phonemize/raw_phonemes.go",),
-            "C# Core": ("src/csharp/PiperPlus.Core/Phonemize/RawPhonemeParser.cs",),
-            "C# CLI": ("src/csharp/PiperPlus.Cli/Program.cs",),
-            "WASM npm (TTS)": (),
-            "C API": ("src/cpp/main.cpp",),
-        },
-        notes={
-            "Go G2P": "phonemize の関数 (ParseRawPhonemes) だけ。Go CLI に --raw-phonemes は無い",
-            "Python runtime": "未実装",
-            "Rust CLI": "未実装",
-            "WASM npm (TTS)": "未実装",
-        },
-    ),
-    Feature(
-        key="text_splitter",
-        label="文単位分割 (text splitter)",
-        spec="docs/spec/text-splitter-contract.toml",
-        gates=("check_text_splitter_contract.py",),
-        test_pattern=r"text.?splitter|split.?sentences",
-        runtimes={
-            "Python runtime": ("src/python_run/piper_plus/text_splitter.py",),
-            "Rust core": ("src/rust/piper-core/src/text_splitter.rs",),
-            "Go runtime": ("src/go/piperplus/text_splitter.go",),
-            "C# Core": ("src/csharp/PiperPlus.Core/Phonemize/TextSplitter.cs",),
-            "WASM npm (TTS)": ("src/wasm/openjtalk-web/src/streaming-pipeline.js",),
-            "C API": ("src/cpp/sentence_split.hpp",),
-        },
-    ),
-    Feature(
-        key="streaming",
-        label="ストリーミング合成",
-        spec="docs/spec/streaming-api-contract.toml",
-        gates=("check_streaming_api_contract.py",),
-        test_pattern=r"stream",
-        runtimes={
-            "Python runtime": ("src/python_run/piper_plus/voice.py",),
-            "Rust core": (
-                "src/rust/piper-core/src/streaming.rs",
-                "src/rust/piper-core/src/voice.rs",
-            ),
-            "Go runtime": ("src/go/piperplus/streaming.go",),
-            "C# Core": (
-                "src/csharp/PiperPlus.Core/Inference/StreamingWriter.cs",
-                "src/csharp/PiperPlus.Core/Inference/SentenceStreamSynthesizer.cs",
-                "src/csharp/PiperPlus.Core/Inference/PiperSession.cs",
-            ),
-            "C# CLI": (
-                "src/csharp/PiperPlus.Cli/Program.cs",
-                "src/csharp/PiperPlus.Cli/TextStreaming.cs",
-            ),
-            "WASM npm (TTS)": ("src/wasm/openjtalk-web/src/streaming-pipeline.js",),
-            "C API": ("src/cpp/piper_plus.h", "src/cpp/piper_plus_c_api.cpp"),
-        },
-    ),
-    Feature(
-        key="ssml",
-        label="SSML (`<speak>` / `<break>` / `<prosody rate>`)",
-        spec="docs/spec/ssml-contract.toml",
-        gates=("check_ssml_contract.py",),
-        test_pattern=r"ssml",
-        runtimes={
-            "Python G2P": ("src/python/g2p/piper_plus_g2p/ssml.py",),
-            "Python runtime": ("src/python_run/piper_plus/phonemize/ssml.py",),
-            "Rust G2P": ("src/rust/piper-plus-g2p/src/ssml.rs",),
-            "Rust WASM": ("src/rust/piper-wasm/src/lib.rs",),
-            "Go runtime": ("src/go/piperplus/ssml/parser.go",),
-            "C# Core": ("src/csharp/PiperPlus.Core/Ssml/SsmlParser.cs",),
-            "WASM npm (G2P)": ("src/wasm/g2p/src/ssml.js",),
-            "WASM npm (TTS)": ("src/wasm/openjtalk-web/src/index.js",),
-            "C API": ("src/cpp/ssml.cpp", "src/cpp/ssml_synth.cpp"),
-        },
-        notes={
-            "Rust G2P": "canonical。piper-core は re-export",
-            "C API": "CLI の --ssml 経由のみ。C API には出していない",
-        },
-    ),
-    Feature(
-        key="phoneme_timing",
-        label="Phoneme Timing 出力",
-        spec="docs/spec/phoneme-timing-contract.toml",
-        gates=(
-            "check_phoneme_timing_contract.py",
-            "check_special_ids_parity.py",
-            "check_reverse_map_parity.py",
-            "check_srt_rounding_parity.py",
-            "check_timing_newline_parity.py",
-            "check_timing_monotonicity.py",
-        ),
-        test_pattern=r"timing",
-        runtimes={
-            "Python runtime": ("src/python_run/piper_plus/timing.py",),
-            "Rust core": ("src/rust/piper-core/src/timing.rs",),
-            "Rust CLI": ("src/rust/piper-cli/src/main.rs",),
-            "Go runtime": ("src/go/piperplus/timing.go",),
-            "C# Core": ("src/csharp/PiperPlus.Core/Inference/TimingWriter.cs",),
-            "C# CLI": ("src/csharp/PiperPlus.Cli/TimingOutput.cs",),
-            "WASM npm (TTS)": ("src/wasm/openjtalk-web/src/timing.js",),
-            "C API": ("src/cpp/timing_format.hpp", "src/cpp/timing_helpers.hpp"),
-        },
-    ),
-    Feature(
-        key="cli_language",
-        label="CLI の `--language` (と CLI フラグ全般)",
-        spec="docs/spec/cli-flag-contract.toml",
-        gates=(
-            "check_cli_flag_parity.py",
-            "check_cli_help_drift.py",
-            "check_language_id_map_contract.py",
-        ),
-        test_pattern=r"cli|language.?id|cmd/piper-plus/main_test",
-        runtimes={
-            "Python runtime": ("src/python_run/piper_plus/__main__.py",),
-            "Python train (infer_onnx)": ("src/python/piper_train/infer_onnx.py",),
-            "Rust CLI": ("src/rust/piper-cli/src/main.rs",),
-            "Go CLI": ("src/go/cmd/piper-plus/main.go",),
-            "C# CLI": ("src/csharp/PiperPlus.Cli/Program.cs",),
-            "C API": ("src/cpp/main.cpp",),
-        },
-        notes={
-            "Python runtime": "--language は無い (言語は model config から決まる)。他のフラグはここ",
-            "C API": "C++ CLI (main.cpp)",
-        },
-    ),
-]
+def load_features(root: Path = REPO_ROOT) -> list[Feature]:
+    """The features of the ledger, in ledger order."""
+    import tomllib  # noqa: PLC0415  (only the features subcommands need it)
+
+    ledger = tomllib.loads((root / MATRIX).read_text(encoding="utf-8"))
+    features: list[Feature] = []
+    for row in ledger.get("feature", []):
+        runtimes: dict[str, tuple[str, ...]] = {}
+        notes: dict[str, str] = {}
+        for label, _ in RUNTIME_PATHS:
+            cell = row.get("cells", {}).get(label, {})
+            status = cell.get("status")
+            if status == "implemented":
+                runtimes[label] = tuple(cell.get("files", ()))
+                note = cell.get("note") or (
+                    f"via {cell['via']}" if cell.get("via") else ""
+                )
+                if note:
+                    notes[label] = note
+            elif status == "gap":
+                runtimes[label] = ()
+                notes[label] = cell.get("reason", "")
+        features.append(
+            Feature(
+                key=row["key"],
+                label=row["label"],
+                spec=row.get("contract"),
+                gates=tuple(row.get("gates", ())),
+                test_pattern=row.get("test_pattern") or re.escape(row["key"]),
+                runtimes=runtimes,
+                notes=notes,
+            )
+        )
+    return features
+
+
+FEATURES: list[Feature] = load_features()
 
 FEATURE_KEYS = [f.key for f in FEATURES]
 
