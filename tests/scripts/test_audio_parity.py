@@ -1066,14 +1066,17 @@ def test_deterministic_fixture_is_long_enough_to_skip_short_text_padding():
 def test_wasm_parity_bin_applies_the_npm_post_processing():
     """The Node bin returned the raw decoder output while PiperPlus.synthesize()
     trims the EOS region (Issue #499), so wasm was 1,536 samples longer than
-    the other runtimes. Both now share src/short-text.js."""
+    the other runtimes. Both now share src/short-text.js: applyPostTrim runs
+    the padding / RMS / EOS trims, and floatToPcm16 scales by the peak of the
+    whole output (``trimmed.peak``), the order of the Python runtime (#1084)."""
     text = WASM_BIN.read_text(encoding="utf-8")
     assert "from '../src/short-text.js'" in text
     for name in (
         "adjustScalesForShortInput(",
         "padPhonemeIds(",
-        "trimPaddingByDurations(",
-        "trimEosRegion(",
+        "applyPostTrim(",
+        "resolveHopSize(config)",
+        "floatToPcm16(trimmed.audio, trimmed.peak)",
     ):
         assert name in text, name
 

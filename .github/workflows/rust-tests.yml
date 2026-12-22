@@ -237,8 +237,11 @@ jobs:
       # behind the onnx feature. Run it explicitly so the parity gate is
       # exercised in CI. test_rms_trim_fixture.rs (#1084) trims
       # tests/fixtures/short_text/rms_trim_cases.json with engine::trim_silence
-      # and engine::apply_post_trim, also behind onnx.
-      run: cargo test -p piper-plus --features onnx --test test_short_text_contract --test test_rms_trim_fixture --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/rust-test.log"
+      # and engine::apply_post_trim, also behind onnx. test_post_trim_fixture.rs
+      # (#1084) runs tests/fixtures/short_text/post_trim_cases.json through
+      # audio_float_to_int16 + apply_post_trim and the config hop cases;
+      # test_int16_conversion_contract.rs has an onnx-gated WAV writer test.
+      run: cargo test -p piper-plus --features onnx --test test_short_text_contract --test test_rms_trim_fixture --test test_post_trim_fixture --test test_int16_conversion_contract --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/rust-test.log"
 
     - name: Run text prosody parity tests (onnx feature)
       # test_text_prosody_parity.rs compares the IDs and prosody rows of

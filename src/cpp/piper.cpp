@@ -975,13 +975,6 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
   spdlog::debug("Synthesized {} second(s) of audio in {} second(s)",
                 result.audioSeconds, result.inferSeconds);
 
-  // Peak-normalise to int16 and append (Issue #1084: the float32 rule every
-  // runtime shares, see audio_int16.hpp). This is an APPENDING api -- callers
-  // accumulate several units into one buffer -- so remember where this call's
-  // samples start (issue #652); the post-trim below is scoped to it.
-  const std::size_t audioBase = audioBuffer.size();
-  appendAudioFloatAsInt16(audio, static_cast<std::size_t>(audioCount), audioBuffer);
-
   // Extract durations BEFORE post-trim so the precise trimmer can use them.
   std::vector<float> paddedDurations;
   bool haveDurations = false;
@@ -999,39 +992,27 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
     }
   }
 
-  // --- Strategy A post-trim: remove padding-induced audio ---
-  // Prefer the durations-based precise trim when the model exposes
-  // durations (issue #356). Falls back to the legacy RMS trim only when
-  // durations are unavailable.
-  if (wasPadded) {
-    if (haveDurations) {
-      trimPaddingByDurations(audioBuffer, paddedDurations, frontPad, backPad,
-                             hopSize, TRIM_EOS_MAX_FRAMES, audioBase);
-    } else {
-      trimSilenceInt16(audioBuffer, audioBase);
-    }
-    // Measure what THIS call left behind, not the whole accumulated buffer:
-    // callers add these values up per phrase (issue #654).
-    result.audioSeconds =
-        static_cast<double>(audioBuffer.size() - audioBase) /
-        static_cast<double>(synthesisConfig.sampleRate);
-    if (result.audioSeconds > 0) {
-      result.realTimeFactor = result.inferSeconds / result.audioSeconds;
-    }
-  } else if (haveDurations) {
-    // Tier 1 workaround for Issue #499: even without short-text padding,
-    // the EOS region carries decoder leakage that sounds like the final
-    // syllable was repeated. Strategy A above already handles this for
-    // padded inputs; this branch applies the same EOS-region drop to
-    // long-text outputs.
-    trimEosRegion(audioBuffer, paddedDurations, hopSize, TRIM_EOS_MAX_FRAMES,
-                  audioBase);
-    result.audioSeconds =
-        static_cast<double>(audioBuffer.size() - audioBase) /
-        static_cast<double>(synthesisConfig.sampleRate);
-    if (result.audioSeconds > 0) {
-      result.realTimeFactor = result.inferSeconds / result.audioSeconds;
-    }
+  // Peak-normalise the WHOLE model output to int16 (Issue #1084: the float32
+  // rule every runtime shares, see audio_int16.hpp), then post-trim it:
+  // Strategy A (durations-based, or RMS without durations, issue #356) for
+  // padded input, the EOS-region drop of Issue #499 otherwise. Nothing is
+  // re-normalised after the cut (trim_helpers.hpp appendUnitAsInt16). This is
+  // an APPENDING api -- callers accumulate several units into one buffer --
+  // so remember where this call's samples start (issue #652); the trim is
+  // scoped to them.
+  const std::size_t audioBase = audioBuffer.size();
+  appendUnitAsInt16(audio, static_cast<std::size_t>(audioCount),
+                    haveDurations ? &paddedDurations : nullptr, wasPadded, frontPad, backPad,
+                    hopSize, audioBuffer);
+
+  if (wasPadded || haveDurations) {
+      // Measure what THIS call left behind, not the whole accumulated buffer:
+      // callers add these values up per phrase (issue #654).
+      result.audioSeconds = static_cast<double>(audioBuffer.size() - audioBase) /
+                            static_cast<double>(synthesisConfig.sampleRate);
+      if (result.audioSeconds > 0) {
+          result.realTimeFactor = result.inferSeconds / result.audioSeconds;
+      }
   }
 
   // Extract phoneme timing information.
@@ -1176,33 +1157,6 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
   spdlog::debug("Synthesized {} second(s) of audio in {} second(s)",
                 result.audioSeconds, result.inferSeconds);
 
-  // Get max audio value for normalization to [-1.0, 1.0]
-  float maxAudioValue = 0.01f;
-
-#ifdef USE_ARM64_NEON
-  maxAudioValue = findMaxAudioValueNEON(audio, audioCount);
-#else
-  for (int64_t i = 0; i < audioCount; i++) {
-    float audioValue = std::abs(audio[i]);
-    if (audioValue > maxAudioValue) {
-      maxAudioValue = audioValue;
-    }
-  }
-#endif
-
-  // We know the size up front. This is an APPENDING api, so record where this
-  // call's samples start: the post-trim and the audioSeconds report below must
-  // both be scoped to [audioBase, size) (issues #654 / #655).
-  const std::size_t audioBase = audioBuffer.size();
-  audioBuffer.reserve(audioBase + static_cast<std::size_t>(audioCount));
-
-  // Normalize audio to [-1.0, 1.0] and copy directly as float
-  float invMax = 1.0f / std::max(0.01f, maxAudioValue);
-  for (int64_t i = 0; i < audioCount; i++) {
-    audioBuffer.push_back(
-        std::clamp(audio[i] * invMax, -1.0f, 1.0f));
-  }
-
   // Extract durations BEFORE post-trim so the precise trimmer can use them.
   std::vector<float> paddedDurations;
   bool haveDurations = false;
@@ -1220,31 +1174,24 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
     }
   }
 
-  // --- Strategy A post-trim: remove padding-induced audio ---
-  if (wasPadded) {
-    if (haveDurations) {
-      trimPaddingByDurationsFloat(audioBuffer, paddedDurations, frontPad,
-                                  backPad, hopSize, TRIM_EOS_MAX_FRAMES,
-                                  audioBase);
-    } else {
-      trimSilenceFloat(audioBuffer, audioBase);
-    }
-    result.audioSeconds =
-        static_cast<double>(audioBuffer.size() - audioBase) /
-        static_cast<double>(synthesisConfig.sampleRate);
-    if (result.audioSeconds > 0) {
-      result.realTimeFactor = result.inferSeconds / result.audioSeconds;
-    }
-  } else if (haveDurations) {
-    // Tier 1 workaround for Issue #499 — see int16 path above.
-    trimEosRegionFloat(audioBuffer, paddedDurations, hopSize,
-                       TRIM_EOS_MAX_FRAMES, audioBase);
-    result.audioSeconds =
-        static_cast<double>(audioBuffer.size() - audioBase) /
-        static_cast<double>(synthesisConfig.sampleRate);
-    if (result.audioSeconds > 0) {
-      result.realTimeFactor = result.inferSeconds / result.audioSeconds;
-    }
+  // Normalise the WHOLE model output to [-1.0, 1.0] by its peak, then
+  // post-trim it at the same samples as the int16 path (the RMS decision is
+  // made on the int16 synthesize() would write). The floats go to the caller
+  // as they are (trim_helpers.hpp appendUnitAsNormalisedFloat). This is an
+  // APPENDING api, so record where this call's samples start: the post-trim
+  // and the audioSeconds report below must both be scoped to
+  // [audioBase, size) (issues #654 / #655).
+  const std::size_t audioBase = audioBuffer.size();
+  appendUnitAsNormalisedFloat(audio, static_cast<std::size_t>(audioCount),
+                              haveDurations ? &paddedDurations : nullptr, wasPadded, frontPad,
+                              backPad, hopSize, audioBuffer);
+
+  if (wasPadded || haveDurations) {
+      result.audioSeconds = static_cast<double>(audioBuffer.size() - audioBase) /
+                            static_cast<double>(synthesisConfig.sampleRate);
+      if (result.audioSeconds > 0) {
+          result.realTimeFactor = result.inferSeconds / result.audioSeconds;
+      }
   }
 
   // Extract phoneme timing information if available (legacy block kept

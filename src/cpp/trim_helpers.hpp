@@ -40,6 +40,8 @@
 // PhonemeId only; this header is deliberately free of onnxruntime so the test
 // that includes it stays model-free.
 #include "phoneme_ids.hpp"
+// The float32 -> int16 rule (header-only, no onnxruntime either).
+#include "audio_int16.hpp"
 
 namespace piper {
 
@@ -442,15 +444,6 @@ inline std::pair<int, int> rmsTrimRange(int totalSamples, SampleAt sampleAt) {
     return {startSample, endSample};
 }
 
-// The int16 value piper.cpp's synthesize() would write for a sample that
-// synthesizeFloat() normalised to [-1, 1]: scale by MAX_WAV_VALUE (32767),
-// clip to [-32767, 32767] and truncate toward zero (docs/spec/
-// audio-parity-contract.toml [int16_conversion]). The float path trims on
-// these values so both paths keep the same range.
-inline int16_t normalisedFloatToTrimInt16(float x) {
-    return static_cast<int16_t>(std::clamp(x * 32767.0f, -32767.0f, 32767.0f));
-}
-
 // Keep [range.first, range.second) of the unit [baseOffset, size).
 template <typename T>
 inline void applyRmsTrimRange(std::vector<T>& audioBuffer, std::size_t base, int totalSamples,
@@ -489,22 +482,100 @@ inline void trimSilenceInt16(std::vector<int16_t>& audioBuffer, std::size_t base
     applyRmsTrimRange(audioBuffer, base, totalSamples, range, "");
 }
 
-// Trim leading/trailing silence from float32 audio using windowed RMS.
-// Audio is assumed normalized to [-1.0, 1.0] (synthesizeFloat). The decision
-// is made on the int16 values synthesize() would have written for the same
-// samples (normalisedFloatToTrimInt16), so the float and int16 paths keep the
-// same range. Preserves at least TRIM_MIN_SAMPLES samples.
-inline void trimSilenceFloat(std::vector<float>& audioBuffer, std::size_t baseOffset = 0) {
+// Trim leading/trailing silence from float32 audio using windowed RMS, deciding
+// on `unitInt16`: the int16 audio synthesize() writes for the same model
+// output (appendAudioFloatAsInt16 of the whole output), one sample per float
+// of the unit [baseOffset, size). The float and int16 paths therefore keep the
+// same range. A unitInt16 of another length leaves the buffer untouched.
+// Preserves at least TRIM_MIN_SAMPLES samples.
+inline void trimSilenceFloat(std::vector<float>& audioBuffer, const std::vector<int16_t>& unitInt16,
+                             std::size_t baseOffset) {
     // Scoped to [baseOffset, size): see trimSilenceInt16 (issue #655).
+    const std::size_t bufferSize = audioBuffer.size();
+    if (baseOffset > bufferSize || unitInt16.size() != bufferSize - baseOffset) {
+        return;
+    }
+    const auto totalSamples = static_cast<int>(unitInt16.size());
+    const auto range = rmsTrimRange(totalSamples, [&](int i) { return unitInt16[i]; });
+    applyRmsTrimRange(audioBuffer, baseOffset, totalSamples, range, " (float)");
+}
+
+// The same trim for float32 audio already normalised to [-1, 1] when the model
+// output is not at hand. Such audio has peak 1, so the decision reads each
+// sample as audioSampleToInt16(x, kMaxWavValue) (audio_int16.hpp). It can
+// differ from the int16 of the model output by one step; synthesizeFloat()
+// uses the overload above, which does not.
+inline void trimSilenceFloat(std::vector<float>& audioBuffer, std::size_t baseOffset = 0) {
     const std::size_t bufferSize = audioBuffer.size();
     if (baseOffset > bufferSize) {
         return;
     }
-    const std::size_t base = baseOffset;
-    const auto totalSamples = static_cast<int>(bufferSize - base);
-    const auto range = rmsTrimRange(
-        totalSamples, [&](int i) { return normalisedFloatToTrimInt16(audioBuffer[base + i]); });
-    applyRmsTrimRange(audioBuffer, base, totalSamples, range, " (float)");
+    std::vector<int16_t> unitInt16;
+    unitInt16.reserve(bufferSize - baseOffset);
+    for (std::size_t i = baseOffset; i < bufferSize; i++) {
+        unitInt16.push_back(audioSampleToInt16(audioBuffer[i], kMaxWavValue));
+    }
+    trimSilenceFloat(audioBuffer, unitInt16, baseOffset);
+}
+
+// ---------------------------------------------------------------------------
+// Post-processing of one inference (issue #1084)
+// ---------------------------------------------------------------------------
+//
+// Canonical: _synthesize_ids_core / _apply_post_trim of
+// src/python_run/piper_plus/voice.py, pinned by
+// tests/fixtures/short_text/post_trim_cases.json. The whole model output is
+// normalised first (peak from all of it), and the post trim cuts the result:
+//   * padded input: the durations-based trim, or the RMS trim when the model
+//     has no durations output;
+//   * unpadded input with durations: the EOS-region trim (issue #499);
+//   * otherwise nothing is cut.
+// Nothing is re-normalised after the cut, so a peak in the cut part still sets
+// the level of the kept part. `durations` is nullptr when the model has no
+// durations output.
+
+// Appends the int16 audio of one inference to `audioBuffer` and post-trims it.
+// What synthesize() in piper.cpp calls.
+inline void appendUnitAsInt16(const float* audio, std::size_t count,
+                              const std::vector<float>* durations, bool wasPadded, int frontPad,
+                              int backPad, int hopSize, std::vector<int16_t>& audioBuffer) {
+    const std::size_t base = audioBuffer.size();
+    appendAudioFloatAsInt16(audio, count, audioBuffer);
+    if (wasPadded) {
+        if (durations != nullptr) {
+            trimPaddingByDurations(audioBuffer, *durations, frontPad, backPad, hopSize,
+                                   TRIM_EOS_MAX_FRAMES, base);
+        } else {
+            trimSilenceInt16(audioBuffer, base);
+        }
+    } else if (durations != nullptr) {
+        trimEosRegion(audioBuffer, *durations, hopSize, TRIM_EOS_MAX_FRAMES, base);
+    }
+}
+
+// Appends the normalised float32 audio of one inference to `audioBuffer` and
+// post-trims it at the same samples as appendUnitAsInt16. What
+// synthesizeFloat() in piper.cpp calls; the floats reach the C API caller
+// unchanged.
+inline void appendUnitAsNormalisedFloat(const float* audio, std::size_t count,
+                                        const std::vector<float>* durations, bool wasPadded,
+                                        int frontPad, int backPad, int hopSize,
+                                        std::vector<float>& audioBuffer) {
+    const std::size_t base = audioBuffer.size();
+    appendAudioFloatNormalised(audio, count, audioBuffer);
+    if (wasPadded) {
+        if (durations != nullptr) {
+            trimPaddingByDurationsFloat(audioBuffer, *durations, frontPad, backPad, hopSize,
+                                        TRIM_EOS_MAX_FRAMES, base);
+        } else {
+            // Decide on the int16 synthesize() would write for this output.
+            std::vector<int16_t> unitInt16;
+            appendAudioFloatAsInt16(audio, count, unitInt16);
+            trimSilenceFloat(audioBuffer, unitInt16, base);
+        }
+    } else if (durations != nullptr) {
+        trimEosRegionFloat(audioBuffer, *durations, hopSize, TRIM_EOS_MAX_FRAMES, base);
+    }
 }
 
 } // namespace piper

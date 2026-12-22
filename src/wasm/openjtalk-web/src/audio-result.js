@@ -36,6 +36,24 @@ function getAudioContext() {
 }
 
 /**
+ * The peak that {@link floatToPcm16} scales by: the largest finite |x| of
+ * the samples (NaN and ±Infinity left out, as in Go), 0 for no samples.
+ *
+ * @param {ArrayLike<number>} samples
+ * @returns {number}
+ */
+export function audioPeak(samples) {
+  let peak = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const a = Math.abs(samples[i]);
+    if (Number.isFinite(a) && a > peak) {
+      peak = a;
+    }
+  }
+  return peak;
+}
+
+/**
  * Convert model output to PCM16 bit for bit like the canonical
  * `audio_float_to_int16` in src/python/piper_train/vits/utils.py
  * (docs/spec/audio-parity-contract.toml [int16_conversion]):
@@ -49,14 +67,21 @@ function getAudioContext() {
  * ±Infinity ±32767. Without the peak scaling a WAV was as quiet as the raw
  * model output (the zs-v1 base reads Chinese at a peak of about 0.04).
  *
+ * `peak` is the peak of the whole model output when `samples` is a part of
+ * it: the Python runtime converts the whole output to int16 first and cuts
+ * the post-trim from the int16 audio (`_synthesize_ids_core`), so the part
+ * that stays keeps the scale of the whole (#1084,
+ * tests/fixtures/short_text/post_trim_cases.json). Omitted, it is the peak
+ * of `samples`.
+ *
  * @param {Float32Array} samples
+ * @param {number|null} [peak] - Peak of the model output `samples` was cut
+ *   from (see {@link audioPeak}); defaults to the peak of `samples`.
  * @returns {Int16Array}
  */
-export function floatToPcm16(samples) {
-  let peak = 0;
-  for (let i = 0; i < samples.length; i++) {
-    const a = Math.abs(samples[i]);
-    if (Number.isFinite(a) && a > peak) peak = a;
+export function floatToPcm16(samples, peak = null) {
+  if (peak === null || peak === undefined) {
+    peak = audioPeak(samples);
   }
   // 0.01 is compared as a double, as numpy compares it with the float32 peak.
   const scale = Math.fround(32767 / Math.max(0.01, peak));
@@ -75,9 +100,10 @@ export function floatToPcm16(samples) {
  *
  * @param {Float32Array} samples  - Model output samples
  * @param {number}       sampleRate
+ * @param {number|null}  [peak=null] - Peak of the whole model output, see floatToPcm16
  * @returns {ArrayBuffer}
  */
-function encodeWav(samples, sampleRate) {
+function encodeWav(samples, sampleRate, peak = null) {
   const numChannels = 1;
   const bitsPerSample = 16;
   const bytesPerSample = bitsPerSample / 8;
@@ -106,7 +132,7 @@ function encodeWav(samples, sampleRate) {
   writeString(view, 36, "data");
   view.setUint32(40, dataByteLength, true);
 
-  const pcm = floatToPcm16(samples);
+  const pcm = floatToPcm16(samples, peak);
   const offset = headerByteLength;
   for (let i = 0; i < pcm.length; i++) {
     view.setInt16(offset + i * bytesPerSample, pcm[i], true);
@@ -152,24 +178,34 @@ export class AudioResult {
   #sampleRate;
   /** @type {object | null} Phoneme timing result (TimingResult from timing.js) */
   #timing;
+  /** @type {number | null} Peak of the model output the samples were cut from */
+  #peak;
 
   /**
    * @param {Float32Array} samples    - Audio sample data (range: -1.0 to 1.0)
    * @param {number}       [sampleRate=22050] - Sample rate in Hz
    * @param {object|null}  [timing=null] - Phoneme timing result (TimingResult) or null if unavailable
+   * @param {number|null}  [peak=null] - Peak of the whole model output when
+   *   `samples` is what is left after the post-trim; toWav() scales by it, as
+   *   the Python runtime converts the whole output to int16 before the trim.
+   *   Null: the peak of `samples`.
    */
-  constructor(samples, sampleRate = 22050, timing = null) {
+  constructor(samples, sampleRate = 22050, timing = null, peak = null) {
     if (!(samples instanceof Float32Array)) {
       throw new TypeError("samples must be a Float32Array");
     }
     if (typeof sampleRate !== "number" || sampleRate <= 0) {
       throw new TypeError("sampleRate must be a positive number");
     }
+    if (peak !== null && peak !== undefined && !(typeof peak === "number" && peak >= 0)) {
+      throw new TypeError("peak must be a non-negative number or null");
+    }
     this.#samples = samples;
     this.#sampleRate = sampleRate;
     // Deep freeze the timing result to prevent accidental mutations.
     // Callers reading `result.timing` get a stable, immutable snapshot.
     this.#timing = timing != null ? deepFreezeTiming(timing) : null;
+    this.#peak = peak ?? null;
   }
 
   /** Audio sample data. */
@@ -236,12 +272,14 @@ export class AudioResult {
   }
 
   /**
-   * Generate a WAV ArrayBuffer (PCM 16-bit, mono).
+   * Generate a WAV ArrayBuffer (PCM 16-bit, mono), peak-normalized by the
+   * peak given to the constructor (the whole model output's) or else by the
+   * peak of the samples.
    * Pure ArrayBuffer operation -- no AudioContext required.
    * @returns {ArrayBuffer}
    */
   toWav() {
-    return encodeWav(this.#samples, this.#sampleRate);
+    return encodeWav(this.#samples, this.#sampleRate, this.#peak);
   }
 
   /**

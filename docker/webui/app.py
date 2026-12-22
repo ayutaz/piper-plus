@@ -11,9 +11,9 @@ import numpy as np
 import onnxruntime
 
 from piper_train.infer_onnx import (
-    DEFAULT_HOP_SIZE,
     ids_have_bos_eos,
     prepare_short_text_input,
+    resolve_hop_size,
     text_to_phoneme_ids_and_prosody,
     trim_short_text_output,
 )
@@ -236,7 +236,7 @@ def synthesize(
 
     audio_config = config.get("audio", {})
     sample_rate = int(audio_config.get("sample_rate", 22050))
-    hop_size = int(audio_config.get("hop_size", DEFAULT_HOP_SIZE))
+    hop_size = resolve_hop_size(config)
 
     language_id_map = config.get("language_id_map", {})
 

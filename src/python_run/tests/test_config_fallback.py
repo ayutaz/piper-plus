@@ -586,13 +586,14 @@ class TestPiperConfigHopSize:
         assert config.hop_size == 512
 
     def test_hop_size_zero_in_config(self):
-        """hop_size of 0 in config is preserved (PiperConfig does not validate)."""
+        """hop_size of 0 falls back to 256, as in every runtime (#1084,
+        short-text-contract.toml [trim] default_hop_size)."""
         from piper_plus.config import PiperConfig
 
         config_dict = self._base_config_dict()
         config_dict["audio"]["hop_size"] = 0
         config = PiperConfig.from_dict(config_dict)
-        assert config.hop_size == 0
+        assert config.hop_size == 256
 
     def test_hop_size_small_value(self):
         """hop_size can be set to small values like 128."""

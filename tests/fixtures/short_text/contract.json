@@ -16,7 +16,33 @@
     "rms_window": "non_overlapping_drop_remainder",
     "int16_divisor": 32768,
     "eos_max_frames": 0,
-    "default_hop_size": 256
+    "default_hop_size": 256,
+    "hop_size_cases": [
+      {
+        "name": "missing",
+        "expected": 256
+      },
+      {
+        "name": "positive",
+        "hop_size": 512,
+        "expected": 512
+      },
+      {
+        "name": "default_value",
+        "hop_size": 256,
+        "expected": 256
+      },
+      {
+        "name": "zero",
+        "hop_size": 0,
+        "expected": 256
+      },
+      {
+        "name": "negative",
+        "hop_size": -1,
+        "expected": 256
+      }
+    ]
   },
   "scales": {
     "noise_scale_min_ratio": 0.5,

@@ -191,8 +191,8 @@ TEST_F(RmsTrimEntryTest, FloatPathKeepsTheSameRangeAsInt16Path) {
     ASSERT_EQ(f32.size(), i16.size())
         << "the float path kept a different range than the int16 path";
     for (std::size_t i = 0; i < f32.size(); ++i) {
-        const int diff =
-            static_cast<int>(piper::normalisedFloatToTrimInt16(f32[i])) - static_cast<int>(i16[i]);
+        const int diff = static_cast<int>(piper::audioSampleToInt16(f32[i], piper::kMaxWavValue)) -
+                         static_cast<int>(i16[i]);
         ASSERT_LE(std::abs(diff), 1) << "sample " << i << " is not the same audio";
     }
 }

@@ -122,10 +122,7 @@ func newOnnxEngine(modelPath string, config *VoiceConfig, sessOpts *ort.SessionO
 		"has_speaker_embedding", caps.HasSpeakerEmbedding,
 	)
 
-	hopSize := config.Audio.HopSize
-	if hopSize <= 0 {
-		hopSize = defaultHopSize // matches docs/spec/short-text-contract.toml default
-	}
+	hopSize := config.Audio.ResolvedHopSize()
 
 	return &OnnxEngine{
 		session:      session,
@@ -458,7 +455,7 @@ func (e *OnnxEngine) Close() error {
 	return nil
 }
 
-// defaultHopSize is the hop length used when config.json has no
+// defaultHopSize is the hop length used when config.json has no positive
 // audio.hop_size (contract.json trim.default_hop_size).
 const defaultHopSize = DefaultHopLength
 

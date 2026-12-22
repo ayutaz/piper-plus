@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 
+from ..config import resolve_hop_size
 from ..util import audio_float_to_int16 as _voice_audio_float_to_int16
 
 # PiperVoice's session, warmup and short-text steps, so this engine (and the
@@ -40,10 +41,6 @@ logger = logging.getLogger(__name__)
 # VITS is a small model (15-75 MB); more than 4 intra-op threads adds
 # synchronization overhead that exceeds the parallelism benefit.
 MAX_INTRA_THREADS = 4
-
-# hop_size of the bundled models (22050 Hz, 256-sample hop); used when the
-# config has no ``audio.hop_size``.
-DEFAULT_HOP_SIZE = 256
 
 # Speaker embedding size when the graph does not declare it: PiperVoice's
 # CAM++ 192 (PR #222 / DR-008). A legacy 256-dim ECAPA-TDNN export declares
@@ -400,7 +397,7 @@ def _synthesize_short_text_aware(
         dur_idx = output_names.index("durations")
         if dur_idx < len(outputs):
             durations = np.asarray(outputs[dur_idx]).reshape(-1)
-    hop_size = int((config or {}).get("audio", {}).get("hop_size", DEFAULT_HOP_SIZE))
+    hop_size = resolve_hop_size(config)
 
     if was_padded:
         if durations is not None:

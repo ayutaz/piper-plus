@@ -140,6 +140,28 @@ TRIM_EOS_MAX_FRAMES = 0
 # Default hop length when config.json does not declare audio.hop_size.
 DEFAULT_HOP_SIZE = 256
 
+
+def resolve_hop_size(config: dict | None) -> int:
+    """The hop length of *config*: ``audio.hop_size`` when it is a positive
+    whole number, else :data:`DEFAULT_HOP_SIZE`.
+
+    A missing, zero or negative value falls back to the default in every
+    runtime (docs/spec/short-text-contract.toml ``[trim] default_hop_size``,
+    shared cases ``trim.hop_size_cases`` of
+    tests/fixtures/short_text/contract.json).
+    """
+    audio = (config or {}).get("audio")
+    hop = audio.get("hop_size") if isinstance(audio, dict) else None
+    if (
+        isinstance(hop, (int, float))
+        and not isinstance(hop, bool)
+        and hop > 0
+        and float(hop).is_integer()
+    ):
+        return int(hop)
+    return DEFAULT_HOP_SIZE
+
+
 # Speaker embedding dimension for CAM++ models
 _SPK_EMBED_DIM = 192
 
@@ -1322,12 +1344,11 @@ def main():
             _LOGGER.error("phoneme_id_map not found in config.json")
             sys.exit(1)
 
-        # If --hop-size was left at the default and config supplies it,
-        # honour the config value so durations-based trim has the right
-        # sample/frame conversion (issue #356, cross-runtime contract).
-        config_hop_size = config.get("audio", {}).get("hop_size")
-        if config_hop_size and args.hop_size == DEFAULT_HOP_SIZE:
-            args.hop_size = int(config_hop_size)
+        # If --hop-size was left at the default, take the config's hop so
+        # the durations-based trim has the right sample/frame conversion
+        # (issue #356, cross-runtime contract).
+        if args.hop_size == DEFAULT_HOP_SIZE:
+            args.hop_size = resolve_hop_size(config)
 
         _LOGGER.info("Loaded phoneme_id_map from %s", config_path)
 

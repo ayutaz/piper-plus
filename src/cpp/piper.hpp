@@ -21,6 +21,9 @@
 // DEFAULT_WARMUP_RUNS and the other docs/spec/ort-session-contract.toml values
 #include "ort_session_constants.hpp"
 
+// kDefaultHopSize, the default `hopSize` of the timing writers below
+#include "hop_size.hpp"
+
 namespace piper {
 
 typedef int64_t SpeakerId;
@@ -324,13 +327,12 @@ void phonemesToAudioStreaming(PiperConfig &config, Voice &voice,
 // Emits the spec-canonical fields (`start_ms`, `end_ms`, `duration_ms`,
 // `total_duration_ms`, `sample_rate`, `frame_shift_ms`) alongside the legacy
 // fields (`start`, `end`, `start_frame`, `end_frame`, `total_duration`) for
-// backward compatibility.  `hopSize` defaults to 256 (VITS default) and is
-// used for the `frame_shift_ms` calculation.
-void outputTimingsAsJSON(const std::vector<PhonemeInfo> &timings,
-                         std::ostream &output,
-                         const std::string &text = "",
-                         int sampleRate = 22050,
-                         int hopSize = 256);
+// backward compatibility.  `hopSize` defaults to kDefaultHopSize
+// (hop_size.hpp, the VITS default) and is used for the `frame_shift_ms`
+// calculation; callers with a voice pass configHopSize(voice.configRoot).
+void outputTimingsAsJSON(const std::vector<PhonemeInfo>& timings, std::ostream& output,
+                         const std::string& text = "", int sampleRate = 22050,
+                         int hopSize = kDefaultHopSize);
 
 // Overload that is told the emitted stream length, in samples, so
 // `total_duration_ms` can follow the contract's
@@ -371,10 +373,8 @@ void outputTimingsAsTSV(const std::vector<PhonemeInfo> &timings,
 
 // Output phoneme timing information as SubRip (SRT) subtitles.
 // Format: HH:MM:SS,mmm timestamps, 1-based index, UTF-8 (no BOM).
-void outputTimingsAsSRT(const std::vector<PhonemeInfo> &timings,
-                        std::ostream &output,
-                        double sampleRate = 22050.0,
-                        int hopSize = 256);
+void outputTimingsAsSRT(const std::vector<PhonemeInfo>& timings, std::ostream& output,
+                        double sampleRate = 22050.0, int hopSize = kDefaultHopSize);
 
 // Phonemize result (extracted from textToAudio)
 struct PhonemizeResult {

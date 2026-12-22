@@ -1,11 +1,15 @@
 /**
  * Short-text mitigation (Strategy A + B) and the Issue #499 EOS-region trim.
  *
- * Kept free of imports so that `bin/piper-cli.js` (the Node parity / RTF
- * surface, which installs only onnxruntime-node) applies the same
- * post-processing as `PiperPlus.synthesize()`. `index.js` re-exports every
- * name, so the public API is unchanged.
+ * Imports only `./audio-result.js` (which has no imports and needs no
+ * browser API until a method such as play() is called), so that
+ * `bin/piper-cli.js` (the Node parity / RTF surface, which installs only
+ * onnxruntime-node) applies the same post-processing as
+ * `PiperPlus.synthesize()`. `index.js` re-exports the public names, so the
+ * public API is unchanged.
  */
+
+import { audioPeak, floatToPcm16 } from "./audio-result.js";
 
 // Short-text mitigation constants (keep in sync with other runtimes —
 // docs/spec/short-text-contract.toml).
@@ -228,37 +232,6 @@ export function trimEosRegion(audio, durations, hopSize, eosMaxFrames = TRIM_EOS
 }
 
 /**
- * Peak-normalised int16 samples of model output, as the WAV writer stores
- * them: scale = float32(32767 / max(0.01, peak of the finite |x|)),
- * y = float32(x * scale), clamped to ±32767 and truncated toward zero,
- * NaN written as 0 (Math.fround rounds each step to float32, as the
- * canonical `audio_float_to_int16` computes in float32).
- *
- * Same formula as `floatToPcm16` of src/audio-result.js (copied because this
- * file has no imports, see the header). Change both together.
- *
- * @param {Float32Array} samples
- * @returns {Int16Array}
- */
-function peakNormalizedPcm16(samples) {
-  let peak = 0;
-  for (let i = 0; i < samples.length; i++) {
-    const a = Math.abs(samples[i]);
-    if (Number.isFinite(a) && a > peak) {
-      peak = a;
-    }
-  }
-  const scale = Math.fround(32767 / Math.max(0.01, peak));
-  const out = new Int16Array(samples.length);
-  for (let i = 0; i < samples.length; i++) {
-    const v = Math.fround(samples[i] * scale);
-    // Int16Array stores NaN as 0; the clamp keeps ±Infinity in range.
-    out[i] = Math.trunc(Math.max(-32767, Math.min(32767, v)));
-  }
-  return out;
-}
-
-/**
  * The range [start, end) that the RMS silence trim keeps, read from
  * peak-normalised int16 audio. Same rule as `_trim_silence` of
  * src/python_run/piper_plus/voice.py (docs/spec/short-text-contract.toml
@@ -336,8 +309,61 @@ export function trimSilence(audio, windowSize = TRIM_WINDOW_SIZE) {
   if (audio.length <= TRIM_MIN_SAMPLES) {
     return audio;
   }
-  const [startSample, endSample] = rmsTrimRange(peakNormalizedPcm16(audio), windowSize);
+  const [startSample, endSample] = rmsTrimRange(floatToPcm16(audio), windowSize);
   return audio.slice(startSample, endSample);
+}
+
+/**
+ * The hop size the trims and the timing convert frames with:
+ * `audio.hop_size` of config.json, or DEFAULT_HOP_SIZE (256) when it is
+ * missing or not a positive whole number (tests/fixtures/short_text/contract.json
+ * `trim.hop_size_cases`). `PiperPlus._hopSize()` and bin/piper-cli.js both
+ * read it here.
+ *
+ * @param {object|null|undefined} config - Parsed config.json
+ * @returns {number}
+ */
+export function resolveHopSize(config) {
+  const hopSize = config?.audio?.hop_size;
+  return Number.isInteger(hopSize) && hopSize > 0 ? hopSize : DEFAULT_HOP_SIZE;
+}
+
+/**
+ * The post-trim of one inference, in the order of `_synthesize_ids_core` of
+ * src/python_run/piper_plus/voice.py (`_apply_post_trim`): a padded input is
+ * cut by its durations ({@link trimPaddingByDurations}) or, without
+ * durations, by the RMS trim ({@link trimSilence}); an unpadded input with
+ * durations loses its EOS region ({@link trimEosRegion}).
+ *
+ * Python converts the whole model output to int16 before it cuts, so the
+ * part that stays keeps the scale of the whole output even when the peak is
+ * in the part that is cut (#1084, tests/fixtures/short_text/post_trim_cases.json).
+ * The float samples are cut as they are; `peak` is the peak of the whole
+ * output, to be given to `floatToPcm16(audio, peak)` or
+ * `new AudioResult(audio, sampleRate, timing, peak)`.
+ *
+ * @param {Float32Array} audio - Model output
+ * @param {number[]|Float32Array|null} durations - Model durations, or null
+ * @param {{ wasPadded: boolean, frontPad: number, backPad: number, hopSize: number }} opts
+ * @returns {{ audio: Float32Array, peak: number }}
+ */
+export function applyPostTrim(audio, durations, { wasPadded, frontPad, backPad, hopSize }) {
+  const peak = audioPeak(audio);
+  const hasDurations = durations !== null && durations !== undefined;
+  let out = audio;
+  if (wasPadded) {
+    // Prefer the durations-based precise trim (issue #356); fall back to the
+    // RMS trim only when durations are unavailable.
+    out = hasDurations
+      ? trimPaddingByDurations(audio, durations, frontPad, backPad, hopSize)
+      : trimSilence(audio);
+  } else if (hasDurations) {
+    // Tier 1 workaround for Issue #499: even without short-text padding,
+    // the EOS region carries decoder leakage that sounds like the final
+    // syllable was repeated.
+    out = trimEosRegion(audio, durations, hopSize);
+  }
+  return { audio: out, peak };
 }
 
 /**

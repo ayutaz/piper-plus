@@ -917,6 +917,39 @@ def _rms_trim_range(
     return start_sample, end_sample
 
 
+def _apply_post_trim(
+    audio: np.ndarray,
+    durations: np.ndarray | None,
+    was_padded: bool,
+    front_pad: int,
+    back_pad: int,
+    hop_size: int,
+) -> np.ndarray:
+    """Strategy A / issue #499 post-trim of the peak-normalised int16 audio.
+
+    The audio is normalised over the whole model output first and cut
+    afterwards, so a peak in the cut part still sets the level of the kept
+    part (docs/spec/short-text-contract.toml ``[trim]``; shared cases:
+    tests/fixtures/short_text/post_trim_cases.json).
+
+    * Padded input: the durations-based trim, or the RMS trim when the model
+      has no durations output (older VITS exports).
+    * Unpadded input with durations: the EOS-region trim. VITS expands
+      attention with ceil(w) but exposes raw w as durations, so the EOS
+      frame(s) carry decoder leakage that sounds like the final syllable was
+      repeated (Tier 1 workaround for issue #499).
+    """
+    if was_padded:
+        if durations is not None:
+            return _trim_padding_by_durations(
+                audio, durations, front_pad, back_pad, hop_size
+            )
+        return _trim_silence(audio)
+    if durations is not None:
+        return _trim_eos_region(audio, durations, hop_size)
+    return audio
+
+
 def _trim_silence(
     audio: np.ndarray,
     threshold_rms: float = TRIM_THRESHOLD_RMS,
@@ -1767,34 +1800,9 @@ class PiperVoice:
             if dur_idx < len(_outputs):
                 durations = _outputs[dur_idx].squeeze()
         audio = audio_float_to_int16(audio.squeeze(), volume=volume)
-
-        # Strategy A: trim silence introduced by padding.
-        # Prefer durations-based precise trim; fall back to RMS when the model
-        # has no durations output (older VITS exports).
-        if was_padded:
-            if durations is not None:
-                audio = _trim_padding_by_durations(
-                    audio,
-                    durations,
-                    front_pad,
-                    back_pad,
-                    self.config.hop_size,
-                )
-            else:
-                audio = _trim_silence(audio)
-        elif durations is not None:
-            # Tier 1 workaround for Issue #499: VITS expands attention with
-            # ceil(w) but exposes raw w as durations, so the EOS frame(s)
-            # carry decoder leakage that sounds like the final syllable was
-            # repeated. Strategy A above already drops the EOS region for
-            # padded short text; this branch applies the same drop to every
-            # other input so long-text outputs are not left with the
-            # audible doubled tail.
-            audio = _trim_eos_region(
-                audio,
-                durations,
-                self.config.hop_size,
-            )
+        audio = _apply_post_trim(
+            audio, durations, was_padded, front_pad, back_pad, self.config.hop_size
+        )
 
         return audio.tobytes(), durations, original_phoneme_ids
 

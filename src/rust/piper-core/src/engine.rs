@@ -923,13 +923,9 @@ impl OnnxEngine {
             capabilities.has_duration_output,
         );
 
-        // hop_size: 0 (config 欠如時の serde default 直前の異常値) は
-        // contract 既定の 256 にフォールバック。
-        let hop_size = if config.audio.hop_size > 0 {
-            config.audio.hop_size
-        } else {
-            DEFAULT_HOP_SIZE
-        };
+        // 正でない hop_size は contract 既定の 256 にフォールバック
+        // (config.json は deserializer が解決済み、コードで組んだ 0 もここで戻す)。
+        let hop_size = config.audio.resolved_hop_size();
 
         Ok(Self {
             session,

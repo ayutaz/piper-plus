@@ -26,7 +26,7 @@ try {
     // _synthesizeIds is PiperVoice.synthesize_ids_to_raw: Strategy A / B and
     // the Issue #499 EOS-region trim. _infer alone left that region in, so the
     // WASM WAVs were 512-5632 frames longer than the native ones.
-    const { audio } = await piper._synthesizeIds(entry.phoneme_ids, entry.prosody_features, {
+    const { audio, peak: outputPeak } = await piper._synthesizeIds(entry.phoneme_ids, entry.prosody_features, {
       language: entry.language,
       speakerEmbedding: Float32Array.from(entry.speaker_embedding),
       noiseScale: 0,
@@ -52,9 +52,10 @@ try {
     wav.writeUInt32LE(audio.length * 2, 40);
     let squareSum = 0;
     let peak = 0;
-    // The int16 conversion of AudioResult.toWav(): peak-normalized, as the
-    // native runtimes write it.
-    const pcm = floatToPcm16(audio);
+    // The int16 conversion of AudioResult.toWav(): peak-normalized by the
+    // peak of the whole model output (before the trim), as the native
+    // runtimes write it (#1084).
+    const pcm = floatToPcm16(audio, outputPeak);
     for (let i = 0; i < pcm.length; i++) {
       const sample = pcm[i];
       wav.writeInt16LE(sample, 44 + i * 2);

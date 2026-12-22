@@ -30,6 +30,10 @@
       <Link>TestData\short_text_contract.json</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Content Include="..\..\..\tests\fixtures\short_text\post_trim_cases.json">
+      <Link>TestData\short_text_post_trim_cases.json</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
     <Content Include="..\..\..\tests\fixtures\text_splitter\contract.json">
       <Link>TestData\text_splitter_contract.json</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

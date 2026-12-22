@@ -329,8 +329,7 @@ public sealed class ShortTextContractTests
     // ------------------------------------------------------------------
     // Trim: EOS cap and default hop size (Issue #1084)
     // Every C# place that holds these values must match the contract.
-    // PiperPlus.Cli Program.SynthesizeWithPhonemeSilence also defaults
-    // hopSize to 256, but the CLI assembly is not referenced here.
+    // PiperPlus.Cli takes the hop from PiperModel.HopSize (no literal).
     // ------------------------------------------------------------------
     [Fact]
     public void Trim_EosMaxFrames_MatchesContract()
@@ -361,6 +360,53 @@ public sealed class ShortTextContractTests
             .Single(p => p.Name == "hopSize");
         Assert.True(hop.HasDefaultValue);
         Assert.Equal(GetInt("trim", "default_hop_size"), (int)hop.DefaultValue!);
+    }
+
+    public static TheoryData<string> HopSizeCaseNames()
+    {
+        var data = new TheoryData<string>();
+        foreach (JsonElement c in Contract.GetProperty("trim").GetProperty("hop_size_cases").EnumerateArray())
+        {
+            data.Add(c.GetProperty("name").GetString()!);
+        }
+
+        return data;
+    }
+
+    // Production entry: PiperModel reads config.json with
+    // PiperConfig.LoadFromFile and resolves the hop with ResolveHopSize.
+    [Theory]
+    [MemberData(nameof(HopSizeCaseNames))]
+    public void Trim_HopSizeCases_ResolveFromConfig(string name)
+    {
+        JsonElement c = Contract.GetProperty("trim").GetProperty("hop_size_cases").EnumerateArray()
+            .Single(e => e.GetProperty("name").GetString() == name);
+        string audio = c.TryGetProperty("hop_size", out JsonElement hop)
+            ? $"{{ \"sample_rate\": 22050, \"hop_size\": {hop.GetInt32()} }}"
+            : "{ \"sample_rate\": 22050 }";
+        string json = $$"""
+            {
+              "num_speakers": 1,
+              "phoneme_id_map": { "_": [0] },
+              "audio": {{audio}},
+              "inference": { "noise_scale": 0.4, "length_scale": 1.0, "noise_w": 0.5 }
+            }
+            """;
+
+        string dir = Path.Combine(Path.GetTempPath(), $"hop_case_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string path = Path.Combine(dir, "config.json");
+            File.WriteAllText(path, json);
+            Config.PiperConfig config = Config.PiperConfig.LoadFromFile(path);
+
+            Assert.Equal(c.GetProperty("expected").GetInt32(), PiperModel.ResolveHopSize(config));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
     }
 
     private static int EosMaxFramesDefault(string methodName)

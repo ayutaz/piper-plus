@@ -666,7 +666,9 @@ repos:
         name: Short-text strategy contract (6 runtimes vs toml)
         entry: uv run --no-sync python scripts/check_short_text_contract.py
         language: system
-        files: ^(docs/spec/short-text-contract\.toml|scripts/check_short_text_contract\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/short_text\.rs|src/rust/piper-core/src/voice\.rs|src/go/piperplus/.*\.go|src/python/piper_train/infer_onnx\.py|src/python_run/piper_plus/api/(api|engine)\.py|src/python_run/piper_plus/timing\.py|src/python/piper_wyoming/__main__\.py|docker/python-inference/inference\.py|docker/webui/app\.py)$
+        # The default-hop check (#1084) reads the hop constants and scans the
+        # runtime sources for a bare 256 hop default, hence the runtime dirs.
+        files: ^(docs/spec/short-text-contract\.toml|scripts/check_short_text_contract\.py|src/python_run/piper_plus/.*\.py|src/rust/piper-core/src/.*\.rs|src/rust/piper-cli/src/.*\.rs|src/go/(piperplus|cmd)/.*\.go|src/python/piper_train/infer_onnx\.py|src/python/piper_wyoming/__main__\.py|docker/(python-inference|webui)/.*\.py|src/csharp/PiperPlus\.(Core|Cli)/.*\.cs|src/wasm/openjtalk-web/(src|bin)/.*\.js|src/cpp/.*\.(cpp|hpp|h))$
         pass_filenames: false
 
       # Text splitter (.!?。！？．) 終止符による文単位分割の cross-runtime

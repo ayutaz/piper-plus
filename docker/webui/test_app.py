@@ -453,7 +453,16 @@ def _load_synthesize(phoneme_ids, config, session, calls):
         calls.append(("trim", len(audio), durations, plan, hop_size, sample_rate))
         return audio[:100]
 
+    def resolve_hop_size(cfg):
+        # piper_train.infer_onnx.resolve_hop_size (piper_train is not in the
+        # WebUI test environment; src/python/tests/test_infer_onnx_post_trim.py
+        # pins it).
+        calls.append(("resolve_hop_size", cfg))
+        hop = cfg.get("audio", {}).get("hop_size", 256)
+        return hop if hop > 0 else 256
+
     ns["ids_have_bos_eos"] = ids_have_bos_eos
+    ns["resolve_hop_size"] = resolve_hop_size
     ns["prepare_short_text_input"] = prepare_short_text_input
     ns["trim_short_text_output"] = trim_short_text_output
     exec(_extract_function("audio_float_to_int16"), ns)  # noqa: S102

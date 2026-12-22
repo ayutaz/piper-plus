@@ -1,0 +1,195 @@
+{
+  "schema_version": 1,
+  "comment": "Normalise-then-trim cases (#1084). Regenerate via `python scripts/regenerate_post_trim_fixture.py`. Source: audio_float_to_int16 and _apply_post_trim of src/python_run/piper_plus/ (the int16 conversion of the whole model output comes first, the post trim second). runs = [sample_count, float32 value] of the model output; expected_runs = [sample_count, int16 value] of the result.",
+  "cases": [
+    {
+      "name": "rms_peak_in_unmeasured_remainder",
+      "description": "No durations: the RMS trim ends at the last full window and drops the remainder, which holds the peak (-1.0). The kept body (0.125) stays at 0.125 * 32767, not full scale.",
+      "runs": [
+        [
+          512,
+          0.0
+        ],
+        [
+          2560,
+          0.125
+        ],
+        [
+          100,
+          0.0
+        ],
+        [
+          5,
+          -1.0
+        ]
+      ],
+      "length": 3177,
+      "was_padded": true,
+      "front_pad": 1,
+      "back_pad": 1,
+      "hop_size": 256,
+      "durations": null,
+      "expected_length": 2560,
+      "expected_runs": [
+        [
+          2560,
+          4095
+        ]
+      ]
+    },
+    {
+      "name": "durations_peak_in_front_padding",
+      "description": "Layout [BOS, pad x2, body x3, pad x2, EOS]: BOS and the front padding (4 frames) are cut, and they hold the peak (1.0).",
+      "runs": [
+        [
+          1000,
+          0.0625
+        ],
+        [
+          24,
+          1.0
+        ],
+        [
+          3072,
+          0.25
+        ],
+        [
+          1024,
+          0.0625
+        ]
+      ],
+      "length": 5120,
+      "was_padded": true,
+      "front_pad": 2,
+      "back_pad": 2,
+      "hop_size": 256,
+      "durations": [
+        1.0,
+        1.0,
+        2.0,
+        4.0,
+        4.0,
+        4.0,
+        1.0,
+        1.0,
+        2.0
+      ],
+      "expected_length": 3072,
+      "expected_runs": [
+        [
+          3072,
+          8191
+        ]
+      ]
+    },
+    {
+      "name": "durations_peak_in_eos_with_hop_128",
+      "description": "Layout [BOS, pad, body x2, pad, EOS] with hop 128: the back padding and the EOS region are cut, and the EOS holds the peak (-0.75).",
+      "runs": [
+        [
+          256,
+          0.03125
+        ],
+        [
+          1024,
+          0.30000001192092896
+        ],
+        [
+          384,
+          0.03125
+        ],
+        [
+          128,
+          -0.75
+        ]
+      ],
+      "length": 1792,
+      "was_padded": true,
+      "front_pad": 1,
+      "back_pad": 1,
+      "hop_size": 128,
+      "durations": [
+        1.0,
+        1.0,
+        4.0,
+        4.0,
+        1.0,
+        3.0
+      ],
+      "expected_length": 1024,
+      "expected_runs": [
+        [
+          1024,
+          13106
+        ]
+      ]
+    },
+    {
+      "name": "eos_region_peak_unpadded",
+      "description": "Unpadded input with durations: the EOS region (3 frames) is cut (issue #499) and holds the peak (0.7). The kept body (0.3) is scaled by float32(32767 / 0.7).",
+      "runs": [
+        [
+          3584,
+          0.30000001192092896
+        ],
+        [
+          700,
+          0.699999988079071
+        ],
+        [
+          68,
+          0.0
+        ]
+      ],
+      "length": 4352,
+      "was_padded": false,
+      "front_pad": 0,
+      "back_pad": 0,
+      "hop_size": 256,
+      "durations": [
+        2.0,
+        6.0,
+        6.0,
+        3.0
+      ],
+      "expected_length": 3584,
+      "expected_runs": [
+        [
+          3584,
+          14043
+        ]
+      ]
+    },
+    {
+      "name": "nothing_cut_unpadded_without_durations",
+      "description": "Unpadded and no durations: the whole output is kept.",
+      "runs": [
+        [
+          100,
+          0.25
+        ],
+        [
+          50,
+          -0.5
+        ]
+      ],
+      "length": 150,
+      "was_padded": false,
+      "front_pad": 0,
+      "back_pad": 0,
+      "hop_size": 256,
+      "durations": null,
+      "expected_length": 150,
+      "expected_runs": [
+        [
+          100,
+          16383
+        ],
+        [
+          50,
+          -32767
+        ]
+      ]
+    }
+  ]
+}

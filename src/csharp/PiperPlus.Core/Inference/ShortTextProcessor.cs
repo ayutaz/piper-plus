@@ -240,21 +240,36 @@ public static class ShortTextProcessor
         int backPad,
         int hopSize,
         int eosMaxFrames = TrimEosMaxFrames)
+        => Slice(audio, PaddingTrimRange(audio.Length, durations, frontPad, backPad, hopSize, eosMaxFrames));
+
+    /// <summary>
+    /// Kept range of <see cref="TrimPaddingByDurations"/> for audio of
+    /// <paramref name="length"/> samples (float or int16: the range depends
+    /// only on the length and the durations).
+    /// </summary>
+    /// <returns>Half-open range <c>[Start, End)</c>; <c>(0, length)</c> when nothing is cut.</returns>
+    internal static (int Start, int End) PaddingTrimRange(
+        int length,
+        float[]? durations,
+        int frontPad,
+        int backPad,
+        int hopSize,
+        int eosMaxFrames = TrimEosMaxFrames)
     {
         if (frontPad <= 0 && backPad <= 0)
         {
-            return audio;
+            return (0, length);
         }
 
         if (durations is null || hopSize <= 0)
         {
-            return audio;
+            return (0, length);
         }
 
         int expectedLen = 1 + frontPad + backPad + 1;
         if (durations.Length < expectedLen)
         {
-            return audio;
+            return (0, length);
         }
 
         // Front: BOS + front padding samples (truncated).
@@ -294,21 +309,18 @@ public static class ShortTextProcessor
             frontSamples = 0;
         }
 
-        int end = audio.Length - backSamples;
+        int end = length - backSamples;
         if (end < frontSamples)
         {
             end = frontSamples;
         }
 
-        if (frontSamples >= audio.Length || end <= 0 || frontSamples >= end)
+        if (frontSamples >= length || end <= 0 || frontSamples >= end)
         {
-            return audio;
+            return (0, length);
         }
 
-        int newLength = end - frontSamples;
-        var trimmed = new float[newLength];
-        Array.Copy(audio, frontSamples, trimmed, 0, newLength);
-        return trimmed;
+        return (frontSamples, end);
     }
 
     /// <summary>
@@ -344,10 +356,22 @@ public static class ShortTextProcessor
         float[]? durations,
         int hopSize,
         int eosMaxFrames = TrimEosMaxFrames)
+        => Slice(audio, EosTrimRange(audio.Length, durations, hopSize, eosMaxFrames));
+
+    /// <summary>
+    /// Kept range of <see cref="TrimEosRegion"/> for audio of
+    /// <paramref name="length"/> samples.
+    /// </summary>
+    /// <returns>Half-open range <c>[Start, End)</c>; <c>(0, length)</c> when nothing is cut.</returns>
+    internal static (int Start, int End) EosTrimRange(
+        int length,
+        float[]? durations,
+        int hopSize,
+        int eosMaxFrames = TrimEosMaxFrames)
     {
         if (hopSize <= 0 || durations is null || durations.Length == 0)
         {
-            return audio;
+            return (0, length);
         }
 
         float eosFrames = durations[^1];
@@ -355,19 +379,31 @@ public static class ShortTextProcessor
         int eosExcess = eosCeil - eosMaxFrames;
         if (eosExcess <= 0)
         {
-            return audio;
+            return (0, length);
         }
 
         int trimSamples = eosExcess * hopSize;
-        if (trimSamples >= audio.Length)
+        if (trimSamples >= length)
+        {
+            return (0, length);
+        }
+
+        return (0, length - trimSamples);
+    }
+
+    /// <summary>
+    /// Copy of <paramref name="audio"/>[start, end), or <paramref name="audio"/>
+    /// itself when the range covers all of it.
+    /// </summary>
+    private static T[] Slice<T>(T[] audio, (int Start, int End) range)
+    {
+        (int start, int end) = range;
+        if (start == 0 && end == audio.Length)
         {
             return audio;
         }
 
-        int newLength = audio.Length - trimSamples;
-        var trimmed = new float[newLength];
-        Array.Copy(audio, 0, trimmed, 0, newLength);
-        return trimmed;
+        return audio.AsSpan(start, end - start).ToArray();
     }
 
     // ------------------------------------------------------------------
@@ -376,7 +412,9 @@ public static class ShortTextProcessor
 
     /// <summary>
     /// Apply the Strategy A / Issue #499 post-inference trim to raw float32
-    /// model output, exactly as <c>PiperSession.RunInferenceCore</c> does.
+    /// model output and return the kept float samples. This is the
+    /// <see cref="PiperSession.SynthesizeToFloat"/> path; the int16 paths use
+    /// <see cref="NormalizeAndTrim"/>, which keeps the same range.
     /// </summary>
     /// <remarks>
     /// <list type="bullet">
@@ -410,6 +448,59 @@ public static class ShortTextProcessor
     }
 
     /// <summary>
+    /// The int16 post-processing of <see cref="PiperSession.Synthesize"/> and
+    /// <see cref="PiperSession.SynthesizeWithDurations"/>, in the canonical
+    /// order (Python <c>_synthesize_ids_core</c>, #1084): convert the whole
+    /// model output with <see cref="PiperSession.ConvertToInt16"/> (the peak is
+    /// taken from all of it), then cut the int16 with the post trim.
+    /// </summary>
+    /// <remarks>
+    /// A peak in the part that is cut still sets the level of the kept part;
+    /// the kept part is not normalised again. Shared cases:
+    /// <c>tests/fixtures/short_text/post_trim_cases.json</c>.
+    /// </remarks>
+    /// <returns>The trimmed, peak-normalised int16 audio.</returns>
+    internal static short[] NormalizeAndTrim(
+        float[] audio,
+        float[]? paddedDurations,
+        bool wasPadded,
+        int frontPad,
+        int backPad,
+        int hopSize)
+    {
+        short[] pcm = PiperSession.ConvertToInt16(audio);
+        return Slice(pcm, FindPostTrimRange(pcm, paddedDurations, wasPadded, frontPad, backPad, hopSize));
+    }
+
+    /// <summary>
+    /// Range of peak-normalised int16 audio kept by the post trim (the
+    /// branches of <see cref="ApplyPostTrim"/>; Python <c>_apply_post_trim</c>).
+    /// </summary>
+    /// <returns>Half-open range <c>[Start, End)</c>; <c>(0, length)</c> when nothing is cut.</returns>
+    internal static (int Start, int End) FindPostTrimRange(
+        ReadOnlySpan<short> pcm,
+        float[]? paddedDurations,
+        bool wasPadded,
+        int frontPad,
+        int backPad,
+        int hopSize)
+    {
+        if (wasPadded)
+        {
+            return paddedDurations is not null
+                ? PaddingTrimRange(pcm.Length, paddedDurations, frontPad, backPad, hopSize)
+                : FindRmsTrimRange(pcm);
+        }
+
+        if (paddedDurations is not null)
+        {
+            return EosTrimRange(pcm.Length, paddedDurations, hopSize);
+        }
+
+        return (0, pcm.Length);
+    }
+
+    /// <summary>
     /// Trim leading and trailing silence from raw float32 model output using
     /// windowed RMS (Strategy A fallback when durations are unavailable).
     /// </summary>
@@ -418,7 +509,8 @@ public static class ShortTextProcessor
     /// peak-normalised int16 audio. To match it, the decision is made on
     /// <see cref="PiperSession.ConvertToInt16"/> of the input via
     /// <see cref="FindRmsTrimRange"/>, and the resulting range is cut from the
-    /// float input (the caller converts to int16 afterwards).
+    /// float input (the <see cref="PiperSession.SynthesizeToFloat"/> path; the
+    /// int16 paths cut the int16 instead, see <see cref="NormalizeAndTrim"/>).
     /// </remarks>
     /// <param name="audio">Raw float32 samples (before peak normalisation).</param>
     /// <returns>Trimmed audio. Returns the original array if no trimming is needed.</returns>
@@ -429,15 +521,7 @@ public static class ShortTextProcessor
             return audio;
         }
 
-        short[] pcm = PiperSession.ConvertToInt16(audio);
-        (int start, int end) = FindRmsTrimRange(pcm);
-
-        if (start == 0 && end == audio.Length)
-        {
-            return audio;
-        }
-
-        return audio.AsSpan(start, end - start).ToArray();
+        return Slice(audio, FindRmsTrimRange(PiperSession.ConvertToInt16(audio)));
     }
 
     /// <summary>

@@ -151,6 +151,7 @@ def build_fixture() -> dict:
             "int16_divisor": contract["trim"]["int16_divisor"],
             "eos_max_frames": contract["trim"]["eos_max_frames"],
             "default_hop_size": contract["trim"]["default_hop_size"],
+            "hop_size_cases": contract["trim"]["hop_size_cases"],
         },
         "scales": {
             "noise_scale_min_ratio": contract["scales"]["noise_scale_min_ratio"],

@@ -252,6 +252,37 @@ export function rmsTrimRange(
 ): [number, number];
 
 /**
+ * The hop size the trims and the timing convert frames with: `audio.hop_size`
+ * of config.json, or DEFAULT_HOP_SIZE (256) when it is missing or not a
+ * positive number.
+ */
+export function resolveHopSize(config: unknown): number;
+
+/** Options for {@link applyPostTrim}: the padding of the inference and the hop size. */
+export interface PostTrimOptions {
+  wasPadded: boolean;
+  frontPad: number;
+  backPad: number;
+  hopSize: number;
+}
+
+/**
+ * The post-trim of one inference, in the order of the Python runtime: a
+ * padded input is cut by its durations (or, without durations, by the RMS
+ * trim); an unpadded input with durations loses its EOS region (Issue #499).
+ *
+ * The float samples are cut as they are. `peak` is the peak of the whole
+ * model output before the cut: the int16 conversion scales by it
+ * (`new AudioResult(audio, sampleRate, timing, peak)`), as the Python runtime
+ * converts the whole output to int16 before the trim (#1084).
+ */
+export function applyPostTrim(
+  audio: Float32Array,
+  durations: ArrayLike<number> | null,
+  options: PostTrimOptions,
+): { audio: Float32Array; peak: number };
+
+/**
  * Strategy B: Adjust noise scales for short inputs.
  *
  * For inputs shorter than MIN_PHONEME_IDS, attenuate noiseScale and
@@ -445,8 +476,16 @@ export class AudioResult {
    * @param samples - Audio sample data (range: -1.0 to 1.0)
    * @param sampleRate - Sample rate in Hz (default: 22050)
    * @param timing - Phoneme timing info, or null if unavailable
+   * @param peak - Peak of the whole model output when `samples` is what is
+   *   left after the post-trim; `toWav()` scales by it. Null: the peak of
+   *   `samples`.
    */
-  constructor(samples: Float32Array, sampleRate?: number, timing?: TimingResult | null);
+  constructor(
+    samples: Float32Array,
+    sampleRate?: number,
+    timing?: TimingResult | null,
+    peak?: number | null,
+  );
 
   /** Audio sample data. */
   readonly samples: Float32Array;

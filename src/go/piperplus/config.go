@@ -54,6 +54,18 @@ type AudioConfig struct {
 	HopSize    int    `json:"hop_size,omitempty"`
 }
 
+// ResolvedHopSize is the hop length the trims and the timing use:
+// HopSize when it is positive, else DefaultHopLength (256). A missing, zero
+// or negative audio.hop_size falls back to the default in every runtime
+// (docs/spec/short-text-contract.toml [trim] default_hop_size, shared cases
+// trim.hop_size_cases of tests/fixtures/short_text/contract.json).
+func (a AudioConfig) ResolvedHopSize() int {
+	if a.HopSize > 0 {
+		return a.HopSize
+	}
+	return defaultHopSize
+}
+
 // InferenceConfig holds noise/length scale parameters for synthesis.
 //
 // NoiseW is read from "noise_w", the key the training side

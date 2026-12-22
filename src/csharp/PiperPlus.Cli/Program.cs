@@ -1070,7 +1070,7 @@ internal static partial class Program
                                 piperSession, ids, prosody,
                                 speaker, languageId, noiseScale, lengthScale, noiseW,
                                 phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
-                                speakerEmbedding),
+                                speakerEmbedding, timingSink: null, model.HopSize),
                             sampleRate);
 
                         int streamedCount = 0;
@@ -1529,9 +1529,9 @@ internal static partial class Program
         Dictionary<string, float>? phonemeSilenceMap,
         Dictionary<string, int[]> phonemeIdMap,
         int sampleRate,
-        float[]? speakerEmbedding = null,
-        Action<List<TimingWriter.PhonemeTimingEntry>>? timingSink = null,
-        int hopSize = 256)
+        float[]? speakerEmbedding,
+        Action<List<TimingWriter.PhonemeTimingEntry>>? timingSink,
+        int hopSize)
     {
         // When a speaker embedding is supplied, the discrete sid is dropped
         // (the two are mutually exclusive — see SynthesisInput.Validate). The
