@@ -35,4 +35,27 @@ class PiperPlusG2pExceptionTest {
         assertSame(origin, ex.cause)
         assertEquals("wrapped", ex.message)
     }
+
+    // The JNI layer throws through JNIEnv::ThrowNew, which looks up the
+    // `<init>(Ljava/lang/String;)V` constructor. A Kotlin default argument
+    // alone emits only `(String, Throwable)` plus a synthetic overload, so
+    // ART on API 24 raised NoSuchMethodError instead of this exception.
+    @Test
+    fun `JNI ThrowNew finds a public String-only constructor`() {
+        val ctor = PiperPlusG2pException::class.java.getConstructor(String::class.java)
+        val ex = ctor.newInstance("from JNI")
+        assertEquals("from JNI", ex.message)
+        assertNull(ex.cause)
+    }
+
+    @Test
+    fun `String and Throwable constructor stays for binary compatibility`() {
+        val origin = IOException("boom")
+        val ctor = PiperPlusG2pException::class.java.getConstructor(
+            String::class.java,
+            Throwable::class.java,
+        )
+        val ex = ctor.newInstance("wrapped", origin)
+        assertSame(origin, ex.cause)
+    }
 }
