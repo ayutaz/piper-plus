@@ -127,7 +127,11 @@ CLI_SOURCES: dict[str, tuple[str, str, str, str]] = {
         "src/py/cli.py",
         "import argparse\n\np = argparse.ArgumentParser()\n"
         "p.add_argument('--streaming', action='store_true')\n"
-        "def run(engine, text):\n    return engine.synthesize_stream(text)\n",
+        "p.add_argument('--output-file')\n"
+        "def run(engine, text, args):\n"
+        "    if args.output_file:\n"
+        "        p.error('--streaming cannot be combined with --output-file')\n"
+        "    return engine.synthesize_stream(text)\n",
         "synthesize_stream",
         "tests/py/test_cli.py",
     ),
@@ -171,6 +175,8 @@ def _cli_lines(cli_runtimes: list[str], aliases: dict[str, list[str]] | None = N
         'meaning = "sentence by sentence"',
         'output = "raw PCM on stdout"',
         f'flag_contract = "{FLAG_CONTRACT}"',
+        'rejects = ["output-file", "output-dir", "test-mode"]',
+        'reject_message = "--streaming cannot be combined with --{flag}"',
     ]
     for key in cli_runtimes:
         path, _text, calls, test = CLI_SOURCES[key]
@@ -309,7 +315,7 @@ def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _write(tmp_path, FLAG_CONTRACT, _flag_contract_text(list(CLI_SOURCES)))
     for path, text, _calls, test in CLI_SOURCES.values():
         _write(tmp_path, path, text)
-        _write(tmp_path, test, "run(['--streaming'])\n")
+        _write(tmp_path, test, "run(['--streaming', '--output-file', 'x.wav'])\n")
     _write(tmp_path, SPLIT_FIXTURE, '{"split_cases": []}\n')
     for runtime in ALL_RUNTIMES:
         _write(tmp_path, _count_test_path(runtime), _count_test_text(runtime))
@@ -700,6 +706,54 @@ def test_a_cli_test_that_never_passes_the_flag_fails(fake_repo, capsys) -> None:
     _write(root, CLI_SOURCES["py_cli"][3], "run([])\n")
     assert run() != 0
     assert "never passes --streaming" in capsys.readouterr().err
+
+
+def test_a_refused_flag_the_cli_never_refuses_fails(fake_repo, capsys) -> None:
+    """The shape of #1089 in C# and C++: -f declared, silently ignored under --streaming."""
+    root, run = fake_repo
+    path, text, _calls, _test = CLI_SOURCES["py_cli"]
+    _write(root, path, text.replace("cannot be combined with", "ignores"))
+    assert run() != 0
+    assert "never says 'cannot be combined with'" in capsys.readouterr().err
+
+
+def test_a_refused_flag_without_a_test_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    _write(root, CLI_SOURCES["py_cli"][3], "run(['--streaming'])\n")
+    assert run() != 0
+    assert "never names --output-file" in capsys.readouterr().err
+
+
+def test_a_refused_flag_spelled_with_underscores_counts(fake_repo) -> None:
+    """The C++ CLI spells its flags --output_file; either spelling names the flag."""
+    root, run = fake_repo
+    _write(root, CLI_SOURCES["py_cli"][3], "run(['--streaming', '--output_file', 'x.wav'])\n")
+    assert run() == 0
+
+
+def test_a_refused_flag_the_cli_does_not_have_is_skipped(fake_repo) -> None:
+    """--test-mode is only in some CLIs: a CLI without it has nothing to refuse."""
+    _root, run = fake_repo
+    assert run() == 0
+
+
+def test_a_reject_source_other_than_the_streaming_source_is_read(fake_repo, capsys) -> None:
+    """C++ refuses in cli_streaming.hpp, not in main.cpp."""
+    root, run = fake_repo
+    path, text, calls, test = CLI_SOURCES["py_cli"]
+    _write(root, path, text.replace("cannot be combined with", "ignores"))
+    _write(root, "src/py/refuse.py", "MSG = '--streaming cannot be combined with --{flag}'\n")
+    lines = _cli_lines(list(CLI_SOURCES))
+    at = lines.index("[cli.runtimes.py_cli]")
+    lines.insert(at + 1, 'reject_source = "src/py/refuse.py"')
+    assert run(cli_lines=lines) == 0
+
+
+def test_an_empty_reject_list_fails(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    lines = [ln for ln in _cli_lines(list(CLI_SOURCES)) if not ln.startswith("rejects")]
+    assert run(cli_lines=lines) != 0
+    assert "[cli].rejects is empty" in capsys.readouterr().err
 
 
 def test_a_missing_cli_table_fails(fake_repo, capsys) -> None:

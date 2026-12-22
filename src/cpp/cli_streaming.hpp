@@ -7,28 +7,84 @@
 // one sentence at a time and writes each sentence's audio to stdout as raw
 // PCM int16 little-endian mono, without a WAV header (the --output-raw
 // format), before the next sentence is synthesized. It selects that output
-// by itself, as the C# CLI does; it used to take effect only together with
-// --output-raw and was silently ignored otherwise.
+// by itself; with --output-raw it is allowed and wins.
 //
-// Combined with --output-timing it is refused, as in the C# CLI.
+// It is refused while the arguments are parsed, so before the model loads,
+// together with an output option the user wrote: -f/--output-file,
+// -d/--output-dir, --output-timing and --test-mode. Only flags on the command
+// line count: the default output directory (the working directory) is no
+// reason to refuse. The message starts with
+// "--streaming cannot be combined with --<flag>", as in the other CLIs.
+//
+// Units: a text line is split into sentences; a JSONL phoneme_ids line, a
+// --raw-phonemes line and an SSML document (--ssml or a <speak> envelope,
+// synthesized by the same SSML path as without --streaming) are one chunk
+// each. Every chunk ends with --sentence-silence seconds of silence, the last
+// one too: textToAudio() folds it into each sentence and each SSML segment,
+// and the phoneme_ids / raw-phoneme chunks get it from appendSentenceSilence().
 
+#include <cstddef>
+#include <cstdint>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace piper_plus {
 
-inline constexpr const char *kStreamingOutputTimingConflict =
-    "--output-timing cannot be combined with --streaming; use ordinary WAV output.";
+inline constexpr const char *kStreamingConflictPrefix = "--streaming cannot be combined with ";
+
+/// Output options the user wrote on the command line (not their defaults).
+struct StreamingExplicitFlags {
+  bool outputFile = false;    // -f / --output-file / --output_file
+  bool outputDir = false;     // -d / --output-dir / --output_dir
+  bool outputTiming = false;  // --output-timing / --output_timing
+  bool testMode = false;      // --test-mode
+};
+
+/// The canonical name of the first given flag --streaming refuses, or nullptr.
+inline const char *streamingConflictingFlag(const StreamingExplicitFlags &flags) {
+  if (flags.outputFile) {
+    return "--output-file";
+  }
+  if (flags.outputDir) {
+    return "--output-dir";
+  }
+  if (flags.outputTiming) {
+    return "--output-timing";
+  }
+  if (flags.testMode) {
+    return "--test-mode";
+  }
+  return nullptr;
+}
 
 /// Whether the run writes raw PCM to stdout sentence by sentence.
-/// Throws std::invalid_argument for --streaming with --output-timing.
-inline bool cliStreamingSelectsRawStdout(bool streaming, bool outputTimingRequested) {
+/// Throws std::invalid_argument when --streaming comes with a refused flag.
+inline bool cliStreamingSelectsRawStdout(bool streaming, const StreamingExplicitFlags &flags) {
   if (!streaming) {
     return false;
   }
-  if (outputTimingRequested) {
-    throw std::invalid_argument(kStreamingOutputTimingConflict);
+  if (const char *flag = streamingConflictingFlag(flags)) {
+    throw std::invalid_argument(std::string(kStreamingConflictPrefix) + flag +
+                                "; --streaming writes raw PCM to stdout");
   }
   return true;
+}
+
+/// Interleaved samples of `seconds` of silence, counted as textToAudio() does.
+inline std::size_t sentenceSilenceSampleCount(float seconds, int sampleRate, int channels) {
+  if (!(seconds > 0.0f) || sampleRate <= 0) {
+    return 0;
+  }
+  return static_cast<std::size_t>(seconds * static_cast<float>(sampleRate) *
+                                  static_cast<float>(channels > 0 ? channels : 1));
+}
+
+/// Append the sentence silence to a chunk that textToAudio() did not make.
+inline void appendSentenceSilence(std::vector<int16_t> &audio, float seconds, int sampleRate,
+                                  int channels) {
+  audio.insert(audio.end(), sentenceSilenceSampleCount(seconds, sampleRate, channels),
+               static_cast<int16_t>(0));
 }
 
 }  // namespace piper_plus

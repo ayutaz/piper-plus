@@ -31,10 +31,13 @@ options:
                         Stream raw audio to stdout
   --streaming           Synthesize the input one sentence at a time and write
                         each sentence's raw PCM (int16 little-endian, mono, no
-                        WAV header) to stdout as soon as it is synthesized.
-                        Not available with --output-file, --output-dir,
-                        --auto-play, --output-timing, --json-input or
-                        --speaker-embedding
+                        WAV header), followed by --sentence-silence, to stdout
+                        as soon as it is synthesized. An SSML (<speak>) input
+                        is one chunk; with --json-input a 'phoneme_ids' line
+                        is one chunk and a 'text' line is split into
+                        sentences. Takes precedence over --output-raw. Cannot
+                        be combined with --output-file, --output-dir,
+                        --output-timing or --auto-play
   -s, --speaker SPEAKER
                         Id of speaker (default: 0)
   -l, --language LANG   Language of the text input: a code from the model
@@ -75,12 +78,14 @@ options:
                         speaker_embedding, prosody_features (one element per
                         phoneme id, each {"a1":..,"a2":..,"a3":..}, [a1, a2,
                         a3] or null). Used by cross-runtime parity tests;
-                        phonemization is bypassed.
+                        phonemization is bypassed. With --streaming a line may
+                        have 'text' instead of 'phoneme_ids' and has no
+                        output_file.
   --custom-dict FILE    Custom dictionary (JSON v1.0 / v2.0) that rewrites
                         words in the input text before G2P; repeatable. Same
                         formats and matching rules as the other runtimes
                         (docs/features/custom-dictionary.md). Not applied to
-                        --json-input
+                        --json-input phoneme_ids
   --output-timing FILE  Write phoneme timing to FILE ('-' for stdout); needs a
                         model with a durations output. With --output-dir each
                         input line gets FILE_001, FILE_002, ... (the suffix

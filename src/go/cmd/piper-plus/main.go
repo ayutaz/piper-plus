@@ -112,7 +112,7 @@ func init() {
 	f.Float32Var(&lengthScale, "length-scale", 1.0, "speech rate (length scale)")
 	f.Float32Var(&noiseW, "noise-w", 0.5, "duration predictor noise scale")
 	f.Float64Var(&sentenceSilence, "sentence-silence", 0.2, "silence between sentences in seconds")
-	f.BoolVar(&streaming, "streaming", false, "synthesize sentence by sentence and write each sentence to stdout as raw PCM int16 as soon as it is synthesized (no WAV header)")
+	f.BoolVar(&streaming, "streaming", false, "synthesize sentence by sentence and write each sentence to stdout as raw PCM int16 as soon as it is synthesized (no WAV header); not with --output-file, --output-dir or --output-timing")
 	f.StringVar(&batchFile, "batch", "", "batch file with one text line per utterance")
 	f.StringVar(&timingOutput, "output-timing", "", "write phoneme timing to file")
 	f.StringVar(&timingFormat, "timing-format", "json", "timing output format (json, tsv, or srt)")
@@ -216,7 +216,7 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 	if len(phonemeSilence) > 0 && timingOutput != "" {
 		return fmt.Errorf("--phoneme-silence cannot be combined with --output-timing: segmented synthesis has no aligned timing output")
 	}
-	if err := checkStreamingFlags(streaming, timingOutput); err != nil {
+	if err := checkStreamingFlags(streaming, cmd.Flags().Changed); err != nil {
 		return err
 	}
 
@@ -519,7 +519,7 @@ func runBatchMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logg
 		}
 
 		if streaming {
-			if err := streamLine(ctx, voice, line); err != nil {
+			if err := streamLine(ctx, voice, os.Stdout, line); err != nil {
 				return fmt.Errorf("synthesis failed on line %d: %w", lineNum, err)
 			}
 			logger.Info("streamed", "line", lineNum)
@@ -574,7 +574,7 @@ func runJSONLMode(ctx context.Context, voice *piperplus.Voice, logger *slog.Logg
 		}
 
 		if streaming {
-			if err := streamJSONL(ctx, voice, input); err != nil {
+			if err := streamJSONL(ctx, voice, os.Stdout, input); err != nil {
 				return fmt.Errorf("synthesis failed on line %d: %w", lineNum, err)
 			}
 			logger.Info("streamed", "line", lineNum)
@@ -686,9 +686,9 @@ func withSentenceSilence(result *piperplus.SynthesisResult, seconds float64) *pi
 }
 
 // writeResult writes a SynthesisResult, followed by --sentence-silence
-// seconds of silence, to the appropriate output target. Under --streaming it
-// is reached only for a JSONL entry with phoneme_ids (one utterance, nothing
-// to split), which is written to stdout as raw PCM like the sentences.
+// seconds of silence, to the appropriate output target. --streaming does not
+// reach it (streamText / streamJSONL write to stdout themselves); the
+// streaming check is kept so raw PCM never goes to a file under it.
 func writeResult(_ context.Context, result *piperplus.SynthesisResult, outFile, outDir, defaultName string) error {
 	result = withSentenceSilence(result, sentenceSilence)
 	if streaming || outputRaw {

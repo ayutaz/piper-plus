@@ -46,8 +46,10 @@ class PiperPlus:
         print(f"Duration: {result.duration:.2f}s")
 
     The experimental ``base`` / ``zero-shot-base-zs-v1`` aliases select a
-    pinned graph and matching config. Reference-conditioned synthesis uses
-    the public bundle example; this high-level API does not accept embeddings.
+    pinned graph and matching config. ``synthesize``, ``synthesize_stream``
+    and ``tts_to_file`` take a precomputed ``speaker_embedding`` for a
+    zero-shot model; computing one from reference audio is the public bundle
+    example's job.
 
     Args:
         model: Model file path, alias (``"tsukuyomi"``),
@@ -188,6 +190,7 @@ class PiperPlus:
         *,
         speaker_id: int = 0,
         language: str | None = None,
+        speaker_embedding: np.ndarray | None = None,
     ) -> AudioResult:
         """Synthesize speech from text.
 
@@ -196,6 +199,11 @@ class PiperPlus:
             speaker_id: Speaker ID for multi-speaker models (default 0).
             language: Override language code.  When *None*, the language
                 is auto-detected from the text for multilingual models.
+            speaker_embedding: Speaker embedding (e.g. 192-dim float32) for
+                a zero-shot model, fed with ``speaker_embedding_mask`` = 1.
+                *None* (default) keeps the speaker_id conditioning. A model
+                without a ``speaker_embedding`` input ignores it, as
+                :class:`~piper_plus.voice.PiperVoice` does.
 
         Returns:
             :class:`AudioResult` containing the generated audio.
@@ -219,7 +227,10 @@ class PiperPlus:
             raise ValueError(f"noise_w must be in [0, 2.0], got {self.noise_scale_w}")
 
         audio_int16 = self._synthesize_raw(
-            text, speaker_id=speaker_id, language=language
+            text,
+            speaker_id=speaker_id,
+            language=language,
+            speaker_embedding=speaker_embedding,
         )
         if is_short_text(text):
             audio_int16 = self._pad_short_text_silence(audio_int16)
@@ -231,6 +242,7 @@ class PiperPlus:
         *,
         speaker_id: int = 0,
         language: str | None = None,
+        speaker_embedding: np.ndarray | None = None,
     ) -> Iterator[AudioResult]:
         """Synthesize speech sentence-by-sentence, yielding chunks.
 
@@ -242,6 +254,8 @@ class PiperPlus:
             text: Input text to synthesize.
             speaker_id: Speaker ID for multi-speaker models.
             language: Override language code.
+            speaker_embedding: Speaker embedding for a zero-shot model, fed
+                to every sentence (see :meth:`synthesize`).
 
         Yields:
             :class:`AudioResult` for each sentence.
@@ -261,7 +275,10 @@ class PiperPlus:
         short = is_short_text(text)
         for sentence in sentences:
             audio_int16 = self._synthesize_raw(
-                sentence, speaker_id=speaker_id, language=language
+                sentence,
+                speaker_id=speaker_id,
+                language=language,
+                speaker_embedding=speaker_embedding,
             )
             if short:
                 audio_int16 = self._pad_short_text_silence(audio_int16)
@@ -274,6 +291,7 @@ class PiperPlus:
         *,
         speaker_id: int = 0,
         language: str | None = None,
+        speaker_embedding: np.ndarray | None = None,
     ) -> AudioResult:
         """Synthesize text and save directly to a WAV file.
 
@@ -282,11 +300,18 @@ class PiperPlus:
             path: Output WAV file path.
             speaker_id: Speaker ID for multi-speaker models.
             language: Override language code.
+            speaker_embedding: Speaker embedding for a zero-shot model (see
+                :meth:`synthesize`).
 
         Returns:
             :class:`AudioResult` for the generated audio.
         """
-        result = self.synthesize(text, speaker_id=speaker_id, language=language)
+        result = self.synthesize(
+            text,
+            speaker_id=speaker_id,
+            language=language,
+            speaker_embedding=speaker_embedding,
+        )
         result.save(path)
         return result
 
@@ -325,6 +350,7 @@ class PiperPlus:
         *,
         speaker_id: int = 0,
         language: str | None = None,
+        speaker_embedding: np.ndarray | None = None,
     ) -> np.ndarray:
         """Run the full phonemize -> inference pipeline.
 
@@ -362,6 +388,7 @@ class PiperPlus:
             length_scale=self.length_scale,
             noise_w=self.noise_scale_w,
             prosody_features=prosody_features_data,
+            speaker_embedding=speaker_embedding,
         )
         elapsed = time.perf_counter() - t0
 

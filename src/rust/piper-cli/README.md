@@ -31,10 +31,18 @@ printf 'こんにちは。\n' | \
 Useful alternatives are `--text` for direct input, `--output-dir` for JSONL
 batch output, `--speaker`, `--language`, `--device`, `--streaming`, `--timing
 json|tsv|srt`, `--output-raw`, and `--test-mode`. `--streaming` synthesizes
-`--text` one sentence at a time and writes each sentence before the next one
-is synthesized: raw PCM int16 (little-endian, mono, no WAV header) to stdout,
-or one WAV per sentence (`chunk_NNNN.wav`) with `--output-dir`. `--stream` is
-a deprecated alias of `--streaming` and prints a warning on stderr. `--list-devices` and
+one unit at a time and writes it before the next one is synthesized: raw PCM
+int16 (little-endian, mono, no WAV header) to stdout, each chunk followed by
+`--sentence-silence` (default 0.2 s, the last chunk too). `--text`, every
+`--batch` line and every JSONL `text` line are split into sentences; a JSONL
+`phoneme_ids` line is one chunk; a `<speak>` envelope is one chunk on the same
+SSML path as without `--streaming`. Whitespace-only input writes nothing and
+exits 0. `--output-raw` may be given too. `--output-file`, `--output-dir`,
+`--output-timing`, `--timing` and `--test-mode` are refused with
+`--streaming cannot be combined with --<flag>` before the model loads.
+`--speaker-embedding` / `--reference-audio` apply to the streamed synthesis.
+`--stream` is a deprecated alias of `--streaming` and prints a warning on
+stderr. `--list-devices` and
 `--list-models` do not require a model. `--download-model NAME` uses the
 built-in name registry; use `--list-models` to see names available in the
 binary.

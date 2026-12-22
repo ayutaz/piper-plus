@@ -83,10 +83,11 @@ symbol = "PiperVoice.synthesize_stream_raw"
 
 [api_signatures.rust]
 # Rust: PiperVoice::synthesize_stream returns a SentenceStream, an Iterator
-# that synthesizes one sentence per next() (Issue #1126). piper-cli `--stream`
-# splits with streaming::split_sentences, applies the custom dictionary to
-# each sentence and iterates PiperVoice::synthesize_sentences, writing one WAV
-# per sentence.
+# that synthesizes one sentence per next() (Issue #1126). piper-cli
+# `--streaming` (`--stream` is its deprecated alias) splits with
+# streaming::split_sentences, applies the custom dictionary to each sentence
+# and iterates PiperVoice::synthesize_sentences, writing each sentence's raw
+# PCM to stdout ([cli]).
 function = "PiperVoice::synthesize_stream(&mut self, text: &str, params: &SynthesisParams) -> SentenceStream<'_, SynthesisResult>; PiperVoice::synthesize_sentences(&mut self, sentences: Vec<String>, params: &SynthesisParams) -> SentenceStream<'_, SynthesisResult>"
 return_type = "SentenceStream<'_, SynthesisResult>: Iterator<Item = Result<SentenceChunk<SynthesisResult>, PiperError>>"
 back_pressure = "consumer-paced via Iterator::next(); each sentence is synthesized when its chunk is requested"
@@ -475,51 +476,82 @@ one sentence at a time, and write each sentence's audio before the next
 sentence is synthesized. The whole input is never synthesized as one
 utterance.
 """
-output = "raw PCM int16 little-endian mono, no WAV header, on stdout (the format of --output-raw)"
-output_raw = """
---output-raw writes raw PCM to stdout from the CLI's ordinary synthesis path;
-it does not make synthesis sentence by sentence. (The Python runtime's
-ordinary raw path, synthesize_stream_raw, is itself per sentence.)
+output = "raw PCM int16 little-endian mono, no WAV header, on stdout (the format of --output-raw), written and flushed sentence by sentence"
+silence = """
+Every chunk, the last one included, is followed by --sentence-silence seconds
+of silence (the CLI's non-streaming default, 0.2 s, when not given). --volume
+(where the CLI has it) and --custom-dict apply as in the non-streaming path.
 """
+input = """
+Text (--text, positional text, input files, stdin lines) is split into
+sentences. A JSONL entry (--json-input or JSONL stdin) or a --batch line with
+"text" is split into sentences too; one with "phoneme_ids", and a
+--raw-phonemes line, has nothing to split and is one chunk. SSML (--ssml, or a
+text that is a <speak> envelope) goes through the CLI's non-streaming SSML
+path and is one chunk ([buffering] ssml_emit_unit). Whitespace-only input is
+zero chunks and zero inferences, and the CLI exits 0.
+"""
+speaker_embedding = """
+--speaker-embedding / --reference-audio go to every sentence's synthesis where
+the CLI has them (the Python runtime's PiperPlus.synthesize_stream takes
+speaker_embedding for this).
+"""
+output_raw = """
+--output-raw together with --streaming is allowed; --streaming wins. Without
+--streaming, --output-raw writes raw PCM to stdout from the CLI's ordinary
+synthesis path and does not make synthesis sentence by sentence. (The Python
+runtime's ordinary raw path, synthesize_stream_raw, is itself per sentence.)
+"""
+# Output options --streaming refuses, before the model loads, with
+# reject_message ({flag} is the flag name). A CLI refuses the ones it has;
+# defaults the user did not give (C#'s output.wav for --text, C++'s output
+# directory) are not refusals. scripts/check_streaming_api_contract.py checks
+# that each CLI source says the message and its test names each flag.
+rejects = ["output-file", "output-dir", "output-timing", "auto-play", "test-mode"]
+reject_message = "--streaming cannot be combined with --{flag}"
 output_timing = "refused: --streaming cannot be combined with --output-timing"
 migration = """
 Go: --streaming used to mean --output-raw. It now synthesizes sentence by
 sentence (the output format is the same raw PCM). Use --output-raw for the old
 whole-input path. Rust: --stream is a deprecated alias of --streaming and
-prints a warning on stderr. C++: --streaming alone used to be ignored (it only
-changed the --output-raw path); it now selects raw stdout output by itself.
+prints a warning on stderr; --output-dir no longer writes one WAV per sentence
+(chunk_NNNN.wav) and is refused. C++: --streaming alone used to be ignored (it
+only changed the --output-raw path); it now selects raw stdout output by
+itself, and -f / -d / --test-mode with it are refused instead of ignored. C#:
+-f with --streaming is refused instead of ignored, and every sentence now ends
+with the sentence silence.
 """
 
 [cli.runtimes.python_runtime]
 source = "src/python_run/piper_plus/__main__.py"
 calls = "synthesize_stream"
-input = "--text, input files or stdin lines; refused with --output-file, --output-dir, --auto-play, --json-input or --speaker-embedding"
+input = "--text, input files, stdin lines and --json-input entries (text by sentence, phoneme_ids whole); a JSONL entry with output_file is refused"
 test = "src/python_run/tests/test_cli_streaming.py"
 
 [cli.runtimes.rust]
 source = "src/rust/piper-cli/src/main.rs"
 calls = "synthesize_sentences"
 deprecated_aliases = ["stream"]
-output_dir = "with --output-dir, one WAV file per sentence (chunk_NNNN.wav) instead of raw PCM on stdout"
-input = "--text only; --streaming without --text (--batch, JSONL stdin) and with --output-file is refused before the model loads"
+input = "--text, --batch lines and JSONL stdin entries (text by sentence, phoneme_ids whole)"
 test = "src/rust/piper-cli/tests/test_cli_smoke.rs"
 
 [cli.runtimes.go]
 source = "src/go/cmd/piper-plus/streaming.go"
 calls = "SynthesizeStream"
-input = "--text, --batch lines and JSONL text entries; a JSONL phoneme_ids entry has nothing to split and is written whole"
+input = "--text, --batch lines and JSONL entries (text by sentence, phoneme_ids whole)"
 test = "src/go/cmd/piper-plus/streaming_test.go"
 
 [cli.runtimes.csharp]
 source = "src/csharp/PiperPlus.Cli/Program.cs"
 calls = "SynthesizeSentences"
-input = "--text and stdin lines; selects raw stdout whatever other output option is given; input of zero or one sentence is one sentence"
+input = "--text, stdin lines and stdin JSONL entries (text by sentence, phoneme_ids whole), --raw-phonemes lines whole"
 test = "src/csharp/PiperPlus.Cli.Tests/StreamingCliTests.cs"
 
 [cli.runtimes.cpp]
 source = "src/cpp/main.cpp"
 calls = "textToAudioStreaming"
-input = "stdin lines or --text; selects raw stdout whatever other output option is given; a JSONL phoneme_ids line is one chunk"
+reject_source = "src/cpp/cli_streaming.hpp"
+input = "--text, stdin lines and JSONL lines (text by sentence, phoneme_ids whole), --raw-phonemes lines whole"
 test = "src/cpp/tests/test_cli_streaming.cpp"
 
 # ============================================================================
@@ -601,6 +633,14 @@ c_api = "OK with no audio in all four entry points (see above)"
 [is_final]
 exactly_one_per_stream = true   # C API is_last
 flag_runtimes = ["c-api"]
+# A chunk before the last may hold 0 samples: a sentence that phonemizes to
+# nothing (e.g. "・。" between two sentences) is still a step of the
+# iterator, with is_last = 0. A caller ends on is_last / PIPER_PLUS_DONE,
+# never on an empty chunk, and does not call synth_next after it (that is
+# PIPER_PLUS_ERR). The Kotlin JNI bridge ended on the first empty chunk until
+# issue #1089 (test: IteratorGoesOnPastAnEmptyMidSentence).
+empty_chunk_before_last = "allowed; end on is_last, not on num_samples == 0"
+empty_chunk_test = "src/cpp/tests/test_c_api_streaming_inference_count.cpp"
 
 # ============================================================================
 # Error handling semantics

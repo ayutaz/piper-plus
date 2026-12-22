@@ -41,7 +41,7 @@ Flags:
   -s, --speaker int                    speaker ID for multi-speaker models
       --speaker-embedding string       pre-computed speaker embedding file (raw binary float32)
       --speaker-encoder-model string   speaker encoder ONNX model path
-      --streaming                      synthesize sentence by sentence and write each sentence to stdout as raw PCM int16 as soon as it is synthesized (no WAV header)
+      --streaming                      synthesize sentence by sentence and write each sentence to stdout as raw PCM int16 as soon as it is synthesized (no WAV header); not with --output-file, --output-dir or --output-timing
   -t, --text string                    text to synthesize (single utterance mode)
       --timing-format string           timing output format (json, tsv, or srt) (default "json")
       --version                        print version and exit

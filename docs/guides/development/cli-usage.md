@@ -58,7 +58,7 @@ Key options:
 | `--output_file/-f FILE` | Output WAV file path | - |
 | `--output_dir/-d DIR` | Output directory (one WAV per utterance) | - |
 | `--output-raw` | Output raw PCM audio (no WAV header) | off |
-| `--streaming` | Synthesize sentence by sentence and write raw PCM int16 to stdout as each is ready (selects raw stdout by itself; refused with `--output-timing`) | off |
+| `--streaming` | Synthesize sentence by sentence and write raw PCM int16 to stdout as each is ready, each sentence followed by `--sentence-silence` (selects raw stdout by itself and wins over `--output-raw`; refused with `-f`, `-d`, `--output-timing` and `--test-mode`). The Python, Rust, Go and C# CLIs use the same flag ([streaming-api-contract.toml](../../spec/streaming-api-contract.toml) `[cli]`) | off |
 | `--use-cuda` | Enable CUDA GPU inference | off |
 | `--gpu-device-id NUM` | GPU device ID | 0 |
 | `--language/-l LANG` | Language code(s) (e.g. `ja`, `en`, `ja-en-zh`) | - |

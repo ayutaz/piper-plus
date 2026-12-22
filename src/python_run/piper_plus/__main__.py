@@ -9,7 +9,7 @@ import tempfile
 import time
 import wave
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from . import PiperVoice
 from .const import DEFAULT_SENTENCE_SILENCE
@@ -147,7 +147,11 @@ def _write_timing(timing: Any, path: str, timing_format: str) -> None:
 
 
 def _run_streaming(
-    config: InferenceConfig, custom_dict: Any, parser: argparse.ArgumentParser
+    config: InferenceConfig,
+    custom_dict: Any,
+    parser: argparse.ArgumentParser,
+    *,
+    json_input: bool = False,
 ) -> None:
     """``--streaming``: write each sentence's PCM to stdout as it is made.
 
@@ -155,12 +159,24 @@ def _run_streaming(
     (text-splitter contract), so a sentence is on stdout before the next one
     is synthesized and the input is never synthesized whole (Issue #1089).
     The output is int16 little-endian mono PCM with no WAV header, as
-    ``--output-raw``. Text comes line by line, as for ``--output-raw``;
-    ``--custom-dict``, ``--volume`` and ``--sentence-silence`` apply.
+    ``--output-raw``, and every chunk ends with ``--sentence-silence``.
+
+    Text (the positional argument, ``--input-file`` lines or stdin lines) is
+    streamed sentence by sentence; ``--custom-dict``, ``--volume`` and
+    ``--speaker-embedding`` apply. With ``--json-input`` a stdin line with
+    ``phoneme_ids`` is one chunk, read as the non-streaming ``--json-input``
+    reads it, and a line with ``text`` is streamed sentence by sentence. An
+    SSML (``<speak>``) input is one chunk, made by the non-streaming SSML
+    path. Whitespace-only input makes no chunk.
     """
+    import json
+
     import numpy as np
 
     from .api.api import PiperPlus
+    from .jsonl_input import parse_prosody_features
+    from .phonemize.ssml import SSMLParser
+    from .text_sanitize import strip_control_chars
 
     tts = PiperPlus(
         str(config.model_path),
@@ -171,17 +187,131 @@ def _run_streaming(
         length_scale=config.length_scale,
         noise_scale_w=config.noise_w,
     )
+    # PiperVoice over the same session: the non-streaming CLI's reading of
+    # SSML and of --json-input phoneme_ids, so --streaming changes only
+    # where the audio goes, not what it is.
+    voice = tts._voice
 
-    language = None
+    language_id_map: dict[str, int] = tts.config.get("language_id_map") or {}
+    language_by_id = {value: code for code, value in language_id_map.items()}
     if config.language is not None:
-        language_id_map = tts.config.get("language_id_map") or {}
         try:
-            language_id = resolve_language_id(config.language, language_id_map)
+            config.language_id = resolve_language_id(config.language, language_id_map)
         except ValueError as e:
             parser.error(str(e))
-        language = next(
-            code for code, value in language_id_map.items() if value == language_id
+
+    default_embedding = (
+        np.asarray(config.speaker_embedding, dtype=np.float32)
+        if config.speaker_embedding is not None
+        else None
+    )
+    silence = bytes(int(config.sentence_silence * tts.sample_rate) * 2)
+    out = sys.stdout.buffer
+
+    def write(pcm: bytes) -> None:
+        out.write(pcm)
+        out.flush()
+
+    def stream_text(
+        text: str,
+        *,
+        speaker_id: int | None,
+        language_id: int | None,
+        speaker_embedding: Any,
+    ) -> None:
+        if custom_dict is not None:
+            text = custom_dict.apply(text)
+        if SSMLParser.is_ssml(strip_control_chars(text)):
+            # One chunk, as PiperVoice renders <speak> (breaks, prosody) for
+            # the non-streaming output; it already ends with the silence.
+            for pcm in voice.synthesize_stream_raw(
+                text,
+                speaker_id=speaker_id,
+                length_scale=config.length_scale,
+                noise_scale=config.noise_scale,
+                noise_w=config.noise_w,
+                sentence_silence=config.sentence_silence,
+                volume=config.volume,
+                language_id=language_id,
+                speaker_embedding=speaker_embedding,
+            ):
+                write(pcm)
+            return
+        for chunk in tts.synthesize_stream(
+            text,
+            speaker_id=speaker_id or 0,
+            language=language_by_id.get(language_id),
+            speaker_embedding=speaker_embedding,
+        ):
+            audio = chunk.audio
+            if config.volume != 1.0:
+                audio = np.clip(audio * config.volume, -32767, 32767)
+            write(audio.astype("<i2").tobytes() + silence)
+
+    def fail(message: str) -> NoReturn:
+        print(f"Error: {message}", file=sys.stderr)
+        sys.exit(1)
+
+    def stream_jsonl_line(line_number: int, line: str) -> None:
+        where = f"[--json-input line {line_number}]"
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError as e:
+            fail(f"invalid JSON: {e} {where}")
+        if not isinstance(entry, dict):
+            fail(f"a line must be a JSON object {where}")
+        if entry.get("output_file"):
+            fail(
+                "--streaming cannot be combined with output_file: the audio "
+                f"goes to stdout {where}"
+            )
+        speaker_id = entry.get("speaker_id", config.speaker_id)
+        language_id = entry.get("language_id", config.language_id)
+        embedding = (
+            np.asarray(entry["speaker_embedding"], dtype=np.float32)
+            if "speaker_embedding" in entry
+            else default_embedding
         )
+        if "phoneme_ids" in entry:
+            # The non-streaming --json-input reading, one chunk per line.
+            try:
+                prosody_rows = parse_prosody_features(entry)
+            except ValueError as e:
+                print(f"{e} {where}", file=sys.stderr)
+                sys.exit(1)
+            raw_audio = voice.synthesize_ids_to_raw(
+                entry["phoneme_ids"],
+                speaker_id=speaker_id,
+                language_id=language_id,
+                length_scale=config.length_scale,
+                noise_scale=config.noise_scale,
+                noise_w=config.noise_w,
+                volume=config.volume,
+                speaker_embedding=embedding,
+                prosody_features=prosody_rows,
+            )
+            write(raw_audio + silence)
+            return
+        if not isinstance(entry.get("text"), str):
+            fail(f"a line needs 'phoneme_ids' or 'text' {where}")
+        if language_id is not None and language_id not in language_by_id:
+            fail(
+                f"language_id {language_id} is not in this model's "
+                f"language_id_map {where}"
+            )
+        stream_text(
+            entry["text"],
+            speaker_id=speaker_id,
+            language_id=language_id,
+            speaker_embedding=embedding,
+        )
+
+    if json_input:
+        for line_number, line in enumerate(sys.stdin, start=1):
+            line = line.strip()
+            if line:
+                stream_jsonl_line(line_number, line)
+        return
 
     def lines():
         if config.direct_text:
@@ -198,23 +328,13 @@ def _run_streaming(
             for line in sys.stdin:
                 yield line.strip()
 
-    silence = bytes(int(config.sentence_silence * tts.sample_rate) * 2)
-    out = sys.stdout.buffer
     for line in lines():
-        if custom_dict is not None:
-            line = custom_dict.apply(line)
-        if not line:
-            continue
-        for chunk in tts.synthesize_stream(
+        stream_text(
             line,
-            speaker_id=config.speaker_id or 0,
-            language=language,
-        ):
-            audio = chunk.audio
-            if config.volume != 1.0:
-                audio = np.clip(audio * config.volume, -32767, 32767)
-            out.write(audio.astype("<i2").tobytes() + silence)
-            out.flush()
+            speaker_id=config.speaker_id,
+            language_id=config.language_id,
+            speaker_embedding=default_embedding,
+        )
 
 
 def main() -> None:
@@ -249,10 +369,13 @@ def main() -> None:
         action="store_true",
         help=(
             "Synthesize the input one sentence at a time and write each "
-            "sentence's raw PCM (int16 little-endian, mono, no WAV header) to "
-            "stdout as soon as it is synthesized. Not available with "
-            "--output-file, --output-dir, --auto-play, --output-timing, "
-            "--json-input or --speaker-embedding"
+            "sentence's raw PCM (int16 little-endian, mono, no WAV header), "
+            "followed by --sentence-silence, to stdout as soon as it is "
+            "synthesized. An SSML (<speak>) input is one chunk; with "
+            "--json-input a 'phoneme_ids' line is one chunk and a 'text' "
+            "line is split into sentences. Takes precedence over "
+            "--output-raw. Cannot be combined with --output-file, "
+            "--output-dir, --output-timing or --auto-play"
         ),
     )
     parser.add_argument("-s", "--speaker", type=int, help="Id of speaker (default: 0)")
@@ -336,7 +459,9 @@ def main() -> None:
             "speaker_id, language_id, output_file, speaker_embedding, "
             "prosody_features (one element per phoneme id, each "
             '{"a1":..,"a2":..,"a3":..}, [a1, a2, a3] or null). Used by '
-            "cross-runtime parity tests; phonemization is bypassed."
+            "cross-runtime parity tests; phonemization is bypassed. With "
+            "--streaming a line may have 'text' instead of 'phoneme_ids' "
+            "and has no output_file."
         ),
     )
     parser.add_argument(
@@ -347,7 +472,7 @@ def main() -> None:
             "Custom dictionary (JSON v1.0 / v2.0) that rewrites words in the "
             "input text before G2P; repeatable. Same formats and matching "
             "rules as the other runtimes (docs/features/custom-dictionary.md). "
-            "Not applied to --json-input"
+            "Not applied to --json-input phoneme_ids"
         ),
     )
     parser.add_argument(
@@ -445,10 +570,21 @@ def main() -> None:
     if not args.model:
         parser.error("--model is required (or use --list-models / --download-model)")
 
+    if args.streaming:
+        # --streaming writes raw PCM to stdout; it has no file output and no
+        # timing. Only options the user gave are refused (all default off).
+        for flag, given in (
+            ("--output-file", args.output_file),
+            ("--output-dir", args.output_dir),
+            ("--output-timing", args.output_timing),
+            ("--auto-play", args.auto_play),
+        ):
+            if given:
+                parser.error(f"--streaming cannot be combined with {flag}")
+
     if args.output_timing:
         for flag, given in (
             ("--output-raw", args.output_raw),
-            ("--streaming", args.streaming),
             ("--json-input", args.json_input),
         ):
             if given:
@@ -456,19 +592,6 @@ def main() -> None:
                     f"--output-timing cannot be combined with {flag}: "
                     "that mode writes no timing"
                 )
-
-    if args.streaming:
-        # --streaming writes raw PCM to stdout from text; it has no file
-        # output, no JSONL input and no speaker embedding (PiperPlus).
-        for flag, given in (
-            ("--output-file", args.output_file),
-            ("--output-dir", args.output_dir),
-            ("--auto-play", args.auto_play),
-            ("--json-input", args.json_input),
-            ("--speaker-embedding", args.speaker_embedding),
-        ):
-            if given:
-                parser.error(f"--streaming cannot be combined with {flag}")
 
     custom_dict = None
     if args.custom_dict:
@@ -505,7 +628,7 @@ def main() -> None:
         os.environ[_DISABLE_WARMUP_ENV] = "1"
 
     if args.streaming:
-        _run_streaming(config, custom_dict, parser)
+        _run_streaming(config, custom_dict, parser, json_input=args.json_input)
         return
 
     # Load voice

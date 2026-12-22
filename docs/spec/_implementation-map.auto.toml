@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 43
-unique_paths = 346
+unique_paths = 347
 
 # Forward index: spec → paths
 
@@ -506,6 +506,7 @@ paths = []
 
 [spec."streaming-api-contract.toml"]
 paths = [
+    "src/cpp/cli_streaming.hpp",
     "src/cpp/main.cpp",
     "src/cpp/piper_plus.h",
     "src/cpp/piper_plus_c_api.cpp",
@@ -802,6 +803,11 @@ specs = [
 specs = [
     "chinese-tone-contract.toml",
     "input-sanitize-contract.toml",
+]
+
+[path."src/cpp/cli_streaming.hpp"]
+specs = [
+    "streaming-api-contract.toml",
 ]
 
 [path."src/cpp/data/sv_function_words.json"]

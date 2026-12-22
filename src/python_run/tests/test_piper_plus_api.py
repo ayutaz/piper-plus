@@ -508,6 +508,73 @@ class TestPiperPlusSynthesizeStream:
         assert [call.args[0] for call in tts._synthesize_raw.call_args_list] == [ssml]
 
 
+def _zero_shot_session() -> MagicMock:
+    """A mock session that declares the zero-shot speaker_embedding inputs."""
+    session = _make_mock_session()
+    inputs = list(session.get_inputs.return_value)
+    for name, shape in (
+        ("speaker_embedding", [1, 192]),
+        ("speaker_embedding_mask", [1, 1]),
+    ):
+        inp = MagicMock()
+        inp.name = name
+        inp.shape = shape
+        inputs.append(inp)
+    session.get_inputs.return_value = inputs
+    return session
+
+
+@pytest.mark.unit
+class TestPiperPlusSpeakerEmbedding:
+    """``speaker_embedding`` reaches the model with mask 1 (Issue #1089).
+
+    The CLI's ``--streaming --speaker-embedding`` synthesizes with
+    :meth:`PiperPlus.synthesize_stream`, so the high-level API takes the
+    embedding as :class:`~piper_plus.voice.PiperVoice` does.
+    """
+
+    EMBEDDING = np.linspace(-1.0, 1.0, 192, dtype=np.float32)
+
+    def _feeds(self, session):
+        return [call.args[1] for call in session.run.call_args_list]
+
+    def test_stream_feeds_the_embedding_to_every_sentence(self, tmp_path):
+        session = _zero_shot_session()
+        tts = _build_tts(tmp_path, session=session)
+        tts._phonemize = MagicMock(return_value=([1, 8, 2], [None] * 3, None))
+
+        chunks = list(
+            tts.synthesize_stream("One. Two.", speaker_embedding=self.EMBEDDING)
+        )
+
+        assert len(chunks) == 2
+        for feed in self._feeds(session):
+            assert np.array_equal(feed["speaker_embedding"], self.EMBEDDING[None])
+            assert feed["speaker_embedding_mask"].tolist() == [[1]]
+
+    def test_synthesize_feeds_the_embedding(self, tmp_path):
+        session = _zero_shot_session()
+        tts = _build_tts(tmp_path, session=session)
+        tts._phonemize = MagicMock(return_value=([1, 8, 2], [None] * 3, None))
+
+        tts.synthesize("Hello there.", speaker_embedding=self.EMBEDDING)
+
+        (feed,) = self._feeds(session)
+        assert np.array_equal(feed["speaker_embedding"], self.EMBEDDING[None])
+        assert feed["speaker_embedding_mask"].tolist() == [[1]]
+
+    def test_without_an_embedding_zeros_and_mask_0_are_fed(self, tmp_path):
+        session = _zero_shot_session()
+        tts = _build_tts(tmp_path, session=session)
+        tts._phonemize = MagicMock(return_value=([1, 8, 2], [None] * 3, None))
+
+        list(tts.synthesize_stream("One. Two."))
+
+        for feed in self._feeds(session):
+            assert not feed["speaker_embedding"].any()
+            assert feed["speaker_embedding_mask"].tolist() == [[0]]
+
+
 # ===================================================================
 # PiperPlus.tts_to_file
 # ===================================================================

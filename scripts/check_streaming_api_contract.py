@@ -470,12 +470,67 @@ def cli_errors(contract: dict, repo_root: Path) -> tuple[list[str], int]:
                 )
         test = str(spec.get("test", "")).strip()
         test_path = repo_root / test
+        test_text = ""
         if not test or not test_path.is_file():
             errors.append(f"{where}: test file missing: {test!r}")
         else:
             checked += 1
-            if f"--{flag}" not in test_path.read_text(encoding="utf-8"):
+            test_text = test_path.read_text(encoding="utf-8")
+            if f"--{flag}" not in test_text:
                 errors.append(f"{where}: {test} never passes --{flag}")
+        reject_errors, reject_checked = _cli_reject_errors(
+            cli, flag, where, declared, spec, test, test_text, repo_root
+        )
+        errors += reject_errors
+        checked += reject_checked
+    return errors, checked
+
+
+def _cli_reject_errors(
+    cli: dict,
+    flag: str,
+    where: str,
+    declared: set[str],
+    spec: dict,
+    test: str,
+    test_text: str,
+    repo_root: Path,
+) -> tuple[list[str], int]:
+    """Check [cli].rejects for one runtime CLI.
+
+    Every flag of ``rejects`` that the runtime's CLI declares must be refused
+    with ``reject_message``: the message must be in the CLI source that
+    refuses (``reject_source``, default ``source``) and the runtime's test must
+    name the flag (``--output-file`` or ``--output_file``). Before issue #1089
+    the C# CLI ignored ``-f`` under ``--streaming`` and the C++ CLI ignored
+    ``-f`` / ``-d``; the Rust CLI wrote WAV files for ``--output-dir``.
+    """
+    rejects = [str(name) for name in cli.get("rejects", [])]
+    message = str(cli.get("reject_message", "")).strip()
+    if not rejects:
+        return [f"{where}: [cli].rejects is empty -- list the output flags --{flag} refuses"], 0
+    if "{flag}" not in message:
+        return [f"[cli].reject_message must contain '{{flag}}': {message!r}"], 0
+    errors: list[str] = []
+    checked = 0
+    # "cannot be combined with": the runtimes build "--name" in different ways.
+    stem = message.split("{flag}", 1)[0].removeprefix(f"--{flag}").strip().rstrip("-").strip()
+    source = str(spec.get("reject_source", spec.get("source", ""))).strip()
+    source_path = repo_root / source
+    source_text = source_path.read_text(encoding="utf-8") if source and source_path.is_file() else ""
+    if not source_text:
+        errors.append(f"{where}: reject_source missing or not a file: {source!r}")
+    refused = [name for name in rejects if name in declared or name.replace("-", "_") in declared]
+    if refused and source_text and stem not in source_text:
+        errors.append(
+            f"{where}: {source} never says {stem!r} -- --{flag} must refuse "
+            f"{', '.join('--' + n for n in refused)} with [cli].reject_message"
+        )
+    for name in refused:
+        checked += 1
+        spellings = {f"--{name}", f"--{name.replace('-', '_')}"}
+        if test_text and not any(s in test_text for s in spellings):
+            errors.append(f"{where}: {test} never names --{name}, which --{flag} must refuse")
     return errors, checked
 
 

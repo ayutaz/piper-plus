@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/ayutaz/piper-plus/src/go/piperplus"
@@ -17,12 +16,27 @@ import (
 // synthesized. --output-raw writes the same format but synthesizes each
 // input as one utterance.
 
-// checkStreamingFlags rejects --streaming with --output-timing: the stream
-// is synthesized sentence by sentence and has no aligned timing for the
-// whole input (the C# CLI rejects the same pair).
-func checkStreamingFlags(streaming bool, timingOutput string) error {
-	if streaming && timingOutput != "" {
-		return fmt.Errorf("--streaming cannot be combined with --output-timing: sentence-by-sentence output has no aligned timing; use ordinary WAV output")
+// streamingRejectedFlags are the output flags --streaming cannot honour
+// (#1089 rule 5): the stream always goes to stdout as raw PCM, and a
+// sentence-by-sentence stream has no aligned timing for the whole input.
+var streamingRejectedFlags = []struct{ name, reason string }{
+	{"output-file", "the stream is written to stdout as raw PCM"},
+	{"output-dir", "the stream is written to stdout as raw PCM"},
+	{"output-timing", "sentence-by-sentence output has no aligned timing; use ordinary WAV output"},
+}
+
+// checkStreamingFlags rejects --streaming with an output flag the user gave
+// (changed reports whether a flag was set on the command line, as cobra's
+// Flags().Changed does). A flag left at its default, such as --output-dir
+// ".", is not a reason to reject. It runs before any model is loaded.
+func checkStreamingFlags(streaming bool, changed func(name string) bool) error {
+	if !streaming {
+		return nil
+	}
+	for _, f := range streamingRejectedFlags {
+		if changed(f.name) {
+			return fmt.Errorf("--streaming cannot be combined with --%s: %s", f.name, f.reason)
+		}
 	}
 	return nil
 }
@@ -63,30 +77,42 @@ func streamText(ctx context.Context, voice sentenceStreamer, w io.Writer, text s
 	return nil
 }
 
-// streamLine streams one --batch line: a JSON line is a JSONL entry, any
-// other line is text.
-func streamLine(ctx context.Context, voice *piperplus.Voice, line string) error {
+// jsonlStreamer is the part of *piperplus.Voice that --streaming uses for
+// --batch lines and JSONL entries.
+type jsonlStreamer interface {
+	sentenceStreamer
+	SynthesizeFromIDs(ctx context.Context, req *piperplus.SynthesisRequest) (*piperplus.SynthesisResult, error)
+}
+
+// streamLine streams one --batch line to w: a JSON line is a JSONL entry,
+// any other line is text.
+func streamLine(ctx context.Context, voice jsonlStreamer, w io.Writer, line string) error {
 	if strings.HasPrefix(line, "{") {
 		input, err := parseJSONLInput(line)
 		if err != nil {
 			return err
 		}
-		return streamJSONL(ctx, voice, input)
+		return streamJSONL(ctx, voice, w, input)
 	}
-	return streamText(ctx, voice, os.Stdout, line, buildSynthOpts()...)
+	return streamText(ctx, voice, w, line, buildSynthOpts()...)
 }
 
-// streamJSONL streams one JSONL entry. An entry with "text" (and no
+// streamJSONL streams one JSONL entry to w. An entry with "text" (and no
 // "phoneme_ids") is synthesized sentence by sentence; an entry with
 // "phoneme_ids" is one utterance with nothing to split and is written whole,
-// as raw PCM followed by --sentence-silence.
-func streamJSONL(ctx context.Context, voice *piperplus.Voice, input *jsonlInput) error {
-	if len(input.PhonemeIDs) == 0 && input.Text != "" {
-		return streamText(ctx, voice, os.Stdout, input.Text, buildSynthOptsFromJSONL(input)...)
+// as raw PCM followed by --sentence-silence. An entry with neither is an
+// error, as without --streaming.
+func streamJSONL(ctx context.Context, voice jsonlStreamer, w io.Writer, input *jsonlInput) error {
+	if len(input.PhonemeIDs) == 0 {
+		if input.Text == "" {
+			return fmt.Errorf("JSONL entry must contain \"phoneme_ids\" or \"text\"")
+		}
+		return streamText(ctx, voice, w, input.Text, buildSynthOptsFromJSONL(input)...)
 	}
-	result, err := synthesizeJSONL(ctx, voice, input)
+	result, err := voice.SynthesizeFromIDs(ctx, buildRequest(input))
 	if err != nil {
 		return err
 	}
-	return writeResult(ctx, result, "", outputDir, "")
+	_, err = io.Copy(w, withSentenceSilence(result, sentenceSilence).RawPCMReader())
+	return err
 }

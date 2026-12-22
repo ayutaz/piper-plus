@@ -57,15 +57,44 @@ What each case defends, and how it fails if the defence is removed:
     Guards the opposite direction: the writer must stay behind the flag.
 
 ``streaming_refuses_output_timing``
-    ``--streaming`` with ``--output-timing`` exits 1 with the C# CLI's message
-    and writes neither audio nor a timing file (issue #1089). The two used to
-    be accepted together, and only when ``--output-raw`` came with them.
+    ``--streaming`` with ``--output-timing`` exits 1 with
+    ``--streaming cannot be combined with --output-timing`` and writes neither
+    audio nor a timing file (issue #1089). The two used to be accepted
+    together, and only when ``--output-raw`` came with them.
+
+``streaming_refuses_output_options``
+    ``--streaming`` with ``-f`` / ``--output-file`` / ``--output_file`` (also
+    ``-f -``), ``-d`` / ``--output-dir`` / ``--output_dir`` or ``--test-mode``
+    exits 1 with ``--streaming cannot be combined with --<flag>`` before the
+    model loads (the case passes a model path that does not exist). ``-f`` and
+    ``-d`` used to be overridden silently by raw stdout output.
 
 ``streaming_alone_writes_raw_pcm_per_sentence``
     ``--streaming`` without ``--output-raw`` writes raw PCM int16 to stdout,
     one sentence at a time (issue #1089). It used to be ignored without
     ``--output-raw``: a WAV file landed in the working directory and stdout
-    stayed empty.
+    stayed empty. With ``--output-raw`` too, the output is the same.
+
+``streaming_sentence_silence_after_every_chunk``
+    Every chunk ends with ``--sentence-silence`` seconds of zeros, the last one
+    too: for a text line (per sentence), a JSONL ``phoneme_ids`` line and a
+    ``--raw-phonemes`` line (one chunk each). The last two used to get none,
+    and ``--raw-phonemes`` was cut into chunks of ten phonemes.
+
+``streaming_jsonl_text_line_is_split``
+    A JSONL ``text`` line is streamed sentence by sentence.
+
+``streaming_ssml_is_one_chunk``
+    ``--ssml`` and a ``<speak>`` envelope go through the SSML path of the
+    non-streaming output (same samples as ``-f -``), as one chunk. The
+    streaming path used to split the markup into sentences as plain text.
+
+``streaming_blank_input_writes_nothing``
+    Whitespace-only input exits 0 with no audio and no inference.
+
+``streaming_passes_speaker_embedding``
+    ``--speaker-embedding`` reaches the streaming synthesis (skipped when the
+    zero-shot fixture model is absent).
 
 Anti-vacuity: the fixture model must declare a ``durations`` output (byte scan)
 and the binary must report it under ``--debug``. Without both checks this whole
@@ -80,6 +109,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -680,7 +710,7 @@ def case_streaming_refuses_output_timing(
             f"--streaming with --output-timing exited {proc.returncode}, not 1\n{log}",
         )
         _check(
-            "--output-timing cannot be combined with --streaming" in log,
+            _has_line_starting(log, "--streaming cannot be combined with --output-timing"),
             f"the refusal does not name the two flags\n{log}",
         )
         _check(not timing.exists(), "a timing file was written")
@@ -705,7 +735,7 @@ def case_streaming_alone_writes_raw_pcm_per_sentence(
         workdir = Path(tmp)
         proc = run_cli(
             binary, model, config, MULTI_SENTENCE_TEXT, workdir,
-            debug=True, output_mode="streaming",
+            debug=True, output_mode="streaming", extra_args=NOISELESS,
         )
         log = proc.stdout + proc.stderr
         _check(proc.returncode == 0, f"CLI exited {proc.returncode}\n{log}")
@@ -721,7 +751,323 @@ def case_streaming_alone_writes_raw_pcm_per_sentence(
                 f"Streaming sentence {k}/3" in log,
                 f"sentence {k} of 3 was not synthesized on its own\n{log}",
             )
-        return f"{len(pcm) // 2} samples of raw PCM, 3 sentences"
+
+        # --output-raw with --streaming is allowed, and --streaming wins.
+        proc = run_cli(
+            binary, model, config, MULTI_SENTENCE_TEXT, workdir,
+            debug=True, output_mode="streaming", extra_args=[*NOISELESS, "--output-raw"],
+        )
+        log = proc.stdout + proc.stderr
+        _check(
+            proc.returncode == 0,
+            f"--streaming --output-raw exited {proc.returncode}\n{log}",
+        )
+        _check(
+            (workdir / "sink.bin").read_bytes() == pcm,
+            "--streaming --output-raw wrote other bytes than --streaming alone",
+        )
+        _check(
+            "Streaming sentence 3/3" in log,
+            f"--streaming --output-raw did not synthesize sentence by sentence\n{log}",
+        )
+        return f"{len(pcm) // 2} samples of raw PCM, 3 sentences, same with --output-raw"
+
+
+# Noise off, so two runs of the fixture model give the same samples.
+NOISELESS = ["--noise_scale", "0", "--noise_w", "0"]
+
+
+def _has_line_starting(log: str, prefix: str) -> bool:
+    return any(line.strip().startswith(prefix) for line in log.splitlines())
+
+
+def _streaming_args(model: Path, config: Path) -> list[str]:
+    return [
+        "--model", str(model.resolve()),
+        "--config", str(config.resolve()),
+        "--language", "es",
+        "--no-warmup",
+        *NOISELESS,
+        "--streaming",
+    ]
+
+
+def _run_bytes(
+    cmd: list[str], stdin: str, cwd: Path
+) -> tuple[int, bytes, str]:
+    proc = subprocess.run(
+        cmd,
+        input=stdin.encode("utf-8"),
+        capture_output=True,
+        cwd=cwd,
+        timeout=300,
+        check=False,
+    )
+    return proc.returncode, proc.stdout, proc.stderr.decode("utf-8", errors="replace")
+
+
+def _inferences(log: str) -> int:
+    """ORT synthesis runs, from synthesize()'s per-call `--debug` line."""
+    return log.count("Synthesizing audio for ")
+
+
+# A --raw-phonemes line longer than ten phonemes: the streaming path used to
+# cut it into chunks of ten (phonemesToAudioStreaming), one inference each.
+RAW_PHONEME_LINE = "o l a m u n d o a d i o s"
+# A JSONL phoneme_ids line (BOS, PAD-interspersed ids, EOS) for the es model.
+PHONEME_IDS_LINE = '{"phoneme_ids": [1, 0, 20, 0, 30, 0, 2]}'
+STREAMING_SILENCE_SECONDS = 0.5
+
+
+def case_streaming_refuses_output_options(
+    binary: Path, model: Path, config: Path
+) -> str:
+    """`--streaming` refuses each output option the user writes (#1089).
+
+    The model path does not exist: the refusal must come from the argument
+    parser, before the model loads. Spellings are listed one by one so the
+    canonical name in the message is checked for each alias.
+    """
+    refused = (
+        (["-f", "out.wav"], "--output-file"),
+        (["--output-file", "out.wav"], "--output-file"),
+        (["--output_file", "out.wav"], "--output-file"),
+        (["-f", "-"], "--output-file"),
+        (["-d", "outdir"], "--output-dir"),
+        (["--output-dir", "outdir"], "--output-dir"),
+        (["--output_dir", "outdir"], "--output-dir"),
+        (["--output-timing", "t.json"], "--output-timing"),
+        (["--test-mode"], "--test-mode"),
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir = Path(tmp)
+        (workdir / "outdir").mkdir()
+        missing_model = workdir / "no-such-model.onnx"
+        for extra, flag in refused:
+            cmd = [
+                str(binary.resolve()),
+                "--model", str(missing_model),
+                "--streaming",
+                *extra,
+            ]
+            rc, out, err = _run_bytes(cmd, "Hola mundo.\n", workdir)
+            label = " ".join(extra)
+            _check(rc != 0, f"--streaming {label} exited 0\n{err}")
+            _check(
+                _has_line_starting(err, f"--streaming cannot be combined with {flag}"),
+                f"--streaming {label}: stderr does not start a line with "
+                f"'--streaming cannot be combined with {flag}'\n{err}",
+            )
+            _check(not out, f"--streaming {label} wrote {len(out)} bytes to stdout")
+        _check(
+            sorted(p.name for p in workdir.iterdir()) == ["outdir"]
+            and not any((workdir / "outdir").iterdir()),
+            f"a refused run wrote files: {sorted(p.name for p in workdir.rglob('*'))}",
+        )
+    return f"{len(refused)} spellings refused before the model loads"
+
+
+def _silence_runs(
+    binary: Path, model: Path, config: Path, workdir: Path,
+    extra: list[str], stdin: str,
+) -> tuple[bytes, bytes, str]:
+    base = [str(binary.resolve()), *_streaming_args(model, config), "--debug", *extra]
+    rc0, pcm0, log0 = _run_bytes([*base, "--sentence-silence", "0"], stdin, workdir)
+    _check(rc0 == 0, f"{extra} --sentence-silence 0 exited {rc0}\n{log0}")
+    rc1, pcm1, log1 = _run_bytes(
+        [*base, "--sentence-silence", str(STREAMING_SILENCE_SECONDS)], stdin, workdir
+    )
+    _check(rc1 == 0, f"{extra} --sentence-silence exited {rc1}\n{log1}")
+    return pcm0, pcm1, log1
+
+
+def case_streaming_sentence_silence_after_every_chunk(
+    binary: Path, model: Path, config: Path
+) -> str:
+    """Every chunk ends with --sentence-silence seconds of zeros, the last too.
+
+    Silence does not change inference, so the run with silence is the run
+    without it plus `chunks x silence` samples, and it ends with one silence of
+    zeros. Covers a two-sentence text line, a JSONL phoneme_ids line and a
+    --raw-phonemes line (one chunk and one inference each).
+    """
+    silence = int(STREAMING_SILENCE_SECONDS * 22050)
+    details = []
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir = Path(tmp)
+        for label, extra, stdin, chunks in (
+            ("text", [], "Hola mundo. Adios amigo.\n", 2),
+            ("phoneme_ids", ["--json-input"], PHONEME_IDS_LINE + "\n", 1),
+            ("raw-phonemes", ["--raw-phonemes"], RAW_PHONEME_LINE + "\n", 1),
+        ):
+            pcm0, pcm1, log = _silence_runs(binary, model, config, workdir, extra, stdin)
+            _check(len(pcm0) > 0, f"{label}: no audio\n{log}")
+            added = (len(pcm1) - len(pcm0)) // 2
+            _check(
+                added == chunks * silence,
+                f"{label}: --sentence-silence {STREAMING_SILENCE_SECONDS} added "
+                f"{added} samples, expected {chunks} x {silence}\n{log}",
+            )
+            tail = pcm1[-2 * silence:]
+            _check(
+                tail == b"\x00" * len(tail),
+                f"{label}: the last chunk does not end with {silence} zero samples",
+            )
+            _check(
+                _inferences(log) == chunks,
+                f"{label}: {_inferences(log)} inference(s), expected {chunks}\n{log}",
+            )
+            details.append(f"{label} {chunks}x{silence}")
+    return ", ".join(details)
+
+
+def case_streaming_jsonl_text_line_is_split(
+    binary: Path, model: Path, config: Path
+) -> str:
+    """A JSONL `text` line is streamed sentence by sentence."""
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir = Path(tmp)
+        cmd = [
+            str(binary.resolve()), *_streaming_args(model, config),
+            "--json-input", "--debug",
+        ]
+        rc, pcm, log = _run_bytes(
+            cmd, json.dumps({"text": MULTI_SENTENCE_TEXT}) + "\n", workdir
+        )
+        _check(rc == 0, f"CLI exited {rc}\n{log}")
+        _check(len(pcm) > 0, f"no audio\n{log}")
+        for k in (1, 2, 3):
+            _check(
+                f"Streaming sentence {k}/3" in log,
+                f"JSONL text: sentence {k} of 3 was not synthesized on its own\n{log}",
+            )
+        _check(_inferences(log) == 3, f"{_inferences(log)} inferences, expected 3\n{log}")
+
+        # A line's "output_file" does not move the stream into a file; the CLI
+        # says it is not written.
+        entry = {"text": "Hola mundo.", "output_file": str(workdir / "line.wav")}
+        rc, pcm2, log = _run_bytes(cmd, json.dumps(entry) + "\n", workdir)
+        _check(rc == 0, f"output_file line: CLI exited {rc}\n{log}")
+        _check(len(pcm2) > 0, f"output_file line: nothing on stdout\n{log}")
+        _check(not (workdir / "line.wav").exists(), "the line's output_file was written")
+        _check(
+            '"output_file"' in log and "not written" in log,
+            f"the line's output_file was dropped without a word\n{log}",
+        )
+        return f"{len(pcm) // 2} samples, 3 sentences; output_file stays on stdout"
+
+
+SSML_STREAMING_INPUT = (
+    '<speak>Hola mundo. <break time="300ms"/> Adios amigo. Buenos dias.</speak>'
+)
+
+
+def case_streaming_ssml_is_one_chunk(
+    binary: Path, model: Path, config: Path
+) -> str:
+    """SSML goes through the non-streaming SSML path, as one chunk.
+
+    The samples must equal the data of the WAV that `-f -` writes for the same
+    input (same SSML path), and the text splitter must not run. Checked for a
+    `<speak>` envelope (auto-detected) and for `--ssml`.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir = Path(tmp)
+        common = [
+            str(binary.resolve()),
+            "--model", str(model.resolve()),
+            "--config", str(config.resolve()),
+            "--language", "es", "--no-warmup", *NOISELESS,
+        ]
+        rc, wav, log = _run_bytes(
+            [*common, "--output_file", "-"], SSML_STREAMING_INPUT + "\n", workdir
+        )
+        _check(rc == 0, f"-f - exited {rc}\n{log}")
+        _check(wav.startswith(b"RIFF") and len(wav) > 44, "-f - wrote no WAV")
+        expected = wav[44:]
+        # --output-raw without --streaming takes the same SSML path (it read
+        # the markup as plain text before).
+        for flags in (["--streaming"], ["--streaming", "--ssml"], ["--output-raw"]):
+            rc, pcm, log = _run_bytes(
+                [*common, "--debug", *flags],
+                SSML_STREAMING_INPUT + "\n", workdir,
+            )
+            label = " ".join(flags)
+            _check(rc == 0, f"{label} exited {rc}\n{log}")
+            _check(
+                "Streaming sentence" not in log,
+                f"{label} split the SSML document as plain text\n{log}",
+            )
+            _check(
+                pcm == expected,
+                f"{label} wrote {len(pcm) // 2} samples, the SSML path of -f - "
+                f"wrote {len(expected) // 2}",
+            )
+        return (
+            f"{len(expected) // 2} samples, same as -f -, for <speak>, --ssml "
+            "and --output-raw"
+        )
+
+
+def case_streaming_blank_input_writes_nothing(
+    binary: Path, model: Path, config: Path
+) -> str:
+    """Whitespace-only input: exit 0, no audio, no inference."""
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir = Path(tmp)
+        base = [str(binary.resolve()), *_streaming_args(model, config), "--debug"]
+        for label, cmd, stdin in (
+            ("--text", [*base, "--text", "   "], ""),
+            ("stdin", base, "   \n"),
+            ("JSONL text", [*base, "--json-input"], '{"text": "   "}\n'),
+        ):
+            rc, pcm, log = _run_bytes(cmd, stdin, workdir)
+            _check(rc == 0, f"{label}: blank input exited {rc}\n{log}")
+            _check(not pcm, f"{label}: blank input wrote {len(pcm)} bytes")
+            _check(_inferences(log) == 0, f"{label}: blank input ran inference\n{log}")
+    return "exit 0, no audio, no inference (--text, stdin, JSONL)"
+
+
+ZERO_SHOT_MODEL = REPO_ROOT / "test" / "models" / "zero-shot-test.onnx"
+
+
+def case_streaming_passes_speaker_embedding(
+    binary: Path, model: Path, config: Path
+) -> str:
+    """--speaker-embedding reaches the streaming synthesis.
+
+    Two different embeddings must give different audio, and one embedding the
+    same audio twice (so the difference is the embedding, not noise).
+    """
+    zs_config = Path(str(ZERO_SHOT_MODEL) + ".json")
+    if not ZERO_SHOT_MODEL.is_file() or not zs_config.is_file():
+        return f"skipped: {ZERO_SHOT_MODEL.name} is absent"
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir = Path(tmp)
+        dims = 192
+        (workdir / "a.bin").write_bytes(struct.pack(f"<{dims}f", *([0.07] * dims)))
+        (workdir / "b.bin").write_bytes(
+            struct.pack(f"<{dims}f", *[0.07 if i % 2 else -0.07 for i in range(dims)])
+        )
+        outputs = []
+        for name in ("a.bin", "a.bin", "b.bin"):
+            rc, pcm, log = _run_bytes(
+                [
+                    str(binary.resolve()), *_streaming_args(ZERO_SHOT_MODEL, zs_config),
+                    "--speaker-embedding", str(workdir / name),
+                ],
+                "Hola mundo. Adios amigo.\n", workdir,
+            )
+            _check(rc == 0, f"--streaming --speaker-embedding exited {rc}\n{log}")
+            _check(len(pcm) > 0, f"no audio\n{log}")
+            outputs.append(pcm)
+        _check(outputs[0] == outputs[1], "the same embedding gave different audio")
+        _check(
+            outputs[0] != outputs[2],
+            "two different embeddings gave the same audio: --speaker-embedding "
+            "does not reach the streaming synthesis",
+        )
+        return "embedding changes the streamed audio"
 
 
 def case_missing_timing_is_diagnosed(binary: Path, model: Path, config: Path) -> str:
@@ -920,6 +1266,13 @@ CASES = (
     ("streaming_refuses_output_timing", case_streaming_refuses_output_timing),
     ("streaming_alone_writes_raw_pcm_per_sentence",
      case_streaming_alone_writes_raw_pcm_per_sentence),
+    ("streaming_refuses_output_options", case_streaming_refuses_output_options),
+    ("streaming_sentence_silence_after_every_chunk",
+     case_streaming_sentence_silence_after_every_chunk),
+    ("streaming_jsonl_text_line_is_split", case_streaming_jsonl_text_line_is_split),
+    ("streaming_ssml_is_one_chunk", case_streaming_ssml_is_one_chunk),
+    ("streaming_blank_input_writes_nothing", case_streaming_blank_input_writes_nothing),
+    ("streaming_passes_speaker_embedding", case_streaming_passes_speaker_embedding),
     ("ssml_timing_is_written", case_ssml_timing_is_written),
     ("output_dir_names_are_unique_and_plain",
      case_output_dir_names_are_unique_and_plain),

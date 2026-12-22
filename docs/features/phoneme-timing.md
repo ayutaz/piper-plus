@@ -135,7 +135,7 @@ piper-plus-cli -m model.onnx --text "Hello" -f speech.wav \
   --output-timing timing.json --timing-format json
 ```
 
-The Rust CLI writes timing only for one `--text` synthesis; with `--stream`,
+The Rust CLI writes timing only for one `--text` synthesis; with `--streaming`,
 `--batch` or JSONL stdin it stops with an error before loading the model.
 `--output-timing -` writes to stdout. The older `--timing FORMAT`, which prints
 the timing to stderr, still works but is deprecated and cannot be combined

@@ -34,7 +34,7 @@ Options:
       --custom-dict <CUSTOM_DICTS>
           カスタム辞書パス (複数指定可)
       --streaming
-          文ごとに合成し、その文の音声を次の文の合成前に書き出す: raw PCM int16 (LE, mono, WAV ヘッダなし) を stdout へ逐次書く。--output-dir を付けると文ごとの WAV (chunk_NNNN.wav)。--text 入力のみ
+          1 文ずつ合成し、raw PCM int16 (LE, mono, WAV ヘッダなし) を次の文の合成前に stdout へ書く。各チャンクの後に --sentence-silence の無音。--text と --batch の行と JSONL の text 行は文ごと、JSONL の phoneme_ids 行は 1 行ずつ、<speak> は 1 チャンク。--output-file / --output-dir / --output-timing / --test-mode とは併用不可
       --stream
           非推奨 (互換用): --streaming の旧名。同じ動きで、stderr に警告を出す
       --output-timing <PATH>
