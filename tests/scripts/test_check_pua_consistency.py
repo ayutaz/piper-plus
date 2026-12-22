@@ -55,7 +55,9 @@ def _run(module, argv=("--check-version",)) -> int:
 
 def _canonical_count() -> int:
     data = json.loads(
-        (REPO_ROOT / "src/python/g2p/piper_plus_g2p/data/pua.json").read_text(encoding="utf-8")
+        (REPO_ROOT / "src/python/g2p/piper_plus_g2p/data/pua.json").read_text(
+            encoding="utf-8"
+        )
     )
     return len(data["entries"])
 
@@ -90,7 +92,14 @@ def test_real_js_parses_every_canonical_entry(pua):
 
 @pytest.mark.parametrize(
     "parser_name",
-    ["parse_python_runtime", "parse_rust", "parse_go", "parse_csharp", "parse_swift", "parse_cpp"],
+    [
+        "parse_python_runtime",
+        "parse_rust",
+        "parse_go",
+        "parse_csharp",
+        "parse_swift",
+        "parse_cpp",
+    ],
 )
 def test_real_js_count_matches_other_mirrors(pua, parser_name):
     _js_version, js = pua.parse_js()
@@ -114,30 +123,50 @@ def test_js_emptied_value_fails(pua, tmp_path):
 
 
 def test_js_deleted_line_fails(pua, tmp_path):
-    _copy_js(pua, tmp_path, lambda t: re.sub(r'^\s*"u:": "\\uE002",.*\n', "", t, count=1, flags=re.M))
+    _copy_js(
+        pua,
+        tmp_path,
+        lambda t: re.sub(r'^\s*"u:": "\\uE002",.*\n', "", t, count=1, flags=re.M),
+    )
     assert _run(pua) != 0
 
 
 def test_js_deleted_bare_key_line_fails(pua, tmp_path):
-    _copy_js(pua, tmp_path, lambda t: re.sub(r"^\s*tone3: .*\n", "", t, count=1, flags=re.M))
+    _copy_js(
+        pua, tmp_path, lambda t: re.sub(r"^\s*tone3: .*\n", "", t, count=1, flags=re.M)
+    )
     assert _run(pua) != 0
 
 
 def test_js_duplicate_key_fails(pua, tmp_path, capsys):
     # A duplicated key would collapse in a dict and still compare equal.
-    _copy_js(pua, tmp_path, lambda t: t.replace('  cl: "\\uE005"', '  cl: "\\uE005",\n  "cl": "\\uE005"', 1))
+    _copy_js(
+        pua,
+        tmp_path,
+        lambda t: t.replace(
+            '  cl: "\\uE005"', '  cl: "\\uE005",\n  "cl": "\\uE005"', 1
+        ),
+    )
     assert _run(pua) != 0
     out = capsys.readouterr()
     assert "twice" in (out.out + out.err) or "duplicate" in (out.out + out.err).lower()
 
 
 def test_js_extra_key_fails(pua, tmp_path):
-    _copy_js(pua, tmp_path, lambda t: t.replace('  cl: "\\uE005"', '  zz: "\\uE0FF",\n  cl: "\\uE005"', 1))
+    _copy_js(
+        pua,
+        tmp_path,
+        lambda t: t.replace('  cl: "\\uE005"', '  zz: "\\uE0FF",\n  cl: "\\uE005"', 1),
+    )
     assert _run(pua) != 0
 
 
 def test_js_missing_map_block_fails(pua, tmp_path):
-    _copy_js(pua, tmp_path, lambda t: t.replace("export const PUA_MAP", "export const OTHER_MAP", 1))
+    _copy_js(
+        pua,
+        tmp_path,
+        lambda t: t.replace("export const PUA_MAP", "export const OTHER_MAP", 1),
+    )
     assert _run(pua) != 0
 
 
@@ -177,10 +206,10 @@ def test_js_mixed_quote_styles_and_raw_utf8(pua, tmp_path):
         "export const PUA_COMPAT_VERSION = 2;\n"
         "export const PUA_MAP = {\n"
         "  // comment line: 'ignored': '\\uE000'\n"
-        "  cl: \"\\uE005\", // bare key\n"
+        '  cl: "\\uE005", // bare key\n'
         "  'a:': '\\uE000',\n"
-        "  \"t\\u0283\": \"\\uE054\",\n"
-        "  \"ɔɪ\": \"\uE062\",\n"
+        '  "t\\u0283": "\\uE054",\n'
+        '  "ɔɪ": "\ue062",\n'
         "};\n"
     )
     target = tmp_path / "pua-map.js"
@@ -264,7 +293,9 @@ def test_real_cpp_timing_names_equal_canonical(pua):
     assert names == canonical
 
 
-@pytest.mark.parametrize("parser_name", ["parse_cpp_openjtalk", "parse_python_jp_phoneme_map"])
+@pytest.mark.parametrize(
+    "parser_name", ["parse_cpp_openjtalk", "parse_python_jp_phoneme_map"]
+)
 def test_real_japanese_secondary_tables_are_canonical_subsets(pua, parser_name):
     _version, canonical = pua.load_canonical()
     _v, table = getattr(pua, parser_name)()
@@ -274,44 +305,73 @@ def test_real_japanese_secondary_tables_are_canonical_subsets(pua, parser_name):
 
 
 def test_cpp_timing_name_changed_fails(pua, tmp_path):
-    _copy_attr(pua, "CPP_TIMING_NAMES", tmp_path, lambda t: t.replace('{0xE005, "cl"}', '{0xE005, "q"}', 1))
+    _copy_attr(
+        pua,
+        "CPP_TIMING_NAMES",
+        tmp_path,
+        lambda t: t.replace('{0xE005, "cl"}', '{0xE005, "q"}', 1),
+    )
     assert _run(pua) != 0
 
 
 def test_cpp_timing_name_deleted_fails(pua, tmp_path):
     # The timing names must cover pua.json: a missing name prints as U+XXXX.
     _copy_attr(
-        pua, "CPP_TIMING_NAMES", tmp_path, lambda t: re.sub(r'^.*\{0xE047, "tone2"\},.*\n', "", t, count=1, flags=re.M)
+        pua,
+        "CPP_TIMING_NAMES",
+        tmp_path,
+        lambda t: re.sub(r'^.*\{0xE047, "tone2"\},.*\n', "", t, count=1, flags=re.M),
     )
     assert _run(pua) != 0
 
 
 def test_cpp_timing_duplicate_codepoint_fails(pua, tmp_path):
     _copy_attr(
-        pua, "CPP_TIMING_NAMES", tmp_path, lambda t: t.replace('{0xE005, "cl"},', '{0xE005, "cl"},\n{0xE005, "cl"},', 1)
+        pua,
+        "CPP_TIMING_NAMES",
+        tmp_path,
+        lambda t: t.replace('{0xE005, "cl"},', '{0xE005, "cl"},\n{0xE005, "cl"},', 1),
     )
     assert _run(pua) != 0
 
 
 def test_cpp_openjtalk_wrong_codepoint_fails(pua, tmp_path):
     # The mistake the WASM Japanese table carried: "sh" at "ty"'s codepoint.
-    _copy_attr(pua, "CPP_OPENJTALK_PUA", tmp_path, lambda t: t.replace('{"sh", 0xE010}', '{"sh", 0xE00A}', 1))
+    _copy_attr(
+        pua,
+        "CPP_OPENJTALK_PUA",
+        tmp_path,
+        lambda t: t.replace('{"sh", 0xE010}', '{"sh", 0xE00A}', 1),
+    )
     assert _run(pua) != 0
 
 
 def test_cpp_openjtalk_subset_may_omit_tokens(pua, tmp_path):
-    _copy_attr(pua, "CPP_OPENJTALK_PUA", tmp_path, lambda t: t.replace('{"ry", 0xE015},', "", 1))
+    _copy_attr(
+        pua,
+        "CPP_OPENJTALK_PUA",
+        tmp_path,
+        lambda t: t.replace('{"ry", 0xE015},', "", 1),
+    )
     assert _run(pua) == 0
 
 
 def test_cpp_openjtalk_unknown_token_fails(pua, tmp_path):
-    _copy_attr(pua, "CPP_OPENJTALK_PUA", tmp_path, lambda t: t.replace('{"ry", 0xE015},', '{"ry", 0xE015}, {"xx", 0xE0FF},', 1))
+    _copy_attr(
+        pua,
+        "CPP_OPENJTALK_PUA",
+        tmp_path,
+        lambda t: t.replace('{"ry", 0xE015},', '{"ry", 0xE015}, {"xx", 0xE0FF},', 1),
+    )
     assert _run(pua) != 0
 
 
 def test_python_jp_phoneme_map_wrong_codepoint_fails(pua, tmp_path):
     _copy_attr(
-        pua, "PYTHON_JP_PHONEME_MAP", tmp_path, lambda t: t.replace('"sh": "\\ue010"', '"sh": "\\ue00a"', 1)
+        pua,
+        "PYTHON_JP_PHONEME_MAP",
+        tmp_path,
+        lambda t: t.replace('"sh": "\\ue010"', '"sh": "\\ue00a"', 1),
     )
     assert _run(pua) != 0
 
@@ -362,7 +422,9 @@ def _copy_constant_file(module, rel: str, tmp_path: Path, transform) -> Path:
 
 
 def test_language_constant_files_cover_every_runtime_copy(pua):
-    assert {pua._rel(p) for p in pua.LANGUAGE_CONSTANT_FILES} == _LANGUAGE_CONSTANT_EXPECTED
+    assert {
+        pua._rel(p) for p in pua.LANGUAGE_CONSTANT_FILES
+    } == _LANGUAGE_CONSTANT_EXPECTED
 
 
 def test_real_language_constants_match_canonical(pua):
@@ -417,6 +479,27 @@ def test_language_constant_file_without_constants_fails(pua, tmp_path):
         pua,
         "src/cpp/spanish_phonemize.cpp",
         tmp_path,
-        lambda t: re.sub(r"^.*PUA_[A-Z_]+\s*=\s*0x[0-9A-Fa-f]+;.*\n", "", t, flags=re.M),
+        lambda t: re.sub(
+            r"^.*PUA_[A-Z_]+\s*=\s*0x[0-9A-Fa-f]+;.*\n", "", t, flags=re.M
+        ),
     )
     assert _run(pua) != 0
+
+
+def test_rel_joins_parts_with_slash_on_windows_paths(monkeypatch) -> None:
+    """``_rel`` keys must not depend on the OS path separator.
+
+    On Windows ``str(Path)`` joins the parts with ``\\``, so the language
+    constant keys stopped matching the ``/`` paths the tests and messages
+    use (tests/scripts on windows-latest). A ``PureWindowsPath`` shows the
+    same thing on any OS.
+    """
+    from pathlib import PureWindowsPath
+
+    pua = _load_module()
+    monkeypatch.setattr(pua, "REPO_ROOT", PureWindowsPath("C:/repo"))
+    assert (
+        pua._rel(PureWindowsPath("C:/repo/src/cpp/korean_phonemize.cpp"))
+        == "src/cpp/korean_phonemize.cpp"
+    )
+    assert pua._rel(PureWindowsPath("D:/elsewhere/a.cpp")) == "D:/elsewhere/a.cpp"
