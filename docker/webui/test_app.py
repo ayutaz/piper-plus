@@ -12,6 +12,7 @@ import json
 import textwrap
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -436,8 +437,6 @@ _PLAN_IDS = [9] + [0] * 6 + [5, 6, 7] + [0] * 4 + [10]
 
 
 def _load_synthesize(phoneme_ids, config, session, calls):
-    from types import SimpleNamespace
-
     ns: dict = {
         "np": np,
         "_build_session_inputs": _build_session_inputs,
@@ -462,7 +461,14 @@ def _load_synthesize(phoneme_ids, config, session, calls):
         ids, prosody, *, noise_scale, length_scale, noise_scale_w, has_bos_eos=True
     ):
         calls.append(
-            ("prepare", list(ids), noise_scale, length_scale, noise_scale_w, has_bos_eos)
+            (
+                "prepare",
+                list(ids),
+                noise_scale,
+                length_scale,
+                noise_scale_w,
+                has_bos_eos,
+            )
         )
         return SimpleNamespace(
             phoneme_ids=list(_PLAN_IDS),
@@ -558,6 +564,11 @@ def _write_model(tmp_path, **config):
 
 def _load_app_functions(*names, **extra):
     ns: dict = {
+        # ``_get_session`` is annotated ``-> onnxruntime.InferenceSession``.
+        # Python < 3.14 evaluates that annotation when ``exec`` defines the
+        # function, so the name must exist even though the tests never open
+        # a real session.
+        "onnxruntime": SimpleNamespace(InferenceSession=object),
         "json": json,
         "Path": Path,
         "np": np,
@@ -631,9 +642,7 @@ class TestSynthesizeScales:
             explicit.get("noise_w"),
         )
         prepares = [c for c in calls if c[0] == "prepare"]
-        assert list(prepares[0][2:5]) == pytest.approx(
-            _expected_scales(case), abs=1e-6
-        )
+        assert list(prepares[0][2:5]) == pytest.approx(_expected_scales(case), abs=1e-6)
 
 
 class TestConfigPhonemeType:
