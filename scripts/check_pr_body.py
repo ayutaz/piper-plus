@@ -99,7 +99,7 @@ _NON_PRODUCT_FILE = re.compile(
 _PLACEHOLDER_DETAIL = {"", "-", "—", "–", "tbd", "todo", "...", "…", "?", "n/a", "none", "なし"}
 _LOOKS_LIKE_FILE = re.compile(r"/|\.\w{1,6}\b")
 
-_NO_RUNTIME_BOX = re.compile(r"^\s*[-*]\s+\[([ xX])\]\s+No runtime behaviou?r change", re.MULTILINE)
+_NO_RUNTIME_BOX = re.compile(r"^\s*[-*]\s+\[([ xX])\]\s+No runtime (?:behaviour|behavior) change", re.MULTILINE)
 _CHECKED = re.compile(r"^- \[[xX]\] ", re.MULTILINE)
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _FENCE = re.compile(r"^\s*(```|~~~).*?^\s*\1[^\n]*$", re.DOTALL | re.MULTILINE)
