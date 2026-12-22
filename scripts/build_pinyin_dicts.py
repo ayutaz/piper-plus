@@ -12,8 +12,8 @@ pypinyin's tone-marked tables (`nǐ`), so every syllable parsed as tone 5 and
 lost its final: 你好 came out as `n tone5 x o tone5`.
 
 Usage:
-    uv run --with pypinyin==0.55.0 python scripts/build_pinyin_dicts.py          # write
-    uv run --with pypinyin==0.55.0 python scripts/build_pinyin_dicts.py --check  # verify
+    uv run --with pypinyin==0.56.0 python scripts/build_pinyin_dicts.py          # write
+    uv run --with pypinyin==0.56.0 python scripts/build_pinyin_dicts.py --check  # verify
 
 The output goes to the canonical copy under src/rust/piper-plus-g2p/data/;
 `scripts/check_dictionary_consistency.py --fix` then copies it to the
@@ -31,7 +31,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 OUTPUT_DIR = REPO_ROOT / "src" / "rust" / "piper-plus-g2p" / "data"
 # Keep in sync with docs/spec/dictionary-versions.toml [chinese.pypinyin].
-PYPINYIN_VERSION = "0.55.0"
+PYPINYIN_VERSION = "0.56.0"
 
 
 def to_tone3(syllable: str) -> str:
