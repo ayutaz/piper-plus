@@ -51,6 +51,7 @@ Python 自身もこの動作だったため、正解ファイル (`phoneme_test_
   7 つのテストが fixture を読み、中立の判定・全角ラテン文字・置き換え・中国語の文・`你好，GPS`・ラテン文字の 4 例を確かめます。
 - **ゲート**: pre-commit `cjk-punctuation-contract` (`scripts/check_cjk_punctuation_contract.py`) が、
   fixture が契約と同期していることと、`[consumers].tests` の各テストが存在して fixture を読んでいることを検査します。
+  その後この表は、ランタイムごとの `[[consumers]]` 行 (`scripts/runtime_registry.py` の全ランタイム、covered / n/a / gap と本番の入口) に置き換えました。
   ゲート自体のテストは `tests/scripts/test_check_cjk_punctuation_contract.py` です。
 - **正解ファイル**: #823 の 9 ケース (中国語の句読点、中国語と英語の混在、全角の句読点・数字を含む英語とスペイン語) を追加し、
   中国語の句読点を除く回避策を C++ / Rust / Go / JS / C# / Swift / Android の照合テストから削除しました。

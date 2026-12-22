@@ -23,8 +23,9 @@
 #
 # Fixture: tests/fixtures/g2p/cjk_punctuation_cases.json, generated from this
 # file by scripts/build_cjk_punctuation_fixture.py. Gate:
-# scripts/check_cjk_punctuation_contract.py (fixture in sync, every consumer
-# test reads the fixture).
+# scripts/check_cjk_punctuation_contract.py (fixture in sync, one
+# [[consumers]] row per runtime, every covered test reads the fixture and
+# calls the runtime's entry point).
 
 [meta]
 spec_version = "1.0"
@@ -63,20 +64,142 @@ fullwidth_ascii = ["U+FF01", "U+FF5E"]
 "U+FF61" = "." # ｡ halfwidth ideographic full stop
 "U+FF64" = "," # ､ halfwidth ideographic comma
 
-[consumers]
-# Tests that read the fixture. The gate fails when one of them declares no
-# test, or no longer names the fixture as a path string literal in code; a
-# comment, docstring or message that only mentions the file does not count
-# (Issue #1055).
-tests = [
-    "src/python/g2p/tests/test_cjk_punctuation_contract.py",
-    "src/python_run/tests/test_cjk_punctuation_contract.py",
-    "src/rust/piper-plus-g2p/tests/cjk_punctuation_contract.rs",
-    "src/go/phonemize/cjk_punctuation_contract_test.go",
-    "src/wasm/g2p/test/test-cjk-punctuation-contract.js",
-    "src/csharp/PiperPlus.Core.Tests/CjkPunctuationContractTests.cs",
-    "src/cpp/tests/test_cjk_punctuation_contract.cpp",
-    # Swift wraps the Rust FFI and exposes no detector, so it compares two
-    # phonemize calls (Issue #1096).
-    "tests/PiperPlusG2PTests/CjkPunctuationContractTests.swift",
-]
+# ---------------------------------------------------------------------------
+# Consumers: the tests that hold each runtime to the contract
+# ---------------------------------------------------------------------------
+# One row per runtime of scripts/runtime_registry.py (schema:
+# docs/spec/_template-contract.toml). scripts/check_cjk_punctuation_contract.py
+# and scripts/check_contract_consumers.py fail when a runtime has no row, or a
+# covered row's test is missing, declares no test, does not name the fixture
+# as a path string literal in code, or does not call the row's entry points in
+# code. A comment, docstring or message that only mentions the file or the
+# function does not count (Issue #1055).
+#
+# entry_points are the runtime's production entry: the multilingual
+# phonemize API a user of the package calls (text -> language detection ->
+# segments -> Latin-segment rewrite -> phonemizer). A test that drives only
+# the detector or normalize_cjk_punctuation_for_latin does not cover it.
+
+[consumer_defaults]
+fixture = "tests/fixtures/g2p/cjk_punctuation_cases.json"
+
+[[consumers]]
+runtime = "Python G2P"
+status = "covered"
+test = "src/python/g2p/tests/test_cjk_punctuation_contract.py"
+# Exported from piper_plus_g2p; get_phonemizer("ja-en-...") builds the same class.
+entry_points = ["MultilingualPhonemizer", "phonemize", "phonemize_with_prosody"]
+
+[[consumers]]
+runtime = "Rust G2P"
+status = "covered"
+test = "src/rust/piper-plus-g2p/tests/cjk_punctuation_contract.rs"
+entry_points = ["MultilingualPhonemizer::new", "phonemize_with_prosody", "phonemize_with_language"]
+note = "The FFI piper_plus_g2p_phonemize (ffi.rs) calls phonemize_with_language; the Swift G2P row runs it on the fixture."
+
+[[consumers]]
+runtime = "Go G2P"
+status = "covered"
+test = "src/go/phonemize/cjk_punctuation_contract_test.go"
+entry_points = ["NewMultilingualPhonemizer", "PhonemizeWithProsody", "PhonemizeWithLanguage"]
+
+[[consumers]]
+runtime = "WASM npm (G2P)"
+status = "covered"
+test = "src/wasm/g2p/test/test-cjk-punctuation-contract.js"
+entry_points = ["G2P.create", "phonemize", "phonemizeWithProsody"]
+
+[[consumers]]
+runtime = "C# Core"
+status = "covered"
+test = "src/csharp/PiperPlus.Core.Tests/CjkPunctuationContractTests.cs"
+# The public MultilingualPhonemizer.Phonemize; nothing else in PiperPlus.Core
+# phonemizes text (the CLI builds the phonemizer).
+entry_points = ["MultilingualPhonemizer", "Phonemize"]
+
+[[consumers]]
+runtime = "C API"
+status = "covered"
+test = "src/cpp/tests/test_cjk_punctuation_contract.cpp"
+# Auto-detected language (nullptr) through piper::phonemizeText.
+entry_points = ["piper_plus_g2p_create", "piper_plus_g2p_phonemize"]
+
+[[consumers]]
+runtime = "Swift G2P"
+status = "covered"
+test = "tests/PiperPlusG2PTests/CjkPunctuationContractTests.swift"
+# Wraps the Rust FFI and exposes no detector, so it compares two phonemize
+# calls (Issue #1096).
+entry_points = ["Phonemizer", "phonemize"]
+
+[[consumers]]
+runtime = "Python runtime"
+status = "gap"
+test = "src/python_run/tests/test_cjk_punctuation_contract.py"
+entry_points = ["PiperVoice"]
+reason = "Its own copy of the rule (piper_plus/phonemize/multilingual.py) is tested by constructing MultilingualPhonemizer directly; the production entry PiperVoice.phonemize / synthesize (_text_phonemize_one_factory) is not run on the fixture."
+issue = 1096
+
+[[consumers]]
+runtime = "Rust core"
+status = "gap"
+entry_points = ["PiperVoice::load"]
+reason = "PiperVoice::load builds piper_plus_g2p's MultilingualPhonemizer and text_to_ids_and_prosody calls phonemize_with_eos; no piper-core test runs that path on the fixture (tests/test_multilingual.rs checks detect_char only)."
+issue = 1096
+
+[[consumers]]
+runtime = "Rust WASM"
+status = "gap"
+entry_points = ["phonemize"]
+reason = "The wasm-bindgen phonemize(text, language) dispatches to phonemize_with_language_hint for \"ja\" and to phonemize_with_language / phonemize_with_prosody otherwise; no test runs it on the fixture."
+issue = 1096
+
+[[consumers]]
+runtime = "Go runtime"
+status = "gap"
+entry_points = ["Synthesize"]
+reason = "Voice builds its G2P with createMultilingualPhonemizer (phonemize.NewMultilingualPhonemizer); no piperplus test runs Voice on the fixture."
+issue = 1096
+
+[[consumers]]
+runtime = "WASM npm (TTS)"
+status = "gap"
+entry_points = ["synthesize"]
+reason = "PiperPlus.synthesize detects one language and phonemizes through the JS G2P adapter or the Rust WASM adapter; no openjtalk-web test runs that path on the fixture."
+issue = 1096
+
+[[consumers]]
+runtime = "C# CLI"
+status = "gap"
+entry_points = ["ResolveTextModePhonemizer"]
+reason = "Program.ResolveTextModePhonemizer (the --language dispatch) is tested by PiperPlus.Cli.Tests/TextModeCjkPunctuationTests.cs with its own examples, not the fixture."
+issue = 1096
+
+[[consumers]]
+runtime = "Kotlin Android"
+status = "gap"
+entry_points = ["phonemize"]
+reason = "PiperPlusG2p wraps the C API over JNI; its tests read phoneme_test_cases_golden.json, input_sanitize_cases.json and zh_en_loanword_matrix.json, not this fixture."
+issue = 1096
+
+[[consumers]]
+runtime = ["Docker python-inference", "Docker webui"]
+status = "gap"
+entry_points = ["text_to_phoneme_ids_and_prosody"]
+reason = "Both phonemize through piper_train.infer_onnx with get_phonemizer(phonemizer_language(...)), which promotes only \"ja\" to the multilingual G2P: a single Latin language (en, es, fr, pt, sv) gets its own phonemizer and the Latin-segment rewrite is not applied. No test runs that path on the fixture."
+issue = 1096
+
+[[consumers]]
+runtime = "Rust CLI"
+status = "n/a"
+reason = "Phonemizes through piper-core PiperVoice (main.rs PiperVoice::load / phonemize_to_ids_with_language); the Rust core row tracks it."
+
+[[consumers]]
+runtime = "Go CLI"
+status = "n/a"
+reason = "Phonemizes through the Go runtime's Voice (cmd/piper-plus imports src/go/piperplus); the Go runtime row tracks it."
+
+[[consumers]]
+runtime = "iOS SPM"
+status = "n/a"
+reason = "Sources/PiperPlus only re-exports the C API xcframework (PiperPlusBinary); the C API row covers piper_plus_g2p_phonemize."

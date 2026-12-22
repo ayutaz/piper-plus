@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 43
-unique_paths = 326
+unique_paths = 332
 
 # Forward index: spec → paths
 
@@ -77,6 +77,7 @@ paths = [
     "src/rust/piper-plus-g2p/tests/cjk_punctuation_contract.rs",
     "src/wasm/g2p/test/test-cjk-punctuation-contract.js",
     "tests/PiperPlusG2PTests/CjkPunctuationContractTests.swift",
+    "tests/fixtures/g2p/cjk_punctuation_cases.json",
 ]
 
 [spec."cli-flag-contract.toml"]
@@ -555,13 +556,18 @@ paths = [
 
 [spec."text-splitter-contract.toml"]
 paths = [
+    "docker/python-inference/test_openai_api.py",
     "src/cpp/tests/test_text_splitter_contract.cpp",
+    "src/csharp/PiperPlus.Core.Tests/SentenceStreamSynthesizerTests.cs",
     "src/csharp/PiperPlus.Core.Tests/TextSplitterContractTests.cs",
     "src/go/piperplus/text_splitter_contract_test.go",
     "src/python_run/tests/test_piper_plus_api.py",
     "src/python_run/tests/test_text_splitter_contract.py",
+    "src/python_run/tests/test_voice_streaming.py",
+    "src/rust/piper-core/tests/test_streaming_api.rs",
     "src/rust/piper-core/tests/test_text_splitter_contract.rs",
     "src/wasm/openjtalk-web/test/js/test-streaming-pipeline.js",
+    "tests/fixtures/text_splitter/contract.json",
 ]
 
 [spec."unwrap-density-budget.toml"]
@@ -667,6 +673,11 @@ specs = [
 [path."docker/python-inference/"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."docker/python-inference/test_openai_api.py"]
+specs = [
+    "text-splitter-contract.toml",
 ]
 
 [path."docker/webui/"]
@@ -963,6 +974,11 @@ specs = [
 [path."src/csharp/PiperPlus.Core.Tests/PtDialectParityTests.cs"]
 specs = [
     "pt-dialect-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core.Tests/SentenceStreamSynthesizerTests.cs"]
+specs = [
+    "text-splitter-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core.Tests/TextSanitizerContractTests.cs"]
@@ -1685,6 +1701,11 @@ specs = [
     "text-splitter-contract.toml",
 ]
 
+[path."src/python_run/tests/test_voice_streaming.py"]
+specs = [
+    "text-splitter-contract.toml",
+]
+
 [path."src/python_run/tests/test_voice_timing.py"]
 specs = [
     "mutation-testing.toml",
@@ -1814,6 +1835,11 @@ specs = [
 [path."src/rust/piper-core/tests/test_pt_dialect_parity.rs"]
 specs = [
     "pt-dialect-contract.toml",
+]
+
+[path."src/rust/piper-core/tests/test_streaming_api.rs"]
+specs = [
+    "text-splitter-contract.toml",
 ]
 
 [path."src/rust/piper-core/tests/test_text_prosody_parity.rs"]
@@ -2228,6 +2254,11 @@ specs = [
     "doc-examples-contract.toml",
 ]
 
+[path."tests/fixtures/g2p/cjk_punctuation_cases.json"]
+specs = [
+    "cjk-punctuation-contract.toml",
+]
+
 [path."tests/fixtures/g2p/input_sanitize_cases.json"]
 specs = [
     "input-sanitize-contract.toml",
@@ -2267,6 +2298,11 @@ specs = [
 [path."tests/fixtures/phoneme_input/jsonl_prosody_cases.json"]
 specs = [
     "inference-input-contract.toml",
+]
+
+[path."tests/fixtures/text_splitter/contract.json"]
+specs = [
+    "text-splitter-contract.toml",
 ]
 
 [path."tests/scripts/test_cpp_cli_jsonl_prosody.py"]

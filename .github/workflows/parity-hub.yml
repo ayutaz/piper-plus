@@ -92,7 +92,13 @@ on:
       - 'scripts/build_cjk_punctuation_fixture.py'
       - 'tests/scripts/test_check_cjk_punctuation_contract.py'
       - 'scripts/gate_source.py'
-      # Tests listed in text-splitter-contract.toml [consumers].split_case_tests
+      # The shared [[consumers]] check and its one runtime list.
+      - 'scripts/contract_consumers.py'
+      - 'scripts/runtime_registry.py'
+      # [[consumers]] tests of text-splitter / cjk-punctuation outside the globs above
+      - 'docker/python-inference/test_openai_api.py'
+      - 'tests/PiperPlusG2PTests/CjkPunctuationContractTests.swift'
+      # Tests listed in text-splitter-contract.toml [[consumers]]
       - 'src/python_run/tests/test_text_splitter_contract.py'
       - 'src/rust/piper-core/tests/test_text_splitter_contract.rs'
       - 'src/go/piperplus/text_splitter_contract_test.go'
@@ -184,6 +190,10 @@ on:
       - 'scripts/build_cjk_punctuation_fixture.py'
       - 'tests/scripts/test_check_cjk_punctuation_contract.py'
       - 'scripts/gate_source.py'
+      - 'scripts/contract_consumers.py'
+      - 'scripts/runtime_registry.py'
+      - 'docker/python-inference/test_openai_api.py'
+      - 'tests/PiperPlusG2PTests/CjkPunctuationContractTests.swift'
       - 'src/python_run/tests/test_text_splitter_contract.py'
       - 'src/rust/piper-core/tests/test_text_splitter_contract.rs'
       - 'src/go/piperplus/text_splitter_contract_test.go'

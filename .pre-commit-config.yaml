@@ -276,12 +276,13 @@ repos:
 
       - id: cjk-punctuation-contract
         name: CJK punctuation contract, fixture and runtime tests agree
-        # Every runtime reads the fixture built from the contract (#823); a
-        # runtime whose test stops reading it could drift back to routing
-        # CJK punctuation to Japanese without a failing test.
+        # Every runtime has a [[consumers]] row (#823); a covered runtime's test
+        # reads the fixture built from the contract and calls its phonemize
+        # entry, so a runtime cannot drift back to routing CJK punctuation to
+        # Japanese without a failing test.
         entry: uv run --no-sync python scripts/check_cjk_punctuation_contract.py
         language: system
-        files: ^(docs/spec/cjk-punctuation-contract\.toml|tests/fixtures/g2p/cjk_punctuation_cases\.json|scripts/(build_cjk_punctuation_fixture|check_cjk_punctuation_contract)\.py|src/python/g2p/tests/test_cjk_punctuation_contract\.py|src/python_run/tests/test_cjk_punctuation_contract\.py|src/rust/piper-plus-g2p/tests/cjk_punctuation_contract\.rs|src/go/phonemize/cjk_punctuation_contract_test\.go|src/wasm/g2p/test/test-cjk-punctuation-contract\.js|src/csharp/PiperPlus\.Core\.Tests/CjkPunctuationContractTests\.cs|src/cpp/tests/test_cjk_punctuation_contract\.cpp|tests/PiperPlusG2PTests/CjkPunctuationContractTests\.swift|scripts/gate_source\.py)$
+        files: ^(docs/spec/cjk-punctuation-contract\.toml|tests/fixtures/g2p/cjk_punctuation_cases\.json|src/python/g2p/piper_plus_g2p/multilingual\.py|scripts/(build_cjk_punctuation_fixture|check_cjk_punctuation_contract)\.py|src/python/g2p/tests/test_cjk_punctuation_contract\.py|src/python_run/tests/test_cjk_punctuation_contract\.py|src/rust/piper-plus-g2p/tests/cjk_punctuation_contract\.rs|src/go/phonemize/cjk_punctuation_contract_test\.go|src/wasm/g2p/test/test-cjk-punctuation-contract\.js|src/csharp/PiperPlus\.Core\.Tests/CjkPunctuationContractTests\.cs|src/cpp/tests/test_cjk_punctuation_contract\.cpp|tests/PiperPlusG2PTests/CjkPunctuationContractTests\.swift|scripts/(gate_source|contract_consumers|runtime_registry)\.py)$
         pass_filenames: false
 
       - id: dictionary-consistency
@@ -671,13 +672,14 @@ repos:
 
       # Text splitter (.!?。！？．) 終止符による文単位分割の cross-runtime
       # 整合性 gate。 v1.12.0 の breaking change (Python phonemize() の戻り値)
-      # 周辺の regression を防ぐ。 [consumers].split_case_tests の各テストが
-      # fixture の split_cases を読み続けていることも検査する (Issue #831)。
+      # 周辺の regression を防ぐ。 [[consumers]] 行 (全ランタイム) のテストが
+      # fixture の split_cases を読み続け、本番の分割の入口を呼ぶことも検査する
+      # (Issue #831)。RUNTIME_*_OMITS と [[known_differences]] の対応も見る。
       - id: text-splitter-contract
         name: Text splitter contract (sentence-boundary parity)
         entry: uv run --no-sync python scripts/check_text_splitter_contract.py
         language: system
-        files: ^(docs/spec/text-splitter-contract\.toml|scripts/check_text_splitter_contract\.py|src/python_run/piper_plus/text_splitter\.py|src/rust/piper-core/src/streaming\.rs|scripts/regenerate_text_splitter_fixture\.py|src/python_run/tests/test_(text_splitter_contract|piper_plus_api)\.py|src/rust/piper-core/tests/test_text_splitter_contract\.rs|src/go/piperplus/text_splitter_contract_test\.go|src/csharp/PiperPlus\.Core\.Tests/TextSplitterContractTests\.cs|src/cpp/tests/test_text_splitter_contract\.cpp|src/wasm/openjtalk-web/test/js/test-streaming-pipeline\.js|tests/fixtures/text_splitter/contract\.json|scripts/gate_source\.py)$
+        files: ^(docs/spec/text-splitter-contract\.toml|scripts/check_text_splitter_contract\.py|src/python_run/piper_plus/text_splitter\.py|src/rust/piper-core/src/streaming\.rs|scripts/regenerate_text_splitter_fixture\.py|src/python_run/tests/test_(text_splitter_contract|piper_plus_api|voice_streaming)\.py|src/rust/piper-core/tests/test_(text_splitter_contract|streaming_api)\.rs|src/go/piperplus/text_splitter_contract_test\.go|src/csharp/PiperPlus\.Core\.Tests/(TextSplitterContract|SentenceStreamSynthesizer)Tests\.cs|src/cpp/tests/test_text_splitter_contract\.cpp|src/wasm/openjtalk-web/test/js/test-streaming-pipeline\.js|docker/python-inference/test_openai_api\.py|tests/fixtures/text_splitter/contract\.json|scripts/(gate_source|contract_consumers|runtime_registry)\.py)$
         pass_filenames: false
 
       # ONNX export の opset / checker / shape_inference / FP16 / EMA contract
