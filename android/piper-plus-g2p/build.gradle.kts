@@ -294,6 +294,11 @@ val syncG2pFixture = tasks.register<Copy>("syncG2pFixture") {
             "input_sanitize_cases.json",
             // PtDialectParityTest (pt-dialect contract).
             "pt_dialect_parity.json",
+            // CjkPunctuationContractTest, SwedishLidMatrixTest and
+            // EnglishNormalizeTest (#1096).
+            "cjk_punctuation_cases.json",
+            "swedish_lid_matrix.json",
+            "english_normalize_cases.json",
         )
     }
     from(rootProject.layout.projectDirectory.file("../src/python/g2p/piper_plus_g2p/data/pua.json"))

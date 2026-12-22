@@ -261,7 +261,7 @@ repos:
         # keep reading it.
         entry: uv run --no-sync python scripts/build_english_normalize_fixture.py --check
         language: system
-        files: ^(src/python/g2p/piper_plus_g2p/_vendor/g2p_en/.*|tests/fixtures/g2p/english_normalize_cases\.json|scripts/build_english_normalize_fixture\.py|src/cpp/tests/test_english_normalize\.cpp|src/rust/piper-plus-g2p/tests/english_normalize\.rs|src/go/phonemize/english_normalize_test\.go|src/csharp/PiperPlus\.Core\.Tests/EnglishNormalizeTests\.cs|src/wasm/g2p/test/test-english-normalize\.js|tests/PiperPlusG2PTests/EnglishNormalizeTests\.swift)$
+        files: ^(src/python/g2p/piper_plus_g2p/_vendor/g2p_en/.*|tests/fixtures/g2p/english_normalize_cases\.json|scripts/build_english_normalize_fixture\.py|src/cpp/tests/test_english_normalize\.cpp|src/rust/piper-plus-g2p/tests/english_normalize\.rs|src/go/phonemize/english_normalize_test\.go|src/csharp/PiperPlus\.Core\.Tests/EnglishNormalizeTests\.cs|src/wasm/g2p/test/test-english-normalize\.js|tests/PiperPlusG2PTests/EnglishNormalizeTests\.swift|android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/EnglishNormalizeTest\.kt)$
         pass_filenames: false
 
       - id: custom-dict-fixture-drift
@@ -281,7 +281,7 @@ repos:
         # CJK punctuation to Japanese without a failing test.
         entry: uv run --no-sync python scripts/check_cjk_punctuation_contract.py
         language: system
-        files: ^(docs/spec/cjk-punctuation-contract\.toml|tests/fixtures/g2p/cjk_punctuation_cases\.json|scripts/(build_cjk_punctuation_fixture|check_cjk_punctuation_contract)\.py|src/python/g2p/tests/test_cjk_punctuation_contract\.py|src/python_run/tests/test_cjk_punctuation_contract\.py|src/rust/piper-plus-g2p/tests/cjk_punctuation_contract\.rs|src/go/phonemize/cjk_punctuation_contract_test\.go|src/wasm/g2p/test/test-cjk-punctuation-contract\.js|src/csharp/PiperPlus\.Core\.Tests/CjkPunctuationContractTests\.cs|src/cpp/tests/test_cjk_punctuation_contract\.cpp|tests/PiperPlusG2PTests/CjkPunctuationContractTests\.swift|scripts/gate_source\.py)$
+        files: ^(docs/spec/cjk-punctuation-contract\.toml|tests/fixtures/g2p/cjk_punctuation_cases\.json|scripts/(build_cjk_punctuation_fixture|check_cjk_punctuation_contract)\.py|src/python/g2p/tests/test_cjk_punctuation_contract\.py|src/python_run/tests/test_cjk_punctuation_contract\.py|src/rust/piper-plus-g2p/tests/cjk_punctuation_contract\.rs|src/go/phonemize/cjk_punctuation_contract_test\.go|src/wasm/g2p/test/test-cjk-punctuation-contract\.js|src/csharp/PiperPlus\.Core\.Tests/CjkPunctuationContractTests\.cs|src/cpp/tests/test_cjk_punctuation_contract\.cpp|tests/PiperPlusG2PTests/CjkPunctuationContractTests\.swift|android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/CjkPunctuationContractTest\.kt|scripts/gate_source\.py)$
         pass_filenames: false
 
       - id: dictionary-consistency

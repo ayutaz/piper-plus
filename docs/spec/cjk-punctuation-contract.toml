@@ -79,4 +79,7 @@ tests = [
     # Swift wraps the Rust FFI and exposes no detector, so it compares two
     # phonemize calls (Issue #1096).
     "tests/PiperPlusG2PTests/CjkPunctuationContractTests.swift",
+    # Kotlin wraps the C API the same way; it also reads the dominant
+    # language the C API reports for the fullwidth letters (Issue #1096).
+    "android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/CjkPunctuationContractTest.kt",
 ]

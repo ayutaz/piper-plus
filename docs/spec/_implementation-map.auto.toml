@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 42
-unique_paths = 324
+unique_paths = 325
 
 # Forward index: spec → paths
 
@@ -65,6 +65,7 @@ paths = [
 
 [spec."cjk-punctuation-contract.toml"]
 paths = [
+    "android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/CjkPunctuationContractTest.kt",
     "src/cpp/tests/test_cjk_punctuation_contract.cpp",
     "src/csharp/PiperPlus.Core.Tests/CjkPunctuationContractTests.cs",
     "src/go/phonemize/cjk_punctuation_contract_test.go",
@@ -631,6 +632,11 @@ specs = [
 [path."android/piper-plus-g2p/src/androidTest/assets/g2p_fixtures/zh_en_loanword_matrix.json"]
 specs = [
     "loanword-mirrors.toml",
+]
+
+[path."android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/CjkPunctuationContractTest.kt"]
+specs = [
+    "cjk-punctuation-contract.toml",
 ]
 
 [path."android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/InputSanitizeInstrumentedTest.kt"]
