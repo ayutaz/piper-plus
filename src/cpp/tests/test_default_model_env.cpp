@@ -120,7 +120,7 @@ CliResult runCli(const std::vector<std::string>& args) {
 // Per-test temp directory plus a clean copy of the three env vars the CLI
 // reads for model paths; restores them on destruction.
 class Sandbox {
-public:
+   public:
     Sandbox() {
         static std::atomic<int> counter{0};
 #ifdef _WIN32
@@ -129,8 +129,7 @@ public:
         const auto pid = getpid();
 #endif
         dir_ = fs::temp_directory_path() /
-               ("piper_default_model_env_" + std::to_string(pid) + "_" +
-                std::to_string(counter++));
+               ("piper_default_model_env_" + std::to_string(pid) + "_" + std::to_string(counter++));
         fs::remove_all(dir_);
         fs::create_directories(dir_ / "models");
 
@@ -162,11 +161,9 @@ public:
         return path.string();
     }
 
-    std::string missing(const std::string& name) const {
-        return (dir_ / name).string();
-    }
+    std::string missing(const std::string& name) const { return (dir_ / name).string(); }
 
-private:
+   private:
     fs::path dir_;
     std::vector<std::optional<std::string>> saved_;
 };
