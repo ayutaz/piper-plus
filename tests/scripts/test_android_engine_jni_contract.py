@@ -1,8 +1,10 @@
 """The Kotlin engine bridge, its JNI wrapper and the C API header agree.
 
-``android/piper-plus`` has no JVM test job in CI (only the CodeQL Kotlin
-compile), so a missing JNI export is an ``UnsatisfiedLinkError`` at the first
-call on a device. This test reads the sources instead:
+A missing JNI export is an ``UnsatisfiedLinkError`` only at the first call
+on a device. The module's own JVM test (``JniBindingContractTest``) runs in
+the L1 job of kotlin-g2p-ci.yml, which runs only when ``android/`` or the C++
+sources change; this copy runs on every PR, so a change elsewhere that drops
+the declaration is caught too. It reads the sources:
 
 - every ``external fun`` of ``PiperPlusNative`` has its
   ``Java_com_piperplus_PiperPlusNative_<name>`` export in
