@@ -499,7 +499,7 @@ LANGUAGE_RESOLUTION_RULES = {
     "empty_code": "unspecified",
     "combined_codes": "error-if-any-unknown",
     "numeric_id_over_http": "400",
-    "known_differences": ["wyoming-per-request-language"],
+    "known_differences": ["wyoming-per-request-language", "npm-map-less-japanese"],
 }
 
 

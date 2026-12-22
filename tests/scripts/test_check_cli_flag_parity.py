@@ -840,7 +840,7 @@ def test_language_resolution_drift_fails(mutate, expected):
     ],
 )
 def test_language_resolution_second_stage_rules_are_pinned(key, value):
-    """--quiet, empty codes, combined codes, HTTP ids and the Wyoming difference."""
+    """--quiet, empty codes, combined codes, HTTP ids and the known differences."""
     gate = _load()
     contract = copy.deepcopy(gate._load_contract())
     contract["language_resolution"][key] = value
