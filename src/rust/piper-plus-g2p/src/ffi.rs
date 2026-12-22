@@ -56,6 +56,8 @@ pub unsafe extern "C" fn piper_plus_g2p_create(languages: *const c_char) -> *mut
         let mut phonemizers: HashMap<String, Box<dyn Phonemizer>> = HashMap::new();
         let mut japanese = None;
         for lang in langs {
+            // pt-BR / pt-br / pt-pt register the pt / pt-PT phonemizers.
+            let lang = crate::language_code::phonemizer_language(lang);
             if phonemizers.contains_key(lang) {
                 continue;
             }
@@ -103,7 +105,11 @@ pub unsafe extern "C" fn piper_plus_g2p_phonemize(
         } else {
             unsafe { CStr::from_ptr(language) }.to_str().ok()?
         };
-        if !h.phonemizer.languages().iter().any(|l| l == lang) {
+        // pt-BR / pt-br / pt-pt name the pt / pt-PT phonemizers
+        // (docs/spec/pt-dialect-contract.toml [language_codes]); the JSON
+        // echoes the code as the caller gave it.
+        let key = crate::language_code::phonemizer_language(lang);
+        if !h.phonemizer.languages().iter().any(|l| l == key) {
             return None;
         }
         // Japanese text goes whole to the Japanese phonemizer (see
@@ -112,9 +118,9 @@ pub unsafe extern "C" fn piper_plus_g2p_phonemize(
         // `lang` when it is a Latin-script language. Latin letters next to Chinese are read as
         // pinyin when English is registered (Issue #827), and CJK punctuation
         // in a Latin-script segment is read as ASCII (Issue #823).
-        let (tokens, _) = match (&h.japanese, lang) {
+        let (tokens, _) = match (&h.japanese, key) {
             (Some(japanese), "ja") => japanese.phonemize_with_prosody(text),
-            _ => h.phonemizer.phonemize_with_language(text, lang),
+            _ => h.phonemizer.phonemize_with_language(text, key),
         }
         .ok()?;
         let json = serde_json::json!({"tokens": tokens, "language": lang});
@@ -573,6 +579,79 @@ mod tests {
         // The default set has both dialects.
         assert_eq!(ffi_pt_tokens(None, "pt-PT", "altitude"), eu);
         assert_eq!(ffi_pt_tokens(None, "pt", "altitude"), br);
+    }
+
+    /// All five codes of `[language_codes]` in
+    /// docs/spec/pt-dialect-contract.toml, read from the shared fixture
+    /// (Issue #1399): `pt` / `pt-BR` / `pt-br` are BR, `pt-PT` / `pt-pt` EU,
+    /// whether the handle was created with the default set or with the
+    /// code itself.
+    #[test]
+    #[cfg(feature = "portuguese")]
+    fn test_ffi_reads_every_portuguese_code_from_the_fixture() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .expect("repository root")
+            .join("tests/fixtures/g2p/pt_dialect_parity.json");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let expected = |token: &str| -> String {
+            if token.chars().count() == 1 {
+                token.to_string()
+            } else {
+                crate::token_map::token_to_pua(token)
+                    .unwrap_or_else(|| panic!("{token:?} has no PUA mapping"))
+                    .to_string()
+            }
+        };
+        let mut failures = Vec::new();
+        let mut count = 0;
+        for code in crate::language_code::PORTUGUESE_CODES {
+            let dialect = match code {
+                "pt-PT" | "pt-pt" => "eu",
+                _ => "br",
+            };
+            for case in fixture["test_cases"].as_array().unwrap() {
+                for example in case["examples"].as_array().unwrap() {
+                    let word = example["word"].as_str().unwrap();
+                    let want: Vec<String> = example[dialect]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|t| expected(t.as_str().unwrap()))
+                        .collect();
+                    for languages in [None, Some(code)] {
+                        let got = ffi_pt_tokens(languages, code, word);
+                        if got != want {
+                            failures.push(format!(
+                                "create({languages:?}) {code} {word}: got {got:?}, want {want:?}"
+                            ));
+                        }
+                    }
+                    count += 1;
+                }
+            }
+        }
+        assert!(count > 0, "fixture has no examples");
+        assert!(failures.is_empty(), "drift:\n{}", failures.join("\n"));
+    }
+
+    /// Spellings outside the contract are not Portuguese (Issue #1399).
+    #[test]
+    #[cfg(feature = "portuguese")]
+    fn test_ffi_rejects_portuguese_spellings_outside_the_contract() {
+        let text = CString::new("altitude").unwrap();
+        for code in ["PT-pt", "pt_PT", "PT"] {
+            let lang = CString::new(code).unwrap();
+            unsafe {
+                let handle = piper_plus_g2p_create(std::ptr::null());
+                assert!(!handle.is_null());
+                let result = piper_plus_g2p_phonemize(handle, text.as_ptr(), lang.as_ptr());
+                assert!(result.is_null(), "{code} should not be accepted");
+                piper_plus_g2p_free(handle);
+            }
+        }
     }
 
     // -----------------------------------------------------------------------

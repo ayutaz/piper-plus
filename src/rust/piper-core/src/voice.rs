@@ -147,6 +147,11 @@ pub struct SynthesisParams {
     /// 話者 ID (マルチスピーカーモデル用)
     pub speaker_id: Option<i64>,
     /// 言語オーバーライド (マルチリンガルモデル用、phonemizer の自動検出を上書き)
+    ///
+    /// language ID は [`VoiceConfig::resolve_language_id`] で決まる。モデルの
+    /// `language_id_map` に無いコードは [`PiperError::UnsupportedLanguage`]
+    /// (Issue #1019)。`pt` / `pt-BR` / `pt-br` はブラジル、`pt-PT` / `pt-pt`
+    /// は欧州ポルトガル語として読み、どれも `"pt"` の ID を使う (Issue #1399)。
     pub language_override: Option<String>,
     /// ノイズスケール (音声の変動量、0.0-1.0)
     pub noise_scale: f32,
@@ -274,6 +279,13 @@ impl PiperVoice {
                     let p = Self::create_language_g2p_phonemizer(lang, model_dir)?;
                     g2p_phonemizers.insert(lang.clone(), p);
                 }
+                // `pt-PT` / `pt-pt` read European Portuguese with the model's
+                // `pt` ID (Issue #1399). Added after `default_latin` is chosen,
+                // so auto-detection never picks it.
+                piper_plus_g2p::language_code::register_portuguese_dialects(
+                    &mut languages,
+                    &mut g2p_phonemizers,
+                );
                 Ok(Box::new(G2pAdapter::new(Box::new(
                     piper_plus_g2p::multilingual::MultilingualPhonemizer::new(
                         languages,
@@ -456,6 +468,14 @@ impl PiperVoice {
         // 別 API として残す。
         let is_short = crate::short_text::is_short_text(text);
 
+        // 指定された言語が language_id_map に無ければ音素化の前にエラー
+        // (Issue #1019)。pt-BR / pt-PT などは map の "pt" の ID (Issue #1399)。
+        // map の無いモデルは None (ID を渡さない)。
+        let override_language_id = match params.language_override.as_deref() {
+            Some(code) => self.config.resolve_language_id(code)?,
+            None => None,
+        };
+
         // 1-4. 音素化して IDs (BOS/EOS/PAD 込み) と ID ごとの prosody 行にする。
         //      language_override があればラテン文字をその言語として読む。
         let (ids, prosody_tensor) = text_to_ids_and_prosody(
@@ -470,18 +490,16 @@ impl PiperVoice {
         //    多言語モデルの場合、テキストの最初の言語セグメントを自動検出して language_id を決定。
         //    単言語モデルの場合は phonemizer の言語コードを使用。
         let language_id = if self.config.needs_lid() {
-            let lang_code = if let Some(ref ovr) = params.language_override {
-                ovr.as_str()
-            } else {
-                self.detect_language(text)
-            };
-            Some(
-                self.config
-                    .language_id_map
-                    .get(lang_code)
-                    .copied()
-                    .unwrap_or(0),
-            )
+            match params.language_override {
+                Some(_) => override_language_id,
+                None => Some(
+                    self.config
+                        .language_id_map
+                        .get(self.detect_language(text))
+                        .copied()
+                        .unwrap_or(0),
+                ),
+            }
         } else {
             None
         };
@@ -609,11 +627,17 @@ impl PiperVoice {
 
     /// [`Self::phonemize_to_ids`] で、`language` を指定した場合は
     /// [`SynthesisParams::language_override`] と同じくラテン文字をその言語として読む。
+    /// モデルの `language_id_map` に無いコードは [`PiperError::UnsupportedLanguage`]。
     pub fn phonemize_to_ids_with_language(
         &self,
         text: &str,
         language: Option<&str>,
     ) -> Result<Vec<i64>, PiperError> {
+        // The same check as synthesis: a code the model's language_id_map
+        // lacks is an error (Issue #1019).
+        if let Some(code) = language {
+            self.config.resolve_language_id(code)?;
+        }
         let (ids, _prosody) =
             text_to_ids_and_prosody(self.phonemizer.as_ref(), &self.config, text, language)?;
         Ok(ids)
@@ -1641,5 +1665,219 @@ mod tests {
              observed {} unique thread IDs",
             n_threads
         );
+    }
+}
+
+/// Language codes through the `PiperVoice` entry (Issue #1399 / #1019).
+///
+/// `docs/spec/pt-dialect-contract.toml` `[language_codes]`: `pt` / `pt-BR` /
+/// `pt-br` read Brazilian Portuguese, `pt-PT` / `pt-pt` European, and all
+/// five take the model's `"pt"` language ID. A code the model's
+/// `language_id_map` lacks is an error.
+///
+/// The tests go through [`PiperVoice::create_phonemizer`] and
+/// [`text_to_ids_and_prosody`], the two functions [`PiperVoice::load`] and
+/// [`PiperVoice::phonemize_to_ids_with_language`] /
+/// [`PiperVoice::synthesize_with_params`] use, and through a loaded
+/// `PiperVoice` when the test model is present. The expected tokens come
+/// from `tests/fixtures/g2p/pt_dialect_parity.json` (`tʃ` / `dʒ` in IPA
+/// there, one PUA codepoint here).
+#[cfg(test)]
+mod language_code_tests {
+    use super::*;
+    use std::collections::{BTreeSet, HashMap};
+    use std::path::PathBuf;
+
+    use piper_plus_g2p::token_map::token_to_pua;
+    use serde_json::{Value, json};
+
+    const PORTUGUESE_CODES: [&str; 5] = ["pt", "pt-BR", "pt-br", "pt-PT", "pt-pt"];
+
+    fn repo_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .expect("repository root")
+            .to_path_buf()
+    }
+
+    fn load_fixture() -> Value {
+        let path = repo_root().join("tests/fixtures/g2p/pt_dialect_parity.json");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        serde_json::from_str(&text)
+            .unwrap_or_else(|e| panic!("cannot parse {}: {e}", path.display()))
+    }
+
+    /// The fixture's IPA token, as the runtime emits it.
+    fn expected_token(token: &str) -> String {
+        if token.chars().count() == 1 {
+            return token.to_string();
+        }
+        token_to_pua(token)
+            .unwrap_or_else(|| panic!("multi-codepoint token {token:?} has no PUA mapping"))
+            .to_string()
+    }
+
+    fn is_brazilian(code: &str) -> bool {
+        match code {
+            "pt" | "pt-BR" | "pt-br" => true,
+            "pt-PT" | "pt-pt" => false,
+            other => panic!("not a Portuguese code: {other}"),
+        }
+    }
+
+    /// `(word, br tokens, eu tokens)` for every fixture example.
+    fn examples() -> Vec<(String, Vec<String>, Vec<String>)> {
+        let fixture = load_fixture();
+        let tokens = |v: &Value| -> Vec<String> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|t| expected_token(t.as_str().unwrap()))
+                .collect()
+        };
+        let mut out = Vec::new();
+        for case in fixture["test_cases"].as_array().expect("test_cases") {
+            for example in case["examples"].as_array().expect("examples") {
+                out.push((
+                    example["word"].as_str().unwrap().to_string(),
+                    tokens(&example["br"]),
+                    tokens(&example["eu"]),
+                ));
+            }
+        }
+        assert!(!out.is_empty(), "fixture has no examples");
+        out
+    }
+
+    /// A multilingual config whose `phoneme_id_map` holds every fixture
+    /// token (pad / BOS / EOS are 0 / 1 / 2, the tokens 10 and up).
+    fn pt_config() -> VoiceConfig {
+        let mut symbols = BTreeSet::new();
+        for (_, br, eu) in examples() {
+            symbols.extend(br);
+            symbols.extend(eu);
+        }
+        let mut id_map = serde_json::Map::new();
+        id_map.insert("_".into(), json!([0]));
+        id_map.insert("^".into(), json!([1]));
+        id_map.insert("$".into(), json!([2]));
+        for (i, s) in symbols.iter().enumerate() {
+            id_map.insert(s.clone(), json!([10 + i as i64]));
+        }
+        serde_json::from_value(json!({
+            "num_speakers": 1,
+            "num_languages": 3,
+            "phoneme_type": "multilingual",
+            "phoneme_id_map": id_map,
+            "language_id_map": {"es": 0, "fr": 1, "pt": 2},
+        }))
+        .unwrap()
+    }
+
+    fn token_ids(config: &VoiceConfig, tokens: &[String]) -> Vec<i64> {
+        tokens
+            .iter()
+            .flat_map(|t| config.phoneme_id_map[t].clone())
+            .collect()
+    }
+
+    #[test]
+    fn every_portuguese_code_reads_its_dialect_through_the_voice_pipeline() {
+        let config = pt_config();
+        let phonemizer = PiperVoice::create_phonemizer(&config, None).unwrap();
+        let mut failures = Vec::new();
+        for code in PORTUGUESE_CODES {
+            for (word, br, eu) in examples() {
+                let want = token_ids(&config, if is_brazilian(code) { &br } else { &eu });
+                match text_to_ids_and_prosody(phonemizer.as_ref(), &config, &word, Some(code)) {
+                    Ok((ids, _)) => {
+                        // Drop pad / BOS / EOS: the fixture holds the phonemes only.
+                        let got: Vec<i64> = ids.into_iter().filter(|id| *id > 2).collect();
+                        if got != want {
+                            failures.push(format!("{code} {word}: got {got:?}, want {want:?}"));
+                        }
+                    }
+                    Err(e) => failures.push(format!("{code} {word}: {e}")),
+                }
+            }
+        }
+        assert!(failures.is_empty(), "drift:\n{}", failures.join("\n"));
+    }
+
+    /// Auto-detection (no language) is unchanged: Latin text of a model
+    /// whose first Latin language is `es` still reads as Spanish, and the
+    /// added `pt-PT` phonemizer is never the default.
+    #[test]
+    fn auto_detection_does_not_pick_european_portuguese() {
+        let config = pt_config();
+        let phonemizer = PiperVoice::create_phonemizer(&config, None).unwrap();
+        assert_eq!(phonemizer.detect_primary_language("altitude"), "es");
+        assert_eq!(phonemizer.language_code(), "es");
+    }
+
+    /// A loaded `PiperVoice` with the 6-language test model
+    /// (`language_id_map` ja/en/zh/es/fr/pt). The model's map lacks the EU
+    /// symbol `ɫ`, so only examples whose tokens it maps are compared.
+    #[test]
+    fn loaded_voice_reads_portuguese_codes_and_rejects_unknown_ones() {
+        let model = repo_root().join("test/models/multilingual-test-medium.onnx");
+        if !model.exists() {
+            eprintln!("skip: {} not found", model.display());
+            return;
+        }
+        let voice = match PiperVoice::load(&model, None, "cpu") {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("skip: failed to load test model: {e}");
+                return;
+            }
+        };
+        let config = voice.config().clone();
+        let pad_bos_eos: Vec<i64> = ["_", "^", "$"]
+            .iter()
+            .flat_map(|t| config.phoneme_id_map[*t].clone())
+            .collect();
+        let mut compared: HashMap<&str, usize> = HashMap::new();
+        let mut failures = Vec::new();
+        for code in PORTUGUESE_CODES {
+            for (word, br, eu) in examples() {
+                let want_tokens = if is_brazilian(code) { &br } else { &eu };
+                if !want_tokens
+                    .iter()
+                    .all(|t| config.phoneme_id_map.contains_key(t))
+                {
+                    continue;
+                }
+                let want = token_ids(&config, want_tokens);
+                let got: Vec<i64> = voice
+                    .phonemize_to_ids_with_language(&word, Some(code))
+                    .unwrap_or_else(|e| panic!("{code} {word}: {e}"))
+                    .into_iter()
+                    .filter(|id| !pad_bos_eos.contains(id))
+                    .collect();
+                if got != want {
+                    failures.push(format!("{code} {word}: got {got:?}, want {want:?}"));
+                }
+                *compared.entry(code).or_insert(0) += 1;
+            }
+        }
+        assert!(failures.is_empty(), "drift:\n{}", failures.join("\n"));
+        for code in PORTUGUESE_CODES {
+            assert!(
+                compared.get(code).copied().unwrap_or(0) > 0,
+                "{code}: nothing compared"
+            );
+        }
+
+        for code in ["ko", "sv", "PT-pt"] {
+            match voice.phonemize_to_ids_with_language("altitude", Some(code)) {
+                Err(PiperError::UnsupportedLanguage { code: message }) => {
+                    assert!(message.contains(code), "{message}");
+                }
+                other => panic!("{code}: expected UnsupportedLanguage, got {other:?}"),
+            }
+        }
     }
 }

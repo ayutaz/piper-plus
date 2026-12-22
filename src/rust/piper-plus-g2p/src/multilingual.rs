@@ -666,6 +666,7 @@ impl MultilingualPhonemizer {
         text: &str,
         language: &str,
     ) -> Result<(Vec<String>, Vec<Option<ProsodyInfo>>), G2pError> {
+        let language = crate::language_code::phonemizer_language(language);
         if let Some(phonemizer) = self.phonemizers.get(language) {
             let (tokens, prosody) = phonemizer.phonemize_with_prosody(text)?;
 
@@ -860,7 +861,10 @@ impl Phonemizer for MultilingualPhonemizer {
         language: Option<&str>,
     ) -> Result<(Vec<String>, Vec<Option<ProsodyInfo>>, String), G2pError> {
         // Non-Latin or unsupported languages are recognised by their script.
+        // `pt-BR` / `pt-br` / `pt-pt` name the `pt` / `pt-PT` phonemizers
+        // (docs/spec/pt-dialect-contract.toml [language_codes]).
         let detector = language
+            .map(crate::language_code::phonemizer_language)
             .and_then(|l| self.latin_detectors.get(l))
             .unwrap_or(&self.detector);
         self.phonemize_segments(text, detector)

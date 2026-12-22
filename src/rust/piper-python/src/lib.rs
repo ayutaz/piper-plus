@@ -233,6 +233,10 @@ impl PiperVoice {
     ///         When provided and the model supports it, takes priority over speaker_id.
     ///     language: Language code override (e.g. ``"ja"``, ``"en"``).
     ///         If omitted, the phonemizer auto-detects the language.
+    ///         ``"pt"`` / ``"pt-BR"`` / ``"pt-br"`` read Brazilian and
+    ///         ``"pt-PT"`` / ``"pt-pt"`` European Portuguese (all use the
+    ///         model's ``"pt"`` language ID). A code the model's
+    ///         ``language_id_map`` lacks raises ValueError.
     ///     noise_scale: Noise scale for VITS stochastic synthesis (default: 0.4).
     ///     length_scale: Duration scale -- values > 1.0 produce slower speech (default: 1.0).
     ///     noise_w: Noise weight for duration predictor (default: 0.5).
@@ -303,6 +307,10 @@ impl PiperVoice {
     ///         When provided and the model supports it, takes priority over speaker_id.
     ///     language: Language code override (e.g. ``"ja"``, ``"en"``).
     ///         If omitted, the phonemizer auto-detects each text's language.
+    ///         ``"pt"`` / ``"pt-BR"`` / ``"pt-br"`` read Brazilian and
+    ///         ``"pt-PT"`` / ``"pt-pt"`` European Portuguese (all use the
+    ///         model's ``"pt"`` language ID). A code the model's
+    ///         ``language_id_map`` lacks raises ValueError.
     ///     noise_scale: Noise scale for VITS stochastic synthesis (default: 0.4).
     ///     length_scale: Duration scale -- values > 1.0 produce slower speech (default: 1.0).
     ///     noise_w: Noise weight for duration predictor (default: 0.5).
