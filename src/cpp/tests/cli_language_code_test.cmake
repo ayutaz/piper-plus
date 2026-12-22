@@ -13,6 +13,11 @@
 #   - An empty code (--language "", a JSON line's "language": "") is no
 #     language: no error and no warning.
 
+# `cmake -P` sets no policies, so without this CMake 3.x runs the script with
+# CMP0057 (if IN_LIST) and CMP0054 (quoted if arguments) OLD: `IN_LIST` is an
+# "Unknown arguments specified" error. Same minimum as the root CMakeLists.txt.
+cmake_minimum_required(VERSION 3.15)
+
 foreach(var PIPER_CLI MODEL WORK_DIR SOURCE_DIR)
   if(NOT DEFINED ${var})
     message(FATAL_ERROR "${var} is not set")
