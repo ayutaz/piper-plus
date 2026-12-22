@@ -82,7 +82,8 @@ piper-plus の **ランタイム横断の仕様・整合契約** の目次。`.t
   - `implemented` — `files` (実装) と `tests` と `refs`。各テストファイルは test を宣言し、`refs` のどれかをコードで参照する (fixture 名は文字列のパス、`--flag` は文字列の中のトークン、それ以外は識別子か文字列そのもの。コメントと docstring は数えない)。本番の入口 (公開 API・CLI) を通すテスト、共通 fixture を読むテストを書く。別ランタイムの実装を出すだけのラッパーは `via = "<ランタイム>"` で、`tests` を省いてよい。
   - `n/a` — `reason`。そのランタイムにこの振る舞いの入口が無い (G2P 専用のパッケージに合成の機能、など)。
   - `gap` — `reason`。入口はあるのに振る舞いが無い・違う。直していない差を正直に書く。
-- **gap は増やせない。** gap の数は `max_gaps` と一致しないと落ちる。gap を足す PR は落ち、gap を閉じた PR は `max_gaps` を下げるまで落ちる (ratchet)。新しい振る舞いは、当てはまる全ランタイムで実装するか、できない理由を PR に書いてレビューを通す。
+- **env 変数の差もセルに書く。** 機能の `env` に載せた変数を、`implemented` (via 以外) のセルは読むか、代わりに読むファイルを `env_elsewhere` (`{ 変数 = "パス" }`、そのファイルのコードが読むことを gate が確かめる) に書くか、読まない理由を `env_missing` (`{ 変数 = "理由" }`) に書く。`env_missing` は gap に数える。
+- **gap は増やせない。** gap の数 (`gap` のセル + `env_missing` の項目) は `max_gaps` と一致しないと落ちる。gap を足す PR は落ち、gap を閉じた PR は `max_gaps` を下げるまで落ちる (ratchet)。新しい振る舞いは、当てはまる全ランタイムで実装するか、できない理由を PR に書いてレビューを通す。
 - **在庫は機械で集める。** ランタイムのコード (テストを除く) が読む `PIPER_PLUS_*` env 変数、`[[inventory.cli]]` の CLI が宣言するフラグ、`[[inventory.languages]]` の言語コードは、どれかの機能の `env` / `cli_flags` / `language` に載っていないと落ちる。env 変数を読むランタイムのセルは `implemented`、フラグを宣言する CLI のセルは `n/a` 以外。利用者が設定しない内部の env 変数 (子プロセスへの受け渡しなど) は `[inventory.env_exempt]` に理由を書く。コードから消えた項目が台帳に残っていても落ちる。
 - 契約 toml がある機能は `contract = "docs/spec/<x>.toml"` と `gates` を書く。`/check-cross-runtime` の `features` はこの台帳を読む。
 

@@ -22,15 +22,19 @@ This gate checks:
   (a comment or a docstring does not count, ``scripts/gate_source.py``). A
   wrapper cell may give ``via = "<runtime>"`` instead of its own tests; the
   runtime it names must be ``implemented`` itself;
-* the number of ``gap`` cells equals ``max_gaps``: a new gap fails, and a
-  closed gap fails until ``max_gaps`` is lowered, so the number only goes down;
+* the number of gaps (``gap`` cells + ``env_missing`` entries) equals
+  ``max_gaps``: a new gap fails, and a closed gap fails until ``max_gaps`` is
+  lowered, so the number only goes down;
 * the inventory. What the runtimes' code exposes is collected mechanically and
   must be in the ledger:
 
   - every ``PIPER_PLUS_*`` env variable that runtime code (not tests) reads:
     it belongs to a feature's ``env`` (or to ``[inventory.env_exempt]`` with a
     reason), and the feature's cell for each runtime that reads it is
-    ``implemented``;
+    ``implemented``. An implemented cell (not ``via``) of that feature reads
+    the variable too, or names the file that reads it for it
+    (``env_elsewhere``, checked in code), or says why not (``env_missing``,
+    counted as a gap);
   - every CLI flag declared by the CLI sources of ``[[inventory.cli]]``
     (``scripts/check_cli_flag_parity.py`` reads the declarations): it belongs
     to a feature's ``cli_flags``, and the feature's cell for that runtime is not
@@ -254,6 +258,15 @@ def check_cell(root: Path, where: str, cell: object, cells: dict) -> list[str]:
     status = cell.get("status")
     if status not in STATUSES:
         return [f"{where}: status {status!r}, expected one of {STATUSES}"]
+    for field, meaning in (
+        ("env_missing", "the reason the runtime does not read it"),
+        ("env_elsewhere", "the file outside this runtime that reads it for it"),
+    ):
+        value = cell.get(field, {})
+        if not isinstance(value, dict) or not all(isinstance(v, str) and v.strip() for v in value.values()):
+            return [f"{where}: {field} maps an env variable to {meaning}"]
+        if value and (status != "implemented" or cell.get("via") is not None):
+            return [f"{where}: {field} belongs to an implemented cell without via"]
     if status != "implemented":
         reason = cell.get("reason")
         if not isinstance(reason, str) or not reason.strip():
@@ -334,13 +347,18 @@ def check_features(root: Path, features: list, labels: list[str]) -> list[str]:
 
 
 def count_gaps(features: list) -> int:
-    return sum(
-        1
-        for f in features
-        if isinstance(f, dict) and isinstance(f.get("cells"), dict)
-        for cell in f["cells"].values()
-        if isinstance(cell, dict) and cell.get("status") == "gap"
-    )
+    """``gap`` cells plus the env variables implemented cells do not read."""
+    total = 0
+    for feature in features:
+        if not isinstance(feature, dict) or not isinstance(feature.get("cells"), dict):
+            continue
+        for cell in feature["cells"].values():
+            if not isinstance(cell, dict):
+                continue
+            total += cell.get("status") == "gap"
+            missing = cell.get("env_missing", {})
+            total += len(missing) if isinstance(missing, dict) else 0
+    return total
 
 
 def check_gaps(matrix: dict, features: list) -> list[str]:
@@ -350,12 +368,12 @@ def check_gaps(matrix: dict, features: list) -> list[str]:
     have = count_gaps(features)
     if have > limit:
         return [
-            f"{MATRIX}: {have} gap cells, max_gaps is {limit}. A new behaviour is "
+            f"{MATRIX}: {have} gaps (gap cells + env_missing entries), max_gaps is {limit}. A new behaviour is "
             "implemented in every runtime it applies to, or the PR says why it cannot be; "
             "max_gaps does not go up"
         ]
     if have < limit:
-        return [f"{MATRIX}: {have} gap cells, max_gaps is {limit}; lower max_gaps to {have}"]
+        return [f"{MATRIX}: {have} gaps (gap cells + env_missing entries), max_gaps is {limit}; lower max_gaps to {have}"]
     return []
 
 
@@ -454,6 +472,18 @@ def scan_languages(root: Path, sources: list) -> tuple[set[str], list[str]]:
     return codes, errors
 
 
+def _check_elsewhere(root: Path, where: str, name: str, rel: str) -> list[str]:
+    """``env_elsewhere``: the named file really reads the variable in code."""
+    path = root / rel
+    if not path.is_file():
+        return [f"{MATRIX}: {where}: env_elsewhere {name} names {rel}, which does not exist"]
+    source = parse_source(path)
+    js = path.suffix in JS_SUFFIXES and re.search(rf"\bprocess\.env\.{name}\b", source.code)
+    if name not in source.literals and not js:
+        return [f"{MATRIX}: {where}: env_elsewhere {name} names {rel}, whose code does not read {name}"]
+    return []
+
+
 def check_inventory(root: Path, matrix: dict, features: list, rows: list[tuple[str, str]]) -> list[str]:
     inventory = matrix.get("inventory", {})
     errors: list[str] = []
@@ -489,6 +519,40 @@ def check_inventory(root: Path, matrix: dict, features: list, rows: list[tuple[s
                     f"inventory: {sorted(readers[label])[0]} ({label}) reads {name}, "
                     f"but {cells}; make it implemented"
                 )
+    # An implemented cell (not via) of a feature with env variables reads each
+    # of them, or says in env_missing why not; each such entry counts as a gap.
+    for key, feature in by_key.items():
+        names = feature.get("env", [])
+        for label, cell in feature.get("cells", {}).items():
+            if not isinstance(cell, dict) or cell.get("status") != "implemented" or cell.get("via"):
+                continue
+            missing = cell.get("env_missing", {})
+            elsewhere = cell.get("env_elsewhere", {})
+            if not isinstance(missing, dict) or not isinstance(elsewhere, dict):
+                continue
+            for field, table in (("env_missing", missing), ("env_elsewhere", elsewhere)):
+                for name in table:
+                    if name not in names:
+                        errors.append(f"{MATRIX}: {key} / {label}: {field} {name} is not in the env of {key}")
+            for name in names:
+                reads = label in env.get(name, {})
+                if name in missing and name in elsewhere:
+                    errors.append(f"{MATRIX}: {key} / {label}: {name} is in both env_missing and env_elsewhere")
+                elif reads and (name in missing or name in elsewhere):
+                    field = "env_missing" if name in missing else "env_elsewhere"
+                    errors.append(
+                        f"inventory: {key} / {label} lists {name} in {field} but reads it "
+                        f"({sorted(env[name][label])[0]}); remove the entry"
+                        + (" and lower max_gaps" if field == "env_missing" else "")
+                    )
+                elif name in elsewhere:
+                    errors += _check_elsewhere(root, f"{key} / {label}", name, elsewhere[name])
+                elif not reads and name not in missing:
+                    errors.append(
+                        f"inventory: {key} / {label} does not read {name} (no runtime code of {label} names it); "
+                        f"read it, add env_elsewhere.{name} = \"<file that reads it for this runtime>\", "
+                        f"or add env_missing.{name} = \"<reason>\" (it counts as a gap)"
+                    )
     for name, keys in env_owner.items():
         if name not in env:
             errors.append(f"{MATRIX}: env {name} of {', '.join(keys)} is read by no runtime code (stale)")

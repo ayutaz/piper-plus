@@ -21,11 +21,17 @@
 #   gap          reason: the entry point exists and the behaviour is missing
 #                or different. Not fixed here; the gate counts them.
 #
-# Ratchet: the number of gap cells equals max_gaps. A new gap fails; closing a
-# gap fails until max_gaps is lowered to the new count.
+# Env variables: a feature lists the PIPER_PLUS_* variables of the behaviour in
+# env. An implemented cell (not via) reads each of them, or names the file
+# outside the runtime that reads it for it (env_elsewhere, checked in code), or
+# says why it does not (env_missing = a gap: the runtime has the behaviour but
+# not the variable).
+#
+# Ratchet: the number of gaps (gap cells + env_missing entries) equals
+# max_gaps. A new gap fails; closing a gap fails until max_gaps is lowered.
 
 schema_version = 1
-max_gaps = 138
+max_gaps = 178
 
 [meta]
 spec_version = "1.0"
@@ -2470,6 +2476,11 @@ tests = ["src/rust/piper-core/tests/test_ort_session_contract.rs"]
 refs = ["contract.json"]
 note = "セッション設定・warmup (OnnxEngine::warmup / PiperVoice::warmup)・.opt.onnx キャッシュを持つ。3 つの env はどれも読まない: warmup は呼び出し側 (CLI) が呼ぶかどうかで決まり、キャッシュは止められず、intra threads は available_parallelism().min(4) 固定。契約 [env_vars.implementation_status] は Rust を warmup=CLI、cache/intra='-' としており、要求どおり"
 
+[feature.cells."Rust core".env_missing]
+PIPER_PLUS_DISABLE_WARMUP = "warmup は呼び出し側 (Rust CLI の --no-warmup) が PiperVoice::warmup を呼ぶかで決まり、env は読まない"
+PIPER_PLUS_DISABLE_CACHE = ".opt.onnx キャッシュを止める手段が無い"
+PIPER_PLUS_INTRA_THREADS = "intra threads は available_parallelism().min(4) 固定で、指定できない"
+
 [feature.cells."Rust CLI"]
 status = "implemented"
 via = "Rust core"
@@ -2484,6 +2495,9 @@ files = ["src/go/piperplus/ort_session.go", "src/go/piperplus/device.go"]
 tests = ["src/go/piperplus/ort_session_contract_test.go", "src/go/piperplus/ort_session_env_test.go"]
 refs = ["contract.json", "env_parse_cases.json"]
 note = "PIPER_PLUS_DISABLE_WARMUP と PIPER_PLUS_INTRA_THREADS を読む。.opt.onnx キャッシュは無く PIPER_PLUS_DISABLE_CACHE も読まない (契約 [cache.exceptions] go = \"deferred\" で認められている)"
+
+[feature.cells."Go runtime".env_missing]
+PIPER_PLUS_DISABLE_CACHE = ".opt.onnx キャッシュが無い (契約 [cache.exceptions] go = deferred)"
 
 [feature.cells."Go CLI"]
 status = "implemented"
@@ -2500,6 +2514,10 @@ tests = ["src/cpp/tests/test_ort_session_contract.cpp", "src/cpp/tests/test_warm
 refs = ["contract.json", "warmupModel"]
 note = "セッション設定と warmup (CLI は --no-warmup / --test-mode で飛ばす、piper_plus_create() は常に実行) と PIPER_PLUS_DISABLE_WARMUP を持つ。.opt.onnx キャッシュは無く PIPER_PLUS_DISABLE_CACHE も読まない (契約 [cache.exceptions] は go だけを挙げ、C++ はコメントで deferred と書くのみ)。PIPER_PLUS_INTRA_THREADS は読まず、スレッド数は C API の PiperPlusConfig.num_threads だけで指定でき、C++ CLI にはスレッド数のフラグが無い (契約表は C++ intra threads を 'CLI' と書いており食い違う)"
 
+[feature.cells."C API".env_missing]
+PIPER_PLUS_DISABLE_CACHE = ".opt.onnx キャッシュが無い (契約は C++ を deferred とコメントで書くだけ)"
+PIPER_PLUS_INTRA_THREADS = "スレッド数は C API の PiperPlusConfig.num_threads だけで指定し、C++ CLI にはフラグも無い"
+
 [feature.cells."iOS SPM"]
 status = "implemented"
 via = "C API"
@@ -2513,6 +2531,11 @@ tests = ["docker/python-inference/test_openai_api.py", "docker/python-inference/
 refs = ["create_session_with_cache", "PIPER_PLUS_DISABLE_CACHE"]
 note = "Python runtime の voice.py ではなく piper_train.ort_utils の create_session_with_cache / warmup_onnx_session を使う。3 つの env は ort_utils が読む"
 
+[feature.cells."Docker python-inference".env_elsewhere]
+PIPER_PLUS_DISABLE_WARMUP = "src/python/piper_train/ort_utils.py"
+PIPER_PLUS_DISABLE_CACHE = "src/python/piper_train/ort_utils.py"
+PIPER_PLUS_INTRA_THREADS = "src/python/piper_train/ort_utils.py"
+
 [feature.cells."Docker webui"]
 status = "implemented"
 files = ["docker/webui/app.py", "src/python/piper_train/ort_utils.py"]
@@ -2521,6 +2544,12 @@ refs = ["create_session_with_cache"]
 note = "piper_train.ort_utils の create_session_with_cache(device=\"cpu\", intra_op_threads=1) と warmup_onnx_session を使う (env > 引数の順なので PIPER_PLUS_INTRA_THREADS が 1 を上書きする)。テストは ort_utils の部品テストだけで app.py の経路を通すものは無い"
 
 # ---------------------------------------------------------------------------
+
+[feature.cells."Docker webui".env_elsewhere]
+PIPER_PLUS_DISABLE_WARMUP = "src/python/piper_train/ort_utils.py"
+PIPER_PLUS_DISABLE_CACHE = "src/python/piper_train/ort_utils.py"
+PIPER_PLUS_INTRA_THREADS = "src/python/piper_train/ort_utils.py"
+
 [[feature]]
 key = "g2p_parallelism"
 label = "G2P の文単位並列 (Issue #383)"
@@ -2618,6 +2647,9 @@ tests = ["src/python_run/tests/test_piper_plus_engine.py"]
 refs = ["_get_providers"]
 note = "部分実装: CLI は --cuda (CUDA device 0 固定、キャッシュ名 cuda0) だけで device id を選べない。PiperPlus API は device=\"cuda:N\" で id を選べる。PIPER_PLUS_GPU_DEVICE_ID は読まない。--cuda を通す CLI テストは無く、テストは API の provider 解決 (_get_providers) の部品テスト"
 
+[feature.cells."Python runtime".env_missing]
+PIPER_PLUS_GPU_DEVICE_ID = "CLI は --cuda (device 0 固定)、API は device=\"cuda:N\" で選び、env を読まない"
+
 [feature.cells."C# Core"]
 status = "implemented"
 files = ["src/csharp/PiperPlus.Core/Inference/SessionFactory.cs"]
@@ -2639,6 +2671,9 @@ tests = ["src/rust/piper-core/tests/test_device.rs"]
 refs = ["enumerate_devices"]
 note = "\"cpu\" / \"cuda[:N]\" / \"coreml\" / \"directml[:N]\" / \"tensorrt[:N]\" / \"auto\" を解析し、enumerate_devices で一覧を出す。PIPER_PLUS_GPU_DEVICE_ID は読まない"
 
+[feature.cells."Rust core".env_missing]
+PIPER_PLUS_GPU_DEVICE_ID = "--device cuda:N の文字列で選び、env を読まない"
+
 [feature.cells."Rust CLI"]
 status = "implemented"
 via = "Rust core"
@@ -2653,6 +2688,9 @@ files = ["src/go/piperplus/device.go"]
 tests = ["src/go/piperplus/device_test.go"]
 refs = ["ParseDevice"]
 note = "ParseDevice で \"cuda[:N]\" 等を解析し EP を付ける (失敗時 CPU)。PIPER_PLUS_GPU_DEVICE_ID は読まない"
+
+[feature.cells."Go runtime".env_missing]
+PIPER_PLUS_GPU_DEVICE_ID = "--device cuda:N (ParseDevice) で選び、env を読まない"
 
 [feature.cells."Go CLI"]
 status = "implemented"
@@ -2681,6 +2719,10 @@ refs = ["create_session_options"]
 note = "--device auto/cpu/gpu を piper_train.ort_utils.create_session_with_cache(device=...) に渡す。device id は選べず PIPER_PLUS_GPU_DEVICE_ID も読まない。テストは ort_utils の部品テストだけ"
 
 # ---------------------------------------------------------------------------
+
+[feature.cells."Docker python-inference".env_missing]
+PIPER_PLUS_GPU_DEVICE_ID = "--device auto/cpu/gpu だけで device id を選べず、env も読まない"
+
 [[feature]]
 key = "batch_mode"
 label = "バッチ合成 (--batch: テキストファイル 1 行 1 発話を出力ディレクトリへ)"
@@ -2872,6 +2914,9 @@ tests = ["src/python_run/tests/test_model_notice.py", "src/python_run/tests/test
 refs = ["--data-dir", "--download-dir", "cache_dir"]
 note = "--data-dir (複数指定可)・--download-dir と API の cache_dir 引数で保存先を指定できる。ただし PIPER_PLUS_MODEL_DIR を読まない (test/model_resolution_vectors.json の cache_directory.env_override に反する)。既定も CLI はカレントディレクトリ、API は ~/.cache/piper-plus/models で、vectors の platform_defaults と違う。--model-dir は無い"
 
+[feature.cells."Python runtime".env_missing]
+PIPER_PLUS_MODEL_DIR = "--data-dir / --download-dir と API の cache_dir で指定し、env を読まない (test/model_resolution_vectors.json の env_override に反する)"
+
 [feature.cells."C# Core"]
 status = "implemented"
 files = ["src/csharp/PiperPlus.Core/Config/ModelManager.cs"]
@@ -2892,6 +2937,9 @@ files = ["src/rust/piper-core/src/model_download.rs"]
 tests = ["src/rust/piper-core/tests/test_model_download.rs"]
 refs = ["default_model_dir"]
 note = "default_model_dir() が OS ごとの既定 (XDG_DATA_HOME / APPDATA など) を返し、resolve_model_path は model_dir を引数で受ける。PIPER_PLUS_MODEL_DIR はコアでは読まず Rust CLI が読む"
+
+[feature.cells."Rust core".env_elsewhere]
+PIPER_PLUS_MODEL_DIR = "src/rust/piper-cli/src/main.rs"
 
 [feature.cells."Rust CLI"]
 status = "implemented"
@@ -2956,12 +3004,18 @@ tests = ["src/csharp/PiperPlus.Core.Tests/PiperConfigTests.cs"]
 refs = ["PIPER_PLUS_DEFAULT_CONFIG", "FindConfigPath"]
 note = "Core が読むのは PIPER_PLUS_DEFAULT_CONFIG だけ (PiperConfig.FindConfigPath)。PIPER_PLUS_DEFAULT_MODEL は C# CLI が読む"
 
+[feature.cells."C# Core".env_elsewhere]
+PIPER_PLUS_DEFAULT_MODEL = "src/csharp/PiperPlus.Cli/Program.cs"
+
 [feature.cells."C# CLI"]
 status = "implemented"
 files = ["src/csharp/PiperPlus.Cli/Program.cs"]
 tests = ["src/csharp/PiperPlus.Core.Tests/CliIntegrationTests.cs"]
 refs = ["PIPER_PLUS_DEFAULT_MODEL"]
 note = "PIPER_PLUS_DEFAULT_MODEL は Program.cs:477 で読む。DEFAULT_CONFIG は Core の FindConfigPath 経由。テストは env を null で消すだけで、env の値が既定モデルとして使われることは確かめていない"
+
+[feature.cells."C# CLI".env_elsewhere]
+PIPER_PLUS_DEFAULT_CONFIG = "src/csharp/PiperPlus.Core/Config/PiperConfig.cs"
 
 [feature.cells."Rust CLI"]
 status = "implemented"
@@ -2977,12 +3031,18 @@ tests = ["src/go/piperplus/config_test.go"]
 refs = ["PIPER_PLUS_DEFAULT_CONFIG", "FindConfigPath"]
 note = "FindConfigPath が PIPER_PLUS_DEFAULT_CONFIG を読む (指定ファイルが無ければエラー)。PIPER_PLUS_DEFAULT_MODEL はライブラリでは読まず Go CLI が読む"
 
+[feature.cells."Go runtime".env_elsewhere]
+PIPER_PLUS_DEFAULT_MODEL = "src/go/cmd/piper-plus/main.go"
+
 [feature.cells."Go CLI"]
 status = "implemented"
 files = ["src/go/cmd/piper-plus/main.go", "src/go/cmd/piper-plus/serve.go"]
 tests = ["src/go/cmd/piper-plus/model_notice_test.go"]
 refs = ["PIPER_PLUS_DEFAULT_MODEL"]
 note = "合成と serve の両方で、--model が無いとき PIPER_PLUS_DEFAULT_MODEL を使う。config 側は Go runtime の FindConfigPath による。テストは t.Setenv(\"PIPER_PLUS_DEFAULT_MODEL\", \"\") で消すだけで、env から既定モデルを読む挙動を確かめるテストは無い"
+
+[feature.cells."Go CLI".env_elsewhere]
+PIPER_PLUS_DEFAULT_CONFIG = "src/go/piperplus/config.go"
 
 [feature.cells."C API"]
 status = "implemented"
@@ -3085,12 +3145,18 @@ tests = ["src/python/tests/test_model_manager.py"]
 refs = ["print_model_notice", "PIPER_PLUS_DISABLE_MODEL_NOTICE"]
 note = "inference.py が piper_train.model_manager.print_model_notice を呼ぶ (Python runtime ではなく piper_train の旧カタログ。env もそちらが読む)。テストは部品のもので、Docker の入口を通すテストは無い"
 
+[feature.cells."Docker python-inference".env_elsewhere]
+PIPER_PLUS_DISABLE_MODEL_NOTICE = "src/python/piper_train/model_manager.py"
+
 [feature.cells."Docker webui"]
 status = "implemented"
 files = ["docker/webui/app.py", "src/python/piper_train/model_manager.py"]
 tests = ["src/python/tests/test_model_manager.py"]
 refs = ["print_model_notice", "PIPER_PLUS_DISABLE_MODEL_NOTICE"]
 note = "app.py がセッションを作るときに piper_train.model_manager.print_model_notice を呼ぶ。テストは部品のもので、Docker の入口を通すテストは無い"
+
+[feature.cells."Docker webui".env_elsewhere]
+PIPER_PLUS_DISABLE_MODEL_NOTICE = "src/python/piper_train/model_manager.py"
 
 [feature.cells]
 "Python G2P" = { status = "n/a", reason = "G2P だけのパッケージで、モデルを読む入口が無い" }
@@ -3143,12 +3209,20 @@ tests = ["android/piper-plus-g2p/src/test/java/com/piperplus/g2p/DictionaryDownl
 refs = ["DictionaryDownloader", "installPost9"]
 note = "自動ではなく、アプリが DictionaryDownloader.download() を明示的に呼ぶ。PIPER_PLUS_OFFLINE_MODE / AUTO_DOWNLOAD_DICT は読まない (呼ばなければ通信しない)。JNI 経由の C API も Android では自動ダウンロードしない"
 
+[feature.cells."Kotlin Android".env_missing]
+PIPER_PLUS_OFFLINE_MODE = "自動ダウンロードが無く (アプリが DictionaryDownloader.download() を呼ぶ)、env を読まない"
+PIPER_PLUS_AUTO_DOWNLOAD_DICT = "自動ダウンロードが無く (アプリが DictionaryDownloader.download() を呼ぶ)、env を読まない"
+
 [feature.cells."WASM npm (G2P)"]
 status = "implemented"
 files = ["src/wasm/g2p/src/dict-loader.js", "src/wasm/g2p/src/index.js"]
 tests = ["src/wasm/g2p/test/test-dict-loader.js"]
 refs = ["DictLoader", "loadJaDict"]
 note = "DictLoader.loadJaDict が pyopenjtalk-plus 0.4.1.post9 の sdist を PyPI から取得し、SHA-256 を検証して IndexedDB にキャッシュする (2 回目以降は通信しない)。PIPER_PLUS_OFFLINE_MODE / AUTO_DOWNLOAD_DICT は読まない (ブラウザ向けで env が無い)"
+
+[feature.cells."WASM npm (G2P)".env_missing]
+PIPER_PLUS_OFFLINE_MODE = "ブラウザでも動く npm パッケージで、env を読まない (loadJaDict は常に取得し IndexedDB にキャッシュする)"
+PIPER_PLUS_AUTO_DOWNLOAD_DICT = "ブラウザでも動く npm パッケージで、env を読まない (取得は loadJaDict を呼んだときだけ)"
 
 [feature.cells]
 "Rust CLI" = { status = "n/a", reason = "naist-jdic feature 付きでビルドされ、jpreprocess に同梱の辞書を使う。OpenJTalk 辞書を DL する経路を通らない" }
@@ -3180,6 +3254,10 @@ tests = ["src/csharp/PiperPlus.Core.Tests/DictionaryManagerTests.cs"]
 refs = ["OPENJTALK_DICTIONARY_PATH"]
 note = "OpenJTalk 辞書の場所は OPENJTALK_DICTIONARY_PATH / DOTNETG2P_NAIST_JDIC_PATH / NAIST_JDIC_PATH で指定する。PIPER_PLUS_DICTIONARIES_PATH は読まない (CMU/pinyin は C# CLI のアセンブリに埋め込みで、場所の指定は要らない)"
 
+[feature.cells."C# Core".env_missing]
+PIPER_PLUS_DICTIONARIES_PATH = "OpenJTalk 辞書は OPENJTALK_DICTIONARY_PATH などで指定し、CMU / pinyin は埋め込みで場所を指定しない"
+PIPER_PLUS_DATA_DIR = "辞書の自動ダウンロード先は OS ごとの既定で、Android 用のこの env は読まない"
+
 [feature.cells."C# CLI"]
 status = "implemented"
 via = "C# Core"
@@ -3193,6 +3271,9 @@ files = ["src/go/piperplus/dict_loader.go"]
 tests = ["src/go/piperplus/dict_loader_test.go"]
 refs = ["PIPER_PLUS_DICTIONARIES_PATH", "findDictionaryFile"]
 note = "cmudict_data.json と pinyin_*.json を model_dir → exe/../share/piper-plus/dicts → PIPER_PLUS_DICTIONARIES_PATH の順に探す (C++ の dictionary_search.hpp と同じ 3 段)。OpenJTalk 辞書は別の関数 findOpenJTalkDict が OPENJTALK_DICTIONARY_PATH などで探す。テストは部品の findDictionaryFile を呼ぶもの"
+
+[feature.cells."Go runtime".env_missing]
+PIPER_PLUS_DATA_DIR = "辞書の自動ダウンロードが無く、Android 用のこの env も読まない"
 
 [feature.cells."Go CLI"]
 status = "implemented"
@@ -3218,12 +3299,19 @@ tests = ["android/piper-plus-g2p/src/test/java/com/piperplus/g2p/BundledDictiona
 refs = ["BundledDictionaries", "OpenJTalkDictionary"]
 note = "PIPER_PLUS_DICTIONARIES_PATH は読むのではなく設定する側 (Os.setenv(..., false) で、アプリが先に設定した値は残す)。それを C API の findG2pDictFile が読む。OpenJTalk 辞書は OpenJTalkDictionary.fromPath / fromAssets で渡す"
 
+[feature.cells."Kotlin Android".env_missing]
+PIPER_PLUS_DATA_DIR = "C API の辞書自動ダウンロードを使わず、OpenJTalk 辞書は OpenJTalkDictionary.fromPath / fromAssets で渡す"
+
 [feature.cells."WASM npm (G2P)"]
 status = "implemented"
 files = ["src/wasm/g2p/src/dict-loader.js", "src/wasm/g2p/src/index.js"]
 tests = ["src/wasm/g2p/test/test-dict-loader.js"]
 refs = ["dictUrl"]
 note = "loadJaDict({dictUrl}) で辞書アーカイブの URL を指定する。G2P.create の jaDict / cmuDict / pinyinDict で辞書データを直接渡すこともできる。PIPER_PLUS_DICTIONARIES_PATH は読まない (ブラウザ向け)"
+
+[feature.cells."WASM npm (G2P)".env_missing]
+PIPER_PLUS_DICTIONARIES_PATH = "ブラウザでも動く npm パッケージで、env を読まない。loadJaDict({dictUrl}) や G2P.create の引数で渡す"
+PIPER_PLUS_DATA_DIR = "ブラウザでも動く npm パッケージで、env を読まない。キャッシュは IndexedDB"
 
 [feature.cells]
 "Rust WASM" = { status = "n/a", reason = "ファイルシステムを持たず、辞書は JS が setJapaneseDictionary / setChineseDictionary / setEnglishDictionary にバイト列で渡す" }
@@ -3254,6 +3342,9 @@ tests = ["src/python/g2p/tests/test_custom_dict_contract.py", "src/python/g2p/te
 refs = ["apply_cases.json", "CustomDictionary"]
 note = "JapanesePhonemizer(custom_dict=...) で読みのテキストを置換する。JSON v1.0 / v2.0 だけで TSV は無い。PIPER_PLUS_CUSTOM_DICT_PATH は読まない"
 
+[feature.cells."Python G2P".env_missing]
+PIPER_PLUS_CUSTOM_DICT_PATH = "JapanesePhonemizer(custom_dict=...) の引数で渡す。既定の辞書ディレクトリを env で指定する手段が無い (env を読むのは Go G2P だけ)"
+
 [feature.cells."Python runtime"]
 status = "implemented"
 files = ["src/python_run/piper_plus/__main__.py", "src/python_run/piper_plus/phonemize/japanese.py"]
@@ -3261,12 +3352,18 @@ tests = ["src/python_run/tests/test_custom_dictionary_runtime.py", "src/python_r
 refs = ["apply_cases.json", "--custom-dict"]
 note = "CLI の --custom-dict (繰り返し指定)。JSON v1.0 / v2.0 だけで TSV は無い。読めないファイルは例外で止まる。PIPER_PLUS_CUSTOM_DICT_PATH は読まない。http_server.py に --custom-dict は無い。data/dictionaries/user_custom_dict.json を上方探索で見つけたときは既定辞書として自動で当てる"
 
+[feature.cells."Python runtime".env_missing]
+PIPER_PLUS_CUSTOM_DICT_PATH = "--custom-dict で渡す。既定の辞書ディレクトリを env で指定する手段が無い (env を読むのは Go G2P だけ)"
+
 [feature.cells."C# Core"]
 status = "implemented"
 files = ["src/csharp/PiperPlus.Core/Phonemize/CustomDictionary.cs"]
 tests = ["src/csharp/PiperPlus.Core.Tests/CustomDictionaryContractTests.cs", "src/csharp/PiperPlus.Core.Tests/CustomDictionaryTests.cs"]
 refs = ["apply_cases.json", "LoadDictionary"]
 note = "JSON v1.0 / v2.0 と TSV に対応 (.json 以外の拡張子は TSV として読む)。TSV を読むのは全ランタイムでここだけ"
+
+[feature.cells."C# Core".env_missing]
+PIPER_PLUS_CUSTOM_DICT_PATH = "--custom-dict / API の引数で渡す。既定の辞書ディレクトリを env で指定する手段が無い (env を読むのは Go G2P だけ)"
 
 [feature.cells."C# CLI"]
 status = "implemented"
@@ -3280,6 +3377,9 @@ files = ["src/rust/piper-plus-g2p/src/custom_dict.rs"]
 tests = ["src/rust/piper-plus-g2p/tests/custom_dict_contract.rs"]
 refs = ["apply_cases.json", "CustomDictionary"]
 note = "JSON v1.0 / v2.0 に対応し、TSV は読まない。PIPER_PLUS_CUSTOM_DICT_PATH は読まない"
+
+[feature.cells."Rust G2P".env_missing]
+PIPER_PLUS_CUSTOM_DICT_PATH = "API の引数で渡す。既定の辞書ディレクトリを env で指定する手段が無い (env を読むのは Go G2P だけ)"
 
 [feature.cells."Rust core"]
 status = "implemented"
@@ -3309,6 +3409,9 @@ tests = ["src/go/piperplus/input_sanitize_test.go"]
 refs = ["LoadTextDictJSON", "textDict"]
 note = "WithCustomDict(paths...) を指定すると LoadVoice が LoadTextDictJSONFiles で読み、合成の前にテキストを書き換える。読み込みに失敗しても警告だけで続ける。テストは v.textDict を直接入れる部品レベルのもので、WithCustomDict を通すテストは無い"
 
+[feature.cells."Go runtime".env_missing]
+PIPER_PLUS_CUSTOM_DICT_PATH = "WithCustomDict(paths...) で渡す。env を読む phonemize.FindDefaultDicts はどこからも呼ばれない。既定の辞書ディレクトリを env で指定する手段が無い (env を読むのは Go G2P だけ)"
+
 [feature.cells."Go CLI"]
 status = "implemented"
 via = "Go runtime"
@@ -3321,6 +3424,9 @@ files = ["src/cpp/custom_dictionary.cpp", "src/cpp/custom_dictionary.hpp", "src/
 tests = ["src/cpp/tests/test_custom_dictionary_contract.cpp", "src/cpp/tests/test_custom_dictionary.cpp", "src/cpp/tests/test_c_api_integration.cpp"]
 refs = ["apply_cases.json", "CustomDictionary", "piper_plus_load_custom_dict"]
 note = "JSON v1.0 / v2.0 だけで TSV は無い。CLI の --custom-dict はカンマ区切りで、指定したファイルだけを読む。C API は piper_plus_load_custom_dict / add_dict_word / piper_plus_g2p_load_custom_dict"
+
+[feature.cells."C API".env_missing]
+PIPER_PLUS_CUSTOM_DICT_PATH = "--custom-dict / piper_plus_load_custom_dict で渡す。既定の辞書ディレクトリを env で指定する手段が無い (env を読むのは Go G2P だけ)"
 
 [feature.cells."iOS SPM"]
 status = "implemented"
@@ -3362,12 +3468,24 @@ tests = [
 refs = ["create_app"]
 note = "python -m piper_plus.http_server --host/--port (既定 0.0.0.0:5000)。エンドポイントは / (GET/POST, streaming 可) と /api/phoneme-timing だけ。OpenAI 互換の /v1/audio/speech、API キー認証 (PIPER_PLUS_API_KEYS)、レート制限 (PIPER_PLUS_RATE_LIMIT_*) は無い。console script (piper-plus) からは起動できない"
 
+[feature.cells."Python runtime".env_missing]
+PIPER_PLUS_API_KEYS = "http_server.py に API キー認証が無い"
+PIPER_PLUS_RATE_LIMIT_ENABLED = "http_server.py にレート制限が無い"
+PIPER_PLUS_RATE_LIMIT_LIGHT = "http_server.py にレート制限が無い"
+PIPER_PLUS_RATE_LIMIT_SPEECH = "http_server.py にレート制限が無い"
+
 [feature.cells."Go runtime"]
 status = "implemented"
 files = ["src/go/piperplus/server.go"]
 tests = ["src/go/piperplus/server_test.go", "src/go/piperplus/server_handler_test.go"]
 refs = ["parseSynthesizeQuery", "handleSynthesize", "NewServer"]
 note = "piperplus.NewServer。エンドポイントは /synthesize (GET/POST)、/health、/info だけ。OpenAI 互換 API、/api/phoneme-timing、API キー認証、レート制限は無い"
+
+[feature.cells."Go runtime".env_missing]
+PIPER_PLUS_API_KEYS = "piperplus.NewServer (Go CLI の serve) に API キー認証が無い"
+PIPER_PLUS_RATE_LIMIT_ENABLED = "piperplus.NewServer (Go CLI の serve) にレート制限が無い"
+PIPER_PLUS_RATE_LIMIT_LIGHT = "piperplus.NewServer (Go CLI の serve) にレート制限が無い"
+PIPER_PLUS_RATE_LIMIT_SPEECH = "piperplus.NewServer (Go CLI の serve) にレート制限が無い"
 
 [feature.cells."Go CLI"]
 status = "implemented"
@@ -3416,12 +3534,21 @@ tests = ["src/python_run/tests/test_webui.py", "src/python_run/tests/test_traini
 refs = ["create_interface", "check_training_dependencies", "PIPER_PLUS_TRAINING_PYTHON"]
 note = "python -m piper_plus.webui --host (既定 127.0.0.1) --port (既定 7860)。console script は無い。学習タブが PIPER_PLUS_TRAINING_PYTHON の Python で piper_train を起動する (training_manager.py)。docker/webui/app.py とは別実装"
 
+[feature.cells."Python runtime".env_missing]
+PIPER_PLUS_MODEL = "piper_plus.webui は起動時にモデルを取得しない (docker/webui の entrypoint だけが読む)"
+PIPER_PLUS_OUTPUT_DIR = "piper_plus.webui は出力先を env で変えられない (docker/webui の entrypoint だけが読む)"
+PIPER_PLUS_WEBUI = "piper_plus.webui は単独の起動で、HTTP サーバーに WebUI を載せる切替が無い (docker/python-inference だけが読む)"
+
 [feature.cells."Docker webui"]
 status = "implemented"
 files = ["docker/webui/app.py", "docker/webui/entrypoint.sh", "docker/webui/entrypoint_distroless.py"]
 tests = ["docker/webui/test_app.py"]
 refs = ["_build_session_inputs"]
 note = "app.py --host (既定 0.0.0.0) --port (既定 7860)。合成だけで学習タブは無い。PIPER_PLUS_MODEL (起動時の DL) と PIPER_PLUS_OUTPUT_DIR は entrypoint が読む。test_app.py は app.py の関数を抜き出して呼ぶテストで、entrypoint の env を検査する Python テストは無い (test_entrypoint.sh は grep だけ)"
+
+[feature.cells."Docker webui".env_missing]
+PIPER_PLUS_TRAINING_PYTHON = "docker/webui は合成だけで学習タブが無い"
+PIPER_PLUS_WEBUI = "docker/webui は WebUI だけのコンテナで、切替の env を読まない"
 
 [feature.cells."Docker python-inference"]
 status = "implemented"

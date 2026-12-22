@@ -57,7 +57,7 @@ JA_TEST = "def test_ja():\n    assert phonemize_ja('a')\n"
 def matrix(
     *,
     max_gaps: int = 0,
-    speed_cli: str = 'status = "implemented"\nfiles = ["src/toycli/cli.py"]\ntests = ["src/toycli/test_cli.py"]\nrefs = ["--speed"]',
+    speed_cli: str = 'status = "implemented"\nvia = "Toy core"\nfiles = ["src/toycli/cli.py"]\ntests = ["src/toycli/test_cli.py"]\nrefs = ["--speed"]',
     ja_cli: str = 'status = "n/a"\nreason = "the CLI has no G2P entry"',
     speed_refs: str = '["speed"]',
     extra: str = "",
@@ -249,7 +249,7 @@ def test_via_must_reach_an_implemented_cell(gate, tmp_path):
 def test_more_gaps_than_max_gaps_fails(gate, tmp_path):
     ledger = matrix(ja_cli='status = "gap"\nreason = "no G2P in the CLI"')
     errors = errors_of(gate, make_repo(tmp_path, ledger))
-    assert any("1 gap cells, max_gaps is 0" in e for e in errors), errors
+    assert any("1 gaps (gap cells + env_missing entries), max_gaps is 0" in e for e in errors), errors
     assert errors_of(gate, make_repo(tmp_path, ledger.replace("max_gaps = 0", "max_gaps = 1"))) == []
 
 
@@ -292,6 +292,69 @@ def test_runtime_reading_an_env_needs_an_implemented_cell(gate, tmp_path):
     ledger = matrix(speed_cli='status = "gap"\nreason = "the CLI ignores it"', max_gaps=1)
     errors = errors_of(gate, make_repo(tmp_path, ledger, src__toycli__cli_DOT_py=cli))
     assert any("(Toy cli) reads PIPER_PLUS_SPEED" in e for e in errors), errors
+
+
+def test_implemented_cell_that_does_not_read_the_env_fails(gate, tmp_path):
+    # The CLI implements the feature itself (no via) and does not read the env.
+    cli_impl = (
+        'status = "implemented"\nfiles = ["src/toycli/cli.py"]\n'
+        'tests = ["src/toycli/test_cli.py"]\nrefs = ["--speed"]'
+    )
+    errors = errors_of(gate, make_repo(tmp_path, matrix(speed_cli=cli_impl)))
+    assert any("speed / Toy cli does not read PIPER_PLUS_SPEED" in e for e in errors), errors
+
+
+def test_env_missing_is_required_when_the_cell_does_not_read_the_env(gate, tmp_path):
+    core_impl = matrix().replace(
+        'refs = ["speed"]',
+        'refs = ["speed"]\n[feature.cells."Toy core".env_missing]',
+    )
+    # The core reads it: an env_missing entry for it is stale.
+    stale = core_impl.replace(
+        '[feature.cells."Toy core".env_missing]',
+        '[feature.cells."Toy core".env_missing]\nPIPER_PLUS_SPEED = "does not read it"',
+    ).replace("max_gaps = 0", "max_gaps = 1")
+    errors = errors_of(gate, make_repo(tmp_path, stale))
+    assert any("lists PIPER_PLUS_SPEED in env_missing but reads it" in e for e in errors), errors
+    # The core stops reading it: the cell must say so.
+    no_read = "def speed():\n    return 1\n"
+    cli = CLI + 'import os\nos.environ.get("PIPER_PLUS_SPEED")\n'
+    errors = errors_of(
+        gate,
+        make_repo(tmp_path, matrix(), src__toy__core_DOT_py=no_read, src__toycli__cli_DOT_py=cli),
+    )
+    assert any("speed / Toy core does not read PIPER_PLUS_SPEED" in e for e in errors), errors
+    # ... and env_missing with a reason counts as a gap.
+    named = stale
+    errors = errors_of(
+        gate,
+        make_repo(tmp_path, named, src__toy__core_DOT_py=no_read, src__toycli__cli_DOT_py=cli),
+    )
+    assert errors == [], errors
+    errors = errors_of(
+        gate,
+        make_repo(
+            tmp_path,
+            named.replace("max_gaps = 1", "max_gaps = 0"),
+            src__toy__core_DOT_py=no_read,
+            src__toycli__cli_DOT_py=cli,
+        ),
+    )
+    assert any("1 gaps (gap cells + env_missing entries), max_gaps is 0" in e for e in errors), errors
+
+
+def test_env_elsewhere_names_a_file_that_reads_it(gate, tmp_path):
+    no_read = "def speed():\n    return 1\n"
+    cli = CLI + 'import os\nos.environ.get("PIPER_PLUS_SPEED")\n'
+    ledger = matrix().replace(
+        'refs = ["speed"]',
+        'refs = ["speed"]\n[feature.cells."Toy core".env_elsewhere]\nPIPER_PLUS_SPEED = "src/toycli/cli.py"',
+    )
+    files = {"src__toy__core_DOT_py": no_read, "src__toycli__cli_DOT_py": cli}
+    assert errors_of(gate, make_repo(tmp_path, ledger, **files)) == []
+    wrong = ledger.replace('PIPER_PLUS_SPEED = "src/toycli/cli.py"', 'PIPER_PLUS_SPEED = "src/toy/langs.py"')
+    errors = errors_of(gate, make_repo(tmp_path, wrong, **files))
+    assert any("names src/toy/langs.py, whose code does not read PIPER_PLUS_SPEED" in e for e in errors), errors
 
 
 def test_stale_env_fails(gate, tmp_path):
