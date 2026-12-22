@@ -29,8 +29,12 @@ printf 'こんにちは。\n' | \
 ```
 
 Useful alternatives are `--text` for direct input, `--output-dir` for JSONL
-batch output, `--speaker`, `--language`, `--device`, `--stream`, `--timing
-json|tsv|srt`, `--output-raw`, and `--test-mode`. `--list-devices` and
+batch output, `--speaker`, `--language`, `--device`, `--streaming`, `--timing
+json|tsv|srt`, `--output-raw`, and `--test-mode`. `--streaming` synthesizes
+`--text` one sentence at a time and writes each sentence before the next one
+is synthesized: raw PCM int16 (little-endian, mono, no WAV header) to stdout,
+or one WAV per sentence (`chunk_NNNN.wav`) with `--output-dir`. `--stream` is
+a deprecated alias of `--streaming` and prints a warning on stderr. `--list-devices` and
 `--list-models` do not require a model. `--download-model NAME` uses the
 built-in name registry; use `--list-models` to see names available in the
 binary.

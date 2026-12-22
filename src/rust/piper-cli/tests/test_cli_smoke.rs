@@ -686,3 +686,161 @@ fn output_timing_writes_the_timing_file() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// --streaming (Issue #1089)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn help_advertises_streaming_as_the_canonical_name() {
+    cli()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--streaming"))
+        .stdout(predicate::str::contains("raw PCM int16"));
+}
+
+/// `--stream` still works but says it is deprecated, before the model loads.
+#[test]
+fn deprecated_stream_flag_warns_on_stderr() {
+    cli()
+        .args([
+            "--model",
+            "/nonexistent/model.onnx",
+            "--text",
+            "One. Two.",
+            "--stream",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "warning: --stream is deprecated; use --streaming instead",
+        ));
+}
+
+#[test]
+fn streaming_flag_does_not_warn() {
+    cli()
+        .args([
+            "--model",
+            "/nonexistent/model.onnx",
+            "--text",
+            "One. Two.",
+            "--streaming",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("deprecated").not())
+        // Without --output-dir the audio goes to stdout; the old
+        // "--output-dir is required" error is gone.
+        .stderr(predicate::str::contains("--output-dir is required").not());
+}
+
+#[test]
+fn streaming_rejects_output_file_before_model_load() {
+    for flag in ["--streaming", "--stream"] {
+        cli()
+            .args([
+                "--model",
+                "/nonexistent/model.onnx",
+                "--text",
+                "One. Two.",
+                flag,
+                "--output-file",
+                "out.wav",
+            ])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                "--output-file cannot be combined with --streaming",
+            ));
+    }
+}
+
+#[test]
+fn streaming_rejects_output_timing_with_the_new_name() {
+    cli()
+        .args([
+            "--model",
+            "/nonexistent/model.onnx",
+            "--text",
+            "One. Two.",
+            "--streaming",
+            "--output-timing",
+            "t.json",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "--output-timing is only supported with --text (not with --streaming",
+        ));
+}
+
+/// `--streaming` without `--output-dir` writes raw PCM int16 to stdout, one
+/// sentence after another: the same samples as the per-sentence WAV files
+/// that `--streaming --output-dir` writes, concatenated.
+#[test]
+#[ignore = "requires test model + ORT runtime; runs via `cargo test -- --ignored` or runtime-parity-deep workflow"]
+fn streaming_writes_raw_pcm_to_stdout_sentence_by_sentence() {
+    let model = test_model_path();
+    if !model.exists() {
+        eprintln!("SKIP: test model not found at {:?}", model);
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let base = |cmd: &mut Command| {
+        cmd.args([
+            "--model",
+            model.to_str().unwrap(),
+            "--config",
+            test_config_path().to_str().unwrap(),
+            "--no-warmup",
+            "--noise-scale",
+            "0",
+            "--noise-w",
+            "0",
+            "--text",
+            "今日は良い天気ですね。明日は雨が降るでしょう！",
+            "--streaming",
+        ]);
+    };
+
+    let mut raw_cmd = cli();
+    base(&mut raw_cmd);
+    let raw = raw_cmd.assert().success().get_output().stdout.clone();
+    assert!(!raw.is_empty(), "raw PCM on stdout");
+    assert_eq!(raw.len() % 2, 0, "int16 samples");
+    assert_ne!(&raw[..4], b"RIFF", "no WAV header");
+
+    let mut dir_cmd = cli();
+    base(&mut dir_cmd);
+    dir_cmd.args(["--output-dir", tmp.path().to_str().unwrap()]);
+    let dir_stdout = dir_cmd.assert().success().get_output().stdout.clone();
+    assert!(
+        dir_stdout.is_empty(),
+        "--output-dir writes nothing to stdout"
+    );
+
+    let mut from_files = Vec::new();
+    for i in 1..=2 {
+        let wav = std::fs::read(tmp.path().join(format!("chunk_{i:04}.wav")))
+            .expect("one WAV per sentence");
+        from_files.extend_from_slice(&wav[44..]);
+    }
+    assert!(!tmp.path().join("chunk_0003.wav").exists());
+    assert_eq!(raw, from_files, "stdout = the sentences' samples in order");
+}
+
+/// `--streaming` splits `--text` into sentences. Without `--text` (`--batch`
+/// or JSONL stdin) it used to be ignored silently; now it stops before the
+/// model loads.
+#[test]
+fn streaming_without_text_is_refused() {
+    cli()
+        .args(["--model", "/nonexistent/model.onnx", "--streaming"])
+        .write_stdin("{\"phoneme_ids\": [1, 2, 3]}\n")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--streaming needs --text"));
+}

@@ -56,6 +56,17 @@ What each case defends, and how it fails if the defence is removed:
 ``no_flag_writes_nothing``
     Guards the opposite direction: the writer must stay behind the flag.
 
+``streaming_refuses_output_timing``
+    ``--streaming`` with ``--output-timing`` exits 1 with the C# CLI's message
+    and writes neither audio nor a timing file (issue #1089). The two used to
+    be accepted together, and only when ``--output-raw`` came with them.
+
+``streaming_alone_writes_raw_pcm_per_sentence``
+    ``--streaming`` without ``--output-raw`` writes raw PCM int16 to stdout,
+    one sentence at a time (issue #1089). It used to be ignored without
+    ``--output-raw``: a WAV file landed in the working directory and stdout
+    stayed empty.
+
 Anti-vacuity: the fixture model must declare a ``durations`` output (byte scan)
 and the binary must report it under ``--debug``. Without both checks this whole
 file would pass on a model that cannot produce timing at all -- the same
@@ -185,8 +196,9 @@ def run_cli(
         cmd += ["--output_file", "-"]
     elif output_mode == "raw":
         cmd.append("--output-raw")
-    elif output_mode == "raw-streaming":
-        cmd += ["--output-raw", "--streaming"]
+    elif output_mode == "streaming":
+        # --streaming selects raw PCM on stdout by itself (issue #1089).
+        cmd.append("--streaming")
     else:
         raise AssertionError(f"unknown output_mode {output_mode!r}")
     if timing_path is not None:
@@ -198,7 +210,7 @@ def run_cli(
     if extra_args:
         cmd += extra_args
 
-    if output_mode in {"stdout", "raw", "raw-streaming"}:
+    if output_mode in {"stdout", "raw", "streaming"}:
         # Audio goes to stdout, so it must not be decoded as text.
         raw = subprocess.run(
             cmd,
@@ -578,20 +590,21 @@ def case_srt_format(binary: Path, model: Path, config: Path) -> str:
 def case_total_duration_in_every_output_mode(
     binary: Path, model: Path, config: Path
 ) -> str:
-    """`total_duration_ms` must be the emitted length in ALL four sinks (#662).
+    """`total_duration_ms` must be the emitted length in every sink (#662).
 
     `processLine` has a separate branch per sink, and each has to record the
     emitted sample count. The non-streaming `--output-raw` path shipped without
     it and silently fell back to max(end_ms) -- 1715 ms reported for a 2475 ms
-    stream -- because every other case in this file uses `--output_file`. The
-    same input therefore gave different values depending on `--streaming`.
+    stream -- because every other case in this file uses `--output_file`.
+    `--streaming` is not among the sinks here: it refuses `--output-timing`
+    (issue #1089, case_streaming_refuses_output_timing).
 
     The emitted length is read back from the sink itself (the WAV, or the raw
     PCM on stdout), so the assertion compares the JSON against what the user
     actually received rather than against another copy of the same number.
     """
     results: list[str] = []
-    for mode in ("file", "dir", "stdout", "raw", "raw-streaming"):
+    for mode in ("file", "dir", "stdout", "raw"):
         with tempfile.TemporaryDirectory() as tmp:
             workdir = Path(tmp)
             timing = workdir / "timing.json"
@@ -635,7 +648,7 @@ def _emitted_ms_for_mode(
         if len(wavs) != 1:
             return None
         return wav_info(wavs[0])[1] * 1000.0
-    if mode in {"stdout", "raw", "raw-streaming"}:
+    if mode in {"stdout", "raw"}:
         # stdout was captured as bytes and discarded by run_cli, so re-derive
         # the length from the sink file the caller wrote instead.
         path = workdir / "sink.bin"
@@ -648,6 +661,67 @@ def _emitted_ms_for_mode(
             samples = max(0, (size - 44)) // 2
         return samples / 22050.0 * 1000.0
     return None
+
+
+def case_streaming_refuses_output_timing(
+    binary: Path, model: Path, config: Path
+) -> str:
+    """`--streaming --output-timing` is refused, as in the C# CLI (#1089)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir = Path(tmp)
+        timing = workdir / "timing.json"
+        proc = run_cli(
+            binary, model, config, MULTI_SENTENCE_TEXT, workdir,
+            timing_path=timing, output_mode="streaming",
+        )
+        log = proc.stdout + proc.stderr
+        _check(
+            proc.returncode == 1,
+            f"--streaming with --output-timing exited {proc.returncode}, not 1\n{log}",
+        )
+        _check(
+            "--output-timing cannot be combined with --streaming" in log,
+            f"the refusal does not name the two flags\n{log}",
+        )
+        _check(not timing.exists(), "a timing file was written")
+        _check(
+            (workdir / "sink.bin").stat().st_size == 0,
+            "audio reached stdout although the flags were refused",
+        )
+        return "exit 1, no audio, no timing file"
+
+
+def case_streaming_alone_writes_raw_pcm_per_sentence(
+    binary: Path, model: Path, config: Path
+) -> str:
+    """`--streaming` alone writes raw PCM to stdout, sentence by sentence (#1089).
+
+    `--debug` logs each sentence the streaming path synthesizes; the three
+    sentences of MULTI_SENTENCE_TEXT must each appear. Without `--output-raw`
+    the flag used to be ignored, so stdout stayed empty and the WAV went to
+    the working directory.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir = Path(tmp)
+        proc = run_cli(
+            binary, model, config, MULTI_SENTENCE_TEXT, workdir,
+            debug=True, output_mode="streaming",
+        )
+        log = proc.stdout + proc.stderr
+        _check(proc.returncode == 0, f"CLI exited {proc.returncode}\n{log}")
+        pcm = (workdir / "sink.bin").read_bytes()
+        _check(len(pcm) > 0, f"--streaming wrote nothing to stdout\n{log}")
+        _check(len(pcm) % 2 == 0, f"{len(pcm)} bytes is not whole int16 samples")
+        _check(
+            not pcm.startswith(b"RIFF"),
+            "--streaming wrote a WAV header; it must write raw PCM",
+        )
+        for k in (1, 2, 3):
+            _check(
+                f"Streaming sentence {k}/3" in log,
+                f"sentence {k} of 3 was not synthesized on its own\n{log}",
+            )
+        return f"{len(pcm) // 2} samples of raw PCM, 3 sentences"
 
 
 def case_missing_timing_is_diagnosed(binary: Path, model: Path, config: Path) -> str:
@@ -843,6 +917,9 @@ CASES = (
      case_total_duration_in_every_output_mode),
     ("missing_timing_is_diagnosed", case_missing_timing_is_diagnosed),
     ("no_flag_writes_nothing", case_no_flag_writes_nothing),
+    ("streaming_refuses_output_timing", case_streaming_refuses_output_timing),
+    ("streaming_alone_writes_raw_pcm_per_sentence",
+     case_streaming_alone_writes_raw_pcm_per_sentence),
     ("ssml_timing_is_written", case_ssml_timing_is_written),
     ("output_dir_names_are_unique_and_plain",
      case_output_dir_names_are_unique_and_plain),

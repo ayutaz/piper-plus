@@ -33,6 +33,7 @@
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
+#include "cli_streaming.hpp"
 #include "custom_dictionary.hpp"
 #include "json.hpp"
 #include "jsonl_prosody.hpp"
@@ -124,7 +125,8 @@ struct RunConfig {
   // that begin with leading commentary). See docs/spec/ssml-contract.toml.
   bool ssmlMode = false;
 
-  // true to use streaming mode for reduced latency
+  // true to synthesize sentence by sentence and write raw PCM to stdout
+  // (selects OUTPUT_RAW by itself, see cli_streaming.hpp)
   bool streamingMode = false;
 
   // Path for outputting phoneme timing information
@@ -1194,7 +1196,8 @@ void printUsage(char *argv[]) {
   cerr << "   --ssml                        interpret input as SSML markup "
           "(<speak> / <break> / <prosody rate>)"
        << endl;
-  cerr << "   --streaming                   use streaming mode for reduced latency"
+  cerr << "   --streaming                   synthesize sentence by sentence and write "
+          "raw PCM int16 to stdout as each is ready (not with --output-timing)"
        << endl;
   cerr << "   --output-timing         FILE  output phoneme timing to FILE"
        << endl;
@@ -1454,6 +1457,19 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
       cerr << "Use --help for usage information." << endl;
       exit(1);
     }
+  }
+
+  // --streaming selects raw PCM on stdout, synthesized sentence by sentence,
+  // whatever output option comes with it (as the C# CLI), and refuses
+  // --output-timing (issue #1089).
+  try {
+    if (piper_plus::cliStreamingSelectsRawStdout(runConfig.streamingMode,
+                                                 runConfig.outputTimingPath.has_value())) {
+      runConfig.outputType = OUTPUT_RAW;
+    }
+  } catch (const std::invalid_argument &e) {
+    cerr << e.what() << endl;
+    exit(1);
   }
 
   // Validate --text and --json-input are mutually exclusive

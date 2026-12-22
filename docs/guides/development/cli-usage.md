@@ -25,8 +25,8 @@ bin\piper-plus.exe --model models\tsukuyomi.onnx --text "こんにちは、今�
 # Basic usage
 echo "Hello world" | ./bin/piper-plus --model en_model.onnx --output_file output.wav
 
-# Streaming (low latency)
-echo "Long text..." | ./bin/piper-plus --model en_model.onnx --output_file output.wav --streaming
+# Streaming (low latency): one sentence at a time, raw PCM int16 on stdout
+echo "Long text..." | ./bin/piper-plus --model en_model.onnx --streaming | aplay -r 22050 -f S16_LE -c 1
 
 # GPU inference
 echo "Hello" | ./bin/piper-plus --model en_model.onnx --use-cuda --output_file output.wav
@@ -58,7 +58,7 @@ Key options:
 | `--output_file/-f FILE` | Output WAV file path | - |
 | `--output_dir/-d DIR` | Output directory (one WAV per utterance) | - |
 | `--output-raw` | Output raw PCM audio (no WAV header) | off |
-| `--streaming` | Chunk-based streaming mode | off |
+| `--streaming` | Synthesize sentence by sentence and write raw PCM int16 to stdout as each is ready (selects raw stdout by itself; refused with `--output-timing`) | off |
 | `--use-cuda` | Enable CUDA GPU inference | off |
 | `--gpu-device-id NUM` | GPU device ID | 0 |
 | `--language/-l LANG` | Language code(s) (e.g. `ja`, `en`, `ja-en-zh`) | - |

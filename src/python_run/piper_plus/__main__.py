@@ -146,6 +146,77 @@ def _write_timing(timing: Any, path: str, timing_format: str) -> None:
     _LOGGER.info("Wrote phoneme timing to %s", path)
 
 
+def _run_streaming(
+    config: InferenceConfig, custom_dict: Any, parser: argparse.ArgumentParser
+) -> None:
+    """``--streaming``: write each sentence's PCM to stdout as it is made.
+
+    :meth:`PiperPlus.synthesize_stream` synthesizes one sentence per step
+    (text-splitter contract), so a sentence is on stdout before the next one
+    is synthesized and the input is never synthesized whole (Issue #1089).
+    The output is int16 little-endian mono PCM with no WAV header, as
+    ``--output-raw``. Text comes line by line, as for ``--output-raw``;
+    ``--custom-dict``, ``--volume`` and ``--sentence-silence`` apply.
+    """
+    import numpy as np
+
+    from .api.api import PiperPlus
+
+    tts = PiperPlus(
+        str(config.model_path),
+        config=str(config.config_path) if config.config_path else None,
+        device="gpu" if config.use_cuda else "cpu",
+        download=False,
+        noise_scale=config.noise_scale,
+        length_scale=config.length_scale,
+        noise_scale_w=config.noise_w,
+    )
+
+    language = None
+    if config.language is not None:
+        language_id_map = tts.config.get("language_id_map") or {}
+        try:
+            language_id = resolve_language_id(config.language, language_id_map)
+        except ValueError as e:
+            parser.error(str(e))
+        language = next(
+            code for code, value in language_id_map.items() if value == language_id
+        )
+
+    def lines():
+        if config.direct_text:
+            yield config.direct_text
+        elif config.input_files:
+            for file_path in config.input_files:
+                try:
+                    with open(file_path, encoding="utf-8") as f:
+                        for line in f:
+                            yield line.strip()
+                except Exception as e:
+                    _LOGGER.error("Failed to read file %s: %s", file_path, e)
+        else:
+            for line in sys.stdin:
+                yield line.strip()
+
+    silence = bytes(int(config.sentence_silence * tts.sample_rate) * 2)
+    out = sys.stdout.buffer
+    for line in lines():
+        if custom_dict is not None:
+            line = custom_dict.apply(line)
+        if not line:
+            continue
+        for chunk in tts.synthesize_stream(
+            line,
+            speaker_id=config.speaker_id or 0,
+            language=language,
+        ):
+            audio = chunk.audio
+            if config.volume != 1.0:
+                audio = np.clip(audio * config.volume, -32767, 32767)
+            out.write(audio.astype("<i2").tobytes() + silence)
+            out.flush()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -172,6 +243,17 @@ def main() -> None:
         "--output_raw",
         action="store_true",
         help="Stream raw audio to stdout",
+    )
+    parser.add_argument(
+        "--streaming",
+        action="store_true",
+        help=(
+            "Synthesize the input one sentence at a time and write each "
+            "sentence's raw PCM (int16 little-endian, mono, no WAV header) to "
+            "stdout as soon as it is synthesized. Not available with "
+            "--output-file, --output-dir, --auto-play, --output-timing, "
+            "--json-input or --speaker-embedding"
+        ),
     )
     parser.add_argument("-s", "--speaker", type=int, help="Id of speaker (default: 0)")
     parser.add_argument(
@@ -275,7 +357,7 @@ def main() -> None:
             "Write phoneme timing to FILE ('-' for stdout); needs a model with "
             "a durations output. With --output-dir each input line gets "
             "FILE_001, FILE_002, ... (the suffix goes before the extension). "
-            "Not available with --output-raw or --json-input"
+            "Not available with --output-raw, --streaming or --json-input"
         ),
     )
     parser.add_argument(
@@ -366,6 +448,7 @@ def main() -> None:
     if args.output_timing:
         for flag, given in (
             ("--output-raw", args.output_raw),
+            ("--streaming", args.streaming),
             ("--json-input", args.json_input),
         ):
             if given:
@@ -373,6 +456,19 @@ def main() -> None:
                     f"--output-timing cannot be combined with {flag}: "
                     "that mode writes no timing"
                 )
+
+    if args.streaming:
+        # --streaming writes raw PCM to stdout from text; it has no file
+        # output, no JSONL input and no speaker embedding (PiperPlus).
+        for flag, given in (
+            ("--output-file", args.output_file),
+            ("--output-dir", args.output_dir),
+            ("--auto-play", args.auto_play),
+            ("--json-input", args.json_input),
+            ("--speaker-embedding", args.speaker_embedding),
+        ):
+            if given:
+                parser.error(f"--streaming cannot be combined with {flag}")
 
     custom_dict = None
     if args.custom_dict:
@@ -407,6 +503,10 @@ def main() -> None:
     if args.no_warmup:
         # The switch the warmup reads (docs/spec/ort-session-contract.toml).
         os.environ[_DISABLE_WARMUP_ENV] = "1"
+
+    if args.streaming:
+        _run_streaming(config, custom_dict, parser)
+        return
 
     # Load voice
     voice = PiperVoice.load(

@@ -67,7 +67,11 @@ struct Cli {
     #[arg(long = "custom-dict")]
     custom_dicts: Vec<PathBuf>,
 
-    /// ストリーミング合成 (センテンス単位で逐次出力)
+    /// 文ごとに合成し、その文の音声を次の文の合成前に書き出す: raw PCM int16 (LE, mono, WAV ヘッダなし) を stdout へ逐次書く。--output-dir を付けると文ごとの WAV (chunk_NNNN.wav)。--text 入力のみ
+    #[arg(long)]
+    streaming: bool,
+
+    /// 非推奨 (互換用): --streaming の旧名。同じ動きで、stderr に警告を出す
     #[arg(long)]
     stream: bool,
 
@@ -142,6 +146,89 @@ struct Cli {
     /// Speaker encoder ONNX model path (required for --reference-audio)
     #[arg(long, value_name = "PATH")]
     speaker_encoder_model: Option<PathBuf>,
+}
+
+impl Cli {
+    /// `--streaming` (または非推奨の `--stream`) が指定されたか。
+    fn streaming(&self) -> bool {
+        self.streaming || self.stream
+    }
+}
+
+/// `--streaming` の書き出し先。
+enum StreamOutput<W: std::io::Write> {
+    /// 文ごとの WAV (`chunk_NNNN.wav`) をこのディレクトリに書く。
+    WavDir(PathBuf),
+    /// raw PCM int16 (LE, WAV ヘッダなし) を文ごとに書いて flush する (stdout)。
+    Raw(W),
+}
+
+/// `--streaming` の出力先を決める: `--output-raw` か、`--output-dir` が無ければ
+/// raw PCM を stdout へ。`--output-dir` があれば文ごとの WAV。
+fn stream_output_dir(cli: &Cli) -> Option<PathBuf> {
+    if cli.output_raw {
+        None
+    } else {
+        cli.output_dir.clone()
+    }
+}
+
+/// [`piper_plus::streaming::SentenceStream`] のチャンクを 1 つ取り出すたびに
+/// 書き出す。次のチャンクを取り出す (= 次の文を合成する) 前に書くので、
+/// 出力は文ごとに逐次になる。書いたチャンク数を返す。
+fn write_stream_chunks<W, I>(
+    chunks: I,
+    sentences: &[String],
+    sentence_silence: f32,
+    output: &mut StreamOutput<W>,
+) -> Result<usize>
+where
+    W: std::io::Write,
+    I: Iterator<
+        Item = std::result::Result<
+            piper_plus::streaming::SentenceChunk<piper_plus::SynthesisResult>,
+            piper_plus::error::PiperError,
+        >,
+    >,
+{
+    let mut written = 0;
+    for (i, chunk) in chunks.enumerate() {
+        let idx = i + 1;
+        let result = chunk
+            .with_context(|| format!("Synthesis failed for sentence {}", idx))?
+            .result;
+
+        // --sentence-silence: 文末に無音を追加
+        let sample_rate = result.sample_rate;
+        let audio_seconds = result.audio_seconds;
+        let mut audio_data = result.audio;
+        append_silence(&mut audio_data, sample_rate, sentence_silence);
+
+        let destination = match output {
+            StreamOutput::WavDir(dir) => {
+                let path = dir.join(format!("chunk_{:04}.wav", idx));
+                audio::write_wav(&path, sample_rate, &audio_data)
+                    .with_context(|| format!("Failed to write {}", path.display()))?;
+                path.display().to_string()
+            }
+            StreamOutput::Raw(writer) => {
+                audio::write_raw_pcm(writer, &audio_data)
+                    .context("Failed to write raw PCM to stdout")?;
+                "stdout".to_string()
+            }
+        };
+        written += 1;
+
+        tracing::info!(
+            "Stream chunk [{}/{}]: \"{}\", {:.3}s audio -> {}",
+            idx,
+            sentences.len(),
+            sentences.get(i).map(String::as_str).unwrap_or(""),
+            audio_seconds,
+            destination,
+        );
+    }
+    Ok(written)
 }
 
 /// --phoneme-silence の値をパースして HashMap に変換する。
@@ -375,6 +462,10 @@ fn resolve_model_dir_arg(
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
+    if cli.stream {
+        eprintln!("warning: --stream is deprecated; use --streaming instead");
+    }
+
     if !cli.phoneme_silence.is_empty() && cli.timing.is_some() {
         anyhow::bail!(
             "--phoneme-silence cannot be combined with --timing; segmented synthesis has no aligned timing output"
@@ -490,9 +581,23 @@ fn main() -> Result<()> {
 
     // --output-timing は --text の一括合成でだけ書ける。ほかの入力では
     // 黙って無視せず、モデルを読む前に止める。
-    if cli.output_timing.is_some() && (cli.text.is_none() || cli.stream) {
+    if cli.output_timing.is_some() && (cli.text.is_none() || cli.streaming()) {
         anyhow::bail!(
-            "--output-timing is only supported with --text (not with --stream, --batch or JSONL stdin)"
+            "--output-timing is only supported with --text (not with --streaming, --batch or JSONL stdin)"
+        );
+    }
+    // --streaming は stdout (raw PCM) か --output-dir (文ごとの WAV) に書く。
+    // --output-file を黙って無視しない。
+    if cli.streaming() && cli.output_file.is_some() {
+        anyhow::bail!(
+            "--output-file cannot be combined with --streaming; omit it for raw PCM on stdout, or use --output-dir for one WAV per sentence"
+        );
+    }
+    // --streaming は --text を文に分けて合成する。--batch / JSONL stdin では
+    // 黙って一括合成に戻さず止める (Issue #1089)。
+    if cli.streaming() && cli.text.is_none() {
+        anyhow::bail!(
+            "--streaming needs --text; --batch and JSONL stdin are synthesized one utterance at a time"
         );
     }
 
@@ -745,19 +850,14 @@ fn main() -> Result<()> {
             tracing::info!("Language: auto-detect (from phonemizer)");
         }
 
-        if cli.stream {
-            // --stream --text: センテンス単位で分割して逐次合成
+        if cli.streaming() {
+            // --streaming --text: センテンス単位で分割し、1 文合成するたびに書き出す
             let sentences = piper_plus::streaming::split_sentences(text);
             if sentences.is_empty() {
                 anyhow::bail!("No sentences found in input text");
             }
 
             tracing::info!("Streaming mode: {} sentence(s)", sentences.len());
-
-            let output_dir = cli
-                .output_dir
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("--output-dir is required for --stream mode"))?;
 
             let params = build_synthesis_params(&cli, speaker_emb.clone())?;
             // カスタム辞書は分割後の文ごとに当てる (置換結果の句読点で文境界が
@@ -775,38 +875,23 @@ fn main() -> Result<()> {
                     None => sentence.clone(),
                 })
                 .collect();
-            for (i, (chunk, sentence)) in voice
-                .synthesize_sentences(texts_to_synth, &params)
-                .zip(&sentences)
-                .enumerate()
-            {
-                let idx = i + 1;
-                let result = chunk
-                    .with_context(|| format!("Synthesis failed for sentence {}", idx))?
-                    .result;
+            let chunks = voice.synthesize_sentences(texts_to_synth, &params);
+            let written = match stream_output_dir(&cli) {
+                Some(dir) => write_stream_chunks(
+                    chunks,
+                    &sentences,
+                    cli.sentence_silence,
+                    &mut StreamOutput::<std::io::Stdout>::WavDir(dir),
+                )?,
+                None => write_stream_chunks(
+                    chunks,
+                    &sentences,
+                    cli.sentence_silence,
+                    &mut StreamOutput::Raw(std::io::stdout().lock()),
+                )?,
+            };
 
-                // --sentence-silence: 文末に無音を追加
-                let sample_rate = result.sample_rate;
-                let audio_seconds = result.audio_seconds;
-                let mut audio_data = result.audio;
-                append_silence(&mut audio_data, sample_rate, cli.sentence_silence);
-
-                let filename = format!("chunk_{:04}.wav", idx);
-                let path = output_dir.join(&filename);
-                audio::write_wav(&path, sample_rate, &audio_data)
-                    .with_context(|| format!("Failed to write {}", path.display()))?;
-
-                tracing::info!(
-                    "Stream chunk [{}/{}]: \"{}\", {:.3}s audio -> {}",
-                    idx,
-                    sentences.len(),
-                    sentence,
-                    audio_seconds,
-                    path.display(),
-                );
-            }
-
-            tracing::info!("Streaming complete: {} chunks written", sentences.len());
+            tracing::info!("Streaming complete: {} chunks written", written);
         } else {
             // 通常の --text モード (一括合成)
             let text_to_synth = if let Some(ref dict) = custom_dict {
@@ -1204,5 +1289,193 @@ mod tests {
         for (i, &v) in emb.iter().enumerate().skip(100) {
             assert_eq!(v, 0.0f32, "expected zero padding at index {}, got {}", i, v);
         }
+    }
+
+    // -----------------------------------------------------------------
+    // --streaming (Issue #1089)
+    // -----------------------------------------------------------------
+
+    type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn streaming_flag_and_deprecated_stream_alias_parse() -> TestResult {
+        let cli = Cli::try_parse_from(["piper-plus-cli", "--streaming"])?;
+        assert!(cli.streaming());
+        assert!(!cli.stream, "--streaming is not the deprecated name");
+
+        let cli = Cli::try_parse_from(["piper-plus-cli", "--stream"])?;
+        assert!(cli.streaming(), "--stream still turns streaming on");
+        assert!(cli.stream, "--stream is recorded so main() can warn");
+
+        let cli = Cli::try_parse_from(["piper-plus-cli"])?;
+        assert!(!cli.streaming());
+        Ok(())
+    }
+
+    #[test]
+    fn streaming_writes_raw_stdout_unless_output_dir_is_given() -> TestResult {
+        let parse = |args: &[&str]| {
+            let mut argv = vec!["piper-plus-cli", "--streaming"];
+            argv.extend_from_slice(args);
+            Cli::try_parse_from(argv)
+        };
+        assert_eq!(stream_output_dir(&parse(&[])?), None);
+        assert_eq!(
+            stream_output_dir(&parse(&["--output-dir", "out"])?),
+            Some(PathBuf::from("out"))
+        );
+        // --output-raw asks for raw PCM on stdout explicitly.
+        assert_eq!(
+            stream_output_dir(&parse(&["--output-raw", "--output-dir", "out"])?),
+            None
+        );
+        Ok(())
+    }
+
+    /// `split_cases` of tests/fixtures/text_splitter/contract.json.
+    fn text_splitter_split_cases()
+    -> std::result::Result<Vec<(String, Vec<String>)>, Box<dyn std::error::Error>> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/text_splitter/contract.json");
+        let data: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+        let as_str = |v: &serde_json::Value| -> std::result::Result<String, String> {
+            v.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| format!("not a string: {v}"))
+        };
+        let mut cases = Vec::new();
+        for case in data["split_cases"].as_array().ok_or("split_cases array")? {
+            let expected = case["expected"]
+                .as_array()
+                .ok_or("expected array")?
+                .iter()
+                .map(as_str)
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            cases.push((as_str(&case["input"])?, expected));
+        }
+        Ok(cases)
+    }
+
+    /// Records, at every flush, the bytes written since the last flush and
+    /// how many inference calls had run by then.
+    struct RecordingWriter {
+        calls: std::rc::Rc<std::cell::Cell<usize>>,
+        pending: Vec<u8>,
+        flushes: Vec<(usize, Vec<u8>)>,
+    }
+
+    impl std::io::Write for RecordingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.pending.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            let bytes = std::mem::take(&mut self.pending);
+            self.flushes.push((self.calls.get(), bytes));
+            Ok(())
+        }
+    }
+
+    /// A stand-in for one sentence's inference: `n` samples of value `n`.
+    fn fake_result(n: usize) -> piper_plus::SynthesisResult {
+        piper_plus::SynthesisResult {
+            audio: vec![n as i16; n],
+            sample_rate: 22050,
+            infer_seconds: 0.0,
+            audio_seconds: 0.0,
+            durations: None,
+            phoneme_ids: None,
+            leading_silence_seconds: 0.0,
+        }
+    }
+
+    /// The `--streaming` output loop writes each sentence's raw PCM to stdout
+    /// right after that sentence is synthesized: when chunk i is written,
+    /// exactly i + 1 inference calls have run (the whole input is never
+    /// synthesized first, #1017). One write per `split_cases` sentence.
+    #[test]
+    fn streaming_raw_output_writes_each_sentence_before_the_next_inference() -> TestResult {
+        for (input, expected) in text_splitter_split_cases()? {
+            let calls = std::rc::Rc::new(std::cell::Cell::new(0usize));
+            let counter = std::rc::Rc::clone(&calls);
+            let sentences = piper_plus::streaming::split_sentences(&input);
+            let chunks = piper_plus::streaming::SentenceStream::new(sentences.clone(), move |s| {
+                counter.set(counter.get() + 1);
+                Ok(fake_result(s.chars().count()))
+            });
+            let mut output = StreamOutput::Raw(RecordingWriter {
+                calls: std::rc::Rc::clone(&calls),
+                pending: Vec::new(),
+                flushes: Vec::new(),
+            });
+
+            let written = write_stream_chunks(chunks, &sentences, 0.0, &mut output)?;
+
+            assert_eq!(written, expected.len(), "chunks for {input:?}");
+            assert_eq!(calls.get(), expected.len(), "inference calls for {input:?}");
+            let StreamOutput::Raw(writer) = output else {
+                unreachable!()
+            };
+            assert_eq!(writer.flushes.len(), expected.len(), "writes for {input:?}");
+            for (i, (calls_at_write, bytes)) in writer.flushes.iter().enumerate() {
+                assert_eq!(
+                    *calls_at_write,
+                    i + 1,
+                    "inference calls when sentence {i} is written for {input:?}"
+                );
+                let n = expected[i].chars().count();
+                let pcm: Vec<u8> = std::iter::repeat_n((n as i16).to_le_bytes(), n)
+                    .flatten()
+                    .collect();
+                assert_eq!(
+                    *bytes, pcm,
+                    "raw PCM int16 LE of sentence {i} for {input:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn streaming_output_dir_writes_one_wav_per_sentence() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let sentences = vec!["One.".to_string(), "Two words.".to_string()];
+        let chunks = piper_plus::streaming::SentenceStream::new(sentences.clone(), |s| {
+            Ok(fake_result(s.chars().count()))
+        });
+        let mut output = StreamOutput::<std::io::Sink>::WavDir(dir.path().to_path_buf());
+        let written = write_stream_chunks(chunks, &sentences, 0.0, &mut output)?;
+        assert_eq!(written, 2);
+        for (i, sentence) in sentences.iter().enumerate() {
+            let path = dir.path().join(format!("chunk_{:04}.wav", i + 1));
+            let bytes = std::fs::read(&path)?;
+            assert_eq!(&bytes[..4], b"RIFF");
+            assert_eq!(bytes.len(), 44 + 2 * sentence.chars().count());
+        }
+        assert!(!dir.path().join("chunk_0003.wav").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn streaming_stops_at_the_first_failed_sentence() {
+        let sentences = vec!["Ok.".to_string(), "Bad.".to_string(), "Never.".to_string()];
+        let chunks = piper_plus::streaming::SentenceStream::new(sentences.clone(), |s| {
+            if s == "Bad." {
+                Err(piper_plus::PiperError::Inference("boom".to_string()))
+            } else {
+                Ok(fake_result(1))
+            }
+        });
+        let mut buf = Vec::new();
+        let result = write_stream_chunks(chunks, &sentences, 0.0, &mut StreamOutput::Raw(&mut buf));
+        let Err(err) = result else {
+            unreachable!("the second sentence fails");
+        };
+        assert!(format!("{err:#}").contains("Synthesis failed for sentence 2"));
+        assert_eq!(
+            buf,
+            1i16.to_le_bytes().to_vec(),
+            "only sentence 1 was written"
+        );
     }
 }

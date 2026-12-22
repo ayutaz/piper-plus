@@ -226,9 +226,10 @@ internal static partial class Program
         var rawPhonemesOption = new Option<bool>("--raw-phonemes")
         { Description = "Read stdin lines as phonemes; BOS/EOS/PAD added as for text" };
 
-        // --streaming
+        // --streaming (docs/spec/streaming-api-contract.toml): one sentence at a
+        // time, each written to stdout before the next is synthesized.
         var streamingOption = new Option<bool>("--streaming")
-        { Description = "Stream raw PCM int16 to stdout" };
+        { Description = "Synthesize sentence by sentence, writing each sentence's raw PCM int16 to stdout as soon as it is synthesized (no WAV header)" };
 
         // --output-timing
         var outputTimingOption = new Option<string?>("--output-timing")
@@ -1386,6 +1387,50 @@ internal static partial class Program
                                 if (customDict is not null)
                                 {
                                     textToPhon = customDict.ApplyToText(textToPhon);
+                                }
+
+                                // --streaming: a JSONL "text" entry is synthesized one
+                                // sentence at a time and each sentence is written to
+                                // stdout before the next, as --text --streaming does
+                                // (Issue #1089). Before, the entry was synthesized whole.
+                                if (streaming && stdoutStream is not null)
+                                {
+                                    IPhonemizer entryPhonemizer = jsonlPhonemizer;
+                                    Dictionary<string, int[]> entryIdMap = entryPhonemizer.GetPhonemeIdMap()
+                                                      ?? config.PhonemeIdMap;
+                                    int entrySpeaker = uttSpeaker;
+                                    IEnumerable<SentenceAudio> entryChunks = TextStreaming.SynthesizeSentences(
+                                        textToPhon,
+                                        sentence =>
+                                        {
+                                            (long[] ids, long[]? prosody) = PhonemeEncoder.EncodeDirect(
+                                                entryPhonemizer, sentence, entryIdMap);
+                                            return (ids, model.HasProsody ? prosody : null);
+                                        },
+                                        (ids, prosody) => SynthesizeWithPhonemeSilence(
+                                            piperSession, ids, prosody,
+                                            entrySpeaker, uttLanguageId, noiseScale, lengthScale, noiseW,
+                                            phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
+                                            uttSpeakerEmbedding),
+                                        sampleRate);
+                                    try
+                                    {
+                                        foreach (SentenceAudio sentenceAudio in entryChunks)
+                                        {
+                                            StreamingWriter.WriteChunked(stdoutStream, sentenceAudio.Audio);
+                                            LogDebug(debug, quiet,
+                                                $"Streamed sentence: \"{sentenceAudio.Text}\" ({sentenceAudio.Audio.Length} samples)");
+                                        }
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        LogError($"Synthesis failed on line {utteranceIndex + 1}: {ex.Message}");
+                                        Environment.ExitCode = 1;
+                                        return Environment.ExitCode;
+                                    }
+
+                                    utteranceIndex++;
+                                    continue;
                                 }
 
                                 // Strategy C: detect short text for post-synthesis silence padding

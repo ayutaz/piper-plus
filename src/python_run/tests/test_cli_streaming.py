@@ -1,0 +1,279 @@
+"""``piper-plus --streaming``: one sentence at a time to stdout (Issue #1089).
+
+The Python runtime CLI's ``--streaming`` synthesizes the input with
+:meth:`piper_plus.api.api.PiperPlus.synthesize_stream` and writes each
+sentence's int16 PCM (little-endian, mono, no WAV header) to stdout before
+the next sentence is synthesized, as the Rust / Go / C# / C++ CLIs do.
+
+``main()`` runs in-process with a fake ONNX session that counts its runs,
+so a CLI that synthesized the whole input first (#1017), or every sentence
+before writing any, fails on the counts. The sentences come from the shared
+``tests/fixtures/text_splitter/contract.json`` ``split_cases``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+import pytest
+
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+import piper_plus.__main__ as cli  # noqa: E402
+from piper_plus import PiperVoice  # noqa: E402
+from piper_plus.api.api import PiperPlus  # noqa: E402
+
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SPLIT_FIXTURE = REPO_ROOT / "tests/fixtures/text_splitter/contract.json"
+SAMPLE_RATE = 16000
+FRAMES = 40  # samples the fake model returns per run
+WARMUP_ENV = "PIPER_PLUS_DISABLE_WARMUP"
+
+
+def _split_cases() -> list[dict]:
+    return json.loads(SPLIT_FIXTURE.read_text(encoding="utf-8"))["split_cases"]
+
+
+class _Stdout:
+    """``sys.stdout`` whose ``buffer`` records each write and flush."""
+
+    def __init__(self, session: MagicMock) -> None:
+        self.buffer = self
+        self.writes: list[bytes] = []
+        self.runs_at_write: list[int] = []
+        self.flushes = 0
+        self._session = session
+
+    def write(self, data: bytes) -> int:
+        self.writes.append(bytes(data))
+        self.runs_at_write.append(self._session.run.call_count)
+        return len(data)
+
+    def flush(self) -> None:
+        self.flushes += 1
+
+
+def _fake_session() -> MagicMock:
+    session = MagicMock()
+    inputs = []
+    for name in ("input", "input_lengths", "scales", "lid"):
+        inp = MagicMock()
+        inp.name = name
+        inputs.append(inp)
+    session.get_inputs.return_value = inputs
+    out = MagicMock()
+    out.name = "output"
+    session.get_outputs.return_value = [out]
+    session.get_providers.return_value = ["CPUExecutionProvider"]
+    session.run.return_value = [np.full((1, 1, FRAMES), 0.5, dtype=np.float32)]
+    return session
+
+
+@pytest.fixture(autouse=True)
+def _restore_warmup_env():
+    before = os.environ.get(WARMUP_ENV)
+    yield
+    if before is None:
+        os.environ.pop(WARMUP_ENV, None)
+    else:
+        os.environ[WARMUP_ENV] = before
+
+
+@pytest.fixture
+def model(tmp_path: Path) -> tuple[Path, Path]:
+    onnx = tmp_path / "model.onnx"
+    onnx.write_bytes(b"fake-onnx-model")
+    config = tmp_path / "model.onnx.json"
+    config.write_text(
+        json.dumps(
+            {
+                "audio": {"sample_rate": SAMPLE_RATE},
+                "phoneme_id_map": {"_": [0], "^": [1], "$": [2], "a": [8]},
+                "language_id_map": {"ja": 0, "en": 1},
+            }
+        ),
+        encoding="utf-8",
+    )
+    return onnx, config
+
+
+@pytest.fixture
+def session(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    session = _fake_session()
+    monkeypatch.setattr(
+        "piper_plus.api.api.create_ort_session", lambda *a, **k: session
+    )
+    monkeypatch.setattr("piper_plus.api.api.warmup_session", lambda *a, **k: None)
+    # G2P is not under test; every sentence is the same three ids.
+    monkeypatch.setattr(
+        PiperPlus,
+        "_phonemize",
+        lambda self, text, *, language=None: ([1, 8, 2], [None] * 3, None),
+    )
+
+    def _no_voice(*_a, **_k):
+        raise AssertionError("--streaming must not load a second model")
+
+    monkeypatch.setattr(PiperVoice, "load", staticmethod(_no_voice))
+    return session
+
+
+def _run(monkeypatch, session, argv: list[str]) -> _Stdout:
+    stdout = _Stdout(session)
+    monkeypatch.setattr(sys, "stdout", stdout)
+    monkeypatch.setattr(sys, "argv", ["piper-plus", *argv])
+    cli.main()
+    return stdout
+
+
+@pytest.mark.parametrize("case", _split_cases(), ids=lambda case: case["input"])
+def test_streaming_writes_each_sentence_before_synthesizing_the_next(
+    monkeypatch, model, session, case
+):
+    onnx, config = model
+
+    stdout = _run(
+        monkeypatch,
+        session,
+        ["-m", str(onnx), "-c", str(config), "--streaming", case["input"]],
+    )
+
+    expected = len(case["expected"])
+    assert session.run.call_count == expected, case["input"]
+    assert len(stdout.writes) == expected, case["input"]
+    # The n-th sentence is on stdout after n inferences, not after all of them.
+    assert stdout.runs_at_write == list(range(1, expected + 1)), case["input"]
+    assert stdout.flushes >= expected
+
+
+def test_streaming_writes_raw_int16_pcm_with_sentence_silence(
+    monkeypatch, model, session
+):
+    onnx, config = model
+
+    stdout = _run(
+        monkeypatch,
+        session,
+        [
+            "-m",
+            str(onnx),
+            "-c",
+            str(config),
+            "--streaming",
+            "--sentence-silence",
+            "0.5",
+            "It costs 3.14 dollars. Thanks.",
+        ],
+    )
+
+    silence = int(0.5 * SAMPLE_RATE)
+    for chunk in stdout.writes:
+        assert not chunk.startswith(b"RIFF")
+        samples = np.frombuffer(chunk, dtype="<i2")
+        assert len(samples) == FRAMES + silence
+        assert np.all(samples[:FRAMES] != 0)
+        assert np.all(samples[FRAMES:] == 0)
+
+
+def test_streaming_passes_the_language_code_of_a_numeric_language(
+    monkeypatch, model, session
+):
+    onnx, config = model
+    seen: list[dict] = []
+    real = PiperPlus.synthesize_stream
+
+    def _spy(self, text, **kwargs):
+        seen.append(kwargs)
+        return real(self, text, **kwargs)
+
+    monkeypatch.setattr(PiperPlus, "synthesize_stream", _spy)
+
+    _run(
+        monkeypatch,
+        session,
+        ["-m", str(onnx), "-c", str(config), "--streaming", "-l", "1", "Hi."],
+    )
+
+    assert seen == [{"speaker_id": 0, "language": "en"}]
+
+
+def test_streaming_reads_stdin_line_by_line(monkeypatch, model, session):
+    onnx, config = model
+    monkeypatch.setattr(sys, "stdin", ["Hello. World!\n", "\n", "Thanks.\n"])
+
+    stdout = _run(
+        monkeypatch, session, ["-m", str(onnx), "-c", str(config), "--streaming"]
+    )
+
+    assert session.run.call_count == 3
+    assert stdout.runs_at_write == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--output-timing", "t.json"],
+        ["--json-input"],
+        ["--speaker-embedding", "e.npy"],
+        ["--output-file", "out.wav"],
+        ["--output-dir", "out"],
+        ["--auto-play"],
+    ],
+    ids=lambda extra: extra[0],
+)
+def test_streaming_rejects_options_it_cannot_honour(
+    monkeypatch, model, session, capsys, extra
+):
+    onnx, config = model
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "piper-plus",
+            "-m",
+            str(onnx),
+            "-c",
+            str(config),
+            "--streaming",
+            *extra,
+            "Hi.",
+        ],
+    )
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main()
+
+    assert excinfo.value.code == 2
+    assert "--streaming" in capsys.readouterr().err
+    assert session.run.call_count == 0
+
+
+def test_output_raw_still_uses_piper_voice(monkeypatch, model):
+    """``--output-raw`` keeps its PiperVoice path; only --streaming changed."""
+    onnx, config = model
+    voice = MagicMock()
+    voice.synthesize_stream_raw.return_value = iter([b"\x01\x00"])
+    monkeypatch.setattr(PiperVoice, "load", staticmethod(lambda *a, **k: voice))
+    with patch.object(PiperPlus, "__init__", side_effect=AssertionError):
+        stdout = _run(
+            monkeypatch,
+            MagicMock(),
+            ["-m", str(onnx), "-c", str(config), "--output-raw", "Hi."],
+        )
+
+    assert stdout.writes == [b"\x01\x00"]
+    voice.synthesize_stream_raw.assert_called_once()
+
+
+def test_help_describes_streaming(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["piper-plus", "--help"])
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert "--streaming" in capsys.readouterr().out
