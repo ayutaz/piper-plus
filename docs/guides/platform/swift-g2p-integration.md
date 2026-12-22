@@ -132,6 +132,20 @@ let zh = try phonemizer.phonemize("你好",     language: .chinese)
 print(ja.tokens, en.tokens, zh.tokens)
 ```
 
+### 言語コードの文字列から Language を作る
+
+利用者が入力したコードや設定ファイルの値から `Language` を作るときは、`Language(code:)` を使います。ポルトガル語の 5 つのコードを受けます (`pt` / `pt-BR` / `pt-br` はブラジル、`pt-PT` / `pt-pt` は欧州。[`docs/spec/pt-dialect-contract.toml`](../../spec/pt-dialect-contract.toml) の `[language_codes]`)。ほかの言語は自分のコード (`ja` など) だけを受け、知らないコード・`""`・`ja-en` のような組み合わせは `nil` を返します。`Language(rawValue:)` は 1 つの case に 1 つのコード (`pt` と `pt-PT`) のままです。
+
+```swift
+import PiperPlusG2P
+
+let phonemizer = try Phonemizer()
+guard let language = Language(code: "pt-pt") else {  // → .europeanPortuguese
+    fatalError("unknown language code")
+}
+let result = try phonemizer.phonemize("noite", language: language)
+```
+
 ### 全言語デフォルトで初期化
 
 ```swift
