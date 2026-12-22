@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Report one trusted dev workflow failure using the GitHub CLI.
 
+Every dev failure goes into one tracking Issue (``ISSUE_TITLE``): its body
+is a table of the workflows whose latest dev ``push`` / ``schedule`` run
+failed, rewritten in place on each report (never one Issue per workflow and
+never a comment per failure). Rows whose workflow has since passed on dev
+are dropped, using the recent runs of the Actions API.
+
 The workflow supplies a protected ``workflow_run`` event, or -- when
 ``rerun-runner-cancels.yml`` hands a run back with ``workflow_dispatch`` --
 a run id whose current state is read from the API. Tests inject the GitHub
@@ -21,6 +27,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -31,13 +38,26 @@ from dev_failure_notification_policy import (
     inventory_by_name,
     issue_body,
     issue_title,
+    latest_dev_runs,
     may_defer_to_rerun,
+    merge_state,
+    parse_state,
     rerun_inventory,
+    run_entry,
+    state_has_run,
 )
 
 
 GhRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 Classifier = Callable[[str, int], object]
+
+# Body writes are read back and redone this many times when a concurrent
+# report for another workflow overwrote this run's row.
+MAX_WRITE_ATTEMPTS = 3
+# Wait before reading the body back, so that a report writing at about the
+# same time is seen.
+SETTLE_SECONDS = 5.0
+RUN_PAGES = 2
 
 
 def _gh(args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -62,7 +82,7 @@ def rerun_owns_run(
 
     Any doubt (the classifier errors) keeps the report here: the rerun
     workflow also hands the run back when its own classification fails, so
-    a doubt costs at most a duplicate comment, never a lost failure.
+    a doubt costs at most a repeated table update, never a lost failure.
     """
     if not may_defer_to_rerun(run, rerun_inventory(workflows_dir)):
         return False
@@ -99,6 +119,7 @@ def report_failure(
     rerun_owned: bool = False,
     dispatched: bool = False,
     runner: GhRunner = _gh,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> str:
     # A hand-back after the rerun workflow stopped waiting: a re-run that is
     # still going is reported rather than dropped.
@@ -126,7 +147,74 @@ def report_failure(
         and all(step.startswith("link-check:") for step in failed_steps)
     ):
         return "skip: dedicated link-check reporter owns this failure"
-    title = issue_title(workflow_name)
+    title = issue_title()
+    entry = run_entry(run, run_url, unfinished=unfinished)
+    inventory_names = frozenset(inventory)
+    latest = fetch_latest_dev_runs(repository, inventory_names, runner=runner)
+    for _ in range(MAX_WRITE_ATTEMPTS):
+        number, body = _find_issue(repository, title, runner=runner)
+        previous = parse_state(body) if number is not None else {}
+        state = merge_state(
+            previous,
+            workflow_name,
+            entry,
+            inventory_names=inventory_names,
+            latest=latest,
+        )
+        action = _write_issue(
+            repository, title, number, issue_body(state), runner=runner
+        )
+        if action == "create":
+            return action
+        sleep(SETTLE_SECONDS)
+        if state_has_run(
+            parse_state(_read_body(repository, number, runner=runner)),
+            workflow_name,
+            entry["run_id"],
+        ):
+            return action
+    raise RuntimeError(
+        f"another report kept overwriting the tracking issue; run {entry['run_id']} "
+        f"is missing after {MAX_WRITE_ATTEMPTS} writes"
+    )
+
+
+def fetch_latest_dev_runs(
+    repository: str, inventory_names: frozenset[str], *, runner: GhRunner = _gh
+) -> dict[str, dict] | None:
+    """Newest completed dev push/schedule run per workflow, or None on error.
+
+    Reads at most ``RUN_PAGES`` pages of 100 runs. Any API or JSON error
+    returns None: the report then keeps the stored rows instead of failing.
+    """
+    runs: list[dict] = []
+    for page in range(1, RUN_PAGES + 1):
+        result = runner(
+            [
+                "api",
+                f"repos/{repository}/actions/runs"
+                f"?branch=dev&status=completed&per_page=100&page={page}",
+            ]
+        )
+        if result.returncode:
+            return None
+        try:
+            payload = json.loads(result.stdout)
+        except json.JSONDecodeError:
+            return None
+        batch = payload.get("workflow_runs") if isinstance(payload, dict) else None
+        if not isinstance(batch, list):
+            return None
+        runs.extend(batch)
+        if len(batch) < 100:
+            break
+    return latest_dev_runs(runs, inventory_names)
+
+
+def _find_issue(
+    repository: str, title: str, *, runner: GhRunner
+) -> tuple[int | None, str]:
+    """The open tracking Issue (number, body), or (None, "") when none."""
     listed = runner(
         [
             "issue",
@@ -138,7 +226,7 @@ def report_failure(
             "--search",
             f'"{title}" in:title',
             "--json",
-            "number,title",
+            "number,title,body",
             "--limit",
             "20",
         ]
@@ -150,7 +238,7 @@ def report_failure(
     except json.JSONDecodeError as exc:
         raise RuntimeError("gh issue list returned invalid JSON") from exc
     exact = [
-        item["number"]
+        item
         for item in issues
         if isinstance(item, dict)
         and item.get("title") == title
@@ -159,44 +247,42 @@ def report_failure(
     action = dedup_action([title] * len(exact), title)
     if action == "fail-closed":
         raise RuntimeError("multiple open matching issues found")
-    attempt = run.get("run_attempt")
-    body = issue_body(
-        workflow_name,
-        int(run["id"]),
-        run_url,
-        attempt if isinstance(attempt, int) else None,
-        unfinished=unfinished,
+    if action == "create":
+        return None, ""
+    body = exact[0].get("body")
+    return exact[0]["number"], body if isinstance(body, str) else ""
+
+
+def _read_body(repository: str, number: int, *, runner: GhRunner) -> str:
+    result = runner(
+        ["issue", "view", str(number), "--repo", repository, "--json", "body"]
     )
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or "gh issue view failed")
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("gh issue view returned invalid JSON") from exc
+    body = payload.get("body") if isinstance(payload, dict) else None
+    return body if isinstance(body, str) else ""
+
+
+def _write_issue(
+    repository: str, title: str, number: int | None, body: str, *, runner: GhRunner
+) -> str:
+    """Create the tracking Issue, or replace the body of the open one."""
     # Write and close the body before gh reads it: Windows cannot open a
     # NamedTemporaryFile a second time while it is still open.
     with tempfile.TemporaryDirectory() as tmp:
         body_path = Path(tmp) / "issue-body.md"
         body_path.write_text(body, encoding="utf-8")
-        if action == "create":
-            result = runner(
-                [
-                    "issue",
-                    "create",
-                    "--repo",
-                    repository,
-                    "--title",
-                    title,
-                    "--body-file",
-                    str(body_path),
-                ]
-            )
+        if number is None:
+            action = "create"
+            args = ["issue", "create", "--repo", repository, "--title", title]
         else:
-            result = runner(
-                [
-                    "issue",
-                    "comment",
-                    str(exact[0]),
-                    "--repo",
-                    repository,
-                    "--body-file",
-                    str(body_path),
-                ]
-            )
+            action = "edit"
+            args = ["issue", "edit", str(number), "--repo", repository]
+        result = runner([*args, "--body-file", str(body_path)])
     if result.returncode:
         raise RuntimeError(result.stderr.strip() or f"gh issue {action} failed")
     return action

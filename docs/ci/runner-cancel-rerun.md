@@ -4,8 +4,9 @@ GitHub が hosted runner (多くは `macos-latest`) を割り当てられない�
 「The job was not acquired by Runner of type hosted even after multiple
 attempts」で cancel することがあります。この場合 run は `failure` で終わり、
 必須の `required-gate/all-workflows` も赤になります (#1100)。`dev` への push の
-run では、`Dev failure notifier` が `[ci-failure]` Issue を作ります
-(2026-12-17 時点で open の 13 件中 12 件がこの原因でした)。
+run では、`Dev failure notifier` が `[ci-failure]` Issue に載せます
+(2026-12-17 時点、workflow ごとに Issue を作っていたころの open 13 件中 12 件がこの
+原因でした。今は 1 件の Issue の表です)。
 
 `.github/workflows/rerun-runner-cancels.yml` (workflow 名
 `Rerun runner-unassigned cancels`) は、この理由だけで落ちた pull request の run と
@@ -85,18 +86,18 @@ run では、`Dev failure notifier` が `[ci-failure]` Issue を作ります
 `Dev failure notifier` (`docs/ci/dev-failure-notifier.md`) は、`dev` への push の
 1 回目の attempt が失敗し、その workflow がこの workflow の一覧にあり、失敗ジョブが
 すべてランナー未割り当てのとき (`scripts/classify_runner_cancels.py` で同じ判定)、
-Issue を作らずにこの workflow に任せます。この workflow は次の場合に `handoff`
+Issue に載せずにこの workflow に任せます。この workflow は次の場合に `handoff`
 job で notifier を `workflow_dispatch` で起動し、run id を渡します。
 
 - 再実行して、その完了を待ったあと (待ち時間切れでも)。
 - commit がもう `dev` の先頭ではなく、再実行しなかったとき。
 - `classify` が API エラーなどで判定できなかったとき。
 
-notifier は API から run の今の状態を読み、失敗なら従来どおり Issue を作る
-(既存の Issue があればコメントする)。成功なら何も書かない。待ち時間を過ぎても
+notifier は API から run の今の状態を読み、失敗なら従来どおり Issue の表に載せる
+(Issue が無ければ作り、あれば本文を書き換える)。成功なら何も書かない。待ち時間を過ぎても
 終わっていない run は「did not finish」として報告する。本物の失敗が混ざった run
 は、最初から notifier が直接報告する。判定がずれる場合 (片方だけ API エラーなど)
-は、二重にコメントされることはあっても、黙って失われることはない。
+は、表が二度書き換えられることはあっても、黙って失われることはない。
 
 ## 手で再実行が必要な場合
 
