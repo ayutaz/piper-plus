@@ -79,6 +79,13 @@ static SKIP_TOKENS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
 
 /// Detect the question type marker from the trailing punctuation of `text`.
 ///
+/// Trailing whitespace and closing punctuation are skipped first, any number
+/// of them in any order, so a question inside brackets or quotes keeps its
+/// marker: `「元気ですか？」` and `元気ですか？！」` give the same marker as
+/// `元気ですか？` and `元気ですか？！` (Issue #204 / #1079). The closing
+/// punctuation is the set of `docs/spec/text-splitter-contract.toml`:
+/// `) ] } " ' » ’ ” 」 』 】 ） ］ ｣`.
+///
 /// Returns one of:
 /// - `"?!"` : Emphatic question (ends with ?! / ！？ / ？！)
 /// - `"?."` : Neutral/rhetorical question (ends with ?. / 。？ / ？。)
@@ -86,7 +93,7 @@ static SKIP_TOKENS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
 /// - `"?"`  : Generic question (ends with ? / ？)
 /// - `"$"`  : Declarative (non-question)
 pub fn get_question_type(text: &str) -> &'static str {
-    let stripped = text.trim();
+    let stripped = text.trim_end_matches(|c: char| c.is_whitespace() || is_closing_punctuation(c));
 
     // Multi-char patterns first (check longer patterns before shorter)
     if stripped.ends_with("?!")
@@ -117,6 +124,29 @@ pub fn get_question_type(text: &str) -> &'static str {
     }
 
     "$" // Not a question
+}
+
+/// Closing punctuation skipped at the end of a sentence before the question
+/// marker is read: the closing-punctuation set of
+/// `docs/spec/text-splitter-contract.toml` (piper-core's splitter uses the
+/// same 14 characters).
+fn is_closing_punctuation(ch: char) -> bool {
+    matches!(
+        ch,
+        ')' | ']'
+            | '}'
+            | '"'
+            | '\''
+            | '\u{00BB}' // »
+            | '\u{2019}' // ’
+            | '\u{201D}' // ”
+            | '\u{300D}' // 」
+            | '\u{300F}' // 』
+            | '\u{3011}' // 】
+            | '\u{FF09}' // ）
+            | '\u{FF3D}' // ］
+            | '\u{FF63}' // ｣
+    )
 }
 
 // ---------------------------------------------------------------------------

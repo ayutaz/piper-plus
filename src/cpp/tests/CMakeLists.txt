@@ -1189,6 +1189,27 @@ set_tests_properties(test_text_splitter_contract PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
+# Cross-runtime Japanese question marker test.
+# Reads tests/fixtures/g2p/ja_question_marker_cases.json and checks
+# getQuestionType() against every case, including a question mark followed by
+# closing brackets (Issue #204 / #1079). Also checks that the closing set it
+# skips (isClosingPunctuation in sentence_split.hpp) is the fixture's set.
+# Self-contained: links openjtalk_phonemize_utils.cpp, gtest and json.hpp.
+add_executable(test_ja_question_marker_contract
+    test_ja_question_marker_contract.cpp
+    ../openjtalk_phonemize_utils.cpp
+)
+target_include_directories(test_ja_question_marker_contract PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+)
+target_compile_definitions(test_ja_question_marker_contract PRIVATE
+    PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+)
+target_link_libraries(test_ja_question_marker_contract
+    gtest_main
+)
+add_test(NAME test_ja_question_marker_contract COMMAND test_ja_question_marker_contract)
+
 # Cross-runtime ORT session contract test.
 # Reads tests/fixtures/ort_session/contract.json (generated from
 # docs/spec/ort-session-contract.toml) and asserts the session/warmup
