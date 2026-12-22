@@ -5,8 +5,8 @@
 [meta]
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
-spec_count = 43
-unique_paths = 401
+spec_count = 44
+unique_paths = 412
 
 # Forward index: spec → paths
 
@@ -567,6 +567,21 @@ paths = [
     "tests/fixtures/short_text/contract.json",
 ]
 
+[spec."speaker-encoder-contract.toml"]
+paths = [
+    "src/cpp/tests/test_speaker_encoder_e2e.cpp",
+    "src/cpp/tests/test_speaker_encoder_golden.cpp",
+    "src/csharp/PiperPlus.Core.Tests/SpeakerEncoderE2ETests.cs",
+    "src/csharp/PiperPlus.Core.Tests/SpeakerEncoderTests.cs",
+    "src/go/piperplus/speaker_encoder_e2e_test.go",
+    "src/go/piperplus/speaker_encoder_test.go",
+    "src/python/tests/test_speaker_encoder_golden.py",
+    "src/rust/piper-core/tests/test_speaker_encoder_e2e.rs",
+    "src/rust/piper-core/tests/test_speaker_encoder_golden.rs",
+    "src/wasm/openjtalk-web/test/js/test-speaker-encoder-e2e.js",
+    "src/wasm/openjtalk-web/test/js/test-speaker-encoder-golden.js",
+]
+
 [spec."ssml-contract.toml"]
 paths = []
 
@@ -1062,6 +1077,16 @@ specs = [
     "short-text-contract.toml",
 ]
 
+[path."src/cpp/tests/test_speaker_encoder_e2e.cpp"]
+specs = [
+    "speaker-encoder-contract.toml",
+]
+
+[path."src/cpp/tests/test_speaker_encoder_golden.cpp"]
+specs = [
+    "speaker-encoder-contract.toml",
+]
+
 [path."src/cpp/tests/test_text_prosody_parity.cpp"]
 specs = [
     "inference-input-contract.toml",
@@ -1183,6 +1208,16 @@ specs = [
 [path."src/csharp/PiperPlus.Core.Tests/ShortTextContractTests.cs"]
 specs = [
     "short-text-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core.Tests/SpeakerEncoderE2ETests.cs"]
+specs = [
+    "speaker-encoder-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core.Tests/SpeakerEncoderTests.cs"]
+specs = [
+    "speaker-encoder-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core.Tests/TextSanitizerContractTests.cs"]
@@ -1554,6 +1589,16 @@ specs = [
     "short-text-contract.toml",
 ]
 
+[path."src/go/piperplus/speaker_encoder_e2e_test.go"]
+specs = [
+    "speaker-encoder-contract.toml",
+]
+
+[path."src/go/piperplus/speaker_encoder_test.go"]
+specs = [
+    "speaker-encoder-contract.toml",
+]
+
 [path."src/go/piperplus/streaming.go"]
 specs = [
     "input-sanitize-contract.toml",
@@ -1831,6 +1876,11 @@ specs = [
 [path."src/python/tests/test_infer_onnx_jsonl_prosody.py"]
 specs = [
     "inference-input-contract.toml",
+]
+
+[path."src/python/tests/test_speaker_encoder_golden.py"]
+specs = [
+    "speaker-encoder-contract.toml",
 ]
 
 [path."src/python_run/piper_plus"]
@@ -2192,6 +2242,16 @@ specs = [
 [path."src/rust/piper-core/tests/test_short_text_contract.rs"]
 specs = [
     "short-text-contract.toml",
+]
+
+[path."src/rust/piper-core/tests/test_speaker_encoder_e2e.rs"]
+specs = [
+    "speaker-encoder-contract.toml",
+]
+
+[path."src/rust/piper-core/tests/test_speaker_encoder_golden.rs"]
+specs = [
+    "speaker-encoder-contract.toml",
 ]
 
 [path."src/rust/piper-core/tests/test_streaming_api.rs"]
@@ -2636,6 +2696,16 @@ specs = [
 [path."src/wasm/openjtalk-web/test/js/test-short-text-contract.js"]
 specs = [
     "short-text-contract.toml",
+]
+
+[path."src/wasm/openjtalk-web/test/js/test-speaker-encoder-e2e.js"]
+specs = [
+    "speaker-encoder-contract.toml",
+]
+
+[path."src/wasm/openjtalk-web/test/js/test-speaker-encoder-golden.js"]
+specs = [
+    "speaker-encoder-contract.toml",
 ]
 
 [path."src/wasm/openjtalk-web/test/js/test-streaming-pipeline.js"]

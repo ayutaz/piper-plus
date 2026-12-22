@@ -44,6 +44,7 @@ on:
       - 'docs/spec/test-flake-retry-contract.toml'
       - 'tests/fixtures/g2p/pt_dialect_parity.json'
       - 'docs/reference/speaker-encoder-contract.md'
+      - 'docs/spec/speaker-encoder-contract.toml'
       - 'docs/spec/pua-contract.toml'  # cross-referenced by swift-g2p
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'test/fixtures/speaker_encoder_golden.json'
@@ -123,7 +124,7 @@ on:
       - 'android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PtDialectParityTest.kt'
       - 'tests/PiperPlusG2PTests/PtDialectParityTests.swift'
       # speaker-encoder: golden generator and per-runtime golden / e2e tests
-      # (the rows of docs/reference/speaker-encoder-contract.md)
+      # (the rows of docs/spec/speaker-encoder-contract.toml)
       - 'test/generate_speaker_encoder_golden.py'
       - 'src/python/tests/test_speaker_encoder_golden.py'
       - 'test/test_speaker_encoder_e2e.py'
@@ -153,6 +154,7 @@ on:
       - 'docs/spec/test-flake-retry-contract.toml'
       - 'tests/fixtures/g2p/pt_dialect_parity.json'
       - 'docs/reference/speaker-encoder-contract.md'
+      - 'docs/spec/speaker-encoder-contract.toml'
       - 'docs/spec/pua-contract.toml'  # cross-referenced by swift-g2p
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'test/fixtures/speaker_encoder_golden.json'
