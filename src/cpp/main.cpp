@@ -34,6 +34,7 @@
 #include <spdlog/spdlog.h>
 
 #include "custom_dictionary.hpp"
+#include "hop_size.hpp"
 #include "json.hpp"
 #include "jsonl_prosody.hpp"
 #include "model_manager.hpp"
@@ -1076,19 +1077,17 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
         // mode recorded a count, which would make the derived value wrong in
         // the other direction.
         if (emittedSamples > 0) {
-          piper::outputTimingsAsJSON(result.phonemeTimings, timingFile, line,
-                                     voice.synthesisConfig.sampleRate,
-                                     // 256: the same value the 5-argument
-                                     // overload defaults to, so frame_shift_ms
-                                     // is unchanged. Resolving the model's real
-                                     // hop_size here would alter that field and
-                                     // is a separate concern.
-                                     /*hopSize=*/256,
-                                     emittedSamples,
-                                     voice.synthesisConfig.channels);
+            piper::outputTimingsAsJSON(result.phonemeTimings, timingFile, line,
+                                       voice.synthesisConfig.sampleRate,
+                                       // frame_shift_ms is hop / sample_rate:
+                                       // the config's audio.hop_size, not the
+                                       // constant 256 (issue #1084 item 2).
+                                       piper::configHopSize(voice.configRoot), emittedSamples,
+                                       voice.synthesisConfig.channels);
         } else {
-          piper::outputTimingsAsJSON(result.phonemeTimings, timingFile, line,
-                                     voice.synthesisConfig.sampleRate);
+            piper::outputTimingsAsJSON(result.phonemeTimings, timingFile, line,
+                                       voice.synthesisConfig.sampleRate,
+                                       piper::configHopSize(voice.configRoot));
         }
       } else if (runConfig.timingFormat == RunConfig::FORMAT_TSV) {
         piper::outputTimingsAsTSV(result.phonemeTimings, timingFile);
