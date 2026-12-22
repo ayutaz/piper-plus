@@ -3,6 +3,7 @@ package piperplus
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -143,6 +144,11 @@ func (s *Server) handleSynthesize(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	result, err := s.voice.Synthesize(ctx, req.Text, opts...)
+	if errors.Is(err, ErrUnsupportedLang) {
+		// A language code the model does not take is the caller's error.
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err != nil {
 		s.logger.Error("synthesis failed", "error", err, "text_len", len(req.Text))
 		writeError(w, http.StatusInternalServerError, "synthesis failed")

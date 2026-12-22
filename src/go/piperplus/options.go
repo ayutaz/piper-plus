@@ -55,6 +55,14 @@ type SynthesisOptions struct {
 type SynthesisOption func(*SynthesisOptions)
 
 // WithLanguage sets the target language code (e.g. "ja", "en").
+//
+// "pt", "pt-BR" and "pt-br" read Portuguese as Brazilian, "pt-PT" and
+// "pt-pt" as European; all five take the language ID of "pt"
+// (docs/spec/pt-dialect-contract.toml). On a model with a language_id_map,
+// a code the map does not take makes synthesis fail with an error wrapping
+// [ErrUnsupportedLang] (see [VoiceConfig.ResolveLanguageID]). A model
+// without a language_id_map takes any code, sends no language ID and warns
+// once per Voice.
 func WithLanguage(lang string) SynthesisOption {
 	return func(o *SynthesisOptions) { o.Language = lang }
 }

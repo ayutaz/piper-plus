@@ -104,7 +104,7 @@ func init() {
 	// Local flags for synthesis mode only.
 	f := rootCmd.Flags()
 	f.StringVarP(&textInput, "text", "t", "", "text to synthesize (single utterance mode)")
-	f.StringVar(&language, "language", "", "language code (e.g. ja, en, zh, ko)")
+	f.StringVar(&language, "language", "", "language code (e.g. ja, en, zh, ko, pt, pt-PT); must be in the model's language_id_map when it has one")
 	f.Int64VarP(&speakerID, "speaker", "s", 0, "speaker ID for multi-speaker models")
 	f.StringVarP(&outputFile, "output-file", "f", "", "output WAV path (- for stdout)")
 	f.StringVarP(&outputDir, "output-dir", "d", ".", "output directory for generated files")
@@ -339,6 +339,13 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 	}
 	defer voice.Close() //nolint:errcheck
 
+	// A --language the model does not take stops here, before any output
+	// (Issue #1019). A model without a language_id_map takes any code; the
+	// library warns once on the first synthesis.
+	if err := checkLanguageFlag(voice.Config(), language); err != nil {
+		return err
+	}
+
 	// Load speaker embedding from flags (--speaker-embedding takes priority over
 	// --reference-audio + --speaker-encoder-model).
 	if speakerEmbedding != "" {
@@ -406,6 +413,19 @@ func parsePhonemeSilenceArgs(values []string) (map[string]float64, error) {
 		parsed[phoneme] = seconds
 	}
 	return parsed, nil
+}
+
+// checkLanguageFlag rejects a --language code that is not in the model's
+// language_id_map, naming the code and the codes the model takes. The
+// Portuguese codes pt-BR / pt-br / pt-PT / pt-pt take the ID of "pt"
+// (docs/spec/pt-dialect-contract.toml [language_codes]). An empty code and a
+// model without a language_id_map are not errors. The language of a JSONL
+// line is checked by the library when the line is synthesized.
+func checkLanguageFlag(cfg *piperplus.VoiceConfig, code string) error {
+	if _, _, err := cfg.ResolveLanguageID(code); err != nil {
+		return fmt.Errorf("--language: %w", err)
+	}
+	return nil
 }
 
 // buildSynthOpts constructs functional SynthesisOption values from CLI flags.

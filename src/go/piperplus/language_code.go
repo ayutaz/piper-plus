@@ -1,0 +1,78 @@
+package piperplus
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// Language codes on the text synthesis path (Issue #1399 / #1019).
+//
+// docs/spec/pt-dialect-contract.toml [language_codes]: "pt", "pt-BR" and
+// "pt-br" read Portuguese as Brazilian, "pt-PT" and "pt-pt" as European.
+// Only these five spellings are Portuguese. All five take the language ID of
+// "pt" in language_id_map (a map has no dialect keys); the dialect only
+// chooses the phonemizer.
+
+const (
+	ptDialectBR = "br"
+	ptDialectEU = "eu"
+)
+
+// ptAliasCodes are the Portuguese codes other than "pt" itself.
+var ptAliasCodes = []string{"pt-BR", "pt-br", "pt-PT", "pt-pt"}
+
+// ptDialectOf returns the Portuguese dialect code names: ptDialectBR for
+// pt / pt-BR / pt-br, ptDialectEU for pt-PT / pt-pt, and "" for any other
+// code.
+func ptDialectOf(code string) string {
+	switch code {
+	case "pt", "pt-BR", "pt-br":
+		return ptDialectBR
+	case "pt-PT", "pt-pt":
+		return ptDialectEU
+	}
+	return ""
+}
+
+// languageMapKey returns the language_id_map key of code: "pt" for the five
+// Portuguese codes, code itself otherwise.
+func languageMapKey(code string) string {
+	if ptDialectOf(code) != "" {
+		return "pt"
+	}
+	return code
+}
+
+// availableLanguageCodes lists, sorted, the codes a language_id_map takes:
+// its keys, plus the Portuguese dialect codes when it has "pt".
+func availableLanguageCodes(m map[string]int64) []string {
+	codes := make([]string, 0, len(m)+len(ptAliasCodes))
+	for code := range m {
+		codes = append(codes, code)
+	}
+	if _, ok := m["pt"]; ok {
+		codes = append(codes, ptAliasCodes...)
+	}
+	sort.Strings(codes)
+	return codes
+}
+
+// ResolveLanguageID returns the language ID of code in the model's
+// language_id_map. The Portuguese codes pt-BR / pt-br / pt-PT / pt-pt take
+// the ID of "pt".
+//
+// ok is false, with no error, when code is empty or the model has no
+// language_id_map (a single-language model): there is no ID to send. A code
+// that is not in the map is an error wrapping [ErrUnsupportedLang] that names
+// the code and the codes the model takes.
+func (c *VoiceConfig) ResolveLanguageID(code string) (id int64, ok bool, err error) {
+	if code == "" || len(c.LanguageIDMap) == 0 {
+		return 0, false, nil
+	}
+	if id, ok := c.LanguageIDMap[languageMapKey(code)]; ok {
+		return id, true, nil
+	}
+	return 0, false, fmt.Errorf("%w %q; available: %s",
+		ErrUnsupportedLang, code, strings.Join(availableLanguageCodes(c.LanguageIDMap), ", "))
+}
