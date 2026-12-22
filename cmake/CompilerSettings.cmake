@@ -164,7 +164,4 @@ if(NOT ANDROID AND NOT PIPER_APPLE_EMBEDDED AND CMAKE_SYSTEM_PROCESSOR MATCHES "
     # Strip symbols for smaller binaries
     set(CMAKE_EXE_LINKER_FLAGS_RELEASE "-s")
   endif()
-
-  # Temporarily disable NEON for debugging
-  # add_compile_definitions(USE_ARM64_NEON)
 endif()

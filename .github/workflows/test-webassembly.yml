@@ -299,6 +299,7 @@ jobs:
           test/js/test-phoneme-timing-parity.js \
           test/js/test-short-text-contract.js \
           test/js/test-rms-trim-fixture.js \
+          test/js/test-post-trim-fixture.js \
           test/js/test-speaker-encoder-parity.js \
           test/js/test-ort-session-contract.js
 

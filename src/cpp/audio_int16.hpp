@@ -21,29 +21,13 @@
 #include <cstdint>
 #include <vector>
 
-#ifdef USE_ARM64_NEON
-#include "audio_neon.hpp"
-#endif
-
 namespace piper {
 
 constexpr float kMaxWavValue = 32767.0f;
 constexpr float kMinPeak = 0.01f;
 
 // max |audio[i]| over the whole model output (0 for count == 0).
-//
-// USE_ARM64_NEON is currently not defined by any CMake configuration
-// (cmake/CompilerSettings.cmake keeps add_compile_definitions(USE_ARM64_NEON)
-// commented out), so the scalar loops in this file are what ships. The NEON
-// helpers in audio_neon.cpp compute the same float32 steps (FCVTZS truncates
-// toward zero).
 inline float audioPeak(const float* audio, std::size_t count) {
-    if (count == 0) {
-        return 0.0f;
-    }
-#ifdef USE_ARM64_NEON
-    return findMaxAudioValueNEON(audio, count);
-#else
     float peak = 0.0f;
     for (std::size_t i = 0; i < count; i++) {
         const float a = std::abs(audio[i]);
@@ -52,7 +36,6 @@ inline float audioPeak(const float* audio, std::size_t count) {
         }
     }
     return peak;
-#endif
 }
 
 // The float32 factor that maps a model output with this peak to int16.
@@ -81,16 +64,10 @@ inline void appendAudioFloatAsInt16(const float* audio, std::size_t count,
 
     const float scale = audioInt16Scale(audioPeak(audio, count));
 
-    const std::size_t base = out.size();
-#ifdef USE_ARM64_NEON
-    out.resize(base + count);
-    scaleAndConvertAudioNEON(audio, out.data() + base, count, scale);
-#else
-    out.reserve(base + count);
+    out.reserve(out.size() + count);
     for (std::size_t i = 0; i < count; i++) {
         out.push_back(audioSampleToInt16(audio[i], scale));
     }
-#endif
 }
 
 // Appends `audio[0..count)` normalised to [-1, 1] by the peak of all `count`

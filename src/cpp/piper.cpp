@@ -38,6 +38,7 @@
 #include "json.hpp"
 #include "korean_phonemize.hpp"
 #include "language_detector.hpp"
+#include "library_path.h"
 #include "openjtalk_phonemize.hpp"
 #include "ort_session_constants.hpp"
 #include "phoneme_ids.hpp"
@@ -56,12 +57,6 @@
 #include "utf8.h"
 #include "utf8_utils.hpp"
 #include "wavfile.hpp"
-
-#ifdef USE_ARM64_NEON
-#include "audio_neon.hpp"
-#endif
-
-#include "library_path.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -1460,10 +1455,7 @@ void textToAudio(PiperConfig &config, Voice &voice, std::string text,
       }
 
       // Measure this unit as output-buffer growth. This relies on the
-      // synthesizer APPENDING to audioBuffer, which the scalar conversion
-      // loop does; the latent USE_ARM64_NEON branch instead resizes from
-      // index 0 and would break both the caller's accumulated audio and this
-      // delta.
+      // synthesizer APPENDING to audioBuffer (audio_int16.hpp appends).
       const std::size_t beforeSamples = audioBuffer.size();
 
       synthesize(phonemeIds, voice.synthesisConfig, voice.session, audioBuffer,
@@ -1695,10 +1687,7 @@ void textToAudioFloat(PiperConfig &config, Voice &voice, std::string text,
       }
 
       // Measure this unit as output-buffer growth. This relies on the
-      // synthesizer APPENDING to audioBuffer, which the scalar conversion
-      // loop does; the latent USE_ARM64_NEON branch instead resizes from
-      // index 0 and would break both the caller's accumulated audio and this
-      // delta.
+      // synthesizer APPENDING to audioBuffer (audio_int16.hpp appends).
       const std::size_t beforeSamples = audioBuffer.size();
 
       synthesizeFloat(phonemeIds, voice.synthesisConfig, voice.session, audioBuffer,
@@ -1994,9 +1983,7 @@ void phonemesToAudioFloat(PiperConfig& config, Voice& voice,
         }
 
         // Measure this unit as output-buffer growth. This relies on the
-        // synthesizer APPENDING to audioBuffer, which the scalar conversion loop
-        // does; the latent USE_ARM64_NEON branch instead resizes from index 0 and
-        // would break both the caller's accumulated audio and this delta.
+        // synthesizer APPENDING to audioBuffer (audio_int16.hpp appends).
         const std::size_t beforeSamples = audioBuffer.size();
 
         synthesizeFloat(phonemeIds, voice.synthesisConfig, voice.session, audioBuffer,
