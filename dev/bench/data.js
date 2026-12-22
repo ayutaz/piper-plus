@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797890272558,
+  "lastUpdate": 1797928221116,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -4098,6 +4098,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 217.2,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "c6f3ca8275e7836b2a70999c07c37f82fdeb2f1b",
+          "message": "fix(g2p): skip closing brackets before the Japanese question marker (#1363)\n\n* fix(g2p): skip closing brackets before the Japanese question marker\n\n疑問符のあとに閉じ括弧があると「元気ですか？」が $ になっていた。文末の空白と splitter の閉じ括弧 14 文字を飛ばしてから判定し、全ランタイム共通の fixture と仕様を足す。\n\nRefs #1079, #204\n\n* fix(rust): skip closing brackets before the Japanese question marker\n\npiper-plus-g2p (WASM・Kotlin・Swift もここを通す) と piper-core の get_question_type を、Python と同じく文末の空白と閉じ括弧を飛ばしてから判定するようにする。\n\nRefs #1079, #204\n\n* fix(csharp): skip closing brackets before the Japanese question marker\n\nGetQuestionType を、Python と同じく文末の空白と TextSplitter の閉じ括弧を飛ばしてから判定するようにする。\n\nRefs #1079, #204\n\n* fix(go): skip closing brackets before the Japanese question marker\n\ngetQuestionType を、Python と同じく文末の空白と閉じ括弧を飛ばしてから判定するようにする。\n\nRefs #1079, #204\n\n* fix(cpp): skip closing brackets before the Japanese question marker\n\ngetQuestionType を、Python と同じく文末の空白と sentence_split.hpp の閉じ括弧を飛ばしてから判定するようにする。\n\nRefs #1079, #204\n\n* docs(changelog): note the Japanese question marker fix\n\n閉じ括弧の前の疑問符で EOS が変わり、音声と学習データが変わるため、Unreleased の Fixed に記す。\n\nRefs #1079, #204",
+          "timestamp": "2026-12-22T02:49:16-05:00",
+          "tree_id": "aeab6a8e433d8cc86dbdd75c0e2eb40e1cab54c6",
+          "url": "https://github.com/ayutaz/piper-plus/commit/c6f3ca8275e7836b2a70999c07c37f82fdeb2f1b"
+        },
+        "date": 1797928219424,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0744,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 18.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 21.2,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 617.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 223.4,
             "unit": "MB"
           },
           {
