@@ -23,6 +23,10 @@ Checks:
 6. [parity_tests] names one test per runtime (10 keys), and
     each of those files exists and opens the parity fixture
     (`pt_dialect_parity.json`), so every port is held to the same tokens.
+7. [entry_point_tests] names one test per TTS entry that takes a language
+    code (15 keys, Issue #1399). Each file exists, opens the parity fixture
+    and names every [language_codes] code as a string literal, so the five
+    codes are read through that entry and not only by the phonemizer class.
 """
 
 from __future__ import annotations
@@ -86,6 +90,29 @@ EXPECTED_PARITY_TEST_KEYS = frozenset(
 )
 
 
+# One test per TTS entry that takes a language code (Issue #1399): the CLIs,
+# the Voice / session APIs, the servers and the C API / FFI wrappers.
+EXPECTED_ENTRY_POINT_TEST_KEYS = frozenset(
+    {
+        "python_runtime_cli",
+        "python_runtime_voice",
+        "python_train_infer",
+        "docker_inference",
+        "rust_core",
+        "rust_cli",
+        "rust_wasm",
+        "rust_g2p_ffi",
+        "go",
+        "csharp",
+        "cpp",
+        "cpp_c_api",
+        "npm",
+        "kotlin",
+        "swift",
+    }
+)
+
+
 def check_runtime_keys(runtimes: dict) -> list[str]:
     actual = set(runtimes)
     errors: list[str] = []
@@ -123,6 +150,42 @@ def check_parity_tests(parity_tests: dict) -> list[str]:
     return errors
 
 
+def check_entry_point_tests(entry_point_tests: dict, language_codes: dict) -> list[str]:
+    """Each entry's test exists, opens the parity fixture and names every code."""
+    errors: list[str] = []
+    actual = set(entry_point_tests)
+    missing = EXPECTED_ENTRY_POINT_TEST_KEYS - actual
+    extra = actual - EXPECTED_ENTRY_POINT_TEST_KEYS
+    if missing:
+        errors.append(f"[entry_point_tests] missing entry key(s): {sorted(missing)}")
+    if extra:
+        errors.append(f"[entry_point_tests] unexpected entry key(s): {sorted(extra)}")
+    for key, rel_path in sorted(entry_point_tests.items()):
+        if not isinstance(rel_path, str):
+            errors.append(f"[entry_point_tests].{key} must be a path string")
+            continue
+        path = REPO_ROOT / rel_path
+        if not path.is_file():
+            errors.append(f"[entry_point_tests].{key} references missing file: {rel_path}")
+            continue
+        text = path.read_text(encoding="utf-8")
+        if PARITY_FIXTURE.name not in text:
+            errors.append(
+                f"[entry_point_tests].{key}: {rel_path} does not open {PARITY_FIXTURE.name}"
+            )
+        absent = [
+            code
+            for code in language_codes
+            if f'"{code}"' not in text and f"'{code}'" not in text
+        ]
+        if absent:
+            errors.append(
+                f"[entry_point_tests].{key}: {rel_path} does not name the "
+                f"[language_codes] code(s) {absent}"
+            )
+    return errors
+
+
 def main() -> int:
     if not CONTRACT_PATH.exists():
         print(f"ERROR: contract missing: {CONTRACT_PATH}", file=sys.stderr)
@@ -131,7 +194,14 @@ def main() -> int:
     contract = tomllib.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
     errors: list[str] = []
 
-    for table in ("meta", "language_codes", "implementation", "runtimes", "parity_tests"):
+    for table in (
+        "meta",
+        "language_codes",
+        "implementation",
+        "runtimes",
+        "parity_tests",
+        "entry_point_tests",
+    ):
         if table not in contract:
             errors.append(f"missing required table [{table}]")
 
@@ -201,6 +271,11 @@ def main() -> int:
             )
 
     errors.extend(check_parity_tests(contract.get("parity_tests", {})))
+    errors.extend(
+        check_entry_point_tests(
+            contract.get("entry_point_tests", {}), contract.get("language_codes", {})
+        )
+    )
 
     # Cross-check that the parity fixture (consumed by per-runtime tests)
     # covers exactly the 5 contracted phenomena. Without this gate a
@@ -239,7 +314,9 @@ def main() -> int:
     print(
         f"OK: pt-dialect-contract.toml — "
         f"{len(EXPECTED_PHENOMENA)} phenomena, {len(runtimes)} runtime mirror(s), "
-        f"{len(contract.get('parity_tests', {}))} parity test(s), parity fixture validated"
+        f"{len(contract.get('parity_tests', {}))} parity test(s), "
+        f"{len(contract.get('entry_point_tests', {}))} entry point test(s), "
+        "parity fixture validated"
     )
     return 0
 

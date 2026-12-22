@@ -53,6 +53,11 @@ not implement it (C++ ``--reference-audio`` stops with "not implemented").
 That mark needs the declaration, and cannot be combined with
 ``alternatives``.
 
+``[language_resolution]`` states how ``--language`` resolves (Issue #1019:
+a code the model's language_id_map lacks is an error, a model without a map
+warns and goes on) and names one test per ``common`` CLI that pins it; the
+rules must keep those values and every named test must exist.
+
 A flag with a ``default`` in the contract also has ``default_pins``: one
 regex per runtime source whose first group must equal that default
 (Issue #1074, where Python's ``--sentence-silence`` default drifted to 0.0).
@@ -485,6 +490,42 @@ def _skip_failures(
     return failures
 
 
+# The rules [language_resolution] must state (Issue #1019).
+LANGUAGE_RESOLUTION_RULES = {"unknown_code": "error", "no_map": "warn-and-continue"}
+
+
+def _language_resolution_failures(contract: dict, root: Path = REPO_ROOT) -> list[str]:
+    """[language_resolution] keeps the #1019 rules and a test per `common` CLI.
+
+    Applies to a contract that lists the ``language`` flag.
+    """
+    if not any(entry.get("flag") == "language" for entry in contract.get("flags", [])):
+        return []
+    section = contract.get("language_resolution")
+    if not isinstance(section, dict):
+        return ["  FAIL [language_resolution] is missing"]
+    failures: list[str] = []
+    for key, value in LANGUAGE_RESOLUTION_RULES.items():
+        if section.get(key) != value:
+            failures.append(
+                f"  FAIL [language_resolution].{key} must be {value!r}, "
+                f"got {section.get(key)!r}"
+            )
+    tests = section.get("tests")
+    if not isinstance(tests, dict):
+        return [*failures, "  FAIL [language_resolution.tests] is missing"]
+    common = contract.get("groups", {}).get("common", [])
+    for key in common:
+        rel = tests.get(key)
+        if not isinstance(rel, str) or not rel:
+            failures.append(f"  FAIL [language_resolution.tests] has no test for {key!r}")
+        elif not (root / rel).is_file():
+            failures.append(f"  FAIL [language_resolution.tests].{key} missing: {rel}")
+    for key in sorted(set(tests) - set(common)):
+        failures.append(f"  FAIL [language_resolution.tests].{key} is not a `common` runtime")
+    return failures
+
+
 def main(argv: list[str] | None = None) -> int:
     contract = _load_contract()
 
@@ -585,6 +626,11 @@ def main(argv: list[str] | None = None) -> int:
         failures.extend(help_failures)
         for msg in help_failures:
             print(msg, file=sys.stderr)
+
+    resolution_failures = _language_resolution_failures(contract)
+    failures.extend(resolution_failures)
+    for msg in resolution_failures:
+        print(msg, file=sys.stderr)
 
     skip_failures = _skip_failures(contract.get("skips", []), required_pairs, runtimes_by_key)
     failures.extend(skip_failures)

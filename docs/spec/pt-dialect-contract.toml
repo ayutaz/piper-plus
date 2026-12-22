@@ -20,7 +20,12 @@ forward_compat_policy = "strict"
 [language_codes]
 # Codes accepted by every runtime. Both `pt` and `pt-BR` resolve to the
 # Brazilian dialect (backward-compat); `pt-PT` selects the European
-# dialect.
+# dialect. Every TTS entry that takes a language code (CLI `--language`,
+# JSON-input `language`, the synthesis / phonemize API, the HTTP / Wyoming
+# servers) maps these five codes to the phonemizer, and looks the language
+# id up under the model's `language_id_map` key "pt" for all five: the
+# dialect picks only the phonemizer (Issue #1399). No other spelling
+# (e.g. "PT-pt", "pt_PT") is a language code. [entry_point_tests] pins it.
 pt = "pt-BR"           # backward-compat alias (default = BR)
 "pt-BR" = "pt-BR"      # canonical Brazilian Portuguese
 "pt-br" = "pt-BR"      # case-insensitive region subtag
@@ -107,11 +112,10 @@ cpp_source = "src/cpp/portuguese_phonemize.cpp"
 # checks the fixture against this contract; both Python tests read each
 # [language_codes] code. Kotlin calls libpiper_plus (C++) through JNI and
 # Swift the piper-plus-g2p C FFI (Rust), so their tests also cover those
-# wrappers. The Kotlin test checks BR only: the libpiper_plus C API turns
-# the language code into the model's language id, and phonemizeText looks
-# the code up again from that id, so pt-PT (id 5, like pt) cannot be told
-# from pt there yet. `scripts/check_pt_dialect_contract.py` fails when a key
-# is missing or a file does not open the fixture.
+# wrappers. The Kotlin test reads all five [language_codes] codes: the
+# libpiper_plus C API keeps the dialect next to the language id, so pt-PT
+# no longer reads as pt (Issue #1399). `scripts/check_pt_dialect_contract.py`
+# fails when a key is missing or a file does not open the fixture.
 python_g2p = "src/python/g2p/tests/test_pt_dialect_parity.py"
 python = "src/python_run/tests/test_pt_dialect_parity.py"
 rust_core = "src/rust/piper-core/tests/test_pt_dialect_parity.rs"
@@ -120,6 +124,29 @@ go = "src/go/phonemize/pt_dialect_parity_test.go"
 csharp = "src/csharp/PiperPlus.Core.Tests/PtDialectParityTests.cs"
 wasm_js = "src/wasm/g2p/test/test-pt-dialect-parity.js"
 cpp = "src/cpp/tests/test_pt_dialect_parity.cpp"
+kotlin = "android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PtDialectParityTest.kt"
+swift = "tests/PiperPlusG2PTests/PtDialectParityTests.swift"
+
+[entry_point_tests]
+# One test per TTS entry that takes a language code (Issue #1399 / #1094).
+# Each passes every [language_codes] code through that entry (the CLI, the
+# Voice / session API, the server) and compares the tokens with the BR / EU
+# side of tests/fixtures/g2p/pt_dialect_parity.json, with the language id of
+# "pt". `scripts/check_pt_dialect_contract.py` fails when a key is missing,
+# a file does not open the fixture, or a file does not name all five codes.
+python_runtime_cli = "src/python_run/tests/test_cli_language.py"
+python_runtime_voice = "src/python_run/tests/test_voice_language_code.py"
+python_train_infer = "src/python/tests/test_infer_onnx_language.py"
+docker_inference = "docker/python-inference/test_openai_api.py"
+rust_core = "src/rust/piper-core/src/voice.rs"
+rust_cli = "src/rust/piper-cli/tests/test_cli_smoke.rs"
+rust_wasm = "src/rust/piper-wasm/src/lib.rs"
+rust_g2p_ffi = "src/rust/piper-plus-g2p/tests/pt_language_codes.rs"
+go = "src/go/piperplus/language_code_test.go"
+csharp = "src/csharp/PiperPlus.Cli.Tests/LanguageCodeTests.cs"
+cpp = "src/cpp/tests/test_language_code.cpp"
+cpp_c_api = "src/cpp/tests/test_c_api_integration.cpp"
+npm = "src/wasm/openjtalk-web/test/js/test-piper-plus-language-codes.js"
 kotlin = "android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PtDialectParityTest.kt"
 swift = "tests/PiperPlusG2PTests/PtDialectParityTests.swift"
 

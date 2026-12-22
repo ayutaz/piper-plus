@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 43
-unique_paths = 332
+unique_paths = 343
 
 # Forward index: spec → paths
 
@@ -82,16 +82,21 @@ paths = [
     "src/cpp/main.cpp",
     "src/cpp/piper.hpp",
     "src/cpp/piper_plus_c_api.cpp",
+    "src/cpp/tests/cli_language_code_test.cmake",
+    "src/csharp/PiperPlus.Cli.Tests/LanguageCodeTests.cs",
     "src/csharp/PiperPlus.Cli.Tests/PhonemeSilenceCliTests.cs",
     "src/csharp/PiperPlus.Cli/Program.cs",
     "src/csharp/PiperPlus.Core/Inference/PiperSession.cs",
+    "src/go/cmd/piper-plus/language_test.go",
     "src/go/cmd/piper-plus/main.go",
     "src/go/cmd/piper-plus/main_test.go",
     "src/go/piperplus/options.go",
     "src/python/piper_train/infer_onnx.py",
     "src/python_run/piper_plus/__main__.py",
     "src/python_run/piper_plus/const.py",
+    "src/python_run/tests/test_cli_language.py",
     "src/rust/piper-cli/src/main.rs",
+    "src/rust/piper-cli/tests/test_cli_smoke.rs",
     "tests/fixtures/cli/phoneme_silence_args.json",
 ]
 
@@ -452,26 +457,39 @@ paths = [
 [spec."pt-dialect-contract.toml"]
 paths = [
     "android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PtDialectParityTest.kt",
+    "docker/python-inference/test_openai_api.py",
     "scripts/check_loanword_consistency.py",
     "scripts/check_pt_dialect_contract.py",
     "src/cpp/portuguese_phonemize.cpp",
     "src/cpp/portuguese_phonemize.hpp",
+    "src/cpp/tests/test_c_api_integration.cpp",
+    "src/cpp/tests/test_language_code.cpp",
     "src/cpp/tests/test_pt_dialect_parity.cpp",
+    "src/csharp/PiperPlus.Cli.Tests/LanguageCodeTests.cs",
     "src/csharp/PiperPlus.Core.Tests/PtDialectParityTests.cs",
     "src/csharp/PiperPlus.Core/Phonemize/PortuguesePhonemizer.cs",
     "src/go/phonemize/portuguese.go",
     "src/go/phonemize/pt_dialect_parity_test.go",
+    "src/go/piperplus/language_code_test.go",
     "src/python/g2p/piper_plus_g2p/portuguese.py",
     "src/python/g2p/piper_plus_g2p/registry.py",
     "src/python/g2p/tests/test_pt_dialect_parity.py",
+    "src/python/tests/test_infer_onnx_language.py",
     "src/python_run/piper_plus/phonemize/portuguese.py",
+    "src/python_run/tests/test_cli_language.py",
     "src/python_run/tests/test_pt_dialect_parity.py",
+    "src/python_run/tests/test_voice_language_code.py",
+    "src/rust/piper-cli/tests/test_cli_smoke.rs",
     "src/rust/piper-core/src/phonemize/portuguese.rs",
+    "src/rust/piper-core/src/voice.rs",
     "src/rust/piper-core/tests/test_pt_dialect_parity.rs",
     "src/rust/piper-plus-g2p/src/portuguese.rs",
     "src/rust/piper-plus-g2p/tests/pt_dialect_parity.rs",
+    "src/rust/piper-plus-g2p/tests/pt_language_codes.rs",
+    "src/rust/piper-wasm/src/lib.rs",
     "src/wasm/g2p/src/pt/index.js",
     "src/wasm/g2p/test/test-pt-dialect-parity.js",
+    "src/wasm/openjtalk-web/test/js/test-piper-plus-language-codes.js",
     "tests/PiperPlusG2PTests/PtDialectParityTests.swift",
 ]
 
@@ -683,6 +701,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."docker/python-inference/test_openai_api.py"]
+specs = [
+    "pt-dialect-contract.toml",
+]
+
 [path."docker/webui/"]
 specs = [
     "input-sanitize-contract.toml",
@@ -849,6 +872,11 @@ specs = [
     "pt-dialect-contract.toml",
 ]
 
+[path."src/cpp/tests/cli_language_code_test.cmake"]
+specs = [
+    "cli-flag-contract.toml",
+]
+
 [path."src/cpp/tests/fixtures/language_segmentation_cases.json"]
 specs = [
     "language-segmentation-mirrors.toml",
@@ -867,6 +895,7 @@ specs = [
 [path."src/cpp/tests/test_c_api_integration.cpp"]
 specs = [
     "phoneme-timing-contract.toml",
+    "pt-dialect-contract.toml",
 ]
 
 [path."src/cpp/tests/test_cjk_punctuation_contract.cpp"]
@@ -887,6 +916,11 @@ specs = [
 [path."src/cpp/tests/test_jsonl_prosody_contract.cpp"]
 specs = [
     "inference-input-contract.toml",
+]
+
+[path."src/cpp/tests/test_language_code.cpp"]
+specs = [
+    "pt-dialect-contract.toml",
 ]
 
 [path."src/cpp/tests/test_phoneme_timing.cpp"]
@@ -937,6 +971,12 @@ specs = [
 [path."src/csharp/PiperPlus.Cli.Tests/JsonlProsodyContractTests.cs"]
 specs = [
     "inference-input-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Cli.Tests/LanguageCodeTests.cs"]
+specs = [
+    "cli-flag-contract.toml",
+    "pt-dialect-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Cli.Tests/PhonemeSilenceCliTests.cs"]
@@ -1162,6 +1202,11 @@ specs = [
     "inference-input-contract.toml",
 ]
 
+[path."src/go/cmd/piper-plus/language_test.go"]
+specs = [
+    "cli-flag-contract.toml",
+]
+
 [path."src/go/cmd/piper-plus/main.go"]
 specs = [
     "cli-flag-contract.toml",
@@ -1306,6 +1351,11 @@ specs = [
 [path."src/go/piperplus/jsonl_test.go"]
 specs = [
     "inference-input-contract.toml",
+]
+
+[path."src/go/piperplus/language_code_test.go"]
+specs = [
+    "pt-dialect-contract.toml",
 ]
 
 [path."src/go/piperplus/options.go"]
@@ -1562,6 +1612,11 @@ specs = [
     "inference-input-contract.toml",
 ]
 
+[path."src/python/tests/test_infer_onnx_language.py"]
+specs = [
+    "pt-dialect-contract.toml",
+]
+
 [path."src/python_run/piper_plus"]
 specs = [
     "test-trigger-map.toml",
@@ -1666,6 +1721,12 @@ specs = [
     "cjk-punctuation-contract.toml",
 ]
 
+[path."src/python_run/tests/test_cli_language.py"]
+specs = [
+    "cli-flag-contract.toml",
+    "pt-dialect-contract.toml",
+]
+
 [path."src/python_run/tests/test_http_timing.py"]
 specs = [
     "mutation-testing.toml",
@@ -1724,6 +1785,11 @@ specs = [
     "text-splitter-contract.toml",
 ]
 
+[path."src/python_run/tests/test_voice_language_code.py"]
+specs = [
+    "pt-dialect-contract.toml",
+]
+
 [path."src/python_run/tests/test_voice_timing.py"]
 specs = [
     "mutation-testing.toml",
@@ -1754,7 +1820,9 @@ specs = [
 
 [path."src/rust/piper-cli/tests/test_cli_smoke.rs"]
 specs = [
+    "cli-flag-contract.toml",
     "inference-input-contract.toml",
+    "pt-dialect-contract.toml",
 ]
 
 [path."src/rust/piper-core/"]
@@ -1828,6 +1896,7 @@ specs = [
 
 [path."src/rust/piper-core/src/voice.rs"]
 specs = [
+    "pt-dialect-contract.toml",
     "streaming-api-contract.toml",
 ]
 
@@ -2000,6 +2069,11 @@ specs = [
     "pt-dialect-contract.toml",
 ]
 
+[path."src/rust/piper-plus-g2p/tests/pt_language_codes.rs"]
+specs = [
+    "pt-dialect-contract.toml",
+]
+
 [path."src/rust/piper-python/pyproject.toml"]
 specs = [
     "release-versions.toml",
@@ -2013,6 +2087,7 @@ specs = [
 [path."src/rust/piper-wasm/src/lib.rs"]
 specs = [
     "language-id-map-contract.toml",
+    "pt-dialect-contract.toml",
 ]
 
 [path."src/wasm/g2p/"]
@@ -2232,6 +2307,11 @@ specs = [
 [path."src/wasm/openjtalk-web/test/js/test-phoneme-timing.js"]
 specs = [
     "phoneme-timing-contract.toml",
+]
+
+[path."src/wasm/openjtalk-web/test/js/test-piper-plus-language-codes.js"]
+specs = [
+    "pt-dialect-contract.toml",
 ]
 
 [path."src/wasm/openjtalk-web/test/js/test-streaming-pipeline.js"]
