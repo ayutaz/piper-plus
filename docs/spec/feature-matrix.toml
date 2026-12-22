@@ -515,7 +515,7 @@ note = "piper_train/infer_onnx.py の prepare_short_text_input / trim_short_text
 
 [[feature]]
 key = "ssml"
-label = "SSML (<speak> / <break> / <prosody rate>)"
+label = "SSML (`<speak>` / `<break>` / `<prosody rate>`)"
 contract = "docs/spec/ssml-contract.toml"
 gates = ["check_ssml_contract.py"]
 test_pattern = "ssml"
