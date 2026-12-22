@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 43
-unique_paths = 324
+unique_paths = 326
 
 # Forward index: spec → paths
 
@@ -442,6 +442,7 @@ paths = [
     "src/cpp/portuguese_phonemize.hpp",
     "src/cpp/tests/test_pt_dialect_parity.cpp",
     "src/csharp/PiperPlus.Core.Tests/PtDialectParityTests.cs",
+    "src/csharp/PiperPlus.Core/Phonemize/EuropeanPortuguesePhonemizer.cs",
     "src/csharp/PiperPlus.Core/Phonemize/PortuguesePhonemizer.cs",
     "src/go/phonemize/portuguese.go",
     "src/go/phonemize/pt_dialect_parity_test.go",
@@ -457,6 +458,7 @@ paths = [
     "src/wasm/g2p/src/pt/index.js",
     "src/wasm/g2p/test/test-pt-dialect-parity.js",
     "tests/PiperPlusG2PTests/PtDialectParityTests.swift",
+    "tests/fixtures/g2p/pt_dialect_parity.json",
 ]
 
 [spec."pua-contract.toml"]
@@ -1056,6 +1058,11 @@ specs = [
 [path."src/csharp/PiperPlus.Core/Phonemize/EnglishPhonemizer.cs"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Core/Phonemize/EuropeanPortuguesePhonemizer.cs"]
+specs = [
+    "pt-dialect-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core/Phonemize/FrenchPhonemizer.cs"]
@@ -2235,6 +2242,11 @@ specs = [
 specs = [
     "phoneme-set-version.toml",
     "swift-g2p-contract.toml",
+]
+
+[path."tests/fixtures/g2p/pt_dialect_parity.json"]
+specs = [
+    "pt-dialect-contract.toml",
 ]
 
 [path."tests/fixtures/g2p/swedish_lid_matrix.json"]
