@@ -55,8 +55,9 @@ That mark needs the declaration, and cannot be combined with
 
 ``[language_resolution]`` states how ``--language`` resolves (Issue #1019:
 a code the model's language_id_map lacks is an error, a model without a map
-warns and goes on) and names one test per ``common`` CLI that pins it; the
-rules must keep those values and every named test must exist.
+warns and goes on unless --quiet, an empty code means "not given", ...) and
+names one test per ``common`` CLI that pins it; the rules must keep those
+values and every named test must exist.
 
 A flag with a ``default`` in the contract also has ``default_pins``: one
 regex per runtime source whose first group must equal that default
@@ -491,7 +492,15 @@ def _skip_failures(
 
 
 # The rules [language_resolution] must state (Issue #1019).
-LANGUAGE_RESOLUTION_RULES = {"unknown_code": "error", "no_map": "warn-and-continue"}
+LANGUAGE_RESOLUTION_RULES = {
+    "unknown_code": "error",
+    "no_map": "warn-and-continue",
+    "quiet": "no-warning",
+    "empty_code": "unspecified",
+    "combined_codes": "error-if-any-unknown",
+    "numeric_id_over_http": "400",
+    "known_differences": ["wyoming-per-request-language"],
+}
 
 
 def _language_resolution_failures(contract: dict, root: Path = REPO_ROOT) -> list[str]:

@@ -30,7 +30,7 @@ Options:
   -t, --text <TEXT>
           テキスト直接入力 (JSONL stdin をバイパス)
   -l, --language <LANGUAGE>
-          音素化の言語を指定 [ja, en, zh, ko, es, fr, pt, sv] (デフォルト: 自動検出)
+          音素化の言語を指定 [ja, en, zh, ko, es, fr, pt, pt-BR, pt-PT, sv] (デフォルト: 自動検出)。pt / pt-BR / pt-br はブラジル、pt-PT / pt-pt は欧州ポルトガル語 (言語 ID はどれも pt)
       --custom-dict <CUSTOM_DICTS>
           カスタム辞書パス (複数指定可)
       --stream

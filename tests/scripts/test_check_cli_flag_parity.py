@@ -827,3 +827,23 @@ def test_language_resolution_drift_fails(mutate, expected):
 
     failures = gate._language_resolution_failures(contract)
     assert any(expected in failure for failure in failures), failures
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("quiet", "warning"),
+        ("empty_code", "error"),
+        ("combined_codes", "ignore-unknown"),
+        ("numeric_id_over_http", "fallback"),
+        ("known_differences", []),
+    ],
+)
+def test_language_resolution_second_stage_rules_are_pinned(key, value):
+    """--quiet, empty codes, combined codes, HTTP ids and the Wyoming difference."""
+    gate = _load()
+    contract = copy.deepcopy(gate._load_contract())
+    contract["language_resolution"][key] = value
+
+    failures = gate._language_resolution_failures(contract)
+    assert any(f"[language_resolution].{key} must be" in failure for failure in failures)
