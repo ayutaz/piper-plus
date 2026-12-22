@@ -454,8 +454,10 @@ typedef struct PiperPlusG2pHandle PiperPlusG2pHandle;
  *  dictionary (rules and embedded data are statically linked). English and
  *  Chinese need the CMU / pinyin dictionaries described below.
  *  Japanese requires an OpenJTalk dictionary; pass its directory in `dict_dir`
- *  or set the dictionary via the usual auto-detect / `PIPER_PLUS_OPENJTALK_DICT_DIR`
- *  environment variable mechanism.
+ *  or set the `OPENJTALK_DICTIONARY_PATH` environment variable (the same
+ *  variable the C#, Go and Rust runtimes read); otherwise the usual
+ *  auto-detect (executable-relative and system paths, then the auto-download)
+ *  applies.
  *
  *  CMU / pinyin auxiliary dictionaries (cmudict_data.json, pinyin_single.json,
  *  pinyin_phrases.json) are searched in `dict_dir` first (if non-NULL), then
