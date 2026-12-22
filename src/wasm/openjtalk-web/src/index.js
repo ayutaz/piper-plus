@@ -152,6 +152,19 @@ export const WARMUP_NOISE_SCALE = DEFAULT_NOISE_SCALE;
 export const WARMUP_LENGTH_SCALE = DEFAULT_LENGTH_SCALE;
 export const WARMUP_NOISE_W = DEFAULT_NOISE_W;
 
+// docs/spec/ort-session-contract.toml [env_vars] disable_warmup.
+const DISABLE_WARMUP_ENV = "PIPER_PLUS_DISABLE_WARMUP";
+
+/**
+ * True when `PIPER_PLUS_DISABLE_WARMUP` is `1`, `true` or `yes`
+ * (case-insensitive, surrounding whitespace ignored). Always false where
+ * there is no `process.env` (browsers).
+ */
+function isWarmupDisabledByEnv(env = globalThis.process?.env) {
+  const value = env?.[DISABLE_WARMUP_ENV];
+  return typeof value === "string" && ["1", "true", "yes"].includes(value.trim().toLowerCase());
+}
+
 import {
   DEFAULT_HOP_SIZE,
   padPhonemeIds,
@@ -222,6 +235,10 @@ export class PiperPlus {
    * @param {boolean} [options.showModelNotice=true] - Print the usage notice of
    *   models with terms (e.g. Tsukuyomi-chan) with console.warn, once per page.
    *   In Node, `PIPER_PLUS_DISABLE_MODEL_NOTICE=1` also suppresses it.
+   * @param {boolean} [options.warmup=true] - Run the ORT warmup inferences
+   *   (docs/spec/ort-session-contract.toml [warmup]) in the background after
+   *   the model is loaded; the first synthesis waits for them. `false` skips
+   *   them, and so does `PIPER_PLUS_DISABLE_WARMUP=1` (or `true` / `yes`) in Node.
    * @returns {Promise<PiperPlus>}
    */
   static async initialize(options = {}) {
@@ -907,6 +924,13 @@ export class PiperPlus {
       // --- Done --------------------------------------------------------------
 
       this._initialized = true;
+
+      // Warm the ORT session up in the background; every synthesis entry
+      // point awaits _warmupPromise before its own inference.
+      if (options.warmup !== false && !isWarmupDisabledByEnv()) {
+        this._warmupPromise = this._runWarmup();
+      }
+
       progress({ stage: "ready", progress: 1, message: "PiperPlus ready." });
     } catch (error) {
       // Clean up any partially-initialized resources so the instance
@@ -1156,6 +1180,9 @@ export class PiperPlus {
    * @private
    */
   async _runWarmup(runs = WARMUP_DEFAULT_RUNS) {
+    // dispose() (or a WASM fallback that replaces the session) ends the
+    // warmup: it only warms the session it started with.
+    const session = this._session;
     const dummyIds = new Array(WARMUP_PHONEME_LENGTH);
     dummyIds[0] = WARMUP_BOS_TOKEN; // BOS
     for (let i = 1; i < WARMUP_PHONEME_LENGTH - 1; i++) {
@@ -1164,6 +1191,9 @@ export class PiperPlus {
     dummyIds[WARMUP_PHONEME_LENGTH - 1] = WARMUP_EOS_TOKEN; // EOS
 
     for (let i = 0; i < runs; i++) {
+      if (!session || this._session !== session) {
+        return;
+      }
       try {
         await this._infer(dummyIds, null, {
           noiseScale: WARMUP_NOISE_SCALE,
@@ -1171,7 +1201,9 @@ export class PiperPlus {
           noiseW: WARMUP_NOISE_W,
         });
       } catch (e) {
-        console.warn(`[piper-plus] warmup run ${i + 1}/${runs} failed:`, e);
+        if (this._session === session) {
+          console.warn(`[piper-plus] warmup run ${i + 1}/${runs} failed:`, e);
+        }
         return;
       }
     }
