@@ -86,18 +86,18 @@ inline bool isClosingPunctuation(char32_t c) {
 // text or the model (Issue #1079). 、 and … are not terminators, and nothing
 // else ends a sentence.
 inline bool isSentenceTerminator(char32_t c) {
-  switch (c) {
-    case U'.':
-    case U'!':
-    case U'?':
-    case U'。':  // U+3002 Ideographic Full Stop
-    case U'！':  // U+FF01 Fullwidth Exclamation Mark
-    case U'？':  // U+FF1F Fullwidth Question Mark
-    case U'．':  // U+FF0E Fullwidth Full Stop
-      return true;
-    default:
-      return false;
-  }
+    switch (c) {
+        case U'.':
+        case U'!':
+        case U'?':
+        case U'。':  // U+3002 Ideographic Full Stop
+        case U'！':  // U+FF01 Fullwidth Exclamation Mark
+        case U'？':  // U+FF1F Fullwidth Question Mark
+        case U'．':  // U+FF0E Fullwidth Full Stop
+            return true;
+        default:
+            return false;
+    }
 }
 
 // Issue #831: g2p_en reads the full stops of these abbreviations as part of
@@ -251,66 +251,65 @@ inline void appendTrimmedChunk(std::vector<std::string>& chunks, const std::vect
 // toCodepoints uses utf8::unchecked and requires well-formed input, so the
 // only safe response is to hand the text back as a single chunk.
 inline std::vector<std::string> splitTextToSentencesIn(
-    const std::string &text,
-    const std::function<void()> &onInvalidUtf8 = nullptr) {
-  if (text.empty()) {
-    return {};
-  }
-
-  if (!utf8::is_valid(text.begin(), text.end())) {
-    if (onInvalidUtf8) {
-      onInvalidUtf8();
-    }
-    return {text};
-  }
-
-  using utf8_util::toCodepoints;
-
-  const std::vector<char32_t> cps = toCodepoints(text);
-  const std::size_t cpLen = cps.size();
-
-  std::vector<std::string> chunks;
-  std::size_t sentenceStart = 0;
-  const auto blocks = findInlinePhonemeBlocks(cps);
-  std::size_t nextBlock = 0;
-
-  for (std::size_t i = 0; i < cpLen; ++i) {
-    // Issue #1016: nothing inside a [[ ]] block is a boundary, so a block is
-    // never cut in two. `i` lands on every block start: the steps below move
-    // one codepoint at a time or skip terminators and closing punctuation,
-    // never a `[`.
-    if (nextBlock < blocks.size() && blocks[nextBlock].first == i) {
-      i = blocks[nextBlock].second - 1;  // the for-loop's ++ lands past it
-      ++nextBlock;
-      continue;
+    const std::string& text, const std::function<void()>& onInvalidUtf8 = nullptr) {
+    if (text.empty()) {
+        return {};
     }
 
-    // A full stop in "3.14" or "e.g." does not end a sentence (Issue #831):
-    // no split there, and no closing punctuation is consumed after it. Only
-    // the first terminator of a run needs the check -- a full stop that
-    // follows a terminator has neither a digit nor a letter before it.
-    if (!isSentenceTerminator(cps[i]) || isNonTerminatingFullStop(cps, i)) {
-      continue;
+    if (!utf8::is_valid(text.begin(), text.end())) {
+        if (onInvalidUtf8) {
+            onInvalidUtf8();
+        }
+        return {text};
     }
 
-    // The terminators right after this one ("...", "?!", "！？"), then the
-    // closing punctuation after that run, are one boundary.
-    std::size_t end = i + 1;
-    while (end < cpLen && isSentenceTerminator(cps[end])) {
-      ++end;
+    using utf8_util::toCodepoints;
+
+    const std::vector<char32_t> cps = toCodepoints(text);
+    const std::size_t cpLen = cps.size();
+
+    std::vector<std::string> chunks;
+    std::size_t sentenceStart = 0;
+    const auto blocks = findInlinePhonemeBlocks(cps);
+    std::size_t nextBlock = 0;
+
+    for (std::size_t i = 0; i < cpLen; ++i) {
+        // Issue #1016: nothing inside a [[ ]] block is a boundary, so a block is
+        // never cut in two. `i` lands on every block start: the steps below move
+        // one codepoint at a time or skip terminators and closing punctuation,
+        // never a `[`.
+        if (nextBlock < blocks.size() && blocks[nextBlock].first == i) {
+            i = blocks[nextBlock].second - 1;  // the for-loop's ++ lands past it
+            ++nextBlock;
+            continue;
+        }
+
+        // A full stop in "3.14" or "e.g." does not end a sentence (Issue #831):
+        // no split there, and no closing punctuation is consumed after it. Only
+        // the first terminator of a run needs the check -- a full stop that
+        // follows a terminator has neither a digit nor a letter before it.
+        if (!isSentenceTerminator(cps[i]) || isNonTerminatingFullStop(cps, i)) {
+            continue;
+        }
+
+        // The terminators right after this one ("...", "?!", "！？"), then the
+        // closing punctuation after that run, are one boundary.
+        std::size_t end = i + 1;
+        while (end < cpLen && isSentenceTerminator(cps[end])) {
+            ++end;
+        }
+        while (end < cpLen && isClosingPunctuation(cps[end])) {
+            ++end;
+        }
+        i = end - 1;  // the for-loop's ++ lands just past the boundary
+
+        appendTrimmedChunk(chunks, cps, sentenceStart, end);
+        sentenceStart = end;
     }
-    while (end < cpLen && isClosingPunctuation(cps[end])) {
-      ++end;
-    }
-    i = end - 1;  // the for-loop's ++ lands just past the boundary
 
-    appendTrimmedChunk(chunks, cps, sentenceStart, end);
-    sentenceStart = end;
-  }
+    appendTrimmedChunk(chunks, cps, sentenceStart, cpLen);
 
-  appendTrimmedChunk(chunks, cps, sentenceStart, cpLen);
-
-  return chunks;
+    return chunks;
 }
 
 }  // namespace piper

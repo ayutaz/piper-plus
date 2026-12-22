@@ -110,9 +110,7 @@ TEST(TextSplitterContract, SentenceTerminatorsMatchFixture) {
   const auto fixture = loadFixture();
   const auto expected = fixture["runtimes"]["cpp"]["sentence_terminators"]
                             .get<std::vector<std::uint32_t>>();
-  const auto actual = collectCodepoints([](char32_t c) {
-    return piper::isSentenceTerminator(c);
-  });
+  const auto actual = collectCodepoints([](char32_t c) { return piper::isSentenceTerminator(c); });
   EXPECT_EQ(actual, expected);
 }
 

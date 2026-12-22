@@ -2177,15 +2177,11 @@ void phonemesToWavFile(PiperConfig &config, Voice &voice,
 // punctuation set, and a sentence is never cut for its length, so
 // `maxChunkSize` is not used. Both stay in the signature so callers keep
 // compiling.
-std::vector<std::string> splitTextToSentences(
-    const std::string &text,
-    PhonemeType /*phonemeType*/,
-    size_t /*maxChunkSize*/) {
-
-  return splitTextToSentencesIn(text, []() {
-    spdlog::warn(
-        "splitTextToSentences: invalid UTF-8 input, returning as single chunk");
-  });
+std::vector<std::string> splitTextToSentences(const std::string& text, PhonemeType /*phonemeType*/,
+                                              size_t /*maxChunkSize*/) {
+    return splitTextToSentencesIn(text, []() {
+        spdlog::warn("splitTextToSentences: invalid UTF-8 input, returning as single chunk");
+    });
 }
 
 // Phonemize text into per-sentence phoneme sequences (public API).
@@ -2539,8 +2535,7 @@ void phonemizeText(const Voice& voice, const std::string& rawText, PhonemizeResu
         // framed once in the model's layout (inline_phoneme_assembly.hpp).
         const auto& idMap = voice.phonemizeConfig.phonemeIdMap;
         const auto phonemeType = static_cast<PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
-        const auto sentences =
-            splitTextToSentencesIn(text);
+        const auto sentences = splitTextToSentencesIn(text);
         for (const auto& sentence : sentences) {
             const auto segments = parsePhonemeNotation(sentence);
             if (!hasBlock(segments)) {
