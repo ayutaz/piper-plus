@@ -12,6 +12,8 @@ on:
       # Read by tests/test_korean_golden.py.
       - 'tests/fixtures/g2p/phoneme_test_cases.json'
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
+      # Read by src/python/g2p/tests/test_encode_training_layout.py (#1066).
+      - 'tests/fixtures/g2p/encode_training_layout.json'
       - 'tools/generate_g2p_golden.py'
       # Read by tests/test_ja_golden.py (#1021).
       - 'tests/fixtures/g2p/ja_golden.json'
@@ -61,6 +63,8 @@ on:
       # Read by tests/test_korean_golden.py.
       - 'tests/fixtures/g2p/phoneme_test_cases.json'
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
+      # Read by src/python/g2p/tests/test_encode_training_layout.py (#1066).
+      - 'tests/fixtures/g2p/encode_training_layout.json'
       - 'tools/generate_g2p_golden.py'
       # Read by tests/test_ja_golden.py (#1021).
       - 'tests/fixtures/g2p/ja_golden.json'
