@@ -102,8 +102,11 @@ file = "piper-core/src/text_splitter.rs"
 cargo_test_args = "--lib --test test_text_splitter --test test_text_splitter_contract"
 # 154 minutes on a local Windows machine (25 mutants hit the 60 s timeout).
 timeout_minutes = 240
-measured = "140/197 = 71.1%"
-break = 70
+# Re-measured 2026-12-22 after the split_sentences_legacy tests, with the
+# workflow's prlimit runner (Linux container, 2 CPUs, 2 h): 0 missed in
+# split_sentences_legacy; the 21 missed are in split_at_clauses / split_chunks.
+measured = "165/186 = 88.7%"
+break = 85
 
 # ---------------------------------------------------------------------------
 # C# — Stryker.NET 4.x / 5.0.0 (src/csharp/stryker-config.json)

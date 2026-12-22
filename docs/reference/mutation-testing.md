@@ -51,7 +51,7 @@ score = detected / (detected + undetected)
 | Python | `piper_plus_g2p/base.py` | 2/18 = 11.1% | 10 |
 | Python | `piper_plus_g2p/multilingual.py` | 129/306 = 42.2% | 40 |
 | Rust | `piper-plus-g2p/src/ssml.rs` | 63/71 = 88.7% | 85 |
-| Rust | `piper-core/src/text_splitter.rs` | 140/197 = 71.1% | 70 |
+| Rust | `piper-core/src/text_splitter.rs` | 165/186 = 88.7% (2026-12-22) | 85 |
 | C# | Phonemize 4 ファイル + `Ssml/SsmlParser.cs` | 434/481 = 90.2% | 90 |
 
 `base.py` と `multilingual.py` は score が低い。テストが各ファイル自身の
