@@ -7,15 +7,17 @@
  */
 
 #include <gtest/gtest.h>
-#include <filesystem>
-#include <sstream>
-#include <chrono>
-#include <thread>
+
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
+
 #include "../json.hpp"
 #include "../piper.hpp"
 
@@ -200,7 +202,7 @@ TEST_F(StreamingTest, InfersOneSentencePerChunkForSplitCases) {
     const auto fixture = nlohmann::json::parse(stream);
 
     size_t checked = 0;
-    for (const auto &tc : fixture.at("split_cases")) {
+    for (const auto& tc : fixture.at("split_cases")) {
         const auto input = tc.at("input").get<std::string>();
         const size_t n = tc.at("expected").get<std::vector<std::string>>().size();
         SCOPED_TRACE("split_cases input: " + input);
@@ -209,7 +211,7 @@ TEST_F(StreamingTest, InfersOneSentencePerChunkForSplitCases) {
         piper::SynthesisResult result;
         const std::uint64_t base = piper::synthesisRunCount();
         std::vector<std::uint64_t> runsAtChunk;
-        auto chunkCallback = [&](const std::vector<int16_t> &chunk) {
+        auto chunkCallback = [&](const std::vector<int16_t>& chunk) {
             EXPECT_FALSE(chunk.empty());
             runsAtChunk.push_back(piper::synthesisRunCount() - base);
         };

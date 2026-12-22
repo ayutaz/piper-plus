@@ -22,16 +22,16 @@ using piper_plus::StreamingExplicitFlags;
 
 namespace {
 
-std::string refusal(const StreamingExplicitFlags &flags) {
+std::string refusal(const StreamingExplicitFlags& flags) {
     try {
         piper_plus::cliStreamingSelectsRawStdout(true, flags);
-    } catch (const std::invalid_argument &e) {
+    } catch (const std::invalid_argument& e) {
         return e.what();
     }
     return {};
 }
 
-bool startsWith(const std::string &text, const std::string &prefix) {
+bool startsWith(const std::string& text, const std::string& prefix) {
     return text.rfind(prefix, 0) == 0;
 }
 

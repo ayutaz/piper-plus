@@ -31,60 +31,60 @@
 
 namespace piper_plus {
 
-inline constexpr const char *kStreamingConflictPrefix = "--streaming cannot be combined with ";
+inline constexpr const char* kStreamingConflictPrefix = "--streaming cannot be combined with ";
 
 /// Output options the user wrote on the command line (not their defaults).
 struct StreamingExplicitFlags {
-  bool outputFile = false;    // -f / --output-file / --output_file
-  bool outputDir = false;     // -d / --output-dir / --output_dir
-  bool outputTiming = false;  // --output-timing / --output_timing
-  bool testMode = false;      // --test-mode
+    bool outputFile = false;    // -f / --output-file / --output_file
+    bool outputDir = false;     // -d / --output-dir / --output_dir
+    bool outputTiming = false;  // --output-timing / --output_timing
+    bool testMode = false;      // --test-mode
 };
 
 /// The canonical name of the first given flag --streaming refuses, or nullptr.
-inline const char *streamingConflictingFlag(const StreamingExplicitFlags &flags) {
-  if (flags.outputFile) {
-    return "--output-file";
-  }
-  if (flags.outputDir) {
-    return "--output-dir";
-  }
-  if (flags.outputTiming) {
-    return "--output-timing";
-  }
-  if (flags.testMode) {
-    return "--test-mode";
-  }
-  return nullptr;
+inline const char* streamingConflictingFlag(const StreamingExplicitFlags& flags) {
+    if (flags.outputFile) {
+        return "--output-file";
+    }
+    if (flags.outputDir) {
+        return "--output-dir";
+    }
+    if (flags.outputTiming) {
+        return "--output-timing";
+    }
+    if (flags.testMode) {
+        return "--test-mode";
+    }
+    return nullptr;
 }
 
 /// Whether the run writes raw PCM to stdout sentence by sentence.
 /// Throws std::invalid_argument when --streaming comes with a refused flag.
-inline bool cliStreamingSelectsRawStdout(bool streaming, const StreamingExplicitFlags &flags) {
-  if (!streaming) {
-    return false;
-  }
-  if (const char *flag = streamingConflictingFlag(flags)) {
-    throw std::invalid_argument(std::string(kStreamingConflictPrefix) + flag +
-                                "; --streaming writes raw PCM to stdout");
-  }
-  return true;
+inline bool cliStreamingSelectsRawStdout(bool streaming, const StreamingExplicitFlags& flags) {
+    if (!streaming) {
+        return false;
+    }
+    if (const char* flag = streamingConflictingFlag(flags)) {
+        throw std::invalid_argument(std::string(kStreamingConflictPrefix) + flag +
+                                    "; --streaming writes raw PCM to stdout");
+    }
+    return true;
 }
 
 /// Interleaved samples of `seconds` of silence, counted as textToAudio() does.
 inline std::size_t sentenceSilenceSampleCount(float seconds, int sampleRate, int channels) {
-  if (!(seconds > 0.0f) || sampleRate <= 0) {
-    return 0;
-  }
-  return static_cast<std::size_t>(seconds * static_cast<float>(sampleRate) *
-                                  static_cast<float>(channels > 0 ? channels : 1));
+    if (!(seconds > 0.0f) || sampleRate <= 0) {
+        return 0;
+    }
+    return static_cast<std::size_t>(seconds * static_cast<float>(sampleRate) *
+                                    static_cast<float>(channels > 0 ? channels : 1));
 }
 
 /// Append the sentence silence to a chunk that textToAudio() did not make.
-inline void appendSentenceSilence(std::vector<int16_t> &audio, float seconds, int sampleRate,
+inline void appendSentenceSilence(std::vector<int16_t>& audio, float seconds, int sampleRate,
                                   int channels) {
-  audio.insert(audio.end(), sentenceSilenceSampleCount(seconds, sampleRate, channels),
-               static_cast<int16_t>(0));
+    audio.insert(audio.end(), sentenceSilenceSampleCount(seconds, sampleRate, channels),
+                 static_cast<int16_t>(0));
 }
 
 }  // namespace piper_plus

@@ -710,16 +710,16 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
     }
 
     if (lineRoot.contains("output_file") && runConfig.streamingMode) {
-      // --streaming writes every line to stdout (issue #1089); say so rather
-      // than drop the field without a word.
-      spdlog::warn("--streaming writes raw PCM to stdout; the line's "
-                   "\"output_file\" ({}) is not written",
-                   lineRoot["output_file"].dump());
+        // --streaming writes every line to stdout (issue #1089); say so rather
+        // than drop the field without a word.
+        spdlog::warn(
+            "--streaming writes raw PCM to stdout; the line's "
+            "\"output_file\" ({}) is not written",
+            lineRoot["output_file"].dump());
     } else if (lineRoot.contains("output_file")) {
-      // Override output WAV file path
-      outputType = OUTPUT_FILE;
-      maybeOutputPath =
-          filesystem::path(lineRoot["output_file"].get<std::string>());
+        // Override output WAV file path
+        outputType = OUTPUT_FILE;
+        maybeOutputPath = filesystem::path(lineRoot["output_file"].get<std::string>());
     }
 
     if (lineRoot.contains("speaker_id")) {
@@ -999,10 +999,10 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
       // Every chunk ends with the sentence silence (issue #1089).
       // textToAudio() folds it into each sentence of the text path and each
       // SSML segment; the one-chunk paths below get it appended here.
-      auto appendSilence = [&voice](std::vector<int16_t> &chunk) {
-        piper_plus::appendSentenceSilence(chunk, voice.synthesisConfig.sentenceSilenceSeconds,
-                                          voice.synthesisConfig.sampleRate,
-                                          voice.synthesisConfig.channels);
+      auto appendSilence = [&voice](std::vector<int16_t>& chunk) {
+          piper_plus::appendSentenceSilence(chunk, voice.synthesisConfig.sentenceSilenceSeconds,
+                                            voice.synthesisConfig.sampleRate,
+                                            voice.synthesisConfig.channels);
       };
 
       if (!externalPhonemeIds.empty()) {
@@ -1505,13 +1505,12 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
   // -d/--output-dir, --output-timing and --test-mode here, before the model
   // loads (issue #1089).
   try {
-    if (piper_plus::cliStreamingSelectsRawStdout(runConfig.streamingMode,
-                                                 streamingConflicts)) {
-      runConfig.outputType = OUTPUT_RAW;
-    }
-  } catch (const std::invalid_argument &e) {
-    cerr << e.what() << endl;
-    exit(1);
+      if (piper_plus::cliStreamingSelectsRawStdout(runConfig.streamingMode, streamingConflicts)) {
+          runConfig.outputType = OUTPUT_RAW;
+      }
+  } catch (const std::invalid_argument& e) {
+      cerr << e.what() << endl;
+      exit(1);
   }
 
   // Validate --text and --json-input are mutually exclusive

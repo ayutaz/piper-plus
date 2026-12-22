@@ -78,25 +78,25 @@ std::vector<SplitCase> loadSplitCases() {
     buffer << stream.rdbuf();
     const auto fixture = nlohmann::json::parse(buffer.str());
     std::vector<SplitCase> cases;
-    for (const auto &tc : fixture.at("split_cases")) {
-        cases.push_back({tc.at("input").get<std::string>(),
-                         tc.at("expected").get<std::vector<std::string>>()});
+    for (const auto& tc : fixture.at("split_cases")) {
+        cases.push_back(
+            {tc.at("input").get<std::string>(), tc.at("expected").get<std::vector<std::string>>()});
     }
     return cases;
 }
 
 std::uint64_t runsSince(std::uint64_t base) { return piper::synthesisRunCount() - base; }
 
-const char *g_model_path = nullptr;
-const char *g_config_path = nullptr;
-PiperPlusEngine *g_engine = nullptr;
+const char* g_model_path = nullptr;
+const char* g_config_path = nullptr;
+PiperPlusEngine* g_engine = nullptr;
 
 }  // namespace
 
 class CApiStreamingInferenceCountTest : public ::testing::Test {
-protected:
+   protected:
     static void SetUpTestSuite() {
-        for (const auto &path : {"test/models/multilingual-test-medium.onnx",
+        for (const auto& path : {"test/models/multilingual-test-medium.onnx",
                                  "../test/models/multilingual-test-medium.onnx",
                                  "../../test/models/multilingual-test-medium.onnx"}) {
             if (fs::exists(path)) {
@@ -146,7 +146,7 @@ protected:
 TEST_F(CApiStreamingInferenceCountTest, IteratorInfersOneSentencePerChunk) {
     auto opts = piper_plus_default_options();
     size_t checked = 0;
-    for (const auto &tc : cases_) {
+    for (const auto& tc : cases_) {
         SCOPED_TRACE("split_cases input: " + tc.input);
         const size_t n = tc.expected.size();
         const auto base = piper::synthesisRunCount();
@@ -172,8 +172,8 @@ TEST_F(CApiStreamingInferenceCountTest, IteratorInfersOneSentencePerChunk) {
             ASSERT_NE(rc, PIPER_PLUS_ERR) << piper_plus_get_last_error();
             ++chunks;
             EXPECT_EQ(runsSince(base), chunks)
-                << "chunk " << chunks << " of " << n
-                << " must have seen exactly " << chunks << " inference(s)";
+                << "chunk " << chunks << " of " << n << " must have seen exactly " << chunks
+                << " inference(s)";
             EXPECT_GT(chunk.num_samples, 0) << "chunk " << chunks;
             const bool last = chunks == n;
             EXPECT_EQ(chunk.is_last, last ? 1 : 0) << "chunk " << chunks << " of " << n;
@@ -197,21 +197,20 @@ struct CallbackCount {
     std::vector<std::uint64_t> runsAtCall;  // inferences seen by each call
 };
 
-void countingCallback(const float * /*samples*/, int32_t num_samples, int32_t /*rate*/,
-                      void *user_data) {
-    auto *data = static_cast<CallbackCount *>(user_data);
+void countingCallback(const float* /*samples*/, int32_t num_samples, int32_t /*rate*/,
+                      void* user_data) {
+    auto* data = static_cast<CallbackCount*>(user_data);
     ++data->calls;
     data->runsAtCall.push_back(runsSince(data->base));
     EXPECT_GT(num_samples, 0);
 }
 
-int countingCallbackEx(const float *samples, int32_t num_samples, int32_t rate,
-                       void *user_data) {
+int countingCallbackEx(const float* samples, int32_t num_samples, int32_t rate, void* user_data) {
     countingCallback(samples, num_samples, rate, user_data);
     return 0;  // continue
 }
 
-void expectOneInferencePerCallback(const CallbackCount &data, size_t n) {
+void expectOneInferencePerCallback(const CallbackCount& data, size_t n) {
     EXPECT_EQ(data.calls, n);
     EXPECT_EQ(runsSince(data.base), n);
     for (size_t k = 0; k < data.runsAtCall.size(); ++k) {
@@ -227,7 +226,7 @@ void expectOneInferencePerCallback(const CallbackCount &data, size_t n) {
 TEST_F(CApiStreamingInferenceCountTest, CallbackInfersOneSentencePerCall) {
     auto opts = piper_plus_default_options();
     size_t checked = 0;
-    for (const auto &tc : cases_) {
+    for (const auto& tc : cases_) {
         SCOPED_TRACE("split_cases input: " + tc.input);
         CallbackCount data;
         data.base = piper::synthesisRunCount();
@@ -245,7 +244,7 @@ TEST_F(CApiStreamingInferenceCountTest, CallbackInfersOneSentencePerCall) {
 TEST_F(CApiStreamingInferenceCountTest, CallbackExInfersOneSentencePerCall) {
     auto opts = piper_plus_default_options();
     size_t checked = 0;
-    for (const auto &tc : cases_) {
+    for (const auto& tc : cases_) {
         SCOPED_TRACE("split_cases input: " + tc.input);
         CallbackCount data;
         data.base = piper::synthesisRunCount();
@@ -265,18 +264,17 @@ TEST_F(CApiStreamingInferenceCountTest, CallbackExAbortAfterFirstChunkInfersOnce
     auto opts = piper_plus_default_options();
     const auto base = piper::synthesisRunCount();
     size_t calls = 0;
-    auto abortCb = [](const float *, int32_t, int32_t, void *ud) -> int {
-        ++*static_cast<size_t *>(ud);
+    auto abortCb = [](const float*, int32_t, int32_t, void* ud) -> int {
+        ++*static_cast<size_t*>(ud);
         return 1;  // abort
     };
-    ASSERT_EQ(piper_plus_synthesize_streaming_ex(g_engine, "Hello. World! Again.", &opts,
-                                                 +abortCb, &calls),
+    ASSERT_EQ(piper_plus_synthesize_streaming_ex(g_engine, "Hello. World! Again.", &opts, +abortCb,
+                                                 &calls),
               PIPER_PLUS_OK)
         << piper_plus_get_last_error();
     EXPECT_EQ(calls, 1u);
     EXPECT_EQ(runsSince(base), 1u);
 }
-
 
 // A sentence that phonemizes to nothing ("・。" here) is still a sentence of
 // the iterator: synth_next returns it as a chunk with 0 samples and
@@ -287,7 +285,7 @@ TEST_F(CApiStreamingInferenceCountTest, CallbackExAbortAfterFirstChunkInfersOnce
 // the end, so the rest of the text was never synthesized and the engine was
 // left busy (inProgress) for every later call.
 TEST_F(CApiStreamingInferenceCountTest, IteratorGoesOnPastAnEmptyMidSentence) {
-    const char *input = "Hello. \xE3\x83\xBB\xE3\x80\x82 World.";
+    const char* input = "Hello. \xE3\x83\xBB\xE3\x80\x82 World.";
     auto opts = piper_plus_default_options();
     ASSERT_EQ(piper_plus_synth_start(g_engine, input, &opts), PIPER_PLUS_OK)
         << piper_plus_get_last_error();
@@ -331,11 +329,11 @@ TEST_F(CApiStreamingInferenceCountTest, IteratorGoesOnPastAnEmptyMidSentence) {
 TEST_F(CApiStreamingInferenceCountTest, CallbackSkipsAnEmptyMidSentence) {
     auto opts = piper_plus_default_options();
     std::vector<int32_t> calls;
-    auto cb = [](const float *, int32_t num_samples, int32_t, void *ud) {
-        static_cast<std::vector<int32_t> *>(ud)->push_back(num_samples);
+    auto cb = [](const float*, int32_t num_samples, int32_t, void* ud) {
+        static_cast<std::vector<int32_t>*>(ud)->push_back(num_samples);
     };
-    ASSERT_EQ(piper_plus_synthesize_streaming(g_engine, "Hello. \xE3\x83\xBB\xE3\x80\x82 World.", &opts,
-                                              +cb, &calls),
+    ASSERT_EQ(piper_plus_synthesize_streaming(g_engine, "Hello. \xE3\x83\xBB\xE3\x80\x82 World.",
+                                              &opts, +cb, &calls),
               PIPER_PLUS_OK)
         << piper_plus_get_last_error();
     ASSERT_EQ(calls.size(), 2u);
