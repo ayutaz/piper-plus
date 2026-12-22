@@ -165,22 +165,45 @@ std::string decodeEntities(const std::string &s) {
 // We avoid pulling in <regex> for a six-character literal.
 // ---------------------------------------------------------------------------
 
-bool detectionMatch(const std::string &text) {
-  size_t i = 0;
-  while (i < text.size() && isXmlSpace(text[i])) {
-    ++i;
-  }
-  static const char kLit[] = "<speak";
-  static constexpr size_t kLitLen = sizeof(kLit) - 1;
-  if (i + kLitLen >= text.size()) {
-    // Need at least one char after "<speak" (either whitespace or '>')
-    return false;
-  }
-  if (std::memcmp(text.data() + i, kLit, kLitLen) != 0) {
-    return false;
-  }
-  char nxt = text[i + kLitLen];
-  return isXmlSpace(nxt) || nxt == '>';
+// Byte length of the Unicode White_Space code point (UTF-8) at text[i], or 0.
+// `\s` of the canonical regex is Unicode whitespace in Python / Rust / Go /
+// C# / JS, so U+3000 before or after `<speak` makes the text SSML there; the
+// ASCII-only check here used to read it as plain text (issue #1092).
+size_t unicodeSpaceLen(const std::string& text, size_t i) {
+    const auto at = [&](size_t k) {
+        return k < text.size() ? static_cast<unsigned char>(text[k]) : 0u;
+    };
+    const unsigned b0 = at(i);
+    if ((b0 >= 0x09 && b0 <= 0x0D) || b0 == 0x20) return 1;
+    if (b0 == 0xC2 && (at(i + 1) == 0x85 || at(i + 1) == 0xA0)) return 2;
+    if (b0 == 0xE1 && at(i + 1) == 0x9A && at(i + 2) == 0x80) return 3;  // U+1680
+    if (b0 == 0xE2 && at(i + 1) == 0x80) {
+        const unsigned b2 = at(i + 2);
+        // U+2000..U+200A, U+2028, U+2029, U+202F
+        if ((b2 >= 0x80 && b2 <= 0x8A) || b2 == 0xA8 || b2 == 0xA9 || b2 == 0xAF) {
+            return 3;
+        }
+    }
+    if (b0 == 0xE2 && at(i + 1) == 0x81 && at(i + 2) == 0x9F) return 3;  // U+205F
+    if (b0 == 0xE3 && at(i + 1) == 0x80 && at(i + 2) == 0x80) return 3;  // U+3000
+    return 0;
+}
+
+bool detectionMatch(const std::string& text) {
+    size_t i = 0;
+    while (size_t n = unicodeSpaceLen(text, i)) {
+        i += n;
+    }
+    static const char kLit[] = "<speak";
+    static constexpr size_t kLitLen = sizeof(kLit) - 1;
+    if (i + kLitLen >= text.size()) {
+        // Need at least one char after "<speak" (either whitespace or '>')
+        return false;
+    }
+    if (std::memcmp(text.data() + i, kLit, kLitLen) != 0) {
+        return false;
+    }
+    return text[i + kLitLen] == '>' || unicodeSpaceLen(text, i + kLitLen) > 0;
 }
 
 // ---------------------------------------------------------------------------
