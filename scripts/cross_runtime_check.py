@@ -52,6 +52,7 @@ REPO_ROOT = SCRIPT_DIR.parent
 
 # (label, path prefix). An ordered list instead of a bash associative array.
 RUNTIME_PATHS: list[tuple[str, str]] = [
+    ("Python G2P", "src/python/g2p/piper_plus_g2p/"),
     ("Python runtime", "src/python_run/piper_plus/"),
     ("C# Core", "src/csharp/PiperPlus.Core/"),
     ("C# CLI", "src/csharp/PiperPlus.Cli/"),

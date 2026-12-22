@@ -280,6 +280,7 @@ notes = "Wraps the Rust FFI of piper-plus-g2p, which strips too (rust-g2p), but 
 # SKILL.md, mapped to the runtime above that strips its input. The gate fails
 # for a path listed there without a row here, so a new runtime cannot ship
 # without saying where it strips.
+"src/python/g2p/piper_plus_g2p/" = "python-g2p"
 "src/python_run/piper_plus/" = "python-runtime"
 "docker/python-inference/" = "python-runtime"
 "docker/webui/" = "python-runtime"
