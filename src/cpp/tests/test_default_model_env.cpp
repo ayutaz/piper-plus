@@ -208,6 +208,10 @@ TEST(DefaultModelEnvCli, DefaultConfigEnvSuppliesOmittedConfigFlag) {
 
     const auto result = runCli({"--debug"});
 
+    // The dummy model cannot load: the CLI must report that and exit
+    // non-zero instead of terminating on an uncaught exception.
+    EXPECT_NE(result.status, 0) << result.output;
+    EXPECT_NE(result.output.find("Failed to load voice"), std::string::npos) << result.output;
     EXPECT_NE(result.output.find("Model path: " + model), std::string::npos)
         << "without --model the CLI must take PIPER_PLUS_DEFAULT_MODEL; output:\n"
         << result.output;
