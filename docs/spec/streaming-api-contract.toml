@@ -60,7 +60,7 @@ forward_compat_policy = "strict"
 
 [api_signatures.python]
 # Python: synchronous generator, one AudioResult per sentence.
-function = "PiperPlus.synthesize_stream(text, *, speaker_id=0, language=None) -> Iterator[AudioResult]"
+function = "PiperPlus.synthesize_stream(text, *, speaker_id=0, language=None, speaker_embedding=None) -> Iterator[AudioResult]"
 return_type = "Iterator[AudioResult]"
 back_pressure = "consumer-paced via generator next()"
 notes = """
@@ -70,7 +70,14 @@ PiperVoice.synthesize_stream_raw(text, speaker_id=None, ..., sentence_silence=0.
 -> Iterable[bytes] yields raw little-endian int16 PCM bytes per sentence
 (no WAV header) and backs the HTTP `?streaming=true` path. Neither takes an
 on_chunk callback. SSML input (`<speak>`…) is kept as one unit and yields
-one AudioResult.
+one AudioResult. speaker_embedding (issue #1089) is a precomputed embedding
+for a zero-shot model, given to every sentence; PiperPlus.synthesize and
+PiperPlus.tts_to_file take the same keyword. The CLI's --streaming writes the
+JSONL phoneme_ids lines and SSML input through the public
+PiperPlus.synthesize_ids(phoneme_ids, *, speaker_id=0, language_id=None,
+speaker_embedding=None, prosody_features=None, volume=1.0) and
+PiperPlus.synthesize_ssml(ssml, *, speaker_id=0, language=None,
+speaker_embedding=None, sentence_silence=0.2, volume=1.0), both -> AudioResult.
 """
 
 [[api_signatures.python.entry_points]]
@@ -525,7 +532,7 @@ with the sentence silence.
 [cli.runtimes.python_runtime]
 source = "src/python_run/piper_plus/__main__.py"
 calls = "synthesize_stream"
-input = "--text, input files, stdin lines and --json-input entries (text by sentence, phoneme_ids whole); a JSONL entry with output_file is refused"
+input = "--text, input files, stdin lines and --json-input entries (text by sentence, phoneme_ids whole); a JSONL entry with output_file is an error; a JSONL entry without speaker_embedding uses --speaker-embedding, as the non-streaming --json-input does"
 test = "src/python_run/tests/test_cli_streaming.py"
 
 [cli.runtimes.rust]
@@ -552,6 +559,7 @@ source = "src/cpp/main.cpp"
 calls = "textToAudioStreaming"
 reject_source = "src/cpp/cli_streaming.hpp"
 input = "--text, stdin lines and JSONL lines (text by sentence, phoneme_ids whole), --raw-phonemes lines whole"
+jsonl_output_file = "a JSONL line's output_file is not written under --streaming: its audio goes to stdout and a warning names the file on stderr"
 test = "src/cpp/tests/test_cli_streaming.cpp"
 
 # ============================================================================

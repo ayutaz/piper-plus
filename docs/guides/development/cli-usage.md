@@ -102,6 +102,14 @@ Use `--json-input` flag for JSON input:
 { "text": "Second speaker.", "speaker_id": 1, "output_file": "/tmp/speaker_1.wav" }
 ```
 
+In the Python runtime CLI, a line without `speaker_embedding` uses
+`--speaker-embedding` when it is given, with or without `--streaming`.
+With `--streaming`, a `text` line is streamed sentence by sentence and a
+`phoneme_ids` line is one chunk, each followed by `--sentence-silence`; the
+audio goes to stdout, so the Python CLI stops on a line with `output_file` and
+the C++ CLI writes the line to stdout with a warning that names the file
+([streaming-api-contract.toml](../../spec/streaming-api-contract.toml) `[cli]`).
+
 ## Model Management
 
 ### List Available Models

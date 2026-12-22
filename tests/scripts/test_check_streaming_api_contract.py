@@ -185,6 +185,7 @@ def _cli_lines(cli_runtimes: list[str], aliases: dict[str, list[str]] | None = N
             f'source = "{path}"',
             f'calls = "{calls}"',
             f'test = "{test}"',
+            'input = "--text by sentence"',
         ]
         if aliases and key in aliases:
             lines.append(f"deprecated_aliases = {aliases[key]!r}".replace("'", '"'))
@@ -747,6 +748,22 @@ def test_a_reject_source_other_than_the_streaming_source_is_read(fake_repo, caps
     at = lines.index("[cli.runtimes.py_cli]")
     lines.insert(at + 1, 'reject_source = "src/py/refuse.py"')
     assert run(cli_lines=lines) == 0
+
+
+def test_a_stale_cli_runtime_key_fails(fake_repo, capsys) -> None:
+    """Rust's output_dir (one WAV per sentence) was dropped in #1089."""
+    _root, run = fake_repo
+    lines = _cli_lines(list(CLI_SOURCES))
+    lines.insert(lines.index("[cli.runtimes.rs_cli]") + 1, 'output_dir = "chunk_NNNN.wav"')
+    assert run(cli_lines=lines) != 0
+    assert "unknown key(s) ['output_dir']" in capsys.readouterr().err
+
+
+def test_a_cli_runtime_without_input_fails(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    lines = [ln for ln in _cli_lines(list(CLI_SOURCES)) if not ln.startswith("input =")]
+    assert run(cli_lines=lines) != 0
+    assert "'input' is empty" in capsys.readouterr().err
 
 
 def test_an_empty_reject_list_fails(fake_repo, capsys) -> None:

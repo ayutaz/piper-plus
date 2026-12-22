@@ -403,6 +403,12 @@ def _flag_runtimes(flag_contract: dict, flag: str) -> set[str] | None:
     return None
 
 
+# Keys a [cli.runtimes.<cli>] table may have (issue #1089).
+CLI_RUNTIME_KEYS = frozenset(
+    {"source", "calls", "test", "input", "deprecated_aliases", "reject_source", "jsonl_output_file"}
+)
+
+
 def cli_errors(contract: dict, repo_root: Path) -> tuple[list[str], int]:
     """Check [cli]: one `--streaming` name and meaning in every runtime CLI.
 
@@ -445,6 +451,13 @@ def cli_errors(contract: dict, repo_root: Path) -> tuple[list[str], int]:
 
     for key, spec in runtimes.items():
         where = f"[cli.runtimes.{key}]"
+        unknown = sorted(set(spec) - CLI_RUNTIME_KEYS)
+        if unknown:
+            # e.g. Rust's output_dir (one WAV per sentence), dropped in #1089:
+            # a key the rules no longer have must not stay as a stale promise.
+            errors.append(f"{where}: unknown key(s) {unknown} -- allowed: {sorted(CLI_RUNTIME_KEYS)}")
+        if not str(spec.get("input", "")).strip():
+            errors.append(f"{where}: 'input' is empty -- say which inputs --{flag} streams")
         if key not in sources:
             errors.append(f"{where}: no [[runtimes]] entry with key {key!r} in {flag_contract_rel}")
             continue
