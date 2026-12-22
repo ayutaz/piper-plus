@@ -66,7 +66,9 @@ var streamSentenceSynthesize = (*Voice).synthesizeRequest
 // first inference.
 //
 // SSML input (<speak>…) is one chunk: the audio of Synthesize for the whole
-// text, as in the other runtimes ([buffering] ssml_emit_unit).
+// text, made by the same SSML path (synthesizeSSMLText), as in the other
+// runtimes ([buffering] ssml_emit_unit). An SSML input over the size limit is
+// an error before any inference, as in Synthesize.
 //
 // Phase 1 of issue #383: G2P for every sentence is run in parallel up front
 // (via parallelism.Map), then ORT inference is invoked sequentially in input
@@ -100,22 +102,9 @@ func (v *Voice) SynthesizeStream(
 	}
 
 	if ssml.IsSSML(text) {
-		// One chunk: the segments of Synthesize's SSML path, joined.
-		result, err := synthesizeSSML(ctx, text, v.config.Audio.SampleRate,
-			func(part string, rate float32) (*SynthesisResult, error) {
-				partOpts := so
-				partOpts.LengthScale = so.LengthScale * rate
-				req, needsBreakPad, err := v.prepareSynthesisRequest(part, partOpts)
-				if err != nil {
-					return nil, err
-				}
-				r, err := streamSentenceSynthesize(v, ctx, req)
-				if err != nil {
-					return nil, err
-				}
-				applyShortTextPadding(r, needsBreakPad)
-				return r, nil
-			})
+		// One chunk: the audio of Synthesize's SSML path (the same
+		// function, with its input size limit), not split into sentences.
+		result, err := v.synthesizeSSMLText(ctx, text, so, streamSentenceSynthesize)
 		if err != nil {
 			_ = sink.Close()
 			return fmt.Errorf("piperplus: streaming SSML synthesis failed: %w", err)
