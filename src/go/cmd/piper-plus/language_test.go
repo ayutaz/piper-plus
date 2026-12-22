@@ -8,6 +8,7 @@ package main
 // "pt".
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -70,5 +71,123 @@ func TestCheckLanguageFlag_NoMapGoesOn(t *testing.T) {
 func TestCheckLanguageFlag_NoCodeOnMultilingual(t *testing.T) {
 	if err := checkLanguageFlag(sixLangConfig(), ""); err != nil {
 		t.Errorf("no --language: %v", err)
+	}
+}
+
+// TestCLILogger_QuietDropsWarnings: --quiet hides the library's warnings
+// (the warning for --language on a model without a language_id_map is a
+// slog warning of the CLI logger, see Voice.warnNoLanguageMap); without
+// --quiet they are written to the command's stderr.
+func TestCLILogger_QuietDropsWarnings(t *testing.T) {
+	saved := quiet
+	t.Cleanup(func() { quiet = saved })
+
+	var buf bytes.Buffer
+	quiet = false
+	newCLILogger(&buf).Warn("model has no language_id_map", "language", "de")
+	if !strings.Contains(buf.String(), "level=WARN") {
+		t.Errorf("without --quiet the warning is not written:\n%s", buf.String())
+	}
+
+	buf.Reset()
+	quiet = true
+	newCLILogger(&buf).Warn("model has no language_id_map", "language", "de")
+	if buf.Len() != 0 {
+		t.Errorf("--quiet wrote the warning:\n%s", buf.String())
+	}
+}
+
+// TestRootCmd_QuietStillPrintsErrors: --quiet hides warnings, not errors; an
+// error is still written to stderr and the command fails.
+func TestRootCmd_QuietStillPrintsErrors(t *testing.T) {
+	var stderr bytes.Buffer
+	rootCmd.SetArgs([]string{"--quiet", "--phoneme-silence", "a:0.1", "--output-timing", "timing.json"})
+	rootCmd.SetErr(&stderr)
+	t.Cleanup(func() {
+		rootCmd.SetArgs(nil)
+		rootCmd.SetErr(nil)
+		phonemeSilence = nil
+		timingOutput = ""
+		quiet = false
+	})
+
+	if err := rootCmd.Execute(); err == nil {
+		t.Fatal("no error")
+	}
+	if !strings.Contains(stderr.String(), "Error:") || !strings.Contains(stderr.String(), "--phoneme-silence") {
+		t.Errorf("--quiet hid the error; stderr:\n%s", stderr.String())
+	}
+}
+
+// TestLanguageFlag_EmptyIsUnspecified: --language "" is no --language (the
+// model's automatic detection), not an error and not a code.
+func TestLanguageFlag_EmptyIsUnspecified(t *testing.T) {
+	saved := language
+	t.Cleanup(func() { language = saved })
+
+	if err := rootCmd.Flags().Set("language", ""); err != nil {
+		t.Fatal(err)
+	}
+	if language != "" {
+		t.Fatalf("--language \"\" parsed as %q", language)
+	}
+	so := piperplus.SynthesisOptions{}
+	for _, fn := range buildSynthOpts() {
+		fn(&so)
+	}
+	if so.Language != "" {
+		t.Errorf("--language \"\" sent language %q", so.Language)
+	}
+	for _, cfg := range []*piperplus.VoiceConfig{
+		sixLangConfig(),
+		{NumLanguages: 1, Language: &piperplus.LanguageConfig{Code: "es"}},
+	} {
+		if err := checkLanguageFlag(cfg, language); err != nil {
+			t.Errorf("--language \"\": %v", err)
+		}
+	}
+}
+
+// TestJSONLLanguage_EmptyIsUnspecified: a JSONL line with "language": ""
+// is a line without "language": it takes --language, and with no
+// --language the model's automatic detection.
+func TestJSONLLanguage_EmptyIsUnspecified(t *testing.T) {
+	saved := language
+	t.Cleanup(func() { language = saved })
+
+	for _, flag := range []string{"", "en", "pt-PT"} {
+		language = flag
+		for _, line := range []string{`{"text":"hola","language":""}`, `{"text":"hola"}`} {
+			input, err := parseJSONLInput(line)
+			if err != nil {
+				t.Fatalf("%s: %v", line, err)
+			}
+			so := piperplus.SynthesisOptions{}
+			for _, fn := range buildSynthOptsFromJSONL(input) {
+				fn(&so)
+			}
+			if so.Language != flag {
+				t.Errorf("--language %q, line %s: language %q, want %q", flag, line, so.Language, flag)
+			}
+		}
+	}
+}
+
+// TestCheckLanguageFlag_CombinedCodes: the Go CLI takes one language code,
+// not a combination such as "ja-en". A combination is one code that is not in
+// the map, so it is an error (rule 9 of the language code contract: any part
+// not in the map is an error) even when every part is in the map. A dialect
+// code is one language ("pt-PT").
+func TestCheckLanguageFlag_CombinedCodes(t *testing.T) {
+	cfg := sixLangConfig()
+	for _, code := range []string{"ja-en", "ja-de", "ja-pt-PT", "en-pt-BR", "ja-en-zh-es-fr-pt"} {
+		err := checkLanguageFlag(cfg, code)
+		if !errors.Is(err, piperplus.ErrUnsupportedLang) {
+			t.Errorf("%q: got %v, want ErrUnsupportedLang", code, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), `"`+code+`"`) {
+			t.Errorf("%q: error %q does not name the code", code, err)
+		}
 	}
 }

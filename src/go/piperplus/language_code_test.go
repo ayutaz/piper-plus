@@ -16,6 +16,7 @@ package piperplus
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -308,5 +309,160 @@ func TestHandler_Synthesize_UnknownLanguage(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "de") {
 		t.Errorf("body %q does not name the code", w.Body.String())
+	}
+}
+
+// TestLanguageCode_WarningsGoToVoiceLogger: the warnings of the language
+// code path go to the Voice's logger, so a logger that drops warnings (the
+// CLI's --quiet) drops them: the warning for a code given to a model without
+// a language_id_map and the one for no code on a multilingual model. An
+// unmapped code is still an error.
+func TestLanguageCode_WarningsGoToVoiceLogger(t *testing.T) {
+	noMap := &VoiceConfig{
+		NumLanguages: 1,
+		Language:     &LanguageConfig{Code: "es"},
+		PhonemeIDMap: map[string][]int64{"_": {0}, "^": {1}, "$": {2}, " ": {3}, "o": {4}, "l": {5}, "a": {6}, "ˈ": {7}},
+	}
+	multi := &VoiceConfig{
+		NumLanguages:  2,
+		LanguageIDMap: map[string]int64{"es": 0, "pt": 1},
+		PhonemeIDMap:  noMap.PhonemeIDMap,
+	}
+
+	// Without the slog default: a warning written there would not be seen.
+	defaultBuf := &bytes.Buffer{}
+	savedDefault := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(defaultBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(savedDefault) })
+
+	for _, tc := range []struct {
+		name   string
+		config *VoiceConfig
+		code   string
+	}{
+		{"code on a model without a map", noMap, "de"},
+		{"no code on a multilingual model", multi, ""},
+	} {
+		var shown bytes.Buffer
+		v := newCodeTestVoice(t, tc.config, slog.New(slog.NewTextHandler(&shown, nil)))
+		so := defaultSynthesisOptions()
+		so.Language = tc.code
+		if _, _, err := v.prepareSynthesisRequest("hola", so); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if !strings.Contains(shown.String(), "level=WARN") {
+			t.Errorf("%s: the warning is not on the Voice logger:\n%s", tc.name, shown.String())
+		}
+
+		var quiet bytes.Buffer
+		qv := newCodeTestVoice(t, tc.config,
+			slog.New(slog.NewTextHandler(&quiet, &slog.HandlerOptions{Level: slog.LevelError + 1})))
+		if _, _, err := qv.prepareSynthesisRequest("hola", so); err != nil {
+			t.Fatalf("%s (quiet): %v", tc.name, err)
+		}
+		if quiet.Len() != 0 {
+			t.Errorf("%s: a logger that drops warnings wrote:\n%s", tc.name, quiet.String())
+		}
+	}
+	if defaultBuf.Len() != 0 {
+		t.Errorf("warnings went to the slog default, past the Voice logger:\n%s", defaultBuf.String())
+	}
+
+	// An error is not a warning: a logger that drops everything does not hide it.
+	var quiet bytes.Buffer
+	qv := newCodeTestVoice(t, multi,
+		slog.New(slog.NewTextHandler(&quiet, &slog.HandlerOptions{Level: slog.LevelError + 1})))
+	so := defaultSynthesisOptions()
+	so.Language = "de"
+	if _, _, err := qv.prepareSynthesisRequest("hola", so); !errors.Is(err, ErrUnsupportedLang) {
+		t.Errorf("unmapped code with a quiet logger: got %v, want ErrUnsupportedLang", err)
+	}
+}
+
+// TestLanguageCode_EmptyIsUnspecified: WithLanguage("") is no language: the
+// same request as no option (automatic detection on a multilingual model),
+// no error, and no warning on a model without a language_id_map.
+func TestLanguageCode_EmptyIsUnspecified(t *testing.T) {
+	idMap := map[string][]int64{"_": {0}, "^": {1}, "$": {2}, " ": {3}, "o": {4}, "l": {5}, "a": {6}, "ˈ": {7}}
+	for _, config := range []*VoiceConfig{
+		{NumLanguages: 2, LanguageIDMap: map[string]int64{"es": 0, "pt": 1}, PhonemeIDMap: idMap},
+		{NumLanguages: 1, Language: &LanguageConfig{Code: "es"}, PhonemeIDMap: idMap},
+	} {
+		var buf bytes.Buffer
+		v := newCodeTestVoice(t, config, slog.New(slog.NewTextHandler(&buf, nil)))
+		want, _, err := v.prepareSynthesisRequest("hola", defaultSynthesisOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := strings.Count(buf.String(), "level=WARN")
+
+		so := defaultSynthesisOptions()
+		WithLanguage("")(&so)
+		got, _, err := v.prepareSynthesisRequest("hola", so)
+		if err != nil {
+			t.Fatalf("WithLanguage(\"\"): %v", err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("WithLanguage(\"\") request %+v, want the request of no option %+v", got, want)
+		}
+		if after := strings.Count(buf.String(), "level=WARN"); after != 2*before {
+			t.Errorf("WithLanguage(\"\") warned differently from no option:\n%s", buf.String())
+		}
+		if strings.Contains(buf.String(), "language_id_map") {
+			t.Errorf("WithLanguage(\"\") warned as a code:\n%s", buf.String())
+		}
+	}
+}
+
+// TestLanguageCode_CombinedCodes: the library takes one language code. A
+// combination such as "es-pt" or "es-pt-PT" is one code that is not in
+// language_id_map, so it is ErrUnsupportedLang even when every part is in
+// the map.
+func TestLanguageCode_CombinedCodes(t *testing.T) {
+	config := &VoiceConfig{
+		NumLanguages:  2,
+		LanguageIDMap: map[string]int64{"es": 0, "pt": 1},
+		PhonemeIDMap:  map[string][]int64{"_": {0}, "^": {1}, "$": {2}, " ": {3}, "a": {4}},
+	}
+	v := newCodeTestVoice(t, config, nil)
+	for _, code := range []string{"es-pt", "es-de", "es-pt-PT", "pt-PT-es"} {
+		so := defaultSynthesisOptions()
+		so.Language = code
+		if _, _, err := v.prepareSynthesisRequest("a", so); !errors.Is(err, ErrUnsupportedLang) {
+			t.Errorf("%q: got %v, want ErrUnsupportedLang", code, err)
+		}
+	}
+}
+
+// TestHandler_Synthesize_EmptyLanguage: the HTTP server reads "language": ""
+// (POST) and ?lang= (GET) as no language: neither is a 400 nor the warning for
+// a code given to a model without a language_id_map.
+func TestHandler_Synthesize_EmptyLanguage(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/synthesize?text=hola&lang=", nil)
+	req, err := parseSynthesizeQuery(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Language != "" {
+		t.Errorf("?lang= read as %q", req.Language)
+	}
+	so := defaultSynthesisOptions()
+	for _, fn := range synthesizeOptions(req) {
+		fn(&so)
+	}
+	if so.Language != "" {
+		t.Errorf("?lang= sent language %q", so.Language)
+	}
+
+	var post synthesizeRequest
+	if err := json.Unmarshal([]byte(`{"text":"hola","language":""}`), &post); err != nil {
+		t.Fatal(err)
+	}
+	so = defaultSynthesisOptions()
+	for _, fn := range synthesizeOptions(post) {
+		fn(&so)
+	}
+	if so.Language != "" {
+		t.Errorf(`"language": "" sent language %q`, so.Language)
 	}
 }

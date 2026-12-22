@@ -182,6 +182,22 @@ func printModelNotice(w io.Writer, inputs ...string) {
 	_, _ = fmt.Fprintln(w, piperplus.ModelNoticeFooter)
 }
 
+// newCLILogger is the logger of the CLI and of the Voice it loads, writing to
+// w (the command's stderr). --debug adds debug messages. --quiet drops every
+// message, warnings included (the warning for --language on a model without a
+// language_id_map among them); errors still stop the command and cobra still
+// prints them, since they are returned, not logged.
+func newCLILogger(w io.Writer) *slog.Logger {
+	level := slog.LevelInfo
+	if debug {
+		level = slog.LevelDebug
+	}
+	if quiet {
+		level = slog.LevelError + 1 // suppress all output
+	}
+	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level}))
+}
+
 // stdinHasData reports whether stdin is connected to a pipe or file (i.e. not a
 // terminal). This is used to detect whether JSONL is being piped in; an
 // explicit --text or --batch takes precedence (see resolveStdinMode).
@@ -226,15 +242,7 @@ func runSynthesize(cmd *cobra.Command, args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	// Configure logging.
-	level := slog.LevelInfo
-	if debug {
-		level = slog.LevelDebug
-	}
-	if quiet {
-		level = slog.LevelError + 1 // suppress all output
-	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	logger := newCLILogger(cmd.ErrOrStderr())
 
 	// --list-models: list downloaded models and exit.
 	if listModels {

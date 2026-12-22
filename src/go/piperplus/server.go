@@ -122,23 +122,7 @@ func (s *Server) handleSynthesize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Build synthesis options.
-	var opts []SynthesisOption
-	if req.Language != "" {
-		opts = append(opts, WithLanguage(req.Language))
-	}
-	if req.SpeakerID != nil {
-		opts = append(opts, WithSpeakerID(*req.SpeakerID))
-	}
-	if req.NoiseScale != nil {
-		opts = append(opts, WithNoiseScale(*req.NoiseScale))
-	}
-	if req.LengthScale != nil {
-		opts = append(opts, WithLengthScale(*req.LengthScale))
-	}
-	if req.NoiseW != nil {
-		opts = append(opts, WithNoiseW(*req.NoiseW))
-	}
+	opts := synthesizeOptions(req)
 
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
@@ -166,6 +150,29 @@ func (s *Server) handleSynthesize(w http.ResponseWriter, r *http.Request) {
 	if _, err := result.WriteTo(w); err != nil {
 		s.logger.Error("failed to write response", "error", err)
 	}
+}
+
+// synthesizeOptions builds the synthesis options of a request. An empty
+// language ("language": "" or ?lang=) is no language: the model's automatic
+// detection, as when the field is absent.
+func synthesizeOptions(req synthesizeRequest) []SynthesisOption {
+	var opts []SynthesisOption
+	if req.Language != "" {
+		opts = append(opts, WithLanguage(req.Language))
+	}
+	if req.SpeakerID != nil {
+		opts = append(opts, WithSpeakerID(*req.SpeakerID))
+	}
+	if req.NoiseScale != nil {
+		opts = append(opts, WithNoiseScale(*req.NoiseScale))
+	}
+	if req.LengthScale != nil {
+		opts = append(opts, WithLengthScale(*req.LengthScale))
+	}
+	if req.NoiseW != nil {
+		opts = append(opts, WithNoiseW(*req.NoiseW))
+	}
+	return opts
 }
 
 func parseSynthesizeQuery(r *http.Request) (synthesizeRequest, error) {

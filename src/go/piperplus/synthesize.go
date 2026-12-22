@@ -245,13 +245,19 @@ func (v *Voice) phonemizerFor(language string) phonemize.Phonemizer {
 // goes on.
 func (v *Voice) warnNoLanguageMap(language string) {
 	v.noLanguageMapWarn.Do(func() {
-		logger := v.logger
-		if logger == nil {
-			logger = slog.Default()
-		}
-		logger.Warn("model has no language_id_map; the language code is not sent as a language ID",
+		v.languageLogger().Warn("model has no language_id_map; the language code is not sent as a language ID",
 			"language", language)
 	})
+}
+
+// languageLogger is the logger of the language code warnings: the Voice's
+// logger, so a logger that drops warnings (the CLI's --quiet) drops them, and
+// the slog default for a Voice built without one.
+func (v *Voice) languageLogger() *slog.Logger {
+	if v.logger != nil {
+		return v.logger
+	}
+	return slog.Default()
 }
 
 // hasInlinePhonemes reports whether segments hold a [[ phonemes ]] block.
@@ -458,7 +464,7 @@ func (v *Voice) prepareSynthesisRequest(text string, so SynthesisOptions) (*Synt
 		if lid, ok := v.config.LanguageIDMap[defaultLang]; ok {
 			languageID = lid
 		}
-		slog.Warn("multilingual model but no language specified; using phonemizer default",
+		v.languageLogger().Warn("multilingual model but no language specified; using phonemizer default",
 			"default_language", defaultLang, "language_id", languageID)
 	}
 
