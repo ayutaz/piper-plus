@@ -153,6 +153,9 @@ orphan_temp_policy = "leave_in_place"
 # Go (issue #1081): session options and warmup follow this contract; the
 # cache is deferred, like C++ and WASM.
 go = "deferred"
+# Why each runtime above lacks the cache (scripts/check_contract_consumers.py
+# requires one reason per entry).
+reasons = { go = "#1081: the Go runtime follows the session options and warmup of this contract but never writes the .opt.onnx cache; it creates the session from the original model on every load" }
 
 [env_vars]
 # Environment variables for runtime control

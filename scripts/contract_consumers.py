@@ -25,10 +25,12 @@ while five runtimes' entry points never reached the EU phonemizer (#1399).
   they already call every entry point the gap is closed and the row must say
   ``covered``.
 
-``check_known_differences`` checks every known difference, skip and
-exception of a contract: each has a ``reason``; a ``[[known_differences]]``
-row also has an ``issue`` or an ``until`` date, so a difference is a
-decision with a way out, not a value pinned forever (#1093).
+``check_known_differences`` checks every known difference, skip,
+exception, drift and deferred item of a contract (the keys of
+``KNOWN_DIFFERENCE_KEYS``, at any depth, inside tables and array rows): each
+has a ``reason``; a ``[[known_differences]]`` / ``[[known_divergences]]`` /
+``[[drift]]`` row also has an ``issue`` or an ``until`` date, so a
+difference is a decision with a way out, not a value pinned forever (#1093).
 
 Row schema: ``docs/spec/_template-contract.toml``. Gate:
 ``scripts/check_contract_consumers.py``.
@@ -68,16 +70,27 @@ ROW_KEYS = frozenset(
     }
 )
 # Tables / arrays whose entries describe where a runtime or a value departs
-# from the rule. Every entry carries a reason.
+# from the rule. Every entry carries a reason. Found at any depth, inside
+# tables and inside array rows alike.
 KNOWN_DIFFERENCE_KEYS = frozenset(
     {
         "known_differences",
+        "known_divergences",
+        "divergent_cases",
+        "drift",
         "skips",
         "exceptions",
         "exemptions",
         "limitations",
+        "deferred",
         "divergence_justification",
     }
+)
+# Of those, the ones that say a difference is to be removed: each row also
+# names an issue or an until date (openjtalk-version-known-drift.toml's
+# [[drift]] rows already need an issue from their own gate).
+STRICT_KNOWN_DIFFERENCE_KEYS = frozenset(
+    {"known_differences", "known_divergences", "drift"}
 )
 _ISSUE_STR = re.compile(r"^(#\d+|https://github\.com/\S+/(issues|pull)/\d+)$")
 
@@ -418,7 +431,7 @@ def check_known_differences(
             where = f"{prefix}.{key}" if prefix else key
             if key in KNOWN_DIFFERENCE_KEYS:
                 at = f"{contract_rel}: {where}"
-                strict = key == "known_differences"
+                strict = key in STRICT_KNOWN_DIFFERENCE_KEYS
                 if isinstance(value, list):
                     errors.extend(
                         _check_kd_rows(at, value, strict=strict, labels=labels)
@@ -431,6 +444,11 @@ def check_known_differences(
                     )
             elif isinstance(value, dict):
                 walk(value, where)
+            elif isinstance(value, list):
+                # [[runtime]] rows may carry their own [[runtime.exceptions]].
+                for i, row in enumerate(value):
+                    if isinstance(row, dict):
+                        walk(row, f"{where}[{i}]")
 
     walk(contract, "")
     return errors

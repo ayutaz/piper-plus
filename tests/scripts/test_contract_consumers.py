@@ -410,6 +410,65 @@ def test_list_of_strings_is_not_a_known_difference_row():
     assert errors and "limitations" in errors[0]
 
 
+def test_drift_row_needs_a_reason_and_an_issue():
+    # openjtalk-version-known-drift.toml writes a tolerated version pin as a
+    # [[drift]] row; like a known difference it needs a way out.
+    errors = _kd('[[drift]]\nsite = "uv.lock"\nversion = "x"\nissue = "#1075"\n')
+    assert errors and "drift[0]" in errors[0] and "reason" in errors[0]
+    errors = _kd('[[drift]]\nsite = "uv.lock"\nversion = "x"\nreason = "y"\n')
+    assert errors and "issue" in errors[0]
+    assert (
+        _kd(
+            '[[drift]]\nsite = "uv.lock"\nversion = "x"\nreason = "y"\nissue = "#1075"\n'
+        )
+        == []
+    )
+
+
+def test_known_divergence_row_needs_a_reason_and_an_issue():
+    errors = _kd('[[known_divergences]]\ncase = "x"\nissue = 1080\n')
+    assert errors and "known_divergences[0]" in errors[0] and "reason" in errors[0]
+    errors = _kd('[[known_divergences]]\ncase = "x"\nreason = "y"\n')
+    assert errors and "issue" in errors[0]
+
+
+def test_divergent_case_row_needs_a_reason():
+    # tests/fixtures/ssml/contract.json keeps inputs a runtime differs on as
+    # divergent_cases, each with a reason; a contract that does the same is
+    # held to it here.
+    errors = _kd(
+        '[[divergent_cases]]\nid = "a"\nreason = "z"\n[[divergent_cases]]\nid = "b"\n'
+    )
+    assert len(errors) == 1 and "divergent_cases[1]" in errors[0]
+
+
+def test_deferred_items_need_a_reason():
+    errors = _kd('[roadmap]\ndeferred = ["eu vowel reduction"]\n')
+    assert errors and "roadmap.deferred" in errors[0]
+    assert (
+        _kd(
+            '[[roadmap.deferred]]\nwhat = "eu vowel reduction"\nreason = "needs EU audio"\n'
+        )
+        == []
+    )
+
+
+def test_known_difference_inside_an_array_of_tables_is_checked():
+    # A per-runtime row ([[runtime]]) can carry its own exceptions; the walk
+    # has to look inside array rows, not only inside tables.
+    errors = _kd(
+        '[[runtime]]\nname = "go"\n[[runtime.exceptions]]\nwhat = "no cache"\n'
+    )
+    assert errors and "runtime[0].exceptions[0]" in errors[0]
+
+
+def test_ort_session_cache_exceptions_give_a_reason_per_runtime():
+    contract_rel = "docs/spec/ort-session-contract.toml"
+    contract = tomllib.loads((REPO_ROOT / contract_rel).read_text(encoding="utf-8"))
+    assert contract["cache"]["exceptions"], "the cache exceptions are gone"
+    assert cc.check_known_differences(contract_rel, contract) == []
+
+
 def test_known_difference_names_a_registry_runtime():
     errors = cc.check_known_differences(
         CONTRACT,
