@@ -71,4 +71,4 @@ pub use error::PiperError;
 pub use phonemize::{ProsodyFeature, ProsodyInfo};
 pub use short_text::wrap_short_text_ssml;
 #[cfg(feature = "onnx")]
-pub use voice::{PiperVoice, SynthesisParams, text_to_ids_and_prosody};
+pub use voice::{PiperVoice, SynthesisParams, text_to_ids_and_prosody, tokens_to_ids_and_prosody};

@@ -240,6 +240,12 @@ jobs:
       # it calls text_to_ids_and_prosody, which is gated behind onnx.
       run: cargo test -p piper-plus --features onnx --test test_text_prosody_parity --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/rust-test.log"
 
+    - name: Run training-layout ID golden tests (onnx feature)
+      # test_encode_training_layout.rs compares the IDs of the text path
+      # (tokens_to_ids_and_prosody, gated behind onnx) with
+      # tests/fixtures/g2p/encode_training_layout.json (#1066).
+      run: cargo test -p piper-plus --features onnx --test test_encode_training_layout --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/rust-test.log"
+
     - name: Run ORT session contract tests (onnx feature)
       # test_ort_session_contract.rs imports MAX_INTRA_THREADS / WARMUP_PHONEME_LENGTH
       # from piper_core::engine which is gated behind onnx; mirror the short-text
