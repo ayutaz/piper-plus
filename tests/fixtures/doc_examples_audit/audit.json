@@ -4,8 +4,8 @@
   "totals": {
     "executable": 254,
     "needs_placeholder": 7,
-    "skip_warranted": 244,
-    "total": 505
+    "skip_warranted": 246,
+    "total": 507
   },
   "by_language": {
     "bash": {
@@ -36,7 +36,7 @@
     "unknown": {
       "executable": 0,
       "needs_placeholder": 0,
-      "skip_warranted": 199
+      "skip_warranted": 201
     },
     "wasm": {
       "executable": 10,
@@ -3023,7 +3023,7 @@
       "placeholders_detected": [],
       "directives_detected": [],
       "env_dependencies": [],
-      "hash_sha1": "5866ca2cc10baa164006c0897be46a2c7a20dfe0"
+      "hash_sha1": "b4522d80f3bd70786bcc2234369b2e67908961e2"
     },
     {
       "file": "docs/guides/integration/open-webui-integration.md",
@@ -3068,12 +3068,12 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "a4095d741748987ef8caa9909a2350bc95864716"
+      "hash_sha1": "48ef7818303cd5a184076d63ef87eadbe02f1972"
     },
     {
       "file": "docs/guides/integration/open-webui-integration.md",
-      "line_start": 277,
-      "line_end": 279,
+      "line_start": 279,
+      "line_end": 281,
       "language_raw": "json",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3087,8 +3087,8 @@
     },
     {
       "file": "docs/guides/integration/open-webui-integration.md",
-      "line_start": 289,
-      "line_end": 291,
+      "line_start": 291,
+      "line_end": 293,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -3100,8 +3100,8 @@
     },
     {
       "file": "docs/guides/integration/open-webui-integration.md",
-      "line_start": 295,
-      "line_end": 297,
+      "line_start": 297,
+      "line_end": 299,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -3113,8 +3113,8 @@
     },
     {
       "file": "docs/guides/integration/open-webui-integration.md",
-      "line_start": 306,
-      "line_end": 308,
+      "line_start": 308,
+      "line_end": 310,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -3126,8 +3126,8 @@
     },
     {
       "file": "docs/guides/integration/open-webui-integration.md",
-      "line_start": 316,
-      "line_end": 318,
+      "line_start": 318,
+      "line_end": 320,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -3139,8 +3139,8 @@
     },
     {
       "file": "docs/guides/integration/open-webui-integration.md",
-      "line_start": 326,
-      "line_end": 333,
+      "line_start": 328,
+      "line_end": 335,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -3604,8 +3604,23 @@
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
-      "line_start": 201,
-      "line_end": 206,
+      "line_start": 199,
+      "line_end": 202,
+      "language_raw": "swift",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "8d11629fc05757108383eb50877e2c6d1f6cb20d"
+    },
+    {
+      "file": "docs/guides/platform/ios-integration.md",
+      "line_start": 208,
+      "line_end": 213,
       "language_raw": "gdscript",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3619,8 +3634,8 @@
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
-      "line_start": 280,
-      "line_end": 319,
+      "line_start": 287,
+      "line_end": 326,
       "language_raw": "xml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3634,8 +3649,8 @@
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
-      "line_start": 327,
-      "line_end": 330,
+      "line_start": 334,
+      "line_end": 337,
       "language_raw": "xml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3707,8 +3722,23 @@
     },
     {
       "file": "docs/guides/platform/swift-g2p-integration.md",
-      "line_start": 137,
-      "line_end": 141,
+      "line_start": 139,
+      "line_end": 147,
+      "language_raw": "swift",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "a45dec0a0558d46a0bc9e0681796db2b390d754b"
+    },
+    {
+      "file": "docs/guides/platform/swift-g2p-integration.md",
+      "line_start": 151,
+      "line_end": 155,
       "language_raw": "swift",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3722,8 +3752,8 @@
     },
     {
       "file": "docs/guides/platform/swift-g2p-integration.md",
-      "line_start": 145,
-      "line_end": 166,
+      "line_start": 159,
+      "line_end": 180,
       "language_raw": "swift",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3737,8 +3767,8 @@
     },
     {
       "file": "docs/guides/platform/swift-g2p-integration.md",
-      "line_start": 179,
-      "line_end": 198,
+      "line_start": 193,
+      "line_end": 212,
       "language_raw": "swift",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3752,8 +3782,8 @@
     },
     {
       "file": "docs/guides/platform/swift-g2p-integration.md",
-      "line_start": 236,
-      "line_end": 239,
+      "line_start": 250,
+      "line_end": 253,
       "language_raw": "xml",
       "language": "unknown",
       "category": "skip_warranted",
