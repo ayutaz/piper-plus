@@ -643,12 +643,14 @@ internal static partial class Program
                     }
                 }
 
-                string? explicitLanguage = parseResult.GetValue(languageOption);
+                // --language "" is no --language: the config's default applies.
+                string? explicitLanguage = ExplicitLanguage(parseResult.GetValue(languageOption));
                 string language = explicitLanguage ?? DefaultTextLanguage(config);
 
                 // A code the model's language_id_map does not have stops here,
                 // before --test-mode, so that --test-mode rejects what synthesis
-                // would reject; a model with no map warns once (Issue #1019).
+                // would reject; a model with no map warns once, unless --quiet
+                // (Issue #1019). The error is printed even with --quiet.
                 CliLanguage cliLanguage = ResolveCliLanguage(config, language, explicitLanguage is not null);
                 if (cliLanguage.Error is not null)
                 {
@@ -659,7 +661,7 @@ internal static partial class Program
 
                 if (cliLanguage.Warning is not null)
                 {
-                    LogWarning(cliLanguage.Warning);
+                    LogWarning(quiet, cliLanguage.Warning);
                 }
 
                 string? outputFile = parseResult.GetValue(outputFileOption);
@@ -1854,10 +1856,13 @@ internal static partial class Program
         Console.Error.WriteLine($"[ERR] {message}");
     }
 
-    /// <summary>A warning: printed even with --quiet, as an error is.</summary>
-    private static void LogWarning(string message)
+    /// <summary>A warning: --quiet keeps it quiet, unlike an error.</summary>
+    private static void LogWarning(bool quiet, string message)
     {
-        Console.Error.WriteLine($"[WRN] {message}");
+        if (!quiet)
+        {
+            Console.Error.WriteLine($"[WRN] {message}");
+        }
     }
 
     private static void LogInfo(bool quiet, string message)

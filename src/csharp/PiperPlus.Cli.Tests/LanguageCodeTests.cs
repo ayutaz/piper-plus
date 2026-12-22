@@ -128,6 +128,13 @@ public sealed class LanguageCodeTests
     [InlineData("PT-pt")]
     [InlineData("pt-Pt")]
     [InlineData("ja-ko")]
+    [InlineData("ja-pt-PT-ko")]
+    [InlineData("ko-pt-PT")]
+    [InlineData("ja-pt-PT-sv")]
+    [InlineData("pt-PT-xx")]
+    [InlineData("ja-pt-br-ko")]
+    [InlineData("ja-PT-pt")]
+    [InlineData("ja-pt-Pt")]
     public void ResolveCliLanguage_CodeNotInMap_IsError(string code)
     {
         Program.CliLanguage resolved = Program.ResolveCliLanguage(SixLanguageConfig(), code, explicitLanguage: true);
@@ -144,6 +151,11 @@ public sealed class LanguageCodeTests
     [InlineData("en-ja", 1)]
     [InlineData("ja-pt-PT", 0)]
     [InlineData("pt-PT-ja", 5)]
+    [InlineData("ja-pt-pt", 0)]
+    [InlineData("ja-pt-BR", 0)]
+    [InlineData("ja-pt-br-en", 0)]
+    [InlineData("pt-br-ja", 5)]
+    [InlineData("en-pt-PT-zh", 1)]
     public void ResolveCliLanguage_CodeInMap_TakesItsId(string code, int id)
     {
         Program.CliLanguage resolved = Program.ResolveCliLanguage(SixLanguageConfig(), code, explicitLanguage: true);
@@ -246,6 +258,9 @@ public sealed class LanguageCodeTests
     [Theory]
     [InlineData("ko")]
     [InlineData("PT-pt")]
+    [InlineData("ja-ko")]
+    [InlineData("ja-pt-PT-ko")]
+    [InlineData("ja-PT-pt")]
     public void Cli_TestMode_CodeNotInMap_ExitsNonZero(string code)
     {
         string configPath = CliRunner.RepoPath(Model + ".json");
@@ -347,6 +362,100 @@ public sealed class LanguageCodeTests
         {
             File.Delete(configPath);
         }
+    }
+
+    /// <summary>
+    /// <c>--quiet</c> keeps the warning of a model without a
+    /// <c>language_id_map</c> quiet; the text is still read.
+    /// </summary>
+    [Theory]
+    [InlineData("--quiet")]
+    [InlineData("-q")]
+    public void Cli_TestMode_NoLanguageIdMap_Quiet_DoesNotWarn(string quiet)
+    {
+        string configPath = NoLanguageMapConfig();
+        try
+        {
+            (int exit, string stderr) = CliRunner.Run(
+                [], "--test-mode", "--config", configPath, "--text", "estilo", "--language", "pt-PT", quiet);
+
+            Assert.True(exit == 0, $"CLI exited {exit}: {stderr}");
+            Assert.Equal(0, CountOccurrences(stderr, "language_id_map"));
+            Assert.DoesNotContain("[WRN]", stderr, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(configPath);
+        }
+    }
+
+    /// <summary><c>--quiet</c> still prints the error of a code the model does not have.</summary>
+    [Theory]
+    [InlineData("ko")]
+    [InlineData("ja-pt-PT-ko")]
+    public void Cli_TestMode_CodeNotInMap_Quiet_StillPrintsError(string code)
+    {
+        string configPath = CliRunner.RepoPath(Model + ".json");
+
+        (int exit, string stderr) = CliRunner.Run(
+            [], "--test-mode", "--config", configPath, "--text", "Olá", "--language", code, "--quiet");
+
+        Assert.True(exit != 0, $"CLI exited 0: {stderr}");
+        Assert.Contains("[ERR]", stderr, StringComparison.Ordinal);
+        Assert.Contains($"'{code}'", stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// <c>--language ""</c> is no <c>--language</c>: a six-language model
+    /// reads the text in its default languages, with no error.
+    /// </summary>
+    [Fact]
+    public void Cli_TestMode_EmptyLanguage_IsLikeNoLanguage()
+    {
+        string configPath = CliRunner.RepoPath(Model + ".json");
+
+        (int exitNone, string stderrNone) = CliRunner.Run(
+            [], "--test-mode", "--config", configPath, "--text", "こんにちは hello");
+        (int exitEmpty, string stderrEmpty) = CliRunner.Run(
+            [], "--test-mode", "--config", configPath, "--text", "こんにちは hello", "--language", string.Empty);
+
+        Assert.True(exitNone == 0, $"CLI exited {exitNone}: {stderrNone}");
+        Assert.True(exitEmpty == 0, $"CLI exited {exitEmpty} for --language \"\": {stderrEmpty}");
+        Assert.DoesNotContain("[ERR]", stderrEmpty, StringComparison.Ordinal);
+        Assert.DoesNotContain("[WRN]", stderrEmpty, StringComparison.Ordinal);
+        Assert.Contains("phoneme_ids", stderrEmpty, StringComparison.Ordinal);
+        Assert.Equal(stderrNone, stderrEmpty);
+    }
+
+    /// <summary>A model without a <c>language_id_map</c> does not warn for <c>--language ""</c>.</summary>
+    [Fact]
+    public void Cli_TestMode_NoLanguageIdMap_EmptyLanguage_DoesNotWarn()
+    {
+        string configPath = NoLanguageMapConfig();
+        try
+        {
+            (int exit, string stderr) = CliRunner.Run(
+                [], "--test-mode", "--config", configPath, "--text", "こんにちは", "--language", string.Empty);
+
+            Assert.True(exit == 0, $"CLI exited {exit}: {stderr}");
+            Assert.Contains("phoneme_ids", stderr, StringComparison.Ordinal);
+            Assert.Equal(0, CountOccurrences(stderr, "language_id_map"));
+            Assert.DoesNotContain("[WRN]", stderr, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(configPath);
+        }
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("", null)]
+    [InlineData("pt-PT", "pt-PT")]
+    [InlineData("ja-en", "ja-en")]
+    public void ExplicitLanguage_EmptyIsNone(string? given, string? expected)
+    {
+        Assert.Equal(expected, Program.ExplicitLanguage(given));
     }
 
     [Fact]

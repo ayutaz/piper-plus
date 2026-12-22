@@ -8,7 +8,8 @@
 //     dialect keys. The dialect picks the phonemizer only.
 //   * A code the model's language_id_map does not have is an error.
 //   * A model without a language_id_map warns once for an explicit
-//     --language and goes on.
+//     --language and goes on; --quiet keeps the warning quiet, not an error.
+//   * --language "" is no --language.
 
 using System;
 using System.Collections.Generic;
@@ -82,6 +83,15 @@ internal static partial class Program
     /// <param name="code">One language code.</param>
     /// <returns><c>true</c> for <c>pt-PT</c> and <c>pt-pt</c>.</returns>
     internal static bool IsEuropeanPortuguese(string code) => S_europeanPortugueseCodes.Contains(code);
+
+    /// <summary>
+    /// The <c>--language</c> the user gave, or <c>null</c> for none:
+    /// <c>--language ""</c> is no <c>--language</c>, so the config's default
+    /// (automatic detection) applies, with no error and no warning.
+    /// </summary>
+    /// <param name="given">The value of <c>--language</c>, or <c>null</c>.</param>
+    /// <returns><paramref name="given"/>, or <c>null</c> when it is empty.</returns>
+    internal static string? ExplicitLanguage(string? given) => string.IsNullOrEmpty(given) ? null : given;
 
     /// <summary>
     /// Resolve <c>--language</c> against the model's <c>language_id_map</c>.
