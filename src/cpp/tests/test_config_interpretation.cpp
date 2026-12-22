@@ -17,6 +17,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -270,7 +272,32 @@ class ConfigLoadVoice : public ::testing::Test {
             GTEST_SKIP() << "test/models/zero-shot-test.onnx not found";
         }
     }
+    static void TearDownTestSuite() { voices().clear(); }
     json zeroShotConfig() const { return readJson(fs::path(kZeroShotModel.string() + ".json")); }
+
+    // A voice that loaded, shared by every test that loads the same model
+    // with the same config. A load reads the CMU and pinyin dictionaries
+    // (about 7 s each in a Windows Debug build), so loading each combination
+    // once keeps the suite inside ctest's timeout; a different config still
+    // gets its own load. A load that throws is not kept.
+    static piper::Voice& loadShared(const fs::path& model, const json& config,
+                                    const std::string& stem) {
+        auto& cache = voices();
+        const auto key = model.string() + "\n" + config.dump();
+        auto it = cache.find(key);
+        if (it == cache.end()) {
+            auto voice = std::make_unique<piper::Voice>();
+            loadWith(model, config, stem, *voice);
+            it = cache.emplace(key, std::move(voice)).first;
+        }
+        return *it->second;
+    }
+
+   private:
+    static std::map<std::string, std::unique_ptr<piper::Voice>>& voices() {
+        static std::map<std::string, std::unique_ptr<piper::Voice>> cache;
+        return cache;
+    }
 };
 
 }  // namespace
@@ -283,10 +310,10 @@ TEST_F(ConfigLoadVoice, ScalesComeFromTheConfigInferenceSection) {
         auto cfg = zeroShotConfig();
         cfg.erase("inference");
         if (!c.at("config_inference").is_null()) cfg["inference"] = c.at("config_inference");
-        piper::Voice voice;
-        ASSERT_NO_THROW(loadWith(kZeroShotModel, cfg, "scales", voice));
-        expectScales(c.at("expected"), voice.synthesisConfig.noiseScale,
-                     voice.synthesisConfig.lengthScale, voice.synthesisConfig.noiseW,
+        piper::Voice* voice = nullptr;
+        ASSERT_NO_THROW(voice = &loadShared(kZeroShotModel, cfg, "scales"));
+        expectScales(c.at("expected"), voice->synthesisConfig.noiseScale,
+                     voice->synthesisConfig.lengthScale, voice->synthesisConfig.noiseW,
                      c.at("name").get<std::string>());
     }
 }
@@ -305,15 +332,15 @@ TEST_F(ConfigLoadVoice, UnsupportedPhonemeTypeFailsTheLoad) {
 }
 
 TEST_F(ConfigLoadVoice, SpeakerEmbeddingWidthComesFromTheModelInput) {
-    piper::Voice voice;
-    ASSERT_NO_THROW(loadWith(kZeroShotModel, zeroShotConfig(), "dim_graph", voice));
-    EXPECT_EQ(voice.session.speakerEmbeddingDim, 192);
+    piper::Voice* voice = nullptr;
+    ASSERT_NO_THROW(voice = &loadShared(kZeroShotModel, zeroShotConfig(), "dim_graph"));
+    EXPECT_EQ(voice->session.speakerEmbeddingDim, 192);
 
     auto cfg = zeroShotConfig();
     cfg["speaker_embedding_dim"] = 192;
-    piper::Voice same;
-    ASSERT_NO_THROW(loadWith(kZeroShotModel, cfg, "dim_same", same));
-    EXPECT_EQ(same.session.speakerEmbeddingDim, 192);
+    piper::Voice* same = nullptr;
+    ASSERT_NO_THROW(same = &loadShared(kZeroShotModel, cfg, "dim_same"));
+    EXPECT_EQ(same->session.speakerEmbeddingDim, 192);
 }
 
 // Every fixture case whose model is in the tree goes through loadVoice: a
@@ -348,10 +375,10 @@ TEST_F(ConfigLoadVoice, SpeakerEmbeddingWidthFollowsEveryFixtureCaseWithAnInTree
                 << name << ": load error was '" << err << "', want '" << want << "'";
             continue;
         }
-        piper::Voice voice;
-        ASSERT_NO_THROW(loadWith(model, cfg, "dim_" + name, voice)) << name;
+        piper::Voice* voice = nullptr;
+        ASSERT_NO_THROW(voice = &loadShared(model, cfg, "dim_" + name)) << name;
         const int64_t want = c.at("expected").is_null() ? 0 : c.at("expected").get<int64_t>();
-        EXPECT_EQ(voice.session.speakerEmbeddingDim, want) << name;
+        EXPECT_EQ(voice->session.speakerEmbeddingDim, want) << name;
     }
     // 7 cases have a static 192 axis; 2 more have no input when that model exists.
     EXPECT_GE(checked, haveNoInputModel ? 9 : 7);
@@ -359,8 +386,16 @@ TEST_F(ConfigLoadVoice, SpeakerEmbeddingWidthFollowsEveryFixtureCaseWithAnInTree
 
 // The resolved width is the one the caller's embedding is checked against.
 TEST_F(ConfigLoadVoice, EmbeddingOfAnotherWidthIsRejected) {
-    piper::Voice voice;
-    ASSERT_NO_THROW(loadWith(kZeroShotModel, zeroShotConfig(), "wrong_dim", voice));
+    piper::Voice* shared = nullptr;
+    ASSERT_NO_THROW(shared = &loadShared(kZeroShotModel, zeroShotConfig(), "wrong_dim"));
+    piper::Voice& voice = *shared;
+    // The voice is shared: give back the synthesis settings this test changes.
+    const auto savedSynthesisConfig = voice.synthesisConfig;
+    struct Restore {
+        piper::Voice& voice;
+        const piper::SynthesisConfig& saved;
+        ~Restore() { voice.synthesisConfig = saved; }
+    } restore{voice, savedSynthesisConfig};
     piper::PiperConfig pc;
     piper::initialize(pc);
     const std::vector<piper::Phoneme> phonemes = {U'a', U'n', U'o'};
@@ -392,7 +427,7 @@ TEST_F(ConfigLoadVoice, EmbeddingOfAnotherWidthIsRejected) {
 
 // warmupModel feeds the zero-shot input a vector of the resolved width.
 TEST_F(ConfigLoadVoice, WarmupUsesTheResolvedWidth) {
-    piper::Voice voice;
-    ASSERT_NO_THROW(loadWith(kZeroShotModel, zeroShotConfig(), "warmup", voice));
-    EXPECT_EQ(piper::warmupModel(voice.session, 1), 1);
+    piper::Voice* voice = nullptr;
+    ASSERT_NO_THROW(voice = &loadShared(kZeroShotModel, zeroShotConfig(), "warmup"));
+    EXPECT_EQ(piper::warmupModel(voice->session, 1), 1);
 }

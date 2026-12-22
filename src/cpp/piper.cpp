@@ -643,6 +643,22 @@ void loadVoice(PiperConfig &config, std::string modelPath,
     }
   }
 
+  spdlog::debug("Voice contains {} speaker(s)", voice.modelConfig.numSpeakers);
+
+  loadModel(modelPath, voice.session, provider, gpuDeviceId, numThreads);
+
+  // The speaker_embedding width (#1082): the graph's static axis, checked
+  // against config.json's speaker_embedding_dim, or that key for a dynamic
+  // axis. Fails the load rather than guessing 192 or 256. Resolved before
+  // the language dictionaries are read, so a config that cannot load fails
+  // without the seconds the CMU / pinyin dictionaries take.
+  voice.session.speakerEmbeddingDim =
+      resolveSpeakerEmbeddingDim(voice.session.speakerEmbeddingGraphDim, voice.configRoot)
+          .value_or(0);
+  if (voice.session.speakerEmbeddingDim > 0) {
+      spdlog::debug("speaker_embedding width: {}", voice.session.speakerEmbeddingDim);
+  }
+
   // Load language-specific dictionaries for multilingual models
   // Search order: model dir -> exe-relative -> PIPER_PLUS_DICTIONARIES_PATH
   std::string modelDir = std::filesystem::path(modelPath).parent_path().string();
@@ -690,21 +706,6 @@ void loadVoice(PiperConfig &config, std::string modelPath,
       }
     }
   }
-
-  spdlog::debug("Voice contains {} speaker(s)", voice.modelConfig.numSpeakers);
-
-  loadModel(modelPath, voice.session, provider, gpuDeviceId, numThreads);
-
-  // The speaker_embedding width (#1082): the graph's static axis, checked
-  // against config.json's speaker_embedding_dim, or that key for a dynamic
-  // axis. Fails the load rather than guessing 192 or 256.
-  voice.session.speakerEmbeddingDim =
-      resolveSpeakerEmbeddingDim(voice.session.speakerEmbeddingGraphDim, voice.configRoot)
-          .value_or(0);
-  if (voice.session.speakerEmbeddingDim > 0) {
-      spdlog::debug("speaker_embedding width: {}", voice.session.speakerEmbeddingDim);
-  }
-
 } /* loadVoice */
 
 // ---------------------------------------------------------------------------
