@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 43
-unique_paths = 333
+unique_paths = 359
 
 # Forward index: spec → paths
 
@@ -311,9 +311,17 @@ paths = [
 [spec."language-segmentation-mirrors.toml"]
 paths = [
     "src/cpp/tests/fixtures/language_segmentation_cases.json",
+    "src/cpp/tests/test_multilingual_g2p.cpp",
+    "src/csharp/PiperPlus.Core.Tests/LanguageSegmentationContractTests.cs",
+    "src/go/phonemize/language_segmentation_contract_test.go",
+    "src/python/g2p/tests/test_language_segmentation_contract.py",
+    "src/python_run/tests/test_language_segmentation_contract.py",
     "src/rust/piper-core/tests/fixtures/language_segmentation_cases.json",
+    "src/rust/piper-core/tests/test_language_segmentation_contract.rs",
     "src/rust/piper-plus-g2p/tests/fixtures/language_segmentation_cases.json",
+    "src/rust/piper-plus-g2p/tests/language_segmentation_contract.rs",
     "src/wasm/g2p/test/fixtures/language_segmentation_cases.json",
+    "src/wasm/g2p/test/test-language-segmentation-contract.js",
     "tests/fixtures/g2p/language_segmentation_cases.json",
 ]
 
@@ -321,22 +329,32 @@ paths = [
 paths = [
     "Sources/PiperPlusG2P/Resources/zh_en_loanword.json",
     "android/piper-plus-g2p/src/androidTest/assets/g2p_fixtures/zh_en_loanword_matrix.json",
+    "android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/ZhEnLoanwordMatrixTest.kt",
     "android/piper-plus-g2p/src/main/assets/zh_en_loanword.json",
     "src/cpp/data/zh_en_loanword.json",
     "src/cpp/tests/fixtures/zh_en_loanword_matrix.json",
+    "src/cpp/tests/test_zh_en_loanword.cpp",
+    "src/csharp/PiperPlus.Core.Tests/ChineseEmbeddedEnglishTests.cs",
     "src/csharp/PiperPlus.Core.Tests/Phonemize/TestData/zh_en_loanword_matrix.json",
+    "src/csharp/PiperPlus.Core.Tests/Phonemize/ZhEnLoanwordParityTests.cs",
     "src/csharp/PiperPlus.Core/Phonemize/Data/zh_en_loanword.json",
+    "src/go/phonemize/chinese_loanword_test.go",
     "src/go/phonemize/data/zh_en_loanword.json",
     "src/go/phonemize/testdata/zh_en_loanword_matrix.json",
     "src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json",
+    "src/python/g2p/tests/test_zh_en_loanword.py",
     "src/python_run/piper_plus/phonemize/data/zh_en_loanword.json",
     "src/rust/piper-core/data/zh_en_loanword.json",
     "src/rust/piper-core/tests/fixtures/zh_en_loanword_matrix.json",
+    "src/rust/piper-core/tests/test_zh_en_two_crate.rs",
     "src/rust/piper-plus-g2p/data/zh_en_loanword.json",
     "src/rust/piper-plus-g2p/tests/fixtures/zh_en_loanword_matrix.json",
     "src/wasm/g2p/data/zh_en_loanword.json",
     "src/wasm/g2p/test/fixtures/zh_en_loanword_matrix.json",
+    "src/wasm/g2p/test/test-chinese-zh-en.js",
+    "src/wasm/g2p/test/test-chinese.js",
     "tests/PiperPlusG2PTests/Fixtures/zh_en_loanword_matrix.json",
+    "tests/PiperPlusG2PTests/ZhEnLoanwordMatrixTests.swift",
     "tests/fixtures/g2p/zh_en_loanword_matrix.json",
 ]
 
@@ -515,18 +533,27 @@ paths = [
 paths = [
     "src/cpp/data/sv_function_words.json",
     "src/cpp/tests/fixtures/swedish_lid_matrix.json",
+    "src/cpp/tests/test_multilingual_g2p.cpp",
+    "src/csharp/PiperPlus.Core.Tests/Phonemize/SwedishLidParityTests.cs",
     "src/csharp/PiperPlus.Core.Tests/Phonemize/TestData/swedish_lid_matrix.json",
     "src/csharp/PiperPlus.Core/Phonemize/Data/sv_function_words.json",
     "src/go/phonemize/data/sv_function_words.json",
+    "src/go/phonemize/swedish_lid_matrix_test.go",
     "src/go/phonemize/testdata/swedish_lid_matrix.json",
     "src/python/g2p/piper_plus_g2p/data/sv_function_words.json",
+    "src/python/g2p/tests/test_swedish_lid_matrix.py",
     "src/python_run/piper_plus/phonemize/data/sv_function_words.json",
+    "src/python_run/tests/test_swedish_lid_runtime.py",
     "src/rust/piper-core/data/sv_function_words.json",
     "src/rust/piper-core/tests/fixtures/swedish_lid_matrix.json",
+    "src/rust/piper-core/tests/test_swedish_lid_matrix.rs",
     "src/rust/piper-plus-g2p/data/sv_function_words.json",
     "src/rust/piper-plus-g2p/tests/fixtures/swedish_lid_matrix.json",
+    "src/rust/piper-plus-g2p/tests/test_swedish_lid_matrix.rs",
     "src/wasm/g2p/data/sv_function_words.json",
     "src/wasm/g2p/test/fixtures/swedish_lid_matrix.json",
+    "src/wasm/g2p/test/test-swedish-lid-matrix.js",
+    "tests/PiperPlusG2PTests/SwedishLidMatrixTests.swift",
     "tests/fixtures/g2p/swedish_lid_matrix.json",
 ]
 
@@ -653,6 +680,11 @@ specs = [
 [path."android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PtDialectParityTest.kt"]
 specs = [
     "pt-dialect-contract.toml",
+]
+
+[path."android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/ZhEnLoanwordMatrixTest.kt"]
+specs = [
+    "loanword-mirrors.toml",
 ]
 
 [path."android/piper-plus-g2p/src/main/assets/zh_en_loanword.json"]
@@ -881,6 +913,12 @@ specs = [
     "inference-input-contract.toml",
 ]
 
+[path."src/cpp/tests/test_multilingual_g2p.cpp"]
+specs = [
+    "language-segmentation-mirrors.toml",
+    "swedish-lid-mirrors.toml",
+]
+
 [path."src/cpp/tests/test_phoneme_timing.cpp"]
 specs = [
     "phoneme-timing-contract.toml",
@@ -909,6 +947,11 @@ specs = [
 [path."src/cpp/tests/test_text_splitter_contract.cpp"]
 specs = [
     "text-splitter-contract.toml",
+]
+
+[path."src/cpp/tests/test_zh_en_loanword.cpp"]
+specs = [
+    "loanword-mirrors.toml",
 ]
 
 [path."src/cpp/timing_format.hpp"]
@@ -952,6 +995,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/csharp/PiperPlus.Core.Tests/ChineseEmbeddedEnglishTests.cs"]
+specs = [
+    "loanword-mirrors.toml",
+]
+
 [path."src/csharp/PiperPlus.Core.Tests/CjkPunctuationContractTests.cs"]
 specs = [
     "cjk-punctuation-contract.toml",
@@ -962,12 +1010,27 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/csharp/PiperPlus.Core.Tests/LanguageSegmentationContractTests.cs"]
+specs = [
+    "language-segmentation-mirrors.toml",
+]
+
+[path."src/csharp/PiperPlus.Core.Tests/Phonemize/SwedishLidParityTests.cs"]
+specs = [
+    "swedish-lid-mirrors.toml",
+]
+
 [path."src/csharp/PiperPlus.Core.Tests/Phonemize/TestData/swedish_lid_matrix.json"]
 specs = [
     "swedish-lid-mirrors.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core.Tests/Phonemize/TestData/zh_en_loanword_matrix.json"]
+specs = [
+    "loanword-mirrors.toml",
+]
+
+[path."src/csharp/PiperPlus.Core.Tests/Phonemize/ZhEnLoanwordParityTests.cs"]
 specs = [
     "loanword-mirrors.toml",
 ]
@@ -1189,6 +1252,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/go/phonemize/chinese_loanword_test.go"]
+specs = [
+    "loanword-mirrors.toml",
+]
+
 [path."src/go/phonemize/cjk_punctuation_contract_test.go"]
 specs = [
     "cjk-punctuation-contract.toml",
@@ -1236,6 +1304,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/go/phonemize/language_segmentation_contract_test.go"]
+specs = [
+    "language-segmentation-mirrors.toml",
+]
+
 [path."src/go/phonemize/multilingual.go"]
 specs = [
     "input-sanitize-contract.toml",
@@ -1266,6 +1339,11 @@ specs = [
 [path."src/go/phonemize/swedish.go"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/go/phonemize/swedish_lid_matrix_test.go"]
+specs = [
+    "swedish-lid-mirrors.toml",
 ]
 
 [path."src/go/phonemize/testdata/swedish_lid_matrix.json"]
@@ -1481,6 +1559,11 @@ specs = [
     "test-trigger-map.toml",
 ]
 
+[path."src/python/g2p/tests/test_language_segmentation_contract.py"]
+specs = [
+    "language-segmentation-mirrors.toml",
+]
+
 [path."src/python/g2p/tests/test_multilingual.py"]
 specs = [
     "mutation-testing.toml",
@@ -1504,6 +1587,16 @@ specs = [
 [path."src/python/g2p/tests/test_ssml_attacks.py"]
 specs = [
     "mutation-testing.toml",
+]
+
+[path."src/python/g2p/tests/test_swedish_lid_matrix.py"]
+specs = [
+    "swedish-lid-mirrors.toml",
+]
+
+[path."src/python/g2p/tests/test_zh_en_loanword.py"]
+specs = [
+    "loanword-mirrors.toml",
 ]
 
 [path."src/python/g2p/uv.lock"]
@@ -1670,6 +1763,11 @@ specs = [
     "inference-input-contract.toml",
 ]
 
+[path."src/python_run/tests/test_language_segmentation_contract.py"]
+specs = [
+    "language-segmentation-mirrors.toml",
+]
+
 [path."src/python_run/tests/test_phoneme_timing.py"]
 specs = [
     "mutation-testing.toml",
@@ -1689,6 +1787,11 @@ specs = [
 [path."src/python_run/tests/test_pt_dialect_parity.py"]
 specs = [
     "pt-dialect-contract.toml",
+]
+
+[path."src/python_run/tests/test_swedish_lid_runtime.py"]
+specs = [
+    "swedish-lid-mirrors.toml",
 ]
 
 [path."src/python_run/tests/test_text_prosody.py"]
@@ -1838,6 +1941,11 @@ specs = [
     "loanword-mirrors.toml",
 ]
 
+[path."src/rust/piper-core/tests/test_language_segmentation_contract.rs"]
+specs = [
+    "language-segmentation-mirrors.toml",
+]
+
 [path."src/rust/piper-core/tests/test_pt_dialect_parity.rs"]
 specs = [
     "pt-dialect-contract.toml",
@@ -1848,6 +1956,11 @@ specs = [
     "text-splitter-contract.toml",
 ]
 
+[path."src/rust/piper-core/tests/test_swedish_lid_matrix.rs"]
+specs = [
+    "swedish-lid-mirrors.toml",
+]
+
 [path."src/rust/piper-core/tests/test_text_prosody_parity.rs"]
 specs = [
     "inference-input-contract.toml",
@@ -1856,6 +1969,11 @@ specs = [
 [path."src/rust/piper-core/tests/test_text_splitter_contract.rs"]
 specs = [
     "text-splitter-contract.toml",
+]
+
+[path."src/rust/piper-core/tests/test_zh_en_two_crate.rs"]
+specs = [
+    "loanword-mirrors.toml",
 ]
 
 [path."src/rust/piper-plus-g2p/"]
@@ -1976,9 +2094,19 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/rust/piper-plus-g2p/tests/language_segmentation_contract.rs"]
+specs = [
+    "language-segmentation-mirrors.toml",
+]
+
 [path."src/rust/piper-plus-g2p/tests/pt_dialect_parity.rs"]
 specs = [
     "pt-dialect-contract.toml",
+]
+
+[path."src/rust/piper-plus-g2p/tests/test_swedish_lid_matrix.rs"]
+specs = [
+    "swedish-lid-mirrors.toml",
 ]
 
 [path."src/rust/piper-python/pyproject.toml"]
@@ -2110,6 +2238,16 @@ specs = [
     "loanword-mirrors.toml",
 ]
 
+[path."src/wasm/g2p/test/test-chinese-zh-en.js"]
+specs = [
+    "loanword-mirrors.toml",
+]
+
+[path."src/wasm/g2p/test/test-chinese.js"]
+specs = [
+    "loanword-mirrors.toml",
+]
+
 [path."src/wasm/g2p/test/test-cjk-punctuation-contract.js"]
 specs = [
     "cjk-punctuation-contract.toml",
@@ -2120,9 +2258,19 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/wasm/g2p/test/test-language-segmentation-contract.js"]
+specs = [
+    "language-segmentation-mirrors.toml",
+]
+
 [path."src/wasm/g2p/test/test-pt-dialect-parity.js"]
 specs = [
     "pt-dialect-contract.toml",
+]
+
+[path."src/wasm/g2p/test/test-swedish-lid-matrix.js"]
+specs = [
+    "swedish-lid-mirrors.toml",
 ]
 
 [path."src/wasm/openjtalk-web/"]
@@ -2238,6 +2386,16 @@ specs = [
 [path."tests/PiperPlusG2PTests/PtDialectParityTests.swift"]
 specs = [
     "pt-dialect-contract.toml",
+]
+
+[path."tests/PiperPlusG2PTests/SwedishLidMatrixTests.swift"]
+specs = [
+    "swedish-lid-mirrors.toml",
+]
+
+[path."tests/PiperPlusG2PTests/ZhEnLoanwordMatrixTests.swift"]
+specs = [
+    "loanword-mirrors.toml",
 ]
 
 [path."tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl"]
