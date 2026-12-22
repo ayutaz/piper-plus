@@ -120,8 +120,8 @@ uv run --no-sync python scripts/cross_runtime_check.py touched
 
 ### 4. 機能 → ランタイム → 実装ファイル
 
-ランタイムごとに実装の場所が違う機能の表。正本は `scripts/cross_runtime_check.py` の `FEATURES`
-(下の要約はそのコピーで、`tests/scripts` の `test_cross_runtime_check.py` がずれを落とす)。
+ランタイムごとに実装の場所が違う機能の表。正本は台帳 `docs/spec/feature-matrix.toml` (`scripts/cross_runtime_check.py` の `FEATURES` がそれを読む。
+下の要約はそのコピーで、`tests/scripts` の `test_cross_runtime_check.py` がずれを落とす)。
 実装ファイルまでの表と、この変更で触ったファイル (**TOUCHED**)・無くなったファイル (MISSING) は次で出す:
 
 ```bash
