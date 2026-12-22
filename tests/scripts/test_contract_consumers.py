@@ -298,6 +298,37 @@ def test_a_definition_is_not_a_call_other_languages(tmp_path, suffix, source):
     assert any("does not call phonemize_text" in e for e in errors), errors
 
 
+@pytest.mark.parametrize(
+    "call",
+    [
+        "piper::phonemize_text(voice, text, out);",
+        "auto r = piper::phonemize_text(voice, text);",
+        "return ns::phonemize_text(t);",
+        "obj.phonemize_text(t);",
+        "ptr->phonemize_text(t);",
+    ],
+)
+def test_a_qualified_cpp_call_is_a_call(tmp_path, call):
+    source = (
+        'const char* F = "tests/fixtures/toy/cases.json";\n'
+        'TEST(A, B) { auto x = "pt-PT";\n    ' + call + "\n}\n"
+    )
+    _write(tmp_path, "src/alpha/toy.cpp", source)
+    rows = ALPHA_COVERED.replace("src/alpha/test_toy.py", "src/alpha/toy.cpp") + BETA_NA
+    assert _check(tmp_path, rows) == []
+
+
+def test_a_qualified_cpp_definition_is_not_a_call(tmp_path):
+    source = (
+        'const char* F = "tests/fixtures/toy/cases.json";\n'
+        'TEST(A, B) { auto x = "pt-PT"; }\n'
+        "std::string Stub::phonemize_text(const std::string& t) { return t; }\n"
+    )
+    _write(tmp_path, "src/alpha/toy.cpp", source)
+    rows = ALPHA_COVERED.replace("src/alpha/test_toy.py", "src/alpha/toy.cpp") + BETA_NA
+    assert any("does not call phonemize_text" in e for e in _check(tmp_path, rows))
+
+
 def test_a_call_next_to_a_definition_still_counts(tmp_path):
     text = GOOD_TEST + "\n\ndef phonemize_text(text, lang):\n    return text\n"
     _write(tmp_path, "src/alpha/test_toy.py", text)

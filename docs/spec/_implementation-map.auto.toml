@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 43
-unique_paths = 359
+unique_paths = 383
 
 # Forward index: spec → paths
 
@@ -57,13 +57,27 @@ paths = []
 
 [spec."chinese-tone-contract.toml"]
 paths = [
+    "Sources/PiperPlusG2P/PUAMap.swift",
+    "android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PhonemeFixtureParityTest.kt",
     "src/cpp/chinese_phonemize.cpp",
+    "src/cpp/tests/test_c_api_g2p_golden.cpp",
+    "src/csharp/PiperPlus.Cli.Tests/G2pGoldenParityTests.cs",
     "src/csharp/PiperPlus.Core/Mapping/OpenJTalkToPiperMapping.cs",
+    "src/go/phonemize/golden_parity_test.go",
     "src/go/phonemize/pua.go",
     "src/python/g2p/piper_plus_g2p/chinese.py",
+    "src/python_run/piper_plus/phonemize/chinese.py",
+    "src/python_run/piper_plus/phonemize/token_mapper.py",
+    "src/python_run/tests/test_g2p_golden_parity.py",
+    "src/rust/piper-core/src/phonemize/chinese.rs",
     "src/rust/piper-plus-g2p/src/chinese.rs",
     "src/rust/piper-plus-g2p/src/token_map.rs",
+    "src/rust/piper-plus-g2p/tests/golden_parity.rs",
     "src/wasm/g2p/src/pua-map.js",
+    "src/wasm/g2p/test/test-g2p-golden-parity.js",
+    "src/wasm/openjtalk-web/test/js/test-g2p-golden-parity.js",
+    "tests/PiperPlusG2PTests/GoldenParityTests.swift",
+    "tests/fixtures/g2p/phoneme_test_cases_golden.json",
 ]
 
 [spec."cjk-punctuation-contract.toml"]
@@ -278,30 +292,47 @@ paths = [
 
 [spec."japanese-n-variant-contract.toml"]
 paths = [
+    "Sources/PiperPlusG2P/PUAMap.swift",
     "src/cpp/openjtalk_phonemize_utils.cpp",
     "src/cpp/phoneme_parser.cpp",
+    "src/cpp/tests/test_openjtalk_runtime_ids.cpp",
     "src/csharp/PiperPlus.Core/Mapping/OpenJTalkToPiperMapping.cs",
     "src/csharp/PiperPlus.Core/Phonemize/PiperPhonemeConverter.cs",
     "src/go/phonemize/japanese.go",
     "src/go/phonemize/pua.go",
+    "src/go/piperplus/openjtalk_runtime_ids_test.go",
     "src/python/g2p/piper_plus_g2p/japanese.py",
+    "src/python/g2p/tests/test_ja_golden.py",
     "src/python_run/piper_plus/phonemize/japanese.py",
+    "src/python_run/piper_plus/phonemize/token_mapper.py",
+    "src/python_run/tests/test_text_prosody.py",
     "src/rust/piper-core/src/phonemize/japanese.rs",
     "src/rust/piper-plus-g2p/src/japanese.rs",
     "src/rust/piper-plus-g2p/src/token_map.rs",
     "src/wasm/g2p/src/ja/phoneme-extract.js",
     "src/wasm/g2p/src/pua-map.js",
+    "tests/fixtures/g2p/ja_golden.json",
+    "tests/fixtures/g2p/ja_openjtalk_runtime_ids.json",
 ]
 
 [spec."language-id-map-contract.toml"]
 paths = [
+    "docker/python-inference/inference.py",
+    "docker/webui/app.py",
+    "docker/webui/test_app.py",
     "scripts/check_language_id_map_contract.py",
     "src/cpp/piper.cpp",
     "src/cpp/piper_plus_c_api.cpp",
+    "src/cpp/tests/test_c_api_g2p.cpp",
+    "src/cpp/tests/test_c_api_integration.cpp",
+    "src/csharp/PiperPlus.Cli/Program.cs",
     "src/csharp/PiperPlus.Core/Config/PiperConfig.cs",
+    "src/go/piperplus/config_test.go",
+    "src/go/piperplus/synthesize_language_test.go",
     "src/go/piperplus/testdata/valid_multilingual_config.json",
     "src/python/piper_train/tools/prepare_multilingual_dataset.py",
     "src/python_run/piper_plus/voice.py",
+    "src/python_run/tests/test_cli_language.py",
     "src/rust/piper-core/src/config.rs",
     "src/rust/piper-core/src/wasm.rs",
     "src/rust/piper-wasm/src/lib.rs",
@@ -643,6 +674,8 @@ specs = [
 
 [path."Sources/PiperPlusG2P/PUAMap.swift"]
 specs = [
+    "chinese-tone-contract.toml",
+    "japanese-n-variant-contract.toml",
     "swift-g2p-contract.toml",
 ]
 
@@ -677,6 +710,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PhonemeFixtureParityTest.kt"]
+specs = [
+    "chinese-tone-contract.toml",
+]
+
 [path."android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PtDialectParityTest.kt"]
 specs = [
     "pt-dialect-contract.toml",
@@ -708,6 +746,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."docker/python-inference/inference.py"]
+specs = [
+    "language-id-map-contract.toml",
+]
+
 [path."docker/python-inference/test_openai_api.py"]
 specs = [
     "text-splitter-contract.toml",
@@ -716,6 +759,16 @@ specs = [
 [path."docker/webui/"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."docker/webui/app.py"]
+specs = [
+    "language-id-map-contract.toml",
+]
+
+[path."docker/webui/test_app.py"]
+specs = [
+    "language-id-map-contract.toml",
 ]
 
 [path."docker/wyoming/Dockerfile"]
@@ -893,8 +946,19 @@ specs = [
     "loanword-mirrors.toml",
 ]
 
+[path."src/cpp/tests/test_c_api_g2p.cpp"]
+specs = [
+    "language-id-map-contract.toml",
+]
+
+[path."src/cpp/tests/test_c_api_g2p_golden.cpp"]
+specs = [
+    "chinese-tone-contract.toml",
+]
+
 [path."src/cpp/tests/test_c_api_integration.cpp"]
 specs = [
+    "language-id-map-contract.toml",
     "phoneme-timing-contract.toml",
 ]
 
@@ -917,6 +981,11 @@ specs = [
 specs = [
     "language-segmentation-mirrors.toml",
     "swedish-lid-mirrors.toml",
+]
+
+[path."src/cpp/tests/test_openjtalk_runtime_ids.cpp"]
+specs = [
+    "japanese-n-variant-contract.toml",
 ]
 
 [path."src/cpp/tests/test_phoneme_timing.cpp"]
@@ -969,6 +1038,11 @@ specs = [
     "audio-format-contract.toml",
 ]
 
+[path."src/csharp/PiperPlus.Cli.Tests/G2pGoldenParityTests.cs"]
+specs = [
+    "chinese-tone-contract.toml",
+]
+
 [path."src/csharp/PiperPlus.Cli.Tests/JsonlProsodyContractTests.cs"]
 specs = [
     "inference-input-contract.toml",
@@ -993,6 +1067,7 @@ specs = [
 specs = [
     "cli-flag-contract.toml",
     "input-sanitize-contract.toml",
+    "language-id-map-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core.Tests/ChineseEmbeddedEnglishTests.cs"]
@@ -1288,6 +1363,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/go/phonemize/golden_parity_test.go"]
+specs = [
+    "chinese-tone-contract.toml",
+]
+
 [path."src/go/phonemize/input_sanitize_test.go"]
 specs = [
     "input-sanitize-contract.toml",
@@ -1361,6 +1441,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/go/piperplus/config_test.go"]
+specs = [
+    "language-id-map-contract.toml",
+]
+
 [path."src/go/piperplus/engine.go"]
 specs = [
     "ort-provider-contract.toml",
@@ -1374,6 +1459,11 @@ specs = [
 [path."src/go/piperplus/jsonl_test.go"]
 specs = [
     "inference-input-contract.toml",
+]
+
+[path."src/go/piperplus/openjtalk_runtime_ids_test.go"]
+specs = [
+    "japanese-n-variant-contract.toml",
 ]
 
 [path."src/go/piperplus/options.go"]
@@ -1397,6 +1487,11 @@ specs = [
 specs = [
     "audio-format-contract.toml",
     "input-sanitize-contract.toml",
+]
+
+[path."src/go/piperplus/synthesize_language_test.go"]
+specs = [
+    "language-id-map-contract.toml",
 ]
 
 [path."src/go/piperplus/testdata/valid_multilingual_config.json"]
@@ -1556,6 +1651,7 @@ specs = [
 
 [path."src/python/g2p/tests/test_ja_golden.py"]
 specs = [
+    "japanese-n-variant-contract.toml",
     "test-trigger-map.toml",
 ]
 
@@ -1685,6 +1781,11 @@ specs = [
     "audio-format-contract.toml",
 ]
 
+[path."src/python_run/piper_plus/phonemize/chinese.py"]
+specs = [
+    "chinese-tone-contract.toml",
+]
+
 [path."src/python_run/piper_plus/phonemize/data/sv_function_words.json"]
 specs = [
     "swedish-lid-mirrors.toml",
@@ -1709,6 +1810,12 @@ specs = [
 [path."src/python_run/piper_plus/phonemize/portuguese.py"]
 specs = [
     "pt-dialect-contract.toml",
+]
+
+[path."src/python_run/piper_plus/phonemize/token_mapper.py"]
+specs = [
+    "chinese-tone-contract.toml",
+    "japanese-n-variant-contract.toml",
 ]
 
 [path."src/python_run/piper_plus/text_splitter.py"]
@@ -1745,6 +1852,16 @@ specs = [
 [path."src/python_run/tests/test_cjk_punctuation_contract.py"]
 specs = [
     "cjk-punctuation-contract.toml",
+]
+
+[path."src/python_run/tests/test_cli_language.py"]
+specs = [
+    "language-id-map-contract.toml",
+]
+
+[path."src/python_run/tests/test_g2p_golden_parity.py"]
+specs = [
+    "chinese-tone-contract.toml",
 ]
 
 [path."src/python_run/tests/test_http_timing.py"]
@@ -1797,6 +1914,7 @@ specs = [
 [path."src/python_run/tests/test_text_prosody.py"]
 specs = [
     "inference-input-contract.toml",
+    "japanese-n-variant-contract.toml",
 ]
 
 [path."src/python_run/tests/test_text_splitter.py"]
@@ -1889,6 +2007,11 @@ specs = [
 [path."src/rust/piper-core/src/input.rs"]
 specs = [
     "inference-input-contract.toml",
+]
+
+[path."src/rust/piper-core/src/phonemize/chinese.rs"]
+specs = [
+    "chinese-tone-contract.toml",
 ]
 
 [path."src/rust/piper-core/src/phonemize/japanese.rs"]
@@ -2089,6 +2212,11 @@ specs = [
     "loanword-mirrors.toml",
 ]
 
+[path."src/rust/piper-plus-g2p/tests/golden_parity.rs"]
+specs = [
+    "chinese-tone-contract.toml",
+]
+
 [path."src/rust/piper-plus-g2p/tests/input_sanitize.rs"]
 specs = [
     "input-sanitize-contract.toml",
@@ -2253,6 +2381,11 @@ specs = [
     "cjk-punctuation-contract.toml",
 ]
 
+[path."src/wasm/g2p/test/test-g2p-golden-parity.js"]
+specs = [
+    "chinese-tone-contract.toml",
+]
+
 [path."src/wasm/g2p/test/test-input-sanitize-contract.js"]
 specs = [
     "input-sanitize-contract.toml",
@@ -2348,6 +2481,11 @@ specs = [
     "phoneme-timing-contract.toml",
 ]
 
+[path."src/wasm/openjtalk-web/test/js/test-g2p-golden-parity.js"]
+specs = [
+    "chinese-tone-contract.toml",
+]
+
 [path."src/wasm/openjtalk-web/test/js/test-input-sanitize-contract.js"]
 specs = [
     "input-sanitize-contract.toml",
@@ -2376,6 +2514,11 @@ specs = [
 [path."tests/PiperPlusG2PTests/Fixtures/zh_en_loanword_matrix.json"]
 specs = [
     "loanword-mirrors.toml",
+]
+
+[path."tests/PiperPlusG2PTests/GoldenParityTests.swift"]
+specs = [
+    "chinese-tone-contract.toml",
 ]
 
 [path."tests/PiperPlusG2PTests/InputSanitizeContractTests.swift"]
@@ -2428,6 +2571,16 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."tests/fixtures/g2p/ja_golden.json"]
+specs = [
+    "japanese-n-variant-contract.toml",
+]
+
+[path."tests/fixtures/g2p/ja_openjtalk_runtime_ids.json"]
+specs = [
+    "japanese-n-variant-contract.toml",
+]
+
 [path."tests/fixtures/g2p/language_segmentation_cases.json"]
 specs = [
     "language-segmentation-mirrors.toml",
@@ -2437,6 +2590,11 @@ specs = [
 specs = [
     "phoneme-set-version.toml",
     "swift-g2p-contract.toml",
+]
+
+[path."tests/fixtures/g2p/phoneme_test_cases_golden.json"]
+specs = [
+    "chinese-tone-contract.toml",
 ]
 
 [path."tests/fixtures/g2p/pt_dialect_parity.json"]

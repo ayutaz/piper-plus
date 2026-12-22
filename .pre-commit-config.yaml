@@ -751,10 +751,10 @@ repos:
       # cross-runtime drift gate。 canonical Python の trigger 集合と各 runtime
       # source の variant symbol 存在を pin。 drift = silent acoustic regression。
       - id: japanese-n-variant-contract
-        name: Japanese N-variant trigger contract (rule consumers + 7 inventories)
+        name: Japanese N-variant trigger contract (rule sources + inventories + [[consumers]])
         entry: uv run --no-sync python scripts/check_japanese_n_variant_contract.py
         language: system
-        files: ^(docs/spec/japanese-n-variant-contract\.toml|scripts/check_japanese_n_variant_contract\.py|tests/scripts/test_check_japanese_n_variant_contract\.py|src/python/g2p/piper_plus_g2p/japanese\.py|src/python_run/piper_plus/phonemize/japanese\.py|src/rust/piper-plus-g2p/src/japanese\.rs|src/rust/piper-plus-g2p/src/token_map\.rs|src/rust/piper-core/src/phonemize/japanese\.rs|src/wasm/g2p/src/ja/phoneme-extract\.js|src/wasm/g2p/src/pua-map\.js|src/go/phonemize/japanese\.go|src/go/phonemize/pua\.go|src/csharp/PiperPlus\.Core/Phonemize/PiperPhonemeConverter\.cs|src/csharp/PiperPlus\.Core/Mapping/OpenJTalkToPiperMapping\.cs|src/cpp/openjtalk_phonemize_utils\.cpp|src/cpp/phoneme_parser\.cpp)$
+        files: ^(docs/spec/japanese-n-variant-contract\.toml|scripts/check_japanese_n_variant_contract\.py|tests/scripts/test_check_japanese_n_variant_contract\.py|scripts/(contract_consumers|contract_impl_sources|runtime_registry|gate_source)\.py|src/python/g2p/piper_plus_g2p/japanese\.py|src/python_run/piper_plus/phonemize/(japanese|token_mapper)\.py|Sources/PiperPlusG2P/PUAMap\.swift|src/rust/piper-plus-g2p/src/japanese\.rs|src/rust/piper-plus-g2p/src/token_map\.rs|src/rust/piper-core/src/phonemize/japanese\.rs|src/wasm/g2p/src/ja/phoneme-extract\.js|src/wasm/g2p/src/pua-map\.js|src/go/phonemize/japanese\.go|src/go/phonemize/pua\.go|src/csharp/PiperPlus\.Core/Phonemize/PiperPhonemeConverter\.cs|src/csharp/PiperPlus\.Core/Mapping/OpenJTalkToPiperMapping\.cs|src/cpp/openjtalk_phonemize_utils\.cpp|src/cpp/phoneme_parser\.cpp)$
         pass_filenames: false
 
       # Mandarin tone 5 symbol (tone1-tone5) の cross-runtime contract gate。
@@ -762,10 +762,10 @@ repos:
       # symbol literal OR PUA codepoint hex の存在を確認。 PUA codepoint は
       # pua.json と double-check (drift = silent embedding ID shift)。
       - id: chinese-tone-contract
-        name: Chinese tone symbol contract (6 G2P runtimes)
+        name: Chinese tone symbol contract (tone tables + [[consumers]] of every runtime)
         entry: uv run --no-sync python scripts/check_chinese_tone_contract.py
         language: system
-        files: ^(docs/spec/chinese-tone-contract\.toml|scripts/check_chinese_tone_contract\.py|src/python/g2p/piper_plus_g2p/(chinese|data/pua)\.(py|json)|src/rust/piper-plus-g2p/src/(chinese|token_map)\.rs|src/wasm/g2p/src/pua-map\.js|src/go/phonemize/pua\.go|src/csharp/PiperPlus\.Core/Mapping/OpenJTalkToPiperMapping\.cs|src/cpp/chinese_phonemize\.cpp)$
+        files: ^(docs/spec/chinese-tone-contract\.toml|scripts/check_chinese_tone_contract\.py|tests/scripts/test_check_chinese_tone_contract\.py|scripts/(contract_consumers|contract_impl_sources|runtime_registry|gate_source)\.py|src/python/g2p/piper_plus_g2p/(chinese|data/pua)\.(py|json)|src/python_run/piper_plus/phonemize/(chinese|token_mapper)\.py|src/rust/piper-core/src/phonemize/chinese\.rs|Sources/PiperPlusG2P/PUAMap\.swift|src/rust/piper-plus-g2p/src/(chinese|token_map)\.rs|src/wasm/g2p/src/pua-map\.js|src/go/phonemize/pua\.go|src/csharp/PiperPlus\.Core/Mapping/OpenJTalkToPiperMapping\.cs|src/cpp/chinese_phonemize\.cpp)$
         pass_filenames: false
 
       # README / docs 内の fenced code block で参照される API シンボル名が
@@ -1036,7 +1036,7 @@ repos:
         name: LANGUAGE_ID_MAP contract (canonical TOML vs all listed sources)
         entry: uv run --no-sync python scripts/check_language_id_map_contract.py
         language: system
-        files: ^(docs/spec/language-id-map-contract\.toml|src/.*|scripts/(check_language_id_map_contract|regenerate_language_id_map_fixture)\.py|tests/fixtures/language_id_map/.*)$
+        files: ^(docs/spec/language-id-map-contract\.toml|src/.*|docker/(python-inference/inference|webui/app)\.py|tests/scripts/test_check_language_id_map_contract\.py|scripts/(check_language_id_map_contract|regenerate_language_id_map_fixture|contract_consumers|contract_impl_sources|runtime_registry|gate_source)\.py|tests/fixtures/language_id_map/.*)$
         pass_filenames: false
 
       # CHANGELOG [Unreleased] section cleanup gate. After a release tag is

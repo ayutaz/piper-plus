@@ -226,6 +226,7 @@ _CALL_WORDS = frozenset(
     }
 )
 _PREV_WORD = re.compile(r"(\w+)\s*$")
+_QUALIFIERS = re.compile(r"(?:\w+\s*(?:<[^<>]*>)?\s*::\s*)+$")
 _TYPE_END = re.compile(r"[\w>*&\]]\s*$")
 
 
@@ -244,7 +245,13 @@ def _after_paren(code: str, open_at: int) -> str:
 
 def _is_definition(code: str, match: re.Match[str], suffix: str) -> bool:
     before = code[code.rfind("\n", 0, match.start()) + 1 : match.start()].rstrip()
-    before = before.removesuffix(".").removesuffix("::")
+    if before.endswith((".", "->", "?.")):
+        # ``obj.name(`` / ``ptr->name(``: a member access is a call (a JS
+        # method definition has no receiver).
+        return False
+    # ``ns::name(`` is a call; ``Type Class::name(`` is a C++ definition. Drop
+    # the qualifier chain and judge by what is left.
+    before = _QUALIFIERS.sub("", before).rstrip()
     word = _PREV_WORD.search(before)
     if word and word.group(1) in _DEF_KEYWORDS:
         return True

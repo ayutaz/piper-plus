@@ -18,8 +18,10 @@
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-05-16"
-applies_to = ["python", "rust", "go", "csharp", "wasm", "cpp"]
+last_updated = "2026-12-22"
+# The runtimes the rule reaches are the [[consumers]] rows below, one per
+# runtime of scripts/runtime_registry.py (the hand-written applies_to list
+# was read by nothing and missed the Python runtime, Swift and Kotlin).
 canonical_source = "src/python/g2p/piper_plus_g2p/chinese.py"
 canonical_function = "_pinyin_to_ipa"
 forward_compat_policy = "strict"
@@ -89,10 +91,21 @@ pua_codepoint = "U+E04A"
 # 各 runtime source は tone1-5 を生成するか、token→PUA mapping table を持つ。
 # mapping table を持つ実装は symbol→PUA codepoint の対応もこの gate で検証する。
 # canonical PUA inventory 全体の同期は別 gate (pua-contract.toml) が担当する。
+#
+# 各ファイルはパス接頭辞で scripts/runtime_registry.py のランタイムに対応づける
+# (scripts/contract_impl_sources.py)。ファイルを持つランタイムの
+# [[consumers]] 行は n/a にできず、covered / gap の行のランタイムは
+# ここにファイルを持つか、[implementation_via] で経由先を書く。
 
 [runtime_sources]
 python = "src/python/g2p/piper_plus_g2p/chinese.py"
+# The Python runtime carries its own copy of the generator and PUA table.
+python_runtime = "src/python_run/piper_plus/phonemize/chinese.py"
+python_runtime_token_map = "src/python_run/piper_plus/phonemize/token_mapper.py"
 rust = "src/rust/piper-plus-g2p/src/chinese.rs"
+# piper-core keeps a public copy of the generator (phonemize::chinese). Its
+# own TTS path (PiperVoice::create_phonemizer, "zh") uses piper-plus-g2p's.
+rust_core = "src/rust/piper-core/src/phonemize/chinese.rs"
 rust_token_map = "src/rust/piper-plus-g2p/src/token_map.rs"
 wasm_pua_map = "src/wasm/g2p/src/pua-map.js"
 go_pua = "src/go/phonemize/pua.go"
@@ -101,3 +114,127 @@ csharp_mapping = "src/csharp/PiperPlus.Core/Mapping/OpenJTalkToPiperMapping.cs"
 # 直接扱う。 chinese_phonemize.cpp が canonical source、 piper.cpp は
 # inference 時の tone-id range 検査に同 codepoint を使う。
 cpp_chinese_phonemize = "src/cpp/chinese_phonemize.cpp"
+# Swift G2P phonemizes through the Rust FFI and maps tokens with its own table.
+swift_pua_map = "Sources/PiperPlusG2P/PUAMap.swift"
+
+# ---------------------------------------------------------------------------
+# Runtimes that reach the rule through another runtime's implementation
+# ---------------------------------------------------------------------------
+# A covered or gap runtime with no [runtime_sources] file names the runtime
+# whose implementation it calls.
+[implementation_via]
+"C# CLI" = { via = "C# Core", reason = "TextModePhonemizer.cs registers PiperPlus.Core's MultilingualPhonemizer / ChinesePhonemizer for zh; the CLI has no tone table." }
+"Rust WASM" = { via = "Rust G2P", reason = "lib.rs phonemizes zh with piper_plus_g2p::chinese::ChinesePhonemizer." }
+"WASM npm (TTS)" = { via = "Rust WASM", reason = "openjtalk-web routes zh to RustWasmAdapter (dist/rust-wasm built from src/rust/piper-wasm)." }
+"Go runtime" = { via = "Go G2P", reason = "phonemizerForLanguage (synthesize.go) builds the zh phonemizer from src/go/phonemize." }
+"Kotlin Android" = { via = "C API", reason = "PiperPlusG2p wraps the engine-less C API (piper_plus_g2p_*) of libpiper_plus over JNI." }
+
+# ---------------------------------------------------------------------------
+# Consumers: the tests that hold each runtime to the tone symbols
+# ---------------------------------------------------------------------------
+# The golden pins tone1..tone5 in the expected phonemes of 54 zh cases
+# (generated from the Python G2P MultilingualPhonemizer). A covered row's
+# test reads it and calls the runtime's production entry with zh.
+# Schema: docs/spec/_template-contract.toml.
+[consumer_defaults]
+fixture = "tests/fixtures/g2p/phoneme_test_cases_golden.json"
+
+[[consumers]]
+runtime = "Python G2P"
+status = "gap"
+reason = "no pytest compares the zh cases of the golden with the package's entry (get_phonemizer / MultilingualPhonemizer.phonemize). g2p-python-ci regenerates and diffs the golden with tools/compare_g2p_golden.py, which is not a test; test_korean_golden.py reads the golden for ko only."
+
+[[consumers]]
+runtime = "Python runtime"
+status = "covered"
+test = "src/python_run/tests/test_g2p_golden_parity.py"
+entry_points = ["phonemize"]
+literals = ["zh"]
+note = "PiperVoice.phonemize(text, language_id=...) is compared with the golden per language."
+
+[[consumers]]
+runtime = ["C# Core", "C# CLI"]
+status = "covered"
+test = "src/csharp/PiperPlus.Cli.Tests/G2pGoldenParityTests.cs"
+entry_points = ["ResolveTextModePhonemizer", "Phonemize"]
+literals = ["zh"]
+note = "ResolveTextModePhonemizer is the CLI's --language handler; Phonemize is PiperPlus.Core's MultilingualPhonemizer."
+
+[[consumers]]
+runtime = "Rust core"
+status = "gap"
+reason = "tests/test_g2p_golden.rs reads the golden but calls piper_plus_g2p's ChinesePhonemizer::new / phonemize_with_prosody directly (a component); no test reaches PiperVoice::create_phonemizer with zh."
+
+[[consumers]]
+runtime = "Rust CLI"
+status = "n/a"
+reason = "main.rs loads PiperVoice (Rust core) and has no G2P code (grep: no piper_plus_g2p / ChinesePhonemizer / tone); the Rust core row holds the rule."
+
+[[consumers]]
+runtime = "Rust G2P"
+status = "covered"
+test = "src/rust/piper-plus-g2p/tests/golden_parity.rs"
+entry_points = ["phonemize_with_language"]
+literals = ["zh"]
+
+[[consumers]]
+runtime = ["Rust WASM", "WASM npm (TTS)"]
+status = "covered"
+test = "src/wasm/openjtalk-web/test/js/test-g2p-golden-parity.js"
+entry_points = ["initialize", "_textToPhonemeIds"]
+literals = ["zh"]
+note = "Runs the built Rust WASM through PiperPlus; _textToPhonemeIds is the text -> IDs step synthesize() calls."
+
+[[consumers]]
+runtime = "Go runtime"
+status = "gap"
+reason = "no test of src/go/piperplus reads the golden; the zh path LoadVoice -> phonemizerForLanguage -> PhonemizeWithLanguage is only tested in src/go/phonemize."
+
+[[consumers]]
+runtime = "Go CLI"
+status = "n/a"
+reason = "main.go calls piperplus.LoadVoice / WithLanguage only and does not import src/go/phonemize; the Go runtime row holds the rule."
+
+[[consumers]]
+runtime = "Go G2P"
+status = "covered"
+test = "src/go/phonemize/golden_parity_test.go"
+entry_points = ["PhonemizeWithLanguage"]
+literals = ["zh"]
+
+[[consumers]]
+runtime = "WASM npm (G2P)"
+status = "covered"
+test = "src/wasm/g2p/test/test-g2p-golden-parity.js"
+entry_points = ["create", "encode"]
+literals = ["zh"]
+
+[[consumers]]
+runtime = "C API"
+status = "covered"
+test = "src/cpp/tests/test_c_api_g2p_golden.cpp"
+entry_points = ["piper_plus_g2p_create", "piper_plus_g2p_phonemize"]
+note = "The language code comes from each golden case; piper_plus_g2p_phonemize resolves it before phonemizeText."
+
+[[consumers]]
+runtime = "iOS SPM"
+status = "n/a"
+reason = "Sources/PiperPlus/PiperPlus.swift only re-exports the libpiper_plus xcframework (C API); it has no Swift code for zh. The C API row holds the rule."
+
+[[consumers]]
+runtime = "Swift G2P"
+status = "covered"
+test = "tests/PiperPlusG2PTests/GoldenParityTests.swift"
+entry_points = ["Phonemizer", "phonemize"]
+
+[[consumers]]
+runtime = "Kotlin Android"
+status = "covered"
+test = "android/piper-plus-g2p/src/androidTest/java/com/piperplus/g2p/PhonemeFixtureParityTest.kt"
+entry_points = ["create", "phonemize"]
+note = "Instrumented test (kotlin-g2p-ci connectedDebugAndroidTest)."
+
+[[consumers]]
+runtime = ["Docker python-inference", "Docker webui"]
+status = "n/a"
+reason = "The images phonemize with Python G2P's get_phonemizer (inference.py; app.py via piper_train.infer_onnx) and carry no Chinese code of their own; the Python G2P row holds the rule."
