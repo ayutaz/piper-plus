@@ -33,6 +33,7 @@ public:
 private:
     static bool isKana(char32_t cp);
     static bool isHangul(char32_t cp);
+    static bool isHalfwidthKanaHangul(char32_t cp);
     static bool isCJK(char32_t cp);
     static bool isFullwidthLatin(char32_t cp);
     static bool isCJKPunct(char32_t cp);

@@ -1,0 +1,45 @@
+# Language segmentation fixture mirror declarations (Issue #1095).
+#
+# Source of truth: tests/fixtures/g2p/language_segmentation_cases.json,
+# generated from piper_plus_g2p.multilingual._segment_text_multilingual by
+# scripts/regenerate_language_segmentation_fixture.py (`--check` in CI).
+# Consumed by scripts/check_language_segmentation_consistency.py (thin wrapper
+# around scripts/_mirror_check.py).
+#
+# Segmentation rules every runtime follows:
+#   * Each character is classified by Unicode range (kana -> ja, Hangul -> ko,
+#     kanji -> ja when the text has kana (U+3040-30FF, U+31F0-31FF; halfwidth
+#     katakana do not count) and ja is available, else zh, Latin letters ->
+#     default_latin). Halfwidth katakana and halfwidth Hangul (U+FF65-FFDF)
+#     are ja. Everything else (whitespace, digits, punctuation, CJK
+#     punctuation, Bopomofo, characters outside the BMP) is neutral.
+#   * A neutral character joins the segment before it; neutrals before the
+#     first detected character join the first segment.
+#   * A text with no detected character becomes one default_latin segment; a
+#     text that is empty or only whitespace gives no segment.
+#   * The Swedish per-word post-pass (docs/spec/swedish-lid-mirrors.toml) runs
+#     last.
+#
+# Python g2p and the Python runtime, C# and Go read the canonical fixture
+# directly. C++, WASM and the two Rust crates read the byte-for-byte copies
+# below, like the Swedish LID and ZH-EN loanword fixture matrices.
+#
+# Out of scope: Kotlin (android/piper-plus-g2p) and Swift (PiperPlusG2P) do
+# not expose a segmentation API; they phonemize one language per call.
+
+[meta]
+forward_compat_policy = "strict"
+
+schema_version = 1
+
+[[groups]]
+name = "language_segmentation fixture (4 mirrors)"
+canonical = "tests/fixtures/g2p/language_segmentation_cases.json"
+mirrors = [
+  "src/cpp/tests/fixtures/language_segmentation_cases.json",
+  "src/wasm/g2p/test/fixtures/language_segmentation_cases.json",
+  "src/rust/piper-plus-g2p/tests/fixtures/language_segmentation_cases.json",
+  "src/rust/piper-core/tests/fixtures/language_segmentation_cases.json",
+]
+incident_refs = ["Issue #1095", "Issue #1084"]
+notes = "Each runtime builds a detector from 'languages' / 'default_latin', segments 'text' and compares the (language, text) list with 'expected'. Cases in 'known_divergences' for that runtime are skipped but must still differ."

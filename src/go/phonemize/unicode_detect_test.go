@@ -420,11 +420,14 @@ func TestSegmentText_MultipleLanguageSwitches(t *testing.T) {
 
 func TestHasKana_KatakanaExtension(t *testing.T) {
 	d := NewUnicodeLanguageDetector([]string{"ja", "en"}, "en")
-	// U+31F0-U+31FF are Katakana Phonetic Extensions.
-	// HasKana only checks U+3040-309F (hiragana) and U+30A0-30FF (katakana),
-	// so katakana extension is NOT detected by HasKana.
-	if d.HasKana(string(rune(0x31F0))) {
-		t.Error("HasKana should return false for Katakana Phonetic Extension (only checks 3040-30FF)")
+	// U+31F0-U+31FF are Katakana Phonetic Extensions. They count as kana, as
+	// in Python has_kana, so kanji next to them are ja (#1095).
+	if !d.HasKana(string(rune(0x31F0))) || !d.HasKana(string(rune(0x31FF))) {
+		t.Error("HasKana should return true for Katakana Phonetic Extensions (U+31F0-31FF)")
+	}
+	// Halfwidth katakana do not count (Python has_kana).
+	if d.HasKana("ｶﾀｶﾅ") {
+		t.Error("HasKana should return false for halfwidth katakana")
 	}
 }
 
