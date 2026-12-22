@@ -47,7 +47,7 @@ public sealed class PiperModel : IDisposable
         // phoneme_type or an unresolvable speaker_embedding width fails here,
         // not at the first synthesis.
         PiperConfig.ResolvePhonemeType(config.PhonemeType);
-        SpeakerEmbeddingDim = SpeakerEmbeddingWidth.Resolve(session.InputMetadata, config.SpeakerEmbeddingDim);
+        SpeakerEmbeddingDim = SpeakerEmbeddingWidth.Resolve(session.InputMetadata, config.SpeakerEmbeddingDimJson);
         Inference = config.Inference;
 
         _session = session;

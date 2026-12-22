@@ -104,6 +104,44 @@ public sealed class ConfigInterpretationCliTests : IDisposable
         Assert.Contains("piper-plus: config: unsupported-phoneme-type", stderr, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A <c>phoneme_type</c> that is not a string (JSON null, a number) is
+    /// unsupported too; only an absent key means multilingual.
+    /// </summary>
+    /// <param name="rawJson">The value written into config.json as is.</param>
+    [Theory]
+    [InlineData("null")]
+    [InlineData("1")]
+    public void NonStringPhonemeType_FailsAtLoad(string rawJson)
+    {
+        string config = WriteConfig(Model, "phoneme-type-raw.json", c => c["phoneme_type"] = JsonNode.Parse(rawJson));
+
+        (int exit, string stderr) = Run(Model, config);
+
+        Assert.NotEqual(0, exit);
+        Assert.Contains("piper-plus: config: unsupported-phoneme-type", stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A <c>speaker_embedding_dim</c> that is not a JSON integer fails with
+    /// the contract's code, not a JSON type error, even when it reads as the
+    /// graph's width (<c>"192"</c>).
+    /// </summary>
+    /// <param name="rawJson">The value written into config.json as is.</param>
+    [Theory]
+    [InlineData("192.5")]
+    [InlineData("\"192\"")]
+    [InlineData("true")]
+    public void NonIntegerConfigSpeakerEmbeddingDim_FailsAtLoad(string rawJson)
+    {
+        string config = WriteConfig(ZeroShotModel, "zs-raw.json", c => c["speaker_embedding_dim"] = JsonNode.Parse(rawJson));
+
+        (int exit, string stderr) = Run(ZeroShotModel, config);
+
+        Assert.NotEqual(0, exit);
+        Assert.Contains("piper-plus: speaker_embedding: invalid-config-dim", stderr, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ConfigSpeakerEmbeddingDim_MismatchWithGraph_FailsAtLoad()
     {

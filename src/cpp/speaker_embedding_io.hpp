@@ -78,61 +78,59 @@ inline std::vector<float> loadSpeakerEmbeddingBinIn(
 // Load a speaker embedding from a raw float32 binary file or a NumPy .npy
 // file (header + float32 data), returning the values as stored. The caller
 // checks the length against the voice's speaker_embedding width.
-inline std::vector<float> loadSpeakerEmbeddingIn(
-    const std::filesystem::path &path) {
-  std::ifstream file(path, std::ios::binary | std::ios::ate);
-  if (!file.good()) {
-    throw std::runtime_error("Cannot open speaker embedding file: " +
-                             path.string());
-  }
-
-  const auto fileSize = file.tellg();
-  file.seekg(0, std::ios::beg);
-
-  // NumPy .npy starts with the magic "\x93NUMPY".
-  char magic[6] = {};
-  file.read(magic, 6);
-  file.seekg(0, std::ios::beg);
-
-  std::vector<float> embedding;
-
-  if (magic[0] == '\x93' && magic[1] == 'N' && magic[2] == 'U' &&
-      magic[3] == 'M' && magic[4] == 'P' && magic[5] == 'Y') {
-    // Layout: magic(6) + major(1) + minor(1) + headerLen(2 or 4, LE) +
-    //         header + data
-    file.seekg(6, std::ios::beg);
-    std::uint8_t majorVersion = 0;
-    file.read(reinterpret_cast<char *>(&majorVersion), 1);
-    file.seekg(8, std::ios::beg);
-    std::size_t dataOffset = 0;
-    if (majorVersion >= 2) {
-      // v2.0+: headerLen is uint32 at offset 8, data starts at 12 + headerLen.
-      std::uint32_t headerLen = 0;
-      file.read(reinterpret_cast<char *>(&headerLen), sizeof(headerLen));
-      dataOffset = 12 + headerLen;
-    } else {
-      // v1.0: headerLen is uint16 at offset 8, data starts at 10 + headerLen.
-      std::uint16_t headerLen = 0;
-      file.read(reinterpret_cast<char *>(&headerLen), sizeof(headerLen));
-      dataOffset = 10 + headerLen;
+inline std::vector<float> loadSpeakerEmbeddingIn(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file.good()) {
+        throw std::runtime_error("Cannot open speaker embedding file: " + path.string());
     }
-    file.seekg(static_cast<std::streamoff>(dataOffset), std::ios::beg);
 
-    const auto dataStart = file.tellg();
-    const auto dataBytes = fileSize - dataStart;
-    const auto numFloats = static_cast<std::int64_t>(dataBytes) / sizeof(float);
+    const auto fileSize = file.tellg();
+    file.seekg(0, std::ios::beg);
 
-    embedding.resize(numFloats);
-    file.read(reinterpret_cast<char *>(embedding.data()),
-              static_cast<std::streamsize>(numFloats * sizeof(float)));
-  } else {
-    const auto numFloats = static_cast<std::int64_t>(fileSize) / sizeof(float);
-    embedding.resize(numFloats);
-    file.read(reinterpret_cast<char *>(embedding.data()),
-              static_cast<std::streamsize>(numFloats * sizeof(float)));
-  }
+    // NumPy .npy starts with the magic "\x93NUMPY".
+    char magic[6] = {};
+    file.read(magic, 6);
+    file.seekg(0, std::ios::beg);
 
-  return embedding;
+    std::vector<float> embedding;
+
+    if (magic[0] == '\x93' && magic[1] == 'N' && magic[2] == 'U' && magic[3] == 'M' &&
+        magic[4] == 'P' && magic[5] == 'Y') {
+        // Layout: magic(6) + major(1) + minor(1) + headerLen(2 or 4, LE) +
+        //         header + data
+        file.seekg(6, std::ios::beg);
+        std::uint8_t majorVersion = 0;
+        file.read(reinterpret_cast<char*>(&majorVersion), 1);
+        file.seekg(8, std::ios::beg);
+        std::size_t dataOffset = 0;
+        if (majorVersion >= 2) {
+            // v2.0+: headerLen is uint32 at offset 8, data starts at 12 + headerLen.
+            std::uint32_t headerLen = 0;
+            file.read(reinterpret_cast<char*>(&headerLen), sizeof(headerLen));
+            dataOffset = 12 + headerLen;
+        } else {
+            // v1.0: headerLen is uint16 at offset 8, data starts at 10 + headerLen.
+            std::uint16_t headerLen = 0;
+            file.read(reinterpret_cast<char*>(&headerLen), sizeof(headerLen));
+            dataOffset = 10 + headerLen;
+        }
+        file.seekg(static_cast<std::streamoff>(dataOffset), std::ios::beg);
+
+        const auto dataStart = file.tellg();
+        const auto dataBytes = fileSize - dataStart;
+        const auto numFloats = static_cast<std::int64_t>(dataBytes) / sizeof(float);
+
+        embedding.resize(numFloats);
+        file.read(reinterpret_cast<char*>(embedding.data()),
+                  static_cast<std::streamsize>(numFloats * sizeof(float)));
+    } else {
+        const auto numFloats = static_cast<std::int64_t>(fileSize) / sizeof(float);
+        embedding.resize(numFloats);
+        file.read(reinterpret_cast<char*>(embedding.data()),
+                  static_cast<std::streamsize>(numFloats * sizeof(float)));
+    }
+
+    return embedding;
 }
 
 }  // namespace piper

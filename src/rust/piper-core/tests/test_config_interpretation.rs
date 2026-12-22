@@ -18,7 +18,7 @@
 use std::path::{Path, PathBuf};
 
 use piper_plus::config::{
-    PhonemeType, SpeakerEmbeddingAxis, VoiceConfig, resolve_speaker_embedding_dim,
+    ConfigDim, PhonemeType, SpeakerEmbeddingAxis, VoiceConfig, resolve_speaker_embedding_dim,
 };
 use serde_json::{Value, json};
 
@@ -151,14 +151,14 @@ fn phoneme_type_follows_the_fixture() {
     let prefix = section["error_prefix"].as_str().unwrap();
     assert_eq!(
         PhonemeType::default().phonemizer_kind(),
-        section["default"].as_str().unwrap()
+        section["default"].as_str()
     );
     for case in cases(&fx, "phoneme_type") {
         let name = case["name"].as_str().unwrap();
         let loaded = VoiceConfig::from_json_str(&phoneme_type_config(case));
         if let Some(kind) = case["expected_kind"].as_str() {
             let config = loaded.unwrap_or_else(|e| panic!("{name}: must load, got {e}"));
-            assert_eq!(config.phoneme_type.phonemizer_kind(), kind, "{name}");
+            assert_eq!(config.phoneme_type.phonemizer_kind(), Some(kind), "{name}");
         } else {
             let want = case["expected_error"].as_str().unwrap();
             assert_eq!(want, code);
@@ -217,8 +217,19 @@ fn speaker_embedding_dim_follows_the_fixture() {
     let prefix = section["error_prefix"].as_str().unwrap();
     for case in cases(&fx, "speaker_embedding_dim") {
         let name = case["name"].as_str().unwrap();
-        let config_dim = case["config_dim"].as_i64();
-        let got = resolve_speaker_embedding_dim(axis(&case["graph_dim"]), config_dim);
+        // The value goes through config.json parsing, as in a real load: a
+        // value that is not a JSON integer must reach the resolver and fail
+        // with `invalid-config-dim`, not with a JSON type error.
+        let mut json = json!({"phoneme_id_map": {"^": [1], "_": [0], "$": [2]}});
+        if !case["config_dim"].is_null() {
+            json["speaker_embedding_dim"] = case["config_dim"].clone();
+        }
+        let config = VoiceConfig::from_json_str(&json.to_string())
+            .unwrap_or_else(|e| panic!("{name}: config must parse, got {e}"));
+        let got = resolve_speaker_embedding_dim(
+            axis(&case["graph_dim"]),
+            config.speaker_embedding_dim.as_ref(),
+        );
         if let Some(code) = case["expected_error"].as_str() {
             let err = got
                 .err()
@@ -239,17 +250,124 @@ fn speaker_embedding_dim_follows_the_fixture() {
     }
 }
 
-/// The config key is read from config.json (top-level integer).
+/// The config key is read from config.json (top-level). A value that is not
+/// a JSON integer is kept as read, so the load of a model that has a
+/// `speaker_embedding` input fails with `invalid-config-dim`, and the config
+/// itself still loads (a model without the input does not use the width).
 #[test]
 fn speaker_embedding_dim_is_read_from_config() {
-    let config = VoiceConfig::from_json_str(
-        &json!({"phoneme_id_map": {"^": [1]}, "speaker_embedding_dim": 192}).to_string(),
-    )
-    .unwrap();
-    assert_eq!(config.speaker_embedding_dim, Some(192));
+    let read = |value: Value| {
+        let mut json = json!({"phoneme_id_map": {"^": [1]}});
+        json["speaker_embedding_dim"] = value;
+        VoiceConfig::from_json_str(&json.to_string())
+            .unwrap_or_else(|e| panic!("config must load, got {e}"))
+            .speaker_embedding_dim
+    };
+    assert_eq!(read(json!(192)), Some(ConfigDim::Integer(192)));
+    assert_eq!(read(json!(-1)), Some(ConfigDim::Integer(-1)));
+    assert_eq!(read(Value::Null), None);
+    assert_eq!(
+        read(json!(192.5)),
+        Some(ConfigDim::NotInteger("192.5".into()))
+    );
+    assert_eq!(
+        read(json!("192")),
+        Some(ConfigDim::NotInteger("\"192\"".into()))
+    );
+    assert_eq!(
+        read(json!(true)),
+        Some(ConfigDim::NotInteger("true".into()))
+    );
     let config =
         VoiceConfig::from_json_str(&json!({"phoneme_id_map": {"^": [1]}}).to_string()).unwrap();
     assert_eq!(config.speaker_embedding_dim, None);
+}
+
+// ---------------------------------------------------------------------------
+// Public API kept from before #1071 / #1082 (crates.io compatibility)
+// ---------------------------------------------------------------------------
+
+/// The scale fields and arguments stay `f32`; a value given there is an
+/// explicit value and wins over the config's `inference` section. Their
+/// `Default` is the fallback 0.4 / 1.0 / 0.5.
+#[cfg(feature = "onnx")]
+#[test]
+fn scale_fields_keep_their_f32_types_and_defaults() {
+    use piper_plus::config::{DEFAULT_LENGTH_SCALE, DEFAULT_NOISE_SCALE, DEFAULT_NOISE_W, Scales};
+    use piper_plus::{SynthesisParams, SynthesisRequest};
+
+    let request = SynthesisRequest::default();
+    let (n, l, w): (f32, f32, f32) = (request.noise_scale, request.length_scale, request.noise_w);
+    assert_eq!(
+        (n, l, w),
+        (DEFAULT_NOISE_SCALE, DEFAULT_LENGTH_SCALE, DEFAULT_NOISE_W)
+    );
+    let params = SynthesisParams::default();
+    let (n, l, w): (f32, f32, f32) = (params.noise_scale, params.length_scale, params.noise_w);
+    assert_eq!(
+        (n, l, w),
+        (DEFAULT_NOISE_SCALE, DEFAULT_LENGTH_SCALE, DEFAULT_NOISE_W)
+    );
+
+    let request = piper_plus::input::JsonlUtterance::parse(r#"{"phoneme_ids": [1, 2]}"#)
+        .unwrap()
+        .to_request(0.3, 1.1, 0.7);
+    assert_eq!(
+        (request.noise_scale, request.length_scale, request.noise_w),
+        (0.3, 1.1, 0.7)
+    );
+
+    let scales = Scales {
+        noise_scale: 0.667,
+        length_scale: 1.25,
+        noise_w: 0.8,
+    };
+    let request = SynthesisRequest::default().with_scales(scales);
+    assert_eq!(
+        (request.noise_scale, request.length_scale, request.noise_w),
+        (0.667, 1.25, 0.8)
+    );
+    let params = SynthesisParams::default().with_scales(scales);
+    assert_eq!(
+        (params.noise_scale, params.length_scale, params.noise_w),
+        (0.667, 1.25, 0.8)
+    );
+}
+
+/// `PhonemeType::Espeak` / `Text` and `VoiceConfig::needs_prosody` are kept
+/// (deprecated). No config.json reads as `Espeak` / `Text` (the load fails
+/// with `unsupported-phoneme-type`), and every type that loads uses prosody.
+#[test]
+#[allow(deprecated)]
+fn deprecated_config_api_is_kept() {
+    assert_eq!(PhonemeType::Espeak.phonemizer_kind(), None);
+    assert_eq!(PhonemeType::Text.phonemizer_kind(), None);
+    for value in ["openjtalk", "bilingual", "multilingual"] {
+        let config = VoiceConfig::from_json_str(
+            &json!({
+                "phoneme_type": value,
+                "phoneme_id_map": {"^": [1]},
+                "language_id_map": {"ja": 0}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(config.needs_prosody(), "{value}");
+    }
+    let config =
+        VoiceConfig::from_json_str(&json!({"phoneme_id_map": {"^": [1]}}).to_string()).unwrap();
+    assert!(config.needs_prosody(), "phoneme_type absent = multilingual");
+    for value in ["espeak", "text"] {
+        let err = VoiceConfig::from_json_str(
+            &json!({"phoneme_type": value, "phoneme_id_map": {"^": [1]}}).to_string(),
+        )
+        .expect_err("espeak / text must not load");
+        assert!(
+            err.to_string()
+                .contains("piper-plus: config: unsupported-phoneme-type"),
+            "{value}: {err}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -306,15 +424,21 @@ mod entry_points {
             c["speaker_embedding_dim"] = json!(192)
         });
         let engine = OnnxEngine::load(&model, &ok, "cpu").expect("matching config dim loads");
-        assert_eq!(engine.capabilities().speaker_embedding_dim, Some(192));
+        assert_eq!(engine.capabilities().speaker_embedding_dim, 192);
 
         let none = model_config("zero-shot-test", |_| {});
         let engine = OnnxEngine::load(&model, &none, "cpu").expect("no config dim loads");
-        assert_eq!(engine.capabilities().speaker_embedding_dim, Some(192));
+        assert_eq!(engine.capabilities().speaker_embedding_dim, 192);
 
-        for (dim, code) in [(256, "config-dim-mismatch"), (0, "invalid-config-dim")] {
+        for (dim, code) in [
+            (json!(256), "config-dim-mismatch"),
+            (json!(0), "invalid-config-dim"),
+            // Not a JSON integer, even though it reads as the graph's 192.
+            (json!("192"), "invalid-config-dim"),
+            (json!(192.5), "invalid-config-dim"),
+        ] {
             let bad = model_config("zero-shot-test", |c| {
-                c["speaker_embedding_dim"] = json!(dim)
+                c["speaker_embedding_dim"] = dim.clone()
             });
             let err = OnnxEngine::load(&model, &bad, "cpu")
                 .err()
@@ -334,11 +458,14 @@ mod entry_points {
             return;
         };
         let (_dir, model) = isolated(&model);
-        let config = model_config("multilingual-test-medium", |c| {
-            c["speaker_embedding_dim"] = json!(192)
-        });
-        let engine = OnnxEngine::load(&model, &config, "cpu").expect("no input, no width");
-        assert_eq!(engine.capabilities().speaker_embedding_dim, None);
+        for dim in [json!(192), json!("192")] {
+            let config = model_config("multilingual-test-medium", |c| {
+                c["speaker_embedding_dim"] = dim.clone()
+            });
+            let engine = OnnxEngine::load(&model, &config, "cpu").expect("no input, no width");
+            assert!(!engine.capabilities().has_speaker_embedding);
+            assert_eq!(engine.capabilities().speaker_embedding_dim, 0);
+        }
     }
 
     #[test]
@@ -364,7 +491,7 @@ mod entry_points {
         );
     }
 
-    /// `OnnxEngine::synthesize` with no explicit scales uses the config's
+    /// `OnnxEngine::resolve_scales` with no explicit scales takes the config's
     /// `inference` section: noise 0 makes the output deterministic, so the
     /// audio must equal the one synthesized with the same values given
     /// explicitly, and `length_scale` 2.0 from the config must make it longer
@@ -387,20 +514,30 @@ mod entry_points {
                 },
             );
         let mut engine = OnnxEngine::load(&model, &from_config, "cpu").unwrap();
+        let unset = engine.resolve_scales(None, None, None);
+        assert_eq!(
+            (unset.noise_scale, unset.length_scale, unset.noise_w),
+            (0.0, 2.0, 0.0)
+        );
         let implicit = engine
-            .synthesize(&SynthesisRequest {
-                phoneme_ids: ids.clone(),
-                language_id: Some(0),
-                ..Default::default()
-            })
+            .synthesize(
+                &SynthesisRequest {
+                    phoneme_ids: ids.clone(),
+                    language_id: Some(0),
+                    ..Default::default()
+                }
+                .with_scales(unset),
+            )
             .unwrap();
         let explicit_short = engine
-            .synthesize(&SynthesisRequest {
-                phoneme_ids: ids.clone(),
-                language_id: Some(0),
-                length_scale: Some(1.0),
-                ..Default::default()
-            })
+            .synthesize(
+                &SynthesisRequest {
+                    phoneme_ids: ids.clone(),
+                    language_id: Some(0),
+                    ..Default::default()
+                }
+                .with_scales(engine.resolve_scales(None, Some(1.0), None)),
+            )
             .unwrap();
 
         let default_config = model_config("multilingual-test-medium", |_| {});
@@ -409,9 +546,9 @@ mod entry_points {
             .synthesize(&SynthesisRequest {
                 phoneme_ids: ids,
                 language_id: Some(0),
-                noise_scale: Some(0.0),
-                length_scale: Some(2.0),
-                noise_w: Some(0.0),
+                noise_scale: 0.0,
+                length_scale: 2.0,
+                noise_w: 0.0,
                 ..Default::default()
             })
             .unwrap();
@@ -425,6 +562,67 @@ mod entry_points {
             "an explicit length_scale 1.0 must win over the config's 2.0 ({} vs {})",
             explicit_short.audio.len(),
             implicit.audio.len()
+        );
+    }
+
+    /// `PiperVoice::resolve_scales` / `text_to_wav_file` (no scale arguments)
+    /// take the config's `inference` section; an explicit value wins.
+    #[test]
+    fn voice_takes_unset_scales_from_the_config_inference_section() {
+        let Some(model) = multilingual_model() else {
+            eprintln!("SKIP: multilingual-test-medium.onnx missing");
+            return;
+        };
+        let (dir, model) = isolated(&model);
+        let config_path = dir.path().join("config.json");
+        let mut json: Value = serde_json::from_str(
+            &std::fs::read_to_string(models_dir().join("multilingual-test-medium.onnx.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        json["inference"] = json!({"noise_scale": 0.0, "length_scale": 2.0, "noise_w": 0.0});
+        std::fs::write(&config_path, json.to_string()).unwrap();
+        let mut voice = piper_plus::PiperVoice::load(&model, Some(&config_path), "cpu").unwrap();
+
+        let unset = voice.resolve_scales(None, None, None);
+        assert_eq!(
+            (unset.noise_scale, unset.length_scale, unset.noise_w),
+            (0.0, 2.0, 0.0)
+        );
+        let explicit = voice.resolve_scales(Some(0.4), None, Some(0.5));
+        assert_eq!(
+            (
+                explicit.noise_scale,
+                explicit.length_scale,
+                explicit.noise_w
+            ),
+            (0.4, 2.0, 0.5)
+        );
+
+        let text = "今日は良い天気ですね。";
+        let params = piper_plus::SynthesisParams::default();
+        let from_config = voice
+            .synthesize_with_params(text, &params.clone().with_scales(unset))
+            .unwrap();
+        let wav = dir.path().join("out.wav");
+        let file_result = voice.text_to_wav_file(text, &wav, None, None).unwrap();
+        assert_eq!(
+            file_result.audio, from_config.audio,
+            "text_to_wav_file takes no scales, so it must use the config's inference section"
+        );
+        let fallback = voice
+            .synthesize_with_params(
+                text,
+                &piper_plus::SynthesisParams {
+                    noise_scale: 0.0,
+                    noise_w: 0.0,
+                    ..params
+                },
+            )
+            .unwrap();
+        assert!(
+            fallback.audio.len() < from_config.audio.len(),
+            "an explicit length_scale 1.0 must win over the config's 2.0"
         );
     }
 

@@ -86,12 +86,16 @@ piper-plus --model models/zs-v1/base.onnx \
 The embedding dimension is declared by the loaded ONNX model. The public
 zs-v1 model uses a 192-dim L2-normalized CAM++ embedding; legacy models may
 use a 256-dim ECAPA-TDNN embedding. A model whose `speaker_embedding` width is
-dynamic needs `speaker_embedding_dim` in config.json. An embedding of another
-width fails with `piper-plus: speaker_embedding: wrong-dim`; it is not padded.
+dynamic needs `speaker_embedding_dim` in config.json. That value must be a
+positive JSON integer: a fraction, a string such as `"192"` or a boolean fails
+the load with `piper-plus: speaker_embedding: invalid-config-dim`. An embedding
+of another width fails with `piper-plus: speaker_embedding: wrong-dim`; it is
+not padded.
 
-The model fails to load when config.json's `phoneme_type` is not `openjtalk`,
-`bilingual` or `multilingual` (absent means `multilingual`), with
-`piper-plus: config: unsupported-phoneme-type`.
+The model fails to load when config.json's `phoneme_type` is not the string
+`openjtalk`, `bilingual` or `multilingual`, with
+`piper-plus: config: unsupported-phoneme-type`. Only an absent key means
+`multilingual`; `"phoneme_type": null` and numbers fail too.
 
 With a 192-dimensional encoder such as `campplus.onnx`, `--reference-audio`
 computes the embedding with the zs-v1 recipe (Kaiser resampling, Kaldi fbank,

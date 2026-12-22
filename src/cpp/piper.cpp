@@ -259,27 +259,25 @@ void parseSynthesisConfig(json &configRoot, SynthesisConfig &synthesisConfig) {
   synthesisConfig.noiseW = scales.noiseW;
 
   if (configRoot.contains("inference")) {
-    auto inferenceValue = configRoot["inference"];
-    if (inferenceValue.contains("phoneme_silence")) {
-      // phoneme -> seconds of silence to add after
-      synthesisConfig.phonemeSilenceSeconds.emplace();
-      auto phonemeSilenceValue = inferenceValue["phoneme_silence"];
-      for (auto &phonemeItem : phonemeSilenceValue.items()) {
-        std::string phonemeStr = phonemeItem.key();
-        if (!isSingleCodepoint(phonemeStr)) {
-          spdlog::error("\"{}\" is not a single codepoint", phonemeStr);
-          throw std::runtime_error(
-              "Phonemes must be one codepoint (phoneme silence)");
-        }
+      auto inferenceValue = configRoot["inference"];
+      if (inferenceValue.contains("phoneme_silence")) {
+          // phoneme -> seconds of silence to add after
+          synthesisConfig.phonemeSilenceSeconds.emplace();
+          auto phonemeSilenceValue = inferenceValue["phoneme_silence"];
+          for (auto& phonemeItem : phonemeSilenceValue.items()) {
+              std::string phonemeStr = phonemeItem.key();
+              if (!isSingleCodepoint(phonemeStr)) {
+                  spdlog::error("\"{}\" is not a single codepoint", phonemeStr);
+                  throw std::runtime_error("Phonemes must be one codepoint (phoneme silence)");
+              }
 
-        auto phoneme = getCodepoint(phonemeStr);
-        (*synthesisConfig.phonemeSilenceSeconds)[phoneme] =
-            phonemeItem.value().get<float>();
-      }
+              auto phoneme = getCodepoint(phonemeStr);
+              (*synthesisConfig.phonemeSilenceSeconds)[phoneme] = phonemeItem.value().get<float>();
+          }
 
-    } // if phoneme_silence
+      }  // if phoneme_silence
 
-  } // if inference
+  }  // if inference
 
 } /* parseSynthesisConfig */
 
@@ -537,22 +535,21 @@ void loadModel(std::string modelPath, ModelSession &session,
   }
 
   if (hasSpeakerEmbeddingTensor) {
-    // The declared width; loadVoice() resolves it against config.json
-    // (resolveSpeakerEmbeddingDim). A symbolic or missing axis is "dynamic".
-    auto type_info =
-        session.onnx.GetInputTypeInfo(speakerEmbeddingInputIndex);
-    auto tensor_info = type_info.GetTensorTypeAndShapeInfo();
-    auto shape = tensor_info.GetShape();
-    session.speakerEmbeddingGraphDim = shape.size() >= 2 ? shape[1] : int64_t{-1};
+      // The declared width; loadVoice() resolves it against config.json
+      // (resolveSpeakerEmbeddingDim). A symbolic or missing axis is "dynamic".
+      auto type_info = session.onnx.GetInputTypeInfo(speakerEmbeddingInputIndex);
+      auto tensor_info = type_info.GetTensorTypeAndShapeInfo();
+      auto shape = tensor_info.GetShape();
+      session.speakerEmbeddingGraphDim = shape.size() >= 2 ? shape[1] : int64_t{-1};
   }
   if (hasSpeakerEmbeddingTensor && hasSpeakerEmbeddingMaskTensor) {
-    // Issue #426 dual-input path: voice cloning with mask-based emb_g fallback
-    session.hasSpeakerEmbeddingInput = true;
-    spdlog::debug("Model supports speaker_embedding + mask (Issue #426 path)");
+      // Issue #426 dual-input path: voice cloning with mask-based emb_g fallback
+      session.hasSpeakerEmbeddingInput = true;
+      spdlog::debug("Model supports speaker_embedding + mask (Issue #426 path)");
   } else if (hasSpeakerEmbeddingTensor) {
-    // Zero-shot CSM path (no fallback)
-    session.hasSpeakerEmbedding = true;
-    spdlog::debug("Model supports zero-shot speaker embedding");
+      // Zero-shot CSM path (no fallback)
+      session.hasSpeakerEmbedding = true;
+      spdlog::debug("Model supports zero-shot speaker embedding");
   }
 }
 
@@ -705,7 +702,7 @@ void loadVoice(PiperConfig &config, std::string modelPath,
       resolveSpeakerEmbeddingDim(voice.session.speakerEmbeddingGraphDim, voice.configRoot)
           .value_or(0);
   if (voice.session.speakerEmbeddingDim > 0) {
-    spdlog::debug("speaker_embedding width: {}", voice.session.speakerEmbeddingDim);
+      spdlog::debug("speaker_embedding width: {}", voice.session.speakerEmbeddingDim);
   }
 
 } /* loadVoice */
@@ -724,15 +721,15 @@ void loadVoice(PiperConfig &config, std::string modelPath,
 // (ModelSession::speakerEmbeddingDim); docs/spec/inference-input-contract.toml
 // [speaker_embedding.error_codes] wrong-dim. A model without the input ignores
 // it (the CLI warns).
-static void checkSpeakerEmbeddingWidth(const std::vector<float> &embedding,
-                                       const ModelSession &session) {
-  if (embedding.empty() || session.speakerEmbeddingDim <= 0) return;
-  if (static_cast<int64_t>(embedding.size()) != session.speakerEmbeddingDim) {
-    throw std::runtime_error(
-        "piper-plus: speaker_embedding: wrong-dim (got " +
-        std::to_string(embedding.size()) + " values, the speaker_embedding input is " +
-        std::to_string(session.speakerEmbeddingDim) + " wide)");
-  }
+static void checkSpeakerEmbeddingWidth(const std::vector<float>& embedding,
+                                       const ModelSession& session) {
+    if (embedding.empty() || session.speakerEmbeddingDim <= 0) return;
+    if (static_cast<int64_t>(embedding.size()) != session.speakerEmbeddingDim) {
+        throw std::runtime_error("piper-plus: speaker_embedding: wrong-dim (got " +
+                                 std::to_string(embedding.size()) +
+                                 " values, the speaker_embedding input is " +
+                                 std::to_string(session.speakerEmbeddingDim) + " wide)");
+    }
 }
 
 // Buffers (phonemeIdsBuf, etc.) are written by this function and MUST remain
@@ -755,50 +752,46 @@ buildInputTensors(
     std::vector<float>   &speakerEmbeddingBuf,
     std::vector<int64_t> &speakerEmbeddingMaskBuf,
     std::vector<float>   &speakerEmbBuf) {
+    checkSpeakerEmbeddingWidth(inputs.speakerEmbedding, session);
 
-  checkSpeakerEmbeddingWidth(inputs.speakerEmbedding, session);
+    // ---- phoneme ids ----
+    phonemeIdsBuf = inputs.phonemeIds;  // copy
+    const int64_t numPhonemes = static_cast<int64_t>(phonemeIdsBuf.size());
 
-  // ---- phoneme ids ----
-  phonemeIdsBuf = inputs.phonemeIds;  // copy
-  const int64_t numPhonemes = static_cast<int64_t>(phonemeIdsBuf.size());
+    phonemeIdLengthsBuf = {numPhonemes};
+    scalesBuf = {inputs.noiseScale, inputs.lengthScale, inputs.noiseW};
 
-  phonemeIdLengthsBuf = {numPhonemes};
-  scalesBuf = {inputs.noiseScale, inputs.lengthScale, inputs.noiseW};
+    std::vector<Ort::Value> tensors;
+    std::vector<const char*> names;
 
-  std::vector<Ort::Value> tensors;
-  std::vector<const char *> names;
+    // input (phoneme ids)
+    std::vector<int64_t> phonemeIdsShape{1, numPhonemes};
+    names.push_back("input");
+    tensors.push_back(
+        Ort::Value::CreateTensor<int64_t>(memoryInfo, phonemeIdsBuf.data(), phonemeIdsBuf.size(),
+                                          phonemeIdsShape.data(), phonemeIdsShape.size()));
 
-  // input (phoneme ids)
-  std::vector<int64_t> phonemeIdsShape{1, numPhonemes};
-  names.push_back("input");
-  tensors.push_back(Ort::Value::CreateTensor<int64_t>(
-      memoryInfo, phonemeIdsBuf.data(), phonemeIdsBuf.size(),
-      phonemeIdsShape.data(), phonemeIdsShape.size()));
-
-  // input_lengths
-  std::vector<int64_t> phonemeIdLengthsShape{
-      static_cast<int64_t>(phonemeIdLengthsBuf.size())};
-  names.push_back("input_lengths");
-  tensors.push_back(Ort::Value::CreateTensor<int64_t>(
-      memoryInfo, phonemeIdLengthsBuf.data(), phonemeIdLengthsBuf.size(),
-      phonemeIdLengthsShape.data(), phonemeIdLengthsShape.size()));
-
-  // scales
-  std::vector<int64_t> scalesShape{static_cast<int64_t>(scalesBuf.size())};
-  names.push_back("scales");
-  tensors.push_back(Ort::Value::CreateTensor<float>(
-      memoryInfo, scalesBuf.data(), scalesBuf.size(),
-      scalesShape.data(), scalesShape.size()));
-
-  // sid (speaker id)
-  if (session.hasMultiSpeaker) {
-    sidBuf = {inputs.speakerId.value_or(0)};
-    std::vector<int64_t> sidShape{static_cast<int64_t>(sidBuf.size())};
-    names.push_back("sid");
+    // input_lengths
+    std::vector<int64_t> phonemeIdLengthsShape{static_cast<int64_t>(phonemeIdLengthsBuf.size())};
+    names.push_back("input_lengths");
     tensors.push_back(Ort::Value::CreateTensor<int64_t>(
-        memoryInfo, sidBuf.data(), sidBuf.size(),
-        sidShape.data(), sidShape.size()));
-  }
+        memoryInfo, phonemeIdLengthsBuf.data(), phonemeIdLengthsBuf.size(),
+        phonemeIdLengthsShape.data(), phonemeIdLengthsShape.size()));
+
+    // scales
+    std::vector<int64_t> scalesShape{static_cast<int64_t>(scalesBuf.size())};
+    names.push_back("scales");
+    tensors.push_back(Ort::Value::CreateTensor<float>(
+        memoryInfo, scalesBuf.data(), scalesBuf.size(), scalesShape.data(), scalesShape.size()));
+
+    // sid (speaker id)
+    if (session.hasMultiSpeaker) {
+        sidBuf = {inputs.speakerId.value_or(0)};
+        std::vector<int64_t> sidShape{static_cast<int64_t>(sidBuf.size())};
+        names.push_back("sid");
+        tensors.push_back(Ort::Value::CreateTensor<int64_t>(
+            memoryInfo, sidBuf.data(), sidBuf.size(), sidShape.data(), sidShape.size()));
+    }
 
   // lid (language id)
   if (session.hasLidInput) {
@@ -3024,8 +3017,7 @@ int warmupModel(ModelSession& session, int runs) {
         // explicitly, so warmup does not print the "none provided" warning
         // meant for a caller that forgot the embedding.
         if (session.hasSpeakerEmbedding) {
-            dummy.speakerEmbedding.assign(static_cast<size_t>(session.speakerEmbeddingDim),
-                                          0.0f);
+            dummy.speakerEmbedding.assign(static_cast<size_t>(session.speakerEmbeddingDim), 0.0f);
         }
 
         // Buffers kept alive across all warmup runs

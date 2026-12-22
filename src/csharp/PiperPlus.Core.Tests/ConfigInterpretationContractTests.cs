@@ -121,12 +121,14 @@ public sealed class ConfigInterpretationContractTests : IDisposable
     public void PhonemeType_IsCheckedAtLoad(string name)
     {
         JsonElement c = Case("phoneme_type", name);
+        bool present = c.GetProperty("present").GetBoolean();
         string configPath = WriteConfig(root =>
         {
             root.Remove("phoneme_type");
-            if (c.GetProperty("present").GetBoolean())
+            if (present)
             {
-                root["phoneme_type"] = c.GetProperty("value").GetString();
+                // The raw JSON value: a string, null or a number.
+                root["phoneme_type"] = JsonNode.Parse(c.GetProperty("value").GetRawText());
             }
         });
 
@@ -134,14 +136,68 @@ public sealed class ConfigInterpretationContractTests : IDisposable
         {
             InvalidOperationException ex = Assert.Throws<InvalidOperationException>(
                 () => PiperConfig.LoadFromFile(configPath));
-            Assert.StartsWith(
-                Section("phoneme_type").GetProperty("error_prefix").GetString()!, ex.Message, StringComparison.Ordinal);
-            Assert.Contains(error.GetString()!, ex.Message, StringComparison.Ordinal);
+            AssertError("phoneme_type", error, ex);
             return;
         }
 
         PiperConfig config = PiperConfig.LoadFromFile(configPath);
         Assert.Equal(c.GetProperty("expected_kind").GetString(), PiperConfig.ResolvePhonemeType(config.PhonemeType));
+    }
+
+    /// <summary>
+    /// The part function on the raw JSON value (an absent key is the default
+    /// <see cref="JsonElement"/>), without a config file.
+    /// </summary>
+    /// <param name="name">The fixture case.</param>
+    [Theory]
+    [MemberData(nameof(PhonemeTypeCases))]
+    public void PhonemeType_ParsesRawJsonValueAsFixture(string name)
+    {
+        JsonElement c = Case("phoneme_type", name);
+        JsonElement value = c.GetProperty("present").GetBoolean() ? c.GetProperty("value") : default;
+
+        if (c.TryGetProperty("expected_error", out JsonElement error))
+        {
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(
+                () => PiperConfig.ParsePhonemeType(value));
+            AssertError("phoneme_type", error, ex);
+            return;
+        }
+
+        Assert.Equal(c.GetProperty("expected_kind").GetString(), PiperConfig.ParsePhonemeType(value));
+    }
+
+    /// <summary>
+    /// Through the model entry: a config file the fixture accepts loads into a
+    /// <see cref="PiperModel"/>; a rejected one fails before the model is built.
+    /// </summary>
+    /// <param name="name">The fixture case.</param>
+    [Theory]
+    [MemberData(nameof(PhonemeTypeCases))]
+    public void PhonemeType_ThroughModelLoad(string name)
+    {
+        JsonElement c = Case("phoneme_type", name);
+        string modelPath = Path.Join(TextSanitizerContractTests.RepoRoot(), MultilingualModel);
+        string configPath = WriteConfigFrom(modelPath + ".json", root =>
+        {
+            root.Remove("phoneme_type");
+            if (c.GetProperty("present").GetBoolean())
+            {
+                root["phoneme_type"] = JsonNode.Parse(c.GetProperty("value").GetRawText());
+            }
+        });
+
+        using var session = new InferenceSession(modelPath);
+        if (c.TryGetProperty("expected_error", out JsonElement error))
+        {
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(
+                () => new PiperModel(session, PiperConfig.LoadFromFile(configPath)));
+            AssertError("phoneme_type", error, ex);
+            return;
+        }
+
+        using var model = new PiperModel(session, PiperConfig.LoadFromFile(configPath));
+        Assert.True(model.SampleRate > 0);
     }
 
     [Fact]
@@ -168,24 +224,61 @@ public sealed class ConfigInterpretationContractTests : IDisposable
         JsonElement graph = c.GetProperty("graph_dim");
         bool hasInput = graph.ValueKind != JsonValueKind.Null;
         int? graphDim = graph.ValueKind == JsonValueKind.Number ? graph.GetInt32() : null;
-        JsonElement configDimElement = c.GetProperty("config_dim");
-        int? configDim = configDimElement.ValueKind == JsonValueKind.Null ? null : configDimElement.GetInt32();
+
+        // The config value as JSON: null (absent), an integer, a fraction, a string or a boolean.
+        JsonElement configDim = c.GetProperty("config_dim");
 
         if (c.TryGetProperty("expected_error", out JsonElement error))
         {
             InvalidOperationException ex = Assert.Throws<InvalidOperationException>(
                 () => SpeakerEmbeddingWidth.Resolve(hasInput, graphDim, configDim));
-            Assert.StartsWith(
-                Section("speaker_embedding_dim").GetProperty("error_prefix").GetString()!,
-                ex.Message,
-                StringComparison.Ordinal);
-            Assert.Contains(error.GetString()!, ex.Message, StringComparison.Ordinal);
+            AssertError("speaker_embedding_dim", error, ex);
             return;
         }
 
-        JsonElement expected = c.GetProperty("expected");
-        int? expectedDim = expected.ValueKind == JsonValueKind.Null ? null : expected.GetInt32();
-        Assert.Equal(expectedDim, SpeakerEmbeddingWidth.Resolve(hasInput, graphDim, configDim));
+        Assert.Equal(ExpectedDim(c), SpeakerEmbeddingWidth.Resolve(hasInput, graphDim, configDim));
+    }
+
+    /// <summary>
+    /// Through the production entry: <see cref="PiperConfig.LoadFromFile"/>
+    /// reads a config.json with the case's <c>speaker_embedding_dim</c> and
+    /// <see cref="PiperModel"/> loads a small ONNX graph whose
+    /// <c>speaker_embedding</c> input is as wide as the case's
+    /// <c>graph_dim</c> (static, dynamic or absent).
+    /// </summary>
+    /// <param name="name">The fixture case.</param>
+    [Theory]
+    [MemberData(nameof(SpeakerEmbeddingDimCases))]
+    public void SpeakerEmbeddingDim_ThroughModelLoad(string name)
+    {
+        JsonElement c = Case("speaker_embedding_dim", name);
+        JsonElement graph = c.GetProperty("graph_dim");
+        byte[] onnx = graph.ValueKind switch
+        {
+            JsonValueKind.Null => TinyOnnx.Identity("x", null),
+            JsonValueKind.Number => TinyOnnx.Identity("speaker_embedding", graph.GetInt32()),
+            _ => TinyOnnx.Identity("speaker_embedding", null),
+        };
+        JsonElement configDim = c.GetProperty("config_dim");
+        string configPath = WriteConfig(root =>
+        {
+            if (configDim.ValueKind != JsonValueKind.Null)
+            {
+                root["speaker_embedding_dim"] = JsonNode.Parse(configDim.GetRawText());
+            }
+        });
+
+        using var session = new InferenceSession(onnx);
+        if (c.TryGetProperty("expected_error", out JsonElement error))
+        {
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(
+                () => new PiperModel(session, PiperConfig.LoadFromFile(configPath)));
+            AssertError("speaker_embedding_dim", error, ex);
+            return;
+        }
+
+        using var model = new PiperModel(session, PiperConfig.LoadFromFile(configPath));
+        Assert.Equal(ExpectedDim(c), model.SpeakerEmbeddingDim);
     }
 
     [Theory]
@@ -217,6 +310,43 @@ public sealed class ConfigInterpretationContractTests : IDisposable
         using var model = new PiperModel(new InferenceSession(modelPath), config);
 
         Assert.Null(model.SpeakerEmbeddingDim);
+    }
+
+    /// <summary>
+    /// Like the Python runtime, a model without a <c>speaker_embedding</c>
+    /// input needs no width, so even a value of the wrong JSON type does not
+    /// fail its load; the public property still refuses to read it as a number.
+    /// </summary>
+    [Fact]
+    public void Model_WithoutSpeakerEmbeddingInput_IgnoresNonIntegerConfigDim()
+    {
+        string modelPath = Path.Join(TextSanitizerContractTests.RepoRoot(), MultilingualModel);
+        PiperConfig config = LoadConfigFrom(modelPath + ".json", root => root["speaker_embedding_dim"] = "192");
+
+        using var model = new PiperModel(new InferenceSession(modelPath), config);
+
+        Assert.Null(model.SpeakerEmbeddingDim);
+        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => config.SpeakerEmbeddingDim);
+        Assert.StartsWith("piper-plus: speaker_embedding: invalid-config-dim", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ConfigSpeakerEmbeddingDim_SetInMemory_IsUsedAtLoad()
+    {
+        PiperConfig config = LoadConfig(root => root.Remove("speaker_embedding_dim"));
+        Assert.Null(config.SpeakerEmbeddingDim);
+
+        config.SpeakerEmbeddingDim = 256;
+        Assert.Equal(256, config.SpeakerEmbeddingDim);
+        using var session = new InferenceSession(TinyOnnx.Identity("speaker_embedding", null));
+        using (var model = new PiperModel(session, config))
+        {
+            Assert.Equal(256, model.SpeakerEmbeddingDim);
+        }
+
+        config.SpeakerEmbeddingDim = null;
+        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => new PiperModel(session, config));
+        Assert.StartsWith("piper-plus: speaker_embedding: dim-unknown", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -263,6 +393,18 @@ public sealed class ConfigInterpretationContractTests : IDisposable
         return data;
     }
 
+    private static int? ExpectedDim(JsonElement c)
+    {
+        JsonElement expected = c.GetProperty("expected");
+        return expected.ValueKind == JsonValueKind.Null ? null : expected.GetInt32();
+    }
+
+    private static void AssertError(string section, JsonElement code, Exception ex)
+    {
+        Assert.StartsWith(Section(section).GetProperty("error_prefix").GetString()!, ex.Message, StringComparison.Ordinal);
+        Assert.Contains(code.GetString()!, ex.Message, StringComparison.Ordinal);
+    }
+
     private static JsonElement Section(string name) => S_fixture.Value.RootElement.GetProperty(name);
 
     private static JsonElement Case(string section, string name) =>
@@ -296,13 +438,16 @@ public sealed class ConfigInterpretationContractTests : IDisposable
 
     private PiperConfig LoadConfig(Action<JsonObject> edit) => PiperConfig.LoadFromFile(WriteConfig(edit));
 
-    private PiperConfig LoadConfigFrom(string basePath, Action<JsonObject> edit)
+    private PiperConfig LoadConfigFrom(string basePath, Action<JsonObject> edit) =>
+        PiperConfig.LoadFromFile(WriteConfigFrom(basePath, edit));
+
+    private string WriteConfigFrom(string basePath, Action<JsonObject> edit)
     {
         JsonObject root = JsonNode.Parse(File.ReadAllText(basePath))!.AsObject();
         edit(root);
         string path = Path.Join(_dir, Guid.NewGuid().ToString("N") + ".json");
         File.WriteAllText(path, root.ToJsonString());
-        return PiperConfig.LoadFromFile(path);
+        return path;
     }
 
     private string WriteConfig(Action<JsonObject> edit)

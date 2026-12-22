@@ -146,6 +146,8 @@ async function initializePiper(config, extraInputs = []) {
     const piper = await PiperPlus.initialize({
       model: "https://models.test/model.onnx",
       ort: { Tensor: MockTensor, InferenceSession: { create: async () => session } },
+      // An openjtalk config loads the Rust WASM G2P (Japanese).
+      wasmLoader: recordingWasmLoader().wasmLoader,
       showModelNotice: false,
     });
     piper._textToPhonemeIds = async () => ({ phonemeIds: [...LONG_IDS], prosodyFeatures: null });
@@ -287,6 +289,184 @@ describe("phoneme_type: PiperPlus.initialize() checks it when the voice is loade
       }
     });
   }
+});
+
+// ---------------------------------------------------------------------------
+// phoneme_type "openjtalk": the Japanese phonemizer alone (#1082)
+// ---------------------------------------------------------------------------
+
+/**
+ * A stand-in for the Rust WASM WasmPhonemizer that records what reaches it.
+ * Like the multilingual WASM build it detects the language of a text from
+ * its script, so the test shows that PiperPlus, not the detector, sends an
+ * openjtalk model's text to Japanese.
+ */
+function recordingWasmLoader() {
+  const record = { configs: [], calls: [] };
+  class WasmPhonemizer {
+    constructor(configJson) {
+      this.config = JSON.parse(configJson);
+      record.configs.push(this.config);
+    }
+    phonemize(text, language) {
+      record.calls.push({ text, language });
+      return {
+        phonemeIds: Int32Array.from(LONG_IDS),
+        prosodyFeatures: new Int32Array(LONG_IDS.length * 3),
+        droppedSymbols: [],
+        free() {},
+      };
+    }
+    detectLanguage(text) {
+      if (/[\u3040-\u30ff]/.test(text)) {
+        return "ja";
+      }
+      return /[\u4e00-\u9fff]/.test(text) ? "zh" : "en";
+    }
+    getSupportedLanguages() {
+      // As src/rust/piper-wasm: ["ja"] for openjtalk, else language_id_map.
+      return this.config.phoneme_type === "openjtalk"
+        ? ["ja"]
+        : Object.keys(this.config.language_id_map ?? {});
+    }
+    free() {}
+  }
+  return { record, wasmLoader: async () => ({ WasmPhonemizer }) };
+}
+
+/** PiperPlus.initialize() with the real G2P routing and a recording WASM. */
+async function initializeWithG2p(config, options = {}) {
+  const runs = [];
+  const recording = recordingWasmLoader();
+  const record = recording.record;
+  const wasmLoader = options.wasmLoader ?? recording.wasmLoader;
+  const session = {
+    inputNames: ["input", "input_lengths", "scales"],
+    inputMetadata: [
+      { name: "input", isTensor: true, type: "int64", shape: ["batch", "phonemes"] },
+      { name: "input_lengths", isTensor: true, type: "int64", shape: ["batch"] },
+      { name: "scales", isTensor: true, type: "float32", shape: [3] },
+    ],
+    outputNames: ["output"],
+    run: async (feeds) => {
+      runs.push(feeds);
+      return { output: { data: new Float32Array(2048).fill(0.1), dims: [1, 1, 2048] } };
+    },
+    release: () => {},
+  };
+  const savedFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => cloneJson(config) });
+  try {
+    const piper = await PiperPlus.initialize({
+      model: "https://models.test/model.onnx",
+      ort: { Tensor: MockTensor, InferenceSession: { create: async () => session } },
+      wasmLoader,
+      showModelNotice: false,
+    });
+    return { piper, runs, record };
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+}
+
+/**
+ * config.json of a single-language openjtalk model (the fixture's
+ * "openjtalk" case). piper_train.preprocess writes no language_id_map for it.
+ */
+function openjtalkConfig() {
+  const c = PHONEME_TYPE.cases.find((x) => x.name === "openjtalk");
+  assert.equal(c.expected_kind, "openjtalk");
+  return {
+    audio: { sample_rate: 22050 },
+    num_speakers: 1,
+    num_languages: 1,
+    phoneme_type: c.value,
+    phoneme_id_map: { _: [0], "^": [1], $: [2], "?": [3], a: [4] },
+  };
+}
+
+// The Python runtime (PiperVoice._text_phonemize_one_factory) reads every
+// text of an openjtalk model with phonemize_japanese, whatever its script
+// and whatever language the caller names; only multilingual / bilingual go
+// through MultilingualPhonemizer.
+const MIXED_TEXTS = ["hello world", "你好", "今日はgood day", "AIとロボット", "123"];
+
+describe("phoneme_type openjtalk: every text goes to the Japanese phonemizer", () => {
+  it("initialize() loads the Rust WASM G2P with the openjtalk config and no JS G2P", async () => {
+    const { piper, record } = await initializeWithG2p(openjtalkConfig());
+    try {
+      assert.equal(piper.phonemeType, "openjtalk");
+      assert.equal(record.configs.length, 1);
+      assert.equal(record.configs[0].phoneme_type, "openjtalk");
+      assert.deepEqual(piper._phonemizer.supportedLanguages, ["ja"]);
+    } finally {
+      piper.dispose();
+    }
+  });
+
+  for (const language of [undefined, "en", "zh", "ja"]) {
+    it(`synthesize() with language ${language ?? "(none)"}`, async () => {
+      const { piper, runs, record } = await initializeWithG2p(openjtalkConfig());
+      try {
+        for (const text of MIXED_TEXTS) {
+          await piper.synthesize(text, language === undefined ? {} : { language });
+        }
+        assert.deepEqual(
+          record.calls,
+          MIXED_TEXTS.map((text) => ({ text, language: "ja" }))
+        );
+        // The ids the Japanese phonemizer returned are what the model gets.
+        assert.equal(runs.length, MIXED_TEXTS.length);
+        for (const feeds of runs) {
+          assert.deepEqual(Array.from(feeds.input.data, Number), LONG_IDS);
+        }
+      } finally {
+        piper.dispose();
+      }
+    });
+  }
+
+  it("synthesizeStreaming() and synthesizeSsml() too", async () => {
+    const { piper, record } = await initializeWithG2p(openjtalkConfig());
+    try {
+      await piper.synthesizeStreaming("hello world. 你好。", { language: "en", onChunk: () => {} });
+      await piper.synthesizeSsml("<speak>good day</speak>", { language: "en" });
+      assert.ok(record.calls.length >= 2);
+      for (const call of record.calls) {
+        assert.equal(call.language, "ja", JSON.stringify(call));
+      }
+    } finally {
+      piper.dispose();
+    }
+  });
+
+  it("fails the load when the Rust WASM G2P cannot be loaded", async () => {
+    // There is no other phonemizer to read the text with: no JS fallback.
+    await assert.rejects(
+      initializeWithG2p(openjtalkConfig(), {
+        wasmLoader: async () => {
+          throw new Error("no wasm here");
+        },
+      }),
+      /Rust WASM G2P failed to load/
+    );
+  });
+
+  it("a multilingual config still routes by language", async () => {
+    const config = {
+      ...openjtalkConfig(),
+      phoneme_type: "multilingual",
+      num_languages: 2,
+      language_id_map: { ja: 0, zh: 1 },
+    };
+    const { piper, record } = await initializeWithG2p(config);
+    try {
+      await piper.synthesize("你好", { language: "zh" });
+      assert.deepEqual(record.calls, [{ text: "你好", language: "zh" }]);
+    } finally {
+      piper.dispose();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

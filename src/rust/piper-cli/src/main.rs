@@ -191,21 +191,27 @@ fn append_silence(audio: &mut Vec<i16>, sample_rate: u32, silence_seconds: f32) 
     }
 }
 
-/// CLI引数から SynthesisParams を構築する。
-///
-/// `--noise-scale` / `--length-scale` / `--noise-w` を省いた項目は `None` の
-/// まま渡し、合成時に config.json の `inference` 節 → 既定値で埋まる
-/// (`piper_plus::config::resolve_scales`、Issue #1071)。
-fn build_synthesis_params(cli: &Cli, speaker_emb: Option<Vec<f32>>) -> Result<SynthesisParams> {
+/// CLI の `--noise-scale` / `--length-scale` / `--noise-w` から推論に渡す
+/// scales を決める。省いたフラグは config.json の `inference` 節、無ければ
+/// 既定値 0.4 / 1.0 / 0.5 (`piper_plus::config::resolve_scales`、Issue #1071)。
+fn resolve_cli_scales(cli: &Cli, config: &VoiceConfig) -> config::Scales {
+    config.resolve_scales(cli.noise_scale, cli.length_scale, cli.noise_w)
+}
+
+/// CLI引数から SynthesisParams を構築する (scales は [`resolve_cli_scales`])。
+fn build_synthesis_params(
+    cli: &Cli,
+    config: &VoiceConfig,
+    speaker_emb: Option<Vec<f32>>,
+) -> Result<SynthesisParams> {
     Ok(SynthesisParams {
         phoneme_silence: parse_phoneme_silence(&cli.phoneme_silence)?,
         speaker_id: cli.speaker,
         language_override: cli.language.clone(),
-        noise_scale: cli.noise_scale,
-        length_scale: cli.length_scale,
-        noise_w: cli.noise_w,
         speaker_embedding: speaker_emb,
-    })
+        ..Default::default()
+    }
+    .with_scales(resolve_cli_scales(cli, config)))
 }
 
 /// `--text` の合成結果から音素タイミングを組み立てる。モデルが durations を
@@ -647,7 +653,7 @@ fn main() -> Result<()> {
             batch_path.display()
         );
 
-        let params = build_synthesis_params(&cli, speaker_emb.clone())?;
+        let params = build_synthesis_params(&cli, voice.config(), speaker_emb.clone())?;
         for (i, line) in lines.iter().enumerate() {
             let idx = i + 1;
             let text_to_synth = if let Some(ref dict) = custom_dict {
@@ -763,7 +769,7 @@ fn main() -> Result<()> {
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("--output-dir is required for --stream mode"))?;
 
-            let params = build_synthesis_params(&cli, speaker_emb.clone())?;
+            let params = build_synthesis_params(&cli, voice.config(), speaker_emb.clone())?;
             // カスタム辞書は分割後の文ごとに当てる (置換結果の句読点で文境界が
             // 変わらないように)。合成は 1 文ずつ、チャンクを取り出すたびに走る。
             let texts_to_synth: Vec<String> = sentences
@@ -834,7 +840,7 @@ fn main() -> Result<()> {
                 return Ok(());
             }
 
-            let params = build_synthesis_params(&cli, speaker_emb.clone())?;
+            let params = build_synthesis_params(&cli, voice.config(), speaker_emb.clone())?;
             let result = voice
                 .synthesize_with_params(&text_to_synth, &params)
                 .context("Failed to synthesize text")?;
@@ -924,8 +930,10 @@ fn main() -> Result<()> {
             let output_file = utterance.output_file.clone();
 
             // SynthesisRequest 構築 (move semantics — clone を回避)。
-            // 省いた scales は engine が config の inference 節 → 既定値で埋める。
-            let mut request = utterance.to_request(cli.noise_scale, cli.length_scale, cli.noise_w);
+            // 省いた scale フラグは config の inference 節 → 既定値で決める。
+            let scales = resolve_cli_scales(&cli, &voice_config);
+            let mut request =
+                utterance.to_request(scales.noise_scale, scales.length_scale, scales.noise_w);
 
             // CLI の speaker_id / speaker_embedding でオーバーライド
             if let Some(sid) = cli.speaker {
@@ -1200,19 +1208,35 @@ mod tests {
         assert!(load_speaker_embedding(&path).is_err());
     }
 
-    /// Scale flags are optional: an omitted flag stays `None` so the voice
-    /// takes the config's `inference` section, and an explicit value, even
-    /// one equal to the fallback, is kept (#1071).
+    /// Scale flags are optional: an omitted flag takes the config's
+    /// `inference` section, else 0.4 / 1.0 / 0.5, and an explicit value, even
+    /// one equal to the fallback, wins (#1071).
     #[test]
-    fn test_scale_flags_are_unset_unless_given() {
-        let cli = Cli::parse_from(["piper-plus-cli", "--text", "x"]);
-        let params = build_synthesis_params(&cli, None).unwrap();
+    fn test_scale_flags_fall_back_to_the_config_inference_section()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // zs-v1 style config.
+        let zs_v1 = VoiceConfig::from_json_str(
+            r#"{"inference": {"noise_scale": 0.667, "length_scale": 1.0, "noise_w": 0.8}}"#,
+        )?;
+        let no_inference = VoiceConfig::from_json_str("{}")?;
+        let scales =
+            |params: SynthesisParams| (params.noise_scale, params.length_scale, params.noise_w);
+
+        let unset = Cli::parse_from(["piper-plus-cli", "--text", "x"]);
         assert_eq!(
-            (params.noise_scale, params.length_scale, params.noise_w),
+            (unset.noise_scale, unset.length_scale, unset.noise_w),
             (None, None, None)
         );
+        assert_eq!(
+            scales(build_synthesis_params(&unset, &zs_v1, None)?),
+            (0.667, 1.0, 0.8)
+        );
+        assert_eq!(
+            scales(build_synthesis_params(&unset, &no_inference, None)?),
+            (0.4, 1.0, 0.5)
+        );
 
-        let cli = Cli::parse_from([
+        let explicit = Cli::parse_from([
             "piper-plus-cli",
             "--noise-scale",
             "0.4",
@@ -1221,33 +1245,15 @@ mod tests {
             "--noise-w",
             "0.5",
         ]);
-        let params = build_synthesis_params(&cli, None).unwrap();
         assert_eq!(
-            (params.noise_scale, params.length_scale, params.noise_w),
-            (Some(0.4), Some(1.2), Some(0.5))
+            scales(build_synthesis_params(&explicit, &zs_v1, None)?),
+            (0.4, 1.2, 0.5)
         );
-
-        // The same values resolved against a zs-v1 style config.
-        let config = VoiceConfig::from_json_str(
-            r#"{"inference": {"noise_scale": 0.667, "length_scale": 1.0, "noise_w": 0.8}}"#,
-        )
-        .unwrap();
-        let unset = Cli::parse_from(["piper-plus-cli"]);
-        let resolved = config.resolve_scales(unset.noise_scale, unset.length_scale, unset.noise_w);
+        let jsonl = resolve_cli_scales(&explicit, &zs_v1);
         assert_eq!(
-            (
-                resolved.noise_scale,
-                resolved.length_scale,
-                resolved.noise_w
-            ),
-            (0.667, 1.0, 0.8)
+            (jsonl.noise_scale, jsonl.length_scale, jsonl.noise_w),
+            (0.4, 1.2, 0.5)
         );
-        let explicit = Cli::parse_from(["piper-plus-cli", "--noise-scale", "0.4"]);
-        let resolved = config.resolve_scales(
-            explicit.noise_scale,
-            explicit.length_scale,
-            explicit.noise_w,
-        );
-        assert_eq!(resolved.noise_scale, 0.4);
+        Ok(())
     }
 }

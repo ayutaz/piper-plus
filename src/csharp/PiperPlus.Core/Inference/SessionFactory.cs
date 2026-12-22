@@ -405,7 +405,7 @@ public static class SessionFactory
         // alone; a dynamic axis cannot be resolved, which the try below logs
         // as a warmup failure instead of guessing 192 (#1082).
         // PiperModel.Warmup() warms up with the width resolved at load.
-        WarmupCore(session, () => SpeakerEmbeddingWidth.Resolve(session.InputMetadata, configDim: null), runs, logger);
+        WarmupCore(session, () => SpeakerEmbeddingWidth.Resolve(session.InputMetadata, configDim: default), runs, logger);
     }
 
     /// <summary>

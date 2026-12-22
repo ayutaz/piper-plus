@@ -193,15 +193,11 @@ impl JsonlUtterance {
 
     /// SynthesisRequest に変換 (move semantics — self を消費して clone を回避)
     ///
-    /// scales は呼び出し側 (CLI のフラグ等) が明示した値。`None` は
-    /// [`crate::engine::OnnxEngine::synthesize`] が config の `inference` 節 →
-    /// 既定値で埋める (Issue #1071)。
-    pub fn to_request(
-        self,
-        noise_scale: Option<f32>,
-        length_scale: Option<f32>,
-        noise_w: Option<f32>,
-    ) -> SynthesisRequest {
+    /// scales は呼び出し側が明示した値としてそのまま使う。指定の無い scale を
+    /// config.json の `inference` 節から取るには、
+    /// [`crate::engine::OnnxEngine::resolve_scales`] で決めた値を渡す
+    /// (Issue #1071)。
+    pub fn to_request(self, noise_scale: f32, length_scale: f32, noise_w: f32) -> SynthesisRequest {
         let prosody_features = self.prosody_features.map(|features| {
             features
                 .iter()
@@ -289,11 +285,9 @@ mod tests {
     fn test_to_request_defaults() {
         let line = r#"{"phoneme_ids": [1, 2, 3]}"#;
         let utt = JsonlUtterance::parse(line).unwrap();
-        let req = utt.to_request(None, Some(1.25), None);
-        // Unset scales stay unset; the engine fills them from the config.
-        assert_eq!(req.noise_scale, None);
-        assert_eq!(req.length_scale, Some(1.25));
-        assert_eq!(req.noise_w, None);
+        let req = utt.to_request(0.4, 1.0, 0.5);
+        assert_eq!(req.noise_scale, 0.4);
+        assert_eq!(req.length_scale, 1.0);
         assert!(req.speaker_id.is_none());
     }
 
@@ -301,7 +295,7 @@ mod tests {
     fn test_speaker_embedding_preserved_in_to_request() {
         let line = r#"{"phoneme_ids": [1, 2, 3], "speaker_embedding": [0.1, 0.2, 0.3]}"#;
         let utt = JsonlUtterance::parse(line).unwrap();
-        let req = utt.to_request(None, None, None);
+        let req = utt.to_request(0.4, 1.0, 0.5);
         let emb = req
             .speaker_embedding
             .expect("speaker_embedding must not be None");
@@ -367,10 +361,7 @@ mod tests {
 
     fn decode(line: &str) -> Result<Option<Vec<[i32; 3]>>, String> {
         JsonlUtterance::parse(line)
-            .map(|utt| {
-                utt.to_request(Some(0.0), Some(1.0), Some(0.0))
-                    .prosody_features
-            })
+            .map(|utt| utt.to_request(0.0, 1.0, 0.0).prosody_features)
             .map_err(|e| e.to_string())
     }
 
@@ -453,7 +444,7 @@ mod tests {
         let rows: Vec<Option<Vec<[i32; 3]>>> = JsonlReader::new(text.as_bytes())
             .map(|r| {
                 r.expect("every fixture line must parse")
-                    .to_request(Some(0.0), Some(1.0), Some(0.0))
+                    .to_request(0.0, 1.0, 0.0)
                     .prosody_features
             })
             .collect();
@@ -471,7 +462,7 @@ mod tests {
             r#"{"phoneme_ids": [1, 2, 3], "prosody_features": [[1, 2, 3], {"a1": 4, "a2": 5, "a3": 6}, null]}"#,
         )
         .unwrap();
-        let req = utt.to_request(Some(0.0), Some(1.0), Some(0.0));
+        let req = utt.to_request(0.0, 1.0, 0.0);
         assert_eq!(
             req.prosody_features,
             Some(vec![[1, 2, 3], [4, 5, 6], [0, 0, 0]])

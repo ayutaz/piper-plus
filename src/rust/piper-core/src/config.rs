@@ -64,10 +64,53 @@ pub struct VoiceConfig {
     #[serde(default)]
     pub inference: Option<InferenceConfig>,
 
-    /// config.json の任意キー `speaker_embedding_dim` (top-level)。モデルの
-    /// `speaker_embedding` 入力の幅と照合する ([`resolve_speaker_embedding_dim`])。
-    #[serde(default)]
-    pub speaker_embedding_dim: Option<i64>,
+    /// config.json の任意キー `speaker_embedding_dim` (top-level、無いか
+    /// `null` なら `None`)。JSON の整数でない値 (小数・文字列・真偽値など) も
+    /// ここでは読み込みを止めずに [`ConfigDim::NotInteger`] として持ち、モデルの
+    /// 読み込み時に [`resolve_speaker_embedding_dim`] が `invalid-config-dim`
+    /// にする (モデルに `speaker_embedding` 入力が無ければ幅は使わないため)。
+    #[serde(default, deserialize_with = "deserialize_config_dim")]
+    pub speaker_embedding_dim: Option<ConfigDim>,
+}
+
+/// config.json の `speaker_embedding_dim` の値 (読んだまま)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigDim {
+    /// JSON の整数 (0 以下も含む。検査は [`resolve_speaker_embedding_dim`])。
+    Integer(i64),
+    /// JSON の整数でない値 (`192.5` / `"192"` / `true` など)。JSON の表記を持つ。
+    NotInteger(String),
+}
+
+impl From<i64> for ConfigDim {
+    fn from(value: i64) -> Self {
+        Self::Integer(value)
+    }
+}
+
+impl std::fmt::Display for ConfigDim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Integer(value) => write!(f, "{value}"),
+            Self::NotInteger(json) => f.write_str(json),
+        }
+    }
+}
+
+/// `speaker_embedding_dim` は型を問わず受け取る (`null` = キーが無いのと同じ)。
+/// 型の検査を serde の型エラーにせず、契約のコード `invalid-config-dim` で
+/// 止めるため。
+fn deserialize_config_dim<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ConfigDim>, D::Error> {
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Null => None,
+        serde_json::Value::Number(n) => Some(
+            n.as_i64()
+                .map_or_else(|| ConfigDim::NotInteger(n.to_string()), ConfigDim::Integer),
+        ),
+        other => Some(ConfigDim::NotInteger(other.to_string())),
+    })
 }
 
 impl Default for VoiceConfig {
@@ -173,26 +216,29 @@ fn speaker_embedding_error(code: &str, detail: String) -> PiperError {
 
 /// `speaker_embedding` 入力の幅をモデルの読み込み時に決める。
 ///
-/// - 入力が無い (`Absent`): 幅は不要 → `Ok(None)`。
-/// - config の `speaker_embedding_dim` が 0 以下 → `invalid-config-dim`。
+/// - 入力が無い (`Absent`): 幅は不要 → `Ok(None)` (config の値は見ない)。
+/// - config の `speaker_embedding_dim` が JSON の整数でない、または 0 以下
+///   → `invalid-config-dim`。
 /// - 静的な軸: その値。config があって違えば `config-dim-mismatch`。
 /// - 動的な軸: config の値。config も無ければ `dim-unknown`
 ///   (192 / 256 を黙って使わない)。
 pub fn resolve_speaker_embedding_dim(
     axis: SpeakerEmbeddingAxis,
-    config_dim: Option<i64>,
+    config_dim: Option<&ConfigDim>,
 ) -> Result<Option<usize>, PiperError> {
     if axis == SpeakerEmbeddingAxis::Absent {
         return Ok(None);
     }
     let config_dim = match config_dim {
-        Some(d) if d <= 0 => {
+        Some(ConfigDim::Integer(d)) if *d > 0 => Some(*d as usize),
+        Some(invalid) => {
             return Err(speaker_embedding_error(
                 "invalid-config-dim",
-                format!("config.json speaker_embedding_dim is {d}, must be a positive integer"),
+                format!(
+                    "config.json speaker_embedding_dim is {invalid}, must be a positive integer"
+                ),
             ));
         }
-        Some(d) => Some(d as usize),
         None => None,
     };
     match (axis, config_dim) {
@@ -240,7 +286,7 @@ impl Default for AudioConfig {
     }
 }
 
-/// config.json の `phoneme_type`。
+/// config.json の `phoneme_type`。キーが無ければ [`PhonemeType::Multilingual`]。
 ///
 /// 受け付けるのは小文字の完全一致 `openjtalk` / `bilingual` / `multilingual`
 /// だけ。`espeak` / `text` / 未知の値 / 空文字 / 大文字違い / 文字列でない値は、
@@ -249,10 +295,20 @@ impl Default for AudioConfig {
 /// `bilingual` は旧名で、`multilingual` と同じ phonemizer を使う。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PhonemeType {
+    /// 読み込み時に `unsupported-phoneme-type` で弾く値。config.json から
+    /// この値になることはない (API 互換のために残している)。
+    #[deprecated(note = "config.json `phoneme_type: espeak` fails to load with \
+                `unsupported-phoneme-type` (#1082); no config reads as this value")]
+    Espeak,
     OpenJTalk,
     Bilingual,
     #[default]
     Multilingual,
+    /// 読み込み時に `unsupported-phoneme-type` で弾く値。config.json から
+    /// この値になることはない (API 互換のために残している)。
+    #[deprecated(note = "config.json `phoneme_type: text` fails to load with \
+                `unsupported-phoneme-type` (#1082); no config reads as this value")]
+    Text,
 }
 
 impl PhonemeType {
@@ -269,12 +325,14 @@ impl PhonemeType {
         }
     }
 
-    /// 使う phonemizer の種類: `"openjtalk"` か `"multilingual"`
-    /// (`bilingual` は `multilingual` と同じ phonemizer)。
-    pub fn phonemizer_kind(self) -> &'static str {
+    /// 使う phonemizer の種類: `Some("openjtalk")` か `Some("multilingual")`
+    /// (`bilingual` は `multilingual` と同じ phonemizer)。非推奨の `Espeak` /
+    /// `Text` は phonemizer が無いので `None`。
+    pub fn phonemizer_kind(self) -> Option<&'static str> {
         match self {
-            Self::OpenJTalk => "openjtalk",
-            Self::Bilingual | Self::Multilingual => "multilingual",
+            Self::OpenJTalk => Some("openjtalk"),
+            Self::Bilingual | Self::Multilingual => Some("multilingual"),
+            _ => None,
         }
     }
 }
@@ -287,7 +345,12 @@ fn unsupported_phoneme_type(got: &str) -> String {
 }
 
 impl<'de> Deserialize<'de> for PhonemeType {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    // The generic is named `__D` like serde's derive, so the listed public
+    // API (cargo-public-api) is the same as before the manual impl.
+    fn deserialize<__D>(deserializer: __D) -> Result<Self, __D::Error>
+    where
+        __D: Deserializer<'de>,
+    {
         match serde_json::Value::deserialize(deserializer)? {
             serde_json::Value::String(s) => Self::parse(&s).map_err(serde::de::Error::custom),
             other => Err(serde::de::Error::custom(unsupported_phoneme_type(
@@ -361,6 +424,19 @@ impl VoiceConfig {
     /// lid テンソルが必要か
     pub fn needs_lid(&self) -> bool {
         self.is_multilingual()
+    }
+
+    /// prosody_features テンソルが必要か (config からの推定)
+    ///
+    /// 読み込める `phoneme_type` (`openjtalk` / `bilingual` / `multilingual`)
+    /// はどれも prosody を使うので、config.json から読んだ設定では常に `true`。
+    /// モデルが実際に `prosody_features` を受け取るかは ONNX の入力で決まる
+    /// (`ModelCapabilities::has_prosody`)。
+    #[deprecated(note = "every phoneme_type that loads uses prosody features (#1082); \
+                check the model's `prosody_features` input \
+                (`ModelCapabilities::has_prosody`) instead")]
+    pub fn needs_prosody(&self) -> bool {
+        self.phoneme_type.phonemizer_kind().is_some()
     }
 
     /// config.json のフォールバック検索

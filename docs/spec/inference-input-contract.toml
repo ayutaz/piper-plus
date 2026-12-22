@@ -33,7 +33,7 @@
 #   config.json reading (scales order, phoneme_type, speaker_embedding width):
 #                       one resolver per runtime, listed in [scales.resolution]
 #                       fallback_sites / no_default_sites and the consumers below.
-#   Rust:               src/rust/piper-core/src/engine.rs        (PiperEngine::synthesize)
+#   Rust:               src/rust/piper-core/src/engine.rs        (OnnxEngine::synthesize; scales via config::resolve_scales)
 #                       src/rust/piper-core/src/config.rs        (config validation)
 #   Go:                 src/go/piperplus/synthesize.go           (Synthesize)
 #                       src/go/piperplus/config.go               (config parsing)
@@ -425,17 +425,17 @@ forbid = [
 [[scales.resolution.no_default_sites]]
 runtime = "rust"
 path = "src/rust/piper-core/src/engine.rs"
-entry = "SynthesisRequest scale fields"
+entry = "SynthesisRequest::default takes the DEFAULT_* constants (f32 fields are explicit values)"
 forbid = [
-    'pub\s+(?:noise_scale|length_scale|noise_w)\s*:\s*f32\b',
+    'impl Default for SynthesisRequest \{\s*fn default\(\) -> Self \{\s*Self \{[^}]*\b(?:noise_scale|length_scale|noise_w)\s*:\s*-?[0-9]',
 ]
 
 [[scales.resolution.no_default_sites]]
 runtime = "rust"
 path = "src/rust/piper-core/src/voice.rs"
-entry = "SynthesisOptions scale fields"
+entry = "SynthesisParams::default takes the DEFAULT_* constants (f32 fields are explicit values)"
 forbid = [
-    'pub\s+(?:noise_scale|length_scale|noise_w)\s*:\s*f32\b',
+    'impl Default for SynthesisParams \{\s*fn default\(\) -> Self \{\s*Self \{[^}]*\b(?:noise_scale|length_scale|noise_w)\s*:\s*-?[0-9]',
 ]
 
 [[scales.resolution.no_default_sites]]
@@ -504,6 +504,17 @@ forbid = [
 # load with the error code below; no runtime falls back to another phonemizer
 # (before #1082 Go synthesized "espeak" with the English G2P, C++ warned and
 # used multilingual, Rust failed on an absent key, C# and JS never looked).
+# Only an absent key means "multilingual": a present key whose value is not a
+# string (null, a number) fails like an unknown value.
+# The value picks the phonemizer: "openjtalk" uses the Japanese phonemizer for
+# the whole text (no language detection, language hints ignored) and writes
+# the ids without PAD (BOS, id..., EOS; a sentence-final question marker in
+# the map ends the utterance instead of EOS), "multilingual" / "bilingual" the
+# multilingual phonemizer and layout (every runtime, the npm library and the
+# Rust WasmPhonemizer included).
+# language_id_map is required only when num_languages > 1; a single-language
+# config without it loads (the warning for a missing map is #1019's rule), so
+# an absent phoneme_type (= multilingual) does not by itself demand the map.
 [phoneme_type]
 config_key = "phoneme_type"
 default = "multilingual"
@@ -511,6 +522,9 @@ accepted = ["openjtalk", "bilingual", "multilingual"]
 aliases = { bilingual = "multilingual" }
 matching = "exact"
 checked_when = "voice-load"
+non_string_value = "error"
+phonemizer = { openjtalk = "japanese", multilingual = "multilingual" }
+language_id_map_required_when = "num_languages > 1"
 fixture = "tests/fixtures/config/config_interpretation_cases.json"
 consumers = [
     { runtime = "python-runtime", path = "src/python_run/tests/test_config_interpretation_contract.py" },
@@ -526,6 +540,15 @@ consumers = [
     { runtime = "cpp", path = "src/cpp/tests/test_c_api_config_interpretation.cpp" },
     { runtime = "cpp", path = "src/cpp/tests/test_cli_config_interpretation.cpp" },
     { runtime = "wasm-js", path = "src/wasm/openjtalk-web/test/js/test-config-interpretation.js" },
+    { runtime = "rust", path = "src/rust/piper-wasm/src/lib.rs" },
+]
+# Tests that run an openjtalk config through the npm library / Rust
+# WasmPhonemizer and compare the ids with the Python runtime's
+# (tests/fixtures/g2p/ja_openjtalk_runtime_ids.json).
+openjtalk_phonemizer_tests = [
+    "src/wasm/openjtalk-web/test/js/test-config-interpretation.js",
+    "src/wasm/openjtalk-web/test/js/test-g2p-golden-parity.js",
+    "src/rust/piper-wasm/src/lib.rs",
 ]
 
 [phoneme_type.error_codes]
@@ -647,7 +670,9 @@ description = "v2 zero-shot canonical. New v2 exports use this dim; the encoder 
 #     (config-dim-mismatch otherwise).
 #   - dynamic axis (symbolic / -1 / 0): the config's speaker_embedding_dim;
 #     without it the load fails (dim-unknown). No runtime assumes 192 or 256.
-#   - config value not a positive integer: invalid-config-dim.
+#   - config value not a positive JSON integer (0, negative, a fraction, a
+#     string such as "192", a boolean): invalid-config-dim, never a JSON
+#     type error of the runtime's parser.
 #   - no speaker_embedding input: no width is needed and the config key is
 #     ignored.
 # The resolved width is used for the zero embedding fed when the caller gives

@@ -82,32 +82,31 @@ inline PhonemeIdConfig phonemeIdConfigFor(const PhonemizeConfig& phonemizeConfig
 }
 
 struct SynthesisConfig {
-  // VITS inference settings. loadVoice() sets them from the config's
-  // `inference` section (resolveInferenceScales, config_interpretation.hpp).
-  float noiseScale = DEFAULT_NOISE_SCALE;
-  float lengthScale = DEFAULT_LENGTH_SCALE;
-  float noiseW = DEFAULT_NOISE_W;
+    // VITS inference settings. loadVoice() sets them from the config's
+    // `inference` section (resolveInferenceScales, config_interpretation.hpp).
+    float noiseScale = DEFAULT_NOISE_SCALE;
+    float lengthScale = DEFAULT_LENGTH_SCALE;
+    float noiseW = DEFAULT_NOISE_W;
 
-  // Audio settings
-  int sampleRate = 22050;
-  int sampleWidth = 2; // 16-bit
-  int channels = 1;    // mono
+    // Audio settings
+    int sampleRate = 22050;
+    int sampleWidth = 2;  // 16-bit
+    int channels = 1;     // mono
 
-  // Speaker id from 0 to numSpeakers - 1
-  std::optional<SpeakerId> speakerId;
+    // Speaker id from 0 to numSpeakers - 1
+    std::optional<SpeakerId> speakerId;
 
-  // Speaker embedding for zero-shot TTS / voice cloning. Its length must be
-  // ModelSession::speakerEmbeddingDim (else synthesis fails with
-  // "piper-plus: speaker_embedding: wrong-dim").
-  std::optional<std::vector<float>> speakerEmbedding;
+    // Speaker embedding for zero-shot TTS / voice cloning. Its length must be
+    // ModelSession::speakerEmbeddingDim (else synthesis fails with
+    // "piper-plus: speaker_embedding: wrong-dim").
+    std::optional<std::vector<float>> speakerEmbedding;
 
-  // Language id from 0 to numLanguages - 1
-  std::optional<LanguageId> languageId;
+    // Language id from 0 to numLanguages - 1
+    std::optional<LanguageId> languageId;
 
-  // Extra silence
-  float sentenceSilenceSeconds = 0.2f;
-  std::optional<std::map<piper::Phoneme, float>> phonemeSilenceSeconds;
-
+    // Extra silence
+    float sentenceSilenceSeconds = 0.2f;
+    std::optional<std::map<piper::Phoneme, float>> phonemeSilenceSeconds;
 };
 
 struct ModelConfig {
@@ -155,9 +154,9 @@ struct ModelSession {
 // duplicating tensor-construction logic.
 struct InferenceInputs {
   std::vector<int64_t> phonemeIds;
-  float noiseScale  = DEFAULT_NOISE_SCALE;
+  float noiseScale = DEFAULT_NOISE_SCALE;
   float lengthScale = DEFAULT_LENGTH_SCALE;
-  float noiseW      = DEFAULT_NOISE_W;
+  float noiseW = DEFAULT_NOISE_W;
   std::optional<int64_t> speakerId;
   std::optional<int64_t> languageId;
   // Flat [a1,a2,a3, a1,a2,a3, ...] per phoneme. Empty = no prosody.

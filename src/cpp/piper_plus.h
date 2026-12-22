@@ -93,7 +93,15 @@ typedef struct PiperPlusConfig {
 /** Value of noise_scale / length_scale / noise_w that leaves the scale to the
  *  voice: the config's `inference` section (noise_w, else the legacy
  *  noise_scale_w), else 0.4 / 1.0 / 0.5. piper_plus_default_options() returns
- *  it for all three. Any negative value or NaN means the same. */
+ *  it for all three. Any negative value or NaN means the same.
+ *
+ *  Behaviour change since #1071: piper_plus_default_options() used to return
+ *  0.4 / 1.0 / 0.5, which reached the model as explicit values, so the
+ *  config's `inference` section was ignored. It now returns this value, so a
+ *  caller that passes the defaults unchanged (or NULL options) synthesizes
+ *  with the config's `inference` section, e.g. 0.667 / 1.0 / 0.8 for zs-v1.
+ *  To keep the old output, set the three fields to 0.4 / 1.0 / 0.5 yourself.
+ *  The struct layout (ABI) is unchanged. */
 #define PIPER_PLUS_SCALE_FROM_CONFIG (-1.0f)
 
 /** @note A scale the caller sets wins over the config, even when it equals
@@ -107,9 +115,9 @@ typedef struct PiperPlusConfig {
 typedef struct PiperPlusSynthOptions {
     int32_t speaker_id;                 /* Speaker index (default: 0) */
     int32_t language_id;                /* Language index (-1 = auto-detect, default: -1) */
-    float   noise_scale;                /* VITS noise_scale (default: PIPER_PLUS_SCALE_FROM_CONFIG) */
-    float   length_scale;               /* VITS length_scale (default: PIPER_PLUS_SCALE_FROM_CONFIG) */
-    float   noise_w;                    /* VITS noise_w (default: PIPER_PLUS_SCALE_FROM_CONFIG) */
+    float noise_scale;  /* VITS noise_scale (default: PIPER_PLUS_SCALE_FROM_CONFIG) */
+    float length_scale; /* VITS length_scale (default: PIPER_PLUS_SCALE_FROM_CONFIG) */
+    float noise_w;      /* VITS noise_w (default: PIPER_PLUS_SCALE_FROM_CONFIG) */
     float   sentence_silence_sec;       /* Silence between sentences in sec (default: 0.2) */
     const float *speaker_embedding;     /* Voice cloning: float32 embedding (NULL = use speaker_id) */
     int32_t      speaker_embedding_dim; /* Number of elements in speaker_embedding (0 = disabled) */
@@ -138,7 +146,15 @@ PIPER_PLUS_API void             piper_plus_free(PiperPlusEngine *engine);
 
 /* speaker_id 0, language_id -1 (auto), sentence_silence_sec 0.2 and
  * PIPER_PLUS_SCALE_FROM_CONFIG for noise_scale / length_scale / noise_w, so
- * the voice's config.json `inference` section applies unless a field is set. */
+ * the voice's config.json `inference` section applies unless a field is set.
+ *
+ * Changed in #1071: before, the three scales were 0.4 / 1.0 / 0.5 and were
+ * passed as explicit values, so options taken from here (or NULL options)
+ * ignored the config's `inference` section. Now those callers get the
+ * config's values (then 0.4 / 1.0 / 0.5 when the config has none), which can
+ * change the audio of a voice whose config sets them (zs-v1: 0.667 / 1.0 /
+ * 0.8). Set the fields to 0.4 / 1.0 / 0.5 to keep the old output. The
+ * PiperPlusSynthOptions layout (ABI) is unchanged. */
 PIPER_PLUS_API PiperPlusSynthOptions piper_plus_default_options(void);
 
 /* ===== One-shot synthesis ===== */

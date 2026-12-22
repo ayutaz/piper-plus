@@ -10,13 +10,17 @@
 //     "from the config" must give exactly the samples of the same values
 //     passed explicitly, and length_scale changes the length.
 //   * phoneme_type / speaker_embedding_dim errors fail piper_plus_create with
-//     PIPER_PLUS_ERR_CONFIG and a message carrying the contract's code.
+//     PIPER_PLUS_ERR_CONFIG and a message carrying the contract's code: every
+//     phoneme_type case (null and a number included), and every
+//     speaker_embedding_dim case with an in-tree model (a fraction, a string
+//     and a boolean included).
 //
 // Expected values and codes come from
 // tests/fixtures/config/config_interpretation_cases.json.
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -37,6 +41,7 @@ namespace {
 
 const fs::path kSourceDir(PIPER_PLUS_SOURCE_DIR);
 const fs::path kModel = kSourceDir / "test/models/zero-shot-test.onnx";
+const fs::path kNoInputModel = kSourceDir / "test/models/multilingual-test-medium.onnx";
 const char* kText = "a no.";
 
 json readJson(const fs::path& p) {
@@ -67,9 +72,10 @@ struct CreateResult {
     std::string error;
 };
 
-CreateResult create(const json& config, const std::string& stem) {
+CreateResult create(const json& config, const std::string& stem,
+                    const fs::path& modelPath = kModel) {
     const auto cfgPath = writeTempConfig(config, stem);
-    const std::string model = kModel.string();
+    const std::string model = modelPath.string();
     const std::string cfg = cfgPath.string();
     PiperPlusConfig c;
     std::memset(&c, 0, sizeof(c));
@@ -220,17 +226,54 @@ TEST_F(CApiConfigInterpretation, UnsupportedPhonemeTypeFailsCreate) {
     }
 }
 
-TEST_F(CApiConfigInterpretation, ConfigWidthThatDisagreesWithTheModelFailsCreate) {
+// Every fixture case whose model is in the tree goes through
+// piper_plus_create: a static 192 axis (zero-shot-test.onnx) and no
+// speaker_embedding input (multilingual-test-medium.onnx). A width the case
+// expects is the one a caller's embedding must have. The dynamic-axis cases
+// have no in-tree model (test_config_interpretation covers them).
+TEST_F(CApiConfigInterpretation, SpeakerEmbeddingWidthFollowsEveryFixtureCaseWithAnInTreeModel) {
     const auto& section = fixture().at("speaker_embedding_dim");
-    auto cfg = baseConfig();
-    cfg[section.at("config_key").get<std::string>()] = 256;
-    auto r = create(cfg, "dim_mismatch");
-    EXPECT_EQ(r.status, PIPER_PLUS_ERR_CONFIG) << r.error;
-    EXPECT_EQ(r.engine, nullptr);
-    EXPECT_NE(r.error.find(section.at("error_prefix").get<std::string>() + "config-dim-mismatch"),
-              std::string::npos)
-        << r.error;
-    if (r.engine) piper_plus_free(r.engine);
+    const auto key = section.at("config_key").get<std::string>();
+    const bool haveNoInputModel = fs::exists(kNoInputModel);
+    int checked = 0;
+    for (const auto& c : section.at("cases")) {
+        const auto name = c.at("name").get<std::string>();
+        const auto& g = c.at("graph_dim");
+        fs::path model;
+        if (g.is_number_integer() && g.get<int64_t>() == 192) {
+            model = kModel;
+        } else if (g.is_null() && haveNoInputModel) {
+            model = kNoInputModel;
+        } else {
+            continue;
+        }
+        auto cfg = readJson(fs::path(model.string() + ".json"));
+        cfg.erase(key);
+        if (!c.at("config_dim").is_null()) cfg[key] = c.at("config_dim");
+        ++checked;
+
+        auto r = create(cfg, "dim_" + name, model);
+        if (c.contains("expected_error")) {
+            const auto want = section.at("error_prefix").get<std::string>() +
+                              c.at("expected_error").get<std::string>();
+            EXPECT_EQ(r.status, PIPER_PLUS_ERR_CONFIG) << name << ": " << r.error;
+            EXPECT_EQ(r.engine, nullptr) << name;
+            EXPECT_NE(r.error.find(want), std::string::npos) << name << ": " << r.error;
+            if (r.engine) piper_plus_free(r.engine);
+            continue;
+        }
+        ASSERT_EQ(r.status, PIPER_PLUS_OK) << name << ": " << r.error;
+        if (!c.at("expected").is_null()) {
+            std::vector<float> emb(c.at("expected").get<size_t>(), 0.01f);
+            auto opts = piper_plus_default_options();
+            opts.speaker_embedding = emb.data();
+            opts.speaker_embedding_dim = static_cast<int32_t>(emb.size());
+            EXPECT_FALSE(synthesize(r.engine, &opts).empty()) << name;
+        }
+        piper_plus_free(r.engine);
+    }
+    // 7 cases have a static 192 axis; 2 more have no input when that model exists.
+    EXPECT_GE(checked, haveNoInputModel ? 9 : 7);
 }
 
 TEST_F(CApiConfigInterpretation, EmbeddingOfAnotherWidthIsRejected) {
@@ -247,8 +290,7 @@ TEST_F(CApiConfigInterpretation, EmbeddingOfAnotherWidthIsRejected) {
     EXPECT_NE(rc, PIPER_PLUS_OK);
     const char* err = piper_plus_get_last_error();
     ASSERT_NE(err, nullptr);
-    EXPECT_NE(std::string(err).find("piper-plus: speaker_embedding: wrong-dim"),
-              std::string::npos)
+    EXPECT_NE(std::string(err).find("piper-plus: speaker_embedding: wrong-dim"), std::string::npos)
         << err;
     piper_plus_free_audio(samples);
 

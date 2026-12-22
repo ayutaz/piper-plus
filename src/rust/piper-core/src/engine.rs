@@ -24,7 +24,10 @@ use ort::session::builder::GraphOptimizationLevel;
 use ort::value::Tensor;
 
 use crate::audio::audio_float_to_int16;
-use crate::config::{InferenceConfig, SpeakerEmbeddingAxis, VoiceConfig};
+use crate::config::{
+    DEFAULT_LENGTH_SCALE, DEFAULT_NOISE_SCALE, DEFAULT_NOISE_W, InferenceConfig, Scales,
+    SpeakerEmbeddingAxis, VoiceConfig,
+};
 use crate::error::PiperError;
 
 /// VITS 小モデルの intra-op スレッド上限。
@@ -132,23 +135,51 @@ const PAUSE_TOKEN_ID: i64 = 0;
 
 /// 合成パラメータ
 ///
-/// `noise_scale` / `length_scale` / `noise_w` は呼び出し側が明示した値。
-/// `None` の項目は [`OnnxEngine::synthesize`] が config.json の `inference` 節、
-/// 無ければ既定値 0.4 / 1.0 / 0.5 で埋める
-/// ([`crate::config::resolve_scales`]、Issue #1071)。
-#[derive(Debug, Clone, Default)]
+/// `noise_scale` / `length_scale` / `noise_w` は呼び出し側が明示した値として
+/// そのまま推論に渡し、config.json の `inference` 節より優先する。
+/// `Default` の値は既定値 0.4 / 1.0 / 0.5
+/// ([`crate::config::DEFAULT_NOISE_SCALE`] ほか)。
+///
+/// 呼び出し側が指定しなかった scale を config の `inference` 節から取るには、
+/// [`OnnxEngine::resolve_scales`] で決めた値を [`SynthesisRequest::with_scales`]
+/// で入れる (Issue #1071)。
+#[derive(Debug, Clone)]
 pub struct SynthesisRequest {
     pub phoneme_ids: Vec<i64>,
     pub prosody_features: Option<Vec<[i32; 3]>>,
     pub speaker_id: Option<i64>,
     pub speaker_embedding: Option<Vec<f32>>,
     pub language_id: Option<i64>,
-    pub noise_scale: Option<f32>,
-    pub length_scale: Option<f32>,
-    pub noise_w: Option<f32>,
+    pub noise_scale: f32,
+    pub length_scale: f32,
+    pub noise_w: f32,
+}
+
+impl Default for SynthesisRequest {
+    fn default() -> Self {
+        Self {
+            phoneme_ids: Vec::new(),
+            prosody_features: None,
+            speaker_id: None,
+            speaker_embedding: None,
+            language_id: None,
+            noise_scale: DEFAULT_NOISE_SCALE,
+            length_scale: DEFAULT_LENGTH_SCALE,
+            noise_w: DEFAULT_NOISE_W,
+        }
+    }
 }
 
 impl SynthesisRequest {
+    /// `scales` (ふつうは [`OnnxEngine::resolve_scales`] で決めた値) を
+    /// `noise_scale` / `length_scale` / `noise_w` に入れる。
+    pub fn with_scales(mut self, scales: Scales) -> Self {
+        self.noise_scale = scales.noise_scale;
+        self.length_scale = scales.length_scale;
+        self.noise_w = scales.noise_w;
+        self
+    }
+
     /// 入力組み合わせの整合性を検証する。
     ///
     /// `speaker_id` と `speaker_embedding` は仕様上排他である:
@@ -235,10 +266,12 @@ pub struct ModelCapabilities {
     /// loaded ([`crate::config::resolve_speaker_embedding_dim`], Issue #1082):
     /// the graph's static width (checked against config.json
     /// `speaker_embedding_dim`), or the config value when the axis is
-    /// dynamic. `None` when the model has no `speaker_embedding` input.
+    /// dynamic. A dynamic axis without the config value fails the load
+    /// (`dim-unknown`); no 192 / 256 is assumed. `0` when the model has no
+    /// `speaker_embedding` input (`has_speaker_embedding` is false).
     /// Used for the Issue #426 zero embedding, the warmup and the length
     /// check of a caller's embedding (`wrong-dim`).
-    pub speaker_embedding_dim: Option<usize>,
+    pub speaker_embedding_dim: usize,
 }
 
 // ---------------------------------------------------------------------------
@@ -532,7 +565,7 @@ pub struct OnnxEngine {
     /// VITS hop length (samples per acoustic frame), used by the
     /// durations-based Strategy A post-trim (#356).
     hop_size: u32,
-    /// config.json の `inference` 節。リクエストで `None` の scales を埋める。
+    /// config.json の `inference` 節 ([`OnnxEngine::resolve_scales`] が使う)。
     inference: Option<InferenceConfig>,
 }
 
@@ -551,17 +584,18 @@ pub(crate) fn speaker_embedding_axis(session: &Session) -> SpeakerEmbeddingAxis 
 }
 
 /// Check a caller's `speaker_embedding` against the resolved width, or
-/// build the zero embedding (mask = 0) when the caller gave none.
+/// build the zero embedding (mask = 0) when the caller gave none. `dim` is
+/// the width resolved at load (`0` = not resolved).
 pub(crate) fn speaker_embedding_values(
     supplied: Option<&[f32]>,
-    dim: Option<usize>,
+    dim: usize,
 ) -> Result<Vec<f32>, PiperError> {
-    let dim = dim.ok_or_else(|| {
-        PiperError::Inference(format!(
+    if dim == 0 {
+        return Err(PiperError::Inference(format!(
             "{}dim-unknown (the speaker_embedding width was not resolved at load)",
             crate::config::SPEAKER_EMBEDDING_ERROR_PREFIX
-        ))
-    })?;
+        )));
+    }
     match supplied {
         Some(emb) if emb.len() != dim => Err(PiperError::InvalidArgument {
             reason: format!(
@@ -855,8 +889,9 @@ impl OnnxEngine {
         // instead of the first synthesis (Issue #1082; no 192 / 256 guess).
         let speaker_embedding_dim = crate::config::resolve_speaker_embedding_dim(
             speaker_embedding_axis(&session),
-            config.speaker_embedding_dim,
-        )?;
+            config.speaker_embedding_dim.as_ref(),
+        )?
+        .unwrap_or(0);
 
         let capabilities = ModelCapabilities {
             has_sid: has_input("sid"),
@@ -910,6 +945,21 @@ impl OnnxEngine {
         self.sample_rate
     }
 
+    /// 推論に渡す scales を決める (Issue #1071)。
+    ///
+    /// 呼び出し側が明示した値 (`Some`) > 読み込んだ config.json の `inference`
+    /// 節 (`noise_w` が無ければ旧キー `noise_scale_w`) > 既定値 0.4 / 1.0 / 0.5
+    /// ([`crate::config::resolve_scales`])。結果は
+    /// [`SynthesisRequest::with_scales`] でリクエストに入れる。
+    pub fn resolve_scales(
+        &self,
+        noise_scale: Option<f32>,
+        length_scale: Option<f32>,
+        noise_w: Option<f32>,
+    ) -> Scales {
+        crate::config::resolve_scales(self.inference.as_ref(), noise_scale, length_scale, noise_w)
+    }
+
     /// ONNX 推論を実行して音声を生成する。
     ///
     /// ONNX 入力テンソル順序:
@@ -954,27 +1004,18 @@ impl OnnxEngine {
             );
         }
 
-        // 明示されていない scales を config の inference 節 → 既定値で埋める
-        // (Issue #1071)。
-        let scales = crate::config::resolve_scales(
-            self.inference.as_ref(),
-            request.noise_scale,
-            request.length_scale,
-            request.noise_w,
-        );
-
         // --- Strategy B: Dynamic Scales Adjustment ---
         // 短い入力に対して noise_scale / noise_w を低減する。
         // original_len を使用して ratio を計算 (padding 前の実際の長さ基準)。
         let (noise_scale, noise_w) =
-            adjust_scales_for_short_text(original_len, scales.noise_scale, scales.noise_w);
+            adjust_scales_for_short_text(original_len, request.noise_scale, request.noise_w);
 
         if original_len < MIN_PHONEME_IDS {
             tracing::debug!(
                 "Short text scales: noise_scale {:.3} -> {:.3}, noise_w {:.3} -> {:.3}",
-                scales.noise_scale,
+                request.noise_scale,
                 noise_scale,
-                scales.noise_w,
+                request.noise_w,
                 noise_w,
             );
         }
@@ -996,7 +1037,7 @@ impl OnnxEngine {
         // 3. scales: float32 [3]
         let scales_tensor = Tensor::from_array((
             [3_usize],
-            vec![noise_scale, scales.length_scale, noise_w].into_boxed_slice(),
+            vec![noise_scale, request.length_scale, noise_w].into_boxed_slice(),
         ))
         .map_err(|e| PiperError::Inference(format!("scales tensor: {e}")))?;
 
@@ -1249,9 +1290,9 @@ impl OnnxEngine {
         dummy_ids[WARMUP_PHONEME_LENGTH - 1] = WARMUP_EOS_TOKEN;
         let dummy_request = SynthesisRequest {
             phoneme_ids: dummy_ids,
-            noise_scale: Some(WARMUP_NOISE_SCALE),
-            length_scale: Some(WARMUP_LENGTH_SCALE),
-            noise_w: Some(WARMUP_NOISE_W),
+            noise_scale: WARMUP_NOISE_SCALE,
+            length_scale: WARMUP_LENGTH_SCALE,
+            noise_w: WARMUP_NOISE_W,
             ..SynthesisRequest::default()
         };
         for i in 0..runs {
@@ -1331,9 +1372,9 @@ mod tests {
         assert!(req.prosody_features.is_none());
         assert!(req.speaker_id.is_none());
         assert!(req.language_id.is_none());
-        assert_eq!(req.noise_scale, None);
-        assert_eq!(req.length_scale, None);
-        assert_eq!(req.noise_w, None);
+        assert!((req.noise_scale - 0.4).abs() < 1e-6);
+        assert!((req.length_scale - 1.0).abs() < 1e-6);
+        assert!((req.noise_w - 0.5).abs() < 1e-6);
     }
 
     // -----------------------------------------------------------------------
@@ -1431,7 +1472,7 @@ mod tests {
             has_duration_output: false,
             has_speaker_embedding: false,
             has_speaker_embedding_mask: false,
-            speaker_embedding_dim: None,
+            speaker_embedding_dim: 0,
         };
         let debug = format!("{:?}", caps);
         assert!(debug.contains("has_sid: true"));
@@ -1482,7 +1523,7 @@ mod tests {
             has_duration_output: false,
             has_speaker_embedding: true,
             has_speaker_embedding_mask: true,
-            speaker_embedding_dim: Some(256),
+            speaker_embedding_dim: 256,
         };
         let debug = format!("{:?}", caps);
         assert!(debug.contains("has_speaker_embedding: true"));
@@ -1539,16 +1580,16 @@ mod tests {
             speaker_id: Some(42),
             speaker_embedding: None,
             language_id: Some(3),
-            noise_scale: Some(0.333),
-            length_scale: Some(1.5),
-            noise_w: Some(0.5),
+            noise_scale: 0.333,
+            length_scale: 1.5,
+            noise_w: 0.5,
         };
         assert_eq!(req.phoneme_ids.len(), 5);
         assert_eq!(req.speaker_id, Some(42));
         assert_eq!(req.language_id, Some(3));
-        assert!((req.noise_scale.unwrap() - 0.333).abs() < 1e-6);
-        assert!((req.length_scale.unwrap() - 1.5).abs() < 1e-6);
-        assert_eq!(req.noise_w, Some(0.5));
+        assert!((req.noise_scale - 0.333).abs() < 1e-6);
+        assert!((req.length_scale - 1.5).abs() < 1e-6);
+        assert!((req.noise_w - 0.5).abs() < 1e-6);
         let pf = req.prosody_features.as_ref().unwrap();
         assert_eq!(pf.len(), 5);
         assert_eq!(pf[0], [1, 2, 3]);
@@ -1564,7 +1605,7 @@ mod tests {
             has_duration_output: true,
             has_speaker_embedding: true,
             has_speaker_embedding_mask: true,
-            speaker_embedding_dim: Some(256),
+            speaker_embedding_dim: 256,
         };
         assert!(caps.has_sid);
         assert!(caps.has_spk_emb);
@@ -1583,7 +1624,7 @@ mod tests {
             has_duration_output: false,
             has_speaker_embedding: false,
             has_speaker_embedding_mask: false,
-            speaker_embedding_dim: None,
+            speaker_embedding_dim: 0,
         };
         assert!(!caps.has_sid);
         assert!(!caps.has_spk_emb);

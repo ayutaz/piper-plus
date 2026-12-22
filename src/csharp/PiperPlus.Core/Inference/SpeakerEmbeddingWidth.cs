@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.ML.OnnxRuntime;
 
 namespace PiperPlus.Core.Inference;
@@ -35,27 +36,60 @@ internal static class SpeakerEmbeddingWidth
 
     /// <summary>Resolve the width of a session's <c>speaker_embedding</c> input.</summary>
     /// <param name="inputs">The session's input metadata.</param>
-    /// <param name="configDim">config.json's <c>speaker_embedding_dim</c>, or <c>null</c> when absent.</param>
+    /// <param name="configDim">
+    /// config.json's raw <c>speaker_embedding_dim</c>; the default
+    /// (<see cref="JsonValueKind.Undefined"/>) or JSON <c>null</c> when absent.
+    /// </param>
     /// <returns>The width, or <c>null</c> when the model has no <c>speaker_embedding</c> input.</returns>
-    internal static int? Resolve(IReadOnlyDictionary<string, NodeMetadata> inputs, int? configDim) =>
+    internal static int? Resolve(IReadOnlyDictionary<string, NodeMetadata> inputs, JsonElement configDim) =>
         Resolve(inputs.ContainsKey("speaker_embedding"), GraphDim(inputs), configDim);
 
     /// <summary>Resolve the width from the graph and the config.</summary>
     /// <param name="hasInput">The model has a <c>speaker_embedding</c> input.</param>
     /// <param name="graphDim">The input's static second axis, or <c>null</c> when dynamic.</param>
-    /// <param name="configDim">config.json's <c>speaker_embedding_dim</c>, or <c>null</c> when absent.</param>
+    /// <param name="configDim">
+    /// config.json's raw <c>speaker_embedding_dim</c>; the default
+    /// (<see cref="JsonValueKind.Undefined"/>) or JSON <c>null</c> when absent.
+    /// </param>
     /// <returns>The width, or <c>null</c> when <paramref name="hasInput"/> is <c>false</c>.</returns>
     /// <exception cref="InvalidOperationException">
-    /// <c>invalid-config-dim</c> (config value &lt;= 0), <c>config-dim-mismatch</c>
-    /// (config differs from the static axis), <c>dim-unknown</c> (dynamic axis, no config value).
+    /// <c>invalid-config-dim</c> (config value not a JSON integer, or &lt;= 0),
+    /// <c>config-dim-mismatch</c> (config differs from the static axis),
+    /// <c>dim-unknown</c> (dynamic axis, no config value). A model without a
+    /// <c>speaker_embedding</c> input never fails.
     /// </exception>
-    internal static int? Resolve(bool hasInput, int? graphDim, int? configDim)
-    {
-        if (!hasInput)
-        {
-            return null;
-        }
+    internal static int? Resolve(bool hasInput, int? graphDim, JsonElement configDim) =>
+        hasInput ? Resolve(graphDim, ConfigValue(configDim)) : null;
 
+    /// <summary>
+    /// config.json's <c>speaker_embedding_dim</c> as an integer, or
+    /// <c>null</c> when absent (the default <see cref="JsonElement"/> or JSON
+    /// <c>null</c>).
+    /// </summary>
+    /// <param name="configDim">The raw JSON value.</param>
+    /// <returns>The integer, which may still be &lt;= 0, or <c>null</c>.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// <c>invalid-config-dim</c>: the value is not a JSON integer (a fraction,
+    /// a string, a boolean, ...), even one that reads as the graph's width.
+    /// </exception>
+    internal static int? ConfigValue(JsonElement configDim)
+    {
+        switch (configDim.ValueKind)
+        {
+            case JsonValueKind.Undefined:
+            case JsonValueKind.Null:
+                return null;
+            case JsonValueKind.Number when configDim.TryGetInt32(out int dim):
+                return dim;
+            default:
+                throw new InvalidOperationException(
+                    ErrorPrefix + $"invalid-config-dim (config.json speaker_embedding_dim is {configDim.GetRawText()}; "
+                    + "it must be a positive integer)");
+        }
+    }
+
+    private static int? Resolve(int? graphDim, int? configDim)
+    {
         if (configDim is <= 0)
         {
             throw new InvalidOperationException(

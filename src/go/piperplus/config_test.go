@@ -394,36 +394,37 @@ func TestVoiceConfig_HelperMethods(t *testing.T) {
 		multilingual bool
 		needsSID     bool
 		needsLID     bool
+		needsProsody bool
 	}{
 		{
 			name:         "single speaker, single language, multilingual type",
 			cfg:          VoiceConfig{NumSpeakers: 1, NumLanguages: 1, PhonemeType: PhonemeTypeMultilingual},
 			multiSpeaker: false, multilingual: false,
-			needsSID: false, needsLID: false,
+			needsSID: false, needsLID: false, needsProsody: true,
 		},
 		{
 			name:         "multi speaker, single language, multilingual type",
 			cfg:          VoiceConfig{NumSpeakers: 10, NumLanguages: 1, PhonemeType: PhonemeTypeMultilingual},
 			multiSpeaker: true, multilingual: false,
-			needsSID: true, needsLID: false,
+			needsSID: true, needsLID: false, needsProsody: true,
 		},
 		{
 			name:         "single speaker, multilingual, multilingual type",
 			cfg:          VoiceConfig{NumSpeakers: 1, NumLanguages: 6, PhonemeType: PhonemeTypeMultilingual},
 			multiSpeaker: false, multilingual: true,
-			needsSID: true, needsLID: true,
+			needsSID: true, needsLID: true, needsProsody: true,
 		},
 		{
 			name:         "multi speaker, multilingual, bilingual type",
 			cfg:          VoiceConfig{NumSpeakers: 330, NumLanguages: 2, PhonemeType: PhonemeTypeBilingual},
 			multiSpeaker: true, multilingual: true,
-			needsSID: true, needsLID: true,
+			needsSID: true, needsLID: true, needsProsody: true,
 		},
 		{
 			name:         "single speaker, single language, openjtalk type",
 			cfg:          VoiceConfig{NumSpeakers: 1, NumLanguages: 1, PhonemeType: PhonemeTypeOpenJTalk},
 			multiSpeaker: false, multilingual: false,
-			needsSID: false, needsLID: false,
+			needsSID: false, needsLID: false, needsProsody: true,
 		},
 	}
 
@@ -440,6 +441,9 @@ func TestVoiceConfig_HelperMethods(t *testing.T) {
 			}
 			if got := tt.cfg.NeedsLID(); got != tt.needsLID {
 				t.Errorf("NeedsLID() = %v, want %v", got, tt.needsLID)
+			}
+			if got := tt.cfg.NeedsProsody(); got != tt.needsProsody {
+				t.Errorf("NeedsProsody() = %v, want %v", got, tt.needsProsody)
 			}
 		})
 	}

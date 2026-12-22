@@ -121,9 +121,9 @@ fn make_request(embedding: Option<Vec<f32>>) -> SynthesisRequest {
     SynthesisRequest {
         phoneme_ids: ids,
         speaker_embedding: embedding,
-        noise_scale: Some(0.4),
-        noise_w: Some(0.5),
-        length_scale: Some(1.0),
+        noise_scale: 0.4,
+        noise_w: 0.5,
+        length_scale: 1.0,
         ..SynthesisRequest::default()
     }
 }

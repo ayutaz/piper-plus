@@ -750,7 +750,8 @@ export class PiperPlus {
   /**
    * The phonemizer kind config.json's `phoneme_type` selects: "multilingual"
    * (also for the legacy "bilingual" and when the key is absent) or
-   * "openjtalk". Null before initialization.
+   * "openjtalk", which reads every text with the Japanese phonemizer of the
+   * Rust WASM G2P whatever `language` is given. Null before initialization.
    * @returns {"multilingual"|"openjtalk"|null}
    */
   get phonemeType() {
@@ -832,9 +833,15 @@ export class PiperPlus {
 
       progress({ stage: "phonemizer", progress: 0, message: "Initializing phonemizer..." });
 
-      let languages = this._config.language_id_map
-        ? Object.keys(this._config.language_id_map)
-        : undefined;
+      // phoneme_type "openjtalk" (#1082): a Japanese-only model. As in the
+      // Python runtime, every text is read by the Japanese phonemizer (the
+      // Rust WASM, which then uses the openjtalk id layout), whatever
+      // language_id_map holds; piper_train.preprocess writes none for it.
+      let languages = this._isOpenJTalk()
+        ? ["ja"]
+        : this._config.language_id_map
+          ? Object.keys(this._config.language_id_map)
+          : undefined;
 
       const phonemizerMap = new Map();
       let wasmAdapter = null;
@@ -944,10 +951,22 @@ export class PiperPlus {
   }
 
   /**
-   * Detect language of text via the composite phonemizer.
+   * Whether config.json's `phoneme_type` is "openjtalk" (Issue #1082).
+   * @private
+   */
+  _isOpenJTalk() {
+    return this._phonemeType === "openjtalk";
+  }
+
+  /**
+   * Detect language of text via the composite phonemizer ("ja" for an
+   * openjtalk model).
    * @private
    */
   _detectLanguage(text) {
+    if (this._isOpenJTalk()) {
+      return "ja";
+    }
     const detected = this._phonemizer.detectLanguage(text);
     // When ja/zh were dropped by a failed WASM load, the remaining JS
     // detector no longer knows kana or CJK and reports such text as the
@@ -974,6 +993,11 @@ export class PiperPlus {
    * @private
    */
   async _textToPhonemeIds(text, language) {
+    // An openjtalk model reads every text in Japanese, whatever language the
+    // caller named (Python's PiperVoice ignores it too).
+    if (this._isOpenJTalk()) {
+      return this._phonemizer.encode(text, "ja");
+    }
     const reason = this._unavailableLanguages.get(language);
     if (reason !== undefined) {
       throw new Error(

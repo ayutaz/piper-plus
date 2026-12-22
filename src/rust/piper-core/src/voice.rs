@@ -140,7 +140,13 @@ where
 /// ```
 ///
 /// > **Note:** 低レベルの音素ID入力には既存の [`SynthesisRequest`] を使用してください。
-#[derive(Debug, Clone, Default)]
+///
+/// `noise_scale` / `length_scale` / `noise_w` は呼び出し側が明示した値として
+/// 推論に渡し、config.json の `inference` 節より優先する。`Default` の値は
+/// 既定値 0.4 / 1.0 / 0.5。指定しなかった scale を config の `inference` 節
+/// から取るには、[`PiperVoice::resolve_scales`] で決めた値を
+/// [`SynthesisParams::with_scales`] で入れる (Issue #1071)。
+#[derive(Debug, Clone)]
 pub struct SynthesisParams {
     /// Insert silence by splitting synthesis at configured phoneme boundaries.
     pub phoneme_silence: std::collections::HashMap<String, f32>,
@@ -148,17 +154,39 @@ pub struct SynthesisParams {
     pub speaker_id: Option<i64>,
     /// 言語オーバーライド (マルチリンガルモデル用、phonemizer の自動検出を上書き)
     pub language_override: Option<String>,
-    /// ノイズスケール (音声の変動量)。`None` なら config.json の `inference`
-    /// 節、無ければ 0.4 ([`crate::config::resolve_scales`]、Issue #1071)。
-    pub noise_scale: Option<f32>,
-    /// 長さスケール (話速、1.0 = 標準)。`None` なら config の `inference` 節、
-    /// 無ければ 1.0。
-    pub length_scale: Option<f32>,
-    /// ノイズスケール W (持続時間の変動量)。`None` なら config の `inference`
-    /// 節 (`noise_w`、無ければ旧キー `noise_scale_w`)、無ければ 0.5。
-    pub noise_w: Option<f32>,
+    /// ノイズスケール (音声の変動量、0.0-1.0)
+    pub noise_scale: f32,
+    /// 長さスケール (話速、1.0 = 標準)
+    pub length_scale: f32,
+    /// ノイズスケール W (持続時間の変動量)
+    pub noise_w: f32,
     /// Speaker embedding vector for voice cloning (overrides speaker_id).
     pub speaker_embedding: Option<Vec<f32>>,
+}
+
+impl Default for SynthesisParams {
+    fn default() -> Self {
+        Self {
+            phoneme_silence: std::collections::HashMap::new(),
+            speaker_id: None,
+            language_override: None,
+            noise_scale: crate::config::DEFAULT_NOISE_SCALE,
+            length_scale: crate::config::DEFAULT_LENGTH_SCALE,
+            noise_w: crate::config::DEFAULT_NOISE_W,
+            speaker_embedding: None,
+        }
+    }
+}
+
+impl SynthesisParams {
+    /// `scales` (ふつうは [`PiperVoice::resolve_scales`] で決めた値) を
+    /// `noise_scale` / `length_scale` / `noise_w` に入れる。
+    pub fn with_scales(mut self, scales: crate::config::Scales) -> Self {
+        self.noise_scale = scales.noise_scale;
+        self.length_scale = scales.length_scale;
+        self.noise_w = scales.noise_w;
+        self
+    }
 }
 
 /// テキストから音声を合成する高レベル API
@@ -234,7 +262,7 @@ impl PiperVoice {
         model_dir: Option<&Path>,
     ) -> Result<Box<dyn Phonemizer>, PiperError> {
         // `phoneme_type` was checked when the config was read: only openjtalk /
-        // bilingual / multilingual reach this point (#1082).
+        // bilingual / multilingual come from config.json (#1082).
         match config.phoneme_type {
             #[cfg(feature = "japanese")]
             crate::config::PhonemeType::OpenJTalk => Ok(Box::new(G2pAdapter::new(Box::new(
@@ -277,6 +305,12 @@ impl PiperVoice {
                     ),
                 ))))
             }
+            // The deprecated `Espeak` / `Text` (never read from a config: the
+            // load fails with `unsupported-phoneme-type`), when a caller builds
+            // the config by hand.
+            _ => Err(PiperError::UnsupportedLanguage {
+                code: format!("{:?}", config.phoneme_type),
+            }),
         }
     }
 
@@ -423,21 +457,12 @@ impl PiperVoice {
         params: &SynthesisParams,
     ) -> Result<SynthesisResult, PiperError> {
         if crate::ssml::SsmlParser::is_ssml(text) {
-            // `<prosody rate>` multiplies the length_scale the text would get
-            // without SSML: the caller's value, else config, else 1.0.
-            let base =
-                self.config
-                    .resolve_scales(params.noise_scale, params.length_scale, params.noise_w);
             return crate::segments::synthesize_ssml(
                 text,
                 self.config.audio.sample_rate,
                 |part, rate| {
-                    let segment_params = SynthesisParams {
-                        noise_scale: Some(base.noise_scale),
-                        length_scale: Some(base.length_scale * rate),
-                        noise_w: Some(base.noise_w),
-                        ..params.clone()
-                    };
+                    let mut segment_params = params.clone();
+                    segment_params.length_scale *= rate;
                     self.synthesize_with_params(part, &segment_params)
                 },
             );
@@ -593,9 +618,9 @@ impl PiperVoice {
             &SynthesisParams {
                 speaker_id,
                 language_override: language_override.map(String::from),
-                noise_scale: Some(noise_scale),
-                length_scale: Some(length_scale),
-                noise_w: Some(noise_w),
+                noise_scale,
+                length_scale,
+                noise_w,
                 ..Default::default()
             },
         )
@@ -664,7 +689,10 @@ impl PiperVoice {
         self.phonemizer.is_zh_en_dispatch_enabled()
     }
 
-    /// テキストを WAV ファイルに出力 (デフォルトパラメータ使用)
+    /// テキストを WAV ファイルに出力 (scales は指定なしとして扱う)
+    ///
+    /// scales を受け取らないので、config.json の `inference` 節、無ければ
+    /// 既定値 0.4 / 1.0 / 0.5 で合成する ([`Self::resolve_scales`]、Issue #1071)。
     pub fn text_to_wav_file(
         &mut self,
         text: &str,
@@ -672,14 +700,13 @@ impl PiperVoice {
         speaker_id: Option<i64>,
         speaker_embedding: Option<Vec<f32>>,
     ) -> Result<SynthesisResult, PiperError> {
-        let result = self.synthesize_with_params(
-            text,
-            &SynthesisParams {
-                speaker_id,
-                speaker_embedding,
-                ..Default::default()
-            },
-        )?;
+        let params = SynthesisParams {
+            speaker_id,
+            speaker_embedding,
+            ..Default::default()
+        }
+        .with_scales(self.resolve_scales(None, None, None));
+        let result = self.synthesize_with_params(text, &params)?;
         crate::audio::write_wav(output, result.sample_rate, &result.audio)?;
         Ok(result)
     }
@@ -734,6 +761,28 @@ impl PiperVoice {
     /// config への参照を返す
     pub fn config(&self) -> &VoiceConfig {
         &self.config
+    }
+
+    /// 推論に渡す scales を決める (Issue #1071)。
+    ///
+    /// 呼び出し側が明示した値 (`Some`) > config.json の `inference` 節
+    /// (`noise_w` が無ければ旧キー `noise_scale_w`) > 既定値 0.4 / 1.0 / 0.5
+    /// ([`crate::config::resolve_scales`])。明示した値が既定値と同じでも明示が
+    /// 勝つ。結果は [`SynthesisParams::with_scales`] で渡す:
+    ///
+    /// ```ignore
+    /// let params = SynthesisParams::default()
+    ///     .with_scales(voice.resolve_scales(None, Some(1.2), None));
+    /// let result = voice.synthesize_with_params("こんにちは", &params)?;
+    /// ```
+    pub fn resolve_scales(
+        &self,
+        noise_scale: Option<f32>,
+        length_scale: Option<f32>,
+        noise_w: Option<f32>,
+    ) -> crate::config::Scales {
+        self.config
+            .resolve_scales(noise_scale, length_scale, noise_w)
     }
 
     /// engine への参照を返す
@@ -1181,9 +1230,9 @@ mod tests {
             speaker_id: Some(0),
             speaker_embedding: None,
             language_id: None,
-            noise_scale: Some(0.4),
-            length_scale: Some(1.0),
-            noise_w: Some(0.5),
+            noise_scale: 0.4,
+            length_scale: 1.0,
+            noise_w: 0.5,
         };
         assert_eq!(request.phoneme_ids, ids);
         assert!(request.prosody_features.is_none());
@@ -1201,9 +1250,9 @@ mod tests {
             speaker_id: Some(3),
             speaker_embedding: None,
             language_id: Some(0),
-            noise_scale: Some(0.5),
-            length_scale: Some(1.2),
-            noise_w: Some(0.6),
+            noise_scale: 0.5,
+            length_scale: 1.2,
+            noise_w: 0.6,
         };
         assert_eq!(request.prosody_features.as_ref().unwrap().len(), 3);
         assert_eq!(request.prosody_features.as_ref().unwrap()[0], [-2, 1, 5]);
@@ -1219,9 +1268,9 @@ mod tests {
             speaker_id: Some(100),
             speaker_embedding: None,
             language_id: Some(2), // zh
-            noise_scale: Some(0.4),
-            length_scale: Some(1.0),
-            noise_w: Some(0.5),
+            noise_scale: 0.4,
+            length_scale: 1.0,
+            noise_w: 0.5,
         };
         assert_eq!(request.language_id, Some(2));
         assert_eq!(request.speaker_id, Some(100));
@@ -1408,9 +1457,9 @@ mod tests {
         let params = SynthesisParams::default();
         assert!(params.speaker_id.is_none());
         assert!(params.language_override.is_none());
-        assert_eq!(params.noise_scale, None);
-        assert_eq!(params.length_scale, None);
-        assert_eq!(params.noise_w, None);
+        assert!((params.noise_scale - 0.4).abs() < 1e-6);
+        assert!((params.length_scale - 1.0).abs() < 1e-6);
+        assert!((params.noise_w - 0.5).abs() < 1e-6);
     }
 
     #[test]
@@ -1423,9 +1472,9 @@ mod tests {
         assert_eq!(params.speaker_id, Some(42));
         assert_eq!(params.language_override.as_deref(), Some("ja"));
         // Other fields should be default
-        assert_eq!(params.noise_scale, None);
-        assert_eq!(params.length_scale, None);
-        assert_eq!(params.noise_w, None);
+        assert!((params.noise_scale - 0.4).abs() < 1e-6);
+        assert!((params.length_scale - 1.0).abs() < 1e-6);
+        assert!((params.noise_w - 0.5).abs() < 1e-6);
     }
 
     #[test]
@@ -1434,16 +1483,16 @@ mod tests {
             speaker_id: Some(5),
             language_override: Some("en".into()),
             phoneme_silence: Default::default(),
-            noise_scale: Some(0.333),
-            length_scale: Some(1.5),
-            noise_w: Some(0.5),
+            noise_scale: 0.333,
+            length_scale: 1.5,
+            noise_w: 0.5,
             speaker_embedding: None,
         };
         assert_eq!(params.speaker_id, Some(5));
         assert_eq!(params.language_override.as_deref(), Some("en"));
-        assert!((params.noise_scale.unwrap() - 0.333).abs() < 1e-6);
-        assert!((params.length_scale.unwrap() - 1.5).abs() < 1e-6);
-        assert_eq!(params.noise_w, Some(0.5));
+        assert!((params.noise_scale - 0.333).abs() < 1e-6);
+        assert!((params.length_scale - 1.5).abs() < 1e-6);
+        assert!((params.noise_w - 0.5).abs() < 1e-6);
     }
 
     #[test]
@@ -1456,7 +1505,7 @@ mod tests {
         let cloned = params.clone();
         assert_eq!(cloned.speaker_id, params.speaker_id);
         assert_eq!(cloned.language_override, params.language_override);
-        assert_eq!(cloned.noise_scale, params.noise_scale);
+        assert!((cloned.noise_scale - params.noise_scale).abs() < 1e-6);
     }
 
     #[test]

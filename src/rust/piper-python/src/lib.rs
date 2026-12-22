@@ -274,18 +274,14 @@ impl PiperVoice {
 
         let result = py.detach(move || {
             let inner = unsafe { inner_ptr.as_mut() };
-            inner.synthesize_with_params(
-                &text_owned,
-                &piper_core::SynthesisParams {
-                    speaker_id,
-                    speaker_embedding,
-                    language_override: language_owned,
-                    noise_scale,
-                    length_scale,
-                    noise_w,
-                    ..Default::default()
-                },
-            )
+            let params = synthesis_params(
+                inner.config(),
+                speaker_id,
+                speaker_embedding,
+                language_owned,
+                (noise_scale, length_scale, noise_w),
+            );
+            inner.synthesize_with_params(&text_owned, &params)
         });
 
         Ok(result.map_err(piper_err_to_pyerr)?.into())
@@ -338,20 +334,16 @@ impl PiperVoice {
 
         let results = py.detach(move || {
             let inner = unsafe { inner_ptr.as_mut() };
+            let params = synthesis_params(
+                inner.config(),
+                speaker_id,
+                speaker_embedding,
+                language,
+                (noise_scale, length_scale, noise_w),
+            );
             let mut out = Vec::with_capacity(texts.len());
             for text in &texts {
-                let r = inner.synthesize_with_params(
-                    text,
-                    &piper_core::SynthesisParams {
-                        speaker_id,
-                        speaker_embedding: speaker_embedding.clone(),
-                        language_override: language.clone(),
-                        noise_scale,
-                        length_scale,
-                        noise_w,
-                        ..Default::default()
-                    },
-                )?;
+                let r = inner.synthesize_with_params(text, &params)?;
                 out.push(r);
             }
             Ok::<_, piper_core::PiperError>(out)
@@ -407,16 +399,16 @@ impl PiperVoice {
 
         let result = py.detach(move || {
             let inner = unsafe { inner_ptr.as_mut() };
-            let r = inner.synthesize_with_params(
-                &text_owned,
-                &piper_core::SynthesisParams {
-                    speaker_id,
-                    speaker_embedding,
-                    noise_scale,
-                    noise_w,
-                    ..Default::default()
-                },
-            )?;
+            // No length_scale argument: it comes from the config's
+            // `inference` section, else 1.0.
+            let params = synthesis_params(
+                inner.config(),
+                speaker_id,
+                speaker_embedding,
+                None,
+                (noise_scale, None, noise_w),
+            );
+            let r = inner.synthesize_with_params(&text_owned, &params)?;
             piper_core::audio::write_wav(Path::new(&output_owned), r.sample_rate, &r.audio)?;
             Ok::<_, piper_core::PiperError>(r)
         });
@@ -540,9 +532,79 @@ fn piper_plus(m: &Bound<'_, PyModule>) -> PyResult<()> {
 // `PyErr`, so the `auto-initialize` feature is enabled in `[dev-dependencies]`
 // (Cargo.toml).  The cdylib (production wheel) keeps `extension-module` only
 // and is unaffected.
+/// The synthesis parameters of a binding call. `scales` are
+/// `(noise_scale, length_scale, noise_w)` as the Python caller gave them: a
+/// `None` takes the config's `inference` section, else 0.4 / 1.0 / 0.5, and
+/// a given value wins even when it equals the fallback
+/// (`piper_core::config::resolve_scales`, Issue #1071).
+fn synthesis_params(
+    config: &piper_core::VoiceConfig,
+    speaker_id: Option<i64>,
+    speaker_embedding: Option<Vec<f32>>,
+    language_override: Option<String>,
+    scales: (Option<f32>, Option<f32>, Option<f32>),
+) -> piper_core::SynthesisParams {
+    piper_core::SynthesisParams {
+        speaker_id,
+        speaker_embedding,
+        language_override,
+        ..Default::default()
+    }
+    .with_scales(config.resolve_scales(scales.0, scales.1, scales.2))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{SendPtr, piper_err_to_pyerr};
+    use super::{SendPtr, piper_err_to_pyerr, synthesis_params};
+
+    // -----------------------------------------------------------------
+    // Scales (Issue #1071): None = config `inference` section > fallback.
+    // Cases: tests/fixtures/config/config_interpretation_cases.json
+    // (piper-core/tests/test_config_interpretation.rs runs all of them).
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn test_unset_scales_come_from_the_config_inference_section()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let zs_v1 = piper_core::VoiceConfig::from_json_str(
+            r#"{"inference": {"noise_scale": 0.667, "length_scale": 1.0, "noise_w": 0.8}}"#,
+        )?;
+        let scales = |p: piper_core::SynthesisParams| (p.noise_scale, p.length_scale, p.noise_w);
+        assert_eq!(
+            scales(synthesis_params(
+                &zs_v1,
+                None,
+                None,
+                None,
+                (None, None, None)
+            )),
+            (0.667, 1.0, 0.8)
+        );
+        // An explicit value wins, even one equal to the fallback.
+        assert_eq!(
+            scales(synthesis_params(
+                &zs_v1,
+                None,
+                None,
+                None,
+                (Some(0.4), None, Some(0.5))
+            )),
+            (0.4, 1.0, 0.5)
+        );
+        let legacy =
+            piper_core::VoiceConfig::from_json_str(r#"{"inference": {"noise_scale_w": 0.9}}"#)?;
+        assert_eq!(
+            scales(synthesis_params(
+                &legacy,
+                Some(3),
+                None,
+                Some("ja".into()),
+                (None, None, None)
+            )),
+            (0.4, 1.0, 0.9)
+        );
+        Ok(())
+    }
     use pyo3::Python;
     use pyo3::exceptions::{PyIOError, PyRuntimeError, PyValueError};
 

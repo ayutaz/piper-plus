@@ -7,12 +7,15 @@
 //     `inference` section (noise_w, else the legacy noise_scale_w), then
 //     0.4 / 1.0 / 0.5. With noise 0 the model is deterministic, so the WAV
 //     bytes tell which scales were used.
-//   * an unsupported phoneme_type makes the CLI exit non-zero with the code.
+//   * every unsupported phoneme_type (null and a number included) and every
+//     speaker_embedding_dim error with an in-tree model (a fraction, a string
+//     and a boolean included) makes the CLI exit non-zero with the code.
 //
 // Codes and cases come from tests/fixtures/config/config_interpretation_cases.json.
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -38,6 +41,7 @@ namespace {
 const fs::path kSourceDir(PIPER_PLUS_SOURCE_DIR);
 const fs::path kCli(PIPER_PLUS_CLI_PATH);
 const fs::path kModel = kSourceDir / "test/models/zero-shot-test.onnx";
+const fs::path kNoInputModel = kSourceDir / "test/models/multilingual-test-medium.onnx";
 
 json readJson(const fs::path& p) {
     std::ifstream s(p);
@@ -68,11 +72,12 @@ std::string readFile(const fs::path& p) {
 
 struct CliRun {
     int status = -1;
-    std::string wav;     // bytes of the output WAV ("" if not written)
+    std::string wav;  // bytes of the output WAV ("" if not written)
     std::string log;  // what the CLI wrote to stderr
 };
 
-CliRun runCli(const json& config, const std::string& stem, const std::string& flags) {
+CliRun runCli(const json& config, const std::string& stem, const std::string& flags,
+              const fs::path& model = kModel) {
     const auto dir = workDir();
     const auto cfgPath = dir / (stem + ".onnx.json");
     const auto wavPath = dir / (stem + ".wav");
@@ -83,7 +88,7 @@ CliRun runCli(const json& config, const std::string& stem, const std::string& fl
     }
     fs::remove(wavPath);
     std::ostringstream cmd;
-    cmd << quoted(kCli) << " --model " << quoted(kModel) << " --config " << quoted(cfgPath)
+    cmd << quoted(kCli) << " --model " << quoted(model) << " --config " << quoted(cfgPath)
         << " --no-warmup --text \"a no.\" --output_file " << quoted(wavPath) << " " << flags
         << " 2> " << quoted(errPath);
 #ifdef _WIN32
@@ -137,12 +142,60 @@ TEST_F(CliConfigInterpretation, FlagsLeftOutComeFromTheConfigInferenceSection) {
 
 TEST_F(CliConfigInterpretation, UnsupportedPhonemeTypeStopsTheCli) {
     const auto& section = fixture().at("phoneme_type");
-    const auto want = section.at("error_prefix").get<std::string>() +
-                      section.at("error_code").get<std::string>();
-    auto cfg = baseConfig();
-    cfg["phoneme_type"] = "espeak";
-    const auto r = runCli(cfg, "espeak", "");
-    EXPECT_NE(r.status, 0);
-    EXPECT_TRUE(r.wav.empty());
-    EXPECT_NE(r.log.find(want), std::string::npos) << r.log;
+    int checked = 0;
+    for (const auto& c : section.at("cases")) {
+        if (!c.contains("expected_error")) continue;
+        const auto name = c.at("name").get<std::string>();
+        const auto want = section.at("error_prefix").get<std::string>() +
+                          c.at("expected_error").get<std::string>();
+        auto cfg = baseConfig();
+        cfg["phoneme_type"] = c.at("value");
+        const auto r = runCli(cfg, "phoneme_type_" + name, "");
+        EXPECT_NE(r.status, 0) << name;
+        EXPECT_TRUE(r.wav.empty()) << name;
+        EXPECT_NE(r.log.find(want), std::string::npos) << name << ": " << r.log;
+        ++checked;
+    }
+    EXPECT_GE(checked, 7);
+}
+
+// Every speaker_embedding_dim case whose model is in the tree: a static 192
+// axis (zero-shot-test.onnx) and no speaker_embedding input
+// (multilingual-test-medium.onnx). The dynamic-axis cases have no in-tree
+// model (test_config_interpretation covers them).
+TEST_F(CliConfigInterpretation, SpeakerEmbeddingWidthFollowsEveryFixtureCaseWithAnInTreeModel) {
+    const auto& section = fixture().at("speaker_embedding_dim");
+    const auto key = section.at("config_key").get<std::string>();
+    const bool haveNoInputModel = fs::exists(kNoInputModel);
+    int checked = 0;
+    for (const auto& c : section.at("cases")) {
+        const auto name = c.at("name").get<std::string>();
+        const auto& g = c.at("graph_dim");
+        fs::path model;
+        if (g.is_number_integer() && g.get<int64_t>() == 192) {
+            model = kModel;
+        } else if (g.is_null() && haveNoInputModel) {
+            model = kNoInputModel;
+        } else {
+            continue;
+        }
+        auto cfg = readJson(fs::path(model.string() + ".json"));
+        cfg.erase(key);
+        if (!c.at("config_dim").is_null()) cfg[key] = c.at("config_dim");
+        ++checked;
+
+        const auto r = runCli(cfg, "dim_" + name, "", model);
+        if (c.contains("expected_error")) {
+            const auto want = section.at("error_prefix").get<std::string>() +
+                              c.at("expected_error").get<std::string>();
+            EXPECT_NE(r.status, 0) << name;
+            EXPECT_TRUE(r.wav.empty()) << name;
+            EXPECT_NE(r.log.find(want), std::string::npos) << name << ": " << r.log;
+            continue;
+        }
+        EXPECT_EQ(r.status, 0) << name << ": " << r.log;
+        EXPECT_GT(r.wav.size(), 44u) << name << ": " << r.log;
+    }
+    // 7 cases have a static 192 axis; 2 more have no input when that model exists.
+    EXPECT_GE(checked, haveNoInputModel ? 9 : 7);
 }

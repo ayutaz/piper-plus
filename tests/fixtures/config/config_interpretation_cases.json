@@ -75,7 +75,7 @@
     ]
   },
   "phoneme_type": {
-    "description": "config.json 'phoneme_type'. 'present' false means the key is absent. Accepted values are exact, lowercase strings; anything else fails when the voice is loaded with an error that contains the code. 'bilingual' is a legacy alias that every runtime phonemizes as 'multilingual'; 'expected_kind' is the phonemizer the runtime uses.",
+    "description": "config.json 'phoneme_type'. 'present' false means the key is absent. Accepted values are exact, lowercase strings; anything else fails when the voice is loaded with an error that contains the code. 'bilingual' is a legacy alias that every runtime phonemizes as 'multilingual'; 'expected_kind' is the phonemizer the runtime uses. A value that is not a string (null, a number) is unsupported too.",
     "default": "multilingual",
     "accepted": ["openjtalk", "bilingual", "multilingual"],
     "error_prefix": "piper-plus: config: ",
@@ -89,11 +89,13 @@
       {"name": "text", "present": true, "value": "text", "expected_error": "unsupported-phoneme-type"},
       {"name": "unknown_value", "present": true, "value": "klingon", "expected_error": "unsupported-phoneme-type"},
       {"name": "empty_string", "present": true, "value": "", "expected_error": "unsupported-phoneme-type"},
-      {"name": "wrong_case", "present": true, "value": "Multilingual", "expected_error": "unsupported-phoneme-type"}
+      {"name": "wrong_case", "present": true, "value": "Multilingual", "expected_error": "unsupported-phoneme-type"},
+      {"name": "null_value", "present": true, "value": null, "expected_error": "unsupported-phoneme-type"},
+      {"name": "non_string_value", "present": true, "value": 1, "expected_error": "unsupported-phoneme-type"}
     ]
   },
   "speaker_embedding_dim": {
-    "description": "Width of the speaker_embedding input, resolved when the voice is loaded. 'graph_dim' is the second axis of the model's speaker_embedding input: an integer, \"dynamic\" (symbolic / unknown axis) or null (the model has no speaker_embedding input). 'config_dim' is config.json's optional top-level 'speaker_embedding_dim' (null = key absent). The graph's static width wins; a config value is checked against it. 'expected' null means no width is needed (no speaker_embedding input). Errors fail the load with a message that contains the code.",
+    "description": "Width of the speaker_embedding input, resolved when the voice is loaded. 'graph_dim' is the second axis of the model's speaker_embedding input: an integer, \"dynamic\" (symbolic / unknown axis) or null (the model has no speaker_embedding input). 'config_dim' is config.json's optional top-level 'speaker_embedding_dim' (null = key absent). The graph's static width wins; a config value is checked against it. 'expected' null means no width is needed (no speaker_embedding input). Errors fail the load with a message that contains the code. A config value that is not a JSON integer (a fraction, a string, a boolean) is 'invalid-config-dim' even when it would equal the graph width; 192.0 is not a case because JavaScript cannot tell it from 192.",
     "config_key": "speaker_embedding_dim",
     "error_prefix": "piper-plus: speaker_embedding: ",
     "cases": [
@@ -109,7 +111,12 @@
       {"name": "graph_dynamic_config_zero", "graph_dim": "dynamic", "config_dim": 0, "expected_error": "invalid-config-dim"},
       {"name": "graph_192_config_negative", "graph_dim": 192, "config_dim": -1, "expected_error": "invalid-config-dim"},
       {"name": "no_input_no_config", "graph_dim": null, "config_dim": null, "expected": null},
-      {"name": "no_input_config_192", "graph_dim": null, "config_dim": 192, "expected": null}
+      {"name": "no_input_config_192", "graph_dim": null, "config_dim": 192, "expected": null},
+      {"name": "graph_192_config_fraction", "graph_dim": 192, "config_dim": 192.5, "expected_error": "invalid-config-dim"},
+      {"name": "graph_dynamic_config_fraction", "graph_dim": "dynamic", "config_dim": 192.5, "expected_error": "invalid-config-dim"},
+      {"name": "graph_192_config_string", "graph_dim": 192, "config_dim": "192", "expected_error": "invalid-config-dim"},
+      {"name": "graph_dynamic_config_string", "graph_dim": "dynamic", "config_dim": "192", "expected_error": "invalid-config-dim"},
+      {"name": "graph_192_config_boolean", "graph_dim": 192, "config_dim": true, "expected_error": "invalid-config-dim"}
     ]
   }
 }

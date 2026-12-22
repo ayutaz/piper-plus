@@ -344,6 +344,8 @@ export class PiperPlus {
   /**
    * Phonemizer kind selected by config.json `phoneme_type` ("bilingual" and
    * an absent key are "multilingual"), or null before initialization.
+   * "openjtalk" reads every text with the Japanese phonemizer of the Rust
+   * WASM G2P, whatever `language` is given, as the Python runtime does.
    */
   readonly phonemeType: PhonemizerKind | null;
 }

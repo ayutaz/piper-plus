@@ -16,16 +16,18 @@
  */
 
 #include <gtest/gtest.h>
+
 #include <cmath>
-#include <cstring>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <set>
 #include <string>
 #include <thread>
-#include <filesystem>
-#include "piper_plus.h"
+
 #include "config_interpretation.hpp"
+#include "piper_plus.h"
 
 // ===== Version tests =====
 

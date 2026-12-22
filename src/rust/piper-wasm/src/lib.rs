@@ -148,7 +148,7 @@ pub fn parse_ssml(text: &str) -> Result<String, JsValue> {
         .map_err(|e| create_wasm_error(ERROR_INTERNAL, &format!("SSML JSON encode failed: {e}")))
 }
 
-use piper_plus::config::VoiceConfig;
+use piper_plus::config::{PhonemeType, VoiceConfig};
 #[cfg(any(feature = "zh", feature = "zh-external"))]
 use piper_plus_g2p::chinese::ChinesePhonemizer;
 #[cfg(feature = "en")]
@@ -166,7 +166,7 @@ use piper_plus_g2p::portuguese::PortuguesePhonemizer;
 use piper_plus_g2p::spanish::SpanishPhonemizer;
 #[cfg(feature = "sv")]
 use piper_plus_g2p::swedish::SwedishPhonemizer;
-use piper_plus_g2p::{PhonemeIdMap, Phonemizer, PiperEncoder, UnknownTokenMode};
+use piper_plus_g2p::{PhonemeIdMap, Phonemizer, PiperEncoder, ProsodyInfo, UnknownTokenMode};
 
 /// Phonemization result returned to JavaScript.
 ///
@@ -225,9 +225,23 @@ impl PhonemizeResult {
 /// ```
 #[wasm_bindgen]
 pub struct WasmPhonemizer {
-    phonemizer: MultilingualPhonemizer,
+    backend: Backend,
     phoneme_id_map: PhonemeIdMap,
     encoder: PiperEncoder,
+}
+
+/// The phonemizer config.json's `phoneme_type` selects (#1082), as the
+/// Python runtime (`PiperVoice`) and piper-core choose it.
+enum Backend {
+    /// `multilingual`, its legacy alias `bilingual`, or no `phoneme_type`:
+    /// the languages of `language_id_map`, ids in the multilingual training
+    /// layout (`BOS, PAD, (id, PAD)..., EOS`).
+    Multilingual(Box<MultilingualPhonemizer>),
+    /// `openjtalk`: a single-language Japanese model. The Japanese
+    /// phonemizer reads the whole text, Latin letters and digits included
+    /// (OpenJTalk reads them itself), and ignores the language hint; the ids
+    /// are in the openjtalk layout ([`openjtalk_ids`]).
+    OpenJTalk(Box<dyn Phonemizer>),
 }
 
 impl std::fmt::Debug for WasmPhonemizer {
@@ -342,7 +356,9 @@ fn create_phonemizer(lang: &str) -> Result<Box<dyn Phonemizer>, String> {
 impl WasmPhonemizer {
     /// Create a new phonemizer from a config.json string.
     ///
-    /// The config must contain `phoneme_id_map` and `language_id_map`.
+    /// The config must contain `phoneme_id_map`, and `language_id_map`
+    /// unless its `phoneme_type` is `openjtalk` (a Japanese-only model,
+    /// which reads every text with the Japanese phonemizer; #1082).
     ///
     /// # Errors
     ///
@@ -366,6 +382,32 @@ impl WasmPhonemizer {
         config
             .validate()
             .map_err(|e| create_wasm_error(ERROR_CONFIG_PARSE, &format!("Invalid config: {e}")))?;
+
+        let encoder = PiperEncoder::new(config.phoneme_id_map.clone(), UnknownTokenMode::Skip)
+            .map_err(|e| {
+                create_wasm_error(
+                    ERROR_CONFIG_PARSE,
+                    &format!("Failed to create encoder: {e}"),
+                )
+            })?;
+
+        // phoneme_type "openjtalk" (#1082): Japanese only, whatever the
+        // language_id_map says (piper_train.preprocess writes none for it).
+        if config.phoneme_type == PhonemeType::OpenJTalk {
+            let japanese = create_phonemizer("ja").map_err(|e| {
+                create_wasm_error(
+                    ERROR_UNSUPPORTED_LANGUAGE,
+                    &format!(
+                        "Failed to initialise the Japanese phonemizer (phoneme_type openjtalk): {e}"
+                    ),
+                )
+            })?;
+            return Ok(WasmPhonemizer {
+                backend: Backend::OpenJTalk(japanese),
+                phoneme_id_map: config.phoneme_id_map,
+                encoder,
+            });
+        }
 
         let languages: Vec<String> = config.language_id_map.keys().cloned().collect();
 
@@ -400,16 +442,8 @@ impl WasmPhonemizer {
 
         let multilingual = MultilingualPhonemizer::new(languages, default_latin, phonemizers);
 
-        let encoder = PiperEncoder::new(config.phoneme_id_map.clone(), UnknownTokenMode::Skip)
-            .map_err(|e| {
-                create_wasm_error(
-                    ERROR_CONFIG_PARSE,
-                    &format!("Failed to create encoder: {e}"),
-                )
-            })?;
-
         Ok(WasmPhonemizer {
-            phonemizer: multilingual,
+            backend: Backend::Multilingual(Box::new(multilingual)),
             phoneme_id_map: config.phoneme_id_map,
             encoder,
         })
@@ -420,7 +454,9 @@ impl WasmPhonemizer {
     /// `language` is an optional language code (e.g. `"es"`, `"zh"`). When
     /// given, the text is split by script and its Latin parts are read as
     /// that language (Japanese: the whole text goes to OpenJTalk). Without
-    /// it, the language of each part is detected from its script.
+    /// it, the language of each part is detected from its script. With
+    /// `phoneme_type` `openjtalk` the whole text always goes to the Japanese
+    /// phonemizer and `language` is not used, as in the Python runtime.
     ///
     /// # Errors
     ///
@@ -440,6 +476,25 @@ impl WasmPhonemizer {
             ));
         }
 
+        let multilingual = match &self.backend {
+            Backend::Multilingual(multilingual) => multilingual,
+            Backend::OpenJTalk(japanese) => {
+                let (tokens, prosody) = japanese.phonemize_with_prosody(text).map_err(|e| {
+                    create_wasm_error(
+                        ERROR_PHONEMIZE,
+                        &format!("Phonemization failed for the provided text: {e}"),
+                    )
+                })?;
+                let (ids, rows, dropped_symbols) =
+                    openjtalk_ids(&tokens, &prosody, &self.phoneme_id_map);
+                return Ok(PhonemizeResult {
+                    phoneme_ids: ids.iter().map(|&id| id as i32).collect(),
+                    prosody_features: rows.iter().flatten().copied().collect(),
+                    dropped_symbols,
+                });
+            }
+        };
+
         // Step 1: phonemize → raw tokens + prosody
         // With a language hint the text is split by script and the Latin
         // parts are read as the hinted language, as Python's
@@ -449,9 +504,9 @@ impl WasmPhonemizer {
         // OpenJTalk reads Latin letters itself (EN here is a letter-by-letter
         // passthrough unless setEnglishDictionary() was called).
         let result = match language.as_deref() {
-            Some("ja") => self.phonemizer.phonemize_with_language_hint(text, "ja"),
-            Some(hint) => self.phonemizer.phonemize_with_language(text, hint),
-            None => self.phonemizer.phonemize_with_prosody(text),
+            Some("ja") => multilingual.phonemize_with_language_hint(text, "ja"),
+            Some(hint) => multilingual.phonemize_with_language(text, hint),
+            None => multilingual.phonemize_with_prosody(text),
         };
         let (tokens, prosody_list) = result.map_err(|e| {
             create_wasm_error(
@@ -462,7 +517,7 @@ impl WasmPhonemizer {
 
         // Step 2: encode tokens → IDs with BOS/EOS/PAD + prosody alignment
         let dropped_symbols = self.encoder.dropped_symbols(&tokens);
-        let eos = self.phonemizer.last_eos();
+        let eos = multilingual.last_eos();
         let (final_ids, final_prosody_features) = self
             .encoder
             .encode_with_prosody_and_eos(&tokens, &prosody_list, Some(&eos))
@@ -485,19 +540,29 @@ impl WasmPhonemizer {
         })
     }
 
-    /// Detect the primary language of the given text.
+    /// Detect the primary language of the given text (`"ja"` for every
+    /// text with `phoneme_type` `openjtalk`).
     #[wasm_bindgen(js_name = detectLanguage)]
     pub fn detect_language(&self, text: &str) -> String {
-        self.phonemizer.detect_primary_language(text).to_string()
+        match &self.backend {
+            Backend::Multilingual(multilingual) => {
+                multilingual.detect_primary_language(text).to_string()
+            }
+            Backend::OpenJTalk(_) => "ja".to_string(),
+        }
     }
 
     /// Get the list of supported languages.
     ///
     /// Returns the language codes from the model's `language_id_map`
-    /// (e.g. `["ja", "en", "zh", ...]`).
+    /// (e.g. `["ja", "en", "zh", ...]`), or `["ja"]` with `phoneme_type`
+    /// `openjtalk`.
     #[wasm_bindgen(js_name = getSupportedLanguages)]
     pub fn get_supported_languages(&self) -> Vec<String> {
-        self.phonemizer.languages().to_vec()
+        match &self.backend {
+            Backend::Multilingual(multilingual) => multilingual.languages().to_vec(),
+            Backend::OpenJTalk(_) => vec!["ja".to_string()],
+        }
     }
 
     /// Load an external Japanese dictionary from serialized bytes.
@@ -521,8 +586,12 @@ impl WasmPhonemizer {
                     &format!("Failed to load Japanese dictionary: {e}"),
                 )
             })?;
-        self.phonemizer
-            .replace_phonemizer("ja", Box::new(ja_phonemizer));
+        match &mut self.backend {
+            Backend::Multilingual(multilingual) => {
+                multilingual.replace_phonemizer("ja", Box::new(ja_phonemizer));
+            }
+            Backend::OpenJTalk(japanese) => *japanese = Box::new(ja_phonemizer),
+        }
         Ok(())
     }
 
@@ -555,8 +624,10 @@ impl WasmPhonemizer {
                     &format!("Failed to load Chinese dictionary: {e}"),
                 )
             })?;
-        self.phonemizer
-            .replace_phonemizer("zh", Box::new(zh_phonemizer));
+        // An openjtalk model reads Chinese characters in Japanese.
+        if let Backend::Multilingual(multilingual) = &mut self.backend {
+            multilingual.replace_phonemizer("zh", Box::new(zh_phonemizer));
+        }
         Ok(())
     }
 
@@ -586,8 +657,10 @@ impl WasmPhonemizer {
                 &format!("Failed to load English dictionary: {e}"),
             )
         })?;
-        self.phonemizer
-            .replace_phonemizer("en", Box::new(en_phonemizer));
+        // An openjtalk model reads Latin letters in Japanese.
+        if let Backend::Multilingual(multilingual) = &mut self.backend {
+            multilingual.replace_phonemizer("en", Box::new(en_phonemizer));
+        }
         Ok(())
     }
 
@@ -601,15 +674,106 @@ impl WasmPhonemizer {
     /// Pass `false` to opt out and route embedded English through the
     /// regular English phonemizer.
     #[wasm_bindgen(js_name = setZhEnDispatch)]
+    /// No effect with `phoneme_type` `openjtalk` (no Chinese phonemizer).
     pub fn set_zh_en_dispatch(&mut self, enabled: bool) {
-        self.phonemizer.enable_zh_en_dispatch(enabled);
+        if let Backend::Multilingual(multilingual) = &mut self.backend {
+            multilingual.enable_zh_en_dispatch(enabled);
+        }
     }
 
     /// Return whether ZH-EN code-switching dispatch is enabled.
     #[wasm_bindgen(js_name = isZhEnDispatchEnabled)]
     pub fn is_zh_en_dispatch_enabled(&self) -> bool {
-        self.phonemizer.is_zh_en_dispatch_enabled()
+        match &self.backend {
+            Backend::Multilingual(multilingual) => multilingual.is_zh_en_dispatch_enabled(),
+            Backend::OpenJTalk(_) => false,
+        }
     }
+}
+
+/// Sentence-final tokens of the Japanese G2P that end an openjtalk
+/// sentence: `$`, `?` and the question markers `?!` / `?.` / `?~` (looked
+/// up by their PUA codepoint), Python's `_JA_SENTENCE_END_MARKERS`.
+fn is_japanese_sentence_end(symbol: &str) -> bool {
+    let mut chars = symbol.chars();
+    let token = match (chars.next(), chars.next()) {
+        (Some(ch), None) => piper_plus_g2p::token_map::pua_to_token(ch).unwrap_or(symbol),
+        _ => symbol,
+    };
+    matches!(token, "$" | "?" | "?!" | "?." | "?~")
+}
+
+/// Phoneme ids of an openjtalk model, the layout of the Python runtime's
+/// `PiperVoice.phonemes_to_ids` (`_phonemes_to_ids_and_rows`) and of
+/// `piper_train.preprocess` for openjtalk: `BOS, id..., EOS` with no PAD.
+///
+/// `tokens` are the Japanese G2P's (`"^"`, phonemes, sentence-final token);
+/// a multi-character phoneme is looked up by its PUA codepoint. A leading
+/// `"^"` is the BOS and is not added twice. A final `$` / `?` / question
+/// marker that the map has is the EOS; otherwise `$` is added. A symbol the
+/// map lacks is dropped (and listed once in the third value, the final
+/// marker excepted, since `$` takes its place). A phoneme with several ids
+/// gives its prosody row to each; the BOS and an added `$` get `[0, 0, 0]`.
+fn openjtalk_ids(
+    tokens: &[String],
+    prosody: &[Option<ProsodyInfo>],
+    id_map: &PhonemeIdMap,
+) -> (Vec<i64>, Vec<[i32; 3]>, Vec<String>) {
+    const NO_PROSODY: [i32; 3] = [0, 0, 0];
+    let symbol = |token: &String| {
+        piper_plus_g2p::token_map::token_to_pua(token).map_or_else(|| token.clone(), String::from)
+    };
+    let mut body: Vec<(String, [i32; 3])> = tokens
+        .iter()
+        .enumerate()
+        .map(|(i, token)| {
+            let row = prosody
+                .get(i)
+                .copied()
+                .flatten()
+                .map_or(NO_PROSODY, |p| [p.a1, p.a2, p.a3]);
+            (symbol(token), row)
+        })
+        .collect();
+    if body.first().is_some_and(|(s, _)| s == "^") {
+        body.remove(0);
+    }
+    // A trailing sentence-end symbol the map lacks is replaced by "$".
+    let ends_with_eos = body
+        .last()
+        .is_some_and(|(s, _)| is_japanese_sentence_end(s) && id_map.contains_key(s));
+    if !ends_with_eos
+        && body
+            .last()
+            .is_some_and(|(s, _)| is_japanese_sentence_end(s))
+    {
+        body.pop();
+    }
+
+    let mut ids: Vec<i64> = Vec::with_capacity(body.len() + 2);
+    let mut rows: Vec<[i32; 3]> = Vec::with_capacity(body.len() + 2);
+    let mut dropped: Vec<String> = Vec::new();
+    let mut push = |ids_of: &[i64], row: [i32; 3]| {
+        ids.extend_from_slice(ids_of);
+        rows.extend(std::iter::repeat_n(row, ids_of.len()));
+    };
+    if let Some(bos) = id_map.get("^") {
+        push(bos, NO_PROSODY);
+    }
+    for (s, row) in &body {
+        match id_map.get(s) {
+            Some(id) => push(id, *row),
+            None => {
+                if !dropped.contains(s) {
+                    dropped.push(s.clone());
+                }
+            }
+        }
+    }
+    if !ends_with_eos && let Some(eos) = id_map.get("$") {
+        push(eos, NO_PROSODY);
+    }
+    (ids, rows, dropped)
 }
 
 // ===========================================================================
@@ -1414,6 +1578,296 @@ mod tests {
             .unwrap();
         });
     }
+
+    // -------------------------------------------------------------------
+    // phoneme_type "openjtalk" (#1082): the Japanese phonemizer alone, in
+    // the layout of Python's PiperVoice.phonemes_to_ids for openjtalk
+    // -------------------------------------------------------------------
+
+    fn repo_json(relative: &str) -> serde_json::Value {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        serde_json::from_str(&std::fs::read_to_string(root.join(relative)).unwrap()).unwrap()
+    }
+
+    /// config.json of a single-language openjtalk model. It has no
+    /// language_id_map: piper_train.preprocess writes none for openjtalk.
+    fn openjtalk_config(phoneme_id_map: serde_json::Value) -> String {
+        serde_json::json!({
+            "audio": {"sample_rate": 22050},
+            "num_speakers": 1,
+            "num_languages": 1,
+            "phoneme_type": "openjtalk",
+            "phoneme_id_map": phoneme_id_map,
+        })
+        .to_string()
+    }
+
+    /// The cross-runtime fixture names openjtalk as its own phonemizer kind
+    /// (tests/fixtures/config/config_interpretation_cases.json).
+    #[test]
+    fn test_fixture_openjtalk_is_its_own_phonemizer_kind() {
+        let fixture = repo_json("tests/fixtures/config/config_interpretation_cases.json");
+        let cases = fixture["phoneme_type"]["cases"].as_array().unwrap();
+        let openjtalk = cases.iter().find(|c| c["name"] == "openjtalk").unwrap();
+        assert_eq!(openjtalk["expected_kind"], "openjtalk");
+        for name in ["omitted", "multilingual", "bilingual"] {
+            let case = cases.iter().find(|c| c["name"] == name).unwrap();
+            assert_eq!(case["expected_kind"], "multilingual", "{name}");
+        }
+    }
+
+    /// The accepted `phoneme_type` cases of the fixture load, each with the
+    /// phonemizer its `expected_kind` names. (The rejected ones fail with
+    /// `unsupported-phoneme-type`; `js_sys::Error` needs a wasm32 target, so
+    /// `wasm_tests` checks those.)
+    #[test]
+    fn test_fixture_accepted_phoneme_types_pick_their_phonemizer() {
+        let fixture = repo_json("tests/fixtures/config/config_interpretation_cases.json");
+        let cases = fixture["phoneme_type"]["cases"].as_array().unwrap();
+        let mut checked = 0;
+        for case in cases.iter().filter(|c| c.get("expected_kind").is_some()) {
+            let mut config: serde_json::Value =
+                serde_json::from_str(&make_multilingual_config()).unwrap();
+            match case["present"].as_bool().unwrap() {
+                true => config["phoneme_type"] = case["value"].clone(),
+                false => {
+                    config.as_object_mut().unwrap().remove("phoneme_type");
+                }
+            }
+            let p = WasmPhonemizer::new(&config.to_string()).unwrap();
+            let kind = match p.backend {
+                Backend::Multilingual(_) => "multilingual",
+                Backend::OpenJTalk(_) => "openjtalk",
+            };
+            assert_eq!(kind, case["expected_kind"], "{}", case["name"]);
+            checked += 1;
+        }
+        assert_eq!(checked, 4);
+    }
+
+    /// The phonemizer does not use the speaker_embedding width, so every
+    /// `speaker_embedding_dim` of the fixture's configs (a fraction, a
+    /// string and a boolean included) loads: the browser package checks the
+    /// value against the model graph itself (`resolveSpeakerEmbeddingDim`),
+    /// and a model without a speaker_embedding input needs no width.
+    #[test]
+    fn test_fixture_speaker_embedding_dim_values_do_not_fail_the_phonemizer() {
+        let fixture = repo_json("tests/fixtures/config/config_interpretation_cases.json");
+        for case in fixture["speaker_embedding_dim"]["cases"]
+            .as_array()
+            .unwrap()
+        {
+            let mut config: serde_json::Value = serde_json::from_str(&make_test_config()).unwrap();
+            if !case["config_dim"].is_null() {
+                config["speaker_embedding_dim"] = case["config_dim"].clone();
+            }
+            assert!(
+                WasmPhonemizer::new(&config.to_string()).is_ok(),
+                "{}",
+                case["name"]
+            );
+        }
+    }
+
+    /// An openjtalk config loads without a language_id_map, and every text
+    /// goes to the Japanese phonemizer whatever its script or language hint
+    /// (Python's PiperVoice uses phonemize_japanese alone for openjtalk).
+    #[test]
+    fn test_openjtalk_config_reads_every_text_as_japanese() {
+        let config = openjtalk_config(serde_json::json!({
+            "^": [1], "_": [0], "$": [2], "?": [3], "a": [4], "b": [5]
+        }));
+        let p = WasmPhonemizer::new(&config).unwrap();
+        assert_eq!(p.get_supported_languages(), vec!["ja".to_string()]);
+        for text in [
+            "ab",
+            "hello",
+            "\u{4F60}\u{597D}",
+            "\u{C548}\u{B155}",
+            "hola",
+        ] {
+            assert_eq!(p.detect_language(text), "ja", "{text:?}");
+        }
+        for text in ["ab", "hello world", "\u{4F60}\u{597D}ab"] {
+            let plain = p.phonemize(text, None).unwrap();
+            for hint in ["ja", "en", "zh", "es", "ko"] {
+                let hinted = p.phonemize(text, Some(hint.to_string())).unwrap();
+                assert_eq!(
+                    hinted.phoneme_ids, plain.phoneme_ids,
+                    "{text:?} hint {hint}"
+                );
+            }
+        }
+    }
+
+    /// Without the bundled dictionary the Japanese phonemizer is the
+    /// character passthrough, so the ids show the openjtalk layout directly:
+    /// BOS, id..., EOS with no PAD (Python `_phonemes_to_ids_and_rows`),
+    /// where the multilingual layout puts a PAD after every id.
+    #[cfg(not(feature = "ja"))]
+    #[test]
+    fn test_openjtalk_layout_has_no_pad() {
+        let id_map = serde_json::json!({"^": [1], "_": [0], "$": [2], "a": [4], "b": [5]});
+        let openjtalk = WasmPhonemizer::new(&openjtalk_config(id_map.clone())).unwrap();
+        assert_eq!(
+            openjtalk.phonemize("ab", None).unwrap().phoneme_ids,
+            vec![1, 4, 5, 2]
+        );
+        assert_eq!(
+            openjtalk
+                .phonemize("ab", Some("en".to_string()))
+                .unwrap()
+                .phoneme_ids,
+            vec![1, 4, 5, 2]
+        );
+
+        let mut multilingual: serde_json::Value =
+            serde_json::from_str(&openjtalk_config(id_map)).unwrap();
+        multilingual["phoneme_type"] = serde_json::json!("multilingual");
+        multilingual["language_id_map"] = serde_json::json!({"ja": 0});
+        let multilingual = WasmPhonemizer::new(&multilingual.to_string()).unwrap();
+        assert_eq!(
+            multilingual
+                .phonemize("ab", Some("ja".to_string()))
+                .unwrap()
+                .phoneme_ids,
+            vec![1, 0, 4, 0, 5, 0, 2]
+        );
+    }
+
+    /// The openjtalk layout of the Python runtime's phonemes, ids and
+    /// prosody (tests/fixtures/g2p/ja_openjtalk_runtime_ids.json, made by
+    /// scripts/regenerate_ja_openjtalk_runtime_ids.py from
+    /// PiperVoice.phonemize / phonemes_to_ids): "^" and the sentence-final
+    /// marker are the BOS and EOS, with no PAD.
+    #[test]
+    fn test_openjtalk_layout_matches_the_python_runtime() {
+        let fixture = repo_json("tests/fixtures/g2p/ja_openjtalk_runtime_ids.json");
+        let golden = repo_json("tests/fixtures/preprocess/legacy_paths_golden.json");
+        let id_map: PhonemeIdMap =
+            serde_json::from_value(golden["cases"]["ja"]["config"]["phoneme_id_map"].clone())
+                .unwrap();
+        let mut compared = 0;
+        for case in fixture["cases"].as_array().unwrap() {
+            for sentence in case["sentences"].as_array().unwrap() {
+                let tokens: Vec<String> =
+                    serde_json::from_value(sentence["phonemes"].clone()).unwrap();
+                let expected_ids: Vec<i64> =
+                    serde_json::from_value(sentence["phoneme_ids"].clone()).unwrap();
+                let expected_prosody: Vec<[i32; 3]> =
+                    serde_json::from_value(sentence["prosody"].clone()).unwrap();
+                // Every phoneme of this map has one id, so the prosody row of
+                // a phoneme is the row of its id.
+                assert_eq!(tokens.len(), expected_ids.len(), "{}", sentence["text"]);
+                let prosody: Vec<Option<ProsodyInfo>> = expected_prosody
+                    .iter()
+                    .map(|r| {
+                        Some(ProsodyInfo {
+                            a1: r[0],
+                            a2: r[1],
+                            a3: r[2],
+                        })
+                    })
+                    .collect();
+                let (ids, rows, dropped) = openjtalk_ids(&tokens, &prosody, &id_map);
+                assert_eq!(ids, expected_ids, "{}", sentence["text"]);
+                let mut want_rows = expected_prosody.clone();
+                // The BOS row is [0, 0, 0] whatever the G2P gave "^".
+                want_rows[0] = [0, 0, 0];
+                assert_eq!(rows, want_rows, "{}", sentence["text"]);
+                assert!(dropped.is_empty(), "{}: {dropped:?}", sentence["text"]);
+                compared += 1;
+            }
+        }
+        assert!(compared > 0);
+    }
+
+    /// The framing rules of Python's `_phonemes_to_ids_and_rows` for
+    /// openjtalk: an EOS is added unless the phonemes end with a
+    /// sentence-final marker the map has; a marker the map lacks is dropped
+    /// and "$" ends the ids; a phoneme the map lacks is dropped.
+    #[test]
+    fn test_openjtalk_layout_framing_rules() {
+        let id_map: PhonemeIdMap = serde_json::from_value(serde_json::json!({
+            "^": [1], "_": [0], "$": [2], "?": [3], "a": [4], "k": [5, 6]
+        }))
+        .unwrap();
+        let s = |v: &[&str]| v.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let none = |n: usize| vec![None; n];
+        let ids = |tokens: Vec<String>| openjtalk_ids(&tokens, &none(tokens.len()), &id_map).0;
+        // "^" ... "$" from the Japanese G2P: not framed a second time.
+        assert_eq!(ids(s(&["^", "k", "a", "$"])), vec![1, 5, 6, 4, 2]);
+        // A question ends with "?".
+        assert_eq!(ids(s(&["^", "k", "a", "?"])), vec![1, 5, 6, 4, 3]);
+        // "?!" (PUA) is not in this map: dropped, "$" is the EOS.
+        assert_eq!(ids(s(&["^", "k", "a", "?!"])), vec![1, 5, 6, 4, 2]);
+        // No BOS / EOS (the passthrough): both are added.
+        assert_eq!(ids(s(&["a", "k"])), vec![1, 4, 5, 6, 2]);
+        // An unknown phoneme is dropped and reported.
+        let tokens = s(&["^", "a", "x", "a", "$"]);
+        let (ids, rows, dropped) = openjtalk_ids(&tokens, &none(tokens.len()), &id_map);
+        assert_eq!(ids, vec![1, 4, 4, 2]);
+        assert_eq!(rows.len(), ids.len());
+        assert_eq!(dropped, vec!["x".to_string()]);
+    }
+
+    /// End to end with the bundled dictionary: an openjtalk config gives
+    /// the phoneme ids and prosody of the Python runtime
+    /// (tests/fixtures/g2p/ja_openjtalk_runtime_ids.json) for each sentence,
+    /// Latin letters included ("AIとロボット"), with a language hint that is
+    /// not Japanese. The sentences below differ in the G2P itself: the Rust
+    /// Japanese phonemizer (jpreprocess) places accents and reads numbers,
+    /// pauses and fillers unlike pyopenjtalk-plus (the "rust" runtime of
+    /// tests/fixtures/g2p/known_divergences.json), not in the layout, which
+    /// `test_openjtalk_layout_matches_the_python_runtime` checks on them.
+    #[cfg(feature = "ja")]
+    #[test]
+    fn test_openjtalk_ids_match_the_python_runtime() {
+        const JA_G2P_DIVERGENCES: [&str; 9] = [
+            "今日はいい天気ですね、散歩に行きましょう。",
+            "そうなんですか…",
+            "3度",
+            "2026年12月18日、気温は-3度でした。",
+            "ギットハブ",
+            "ゴーゲンゴ入門",
+            "apiキー",
+            "こんにちは こんにちは",
+            "数字は 1、 2、 3 です。",
+        ];
+        let fixture = repo_json("tests/fixtures/g2p/ja_openjtalk_runtime_ids.json");
+        let golden = repo_json("tests/fixtures/preprocess/legacy_paths_golden.json");
+        let config = openjtalk_config(golden["cases"]["ja"]["config"]["phoneme_id_map"].clone());
+        let p = WasmPhonemizer::new(&config).unwrap();
+        let mut mismatches = Vec::new();
+        let mut compared = 0;
+        for case in fixture["cases"].as_array().unwrap() {
+            for sentence in case["sentences"].as_array().unwrap() {
+                let text = sentence["text"].as_str().unwrap();
+                if JA_G2P_DIVERGENCES.contains(&text) {
+                    continue;
+                }
+                let expected_ids: Vec<i32> =
+                    serde_json::from_value(sentence["phoneme_ids"].clone()).unwrap();
+                let expected_prosody: Vec<[i32; 3]> =
+                    serde_json::from_value(sentence["prosody"].clone()).unwrap();
+                let result = p.phonemize(text, Some("en".to_string())).unwrap();
+                let rows: Vec<[i32; 3]> = result
+                    .prosody_features
+                    .chunks(3)
+                    .map(|c| [c[0], c[1], c[2]])
+                    .collect();
+                compared += 1;
+                if result.phoneme_ids != expected_ids || rows != expected_prosody {
+                    mismatches.push(format!(
+                        "{text:?}\n  ids     {:?}\n  python  {expected_ids:?}\n  rows    {rows:?}\n  python  {expected_prosody:?}",
+                        result.phoneme_ids
+                    ));
+                }
+            }
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+        assert!(compared >= 8, "compared {compared} sentences");
+    }
 }
 
 // ===========================================================================
@@ -1746,13 +2200,22 @@ mod wasm_tests {
     }
 
     /// `phoneme_type` is checked when the config is read (#1082): espeak /
-    /// text / unknown values fail the constructor with the contract code
-    /// (`tests/fixtures/config/config_interpretation_cases.json`).
+    /// text / unknown values, null and numbers fail the constructor with the
+    /// contract code (`tests/fixtures/config/config_interpretation_cases.json`,
+    /// every case with an `expected_error`).
     #[wasm_bindgen_test]
     fn test_wasm_unsupported_phoneme_type_fails_with_contract_code() {
-        for value in ["espeak", "text", "klingon", "", "Multilingual"] {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/config/config_interpretation_cases.json"
+        ))
+        .unwrap();
+        let cases = fixture["phoneme_type"]["cases"].as_array().unwrap();
+        let mut checked = 0;
+        for case in cases.iter().filter(|c| c.get("expected_error").is_some()) {
+            let value = &case["value"];
             let mut config: serde_json::Value = serde_json::from_str(&make_test_config()).unwrap();
-            config["phoneme_type"] = serde_json::json!(value);
+            config["phoneme_type"] = value.clone();
+            checked += 1;
             let err = WasmPhonemizer::new(&config.to_string()).unwrap_err();
             let code = js_sys::Reflect::get(&err, &"code".into()).unwrap();
             assert_eq!(code.as_string().unwrap(), "CONFIG_PARSE_ERROR");
@@ -1765,6 +2228,7 @@ mod wasm_tests {
                 "{value:?}: {message}"
             );
         }
+        assert!(checked >= 7, "only {checked} cases");
     }
 
     #[wasm_bindgen_test]

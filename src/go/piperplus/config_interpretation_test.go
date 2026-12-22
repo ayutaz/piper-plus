@@ -38,20 +38,23 @@ type configInterpretationCases struct {
 		ErrorPrefix string   `json:"error_prefix"`
 		ErrorCode   string   `json:"error_code"`
 		Cases       []struct {
-			Name          string `json:"name"`
-			Present       bool   `json:"present"`
-			Value         string `json:"value"`
-			ExpectedKind  string `json:"expected_kind"`
-			ExpectedError string `json:"expected_error"`
+			Name    string `json:"name"`
+			Present bool   `json:"present"`
+			// Value is the raw JSON value: a string, or null / a number
+			// for the cases that are not a string.
+			Value         json.RawMessage `json:"value"`
+			ExpectedKind  string          `json:"expected_kind"`
+			ExpectedError string          `json:"expected_error"`
 		} `json:"cases"`
 	} `json:"phoneme_type"`
 	SpeakerEmbeddingDim struct {
 		ConfigKey   string `json:"config_key"`
 		ErrorPrefix string `json:"error_prefix"`
 		Cases       []struct {
-			Name          string          `json:"name"`
-			GraphDim      json.RawMessage `json:"graph_dim"`
-			ConfigDim     *int            `json:"config_dim"`
+			Name     string          `json:"name"`
+			GraphDim json.RawMessage `json:"graph_dim"`
+			// ConfigDim is the raw JSON value; null means the key is absent.
+			ConfigDim     json.RawMessage `json:"config_dim"`
 			Expected      *int64          `json:"expected"`
 			ExpectedError string          `json:"expected_error"`
 		} `json:"cases"`
@@ -176,7 +179,7 @@ func TestConfigInterpretation_PhonemeType(t *testing.T) {
 			cfg, err := LoadConfig(writeInterpretationConfig(t, extra))
 			if tc.ExpectedError != "" {
 				if err == nil {
-					t.Fatalf("LoadConfig accepted phoneme_type %q (type %q)", tc.Value, cfg.PhonemeType)
+					t.Fatalf("LoadConfig accepted phoneme_type %s (type %q)", tc.Value, cfg.PhonemeType)
 				}
 				msg := err.Error()
 				if !strings.Contains(msg, cases.PhonemeType.ErrorPrefix+tc.ExpectedError) {
@@ -189,6 +192,10 @@ func TestConfigInterpretation_PhonemeType(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatalf("LoadConfig: %v", err)
+			}
+			// Deprecated NeedsProsody: true for every config LoadConfig accepts.
+			if !cfg.NeedsProsody() {
+				t.Errorf("NeedsProsody() = false for phoneme_type %s", tc.Value)
 			}
 			ph, err := createPhonemizer(cfg, nil)
 			switch tc.ExpectedKind {
@@ -257,10 +264,13 @@ func TestConfigInterpretation_SpeakerEmbeddingDim(t *testing.T) {
 					t.Fatalf("graph_dim %s: %v", raw, err)
 				}
 			}
-			// The config key is read by LoadConfig.
+			// The config key is written as the fixture gives it (an integer,
+			// a fraction, a string, a boolean), and LoadConfig reads it: a
+			// value that is not a JSON integer is invalid-config-dim when
+			// the width is resolved, not a JSON type error at LoadConfig.
 			extra := map[string]any{}
-			if tc.ConfigDim != nil {
-				extra["speaker_embedding_dim"] = *tc.ConfigDim
+			if raw := strings.TrimSpace(string(tc.ConfigDim)); raw != "" && raw != "null" {
+				extra["speaker_embedding_dim"] = tc.ConfigDim
 			}
 			cfg, err := LoadConfig(writeInterpretationConfig(t, extra))
 			if err != nil {
@@ -291,5 +301,69 @@ func TestConfigInterpretation_SpeakerEmbeddingDim(t *testing.T) {
 				t.Errorf("dim = %d, want %d", got, *tc.Expected)
 			}
 		})
+	}
+}
+
+// TestParseConfigSpeakerEmbeddingDim: only a positive JSON integer is a
+// width; JSON null is an absent key (as Python's config.get). The values
+// beyond the fixture follow Python's json.loads: 192.0 and 1e2 are floats.
+func TestParseConfigSpeakerEmbeddingDim(t *testing.T) {
+	for _, tc := range []struct {
+		raw     string
+		want    int64
+		present bool
+		invalid bool
+	}{
+		{"", 0, false, false},
+		{"null", 0, false, false},
+		{"192", 192, true, false},
+		{"256", 256, true, false},
+		{"0", 0, true, true},
+		{"-0", 0, true, true},
+		{"-1", 0, true, true},
+		{"192.0", 0, true, true},
+		{"192.5", 0, true, true},
+		{"1e2", 0, true, true},
+		{"0192", 0, true, true},
+		{`"192"`, 0, true, true},
+		{"true", 0, true, true},
+		{"[192]", 0, true, true},
+		{"99999999999999999999", 0, true, true},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			var raw json.RawMessage
+			if tc.raw != "" {
+				raw = json.RawMessage(tc.raw)
+			}
+			got, present, err := parseConfigSpeakerEmbeddingDim(raw)
+			if present != tc.present {
+				t.Errorf("present = %v, want %v", present, tc.present)
+			}
+			if tc.invalid {
+				var serr *SpeakerEmbeddingError
+				if !errors.As(err, &serr) || serr.Code != SpeakerEmbeddingErrInvalidConfigDim ||
+					!strings.Contains(err.Error(), "piper-plus: speaker_embedding: invalid-config-dim") {
+					t.Fatalf("error = %v, want invalid-config-dim", err)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("got %d, %v; want %d", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestLoadConfig_SpeakerEmbeddingDimNullIsAbsent: "speaker_embedding_dim":
+// null loads like an absent key, so a dynamic graph is dim-unknown.
+func TestLoadConfig_SpeakerEmbeddingDimNullIsAbsent(t *testing.T) {
+	cfg, err := LoadConfig(writeInterpretationConfig(t, map[string]any{"speaker_embedding_dim": nil}))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	_, err = resolveSpeakerEmbeddingDim(true, -1, cfg.SpeakerEmbeddingDim)
+	var serr *SpeakerEmbeddingError
+	if !errors.As(err, &serr) || serr.Code != SpeakerEmbeddingErrDimUnknown {
+		t.Fatalf("error = %v, want dim-unknown", err)
 	}
 }

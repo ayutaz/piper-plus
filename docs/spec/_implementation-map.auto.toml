@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 43
-unique_paths = 362
+unique_paths = 363
 
 # Forward index: spec → paths
 
@@ -206,10 +206,12 @@ paths = [
     "src/rust/piper-core/src/voice.rs",
     "src/rust/piper-core/tests/test_config_interpretation.rs",
     "src/rust/piper-core/tests/test_text_prosody_parity.rs",
+    "src/rust/piper-wasm/src/lib.rs",
     "src/wasm/openjtalk-web/bin/piper-cli.js",
     "src/wasm/openjtalk-web/src/config-contract.js",
     "src/wasm/openjtalk-web/src/index.js",
     "src/wasm/openjtalk-web/test/js/test-config-interpretation.js",
+    "src/wasm/openjtalk-web/test/js/test-g2p-golden-parity.js",
     "src/wasm/openjtalk-web/test/js/test-jsonl-prosody.js",
     "tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl",
     "tests/fixtures/config/config_interpretation_cases.json",
@@ -2205,6 +2207,7 @@ specs = [
 
 [path."src/rust/piper-wasm/src/lib.rs"]
 specs = [
+    "inference-input-contract.toml",
     "language-id-map-contract.toml",
 ]
 
@@ -2424,6 +2427,11 @@ specs = [
 ]
 
 [path."src/wasm/openjtalk-web/test/js/test-config-interpretation.js"]
+specs = [
+    "inference-input-contract.toml",
+]
+
+[path."src/wasm/openjtalk-web/test/js/test-g2p-golden-parity.js"]
 specs = [
     "inference-input-contract.toml",
 ]

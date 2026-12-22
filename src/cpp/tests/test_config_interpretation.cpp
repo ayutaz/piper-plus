@@ -316,31 +316,45 @@ TEST_F(ConfigLoadVoice, SpeakerEmbeddingWidthComesFromTheModelInput) {
     EXPECT_EQ(same.session.speakerEmbeddingDim, 192);
 }
 
-TEST_F(ConfigLoadVoice, ConfigWidthThatDisagreesWithTheModelFailsTheLoad) {
+// Every fixture case whose model is in the tree goes through loadVoice: a
+// static 192 axis (zero-shot-test.onnx) and no speaker_embedding input
+// (multilingual-test-medium.onnx). The dynamic-axis cases have no in-tree
+// model; the resolver test above covers them with -1 and 0.
+TEST_F(ConfigLoadVoice, SpeakerEmbeddingWidthFollowsEveryFixtureCaseWithAnInTreeModel) {
     const auto& section = fixture().at("speaker_embedding_dim");
-    auto cfg = zeroShotConfig();
-    cfg["speaker_embedding_dim"] = 256;
-    const auto err = loadError(kZeroShotModel, cfg, "dim_mismatch");
-    EXPECT_NE(err.find(expectedErrorText(section, "config-dim-mismatch")), std::string::npos)
-        << "load error was '" << err << "'";
+    const auto key = section.at("config_key").get<std::string>();
+    const bool haveNoInputModel = fs::exists(kMultilingualModel);
+    int checked = 0;
+    for (const auto& c : section.at("cases")) {
+        const auto name = c.at("name").get<std::string>();
+        const auto& g = c.at("graph_dim");
+        fs::path model;
+        if (g.is_number_integer() && g.get<int64_t>() == 192) {
+            model = kZeroShotModel;
+        } else if (g.is_null() && haveNoInputModel) {
+            model = kMultilingualModel;
+        } else {
+            continue;
+        }
+        auto cfg = readJson(fs::path(model.string() + ".json"));
+        cfg.erase(key);
+        if (!c.at("config_dim").is_null()) cfg[key] = c.at("config_dim");
+        ++checked;
 
-    cfg["speaker_embedding_dim"] = 0;
-    const auto err0 = loadError(kZeroShotModel, cfg, "dim_zero");
-    EXPECT_NE(err0.find(expectedErrorText(section, "invalid-config-dim")), std::string::npos)
-        << "load error was '" << err0 << "'";
-}
-
-// A model without a speaker_embedding input needs no width, whatever the
-// config says (fixture case no_input_config_192).
-TEST_F(ConfigLoadVoice, ModelWithoutTheInputIgnoresTheConfigWidth) {
-    if (!fs::exists(kMultilingualModel)) {
-        GTEST_SKIP() << "test/models/multilingual-test-medium.onnx not found";
+        if (c.contains("expected_error")) {
+            const auto want = expectedErrorText(section, c.at("expected_error").get<std::string>());
+            const auto err = loadError(model, cfg, "dim_" + name);
+            EXPECT_NE(err.find(want), std::string::npos)
+                << name << ": load error was '" << err << "', want '" << want << "'";
+            continue;
+        }
+        piper::Voice voice;
+        ASSERT_NO_THROW(loadWith(model, cfg, "dim_" + name, voice)) << name;
+        const int64_t want = c.at("expected").is_null() ? 0 : c.at("expected").get<int64_t>();
+        EXPECT_EQ(voice.session.speakerEmbeddingDim, want) << name;
     }
-    auto cfg = readJson(fs::path(kMultilingualModel.string() + ".json"));
-    cfg["speaker_embedding_dim"] = 192;
-    piper::Voice voice;
-    ASSERT_NO_THROW(loadWith(kMultilingualModel, cfg, "dim_no_input", voice));
-    EXPECT_EQ(voice.session.speakerEmbeddingDim, 0);
+    // 7 cases have a static 192 axis; 2 more have no input when that model exists.
+    EXPECT_GE(checked, haveNoInputModel ? 9 : 7);
 }
 
 // The resolved width is the one the caller's embedding is checked against.

@@ -191,9 +191,8 @@ static std::optional<float> givenScale(float value, bool zeroIsUnset) {
     return value;
 }
 
-static void applySynthOptions(piper::Voice &voice,
-                              const PiperPlusSynthOptions *opts) {
-    piper::SynthesisConfig &synthConfig = voice.synthesisConfig;
+static void applySynthOptions(piper::Voice& voice, const PiperPlusSynthOptions* opts) {
+    piper::SynthesisConfig& synthConfig = voice.synthesisConfig;
     PiperPlusSynthOptions effectiveOpts;
     if (opts) {
         effectiveOpts = *opts;

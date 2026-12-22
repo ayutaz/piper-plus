@@ -49,12 +49,6 @@ pub struct WasmModelCapabilities {
     pub has_lid: bool,
     pub has_prosody: bool,
     pub has_duration_output: bool,
-    /// Whether the model declares a `speaker_embedding_mask` input.
-    pub has_speaker_embedding_mask: bool,
-    /// Width of the `speaker_embedding` input, resolved at load
-    /// ([`crate::config::resolve_speaker_embedding_dim`]); `None` when the
-    /// model has no such input. The zero embedding (mask = 0) uses it.
-    pub speaker_embedding_dim: Option<usize>,
 }
 
 /// WASM-compatible voice synthesizer.
@@ -64,6 +58,12 @@ pub struct WasmVoice {
     config: VoiceConfig,
     session: Session,
     capabilities: WasmModelCapabilities,
+    /// Width of the `speaker_embedding` input, resolved at load
+    /// ([`crate::config::resolve_speaker_embedding_dim`]); `None` when the
+    /// model has no such input. The zero embedding (mask = 0) uses it.
+    speaker_embedding_dim: Option<usize>,
+    /// Whether the model declares a `speaker_embedding_mask` input.
+    has_speaker_embedding_mask: bool,
 }
 
 impl WasmVoice {
@@ -97,7 +97,7 @@ impl WasmVoice {
         // Same load-time width rule as OnnxEngine (Issue #1082).
         let speaker_embedding_dim = crate::config::resolve_speaker_embedding_dim(
             crate::engine::speaker_embedding_axis(&session),
-            config.speaker_embedding_dim,
+            config.speaker_embedding_dim.as_ref(),
         )?;
 
         let capabilities = WasmModelCapabilities {
@@ -105,9 +105,8 @@ impl WasmVoice {
             has_lid: has_input("lid"),
             has_prosody: has_input("prosody_features"),
             has_duration_output: has_output("durations"),
-            has_speaker_embedding_mask: has_input("speaker_embedding_mask"),
-            speaker_embedding_dim,
         };
+        let has_speaker_embedding_mask = has_input("speaker_embedding_mask");
 
         tracing::info!(
             "WasmVoice loaded: inputs={:?}, outputs={:?}",
@@ -126,30 +125,31 @@ impl WasmVoice {
             config,
             session,
             capabilities,
+            speaker_embedding_dim,
+            has_speaker_embedding_mask,
         })
     }
 
     /// Synthesize from pre-computed phoneme IDs (no G2P needed).
     /// This is the primary API for WASM since G2P may not be available.
     ///
-    /// A `None` scale comes from the config's `inference` section, else
-    /// 0.4 / 1.0 / 0.5 ([`crate::config::resolve_scales`], Issue #1071).
+    /// The scales are used as given (explicit values win over the config's
+    /// `inference` section). To take the scales the caller did not give from
+    /// the config, pass the values of [`WasmVoice::resolve_scales`]
+    /// (Issue #1071).
     pub fn synthesize_ids(
         &mut self,
         phoneme_ids: &[i64],
         speaker_id: Option<i64>,
         language_id: Option<i64>,
-        noise_scale: Option<f32>,
-        length_scale: Option<f32>,
-        noise_w: Option<f32>,
+        noise_scale: f32,
+        length_scale: f32,
+        noise_w: f32,
     ) -> Result<WasmSynthesisResult, PiperError> {
         let phoneme_len = phoneme_ids.len();
         if phoneme_len == 0 {
             return Err(PiperError::Inference("empty phoneme_ids".to_string()));
         }
-        let scales = self
-            .config
-            .resolve_scales(noise_scale, length_scale, noise_w);
 
         // --- Build input tensors ---
 
@@ -168,7 +168,7 @@ impl WasmVoice {
         // 3. scales: float32 [3]
         let scales_tensor = Tensor::from_array((
             [3_usize],
-            vec![scales.noise_scale, scales.length_scale, scales.noise_w].into_boxed_slice(),
+            vec![noise_scale, length_scale, noise_w].into_boxed_slice(),
         ))
         .map_err(|e| PiperError::Inference(format!("scales tensor: {e}")))?;
 
@@ -207,11 +207,8 @@ impl WasmVoice {
 
         // 7. speaker_embedding: zeros of the width resolved at load, with
         //    speaker_embedding_mask = 0 (the model falls back to sid).
-        let speaker_emb_tensor = if self.capabilities.speaker_embedding_dim.is_some() {
-            let data = crate::engine::speaker_embedding_values(
-                None,
-                self.capabilities.speaker_embedding_dim,
-            )?;
+        let speaker_emb_tensor = if let Some(dim) = self.speaker_embedding_dim {
+            let data = crate::engine::speaker_embedding_values(None, dim)?;
             Some(
                 Tensor::from_array(([1_usize, data.len()], data.into_boxed_slice()))
                     .map_err(|e| PiperError::Inference(format!("speaker_embedding tensor: {e}")))?,
@@ -219,7 +216,7 @@ impl WasmVoice {
         } else {
             None
         };
-        let speaker_emb_mask_tensor = if self.capabilities.has_speaker_embedding_mask {
+        let speaker_emb_mask_tensor = if self.has_speaker_embedding_mask {
             Some(
                 Tensor::from_array(([1_usize, 1_usize], vec![0_i64].into_boxed_slice())).map_err(
                     |e| PiperError::Inference(format!("speaker_embedding_mask tensor: {e}")),
@@ -307,6 +304,26 @@ impl WasmVoice {
     /// Get model capabilities
     pub fn capabilities(&self) -> &WasmModelCapabilities {
         &self.capabilities
+    }
+
+    /// Width of the model's `speaker_embedding` input, resolved at load
+    /// (Issue #1082); `None` when the model has no such input.
+    pub fn speaker_embedding_dim(&self) -> Option<usize> {
+        self.speaker_embedding_dim
+    }
+
+    /// The scales to pass to [`WasmVoice::synthesize_ids`] (Issue #1071):
+    /// an explicit value (`Some`) > the config's `inference` section
+    /// (`noise_w`, else the legacy `noise_scale_w`) > 0.4 / 1.0 / 0.5
+    /// ([`crate::config::resolve_scales`]).
+    pub fn resolve_scales(
+        &self,
+        noise_scale: Option<f32>,
+        length_scale: Option<f32>,
+        noise_w: Option<f32>,
+    ) -> crate::config::Scales {
+        self.config
+            .resolve_scales(noise_scale, length_scale, noise_w)
     }
 }
 
@@ -648,8 +665,6 @@ mod tests {
             has_lid: true,
             has_prosody: false,
             has_duration_output: false,
-            has_speaker_embedding_mask: false,
-            speaker_embedding_dim: None,
         };
         assert!(caps.has_sid);
         assert!(caps.has_lid);

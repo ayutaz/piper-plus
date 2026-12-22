@@ -30,6 +30,8 @@ on:
       - 'tests/fixtures/g2p/phoneme_test_cases.json'
       - 'tests/fixtures/g2p/audio-regression-baseline.json'
       - 'tests/fixtures/g2p/encode_training_layout.json'
+      - 'tests/fixtures/g2p/ja_openjtalk_runtime_ids.json'
+      - 'tests/fixtures/preprocess/legacy_paths_golden.json'
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
       # Read by the Portuguese BR / EU dialect parity test.
       - 'tests/fixtures/g2p/pt_dialect_parity.json'
@@ -72,6 +74,8 @@ on:
       - 'tests/fixtures/g2p/phoneme_test_cases.json'
       - 'tests/fixtures/g2p/audio-regression-baseline.json'
       - 'tests/fixtures/g2p/encode_training_layout.json'
+      - 'tests/fixtures/g2p/ja_openjtalk_runtime_ids.json'
+      - 'tests/fixtures/preprocess/legacy_paths_golden.json'
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
       # Read by the Portuguese BR / EU dialect parity test.
       - 'tests/fixtures/g2p/pt_dialect_parity.json'

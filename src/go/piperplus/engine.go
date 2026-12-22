@@ -2,10 +2,14 @@ package piperplus
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"log/slog"
 	"math"
+	"regexp"
+	"strconv"
+	"strings"
 	"time"
 
 	ort "github.com/yalue/onnxruntime_go"
@@ -82,41 +86,67 @@ func inspectModel(modelPath string) (*ModelCapabilities, int64, error) {
 	return caps, embDim, nil
 }
 
+// jsonIntegerPattern is the JSON grammar of an integer: no fraction, no
+// exponent, no quotes.
+var jsonIntegerPattern = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
+
+// parseConfigSpeakerEmbeddingDim reads config.json's raw
+// speaker_embedding_dim. present is false when the key is absent or null.
+// A value that is not a positive JSON integer (0, -1, 192.5, 1e2, "192",
+// true, ...) is invalid-config-dim.
+func parseConfigSpeakerEmbeddingDim(raw json.RawMessage) (dim int64, present bool, err error) {
+	text := strings.TrimSpace(string(raw))
+	if text == "" || text == "null" {
+		return 0, false, nil
+	}
+	invalid := &SpeakerEmbeddingError{
+		Code:   SpeakerEmbeddingErrInvalidConfigDim,
+		Detail: fmt.Sprintf("config speaker_embedding_dim = %s, must be a positive integer", text),
+	}
+	if !jsonIntegerPattern.MatchString(text) {
+		return 0, true, invalid
+	}
+	dim, perr := strconv.ParseInt(text, 10, 64)
+	if perr != nil || dim <= 0 {
+		return 0, true, invalid
+	}
+	return dim, true, nil
+}
+
 // resolveSpeakerEmbeddingDim resolves the width of the speaker_embedding
 // input when the voice is loaded (#1082, docs/spec/inference-input-contract.toml,
-// tests/fixtures/config/config_interpretation_cases.json):
+// tests/fixtures/config/config_interpretation_cases.json). configDim is
+// config.json's raw speaker_embedding_dim (VoiceConfig.SpeakerEmbeddingDim):
 //   - no speaker_embedding input: no width (0), whatever the config says;
-//   - a config value of 0 or less: invalid-config-dim;
+//   - a config value that is not a positive JSON integer: invalid-config-dim;
 //   - a static graph width (graphDim > 0): that width, checked against the
 //     config value when there is one (config-dim-mismatch);
 //   - a dynamic graph width (graphDim <= 0): the config value, else
 //     dim-unknown. No width is assumed.
-func resolveSpeakerEmbeddingDim(hasInput bool, graphDim int64, configDim *int) (int64, error) {
+func resolveSpeakerEmbeddingDim(hasInput bool, graphDim int64, configDim json.RawMessage) (int64, error) {
 	if !hasInput {
 		return 0, nil
 	}
-	if configDim != nil && *configDim <= 0 {
-		return 0, &SpeakerEmbeddingError{
-			Code:   SpeakerEmbeddingErrInvalidConfigDim,
-			Detail: fmt.Sprintf("config speaker_embedding_dim %d must be > 0", *configDim),
-		}
+	cfgDim, present, err := parseConfigSpeakerEmbeddingDim(configDim)
+	if err != nil {
+		return 0, err
 	}
 	if graphDim > 0 {
-		if configDim != nil && int64(*configDim) != graphDim {
+		if present && cfgDim != graphDim {
 			return 0, &SpeakerEmbeddingError{
 				Code:   SpeakerEmbeddingErrConfigDimMismatch,
-				Detail: fmt.Sprintf("model declares %d, config speaker_embedding_dim is %d", graphDim, *configDim),
+				Detail: fmt.Sprintf("model declares %d, config speaker_embedding_dim is %d", graphDim, cfgDim),
 			}
 		}
 		return graphDim, nil
 	}
-	if configDim == nil {
+	if !present {
 		return 0, &SpeakerEmbeddingError{
 			Code:   SpeakerEmbeddingErrDimUnknown,
 			Detail: "the model's speaker_embedding width is dynamic and config.json has no speaker_embedding_dim",
 		}
 	}
-	return int64(*configDim), nil
+	return cfgDim, nil
 }
 
 // newOnnxEngine creates a new OnnxEngine for the given model and config.

@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using PiperPlus.Core.Inference;
 
 namespace PiperPlus.Core.Config;
 
@@ -38,20 +40,44 @@ public sealed class PiperConfig
 
     /// <summary>
     /// Phoneme type recorded in config.json. Accepted values are exactly
-    /// <c>openjtalk</c>, <c>bilingual</c> and <c>multilingual</c>; absent
-    /// means <c>multilingual</c>. Anything else fails the load (see
-    /// <see cref="ResolvePhonemeType"/>, Issue #1082).
+    /// <c>openjtalk</c>, <c>bilingual</c> and <c>multilingual</c>; only an
+    /// absent key means <c>multilingual</c>. Anything else, including a JSON
+    /// <c>null</c> or a number, fails the load (see
+    /// <see cref="ParsePhonemeType"/>, Issue #1082).
     /// </summary>
     [JsonPropertyName("phoneme_type")]
+    [JsonConverter(typeof(PhonemeTypeJsonConverter))]
     public string? PhonemeType { get; set; }
 
     /// <summary>
-    /// Optional width of the model's <c>speaker_embedding</c> input. The
+    /// Optional width of the model's <c>speaker_embedding</c> input
+    /// (<c>null</c> when config.json has no <c>speaker_embedding_dim</c>). The
     /// graph's static width wins and this value is checked against it; when
     /// the graph's axis is dynamic, this value is the width (Issue #1082).
     /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// On get, when config.json's value is not a JSON integer (a fraction, a
+    /// string, a boolean), with the code <c>invalid-config-dim</c>. Loading a
+    /// model with a <c>speaker_embedding</c> input fails the same way.
+    /// </exception>
+    [JsonIgnore]
+    public int? SpeakerEmbeddingDim
+    {
+        get => SpeakerEmbeddingWidth.ConfigValue(SpeakerEmbeddingDimJson);
+        set => SpeakerEmbeddingDimJson = value is int dim ? JsonInt(dim) : default;
+    }
+
+    /// <summary>
+    /// config.json's <c>speaker_embedding_dim</c> as written: the default
+    /// (<see cref="JsonValueKind.Undefined"/>) when the key is absent. Kept
+    /// raw so a value of the wrong JSON type fails with
+    /// <c>invalid-config-dim</c> only when the model has a
+    /// <c>speaker_embedding</c> input, like the Python runtime.
+    /// </summary>
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     [JsonPropertyName("speaker_embedding_dim")]
-    public int? SpeakerEmbeddingDim { get; set; }
+    internal JsonElement SpeakerEmbeddingDimJson { get; set; }
 
     /// <summary>
     /// Legacy espeak-ng phonemizer config. piper-plus does NOT depend on
@@ -209,6 +235,25 @@ public sealed class PiperConfig
     internal const string ErrorPrefix = "piper-plus: config: ";
 
     /// <summary>
+    /// The phonemizer config.json's raw <c>phoneme_type</c> selects, like
+    /// <see cref="ResolvePhonemeType"/>: the default
+    /// <see cref="JsonElement"/> (<see cref="JsonValueKind.Undefined"/>) is
+    /// an absent key and means <c>multilingual</c>; a value that is not a
+    /// string (<c>null</c>, a number) is unsupported.
+    /// </summary>
+    /// <param name="phonemeType">The raw JSON value, or the default when the key is absent.</param>
+    /// <returns><c>"openjtalk"</c> or <c>"multilingual"</c>.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// The value is not accepted, with the code <c>unsupported-phoneme-type</c>.
+    /// </exception>
+    internal static string ParsePhonemeType(JsonElement phonemeType) => phonemeType.ValueKind switch
+    {
+        JsonValueKind.Undefined => ResolvePhonemeType(null),
+        JsonValueKind.String => ResolvePhonemeType(phonemeType.GetString()),
+        _ => throw UnsupportedPhonemeType(phonemeType.GetRawText()),
+    };
+
+    /// <summary>
     /// The phonemizer a <c>phoneme_type</c> value selects: <c>openjtalk</c>,
     /// or <c>multilingual</c> for <c>multilingual</c>, the legacy alias
     /// <c>bilingual</c> and an absent key.
@@ -223,10 +268,59 @@ public sealed class PiperConfig
     {
         null or "multilingual" or "bilingual" => "multilingual",
         "openjtalk" => "openjtalk",
-        _ => throw new InvalidOperationException(
-            ErrorPrefix + "unsupported-phoneme-type (phoneme_type \"" + phonemeType
-            + "\" is not supported; use openjtalk, bilingual or multilingual)"),
+        _ => throw UnsupportedPhonemeType("\"" + phonemeType + "\""),
     };
+
+    /// <summary>The load error for a <c>phoneme_type</c> written as <paramref name="shown"/>.</summary>
+    /// <param name="shown">The value as it appears in config.json.</param>
+    /// <returns>The exception to throw.</returns>
+    internal static InvalidOperationException UnsupportedPhonemeType(string shown) => new(
+        ErrorPrefix + "unsupported-phoneme-type (phoneme_type " + shown
+        + " is not supported; use openjtalk, bilingual or multilingual)");
+
+    private static JsonElement JsonInt(int value)
+    {
+        using JsonDocument document = JsonDocument.Parse(value.ToString(CultureInfo.InvariantCulture));
+        return document.RootElement.Clone();
+    }
+}
+
+/// <summary>
+/// Reads <c>phoneme_type</c>: a string as is (checked by
+/// <see cref="PiperConfig.ResolvePhonemeType"/> after the load); a JSON
+/// <c>null</c> or any other type fails with <c>unsupported-phoneme-type</c>
+/// instead of reading as an absent key or failing with a JSON type error.
+/// </summary>
+internal sealed class PhonemeTypeJsonConverter : JsonConverter<string>
+{
+    /// <inheritdoc/>
+    public override bool HandleNull => true;
+
+    /// <inheritdoc/>
+    public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String)
+        {
+            return reader.GetString();
+        }
+
+        using JsonDocument value = JsonDocument.ParseValue(ref reader);
+        throw PiperConfig.UnsupportedPhonemeType(value.RootElement.GetRawText());
+    }
+
+    /// <inheritdoc/>
+    public override void Write(Utf8JsonWriter writer, string? value, JsonSerializerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        if (value is null)
+        {
+            writer.WriteNullValue();
+        }
+        else
+        {
+            writer.WriteStringValue(value);
+        }
+    }
 }
 
 /// <summary>

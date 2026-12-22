@@ -25,8 +25,8 @@ namespace {
 // the CLI checks the file against it (#1082).
 constexpr int64_t EXPECTED_DIM = 192;
 
-std::vector<float> loadSpeakerEmbeddingImpl(const std::filesystem::path &path) {
-  return piper::loadSpeakerEmbeddingIn(path);
+std::vector<float> loadSpeakerEmbeddingImpl(const std::filesystem::path& path) {
+    return piper::loadSpeakerEmbeddingIn(path);
 }
 
 // Write raw float32 data to a temp file and return its path.

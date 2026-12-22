@@ -20,7 +20,7 @@ fn engine(dimension: usize, masked: bool) -> OnnxEngine {
     );
     let config = fixture_config();
     let engine = OnnxEngine::load(&model, &config, "cpu").expect("load dimension fixture");
-    assert_eq!(engine.capabilities().speaker_embedding_dim, Some(dimension));
+    assert_eq!(engine.capabilities().speaker_embedding_dim, dimension);
     engine
 }
 

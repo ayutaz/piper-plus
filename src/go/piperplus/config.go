@@ -1,6 +1,7 @@
 package piperplus
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,11 +65,15 @@ type VoiceConfig struct {
 	LanguageIDMap     map[string]int64    `json:"language_id_map,omitempty"`
 	ProsodyNumSymbols int                 `json:"prosody_num_symbols,omitempty"`
 	ProsodyIDMap      map[string][]int64  `json:"prosody_id_map,omitempty"`
-	// SpeakerEmbeddingDim is the optional top-level "speaker_embedding_dim":
-	// the width of the model's speaker_embedding input. The width the graph
-	// declares wins and is checked against it; a graph with a dynamic width
-	// needs it (#1082). nil when the key is absent.
-	SpeakerEmbeddingDim *int `json:"speaker_embedding_dim,omitempty"`
+	// SpeakerEmbeddingDim is the raw JSON value of the optional top-level
+	// "speaker_embedding_dim": the width of the model's speaker_embedding
+	// input. nil (or JSON null) when the key is absent. It is kept raw so a
+	// value that is not a JSON integer (192.5, "192", true) fails as
+	// invalid-config-dim ([SpeakerEmbeddingError]) when the voice is loaded,
+	// not as a JSON type error, and only for a model with a speaker_embedding
+	// input. The width the graph declares wins and is checked against it; a
+	// graph with a dynamic width needs it (#1082).
+	SpeakerEmbeddingDim json.RawMessage `json:"speaker_embedding_dim,omitempty"`
 }
 
 // AudioConfig holds audio output parameters.
@@ -147,6 +152,19 @@ func LoadConfig(path string) (*VoiceConfig, error) {
 		},
 	}
 
+	// phoneme_type is read raw first: a value that is not a JSON string
+	// (null, a number) is an unsupported phoneme type, not a JSON type
+	// error, and null is not read as an absent key (#1082).
+	var raw struct {
+		PhonemeType json.RawMessage `json:"phoneme_type"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, &ConfigError{Path: path, Err: fmt.Errorf("invalid JSON: %w", err)}
+	}
+	if err := checkPhonemeTypeJSON(raw.PhonemeType); err != nil {
+		return nil, &ConfigError{Path: path, Err: err}
+	}
+
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, &ConfigError{Path: path, Err: fmt.Errorf("invalid JSON: %w", err)}
 	}
@@ -156,6 +174,22 @@ func LoadConfig(path string) (*VoiceConfig, error) {
 	}
 
 	return cfg, nil
+}
+
+// checkPhonemeTypeJSON rejects a phoneme_type that is present but not a
+// JSON string. raw is nil when the key is absent (then the type defaults to
+// multilingual); the value of a string is checked by Validate.
+func checkPhonemeTypeJSON(raw json.RawMessage) error {
+	if raw == nil {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	var s string
+	if len(trimmed) > 0 && trimmed[0] == '"' && json.Unmarshal(trimmed, &s) == nil {
+		return nil
+	}
+	return fmt.Errorf("%w (phoneme_type %s is not a string; accepted: openjtalk, bilingual, multilingual)",
+		ErrUnsupportedPhonemeType, trimmed)
 }
 
 // FindConfigPath resolves the config file path using the following search order:
@@ -253,4 +287,22 @@ func (c *VoiceConfig) NeedsSID() bool {
 // NeedsLID reports whether language ID input is required for inference.
 func (c *VoiceConfig) NeedsLID() bool {
 	return c.IsMultilingual()
+}
+
+// NeedsProsody reports whether the config's phoneme type carries prosody
+// features (A1/A2/A3): true for "openjtalk", "bilingual" and
+// "multilingual", false for any other value.
+//
+// Deprecated: since #1082 LoadConfig accepts only those three phoneme types
+// and reads an absent phoneme_type as "multilingual", so NeedsProsody is
+// true for every config LoadConfig returns. Whether prosody features are
+// fed to the model is decided by the model graph's prosody_features input
+// ([ModelCapabilities].HasProsody), not by the config.
+func (c *VoiceConfig) NeedsProsody() bool {
+	switch c.PhonemeType {
+	case PhonemeTypeOpenJTalk, PhonemeTypeBilingual, PhonemeTypeMultilingual:
+		return true
+	default:
+		return false
+	}
 }
