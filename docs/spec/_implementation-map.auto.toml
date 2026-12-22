@@ -5,10 +5,13 @@
 [meta]
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
-spec_count = 42
+spec_count = 43
 unique_paths = 324
 
 # Forward index: spec → paths
+
+[spec."_template-contract.toml"]
+paths = []
 
 [spec."artifact-retention-contract.toml"]
 paths = []
