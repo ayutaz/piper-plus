@@ -13,6 +13,7 @@ XML syntax errors cause a fallback to plain-text processing.
 from __future__ import annotations
 
 import logging
+import math
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -21,9 +22,69 @@ from enum import Enum
 _LOGGER = logging.getLogger(__name__)
 
 # Limit SSML input size to mitigate XML parsing DoS (e.g. billion laughs).
-_MAX_SSML_SIZE = 100_000  # 100 KB
+# Counted in Unicode code points (``len`` of a ``str``), not in UTF-8 bytes
+# or UTF-16 units, so every runtime accepts the same inputs (#1080).
+_MAX_SSML_SIZE = 100_000
 
-__all__ = ["BreakStrength", "SSMLSegment", "SSMLParser"]
+# One <break> lasts at most this long; a longer one is clamped (#1080).
+MAX_BREAK_MS = 60_000
+
+# A <prosody rate> length_scale above this is clamped; a non-positive or
+# non-finite one becomes the default 1.0 (#1080).
+MAX_RATE = 5.0
+
+# Unicode White_Space (25 code points). Leading characters of this set are
+# skipped before ``<speak`` in SSML detection and in the SSML envelope check,
+# and attribute values are trimmed of them. Python's ``str.isspace`` also
+# accepts U+001C..U+001F and JavaScript's ``\s`` accepts U+FEFF, so every
+# runtime spells the set out instead of using its own whitespace class.
+UNICODE_WHITE_SPACE = (
+    "\t\n\v\f\r \x85\xa0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
+
+# Strict decimal number: optional sign, ASCII digits, optional fraction.
+# No exponent, no "inf" / "nan", no "_" separators, no full-width digits and
+# no inner whitespace. ``float()`` alone accepts all of those, and
+# JavaScript's ``parseFloat`` reads "5O0" as 5 (#1080).
+_RE_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
+
+__all__ = [
+    "MAX_BREAK_MS",
+    "MAX_RATE",
+    "UNICODE_WHITE_SPACE",
+    "BreakStrength",
+    "SSMLParser",
+    "SSMLSegment",
+    "is_ssml_envelope",
+]
+
+
+def _parse_number(text: str) -> float | None:
+    """Parse a strict decimal number, or return ``None``."""
+    if not _RE_NUMBER.fullmatch(text):
+        return None
+    # A grammar-valid string with hundreds of digits overflows to inf.
+    return float(text)
+
+
+def is_ssml_envelope(text: str) -> bool:
+    """Return True if *text* is handed on as one SSML unit.
+
+    Sentence splitters treat the whole input as one SSML document when,
+    after skipping leading Unicode White_Space, it starts with the lowercase
+    ``<speak`` followed by Unicode White_Space, ``>`` or ``/`` (#1080).
+    ``<speaker>`` and a bare ``<speak`` are plain text. This differs from
+    :meth:`SSMLParser.is_ssml` only in accepting ``/`` (``<speak/>``), which
+    the parser does not read as SSML; the short-text strategy uses
+    :meth:`SSMLParser.is_ssml` (#1092).
+    """
+    rest = text.lstrip(UNICODE_WHITE_SPACE)
+    if not rest.startswith("<speak"):
+        return False
+    after = rest[len("<speak") : len("<speak") + 1]
+    return after != "" and (after in UNICODE_WHITE_SPACE or after in ">/")
 
 
 class BreakStrength(Enum):
@@ -81,8 +142,14 @@ class SSMLParser:
         "x-fast": 0.6,
     }
 
-    # Regex for detecting SSML: starts with optional whitespace then <speak
-    _RE_SSML = re.compile(r"^\s*<speak[\s>]", re.DOTALL)
+    # Regex for detecting SSML: leading Unicode White_Space, then ``<speak``
+    # followed by Unicode White_Space or ``>``. The set is spelled out so
+    # every runtime matches the same characters (``\s`` differs per language).
+    _RE_SSML = re.compile(
+        r"^[\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*"
+        r"<speak[\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000>]",
+        re.DOTALL,
+    )
 
     @staticmethod
     def is_ssml(text: str) -> bool:
@@ -116,11 +183,14 @@ class SSMLParser:
 
         if len(ssml_text) > _MAX_SSML_SIZE:
             raise ValueError(
-                f"SSML input too large: {len(ssml_text)} bytes (max: {_MAX_SSML_SIZE})"
+                f"SSML input too large: {len(ssml_text)} code points "
+                f"(max: {_MAX_SSML_SIZE})"
             )
 
         try:
-            root = ET.fromstring(ssml_text)  # noqa: S314
+            # Leading U+3000 / U+00A0 / U+0085 etc. pass detection but are
+            # not XML whitespace, so they are removed before XML parsing.
+            root = ET.fromstring(ssml_text.lstrip(UNICODE_WHITE_SPACE))  # noqa: S314
         except ET.ParseError:
             _LOGGER.warning(
                 "SSML parse error; falling back to plain text: %s",
@@ -128,7 +198,7 @@ class SSMLParser:
             )
             # Strip the <speak> wrapper heuristically so the user still
             # gets audio output instead of silence.
-            stripped = re.sub(r"<[^>]*>", "", ssml_text).strip()
+            stripped = re.sub(r"<[^>]*>", "", ssml_text).strip(UNICODE_WHITE_SPACE)
             return [SSMLSegment(text=stripped if stripped else ssml_text)]
 
         segments: list[SSMLSegment] = []
@@ -170,16 +240,18 @@ class SSMLParser:
                 rate = SSMLParser._parse_rate(rate_attr)
 
         # element.text is the text before the first child
-        if element.text and element.text.strip():
-            segments.append(SSMLSegment(text=element.text.strip(), rate=rate))
+        text = (element.text or "").strip(UNICODE_WHITE_SPACE)
+        if text:
+            segments.append(SSMLSegment(text=text, rate=rate))
 
         # Recurse into children
         for child in element:
             SSMLParser._walk(child, rate=rate, segments=segments)
             # tail text after each child element
-            if child.tail and child.tail.strip():
+            tail = (child.tail or "").strip(UNICODE_WHITE_SPACE)
+            if tail:
                 # The tail inherits the *parent's* rate, not the child's.
-                segments.append(SSMLSegment(text=child.tail.strip(), rate=rate))
+                segments.append(SSMLSegment(text=tail, rate=rate))
 
     @staticmethod
     def _resolve_break(element: ET.Element) -> int:
@@ -190,7 +262,9 @@ class SSMLParser:
 
         strength_attr = element.get("strength")
         if strength_attr is not None:
-            return SSMLParser.BREAK_STRENGTH_MS.get(strength_attr.lower(), 400)
+            return SSMLParser.BREAK_STRENGTH_MS.get(
+                strength_attr.strip(UNICODE_WHITE_SPACE).lower(), 400
+            )
 
         # Default break with no attributes -> medium
         return SSMLParser.BREAK_STRENGTH_MS["medium"]
@@ -199,68 +273,69 @@ class SSMLParser:
     def _parse_break_time(time_str: str) -> int:
         """Convert ``'500ms'`` or ``'1s'`` to milliseconds.
 
-        Returns 0 for unparseable values.
+        The value is trimmed of Unicode White_Space; the ``ms`` / ``s``
+        suffix is case-insensitive; a bare number is milliseconds. The
+        number must be a strict decimal (see ``_RE_NUMBER``). The result is
+        truncated toward zero and clamped to ``[0, MAX_BREAK_MS]``.
+        Unparseable values (including ``""``) give 0.
         """
-        time_str = time_str.strip().lower()
-        if time_str.endswith("ms"):
-            try:
-                return int(float(time_str[:-2]))
-            except ValueError:
+        text = time_str.strip(UNICODE_WHITE_SPACE).lower()
+        if text.endswith("ms"):
+            number, scale = text[:-2], 1.0
+        elif text.endswith("s"):
+            number, scale = text[:-1], 1000.0
+        else:
+            number, scale = text, 1.0
+        value = _parse_number(number)
+        if value is None:
+            if text:
                 _LOGGER.warning("Invalid break time: %s", time_str)
-                return 0
-        if time_str.endswith("s"):
-            try:
-                return int(float(time_str[:-1]) * 1000)
-            except ValueError:
-                _LOGGER.warning("Invalid break time: %s", time_str)
-                return 0
-        # Bare number -- assume milliseconds
-        try:
-            return int(float(time_str))
-        except ValueError:
-            _LOGGER.warning("Invalid break time: %s", time_str)
             return 0
+        ms = value * scale
+        if ms >= MAX_BREAK_MS:
+            return MAX_BREAK_MS
+        if ms <= 0:
+            return 0
+        return int(ms)
 
     @staticmethod
     def _parse_rate(rate_str: str) -> float:
         """Convert a rate specification to a float multiplier.
 
         Accepted formats:
-        - Named: ``'slow'``, ``'fast'``, etc.
+        - Named: ``'slow'``, ``'fast'``, etc. (case-insensitive)
         - Percentage: ``'120%'`` (120% speaking rate -> length_scale 0.833)
+        - Bare number: used as the length_scale directly
 
         The returned value is the *length_scale* multiplier: > 1.0 is
-        slower, < 1.0 is faster.
+        slower, < 1.0 is faster. Numbers must be strict decimals. A result
+        above ``MAX_RATE`` is clamped to it; a non-positive, non-finite or
+        unparseable one gives the default 1.0.
         """
-        rate_str = rate_str.strip().lower()
+        text = rate_str.strip(UNICODE_WHITE_SPACE).lower()
 
         # Named rate
-        if rate_str in SSMLParser.RATE_NAMES:
-            return SSMLParser.RATE_NAMES[rate_str]
+        if text in SSMLParser.RATE_NAMES:
+            return SSMLParser.RATE_NAMES[text]
 
-        # Percentage
-        if rate_str.endswith("%"):
-            try:
-                pct = float(rate_str[:-1])
-                if pct <= 0:
-                    _LOGGER.warning("Invalid rate percentage: %s", rate_str)
-                    return 1.0
-                # 120% speaking rate means faster -> length_scale = 100/120
-                return 100.0 / pct
-            except ValueError:
+        if text.endswith("%"):
+            pct = _parse_number(text[:-1])
+            if pct is None or not pct > 0:
                 _LOGGER.warning("Invalid rate percentage: %s", rate_str)
                 return 1.0
-
-        # Bare float (treat as direct multiplier for length_scale)
-        try:
-            val = float(rate_str)
-            if val <= 0:
-                _LOGGER.warning("Invalid rate value: %s", rate_str)
+            # 120% speaking rate means faster -> length_scale = 100/120
+            value = 100.0 / pct
+        else:
+            parsed = _parse_number(text)
+            if parsed is None:
+                _LOGGER.warning("Unrecognized rate: %s", rate_str)
                 return 1.0
-            return val
-        except ValueError:
-            _LOGGER.warning("Unrecognized rate: %s", rate_str)
+            value = parsed
+
+        if not math.isfinite(value) or value <= 0:
+            _LOGGER.warning("Invalid rate value: %s", rate_str)
             return 1.0
+        return min(value, MAX_RATE)
 
     @staticmethod
     def _local_tag(tag: str) -> str:
@@ -272,4 +347,6 @@ class SSMLParser:
     @staticmethod
     def _merge(segments: list[SSMLSegment]) -> list[SSMLSegment]:
         """Remove empty-text segments with zero break (no-ops)."""
-        return [s for s in segments if s.text.strip() or s.break_ms > 0]
+        return [
+            s for s in segments if s.text.strip(UNICODE_WHITE_SPACE) or s.break_ms > 0
+        ]

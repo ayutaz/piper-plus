@@ -118,6 +118,58 @@ function inlinePhonemeBlockEnds(text) {
   }
 }
 
+// Unicode White_Space (25 code points), docs/spec/ssml-contract.toml
+// [whitespace]. Spelled out: JavaScript's `\s` / `trim()` include U+FEFF and
+// leave U+0085.
+const UNICODE_WHITE_SPACE = new Set(
+  "\t\n\v\f\r \x85\xa0\u1680" +
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" +
+    "\u2028\u2029\u202f\u205f\u3000"
+);
+
+/** `text` without leading and trailing Unicode White_Space. */
+function trimWhiteSpace(text) {
+  let start = 0;
+  let end = text.length;
+  while (start < end && UNICODE_WHITE_SPACE.has(text[start])) {
+    start++;
+  }
+  while (end > start && UNICODE_WHITE_SPACE.has(text[end - 1])) {
+    end--;
+  }
+  return text.slice(start, end);
+}
+
+/**
+ * Whether `text` is handed on as one SSML unit instead of being split into
+ * sentences (docs/spec/ssml-contract.toml [ssml_envelope], #1080): after any
+ * leading Unicode White_Space it starts with the lowercase `<speak` followed
+ * by Unicode White_Space, `>` or `/`. `<speaker>` and a bare `<speak` are
+ * plain text. It differs from `isSsml` (whether the SSML parser reads the
+ * text) only in accepting `/`. The one rule for every place that keeps an
+ * SSML text whole: `TextChunker.split` and so
+ * `PiperPlus.synthesizeStreaming`. Same as `isSsmlEnvelope` of
+ * `@piper-plus/g2p` and the Python canonical `is_ssml_envelope`; kept here
+ * so this package does not need a newer `@piper-plus/g2p` than its
+ * dependency range allows.
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function isSsmlEnvelope(text) {
+  if (typeof text !== "string") {
+    return false;
+  }
+  let start = 0;
+  while (start < text.length && UNICODE_WHITE_SPACE.has(text[start])) {
+    start++;
+  }
+  if (!text.startsWith("<speak", start)) {
+    return false;
+  }
+  const after = text.charAt(start + "<speak".length);
+  return after !== "" && (UNICODE_WHITE_SPACE.has(after) || after === ">" || after === "/");
+}
+
 export class TextChunker {
   /**
    * Split text into sentence chunks by the rules of
@@ -131,6 +183,8 @@ export class TextChunker {
    *   Whitespace ends the run.
    * - Nothing inside a `[[ ]]` inline phoneme block ends a chunk (Issue #1016).
    * - Each chunk is trimmed, and empty chunks are dropped.
+   * - An SSML envelope ({@link isSsmlEnvelope}) is not split: it is one
+   *   chunk, trimmed of Unicode White_Space (#1080).
    * @param {string} text
    * @param {string} [_lang] - Ignored. Kept so callers that pass the language
    *   keep working; the rules do not depend on it.
@@ -139,6 +193,9 @@ export class TextChunker {
   static split(text, _lang) {
     if (!text) {
       return [];
+    }
+    if (isSsmlEnvelope(text)) {
+      return [trimWhiteSpace(text)];
     }
     const chunks = [];
     const push = (chunk) => {

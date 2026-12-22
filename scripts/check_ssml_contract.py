@@ -15,9 +15,12 @@ also performs an internal toml ↔ Python comparison before writing); this
 script duplicates the toml ↔ Python comparison so a missing/stale fixture
 does not mask a Python ↔ toml drift.
 
-It also checks that the fixture carries ``cases`` (SSML input -> segments)
-and that the test of each runtime in ``RUNTIME_FIXTURE_READERS`` opens the
-fixture and reads ``cases`` (Issue #1091).
+It also checks that the fixture carries ``cases`` (SSML input -> segments),
+``size_cases`` and ``envelope_cases`` and no ``divergent_cases`` (#1091,
+#1080), that the test of each runtime in ``RUNTIME_FIXTURE_READERS`` opens
+the fixture and reads ``cases``, ``size_cases`` and the ceilings / defaults,
+and that the test of each runtime in ``ENVELOPE_FIXTURE_READERS`` reads
+``envelope_cases``. A runtime whose test stops reading one of them fails.
 
 Usage:
     python scripts/check_ssml_contract.py            # CI mode
@@ -49,21 +52,90 @@ SSML_WASM_PATH = REPO_ROOT / "src/wasm/g2p/src/ssml.js"
 REGEN_SCRIPT = REPO_ROOT / "scripts/regenerate_ssml_fixture.py"
 
 # The test of each runtime that parses every entry of the fixture's ``cases``
-# (Issue #1091). Renaming one of these files, or a test that stops opening
-# the fixture or stops reading ``cases``, fails this gate.
+# and ``size_cases`` and compares its ceilings and defaults with the fixture
+# (Issue #1091, #1080). Renaming one of these files, or a test that stops
+# opening the fixture or stops reading one of PARSER_READER_KEYS, fails this
+# gate.
 RUNTIME_FIXTURE_READERS: dict[str, Path] = {
+    "python_g2p": REPO_ROOT / "src/python/g2p/tests/test_ssml_contract_fixture.py",
+    "python_runtime": REPO_ROOT / "src/python_run/tests/test_ssml_parser_runtime.py",
     "rust": REPO_ROOT / "src/rust/piper-plus-g2p/tests/ssml_contract.rs",
     "go": REPO_ROOT / "src/go/piperplus/ssml/contract_fixture_test.go",
     "csharp": REPO_ROOT
     / "src/csharp/PiperPlus.Core.Tests/Ssml/SsmlContractFixtureTests.cs",
     "cpp": REPO_ROOT / "src/cpp/tests/test_ssml.cpp",
     "wasm": REPO_ROOT / "src/wasm/g2p/test/test-ssml.js",
-    "python_runtime_fallback": REPO_ROOT
-    / "src/python_run/tests/test_ssml_parser_runtime.py",
 }
-# A reader names the fixture (as one path or as joined pieces) and the
-# ``cases`` key (a quoted key, or ``.cases`` in JS).
-_READS_CASES_RE = re.compile(r"""["']cases["']|\.cases\b""")
+PARSER_READER_KEYS: tuple[str, ...] = (
+    "cases",
+    "xml_cases",
+    "size_cases",
+    "max_ms",
+    "max_rate",
+    "max_code_points",
+    "code_points",
+    "segment_defaults",
+    "walk_semantics",
+)
+
+# The test of each runtime that runs the fixture's ``envelope_cases`` through
+# its sentence splitter (the SSML envelope rule, #1080).
+ENVELOPE_FIXTURE_READERS: dict[str, Path] = {
+    "python_g2p": REPO_ROOT / "src/python/g2p/tests/test_ssml_contract_fixture.py",
+    "python_runtime": REPO_ROOT / "src/python_run/tests/test_ssml_envelope_contract.py",
+    "rust": REPO_ROOT / "src/rust/piper-core/tests/test_ssml_envelope_contract.rs",
+    "go": REPO_ROOT / "src/go/piperplus/ssml_envelope_contract_test.go",
+    "csharp": REPO_ROOT
+    / "src/csharp/PiperPlus.Core.Tests/Ssml/SsmlEnvelopeContractTests.cs",
+    "cpp": REPO_ROOT / "src/cpp/tests/test_ssml.cpp",
+    "openjtalk_web": REPO_ROOT
+    / "src/wasm/openjtalk-web/test/js/test-piper-plus-ssml.js",
+    "docker_inference": REPO_ROOT / "docker/python-inference/test_openai_api.py",
+}
+# The WebUI (docker/webui/app.py) does not split sentences; it only skips
+# SSML in the short-text check, which follows [detection] and is pinned by
+# tests/fixtures/short_text/contract.json in docker/webui/test_app.py.
+ENVELOPE_READER_KEYS: tuple[str, ...] = ("envelope_cases",)
+
+# The test of each runtime that runs the fixture's ``synthesis_cases`` through
+# its SSML synthesis function with a fake model (#1080).
+SYNTHESIS_FIXTURE_READERS: dict[str, Path] = {
+    "python_runtime": REPO_ROOT
+    / "src/python_run/tests/test_ssml_synthesis_contract.py",
+    "rust": REPO_ROOT / "src/rust/piper-core/tests/test_ssml_synthesis_contract.rs",
+    "go": REPO_ROOT / "src/go/piperplus/ssml_synthesis_contract_test.go",
+    "csharp": REPO_ROOT / "src/csharp/PiperPlus.Core.Tests/SsmlSynthesizerTests.cs",
+    "cpp": REPO_ROOT / "src/cpp/tests/test_ssml_synth.cpp",
+    "openjtalk_web": REPO_ROOT
+    / "src/wasm/openjtalk-web/test/js/test-piper-plus-ssml.js",
+}
+SYNTHESIS_READER_KEYS: tuple[str, ...] = ("synthesis_cases",)
+
+# The test of each runtime that runs the fixture's
+# ``plain_sentence_silence_cases`` through the function of its plain-text path
+# that adds the sentence silence (#1080). Rust adds it only in the CLI, whose
+# functions are private to the binary, so the reader is its inline test.
+PLAIN_SILENCE_FIXTURE_READERS: dict[str, Path] = {
+    "python_runtime": REPO_ROOT
+    / "src/python_run/tests/test_ssml_synthesis_contract.py",
+    "rust": REPO_ROOT / "src/rust/piper-cli/src/main.rs",
+    "go": REPO_ROOT / "src/go/piperplus/ssml_synthesis_contract_test.go",
+    "csharp": REPO_ROOT / "src/csharp/PiperPlus.Core.Tests/SsmlSynthesizerTests.cs",
+    "cpp": REPO_ROOT / "src/cpp/tests/test_ssml_synth.cpp",
+    "openjtalk_web": REPO_ROOT
+    / "src/wasm/openjtalk-web/test/js/test-piper-plus-ssml.js",
+}
+PLAIN_SILENCE_READER_KEYS: tuple[str, ...] = ("plain_sentence_silence_cases",)
+
+
+def _reads_key(src: str, key: str) -> bool:
+    """A test reads ``key`` as a quoted key or as ``.key`` (JS)."""
+    return (
+        re.search(rf"""["']{re.escape(key)}["']|\.{re.escape(key)}\b""", src)
+        is not None
+    )
+
+
 MIN_CASES = 20
 
 
@@ -88,6 +160,10 @@ def _load_python_canonical() -> dict[str, Any]:
         "RE_SSML_PATTERN": parser_cls._RE_SSML.pattern,
         "RE_SSML_FLAGS_DOTALL": bool(parser_cls._RE_SSML.flags & re.DOTALL),
         "MAX_SSML_SIZE": int(module._MAX_SSML_SIZE),
+        "MAX_BREAK_MS": int(module.MAX_BREAK_MS),
+        "MAX_RATE": float(module.MAX_RATE),
+        "UNICODE_WHITE_SPACE": [ord(c) for c in module.UNICODE_WHITE_SPACE],
+        "NUMBER_GRAMMAR": "^" + module._RE_NUMBER.pattern + "$",
     }
 
 
@@ -224,10 +300,22 @@ def _check_toml_vs_python(
         py["RE_SSML_FLAGS_DOTALL"],
     )
     cmp(
-        "size_limit.python_max_ssml_bytes",
-        int(contract["size_limit"]["python_max_ssml_bytes"]),
+        "size_limit.max_code_points",
+        int(contract["size_limit"]["max_code_points"]),
         py["MAX_SSML_SIZE"],
     )
+    cmp("break_time.max_ms", int(contract["break_time"]["max_ms"]), py["MAX_BREAK_MS"])
+    cmp(
+        "prosody_rate.max_rate",
+        float(contract["prosody_rate"]["max_rate"]),
+        py["MAX_RATE"],
+    )
+    cmp(
+        "whitespace.code_points",
+        [int(c) for c in contract["whitespace"]["code_points"]],
+        py["UNICODE_WHITE_SPACE"],
+    )
+    cmp("number.grammar", str(contract["number"]["grammar"]), py["NUMBER_GRAMMAR"])
 
     return errors
 
@@ -271,13 +359,28 @@ def _check_fixture_vs_toml(
         str(fixture["detection"]["regex"]),
     )
     cmp(
-        "size_limit.python_max_ssml_bytes",
-        int(contract["size_limit"]["python_max_ssml_bytes"]),
-        int(fixture["size_limit"]["python_max_ssml_bytes"]),
+        "size_limit.max_code_points",
+        int(contract["size_limit"]["max_code_points"]),
+        int(fixture["size_limit"]["max_code_points"]),
+    )
+    cmp(
+        "break_time.max_ms",
+        int(contract["break_time"]["max_ms"]),
+        int(fixture["break_time"]["max_ms"]),
+    )
+    cmp(
+        "prosody_rate.max_rate",
+        float(contract["prosody_rate"]["max_rate"]),
+        float(fixture["prosody_rate"]["max_rate"]),
+    )
+    cmp(
+        "whitespace.code_points",
+        [int(c) for c in contract["whitespace"]["code_points"]],
+        [int(c) for c in fixture["whitespace"]["code_points"]],
     )
     cmp(
         "schema_version",
-        1,
+        2,
         int(fixture["schema_version"]),
     )
 
@@ -310,12 +413,13 @@ def _display(path: Path) -> str:
         return f"<outside-repository>/{path.name}"
 
 
-def check_runtime_fixture_readers() -> list[str]:
-    """Return errors for runtime tests that do not read the fixture cases."""
+def _check_readers(
+    readers: dict[str, Path], keys: tuple[str, ...], what: str
+) -> list[str]:
     errors: list[str] = []
-    for runtime, path in RUNTIME_FIXTURE_READERS.items():
+    for runtime, path in readers.items():
         if not path.exists():
-            errors.append(f"{runtime}: SSML fixture test missing: {_display(path)}")
+            errors.append(f"{runtime}: SSML {what} test missing: {_display(path)}")
             continue
         src = path.read_text(encoding="utf-8")
         if "contract.json" not in src or "ssml" not in src:
@@ -323,15 +427,34 @@ def check_runtime_fixture_readers() -> list[str]:
                 f"{runtime}: {_display(path)} does not open "
                 "tests/fixtures/ssml/contract.json"
             )
-        elif not _READS_CASES_RE.search(src):
+            continue
+        missing = [key for key in keys if not _reads_key(src, key)]
+        if missing:
             errors.append(
-                f"{runtime}: {_display(path)} does not read the fixture's cases"
+                f"{runtime}: {_display(path)} does not read the fixture's "
+                + ", ".join(missing)
             )
     return errors
 
 
+def check_runtime_fixture_readers() -> list[str]:
+    """Return errors for runtime tests that do not read the fixture."""
+    return (
+        _check_readers(RUNTIME_FIXTURE_READERS, PARSER_READER_KEYS, "fixture")
+        + _check_readers(ENVELOPE_FIXTURE_READERS, ENVELOPE_READER_KEYS, "envelope")
+        + _check_readers(
+            SYNTHESIS_FIXTURE_READERS, SYNTHESIS_READER_KEYS, "synthesis"
+        )
+        + _check_readers(
+            PLAIN_SILENCE_FIXTURE_READERS,
+            PLAIN_SILENCE_READER_KEYS,
+            "plain sentence silence",
+        )
+    )
+
+
 def _check_fixture_cases(fixture: dict[str, Any]) -> list[str]:
-    """The fixture must carry enough cases, each with segments."""
+    """The fixture must carry enough cases of each kind, and no divergence."""
     cases = fixture.get("cases")
     if not isinstance(cases, list) or len(cases) < MIN_CASES:
         count = len(cases) if isinstance(cases, list) else 0
@@ -340,9 +463,23 @@ def _check_fixture_cases(fixture: dict[str, Any]) -> list[str]:
     for case in cases:
         if not case.get("expected"):
             errors.append(f"fixture cases: {case.get('id')!r} has no expected segments")
-    for case in fixture.get("divergent_cases", []):
-        if not str(case.get("reason", "")).strip():
-            errors.append(f"fixture divergent_cases: {case.get('id')!r} has no reason")
+    size_cases = fixture.get("size_cases") or []
+    if {bool(c.get("error")) for c in size_cases} != {True, False}:
+        errors.append("fixture size_cases: need inputs both over and within the limit")
+    if len(fixture.get("synthesis_cases") or []) < 5:
+        errors.append("fixture synthesis_cases: expected at least 5")
+    if len(fixture.get("plain_sentence_silence_cases") or []) < 5:
+        errors.append("fixture plain_sentence_silence_cases: expected at least 5")
+    envelope_cases = fixture.get("envelope_cases") or []
+    if {bool(c.get("whole_unit")) for c in envelope_cases} != {True, False}:
+        errors.append(
+            "fixture envelope_cases: need inputs both kept whole and not kept whole"
+        )
+    if fixture.get("divergent_cases"):
+        errors.append(
+            "fixture divergent_cases: every runtime must agree on every case "
+            "(#1080); fix the runtime instead of listing a divergence"
+        )
     return errors
 
 
@@ -415,8 +552,10 @@ def main() -> int:
     print(
         "OK: SSML contract toml ↔ Python canonical (ssml.py) ↔ JSON fixture "
         "(tests/fixtures/ssml/contract.json) all agree; "
-        f"{len(fixture['cases'])} cases are read by "
-        f"{', '.join(RUNTIME_FIXTURE_READERS)}."
+        f"{len(fixture['cases'])} cases and {len(fixture['size_cases'])} size "
+        f"cases are read by {', '.join(RUNTIME_FIXTURE_READERS)}; "
+        f"{len(fixture['envelope_cases'])} envelope cases by "
+        f"{', '.join(ENVELOPE_FIXTURE_READERS)}."
     )
     return 0
 

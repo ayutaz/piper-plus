@@ -12,7 +12,7 @@
 // ---------------------------------------------------------------------------
 
 export { WebGPUSessionManager } from "./webgpu-session-manager.js";
-export { StreamingTTSPipeline, TextChunker } from "./streaming-pipeline.js";
+export { StreamingTTSPipeline, TextChunker, isSsmlEnvelope } from "./streaming-pipeline.js";
 export { AudioBackendFactory } from "./audio-backend-factory.js";
 export { CacheManager } from "./cache-manager.js";
 export { ModelManager, MODEL_NOTICE_FOOTER, getModelNotice } from "./model-manager.js";
@@ -656,7 +656,10 @@ export class PiperPlus {
     // An SSML text is one chunk, as PiperVoice.synthesize_stream_raw yields
     // it: the segments of synthesizeSsml() and its trailing sentence silence
     // (none when the document has no segment). `options.ssml = false` reads
-    // the text as plain text, as in synthesize().
+    // the text as plain text, as in synthesize(). isSsml decides which parser
+    // reads the text; whether it is split is isSsmlEnvelope's rule, applied
+    // by TextChunker.split below, so an envelope that is not SSML
+    // (`<speakers>…`, `<speak/>…`) is one plain chunk (#1080).
     if (options.ssml !== false && isSsml(text)) {
       const { audio, segmentCount } = await this._renderSsml(text, options);
       if (segmentCount > 0) {
