@@ -102,6 +102,10 @@ ENVELOPE_READER_KEYS: tuple[str, ...] = ("envelope_cases",)
 SYNTHESIS_FIXTURE_READERS: dict[str, Path] = {
     "python_runtime": REPO_ROOT
     / "src/python_run/tests/test_ssml_synthesis_contract.py",
+    # The public PiperPlus API (api.py / engine.py, used by Wyoming) is a
+    # second Python entry point with its own synthesis loop.
+    "python_piper_plus_api": REPO_ROOT
+    / "src/python_run/tests/test_piper_plus_api_ssml.py",
     "rust": REPO_ROOT / "src/rust/piper-core/tests/test_ssml_synthesis_contract.rs",
     "go": REPO_ROOT / "src/go/piperplus/ssml_synthesis_contract_test.go",
     "csharp": REPO_ROOT / "src/csharp/PiperPlus.Core.Tests/SsmlSynthesizerTests.cs",
@@ -442,9 +446,7 @@ def check_runtime_fixture_readers() -> list[str]:
     return (
         _check_readers(RUNTIME_FIXTURE_READERS, PARSER_READER_KEYS, "fixture")
         + _check_readers(ENVELOPE_FIXTURE_READERS, ENVELOPE_READER_KEYS, "envelope")
-        + _check_readers(
-            SYNTHESIS_FIXTURE_READERS, SYNTHESIS_READER_KEYS, "synthesis"
-        )
+        + _check_readers(SYNTHESIS_FIXTURE_READERS, SYNTHESIS_READER_KEYS, "synthesis")
         + _check_readers(
             PLAIN_SILENCE_FIXTURE_READERS,
             PLAIN_SILENCE_READER_KEYS,

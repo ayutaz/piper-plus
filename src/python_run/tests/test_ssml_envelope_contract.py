@@ -134,14 +134,20 @@ def test_voice_split_sentences_keeps_envelope_whole(case):
 @pytest.mark.parametrize("case", ENVELOPE_CASES, ids=CASE_IDS)
 def test_piper_plus_synthesize_stream_keeps_envelope_whole(case, tmp_path):
     tts = _build_tts(tmp_path)
-    tts._synthesize_raw = MagicMock(return_value=np.array([0], dtype=np.int16))
+    units: list[str] = []
+
+    def record(text, **_kwargs):
+        units.append(text)
+        return np.array([0], dtype=np.int16)
+
+    # A unit goes to the plain path or, when it is SSML, to the SSML path
+    # (#1080); both are recorded in order.
+    tts._synthesize_raw = record
+    tts._synthesize_ssml = record
 
     list(tts.synthesize_stream(case["text"]))
 
-    _assert_split(
-        _case_after_sanitize(case),
-        [call.args[0] for call in tts._synthesize_raw.call_args_list],
-    )
+    _assert_split(_case_after_sanitize(case), units)
 
 
 @pytest.mark.parametrize("case", ENVELOPE_CASES, ids=CASE_IDS)

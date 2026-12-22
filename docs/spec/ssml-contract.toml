@@ -337,7 +337,9 @@ rate = 1.0
 # synthesis function with a fake model.
 #
 # Entry points:
-#   Python runtime: PiperVoice._synthesize_ssml_segments
+#   Python runtime: PiperVoice._synthesize_ssml_segments, and the public
+#                   PiperPlus API (synthesize / synthesize_stream /
+#                   tts_to_file; Wyoming sits on it)
 #   Rust:           piper-core segments::synthesize_ssml
 #   Go:             Voice.Synthesize -> synthesizeSSML
 #   C#:             PiperSession.SynthesizeText / SsmlSynthesizer.Synthesize

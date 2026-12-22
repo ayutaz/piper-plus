@@ -1291,14 +1291,62 @@ class PiperVoice:
         speaker_embedding: np.ndarray | None,
     ) -> Iterable[bytes]:
         """Render parsed SSML as one chunk without per-fragment padding."""
+        base_length_scale = (
+            self.config.length_scale if length_scale is None else length_scale
+        )
+
+        def synthesize_segment(
+            _text: str, phoneme_ids: list[int], prosody, segment_length_scale: float
+        ) -> bytes:
+            return self.synthesize_ids_to_raw(
+                phoneme_ids,
+                prosody_features=prosody,
+                speaker_id=speaker_id,
+                length_scale=segment_length_scale,
+                noise_scale=noise_scale,
+                noise_w=noise_w,
+                volume=volume,
+                language_id=language_id,
+                speaker_embedding=speaker_embedding,
+            )
+
+        # process_ssml always returns at least one segment, so an SSML input
+        # always yields one chunk (empty when nothing was rendered).
+        yield self._render_ssml(
+            text,
+            synthesize_segment=synthesize_segment,
+            base_length_scale=base_length_scale,
+            language_id=language_id,
+            sentence_silence=sentence_silence,
+        )
+
+    def _render_ssml(
+        self,
+        text: str,
+        *,
+        synthesize_segment,
+        base_length_scale: float,
+        language_id: int | None,
+        sentence_silence: float,
+    ) -> bytes:
+        """Render SSML to 16-bit PCM by the ``[synthesis]`` rules (#1080).
+
+        ``docs/spec/ssml-contract.toml`` ``[synthesis]``: each segment's text
+        is synthesized at ``base_length_scale * rate`` with no short-text
+        padding; a ``<break>`` adds ``round(sample_rate * ms / 1000)`` zero
+        samples (half to even); when anything was output and
+        ``sentence_silence > 0``, ``round(sentence_silence * sample_rate)``
+        zero samples end the document. ``synthesize_segment(text, phoneme_ids,
+        prosody_rows, length_scale)`` returns the PCM of one segment, so the
+        public ``PiperPlus`` API renders SSML with these rules over its own
+        inference. Raises :class:`~piper_plus.phonemize.ssml.SSMLInputError`
+        for input over the size limit.
+        """
         from .phonemize.multilingual import UnicodeLanguageDetector
         from .phonemize.ssml import process_ssml
 
         segments = process_ssml(text)
         phonemize_one = self._phonemize_one_factory(language_id)
-        base_length_scale = (
-            self.config.length_scale if length_scale is None else length_scale
-        )
         language_map = self.config.language_id_map or {}
         language_by_id = {value: key for key, value in language_map.items()}
         context_language = language_by_id.get(language_id)
@@ -1328,16 +1376,11 @@ class PiperVoice:
                     phonemes = phonemize_one(segment_text)
                 phoneme_ids, prosody = self._phonemes_to_ids_and_prosody(phonemes)
                 output_parts.append(
-                    self.synthesize_ids_to_raw(
+                    synthesize_segment(
+                        segment_text,
                         phoneme_ids,
-                        prosody_features=prosody,
-                        speaker_id=speaker_id,
-                        length_scale=base_length_scale * segment.length_scale,
-                        noise_scale=noise_scale,
-                        noise_w=noise_w,
-                        volume=volume,
-                        language_id=language_id,
-                        speaker_embedding=speaker_embedding,
+                        prosody,
+                        base_length_scale * segment.length_scale,
                     )
                 )
             if segment.silence_ms:
@@ -1351,10 +1394,7 @@ class PiperVoice:
             output_parts.append(
                 bytes(round(sentence_silence * self.config.sample_rate) * 2)
             )
-        if output_parts:
-            yield b"".join(output_parts)
-        elif segments:
-            yield b""
+        return b"".join(output_parts)
 
     def synthesize_stream_raw(
         self,

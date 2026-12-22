@@ -470,14 +470,21 @@ class TestPiperPlusSynthesizeStream:
         assert actual == case["expected"], case["input"]
 
     def test_ssml_payload_with_break_is_kept_in_one_stream_chunk(self, tmp_path):
-        """Markup and its break settings are not split by sentence punctuation."""
+        """Markup and its break settings are not split by sentence punctuation.
+
+        The document is rendered as SSML (#1080), not read as text: it goes
+        to ``_synthesize_ssml`` once and never to the plain-text path.
+        """
         tts = _build_tts(tmp_path)
         tts._synthesize_raw = MagicMock(return_value=np.array([0], dtype=np.int16))
+        tts._synthesize_ssml = MagicMock(return_value=np.array([0], dtype=np.int16))
         ssml = '<speak>Hello<break time="500ms"/>world.</speak>'
 
-        list(tts.synthesize_stream(ssml))
+        results = list(tts.synthesize_stream(ssml))
 
-        assert [call.args[0] for call in tts._synthesize_raw.call_args_list] == [ssml]
+        assert len(results) == 1
+        assert [call.args[0] for call in tts._synthesize_ssml.call_args_list] == [ssml]
+        tts._synthesize_raw.assert_not_called()
 
 
 # ===================================================================
@@ -586,11 +593,19 @@ class TestPiperPlusShortTextSilence:
         assert len(audio) == 500
 
     def test_ssml_is_not_wrapped(self, tmp_path):
+        # SSML is rendered by the [synthesis] rules (#1080): no Strategy C
+        # padding before the speech, and the document ends with the SSML
+        # sentence silence (round(0.2 * 22050) samples), not the 300 ms pad.
         tts = self._tts(tmp_path)
+        tts._voice._phonemize_one_factory = lambda _lid: lambda _text, **_kw: ["a"]
+        tts._voice._phonemes_to_ids_and_prosody = lambda _ph: ([1, 8, 2], None)
 
         audio = tts.synthesize("<speak>Hi</speak>").audio
 
-        assert len(audio) == 500
+        silence = round(0.2 * 22050)
+        assert len(audio) == 500 + silence
+        assert audio[:500].all()
+        assert not audio[500:].any()
 
     def test_pad_follows_the_model_sample_rate(self, tmp_path):
         session = _make_mock_session()
@@ -719,7 +734,15 @@ class TestPiperPlusIdsMatchPiperVoice:
 
     @pytest.mark.parametrize(
         "text",
-        ["はい。", "はい?", "本当ですか？", "本当ですか?!", "そうですね?~", "Hello world.", "Is it?"],
+        [
+            "はい。",
+            "はい?",
+            "本当ですか？",
+            "本当ですか?!",
+            "そうですね?~",
+            "Hello world.",
+            "Is it?",
+        ],
     )
     def test_multilingual_model_gets_piper_voice_ids(self, tmp_path, text):
         pytest.importorskip("pyopenjtalk", reason="pyopenjtalk-plus is required")
