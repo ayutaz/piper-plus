@@ -105,6 +105,24 @@ python ../../scripts/check_mutation_score.py score rust text_splitter mutants.ou
 `--file` は `src/rust` からの相対パス。以前の `--file src/ssml.rs` は
 どのファイルにも一致せず、0 個の mutant で成功していた。
 
+ループの添字を進めなくする mutant (`i += 1` → `i -= 1` / `i *= 1`) は、
+Vec や String に追加し続けてメモリを使い切ることがある。CI では runner ごと
+止められ (`The runner has received a shutdown signal`)、score も report も
+残らない。text_splitter は 2026-11-22 から毎週こうして止まっていた (ログが
+残る 3 回は、どれも `split_sentences_legacy` の CJK 文末のあとの `i += 1` を
+`-=` にした mutant で止まっている)。そのため CI はテストの実行ファイルを `prlimit --as=4294967296 --core=0`
+(アドレス空間 4 GiB、core file なし) の下で動かす
+(`CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER`)。上限に当たると確保が失敗して
+テストのプロセスが abort し、その mutant は caught (または timeout) になる。
+`--core=0` がないと、数 GB の core file を書くあいだプロセスが残り、
+`--timeout` を超える。Linux の手元で同じ条件にするには、上のコマンドの前に
+次を設定する (macOS には `prlimit` がなく、この種の mutant はメモリを使い切る
+ので、手元では `--exclude-re` で外すか Linux で回す)。
+
+```bash
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="prlimit --as=4294967296 --core=0 --"
+```
+
 ### C# (Stryker.NET 5.0.0)
 
 ```bash
