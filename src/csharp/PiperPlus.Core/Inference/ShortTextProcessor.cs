@@ -534,9 +534,11 @@ public static class ShortTextProcessor
     /// </returns>
     public static string WrapShortTextWithBreaks(string text)
     {
-        if (string.IsNullOrEmpty(text))
+        // An empty text is short (0 code points), like whitespace-only text
+        // and Python / Rust (Issue #1084 item 6); only null is passed through.
+        if (text is null)
         {
-            return text;
+            return text!;
         }
 
         // Already SSML?
@@ -560,7 +562,8 @@ public static class ShortTextProcessor
     /// <returns></returns>
     internal static bool IsShortPlainText(string text)
     {
-        if (string.IsNullOrEmpty(text))
+        // Empty and whitespace-only text is short (Issue #1084 item 6).
+        if (text is null)
         {
             return false;
         }
