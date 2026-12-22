@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - Unreleased
+
+Publish this version (tag `wasm-g2p-v0.5.1`) before the next `piper-plus` (npm): `piper-plus` takes it through its `^0.5.0` range, and its EU Portuguese, language-code and phoneme ID fixes need it (0.5.0 from the registry has none of them).
+
 ### Changed
 
 - **`DictLoader` downloads the pyopenjtalk-plus 0.4.1.post9 dictionary by default (#1075)**: the default `dictUrl` was the r9y9 `open_jtalk_dic_utf_8-1.11.tar.gz` on GitHub Releases, which GitHub serves without CORS headers and whose `sys.dic` / `unk.dic` differ from the dictionary the Python training side and the C++ / C# / Rust runtimes use. It is now the pinned `pyopenjtalk_plus-0.4.1.post9.tar.gz` sdist on PyPI (`files.pythonhosted.org` answers with `Access-Control-Allow-Origin: *`; 25 MB), checked against SHA-256 `cdcb0746…`, and the eight files are read from its `pyopenjtalk/dictionary/` directory. Dictionaries already cached in IndexedDB are used as before; call `clearCache()` to fetch the post9 files. Custom `dictUrl` archives are unchanged.
@@ -15,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`pt-BR` / `pt-br` / `pt-pt` are language codes (#1399)**: `G2P.create({ languages })` and the `language` option take the spellings of `docs/spec/pt-dialect-contract.toml` [language_codes]: `pt-BR` / `pt-br` read as `pt` (Brazilian) and `pt-pt` as `pt-PT` (European); the result's `language` is `pt` or `pt-PT`. They were rejected (`no valid languages specified` / `not initialised`). `types/index.d.ts` adds `pt-PT` to `Language` and a `LanguageCode` type for these inputs.
 - **pt-PT: a coda `s` / `l` before a word-internal `tʃ` / `dʒ` gets the European form**: `EuropeanPortugueseG2P` holds the affricates as one PUA codepoint (U+E054 / U+E055) and did not count them as consonants, so `estilo` / `festival` kept `s` for `ʃ` and `altitude` / `soltinho` kept `w` for `ɫ`, unlike the Python G2P. `test/test-pt-dialect-parity.js` compares BR and EU with the shared fixture `tests/fixtures/g2p/pt_dialect_parity.json`.
+- **`language: ""` is no language (#1399)**: `phonemize`, `phonemizeWithProsody` and `encode` detect the language of the text for an empty `language`, as when it is left out. A combined code (`en-es`, `es-pt-PT`) is not a language code and throws `not initialised`. Tests pin both; the behaviour is the one 0.5.0 had.
+- **Phoneme IDs are in the training layout (#1069)**: `Encoder` and `G2P.encode` write `BOS, PAD, (id, PAD)..., EOS` as the training side does. They left out the PAD after BOS, wrote a second PAD after a pause `_`, kept a PAD for a symbol missing from the map and padded a multi-ID symbol once. The IDs, and so the audio of a model fed by them, change; see the Encoder section of the README.
 - **`G2P.phonemize` reads `pt-PT`**: `EuropeanPortugueseG2P#phonemize` returned a bare token array instead of `{ tokens, prosody }`, so `G2P.phonemize(text, { language: "pt-PT" })` threw on every text. It now returns `{ tokens, prosody }` (prosody all `null`) like `PortugueseG2P#phonemize`; code that used the array must read `.tokens`. `types/index.d.ts` now declares `EuropeanPortugueseG2P`.
 
 ## [0.5.0] - 2026-11-13

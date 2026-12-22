@@ -177,6 +177,16 @@ export {
 const KANA_RE = /[\u3040-\u30FF]/;
 const CJK_RE = /[\u3400-\u9FFF]/;
 
+// The JS G2P languages of a model without language_id_map (a single-language
+// model that does not name its language): every language the JS G2P reads on
+// its own. Japanese needs an OpenJTalk module that piper-plus does not hand
+// to the JS G2P (it reads Japanese through the Rust WASM G2P), so asking for
+// every language made such a model fail to initialize.
+const NO_ID_MAP_JS_LANGUAGES = ["en", "zh", "ko", "es", "fr", "pt", PT_EU, "sv"];
+const NO_ID_MAP_JAPANESE =
+  "the model has no language_id_map, and Japanese is read by the Rust WASM G2P, " +
+  "which is loaded only for a model whose language_id_map holds ja or zh";
+
 // ---------------------------------------------------------------------------
 // PiperPlus
 // ---------------------------------------------------------------------------
@@ -188,7 +198,8 @@ export class PiperPlus {
     this._config = null;
     this._phonemizer = null;
     // Language code -> reason, for languages dropped when the Rust WASM G2P
-    // failed to load. Synthesizing them must fail instead of going silent.
+    // failed to load, and Japanese for a model without language_id_map.
+    // Synthesizing them must fail instead of going silent.
     this._unavailableLanguages = new Map();
     // Hands the CMU dictionary to the Rust WASM on the first Chinese request
     // (Issue #847); null when the model does not need it or it was done.
@@ -876,23 +887,29 @@ export class PiperPlus {
             err.message
           );
           for (const lang of excluded) {
-            this._unavailableLanguages.set(lang, err.message);
+            this._unavailableLanguages.set(
+              lang,
+              `the Rust WASM G2P failed to load (${err.message}). Check that ` +
+                `options.wasmG2pUrl points to a reachable piper_plus_wasm.js.`
+            );
           }
         }
       }
 
       // Languages not covered by WASM use JS G2P as fallback.
-      // When languages is undefined (no language_id_map), pass undefined to
-      // JsG2pAdapter so G2P.create() initialises all available languages.
-      const jsLanguages = languages?.filter((l) => !phonemizerMap.has(l));
-      const needsJsAdapter = !jsLanguages || jsLanguages.length > 0;
+      // Without language_id_map the JS G2P reads every language it can on
+      // its own (NO_ID_MAP_JS_LANGUAGES) as the fallback, and Japanese fails
+      // with the reason.
+      const jsLanguages = languages
+        ? languages.filter((l) => !phonemizerMap.has(l))
+        : [...NO_ID_MAP_JS_LANGUAGES];
+      if (!languages) {
+        this._unavailableLanguages.set("ja", NO_ID_MAP_JAPANESE);
+      }
       let jsAdapter = null;
-      if (needsJsAdapter) {
-        jsAdapter = await JsG2pAdapter.create(
-          jsLanguages, // undefined when no language_id_map
-          this._config.phoneme_id_map
-        );
-        if (jsLanguages) {
+      if (jsLanguages.length > 0) {
+        jsAdapter = await JsG2pAdapter.create(jsLanguages, this._config.phoneme_id_map);
+        if (languages) {
           for (const lang of jsLanguages) {
             phonemizerMap.set(lang, jsAdapter);
           }
@@ -991,7 +1008,9 @@ export class PiperPlus {
       if (unavailable.has("zh")) {
         return "zh";
       }
-      if (unavailable.has("ja")) {
+      // Han text the JS G2P reads as Chinese (a model without
+      // language_id_map) stays Chinese.
+      if (unavailable.has("ja") && detected !== "zh") {
         return "ja";
       }
     }
@@ -1006,11 +1025,7 @@ export class PiperPlus {
   async _textToPhonemeIds(text, language) {
     const reason = this._unavailableLanguages.get(language);
     if (reason !== undefined) {
-      throw new Error(
-        `[piper-plus] Cannot synthesize "${language}": the Rust WASM G2P failed to ` +
-          `load (${reason}). Check that options.wasmG2pUrl points to a reachable ` +
-          `piper_plus_wasm.js.`
-      );
+      throw new Error(`[piper-plus] Cannot synthesize "${language}": ${reason}`);
     }
     if (
       this._loadWasmEnglishDictionary &&

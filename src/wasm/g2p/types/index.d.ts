@@ -155,8 +155,11 @@ export interface EnglishG2POptions {
 
 /** Options for phonemize and encode methods. */
 export interface PhonemizeOptions {
-    /** Target language. When omitted, language is auto-detected from text. */
-    language?: LanguageCode;
+    /**
+     * Target language. When omitted or `''`, language is auto-detected from
+     * text. A combined code such as `en-es` is not a language code.
+     */
+    language?: LanguageCode | '';
 }
 
 /**

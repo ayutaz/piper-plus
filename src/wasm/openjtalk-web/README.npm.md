@@ -144,7 +144,7 @@ await tts.synthesize("Hola, buenos dias.", { language: "es" });
 await tts.synthesize("Boa noite.", { language: "pt-PT" });
 ```
 
-The Portuguese codes `pt` / `pt-BR` / `pt-br` / `pt-PT` / `pt-pt` all use the model's `pt` language id; the code picks the dialect. A code the model's `language_id_map` does not hold is rejected with `piper-plus: language_id: unknown-language-code (...)`, which lists the codes the model takes. A model without `language_id_map` (a single-language model) warns once and reads the text with the given code.
+The Portuguese codes `pt` / `pt-BR` / `pt-br` / `pt-PT` / `pt-pt` all use the model's `pt` language id; the code picks the dialect. A code the model's `language_id_map` does not hold is rejected with `piper-plus: language_id: unknown-language-code (...)`, which lists the codes the model takes. A model without `language_id_map` (a single-language model) warns once and reads the text with the given code; it reads every language but Japanese, which needs the Rust WASM G2P that is loaded only for a model whose map holds `ja` or `zh`. `language: ""` is the same as leaving `language` out (auto-detection), and a combined code such as `ja-en` is rejected like any code the model lacks.
 
 ### Progress Tracking
 

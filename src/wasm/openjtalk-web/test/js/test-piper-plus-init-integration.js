@@ -107,8 +107,10 @@ function createMockG2P({ encodeFn } = {}) {
   // This mock represents the raw G2P instance (wrapped by JsG2pAdapter).
   // JsG2pAdapter calls g2p.encode(text, phonemeIdMap, { language }),
   // so we use the old 3-arg API here.
+  // BASE_CONFIG has no language_id_map, and the JS G2P of such a model has
+  // no Japanese (it needs OpenJTalk), so the mock detects English.
   return {
-    detectLanguage: () => "ja",
+    detectLanguage: () => "en",
     encode:
       encodeFn ||
       ((_text, _phonemeIdMap, _opts) => ({

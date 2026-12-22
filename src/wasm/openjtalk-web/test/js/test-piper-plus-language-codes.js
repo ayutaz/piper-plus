@@ -31,7 +31,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
-import { G2P, PUA_MAP } from "@piper-plus/g2p";
+import { PUA_MAP } from "@piper-plus/g2p";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // test/js -> test -> openjtalk-web -> wasm -> src -> repo
@@ -363,19 +363,16 @@ describe("PiperPlus language codes", () => {
   });
 
   describe("a model without language_id_map", () => {
-    // Without language_id_map the JS G2P is created with every language, and
-    // ja needs an OpenJTalk module that Node does not have. Leave out the
-    // languages that need one; pt and pt-PT are what these tests read.
-    const origCreate = G2P.create;
-    beforeEach(() => {
-      G2P.create = (opts) =>
-        origCreate.call(G2P, {
-          ...opts,
-          languages: opts.languages ?? ["en", "es", "fr", "pt", "pt-PT", "sv"],
-        });
-    });
-    afterEach(() => {
-      G2P.create = origCreate;
+    // The real G2P set-up: before, the JS G2P was created with every language,
+    // and ja needs an OpenJTalk module that piper-plus never passes, so such
+    // a model could not be initialized at all.
+    it("initializes without an OpenJTalk module", async () => {
+      const piper = await initPiper(BASE_CONFIG);
+      try {
+        assert.equal(piper.isInitialized, true);
+      } finally {
+        piper.dispose();
+      }
     });
 
     it("warns once when a language is given and feeds no lid", async () => {
@@ -410,6 +407,137 @@ describe("PiperPlus language codes", () => {
         piper.dispose();
       }
     });
+
+    it("reads Chinese with the JS G2P and refuses Japanese with the reason", async () => {
+      const piper = await initPiper(BASE_CONFIG);
+      try {
+        await piper.synthesize("你好");
+        assert.equal(runs.length, 1, "Chinese text is synthesized");
+        assert.equal(lastLid(), undefined);
+        for (const call of [
+          () => piper.synthesize("こんにちは"),
+          () => piper.synthesize("こんにちは", { language: "ja" }),
+        ]) {
+          await assert.rejects(call(), (err) => {
+            assert.match(err.message, /Cannot synthesize "ja"/);
+            assert.match(err.message, /language_id_map/);
+            return true;
+          });
+        }
+        assert.equal(runs.length, 1, "the model must not run for Japanese");
+      } finally {
+        piper.dispose();
+      }
+    });
+  });
+
+  describe('language "" is no language (rule 8)', () => {
+    const entries = {
+      synthesize: (p, text, language) => p.synthesize(text, { language }),
+      synthesizeStreaming: (p, text, language) =>
+        p.synthesizeStreaming(`${text}.`, { language, onChunk: () => {} }),
+      synthesizeSsml: (p, text, language) =>
+        p.synthesizeSsml(`<speak>${text}</speak>`, { language }),
+    };
+
+    for (const [name, call] of Object.entries(entries)) {
+      it(`${name}: "" reads like an omitted language`, async () => {
+        for (const config of [LATIN_CONFIG, BASE_CONFIG]) {
+          const piper = await initPiper(config);
+          try {
+            const warnings = await captureWarnings(async () => {
+              await call(piper, "noite", undefined);
+              const auto = { tokens: lastTokens(), lid: lastLid() };
+              await call(piper, "noite", "");
+              assert.deepEqual(lastTokens(), auto.tokens, name);
+              assert.equal(lastLid(), auto.lid, name);
+            });
+            assert.deepEqual(
+              warnings.filter((w) => w.includes("language_id_map")),
+              [],
+              `${name}: no warning for ""`
+            );
+          } finally {
+            piper.dispose();
+          }
+        }
+      });
+    }
+
+    it('a 6lang model (Rust WASM G2P) detects the language for ""', async () => {
+      const hints = [];
+      const piper = await initPiper(SIX_LANG_CONFIG, {
+        wasmLoader: async () => mockWasmModule(hints),
+      });
+      try {
+        await piper.synthesize("こんにちは", { language: "" });
+        await piper.synthesize("こんにちは");
+        assert.deepEqual(hints, ["ja", "ja"]);
+        assert.equal(lastLid(), 0);
+      } finally {
+        piper.dispose();
+      }
+    });
+  });
+
+  describe("combined codes are not language codes (rule 9)", () => {
+    for (const code of ["en-es", "es-pt-PT", "ja-en", "pt-PT-es"]) {
+      it(`"${code}" is unknown-language-code at every entry, even when each part is in the map`, async () => {
+        const piper = await initPiper(LATIN_CONFIG);
+        try {
+          for (const call of [
+            () => piper.synthesize("noite", { language: code }),
+            () => piper.synthesizeStreaming("noite.", { language: code, onChunk: () => {} }),
+            () => piper.synthesizeSsml("<speak>noite</speak>", { language: code }),
+          ]) {
+            await assert.rejects(call(), new RegExp(`unknown-language-code \\("${code}"`));
+          }
+          assert.equal(runs.length, 0);
+        } finally {
+          piper.dispose();
+        }
+      });
+    }
+  });
+
+  describe("the Rust WASM G2P refusing a language (#1019)", () => {
+    /** A WASM that refuses `es` as the current build refuses codes outside the map. */
+    function refusingWasmModule(hints) {
+      const module = mockWasmModule(hints);
+      const Base = module.WasmPhonemizer;
+      module.WasmPhonemizer = class extends Base {
+        phonemize(text, language) {
+          if (language === "es") {
+            const err = new Error('language "es" is not in the model\'s language_id_map');
+            err.code = "UNSUPPORTED_LANGUAGE";
+            throw err;
+          }
+          return super.phonemize(text, language);
+        }
+      };
+      return module;
+    }
+
+    for (const [name, call] of Object.entries({
+      synthesize: (p) => p.synthesize("hola", { language: "es" }),
+      synthesizeStreaming: (p) =>
+        p.synthesizeStreaming("hola.", { language: "es", onChunk: () => {} }),
+      synthesizeSsml: (p) => p.synthesizeSsml("<speak>hola</speak>", { language: "es" }),
+    })) {
+      it(`${name} rejects with the WASM's error and does not read another language`, async () => {
+        const hints = [];
+        const piper = await initPiper(SIX_LANG_CONFIG, {
+          wasmLoader: async () => refusingWasmModule(hints),
+        });
+        try {
+          await assert.rejects(call(piper), (err) => err.code === "UNSUPPORTED_LANGUAGE");
+          assert.deepEqual(hints, [], "no other language was read instead");
+          assert.equal(runs.length, 0, "the model must not run");
+        } finally {
+          piper.dispose();
+        }
+      });
+    }
   });
 });
 
