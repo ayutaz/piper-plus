@@ -169,7 +169,7 @@ public static partial class ArpabetToIPAConverter
         }
 
         string basePart = m.Groups[1].Value;
-        int stress = m.Groups[2].Success ? int.Parse(m.Groups[2].Value) : -1;
+        int stress = m.Groups[2].Success ? int.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture) : -1;
 
         // Special case: unstressed AH → schwa (ə).
         if (basePart == "AH" && stress == 0)
@@ -217,7 +217,7 @@ public static partial class ArpabetToIPAConverter
             if (m.Success)
             {
                 string basePart = m.Groups[1].Value;
-                int stress = m.Groups[2].Success ? int.Parse(m.Groups[2].Value) : -1;
+                int stress = m.Groups[2].Success ? int.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture) : -1;
 
                 // AA + R → ɑːɹ
                 if (basePart == "AA" && i + 1 < tokens.Count && tokens[i + 1] == "R")

@@ -55,3 +55,6 @@ PiperPlus.Core.Inference.SentenceAudio.Text.get -> string!
 PiperPlus.Core.Inference.SentenceAudio.Text.init -> void
 static PiperPlus.Core.Inference.SentenceAudio.operator !=(PiperPlus.Core.Inference.SentenceAudio? left, PiperPlus.Core.Inference.SentenceAudio? right) -> bool
 static PiperPlus.Core.Inference.SentenceAudio.operator ==(PiperPlus.Core.Inference.SentenceAudio? left, PiperPlus.Core.Inference.SentenceAudio? right) -> bool
+PiperPlus.Core.Inference.PiperSession.SynthesizeText(string! text, System.Func<string!, PiperPlus.Core.Inference.SynthesisInput!>! encode) -> short[]!
+PiperPlus.Core.Inference.SsmlSynthesizer
+static PiperPlus.Core.Inference.SsmlSynthesizer.Synthesize(string! ssml, int sampleRate, float sentenceSilenceSeconds, System.Func<string!, float, short[]!>! synthesizeSegment) -> short[]!
