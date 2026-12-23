@@ -455,41 +455,49 @@ TEST(SsmlParseBreakTime, StrictNumberGrammar) {
     EXPECT_TRUE(floatNear(parseRate("10%"), 5.0f));       // 100/10 = 10 -> 5
 }
 
+namespace {
+// A ',' decimal separator for the C++ global locale. It needs no installed
+// locale, so the C++ half of LocaleIndependent runs on every runner.
+struct CommaDecimal : std::numpunct<char> {
+    char do_decimal_point() const override { return ','; }
+    char do_thousands_sep() const override { return '.'; }
+    std::string do_grouping() const override { return "\3"; }
+};
+}  // namespace
+
 // The numbers are parsed independently of the C and C++ global locales. Under
 // a locale whose decimal separator is ',' strtod / std::stod read "1.5" as 1,
-// and std::locale::global also changes the default locale of streams.
+// and std::locale::global also changes the default locale of streams. The C++
+// global locale always gets a ',' separator from a facet; the C locale also
+// switches when the runner has such a locale installed (stock Ubuntu runners
+// have none, and a skip there failed the skip allowlist gate).
 TEST(SsmlParseBreakTime, LocaleIndependent) {
     const char* candidates[] = {"de_DE.UTF-8",         "de_DE.utf8",  "de_DE",
                                 "German_Germany.1252", "fr_FR.UTF-8", "fr_FR.utf8"};
-    const char* chosen = nullptr;
+    const std::string previousC = std::setlocale(LC_ALL, nullptr);
+    const char* chosenC = nullptr;
     for (const char* name : candidates) {
-        try {
-            std::locale loc(name);
-            (void)loc;
-            chosen = name;
+        if (std::setlocale(LC_ALL, name) != nullptr) {
+            chosenC = name;
             break;
-        } catch (const std::runtime_error&) {
         }
     }
-    if (chosen == nullptr) {
-        GTEST_SKIP() << "no locale with a ',' decimal separator is installed";
-    }
-    const std::locale previousCpp = std::locale::global(std::locale(chosen));
-    const std::string previousC = std::setlocale(LC_ALL, nullptr);
-    std::setlocale(LC_ALL, chosen);
+    const std::locale previousCpp =
+        std::locale::global(std::locale(std::locale::classic(), new CommaDecimal));
+    const std::string where = std::string("C locale ") + (chosenC ? chosenC : "(unchanged)");
 
     const uint32_t seconds = parseBreakTime("1.5s");
     const uint32_t millis = parseBreakTime("250.9ms");
     const float rate = parseRate("1.5");
     const float pct = parseRate("50.0%");
 
-    std::setlocale(LC_ALL, previousC.c_str());
     std::locale::global(previousCpp);
+    std::setlocale(LC_ALL, previousC.c_str());
 
-    EXPECT_EQ(seconds, 1500u) << "locale " << chosen;
-    EXPECT_EQ(millis, 250u) << "locale " << chosen;
-    EXPECT_TRUE(floatNear(rate, 1.5f)) << "locale " << chosen << " got " << rate;
-    EXPECT_TRUE(floatNear(pct, 2.0f)) << "locale " << chosen << " got " << pct;
+    EXPECT_EQ(seconds, 1500u) << where;
+    EXPECT_EQ(millis, 250u) << where;
+    EXPECT_TRUE(floatNear(rate, 1.5f)) << where << " got " << rate;
+    EXPECT_TRUE(floatNear(pct, 2.0f)) << where << " got " << pct;
 }
 
 TEST(SsmlParseBreakTime, InfNanRejected) {
