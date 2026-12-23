@@ -153,6 +153,14 @@ def test_min_sdk_runs_on_a_sha_pinned_emulator_runner() -> None:
     assert "\n" not in with_["script"].strip()
     assert ":piper-plus-g2p:connectedDebugAndroidTest" in with_["script"]
     assert "notAnnotation=androidx.test.filters.LargeTest" in with_["script"]
+    # The API 24 test APK install failed on most dev pushes (#1375): a larger
+    # /data, and a retry for an install failure only, never for a failing test.
+    assert with_["disk-size"] == "4096M"
+    script = with_["script"]
+    assert "for attempt in 1 2" in script
+    assert "grep -q 'Failed to install' l3-minsdk.log" in script
+    assert 'exit "$rc"' in script.split("Failed to install", 1)[1]
+    assert "adb shell df /data" in script
 
     import json
 

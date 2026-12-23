@@ -216,7 +216,7 @@ This document covers user-facing dictionary, model, and inference settings. Vari
 ### PIPER_PLUS_DISABLE_WARMUP
 
 - **Description**: Disable ONNX Runtime warmup (dummy inference runs). Accepts `1`, `true`, or `yes` to disable. Default is enabled (warmup runs on startup).
-- **Used by**: Python inference (`infer_onnx.py`, `voice.py`, Docker inference, WebUI), C# `SessionFactory`, and the C++ runtime (`piper-plus` CLI and `piper_plus_create()` in the C API, so also the Swift / Dart / Godot / Kotlin wrappers built on it)
+- **Used by**: Python inference (`infer_onnx.py`, `voice.py`, Docker inference, WebUI), C# `SessionFactory`, the Go runtime (`LoadVoice` and its CLI), and the C++ runtime (`piper-plus` CLI and `piper_plus_create()` in the C API, so also the Swift / Dart / Godot / Kotlin wrappers built on it). Rust does not read it (use `--no-warmup`); the WASM library does not run a warmup. Per-runtime status: `[implementation_status]` of `docs/spec/ort-session-contract.toml`
 - **Use cases**: Reducing startup time in embedded environments, debugging. The C API has no config field for warmup, so this variable is how C API callers turn it off
 - **Example**:
 
@@ -227,7 +227,7 @@ This document covers user-facing dictionary, model, and inference settings. Vari
 ### PIPER_PLUS_DISABLE_CACHE
 
 - **Description**: Disable ONNX Runtime optimized model cache (`.opt.onnx` files). Accepts `1`, `true`, or `yes` to disable. Default is enabled (cache files are generated).
-- **Used by**: Python inference scripts and C# `SessionFactory`
+- **Used by**: Python inference scripts/API and C# `SessionFactory`. Rust always uses the cache and does not read this variable; C++, Go and WASM have no `.opt.onnx` cache (`[cache.exceptions]` of `docs/spec/ort-session-contract.toml`)
 - **Use cases**: Read-only file systems, CI environments, debugging
 - **Example**:
 
@@ -238,7 +238,7 @@ This document covers user-facing dictionary, model, and inference settings. Vari
 ### PIPER_PLUS_INTRA_THREADS
 
 - **Description**: Explicitly set the number of ONNX Runtime CPU intra-op threads. Values are clamped to 1–4 on most platforms. On macOS arm64, explicit values are clamped to 1–8 to support Apple Silicon tuning. Automatic selection remains `min(max(logical_cores // 2, 1), 4)` on every platform, respecting process CPU affinity where available.
-- **Used by**: Python inference scripts/API and C# `SessionFactory`. The 1–8 macOS arm64 limit applies to Python CPU inference only.
+- **Used by**: Python inference scripts/API, C# `SessionFactory` and the Go runtime. Rust, C++ and WASM do not read it (C API callers set `PiperPlusConfig.num_threads`). The 1–8 macOS arm64 limit applies to Python CPU inference only.
 - **Use cases**: Tuning performance on Apple Silicon or with Docker `--cpus` constraints, manual thread control
 - **Example**:
 

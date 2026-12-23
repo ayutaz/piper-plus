@@ -56,6 +56,7 @@ BASH4_ONLY = [
 
 # Copied into the throwaway repository so the blocks find their helpers.
 HELPER_SCRIPTS = ["dev_change_scope.py", "cross_runtime_check.py"]
+LEDGER = REPO_ROOT / "docs" / "spec" / "feature-matrix.toml"
 
 
 def _blocks(path: Path) -> list[tuple[int, str, bool]]:
@@ -146,6 +147,9 @@ def sandbox(tmp_path_factory) -> tuple[Path, dict[str, str]]:
     for src in sorted((REPO_ROOT / "scripts").glob("check_*.py")):
         shutil.copy2(src, repo / "scripts" / src.name)
     shutil.copy2(REPO_ROOT / ".pre-commit-config.yaml", repo / ".pre-commit-config.yaml")
+    # cross_runtime_check.py reads its feature table from the ledger.
+    (repo / "docs" / "spec").mkdir(parents=True)
+    shutil.copy2(LEDGER, repo / LEDGER.relative_to(REPO_ROOT))
     voice = repo / "src" / "python_run" / "piper_plus" / "voice.py"
     voice.parent.mkdir(parents=True)
     voice.write_text("def synthesize():\n    pass\n", encoding="utf-8")
