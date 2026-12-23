@@ -1476,6 +1476,79 @@ set_tests_properties(test_c_api_integration PROPERTIES
     TIMEOUT 300
 )
 
+# ---- test_streaming_sentence_language (issue #1422, model required) ----
+# textToAudioStreaming (the CLI's --streaming) and the C API iterator take
+# each sentence's language from that sentence alone; the ids of each sentence
+# are those of tests/fixtures/g2p/text_prosody_cases.json. The ja cases use
+# the post9 dictionary the build extracts, so the test is built only with it.
+if(DEFINED OPENJTALK_DIC_DIR)
+    add_executable(test_streaming_sentence_language
+        test_streaming_sentence_language.cpp
+        ../piper_plus_c_api.cpp
+    )
+    target_link_libraries(test_streaming_sentence_language PRIVATE
+        piper_common
+        gtest
+        gtest_main
+    )
+    target_compile_definitions(test_streaming_sentence_language PRIVATE
+        PIPER_PLUS_BUILDING_DLL
+        _PIPER_VERSION=${piper_version}
+        PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+        PIPER_PLUS_OPENJTALK_POST9_DIC_DIR="${OPENJTALK_DIC_DIR}"
+    )
+    target_include_directories(test_streaming_sentence_language PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/..
+        ${CMAKE_BINARY_DIR}/fi/include
+        ${CMAKE_BINARY_DIR}/si/include
+        ${ORT_INCLUDE_DIR}
+        ${CMAKE_BINARY_DIR}/oj/include
+        ${CMAKE_BINARY_DIR}/oj/include/openjtalk
+    )
+    target_link_directories(test_streaming_sentence_language PRIVATE
+        ${CMAKE_BINARY_DIR}/fi/lib
+        ${CMAKE_BINARY_DIR}/si/lib
+        ${ORT_LIB_DIR}
+    )
+    if(WIN32)
+        target_link_libraries(test_streaming_sentence_language PRIVATE
+            optimized ${CMAKE_BINARY_DIR}/fi/lib/fmt.lib
+            debug ${CMAKE_BINARY_DIR}/fi/lib/fmtd.lib
+            optimized ${CMAKE_BINARY_DIR}/si/lib/spdlog.lib
+            debug ${CMAKE_BINARY_DIR}/si/lib/spdlogd.lib
+            ${ORT_LIB_DIR}/onnxruntime.lib
+            ${CMAKE_BINARY_DIR}/oj/lib/openjtalk.lib
+        )
+    else()
+        target_link_libraries(test_streaming_sentence_language PRIVATE
+            fmt
+            spdlog
+            onnxruntime
+            ${CMAKE_BINARY_DIR}/oj/lib/libopenjtalk.a
+        )
+    endif()
+    if(TARGET hts_engine_stub)
+        target_link_libraries(test_streaming_sentence_language PRIVATE hts_engine_stub)
+    endif()
+    if(UNIX)
+        find_package(Threads REQUIRED)
+        target_link_libraries(test_streaming_sentence_language PRIVATE Threads::Threads)
+        if(NOT APPLE)
+            target_link_libraries(test_streaming_sentence_language PRIVATE dl)
+        endif()
+    endif()
+    foreach(dep fmt_external spdlog_external openjtalk_external openjtalk_dic_download)
+        if(TARGET ${dep})
+            add_dependencies(test_streaming_sentence_language ${dep})
+        endif()
+    endforeach()
+    add_test(NAME test_streaming_sentence_language COMMAND test_streaming_sentence_language)
+    set_tests_properties(test_streaming_sentence_language PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        TIMEOUT 300
+    )
+endif()
+
 # ---- test_c_api_audio_regression: Audio regression tests (M5-21, model required) ----
 # Near-deterministic synthesis output checked for sample count range + RMS energy.
 add_executable(test_c_api_audio_regression
