@@ -181,3 +181,10 @@ func (v *Voice) Config() *VoiceConfig {
 func (v *Voice) Capabilities() ModelCapabilities {
 	return v.engine.Capabilities()
 }
+
+// IsZeroShot reports whether the model is zero-shot: it has a
+// speaker_embedding input and no speaker_embedding_mask input (see
+// OnnxEngine.IsZeroShot).
+func (v *Voice) IsZeroShot() bool {
+	return v.engine.IsZeroShot()
+}
