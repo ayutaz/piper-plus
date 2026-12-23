@@ -33,8 +33,10 @@ Options:
           音素化の言語を指定 [ja, en, zh, ko, es, fr, pt, pt-BR, pt-PT, sv] (デフォルト: 自動検出)。pt / pt-BR / pt-br はブラジル、pt-PT / pt-pt は欧州ポルトガル語 (言語 ID はどれも pt)
       --custom-dict <CUSTOM_DICTS>
           カスタム辞書パス (複数指定可)
+      --streaming
+          1 文ずつ合成し、raw PCM int16 (LE, mono, WAV ヘッダなし) を次の文の合成前に stdout へ書く。各チャンクの後に --sentence-silence の無音。--text と --batch の行と JSONL の text 行は文ごと、JSONL の phoneme_ids 行は 1 行ずつ、<speak> は 1 チャンク。--output-file / --output-dir / --output-timing / --test-mode とは併用不可
       --stream
-          ストリーミング合成 (センテンス単位で逐次出力)
+          非推奨 (互換用): --streaming の旧名。同じ動きで、stderr に警告を出す
       --output-timing <PATH>
           音素タイミングを PATH に書き出す (- で stdout、形式は --timing-format、--text 入力のみ。duration 出力を持つモデルが必要)
       --timing-format <FORMAT>

@@ -56,11 +56,16 @@ internal object PiperPlusNative {
     /**
      * Get the next audio chunk from the streaming iterator.
      *
+     * The chunk may be empty without being the last one (a sentence that
+     * phonemizes to nothing), so the end is [isLast], never an empty chunk.
+     * Do not call again after [isLast] is set: the iterator is finished.
+     *
      * @param handle Native engine handle.
-     * @return PCM 16-bit chunk, or null when synthesis is complete.
+     * @param isLast One-element array; element 0 is set to true on the last chunk.
+     * @return PCM 16-bit chunk (possibly empty).
      * @throws PiperPlusException on failure.
      */
-    external fun nativeSynthNext(handle: Long): ShortArray?
+    external fun nativeSynthNext(handle: Long, isLast: BooleanArray): ShortArray
 
     /**
      * Free the native engine. Safe to call multiple times (idempotent after first call).

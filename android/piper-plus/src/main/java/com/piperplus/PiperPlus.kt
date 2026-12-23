@@ -212,15 +212,24 @@ class PiperPlus private constructor(
                 PiperPlusNative.nativeSynthStart(nativeHandle, text, speakerId)
             }
 
+            val isLast = BooleanArray(1)
             while (true) {
                 // Check for coroutine cancellation between chunks so that
                 // a cancelled collector does not keep driving the native iterator.
                 coroutineContext.ensureActive()
 
                 val chunk = synchronized(lock) {
-                    PiperPlusNative.nativeSynthNext(nativeHandle)
-                } ?: break
-                emit(chunk)
+                    PiperPlusNative.nativeSynthNext(nativeHandle, isLast)
+                }
+                // A sentence that phonemizes to nothing gives an empty chunk
+                // that is not the last one: skip it, as the C API callback
+                // entry point does, and stop only on the last chunk.
+                if (chunk.isNotEmpty()) {
+                    emit(chunk)
+                }
+                if (isLast[0]) {
+                    break
+                }
             }
         } finally {
             synthesizing = false

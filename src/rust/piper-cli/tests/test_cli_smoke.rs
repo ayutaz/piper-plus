@@ -560,15 +560,22 @@ fn rejects_output_timing_outside_text_mode_before_model_load() {
         ],
     ];
     for args in cases {
-        cli()
-            .args(args)
-            .args(["--output-timing", "t.json", "--output-dir", "out"])
-            .write_stdin(CANONICAL_JSONL.to_string() + "\n")
+        let streaming = args.contains(&"--stream");
+        let expected = if streaming {
+            // --streaming refuses --output-timing under the shared wording.
+            "--streaming cannot be combined with --output-timing"
+        } else {
+            "--output-timing is only supported with --text"
+        };
+        let mut cmd = cli();
+        cmd.args(args).args(["--output-timing", "t.json"]);
+        if !streaming {
+            cmd.args(["--output-dir", "out"]);
+        }
+        cmd.write_stdin(CANONICAL_JSONL.to_string() + "\n")
             .assert()
             .failure()
-            .stderr(predicate::str::contains(
-                "--output-timing is only supported with --text",
-            ));
+            .stderr(predicate::str::contains(expected));
     }
 }
 
@@ -825,16 +832,8 @@ fn language_outside_the_model_map_fails_in_every_input_mode() {
     std::fs::write(&batch, "altitude\n").unwrap();
     let modes: [(&str, Vec<&str>); 4] = [
         ("text", vec!["--test-mode", "--text", "altitude"]),
-        (
-            "stream",
-            vec![
-                "--stream",
-                "--text",
-                "altitude.",
-                "--output-dir",
-                tmp.path().to_str().unwrap(),
-            ],
-        ),
+        // --streaming writes raw PCM to stdout (no --output-dir, #1413).
+        ("streaming", vec!["--streaming", "--text", "altitude."]),
         (
             "batch",
             vec![
@@ -873,6 +872,35 @@ fn language_outside_the_model_map_fails_in_every_input_mode() {
         std::fs::read_dir(tmp.path()).unwrap().count() == 1,
         "nothing but the batch file should be written"
     );
+}
+
+/// `--streaming` takes the same codes as `--text`: a Portuguese dialect code
+/// (the id of `pt`) and `""` (auto-detection) stream audio to stdout.
+#[test]
+fn streaming_accepts_portuguese_dialect_codes_and_the_empty_code() {
+    let Some(model) = model_or_skip() else {
+        return;
+    };
+    for code in ["pt-PT", "pt-br", ""] {
+        let output = cli()
+            .args([
+                "--model",
+                model.to_str().unwrap(),
+                "--config",
+                test_config_path().to_str().unwrap(),
+                "--no-warmup",
+                "--streaming",
+                "--language",
+                code,
+                "--text",
+                "Olá.",
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{code:?}: {stderr}");
+        assert!(!output.stdout.is_empty(), "{code:?}: no PCM on stdout");
+    }
 }
 
 /// Spellings outside the contract (`PT-pt`, `pt_PT`) are not Portuguese.
@@ -1057,4 +1085,382 @@ fn language_empty_is_auto_detection() {
     }
     let (_, stderr) = run(&map_less, "こんにちは", Some(""));
     assert!(!stderr.contains("warning: --language"), "{stderr}");
+}
+
+// ---------------------------------------------------------------------------
+// --streaming (Issue #1089)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn help_advertises_streaming_as_the_canonical_name() {
+    cli()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--streaming"))
+        .stdout(predicate::str::contains("raw PCM int16"));
+}
+
+/// `--stream` still works but says it is deprecated, before the model loads.
+#[test]
+fn deprecated_stream_flag_warns_on_stderr() {
+    cli()
+        .args([
+            "--model",
+            "/nonexistent/model.onnx",
+            "--text",
+            "One. Two.",
+            "--stream",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "warning: --stream is deprecated; use --streaming instead",
+        ));
+}
+
+#[test]
+fn streaming_flag_does_not_warn() {
+    cli()
+        .args([
+            "--model",
+            "/nonexistent/model.onnx",
+            "--text",
+            "One. Two.",
+            "--streaming",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("deprecated").not())
+        // Without --output-dir the audio goes to stdout; the old
+        // "--output-dir is required" error is gone.
+        .stderr(predicate::str::contains("--output-dir is required").not());
+}
+
+/// Rule 5 of the CLI `--streaming` contract: every output flag the user
+/// names explicitly is refused before the model loads, under one wording.
+/// Flags covered: `--output-file`, `--output-dir`, `--output-timing`,
+/// `--test-mode` (and the deprecated `--timing`).
+#[test]
+fn streaming_rejects_explicit_output_flags_before_model_load() {
+    let cases: [(&str, &[&str]); 5] = [
+        ("--output-file", &["--output-file", "out.wav"]),
+        ("--output-dir", &["--output-dir", "out"]),
+        ("--output-timing", &["--output-timing", "t.json"]),
+        ("--test-mode", &["--test-mode"]),
+        ("--timing", &["--timing", "json"]),
+    ];
+    for streaming_flag in ["--streaming", "--stream"] {
+        for (flag, extra) in cases {
+            cli()
+                .args([
+                    "--model",
+                    "/nonexistent/model.onnx",
+                    "--text",
+                    "One. Two.",
+                    streaming_flag,
+                ])
+                .args(extra)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains(format!(
+                    "--streaming cannot be combined with {flag}"
+                )))
+                // Refused before the model is resolved.
+                .stderr(predicate::str::contains("Failed to resolve model").not());
+        }
+    }
+}
+
+#[test]
+fn streaming_rejects_output_file_before_model_load() {
+    for flag in ["--streaming", "--stream"] {
+        cli()
+            .args([
+                "--model",
+                "/nonexistent/model.onnx",
+                "--text",
+                "One. Two.",
+                flag,
+                "--output-file",
+                "out.wav",
+            ])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                "--streaming cannot be combined with --output-file",
+            ));
+    }
+}
+
+#[test]
+fn streaming_rejects_output_timing_with_the_new_name() {
+    cli()
+        .args([
+            "--model",
+            "/nonexistent/model.onnx",
+            "--text",
+            "One. Two.",
+            "--streaming",
+            "--output-timing",
+            "t.json",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "--streaming cannot be combined with --output-timing",
+        ))
+        .stderr(predicate::str::contains("only supported with --text").not());
+}
+
+/// Rule 3: `--output-raw` is allowed with `--streaming` (streaming wins), so
+/// argv validation passes and the run only fails at the missing model.
+#[test]
+fn streaming_accepts_output_raw() {
+    cli()
+        .args([
+            "--model",
+            "/nonexistent/model.onnx",
+            "--text",
+            "One. Two.",
+            "--streaming",
+            "--output-raw",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cannot be combined").not())
+        .stderr(predicate::str::contains("/nonexistent/model.onnx"));
+}
+
+/// Rule 4: `--streaming` streams `--batch` lines and JSONL stdin too; it no
+/// longer asks for `--text`. With a missing model the run gets past argv
+/// validation and fails at the model.
+#[test]
+fn streaming_without_text_reads_batch_and_jsonl_stdin() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let batch = tmp.path().join("lines.txt");
+    std::fs::write(&batch, "One. Two.\nThree.\n").expect("batch file");
+    let batch_args = ["--batch", batch.to_str().expect("utf-8 path")];
+    let cases: [&[&str]; 2] = [&[], &batch_args];
+    for extra in cases {
+        cli()
+            .args(["--model", "/nonexistent/model.onnx", "--streaming"])
+            .args(extra)
+            .write_stdin(CANONICAL_JSONL.to_string() + "\n")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("needs --text").not())
+            .stderr(predicate::str::contains("/nonexistent/model.onnx"));
+    }
+}
+
+// --- --streaming with the test model -----------------------------------------
+
+/// The arguments that point at the test model with deterministic sampling.
+fn deterministic_model_args(model: &std::path::Path, config: &std::path::Path) -> Vec<String> {
+    [
+        "--model",
+        &model.display().to_string(),
+        "--config",
+        &config.display().to_string(),
+        "--no-warmup",
+        "--noise-scale",
+        "0",
+        "--noise-w",
+        "0",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// Runs the CLI and returns stdout; fails the test if the run fails.
+fn run_stdout(args: &[String], stdin: Option<&str>) -> Vec<u8> {
+    let mut cmd = cli();
+    cmd.args(args);
+    if let Some(input) = stdin {
+        cmd.write_stdin(input.to_string());
+    }
+    cmd.assert().success().get_output().stdout.clone()
+}
+
+/// Raw PCM (+ the default 0.2 s sentence silence) of one non-streaming
+/// `--text` synthesis.
+fn one_shot_raw(base: &[String], text: &str) -> Vec<u8> {
+    let mut args = base.to_vec();
+    args.extend([
+        "--text".to_string(),
+        text.to_string(),
+        "--output-raw".to_string(),
+    ]);
+    run_stdout(&args, None)
+}
+
+fn test_model_or_skip() -> Option<Vec<String>> {
+    let model = test_model_path();
+    if !model.exists() {
+        eprintln!("SKIP: test model not found at {:?}", model);
+        return None;
+    }
+    Some(deterministic_model_args(&model, &test_config_path()))
+}
+
+/// Rules 1-3: `--streaming` writes raw PCM int16 to stdout, one sentence
+/// after another, each followed by `--sentence-silence`: the same bytes as
+/// synthesizing each sentence on its own with `--output-raw`, concatenated.
+/// `--output-raw` next to `--streaming` changes nothing.
+#[test]
+#[ignore = "requires test model + ORT runtime; runs via `cargo test -- --ignored` or runtime-parity-deep workflow"]
+fn streaming_writes_raw_pcm_to_stdout_sentence_by_sentence() {
+    let Some(base) = test_model_or_skip() else {
+        return;
+    };
+    let sentences = ["今日は良い天気ですね。", "明日は雨が降るでしょう！"];
+    let mut args = base.clone();
+    args.extend([
+        "--text".to_string(),
+        sentences.concat(),
+        "--streaming".to_string(),
+    ]);
+    let raw = run_stdout(&args, None);
+    assert!(!raw.is_empty(), "raw PCM on stdout");
+    assert_eq!(raw.len() % 2, 0, "int16 samples");
+    assert_ne!(&raw[..4], b"RIFF", "no WAV header");
+
+    let expected: Vec<u8> = sentences
+        .iter()
+        .flat_map(|s| one_shot_raw(&base, s))
+        .collect();
+    assert_eq!(raw, expected, "stdout = each sentence + silence, in order");
+
+    args.push("--output-raw".to_string());
+    assert_eq!(run_stdout(&args, None), raw, "--output-raw changes nothing");
+}
+
+/// Rule 4: `--batch` lines are streamed sentence by sentence; blank lines
+/// add nothing.
+#[test]
+#[ignore = "requires test model + ORT runtime; runs via `cargo test -- --ignored` or runtime-parity-deep workflow"]
+fn streaming_batch_lines_are_split_into_sentences() {
+    let Some(base) = test_model_or_skip() else {
+        return;
+    };
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let batch = tmp.path().join("lines.txt");
+    std::fs::write(&batch, "One. Two.\n\n   \nThree.\n").expect("batch file");
+    let mut args = base.clone();
+    args.extend([
+        "--batch".to_string(),
+        batch.display().to_string(),
+        "--streaming".to_string(),
+    ]);
+    let expected: Vec<u8> = ["One.", "Two.", "Three."]
+        .iter()
+        .flat_map(|s| one_shot_raw(&base, s))
+        .collect();
+    assert_eq!(run_stdout(&args, None), expected);
+}
+
+/// Rule 4: on JSONL stdin a `phoneme_ids` line is one chunk (+ silence) read
+/// the way the non-streaming JSONL path reads it, and a `text` line is
+/// streamed sentence by sentence.
+#[test]
+#[ignore = "requires test model + ORT runtime; runs via `cargo test -- --ignored` or runtime-parity-deep workflow"]
+fn streaming_jsonl_stdin_streams_phoneme_ids_and_text_lines() {
+    let Some(base) = test_model_or_skip() else {
+        return;
+    };
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let wav = tmp.path().join("jsonl.wav");
+    let mut one_shot = base.clone();
+    one_shot.extend(["--output-file".to_string(), wav.display().to_string()]);
+    run_stdout(&one_shot, Some(&format!("{CANONICAL_JSONL}\n")));
+    let wav_bytes = std::fs::read(&wav).expect("non-streaming JSONL wav");
+
+    let mut expected = wav_bytes[44..].to_vec();
+    for sentence in ["One.", "Two."] {
+        expected.extend(one_shot_raw(&base, sentence));
+    }
+
+    let mut args = base.clone();
+    args.push("--streaming".to_string());
+    let stdin =
+        format!("{CANONICAL_JSONL}\n\n{{\"text\": \"One. Two.\"}}\n{{\"text\": \"   \"}}\n");
+    assert_eq!(run_stdout(&args, Some(&stdin)), expected);
+}
+
+/// Rule 7: a `<speak>` envelope goes through the same SSML path as the
+/// non-streaming `--text` and is one chunk, not split at its full stops.
+#[test]
+#[ignore = "requires test model + ORT runtime; runs via `cargo test -- --ignored` or runtime-parity-deep workflow"]
+fn streaming_ssml_text_is_one_chunk() {
+    let Some(base) = test_model_or_skip() else {
+        return;
+    };
+    let ssml = r#"<speak>One. <break time="200ms"/>Two.</speak>"#;
+    let mut args = base.clone();
+    args.extend([
+        "--text".to_string(),
+        ssml.to_string(),
+        "--streaming".to_string(),
+    ]);
+    assert_eq!(run_stdout(&args, None), one_shot_raw(&base, ssml));
+}
+
+/// Rule 8: whitespace-only input is zero chunks and a clean exit.
+#[test]
+#[ignore = "requires test model + ORT runtime; runs via `cargo test -- --ignored` or runtime-parity-deep workflow"]
+fn streaming_whitespace_text_writes_nothing() {
+    let Some(base) = test_model_or_skip() else {
+        return;
+    };
+    let mut args = base.clone();
+    args.extend([
+        "--text".to_string(),
+        "   ".to_string(),
+        "--streaming".to_string(),
+    ]);
+    assert!(run_stdout(&args, None).is_empty());
+}
+
+/// Rule 6: `--speaker-embedding` reaches the streamed synthesis: the stream
+/// equals the non-streaming synthesis with the same embedding and differs
+/// from the stream without it. (The zero-shot test model has an espeak
+/// config, so it is driven with a JSONL `phoneme_ids` line.)
+#[test]
+#[ignore = "requires test model + ORT runtime; runs via `cargo test -- --ignored` or runtime-parity-deep workflow"]
+fn streaming_passes_speaker_embedding() {
+    let root = repo_root().join("test").join("models");
+    let model = root.join("zero-shot-test.onnx");
+    if !model.exists() {
+        eprintln!("SKIP: zero-shot test model not found at {:?}", model);
+        return;
+    }
+    let line = "{\"phoneme_ids\": [1, 10, 0, 57, 0, 14, 0, 2]}\n";
+    let plain = deterministic_model_args(&model, &root.join("zero-shot-test.onnx.json"));
+    let mut base = plain.clone();
+    base.extend([
+        "--speaker-embedding".to_string(),
+        root.join("test_speaker.npy").display().to_string(),
+    ]);
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let wav = tmp.path().join("embedded.wav");
+    let mut one_shot = base.clone();
+    one_shot.extend(["--output-file".to_string(), wav.display().to_string()]);
+    run_stdout(&one_shot, Some(line));
+    let wav_bytes = std::fs::read(&wav).expect("non-streaming JSONL wav");
+
+    let mut args = base.clone();
+    args.push("--streaming".to_string());
+    let streamed = run_stdout(&args, Some(line));
+    assert_eq!(streamed, wav_bytes[44..].to_vec());
+
+    let mut without = plain.clone();
+    without.push("--streaming".to_string());
+    assert_ne!(
+        run_stdout(&without, Some(line)),
+        streamed,
+        "the embedding changes the streamed audio"
+    );
 }

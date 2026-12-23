@@ -16,6 +16,18 @@ internal static class CliRunner
     /// <returns>The exit code and the whole stderr.</returns>
     internal static (int Exit, string Stderr) Run(IEnumerable<string> stdinLines, params string[] args)
     {
+        (int exit, _, string stderr) = RunCapturingStdout(stdinLines, args);
+        return (exit, stderr);
+    }
+
+    /// <summary>
+    /// Like <see cref="Run"/>, and also return the bytes the CLI wrote to
+    /// stdout (raw PCM for <c>--streaming</c> / <c>--output-raw</c>).
+    /// </summary>
+    /// <returns>The exit code, the stdout bytes and the whole stderr.</returns>
+    internal static (int Exit, byte[] Stdout, string Stderr) RunCapturingStdout(
+        IEnumerable<string> stdinLines, params string[] args)
+    {
         // The CLI is a ProjectReference, so its assembly sits next to ours.
         string cliDll = Path.Join(AppContext.BaseDirectory, "PiperPlus.Cli.dll");
         string dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") is { Length: > 0 } host
@@ -38,7 +50,8 @@ internal static class CliRunner
 
         using Process p = Process.Start(psi)!;
         System.Threading.Tasks.Task<string> stderr = p.StandardError.ReadToEndAsync();
-        System.Threading.Tasks.Task<string> stdout = p.StandardOutput.ReadToEndAsync();
+        var stdoutBytes = new MemoryStream();
+        System.Threading.Tasks.Task stdout = p.StandardOutput.BaseStream.CopyToAsync(stdoutBytes);
         foreach (string line in stdinLines)
         {
             p.StandardInput.WriteLine(line);
@@ -51,8 +64,8 @@ internal static class CliRunner
             throw new TimeoutException("CLI did not exit within 2 minutes");
         }
 
-        _ = stdout.Result;
-        return (p.ExitCode, stderr.Result);
+        stdout.Wait();
+        return (p.ExitCode, stdoutBytes.ToArray(), stderr.Result);
     }
 
     /// <summary>The absolute path of a repository file, found upward from the test binaries.</summary>

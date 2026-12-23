@@ -74,6 +74,7 @@ set(TEST_SOURCES
     test_speaker_embedding.cpp
     test_channels_convention.cpp
     test_output_name.cpp
+    test_cli_streaming.cpp
 )
 
 # Add Unix-only tests (require open_jtalk binary or Unix APIs)
@@ -262,6 +263,13 @@ foreach(test_source ${TEST_SOURCES})
     # These tests call production headers under src/cpp directly rather than a
     # hand-written copy (issue #703), so they need src/cpp on the include path.
     if(${test_name} STREQUAL "test_speaker_embedding")
+        target_include_directories(${test_name} PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+        )
+    endif()
+
+    # Issue #1089: --streaming selection helper of the CLI (cli_streaming.hpp).
+    if(${test_name} STREQUAL "test_cli_streaming")
         target_include_directories(${test_name} PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/..
         )
@@ -1390,6 +1398,9 @@ add_custom_command(TARGET test_c_api POST_BUILD
 add_executable(test_c_api_integration
     test_c_api_integration.cpp
     test_phoneme_ids_layout.cpp
+    # Issue #1089: inferences per streaming chunk, over the split_cases of
+    # tests/fixtures/text_splitter/contract.json.
+    test_c_api_streaming_inference_count.cpp
     ../piper_plus_c_api.cpp
 )
 
@@ -1402,6 +1413,7 @@ target_link_libraries(test_c_api_integration PRIVATE
 target_compile_definitions(test_c_api_integration PRIVATE
     PIPER_PLUS_BUILDING_DLL
     _PIPER_VERSION=${piper_version}
+    PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )
 
 target_include_directories(test_c_api_integration PRIVATE
@@ -1460,13 +1472,26 @@ if(TARGET openjtalk_external)
     add_dependencies(test_c_api_integration openjtalk_external)
 endif()
 
-add_test(NAME test_c_api_integration COMMAND test_c_api_integration)
-
-# Set working directory to project root for model path resolution
-set_tests_properties(test_c_api_integration PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-    TIMEOUT 300
-)
+# The suite is registered as PIPER_PLUS_C_API_INTEGRATION_SHARDS ctest
+# entries that each run one GoogleTest shard (GTEST_TOTAL_SHARDS /
+# GTEST_SHARD_INDEX), so the per-test TIMEOUT bounds a shard rather than the
+# whole suite. As one entry it took 238 s of its 300 s on the Windows Debug
+# job and timed out as soon as a pull request added cases; CI runs ctest
+# with --parallel 2, so the shards also finish sooner. The names keep the
+# test_c_api_integration prefix that the workflow's INTEGRATION_TESTS regex
+# excludes.
+set(PIPER_PLUS_C_API_INTEGRATION_SHARDS 4 CACHE STRING
+    "Number of ctest entries test_c_api_integration is split into")
+math(EXPR _c_api_integration_last_shard "${PIPER_PLUS_C_API_INTEGRATION_SHARDS} - 1")
+foreach(_shard RANGE 0 ${_c_api_integration_last_shard})
+    add_test(NAME test_c_api_integration_shard${_shard} COMMAND test_c_api_integration)
+    # Working directory is the project root for model path resolution.
+    set_tests_properties(test_c_api_integration_shard${_shard} PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        ENVIRONMENT "GTEST_TOTAL_SHARDS=${PIPER_PLUS_C_API_INTEGRATION_SHARDS};GTEST_SHARD_INDEX=${_shard}"
+        TIMEOUT 300
+    )
+endforeach()
 
 # ---- cli_language_code: piper-plus --language / --json-input language ----
 # Issue #1019 / #1399: runs the CLI binary on the multilingual test model and
