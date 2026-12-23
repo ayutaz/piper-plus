@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -54,8 +54,10 @@ class PiperPlus:
         print(f"Duration: {result.duration:.2f}s")
 
     The experimental ``base`` / ``zero-shot-base-zs-v1`` aliases select a
-    pinned graph and matching config. Reference-conditioned synthesis uses
-    the public bundle example; this high-level API does not accept embeddings.
+    pinned graph and matching config. ``synthesize``, ``synthesize_stream``
+    and ``tts_to_file`` take a precomputed ``speaker_embedding`` for a
+    zero-shot model; computing one from reference audio is the public bundle
+    example's job.
 
     Args:
         model: Model file path, alias (``"tsukuyomi"``),
@@ -201,6 +203,7 @@ class PiperPlus:
         *,
         speaker_id: int = 0,
         language: str | None = None,
+        speaker_embedding: np.ndarray | None = None,
     ) -> AudioResult:
         """Synthesize speech from text.
 
@@ -209,6 +212,11 @@ class PiperPlus:
             speaker_id: Speaker ID for multi-speaker models (default 0).
             language: Override language code.  When *None*, the language
                 is auto-detected from the text for multilingual models.
+            speaker_embedding: Speaker embedding (e.g. 192-dim float32) for
+                a zero-shot model, fed with ``speaker_embedding_mask`` = 1.
+                *None* (default) keeps the speaker_id conditioning. A model
+                without a ``speaker_embedding`` input ignores it, as
+                :class:`~piper_plus.voice.PiperVoice` does.
 
         Returns:
             :class:`AudioResult` containing the generated audio.
@@ -242,7 +250,10 @@ class PiperPlus:
             )
 
         audio_int16 = self._synthesize_raw(
-            text, speaker_id=speaker_id, language=language
+            text,
+            speaker_id=speaker_id,
+            language=language,
+            speaker_embedding=speaker_embedding,
         )
         if is_short_text(text):
             audio_int16 = self._pad_short_text_silence(audio_int16)
@@ -254,6 +265,7 @@ class PiperPlus:
         *,
         speaker_id: int = 0,
         language: str | None = None,
+        speaker_embedding: np.ndarray | None = None,
     ) -> Iterator[AudioResult]:
         """Synthesize speech sentence-by-sentence, yielding chunks.
 
@@ -265,6 +277,8 @@ class PiperPlus:
             text: Input text to synthesize.
             speaker_id: Speaker ID for multi-speaker models.
             language: Override language code.
+            speaker_embedding: Speaker embedding for a zero-shot model, fed
+                to every sentence (see :meth:`synthesize`).
 
         Yields:
             :class:`AudioResult` for each sentence.
@@ -293,7 +307,10 @@ class PiperPlus:
                 )
                 continue
             audio_int16 = self._synthesize_raw(
-                sentence, speaker_id=speaker_id, language=language
+                sentence,
+                speaker_id=speaker_id,
+                language=language,
+                speaker_embedding=speaker_embedding,
             )
             if short:
                 audio_int16 = self._pad_short_text_silence(audio_int16)
@@ -306,6 +323,7 @@ class PiperPlus:
         *,
         speaker_id: int = 0,
         language: str | None = None,
+        speaker_embedding: np.ndarray | None = None,
     ) -> AudioResult:
         """Synthesize text and save directly to a WAV file.
 
@@ -314,13 +332,130 @@ class PiperPlus:
             path: Output WAV file path.
             speaker_id: Speaker ID for multi-speaker models.
             language: Override language code.
+            speaker_embedding: Speaker embedding for a zero-shot model (see
+                :meth:`synthesize`).
 
         Returns:
             :class:`AudioResult` for the generated audio.
         """
-        result = self.synthesize(text, speaker_id=speaker_id, language=language)
+        result = self.synthesize(
+            text,
+            speaker_id=speaker_id,
+            language=language,
+            speaker_embedding=speaker_embedding,
+        )
         result.save(path)
         return result
+
+    def synthesize_ids(
+        self,
+        phoneme_ids: Sequence[int],
+        *,
+        speaker_id: int = 0,
+        language_id: int | None = None,
+        speaker_embedding: np.ndarray | None = None,
+        prosody_features: Sequence[Sequence[int]] | None = None,
+        volume: float = 1.0,
+    ) -> AudioResult:
+        """Synthesize speech from phoneme IDs, skipping G2P.
+
+        The IDs are read as :meth:`PiperVoice.synthesize_ids_to_raw
+        <piper_plus.voice.PiperVoice.synthesize_ids_to_raw>` reads them (the
+        CLI's ``--json-input`` ``phoneme_ids`` lines), with this instance's
+        ``noise_scale`` / ``length_scale`` / ``noise_scale_w``.
+
+        Args:
+            phoneme_ids: Model phoneme IDs, BOS first and EOS last.
+            speaker_id: Speaker ID for multi-speaker models (default 0).
+            language_id: ``language_id_map`` value fed as ``lid``. *None*
+                feeds 0 to a model with a ``lid`` input.
+            speaker_embedding: Speaker embedding for a zero-shot model (see
+                :meth:`synthesize`).
+            prosody_features: One ``[a1, a2, a3]`` row per ID, fed when the
+                model has a ``prosody_features`` input. *None* feeds zeros.
+            volume: Gain applied before the int16 conversion (default 1.0).
+
+        Returns:
+            :class:`AudioResult` containing the generated audio.
+
+        Raises:
+            ValueError: If *prosody_features* is not one 3-value row per ID.
+        """
+        pcm = self._voice.synthesize_ids_to_raw(
+            list(phoneme_ids),
+            speaker_id=speaker_id,
+            length_scale=self.length_scale,
+            noise_scale=self.noise_scale,
+            noise_w=self.noise_scale_w,
+            volume=volume,
+            language_id=language_id,
+            speaker_embedding=speaker_embedding,
+            prosody_features=prosody_features,
+        )
+        return AudioResult(
+            audio=np.frombuffer(pcm, dtype=np.int16).copy(),
+            sample_rate=self._sample_rate,
+        )
+
+    def synthesize_ssml(
+        self,
+        ssml: str,
+        *,
+        speaker_id: int = 0,
+        language: str | None = None,
+        speaker_embedding: np.ndarray | None = None,
+        sentence_silence: float = DEFAULT_SENTENCE_SILENCE,
+        volume: float = 1.0,
+    ) -> AudioResult:
+        """Synthesize an SSML (``<speak>``) document as one piece of audio.
+
+        The document is rendered as :class:`~piper_plus.voice.PiperVoice`
+        renders SSML: ``<break>`` adds silence, ``<prosody rate>`` scales
+        ``length_scale``, the tags are not read, and *sentence_silence*
+        seconds of silence follow the audio. Scales are this instance's.
+
+        Args:
+            ssml: An SSML document (``<speak>...</speak>``).
+            speaker_id: Speaker ID for multi-speaker models (default 0).
+            language: Language code (a key of ``language_id_map``) fed as
+                ``lid`` and used to read the text. An unknown code is
+                ignored, as :meth:`synthesize` does.
+            speaker_embedding: Speaker embedding for a zero-shot model (see
+                :meth:`synthesize`).
+            sentence_silence: Seconds of silence after the document.
+            volume: Gain applied before the int16 conversion (default 1.0).
+
+        Returns:
+            :class:`AudioResult` containing the generated audio.
+
+        Raises:
+            ValueError: If *ssml* is not an SSML document.
+        """
+        ssml = strip_control_chars(ssml)
+        if not SSMLParser.is_ssml(ssml):
+            raise ValueError("synthesize_ssml needs an SSML <speak> document")
+        language_id = (
+            self._language_id_map.get(language)
+            if language and self._language_id_map
+            else None
+        )
+        pcm = b"".join(
+            self._voice.synthesize_stream_raw(
+                ssml,
+                speaker_id=speaker_id,
+                length_scale=self.length_scale,
+                noise_scale=self.noise_scale,
+                noise_w=self.noise_scale_w,
+                sentence_silence=sentence_silence,
+                volume=volume,
+                language_id=language_id,
+                speaker_embedding=speaker_embedding,
+            )
+        )
+        return AudioResult(
+            audio=np.frombuffer(pcm, dtype=np.int16).copy(),
+            sample_rate=self._sample_rate,
+        )
 
     # ------------------------------------------------------------------
     # Class methods
@@ -420,6 +555,7 @@ class PiperPlus:
         *,
         speaker_id: int = 0,
         language: str | None = None,
+        speaker_embedding: np.ndarray | None = None,
     ) -> np.ndarray:
         """Run the full phonemize -> inference pipeline.
 
@@ -449,6 +585,7 @@ class PiperPlus:
             length_scale=self.length_scale,
             noise_w=self.noise_scale_w,
             prosody_features=prosody_features_data,
+            speaker_embedding=speaker_embedding,
         )
         elapsed = time.perf_counter() - t0
 

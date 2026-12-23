@@ -253,14 +253,28 @@ Java_com_piperplus_PiperPlusNative_nativeSynthStart(
 }
 
 /**
- * Get next audio chunk from the iterator.
- * Returns ShortArray for each chunk, or null when synthesis is complete.
+ * Get the next audio chunk from the iterator.
+ *
+ * Returns the chunk's samples (possibly empty) and writes into isLast[0]
+ * whether it is the last chunk (is_last = 1 / PIPER_PLUS_DONE). The caller
+ * stops on isLast[0], never on an empty chunk, and asks for no chunk after
+ * it (another synth_next after DONE is PIPER_PLUS_ERR).
+ *
+ * An empty chunk is not the end: a sentence that phonemizes to nothing
+ * (e.g. "・。" between two sentences) is a chunk with 0 samples and
+ * is_last = 0. This function used to return null for every empty chunk,
+ * which PiperPlus.synthesizeStream read as the end: the rest of the text was
+ * never synthesized and the engine stayed busy. It also called synth_next
+ * once more after a last chunk that carried samples, which threw.
+ * (src/cpp/tests/test_c_api_streaming_inference_count.cpp,
+ * IteratorGoesOnPastAnEmptyMidSentence, issue #1089.)
  */
 JNIEXPORT jshortArray JNICALL
 Java_com_piperplus_PiperPlusNative_nativeSynthNext(
         JNIEnv *env,
         jobject /* thiz */,
-        jlong handle) {
+        jlong handle,
+        jbooleanArray isLast) {
 
     auto *engine = reinterpret_cast<PiperPlusEngine *>(handle);
 
@@ -274,12 +288,15 @@ Java_com_piperplus_PiperPlusNative_nativeSynthNext(
         return nullptr;
     }
 
-    // DONE may still carry the final chunk's samples -- deliver them.
-    // Return null only when there are no samples (pure end-of-stream).
-    if (chunk.num_samples > 0) {
-        return floatsToShortArray(env, chunk.samples, chunk.num_samples);
+    const jboolean last =
+        (chunk.is_last != 0 || status == PIPER_PLUS_DONE) ? JNI_TRUE : JNI_FALSE;
+    if (isLast != nullptr && env->GetArrayLength(isLast) > 0) {
+        env->SetBooleanArrayRegion(isLast, 0, 1, &last);
     }
-    return nullptr; // End of stream
+
+    // DONE may still carry the final chunk's samples -- deliver them.
+    return floatsToShortArray(env, chunk.samples,
+                              chunk.num_samples > 0 ? chunk.num_samples : 0);
 }
 
 /**

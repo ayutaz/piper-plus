@@ -176,4 +176,49 @@ public sealed class SsmlCliTests
         Assert.Equal("Streamed 1 sentence(s).", StreamedSentences(text));
         Assert.Equal("Streamed 2 sentence(s).", StreamedSentences("\u001cA. B."));
     }
+
+    private static byte[] StreamedPcm(IEnumerable<string> stdinLines, params string[] extra)
+    {
+        string model = CliRunner.RepoPath(Model);
+        (int exit, byte[] stdout, string stderr) = CliRunner.RunCapturingStdout(
+            stdinLines,
+            [
+                "--model", model, "--config", model + ".json", "--language", "es",
+                "--noise-scale", "0", "--noise-w", "0", "--no-warmup", "--quiet",
+                "--streaming", .. extra,
+            ]);
+        Assert.True(exit == 0, $"CLI exited {exit}: {stderr}");
+        return stdout;
+    }
+
+    /// <summary>
+    /// <c>--streaming</c> with an SSML <c>--text</c> writes the document as one
+    /// chunk, synthesized as SSML (segments, breaks, rate) and ending with the
+    /// sentence silence once: the same samples as the WAV without
+    /// <c>--streaming</c>. Before, the sentence loop phonemized the markup as
+    /// plain text.
+    /// </summary>
+    [Fact]
+    public void Streaming_SsmlText_IsTheSsmlSynthesisAsOneChunk()
+    {
+        string ssml = $"<speak>{Sentence}<break time=\"500ms\"/>{Sentence}</speak>";
+        byte[] wav = Text(ssml, "--sentence-silence", "0.25");
+        byte[] pcm = StreamedPcm([], "--sentence-silence", "0.25", "--text", ssml);
+
+        Assert.Equal(wav.AsSpan(44).ToArray(), pcm);
+    }
+
+    /// <summary>
+    /// A JSONL <c>text</c> entry that is SSML is one chunk under
+    /// <c>--streaming</c> too, the same samples as the <c>--text</c> WAV.
+    /// </summary>
+    [Fact]
+    public void Streaming_SsmlJsonlEntry_IsTheSsmlSynthesisAsOneChunk()
+    {
+        string ssml = $"<speak>{Sentence}<break time=\"500ms\"/>{Sentence}</speak>";
+        byte[] wav = Text(ssml, "--sentence-silence", "0.25");
+        byte[] jsonl = StreamedPcm([JsonlLine(ssml)], "--sentence-silence", "0.25");
+
+        Assert.Equal(wav.AsSpan(44).ToArray(), jsonl);
+    }
 }

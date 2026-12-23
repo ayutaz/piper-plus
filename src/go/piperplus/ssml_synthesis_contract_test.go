@@ -215,8 +215,9 @@ func (s *recordSink) Close() error { return nil }
 // Plain-text sentence silence is trunc(sentence_silence * sample_rate) with
 // the product in binary64 (docs/spec/ssml-contract.toml [synthesis]
 // plain_sentence_silence_samples), unlike the SSML path's round half to
-// even. In the library it is the silence SynthesizeStream writes between
-// sentences, so each fixture text is given twice (two sentences). The CLI's
+// even. In the library it is the silence SynthesizeStream appends to the
+// chunk of every sentence but the last, so each fixture text is given twice
+// (two sentences). The CLI's
 // --text path is checked in cmd/piper-plus/plain_sentence_silence_contract_test.go.
 func TestPlainSentenceSilenceContract_SynthesizeStream(t *testing.T) {
 	path := filepath.Join("..", "..", "..", "tests", "fixtures", "ssml", "contract.json")
@@ -250,17 +251,17 @@ func TestPlainSentenceSilenceContract_SynthesizeStream(t *testing.T) {
 			if len(ph.texts) != 2 {
 				t.Fatalf("phonemized %d sentences %q, want 2", len(ph.texts), ph.texts)
 			}
+			// The silence after a sentence is the run of zero samples that
+			// ends its chunk (the fake speech has no zero sample); the last
+			// sentence has none.
 			var silences []int
 			for _, w := range sink.writes {
-				zero := len(w) > 0
-				for _, s := range w {
-					if s != 0 {
-						zero = false
-						break
-					}
+				n := 0
+				for n < len(w) && w[len(w)-1-n] == 0 {
+					n++
 				}
-				if zero {
-					silences = append(silences, len(w))
+				if n > 0 {
+					silences = append(silences, n)
 				}
 			}
 			var want []int

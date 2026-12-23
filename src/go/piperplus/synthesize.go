@@ -447,17 +447,7 @@ func (v *Voice) Synthesize(ctx context.Context, text string, opts ...SynthesisOp
 	// Before SSML detection (docs/spec/input-sanitize-contract.toml).
 	text = phonemize.StripControlChars(text)
 	if ssml.IsSSML(text) {
-		return synthesizeSSML(ctx, text, v.config.Audio.SampleRate, so.SentenceSilence, func(part string, rate float32) (*SynthesisResult, error) {
-			// One segment: no SSML detection again and no Strategy C
-			// padding (short_text_padding_per_segment = false).
-			segmentSo := so
-			segmentSo.LengthScale = so.LengthScale * rate
-			req, _, err := v.prepareSynthesisRequest(part, segmentSo)
-			if err != nil {
-				return nil, err
-			}
-			return v.synthesizeRequest(ctx, req)
-		})
+		return v.synthesizeSSMLText(ctx, text, so, (*Voice).synthesizeRequest)
 	}
 
 	req, needsBreakPad, err := v.prepareSynthesisRequest(text, so)
@@ -473,6 +463,35 @@ func (v *Voice) Synthesize(ctx context.Context, text string, opts ...SynthesisOp
 	applyShortTextPadding(synthResult, needsBreakPad)
 
 	return synthResult, nil
+}
+
+// synthesizeSSMLText is the SSML path of both Synthesize and
+// SynthesizeStream (one chunk), so the two read SSML the same way: the input
+// size limit, the parser, the per-segment LengthScale * prosody rate, the
+// breaks and the closing sentence silence. infer runs one segment's
+// inference: Synthesize passes (*Voice).synthesizeRequest and
+// SynthesizeStream passes streamSentenceSynthesize, which tests swap to count
+// inferences.
+//
+// Each segment is phonemized directly, not passed to Synthesize again, so a
+// segment whose text starts with "<speak" (escaped markup) is not parsed as
+// SSML a second time, and it gets no Strategy C padding
+// (short_text_padding_per_segment = false in docs/spec/ssml-contract.toml).
+func (v *Voice) synthesizeSSMLText(
+	ctx context.Context,
+	text string,
+	so SynthesisOptions,
+	infer func(*Voice, context.Context, *SynthesisRequest) (*SynthesisResult, error),
+) (*SynthesisResult, error) {
+	return synthesizeSSML(ctx, text, v.config.Audio.SampleRate, so.SentenceSilence, func(part string, rate float32) (*SynthesisResult, error) {
+		segmentSo := so
+		segmentSo.LengthScale = so.LengthScale * rate
+		req, _, err := v.prepareSynthesisRequest(part, segmentSo)
+		if err != nil {
+			return nil, err
+		}
+		return infer(v, ctx, req)
+	})
 }
 
 // synthesizeSSML renders an SSML document as one result

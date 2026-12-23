@@ -469,6 +469,34 @@ class TestPiperPlusSynthesizeStream:
         actual = [call.args[0] for call in tts._synthesize_raw.call_args_list]
         assert actual == case["expected"], case["input"]
 
+    @pytest.mark.parametrize(
+        "case", _text_splitter_contract_cases(), ids=lambda case: case["input"]
+    )
+    def test_one_inference_per_sentence_and_first_chunk_after_one(self, tmp_path, case):
+        """One ONNX run per sentence, and the stream is lazy (Issue #1089).
+
+        The session is the counter: a stream that synthesized the whole text
+        first and then each sentence (#1017) yields the same chunks, so only
+        the run count shows it, and only the count at the first chunk shows
+        a stream that synthesizes every sentence before yielding any.
+        """
+        session = _make_mock_session()
+        tts = _build_tts(tmp_path, session=session)
+        tts._phonemize = MagicMock(return_value=([1, 8, 2], [None, None, None], None))
+
+        runs_at_first_chunk = None
+        chunks = []
+        for chunk in tts.synthesize_stream(case["input"]):
+            if runs_at_first_chunk is None:
+                runs_at_first_chunk = session.run.call_count
+            chunks.append(chunk)
+
+        expected = len(case["expected"])
+        assert session.run.call_count == expected, case["input"]
+        assert len(chunks) == expected, case["input"]
+        if expected:
+            assert runs_at_first_chunk == 1, case["input"]
+
     def test_ssml_payload_with_break_is_kept_in_one_stream_chunk(self, tmp_path):
         """Markup and its break settings are not split by sentence punctuation.
 
@@ -485,6 +513,73 @@ class TestPiperPlusSynthesizeStream:
         assert len(results) == 1
         assert [call.args[0] for call in tts._synthesize_ssml.call_args_list] == [ssml]
         tts._synthesize_raw.assert_not_called()
+
+
+def _zero_shot_session() -> MagicMock:
+    """A mock session that declares the zero-shot speaker_embedding inputs."""
+    session = _make_mock_session()
+    inputs = list(session.get_inputs.return_value)
+    for name, shape in (
+        ("speaker_embedding", [1, 192]),
+        ("speaker_embedding_mask", [1, 1]),
+    ):
+        inp = MagicMock()
+        inp.name = name
+        inp.shape = shape
+        inputs.append(inp)
+    session.get_inputs.return_value = inputs
+    return session
+
+
+@pytest.mark.unit
+class TestPiperPlusSpeakerEmbedding:
+    """``speaker_embedding`` reaches the model with mask 1 (Issue #1089).
+
+    The CLI's ``--streaming --speaker-embedding`` synthesizes with
+    :meth:`PiperPlus.synthesize_stream`, so the high-level API takes the
+    embedding as :class:`~piper_plus.voice.PiperVoice` does.
+    """
+
+    EMBEDDING = np.linspace(-1.0, 1.0, 192, dtype=np.float32)
+
+    def _feeds(self, session):
+        return [call.args[1] for call in session.run.call_args_list]
+
+    def test_stream_feeds_the_embedding_to_every_sentence(self, tmp_path):
+        session = _zero_shot_session()
+        tts = _build_tts(tmp_path, session=session)
+        tts._phonemize = MagicMock(return_value=([1, 8, 2], [None] * 3, None))
+
+        chunks = list(
+            tts.synthesize_stream("One. Two.", speaker_embedding=self.EMBEDDING)
+        )
+
+        assert len(chunks) == 2
+        for feed in self._feeds(session):
+            assert np.array_equal(feed["speaker_embedding"], self.EMBEDDING[None])
+            assert feed["speaker_embedding_mask"].tolist() == [[1]]
+
+    def test_synthesize_feeds_the_embedding(self, tmp_path):
+        session = _zero_shot_session()
+        tts = _build_tts(tmp_path, session=session)
+        tts._phonemize = MagicMock(return_value=([1, 8, 2], [None] * 3, None))
+
+        tts.synthesize("Hello there.", speaker_embedding=self.EMBEDDING)
+
+        (feed,) = self._feeds(session)
+        assert np.array_equal(feed["speaker_embedding"], self.EMBEDDING[None])
+        assert feed["speaker_embedding_mask"].tolist() == [[1]]
+
+    def test_without_an_embedding_zeros_and_mask_0_are_fed(self, tmp_path):
+        session = _zero_shot_session()
+        tts = _build_tts(tmp_path, session=session)
+        tts._phonemize = MagicMock(return_value=([1, 8, 2], [None] * 3, None))
+
+        list(tts.synthesize_stream("One. Two."))
+
+        for feed in self._feeds(session):
+            assert not feed["speaker_embedding"].any()
+            assert feed["speaker_embedding_mask"].tolist() == [[0]]
 
 
 # ===================================================================
@@ -815,3 +910,225 @@ class TestPiperPlusAudioMatchesPiperVoice:
         # Strategy C silence (300 ms at 22050 Hz on both sides).
         pad = config["audio"]["sample_rate"] * 300 // 1000
         assert len(audio) == 2 * pad + 5 * 2 * 256
+
+
+# ===================================================================
+# PiperPlus.synthesize_ids / synthesize_ssml -- PiperVoice's readings
+# ===================================================================
+
+# A multilingual model with two speakers and the zero-shot inputs, so sid,
+# lid, prosody_features and speaker_embedding are all fed.
+_IDS_CONFIG = {
+    "num_symbols": 12,
+    "num_speakers": 2,
+    "audio": {"sample_rate": 16000},
+    "phoneme_type": "multilingual",
+    "phoneme_id_map": {"_": [0], "^": [1], "$": [2], "a": [8], "i": [9]},
+    "language_id_map": {"ja": 0, "en": 1},
+}
+_IDS = [1, 0, 8, 0, 9, 0, 8, 0, 9, 0, 8, 0, 9, 0, 8, 0, 9, 0, 2]
+_ROWS = [[i % 3 - 1, i % 4, i % 5] for i in range(len(_IDS))]
+
+
+def _ids_session() -> MagicMock:
+    """A session whose audio follows the fed IDs; records every feed."""
+    session = MagicMock()
+    inputs = []
+    for name in (
+        "input",
+        "input_lengths",
+        "scales",
+        "sid",
+        "lid",
+        "prosody_features",
+        "speaker_embedding",
+        "speaker_embedding_mask",
+    ):
+        inp = MagicMock()
+        inp.name = name
+        inp.shape = [1, 192] if name == "speaker_embedding" else [1]
+        inputs.append(inp)
+    session.get_inputs.return_value = inputs
+    session.get_providers.return_value = ["CPUExecutionProvider"]
+    out = MagicMock()
+    out.name = "output"
+    session.get_outputs.return_value = [out]
+    session.feeds = []
+
+    def run(_names, feed):
+        session.feeds.append({k: np.array(v) for k, v in feed.items()})
+        ids = feed["input"][0].astype(np.float32)
+        audio = np.repeat((ids + 1.0) / 32.0, 8) * np.linspace(0.2, 1.0, len(ids) * 8)
+        return [audio.reshape(1, 1, -1).astype(np.float32)]
+
+    session.run.side_effect = run
+    return session
+
+
+def _ids_tts(tmp_path, **scales):
+    session = _ids_session()
+    onnx, cfg = _write_config(tmp_path, _IDS_CONFIG)
+    with (
+        patch("piper_plus.api.api.resolve_model", return_value=(onnx, cfg)),
+        patch("piper_plus.api.api.load_config", return_value=dict(_IDS_CONFIG)),
+        patch("piper_plus.api.api.create_ort_session", return_value=session),
+        patch("piper_plus.api.api.warmup_session"),
+    ):
+        return PiperPlus(str(onnx), device="cpu", **scales), session
+
+
+def _reference_voice():
+    session = _ids_session()
+    return _voice(_IDS_CONFIG, session), session
+
+
+def _assert_same_feeds(left: list[dict], right: list[dict]) -> None:
+    assert len(left) == len(right)
+    for a, b in zip(left, right, strict=True):
+        assert sorted(a) == sorted(b)
+        for key in a:
+            np.testing.assert_array_equal(a[key], b[key], err_msg=key)
+
+
+@pytest.mark.unit
+class TestPiperPlusSynthesizeIds:
+    """synthesize_ids: phoneme IDs as PiperVoice.synthesize_ids_to_raw reads them."""
+
+    EMBEDDING = np.linspace(-1.0, 1.0, 192, dtype=np.float32)
+
+    def test_returns_int16_audio_at_the_model_sample_rate(self, tmp_path):
+        tts, _session = _ids_tts(tmp_path)
+
+        result = tts.synthesize_ids(_IDS)
+
+        assert isinstance(result, AudioResult)
+        assert result.audio.dtype == np.int16
+        assert result.sample_rate == 16000
+        assert len(result.audio) > 0
+
+    def test_matches_piper_voice_with_every_input(self, tmp_path):
+        tts, session = _ids_tts(
+            tmp_path, noise_scale=0.6, length_scale=1.3, noise_scale_w=0.7
+        )
+        voice, voice_session = _reference_voice()
+        kwargs = {
+            "speaker_id": 1,
+            "language_id": 1,
+            "speaker_embedding": self.EMBEDDING,
+            "prosody_features": _ROWS,
+            "volume": 0.5,
+        }
+
+        result = tts.synthesize_ids(_IDS, **kwargs)
+
+        expected = voice.synthesize_ids_to_raw(
+            _IDS, length_scale=1.3, noise_scale=0.6, noise_w=0.7, **kwargs
+        )
+        assert result.audio.tobytes() == expected
+        _assert_same_feeds(session.feeds, voice_session.feeds)
+        (feed,) = session.feeds
+        assert feed["sid"].tolist() == [[1]]
+        assert feed["lid"].tolist() == [1]
+        assert feed["prosody_features"][0].tolist() == _ROWS
+        assert np.array_equal(feed["speaker_embedding"], self.EMBEDDING[None])
+        assert feed["speaker_embedding_mask"].tolist() == [[1]]
+
+    def test_without_prosody_or_embedding_feeds_zeros(self, tmp_path):
+        tts, session = _ids_tts(tmp_path)
+
+        tts.synthesize_ids(_IDS)
+
+        (feed,) = session.feeds
+        assert not feed["prosody_features"].any()
+        assert not feed["speaker_embedding"].any()
+        assert feed["speaker_embedding_mask"].tolist() == [[0]]
+
+    def test_bad_prosody_rows_raise_value_error(self, tmp_path):
+        tts, _session = _ids_tts(tmp_path)
+
+        with pytest.raises(ValueError):
+            tts.synthesize_ids(_IDS, prosody_features=[[0, 0, 0]] * 2)
+
+
+@pytest.mark.unit
+class TestPiperPlusSynthesizeSsml:
+    """synthesize_ssml: a ``<speak>`` document on PiperVoice's SSML path."""
+
+    SSML = '<speak>One. Two.<break time="250ms"/>Three.</speak>'
+
+    @pytest.fixture(autouse=True)
+    def _fixed_g2p(self, monkeypatch):
+        """G2P is not under test: every text segment reads "a i a"."""
+        from piper_plus.voice import PiperVoice
+
+        monkeypatch.setattr(
+            PiperVoice,
+            "_phonemize_one_factory",
+            lambda self, language_id=None: (
+                lambda text, language_hint=None: ["^", "a", "i", "a", "$"]
+            ),
+        )
+
+    def test_matches_piper_voice_ssml_rendering(self, tmp_path):
+        tts, session = _ids_tts(tmp_path, length_scale=1.2)
+        voice, voice_session = _reference_voice()
+
+        result = tts.synthesize_ssml(
+            self.SSML,
+            speaker_id=1,
+            language="en",
+            speaker_embedding=TestPiperPlusSynthesizeIds.EMBEDDING,
+            sentence_silence=0.1,
+            volume=0.5,
+        )
+
+        expected = b"".join(
+            voice.synthesize_stream_raw(
+                self.SSML,
+                speaker_id=1,
+                length_scale=1.2,
+                noise_scale=0.4,
+                noise_w=0.5,
+                sentence_silence=0.1,
+                volume=0.5,
+                language_id=1,
+                speaker_embedding=TestPiperPlusSynthesizeIds.EMBEDDING,
+            )
+        )
+        assert isinstance(result, AudioResult)
+        assert result.audio.dtype == np.int16
+        assert result.audio.tobytes() == expected
+        _assert_same_feeds(session.feeds, voice_session.feeds)
+        assert all(feed["lid"].tolist() == [1] for feed in session.feeds)
+
+    def test_break_is_rendered_and_silence_defaults_to_the_sentence_silence(
+        self, tmp_path
+    ):
+        from piper_plus.const import DEFAULT_SENTENCE_SILENCE
+
+        tts, _session = _ids_tts(tmp_path)
+
+        with_break = tts.synthesize_ssml(self.SSML)
+        silent_tail = tts.synthesize_ssml(self.SSML, sentence_silence=0.0)
+
+        tail = round(DEFAULT_SENTENCE_SILENCE * 16000)
+        assert len(with_break.audio) == len(silent_tail.audio) + tail
+        assert not with_break.audio[-tail:].any()
+        assert len(silent_tail.audio) >= int(0.25 * 16000)
+
+    def test_unknown_language_is_ignored_as_synthesize_does(self, tmp_path):
+        tts, session = _ids_tts(tmp_path)
+
+        tts.synthesize_ssml(self.SSML, language="xx")
+
+        assert session.feeds
+        assert all(feed["lid"].tolist() == [0] for feed in session.feeds)
+
+    @pytest.mark.parametrize("text", ["One. Two.", "", "   "])
+    def test_text_that_is_not_ssml_raises_value_error(self, tmp_path, text):
+        tts, session = _ids_tts(tmp_path)
+
+        with pytest.raises(ValueError, match="SSML"):
+            tts.synthesize_ssml(text)
+
+        assert session.feeds == []

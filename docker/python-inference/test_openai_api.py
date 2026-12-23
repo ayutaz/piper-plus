@@ -1247,6 +1247,38 @@ class TestShortTextMitigation:
         assert len(pcm) == 2 * (15 - 6 - 6) * _HOP * 2
 
 
+class TestStreamInferenceCount:
+    """``synthesize_stream_pcm`` runs one inference per sentence (Issue #1089).
+
+    A fake session counts its runs. ``stream=true`` on ``/v1/audio/speech``
+    writes each chunk as it is yielded, so the n-th sentence must be out
+    after n inferences: a stream that synthesized the whole input first, or
+    every sentence before yielding any, fails on the counts. The sentences
+    are the shared ``split_cases`` of ``tests/fixtures/text_splitter``.
+    """
+
+    @pytest.mark.parametrize(
+        "case", _SPLIT_CASES, ids=[c["input"] for c in _SPLIT_CASES]
+    )
+    def test_one_inference_per_sentence(self, short_text_engine, case):
+        engine, session = short_text_engine([_BOS, 5, 6, 7, _EOS])
+        runs: list[int] = []
+        real_run = session.run
+
+        def _counting_run(*args, **kwargs):
+            runs.append(1)
+            return real_run(*args, **kwargs)
+
+        session.run = _counting_run
+
+        runs_at_chunk = [len(runs) for _ in engine.synthesize_stream_pcm(case["input"])]
+
+        expected = len(case["expected"])
+        assert len(runs) == expected, case["input"]
+        # The first chunk comes out after exactly one inference.
+        assert runs_at_chunk == list(range(1, expected + 1)), case["input"]
+
+
 # ---- Auth (Bearer token) ----
 #
 # PIPER_PLUS_API_KEYS unset → auth disabled (backward compatible).

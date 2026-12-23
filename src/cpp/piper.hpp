@@ -226,6 +226,11 @@ int warmupModel(ModelSession& session, int runs = DEFAULT_WARMUP_RUNS);
 /// Number of warmup ORT Run() calls completed in this process (issue #1073).
 std::uint64_t warmupRunCount();
 
+/// Number of synthesis ORT Run() calls (one per sentence or phrase, not
+/// counting warmup) completed in this process. Lets the streaming tests check
+/// that each sentence is inferred once, when it is reached (issue #1089).
+std::uint64_t synthesisRunCount();
+
 // The float as the decimal it was written as (its shortest round-trip form):
 // 0.03f is 0.0299999993..., and this returns the double 0.03. Locale
 // independent. Used for the sentence silence, which the other runtimes hold

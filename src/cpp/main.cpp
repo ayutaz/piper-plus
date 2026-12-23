@@ -33,6 +33,7 @@
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
+#include "cli_streaming.hpp"
 #include "custom_dictionary.hpp"
 #include "json.hpp"
 #include "jsonl_prosody.hpp"
@@ -124,7 +125,8 @@ struct RunConfig {
   // that begin with leading commentary). See docs/spec/ssml-contract.toml.
   bool ssmlMode = false;
 
-  // true to use streaming mode for reduced latency
+  // true to synthesize sentence by sentence and write raw PCM to stdout
+  // (selects OUTPUT_RAW by itself, see cli_streaming.hpp)
   bool streamingMode = false;
 
   // Path for outputting phoneme timing information
@@ -732,11 +734,17 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
       line = lineRoot["text"].get<std::string>();
     }
 
-    if (lineRoot.contains("output_file")) {
-      // Override output WAV file path
-      outputType = OUTPUT_FILE;
-      maybeOutputPath =
-          filesystem::path(lineRoot["output_file"].get<std::string>());
+    if (lineRoot.contains("output_file") && runConfig.streamingMode) {
+        // --streaming writes every line to stdout (issue #1089); say so rather
+        // than drop the field without a word.
+        spdlog::warn(
+            "--streaming writes raw PCM to stdout; the line's "
+            "\"output_file\" ({}) is not written",
+            lineRoot["output_file"].dump());
+    } else if (lineRoot.contains("output_file")) {
+        // Override output WAV file path
+        outputType = OUTPUT_FILE;
+        maybeOutputPath = filesystem::path(lineRoot["output_file"].get<std::string>());
     }
 
     if (lineRoot.contains("speaker_id")) {
@@ -1032,28 +1040,42 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
         }
       };
 
+      // Every chunk ends with the sentence silence (issue #1089).
+      // textToAudio() folds it into each sentence of the text path and each
+      // SSML segment; the one-chunk paths below get it appended here.
+      auto appendSilence = [&voice](std::vector<int16_t>& chunk) {
+          piper_plus::appendSentenceSilence(chunk, voice.synthesisConfig.sentenceSilenceSeconds,
+                                            voice.synthesisConfig.sampleRate,
+                                            voice.synthesisConfig.channels);
+      };
+
       if (!externalPhonemeIds.empty()) {
           // JSONL `phoneme_ids` (G2P bypass), as the other output modes read
           // them: one utterance, handed over as one chunk. This branch used to
           // be missing, so --output-raw phonemized the line's `text` instead.
           piper::phonemeIdsToAudio(piperConfig, voice, externalPhonemeIds, audioBuffer, result,
                                    externalProsodyPtr);
+          appendSilence(audioBuffer);
           chunkCallback(audioBuffer);
       } else if (runConfig.rawPhonemes) {
-          // Use streaming synthesis for raw phonemes
+          // A --raw-phonemes line is one utterance, so one chunk and one
+          // inference. It used to be cut into chunks of ten phonemes
+          // (phonemesToAudioStreaming), each inferred on its own.
           auto phonemeType = static_cast<piper::PhonemeTypeInt>(voice.phonemizeConfig.phonemeType);
           auto phonemes =
               piper::parseRawPhonemeLine(line, phonemeType, &voice.phonemizeConfig.phonemeIdMap);
-          piper::phonemesToAudioStreaming(piperConfig, voice, phonemes, audioBuffer, result,
-                                          chunkCallback);
-      } else if (ssmlActive) {
-          // SSML (auto-detected or --ssml), as the other output modes read it:
-          // the whole document, per segment rate / <break>, handed over as
-          // one chunk. --output-raw used to send it down the text path,
-          // which read the tags out and split the document at its sentence
-          // ends (#1080).
-          piper::synthesizeSsmlToBuffer(line, piperConfig, voice, result, audioBuffer);
+          piper::phonemesToAudio(piperConfig, voice, phonemes, audioBuffer, result);
+          appendSilence(audioBuffer);
           chunkCallback(audioBuffer);
+      } else if (ssmlActive) {
+          // SSML is one unit, synthesized by the SSML path of the other
+          // output modes (docs/spec/streaming-api-contract.toml
+          // [buffering].ssml_emit_unit). The text path used to split the
+          // markup into sentences as plain text.
+          piper::synthesizeSsmlToBuffer(line, piperConfig, voice, result, audioBuffer);
+          if (!audioBuffer.empty()) {
+              chunkCallback(audioBuffer);
+          }
       } else {
           // Use streaming synthesis for text
           piper::textToAudioStreaming(piperConfig, voice, line, audioBuffer, result, chunkCallback);
@@ -1091,7 +1113,8 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
               piper::parseRawPhonemeLine(line, phonemeType, &voice.phonemizeConfig.phonemeIdMap);
           piper::phonemesToAudio(piperConfig, voice, phonemes, audioBuffer, result, audioCallback);
       } else if (ssmlActive) {
-          // SSML, as in the streaming branch above (#1080).
+          // The SSML path of the other output modes (this branch used to be
+          // missing, so --output-raw read the markup as plain text).
           piper::synthesizeSsmlToBuffer(line, piperConfig, voice, result, audioBuffer);
           audioCallback();
       } else {
@@ -1250,7 +1273,9 @@ void printUsage(char *argv[]) {
   cerr << "   --ssml                        interpret input as SSML markup "
           "(<speak> / <break> / <prosody rate>)"
        << endl;
-  cerr << "   --streaming                   use streaming mode for reduced latency"
+  cerr << "   --streaming                   synthesize sentence by sentence and write "
+          "raw PCM int16 to stdout as each is ready (not with -f, -d, --output-timing "
+          "or --test-mode)"
        << endl;
   cerr << "   --output-timing         FILE  output phoneme timing to FILE"
        << endl;
@@ -1285,6 +1310,9 @@ void ensureArg(int argc, char *argv[], int argi) {
 // Parse command-line arguments
 void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
   optional<filesystem::path> modelConfigPath;
+  // Output options written on the command line, which --streaming refuses
+  // (cli_streaming.hpp). Defaults such as the output directory do not count.
+  piper_plus::StreamingExplicitFlags streamingConflicts;
 
   // Check for GPU device ID environment variable
   const char* gpuDeviceEnv = std::getenv("PIPER_PLUS_GPU_DEVICE_ID");
@@ -1330,6 +1358,7 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
     } else if (arg == "-f" || arg == "--output_file" ||
                arg == "--output-file") {
       ensureArg(argc, argv, i);
+      streamingConflicts.outputFile = true;
       std::string filePath = argv[++i];
       if (filePath == "-") {
         runConfig.outputType = OUTPUT_STDOUT;
@@ -1340,6 +1369,7 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
       }
     } else if (arg == "-d" || arg == "--output_dir" || arg == "--output-dir") {
       ensureArg(argc, argv, i);
+      streamingConflicts.outputDir = true;
       runConfig.outputType = OUTPUT_DIRECTORY;
       runConfig.outputPath = filesystem::path(argv[++i]);
     } else if (arg == "--output_raw" || arg == "--output-raw") {
@@ -1413,6 +1443,7 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
       runConfig.streamingMode = true;
     } else if (arg == "--output-timing" || arg == "--output_timing") {
       ensureArg(argc, argv, i);
+      streamingConflicts.outputTiming = true;
       runConfig.outputTimingPath = filesystem::path(argv[++i]);
     } else if (arg == "--timing-format" || arg == "--timing_format") {
       ensureArg(argc, argv, i);
@@ -1452,6 +1483,7 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
       exit(0);
     } else if (arg == "--test-mode") {
       runConfig.testMode = true;
+      streamingConflicts.testMode = true;
       spdlog::info("Test mode enabled - ONNX runtime will be skipped");
     } else if (arg == "--no-warmup" || arg == "--no_warmup") {
       runConfig.noWarmup = true;
@@ -1510,6 +1542,19 @@ void parseArgs(int argc, char *argv[], RunConfig &runConfig) {
       cerr << "Use --help for usage information." << endl;
       exit(1);
     }
+  }
+
+  // --streaming selects raw PCM on stdout, synthesized sentence by sentence
+  // (--output-raw is allowed with it), and refuses -f/--output-file,
+  // -d/--output-dir, --output-timing and --test-mode here, before the model
+  // loads (issue #1089).
+  try {
+      if (piper_plus::cliStreamingSelectsRawStdout(runConfig.streamingMode, streamingConflicts)) {
+          runConfig.outputType = OUTPUT_RAW;
+      }
+  } catch (const std::invalid_argument& e) {
+      cerr << e.what() << endl;
+      exit(1);
   }
 
   // Validate --text and --json-input are mutually exclusive

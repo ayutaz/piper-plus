@@ -129,6 +129,13 @@ public sealed class PiperSession
     /// </summary>
     public float SentenceSilenceSeconds { get; set; } = 0.2f;
 
+    /// <summary>
+    /// Called with the input of every ONNX run, just before the run. Tests
+    /// set it to count inferences through the public entry points (issue
+    /// #1089); production code leaves it <c>null</c>.
+    /// </summary>
+    internal Action<SynthesisInput>? InferenceObserver { get; set; }
+
     // ------------------------------------------------------------------
     // Public API
     // ------------------------------------------------------------------
@@ -370,6 +377,7 @@ public sealed class PiperSession
     private (float[] Audio, float[]? Durations) RunInferenceCore(
         SynthesisInput input, bool includeDurations)
     {
+        InferenceObserver?.Invoke(input);
         long[] phonemeIds = input.PhonemeIds;
         long[]? prosodyFlat = input.ProsodyFeatures;
         float noiseScale = input.NoiseScale;
