@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798018497952,
+  "lastUpdate": 1798064919143,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -4206,6 +4206,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 232.2,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4bc7ec036ad0857bc2d864605ddff72b5e0601b3",
+          "message": "feat(cli)!: one --streaming meaning in every CLI and per-sentence inference tests (#1413)\n\n* fix(go): write each streamed sentence before the next inference\n\nSynthesizeStream held the first sentence back until the second was synthesized and split SSML into sentences; it now writes one chunk per sentence before the next inference and keeps SSML as one chunk.\n\n* feat(cli): give --streaming one meaning in every runtime CLI\n\n--streaming now synthesizes sentence by sentence and writes raw PCM to stdout in the Python, Rust, Go, C# and C++ CLIs; Go's raw-PCM alias, Rust's --stream name and C++'s --output-raw dependency are gone.\n\n* test(streaming): count inferences per sentence in every runtime\n\nEvery streaming entry point now counts inferences over the shared split_cases: N sentences run N inferences and the first chunk comes after one, so a #1017-style double synthesis fails in any runtime.\n\n* ci(contract): pin CLI --streaming and inference-count tests\n\nThe streaming contract now records the CLI --streaming name and meaning and the per-runtime inference-count tests, and its gate fails when a CLI drifts or a runtime has no such test.\n\n* fix(android): end the Kotlin stream on is_last, not on an empty chunk\n\nA sentence that phonemizes to nothing is a 0-sample chunk with is_last = 0, so synthesizeStream stopped early and left the engine busy; the C API tests pin this.\n\n* fix(go): send SynthesizeStream SSML through the Synthesize SSML path\n\nBoth now share synthesizeSSMLText, so streaming SSML gets the 100,000 code point limit and segments are not parsed as SSML twice.\n\n* test(docker): count synthesize_stream_pcm inferences per sentence\n\nThe OpenAI-compatible server's stream=true path now has the split_cases inference-count test of the other streaming entry points.\n\n* feat(cli)!: apply one set of --streaming rules in every CLI\n\nSentence silence after every chunk, JSONL text by sentence and phoneme_ids whole, SSML as one chunk, blank input as no chunk, and output flags refused before the model loads.\n\n* feat(python): add PiperPlus.synthesize_ids and synthesize_ssml for the CLI\n\nThe --streaming CLI no longer reaches into PiperPlus._voice, and --json-input lines without speaker_embedding use --speaker-embedding.\n\n* test(android): pin the nativeSynthNext JNI signature and its is_last end\n\nNo CI job compiles the JNI C++ of android/piper-plus, so the Kotlin and JNI sides of the streaming bridge are checked from the sources.\n\n* docs(streaming): record the per-runtime --streaming changes and pin CLI keys\n\nCHANGELOG gets one Changed entry per CLI, and the gate rejects stale [cli.runtimes] keys such as Rust's dropped output_dir.\n\n* docs(changelog): drop the stale Rust --stream notes of #1084 and #1126\n\nThose entries said --stream kept writing one WAV per sentence; #1089 made --streaming write raw PCM to stdout and refuse --output-dir.\n\n* style(cpp): apply clang-format to the changed streaming lines\n\n- the clang-format job (18.1.8) flagged the new cli_streaming.hpp and the\n  changed lines of main.cpp and three streaming tests\n- formatting only, no change in behaviour\n\n* test(rust): list the ignored --streaming CLI tests in the skip allowlist\n\n- the six new #[ignore] streaming CLI tests need the test model and ORT,\n  and rust-tests failed with \"skipped without an allowlist entry\"\n- add them as tracked entries with the same deadline as the other ignored\n  Rust CLI tests; the per-sentence inference count and the conflict\n  rejections stay covered by non-ignored tests\n\n* style(go): spell honor in the streaming flag comment\n\n- golangci-lint's misspell check rejects the British spelling\n\n* docs(spec): describe the C++ CLI --streaming as it works after #1089\n\n- The C++ streaming cell still said --streaming only worked with\n  --output-raw and was ignored otherwise; it now picks raw PCM on stdout\n  itself and refuses the output flags it cannot honor",
+          "timestamp": "2026-12-23T17:17:24-05:00",
+          "tree_id": "afade8998c9f4e82d7cf125c417ad6d03c1c22bf",
+          "url": "https://github.com/ayutaz/piper-plus/commit/4bc7ec036ad0857bc2d864605ddff72b5e0601b3"
+        },
+        "date": 1798064917059,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.1067,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 25.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 35.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 523.9,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 230.8,
             "unit": "MB"
           },
           {
