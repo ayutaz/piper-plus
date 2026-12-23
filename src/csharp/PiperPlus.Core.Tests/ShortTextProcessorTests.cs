@@ -774,11 +774,14 @@ public class ShortTextProcessorTests
     }
 
     [Fact]
-    public void WrapShortTextWithBreaks_EmptyString_ReturnsEmpty()
+    public void WrapShortTextWithBreaks_EmptyString_Wrapped()
     {
+        // 0 code points is <= threshold, as for whitespace-only text and in
+        // Python / Rust / Go (Issue #1084 item 6).
         string result = ShortTextProcessor.WrapShortTextWithBreaks(string.Empty);
 
-        Assert.Equal(string.Empty, result);
+        Assert.StartsWith("<speak>", result);
+        Assert.EndsWith("</speak>", result);
     }
 
     [Fact]
@@ -887,9 +890,10 @@ public class ShortTextProcessorTests
     }
 
     [Fact]
-    public void IsShortPlainText_Empty_ReturnsFalse()
+    public void IsShortPlainText_Empty_ReturnsTrue()
     {
-        Assert.False(ShortTextProcessor.IsShortPlainText(string.Empty));
+        // Issue #1084 item 6: empty text is short, as in Python / Rust / Go.
+        Assert.True(ShortTextProcessor.IsShortPlainText(string.Empty));
     }
 
     [Fact]

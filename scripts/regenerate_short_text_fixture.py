@@ -36,9 +36,11 @@ FIXTURE_PATH = REPO_ROOT / "tests/fixtures/short_text/contract.json"
 #     is Unicode whitespace, so U+3000 counts) -> never short.
 #   * Otherwise short iff the count of non-whitespace Unicode code points is
 #     <= ``short_text_chars`` (not UTF-16 units, not graphemes, no NFC).
-# Empty and whitespace-only input is left out: the runtimes disagree on it
-# and it produces no audio either way.
-# C++ and WASM/JS do not implement Strategy C (N/A in the contract).
+# Empty and whitespace-only input is short (0 <= short_text_chars), with no
+# special case, as in the canonical Python runtime (#1084 item 6). The
+# padding is a no-op on empty audio, so this only fixes the decision.
+# C++ and WASM/JS do not implement Strategy C (N/A in the contract); their
+# tests check the SSML half of the rule against their SSML detection.
 IS_SHORT_CASES: list[dict] = [
     {"name": "ascii_short", "text": "hello", "is_short": True},
     {"name": "kana_9", "text": "あいうえおかきくけ", "is_short": True},
@@ -47,6 +49,9 @@ IS_SHORT_CASES: list[dict] = [
     {"name": "ascii_space_not_counted_10", "text": "hello world", "is_short": True},
     {"name": "ascii_space_not_counted_11", "text": "hello world!", "is_short": False},
     {"name": "surrounding_whitespace", "text": " \t hello \n ", "is_short": True},
+    {"name": "empty", "text": "", "is_short": True},
+    {"name": "whitespace_only", "text": " \t\n ", "is_short": True},
+    {"name": "ideographic_space_only", "text": "\u3000\u3000", "is_short": True},
     {"name": "surrogate_pair_10", "text": "\U00020bb7" * 10, "is_short": True},
     {"name": "surrogate_pair_11", "text": "\U00020bb7" * 11, "is_short": False},
     {"name": "emoji_10", "text": "\U0001f600" * 10, "is_short": True},

@@ -56,7 +56,7 @@ allowed-tools: Agent Bash(git fetch *) Bash(git diff *) Bash(git log *) Bash(git
 ### Agent 2: ルート README 監査
 
 **subagent_type**: `Explore`
-**task**: `README.md`, `README_EN.md`, `README.*.md` (他言語) の Features / Interfaces / Feature Support Matrix を確認。新機能が各ランタイムで利用可能になった場合、対応 runtime 行を更新。
+**task**: `README.md`, `README_EN.md`, `README.*.md` (他言語) の「主要機能」「インターフェース」「ランタイム別機能サポート」節 (英語版は Key Features / Interfaces / Runtime Feature Support。表ではなく文章) を確認する。機能×ランタイムの対応の正本は `docs/spec/feature-matrix.toml` (全ランタイムのセルに `implemented` / `n/a` / `gap`)。変更した機能の行を読み、README の文章がその対応と食い違っていないか (例: `gap` のランタイムを「対応」と書いていないか) を判定する。台帳に行が無い機能を変えたなら、台帳への行の追加も提案する。
 
 ### Agent 3: ランタイム別 README 監査
 
@@ -91,7 +91,7 @@ allowed-tools: Agent Bash(git fetch *) Bash(git diff *) Bash(git log *) Bash(git
 
 4. **CHANGELOG.md unreleased 重複検査**: `CHANGELOG.md` の `[Unreleased]` セクションに、既に release tag が付いた version (`release-versions.toml::expected_prefix` で始まる version) への reference が残っていないか確認。残っていれば「release 後の cleanup 漏れ」として報告。
 
-5. **README ランタイム matrix 整合性**: `README.md` および `README_EN.md` の Feature Support Matrix / ランタイム表に書かれたバージョン番号が canonical と一致するか確認。
+5. **README のバージョン番号**: `README.md` および `README_EN.md` の「パッケージからインストール」などに書かれたランタイムのバージョン番号が canonical と一致するか確認。
 
 報告形式は他の Agent と同じく markdown diff。 drift が見つからなければ「全 N ランタイム version 整合」と報告。
 
@@ -117,7 +117,7 @@ allowed-tools: Agent Bash(git fetch *) Bash(git diff *) Bash(git log *) Bash(git
 ### 🟠 更新推奨 (品質向上)
 | ファイル | 問題 | 提案 |
 |---------|------|------|
-| README.md | Feature matrix 未更新 | ... |
+| README.md | 機能の対応が `docs/spec/feature-matrix.toml` と食い違う | ... |
 
 ### 🟢 更新不要
 (問題なしのファイル一覧)
@@ -169,6 +169,6 @@ Agent 7 (Version Drift 監査) により、`release-versions.toml` を canonical
 - CLAUDE.md ランタイム別パッケージ表のバージョン番号
 - `docs/spec/*.toml` 内に埋め込まれた version comment (`# v1.12.0 で削除` 等)
 - CHANGELOG.md `[Unreleased]` の release 済み version reference 残留
-- README Feature Support Matrix のランタイム version
+- README に書かれたランタイムの version
 
 新しいデータファイル (JSON 辞書など) を足したときに、 各ランタイムの配布物にそのファイルを含める設定 (package metadata) の更新漏れを見つける観点も兼ねる。
