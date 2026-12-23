@@ -150,7 +150,7 @@ PR #349 / #350 のレビュー対応で手動実行していたワークフロ�
 
 ### `/create-pr [base-branch] [--title <title>] [--no-watch]`
 
-push → `.github/pull_request_template.md` 準拠の PR 本文で PR 作成 → CI 監視ループ → review thread 返信 + resolve までを 1 skill の inline フェーズで行います (他 skill を chain しない)。 PR 本文は `pr-metadata.yml` の `pr-body-validate` step (Test Plan / Risk Level / Affected Components / Type) を通る形で生成します。 `gh pr create` の直接実行は guard hook が block するため、 PR 作成は本 skill 経由です。
+push → `.github/pull_request_template.md` 準拠の PR 本文で PR 作成 → CI 監視ループ → review thread 返信 + resolve までを 1 skill の inline フェーズで行います (他 skill を chain しない)。 PR 本文は `pr-metadata.yml` の `pr-body-validate` step (`scripts/check_pr_body.py`: Test Plan とその「未確認」 / Risk Level / Affected Components / Runtime Coverage / Type) を通る形で生成し、 push 前に同じスクリプトで確かめます。 `gh pr create` の直接実行は guard hook が block するため、 PR 作成は本 skill 経由です。
 
 ### `/watch-pr [pr-number]` / `/check-review-backlog [--pr <N>]`
 
@@ -173,11 +173,11 @@ GitHub Actions の required gate が正本です。CircleCI は
 | `/bump-deps` | ORT / openjtalk / ruff の canonical → mirror 同期 bump 案 |
 | `/watch-ci-patterns` | workflow 単位の最近 run を集計し failure を flake / drift / env / test bug に分類 |
 | `/check-loanword` / `/check-pua` / `/check-runtime-parity` / `/check-cross-runtime` / `/check-new-runtime-asset` | cross-runtime 同期検査 |
-| `/skill-health` | skill / hook 自身の health check (frontmatter / script 参照 / trigger 衝突 / hook の shebang / settings.json の hook 参照)。 lint-gates.yml でも毎 PR 実行 |
+| `/skill-health` | skill / hook 自身の health check (frontmatter / script 参照 / trigger 衝突 / hook の shebang / settings.json の hook 参照)。 pre-commit hook `skill-health` と lint-gates.yml でも実行 |
 
 ## Pre-commit / pre-push gates
 
-git hook 側の gate は `.pre-commit-config.yaml` に集約されています (hook 数は 126、 2026-12-19 時点)。 Claude Code の hooks (上記) とは別の仕組みで、 Claude を使わない commit / push にも効きます。
+git hook 側の gate は `.pre-commit-config.yaml` に集約されています (hook 数は 128、 2026-12-22 時点)。 Claude Code の hooks (上記) とは別の仕組みで、 Claude を使わない commit / push にも効きます。
 
 | 段階 | 有効化 | 主な内容 |
 |------|--------|---------|
