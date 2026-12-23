@@ -481,6 +481,12 @@ class PiperInferenceEngine:
             phoneme_type=self.phoneme_type,
         )
         if not short_text:
+            if not phoneme_ids:
+                # An SSML segment no ID can be made for (punctuation only, as
+                # in <speak>Hello<break/>.</speak>) adds no audio; its break
+                # and the document silence stay. PiperVoice._render_ssml never
+                # fails on such a segment.
+                return np.zeros(0, dtype=np.int16)
             return self._run_model(
                 phoneme_ids,
                 prosody_features_data,

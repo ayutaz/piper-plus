@@ -686,6 +686,50 @@ class TestSsmlSynthesis:
         assert feed["input"].shape[1] == len(ids)
         np.testing.assert_allclose(feed["scales"], [0.4, 1.25, 0.5], rtol=1e-6)
 
+    @pytest.mark.parametrize(
+        ("ssml", "speech", "break_ms"),
+        [
+            ('<speak>Hello<break time="1s"/>.</speak>', "Hello", 1000),
+            ('<speak>こんにちは<break time="500ms"/>。</speak>', "こんにちは", 500),
+        ],
+    )
+    def test_punctuation_only_segment_is_not_an_error(
+        self, engine_factory, monkeypatch, ssml, speech, break_ms
+    ):
+        # PiperVoice._render_ssml synthesizes a punctuation-only segment by
+        # its IDs and never fails on it. When no ID can be made for the
+        # segment, its audio is skipped and the break and the document
+        # silence stay. The fake model rejects an empty input, as ORT does.
+        import inference as inference_mod
+
+        def run_outputs(feed):
+            if feed["input"].shape[1] == 0:
+                raise ValueError("empty input")
+            return {"output": np.full((1, 1, 64), 0.5, dtype=np.float32)}
+
+        engine, _ = engine_factory(
+            _PLAIN_INPUTS, audio={"sample_rate": 22050}, run_outputs=run_outputs
+        )
+        texts: list[str] = []
+
+        def fake_ids(text, *_args, **_kwargs):
+            texts.append(text)
+            if text == speech:
+                return [9, 1, 10], [None, None, None]
+            return [], []
+
+        monkeypatch.setattr(inference_mod, "text_to_phoneme_ids_and_prosody", fake_ids)
+        client = _ssml_client(engine, monkeypatch)
+
+        resp = client.post("/v1/audio/speech", json={"input": ssml})
+
+        assert resp.status_code == 200
+        assert texts == [speech, ssml[ssml.index("/>") + 2 : ssml.index("</speak>")]]
+        pcm = _wav_pcm(resp.content)
+        assert pcm.tolist() == (
+            [32767] * 64 + [0] * round(22050 * break_ms / 1000) + [0] * 4410
+        )
+
     @pytest.mark.parametrize("stream", [False, True])
     def test_ssml_over_the_size_limit_is_400(self, engine_factory, monkeypatch, stream):
         case = next(c for c in _SSML_FIXTURE["size_cases"] if c["error"])

@@ -190,19 +190,21 @@ class TestIsShortText:
         assert _is_short_text("abcd", threshold=3) is False
 
 
-def _find_fixture(*relative: str) -> Path:
+def _find_fixture(relative: str) -> Path:
+    """``relative`` is the path from the repository root, written in full so
+    scripts/check_helper_fixture_triggers.py sees which fixture is opened."""
     for parent in Path(__file__).resolve().parents:
-        candidate = parent.joinpath("tests", "fixtures", *relative)
+        candidate = parent / relative
         if candidate.exists():
             return candidate
-    raise FileNotFoundError("/".join(("tests", "fixtures", *relative)))
+    raise FileNotFoundError(relative)
 
 
 _SSML_FIXTURE = json.loads(
-    _find_fixture("ssml", "contract.json").read_text(encoding="utf-8")
+    _find_fixture("tests/fixtures/ssml/contract.json").read_text(encoding="utf-8")
 )
 _SHORT_TEXT_CASES = json.loads(
-    _find_fixture("short_text", "contract.json").read_text(encoding="utf-8")
+    _find_fixture("tests/fixtures/short_text/contract.json").read_text(encoding="utf-8")
 )["is_short_cases"]
 
 
@@ -833,6 +835,46 @@ class TestSynthesizeSsml:
                 0.5,
             )
         assert calls == []
+
+    @pytest.mark.parametrize(
+        ("ssml", "speech", "break_ms"),
+        [
+            ('<speak>Hello<break time="1s"/>.</speak>', "Hello", 1000),
+            ('<speak>こんにちは<break time="500ms"/>。</speak>', "こんにちは", 500),
+        ],
+    )
+    def test_punctuation_only_segment_is_not_an_error(self, ssml, speech, break_ms):
+        """PiperVoice._render_ssml synthesizes a punctuation-only segment by
+        its IDs and never fails on it. When no ID can be made for the
+        segment, its audio is skipped and the break and the document silence
+        stay. The fake model rejects an empty input, as ORT does."""
+        calls: list = []
+
+        class _RejectsEmpty(_MarkerSession):
+            def run(self, output_names, feed):
+                if feed["input"].shape[1] == 0:
+                    raise ValueError("empty input")
+                return super().run(output_names, feed)
+
+        synthesize = _load_app_synthesize(22050, _RejectsEmpty(), calls)
+        speak_ids = synthesize.__globals__["text_to_phoneme_ids_and_prosody"]
+
+        def text_to_phoneme_ids_and_prosody(text, id_map, **kw):
+            if text == speech:
+                return speak_ids(text, id_map, **kw)
+            calls.append(("g2p", text))
+            return [], []
+
+        synthesize.__globals__["text_to_phoneme_ids_and_prosody"] = (
+            text_to_phoneme_ids_and_prosody
+        )
+        _, audio = synthesize(ssml, "model.onnx", 0, "en", 0.4, 1.0, 0.5)
+        audio = np.asarray(audio)
+        punctuation = ssml[ssml.index("/>") + 2 : ssml.index("</speak>")]
+        assert [c[1] for c in calls if c[0] == "g2p"] == [speech, punctuation]
+        assert len(audio) == _MARK_SAMPLES + round(22050 * break_ms / 1000) + 4410
+        assert np.all(audio[:_MARK_SAMPLES] != 0)
+        assert np.all(audio[_MARK_SAMPLES:] == 0)
 
     def test_plain_text_is_one_utterance(self):
         """Plain text keeps the one-call path (no SSML parsing, no silence)."""

@@ -240,8 +240,13 @@ def _synthesize_utterance(
     noise_scale: float,
     length_scale: float,
     noise_scale_w: float,
+    skip_empty: bool = False,
 ) -> np.ndarray:
     """Synthesize one utterance (plain text or one SSML segment) to int16.
+
+    ``skip_empty`` (SSML segments) returns no audio when no phoneme ID can be
+    made, so the segment's break and the document silence stay, as a
+    punctuation-only segment never fails in ``PiperVoice._render_ssml``.
 
     Runs the short-text steps of PiperVoice (docs/spec/short-text-contract.toml,
     issue #1078): Strategy B always; Strategy A and the post-trims only when
@@ -250,6 +255,8 @@ def _synthesize_utterance(
     phoneme_ids, prosody_features_data = text_to_phoneme_ids_and_prosody(
         text, phoneme_id_map, language=language, language_id_map=language_id_map
     )
+    if skip_empty and not phoneme_ids:
+        return np.zeros(0, dtype=np.int16)
 
     plan = prepare_short_text_input(
         phoneme_ids,
@@ -310,7 +317,9 @@ def _synthesize_ssml(
             parts.append(
                 np.asarray(
                     synthesize_utterance(
-                        segment.text, length_scale=length_scale * segment.rate
+                        segment.text,
+                        length_scale=length_scale * segment.rate,
+                        skip_empty=True,
                     ),
                     dtype=np.int16,
                 )
@@ -380,7 +389,9 @@ def synthesize(
 
     session = _get_session(model_path)
 
-    def synthesize_utterance(utterance: str, *, length_scale: float) -> np.ndarray:
+    def synthesize_utterance(
+        utterance: str, *, length_scale: float, skip_empty: bool = False
+    ) -> np.ndarray:
         return _synthesize_utterance(
             utterance,
             session=session,
@@ -393,6 +404,7 @@ def synthesize(
             noise_scale=noise_scale,
             length_scale=length_scale,
             noise_scale_w=noise_scale_w,
+            skip_empty=skip_empty,
         )
 
     if segments is not None:
