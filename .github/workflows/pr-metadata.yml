@@ -11,7 +11,12 @@ name: PR metadata
 #   too; this is the safety net for PRs opened in the GitHub UI).
 # * pr-body-validate: the required sections of .github/pull_request_template.md
 #   must not be left empty; an empty ## Test Plan leaves a reviewer nothing to
-#   verify (PR #401). Bot PRs and the `skip-pr-body-validate` label skip it.
+#   verify (PR #401). ## Runtime Coverage needs a row per runtime (or the
+#   "No runtime behavior change" box, refused when the diff changes runtime
+#   product code), and a Test Plan line that says "未確認" / "not verified"
+#   fails (PRs #1345 #1340 merged dev-only jobs that then failed on dev).
+#   scripts/check_pr_body.py has the rules. Bot PRs and the
+#   `skip-pr-body-validate` label skip it.
 # * commitlint: a merge or rebase merge keeps every commit message in the log,
 #   so each must follow the same format (.commitlintrc.json lists the types).
 #   Only the commits the PR adds are linted (merge-base with the current base
@@ -94,73 +99,19 @@ jobs:
           && !contains(github.event.pull_request.labels.*.name, 'skip-pr-body-validate') }}
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
-          PR_NUM: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          set -e
-          if [ -z "${PR_BODY}" ]; then
-            echo "::error::PR body is empty. Please follow .github/pull_request_template.md"
-            exit 1
-          fi
-
-          ERRORS=0
-          NOTES=()
-
-          # ----- ## Test Plan: section が存在し、 placeholder コメントだけでない -----
-          if ! echo "${PR_BODY}" | grep -q "^## Test Plan"; then
-            echo "::error::Missing required section: ## Test Plan"
-            NOTES+=("Add a ## Test Plan section explaining how this change was tested.")
-            ERRORS=$((ERRORS + 1))
-          else
-            # Test Plan section の内容 (次の ## 行までの間) を抽出し、
-            # placeholder コメント `<!-- ... -->` を除いて空でないか check。
-            TEST_PLAN_BODY=$(echo "${PR_BODY}" | awk '/^## Test Plan/{flag=1; next} /^## /{flag=0} flag' | sed -E 's/<!--.*-->//g' | tr -d '[:space:]')
-            if [ -z "${TEST_PLAN_BODY}" ]; then
-              echo "::error::## Test Plan section is empty (only placeholder comments). Describe how this change was tested."
-              NOTES+=("## Test Plan must include at least 1 line of actual test description.")
-              ERRORS=$((ERRORS + 1))
-            fi
-          fi
-
-          # ----- ## Risk Level: ちょうど 1 つ check -----
-          RISK_COUNT=$(echo "${PR_BODY}" | awk '/^## Risk Level/{flag=1; next} /^## /{flag=0} flag' | grep -cE '^\- \[x\] ' || true)
-          if [ "${RISK_COUNT}" -ne 1 ]; then
-            echo "::error::## Risk Level must have exactly 1 box checked (found ${RISK_COUNT})"
-            NOTES+=("Pick exactly one of: patch / minor / major in ## Risk Level.")
-            ERRORS=$((ERRORS + 1))
-          fi
-
-          # ----- ## Affected Components: 最低 1 つ check -----
-          AFFECTED_COUNT=$(echo "${PR_BODY}" | awk '/^## Affected Components/{flag=1; next} /^## /{flag=0} flag' | grep -cE '^\- \[x\] ' || true)
-          if [ "${AFFECTED_COUNT}" -lt 1 ]; then
-            echo "::error::## Affected Components must have at least 1 box checked (found ${AFFECTED_COUNT})"
-            NOTES+=("Check at least one component in ## Affected Components.")
-            ERRORS=$((ERRORS + 1))
-          fi
-
-          # ----- ## Type: 最低 1 つ check -----
-          TYPE_COUNT=$(echo "${PR_BODY}" | awk '/^## Type/{flag=1; next} /^## /{flag=0} flag' | grep -cE '^\- \[x\] ' || true)
-          if [ "${TYPE_COUNT}" -lt 1 ]; then
-            echo "::error::## Type must have at least 1 box checked (found ${TYPE_COUNT})"
-            NOTES+=("Check at least one type in ## Type.")
-            ERRORS=$((ERRORS + 1))
-          fi
-
-          # ----- summary -----
-          if [ "${ERRORS}" -gt 0 ]; then
-            echo ""
-            echo "::error::PR #${PR_NUM} body validation failed: ${ERRORS} issue(s)"
-            echo ""
-            echo "To fix:"
-            for note in "${NOTES[@]}"; do
-              echo "  - ${note}"
-            done
-            echo ""
-            echo "Edit the PR body in the GitHub UI (not via a new comment, per CONTRIBUTING.md)."
-            echo "Or add the 'skip-pr-body-validate' label to bypass for trivial PRs."
-            exit 1
-          fi
-
-          echo "PR body validation OK (Test Plan filled, Risk=${RISK_COUNT}, Affected=${AFFECTED_COUNT}, Type=${TYPE_COUNT})"
+          set -euo pipefail
+          # The checks live in scripts/check_pr_body.py (tests:
+          # tests/scripts/test_check_pr_body.py). The changed files come from
+          # git (merge-base of the current base and the head, to the head), so
+          # the step needs no token and has no file-count limit; the base
+          # branch is fetched again as in the commitlint step.
+          git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          printf '%s' "${PR_BODY}" > "${RUNNER_TEMP}/pr-body.md"
+          python3 scripts/check_pr_body.py --body-file "${RUNNER_TEMP}/pr-body.md" \
+            --base "origin/${BASE_REF}" --head "${HEAD_SHA}"
 
       - name: "commitlint: every commit message follows Conventional Commits"
         id: commitlint
