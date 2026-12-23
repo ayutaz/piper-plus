@@ -189,8 +189,8 @@ PIPER_PLUS_API int32_t piper_plus_is_zh_en_dispatch_enabled(
  * Audio data returned by iterator/streaming synthesis.
  *
  * @lifetime The samples pointer is BORROWED from the engine's internal buffer.
- *   - For synth_next(): valid until the next synth_next() or synth_start() call
- *     on the same engine.
+ *   - For synth_next(): valid until the next synth_next(), synth_start() or
+ *     synth_cancel() call on the same engine.
  *   - For streaming callback (PiperPlusAudioCallback / PiperPlusAudioCallbackEx):
  *     valid only during the callback invocation.
  *   - Caller MUST copy the data if retention is needed beyond these boundaries.
@@ -211,7 +211,9 @@ typedef struct PiperPlusAudioChunk {
  *
  * @note One engine = one synthesis at a time (NOT thread-safe).
  * @note out_chunk->samples points to internal buffer;
- *       valid until next synth_next() or synth_start() call.
+ *       valid until next synth_next(), synth_start() or synth_cancel() call.
+ * @note A caller that stops before the last chunk calls
+ *       piper_plus_synth_cancel(); otherwise the engine stays busy.
  */
 PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
     PiperPlusEngine              *engine,
@@ -234,6 +236,29 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
 PIPER_PLUS_API PiperPlusStatus piper_plus_synth_next(
     PiperPlusEngine      *engine,
     PiperPlusAudioChunk  *out_chunk);
+
+/**
+ * Stop the iterator of piper_plus_synth_start() before its last chunk.
+ *
+ * The engine stays busy from synth_start() until the synth_next() that
+ * returns PIPER_PLUS_DONE (or an error). A caller that stops earlier -- a
+ * cancelled coroutine, a loop that breaks -- calls this to free it: the
+ * remaining sentences are dropped without being synthesized, the options
+ * given to synth_start() are undone, and the engine is ready for the next
+ * synth_start() / piper_plus_synthesize(). No final chunk is produced; a
+ * later synth_next() returns PIPER_PLUS_ERR. The samples of the last chunk
+ * become invalid.
+ *
+ * With no iterator running (never started, already finished, or cancelled
+ * before) it does nothing and returns PIPER_PLUS_OK, so it is safe to call
+ * on every exit path. It does not touch a piper_plus_synthesize() in
+ * progress.
+ *
+ * @note Same threading rule as synth_next(): do not call it concurrently
+ *       with another call on the same engine.
+ * @return PIPER_PLUS_OK, or PIPER_PLUS_ERR for a NULL engine.
+ */
+PIPER_PLUS_API PiperPlusStatus piper_plus_synth_cancel(PiperPlusEngine* engine);
 
 /* ===== Streaming callback synthesis ===== */
 

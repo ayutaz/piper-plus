@@ -1397,6 +1397,8 @@ add_executable(test_c_api_integration
     # Issue #1089: inferences per streaming chunk, over the split_cases of
     # tests/fixtures/text_splitter/contract.json.
     test_c_api_streaming_inference_count.cpp
+    # Issue #1416: piper_plus_synth_cancel stops the iterator part-way.
+    test_c_api_synth_cancel.cpp
     ../piper_plus_c_api.cpp
 )
 
