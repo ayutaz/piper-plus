@@ -214,7 +214,8 @@ describe("short-text contract — is_short_cases, SSML half (#1092)", () => {
   // is_short must equal !isSsml(text).
   const cases = fixture.is_short_cases;
   const threshold = fixture.ssml_injection.short_text_chars;
-  const countNonWhitespaceCodePoints = (text) => [...text].filter((ch) => !/\s/u.test(ch)).length;
+  const countNonWhitespaceCodePoints = (text) =>
+    [...text].filter((ch) => !/\s/u.test(ch)).length;
 
   it("contract.json carries is_short_cases", () => {
     assert.ok(Array.isArray(cases) && cases.length > 0);
