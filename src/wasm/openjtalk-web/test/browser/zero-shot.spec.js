@@ -3,6 +3,10 @@ import { writeFile } from "node:fs/promises";
 import { localDistribution, observeErrors, readWav, zeroShot } from "./fixtures.mjs";
 
 const LANGUAGES = ["ja", "en", "zh", "es", "fr", "pt"];
+// Takes per reference and the margin toward reference B that conditioning on
+// B must reach (see the comment in the test).
+const TAKES = 6;
+const MIN_MARGIN = 0.03;
 const ENCODER_URL = `https://huggingface.co/${zeroShot.repo}/resolve/${zeroShot.revision}/${
   zeroShot.files.find((f) => f.local === "campplus.onnx").remote
 }`;
@@ -72,13 +76,16 @@ test("Zero-shot demo speaks six languages in the reference voice", async ({ page
   // the check compares against a fixed reference instead of thresholding.
   // Only B is a usable yardstick: zs-v1 cannot fully reach the deeper voice,
   // so B's outputs stay near A and "closer to A" failed 1 of 5 runs. Measured
-  // margin toward B with three takes: 0.13-0.22 over five runs; 0.01 when the
-  // demo does not pass the embedding. A is uploaded last so it stays loaded.
+  // margin toward B with three takes: 0.13-0.22 over five runs at first, then
+  // 0.035-0.13 on CI (PRs #1404 and #1417 fell below the old 0.05 bound with
+  // no WASM change); 0.01 when the demo does not pass the embedding. Six takes
+  // cut the spread of the mean by about 1.4x, and the bound sits at 0.03, three
+  // times the no-embedding margin. A is uploaded last so it stays loaded.
   const deeper = Buffer.from(reference.bytes);
   const deeperRate = Math.round(deeper.readUInt32LE(24) * 0.7);
   deeper.writeUInt32LE(deeperRate, 24);
   deeper.writeUInt32LE(deeperRate * deeper.readUInt16LE(32), 28);
-  // Three takes per reference, averaged, with a longer sentence: single takes
+  // Six takes per reference, averaged, with a longer sentence: single takes
   // swing by about 0.1 with sampling noise.
   const contrastText = "今日はとても良い天気ですね。公園まで散歩に行きましょう。";
   const refs = {};
@@ -92,7 +99,7 @@ test("Zero-shot demo speaks six languages in the reference voice", async ({ page
       .setInputFiles({ name: `${name}.wav`, mimeType: "audio/wav", buffer: bytes });
     await expect(page.locator("#zsStatus")).toHaveClass(/success/);
     refs[name] = await page.locator("#zsReferencePlayer").getAttribute("src");
-    for (let take = 0; take < 3; take++) {
+    for (let take = 0; take < TAKES; take++) {
       await synthesize(page, "ja", contrastText);
       await expect(page.locator("#zsStatus")).toHaveClass(/success/);
       outs[name].push(await page.locator("#zsAudio").getAttribute("src"));
@@ -107,7 +114,7 @@ test("Zero-shot demo speaks six languages in the reference voice", async ({ page
   };
   const toB = { fromB: await mean(refs.B, outs.B), fromA: await mean(refs.B, outs.A) };
   console.log("speaker similarity to reference B", toB);
-  expect(toB.fromB - toB.fromA, "conditioning on B moves the voice toward B").toBeGreaterThan(0.05);
+  expect(toB.fromB - toB.fromA, "conditioning on B moves the voice toward B").toBeGreaterThan(MIN_MARGIN);
 
   // Every language synthesizes with reference A loaded.
   for (const language of LANGUAGES) {
