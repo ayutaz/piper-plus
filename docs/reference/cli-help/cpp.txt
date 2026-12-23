@@ -36,7 +36,7 @@ options:
    --gpu-device-id         NUM   GPU device ID for CUDA (default: 0)
    --raw-phonemes                interpret input as raw phonemes (space-separated)
    --ssml                        interpret input as SSML markup (<speak> / <break> / <prosody rate>)
-   --streaming                   use streaming mode for reduced latency
+   --streaming                   synthesize sentence by sentence and write raw PCM int16 to stdout as each is ready (not with -f, -d, --output-timing or --test-mode)
    --output-timing         FILE  output phoneme timing to FILE
    --timing-format         FMT   timing output format: json|tsv|srt (default: json)
    --list-models      [LANG]     list available voice models

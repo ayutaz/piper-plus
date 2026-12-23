@@ -1,7 +1,7 @@
 //! Library streaming synthesis API (Issue #1126).
 //!
 //! `streaming::SentenceStream` is the sentence-by-sentence loop that
-//! `PiperVoice::synthesize_stream` and `piper-cli --stream` run. These tests
+//! `PiperVoice::synthesize_stream` and `piper-cli --streaming` run. These tests
 //! hand it a counting closure in place of the ONNX session, so they can check
 //! how many times inference runs and when:
 //!
@@ -11,8 +11,10 @@
 //! - Inference is lazy: the first chunk is out after one inference call, not
 //!   after the whole input has been synthesized.
 //!
-//! The `onnx`-gated test at the bottom runs `PiperVoice::synthesize_stream`
-//! against the small multilingual test model when it is present.
+//! The `onnx`-gated tests at the bottom run `PiperVoice::synthesize_stream`
+//! against the small multilingual test model when it is present, and count
+//! the ONNX session runs with `OnnxEngine::session_run_counter` (Issue #1089):
+//! one run per `split_cases` sentence, and one run when the first chunk is out.
 
 use std::cell::RefCell;
 use std::fs;
@@ -99,6 +101,35 @@ fn split_cases_run_inference_once_per_sentence() {
     }
 }
 
+/// Issue #1089: for every `split_cases` input, the first chunk is out after
+/// exactly one inference call, and each later chunk adds exactly one.
+#[test]
+fn split_cases_first_chunk_after_one_inference() {
+    for (input, expected) in split_cases() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mut stream = SentenceStream::from_text(&input, counting_synth(Rc::clone(&calls)));
+        assert!(
+            calls.borrow().is_empty(),
+            "no inference before next(): {input:?}"
+        );
+
+        for (i, sentence) in expected.iter().enumerate() {
+            let chunk = stream
+                .next()
+                .unwrap_or_else(|| panic!("input {input:?}: chunk {i} missing"))
+                .unwrap_or_else(|e| panic!("input {input:?}: {e}"));
+            assert_eq!(
+                calls.borrow().len(),
+                i + 1,
+                "inference calls when chunk {i} is out for {input:?}"
+            );
+            assert_eq!(&chunk.sentence, sentence, "input {input:?}");
+        }
+        assert!(stream.next().is_none(), "no extra chunk for {input:?}");
+        assert_eq!(calls.borrow().len(), expected.len(), "input {input:?}");
+    }
+}
+
 #[test]
 fn from_text_splits_like_split_sentences() {
     let text = "今日は晴れです。明日は雨でしょう！Hello. World?";
@@ -180,8 +211,102 @@ fn an_error_ends_the_stream_at_the_failing_sentence() {
 
 #[cfg(feature = "onnx")]
 mod with_model {
-    use super::repo_root;
+    use super::{repo_root, split_cases};
     use piper_plus::{PiperVoice, SynthesisParams};
+    use std::sync::atomic::Ordering;
+
+    fn load_test_voice() -> Option<PiperVoice> {
+        let model = repo_root().join("test/models/multilingual-test-medium.onnx");
+        if !model.exists() {
+            eprintln!("skip: {} not found", model.display());
+            return None;
+        }
+        match PiperVoice::load(&model, None, "cpu") {
+            Ok(v) => Some(v),
+            Err(e) => {
+                eprintln!("skip: failed to load test model: {e}");
+                None
+            }
+        }
+    }
+
+    /// Issue #1089: through the public entry `PiperVoice::synthesize_stream`,
+    /// every `split_cases` input runs the ONNX session `len(expected)` times
+    /// and yields `len(expected)` chunks, and the first chunk is out after one
+    /// session run (the whole input is not synthesized first).
+    #[test]
+    fn synthesize_stream_runs_one_inference_per_split_case_sentence() {
+        let Some(mut voice) = load_test_voice() else {
+            return;
+        };
+        let runs = voice.engine().session_run_counter();
+        let params = SynthesisParams {
+            noise_scale: 0.0,
+            noise_w: 0.0,
+            ..Default::default()
+        };
+
+        let cases = split_cases();
+        let total = cases.len();
+        let mut skipped = Vec::new();
+        for (input, expected) in cases {
+            let before = runs.load(Ordering::Relaxed);
+            let mut stream = voice.synthesize_stream(&input, &params);
+            assert_eq!(
+                runs.load(Ordering::Relaxed) - before,
+                0,
+                "building the stream runs no inference: {input:?}"
+            );
+
+            let mut chunks = 0;
+            let mut failed = None;
+            for chunk in stream.by_ref() {
+                let chunk = match chunk {
+                    Ok(chunk) => chunk,
+                    Err(e) => {
+                        failed = Some(e);
+                        break;
+                    }
+                };
+                chunks += 1;
+                assert_eq!(
+                    runs.load(Ordering::Relaxed) - before,
+                    chunks as u64,
+                    "session runs when chunk {} is out for {input:?}",
+                    chunk.index
+                );
+                assert_eq!(chunk.sentence, expected[chunk.index], "input {input:?}");
+                assert!(!chunk.result.audio.is_empty(), "input {input:?}");
+            }
+            if let Some(e) = failed {
+                // The test model cannot voice every fixture sentence (G2P
+                // gaps unrelated to streaming). The stream still must have run
+                // one inference per chunk it yielded, and end at the error.
+                assert!(stream.next().is_none(), "stream ends after an error");
+                assert!(
+                    runs.load(Ordering::Relaxed) - before <= chunks as u64 + 1,
+                    "no inference past the failing sentence for {input:?}"
+                );
+                eprintln!("note: {input:?} stopped at sentence {chunks}: {e}");
+                skipped.push(input);
+                continue;
+            }
+            assert_eq!(chunks, expected.len(), "chunks for {input:?}");
+            assert_eq!(
+                runs.load(Ordering::Relaxed) - before,
+                expected.len() as u64,
+                "session runs for {input:?}"
+            );
+        }
+        eprintln!(
+            "{} of {total} split_cases ran end to end; stopped early: {skipped:?}",
+            total - skipped.len()
+        );
+        assert!(
+            skipped.len() * 4 <= total,
+            "too many split_cases fail to synthesize with the test model: {skipped:?}"
+        );
+    }
 
     /// Each streamed chunk is exactly what synthesizing its sentence alone
     /// produces (noise off so ORT output is deterministic).

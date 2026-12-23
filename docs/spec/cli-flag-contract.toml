@@ -27,7 +27,7 @@
 
 [meta]
 spec_version = "1.0"
-last_updated = "2026-12-19"
+last_updated = "2026-12-22"
 canonical_source = "scripts/check_cli_flag_parity.py"
 applies_to = ["python_runtime", "python_train", "rust", "go", "csharp", "cpp"]
 forward_compat_policy = "strict"
@@ -191,6 +191,15 @@ runtimes = "common"
 
 [[flags]]
 flag = "output-raw"
+runtimes = "common"
+
+# Synthesize sentence by sentence and write each sentence's raw PCM to stdout
+# before the next is synthesized (Issue #1089). The meaning, the deprecated
+# Rust alias `--stream` and the call each CLI must make are pinned in
+# docs/spec/streaming-api-contract.toml [cli] and checked by
+# scripts/check_streaming_api_contract.py.
+[[flags]]
+flag = "streaming"
 runtimes = "common"
 
 # Skip the ORT warmup inference at startup (docs/spec/ort-session-contract.toml).
