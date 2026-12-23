@@ -16,7 +16,8 @@
 // Strategy C (SSML <break> auto-injection) is not implemented in C++,
 // so its constants (short_text_chars, silence_pad_ms, skip_if_ssml) are
 // only checked against the fixture for forward-compat (drift detection),
-// not against any C++ const.
+// not against any C++ const. The SSML half of its decision is checked
+// against piper::ssml::isSsml (../ssml.cpp) with is_short_cases (#1092).
 
 #include <gtest/gtest.h>
 
@@ -32,6 +33,7 @@
 #include "audio_int16.hpp"
 #include "hop_size.hpp"
 #include "json.hpp"
+#include "ssml.hpp"
 #include "trim_helpers.hpp"
 
 namespace {
@@ -622,4 +624,99 @@ TEST(ShortTextContract, PostTrim_FloatKeepsTheFixtureRange) {
                                << "): the float path kept a different range or level";
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// 9. Strategy C decision cases (is_short_cases, Issue #1092)
+// ---------------------------------------------------------------------------
+//
+// C++ has no Strategy C, so it has no "is this short plain text" decision to
+// compare. The rule is "not SSML (^\s*<speak[\s>]) and at most
+// short_text_chars non-whitespace code points", and C++ does have the SSML
+// half: piper::ssml::isSsml, which the C++ SSML path uses. For every case
+// whose code point count is within the threshold, is_short must equal
+// !isSsml(text); longer cases are not short whatever their SSML-ness.
+
+namespace {
+
+// Decode one UTF-8 code point at text[i]; sets len to its byte length.
+// Malformed bytes decode as U+FFFD (non-whitespace) of length 1.
+char32_t decodeUtf8(const std::string& text, size_t i, size_t& len) {
+    const auto b0 = static_cast<unsigned char>(text[i]);
+    int extra = 0;
+    char32_t cp = 0;
+    if (b0 < 0x80) {
+        len = 1;
+        return b0;
+    } else if ((b0 & 0xE0) == 0xC0) {
+        extra = 1;
+        cp = b0 & 0x1F;
+    } else if ((b0 & 0xF0) == 0xE0) {
+        extra = 2;
+        cp = b0 & 0x0F;
+    } else if ((b0 & 0xF8) == 0xF0) {
+        extra = 3;
+        cp = b0 & 0x07;
+    } else {
+        len = 1;
+        return 0xFFFD;
+    }
+    if (i + extra >= text.size()) {
+        len = 1;
+        return 0xFFFD;
+    }
+    for (int k = 1; k <= extra; ++k) {
+        const auto b = static_cast<unsigned char>(text[i + k]);
+        if ((b & 0xC0) != 0x80) {
+            len = 1;
+            return 0xFFFD;
+        }
+        cp = (cp << 6) | (b & 0x3F);
+    }
+    len = static_cast<size_t>(extra) + 1;
+    return cp;
+}
+
+// Unicode White_Space (Rust char::is_whitespace / C# Rune.IsWhiteSpace).
+bool isUnicodeWhitespace(char32_t cp) {
+    return (cp >= 0x09 && cp <= 0x0D) || cp == 0x20 || cp == 0x85 || cp == 0xA0 || cp == 0x1680 ||
+           (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 || cp == 0x2029 || cp == 0x202F ||
+           cp == 0x205F || cp == 0x3000;
+}
+
+int countNonWhitespaceCodePoints(const std::string& text) {
+    int count = 0;
+    for (size_t i = 0; i < text.size();) {
+        size_t len = 1;
+        if (!isUnicodeWhitespace(decodeUtf8(text, i, len))) {
+            ++count;
+        }
+        i += len;
+    }
+    return count;
+}
+
+}  // namespace
+
+TEST(ShortTextContract, IsShortCases_SsmlHalfMatchesIsSsml) {
+    const auto fixture = loadFixture();
+    ASSERT_TRUE(fixture.contains("is_short_cases"));
+    const auto& cases = fixture["is_short_cases"];
+    ASSERT_FALSE(cases.empty()) << "contract.json must carry is_short_cases";
+    const int threshold = fixture["ssml_injection"]["short_text_chars"].get<int>();
+
+    int compared = 0;
+    for (const auto& c : cases) {
+        const auto name = c["name"].get<std::string>();
+        const auto text = c["text"].get<std::string>();
+        const bool is_short = c["is_short"].get<bool>();
+        if (countNonWhitespaceCodePoints(text) > threshold) {
+            EXPECT_FALSE(is_short) << name << ": over short_text_chars yet is_short";
+            continue;
+        }
+        ++compared;
+        EXPECT_EQ(piper::ssml::isSsml(text), !is_short)
+            << name << ": piper::ssml::isSsml disagrees with is_short_cases";
+    }
+    EXPECT_GT(compared, 0);
 }

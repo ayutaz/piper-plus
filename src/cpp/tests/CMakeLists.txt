@@ -1132,7 +1132,9 @@ set_tests_properties(test_speaker_encoder_parity PROPERTIES
 # the canonical values (issue #1073; it used to re-declare its own copies).
 # No piper.cpp / onnxruntime: trim_helpers.hpp is header-only, but it logs
 # through spdlog, so spdlog and fmt are linked as for test_short_text_mitigation.
-add_executable(test_short_text_contract test_short_text_contract.cpp)
+# ../ssml.cpp is compiled in for piper::ssml::isSsml, the SSML half of the
+# Strategy C decision checked against is_short_cases (issue #1092).
+add_executable(test_short_text_contract test_short_text_contract.cpp ../ssml.cpp)
 target_include_directories(test_short_text_contract PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../
     ${CMAKE_CURRENT_SOURCE_DIR}/../../

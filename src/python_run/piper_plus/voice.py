@@ -185,13 +185,15 @@ def is_short_text(text: str) -> bool:
     Mirror of the inline check in :py:meth:`PiperVoice.synthesize_stream_raw`.
     Exposed at module scope so tests can exercise the canonical decision
     without re-implementing the rule (see test_short_text_mitigation.py:
-    ``TestShortTextDetection``). SSML payloads always bypass Strategy C.
+    ``TestShortTextDetection``). SSML payloads always bypass Strategy C:
+    SSML is what ``SSMLParser.is_ssml`` detects (case-sensitive, any
+    Unicode whitespace after ``<speak``), as in Rust / Go / C# (#1092). Empty and whitespace-only text is short (#1084).
     """
-    stripped = text.lstrip()
-    is_ssml = stripped.startswith(("<speak>", "<speak "))
-    if is_ssml:
+    from .phonemize.ssml import SSMLParser
+
+    if SSMLParser.is_ssml(text):
         return False
-    non_space = sum(1 for c in stripped if not c.isspace())
+    non_space = sum(1 for c in text if not c.isspace())
     return non_space <= SHORT_TEXT_CHARS
 
 

@@ -569,10 +569,12 @@ func TestAdjustScales_MostlyFull(t *testing.T) {
 // Strategy C: wrapShortTextWithBreaks
 // ---------------------------------------------------------------------------
 
+// Empty and whitespace-only text is short, as in Python and Rust and the
+// shared is_short_cases (#1084 item 6); the padding is a no-op on no audio.
 func TestWrapShortText_EmptyString(t *testing.T) {
 	text, needsPad := wrapShortTextWithBreaks("")
-	if needsPad {
-		t.Error("expected needsPad=false for empty string")
+	if !needsPad {
+		t.Error("expected needsPad=true for empty string")
 	}
 	if text != "" {
 		t.Errorf("expected empty string, got %q", text)
@@ -581,8 +583,8 @@ func TestWrapShortText_EmptyString(t *testing.T) {
 
 func TestWrapShortText_WhitespaceOnly(t *testing.T) {
 	text, needsPad := wrapShortTextWithBreaks("   ")
-	if needsPad {
-		t.Error("expected needsPad=false for whitespace-only")
+	if !needsPad {
+		t.Error("expected needsPad=true for whitespace-only")
 	}
 	if text != "   " {
 		t.Errorf("expected whitespace string, got %q", text)
