@@ -46,19 +46,24 @@ allowed-tools: Bash(git *) Bash(gh *) Bash(sleep *) Bash(python *) Bash(cat *) R
 - `## Risk Level` セクションでチェックボックスがちょうど **1 個** `- [x]`
 - `## Affected Components` セクションでチェックボックス最低 1 個 `- [x]`
 - `## Type` セクションでチェックボックス最低 1 個 `- [x]`
+- `## Runtime Coverage` セクションに全ランタイム (Python G2P / Python runtime / Rust / Go / C# / C++ / WASM-npm / Kotlin / Swift) の行があり、 各行の Status が `changed` / `n/a` / `unaffected` / `gap` のどれか。 `changed` は Test / Reason 欄にテストファイル、 それ以外は理由が必須。 ランタイムの振る舞いを変えない PR (CI / docs / 学習 / テストだけ) は表の代わりに `- [x] No runtime behavior change` でよいが、 差分がランタイムの製品コード (`src/python/g2p` `src/python_run` `src/rust` `src/go` `src/csharp` `src/cpp` `src/wasm` `android` `Sources` の、 テスト・fixture・examples・Markdown 以外) に触れていると fail。 製品コードを変えたランタイムの行が `n/a` / `unaffected` でも fail
+- `## Test Plan` の行に「未確認」「未検証」「not verified」「not yet verified」「unverified」があると fail (大文字小文字無視。 「未確認の項目はない」のような否定、 インラインコード、 コードブロック、 `<!-- -->` は見ない)。 手元で動かせない手順は、 この PR の CI のどの job で確かめるかを書く。 merge 後の dev でしか回らない job は確認にならない (PR #1345 / #1340 が「未確認」のまま merge され、 dev で落ち続けた)
+
+検査の本体は `scripts/check_pr_body.py` (テスト: `tests/scripts/test_check_pr_body.py`)。 push 前にフェーズ 2.5 で同じスクリプトを回せる。
 
 PR title は **70 文字以内**、 `type(scope):` prefix (例 `fix(g2p):` `ci:` `feat(workflow):`)。 同じ workflow の `pr-title-check` step が Conventional Commits 形式 (type: `feat` / `fix` / `chore` / `docs` / `test` / `ci` / `refactor` / `perf` / `build` / `style` / `revert`) を、 `commitlint` step が PR で追加した各 commit message (現在の base との merge-base から head まで、 merge commit を除く。 `scripts/commitlint_pr_range.py`) を検査する。 dev を merge で取り込んでも dev 側の commit は検査対象にならない。
 
-PR 本文は以下を **この順** で含める (1-8 は template 準拠の必須セクション、 9-10 は create-pr 独自の value-add):
+PR 本文は以下を **この順** で含める (1-8 と 2 の直後の Runtime Coverage は template 準拠の必須セクション、 9-10 は create-pr 独自の value-add):
 
 1. `## Summary` — 解決する問題 / 動機 (1-3 文)。 時系列表現 (Phase 1/2) は使わない
 2. `## Affected Components` — 該当を `- [x]` (最低 1 個): Python / Rust / C# / C++ / Go / WASM-npm / Kotlin-Android / Swift-iOS / Docker / CI-CD / Documentation
+   - `## Runtime Coverage` — Affected Components の直後。 template の表の全行 (Python G2P / Python runtime / Rust / Go / C# / C++ / WASM-npm / Kotlin / Swift) に Status (`changed` + テストファイル / `n/a` / `unaffected` / `gap` + 理由) を書く。 ランタイムの振る舞いを変えない PR は `- [x] No runtime behavior change` だけでよい
 3. `## Type` — 該当を `- [x]` (最低 1 個): Bug fix / New feature / Refactoring / Documentation / CI/CD / Dependencies
 4. `## Risk Level` — patch / minor / major の **ちょうど 1 個**を `- [x]` (patch=bugfix/内部, minor=新機能/非破壊, major=破壊的変更)
 5. `## Contract Impact` — `docs/spec/*.toml` 影響。 無ければ `- [x] None`
 6. `## 変更内容` — 機能カテゴリ別の表 `機能名 / 動作 / これがないと起こること` の 3 列
 7. `## 設計判断` — 意思決定の根拠 bullet (conservative/aggressive 判断・誤検出回避・bypass 経路・既存整合)
-8. `## Test Plan` — `- [ ]` で reviewer がそのまま使える具体的手順 (抽象表現禁止)
+8. `## Test Plan` — `- [ ]` で reviewer がそのまま使える具体的手順 (抽象表現禁止)。 「未確認」「not verified」等を残さない (手元で動かせないものは、 この PR の CI のどの job で確かめるかを書く)
 9. `## Checklist` — Tests pass locally / No GPL-LGPL deps / Documentation updated
 10. `## Related Issues` — `Closes #N` 等、 無ければ「なし」
 
@@ -95,7 +100,7 @@ push 前に必須セクションを検証する。 1 つでも欠けたら修正
 
 ```bash
 B=/tmp/pr-body-<branch-slug>.md
-for s in "## Summary" "## Affected Components" "## Type" "## Risk Level" "## Contract Impact" "## Test Plan" "## Checklist" "## Related Issues"; do
+for s in "## Summary" "## Affected Components" "## Runtime Coverage" "## Type" "## Risk Level" "## Contract Impact" "## Test Plan" "## Checklist" "## Related Issues"; do
   grep -qF "$s" "$B" || echo "MISSING: $s"
 done
 # Risk Level は [x] ちょうど 1 個であること (出力が 1 でなければ fail)
@@ -105,6 +110,14 @@ awk '/^## Affected Components/{f=1;next}/^## /{f=0}f' "$B" | grep -cE '^- \[x\] 
 # Type は [x] 1 個以上
 awk '/^## Type/{f=1;next}/^## /{f=0}f' "$B" | grep -cE '^- \[x\] '
 ```
+
+Runtime Coverage の表 (行の欠け・Status・テストファイル / 理由)、 `No runtime behavior change` と差分の食い違い、 Test Plan の「未確認」は、 CI と同じスクリプトで確かめる (差分は `origin/$BASE...HEAD`):
+
+```bash
+python3 scripts/check_pr_body.py --body-file "$B" --base "origin/$BASE" --head HEAD
+```
+
+ランタイムのコードを変えた PR は、 `/check-cross-runtime` を回し、 出力 (touched / 機能 → ランタイム → 実装ファイルの表) を Runtime Coverage の各行と照らす。 同じ規則を持つのに表で `n/a` にしたランタイム、 触っていないのに `changed` にしたランタイム、 理由のない `gap` が無いかを見て、 食い違いは本文を直すか、 同じ PR で横展開する。
 
 ### フェーズ 3: push
 
