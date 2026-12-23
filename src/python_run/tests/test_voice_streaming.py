@@ -93,6 +93,32 @@ class TestSynthesizeStreamRawInferenceCount:
         assert voice.session.run.call_count == expected, case["input"]
         assert len(chunks) == expected, case["input"]
 
+    @pytest.mark.parametrize("parallelism", ["1", "4"])
+    @pytest.mark.parametrize(
+        "case",
+        [case for case in _text_splitter_split_cases() if case["expected"]],
+        ids=lambda case: case["input"],
+    )
+    def test_first_chunk_arrives_after_one_inference(
+        self, case, parallelism, monkeypatch
+    ):
+        # The stream is lazy: when the first sentence's audio is handed out,
+        # only that sentence has been through the model. A stream that
+        # synthesized the whole text up front (#1017) has run it already.
+        monkeypatch.setenv("PIPER_PLUS_G2P_PARALLELISM", parallelism)
+        voice = _make_mock_voice()
+        voice._phonemize_one_factory = MagicMock(
+            return_value=lambda sentence: ["a", "k", "o"]
+        )
+
+        stream = iter(voice.synthesize_stream_raw(case["input"]))
+        next(stream)
+
+        assert voice.session.run.call_count == 1, case["input"]
+        rest = list(stream)
+        assert 1 + len(rest) == len(case["expected"]), case["input"]
+        assert voice.session.run.call_count == len(case["expected"]), case["input"]
+
 
 class TestSynthesizeStreamRawSentenceSplit:
     """Streaming should yield one chunk per sentence."""
