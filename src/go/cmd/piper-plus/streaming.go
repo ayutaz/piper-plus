@@ -16,7 +16,7 @@ import (
 // synthesized. --output-raw writes the same format but synthesizes each
 // input as one utterance.
 
-// streamingRejectedFlags are the output flags --streaming cannot honour
+// streamingRejectedFlags are the output flags --streaming cannot honor
 // (#1089 rule 5): the stream always goes to stdout as raw PCM, and a
 // sentence-by-sentence stream has no aligned timing for the whole input.
 var streamingRejectedFlags = []struct{ name, reason string }{
