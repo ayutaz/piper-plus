@@ -872,6 +872,14 @@ buildInputTensors(
   return {std::move(tensors), std::move(names)};
 }
 
+namespace {
+// ORT Run() calls made by synthesize() / synthesizeFloat() (issue #1089).
+// Warmup runs are counted apart, by g_warmupRunCount.
+std::atomic<std::uint64_t> g_synthesisRunCount{0};
+}  // namespace
+
+std::uint64_t synthesisRunCount() { return g_synthesisRunCount.load(); }
+
 // Phoneme ids to WAV audio
 void synthesize(std::vector<PhonemeId> &phonemeIds,
                 SynthesisConfig &synthesisConfig, ModelSession &session,
@@ -960,6 +968,7 @@ void synthesize(std::vector<PhonemeId> &phonemeIds,
   auto outputTensors = session.onnx.Run(
       Ort::RunOptions{nullptr}, inputNamesVec.data(), inputTensors.data(),
       inputTensors.size(), outputNamesVec.data(), outputNamesVec.size());
+  ++g_synthesisRunCount;
   auto endTime = std::chrono::steady_clock::now();
 
   if (outputTensors.empty() || (!outputTensors.front().IsTensor())) {
@@ -1197,6 +1206,7 @@ void synthesizeFloat(std::vector<PhonemeId> &phonemeIds,
   auto outputTensors = session.onnx.Run(
       Ort::RunOptions{nullptr}, inputNamesVec.data(), inputTensors.data(),
       inputTensors.size(), outputNamesVec.data(), outputNamesVec.size());
+  ++g_synthesisRunCount;
   auto endTime = std::chrono::steady_clock::now();
 
   if (outputTensors.empty() || (!outputTensors.front().IsTensor())) {

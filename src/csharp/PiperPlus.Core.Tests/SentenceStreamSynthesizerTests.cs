@@ -83,11 +83,17 @@ public class SentenceStreamSynthesizerTests
     {
         var synth = new CountingSynth();
 
-        List<SentenceAudio> chunks = SentenceStreamSynthesizer
-            .Synthesize(TextSplitter.SplitSentences(input), s => s, synth.Synthesize)
-            .ToList();
+        var chunks = new List<SentenceAudio>();
+        foreach (SentenceAudio chunk in SentenceStreamSynthesizer
+            .Synthesize(TextSplitter.SplitSentences(input), s => s, synth.Synthesize))
+        {
+            // Lazy (issue #1089): chunk n has needed exactly n inferences.
+            chunks.Add(chunk);
+            Assert.Equal(chunks.Count, synth.Calls);
+        }
 
         Assert.Equal(expected.Length, synth.Calls);
+        Assert.Equal(expected.Length, chunks.Count);
         Assert.Equal(expected, chunks.Select(c => c.Text).ToArray());
         Assert.Equal(Enumerable.Range(0, expected.Length), chunks.Select(c => c.Index));
         Assert.Equal(expected.Select(s => s.Length), chunks.Select(c => c.Audio.Length));
@@ -104,9 +110,11 @@ public class SentenceStreamSynthesizerTests
             TextSplitter.SplitSentences(input), s => s, synth.Synthesize, TestContext.Current.CancellationToken))
         {
             chunks.Add(chunk);
+            Assert.Equal(chunks.Count, synth.Calls);
         }
 
         Assert.Equal(expected.Length, synth.Calls);
+        Assert.Equal(expected.Length, chunks.Count);
         Assert.Equal(expected, chunks.Select(c => c.Text).ToArray());
         Assert.Equal(Enumerable.Range(0, expected.Length), chunks.Select(c => c.Index));
     }

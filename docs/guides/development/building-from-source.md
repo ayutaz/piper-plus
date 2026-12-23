@@ -95,8 +95,8 @@ piper-plus-cli --model model.onnx --text "Hello world" --language en
 piper-plus-cli --download-model tsukuyomi
 piper-plus-cli --list-models ja
 
-# Streaming (sentence-by-sentence synthesis)
-piper-plus-cli --model model.onnx --text "First sentence. Second sentence." --stream --output-dir chunks/
+# Streaming (sentence-by-sentence synthesis, raw PCM int16 LE mono on stdout)
+piper-plus-cli --model model.onnx --text "First sentence. Second sentence." --streaming > speech.raw
 
 # Custom dictionary
 piper-plus-cli --model model.onnx --text "AI technology" --custom-dict my_dict.json
