@@ -553,30 +553,27 @@ public sealed class ChineseEmbeddedEnglishTests
     }
 
     [Fact]
-    public async System.Threading.Tasks.Task EnableZhEnDispatch_VisibleAcrossThreads()
+    public void EnableZhEnDispatch_VisibleAcrossThreads()
     {
         MultilingualPhonemizer mp = MakeZhEnDispatchPhonemizer();
         Assert.True(mp.EnableZhEnDispatch, "default = on under chinese feature");
 
-        // Spawn a reader that polls the flag while a writer flips it. The
-        // reader must observe at least one `false` reading (via volatile reads
-        // — without volatile, optimizers could hoist the read out of the loop).
+        // A reader polls the flag while this thread flips it. The reader must
+        // observe at least one `false` reading (via volatile reads -- without
+        // volatile, optimizers could hoist the read out of the loop).
         //
-        // Timeout: 10s (bumped from 2s in PR #598). The reader Task runs on
-        // the ThreadPool; on cold Windows CI runners the ThreadPool worker
-        // may take 500ms–1s to actually start, leaving <1s of real spinning
-        // in the original 2s budget. dev branch showed sporadic flakes on
-        // windows-latest with the same visibility test (SHA 605093c0 /
-        // 889fefef). 10s is generous enough to survive ThreadPool cold-start
-        // while still fast on green runs (the assertion returns as soon as
-        // the reader observes false, typically within a few ms).
-        using var stop = new System.Threading.CancellationTokenSource(
-            TimeSpan.FromSeconds(10));
+        // The reader runs on its own thread and its 10 s budget starts once it
+        // is spinning. It used to be a ThreadPool task with a 10 s
+        // CancellationTokenSource started before the task: on a busy Windows
+        // runner the task could start after the token had fired, skip the loop
+        // and report `false` without reading the flag once (PR #1404's C# CI).
+        using var spinning = new System.Threading.ManualResetEventSlim(false);
         var observedFalse = false;
-        var reader = System.Threading.Tasks.Task.Run(
-            () =>
+        var reader = new System.Threading.Thread(() =>
         {
-            while (!stop.IsCancellationRequested)
+            spinning.Set();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (clock.Elapsed < TimeSpan.FromSeconds(10))
             {
                 if (!mp.EnableZhEnDispatch)
                 {
@@ -586,13 +583,18 @@ public sealed class ChineseEmbeddedEnglishTests
 
                 System.Threading.Thread.SpinWait(500);
             }
-        }, stop.Token);
+        })
+        {
+            IsBackground = true,
+        };
+        reader.Start();
 
-        // Give the reader a moment to start spinning, then flip the flag.
-        await System.Threading.Tasks.Task.Delay(50, stop.Token);
+        Assert.True(
+            spinning.Wait(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken),
+            "the reader thread did not start within 60 s");
         mp.EnableZhEnDispatch = false;
+        reader.Join();
 
-        await reader;
         Assert.True(
             observedFalse,
             "reader thread must observe EnableZhEnDispatch=false after the writer " +

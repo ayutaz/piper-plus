@@ -92,10 +92,16 @@ elseif(PIPER_APPLE_EMBEDDED AND DEFINED ONNXRUNTIME_LIB)
   # Generate module.modulemap for xcframework Swift import support
   # (M2 §11.7 繰り上げ採用 — issue #377)
   # The map file is placed in CMAKE_BINARY_DIR and the assemble-xcframework CI
-  # job copies it into each slice's Headers/ directory inside the xcframework,
-  # enabling `import PiperPlus` from Swift via SPM binaryTarget consumption.
+  # job copies it into each slice's Headers/ directory inside the xcframework.
+  # The module name must be the SwiftPM binaryTarget name in Package.swift
+  # (`PiperPlusBinary`), which the `PiperPlus` wrapper target re-exports via
+  # `@_exported import PiperPlusBinary`; consumers write `import PiperPlus`.
+  # Naming the module `PiperPlus` (v2.1.0 and earlier) left `PiperPlusBinary`
+  # unresolvable and clashed with the wrapper target. Same shape as the G2P
+  # xcframework (`module PiperPlusG2PBinary` in release-shared-lib.yml).
+  # Checked by tests/scripts/test_swift_binary_module_name.py.
   file(WRITE "${CMAKE_BINARY_DIR}/module.modulemap"
-"module PiperPlus {
+"module PiperPlusBinary {
   umbrella header \"piper_plus.h\"
   export *
   module * { export * }
