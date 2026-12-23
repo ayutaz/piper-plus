@@ -1,0 +1,90 @@
+# Japanese question marker contract (Issue #204).
+# =================================================
+# 日本語の文は、文末の記号で EOS が決まる。疑問文なら `?` などの疑問マーカー、
+# そうでなければ `$`。学習データの前処理 (`piper_train.preprocess` が
+# `piper_plus_g2p` を通す) と同じ EOS を各ランタイムが付けないと、疑問文の
+# 抑揚が消える。
+#
+# 本契約は、文末から疑問マーカーを決める規則を、次のランタイムでそろえる。
+# 各ランタイムのテストが共通 fixture `tests/fixtures/g2p/ja_question_marker_cases.json`
+# を全件読んで照合する。
+#
+# Canonical: src/python/g2p/piper_plus_g2p/japanese.py:_get_question_type
+#
+# 影響: drift = 同じ文の EOS がランタイムごとに変わり、疑問の抑揚が出たり
+# 出なかったりする。
+
+[meta]
+spec_version = "1.0"
+last_updated = "2026-12-19"
+applies_to = ["python", "rust", "go", "csharp", "wasm", "cpp", "swift", "kotlin"]
+canonical_source = "src/python/g2p/piper_plus_g2p/japanese.py"
+canonical_function = "_get_question_type"
+forward_compat_policy = "strict"
+
+# ---------------------------------------------------------------------------
+# 文末の読み飛ばし (Issue #1079)
+# ---------------------------------------------------------------------------
+# マーカーを読む前に、文末の空白と閉じ括弧を、何個でも・どの順でも飛ばす。
+# 閉じ括弧の集合は docs/spec/text-splitter-contract.toml の closing
+# punctuation と同じ 14 文字。splitter は終止符の連なりの直後にある閉じ括弧を
+# その文に含めるので (「本当？！」次。 → 「本当？！」 / 次。)、閉じ括弧を
+# 飛ばさないと 「元気ですか？」 が平叙文の `$` になる。
+#
+# 空白は各ランタイムの標準の trim が消すもの。共通 fixture は ASCII の空白
+# (space / tab / CR / LF) だけを使う (C++ はこの 4 つだけを空白として扱う)。
+[sentence_end]
+skip_trailing = ["whitespace", "closing_punctuation"]
+closing_punctuation_source = "docs/spec/text-splitter-contract.toml"
+closing_punctuation = [
+    ")", "]", "}", "\"", "'",
+    "\u00bb", "\u2019", "\u201d",
+    "\u300d", "\u300f", "\u3011", "\uff09", "\uff3d", "\uff63",
+]
+
+# ---------------------------------------------------------------------------
+# マーカー (長いものから順に見る)
+# ---------------------------------------------------------------------------
+# 読み飛ばしたあとの文末が、次のどれで終わるかを上から順に見る。どれでも
+# なければ `$`。`?!` / `?.` / `?~` の ID は PUA (pua-contract.toml)。
+[markers]
+order = ["?!", "?.", "?~", "?"]
+emphatic = { marker = "?!", endings = ["?!", "\uff01\uff1f", "\uff1f\uff01"] }
+neutral = { marker = "?.", endings = ["?.", "\u3002\uff1f", "\uff1f\u3002"] }
+tag = { marker = "?~", endings = ["?~", "\uff5e\uff1f", "\uff1f\uff5e"] }
+generic = { marker = "?", endings = ["?", "\uff1f"] }
+declarative = "$"
+
+# 既知の差: C++ だけは ASCII の `!?` も `?!` とする (他のランタイムは `?`)。
+# 共通 fixture はこの終わり方を含めない。
+[[known_differences]]
+runtime = "C API"
+what = "C++ getQuestionType (src/cpp, also used by the C API) reads a trailing ASCII \"!?\" as \"?!\"; the other runtimes read it as \"?\"."
+reason = "Not fixed yet. The shared fixture has no \"!?\" case, so the difference is recorded here instead of being tested."
+
+# ---------------------------------------------------------------------------
+# 共通 fixture と、それを読むテスト
+# ---------------------------------------------------------------------------
+# WASM・Swift・Kotlin は Rust の piper-plus-g2p を通すので、Rust のテストで
+# 確かめる。npm の JS G2P (`@piper-plus/g2p`) は日本語の EOS を常に `$` にし、
+# 疑問マーカーを付けない (本契約の対象外)。
+[fixture]
+path = "tests/fixtures/g2p/ja_question_marker_cases.json"
+
+[implementations]
+python_g2p = "src/python/g2p/piper_plus_g2p/japanese.py"
+python_runtime = "src/python_run/piper_plus/phonemize/japanese.py"
+rust_g2p = "src/rust/piper-plus-g2p/src/japanese.rs"
+rust_core = "src/rust/piper-core/src/phonemize/japanese.rs"
+csharp = "src/csharp/PiperPlus.Core/Phonemize/PiperPhonemeConverter.cs"
+go = "src/go/phonemize/japanese.go"
+cpp = "src/cpp/openjtalk_phonemize_utils.cpp"
+
+[tests]
+python_g2p = "src/python/g2p/tests/test_ja_question_marker.py"
+python_runtime = "src/python_run/tests/test_ja_question_marker.py"
+rust_g2p = "src/rust/piper-plus-g2p/tests/ja_question_marker.rs"
+rust_core = "src/rust/piper-core/tests/test_ja_question_marker_fixture.rs"
+csharp = "src/csharp/PiperPlus.Core.Tests/JaQuestionMarkerContractTests.cs"
+go = "src/go/phonemize/japanese_question_marker_test.go"
+cpp = "src/cpp/tests/test_ja_question_marker_contract.cpp"

@@ -707,6 +707,17 @@ jobs:
         if: ${{ !cancelled() }}
         run: python scripts/check_contract_consumers.py
 
+      # ---------------------------------------------------- feature-matrix-contract
+      - name: "feature-matrix-contract: unit tests for the gate"
+        id: feature-matrix-contract-tests
+        if: ${{ !cancelled() }}
+        run: python -m pytest tests/scripts/test_check_feature_matrix.py -q -o addopts=
+
+      - name: "feature-matrix-contract: every feature has a cell for every runtime"
+        id: feature-matrix-contract
+        if: ${{ !cancelled() }}
+        run: python scripts/check_feature_matrix.py
+
       # ---------------------------------------------------- streaming-api-contract
       # The gate itself runs in contract-gates-extended.yml (3 OSes); its self-
       # tests run here, where pytest is installed (issue #1046).

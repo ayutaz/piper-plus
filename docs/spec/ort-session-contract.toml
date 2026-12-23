@@ -1,21 +1,30 @@
 # ONNX Runtime Session Contract
 # ==============================
-# This file defines the canonical parameter values that ALL implementations
-# (Rust, C#, C++, Python) must agree on. When changing any value here,
-# update all implementations and their tests accordingly.
+# This file defines the canonical parameter values that every runtime must
+# agree on. When changing any value here, update all implementations and
+# their tests accordingly.
 #
-# This file serves as a design-time cross-language contract. Implementations
-# and tests are expected to be kept in sync with these values manually unless
-# and until automated contract-verification tests are added.
+# Verification:
+#   - scripts/check_ort_session_contract.py (pre-commit `ort-session-contract`,
+#     Parity Hub) checks the Python canonical values in ort_utils.py, and
+#     compares [implementation_status] with each runtime's code: a row that
+#     says "yes" without the code, or "no" while the code is there, fails.
+#   - Each runtime's tests compare its constants with
+#     tests/fixtures/ort_session/contract.json (scripts/regenerate_ort_session_fixture.py).
 #
-# Implementations:
-#   Rust:   src/rust/piper-core/src/engine.rs
-#   C#:     src/csharp/PiperPlus.Core/Inference/SessionFactory.cs
-#   C++:    src/cpp/piper.cpp (values in src/cpp/ort_session_constants.hpp)
-#   Python: src/python/piper_train/ort_utils.py
+# Implementations (files per runtime: [implementation_status]):
+#   Python: src/python/piper_train/ort_utils.py (train-side tools)
 #           src/python_run/piper_plus/voice.py (inline copy for the runtime
 #           package) and src/python_run/piper_plus/api/engine.py (PiperPlus
 #           API / Wyoming), which uses voice.py's cache and warmup (#1078)
+#   Rust:   src/rust/piper-core/src/engine.rs
+#   C#:     src/csharp/PiperPlus.Core/Inference/SessionFactory.cs
+#   C++:    src/cpp/piper.cpp (values in src/cpp/ort_session_constants.hpp)
+#   Go:     src/go/piperplus/ort_session.go
+#   WASM:   src/wasm/openjtalk-web/src/webgpu-session-manager.js (browser /
+#           npm library) and src/wasm/openjtalk-web/bin/piper-cli.js (npm
+#           JSONL CLI, onnxruntime-node)
+# What each runtime does not implement, and why, is in [implementation_status].
 
 [meta]
 forward_compat_policy = "strict"
@@ -147,15 +156,20 @@ on_load_failure = "keep_files_and_replace_on_publish"
 orphan_temp_policy = "leave_in_place"
 
 [cache.exceptions]
-# Runtimes that do not write the .opt.onnx cache yet. They create the session
-# from the original model on every load (ORT_ENABLE_ALL each time), so only
-# the first-load latency differs; the generated audio does not.
-# Go (issue #1081): session options and warmup follow this contract; the
-# cache is deferred, like C++ and WASM.
+# Runtimes that do not write the .opt.onnx cache. They create the session
+# from the original model on every load, so only the load time differs; the
+# generated audio does not. The keys must be exactly the runtimes whose
+# [implementation_status] cache is not "yes" (checked by the gate); the
+# reasons are in [implementation_status.<runtime>.reasons].
+#   deferred:       could follow [cache.concurrency]; not ported yet.
+#   not_applicable: no writable directory next to the model (browser).
 go = "deferred"
+cpp = "deferred"
+wasm = "not_applicable"
+npm_cli = "deferred"
 # Why each runtime above lacks the cache (scripts/check_contract_consumers.py
 # requires one reason per entry).
-reasons = { go = "#1081: the Go runtime follows the session options and warmup of this contract but never writes the .opt.onnx cache; it creates the session from the original model on every load" }
+reasons = { go = "#1081: onnxruntime_go has SetOptimizedModelFilePath, but the [cache.concurrency] publish (temp, rename, sentinel) is not ported; the session is created from the original model on every load", cpp = "loadModel() creates the session from the original model every time; the [cache.concurrency] publish is not ported", wasm = "a browser has no writable directory next to the model", npm_cli = "the Node CLI loads the original model every time; the [cache.concurrency] publish is not ported" }
 
 [env_vars]
 # Environment variables for runtime control
@@ -169,21 +183,6 @@ intra_threads = "PIPER_PLUS_INTRA_THREADS"     # integer, overrides auto-detect
 # This is Python CPU runtime behavior only. Other runtimes, other platforms,
 # CUDA sessions, and automatic selection remain capped at 4.
 macos_arm64_explicit_intra_threads_max = 8
-
-[env_vars.implementation_status]
-# Which implementations support each control mechanism
-# ✓ = supported via env var, CLI = supported via CLI flag, - = not implemented
-#                        Rust    C#     C++         Python
-# warmup disable         CLI     CLI    CLI + ✓     CLI + ✓
-#
-# C++ (issue #1073): the CLI runs warmupModel() after loading a model unless
-# --no-warmup; piper_plus_create() (C API) always calls it. warmupModel()
-# itself returns at once when PIPER_PLUS_DISABLE_WARMUP is truthy, which is
-# the only switch for C API callers (PiperPlusConfig is ABI).
-# Python: the runtime CLI's --no-warmup sets PIPER_PLUS_DISABLE_WARMUP before
-# loading the model; library callers use the env var.
-# cache disable          -       -      -      ✓ (env)
-# intra threads          -       -      CLI    ✓ (env)
 
 [env_vars.parsing]
 # How every runtime reads the numeric variables (issue #1081). The cases are
@@ -216,3 +215,283 @@ maxsize = 2000
 cache_unit = "sentence"  # cache per-sentence after text splitting
 key_format = "(sentence_text, prosody_flag)"  # piper_train: text only (prosody always true)
 clear_api = "clear_phonemize_cache()"
+
+[implementation_status]
+# Which runtime implements which part of this contract (issue #1081).
+# scripts/check_ort_session_contract.py reads each runtime's `files`
+# (comments, Python docstrings and Rust #[cfg(test)] modules removed) and
+# fails when a row disagrees with the code in either direction.
+#
+# Items:
+#   intra_threads             sets intra-op threads, capped by max_intra_threads
+#   inter_op_threads          sets inter-op threads (inter_op_threads)
+#   graph_optimization_level  sets ORT_ENABLE_ALL
+#   execution_mode            sets SEQUENTIAL
+#   dynamic_block_base        sets the session.dynamic_block_base entry
+#   warmup                    CALLS the [warmup] dummy inference after loading
+#                             (defining it is not enough: C++ #1073)
+#   cache                     writes and reads the .opt.onnx cache ([cache])
+#   env_disable_warmup        reads PIPER_PLUS_DISABLE_WARMUP
+#   env_disable_cache         reads PIPER_PLUS_DISABLE_CACHE
+#   env_intra_threads         reads PIPER_PLUS_INTRA_THREADS ([env_vars.parsing])
+#   cli_no_warmup             the runtime's CLI has --no-warmup
+#   cli_intra_threads         the runtime's CLI has an intra-op threads flag
+#
+# Status:
+#   "yes"              the code does it
+#   "no"               the code does not; reasons.<item> says why
+#   "ort_default"      not set, and ONNX Runtime's default is the contract
+#                      value; reasons.<item> names the default
+#   "via:<runtime>"    done by another row's code that this runtime calls
+# A status other than "yes" needs a reason; "yes" must not have one.
+#
+# Summary (Y = yes, - = no, D = ort_default, V = via):
+#                        py_train py_run py_api rust  c#  c++  go  wasm npm_cli
+# intra_threads             Y       Y      Y     Y    Y    Y   Y    -     -
+# inter_op_threads          Y       Y      Y     Y    Y    Y   Y    -     -
+# graph_optimization_level  Y       Y      Y     D    Y    Y   Y    -     D
+# execution_mode            Y       Y      Y     Y    Y    Y   Y    D     D
+# dynamic_block_base        Y       Y      Y     Y    Y    Y   Y    -     -
+# warmup                    Y       Y      Y     Y    Y    Y   Y    -     -
+# cache                     Y       Y      Y     Y    Y    -   -    -     -
+# env_disable_warmup        Y       Y      V     -    Y    Y   Y    -     -
+# env_disable_cache         Y       Y      V     -    Y    -   -    -     -
+# env_intra_threads         Y       Y      Y     -    Y    -   Y    -     -
+# cli_no_warmup             -       Y      -     Y    Y    Y   Y    -     -
+# cli_intra_threads         -       -      -     -    -    -   -    -     -
+
+[implementation_status.python_train]
+files = [
+    "src/python/piper_train/ort_utils.py",
+    "src/python/piper_train/infer_onnx.py",
+]
+intra_threads = "yes"
+inter_op_threads = "yes"
+graph_optimization_level = "yes"
+execution_mode = "yes"
+dynamic_block_base = "yes"
+warmup = "yes"
+cache = "yes"
+env_disable_warmup = "yes"
+env_disable_cache = "yes"
+env_intra_threads = "yes"
+cli_no_warmup = "no"
+cli_intra_threads = "no"
+
+[implementation_status.python_train.reasons]
+cli_no_warmup = "piper_train.infer_onnx is a research CLI; PIPER_PLUS_DISABLE_WARMUP skips the warmup."
+cli_intra_threads = "PIPER_PLUS_INTRA_THREADS, or the intra_op_threads argument of create_session_options()."
+
+[implementation_status.python_runtime]
+files = [
+    "src/python_run/piper_plus/voice.py",
+    "src/python_run/piper_plus/__main__.py",
+]
+intra_threads = "yes"
+inter_op_threads = "yes"
+graph_optimization_level = "yes"
+execution_mode = "yes"
+dynamic_block_base = "yes"
+warmup = "yes"
+cache = "yes"
+env_disable_warmup = "yes"
+env_disable_cache = "yes"
+env_intra_threads = "yes"
+cli_no_warmup = "yes"
+cli_intra_threads = "no"
+
+[implementation_status.python_runtime.reasons]
+cli_intra_threads = "Not implemented; PIPER_PLUS_INTRA_THREADS sets the count."
+
+[implementation_status.python_api]
+# PiperPlus API / Wyoming (#1078): its own session options, voice.py's cache
+# and warmup.
+files = [
+    "src/python_run/piper_plus/api/engine.py",
+    "src/python_run/piper_plus/api/api.py",
+]
+intra_threads = "yes"
+inter_op_threads = "yes"
+graph_optimization_level = "yes"
+execution_mode = "yes"
+dynamic_block_base = "yes"
+warmup = "yes"
+cache = "yes"
+env_disable_warmup = "via:python_runtime"
+env_disable_cache = "via:python_runtime"
+env_intra_threads = "yes"
+cli_no_warmup = "no"
+cli_intra_threads = "no"
+
+[implementation_status.python_api.reasons]
+env_disable_warmup = "The warmup is voice.py's _warmup_session, which reads the variable."
+env_disable_cache = "The cache is voice.py's _create_session_with_cache, which reads the variable."
+cli_no_warmup = "Library API without a CLI; PIPER_PLUS_DISABLE_WARMUP skips the warmup."
+cli_intra_threads = "Library API without a CLI; PIPER_PLUS_INTRA_THREADS sets the count."
+
+[implementation_status.rust]
+files = [
+    "src/rust/piper-core/src/engine.rs",
+    "src/rust/piper-cli/src/main.rs",
+]
+intra_threads = "yes"
+inter_op_threads = "yes"
+graph_optimization_level = "ort_default"
+execution_mode = "yes"
+dynamic_block_base = "yes"
+warmup = "yes"
+cache = "yes"
+env_disable_warmup = "no"
+env_disable_cache = "no"
+env_intra_threads = "no"
+cli_no_warmup = "yes"
+cli_intra_threads = "no"
+
+[implementation_status.rust.reasons]
+graph_optimization_level = "build_session() sets a level only for the cached model (Disable). Otherwise the ort crate's default applies, which is ORT_ENABLE_ALL (ort 2.0.0-rc.15: 'All optimizations are enabled by default'; note that its Level3 is ORT_ENABLE_LAYOUT, not ALL)."
+env_disable_warmup = "Not implemented. The CLI warms up unless --no-warmup; library callers decide by calling PiperVoice::warmup."
+env_disable_cache = "Not implemented: the cache cannot be turned off in Rust."
+env_intra_threads = "Not implemented: the count is always min(cores / 2, 4)."
+cli_intra_threads = "Not implemented: the count is always min(cores / 2, 4)."
+
+[implementation_status.csharp]
+files = [
+    "src/csharp/PiperPlus.Core/Inference/SessionFactory.cs",
+    "src/csharp/PiperPlus.Cli/Program.cs",
+]
+intra_threads = "yes"
+inter_op_threads = "yes"
+graph_optimization_level = "yes"
+execution_mode = "yes"
+dynamic_block_base = "yes"
+warmup = "yes"
+cache = "yes"
+env_disable_warmup = "yes"
+env_disable_cache = "yes"
+env_intra_threads = "yes"
+cli_no_warmup = "yes"
+cli_intra_threads = "no"
+
+[implementation_status.csharp.reasons]
+cli_intra_threads = "Not implemented; PIPER_PLUS_INTRA_THREADS sets the count."
+
+[implementation_status.cpp]
+# C++ (issue #1073): the CLI runs warmupModel() after loading a model unless
+# --no-warmup; piper_plus_create() (C API) always calls it. warmupModel()
+# itself returns at once when PIPER_PLUS_DISABLE_WARMUP is truthy, which is
+# the only switch for C API callers (PiperPlusConfig is ABI).
+files = [
+    "src/cpp/piper.cpp",
+    "src/cpp/ort_session_constants.hpp",
+    "src/cpp/main.cpp",
+    "src/cpp/piper_plus_c_api.cpp",
+]
+intra_threads = "yes"
+inter_op_threads = "yes"
+graph_optimization_level = "yes"
+execution_mode = "yes"
+dynamic_block_base = "yes"
+warmup = "yes"
+cache = "no"
+env_disable_warmup = "yes"
+env_disable_cache = "no"
+env_intra_threads = "no"
+cli_no_warmup = "yes"
+cli_intra_threads = "no"
+
+[implementation_status.cpp.reasons]
+cache = "Deferred ([cache.exceptions]): loadModel() creates the session from the original model every time."
+env_disable_cache = "There is no cache to turn off."
+env_intra_threads = "Not implemented. C API callers set PiperPlusConfig.num_threads (0 = auto); the CLI always auto-detects."
+cli_intra_threads = "Not implemented: the CLI has no thread flag (the C API has PiperPlusConfig.num_threads)."
+
+[implementation_status.go]
+files = [
+    "src/go/piperplus/ort_session.go",
+    "src/go/piperplus/engine.go",
+    "src/go/piperplus/voice.go",
+    "src/go/cmd/piper-plus/main.go",
+]
+intra_threads = "yes"
+inter_op_threads = "yes"
+graph_optimization_level = "yes"
+execution_mode = "yes"
+dynamic_block_base = "yes"
+warmup = "yes"
+cache = "no"
+env_disable_warmup = "yes"
+env_disable_cache = "no"
+env_intra_threads = "yes"
+cli_no_warmup = "yes"
+cli_intra_threads = "no"
+
+[implementation_status.go.reasons]
+cache = "Deferred ([cache.exceptions], #1081): onnxruntime_go has SetOptimizedModelFilePath, but the [cache.concurrency] publish (temp, rename, sentinel) is not ported."
+env_disable_cache = "There is no cache to turn off."
+cli_intra_threads = "Not implemented; PIPER_PLUS_INTRA_THREADS sets the count."
+
+[implementation_status.wasm]
+# The browser / npm library (onnxruntime-web).
+files = [
+    "src/wasm/openjtalk-web/src/webgpu-session-manager.js",
+    "src/wasm/openjtalk-web/src/index.js",
+]
+intra_threads = "no"
+inter_op_threads = "no"
+graph_optimization_level = "no"
+execution_mode = "ort_default"
+dynamic_block_base = "no"
+warmup = "no"
+cache = "no"
+env_disable_warmup = "no"
+env_disable_cache = "no"
+env_intra_threads = "no"
+cli_no_warmup = "no"
+cli_intra_threads = "no"
+
+[implementation_status.wasm.reasons]
+intra_threads = "Not set: onnxruntime-web chooses env.wasm.numThreads itself, and runs single-threaded on a page that is not cross-origin isolated."
+inter_op_threads = "Not set: onnxruntime-web has no inter-op thread setting for the wasm and WebGPU providers."
+graph_optimization_level = "createSession() uses 'extended' for both the WebGPU and the wasm provider (chosen in #246 with the WebGPU session manager). ORT_ENABLE_ALL adds only the layout optimizations of the CPU provider; whether 'all' is faster for the wasm provider has not been measured."
+execution_mode = "Not set; onnxruntime-web's default executionMode is 'sequential'."
+dynamic_block_base = "Not set."
+warmup = "_runWarmup() is defined but not called: #301 (7878b79a) removed the call from initialize(), and only tests call it. A separate PR restores the call and sets this row to \"yes\"."
+cache = "Not applicable ([cache.exceptions]): a browser has no writable directory next to the model."
+env_disable_warmup = "A browser has no environment variables (and the warmup does not run)."
+env_disable_cache = "There is no cache to turn off."
+env_intra_threads = "A browser has no environment variables."
+cli_no_warmup = "The library has no CLI; the npm CLI is the npm_cli row."
+cli_intra_threads = "The library has no CLI; the npm CLI is the npm_cli row."
+
+[implementation_status.npm_cli]
+# bin/piper-cli.js: the npm package's JSONL CLI on onnxruntime-node. It
+# creates the session with no options.
+files = [
+    "src/wasm/openjtalk-web/bin/piper-cli.js",
+]
+intra_threads = "no"
+inter_op_threads = "no"
+graph_optimization_level = "ort_default"
+execution_mode = "ort_default"
+dynamic_block_base = "no"
+warmup = "no"
+cache = "no"
+env_disable_warmup = "no"
+env_disable_cache = "no"
+env_intra_threads = "no"
+cli_no_warmup = "no"
+cli_intra_threads = "no"
+
+[implementation_status.npm_cli.reasons]
+intra_threads = "Not set: InferenceSession.create(model) without options, so onnxruntime-node picks the count."
+inter_op_threads = "Not set (onnxruntime-node default)."
+graph_optimization_level = "Not set; the onnxruntime-node default graphOptimizationLevel is 'all'."
+execution_mode = "Not set; the onnxruntime-node default executionMode is 'sequential'."
+dynamic_block_base = "Not set."
+warmup = "Not implemented: the CLI synthesizes the JSONL lines it reads and exits."
+cache = "Deferred ([cache.exceptions])."
+env_disable_warmup = "There is no warmup to turn off."
+env_disable_cache = "There is no cache to turn off."
+env_intra_threads = "Not implemented."
+cli_no_warmup = "There is no warmup to turn off."
+cli_intra_threads = "Not implemented."
