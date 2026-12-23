@@ -162,15 +162,31 @@ noise_w_min_ratio = 0.4
 # Texts with more characters than this are not considered "short".
 # Characters are Unicode code points (Python str / Rust char / Go rune /
 # C# Rune), not UTF-16 code units or UTF-8 bytes: a surrogate pair such as
-# U+20BB7 or an emoji counts as 1 (#1092).
+# U+20BB7 or an emoji counts as 1 (#1092). No grapheme clustering and no
+# normalization: a ZWJ emoji sequence counts each code point (the ZWJ
+# U+200D is not whitespace) and "か" + U+3099 counts 2.
+#
+# Empty and whitespace-only input is short: 0 non-space characters is
+# <= short_text_chars, with no special case, as in the Python runtime
+# (#1084 item 6; Go and C# used to answer "not short"). The silence is added
+# to the synthesized audio and every runtime skips it when there is no audio,
+# so the decision alone adds nothing to an empty result.
 short_text_chars = 10
 
 # Duration of silence (ms) prepended and appended to short text audio.
 silence_pad_ms = 300
 
-# Strategy C is skipped if the input, after trimming leading whitespace,
-# starts with "<speak>" or "<speak " (i.e. the caller is providing their own
-# SSML). The prefix check is case-sensitive: "<SPEAK>" is plain text (#1092).
+# Strategy C is skipped if the input is SSML (the caller is providing their
+# own SSML): it matches ^\s*<speak[\s>], the detection of the SSML parsers
+# (tests/fixtures/ssml/contract.json `detection`). \s is any Unicode
+# whitespace, before "<speak" and after it, so "<speak\t>" and "\u3000<speak>"
+# are SSML. The prefix check is case-sensitive: "<SPEAK>" is plain text (#1092).
+#
+# tests/fixtures/short_text/contract.json `is_short_cases` lists texts and the
+# decision (scripts/regenerate_short_text_fixture.py checks each against this
+# rule). Python runtime, Rust, Go and C# compare their decision with it; C++
+# and WASM/JS have no Strategy C and compare the SSML half with their
+# isSsml for the cases within short_text_chars.
 skip_if_ssml = true
 
 # ---------------------------------------------------------------------------
