@@ -335,6 +335,7 @@ jobs:
           docker run --rm -u root \
             -v ${{ github.workspace }}/docker/python-inference/test_openai_api.py:/app/test_openai_api.py \
             -v ${{ github.workspace }}/tests/fixtures/text_splitter/contract.json:/app/text_splitter_contract.json:ro \
+            -v ${{ github.workspace }}/tests/fixtures/config/config_interpretation_cases.json:/app/config_interpretation_cases.json:ro \
             -e PYTHONUNBUFFERED=1 \
             piper-python-inference:test \
             bash -c "uv pip install --system --no-cache pytest httpx && python -m pytest /app/test_openai_api.py -v --tb=short"
