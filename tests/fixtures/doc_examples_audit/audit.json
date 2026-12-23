@@ -2231,7 +2231,7 @@
       "placeholders_detected": [],
       "directives_detected": [],
       "env_dependencies": [],
-      "hash_sha1": "470487ab15415ea9a8cb7e041dcca2e431f10423"
+      "hash_sha1": "d2ecabf43485084a12f46452c0a1c3a8bec38d4e"
     },
     {
       "file": "docs/guides/development/building-from-source.md",
@@ -2283,7 +2283,7 @@
       "placeholders_detected": [],
       "directives_detected": [],
       "env_dependencies": [],
-      "hash_sha1": "e6ba43a41f5b4aa5a60aed54953c33a3d637d603"
+      "hash_sha1": "f3a03ea3911f28e67ef5cfd5118296c77bdb4c0e"
     },
     {
       "file": "docs/guides/development/cli-usage.md",
@@ -2302,8 +2302,8 @@
     },
     {
       "file": "docs/guides/development/cli-usage.md",
-      "line_start": 109,
-      "line_end": 116,
+      "line_start": 117,
+      "line_end": 124,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -2315,8 +2315,8 @@
     },
     {
       "file": "docs/guides/development/cli-usage.md",
-      "line_start": 120,
-      "line_end": 131,
+      "line_start": 128,
+      "line_end": 139,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -2328,8 +2328,8 @@
     },
     {
       "file": "docs/guides/development/cli-usage.md",
-      "line_start": 153,
-      "line_end": 156,
+      "line_start": 161,
+      "line_end": 164,
       "language_raw": "powershell",
       "language": "unknown",
       "category": "skip_warranted",
@@ -2343,8 +2343,8 @@
     },
     {
       "file": "docs/guides/development/cli-usage.md",
-      "line_start": 160,
-      "line_end": 163,
+      "line_start": 168,
+      "line_end": 171,
       "language_raw": "cmd",
       "language": "unknown",
       "category": "skip_warranted",

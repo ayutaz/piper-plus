@@ -119,6 +119,91 @@ CHUNK_SOURCES: dict[str, tuple[str, str, dict[str, tuple[str, bool]], dict[str, 
 }
 
 
+# Issue #1089: the fake CLIs that declare --streaming, the flag contract that
+# lists them, and the inference-count tests each runtime needs.
+#   cli key: (CLI source, source text, sentence-by-sentence call, test path)
+CLI_SOURCES: dict[str, tuple[str, str, str, str]] = {
+    "py_cli": (
+        "src/py/cli.py",
+        "import argparse\n\np = argparse.ArgumentParser()\n"
+        "p.add_argument('--streaming', action='store_true')\n"
+        "p.add_argument('--output-file')\n"
+        "def run(engine, text, args):\n"
+        "    if args.output_file:\n"
+        "        p.error('--streaming cannot be combined with --output-file')\n"
+        "    return engine.synthesize_stream(text)\n",
+        "synthesize_stream",
+        "tests/py/test_cli.py",
+    ),
+    "rs_cli": (
+        "src/rs/main.rs",
+        "struct Cli {\n    #[arg(long, alias = \"stream\")]\n    streaming: bool,\n}\n"
+        "fn run(v: &mut Voice) {\n    v.synthesize_sentences(vec![]);\n}\n",
+        "synthesize_sentences",
+        "tests/rs/test_cli.rs",
+    ),
+}
+FLAG_CONTRACT = "docs/spec/cli-flag-contract.toml"
+SPLIT_FIXTURE = "tests/fixtures/text_splitter/contract.json"
+
+
+def _flag_contract_text(flag_runtimes: list[str]) -> str:
+    lines = []
+    for key, (path, _text, _calls, _test) in CLI_SOURCES.items():
+        lines += ["[[runtimes]]", f'key = "{key}"', f'path = "{path}"']
+    lines += ["[[flags]]", 'flag = "streaming"', f"runtimes = {flag_runtimes!r}".replace("'", '"')]
+    return "\n".join(lines) + "\n"
+
+
+def _count_test_path(runtime: str) -> str:
+    return f"tests/count/{runtime}_test.txt"
+
+
+def _count_test_text(runtime: str, *, fixture: bool = True) -> str:
+    symbol = SOURCES[runtime][1]
+    name = symbol.split(".")[-1].split("::")[-1]
+    body = f"call {name}(text)\n"
+    if fixture:
+        body += "load ../../tests/fixtures/text_splitter/contract.json\n"
+    return body
+
+
+def _cli_lines(cli_runtimes: list[str], aliases: dict[str, list[str]] | None = None) -> list[str]:
+    lines = [
+        "[cli]",
+        'flag = "streaming"',
+        'meaning = "sentence by sentence"',
+        'output = "raw PCM on stdout"',
+        f'flag_contract = "{FLAG_CONTRACT}"',
+        'rejects = ["output-file", "output-dir", "test-mode"]',
+        'reject_message = "--streaming cannot be combined with --{flag}"',
+    ]
+    for key in cli_runtimes:
+        path, _text, calls, test = CLI_SOURCES[key]
+        lines += [
+            f"[cli.runtimes.{key}]",
+            f'source = "{path}"',
+            f'calls = "{calls}"',
+            f'test = "{test}"',
+            'input = "--text by sentence"',
+        ]
+        if aliases and key in aliases:
+            lines.append(f"deprecated_aliases = {aliases[key]!r}".replace("'", '"'))
+    return lines
+
+
+def _count_lines(runtimes: list[str], extra: list[str] | None = None) -> list[str]:
+    lines = ["[inference_count]", f'fixture = "{SPLIT_FIXTURE}"']
+    for runtime in runtimes:
+        lines += [
+            "[[inference_count.tests]]",
+            f'runtime = "{runtime}"',
+            f'path = "{_count_test_path(runtime)}"',
+            f'entry = "{SOURCES[runtime][1]}"',
+        ]
+    return lines + (extra or [])
+
+
 def _key(runtime: str) -> str:
     return KEY.get(runtime, runtime)
 
@@ -161,6 +246,8 @@ def _contract_text(
     entry_points: dict[str, list[tuple[str, str]]],
     chunk_runtimes: dict[str, tuple[dict[str, tuple[str, bool]], dict[str, str]]] | None = None,
     chunk_fields: list[str] | None = None,
+    cli_lines: list[str] | None = None,
+    count_lines: list[str] | None = None,
 ) -> str:
     lines = [
         "[meta]",
@@ -203,6 +290,8 @@ def _contract_text(
         "[error_handling.cancellation]",
         "final_chunk_emitted = true",
     ]
+    lines += _cli_lines(list(CLI_SOURCES)) if cli_lines is None else cli_lines
+    lines += _count_lines(ALL_RUNTIMES) if count_lines is None else count_lines
     return "\n".join(lines) + "\n"
 
 
@@ -224,6 +313,13 @@ def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         _write(tmp_path, path, text)
     for path, text, _names, _absent in CHUNK_SOURCES.values():
         _write(tmp_path, path, text)
+    _write(tmp_path, FLAG_CONTRACT, _flag_contract_text(list(CLI_SOURCES)))
+    for path, text, _calls, test in CLI_SOURCES.values():
+        _write(tmp_path, path, text)
+        _write(tmp_path, test, "run(['--streaming', '--output-file', 'x.wav'])\n")
+    _write(tmp_path, SPLIT_FIXTURE, '{"split_cases": []}\n')
+    for runtime in ALL_RUNTIMES:
+        _write(tmp_path, _count_test_path(runtime), _count_test_text(runtime))
     contract_path = tmp_path / "docs/spec/streaming-api-contract.toml"
     monkeypatch.setattr(gate, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(gate, "CONTRACT_PATH", contract_path)
@@ -233,6 +329,8 @@ def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         entry_points: dict[str, list[tuple[str, str]]] | None = None,
         chunk_runtimes=None,
         chunk_fields: list[str] | None = None,
+        cli_lines: list[str] | None = None,
+        count_lines: list[str] | None = None,
     ) -> int:
         contract_path.write_text(
             _contract_text(
@@ -240,6 +338,8 @@ def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 _default_entry_points() if entry_points is None else entry_points,
                 chunk_runtimes,
                 chunk_fields,
+                cli_lines,
+                count_lines,
             ),
             encoding="utf-8",
         )
@@ -552,3 +652,166 @@ def test_strip_keeps_line_structure() -> None:
     assert "doc" not in stripped
     assert "note" not in stripped
     assert "b = 2" in stripped
+
+
+# --- Issue #1089: [cli] and [inference_count] ------------------------------
+
+
+def test_a_cli_that_does_not_declare_the_flag_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    path, text, _calls, _test = CLI_SOURCES["py_cli"]
+    _write(root, path, text.replace("--streaming", "--output-raw"))
+    assert run() != 0
+    assert "--streaming is not declared in src/py/cli.py" in capsys.readouterr().err
+
+
+def test_a_streaming_flag_that_means_raw_pcm_fails(fake_repo, capsys) -> None:
+    """The shape of #1089 in Go: --streaming declared, but no per-sentence synthesis."""
+    root, run = fake_repo
+    path, text, _calls, _test = CLI_SOURCES["py_cli"]
+    _write(root, path, text.replace("engine.synthesize_stream(text)", "engine.raw_pcm(text)"))
+    assert run() != 0
+    assert "never calls 'synthesize_stream'" in capsys.readouterr().err
+
+
+def test_a_call_only_in_a_comment_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    path, text, _calls, _test = CLI_SOURCES["rs_cli"]
+    _write(
+        root,
+        path,
+        text.replace("v.synthesize_sentences(vec![]);", "// v.synthesize_sentences(vec![]);"),
+    )
+    assert run() != 0
+    assert "never calls 'synthesize_sentences'" in capsys.readouterr().err
+
+
+def test_a_deprecated_alias_must_stay_declared(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    assert run(cli_lines=_cli_lines(list(CLI_SOURCES), {"rs_cli": ["stream"]})) == 0
+    path, text, _calls, _test = CLI_SOURCES["rs_cli"]
+    _write(root, path, text.replace(', alias = \"stream\"', ""))
+    assert run(cli_lines=_cli_lines(list(CLI_SOURCES), {"rs_cli": ["stream"]})) != 0
+    assert "--stream is not declared" in capsys.readouterr().err
+
+
+def test_a_cli_missing_from_the_flag_contract_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    _write(root, FLAG_CONTRACT, _flag_contract_text(["py_cli"]))
+    assert run() != 0
+    assert "must name the same CLIs" in capsys.readouterr().err
+
+
+def test_a_cli_test_that_never_passes_the_flag_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    _write(root, CLI_SOURCES["py_cli"][3], "run([])\n")
+    assert run() != 0
+    assert "never passes --streaming" in capsys.readouterr().err
+
+
+def test_a_refused_flag_the_cli_never_refuses_fails(fake_repo, capsys) -> None:
+    """The shape of #1089 in C# and C++: -f declared, silently ignored under --streaming."""
+    root, run = fake_repo
+    path, text, _calls, _test = CLI_SOURCES["py_cli"]
+    _write(root, path, text.replace("cannot be combined with", "ignores"))
+    assert run() != 0
+    assert "never says 'cannot be combined with'" in capsys.readouterr().err
+
+
+def test_a_refused_flag_without_a_test_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    _write(root, CLI_SOURCES["py_cli"][3], "run(['--streaming'])\n")
+    assert run() != 0
+    assert "never names --output-file" in capsys.readouterr().err
+
+
+def test_a_refused_flag_spelled_with_underscores_counts(fake_repo) -> None:
+    """The C++ CLI spells its flags --output_file; either spelling names the flag."""
+    root, run = fake_repo
+    _write(root, CLI_SOURCES["py_cli"][3], "run(['--streaming', '--output_file', 'x.wav'])\n")
+    assert run() == 0
+
+
+def test_a_refused_flag_the_cli_does_not_have_is_skipped(fake_repo) -> None:
+    """--test-mode is only in some CLIs: a CLI without it has nothing to refuse."""
+    _root, run = fake_repo
+    assert run() == 0
+
+
+def test_a_reject_source_other_than_the_streaming_source_is_read(fake_repo, capsys) -> None:
+    """C++ refuses in cli_streaming.hpp, not in main.cpp."""
+    root, run = fake_repo
+    path, text, calls, test = CLI_SOURCES["py_cli"]
+    _write(root, path, text.replace("cannot be combined with", "ignores"))
+    _write(root, "src/py/refuse.py", "MSG = '--streaming cannot be combined with --{flag}'\n")
+    lines = _cli_lines(list(CLI_SOURCES))
+    at = lines.index("[cli.runtimes.py_cli]")
+    lines.insert(at + 1, 'reject_source = "src/py/refuse.py"')
+    assert run(cli_lines=lines) == 0
+
+
+def test_a_stale_cli_runtime_key_fails(fake_repo, capsys) -> None:
+    """Rust's output_dir (one WAV per sentence) was dropped in #1089."""
+    _root, run = fake_repo
+    lines = _cli_lines(list(CLI_SOURCES))
+    lines.insert(lines.index("[cli.runtimes.rs_cli]") + 1, 'output_dir = "chunk_NNNN.wav"')
+    assert run(cli_lines=lines) != 0
+    assert "unknown key(s) ['output_dir']" in capsys.readouterr().err
+
+
+def test_a_cli_runtime_without_input_fails(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    lines = [ln for ln in _cli_lines(list(CLI_SOURCES)) if not ln.startswith("input =")]
+    assert run(cli_lines=lines) != 0
+    assert "'input' is empty" in capsys.readouterr().err
+
+
+def test_an_empty_reject_list_fails(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    lines = [ln for ln in _cli_lines(list(CLI_SOURCES)) if not ln.startswith("rejects")]
+    assert run(cli_lines=lines) != 0
+    assert "[cli].rejects is empty" in capsys.readouterr().err
+
+
+def test_a_missing_cli_table_fails(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    assert run(cli_lines=[]) != 0
+    assert "[cli]" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("runtime", ALL_RUNTIMES)
+def test_a_runtime_without_an_inference_count_test_fails(fake_repo, capsys, runtime: str) -> None:
+    _root, run = fake_repo
+    others = [rt for rt in ALL_RUNTIMES if rt != runtime]
+    assert run(count_lines=_count_lines(others)) != 0
+    assert f"no valid test for {runtime!r}" in capsys.readouterr().err
+
+
+def test_an_inference_count_test_without_the_fixture_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    _write(root, _count_test_path("go"), _count_test_text("go", fixture=False))
+    assert run() != 0
+    assert "does not read tests/fixtures/text_splitter/contract.json" in capsys.readouterr().err
+
+
+def test_a_fixture_free_test_needs_a_reason(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    _write(root, _count_test_path("wasm-js"), _count_test_text("wasm-js", fixture=False))
+    others = [rt for rt in ALL_RUNTIMES if rt != "wasm-js"]
+    entry = [
+        "[[inference_count.tests]]",
+        'runtime = "wasm-js"',
+        f'path = "{_count_test_path("wasm-js")}"',
+        f'entry = "{SOURCES["wasm-js"][1]}"',
+        "uses_fixture = false",
+    ]
+    assert run(count_lines=_count_lines(others, entry)) != 0
+    assert "needs a 'reason'" in capsys.readouterr().err
+    assert run(count_lines=_count_lines(others, [*entry, 'reason = "own splitter"'])) == 0
+
+
+def test_an_inference_count_test_that_never_calls_the_entry_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    _write(root, _count_test_path("rust"), "load text_splitter/contract.json\n")
+    assert run() != 0
+    assert "never calls 'split_sentences'" in capsys.readouterr().err

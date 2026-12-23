@@ -50,6 +50,8 @@ on:
       - 'scripts/check_audio_format_contract.py'
       - 'scripts/check_ort_provider_contract.py'
       - 'scripts/check_streaming_api_contract.py'
+      - 'scripts/check_cli_flag_parity.py'  # streaming-api [cli]: flag declarations
+      - 'docs/spec/cli-flag-contract.toml'  # streaming-api [cli]: the --streaming flag entry
       - 'scripts/check_swift_g2p_contract.py'
       - 'scripts/check_pt_dialect_contract.py'
       - 'scripts/check_speaker_encoder_contract.py'
@@ -154,6 +156,8 @@ on:
       - 'scripts/check_audio_format_contract.py'
       - 'scripts/check_ort_provider_contract.py'
       - 'scripts/check_streaming_api_contract.py'
+      - 'scripts/check_cli_flag_parity.py'  # streaming-api [cli]: flag declarations
+      - 'docs/spec/cli-flag-contract.toml'  # streaming-api [cli]: the --streaming flag entry
       - 'scripts/check_swift_g2p_contract.py'
       - 'scripts/check_pt_dialect_contract.py'
       - 'scripts/check_speaker_encoder_contract.py'

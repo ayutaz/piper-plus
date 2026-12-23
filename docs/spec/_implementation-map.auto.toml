@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 44
-unique_paths = 758
+unique_paths = 767
 
 # Forward index: spec → paths
 
@@ -1134,21 +1134,42 @@ paths = []
 
 [spec."streaming-api-contract.toml"]
 paths = [
+    "src/cpp/cli_streaming.hpp",
+    "src/cpp/main.cpp",
     "src/cpp/piper_plus.h",
     "src/cpp/piper_plus_c_api.cpp",
+    "src/cpp/tests/test_c_api_streaming_inference_count.cpp",
+    "src/cpp/tests/test_cli_streaming.cpp",
+    "src/csharp/PiperPlus.Cli.Tests/StreamingCliTests.cs",
+    "src/csharp/PiperPlus.Cli.Tests/TextStreamingTests.cs",
+    "src/csharp/PiperPlus.Cli/Program.cs",
+    "src/csharp/PiperPlus.Core.Tests/Integration/SessionStreamingInferenceCountTests.cs",
+    "src/csharp/PiperPlus.Core.Tests/SentenceStreamSynthesizerTests.cs",
     "src/csharp/PiperPlus.Core/Inference/PiperSession.cs",
     "src/csharp/PiperPlus.Core/Inference/SentenceStreamSynthesizer.cs",
     "src/csharp/PiperPlus.Core/Inference/StreamingWriter.cs",
     "src/csharp/PiperPlus.Core/Phonemize/TextSplitter.cs",
+    "src/go/cmd/piper-plus/streaming.go",
+    "src/go/cmd/piper-plus/streaming_test.go",
     "src/go/piperplus/streaming.go",
+    "src/go/piperplus/streaming_inference_count_test.go",
+    "src/python_run/piper_plus/__main__.py",
     "src/python_run/piper_plus/api/api.py",
     "src/python_run/piper_plus/api/audio.py",
     "src/python_run/piper_plus/voice.py",
+    "src/python_run/tests/test_cli_streaming.py",
+    "src/python_run/tests/test_piper_plus_api.py",
+    "src/python_run/tests/test_voice_streaming.py",
+    "src/rust/piper-cli/src/main.rs",
+    "src/rust/piper-cli/tests/test_cli_smoke.rs",
     "src/rust/piper-core/src/engine.rs",
     "src/rust/piper-core/src/streaming.rs",
     "src/rust/piper-core/src/voice.rs",
+    "src/rust/piper-core/tests/test_streaming_api.rs",
     "src/wasm/openjtalk-web/src/index.js",
     "src/wasm/openjtalk-web/src/streaming-pipeline.js",
+    "src/wasm/openjtalk-web/test/js/test-piper-plus-sentence-paths.js",
+    "tests/fixtures/text_splitter/contract.json",
 ]
 
 [spec."swedish-lid-mirrors.toml"]
@@ -1542,6 +1563,11 @@ specs = [
     "input-sanitize-contract.toml",
 ]
 
+[path."src/cpp/cli_streaming.hpp"]
+specs = [
+    "streaming-api-contract.toml",
+]
+
 [path."src/cpp/custom_dictionary.cpp"]
 specs = [
     "feature-matrix.toml",
@@ -1611,6 +1637,7 @@ specs = [
     "feature-matrix.toml",
     "input-sanitize-contract.toml",
     "ort-session-contract.toml",
+    "streaming-api-contract.toml",
 ]
 
 [path."src/cpp/model_manager.cpp"]
@@ -1782,9 +1809,19 @@ specs = [
     "phoneme-timing-contract.toml",
 ]
 
+[path."src/cpp/tests/test_c_api_streaming_inference_count.cpp"]
+specs = [
+    "streaming-api-contract.toml",
+]
+
 [path."src/cpp/tests/test_cjk_punctuation_contract.cpp"]
 specs = [
     "cjk-punctuation-contract.toml",
+]
+
+[path."src/cpp/tests/test_cli_streaming.cpp"]
+specs = [
+    "streaming-api-contract.toml",
 ]
 
 [path."src/cpp/tests/test_custom_dictionary.cpp"]
@@ -2025,6 +2062,11 @@ specs = [
     "feature-matrix.toml",
 ]
 
+[path."src/csharp/PiperPlus.Cli.Tests/StreamingCliTests.cs"]
+specs = [
+    "streaming-api-contract.toml",
+]
+
 [path."src/csharp/PiperPlus.Cli.Tests/TextModeCoreEnginesTests.cs"]
 specs = [
     "feature-matrix.toml",
@@ -2038,6 +2080,7 @@ specs = [
 [path."src/csharp/PiperPlus.Cli.Tests/TextStreamingTests.cs"]
 specs = [
     "feature-matrix.toml",
+    "streaming-api-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Cli.Tests/TimingOutputTests.cs"]
@@ -2096,6 +2139,7 @@ specs = [
     "feature-matrix.toml",
     "input-sanitize-contract.toml",
     "ort-session-contract.toml",
+    "streaming-api-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Cli/TextModePhonemizer.cs"]
@@ -2192,6 +2236,11 @@ specs = [
 [path."src/csharp/PiperPlus.Core.Tests/InferenceTests.cs"]
 specs = [
     "feature-matrix.toml",
+]
+
+[path."src/csharp/PiperPlus.Core.Tests/Integration/SessionStreamingInferenceCountTests.cs"]
+specs = [
+    "streaming-api-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core.Tests/Integration/SessionStreamingInferenceTests.cs"]
@@ -2298,6 +2347,7 @@ specs = [
 [path."src/csharp/PiperPlus.Core.Tests/SentenceStreamSynthesizerTests.cs"]
 specs = [
     "feature-matrix.toml",
+    "streaming-api-contract.toml",
 ]
 
 [path."src/csharp/PiperPlus.Core.Tests/SessionFactoryTests.cs"]
@@ -2766,6 +2816,16 @@ specs = [
 [path."src/go/cmd/piper-plus/stdin_mode_test.go"]
 specs = [
     "feature-matrix.toml",
+]
+
+[path."src/go/cmd/piper-plus/streaming.go"]
+specs = [
+    "streaming-api-contract.toml",
+]
+
+[path."src/go/cmd/piper-plus/streaming_test.go"]
+specs = [
+    "streaming-api-contract.toml",
 ]
 
 [path."src/go/cmd/piper-plus/version.go"]
@@ -3256,6 +3316,7 @@ specs = [
 [path."src/go/piperplus/streaming_inference_count_test.go"]
 specs = [
     "feature-matrix.toml",
+    "streaming-api-contract.toml",
 ]
 
 [path."src/go/piperplus/synthesize.go"]
@@ -3719,6 +3780,7 @@ specs = [
     "cli-flag-contract.toml",
     "feature-matrix.toml",
     "ort-session-contract.toml",
+    "streaming-api-contract.toml",
 ]
 
 [path."src/python_run/piper_plus/_vendor/g2p_en/provenance.json"]
@@ -3911,6 +3973,11 @@ specs = [
     "feature-matrix.toml",
 ]
 
+[path."src/python_run/tests/test_cli_streaming.py"]
+specs = [
+    "streaming-api-contract.toml",
+]
+
 [path."src/python_run/tests/test_config_fallback.py"]
 specs = [
     "feature-matrix.toml",
@@ -4010,6 +4077,7 @@ specs = [
 [path."src/python_run/tests/test_piper_plus_api.py"]
 specs = [
     "feature-matrix.toml",
+    "streaming-api-contract.toml",
     "text-splitter-contract.toml",
 ]
 
@@ -4094,6 +4162,7 @@ specs = [
 [path."src/python_run/tests/test_voice_streaming.py"]
 specs = [
     "feature-matrix.toml",
+    "streaming-api-contract.toml",
 ]
 
 [path."src/python_run/tests/test_voice_timing.py"]
@@ -4135,12 +4204,14 @@ specs = [
     "feature-matrix.toml",
     "ort-session-contract.toml",
     "phoneme-timing-contract.toml",
+    "streaming-api-contract.toml",
 ]
 
 [path."src/rust/piper-cli/tests/test_cli_smoke.rs"]
 specs = [
     "feature-matrix.toml",
     "inference-input-contract.toml",
+    "streaming-api-contract.toml",
 ]
 
 [path."src/rust/piper-core/"]
@@ -4400,6 +4471,7 @@ specs = [
 [path."src/rust/piper-core/tests/test_streaming_api.rs"]
 specs = [
     "feature-matrix.toml",
+    "streaming-api-contract.toml",
 ]
 
 [path."src/rust/piper-core/tests/test_swedish_integration.rs"]
@@ -5113,6 +5185,7 @@ specs = [
 [path."src/wasm/openjtalk-web/test/js/test-piper-plus-sentence-paths.js"]
 specs = [
     "feature-matrix.toml",
+    "streaming-api-contract.toml",
 ]
 
 [path."src/wasm/openjtalk-web/test/js/test-piper-plus-speaker-embedding.js"]
@@ -5267,6 +5340,11 @@ specs = [
 [path."tests/fixtures/phoneme_input/jsonl_prosody_cases.json"]
 specs = [
     "inference-input-contract.toml",
+]
+
+[path."tests/fixtures/text_splitter/contract.json"]
+specs = [
+    "streaming-api-contract.toml",
 ]
 
 [path."tests/scripts/test_cpp_cli_jsonl_prosody.py"]

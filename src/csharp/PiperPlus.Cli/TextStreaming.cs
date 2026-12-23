@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using PiperPlus.Core.Inference;
 using PiperPlus.Core.Phonemize;
+using PiperPlus.Core.Ssml;
 
 namespace PiperPlus.Cli;
 
@@ -18,17 +19,22 @@ namespace PiperPlus.Cli;
 internal static class TextStreaming
 {
     /// <summary>
-    /// The sentences <c>--streaming</c> synthesizes: those of
-    /// <see cref="TextSplitter.SplitSentences"/> when there are two or more,
-    /// otherwise <paramref name="text"/> itself as the one sentence (untrimmed,
-    /// so its audio is that of the non-streaming path).
+    /// The sentences <c>--streaming</c> synthesizes (Issue #1089): those of
+    /// <see cref="TextSplitter.SplitSentences"/>, none for whitespace-only
+    /// input (no inference), and for an SSML input
+    /// (<see cref="SsmlParser.IsSsml"/>) the whole input as one unit, as the
+    /// non-streaming path synthesizes it.
     /// </summary>
     /// <param name="text">The --text input, custom dictionary already applied.</param>
     /// <returns>The sentences to synthesize, in order.</returns>
     internal static IReadOnlyList<string> SplitForStreaming(string text)
     {
-        List<string> sentences = TextSplitter.SplitSentences(text);
-        return sentences.Count > 1 ? sentences : [text];
+        if (SsmlParser.IsSsml(text))
+        {
+            return [text];
+        }
+
+        return TextSplitter.SplitSentences(text);
     }
 
     /// <summary>
