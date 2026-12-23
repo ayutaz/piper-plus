@@ -19,6 +19,8 @@
  * What is NOT checked here (Strategy C is intentionally not implemented in
  * the WASM runtime — see CLAUDE.md):
  *   - ssml_injection.short_text_chars / silence_pad_ms / skip_if_ssml
+ *   - the whole is_short_cases decision; only its SSML half is checked
+ *     against `isSsml`, which synthesize uses to pick the SSML path (#1092)
  *
  * What is checked behaviourally only (private constants in short-text.js):
  *   - trim.threshold_rms (0.01) and trim.min_samples (2205)
@@ -36,6 +38,7 @@ import {
   DEFAULT_HOP_SIZE,
   padPhonemeIds,
   adjustScalesForShortInput,
+  isSsml,
 } from "../../src/index.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -191,4 +194,29 @@ describe("short-text contract — Strategy C (NOT implemented in WASM)", () => {
     assert.strictEqual(typeof fixture.ssml_injection.silence_pad_ms, "number");
     assert.strictEqual(typeof fixture.ssml_injection.skip_if_ssml, "boolean");
   });
+});
+
+describe("short-text contract — is_short_cases, SSML half (#1092)", () => {
+  // The Strategy C rule is "not SSML (^\s*<speak[\s>]) and at most
+  // short_text_chars non-whitespace code points". WASM has no Strategy C,
+  // but it has the SSML half: isSsml. Where a case is within the threshold,
+  // is_short must equal !isSsml(text).
+  const cases = fixture.is_short_cases;
+  const threshold = fixture.ssml_injection.short_text_chars;
+  const countNonWhitespaceCodePoints = (text) =>
+    [...text].filter((ch) => !/\s/u.test(ch)).length;
+
+  it("contract.json carries is_short_cases", () => {
+    assert.ok(Array.isArray(cases) && cases.length > 0);
+  });
+
+  for (const c of cases ?? []) {
+    it(`${c.name}: isSsml agrees with is_short`, () => {
+      if (countNonWhitespaceCodePoints(c.text) > threshold) {
+        assert.strictEqual(c.is_short, false, `${c.name} is over short_text_chars`);
+        return;
+      }
+      assert.strictEqual(isSsml(c.text), !c.is_short);
+    });
+  }
 });
