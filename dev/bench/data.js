@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797928221116,
+  "lastUpdate": 1798018497952,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -4152,6 +4152,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 223.4,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "cb9509366bb4f318bed276ad068be2e6873c9e8f",
+          "message": "fix(short-text): align the Strategy C decision on empty input and SSML (#1403)\n\n* test(short-text): add empty-input is_short_cases and read them in C++ and WASM\n\nEmpty and whitespace-only input is short as in Python; the C++ and WASM tests compare the SSML half of each case with their isSsml.\n\n* fix(short-text): treat empty input as short and use the SSML regex in Python\n\nGo and C# now call empty and whitespace-only input short like Python and Rust; Python is_short_text detects SSML with SSMLParser.is_ssml.\n\n* fix(cpp): read Unicode whitespace around <speak in isSsml\n\nThe detection now matches ^\\s*<speak[\\s>] with Unicode whitespace (U+3000, NBSP) like the other runtimes, instead of ASCII space, tab, CR and LF.\n\n* docs(short-text): state code point count, empty input and SSML check\n\nThe contract now says how Strategy C counts, that empty input is short, and that SSML is ^\\s*<speak[\\s>] with Unicode whitespace.",
+          "timestamp": "2026-12-23T03:54:46-05:00",
+          "tree_id": "e5813db5262bee9694dd1b2afb02caca8a3bb1f4",
+          "url": "https://github.com/ayutaz/piper-plus/commit/cb9509366bb4f318bed276ad068be2e6873c9e8f"
+        },
+        "date": 1798018495565,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0603,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 15.1,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 16.6,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 521.8,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 232.2,
             "unit": "MB"
           },
           {
