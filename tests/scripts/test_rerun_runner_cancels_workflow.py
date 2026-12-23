@@ -169,3 +169,122 @@ def test_runs_are_not_cancelled_by_each_other(doc):
     concurrency = doc["concurrency"]
     assert "github.event.workflow_run.id" in concurrency["group"]
     assert concurrency["cancel-in-progress"] is False
+
+
+# ---------------------------------------------------------------------------
+# A concurrent re-run (a person, or another tool) between the attempt check
+# and the POST makes GitHub answer HTTP 403 "This workflow is already
+# running". The job follows that re-run instead of failing (run 51312345884).
+# ---------------------------------------------------------------------------
+
+_FAKE_GH = r"""#!/usr/bin/env bash
+# Fake gh: answers the calls of the rerun job from files in $FAKE_DIR.
+args="$*"
+echo "$args" >> "$FAKE_DIR/calls"
+case "$args" in
+  *"--method POST"*rerun-failed-jobs*)
+    if [ -f "$FAKE_DIR/post_fails" ]; then
+      echo "gh: This workflow is already running (HTTP 403)" >&2
+      exit 1
+    fi
+    echo 2 > "$FAKE_DIR/attempt"
+    exit 0 ;;
+  *"--method POST"*/rerun*)
+    if [ -f "$FAKE_DIR/gate_post_fails" ]; then
+      echo "gh: This workflow is already running (HTTP 403)" >&2
+      exit 1
+    fi
+    exit 0 ;;
+  *"/statuses"*)
+    echo "https://github.com/o/r/actions/runs/7" ;;
+  *".path"*)
+    echo ".github/workflows/required_status_check_gate.yml" ;;
+  *"--jq .status"*)
+    cat "$FAKE_DIR/gate_status" ;;
+  *'.run_attempt) \(.status)'*)
+    echo "$(cat "$FAKE_DIR/attempt") completed" ;;
+  *".run_attempt"*)
+    cat "$FAKE_DIR/attempt" ;;
+  *)
+    echo "unexpected gh call: $args" >&2
+    exit 2 ;;
+esac
+"""
+
+
+def _run_rerun_step(doc, tmp_path, *, attempt_after_post_failure, gate_status=None):
+    """Run the rerun step's script with a fake gh. ``None`` means the POST
+    succeeds; otherwise it fails and the run's attempt becomes that value."""
+    import os
+    import shutil
+    import subprocess
+
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash is required to run the workflow script")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    gh = fake_bin / "gh"
+    gh.write_text(_FAKE_GH, encoding="utf-8")
+    gh.chmod(0o755)
+    (tmp_path / "attempt").write_text("1\n", encoding="utf-8")
+    if attempt_after_post_failure is not None:
+        (tmp_path / "post_fails").write_text("", encoding="utf-8")
+        # The other re-run already started: the attempt moved on.
+        (tmp_path / "attempt").write_text(f"{attempt_after_post_failure}\n", encoding="utf-8")
+        # ...but the job read attempt 1 before the POST.
+        script = _script(doc, "rerun").replace(
+            'attempt="$(gh api "${api}/${RUN_ID}" --jq \'.run_attempt\')"',
+            'attempt=1',
+            1,
+        )
+        assert "attempt=1\n" in script
+    else:
+        script = _script(doc, "rerun")
+    if gate_status is not None:
+        # The gate POST fails; the gate run is then in ``gate_status``.
+        (tmp_path / "gate_post_fails").write_text("", encoding="utf-8")
+        (tmp_path / "gate_status").write_text(f"{gate_status}\n", encoding="utf-8")
+    env = {
+        **os.environ,
+        "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
+        "FAKE_DIR": str(tmp_path),
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_SERVER_URL": "https://github.com",
+        "RUN_ID": "42",
+        # push: the job ends after following the re-run (no gate to re-run).
+        "EVENT": "push" if gate_status is None else "pull_request",
+        "HEAD_SHA": "0" * 40,
+        "WAIT_MINUTES": "1",
+    }
+    return subprocess.run(
+        [bash, "-c", script], env=env, capture_output=True, text=True, timeout=60
+    )
+
+
+def test_rerun_job_re_runs_when_the_attempt_is_still_one(doc, tmp_path):
+    result = _run_rerun_step(doc, tmp_path, attempt_after_post_failure=None)
+    assert result.returncode == 0, result.stderr
+    assert "Re-ran the failed jobs of run 42" in result.stdout
+
+
+def test_rerun_job_follows_a_concurrent_rerun_instead_of_failing(doc, tmp_path):
+    result = _run_rerun_step(doc, tmp_path, attempt_after_post_failure=2)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "re-run elsewhere" in result.stdout
+
+
+def test_rerun_job_fails_when_the_post_fails_and_nothing_re_ran(doc, tmp_path):
+    result = _run_rerun_step(doc, tmp_path, attempt_after_post_failure=1)
+    assert result.returncode != 0
+
+
+def test_rerun_job_accepts_a_gate_run_that_is_already_running(doc, tmp_path):
+    result = _run_rerun_step(doc, tmp_path, attempt_after_post_failure=None, gate_status="in_progress")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "gate run 7 is already running again" in result.stdout
+
+
+def test_rerun_job_fails_when_the_gate_post_fails_on_a_completed_gate(doc, tmp_path):
+    result = _run_rerun_step(doc, tmp_path, attempt_after_post_failure=None, gate_status="completed")
+    assert result.returncode != 0
