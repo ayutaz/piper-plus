@@ -519,12 +519,14 @@ repos:
       # 実在するかを照合する (issue #1046)。 改名・削除で落ちる。
       # [chunk.runtimes] の型名・項目名 (AudioResult / SentenceChunk /
       # SentenceAudio / AudioSink / PiperPlusAudioChunk など) も同じく照合する
-      # (issue #1127)。
+      # (issue #1127)。 [cli] は 5 CLI の --streaming の宣言と文単位合成の
+      # 呼び出し、 [inference_count] は各ランタイムの推論回数テストの実在を
+      # 照合する (issue #1089)。
       - id: streaming-api-contract
         name: Streaming API contract (entry points exist in source)
         entry: uv run --no-sync python scripts/check_streaming_api_contract.py
         language: system
-        files: ^(docs/spec/streaming-api-contract\.toml|scripts/(check_streaming_api_contract|gate_source)\.py|src/python_run/piper_plus/(text_splitter|voice|api/api|api/audio)\.py|src/rust/piper-core/src/(streaming|voice|engine)\.rs|src/csharp/PiperPlus\.Core/(Phonemize/TextSplitter|Inference/(StreamingWriter|PiperSession|SentenceStreamSynthesizer))\.cs|src/go/piperplus/streaming\.go|src/wasm/openjtalk-web/src/(index|streaming-pipeline)\.js|src/cpp/(piper_plus\.h|piper_plus_c_api\.cpp))$
+        files: ^(docs/spec/(streaming-api|cli-flag)-contract\.toml|scripts/(check_streaming_api_contract|check_cli_flag_parity|gate_source)\.py|src/python_run/piper_plus/__main__\.py|src/rust/piper-cli/src/main\.rs|src/go/cmd/piper-plus/(main|streaming)\.go|src/csharp/PiperPlus\.Cli/Program\.cs|src/cpp/main\.cpp|src/python_run/piper_plus/(text_splitter|voice|api/api|api/audio)\.py|src/rust/piper-core/src/(streaming|voice|engine)\.rs|src/csharp/PiperPlus\.Core/(Phonemize/TextSplitter|Inference/(StreamingWriter|PiperSession|SentenceStreamSynthesizer))\.cs|src/go/piperplus/streaming\.go|src/wasm/openjtalk-web/src/(index|streaming-pipeline)\.js|src/cpp/(piper_plus\.h|piper_plus_c_api\.cpp))$
         pass_filenames: false
 
       # Swift G2P xcframework ABI / JSON envelope / default-language の

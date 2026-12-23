@@ -130,6 +130,48 @@ expires = "2027-01-31"
 reason = "The --output-timing CLI test (#1084): same as json_input_flag_writes_the_same_wav_as_plain_stdin, #[ignore] and no workflow runs ignored tests."
 
 [[entry]]
+runtime = "rust"
+test = "streaming_writes_raw_pcm_to_stdout_sentence_by_sentence"
+kind = "tracked"
+expires = "2027-01-31"
+reason = "The --streaming CLI tests (#1089): same as json_input_flag_writes_the_same_wav_as_plain_stdin, #[ignore] (needs the test model and ONNX Runtime) and no workflow runs ignored tests. The one-inference-per-sentence rule is covered by the non-ignored piper-core test_streaming_api tests, and the conflict rejections by the non-ignored CLI tests."
+
+[[entry]]
+runtime = "rust"
+test = "streaming_batch_lines_are_split_into_sentences"
+kind = "tracked"
+expires = "2027-01-31"
+reason = "Same as streaming_writes_raw_pcm_to_stdout_sentence_by_sentence: #[ignore] and no workflow runs ignored tests."
+
+[[entry]]
+runtime = "rust"
+test = "streaming_jsonl_stdin_streams_phoneme_ids_and_text_lines"
+kind = "tracked"
+expires = "2027-01-31"
+reason = "Same as streaming_writes_raw_pcm_to_stdout_sentence_by_sentence: #[ignore] and no workflow runs ignored tests."
+
+[[entry]]
+runtime = "rust"
+test = "streaming_passes_speaker_embedding"
+kind = "tracked"
+expires = "2027-01-31"
+reason = "Same as streaming_writes_raw_pcm_to_stdout_sentence_by_sentence: #[ignore] and no workflow runs ignored tests."
+
+[[entry]]
+runtime = "rust"
+test = "streaming_ssml_text_is_one_chunk"
+kind = "tracked"
+expires = "2027-01-31"
+reason = "Same as streaming_writes_raw_pcm_to_stdout_sentence_by_sentence: #[ignore] and no workflow runs ignored tests."
+
+[[entry]]
+runtime = "rust"
+test = "streaming_whitespace_text_writes_nothing"
+kind = "tracked"
+expires = "2027-01-31"
+reason = "Same as streaming_writes_raw_pcm_to_stdout_sentence_by_sentence: #[ignore] and no workflow runs ignored tests."
+
+[[entry]]
 runtime = "python"
 test = "src/python/tests/test_export_onnx.py::*"
 reason_pattern = "^ONNX export not supported(?: with current PyTorch version)?: "
