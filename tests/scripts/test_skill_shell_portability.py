@@ -35,6 +35,8 @@ PORTABLE_SKILLS = [
     SKILLS_DIR / "precheck" / "SKILL.md",
     SKILLS_DIR / "run-tests" / "SKILL.md",
     SKILLS_DIR / "release-prep" / "SKILL.md",
+    SKILLS_DIR / "check-runtime-parity" / "SKILL.md",
+    SKILLS_DIR / "implement-cross-runtime" / "SKILL.md",
 ]
 SYNTAX_ONLY_MARKER = "<!-- skill-shell-test: syntax-only -->"
 FENCE_RE = re.compile(r"^```(?:bash|sh)\n(?P<body>.*?)^```", re.MULTILINE | re.DOTALL)
