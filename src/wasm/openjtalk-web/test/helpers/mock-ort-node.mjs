@@ -34,6 +34,7 @@ export const InferenceSession = {
       outputNames: ["output"],
       async run(feeds) {
         const record = {
+          input: Array.from(feeds.input.data, Number),
           scales: Array.from(feeds.scales.data),
           speakerEmbeddingDims: feeds.speaker_embedding?.dims ?? null,
           speakerEmbeddingMask: feeds.speaker_embedding_mask

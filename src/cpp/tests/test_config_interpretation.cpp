@@ -14,6 +14,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -87,6 +88,16 @@ void expectScales(const json& expected, float noiseScale, float lengthScale, flo
     EXPECT_NEAR(noiseW, expected.at("noise_w").get<float>(), kTolerance) << name;
 }
 
+// The keys a phoneme_type case writes into config.json next to phoneme_type
+// (`config`, e.g. num_languages / language_id_map). None when it has no
+// `config`.
+void addCaseConfig(const json& c, json& cfg) {
+    if (!c.contains("config")) return;
+    for (const auto& [key, value] : c.at("config").items()) {
+        cfg[key] = value;
+    }
+}
+
 // What the error of a failed load must contain: "<prefix><code>".
 std::string expectedErrorText(const json& section, const std::string& code) {
     return section.at("error_prefix").get<std::string>() + code;
@@ -145,6 +156,7 @@ TEST(ConfigPhonemeType, ParsePhonemizeConfigFollowsEveryFixtureCase) {
         if (c.at("present").get<bool>()) {
             cfg["phoneme_type"] = c.at("value");
         }
+        addCaseConfig(c, cfg);
         piper::PhonemizeConfig pc;
         if (c.contains("expected_error")) {
             const auto want = expectedErrorText(section, c.at("expected_error").get<std::string>());
@@ -324,11 +336,120 @@ TEST_F(ConfigLoadVoice, UnsupportedPhonemeTypeFailsTheLoad) {
         if (!c.contains("expected_error")) continue;
         auto cfg = zeroShotConfig();
         cfg["phoneme_type"] = c.at("value");
+        addCaseConfig(c, cfg);
         const auto err = loadError(kZeroShotModel, cfg, "phoneme_type");
         const auto want = expectedErrorText(section, c.at("expected_error").get<std::string>());
         EXPECT_NE(err.find(want), std::string::npos)
             << c.at("name").get<std::string>() << ": load error was '" << err << "'";
     }
+}
+
+// A phoneme_type case with `config` keys (openjtalk with num_languages 2 and a
+// language_id_map): phoneme_type alone chooses the phonemizer and the ID
+// layout, as in the Python runtime. loadVoice still reads num_languages (the
+// model's lid input defaults to 0), but phonemizeText must not split the text
+// by language or detect one, and the IDs carry no PAD.
+//
+// "[[ a ]]" needs no OpenJTalk dictionary, so the layout is checked exactly.
+// "[[ a ]] hello" has a Latin word the multilingual path would detect as
+// English; the openjtalk path hands it to the Japanese phonemizer and detects
+// nothing.
+TEST_F(ConfigLoadVoice, PhonemeTypeAloneChoosesThePhonemizerAndTheIdLayout) {
+    int checked = 0;
+    for (const auto& c : fixture().at("phoneme_type").at("cases")) {
+        if (c.contains("expected_error") || !c.contains("config")) continue;
+        const auto name = c.at("name").get<std::string>();
+        auto cfg = zeroShotConfig();
+        if (c.at("present").get<bool>()) {
+            cfg["phoneme_type"] = c.at("value");
+        } else {
+            cfg.erase("phoneme_type");
+        }
+        addCaseConfig(c, cfg);
+        piper::Voice* voice = nullptr;
+        ASSERT_NO_THROW(voice = &loadShared(kZeroShotModel, cfg, "phoneme_type_" + name)) << name;
+        ++checked;
+
+        const bool openjtalk = c.at("expected_kind").get<std::string>() == "openjtalk";
+        const auto& pc = voice->phonemizeConfig;
+        EXPECT_EQ(pc.phonemeType,
+                  openjtalk ? piper::OpenJTalkPhonemes : piper::MultilingualPhonemes)
+            << name;
+        EXPECT_EQ(pc.interspersePad, !openjtalk) << name;
+
+        // The case's language keys reached the voice, so the num_languages
+        // branch of loadVoice ran (it defaults the lid input to 0).
+        const auto& caseConfig = c.at("config");
+        const int numLanguages = caseConfig.value("num_languages", 1);
+        EXPECT_EQ(voice->modelConfig.numLanguages, numLanguages) << name;
+        if (numLanguages > 1) {
+            ASSERT_TRUE(voice->synthesisConfig.languageId.has_value()) << name;
+            EXPECT_EQ(*voice->synthesisConfig.languageId, 0) << name;
+        }
+        if (caseConfig.contains("language_id_map")) {
+            ASSERT_TRUE(voice->modelConfig.languageIdMap.has_value()) << name;
+            EXPECT_EQ(voice->modelConfig.languageIdMap->size(),
+                      caseConfig.at("language_id_map").size())
+                << name;
+        }
+
+        const auto idOf = [&](piper::Phoneme p) {
+            const auto it = pc.phonemeIdMap.find(p);
+            EXPECT_NE(it, pc.phonemeIdMap.end())
+                << name << ": no id for U+" << std::hex << static_cast<uint32_t>(p);
+            return it == pc.phonemeIdMap.end() ? piper::PhonemeId{-1} : it->second.front();
+        };
+        // The IDs textToAudio sends for a sentence of phonemizeText.
+        const auto idsOf = [&](const piper::PhonemizeResult& r, std::size_t i) {
+            auto idConfig = piper::phonemeIdConfigFor(pc, r.eos.at(i));
+            std::vector<piper::PhonemeId> ids;
+            std::map<piper::Phoneme, std::size_t> missing;
+            piper::phonemes_to_ids(r.phonemes.at(i), idConfig, ids, missing);
+            return ids;
+        };
+
+        piper::PhonemizeResult inlineOnly;
+        piper::phonemizeText(*voice, "[[ a ]]", inlineOnly);
+        ASSERT_EQ(inlineOnly.phonemes.size(), 1u) << name;
+        std::vector<piper::PhonemeId> want;
+        if (openjtalk) {
+            // openjtalk frames the phonemes itself, with no PAD.
+            EXPECT_EQ(inlineOnly.phonemes[0], (std::vector<piper::Phoneme>{U'^', U'a', U'$'}))
+                << name;
+            want = {idOf(U'^'), idOf(U'a'), idOf(U'$')};
+        } else {
+            EXPECT_EQ(inlineOnly.phonemes[0], (std::vector<piper::Phoneme>{U'a'})) << name;
+            want = {idOf(U'^'), pc.idPad, idOf(U'a'), pc.idPad, idOf(U'$')};
+        }
+        EXPECT_EQ(idsOf(inlineOnly, 0), want) << name;
+
+        piper::PhonemizeResult mixed;
+        piper::phonemizeText(*voice, "[[ a ]] hello", mixed);
+        ASSERT_EQ(mixed.phonemes.size(), 1u) << name;
+        if (openjtalk) {
+            EXPECT_FALSE(mixed.detectedLanguageId.has_value())
+                << name << ": openjtalk detected language id "
+                << mixed.detectedLanguageId.value_or(-1);
+            ASSERT_FALSE(mixed.phonemes[0].empty()) << name;
+            EXPECT_EQ(mixed.phonemes[0].front(), U'^') << name;
+            // The Japanese phonemizer reads "hello" (or drops it without an
+            // OpenJTalk dictionary); the English G2P would write its schwa.
+            EXPECT_EQ(std::count(mixed.phonemes[0].begin(), mixed.phonemes[0].end(), U'\u0259'), 0)
+                << name << ": the English G2P read the Latin word";
+            const auto ids = idsOf(mixed, 0);
+            ASSERT_GE(ids.size(), 3u) << name;
+            EXPECT_EQ(ids.front(), idOf(U'^')) << name;
+            EXPECT_EQ(ids[1], idOf(U'a')) << name << ": a PAD after BOS";
+            EXPECT_EQ(std::count(ids.begin(), ids.end(), pc.idPad), 0) << name << ": PAD in IDs";
+        } else if (caseConfig.contains("language_id_map") &&
+                   caseConfig.at("language_id_map").contains("en")) {
+            ASSERT_TRUE(mixed.detectedLanguageId.has_value()) << name;
+            EXPECT_EQ(*mixed.detectedLanguageId,
+                      caseConfig.at("language_id_map").at("en").get<int64_t>())
+                << name;
+        }
+    }
+    EXPECT_GE(checked, 1) << "no phoneme_type case with config keys";
 }
 
 TEST_F(ConfigLoadVoice, SpeakerEmbeddingWidthComesFromTheModelInput) {

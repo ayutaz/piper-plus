@@ -12,13 +12,18 @@ import (
 )
 
 // createPhonemizer builds the appropriate Phonemizer based on VoiceConfig.
-// For multilingual models, creates MultilingualPhonemizer over the
-// language_id_map. For single-language models, creates the language-specific
-// phonemizer: Japanese for phoneme_type "openjtalk", otherwise the config's
-// language code. A single-language "multilingual" / "bilingual" config with
-// no language code gets a MultilingualPhonemizer over
+// phoneme_type "openjtalk" always gets the Japanese phonemizer, whatever
+// num_languages / language_id_map say, as the Python runtime reads it
+// (docs/spec/inference-input-contract.toml [phoneme_type]). Other
+// multilingual models get a MultilingualPhonemizer over the
+// language_id_map; other single-language models the phonemizer of the
+// config's language code. A single-language "multilingual" / "bilingual"
+// config with no language code gets a MultilingualPhonemizer over
 // defaultMultilingualLanguages, as the Python runtime does.
 func createPhonemizer(config *VoiceConfig, dicts *dictData) (phonemize.Phonemizer, error) {
+	if config.PhonemeType == PhonemeTypeOpenJTalk {
+		return createSingleLanguagePhonemizer(config, dicts)
+	}
 	if config.IsMultilingual() {
 		return createMultilingualPhonemizer(config.LanguageIDMap, dicts)
 	}
@@ -108,12 +113,12 @@ func singleLanguageCode(config *VoiceConfig) string {
 
 // dictionaryLanguages lists the languages whose dictionaries LoadVoice
 // loads: the language_id_map of a multilingual model, plus, for a
-// single-language model, the language its phonemizer reads. A
-// single-language openjtalk config has no language_id_map
-// (piper_train.preprocess does not write one) and still needs the OpenJTalk
-// dictionary.
+// single-language model or an openjtalk one, the language its phonemizer
+// reads. A single-language openjtalk config has no language_id_map
+// (piper_train.preprocess does not write one), and a multi-language one
+// may lack "ja"; both still need the OpenJTalk dictionary.
 func dictionaryLanguages(config *VoiceConfig) map[string]int64 {
-	if config.IsMultilingual() {
+	if config.IsMultilingual() && config.PhonemeType != PhonemeTypeOpenJTalk {
 		return config.LanguageIDMap
 	}
 	if defaults := defaultMultilingualLanguages(config); defaults != nil {
@@ -216,19 +221,21 @@ func hasInlinePhonemes(segments []phonemize.TextSegment) bool {
 	return false
 }
 
-// inlineLayout is the ID layout text and [[ phonemes ]] input is framed in: a
-// single-language OpenJTalk model takes the training layout BOS, id..., EOS
-// with no PAD (Issue #1068); others take the PostProcessIDs layout.
+// inlineLayout is the ID layout text and [[ phonemes ]] input is framed in:
+// an OpenJTalk model takes the training layout BOS, id..., EOS with no PAD
+// (Issue #1068) whatever num_languages says, as Python
+// PiperVoice.phonemes_to_ids decides by phoneme_type alone; others take the
+// PostProcessIDs layout.
 func (v *Voice) inlineLayout() inlineLayout {
-	if !v.config.IsMultilingual() && v.config.PhonemeType == PhonemeTypeOpenJTalk {
+	if v.config.PhonemeType == PhonemeTypeOpenJTalk {
 		return inlineLayoutOpenJTalk
 	}
 	return inlineLayoutPadded
 }
 
-// openJTalkPhonemeIDs converts the Japanese G2P result of a single-language
-// OpenJTalk model to the training layout BOS, id..., EOS with no PAD, as
-// Python PiperVoice.phonemes_to_ids does (Issue #1068). A leading "^" is
+// openJTalkPhonemeIDs converts the Japanese G2P result of an OpenJTalk
+// model to the training layout BOS, id..., EOS with no PAD, as Python
+// PiperVoice.phonemes_to_ids does (Issue #1068). A leading "^" is
 // the frame's BOS. The utterance ends with its last token when that is a
 // sentence end marker ("$", "?", "?!", "?.", "?~") the map has; otherwise
 // "$" is added. A token missing from the map is dropped. The returned

@@ -1516,6 +1516,51 @@ class TestConfigPhonemeType:
             engine, _ = engine_factory(_PLAIN_INPUTS, config_extra=extra)
             assert engine.phoneme_type == case["expected_kind"]
 
+    @pytest.mark.parametrize("language", ["ja", "en"])
+    @pytest.mark.parametrize(
+        "case",
+        [c for c in _PHONEME_TYPE_CASES if "expected_error" not in c],
+        ids=lambda c: c["name"],
+    )
+    def test_phonemizer_and_id_layout(
+        self, engine_factory, monkeypatch, case, language
+    ):
+        """openjtalk: the Japanese G2P for any language and IDs without PAD,
+        whatever num_languages / language_id_map hold (``PiperVoice``)."""
+        import inference as inference_mod
+
+        extra = dict(case.get("config", {}))
+        if case["present"]:
+            extra["phoneme_type"] = case["value"]
+        engine, session = engine_factory(_PLAIN_INPUTS, config_extra=extra)
+        requested: list[str] = []
+
+        class _FakePhonemizer:
+            def phonemize_with_prosody(self, _text):
+                tokens = ["^", "k", "a", "$"]
+                return tokens, [None] * len(tokens)
+
+        def fake_get_phonemizer(code, *_a, **_kw):
+            requested.append(code)
+            return _FakePhonemizer()
+
+        monkeypatch.setattr(inference_mod, "get_phonemizer", fake_get_phonemizer)
+        engine.synthesize("test", language=language)
+        assert session.last_feed is not None
+        ids, _prosody = inference_mod.text_to_phoneme_ids_and_prosody(
+            "test",
+            engine.phoneme_id_map,
+            language=language,
+            language_id_map=engine.language_id_map,
+            phoneme_type=engine.phoneme_type,
+        )
+        # engine_factory's map: "^" 9, "$" 10, "_" 0, "k" 2, "a" 1.
+        if case["expected_kind"] == "openjtalk":
+            assert requested == ["ja", "ja"]
+            assert ids == [9, 2, 1, 10]
+        else:
+            assert ids == [9, 0, 2, 0, 1, 0, 10]
+
 
 class TestConfigSpeakerEmbeddingDim:
     @pytest.mark.parametrize("case", _DIM_CASES, ids=lambda c: c["name"])

@@ -30,7 +30,9 @@ internal static partial class Program
     ///   <item>No <c>language_id_map</c> (openjtalk models) or no config
     ///         (<c>--test-mode</c>): <c>ja</c>, the earlier default.</item>
     /// </list>
-    /// An explicit <c>--language</c> is used as given.
+    /// An explicit <c>--language</c> is used as given. For an openjtalk model
+    /// the code only gives the language ID: its text is always read with
+    /// <see cref="JapanesePhonemizer"/> (<see cref="ResolveTextModePhonemizer(string, PiperConfig)"/>).
     /// </summary>
     /// <param name="config">The model config, or <c>null</c>.</param>
     /// <returns>A language code for <see cref="ResolveTextModePhonemizer"/>.</returns>
@@ -73,7 +75,16 @@ internal static partial class Program
     /// Resolve the --text mode phonemizer for <paramref name="language"/> and
     /// the model of <paramref name="config"/> (Issue #1070).
     /// <para>
-    /// <paramref name="language"/> picks the G2P only; the model decides how
+    /// An openjtalk model reads the whole text with
+    /// <see cref="JapanesePhonemizer"/> whatever <paramref name="language"/>
+    /// and its <c>language_id_map</c> / <c>num_languages</c> say: no language
+    /// detection and no PAD, as the Python runtime does
+    /// (<c>docs/spec/inference-input-contract.toml</c> <c>[phoneme_type]</c>,
+    /// <c>phonemizer_depends_on = "phoneme_type"</c>).
+    /// </para>
+    /// <para>
+    /// For the other models <paramref name="language"/> picks the G2P only;
+    /// the model decides how
     /// the phonemes become IDs (<see cref="UsesTrainingLayout"/>). A
     /// phonemizer that writes its own BOS/EOS and no PAD (Japanese, Korean)
     /// is put in a <see cref="MultilingualPhonemizer"/> of that one language
@@ -91,8 +102,13 @@ internal static partial class Program
         "ensure DotNetG2PEngine is preserved.")]
     internal static IPhonemizer ResolveTextModePhonemizer(string language, PiperConfig? config)
     {
+        if (config is not null && !UsesTrainingLayout(config))
+        {
+            return ResolveSingleLanguagePhonemizer("ja");
+        }
+
         IPhonemizer phonemizer = ResolveTextModePhonemizer(language);
-        if (phonemizer is MultilingualPhonemizer || !UsesTrainingLayout(config))
+        if (phonemizer is MultilingualPhonemizer || config is null)
         {
             return phonemizer;
         }

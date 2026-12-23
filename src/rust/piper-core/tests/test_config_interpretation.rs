@@ -140,6 +140,14 @@ fn phoneme_type_config(case: &Value) -> String {
     if case["present"].as_bool().unwrap() {
         json["phoneme_type"] = case["value"].clone();
     }
+    // `config` (optional): other keys written next to phoneme_type, e.g. an
+    // openjtalk config with two languages. `expected_kind` does not depend on
+    // them.
+    if let Some(extra) = case.get("config").and_then(Value::as_object) {
+        for (key, value) in extra {
+            json[key] = value.clone();
+        }
+    }
     json.to_string()
 }
 
@@ -159,6 +167,12 @@ fn phoneme_type_follows_the_fixture() {
         if let Some(kind) = case["expected_kind"].as_str() {
             let config = loaded.unwrap_or_else(|e| panic!("{name}: must load, got {e}"));
             assert_eq!(config.phoneme_type.phonemizer_kind(), Some(kind), "{name}");
+            // The case's other keys reached the config (an openjtalk config
+            // with two languages is a multilingual model to the lid input).
+            if let Some(n) = case["config"]["num_languages"].as_u64() {
+                assert_eq!(config.num_languages as u64, n, "{name}");
+                assert_eq!(config.is_multilingual(), n > 1, "{name}");
+            }
         } else {
             let want = case["expected_error"].as_str().unwrap();
             assert_eq!(want, code);

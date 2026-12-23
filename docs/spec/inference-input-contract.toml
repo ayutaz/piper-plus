@@ -511,7 +511,13 @@ forbid = [
 # the ids without PAD (BOS, id..., EOS; a sentence-final question marker in
 # the map ends the utterance instead of EOS), "multilingual" / "bilingual" the
 # multilingual phonemizer and layout (every runtime, the npm library and the
-# Rust WasmPhonemizer included).
+# Rust WasmPhonemizer included). The phonemizer and the layout follow
+# phoneme_type alone: an "openjtalk" config whose language_id_map has two or
+# more languages (num_languages > 1) still reads the whole text with the
+# Japanese phonemizer, detects no language, and writes the ids without PAD, as
+# Python PiperVoice does (before this, Go used the multilingual phonemizer and
+# the padded layout for such a config). The lid given to the model is outside
+# this rule (see [language_id]). Fixture case: openjtalk_multi_language.
 # language_id_map is required only when num_languages > 1; a single-language
 # config without it loads (the warning for a missing map is #1019's rule), so
 # an absent phoneme_type (= multilingual) does not by itself demand the map.
@@ -525,6 +531,7 @@ checked_when = "voice-load"
 non_string_value = "error"
 phonemizer = { openjtalk = "japanese", multilingual = "multilingual" }
 language_id_map_required_when = "num_languages > 1"
+phonemizer_depends_on = "phoneme_type"    # not num_languages / language_id_map
 fixture = "tests/fixtures/config/config_interpretation_cases.json"
 consumers = [
     { runtime = "python-runtime", path = "src/python_run/tests/test_config_interpretation_contract.py" },

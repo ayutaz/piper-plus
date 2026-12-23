@@ -130,6 +130,8 @@ public sealed class ConfigInterpretationContractTests : IDisposable
                 // The raw JSON value: a string, null or a number.
                 root["phoneme_type"] = JsonNode.Parse(c.GetProperty("value").GetRawText());
             }
+
+            WriteCaseConfig(c, root);
         });
 
         if (c.TryGetProperty("expected_error", out JsonElement error))
@@ -141,6 +143,7 @@ public sealed class ConfigInterpretationContractTests : IDisposable
         }
 
         PiperConfig config = PiperConfig.LoadFromFile(configPath);
+        AssertCaseConfigLoaded(c, config);
         Assert.Equal(c.GetProperty("expected_kind").GetString(), PiperConfig.ResolvePhonemeType(config.PhonemeType));
     }
 
@@ -185,6 +188,8 @@ public sealed class ConfigInterpretationContractTests : IDisposable
             {
                 root["phoneme_type"] = JsonNode.Parse(c.GetProperty("value").GetRawText());
             }
+
+            WriteCaseConfig(c, root);
         });
 
         using var session = new InferenceSession(modelPath);
@@ -196,8 +201,17 @@ public sealed class ConfigInterpretationContractTests : IDisposable
             return;
         }
 
-        using var model = new PiperModel(session, PiperConfig.LoadFromFile(configPath));
+        PiperConfig config = PiperConfig.LoadFromFile(configPath);
+        AssertCaseConfigLoaded(c, config);
+        using var model = new PiperModel(session, config);
         Assert.True(model.SampleRate > 0);
+
+        // The kind does not depend on the other keys: an openjtalk config
+        // with two languages is still openjtalk. The phonemizer and the ID
+        // layout the CLI picks from it are checked end to end in
+        // PiperPlus.Cli.Tests/ConfigInterpretationCliTests.cs (the Core has
+        // no text-to-phonemizer selection of its own).
+        Assert.Equal(c.GetProperty("expected_kind").GetString(), PiperConfig.ResolvePhonemeType(config.PhonemeType));
     }
 
     [Fact]
@@ -410,6 +424,45 @@ public sealed class ConfigInterpretationContractTests : IDisposable
     private static JsonElement Case(string section, string name) =>
         Section(section).GetProperty("cases").EnumerateArray()
             .Single(c => c.GetProperty("name").GetString() == name);
+
+    /// <summary>
+    /// Writes the case's optional <c>config</c> keys (e.g.
+    /// <c>num_languages</c>, <c>language_id_map</c>) next to
+    /// <c>phoneme_type</c>. A case without <c>config</c> adds nothing.
+    /// </summary>
+    private static void WriteCaseConfig(JsonElement c, JsonObject root)
+    {
+        if (!c.TryGetProperty("config", out JsonElement extra))
+        {
+            return;
+        }
+
+        foreach (JsonProperty p in extra.EnumerateObject())
+        {
+            root[p.Name] = JsonNode.Parse(p.Value.GetRawText());
+        }
+    }
+
+    /// <summary>The case's <c>config</c> keys the test reads back reached the loaded config.</summary>
+    private static void AssertCaseConfigLoaded(JsonElement c, PiperConfig config)
+    {
+        if (!c.TryGetProperty("config", out JsonElement extra))
+        {
+            return;
+        }
+
+        if (extra.TryGetProperty("num_languages", out JsonElement numLanguages))
+        {
+            Assert.Equal(numLanguages.GetInt32(), config.NumLanguages);
+        }
+
+        if (extra.TryGetProperty("language_id_map", out JsonElement map))
+        {
+            Assert.Equal(
+                map.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetInt32()),
+                config.LanguageIdMap);
+        }
+    }
 
     private static float? Optional(JsonElement obj, string key) =>
         obj.TryGetProperty(key, out JsonElement v) ? v.GetSingle() : null;

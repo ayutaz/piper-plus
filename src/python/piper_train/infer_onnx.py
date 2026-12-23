@@ -916,8 +916,17 @@ def encode_phonemes(
     return EncodedPhonemes(ids, prosody_out, id_tokens)
 
 
-def phonemizer_language(language: str, language_id_map: dict[str, int] | None) -> str:
+def phonemizer_language(
+    language: str,
+    language_id_map: dict[str, int] | None,
+    phoneme_type: str | None = None,
+) -> str:
     """The language code to build the G2P with.
+
+    An openjtalk model (``phoneme_type`` of config.json) reads the whole text
+    with the Japanese G2P, whatever its ``language_id_map`` and the requested
+    language are, as ``PiperVoice`` does (``docs/spec/inference-input-contract.toml``
+    ``[phoneme_type]``).
 
     For multilingual models a Japanese text goes through the multilingual G2P
     of all the model's languages, as in ``piper_train.preprocess``, so that
@@ -925,6 +934,8 @@ def phonemizer_language(language: str, language_id_map: dict[str, int] | None) -
     keep their own G2P: promoting them would let ``UnicodeLanguageDetector``
     send Latin-script text to English.
     """
+    if phoneme_type == "openjtalk":
+        return "ja"
     if (
         language_id_map
         and "-" not in language
@@ -974,12 +985,14 @@ def text_to_phoneme_ids_and_prosody(
         language: Language code dispatched via piper_plus_g2p.get_phonemizer().
             Supported: ja/en/zh/ko/es/pt (BR)/pt-PT (EU)/fr/sv. Multi-language
             inputs (e.g. "ja-en-zh-es-fr-pt") auto-promote to MultilingualPhonemizer.
-        language_id_map: Language-to-ID mapping from config. When the model
-            has more than one language, Japanese text goes through the
-            multilingual phonemizer (see :func:`phonemizer_language`).
+        language_id_map: Language-to-ID mapping from config. When a
+            multilingual model has more than one language, Japanese text goes
+            through the multilingual phonemizer (see :func:`phonemizer_language`).
         phoneme_type: ``phoneme_type`` of config.json. ``"openjtalk"`` selects
-            the layout without PAD. When ``None``, a Japanese model with at
-            most one language is taken for an openjtalk model.
+            the Japanese phonemizer for any ``language`` and the layout
+            without PAD, whatever ``language_id_map`` holds. When ``None``, a
+            Japanese model with at most one language is taken for an
+            openjtalk model.
 
     Returns:
         tuple of (phoneme_ids, prosody_features)
@@ -991,7 +1004,7 @@ def text_to_phoneme_ids_and_prosody(
     encoded = encode_text(
         text,
         phoneme_id_map,
-        get_phonemizer(phonemizer_language(language, language_id_map)),
+        get_phonemizer(phonemizer_language(language, language_id_map, phoneme_type)),
         language=language,
         language_id_map=language_id_map,
         phoneme_type=phoneme_type,

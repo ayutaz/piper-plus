@@ -161,7 +161,10 @@ def _encode(
     PAD between the IDs, or ``BOS, id..., EOS`` for openjtalk models), so
     the short-text padding and trims of ``synthesize`` apply.
     """
-    phonemizer = get_phonemizer(phonemizer_language(language, language_id_map))
+    # openjtalk: the Japanese G2P for any language (phonemizer_language).
+    phonemizer = get_phonemizer(
+        phonemizer_language(language, language_id_map, phoneme_type)
+    )
     return encode_text(
         text,
         phoneme_id_map,

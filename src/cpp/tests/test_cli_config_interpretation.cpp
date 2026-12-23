@@ -104,6 +104,16 @@ CliRun runCli(const json& config, const std::string& stem, const std::string& fl
     return r;
 }
 
+// The keys a phoneme_type case writes into config.json next to phoneme_type
+// (`config`, e.g. num_languages / language_id_map). None when it has no
+// `config`.
+void addCaseConfig(const json& c, json& cfg) {
+    if (!c.contains("config")) return;
+    for (const auto& [key, value] : c.at("config").items()) {
+        cfg[key] = value;
+    }
+}
+
 class CliConfigInterpretation : public ::testing::Test {
    protected:
     void SetUp() override {
@@ -150,6 +160,7 @@ TEST_F(CliConfigInterpretation, UnsupportedPhonemeTypeStopsTheCli) {
                           c.at("expected_error").get<std::string>();
         auto cfg = baseConfig();
         cfg["phoneme_type"] = c.at("value");
+        addCaseConfig(c, cfg);
         const auto r = runCli(cfg, "phoneme_type_" + name, "");
         EXPECT_NE(r.status, 0) << name;
         EXPECT_TRUE(r.wav.empty()) << name;

@@ -1218,6 +1218,99 @@ mod tests {
         assert_eq!(config.language_id_map.get("en"), Some(&1));
     }
 
+    /// The openjtalk cases of the shared fixture
+    /// (tests/fixtures/config/config_interpretation_cases.json), one of them
+    /// with `num_languages` 2 and a `language_id_map` of ja / en, go through
+    /// the synthesis path: `create_phonemizer` gives the Japanese phonemizer
+    /// whatever the language count, it reads the whole text (no language
+    /// detection, the hint ignored), and the ids are BOS, id..., EOS with no
+    /// PAD between them (Python `PiperVoice.phonemes_to_ids` for openjtalk,
+    /// #1082). The lid of a two-language config is that of "ja".
+    #[test]
+    fn test_openjtalk_fixture_cases_ignore_the_language_count()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let read = |relative: &str| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+            Ok(serde_json::from_str(&std::fs::read_to_string(
+                root.join(relative),
+            )?)?)
+        };
+        let fixture = read("tests/fixtures/config/config_interpretation_cases.json")?;
+        // A full map with the Japanese phonemes and "_" (PAD).
+        let model = read("test/models/multilingual-test-medium.onnx.json")?;
+        let cases = fixture["phoneme_type"]["cases"]
+            .as_array()
+            .ok_or("phoneme_type.cases must be an array")?;
+        let mut language_counts = Vec::new();
+        #[cfg(feature = "japanese")]
+        let mut first_ids: Option<Vec<i64>> = None;
+        for case in cases.iter().filter(|c| c["expected_kind"] == "openjtalk") {
+            let name = case["name"].as_str().ok_or("case name")?;
+            let mut json = serde_json::json!({
+                "phoneme_id_map": model["phoneme_id_map"].clone(),
+                "phoneme_type": case["value"].clone(),
+            });
+            if let Some(extra) = case.get("config").and_then(|v| v.as_object()) {
+                for (key, value) in extra {
+                    json[key] = value.clone();
+                }
+            }
+            let config = VoiceConfig::from_json_str(&json.to_string())?;
+            language_counts.push(config.num_languages);
+            let phonemizer = PiperVoice::create_phonemizer(&config, None);
+
+            #[cfg(feature = "japanese")]
+            {
+                let phonemizer = phonemizer?;
+                assert_eq!(phonemizer.language_code(), "ja", "{name}");
+                for text in ["hello world", "\u{4F60}\u{597D}", "hola"] {
+                    assert_eq!(phonemizer.detect_primary_language(text), "ja", "{name}");
+                }
+                if config.needs_lid() {
+                    assert_eq!(config.language_id_map.get("ja"), Some(&0), "{name}");
+                }
+
+                let map = &config.phoneme_id_map;
+                let id = |token: &str| map.get(token).and_then(|ids| ids.first()).copied();
+                let pad = id("_").ok_or("map has no PAD")?;
+                // No pause in the text, so no "_" phoneme from the G2P.
+                let text = "こんにちはhello";
+                let (ids, _) = text_to_ids_and_prosody(phonemizer.as_ref(), &config, text, None)?;
+                assert!(!ids.contains(&pad), "{name}: PAD in {ids:?}");
+                assert_eq!(ids.first().copied(), id("^"), "{name}: BOS");
+                assert_eq!(ids.last().copied(), id("$"), "{name}: EOS");
+                // Exactly the ids of the phonemes, in order: nothing inserted.
+                let (tokens, _, _) = phonemizer.phonemize_with_eos(text, None)?;
+                let mut want = Vec::new();
+                for token in &tokens {
+                    want.extend_from_slice(map.get(token).ok_or("token not in map")?);
+                }
+                assert_eq!(ids, want, "{name}: {tokens:?}");
+                for hint in ["en", "ja", "zh", "es"] {
+                    let (hinted, _) =
+                        text_to_ids_and_prosody(phonemizer.as_ref(), &config, text, Some(hint))?;
+                    assert_eq!(hinted, ids, "{name}: hint {hint}");
+                }
+                match &first_ids {
+                    None => first_ids = Some(ids),
+                    Some(first) => assert_eq!(&ids, first, "{name}: ids depend on the config"),
+                }
+            }
+            #[cfg(not(feature = "japanese"))]
+            assert!(
+                matches!(phonemizer, Err(PiperError::UnsupportedLanguage { .. })),
+                "{name}: openjtalk needs the `japanese` feature, whatever the language count"
+            );
+        }
+        // Both a single-language and a two-language openjtalk config ran.
+        assert!(language_counts.contains(&1), "{language_counts:?}");
+        assert!(
+            language_counts.iter().any(|&n| n >= 2),
+            "{language_counts:?}"
+        );
+        Ok(())
+    }
+
     // -----------------------------------------------------------------------
     // 4. SynthesisRequest construction
     // -----------------------------------------------------------------------

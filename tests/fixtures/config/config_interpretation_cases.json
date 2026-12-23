@@ -75,7 +75,7 @@
     ]
   },
   "phoneme_type": {
-    "description": "config.json 'phoneme_type'. 'present' false means the key is absent. Accepted values are exact, lowercase strings; anything else fails when the voice is loaded with an error that contains the code. 'bilingual' is a legacy alias that every runtime phonemizes as 'multilingual'; 'expected_kind' is the phonemizer the runtime uses. A value that is not a string (null, a number) is unsupported too.",
+    "description": "config.json 'phoneme_type'. 'present' false means the key is absent. Accepted values are exact, lowercase strings; anything else fails when the voice is loaded with an error that contains the code. 'bilingual' is a legacy alias that every runtime phonemizes as 'multilingual'; 'expected_kind' is the phonemizer the runtime uses. A value that is not a string (null, a number) is unsupported too. 'config' (optional) lists other keys written into the config next to phoneme_type; 'expected_kind' does not depend on them: an openjtalk config with two or more languages still reads the whole text with the Japanese phonemizer (no language detection) and writes the ids without PAD.",
     "default": "multilingual",
     "accepted": ["openjtalk", "bilingual", "multilingual"],
     "error_prefix": "piper-plus: config: ",
@@ -84,6 +84,7 @@
       {"name": "omitted", "present": false, "expected_kind": "multilingual"},
       {"name": "multilingual", "present": true, "value": "multilingual", "expected_kind": "multilingual"},
       {"name": "openjtalk", "present": true, "value": "openjtalk", "expected_kind": "openjtalk"},
+      {"name": "openjtalk_multi_language", "present": true, "value": "openjtalk", "config": {"num_languages": 2, "language_id_map": {"ja": 0, "en": 1}}, "expected_kind": "openjtalk"},
       {"name": "bilingual", "present": true, "value": "bilingual", "expected_kind": "multilingual"},
       {"name": "espeak", "present": true, "value": "espeak", "expected_error": "unsupported-phoneme-type"},
       {"name": "text", "present": true, "value": "text", "expected_error": "unsupported-phoneme-type"},

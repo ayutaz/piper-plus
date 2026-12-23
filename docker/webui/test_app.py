@@ -661,6 +661,40 @@ class TestConfigPhonemeType:
             config = ns["_get_config"](model)
             assert ort_utils.parse_phoneme_type(config) == case["expected_kind"]
 
+    @pytest.mark.parametrize("language", ["ja", "en"])
+    @pytest.mark.parametrize(
+        "case",
+        [c for c in _PHONEME_TYPE_CASES if "expected_error" not in c],
+        ids=lambda c: c["name"],
+    )
+    def test_synthesize_passes_the_phoneme_type(self, case, language):
+        """synthesize() hands the parsed phoneme_type to
+        ``piper_train.infer_onnx.text_to_phoneme_ids_and_prosody``, which picks
+        the phonemizer and the ID layout from it alone (openjtalk: Japanese G2P,
+        no PAD, whatever num_languages / language_id_map hold; tested in
+        src/python/tests/test_config_interpretation.py)."""
+        config = {
+            "audio": {"sample_rate": 22050, "hop_size": 256},
+            "phoneme_id_map": {"_": [0], "^": [9], "$": [10], "a": [5]},
+        }
+        config.update(json.loads(json.dumps(case.get("config", {}))))
+        if case["present"]:
+            config["phoneme_type"] = case["value"]
+        calls: list = []
+        synthesize = _load_synthesize([9, 5, 10], config, _SynthSession(), calls)
+        seen: list[dict] = []
+
+        def spy(text, phoneme_id_map, **kwargs):
+            seen.append({"text": text, "phoneme_id_map": phoneme_id_map, **kwargs})
+            return [9, 5, 10], [None, None, None]
+
+        synthesize.__globals__["text_to_phoneme_ids_and_prosody"] = spy
+        synthesize("test", "model.onnx", 0, language, 0.4, 1.0, 0.5)
+        assert len(seen) == 1
+        assert seen[0]["phoneme_type"] == case["expected_kind"]
+        assert seen[0]["language"] == language
+        assert seen[0]["language_id_map"] == config.get("language_id_map", {})
+
 
 class TestConfigSpeakerEmbeddingDim:
     @pytest.mark.parametrize("case", _DIM_CASES, ids=lambda c: c["name"])

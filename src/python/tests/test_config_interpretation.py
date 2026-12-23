@@ -52,9 +52,29 @@ def _expected_triple(expected: dict) -> list[float]:
 
 def _phoneme_type_config(case: dict) -> dict:
     config: dict = {"phoneme_id_map": {"_": [0]}}
+    # Keys the case writes next to phoneme_type (num_languages,
+    # language_id_map); expected_kind does not depend on them.
+    config.update(json.loads(json.dumps(case.get("config", {}))))
     if case["present"]:
         config["phoneme_type"] = case["value"]
     return config
+
+
+LOADABLE_PHONEME_TYPE_CASES = [
+    c for c in PHONEME_TYPE_CASES if "expected_error" not in c
+]
+_LAYOUT_ID_MAP = {"_": [0], "^": [1], "$": [2], "?": [3], "a": [4], "k": [5]}
+
+
+class _FakePhonemizer:
+    """Returns the G2P wrapper ``^ k a $`` (or ``^ k a ?``) for any text."""
+
+    def __init__(self, end: str = "$"):
+        self.end = end
+
+    def phonemize_with_prosody(self, text):
+        tokens = ["^", "k", "a", self.end]
+        return tokens, [None] * len(tokens)
 
 
 def _graph_dim(case: dict):
@@ -101,6 +121,76 @@ class TestParsePhonemeType:
             assert case["expected_error"] in message
         else:
             assert ort_utils.parse_phoneme_type(config) == case["expected_kind"]
+
+
+class TestPhonemeTypeEncoding:
+    """The phonemizer and the id layout ``text_to_phoneme_ids_and_prosody``
+    (infer_onnx CLI, docker WebUI) and ``inference._encode`` use follow
+    ``phoneme_type`` alone: openjtalk reads every text with the Japanese G2P
+    and writes no PAD, whatever ``num_languages`` / ``language_id_map`` and
+    the requested language are (the Python runtime's ``PiperVoice``)."""
+
+    @pytest.mark.parametrize("language", ["ja", "en"])
+    @pytest.mark.parametrize(
+        "case", LOADABLE_PHONEME_TYPE_CASES, ids=lambda c: c["name"]
+    )
+    def test_fixture_case(self, monkeypatch, case, language):
+        import piper_plus_g2p
+
+        config = _phoneme_type_config(case)
+        config["phoneme_id_map"] = dict(_LAYOUT_ID_MAP)
+        requested: list[str] = []
+
+        def fake_get_phonemizer(code, *_a, **_kw):
+            requested.append(code)
+            return _FakePhonemizer()
+
+        monkeypatch.setattr(piper_plus_g2p, "get_phonemizer", fake_get_phonemizer)
+        ids, _prosody = infer_onnx.text_to_phoneme_ids_and_prosody(
+            "test",
+            config["phoneme_id_map"],
+            language=language,
+            language_id_map=config.get("language_id_map", {}),
+            phoneme_type=ort_utils.parse_phoneme_type(config),
+        )
+        if case["expected_kind"] == "openjtalk":
+            assert requested == ["ja"]
+            assert ids == [1, 5, 4, 2]
+        else:
+            assert ids == [1, 0, 5, 0, 4, 0, 2]
+
+    @pytest.mark.parametrize("language", ["ja", "en", "ja-en"])
+    @pytest.mark.parametrize(
+        "case", LOADABLE_PHONEME_TYPE_CASES, ids=lambda c: c["name"]
+    )
+    def test_phonemizer_language(self, case, language):
+        config = _phoneme_type_config(case)
+        kind = ort_utils.parse_phoneme_type(config)
+        language_id_map = config.get("language_id_map", {})
+        code = infer_onnx.phonemizer_language(
+            language, language_id_map, phoneme_type=kind
+        )
+        if case["expected_kind"] == "openjtalk":
+            assert code == "ja"
+        else:
+            assert code == infer_onnx.phonemizer_language(language, language_id_map)
+
+    @pytest.mark.parametrize(
+        "case",
+        [c for c in LOADABLE_PHONEME_TYPE_CASES if c["expected_kind"] == "openjtalk"],
+        ids=lambda c: c["name"],
+    )
+    def test_question_marker_ends_openjtalk_ids(self, case):
+        config = _phoneme_type_config(case)
+        encoded = infer_onnx.encode_text(
+            "test",
+            _LAYOUT_ID_MAP,
+            _FakePhonemizer(end="?"),
+            language="en",
+            language_id_map=config.get("language_id_map", {}),
+            phoneme_type=ort_utils.parse_phoneme_type(config),
+        )
+        assert encoded.phoneme_ids == [1, 5, 4, 3]
 
 
 class TestResolveSpeakerEmbeddingDim:

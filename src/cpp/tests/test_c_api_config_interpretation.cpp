@@ -139,6 +139,16 @@ PiperPlusSynthOptions explicitScales(float noiseScale, float lengthScale, float 
     return o;
 }
 
+// The keys a phoneme_type case writes into config.json next to phoneme_type
+// (`config`, e.g. num_languages / language_id_map). None when it has no
+// `config`.
+void addCaseConfig(const json& c, json& cfg) {
+    if (!c.contains("config")) return;
+    for (const auto& [key, value] : c.at("config").items()) {
+        cfg[key] = value;
+    }
+}
+
 class CApiConfigInterpretation : public ::testing::Test {
    protected:
     void SetUp() override {
@@ -215,6 +225,7 @@ TEST_F(CApiConfigInterpretation, UnsupportedPhonemeTypeFailsCreate) {
         if (!c.contains("expected_error")) continue;
         auto cfg = baseConfig();
         cfg["phoneme_type"] = c.at("value");
+        addCaseConfig(c, cfg);
         auto r = create(cfg, "phoneme_type");
         const auto name = c.at("name").get<std::string>();
         EXPECT_EQ(r.status, PIPER_PLUS_ERR_CONFIG) << name << ": " << r.error;
@@ -224,6 +235,56 @@ TEST_F(CApiConfigInterpretation, UnsupportedPhonemeTypeFailsCreate) {
         EXPECT_NE(r.error.find(want), std::string::npos) << name << ": " << r.error;
         if (r.engine) piper_plus_free(r.engine);
     }
+}
+
+// A phoneme_type case with `config` keys (openjtalk with num_languages 2 and a
+// language_id_map) phonemizes through piper_plus_phonemize as phoneme_type
+// says, whatever the language keys: openjtalk frames the phonemes itself
+// ('^' first) and detects no language, so the Latin word of "[[ a ]] hello"
+// does not make the result English. The multilingual path would start with
+// the block's 'a' and report "en".
+TEST_F(CApiConfigInterpretation, PhonemeTypeWithLanguageKeysPhonemizesAsPhonemeTypeSays) {
+    int checked = 0;
+    for (const auto& c : fixture().at("phoneme_type").at("cases")) {
+        if (c.contains("expected_error") || !c.contains("config")) continue;
+        const auto name = c.at("name").get<std::string>();
+        auto cfg = baseConfig();
+        if (c.at("present").get<bool>()) {
+            cfg["phoneme_type"] = c.at("value");
+        } else {
+            cfg.erase("phoneme_type");
+        }
+        addCaseConfig(c, cfg);
+        auto r = create(cfg, "phoneme_type_" + name);
+        ASSERT_EQ(r.status, PIPER_PLUS_OK) << name << ": " << r.error;
+        ++checked;
+
+        const bool openjtalk = c.at("expected_kind").get<std::string>() == "openjtalk";
+        const auto numLanguages = c.at("config").value("num_languages", 1);
+        EXPECT_EQ(piper_plus_num_languages(r.engine), numLanguages) << name;
+
+        PiperPlusPhonemeResult result;
+        std::memset(&result, 0, sizeof(result));
+        ASSERT_EQ(piper_plus_phonemize(r.engine, "[[ a ]] hello", nullptr, &result), PIPER_PLUS_OK)
+            << name << ": " << piper_plus_get_last_error();
+        ASSERT_NE(result.phonemes, nullptr) << name;
+        ASSERT_NE(result.language, nullptr) << name;
+        const std::string phonemes = result.phonemes;
+        const std::string language = result.language;
+        if (openjtalk) {
+            EXPECT_EQ(phonemes.rfind("^ a", 0), 0u) << name << ": phonemes '" << phonemes << "'";
+            EXPECT_NE(language, "en") << name << ": openjtalk detected a language";
+            // The Japanese phonemizer reads "hello" (or drops it without an
+            // OpenJTalk dictionary); the English G2P would write its schwa
+            // (U+0259, "\xC9\x99" in UTF-8).
+            EXPECT_EQ(phonemes.find("\xC9\x99"), std::string::npos)
+                << name << ": the English G2P read the Latin word: '" << phonemes << "'";
+        } else {
+            EXPECT_EQ(phonemes.rfind("a", 0), 0u) << name << ": phonemes '" << phonemes << "'";
+        }
+        piper_plus_free(r.engine);
+    }
+    EXPECT_GE(checked, 1) << "no phoneme_type case with config keys";
 }
 
 // Every fixture case whose model is in the tree goes through

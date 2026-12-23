@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -42,9 +43,13 @@ type configInterpretationCases struct {
 			Present bool   `json:"present"`
 			// Value is the raw JSON value: a string, or null / a number
 			// for the cases that are not a string.
-			Value         json.RawMessage `json:"value"`
-			ExpectedKind  string          `json:"expected_kind"`
-			ExpectedError string          `json:"expected_error"`
+			Value json.RawMessage `json:"value"`
+			// Config holds other config keys written with phoneme_type
+			// (num_languages, language_id_map); expected_kind does not
+			// depend on them.
+			Config        map[string]any `json:"config"`
+			ExpectedKind  string         `json:"expected_kind"`
+			ExpectedError string         `json:"expected_error"`
 		} `json:"cases"`
 	} `json:"phoneme_type"`
 	SpeakerEmbeddingDim struct {
@@ -173,6 +178,9 @@ func TestConfigInterpretation_PhonemeType(t *testing.T) {
 	for _, tc := range cases.PhonemeType.Cases {
 		t.Run(tc.Name, func(t *testing.T) {
 			extra := map[string]any{}
+			for k, v := range tc.Config {
+				extra[k] = v
+			}
 			if tc.Present {
 				extra["phoneme_type"] = tc.Value
 			}
@@ -220,7 +228,54 @@ func TestConfigInterpretation_PhonemeType(t *testing.T) {
 			default:
 				t.Fatalf("unknown expected_kind %q", tc.ExpectedKind)
 			}
+			checkPhonemeTypeLayout(t, cfg, tc.ExpectedKind)
 		})
+	}
+}
+
+// checkPhonemeTypeLayout frames text and [[ phonemes ]] input through
+// prepareSynthesisRequest, the path Synthesize takes, for a voice with cfg:
+// "openjtalk" gets BOS, id..., EOS with no PAD whatever num_languages /
+// language_id_map say; "multilingual" gets the PostProcessIDs layout. The
+// G2P is a stub (the Japanese one needs the openjtalk build tag); the ID
+// map gains the phonemes the stub and the [[ ]] input use.
+func checkPhonemeTypeLayout(t *testing.T, cfg *VoiceConfig, kind string) {
+	t.Helper()
+	layoutCfg := *cfg
+	layoutCfg.PhonemeIDMap = newInlineTestVoice(false).config.PhonemeIDMap
+	openjtalk := kind == "openjtalk"
+	v := &Voice{config: &layoutCfg, phonemizer: inlineStubPhonemizer{ja: openjtalk}}
+
+	wantLayout := inlineLayoutPadded
+	if openjtalk {
+		wantLayout = inlineLayoutOpenJTalk
+	}
+	if got := v.inlineLayout(); got != wantLayout {
+		t.Errorf("inlineLayout() = %v, want %v (num_languages %d)", got, wantLayout, cfg.NumLanguages)
+	}
+
+	cases := []struct {
+		text                string
+		wantOJT, wantPadded []int64
+	}{
+		{"[[ o i ]]", []int64{1, 11, 8, 2}, []int64{1, 0, 11, 0, 8, 0, 2}},
+		{"ka", []int64{1, 12, 7, 2}, []int64{1, 0, 12, 0, 7, 0, 2}},
+		{"ka?", []int64{1, 12, 7, 3}, []int64{1, 0, 12, 0, 7, 0, 3}},
+	}
+	for _, c := range cases {
+		req, _, err := v.prepareSynthesisRequest(c.text, defaultSynthesisOptions())
+		if err != nil {
+			t.Errorf("prepareSynthesisRequest(%q): %v", c.text, err)
+			continue
+		}
+		want := c.wantPadded
+		if openjtalk {
+			want = c.wantOJT
+		}
+		if !reflect.DeepEqual(req.PhonemeIDs, want) {
+			t.Errorf("prepareSynthesisRequest(%q) ids = %v, want %v (num_languages %d)",
+				c.text, req.PhonemeIDs, want, cfg.NumLanguages)
+		}
 	}
 }
 
@@ -365,5 +420,19 @@ func TestLoadConfig_SpeakerEmbeddingDimNullIsAbsent(t *testing.T) {
 	var serr *SpeakerEmbeddingError
 	if !errors.As(err, &serr) || serr.Code != SpeakerEmbeddingErrDimUnknown {
 		t.Fatalf("error = %v, want dim-unknown", err)
+	}
+}
+
+// TestDictionaryLanguages_OpenJTalkMultiLanguage: an openjtalk config reads
+// all text with the Japanese G2P, so LoadVoice loads the OpenJTalk
+// dictionary even when num_languages > 1 and language_id_map has no "ja".
+func TestDictionaryLanguages_OpenJTalkMultiLanguage(t *testing.T) {
+	cfg := &VoiceConfig{
+		PhonemeType:   PhonemeTypeOpenJTalk,
+		NumLanguages:  2,
+		LanguageIDMap: map[string]int64{"en": 0, "zh": 1},
+	}
+	if _, ok := dictionaryLanguages(cfg)["ja"]; !ok {
+		t.Errorf("dictionaryLanguages(%v) = %v, want one with ja", cfg.LanguageIDMap, dictionaryLanguages(cfg))
 	}
 }

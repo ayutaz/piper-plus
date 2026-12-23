@@ -1582,10 +1582,10 @@ note = "PiperConfig.LoadFromFile と PiperModel の読み込みで検査する (
 
 [feature.cells."C# CLI"]
 status = "implemented"
-files = ["src/csharp/PiperPlus.Cli/Program.cs"]
+files = ["src/csharp/PiperPlus.Cli/Program.cs", "src/csharp/PiperPlus.Cli/TextModePhonemizer.cs"]
 tests = ["src/csharp/PiperPlus.Cli.Tests/ConfigInterpretationCliTests.cs"]
-refs = ["phoneme_type"]
-note = "モデルの読み込み失敗をメッセージにして exit 1"
+refs = ["tests/fixtures/config/config_interpretation_cases.json"]
+note = "モデルの読み込み失敗をメッセージにして exit 1。--text の openjtalk モデルは language_id_map や --language によらず JapanesePhonemizer と PAD なしの ID (TextModePhonemizer.cs)"
 
 [feature.cells."Rust core"]
 status = "implemented"
@@ -1617,7 +1617,7 @@ status = "implemented"
 files = ["src/go/piperplus/config.go", "src/go/piperplus/synthesize.go"]
 tests = ["src/go/piperplus/config_interpretation_test.go"]
 refs = ["configInterpretationFixture"]
-note = "LoadConfig が ErrUnsupportedPhonemeType を返す (以前は espeak を英語 G2P で合成)。NeedsProsody / PhonemeTypeText は Deprecated で残す。2 言語以上の openjtalk の config は従来どおり multilingual G2P を使う"
+note = "LoadConfig が ErrUnsupportedPhonemeType を返す (以前は espeak を英語 G2P で合成)。NeedsProsody / PhonemeTypeText は Deprecated で残す。openjtalk は language_id_map の言語数によらず日本語 G2P と PAD なしの ID (以前は 2 言語以上で multilingual G2P)"
 
 [feature.cells."Go CLI"]
 status = "implemented"
@@ -1663,17 +1663,17 @@ reason = "G2P だけのパッケージ (C API の JNI) で、モデルの config
 
 [feature.cells."Docker python-inference"]
 status = "implemented"
-files = ["docker/python-inference/inference.py", "src/python/piper_train/ort_utils.py"]
+files = ["docker/python-inference/inference.py", "src/python/piper_train/ort_utils.py", "src/python/piper_train/infer_onnx.py"]
 tests = ["docker/python-inference/test_openai_api.py"]
 refs = ["tests/fixtures/config/config_interpretation_cases.json"]
-note = "読み込み時に piper_train.ort_utils.parse_phoneme_type で検査する"
+note = "読み込み時に piper_train.ort_utils.parse_phoneme_type で検査する。openjtalk は言語数によらず日本語 G2P (infer_onnx.phonemizer_language)"
 
 [feature.cells."Docker webui"]
 status = "implemented"
-files = ["docker/webui/app.py", "src/python/piper_train/ort_utils.py"]
+files = ["docker/webui/app.py", "src/python/piper_train/ort_utils.py", "src/python/piper_train/infer_onnx.py"]
 tests = ["docker/webui/test_app.py"]
 refs = ["tests/fixtures/config/config_interpretation_cases.json"]
-note = "読み込み時に検査し、結果を layout に渡す"
+note = "読み込み時に検査し、結果を G2P の選択と layout に渡す (openjtalk は言語数によらず日本語 G2P)"
 
 # ---------------------------------------------------------------------------
 # speaker_embedding_width: speaker_embedding 入力の幅を読み込み時に決める

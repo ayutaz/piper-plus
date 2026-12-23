@@ -170,9 +170,26 @@ def test_piper_voice_feeds_resolved_scales(case):
 
 def _phoneme_type_config(case: dict) -> dict:
     raw = _base_config()
+    # Keys the case writes next to phoneme_type (num_languages,
+    # language_id_map); expected_kind does not depend on them.
+    raw.update(copy.deepcopy(case.get("config", {})))
     if case["present"]:
         raw["phoneme_type"] = case["value"]
     return raw
+
+
+def _loadable_phoneme_type_cases() -> list[dict]:
+    return [c for c in _phoneme_type_cases() if "expected_error" not in c]
+
+
+def _latin_language_id(raw: dict) -> int | None:
+    """The id of ``en`` in the case's language_id_map (a language hint), if any."""
+    return (raw.get("language_id_map") or {}).get("en")
+
+
+# What the fake Japanese G2P returns: the wrapper of phonemize_japanese.
+_FAKE_JA_PHONEMES = ["^", "t", "e", "s", "u", "t", "o", "$"]
+_LAYOUT_ID_MAP = {"_": [0], "^": [1], "$": [2], "?": [3], "a": [4], "k": [5]}
 
 
 @pytest.mark.parametrize("case", _phoneme_type_cases(), ids=lambda c: c["name"])
@@ -206,6 +223,104 @@ def test_piper_config_from_dict_phoneme_type(case):
             PhonemeType.MULTILINGUAL,
             PhonemeType.BILINGUAL,
         )
+
+
+@pytest.mark.parametrize(
+    "case", _loadable_phoneme_type_cases(), ids=lambda c: c["name"]
+)
+def test_phoneme_type_selects_the_phonemizer(case, monkeypatch):
+    """openjtalk reads the whole text with the Japanese G2P, whatever the
+    number of languages and the language hint; the multilingual kind sends
+    Latin-script text elsewhere.
+
+    The Latin text goes through ``PiperVoice.phonemize`` with the ``en`` id of
+    the case's language_id_map, the path a multilingual voice reads as English.
+    """
+    from piper_plus.phonemize import japanese
+
+    calls: list[str] = []
+
+    def fake_phonemize_japanese(text, custom_dict=None):
+        calls.append(text)
+        return list(_FAKE_JA_PHONEMES)
+
+    monkeypatch.setattr(japanese, "phonemize_japanese", fake_phonemize_japanese)
+    monkeypatch.setattr(japanese, "get_default_dictionary", lambda: None)
+
+    raw = _phoneme_type_config(case)
+    voice = PiperVoice(session=None, config=PiperConfig.from_dict(raw))  # type: ignore[arg-type]
+    sentences = voice.phonemize("test", language_id=_latin_language_id(raw))
+    if case["expected_kind"] == "openjtalk":
+        assert calls == ["test"]
+        assert [list(s) for s in sentences] == [_FAKE_JA_PHONEMES]
+    else:
+        assert calls == []
+
+
+@pytest.mark.parametrize(
+    "case", _loadable_phoneme_type_cases(), ids=lambda c: c["name"]
+)
+def test_phoneme_type_selects_the_id_layout(case):
+    """openjtalk ids carry no PAD (``BOS, id..., EOS``; a question ends with
+    its marker), whatever the number of languages; multilingual ids are
+    ``BOS, PAD, (id, PAD)..., EOS``.
+
+    The ``[[ ]]`` inline notation goes through ``PiperVoice.phonemize`` with
+    the case's language hint without calling OpenJTalk.
+    """
+    raw = _phoneme_type_config(case)
+    raw["phoneme_id_map"] = copy.deepcopy(_LAYOUT_ID_MAP)
+    voice = PiperVoice(session=None, config=PiperConfig.from_dict(raw))  # type: ignore[arg-type]
+    language_id = _latin_language_id(raw)
+
+    sentences = voice.phonemize("[[ k a ]]", language_id=language_id)
+    assert len(sentences) == 1
+    ids = voice.phonemes_to_ids(sentences[0])
+    question = voice.phonemize("[[ k a ? ]]", language_id=language_id)
+    question_ids = voice.phonemes_to_ids(question[0])
+    if case["expected_kind"] == "openjtalk":
+        assert ids == [1, 5, 4, 2]
+        assert question_ids == [1, 5, 4, 3]
+        assert voice.phonemes_to_ids(["^", "k", "a", "$"]) == [1, 5, 4, 2]
+    else:
+        assert ids == [1, 0, 5, 0, 4, 0, 2]
+        assert voice.phonemes_to_ids(["^", "k", "a", "$"]) == [1, 0, 5, 0, 4, 0, 2]
+
+
+def test_openjtalk_multi_language_reads_latin_text_with_openjtalk():
+    """The fixture's openjtalk config with two languages, with the real
+    OpenJTalk: Latin text and the ``en`` hint still go to the Japanese G2P,
+    and the ids have no PAD."""
+    pytest.importorskip("pyopenjtalk")
+    from piper_plus.phonemize.japanese import (
+        get_default_dictionary,
+        phonemize_japanese,
+    )
+
+    case = next(
+        c for c in _phoneme_type_cases() if c["name"] == "openjtalk_multi_language"
+    )
+    raw = _phoneme_type_config(case)
+    assert raw["num_languages"] > 1
+    custom_dict = get_default_dictionary()
+    expected = list(
+        phonemize_japanese("test", custom_dict=custom_dict)
+        if custom_dict
+        else phonemize_japanese("test")
+    )
+    body = expected[1:-1]
+    assert expected[0] == "^" and expected[-1] == "$" and body
+    id_map = {"_": [0], "^": [1], "$": [2]}
+    for phoneme in body:
+        id_map.setdefault(phoneme, [len(id_map)])
+    raw["phoneme_id_map"] = id_map
+    voice = PiperVoice(session=None, config=PiperConfig.from_dict(raw))  # type: ignore[arg-type]
+
+    sentences = voice.phonemize("test", language_id=_latin_language_id(raw))
+    assert [list(s) for s in sentences] == [expected]
+    ids = voice.phonemes_to_ids(sentences[0])
+    assert ids == [1] + [id_map[p][0] for p in body] + [2]
+    assert 0 not in ids
 
 
 # ---------------------------------------------------------------------------

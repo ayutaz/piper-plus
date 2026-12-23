@@ -1,6 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using PiperPlus.Core.Config;
+using PiperPlus.Core.Phonemize;
 using Xunit;
 
 namespace PiperPlus.Cli.Tests;
@@ -21,7 +27,11 @@ public sealed class ConfigInterpretationCliTests : IDisposable
 {
     private const string Model = "test/models/multilingual-test-medium.onnx";
     private const string ZeroShotModel = "test/models/zero-shot-test.onnx";
+    private const string FixturePath = "tests/fixtures/config/config_interpretation_cases.json";
     private const string IdsLine = "{\"phoneme_ids\": [1, 10, 0, 11, 0, 12, 0, 13, 0, 14, 0, 12, 0, 11, 0, 10, 0, 2], \"language_id\": 0}";
+
+    private static readonly Lazy<JsonDocument> S_fixture = new(
+        () => JsonDocument.Parse(File.ReadAllText(CliRunner.RepoPath(FixturePath))));
 
     private readonly string _dir = Path.Join(Path.GetTempPath(), "piper-config-cli-" + Guid.NewGuid().ToString("N"));
 
@@ -189,6 +199,118 @@ public sealed class ConfigInterpretationCliTests : IDisposable
 
         Assert.Equal(stored, Program.LoadSpeakerEmbedding(path));
     }
+
+    /// <summary>The <c>phoneme_type</c> cases the runtime accepts (no <c>expected_error</c>).</summary>
+    /// <returns>The case names.</returns>
+    public static TheoryData<string> AcceptedPhonemeTypeCases()
+    {
+        var data = new TheoryData<string>();
+        foreach (JsonElement c in S_fixture.Value.RootElement.GetProperty("phoneme_type").GetProperty("cases").EnumerateArray())
+        {
+            if (!c.TryGetProperty("expected_error", out _))
+            {
+                data.Add(c.GetProperty("name").GetString()!);
+            }
+        }
+
+        return data;
+    }
+
+    /// <summary>
+    /// The phonemizer --text mode builds from a config, for the language the
+    /// CLI resolves (<c>--language</c> omitted) and for an explicit
+    /// <c>--language en</c>: <c>phoneme_type</c> alone decides it. An
+    /// openjtalk config reads the whole text with
+    /// <see cref="JapanesePhonemizer"/> and writes no PAD, also when its
+    /// <c>language_id_map</c> has two languages (case
+    /// <c>openjtalk_multi_language</c>), as the Python runtime does
+    /// (<c>docs/spec/inference-input-contract.toml</c> <c>[phoneme_type]</c>).
+    /// </summary>
+    /// <param name="name">The fixture case.</param>
+    [Theory]
+    [MemberData(nameof(AcceptedPhonemeTypeCases))]
+    public void PhonemeType_PicksPhonemizerAndLayout(string name)
+    {
+        JsonElement c = PhonemeTypeCase(name);
+        PiperConfig config = PiperConfig.LoadFromFile(WritePhonemeTypeConfig(c));
+        bool openjtalk = c.GetProperty("expected_kind").GetString() == "openjtalk";
+
+        Assert.Equal(!openjtalk, Program.UsesTrainingLayout(config));
+        foreach (string language in new[] { Program.DefaultTextLanguage(config), "en" })
+        {
+#pragma warning disable IL2026 // the CLI suppresses the same warning at its call sites
+            IPhonemizer phonemizer = Program.ResolveTextModePhonemizer(language, config);
+#pragma warning restore IL2026
+            if (openjtalk)
+            {
+                Assert.IsType<JapanesePhonemizer>(phonemizer);
+            }
+            else
+            {
+                Assert.IsType<MultilingualPhonemizer>(phonemizer);
+            }
+        }
+    }
+
+    /// <summary>
+    /// End to end: <c>--test-mode --text</c> prints the IDs inference gets.
+    /// An inline phoneme block needs no OpenJTalk dictionary; openjtalk writes
+    /// <c>BOS, a, i, EOS</c> (no PAD), the other kinds
+    /// <c>BOS, PAD, a, PAD, i, PAD, EOS</c>. With and without <c>--language</c>.
+    /// </summary>
+    /// <param name="name">The fixture case.</param>
+    [Theory]
+    [MemberData(nameof(AcceptedPhonemeTypeCases))]
+    public void PhonemeType_TestModeIdsFollowTheKind(string name)
+    {
+        JsonElement c = PhonemeTypeCase(name);
+        string configPath = WritePhonemeTypeConfig(c);
+        Dictionary<string, int[]> map = PiperConfig.LoadFromFile(configPath).PhonemeIdMap!;
+        int bos = map["^"][0], eos = map["$"][0], pad = map["_"][0], a = map["a"][0], i = map["i"][0];
+        long[] expected = c.GetProperty("expected_kind").GetString() == "openjtalk"
+            ? [bos, a, i, eos]
+            : [bos, pad, a, pad, i, pad, eos];
+
+        foreach (string[] language in new[] { Array.Empty<string>(), ["--language", "en"] })
+        {
+            (int exit, string stderr) = CliRunner.Run(
+                [],
+                ["--test-mode", "--config", configPath, "--text", "[[ a i ]]", .. language]);
+
+            Assert.True(exit == 0, $"CLI exited {exit}: {stderr}");
+            Match m = Regex.Match(stderr, @"\[test-mode\] phoneme_ids\(\d+\): \[([^\]]*)\]");
+            Assert.True(m.Success, stderr);
+            long[] ids = m.Groups[1].Value.Split(", ", StringSplitOptions.RemoveEmptyEntries).Select(long.Parse).ToArray();
+            Assert.Equal(expected, ids);
+        }
+    }
+
+    private static JsonElement PhonemeTypeCase(string name) =>
+        S_fixture.Value.RootElement.GetProperty("phoneme_type").GetProperty("cases").EnumerateArray()
+            .Single(c => c.GetProperty("name").GetString() == name);
+
+    /// <summary>
+    /// The multilingual test model's config with the case's
+    /// <c>phoneme_type</c> (removed when absent) and its optional
+    /// <c>config</c> keys written next to it.
+    /// </summary>
+    private string WritePhonemeTypeConfig(JsonElement c) =>
+        WriteConfig(Model, "phoneme-type-" + c.GetProperty("name").GetString() + ".json", root =>
+        {
+            root.Remove("phoneme_type");
+            if (c.GetProperty("present").GetBoolean())
+            {
+                root["phoneme_type"] = JsonNode.Parse(c.GetProperty("value").GetRawText());
+            }
+
+            if (c.TryGetProperty("config", out JsonElement extra))
+            {
+                foreach (JsonProperty p in extra.EnumerateObject())
+                {
+                    root[p.Name] = JsonNode.Parse(p.Value.GetRawText());
+                }
+            }
+        });
 
     private string WriteConfig(string model, string name, Action<JsonObject> edit)
     {

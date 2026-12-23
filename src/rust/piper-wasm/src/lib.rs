@@ -1634,15 +1634,41 @@ mod tests {
                     config.as_object_mut().unwrap().remove("phoneme_type");
                 }
             }
+            // `config` (optional): other keys written next to phoneme_type.
+            if let Some(extra) = case.get("config").and_then(|v| v.as_object()) {
+                for (key, value) in extra {
+                    config[key] = value.clone();
+                }
+            }
             let p = WasmPhonemizer::new(&config.to_string()).unwrap();
             let kind = match p.backend {
                 Backend::Multilingual(_) => "multilingual",
                 Backend::OpenJTalk(_) => "openjtalk",
             };
-            assert_eq!(kind, case["expected_kind"], "{}", case["name"]);
+            let name = &case["name"];
+            assert_eq!(kind, case["expected_kind"], "{name}");
+
+            // What the synthesis path gets: the ids of phonemize(). The
+            // multilingual layout puts a PAD (0) after the BOS; the openjtalk
+            // one never does, whatever the language count, and reads the
+            // whole text as Japanese (the hint is not used).
+            let ids = p.phonemize("ab", None).unwrap().phoneme_ids;
+            assert_eq!(ids.first(), Some(&1), "{name}: BOS in {ids:?}");
+            assert_eq!(ids.last(), Some(&2), "{name}: EOS in {ids:?}");
+            if kind == "openjtalk" {
+                assert!(!ids.contains(&0), "{name}: PAD in {ids:?}");
+                assert_eq!(p.get_supported_languages(), vec!["ja".to_string()]);
+                assert_eq!(p.detect_language("hello"), "ja", "{name}");
+                for hint in ["en", "ja", "es"] {
+                    let hinted = p.phonemize("ab", Some(hint.to_string())).unwrap();
+                    assert_eq!(hinted.phoneme_ids, ids, "{name}: hint {hint}");
+                }
+            } else {
+                assert_eq!(ids.get(1), Some(&0), "{name}: no PAD in {ids:?}");
+            }
             checked += 1;
         }
-        assert_eq!(checked, 4);
+        assert_eq!(checked, 5);
     }
 
     /// The phonemizer does not use the speaker_embedding width, so every

@@ -44,6 +44,11 @@ def _copy_fixture(tmp_path: Path, mutate) -> None:
     target.write_text(json.dumps(data), encoding="utf-8")
 
 
+def _phoneme_type_case(data: dict, name: str) -> dict:
+    """The phoneme_type case called ``name`` (cases are found by name, not index)."""
+    return next(c for c in data["phoneme_type"]["cases"] if c["name"] == name)
+
+
 def test_repository_passes():
     assert _module().main([]) == 0
 
@@ -61,8 +66,12 @@ def test_fixture_cases_follow_the_rule():
         lambda d: d["scales"]["cases"][9]["expected"].update(noise_scale=0.667),
         lambda d: d["scales"]["fallback"].update(noise_w=0.8),
         # espeak accepted, or an absent phoneme_type rejected (#1082).
-        lambda d: d["phoneme_type"]["cases"][4].update(
+        lambda d: _phoneme_type_case(d, "espeak").update(
             expected_kind="multilingual", expected_error=None
+        ),
+        # An openjtalk config with two languages read as multilingual.
+        lambda d: _phoneme_type_case(d, "openjtalk_multi_language").update(
+            expected_kind="multilingual"
         ),
         lambda d: d["phoneme_type"]["cases"][0].update(
             expected_error="unsupported-phoneme-type"
