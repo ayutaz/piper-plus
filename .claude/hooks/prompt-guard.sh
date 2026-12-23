@@ -81,11 +81,34 @@ case "$PROMPT" in
     NOTES+=$'### 新言語追加リマインダー\n'
     NOTES+=$'- `/add-language <lang-code>` skill を使用\n'
     NOTES+=$'- 手順は `/add-language` の本文に従う。Python G2P が正本で、ほかのランタイム (Rust / Go / C# / WASM / C++ / Kotlin / Swift) へ反映する\n'
+    NOTES+=$'- 範囲の確定・契約と共通 fixture・ランタイムごとの担当は `/implement-cross-runtime` の手順に従う\n'
     NOTES+=$'- 反映漏れは `/check-cross-runtime` と `/check-runtime-parity` で確かめる\n'
     NOTES+=$'- 区切りごとにコミット推奨\n'
     NOTES+=$'- 完了後 `/review-language <lang-code>` で 10 エージェント並列レビュー\n'
     ;;
 esac
+
+# Implementation / bug-fix requests. English words are matched on word
+# boundaries of the lower-cased prompt so `prefix` / `suffix` do not fire.
+PROMPT_LC=" $(printf '%s' "$PROMPT" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -c 'a-z0-9\n' ' ') "
+IMPLEMENT_HIT=""
+case "$PROMPT" in
+  *"修正"*|*"実装"*|*"直して"*|*"直す"*|*"バグ"*|*"不具合"*|*"新機能"*|*"機能追加"*|*"機能を追加"*|*"言語追加"*|*"新言語"*|*"言語を追加"*)
+    IMPLEMENT_HIT=1 ;;
+esac
+case "$PROMPT_LC" in
+  *" fix "*|*" fixes "*|*" bugfix "*|*" feat "*|*" feature "*|*" implement "*|*" implementation "*|*" bug "*|*" add language "*)
+    IMPLEMENT_HIT=1 ;;
+esac
+if [ -n "$IMPLEMENT_HIT" ]; then
+  NOTES+=$'### 横展開リマインダー (実装・修正)\n'
+  NOTES+=$'- 同じ規則が 2 つ以上のランタイムにあるなら、コードを書く前に `/implement-cross-runtime` の手順に従う\n'
+  NOTES+=$'- 全ランタイムを同じ PR で直す。直せないものは `docs/spec/feature-matrix.toml` の gap に理由を書く (follow-up issue にしない)\n'
+  NOTES+=$'- 契約と共通 fixture を先に作り、期待値は正本の学習側 Python から取る\n'
+  NOTES+=$'- テストは本番の入口 (CLI / 公開 API / 言語コードの分岐) を通し、全ランタイムで RED → GREEN を記録する\n'
+  NOTES+=$'- 変えた出力の読み手と、同じ種類の処理 (ライブラリの暗黙の処理を含む) を grep で列挙する\n'
+  NOTES+=$'- 最後に `/check-cross-runtime`、PR 本文の `## Runtime Coverage` に全ランタイムの行\n'
+fi
 
 case "$PROMPT" in
   *"テスト追加"*|*"add test"*|*"テストを追加"*)

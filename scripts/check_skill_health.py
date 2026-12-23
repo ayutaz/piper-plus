@@ -69,8 +69,10 @@ SCRIPT_REF_RE = re.compile(
 # slash_cmd). Empty strings are filtered downstream — avoids the mixed
 # capturing / non-capturing alternation surprise where findall returns a
 # flat string list when only one group exists.
+# A slash command starts at a word boundary: ``/python`` in ``src/python/`` is a
+# path segment, not a trigger, and must not count as an overlap.
 TRIGGER_FRAGMENT_RE = re.compile(
-    r"「(?P<quoted>[^」]{6,30})」|(?P<slash>/[a-z][a-z0-9-]+)"
+    r"「(?P<quoted>[^」]{6,30})」|(?<![\w./-])(?P<slash>/[a-z][a-z0-9-]+)(?![\w/])"
 )
 
 
