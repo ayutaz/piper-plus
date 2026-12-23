@@ -182,21 +182,6 @@ void processLine(string line, RunConfig &runConfig, piper::PiperConfig &piperCon
                  piper::Voice &voice, piper::SynthesisResult &result,
                  bool jsonInput, std::unique_ptr<piper::CustomDictionary> &customDict);
 
-// Both loaders live in speaker_embedding_io.hpp so the tests can reach them;
-// see that header for why they were extracted (issue #703).
-static std::vector<float> loadSpeakerEmbeddingBin(const filesystem::path &path) {
-  return piper::loadSpeakerEmbeddingBinIn(path);
-}
-
-std::vector<float> loadSpeakerEmbedding(const filesystem::path &path) {
-  return piper::loadSpeakerEmbeddingIn(
-      path, [](std::size_t actual, std::int64_t expected) {
-        spdlog::warn(
-            "Speaker embedding has {} values, expected {}; padding/truncating",
-            actual, expected);
-      });
-}
-
 // Print the usage notice of the first candidate that names a model with one
 // (docs/reference/model-resolution.md §9). Goes to stderr directly — not
 // spdlog — so --quiet does not hide it, and stdout stays untouched. Printed at
@@ -385,23 +370,6 @@ int main(int argc, char *argv[]) {
       piper::warmupModel(voice.session);
   }
 
-  // Load speaker embedding from file
-  if (runConfig.speakerEmbeddingPath) {
-    try {
-      voice.synthesisConfig.speakerEmbedding =
-          loadSpeakerEmbedding(runConfig.speakerEmbeddingPath.value());
-      spdlog::info("Loaded speaker embedding from {} ({} values)",
-                   runConfig.speakerEmbeddingPath.value().string(),
-                   voice.synthesisConfig.speakerEmbedding->size());
-    } catch (const std::exception &e) {
-      spdlog::error("Failed to load speaker embedding: {}", e.what());
-      return EXIT_FAILURE;
-    }
-  }
-
-  // A model without a speaker_embedding input is warned once, where the
-  // embedding is loaded again below.
-
   // Resolve --language to a numeric language ID
   if (runConfig.language) {
     std::string langStr = runConfig.language.value();
@@ -499,29 +467,37 @@ int main(int argc, char *argv[]) {
     return EXIT_FAILURE;
   }
   if (runConfig.speakerEmbeddingPath) {
-    try {
-      auto emb = loadSpeakerEmbeddingBin(*runConfig.speakerEmbeddingPath);
-      spdlog::info("Loaded speaker embedding: {} dimensions from {}",
-                   emb.size(),
-                   runConfig.speakerEmbeddingPath->string());
-      if (voice.session.hasSpeakerEmbeddingInput) {
-        auto expected =
-            static_cast<size_t>(voice.session.speakerEmbeddingDim);
-        if (emb.size() != expected) {
-          spdlog::error(
-              "Speaker embedding dimension mismatch: file has {} dims, "
-              "model expects {}.",
-              emb.size(), expected);
-          return EXIT_FAILURE;
-        }
-      } else if (!voice.session.takesSpeakerEmbedding()) {
-          // A zero-shot model (speaker_embedding without a mask) uses it, so
-          // only a model with neither input is warned (issue #1422).
-          spdlog::warn(
-              "Model has no speaker_embedding input; --speaker-embedding "
-              "will be ignored.");
-      }
-      voice.synthesisConfig.speakerEmbedding = std::move(emb);
+      // Read once, as .npy or raw float32 told apart by the file's magic, like
+      // the Rust, Go and C# CLIs (speaker_embedding_io.hpp). It used to be read
+      // twice, the second time always as raw, so a .npy file reached the model
+      // with its header bytes as values (issue #1422).
+      try {
+          auto emb = piper::readSpeakerEmbeddingFileIn(*runConfig.speakerEmbeddingPath);
+          if (voice.session.hasSpeakerEmbeddingInput) {
+              // Voice cloning with a mask: the model's own dimension, exactly.
+              auto expected = static_cast<size_t>(voice.session.speakerEmbeddingDim);
+              if (emb.size() != expected) {
+                  spdlog::error(
+                      "Speaker embedding dimension mismatch: file has {} dims, "
+                      "model expects {}.",
+                      emb.size(), expected);
+                  return EXIT_FAILURE;
+              }
+          } else if (voice.session.hasSpeakerEmbedding) {
+              // Zero-shot: 192 values, padded or truncated as the Rust and C# CLIs.
+              piper::fitSpeakerEmbeddingDimIn(emb, [](std::size_t actual, std::int64_t expected) {
+                  spdlog::warn("Speaker embedding has {} values, expected {}; padding/truncating",
+                               actual, expected);
+              });
+          } else {
+              // Only a model with no speaker_embedding input ignores it.
+              spdlog::warn(
+                  "Model has no speaker_embedding input; --speaker-embedding "
+                  "will be ignored.");
+          }
+          spdlog::info("Loaded speaker embedding: {} values from {}", emb.size(),
+                       runConfig.speakerEmbeddingPath->string());
+          voice.synthesisConfig.speakerEmbedding = std::move(emb);
     } catch (const std::exception &e) {
       spdlog::error("Failed to load --speaker-embedding: {}", e.what());
       return EXIT_FAILURE;

@@ -134,10 +134,6 @@ struct ModelSession {
   bool hasSpeakerEmbeddingInput = false;
   int64_t speakerEmbeddingDim = 256;  // ECAPA-TDNN canonical fallback
 
-  // Whether the model reads a speaker embedding: a speaker_embedding input,
-  // with a speaker_embedding_mask or without one (zero-shot, issue #1422).
-  bool takesSpeakerEmbedding() const { return hasSpeakerEmbedding || hasSpeakerEmbeddingInput; }
-
   ModelSession() : onnx(nullptr){};
 };
 

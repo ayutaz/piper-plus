@@ -636,3 +636,41 @@ TEST_F(SpeakerEmbeddingTest, LongEmbeddingIsTruncatedAndReported) {
     EXPECT_EQ(adjust.actual, static_cast<std::size_t>(EXPECTED_DIM + 8));
     EXPECT_FLOAT_EQ(got.back(), 0.75f);
 }
+
+// ===========================================================================
+// readSpeakerEmbeddingFileIn -- the CLI's single read of --speaker-embedding
+// (issue #1422). The format is told by the magic, not the file name, and the
+// values come back unpadded: the CLI decides the length per model.
+// ===========================================================================
+
+TEST_F(SpeakerEmbeddingTest, ReadFileGivesTheNpyValuesUnpadded) {
+    const std::vector<float> values = {0.5f, -1.25f, 2.0f};
+    const auto path = writeNpyV2(tempDir, "three.bin", values);  // not named .npy
+
+    const auto got = piper::readSpeakerEmbeddingFileIn(path);
+
+    ASSERT_EQ(got.size(), values.size()) << "the .npy header was read as values";
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        EXPECT_FLOAT_EQ(got[i], values[i]) << "at index " << i;
+    }
+}
+
+TEST_F(SpeakerEmbeddingTest, ReadFileGivesTheRawValuesUnpadded) {
+    const std::vector<float> values = {1.0f, -2.5f, 0.0f, 3.25f, -0.125f};
+    const auto path = writeRawBinary(tempDir, "raw5.npy", values);  // named .npy, raw inside
+
+    const auto got = piper::readSpeakerEmbeddingFileIn(path);
+
+    ASSERT_EQ(got.size(), values.size());
+    EXPECT_FLOAT_EQ(got.back(), -0.125f);
+}
+
+TEST_F(SpeakerEmbeddingTest, ReadFileRejectsATruncatedNpyHeader) {
+    const auto path = tempDir / "truncated.npy";
+    {
+        std::ofstream f(path, std::ios::binary);
+        const char bytes[] = {'\x93', 'N', 'U', 'M', 'P', 'Y', 1, 0, 100, 0, '{'};
+        f.write(bytes, sizeof(bytes));
+    }
+    EXPECT_THROW(piper::readSpeakerEmbeddingFileIn(path), std::runtime_error);
+}
