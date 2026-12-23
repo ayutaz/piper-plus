@@ -24,6 +24,15 @@
  *
  * What is checked behaviourally only (private constants in short-text.js):
  *   - trim.threshold_rms (0.01) and trim.min_samples (2205)
+ *
+ * stream_cases (Issue #1421), through PiperPlus.synthesizeStreaming:
+ *   - the chunks are the case's `sentences` (Python's split_sentences);
+ *   - sentence i's chunk is fed the same phoneme ids and scales (Strategy A
+ *     padding and Strategy B scales, decided per chunk) and gives the same
+ *     audio as the sentence streamed alone and as synthesize(sentence), so
+ *     a sentence's length does not depend on where it is in the input;
+ *   - no chunk gets Strategy C's silence, whatever `strategy_c` says: the
+ *     WASM runtime has no Strategy C (N/A in short-text-contract.toml).
  */
 
 import { describe, it } from "node:test";
@@ -39,6 +48,8 @@ import {
   padPhonemeIds,
   adjustScalesForShortInput,
   isSsml,
+  PiperPlus,
+  TextChunker,
 } from "../../src/index.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -203,8 +214,7 @@ describe("short-text contract — is_short_cases, SSML half (#1092)", () => {
   // is_short must equal !isSsml(text).
   const cases = fixture.is_short_cases;
   const threshold = fixture.ssml_injection.short_text_chars;
-  const countNonWhitespaceCodePoints = (text) =>
-    [...text].filter((ch) => !/\s/u.test(ch)).length;
+  const countNonWhitespaceCodePoints = (text) => [...text].filter((ch) => !/\s/u.test(ch)).length;
 
   it("contract.json carries is_short_cases", () => {
     assert.ok(Array.isArray(cases) && cases.length > 0);
@@ -219,4 +229,170 @@ describe("short-text contract — is_short_cases, SSML half (#1092)", () => {
       assert.strictEqual(isSsml(c.text), !c.is_short);
     });
   }
+});
+
+describe("short-text contract — stream_cases: a sentence reads the same at any position (#1421)", () => {
+  // Python decides Strategy C once for the whole input and applies it to
+  // every chunk (synthesize_stream_raw); Strategy A / B are decided per
+  // sentence from its phoneme ids. WASM has no Strategy C (N/A in the
+  // contract), so here every sentence must be fed and sound the same
+  // wherever it is, and no chunk may get the 300 ms of Strategy C.
+  const cases = fixture.stream_cases;
+  const SAMPLE_RATE = 22050;
+  const HOP = 256;
+  const FRAMES_PER_ID = 4;
+  const NOISE_SCALE = 0.667;
+  // synthesizeStreaming's default sentenceSilence (0.2 s) after every chunk.
+  const SILENCE_SAMPLES = Math.trunc(0.2 * SAMPLE_RATE);
+
+  class FakeTensor {
+    constructor(type, data, dims) {
+      this.type = type;
+      this.data = data;
+      this.dims = dims;
+    }
+  }
+
+  // One id per non-whitespace code point, so the length of a sentence's ids
+  // (and so Strategy A / B) follows its text.
+  const idsFor = (text) => [
+    1,
+    ...[...text].filter((ch) => !/\s/u.test(ch)).map((ch) => 10 + (ch.codePointAt(0) % 50)),
+    2,
+  ];
+
+  /**
+   * A PiperPlus wired as `_init()` wires it. The phonemizer records each text
+   * it is asked to encode; the session records each run's feeds and returns
+   * FRAMES_PER_ID non-zero frames per id, so added silence would show.
+   */
+  function makePiper() {
+    const runs = [];
+    const encoded = [];
+    const piper = new PiperPlus();
+    piper._ort = { Tensor: FakeTensor };
+    piper._config = {
+      audio: { sample_rate: SAMPLE_RATE, hop_size: HOP },
+      language_id_map: { ja: 0, en: 1 },
+      inference: { noise_scale: NOISE_SCALE, length_scale: 1, noise_w: 0.8 },
+    };
+    piper._session = {
+      inputNames: ["input", "input_lengths", "scales", "lid"],
+      inputMetadata: [],
+      run: async (feeds) => {
+        runs.push(feeds);
+        const n = feeds.input.dims[1];
+        const audio = new Float32Array(n * FRAMES_PER_ID * HOP);
+        for (let i = 0; i < n; i++) {
+          audio.fill((i + 1) / 100, i * FRAMES_PER_ID * HOP, (i + 1) * FRAMES_PER_ID * HOP);
+        }
+        return {
+          output: { data: audio, dims: [1, 1, audio.length] },
+          durations: { data: new Float32Array(n).fill(FRAMES_PER_ID), dims: [1, n] },
+        };
+      },
+    };
+    piper._phonemizer = {
+      detectLanguage: (text) => (/[\u3040-\u30ff\u4e00-\u9fff]/u.test(text) ? "ja" : "en"),
+      encode: (text) => {
+        encoded.push(text);
+        return { phonemeIds: idsFor(text), prosodyFeatures: null };
+      },
+      dispose: () => {},
+    };
+    piper._initialized = true;
+    return { piper, runs, encoded };
+  }
+
+  async function stream(text) {
+    const ctx = makePiper();
+    const chunks = [];
+    await ctx.piper.synthesizeStreaming(text, { onChunk: (chunk) => chunks.push(chunk) });
+    return { ...ctx, chunks };
+  }
+
+  const feedSummary = (feeds) => ({
+    input: [...feeds.input.data].map(Number),
+    scales: [...feeds.scales.data],
+    lid: [...feeds.lid.data].map(Number),
+  });
+
+  it("contract.json carries stream_cases", () => {
+    assert.ok(Array.isArray(cases) && cases.length > 0);
+  });
+
+  for (const c of cases ?? []) {
+    it(`${c.name}: TextChunker splits the text into the case's sentences`, async () => {
+      assert.deepStrictEqual(TextChunker.split(c.text), c.sentences);
+      // And synthesizeStreaming encodes exactly those chunks, one run each.
+      const { encoded, runs, chunks } = await stream(c.text);
+      assert.deepStrictEqual(encoded, c.sentences);
+      assert.strictEqual(runs.length, c.sentences.length);
+      assert.strictEqual(chunks.length, c.sentences.length);
+    });
+
+    it(`${c.name}: each sentence is fed and sounds as when it is alone, without Strategy C (N/A in WASM)`, async () => {
+      const whole = await stream(c.text);
+      for (const [i, sentence] of c.sentences.entries()) {
+        const alone = await stream(sentence);
+        assert.deepStrictEqual(
+          feedSummary(whole.runs[i]),
+          feedSummary(alone.runs[0]),
+          `ids / scales of sentence ${i} (${sentence}) depend on its position`
+        );
+        assert.deepStrictEqual(
+          whole.chunks[i],
+          alone.chunks[0],
+          `audio of sentence ${i} (${sentence}) depends on its position`
+        );
+
+        const single = makePiper();
+        const result = await single.piper.synthesize(sentence);
+        assert.deepStrictEqual(feedSummary(whole.runs[i]), feedSummary(single.runs[0]));
+
+        // The chunk is synthesize()'s audio, then the sentence silence and
+        // nothing else: no Strategy C silence before or after it, even where
+        // the case says Python applies Strategy C (c.strategy_c).
+        const chunk = whole.chunks[i];
+        assert.strictEqual(chunk.length, result.samples.length + SILENCE_SAMPLES);
+        assert.deepStrictEqual(chunk.subarray(0, result.samples.length), result.samples);
+        assert.ok(chunk[0] !== 0, `sentence ${i} starts with added silence`);
+        assert.ok(
+          chunk.subarray(result.samples.length).every((v) => v === 0),
+          `sentence ${i} ends with something other than the sentence silence`
+        );
+        assert.ok(result.samples[result.samples.length - 1] !== 0);
+      }
+    });
+  }
+
+  it("synthesize() of a whole one-sentence input adds no Strategy C silence either", async () => {
+    for (const c of (cases ?? []).filter((c) => c.sentences.length === 1)) {
+      const single = makePiper();
+      const result = await single.piper.synthesize(c.text);
+      const { chunks } = await stream(c.text);
+      assert.deepStrictEqual(result.samples, chunks[0].subarray(0, result.samples.length), c.name);
+      assert.ok(result.samples[0] !== 0, `${c.name} starts with added silence`);
+    }
+  });
+
+  it("the cases exercise Strategy A / B on some chunks and not on others", async () => {
+    let padded = 0;
+    let unpadded = 0;
+    for (const c of cases ?? []) {
+      const { runs } = await stream(c.text);
+      for (const [i, feeds] of runs.entries()) {
+        const bare = idsFor(c.sentences[i]).length;
+        if (feeds.input.dims[1] > bare) {
+          padded++;
+          assert.strictEqual(feeds.input.dims[1], MIN_PHONEME_IDS);
+          assert.ok(feeds.scales.data[0] < NOISE_SCALE - 1e-6, "Strategy B lowers noise_scale");
+        } else {
+          unpadded++;
+        }
+      }
+    }
+    assert.ok(padded > 0, "no chunk was padded");
+    assert.ok(unpadded > 0, "every chunk was padded");
+  });
 });
