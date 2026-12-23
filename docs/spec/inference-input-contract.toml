@@ -315,6 +315,25 @@ emb_dim = 192               # CAM++ architecture (PR #222, v2 zero-shot canonica
 encoder_kind = "cam-plus"
 description = "v2 zero-shot canonical. New v2 exports use this dim; the encoder is a bundled external ONNX artifact, not a local cam_plus.py implementation."
 
+# The --speaker-embedding file of the CLIs (Issue #1422). Python reads .npy
+# only (np.load); Rust, Go, C# and C++ also read raw float32 little-endian,
+# telling the two apart by the .npy magic, not the file name. An .npy file is
+# read alike in all five: tests/fixtures/speaker_embedding/cases.json, made by
+# scripts/regenerate_speaker_embedding_fixture.py, lists the values each case
+# gives or the reason (dtype / fortran_order / truncated) it is an error.
+# A zero-shot model (speaker_embedding without speaker_embedding_mask) gets
+# 192 values in Rust, Go, C# and C++: fewer are padded with zeros, more are
+# truncated, with a warning.
+[speaker_embedding.file]
+npy_magic = "\\x93NUMPY"
+npy_versions = ["1.0", "2.0", "3.0"]
+npy_dtypes = ["<f4", ">f4", "<f8", ">f8"]   # float64 is cast to float32
+npy_order = "C; fortran_order only with at most one dimension above 1"
+npy_short_data = "error (truncated); bytes after the data are ignored"
+raw_format = "float32 little-endian, a multiple of 4 bytes (not read by Python)"
+zero_shot_length = 192
+fixture = "tests/fixtures/speaker_embedding/cases.json"
+
 [speaker_embedding.error_codes]
 prefix = "piper-plus: speaker_embedding: "
 codes = [

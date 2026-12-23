@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 44
-unique_paths = 768
+unique_paths = 773
 
 # Forward index: spec → paths
 
@@ -260,6 +260,7 @@ paths = [
     "src/csharp/PiperPlus.Cli.Tests/JsonlProsodyContractTests.cs",
     "src/csharp/PiperPlus.Cli.Tests/ModelDirEnvTests.cs",
     "src/csharp/PiperPlus.Cli.Tests/RawPhonemesCliTests.cs",
+    "src/csharp/PiperPlus.Cli.Tests/SpeakerEmbeddingFileTests.cs",
     "src/csharp/PiperPlus.Cli.Tests/TextModeCoreEnginesTests.cs",
     "src/csharp/PiperPlus.Cli.Tests/TextModeDefaultLanguageTests.cs",
     "src/csharp/PiperPlus.Cli.Tests/TextStreamingTests.cs",
@@ -272,6 +273,7 @@ paths = [
     "src/csharp/PiperPlus.Cli/InlinePhonemeAssembler.cs",
     "src/csharp/PiperPlus.Cli/JsonlProsodyParser.cs",
     "src/csharp/PiperPlus.Cli/Program.cs",
+    "src/csharp/PiperPlus.Cli/SpeakerEmbeddingFile.cs",
     "src/csharp/PiperPlus.Cli/TextModePhonemizer.cs",
     "src/csharp/PiperPlus.Cli/TextStreaming.cs",
     "src/csharp/PiperPlus.Cli/TimingOutput.cs",
@@ -464,6 +466,7 @@ paths = [
     "src/go/piperplus/short_text.go",
     "src/go/piperplus/short_text_contract_test.go",
     "src/go/piperplus/short_text_test.go",
+    "src/go/piperplus/speaker_embedding_file_test.go",
     "src/go/piperplus/speaker_encoder.go",
     "src/go/piperplus/speaker_encoder_e2e_test.go",
     "src/go/piperplus/speaker_encoder_test.go",
@@ -587,6 +590,7 @@ paths = [
     "src/python_run/tests/test_sentence_silence_default.py",
     "src/python_run/tests/test_short_text_mitigation.py",
     "src/python_run/tests/test_speaker_embedding.py",
+    "src/python_run/tests/test_speaker_embedding_npy_fixture.py",
     "src/python_run/tests/test_ssml_parser_runtime.py",
     "src/python_run/tests/test_swedish_lid_runtime.py",
     "src/python_run/tests/test_swedish_phonemization.py",
@@ -774,6 +778,7 @@ paths = [
     "tests/fixtures/audio-corpus/parity/prosody_phoneme_ids.jsonl",
     "tests/fixtures/g2p/text_prosody_cases.json",
     "tests/fixtures/phoneme_input/jsonl_prosody_cases.json",
+    "tests/fixtures/speaker_embedding/cases.json",
     "tests/scripts/test_cpp_cli_jsonl_prosody.py",
 ]
 
@@ -2068,6 +2073,11 @@ specs = [
     "feature-matrix.toml",
 ]
 
+[path."src/csharp/PiperPlus.Cli.Tests/SpeakerEmbeddingFileTests.cs"]
+specs = [
+    "feature-matrix.toml",
+]
+
 [path."src/csharp/PiperPlus.Cli.Tests/StreamingCliTests.cs"]
 specs = [
     "streaming-api-contract.toml",
@@ -2146,6 +2156,11 @@ specs = [
     "input-sanitize-contract.toml",
     "ort-session-contract.toml",
     "streaming-api-contract.toml",
+]
+
+[path."src/csharp/PiperPlus.Cli/SpeakerEmbeddingFile.cs"]
+specs = [
+    "feature-matrix.toml",
 ]
 
 [path."src/csharp/PiperPlus.Cli/TextModePhonemizer.cs"]
@@ -3287,6 +3302,11 @@ specs = [
     "feature-matrix.toml",
 ]
 
+[path."src/go/piperplus/speaker_embedding_file_test.go"]
+specs = [
+    "feature-matrix.toml",
+]
+
 [path."src/go/piperplus/speaker_encoder.go"]
 specs = [
     "feature-matrix.toml",
@@ -4119,6 +4139,11 @@ specs = [
 ]
 
 [path."src/python_run/tests/test_speaker_embedding.py"]
+specs = [
+    "feature-matrix.toml",
+]
+
+[path."src/python_run/tests/test_speaker_embedding_npy_fixture.py"]
 specs = [
     "feature-matrix.toml",
 ]
@@ -5344,6 +5369,11 @@ specs = [
 ]
 
 [path."tests/fixtures/phoneme_input/jsonl_prosody_cases.json"]
+specs = [
+    "inference-input-contract.toml",
+]
+
+[path."tests/fixtures/speaker_embedding/cases.json"]
 specs = [
     "inference-input-contract.toml",
 ]
