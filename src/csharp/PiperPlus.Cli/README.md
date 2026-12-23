@@ -59,7 +59,7 @@ piper-plus --model tsukuyomi \
 | `--raw-phonemes` | Treat each stdin line as space-separated phonemes; BOS/EOS (and PAD for multilingual models) are added as for text |
 | `--reference-audio` | Reference WAV for voice cloning |
 | `--speaker-encoder-model` | Speaker encoder ONNX (required with `--reference-audio`) |
-| `--speaker-embedding` | Pre-computed speaker embedding (raw float32) |
+| `--speaker-embedding` | Pre-computed speaker embedding (`.npy` float32 / float64, or raw float32 little-endian) |
 | `--use-cuda` / `--gpu-device-id` | Enable CUDA execution provider |
 | `--no-warmup` | Skip ORT warmup (dummy inference at startup) |
 | `--list-models [LANG]` / `--download-model NAME` | Catalog management |
