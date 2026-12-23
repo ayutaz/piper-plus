@@ -138,11 +138,26 @@ echo '{"text":"Hello","language":"en"}' | piper-plus -m model.onnx -d output/
 piper-plus -m model.onnx --batch input.txt -d output/
 ```
 
-### Streaming (raw PCM to stdout)
+### Streaming (sentence by sentence, raw PCM to stdout)
 
 ```bash
-piper-plus -m model.onnx -t "Hello" --streaming | aplay -r 22050 -f S16_LE
+piper-plus -m model.onnx -t "First sentence. Second sentence." --streaming | aplay -r 22050 -f S16_LE
 ```
+
+`--streaming` splits the text into sentences and synthesizes them one at a
+time with `Voice.SynthesizeStream`; each sentence is written to stdout as raw
+PCM int16 little-endian mono (no WAV header), followed by `--sentence-silence`,
+before the next sentence is synthesized. `--output-raw` writes the same format
+but synthesizes each input as one utterance; given together, `--streaming`
+wins. In `--batch` / JSONL input, a text line or `{"text": ...}` entry is
+streamed by sentence and a `{"phoneme_ids": ...}` entry is written whole as
+one chunk followed by `--sentence-silence`. SSML input (`<speak>...`) is one
+chunk, synthesized by the same SSML path as without `--streaming`. Blank text
+writes nothing and is not an error. `--streaming` cannot be combined with an
+explicit `--output-file`, `--output-dir` or `--output-timing`; the CLI stops
+before loading the model with `--streaming cannot be combined with --<flag>`
+(the default `--output-dir` is not a reason to stop). Before #1089,
+`--streaming` was the same as `--output-raw`.
 
 ### CLI flags
 
@@ -161,8 +176,8 @@ piper-plus -m model.onnx -t "Hello" --streaming | aplay -r 22050 -f S16_LE
 | `--sentence-silence` | `0.2` | Silence appended after each utterance (seconds) |
 | `--phoneme-silence` | | Per-phoneme silence in `phoneme:seconds` form; repeat the flag for each phoneme (e.g. `--phoneme-silence p:0.1 --phoneme-silence t:0.05`). The phoneme IDs are split after each listed phoneme, every phrase is synthesized separately, and the given seconds of silence are inserted between them (same rule as the Rust CLI). The phoneme must be in the model's `phoneme_id_map`. The joined audio has no single duration tensor, so it cannot be combined with `--output-timing` |
 | `--device` | `cpu` | Inference device (cpu, cuda, coreml, directml) |
-| `--streaming` | `false` | Write raw PCM int16 to stdout |
-| `--output-raw` | `false` | Same as `--streaming` (legacy alias) |
+| `--streaming` | `false` | Synthesize sentence by sentence and write each sentence to stdout as raw PCM int16 (no WAV header) as soon as it is synthesized. Not with `--output-file`, `--output-dir` or `--output-timing` |
+| `--output-raw` | `false` | Write raw PCM int16 to stdout (no WAV header); each input is synthesized as one utterance |
 | `--batch` | | Batch file with one text line per utterance |
 | `--json-input` | `false` | Boolean: read JSONL (`{phoneme_ids, speaker_id?, ...}` or `{text, language?, ...}`) from stdin. Piped stdin is also read without this flag, but only when neither `--text` nor `--batch` is given: those win over a pipe, so callers that always attach one (`docker run -i`, `subprocess.run(stdin=PIPE)`) can still use them. `--text`, `--batch` and `--json-input` are mutually exclusive |
 | `--output-timing` | | Write phoneme timing to file |
@@ -276,7 +291,7 @@ with those, pass a precomputed `--speaker-embedding` instead.
 
 | Type / Function | Description |
 |-----------------|-------------|
-| `AudioSink` (interface) | Receives audio chunks: `WriteAudio(samples []int16, sampleRate int) error` and `Close() error`. |
+| `AudioSink` (interface) | Receives audio chunks: `WriteAudio(samples []int16, sampleRate int) error` and `Close() error`. `Voice.SynthesizeStream` calls `WriteAudio` once per sentence, right after that sentence is synthesized (every chunk but the last ends with `SentenceSilence`), then `Close` once. SSML input is one chunk made by the SSML path of `Voice.Synthesize` (same parser and input size limit). |
 | `piperplus.NewWriterAudioSink(w io.Writer) *WriterAudioSink` | Wraps an `io.Writer` to write raw PCM int16 LE bytes. |
 
 ### Model Manager / モデル管理

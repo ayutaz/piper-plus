@@ -76,4 +76,21 @@ public sealed class CliScaleRangeTests
             stderr.Split('\n').Select(l => l.TrimEnd('\r')));
         Assert.DoesNotContain("Model not found", stderr, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData("--noise-scale=-0.1", "noise-scale-out-of-range (noise_scale=-0.1")]
+    [InlineData("--length-scale=0", "length-scale-out-of-range (length_scale=0")]
+    [InlineData("--noise-w=5.01", "noise-w-out-of-range (noise_w=5.01")]
+    [Trait("Category", "CLI")]
+    public async Task Cli_Streaming_RejectsBeforeResolvingTheModel(string flag, string expected)
+    {
+        // --streaming (#1089) reads the same flags and stops at the same check,
+        // before the model is resolved and before any PCM is written.
+        (int exitCode, string stdout, string stderr) = await CliIntegrationTests.RunCliAsync(
+            "--model", "no-such-model-for-scale-test", "--text", "hola. adios.", "--streaming", flag);
+        Assert.True(exitCode == 1, $"exit {exitCode}: {stderr}");
+        Assert.Contains("piper-plus: scales: " + expected, stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain("Model not found", stderr, StringComparison.Ordinal);
+        Assert.Equal(string.Empty, stdout);
+    }
 }

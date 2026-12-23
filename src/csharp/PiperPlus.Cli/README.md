@@ -51,7 +51,7 @@ piper-plus --model tsukuyomi \
 | `--output_file`, `-f` | Output WAV path (`-` for stdout) |
 | `--output_dir`, `-d` | Output directory (default: cwd) |
 | `--output_raw` | Raw 16-bit PCM stdout (no WAV header) |
-| `--streaming` | Sentence-level streaming raw PCM to stdout |
+| `--streaming` | Sentence-level streaming raw PCM to stdout (not with `-f` / `-d` / `--output-timing` / `--test-mode`) |
 | `--noise_scale` / `--length_scale` / `--noise_w` | Synthesis params (defaults `0.4 / 1.0 / 0.5`). Ranges: noise scale and noise w `[0, 5]`, length scale `(0, 5]`; out of range, NaN or infinity exits 1 with `piper-plus: scales: <code> (...)` |
 | `--sentence_silence` | Silence after each sentence (default: `0.2` s) |
 | `--phoneme_silence` | Insert silence around specific phonemes (`"<phoneme> <seconds>"`) |
@@ -109,7 +109,7 @@ piper-plus --model tsukuyomi --streaming \
            > stream.pcm
 ```
 
-Multi-sentence text is split via `TextSplitter.SplitSentences` and synthesized one sentence at a time, each written as soon as its inference finishes; the whole input is not synthesized first, so time-to-first-audio is one sentence's inference. Streaming output is raw 16-bit PCM. Library callers get the same loop from `PiperSession.SynthesizeStreamAsync` (`IAsyncEnumerable<SentenceAudio>`) in PiperPlus.Core.
+Multi-sentence text is split via `TextSplitter.SplitSentences` and synthesized one sentence at a time, each written as soon as its inference finishes; the whole input is not synthesized first, so time-to-first-audio is one sentence's inference. Streaming output is raw 16-bit PCM (little-endian, mono, no WAV header) on stdout, each sentence followed by `--sentence-silence` (default `0.2` s). Whitespace-only text is no chunk (no inference); an SSML input (`<speak>...`) is one chunk, as without `--streaming`. Stdin JSONL `text` lines are streamed sentence by sentence; `phoneme_ids` lines and `--raw-phonemes` lines are one chunk each. `--output-raw` is accepted (`--streaming` wins); an explicit `-f/--output-file`, `-d/--output-dir`, `--output-timing` or `--test-mode` is refused before the model is loaded (`--streaming cannot be combined with --<flag>`). Library callers get the same loop from `PiperSession.SynthesizeStreamAsync` (`IAsyncEnumerable<SentenceAudio>`) in PiperPlus.Core.
 
 ## Custom dictionaries / inline phonemes
 

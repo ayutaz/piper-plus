@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"sort"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ayutaz/piper-plus/src/go/phonemize"
 	"github.com/ayutaz/piper-plus/src/go/piperplus/ssml"
@@ -458,11 +459,7 @@ func (v *Voice) synthesizeResolved(ctx context.Context, text string, so Synthesi
 	// Before SSML detection (docs/spec/input-sanitize-contract.toml).
 	text = phonemize.StripControlChars(text)
 	if ssml.IsSSML(text) {
-		return synthesizeSSML(ctx, text, v.config.Audio.SampleRate, func(part string, rate float32) (*SynthesisResult, error) {
-			segment := so
-			segment.LengthScale = so.LengthScale * rate
-			return v.synthesizeResolved(ctx, part, segment)
-		})
+		return v.synthesizeSSMLText(ctx, text, so, (*Voice).synthesizeRequest)
 	}
 
 	req, needsBreakPad, err := v.prepareSynthesisRequest(text, so)
@@ -480,12 +477,63 @@ func (v *Voice) synthesizeResolved(ctx context.Context, text string, so Synthesi
 	return synthResult, nil
 }
 
+// synthesizeSSMLText is the SSML path of both Synthesize and
+// SynthesizeStream (one chunk), so the two read SSML the same way: the input
+// size limit, the parser, the per-segment LengthScale * prosody rate, the
+// Strategy C padding and the breaks. infer runs one segment's inference:
+// Synthesize passes (*Voice).synthesizeRequest and SynthesizeStream passes
+// streamSentenceSynthesize, which tests swap to count inferences.
+//
+// Each segment is phonemized directly, not passed to Synthesize again, so a
+// segment whose text starts with "<speak" (escaped markup) is not parsed as
+// SSML a second time.
+func (v *Voice) synthesizeSSMLText(
+	ctx context.Context,
+	text string,
+	so SynthesisOptions,
+	infer func(*Voice, context.Context, *SynthesisRequest) (*SynthesisResult, error),
+) (*SynthesisResult, error) {
+	return synthesizeSSML(ctx, text, v.config.Audio.SampleRate, func(part string, rate float32) (*SynthesisResult, error) {
+		segmentSo := so
+		segmentSo.LengthScale = so.LengthScale * rate
+		req, needsBreakPad, err := v.prepareSynthesisRequest(part, segmentSo)
+		if err != nil {
+			return nil, err
+		}
+		result, err := infer(v, ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		applyShortTextPadding(result, needsBreakPad)
+		return result, nil
+	})
+}
+
+// maxSSMLInputCodePoints is the largest SSML input, in Unicode code points,
+// that synthesis accepts (docs/spec/ssml-contract.toml [size_limit]; Python's
+// _MAX_SSML_SIZE). #1080 moves this check into ssml.ParseChecked.
+const maxSSMLInputCodePoints = 100000
+
+// parseSSMLChecked is ssml.Parse with the input size limit: an SSML input
+// over maxSSMLInputCodePoints code points is an error, raised before any
+// segment is synthesized.
+func parseSSMLChecked(text string) ([]ssml.Segment, error) {
+	if n := utf8.RuneCountInString(text); n > maxSSMLInputCodePoints {
+		return nil, fmt.Errorf("piperplus: ssml: input too large: %d code points (max %d)", n, maxSSMLInputCodePoints)
+	}
+	return ssml.Parse(text), nil
+}
+
 // Segments are synthesized separately so markup never reaches G2P. A joined
 // result has no single model duration tensor; it must not report fabricated
 // phoneme alignment for the inserted breaks.
 func synthesizeSSML(ctx context.Context, text string, sampleRate int, synthesize func(string, float32) (*SynthesisResult, error)) (*SynthesisResult, error) {
+	segments, err := parseSSMLChecked(text)
+	if err != nil {
+		return nil, err
+	}
 	result := &SynthesisResult{SampleRate: sampleRate}
-	for _, segment := range ssml.Parse(text) {
+	for _, segment := range segments {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}

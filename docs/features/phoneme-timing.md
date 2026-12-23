@@ -135,7 +135,7 @@ piper-plus-cli -m model.onnx --text "Hello" -f speech.wav \
   --output-timing timing.json --timing-format json
 ```
 
-The Rust CLI writes timing only for one `--text` synthesis; with `--stream`,
+The Rust CLI writes timing only for one `--text` synthesis; with `--streaming`,
 `--batch` or JSONL stdin it stops with an error before loading the model.
 `--output-timing -` writes to stdout. The older `--timing FORMAT`, which prints
 the timing to stderr, still works but is deprecated and cannot be combined
@@ -233,4 +233,4 @@ with open("output.srt", "w") as f:
 
 このブランチの C# stdin、Go batch／JSONL、Python `--output-dir` は `--output-timing timing.json` に対し `timing_001.json`, `timing_002.json` のように発話別に保存します。duration を持たないモデルで `--output-timing` を指定すると C#/Go/Rust/Python CLI は失敗します (Rust の旧 `--timing` は警告だけ出して続けます)。
 
-Rust/Go の SSML 分割合成と Rust/Go の phoneme-silence 分割合成は WAV を連結しますが、単一の aligned duration tensor は返しません。Rust/Go とも phoneme-silence と timing (`--output-timing`、Rust では旧 `--timing` も) の同時指定を早期に拒否します。phoneme-silence 単独では従来どおり無音を含む WAV を生成します。C# は `--streaming` と `--output-timing` の同時指定を拒否します。
+Rust/Go の SSML 分割合成と Rust/Go の phoneme-silence 分割合成は WAV を連結しますが、単一の aligned duration tensor は返しません。Rust/Go とも phoneme-silence と timing (`--output-timing`、Rust では旧 `--timing` も) の同時指定を早期に拒否します。phoneme-silence 単独では従来どおり無音を含む WAV を生成します。`--streaming` (文ごとに合成して raw PCM を stdout へ書く) と `--output-timing` の同時指定は、Python runtime / Rust / Go / C# / C++ の全 CLI が拒否します (#1089。契約 `docs/spec/streaming-api-contract.toml` `[cli]`)。

@@ -205,6 +205,7 @@ def test_api_synthesize_accepts_valid_case(tmp_path: Path, case: dict) -> None:
     _apply(tts, case)
     tts.synthesize("test")
     assert list(tts.synthesize_stream("test"))
+    tts.synthesize_ids([1, 2])
 
 
 @pytest.mark.unit
@@ -216,6 +217,14 @@ def test_api_synthesize_rejects_invalid_case(tmp_path: Path, case: dict) -> None
         tts.synthesize("test")
     with pytest.raises(ValueError, match=case["error_code"]):
         list(tts.synthesize_stream("test"))
+    # The phoneme_ids and SSML entry points (the --streaming --json-input and
+    # <speak> chunks) check the same scales before any inference.
+    tts._voice.session.run.reset_mock()
+    with pytest.raises(ValueError, match=case["error_code"]):
+        tts.synthesize_ids([1, 2])
+    with pytest.raises(ValueError, match=case["error_code"]):
+        tts.synthesize_ssml("<speak>test</speak>")
+    tts._voice.session.run.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +251,28 @@ def test_cli_rejects_invalid_flag(
         "piper-plus",
         "--model",
         "missing.onnx",
+        _FLAGS[case["scale"]],
+        str(case["value"]),
+    ]
+    with patch.object(sys, "argv", argv), pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2
+    assert case["error_code"] in capsys.readouterr().err
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("case", _INVALID, ids=_ids(_INVALID))
+def test_cli_streaming_rejects_invalid_flag(
+    case: dict, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``--streaming`` goes through the same flag check, before the model."""
+    from piper_plus.__main__ import main
+
+    argv = [
+        "piper-plus",
+        "--model",
+        "missing.onnx",
+        "--streaming",
         _FLAGS[case["scale"]],
         str(case["value"]),
     ]

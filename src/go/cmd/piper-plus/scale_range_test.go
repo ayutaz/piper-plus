@@ -36,6 +36,15 @@ var scaleFlagNames = map[string]string{
 func runWithScaleFlags(t *testing.T, args []string) error {
 	t.Helper()
 	t.Setenv("PIPER_PLUS_DEFAULT_MODEL", "")
+	// cobra keeps a flag's value and Changed mark between Execute calls (also
+	// those of other tests); start each run without --streaming and with none
+	// of the flags --streaming refuses marked as given.
+	streaming = false
+	for _, name := range append([]string{"streaming"}, streamingRejectedFlagNames()...) {
+		if f := rootCmd.Flags().Lookup(name); f != nil {
+			f.Changed = false
+		}
+	}
 	var buf bytes.Buffer
 	rootCmd.SetArgs(args)
 	rootCmd.SetOut(&buf)
@@ -45,7 +54,8 @@ func runWithScaleFlags(t *testing.T, args []string) error {
 		rootCmd.SetOut(nil)
 		rootCmd.SetErr(nil)
 		noiseScale, lengthScale, noiseW = 0.4, 1.0, 0.5
-		for _, name := range []string{"noise-scale", "length-scale", "noise-w"} {
+		streaming = false
+		for _, name := range []string{"noise-scale", "length-scale", "noise-w", "streaming"} {
 			if f := rootCmd.Flags().Lookup(name); f != nil {
 				f.Changed = false
 			}
@@ -66,26 +76,35 @@ func TestCLI_ScaleRangeFixture(t *testing.T) {
 	if len(f.Cases) == 0 {
 		t.Fatalf("%s has no cases", scaleRangeCasesFixture)
 	}
+	// --streaming (#1089) reads the same flags, so its run stops at the same
+	// check, before the model is resolved.
 	for _, c := range f.Cases {
-		values := map[string]float32{}
-		for k, v := range f.Defaults {
-			values[k] = v
+		for _, extra := range [][]string{nil, {"--streaming"}} {
+			checkScaleFlagCase(t, f.Defaults, c.Name, c.Scale, c.Value, c.Valid, c.ErrorCode, extra)
 		}
-		values[c.Scale] = c.Value
-		var args []string
-		for _, scale := range []string{"noise_scale", "length_scale", "noise_w"} {
-			args = append(args, fmt.Sprintf("%s=%v", scaleFlagNames[scale], values[scale]))
+	}
+}
+
+func checkScaleFlagCase(t *testing.T, defaults map[string]float32, name, scale string, value float32, valid bool, errorCode string, extra []string) {
+	t.Helper()
+	values := map[string]float32{}
+	for k, v := range defaults {
+		values[k] = v
+	}
+	values[scale] = value
+	args := append([]string(nil), extra...)
+	for _, s := range []string{"noise_scale", "length_scale", "noise_w"} {
+		args = append(args, fmt.Sprintf("%s=%v", scaleFlagNames[s], values[s]))
+	}
+	err := runWithScaleFlags(t, args)
+	if valid {
+		if err == nil || !strings.Contains(err.Error(), "model path required") {
+			t.Errorf("%s: %v = %v, want it to reach the model check", name, args, err)
 		}
-		err := runWithScaleFlags(t, args)
-		if c.Valid {
-			if err == nil || !strings.Contains(err.Error(), "model path required") {
-				t.Errorf("%s: %v = %v, want it to reach the model check", c.Name, args, err)
-			}
-			continue
-		}
-		if err == nil || !strings.Contains(err.Error(), "piper-plus: scales: "+c.ErrorCode) {
-			t.Errorf("%s: %v = %v, want %q", c.Name, args, err, c.ErrorCode)
-		}
+		return
+	}
+	if err == nil || !strings.Contains(err.Error(), "piper-plus: scales: "+errorCode) {
+		t.Errorf("%s: %v = %v, want %q", name, args, err, errorCode)
 	}
 }
 
@@ -95,4 +114,12 @@ func TestCLI_ScaleRangeRejectsNaN(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "piper-plus: scales: length-scale-out-of-range") {
 		t.Fatalf("--length-scale=NaN = %v, want length-scale-out-of-range", err)
 	}
+}
+
+func streamingRejectedFlagNames() []string {
+	names := make([]string, 0, len(streamingRejectedFlags))
+	for _, f := range streamingRejectedFlags {
+		names = append(names, f.name)
+	}
+	return names
 }

@@ -122,8 +122,40 @@ func TestScaleRange_SynthesizeStream(t *testing.T) {
 	f := loadScaleRangeFixture(t)
 	for _, c := range f.Cases {
 		ns, ls, nw := f.scales(t, c)
-		err := newScaleTestVoice().SynthesizeStream(context.Background(), "ka.", &streamCountSink{}, scaleOptions(ns, ls, nw)...)
+		sink := &streamCountSink{}
+		err := newScaleTestVoice().SynthesizeStream(context.Background(), "ka.", sink, scaleOptions(ns, ls, nw)...)
 		checkScaleResult(t, "SynthesizeStream", c, err, ErrModelClosed)
+		// No audio reaches the sink, and it is closed once on every
+		// return path (docs/spec/streaming-api-contract.toml).
+		if sink.writes != 0 || sink.closes != 1 {
+			t.Errorf("SynthesizeStream %s: writes=%d closes=%d, want 0 and 1", c.Name, sink.writes, sink.closes)
+		}
+	}
+}
+
+// The SSML input of SynthesizeStream is one chunk made by a separate path
+// (synthesizeSSMLText); its scales are checked the same way, before any
+// inference.
+func TestScaleRange_SynthesizeStreamSSML(t *testing.T) {
+	f := loadScaleRangeFixture(t)
+	calls := countInference(t)
+	for _, c := range f.Cases {
+		ns, ls, nw := f.scales(t, c)
+		before := *calls
+		v := newScaleTestVoice()
+		v.config.Audio.SampleRate = 22050
+		sink := &streamCountSink{}
+		err := v.SynthesizeStream(context.Background(), "<speak>ka.</speak>", sink, scaleOptions(ns, ls, nw)...)
+		if c.Valid {
+			if err != nil {
+				t.Errorf("SynthesizeStream SSML %s: unexpected error %v", c.Name, err)
+			}
+			continue
+		}
+		checkScaleResult(t, "SynthesizeStream SSML", c, err, nil)
+		if *calls != before || sink.writes != 0 || sink.closes != 1 {
+			t.Errorf("SynthesizeStream SSML %s: inferences=%d writes=%d closes=%d, want 0, 0 and 1", c.Name, *calls-before, sink.writes, sink.closes)
+		}
 	}
 }
 
