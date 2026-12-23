@@ -1258,10 +1258,14 @@ fn read_speaker_embedding_values(path: &std::path::Path) -> Result<Vec<f32>> {
             .with_context(|| format!("Invalid .npy speaker embedding: {}", path.display()));
     }
 
-    // Raw float32 little-endian; a trailing partial value is ignored.
+    // Raw float32 little-endian; a trailing partial value is ignored
+    // (`as_chunks::<4>().0` holds only whole values, as `chunks_exact(4)` did;
+    // clippy's `chunks_exact_to_as_chunks` asks for it with a constant size).
     let embedding: Vec<f32> = bytes
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
         .collect();
 
     Ok(embedding)
