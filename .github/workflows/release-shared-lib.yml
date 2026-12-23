@@ -559,8 +559,9 @@ jobs:
           cp build-ios/libpiper_plus.a slice-out/lib/
           cp src/cpp/piper_plus.h slice-out/include/
           # M2: copy generated module.modulemap (PiperPlusShared.cmake writes it
-          # to CMAKE_BINARY_DIR for iOS builds, enabling Swift `import PiperPlus`
-          # via SPM binaryTarget — issue #377 §11.7)
+          # to CMAKE_BINARY_DIR for iOS builds as `module PiperPlusBinary`, the
+          # SPM binaryTarget name that the `PiperPlus` wrapper target
+          # re-exports — issue #377 §11.7)
           if [ -f build-ios/module.modulemap ]; then
             cp build-ios/module.modulemap slice-out/include/
           else
