@@ -25,7 +25,9 @@
 #     would ever see its result. On a pull request it then re-runs the gate
 #     run behind `required-gate/all-workflows`, which evaluates the head
 #     commit again. Attempt 2 is never re-run, so a runner shortage that
-#     persists stays red for a human.
+#     persists stays red for a human. When someone else re-runs the run (or
+#     the gate) between the check and the POST, GitHub answers HTTP 403
+#     "already running"; the job then follows that re-run instead of failing.
 #   * `handoff` (dev pushes) dispatches dev-failure-notifier.yml with the run
 #     id. The notifier stands down for a runner-only first attempt; this
 #     hands the run back once the re-run settled (or right away when the
@@ -200,8 +202,19 @@ jobs:
           # Someone may have re-run it by hand since the classification.
           attempt="$(gh api "${api}/${RUN_ID}" --jq '.run_attempt')"
           if [ "${attempt}" = "1" ]; then
-            gh api --method POST "${api}/${RUN_ID}/rerun-failed-jobs" --silent
-            echo "::notice::Re-ran the failed jobs of run ${RUN_ID} (cancelled before a runner was assigned)"
+            if gh api --method POST "${api}/${RUN_ID}/rerun-failed-jobs" --silent; then
+              echo "::notice::Re-ran the failed jobs of run ${RUN_ID} (cancelled before a runner was assigned)"
+            else
+              # A re-run started between the check and the POST makes GitHub
+              # answer HTTP 403 "already running" (run 51312345884): follow
+              # that re-run. Any other failure leaves the attempt at 1.
+              attempt="$(gh api "${api}/${RUN_ID}" --jq '.run_attempt')"
+              if [ "${attempt}" = "1" ]; then
+                echo "::error::could not re-run run ${RUN_ID}"
+                exit 1
+              fi
+              echo "::notice::run ${RUN_ID} was re-run elsewhere (attempt ${attempt}); following it"
+            fi
           else
             echo "::notice::run_attempt is ${attempt}; not re-running again"
           fi
@@ -228,8 +241,15 @@ jobs:
             exit 1
           fi
           wait_for_run "${gate_id}" 1
-          gh api --method POST "${api}/${gate_id}/rerun" --silent
-          echo "::notice::Re-ran gate run ${gate_id} so required-gate/all-workflows reflects the re-run"
+          if gh api --method POST "${api}/${gate_id}/rerun" --silent; then
+            echo "::notice::Re-ran gate run ${gate_id} so required-gate/all-workflows reflects the re-run"
+          elif [ "$(gh api "${api}/${gate_id}" --jq '.status')" != "completed" ]; then
+            # Someone else re-ran the gate first; that run reads the re-run too.
+            echo "::notice::gate run ${gate_id} is already running again"
+          else
+            echo "::error::could not re-run gate run ${gate_id}"
+            exit 1
+          fi
 
   handoff:
     # dev pushes only: the notifier stood down for this run (runner-only) or
