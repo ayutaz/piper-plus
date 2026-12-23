@@ -378,19 +378,18 @@ func countNonSpaceChars(text string) int {
 // Since the Go runtime does not have an SSML parser, this function instead
 // returns the original text and a flag indicating that silence padding should
 // be applied at the audio level.
+//
+// Empty and whitespace-only text is short (0 non-space characters), as in
+// Python and Rust (#1084 item 6). applyShortTextPadding is a no-op on empty
+// audio, and Voice.Synthesize rejects "" before this check.
 func wrapShortTextWithBreaks(text string) (string, bool) {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return text, false
-	}
-
 	// If already SSML, do not wrap.
 	if ssml.IsSSML(text) {
 		return text, false
 	}
 
 	// Check non-space character count.
-	if countNonSpaceChars(trimmed) > shortTextChars {
+	if countNonSpaceChars(text) > shortTextChars {
 		return text, false
 	}
 

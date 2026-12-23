@@ -568,11 +568,15 @@ def test_is_short_text_matches_shared_cases(case):
 
 
 @pytest.mark.unit
-def test_shared_is_short_cases_cover_ssml_whitespace_after_speak():
-    # The cases that were strict xfail before #1080 (#1092) stay in the
-    # shared fixture.
+def test_shared_is_short_cases_cover_empty_and_ssml_whitespace():
+    # #1084 item 6: empty and whitespace-only input are short (no special
+    # case). The SSML cases that were strict xfail before #1080 (#1092)
+    # stay in the shared fixture.
     names = {case["name"] for case in _SHORT_TEXT_CASES}
     assert {
+        "empty",
+        "whitespace_only",
+        "ideographic_space_only",
         "ssml_speak_tab",
         "ssml_speak_newline",
         "ssml_speak_ideographic_space",

@@ -190,11 +190,11 @@ def is_short_text(text: str) -> bool:
     input is SSML here when :meth:`SSMLParser.is_ssml` detects it (leading
     Unicode White_Space, then ``<speak`` followed by White_Space or ``>``;
     #1092 / #1080). ``<speaker>`` and a bare ``<speak`` are plain text.
+    Empty and whitespace-only text is short (#1084).
     """
     if SSMLParser.is_ssml(text):
         return False
-    stripped = text.lstrip()
-    non_space = sum(1 for c in stripped if not c.isspace())
+    non_space = sum(1 for c in text if not c.isspace())
     return non_space <= SHORT_TEXT_CHARS
 
 
