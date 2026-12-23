@@ -279,6 +279,13 @@ foreach(test_source ${TEST_SOURCES})
         )
     endif()
 
+    # Issue #1089: --streaming selection helper of the CLI (cli_streaming.hpp).
+    if(${test_name} STREQUAL "test_cli_streaming")
+        target_include_directories(${test_name} PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+        )
+    endif()
+
     if(${test_name} STREQUAL "test_phoneme_silence_cli")
         target_include_directories(${test_name} PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/..
@@ -1153,7 +1160,9 @@ set_tests_properties(test_speaker_encoder_parity PROPERTIES
 # the canonical values (issue #1073; it used to re-declare its own copies).
 # No piper.cpp / onnxruntime: trim_helpers.hpp is header-only, but it logs
 # through spdlog, so spdlog and fmt are linked as for test_short_text_mitigation.
-add_executable(test_short_text_contract test_short_text_contract.cpp)
+# ../ssml.cpp is compiled in for piper::ssml::isSsml, the SSML half of the
+# Strategy C decision checked against is_short_cases (issue #1092).
+add_executable(test_short_text_contract test_short_text_contract.cpp ../ssml.cpp)
 target_include_directories(test_short_text_contract PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../
     ${CMAKE_CURRENT_SOURCE_DIR}/../../
@@ -1484,13 +1493,26 @@ if(TARGET openjtalk_external)
     add_dependencies(test_c_api_integration openjtalk_external)
 endif()
 
-add_test(NAME test_c_api_integration COMMAND test_c_api_integration)
-
-# Set working directory to project root for model path resolution
-set_tests_properties(test_c_api_integration PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-    TIMEOUT 300
-)
+# The suite is registered as PIPER_PLUS_C_API_INTEGRATION_SHARDS ctest
+# entries that each run one GoogleTest shard (GTEST_TOTAL_SHARDS /
+# GTEST_SHARD_INDEX), so the per-test TIMEOUT bounds a shard rather than the
+# whole suite. As one entry it took 238 s of its 300 s on the Windows Debug
+# job and timed out as soon as a pull request added cases; CI runs ctest
+# with --parallel 2, so the shards also finish sooner. The names keep the
+# test_c_api_integration prefix that the workflow's INTEGRATION_TESTS regex
+# excludes.
+set(PIPER_PLUS_C_API_INTEGRATION_SHARDS 4 CACHE STRING
+    "Number of ctest entries test_c_api_integration is split into")
+math(EXPR _c_api_integration_last_shard "${PIPER_PLUS_C_API_INTEGRATION_SHARDS} - 1")
+foreach(_shard RANGE 0 ${_c_api_integration_last_shard})
+    add_test(NAME test_c_api_integration_shard${_shard} COMMAND test_c_api_integration)
+    # Working directory is the project root for model path resolution.
+    set_tests_properties(test_c_api_integration_shard${_shard} PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        ENVIRONMENT "GTEST_TOTAL_SHARDS=${PIPER_PLUS_C_API_INTEGRATION_SHARDS};GTEST_SHARD_INDEX=${_shard}"
+        TIMEOUT 300
+    )
+endforeach()
 
 # ---- test_streaming_sentence_language (issue #1422, model required) ----
 # textToAudioStreaming (the CLI's --streaming) and the C API iterator take

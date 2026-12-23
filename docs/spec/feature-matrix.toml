@@ -839,7 +839,7 @@ files = [
 ]
 tests = ["src/cpp/tests/test_c_api_integration.cpp", "src/cpp/tests/test_streaming.cpp", "src/cpp/tests/test_streaming_sentence_language.cpp"]
 refs = ["piper_plus_synthesize_streaming", "textToAudioStreaming"]
-note = "C API は piper_plus_synthesize_streaming(_ex) / piper_plus_synth_start + synth_next。文ごとの音素列と言語 id は前の文に左右されない (test_streaming_sentence_language、#1422)。C++ CLI の --streaming は --output-raw のときだけ textToAudioStreaming で文ごとに出し、ほかの出力先では黙って無視される。CLI の --streaming を通すのは scripts/test_cpp_cli_timing.py (CI で実行、テスト宣言の無いスクリプト) だけ"
+note = "C API は piper_plus_synthesize_streaming(_ex) / piper_plus_synth_start + synth_next。文ごとの音素列と言語 id は前の文に左右されない (test_streaming_sentence_language、#1422)。C++ CLI の --streaming は自分で raw PCM の stdout を選び、textToAudioStreaming で 1 文ずつ推論して書く。-f / -d / --output-timing / --test-mode と一緒に書くと引数の解析で拒む (cli_streaming.hpp、#1089)。選択の規則は src/cpp/tests/test_cli_streaming.cpp が確かめる"
 
 [feature.cells."iOS SPM"]
 status = "implemented"

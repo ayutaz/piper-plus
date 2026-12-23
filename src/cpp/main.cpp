@@ -498,10 +498,10 @@ int main(int argc, char *argv[]) {
           spdlog::info("Loaded speaker embedding: {} values from {}", emb.size(),
                        runConfig.speakerEmbeddingPath->string());
           voice.synthesisConfig.speakerEmbedding = std::move(emb);
-    } catch (const std::exception &e) {
-      spdlog::error("Failed to load --speaker-embedding: {}", e.what());
-      return EXIT_FAILURE;
-    }
+      } catch (const std::exception& e) {
+          spdlog::error("Failed to load --speaker-embedding: {}", e.what());
+          return EXIT_FAILURE;
+      }
   }
 
   // カスタム辞書の初期化
