@@ -41,10 +41,13 @@ internal static class TextStreaming
     /// Synthesize <paramref name="text"/> sentence by sentence. G2P runs for
     /// every sentence up front (in parallel, issue #383); inference runs once
     /// per sentence as the caller enumerates, and the whole input is never
-    /// synthesized (issue #1017). A short sentence gets the Strategy C silence
-    /// padding.
+    /// synthesized (issue #1017). Strategy C (the short-text silence padding)
+    /// is decided once, on the whole <paramref name="text"/>, and applies to
+    /// every chunk or to none (issue #1421), as in Python and the
+    /// non-streaming path: a short sentence inside a long input is not padded,
+    /// and a chunk does not depend on where its sentence stands.
     /// </summary>
-    /// <param name="text">The --text input, custom dictionary already applied.</param>
+    /// <param name="text">One input (utterance): the --text input or one JSONL line, custom dictionary already applied.</param>
     /// <param name="encode">G2P of one sentence: phoneme IDs and flat prosody. Called from several threads at once.</param>
     /// <param name="infer">Inference of one sentence's phoneme IDs and prosody.</param>
     /// <param name="sampleRate">Sample rate of the model, for the Strategy C padding.</param>
@@ -55,17 +58,18 @@ internal static class TextStreaming
         Func<long[], long[]?, short[]> infer,
         int sampleRate)
     {
+        bool isShort = IsShortText(text);
         return SentenceStreamSynthesizer.Synthesize(
             SplitForStreaming(text),
             sentence =>
             {
                 (long[] ids, long[]? prosody) = encode(sentence);
-                return (IsShort: IsShortText(sentence), PhonemeIds: ids, Prosody: prosody);
+                return (PhonemeIds: ids, Prosody: prosody);
             },
             entry =>
             {
                 short[] audio = infer(entry.PhonemeIds, entry.Prosody);
-                return entry.IsShort
+                return isShort
                     ? ShortTextProcessor.PadSilenceForShortText(audio, sampleRate)
                     : audio;
             });
