@@ -2,7 +2,7 @@
 //!
 //! テキストをセンテンス単位に分割し、逐次合成する。[`SentenceStream`] が 1 文
 //! ごとに推論して 1 チャンクを返す iterator で、`PiperVoice::synthesize_stream`
-//! と `piper-cli --stream` はこれを使う (Issue #1126)。出力先は [`AudioSink`]。
+//! と `piper-cli --streaming` はこれを使う (Issue #1126)。出力先は [`AudioSink`]。
 
 use std::io::{Seek, Write};
 use std::path::Path;

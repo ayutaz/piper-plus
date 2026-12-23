@@ -3,9 +3,10 @@
 # Runtime: python
 # Version: <VERSION>
 usage: python -m piper_plus [-h] [-m MODEL] [-c CONFIG] [-f OUTPUT_FILE]
-                   [-d OUTPUT_DIR] [--output-raw] [-s SPEAKER] [-l LANG]
-                   [--speaker-embedding FILE] [--length-scale LENGTH_SCALE]
-                   [--noise-scale NOISE_SCALE] [--noise-w NOISE_W] [--cuda]
+                   [-d OUTPUT_DIR] [--output-raw] [--streaming] [-s SPEAKER]
+                   [-l LANG] [--speaker-embedding FILE]
+                   [--length-scale LENGTH_SCALE] [--noise-scale NOISE_SCALE]
+                   [--noise-w NOISE_W] [--cuda]
                    [--sentence-silence SENTENCE_SILENCE] [--data-dir DATA_DIR]
                    [--download-dir DOWNLOAD_DIR] [--update-voices]
                    [--volume VOLUME] [--auto-play] [--input-file INPUT_FILE]
@@ -28,6 +29,15 @@ options:
                         Path to output directory (default: cwd)
   --output-raw, --output_raw
                         Stream raw audio to stdout
+  --streaming           Synthesize the input one sentence at a time and write
+                        each sentence's raw PCM (int16 little-endian, mono, no
+                        WAV header), followed by --sentence-silence, to stdout
+                        as soon as it is synthesized. An SSML (<speak>) input
+                        is one chunk; with --json-input a 'phoneme_ids' line
+                        is one chunk and a 'text' line is split into
+                        sentences. Takes precedence over --output-raw. Cannot
+                        be combined with --output-file, --output-dir,
+                        --output-timing or --auto-play
   -s, --speaker SPEAKER
                         Id of speaker (default: 0)
   -l, --language LANG   Language of the text input: a code from the model
@@ -65,20 +75,22 @@ options:
                         Read stdin as JSONL with one utterance per line. Each
                         line must contain a 'phoneme_ids' (list[int]) field;
                         optional fields: speaker_id, language_id, output_file,
-                        speaker_embedding, prosody_features (one element per
-                        phoneme id, each {"a1":..,"a2":..,"a3":..}, [a1, a2,
-                        a3] or null). Used by cross-runtime parity tests;
-                        phonemization is bypassed.
+                        speaker_embedding (default: --speaker-embedding),
+                        prosody_features (one element per phoneme id, each
+                        {"a1":..,"a2":..,"a3":..}, [a1, a2, a3] or null). Used
+                        by cross-runtime parity tests; phonemization is
+                        bypassed. With --streaming a line may have 'text'
+                        instead of 'phoneme_ids' and has no output_file.
   --custom-dict FILE    Custom dictionary (JSON v1.0 / v2.0) that rewrites
                         words in the input text before G2P; repeatable. Same
                         formats and matching rules as the other runtimes
                         (docs/features/custom-dictionary.md). Not applied to
-                        --json-input
+                        --json-input phoneme_ids
   --output-timing FILE  Write phoneme timing to FILE ('-' for stdout); needs a
                         model with a durations output. With --output-dir each
                         input line gets FILE_001, FILE_002, ... (the suffix
                         goes before the extension). Not available with
-                        --output-raw or --json-input
+                        --output-raw, --streaming or --json-input
   --timing-format {json,tsv,srt}
                         Format of --output-timing: json, tsv or srt (default:
                         json)

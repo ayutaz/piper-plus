@@ -74,6 +74,7 @@ set(TEST_SOURCES
     test_speaker_embedding.cpp
     test_channels_convention.cpp
     test_output_name.cpp
+    test_cli_streaming.cpp
 )
 
 # Add Unix-only tests (require open_jtalk binary or Unix APIs)
@@ -262,6 +263,13 @@ foreach(test_source ${TEST_SOURCES})
     # These tests call production headers under src/cpp directly rather than a
     # hand-written copy (issue #703), so they need src/cpp on the include path.
     if(${test_name} STREQUAL "test_speaker_embedding")
+        target_include_directories(${test_name} PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+        )
+    endif()
+
+    # Issue #1089: --streaming selection helper of the CLI (cli_streaming.hpp).
+    if(${test_name} STREQUAL "test_cli_streaming")
         target_include_directories(${test_name} PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/..
         )
@@ -1388,6 +1396,9 @@ add_custom_command(TARGET test_c_api POST_BUILD
 add_executable(test_c_api_integration
     test_c_api_integration.cpp
     test_phoneme_ids_layout.cpp
+    # Issue #1089: inferences per streaming chunk, over the split_cases of
+    # tests/fixtures/text_splitter/contract.json.
+    test_c_api_streaming_inference_count.cpp
     ../piper_plus_c_api.cpp
 )
 
@@ -1400,6 +1411,7 @@ target_link_libraries(test_c_api_integration PRIVATE
 target_compile_definitions(test_c_api_integration PRIVATE
     PIPER_PLUS_BUILDING_DLL
     _PIPER_VERSION=${piper_version}
+    PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )
 
 target_include_directories(test_c_api_integration PRIVATE
