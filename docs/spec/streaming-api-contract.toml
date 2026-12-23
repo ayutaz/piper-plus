@@ -603,13 +603,16 @@ short_sentence_handling = "see docs/spec/short-text-contract.toml"
 # every runtime. A language given by the caller is the `lid` of every sentence
 # and also chooses how Latin script is read. Without one, the runtimes differ
 # in the `lid` they pass (recorded, not yet unified): Python, C# and the C++
-# CLI / C API use 0, Rust detects each sentence's primary language, Go uses
+# CLI / C API use 0, Rust and WASM detect each sentence's language, Go uses
 # its phonemizer's language. C++ `textToAudioStreaming` detects each
 # sentence's main language only for a Voice whose language id the caller left
 # unset (loadVoice sets 0 for a multilingual model). Until #1422 that path
 # kept the first sentence's detected language for the rest of the input,
-# both as `lid` and as the language that read Latin script.
-# Checked by src/cpp/tests/test_streaming_sentence_language.cpp against the
+# both as `lid` and as the language that read Latin script, and WASM
+# `synthesizeStreaming` detected one language from the whole input and used
+# it for every sentence.
+# Checked by src/cpp/tests/test_streaming_sentence_language.cpp and
+# src/wasm/openjtalk-web/test/js/test-piper-plus-sentence-paths.js against the
 # ids of tests/fixtures/g2p/text_prosody_cases.json.
 
 [sentence_language]
@@ -619,6 +622,7 @@ python = "lid = language_id if given, else 0 (no detection)"
 csharp = "lid = the LanguageId of the request (default 0)"
 rust = "PiperVoice::synthesize_stream: detect_primary_language per sentence when no language is given"
 go = "Voice.SynthesizeStream: the phonemizer's language when no language is given"
+wasm_js = "PiperPlus.synthesizeStreaming: _detectLanguage(sentence) per sentence when no options.language is given; its lid is that language's language_id_map entry"
 c_api = "piper_plus_synth_start / _next, piper_plus_synthesize_streaming(_ex): language_id >= 0 for every sentence, else the engine's language id (0 after piper_plus_create)"
 cpp_cli = "--streaming (textToAudioStreaming): --language for every sentence, else 0 (loadVoice); a Voice with no language id set gets each sentence's main language"
 

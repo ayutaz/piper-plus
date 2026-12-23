@@ -827,7 +827,7 @@ tests = [
   "src/wasm/openjtalk-web/test/js/test-streaming-pipeline.js",
 ]
 refs = ["synthesizeStreaming", "StreamingTTSPipeline"]
-note = "PiperPlus.synthesizeStreaming は options.onChunk に Float32Array を渡す。文の切り方は text-splitter 契約の splitter ではなく TextChunker.split"
+note = "PiperPlus.synthesizeStreaming は options.onChunk に Float32Array を渡す。文の切り方は text-splitter 契約の splitter ではなく TextChunker.split。options.language が無いときは文ごとに _detectLanguage(文) で言語を決め、文の音素列と lid は前の文に左右されない (test-piper-plus-sentence-paths.js、#1422)"
 
 [feature.cells."C API"]
 status = "implemented"
