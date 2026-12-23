@@ -715,11 +715,13 @@ repos:
       # ORT session warmup / threading / opt_path contract gate。 全 runtime の
       # ORT session 初期化挙動を pin。 warmup 回数 / thread pool size /
       # `.opt.onnx`+`.ok` キャッシュ仕様が drift しないか。
+      # [implementation_status] の各 runtime の files を読むので (#1081)、
+      # files: にはその一覧を並べる (toml と揃える)。
       - id: ort-session-contract
         name: ORT session initialization contract
         entry: uv run --no-sync python scripts/check_ort_session_contract.py
         language: system
-        files: ^(docs/spec/ort-session-contract\.toml|scripts/check_ort_session_contract\.py|src/python/piper_train/ort_utils\.py|src/python_run/piper_plus/voice\.py|src/rust/piper-core/src/engine\.rs|src/go/piperplus/.*\.go|tests/fixtures/ort_session/contract\.json|scripts/gate_source\.py)$
+        files: ^(docs/spec/ort-session-contract\.toml|scripts/check_ort_session_contract\.py|src/python/piper_train/(ort_utils|infer_onnx)\.py|src/python_run/piper_plus/(voice|__main__|api/engine|api/api)\.py|src/rust/piper-core/src/engine\.rs|src/rust/piper-cli/src/main\.rs|src/csharp/PiperPlus\.Core/Inference/SessionFactory\.cs|src/csharp/PiperPlus\.Cli/Program\.cs|src/cpp/(piper\.cpp|ort_session_constants\.hpp|main\.cpp|piper_plus_c_api\.cpp)|src/go/piperplus/.*\.go|src/go/cmd/piper-plus/main\.go|src/wasm/openjtalk-web/src/(webgpu-session-manager|index)\.js|src/wasm/openjtalk-web/bin/piper-cli\.js|tests/fixtures/ort_session/contract\.json|scripts/gate_source\.py)$
         pass_filenames: false
 
       # ORT provider (CPU/CUDA/CoreML) parity contract gate。
@@ -957,6 +959,18 @@ repos:
         entry: uv run --no-sync python scripts/check_input_sanitize_contract.py
         language: system
         files: ^(\.pre-commit-config\.yaml|docs/spec/input-sanitize-contract\.toml|scripts/check_input_sanitize_contract\.py|tests/scripts/test_check_input_sanitize_contract\.py|(tests/fixtures/g2p|src/rust/piper-plus-g2p/tests/fixtures)/input_sanitize_cases\.json|src/python/g2p/piper_plus_g2p/[^/]+\.py|src/python/g2p/tests/test_input_contract\.py|src/rust/piper-plus-g2p/(src/[^/]+\.rs|tests/input_sanitize\.rs)|src/python_run/piper_plus/(voice|phonemize/multilingual|api/api)\.py|src/python_run/tests/test_input_sanitize_contract\.py|src/go/(phonemize|piperplus)/[^/]+\.go|src/csharp/PiperPlus\.Core/Phonemize/[^/]+\.cs|src/csharp/PiperPlus\.Cli/Program\.cs|src/csharp/PiperPlus\.Core\.Tests/(TextSanitizerContractTests|CliInputSanitizeTests)\.cs|src/cpp/(piper|piper_plus_c_api|main|chinese_phonemize)\.cpp|src/cpp/text_sanitize\.hpp|src/cpp/tests/test_input_sanitize_contract\.cpp|scripts/test_cpp_cli_input_sanitize\.py|src/wasm/g2p/(src/([^/]+/)?index|src/sanitize|test/test-input-sanitize-contract)\.js|src/wasm/openjtalk-web/(src/(index|sanitize)|test/js/test-input-sanitize-contract)\.js|android/piper-plus-g2p/src/(main/java/com/piperplus/g2p/(PiperPlusG2p|TextSanitizer)|test/java/com/piperplus/g2p/InputSanitizeContractTest|androidTest/java/com/piperplus/g2p/InputSanitizeInstrumentedTest)\.kt|Sources/PiperPlusG2P/(Phonemizer|TextSanitizer)\.swift|tests/PiperPlusG2PTests/InputSanitizeContractTests\.swift|\.claude/skills/check-cross-runtime/SKILL\.md|scripts/cross_runtime_check\.py|scripts/gate_source\.py)$
+        pass_filenames: false
+
+      # Feature x runtime matrix: every behaviour has a true cell for every
+      # runtime of RUNTIME_PATHS, and the env variables / CLI flags / language
+      # codes the code exposes are all in docs/spec/feature-matrix.toml. The
+      # inventory reads the runtimes' source trees, so any runtime change runs it.
+      # tests/fixtures/g2p: the canonicals of the *-mirrors.toml the ledger links.
+      - id: feature-matrix-contract
+        name: Feature matrix contract (every feature has a cell for every runtime)
+        entry: uv run --no-sync python scripts/check_feature_matrix.py
+        language: system
+        files: ^(src/|Sources/|android/|docker/|tests/(PiperPlusG2PTests|PiperPlusTests|scripts|fixtures/g2p)/|docs/spec/[^/]+\.toml$|scripts/(test_[^/]+|check_feature_matrix|cross_runtime_check|check_cli_flag_parity|gate_source)\.py$)
         pass_filenames: false
 
       # Mirror of the ort-version-sync steps of .github/workflows/lint-gates.yml. Same Dependabot

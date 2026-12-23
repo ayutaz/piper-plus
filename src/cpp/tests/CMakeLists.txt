@@ -950,6 +950,20 @@ set_tests_properties(test_piper_proc_exec PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
+# PIPER_PLUS_DEFAULT_MODEL / PIPER_PLUS_DEFAULT_CONFIG: the CLI's parseArgs()
+# takes them when --model / --config is omitted. main.cpp has its own main(),
+# so the test starts the real piper-plus binary instead of copying parseArgs().
+if(TARGET piper)
+    add_executable(test_default_model_env test_default_model_env.cpp)
+    target_link_libraries(test_default_model_env gtest_main)
+    add_dependencies(test_default_model_env piper)
+    target_compile_definitions(test_default_model_env PRIVATE
+        PIPER_PLUS_CLI_PATH="$<TARGET_FILE:piper>"
+    )
+    add_test(NAME test_default_model_env COMMAND test_default_model_env)
+    set_tests_properties(test_default_model_env PROPERTIES TIMEOUT 120)
+endif()
+
 # Add test_ssml - self-contained SSML parser unit tests + contract fixture parity.
 # Compiles ../ssml.cpp directly + links gtest + json.hpp (header-only). No
 # spdlog/fmt/ORT/OpenJTalk dependency needed (the parser is pure stdlib).
