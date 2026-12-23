@@ -18,6 +18,34 @@
 - [ ] CI/CD (.github/workflows/)
 - [ ] Documentation (docs/, README*)
 
+## Runtime Coverage
+
+<!--
+The runtimes implement the same rules separately. Fill one row per runtime:
+  changed    = changed in this PR; name the test file in Test / Reason
+  n/a        = the runtime has no such rule (reason required)
+  unaffected = it has the rule; you checked this change does not affect it (reason required)
+  gap        = a difference this PR leaves unfixed (reason required)
+A PR that changes no runtime behavior (CI, docs, training, tests only) may instead
+check the box below and leave the table empty. pr-body-validate fails when the diff
+changes runtime product code anyway, or touches a runtime whose row says n/a / unaffected.
+For runtime changes, run /check-cross-runtime and compare its output with the table.
+-->
+
+- [ ] No runtime behavior change
+
+| Runtime | Status | Test / Reason |
+|---------|--------|---------------|
+| Python G2P (`src/python/g2p`) | | |
+| Python runtime (`src/python_run`) | | |
+| Rust (`piper-plus-g2p`, `piper-core`) | | |
+| Go (`src/go`) | | |
+| C# (`src/csharp`) | | |
+| C++ (`src/cpp`, C API) | | |
+| WASM/npm (`src/wasm`) | | |
+| Kotlin (`android`) | | |
+| Swift (`Sources`) | | |
+
 ## Type
 
 - [ ] Bug fix
@@ -57,7 +85,11 @@ docs/spec/*.toml. Helps reviewers focus on parity drift.
 
 ## Test Plan
 
-<!-- How was this tested? What commands did you run? -->
+<!--
+How was this tested? What commands did you run? Do not leave a step as
+"未確認" / "not verified": run it, or say which job of this PR's CI checks it.
+A job that runs only on dev after merge does not count.
+-->
 
 ## Checklist
 

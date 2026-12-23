@@ -355,6 +355,9 @@ int main(int argc, char *argv[]) {
 
   auto startTime = chrono::steady_clock::now();
   std::string provider = runConfig.useCuda ? "cuda" : "cpu";
+  // A bad model or config throws from here. Uncaught, it ends in
+  // std::terminate, which a Windows Debug build turns into an abort dialog
+  // that never returns (test_default_model_env timed out on it).
   try {
       loadVoice(piperConfig, runConfig.modelPath.string(), runConfig.modelConfigPath.string(),
                 voice, runConfig.speakerId, provider, runConfig.gpuDeviceId);
