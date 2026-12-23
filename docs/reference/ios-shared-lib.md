@@ -174,6 +174,18 @@ assemble-xcframework:
 
 iOS 分岐は既に static lib 出力に切り替わっているため大きな変更不要。simulator slice もまったく同じビルドフローで動く想定。
 
+iOS 分岐は `CMAKE_BINARY_DIR` に次の `module.modulemap` を書き、`assemble-xcframework` job が各 slice の `Headers/` に置く。
+
+```text
+module PiperPlusBinary {
+  umbrella header "piper_plus.h"
+  export *
+  module * { export * }
+}
+```
+
+module 名は `Package.swift` の `binaryTarget` 名 (`PiperPlusBinary`) と同じにする。SPM の wrapper target `PiperPlus` が `@_exported import PiperPlusBinary` で C API を再公開するため、consumer は `import PiperPlus` と書く。drag-and-drop で xcframework を直接リンクする場合は `import PiperPlusBinary` と書く。G2P の xcframework (`module PiperPlusG2PBinary`、[swift-g2p.md §3.6](swift-g2p.md)) と同じ形である。v2.1.0 までの xcframework は `module PiperPlus` を宣言していたため、SPM の `PiperPlus` product は `no such module 'PiperPlusBinary'` でビルドできなかった。3 か所の一致は `tests/scripts/test_swift_binary_module_name.py` が確かめる。
+
 ### 3.4 `examples/dart/README.md`
 
 iOS 統合手順を xcframework ベースに更新:
