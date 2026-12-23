@@ -1473,13 +1473,26 @@ if(TARGET openjtalk_external)
     add_dependencies(test_c_api_integration openjtalk_external)
 endif()
 
-add_test(NAME test_c_api_integration COMMAND test_c_api_integration)
-
-# Set working directory to project root for model path resolution
-set_tests_properties(test_c_api_integration PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-    TIMEOUT 300
-)
+# The suite is registered as PIPER_PLUS_C_API_INTEGRATION_SHARDS ctest
+# entries that each run one GoogleTest shard (GTEST_TOTAL_SHARDS /
+# GTEST_SHARD_INDEX), so the per-test TIMEOUT bounds a shard rather than the
+# whole suite. As one entry it took 238 s of its 300 s on the Windows Debug
+# job and timed out as soon as a pull request added cases; CI runs ctest
+# with --parallel 2, so the shards also finish sooner. The names keep the
+# test_c_api_integration prefix that the workflow's INTEGRATION_TESTS regex
+# excludes.
+set(PIPER_PLUS_C_API_INTEGRATION_SHARDS 4 CACHE STRING
+    "Number of ctest entries test_c_api_integration is split into")
+math(EXPR _c_api_integration_last_shard "${PIPER_PLUS_C_API_INTEGRATION_SHARDS} - 1")
+foreach(_shard RANGE 0 ${_c_api_integration_last_shard})
+    add_test(NAME test_c_api_integration_shard${_shard} COMMAND test_c_api_integration)
+    # Working directory is the project root for model path resolution.
+    set_tests_properties(test_c_api_integration_shard${_shard} PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        ENVIRONMENT "GTEST_TOTAL_SHARDS=${PIPER_PLUS_C_API_INTEGRATION_SHARDS};GTEST_SHARD_INDEX=${_shard}"
+        TIMEOUT 300
+    )
+endforeach()
 
 # ---- test_c_api_audio_regression: Audio regression tests (M5-21, model required) ----
 # Near-deterministic synthesis output checked for sample count range + RMS energy.
