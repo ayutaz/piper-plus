@@ -76,7 +76,7 @@ import PiperPlus
 // See the complete call sequence in the manual integration example below.
 ```
 
-> **Note**: the `Package.swift` at the piper-plus repo root combines a Swift wrapper `target` (named `PiperPlus`) with a `binaryTarget` (named `PiperPlusBinary`) that points at `libpiper_plus-ios-v${VERSION}.xcframework.zip` published in GitHub Releases. SPM downloads the zip on first resolve and caches it in `~/Library/Developer/Xcode/DerivedData/SourcePackages/`. The wrapper target depends on `onnxruntime`, so consumers don't need to declare it.
+> **Note**: the `Package.swift` at the piper-plus repo root combines a Swift wrapper `target` (named `PiperPlus`) with a `binaryTarget` (named `PiperPlusBinary`) that points at `libpiper_plus-ios-v${VERSION}.xcframework.zip` published in GitHub Releases. SPM downloads the zip on first resolve and caches it in `~/Library/Developer/Xcode/DerivedData/SourcePackages/`. The wrapper target depends on `onnxruntime`, so consumers don't need to declare it. The xcframework's `module.modulemap` declares `module PiperPlusBinary`, and the wrapper re-exports it with `@_exported import PiperPlusBinary`. Xcframeworks up to and including v2.1.0 declare `module PiperPlus`, so with them the `PiperPlus` product fails with `no such module 'PiperPlusBinary'`; use a later release.
 
 > **Release-cycle caveat**: SPM resolves `binaryTarget` against the manifest at the resolved tag commit. The piper-plus maintainer updates `Package.swift`'s version + checksum on `dev` BEFORE tagging; if you depend on a tag whose `Package.swift` was not updated to match its release asset, `swift package resolve` will fail with a checksum mismatch. Pin to the known-good public tag `from: "2.0.2"`.
 
@@ -98,7 +98,7 @@ See [`docs/guides/platform/ios-integration.md`](../../docs/guides/platform/ios-i
 
 ```swift
 import Foundation
-import PiperPlus
+import PiperPlusBinary  // the xcframework's module; SPM consumers write import PiperPlus
 
 let modelPath = "/path/to/model.onnx"
 let configPath = "/path/to/config.json"
@@ -162,7 +162,7 @@ MyApp/
 │   └── onnxruntime.xcframework/     # device + simulator slices
 ├── MyApp.xcodeproj/
 └── MyApp/
-    └── ContentView.swift            # `import PiperPlus` works (modulemap resolves)
+    └── ContentView.swift            # `import PiperPlusBinary` works (modulemap resolves)
 ```
 
 ## Note: Compatibility Status

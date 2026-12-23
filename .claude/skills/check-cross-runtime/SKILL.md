@@ -1,19 +1,23 @@
 ---
 name: check-cross-runtime
-description: Python canonical (`src/python_run/piper_plus/`, `src/python/piper_train/`, `src/python/g2p/piper_plus_g2p/`) を変更した PR で、 ONNX I/O 以外の追随漏れ (phonemizer / config schema / CLI flag / data 形式 / API 変更) を `scripts/cross_runtime_check.py` の `RUNTIME_PATHS` に列挙した全 target と 2 docker image の範囲で fail-fast 検出する。機能 → ランタイム → 実装ファイルの表、機能名で絞った契約テスト、`scripts/check_*.py` から作る gate 一覧も出す。PR #443 / #391 の silent regression パターンへの対策。`/check-runtime-parity` (ONNX グラフ I/O 限定) と `/check-new-runtime-asset` (新規アセット配布) を補完する sibling skill。
-disable-model-invocation: true
+description: `scripts/cross_runtime_check.py` の `RUNTIME_PATHS` のどれか (`src/python/`、 `src/python_run/`、 `src/rust/`、 `src/go/`、 `src/csharp/`、 `src/cpp/`、 `src/wasm/`、 `android/`、 `Sources/`) を変えたとき、 commit 前と PR 提出前に呼ぶ。 同じ規則を持つ他ランタイムと 2 docker image への追随漏れ (phonemizer / config schema / CLI flag / data 形式 / API 変更) を fail-fast 検出し、 機能 → ランタイム → 実装ファイルの表、 機能名で絞った契約テスト、 `scripts/check_*.py` から作る gate 一覧も出す。 既定は全ランタイムを同じ PR で直し、 直せないものは機能×ランタイムの台帳の gap に理由を書く。 PR #443 / #391 の silent regression パターンへの対策。 ONNX グラフ I/O 限定の姉妹 skill と新規アセット配布の姉妹 skill を補完する。
 allowed-tools: Bash(python3 scripts/dev_change_scope.py *) Bash(uv run *) Bash(uvx pre-commit *) Bash(git diff *) Bash(git status *) Bash(git merge-base *) Bash(git fetch *) Bash(git ls-files *) Bash(grep *) Bash(ls *)
 ---
 
 <!-- editorconfig-checker-disable-file -->
 
-# Python 変更 → N ランタイム追随漏れチェック
+# ランタイム変更 → N ランタイム追随漏れチェック
 
-`src/python_run/piper_plus/*.py`、 `src/python/piper_train/*.py`、 または
-`src/python/g2p/piper_plus_g2p/*.py` を変更した PR で、 `scripts/cross_runtime_check.py` の `RUNTIME_PATHS` に列挙した他の runtime targets
-(C# / Rust × 2 crate / Go / JS-WASM / C API / iOS SPM / Kotlin-Android /
-Swift G2P) + 2 docker image (python-inference / webui) が **同じ振る舞いに
-追随しているか** を PR 提出前に確認する。
+canonical Python (`src/python_run/piper_plus/`、 `src/python/piper_train/`、
+`src/python/g2p/piper_plus_g2p/`) か、 `scripts/cross_runtime_check.py` の `RUNTIME_PATHS` に列挙した
+runtime targets (C# / Rust × 4 crate / Go / JS-WASM / C API / iOS SPM / Kotlin-Android /
+Swift G2P) のどれかを変更した PR で、 残りの runtime targets と 2 docker image
+(python-inference / webui) が **同じ振る舞いに追随しているか** を PR 提出前に確認する。
+canonical Python ではなく 1 つのランタイムだけを直したとき (例: C# の SSML だけ直した) も、
+同じバグが他ランタイムに残っていないかを見る。
+
+実装の前に範囲を決める手順 (入口・読み手・同じ種類の処理の列挙、契約と共通 fixture、
+ランタイムごとの担当) は `/implement-cross-runtime`。 本 skill はその最後の確認 (手順 ⑥) にも使う。
 
 ## なぜこの skill が必要か (既存 2 skill との関係)
 
@@ -67,8 +71,8 @@ Swift G2P) + 2 docker image (python-inference / webui) が **同じ振る舞い�
 | 影響度 | 例 | 推奨アクション |
 |---|---|---|
 | **軽微 (Low)** | 内部リファクタ・docstring・型注釈・テスト追加 | 他 runtime touch 不要、 PR description に明記して skip |
-| **中 (Medium)** | 新規 phonemizer 関数追加 / 既存関数の挙動拡張 / 新規 CLI flag / 公開 API への field 追加 | **Rust + Go + C# を同 PR で実装**、 WASM/C++/iOS/Kotlin/Swift は follow-up issue 化 |
-| **重大 (High)** | config schema 変更 / data file 形式変更 / model schema 変更 / 互換性破壊 | **`RUNTIME_PATHS` の全 target + 2 docker を同 PR が望ましい**。 不可なら release blocker issue を立ててから merge |
+| **中 (Medium)** | 新規 phonemizer 関数追加 / 既存関数の挙動拡張 / 新規 CLI flag / 公開 API への field 追加 / 1 ランタイムのバグ修正 | **既定は同じ規則を持つ全ランタイムを同 PR で実装**。 直せないランタイムは `docs/spec/feature-matrix.toml` のその機能の行で `gap` にし、 理由を書く |
+| **重大 (High)** | config schema 変更 / data file 形式変更 / model schema 変更 / 互換性破壊 | **`RUNTIME_PATHS` の全 target + 2 docker を同 PR で実装**。 揃わないなら merge しない (台帳の `gap` に理由を書き、 利用者に判断を仰ぐ) |
 
 判定の目安:
 
@@ -82,16 +86,21 @@ Swift G2P) + 2 docker image (python-inference / webui) が **同じ振る舞い�
 (`declare -A`、`${!arr[@]}`、`mapfile`、`for x in $VAR` の単語分割は使わない。`tests/scripts` の `test_skill_shell_portability.py` が検査する)。
 範囲は `/precheck` と同じく、`origin/dev...HEAD` (commit 済み) と未コミットの変更の和 (`scripts/dev_change_scope.py`)。
 
-### 1. canonical Python が触られているか確認
+### 1. canonical Python か runtime target が触られているか確認
 
 ```bash
 CHANGED=$(python3 scripts/dev_change_scope.py --fetch --format files)
 CANONICAL=$(printf '%s\n' "$CHANGED" | grep -E '^(src/python_run/piper_plus/|src/python/piper_train/|src/python/g2p/piper_plus_g2p/).*\.py$' || true)
-if [ -z "$CANONICAL" ]; then
-  echo "canonical Python は変更されていない — 以降の手順は skip してよい"
+RUNTIME=$(printf '%s\n' "$CHANGED" | grep -E '^(src/python/|src/python_run/|src/rust/|src/go/|src/csharp/|src/cpp/|src/wasm/|android/|Sources/)' || true)
+if [ -z "$CANONICAL" ] && [ -z "$RUNTIME" ]; then
+  echo "canonical Python も runtime target も変更されていない — 以降の手順は skip してよい"
 else
-  echo "=== Canonical Python 変更検出 ==="
-  printf '%s\n' "$CANONICAL"
+  if [ -n "$CANONICAL" ]; then
+    echo "=== Canonical Python 変更検出 ==="
+    printf '%s\n' "$CANONICAL"
+  fi
+  echo "=== runtime target の変更 (同じ規則を持つ他ランタイムも見る) ==="
+  printf '%s\n' "$RUNTIME"
 fi
 ```
 
@@ -186,7 +195,8 @@ uv run --no-sync python scripts/cross_runtime_check.py features
 | 文字種による言語判定と多言語分割 (UnicodeLanguageDetector) (`language_detection`) | `docs/spec/language-segmentation-mirrors.toml` | Python G2P, Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Rust G2P, Rust WASM, Go runtime, Go CLI, Go G2P, WASM npm (TTS), WASM npm (G2P), C API, iOS SPM, Swift G2P, Kotlin Android, Docker python-inference, Docker webui | - |
 <!-- cross-runtime-features:end -->
 
-ある機能を Python で変えたら、「実装あり」の全ランタイムを追随させる。「実装なし」に新しく入れるかは影響度で決める。
+ある機能をどれかのランタイムで変えたら、「実装あり」の全ランタイムを追随させる。「実装なし」に新しく入れるかは
+`docs/spec/feature-matrix.toml` の台帳 (全ランタイムのセルに `implemented` / `n/a` / `gap`) で決め、 入れないなら台帳に理由を書く。
 
 ### 5. カテゴリ別 grep ヒント (詳細調査)
 
@@ -350,12 +360,12 @@ PR 提出前にメンタルチェック:
 - [ ] canonical Python の変更カテゴリ (A: 推論 / B: G2P / C: 学習) を分類した
 - [ ] 影響度 (Low / Medium / High) を判定した
 - [ ] Low 以外なら他 runtime の touch 状況を手順 3 (`cross_runtime_check.py touched`) で確認した
-- [ ] Medium なら Rust / Go / C# を同 PR で更新 (or follow-up issue 化)
-- [ ] High なら `RUNTIME_PATHS` の全 target + 2 docker を同 PR で更新 (or release blocker 立て)
+- [ ] Medium 以上なら、 同じ規則を持つ全ランタイムを同 PR で更新した (直せないものは `docs/spec/feature-matrix.toml` の `gap` に理由)
+- [ ] High なら `RUNTIME_PATHS` の全 target + 2 docker を同 PR で更新した (揃わないなら merge しない)
 - [ ] 手順 6 の契約テストと、手順 8 でこの変更で動く `scripts/check_*.py` gate を local で pass
 - [ ] `docs/spec/*.toml` の version bump が必要か検討した
 - [ ] PR description に 「Python canonical + N 他ランタイム追随」 を明記
-- [ ] follow-up issue がある場合は PR description にリンク
+- [ ] PR 本文の `## Runtime Coverage` に全ランタイムの行 (Status `changed` / `unaffected` / `gap` / `n/a` と Test / Reason) を書き、 手順 3 の `touched` の出力と食い違っていない
 - [ ] ONNX I/O 変更なら `/check-runtime-parity` も併用した
 - [ ] 新規データファイル追加なら `/check-new-runtime-asset` も併用した
 - [ ] `scripts/cross_runtime_check.py` の `RUNTIME_PATHS` にランタイムを足したなら、 `docs/spec/input-sanitize-contract.toml` に `[[runtime]]` と `[coverage]` の行を足し、 共通 fixture (`tests/fixtures/g2p/input_sanitize_cases.json`) を読むテストを書いた
@@ -370,23 +380,16 @@ PR description に以下を明記:
   > /check-cross-runtime: skip (Low)
 ```
 
-### Medium (新機能・CLI flag・API field 追加)
+### Medium (新機能・CLI flag・API field 追加・1 ランタイムのバグ修正)
 
-1. Rust + Go + C# を **同 PR で実装**
-2. WASM / C++ / iOS / Kotlin / Swift G2P は **follow-up issue 化**
-3. PR description に follow-up issue link
-
-<!-- skill-shell-test: syntax-only -->
-```bash
-# follow-up issue を作る例
-gh issue create --title "[follow-up] <feature> を WASM/C++/iOS/Kotlin/Swift に追随" \
-  --body "PR #XXX で Python + Rust + Go + C# に実装済み。残りの configured runtime targets に追随必要。"
-```
+1. 同じ規則を持つ **全ランタイムを同 PR で実装** (手順は `/implement-cross-runtime`)
+2. 直せないランタイムは `docs/spec/feature-matrix.toml` の `gap` に理由を書き、 PR 本文の `## Runtime Coverage` で `gap` にする
+3. follow-up issue に後回しにしない
 
 ### High (config schema / data 形式 / 互換性破壊)
 
-1. **`RUNTIME_PATHS` の全 target + 2 docker を同 PR** が原則
-2. 不可なら release blocker label を付けて release から外す
+1. **`RUNTIME_PATHS` の全 target + 2 docker を同 PR** で実装する
+2. 揃わないなら merge しない。 台帳の `gap` に理由を書き、 利用者に判断を仰ぐ
 3. `docs/spec/*.toml` の version bump
 4. `docs/migration/` にマイグレーションガイド追加
 
@@ -397,13 +400,14 @@ gh issue create --title "[follow-up] <feature> を WASM/C++/iOS/Kotlin/Swift に
 | Python 変更が大きすぎて何が canonical か分からない | `git diff --stat origin/dev...HEAD` で行数の多いファイルから 3 カテゴリ (A/B/C) に分類 |
 | 影響度判定に迷う | 「他 runtime に同じバグが潜むか?」 を考える。 Yes なら Medium 以上 |
 | sync gate が無い領域を触ってしまった | `scripts/check_dictionary_consistency.py` をテンプレートに新規 gate を作成 (`/check-new-runtime-asset` 参照) |
-| 全 runtime 同 PR が大きすぎる | High なら release blocker、 Medium なら Rust/Go/C# だけ同 PR + follow-up issue |
+| 全 runtime 同 PR が大きすぎる | `/implement-cross-runtime` の手順 ③ でランタイムごとの担当を並列に起動する。 それでも直せないものは台帳の `gap` に理由を書く (follow-up issue にしない) |
 | docker image の wheel pin が古い | `docker/*/requirements.txt` または `pyproject.toml` で `piper-plus==X.Y.Z` を bump |
 | CI で sync gate fail | 該当 sync gate の PAIRS / mirror に追加する canonical entry が漏れている可能性 |
 | `declare: -A: invalid option` / `bad substitution` | 古い版の skill。macOS の bash 3.2 と zsh は連想配列を持たない。表は `scripts/cross_runtime_check.py` から出す |
 
 ## 関連ドキュメント / skill
 
+- 実装手順: [`/implement-cross-runtime`](../implement-cross-runtime/SKILL.md) — 範囲の確定 → 契約と fixture → ランタイム別の担当 → Runtime Coverage
 - 姉妹 skill: [`/check-runtime-parity`](../check-runtime-parity/SKILL.md) — ONNX グラフ I/O 限定
 - 姉妹 skill: [`/check-new-runtime-asset`](../check-new-runtime-asset/SKILL.md) — 新規データファイル 7 箇所配布
 - 姉妹 skill: [`/check-loanword`](../check-loanword/SKILL.md) — ZH-EN loanword 10 runtime mirror + 8 fixture mirror 同期
