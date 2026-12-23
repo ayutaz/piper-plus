@@ -154,7 +154,7 @@ uv run --no-sync python scripts/cross_runtime_check.py features
 | CLI の --language (`cli_language`) | `docs/spec/cli-flag-contract.toml` | Python runtime, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, WASM npm (TTS), C API, iOS SPM, Docker python-inference, Docker webui | - |
 | CLI 共通の操作 (help / version / debug / quiet) (`cli_common`) | `docs/spec/cli-flag-contract.toml` | Python runtime, C# CLI, Rust CLI, Go CLI, C API | WASM npm (TTS), Docker python-inference |
 | 旧 piper 互換で受け取るだけのフラグ (--espeak-data / --tashkeel-model) (`legacy_noop_flags`) | `docs/spec/cli-flag-contract.toml` | C# CLI | Python runtime, Rust CLI, Go CLI, C API |
-| CPU 推論最適化 (ORT セッション設定・warmup・.opt.onnx キャッシュ・intra threads) (`ort_session`) | `docs/spec/ort-session-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, C API, iOS SPM, Docker python-inference, Docker webui | WASM npm (TTS) |
+| CPU 推論最適化 (ORT セッション設定・warmup・.opt.onnx キャッシュ・intra threads) (`ort_session`) | `docs/spec/ort-session-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, WASM npm (TTS), C API, iOS SPM, Docker python-inference, Docker webui | - |
 | G2P の文単位並列 (Issue #383) (`g2p_parallelism`) | `docs/spec/ort-session-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Go runtime, C API, iOS SPM | Rust CLI, Go CLI, WASM npm (TTS), Docker python-inference, Docker webui |
 | GPU / 実行デバイスの選択 (`gpu_device`) | `docs/spec/ort-provider-contract.toml` | Python runtime, C# Core, C# CLI, Rust core, Rust CLI, Go runtime, Go CLI, C API, iOS SPM, Docker python-inference | Docker webui |
 | バッチ合成 (--batch: テキストファイル 1 行 1 発話を出力ディレクトリへ) (`batch_mode`) | なし | Rust core, Rust CLI, Go CLI | Python runtime, C# CLI, C API |
