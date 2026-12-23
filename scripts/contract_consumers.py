@@ -226,7 +226,10 @@ _CALL_WORDS = frozenset(
     }
 )
 _PREV_WORD = re.compile(r"(\w+)\s*$")
-_QUALIFIERS = re.compile(r"(?:\w+\s*(?:<[^<>]*>)?\s*::\s*)+$")
+# The whitespace before ``::`` belongs to the template argument when there is
+# one, so no two ``\s*`` can match the same spaces (CodeQL py/redos: the
+# earlier ``\w+\s*(?:<...>)?\s*::`` backtracked exponentially on "0 ::0 ::0...").
+_QUALIFIERS = re.compile(r"(?:\w+\s*(?:<[^<>]*>\s*)?::\s*)+$")
 _TYPE_END = re.compile(r"[\w>*&\]]\s*$")
 
 

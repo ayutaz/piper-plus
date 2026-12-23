@@ -655,3 +655,30 @@ def test_gate_main_exit_codes(tmp_path):
         tmp_path / "ok", {"b-contract.toml": '[[skips]]\nreason = "r"\n'}
     )
     assert _gate().main(["--root", str(root2)]) == 0
+
+
+@pytest.mark.parametrize(
+    ("before", "rest"),
+    [
+        ("foo::", ""),
+        ("std::vector<int>::", ""),
+        ("a :: b :: ", ""),
+        ("ns::Type<T> :: ", ""),
+        ("int Class::", "int "),
+        ("x", "x"),
+    ],
+)
+def test_qualifier_chain_is_dropped(before: str, rest: str) -> None:
+    assert cc._QUALIFIERS.sub("", before) == rest
+
+
+def test_qualifier_pattern_does_not_backtrack_exponentially() -> None:
+    # CodeQL py/redos: "0" followed by many " ::0" and no trailing "::".
+    import time
+
+    # 24 repetitions take seconds with the old pattern, so a regression fails
+    # fast instead of hanging the job.
+    text = "0" + " ::0" * 24 + "!"
+    started = time.perf_counter()
+    cc._QUALIFIERS.sub("", text)
+    assert time.perf_counter() - started < 0.5
