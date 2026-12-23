@@ -266,6 +266,10 @@ foreach(test_source ${TEST_SOURCES})
         target_include_directories(${test_name} PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/..
         )
+        # tests/fixtures/speaker_embedding (issue #1422).
+        target_compile_definitions(${test_name} PRIVATE
+            PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+        )
     endif()
 
     # Issue #1089: --streaming selection helper of the CLI (cli_streaming.hpp).

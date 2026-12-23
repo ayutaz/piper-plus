@@ -82,12 +82,46 @@ inline std::vector<float> loadSpeakerEmbeddingBinIn(
   return floats;
 }
 
-// Read a speaker embedding file as it is: a NumPy .npy file when it starts
-// with the magic "\x93NUMPY" (format 1.0 or 2.0, float32 data after the
-// header), otherwise raw float32 little-endian (loadSpeakerEmbeddingBinIn).
-// The file is told apart by its content, not its name, as the Rust, Go and
-// C# CLIs do. No padding or truncation: the caller decides what length the
-// model needs. Throws when the data is not a whole number of float32.
+namespace detail {
+
+// The value of `key` in an .npy header (a Python dict literal), from the
+// first character after the colon; npos when the key is missing.
+inline std::size_t npyHeaderValue(const std::string& header, const std::string& key) {
+    for (const char quote : {'\'', '"'}) {
+        const auto at = header.find(quote + key + quote);
+        if (at == std::string::npos) {
+            continue;
+        }
+        auto pos = header.find(':', at + key.size() + 2);
+        if (pos == std::string::npos) {
+            return std::string::npos;
+        }
+        pos = header.find_first_not_of(" \t", pos + 1);
+        return pos;
+    }
+    return std::string::npos;
+}
+
+[[noreturn]] inline void npyError(const std::filesystem::path& path, const std::string& what) {
+    throw std::runtime_error("Speaker embedding .npy file " + path.string() + ": " + what);
+}
+
+}  // namespace detail
+
+// Read a speaker embedding file: a NumPy .npy file when it starts with the
+// magic "\x93NUMPY", otherwise raw float32 little-endian
+// (loadSpeakerEmbeddingBinIn). The file is told apart by its content, not its
+// name, as the Rust, Go and C# CLIs do. No padding or truncation: the caller
+// decides what length the model needs.
+//
+// An .npy file is read as the Python runtime's np.load(path).flatten() cast
+// to float32, narrowed to what an embedding can be (issue #1422,
+// tests/fixtures/speaker_embedding/cases.json): format 1.0 / 2.0 / 3.0;
+// descr <f4, >f4, <f8 or >f8 (float64 cast to float32), any other is an
+// error naming "dtype"; the values in C order, so fortran_order is read only
+// with at most one dimension above 1 (else an error naming "fortran_order");
+// fewer data bytes than the shape needs is an error naming "truncated", bytes
+// after them are ignored, as np.load does.
 inline std::vector<float> readSpeakerEmbeddingFileIn(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary);
     if (!file.good()) {
@@ -102,29 +136,115 @@ inline std::vector<float> readSpeakerEmbeddingFileIn(const std::filesystem::path
     // magic(6) + major(1) + minor(1) + headerLen (uint16 LE in 1.0, uint32 LE
     // from 2.0) + header + data.
     const auto byteAt = [&bytes](std::size_t i) {
-        return static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[i]));
+        return static_cast<std::uint64_t>(static_cast<unsigned char>(bytes[i]));
     };
     const bool v1 = byteAt(6) < 2;
     const std::size_t lenBytes = v1 ? 2 : 4;
     if (bytes.size() < 8 + lenBytes) {
-        throw std::runtime_error("Speaker embedding .npy file is truncated: " + path.string());
+        detail::npyError(path, "truncated header");
     }
-    std::uint32_t headerLen = byteAt(8) | (byteAt(9) << 8);
+    std::uint64_t headerLen = byteAt(8) | (byteAt(9) << 8);
     if (!v1) {
         headerLen |= (byteAt(10) << 16) | (byteAt(11) << 24);
     }
-    const std::size_t dataOffset = 8 + lenBytes + headerLen;
+    const std::uint64_t dataOffset = 8 + lenBytes + headerLen;
     if (dataOffset > bytes.size()) {
-        throw std::runtime_error("Speaker embedding .npy file is truncated: " + path.string());
+        detail::npyError(path, "truncated header");
     }
-    const std::size_t dataBytes = bytes.size() - dataOffset;
-    if (dataBytes % sizeof(float) != 0) {
-        throw std::runtime_error("Speaker embedding .npy data (" + std::to_string(dataBytes) +
-                                 " bytes) is not a multiple of 4 (float32)");
+    const std::string header = bytes.substr(8 + lenBytes, static_cast<std::size_t>(headerLen));
+
+    // descr
+    auto pos = detail::npyHeaderValue(header, "descr");
+    if (pos == std::string::npos || (header[pos] != '\'' && header[pos] != '"')) {
+        detail::npyError(path, "no readable 'descr' in the header (dtype)");
     }
-    std::vector<float> floats(dataBytes / sizeof(float));
-    if (!floats.empty()) {
-        std::memcpy(floats.data(), bytes.data() + dataOffset, dataBytes);
+    const auto descrEnd = header.find(header[pos], pos + 1);
+    if (descrEnd == std::string::npos) {
+        detail::npyError(path, "no readable 'descr' in the header (dtype)");
+    }
+    const std::string descr = header.substr(pos + 1, descrEnd - pos - 1);
+    std::size_t itemSize = 0;
+    if (descr == "<f4" || descr == ">f4") {
+        itemSize = 4;
+    } else if (descr == "<f8" || descr == ">f8") {
+        itemSize = 8;
+    } else {
+        detail::npyError(
+            path, "unsupported dtype '" + descr + "' (float32 or float64: <f4, >f4, <f8, >f8)");
+    }
+    const bool bigEndian = descr[0] == '>';
+
+    // fortran_order
+    pos = detail::npyHeaderValue(header, "fortran_order");
+    bool fortran = false;
+    if (pos != std::string::npos && header.compare(pos, 4, "True") == 0) {
+        fortran = true;
+    } else if (pos == std::string::npos || header.compare(pos, 5, "False") != 0) {
+        detail::npyError(path, "no readable 'fortran_order' in the header");
+    }
+
+    // shape
+    pos = detail::npyHeaderValue(header, "shape");
+    const auto shapeEnd = pos == std::string::npos ? pos : header.find(')', pos);
+    if (pos == std::string::npos || header[pos] != '(' || shapeEnd == std::string::npos) {
+        detail::npyError(path, "no readable 'shape' in the header");
+    }
+    std::uint64_t count = 1;
+    int dimsAboveOne = 0;
+    const std::uint64_t maxCount = bytes.size();
+    for (std::size_t k = pos + 1; k < shapeEnd;) {
+        k = header.find_first_not_of(" ,", k);
+        if (k == std::string::npos || k >= shapeEnd) {
+            break;
+        }
+        if (header[k] < '0' || header[k] > '9') {
+            detail::npyError(path, "no readable 'shape' in the header");
+        }
+        std::uint64_t dim = 0;
+        while (k < shapeEnd && header[k] >= '0' && header[k] <= '9') {
+            dim = dim * 10 + static_cast<std::uint64_t>(header[k] - '0');
+            if (dim > maxCount) {
+                detail::npyError(path, "truncated data (the shape needs more bytes than the file)");
+            }
+            ++k;
+        }
+        if (dim > 1) {
+            ++dimsAboveOne;
+        }
+        count *= dim;
+        if (count > maxCount) {
+            detail::npyError(path, "truncated data (the shape needs more bytes than the file)");
+        }
+    }
+    if (fortran && dimsAboveOne > 1) {
+        detail::npyError(path,
+                         "fortran_order with more than one dimension above 1 is not read "
+                         "(save the array in C order)");
+    }
+
+    const std::uint64_t needed = count * itemSize;
+    if (bytes.size() - dataOffset < needed) {
+        detail::npyError(path, "truncated data: the shape needs " + std::to_string(needed) +
+                                   " bytes, the file has " +
+                                   std::to_string(bytes.size() - dataOffset));
+    }
+
+    std::vector<float> floats(static_cast<std::size_t>(count));
+    for (std::size_t i = 0; i < floats.size(); ++i) {
+        const std::size_t at = static_cast<std::size_t>(dataOffset) + i * itemSize;
+        std::uint64_t bits = 0;
+        for (std::size_t b = 0; b < itemSize; ++b) {
+            const std::size_t shift = bigEndian ? (itemSize - 1 - b) : b;
+            bits |= byteAt(at + b) << (8 * shift);
+        }
+        if (itemSize == 4) {
+            const auto bits32 = static_cast<std::uint32_t>(bits);
+            std::memcpy(&floats[i], &bits32, sizeof(float));
+        } else {
+            double value = 0.0;
+            std::memcpy(&value, &bits, sizeof(double));
+            floats[i] = static_cast<float>(value);
+        }
     }
     return floats;
 }

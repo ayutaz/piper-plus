@@ -674,3 +674,57 @@ TEST_F(SpeakerEmbeddingTest, ReadFileRejectsATruncatedNpyHeader) {
     }
     EXPECT_THROW(piper::readSpeakerEmbeddingFileIn(path), std::runtime_error);
 }
+
+// ===========================================================================
+// tests/fixtures/speaker_embedding/cases.json -- the .npy rules every
+// runtime's --speaker-embedding follows (issue #1422): <f4 / >f4 / <f8 / >f8
+// (float64 cast to float32), values in C order, fortran_order only with at
+// most one dimension above 1, an error naming the reason otherwise. Made by
+// scripts/regenerate_speaker_embedding_fixture.py from np.load.
+// ===========================================================================
+
+#include "json.hpp"
+
+#ifndef PIPER_PLUS_SOURCE_DIR
+#error "PIPER_PLUS_SOURCE_DIR must point at the repository root"
+#endif
+
+TEST(SpeakerEmbeddingNpyFixture, EveryRuntimeReadsTheCasesAlike) {
+    const std::filesystem::path dir =
+        std::filesystem::path(PIPER_PLUS_SOURCE_DIR) / "tests" / "fixtures" / "speaker_embedding";
+    std::ifstream in(dir / "cases.json", std::ios::binary);
+    ASSERT_TRUE(in.good()) << "cannot open " << (dir / "cases.json");
+    const auto fixture = nlohmann::json::parse(in);
+    ASSERT_FALSE(fixture.at("cases").empty());
+
+    for (const auto& c : fixture.at("cases")) {
+        const auto file = c.at("file").get<std::string>();
+        SCOPED_TRACE(file);
+        if (c.contains("error")) {
+            const auto reason = c.at("error").get<std::string>();
+            try {
+                piper::readSpeakerEmbeddingFileIn(dir / file);
+                ADD_FAILURE() << "accepted; expected an error naming " << reason;
+            } catch (const std::runtime_error& e) {
+                EXPECT_NE(std::string(e.what()).find(reason), std::string::npos)
+                    << "error does not name " << reason << ": " << e.what();
+            }
+            continue;
+        }
+        std::vector<float> got;
+        try {
+            got = piper::readSpeakerEmbeddingFileIn(dir / file);
+        } catch (const std::exception& e) {
+            ADD_FAILURE() << "rejected: " << e.what();
+            continue;
+        }
+        const auto expected = c.at("values").get<std::vector<double>>();
+        if (got.size() != expected.size()) {
+            ADD_FAILURE() << got.size() << " values, expected " << expected.size();
+            continue;
+        }
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            EXPECT_EQ(got[i], static_cast<float>(expected[i])) << "at index " << i;
+        }
+    }
+}
