@@ -182,12 +182,33 @@ CANCEL_CALLERS: list[tuple[str, str, str]] = [
     ("jni", "jni", CANCEL_API),
 ]
 
+# [[iterator_cancel.runtimes]]: every runtime but the C API stops its stream
+# early and has a test for it.  runtime: (path, entry, test case, source text)
+RUNTIME_CANCEL: dict[str, tuple[str, str, str, str]] = {
+    "python": ("src/py/test_cancel.py", "stream", "test_close_stops", "def test_close_stops():\n    stream()\n"),
+    "rust": ("src/rs/test_cancel.rs", "stream", "drop_stops", "#[test]\nfn drop_stops() {\n    stream();\n}\n"),
+    "csharp": (
+        "src/cs/CancelTests.cs",
+        "Stream",
+        "Cancel_Stops",
+        "public class T {\n    [Fact]\n    public void Cancel_Stops() { Stream(); }\n}\n",
+    ),
+    "go": ("src/go/cancel_test.go", "Stream", "TestCancelStops", "func TestCancelStops(t *testing.T) {\n\tStream()\n}\n"),
+    "wasm-js": (
+        "src/js/test-cancel.js",
+        "stream",
+        "stops on abort",
+        'it("stops on abort", async () => {\n  await stream();\n});\n',
+    ),
+}
+
 
 def _cancel_lines(
     *,
     final_chunk: str = "false",
     cases: list[str] | None = None,
     callers: list[tuple[str, str, str]] | None = None,
+    runtimes: list[str] | None = None,
 ) -> list[str]:
     lines = [
         "[iterator_cancel]",
@@ -205,6 +226,16 @@ def _cancel_lines(
             f'name = "{name}"',
             f'source = "{CANCEL_SOURCES[role][0]}"',
             f'calls = "{calls}"',
+        ]
+    for runtime in RUNTIME_CANCEL if runtimes is None else runtimes:
+        path, entry, case, _text = RUNTIME_CANCEL[runtime]
+        lines += [
+            "[[iterator_cancel.runtimes]]",
+            f'runtime = "{runtime}"',
+            f'entry = "{entry}"',
+            'how = "stop early"',
+            f'test = "{path}"',
+            f'test_cases = ["{case}"]',
         ]
     return lines
 
@@ -385,6 +416,8 @@ def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     for runtime in ALL_RUNTIMES:
         _write(tmp_path, _count_test_path(runtime), _count_test_text(runtime))
     for path, text in CANCEL_SOURCES.values():
+        _write(tmp_path, path, text)
+    for path, _entry, _case, text in RUNTIME_CANCEL.values():
         _write(tmp_path, path, text)
     contract_path = tmp_path / "docs/spec/streaming-api-contract.toml"
     monkeypatch.setattr(gate, "REPO_ROOT", tmp_path)
@@ -980,3 +1013,45 @@ def test_a_missing_iterator_cancel_table_fails(fake_repo, capsys) -> None:
     _root, run = fake_repo
     assert run(cancel_lines=[]) != 0
     assert "[iterator_cancel]" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("runtime", sorted(RUNTIME_CANCEL))
+def test_a_runtime_without_a_cancel_test_fails(fake_repo, capsys, runtime: str) -> None:
+    _root, run = fake_repo
+    others = [r for r in RUNTIME_CANCEL if r != runtime]
+    assert run(cancel_lines=_cancel_lines(runtimes=others)) != 0
+    assert f"no valid entry for {runtime!r}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("runtime", sorted(RUNTIME_CANCEL))
+def test_a_cancel_test_case_the_runtime_test_does_not_declare_fails(
+    fake_repo, capsys, runtime: str
+) -> None:
+    root, run = fake_repo
+    path, _entry, case, text = RUNTIME_CANCEL[runtime]
+    _write(root, path, text.replace(case, "renamed_case"))
+    assert run() != 0
+    assert f"declares no test named [{case!r}]" in capsys.readouterr().err
+
+
+def test_a_runtime_cancel_test_only_in_a_comment_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    path, _entry, case, text = RUNTIME_CANCEL["wasm-js"]
+    commented = "".join(f"// {line}\n" for line in text.splitlines())
+    _write(root, path, commented + "stream();\n")
+    assert run() != 0
+    assert f"declares no test named [{case!r}]" in capsys.readouterr().err
+
+
+def test_a_runtime_cancel_test_that_never_calls_the_entry_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    path, entry, _case, text = RUNTIME_CANCEL["go"]
+    _write(root, path, text.replace("Stream()", "Other()"))
+    assert run() != 0
+    assert f"never calls {entry!r}" in capsys.readouterr().err
+
+
+def test_the_real_contract_has_a_cancel_test_for_every_runtime() -> None:
+    contract = gate.tomllib.loads(gate.CONTRACT_PATH.read_text(encoding="utf-8"))
+    runtimes = {e["runtime"] for e in contract["iterator_cancel"]["runtimes"]}
+    assert runtimes == set(contract["meta"]["applies_to"]) - {"c-api"}

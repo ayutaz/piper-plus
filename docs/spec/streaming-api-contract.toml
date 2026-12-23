@@ -220,7 +220,9 @@ short-text Strategy A / B and post-trims of synthesize()
 sentence_silence). It waits for the warm-up and checks speakerEmbedding as
 synthesize() does. An SSML text (unless options.ssml is false) is one chunk,
 the audio of synthesizeSsml() with its trailing sentence silence, as
-Python's synthesize_stream_raw yields it.
+Python's synthesize_stream_raw yields it. options.signal (an AbortSignal,
+#1416) stops the stream at the next sentence boundary and rejects the Promise
+with signal.reason ([iterator_cancel.runtimes]).
 """
 
 [[api_signatures.wasm_js.entry_points]]
@@ -666,7 +668,8 @@ empty_chunk_test = "src/cpp/tests/test_c_api_streaming_inference_count.cpp"
 description = """
 Cancellation can be initiated by the consumer (close the Python generator,
 drop the Rust SentenceStream, cancel the C# token or stop enumerating, cancel
-the Go ctx, return non-zero from the PiperPlusAudioCallbackEx of
+the Go ctx, abort the AbortSignal given to WASM synthesizeStreaming as
+options.signal, return non-zero from the PiperPlusAudioCallbackEx of
 piper_plus_synthesize_streaming_ex, call piper_plus_synth_cancel between two
 piper_plus_synth_next calls). The producer stops at the next sentence
 boundary and hands over nothing more: no final chunk.
@@ -739,6 +742,64 @@ name = "jni"
 source = "android/piper-plus/src/main/cpp/piper_plus_jni.cpp"
 calls = "piper_plus_synth_cancel"  # Java_com_piperplus_PiperPlusNative_nativeSynthCancel
 
+# How every other runtime stops its stream before the last chunk, and the
+# test that shows the sentences left are not inferred. The gate requires an
+# entry for every runtime of [meta].applies_to but the C API (covered above):
+# `test` exists, calls `entry` outside comments and strings, and declares
+# each of `test_cases` (a def / fn / func / method / TEST_F / it("...")).
+
+[[iterator_cancel.runtimes]]
+runtime = "python"
+entry = "PiperPlus.synthesize_stream"
+how = "close the generator (or stop iterating); the next sentence is not inferred"
+test = "src/python_run/tests/test_piper_plus_api.py"
+test_cases = ["test_synthesize_stream_close_runs_no_more_inference"]
+
+[[iterator_cancel.runtimes]]
+runtime = "python"
+entry = "PiperVoice.synthesize_stream_raw"
+how = "close the generator"
+test = "src/python_run/tests/test_voice_streaming.py"
+test_cases = ["test_close_after_first_chunk_runs_no_more_inference"]
+
+[[iterator_cancel.runtimes]]
+runtime = "rust"
+entry = "PiperVoice::synthesize_stream"
+how = "drop the SentenceStream (or take(n)); nothing is synthesized on drop"
+test = "src/rust/piper-core/tests/test_streaming_api.rs"
+test_cases = [
+    "dropping_the_stream_synthesizes_no_remaining_sentence",
+    "take_one_synthesizes_only_the_first_sentence",
+    "dropping_the_stream_runs_no_more_inference",
+]
+
+[[iterator_cancel.runtimes]]
+runtime = "csharp"
+entry = "SentenceStreamSynthesizer.SynthesizeAsync"
+how = "cancel the CancellationToken (OperationCanceledException at the next sentence boundary) or stop enumerating"
+test = "src/csharp/PiperPlus.Core.Tests/SentenceStreamSynthesizerTests.cs"
+test_cases = ["Cancellation_StopsAtTheNextSentenceBoundary"]
+
+[[iterator_cancel.runtimes]]
+runtime = "go"
+entry = "Voice.SynthesizeStream"
+how = "cancel the ctx (SynthesizeStream returns ctx.Err() after closing the sink); an error from WriteAudio stops it too"
+test = "src/go/piperplus/streaming_cancel_test.go"
+test_cases = [
+    "TestSynthesizeStreamContextCancelStopsInference",
+    "TestSynthesizeStreamSinkErrorStopsInference",
+]
+
+[[iterator_cancel.runtimes]]
+runtime = "wasm-js"
+entry = "PiperPlus.synthesizeStreaming"
+how = "abort options.signal (AbortSignal, #1416): checked at sentence boundaries, the Promise rejects with signal.reason, an aborted signal rejects before any inference"
+test = "src/wasm/openjtalk-web/test/js/test-piper-plus-sentence-paths.js"
+test_cases = [
+    "synthesizeStreaming stops before the next sentence when the signal aborts",
+    "rejects without any inference when the signal is already aborted",
+]
+
 [iterator_cancel.no_caller]
 swift = "Sources/PiperPlus/PiperPlus.swift only re-exports piper_plus.h (@_exported import PiperPlusBinary); it has no iterator wrapper, and the new function is visible as is"
 godot = "examples/godot/src/piper_tts_node.cpp runs the iterator to the last chunk or to an error, which ends the iterator"
@@ -810,7 +871,7 @@ note = "Callers wanting non-blocking streams should call from a dedicated thread
 # Per-sentence output          ✓        ✓       ✓       ✓       ✓ (1)   ✓
 # Sentence index on the chunk  -        ✓       ✓       -       -       -
 # Last-chunk flag (is_final)   -        -       -       - (7)   -       ✓ (8)
-# Consumer cancellation        ✓ (2)    ✓ (5)   ✓ (6)   ✓ (3)   -       ✓ (4)
+# Consumer cancellation        ✓ (2)    ✓ (5)   ✓ (6)   ✓ (3)   ✓ (9)   ✓ (4)
 # Sub-sentence chunks          N/A      N/A     N/A     N/A     N/A     N/A
 #
 # (1) chunks come from TextChunker.split, not the text-splitter contract.
@@ -826,3 +887,5 @@ note = "Callers wanting non-blocking streams should call from a dedicated thread
 # (7) no flag; AudioSink.Close is called after the last WriteAudio.
 # (8) PiperPlusAudioChunk.is_last through piper_plus_synth_next; the
 #     callback of piper_plus_synthesize_streaming does not receive it.
+# (9) options.signal (AbortSignal) of synthesizeStreaming, checked at
+#     sentence boundaries; rejects with signal.reason (#1416).

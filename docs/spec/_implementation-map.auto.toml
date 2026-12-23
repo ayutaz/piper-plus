@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 44
-unique_paths = 770
+unique_paths = 772
 
 # Forward index: spec → paths
 
@@ -471,6 +471,7 @@ paths = [
     "src/go/piperplus/ssml/contract_fixture_test.go",
     "src/go/piperplus/ssml/parser.go",
     "src/go/piperplus/streaming.go",
+    "src/go/piperplus/streaming_cancel_test.go",
     "src/go/piperplus/streaming_inference_count_test.go",
     "src/go/piperplus/synthesize.go",
     "src/go/piperplus/synthesize_language_test.go",
@@ -712,6 +713,7 @@ paths = [
     "src/wasm/g2p/test/test-swedish-lid-matrix.js",
     "src/wasm/g2p/test/test-swedish.js",
     "src/wasm/openjtalk-web/bin/piper-cli.js",
+    "src/wasm/openjtalk-web/src/abort.js",
     "src/wasm/openjtalk-web/src/audio-result.js",
     "src/wasm/openjtalk-web/src/index.js",
     "src/wasm/openjtalk-web/src/jsonl-prosody.js",
@@ -1157,6 +1159,7 @@ paths = [
     "src/go/cmd/piper-plus/streaming.go",
     "src/go/cmd/piper-plus/streaming_test.go",
     "src/go/piperplus/streaming.go",
+    "src/go/piperplus/streaming_cancel_test.go",
     "src/go/piperplus/streaming_inference_count_test.go",
     "src/python_run/piper_plus/__main__.py",
     "src/python_run/piper_plus/api/api.py",
@@ -3335,6 +3338,12 @@ specs = [
     "streaming-api-contract.toml",
 ]
 
+[path."src/go/piperplus/streaming_cancel_test.go"]
+specs = [
+    "feature-matrix.toml",
+    "streaming-api-contract.toml",
+]
+
 [path."src/go/piperplus/streaming_inference_count_test.go"]
 specs = [
     "feature-matrix.toml",
@@ -5071,6 +5080,11 @@ specs = [
 [path."src/wasm/openjtalk-web/package.json"]
 specs = [
     "release-versions.toml",
+]
+
+[path."src/wasm/openjtalk-web/src/abort.js"]
+specs = [
+    "feature-matrix.toml",
 ]
 
 [path."src/wasm/openjtalk-web/src/audio-result.js"]
