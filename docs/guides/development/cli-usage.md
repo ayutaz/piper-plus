@@ -25,8 +25,8 @@ bin\piper-plus.exe --model models\tsukuyomi.onnx --text "こんにちは、今�
 # Basic usage
 echo "Hello world" | ./bin/piper-plus --model en_model.onnx --output_file output.wav
 
-# Streaming (low latency)
-echo "Long text..." | ./bin/piper-plus --model en_model.onnx --output_file output.wav --streaming
+# Streaming (low latency): one sentence at a time, raw PCM int16 on stdout
+echo "Long text..." | ./bin/piper-plus --model en_model.onnx --streaming | aplay -r 22050 -f S16_LE -c 1
 
 # GPU inference
 echo "Hello" | ./bin/piper-plus --model en_model.onnx --use-cuda --output_file output.wav
@@ -58,7 +58,7 @@ Key options:
 | `--output_file/-f FILE` | Output WAV file path | - |
 | `--output_dir/-d DIR` | Output directory (one WAV per utterance) | - |
 | `--output-raw` | Output raw PCM audio (no WAV header) | off |
-| `--streaming` | Chunk-based streaming mode | off |
+| `--streaming` | Synthesize sentence by sentence and write raw PCM int16 to stdout as each is ready, each sentence followed by `--sentence-silence` (selects raw stdout by itself and wins over `--output-raw`; refused with `-f`, `-d`, `--output-timing` and `--test-mode`). The Python, Rust, Go and C# CLIs use the same flag ([streaming-api-contract.toml](../../spec/streaming-api-contract.toml) `[cli]`) | off |
 | `--use-cuda` | Enable CUDA GPU inference | off |
 | `--gpu-device-id NUM` | GPU device ID | 0 |
 | `--language/-l LANG` | Language code(s) (e.g. `ja`, `en`, `ja-en-zh`) | - |
@@ -101,6 +101,14 @@ Use `--json-input` flag for JSON input:
 { "text": "First speaker.", "speaker_id": 0, "output_file": "/tmp/speaker_0.wav" }
 { "text": "Second speaker.", "speaker_id": 1, "output_file": "/tmp/speaker_1.wav" }
 ```
+
+In the Python runtime CLI, a line without `speaker_embedding` uses
+`--speaker-embedding` when it is given, with or without `--streaming`.
+With `--streaming`, a `text` line is streamed sentence by sentence and a
+`phoneme_ids` line is one chunk, each followed by `--sentence-silence`; the
+audio goes to stdout, so the Python CLI stops on a line with `output_file` and
+the C++ CLI writes the line to stdout with a warning that names the file
+([streaming-api-contract.toml](../../spec/streaming-api-contract.toml) `[cli]`).
 
 ## Model Management
 

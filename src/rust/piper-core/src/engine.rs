@@ -567,6 +567,9 @@ pub struct OnnxEngine {
     hop_size: u32,
     /// config.json の `inference` 節 ([`OnnxEngine::resolve_scales`] が使う)。
     inference: Option<InferenceConfig>,
+    /// Number of ONNX session runs since load (warmup included). Shared so a
+    /// caller can read it while a `SentenceStream` holds `&mut PiperVoice`.
+    session_runs: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// The second axis of the session's `speaker_embedding` input.
@@ -932,7 +935,19 @@ impl OnnxEngine {
             sample_rate: config.audio.sample_rate,
             hop_size,
             inference: config.inference.clone(),
+            session_runs: std::sync::Arc::default(),
         })
+    }
+
+    /// ONNX セッションを実行した回数を数えるカウンタ (warmup を含む)。
+    ///
+    /// テスト用 (Issue #1089): ストリーミング合成が 1 文につき 1 回だけ推論し、
+    /// 最初のチャンクの時点で 1 回しか推論していないことを確かめるために使う。
+    /// `Arc` を返すので、`PiperVoice::synthesize_stream` がボイスを借りている
+    /// 間も読める。
+    #[doc(hidden)]
+    pub fn session_run_counter(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
+        std::sync::Arc::clone(&self.session_runs)
     }
 
     /// モデルの能力情報を返す
@@ -1165,6 +1180,8 @@ impl OnnxEngine {
         // --- 推論実行 ---
         let start = Instant::now();
 
+        self.session_runs
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let outputs = self
             .session
             .run(inputs)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/ayutaz/piper-plus/src/go/phonemize"
 	"github.com/ayutaz/piper-plus/src/go/piperplus/internal/parallelism"
+	"github.com/ayutaz/piper-plus/src/go/piperplus/ssml"
 )
 
 // AudioSink receives audio chunks during streaming synthesis.
@@ -48,19 +49,32 @@ func (s *WriterAudioSink) Close() error {
 // without an ONNX session (Issue #1089); production code never reassigns it.
 var streamSentenceSynthesize = (*Voice).synthesizeRequest
 
-// SynthesizeStream synthesizes long text by splitting into sentences,
-// synthesizing each, and writing audio chunks to the sink. Silence of
-// SentenceSilence seconds (default 0.2) is inserted between sentences.
-// Adjacent sentence chunks are crossfaded using CrossfadeChunks to reduce
-// click/pop artifacts at boundaries.
+// SynthesizeStream synthesizes text one sentence at a time and hands each
+// sentence's audio to sink.WriteAudio before the next sentence is
+// synthesized (docs/spec/streaming-api-contract.toml): the text is split with
+// SplitSentences, there is one inference and one WriteAudio per sentence, and
+// the whole text is never synthesized as one utterance. sink.Close is called
+// once, on every return path, after the last WriteAudio.
+//
+// Every chunk but the last ends with SentenceSilence seconds of silence
+// (default 0.2), so the stream is s1, silence, s2, ..., sN. With
+// SentenceSilence 0 the sentences touch, and the end of each sentence is
+// crossfaded into the start of the next (CrossfadeChunks' overlap rules) to
+// avoid a click: the last min(DefaultOverlapSamples, len/4) samples of a
+// sentence are held back and written, blended, at the head of the next
+// chunk. Nothing else is held back, so the first chunk is written after the
+// first inference.
+//
+// SSML input (<speak>…) is one chunk: the audio of Synthesize for the whole
+// text, made by the same SSML path (synthesizeSSMLText), as in the other
+// runtimes ([buffering] ssml_emit_unit). An SSML input over the size limit is
+// an error before any inference, as in Synthesize.
 //
 // Phase 1 of issue #383: G2P for every sentence is run in parallel up front
-// (via mapSentencesParallel), then ORT inference is invoked sequentially
-// in input order. The ORT session itself is not cloned per-sentence, so
-// concurrent engine.Synthesize() calls would oversubscribe intra-op
-// threads — keeping inference serial is intentional. Phase 2 (overlapping
-// G2P with the previous sentence's inference) can be layered on later
-// without re-touching the public API.
+// (via parallelism.Map), then ORT inference is invoked sequentially in input
+// order. The ORT session itself is not cloned per-sentence, so concurrent
+// engine.Synthesize() calls would oversubscribe intra-op threads — keeping
+// inference serial is intentional.
 func (v *Voice) SynthesizeStream(
 	ctx context.Context,
 	text string,
@@ -71,8 +85,30 @@ func (v *Voice) SynthesizeStream(
 		return fmt.Errorf("piperplus: phonemizer not configured; use SynthesizeFromIDs for direct phoneme input")
 	}
 
-	// Before sentence splitting (docs/spec/input-sanitize-contract.toml).
-	sentences := SplitSentences(phonemize.StripControlChars(text))
+	// Before SSML detection and sentence splitting
+	// (docs/spec/input-sanitize-contract.toml).
+	text = phonemize.StripControlChars(text)
+
+	// Resolve options once, as Synthesize does: explicit options >
+	// config.json "inference" > fallback (#1071).
+	so := ResolveSynthesisOptions(v.config, opts...)
+
+	if ssml.IsSSML(text) {
+		// One chunk: the audio of Synthesize's SSML path (the same
+		// function, with its input size limit), not split into sentences.
+		result, err := v.synthesizeSSMLText(ctx, text, so, streamSentenceSynthesize)
+		if err != nil {
+			_ = sink.Close()
+			return fmt.Errorf("piperplus: streaming SSML synthesis failed: %w", err)
+		}
+		if err := sink.WriteAudio(result.Audio, result.SampleRate); err != nil {
+			_ = sink.Close()
+			return fmt.Errorf("piperplus: sink write failed: %w", err)
+		}
+		return sink.Close()
+	}
+
+	sentences := SplitSentences(text)
 	if len(sentences) == 0 {
 		return sink.Close()
 	}
@@ -86,9 +122,6 @@ func (v *Voice) SynthesizeStream(
 		}
 	}()
 
-	// Resolve options once, as Synthesize does: explicit options >
-	// config.json "inference" > fallback (#1071).
-	so := ResolveSynthesisOptions(v.config, opts...)
 	sentenceSilence := so.SentenceSilence
 
 	// Phase 1: phonemize all sentences in parallel.
@@ -110,7 +143,9 @@ func (v *Voice) SynthesizeStream(
 		return synthErr
 	}
 
-	var prevChunkF32 []float32
+	// heldTail is the end of the previous sentence, kept back to be
+	// crossfaded into this one (only when sentenceSilence is 0).
+	var heldTail []float32
 
 	for i, p := range preps {
 		if err := ctx.Err(); err != nil {
@@ -125,50 +160,68 @@ func (v *Voice) SynthesizeStream(
 		}
 		applyShortTextPadding(result, p.needsBreakPad)
 
-		curChunkF32 := int16ToFloat32(result.Audio)
+		last := i == len(preps)-1
+		sentence := int16ToFloat32(result.Audio)
+		chunk := joinHeldTail(heldTail, sentence)
+		heldTail = nil
 
-		if len(prevChunkF32) > 0 && len(curChunkF32) > 0 {
-			// Crossfade with previous chunk to reduce boundary artifacts.
-			blended := CrossfadeChunks(prevChunkF32, curChunkF32, DefaultOverlapSamples)
-			if err := sink.WriteAudio(float32ToInt16(blended), result.SampleRate); err != nil {
-				synthErr = fmt.Errorf("piperplus: sink write failed: %w", err)
-				return synthErr
+		var silenceSamples int
+		if !last && sentenceSilence > 0 && result.SampleRate > 0 {
+			silenceSamples = int(sentenceSilence * float64(result.SampleRate))
+		}
+		if !last && silenceSamples == 0 {
+			// The next sentence follows directly: hold this one's tail back
+			// for the crossfade. len(sentence)/4 keeps the overlap within
+			// the CrossfadeChunks cap for this sentence.
+			hold := DefaultOverlapSamples
+			if q := len(sentence) / 4; q < hold {
+				hold = q
 			}
-			// After writing the blended result, there is no separate
-			// "previous chunk" to carry forward (the blend already consumed
-			// both). Reset so the next iteration starts fresh.
-			prevChunkF32 = nil
-		} else {
-			// First chunk or empty current chunk -- write prev if pending,
-			// then hold current for next iteration's crossfade.
-			if len(prevChunkF32) > 0 {
-				if err := sink.WriteAudio(float32ToInt16(prevChunkF32), result.SampleRate); err != nil {
-					synthErr = fmt.Errorf("piperplus: sink write failed: %w", err)
-					return synthErr
-				}
+			if hold >= MinCrossfadeSamples && hold <= len(chunk) {
+				heldTail = append([]float32(nil), chunk[len(chunk)-hold:]...)
+				chunk = chunk[:len(chunk)-hold]
 			}
-			prevChunkF32 = curChunkF32
 		}
 
-		// Insert silence between sentences (not after the last one).
-		if i < len(sentences)-1 && sentenceSilence > 0 && result.SampleRate > 0 {
-			silenceSamples := int(sentenceSilence * float64(result.SampleRate))
-			if err := sink.WriteAudio(make([]int16, silenceSamples), result.SampleRate); err != nil {
-				synthErr = fmt.Errorf("piperplus: sink write failed: %w", err)
-				return synthErr
-			}
+		samples := float32ToInt16(chunk)
+		if silenceSamples > 0 {
+			samples = append(samples, make([]int16, silenceSamples)...)
 		}
-	}
-
-	// Flush any remaining buffered chunk.
-	if len(prevChunkF32) > 0 {
-		if err := sink.WriteAudio(float32ToInt16(prevChunkF32), v.config.Audio.SampleRate); err != nil {
+		if err := sink.WriteAudio(samples, result.SampleRate); err != nil {
 			synthErr = fmt.Errorf("piperplus: sink write failed: %w", err)
 			return synthErr
 		}
 	}
 
 	return synthErr
+}
+
+// joinHeldTail returns tail followed by next, with the end of tail
+// crossfaded into the start of next as CrossfadeChunks does: the overlap is
+// min(len(tail), len(next)/4) and is skipped (plain concatenation) below
+// MinCrossfadeSamples.
+func joinHeldTail(tail, next []float32) []float32 {
+	if len(tail) == 0 {
+		return next
+	}
+	overlap := len(tail)
+	if q := len(next) / 4; q < overlap {
+		overlap = q
+	}
+	if overlap < MinCrossfadeSamples {
+		out := make([]float32, 0, len(tail)+len(next))
+		out = append(out, tail...)
+		return append(out, next...)
+	}
+	head := len(tail) - overlap
+	out := make([]float32, len(tail)+len(next)-overlap)
+	copy(out, tail[:head])
+	for i := 0; i < overlap; i++ {
+		t := float32(i) / float32(overlap)
+		out[head+i] = tail[head+i]*(1-t) + next[i]*t
+	}
+	copy(out[head+overlap:], next[overlap:])
+	return out
 }
 
 // int16ToFloat32 converts PCM int16 samples to float32.

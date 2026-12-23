@@ -238,6 +238,11 @@ int warmupModel(ModelSession& session, int runs = DEFAULT_WARMUP_RUNS);
 /// Number of warmup ORT Run() calls completed in this process (issue #1073).
 std::uint64_t warmupRunCount();
 
+/// Number of synthesis ORT Run() calls (one per sentence or phrase, not
+/// counting warmup) completed in this process. Lets the streaming tests check
+/// that each sentence is inferred once, when it is reached (issue #1089).
+std::uint64_t synthesisRunCount();
+
 // Phonemize text and synthesize audio
 void textToAudio(PiperConfig &config, Voice &voice, std::string text,
                  std::vector<int16_t> &audioBuffer, SynthesisResult &result,
