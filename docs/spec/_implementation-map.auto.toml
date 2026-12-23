@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 44
-unique_paths = 767
+unique_paths = 768
 
 # Forward index: spec → paths
 
@@ -243,6 +243,7 @@ paths = [
     "src/cpp/tests/test_ssml.cpp",
     "src/cpp/tests/test_ssml_synth.cpp",
     "src/cpp/tests/test_streaming.cpp",
+    "src/cpp/tests/test_streaming_sentence_language.cpp",
     "src/cpp/tests/test_swedish_phonemize.cpp",
     "src/cpp/tests/test_text_splitter_contract.cpp",
     "src/cpp/tests/test_warmup.cpp",
@@ -1963,6 +1964,11 @@ specs = [
 ]
 
 [path."src/cpp/tests/test_streaming.cpp"]
+specs = [
+    "feature-matrix.toml",
+]
+
+[path."src/cpp/tests/test_streaming_sentence_language.cpp"]
 specs = [
     "feature-matrix.toml",
 ]

@@ -837,9 +837,9 @@ files = [
   "src/cpp/piper.cpp",
   "src/cpp/main.cpp",
 ]
-tests = ["src/cpp/tests/test_c_api_integration.cpp", "src/cpp/tests/test_streaming.cpp"]
+tests = ["src/cpp/tests/test_c_api_integration.cpp", "src/cpp/tests/test_streaming.cpp", "src/cpp/tests/test_streaming_sentence_language.cpp"]
 refs = ["piper_plus_synthesize_streaming", "textToAudioStreaming"]
-note = "C API は piper_plus_synthesize_streaming(_ex) / piper_plus_synth_start + synth_next。C++ CLI の --streaming は --output-raw のときだけ textToAudioStreaming で文ごとに出し、ほかの出力先では黙って無視される。CLI の --streaming を通すのは scripts/test_cpp_cli_timing.py (CI で実行、テスト宣言の無いスクリプト) だけ"
+note = "C API は piper_plus_synthesize_streaming(_ex) / piper_plus_synth_start + synth_next。文ごとの音素列と言語 id は前の文に左右されない (test_streaming_sentence_language、#1422)。C++ CLI の --streaming は --output-raw のときだけ textToAudioStreaming で文ごとに出し、ほかの出力先では黙って無視される。CLI の --streaming を通すのは scripts/test_cpp_cli_timing.py (CI で実行、テスト宣言の無いスクリプト) だけ"
 
 [feature.cells."iOS SPM"]
 status = "implemented"
@@ -1563,7 +1563,7 @@ status = "implemented"
 files = ["src/cpp/main.cpp", "src/cpp/speaker_embedding_io.hpp", "src/cpp/piper_plus_c_api.cpp", "src/cpp/piper_plus.h"]
 tests = ["src/cpp/tests/test_zero_shot_e2e.cpp", "src/cpp/tests/test_speaker_embedding.cpp"]
 refs = ["speaker_embedding_dim", "loadSpeakerEmbeddingIn"]
-note = "CLI は --speaker-embedding (raw float32 LE) を loadSpeakerEmbeddingBin で読み、C API は PiperPlusSynthOptions.speaker_embedding / speaker_embedding_dim。test_zero_shot_e2e は C API 経由で合成する (モデルが無いと GTEST_SKIP)。CLI の --speaker-embedding を起動して通すテストは無い (test_voice_cloning_cli.cpp は main.cpp の解析を写した複製を検査するだけ)"
+note = "CLI は --speaker-embedding (raw float32 LE) を loadSpeakerEmbeddingBin で読み、C API は PiperPlusSynthOptions.speaker_embedding / speaker_embedding_dim。test_zero_shot_e2e は C API 経由で合成する (モデルが無いと GTEST_SKIP)。CLI の --speaker-embedding を起動するテストは test_speaker_embedding_cli_warning (モデルを読んで「無視される」警告の有無を見るだけで、合成はしない、#1422)。test_voice_cloning_cli.cpp は main.cpp の解析を写した複製を検査するだけ"
 
 [feature.cells."iOS SPM"]
 status = "implemented"
