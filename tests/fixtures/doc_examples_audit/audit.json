@@ -4,8 +4,8 @@
   "totals": {
     "executable": 254,
     "needs_placeholder": 7,
-    "skip_warranted": 245,
-    "total": 506
+    "skip_warranted": 246,
+    "total": 507
   },
   "by_language": {
     "bash": {
@@ -36,7 +36,7 @@
     "unknown": {
       "executable": 0,
       "needs_placeholder": 0,
-      "skip_warranted": 200
+      "skip_warranted": 201
     },
     "wasm": {
       "executable": 10,
