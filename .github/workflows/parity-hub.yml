@@ -63,6 +63,7 @@ on:
       - 'docker/python-inference/test_openai_api.py'
       - 'docker/webui/app.py'
       - 'docker/webui/test_app.py'
+      - 'huggingface-space/tests/test_ssml_synthesis.py'
       # text-splitter canonical
       - 'src/python_run/piper_plus/text_splitter.py'
       # voice-catalog mirrors
@@ -163,6 +164,7 @@ on:
       - 'docker/python-inference/test_openai_api.py'
       - 'docker/webui/app.py'
       - 'docker/webui/test_app.py'
+      - 'huggingface-space/tests/test_ssml_synthesis.py'
       - 'src/python_run/piper_plus/text_splitter.py'
       - 'src/python_run/piper_plus/download.py'
       - 'src/cpp/piper_plus_voices.json'

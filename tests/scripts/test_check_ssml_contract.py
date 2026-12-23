@@ -179,6 +179,25 @@ def test_every_runtime_is_covered():
     }
 
 
+def test_every_synthesis_entry_point_is_covered():
+    """Every SSML synthesis path runs the fixture's synthesis_cases (#1080),
+    including the second Python entry point (PiperPlus) and the Docker images,
+    which synthesize with piper_train instead of PiperVoice."""
+    mod = _module()
+    assert set(mod.SYNTHESIS_FIXTURE_READERS) >= {
+        "python_runtime",
+        "python_piper_plus_api",
+        "rust",
+        "go",
+        "csharp",
+        "cpp",
+        "openjtalk_web",
+        "docker_inference",
+        "docker_webui",
+        "hf_space",
+    }
+
+
 def test_every_runtime_test_reads_the_fixture_cases():
     mod = _module()
     assert mod.check_runtime_fixture_readers() == []

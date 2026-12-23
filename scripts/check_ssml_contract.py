@@ -117,6 +117,9 @@ SYNTHESIS_FIXTURE_READERS: dict[str, Path] = {
     # SSML paths are separate entry points too.
     "docker_inference": REPO_ROOT / "docker/python-inference/test_openai_api.py",
     "docker_webui": REPO_ROOT / "docker/webui/test_app.py",
+    # The Hugging Face Space (main and zero-shot tabs) synthesizes with the
+    # ONNX session directly; it is not a RUNTIME_PATHS runtime.
+    "hf_space": REPO_ROOT / "huggingface-space/tests/test_ssml_synthesis.py",
 }
 SYNTHESIS_READER_KEYS: tuple[str, ...] = ("synthesis_cases",)
 

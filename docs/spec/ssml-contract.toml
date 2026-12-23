@@ -350,6 +350,8 @@ rate = 1.0
 #   Docker:         docker/python-inference/inference.py (/v1/audio/speech)
 #                   and docker/webui/app.py (synthesize), with
 #                   piper_plus_g2p.ssml and piper_train inference (#1080)
+#   HF Space:       huggingface-space/app.py (synthesize_speech) and
+#                   zero_shot.py (ZeroShotEngine.synthesize)
 
 [synthesis]
 break_samples = "round_half_even(sample_rate * break_ms / 1000)"
