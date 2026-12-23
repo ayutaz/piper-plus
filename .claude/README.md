@@ -34,8 +34,9 @@
 │   ├── watch-ci-patterns/SKILL.md  # /watch-ci-patterns — CI failure を flake/drift/env/test bug 分類
 │   ├── check-loanword/SKILL.md     # /check-loanword — ZH-EN loanword mirror 同期検査
 │   ├── check-pua/SKILL.md          # /check-pua — PUA テーブル / fixture / config 整合性検査
+│   ├── implement-cross-runtime/SKILL.md # /implement-cross-runtime — 複数ランタイムに同じ規則がある変更の実装手順
 │   ├── check-runtime-parity/SKILL.md # /check-runtime-parity — 推論パス変更時の全ランタイム追従検査
-│   ├── check-cross-runtime/SKILL.md  # /check-cross-runtime — Python canonical 変更の他ランタイム波及検査
+│   ├── check-cross-runtime/SKILL.md  # /check-cross-runtime — ランタイム変更の他ランタイム波及検査
 │   ├── check-new-runtime-asset/SKILL.md # /check-new-runtime-asset — 新データアセットの package metadata 検査
 │   └── skill-health/SKILL.md       # /skill-health — skill / hook の health check (meta)
 └── commands/                       # 既存の slash commands (skills と併存可)
@@ -54,7 +55,7 @@
 | **PostToolUse** (Edit/Write/MultiEdit) | ファイル編集後 | Python ファイルに `ruff format` + `ruff check --fix` を自動適用。ファイルを含む checkout (worktree を含む) の root で実行する |
 | **PostToolUse** (Bash) | `git worktree add` の後 | worktree の準備手順 (`git branch --unset-upstream`、`uv sync --extra dev`、`pre-commit install`) を案内 (`worktree-setup-reminder.sh`) |
 | **PreToolUse** (Bash) | bash コマンド実行前 | force push、`--no-verify`、`/data/piper/` 削除等の危険コマンドをブロック |
-| **UserPromptSubmit** | ユーザー入力時 | 「PR 作成」「コミット」「学習開始」等のキーワードを検出して CLAUDE.md ルールをリマインド (PR は `/create-pr`、精度は `bf16-mixed`、テストは `uv sync --extra dev` + `--no-cov`) |
+| **UserPromptSubmit** | ユーザー入力時 | 「PR 作成」「コミット」「学習開始」等のキーワードを検出して CLAUDE.md ルールをリマインド (PR は `/create-pr`、精度は `bf16-mixed`、テストは `uv sync --extra dev` + `--no-cov`)。「修正」「実装」「バグ」や `fix` / `feat` / `implement` (英語は単語単位) では `/implement-cross-runtime` の横展開ルールを出す |
 | **Stop** | セッション終了時 | 作業中の checkout に未コミット変更があれば 1 回だけ警告 |
 | **SessionStart** | セッション開始/再開時 | NCCL 環境変数 + 作業中の checkout のブランチ情報を注入 |
 
@@ -95,7 +96,20 @@ lint + format + test を一括実行。引数で対象を絞れます (`python`/
 
 ### `/check-pr-ready [skip-tests]`
 
-PR 作成前の最終チェック (lint/test/docs/CHANGELOG/未コミット確認)。`/precheck` の上位版で、ドキュメント整合性も検証します。
+PR 作成前の最終チェック (lint/test/横展開/docs/CHANGELOG/未コミット確認)。`/precheck` の上位版で、`/check-cross-runtime`・`docs/spec/feature-matrix.toml` の台帳・PR 本文の `## Runtime Coverage` による横展開の確認と、ドキュメント整合性も検証します。
+
+### `/implement-cross-runtime`
+
+同じ規則が 2 つ以上のランタイムにある新機能・振る舞いの変更・バグ修正の実装手順。model からも起動します。
+
+1. 範囲の確定: 同じ規則を持つ全ランタイム、入口 (CLI・公開 API・言語コードの分岐)、変えた出力の読み手、同じ種類の処理を grep で列挙し、`docs/spec/feature-matrix.toml` に行を足す
+2. 契約 (`docs/spec/_template-contract.toml` から) と共通 fixture を先に作る。期待値は正本の学習側 Python から
+3. ランタイムごとの担当 (subagent) を並列に起動。指示の型は skill 本文にある (入口を通るテストで RED → GREEN、同じ種類の箇所の grep、範囲外は Issue にせず報告)
+4. PR 本文の `## Runtime Coverage` に全ランタイムの行
+5. dev だけで回る CI の組み合わせに影響するなら、PR ブランチで `workflow_dispatch` して緑を確かめる
+6. 最後に `/check-cross-runtime`
+
+全ランタイムを同じ PR で直し、直せないものは台帳の `gap` に理由を書きます (follow-up issue に回さない)。
 
 ### `/commit [optional message]`
 
@@ -119,7 +133,7 @@ CLAUDE.md のコミットルール (`--no-verify` 禁止、HEREDOC、適切な p
 **監査エージェント**:
 
 - Agent 1: CLAUDE.md (実装済み機能・ファイルパス・API 表)
-- Agent 2: ルート README (Features / Feature Support Matrix)
+- Agent 2: ルート README (主要機能 / ランタイム別機能サポート。対応の正本は `docs/spec/feature-matrix.toml`)
 - Agent 3: ランタイム別 README (python_run, openjtalk-web, etc.)
 - Agent 4: CHANGELOG (Unreleased セクション)
 - Agent 5: docs/features / docs/spec
@@ -172,7 +186,7 @@ GitHub Actions の required gate が正本です。CircleCI は
 | `/publish-model` | 学習 ckpt → ONNX export + sanity + RTF bench + HF upload |
 | `/bump-deps` | ORT / openjtalk / ruff の canonical → mirror 同期 bump 案 |
 | `/watch-ci-patterns` | workflow 単位の最近 run を集計し failure を flake / drift / env / test bug に分類 |
-| `/check-loanword` / `/check-pua` / `/check-runtime-parity` / `/check-cross-runtime` / `/check-new-runtime-asset` | cross-runtime 同期検査 |
+| `/check-loanword` / `/check-pua` / `/check-runtime-parity` / `/check-cross-runtime` / `/check-new-runtime-asset` | cross-runtime 同期検査。`/check-cross-runtime` と `/check-runtime-parity` は `RUNTIME_PATHS` のどれか (`src/python/` `src/python_run/` `src/rust/` `src/go/` `src/csharp/` `src/cpp/` `src/wasm/` `android/` `Sources/`) を変えたときに model からも起動する |
 | `/skill-health` | skill / hook 自身の health check (frontmatter / script 参照 / trigger 衝突 / hook の shebang / settings.json の hook 参照)。 pre-commit hook `skill-health` と lint-gates.yml でも実行 |
 
 ## Pre-commit / pre-push gates
