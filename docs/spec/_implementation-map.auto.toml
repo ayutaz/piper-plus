@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 44
-unique_paths = 767
+unique_paths = 770
 
 # Forward index: spec → paths
 
@@ -219,6 +219,8 @@ paths = [
     "src/cpp/tests/test_c_api.cpp",
     "src/cpp/tests/test_c_api_g2p_golden.cpp",
     "src/cpp/tests/test_c_api_integration.cpp",
+    "src/cpp/tests/test_c_api_streaming_inference_count.cpp",
+    "src/cpp/tests/test_c_api_synth_cancel.cpp",
     "src/cpp/tests/test_custom_dictionary.cpp",
     "src/cpp/tests/test_custom_dictionary_contract.cpp",
     "src/cpp/tests/test_default_model_env.cpp",
@@ -1134,11 +1136,14 @@ paths = []
 
 [spec."streaming-api-contract.toml"]
 paths = [
+    "android/piper-plus/src/main/cpp/piper_plus_jni.cpp",
+    "android/piper-plus/src/main/java/com/piperplus/PiperPlus.kt",
     "src/cpp/cli_streaming.hpp",
     "src/cpp/main.cpp",
     "src/cpp/piper_plus.h",
     "src/cpp/piper_plus_c_api.cpp",
     "src/cpp/tests/test_c_api_streaming_inference_count.cpp",
+    "src/cpp/tests/test_c_api_synth_cancel.cpp",
     "src/cpp/tests/test_cli_streaming.cpp",
     "src/csharp/PiperPlus.Cli.Tests/StreamingCliTests.cs",
     "src/csharp/PiperPlus.Cli.Tests/TextStreamingTests.cs",
@@ -1404,6 +1409,16 @@ specs = [
 [path."android/piper-plus-g2p/src/test/java/com/piperplus/g2p/OpenJTalkDictionaryTest.kt"]
 specs = [
     "feature-matrix.toml",
+]
+
+[path."android/piper-plus/src/main/cpp/piper_plus_jni.cpp"]
+specs = [
+    "streaming-api-contract.toml",
+]
+
+[path."android/piper-plus/src/main/java/com/piperplus/PiperPlus.kt"]
+specs = [
+    "streaming-api-contract.toml",
 ]
 
 [path."docker/python-inference/"]
@@ -1811,6 +1826,13 @@ specs = [
 
 [path."src/cpp/tests/test_c_api_streaming_inference_count.cpp"]
 specs = [
+    "feature-matrix.toml",
+    "streaming-api-contract.toml",
+]
+
+[path."src/cpp/tests/test_c_api_synth_cancel.cpp"]
+specs = [
+    "feature-matrix.toml",
     "streaming-api-contract.toml",
 ]
 

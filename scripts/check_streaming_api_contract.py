@@ -46,6 +46,14 @@ Checks:
     a [[inference_count.tests]] entry whose test calls a streaming ``entry``
     and reads the shared split cases of ``fixture`` (or says why not with
     ``uses_fixture = false`` and ``reason``).
+11. [iterator_cancel] (issue #1416): the C API function that ends the
+    piper_plus_synth_start / _next iterator early (``api``) is declared in
+    ``declared_in`` and defined in ``defined_in``; ``final_chunk`` is false;
+    ``test`` calls ``api`` and has a ``TEST`` / ``TEST_F`` named after each of
+    ``test_cases``; and every [[iterator_cancel.callers]] ``source`` calls
+    ``calls`` (all outside comments and strings). Empty ``test_cases`` or
+    ``callers`` fail. Before #1416 the iterator had no cancel, and a Kotlin
+    Flow cancelled mid-stream left the engine BUSY.
 
 Symbol forms (the owner part is optional):
 
@@ -610,6 +618,108 @@ def inference_count_errors(contract: dict, applies_to: list, repo_root: Path) ->
     return errors, checked
 
 
+# --- [iterator_cancel]: ending the C API iterator early (issue #1416) -------
+
+
+def _test_case_defined(code: str, name: str) -> bool:
+    """True when ``code`` has ``TEST(<suite>, name)`` / ``TEST_F`` / ``TEST_P``."""
+    pattern = rf"\bTEST(?:_F|_P)?\s*\(\s*\w+\s*,\s*{re.escape(name)}\s*\)"
+    return re.search(pattern, code) is not None
+
+
+def _calls(code: str, name: str) -> bool:
+    return re.search(rf"\b{re.escape(name)}\s*\(", code) is not None
+
+
+def iterator_cancel_errors(contract: dict, repo_root: Path) -> tuple[list[str], int]:
+    """Check [iterator_cancel]: the C API iterator can be stopped before its end.
+
+    ``api`` must be declared in ``declared_in`` and defined in ``defined_in``,
+    ``final_chunk`` must be false, ``test`` must call ``api`` and have a test
+    for each of ``test_cases``, and each [[iterator_cancel.callers]] ``source``
+    must call ``calls``. Comments and string literals do not count. Before
+    issue #1416 piper_plus_synth_start / _next had no cancel: a caller that
+    stopped early (the Kotlin Flow of synthesizeStream) left the engine BUSY.
+    Returns the errors and the number of checks made.
+    """
+    section = contract.get("iterator_cancel", {})
+    if not isinstance(section, dict) or not section:
+        return ["[iterator_cancel] is empty -- name the C API iterator cancel"], 0
+    errors: list[str] = []
+    checked = 0
+    api = str(section.get("api", "")).strip()
+    if not api:
+        return ["[iterator_cancel].api is empty -- name the cancel function"], 0
+    if not str(section.get("signature", "")).strip():
+        errors.append("[iterator_cancel].signature is empty")
+
+    for field in ("declared_in", "defined_in"):
+        rel = str(section.get(field, "")).strip()
+        path = repo_root / rel
+        if not rel or not path.is_file():
+            errors.append(f"[iterator_cancel].{field} missing or not a file: {rel!r}")
+            continue
+        checked += 1
+        if not symbol_defined(path.read_text(encoding="utf-8"), path.suffix, api):
+            errors.append(
+                f"[iterator_cancel].{field}: {api!r} is not declared in {rel} "
+                "(comments and string literals are ignored)"
+            )
+
+    if section.get("final_chunk") is not False:
+        errors.append(
+            f"[iterator_cancel].final_chunk must be false (got {section.get('final_chunk')!r}) "
+            "-- cancel hands over no chunk ([error_handling.cancellation])"
+        )
+
+    test = str(section.get("test", "")).strip()
+    test_path = repo_root / test
+    cases = section.get("test_cases", [])
+    if not isinstance(cases, list) or not cases:
+        errors.append("[iterator_cancel].test_cases is empty -- list the tests of the cancel")
+        cases = []
+    if not test or not test_path.is_file():
+        errors.append(f"[iterator_cancel].test missing or not a file: {test!r}")
+    else:
+        checked += 1
+        code = strip_comments_and_strings(test_path.read_text(encoding="utf-8"), test_path.suffix)
+        if not _calls(code, api):
+            errors.append(f"[iterator_cancel].test: {test} never calls {api!r}")
+        for name in cases:
+            checked += 1
+            if not _test_case_defined(code, str(name)):
+                errors.append(
+                    f"[iterator_cancel].test_cases: no TEST / TEST_F named {name!r} in {test}"
+                )
+
+    callers = section.get("callers", [])
+    if not isinstance(callers, list) or not callers:
+        errors.append(
+            "[iterator_cancel].callers is empty -- name the wrappers that stop the iterator early"
+        )
+        callers = []
+    for idx, caller in enumerate(callers):
+        where = f"[[iterator_cancel.callers]][{idx}]"
+        name = str(caller.get("name", "")).strip()
+        source = str(caller.get("source", "")).strip()
+        calls = str(caller.get("calls", "")).strip()
+        if not name or not source or not calls:
+            errors.append(f"{where} needs 'name', 'source' and 'calls'")
+            continue
+        path = repo_root / source
+        if not path.is_file():
+            errors.append(f"{where} ({name}): source file missing: {source}")
+            continue
+        checked += 1
+        code = strip_comments_and_strings(path.read_text(encoding="utf-8"), path.suffix)
+        if not _calls(code, calls):
+            errors.append(
+                f"{where} ({name}): {source} never calls {calls!r} "
+                "(comments and string literals are ignored)"
+            )
+    return errors, checked
+
+
 def main() -> int:
     if not CONTRACT_PATH.exists():
         print(f"ERROR: contract missing: {CONTRACT_PATH}", file=sys.stderr)
@@ -627,6 +737,7 @@ def main() -> int:
         "error_handling",
         "cli",
         "inference_count",
+        "iterator_cancel",
     ):
         if table not in contract:
             errors.append(f"missing required table [{table}]")
@@ -687,6 +798,8 @@ def main() -> int:
     errors.extend(cli_errs)
     count_errs, count_tests = inference_count_errors(contract, applies_to, REPO_ROOT)
     errors.extend(count_errs)
+    cancel_errs, cancel_checked = iterator_cancel_errors(contract, REPO_ROOT)
+    errors.extend(cancel_errs)
 
     if errors:
         for msg in errors:
@@ -697,7 +810,8 @@ def main() -> int:
         f"OK: streaming-api-contract.toml — "
         f"{len(applies_to)} runtimes' streaming entry points and "
         f"{names_checked} chunk type / field names found in source, "
-        f"{cli_checked} CLI --streaming checks, {count_tests} inference-count tests"
+        f"{cli_checked} CLI --streaming checks, {count_tests} inference-count tests, "
+        f"{cancel_checked} iterator-cancel checks"
     )
     return 0
 

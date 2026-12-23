@@ -10,6 +10,10 @@ Issue #1127: the contract also named an AudioChunk with is_final / error_code
 that no runtime had. [chunk.runtimes.<runtime>] now names, per runtime, the
 type each streaming API really hands over and what it calls each field of
 [chunk.fields]; the gate checks those names against the runtime's source.
+
+Issue #1416: [iterator_cancel] pins piper_plus_synth_cancel, the C API call
+that ends the synth_start / synth_next iterator early, its tests and the
+wrappers that call it.
 """
 
 from __future__ import annotations
@@ -147,6 +151,64 @@ FLAG_CONTRACT = "docs/spec/cli-flag-contract.toml"
 SPLIT_FIXTURE = "tests/fixtures/text_splitter/contract.json"
 
 
+# Issue #1416: the fake C API cancel, its test and the wrappers that call it.
+#   role: (path, source text)
+CANCEL_API = "synth_cancel"
+CANCEL_CASES = ["CancelMidStream", "CancelTwice"]
+CANCEL_SOURCES: dict[str, tuple[str, str]] = {
+    "header": ("src/c/cancel.h", "API int synth_cancel(Engine *engine);\n"),
+    "impl": (
+        "src/c/cancel.cpp",
+        "API int synth_cancel(Engine *engine) {\n    return engine ? 0 : 1;\n}\n",
+    ),
+    "test": (
+        "src/c/tests/test_cancel.cpp",
+        "TEST_F(CancelTest, CancelMidStream) {\n    EXPECT_EQ(synth_cancel(e), 0);\n}\n"
+        "TEST_F(CancelTest, CancelTwice) {\n    synth_cancel(e);\n}\n",
+    ),
+    "kotlin": (
+        "android/src/Wrapper.kt",
+        "fun stream() {\n    try {\n    } finally {\n        Native.nativeSynthCancel(handle)\n"
+        "    }\n}\n",
+    ),
+    "jni": (
+        "android/src/jni.cpp",
+        "extern \"C\" jint nativeSynthCancel(jlong h) {\n    return synth_cancel(engine(h));\n}\n",
+    ),
+}
+CANCEL_CALLERS: list[tuple[str, str, str]] = [
+    # (name, role in CANCEL_SOURCES, calls)
+    ("kotlin", "kotlin", "nativeSynthCancel"),
+    ("jni", "jni", CANCEL_API),
+]
+
+
+def _cancel_lines(
+    *,
+    final_chunk: str = "false",
+    cases: list[str] | None = None,
+    callers: list[tuple[str, str, str]] | None = None,
+) -> list[str]:
+    lines = [
+        "[iterator_cancel]",
+        f'api = "{CANCEL_API}"',
+        'signature = "int synth_cancel(Engine *engine)"',
+        f'declared_in = "{CANCEL_SOURCES["header"][0]}"',
+        f'defined_in = "{CANCEL_SOURCES["impl"][0]}"',
+        f"final_chunk = {final_chunk}",
+        f'test = "{CANCEL_SOURCES["test"][0]}"',
+        f"test_cases = {CANCEL_CASES if cases is None else cases!r}".replace("'", '"'),
+    ]
+    for name, role, calls in CANCEL_CALLERS if callers is None else callers:
+        lines += [
+            "[[iterator_cancel.callers]]",
+            f'name = "{name}"',
+            f'source = "{CANCEL_SOURCES[role][0]}"',
+            f'calls = "{calls}"',
+        ]
+    return lines
+
+
 def _flag_contract_text(flag_runtimes: list[str]) -> str:
     lines = []
     for key, (path, _text, _calls, _test) in CLI_SOURCES.items():
@@ -248,6 +310,7 @@ def _contract_text(
     chunk_fields: list[str] | None = None,
     cli_lines: list[str] | None = None,
     count_lines: list[str] | None = None,
+    cancel_lines: list[str] | None = None,
 ) -> str:
     lines = [
         "[meta]",
@@ -292,6 +355,7 @@ def _contract_text(
     ]
     lines += _cli_lines(list(CLI_SOURCES)) if cli_lines is None else cli_lines
     lines += _count_lines(ALL_RUNTIMES) if count_lines is None else count_lines
+    lines += _cancel_lines() if cancel_lines is None else cancel_lines
     return "\n".join(lines) + "\n"
 
 
@@ -320,6 +384,8 @@ def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _write(tmp_path, SPLIT_FIXTURE, '{"split_cases": []}\n')
     for runtime in ALL_RUNTIMES:
         _write(tmp_path, _count_test_path(runtime), _count_test_text(runtime))
+    for path, text in CANCEL_SOURCES.values():
+        _write(tmp_path, path, text)
     contract_path = tmp_path / "docs/spec/streaming-api-contract.toml"
     monkeypatch.setattr(gate, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(gate, "CONTRACT_PATH", contract_path)
@@ -331,6 +397,7 @@ def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         chunk_fields: list[str] | None = None,
         cli_lines: list[str] | None = None,
         count_lines: list[str] | None = None,
+        cancel_lines: list[str] | None = None,
     ) -> int:
         contract_path.write_text(
             _contract_text(
@@ -340,6 +407,7 @@ def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 chunk_fields,
                 cli_lines,
                 count_lines,
+                cancel_lines,
             ),
             encoding="utf-8",
         )
@@ -815,3 +883,100 @@ def test_an_inference_count_test_that_never_calls_the_entry_fails(fake_repo, cap
     _write(root, _count_test_path("rust"), "load text_splitter/contract.json\n")
     assert run() != 0
     assert "never calls 'split_sentences'" in capsys.readouterr().err
+
+
+# --- Issue #1416: [iterator_cancel] -----------------------------------------
+
+
+def test_the_real_contract_pins_the_iterator_cancel() -> None:
+    """The real contract names piper_plus_synth_cancel, its tests and callers."""
+    contract = gate.tomllib.loads(gate.CONTRACT_PATH.read_text(encoding="utf-8"))
+    errors, checked = gate.iterator_cancel_errors(contract, gate.REPO_ROOT)
+    assert errors == []
+    assert checked > 0
+
+
+def test_a_cancel_the_header_does_not_declare_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    path, _text = CANCEL_SOURCES["header"]
+    _write(root, path, "/* API int synth_cancel(Engine *engine); */\n")
+    assert run() != 0
+    assert f"is not declared in {path}" in capsys.readouterr().err
+
+
+def test_a_cancel_the_implementation_does_not_define_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    path, _text = CANCEL_SOURCES["impl"]
+    _write(root, path, "// API int synth_cancel(Engine *engine) {}\n")
+    assert run() != 0
+    assert f"is not declared in {path}" in capsys.readouterr().err
+
+
+def test_a_missing_cancel_test_case_fails(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    assert run(cancel_lines=_cancel_lines(cases=[*CANCEL_CASES, "CancelNullEngine"])) != 0
+    assert "no TEST / TEST_F named 'CancelNullEngine'" in capsys.readouterr().err
+
+
+def test_a_cancel_test_case_only_in_a_comment_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    path, text = CANCEL_SOURCES["test"]
+    old = "TEST_F(CancelTest, CancelTwice)"
+    _write(root, path, text.replace(old, f"// {old}\nvoid f()"))
+    assert run() != 0
+    assert "no TEST / TEST_F named 'CancelTwice'" in capsys.readouterr().err
+
+
+def test_an_empty_cancel_test_case_list_fails(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    assert run(cancel_lines=_cancel_lines(cases=[])) != 0
+    assert "test_cases is empty" in capsys.readouterr().err
+
+
+def test_a_cancel_test_that_never_calls_the_api_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    path, text = CANCEL_SOURCES["test"]
+    _write(root, path, text.replace("synth_cancel(", "synth_next("))
+    assert run() != 0
+    assert f"never calls '{CANCEL_API}'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("role", ["kotlin", "jni"])
+def test_a_caller_that_calls_only_in_a_comment_fails(fake_repo, capsys, role: str) -> None:
+    root, run = fake_repo
+    path, text = CANCEL_SOURCES[role]
+    calls = next(c for _n, r, c in CANCEL_CALLERS if r == role)
+    commented = "\n".join(
+        f"// {line}" if f"{calls}(" in line and "fun " not in line and "jint " not in line else line
+        for line in text.split("\n")
+    )
+    assert commented != text
+    _write(root, path, commented)
+    assert run() != 0
+    assert f"{path} never calls {calls!r}" in capsys.readouterr().err
+
+
+def test_a_caller_that_calls_only_in_a_string_fails(fake_repo, capsys) -> None:
+    root, run = fake_repo
+    path, _text = CANCEL_SOURCES["kotlin"]
+    _write(root, path, 'fun stream() {\n    log("Native.nativeSynthCancel(handle)")\n}\n')
+    assert run() != 0
+    assert f"{path} never calls 'nativeSynthCancel'" in capsys.readouterr().err
+
+
+def test_a_final_chunk_on_cancel_fails(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    assert run(cancel_lines=_cancel_lines(final_chunk="true")) != 0
+    assert "final_chunk must be false" in capsys.readouterr().err
+
+
+def test_an_empty_caller_list_fails(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    assert run(cancel_lines=_cancel_lines(callers=[])) != 0
+    assert "callers is empty" in capsys.readouterr().err
+
+
+def test_a_missing_iterator_cancel_table_fails(fake_repo, capsys) -> None:
+    _root, run = fake_repo
+    assert run(cancel_lines=[]) != 0
+    assert "[iterator_cancel]" in capsys.readouterr().err
