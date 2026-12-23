@@ -1562,8 +1562,8 @@ reason = "G2P (音素化) だけの npm パッケージで、音声合成と CLI
 status = "implemented"
 files = ["src/cpp/main.cpp", "src/cpp/speaker_embedding_io.hpp", "src/cpp/piper_plus_c_api.cpp", "src/cpp/piper_plus.h"]
 tests = ["src/cpp/tests/test_zero_shot_e2e.cpp", "src/cpp/tests/test_speaker_embedding.cpp"]
-refs = ["speaker_embedding_dim", "loadSpeakerEmbeddingIn"]
-note = "CLI は --speaker-embedding (raw float32 LE) を loadSpeakerEmbeddingBin で読み、C API は PiperPlusSynthOptions.speaker_embedding / speaker_embedding_dim。test_zero_shot_e2e は C API 経由で合成する (モデルが無いと GTEST_SKIP)。CLI の --speaker-embedding を起動するテストは test_speaker_embedding_cli_warning (モデルを読んで「無視される」警告の有無を見るだけで、合成はしない、#1422)。test_voice_cloning_cli.cpp は main.cpp の解析を写した複製を検査するだけ"
+refs = ["speaker_embedding_dim", "readSpeakerEmbeddingFileIn"]
+note = "CLI は --speaker-embedding を readSpeakerEmbeddingFileIn で 1 回だけ読み、.npy (先頭の \\x93NUMPY で判定) か raw float32 LE かをファイルの中身で見分ける (Rust / Go / C# と同じ。名前は見ない)。長さはモデルで決める: zero-shot (mask 無しの speaker_embedding) は 192 に 0 埋め・切り詰め (Rust / C# と同じ。Go はそのまま渡す)、mask 付きはモデルの次元と違えばエラー、入力の無いモデルは警告して無視。Python は np.load なので .npy だけを読む。C API は PiperPlusSynthOptions.speaker_embedding / speaker_embedding_dim。test_zero_shot_e2e は C API 経由で合成する (モデルが無いと GTEST_SKIP)。test_speaker_embedding_cli は CLI を起動し、.npy (1.0 / 2.0) と raw で同じ値なら同じ WAV、値が違えば違う WAV、短い .npy は 0 埋め、警告はモデルに入力が無いときだけ、を確かめる (#1422)。test_voice_cloning_cli.cpp は main.cpp の解析を写した複製を検査するだけ"
 
 [feature.cells."iOS SPM"]
 status = "implemented"
