@@ -399,12 +399,8 @@ int main(int argc, char *argv[]) {
     }
   }
 
-  // Warn if a speaker embedding was provided but the model doesn't support it
-  if (voice.synthesisConfig.speakerEmbedding.has_value() &&
-      !voice.session.hasSpeakerEmbedding) {
-    spdlog::warn("Speaker embedding provided but model does not have a "
-                 "'speaker_embedding' input; embedding will be ignored");
-  }
+  // A model without a speaker_embedding input is warned once, where the
+  // embedding is loaded again below.
 
   // Resolve --language to a numeric language ID
   if (runConfig.language) {
@@ -518,10 +514,12 @@ int main(int argc, char *argv[]) {
               emb.size(), expected);
           return EXIT_FAILURE;
         }
-      } else {
-        spdlog::warn(
-            "Model has no speaker_embedding input; --speaker-embedding "
-            "will be ignored.");
+      } else if (!voice.session.takesSpeakerEmbedding()) {
+          // A zero-shot model (speaker_embedding without a mask) uses it, so
+          // only a model with neither input is warned (issue #1422).
+          spdlog::warn(
+              "Model has no speaker_embedding input; --speaker-embedding "
+              "will be ignored.");
       }
       voice.synthesisConfig.speakerEmbedding = std::move(emb);
     } catch (const std::exception &e) {

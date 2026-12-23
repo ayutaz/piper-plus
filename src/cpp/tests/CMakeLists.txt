@@ -957,6 +957,18 @@ if(TARGET piper)
     )
     add_test(NAME test_default_model_env COMMAND test_default_model_env)
     set_tests_properties(test_default_model_env PROPERTIES TIMEOUT 120)
+
+    # Issue #1422: the --speaker-embedding "will be ignored" warning follows
+    # the model's speaker_embedding input (zero-shot model not warned).
+    add_executable(test_speaker_embedding_cli_warning test_speaker_embedding_cli_warning.cpp)
+    target_link_libraries(test_speaker_embedding_cli_warning gtest_main)
+    add_dependencies(test_speaker_embedding_cli_warning piper)
+    target_compile_definitions(test_speaker_embedding_cli_warning PRIVATE
+        PIPER_PLUS_CLI_PATH="$<TARGET_FILE:piper>"
+        PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    )
+    add_test(NAME test_speaker_embedding_cli_warning COMMAND test_speaker_embedding_cli_warning)
+    set_tests_properties(test_speaker_embedding_cli_warning PROPERTIES TIMEOUT 180)
 endif()
 
 # Add test_ssml - self-contained SSML parser unit tests + contract fixture parity.
