@@ -3,8 +3,11 @@
 // TextStreaming is the sentence loop --streaming runs; the delegates stand in
 // for the G2P and the ONNX session, so the tests count the calls.
 
+using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text.Json;
 using PiperPlus.Core.Inference;
 using PiperPlus.Core.Phonemize;
 using Xunit;
@@ -74,14 +77,52 @@ public class TextStreamingTests
     }
 
     [Theory]
-    [InlineData("今日は良い天気ですね。")]
-    [InlineData("  今日は良い天気ですね。  ")]
-    [InlineData("no terminator at all")]
-    [InlineData("   ")]
-    public void OneOrNoSentence_TheWholeInputIsTheOneSentence(string text)
+    [InlineData("今日は良い天気ですね。", "今日は良い天気ですね。")]
+    [InlineData("  今日は良い天気ですね。  ", "今日は良い天気ですね。")]
+    [InlineData("no terminator at all", "no terminator at all")]
+    public void OneSentence_IsOneChunk(string text, string sentence)
     {
-        // Byte-identical to the non-streaming path: the text is encoded as
-        // given (untrimmed), exactly as the whole-input synthesis did.
+        // The sentence is the one TextSplitter yields (trimmed), as for any
+        // other count of sentences.
+        var rec = new Recorder();
+
+        List<SentenceAudio> chunks = TextStreaming
+            .SynthesizeSentences(text, rec.Encode, rec.Infer, SampleRate)
+            .ToList();
+
+        Assert.Single(chunks);
+        Assert.Equal(sentence, chunks[0].Text);
+        Assert.Equal([sentence], rec.Encoded);
+        Assert.Equal(1, rec.Inferences);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData(" \u3000\t\n")]
+    public void NoSentence_IsZeroChunks_AndNoInference(string text)
+    {
+        // Issue #1089 rule 8: whitespace-only input has no sentence, so no
+        // chunk and no G2P or inference; not an error.
+        var rec = new Recorder();
+
+        List<SentenceAudio> chunks = TextStreaming
+            .SynthesizeSentences(text, rec.Encode, rec.Infer, SampleRate)
+            .ToList();
+
+        Assert.Empty(chunks);
+        Assert.Empty(rec.Encoded);
+        Assert.Equal(0, rec.Inferences);
+    }
+
+    [Theory]
+    [InlineData("<speak>Hello there. How are you?</speak>")]
+    [InlineData("  <speak>Hello there. How are you?</speak> Fine. Good.")]
+    [InlineData("<speak><break time=\"200ms\"/>Hello. World.")]
+    public void SsmlEnvelope_IsOneChunk_TheWholeInput(string text)
+    {
+        // Issue #1089 rule 7: an SSML input is one unit, as the non-streaming
+        // path synthesizes it; nothing inside or after </speak> is split off.
         var rec = new Recorder();
 
         List<SentenceAudio> chunks = TextStreaming
@@ -92,6 +133,51 @@ public class TextStreamingTests
         Assert.Equal(text, chunks[0].Text);
         Assert.Equal([text], rec.Encoded);
         Assert.Equal(1, rec.Inferences);
+    }
+
+    public static TheoryData<string, string[]> SplitCases()
+    {
+        string path = CliRunner.RepoPath("tests/fixtures/text_splitter/contract.json");
+        using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(path));
+        var data = new TheoryData<string, string[]>();
+        foreach (JsonElement c in doc.RootElement.GetProperty("split_cases").EnumerateArray())
+        {
+            data.Add(
+                c.GetProperty("input").GetString()!,
+                c.GetProperty("expected").EnumerateArray().Select(e => e.GetString()!).ToArray());
+        }
+
+        return data;
+    }
+
+    /// <summary>
+    /// Issue #1089: every split case of the shared text-splitter fixture runs
+    /// one inference per sentence, and chunk n has needed exactly n
+    /// inferences (the whole input is not synthesized first). The chunks are
+    /// exactly <c>expected</c>: none for whitespace-only input, and a single
+    /// sentence trimmed like any other.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(SplitCases))]
+    public void EachSplitCase_OneInferencePerSentence_Lazily(string input, string[] expected)
+    {
+        var rec = new Recorder();
+
+        var chunks = new List<SentenceAudio>();
+        foreach (SentenceAudio chunk in TextStreaming.SynthesizeSentences(input, rec.Encode, rec.Infer, SampleRate))
+        {
+            chunks.Add(chunk);
+            Assert.Equal(chunks.Count, rec.Inferences);
+        }
+
+        string[] sentences = expected;
+        Assert.Equal(sentences.Length, rec.Inferences);
+        Assert.Equal(sentences, chunks.Select(c => c.Text).ToArray());
+        Assert.Equal(sentences.Order(StringComparer.Ordinal), rec.Encoded.Order(StringComparer.Ordinal));
+        if (expected.Length > 1 || (expected.Length == 1 && expected[0] != input))
+        {
+            Assert.DoesNotContain(input, rec.Encoded);
+        }
     }
 
     [Fact]

@@ -7,7 +7,6 @@
 --phoneme-silence
 --quiet
 --raw-phonemes
---streaming
 --test-mode
 --text
 --use-cuda

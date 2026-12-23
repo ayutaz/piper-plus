@@ -28,14 +28,14 @@ Checks:
     [runtime_labels] (contract_runtime_labels.py). Dropping a runtime from the
     contract therefore also needs its consumer row changed to n/a with a
     reason. An empty applies_to fails.
-9. [[consumers]] (contract_consumers.check_consumers): every registry runtime
+7. [[consumers]] (contract_consumers.check_consumers): every registry runtime
     has a row; a covered row's test calls the streaming entry points in code.
-7. Every runtime lists [[api_signatures.<runtime>.entry_points]], and each
+8. Every runtime lists [[api_signatures.<runtime>.entry_points]], and each
     entry's ``symbol`` is DEFINED in its ``source`` file once comments and
     string literals are removed (gate_source.strip_comments_and_strings;
     Python goes through ``ast``). Before issue #1046 the gate never opened a
     source file, and the contract named five functions that did not exist.
-8. [chunk.runtimes.<runtime>] (issue #1127) names, for every runtime, the
+9. [chunk.runtimes.<runtime>] (issue #1127) names, for every runtime, the
     type its streaming API really hands over (``names.type``) and what it
     calls each field of [chunk.fields]; a field the runtime does not have is
     listed in ``absent`` with the reason. Each name must exist in its
@@ -45,6 +45,16 @@ Checks:
     one of the runtime's entry points. A field that every runtime lists as
     absent fails -- the contract used to describe is_final / error_code that
     no runtime had. Checking zero names fails too.
+10. [cli] (issue #1089) pins the CLI streaming flag: its name is a [[flags]]
+    entry of docs/spec/cli-flag-contract.toml covering exactly the CLIs of
+    [cli.runtimes]; each CLI declares it and its ``deprecated_aliases``, its
+    ``source`` calls the sentence-by-sentence synthesis named in ``calls``
+    (outside comments and strings), and its ``test`` passes the flag.
+11. [inference_count] (issue #1089): every runtime of [meta].applies_to (keys
+    of [runtime_labels], so the registry decides which runtimes need one) has
+    a [[inference_count.tests]] entry whose test calls a streaming ``entry``
+    and reads the shared split cases of ``fixture`` (or says why not with
+    ``uses_fixture = false`` and ``reason``).
 
 Symbol forms (the owner part is optional):
 
@@ -370,6 +380,236 @@ def chunk_errors(contract: dict, applies_to: list, repo_root: Path) -> tuple[lis
     return errors, checked
 
 
+# --- [cli]: the CLI `--streaming` flag (issue #1089) -------------------------
+
+
+def _load_toml(path: Path) -> dict:
+    return tomllib.loads(path.read_text(encoding="utf-8"))
+
+
+def _flag_runtimes(flag_contract: dict, flag: str) -> set[str] | None:
+    """Runtime keys the [[flags]] entry for ``flag`` covers, or None if absent."""
+    groups = flag_contract.get("groups", {})
+    for entry in flag_contract.get("flags", []):
+        if entry.get("flag") != flag:
+            continue
+        runtimes = entry.get("runtimes")
+        if isinstance(runtimes, str):
+            return set(groups.get(runtimes, [runtimes]))
+        return set(runtimes or [])
+    return None
+
+
+# Keys a [cli.runtimes.<cli>] table may have (issue #1089).
+CLI_RUNTIME_KEYS = frozenset(
+    {"source", "calls", "test", "input", "deprecated_aliases", "reject_source", "jsonl_output_file"}
+)
+
+
+def cli_errors(contract: dict, repo_root: Path) -> tuple[list[str], int]:
+    """Check [cli]: one `--streaming` name and meaning in every runtime CLI.
+
+    The flag must be a [[flags]] entry of the CLI flag contract that covers
+    exactly the runtimes of [cli.runtimes]; each runtime must declare it (and
+    its deprecated aliases) in its CLI source, its streaming path must call
+    the sentence-by-sentence synthesis named in ``calls``, and ``test`` must
+    be a test that passes the flag. Go used `--streaming` for raw PCM of the
+    whole input and Rust called it `--stream` before issue #1089.
+    """
+    from check_cli_flag_parity import declared_flags  # noqa: PLC0415
+
+    cli = contract.get("cli", {})
+    errors: list[str] = []
+    checked = 0
+    flag = str(cli.get("flag", "")).strip()
+    if not flag:
+        return ["[cli].flag is empty -- name the CLI streaming flag"], 0
+    for field in ("meaning", "output"):
+        if not str(cli.get(field, "")).strip():
+            errors.append(f"[cli].{field} is empty")
+    flag_contract_rel = str(cli.get("flag_contract", "")).strip()
+    flag_contract_path = repo_root / flag_contract_rel
+    if not flag_contract_rel or not flag_contract_path.is_file():
+        return errors + [f"[cli].flag_contract missing or not a file: {flag_contract_rel!r}"], 0
+    flag_contract = _load_toml(flag_contract_path)
+    sources = {rt["key"]: rt["path"] for rt in flag_contract.get("runtimes", [])}
+
+    runtimes = cli.get("runtimes", {})
+    if not runtimes:
+        return errors + ["[cli.runtimes] is empty -- every runtime CLI must be listed"], 0
+    covered = _flag_runtimes(flag_contract, flag)
+    if covered is None:
+        errors.append(f"--{flag} is not a [[flags]] entry of {flag_contract_rel}")
+    elif covered != set(runtimes):
+        errors.append(
+            f"--{flag}: {flag_contract_rel} covers {sorted(covered)} but [cli.runtimes] "
+            f"lists {sorted(runtimes)} -- they must name the same CLIs"
+        )
+
+    for key, spec in runtimes.items():
+        where = f"[cli.runtimes.{key}]"
+        unknown = sorted(set(spec) - CLI_RUNTIME_KEYS)
+        if unknown:
+            # e.g. Rust's output_dir (one WAV per sentence), dropped in #1089:
+            # a key the rules no longer have must not stay as a stale promise.
+            errors.append(f"{where}: unknown key(s) {unknown} -- allowed: {sorted(CLI_RUNTIME_KEYS)}")
+        if not str(spec.get("input", "")).strip():
+            errors.append(f"{where}: 'input' is empty -- say which inputs --{flag} streams")
+        if key not in sources:
+            errors.append(f"{where}: no [[runtimes]] entry with key {key!r} in {flag_contract_rel}")
+            continue
+        declared = declared_flags(repo_root / sources[key])
+        for name in [flag, *spec.get("deprecated_aliases", [])]:
+            checked += 1
+            if name not in declared:
+                errors.append(f"{where}: --{name} is not declared in {sources[key]}")
+        calls = str(spec.get("calls", "")).strip()
+        source = str(spec.get("source", "")).strip()
+        path = repo_root / source
+        if not calls or not source:
+            errors.append(f"{where} needs both 'source' and 'calls'")
+        elif not path.is_file():
+            errors.append(f"{where}: source file missing: {source}")
+        else:
+            checked += 1
+            code = strip_comments_and_strings(path.read_text(encoding="utf-8"), path.suffix)
+            if not re.search(rf"\b{re.escape(calls)}\b", code):
+                errors.append(
+                    f"{where}: {source} never calls {calls!r} -- --{flag} must synthesize "
+                    "sentence by sentence through it (comments and strings are ignored)"
+                )
+        test = str(spec.get("test", "")).strip()
+        test_path = repo_root / test
+        test_text = ""
+        if not test or not test_path.is_file():
+            errors.append(f"{where}: test file missing: {test!r}")
+        else:
+            checked += 1
+            test_text = test_path.read_text(encoding="utf-8")
+            if f"--{flag}" not in test_text:
+                errors.append(f"{where}: {test} never passes --{flag}")
+        reject_errors, reject_checked = _cli_reject_errors(
+            cli, flag, where, declared, spec, test, test_text, repo_root
+        )
+        errors += reject_errors
+        checked += reject_checked
+    return errors, checked
+
+
+def _cli_reject_errors(
+    cli: dict,
+    flag: str,
+    where: str,
+    declared: set[str],
+    spec: dict,
+    test: str,
+    test_text: str,
+    repo_root: Path,
+) -> tuple[list[str], int]:
+    """Check [cli].rejects for one runtime CLI.
+
+    Every flag of ``rejects`` that the runtime's CLI declares must be refused
+    with ``reject_message``: the message must be in the CLI source that
+    refuses (``reject_source``, default ``source``) and the runtime's test must
+    name the flag (``--output-file`` or ``--output_file``). Before issue #1089
+    the C# CLI ignored ``-f`` under ``--streaming`` and the C++ CLI ignored
+    ``-f`` / ``-d``; the Rust CLI wrote WAV files for ``--output-dir``.
+    """
+    rejects = [str(name) for name in cli.get("rejects", [])]
+    message = str(cli.get("reject_message", "")).strip()
+    if not rejects:
+        return [f"{where}: [cli].rejects is empty -- list the output flags --{flag} refuses"], 0
+    if "{flag}" not in message:
+        return [f"[cli].reject_message must contain '{{flag}}': {message!r}"], 0
+    errors: list[str] = []
+    checked = 0
+    # "cannot be combined with": the runtimes build "--name" in different ways.
+    stem = message.split("{flag}", 1)[0].removeprefix(f"--{flag}").strip().rstrip("-").strip()
+    source = str(spec.get("reject_source", spec.get("source", ""))).strip()
+    source_path = repo_root / source
+    source_text = source_path.read_text(encoding="utf-8") if source and source_path.is_file() else ""
+    if not source_text:
+        errors.append(f"{where}: reject_source missing or not a file: {source!r}")
+    refused = [name for name in rejects if name in declared or name.replace("-", "_") in declared]
+    if refused and source_text and stem not in source_text:
+        errors.append(
+            f"{where}: {source} never says {stem!r} -- --{flag} must refuse "
+            f"{', '.join('--' + n for n in refused)} with [cli].reject_message"
+        )
+    for name in refused:
+        checked += 1
+        spellings = {f"--{name}", f"--{name.replace('-', '_')}"}
+        if test_text and not any(s in test_text for s in spellings):
+            errors.append(f"{where}: {test} never names --{name}, which --{flag} must refuse")
+    return errors, checked
+
+
+# --- [inference_count]: one inference per sentence (issue #1089) -----------
+
+
+def inference_count_errors(contract: dict, applies_to: list, repo_root: Path) -> tuple[list[str], int]:
+    """Check [inference_count]: each runtime has a test that counts inferences.
+
+    Every runtime of [meta].applies_to needs at least one [[inference_count.tests]]
+    entry whose test file exists, calls ``entry`` (a streaming entry point of
+    that runtime) and, unless ``uses_fixture = false`` with a ``reason``,
+    reads the shared split cases of ``fixture``. Before issue #1089 only the
+    WASM runtime counted inferences, so a #1017-style double synthesis in any
+    other runtime passed every test.
+    """
+    section = contract.get("inference_count", {})
+    errors: list[str] = []
+    checked = 0
+    fixture = str(section.get("fixture", "")).strip()
+    if not fixture or not (repo_root / fixture).is_file():
+        errors.append(f"[inference_count].fixture missing or not a file: {fixture!r}")
+    fixture_parts = Path(fixture).parts[-2:] if fixture else ()
+    tests = section.get("tests", [])
+    by_runtime: dict[str, int] = {}
+    for idx, entry in enumerate(tests):
+        where = f"[[inference_count.tests]][{idx}]"
+        runtime = str(entry.get("runtime", "")).strip()
+        path_rel = str(entry.get("path", "")).strip()
+        symbol = str(entry.get("entry", "")).strip()
+        if runtime not in applies_to:
+            errors.append(
+                f"{where}: runtime {runtime!r} is not in [meta].applies_to "
+                "(the runtimes come from [runtime_labels] and scripts/runtime_registry.py)"
+            )
+            continue
+        if not path_rel or not symbol:
+            errors.append(f"{where} needs both 'path' and 'entry'")
+            continue
+        path = repo_root / path_rel
+        if not path.is_file():
+            errors.append(f"{where}: test file missing: {path_rel}")
+            continue
+        text = path.read_text(encoding="utf-8")
+        checked += 1
+        name = _split_symbol(symbol)[1]
+        if not re.search(rf"\b{re.escape(name)}\b", text):
+            errors.append(f"{where}: {path_rel} never calls {symbol!r}")
+            continue
+        if entry.get("uses_fixture", True):
+            if not all(part in text for part in fixture_parts):
+                errors.append(
+                    f"{where}: {path_rel} does not read {fixture} -- take the sentences "
+                    "from the shared split cases, not from the runtime's own output"
+                )
+                continue
+        elif not str(entry.get("reason", "")).strip():
+            errors.append(f"{where}: uses_fixture = false needs a 'reason'")
+            continue
+        by_runtime[runtime] = by_runtime.get(runtime, 0) + 1
+    for runtime in applies_to:
+        if not by_runtime.get(runtime):
+            errors.append(
+                f"[inference_count] has no valid test for {runtime!r} -- every streaming "
+                "runtime must count its inferences per sentence"
+            )
+    return errors, checked
+
+
 def main() -> int:
     if not CONTRACT_PATH.exists():
         print(f"ERROR: contract missing: {CONTRACT_PATH}", file=sys.stderr)
@@ -378,7 +618,16 @@ def main() -> int:
     contract = tomllib.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
     errors: list[str] = []
 
-    for table in ("meta", "api_signatures", "chunk", "buffering", "is_final", "error_handling"):
+    for table in (
+        "meta",
+        "api_signatures",
+        "chunk",
+        "buffering",
+        "is_final",
+        "error_handling",
+        "cli",
+        "inference_count",
+    ):
         if table not in contract:
             errors.append(f"missing required table [{table}]")
 
@@ -437,6 +686,11 @@ def main() -> int:
     if not contract.get("is_final", {}).get("exactly_one_per_stream"):
         errors.append("[is_final].exactly_one_per_stream must be true")
 
+    cli_errs, cli_checked = cli_errors(contract, REPO_ROOT)
+    errors.extend(cli_errs)
+    count_errs, count_tests = inference_count_errors(contract, applies_to, REPO_ROOT)
+    errors.extend(count_errs)
+
     if errors:
         for msg in errors:
             print(f"FAIL: {msg}", file=sys.stderr)
@@ -445,7 +699,8 @@ def main() -> int:
     print(
         f"OK: streaming-api-contract.toml — "
         f"{len(applies_to)} runtimes' streaming entry points and "
-        f"{names_checked} chunk type / field names found in source"
+        f"{names_checked} chunk type / field names found in source, "
+        f"{cli_checked} CLI --streaming checks, {count_tests} inference-count tests"
     )
     return 0
 
