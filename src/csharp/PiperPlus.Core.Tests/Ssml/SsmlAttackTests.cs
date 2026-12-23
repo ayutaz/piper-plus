@@ -321,3 +321,24 @@ public class SsmlAttackDriftSentinelTests
         }
     }
 }
+
+/// <summary>
+/// <c>&lt;speak&gt;</c> followed by a run of <c>&lt;</c> fails XML parsing and
+/// takes the [fallback] strip. A backtracking <c>&lt;[^&gt;]*&gt;</c> can retry
+/// at every <c>&lt;</c>, which is quadratic (Python's re took seconds here).
+/// .NET's generated regex stays fast; this pins it.
+/// </summary>
+public class SsmlAttackFallbackStripTests
+{
+    [Fact]
+    public void LtRunAtTheSizeLimit_IsFast()
+    {
+        int run = SsmlParser.MaxSsmlCodePoints - "<speak>".Length;
+        string payload = "<speak>" + new string('<', run);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var segments = SsmlParser.Parse(payload);
+        clock.Stop();
+        Assert.True(clock.Elapsed < System.TimeSpan.FromSeconds(2), $"took {clock.Elapsed}");
+        Assert.Equal(new string('<', run), string.Concat(segments.Select(s => s.Text)));
+    }
+}

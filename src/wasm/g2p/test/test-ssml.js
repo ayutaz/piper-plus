@@ -653,3 +653,22 @@ test('fixture: every entry of "xml_cases" parses to the expected segments', () =
   }
   assert.deepEqual(failures, [], `SSML xml_cases failed:\n${failures.join('\n')}`);
 });
+
+// <speak> followed by a run of `<` fails XML parsing and takes the [fallback]
+// strip. `replace(/<[^>]*>/g, "")` retries at every `<` with no `>` after it,
+// which took about 5 s in V8 at the size limit; the strip must stay linear and
+// keep the regex's result (the trim aside).
+test('fallback strip: a `<` run at the size limit is fast', () => {
+  const run = __internal.MAX_SSML_SIZE - '<speak>'.length;
+  const started = Date.now();
+  const segments = parseSsml('<speak>' + '<'.repeat(run));
+  assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
+  assert.equal(segments.map((s) => s.text).join(''), '<'.repeat(run));
+});
+
+test('fallback strip: matches the contract regex', () => {
+  const texts = ['<speak>A<<B', '<speak>A<<B>C', '<speak>A<x<y>z>w', '<speak>>A<', '<<<>', '<scr<script>ipt>'];
+  for (const text of texts) {
+    assert.equal(__internal.stripTags(text), text.replace(/<[^>]*>/g, ''), text);
+  }
+});

@@ -118,6 +118,30 @@ class SSMLSegment:
     rate: float = 1.0
 
 
+def _strip_tags(text: str) -> str:
+    """Remove every match of ``<[^>]*>`` (docs/spec/ssml-contract.toml [fallback]).
+
+    The same result as ``re.sub(r"<[^>]*>", "", text)`` in linear time: the
+    regex retries at every ``<`` that has no ``>`` after it, which is quadratic
+    on a run of ``<`` (CodeQL py/polynomial-redos). A ``<`` with no ``>`` after
+    it is not a match and stays, and so does everything after it.
+    """
+    out: list[str] = []
+    i = 0
+    while True:
+        lt = text.find("<", i)
+        if lt < 0:
+            out.append(text[i:])
+            break
+        gt = text.find(">", lt + 1)
+        if gt < 0:
+            out.append(text[i:])
+            break
+        out.append(text[i:lt])
+        i = gt + 1
+    return "".join(out)
+
+
 class SSMLParser:
     """Parser for a basic subset of SSML tags.
 
@@ -190,6 +214,11 @@ class SSMLParser:
         try:
             # Leading U+3000 / U+00A0 / U+0085 etc. pass detection but are
             # not XML whitespace, so they are removed before XML parsing.
+            # No DTD can reach the parser: detection requires ``<speak`` first,
+            # so a DOCTYPE (and with it any entity declaration) can only sit
+            # inside the root, where expat rejects it. Entity expansion is
+            # therefore impossible (tests/test_ssml_attacks.py
+            # TestBillionLaughsBounded).
             root = ET.fromstring(ssml_text.lstrip(UNICODE_WHITE_SPACE))  # noqa: S314
         except ET.ParseError:
             _LOGGER.warning(
@@ -198,7 +227,7 @@ class SSMLParser:
             )
             # Strip the <speak> wrapper heuristically so the user still
             # gets audio output instead of silence.
-            stripped = re.sub(r"<[^>]*>", "", ssml_text).strip(UNICODE_WHITE_SPACE)
+            stripped = _strip_tags(ssml_text).strip(UNICODE_WHITE_SPACE)
             return [SSMLSegment(text=stripped if stripped else ssml_text)]
 
         segments: list[SSMLSegment] = []

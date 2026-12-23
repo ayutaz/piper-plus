@@ -630,19 +630,27 @@ function mergeSegments(segments) {
  * Used as a fallback when XML parsing fails; trimmed of Unicode
  * White_Space (U+001C..U+001F stay).
  *
- * Multi-pass to defeat reconstruction attacks like `<scr<script>ipt>`,
- * where a single pass removes the inner `<script>` and leaves the
- * outer fragments to re-form `<script>`. Loop until the string is
- * stable; since each pass only removes complete `<...>` tags, the
- * loop converges in O(depth) steps.
+ * The same result as `text.replace(/<[^>]*>/g, "")` (docs/spec/ssml-contract.toml
+ * [fallback]) in linear time: the regex retries at every `<` that has no `>`
+ * after it, which is quadratic on a run of `<` (100 000 code points took
+ * about 5 s in V8). A `<` with no `>` after it is not a match and stays, and
+ * so does everything after it. One pass is enough: what is left after a match
+ * is unchanged text, and every `<` in it has no `>` after it, so
+ * `<scr<script>ipt>` leaves `ipt>` and cannot re-form a tag.
  */
 function stripTags(text) {
-  let result = text;
-  let prev;
-  do {
-    prev = result;
-    result = result.replace(/<[^>]*>/g, "");
-  } while (result !== prev);
+  let result = "";
+  let i = 0;
+  for (;;) {
+    const lt = text.indexOf("<", i);
+    const gt = lt < 0 ? -1 : text.indexOf(">", lt + 1);
+    if (gt < 0) {
+      result += text.slice(i);
+      break;
+    }
+    result += text.slice(i, lt);
+    i = gt + 1;
+  }
   return trimChars(result, WHITE_SPACE_SET);
 }
 
@@ -709,4 +717,5 @@ export const __internal = {
   RATE_NAMES,
   RE_NUMBER,
   MAX_SSML_SIZE,
+  stripTags,
 };
