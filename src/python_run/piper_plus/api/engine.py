@@ -224,9 +224,13 @@ def _fill_speaker_embedding_inputs(
     session: ort.InferenceSession,
     input_names: set[str],
     feed: dict,
+    speaker_embedding: np.ndarray | None = None,
 ) -> None:
     """Fill ``speaker_embedding`` / ``speaker_embedding_mask`` with zeros + mask=0
     when the model declares them but the caller is not doing voice cloning.
+
+    With a *speaker_embedding* the model gets it with mask=1 (the zero-shot
+    branch), as ``PiperVoice`` feeds it; a model without the input ignores it.
 
     The 6lang multilingual checkpoint declares these inputs (forward-compat hook
     from export_onnx.py) but the trained ``spk_proj`` is never exercised. Feeding
@@ -240,6 +244,13 @@ def _fill_speaker_embedding_inputs(
     both paths in sync (the Wyoming smoke test will catch drift).
     """
     if "speaker_embedding" not in input_names:
+        return
+    if speaker_embedding is not None:
+        feed["speaker_embedding"] = np.asarray(
+            speaker_embedding, dtype=np.float32
+        ).reshape(1, -1)
+        if "speaker_embedding_mask" in input_names:
+            feed["speaker_embedding_mask"] = np.array([[1]], dtype=np.int64)
         return
     emb_dim = DEFAULT_SPEAKER_EMBEDDING_DIM
     for inp in session.get_inputs():
@@ -324,6 +335,7 @@ def _synthesize_short_text_aware(
     noise_w: float,
     prosody_features: list[dict | None] | None,
     convert,
+    speaker_embedding: np.ndarray | None = None,
 ) -> np.ndarray:
     """One inference with PiperVoice's short-text steps.
 
@@ -381,7 +393,7 @@ def _synthesize_short_text_aware(
     if "prosody_features" in input_names:
         feed["prosody_features"] = prosody.reshape(1, seq_len, 3)
 
-    _fill_speaker_embedding_inputs(session, input_names, feed)
+    _fill_speaker_embedding_inputs(session, input_names, feed, speaker_embedding)
 
     outputs = session.run(None, feed)
     output_names = [o.name for o in session.get_outputs()]
@@ -432,6 +444,7 @@ def synthesize(
     length_scale: float = 1.0,
     noise_w: float = 0.5,
     prosody_features: list[dict | None] | None = None,
+    speaker_embedding: np.ndarray | None = None,
 ) -> np.ndarray:
     """Run ONNX inference and return **int16** PCM audio samples.
 
@@ -455,6 +468,8 @@ def synthesize(
         prosody_features: Per-phoneme ``{"a1": int, "a2": int, "a3": int}``
             dicts (or *None* entries).  Padded/truncated to match
             *phoneme_ids* length.
+        speaker_embedding: Speaker embedding for a zero-shot model (fed with
+            ``speaker_embedding_mask`` = 1); *None* feeds zeros with mask 0.
 
     Returns:
         1-D ``int16`` numpy array of PCM audio samples, peak-normalized as
@@ -474,6 +489,7 @@ def synthesize(
         noise_w=noise_w,
         prosody_features=prosody_features,
         convert=audio_float_to_int16,
+        speaker_embedding=speaker_embedding,
     )
 
 

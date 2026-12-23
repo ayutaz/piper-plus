@@ -692,8 +692,9 @@ TEST_F(TimingTextPathTest, ReusedResultDoesNotAccumulateTimings) {
     // accumulation is existing behaviour the CLI's per-line RTF log relies on.
 }
 
-// `--output_raw --streaming` routes through these two functions and then hits
-// the same --output-timing gate, so they are a #652 symptom too. Both clear
+// The CLI's `--streaming` routes through these two functions. It refuses
+// --output-timing (issue #1089), but they are library functions that still
+// fill SynthesisResult's timing, so they are a #652 symptom too. Both clear
 // their output buffer at entry and grow only by insert, which makes the
 // absolute buffer size the correct offset base.
 TEST_F(TimingTextPathTest, StreamingPathsPropagateTiming) {

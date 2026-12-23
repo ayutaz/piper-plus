@@ -226,9 +226,10 @@ internal static partial class Program
         var rawPhonemesOption = new Option<bool>("--raw-phonemes")
         { Description = "Read stdin lines as phonemes; BOS/EOS/PAD added as for text" };
 
-        // --streaming
+        // --streaming (docs/spec/streaming-api-contract.toml): one sentence at a
+        // time, each written to stdout before the next is synthesized.
         var streamingOption = new Option<bool>("--streaming")
-        { Description = "Stream raw PCM int16 to stdout" };
+        { Description = "Synthesize sentence by sentence, writing each sentence's raw PCM int16 (then --sentence-silence) to stdout as soon as it is synthesized (no WAV header); not with -f, -d, --output-timing or --test-mode" };
 
         // --output-timing
         var outputTimingOption = new Option<string?>("--output-timing")
@@ -415,6 +416,29 @@ internal static partial class Program
                 string? customDictPaths = parseResult.GetValue(customDictOption);
                 bool noWarmup = parseResult.GetValue(noWarmupOption);
                 bool testMode = parseResult.GetValue(testModeOption);
+
+                // --streaming writes raw PCM int16 to stdout and nothing else
+                // (Issue #1089, docs/spec/streaming-api-contract.toml): an output
+                // file or directory, a timing file or --test-mode the user gave
+                // is refused before the model is loaded. A default (the implicit
+                // output.wav of --text) is no reason to refuse.
+                if (streaming)
+                {
+                    string? streamingConflict = StreamingConflict(
+                        parseResult.GetResult(outputFileOption) is { Implicit: false },
+                        parseResult.GetResult(outputDirOption) is { Implicit: false },
+                        parseResult.GetResult(outputTimingOption) is { Implicit: false },
+                        testMode);
+                    if (streamingConflict is not null)
+                    {
+                        // No "[ERR] " so the line starts with the contract's wording.
+                        Console.Error.WriteLine(
+                            $"--streaming cannot be combined with {streamingConflict}: "
+                            + "--streaming writes raw PCM int16 to stdout.");
+                        Environment.ExitCode = 1;
+                        return Environment.ExitCode;
+                    }
+                }
 
                 // --model-dir: resolve from CLI > PIPER_PLUS_MODEL_DIR env
                 DirectoryInfo? modelDirInfo = parseResult.GetValue(modelDirOption);
@@ -945,11 +969,6 @@ internal static partial class Program
                 var piperSession = new PiperSession(model);
 
                 int sampleRate = model.SampleRate;
-                if (!string.IsNullOrEmpty(outputTimingPath) && streaming)
-                {
-                    throw new ArgumentException("--output-timing cannot be combined with --streaming; use ordinary WAV output.");
-                }
-
                 piperSession.SentenceSilenceSeconds = sentenceSilence;
 
                 // Determine output mode
@@ -1053,10 +1072,11 @@ internal static partial class Program
                     {
                         // Sentence-level streaming: synthesize one sentence at a
                         // time and write each to stdout as raw PCM. The whole
-                        // input is not synthesized first (issue #1017); one
-                        // sentence is the whole input, as without --streaming.
-                        // The custom dictionary was applied to the input above,
-                        // once.
+                        // input is not synthesized first (issue #1017). Each
+                        // chunk ends with --sentence-silence (PiperSession.
+                        // Synthesize appends it); whitespace-only input is no
+                        // chunk and an SSML input is one (Issue #1089). The
+                        // custom dictionary was applied to the input above, once.
                         using Stream stdout = Console.OpenStandardOutput();
                         IEnumerable<SentenceAudio> chunks = TextStreaming.SynthesizeSentences(
                             textInput,
@@ -1244,6 +1264,11 @@ internal static partial class Program
                                 outputMode, stdoutStream, streaming,
                                 outputFile, outputDir, null,
                                 audio, sampleRate, utteranceIndex, quiet);
+                            if (streaming)
+                            {
+                                LogDebug(debug, quiet,
+                                    $"Streamed utterance {utteranceIndex + 1} ({audio.Length} samples)");
+                            }
 
                             WriteTimingOutput(TimingPathForUtterance(outputTimingPath, utteranceIndex + 1), timingFormat, timingEntries, sampleRate);
                             utteranceIndex++;
@@ -1388,6 +1413,50 @@ internal static partial class Program
                                     textToPhon = customDict.ApplyToText(textToPhon);
                                 }
 
+                                // --streaming: a JSONL "text" entry is synthesized one
+                                // sentence at a time and each sentence is written to
+                                // stdout before the next, as --text --streaming does
+                                // (Issue #1089). Before, the entry was synthesized whole.
+                                if (streaming && stdoutStream is not null)
+                                {
+                                    IPhonemizer entryPhonemizer = jsonlPhonemizer;
+                                    Dictionary<string, int[]> entryIdMap = entryPhonemizer.GetPhonemeIdMap()
+                                                      ?? config.PhonemeIdMap;
+                                    int entrySpeaker = uttSpeaker;
+                                    IEnumerable<SentenceAudio> entryChunks = TextStreaming.SynthesizeSentences(
+                                        textToPhon,
+                                        sentence =>
+                                        {
+                                            (long[] ids, long[]? prosody) = PhonemeEncoder.EncodeDirect(
+                                                entryPhonemizer, sentence, entryIdMap);
+                                            return (ids, model.HasProsody ? prosody : null);
+                                        },
+                                        (ids, prosody) => SynthesizeWithPhonemeSilence(
+                                            piperSession, ids, prosody,
+                                            entrySpeaker, uttLanguageId, noiseScale, lengthScale, noiseW,
+                                            phonemeSilenceMap, config.PhonemeIdMap, sampleRate,
+                                            uttSpeakerEmbedding, timingSink: null, model.HopSize),
+                                        sampleRate);
+                                    try
+                                    {
+                                        foreach (SentenceAudio sentenceAudio in entryChunks)
+                                        {
+                                            StreamingWriter.WriteChunked(stdoutStream, sentenceAudio.Audio);
+                                            LogDebug(debug, quiet,
+                                                $"Streamed sentence: \"{sentenceAudio.Text}\" ({sentenceAudio.Audio.Length} samples)");
+                                        }
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        LogError($"Synthesis failed on line {utteranceIndex + 1}: {ex.Message}");
+                                        Environment.ExitCode = 1;
+                                        return Environment.ExitCode;
+                                    }
+
+                                    utteranceIndex++;
+                                    continue;
+                                }
+
                                 // Strategy C: detect short text for post-synthesis silence padding
                                 string uttWrapped = ShortTextProcessor.WrapShortTextWithBreaks(textToPhon);
                                 uttIsShortText = !ReferenceEquals(uttWrapped, textToPhon)
@@ -1467,6 +1536,11 @@ internal static partial class Program
                                 outputMode, stdoutStream, streaming,
                                 outputFile, outputDir, uttOutputFile,
                                 audio, sampleRate, utteranceIndex, quiet);
+                            if (streaming)
+                            {
+                                LogDebug(debug, quiet,
+                                    $"Streamed utterance {utteranceIndex + 1} ({audio.Length} samples)");
+                            }
 
                             if (uttIsShortText)
                             {
@@ -1720,6 +1794,35 @@ internal static partial class Program
                     break;
                 }
         }
+    }
+
+    /// <summary>
+    /// The first output option <c>--streaming</c> cannot be combined with,
+    /// among those the user gave, or <c>null</c> (Issue #1089).
+    /// </summary>
+    /// <param name="outputFile">-f / --output-file was given.</param>
+    /// <param name="outputDir">-d / --output-dir was given.</param>
+    /// <param name="outputTiming">--output-timing was given.</param>
+    /// <param name="testMode">--test-mode is on.</param>
+    /// <returns>The canonical flag name, or <c>null</c> when nothing conflicts.</returns>
+    private static string? StreamingConflict(bool outputFile, bool outputDir, bool outputTiming, bool testMode)
+    {
+        if (outputFile)
+        {
+            return "--output-file";
+        }
+
+        if (outputDir)
+        {
+            return "--output-dir";
+        }
+
+        if (outputTiming)
+        {
+            return "--output-timing";
+        }
+
+        return testMode ? "--test-mode" : null;
     }
 
     /// <summary>
