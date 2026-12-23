@@ -548,44 +548,27 @@ class TestDynamicScales:
 _SHORT_TEXT_FIXTURE = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "short_text" / "contract.json"
 _SHORT_TEXT_CASES = json.loads(_SHORT_TEXT_FIXTURE.read_text(encoding="utf-8"))["is_short_cases"]
 
-# Known divergence (#1092): ``is_short_text`` in voice.py only treats
-# "<speak>" / "<speak " as SSML, while the shared rule is ``^\s*<speak[\s>]``
-# (any Unicode whitespace after "<speak"). voice.py is being changed by
-# another PR, so it is not fixed here; strict xfail fails once it is fixed.
-_PYTHON_KNOWN_DIVERGENT = {
-    "ssml_speak_tab",
-    "ssml_speak_newline",
-    "ssml_speak_ideographic_space",
-}
-
-
+# Every case, the SSML ones with a tab / newline / U+3000 after "<speak"
+# included: is_short_text detects SSML as ``^\s*<speak[\s>]`` (#1092).
 @pytest.mark.unit
-@pytest.mark.parametrize(
-    "case",
-    [
-        pytest.param(
-            case,
-            id=case["name"],
-            marks=(
-                pytest.mark.xfail(
-                    strict=True,
-                    reason="#1092: voice.py is_short_text only accepts '<speak>' / '<speak ' as SSML",
-                )
-                if case["name"] in _PYTHON_KNOWN_DIVERGENT
-                else ()
-            ),
-        )
-        for case in _SHORT_TEXT_CASES
-    ],
-)
+@pytest.mark.parametrize("case", _SHORT_TEXT_CASES, ids=[c["name"] for c in _SHORT_TEXT_CASES])
 def test_is_short_text_matches_shared_cases(case):
     assert is_short_text(case["text"]) is case["is_short"]
 
 
 @pytest.mark.unit
-def test_shared_is_short_cases_cover_known_divergences():
+def test_shared_is_short_cases_cover_empty_and_ssml_whitespace():
+    # #1084 item 6: empty and whitespace-only input are short (no special
+    # case); #1092: any Unicode whitespace after "<speak" makes it SSML.
     names = {case["name"] for case in _SHORT_TEXT_CASES}
-    assert _PYTHON_KNOWN_DIVERGENT <= names
+    assert {
+        "empty",
+        "whitespace_only",
+        "ideographic_space_only",
+        "ssml_speak_tab",
+        "ssml_speak_newline",
+        "ssml_speak_ideographic_space",
+    } <= names
 
 
 # ---------------------------------------------------------------

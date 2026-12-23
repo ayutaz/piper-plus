@@ -97,7 +97,9 @@ def test_root_and_relative_missing_references_still_fail(gate, tmp_path, monkeyp
 
     errors = gate.check_skill(skill_dir)
     assert len(errors) == 5
-    assert all("references" in error and "file does not exist" in error for error in errors)
+    assert all(
+        "references" in error and "file does not exist" in error for error in errors
+    )
     assert any("../../scripts/missing-relative.py" in error for error in errors)
 
 
@@ -109,7 +111,9 @@ def test_root_and_relative_missing_references_still_fail(gate, tmp_path, monkeyp
 LINT_GATES = REPO_ROOT / ".github" / "workflows" / "lint-gates.yml"
 
 
-def _hook_script(root: Path, name: str, *, executable: bool = True, shebang: bool = True) -> Path:
+def _hook_script(
+    root: Path, name: str, *, executable: bool = True, shebang: bool = True
+) -> Path:
     hooks = root / ".claude" / "hooks"
     hooks.mkdir(parents=True, exist_ok=True)
     path = hooks / name
@@ -151,7 +155,9 @@ def test_settings_hooks_pass_on_a_healthy_tree(gate, tmp_path):
 
 def test_settings_reference_to_a_renamed_hook_fails(gate, tmp_path):
     _healthy_repo(tmp_path)
-    (tmp_path / ".claude/hooks/guard-bash.sh").rename(tmp_path / ".claude/hooks/guard.sh")
+    (tmp_path / ".claude/hooks/guard-bash.sh").rename(
+        tmp_path / ".claude/hooks/guard.sh"
+    )
     errors = gate.check_settings_hooks(tmp_path)
     assert any("guard-bash.sh" in e and "does not exist" in e for e in errors), errors
 
@@ -206,6 +212,13 @@ def test_committed_tree_is_healthy(gate, monkeypatch, capsys):
 def test_lint_gates_runs_skill_health():
     text = LINT_GATES.read_text(encoding="utf-8")
     assert "python scripts/check_skill_health.py" in text
+
+
+def test_trigger_fragments_skip_path_segments(gate):
+    # `/python` inside `src/python/` is a path, not a slash command; counting
+    # it made every skill that names a runtime directory "overlap".
+    desc = "`/watch-pr` を呼ぶ。 `src/python/` と `scripts/cross_runtime_check.py`、 「PR を作って」"
+    assert gate.extract_trigger_fragments(desc) == ["/watch-pr", "PR を作って"]
 
 
 PRECOMMIT = REPO_ROOT / ".pre-commit-config.yaml"

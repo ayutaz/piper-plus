@@ -60,6 +60,21 @@
       "is_short": true
     },
     {
+      "name": "empty",
+      "text": "",
+      "is_short": true
+    },
+    {
+      "name": "whitespace_only",
+      "text": " \t\n ",
+      "is_short": true
+    },
+    {
+      "name": "ideographic_space_only",
+      "text": "　　",
+      "is_short": true
+    },
+    {
       "name": "surrogate_pair_10",
       "text": "𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷",
       "is_short": true

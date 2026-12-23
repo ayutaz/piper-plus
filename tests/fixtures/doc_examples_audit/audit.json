@@ -4,8 +4,8 @@
   "totals": {
     "executable": 254,
     "needs_placeholder": 7,
-    "skip_warranted": 244,
-    "total": 505
+    "skip_warranted": 245,
+    "total": 506
   },
   "by_language": {
     "bash": {
@@ -36,7 +36,7 @@
     "unknown": {
       "executable": 0,
       "needs_placeholder": 0,
-      "skip_warranted": 199
+      "skip_warranted": 200
     },
     "wasm": {
       "executable": 10,
@@ -3486,7 +3486,7 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "8a59f16e6fd0df571d9e831e79d266fd94a0e62c"
+      "hash_sha1": "3654fa0968c914b1802fcc95825eae382551440a"
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
@@ -3570,7 +3570,7 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "a58ee1b206971b9297545d77835d5fdc9ec01d54"
+      "hash_sha1": "f8a8d966c92bd1097ee156c55c924312c918bf45"
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
@@ -3600,12 +3600,12 @@
         "unknown_language"
       ],
       "env_dependencies": [],
-      "hash_sha1": "381f8cfa5e8abc30f26703d8dffc497b1e6f5533"
+      "hash_sha1": "c5822efebf3fcd475e3fbeb27219ba2ad3510efa"
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
-      "line_start": 201,
-      "line_end": 206,
+      "line_start": 203,
+      "line_end": 208,
       "language_raw": "gdscript",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3619,8 +3619,8 @@
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
-      "line_start": 280,
-      "line_end": 319,
+      "line_start": 283,
+      "line_end": 322,
       "language_raw": "xml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -3634,8 +3634,8 @@
     },
     {
       "file": "docs/guides/platform/ios-integration.md",
-      "line_start": 327,
-      "line_end": 330,
+      "line_start": 330,
+      "line_end": 333,
       "language_raw": "xml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -5551,8 +5551,23 @@
     },
     {
       "file": "docs/reference/ios-shared-lib.md",
-      "line_start": 181,
+      "line_start": 179,
       "line_end": 185,
+      "language_raw": "text",
+      "language": "unknown",
+      "category": "skip_warranted",
+      "suggested_action": "route_via_language_alias_table",
+      "placeholders_detected": [],
+      "directives_detected": [
+        "unknown_language"
+      ],
+      "env_dependencies": [],
+      "hash_sha1": "29b0d7e93c5839440e4fe1e7cc0af7ad0ddb43ec"
+    },
+    {
+      "file": "docs/reference/ios-shared-lib.md",
+      "line_start": 193,
+      "line_end": 197,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -5564,8 +5579,8 @@
     },
     {
       "file": "docs/reference/ios-shared-lib.md",
-      "line_start": 191,
-      "line_end": 193,
+      "line_start": 203,
+      "line_end": 205,
       "language_raw": "markdown",
       "language": "unknown",
       "category": "skip_warranted",
