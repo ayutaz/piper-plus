@@ -81,6 +81,10 @@ curl -N -X POST -H 'Content-Type: text/plain' \
 `inf` は不正値として扱います。規則は `docs/spec/ssml-contract.toml`)。壊れたXMLは既存の
 parser規則に従ってタグを除いた表示可能なテキストとして読み上げます。空の
 `<speak></speak>`は音素ノイズを生成しません。
+各テキストは `length_scale × rate` で短文用のパディングなしに合成し、`<break>` は
+`round(sample_rate × ms / 1000)` サンプル (偶数丸め) の無音にします。何か出力があれば
+最後に `sentence_silence` 秒 (`round(sentence_silence × sample_rate)` サンプル) の無音を
+1回足します (`docs/spec/ssml-contract.toml` の `[synthesis]`)。
 
 #### `/` のクエリパラメータ
 

@@ -64,6 +64,17 @@ except ImportError:
     from piper_plus_text_splitter import split_sentences
 
 
+def _check_ssml_input(text: str) -> None:
+    """Raise :class:`SSMLInputError` for SSML the parser rejects (size limit)."""
+    cleaned = _strip_control_chars(text)
+    if not SSMLParser.is_ssml(cleaned):
+        return
+    try:
+        SSMLParser.parse(cleaned)
+    except ValueError as exc:
+        raise SSMLInputError(str(exc)) from exc
+
+
 def _strip_control_chars(text: str) -> str:
     """Strip control characters (docs/spec/input-sanitize-contract.toml).
 
@@ -78,6 +89,17 @@ def _strip_control_chars(text: str) -> str:
 
 
 _LOGGER = logging.getLogger(__name__)
+
+# Silence after an SSML document: PiperVoice's default sentence_silence
+# (docs/spec/ssml-contract.toml [synthesis]); this server has no
+# sentence_silence argument. ``PiperInferenceEngine.ssml_sentence_silence``
+# carries it so tests can run the fixture's synthesis_cases.
+SSML_SENTENCE_SILENCE = 0.2
+
+
+class SSMLInputError(ValueError):
+    """SSML input the server rejects with HTTP 400 (over the size limit)."""
+
 
 # Used when config.json has no ``audio`` section (all shipped models are
 # 22050 Hz with a 256-sample hop).
@@ -349,6 +371,8 @@ class PiperInferenceEngine:
 
         return inputs
 
+    ssml_sentence_silence: float = SSML_SENTENCE_SILENCE
+
     def synthesize(
         self,
         text: str,
@@ -358,7 +382,90 @@ class PiperInferenceEngine:
         length_scale: float = 1.0,
         noise_scale_w: float = 0.5,
     ) -> np.ndarray:
-        """Synthesize text to int16 audio array.
+        """Synthesize text (plain or SSML) to an int16 audio array.
+
+        Control characters are stripped first. SSML (``SSMLParser.is_ssml``)
+        is rendered by :meth:`_synthesize_ssml`; plain text by
+        :meth:`_synthesize_plain`. Raises :class:`SSMLInputError` for SSML
+        over the size limit.
+        """
+        text = _strip_control_chars(text)
+        kwargs = {
+            "language": language,
+            "speaker_id": speaker_id,
+            "noise_scale": noise_scale,
+            "length_scale": length_scale,
+            "noise_scale_w": noise_scale_w,
+        }
+        if SSMLParser.is_ssml(text):
+            return self._synthesize_ssml(text, **kwargs)
+        return self._synthesize_plain(text, **kwargs)
+
+    def _synthesize_ssml(
+        self,
+        text: str,
+        *,
+        length_scale: float = 1.0,
+        **kwargs,
+    ) -> np.ndarray:
+        """Render SSML by the rules of ``PiperVoice._render_ssml`` (#1080).
+
+        ``docs/spec/ssml-contract.toml`` ``[synthesis]``: the document is
+        parsed by ``piper_plus_g2p.ssml.SSMLParser``; each segment's text is
+        synthesized at ``length_scale * rate`` (no per-segment Strategy C), a
+        ``<break>`` adds ``round(sample_rate * ms / 1000)`` zero samples
+        (half to even), and when anything was output
+        ``round(ssml_sentence_silence * sample_rate)`` zero samples end the
+        document.
+        """
+        try:
+            segments = SSMLParser.parse(text)
+        except ValueError as exc:
+            raise SSMLInputError(str(exc)) from exc
+        parts: list[np.ndarray] = []
+        for segment in segments:
+            if segment.text:
+                parts.append(
+                    np.asarray(
+                        self._synthesize_plain(
+                            segment.text,
+                            length_scale=length_scale * segment.rate,
+                            short_text=False,
+                            **kwargs,
+                        ),
+                        dtype=np.int16,
+                    )
+                )
+            if segment.break_ms > 0:
+                parts.append(
+                    np.zeros(
+                        round(self.sample_rate * segment.break_ms / 1000),
+                        dtype=np.int16,
+                    )
+                )
+        if parts and self.ssml_sentence_silence > 0:
+            parts.append(
+                np.zeros(
+                    round(self.ssml_sentence_silence * self.sample_rate),
+                    dtype=np.int16,
+                )
+            )
+        return np.concatenate(parts) if parts else np.zeros(0, dtype=np.int16)
+
+    def _synthesize_plain(
+        self,
+        text: str,
+        language: str = "ja",
+        speaker_id: int = 0,
+        noise_scale: float = 0.4,
+        length_scale: float = 1.0,
+        noise_scale_w: float = 0.5,
+        short_text: bool = True,
+    ) -> np.ndarray:
+        """Synthesize plain text (one utterance) to an int16 audio array.
+
+        ``short_text=False`` feeds the IDs and scales unchanged, for SSML
+        segments (``[synthesis] short_text_padding_per_segment = false``).
 
         Applies the short-text steps of ``PiperVoice``
         (``docs/spec/short-text-contract.toml``, issue #1078): Strategy B
@@ -373,6 +480,16 @@ class PiperInferenceEngine:
             language_id_map=self.language_id_map,
             phoneme_type=self.phoneme_type,
         )
+        if not short_text:
+            return self._run_model(
+                phoneme_ids,
+                prosody_features_data,
+                language,
+                speaker_id,
+                noise_scale,
+                length_scale,
+                noise_scale_w,
+            )
         plan = prepare_short_text_input(
             phoneme_ids,
             prosody_features_data,
@@ -418,6 +535,29 @@ class PiperInferenceEngine:
         )
 
         return audio
+
+    def _run_model(
+        self,
+        phoneme_ids: list[int],
+        prosody_features,
+        language: str,
+        speaker_id: int,
+        noise_scale: float,
+        length_scale: float,
+        noise_scale_w: float,
+    ) -> np.ndarray:
+        """One inference with the IDs and scales as given (no short-text steps)."""
+        inputs = self._build_inputs(
+            phoneme_ids,
+            prosody_features,
+            language,
+            speaker_id,
+            noise_scale,
+            length_scale,
+            noise_scale_w,
+        )
+        outputs = self.model.run(None, inputs)
+        return audio_float_to_int16(outputs[0].squeeze(0).squeeze())
 
     def synthesize_with_timing(
         self,
@@ -875,6 +1015,8 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
                     _sanitize_for_log(text),
                 )
             return StreamingResponse(buf, media_type="audio/wav", headers=headers)
+        except SSMLInputError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e)) from e
 
@@ -903,6 +1045,12 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
             )
 
         if req.stream:
+            # SSML over the size limit must be a 400, which is no longer
+            # possible once the WAV header is sent: check it first.
+            try:
+                _check_ssml_input(req.input)
+            except SSMLInputError as e:
+                raise HTTPException(status_code=400, detail=str(e)) from None
             # True streaming: emit a streaming-WAV header (placeholder sizes)
             # followed by per-sentence PCM frames. Clients that concatenate
             # the chunks get a valid WAV with ``0xFFFFFFFF`` size fields,
@@ -943,6 +1091,8 @@ def create_app(engine: PiperInferenceEngine, model_path: str):
             sf.write(buf, audio, engine.sample_rate, format="WAV")
             buf.seek(0)
             return StreamingResponse(buf, media_type="audio/wav", headers=headers)
+        except SSMLInputError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from None
         except Exception:
             _LOGGER.exception("Synthesis failed for /v1/audio/speech")
             raise HTTPException(status_code=500, detail="Synthesis failed") from None

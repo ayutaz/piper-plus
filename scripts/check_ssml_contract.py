@@ -92,9 +92,10 @@ ENVELOPE_FIXTURE_READERS: dict[str, Path] = {
     / "src/wasm/openjtalk-web/test/js/test-piper-plus-ssml.js",
     "docker_inference": REPO_ROOT / "docker/python-inference/test_openai_api.py",
 }
-# The WebUI (docker/webui/app.py) does not split sentences; it only skips
-# SSML in the short-text check, which follows [detection] and is pinned by
-# tests/fixtures/short_text/contract.json in docker/webui/test_app.py.
+# The WebUI (docker/webui/app.py) does not split sentences, so it has no
+# envelope reader; it synthesizes an SSML document whole through the SSML
+# path (a synthesis reader below) and skips SSML in the short-text check
+# (tests/fixtures/short_text/contract.json in docker/webui/test_app.py).
 ENVELOPE_READER_KEYS: tuple[str, ...] = ("envelope_cases",)
 
 # The test of each runtime that runs the fixture's ``synthesis_cases`` through
@@ -112,6 +113,10 @@ SYNTHESIS_FIXTURE_READERS: dict[str, Path] = {
     "cpp": REPO_ROOT / "src/cpp/tests/test_ssml_synth.cpp",
     "openjtalk_web": REPO_ROOT
     / "src/wasm/openjtalk-web/test/js/test-piper-plus-ssml.js",
+    # The Docker images synthesize with piper_train, not PiperVoice, so their
+    # SSML paths are separate entry points too.
+    "docker_inference": REPO_ROOT / "docker/python-inference/test_openai_api.py",
+    "docker_webui": REPO_ROOT / "docker/webui/test_app.py",
 }
 SYNTHESIS_READER_KEYS: tuple[str, ...] = ("synthesis_cases",)
 

@@ -153,6 +153,18 @@ response.stream_to_file("output.wav")
 
 > **Note:** `response_format` は `wav` のみ対応。
 
+`/v1/audio/speech` (通常と `"stream": true`) と `GET /synthesize` は、`<speak>` で
+始まる入力 (先頭の空白可、`<speak` の直後は空白か `>`) を SSML として扱い、Python
+ランタイムと同じ規則で合成します。タグは読み上げません。
+
+- 各テキストは `length_scale × <prosody rate>` で合成します (短文用のパディングはしません)。
+- `<break>` は `round(sample_rate × ms / 1000)` サンプルの無音になります (偶数丸め、1 回ごとに最大 60 秒)。
+- 何か出力があれば、最後に 0.2 秒 (`round(0.2 × sample_rate)` サンプル) の無音を 1 回足します。
+- `"stream": true` でも SSML 全体を 1 つのチャンクで返します。
+- 100,000 コードポイントを超える SSML は、音声を送る前に `400` を返します。
+
+規則は `docs/spec/ssml-contract.toml` の `[synthesis]` を参照してください。
+
 API サーバーは次の環境変数で認証とレート制限を設定できます。
 
 | 変数名 | 既定値 | 説明 |

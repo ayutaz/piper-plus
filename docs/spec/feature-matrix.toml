@@ -31,7 +31,7 @@
 # max_gaps. A new gap fails; closing a gap fails until max_gaps is lowered.
 
 schema_version = 1
-max_gaps = 176
+max_gaps = 174
 
 [meta]
 spec_version = "1.0"
@@ -630,12 +630,18 @@ status = "gap"
 reason = "G2P パッケージ (C API の G2P 部分の JNI) に SSML の解析 API が無い (同じ G2P 層の Python / Rust / npm G2P は公開している)。下の C API の合成の入口は #1080 で SSML を解釈するようになったが、このパッケージは合成の入口を持たない"
 
 [feature.cells."Docker python-inference"]
-status = "gap"
-reason = "inference.py は Python runtime (PiperVoice) ではなく piper_train.infer_onnx.text_to_phoneme_ids_and_prosody で合成し、SSMLParser.is_ssml は文分割で 1 単位に保つのと短文警告の除外に使うだけ。<speak> 文書はタグごと音素化器に渡り、break / prosody rate は効かない (docstring の「phonemizer parses it downstream」は誤り)"
+status = "implemented"
+files = ["docker/python-inference/inference.py"]
+tests = ["docker/python-inference/test_openai_api.py"]
+refs = ["contract.json", "synthesis_cases"]
+note = "PiperInferenceEngine.synthesize が制御文字を除いてから SSMLParser.is_ssml で判定し、_synthesize_ssml で piper_plus_g2p.ssml の segment ごとに合成する (length_scale × rate、短文処理なし、break は偶数丸めの無音、文書の最後に SSML_SENTENCE_SILENCE 0.2 秒を 1 回)。/v1/audio/speech (通常と stream=true、stream は envelope を 1 単位) と GET /synthesize が通り、上限超過は 400 (#1080)。TestSsmlSynthesis が synthesis_cases を偽のモデルで入口に通す"
 
 [feature.cells."Docker webui"]
-status = "gap"
-reason = "app.py は piper_train.infer_onnx で合成し、<speak> の判定は短文判定 (_is_short_text) の除外だけ。SSML を解析しないので break / prosody rate は効かない"
+status = "implemented"
+files = ["docker/webui/app.py"]
+tests = ["docker/webui/test_app.py"]
+refs = ["contract.json", "synthesis_cases"]
+note = "synthesize() が制御文字を除いてから SSMLParser.is_ssml で判定し、_synthesize_ssml で segment ごとに合成する (length_scale × rate、Strategy C なし、break は偶数丸めの無音、最後に 0.2 秒を 1 回)。上限超過は gr.Error (#1080)。test_app.py が synthesis_cases を偽のモデルで synthesize() に通す。CI の環境 (environments/webui) には piper_plus_g2p が無いので、テストは g2p のソースをファイルから読む"
 
 [[feature]]
 key = "inline_phonemes"
