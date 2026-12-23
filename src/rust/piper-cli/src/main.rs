@@ -1231,51 +1231,7 @@ fn main() -> Result<()> {
 fn load_speaker_embedding(path: &std::path::Path) -> Result<Vec<f32>> {
     const EXPECTED_DIM: usize = 192;
 
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("Cannot open speaker embedding: {}", path.display()))?;
-
-    let embedding: Vec<f32> = if bytes.len() >= 6 && bytes[0] == 0x93 && bytes[1..6] == *b"NUMPY" {
-        // NumPy .npy format: bytes[6] = major version, bytes[7] = minor version
-        let major = bytes[6];
-        let data_offset = if major == 1 {
-            // v1.0: header_len is u16 at bytes[8..10], data starts at 10 + header_len
-            let header_len = u16::from_le_bytes([bytes[8], bytes[9]]) as usize;
-            10 + header_len
-        } else {
-            // v2.0+: header_len is u32 at bytes[8..12], data starts at 12 + header_len
-            let header_len =
-                u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
-            12 + header_len
-        };
-        let num_floats = (bytes.len() - data_offset) / 4;
-        let mut emb = Vec::with_capacity(num_floats);
-        for i in 0..num_floats {
-            let offset = data_offset + i * 4;
-            let val = f32::from_le_bytes([
-                bytes[offset],
-                bytes[offset + 1],
-                bytes[offset + 2],
-                bytes[offset + 3],
-            ]);
-            emb.push(val);
-        }
-        emb
-    } else {
-        // Raw binary
-        let num_floats = bytes.len() / 4;
-        let mut emb = Vec::with_capacity(num_floats);
-        for i in 0..num_floats {
-            let offset = i * 4;
-            let val = f32::from_le_bytes([
-                bytes[offset],
-                bytes[offset + 1],
-                bytes[offset + 2],
-                bytes[offset + 3],
-            ]);
-            emb.push(val);
-        }
-        emb
-    };
+    let embedding = read_speaker_embedding_values(path)?;
 
     if embedding.len() != EXPECTED_DIM {
         tracing::warn!(
@@ -1290,6 +1246,136 @@ fn load_speaker_embedding(path: &std::path::Path) -> Result<Vec<f32>> {
     }
 
     Ok(embedding)
+}
+
+/// The values in a `--speaker-embedding` file, before the 192 adjustment.
+fn read_speaker_embedding_values(path: &std::path::Path) -> Result<Vec<f32>> {
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("Cannot open speaker embedding: {}", path.display()))?;
+
+    if bytes.starts_with(b"\x93NUMPY") {
+        return parse_npy_f32(&bytes)
+            .with_context(|| format!("Invalid .npy speaker embedding: {}", path.display()));
+    }
+
+    // Raw float32 little-endian; a trailing partial value is ignored.
+    let embedding: Vec<f32> = bytes
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+
+    Ok(embedding)
+}
+
+/// Parse a NumPy `.npy` file into float32 values, as
+/// `tests/fixtures/speaker_embedding/cases.json` pins it (Issue #1422):
+/// format 1.0 / 2.0 / 3.0, `descr` `<f4` `>f4` `<f8` `>f8` (float64 is cast
+/// to float32), values in C order (`fortran_order` only with at most one
+/// dimension above 1), data shorter than `shape` is an error and bytes after
+/// it are ignored.
+fn parse_npy_f32(bytes: &[u8]) -> Result<Vec<f32>> {
+    let major = *bytes.get(6).context("truncated .npy preamble")?;
+    let (len_size, header_len) = match major {
+        1 => {
+            let b = bytes.get(8..10).context("truncated .npy preamble")?;
+            (2, u16::from_le_bytes([b[0], b[1]]) as usize)
+        }
+        2 | 3 => {
+            let b = bytes.get(8..12).context("truncated .npy preamble")?;
+            (4, u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+        }
+        other => anyhow::bail!("unsupported .npy format version {other}"),
+    };
+    let header_start: usize = 8 + len_size;
+    let data_start = header_start
+        .checked_add(header_len)
+        .context("truncated .npy header")?;
+    let header = bytes
+        .get(header_start..data_start)
+        .context("truncated .npy header")?;
+    let header = std::str::from_utf8(header).context(".npy header is not UTF-8")?;
+
+    let descr = npy_header_value(header, "descr").context(".npy header has no descr")?;
+    let descr = npy_quoted(descr).context(".npy header descr is not a string")?;
+    let fortran_order = match npy_header_value(header, "fortran_order") {
+        Some(v) if v.starts_with("True") => true,
+        Some(v) if v.starts_with("False") => false,
+        _ => anyhow::bail!(".npy header has no readable fortran_order"),
+    };
+    let shape = npy_header_value(header, "shape")
+        .and_then(npy_shape)
+        .context(".npy header has no readable shape")?;
+
+    let (item_size, big_endian, is_f64) = match descr {
+        "<f4" => (4, false, false),
+        ">f4" => (4, true, false),
+        "<f8" => (8, false, true),
+        ">f8" => (8, true, true),
+        other => anyhow::bail!("unsupported .npy dtype {other:?} (expected <f4, >f4, <f8 or >f8)"),
+    };
+    if fortran_order && shape.iter().filter(|&&d| d > 1).count() > 1 {
+        anyhow::bail!(
+            ".npy fortran_order True with shape {shape:?} is not supported \
+             (at most one dimension above 1)"
+        );
+    }
+    let count = shape
+        .iter()
+        .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+        .context(".npy shape is too large")?;
+    let need = count
+        .checked_mul(item_size)
+        .context(".npy shape is too large")?;
+    let data = &bytes[data_start..];
+    if data.len() < need {
+        anyhow::bail!(
+            "truncated .npy data: shape {shape:?} needs {need} bytes, file has {}",
+            data.len()
+        );
+    }
+
+    let values = data[..need]
+        .chunks_exact(item_size)
+        .map(|c| match (is_f64, big_endian) {
+            (false, false) => f32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+            (false, true) => f32::from_be_bytes([c[0], c[1], c[2], c[3]]),
+            (true, false) => {
+                f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) as f32
+            }
+            (true, true) => {
+                f64::from_be_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) as f32
+            }
+        })
+        .collect();
+    Ok(values)
+}
+
+/// The text after `'key':` in a `.npy` header dict, leading spaces trimmed.
+fn npy_header_value<'a>(header: &'a str, key: &str) -> Option<&'a str> {
+    ['\'', '"'].iter().find_map(|q| {
+        let pat = format!("{q}{key}{q}");
+        let rest = &header[header.find(&pat)? + pat.len()..];
+        Some(rest.trim_start().strip_prefix(':')?.trim_start())
+    })
+}
+
+/// The leading quoted string of `s` (`'...'` or `"..."`).
+fn npy_quoted(s: &str) -> Option<&str> {
+    let q = s.chars().next().filter(|c| *c == '\'' || *c == '"')?;
+    let rest = &s[1..];
+    Some(&rest[..rest.find(q)?])
+}
+
+/// The leading `(d0, d1, ...)` tuple of `s`; `()` is a scalar.
+fn npy_shape(s: &str) -> Option<Vec<usize>> {
+    let inner = s.strip_prefix('(')?;
+    let inner = &inner[..inner.find(')')?];
+    inner
+        .split(',')
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(|d| d.trim_end_matches('L').parse().ok())
+        .collect()
 }
 
 #[cfg(test)]
@@ -1410,6 +1496,72 @@ mod tests {
         f.flush().expect("flush");
         let path = f.path().to_path_buf();
         (f, path)
+    }
+
+    /// `tests/fixtures/speaker_embedding/cases.json` (Issue #1422): every
+    /// `.npy` case gives its `values` (before the 192 adjustment) or fails
+    /// with a message containing its `error`.
+    #[test]
+    fn speaker_embedding_npy_matches_shared_fixture() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/speaker_embedding");
+        let text = std::fs::read_to_string(dir.join("cases.json")).expect("cases.json readable");
+        let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let cases = doc["cases"].as_array().expect("cases");
+        assert!(!cases.is_empty());
+        let mut failures = Vec::new();
+        for case in cases {
+            let file = case["file"].as_str().expect("file");
+            let result = read_speaker_embedding_values(&dir.join(file));
+            if let Some(error) = case["error"].as_str() {
+                match result {
+                    Ok(values) => {
+                        failures.push(format!("{file}: expected error '{error}', got {values:?}"))
+                    }
+                    Err(e) => {
+                        let msg = format!("{e:#}");
+                        if !msg.contains(error) {
+                            failures.push(format!("{file}: error '{msg}' lacks '{error}'"));
+                        }
+                    }
+                }
+            } else {
+                let expected: Vec<f32> = case["values"]
+                    .as_array()
+                    .expect("values")
+                    .iter()
+                    .map(|v| v.as_f64().expect("number") as f32)
+                    .collect();
+                match result {
+                    Ok(values) if values == expected => {}
+                    Ok(values) => {
+                        failures.push(format!("{file}: got {values:?}, expected {expected:?}"))
+                    }
+                    Err(e) => failures.push(format!("{file}: unexpected error {e:#}")),
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "fixture mismatches:\n{}",
+            failures.join("\n")
+        );
+    }
+
+    #[test]
+    fn npy_header_without_a_required_key_is_an_error() {
+        for (header, key) in [
+            ("{'fortran_order': False, 'shape': (1,), }", "descr"),
+            ("{'descr': '<f4', 'shape': (1,), }", "fortran_order"),
+            ("{'descr': '<f4', 'fortran_order': False, }", "shape"),
+        ] {
+            let mut bytes = b"\x93NUMPY\x01\x00".to_vec();
+            bytes.extend_from_slice(&(header.len() as u16).to_le_bytes());
+            bytes.extend_from_slice(header.as_bytes());
+            bytes.extend_from_slice(&1.0f32.to_le_bytes());
+            let err = parse_npy_f32(&bytes).expect_err(key);
+            assert!(format!("{err:#}").contains(key), "{key}: {err:#}");
+        }
     }
 
     #[test]
