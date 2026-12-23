@@ -72,6 +72,36 @@ CASES = {
             "kotlin-g2p-ci.yml::L3 instrumented tests (API 24)",
             "kotlin-g2p-ci.yml::L3 instrumented tests (API 35)",
         },
+        # :piper-plus (the TTS module) is not built by the G2P jobs.
+        "unneeded": {"kotlin-g2p-ci.yml::piper-plus JVM unit tests"},
+    },
+    "android-tts-source": {
+        "files": ["android/piper-plus/src/main/java/com/piperplus/PiperPlus.kt"],
+        # The JVM unit tests of :piper-plus (#1416), on a pull request and a
+        # push to dev alike.
+        "runs": {"kotlin-g2p-ci.yml::piper-plus JVM unit tests"},
+        "skips": set(),
+        # The G2P jobs build and test :piper-plus-g2p and libpiper_plus.so only.
+        "unneeded": {
+            "kotlin-g2p-ci.yml::Native arm64-v8a",
+            "kotlin-g2p-ci.yml::L1 unit tests",
+            "kotlin-g2p-ci.yml::Build AAR + L5 ABI gate",
+            "kotlin-g2p-ci.yml::L3 instrumented tests (API 34)",
+            "kotlin-g2p-ci.yml::L2 JVM JNI smoke (Linux x86_64)",
+            "kotlin-g2p-ci.yml::ASan C API GTest",
+            "kotlin-g2p-ci.yml::Sample app assembleDebug",
+            "kotlin-g2p-ci.yml::Package Android (all ABIs)",
+        },
+    },
+    "android-shared-gradle": {
+        "files": ["android/build.gradle.kts"],
+        # The root build configures both modules.
+        "runs": {
+            "kotlin-g2p-ci.yml::piper-plus JVM unit tests",
+            "kotlin-g2p-ci.yml::L1 unit tests",
+            "kotlin-g2p-ci.yml::L3 instrumented tests (API 34)",
+        },
+        "skips": {"kotlin-g2p-ci.yml::L3 instrumented tests (API 24)"},
     },
     "g2p-wasm-source": {
         "files": ["src/wasm/g2p/src/index.js"],
@@ -185,6 +215,7 @@ SELECTING = {
     "multi-runtime-rtf.yml": {"select", "aggregate"},
     "public-base-runtime.yml": {"prepare", "summarize"},
     "cli-help-extract.yml": {"select", "drift-check"},
+    "kotlin-g2p-ci.yml": {"changes"},
 }
 
 
