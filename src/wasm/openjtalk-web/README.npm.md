@@ -348,8 +348,25 @@ Streaming synthesis that splits text into sentences and delivers audio chunks vi
 | `speakerEmbedding` | `Float32Array` | --          | Same as `synthesize()`.                                                                 |
 | `sentenceSilence`  | `number`       | `0.2`       | Seconds of silence at the end of every chunk (the Python runtime's `sentence_silence`). |
 | `onChunk`          | `function`     | --          | Callback receiving a `Float32Array` of PCM samples per sentence.                        |
+| `signal`           | `AbortSignal`  | --          | Stops the stream at the next sentence boundary (see below).                             |
 
 Returns `Promise<void>`.
+
+To stop a stream early, pass an `AbortSignal` as `signal`. It is checked between sentences, never inside one: a sentence being synthesized when the signal aborts runs to its end, but its chunk is not handed over, and no later sentence is phonemized for synthesis or synthesized. The Promise then rejects with `signal.reason`, as `fetch()` does (a `DOMException` named `"AbortError"` when `abort()` was called without a reason). A signal that is already aborted rejects before any synthesis. An SSML text is one chunk, so it is not stopped inside. A value that is not an `AbortSignal` throws a `TypeError`.
+
+```javascript
+const controller = new AbortController();
+stopButton.onclick = () => controller.abort();
+
+try {
+  await tts.synthesizeStreaming(longText, {
+    signal: controller.signal,
+    onChunk: (audioChunk) => player.enqueue(audioChunk),
+  });
+} catch (error) {
+  if (error.name !== "AbortError") throw error;
+}
+```
 
 ### `tts.dispose()`
 

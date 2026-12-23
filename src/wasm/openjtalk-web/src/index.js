@@ -59,6 +59,7 @@ import { prosodyFeedData } from "./jsonl-prosody.js";
 import * as piperPlusG2p from "@piper-plus/g2p";
 import { WebGPUSessionManager } from "./webgpu-session-manager.js";
 import { StreamingTTSPipeline } from "./streaming-pipeline.js";
+import { throwIfAborted, validateAbortSignal } from "./abort.js";
 import { ModelManager, emitModelNotice, getModelNotice } from "./model-manager.js";
 import { AudioResult } from "./audio-result.js";
 import { buildPhonemeIdToTokenMap, durationsToTiming, dropSpecialIdEntries } from "./timing.js";
@@ -631,11 +632,19 @@ export class PiperPlus {
    * @param {number} [options.sentenceSilence=0.2] - Seconds of silence at the
    *   end of every chunk, as the Python runtime's `sentence_silence`.
    * @param {Function} [options.onChunk] - Called with a Float32Array per chunk.
+   * @param {AbortSignal} [options.signal] - Stops the stream at the next
+   *   sentence boundary: no further sentence is inferred, a running
+   *   inference finishes but its chunk is not handed over, and the Promise
+   *   rejects with `signal.reason` (an "AbortError" by default), as fetch()
+   *   does. An already aborted signal rejects before any inference. An SSML
+   *   text is one chunk and is not cut inside.
    * @returns {Promise<void>}
    */
   async synthesizeStreaming(text, options = {}) {
     text = stripControlChars(text); // docs/spec/input-sanitize-contract.toml
     this._assertReady();
+    const signal = validateAbortSignal(options.signal, "options.signal");
+    throwIfAborted(signal);
     if (this._warmupPromise) {
       await this._warmupPromise;
       this._warmupPromise = null;
@@ -652,6 +661,7 @@ export class PiperPlus {
     }
     const sentenceSilence = resolveSentenceSilence(options);
     const onChunk = options.onChunk || (() => {});
+    throwIfAborted(signal);
 
     // An SSML text is one chunk, as PiperVoice.synthesize_stream_raw yields
     // it: the segments of synthesizeSsml() and its trailing sentence silence
@@ -659,6 +669,7 @@ export class PiperPlus {
     // the text as plain text, as in synthesize().
     if (options.ssml !== false && isSsml(text)) {
       const { audio, segmentCount } = await this._renderSsml(text, options);
+      throwIfAborted(signal);
       if (segmentCount > 0) {
         onChunk(audio);
       }
@@ -698,7 +709,7 @@ export class PiperPlus {
       onAudioChunk: onChunk,
     });
 
-    await pipeline.synthesizeAndPlay(text, language);
+    await pipeline.synthesizeAndPlay(text, language, { signal });
   }
 
   /**
