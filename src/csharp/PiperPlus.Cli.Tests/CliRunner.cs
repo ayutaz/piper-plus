@@ -52,12 +52,23 @@ internal static class CliRunner
         System.Threading.Tasks.Task<string> stderr = p.StandardError.ReadToEndAsync();
         var stdoutBytes = new MemoryStream();
         System.Threading.Tasks.Task stdout = p.StandardOutput.BaseStream.CopyToAsync(stdoutBytes);
-        foreach (string line in stdinLines)
+        try
         {
-            p.StandardInput.WriteLine(line);
+            foreach (string line in stdinLines)
+            {
+                p.StandardInput.WriteLine(line);
+            }
+
+            p.StandardInput.Close();
+        }
+        catch (IOException)
+        {
+            // The CLI may exit before it reads stdin (a refused flag
+            // combination stops it before any input is read); the pipe is
+            // then closed and the write fails with "Broken pipe". The exit
+            // code and stderr below are what the test checks.
         }
 
-        p.StandardInput.Close();
         if (!p.WaitForExit(TimeSpan.FromMinutes(2)))
         {
             p.Kill(entireProcessTree: true);
