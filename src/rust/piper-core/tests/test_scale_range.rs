@@ -12,8 +12,9 @@
 //! The `onnx`-gated tests run every public synthesis entry point of
 //! piper-core against the small multilingual test model (tracked in git):
 //! `OnnxEngine::synthesize`, `PiperVoice::synthesize_with_params`,
-//! `PiperVoice::synthesize_stream`, `PiperVoice::synthesize_text` and
-//! `WasmVoice::synthesize_ids`.
+//! `PiperVoice::synthesize_stream`, `PiperVoice::synthesize_sentences`,
+//! `PiperVoice::synthesize_sentence_of_input`, `PiperVoice::synthesize_text`
+//! and `WasmVoice::synthesize_ids`.
 
 use std::path::PathBuf;
 
@@ -260,6 +261,33 @@ mod with_model {
         let result: Result<Vec<_>, PiperError> =
             voice.synthesize_stream("", &params(&bad)).collect();
         assert_outcome("PiperVoice::synthesize_stream(\"\")", &bad, result);
+    }
+
+    #[test]
+    fn voice_synthesize_sentences_checks_scale_range() {
+        let mut voice = voice();
+        for case in all_cases() {
+            let sentences = vec!["今日は晴れです。".to_string(), "明日は雨です。".to_string()];
+            let result: Result<Vec<_>, PiperError> = voice
+                .synthesize_sentences(sentences, &params(&case))
+                .collect();
+            if let Ok(chunks) = &result {
+                assert_eq!(chunks.len(), 2, "{}", case.name);
+            }
+            assert_outcome("PiperVoice::synthesize_sentences", &case, result);
+        }
+    }
+
+    #[test]
+    fn voice_synthesize_sentence_of_input_checks_scale_range() {
+        let mut voice = voice();
+        for case in all_cases() {
+            for input_is_short in [true, false] {
+                let result =
+                    voice.synthesize_sentence_of_input(TEXT, &params(&case), input_is_short);
+                assert_outcome("PiperVoice::synthesize_sentence_of_input", &case, result);
+            }
+        }
     }
 
     #[test]
