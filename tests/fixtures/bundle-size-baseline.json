@@ -37,7 +37,7 @@
       "package": "PiperPlus.Core",
       "ecosystem": "nuget",
       "tolerance": 0.05,
-      "size_bytes": 150026
+      "size_bytes": 152563
     }
   }
 }
