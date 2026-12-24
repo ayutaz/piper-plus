@@ -204,5 +204,133 @@
       "text": "x<speak>hi",
       "is_short": true
     }
+  ],
+  "stream_cases": [
+    {
+      "name": "short_sentence_second",
+      "text": "Hello world. How are you?",
+      "sentences": [
+        "Hello world.",
+        "How are you?"
+      ],
+      "sentence_is_short": [
+        false,
+        true
+      ],
+      "strategy_c": false
+    },
+    {
+      "name": "short_sentence_first",
+      "text": "How are you? Hello world.",
+      "sentences": [
+        "How are you?",
+        "Hello world."
+      ],
+      "sentence_is_short": [
+        true,
+        false
+      ],
+      "strategy_c": false
+    },
+    {
+      "name": "short_sentence_alone",
+      "text": "How are you?",
+      "sentences": [
+        "How are you?"
+      ],
+      "sentence_is_short": [
+        true
+      ],
+      "strategy_c": true
+    },
+    {
+      "name": "long_sentence_alone",
+      "text": "Hello world, how are you today?",
+      "sentences": [
+        "Hello world, how are you today?"
+      ],
+      "sentence_is_short": [
+        false
+      ],
+      "strategy_c": false
+    },
+    {
+      "name": "short_input_two_sentences",
+      "text": "Hi. Yes.",
+      "sentences": [
+        "Hi.",
+        "Yes."
+      ],
+      "sentence_is_short": [
+        true,
+        true
+      ],
+      "strategy_c": true
+    },
+    {
+      "name": "short_input_threshold_10",
+      "text": "Hello. Bye.",
+      "sentences": [
+        "Hello.",
+        "Bye."
+      ],
+      "sentence_is_short": [
+        true,
+        true
+      ],
+      "strategy_c": true
+    },
+    {
+      "name": "long_input_threshold_11",
+      "text": "Hello. Byes.",
+      "sentences": [
+        "Hello.",
+        "Byes."
+      ],
+      "sentence_is_short": [
+        true,
+        true
+      ],
+      "strategy_c": false
+    },
+    {
+      "name": "short_input_surrounding_space",
+      "text": "  Hi.  Yes.  ",
+      "sentences": [
+        "Hi.",
+        "Yes."
+      ],
+      "sentence_is_short": [
+        true,
+        true
+      ],
+      "strategy_c": true
+    },
+    {
+      "name": "ja_short_sentence_second",
+      "text": "今日はいい天気ですね。はい。",
+      "sentences": [
+        "今日はいい天気ですね。",
+        "はい。"
+      ],
+      "sentence_is_short": [
+        false,
+        true
+      ],
+      "strategy_c": false
+    },
+    {
+      "name": "ja_short_input_two_sentences",
+      "text": "こんにちは。はい。",
+      "sentences": [
+        "こんにちは。",
+        "はい。"
+      ],
+      "sentence_is_short": [
+        true,
+        true
+      ],
+      "strategy_c": true
+    }
   ]
 }
