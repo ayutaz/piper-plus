@@ -138,8 +138,10 @@ TEST(StreamingSimpleTest, SingleSentenceProducesOneChunk) {
 
 // Test dynamic chunk size calculation (codepoint-based, mirrors piper.cpp)
 TEST(StreamingSimpleTest, DynamicChunkSizeCalculation) {
-    // Codepoint-level helper that mirrors the fixed calculateDynamicChunkSize
-    // in piper.cpp (Issue #343: byte-level was broken for CJK text).
+    // Codepoint-level helper that mirrored calculateDynamicChunkSize in
+    // piper.cpp (Issue #343: byte-level was broken for CJK text). Production
+    // dropped it in Issue #1079 -- a sentence is no longer cut for its length
+    // -- so this lambda now only checks itself.
     using piper::utf8_util::toCodepoints;
     auto isPunctCodepoint = [](char32_t c) -> bool {
         switch (c) {

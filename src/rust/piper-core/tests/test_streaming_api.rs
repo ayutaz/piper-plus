@@ -407,7 +407,8 @@ mod with_model {
     }
 
     /// Each streamed chunk is exactly what synthesizing its sentence alone
-    /// produces (noise off so ORT output is deterministic).
+    /// produces (noise off so ORT output is deterministic). Both sentences
+    /// are long, so Strategy C (decided per input, #1421) is off either way.
     #[test]
     fn synthesize_stream_matches_per_sentence_synthesis() {
         let model = repo_root().join("test/models/multilingual-test-medium.onnx");
@@ -445,5 +446,171 @@ mod with_model {
             assert_eq!(chunk.result.audio, alone.audio, "sentence {i}");
             assert_eq!(chunk.result.sample_rate, alone.sample_rate);
         }
+    }
+
+    /// One `tests/fixtures/short_text/contract.json` `stream_cases` entry.
+    struct StreamCase {
+        name: String,
+        text: String,
+        sentences: Vec<String>,
+        sentence_is_short: Vec<bool>,
+        strategy_c: bool,
+    }
+
+    fn short_text_stream_cases() -> (u32, Vec<StreamCase>) {
+        let path = repo_root().join("tests/fixtures/short_text/contract.json");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("failed to read fixture {}: {}", path.display(), e));
+        let fixture: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
+        let pad_ms = fixture["ssml_injection"]["silence_pad_ms"]
+            .as_u64()
+            .expect("silence_pad_ms") as u32;
+        let strings = |v: &serde_json::Value| -> Vec<String> {
+            v.as_array()
+                .expect("array")
+                .iter()
+                .map(|s| s.as_str().expect("string").to_string())
+                .collect()
+        };
+        let cases = fixture["stream_cases"]
+            .as_array()
+            .expect("stream_cases is an array")
+            .iter()
+            .map(|case| StreamCase {
+                name: case["name"].as_str().expect("name").to_string(),
+                text: case["text"].as_str().expect("text").to_string(),
+                sentences: strings(&case["sentences"]),
+                sentence_is_short: case["sentence_is_short"]
+                    .as_array()
+                    .expect("sentence_is_short")
+                    .iter()
+                    .map(|b| b.as_bool().expect("bool"))
+                    .collect(),
+                strategy_c: case["strategy_c"].as_bool().expect("strategy_c"),
+            })
+            .collect();
+        (pad_ms, cases)
+    }
+
+    /// The speech of a chunk with the Strategy C silence taken off when it
+    /// was added.
+    fn speech(audio: &[i16], padded: bool, pad: usize) -> &[i16] {
+        if padded {
+            assert!(
+                audio.len() > 2 * pad,
+                "a padded chunk is longer than the pads"
+            );
+            assert!(
+                audio[..pad].iter().all(|&s| s == 0),
+                "leading pad is silence"
+            );
+            assert!(
+                audio[audio.len() - pad..].iter().all(|&s| s == 0),
+                "trailing pad is silence"
+            );
+            &audio[pad..audio.len() - pad]
+        } else {
+            audio
+        }
+    }
+
+    /// Issue #1421: Strategy C (the 300 ms silence around short plain text)
+    /// is decided once for the whole input and every chunk of that input
+    /// gets the same decision, like the Python reference
+    /// (`PiperVoice.synthesize_stream_raw` / `PiperPlus.synthesize_stream`).
+    /// A short sentence inside a long input gets no silence, and where a
+    /// sentence sits does not change its chunk (Strategy A / B stay per
+    /// sentence). Checked through `synthesize_stream` (core split) and
+    /// `synthesize_sentences` (caller split) for every `stream_cases` entry:
+    /// chunk i minus the input's Strategy C pads is the speech of sentence i
+    /// synthesized alone minus that sentence's own pads.
+    #[test]
+    fn strategy_c_is_decided_once_per_input_for_every_chunk() {
+        let Some(mut voice) = load_test_voice() else {
+            return;
+        };
+        let (pad_ms, cases) = short_text_stream_cases();
+        assert!(!cases.is_empty(), "contract.json must carry stream_cases");
+        let mut failures = Vec::new();
+        for case in &cases {
+            let language = if case.text.is_ascii() { "en" } else { "ja" };
+            let params = SynthesisParams {
+                language_override: Some(language.to_string()),
+                noise_scale: 0.0,
+                noise_w: 0.0,
+                ..Default::default()
+            };
+            let alone: Vec<_> = case
+                .sentences
+                .iter()
+                .map(|s| {
+                    voice
+                        .synthesize_with_params(s, &params)
+                        .unwrap_or_else(|e| panic!("{}: synthesize {s:?}: {e}", case.name))
+                })
+                .collect();
+
+            let streamed: Vec<_> = voice
+                .synthesize_stream(&case.text, &params)
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap_or_else(|e| panic!("{}: synthesize_stream: {e}", case.name));
+            let caller_split: Vec<_> = voice
+                .synthesize_sentences(case.sentences.clone(), &params)
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap_or_else(|e| panic!("{}: synthesize_sentences: {e}", case.name));
+
+            for (entry, chunks) in [
+                ("synthesize_stream", &streamed),
+                ("synthesize_sentences", &caller_split),
+            ] {
+                let got: Vec<&str> = chunks.iter().map(|c| c.sentence.as_str()).collect();
+                if got != case.sentences {
+                    failures.push(format!(
+                        "{} {entry}: sentences {got:?}, want {:?}",
+                        case.name, case.sentences
+                    ));
+                    continue;
+                }
+                for (i, chunk) in chunks.iter().enumerate() {
+                    let result = &chunk.result;
+                    let pad = (result.sample_rate * pad_ms / 1000) as usize;
+                    let want_len = alone[i].audio.len()
+                        - 2 * pad * usize::from(case.sentence_is_short[i])
+                        + 2 * pad * usize::from(case.strategy_c);
+                    if result.audio.len() != want_len {
+                        failures.push(format!(
+                            "{} {entry}: chunk {i} {:?} has {} samples, want {want_len} \
+                             (strategy_c {}, sentence alone short {})",
+                            case.name,
+                            chunk.sentence,
+                            result.audio.len(),
+                            case.strategy_c,
+                            case.sentence_is_short[i]
+                        ));
+                        continue;
+                    }
+                    if speech(&result.audio, case.strategy_c, pad)
+                        != speech(&alone[i].audio, case.sentence_is_short[i], pad)
+                    {
+                        failures.push(format!(
+                            "{} {entry}: chunk {i} speech differs from the sentence alone",
+                            case.name
+                        ));
+                    }
+                    let want_lead = if case.strategy_c {
+                        pad as f64 / f64::from(result.sample_rate)
+                    } else {
+                        0.0
+                    };
+                    if (result.leading_silence_seconds - want_lead).abs() > 1e-9 {
+                        failures.push(format!(
+                            "{} {entry}: chunk {i} leading_silence_seconds {}, want {want_lead}",
+                            case.name, result.leading_silence_seconds
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }
