@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 44
-unique_paths = 770
+unique_paths = 773
 
 # Forward index: spec → paths
 
