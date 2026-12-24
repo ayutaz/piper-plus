@@ -201,31 +201,110 @@ def _push_run(**overrides) -> dict:
     return run
 
 
-def test_dev_push_runner_cancels_at_the_dev_head_are_rerun(mod):
+def test_dev_push_at_the_dev_head_is_rerun(mod):
+    """The commit is the dev head, so no newer dev run exists: re-run it."""
     jobs = [_cancelled_without_runner(2, "build (macos-latest)")]
     decision = mod.decide(
-        _push_run(), jobs, _annotations(2), repo="o/r", dev_head_sha=DEV_HEAD
+        _push_run(), jobs, _annotations(2), repo="o/r", newer_dev_run=False
     )
     assert decision.rerun is True
     assert decision.runner_only is True
+    assert decision.superseded is False
 
 
-def test_dev_push_on_an_older_commit_is_not_rerun_but_still_runner_only(mod):
-    """A newer dev commit runs again; the old commit is not re-run. The run is
-    still runner-only, so the rerun workflow hands it to the notifier."""
+def test_dev_push_on_an_older_commit_without_a_newer_run_is_rerun(mod):
+    """dev moved on, but the workflow's paths kept the newer commits from
+    running it: nothing else will check this commit, so re-run it."""
     jobs = [_cancelled_without_runner(2, "build (macos-latest)")]
     decision = mod.decide(
-        _push_run(), jobs, _annotations(2), repo="o/r", dev_head_sha="b" * 40
+        _push_run(head_sha="b" * 40),
+        jobs,
+        _annotations(2),
+        repo="o/r",
+        newer_dev_run=False,
+    )
+    assert decision.rerun is True
+    assert decision.runner_only is True
+    assert decision.superseded is False
+
+
+def test_dev_push_covered_by_a_newer_dev_run_is_superseded(mod):
+    """A newer dev push run of the same workflow checks this commit too and
+    reports its own result: no re-run, and no failure report (runner_only
+    keeps the notifier standing down, superseded keeps the hand-back off)."""
+    jobs = [_cancelled_without_runner(2, "build (macos-latest)")]
+    decision = mod.decide(
+        _push_run(), jobs, _annotations(2), repo="o/r", newer_dev_run=True
     )
     assert decision.rerun is False
     assert decision.runner_only is True
-    assert "dev" in decision.reason
+    assert decision.superseded is True
+    assert "newer" in decision.reason
 
 
-def test_dev_push_without_a_known_dev_head_is_not_rerun(mod):
+def test_dev_push_without_knowing_about_newer_runs_is_not_rerun(mod):
     jobs = [_cancelled_without_runner(2, "build (macos-latest)")]
     decision = mod.decide(_push_run(), jobs, _annotations(2), repo="o/r")
     assert decision.rerun is False
+    assert decision.runner_only is True
+    assert decision.superseded is False
+
+
+def test_a_newer_run_does_not_matter_for_a_real_failure(mod):
+    jobs = [
+        _cancelled_without_runner(2, "build (macos-latest)"),
+        _ran(3, "build (ubuntu-latest)", "failure"),
+    ]
+    decision = mod.decide(
+        _push_run(), jobs, _annotations(2), repo="o/r", newer_dev_run=True
+    )
+    assert decision.rerun is False
+    assert decision.runner_only is False
+    assert decision.superseded is False
+
+
+def test_a_newer_run_does_not_matter_for_a_pull_request(mod):
+    jobs = [_cancelled_without_runner(2, "build (macos-latest)")]
+    decision = mod.decide(_run(), jobs, _annotations(2), newer_dev_run=True)
+    assert decision.rerun is True
+    assert decision.superseded is False
+
+
+def _listed(number: int, **overrides) -> dict:
+    run = {
+        "id": 5000 + number,
+        "run_number": number,
+        "workflow_id": 77,
+        "event": "push",
+        "head_branch": "dev",
+        "status": "completed",
+        "head_repository": {"full_name": "o/r"},
+    }
+    run.update(overrides)
+    return run
+
+
+@pytest.mark.parametrize("status", ["queued", "in_progress", "completed"])
+def test_newer_dev_run_counts_in_any_state(mod, status):
+    run = _push_run(workflow_id=77, run_number=10)
+    assert mod.newer_dev_run_in(run, [_listed(11, status=status)], repo="o/r")
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        _listed(10, id=4242),
+        _listed(9),
+        _listed(11, event="workflow_dispatch"),
+        _listed(11, head_branch="feature"),
+        _listed(11, workflow_id=78),
+        _listed(11, head_repository={"full_name": "fork/r"}),
+        _listed(11, run_number="11"),
+    ],
+)
+def test_newer_dev_run_ignores_older_and_unrelated_runs(mod, listed):
+    run = _push_run(workflow_id=77, run_number=10)
+    assert not mod.newer_dev_run_in(run, [listed], repo="o/r")
 
 
 @pytest.mark.parametrize(
@@ -242,7 +321,7 @@ def test_dev_push_without_a_known_dev_head_is_not_rerun(mod):
 def test_only_first_attempt_same_repo_dev_pushes_qualify(mod, overrides):
     jobs = [_cancelled_without_runner(2, "build (macos-latest)")]
     decision = mod.decide(
-        _push_run(**overrides), jobs, _annotations(2), repo="o/r", dev_head_sha=DEV_HEAD
+        _push_run(**overrides), jobs, _annotations(2), repo="o/r", newer_dev_run=False
     )
     assert decision.rerun is False
     assert decision.runner_only is False
@@ -254,7 +333,7 @@ def test_dev_push_with_a_real_failure_is_not_runner_only(mod):
         _ran(3, "build (ubuntu-latest)", "failure"),
     ]
     decision = mod.decide(
-        _push_run(), jobs, _annotations(2), repo="o/r", dev_head_sha=DEV_HEAD
+        _push_run(), jobs, _annotations(2), repo="o/r", newer_dev_run=False
     )
     assert decision.rerun is False
     assert decision.runner_only is False
@@ -415,13 +494,13 @@ def test_main_rejects_a_run_whose_id_does_not_match(mod, monkeypatch, tmp_path):
     assert "rerun=false" in output.read_text(encoding="utf-8")
 
 
-def _fake_push_api(mod, monkeypatch, run, jobs, notes, dev_head):
+def _fake_push_api(mod, monkeypatch, run, jobs, notes, listed):
     calls: list[str] = []
 
     def fake_get(path: str, token: str):
         calls.append(path)
-        if path.endswith("/branches/dev"):
-            return {"commit": {"sha": dev_head}}
+        if "/actions/workflows/" in path:
+            return {"total_count": len(listed), "workflow_runs": listed}
         if path.endswith("/annotations"):
             job_id = int(path.split("/")[-2])
             return [{"message": m} for m in notes.get(job_id, [])]
@@ -434,27 +513,93 @@ def _fake_push_api(mod, monkeypatch, run, jobs, notes, dev_head):
     return calls
 
 
+RUNS_PATH = "/repos/o/r/actions/workflows/77/runs?branch=dev&event=push&per_page=20"
+
+
+def _dev_push(**overrides) -> dict:
+    return _push_run(workflow_id=77, run_number=10, **overrides)
+
+
 def test_main_reruns_a_dev_push_at_the_head(mod, monkeypatch, tmp_path):
     output = tmp_path / "out"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     jobs = [_cancelled_without_runner(2, "build (macos-latest)")]
+    this_run = _listed(10, id=4242)
     calls = _fake_push_api(
-        mod, monkeypatch, _push_run(), jobs, _annotations(2), DEV_HEAD
+        mod, monkeypatch, _dev_push(), jobs, _annotations(2), [this_run, _listed(9)]
     )
 
     assert mod.main(["--repo", "o/r", "--run-id", "4242"]) == 0
     text = output.read_text(encoding="utf-8")
     assert "rerun=true" in text
     assert "handoff=true" in text
-    assert "/repos/o/r/branches/dev" in calls
+    assert RUNS_PATH in calls
 
 
-def test_main_hands_off_a_stale_dev_push_without_rerun(mod, monkeypatch, tmp_path):
+def test_main_reruns_an_older_commit_no_newer_run_covers(mod, monkeypatch, tmp_path):
+    """Paths-filtered workflows (G2P WASM CI, Cache Warm, ...) may see no
+    newer dev run for days; the old commit is re-run instead of reported."""
     output = tmp_path / "out"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     jobs = [_cancelled_without_runner(2, "build (macos-latest)")]
-    _fake_push_api(mod, monkeypatch, _push_run(), jobs, _annotations(2), "b" * 40)
+    _fake_push_api(
+        mod,
+        monkeypatch,
+        _dev_push(head_sha="b" * 40),
+        jobs,
+        _annotations(2),
+        [_listed(10, id=4242)],
+    )
 
+    assert mod.main(["--repo", "o/r", "--run-id", "4242"]) == 0
+    text = output.read_text(encoding="utf-8")
+    assert "rerun=true" in text
+    assert "handoff=true" in text
+
+
+def test_main_neither_reruns_nor_hands_off_a_superseded_run(
+    mod, monkeypatch, tmp_path
+):
+    """A newer dev push run of the workflow (even one still queued) reports
+    its own result, so the runner-cancelled older run is dropped."""
+    output = tmp_path / "out"
+    summary = tmp_path / "summary"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    jobs = [_cancelled_without_runner(2, "build (macos-latest)")]
+    _fake_push_api(
+        mod,
+        monkeypatch,
+        _dev_push(),
+        jobs,
+        _annotations(2),
+        [_listed(11, status="queued"), _listed(10, id=4242)],
+    )
+
+    assert mod.main(["--repo", "o/r", "--run-id", "4242"]) == 0
+    text = output.read_text(encoding="utf-8")
+    assert "rerun=false" in text
+    assert "handoff=false" in text
+    assert "newer" in summary.read_text(encoding="utf-8")
+
+
+def test_main_hands_off_when_the_runs_list_is_malformed(mod, monkeypatch, tmp_path):
+    output = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    jobs = [_cancelled_without_runner(2, "build (macos-latest)")]
+    calls = _fake_push_api(mod, monkeypatch, _dev_push(), jobs, _annotations(2), [])
+
+    def broken_list(path: str, token: str):
+        calls.append(path)
+        if "/actions/workflows/" in path:
+            return {"workflow_runs": "nope"}
+        if path.endswith("/annotations"):
+            return [{"message": NOT_ACQUIRED}]
+        if "/jobs" in path:
+            return {"total_count": len(jobs), "jobs": jobs}
+        return _dev_push()
+
+    monkeypatch.setattr(mod, "gh_get", broken_list)
     assert mod.main(["--repo", "o/r", "--run-id", "4242"]) == 0
     text = output.read_text(encoding="utf-8")
     assert "rerun=false" in text
@@ -464,12 +609,14 @@ def test_main_hands_off_a_stale_dev_push_without_rerun(mod, monkeypatch, tmp_pat
 def test_main_does_not_hand_off_a_real_failure(mod, monkeypatch, tmp_path):
     output = tmp_path / "out"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    _fake_push_api(
-        mod, monkeypatch, _push_run(), [_ran(3, "b", "failure")], {}, DEV_HEAD
+    calls = _fake_push_api(
+        mod, monkeypatch, _dev_push(), [_ran(3, "b", "failure")], {}, [_listed(11)]
     )
 
     assert mod.main(["--repo", "o/r", "--run-id", "4242"]) == 0
     assert "handoff=false" in output.read_text(encoding="utf-8")
+    # A real failure needs no look at the newer runs.
+    assert RUNS_PATH not in calls
 
 
 def test_main_api_error_hands_off_to_the_notifier(mod, monkeypatch, tmp_path):

@@ -313,7 +313,9 @@ void phonemeIdsToWavFile(PiperConfig &config, Voice &voice,
                          std::vector<PhonemeId> &phonemeIds,
                          std::ostream &audioFile, SynthesisResult &result);
 
-// Streaming text-to-audio synthesis with reduced latency
+// Streaming text-to-audio synthesis with reduced latency: one chunk per
+// sentence of splitTextToSentences. `chunkSize` is not used (Issue #1079: a
+// sentence is never cut for its length); it stays so callers keep compiling.
 void textToAudioStreaming(PiperConfig &config, Voice &voice, std::string text,
                           std::vector<int16_t> &audioBuffer, SynthesisResult &result,
                           const std::function<void(const std::vector<int16_t>&)> &chunkCallback,
@@ -408,9 +410,15 @@ void phonemizeText(const Voice &voice, const std::string &text,
                    PhonemizeResult &result,
                    const std::vector<ProsodyFeature> *externalProsody = nullptr);
 
-/// Split text into sentences at natural boundaries.
-/// @param phonemeType  Used to select Japanese vs English regex
-/// @param maxChunkSize Maximum chunk size (0 = default 50)
+/// Split text into sentences (docs/spec/text-splitter-contract.toml). The
+/// rules are the same for every model and a sentence is never cut for its
+/// length (Issue #1079).
+/// @param phonemeType  Not used; kept so callers keep compiling. Until #1079
+///                     it picked a punctuation set (OpenJTalk models did not
+///                     split on ASCII . ! ?).
+/// @param maxChunkSize Not used; kept so callers keep compiling. Until #1079
+///                     a sentence longer than a size derived from it was cut
+///                     at a comma or an ellipsis.
 std::vector<std::string> splitTextToSentences(
     const std::string &text,
     PhonemeType phonemeType,

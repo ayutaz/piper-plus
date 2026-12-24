@@ -43,6 +43,15 @@ type contractFixture struct {
 		Text    string `json:"text"`
 		IsShort bool   `json:"is_short"`
 	} `json:"is_short_cases"`
+	// StreamCases: Strategy C is decided once on the whole input of a
+	// stream and applied to every sentence chunk (Issue #1421).
+	StreamCases []struct {
+		Name            string   `json:"name"`
+		Text            string   `json:"text"`
+		Sentences       []string `json:"sentences"`
+		SentenceIsShort []bool   `json:"sentence_is_short"`
+		StrategyC       bool     `json:"strategy_c"`
+	} `json:"stream_cases"`
 }
 
 func loadShortTextContract(t *testing.T) contractFixture {

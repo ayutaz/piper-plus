@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Regenerate the short-text contract JSON fixture used by per-runtime parity tests.
 
-Source of truth: ``docs/spec/short-text-contract.toml`` (constants) and
-                 ``IS_SHORT_CASES`` below (Strategy C decision cases, #1092)
+Source of truth: ``docs/spec/short-text-contract.toml`` (constants),
+                 ``IS_SHORT_CASES`` below (Strategy C decision cases, #1092) and
+                 ``STREAM_CASES`` below (Strategy C of a multi-sentence input,
+                 #1421; sentences from the Python runtime's ``split_sentences``)
 Output:          ``tests/fixtures/short_text/contract.json``
 
 Each non-Python runtime (Rust, Go, C++, C#, WASM/JS) loads this JSON in its
@@ -17,6 +19,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 import sys
@@ -109,6 +112,31 @@ IS_SHORT_CASES: list[dict] = [
 ]
 
 
+# Strategy C of a multi-sentence input (#1421). The decision is made once on
+# the whole input text and applies to every sentence chunk of it, as the
+# canonical PiperVoice.synthesize_stream_raw and PiperPlus.synthesize_stream
+# do: a short sentence inside a longer input gets no padding, and the position
+# of a sentence in the input does not change its chunk. Strategy A / B stay
+# per sentence (they read the phoneme IDs of one inference).
+#
+# ``sentences`` comes from the Python runtime's split_sentences and
+# ``sentence_is_short`` / ``strategy_c`` from the rule above, so nothing here
+# is copied from a runtime's output. A runtime test streams ``text`` and
+# checks that every chunk has the Strategy C padding iff ``strategy_c``.
+STREAM_CASES: list[dict] = [
+    {"name": "short_sentence_second", "text": "Hello world. How are you?"},
+    {"name": "short_sentence_first", "text": "How are you? Hello world."},
+    {"name": "short_sentence_alone", "text": "How are you?"},
+    {"name": "long_sentence_alone", "text": "Hello world, how are you today?"},
+    {"name": "short_input_two_sentences", "text": "Hi. Yes."},
+    {"name": "short_input_threshold_10", "text": "Hello. Bye."},
+    {"name": "long_input_threshold_11", "text": "Hello. Byes."},
+    {"name": "short_input_surrounding_space", "text": "  Hi.  Yes.  "},
+    {"name": "ja_short_sentence_second", "text": "今日はいい天気ですね。はい。"},
+    {"name": "ja_short_input_two_sentences", "text": "こんにちは。はい。"},
+]
+
+
 _SSML_PREFIX = re.compile(r"^\s*<speak[\s>]")
 
 
@@ -119,9 +147,53 @@ def reference_is_short(text: str, short_text_chars: int) -> bool:
     return sum(1 for c in text if not c.isspace()) <= short_text_chars
 
 
+def _load_split_sentences():
+    """``split_sentences`` of the Python runtime (the canonical splitter).
+
+    Loaded from its file, not through the ``piper_plus`` package, so the
+    generator needs none of the runtime's dependencies.
+    """
+    path = REPO_ROOT / "src/python_run/piper_plus/text_splitter.py"
+    spec = importlib.util.spec_from_file_location("_piper_plus_text_splitter", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module.split_sentences
+
+
+def build_stream_cases(short_text_chars: int) -> list[dict]:
+    names = [case["name"] for case in STREAM_CASES]
+    if len(names) != len(set(names)):
+        raise SystemExit("ERROR: STREAM_CASES has duplicate names")
+    split_sentences = _load_split_sentences()
+    cases = []
+    for case in STREAM_CASES:
+        sentences = split_sentences(case["text"])
+        if len(sentences) == 0:
+            raise SystemExit(f"ERROR: STREAM_CASES[{case['name']!r}] has no sentence")
+        cases.append(
+            {
+                "name": case["name"],
+                "text": case["text"],
+                "sentences": sentences,
+                "sentence_is_short": [
+                    reference_is_short(s, short_text_chars) for s in sentences
+                ],
+                "strategy_c": reference_is_short(case["text"], short_text_chars),
+            }
+        )
+    return cases
+
+
 def build_fixture() -> dict:
     contract = tomllib.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
     short_text_chars = contract["ssml_injection"]["short_text_chars"]
+    scope = contract["ssml_injection"].get("decision_scope")
+    if scope != "input":
+        raise SystemExit(
+            f"ERROR: [ssml_injection].decision_scope is {scope!r}; "
+            "STREAM_CASES are built for 'input' (#1421)"
+        )
     names = [case["name"] for case in IS_SHORT_CASES]
     if len(names) != len(set(names)):
         raise SystemExit("ERROR: IS_SHORT_CASES has duplicate names")
@@ -168,6 +240,7 @@ def build_fixture() -> dict:
             "skip_if_ssml": contract["ssml_injection"]["skip_if_ssml"],
         },
         "is_short_cases": [dict(case) for case in IS_SHORT_CASES],
+        "stream_cases": build_stream_cases(short_text_chars),
     }
 
 

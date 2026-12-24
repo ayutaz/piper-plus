@@ -20,9 +20,11 @@ run では、`Dev failure notifier` が `[ci-failure]` Issue に載せます
 
 - `failure` で完了していて、次のどちらかである。
   - `pull_request` の run。
-  - `dev` への `push` の run で、同じ repository のもの、かつ commit が今の
-    `dev` の先頭と同じもの。古い commit は再実行しません (新しい commit の run が
-    同じ workflow を動かすため)。fork やほかの branch、`schedule` は対象外です。
+  - `dev` への `push` の run で、同じ repository のもの、かつ同じ workflow の
+    より新しい `dev` への push の run が無いもの (下記「新しい run がある dev の
+    run」)。commit が今の `dev` の先頭のときも、先頭でなくても `paths` の都合で
+    新しい run が無いとき (G2P WASM CI、Cache Warm など) も、再実行します。
+    fork やほかの branch、`schedule` は対象外です。
 - 1 回目の attempt (`run_attempt == 1`) である。2 回目以降は再実行しない。
 - 失敗・cancel したジョブのうち少なくとも 1 つが「ランナー未割り当て」である。
   - `conclusion` が `cancelled`、`runner_name` が空、`runner_id` が 0、`steps` が 0 件。
@@ -37,11 +39,33 @@ run では、`Dev failure notifier` が `[ci-failure]` Issue に載せます
 エラーは、どれも「再実行しない」に倒します。本物の失敗を再実行して緑にして
 しまうことはありません。
 
+## 新しい run がある dev の run
+
+失敗したジョブがすべてランナー未割り当ての、`dev` への push の 1 回目の
+attempt について、`classify` は同じ workflow (同じ `workflow_id`) の
+`dev` への push の run を `GET /actions/workflows/{id}/runs?branch=dev&event=push`
+で 1 回だけ読み (新しい順に 20 件)、`run_number` がこの run より大きい run が
+あるかを見ます。状態は問いません (queued / in_progress / completed)。
+
+- **ある**: その run がこの commit を含む tree を確かめ、失敗すれば自分で
+  notifier に報告します。古い run は再実行せず、`handoff=false` として
+  notifier にも渡しません。notifier の `workflow_run` 側はランナー未割り当てと
+  して手を引くので、`[ci-failure]` の表には載りません。既にある表の行は
+  そのまま残り、新しい run の報告や、ほかの報告のときの最新 run の確認で
+  従来どおり更新・削除されます。
+- **無い**: 再実行します (上の条件)。
+- 一覧が読めない・形が違うときは再実行せず、`handoff=true` で notifier に
+  渡します (fail-closed)。
+
+2026-12-24 時点の `[ci-failure]` の表 16 行のうち 15 行は、macOS arm64 の
+runner 不足でランナー未割り当てのまま cancel された run で、cancel の時点で
+commit がもう `dev` の先頭ではなかったため再実行されずに残っていました。
+
 ## 構成と権限
 
 | job | 権限 | すること |
 |-----|------|---------|
-| `classify` | `contents: read` / `actions: read` / `checks: read` | `dev` の `scripts/classify_runner_cancels.py` だけを sparse checkout して判定し、`rerun` と `handoff` を出力する。API には書き込まない。 |
+| `classify` | `contents: read` / `actions: read` / `checks: read` | `dev` の `scripts/classify_runner_cancels.py` だけを sparse checkout して判定し、`rerun` と `handoff` を出力する。新しい dev の run の一覧も `actions: read` で読む。API には書き込まない。 |
 | `rerun` | `actions: write` / `statuses: read` | checkout しない。`run_attempt` がまだ 1 であることを確かめてから `POST /actions/runs/{id}/rerun-failed-jobs` を呼び、再実行の完了を待つ (最大 180 分)。pull request では、そのあと gate の run を再実行する。 |
 | `handoff` | `actions: write` のみ | `dev` への push のときだけ。checkout しない。`dev-failure-notifier.yml` を `workflow_dispatch` で起動し、run id を渡す。 |
 
@@ -90,8 +114,10 @@ Issue に載せずにこの workflow に任せます。この workflow は次の
 job で notifier を `workflow_dispatch` で起動し、run id を渡します。
 
 - 再実行して、その完了を待ったあと (待ち時間切れでも)。
-- commit がもう `dev` の先頭ではなく、再実行しなかったとき。
 - `classify` が API エラーなどで判定できなかったとき。
+
+同じ workflow のより新しい `dev` への push の run があるとき (superseded) は
+渡しません。その run が自分の結果を報告します。
 
 notifier は API から run の今の状態を読み、失敗なら従来どおり Issue の表に載せる
 (Issue が無ければ作り、あれば本文を書き換える)。成功なら何も書かない。待ち時間を過ぎても

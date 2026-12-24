@@ -211,6 +211,17 @@ fn stream_sentences(text: &str, dict: Option<&CustomDictionary>) -> Vec<String> 
         .collect()
 }
 
+/// `--batch` のファイル内容を、streaming の入力 (1 行 = 1 入力) ごとの文に
+/// 分ける。空白だけの行は入力にしない。非 streaming の `--batch` も 1 行ずつ
+/// 合成するので、Strategy C の判定も同じく行ごとになる (Issue #1421)。
+fn batch_stream_inputs(content: &str, dict: Option<&CustomDictionary>) -> Vec<Vec<String>> {
+    content
+        .lines()
+        .map(|line| stream_sentences(line, dict))
+        .filter(|sentences| !sentences.is_empty())
+        .collect()
+}
+
 /// [`piper_plus::streaming::SentenceStream`] (`PiperVoice::synthesize_sentences`)
 /// のチャンクを書き出し用の項目にする。`next()` 1 回で 1 文だけ合成される。
 fn sentence_stream_items<I>(chunks: I) -> impl Iterator<Item = StreamItem>
@@ -235,6 +246,8 @@ enum StreamUnit {
     Text {
         text: String,
         speaker_id: Option<i64>,
+        /// 行全体の Strategy C 判定。同じ行の全部の文で同じ値 (Issue #1421)。
+        input_is_short: bool,
     },
     /// `phoneme_ids` 行 1 行 (CLI の話者指定を反映済み)。
     Phonemes(SynthesisRequest),
@@ -286,9 +299,17 @@ fn jsonl_stream_units(
     let speaker_id = params
         .speaker_id
         .or_else(|| value.get("speaker_id").and_then(serde_json::Value::as_i64));
-    Ok(stream_sentences(text, dict)
+    // 1 行 = 1 入力: Strategy C は行全体 (辞書適用後の文をつないだもの) で
+    // 1 回だけ判定する。`PiperVoice::synthesize_sentences` と同じ判定。
+    let sentences = stream_sentences(text, dict);
+    let input_is_short = piper_plus::short_text::is_short_text(&sentences.join(" "));
+    Ok(sentences
         .into_iter()
-        .map(|text| StreamUnit::Text { text, speaker_id })
+        .map(|text| StreamUnit::Text {
+            text,
+            speaker_id,
+            input_is_short,
+        })
         .collect())
 }
 
@@ -348,17 +369,22 @@ struct JsonlStreamSynth<'a> {
 impl JsonlStreamSynth<'_> {
     fn synthesize(&mut self, unit: StreamUnit) -> Result<SynthesisResult> {
         match unit {
-            StreamUnit::Text { text, speaker_id } => {
+            StreamUnit::Text {
+                text,
+                speaker_id,
+                input_is_short,
+            } => {
                 let voice = match self.voice.take() {
                     Some(voice) => voice,
                     None => load_voice(self.cli, self.model_path, self.config_arg)?,
                 };
                 let mut params = self.params.clone();
                 params.speaker_id = speaker_id;
-                Ok(self
-                    .voice
-                    .insert(voice)
-                    .synthesize_with_params(&text, &params)?)
+                Ok(self.voice.insert(voice).synthesize_sentence_of_input(
+                    &text,
+                    &params,
+                    input_is_short,
+                )?)
             }
             StreamUnit::Phonemes(request) => {
                 let engine = &mut self.engine;
@@ -375,8 +401,10 @@ impl JsonlStreamSynth<'_> {
 }
 
 /// `--streaming`: 入力を 1 単位ずつ合成し、raw PCM を stdout に逐次書く。
-/// `--text` と `--batch` は core の文ストリーム
-/// (`PiperVoice::synthesize_sentences`) をそのまま流す。
+/// `--text` と `--batch` の各行は core の文ストリーム
+/// (`PiperVoice::synthesize_sentences`) をそのまま流す。1 つの入力
+/// (`--text`、`--batch` の 1 行、JSONL の 1 行) ごとに Strategy C を 1 回
+/// 判定する (Issue #1421)。
 fn run_streaming(
     cli: &Cli,
     model_path: &Path,
@@ -391,25 +419,24 @@ fn run_streaming(
     let mut stdout = std::io::stdout().lock();
     let silence = cli.sentence_silence;
 
-    let sentences = if let Some(text) = &cli.text {
-        Some(stream_sentences(text, dict))
+    let inputs = if let Some(text) = &cli.text {
+        Some(vec![stream_sentences(text, dict)])
     } else if let Some(batch_path) = &cli.batch {
         let content = std::fs::read_to_string(batch_path)
             .with_context(|| format!("Failed to read batch file: {}", batch_path.display()))?;
-        Some(
-            content
-                .lines()
-                .flat_map(|line| stream_sentences(line, dict))
-                .collect(),
-        )
+        Some(batch_stream_inputs(&content, dict))
     } else {
         None
     };
 
-    let written = if let Some(sentences) = sentences {
+    let written = if let Some(inputs) = inputs {
         let mut voice = load_voice(cli, model_path, config_arg)?;
-        let chunks = voice.synthesize_sentences(sentences, &params);
-        write_stream_chunks(sentence_stream_items(chunks), silence, &mut stdout)?
+        let mut written = 0;
+        for sentences in inputs {
+            let chunks = voice.synthesize_sentences(sentences, &params);
+            written += write_stream_chunks(sentence_stream_items(chunks), silence, &mut stdout)?;
+        }
+        written
     } else {
         let mut engine = OnnxEngine::load(model_path, voice_config, &cli.device)
             .context("Failed to load ONNX model")?;
@@ -1826,6 +1853,42 @@ mod tests {
         };
         assert!(err.to_string().contains("wrong-shape-time-dim"), "{err}");
         Ok(())
+    }
+
+    /// Issue #1421: a JSONL `text` line is one input, so its sentences all
+    /// carry the Strategy C decision for the whole line, not their own.
+    #[test]
+    fn streaming_jsonl_text_line_decides_strategy_c_once() -> TestResult {
+        for (line, want) in [
+            (r#"{"text": "Hello world. How are you?"}"#, false),
+            (r#"{"text": "How are you? Hello world."}"#, false),
+            (r#"{"text": "Hi. Yes."}"#, true),
+            (r#"{"text": "How are you?"}"#, true),
+        ] {
+            let units = jsonl_stream_units(line, &SynthesisParams::default(), None)?;
+            assert!(!units.is_empty(), "{line}");
+            for unit in &units {
+                let StreamUnit::Text { input_is_short, .. } = unit else {
+                    return Err(format!("text unit expected: {unit:?}").into());
+                };
+                assert_eq!(*input_is_short, want, "{line}: {unit:?}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Issue #1421: each `--batch` line is one streaming input (the
+    /// non-streaming batch synthesizes, and decides Strategy C for, one line
+    /// at a time); blank lines are no input.
+    #[test]
+    fn streaming_batch_inputs_are_one_per_line() {
+        assert_eq!(
+            batch_stream_inputs("Hi. Yes.\n\n   \nHello world. How are you?\n", None),
+            vec![
+                vec!["Hi.".to_string(), "Yes.".to_string()],
+                vec!["Hello world.".to_string(), "How are you?".to_string()],
+            ]
+        );
     }
 
     #[test]
