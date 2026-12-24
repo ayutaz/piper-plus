@@ -41,6 +41,20 @@ struct Fixture {
     scales: ScalesSection,
     ssml_injection: SsmlSection,
     is_short_cases: Vec<IsShortCase>,
+    stream_cases: Vec<StreamCase>,
+}
+
+/// One streaming Strategy C case (#1421): the input text, its sentences (as
+/// the Python `split_sentences` yields them), each sentence's own short-text
+/// decision, and the decision for the whole input. Strategy C is decided once
+/// per input, so every chunk of the input gets `strategy_c`.
+#[derive(Debug, Deserialize)]
+struct StreamCase {
+    name: String,
+    text: String,
+    sentences: Vec<String>,
+    sentence_is_short: Vec<bool>,
+    strategy_c: bool,
 }
 
 /// One Strategy C decision case (#1092): text -> short plain text or not.
@@ -270,6 +284,50 @@ fn is_short_text_matches_shared_cases() {
             failures.push(format!(
                 "{}: wrap_short_text_ssml({:?}) wrapped = {wrapped}, want {}",
                 case.name, case.text, case.is_short
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn stream_cases_split_and_decide_like_the_contract() {
+    // #1421: the streaming split matches the Python one, each sentence's own
+    // decision is `sentence_is_short`, and the decision for the whole input
+    // (the one every chunk gets) is `strategy_c`. The caller-split form
+    // (`synthesize_sentences`) decides on the sentences joined back together,
+    // which counts the same non-whitespace characters as `text`.
+    let fixture = load_fixture();
+    assert!(
+        !fixture.stream_cases.is_empty(),
+        "contract.json must carry stream_cases"
+    );
+    let mut failures = Vec::new();
+    for case in &fixture.stream_cases {
+        let split = piper_plus::streaming::split_sentences(&case.text);
+        if split != case.sentences {
+            failures.push(format!(
+                "{}: split_sentences({:?}) = {split:?}, want {:?}",
+                case.name, case.text, case.sentences
+            ));
+        }
+        let own: Vec<bool> = case.sentences.iter().map(|s| is_short_text(s)).collect();
+        if own != case.sentence_is_short {
+            failures.push(format!(
+                "{}: per-sentence is_short_text = {own:?}, want {:?}",
+                case.name, case.sentence_is_short
+            ));
+        }
+        if is_short_text(&case.text) != case.strategy_c {
+            failures.push(format!(
+                "{}: is_short_text({:?}) != strategy_c {}",
+                case.name, case.text, case.strategy_c
+            ));
+        }
+        if is_short_text(&case.sentences.join(" ")) != case.strategy_c {
+            failures.push(format!(
+                "{}: is_short_text(joined sentences) != strategy_c {}",
+                case.name, case.strategy_c
             ));
         }
     }

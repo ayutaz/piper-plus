@@ -857,10 +857,10 @@ TEST(SsmlContract, FixtureXmlCasesParseIdentically) {
 // as ONE unit. The units come from piper::ssml::splitKeepingSsml, the helper
 // that textToAudioStreaming and the C API's piper_plus_synth_start split
 // with, around the same header-only sentence splitter they use
-// (splitTextToSentencesIn, default chunk size). Each text is a complete
-// envelope with two sentences ("A. B."): whole_unit=true gives one unit (the
-// text itself, so equal after trimming White_Space too), false gives two or
-// more.
+// (splitTextToSentencesIn, the same rules for every model since #1079). Each
+// text is a complete envelope with two sentences ("A. B."): whole_unit=true
+// gives one unit (the text itself, so equal after trimming White_Space too),
+// false gives two or more.
 TEST(SsmlContract, FixtureEnvelopeCasesKeepOneUnit) {
     fs::path fixturePath = resolveFixturePath();
     ASSERT_FALSE(fixturePath.empty() || !fs::exists(fixturePath))
@@ -882,9 +882,8 @@ TEST(SsmlContract, FixtureEnvelopeCasesKeepOneUnit) {
         SCOPED_TRACE("envelope case id=" + id);
 
         EXPECT_EQ(piper::ssml::isSsmlEnvelope(text), wholeUnit) << "case " << id;
-        const auto units = piper::ssml::splitKeepingSsml(text, [](const std::string& t) {
-            return piper::splitTextToSentencesIn(t, piper::SentenceSplitMode::Multilingual, 0);
-        });
+        const auto units = piper::ssml::splitKeepingSsml(
+            text, [](const std::string& t) { return piper::splitTextToSentencesIn(t); });
         if (wholeUnit) {
             ASSERT_EQ(units.size(), 1u) << "case " << id;
             EXPECT_EQ(units[0], text) << "case " << id;

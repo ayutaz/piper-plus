@@ -375,9 +375,8 @@ func isPunctuation(r rune) bool {
 }
 
 // CalculateDynamicChunkSize returns an appropriate chunk size based on punctuation density.
-// This mirrors the C++ calculateDynamicChunkSize() in src/cpp/sentence_split.hpp,
-// including its float32 density: > 0.05 gives baseChunkSize, < 0.02 gives
-// baseChunkSize*3, otherwise baseChunkSize*2.
+// C++ had the same function until Issue #1079, when it stopped cutting a
+// sentence for its length. Voice.SynthesizeStream does not use this.
 func CalculateDynamicChunkSize(text string, baseChunkSize int) int {
 	if baseChunkSize <= 0 {
 		baseChunkSize = 50
