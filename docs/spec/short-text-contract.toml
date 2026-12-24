@@ -186,6 +186,25 @@ silence_pad_ms = 300
 # isSsml for the cases within short_text_chars.
 skip_if_ssml = true
 
+# A multi-sentence input (#1421): the decision is made once, on the whole
+# input text, and applies to every sentence chunk of that input, as the
+# canonical PiperVoice.synthesize_stream_raw and PiperPlus.synthesize_stream
+# do. A short sentence inside a longer input gets no padding, and a sentence
+# gets the same chunk at any position of the input. An input is one text of
+# the API (synthesize_stream(text)), one --text, or one line of a
+# line-by-line input (stdin, --batch, --input-file). Strategy A / B stay per
+# inference (they read the phoneme IDs of one sentence). Rust, Go and the C#
+# CLI streaming paths used to decide per sentence, so
+# "Hello world. How are you?" got 600 ms more audio than in Python.
+#
+# tests/fixtures/short_text/contract.json `stream_cases` lists inputs, their
+# sentences (the Python runtime's split_sentences), the decision of each
+# sentence alone (sentence_is_short) and the decision of the input
+# (strategy_c). Python runtime, Rust, Go and C# stream each text and check that
+# every chunk has the padding iff strategy_c; C++ and WASM/JS (no Strategy C)
+# check that the chunk of a sentence is the same at any position.
+decision_scope = "input"
+
 # ---------------------------------------------------------------------------
 # config.json extension (optional)
 # ---------------------------------------------------------------------------
