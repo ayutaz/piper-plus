@@ -88,7 +88,7 @@ Capabilities like multi-speaker (`HasSpeakerId`), multilingual (`HasLanguageId`)
 ## Upgrading
 
 - `SynthesisInput`'s `NoiseScale` / `LengthScale` / `NoiseW` are `float?` (#1071). This is a breaking change: the constructor parameters, `Deconstruct` and the init setters changed type, so code built against an older version must be rebuilt, and code that reads them as `float` must handle `null`. A `float` you pass still works and wins over the config; `null` (or leaving it out) uses config.json's `inference` section, else 0.4 / 1.0 / 0.5.
-- Loading a model fails when config.json's `phoneme_type` is not `openjtalk` / `bilingual` / `multilingual` (absent means `multilingual`), and when the `speaker_embedding` width cannot be resolved (`dim-unknown`, `config-dim-mismatch`, `invalid-config-dim`) (#1082). See the [migration guide](https://github.com/ayutaz/piper-plus/blob/dev/docs/migration/v2.1-to-v2.2.md#config-interpretation-inference-scales-phoneme_type-speaker_embedding-width).
+- Loading a model fails when config.json's `phoneme_type` is not `openjtalk` / `bilingual` / `multilingual` (absent means `multilingual`), and when the `speaker_embedding` width cannot be resolved (`dim-unknown`, `config-dim-mismatch`, `invalid-config-dim`) (#1082). See the [migration guide](https://github.com/ayutaz/piper-plus/blob/dev/docs/migration/v2.1-to-v2.2.md) (section "config interpretation").
 
 ## Target framework
 
