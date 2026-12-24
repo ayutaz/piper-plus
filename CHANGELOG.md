@@ -275,6 +275,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI (Docker): a dev squash commit whose subject starts with `[no dev image publish]`
   followed by a space now keeps all Docker builds and required checks but suppresses only the existing
   GHCR login/push side effect; pull requests, tags and manual dispatches are unchanged.
+- Docker / WebUI / Hugging Face Space (security): upgrade gradio from 6.31.0 to 6.34.0 at all four pin sites (`src/python_run/requirements_webui.txt`, `huggingface-space/requirements.txt`, the Space README `sdk_version`, and `environments/webui`). gradio 6.31.0 carries CVE-2026-134825 (HIGH: the run-history endpoints can use the operator's Hugging Face token, fixed in 6.32.0), and the scheduled `trivy-docker` scan of the python-inference and webui images failed on it. The license stays Apache-2.0. gradio 6.34.0 replaces `orjson` with `meteorjson` 3.13.0 (the Trail of Bits fork, same `MPL-2.0 AND (Apache-2.0 OR MIT)` license) and raises `safehttpx` to 0.1.9; the `environments/webui` lock moves accordingly. gradio 6.32.0 and later declare `pillow<14.0`, so the Pillow 13 override no longer resolves a conflict and only keeps the 13.0.0 floor; it stays in place.
 - Python Japanese G2P/runtime (#1075): pin the Python metadata, runtime
   requirements, HF Space requirements, and CI installs to
   `pyopenjtalk-plus==0.4.1.post9`. Both canonical Japanese paths pass
