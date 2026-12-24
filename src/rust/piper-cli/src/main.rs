@@ -141,7 +141,7 @@ struct Cli {
     #[arg(long, value_name = "PATH")]
     reference_audio: Option<PathBuf>,
 
-    /// Pre-computed speaker embedding file (raw binary float32)
+    /// Pre-computed speaker embedding file (.npy, or raw float32 little-endian)
     #[arg(long, value_name = "PATH")]
     speaker_embedding: Option<PathBuf>,
 

@@ -70,7 +70,7 @@ Options:
       --reference-audio <PATH>
           Reference audio file for voice cloning (WAV format)
       --speaker-embedding <PATH>
-          Pre-computed speaker embedding file (raw binary float32)
+          Pre-computed speaker embedding file (.npy, or raw float32 little-endian)
       --speaker-encoder-model <PATH>
           Speaker encoder ONNX model path (required for --reference-audio)
   -h, --help
