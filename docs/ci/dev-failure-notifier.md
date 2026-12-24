@@ -53,9 +53,14 @@ required gate (`ci-required` / `required-gate/all-workflows`) の判定には
 ため、この引き渡しで結果を受け取ります。dispatch のとき reporter は API から
 run の今の状態を読み、workflow 名が入力と一致することを確かめ、`workflow_run`
 のときと同じ条件で判定します。2 回目の attempt の失敗、待ち時間内に終わらな
-かった再実行 (attempt の欄に「did not finish」と書く)、再実行しなかった run
-(commit が `dev` の先頭でなくなった、判定に失敗した) は、従来どおり Issue の表に
-載せます。表には run attempt の欄があります。
+かった再実行 (attempt の欄に「did not finish」と書く)、判定に失敗して再実行
+しなかった run は、従来どおり Issue の表に載せます。表には run attempt の欄が
+あります。
+
+同じ workflow のより新しい `dev` への push の run (状態は問わない) があるときは、
+`rerun-runner-cancels.yml` は再実行も引き渡しもしません。新しい run がその
+commit を含めて確かめ、失敗なら自分で報告するので、古い run は表に載りません
+(`docs/ci/runner-cancel-rerun.md` の「新しい run がある dev の run」)。
 
 判定の API がエラーのときは、ここで直接報告します (fail-closed)。dispatch は
 `dev` の ref からのみ受け付けます。
