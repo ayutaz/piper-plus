@@ -56,6 +56,10 @@ exclude = [
   "^https?://wandb\\.ai/private/",
   # shields.io badges (frequently 5xx, also redirect through CDN)
   "^https?://img\\.shields\\.io/",
+  # nature.com answers 503 to every non-browser client (front page, article
+  # pages and doi.org redirects alike, from CI and from a workstation), so a
+  # link there can never pass; check those links by hand
+  "^https?://(www\\.)?nature\\.com/",
   # GitHub badge svg redirects (often 302 to camo)
   "^https?://github\\.com/.*/actions/workflows/.*\\.svg",
   # Local Wyoming protocol UDP/TCP placeholders
