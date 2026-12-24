@@ -12,11 +12,20 @@
 # This workflow re-runs the failed jobs of such a run once:
 #   * `classify` (read-only token) runs scripts/classify_runner_cancels.py
 #     from dev. It answers rerun=true only for a pull_request run, or a push
-#     to dev whose commit is still the dev head, on its first attempt, whose
-#     every failed job was cancelled with no runner, no steps and the "not
-#     acquired by Runner" annotation (a newer push cancels queued jobs with
-#     the same shape but another annotation). A job that ran steps and
-#     failed is never re-run automatically.
+#     to dev that no newer dev push run of the same workflow covers, on its
+#     first attempt, whose every failed job was cancelled with no runner, no
+#     steps and the "not acquired by Runner" annotation (a newer push cancels
+#     queued jobs with the same shape but another annotation). A job that
+#     ran steps and failed is never re-run automatically.
+#     When the same workflow already has a newer dev push run (queued, in
+#     progress or completed), the old run is "superseded": that run checks a
+#     tree containing this commit and reports its own failure, so the old run
+#     is neither re-run nor handed back (handoff=false) and never enters the
+#     `[ci-failure]` table. Without a newer run -- the commit is still the
+#     dev head, or the workflow's `paths` kept later commits from running it
+#     (G2P WASM CI, Cache Warm, ...) -- the run is re-run. Measured on
+#     2026-12-24: 15 of the 16 table rows were runner cancels of a commit
+#     that was no longer the dev head and so were never re-run.
 #   * `rerun` checks the attempt again, calls `rerun-failed-jobs` and then
 #     WAITS for the re-run to finish. A re-run started with GITHUB_TOKEN
 #     fires no workflow_run event ("events triggered by the GITHUB_TOKEN,
@@ -30,9 +39,9 @@
 #     "already running"; the job then follows that re-run instead of failing.
 #   * `handoff` (dev pushes) dispatches dev-failure-notifier.yml with the run
 #     id. The notifier stands down for a runner-only first attempt; this
-#     hands the run back once the re-run settled (or right away when the
-#     commit is no longer the dev head or classification failed), and the
-#     notifier reports a failure as usual. workflow_dispatch is the one way
+#     hands the run back once the re-run settled (or right away when
+#     classification failed), and the notifier reports a failure as usual.
+#     A superseded run is not handed back. workflow_dispatch is the one way
 #     GITHUB_TOKEN can start that workflow.
 #
 # The required gate is not loosened: the cancelled run stays a failure in
@@ -254,7 +263,8 @@ jobs:
   handoff:
     # dev pushes only: the notifier stood down for this run (runner-only) or
     # may have (classification failed). Runs after `rerun` waited, or right
-    # away when there was no re-run.
+    # away when there was no re-run. A superseded run writes handoff=false:
+    # the newer dev run of the workflow reports for it.
     needs: [classify, rerun]
     if: >-
       always()
