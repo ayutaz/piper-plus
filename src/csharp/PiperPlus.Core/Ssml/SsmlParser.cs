@@ -90,10 +90,6 @@ public static partial class SsmlParser
     [GeneratedRegex(@"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)\z", RegexOptions.CultureInvariant)]
     private static partial Regex NumberRegex();
 
-    // Regex for stripping XML tags in fallback path
-    [GeneratedRegex(@"<[^>]*>")]
-    private static partial Regex XmlTagRegex();
-
     /// <summary>
     /// Return <c>true</c> if <paramref name="text"/> looks like an SSML document:
     /// after any number of leading Unicode White_Space characters it starts
@@ -310,8 +306,43 @@ public static partial class SsmlParser
             "SSML parse error; falling back to plain text: {Ssml}",
             ssmlText.Length > 120 ? ssmlText[..120] : ssmlText);
 
-        var stripped = TrimWhiteSpace(XmlTagRegex().Replace(ssmlText, string.Empty));
+        var stripped = TrimWhiteSpace(StripTags(ssmlText));
         return [new SsmlSegment(stripped.Length == 0 ? ssmlText : stripped)];
+    }
+
+    /// <summary>
+    /// Remove every match of <c>&lt;[^&gt;]*&gt;</c> (docs/spec/ssml-contract.toml
+    /// [fallback]) in linear time. The backtracking regex retries at every
+    /// <c>&lt;</c> that has no <c>&gt;</c> after it, which is quadratic on a run
+    /// of <c>&lt;</c> (seconds at <see cref="MaxSsmlCodePoints"/> on a CI
+    /// runner). A <c>&lt;</c> with no <c>&gt;</c> after it is not a match and
+    /// stays, and so does everything after it.
+    /// </summary>
+    internal static string StripTags(string text)
+    {
+        var sb = new StringBuilder(text.Length);
+        int i = 0;
+        while (true)
+        {
+            int lt = text.IndexOf('<', i);
+            if (lt < 0)
+            {
+                sb.Append(text, i, text.Length - i);
+                break;
+            }
+
+            int gt = text.IndexOf('>', lt + 1);
+            if (gt < 0)
+            {
+                sb.Append(text, i, text.Length - i);
+                break;
+            }
+
+            sb.Append(text, i, lt - i);
+            i = gt + 1;
+        }
+
+        return sb.ToString();
     }
 
     /// <summary>
