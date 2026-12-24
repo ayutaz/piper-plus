@@ -208,8 +208,9 @@ return_type = "Promise<void> (chunks delivered to options.onChunk)"
 back_pressure = "callback-driven; the next chunk is phonemized while the current one is synthesized"
 notes = """
 options.onChunk receives a Float32Array per chunk. Chunks come from
-TextChunker.split inside StreamingTTSPipeline.synthesizeAndPlay, not from
-the text-splitter contract's splitter. There is no `AudioResult.streaming`
+TextChunker.split inside StreamingTTSPipeline.synthesizeAndPlay, which
+follows text-splitter-contract.toml since Issue #1079 (its test reads the
+contract's split_cases). There is no `AudioResult.streaming`
 property and synthesize() has no `streaming` option. Each chunk is fed the
 prosody_features rows of its own phoneme ids, as synthesize() feeds them
 (inference-input-contract.toml [prosody_features]), and gets the
@@ -241,7 +242,10 @@ samples pointer is valid only for the duration of the call; callers MUST
 copy if they need to retain samples. Cancellation uses
 piper_plus_synthesize_streaming_ex, whose PiperPlusAudioCallbackEx returns
 non-zero to stop (the call then returns PIPER_PLUS_OK). Samples are float,
-not int16 bytes.
+not int16 bytes. synth_start splits the text with piper::splitTextToSentences
+(src/cpp/sentence_split.hpp), whose rules are the same for every model since
+Issue #1079: OpenJTalk models split on the ASCII . ! ? too, and a long
+sentence is not cut at 、 or … .
 """
 
 [[api_signatures.c_api.entry_points]]
@@ -590,6 +594,9 @@ on plain text and apply <prosody>/<break> markup at the call site.
 
 # Long sentences (e.g. >40 phoneme IDs) are NOT split into smaller chunks
 # at the streaming layer. They emit a single (potentially large) chunk.
+# The C API (and C++ textToAudioStreaming) cut a sentence longer than a size
+# derived from the text's punctuation density at 、 or … until Issue #1079;
+# it now emits one chunk per sentence as the other runtimes do.
 long_sentence_split = false
 
 # Short sentences (e.g. <40 phoneme IDs) trigger short-text mitigation per
@@ -747,7 +754,8 @@ note = "Callers wanting non-blocking streams should call from a dedicated thread
 # Consumer cancellation        ✓ (2)    ✓ (5)   ✓ (6)   ✓ (3)   -       ✓ (4)
 # Sub-sentence chunks          N/A      N/A     N/A     N/A     N/A     N/A
 #
-# (1) chunks come from TextChunker.split, not the text-splitter contract.
+# (1) chunks come from TextChunker.split, which follows the text-splitter
+#     contract since Issue #1079.
 # (2) generator close().
 # (3) ctx cancellation.
 # (4) piper_plus_synthesize_streaming_ex, callback returns non-zero.

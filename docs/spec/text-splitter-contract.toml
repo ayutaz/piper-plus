@@ -35,8 +35,9 @@
 #   Go:     14/14 chars (post-consume aligned with canonical)
 #   WASM:   14/14 chars (post-consume since Issue #1079)
 #
-# Sentence terminator divergence (as of 2026-12-19):
-#   C++:    7/7 terminators (fully conformant after Issue #346)
+# Sentence terminator divergence (as of 2026-12-22):
+#   C++:    7/7 terminators, for every model since Issue #1079 (OpenJTalk
+#           models used only 。！？)
 #   Rust:   7/7 terminators (U+FF0E added in Issue #1093)
 #   C#:     7/7 terminators (U+FF0E added in Issue #1093)
 #   Python: 7/7 terminators (fully conformant per spec)
@@ -49,12 +50,19 @@
 # now applies the rules of this file whatever the language, and has its own
 # row in the fixture's `runtimes` table.
 #
-# Known divergence (Issue #1079): C++ is the source of the terminator-run rule
-# but still differs elsewhere -- in Multilingual mode it also treats U+2026
-# (…) as boundary punctuation (merged into a run, and a split point once a
-# chunk grows past its length limit), and its OpenJTalk mode does not split on
-# ASCII . ! ?. No split case below exercises those; aligning them is the C++
-# follow-up of Issue #1079.
+# C++: until Issue #1079 its splitter picked one of three punctuation sets
+# from the model's PhonemeType. Its OpenJTalk mode (OpenJTalk models) did not
+# split on ASCII . ! ?, U+2026 (…) and 、 were taken into a run of
+# terminators, and a chunk longer than a size derived from the text's
+# punctuation density (50 / 100 / 150 codepoints for a text of 100 or more)
+# was cut at …, 、 or , ; : -- against streaming-api-contract.toml
+# [buffering].long_sentence_split = false. It now has one rule set, this
+# file's, for every model; the split cases after "정말?! 네." pin it.
+# piper::splitTextToSentences keeps its phonemeType and maxChunkSize
+# parameters so callers keep compiling, and ignores both.
+#
+# Known divergence: none. Every runtime returns exactly `expected` for every
+# split case below.
 
 # ---------------------------------------------------------------------------
 # Closing Punctuation Character Set (14 characters)
@@ -521,6 +529,25 @@ expected = ["안녕하세요.", "반갑습니다!", "잘 지내세요?"]
 [[split_cases]]
 input = "정말?! 네."
 expected = ["정말?!", "네."]
+
+# Issue #1079 (C++): only the seven terminators end a sentence, in every
+# runtime and for every model. "…" (U+2026) and "、" are not terminators and
+# are not taken into a run of terminators, the ASCII . ! ? end a sentence in
+# Japanese text too (C++ used to skip them for OpenJTalk models), and a long
+# sentence is never cut at a comma or an ellipsis (streaming-api-contract.toml
+# [buffering].long_sentence_split = false).
+
+[[split_cases]]
+input = "そうですか。…わかりました。"
+expected = ["そうですか。", "…わかりました。"]
+
+[[split_cases]]
+input = "こんにちは!元気?はい."
+expected = ["こんにちは!", "元気?", "はい."]
+
+[[split_cases]]
+input = "今日は、朝から、雨が、降って、いたので、傘を、持って、出かけましたが、駅に、着く頃には、もう、晴れて、いて、少し、損を、した、気分に、なりました…でも、帰りに、また、降り出したので、結局、傘は、役に、立ちました。"
+expected = ["今日は、朝から、雨が、降って、いたので、傘を、持って、出かけましたが、駅に、着く頃には、もう、晴れて、いて、少し、損を、した、気分に、なりました…でも、帰りに、また、降り出したので、結局、傘は、役に、立ちました。"]
 
 [[split_cases]]
 input = "   "
