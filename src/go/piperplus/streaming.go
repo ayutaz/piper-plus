@@ -65,6 +65,15 @@ var streamSentenceSynthesize = (*Voice).synthesizeRequest
 // chunk. Nothing else is held back, so the first chunk is written after the
 // first inference.
 //
+// Strategy C of docs/spec/short-text-contract.toml (300 ms of silence before
+// and after the audio of a short plain-text input) is decided once, on the
+// whole text after control characters are removed (and after the custom
+// dictionary, as Synthesize does), and applied to every sentence chunk, as
+// the canonical Python PiperVoice.synthesize_stream_raw does (Issue #1421).
+// A short sentence inside a longer input gets no padding, so a chunk does
+// not depend on where its sentence sits in the input. Strategy A / B read
+// each sentence's own phoneme IDs and stay per sentence.
+//
 // SSML input (<speak>…) is one chunk: the audio of Synthesize for the whole
 // text, made by the same SSML path (synthesizeSSMLText), as in the other
 // runtimes ([buffering] ssml_emit_unit). An SSML input over the size limit is
@@ -132,19 +141,16 @@ func (v *Voice) SynthesizeStream(
 
 	sentenceSilence := so.SentenceSilence
 
+	// Strategy C: one decision for the whole input, applied to every chunk.
+	// The per-sentence flag prepareSynthesisRequest returns is not used.
+	needsBreakPad := v.needsShortTextBreakPad(text)
+
 	// Phase 1: phonemize all sentences in parallel.
-	type prepResult struct {
-		req           *SynthesisRequest
-		needsBreakPad bool
-	}
 	workers := parallelism.Resolve(len(sentences))
 	preps, prepErr := parallelism.Map(ctx, sentences, workers,
-		func(sentence string) (prepResult, error) {
-			req, npad, err := v.prepareSynthesisRequest(sentence, so)
-			if err != nil {
-				return prepResult{}, err
-			}
-			return prepResult{req: req, needsBreakPad: npad}, nil
+		func(sentence string) (*SynthesisRequest, error) {
+			req, _, err := v.prepareSynthesisRequest(sentence, so)
+			return req, err
 		})
 	if prepErr != nil {
 		synthErr = fmt.Errorf("piperplus: streaming phonemization failed: %w", prepErr)
@@ -155,18 +161,18 @@ func (v *Voice) SynthesizeStream(
 	// crossfaded into this one (only when sentenceSilence is 0).
 	var heldTail []float32
 
-	for i, p := range preps {
+	for i, req := range preps {
 		if err := ctx.Err(); err != nil {
 			synthErr = err
 			return synthErr
 		}
 
-		result, err := streamSentenceSynthesize(v, ctx, p.req)
+		result, err := streamSentenceSynthesize(v, ctx, req)
 		if err != nil {
 			synthErr = fmt.Errorf("piperplus: streaming synthesis failed on sentence %d: %w", i, err)
 			return synthErr
 		}
-		applyShortTextPadding(result, p.needsBreakPad)
+		applyShortTextPadding(result, needsBreakPad)
 
 		last := i == len(preps)-1
 		sentence := int16ToFloat32(result.Audio)
@@ -202,6 +208,18 @@ func (v *Voice) SynthesizeStream(
 	}
 
 	return synthErr
+}
+
+// needsShortTextBreakPad is the Strategy C decision for one whole input
+// (control characters already removed): the custom dictionary is applied
+// first, as prepareSynthesisRequest does for Synthesize, so a one-sentence
+// stream and Synthesize decide alike.
+func (v *Voice) needsShortTextBreakPad(text string) bool {
+	if v.textDict != nil {
+		text = v.textDict.ApplyToText(text)
+	}
+	_, pad := wrapShortTextWithBreaks(text)
+	return pad
 }
 
 // joinHeldTail returns tail followed by next, with the end of tail

@@ -325,6 +325,47 @@ def test_runner_only_first_attempt_is_left_to_the_rerun_workflow(tmp_path):
     assert seen == [(policy.REPOSITORY, 77)]
 
 
+def test_runner_cancel_a_newer_dev_run_covers_is_not_reported(tmp_path):
+    """The classifier's superseded verdict (a newer dev push run of the same
+    workflow exists) keeps runner_only, so the notifier stands down; the
+    rerun workflow neither re-runs nor hands it back, and the newer run
+    reports its own result."""
+    policy = _load()
+    reporter = _load_reporter()
+    _write_dev_and_rerun(tmp_path)
+    classifier = importlib.util.spec_from_file_location(
+        "classify_runner_cancels_for_notifier",
+        Path(__file__).parents[2] / "scripts" / "classify_runner_cancels.py",
+    )
+    assert classifier and classifier.loader
+    module = importlib.util.module_from_spec(classifier)
+    classifier.loader.exec_module(module)
+    run = _push_run()
+    job = {
+        "id": 2,
+        "name": "build (macos-latest)",
+        "status": "completed",
+        "conclusion": "cancelled",
+        "runner_name": "",
+        "runner_id": 0,
+        "steps": [],
+    }
+    decision = module.decide(
+        run,
+        [job],
+        {2: ["The job was not acquired by Runner of type hosted"]},
+        repo=policy.REPOSITORY,
+        newer_dev_run=True,
+    )
+    assert decision.superseded is True
+    assert reporter.rerun_owns_run(
+        run,
+        tmp_path,
+        repository=policy.REPOSITORY,
+        classify=lambda repo, run_id: decision,
+    ) is True
+
+
 def test_real_failure_is_reported_directly(tmp_path):
     policy = _load()
     reporter = _load_reporter()

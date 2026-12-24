@@ -375,11 +375,12 @@ files = [
 ]
 tests = [
     "src/python_run/tests/test_short_text_mitigation.py",
+    "src/python_run/tests/test_short_text_stream_cases.py",
     "src/python_run/tests/test_piper_plus_api.py",
     "src/python_run/tests/test_piper_plus_engine.py",
 ]
-refs = ["contract.json", "TestPiperPlusShortTextSilence", "TestSynthesizeShortText"]
-note = "A/B/C すべて。PiperVoice (voice.py) と PiperPlus API (api/engine.py が A/B、api/api.py が C) の両方。PiperPlus API の A と後トリムは IDs が BOS で始まり EOS で終わるときだけ (契約の Exceptions どおり)。test_short_text_mitigation.py は部品 (_pad_phoneme_ids / is_short_text) と共通 fixture の is_short_cases、test_piper_plus_api.py は公開 API PiperPlus.synthesize / synthesize_stream で C を、test_piper_plus_engine.py は engine.synthesize で A/B を通す。"
+refs = ["contract.json", "stream_cases", "TestPiperPlusShortTextSilence", "TestSynthesizeShortText"]
+note = "A/B/C すべて。PiperVoice (voice.py) と PiperPlus API (api/engine.py が A/B、api/api.py が C) の両方。PiperPlus API の A と後トリムは IDs が BOS で始まり EOS で終わるときだけ (契約の Exceptions どおり)。test_short_text_mitigation.py は部品 (_pad_phoneme_ids / is_short_text) と共通 fixture の is_short_cases、test_piper_plus_api.py は公開 API PiperPlus.synthesize / synthesize_stream で C を、test_piper_plus_engine.py は engine.synthesize で A/B を通す。複数文の入力の C は入力全体で 1 回判定し全部の文のチャンクに当てる (契約の decision_scope、#1421)。test_short_text_stream_cases.py が共通 fixture の stream_cases を synthesize_stream_raw / synthesize / CLI の --output-raw と --streaming で通す。"
 
 [feature.cells."C# Core"]
 status = "implemented"
@@ -403,7 +404,7 @@ files = [
 ]
 tests = ["src/csharp/PiperPlus.Cli.Tests/TextStreamingTests.cs"]
 refs = ["PadSilenceForShortText"]
-note = "A/B は Core の PiperSession 経由。C は CLI 側 (Program.cs の --text / 行ごとの経路、TextStreaming.cs の --streaming 経路) が WrapShortTextWithBreaks で判定し PadSilenceForShortText で音声に足す。"
+note = "A/B は Core の PiperSession 経由。C は CLI 側 (Program.cs の --text / 行ごとの経路、TextStreaming.cs の --streaming 経路) が WrapShortTextWithBreaks で判定し PadSilenceForShortText で音声に足す。--streaming も入力 (--text、JSONL の 1 行) 全体で 1 回判定し、全部の文のチャンクに当てる (#1421。以前は文ごとに判定し、長い入力の中の短い文に 600ms 足していた)。TextStreamingTests.cs が共通 fixture の stream_cases を TextStreaming.SynthesizeSentences で通す。"
 
 [feature.cells."Rust core"]
 status = "implemented"
@@ -414,17 +415,18 @@ files = [
 ]
 tests = [
     "src/rust/piper-core/tests/test_short_text_contract.rs",
+    "src/rust/piper-core/tests/test_streaming_api.rs",
     "src/rust/piper-core/src/engine.rs",
     "src/rust/piper-core/src/short_text.rs",
 ]
-refs = ["contract.json", "adjust_scales_for_short_text", "pad_silence_for_short_text"]
-note = "A/B は engine.rs (pad_short_phonemes / adjust_scales_for_short_text / trim_padding_by_durations)、C は voice.rs の PiperVoice::synthesize_with_params が is_short_text のとき pad_silence_for_short_text で音声に足す (leading_silence_seconds も設定)。テストは共通 fixture の契約テストと engine.rs / short_text.rs 内の部品テストで、synthesize_with_params を短い入力で通すテストは無い。"
+refs = ["contract.json", "stream_cases", "adjust_scales_for_short_text", "pad_silence_for_short_text"]
+note = "A/B は engine.rs (pad_short_phonemes / adjust_scales_for_short_text / trim_padding_by_durations)、C は voice.rs の PiperVoice::synthesize_with_params が is_short_text のとき pad_silence_for_short_text で音声に足す (leading_silence_seconds も設定)。synthesize_stream / synthesize_sentences は入力全体で 1 回判定し、全部の文のチャンクに当てる (synthesize_sentence_of_input、#1421。以前は文ごと)。テストは共通 fixture の契約テスト (stream_cases の分割と判定を含む) と engine.rs / short_text.rs 内の部品テスト。test_streaming_api.rs の with_model (onnx feature と実モデルが要る) が stream_cases を synthesize_stream で通す。"
 
 [feature.cells."Rust CLI"]
 status = "implemented"
 via = "Rust core"
 files = ["src/rust/piper-cli/src/main.rs"]
-note = "--text / --stream は PiperVoice::synthesize_with_params 経由で A/B/C。JSONL (phoneme_ids) 入力は engine.synthesize 経由で A/B のみ (C はテキスト判定なので対象外)。短テキストの timing は leading_silence_seconds でずらす。"
+note = "--text / --stream は PiperVoice::synthesize_with_params 経由で A/B/C。JSONL (phoneme_ids) 入力は engine.synthesize 経由で A/B のみ (C はテキスト判定なので対象外)。短テキストの timing は leading_silence_seconds でずらす。--stream の C は 1 つの入力 (--text、--batch の 1 行、JSONL の text 行) ごとに 1 回判定する (#1421)。test_cli_smoke.rs の streaming_decides_strategy_c_once_per_input が実モデルで --stream を通す。"
 
 [feature.cells."Go runtime"]
 status = "implemented"
@@ -436,9 +438,10 @@ files = [
 tests = [
     "src/go/piperplus/short_text_contract_test.go",
     "src/go/piperplus/short_text_test.go",
+    "src/go/piperplus/streaming_short_text_test.go",
 ]
-refs = ["contract.json", "padPhonemeIDs"]
-note = "A/B は engine.go (padPhonemeIDs / adjustScalesForShortText / trimPaddingByDurations)、C は synthesize.go の Voice.Synthesize が wrapShortTextWithBreaks で判定し applyShortTextPadding で前後 300ms を足す。テストは部品と共通 fixture で、Voice.Synthesize を短い入力で通すテストは無い。"
+refs = ["contract.json", "stream_cases", "StreamCases", "padPhonemeIDs"]
+note = "A/B は engine.go (padPhonemeIDs / adjustScalesForShortText / trimPaddingByDurations)、C は synthesize.go の Voice.Synthesize が wrapShortTextWithBreaks で判定し applyShortTextPadding で前後 300ms を足す。Voice.SynthesizeStream は入力全体で 1 回判定し、全部の文のチャンクに当てる (#1421。以前は文ごと)。テストは部品と共通 fixture で、streaming_short_text_test.go が stream_cases を Voice.SynthesizeStream で通す。Voice.Synthesize を短い入力で通すテストは無い。"
 
 [feature.cells."Go CLI"]
 status = "implemented"
@@ -458,7 +461,7 @@ tests = [
     "src/wasm/openjtalk-web/test/js/test-short-text-mitigation.js",
 ]
 refs = ["contract.json", "padPhonemeIds"]
-note = "A/B のみ。PiperPlus._synthesizeIds (synthesize / synthesizeWithVoiceCloning / synthesizeStreaming の各文 / synthesizeSsml の各区間) と bin/piper-cli.js が short-text.js を使う。C (短い平文の前後 300ms 無音) は無い。契約の implementation_status は WASM の C を N/A としているが、テキスト入口と SSML (synthesizeSsml) はあるので、同じ入力で Python/Rust/Go/C# より音声が 600ms 短くなる。テストは index.js から import した部品と共通 fixture。"
+note = "A/B のみ。PiperPlus._synthesizeIds (synthesize / synthesizeWithVoiceCloning / synthesizeStreaming の各文 / synthesizeSsml の各区間) と bin/piper-cli.js が short-text.js を使う。C (短い平文の前後 300ms 無音) は無い。契約の implementation_status は WASM の C を N/A としているが、テキスト入口と SSML (synthesizeSsml) はあるので、同じ入力で Python/Rust/Go/C# より音声が 600ms 短くなる。テストは index.js から import した部品と共通 fixture。test-short-text-contract.js が stream_cases を synthesizeStreaming で通し、文のチャンク (ids、scales、音声) が文の位置で変わらないことを見る (#1421)。"
 
 [feature.cells."C API"]
 status = "implemented"
@@ -471,9 +474,10 @@ files = [
 tests = [
     "src/cpp/tests/test_short_text_contract.cpp",
     "src/cpp/tests/test_short_text_mitigation.cpp",
+    "src/cpp/tests/test_c_api_short_text_stream_cases.cpp",
 ]
-refs = ["contract.json", "padPhonemeIds"]
-note = "A/B のみ。piper.cpp の synthesize / synthesizeFloat (C++ CLI の textToAudio / phonemesToAudio / phonemeIdsToAudio と C API の textToAudioFloat / phonemesToAudioFloat が通る) で trim_helpers.hpp の padPhonemeIds / applyShortTextScales と後トリムを適用。C (短い平文の前後 300ms 無音) は CLI にも C API にも無い。契約は C++ の C を N/A としているが、テキスト入口と --ssml はある。テストは trim_helpers.hpp の部品と共通 fixture で、C API を短い入力で通すテストは無い。"
+refs = ["contract.json", "stream_cases", "padPhonemeIds"]
+note = "A/B のみ。piper.cpp の synthesize / synthesizeFloat (C++ CLI の textToAudio / phonemesToAudio / phonemeIdsToAudio と C API の textToAudioFloat / phonemesToAudioFloat が通る) で trim_helpers.hpp の padPhonemeIds / applyShortTextScales と後トリムを適用。C (短い平文の前後 300ms 無音) は CLI にも C API にも無い。契約は C++ の C を N/A としているが、テキスト入口と --ssml はある。テストは trim_helpers.hpp の部品と共通 fixture。test_c_api_short_text_stream_cases.cpp が stream_cases を C API の streaming (synth_next / callback) と一括合成で実モデルに通し、文の長さが文の位置で変わらないことを見る (#1421)。"
 
 [feature.cells."iOS SPM"]
 status = "implemented"
