@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 44
-unique_paths = 776
+unique_paths = 779
 
 # Forward index: spec → paths
 
@@ -224,6 +224,7 @@ paths = [
     "src/cpp/tests/test_c_api.cpp",
     "src/cpp/tests/test_c_api_g2p_golden.cpp",
     "src/cpp/tests/test_c_api_integration.cpp",
+    "src/cpp/tests/test_c_api_short_text_stream_cases.cpp",
     "src/cpp/tests/test_custom_dictionary.cpp",
     "src/cpp/tests/test_custom_dictionary_contract.cpp",
     "src/cpp/tests/test_default_model_env.cpp",
@@ -475,6 +476,7 @@ paths = [
     "src/go/piperplus/ssml/parser.go",
     "src/go/piperplus/streaming.go",
     "src/go/piperplus/streaming_inference_count_test.go",
+    "src/go/piperplus/streaming_short_text_test.go",
     "src/go/piperplus/synthesize.go",
     "src/go/piperplus/synthesize_language_test.go",
     "src/go/piperplus/synthesize_ssml_test.go",
@@ -590,6 +592,7 @@ paths = [
     "src/python_run/tests/test_runtime.py",
     "src/python_run/tests/test_sentence_silence_default.py",
     "src/python_run/tests/test_short_text_mitigation.py",
+    "src/python_run/tests/test_short_text_stream_cases.py",
     "src/python_run/tests/test_speaker_embedding.py",
     "src/python_run/tests/test_ssml_parser_runtime.py",
     "src/python_run/tests/test_swedish_lid_runtime.py",
@@ -1832,6 +1835,11 @@ specs = [
     "feature-matrix.toml",
     "phoneme-timing-contract.toml",
     "pt-dialect-contract.toml",
+]
+
+[path."src/cpp/tests/test_c_api_short_text_stream_cases.cpp"]
+specs = [
+    "feature-matrix.toml",
 ]
 
 [path."src/cpp/tests/test_c_api_streaming_inference_count.cpp"]
@@ -3365,6 +3373,11 @@ specs = [
     "streaming-api-contract.toml",
 ]
 
+[path."src/go/piperplus/streaming_short_text_test.go"]
+specs = [
+    "feature-matrix.toml",
+]
+
 [path."src/go/piperplus/synthesize.go"]
 specs = [
     "audio-format-contract.toml",
@@ -4161,6 +4174,11 @@ specs = [
 ]
 
 [path."src/python_run/tests/test_short_text_mitigation.py"]
+specs = [
+    "feature-matrix.toml",
+]
+
+[path."src/python_run/tests/test_short_text_stream_cases.py"]
 specs = [
     "feature-matrix.toml",
 ]

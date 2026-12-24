@@ -181,8 +181,11 @@ public class TextStreamingTests
     }
 
     [Fact]
-    public void ShortSentence_GetsStrategyCSilencePadding()
+    public void ShortSentenceInLongInput_GetsNoStrategyCSilencePadding()
     {
+        // Issue #1421: Strategy C is decided once, on the whole input (as the
+        // non-streaming --text path and Python do), not per sentence: "はい。"
+        // is short alone, but the input is long, so no chunk is padded.
         var rec = new Recorder();
 
         List<SentenceAudio> chunks = TextStreaming
@@ -190,7 +193,141 @@ public class TextStreamingTests
             .ToList();
 
         Assert.Equal(2, chunks.Count);
-        Assert.Equal(ShortTextProcessor.PadSilenceForShortText(new short[1000], SampleRate).Length, chunks[0].Audio.Length);
+        Assert.Equal(1000, chunks[0].Audio.Length);
         Assert.Equal(1000, chunks[1].Audio.Length);
+    }
+
+    // ------------------------------------------------------------------
+    // Issue #1421: stream_cases of tests/fixtures/short_text/contract.json
+    // (generated from Python by scripts/regenerate_short_text_fixture.py).
+    // ------------------------------------------------------------------
+    private const int FakeAudioLength = 1000;
+
+    public sealed record StreamCase(
+        string Name, string Text, string[] Sentences, bool[] SentenceIsShort, bool StrategyC)
+    {
+        public override string ToString() => Name;
+    }
+
+    private static readonly IReadOnlyDictionary<string, StreamCase> StreamCasesByName = LoadStreamCases();
+
+    private static Dictionary<string, StreamCase> LoadStreamCases()
+    {
+        string path = Path.Join(AppContext.BaseDirectory, "TestData", "short_text_contract.json");
+        using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(path));
+        var cases = new Dictionary<string, StreamCase>(StringComparer.Ordinal);
+        foreach (JsonElement c in doc.RootElement.GetProperty("stream_cases").EnumerateArray())
+        {
+            var sc = new StreamCase(
+                c.GetProperty("name").GetString()!,
+                c.GetProperty("text").GetString()!,
+                c.GetProperty("sentences").EnumerateArray().Select(e => e.GetString()!).ToArray(),
+                c.GetProperty("sentence_is_short").EnumerateArray().Select(e => e.GetBoolean()).ToArray(),
+                c.GetProperty("strategy_c").GetBoolean());
+            cases.Add(sc.Name, sc);
+        }
+
+        return cases;
+    }
+
+    public static TheoryData<string> StreamCaseNames()
+    {
+        var data = new TheoryData<string>();
+        foreach (string name in StreamCasesByName.Keys)
+        {
+            data.Add(name);
+        }
+
+        return data;
+    }
+
+    [Fact]
+    public void StreamCases_ArePresent()
+    {
+        // The fixture must carry stream cases: an empty section would make
+        // every theory below vacuous.
+        Assert.NotEmpty(StreamCasesByName);
+        Assert.Contains(StreamCasesByName.Values, c => c.StrategyC);
+        Assert.Contains(StreamCasesByName.Values, c => !c.StrategyC && c.SentenceIsShort.Contains(true));
+    }
+
+    /// <summary>
+    /// Records the phoneme IDs each inference gets. The IDs are the code
+    /// points of the sentence, so a sentence encodes the same wherever it
+    /// stands; the audio is always <see cref="FakeAudioLength"/> samples.
+    /// </summary>
+    private sealed class IdRecorder
+    {
+        public List<long[]> Inferred { get; } = new();
+
+        public static (long[] PhonemeIds, long[]? Prosody) Encode(string text)
+            => (text.EnumerateRunes().Select(r => (long)r.Value).ToArray(), null);
+
+        public short[] Infer(long[] phonemeIds, long[]? prosody)
+        {
+            Assert.Null(prosody);
+            Inferred.Add(phonemeIds);
+            return new short[FakeAudioLength];
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(StreamCaseNames))]
+    public void StreamCase_SplitsIntoTheFixtureSentences(string name)
+    {
+        StreamCase c = StreamCasesByName[name];
+        Assert.Equal(c.Sentences, TextStreaming.SplitForStreaming(c.Text));
+    }
+
+    [Theory]
+    [MemberData(nameof(StreamCaseNames))]
+    public void StreamCase_ShortTextDecisionMatchesPython(string name)
+    {
+        // The single-text test agrees with Python both for each sentence
+        // alone and for the whole input.
+        StreamCase c = StreamCasesByName[name];
+        Assert.Equal(c.SentenceIsShort, c.Sentences.Select(TextStreaming.IsShortText).ToArray());
+        Assert.Equal(c.StrategyC, TextStreaming.IsShortText(c.Text));
+    }
+
+    [Theory]
+    [MemberData(nameof(StreamCaseNames))]
+    public void StreamCase_StrategyC_IsDecidedOnTheWholeInput(string name)
+    {
+        // Issue #1421: every chunk gets the Strategy C padding exactly when the
+        // whole input is short (strategy_c), whatever its own sentence is.
+        StreamCase c = StreamCasesByName[name];
+        var rec = new IdRecorder();
+
+        List<SentenceAudio> chunks = TextStreaming
+            .SynthesizeSentences(c.Text, IdRecorder.Encode, rec.Infer, SampleRate)
+            .ToList();
+
+        int pad = ShortTextProcessor.PadSilenceForShortText(new short[FakeAudioLength], SampleRate).Length
+            - FakeAudioLength;
+        Assert.Equal(2 * 6615, pad);
+        int expected = FakeAudioLength + (c.StrategyC ? pad : 0);
+        Assert.Equal(c.Sentences, chunks.Select(ch => ch.Text));
+        Assert.All(chunks, ch => Assert.Equal(expected, ch.Audio.Length));
+    }
+
+    [Theory]
+    [MemberData(nameof(StreamCaseNames))]
+    public void StreamCase_InferenceInput_IsThatOfTheSentenceAlone(string name)
+    {
+        // A sentence's phoneme IDs do not depend on where it stands: they are
+        // the ones it gets when streamed on its own.
+        StreamCase c = StreamCasesByName[name];
+        var rec = new IdRecorder();
+        _ = TextStreaming.SynthesizeSentences(c.Text, IdRecorder.Encode, rec.Infer, SampleRate).ToList();
+
+        Assert.Equal(c.Sentences.Length, rec.Inferred.Count);
+        for (int i = 0; i < c.Sentences.Length; i++)
+        {
+            var alone = new IdRecorder();
+            _ = TextStreaming.SynthesizeSentences(c.Sentences[i], IdRecorder.Encode, alone.Infer, SampleRate).ToList();
+            Assert.Single(alone.Inferred);
+            Assert.Equal(alone.Inferred[0], rec.Inferred[i]);
+        }
     }
 }

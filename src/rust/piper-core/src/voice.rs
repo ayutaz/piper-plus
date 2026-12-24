@@ -427,7 +427,7 @@ impl PiperVoice {
     /// `..Default::default()` パターンで、変更したいフィールドだけ指定できる。
     ///
     /// 短いテキスト (空白除く10文字以下) には自動的に Strategy C
-    /// (SSML `<break>` ラップ) を適用する。
+    /// (音声の前後に無音) を適用する。判定は `text` 全体で 1 回。
     ///
     /// # Examples
     ///
@@ -454,6 +454,43 @@ impl PiperVoice {
                 },
             );
         }
+        self.synthesize_plain(text, params, crate::short_text::is_short_text(text))
+    }
+
+    /// 1 つの入力 (発話) の中の 1 文を合成する (Issue #1421)
+    ///
+    /// Strategy C (短テキストの音声前後の無音) を `text` ではなく
+    /// `input_is_short` で決める。`input_is_short` は文を含む入力全体に
+    /// [`crate::short_text::is_short_text`] を当てた結果で、同じ入力の
+    /// 全部の文に同じ値を渡す。長い入力の中の短い文には無音を付けない
+    /// (Python `PiperVoice.synthesize_stream_raw` と同じ)。Strategy A / B は
+    /// 文の phoneme IDs で決まるので文ごとのまま。
+    ///
+    /// `text` が `<speak>` の SSML なら [`Self::synthesize_with_params`] と
+    /// 同じ SSML 経路で合成し、`input_is_short` は使わない。
+    ///
+    /// 文の分割を呼び出し側で行い、合成も 1 文ずつ呼び出し側で回す場合
+    /// (CLI の JSONL `text` 行など) に使う。iterator で足りるなら
+    /// [`Self::synthesize_stream`] / [`Self::synthesize_sentences`] を使う。
+    pub fn synthesize_sentence_of_input(
+        &mut self,
+        text: &str,
+        params: &SynthesisParams,
+        input_is_short: bool,
+    ) -> Result<SynthesisResult, PiperError> {
+        if crate::ssml::SsmlParser::is_ssml(text) {
+            return self.synthesize_with_params(text, params);
+        }
+        self.synthesize_plain(text, params, input_is_short)
+    }
+
+    /// SSML でないテキストを合成し、`is_short` なら Strategy C の無音を付ける。
+    fn synthesize_plain(
+        &mut self,
+        text: &str,
+        params: &SynthesisParams,
+        is_short: bool,
+    ) -> Result<SynthesisResult, PiperError> {
         // Strategy C は音声レベルで適用する (下の 7 番)。
         //
         // ここでは `wrap_short_text_ssml(text)` を呼んで、その SSML 文字列を
@@ -467,7 +504,9 @@ impl PiperVoice {
         // **音声**の前後に付与する」と規定しており、C# / Python も音声側で
         // 実装している。テキストラッパは SSML パーサを持つパイプライン向けの
         // 別 API として残す。
-        let is_short = crate::short_text::is_short_text(text);
+        //
+        // 判定 (`is_short`) は呼び出し側が渡す。1 文の合成なら `text` 自身、
+        // ストリームなら入力全体の判定 (Issue #1421)。
 
         // 指定された言語が language_id_map に無ければ音素化の前にエラー
         // (Issue #1019)。pt-BR / pt-PT などは map の "pt" の ID (Issue #1399)。
@@ -552,10 +591,15 @@ impl PiperVoice {
     /// テキストを文単位で合成するストリーム (Issue #1126)
     ///
     /// `text` を [`crate::streaming::split_sentences`] で文に分け、返した
-    /// iterator の `next()` 1 回ごとに 1 文を [`Self::synthesize_with_params`]
-    /// で合成して 1 チャンクを返す。ストリームを作った時点では何も合成しない。
-    /// 入力全体をまとめて合成することはないので、最初のチャンクは 1 文ぶんの
-    /// 推論だけで出る。SSML の `<speak>` envelope は 1 文として扱う。
+    /// iterator の `next()` 1 回ごとに 1 文を合成して 1 チャンクを返す。
+    /// ストリームを作った時点では何も合成しない。入力全体をまとめて合成する
+    /// ことはないので、最初のチャンクは 1 文ぶんの推論だけで出る。SSML の
+    /// `<speak>` envelope は 1 文として扱う。
+    ///
+    /// Strategy C (短テキストの音声前後の無音) は `text` 全体で 1 回だけ
+    /// 判定し、全部のチャンクに同じ結果を当てる (Issue #1421、Python
+    /// `PiperVoice.synthesize_stream_raw` と同じ)。長い入力の中の短い文には
+    /// 無音を付けない。Strategy A / B は文ごと。
     ///
     /// 合成に失敗した文ではそのエラーを返し、以降の文は合成しない。
     ///
@@ -573,7 +617,12 @@ impl PiperVoice {
         text: &str,
         params: &SynthesisParams,
     ) -> crate::streaming::SentenceStream<'_, SynthesisResult> {
-        self.synthesize_sentences(crate::streaming::split_sentences(text), params)
+        let input_is_short = crate::short_text::is_short_text(text);
+        self.stream_input(
+            crate::streaming::split_sentences(text),
+            params,
+            input_is_short,
+        )
     }
 
     /// 呼び出し側が分けた文を 1 文ずつ合成するストリーム
@@ -581,14 +630,30 @@ impl PiperVoice {
     /// [`Self::synthesize_stream`] と同じだが、文の分割を呼び出し側で行う
     /// (文ごとにカスタム辞書を当てる場合など)。`sentences` の 1 要素が
     /// 1 回の合成・1 チャンクになる。
+    ///
+    /// `sentences` の並び全体を 1 つの入力 (発話) として扱い、Strategy C は
+    /// 文を空白でつないだテキストで 1 回だけ判定して全部のチャンクに当てる
+    /// (Issue #1421。空白は判定の文字数に入らないので、分ける前の入力で
+    /// 判定するのと同じ)。別々の入力 (バッチの各行など) は別々に呼ぶ。
     pub fn synthesize_sentences(
         &mut self,
         sentences: Vec<String>,
         params: &SynthesisParams,
     ) -> crate::streaming::SentenceStream<'_, SynthesisResult> {
+        let input_is_short = crate::short_text::is_short_text(&sentences.join(" "));
+        self.stream_input(sentences, params, input_is_short)
+    }
+
+    /// 1 つの入力の文を、入力全体の Strategy C 判定で 1 文ずつ合成する。
+    fn stream_input(
+        &mut self,
+        sentences: Vec<String>,
+        params: &SynthesisParams,
+        input_is_short: bool,
+    ) -> crate::streaming::SentenceStream<'_, SynthesisResult> {
         let params = params.clone();
         crate::streaming::SentenceStream::new(sentences, move |sentence| {
-            self.synthesize_with_params(sentence, &params)
+            self.synthesize_sentence_of_input(sentence, &params, input_is_short)
         })
     }
 

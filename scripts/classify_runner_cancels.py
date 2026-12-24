@@ -13,8 +13,8 @@ re-runs the failed jobs once:
 
 * the run ended as ``failure`` on its first attempt (a second attempt is
   never re-run automatically) and is either a ``pull_request`` run or a
-  ``push`` to ``dev`` of this repository whose commit is still the dev head
-  (a newer dev commit runs the workflows again, so an older one is left);
+  ``push`` to ``dev`` of this repository that no newer ``dev`` push run of
+  the same workflow covers (see below);
 * at least one job never got a runner: it was ``cancelled`` with an empty
   ``runner_name``, ``runner_id`` 0 and no steps, *and* its check run carries
   the "not acquired by Runner" annotation. The annotation matters: a newer
@@ -28,10 +28,20 @@ Anything else -- a job that ran steps and failed, a missing field, an API
 error, an unfinished job -- means no re-run. The classifier never writes to
 the API and never changes the required gate's verdict.
 
-``runner_only`` is the same verdict without the dev-head check. The dev
+``runner_only`` is the same verdict without the newer-run check. The dev
 failure notifier (scripts/report_dev_workflow_failure.py) stands down for a
 runner-only dev push run, so the rerun workflow writes ``handoff=true`` for
 it (and on any error) and dispatches the notifier once the re-run settled.
+
+A runner-only dev push run is ``superseded`` when the same workflow already
+has a newer ``dev`` push run, whatever its state (queued, in progress or
+completed): that run checks a tree containing this commit and reports its
+own failure, so this one is neither re-run nor handed back
+(``handoff=false``) and never reaches the ``[ci-failure]`` table. Without a
+newer run -- the commit is still the dev head, or the workflow's ``paths``
+kept the newer commits from running it -- the run is re-run as above. The
+check is one read of ``GET /actions/workflows/{id}/runs`` and is made only
+for a runner-only dev push run.
 
 Stdlib only, so the workflow needs no install step::
 
@@ -55,6 +65,8 @@ USER_AGENT = "piper-plus-rerun-runner-cancels/1.0"
 NOT_ACQUIRED_MARKER = "was not acquired by Runner"
 OK_CONCLUSIONS = frozenset({"success", "skipped", "neutral"})
 MAX_JOB_PAGES = 3
+# The runs API lists the newest runs first; a newer run is always among them.
+NEWER_RUN_WINDOW = 20
 
 # Jobs that only read ``needs`` and fail when one of them did. Keyed by
 # workflow name; tests/scripts/test_classify_runner_cancels.py checks that
@@ -72,8 +84,11 @@ class Decision(NamedTuple):
     reason: str
     runner_cancelled: tuple[str, ...] = ()
     other_failed: tuple[str, ...] = ()
-    # Every failed job never got a runner (the dev-head check aside).
+    # Every failed job never got a runner (the newer-run check aside).
     runner_only: bool = False
+    # A newer dev push run of the workflow covers this commit: no re-run,
+    # no hand-back to the notifier.
+    superseded: bool = False
 
 
 def never_got_a_runner(job: dict) -> bool:
@@ -99,8 +114,8 @@ def _full_name(value: object) -> object:
 def run_rejection(run: dict, repo: str | None = None) -> str | None:
     """Why the run itself cannot be re-run, or None when it may be.
 
-    The dev-head check is separate (``decide``): it needs another request
-    and a stale head still counts as runner-only for the notifier.
+    The newer-run check is separate (``decide``): it needs another request
+    and a superseded run still counts as runner-only for the notifier.
     """
     event = run.get("event")
     if event == "push":
@@ -122,20 +137,48 @@ def run_rejection(run: dict, repo: str | None = None) -> str | None:
     return None
 
 
+def newer_dev_run_in(run: dict, listed: list[dict], *, repo: str) -> bool:
+    """True when ``listed`` holds a newer dev push run of the run's workflow.
+
+    Any state counts (queued, in progress, completed): the newer run checks
+    a tree containing this commit and reports its own result. ``run_number``
+    grows per workflow, so it orders the runs; a missing or non-integer
+    number is never newer.
+    """
+    number = run.get("run_number")
+    if not isinstance(number, int) or isinstance(number, bool):
+        return False
+    for other in listed:
+        other_number = other.get("run_number")
+        if (
+            other.get("id") != run.get("id")
+            and other.get("workflow_id") == run.get("workflow_id")
+            and other.get("event") == "push"
+            and other.get("head_branch") == DEV_BRANCH
+            and _full_name(other.get("head_repository")) == repo
+            and isinstance(other_number, int)
+            and not isinstance(other_number, bool)
+            and other_number > number
+        ):
+            return True
+    return False
+
+
 def decide(
     run: dict,
     jobs: list[dict],
     annotations: dict[int, list[str]],
     *,
     repo: str | None = None,
-    dev_head_sha: str | None = None,
+    newer_dev_run: bool | None = None,
 ) -> Decision:
     """Pure verdict from the run, its first-attempt jobs and job annotations.
 
     ``annotations`` maps a job id to the messages of its check run; a job
     absent from the map has no evidence and is not a runner cancel. A push
-    run needs ``repo`` and the current ``dev_head_sha``; without them it is
-    not re-run.
+    run needs ``repo`` and ``newer_dev_run`` (whether a newer dev push run
+    of the same workflow exists); while that is unknown (None) it is not
+    re-run and is handed back to the notifier.
     """
     rejection = run_rejection(run, repo)
     if rejection:
@@ -173,15 +216,23 @@ def decide(
             (),
             tuple(aggregator_failed),
         )
-    if run.get("event") == "push" and (
-        not dev_head_sha or run.get("head_sha") != dev_head_sha
-    ):
-        return Decision(
-            False,
-            f"{DEV_BRANCH} has moved past this commit; the newer commit runs again",
-            tuple(runner_cancelled),
-            runner_only=True,
-        )
+    if run.get("event") == "push":
+        if newer_dev_run is None:
+            return Decision(
+                False,
+                f"could not tell whether a newer {DEV_BRANCH} run covers this commit",
+                tuple(runner_cancelled),
+                runner_only=True,
+            )
+        if newer_dev_run:
+            return Decision(
+                False,
+                f"a newer {DEV_BRANCH} push run of this workflow covers this commit"
+                " and reports its own result",
+                tuple(runner_cancelled),
+                runner_only=True,
+                superseded=True,
+            )
     return Decision(
         True,
         "every failed job never got a runner",
@@ -239,6 +290,22 @@ def fetch_annotations(repo: str, job_id: int, token: str) -> list[str]:
     return [str(item.get("message", "")) for item in data if isinstance(item, dict)]
 
 
+def fetch_newer_dev_run(repo: str, run: dict, token: str) -> bool:
+    """Whether the run's workflow has a newer dev push run (one request)."""
+    workflow_id = run.get("workflow_id")
+    if not isinstance(workflow_id, int) or isinstance(workflow_id, bool):
+        raise ValueError("run has no workflow_id")
+    data = gh_get(
+        f"/repos/{repo}/actions/workflows/{workflow_id}/runs"
+        f"?branch={DEV_BRANCH}&event=push&per_page={NEWER_RUN_WINDOW}",
+        token,
+    )
+    listed = data.get("workflow_runs") if isinstance(data, dict) else None
+    if not isinstance(listed, list) or not all(isinstance(r, dict) for r in listed):
+        raise ValueError("workflow runs response is malformed")
+    return newer_dev_run_in(run, listed, repo=repo)
+
+
 def classify_run(repo: str, run_id: int, token: str) -> tuple[dict, Decision]:
     run = gh_get(f"/repos/{repo}/actions/runs/{run_id}", token)
     if not isinstance(run, dict) or run.get("id") != run_id:
@@ -246,18 +313,18 @@ def classify_run(repo: str, run_id: int, token: str) -> tuple[dict, Decision]:
     rejection = run_rejection(run, repo)
     if rejection:
         return run, Decision(False, rejection)
-    dev_head_sha = None
-    if run.get("event") == "push":
-        branch = gh_get(f"/repos/{repo}/branches/{DEV_BRANCH}", token)
-        commit = branch.get("commit") if isinstance(branch, dict) else None
-        dev_head_sha = commit.get("sha") if isinstance(commit, dict) else None
     jobs = fetch_first_attempt_jobs(repo, run_id, token)
     annotations = {
         job["id"]: fetch_annotations(repo, job["id"], token)
         for job in jobs
         if never_got_a_runner(job) and isinstance(job.get("id"), int)
     }
-    return run, decide(run, jobs, annotations, repo=repo, dev_head_sha=dev_head_sha)
+    decision = decide(run, jobs, annotations, repo=repo)
+    # Only a runner-only dev push run needs the newer-run lookup.
+    if run.get("event") == "push" and decision.runner_only:
+        newer = fetch_newer_dev_run(repo, run, token)
+        decision = decide(run, jobs, annotations, repo=repo, newer_dev_run=newer)
+    return run, decision
 
 
 def format_summary(run: dict, decision: Decision) -> str:
@@ -305,8 +372,9 @@ def main(argv: list[str] | None = None) -> int:
             Decision(False, f"API error ({type(exc).__name__})"),
         )
     # handoff: the dev failure notifier stood down (runner-only) or may have
-    # (we could not tell); the workflow uses it for dev push runs only.
-    handoff = errored or decision.runner_only
+    # (we could not tell); the workflow uses it for dev push runs only. A
+    # superseded run is not handed back: the newer run reports for it.
+    handoff = errored or (decision.runner_only and not decision.superseded)
     summary = format_summary(run, decision)
     print(summary)
     _append("GITHUB_STEP_SUMMARY", summary)

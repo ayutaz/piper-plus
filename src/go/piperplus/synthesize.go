@@ -386,7 +386,9 @@ func paddedPhonemeIDs(result *phonemize.PhonemizeResult, phonemeIDMap map[string
 // mutable state).
 //
 // The second return value (`needsBreakPad`) is the Strategy C detection bit
-// the caller must apply *after* engine.Synthesize.
+// for text, which the caller applies *after* engine.Synthesize when text is
+// the whole input. SynthesizeStream passes one sentence at a time and decides
+// Strategy C once on the whole input instead (Issue #1421).
 func (v *Voice) prepareSynthesisRequest(text string, so SynthesisOptions) (*SynthesisRequest, bool, error) {
 	if v.phonemizer == nil {
 		return nil, false, fmt.Errorf("piperplus: phonemizer not configured; use SynthesizeFromIDs for direct phoneme input")

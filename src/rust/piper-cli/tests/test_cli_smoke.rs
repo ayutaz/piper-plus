@@ -1464,3 +1464,74 @@ fn streaming_passes_speaker_embedding() {
         "the embedding changes the streamed audio"
     );
 }
+
+/// Issue #1421: `--streaming` decides Strategy C (the 300 ms silence around
+/// short plain text) once per input and gives every chunk of that input the
+/// same decision, like the Python reference. One input is the `--text`, one
+/// `--batch` line, or one JSONL `text` line. A short sentence inside a long
+/// input gets no silence.
+///
+/// Not `#[ignore]`: it returns early when the test model is absent, like the
+/// core `with_model` tests, so it runs wherever the model is checked out.
+#[test]
+fn streaming_decides_strategy_c_once_per_input() {
+    let Some(mut base) = test_model_or_skip() else {
+        return;
+    };
+    base.extend(
+        ["--language", "en", "--sentence-silence", "0", "--streaming"]
+            .iter()
+            .map(|s| s.to_string()),
+    );
+    let stream_text = |text: &str| {
+        let mut args = base.clone();
+        args.extend(["--text".to_string(), text.to_string()]);
+        run_stdout(&args, None)
+    };
+    // 22050 Hz x 300 ms, int16 = 2 bytes per sample.
+    let pad_bytes = 22050 * 300 / 1000 * 2;
+
+    // "How are you?" alone is short (C), "Hello world." alone is not; the
+    // two together are one long input, so neither chunk gets the silence.
+    let long_input = stream_text("Hello world. How are you?");
+    let hello = stream_text("Hello world.");
+    let how = stream_text("How are you?");
+    assert!(how.len() > 2 * pad_bytes);
+    let mut expected_long = hello.clone();
+    expected_long.extend_from_slice(&how[pad_bytes..how.len() - pad_bytes]);
+    assert_eq!(
+        long_input.len(),
+        expected_long.len(),
+        "--text: no Strategy C on a short sentence inside a long input"
+    );
+    assert_eq!(long_input, expected_long);
+
+    // A short input keeps the silence on every chunk.
+    let short_input = stream_text("Hi. Yes.");
+
+    // --batch: each line is its own input.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let batch = tmp.path().join("lines.txt");
+    std::fs::write(&batch, "Hi. Yes.\nHello world. How are you?\n").expect("batch file");
+    let mut args = base.clone();
+    args.extend(["--batch".to_string(), batch.display().to_string()]);
+    let mut expected_batch = short_input.clone();
+    expected_batch.extend_from_slice(&long_input);
+    let got = run_stdout(&args, None);
+    assert_eq!(
+        got.len(),
+        expected_batch.len(),
+        "--batch: Strategy C is decided per line"
+    );
+    assert_eq!(got, expected_batch);
+
+    // JSONL stdin: each `text` line is its own input.
+    let stdin = "{\"text\": \"Hi. Yes.\"}\n{\"text\": \"Hello world. How are you?\"}\n";
+    let got = run_stdout(&base, Some(stdin));
+    assert_eq!(
+        got.len(),
+        expected_batch.len(),
+        "JSONL: Strategy C is decided per text line"
+    );
+    assert_eq!(got, expected_batch);
+}
