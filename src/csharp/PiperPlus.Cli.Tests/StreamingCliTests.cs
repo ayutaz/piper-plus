@@ -288,6 +288,29 @@ public sealed partial class StreamingCliTests
     }
 
     [Fact]
+    public void Streaming_RefusedBeforeReadingLargeStdin_ReportsTheRefusal()
+    {
+        // The CLI refuses --streaming with --output-file before it reads
+        // stdin, so it exits with most of this input unread. ~2 MB is past
+        // any pipe buffer: the runner's write fails with "Broken pipe" every
+        // time, which it must absorb so the exit code and stderr reach the
+        // test (Streaming_WithStdinJsonlAndExplicitOutputFile_IsRefused hit
+        // the same race on one line, now and then).
+        string model = CliRunner.RepoPath(Model);
+        string file = Path.Join(Path.GetTempPath(), "piper-streaming-" + Guid.NewGuid().ToString("N") + ".wav");
+        string line = "{\"text\": \"" + new string('a', 1000) + "\"}";
+        (int exit, byte[] stdout, string stderr) = CliRunner.RunCapturingStdout(
+            Enumerable.Repeat(line, 2000),
+            "--model", model, "--config", model + ".json", "--language", "en",
+            "--no-warmup", "--streaming", "--output-file", file);
+
+        Assert.NotEqual(0, exit);
+        Assert.StartsWith("--streaming cannot be combined with --output-file", stderr, StringComparison.Ordinal);
+        Assert.Empty(stdout);
+        Assert.False(File.Exists(file));
+    }
+
+    [Fact]
     public void Streaming_TextWithoutOutputOptions_IsNotRefusedForTheImplicitOutputWav()
     {
         // --text alone defaults to output.wav without --streaming; that
