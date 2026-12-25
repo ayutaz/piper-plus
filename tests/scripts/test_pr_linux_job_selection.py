@@ -19,6 +19,7 @@ from __future__ import annotations
 import importlib.util
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -182,6 +183,20 @@ CASES = {
 }
 
 
+def _offloaded() -> set[str]:
+    """``<workflow file>::<job>`` of the jobs .circleci/offload.toml moves to
+    CircleCI. A same-repository pull request runs them there, not on Actions
+    (docs/ci/circleci-pilot.md, PR offload)."""
+    root = Path(__file__).resolve().parents[2]
+    by_name = {}
+    for wf in (root / ".github" / "workflows").glob("*.yml"):
+        doc = yaml.safe_load(wf.read_text(encoding="utf-8"))
+        if isinstance(doc, dict) and isinstance(doc.get("name"), str):
+            by_name[doc["name"]] = wf.name
+    entries = tomllib.loads((root / ".circleci" / "offload.toml").read_text(encoding="utf-8"))["job"]
+    return {f"{by_name[e['workflow']]}::{e['gha_job']}" for e in entries}
+
+
 def _keys(event: str, files: list[str]) -> set[str]:
     jobs, warnings = ci_job_matrix.expand(event, files=files)
     assert not warnings, warnings
@@ -192,7 +207,8 @@ def _keys(event: str, files: list[str]) -> set[str]:
 def test_pull_request_starts_the_jobs_its_changes_need(case: str) -> None:
     spec = CASES[case]
     started = _keys("pull_request", spec["files"])
-    assert spec["runs"] - started == set(), "expected on the pull request"
+    # An offloaded job runs on CircleCI for a same-repository pull request.
+    assert spec["runs"] - started - _offloaded() == set(), "expected on the pull request"
     assert spec["skips"] & started == set(), "expected on a push to dev only"
     assert spec.get("idle", set()) & started == set(), "nothing to analyze"
     assert spec.get("unneeded", set()) & started == set(), "not affected by the change"

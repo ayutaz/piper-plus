@@ -190,10 +190,12 @@ def test_listed_workflows_are_not_themselves_workflow_run_chains(listed, workflo
     assert not chained
 
 
-def test_gate_runs_only_from_workflow_run(gate_doc):
+def test_gate_runs_only_from_workflow_run_and_status(gate_doc):
     """A ``pull_request`` firing evaluates before anything finished, and its
-    check run would be a second, always-deferred verdict on the PR."""
-    assert set(_triggers(gate_doc)) == {"workflow_run"}
+    check run would be a second, always-deferred verdict on the PR. A
+    ``status`` firing carries the result of a job run on CircleCI
+    (.circleci/offload.toml), which fires no workflow_run."""
+    assert set(_triggers(gate_doc)) == {"workflow_run", "status"}
     assert _triggers(gate_doc)["workflow_run"]["types"] == ["completed"]
 
 
@@ -209,8 +211,12 @@ def test_gate_is_not_fired_by_runs_on_dev_or_main(gate_doc):
 def test_gate_job_is_limited_to_pull_request_heads(gate_doc):
     job = gate_doc["jobs"]["gate"]
     assert job["if"] == (
-        "github.event.workflow_run.event == 'pull_request'"
-        " && github.event.workflow_run.conclusion != 'cancelled'"
+        "(github.event_name == 'workflow_run'"
+        " && github.event.workflow_run.event == 'pull_request'"
+        " && github.event.workflow_run.conclusion != 'cancelled')"
+        " || (github.event_name == 'status'"
+        " && startsWith(github.event.context, 'ci/circleci: ')"
+        " && github.event.state != 'pending')"
     )
 
 
@@ -230,7 +236,7 @@ def test_gate_can_publish_a_commit_status(gate_doc):
 
 def test_firings_for_one_head_never_cancel_a_running_evaluation(gate_doc):
     concurrency = gate_doc["concurrency"]
-    assert "github.event.workflow_run.head_sha" in concurrency["group"]
+    assert "github.event.workflow_run.head_sha || github.event.sha" in concurrency["group"]
     assert concurrency["cancel-in-progress"] is False
 
 
@@ -243,7 +249,8 @@ def test_gate_is_invoked_in_all_workflows_mode(gate_text):
         "--on-cancelled fail",
         f'--status-context "{STATUS_CONTEXT}"',
         '--head-sha "${HEAD_SHA}"',
-        "HEAD_SHA: ${{ github.event.workflow_run.head_sha }}",
+        "HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.sha }}",
+        "--circleci-offload-report",
     ):
         assert flag in gate_text, flag
     assert "--monitored" not in gate_text

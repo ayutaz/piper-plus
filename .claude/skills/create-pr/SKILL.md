@@ -148,10 +148,17 @@ PR 作成後、 CI を完了まで監視する。 **`/watch-pr` skill は呼ば�
 
 **5.1 ポーリング** — `gh pr checks <PR> --json name,bucket` を取得し bucket (pass/fail/pending/skipping/cancel) を集計。
 
-CircleCI の `circleci-linux-script-pilot` は required check ではなく、
-[`docs/ci/circleci-pilot.md`](../../../docs/ci/circleci-pilot.md) の manual parameter
-で明示的に起動した時だけ別集計する。`/create-pr` は CircleCI を自動起動せず、
-CircleCI の status を required context、review、approve、merge 判定に使わない。
+同じリポジトリから dev への PR では、対応表 `.circleci/offload.toml` に載った Linux の job が
+CircleCI で回る (PR offload、[`docs/ci/circleci-pilot.md`](../../../docs/ci/circleci-pilot.md))。
+CircleCI は GitHub App pipeline の trigger で自動で起動するので、本 skill は起動しない。結果は
+commit status `ci/circleci: <job>` として `gh pr checks` に出る (`workflow` は空、`link` は
+CircleCI の job) ので、ほかの check と同じく bucket で集計する。失敗のログは GitHub Actions では
+なく CircleCI 側 (`link` の先) にある。`required-gate/all-workflows` は、対応表の job について
+Actions か CircleCI のどちらかの success を待つので、CircleCI の結果が届くまで pending になる。
+fork の PR では CircleCI は起動せず、対応表の job も Actions で回る。
+手動 pilot (`circleci-linux-script-pilot` などの manual parameter) は PR offload と別物で、
+ユーザーが明示したときだけ同文書の手順で起動し、別集計する。CircleCI の status を review や
+approve の根拠には使わない。
 
 > 既存のフォーク PR (`gh pr view <PR> --json isCrossRepository` が `true`) のブランチに push してこの skill を使った場合、 checks が 0 件なのは承認待ち (`action_required`) のため。 承認の手順と、 push 先・コメントが来ない点は `watch-pr/SKILL.md` のフェーズ 1.5 に従う。 承認はユーザーの了承を得てから行う。
 
@@ -170,7 +177,7 @@ CircleCI の status を required context、review、approve、merge 判定に使
 - watcher 完了通知 か wakeup で 5.1 に再入。 各再入でフェーズ 6 (review) も実行する。
 - 4 時間以上 pending が続く場合はループを終了し user に報告。
 
-**5.4 失敗分析** — 失敗 / cancel の check の `link` (`.../actions/runs/<run-id>/job/<job-id>`) から run id を取り、 失敗 step のログと annotation をまとめて取って分類する。 `The job was not acquired by Runner` はログではなく annotation (`gh run view <run-id>` の ANNOTATIONS) にだけ出る:
+**5.4 失敗分析** — 失敗 / cancel の check の `link` (`.../actions/runs/<run-id>/job/<job-id>`) から run id を取り、 失敗 step のログと annotation をまとめて取って分類する。 `The job was not acquired by Runner` はログではなく annotation (`gh run view <run-id>` の ANNOTATIONS) にだけ出る。 名前が `ci/circleci: <job>` の形の check (PR offload) は `link` が CircleCI の job で run id を持たないので、 下の block と 5.5 の `gh run rerun` は使えない。 `link` を示して CircleCI の画面でログを読んで分類し、 一時的な失敗ならユーザーの了承を得て CircleCI の画面の「Rerun workflow from failed」か、 新しい commit の push で再実行する:
 
 ```bash
 RUN_ID=$(printf '%s\n' "$LINK" | sed -E 's#.*/actions/runs/([0-9]+).*#\1#')
