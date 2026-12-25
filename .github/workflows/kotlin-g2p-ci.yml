@@ -21,6 +21,11 @@ on:
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
       # Synced into androidTest assets for PtDialectParityTest.
       - 'tests/fixtures/g2p/pt_dialect_parity.json'
+      # Synced for CjkPunctuationContractTest / SwedishLidMatrixTest /
+      # EnglishNormalizeTest (#1096).
+      - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
+      - 'tests/fixtures/g2p/swedish_lid_matrix.json'
+      - 'tests/fixtures/g2p/english_normalize_cases.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_single.json'
@@ -58,6 +63,11 @@ on:
       - 'tests/fixtures/g2p/input_sanitize_cases.json'
       # Synced into androidTest assets for PtDialectParityTest.
       - 'tests/fixtures/g2p/pt_dialect_parity.json'
+      # Synced for CjkPunctuationContractTest / SwedishLidMatrixTest /
+      # EnglishNormalizeTest (#1096).
+      - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
+      - 'tests/fixtures/g2p/swedish_lid_matrix.json'
+      - 'tests/fixtures/g2p/english_normalize_cases.json'
       - 'src/python/g2p/piper_plus_g2p/data/pua.json'
       - 'src/rust/piper-plus-g2p/data/cmudict_data.json'
       - 'src/rust/piper-plus-g2p/data/pinyin_single.json'
