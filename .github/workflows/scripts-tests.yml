@@ -64,6 +64,7 @@ jobs:
               - '.claude/hooks/**'
               - '.claude/skills/**'
               - '.github/actions/**'
+              - 'scripts/fetch_nltk_data.py'
               - 'scripts/platform_utils.py'
               - 'scripts/requirements_scripts_tests.txt'
               - '.github/workflows/scripts-tests.yml'
@@ -138,6 +139,16 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r scripts/requirements_scripts_tests.txt
 
+      # Pinned nltk_data commit with sha256 checks and retries (#1076). The
+      # English G2P tests otherwise call nltk.download at import time, which
+      # fetches from raw.githubusercontent.com with no retry and fails the
+      # job on a 503 (Backend.max_conn reached).
+      - name: Fetch pinned NLTK data (for the English G2P)
+        shell: bash
+        run: |
+          python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
+          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
+
       - name: Save the pip cache (dev only)
         if: github.ref == 'refs/heads/dev' && steps.pip-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5.1.0
@@ -148,8 +159,15 @@ jobs:
       - name: Run tests/scripts
         # pytest.ini's addopts add coverage flags for src/python; tests/scripts
         # is not in its testpaths, so override them.
+        # pytest-xdist (from src/python[test]) runs one worker per logical CPU
+        # (4 on the Ubuntu and Windows runners, 3 on macOS). `-n auto` would
+        # count physical cores (psutil is installed), which can be half the
+        # vCPUs.
+        # `--dist loadfile` keeps each file on one worker, so a module-scoped
+        # fixture is built once.
         run: >-
           python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider
+          -n logical --dist loadfile
           ${{ runner.os == 'Linux' && format('--junitxml="{0}/ubuntu-scripts-tests.xml"', runner.temp) || '' }}
 
       - name: Upload Ubuntu scripts JUnit report
@@ -208,6 +226,16 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r scripts/requirements_scripts_tests.txt
 
+      # Pinned nltk_data commit with sha256 checks and retries (#1076). The
+      # English G2P tests otherwise call nltk.download at import time, which
+      # fetches from raw.githubusercontent.com with no retry and fails the
+      # job on a 503 (Backend.max_conn reached).
+      - name: Fetch pinned NLTK data (for the English G2P)
+        shell: bash
+        run: |
+          python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
+          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
+
       - name: Save the pip cache (dev only)
         if: github.ref == 'refs/heads/dev' && steps.pip-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5.1.0
@@ -217,5 +245,8 @@ jobs:
 
       - name: Run tests/scripts
         # pytest.ini's addopts add coverage flags for src/python; tests/scripts
-        # is not in its testpaths, so override them.
-        run: python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider
+        # is not in its testpaths, so override them. One xdist worker per
+        # logical CPU, each file on one worker (see `scripts-tests` above).
+        run: >-
+          python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider
+          -n logical --dist loadfile

@@ -531,7 +531,7 @@ docker pull ghcr.io/ayutaz/piper-plus/wyoming:dev
 
 ### ビルドトリガー
 
-以下のパスが変更されると自動ビルドが実行されます。
+dev への push では、以下のパスが変更されると自動ビルドが実行されます。
 
 - `docker/**`
 - `Dockerfile`
@@ -540,17 +540,20 @@ docker pull ghcr.io/ayutaz/piper-plus/wyoming:dev
 - `CMakeLists.txt`
 - C++ 推論イメージが取り込む `src/cpp/**`、`cmake/**` など (このときは C++ 推論イメージだけを作り直す)
 
+PR では、イメージごとに、そのイメージが取り込むファイルか PR の検査が読むファイルが変わったときだけビルドします (`src/cpp/**` だけ、Python のテストだけの変更ではビルドしません)。詳しくは [docs/ci/pr-vs-dev-matrix.md](../docs/ci/pr-vs-dev-matrix.md) を参照してください。
+
 手動トリガー (`workflow_dispatch`) にも対応しています。
 
 ### テスト
 
 PR では、イメージをビルドしたジョブの中でそのイメージを docker に読み込み、続けて中身を検査します。
 
-- `docker-build.yml` の `build-python-inference` — インポート、OpenAI 互換 API、WebUI、日本語・英語の推論、config の自動検出とフォールバック
+- `docker-build.yml` の `build-python-inference` — インポート、OpenAI 互換 API、WebUI、日本語・英語の推論、config の自動検出とフォールバック、推論の回帰テスト (`.github/actions/docker-inference-regression`)
 - `docker-build.yml` の `build-python-train` — インポート、NLTK データ、英語 G2P
 - `docker-build.yml` の `build-cpp-inference (amd64)` — `piper-plus --version`、推論と config の扱い
 - `docker-build.yml` の `build-webui` — コンテナの起動、日本語・英語の推論
-- `docker-build.yml` の `test-cpp-unit-tests` — `Dockerfile.test` のビルド中に C++ の単体テストを実行
+
+C++ の単体テストは `ci.yml` の `cpp-tests` が回します (`docker/cpp-inference/Dockerfile.test` をビルドする CI のジョブはありません)。
 
 Trivy の脆弱性スキャンも、同じジョブがビルドしたイメージに対して行います (PR では読み込んだイメージ、dev では公開したダイジェスト)。対象は `python-inference` と `cpp-dev` で、SARIF のアップロードと CRITICAL での失敗は `trivy-image-scan` ジョブが行います。`trivy-container-scan.yml` は、週 1 回の schedule と手動実行のときだけ、イメージを新しくビルドしてスキャンします。
 

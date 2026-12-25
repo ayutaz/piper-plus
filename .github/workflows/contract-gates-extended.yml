@@ -246,7 +246,20 @@ jobs:
         # Run on all three OSes. Contract-gate scripts had Windows-only
         # failures (non-UTF-8 console encoding, path separators) that an
         # ubuntu-only matrix never caught — see the QA CI-coverage gap.
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+        # same-repository pull request to dev runs the Ubuntu leg on CircleCI
+        # instead (`bundle-python` of .circleci/offload.toml;
+        # docs/ci/circleci-pilot.md). A push to dev and a forked pull request
+        # run it here.
+        os: >-
+          ${{ fromJSON(
+            github.event_name == 'pull_request' &&
+            github.event.pull_request.base.ref == 'dev' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            vars.CIRCLECI_PR_OFFLOAD != 'false' &&
+            '["macos-latest","windows-latest"]' ||
+            '["ubuntu-latest","macos-latest","windows-latest"]'
+          ) }}
         # These checks only read and compare repository files with Python. On
         # a pull request they run on Ubuntu and Windows (CRLF checkout, cp1252
         # default encoding, path separators); macOS is POSIX with LF like

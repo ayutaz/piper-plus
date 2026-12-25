@@ -54,9 +54,14 @@ def expand_matrix(matrix: dict) -> list[dict]:
     return combos + extra
 
 
-def _test_matrix() -> dict:
+# `test` holds the Ubuntu entries; `test-macos-windows` (the same steps) the
+# macOS and Windows ones, so that only it waits for the `changes` job.
+TEST_JOBS = ("test", "test-macos-windows")
+
+
+def _test_matrices() -> list[dict]:
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    return workflow["jobs"]["test"]["strategy"]["matrix"]
+    return [workflow["jobs"][job]["strategy"]["matrix"] for job in TEST_JOBS]
 
 
 # --- the expansion helper itself ---------------------------------------------
@@ -114,7 +119,7 @@ def test_expand_matrix_applies_exclude_before_include():
 
 @pytest.fixture(scope="module")
 def combos() -> list[dict]:
-    return expand_matrix(_test_matrix())
+    return [c for matrix in _test_matrices() for c in expand_matrix(matrix)]
 
 
 def test_every_os_runs_stable_and_the_pinned_toolchain(combos):
@@ -136,20 +141,22 @@ def test_matrix_has_no_duplicate_or_extra_jobs(combos):
 def test_toolchain_is_an_axis_not_an_include():
     # An include that adds `toolchain` is what overwrote stable; keep the
     # toolchain list an axis so GitHub crosses it with the OS list.
-    matrix = _test_matrix()
-    assert isinstance(matrix.get("toolchain"), list), matrix
-    for entry in matrix.get("include", []) or []:
-        assert "toolchain" not in entry, entry
+    for matrix in _test_matrices():
+        assert isinstance(matrix.get("toolchain"), list), matrix
+        for entry in matrix.get("include", []) or []:
+            assert "toolchain" not in entry, entry
 
 
-def test_every_job_runs_the_full_feature_set():
-    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["test"]
+@pytest.mark.parametrize("job_id", TEST_JOBS)
+def test_every_job_runs_the_full_feature_set(job_id):
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"][job_id]
     runs = [s["run"] for s in job["steps"] if "run" in s]
     assert any("cargo test -p piper-plus-g2p --all-features" in r for r in runs), runs
 
 
-def test_job_name_and_toolchain_input_use_the_matrix_toolchain():
-    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["test"]
+@pytest.mark.parametrize("job_id", TEST_JOBS)
+def test_job_name_and_toolchain_input_use_the_matrix_toolchain(job_id):
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"][job_id]
     assert "${{ matrix.toolchain }}" in job["name"]
     toolchain_steps = [s for s in job["steps"] if str(s.get("uses", "")).startswith("dtolnay/rust-toolchain@")]
     assert len(toolchain_steps) == 1

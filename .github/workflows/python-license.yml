@@ -118,6 +118,15 @@ jobs:
               - '.github/workflows/python-license.yml'
 
   gates:
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-python` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -132,12 +141,33 @@ jobs:
   wheel-consumer:
     name: Wheels (${{ matrix.os }}, Python ${{ matrix.python }})
     needs: changes
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs the Ubuntu legs on CircleCI
+    # instead (`bundle-python` of .circleci/offload.toml;
+    # docs/ci/circleci-pilot.md); `os` below leaves them out. Without a
+    # packaging change no macOS / Windows leg is left either, and an empty
+    # matrix is an error, so the job is left out. A push to dev and a forked
+    # pull request run every leg here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false' &&
+      needs.changes.outputs.packaging != 'true') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        os: >-
+          ${{ fromJSON(
+            github.event_name == 'pull_request' &&
+            github.event.pull_request.base.ref == 'dev' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            vars.CIRCLECI_PR_OFFLOAD != 'false' &&
+            '["windows-latest","macos-latest"]' ||
+            '["ubuntu-24.04","windows-latest","macos-latest"]'
+          ) }}
         # Every CPython src/python_run/pyproject.toml declares
         # (tests/scripts/test_python_version_matrix.py, #1105). 3.12 and 3.14
         # run on Ubuntu only: the dependency closure differs by version, not

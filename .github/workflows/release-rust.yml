@@ -46,10 +46,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: dtolnay/rust-toolchain@stable
+      # Never saves: a release dispatch is the sole reader of its entry
+      # (docs/ci/actions-cache.md).
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust -> target
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          save-if: false
       - uses: actions/setup-python@v6.3.0
         with:
           python-version: '3.13'
