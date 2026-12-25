@@ -1212,6 +1212,40 @@ def _listed_sha256(text: str, filename: str) -> str:
     raise ValueError(f"{filename} is not in the published checksums")
 
 
+# tarfile's extraction filters (Python 3.12+, backported to 3.11.4+).
+_TAR_FILTERS = hasattr(tarfile, "data_filter")
+
+
+def _inside(root: Path, path: Path) -> bool:
+    return os.path.commonpath([str(root), str(path)]) == str(root)
+
+
+def _safe_tar_members(tf: tarfile.TarFile, dest: Path) -> list[tarfile.TarInfo]:
+    """Every member, after checking that none writes or links outside
+    ``dest`` (an absolute path, ``..``, a symlink or hard link pointing out,
+    a device file); ValueError otherwise, before anything is written. The
+    same members tarfile's ``data`` filter refuses."""
+    root = Path(os.path.realpath(dest))
+    members = tf.getmembers()
+    for member in members:
+        name = member.name
+        if os.path.isabs(name) or ".." in Path(name).parts:
+            raise ValueError(f"member {name!r} is outside the destination")
+        target = Path(os.path.realpath(root / name))
+        if not _inside(root, target):
+            raise ValueError(f"member {name!r} is outside the destination")
+        if member.issym() or member.islnk():
+            link = member.linkname
+            base = target.parent if member.issym() else root
+            if os.path.isabs(link) or not _inside(
+                root, Path(os.path.realpath(base / link))
+            ):
+                raise ValueError(f"link {name!r} -> {link!r} points outside")
+        elif not (member.isfile() or member.isdir()):
+            raise ValueError(f"member {name!r} is not a file, directory or link")
+    return members
+
+
 def _extract(archive: Path, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     name = archive.name
@@ -1221,14 +1255,17 @@ def _extract(archive: Path, dest: Path) -> None:
                 zf.extractall(dest)
         elif re.search(r"\.(tar|tar\.gz|tgz|tar\.xz|txz|tar\.bz2)$", name):
             with tarfile.open(archive) as tf:
-                if hasattr(tarfile, "data_filter"):
-                    tf.extractall(dest, filter="data")
-                else:  # pragma: no cover - Python without the extraction filters
-                    tf.extractall(dest)  # noqa: S202
+                members = _safe_tar_members(tf, dest)
+                if _TAR_FILTERS:
+                    tf.extractall(dest, members=members, filter="data")
+                else:
+                    # Each member was checked above (_safe_tar_members).
+                    for member in members:
+                        tf.extract(member, dest)  # noqa: S202
         else:  # a bare binary
             shutil.copy2(archive, dest / name)
             (dest / name).chmod(0o755)
-    except (tarfile.TarError, zipfile.BadZipFile) as exc:
+    except (tarfile.TarError, zipfile.BadZipFile, ValueError) as exc:
         raise ValueError(f"{name}: {exc}") from exc
 
 

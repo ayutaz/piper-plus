@@ -529,15 +529,21 @@ def render_markdown(report: dict) -> str:
     out = [
         f"## CircleCI usage of {report['project']}",
         "",
-        f"Period: {report['since']} to {report['until']} ({report['days']:g} days, "
-        f"{report['pipelines']} pipelines).",
+        (
+            f"Period: {report['since']} to {report['until']} ({report['days']:g} days, "
+            f"{report['pipelines']} pipelines)."
+        ),
         "",
-        f"Effective length: {report['effective_hours']:.1f} hours, from the first "
-        f"pipeline that ran a job ({report['effective_since']}) to the end of the "
-        "period. The monthly figures are scaled by this length.",
+        (
+            f"Effective length: {report['effective_hours']:.1f} hours, from the first "
+            f"pipeline that ran a job ({report['effective_since']}) to the end of the "
+            "period. The monthly figures are scaled by this length."
+        ),
         "",
-        "| job | resource class | credits/min | runs | success | failed | other "
-        "| minutes | avg min | credits | monthly credits |",
+        (
+            "| job | resource class | credits/min | runs | success | failed | other "
+            "| minutes | avg min | credits | monthly credits |"
+        ),
         "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for j in report["jobs"]:
@@ -553,18 +559,22 @@ def render_markdown(report: dict) -> str:
         )
     out += [
         "",
-        "Credits are billed per job run as ceil(minutes) x credits/min (CircleCI "
-        "rounds each job up to the minute); the minutes columns are the unrounded "
-        "duration of the job details (else started_at to stopped_at). The resource "
-        'class is the one the run used (job details); "(config)" marks a class '
-        "read from the CircleCI config instead. Docker compute only (no storage or "
-        "network). A job still running or never started has no minutes. Monthly = "
-        f"credits x {MONTH_DAYS} x 24 / effective hours.",
+        (
+            "Credits are billed per job run as ceil(minutes) x credits/min (CircleCI "
+            "rounds each job up to the minute); the minutes columns are the unrounded "
+            "duration of the job details (else started_at to stopped_at). The resource "
+            'class is the one the run used (job details); "(config)" marks a class '
+            "read from the CircleCI config instead. Docker compute only (no storage or "
+            "network). A job still running or never started has no minutes. Monthly = "
+            f"credits x {MONTH_DAYS} x 24 / effective hours."
+        ),
         "",
         f"- Total credits in the period: {report['total_credits']:,}",
-        f"- Monthly estimate: {report['monthly_credits']:,} credits "
-        f"({_fmt(report['target_percent'])}% of the target {report['target']:,}, "
-        f"{_fmt(report['budget_percent'])}% of the budget {report['budget']:,})",
+        (
+            f"- Monthly estimate: {report['monthly_credits']:,} credits "
+            f"({_fmt(report['target_percent'])}% of the target {report['target']:,}, "
+            f"{_fmt(report['budget_percent'])}% of the budget {report['budget']:,})"
+        ),
     ]
     if report["short_period"]:
         out.append(
@@ -586,8 +596,10 @@ def render_markdown(report: dict) -> str:
     if report["candidates"]:
         out += [
             "",
-            "Over the target. Candidates to take out of .circleci/offload.toml "
-            "(largest monthly credits first):",
+            (
+                "Over the target. Candidates to take out of .circleci/offload.toml "
+                "(largest monthly credits first):"
+            ),
             "",
         ]
         for c in report["candidates"]:

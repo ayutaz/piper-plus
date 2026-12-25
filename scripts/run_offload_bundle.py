@@ -398,9 +398,12 @@ def clean_checkout(workspace: Path, out_dir: Path) -> None:
         cmd += ["-e", f"/{keep.strip('/')}/"]
     try:
         rel = out_dir.resolve().relative_to(workspace.resolve())
-        cmd += ["-e", f"/{rel.as_posix()}/"]
     except ValueError:
-        pass
+        # out_dir is outside the workspace (/tmp/run-steps on CircleCI):
+        # git clean does not reach it, so nothing needs excluding.
+        rel = None
+    if rel is not None:
+        cmd += ["-e", f"/{rel.as_posix()}/"]
     subprocess.run(cmd, cwd=workspace, check=True)
 
 

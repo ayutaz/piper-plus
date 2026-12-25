@@ -1786,3 +1786,60 @@ def test_setup_python_only_warns_without_libpython(tmp_path, monkeypatch):
     )
     assert rc == 0
     assert (tmp_path / "after.txt").read_text().strip() == "after"
+
+
+def _evil_tar(path: Path, kind: str) -> Path:
+    import io
+    import tarfile
+
+    with tarfile.open(path, "w:gz") as tf:
+        if kind in ("dotdot", "absolute"):
+            data = b"evil\n"
+            info = tarfile.TarInfo(
+                "../evil.txt" if kind == "dotdot" else "/tmp/piper-evil.txt"
+            )
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+        else:
+            info = tarfile.TarInfo("link")
+            info.type = tarfile.SYMTYPE if kind.startswith("sym") else tarfile.LNKTYPE
+            info.linkname = "/etc/passwd" if kind.endswith("abs") else "../../outside"
+            tf.addfile(info)
+    return path
+
+
+@pytest.mark.parametrize("filters", [True, False], ids=["data-filter", "fallback"])
+@pytest.mark.parametrize("kind", ["dotdot", "absolute", "sym", "symabs", "hard"])
+def test_extract_refuses_a_tar_that_points_outside_dest(
+    tmp_path, monkeypatch, kind, filters
+):
+    # Every member is checked before anything is written, with or without
+    # tarfile's extraction filters (Python 3.12+, and 3.11.4+ backports).
+    if not filters:
+        monkeypatch.setattr(runner, "_TAR_FILTERS", False)
+    archive = _evil_tar(tmp_path / "evil.tar.gz", kind)
+    dest = tmp_path / "a" / "dest"
+    with pytest.raises(ValueError, match=r"evil\.tar\.gz"):
+        runner._extract(archive, dest)
+    assert list(dest.iterdir()) == []
+    assert not (tmp_path / "a" / "evil.txt").exists()
+
+
+@pytest.mark.parametrize("filters", [True, False], ids=["data-filter", "fallback"])
+def test_extract_keeps_a_tar_inside_dest(tmp_path, monkeypatch, filters):
+    import io
+    import tarfile
+
+    if not filters:
+        monkeypatch.setattr(runner, "_TAR_FILTERS", False)
+    archive = tmp_path / "ok.tar.gz"
+    with tarfile.open(archive, "w:gz") as tf:
+        data = b"#!/bin/sh\necho ok\n"
+        info = tarfile.TarInfo("pkg/bin/tool")
+        info.size, info.mode = len(data), 0o755
+        tf.addfile(info, io.BytesIO(data))
+        link = tarfile.TarInfo("pkg/tool")
+        link.type, link.linkname = tarfile.SYMTYPE, "bin/tool"
+        tf.addfile(link)
+    runner._extract(archive, tmp_path / "dest")
+    assert (tmp_path / "dest" / "pkg" / "tool").read_bytes() == data
