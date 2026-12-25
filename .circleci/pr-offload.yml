@@ -464,13 +464,18 @@ jobs:
           # entry stays small. A cache key is written once (later saves of
           # the same key are skipped).
           name: Trim the target directory before saving the cache
-          working_directory: src/rust/target/debug
+          # Best effort: the trim only keeps the cache entry small, so a
+          # layout it does not expect must not fail a job whose tests passed.
           command: |
+            cd src/rust/target/debug 2>/dev/null || { echo "no src/rust/target/debug"; exit 0; }
             rm -rf incremental examples
-            find . -maxdepth 1 -type f ! -name '*.so*' -delete
-            find deps .fingerprint build -maxdepth 1 \
-              \( -name 'piper*' -o -name 'libpiper*' -o -name 'test_*' \) -exec rm -rf {} +
-            find deps -maxdepth 1 -type f -perm -u+x ! -name '*.so' -delete
+            find . -maxdepth 1 -type f ! -name '*.so*' -delete 2>/dev/null || true
+            for d in deps .fingerprint build; do
+              [ -d "$d" ] || continue
+              find "$d" -maxdepth 1 \( -name 'piper*' -o -name 'libpiper*' -o -name 'test_*' \) \
+                -exec rm -rf {} + 2>/dev/null || true
+            done
+            [ -d deps ] && find deps -maxdepth 1 -type f -perm -u+x ! -name '*.so' -delete 2>/dev/null
             du -sh .. ~/.cargo/registry ~/.cache/ort.pyke.io 2>/dev/null || true
       - save_cache:
           key: v1-rust-tests-ubuntu-{{ arch }}-{{ checksum "/tmp/rust-toolchain-version" }}-{{ checksum "src/rust/Cargo.lock" }}
