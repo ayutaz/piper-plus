@@ -52,10 +52,14 @@ commands:
       - run:
           name: Merge origin/dev into the head
           command: |
+            # The pull request head, before the merge. When the head already
+            # contains dev the merge below creates no commit, so HEAD^1 is not
+            # the head; stop-unless-workflow-paths reads this file instead.
+            git rev-parse HEAD > /tmp/pr-head-sha
             git fetch --no-tags origin +refs/heads/dev:refs/remotes/origin/dev
             git -c user.name=circleci -c user.email=circleci@localhost \
               merge --no-edit --no-ff origin/dev
-            git log -1 --format='tested %H (head %s)' HEAD^1
+            echo "head $(cat /tmp/pr-head-sha), tested $(git rev-parse HEAD)"
 
   stop-unless-workflow-paths:
     description: >-
@@ -91,14 +95,19 @@ commands:
             path = os.path.join(".github", "workflows", os.environ["OFFLOAD_WORKFLOW"])
             with open(path, encoding="utf-8") as f:
                 spec = m._triggers(yaml.safe_load(f))["pull_request"]
-            # HEAD is the merge of origin/dev into the head (HEAD^1); the
-            # pull request's files are the head's changes since the fork point.
+            # The pull request's files are the head's changes since the fork
+            # point from dev. The head is recorded before the merge
+            # (checkout-merged-with-dev): HEAD is not the head when the merge
+            # made a commit, and HEAD^1 is not the head when it made none.
+            with open("/tmp/pr-head-sha", encoding="utf-8") as f:
+                head = f.read().strip()
             base = subprocess.check_output(
-                ["git", "merge-base", "HEAD^1", "origin/dev"], text=True
+                ["git", "merge-base", head, "origin/dev"], text=True
             ).strip()
             files = subprocess.check_output(
-                ["git", "diff", "--name-only", base, "HEAD^1"], text=True
+                ["git", "diff", "--name-only", base, head], text=True
             ).split()
+            print(f"{len(files)} file(s) changed since {base[:12]}")
             own = any(f.startswith(".circleci/") for f in files)
             sys.exit(0 if own or m.path_filter_passes(spec, files) else 3)
             PY

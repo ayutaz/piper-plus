@@ -99,3 +99,15 @@ def test_gate_reads_the_map_from_dev():
     gate = (WORKFLOWS / "required_status_check_gate.yml").read_text(encoding="utf-8")
     assert ".circleci/offload.toml" in gate
     assert "scripts/check_circleci_offload.py" in gate
+
+
+def test_path_check_reads_the_head_recorded_before_the_merge():
+    """When the head already contains dev, `git merge` makes no commit and
+    HEAD^1 is dev, not the head: a path check on HEAD^1 then sees no change
+    and ends the job green without testing (seen on the PR that added it)."""
+    doc = _circle()
+    checkout = doc["commands"]["checkout-merged-with-dev"]["steps"][1]["run"]["command"]
+    assert checkout.index("/tmp/pr-head-sha") < checkout.index("merge --no-edit")
+    stop = doc["commands"]["stop-unless-workflow-paths"]["steps"][0]["run"]["command"]
+    assert "/tmp/pr-head-sha" in stop
+    assert "\"HEAD^1\"" not in stop  # not passed to git
