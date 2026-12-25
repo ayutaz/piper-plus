@@ -607,6 +607,28 @@ def test_g2p_rust_macos_filter_covers_the_swift_ffi_surface() -> None:
     assert set(ffi) <= set(_filters("g2p-rust-ci.yml", "changes")["macos"])
 
 
+def test_g2p_python_macos_job_adds_no_stage_to_ubuntu_and_windows() -> None:
+    """Only the macOS job waits for `changes`, as scripts-tests.yml does.
+
+    A `needs` on the whole matrix made Ubuntu and Windows queue again behind
+    the filter job when few runners were free.
+    """
+    jobs = _workflow("g2p-python-ci.yml")["jobs"]
+    assert "needs" not in jobs["test"]
+    assert "macos" not in str(jobs["test"]["strategy"]["matrix"])
+    assert jobs["test-macos"]["needs"] == "changes"
+    assert jobs["test-macos"]["if"] == "needs.changes.outputs.macos == 'true'"
+
+
+def test_g2p_python_macos_runs_every_version_on_the_push_to_dev() -> None:
+    versions = [str(v) for v in _workflow("g2p-python-ci.yml")["jobs"]["test"]["strategy"]["matrix"]["python-version"]]
+    mac = "g2p-python-ci.yml::test (macos-latest, {})"
+    push = {k for k in _keys("push", None) if k.startswith("g2p-python-ci.yml::test (macos")}
+    assert push == {mac.format(v) for v in versions}
+    pr = {k for k in _keys("pull_request", ["src/python/g2p/uv.lock"]) if k.startswith("g2p-python-ci.yml::test (macos")}
+    assert pr == {G2P_PY_MAC}
+
+
 def test_cpp_macos_lists_are_the_same() -> None:
     """ci.yml (cpp-tests) and test-japanese-tts.yml build the same C++ sources."""
 

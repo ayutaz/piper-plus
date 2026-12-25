@@ -224,10 +224,13 @@ Rust / Python / C# の変更は、PR で Ubuntu と Windows を回し、macOS �
   にも合わない `include` は新しい組み合わせになり、`macos-15` が戻る)。
 - `release-shared-lib.yml` の G2P の job は matrix ごと job の `if:` で skip し、`build-shared` の
   macOS は `include` の式から外す。
-- `go-ci.yml` / `g2p-rust-ci.yml` は Windows と同じ `changes` job に `macos` の filter を足し、
-  `g2p-python-ci.yml` は `changes` job を新設した (この workflow は `workflow_call` の対象では
-  ないが、権限を足さないよう同じく `token: ''`)。3 つとも Ubuntu の要素が残るので matrix は空に
-  ならない。
+- `go-ci.yml` / `g2p-rust-ci.yml` は Windows の絞り込みで `changes` を待つようになった matrix に
+  `macos` の filter を足した (待つ job は増えない)。`g2p-python-ci.yml` は `changes` job を新設し、
+  `scripts-tests.yml` の macOS と同じく macOS を matrix から別の job (`test-macos`、表示名は
+  `test (macos-latest, <版>)` のまま) に分け、`needs: changes` はその job だけに付けた。Ubuntu と
+  Windows の `test` は `changes` を待たない (runner が少ない時間に段ごとに並び直さないため)。
+  `test-macos` は PR では 3.13、dev の push・tag・dispatch では `test` と同じ 3.11〜3.15 を回す。
+  release の `publish` は `test-macos` も待つ (以前は `build` が `test` の macOS を待っていた)。
 - `changes` job は Linux で数十秒。matrix の job はその後に始まるので、Ubuntu と Windows の開始も
   その分遅れる。
 
