@@ -1980,9 +1980,6 @@ internal static partial class Program
         stream.Flush();
     }
 
-    // ----------------------------------------------------------------
-    // Logging helpers — all output goes to stderr
-    // ----------------------------------------------------------------
     /// <summary>
     /// Reads a float flag with the invariant culture, as every other runtime
     /// does. System.CommandLine's own parser follows the current culture, so
@@ -2002,6 +1999,9 @@ internal static partial class Program
         return default;
     }
 
+    // ----------------------------------------------------------------
+    // Logging helpers — all output goes to stderr
+    // ----------------------------------------------------------------
     private static void LogError(string message)
     {
         Console.Error.WriteLine($"[ERR] {message}");
