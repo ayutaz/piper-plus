@@ -1,6 +1,7 @@
 using System.CommandLine;
 using System.CommandLine.Parsing;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -147,6 +148,7 @@ internal static partial class Program
         {
             Description = "Generator noise scale (default: 0.4)",
             DefaultValueFactory = _ => 0.4f,
+            CustomParser = ParseInvariantFloat,
         };
 
         // --length_scale / --length-scale
@@ -154,6 +156,7 @@ internal static partial class Program
         {
             Description = "Phoneme length scale (default: 1.0)",
             DefaultValueFactory = _ => 1.0f,
+            CustomParser = ParseInvariantFloat,
         };
 
         // --noise_w / --noise-w
@@ -161,6 +164,7 @@ internal static partial class Program
         {
             Description = "Duration predictor noise (default: 0.5)",
             DefaultValueFactory = _ => 0.5f,
+            CustomParser = ParseInvariantFloat,
         };
 
         // --sentence_silence / --sentence-silence
@@ -168,6 +172,7 @@ internal static partial class Program
         {
             Description = "Seconds of silence after each sentence (default: 0.2)",
             DefaultValueFactory = _ => 0.2f,
+            CustomParser = ParseInvariantFloat,
         };
 
         // --text / -t
@@ -1973,6 +1978,25 @@ internal static partial class Program
         }
 
         stream.Flush();
+    }
+
+    /// <summary>
+    /// Reads a float flag with the invariant culture, as every other runtime
+    /// does. System.CommandLine's own parser follows the current culture, so
+    /// under de-DE "2.5" became 25 and "0.5" became 5 (the "." is a group
+    /// separator there), the same class of bug as #1236.
+    /// </summary>
+    private static float ParseInvariantFloat(ArgumentResult result)
+    {
+        string token = result.Tokens.Count > 0 ? result.Tokens[^1].Value : string.Empty;
+        if (float.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out float value))
+        {
+            return value;
+        }
+
+        string name = result.Parent is OptionResult option ? option.Option.Name : "option";
+        result.AddError($"Cannot parse argument '{token}' for option '{name}' as expected type 'System.Single'.");
+        return default;
     }
 
     // ----------------------------------------------------------------
