@@ -155,6 +155,25 @@ GUARD_TERMS = (
 )
 # Any job `if` that reads these decides by fork.
 JOB_FORK_TERMS = ("head.repo.full_name", "head.repo.fork")
+# The one exception: the CircleCI PR offload (.circleci/offload.toml)
+# leaves a job out of a same-repository pull request, which CircleCI runs
+# instead, with `!( ... same repository ... && <switch> )`. A fork's pull
+# request always runs that job, so it is not a fork guard.
+OFFLOAD_SWITCH = "vars.CIRCLECI_PR_OFFLOAD!='false'"
+
+
+def _is_offload_exemption(job_if: str) -> bool:
+    """``job_if`` (squashed) is ``!( ... )`` around the offload switch."""
+    expr = job_if
+    if expr.startswith("${{") and expr.endswith("}}"):
+        expr = expr[3:-2]
+    return (
+        expr.startswith("!(")
+        and expr.endswith(")")
+        and OFFLOAD_SWITCH in expr
+        and _squash(FORK_GUARD) in expr
+        and "||" not in expr
+    )
 
 
 def _unwrap(expr: str) -> str:
@@ -355,7 +374,7 @@ def check(root: Path) -> list[str]:
             if not isinstance(job, dict):
                 continue
             job_if = _squash(str(job.get("if", "")))
-            if any(term in job_if for term in JOB_FORK_TERMS):
+            if any(term in job_if for term in JOB_FORK_TERMS) and not _is_offload_exemption(job_if):
                 errors.append(
                     f"{wf.name} / {job_id}: job-level fork guard skips the whole "
                     "job on forks; guard the comment step instead"

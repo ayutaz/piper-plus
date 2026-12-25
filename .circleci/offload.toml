@@ -21,3 +21,13 @@ gha_job = "tests/scripts (ubuntu-latest)"
 circleci_job = "rust-tests-ubuntu"
 workflow = "rust-tests"
 gha_job = "tests (ubuntu-24.04)"
+
+[[job]]
+circleci_job = "lint-gates"
+workflow = "Lint and gates"
+gha_job = "Lint and gates"
+
+[[job]]
+circleci_job = "cpp-abi-check"
+workflow = "C++ ABI Compliance Check"
+gha_job = "ABI diff (libpiper_plus.so head vs base)"
