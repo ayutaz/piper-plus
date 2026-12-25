@@ -111,15 +111,3 @@ def test_path_check_reads_the_head_recorded_before_the_merge():
     stop = doc["commands"]["stop-unless-workflow-paths"]["steps"][0]["run"]["command"]
     assert "/tmp/pr-head-sha" in stop
     assert "\"HEAD^1\"" not in stop  # not passed to git
-
-
-def test_python_steps_do_not_pass_the_actions_variables_through_bash_env():
-    """Every child bash sources $BASH_ENV, so a RUNNER_OS exported there
-    overrides the one a test sets for a bash it starts
-    (test_check_python_test_selection.py failed that way on CircleCI)."""
-    doc = _circle()
-    setup = doc["commands"]["python-tests-setup"]["steps"][0]["run"]["command"]
-    assert "RUNNER_OS=Linux" in setup
-    assert "BASH_ENV" not in setup.split("RUNNER_OS=Linux", 1)[1].split("pip install", 1)[0]
-    step = doc["commands"]["python-tests-step"]["steps"][0]["run"]["command"]
-    assert 'env.pop("BASH_ENV", None)' in step

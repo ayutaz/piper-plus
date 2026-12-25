@@ -512,20 +512,21 @@ CircleCI の status も来ないので、gate は pending のまま止まる (�
 
 ### credit の見積もり
 
-見積もり (2026-12-25、直近 3 日の Actions の実績から。CircleCI での実測は PR offload を入れた PR で取る):
+見積もり (2026-12-25。回数は直近 3 日の Actions の実績、1 回の時間は PR offload を入れた PR の
+CircleCI での実測):
 
-| job | resource class | 1 回の見込み | 回数の見込み (月) | credit (月) |
+| job | resource class | 1 回の実測 | 回数の見込み (月) | credit (月) |
 |---|---|---|---|---|
-| `scripts-tests-ubuntu` | small (5/分) | 約 3 分・約 15 | 同じリポジトリの PR の push ごと (約 1,500) | 約 23,000 |
-| `python-tests-ubuntu-3-13` | large (20/分) | 約 11 分・約 220 (paths に当たらなければ数秒で止まる) | `python-tests.yml` の paths に当たる push (約 1,000) | 約 220,000 |
-| `rust-tests-ubuntu` | large (20/分) | 約 8 分・約 160 (同上) | `rust-tests.yml` の paths に当たる push (約 840) | 約 135,000 |
+| `scripts-tests-ubuntu` | small (5/分) | 約 14 分・約 70 | 同じリポジトリの PR の push ごと (約 1,340) | 約 94,000 |
+| `rust-tests-ubuntu` | large (20/分) | 約 9.5 分・約 190 (paths に当たらなければ数秒で止まる) | `rust-tests.yml` の paths に当たる push (約 840) | 約 160,000 |
 
-合計は約 38 万 credit で、公開リポジトリの Linux の無料枠 (月 400,000) の内に収まる見込み。余裕が
-小さいので、`python-tests.yml` の Ubuntu は 3.13 だけを移し、3.11 / 3.14 は Actions に残した。
-large にしたのは、2 CPU / 4 GB では pytest の worker と Rust の onnx の test binary のリンクが
-メモリ不足で落ちたため (手元の再現)。`dev` への push でも pipeline は起動するが、workflow
-`pr-offload` は job を作らない。job を足すときは、CircleCI の Insights で 1 回の credit を確かめて
-この表を書き直す。
+合計は約 25 万 credit で、公開リポジトリの Linux の枠 (月 400,000) の内に収まる見込み。この枠を超えた
+ときの挙動 (止まるか) は公式の文書に無く、残りも web app に表示されないので、枠の内に収める。
+`python-tests` の Ubuntu 3.13 も試したが、large で約 20 分 (約 440 credit) かかり、月約 43 万で
+これだけで枠を超えるので、Actions に残した。Rust を large にしたのは、2 CPU / 4 GB では onnx の
+test binary のリンクがメモリ不足で落ちたため (手元の再現)。`dev` への push でも pipeline は起動するが、
+workflow `pr-offload` は job を作らない。job を足すときは、CircleCI の Insights で 1 回の credit を
+確かめてこの表を書き直す。
 
 ## Skills / entrypoints
 

@@ -26,24 +26,6 @@ executors:
     environment:
       PYTHONUTF8: "1"
 
-  # The Linux entries of python-tests.yml (python-tests-ubuntu-3-13).
-  python-tests:
-    parameters:
-      version:
-        type: string
-    docker:
-      - image: cimg/python:<< parameters.version >>
-    # 4 vCPU / 8 GB (20 credits/min). On medium (2 vCPU / 4 GB) the unit
-    # step's two pytest workers (-n 2) were killed in the torch.compile and
-    # ONNX export tests (test_compile_resume_order.py,
-    # test_m3_inference_pipeline.py, test_python313_migration.py) in a local
-    # run of this job limited to 2 CPUs / 4 GB. The Actions runner it
-    # replaces has 4 vCPU / 16 GB.
-    resource_class: large
-    working_directory: ~/piper-plus
-    environment:
-      PYTHONUTF8: "1"
-
 commands:
   checkout-merged-with-dev:
     description: Check out the head merged into the current dev, like refs/pull/N/merge.
@@ -120,144 +102,6 @@ commands:
               exit "$rc"
             fi
 
-  python-tests-setup:
-    description: Give the python-tests.yml steps what an Actions Linux runner gives them.
-    steps:
-      - run:
-          name: Set up the Actions step environment, uv and PyYAML
-          command: |
-            mkdir -p /tmp/runner-temp
-            : > /tmp/github_env
-            # RUNNER_OS / RUNNER_TEMP are read by the step scripts, and
-            # GITHUB_WORKSPACE by the skip log plugin
-            # (scripts/pytest_plugins/piper_plus_skip_log.py) to write test
-            # IDs relative to the repository root. GITHUB_ENV is the file a
-            # step appends NAME=value to. python-tests-step reads these from
-            # /tmp/gha_env and passes them to the step only, not through
-            # $BASH_ENV: every child bash sources $BASH_ENV, which would
-            # override the RUNNER_OS a test sets for a bash it starts.
-            {
-              echo 'RUNNER_OS=Linux'
-              echo 'RUNNER_TEMP=/tmp/runner-temp'
-              echo "GITHUB_WORKSPACE=$PWD"
-              echo 'GITHUB_ENV=/tmp/github_env'
-            } > /tmp/gha_env
-            python -m pip install --upgrade pip
-            # uv for the `uv pip install --system` lines (astral-sh/setup-uv
-            # on Actions); PyYAML to read the workflow.
-            python -m pip install uv pyyaml
-            python --version
-            uv --version
-
-  python-tests-step:
-    description: Run one step of python-tests.yml's test job as Actions runs it on Linux.
-    parameters:
-      step:
-        type: string
-      python-version:
-        type: string
-    steps:
-      - run:
-          name: << parameters.step >>
-          no_output_timeout: 20m
-          environment:
-            GHA_STEP: << parameters.step >>
-            GHA_PYTHON_VERSION: << parameters.python-version >>
-          command: |
-            python - \<<'PY'
-            import os
-            import subprocess
-            import sys
-
-            import yaml
-
-            name = os.environ["GHA_STEP"]
-            path = ".github/workflows/python-tests.yml"
-            with open(path, encoding="utf-8") as f:
-                steps = yaml.safe_load(f)["jobs"]["test"]["steps"]
-            found = [s for s in steps if s.get("name") == name]
-            if len(found) != 1:
-                sys.exit(f"{path} has {len(found)} steps named {name!r}")
-            step = found[0]
-            cond = str(step.get("if", ""))
-            if "'Windows'" in cond and "!=" not in cond or "'macOS'" in cond and "!=" not in cond:
-                sys.exit(f"{name!r} does not run on Linux (if: {cond})")
-            script = step["run"].replace(
-                "${{ matrix.python-version }}", os.environ["GHA_PYTHON_VERSION"]
-            )
-            env = dict(os.environ)
-            # Actions starts no step with BASH_ENV; CircleCI's would be
-            # sourced by every bash the tests start.
-            env.pop("BASH_ENV", None)
-            with open("/tmp/gha_env", encoding="utf-8") as f:
-                for line in f.read().splitlines():
-                    key, sep, value = line.partition("=")
-                    if sep:
-                        env[key] = value
-            for key, value in (step.get("env") or {}).items():
-                env[key] = str(value)
-            if "${{" in script or any("${{" in str(v) for v in (step.get("env") or {}).values()):
-                sys.exit(f"{name!r} reads an Actions expression this job does not provide")
-            shell = step.get("shell")
-            if shell == "bash":
-                cmd = ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script]
-            elif shell is None:
-                cmd = ["bash", "-e", "-c", script]
-            else:
-                sys.exit(f"{name!r} uses shell {shell!r}")
-            github_env = env["GITHUB_ENV"]
-            open(github_env, "w").close()
-            code = subprocess.run(cmd, env=env).returncode
-            # A NAME=value a step appends to GITHUB_ENV reaches the later
-            # steps, as on Actions.
-            with open(github_env, encoding="utf-8") as f, open(
-                "/tmp/gha_env", "a", encoding="utf-8"
-            ) as out:
-                for line in f.read().splitlines():
-                    if not line.strip():
-                        continue
-                    key, sep, value = line.partition("=")
-                    if not sep or "<" in key or "\n" in value:
-                        sys.exit(f"{name!r} wrote a GITHUB_ENV line this job cannot read: {line!r}")
-                    out.write(f"{key}={value}\n")
-            sys.exit(code)
-            PY
-
-  python-tests-linux:
-    description: The Linux steps of python-tests.yml's test job, in its order.
-    parameters:
-      python-version:
-        type: string
-    steps:
-      - python-tests-setup
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Read locked OpenJTalk version (Unix)" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Record skipped tests" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Install system dependencies (Ubuntu)" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Install Python dependencies (Unix)" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Build Cython extensions (Unix)" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Fetch pinned NLTK data (for the English G2P)" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run unit tests (Unix)" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run integration tests (Unix only)" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run inference tests (Unix only)" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run training tests (Unix only)" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run benchmark tests (Unix only)" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Check every test is selected by a CI step" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Install runtime package dependencies (Unix)" }
-      - when:
-          condition:
-            equal: ["3.14", "<< parameters.python-version >>"]
-          steps:
-            - python-tests-step: { python-version: << parameters.python-version >>, step: "Smoke test the Python 3.14 distribution wheel" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run runtime phonemization tests" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run runtime full tests (config, training manager, CLI, timing, streaming, short-text, zh-en, g2p-parallel, webui, http_server, text_splitter contract)" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run G2P package tests (multilingual phonemizers, ssml, snapshots, zh-en loanword)" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run runtime speaker embedding tests" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run runtime short-text mitigation tests" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run legacy tests (speaker_encoder, phoneme_ids, sampler)" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run benchmark tool tests" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run Wyoming integration tests" }
-      - python-tests-step: { python-version: << parameters.python-version >>, step: "Fail on tests skipped without an allowlist entry" }
-
 jobs:
   scripts-tests-ubuntu:
     # The Ubuntu axis of scripts-tests.yml (`tests/scripts (ubuntu-latest)`).
@@ -287,15 +131,6 @@ jobs:
           command: python scripts/check_orphan_test_files.py
       - store_test_results:
           path: test-results
-
-  python-tests-ubuntu-3-13:
-    # python-tests (ubuntu-24.04, 3.13). 3.11 / 3.14 stay on Actions: one
-    # CircleCI entry keeps the credit use inside the free plan.
-    executor: { name: python-tests, version: "3.13" }
-    steps:
-      - checkout-merged-with-dev
-      - stop-unless-workflow-paths: { workflow: python-tests.yml }
-      - python-tests-linux: { python-version: "3.13" }
 
   rust-tests-ubuntu:
     # The Ubuntu axis of rust-tests.yml (`tests (ubuntu-24.04)`). Same
@@ -505,5 +340,4 @@ workflows:
     when: pipeline.event.name == "pull_request"
     jobs:
       - scripts-tests-ubuntu
-      - python-tests-ubuntu-3-13
       - rust-tests-ubuntu

@@ -18,11 +18,6 @@ workflow = "Scripts Tests"
 gha_job = "tests/scripts (ubuntu-latest)"
 
 [[job]]
-circleci_job = "python-tests-ubuntu-3-13"
-workflow = "python-tests"
-gha_job = "python-tests (ubuntu-24.04, 3.13)"
-
-[[job]]
 circleci_job = "rust-tests-ubuntu"
 workflow = "rust-tests"
 gha_job = "tests (ubuntu-24.04)"
