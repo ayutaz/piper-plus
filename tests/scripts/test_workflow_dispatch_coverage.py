@@ -154,6 +154,7 @@ def test_dispatch_is_expanded_on_a_feature_branch() -> None:
 # of a switch. Each use left in a branch workflow, with why a dispatch on a
 # feature branch must not take it (publishing, a dev-only baseline or cache).
 PUSH_ONLY_SWITCHES = {
+    "build-linux-armv7.yml": (1, "the concurrency group puts dev pushes in one group so a dev run is not cancelled; it selects no job"),
     "codeql.yml": (1, "the path filter runs on a pull request and a push; a schedule and a dispatch analyze every language"),
     "docker-build.yml": (1, "the path filter runs on a pull request and a dev push; a tag and a dispatch build every image"),
     "multi-runtime-rtf.yml": (2, "stores the dev measurements; a branch has no baseline to write"),
