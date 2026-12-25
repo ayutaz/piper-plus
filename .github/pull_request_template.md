@@ -96,6 +96,7 @@ A job that runs only on dev after merge does not count.
 - [ ] Tests pass locally
 - [ ] No GPL/LGPL dependencies added ([License Policy](../CONTRIBUTING.md#license-policy))
 - [ ] Documentation updated (if applicable)
+- [ ] User-visible change: added a `changelog.d/<name>.<category>.md` fragment (do not edit `CHANGELOG.md`; see [changelog.d/README.md](../changelog.d/README.md))
 
 ## Related Issues
 

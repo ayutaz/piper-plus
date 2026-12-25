@@ -50,26 +50,28 @@ allowed-tools: Bash(uv run *) Bash(cat *) Bash(grep *) Bash(jq *) Bash(curl -s *
 
 ## フェーズ 3: CHANGELOG.md 状況
 
+PR は `CHANGELOG.md` を直接編集せず `changelog.d/<name>.<category>.md` の断片を足す (`changelog.d/README.md`)。 リリースの `[Unreleased]` は「`CHANGELOG.md` に既にある項目 + 断片」で、 次で見る:
+
 ```bash
-# [Unreleased] セクション抽出
-awk '/^## \[Unreleased\]/{flag=1; next} /^## /{flag=0} flag' CHANGELOG.md | head -60
+# 断片の検査と一覧
+uv run --no-sync python scripts/check_changelog_fragments.py
+ls changelog.d/
+# 断片を畳み込んだ後の [Unreleased] を表示 (書き込まない)
+uv run --no-sync python scripts/build_changelog.py preview | head -80
 ```
 
 集計:
 
-- `[Unreleased]` 直下の sub-section 数 (h3 見出しの個数)
+- 断片の数 (category 別) と、 畳み込み後の `[Unreleased]` 直下の sub-section 数 (h3 見出しの個数)
 - 既存 release tag (`## [X.Y.Z]`) の最新 5 件
 - `--target-version` 指定時は、 移行 markdown を提示:
 
-```markdown
-## [X.Y.Z] - YYYY-MM-DD
-
-(Unreleased から移動した内容)
-
-## [Unreleased]
-
-(空または next-version の作業中項目)
+```bash
+uv run --no-sync python scripts/build_changelog.py collect          # 断片を [Unreleased] に畳み込み、断片を消す
+uv run --no-sync python scripts/promote_changelog.py --version X.Y.Z  # [Unreleased] → [X.Y.Z] - YYYY-MM-DD
 ```
+
+(`promote_changelog.py` は断片が残っていると止まる。 `--dry-run` で書き換え前に確認できる。)
 
 ユーザに「これを CHANGELOG.md に適用していいか」明示的に確認し、 承認されるまで適用しない。
 
@@ -161,7 +163,7 @@ verdict に応じて推奨 next action を表示:
 
 - リリース時の **manifest 一括確認** を 1 コマンドに集約 (表は toml から生成するので、 manifest の追加で古くならない)
 - 「local では bump 済みだが publish されてない」のような状態を即発見
-- CHANGELOG `[Unreleased]` の昇格作業の **規定化** (現状: 手動 markdown 編集)
+- CHANGELOG `[Unreleased]` の昇格作業: `build_changelog.py collect` → `promote_changelog.py` で規定化済み
 - `release-versions.toml` は `mode = "fail"` のため、 manifest の bump と `expected_prefix` の更新を同じ変更に入れる判断材料と、 toml に足すべき manifest (uncovered) を提供
 
 `/sync-docs` Agent 7 (version drift 監査) と相補的: `/sync-docs` は drift 検出、`/release-prep` は drift 解消支援。

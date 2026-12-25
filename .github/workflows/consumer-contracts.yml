@@ -78,6 +78,17 @@ concurrency:
 
 jobs:
   cli:
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs every leg on CircleCI instead
+    # (`cli (rust)` in `bundle-rust`, `cli (go)` / `cli (csharp)` in
+    # `bundle-go-dotnet-node` of .circleci/offload.toml;
+    # docs/ci/circleci-pilot.md). A push to dev and a forked pull request run
+    # them here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
@@ -93,11 +104,18 @@ jobs:
       - run: python tests/fixtures/cli_consumer/build_fixture.py /tmp/cli-fixture
       - uses: dtolnay/rust-toolchain@stable
         if: matrix.runtime == 'rust'
+      # Restores the Linux debug-test entry rust-tests.yml's `test` job saves
+      # (shared-key "test") and writes none of its own. rust-cache hashes every
+      # CARGO* variable into the key, so CARGO_TERM_COLOR matches
+      # rust-tests.yml's (docs/ci/actions-cache.md).
       - uses: Swatinem/rust-cache@v2
         if: matrix.runtime == 'rust'
+        env:
+          CARGO_TERM_COLOR: always
         with:
           workspaces: src/rust -> target
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          shared-key: test
+          save-if: false
       - name: Build and test Rust composition
         if: matrix.runtime == 'rust'
         run: |
@@ -140,6 +158,15 @@ jobs:
         run: python scripts/check_cli_consumer_outputs.py --runtime '${{ matrix.runtime }}' --executable "$CLI" --model /tmp/cli-fixture/model.onnx
 
   python-environments:
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-python` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:

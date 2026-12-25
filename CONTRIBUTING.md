@@ -377,7 +377,7 @@ piper-plus ships as several packages. `VERSION` tracks the Python/native release
 
 ### Ground rules
 
-1. Each package keeps its own `CHANGELOG.md` (root `CHANGELOG.md` mirrors the **Python** package + project-wide highlights).
+1. Each package keeps its own `CHANGELOG.md` (root `CHANGELOG.md` mirrors the **Python** package + project-wide highlights). A pull request does **not** edit the root `CHANGELOG.md`: it adds one fragment `changelog.d/<PR number or short name>.<category>.md` (category `breaking` / `added` / `changed` / `deprecated` / `removed` / `fixed` / `security`; body = the bullets of one entry). Every PR appending to the same `[Unreleased]` section conflicted on each merge of dev, because GitHub does not apply `merge=union`. `scripts/check_changelog_fragments.py` validates the fragments and fails a PR that adds bullets to `[Unreleased]`. See [changelog.d/README.md](changelog.d/README.md). The package changelogs are still edited directly.
 2. Each release has a tag matching the prefix scheme above; do not reuse a generic `v<X.Y.Z>` tag for packages outside the Python/native release line (only the Python runtime, the C API and the Swift Package share it).
 3. Cross-package compatibility is documented in the relevant package README (e.g. npm `piper-plus` declares its required `@piper-plus/g2p` range in `package.json`).
 4. When making a change that affects multiple packages (e.g. adding a new language), bump each affected package's version individually and document the relationship in the root CHANGELOG.
@@ -428,7 +428,9 @@ Python runtimeのPyPI公開は、準備済みタグを選択した `dev-create-r
 
    **g2pChecksum の特例:** PiperPlusG2P xcframework は自身の `g2pVersion` tag で debut する。`g2pVersion != tag 版` のとき (例: synthesis `v1.13.0` に対し g2p は `1.14.0` 先行設定)、`release-shared-lib.yml` は g2p checksum 検証を**自動 skip** する (Issue #387)。この場合 `g2pChecksum` は placeholder のままで良い。現在の `Package.swift` は `version` と `g2pVersion` がどちらも `2.0.2` なので、`v2.0.2` 系のタグでは両方の checksum が検証される。
 
-3. **GitHub Release は 2 workflow から作られる。** `dev-create-release.yml` が `--draft` + 自動 note を、`release-shared-lib.yml` が同 tag に `generate_release_notes: true` で asset を添付する。**どちらも CHANGELOG `[X.Y.Z]` 本文を使わない**ため、draft の本文を CHANGELOG `[X.Y.Z]` で手動置換してから publish する。
+3. **CHANGELOG はタグの前に確定する。** `python scripts/build_changelog.py collect` で `changelog.d/` の断片を `[Unreleased]` に畳み込み (断片は削除される)、 `python scripts/promote_changelog.py --version X.Y.Z` で `[Unreleased]` を `[X.Y.Z] - YYYY-MM-DD` にする。 両方を同じ release PR に入れる。 `promote_changelog.py` は断片が残っていると止まる。
+
+4. **GitHub Release は 2 workflow から作られる。** `dev-create-release.yml` が `--draft` + 自動 note を、`release-shared-lib.yml` が同 tag に `generate_release_notes: true` で asset を添付する。**どちらも CHANGELOG `[X.Y.Z]` 本文を使わない**ため、draft の本文を CHANGELOG `[X.Y.Z]` で手動置換してから publish する。
 
 推奨順序: タグなしでnative/Apple成果物を生成・検証 → Package.swiftの版番号・URL・checksumをPRで更新 → PR mergeとCI確認 → 必要な独立パッケージを公開 → 同じ検証済みコミットに `docker-v<X.Y.Z>` をpushしてDocker公開・署名・consumer検証 → 同じコミットに `v<X.Y.Z>` tagをpush → 同じタグから `dev-create-release.yml` をdispatch。既公開の `wasm-g2p-v*` / `kotlin-g2p-v*` は再tag不要です。
 

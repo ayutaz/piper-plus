@@ -133,6 +133,15 @@ jobs:
   # g2p-rust-ci.yml matrix owns G2P's 1.88/stable coverage on all three OSes.
   msrv:
     name: MSRV (ORT crates, Rust 1.92)
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -140,10 +149,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.92"
+      # Restore only: a `cargo check` on its own toolchain, whose entry
+      # (~360 MB) no other job reads (docs/ci/actions-cache.md).
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust -> target
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          save-if: false
       - name: Cargo check at declared MSRV
         working-directory: src/rust
         run: cargo check --locked -p piper-plus -p piper-plus-cli
@@ -190,6 +201,15 @@ jobs:
   # with a macOS branch is in the filter. A change to this workflow alone
   # (most add a path) runs macOS on the push to dev.
   #
+  # The Windows entries are chosen the same way, one filter per job:
+  # `windows` (test) reads the actions the job runs, the workspace manifests
+  # and lock and the sources with a `target_os = "windows"` / `cfg(unix)`
+  # branch (%APPDATA% caches, DirectML, file permissions); `windows-bindings`
+  # (python-bindings) reads the manifests and lock, the piper-python build
+  # configuration and wheel check and the library sources among those.
+  # tests/scripts/test_pr_windows_job_selection.py checks that every source
+  # with a Windows branch is in the filters.
+  #
   # No `pull-requests: read`: the workflow is also a `workflow_call` target,
   # and a called job that asks for more than its caller grants fails the run.
   # With `token: ''` the filter diffs against the base commit with git.
@@ -198,6 +218,20 @@ jobs:
     timeout-minutes: 5
     outputs:
       macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
+      windows: ${{ github.event_name != 'pull_request' || steps.filter.outputs.windows == 'true' }}
+      windows-bindings: ${{ github.event_name != 'pull_request' || steps.filter.outputs.windows-bindings == 'true' }}
+      # Whether `test` keeps an OS: a same-repository pull request runs its
+      # Ubuntu entry on CircleCI (the same condition as `test`'s `os`), so
+      # it keeps one only when macOS or Windows runs. Read here, not in the
+      # job `if:`: the fork-PR comment guard gate reports a job `if:` that
+      # reads `head.repo` (this is not a fork guard: a fork runs every OS).
+      test: >-
+        ${{ github.event_name != 'pull_request'
+        || steps.filter.outputs.macos == 'true'
+        || steps.filter.outputs.windows == 'true'
+        || !(github.event.pull_request.base.ref == 'dev'
+        && github.event.pull_request.head.repo.full_name == github.repository
+        && vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     steps:
       - uses: actions/checkout@v6.1.0
         if: github.event_name == 'pull_request'
@@ -220,10 +254,35 @@ jobs:
               - 'src/rust/piper-core/src/device.rs'
               - 'src/rust/piper-core/src/model_download.rs'
               - 'src/rust/piper-core/tests/test_model_download.rs'
+            windows:
+              - '.github/actions/fetch-campplus/**'
+              - '.github/actions/check-test-skips/**'
+              - 'src/rust/Cargo.toml'
+              - 'src/rust/Cargo.lock'
+              - 'src/rust/*/Cargo.toml'
+              - 'src/rust/piper-core/src/device.rs'
+              - 'src/rust/piper-core/src/dictionary_manager.rs'
+              - 'src/rust/piper-core/src/model_download.rs'
+              - 'src/rust/piper-core/tests/test_embedding_dimensions.rs'
+              - 'src/rust/piper-core/tests/test_model_download.rs'
+            windows-bindings:
+              - 'src/rust/Cargo.toml'
+              - 'src/rust/Cargo.lock'
+              - 'src/rust/*/Cargo.toml'
+              - 'src/rust/piper-python/pyproject.toml'
+              - 'src/rust/piper-python/tests/check_installed_wheel.py'
+              - 'src/rust/piper-core/src/device.rs'
+              - 'src/rust/piper-core/src/dictionary_manager.rs'
+              - 'src/rust/piper-core/src/model_download.rs'
 
   test:
     name: tests (${{ matrix.os }})
     needs: changes
+    # Skipped when no OS is left (`changes.outputs.test`), since an empty
+    # matrix fails the run: a same-repository pull request runs Ubuntu on
+    # CircleCI, and macOS / Windows only when their inputs change. `build`
+    # accepts the skip.
+    if: needs.changes.outputs.test == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -248,6 +307,8 @@ jobs:
         # `changes` job above). Off a pull request `changes` reads `true`.
         exclude:
           - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
+          # Windows likewise, when a Windows input changes.
+          - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
     defaults:
       run:
         working-directory: src/rust
@@ -361,6 +422,15 @@ jobs:
 
   wasm-test:
     name: piper-wasm wasm-bindgen tests (wasm32)
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -371,10 +441,11 @@ jobs:
     - uses: dtolnay/rust-toolchain@stable
       with:
         targets: wasm32-unknown-unknown
+    # Restore only (~220 MB entry no other job reads; docs/ci/actions-cache.md).
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
-        save-if: ${{ github.ref == 'refs/heads/dev' }}
+        save-if: false
     - uses: actions/setup-node@v6.5.0
       with:
         node-version: '24'
@@ -395,6 +466,15 @@ jobs:
 
   fmt:
     name: rustfmt
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
@@ -409,6 +489,15 @@ jobs:
 
   clippy:
     name: clippy
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
@@ -451,10 +540,12 @@ jobs:
     - uses: dtolnay/rust-toolchain@stable
       with:
         components: llvm-tools-preview
+    # Restore only: the instrumented build (~550 MB entry) is read by this
+    # job alone (docs/ci/actions-cache.md).
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
-        save-if: ${{ github.ref == 'refs/heads/dev' }}
+        save-if: false
         key: coverage
     - name: Install cargo-llvm-cov
       uses: taiki-e/install-action@v2.91.1
@@ -497,19 +588,84 @@ jobs:
 
   python-bindings:
     # Retain the original Ubuntu / 3.13 check name for existing status gates.
+    # Ubuntu only: Windows and macOS are `python-bindings-windows-macos`
+    # below, which shares these steps; only it waits for `changes`, so Ubuntu
+    # starts without that stage.
     name: ${{ matrix.os == 'ubuntu-24.04' && matrix.python == '3.13' && 'piper-plus-python build' || format('piper-plus-python build ({0}, {1})', matrix.os, matrix.python) }}
-    needs: changes
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md). A push to dev and a forked pull
+    # request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        os: [ubuntu-24.04]
+        # python-bindings-windows-macos runs the same list; keep them the same.
         python: ['3.11', '3.12', '3.13', '3.14', '3.15']
-        # A pull request runs macOS and Windows on 3.13 only and Ubuntu on the
-        # oldest, 3.13 (the status-gate name above) and the newest version. A
-        # push to dev runs every entry (docs/ci/pr-vs-dev-matrix.md).
+        # A pull request runs Ubuntu on the oldest, 3.13 (the status-gate name
+        # above) and the newest version. A push to dev runs every entry
+        # (docs/ci/pr-vs-dev-matrix.md).
         # Off a pull request the expression yields '', which matches no entry.
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || '' }}
+            python: '3.12'
+          - os: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || '' }}
+            python: '3.14'
+    defaults:
+      run:
+        working-directory: src/rust/piper-python
+    steps: &python-bindings-steps
+    - uses: actions/checkout@v6.1.0
+    - uses: dtolnay/rust-toolchain@stable
+    # One Rust cache per OS, not per Python version (Issue #1099): each
+    # per-version entry is ~0.9 GB and 3 OS x 5 versions would evict the
+    # other dev caches. All versions restore it (pyo3 rebuilds for the
+    # running interpreter; the rest of the dependency graph is reused), and
+    # only the 3.13 leg writes it on dev so the saved entry is deterministic.
+    # Only Ubuntu writes: a pull request runs three Ubuntu legs but one macOS
+    # and one Windows leg, and the macOS / Windows entries (~0.9 GB each)
+    # pushed the other dev caches out (docs/ci/actions-cache.md).
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: src/rust -> target
+        save-if: ${{ github.ref == 'refs/heads/dev' && matrix.python == '3.13' && matrix.os == 'ubuntu-24.04' }}
+        key: python-bindings
+    - uses: actions/setup-python@v6.3.0
+      with:
+        python-version: ${{ matrix.python }}
+    - name: Install build and fixture tools
+      run: python -m pip install "maturin>=1,<2" onnx==1.22.0
+    - name: Build locked native wheel
+      run: maturin build --release --locked --interpreter python --out "${{ runner.temp }}/native-wheels"
+    - name: Build CPU ONNX fixture
+      run: python ../../../tests/fixtures/cli_consumer/build_fixture.py "${{ runner.temp }}/native-fixture"
+    - name: Test installed Rust extension in a clean environment
+      run: python tests/check_installed_wheel.py "${{ runner.temp }}/native-wheels" "${{ runner.temp }}/native-fixture"
+    - name: Rust binding unit tests
+      run: cargo test --locked -p piper-plus-python --lib
+
+  python-bindings-windows-macos:
+    name: ${{ matrix.os == 'ubuntu-24.04' && matrix.python == '3.13' && 'piper-plus-python build' || format('piper-plus-python build ({0}, {1})', matrix.os, matrix.python) }}
+    needs: changes
+    # Skipped when neither input changed (an empty matrix fails the run);
+    # off a pull request both outputs read `true`.
+    if: needs.changes.outputs.windows-bindings == 'true' || needs.changes.outputs.macos == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+        python: ['3.11', '3.12', '3.13', '3.14', '3.15']
+        # A pull request runs macOS and Windows on 3.13 only; a push to dev
+        # runs every entry.
         exclude:
           - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
             python: '3.11'
@@ -527,48 +683,33 @@ jobs:
             python: '3.14'
           - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
             python: '3.15'
-          - os: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || '' }}
-            python: '3.12'
-          - os: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || '' }}
-            python: '3.14'
           # macOS 3.13 on a pull request only when a macOS input changes
           # (the `changes` job above).
           - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
             python: '3.13'
+          # Windows 3.13 likewise (`windows-bindings`).
+          - os: ${{ needs.changes.outputs.windows-bindings != 'true' && 'windows-latest' || '' }}
+            python: '3.13'
     defaults:
       run:
         working-directory: src/rust/piper-python
-    steps:
-    - uses: actions/checkout@v6.1.0
-    - uses: dtolnay/rust-toolchain@stable
-    # One Rust cache per OS, not per Python version (Issue #1099): each
-    # per-version entry is ~0.9 GB and 3 OS x 5 versions would evict the
-    # other dev caches. All versions restore it (pyo3 rebuilds for the
-    # running interpreter; the rest of the dependency graph is reused), and
-    # only the 3.13 leg writes it on dev so the saved entry is deterministic.
-    - uses: Swatinem/rust-cache@v2
-      with:
-        workspaces: src/rust -> target
-        save-if: ${{ github.ref == 'refs/heads/dev' && matrix.python == '3.13' }}
-        key: python-bindings
-    - uses: actions/setup-python@v6.3.0
-      with:
-        python-version: ${{ matrix.python }}
-    - name: Install build and fixture tools
-      run: python -m pip install "maturin>=1,<2" onnx==1.22.0
-    - name: Build locked native wheel
-      run: maturin build --release --locked --interpreter python --out "${{ runner.temp }}/native-wheels"
-    - name: Build CPU ONNX fixture
-      run: python ../../../tests/fixtures/cli_consumer/build_fixture.py "${{ runner.temp }}/native-fixture"
-    - name: Test installed Rust extension in a clean environment
-      run: python tests/check_installed_wheel.py "${{ runner.temp }}/native-wheels" "${{ runner.temp }}/native-fixture"
-    - name: Rust binding unit tests
-      run: cargo test --locked -p piper-plus-python --lib
+    steps: *python-bindings-steps
+
 
   build:
     name: build (${{ matrix.target }})
     # clippy covers `cargo check` (which a pull request skips).
     needs: [clippy, test]
+    # A same-repository pull request to dev runs clippy on CircleCI
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md), so
+    # it is skipped here, and a skipped need would skip this job too. Run when
+    # the needs succeeded or were skipped, not after a failed or cancelled one
+    # (tests/scripts/test_circleci_offload_needs.py). `test` is skipped too
+    # on a pull request that leaves it no OS.
+    if: >-
+      ${{ !cancelled()
+      && needs.clippy.result != 'failure' && needs.clippy.result != 'cancelled'
+      && needs.test.result != 'failure' && needs.test.result != 'cancelled' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -592,10 +733,12 @@ jobs:
     - uses: dtolnay/rust-toolchain@stable
       with:
         targets: ${{ matrix.target }}
+    # Only the Linux target writes: a pull request builds it alone, so the
+    # macOS / Windows entries would be read by the next dev push only.
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
-        save-if: ${{ github.ref == 'refs/heads/dev' }}
+        save-if: ${{ github.ref == 'refs/heads/dev' && matrix.os == 'ubuntu-24.04' }}
 
     - name: Build release binary
       run: cargo build --release -p piper-plus-cli --target ${{ matrix.target }}
