@@ -548,8 +548,8 @@ CircleCI の status も来ないので、gate は pending のまま止まる (�
 | `go-unit-test-ubuntu` | `unit-test (ubuntu-24.04)` (Go CI) | step は runner が `go-ci.yml` から読む。setup-go は `src/go/.go-version` の最新 patch を go.dev から入れ、Go と module / build cache を週ごとの key で持つ。Codecov の upload は skip (Actions でも `continue-on-error` で、判定に使う check は無い)。sparse checkout ではなく全体を checkout する |
 | `go-openjtalk` | `openjtalk` (Go CI) | 同上。OpenJTalk の build は `restore_cache` (key は `src/go/scripts/build-openjtalk.sh`) で持ち、runner の `actions/cache/restore` が hit にする。Actions 側は PR で pinned の 1 本しか回らないので job の `if:` で外す |
 | `cpp-abi-check` | `ABI diff (libpiper_plus.so head vs base)` (C++ ABI Compliance Check) | apt の道具・configure の flag は同じ (契約テストで揃える)。base は `origin/dev` (Actions の `pull_request.base.sha` に当たる。head は dev と merge 済みなので、fork 点と比べると dev 側の ABI 変更まで PR の差分に入る)。build は `-j2`。ccache は `restore_cache` / `save_cache` (key は ORT の版・`CMakeLists.txt`・`cmake/*.cmake` の checksum、前方一致で直近を拾う)。report は artifact `abi-compat-report` |
-| `bundle-python` (bundle) | `piper-tts + piper-plus in clean venv (Python 3.13)` (Co-install Smoke)、`python-environments` (CLI and Python consumer contracts)、`contract-checks (ubuntu-latest)` (Extended contract gates)、`parity` (Parity Hub)、`pytest --doctest-modules` (Python Doctest)、`gates`・`Wheels (ubuntu-24.04, Python 3.11 / 3.13 / 3.14)` (Python license and wheel consumers)、`Peak RSS per language (Ubuntu)` (Memory regression)、`pip-audit (Python)` (Security Audit) | medium・`--cpus 2`。PR へのコメント (memory の github-script) は付かない。pip / uv の cache と tool cache を週ごとの key で持つ。`python-license.yml` の `changes` は Windows / macOS の Wheels が使うので Actions に残し、bundle では同じ filter を変更ファイルに当てる |
-| `bundle-go-dotnet-node` (bundle) | `build (ubuntu-24.04, linux, amd64, piper-plus-linux-amd64)`・`lint` (Go CI)、`cli (go)`・`cli (csharp)` (CLI and Python consumer contracts)、`go-public-api`・`csharp-public-api` (public-api-diff)、`govulncheck (Go)`・`nuget-audit (.NET)`・`npm audit (src/wasm/openjtalk-web)`・`npm audit (src/wasm/g2p)` (Security Audit)、`regression` (CSharp deleted working directory regression)、`lint`・`test (ubuntu-latest, node 24.x)`・`size-check` (G2P WASM CI) | medium・`--cpus 2`。apt で build-essential (cgo) と libicu74 (.NET) を入れる。Go の module / build cache、NuGet・npm の cache、tool cache (Go・.NET SDK・Node・golangci-lint) を持つ。Go CI の `docker-build` は Docker の build なので Actions に残す |
+| `bundle-python` (bundle) | `piper-tts + piper-plus in clean venv (Python 3.13)` (Co-install Smoke)、`python-environments` (CLI and Python consumer contracts)、`contract-checks (ubuntu-latest)` (Extended contract gates)、`parity` (Parity Hub)、`pytest --doctest-modules` (Python Doctest)、`gates`・`Wheels (ubuntu-24.04, Python 3.11 / 3.13 / 3.14)` (Python license and wheel consumers)、`pip-audit (Python)` (Security Audit) | medium・`--cpus 2`。pip / uv の cache と tool cache を週ごとの key で持つ。`python-license.yml` の `changes` は Windows / macOS の Wheels が使うので Actions に残し、bundle では同じ filter を変更ファイルに当てる |
+| `bundle-go-dotnet-node` (bundle) | `build (ubuntu-24.04, linux, amd64, piper-plus-linux-amd64)`・`lint` (Go CI)、`cli (go)`・`cli (csharp)` (CLI and Python consumer contracts)、`go-public-api`・`csharp-public-api` (public-api-diff)、`govulncheck (Go)`・`nuget-audit (.NET)`・`npm audit (src/wasm/openjtalk-web)`・`npm audit (src/wasm/g2p)` (Security Audit)、`regression` (CSharp deleted working directory regression)、`lint`・`test (ubuntu-latest, node 24.x)`・`size-check` (G2P WASM CI) | medium・`--cpus 2`。apt で build-essential (cgo) と ICU (.NET。image に無ければ apt にある `libicuNN` の最新、Ubuntu 24.04 では libicu74) を入れる。Go の module / build cache、NuGet・npm の cache、tool cache (Go・.NET SDK・Node・golangci-lint) を持つ。Go CI の `docker-build` は Docker の build なので Actions に残す。golangci-lint は `go-ci.yml` が `version:` を書かないので、Actions と同じく実行時の最新版 (action の版の表で解決) になる |
 | `bundle-rust` (bundle) | `test (ubuntu-24.04, stable / 1.88)`・`feature flags`・`build` (G2P Rust CI)、`MSRV (ORT crates, Rust 1.92)`・`rustfmt`・`clippy`・`piper-wasm wasm-bindgen tests (wasm32)`・`piper-plus-python build` の Ubuntu 3 本 (rust-tests)、`rust-public-api` (public-api-diff)、`cargo-audit (Rust)` (Security Audit)、`cli (rust)` (CLI and Python consumer contracts) | large・`--cpus 4` (onnx の build は ORT を静的に link する。`rust-tests-ubuntu` と同じ理由)。toolchain (`~/.rustup`)、registry、`src/rust/target` (workspace crate の成果物は保存前に消す)、ort-sys の ORT、install-action の道具を週ごとの key で持つ。rust-tests の `build (x86_64-unknown-linux-gnu)` は clippy を `needs` に持つので、clippy が skipped でも回る `if:` にした |
 | `bundle-cross-runtime` (bundle) | Runtime Parity Deep の全 job (`dump-python` / `dump-rust` / `dump-go` / `dump-csharp` / `dump-cpp` / `dump-wasm` → `compare`)、Integration Tests (Issue #426) の全 job (`Build fixture (Python + torch)` → Python / Rust / C++ / C# の integration) | medium・`--cpus 2`、`CMAKE_BUILD_PARALLEL_LEVEL=2`。後の job が前の job の artifact を download するので、workflow の全 job を 1 つの container で回す (段が無くなる)。ccache と cargo・Go・tool cache・ort-cache を持つ。compare の sticky comment は付かず、差分の表は artifact と log に残る |
 
@@ -630,19 +630,19 @@ checkout・apt・cache の restore の約 1 分を足した見込み。PR が回
 
 | CircleCI の job | resource class | 置き換える Actions の job | 全部回すとき (見込み) | 何も選ばれないとき |
 |---|---|---|---|---|
-| `bundle-python` | medium (10/分) | 11 本 | Actions の和 5.1 分 → 約 7 分・約 70 | 10 |
+| `bundle-python` | medium (10/分) | 10 本 | Actions の和 4.2 分 → 約 6 分・約 60 | 10 |
 | `bundle-go-dotnet-node` | medium (10/分) | 14 本 | Actions の和 8.3 分 → 約 11 分・約 110 | 10 |
 | `bundle-rust` | large (20/分) | 14 本 | Actions の和 16 分 → 約 14〜16 分・約 280〜320 | 20 |
 | `bundle-cross-runtime` | medium (10/分) | 12 本 | Actions の和 11 分 (4 vCPU) → 2 vCPU で約 15 分・約 150 | 10 |
 
-- 1 回の push で、全部の bundle が全部の job を回すと約 630 credit、何も選ばれないと 50 credit。
+- 1 回の push で、全部の bundle が全部の job を回すと約 620 credit、何も選ばれないと 50 credit。
   ふつうの PR は 1〜2 の領域しか変えないので、約 100〜300 credit と見込む。
 - 普段のペース (月約 1,340 回の push) に当てると、月約 25〜37 万の追加になる (`bundle-rust` が
   約半分)。今までの job (月約 32 万) と合わせると目安を超えるので、有効にした後
   `report_circleci_usage.py` で実測し、超えるなら「対応表から外す候補」の上から外す。外す順の目安は
   `bundle-rust` (1 回が最も高い)、`bundle-cross-runtime`。bundle の一部の job だけを外すときは、
   対応表の entry とその job の Actions 側の条件を消す。
-- Actions の Linux の job (paths を無視した最大の場合) は 174 本から 123 本に減る。`needs` の段は、
+- Actions の Linux の job (paths を無視した最大の場合) は 174 本から 124 本に減る。`needs` の段は、
   G2P Rust CI・G2P WASM CI が 2 段から 1 段に、Runtime Parity Deep・Integration Tests (Issue #426)
   は Actions から消える (CircleCI の 1 本の job の中で順に回る)。
 
@@ -666,6 +666,7 @@ bundle に入れなかった job と理由:
 - `pr-metadata.yml`、`security-audit.yml` の `Dependency Review (PR)`・`changes`、CodeQL: GitHub の
   API・token や PR の本文を使う (`changes` は Actions に残る trivy が使う)。
 - `python-license.yml` の `changes`: Windows / macOS の Wheels が使う。
+- `memory-regression.yml` の `Peak RSS per language (Ubuntu)`: 基準値 (`tests/fixtures/memory-baseline.json`、+15 % で失敗) は GitHub の VM で測った peak RSS。CircleCI の Docker の job では ONNX Runtime が host の CPU 数 (`nproc` の shim は効かない) を見てスレッドを作るので、RSS が基準からずれて誤って失敗する恐れがある。
 
 ### 月の使用量の確かめ方
 

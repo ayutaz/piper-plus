@@ -213,8 +213,8 @@
     },
     {
       "file": "docs/ci/circleci-pilot.md",
-      "line_start": 676,
-      "line_end": 680,
+      "line_start": 677,
+      "line_end": 681,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",

@@ -96,6 +96,9 @@ class State:
     failures: int = 0
     steps: dict[str, dict] = field(default_factory=dict)
     env: dict[str, str] = field(default_factory=dict)
+    # The workflow and job `env:` (evaluated once per job); `env` above is
+    # what earlier steps wrote to $GITHUB_ENV, which overrides it.
+    job_env: dict[str, str] = field(default_factory=dict)
     path: list[str] = field(default_factory=list)
     results: list[tuple[str, str]] = field(default_factory=list)
     matrix: dict = field(default_factory=dict)
@@ -237,7 +240,7 @@ def context(
             "event": {"pull_request": pr},
         },
         "inputs": inputs or {},
-        "env": dict(_STATE.env),
+        "env": {**_STATE.job_env, **_STATE.env},
         "vars": dict(_VARS),
         "runner": {"os": "Linux", "arch": "X64", "temp": str(run.temp)},
         "steps": _STATE.steps,
@@ -272,8 +275,14 @@ def _read_kv_file(path: Path) -> dict[str, str]:
     return out
 
 
-def _base_env(run: Run) -> dict[str, str]:
+def _base_env(
+    run: Run, outer: dict[str, str] | None = None, own: dict[str, str] | None = None
+) -> dict[str, str]:
+    """The step's process environment, in the Actions order: the workflow /
+    job env (``outer``; a composite step's env for its inner steps), then
+    $GITHUB_ENV of earlier steps, then the step's own ``env:``."""
     env = dict(os.environ)
+    env.update(outer or {})
     env.update(_STATE.env)
     if _STATE.path:
         env["PATH"] = os.pathsep.join([*reversed(_STATE.path), env.get("PATH", "")])
@@ -292,6 +301,7 @@ def _base_env(run: Run) -> dict[str, str]:
             "GITHUB_STEP_SUMMARY": str(run.summary),
         }
     )
+    env.update(own or {})
     return env
 
 
@@ -873,9 +883,34 @@ def act_setup_go(run, step, ctx, env):
     return 0, {"go-version": version.removeprefix("go")}
 
 
+def _dotnet_version_from_global_json(path: Path) -> str:
+    """The version actions/setup-dotnet installs for ``global-json-file``:
+    ``sdk.version``, or ``<major>.<minor>`` (the newest SDK of that channel)
+    when ``sdk.rollForward`` is ``latestFeature``."""
+    doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    sdk = doc.get("sdk") if isinstance(doc, dict) else None
+    version = str((sdk or {}).get("version") or "").strip()
+    if not version:
+        raise ValueError(f"{path}: no sdk.version")
+    if (sdk or {}).get("rollForward") == "latestFeature":
+        major, minor = version.split(".")[:2]
+        version = f"{major}.{minor}"
+    return version
+
+
 def act_setup_dotnet(run, step, ctx, env):
     w = render(step.get("with") or {}, ctx)
     want = str(w.get("dotnet-version") or "").strip()
+    gj = str(w.get("global-json-file") or "").strip()
+    if not want and gj:
+        try:
+            want = _dotnet_version_from_global_json(_resolve(run, gj))
+        except (OSError, ValueError) as exc:
+            print(f"::error::setup-dotnet: global-json-file {gj}: {exc}")
+            return 1, {}
+        print(f"setup-dotnet: {gj} asks for {want}")
+    elif want and gj:
+        print(f"setup-dotnet: dotnet-version {want} given; {gj} is not installed too")
     if not re.fullmatch(r"\d+\.\d+(\.(x|\d+))?", want):
         print(f"::error::setup-dotnet: dotnet-version {want!r} is not supported here")
         return 1, {}
@@ -2025,11 +2060,14 @@ def run_step(
         _record(step, "skipped", {}, prefix)
         return
     print(f"\n== {prefix}{label}", flush=True)
-    step_env = {k: _shown(v) for k, v in render(wf_env, ctx).items()}
-    step_env.update(
-        {k: _shown(v) for k, v in render(step.get("env") or {}, ctx).items()}
-    )
-    env = {**_base_env(run), **step_env}
+    # env context and process env: workflow / job env < $GITHUB_ENV < the
+    # step's env (Actions' order).
+    outer = {k: _shown(v) for k, v in render(wf_env, ctx).items()}
+    ctx["env"] = {**outer, **_STATE.env}
+    own = {k: _shown(v) for k, v in render(step.get("env") or {}, ctx).items()}
+    ctx["env"] = {**ctx["env"], **own}
+    step_env = {**outer, **own}
+    env = _base_env(run, outer, own)
     timeout = (
         float(render(step["timeout-minutes"], ctx)) * 60
         if step.get("timeout-minutes")
@@ -2198,6 +2236,10 @@ def run_job(
     if run.cpus:
         _cpus_shim(run)
     wf_env = {**(doc.get("env") or {}), **(job.get("env") or {})}
+    # `${{ env.X }}` of every step (with:, run:, if:) reads these.
+    _STATE.job_env = {
+        k: _shown(v) for k, v in render(wf_env, context(run, inputs)).items()
+    }
     defaults = _job_defaults(doc, job)
     for step in job.get("steps") or []:
         run_step(run, step, wf_env, inputs or {}, defaults)

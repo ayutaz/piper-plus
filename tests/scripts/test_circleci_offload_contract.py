@@ -234,6 +234,17 @@ def test_path_check_reads_the_head_recorded_before_the_merge():
     assert '"HEAD^1"' not in stop  # not passed to git
 
 
+def test_path_check_counts_a_moved_file_under_both_paths():
+    """A pull request that only moves a file out of (or into) a workflow's
+    paths starts that workflow on Actions: GitHub matches the old and the new
+    path. Without --no-renames, `git diff --name-only` prints only the new
+    path, and the job would stop green without testing."""
+    stop = _circle()["commands"]["stop-unless-workflow-paths"]["steps"][0]["run"][
+        "command"
+    ]
+    assert '"--no-renames"' in stop
+
+
 def _apt_packages(script: str) -> set[str]:
     """The package names of the `apt-get install` lines in ``script``."""
     joined = script.replace("\\\n", " ")

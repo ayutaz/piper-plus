@@ -11,6 +11,8 @@ adds it instead of on CircleCI.
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 import re
 import subprocess
 import sys
@@ -1488,3 +1490,102 @@ def test_paths_filter_rejects_what_it_cannot_do(tmp_path, monkeypatch, extra):
     assert (
         _act(run, "dorny/paths-filter@v4.0.3", {"filters": _FILTERS, **extra})[0] == 1
     )
+
+
+# --- env context: workflow / job env, GITHUB_ENV and step env ---------------
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs bash steps the way the Linux CircleCI job does; the runner is Linux-only",
+)
+def test_env_context_sees_the_workflow_and_job_env(tmp_path):
+    """``${{ env.X }}`` in ``with:`` / ``run:`` / ``if:`` reads the workflow
+    and job ``env:`` (g2p-wasm-ci's ``node-version: ${{ env.NODE_VERSION }}``,
+    security-audit's ``cargo-audit@${{ env.CARGO_AUDIT_VERSION }}``)."""
+    doc = {
+        "env": {"WF": "w", "BOTH": "workflow"},
+        "jobs": {
+            "j": {
+                "runs-on": "ubuntu-24.04",
+                "env": {"JV": "j", "BOTH": "job"},
+                "steps": [
+                    {
+                        "if": "env.JV == 'j' && env.WF == 'w'",
+                        "run": "printf '[%s][%s][%s]' '${{ env.WF }}' '${{ env.JV }}' '${{ env.BOTH }}' > got.txt",
+                    }
+                ],
+            }
+        },
+    }
+    assert runner.run_job(_run(tmp_path), doc, "j") == 0
+    assert (tmp_path / "got.txt").read_text() == "[w][j][job]"
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs bash steps the way the Linux CircleCI job does; the runner is Linux-only",
+)
+def test_github_env_overrides_the_job_env_and_the_step_env_overrides_both(tmp_path):
+    rc = _job(
+        tmp_path,
+        [
+            {"run": 'echo "X=from-github-env" >> "$GITHUB_ENV"'},
+            {"run": "printf '[%s][%s]' \"$X\" '${{ env.X }}' > later.txt"},
+            {
+                "env": {"X": "step"},
+                "run": "printf '[%s][%s]' \"$X\" '${{ env.X }}' > step.txt",
+            },
+        ],
+        env={"X": "job"},
+    )
+    assert rc == 0
+    assert (tmp_path / "later.txt").read_text() == "[from-github-env][from-github-env]"
+    assert (tmp_path / "step.txt").read_text() == "[step][step]"
+
+
+# --- setup-dotnet: global-json-file ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "sdk,want",
+    [
+        ({"version": "10.0.100", "rollForward": "latestFeature"}, "10.0"),
+        ({"version": "10.0.100"}, "10.0.100"),
+        ({"version": "10.0.100", "rollForward": "latestPatch"}, "10.0.100"),
+    ],
+)
+def test_global_json_version_follows_setup_dotnet(tmp_path, sdk, want):
+    """setup-dotnet reads ``sdk.version``; ``rollForward: latestFeature``
+    becomes ``<major>.<minor>`` (the newest SDK of that channel)."""
+    (tmp_path / "global.json").write_text(json.dumps({"sdk": sdk}), encoding="utf-8")
+    assert runner._dotnet_version_from_global_json(tmp_path / "global.json") == want
+
+
+def test_global_json_without_a_version_is_an_error(tmp_path):
+    (tmp_path / "global.json").write_text('{"sdk": {}}', encoding="utf-8")
+    with pytest.raises(ValueError):
+        runner._dotnet_version_from_global_json(tmp_path / "global.json")
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs sh scripts the way the Linux CircleCI job does; the runner is Linux-only",
+)
+def test_setup_dotnet_reads_global_json_file(tmp_path, monkeypatch):
+    run = _fresh(tmp_path, monkeypatch)
+    _offline(monkeypatch)
+    (tmp_path / "global.json").write_text(
+        '{"sdk": {"version": "10.0.100", "rollForward": "latestFeature"}}',
+        encoding="utf-8",
+    )
+    bindir = tmp_path / "fake-dotnet"
+    _script(bindir / "dotnet", 'echo "10.0.105 [/fake]"\n')
+    rc, out = _act(
+        run,
+        "actions/setup-dotnet@v5.4.0",
+        {"global-json-file": "global.json"},
+        {"PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"},
+    )
+    assert rc == 0
+    assert out["dotnet-version"] == "10.0.105"

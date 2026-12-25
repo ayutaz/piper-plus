@@ -119,12 +119,6 @@ matrix = { os = "ubuntu-24.04", python = "3.14" }
 
 [[job]]
 circleci_job = "bundle-python"
-workflow = "Memory regression (per-language)"
-gha_job = "Peak RSS per language (Ubuntu)"
-job = "memory"
-
-[[job]]
-circleci_job = "bundle-python"
 workflow = "Security Audit"
 gha_job = "pip-audit (Python)"
 job = "pip-audit"

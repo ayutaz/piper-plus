@@ -92,14 +92,18 @@ commands:
             # point from dev. The head is recorded before the merge
             # (checkout-merged-with-dev): HEAD is not the head when the merge
             # made a commit, and HEAD^1 is not the head when it made none.
+            # --no-renames lists a moved file under its old and its new path,
+            # as Actions' `paths` and dorny/paths-filter see a rename.
             with open("/tmp/pr-head-sha", encoding="utf-8") as f:
                 head = f.read().strip()
             base = subprocess.check_output(
                 ["git", "merge-base", head, "origin/dev"], text=True
             ).strip()
             files = subprocess.check_output(
-                ["git", "diff", "--name-only", base, head], text=True
-            ).split()
+                ["git", "diff", "--name-only", "--no-renames", "-z", base, head],
+                text=True,
+            ).split("\0")
+            files = [f for f in files if f]
             print(f"{len(files)} file(s) changed since {base[:12]}")
             # The step runner and the expression evaluator it uses run every
             # offloaded job's steps, so a change to them runs every job too.
@@ -240,6 +244,13 @@ commands:
         description: apt packages (space separated); none when empty
         type: string
         default: ""
+      icu:
+        description: >-
+          ICU for .NET (no invariant globalization in src/csharp): the
+          image's libicuNN package (libicu74 on Ubuntu 24.04), unless the
+          ICU libraries are already there
+        type: boolean
+        default: false
     steps:
       - run:
           name: Install the Actions runner tools (<< parameters.apt >>) and record the cache week
@@ -248,8 +259,28 @@ commands:
             # newest one in between (as go-prepare).
             date -u +%G-%V > /tmp/bundle-cache-week
             packages="<< parameters.apt >>"
-            if [ -n "$packages" ]; then
-              sudo apt-get -o Acquire::Retries=3 update
+            icu="<< parameters.icu >>"
+            if [ -z "$packages" ] && [ "$icu" != "true" ]; then
+              exit 0
+            fi
+            sudo apt-get -o Acquire::Retries=3 update
+            if [ "$icu" = "true" ]; then
+              # No grep -q: an early exit would SIGPIPE ldconfig under pipefail.
+              if ldconfig -p | grep 'libicuuc\.so\.' > /dev/null; then
+                echo "ICU is already installed."
+              else
+                # The package name carries the ICU major version (libicu74
+                # on noble); take the newest the image's sources have, so a
+                # newer cimg/base does not fail the install.
+                pkg=$(apt-cache pkgnames libicu | grep -E '^libicu[0-9]+$' | sort -V | tail -1 || true)
+                if [ -z "$pkg" ]; then
+                  echo "No libicuNN package in the apt sources." >&2
+                  exit 1
+                fi
+                packages="$packages $pkg"
+              fi
+            fi
+            if [ -n "${packages// /}" ]; then
               # shellcheck disable=SC2086 # one word per package
               sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends $packages
             fi
@@ -866,8 +897,8 @@ jobs:
   bundle-python:
     # The short Python jobs of several workflows, the `bundle-python` entries
     # of .circleci/offload.toml (co-install smoke, consumer environments,
-    # contract checks, Parity Hub, doctest, license / wheel consumers, the
-    # memory regression, pip-audit). scripts/run_offload_bundle.py runs the
+    # contract checks, Parity Hub, doctest, license / wheel consumers,
+    # pip-audit). scripts/run_offload_bundle.py runs the
     # ones the pull request starts, from the workflows.
     executor: ubuntu
     # medium (2 vCPU / 4 GB) with `--cpus 2`: the jobs mostly install
@@ -908,9 +939,10 @@ jobs:
       - bundle-select: { circleci_job: bundle-go-dotnet-node }
       # build-essential: cgo (onnxruntime_go imports "C"; without a C
       # compiler Go turns cgo off and the package does not build).
-      # libicu74: .NET needs ICU (no invariant globalization in src/csharp).
+      # ICU (icu: true): .NET needs it (no invariant globalization in
+      # src/csharp).
       # Both are on the Actions runner image.
-      - bundle-prepare: { apt: build-essential libicu74 }
+      - bundle-prepare: { apt: build-essential, icu: true }
       - restore_cache:
           keys:
             - v1-bundle-go-dotnet-node-{{ arch }}-{{ checksum "src/go/go.sum" }}-{{ checksum "/tmp/bundle-cache-week" }}
@@ -996,9 +1028,9 @@ jobs:
       - bundle-select: { circleci_job: bundle-cross-runtime }
       # build-essential: cargo and cgo (dump-rust, dump-go, rust-integration).
       # cmake: `cmake -E tar` of the ONNX Runtime NuGet install (ort-cache).
-      # libicu74: .NET (dump-csharp, csharp-integration). ccache: below. The
+      # ICU (icu: true): .NET (dump-csharp, csharp-integration). ccache: below. The
       # C++ jobs install their own build tools.
-      - bundle-prepare: { apt: build-essential cmake libicu74 ccache }
+      - bundle-prepare: { apt: build-essential cmake ccache, icu: true }
       - run:
           name: Put ccache first on the PATH and record the ccache key
           command: |
