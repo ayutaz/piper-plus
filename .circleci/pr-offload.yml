@@ -132,14 +132,16 @@ commands:
             # GITHUB_WORKSPACE by the skip log plugin
             # (scripts/pytest_plugins/piper_plus_skip_log.py) to write test
             # IDs relative to the repository root. GITHUB_ENV is the file a
-            # step appends NAME=value to; python-tests-step copies it into
-            # $BASH_ENV after the step.
+            # step appends NAME=value to. python-tests-step reads these from
+            # /tmp/gha_env and passes them to the step only, not through
+            # $BASH_ENV: every child bash sources $BASH_ENV, which would
+            # override the RUNNER_OS a test sets for a bash it starts.
             {
-              echo 'export RUNNER_OS=Linux'
-              echo 'export RUNNER_TEMP=/tmp/runner-temp'
-              echo "export GITHUB_WORKSPACE=$PWD"
-              echo 'export GITHUB_ENV=/tmp/github_env'
-            } >> "$BASH_ENV"
+              echo 'RUNNER_OS=Linux'
+              echo 'RUNNER_TEMP=/tmp/runner-temp'
+              echo "GITHUB_WORKSPACE=$PWD"
+              echo 'GITHUB_ENV=/tmp/github_env'
+            } > /tmp/gha_env
             python -m pip install --upgrade pip
             # uv for the `uv pip install --system` lines (astral-sh/setup-uv
             # on Actions); PyYAML to read the workflow.
@@ -164,7 +166,6 @@ commands:
           command: |
             python - \<<'PY'
             import os
-            import shlex
             import subprocess
             import sys
 
@@ -185,6 +186,14 @@ commands:
                 "${{ matrix.python-version }}", os.environ["GHA_PYTHON_VERSION"]
             )
             env = dict(os.environ)
+            # Actions starts no step with BASH_ENV; CircleCI's would be
+            # sourced by every bash the tests start.
+            env.pop("BASH_ENV", None)
+            with open("/tmp/gha_env", encoding="utf-8") as f:
+                for line in f.read().splitlines():
+                    key, sep, value = line.partition("=")
+                    if sep:
+                        env[key] = value
             for key, value in (step.get("env") or {}).items():
                 env[key] = str(value)
             if "${{" in script or any("${{" in str(v) for v in (step.get("env") or {}).values()):
@@ -196,19 +205,21 @@ commands:
                 cmd = ["bash", "-e", "-c", script]
             else:
                 sys.exit(f"{name!r} uses shell {shell!r}")
-            github_env = os.environ["GITHUB_ENV"]
+            github_env = env["GITHUB_ENV"]
             open(github_env, "w").close()
             code = subprocess.run(cmd, env=env).returncode
+            # A NAME=value a step appends to GITHUB_ENV reaches the later
+            # steps, as on Actions.
             with open(github_env, encoding="utf-8") as f, open(
-                os.environ["BASH_ENV"], "a", encoding="utf-8"
+                "/tmp/gha_env", "a", encoding="utf-8"
             ) as out:
                 for line in f.read().splitlines():
                     if not line.strip():
                         continue
                     key, sep, value = line.partition("=")
-                    if not sep or "<" in key:
+                    if not sep or "<" in key or "\n" in value:
                         sys.exit(f"{name!r} wrote a GITHUB_ENV line this job cannot read: {line!r}")
-                    out.write(f"export {key}={shlex.quote(value)}\n")
+                    out.write(f"{key}={value}\n")
             sys.exit(code)
             PY
 
