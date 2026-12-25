@@ -13,8 +13,10 @@ a run id whose current state is read from the API. Tests inject the GitHub
 CLI runner; no test invokes GitHub or writes an Issue.
 
 A first-attempt dev push failure whose every failed job never got a runner
-is left to ``rerun-runner-cancels.yml`` (#1100): it re-runs the jobs, waits
-for them and dispatches this reporter with the run id. A re-run started with
+is left to ``rerun-runner-cancels.yml`` (#1100): it re-runs the jobs, and
+``rerun-runner-cancels-followup.yml`` (every 5 minutes, without holding a
+runner while the re-run goes) dispatches this reporter with the run id once
+the re-run finished or 180 minutes passed. A re-run started with
 ``GITHUB_TOKEN`` fires no ``workflow_run`` event, so without that hand-back a
 second failure would never be reported.
 """
@@ -121,8 +123,8 @@ def report_failure(
     runner: GhRunner = _gh,
     sleep: Callable[[float], None] = time.sleep,
 ) -> str:
-    # A hand-back after the rerun workflow stopped waiting: a re-run that is
-    # still going is reported rather than dropped.
+    # A hand-back after the follow-up stopped waiting (180 minutes): a re-run
+    # that is still going is reported rather than dropped.
     unfinished = dispatched and run.get("status") != "completed"
     if unfinished:
         run = {**run, "conclusion": "failure"}

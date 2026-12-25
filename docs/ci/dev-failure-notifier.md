@@ -47,9 +47,10 @@ required gate (`ci-required` / `required-gate/all-workflows`) の判定には
 (判定は `scripts/classify_runner_cancels.py`、委ねる条件は
 `dev_failure_notification_policy.may_defer_to_rerun`)。
 
-`rerun-runner-cancels.yml` が失敗ジョブを 1 回だけ再実行し、その完了を待って
-から、この workflow を `workflow_dispatch` (入力 `run_id` / `workflow`) で起動
-します。`GITHUB_TOKEN` で起こした再実行の完了では `workflow_run` が届かない
+`rerun-runner-cancels.yml` が失敗ジョブを 1 回だけ再実行し、5 分ごとの
+`rerun-runner-cancels-followup.yml` が再実行の完了 (または 180 分の経過) を
+見つけてから、この workflow を `workflow_dispatch` (入力 `run_id` / `workflow`)
+で起動します。再実行のあいだ runner を持ち続けないためです。`GITHUB_TOKEN` で起こした再実行の完了では `workflow_run` が届かない
 ため、この引き渡しで結果を受け取ります。dispatch のとき reporter は API から
 run の今の状態を読み、workflow 名が入力と一致することを確かめ、`workflow_run`
 のときと同じ条件で判定します。2 回目の attempt の失敗、待ち時間内に終わらな
