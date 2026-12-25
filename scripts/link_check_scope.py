@@ -64,6 +64,9 @@ def changed_markdown(repo: Path, base: str, head: str) -> list[str]:
         f"{base}...{head}",
         "--",
         "*.md",
+        # changelog.d fragments link from the repository root (they are folded
+        # into CHANGELOG.md); check_changelog_fragments.py checks those links.
+        ":(exclude)changelog.d/*",
     )
     tracked = set(_git_z(repo, "ls-files", "-z", "--", "*.md"))
     unknown = sorted(set(paths) - tracked)
