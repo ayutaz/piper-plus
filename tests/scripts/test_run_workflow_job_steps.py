@@ -692,3 +692,799 @@ def test_tts_build_uses_the_test_multilingual_inputs(tmp_path):
     assert inputs["include-tests"] is False
     assert inputs["e2e"] == "multilingual"
     assert inputs["os"] == "ubuntu-latest"
+
+
+# --------------------------------------------------------------------------
+# Replacements of the setup / cache / artifact / lint actions the Rust, WASM,
+# npm and Go jobs use. Network calls (`_download`, `_fetch_json`) are
+# monkeypatched: these tests never leave the machine.
+# --------------------------------------------------------------------------
+
+_LINUX_ONLY = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs sh scripts the way the Linux CircleCI job does; the runner is Linux-only",
+)
+
+
+def _fresh(tmp_path: Path, monkeypatch) -> object:
+    runner._STATE.__init__()
+    runner._STATE.workspace = tmp_path
+    monkeypatch.setenv("RUN_STEPS_TOOL_CACHE", str(tmp_path / "toolcache"))
+    return _run(tmp_path)
+
+
+def _offline(monkeypatch) -> None:
+    def boom(*args, **kwargs):
+        raise AssertionError(f"no network expected: {args}")
+
+    monkeypatch.setattr(runner, "_download", boom)
+    monkeypatch.setattr(runner, "_fetch_json", boom)
+
+
+def _serve(monkeypatch, files: dict[str, bytes], json_docs: dict | None = None):
+    """``_download`` / ``_fetch_json`` answering from ``files`` / ``json_docs``;
+    an unknown URL is a 404. Returns the list of requested URLs."""
+    import urllib.error
+
+    calls: list[str] = []
+
+    def download(url, dest, attempts=3):
+        calls.append(url)
+        if url not in files:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        Path(dest).write_bytes(files[url])
+
+    def fetch_json(url):
+        calls.append(url)
+        if url not in (json_docs or {}):
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        return json_docs[url]
+
+    monkeypatch.setattr(runner, "_download", download)
+    monkeypatch.setattr(runner, "_fetch_json", fetch_json)
+    return calls
+
+
+def _tarball(members: dict[str, str], mode: str = "w:gz") -> bytes:
+    import io
+    import tarfile
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode=mode) as tf:
+        for name, text in members.items():
+            data = text.encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mode = 0o755
+            tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def _sha(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
+
+
+def _script(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n" + text, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _act(run, uses: str, with_: dict | None = None, env: dict | None = None):
+    step = {"uses": uses, **({"with": with_} if with_ is not None else {})}
+    return runner.handler_for(uses)(run, step, runner.context(run), env or {})
+
+
+def test_plan_classifies_the_new_actions_as_replacements(tmp_path):
+    actions = [
+        "actions/setup-node@v6.5.0",
+        "actions/download-artifact@v8.0.2",
+        "dtolnay/rust-toolchain@stable",
+        "Swatinem/rust-cache@v2",
+        "taiki-e/install-action@v2.91.1",
+        "golangci/golangci-lint-action@v9.3.0",
+        "dorny/paths-filter@v4.0.3",
+    ]
+    doc = {"jobs": {"j": {"steps": [{"uses": a} for a in actions]}}}
+    kinds = [what for _, what in runner.plan(_run(tmp_path), doc, "j")]
+    assert kinds == [f"uses:{a.split('@', 1)[0]}" for a in actions]
+
+
+# ---- actions/setup-node ----------------------------------------------------
+
+_NODE_INDEX = [
+    {"version": "v25.1.0", "files": ["linux-x64", "osx-arm64-tar"], "lts": False},
+    {"version": "v24.3.0", "files": ["linux-x64"], "lts": "Krypton"},
+    {"version": "v24.2.0", "files": ["linux-x64"], "lts": "Krypton"},
+    {"version": "v22.9.0", "files": ["linux-x64"], "lts": "Jod"},
+]
+
+
+def _node_dist(version: str, sha: str | None = None) -> dict[str, bytes]:
+    name = f"node-{version}-linux-x64"
+    tar = _tarball({f"{name}/bin/node": f"#!/bin/sh\necho {version}\n"})
+    base = f"https://nodejs.org/dist/{version}"
+    return {
+        f"{base}/{name}.tar.gz": tar,
+        f"{base}/SHASUMS256.txt": f"{sha or _sha(tar)}  {name}.tar.gz\n0000  other\n".encode(),
+    }
+
+
+@pytest.mark.parametrize(
+    "spec,want",
+    [
+        ("24.x", "v24.3.0"),
+        ("24", "v24.3.0"),
+        ("v24.2.0", "v24.2.0"),
+        ("lts/*", "v24.3.0"),
+        ("lts/jod", "v22.9.0"),
+        ("latest", "v25.1.0"),
+        ("22.9", "v22.9.0"),
+    ],
+)
+def test_node_version_is_picked_from_the_index(spec, want):
+    assert runner._node_pick(_NODE_INDEX, spec)["version"] == want
+
+
+@pytest.mark.parametrize("spec", [">=18", "^24", "24.x || 22.x", "lts"])
+def test_node_version_ranges_are_rejected(spec):
+    with pytest.raises(ValueError):
+        runner._node_pick(_NODE_INDEX, spec)
+
+
+@_LINUX_ONLY
+def test_setup_node_installs_from_nodejs_org_and_reuses_the_tool_cache(
+    tmp_path, monkeypatch
+):
+    run = _fresh(tmp_path, monkeypatch)
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    calls = _serve(
+        monkeypatch,
+        _node_dist("v24.3.0"),
+        {"https://nodejs.org/dist/index.json": _NODE_INDEX},
+    )
+    rc, out = _act(
+        run,
+        "actions/setup-node@v6.5.0",
+        {"node-version": "24.x", "package-manager-cache": "false"},
+        {"PATH": str(empty)},
+    )
+    assert (rc, out) == (0, {"node-version": "v24.3.0"})
+    bin_dir = Path(runner._STATE.path[-1])
+    assert bin_dir == tmp_path / "toolcache/node/v24.3.0/node-v24.3.0-linux-x64/bin"
+    assert (bin_dir / "node").exists()
+    assert len(calls) == 3
+    # A later job (the tool cache restored by CircleCI) downloads nothing.
+    runner._STATE.__init__()
+    _offline(monkeypatch)
+    rc, out = _act(
+        run, "actions/setup-node@v6.5.0", {"node-version": "24"}, {"PATH": str(empty)}
+    )
+    assert (rc, out) == (0, {"node-version": "v24.3.0"})
+    assert runner._STATE.path[-1] == str(bin_dir)
+
+
+@_LINUX_ONLY
+def test_setup_node_uses_a_matching_node_on_the_path(tmp_path, monkeypatch):
+    run = _fresh(tmp_path, monkeypatch)
+    _offline(monkeypatch)
+    fake = tmp_path / "fakebin"
+    _script(fake / "node", "echo v24.9.1\n")
+    rc, out = _act(
+        run, "actions/setup-node@v6.5.0", {"node-version": "24.x"}, {"PATH": str(fake)}
+    )
+    assert (rc, out) == (0, {"node-version": "v24.9.1"})
+
+
+@_LINUX_ONLY
+def test_setup_node_reads_node_version_file(tmp_path, monkeypatch):
+    run = _fresh(tmp_path, monkeypatch)
+    _offline(monkeypatch)
+    fake = tmp_path / "fakebin"
+    _script(fake / "node", "echo v22.9.0\n")
+    (tmp_path / ".nvmrc").write_text("v22\n")
+    rc, out = _act(
+        run,
+        "actions/setup-node@v6.5.0",
+        {"node-version-file": ".nvmrc"},
+        {"PATH": str(fake)},
+    )
+    assert (rc, out) == (0, {"node-version": "v22.9.0"})
+
+
+@_LINUX_ONLY
+def test_setup_node_checksum_mismatch_fails(tmp_path, monkeypatch):
+    run = _fresh(tmp_path, monkeypatch)
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    _serve(
+        monkeypatch,
+        _node_dist("v24.3.0", sha="0" * 64),
+        {"https://nodejs.org/dist/index.json": _NODE_INDEX},
+    )
+    with pytest.raises(ValueError, match="sha256"):
+        _act(
+            run,
+            "actions/setup-node@v6.5.0",
+            {"node-version": "24.x"},
+            {"PATH": str(empty)},
+        )
+    assert not (tmp_path / "toolcache/node/v24.3.0/node-v24.3.0-linux-x64").exists()
+
+
+def test_setup_node_rejects_inputs_it_cannot_honour(tmp_path, monkeypatch):
+    run = _fresh(tmp_path, monkeypatch)
+    _offline(monkeypatch)
+    assert _act(run, "actions/setup-node@v6.5.0", {})[0] == 1
+    assert (
+        _act(
+            run,
+            "actions/setup-node@v6.5.0",
+            {"node-version": "24", "registry-url": "https://registry.npmjs.org"},
+        )[0]
+        == 1
+    )
+
+
+# ---- actions/upload-artifact + actions/download-artifact --------------------
+
+
+@_LINUX_ONLY
+def test_upload_artifact_keeps_the_actions_layout(tmp_path):
+    _write(tmp_path / "dist/a.txt", "a")
+    _write(tmp_path / "dist/sub/b.txt", "b")
+    _write(tmp_path / "dist/.hidden", "h")
+    _write(tmp_path / "x/one.txt", "1")
+    _write(tmp_path / "y/two.txt", "2")
+    _write(tmp_path / "y/z/three.txt", "3")
+    rc = _job(
+        tmp_path,
+        [
+            {
+                "uses": "actions/upload-artifact@v7.0.2",
+                "with": {"name": "d", "path": "dist/"},
+            },
+            {
+                "uses": "actions/upload-artifact@v7.0.2",
+                "with": {"name": "one", "path": "x/one.txt"},
+            },
+            {
+                "uses": "actions/upload-artifact@v7.0.2",
+                "with": {"name": "lca", "path": "y/two.txt\ny/z/*.txt"},
+            },
+            {
+                "uses": "actions/upload-artifact@v7.0.2",
+                "with": {"name": "none", "path": "nope/*"},
+            },
+        ],
+    )
+    assert rc == 0
+    arts = tmp_path / "out" / "artifacts"
+
+    def files(name):
+        return sorted(
+            str(p.relative_to(arts / name))
+            for p in (arts / name).rglob("*")
+            if p.is_file()
+        )
+
+    # A directory's contents sit at the artifact root, hidden files are left
+    # out, a single file has no directories, several paths keep the layout
+    # below their common ancestor; nothing found makes no artifact.
+    assert files("d") == ["a.txt", "sub/b.txt"]
+    assert files("one") == ["one.txt"]
+    assert files("lca") == ["two.txt", "z/three.txt"]
+    assert not (arts / "none").exists()
+
+
+@_LINUX_ONLY
+def test_download_artifact_round_trips_with_upload(tmp_path):
+    _write(tmp_path / "dist/a.txt", "a")
+    _write(tmp_path / "dist/sub/b.txt", "b")
+    _write(tmp_path / "w/p1.wav", "1")
+    _write(tmp_path / "w/p2.wav", "2")
+    up = "actions/upload-artifact@v7.0.2"
+    down = "actions/download-artifact@v8.0.2"
+    rc = _job(
+        tmp_path,
+        [
+            {"uses": up, "with": {"name": "dist", "path": "dist"}},
+            {"uses": up, "with": {"name": "p-1", "path": "w/p1.wav"}},
+            {"uses": up, "with": {"name": "p-2", "path": "w/p2.wav"}},
+            {"id": "one", "uses": down, "with": {"name": "dist", "path": "got/one"}},
+            {"uses": down, "with": {"pattern": "p-*", "path": "got/sep"}},
+            {
+                "uses": down,
+                "with": {
+                    "pattern": "p-*",
+                    "path": "got/merged",
+                    "merge-multiple": True,
+                },
+            },
+            {"uses": down, "with": {"pattern": "p-1", "path": "got/single"}},
+            {"uses": down, "with": {"path": "got/all"}},
+            {
+                "id": "nomatch",
+                "uses": down,
+                "with": {"pattern": "zzz-*", "path": "got/none"},
+            },
+            {"run": 'printf "%s" "${{ steps.one.outputs.download-path }}" > dl.txt'},
+        ],
+    )
+    assert rc == 0
+    got = tmp_path / "got"
+    assert (got / "one/a.txt").read_text() == "a"
+    assert (got / "one/sub/b.txt").read_text() == "b"
+    assert (got / "sep/p-1/p1.wav").exists() and (got / "sep/p-2/p2.wav").exists()
+    assert (got / "merged/p1.wav").exists() and (got / "merged/p2.wav").exists()
+    assert (got / "single/p1.wav").exists()
+    assert sorted(p.name for p in (got / "all").iterdir()) == ["dist", "p-1", "p-2"]
+    assert (tmp_path / "dl.txt").read_text() == str(got / "one")
+    # A pattern that matches nothing downloads nothing and does not fail (as
+    # on Actions); a missing name fails.
+    assert runner._STATE.steps["nomatch"]["outcome"] == "success"
+    assert (
+        _job(
+            tmp_path,
+            [{"uses": down, "with": {"name": "missing"}}, {"run": "touch after"}],
+        )
+        == 1
+    )
+
+
+# ---- dtolnay/rust-toolchain + Swatinem/rust-cache ---------------------------
+
+
+@pytest.mark.parametrize(
+    "uses,with_,want",
+    [
+        ("dtolnay/rust-toolchain@stable", {}, "stable"),
+        ("dtolnay/rust-toolchain@1.88", {}, "1.88"),
+        ("dtolnay/rust-toolchain@nightly", {}, "nightly"),
+        ("dtolnay/rust-toolchain@nightly-2025-01-01", {}, "nightly-2025-01-01"),
+        ("dtolnay/rust-toolchain@stable", {"toolchain": "1.92"}, "1.92"),
+        ("dtolnay/rust-toolchain@master", {"toolchain": "beta"}, "beta"),
+    ],
+)
+def test_rust_toolchain_name(uses, with_, want):
+    assert runner._rust_toolchain(uses, with_) == want
+
+
+def test_rust_toolchain_needs_a_toolchain_on_a_non_toolchain_ref():
+    for ref in ("master", "v1", "0123456789abcdef0123456789abcdef01234567"):
+        with pytest.raises(ValueError):
+            runner._rust_toolchain(f"dtolnay/rust-toolchain@{ref}", {})
+
+
+def test_rust_toolchain_short_minor_follows_the_action():
+    # 1.9 means 1.90 once 1.90 exists (the action's date arithmetic).
+    days_at_1_95 = 16569 + 95 * 42
+    assert runner._rust_parse_toolchain("1.9", days_at_1_95) == "1.90"
+    assert runner._rust_parse_toolchain("1.88", days_at_1_95) == "1.88"
+    assert runner._rust_parse_toolchain("1.9", 16569 + 80 * 42) == "1.9"
+
+
+_RUSTC_VV = (
+    "printf 'rustc 1.88.0 (6b00bc388 2025-06-23)\\nbinary: rustc\\n"
+    "commit-hash: 6b00bc3880198600130e1cf62b8f8a93494488cc\\n"
+    "commit-date: 2025-06-23\\nhost: x86_64-unknown-linux-gnu\\nrelease: 1.88.0\\n'\n"
+)
+
+
+@_LINUX_ONLY
+def test_rust_toolchain_installs_with_rustup_and_sets_the_action_env(
+    tmp_path, monkeypatch
+):
+    run = _fresh(tmp_path, monkeypatch)
+    _offline(monkeypatch)
+    fake = tmp_path / "fakebin"
+    log = tmp_path / "rustup.log"
+    _script(fake / "rustup", 'echo "$@" >> "$LOG"\n')
+    _script(fake / "rustc", _RUSTC_VV)
+    env = {
+        "PATH": str(fake),
+        "LOG": str(log),
+        "CARGO_HOME": str(tmp_path / "cargo"),
+        "CARGO_TERM_COLOR": "never",
+    }
+    rc, out = _act(
+        run,
+        "dtolnay/rust-toolchain@stable",
+        {
+            "toolchain": "1.88",
+            "components": "clippy, rustfmt",
+            "targets": "wasm32-unknown-unknown",
+        },
+        env,
+    )
+    assert (rc, out) == (0, {"name": "1.88", "cachekey": "202506236b00"})
+    assert log.read_text().splitlines() == [
+        "toolchain install 1.88 --target wasm32-unknown-unknown --component clippy "
+        "--component rustfmt --profile minimal --no-self-update --force-non-host",
+        "default 1.88 --force-non-host",
+    ]
+    assert runner._STATE.env["CARGO_INCREMENTAL"] == "0"
+    assert runner._STATE.env["CARGO_HOME"] == str(tmp_path / "cargo")
+    # Only what is not set already (CARGO_TERM_COLOR is), and the sparse
+    # protocol only for 1.68 / 1.69, as the action does.
+    assert "CARGO_TERM_COLOR" not in runner._STATE.env
+    assert "CARGO_REGISTRIES_CRATES_IO_PROTOCOL" not in runner._STATE.env
+
+
+@_LINUX_ONLY
+def test_rust_toolchain_installs_rustup_when_missing(tmp_path, monkeypatch):
+    run = _fresh(tmp_path, monkeypatch)
+    fake = tmp_path / "fakebin"
+    rustup = _script(fake / "rustup", 'echo "$@" >> "$LOG"\n')
+    rustc = _script(fake / "rustc", _RUSTC_VV)
+    init = (
+        "#!/bin/sh\n"
+        'echo "$@" > "$CARGO_HOME/init-args"\n'
+        # The PATH is empty (no rustup on it): call the tools by path.
+        '/bin/mkdir -p "$CARGO_HOME/bin"\n'
+        f'/bin/cp "{rustup}" "$CARGO_HOME/bin/rustup"\n'
+        f'/bin/cp "{rustc}" "$CARGO_HOME/bin/rustc"\n'
+    ).encode()
+    base = "https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu"
+    _serve(
+        monkeypatch,
+        {
+            f"{base}/rustup-init": init,
+            f"{base}/rustup-init.sha256": f"{_sha(init)}  *rustup-init\n".encode(),
+        },
+    )
+    cargo = tmp_path / "cargo"
+    cargo.mkdir()
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    env = {"PATH": str(empty), "LOG": str(tmp_path / "log"), "CARGO_HOME": str(cargo)}
+    rc, out = _act(run, "dtolnay/rust-toolchain@stable", {}, env)
+    assert rc == 0 and out["name"] == "stable"
+    assert (cargo / "init-args").read_text().split() == [
+        "-y",
+        "--no-modify-path",
+        "--profile",
+        "minimal",
+        "--default-toolchain",
+        "none",
+    ]
+    assert str(cargo / "bin") in runner._STATE.path
+
+
+def test_rust_cache_is_a_no_op(tmp_path, monkeypatch):
+    run = _fresh(tmp_path, monkeypatch)
+    _offline(monkeypatch)
+    rc, out = _act(run, "Swatinem/rust-cache@v2", {"workspaces": "src/rust -> target"})
+    assert (rc, out) == (0, {"cache-hit": "false"})
+
+
+# ---- taiki-e/install-action -------------------------------------------------
+
+_IA = "https://raw.githubusercontent.com/taiki-e/install-action/v2.91.1/manifests"
+
+
+def _wasm_pack_manifest(sha: str) -> dict:
+    return {
+        "rust_crate": "wasm-pack",
+        "template": {
+            "x86_64_linux_musl": {
+                "url": "https://github.com/wasm-bindgen/wasm-pack/releases/download/v${version}/wasm-pack-v${version}-x86_64-unknown-linux-musl.tar.gz",
+                "bin": "wasm-pack-v${version}-x86_64-unknown-linux-musl/wasm-pack",
+            }
+        },
+        "latest": {"version": "0.15.0"},
+        "0.15": {"version": "0.15.0"},
+        "0.15.0": {"x86_64_linux_musl": {"etag": "x", "hash": sha}},
+    }
+
+
+def _wasm_pack_tar() -> tuple[str, bytes]:
+    url = "https://github.com/wasm-bindgen/wasm-pack/releases/download/v0.15.0/wasm-pack-v0.15.0-x86_64-unknown-linux-musl.tar.gz"
+    tar = _tarball(
+        {
+            "wasm-pack-v0.15.0-x86_64-unknown-linux-musl/wasm-pack": "#!/bin/sh\necho wasm-pack 0.15.0\n"
+        }
+    )
+    return url, tar
+
+
+@_LINUX_ONLY
+def test_install_action_uses_the_action_manifest_and_falls_back_to_cargo_install(
+    tmp_path, monkeypatch
+):
+    run = _fresh(tmp_path, monkeypatch)
+    url, tar = _wasm_pack_tar()
+    llvm_url = "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-musl.tar.gz"
+    llvm_tar = _tarball({"cargo-llvm-cov": "#!/bin/sh\necho cargo-llvm-cov 0.9.4\n"})
+    calls = _serve(
+        monkeypatch,
+        {url: tar, llvm_url: llvm_tar},
+        {
+            f"{_IA}/wasm-pack.json": _wasm_pack_manifest(_sha(tar)),
+            f"{_IA}/cargo-llvm-cov.json": {
+                "template": {
+                    "x86_64_linux_musl": {
+                        "url": "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v${version}/cargo-llvm-cov-x86_64-unknown-linux-musl.tar.gz"
+                    }
+                },
+                "latest": {"version": "0.9.4"},
+                "0.9.4": {"x86_64_linux_musl": {"hash": _sha(llvm_tar)}},
+            },
+        },
+    )
+    fake = tmp_path / "fakebin"
+    log = tmp_path / "cargo.log"
+    _script(fake / "cargo", 'echo "$@" >> "$LOG"\n')
+    env = {"PATH": str(fake), "LOG": str(log)}
+    rc, _ = _act(
+        run,
+        "taiki-e/install-action@v2.91.1",
+        {"tool": "wasm-pack@0.15, cargo-llvm-cov,cargo-foo@1.2.3", "checksum": "true"},
+        env,
+    )
+    assert rc == 0
+    cache = tmp_path / "toolcache" / "install-action"
+    assert (cache / "wasm-pack/0.15.0/bin/wasm-pack").exists()
+    assert (cache / "cargo-llvm-cov/0.9.4/bin/cargo-llvm-cov").exists()
+    assert str(cache / "wasm-pack/0.15.0/bin") in runner._STATE.path
+    assert log.read_text().split() == [
+        "install",
+        "--locked",
+        "cargo-foo",
+        "--version",
+        "1.2.3",
+        "--root",
+        str(cache / "cargo-foo/1.2.3"),
+    ]
+    assert url in calls and llvm_url in calls
+    # Installed tools are not downloaded again (the manifest is kept too).
+    runner._STATE.__init__()
+    _offline(monkeypatch)
+    rc, _ = _act(
+        run,
+        "taiki-e/install-action@v2.91.1",
+        {"tool": "wasm-pack@0.15.0,cargo-llvm-cov"},
+        env,
+    )
+    assert rc == 0
+    assert str(cache / "cargo-llvm-cov/0.9.4/bin") in runner._STATE.path
+
+
+@_LINUX_ONLY
+def test_install_action_checksum_and_missing_cargo(tmp_path, monkeypatch):
+    run = _fresh(tmp_path, monkeypatch)
+    url, tar = _wasm_pack_tar()
+    _serve(
+        monkeypatch,
+        {url: tar},
+        {f"{_IA}/wasm-pack.json": _wasm_pack_manifest("0" * 64)},
+    )
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    with pytest.raises(ValueError, match="sha256"):
+        _act(
+            run,
+            "taiki-e/install-action@v2.91.1",
+            {"tool": "wasm-pack@0.15.0"},
+            {"PATH": str(empty)},
+        )
+    # No prebuilt and no cargo on the PATH: the step fails.
+    rc, _ = _act(
+        run,
+        "taiki-e/install-action@v2.91.1",
+        {"tool": "cargo-foo"},
+        {"PATH": str(empty)},
+    )
+    assert rc == 1
+    assert _act(run, "taiki-e/install-action@v2.91.1", {}, {"PATH": str(empty)})[0] == 1
+
+
+# ---- golangci/golangci-lint-action ------------------------------------------
+
+_GCL_MAP = "https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/assets/github-action-config-v2.json"
+
+
+def test_golangci_version_follows_the_action(tmp_path, monkeypatch):
+    run = _fresh(tmp_path, monkeypatch)
+    _serve(
+        monkeypatch,
+        {},
+        {
+            _GCL_MAP: {
+                "MinorVersionToConfig": {
+                    "latest": {"TargetVersion": "v2.16.0"},
+                    "v2.1": {"TargetVersion": "v2.1.6"},
+                    "v2.0": {"Error": "nope"},
+                }
+            }
+        },
+    )
+    assert runner._golangci_version(run, {"version": "v2.3.4"}) == "v2.3.4"
+    assert runner._golangci_version(run, {}) == "v2.16.0"
+    assert runner._golangci_version(run, {"version": "latest"}) == "v2.16.0"
+    assert runner._golangci_version(run, {"version": "v2.1"}) == "v2.1.6"
+    for bad in ("v1.64.8", "v2.0", "2.1.6x"):
+        with pytest.raises(ValueError):
+            runner._golangci_version(run, {"version": bad})
+
+
+def _golangci_dist(version: str, sha: str | None = None) -> dict[str, bytes]:
+    v = version.removeprefix("v")
+    name = f"golangci-lint-{v}-linux-amd64"
+    tar = _tarball(
+        {
+            f"{name}/golangci-lint": (
+                "#!/bin/sh\n"
+                'echo "$PWD|$*" >> "$LOG"\n'
+                'if [ "$1 $2" = "config path" ]; then echo .golangci.yml >&2; fi\n'
+                'if [ "$1" = run ]; then exit "${RC:-0}"; fi\n'
+            )
+        }
+    )
+    base = f"https://github.com/golangci/golangci-lint/releases/download/{version}"
+    return {
+        f"{base}/{name}.tar.gz": tar,
+        f"{base}/golangci-lint-{v}-checksums.txt": f"{sha or _sha(tar)}  {name}.tar.gz\n".encode(),
+    }
+
+
+@_LINUX_ONLY
+def test_golangci_lint_installs_verifies_and_runs(tmp_path, monkeypatch):
+    run = _fresh(tmp_path, monkeypatch)
+    (tmp_path / "src/go").mkdir(parents=True)
+    _serve(
+        monkeypatch,
+        _golangci_dist("v2.16.0"),
+        {_GCL_MAP: {"MinorVersionToConfig": {"latest": {"TargetVersion": "v2.16.0"}}}},
+    )
+    log = tmp_path / "gcl.log"
+    env = {"PATH": "/usr/bin:/bin", "LOG": str(log)}
+    with_ = {
+        "working-directory": "src/go",
+        "args": "--timeout=5m",
+        "skip-save-cache": "true",
+    }
+    rc, _ = _act(run, "golangci/golangci-lint-action@v9.3.0", with_, env)
+    assert rc == 0
+    wd = str(tmp_path / "src/go")
+    assert log.read_text().splitlines() == [
+        f"{wd}|config path",
+        f"{wd}|config verify",
+        f"{wd}|run --path-mode=abs --timeout=5m",
+    ]
+    # Issues found (exit 1) fail the step; the binary comes from the cache.
+    _offline(monkeypatch)
+    log.unlink()
+    rc, _ = _act(
+        run,
+        "golangci/golangci-lint-action@v9.3.0",
+        {**with_, "version": "v2.16.0"},
+        {**env, "RC": "1"},
+    )
+    assert rc == 1
+    # install-only installs and puts it on the PATH without running it.
+    log.unlink()
+    rc, _ = _act(
+        run,
+        "golangci/golangci-lint-action@v9.3.0",
+        {"version": "v2.16.0", "install-only": "true"},
+        env,
+    )
+    assert rc == 0 and not log.exists()
+    assert runner._STATE.path[-1].endswith("golangci-lint-2.16.0-linux-amd64")
+
+
+@_LINUX_ONLY
+def test_golangci_lint_checksum_and_unsupported_inputs(tmp_path, monkeypatch):
+    run = _fresh(tmp_path, monkeypatch)
+    _serve(monkeypatch, _golangci_dist("v2.16.0", sha="0" * 64), {})
+    with pytest.raises(ValueError, match="sha256"):
+        _act(run, "golangci/golangci-lint-action@v9.3.0", {"version": "v2.16.0"}, {})
+    for bad in (
+        {"version": "v2.16.0", "only-new-issues": "true"},
+        {"version": "v2.16.0", "install-mode": "goinstall"},
+        {"version": "v2.16.0", "working-directory": "missing"},
+    ):
+        assert _act(run, "golangci/golangci-lint-action@v9.3.0", bad, {})[0] == 1
+
+
+# ---- dorny/paths-filter -----------------------------------------------------
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+
+def _pr_repo(tmp_path: Path) -> tuple[str, str]:
+    """A dev with a later commit and a pull request head; returns (dev, head)."""
+    _git(tmp_path, "init", "-q", "-b", "dev")
+    _git(tmp_path, "config", "user.email", "ci@example.invalid")
+    _git(tmp_path, "config", "user.name", "ci")
+    _git(tmp_path, "config", "commit.gpgsign", "false")
+    _write(tmp_path / "old.txt", "o\n" * 20)
+    _write(tmp_path / "src/go/a.go", "package a\n")
+    _write(tmp_path / "src/rust/lib.rs", "//\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    _git(tmp_path, "checkout", "-qb", "feat")
+    _write(tmp_path / "src/go/a.go", "package a // changed\n")
+    _write(tmp_path / "docs/x.md", "x\n")
+    _git(tmp_path, "mv", "old.txt", "new.txt")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "pr")
+    head = _git(tmp_path, "rev-parse", "HEAD")
+    _git(tmp_path, "checkout", "-q", "dev")
+    _write(tmp_path / "src/rust/lib.rs", "// dev moved on\n")
+    _git(tmp_path, "commit", "-qam", "dev")
+    return _git(tmp_path, "rev-parse", "HEAD"), head
+
+
+_FILTERS = """
+go:
+  - &shared
+    - 'scripts/**'
+    - 'docs/**'
+  - 'src/go/**'
+rust:
+  - *shared
+  - 'src/rust/**'
+cpp:
+  - 'src/cpp/**'
+old:
+  - 'old.txt'
+"""
+
+
+def test_paths_filter_matches_the_pull_request_files(tmp_path, monkeypatch):
+    run = _fresh(tmp_path, monkeypatch)
+    _offline(monkeypatch)
+    run.base_sha, run.pr_head_sha = _pr_repo(tmp_path)
+    rc, out = _act(run, "dorny/paths-filter@v4.0.3", {"token": "", "filters": _FILTERS})
+    assert rc == 0
+    # dev's own later change (src/rust) is not the pull request's; a rename
+    # is a deletion plus an addition (dorny runs git with --no-renames).
+    assert out == {
+        "go": "true",
+        "go_count": "2",
+        "rust": "true",
+        "rust_count": "1",
+        "cpp": "false",
+        "cpp_count": "0",
+        "old": "true",
+        "old_count": "1",
+        "changes": '["go", "rust", "old"]',
+    }
+    rc, out = _act(
+        run,
+        "dorny/paths-filter@v4.0.3",
+        {
+            "filters": "go:\n  - '**/*.go'\n  - 'src/**'\n",
+            "predicate-quantifier": "every",
+        },
+    )
+    assert (rc, out["go_count"]) == (0, "1")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"list-files": "json"},
+        {"base": "main"},
+        {"ref": "feature"},
+        {"working-directory": "src"},
+        {"predicate-quantifier": "most"},
+        {"filters": "go:\n  - '!src/go/**'\n"},
+        {"filters": "go:\n  - added: 'src/go/**'\n"},
+    ],
+)
+def test_paths_filter_rejects_what_it_cannot_do(tmp_path, monkeypatch, extra):
+    run = _fresh(tmp_path, monkeypatch)
+    _offline(monkeypatch)
+    run.base_sha, run.pr_head_sha = _pr_repo(tmp_path)
+    assert (
+        _act(run, "dorny/paths-filter@v4.0.3", {"filters": _FILTERS, **extra})[0] == 1
+    )

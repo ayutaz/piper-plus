@@ -57,9 +57,12 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.request
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -100,6 +103,11 @@ class State:
 
 
 _STATE = State()
+# ``needs`` and ``vars`` of the job being run. Empty for one job; the bundle
+# runner (scripts/run_offload_bundle.py) sets them for a job whose ``needs``
+# ran earlier in the same CircleCI job.
+_NEEDS: dict[str, dict] = {}
+_VARS: dict[str, str] = {}
 _BASE_CALL = m._call
 
 
@@ -230,12 +238,12 @@ def context(
         },
         "inputs": inputs or {},
         "env": dict(_STATE.env),
-        "vars": {},
+        "vars": dict(_VARS),
         "runner": {"os": "Linux", "arch": "X64", "temp": str(run.temp)},
         "steps": _STATE.steps,
         "matrix": dict(_STATE.matrix),
         "strategy": {},
-        "needs": {},
+        "needs": dict(_NEEDS),
         "job": {},
     }
 
@@ -454,41 +462,174 @@ def act_cache(run, step, ctx, env):
     return 0, {"cache-hit": "false", "cache-primary-key": key}
 
 
-def act_upload_artifact(run, step, ctx, env):
-    w = render(step.get("with") or {}, ctx)
-    dest = run.artifacts / str(w.get("name") or "artifact")
-    dest.mkdir(parents=True, exist_ok=True)
-    found = 0
-    for raw in str(w.get("path", "")).splitlines():
-        pattern = os.path.expanduser(raw.strip())
-        if not pattern or pattern.startswith("!"):
+def _flag(value: Any, default: bool = False) -> bool:
+    """An action's boolean input (``'true'`` / ``'false'``; empty is the default)."""
+    if value is None or str(value).strip() == "":
+        return default
+    return str(value).strip().lower() == "true"
+
+
+_GLOB_CHARS = re.compile(r"[*?\[]")
+
+
+def _search_path(pattern: Path) -> Path:
+    """@actions/glob's search path of a pattern: the part before the first
+    segment with a glob character (the pattern itself when there is none)."""
+    parts = pattern.parts
+    for i, part in enumerate(parts):
+        if _GLOB_CHARS.search(part):
+            return Path(*parts[:i])
+    return pattern
+
+
+def _common_ancestor(paths: list[Path]) -> Path:
+    common: list[str] = []
+    for parts in zip(*(p.parts for p in paths), strict=False):
+        if len(set(parts)) != 1:
+            break
+        common.append(parts[0])
+    return Path(*common)
+
+
+def _upload_files(
+    run: Run, raw_paths: str, include_hidden: bool
+) -> tuple[list[Path], Path | None]:
+    """The files upload-artifact uploads for ``path:`` and the artifact's root
+    directory, as upload-artifact's search.ts picks them: a directory's files,
+    hidden files left out unless ``include-hidden-files``, ``!`` patterns
+    removed; the root is the common ancestor of the search paths, or the
+    parent of a single file named without a wildcard."""
+    includes: list[Path] = []
+    excludes: list[re.Pattern] = []
+    for raw in raw_paths.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
             continue
-        p = Path(pattern)
-        matches = (
-            [p]
-            if p.is_absolute() and p.exists()
-            else sorted(Path("/").glob(pattern.lstrip("/")))
-            if p.is_absolute()
-            else sorted(run.workspace.glob(pattern))
-        )
-        for src in matches:
-            try:
-                rel = src.relative_to(run.workspace)
-            except ValueError:
-                rel = Path(src.name)
-            target = dest / rel
-            if src.is_dir():
-                shutil.copytree(src, target, dirs_exist_ok=True)
-                found += sum(1 for f in target.rglob("*") if f.is_file())
-            elif src.is_file():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, target)
-                found += 1
-    print(f"kept {found} file(s) in {dest} (CircleCI artifacts)")
-    if found == 0 and str(w.get("if-no-files-found", "warn")) == "error":
-        print("::error::no files found")
-        return 1, {}
+        if line.startswith("!"):
+            excludes.append(m._glob_re(str(_resolve(run, line[1:].strip()))))
+        else:
+            includes.append(Path(os.path.normpath(_resolve(run, line))))
+    files: dict[Path, None] = {}
+    for pattern in includes:
+        search = _search_path(pattern)
+        if search == pattern:
+            candidates = [pattern] if pattern.exists() else []
+        elif search.is_dir():
+            candidates = sorted(search.glob(str(pattern.relative_to(search))))
+        else:
+            candidates = []
+        for cand in candidates:
+            found = (
+                sorted(f for f in cand.rglob("*") if f.is_file())
+                if cand.is_dir()
+                else [cand]
+                if cand.is_file()
+                else []
+            )
+            for f in found:
+                below = f.relative_to(search).parts
+                if not include_hidden and any(p.startswith(".") for p in below):
+                    continue
+                if any(
+                    rx.fullmatch(str(a)) for rx in excludes for a in (f, *f.parents)
+                ):
+                    continue
+                files[f] = None
+    if not files:
+        return [], None
+    kept: list[Path] = []
+    for search in sorted(
+        {_search_path(p) for p in includes}, key=lambda p: len(p.parts)
+    ):
+        if not any(k == search or k in search.parents for k in kept):
+            kept.append(search)
+    found_files = list(files)
+    if len(kept) > 1:
+        root = _common_ancestor(kept)
+    elif len(found_files) == 1 and kept[0] == found_files[0]:
+        root = found_files[0].parent
+    else:
+        root = kept[0]
+    return found_files, root
+
+
+def act_upload_artifact(run, step, ctx, env):
+    """Keep the files in ``<out>/artifacts/<name>/`` with the layout the
+    artifact has on Actions, so a later actions/download-artifact in the same
+    CircleCI job (:func:`act_download_artifact`) gets the same tree."""
+    w = render(step.get("with") or {}, ctx)
+    name = str(w.get("name") or "artifact")
+    files, root = _upload_files(
+        run, str(w.get("path", "")), _flag(w.get("include-hidden-files"))
+    )
+    if not files or root is None:
+        mode = str(w.get("if-no-files-found") or "warn")
+        print(f"No files were found with the provided path for {name}.")
+        if mode == "error":
+            print("::error::no files found")
+            return 1, {}
+        return 0, {}
+    dest = run.artifacts / name
+    for f in files:
+        target = dest / f.relative_to(root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, target)
+    print(f"kept {len(files)} file(s) in {dest} (CircleCI artifacts)")
     return 0, {}
+
+
+def act_download_artifact(run, step, ctx, env):
+    """The artifacts an earlier step of this CircleCI job kept
+    (:func:`act_upload_artifact`), placed the way download-artifact places
+    them: ``name`` (or a single match, or ``merge-multiple``) into ``path``,
+    several into ``path/<name>/``. A missing ``name`` fails; a ``pattern``
+    that matches nothing downloads nothing, as on Actions."""
+    w = render(step.get("with") or {}, ctx)
+    for key in ("artifact-ids", "github-token", "run-id"):
+        if str(w.get(key) or "").strip():
+            print(
+                f"::error::download-artifact: {key} is not supported here (only this job's artifacts are on CircleCI)"
+            )
+            return 1, {}
+    if str(w.get("repository") or REPOSITORY) != REPOSITORY:
+        print("::error::download-artifact: another repository's artifacts are not here")
+        return 1, {}
+    if _flag(w.get("skip-decompress")):
+        print("::error::download-artifact: skip-decompress is not supported here")
+        return 1, {}
+    raw = str(w.get("path") or "") or str(run.workspace)
+    if raw.startswith("~"):
+        raw = raw.replace("~", str(Path.home()), 1)
+    dest = Path(os.path.normpath(_resolve(run, raw)))
+    available = (
+        sorted(p.name for p in run.artifacts.iterdir() if p.is_dir())
+        if run.artifacts.is_dir()
+        else []
+    )
+    name = str(w.get("name") or "")
+    pattern = str(w.get("pattern") or "")
+    if name:
+        if name not in available:
+            print(
+                f"::error::Unable to download artifact(s): Artifact '{name}' not found (kept here: {available})"
+            )
+            return 1, {}
+        chosen = [name]
+    elif pattern:
+        rx = m._glob_re(pattern)
+        chosen = [a for a in available if rx.fullmatch(a)]
+    else:
+        chosen = available
+    if not chosen:
+        print(
+            f"No artifact matches {pattern!r} (kept here: {available}); nothing downloaded."
+        )
+    flat = bool(name) or _flag(w.get("merge-multiple")) or len(chosen) == 1
+    for art in chosen:
+        target = dest if flat else dest / art
+        shutil.copytree(run.artifacts / art, target, dirs_exist_ok=True)
+        print(f"{art} -> {target}")
+    return 0, {"download-path": str(dest)}
 
 
 def act_skip_comment(run, step, ctx, env):
@@ -894,18 +1035,870 @@ def act_test_reporter(run, step, ctx, env):
     return 0, {}
 
 
+# ---------------------------------------------------------------------------
+# Downloads with a checksum, into the tool cache
+# ---------------------------------------------------------------------------
+
+
+def _fetch_json(url: str) -> Any:
+    req = urllib.request.Request(url, headers={"User-Agent": "piper-plus-ci"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _download_text(url: str) -> str:
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "download"
+        _download(url, dest)
+        return dest.read_text(encoding="utf-8")
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _listed_sha256(text: str, filename: str) -> str:
+    """The SHA-256 of ``filename`` in a ``<sha256>  <file>`` list
+    (SHASUMS256.txt, checksums.txt)."""
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[-1].lstrip("*") == filename:
+            return parts[0].lower()
+    raise ValueError(f"{filename} is not in the published checksums")
+
+
+def _extract(archive: Path, dest: Path) -> None:
+    dest.mkdir(parents=True, exist_ok=True)
+    name = archive.name
+    try:
+        if name.endswith(".zip"):
+            with zipfile.ZipFile(archive) as zf:
+                zf.extractall(dest)
+        elif re.search(r"\.(tar|tar\.gz|tgz|tar\.xz|txz|tar\.bz2)$", name):
+            with tarfile.open(archive) as tf:
+                if hasattr(tarfile, "data_filter"):
+                    tf.extractall(dest, filter="data")
+                else:  # pragma: no cover - Python without the extraction filters
+                    tf.extractall(dest)  # noqa: S202
+        else:  # a bare binary
+            shutil.copy2(archive, dest / name)
+            (dest / name).chmod(0o755)
+    except (tarfile.TarError, zipfile.BadZipFile) as exc:
+        raise ValueError(f"{name}: {exc}") from exc
+
+
+def _fetch_verified(url: str, sha256: str | None, work: Path, source: str) -> Path:
+    """Download ``url`` into ``work`` and check it against ``sha256``."""
+    work.mkdir(parents=True, exist_ok=True)
+    archive = work / url.rsplit("/", 1)[1]
+    _download(url, archive)
+    if not sha256:
+        print(f"{archive.name}: no published checksum to check")
+        return archive
+    got = _sha256(archive)
+    if got != sha256.lower():
+        archive.unlink()
+        raise ValueError(f"{archive.name}: sha256 {got}, {source} says {sha256}")
+    print(f"{archive.name}: sha256 matches {source}")
+    return archive
+
+
+def _install_tree(url: str, sha256: str | None, final: Path, source: str) -> None:
+    """Download, check and unpack ``url`` into ``final``; nothing is left at
+    ``final`` when a step fails (a later job would take it as installed)."""
+    final.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=final.parent, prefix=".partial-") as tmp:
+        archive = _fetch_verified(url, sha256, Path(tmp) / "download", source)
+        out = Path(tmp) / "tree"
+        _extract(archive, out)
+        if final.exists():
+            shutil.rmtree(final)
+        out.rename(final)
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\d+", version))
+
+
+# ---------------------------------------------------------------------------
+# actions/setup-node
+# ---------------------------------------------------------------------------
+
+NODE_DIST = "https://nodejs.org/dist"
+
+
+def _node_version_wanted(run: Run, w: dict) -> str:
+    want = str(w.get("node-version") or "").strip()
+    if want:
+        return want
+    vfile = str(w.get("node-version-file") or "").strip()
+    if not vfile:
+        return ""
+    path = run.workspace / vfile
+    text = path.read_text(encoding="utf-8")
+    if path.name == "package.json":
+        doc = json.loads(text)
+        return str(
+            (doc.get("volta") or {}).get("node")
+            or (doc.get("engines") or {}).get("node")
+            or ""
+        ).strip()
+    if path.name == ".tool-versions":
+        for line in text.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] in ("nodejs", "node"):
+                return parts[1]
+        return ""
+    lines = [
+        s.strip()
+        for s in text.splitlines()
+        if s.strip() and not s.strip().startswith("#")
+    ]
+    return lines[0] if lines else ""
+
+
+def _node_spec(spec: str) -> tuple[str, Any]:
+    """``('prefix', ['24'])`` for ``24`` / ``24.x`` / ``v24``, ``('lts', None
+    | codename)`` for ``lts/*`` / ``lts/<name>``, ``('latest', None)``. A
+    semver range (``>=18``, ``^24``) is not supported."""
+    text = spec.strip()
+    low = text.lower()
+    if low in ("latest", "current", "node"):
+        return "latest", None
+    if low == "lts/*":
+        return "lts", None
+    if re.fullmatch(r"lts/[a-z]+", low):
+        return "lts", low[4:]
+    found = re.fullmatch(r"v?(\d+)(?:\.(\d+|x|\*))?(?:\.(\d+|x|\*))?", text)
+    if not found:
+        raise ValueError(
+            f"node-version {spec!r} is not supported here (N, N.x, N.N.N, lts/*, lts/<name> or latest)"
+        )
+    parts: list[str] = []
+    for group in found.groups():
+        if group is None or group in ("x", "*"):
+            break
+        parts.append(group)
+    return "prefix", parts
+
+
+def _node_matches(version: str, spec: tuple[str, Any]) -> bool:
+    kind, parts = spec
+    if kind != "prefix":
+        return False
+    return version.strip().lstrip("v").split(".")[: len(parts)] == parts
+
+
+def _node_pick(index: list[dict], spec_text: str) -> dict:
+    """The newest release in nodejs.org's index.json that matches and has a
+    linux-x64 build."""
+    spec = _node_spec(spec_text)
+    kind, arg = spec
+    for rel in sorted(index, key=lambda r: _version_key(r["version"]), reverse=True):
+        if "linux-x64" not in (rel.get("files") or []):
+            continue
+        lts = rel.get("lts")
+        if (
+            kind == "latest"
+            or (kind == "lts" and lts and (arg is None or str(lts).lower() == arg))
+            or _node_matches(rel["version"], spec)
+        ):
+            return rel
+    raise ValueError(f"no Node.js release matches {spec_text!r}")
+
+
+def _node_cached(spec: tuple[str, Any]) -> tuple[str, Path] | None:
+    found = []
+    for d in (_tool_cache() / "node").glob("v*"):
+        bin_dir = d / f"node-{d.name}-linux-x64" / "bin"
+        if (bin_dir / "node").exists() and _node_matches(d.name, spec):
+            found.append((_version_key(d.name), d.name, bin_dir))
+    if not found:
+        return None
+    _, version, bin_dir = max(found)
+    return version, bin_dir
+
+
+def act_setup_node(run, step, ctx, env):
+    """Node.js from nodejs.org (index.json, linux-x64 tarball checked against
+    SHASUMS256.txt) into the tool cache; a matching node on the PATH or in
+    the tool cache is used without a download, as setup-node uses its tool
+    cache. The npm cache inputs do nothing here."""
+    w = render(step.get("with") or {}, ctx)
+    for key in ("registry-url", "scope", "always-auth", "mirror", "mirror-token"):
+        if str(w.get(key) or "").strip() not in ("", "false"):
+            print(
+                f"::error::setup-node: {key} is not supported here (an .npmrc for publishing; keep the job on Actions)"
+            )
+            return 1, {}
+    arch = str(w.get("architecture") or "x64").strip()
+    if arch != "x64":
+        print(f"::error::setup-node: architecture {arch!r} is not supported here (x64)")
+        return 1, {}
+    ignored = [
+        k
+        for k in ("cache", "cache-dependency-path", "package-manager-cache", "token")
+        if k in w
+    ]
+    if ignored:
+        print(
+            f"setup-node: ignored here: {', '.join(ignored)} (no Actions cache on CircleCI)"
+        )
+    want = _node_version_wanted(run, w)
+    if not want:
+        print("::error::setup-node: no node-version / node-version-file")
+        return 1, {}
+    spec = _node_spec(want)
+    if spec[0] == "prefix" and not _flag(w.get("check-latest")):
+        node = shutil.which("node", path=env.get("PATH"))
+        if node:
+            have = subprocess.run(
+                [node, "--version"],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            ).stdout.strip()
+            if have and _node_matches(have, spec):
+                print(f"Node.js {have} on the PATH ({node}; workflow: {want})")
+                return 0, {"node-version": have}
+        cached = _node_cached(spec)
+        if cached:
+            version, bin_dir = cached
+            _STATE.path.append(str(bin_dir))
+            print(f"Node.js {version} from the tool cache {bin_dir} (workflow: {want})")
+            return 0, {"node-version": version}
+    rel = _node_pick(_fetch_json(f"{NODE_DIST}/index.json"), want)
+    version = rel["version"]
+    name = f"node-{version}-linux-x64"
+    root = _tool_cache() / "node" / version
+    bin_dir = root / name / "bin"
+    if not (bin_dir / "node").exists():
+        sums = _download_text(f"{NODE_DIST}/{version}/SHASUMS256.txt")
+        _install_tree(
+            f"{NODE_DIST}/{version}/{name}.tar.gz",
+            _listed_sha256(sums, f"{name}.tar.gz"),
+            root,
+            "SHASUMS256.txt",
+        )
+    _STATE.path.append(str(bin_dir))
+    print(f"Node.js {version} in {bin_dir} (workflow: {want})")
+    return 0, {"node-version": version}
+
+
+# ---------------------------------------------------------------------------
+# dtolnay/rust-toolchain, Swatinem/rust-cache
+# ---------------------------------------------------------------------------
+
+# A ref of dtolnay/rust-toolchain that names the toolchain (`@stable`,
+# `@1.88`, `@nightly-2025-01-01`); any other ref needs `with.toolchain`.
+_RUST_TOOLCHAIN_REF = re.compile(
+    r"stable|beta|nightly(-\d{4}-\d{2}-\d{2})?|1\.\d+(\.\d+)?"
+)
+RUSTUP_DIST = "https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu"
+
+
+def _rust_parse_toolchain(toolchain: str, days: int | None = None) -> str:
+    """The action's ``parse`` step: ``1.9`` is 1.90 once 1.90 exists (its
+    date arithmetic); the ``stable N days ago`` forms are not supported."""
+    if re.fullmatch(
+        r"stable \d+ (year|month|week|day)s? ago|stable minus \d+ releases?", toolchain
+    ):
+        raise ValueError(f"toolchain {toolchain!r} is not supported here")
+    found = re.fullmatch(r"1\.(\d+)", toolchain)
+    if not found:
+        return toolchain
+    i = int(found.group(1))
+    days = int(time.time() // 86400) if days is None else days
+    c = (days - 16569) // 7 // 6
+    return f"1.{i + 9 * i * (10 * i <= c) + 90 * i * (100 * i <= c)}"
+
+
+def _rust_toolchain(uses: str, w: dict) -> str:
+    toolchain = str(w.get("toolchain") or "").strip()
+    if not toolchain:
+        ref = _ref(uses)
+        if not _RUST_TOOLCHAIN_REF.fullmatch(ref):
+            raise ValueError(
+                f"dtolnay/rust-toolchain@{ref}: 'toolchain' is a required input"
+            )
+        toolchain = ref
+    return _rust_parse_toolchain(toolchain)
+
+
+def _install_rustup(run: Run, cargo_home: Path, env: dict[str, str]) -> None:
+    """rustup-init from static.rust-lang.org, checked against its .sha256."""
+    work = run.temp / "rustup-init"
+    init = _fetch_verified(
+        f"{RUSTUP_DIST}/rustup-init",
+        _download_text(f"{RUSTUP_DIST}/rustup-init.sha256").split()[0],
+        work,
+        "rustup-init.sha256",
+    )
+    init.chmod(0o755)
+    cmd = [
+        str(init),
+        "-y",
+        "--no-modify-path",
+        "--profile",
+        "minimal",
+        "--default-toolchain",
+        "none",
+    ]
+    print("+ " + shlex.join(cmd))
+    subprocess.run(cmd, env={**env, "CARGO_HOME": str(cargo_home)}, check=True)
+
+
+def act_rust_toolchain(run, step, ctx, env):
+    """What dtolnay/rust-toolchain runs: rustup (installed when missing),
+    ``rustup toolchain install <tc> --profile minimal`` with the targets and
+    components, ``rustup default <tc>``, and the env it writes to
+    GITHUB_ENV (CARGO_HOME, CARGO_INCREMENTAL=0 and CARGO_TERM_COLOR=always
+    when unset, the crates.io protocol for 1.66-1.69)."""
+    w = render(step.get("with") or {}, ctx)
+    toolchain = _rust_toolchain(str(step["uses"]), w)
+    cargo_home = Path(env.get("CARGO_HOME") or Path.home() / ".cargo")
+    cargo_bin = cargo_home / "bin"
+    _STATE.env["CARGO_HOME"] = str(cargo_home)
+    rustup = shutil.which("rustup", path=env.get("PATH"))
+    if not rustup:
+        if not (cargo_bin / "rustup").exists():
+            _install_rustup(run, cargo_home, env)
+        rustup = str(cargo_bin / "rustup")
+    # ~/.cargo/bin is on the PATH of an Actions runner.
+    if str(cargo_bin) not in _STATE.path:
+        _STATE.path.append(str(cargo_bin))
+    run_env = {
+        **env,
+        "CARGO_HOME": str(cargo_home),
+        "PATH": os.pathsep.join([str(cargo_bin), env.get("PATH", "")]),
+        "RUSTUP_PERMIT_COPY_RENAME": "1",
+    }
+    components = str(w.get("components") or "")
+    flags: list[str] = []
+    for target in re.split(r"[,\s]+", str(w.get("targets") or w.get("target") or "")):
+        if target:
+            flags += ["--target", target]
+    for comp in re.split(r"[,\s]+", components):
+        if comp:
+            flags += ["--component", comp]
+    if toolchain == "nightly" and components.strip():
+        flags.append("--allow-downgrade")
+    cmd = [
+        rustup,
+        "toolchain",
+        "install",
+        toolchain,
+        *flags,
+        "--profile",
+        "minimal",
+        "--no-self-update",
+        "--force-non-host",
+    ]
+    print("+ " + shlex.join(cmd))
+    rc = subprocess.run(cmd, env=run_env, check=False).returncode
+    if rc != 0:
+        return rc, {}
+    if subprocess.run(
+        [rustup, "default", toolchain, "--force-non-host"], env=run_env, check=False
+    ).returncode:
+        print("rustup default failed (continue-on-error in the action)")
+    rustc = shutil.which("rustc", path=run_env["PATH"])
+    verbose = (
+        subprocess.run(
+            [rustc, f"+{toolchain}", "--version", "--verbose"],
+            capture_output=True,
+            text=True,
+            env=run_env,
+            check=False,
+        ).stdout
+        if rustc
+        else ""
+    )
+    date = re.search(r"^commit-date: (\d{4})-(\d{2})-(\d{2})$", verbose, re.M)
+    commit = re.search(r"^commit-hash: (\S+)$", verbose, re.M)
+    cachekey = (
+        ("".join(date.groups()) if date else "") + (commit.group(1) if commit else "")
+    )[:12]
+    for key, value in (("CARGO_INCREMENTAL", "0"), ("CARGO_TERM_COLOR", "always")):
+        if key not in env:
+            _STATE.env[key] = value
+    release = re.search(r"^release: 1\.(\d+)\.", verbose, re.M)
+    if release and "CARGO_REGISTRIES_CRATES_IO_PROTOCOL" not in env:
+        minor = int(release.group(1))
+        if minor in (68, 69):
+            _STATE.env["CARGO_REGISTRIES_CRATES_IO_PROTOCOL"] = "sparse"
+        elif minor in (66, 67):
+            _STATE.env["CARGO_REGISTRIES_CRATES_IO_PROTOCOL"] = "git"
+    print(
+        f"Rust {toolchain} ({verbose.splitlines()[0] if verbose else 'rustc not found'})"
+    )
+    return 0, {"name": toolchain, "cachekey": cachekey}
+
+
+def act_rust_cache(run, step, ctx, env):
+    print(
+        "No Actions cache on CircleCI: Swatinem/rust-cache restores and saves nothing "
+        "(the CircleCI job's restore_cache / save_cache keep the cargo registry and target)."
+    )
+    return 0, {"cache-hit": "false"}
+
+
+# ---------------------------------------------------------------------------
+# taiki-e/install-action
+# ---------------------------------------------------------------------------
+
+# The action's own manifest of prebuilt binaries (URL, sha256, binary path per
+# version), read at the action's ref: the same table the action installs from.
+INSTALL_ACTION_MANIFEST = "https://raw.githubusercontent.com/taiki-e/install-action/{ref}/manifests/{tool}.json"
+_INSTALL_ACTION_PLATFORMS = ("x86_64_linux_musl", "x86_64_linux_gnu")
+
+
+def _install_action_manifest(ref: str, tool: str) -> dict | None:
+    """The manifest of ``tool`` at the action's ``ref`` (kept in the tool
+    cache), or None when the action has no prebuilt for it."""
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", ref) or not re.fullmatch(
+        r"[A-Za-z0-9_-]+", tool
+    ):
+        raise ValueError(f"install-action: unexpected ref {ref!r} / tool {tool!r}")
+    path = _tool_cache() / "install-action" / "manifests" / ref / f"{tool}.json"
+    if path.is_file():
+        return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        doc = _fetch_json(INSTALL_ACTION_MANIFEST.format(ref=ref, tool=tool))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return doc
+
+
+def _install_action_prebuilt(manifest: dict, version: str) -> tuple[str, dict] | None:
+    """``(version, {url, hash, bin})`` of the linux x86_64 prebuilt of
+    ``version`` (empty: latest; ``0.15``: the manifest's alias), or None."""
+    key = version or "latest"
+    entry: Any = None
+    for _ in range(5):
+        entry = manifest.get(key)
+        if (
+            isinstance(entry, dict)
+            and "version" in entry
+            and not any(p in entry for p in _INSTALL_ACTION_PLATFORMS)
+        ):
+            key = str(entry["version"])
+            continue
+        break
+    if not isinstance(entry, dict):
+        return None
+    for plat in _INSTALL_ACTION_PLATFORMS:
+        if plat not in entry:
+            continue
+        spec = {**((manifest.get("template") or {}).get(plat) or {}), **entry[plat]}
+        if not spec.get("url"):
+            continue
+        bins = spec.get("bin") or []
+        bins = [bins] if isinstance(bins, str) else list(bins)
+        return key, {
+            "url": spec["url"].replace("${version}", key),
+            "hash": spec.get("hash"),
+            "bin": [b.replace("${version}", key) for b in bins],
+        }
+    return None
+
+
+def _install_prebuilt(tool: str, prebuilt: dict, root: Path) -> None:
+    root.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=root.parent, prefix=".partial-") as tmp:
+        archive = _fetch_verified(
+            prebuilt["url"],
+            prebuilt["hash"],
+            Path(tmp) / "download",
+            "the install-action manifest",
+        )
+        tree = Path(tmp) / "tree"
+        _extract(archive, tree)
+        stage = Path(tmp) / "stage"
+        (stage / "bin").mkdir(parents=True)
+        if prebuilt["bin"]:
+            sources = [(tree / b, Path(b).name) for b in prebuilt["bin"]]
+        else:
+            named = sorted(p for p in tree.rglob(tool) if p.is_file())
+            every = [p for p in tree.rglob("*") if p.is_file()]
+            pick = named[0] if named else every[0] if len(every) == 1 else None
+            if pick is None:
+                raise FileNotFoundError(f"no {tool} binary in {archive.name}")
+            sources = [(pick, tool)]
+        for src, name in sources:
+            if not src.is_file():
+                raise FileNotFoundError(
+                    f"{src.relative_to(tree)} is not in {archive.name}"
+                )
+            shutil.copy2(src, stage / "bin" / name)
+            (stage / "bin" / name).chmod(0o755)
+        (stage / ".installed").write_text(prebuilt["url"] + "\n", encoding="utf-8")
+        if root.exists():
+            shutil.rmtree(root)
+        stage.rename(root)
+
+
+def act_install_action(run, step, ctx, env):
+    """Each ``tool`` (``name`` or ``name@version``) from the prebuilt the
+    action's manifest lists (GitHub release, sha256 checked), into the tool
+    cache with its bin on the PATH; a tool or version without a prebuilt is
+    built with ``cargo install --locked`` (not cargo-binstall)."""
+    w = render(step.get("with") or {}, ctx)
+    tools = [t for t in re.split(r"[,\s]+", str(w.get("tool") or "")) if t]
+    if not tools:
+        print("::error::install-action: no tool")
+        return 1, {}
+    if "checksum" in w:
+        print(
+            f"install-action: checksum={w['checksum']} ignored (the manifest sha256 is always checked)"
+        )
+    fallback = str(w.get("fallback") or "cargo-binstall")
+    ref = _ref(str(step["uses"])) or "main"
+    base = _tool_cache() / "install-action"
+    for spec in tools:
+        tool, _, version = spec.partition("@")
+        version = "" if version == "latest" else version
+        if (
+            re.fullmatch(r"\d+\.\d+\.\d+", version)
+            and (base / tool / version / ".installed").exists()
+        ):
+            _STATE.path.append(str(base / tool / version / "bin"))
+            print(f"{tool} {version} from the tool cache")
+            continue
+        manifest = _install_action_manifest(ref, tool)
+        found = _install_action_prebuilt(manifest, version) if manifest else None
+        if found:
+            resolved, prebuilt = found
+            root = base / tool / resolved
+            if not (root / ".installed").exists():
+                _install_prebuilt(tool, prebuilt, root)
+            _STATE.path.append(str(root / "bin"))
+            print(f"{tool} {resolved} in {root / 'bin'} ({prebuilt['url']})")
+            continue
+        if fallback == "none":
+            print(f"::error::install-action: no prebuilt {spec} and fallback: none")
+            return 1, {}
+        cargo = shutil.which("cargo", path=env.get("PATH"))
+        if not cargo:
+            print(
+                f"::error::install-action: no prebuilt {spec} in the install-action@{ref} manifest and no cargo on the PATH to build it"
+            )
+            return 1, {}
+        root = base / tool / (version or "latest")
+        cmd = [cargo, "install", "--locked", tool]
+        if version:
+            cmd += ["--version", version]
+        cmd += ["--root", str(root)]
+        print("+ " + shlex.join(cmd))
+        rc = subprocess.run(cmd, env=env, check=False).returncode
+        if rc != 0:
+            return rc, {}
+        root.mkdir(parents=True, exist_ok=True)
+        (root / ".installed").write_text("cargo install\n", encoding="utf-8")
+        _STATE.path.append(str(root / "bin"))
+    return 0, {}
+
+
+# ---------------------------------------------------------------------------
+# golangci/golangci-lint-action
+# ---------------------------------------------------------------------------
+
+# The action resolves `latest` / `v2.N` with this file (src/version.ts).
+GOLANGCI_VERSION_MAP = "https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/assets/github-action-config-v2.json"
+
+
+def _golangci_version(run: Run, w: dict) -> str:
+    """The golangci-lint version the action installs: ``vX.Y.Z`` as given,
+    ``latest`` / empty / ``vX.Y`` through the action's version map."""
+    req = str(w.get("version") or "").strip()
+    vfile = str(w.get("version-file") or "").strip()
+    if not req and vfile:
+        text = (
+            run.workspace / str(w.get("working-directory") or "") / vfile
+        ).read_text(encoding="utf-8")
+        if Path(vfile).name == ".tool-versions":
+            req = next(
+                (
+                    line.split()[1]
+                    for line in text.splitlines()
+                    if len(line.split()) >= 2 and line.split()[0] == "golangci-lint"
+                ),
+                "",
+            )
+        else:
+            req = text.strip().splitlines()[0].strip() if text.strip() else ""
+        if req and not req.startswith("v"):
+            req = "v" + req
+    key = "latest"
+    if req not in ("", "latest"):
+        found = re.fullmatch(r"v(\d+)\.(\d+)(?:\.(\d+))?", req)
+        if not found:
+            raise ValueError(
+                f"invalid version string '{req}', expected format v1.2 or v1.2.3"
+            )
+        if found.group(1) != "2":
+            raise ValueError(
+                f"golangci-lint {req} is not supported by golangci-lint-action >= v7"
+            )
+        if found.group(3) is not None:
+            return req
+        key = req
+    mapping = (_fetch_json(GOLANGCI_VERSION_MAP) or {}).get(
+        "MinorVersionToConfig"
+    ) or {}
+    info = mapping.get(key)
+    if not info:
+        raise ValueError(f"requested golangci-lint version '{key}' doesn't exist")
+    if info.get("Error"):
+        raise ValueError(f"golangci-lint '{key}': {info['Error']}")
+    return str(info["TargetVersion"])
+
+
+def _golangci(version: str) -> Path:
+    """The directory of the golangci-lint binary (GitHub release, checked
+    against the release's checksums.txt)."""
+    v = version.removeprefix("v")
+    name = f"golangci-lint-{v}-linux-amd64"
+    root = _tool_cache() / "golangci-lint" / version
+    bin_dir = root / name
+    if not (bin_dir / "golangci-lint").exists():
+        base = f"https://github.com/golangci/golangci-lint/releases/download/{version}"
+        sums = _download_text(f"{base}/golangci-lint-{v}-checksums.txt")
+        _install_tree(
+            f"{base}/{name}.tar.gz",
+            _listed_sha256(sums, f"{name}.tar.gz"),
+            root,
+            "checksums.txt",
+        )
+    return bin_dir
+
+
+def act_golangci_lint(run, step, ctx, env):
+    """golangci-lint-action: install the version (binary mode), ``config
+    verify`` when there is a config, then ``golangci-lint run [--path-mode=abs]
+    <args>`` in ``working-directory``; its exit status is the step's. The
+    cache inputs do nothing here."""
+    w = render(step.get("with") or {}, ctx)
+    mode = str(w.get("install-mode") or "binary")
+    if mode not in ("binary", "none"):
+        print(
+            f"::error::golangci-lint-action: install-mode {mode!r} is not supported here"
+        )
+        return 1, {}
+    if _flag(w.get("only-new-issues")):
+        print(
+            "::error::golangci-lint-action: only-new-issues needs the pull request patch from the GitHub API"
+        )
+        return 1, {}
+    if str(w.get("experimental") or "").strip():
+        print(
+            "::error::golangci-lint-action: experimental options are not supported here"
+        )
+        return 1, {}
+    ignored = [
+        k
+        for k in (
+            "github-token",
+            "skip-cache",
+            "skip-save-cache",
+            "cache-invalidation-interval",
+            "problem-matchers",
+            "debug",
+        )
+        if k in w
+    ]
+    if ignored:
+        print(
+            f"golangci-lint-action: ignored here: {', '.join(ignored)} (no Actions cache / annotations)"
+        )
+    wd_raw = str(w.get("working-directory") or "")
+    cwd = run.workspace / wd_raw if wd_raw else run.workspace
+    if wd_raw and not cwd.is_dir():
+        print(f"::error::working-directory ({wd_raw}) was not a path")
+        return 1, {}
+    if mode == "none":
+        found = shutil.which("golangci-lint", path=env.get("PATH"))
+        if not found:
+            print("::error::install-mode: none and no golangci-lint on the PATH")
+            return 1, {}
+        exe = Path(found)
+    else:
+        version = _golangci_version(run, w)
+        exe = _golangci(version) / "golangci-lint"
+        _STATE.path.append(str(exe.parent))
+        print(f"golangci-lint {version} in {exe.parent}")
+    if _flag(w.get("install-only")):
+        return 0, {}
+    args = str(w.get("args") or "")
+    user = dict(
+        (a.lstrip("-").split("=", 1) + [""])[:2]
+        for a in args.split()
+        if a.startswith("-")
+    )
+    user = {k.lower(): v for k, v in user.items()}
+    added = (
+        []
+        if not wd_raw or {"path-prefix", "path-mode"} & set(user)
+        else ["--path-mode=abs"]
+    )
+    run_env = {**env, "PATH": os.pathsep.join([str(exe.parent), env.get("PATH", "")])}
+    config = f" --config={user['config']}" if user.get("config") else ""
+    if _flag(w.get("verify"), default=True):
+        res = subprocess.run(
+            f"{shlex.quote(str(exe))} config path{config}",
+            shell=True,
+            cwd=cwd,
+            env=run_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0 and res.stderr.strip():
+            rc = subprocess.run(
+                f"{shlex.quote(str(exe))} config verify{config}",
+                shell=True,
+                cwd=cwd,
+                env=run_env,
+                check=False,
+            ).returncode
+            if rc != 0:
+                print(f"::error::golangci-lint config verify exit with code {rc}")
+                return rc, {}
+    cmd = f"{shlex.quote(str(exe))} run {' '.join(added)} {args}".rstrip()
+    print(f"Running [{cmd}] in [{cwd}] ...")
+    rc = subprocess.run(cmd, shell=True, cwd=cwd, env=run_env, check=False).returncode
+    if rc == 1:
+        print("::error::issues found")
+    elif rc != 0:
+        print(f"::error::golangci-lint exit with code {rc}")
+    return rc, {}
+
+
+# ---------------------------------------------------------------------------
+# dorny/paths-filter
+# ---------------------------------------------------------------------------
+
+
+def _pr_changed_files(run: Run) -> list[str]:
+    """The pull request's files: the head's changes since its fork point
+    from dev (what .circleci/pr-offload.yml's stop-unless-workflow-paths
+    reads); a rename is the old and the new path, as dorny lists them."""
+    base = subprocess.check_output(
+        ["git", "merge-base", run.base_sha, run.pr_head_sha],
+        cwd=run.workspace,
+        text=True,
+    ).strip()
+    out = subprocess.check_output(
+        ["git", "diff", "--name-only", "--no-renames", "-z", base, run.pr_head_sha],
+        cwd=run.workspace,
+        text=True,
+    )
+    return [f for f in out.split("\0") if f]
+
+
+def _paths_filter_patterns(name: str, items: Any) -> list[str]:
+    def check(item: Any) -> None:
+        if isinstance(item, list):
+            for x in item:
+                check(x)
+        elif isinstance(item, dict):
+            raise ValueError(
+                f"filter {name!r}: change-type entries ({item}) are not supported here"
+            )
+        elif str(item).startswith("!"):
+            raise ValueError(
+                f"filter {name!r}: {item!r}: a negated pattern matches differently in dorny (picomatch); not supported here"
+            )
+
+    check(items)
+    return m._flat(items)
+
+
+def act_paths_filter(run, step, ctx, env):
+    """dorny/paths-filter on the pull request's files (git, not the API):
+    ``<filter>`` ``'true'`` / ``'false'``, ``<filter>_count`` and ``changes``
+    (the JSON list of the filters that matched)."""
+    w = render(step.get("with") or {}, ctx)
+    bad = [
+        k for k in ("base", "ref", "working-directory") if str(w.get(k) or "").strip()
+    ]
+    if str(w.get("list-files") or "none") != "none":
+        bad.append("list-files")
+    quantifier = str(w.get("predicate-quantifier") or "some")
+    if quantifier not in ("some", "every"):
+        bad.append("predicate-quantifier")
+    if bad:
+        print(
+            f"::error::dorny/paths-filter: {', '.join(bad)} not supported here (the files are the pull request's, from git)"
+        )
+        return 1, {}
+    if "token" in w:
+        print("paths-filter: token not used (the pull request's files come from git)")
+    raw = w.get("filters") or ""
+    if (
+        isinstance(raw, str)
+        and "\n" not in raw
+        and raw.strip()
+        and (run.workspace / raw.strip()).is_file()
+    ):
+        raw = (run.workspace / raw.strip()).read_text(encoding="utf-8")
+    try:
+        filters = yaml.safe_load(raw) if isinstance(raw, str) else raw
+        if not isinstance(filters, dict) or not filters:
+            raise ValueError("filters is not a mapping of filter name to patterns")
+        patterns = {
+            str(k): _paths_filter_patterns(str(k), v) for k, v in filters.items()
+        }
+    except (ValueError, yaml.YAMLError) as exc:
+        print(f"::error::dorny/paths-filter: {exc}")
+        return 1, {}
+    files = _pr_changed_files(run)
+    print(f"{len(files)} file(s) changed by the pull request")
+    outputs: dict[str, str] = {}
+    matched: list[str] = []
+    for name, pats in patterns.items():
+        if quantifier == "every":
+            rxs = [m._glob_re(p) for p in pats]
+            hits = [f for f in files if rxs and all(rx.fullmatch(f) for rx in rxs)]
+        else:
+            hits = [f for f in files if m.paths_match(pats, [f])]
+        outputs[name] = "true" if hits else "false"
+        outputs[f"{name}_count"] = str(len(hits))
+        if hits:
+            matched.append(name)
+        print(f"Filter {name} = {bool(hits)} ({len(hits)} file(s))")
+    outputs["changes"] = json.dumps(matched)
+    return 0, outputs
+
+
 HANDLERS = {
     "actions/checkout": act_checkout,
     "actions/setup-go": act_setup_go,
     "actions/setup-dotnet": act_setup_dotnet,
+    "actions/setup-node": act_setup_node,
     "astral-sh/setup-uv": act_setup_uv,
     "codecov/codecov-action": act_skip_codecov,
     "dorny/test-reporter": act_test_reporter,
+    "dorny/paths-filter": act_paths_filter,
     "actions/setup-python": act_setup_python,
     "actions/cache": act_cache,
     "actions/cache/restore": act_cache,
     "actions/cache/save": act_cache,
     "actions/upload-artifact": act_upload_artifact,
+    "actions/download-artifact": act_download_artifact,
+    "dtolnay/rust-toolchain": act_rust_toolchain,
+    "Swatinem/rust-cache": act_rust_cache,
+    "taiki-e/install-action": act_install_action,
+    "golangci/golangci-lint-action": act_golangci_lint,
     "DavidAnson/markdownlint-cli2-action": act_markdownlint,
     "gitleaks/gitleaks-action": act_gitleaks,
     "lycheeverse/lychee-action": act_lychee,
@@ -1216,6 +2209,16 @@ def run_job(
         print(f"\n{len(failed)} step(s) failed: {', '.join(failed)}")
         return 1
     return 0
+
+
+def job_outputs(run: Run, job: dict, inputs: dict | None = None) -> dict[str, str]:
+    """The job's ``outputs:`` evaluated against the steps :func:`run_job` just
+    ran, as ``needs.<job>.outputs`` shows them to a later job."""
+    ctx = context(run, inputs)
+    return {
+        name: _shown(render(value, ctx))
+        for name, value in (job.get("outputs") or {}).items()
+    }
 
 
 # ---------------------------------------------------------------------------
