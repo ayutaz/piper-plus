@@ -76,7 +76,9 @@ def _circle() -> dict:
     return yaml.safe_load(CIRCLE.read_text(encoding="utf-8"))
 
 
-def _expanded_runs(steps: list, commands: dict, params: dict | None = None) -> list[str]:
+def _expanded_runs(
+    steps: list, commands: dict, params: dict | None = None
+) -> list[str]:
     """The `run` commands of ``steps`` with each reusable command expanded
     and its ``<< parameters.x >>`` replaced, in order."""
     out: list[str] = []
@@ -87,7 +89,9 @@ def _expanded_runs(steps: list, commands: dict, params: dict | None = None) -> l
             name, args = next(iter(step.items()))
             args = args or {}
         if name == "run":
-            out.append(_substitute(args if isinstance(args, str) else args["command"], params))
+            out.append(
+                _substitute(args if isinstance(args, str) else args["command"], params)
+            )
         elif name in commands:
             specs = commands[name].get("parameters") or {}
             given = {k: (v or {}).get("default") for k, v in specs.items()}
@@ -309,7 +313,9 @@ def _display_name(doc: dict, job_id: str, leg: dict) -> str:
     )
     raw = str(job.get("name") or "")
     shown = ci_job_matrix.evaluate(raw, ctx) if raw else job_id
-    suffix = f" ({', '.join(ci_job_matrix._shown(v) for v in leg.values())})" if leg else ""
+    suffix = (
+        f" ({', '.join(ci_job_matrix._shown(v) for v in leg.values())})" if leg else ""
+    )
     return f"{shown}{'' if 'matrix.' in raw else suffix}"
 
 
@@ -326,7 +332,9 @@ def test_bundle_entry_names_the_job_and_leg_of_gha_job(entry):
     job = doc["jobs"][entry["job"]]
     given = dict(entry.get("matrix") or {})
     if "strategy" in job:
-        assert given, f"{path.name}:{entry['job']} is a matrix job; the entry needs `matrix`"
+        assert given, (
+            f"{path.name}:{entry['job']} is a matrix job; the entry needs `matrix`"
+        )
     # The leg among those the pull request runs with the offload off, as the
     # step runner picks it (exactly one, or it raises).
     leg = run_workflow_job_steps.select_matrix(job, given)
@@ -339,7 +347,9 @@ def test_bundle_entry_names_the_job_and_leg_of_gha_job(entry):
         )
     expanded = [
         j
-        for j in ci_job_matrix.expand("pull_request", vars={"CIRCLECI_PR_OFFLOAD": "false"})[0]
+        for j in ci_job_matrix.expand(
+            "pull_request", vars={"CIRCLECI_PR_OFFLOAD": "false"}
+        )[0]
         if j.workflow == path.name and j.name == entry["gha_job"]
     ]
     assert [j.job.split(" / ")[0] for j in expanded] == [entry["job"]], expanded
@@ -347,7 +357,9 @@ def test_bundle_entry_names_the_job_and_leg_of_gha_job(entry):
 
 def _job_runs(name: str) -> list[str]:
     doc = _circle()
-    return [_flat(t) for t in _expanded_runs(doc["jobs"][name]["steps"], doc["commands"])]
+    return [
+        _flat(t) for t in _expanded_runs(doc["jobs"][name]["steps"], doc["commands"])
+    ]
 
 
 @pytest.mark.parametrize("circleci_job", _bundle_jobs())
@@ -366,10 +378,48 @@ def test_bundle_job_runs_its_own_entries_and_stops_when_none_is_selected(circlec
     assert '"$rc" -eq 3' in stop and "circleci-agent step halt" in stop
     assert select[0] < execute[0]
     assert re.search(r"--cpus \d+", runs[execute[0]]), runs[execute[0]]
+    # Each job starts as on a fresh runner: what it made in /tmp goes.
+    assert "--clean-tmp /tmp" in runs[execute[0]], runs[execute[0]]
     for text in (runs[select[0]], runs[execute[0]]):
         assert '--base-sha "$(git rev-parse origin/dev)"' in text
         assert '--pr-head-sha "$(cat /tmp/pr-head-sha)"' in text
         assert "--out-dir /tmp/run-steps" in text
+
+
+def _bundle_module():
+    spec = importlib.util.spec_from_file_location(
+        "run_offload_bundle", ROOT / "scripts" / "run_offload_bundle.py"
+    )
+    assert spec and spec.loader
+    module = sys.modules.get(spec.name)
+    if module is None:
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("circleci_job", _bundle_jobs())
+def test_bundle_keeps_the_caches_its_circleci_job_saves(circleci_job):
+    """Between jobs the bundle removes the ignored files and empties
+    RUNNER_TEMP (/tmp/run-steps/tmp); a path save_cache keeps there must be
+    in KEEP_IGNORED / KEEP_TEMP, or the next job loses the restored cache
+    and save_cache stores what the last job left."""
+    bundle = _bundle_module()
+    steps = _circle()["jobs"][circleci_job]["steps"]
+    paths = [
+        path
+        for step in steps
+        if isinstance(step, dict) and "save_cache" in step
+        for path in step["save_cache"]["paths"]
+    ]
+    assert paths
+    temp = "/tmp/run-steps/tmp/"
+    for path in paths:
+        if path.startswith(temp):
+            assert path[len(temp) :].split("/")[0] in bundle.KEEP_TEMP, path
+        elif not path.startswith(("/", "~")):
+            assert path.strip("/") in bundle.KEEP_IGNORED, path
 
 
 @pytest.mark.parametrize("circleci_job", _bundle_jobs())
@@ -380,7 +430,11 @@ def test_bundle_job_selects_before_installing(circleci_job):
     doc = _circle()
     steps = doc["jobs"][circleci_job]["steps"]
     names = [s if isinstance(s, str) else next(iter(s)) for s in steps]
-    assert names[:3] == ["checkout-merged-with-dev", "setup-step-runner", "bundle-select"]
+    assert names[:3] == [
+        "checkout-merged-with-dev",
+        "setup-step-runner",
+        "bundle-select",
+    ]
     assert names.index("bundle-select") < names.index("restore_cache")
     assert steps[2]["bundle-select"]["circleci_job"] == circleci_job
 

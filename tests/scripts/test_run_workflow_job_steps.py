@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -1589,3 +1590,73 @@ def test_setup_dotnet_reads_global_json_file(tmp_path, monkeypatch):
     )
     assert rc == 0
     assert out["dotnet-version"] == "10.0.105"
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs bash steps the way the Linux CircleCI job does; the runner is Linux-only",
+)
+def test_steps_do_not_source_the_circleci_bash_env(tmp_path, monkeypatch):
+    # CircleCI's BASH_ENV puts its own Python first on the PATH again in every
+    # bash it starts; the runner was started after it was read, and an
+    # Actions step has no BASH_ENV, so a step must not read it again (it put
+    # the image's pip-less Python before the one setup-python chose).
+    bash_env = tmp_path / "bash_env"
+    bash_env.write_text(
+        f'export PATH="/from-bash-env:$PATH"\necho sourced >> "{tmp_path}/marker"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("BASH_ENV", str(bash_env))
+    rc = _job(
+        tmp_path,
+        [
+            {"run": 'echo "${PATH%%:*}" > first.txt'},
+            {"shell": "bash", "run": 'echo "${BASH_ENV-unset}" > bash-env.txt'},
+        ],
+    )
+    assert rc == 0
+    assert not (tmp_path / "marker").exists()
+    assert (tmp_path / "first.txt").read_text().strip() != "/from-bash-env"
+    assert (tmp_path / "bash-env.txt").read_text().strip() == "unset"
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("uv") is None,
+    reason="setup-python makes a uv venv the way the Linux CircleCI job does",
+)
+def test_setup_python_puts_a_python_with_pip_first_and_uv_installs_into_it(
+    tmp_path, monkeypatch
+):
+    # actions/setup-python: `pip`, `pip3`, `python` and `python3` are the
+    # chosen Python's, and `uv pip install --system` installs into it. Here
+    # the image's Python (first on the PATH, as CircleCI's py313 venv) has no
+    # pip, and uv skips a virtual environment for --system unless UV_PYTHON
+    # names it.
+    want = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    image = tmp_path / "image-python"
+    _script(image / "python", f"echo {want}\n")
+    _script(image / "pip", "echo 'not the chosen pip' >&2; exit 1\n")
+    monkeypatch.setenv("PATH", f"{image}{os.pathsep}{os.environ.get('PATH', '')}")
+    rc = _job(
+        tmp_path,
+        [
+            {"uses": "actions/setup-python@v6.3.0", "with": {"python-version": want}},
+            {
+                "run": (
+                    "for t in pip pip3 python python3; do command -v $t; done > where.txt\n"
+                    "python -m pip --version\n"
+                    "pip --version\n"
+                    'python -c "import sys; print(sys.prefix)" > prefix.txt\n'
+                    "uv pip show --system pip > uv-show.txt 2>&1"
+                )
+            },
+        ],
+    )
+    assert rc == 0
+    prefix = Path((tmp_path / "prefix.txt").read_text().strip())
+    assert prefix.name == f"setup-python-{want}"
+    where = (tmp_path / "where.txt").read_text().split()
+    assert len(where) == 4
+    assert all(Path(p).parent == prefix / "bin" for p in where), where
+    shown = (tmp_path / "uv-show.txt").read_text()
+    assert f"setup-python-{want}" in shown and "Name: pip" in shown, shown

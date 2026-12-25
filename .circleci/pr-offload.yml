@@ -290,6 +290,9 @@ commands:
       Run the Actions jobs of the bundle the pull request starts, one after
       another in `needs` order in this container
       (scripts/run_offload_bundle.py; RUNNER_TEMP is /tmp/run-steps/tmp).
+      Each job starts as on a fresh runner: RUNNER_TEMP but ort-cache, the
+      ignored files but src/rust/target, and what the job made in /tmp are
+      gone before the next one.
     parameters:
       circleci_job:
         type: string
@@ -307,7 +310,7 @@ commands:
               --circleci-job << parameters.circleci_job >> \
               --base-sha "$(git rev-parse origin/dev)" \
               --pr-head-sha "$(cat /tmp/pr-head-sha)" \
-              --out-dir /tmp/run-steps --cpus << parameters.cpus >>
+              --out-dir /tmp/run-steps --cpus << parameters.cpus >> --clean-tmp /tmp
       - store_test_results:
           path: /tmp/run-steps/test-results
       - store_artifacts:

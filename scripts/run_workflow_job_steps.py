@@ -282,6 +282,10 @@ def _base_env(
     job env (``outer``; a composite step's env for its inner steps), then
     $GITHUB_ENV of earlier steps, then the step's own ``env:``."""
     env = dict(os.environ)
+    # CircleCI's BASH_ENV was read when this runner started (its PATH is in
+    # os.environ); read again by every bash step, it would put CircleCI's
+    # Python before the one setup-python chose. Actions has no BASH_ENV.
+    env.pop("BASH_ENV", None)
     env.update(outer or {})
     env.update(_STATE.env)
     if _STATE.path:
@@ -397,6 +401,14 @@ def act_checkout(run, step, ctx, env):
 
 
 def act_setup_python(run, step, ctx, env):
+    """As actions/setup-python: the wanted Python, with pip, first on the PATH
+    for the rest of the job (``pip``, ``pip3``, ``python``, ``python3``), and
+    the interpreter ``uv pip install --system`` installs into.
+
+    A uv venv (pip seeded) in RUNNER_TEMP, fresh for each job, also when the
+    image's Python has the wanted version: CircleCI's Python is a venv
+    without pip. uv skips a virtual environment for ``--system`` unless
+    UV_PYTHON names it, so UV_PYTHON is its interpreter."""
     want = str(render((step.get("with") or {}).get("python-version", ""), ctx))
     python = shutil.which("python", path=env.get("PATH"))
     have = (
@@ -410,30 +422,43 @@ def act_setup_python(run, step, ctx, env):
         if python
         else ""
     )
-    if want and not (have == want or have.startswith(want + ".")):
-        # actions/setup-python puts the wanted Python first on the PATH for
-        # the rest of the job (check-test-skips asks for 3.12): do the same
-        # with a uv venv (pip seeded), when uv is there.
-        uv = shutil.which("uv", path=env.get("PATH"))
-        if not uv:
-            print(
-                f"::error::the image has Python {have}, the workflow wants {want} (no uv to install it)"
-            )
-            return 1, {}
-        venv_dir = run.temp / f"setup-python-{want}"
-        if not (venv_dir / "bin" / "python").exists():
-            rc = subprocess.run(
-                [uv, "venv", "--seed", "--python", want, str(venv_dir)],
-                env=env,
-                check=False,
-            ).returncode
-            if rc != 0:
-                return rc, {}
-        _STATE.path.append(str(venv_dir / "bin"))
-        print(f"Python {want} from uv in {venv_dir} (the image has {have})")
-        return 0, {"python-version": want}
-    print(f"Python {have} (workflow: {want})")
-    return 0, {"python-version": have}
+    version = want or have
+    if not version:
+        print("::error::no python-version and no Python on the PATH")
+        return 1, {}
+    uv = shutil.which("uv", path=env.get("PATH"))
+    if not uv:
+        print(
+            f"::error::the workflow wants Python {version}; uv makes it here and is not on the PATH"
+        )
+        return 1, {}
+    venv_dir = run.temp / f"setup-python-{version}"
+    exe = venv_dir / "bin" / "python"
+    if not exe.exists():
+        rc = subprocess.run(
+            [uv, "venv", "--seed", "--python", version, str(venv_dir)],
+            env=env,
+            check=False,
+        ).returncode
+        if rc != 0:
+            return rc, {}
+    # `pip3` is not always among uv's seed scripts.
+    for alias, target in (("pip3", "pip"), ("python3", "python")):
+        link = venv_dir / "bin" / alias
+        if not link.exists() and (venv_dir / "bin" / target).exists():
+            link.symlink_to(target)
+    _STATE.path.append(str(venv_dir / "bin"))
+    _STATE.env["UV_PYTHON"] = str(exe)
+    got = subprocess.run(
+        [str(exe), "-c", "import sys; print('%d.%d.%d' % sys.version_info[:3])"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    print(
+        f"Python {got} in {venv_dir}, with pip (workflow: {want or 'unset'}; the image has {have or 'none'})"
+    )
+    return 0, {"python-version": got or version, "python-path": str(exe)}
 
 
 def _resolve(run: Run, raw: str) -> Path:

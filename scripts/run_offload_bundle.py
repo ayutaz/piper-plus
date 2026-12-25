@@ -10,7 +10,7 @@ scripts/run_workflow_job_steps.py, read from the workflow at run time::
 
     python scripts/run_offload_bundle.py --map .circleci/offload.toml \\
         --circleci-job bundle-python --base-sha <dev> --pr-head-sha <head> \\
-        --out-dir /tmp/run-steps [--cpus N] [--select-only] [--all]
+        --out-dir /tmp/run-steps [--cpus N] [--clean-tmp /tmp] [--select-only] [--all]
 
 Which jobs run: the ones Actions starts on this pull request with the offload
 off (``vars.CIRCLECI_PR_OFFLOAD == 'false'``), found with
@@ -44,12 +44,16 @@ How they run, the way Actions runs them:
   or an ancestor failed, ``always()`` is true, ``cancelled()`` false. A job
   whose ``if:`` is false is skipped; the bundle still fails when a job failed.
 
-Every Actions job starts from a clean checkout. Before the second and every
+Every Actions job starts on a fresh runner. Before the second and every
 later job, ``git checkout -- .`` puts back the tracked files and ``git clean
--fdq`` removes the untracked ones. Ignored files stay (``-x`` is not passed):
-the build caches CircleCI's restore_cache put there (``target/``,
-``node_modules/``) are kept, and so are the ignored files an earlier job
-wrote; ``--out-dir`` is never removed.
+-ffdqx`` removes the untracked and the ignored ones (an earlier job's CMake
+build tree, ``.venv``), except ``KEEP_IGNORED``: the build caches CircleCI's
+restore_cache put in the workspace and save_cache keeps (``src/rust/target``).
+Before every job RUNNER_TEMP (``<out-dir>/tmp``) is emptied except
+``KEEP_TEMP``, the entries save_cache keeps (``ort-cache``). With
+``--clean-tmp DIR`` (``/tmp`` on CircleCI), what a job made in DIR is removed
+after it (``/tmp/parity``); what was there before the bundle started stays.
+``--out-dir`` is never removed.
 
 ``--select-only`` prints the selected and the not selected entries with the
 reason and runs nothing. Exit status: 2 for a bad map or workflow name; with
@@ -61,6 +65,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -80,6 +85,12 @@ import run_workflow_job_steps as runner  # noqa: E402
 m = runner.m
 
 OFF_VARS = {"CIRCLECI_PR_OFFLOAD": "false"}
+# Ignored workspace paths a later job keeps: the CircleCI build caches the
+# bundle jobs of .circleci/pr-offload.yml restore and save there.
+KEEP_IGNORED: tuple[str, ...] = ("src/rust/target",)
+# RUNNER_TEMP entries a later job keeps: the bundle jobs' save_cache paths
+# under /tmp/run-steps/tmp (ort-cache's RUNNER_TEMP/ort-cache).
+KEEP_TEMP: tuple[str, ...] = ("ort-cache",)
 EVENT = "pull_request"
 # A change to these runs every entry: they decide how every job runs.
 OWN_FILES = frozenset(
@@ -379,16 +390,43 @@ def job_runs(doc: dict, job_id: str, needs: dict[str, dict], results: Legs) -> b
 
 
 def clean_checkout(workspace: Path, out_dir: Path) -> None:
-    """Undo an earlier job: tracked files back, untracked files gone; ignored
-    files and ``out_dir`` stay (see the module docstring)."""
+    """Undo an earlier job: tracked files back, untracked and ignored files
+    gone; ``KEEP_IGNORED`` and ``out_dir`` stay (see the module docstring)."""
     subprocess.run(["git", "checkout", "--", "."], cwd=workspace, check=True)
-    cmd = ["git", "clean", "-fdq"]
+    cmd = ["git", "clean", "-ffdqx"]
+    for keep in KEEP_IGNORED:
+        cmd += ["-e", f"/{keep.strip('/')}/"]
     try:
         rel = out_dir.resolve().relative_to(workspace.resolve())
         cmd += ["-e", f"/{rel.as_posix()}/"]
     except ValueError:
         pass
     subprocess.run(cmd, cwd=workspace, check=True)
+
+
+def _remove(path: Path) -> None:
+    try:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    except OSError as exc:
+        print(f"warning: cannot remove {path}: {exc}")
+
+
+def fresh_temp(temp: Path) -> None:
+    """RUNNER_TEMP as a new runner has it, but for ``KEEP_TEMP``."""
+    temp.mkdir(parents=True, exist_ok=True)
+    for child in temp.iterdir():
+        if child.name not in KEEP_TEMP:
+            _remove(child)
+
+
+def clean_tmp(root: Path, before: set[str]) -> None:
+    """Remove what a job made directly under ``root``."""
+    for child in root.iterdir():
+        if child.name not in before:
+            _remove(child)
 
 
 def _outputs(run: runner.Run, e: Entry, doc: dict, job_id: str, inputs: dict) -> dict:
@@ -411,8 +449,10 @@ def run_bundle(
     choices: list[Choice],
     filter_files: list[str] | None,
     out_dir: Path,
+    clean_tmp_dir: Path | None = None,
 ) -> dict[int, tuple[str, str]]:
     """Run the selected entries; ``{id(entry): (result, note)}``."""
+    tmp_before = {c.name for c in clean_tmp_dir.iterdir()} if clean_tmp_dir else set()
     selected = [c.entry for c in choices if c.selected]
     ran_jobs = {(e.path, e.job) for e in selected}
     unselected: dict[Path, set[str]] = {}
@@ -446,6 +486,9 @@ def run_bundle(
                 continue
             if ran_one:
                 clean_checkout(run.workspace, out_dir)
+                if clean_tmp_dir:
+                    clean_tmp(clean_tmp_dir, tmp_before)
+            fresh_temp(run.temp)
             ran_one = True
             bar = "=" * 78
             print(f"\n{bar}\n>>> {tag}  ({e.path.name}: {e.job})\n{bar}", flush=True)
@@ -512,6 +555,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="print which entries run and why; run nothing",
     )
+    p.add_argument(
+        "--clean-tmp",
+        type=Path,
+        help="a directory (/tmp) where what a job made is removed before the next job",
+    )
     p.add_argument("--all", action="store_true", help="select every entry")
     args = p.parse_args(argv)
     workspace = Path.cwd()
@@ -554,7 +602,13 @@ def main(argv: list[str] | None = None) -> int:
     run.sha = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=workspace, text=True
     ).strip()
-    rows = run_bundle(run, choices, None if everything else files, out)
+    rows = run_bundle(
+        run,
+        choices,
+        None if everything else files,
+        out,
+        args.clean_tmp.resolve() if args.clean_tmp else None,
+    )
     _table(choices, rows)
     failed = [
         c.entry.label for c in choices if rows.get(id(c.entry), ("",))[0] == "failure"

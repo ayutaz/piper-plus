@@ -174,7 +174,11 @@ _CHAIN = {
                             'echo "val=hello" >> "$GITHUB_OUTPUT"\n'
                             "echo changed > tracked.txt\n"
                             "echo junk > untracked.txt\n"
-                            "mkdir -p ignored && echo keep > ignored/cache.txt\n"
+                            "mkdir -p ignored/cache && echo keep > ignored/cache/c.txt\n"
+                            "echo stale > ignored/stale.txt\n"
+                            'echo t > "$RUNNER_TEMP/scratch.txt"\n'
+                            'mkdir -p "$RUNNER_TEMP/kept" && echo k > "$RUNNER_TEMP/kept/k.txt"\n'
+                            'echo n > "$BUNDLE_SCRATCH/made-by-first"\n'
                             "mkdir -p dist && echo payload > dist/p.txt\n"
                         ),
                     },
@@ -192,7 +196,12 @@ _CHAIN = {
                         'echo "second:${{ needs.first.outputs.val }}:${{ needs.first.result }}" >> "$BUNDLE_LOG"\n'
                         'printf "%s|%s|%s\\n" "$(cat tracked.txt)" '
                         '"$(test -e untracked.txt && echo yes || echo no)" '
-                        '"$(cat ignored/cache.txt)" >> "$BUNDLE_LOG"\n'
+                        '"$(cat ignored/cache/c.txt)" >> "$BUNDLE_LOG"\n'
+                        'for f in ignored/stale.txt "$RUNNER_TEMP/scratch.txt" '
+                        '"$RUNNER_TEMP/kept/k.txt" "$BUNDLE_SCRATCH/made-by-first" '
+                        '"$BUNDLE_SCRATCH/pre"; do '
+                        'test -e "$f" && echo "${f##*/}:yes" || echo "${f##*/}:no"; '
+                        'done >> "$BUNDLE_LOG"\n'
                         "test ! -e dist"
                     ),
                     {
@@ -297,17 +306,47 @@ def test_jobs_run_in_needs_order_with_outputs_artifacts_and_a_clean_checkout(
     tmp_path, monkeypatch, log, capsys
 ):
     ws, dev, head = _repo(tmp_path, _CHAIN, _CHAIN_ENTRIES, {"src/a/x.txt": "x\n"})
-    assert _main(ws, tmp_path, monkeypatch, dev, head, "--cpus", "2") == 0
-    # first runs before second although the map lists second first; the
-    # tracked change and the untracked file of first are gone for second, the
-    # ignored cache stays; the artifact round-trips; the output and result
-    # reach needs.first.
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    (scratch / "pre").write_text("from before the bundle\n")
+    monkeypatch.setenv("BUNDLE_SCRATCH", str(scratch))
+    # The workspace paths and RUNNER_TEMP entries CircleCI's save_cache keeps.
+    monkeypatch.setattr(bundle, "KEEP_IGNORED", ("ignored/cache",))
+    monkeypatch.setattr(bundle, "KEEP_TEMP", ("kept",))
+    assert (
+        _main(
+            ws,
+            tmp_path,
+            monkeypatch,
+            dev,
+            head,
+            "--cpus",
+            "2",
+            "--clean-tmp",
+            str(scratch),
+        )
+        == 0
+    )
+    # first runs before second although the map lists second first; each
+    # job starts as on a fresh Actions runner: the tracked change, the
+    # untracked file and the ignored files of first are gone for second, and
+    # so are what first wrote to RUNNER_TEMP and to the --clean-tmp
+    # directory; the kept build cache and RUNNER_TEMP entry and what was in
+    # the --clean-tmp directory before the bundle stay; the artifact
+    # round-trips; the output and result reach needs.first.
     assert _lines(log) == [
         "first",
         "second:hello:success",
         "orig|no|keep",
+        "stale.txt:no",
+        "scratch.txt:no",
+        "k.txt:yes",
+        "made-by-first:no",
+        "pre:yes",
         "got:payload",
     ]
+    assert not (scratch / "made-by-first").exists()
+    assert (scratch / "pre").exists()
     out = capsys.readouterr().out
     assert out.index(">>> [1/2] A / first") < out.index(">>> [2/2] A / second")
     assert "<<< [2/2] A / second: success" in out
