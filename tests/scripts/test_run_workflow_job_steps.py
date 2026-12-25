@@ -1825,7 +1825,24 @@ def test_extract_refuses_a_tar_that_points_outside_dest(
     assert not (tmp_path / "a" / "evil.txt").exists()
 
 
-@pytest.mark.parametrize("filters", [True, False], ids=["data-filter", "fallback"])
+@pytest.mark.parametrize(
+    "filters",
+    [
+        True,
+        pytest.param(
+            False,
+            marks=pytest.mark.skipif(
+                sys.platform == "win32",
+                reason=(
+                    "the fallback extracts a symlink member one at a time, which Windows "
+                    "cannot create without the symlink privilege; it serves Pythons without "
+                    "tarfile filters, and the runner is Linux-only"
+                ),
+            ),
+        ),
+    ],
+    ids=["data-filter", "fallback"],
+)
 def test_extract_keeps_a_tar_inside_dest(tmp_path, monkeypatch, filters):
     import io
     import tarfile
