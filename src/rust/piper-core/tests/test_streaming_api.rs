@@ -209,6 +209,43 @@ fn an_error_ends_the_stream_at_the_failing_sentence() {
     assert_eq!(calls.borrow().len(), 2);
 }
 
+/// Issue #1416: dropping the stream after the first chunk synthesizes none of
+/// the remaining sentences, either while the stream lives or when it is
+/// dropped. The closure counts the calls, so this needs no model.
+#[test]
+fn dropping_the_stream_synthesizes_no_remaining_sentence() {
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let mut stream =
+        SentenceStream::from_text("One. Two. Three.", counting_synth(Rc::clone(&calls)));
+    assert!(calls.borrow().is_empty(), "no inference before next()");
+
+    let first = stream.next().expect("a first chunk").expect("no error");
+    assert_eq!(first.sentence, "One.");
+    assert_eq!(*calls.borrow(), vec!["One.".to_string()]);
+    assert_eq!(stream.sentence_count(), 2, "two sentences still pending");
+
+    drop(stream);
+    assert_eq!(
+        *calls.borrow(),
+        vec!["One.".to_string()],
+        "dropping the stream synthesizes no remaining sentence"
+    );
+}
+
+/// Issue #1416: `take(1)` stops the stream after one chunk; the other
+/// sentences are never synthesized.
+#[test]
+fn take_one_synthesizes_only_the_first_sentence() {
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let chunks: Vec<_> =
+        SentenceStream::from_text("One. Two. Three.", counting_synth(Rc::clone(&calls)))
+            .take(1)
+            .collect::<Result<Vec<_>, _>>()
+            .expect("no error");
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(*calls.borrow(), vec!["One.".to_string()]);
+}
+
 #[cfg(feature = "onnx")]
 mod with_model {
     use super::{repo_root, split_cases};
@@ -305,6 +342,67 @@ mod with_model {
         assert!(
             skipped.len() * 4 <= total,
             "too many split_cases fail to synthesize with the test model: {skipped:?}"
+        );
+    }
+
+    /// Issue #1416: through `PiperVoice::synthesize_stream`, dropping the
+    /// stream after the first chunk runs the ONNX session no more: one run
+    /// after `next()`, still one after `drop(stream)`. `take(1)` stops the
+    /// same way.
+    #[test]
+    fn dropping_the_stream_runs_no_more_inference() {
+        let Some(mut voice) = load_test_voice() else {
+            return;
+        };
+        let runs = voice.engine().session_run_counter();
+        let params = SynthesisParams {
+            language_override: Some("ja".to_string()),
+            noise_scale: 0.0,
+            noise_w: 0.0,
+            ..Default::default()
+        };
+        let text = "今日は良い天気ですね。明日は雨が降るでしょう！週末は晴れます。";
+
+        let before = runs.load(Ordering::Relaxed);
+        let mut stream = voice.synthesize_stream(text, &params);
+        assert_eq!(stream.sentence_count(), 3, "three sentences");
+        assert_eq!(
+            runs.load(Ordering::Relaxed) - before,
+            0,
+            "building the stream runs no inference"
+        );
+
+        let first = stream
+            .next()
+            .expect("a first chunk")
+            .expect("first sentence synthesizes");
+        assert_eq!(first.index, 0);
+        assert!(!first.result.audio.is_empty());
+        assert_eq!(
+            runs.load(Ordering::Relaxed) - before,
+            1,
+            "one session run when the first chunk is out"
+        );
+
+        drop(stream);
+        assert_eq!(
+            runs.load(Ordering::Relaxed) - before,
+            1,
+            "dropping the stream runs no more inference"
+        );
+
+        // take(1): the same, through the iterator adapter.
+        let before = runs.load(Ordering::Relaxed);
+        let chunks: Vec<_> = voice
+            .synthesize_stream(text, &params)
+            .take(1)
+            .collect::<Result<Vec<_>, _>>()
+            .expect("first sentence synthesizes");
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(
+            runs.load(Ordering::Relaxed) - before,
+            1,
+            "take(1) runs the session once"
         );
     }
 

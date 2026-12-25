@@ -893,6 +893,28 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_next(
     }
 }
 
+// Issue #1416: a caller that stops before the last chunk frees the engine
+// here. Only an active iterator is touched: with none (never started, already
+// finished, or cancelled before) this is a no-op, and it never releases a
+// piper_plus_synthesize() that holds inProgress without an iterator.
+PIPER_PLUS_API PiperPlusStatus piper_plus_synth_cancel(PiperPlusEngine* engine) {
+    if (!engine) {
+        set_error("engine is NULL");
+        return PIPER_PLUS_ERR;
+    }
+    auto& state = engine->iterState;
+    if (!state.active) {
+        return PIPER_PLUS_OK;
+    }
+    // Drop the sentences not yet synthesized and the last chunk's samples
+    // (their lifetime ends here, as documented in piper_plus.h).
+    state.sentences.clear();
+    state.currentIndex = 0;
+    state.currentChunkSamples.clear();
+    state.finish(engine->voice.synthesisConfig, engine->inProgress);
+    return PIPER_PLUS_OK;
+}
+
 PIPER_PLUS_API PiperPlusStatus piper_plus_synthesize_streaming(
     PiperPlusEngine *engine,
     const char *text,

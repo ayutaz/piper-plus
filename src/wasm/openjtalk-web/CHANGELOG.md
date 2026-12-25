@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `synthesizeStreaming(text, { signal })` takes an `AbortSignal` (#1416). It is checked at sentence boundaries: once it aborts, no further sentence is inferred or handed over (a running inference finishes and its chunk is dropped) and the Promise rejects with `signal.reason`, as `fetch()` does. An already aborted signal rejects before any inference; a value that is not an AbortSignal is a `TypeError`. `StreamingTTSPipeline.synthesizeAndPlay(text, lang, { signal })` takes the same option. Before, a stream could not be stopped before its last `onChunk`.
+
 ### Fixed
 
 - `AudioResult.timing` names PUA phonemes by their `pua.json` token (`ch`, `tone3`, `tʃ`, ...), as the other runtimes do; they came out as `U+E00E`, `U+E048`, ... (#1084). The timing converts frames with `audio.hop_size` from `config.json` (256 when missing or not positive) instead of 256 for every model.

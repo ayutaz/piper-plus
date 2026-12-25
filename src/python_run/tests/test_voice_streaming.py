@@ -120,6 +120,31 @@ class TestSynthesizeStreamRawInferenceCount:
         assert voice.session.run.call_count == len(case["expected"]), case["input"]
 
 
+class TestSynthesizeStreamRawClose:
+    """Closing the raw stream stops the remaining inferences (Issue #1416)."""
+
+    @pytest.mark.parametrize("parallelism", ["1", "4"])
+    def test_close_after_first_chunk_runs_no_more_inference(
+        self, parallelism, monkeypatch
+    ):
+        # "1" is the serial path, "4" the G2P thread-pool path.
+        monkeypatch.setenv("PIPER_PLUS_G2P_PARALLELISM", parallelism)
+        voice = _make_mock_voice()
+        voice._phonemize_one_factory = MagicMock(
+            return_value=lambda sentence: ["a", "k", "o"]
+        )
+
+        stream = voice.synthesize_stream_raw("こんにちは。元気ですか。さようなら。")
+        next(stream)
+
+        assert voice.session.run.call_count == 1
+        stream.close()
+        assert voice.session.run.call_count == 1
+        with pytest.raises(StopIteration):
+            next(stream)
+        assert voice.session.run.call_count == 1
+
+
 class TestSynthesizeStreamRawSentenceSplit:
     """Streaming should yield one chunk per sentence."""
 

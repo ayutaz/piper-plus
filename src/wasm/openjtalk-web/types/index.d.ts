@@ -166,6 +166,13 @@ export interface SynthesizeFromReferenceAudioParams {
 export interface StreamingSynthesizeOptions extends SynthesizeOptions {
   /** Called with each generated audio chunk. */
   onChunk?: (chunk: Float32Array) => void;
+  /**
+   * Stops the stream at the next sentence boundary (never inside a
+   * sentence): no further chunk is synthesized or handed over, and the
+   * Promise rejects with `signal.reason` ("AbortError" by default), as
+   * fetch() does. An already aborted signal rejects before any synthesis.
+   */
+  signal?: AbortSignal;
 }
 
 // ---------------------------------------------------------------------------
@@ -715,8 +722,17 @@ export interface StreamingTTSPipelineOptions<T = number[]> {
 export class StreamingTTSPipeline<T = number[]> {
   constructor(options: StreamingTTSPipelineOptions<T>);
 
-  /** Split text, then pipeline: phonemize chunk N+1 while synthesizing chunk N. */
-  synthesizeAndPlay(text: string, lang: Language | string): Promise<void>;
+  /**
+   * Split text, then pipeline: phonemize chunk N+1 while synthesizing chunk N.
+   * `options.signal` is checked at chunk boundaries; once aborted, nothing
+   * more is synthesized or handed over and the Promise rejects with
+   * `signal.reason`.
+   */
+  synthesizeAndPlay(
+    text: string,
+    lang: Language | string,
+    options?: { signal?: AbortSignal }
+  ): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------

@@ -93,6 +93,7 @@ Linux の job (PR が変えたファイルで決まる):
 | `go-ci.yml` (`docker-build`) | amd64 だけ | arm64 (QEMU) も足す | 同じ Dockerfile。arm64 は QEMU で最も遅い Go の job |
 | `go-ci.yml` (`unit-test` / `integration-test` / `openjtalk`) | `src/go/.go-version` の Go (go.mod の minor) | Linux で Go `stable` も足す | go.mod の `go 1.26.0` は下限なので、新しい Go も対応範囲に入る。PR は固定した版で回す |
 | `kotlin-g2p-ci.yml` (`instrumented-tests`) | API 34 (targetSdk、Gradle Managed Device の `pixel6api34`) | API 24 (minSdk) と API 35 (compileSdk、`pixel6api35`) も足す (workflow_dispatch も同じ) | emulator を起動する重い job なので、PR は targetSdk だけにする。AGP 8.7.3 の Gradle Managed Device は API 26 以下を受け付けないので、API 24 は SHA で pin した `reactivecircus/android-emulator-runner` で `connectedDebugAndroidTest` を回す (#1107)。各 job は自分の端末の結果に test case が 0 件なら失敗する (`tests/scripts/test_kotlin_g2p_l3_devices.py`) |
+| `kotlin-g2p-ci.yml` (G2P の job と `tts-unit-tests`) | 変わったモジュールの job (`changes` filter で選ぶ)。`android/piper-plus/**` (TTS の `:piper-plus`) だけなら `tts-unit-tests` (`:piper-plus:testDebugUnitTest`) だけ、`android/piper-plus-g2p/**` と C++・G2P の data だけなら G2P の job だけ、共通のファイル (root の Gradle 設定、workflow、Gradle と NDK の action) なら両方 | PR と同じ選び方 (API 24 / 35 は上の行のとおり足す)。workflow_dispatch は全部 | `:piper-plus` の unit test は fake の bridge で動き、native を build しない (CMake の task も走らない)。G2P の native build・AAR・emulator は `:piper-plus` を build せず、`:piper-plus` の unit test は G2P の変更で結果が変わらない (#1416)。unit test が 1 件も回らなければ job は失敗する |
 | `test-webassembly.yml` (`test-openjtalk-web`) | Node 24 (engines の下限) | Node 26 も足す | npm の本体 `piper-plus` も G2P パッケージと同じく新しい LTS で試す。coverage と build の artifact は Node 24 の job だけが上げる |
 | `_build-linux-arm64.yml` (`test-arm64-tts` から呼ぶ) | Debian bullseye / trixie | bookworm も足す (release の `dev-build-all.yml` も全部) | glibc の下限と最新を PR で見る |
 | `build-linux-armv7.yml` (`Build Linux ARMv7`、QEMU) | ARMv7 に固有のファイル (`cmake/linux-armv7-toolchain.cmake`、`cmake/OnnxRuntime.cmake`、`cmake/OnnxRuntimeArmv7.cmake`、`CMakeLists.txt`、`scripts/build_ort_armv7.sh`、workflow 自身と、それが動かす action・script・data) が変わったときだけ (以前は `src/cpp/**` と `cmake/**` の全部でも回っていた) | `src/cpp/**`、`cmake/**`、`VERSION` を足した paths (push を新設。以前は dev では `dev-build-all.yml` の dispatch と release でしか回らなかった)。release の `dev-build-all.yml` も全部 | 1 回 40 分超の QEMU の build で、2026-12-22〜24 の PR の Linux runner 分の 12.7% を占めていた。一般の C++ の変更は PR で `ci.yml` の `cpp-tests` と ARM64 / multilingual の TTS が build し、ARMv7 は dev の push で見る。dev の run は取り消さず (SDK のキャッシュを保存する)、待っている run だけを新しい push と入れ替える |
@@ -412,7 +413,7 @@ reusable workflow `_build-test-cpp.yml` は、`exclude-matrix` 入力 (JSON、�
 `tests/scripts/test_pr_linux_job_selection.py` が、変更したファイルの例ごとに、PR で回る job と
 回らない job、回らない job が dev の push で回ることを検査します。変わったファイルで job を選ぶ
 workflow (`docker-build` / `security-audit` / `public-base-runtime` /
-`cli-help-extract`) は、
+`cli-help-extract` / `kotlin-g2p-ci`) は、
 workflow を起動するすべての tracked ファイルで、少なくとも 1 つの job が選ばれることも検査します
 (filter の一覧の漏れで、起動したのに何も回らない PR を防ぐ)。
 
