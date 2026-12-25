@@ -171,6 +171,31 @@ def test_job_guard_without_comment_step_is_reported(gate, tmp_path, job_if):
     assert gate.check(tmp_path) == [JOB_GUARD]
 
 
+def test_circleci_offload_condition_is_not_a_fork_guard(gate, tmp_path):
+    """`!(same repository && switch)` skips only a same-repository pull
+    request (CircleCI runs it); a fork's pull request still runs the job."""
+    offload = (
+        "${{ !(github.event_name == 'pull_request' && "
+        "github.event.pull_request.base.ref == 'dev' && "
+        f"{GUARD} && vars.CIRCLECI_PR_OFFLOAD != 'false') }}}}"
+    )
+    body = """\
+        on: pull_request
+        jobs:
+          build:
+            runs-on: ubuntu-24.04
+            if: "{job_if}"
+            steps:
+              - run: make check
+        """
+    _write(tmp_path, body.replace("{job_if}", offload))
+    assert gate.check(tmp_path) == []
+    # Without the negation, or with an `||`, it is a fork guard again.
+    for job_if in (offload.replace("!(", "(", 1), offload.replace("&& vars", "|| vars")):
+        _write(tmp_path, body.replace("{job_if}", job_if))
+        assert gate.check(tmp_path) == [JOB_GUARD], job_if
+
+
 def test_guard_inside_expression_wrapper_passes(gate, tmp_path):
     _write(tmp_path, _sticky_workflow(step_if="${{ !cancelled() && " + GUARD + " }}"))
     assert gate.check(tmp_path) == []

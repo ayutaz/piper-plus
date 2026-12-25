@@ -11,6 +11,12 @@ accepts either of:
 * the GitHub Actions job (``workflow`` / ``gha_job``) concluded ``success``;
 * the CircleCI commit status ``ci/circleci: <circleci_job>`` is ``success``.
 
+An entry whose workflow has no pull_request run for the commit is not
+needed: GitHub creates every run of the event at once, so its paths did not
+match (CircleCI applies the same paths and stops green). This also keeps a
+pull request opened before an entry joined the map from waiting for a
+CircleCI job its own config does not have. A CircleCI failure still fails.
+
 The decision is made from what ran, not from the variable: if the variable
 is switched while a pull request is open, a job that ran on neither side
 keeps the gate pending (no result yet) or failed (CircleCI failed), never
@@ -167,6 +173,18 @@ def evaluate(
                 jobs_cache[run_id] = jobs_of_run(run_id)
             job = next((j for j in jobs_cache[run_id] if j.get("name") == entry.gha_job), None)
         item = {"circleci_job": entry.circleci_job, "gha_job": entry.gha_job}
+        if run is None:
+            # GitHub creates every workflow run of the event at once, so no
+            # run of the workflow means its paths did not match: the job is
+            # not needed. (A pull request opened before the entry joined the
+            # map has no CircleCI job for it and would wait forever.) A
+            # CircleCI failure still fails.
+            state = latest_status(statuses, entry.context)
+            if state in ("failure", "error"):
+                items.append({**item, "state": "failure", "reason": f"CircleCI {state}"})
+            else:
+                items.append({**item, "state": "ok", "reason": "workflow did not run (paths)"})
+            continue
         if job is not None and job.get("status") != "completed":
             items.append({**item, "state": "pending", "reason": "Actions job still running"})
             continue

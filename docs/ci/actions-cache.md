@@ -67,7 +67,7 @@ dev で動かない workflow にある `actions/cache/restore` と、cache 用�
 | 種類 | 扱い |
 |---|---|
 | 版で決まる外部のダウンロード物 (ONNX Runtime の Android AAR と NuGet パッケージ) | `./.github/actions/ort-cache` で読む。key と path はこの composite が決め、読む側すべてで共通にする。`.github/workflows/cache-warm.yml` が保存する。この workflow は、版を変えるファイルを触る dev の push と、週 2 回の schedule (7 日で消えるのを防ぐため) と、dispatch で動く。ダウンロードと save だけをして、build はしない。新しい版や platform を読む側に足したら、cache-warm.yml の matrix にも足す (足さないとテストが落ちる)。NuGet の entry には lib/ と include/ のほかに、パッケージの LICENSE と ThirdPartyNotices.txt も入る (`cmake --install` が同梱するため。key 末尾の `-v2` はこの中身の版)。build-piper.yml と _build-test-cpp.yml は、この directory を CMake に `-DONNXRUNTIME_DIR` で渡す (渡さないと `cmake/OnnxRuntime.cmake` が build ごとに NuGet から取り直す)。go-ci.yml と runtime-parity-deep.yml も、Go が読む ORT (1.24.4、linux-x64) をこの composite で取る。両方とも dev の push で動くので、cache-warm.yml には載せない |
-| cpp-abi-check の ccache | Actions キャッシュをやめた。ccache は job の中だけで使う。dev で build しない workflow なので、温める元が無い |
+| cpp-abi-check の ccache | Actions キャッシュは使わない。ccache は job の中だけで使う (dev への push でも回るようになったが、push 前の commit との比較で毎回 2 回 build するだけなので温めない)。同じリポジトリの PR は CircleCI の `cpp-abi-check` で回り、ccache は CircleCI の cache に持つ ([circleci-pilot.md](circleci-pilot.md#pr-offload)) |
 | fuzz-smoke の cargo-fuzz の target、release-shared-lib の g2p-apple の cargo | Actions キャッシュをやめた。PR と tag でしか動かないため、保存しても使われない |
 | build-linux-armv7 の `ort-armv7` | 例外。PR では、キャッシュが無いときに検証済みの ORT armv7 asset をダウンロードする。ソースからの build を保存するのは、paths に当たる dev への push と、dev で dev-build-all を dispatch したとき |
 | release-shared-lib と swift-g2p-ci の cbindgen | Actions キャッシュをやめた。`cargo binstall` でビルド済みを入れる ([cargo のツール](#cargo-のツールはビルド済みを入れる)) |

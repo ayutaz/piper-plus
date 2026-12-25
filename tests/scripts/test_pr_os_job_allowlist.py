@@ -36,27 +36,40 @@ _SPEC.loader.exec_module(ci_job_matrix)
 # The macOS / Windows jobs one pull request may start (path filters ignored).
 PR_JOBS = {
     "macos": {
+        # The jobs marked "macOS input" run on a pull request only when a file
+        # whose behaviour can differ on macOS changes (a `changes` job's
+        # filter; tests/scripts/test_pr_macos_job_selection.py).
+        # macOS input (filter `macos-cpp`).
         "ci.yml::cpp-tests / C++ Release on macos-latest",
         # Runs only when an iOS smoke input changes (dorny/paths-filter).
         "cpp-tests.yml::iOS toolchain & PrivacyInfo smoke",
+        # macOS input.
         "csharp-ci.yml::build-and-test (macos-15)",
         "g2p-python-ci.yml::test (macos-latest, 3.13)",
         "g2p-rust-ci.yml::test (macos-latest, stable)",
         "go-ci.yml::unit-test (macos-latest)",
         # Runs only when a packaging input changes (dorny/paths-filter).
         "python-license.yml::Wheels (macos-latest, Python 3.13)",
+        # macOS input.
         "python-tests.yml::python-tests (macos-latest, 3.13)",
         # Release build: runs on a pull request only when a release file
-        # changes (its paths list); the assembled xcframework needs all slices.
+        # changes (its paths list), and the macOS jobs only on their macOS
+        # input (filters `apple-g2p` / `macos-shared`); the assembled
+        # xcframework needs all slices.
         "release-shared-lib.yml::Assemble piper_plus_g2p.xcframework",
         "release-shared-lib.yml::Build macos-arm64",
         "release-shared-lib.yml::Build piper-plus-g2p Apple ios-arm64",
         "release-shared-lib.yml::Build piper-plus-g2p Apple ios-arm64_x86_64-simulator",
         "release-shared-lib.yml::Build piper-plus-g2p Apple macos-arm64_x86_64",
+        # macOS input (both jobs read one filter).
         "rust-tests.yml::piper-plus-python build (macos-latest, 3.13)",
         "rust-tests.yml::tests (macos-latest)",
+        # Runs only when a shell input changes (dorny/paths-filter).
         "scripts-tests.yml::tests/scripts (macos-latest)",
+        # Starts on the Swift sources, the FFI surface and the fixtures its
+        # tests open (its pull_request paths).
         "swift-g2p-ci.yml::swift test (PiperPlusG2PTests, macOS, Xcode 16.4)",
+        # macOS input.
         "test-japanese-tts.yml::Build and test Japanese TTS (macos-latest) / Build on macos-latest",
     },
     "windows": {
