@@ -34,6 +34,7 @@ on:
       - 'Co-install Smoke (piper-tts \+ piper-plus)'
       - 'CLI and Python consumer contracts'
       - 'Extended contract gates'
+      - 'C\+\+ ABI Compliance Check'
       - 'cppcheck'
       - 'C# CI'
       - 'CSharp deleted working directory regression'

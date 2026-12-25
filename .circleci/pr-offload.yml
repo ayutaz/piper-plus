@@ -332,6 +332,205 @@ jobs:
             - ~/.cache/ort.pyke.io
             - src/rust/target
 
+  lint-gates:
+    # `Lint and gates` (lint-gates.yml, job `lint`). The steps are not copied
+    # here: scripts/run_workflow_job_steps.py reads them from the workflow and
+    # runs them the way the Actions runner does (`if:`, env, outputs, shell),
+    # so a check added to the workflow runs here too. Actions are replaced
+    # with the same tools (markdownlint-cli2, gitleaks and lychee binaries at
+    # the versions the actions use); a step the runner cannot run fails this
+    # job. The checks that need a GitHub token or the pull request's labels
+    # run in the workflow's `lint-github` job, which stays on Actions.
+    executor: python
+    steps:
+      - checkout-merged-with-dev
+      - run:
+          name: Install PyYAML (the step runner reads the workflow)
+          command: python -m pip install --quiet PyYAML
+      - run:
+          name: Run the steps of lint-gates.yml (job lint)
+          no_output_timeout: 15m
+          command: |
+            # github.event.pull_request.base.sha: the dev the head was merged
+            # with, as Actions compares refs/pull/N/merge with it.
+            python scripts/run_workflow_job_steps.py \
+              --workflow .github/workflows/lint-gates.yml --job lint \
+              --base-sha "$(git rev-parse origin/dev)" \
+              --pr-head-sha "$(cat /tmp/pr-head-sha)" \
+              --out-dir /tmp/lint-gates
+      - store_artifacts:
+          path: /tmp/lint-gates/artifacts
+
+  cpp-abi-check:
+    # `C++ ABI Compliance Check` (cpp-abi-check.yml, job `abi-check`): the
+    # same apt tools, configure flags and abi-dumper / abi-compliance-checker
+    # calls, on Ubuntu 24.04 like the Actions runner. Actions builds
+    # refs/pull/N/merge and github.event.pull_request.base.sha, the dev the
+    # head is merged with; here the merged head and origin/dev (the fork
+    # point would also count every ABI change dev made since).
+    docker:
+      - image: cimg/base:2026.11-24.04
+    # medium (2 vCPU / 4 GB). In a CircleCI Docker job `nproc` reports the
+    # host's CPUs, not the 2 the job gets, so the builds use -j2: -j$(nproc)
+    # starts dozens of compilers and risks an OOM kill.
+    resource_class: medium
+    working_directory: ~/piper-plus
+    environment:
+      CCACHE_DIR: /home/circleci/.ccache
+      CCACHE_MAXSIZE: 1G
+      CCACHE_COMPRESS: "1"
+    steps:
+      - checkout-merged-with-dev
+      - run:
+          name: Install PyYAML (for the path check)
+          command: |
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends python3-yaml
+      - stop-unless-workflow-paths: { workflow: cpp-abi-check.yml }
+      - run:
+          name: Install abi-dumper, abi-compliance-checker, build deps
+          # The packages of the workflow's install step
+          # (tests/scripts/test_circleci_offload_contract.py keeps them equal),
+          # plus `file`, which the Actions runner image has.
+          command: |
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+              build-essential cmake ccache wget \
+              abi-dumper abi-compliance-checker \
+              universal-ctags \
+              elfutils libdw-dev \
+              file
+            abi-dumper -version || true
+            abi-compliance-checker -version || true
+            ctags --version | head -1
+      - run:
+          name: Record the ONNX Runtime version and the ccache key
+          command: |
+            # The pin is read from the workflow (scripts/check_ort_versions.py
+            # keeps it in step with the other ORT pins), not copied here.
+            python3 -c "import yaml; print(yaml.safe_load(open('.github/workflows/cpp-abi-check.yml'))['jobs']['abi-check']['env']['ONNXRUNTIME_VERSION'])" > /tmp/ort-version
+            test -s /tmp/ort-version
+            cat /tmp/ort-version CMakeLists.txt cmake/*.cmake | sha256sum > /tmp/abi-ccache-key
+      - restore_cache:
+          keys:
+            - v1-ort-nuget-linux-x64-{{ checksum "/tmp/ort-version" }}
+      - run:
+          name: ONNX Runtime (NuGet linux-x64, as .github/actions/ort-cache)
+          command: |
+            ORT_DIR=/tmp/ort-cache/nuget-linux-x64
+            if [ ! -f "$ORT_DIR/lib/libonnxruntime.so" ]; then
+              rm -rf "$ORT_DIR"
+              bash scripts/install_onnxruntime_nuget.sh "$(cat /tmp/ort-version)" linux-x64 "$ORT_DIR"
+            fi
+            sudo cp -r "$ORT_DIR/lib/." /usr/local/lib/
+            sudo cp -r "$ORT_DIR/include/." /usr/local/include/
+            sudo ln -sf libonnxruntime.so /usr/local/lib/libonnxruntime.so.1
+            sudo ldconfig
+      - save_cache:
+          key: v1-ort-nuget-linux-x64-{{ checksum "/tmp/ort-version" }}
+          paths:
+            - /tmp/ort-cache/nuget-linux-x64
+      - restore_cache:
+          # The build trees are at fixed paths (head here, base in
+          # ~/abi-base), so ccache hits across runs without basedir tricks.
+          keys:
+            - v1-cpp-abi-ccache-{{ arch }}-{{ checksum "/tmp/abi-ccache-key" }}
+            - v1-cpp-abi-ccache-{{ arch }}-
+      - run:
+          name: Build libpiper_plus.so (head, RelWithDebInfo for DWARF)
+          no_output_timeout: 20m
+          command: |
+            export PATH="/usr/lib/ccache:$PATH"
+            ccache -z
+            cmake -B build -S . \
+              -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+              -DPIPER_PLUS_BUILD_SHARED=ON \
+              -DBUILD_TESTS=OFF \
+              -DUSE_CUDA=OFF
+            cmake --build build -j2 --target piper_plus
+            HEAD_LIB=$(find build -name 'libpiper_plus.so*' -type f | head -1)
+            if [ -z "$HEAD_LIB" ]; then
+              echo "FAIL: head libpiper_plus.so not found"
+              exit 1
+            fi
+            echo "export HEAD_LIB=$PWD/$HEAD_LIB" >> "$BASH_ENV"
+            file "$HEAD_LIB"
+      - run:
+          name: Build libpiper_plus.so (base = origin/dev, RelWithDebInfo)
+          no_output_timeout: 20m
+          command: |
+            export PATH="/usr/lib/ccache:$PATH"
+            BASE_SHA=$(git rev-parse origin/dev)
+            echo "export BASE_SHA=$BASE_SHA" >> "$BASH_ENV"
+            git worktree add --detach "$HOME/abi-base" "$BASE_SHA"
+            cd "$HOME/abi-base"
+            # A base that cannot be built is a soft skip, not a false
+            # positive (the workflow does the same).
+            if ! cmake -B build -S . \
+              -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+              -DPIPER_PLUS_BUILD_SHARED=ON \
+              -DBUILD_TESTS=OFF \
+              -DUSE_CUDA=OFF; then
+              echo "Base configure failed - skipping ABI diff"
+              echo "export ABI_SKIP=1" >> "$BASH_ENV"
+              exit 0
+            fi
+            if ! cmake --build build -j2 --target piper_plus; then
+              echo "Base build failed - skipping ABI diff"
+              echo "export ABI_SKIP=1" >> "$BASH_ENV"
+              exit 0
+            fi
+            BASE_LIB=$(find build -name 'libpiper_plus.so*' -type f | head -1)
+            if [ -z "$BASE_LIB" ]; then
+              echo "Base libpiper_plus.so not found - skipping ABI diff"
+              echo "export ABI_SKIP=1" >> "$BASH_ENV"
+              exit 0
+            fi
+            echo "export BASE_LIB=$PWD/$BASE_LIB" >> "$BASH_ENV"
+            file "$BASE_LIB"
+            ccache -s
+      - save_cache:
+          key: v1-cpp-abi-ccache-{{ arch }}-{{ checksum "/tmp/abi-ccache-key" }}
+          paths:
+            - /home/circleci/.ccache
+      - run:
+          name: Dump ABI and run abi-compliance-checker
+          command: |
+            mkdir -p abi
+            if [ "${ABI_SKIP:-0}" = "1" ]; then
+              echo "Base build unavailable - diff skipped (soft pass)."
+              exit 0
+            fi
+            abi-dumper "$HEAD_LIB" -o abi/head.dump \
+              -lver "head-$(cut -c1-12 /tmp/pr-head-sha)" \
+              -public-headers src/cpp/piper_plus.h
+            abi-dumper "$BASE_LIB" -o abi/base.dump \
+              -lver "base-$BASE_SHA" \
+              -public-headers "$HOME/abi-base/src/cpp/piper_plus.h"
+            set +e
+            abi-compliance-checker -l piper_plus \
+              -old abi/base.dump -new abi/head.dump \
+              -report-path abi/compat_report.html
+            rc=$?
+            set -e
+            # 0 = compatible (no changes / additions only), 1 = breaking
+            # change, anything else = tooling error (a warning, as on Actions).
+            echo "$rc" > abi/abicc_rc
+            case "$rc" in
+              0) echo "PASS - no binary-incompatible changes." ;;
+              1) echo "FAIL - breaking ABI change detected (see the compat_report.html artifact)." ;;
+              *) echo "WARN - abi-compliance-checker tooling error rc=$rc." ;;
+            esac
+      - store_artifacts:
+          path: abi
+          destination: abi-compat-report
+      - run:
+          name: Fail job on ABI break
+          command: |
+            if [ "$(cat abi/abicc_rc 2>/dev/null)" = "1" ]; then
+              echo "ABI breaking change detected (function removal / signature change / layout change)."
+              exit 1
+            fi
+
 workflows:
   pr-offload:
     # Pull request events only (opened / synchronize / reopened ...). The
@@ -341,3 +540,5 @@ workflows:
     jobs:
       - scripts-tests-ubuntu
       - rust-tests-ubuntu
+      - lint-gates
+      - cpp-abi-check
