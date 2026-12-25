@@ -242,6 +242,20 @@ jobs:
             python-version: '3.14'
           - os: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || '' }}
             python-version: '3.12'
+          # While the repository variable CIRCLECI_PR_OFFLOAD is not `false`,
+          # a same-repository pull request to dev runs Ubuntu 3.13 on CircleCI
+          # instead (.circleci/offload.toml, job `python-tests-ubuntu-3-13`,
+          # which runs the steps of this job); the required gate then needs
+          # its CircleCI status (the gate's offload check). 3.11 / 3.14
+          # stay here: one CircleCI entry keeps the credit use inside the free
+          # plan. A push to dev and a fork pull request keep every entry.
+          - os: >-
+              ${{ github.event_name == 'pull_request'
+              && github.event.pull_request.base.ref == 'dev'
+              && github.event.pull_request.head.repo.full_name == github.repository
+              && vars.CIRCLECI_PR_OFFLOAD != 'false'
+              && 'ubuntu-24.04' || '' }}
+            python-version: '3.13'
 
     steps:
     - uses: actions/checkout@v6.1.0

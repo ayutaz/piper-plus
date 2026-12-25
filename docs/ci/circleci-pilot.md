@@ -1,8 +1,8 @@
-# CircleCI Linux pilot
+# CircleCI の PR offload と Linux pilot
 
-この runbook は、既存の GitHub Actions を置き換えずに CircleCI の Linux
-実行を一度だけ比較するためのものです。CircleCI 側は required check ではなく、
-明示的に許可した手動 pipeline の opt-in job です。
+CircleCI の使い方は 2 つあります。**PR offload** は、同じリポジトリから `dev` への PR で、対応表 (`.circleci/offload.toml`) に載った Linux の job を、GitHub Actions の代わりに CircleCI で自動で回す仕組みです (下の [PR offload](#pr-offload) 節)。
+**手動 pilot** は、Actions を置き換えずに CircleCI の Linux 実行を一度だけ比較する、明示的に許可した手動 pipeline の opt-in job で、「選択した pilot」から「Optional PR merge-ref foundation」までの節が扱います。
+2 つは別の仕組みです。手動 pilot の制約 (手動 trigger のみ・required に使わない・merge SHA の allowlist) は、PR offload には当てはまりません。
 
 ## 選択した pilot
 
@@ -62,10 +62,10 @@ Stage 8 の evidence が揃うまで未計画とする。
 
 ### 既存 CI との境界
 
-GitHub Actions の required contexts、branch ruleset、release/publish job、
-auto-merge 判定には CircleCI を接続しません。CircleCI の legacy status は
-GitHub Checks run や required integration の存在を証明しないため、pilot の
-成功だけで branch protection を変更してはいけません。
+手動 pilot は、GitHub Actions の required contexts、branch ruleset、release/publish job、auto-merge 判定に接続しません。
+PR offload も required contexts と ruleset は変えません。required gate (`required-gate/all-workflows`) が、対応表の job について CircleCI の commit status を読むだけです。
+release/publish、`dev`・`main` への push、fork の PR は Actions だけで回ります。CircleCI の legacy status は GitHub Checks run の存在を証明しないため、
+手動 pilot の成功だけで branch protection を変更してはいけません。
 
 ## 実行方法（明示的な pilot trigger のみ）
 
@@ -318,8 +318,9 @@ pipeline-to-workflow link. This public read is an additional result check, not A
 authentication; the expected PR metadata and approved config digest still require an
 independent trusted GitHub/maintainer context.
 
-これは現時点の operational plan であり、CircleCI の status を required にしたり、
-PR 全体へ自動 trigger を広げたり、fork を秘密付きで実行したりする許可ではない。
+これは手動 pilot の operational plan であり、この verifier を根拠に CircleCI の status を
+required にしたり、fork を秘密付きで実行したりする許可ではない。PR ごとの自動 trigger は、
+この verifier とは別の根拠で [PR offload](#pr-offload) として入れた。
 
 ## Phase 1 cutover policy simulation (local only)
 
@@ -391,16 +392,152 @@ automatic run is added by this foundation.
 - Stage 8 は、承認後の単一実行結果をこの表に追記し、A 案（Actions のみ）との
   parity と運用費をレビューする段階とする。成功しても required 化、全 PR
   mirror、schedule、auto-merge は自動では行わない。
+- この節は手動 pilot の rollback である。PR offload の止め方は下の
+  [PR offload](#pr-offload) の「止める」に書く。
+
+## PR offload
+
+同じリポジトリから `dev` への PR で、対応表 `.circleci/offload.toml` に載った Linux の
+job を、GitHub Actions の代わりに CircleCI で回す。CircleCI は PR ごとに自動で起動する
+(GitHub App pipeline の trigger。`/create-pr` などの skill が起動するのではない)。
+Actions の required gate (`required-gate/all-workflows`) が正本である点は変わらず、
+gate が対応表の job について CircleCI の結果も読む。
+
+### なぜ Linux だけを分けるか
+
+- GitHub Free の同時実行は全体 20 本・macOS 5 本で、アカウント (`ayutaz`) の全リポジトリで
+  共有している。PR が 12 本並ぶと、Linux の job が 1 時間以上待つ。
+- CircleCI の公開リポジトリ向けの Free は、Linux / Docker / Arm が月 400,000 credit まで無料で、
+  同時 30 本まで動く。macOS は同時 1 本・月約 150 分、Windows は月約 750 分しかないので、
+  分担先は Linux に限る。
+- 手動 pilot の実測では、CircleCI の起動待ちは 2〜4 秒、`tests/scripts` は `small` で約 2.5 分・
+  13〜14 credit だった。
+
+### 仕組み
+
+| 部品 | 役割 |
+|---|---|
+| `.circleci/pr-offload.yml` | GitHub App pipeline が読む config。trigger は「PR opened or pushed to, default branch and tag pushes」。workflow `pr-offload` は `pipeline.event.name == "pull_request"` のときだけ動く (同じ trigger で起動する `dev` への push の pipeline では job を作らない)。各 job は head に `origin/dev` を merge してから検査し、Actions が checkout する merge ref (`refs/pull/<N>/merge`) と同じ中身を見る。結果は commit status `ci/circleci: <job>` として PR の head に付く |
+| `.circleci/offload.toml` | CircleCI の job と、それが置き換える Actions の job (workflow 名 `workflow` / PR の run での job 表示名 `gha_job`) の対応表。載っている job だけが offload の対象 |
+| repo 変数 `CIRCLECI_PR_OFFLOAD` | `false` でないとき (未設定を含む)、対応表に載った Actions の job は、同じリポジトリから `dev` への PR で外れる (例: `scripts-tests.yml` の matrix)。fork の PR、`dev`・`main` への push では外れない |
+| `scripts/check_circleci_offload.py` | required gate の中で、対応表の job ごとに「Actions の job が success」か「CircleCI の status が success」のどちらかを求める |
+| `.github/workflows/required_status_check_gate.yml` | `workflow_run` に加えて `status` イベント (context が `ci/circleci: <job>` の形で、state が pending でないもの) でも起動し、CircleCI の結果が届いたときに判定し直す。offload の検査結果は `--circleci-offload-report` で集計に入る。対応表と検査スクリプトは protected `dev` から読む |
+| `scripts/check_circleci_required_route.py` | 手動 pilot の経路 (merge SHA の allowlist `CIRCLECI_TRUSTED_MERGE_SHAS`)。対応表に Ubuntu 軸があり allowlist が空なら、Ubuntu の job が無いことを失敗にせず offload の検査に任せる |
+
+テスト: `tests/scripts/test_check_circleci_offload.py` (判定)、
+`tests/scripts/test_circleci_offload_contract.py` (対応表の両側の job が実在し、名前が一致すること)、
+`tests/scripts/test_check_circleci_required_route.py`、
+`tests/scripts/test_required_gate_workflow_contract.py`。
+
+### 判定 (fail-closed)
+
+対応表の job ごとに、上から順に当てはめる。
+
+| 状態 | 判定 |
+|---|---|
+| Actions の job が実行中 | pending |
+| Actions の job が success | ok |
+| Actions の job が失敗・cancelled など | ok (その workflow 自身の結論が集計で gate を落とす) |
+| Actions の job が無く、CircleCI の status が success | ok |
+| Actions の job が無く、CircleCI の status が無い・pending | pending |
+| Actions の job が無く、CircleCI の status が failure / error | failure |
+
+判断は repo 変数ではなく、実際に走った結果で行う。PR が開いている途中で変数を切り替えても、
+Actions でも CircleCI でも走っていない job は pending のまま残り、緑にはならない。
+`pull_request` の run が無い commit と fork の PR は、この検査の対象外 (ok) とする。fork の PR では
+GitHub App pipeline が起動せず (CircleCI の仕様)、workflow も job を外さないので、今までどおり
+Actions だけで回り、集計がその job を見る。
+
+### 信頼の水準
+
+以前の文書は「CircleCI は自動起動しない・required に使わない・PR 側の config を信頼しない」と
+していた。PR offload では、同じリポジトリの PR に限って自動起動にし、その status を required gate
+の判定に使う。同じリポジトリの PR では、Actions の PR workflow もそもそも PR 側の定義で動くので、
+CircleCI が PR 側の `.circleci/pr-offload.yml` で動いても信頼の水準は変わらない、と判断した。
+fork の PR は CircleCI が起動しないので Actions に残る。CircleCI の job は secret・context・
+artifact の upload を持たない。
+
+対応表と検査スクリプトは gate が `dev` から読むので、PR は自分の判定を書き換えられない。
+その代わり、対応表に job を足す PR 自身は、`dev` の (足す前の) 対応表で判定される。足す PR では、
+足した job の `ci/circleci: <job>` が success になっていることを目で確かめてから merge する。
+
+### 有効にする (管理者が 1 回だけ)
+
+1. CircleCI の `ayutaz/piper-plus` project で Project Settings → Project Setup → **Add Pipeline**
+   を選び、GitHub App の pipeline を作る。config file path は `.circleci/pr-offload.yml`。
+2. その pipeline に GitHub trigger「PR opened or pushed to, default branch and tag pushes」を足す。
+3. repo 変数 `CIRCLECI_PR_OFFLOAD` は設定しない (未設定なら有効)。止めるときだけ `false` にする。
+
+1・2 は画面の代わりに、CircleCI CLI の `circleci api` (認証済みのセッション) で API を呼んでも作れる。
+`POST api/v2/projects/<project_id>/pipeline-definitions` で GitHub App の pipeline 定義
+(config file path `.circleci/pr-offload.yml`) を作り、
+`POST api/v2/projects/<project_id>/pipeline-definitions/<id>/triggers` で trigger を足す。
+trigger の `event_preset` は `only-build-prs` で、画面の「PR opened or pushed to, default branch and
+tag pushes」に当たる。認証情報はファイルやリポジトリに保存しない。
+
+現在の状態 (2026-12-25): 1・2 は API で済んでいる (pipeline 定義 `pr-offload`、config
+`.circleci/pr-offload.yml`、trigger の `event_preset` は `only-build-prs`)。PR offload を入れる PR
+自身は、まだ dev の (古い) required gate で判定されるので、その PR を通すあいだだけ repo 変数
+`CIRCLECI_PR_OFFLOAD` を `false` にしておき、マージ後に変数を消す。消した時点で、以後の PR の run
+から offload が効く。
+
+順番は 1・2 を先にする。trigger が無いまま offload を有効にすると、Actions の job は外れ、
+CircleCI の status も来ないので、gate は pending のまま止まる (緑にはならない)。
+有効にした後、同じリポジトリの PR で、`ci/circleci: <job>` の status が付くこと、
+対応表の Actions の job (例: `tests/scripts (ubuntu-latest)`) が run に無いこと、
+`required-gate/all-workflows` が CircleCI の結果を受けて success になることを確かめる。
+
+### 止める
+
+- repo 変数 `CIRCLECI_PR_OFFLOAD` を `false` にする (未設定や `false` 以外の値は有効の扱い)。以後に始まる PR の run は、
+  対応表の job も Actions で回す。CircleCI の pipeline が走り続けても、Actions の job の success で
+  gate は通る。credit を使わないようにするには、CircleCI 側の trigger も外す。
+- 既に開いている PR で CircleCI の status が来ない (CircleCI の障害、credit 切れ、trigger の設定漏れ)
+  ときは、変数を外したあと、新しい commit を push するか、Actions の run を全部再実行する。
+  部分的な再実行では、元の run に無かった job は作られない。全部の再実行が新しい変数を読むかは
+  確かめていないので、確実なのは新しい commit の push である。
+
+### 対応表に job を足す
+
+- 足すのは Linux の job だけにする (macOS / Windows は CircleCI の無料枠が小さい)。
+- `.circleci/pr-offload.yml` に job を足し、workflow `pr-offload` に並べる。Actions の job と同じ
+  依存の一覧・同じコマンドを使い、`checkout-merged-with-dev` で `dev` と merge してから検査する。
+  pull request の pipeline 値は step で読まない (`dev` への push の pipeline で値が無く、失敗する)。
+- `.circleci/offload.toml` に `[[job]]` を足す。`workflow` は Actions の workflow の `name:`、
+  `gha_job` は PR の run での job の表示名 (matrix なら展開後の名前)。
+- Actions の側で、同じリポジトリから `dev` への PR かつ `vars.CIRCLECI_PR_OFFLOAD != 'false'` のとき
+  だけ、その job を外す。fork の PR と push では外さない。
+- `tests/scripts/test_circleci_offload_contract.py` が、両側の job の実在と名前の一致を検査する。
+  名前がずれると、同じリポジトリの PR は全部 pending のままになる。
+
+### credit の見積もり
+
+見積もり (2026-12-25、直近 3 日の Actions の実績から。CircleCI での実測は PR offload を入れた PR で取る):
+
+| job | resource class | 1 回の見込み | 回数の見込み (月) | credit (月) |
+|---|---|---|---|---|
+| `scripts-tests-ubuntu` | small (5/分) | 約 3 分・約 15 | 同じリポジトリの PR の push ごと (約 1,500) | 約 23,000 |
+| `python-tests-ubuntu-3-13` | large (20/分) | 約 11 分・約 220 (paths に当たらなければ数秒で止まる) | `python-tests.yml` の paths に当たる push (約 1,000) | 約 220,000 |
+| `rust-tests-ubuntu` | large (20/分) | 約 8 分・約 160 (同上) | `rust-tests.yml` の paths に当たる push (約 840) | 約 135,000 |
+
+合計は約 38 万 credit で、公開リポジトリの Linux の無料枠 (月 400,000) の内に収まる見込み。余裕が
+小さいので、`python-tests.yml` の Ubuntu は 3.13 だけを移し、3.11 / 3.14 は Actions に残した。
+large にしたのは、2 CPU / 4 GB では pytest の worker と Rust の onnx の test binary のリンクが
+メモリ不足で落ちたため (手元の再現)。`dev` への push でも pipeline は起動するが、workflow
+`pr-offload` は job を作らない。job を足すときは、CircleCI の Insights で 1 回の credit を確かめて
+この表を書き直す。
 
 ## Skills / entrypoints
 
 CircleCI の状態を GitHub Actions の状態と混同しないよう、次の entrypoint は
 この runbook を参照します。
 
-- `.claude/skills/create-pr/SKILL.md`: PR の required CI は Actions のまま、
-  CircleCI pilot はユーザー明示時のみ
-- `.claude/skills/watch-pr/SKILL.md`: `gh pr checks` に CircleCI が無いことを
-  warning とし、CircleCI 起動や approve/reply は自動化しない
+- `.claude/skills/create-pr/SKILL.md`: CI 監視では、PR offload の
+  `ci/circleci: <job>` の status も check の 1 つとして数える。失敗のログは
+  CircleCI 側にある。手動 pilot は、ユーザーが明示したときだけ起動する
+- `.claude/skills/watch-pr/SKILL.md`: 同じく `ci/circleci: <job>` を check として
+  集計し、失敗はリンク先の CircleCI のログで分類する。手動 pilot の起動や、
+  CircleCI の結果を根拠にした approve/reply は自動化しない
 - `.claude/skills/watch-ci-patterns/SKILL.md`: CircleCI は opt-in 実測を別集計し、
   GitHub failure rate に混ぜない
 - `.claude/skills/precheck/SKILL.md` / `check-pr-ready`: local parity と pilot

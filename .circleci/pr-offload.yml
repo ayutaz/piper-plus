@@ -1,0 +1,484 @@
+version: 2.1
+
+# Linux jobs a same-repository pull request to dev runs on CircleCI instead
+# of GitHub Actions (docs/ci/circleci-pilot.md, "PR offload").
+#
+# A GitHub App pipeline of the CircleCI project reads this file, with the
+# trigger "PR opened or pushed to, default branch and tag pushes". Forked
+# pull requests never start a GitHub App pipeline; their jobs stay on
+# GitHub Actions. Each job reports the commit status
+# `ci/circleci: <job>`, which .circleci/offload.toml pairs with the GitHub
+# Actions job it replaces and the required gate checks
+# (scripts/check_circleci_offload.py).
+#
+# The jobs test what GitHub Actions tests on a pull request: the head merged
+# into the current dev (Actions checks out refs/pull/N/merge). `checkout`
+# gives the head, so each job merges origin/dev itself. Pipeline values of
+# the pull request are not read in steps: a push to dev starts this
+# pipeline too, and a value that does not exist there fails the pipeline.
+
+executors:
+  python:
+    docker:
+      - image: cimg/python:3.13-node
+    resource_class: small
+    working_directory: ~/piper-plus
+    environment:
+      PYTHONUTF8: "1"
+
+  # The Linux entries of python-tests.yml (python-tests-ubuntu-3-13).
+  python-tests:
+    parameters:
+      version:
+        type: string
+    docker:
+      - image: cimg/python:<< parameters.version >>
+    # 4 vCPU / 8 GB (20 credits/min). On medium (2 vCPU / 4 GB) the unit
+    # step's two pytest workers (-n 2) were killed in the torch.compile and
+    # ONNX export tests (test_compile_resume_order.py,
+    # test_m3_inference_pipeline.py, test_python313_migration.py) in a local
+    # run of this job limited to 2 CPUs / 4 GB. The Actions runner it
+    # replaces has 4 vCPU / 16 GB.
+    resource_class: large
+    working_directory: ~/piper-plus
+    environment:
+      PYTHONUTF8: "1"
+
+commands:
+  checkout-merged-with-dev:
+    description: Check out the head merged into the current dev, like refs/pull/N/merge.
+    steps:
+      - checkout
+      - run:
+          name: Merge origin/dev into the head
+          command: |
+            git fetch --no-tags origin +refs/heads/dev:refs/remotes/origin/dev
+            git -c user.name=circleci -c user.email=circleci@localhost \
+              merge --no-edit --no-ff origin/dev
+            git log -1 --format='tested %H (head %s)' HEAD^1
+
+  stop-unless-workflow-paths:
+    description: >-
+      End the job green unless the pull request changes one of the
+      `pull_request` paths of the Actions workflow it replaces.
+    parameters:
+      workflow:
+        type: string
+    steps:
+      - run:
+          # A GitHub App pipeline starts on every pull request, but the
+          # Actions workflow starts only when the pull request changes one of
+          # its `pull_request` paths. Read that list from the workflow (no
+          # second copy) and end the job green when nothing matches, the
+          # result a pull request without that workflow's run has today.
+          # A change to .circleci/ always runs the job.
+          name: Stop unless the pull request changes a << parameters.workflow >> path
+          environment:
+            OFFLOAD_WORKFLOW: << parameters.workflow >>
+          command: |
+            python3 -m pip install --quiet pyyaml 2>/dev/null || true
+            set +e
+            python3 - \<<'PY'
+            import os
+            import subprocess
+            import sys
+
+            import yaml
+
+            sys.path.insert(0, "scripts")
+            import ci_job_matrix as m
+
+            path = os.path.join(".github", "workflows", os.environ["OFFLOAD_WORKFLOW"])
+            with open(path, encoding="utf-8") as f:
+                spec = m._triggers(yaml.safe_load(f))["pull_request"]
+            # HEAD is the merge of origin/dev into the head (HEAD^1); the
+            # pull request's files are the head's changes since the fork point.
+            base = subprocess.check_output(
+                ["git", "merge-base", "HEAD^1", "origin/dev"], text=True
+            ).strip()
+            files = subprocess.check_output(
+                ["git", "diff", "--name-only", base, "HEAD^1"], text=True
+            ).split()
+            own = any(f.startswith(".circleci/") for f in files)
+            sys.exit(0 if own or m.path_filter_passes(spec, files) else 3)
+            PY
+            rc=$?
+            set -e
+            if [ "$rc" -eq 3 ]; then
+              echo "No ${OFFLOAD_WORKFLOW} pull_request path changed; nothing to test."
+              circleci-agent step halt
+            elif [ "$rc" -ne 0 ]; then
+              exit "$rc"
+            fi
+
+  python-tests-setup:
+    description: Give the python-tests.yml steps what an Actions Linux runner gives them.
+    steps:
+      - run:
+          name: Set up the Actions step environment, uv and PyYAML
+          command: |
+            mkdir -p /tmp/runner-temp
+            : > /tmp/github_env
+            # RUNNER_OS / RUNNER_TEMP are read by the step scripts, and
+            # GITHUB_WORKSPACE by the skip log plugin
+            # (scripts/pytest_plugins/piper_plus_skip_log.py) to write test
+            # IDs relative to the repository root. GITHUB_ENV is the file a
+            # step appends NAME=value to; python-tests-step copies it into
+            # $BASH_ENV after the step.
+            {
+              echo 'export RUNNER_OS=Linux'
+              echo 'export RUNNER_TEMP=/tmp/runner-temp'
+              echo "export GITHUB_WORKSPACE=$PWD"
+              echo 'export GITHUB_ENV=/tmp/github_env'
+            } >> "$BASH_ENV"
+            python -m pip install --upgrade pip
+            # uv for the `uv pip install --system` lines (astral-sh/setup-uv
+            # on Actions); PyYAML to read the workflow.
+            python -m pip install uv pyyaml
+            python --version
+            uv --version
+
+  python-tests-step:
+    description: Run one step of python-tests.yml's test job as Actions runs it on Linux.
+    parameters:
+      step:
+        type: string
+      python-version:
+        type: string
+    steps:
+      - run:
+          name: << parameters.step >>
+          no_output_timeout: 20m
+          environment:
+            GHA_STEP: << parameters.step >>
+            GHA_PYTHON_VERSION: << parameters.python-version >>
+          command: |
+            python - \<<'PY'
+            import os
+            import shlex
+            import subprocess
+            import sys
+
+            import yaml
+
+            name = os.environ["GHA_STEP"]
+            path = ".github/workflows/python-tests.yml"
+            with open(path, encoding="utf-8") as f:
+                steps = yaml.safe_load(f)["jobs"]["test"]["steps"]
+            found = [s for s in steps if s.get("name") == name]
+            if len(found) != 1:
+                sys.exit(f"{path} has {len(found)} steps named {name!r}")
+            step = found[0]
+            cond = str(step.get("if", ""))
+            if "'Windows'" in cond and "!=" not in cond or "'macOS'" in cond and "!=" not in cond:
+                sys.exit(f"{name!r} does not run on Linux (if: {cond})")
+            script = step["run"].replace(
+                "${{ matrix.python-version }}", os.environ["GHA_PYTHON_VERSION"]
+            )
+            env = dict(os.environ)
+            for key, value in (step.get("env") or {}).items():
+                env[key] = str(value)
+            if "${{" in script or any("${{" in str(v) for v in (step.get("env") or {}).values()):
+                sys.exit(f"{name!r} reads an Actions expression this job does not provide")
+            shell = step.get("shell")
+            if shell == "bash":
+                cmd = ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script]
+            elif shell is None:
+                cmd = ["bash", "-e", "-c", script]
+            else:
+                sys.exit(f"{name!r} uses shell {shell!r}")
+            github_env = os.environ["GITHUB_ENV"]
+            open(github_env, "w").close()
+            code = subprocess.run(cmd, env=env).returncode
+            with open(github_env, encoding="utf-8") as f, open(
+                os.environ["BASH_ENV"], "a", encoding="utf-8"
+            ) as out:
+                for line in f.read().splitlines():
+                    if not line.strip():
+                        continue
+                    key, sep, value = line.partition("=")
+                    if not sep or "<" in key:
+                        sys.exit(f"{name!r} wrote a GITHUB_ENV line this job cannot read: {line!r}")
+                    out.write(f"export {key}={shlex.quote(value)}\n")
+            sys.exit(code)
+            PY
+
+  python-tests-linux:
+    description: The Linux steps of python-tests.yml's test job, in its order.
+    parameters:
+      python-version:
+        type: string
+    steps:
+      - python-tests-setup
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Read locked OpenJTalk version (Unix)" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Record skipped tests" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Install system dependencies (Ubuntu)" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Install Python dependencies (Unix)" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Build Cython extensions (Unix)" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Fetch pinned NLTK data (for the English G2P)" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run unit tests (Unix)" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run integration tests (Unix only)" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run inference tests (Unix only)" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run training tests (Unix only)" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run benchmark tests (Unix only)" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Check every test is selected by a CI step" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Install runtime package dependencies (Unix)" }
+      - when:
+          condition:
+            equal: ["3.14", "<< parameters.python-version >>"]
+          steps:
+            - python-tests-step: { python-version: << parameters.python-version >>, step: "Smoke test the Python 3.14 distribution wheel" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run runtime phonemization tests" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run runtime full tests (config, training manager, CLI, timing, streaming, short-text, zh-en, g2p-parallel, webui, http_server, text_splitter contract)" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run G2P package tests (multilingual phonemizers, ssml, snapshots, zh-en loanword)" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run runtime speaker embedding tests" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run runtime short-text mitigation tests" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run legacy tests (speaker_encoder, phoneme_ids, sampler)" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run benchmark tool tests" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Run Wyoming integration tests" }
+      - python-tests-step: { python-version: << parameters.python-version >>, step: "Fail on tests skipped without an allowlist entry" }
+
+jobs:
+  scripts-tests-ubuntu:
+    # The Ubuntu axis of scripts-tests.yml (`tests/scripts (ubuntu-latest)`).
+    executor: python
+    steps:
+      - checkout-merged-with-dev
+      - run:
+          name: Install dependencies
+          no_output_timeout: 5m
+          command: |
+            python -m pip install --upgrade pip
+            python -m pip install -r scripts/requirements_scripts_tests.txt
+      - run:
+          name: Fetch pinned NLTK data (for the English G2P)
+          command: |
+            python scripts/fetch_nltk_data.py --dest "$HOME/nltk_data"
+            echo "export NLTK_DATA=$HOME/nltk_data" >> "$BASH_ENV"
+      - run:
+          name: Run tests/scripts
+          no_output_timeout: 10m
+          command: |
+            mkdir -p test-results/scripts-tests
+            python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider \
+              --junitxml=test-results/scripts-tests/junit.xml
+      - run:
+          name: Check every test file is run by a workflow
+          command: python scripts/check_orphan_test_files.py
+      - store_test_results:
+          path: test-results
+
+  python-tests-ubuntu-3-13:
+    # python-tests (ubuntu-24.04, 3.13). 3.11 / 3.14 stay on Actions: one
+    # CircleCI entry keeps the credit use inside the free plan.
+    executor: { name: python-tests, version: "3.13" }
+    steps:
+      - checkout-merged-with-dev
+      - stop-unless-workflow-paths: { workflow: python-tests.yml }
+      - python-tests-linux: { python-version: "3.13" }
+
+  rust-tests-ubuntu:
+    # The Ubuntu axis of rust-tests.yml (`tests (ubuntu-24.04)`). Same
+    # toolchain (rolling stable, installed below), crates, features, fixtures
+    # and skip allowlist check as the Actions job, the cargo steps in the
+    # same order.
+    docker:
+      # Ubuntu 24.04, the OS of the Actions runner. Not cimg/rust: its
+      # images are Ubuntu 22.04, whose libstdc++ (GCC 12) cannot link the
+      # prebuilt ONNX Runtime that ort-sys downloads (undefined
+      # `__cxa_call_terminate` / `_M_replace_cold`, GCC 14 symbols), so every
+      # `--features onnx` step fails to link there. The toolchain step
+      # installs whatever `stable` is, as dtolnay/rust-toolchain@stable does.
+      - image: cimg/base:2026.11-24.04
+    # large (4 vCPU / 8 GB), the size of the Actions runner (4 vCPU). The
+    # job builds the debug tests of five feature sets plus clippy; in a
+    # 2 CPU / 4 GB container the steps without onnx already peaked at
+    # 3.3 GB, and the onnx test binaries link a static ONNX Runtime, so
+    # medium (4 GB) risks an OOM kill and takes about twice as long for
+    # about the same credits.
+    resource_class: large
+    working_directory: ~/piper-plus
+    environment:
+      # dtolnay/rust-toolchain and Swatinem/rust-cache export these.
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+      RUST_TEST_LOG: /tmp/rust-test.log
+    steps:
+      - checkout-merged-with-dev
+      - run:
+          name: Install uv and Python 3.13 (actions/setup-python 3.13)
+          command: |
+            curl --fail --silent --show-error --location --retry 3 --retry-delay 5 \
+              https://astral.sh/uv/install.sh --output /tmp/uv-install.sh
+            sh /tmp/uv-install.sh
+            export PATH="$HOME/.local/bin:$PATH"
+            uv venv --python 3.13 "$HOME/py313"
+            uv pip install --python "$HOME/py313/bin/python" pyyaml
+            {
+              echo 'export PATH="$HOME/py313/bin:$HOME/.local/bin:$PATH"'
+              # pyo3's build script (`cargo check -p piper-plus-python`)
+              # uses the same interpreter as the Actions job.
+              echo 'export PYO3_PYTHON="$HOME/py313/bin/python"'
+            } >> "$BASH_ENV"
+      - stop-unless-workflow-paths: { workflow: rust-tests.yml }
+      - run:
+          name: Install the Rust stable toolchain (dtolnay/rust-toolchain@stable, clippy)
+          command: |
+            curl --proto '=https' --tlsv1.2 -sSf --retry 3 https://sh.rustup.rs -o /tmp/rustup-init.sh
+            sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal \
+              --default-toolchain stable --component clippy
+            echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> "$BASH_ENV"
+            "$HOME/.cargo/bin/rustc" -Vv | tee /tmp/rust-toolchain-version
+      - restore_cache:
+          # Swatinem/rust-cache (shared-key "test"): the registry, the
+          # dependency build and the ONNX Runtime download of ort-sys.
+          keys:
+            - v1-rust-tests-ubuntu-{{ arch }}-{{ checksum "/tmp/rust-toolchain-version" }}-{{ checksum "src/rust/Cargo.lock" }}
+            - v1-rust-tests-ubuntu-{{ arch }}-{{ checksum "/tmp/rust-toolchain-version" }}-
+      - restore_cache:
+          keys:
+            - v1-zs-v1-campplus-{{ checksum ".github/actions/fetch-campplus/action.yml" }}
+      - run:
+          # .github/actions/fetch-campplus: the pin (URL / SHA-256) is read
+          # from the action, so the two cannot drift.
+          name: Download and verify campplus.onnx (fetch-campplus)
+          command: |
+            action=.github/actions/fetch-campplus/action.yml
+            URL=$(sed -n 's/^ *URL: *//p' "$action")
+            SHA256=$(sed -n 's/^ *SHA256: *//p' "$action")
+            test -n "$URL" && test -n "$SHA256"
+            DIR=/tmp/zs-v1-campplus
+            mkdir -p "$DIR"
+            model="$DIR/campplus.onnx"
+            if [ ! -f "$model" ]; then
+              curl -fsSL --retry 5 --retry-all-errors -o "$model.part" "$URL"
+              mv "$model.part" "$model"
+            fi
+            actual=$(sha256sum < "$model" | cut -d' ' -f1)
+            if [ "$actual" != "$SHA256" ]; then
+              echo "campplus.onnx SHA-256 $actual, want $SHA256"
+              rm -f "$model"
+              exit 1
+            fi
+            echo "export PIPER_PLUS_CAMPPLUS_ONNX=$model" >> "$BASH_ENV"
+      - save_cache:
+          key: v1-zs-v1-campplus-{{ checksum ".github/actions/fetch-campplus/action.yml" }}
+          paths:
+            - /tmp/zs-v1-campplus
+      - run:
+          name: Build mandatory embedding dimension fixtures
+          working_directory: src/rust
+          command: |
+            uv pip install --python "$HOME/py313/bin/python" onnx==1.22.0
+            python ../../tests/fixtures/ort_session/build_embedding_fixture.py
+      - run:
+          name: Run actual embedding dimension inference (onnx feature)
+          working_directory: src/rust
+          no_output_timeout: 20m
+          command: cargo test --locked -p piper-plus --no-default-features --features onnx --test test_embedding_dimensions 2>&1 | tee -a "$RUST_TEST_LOG"
+      - run:
+          name: Run tests (default features)
+          working_directory: src/rust
+          no_output_timeout: 20m
+          command: cargo test -p piper-plus --no-fail-fast 2>&1 | tee -a "$RUST_TEST_LOG"
+      - run:
+          name: Run tests (naist-jdic)
+          working_directory: src/rust
+          no_output_timeout: 20m
+          command: cargo test -p piper-plus --features naist-jdic --no-fail-fast 2>&1 | tee -a "$RUST_TEST_LOG"
+      - run:
+          name: Run g2p chinese feature tests (ZH-EN dispatch via Phonemizer trait)
+          working_directory: src/rust
+          no_output_timeout: 20m
+          command: cargo test -p piper-plus-g2p --no-fail-fast 2>&1 | tee -a "$RUST_TEST_LOG"
+      - run:
+          name: Run voice unit tests (onnx feature)
+          working_directory: src/rust
+          no_output_timeout: 20m
+          command: cargo test -p piper-plus --features onnx --lib --no-fail-fast 2>&1 | tee -a "$RUST_TEST_LOG"
+      - run:
+          name: Run short-text contract tests (onnx feature)
+          working_directory: src/rust
+          no_output_timeout: 20m
+          command: cargo test -p piper-plus --features onnx --test test_short_text_contract --no-fail-fast 2>&1 | tee -a "$RUST_TEST_LOG"
+      - run:
+          name: Run text prosody parity tests (onnx feature)
+          working_directory: src/rust
+          no_output_timeout: 20m
+          command: cargo test -p piper-plus --features onnx --test test_text_prosody_parity --no-fail-fast 2>&1 | tee -a "$RUST_TEST_LOG"
+      - run:
+          name: Run ORT session contract tests (onnx feature)
+          working_directory: src/rust
+          no_output_timeout: 20m
+          command: cargo test -p piper-plus --features onnx --test test_ort_session_contract --no-fail-fast 2>&1 | tee -a "$RUST_TEST_LOG"
+      - run:
+          name: Run streaming inference-count tests (onnx feature)
+          working_directory: src/rust
+          no_output_timeout: 20m
+          command: cargo test -p piper-plus --features onnx --test test_streaming_api --no-fail-fast 2>&1 | tee -a "$RUST_TEST_LOG"
+      - run:
+          name: Run CAM++ parity tests (onnx feature, zs-v1 campplus.onnx)
+          working_directory: src/rust
+          no_output_timeout: 20m
+          command: |
+            test -f "${PIPER_PLUS_CAMPPLUS_ONNX:?fetch-campplus did not export PIPER_PLUS_CAMPPLUS_ONNX}"
+            cargo test -p piper-plus --features onnx --test test_campplus_parity --no-fail-fast -- --nocapture 2>&1 | tee -a "$RUST_TEST_LOG"
+      - run:
+          name: Run zero-shot E2E tests (onnx feature, Linux only)
+          working_directory: src/rust
+          no_output_timeout: 20m
+          command: cargo test --test test_zero_shot_e2e --features onnx --no-fail-fast 2>&1 | tee -a "$RUST_TEST_LOG"
+      - run:
+          name: Run CLI tests
+          working_directory: src/rust
+          no_output_timeout: 20m
+          command: cargo test -p piper-plus-cli --no-fail-fast 2>&1 | tee -a "$RUST_TEST_LOG"
+      - run:
+          name: Clippy (default features)
+          working_directory: src/rust
+          no_output_timeout: 20m
+          command: cargo clippy --workspace -- -D warnings
+      - run:
+          name: Check piper-plus-python (default features)
+          working_directory: src/rust
+          no_output_timeout: 20m
+          command: cargo check -p piper-plus-python
+      - run:
+          name: Fail on tests skipped without an allowlist entry (check-test-skips)
+          command: |
+            python scripts/check_test_skips.py check \
+              --runtime rust --platform Linux "$RUST_TEST_LOG"
+      - run:
+          # Swatinem/rust-cache keeps the dependencies only: drop the
+          # workspace crates, the test binaries and incremental data so the
+          # entry stays small. A cache key is written once (later saves of
+          # the same key are skipped).
+          name: Trim the target directory before saving the cache
+          working_directory: src/rust/target/debug
+          command: |
+            rm -rf incremental examples
+            find . -maxdepth 1 -type f ! -name '*.so*' -delete
+            find deps .fingerprint build -maxdepth 1 \
+              \( -name 'piper*' -o -name 'libpiper*' -o -name 'test_*' \) -exec rm -rf {} +
+            find deps -maxdepth 1 -type f -perm -u+x ! -name '*.so' -delete
+            du -sh .. ~/.cargo/registry ~/.cache/ort.pyke.io 2>/dev/null || true
+      - save_cache:
+          key: v1-rust-tests-ubuntu-{{ arch }}-{{ checksum "/tmp/rust-toolchain-version" }}-{{ checksum "src/rust/Cargo.lock" }}
+          paths:
+            - ~/.cargo/registry/index
+            - ~/.cargo/registry/cache
+            - ~/.cargo/git/db
+            - ~/.cache/ort.pyke.io
+            - src/rust/target
+
+workflows:
+  pr-offload:
+    # Pull request events only (opened / synchronize / reopened ...). The
+    # same trigger also starts a pipeline on a push to dev, which runs
+    # nothing here.
+    when: pipeline.event.name == "pull_request"
+    jobs:
+      - scripts-tests-ubuntu
+      - python-tests-ubuntu-3-13
+      - rust-tests-ubuntu

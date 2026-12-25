@@ -1,0 +1,28 @@
+# Linux jobs a same-repository pull request to dev runs on CircleCI instead
+# of GitHub Actions (docs/ci/circleci-pilot.md, "PR offload").
+#
+# Each [[job]] pairs a CircleCI job of .circleci/pr-offload.yml (its commit
+# status is `ci/circleci: <circleci_job>`) with the GitHub Actions job it
+# replaces (`workflow` is the workflow's `name:`, `gha_job` the job's
+# display name in a pull request run). While the repository variable
+# CIRCLECI_PR_OFFLOAD is not `false` (unset counts as on), the workflow leaves that Actions job out of
+# a same-repository pull request, and the required gate
+# (scripts/check_circleci_offload.py) accepts the job when either side
+# succeeded. tests/scripts/test_circleci_offload_contract.py checks that
+# both sides of every entry exist.
+schema_version = 1
+
+[[job]]
+circleci_job = "scripts-tests-ubuntu"
+workflow = "Scripts Tests"
+gha_job = "tests/scripts (ubuntu-latest)"
+
+[[job]]
+circleci_job = "python-tests-ubuntu-3-13"
+workflow = "python-tests"
+gha_job = "python-tests (ubuntu-24.04, 3.13)"
+
+[[job]]
+circleci_job = "rust-tests-ubuntu"
+workflow = "rust-tests"
+gha_job = "tests (ubuntu-24.04)"

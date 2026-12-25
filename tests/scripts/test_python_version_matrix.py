@@ -92,6 +92,10 @@ def _combos(workflow: str, job: str, event: str) -> list[dict]:
     """The matrix entries ``event`` starts, with ``exclude`` applied."""
     matrix = _workflow(workflow)["jobs"][job]["strategy"]["matrix"]
     ctx = {**ci_job_matrix._context(event, {}), "needs": ci_job_matrix._Needs()}
+    # The Actions matrix with the PR offload switched off: otherwise a pull
+    # request runs the Ubuntu 3.13 entry of python-tests.yml on CircleCI
+    # (.circleci/offload.toml), which still tests that version.
+    ctx["vars"] = ci_job_matrix._Any("false")
     return ci_job_matrix.expand_matrix(matrix, ctx)
 
 
