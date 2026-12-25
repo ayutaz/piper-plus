@@ -146,6 +146,7 @@ jobs:
       g2p-golden: ${{ steps.filter.outputs.g2p-golden }}
       ci-config-go: ${{ steps.filter.outputs.ci-config-go }}
       docs: ${{ steps.filter.outputs.docs }}
+      macos-cpp: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos-cpp == 'true' }}
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: dorny/paths-filter@v4.0.3
@@ -304,6 +305,46 @@ jobs:
             docs:
               - 'docs/**'
               - 'README*'
+            # The files whose behaviour can differ on macOS, for the macOS
+            # entry of cpp-tests (below): the actions / scripts the macOS
+            # build runs, the CMake files with an `APPLE`
+            # branch (ONNX Runtime and the other dependencies are fetched per
+            # platform there), the Apple build files and the sources with an
+            # `__APPLE__` branch. src/cpp/tests/CMakeLists.txt is left out:
+            # its `APPLE` branches only skip `-ldl` on macOS.
+            # tests/scripts/test_pr_macos_job_selection.py checks that every
+            # other file with such a branch is listed. A change to ci.yml or
+            # _build-test-cpp.yml alone (most add a path) runs macOS on the
+            # push to dev.
+            macos-cpp:
+              - '.github/actions/ort-cache/**'
+              - '.github/actions/check-test-skips/**'
+              - 'scripts/prefetch_cmake_deps.py'
+              - 'CMakeLists.txt'
+              - 'cmake/CompilerSettings.cmake'
+              - 'cmake/ExternalDeps.cmake'
+              - 'cmake/Install.cmake'
+              - 'cmake/OnnxRuntime.cmake'
+              - 'cmake/PiperCommon.cmake'
+              - 'cmake/PiperExecutable.cmake'
+              - 'cmake/PiperLink.cmake'
+              - 'cmake/PiperPlusShared.cmake'
+              - 'cmake/verify_install_layout.cmake'
+              - 'cmake/ios.toolchain.cmake'
+              - 'cmake/PrivacyInfo.xcprivacy'
+              - 'cmake/ort_compat/**'
+              - 'src/cpp/custom_dictionary.cpp'
+              - 'src/cpp/json.hpp'
+              - 'src/cpp/library_path.c'
+              - 'src/cpp/library_path.h'
+              - 'src/cpp/model_manager.cpp'
+              - 'src/cpp/openjtalk_dictionary_manager.c'
+              - 'src/cpp/openjtalk_ios_stub.c'
+              - 'src/cpp/piper.cpp'
+              - 'src/cpp/piper_proc_exec.c'
+              - 'src/cpp/tests/test_c_api.cpp'
+              - 'src/cpp/tests/test_model_manager.cpp'
+              - 'src/cpp/tests/test_piper_proc_exec.cpp'
 
   cpp-tests:
     needs: [changes]
@@ -322,12 +363,16 @@ jobs:
       build-type-matrix: '["Release", "Debug"]'
       # A pull request builds both types on Ubuntu, Release on macOS (what the
       # release ships) and Debug on Windows (MSVC's debug STL breaks only
-      # there, as the fmt / VS18 note above shows). A push to dev builds all
-      # six (docs/ci/pr-vs-dev-matrix.md).
+      # there, as the fmt / VS18 note above shows). macOS Release runs on a
+      # pull request only when a macOS input changes (the `macos-cpp`
+      # filter); the entry is left out, which ci-required accepts (it reads
+      # the result of cpp-tests as a whole). A push to dev builds all six
+      # (docs/ci/pr-vs-dev-matrix.md).
       exclude-matrix: >-
-        ${{ github.event_name == 'pull_request'
+        ${{ github.event_name != 'pull_request' && '[]'
+        || needs.changes.outputs.macos-cpp == 'true'
         && '[{"os": "macos-latest", "build-type": "Debug"}, {"os": "windows-2022", "build-type": "Release"}]'
-        || '[]' }}
+        || '[{"os": "macos-latest", "build-type": "Debug"}, {"os": "windows-2022", "build-type": "Release"}, {"os": "macos-latest", "build-type": "Release"}]' }}
       timeout-minutes: 25
       # The ubuntu-24.04 Debug entry is built with --coverage and uploads the
       # `cpp` Codecov flag. cpp-tests.yml's cpp-coverage job used to repeat

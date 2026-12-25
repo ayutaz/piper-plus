@@ -23,6 +23,13 @@ name: Lint and gates
 #   * the last step writes each step's outcome to the job summary;
 #   * re-running the job re-runs every check (about a minute in total).
 #
+# A same-repository pull request to dev runs the `lint` job on CircleCI
+# (job `lint-gates`, docs/ci/circleci-pilot.md "PR offload"), which reads its
+# steps from this file. A step there runs only what CircleCI can: an action
+# needs a replacement in scripts/run_workflow_job_steps.py, and a `run:` step
+# must not read a token, `secrets.*` or the pull request's labels / number.
+# Put such a step in `lint-github`, which stays on Actions.
+#
 # Former workflows: action-pin-gate, actionlint, changelog-format,
 # cli-help-docs-sync, codespell, dependency-review, doc-examples-gate,
 # forward-compat-fuzz, g2p-known-divergences, hadolint,
@@ -64,6 +71,18 @@ permissions:
 jobs:
   lint:
     name: Lint and gates
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (.circleci/offload.toml, job `lint-gates`; docs/ci/circleci-pilot.md):
+    # scripts/run_workflow_job_steps.py runs these same steps there, read
+    # from this file. The steps that need a GitHub token or the pull
+    # request's labels are in `lint-github` below, which stays on Actions.
+    # A push, a schedule, a manual run and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     outputs:
       link_check_failed: ${{ steps.link-check.outcome == 'failure' }}
       link_check_report_uploaded: ${{ steps.link-check-schedule-report-artifact.outcome == 'success' }}
@@ -475,73 +494,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: python scripts/check_action_pins.py
 
-      # ---------------------------------------------------------- action-sha-drift
-      # Each 40-hex SHA pin must still exist on GitHub (not force-pushed away).
-      # A lookup that still fails after the script's retries fails this step:
-      # an API outage must not pass an unverified pin (#1057).
-      # The weekly issue and the baseline update stay in action-sha-drift.yml.
-      # The report goes to the job summary: a sticky comment on every pull
-      # request would be noise now that this runs on all of them.
-      - name: "action-sha-drift: every SHA pin still resolves on GitHub"
-        id: action-sha-drift
-        if: ${{ !cancelled() }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python scripts/check_action_sha_drift.py --report /tmp/action-sha-drift-report.md
-
-      - name: "action-sha-drift: report to the job summary"
-        if: ${{ !cancelled() && steps.action-sha-drift.outcome != 'skipped' }}
-        run: |
-          if [ -f /tmp/action-sha-drift-report.md ]; then
-            cat /tmp/action-sha-drift-report.md >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: "action-sha-drift: upload report"
-        if: ${{ !cancelled() && steps.action-sha-drift.outcome != 'skipped' }}
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: action-sha-drift-report-${{ github.run_id }}
-          path: /tmp/action-sha-drift-report.md
-          retention-days: 30
-          if-no-files-found: warn
-
       # ---------------------------------------------------------- changelog-format
       - name: "changelog-format: validate CHANGELOG.md"
         id: changelog-format
         if: ${{ !cancelled() }}
         run: python scripts/check_changelog_format.py CHANGELOG.md
-
-      # --------------------------------------------------------- dependency-review
-      # Only a pull request has a dependency diff to review.
-      - name: "dependency-review: review the pull request's dependency changes"
-        id: dependency-review
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        uses: actions/dependency-review-action@v5.0.1
-        with:
-          fail-on-severity: high
-          comment-summary-in-pr: on-failure
-          allow-licenses: >-
-            MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC,
-            Unicode-DFS-2016, Unicode-3.0, CC0-1.0, MPL-2.0,
-            Zlib, OpenSSL, BSL-1.0, 0BSD, Apache-2.0 WITH LLVM-exception
-          allow-dependencies-licenses: >-
-            pkg:pypi/audioop-lts,
-            pkg:pypi/protobuf,
-            pkg:pypi/regex,
-            pkg:pypi/astroid,
-            pkg:pypi/defusedxml,
-            pkg:pypi/pillow,
-            pkg:pypi/matplotlib,
-            pkg:pypi/mypy,
-            pkg:pypi/pylint,
-            pkg:pypi/sphinx-rtd-theme,
-            pkg:pypi/typing-extensions,
-            pkg:pypi/llvmlite,
-            pkg:pypi/soxr,
-            pkg:npm/protobufjs,
-            pkg:cargo/webpki-roots
-          warn-only: false
-          vulnerability-check: true
 
       # --------------------------------------------------------- doc-examples-gate
       # Syntax-validates (bash -n / py_compile) every docs block the audit JSON
@@ -726,40 +683,6 @@ jobs:
         id: migration-changelog-parity
         if: ${{ !cancelled() }}
         run: python scripts/check_migration_changelog_parity.py --verbose
-
-      # ------------------------------------------------------ migration-guide-lint
-      # The cross-reference lint runs when the pull request carries the
-      # `breaking` label or adds a `### Breaking` heading to CHANGELOG.md, and on
-      # a manual run.
-      - name: "migration-guide-lint: detect breaking-change signal"
-        id: migration-signal
-        if: ${{ !cancelled() }}
-        env:
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          has_label=false
-          has_diff=false
-          if [ -n "$LABELS" ]; then
-            if echo "$LABELS" | tr ',' '\n' | grep -qx breaking; then
-              has_label=true
-            fi
-          fi
-          if [ -n "$BASE_SHA" ]; then
-            git fetch --no-tags --depth=1 origin "$BASE_SHA" 2>/dev/null || true
-            if git diff "$BASE_SHA"...HEAD -- CHANGELOG.md 2>/dev/null | grep -E "^\+### Breaking" >/dev/null; then
-              has_diff=true
-            fi
-          fi
-          echo "has_label=$has_label" >> "$GITHUB_OUTPUT"
-          echo "has_diff=$has_diff" >> "$GITHUB_OUTPUT"
-          echo "Signal: label=$has_label diff=$has_diff"
-
-      - name: "migration-guide-lint: migration cross-ref lint"
-        id: migration-guide-lint
-        if: ${{ !cancelled() && (steps.migration-signal.outputs.has_label == 'true' || steps.migration-signal.outputs.has_diff == 'true' || github.event_name == 'workflow_dispatch') }}
-        run: python scripts/check_migration_xref.py
 
       # ----------------------------------------------------------- ort-version-sync
       - name: "ort-version-sync: pin regex contract (test_check_ort_versions.py)"
@@ -1301,6 +1224,124 @@ jobs:
           for step_id in failed:
               print(f"::error::{step_id} failed")
           PY
+
+  # The checks of this workflow that need GitHub: a token for the API
+  # (action-sha-drift, dependency-review) or the pull request's labels
+  # (migration-guide-lint). They run here on every event, so a pull request
+  # whose `lint` job runs on CircleCI still runs them on Actions.
+  lint-github:
+    name: Lint and gates (GitHub API)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # dependency-review summary comment
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          # migration-guide-lint diffs CHANGELOG.md against the base commit.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v6.3.0
+        with:
+          python-version: '3.13'
+
+      # ---------------------------------------------------------- action-sha-drift
+      # Each 40-hex SHA pin must still exist on GitHub (not force-pushed away).
+      # A lookup that still fails after the script's retries fails this step:
+      # an API outage must not pass an unverified pin (#1057).
+      # The weekly issue and the baseline update stay in action-sha-drift.yml.
+      # The report goes to the job summary: a sticky comment on every pull
+      # request would be noise now that this runs on all of them.
+      - name: "action-sha-drift: every SHA pin still resolves on GitHub"
+        id: action-sha-drift
+        if: ${{ !cancelled() }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python scripts/check_action_sha_drift.py --report /tmp/action-sha-drift-report.md
+
+      - name: "action-sha-drift: report to the job summary"
+        if: ${{ !cancelled() && steps.action-sha-drift.outcome != 'skipped' }}
+        run: |
+          if [ -f /tmp/action-sha-drift-report.md ]; then
+            cat /tmp/action-sha-drift-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: "action-sha-drift: upload report"
+        if: ${{ !cancelled() && steps.action-sha-drift.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: action-sha-drift-report-${{ github.run_id }}
+          path: /tmp/action-sha-drift-report.md
+          retention-days: 30
+          if-no-files-found: warn
+
+      # --------------------------------------------------------- dependency-review
+      # Only a pull request has a dependency diff to review.
+      - name: "dependency-review: review the pull request's dependency changes"
+        id: dependency-review
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        uses: actions/dependency-review-action@v5.0.1
+        with:
+          fail-on-severity: high
+          comment-summary-in-pr: on-failure
+          allow-licenses: >-
+            MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC,
+            Unicode-DFS-2016, Unicode-3.0, CC0-1.0, MPL-2.0,
+            Zlib, OpenSSL, BSL-1.0, 0BSD, Apache-2.0 WITH LLVM-exception
+          allow-dependencies-licenses: >-
+            pkg:pypi/audioop-lts,
+            pkg:pypi/protobuf,
+            pkg:pypi/regex,
+            pkg:pypi/astroid,
+            pkg:pypi/defusedxml,
+            pkg:pypi/pillow,
+            pkg:pypi/matplotlib,
+            pkg:pypi/mypy,
+            pkg:pypi/pylint,
+            pkg:pypi/sphinx-rtd-theme,
+            pkg:pypi/typing-extensions,
+            pkg:pypi/llvmlite,
+            pkg:pypi/soxr,
+            pkg:npm/protobufjs,
+            pkg:cargo/webpki-roots
+          warn-only: false
+          vulnerability-check: true
+
+      # ------------------------------------------------------ migration-guide-lint
+      # The cross-reference lint runs when the pull request carries the
+      # `breaking` label or adds a `### Breaking` heading to CHANGELOG.md, and on
+      # a manual run.
+      - name: "migration-guide-lint: detect breaking-change signal"
+        id: migration-signal
+        if: ${{ !cancelled() }}
+        env:
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          has_label=false
+          has_diff=false
+          if [ -n "$LABELS" ]; then
+            if echo "$LABELS" | tr ',' '\n' | grep -qx breaking; then
+              has_label=true
+            fi
+          fi
+          if [ -n "$BASE_SHA" ]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA" 2>/dev/null || true
+            if git diff "$BASE_SHA"...HEAD -- CHANGELOG.md 2>/dev/null | grep -E "^\+### Breaking" >/dev/null; then
+              has_diff=true
+            fi
+          fi
+          echo "has_label=$has_label" >> "$GITHUB_OUTPUT"
+          echo "has_diff=$has_diff" >> "$GITHUB_OUTPUT"
+          echo "Signal: label=$has_label diff=$has_diff"
+
+      - name: "migration-guide-lint: migration cross-ref lint"
+        id: migration-guide-lint
+        if: ${{ !cancelled() && (steps.migration-signal.outputs.has_label == 'true' || steps.migration-signal.outputs.has_diff == 'true' || github.event_name == 'workflow_dispatch') }}
+        run: python scripts/check_migration_xref.py
 
   link-check-schedule-report:
     name: Link-check scheduled issue report
