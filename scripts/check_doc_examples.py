@@ -8,6 +8,14 @@ Sub-commands:
   sandboxed subprocess (bash + python runners in v1), report per-block
   outcomes.
 
+The committed snapshot (schema 2) holds one record per block, in file
+order and in the order the blocks appear in each file, keyed by the SHA-1
+of the block body. It has no line numbers, no totals and no timestamp:
+those change whenever any docs page is edited, so every PR that touched
+docs used to rewrite the snapshot and two such PRs conflicted on it. Only
+adding, removing or changing a block changes the snapshot now. Line
+numbers and totals are worked out from the docs when the gate runs.
+
 The ``execute`` sub-command runs in informational tier — every PR pass
 is intended to surface drift without breaking the merge gate. Promote
 to blocker only after a quiet-period (e.g. 4 weeks of zero false
@@ -32,7 +40,6 @@ import json
 import sys
 import tomllib
 from collections import Counter
-from datetime import UTC, datetime
 from pathlib import Path
 
 from doc_examples.classifier import (
@@ -94,14 +101,34 @@ def _audit_scope(config_data: dict) -> tuple[list[str], list[str]]:
 
 UNKNOWN_LANGUAGE_BUCKET = "unknown"
 
+# Bump together with docs/spec/doc-examples-contract.toml [output].
+SCHEMA_VERSION = 2
+REGENERATE_HINT = (
+    "regenerate it with `python scripts/check_doc_examples.py audit "
+    "--output tests/fixtures/doc_examples_audit/audit.json`"
+)
+
+
+def _schema_error(payload: dict, what: str) -> str | None:
+    """Return an error message when ``payload`` is not a schema-2 audit."""
+    version = payload.get("schema_version")
+    if version == SCHEMA_VERSION:
+        return None
+    return (
+        f"ERROR: {what} has schema_version {version}, expected "
+        f"{SCHEMA_VERSION} (schema 2 drops line numbers and totals); "
+        f"{REGENERATE_HINT}"
+    )
+
 
 def _classify_all(blocks: list[FencedBlock], config: ClassifierConfig) -> list[dict]:
     """Build per-block records.
 
     Unknown languages collapse to a single ``UNKNOWN_LANGUAGE_BUCKET``
     so a new exotic info string (``erlang``, ``zig`` …) doesn't churn
-    ``by_language`` in the canonical snapshot. The raw info string is
-    preserved in ``language_raw`` for traceability.
+    ``by_language`` in the summary. The raw info string is preserved in
+    ``language_raw`` for traceability. Line numbers are left out on
+    purpose (see the module docstring).
     """
     out: list[dict] = []
     for blk in blocks:
@@ -115,8 +142,6 @@ def _classify_all(blocks: list[FencedBlock], config: ClassifierConfig) -> list[d
         out.append(
             {
                 "file": blk.file,
-                "line_start": blk.line_start,
-                "line_end": blk.line_end,
                 "language_raw": blk.language,
                 "language": bucket,
                 "category": classification.category,
@@ -130,7 +155,8 @@ def _classify_all(blocks: list[FencedBlock], config: ClassifierConfig) -> list[d
     return out
 
 
-def _summarise(records: list[dict]) -> dict:
+def summarise(records: list[dict]) -> dict:
+    """Totals per category and per language, counted from the records."""
     totals: Counter[str] = Counter()
     by_language: dict[str, Counter[str]] = {}
     for rec in records:
@@ -160,18 +186,10 @@ def _summarise(records: list[dict]) -> dict:
 def build_audit_payload(
     blocks: list[FencedBlock],
     config: ClassifierConfig,
-    *,
-    generated_at: str | None = None,
 ) -> dict:
-    records = _classify_all(blocks, config)
-    summary = _summarise(records)
     return {
-        "schema_version": 1,
-        "generated_at": generated_at
-        or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "totals": summary["totals"],
-        "by_language": summary["by_language"],
-        "blocks": records,
+        "schema_version": SCHEMA_VERSION,
+        "blocks": _classify_all(blocks, config),
     }
 
 
@@ -198,10 +216,12 @@ def run_audit(args: argparse.Namespace) -> int:
         ] += 1
     _silent_zero_log(per_language, total=len(blocks))
 
-    payload = build_audit_payload(
-        blocks,
-        config,
-        generated_at=args.generated_at,
+    payload = build_audit_payload(blocks, config)
+    totals = summarise(payload["blocks"])["totals"]
+    print(
+        "Classified blocks: "
+        + " ".join(f"{key}={value}" for key, value in totals.items()),
+        file=sys.stderr,
     )
 
     if args.output:
@@ -222,13 +242,20 @@ def run_audit(args: argparse.Namespace) -> int:
             print(f"ERROR: snapshot missing: {snapshot}", file=sys.stderr)
             return 2
         actual = json.loads(json.dumps(payload))
-        expected = json.loads(snapshot.read_text(encoding="utf-8"))
-        actual.pop("generated_at", None)
-        expected.pop("generated_at", None)
+        try:
+            expected = json.loads(snapshot.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            print(f"ERROR: snapshot malformed: {exc}", file=sys.stderr)
+            return 2
+        error = _schema_error(expected, f"snapshot {snapshot}")
+        if error:
+            print(error, file=sys.stderr)
+            return 1
         if actual != expected:
+            _report_drift(expected["blocks"], actual["blocks"])
             print(
-                "ERROR: audit drifted from snapshot. Re-run with "
-                "--output to regenerate, then commit the change.",
+                "ERROR: audit drifted from snapshot (a docs block was added, "
+                f"removed or changed); {REGENERATE_HINT}, then commit it.",
                 file=sys.stderr,
             )
             return 1
@@ -237,6 +264,25 @@ def run_audit(args: argparse.Namespace) -> int:
         return 1
 
     return 0
+
+
+def _record_key(rec: dict) -> tuple[str, str]:
+    return rec.get("file", ""), rec.get("hash_sha1", "")
+
+
+def _report_drift(expected: list[dict], actual: list[dict]) -> None:
+    """Name the blocks that differ, so the drift is easy to review."""
+    old = Counter(_record_key(r) for r in expected)
+    new = Counter(_record_key(r) for r in actual)
+    for (file, digest), _count in sorted((new - old).items()):
+        print(f"  + {file} block {digest[:8]} (new or changed)", file=sys.stderr)
+    for (file, digest), _count in sorted((old - new).items()):
+        print(f"  - {file} block {digest[:8]} (removed or changed)", file=sys.stderr)
+    if old == new:
+        print(
+            "  blocks are the same; their order or classification changed",
+            file=sys.stderr,
+        )
 
 
 def _silent_zero_execute_log(
@@ -257,7 +303,7 @@ def _silent_zero_execute_log(
     )
     print(line, file=sys.stderr)
     print(
-        f"Expected from audit.totals.executable={expected_total}, "
+        f"Executable blocks in the audit: expected={expected_total}, "
         f"observed={observed_total}",
         file=sys.stderr,
     )
@@ -279,40 +325,36 @@ def _silent_zero_execute_log(
         )
 
 
-def _execute_one(record: dict, args: argparse.Namespace) -> dict:
-    """Wrap executor.execute_block with stale-audit detection."""
+def _execute_one(record: dict, args: argparse.Namespace, occurrence: int) -> dict:
+    """Run one audited block, found in its file by the hash of its body.
+
+    ``occurrence`` is how many earlier records have the same file and
+    hash, so identical blocks in one file map to their own positions. The
+    line number in the result is where the block is now; the audit does
+    not record one. A block whose hash is no longer in the file means the
+    audit is stale.
+    """
     file = record["file"]
     abs_path = args.repo_root / file
-    stale = False
+    found = []
     if abs_path.exists():
-        blocks = extract_from_file(abs_path, repo_root=args.repo_root)
-        current_hash = next(
-            (b.hash_sha1 for b in blocks if b.line_start == record["line_start"]),
-            None,
+        found = [
+            blk
+            for blk in extract_from_file(abs_path, repo_root=args.repo_root)
+            if blk.hash_sha1 == record["hash_sha1"]
+        ]
+    block = found[occurrence] if occurrence < len(found) else None
+    stale = abs_path.exists() and block is None
+    if stale:
+        print(
+            f"::warning::Audit JSON stale: {file} has no block with hash "
+            f"{record['hash_sha1'][:8]}; {REGENERATE_HINT} and commit it.",
+            file=sys.stderr,
         )
-        if current_hash and current_hash != record["hash_sha1"]:
-            stale = True
-            print(
-                f"::warning::Audit JSON stale: {file}:{record['line_start']} "
-                f"(audit hash={record['hash_sha1'][:8]} current="
-                f"{current_hash[:8]}). Re-run "
-                f"`python scripts/check_doc_examples.py audit` and commit "
-                f"the updated snapshot.",
-                file=sys.stderr,
-            )
-
-    # Re-extract block body from the source file at the same hash to
-    # avoid relying on audit JSON containing the full text (it doesn't).
-    body = None
-    if abs_path.exists():
-        for blk in extract_from_file(abs_path, repo_root=args.repo_root):
-            if blk.hash_sha1 == record["hash_sha1"]:
-                body = blk.body
-                break
-    if body is None:
+    if block is None:
         return {
             "file": file,
-            "line_start": record["line_start"],
+            "line_start": None,
             "language": record["language"],
             "hash_sha1": record["hash_sha1"],
             "status": "source_missing",
@@ -324,9 +366,9 @@ def _execute_one(record: dict, args: argparse.Namespace) -> dict:
     result = execute_block(
         block_hash=record["hash_sha1"],
         file=file,
-        line_start=record["line_start"],
+        line_start=block.line_start,
         language=record["language"],
-        body=body,
+        body=block.body,
         timeout_sec=args.timeout_sec,
         mode="real" if args.actually_run else "syntax",
     )
@@ -344,8 +386,12 @@ def _execute_one(record: dict, args: argparse.Namespace) -> dict:
     }
 
 
+def _location(result: dict) -> str:
+    line = result.get("line_start")
+    return f"{result['file']}:{line}" if line else result["file"]
+
+
 def _render_sticky_comment(
-    summary: dict,
     results: list[dict],
     *,
     expected_total: int,
@@ -362,20 +408,20 @@ def _render_sticky_comment(
     for r in results:
         if r["status"] in (EXEC_FAIL, EXEC_TIMEOUT):
             fail_rows.append(
-                f"| `{r['file']}:{r['line_start']}` | {r['language']} | "
+                f"| `{_location(r)}` | {r['language']} | "
                 f"{r['status']} | exit={r.get('exit_code')} | "
                 f"{r.get('duration_sec', 0):.2f}s |"
             )
         if r.get("stale_audit"):
             stale_rows.append(
-                f"- `{r['file']}:{r['line_start']}` — audit hash="
-                f"`{r['hash_sha1'][:8]}` (re-audit needed)"
+                f"- `{r['file']}` — audit hash="
+                f"`{r['hash_sha1'][:8]}` is no longer in the file (re-audit needed)"
             )
 
     lines = [
         "## doc-examples-gate report (informational)",
         "",
-        f"Expected from audit.totals.executable: **{expected_total}**, "
+        f"Executable blocks in the audit: **{expected_total}**, "
         f"observed: **{len(results)}**.",
         "",
         "| Outcome | Count |",
@@ -431,13 +477,17 @@ def run_execute(args: argparse.Namespace) -> int:
     except (json.JSONDecodeError, OSError) as exc:
         print(f"ERROR: audit JSON malformed: {exc}", file=sys.stderr)
         return 2
+    error = _schema_error(audit, f"audit JSON {audit_path}")
+    if error:
+        print(error, file=sys.stderr)
+        return 2
 
-    expected_total = int(audit.get("totals", {}).get("executable", 0))
     executable_records = [
         rec
         for rec in audit.get("blocks", [])
         if rec.get("category") == CATEGORY_EXECUTABLE
     ]
+    expected_total = len(executable_records)
 
     # Filter by --languages if provided (default: dispatch every executable
     # record). Languages we don't ship a runner for surface as
@@ -453,11 +503,20 @@ def run_execute(args: argparse.Namespace) -> int:
         # report makes it clear which languages flowed through.
         reported_runners = sorted(set(RUNNERS.keys()) | {r["language"] for r in target})
 
+    # Occurrence is counted over every record of the audit, not only the
+    # filtered ones, so a block keeps its position under --languages.
+    occurrence_of: dict[int, int] = {}
+    seen: Counter[tuple[str, str]] = Counter()
+    for rec in audit.get("blocks", []):
+        key = _record_key(rec)
+        occurrence_of[id(rec)] = seen[key]
+        seen[key] += 1
+
     observed_per_language: Counter[str] = Counter()
     results: list[dict] = []
     for rec in target:
         observed_per_language[rec["language"]] += 1
-        results.append(_execute_one(rec, args))
+        results.append(_execute_one(rec, args, occurrence_of[id(rec)]))
 
     _silent_zero_execute_log(
         observed_total=len(results),
@@ -486,7 +545,6 @@ def run_execute(args: argparse.Namespace) -> int:
         args.sticky_comment.parent.mkdir(parents=True, exist_ok=True)
         args.sticky_comment.write_text(
             _render_sticky_comment(
-                summary=audit.get("totals", {}),
                 results=results,
                 expected_total=expected_total,
             ),
@@ -532,7 +590,8 @@ def build_parser() -> argparse.ArgumentParser:
     audit.add_argument(
         "--generated-at",
         default=None,
-        help="Pin generated_at field (UTC ISO8601) for reproducible runs.",
+        help="Ignored. Schema 2 snapshots have no timestamp; kept so old "
+        "invocations keep working.",
     )
 
     execute = sub.add_parser(

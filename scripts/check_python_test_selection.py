@@ -48,11 +48,18 @@ TEST_ROOT = REPO_ROOT / "src" / "python"
 def extract_invocations(workflow: dict) -> list[tuple[str, tuple[str, ...]]]:
     """Return marker expressions and exclusion args of real pytest steps."""
     invocations: list[tuple[str, tuple[str, ...]]] = []
+    # python-tests.yml's macOS / Windows job shares the Ubuntu job's steps by
+    # YAML anchor; the loader returns the same list, read once.
+    seen_steps: list[list] = []
     for job in workflow.get("jobs", {}).values():
         if never_runs(job.get("if")):
             continue
+        steps = job.get("steps", [])
+        if any(steps is s for s in seen_steps):
+            continue
+        seen_steps.append(steps)
         job_continue = job.get("continue-on-error") not in (None, False, "false")
-        for step in job.get("steps", []):
+        for step in steps:
             run = step.get("run") or ""
             if "cd src/python\n" not in run:
                 continue

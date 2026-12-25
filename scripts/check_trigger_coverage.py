@@ -108,6 +108,14 @@ ALLOWLIST: dict[str, dict[str, str]] = {
             "already triggers via src/rust/piper-cli/**"
         ),
     },
+    "docker-build.yml": {
+        "scripts/check_docker_manifest.py": (
+            "run only by build-cpp-inference, which assembles the published "
+            "multi-platform index on a push (its `if:` excludes pull "
+            "requests); the push paths list it and scripts-tests.yml runs "
+            "its tests on a pull request"
+        ),
+    },
     "coinstall-smoke.yml": {
         "docs/design/piper-plus-module-rename-v2.md": (
             "prose reference in a comment, not an artifact the job checks"

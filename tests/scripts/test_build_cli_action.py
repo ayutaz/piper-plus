@@ -257,6 +257,11 @@ def test_callers_run_when_the_action_changes(workflow):
     for event in ("pull_request", "push"):
         if event in triggers:
             assert ".github/actions/build-cli/**" in triggers[event]["paths"], (workflow, event)
+    if workflow == "multi-runtime-rtf.yml":
+        # No pull request trigger, so no per-runtime selection: every run
+        # builds and measures all six runtimes.
+        assert "pull_request" not in triggers
+        return
     select = "prepare" if workflow == "public-base-runtime.yml" else "select"
     filters = _runtime_filters(data, select)
     for runtime in COMPILED:

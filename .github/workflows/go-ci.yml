@@ -145,15 +145,88 @@ env:
   ORT_VERSION: '1.24.4'
 
 jobs:
+  # A pull request runs the Windows entry of unit-test only when a file
+  # whose behaviour can differ on Windows changes: the actions the job runs,
+  # the Go version file, the module and workspace files and sums, and the
+  # sources with a `GOOS == "windows"` branch (the %APPDATA% model cache,
+  # the `.exe` the version test builds) or Windows signal handling (serve).
+  # The macOS entry likewise (the `macos` filter): the same actions, version,
+  # module and workspace files, and the sources with a `darwin` branch (the
+  # ~/Library/Caches model cache). Other Go changes run Ubuntu on the pull
+  # request and macOS / Windows on the push to dev
+  # (docs/ci/pr-vs-dev-matrix.md). The entries are left out of the matrix (a
+  # matrix entry cannot be skipped by `if:`); Ubuntu stays, so the matrix is
+  # never empty. tests/scripts/test_pr_windows_job_selection.py and
+  # test_pr_macos_job_selection.py check that every source with a Windows /
+  # macOS branch is in its filter. A change to this workflow alone (most add
+  # a path) runs macOS and Windows on the push to dev.
+  #
+  # No `pull-requests: read`: the workflow is also a `workflow_call` target,
+  # and a called job that asks for more than its caller grants fails the run.
+  # With `token: ''` the filter diffs against the base commit with git.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
+      windows: ${{ github.event_name != 'pull_request' || steps.filter.outputs.windows == 'true' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          token: ''
+          filters: |
+            macos:
+              - '.github/actions/go-cache/**'
+              - '.github/actions/check-test-skips/**'
+              - 'src/go/.go-version'
+              - 'src/go/go.mod'
+              - 'src/go/go.sum'
+              - 'src/go/go.work'
+              - 'src/go/go.work.sum'
+              - 'src/go/phonemize/go.mod'
+              - 'src/go/phonemize/go.sum'
+              # `case "darwin"`: the model cache under ~/Library/Caches.
+              - 'src/go/piperplus/model_manager.go'
+            windows:
+              - '.github/actions/go-cache/**'
+              - '.github/actions/check-test-skips/**'
+              - 'src/go/.go-version'
+              - 'src/go/go.mod'
+              - 'src/go/go.sum'
+              - 'src/go/go.work'
+              - 'src/go/go.work.sum'
+              - 'src/go/phonemize/go.mod'
+              - 'src/go/phonemize/go.sum'
+              - 'src/go/piperplus/model_manager.go'
+              - 'src/go/cmd/piper-plus/version_test.go'
+              - 'src/go/cmd/piper-plus/serve.go'
+
   unit-test:
-    # The pinned jobs keep their names (unit-test (<os>)).
+    # The pinned jobs keep their names (unit-test (<os>)). macOS and Windows
+    # are `unit-test-macos-windows` below, which shares these steps: only it
+    # waits for `changes`, so Ubuntu starts without that stage.
     name: unit-test (${{ matrix.os }}${{ matrix.go == 'stable' && ', go stable' || '' }})
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (job `go-unit-test-ubuntu` of .circleci/offload.toml, where
+    # scripts/run_workflow_job_steps.py runs these steps;
+    # docs/ci/circleci-pilot.md). A push to dev (with the Go `stable` leg)
+    # and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest]
+        os: [ubuntu-24.04]
         go: [pinned]
         # go.mod's `go 1.26.0` is a minimum, so a newer Go is in range too. A
         # push to dev adds a Linux job on Go `stable`; pull requests run the
@@ -166,7 +239,7 @@ jobs:
     defaults:
       run:
         working-directory: src/go
-    steps:
+    steps: &go-unit-test-steps
       - uses: actions/checkout@v6.1.0
         with:
           # NOTE: sparse-checkout only fetches src/go/. Integration tests that
@@ -243,6 +316,31 @@ jobs:
           name: go-coverage
         continue-on-error: true
 
+  unit-test-macos-windows:
+    name: unit-test (${{ matrix.os }}${{ matrix.go == 'stable' && ', go stable' || '' }})
+    needs: changes
+    # macOS / Windows on a pull request only when a macOS / Windows input
+    # changes (the `changes` job above); off a pull request both read `true`.
+    # The job is skipped when neither does (an empty matrix fails the run).
+    if: needs.changes.outputs.macos == 'true' || needs.changes.outputs.windows == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        go: [pinned]
+        exclude:
+          - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
+          - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: src/go
+    steps: *go-unit-test-steps
+
+
   integration-test:
     name: integration-test${{ matrix.go == 'stable' && ' (go stable)' || '' }}
     runs-on: ubuntu-24.04
@@ -303,6 +401,17 @@ jobs:
   # instead of skipping when CI is set and the dictionary is missing.
   openjtalk:
     name: openjtalk${{ matrix.go == 'stable' && ' (go stable)' || '' }}
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev (which runs the pinned Go only)
+    # runs this job on CircleCI instead (.circleci/offload.toml, job
+    # `go-openjtalk`; docs/ci/circleci-pilot.md), with these steps
+    # (scripts/run_workflow_job_steps.py). A push to dev and a forked pull
+    # request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -378,6 +487,17 @@ jobs:
           files: ${{ runner.temp }}/go-test.log
 
   build:
+    # A pull request builds the Linux entry only. Unless the repository
+    # variable CIRCLECI_PR_OFFLOAD is `false`, a same-repository pull request
+    # to dev builds it on CircleCI instead (`bundle-go-dotnet-node` of
+    # .circleci/offload.toml; docs/ci/circleci-pilot.md), so the job is left
+    # out here: the matrix would be empty. A push to dev and a forked pull
+    # request build here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -428,6 +548,15 @@ jobs:
           retention-days: 7
 
   lint:
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-go-dotnet-node` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
