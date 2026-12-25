@@ -425,14 +425,19 @@ workflow が呼ぶ composite action・reusable workflow・スクリプトと、�
 workflow の paths に入れる (`scripts/check_helper_fixture_triggers.py`、対応表と例外は
 `docs/spec/test-trigger-map.toml`、[`docs/ci/dev-push-triggers.md`](docs/ci/dev-push-triggers.md))。
 
-### CircleCI Linux pilot
+### CircleCI (PR offload と Linux pilot)
 
-GitHub Actions の required gate が正本で、CircleCI は default-off の Linux
-`tests/scripts` 比較 pilot に限る。実行条件、Free plan の bounded budget、同一
-requirements、parity 記録、rollback は
+GitHub Actions の required gate (`required-gate/all-workflows`) が正本。GitHub Free の同時実行
+(全リポジトリで 20 本) の待ちを減らすため、同じリポジトリから dev への PR では、対応表
+`.circleci/offload.toml` に載った Linux の job を CircleCI で回す (PR offload)。CircleCI は
+GitHub App pipeline の trigger で PR ごとに自動で起動し (skill が起動するのではない)、結果は
+commit status `ci/circleci: <job>` になる。repo 変数 `CIRCLECI_PR_OFFLOAD` が `false` でないあいだ (未設定を含む) 対応表の
+Actions の job は外れ、required gate はその job について「Actions の success」か「CircleCI の
+success」のどちらかを求める (どちらも無ければ pending)。fork の PR と dev への push は Actions
+だけで回る。`/create-pr` / `/watch-pr` は `ci/circleci: <job>` も check として監視し、失敗のログは
+CircleCI 側にある。旧来の手動 pilot (merge SHA の allowlist) は別物で、ユーザーが明示したとき
+だけ起動する。有効化・停止の手順、判定、job の足し方、credit の見積もりは
 [`docs/ci/circleci-pilot.md`](docs/ci/circleci-pilot.md) を参照する。
-`/create-pr` / `/watch-pr` は CircleCI を自動起動せず、CircleCI の status を
-review/approve や required contexts に使わない。
 
 ---
 

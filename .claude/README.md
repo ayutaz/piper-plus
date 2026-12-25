@@ -170,13 +170,17 @@ push → `.github/pull_request_template.md` 準拠の PR 本文で PR 作成 →
 
 既存 PR の CI checks (`gh pr checks --json name,state,bucket,...`) と未解決 review thread を 1 回集計する standalone skill。 継続監視は `/loop /watch-pr <PR>`。 `/check-review-backlog` は全 open PR の未解決 thread を日数で絞って表示します (read-only)。
 
-### CircleCI Linux pilot (opt-in)
+### CircleCI (PR offload と Linux pilot)
 
-GitHub Actions の required gate が正本です。CircleCI は
-[`docs/ci/circleci-pilot.md`](../docs/ci/circleci-pilot.md) の手順で、ユーザーが
-明示的に `run_circleci_pilot=true` を指定した時だけ `tests/scripts` を比較します。
-`/create-pr`、`/watch-pr`、`/watch-ci-patterns` は CircleCI を自動起動せず、CircleCI
-の成功を Actions の required status や review/approve 判定に使いません。
+GitHub Actions の required gate が正本です。同じリポジトリから dev への PR では、対応表
+`.circleci/offload.toml` に載った Linux の job を CircleCI で回します (PR offload)。CircleCI は
+GitHub App pipeline の trigger で自動で起動し (skill は起動しない)、結果は commit status
+`ci/circleci: <job>` として `gh pr checks` に出ます。`/create-pr`・`/watch-pr` はこれも check として
+監視し、失敗のログは CircleCI 側 (check の link の先) で読みます。required gate は対応表の job に
+ついて Actions か CircleCI のどちらかの success を求めます。旧来の手動 pilot
+(`run_circleci_pilot=true` など) は別物で、ユーザーが明示した時だけ起動します。どちらも
+CircleCI の結果を review/approve の根拠にはしません。手順と判定は
+[`docs/ci/circleci-pilot.md`](../docs/ci/circleci-pilot.md) を参照してください。
 
 ### その他の skill
 
@@ -200,9 +204,10 @@ git hook 側の gate は `.pre-commit-config.yaml` に集約されています (
 
 個々の hook の trigger 条件 (`files:` / `stages:`) は `.pre-commit-config.yaml` の各 entry が正です。 CI 側では `.github/workflows/pre-commit.yml` が commit 段と pre-push 段 (`--hook-stage pre-push`) の hook を PR で実行し、 `lint-gates.yml` が contract gate 等を別 step で実行します。
 
-CircleCI pilot の構文・実行条件・rollback は
-[`docs/ci/circleci-pilot.md`](../docs/ci/circleci-pilot.md) に集約します。pilot は
-default-off で、Actions の coverage や required contexts を減らしません。
+CircleCI の PR offload と手動 pilot の構文・実行条件・止め方は
+[`docs/ci/circleci-pilot.md`](../docs/ci/circleci-pilot.md) に集約します。手動 pilot は
+default-off で、Actions の coverage や required contexts を減らしません。PR offload も required
+contexts は変えず、対応表の job を Actions の代わりに CircleCI で回します。
 
 ## 依存
 
