@@ -224,38 +224,23 @@ jobs:
 
   build-and-test:
     # The include entries below add rid / cross-rid; name the job by OS only
-    # so the check names stay what they were.
+    # so the check names stay what they were. Ubuntu only: Windows and macOS
+    # are `build-and-test-windows-macos` below, which shares these steps;
+    # only it waits for `changes`, so Ubuntu starts without that stage.
     name: build-and-test (${{ matrix.os }})
-    needs: changes
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        # macos-latest was the macOS entry of ci.yml's copy of these tests;
-        # both macOS images are kept when the copy moved here. A pull request
-        # runs macos-15 only (release-csharp.yml builds on it), and only when
-        # a macOS input changes (`changes` above); a push to dev runs both
-        # (docs/ci/pr-vs-dev-matrix.md).
-        os: [ubuntu-24.04, windows-latest, macos-15, macos-latest]
-        exclude:
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
-          - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-15' || '' }}
-          - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
+        os: [ubuntu-24.04]
         # The self-contained CLI each OS publishes at the end of the job (ci.yml's
         # csharp-build job did this on separate runners): the native RID on
-        # every run, the cross-compiled RID on a push to dev. macos-latest
-        # publishes nothing; macos-15 is the image release-csharp.yml uses.
-        # The macos-15 / windows-latest entry is dropped from `include` too
-        # when `exclude` removes it: an `include` entry that matches no
-        # combination would add it back as a new one.
-        include: >-
-          ${{ fromJSON(format('[{0}{1}{2}]',
-          '{"os": "ubuntu-24.04", "rid": "linux-x64", "cross-rid": "linux-arm64"}',
-          needs.changes.outputs.windows == 'true'
-          && ', {"os": "windows-latest", "rid": "win-x64", "cross-rid": "win-arm64"}' || '',
-          needs.changes.outputs.macos == 'true'
-          && ', {"os": "macos-15", "rid": "osx-arm64", "cross-rid": "osx-x64"}' || '')) }}
+        # every run, the cross-compiled RID on a push to dev.
+        include:
+          - os: ubuntu-24.04
+            rid: linux-x64
+            cross-rid: linux-arm64
 
     permissions:
       contents: read
@@ -265,8 +250,7 @@ jobs:
       # に失敗するが、本 workflow は同 repo の PR / push トリガーから
       # 起動するため通常は問題ない。
       checks: write
-
-    steps:
+    steps: &csharp-build-and-test-steps
       - uses: actions/checkout@v6.1.0
 
       - name: Setup .NET
@@ -462,3 +446,47 @@ jobs:
           name: piper-plus-cli-${{ matrix.cross-rid }}
           path: publish/${{ matrix.cross-rid }}/
           retention-days: 7
+
+  build-and-test-windows-macos:
+    name: build-and-test (${{ matrix.os }})
+    needs: changes
+    # Skipped when neither input changed (an empty matrix fails the run);
+    # off a pull request both outputs read `true`.
+    if: needs.changes.outputs.windows == 'true' || needs.changes.outputs.macos == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # macos-latest was the macOS entry of ci.yml's copy of these tests;
+        # both macOS images are kept when the copy moved here. A pull request
+        # runs macos-15 only (release-csharp.yml builds on it), and only when
+        # a macOS input changes (`changes` above); a push to dev runs both
+        # (docs/ci/pr-vs-dev-matrix.md).
+        os: [windows-latest, macos-15, macos-latest]
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+          - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-15' || '' }}
+          - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
+        # The native / cross RID each OS publishes, as in `build-and-test`.
+        # macos-latest publishes nothing; macos-15 is the image
+        # release-csharp.yml uses. The macos-15 / windows-latest entry is
+        # dropped from `include` too when `exclude` removes it: an `include`
+        # entry that matches no combination would add it back as a new one.
+        include: >-
+          ${{ fromJSON(format('[{0}{1}{2}]',
+          needs.changes.outputs.windows == 'true'
+          && '{"os": "windows-latest", "rid": "win-x64", "cross-rid": "win-arm64"}' || '',
+          needs.changes.outputs.windows == 'true' && needs.changes.outputs.macos == 'true' && ', ' || '',
+          needs.changes.outputs.macos == 'true'
+          && '{"os": "macos-15", "rid": "osx-arm64", "cross-rid": "osx-x64"}' || '')) }}
+
+    permissions:
+      contents: read
+      # dorny/test-reporter は GitHub Checks API に annotation を書く
+      # ため checks: write が必須。fork からの pull_request など
+      # GITHUB_TOKEN が read-only に縮退されるトリガーでは Check 生成
+      # に失敗するが、本 workflow は同 repo の PR / push トリガーから
+      # 起動するため通常は問題ない。
+      checks: write
+    steps: *csharp-build-and-test-steps

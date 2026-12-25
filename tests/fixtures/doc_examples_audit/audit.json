@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-25T09:09:38Z",
+  "generated_at": "2026-12-25T09:25:15Z",
   "totals": {
     "executable": 254,
     "needs_placeholder": 7,
@@ -241,8 +241,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 339,
-      "line_end": 346,
+      "line_start": 360,
+      "line_end": 367,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -256,8 +256,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 352,
-      "line_end": 359,
+      "line_start": 373,
+      "line_end": 380,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -271,8 +271,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 397,
-      "line_end": 401,
+      "line_start": 418,
+      "line_end": 422,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",

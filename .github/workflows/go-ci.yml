@@ -200,22 +200,17 @@ jobs:
               - 'src/go/cmd/piper-plus/serve.go'
 
   unit-test:
-    # The pinned jobs keep their names (unit-test (<os>)).
+    # The pinned jobs keep their names (unit-test (<os>)). macOS and Windows
+    # are `unit-test-macos-windows` below, which shares these steps: only it
+    # waits for `changes`, so Ubuntu starts without that stage.
     name: unit-test (${{ matrix.os }}${{ matrix.go == 'stable' && ', go stable' || '' }})
-    needs: changes
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest]
+        os: [ubuntu-24.04]
         go: [pinned]
-        # macOS / Windows on a pull request only when a macOS / Windows input
-        # changes (the `changes` job above). Off a pull request `changes`
-        # reads `true`.
-        exclude:
-          - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
-          - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
         # go.mod's `go 1.26.0` is a minimum, so a newer Go is in range too. A
         # push to dev adds a Linux job on Go `stable`; pull requests run the
         # pinned version only (docs/ci/pr-vs-dev-matrix.md, #1105).
@@ -227,7 +222,7 @@ jobs:
     defaults:
       run:
         working-directory: src/go
-    steps:
+    steps: &go-unit-test-steps
       - uses: actions/checkout@v6.1.0
         with:
           # NOTE: sparse-checkout only fetches src/go/. Integration tests that
@@ -300,6 +295,31 @@ jobs:
           flags: go
           name: go-coverage
         continue-on-error: true
+
+  unit-test-macos-windows:
+    name: unit-test (${{ matrix.os }}${{ matrix.go == 'stable' && ', go stable' || '' }})
+    needs: changes
+    # macOS / Windows on a pull request only when a macOS / Windows input
+    # changes (the `changes` job above); off a pull request both read `true`.
+    # The job is skipped when neither does (an empty matrix fails the run).
+    if: needs.changes.outputs.macos == 'true' || needs.changes.outputs.windows == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        go: [pinned]
+        exclude:
+          - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
+          - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: src/go
+    steps: *go-unit-test-steps
+
 
   integration-test:
     name: integration-test${{ matrix.go == 'stable' && ' (go stable)' || '' }}

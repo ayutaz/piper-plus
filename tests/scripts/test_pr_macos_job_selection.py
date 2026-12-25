@@ -629,6 +629,58 @@ def test_g2p_python_macos_runs_every_version_on_the_push_to_dev() -> None:
     assert pr == {G2P_PY_MAC}
 
 
+# (workflow, Linux job, macOS / Windows job). The Linux entries stay in a
+# job that waits for nothing; the macOS / Windows entries move to a job that
+# alone waits for `changes` and shares the steps (YAML anchor) or the called
+# workflow's inputs. A `needs` on the whole matrix made the Linux entries
+# queue again behind the filter job when few runners were free.
+# rust-tests.yml's `test` is not split: a same-repository pull request runs
+# its Ubuntu entry on CircleCI, and only `changes` may read `head.repo` to
+# decide that (scripts/check_fork_pr_comment_guard.py reports a job `if:`
+# that does).
+# g2p-python-ci.yml has no Windows filter, so Windows stays with Ubuntu.
+_MW = ("macos", "windows")
+SPLIT_JOBS = [
+    ("go-ci.yml", "unit-test", "unit-test-macos-windows", _MW),
+    ("g2p-rust-ci.yml", "test", "test-macos-windows", _MW),
+    ("g2p-python-ci.yml", "test", "test-macos", ("macos",)),
+    ("python-tests.yml", "test", "test-windows-macos", _MW),
+    ("rust-tests.yml", "python-bindings", "python-bindings-windows-macos", _MW),
+    ("csharp-ci.yml", "build-and-test", "build-and-test-windows-macos", _MW),
+    ("test-japanese-tts.yml", "build", "build-macos-windows", _MW),
+    ("release-shared-lib.yml", "build-shared", "build-shared-macos-windows", _MW),
+]
+
+
+@pytest.mark.parametrize(("workflow", "linux", "other", "moved"), SPLIT_JOBS)
+def test_linux_entries_do_not_wait_for_the_filter_job(
+    workflow: str, linux: str, other: str, moved: tuple[str, ...]
+) -> None:
+    jobs = _workflow(workflow)["jobs"]
+    assert "needs" not in jobs[linux]
+    matrix = str(jobs[linux]["strategy"]["matrix"])
+    assert [os for os in moved if os in matrix] == []
+    assert jobs[other]["needs"] == "changes"
+    assert jobs[other]["name"] == jobs[linux]["name"], "the check names must not change"
+    if "uses" in jobs[linux]:
+        assert (jobs[other]["uses"], jobs[other]["with"]) == (jobs[linux]["uses"], jobs[linux]["with"])
+    else:
+        assert jobs[other]["steps"] == jobs[linux]["steps"]
+        for key in ("timeout-minutes", "permissions", "defaults", "env"):
+            assert jobs[other].get(key) == jobs[linux].get(key), key
+
+
+@pytest.mark.parametrize(("workflow", "linux", "other", "moved"), SPLIT_JOBS)
+def test_jobs_that_waited_for_a_split_job_wait_for_both(
+    workflow: str, linux: str, other: str, moved: tuple[str, ...]
+) -> None:
+    for name, job in _workflow(workflow)["jobs"].items():
+        needs = job.get("needs") or []
+        needs = [needs] if isinstance(needs, str) else needs
+        if linux in needs:
+            assert other in needs, f"{name} waits for {linux} only"
+
+
 def test_cpp_macos_lists_are_the_same() -> None:
     """ci.yml (cpp-tests) and test-japanese-tts.yml build the same C++ sources."""
 

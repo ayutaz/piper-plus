@@ -224,15 +224,34 @@ Rust / Python / C# の変更は、PR で Ubuntu と Windows を回し、macOS �
   にも合わない `include` は新しい組み合わせになり、`macos-15` が戻る)。
 - `release-shared-lib.yml` の G2P の job は matrix ごと job の `if:` で skip し、`build-shared` の
   macOS は `include` の式から外す。
-- `go-ci.yml` / `g2p-rust-ci.yml` は Windows の絞り込みで `changes` を待つようになった matrix に
-  `macos` の filter を足した (待つ job は増えない)。`g2p-python-ci.yml` は `changes` job を新設し、
-  `scripts-tests.yml` の macOS と同じく macOS を matrix から別の job (`test-macos`、表示名は
-  `test (macos-latest, <版>)` のまま) に分け、`needs: changes` はその job だけに付けた。Ubuntu と
-  Windows の `test` は `changes` を待たない (runner が少ない時間に段ごとに並び直さないため)。
-  `test-macos` は PR では 3.13、dev の push・tag・dispatch では `test` と同じ 3.11〜3.15 を回す。
-  release の `publish` は `test-macos` も待つ (以前は `build` が `test` の macOS を待っていた)。
-- `changes` job は Linux で数十秒。matrix の job はその後に始まるので、Ubuntu と Windows の開始も
-  その分遅れる。
+- Linux の要素は `changes` を待たせない。`changes` を待つと、runner が数本しか付かない時間に
+  Linux の job も 1 段ぶん列に並び直す。そのため macOS / Windows の要素は、`needs: changes` を
+  持つ別の job (`<job>-macos-windows` など) に分け、Linux の要素は `needs` の無い元の job id に
+  残す (CircleCI の対応表と route の検査は表示名、required gate は workflow 名で見るので、表示名を
+  変えなければ判定は変わらない)。
+  - 分けた job は表示名の式、steps (YAML の anchor `&...` / `*...` で共有。reusable workflow の
+    呼び出しは `with:` を共有)、`timeout-minutes`・`permissions`・`defaults` を元の job と同じに
+    する。macOS と Windows の両方の入力が変わらないときは job の `if:` で skip する (要素の無い
+    matrix は run を失敗にする)。
+  - 分けた job を待っていた後段の job (`g2p-rust-ci.yml` と `g2p-python-ci.yml` の `build`、
+    `test-japanese-tts.yml` の `generate_summary`、`release-shared-lib.yml` の
+    `smoke-windows-speaker-embedding` と `release`) は両方を待つ。skip を受け入れる `build` は
+    `!cancelled()` と `success` / `skipped` で判定する。
+  - 対象: `go-ci.yml` の `unit-test`、`g2p-rust-ci.yml` の `test`、`g2p-python-ci.yml` の `test`
+    (Windows の filter は無いので Windows は Ubuntu と同じ job に残し、macOS だけ `test-macos`)、
+    `python-tests.yml` の `test`、`rust-tests.yml` の `python-bindings`、`csharp-ci.yml` の
+    `build-and-test`、`test-japanese-tts.yml` の `build`、`release-shared-lib.yml` の
+    `build-shared`。`tests/scripts/test_pr_macos_job_selection.py` の `SPLIT_JOBS` が、Linux の
+    job に `needs` が無いこと、表示名と steps が同じこと、後段が両方を待つことを検査する。
+  - `rust-tests.yml` の `test` は分けない。同じリポジトリの PR では Ubuntu の要素を CircleCI で
+    回すので、PR では Actions の Linux の job が無い。Linux だけの job を残すには job の `if:` で
+    `head.repo` を読む必要があるが、`scripts/check_fork_pr_comment_guard.py` がそれを拒む (そのため
+    `changes` の出力 `test` で判定している)。dev の push と fork の PR では Ubuntu も `changes` を待つ。
+  - G2P の Apple の build のように、もともと macOS しか無い job は分けない。
+  - 2026-12-25 の時点で、`changes` を待つ Linux の job は、全部のランタイムに触る PR で 12 本から
+    0 本、dev の push で 17 本から 1 本 (`rust-tests` の `tests (ubuntu-24.04)`) になった。PR・dev
+    の push・dispatch で回る job の集合 (`ci_job_matrix.expand`) は分ける前と同じ。
+- `changes` job は Linux で数十秒で、それを待つのは macOS / Windows の job だけ。
 
 直前にマージされた PR 80 件 (2026-12-18〜24) の変更ファイルを `scripts/ci_job_matrix.py
 --changed-files` の方法で当てはめると、上の workflow が PR で回す macOS の job は 217 本から 56 本
@@ -301,7 +320,9 @@ Windows の入力は次のものです (macOS の入力と同じ考え方)。
   同じリポジトリの PR では Ubuntu が CircleCI に移っているので、macOS と Windows を両方外すと空に
   なる。そのため job の `if:` で「macOS か Windows の入力が変わった、または CircleCI に移さない
   PR / dev の push」のときだけ回し、`build` は `tests` の skip を受け入れる (`!cancelled()` と
-  `success` / `skipped`)。ほかの workflow は Ubuntu の要素が残るので空にならない。
+  `success` / `skipped`)。ほかの workflow の macOS / Windows の要素は Linux と別の job にあり
+  (上の「Linux の要素は `changes` を待たせない」)、両方の入力が変わらないときはその job ごと
+  `if:` で skip する。
   `tests/scripts/test_pr_windows_job_selection.py` が、PR で空の matrix のまま `if:` が真になる job
   が無いことを全 workflow について検査する。
 

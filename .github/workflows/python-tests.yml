@@ -304,53 +304,34 @@ jobs:
 
   test:
     name: python-tests (${{ matrix.os }}, ${{ matrix.python-version }})
-    needs: changes
+    # Ubuntu only. Windows and macOS are `test-windows-macos` below, which
+    # shares these steps: only it waits for `changes`, so Ubuntu starts
+    # without that stage.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        os: [ubuntu-24.04]
         # `requires-python = ">=3.11"` をリポジトリ内 6 pyproject.toml
         # (root / src/python / src/python/g2p / src/python_run / src/python_stub /
         #  src/rust/piper-python) で宣言済みで、 src/python_run/pyproject.toml の
         # classifiers は `Programming Language :: Python :: 3.{11,12,13,14}` を
         # 列挙している。 本 workflow はそのサポート系列 3.11〜3.14 を全部回す
         # (Ubuntu は pull request でも、 macOS / Windows は dev の push で。
-        # 下の exclude を参照)。 版ごとの退行 (typing / std lib 変更 /
-        # deprecation) を PyPI release の前に見つけるため。
+        # 下の exclude と test-windows-macos を参照)。 版ごとの退行 (typing /
+        # std lib 変更 / deprecation) を PyPI release の前に見つけるため。
+        # test-windows-macos runs the same list; keep them the same.
         python-version: ["3.11", "3.12", "3.13", "3.14"]
-        # A pull request runs macOS and Windows on 3.13 only (the version CI
-        # sets up elsewhere, e.g. ci.yml) and Ubuntu on the oldest, 3.13 and the
-        # newest version (3.11 / 3.13 / 3.14). A push to dev runs every entry,
-        # and dev-failure-notifier files an issue when
-        # one fails (docs/ci/pr-vs-dev-matrix.md). Off a pull request the
-        # expression yields '', which matches no entry.
+        # A pull request runs Ubuntu on the oldest, 3.13 and the newest version
+        # (3.11 / 3.13 / 3.14). A push to dev runs every entry, and
+        # dev-failure-notifier files an issue when one fails
+        # (docs/ci/pr-vs-dev-matrix.md). Off a pull request the expression
+        # yields '', which matches no entry.
         exclude:
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
-            python-version: '3.11'
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
-            python-version: '3.12'
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
-            python-version: '3.14'
-          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
-            python-version: '3.11'
-          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
-            python-version: '3.12'
-          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
-            python-version: '3.14'
           - os: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || '' }}
             python-version: '3.12'
-          # macOS 3.13 on a pull request only when a macOS input changes
-          # (the `changes` job above).
-          - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
-            python-version: '3.13'
-          # Windows 3.13 likewise, when a Windows input changes. Ubuntu stays,
-          # so the matrix is never empty.
-          - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
-            python-version: '3.13'
-
-    steps:
+    steps: &python-tests-steps
     - uses: actions/checkout@v6.1.0
 
     - name: Set up Python ${{ matrix.python-version }}
@@ -811,3 +792,40 @@ jobs:
           src/python/g2p/htmlcov
           **/coverage.xml
         retention-days: 7
+
+  test-windows-macos:
+    name: python-tests (${{ matrix.os }}, ${{ matrix.python-version }})
+    needs: changes
+    # Skipped when neither a Windows nor a macOS input changed (an empty
+    # matrix fails the run); off a pull request both outputs read `true`.
+    if: needs.changes.outputs.windows == 'true' || needs.changes.outputs.macos == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        # A pull request runs macOS and Windows on 3.13 only (the version CI
+        # sets up elsewhere, e.g. ci.yml); a push to dev runs every entry.
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            python-version: '3.11'
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            python-version: '3.12'
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            python-version: '3.14'
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            python-version: '3.11'
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            python-version: '3.12'
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            python-version: '3.14'
+          # macOS 3.13 on a pull request only when a macOS input changes
+          # (the `changes` job above).
+          - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
+            python-version: '3.13'
+          # Windows 3.13 likewise, when a Windows input changes.
+          - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
+            python-version: '3.13'
+    steps: *python-tests-steps

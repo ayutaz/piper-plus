@@ -110,7 +110,6 @@ jobs:
 
   test:
     name: test (${{ matrix.os }}, ${{ matrix.toolchain }})
-    needs: changes
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -118,26 +117,15 @@ jobs:
       # `toolchain` must be an axis. As `include` entries it was not crossed
       # with `os`: the "1.88" entry overwrote the stable one on every OS, and
       # stable never ran (#1103). tests/scripts/test_g2p_rust_ci_matrix.py
-      # expands this matrix and checks that every OS runs both toolchains.
+      # expands this matrix and `test-macos-windows`' and checks that every
+      # OS runs both toolchains.
+      # Ubuntu runs both toolchains on every event. macOS and Windows are
+      # `test-macos-windows` below, which shares these steps: only it waits
+      # for `changes`, so Ubuntu starts without that stage.
       matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest]
+        os: [ubuntu-24.04]
         toolchain: [stable, "1.88"]
-        # A pull request checks the pinned (MSRV) toolchain on Ubuntu only; macOS
-        # and Windows run stable (on their inputs, below). A push to dev runs every entry, which is what
-        # test_g2p_rust_ci_matrix.py expands (the exclude below matches nothing
-        # off a pull request). See docs/ci/pr-vs-dev-matrix.md.
-        exclude:
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
-            toolchain: "1.88"
-          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
-            toolchain: "1.88"
-          # macOS / Windows stable on a pull request only when a macOS /
-          # Windows input changes (`changes` above).
-          - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
-            toolchain: stable
-          - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
-            toolchain: stable
-    steps:
+    steps: &g2p-rust-test-steps
       - uses: actions/checkout@v6.1.0
 
       - uses: dtolnay/rust-toolchain@stable
@@ -157,6 +145,38 @@ jobs:
       - name: Run tests (--all-features)
         working-directory: src/rust
         run: cargo test -p piper-plus-g2p --all-features
+
+  test-macos-windows:
+    name: test (${{ matrix.os }}, ${{ matrix.toolchain }})
+    needs: changes
+    # The job is skipped when neither input changed (an empty matrix fails
+    # the run); off a pull request both outputs read `true`.
+    if: needs.changes.outputs.macos == 'true' || needs.changes.outputs.windows == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        toolchain: [stable, "1.88"]
+        # A pull request checks the pinned (MSRV) toolchain on Ubuntu only; macOS
+        # and Windows run stable, on their inputs. A push to dev runs every
+        # entry, which is what test_g2p_rust_ci_matrix.py expands (the exclude
+        # below matches nothing off a pull request). See
+        # docs/ci/pr-vs-dev-matrix.md.
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            toolchain: "1.88"
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            toolchain: "1.88"
+          # macOS / Windows stable on a pull request only when a macOS /
+          # Windows input changes (`changes` above).
+          - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
+            toolchain: stable
+          - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
+            toolchain: stable
+    steps: *g2p-rust-test-steps
+
 
   test-features:
     name: feature flags
@@ -185,7 +205,12 @@ jobs:
   build:
     name: build
     runs-on: ubuntu-latest
-    needs: [test]
+    # Waits for every test entry, as before the macOS / Windows split; a
+    # skipped test-macos-windows (no macOS / Windows input) does not block it.
+    needs: [test, test-macos-windows]
+    if: >-
+      ${{ !cancelled() && needs.test.result == 'success'
+      && (needs.test-macos-windows.result == 'success' || needs.test-macos-windows.result == 'skipped') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0

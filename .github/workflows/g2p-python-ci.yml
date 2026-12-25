@@ -241,7 +241,7 @@ jobs:
             python-version: '3.12'
           - os: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || '' }}
             python-version: '3.14'
-    steps:
+    steps: &g2p-python-test-steps
       - uses: actions/checkout@v6.1.0
 
       - uses: astral-sh/setup-uv@v8.3.2
@@ -277,38 +277,19 @@ jobs:
   # a macOS input changes (`changes` above); a push to dev, a tag and a
   # dispatch run every version of `test`.
   test-macos:
-    name: test (macos-latest, ${{ matrix.python-version }})
+    name: test (${{ matrix.os }}, ${{ matrix.python-version }})
     needs: changes
     if: needs.changes.outputs.macos == 'true'
-    runs-on: macos-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
+        os: [macos-latest]
         python-version: >-
           ${{ fromJSON(github.event_name == 'pull_request' && '["3.13"]'
           || '["3.11", "3.12", "3.13", "3.14", "3.15"]') }}
-    steps:
-      - uses: actions/checkout@v6.1.0
-
-      - uses: astral-sh/setup-uv@v8.3.2
-        with:
-          python-version: ${{ matrix.python-version }}
-          save-cache: ${{ github.ref == 'refs/heads/dev' }}
-
-      - name: Install dependencies
-        working-directory: src/python/g2p
-        run: uv sync --extra all --extra dev
-
-      - name: Fetch pinned NLTK data (for g2p-en)
-        shell: bash
-        run: |
-          uv run --no-project python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
-          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
-
-      - name: Run tests
-        working-directory: src/python/g2p
-        run: uv run pytest --cov=piper_plus_g2p --cov-report=term-missing -v
+    steps: *g2p-python-test-steps
 
   # No Rust check here: piper-plus-g2p reads only pua.json from the Python
   # package, and a change to it runs rust-tests.yml (clippy --workspace
@@ -317,7 +298,12 @@ jobs:
   build:
     name: build
     runs-on: ubuntu-latest
-    needs: [lint, test]
+    # Waits for every test entry, as before the macOS split; a skipped
+    # test-macos (no macOS input) does not block it.
+    needs: [lint, test, test-macos]
+    if: >-
+      ${{ !cancelled() && needs.lint.result == 'success' && needs.test.result == 'success'
+      && (needs.test-macos.result == 'success' || needs.test-macos.result == 'skipped') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0
@@ -497,8 +483,7 @@ jobs:
   publish:
     name: publish
     runs-on: ubuntu-latest
-    # test-macos: the macOS entries `build` waited for inside `test` before.
-    needs: [validate-release, build, test-macos, test-extras, golden, release-license]
+    needs: [validate-release, build, test-extras, golden, release-license]
     if: startsWith(github.ref, 'refs/tags/python-g2p-v') || github.event_name == 'workflow_dispatch'
     timeout-minutes: 10
     environment: pypi

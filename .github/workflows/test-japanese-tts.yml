@@ -183,13 +183,32 @@ jobs:
   # job (build-piper.yml `e2e: japanese`, .github/actions/tts-e2e-japanese).
   # The tests used to be a second job per OS that waited for another runner
   # after the build (docs/ci/pr-vs-dev-matrix.md).
+  # Ubuntu only: macOS and Windows are `build-macos-windows` below. Only that
+  # job waits for `changes`, so the Ubuntu build starts without that stage.
   build:
     name: Build and test Japanese TTS
-    needs: changes
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest]
+    uses: ./.github/workflows/build-piper.yml
+    with: &japanese-tts-build
+      os: ${{ matrix.os }}
+      build-type: Release
+      include-tests: false
+      artifact-name: piper-japanese-${{ matrix.os }}-${{ github.sha }}
+      e2e: japanese
+
+  build-macos-windows:
+    name: Build and test Japanese TTS
+    needs: changes
+    # Skipped when neither input changed (an empty matrix fails the run);
+    # off a pull request both outputs read `true`.
+    if: needs.changes.outputs.macos == 'true' || needs.changes.outputs.windows == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
         # macOS on a pull request only when a macOS input changes (`changes`
         # above). Off a pull request `changes` reads `true`.
         exclude:
@@ -197,12 +216,7 @@ jobs:
           # Windows likewise, when a Windows input changes.
           - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
     uses: ./.github/workflows/build-piper.yml
-    with:
-      os: ${{ matrix.os }}
-      build-type: Release
-      include-tests: false
-      artifact-name: piper-japanese-${{ matrix.os }}-${{ github.sha }}
-      e2e: japanese
+    with: *japanese-tts-build
 
   # Generate combined summary. The pull request check that this data
   # exists and the 30-day copy were a separate workflow_run workflow
@@ -211,7 +225,7 @@ jobs:
   # required gate never saw it fail.
   generate_summary:
     name: Generate Combined Summary
-    needs: build
+    needs: [build, build-macos-windows]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
