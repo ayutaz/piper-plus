@@ -48,6 +48,9 @@ pub mod wasm;
 pub mod audio_format;
 pub mod kaldi_fbank;
 pub mod model_download;
+// Scale range check (#1084). Not gated on `onnx`: the CLI and bindings call
+// it before any model is loaded.
+pub mod scales;
 pub mod short_text;
 // `ssml` lives in piper-plus-g2p so that the G2P-only WASM npm
 // (`@piper-plus/g2p`) can use the same parser. Re-exported here for

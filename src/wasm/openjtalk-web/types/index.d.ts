@@ -97,11 +97,28 @@ export interface PiperPlusOptions {
 export interface SynthesizeOptions {
   /** Target language. Omit for auto-detection. */
   language?: Language;
-  /** Controls speaker variation. Default: 0.4. */
+  /**
+   * Controls speaker variation. Default: config.json `inference.noise_scale`,
+   * else 0.4. Must be in [0, 5] (0 is deterministic).
+   *
+   * The three scales are checked after the config.json defaults are filled
+   * in, before any inference; a value outside its range (NaN and infinities
+   * included) rejects with a `RangeError` whose message starts with
+   * `piper-plus: scales: noise-scale-out-of-range` (or
+   * `length-scale-out-of-range` / `noise-w-out-of-range`) and names the value
+   * and the range. See docs/spec/inference-input-contract.toml [scales].
+   */
   noiseScale?: number;
-  /** Controls speech speed. Default: 1.0. */
+  /**
+   * Controls speech speed. Default: config.json `inference.length_scale`,
+   * else 1.0. Must be in (0, 5]. The SSML `<prosody rate>` multiplier is
+   * applied after the check, so the product may exceed 5.
+   */
   lengthScale?: number;
-  /** Controls phoneme duration variation. Default: 0.5. */
+  /**
+   * Controls phoneme duration variation. Default: config.json
+   * `inference.noise_w`, else 0.5. Must be in [0, 5] (0 is deterministic).
+   */
   noiseW?: number;
   /**
    * Optional speaker embedding for voice cloning (dimension must match the model,
