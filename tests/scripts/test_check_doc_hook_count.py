@@ -1,8 +1,9 @@
-"""The hook counts written in CLAUDE.md and .claude/README.md match the config.
+"""CLAUDE.md and .claude/README.md must not hard-code the hook counts.
 
-Regression focus: 2026-11, both documents said 119 hooks while
-.pre-commit-config.yaml had 120. Every PR that adds a hook has to remember
-two numbers in two files, and nothing failed when it did not.
+History: 2026-11, both documents said 119 hooks while .pre-commit-config.yaml
+had 120, so a gate pinned the numbers. That made every PR that adds a hook edit
+the same line of two documents, and two such PRs conflicted there on every
+merge of dev. The counts are now printed on demand instead.
 """
 
 from __future__ import annotations
@@ -41,55 +42,49 @@ repos:
       - id: trigger-coverage
 """
 
+CLEAN_CLAUDE = "gate は `.pre-commit-config.yaml` に集約 (数は `--print` で表示)。 pre-push hook は opt-in。\n"
+CLEAN_README = "集約されています (数は `python scripts/check_doc_hook_count.py --print`)。\n"
 
-def _repo(root: Path, *, total: int = 3, contract: int = 1, readme: int = 3) -> Path:
+
+def _repo(root: Path, claude: str = CLEAN_CLAUDE, readme: str = CLEAN_README) -> Path:
     (root / ".claude").mkdir()
     (root / ".pre-commit-config.yaml").write_text(CONFIG, encoding="utf-8")
-    (root / "CLAUDE.md").write_text(
-        f"gate は集約 ({total} hook、 うち id に `contract` を含む gate {contract}、 formatter)。\n",
-        encoding="utf-8",
-    )
-    (root / ".claude/README.md").write_text(
-        f"集約されています (hook 数は {readme}、 2026-11-11 時点)。\n", encoding="utf-8"
-    )
+    (root / "CLAUDE.md").write_text(claude, encoding="utf-8")
+    (root / ".claude/README.md").write_text(readme, encoding="utf-8")
     return root
 
 
-def test_matching_counts_pass(gate, tmp_path):
+def test_docs_without_counts_pass(gate, tmp_path):
     assert gate.check(_repo(tmp_path)) == []
 
 
-def test_stale_total_is_reported(gate, tmp_path):
-    assert gate.check(_repo(tmp_path, total=2)) == [
-        "CLAUDE.md: says 2 hooks, .pre-commit-config.yaml has 3"
-    ]
-
-
-def test_stale_contract_count_is_reported(gate, tmp_path):
-    assert gate.check(_repo(tmp_path, contract=2)) == [
-        "CLAUDE.md: says 2 contract gates, .pre-commit-config.yaml has 1"
-    ]
-
-
-def test_stale_readme_is_reported(gate, tmp_path):
-    assert gate.check(_repo(tmp_path, readme=4)) == [
-        ".claude/README.md: says 4 hooks, .pre-commit-config.yaml has 3"
-    ]
-
-
-def test_missing_phrase_is_reported(gate, tmp_path):
-    root = _repo(tmp_path)
-    (root / "CLAUDE.md").write_text("hooks are in the config.\n", encoding="utf-8")
+@pytest.mark.parametrize(
+    ("doc", "text", "phrase"),
+    [
+        ("claude", "集約 (128 hook、 うち id に `contract` を含む gate 21)。\n", "128 hook"),
+        ("claude", "`contract` を含む gate 21 個\n", "`contract` を含む gate 21"),
+        ("readme", "集約されています (hook 数は 128、 2026-12-22 時点)。\n", "hook 数は 128"),
+        ("readme", "There are 129 hooks.\n", "129 hooks"),
+    ],
+)
+def test_a_stated_count_is_reported(gate, tmp_path, doc, text, phrase):
+    root = _repo(tmp_path, **{doc: text})
     errors = gate.check(root)
-    assert len(errors) == 1
-    assert errors[0].startswith("CLAUDE.md: the hook count was not found")
+    assert errors
+    assert any(repr(phrase) in e for e in errors), errors
+
+
+def test_print_shows_the_counts(gate, tmp_path, capsys):
+    root = _repo(tmp_path)
+    assert gate.main(["--root", str(root), "--print"]) == 0
+    assert "3 hooks, 1 with `contract`" in capsys.readouterr().out
 
 
 def test_main_returns_1_and_prints_error(gate, tmp_path, capsys):
-    root = _repo(tmp_path, total=2)
+    root = _repo(tmp_path, claude="(2 hook)\n")
     assert gate.main(["--root", str(root)]) == 1
-    assert "ERROR: CLAUDE.md: says 2 hooks" in capsys.readouterr().err
+    assert "ERROR: CLAUDE.md:1: states a hook count" in capsys.readouterr().err
 
 
-def test_real_repository_matches(gate):
+def test_real_repository_states_no_count(gate):
     assert gate.check(REPO_ROOT) == []

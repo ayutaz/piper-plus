@@ -42,6 +42,15 @@ env:
 
 jobs:
   rust-public-api:
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -67,10 +76,11 @@ jobs:
       - name: Install ALSA dev (playback feature)
         run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y libasound2-dev
 
+      # Never saves: this workflow does not run on dev (docs/ci/actions-cache.md).
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust -> target
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          save-if: false
 
       # cargo-public-api publishes no binaries and install-action has no
       # manifest for it, so cargo-binstall fetches the QuickInstall build
@@ -127,6 +137,15 @@ jobs:
           fi
 
   go-public-api:
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-go-dotnet-node` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -198,6 +217,15 @@ jobs:
           fi
 
   csharp-public-api:
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-go-dotnet-node` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

@@ -135,7 +135,7 @@ CLAUDE.md のコミットルール (`--no-verify` 禁止、HEREDOC、適切な p
 - Agent 1: CLAUDE.md (実装済み機能・ファイルパス・API 表)
 - Agent 2: ルート README (主要機能 / ランタイム別機能サポート。対応の正本は `docs/spec/feature-matrix.toml`)
 - Agent 3: ランタイム別 README (python_run, openjtalk-web, etc.)
-- Agent 4: CHANGELOG (Unreleased セクション)
+- Agent 4: CHANGELOG (`changelog.d/` の断片。 `CHANGELOG.md` の `[Unreleased]` には足さない)
 - Agent 5: docs/features / docs/spec
 - Agent 6: docstring / JSDoc 整合性
 - Agent 7: version drift (`docs/spec/release-versions.toml` canonical)
@@ -195,12 +195,12 @@ CircleCI の結果を review/approve の根拠にはしません。手順と判�
 
 ## Pre-commit / pre-push gates
 
-git hook 側の gate は `.pre-commit-config.yaml` に集約されています (hook 数は 128、 2026-12-22 時点)。 Claude Code の hooks (上記) とは別の仕組みで、 Claude を使わない commit / push にも効きます。
+git hook 側の gate は `.pre-commit-config.yaml` に集約されています (数は `python scripts/check_doc_hook_count.py --print` で表示。 hook を足す PR どうしが衝突しないよう、 文書には数を書きません)。 Claude Code の hooks (上記) とは別の仕組みで、 Claude を使わない commit / push にも効きます。
 
 | 段階 | 有効化 | 主な内容 |
 |------|--------|---------|
 | commit 時 (default stage) | `pre-commit install` | ruff check + format、 PUA / loanword 等の contract gate (対象ファイル変更時のみ)、 `action-pin-gate`、 `test-threshold-relaxation`、 ruff version sync など |
-| push 時 (`stages: [pre-push]`) | `pre-commit install --hook-type pre-push` (opt-in) | `pre-push-contract-gates` (loanword / PUA / language parity / CHANGELOG unreleased の 4 script を full-repo で実行)、 mypy-g2p、 cargo-clippy、 dotnet-format、 golangci-lint、 markdownlint-cli2、 codespell、 gitleaks、 hadolint、 editorconfig-checker |
+| push 時 (`stages: [pre-push]`) | `pre-commit install --hook-type pre-push` (opt-in) | `pre-push-contract-gates` (loanword / PUA / language parity / CHANGELOG unreleased / changelog.d 断片の 5 script を full-repo で実行)、 mypy-g2p、 cargo-clippy、 dotnet-format、 golangci-lint、 markdownlint-cli2、 codespell、 gitleaks、 hadolint、 editorconfig-checker |
 
 個々の hook の trigger 条件 (`files:` / `stages:`) は `.pre-commit-config.yaml` の各 entry が正です。 CI 側では `.github/workflows/pre-commit.yml` が commit 段と pre-push 段 (`--hook-stage pre-push`) の hook を PR で実行し、 `lint-gates.yml` が contract gate 等を別 step で実行します。
 

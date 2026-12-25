@@ -11,6 +11,10 @@ Release 直前に呼び出して [Unreleased] section の heading を新 version
   2. その上に新しい `## [Unreleased]` heading + 空 ### subsection を挿入
   3. dry-run option で書き換え前の preview のみ表示
 
+先に ``scripts/build_changelog.py collect`` で ``changelog.d/`` の断片を
+[Unreleased] へ畳み込む。 断片が残っているとき、 本 script は昇格せずに
+exit 1 する (断片が次の version の項目として取り残されるのを防ぐ)。
+
 Usage:
   uv run python scripts/promote_changelog.py --version 2.0.0
   uv run python scripts/promote_changelog.py --version 2.0.0 --date 2026-06-01
@@ -18,7 +22,8 @@ Usage:
 
 Exit codes:
   0 -- 昇格成功 (または dry-run 完了)
-  1 -- [Unreleased] section 不在 / 重複 / 既に同 version exists
+  1 -- [Unreleased] section 不在 / 重複 / 既に同 version exists /
+       changelog.d/ に断片が残っている
 """
 
 from __future__ import annotations
@@ -32,6 +37,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CHANGELOG = REPO_ROOT / "CHANGELOG.md"
+FRAGMENT_DIR = REPO_ROOT / "changelog.d"
+NON_FRAGMENT_FILES = frozenset({"README.md", ".gitkeep"})
 
 UNRELEASED_HEADING = "## [Unreleased]"
 NEW_UNRELEASED_BLOCK = """## [Unreleased]
@@ -58,6 +65,20 @@ def main() -> int:
 
     if not CHANGELOG.exists():
         print(f"error: {CHANGELOG} not found", file=sys.stderr)
+        return 1
+
+    pending = sorted(
+        p.name
+        for p in (FRAGMENT_DIR.iterdir() if FRAGMENT_DIR.is_dir() else [])
+        if p.name not in NON_FRAGMENT_FILES
+    )
+    if pending:
+        print(
+            f"error: {len(pending)} fragment(s) left in changelog.d/ "
+            f"({', '.join(pending[:5])}{', ...' if len(pending) > 5 else ''}); "
+            "run `python scripts/build_changelog.py collect` first",
+            file=sys.stderr,
+        )
         return 1
 
     if not re.match(r"^\d+\.\d+\.\d+(-[a-zA-Z0-9.]+)?$", args.version):
