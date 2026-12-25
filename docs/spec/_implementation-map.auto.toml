@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 44
-unique_paths = 772
+unique_paths = 774
 
 # Forward index: spec → paths
 
@@ -1212,8 +1212,10 @@ paths = [
 
 [spec."test-trigger-map.toml"]
 paths = [
+    ".github/workflows/build-piper.yml",
     "docker/wyoming/Dockerfile",
     "scripts/check_helper_fixture_triggers.py",
+    "scripts/download_ort_android.sh",
     "scripts/publish_docker_mirror.py",
     "src/cpp",
     "src/python/g2p/tests/test_ja_golden.py",
@@ -1239,6 +1241,11 @@ paths = []
 paths = []
 
 # Reverse index: path → specs that mention it
+
+[path.".github/workflows/build-piper.yml"]
+specs = [
+    "test-trigger-map.toml",
+]
 
 [path.".github/workflows/mutation-testing.yml"]
 specs = [
@@ -1534,6 +1541,11 @@ specs = [
 [path."scripts/check_test_skips.py"]
 specs = [
     "test-skip-allowlist.toml",
+]
+
+[path."scripts/download_ort_android.sh"]
+specs = [
+    "test-trigger-map.toml",
 ]
 
 [path."scripts/publish_docker_mirror.py"]

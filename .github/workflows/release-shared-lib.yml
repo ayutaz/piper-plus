@@ -135,29 +135,20 @@ jobs:
 
   build-shared:
     name: Build ${{ matrix.name }}
-    # A pull request builds Linux, and macOS when a macOS input changes
-    # (`changes` above); a push to dev, a tag and workflow_dispatch build all
-    # 3 OS. The left-out entries are left out of `include` (an `exclude`
-    # cannot remove an `include` entry), so no runner is taken for a job
-    # that would only skip.
-    needs: changes
+    # Linux, on every event. macOS and Windows are `build-shared-macos-windows`
+    # below, which shares these steps: only it waits for `changes`, so the
+    # Linux build starts without that stage.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include: >-
-          ${{ fromJSON(github.event_name == 'pull_request'
-          && needs.changes.outputs.macos-shared != 'true'
-          && '[{"os": "ubuntu-24.04", "name": "linux-x64", "artifact": "piper-plus-shared-linux-x64", "archive_ext": "tar.gz"}]'
-          || github.event_name == 'pull_request'
-          && '[{"os": "ubuntu-24.04", "name": "linux-x64", "artifact": "piper-plus-shared-linux-x64", "archive_ext": "tar.gz"},
-          {"os": "macos-15", "name": "macos-arm64", "artifact": "piper-plus-shared-macos-arm64", "archive_ext": "tar.gz"}]'
-          || '[{"os": "ubuntu-24.04", "name": "linux-x64", "artifact": "piper-plus-shared-linux-x64", "archive_ext": "tar.gz"},
-          {"os": "macos-15", "name": "macos-arm64", "artifact": "piper-plus-shared-macos-arm64", "archive_ext": "tar.gz"},
-          {"os": "windows-2022", "name": "windows-x64", "artifact": "piper-plus-shared-windows-x64", "archive_ext": "zip"}]') }}
-
-    steps:
+        include:
+          - os: ubuntu-24.04
+            name: linux-x64
+            artifact: piper-plus-shared-linux-x64
+            archive_ext: tar.gz
+    steps: &build-shared-steps
       - uses: actions/checkout@v6.1.0
         with:
           submodules: true
@@ -261,6 +252,28 @@ jobs:
           # Release recovery reads it from this run later: keep release-publish (#1051).
           retention-days: 90
 
+  build-shared-macos-windows:
+    name: Build ${{ matrix.name }}
+    # A pull request builds macOS when a macOS input changes (`changes`
+    # above); a push to dev, a tag and workflow_dispatch build macOS and
+    # Windows (the output reads `true` off a pull request). The left-out
+    # entries are left out of `include` (an `exclude` cannot remove an
+    # `include` entry), so no runner is taken for a job that would only skip.
+    needs: changes
+    if: needs.changes.outputs.macos-shared == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"os": "macos-15", "name": "macos-arm64", "artifact": "piper-plus-shared-macos-arm64", "archive_ext": "tar.gz"}]'
+          || '[{"os": "macos-15", "name": "macos-arm64", "artifact": "piper-plus-shared-macos-arm64", "archive_ext": "tar.gz"},
+          {"os": "windows-2022", "name": "windows-x64", "artifact": "piper-plus-shared-windows-x64", "archive_ext": "zip"}]') }}
+    steps: *build-shared-steps
+
+
   # ---------------------------------------------------------------------
   # Issue #426 release smoke: confirm the released Windows piper-plus.exe feeds
   # speaker_embedding / speaker_embedding_mask for MB-iSTFT-VITS2 models.
@@ -308,7 +321,8 @@ jobs:
 
   smoke-windows-speaker-embedding:
     name: Smoke test Windows binary (speaker_embedding / Issue #426)
-    needs: [build-shared, build-fixture]
+    # The Windows library comes from build-shared-macos-windows.
+    needs: [build-shared, build-shared-macos-windows, build-fixture]
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: windows-2022
     timeout-minutes: 15
@@ -1212,7 +1226,7 @@ jobs:
 
   release:
     name: Create Release
-    needs: [build-shared, build-ios, build-android, assemble-xcframework, assemble-g2p-xcframework, smoke-windows-speaker-embedding]
+    needs: [build-shared, build-shared-macos-windows, build-ios, build-android, assemble-xcframework, assemble-g2p-xcframework, smoke-windows-speaker-embedding]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     timeout-minutes: 30

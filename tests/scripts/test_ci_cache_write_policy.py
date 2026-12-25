@@ -213,12 +213,24 @@ RUST_CACHE_WRITERS = {
         "${{ github.ref == 'refs/heads/dev' && matrix.python == '3.13' "
         "&& matrix.os == 'ubuntu-24.04' }}"
     ),
+    # The macOS / Windows legs share python-bindings' steps (a YAML anchor),
+    # so they carry its condition; it never holds there (no Ubuntu leg).
+    (".github/workflows/rust-tests.yml", "python-bindings-windows-macos"): (
+        "${{ github.ref == 'refs/heads/dev' && matrix.python == '3.13' "
+        "&& matrix.os == 'ubuntu-24.04' }}"
+    ),
     # A pull request builds the Linux target only.
     (".github/workflows/rust-tests.yml", "build"): (
         "${{ github.ref == 'refs/heads/dev' && matrix.os == 'ubuntu-24.04' }}"
     ),
     # The 1.88 toolchain hashes to its own key; a pull request runs Ubuntu.
     (".github/workflows/g2p-rust-ci.yml", "test"): (
+        "${{ github.ref == 'refs/heads/dev' && matrix.toolchain == '1.88' "
+        "&& matrix.os == 'ubuntu-24.04' }}"
+    ),
+    # Shares test's steps (a YAML anchor); the Ubuntu condition never holds
+    # in this macOS / Windows job, so it does not save.
+    (".github/workflows/g2p-rust-ci.yml", "test-macos-windows"): (
         "${{ github.ref == 'refs/heads/dev' && matrix.toolchain == '1.88' "
         "&& matrix.os == 'ubuntu-24.04' }}"
     ),
