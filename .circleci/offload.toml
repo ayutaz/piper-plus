@@ -10,6 +10,16 @@
 # (scripts/check_circleci_offload.py) accepts the job when either side
 # succeeded. tests/scripts/test_circleci_offload_contract.py checks that
 # both sides of every entry exist.
+#
+# Bundles: one CircleCI job may replace several Actions jobs (several entries
+# with the same `circleci_job`; a `workflow` / `gha_job` pair is listed once).
+# An entry with `job` (the job id in the workflow) and, for a matrix job,
+# `matrix` (the leg's values) is run by scripts/run_offload_bundle.py: it runs
+# the bundle's jobs one after another in the same container, in `needs` order,
+# each only when the pull request would start it on Actions with the offload
+# off (the workflow's paths, dorny/paths-filter outputs and the job's `if:`),
+# and fails the CircleCI job when one of them fails. Entries without `job` are
+# CircleCI jobs written out in .circleci/pr-offload.yml.
 schema_version = 1
 
 [[job]]
@@ -46,3 +56,334 @@ gha_job = "unit-test (ubuntu-24.04)"
 circleci_job = "go-openjtalk"
 workflow = "Go CI"
 gha_job = "openjtalk"
+
+# Python checks (bundle-python): short jobs of several workflows.
+
+[[job]]
+circleci_job = "bundle-python"
+workflow = "Co-install Smoke (piper-tts + piper-plus)"
+gha_job = "piper-tts + piper-plus in clean venv (Python 3.13)"
+job = "coinstall-smoke"
+
+[[job]]
+circleci_job = "bundle-python"
+workflow = "CLI and Python consumer contracts"
+gha_job = "python-environments"
+job = "python-environments"
+
+[[job]]
+circleci_job = "bundle-python"
+workflow = "Extended contract gates"
+gha_job = "contract-checks (ubuntu-latest)"
+job = "contract-checks"
+matrix = { os = "ubuntu-latest" }
+
+[[job]]
+circleci_job = "bundle-python"
+workflow = "Parity Hub"
+gha_job = "parity"
+job = "parity"
+
+[[job]]
+circleci_job = "bundle-python"
+workflow = "Python Doctest"
+gha_job = "pytest --doctest-modules"
+job = "doctest"
+
+[[job]]
+circleci_job = "bundle-python"
+workflow = "Python license and wheel consumers"
+gha_job = "gates"
+job = "gates"
+
+[[job]]
+circleci_job = "bundle-python"
+workflow = "Python license and wheel consumers"
+gha_job = "Wheels (ubuntu-24.04, Python 3.11)"
+job = "wheel-consumer"
+matrix = { os = "ubuntu-24.04", python = "3.11" }
+
+[[job]]
+circleci_job = "bundle-python"
+workflow = "Python license and wheel consumers"
+gha_job = "Wheels (ubuntu-24.04, Python 3.13)"
+job = "wheel-consumer"
+matrix = { os = "ubuntu-24.04", python = "3.13" }
+
+[[job]]
+circleci_job = "bundle-python"
+workflow = "Python license and wheel consumers"
+gha_job = "Wheels (ubuntu-24.04, Python 3.14)"
+job = "wheel-consumer"
+matrix = { os = "ubuntu-24.04", python = "3.14" }
+
+[[job]]
+circleci_job = "bundle-python"
+workflow = "Memory regression (per-language)"
+gha_job = "Peak RSS per language (Ubuntu)"
+job = "memory"
+
+[[job]]
+circleci_job = "bundle-python"
+workflow = "Security Audit"
+gha_job = "pip-audit (Python)"
+job = "pip-audit"
+
+# Go, .NET and Node checks (bundle-go-dotnet-node).
+
+[[job]]
+circleci_job = "bundle-go-dotnet-node"
+workflow = "Go CI"
+gha_job = "build (ubuntu-24.04, linux, amd64, piper-plus-linux-amd64)"
+job = "build"
+matrix = { os = "ubuntu-24.04", goos = "linux", goarch = "amd64" }
+
+[[job]]
+circleci_job = "bundle-go-dotnet-node"
+workflow = "Go CI"
+gha_job = "lint"
+job = "lint"
+
+[[job]]
+circleci_job = "bundle-go-dotnet-node"
+workflow = "CLI and Python consumer contracts"
+gha_job = "cli (go)"
+job = "cli"
+matrix = { runtime = "go" }
+
+[[job]]
+circleci_job = "bundle-go-dotnet-node"
+workflow = "public-api-diff"
+gha_job = "go-public-api"
+job = "go-public-api"
+
+[[job]]
+circleci_job = "bundle-go-dotnet-node"
+workflow = "Security Audit"
+gha_job = "govulncheck (Go)"
+job = "govulncheck"
+
+[[job]]
+circleci_job = "bundle-go-dotnet-node"
+workflow = "CLI and Python consumer contracts"
+gha_job = "cli (csharp)"
+job = "cli"
+matrix = { runtime = "csharp" }
+
+[[job]]
+circleci_job = "bundle-go-dotnet-node"
+workflow = "public-api-diff"
+gha_job = "csharp-public-api"
+job = "csharp-public-api"
+
+[[job]]
+circleci_job = "bundle-go-dotnet-node"
+workflow = "Security Audit"
+gha_job = "nuget-audit (.NET)"
+job = "nuget-audit"
+
+[[job]]
+circleci_job = "bundle-go-dotnet-node"
+workflow = "CSharp deleted working directory regression"
+gha_job = "regression"
+job = "regression"
+
+[[job]]
+circleci_job = "bundle-go-dotnet-node"
+workflow = "G2P WASM CI"
+gha_job = "lint"
+job = "lint"
+
+[[job]]
+circleci_job = "bundle-go-dotnet-node"
+workflow = "G2P WASM CI"
+gha_job = "test (ubuntu-latest, node 24.x)"
+job = "test"
+matrix = { os = "ubuntu-latest", node-version = "24.x" }
+
+[[job]]
+circleci_job = "bundle-go-dotnet-node"
+workflow = "G2P WASM CI"
+gha_job = "size-check"
+job = "size-check"
+
+[[job]]
+circleci_job = "bundle-go-dotnet-node"
+workflow = "Security Audit"
+gha_job = "npm audit (src/wasm/openjtalk-web)"
+job = "npm-audit"
+matrix = { package = "src/wasm/openjtalk-web" }
+
+[[job]]
+circleci_job = "bundle-go-dotnet-node"
+workflow = "Security Audit"
+gha_job = "npm audit (src/wasm/g2p)"
+job = "npm-audit"
+matrix = { package = "src/wasm/g2p" }
+
+# Rust checks (bundle-rust): the short Linux jobs of the Rust workflows.
+
+[[job]]
+circleci_job = "bundle-rust"
+workflow = "G2P Rust CI"
+gha_job = "test (ubuntu-24.04, stable)"
+job = "test"
+matrix = { os = "ubuntu-24.04", toolchain = "stable" }
+
+[[job]]
+circleci_job = "bundle-rust"
+workflow = "G2P Rust CI"
+gha_job = "test (ubuntu-24.04, 1.88)"
+job = "test"
+matrix = { os = "ubuntu-24.04", toolchain = "1.88" }
+
+[[job]]
+circleci_job = "bundle-rust"
+workflow = "G2P Rust CI"
+gha_job = "feature flags"
+job = "test-features"
+
+[[job]]
+circleci_job = "bundle-rust"
+workflow = "G2P Rust CI"
+gha_job = "build"
+job = "build"
+
+[[job]]
+circleci_job = "bundle-rust"
+workflow = "rust-tests"
+gha_job = "MSRV (ORT crates, Rust 1.92)"
+job = "msrv"
+
+[[job]]
+circleci_job = "bundle-rust"
+workflow = "rust-tests"
+gha_job = "rustfmt"
+job = "fmt"
+
+[[job]]
+circleci_job = "bundle-rust"
+workflow = "rust-tests"
+gha_job = "clippy"
+job = "clippy"
+
+[[job]]
+circleci_job = "bundle-rust"
+workflow = "rust-tests"
+gha_job = "piper-wasm wasm-bindgen tests (wasm32)"
+job = "wasm-test"
+
+[[job]]
+circleci_job = "bundle-rust"
+workflow = "rust-tests"
+gha_job = "piper-plus-python build (ubuntu-24.04, 3.11)"
+job = "python-bindings"
+matrix = { os = "ubuntu-24.04", python = "3.11" }
+
+[[job]]
+circleci_job = "bundle-rust"
+workflow = "rust-tests"
+gha_job = "piper-plus-python build"
+job = "python-bindings"
+matrix = { os = "ubuntu-24.04", python = "3.13" }
+
+[[job]]
+circleci_job = "bundle-rust"
+workflow = "rust-tests"
+gha_job = "piper-plus-python build (ubuntu-24.04, 3.15)"
+job = "python-bindings"
+matrix = { os = "ubuntu-24.04", python = "3.15" }
+
+[[job]]
+circleci_job = "bundle-rust"
+workflow = "public-api-diff"
+gha_job = "rust-public-api"
+job = "rust-public-api"
+
+[[job]]
+circleci_job = "bundle-rust"
+workflow = "Security Audit"
+gha_job = "cargo-audit (Rust)"
+job = "cargo-audit"
+
+[[job]]
+circleci_job = "bundle-rust"
+workflow = "CLI and Python consumer contracts"
+gha_job = "cli (rust)"
+job = "cli"
+matrix = { runtime = "rust" }
+
+# Cross-runtime chains (bundle-cross-runtime): every job of the two
+# workflows, so the artifacts the later jobs download stay in the container.
+
+[[job]]
+circleci_job = "bundle-cross-runtime"
+workflow = "Runtime Parity Deep"
+gha_job = "dump-python"
+job = "dump-python"
+
+[[job]]
+circleci_job = "bundle-cross-runtime"
+workflow = "Runtime Parity Deep"
+gha_job = "dump-rust"
+job = "dump-rust"
+
+[[job]]
+circleci_job = "bundle-cross-runtime"
+workflow = "Runtime Parity Deep"
+gha_job = "dump-go"
+job = "dump-go"
+
+[[job]]
+circleci_job = "bundle-cross-runtime"
+workflow = "Runtime Parity Deep"
+gha_job = "dump-csharp"
+job = "dump-csharp"
+
+[[job]]
+circleci_job = "bundle-cross-runtime"
+workflow = "Runtime Parity Deep"
+gha_job = "dump-cpp"
+job = "dump-cpp"
+
+[[job]]
+circleci_job = "bundle-cross-runtime"
+workflow = "Runtime Parity Deep"
+gha_job = "dump-wasm"
+job = "dump-wasm"
+
+[[job]]
+circleci_job = "bundle-cross-runtime"
+workflow = "Runtime Parity Deep"
+gha_job = "compare"
+job = "compare"
+
+[[job]]
+circleci_job = "bundle-cross-runtime"
+workflow = "Integration Tests (Issue #426)"
+gha_job = "Build fixture (Python + torch)"
+job = "build-fixture"
+
+[[job]]
+circleci_job = "bundle-cross-runtime"
+workflow = "Integration Tests (Issue #426)"
+gha_job = "Python infer_onnx CLI integration"
+job = "python-integration"
+
+[[job]]
+circleci_job = "bundle-cross-runtime"
+workflow = "Integration Tests (Issue #426)"
+gha_job = "Rust piper-core integration"
+job = "rust-integration"
+
+[[job]]
+circleci_job = "bundle-cross-runtime"
+workflow = "Integration Tests (Issue #426)"
+gha_job = "C++ piper integration"
+job = "cpp-integration"
+
+[[job]]
+circleci_job = "bundle-cross-runtime"
+workflow = "Integration Tests (Issue #426)"
+gha_job = "C# PiperPlus.Core integration"
+job = "csharp-integration"

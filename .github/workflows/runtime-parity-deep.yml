@@ -109,6 +109,15 @@ env:
 
 jobs:
   dump-python:
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-cross-runtime` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -144,6 +153,15 @@ jobs:
           retention-days: 7
 
   dump-rust:
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-cross-runtime` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     defaults:
@@ -188,6 +206,15 @@ jobs:
           retention-days: 7
 
   dump-go:
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-cross-runtime` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -243,6 +270,15 @@ jobs:
           retention-days: 7
 
   dump-csharp:
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-cross-runtime` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -273,6 +309,15 @@ jobs:
           retention-days: 7
 
   dump-cpp:
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-cross-runtime` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -308,6 +353,15 @@ jobs:
           retention-days: 7
 
   dump-wasm:
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-cross-runtime` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -376,8 +430,18 @@ jobs:
   compare:
     needs: [dump-python, dump-rust, dump-go, dump-csharp, dump-cpp, dump-wasm]
     # Not after a cancelled run (a newer push replaced it); a failed dump
-    # still gets its comparison.
-    if: ${{ !cancelled() }}
+    # still gets its comparison. Unless the repository variable
+    # CIRCLECI_PR_OFFLOAD is `false`, a same-repository pull request to dev
+    # runs it on CircleCI with the dumps (`bundle-cross-runtime` of
+    # .circleci/offload.toml; docs/ci/circleci-pilot.md). The offload comes
+    # first, the form the fork PR comment guard gate reads as the offload,
+    # not as a fork guard.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') &&
+      !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

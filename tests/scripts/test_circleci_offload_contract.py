@@ -5,6 +5,11 @@ A pull request runs an offloaded Linux job on CircleCI only if
 required gate finds the Actions job only under the exact display name the
 entry gives. A renamed job on either side would keep every same-repository
 pull request pending (no result found), so the names are pinned here.
+
+A bundle (several entries with one ``circleci_job``, each with ``job`` and,
+for a matrix job, ``matrix``) is run by scripts/run_offload_bundle.py, which
+finds the job by id and leg: those must name the job whose display name is
+``gha_job``, and the CircleCI job must hand its own name to the script.
 """
 
 from __future__ import annotations
@@ -28,6 +33,13 @@ assert _SPEC and _SPEC.loader
 ci_job_matrix = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = ci_job_matrix
 _SPEC.loader.exec_module(ci_job_matrix)
+_RUNNER_SPEC = importlib.util.spec_from_file_location(
+    "run_workflow_job_steps", ROOT / "scripts" / "run_workflow_job_steps.py"
+)
+assert _RUNNER_SPEC and _RUNNER_SPEC.loader
+run_workflow_job_steps = importlib.util.module_from_spec(_RUNNER_SPEC)
+sys.modules[_RUNNER_SPEC.name] = run_workflow_job_steps
+_RUNNER_SPEC.loader.exec_module(run_workflow_job_steps)
 MAP = ROOT / ".circleci" / "offload.toml"
 CIRCLE = ROOT / ".circleci" / "pr-offload.yml"
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -38,8 +50,60 @@ def _entries() -> list[dict]:
     return tomllib.loads(MAP.read_text(encoding="utf-8"))["job"]
 
 
+def _circleci_jobs() -> list[str]:
+    """Each CircleCI job of the map once, in map order."""
+    return list(dict.fromkeys(e["circleci_job"] for e in _entries()))
+
+
+def _bundle_entries() -> list[dict]:
+    return [e for e in _entries() if "job" in e]
+
+
+def _bundle_jobs() -> list[str]:
+    return list(dict.fromkeys(e["circleci_job"] for e in _bundle_entries()))
+
+
+def _single_jobs() -> list[str]:
+    """CircleCI jobs written out in pr-offload.yml (entries without `job`)."""
+    return [j for j in _circleci_jobs() if j not in set(_bundle_jobs())]
+
+
+def _entry_id(entry: dict) -> str:
+    return f"{entry['circleci_job']}:{entry['workflow']}:{entry['gha_job']}"
+
+
 def _circle() -> dict:
     return yaml.safe_load(CIRCLE.read_text(encoding="utf-8"))
+
+
+def _expanded_runs(steps: list, commands: dict, params: dict | None = None) -> list[str]:
+    """The `run` commands of ``steps`` with each reusable command expanded
+    and its ``<< parameters.x >>`` replaced, in order."""
+    out: list[str] = []
+    for step in steps:
+        if isinstance(step, str):
+            name, args = step, {}
+        else:
+            name, args = next(iter(step.items()))
+            args = args or {}
+        if name == "run":
+            out.append(_substitute(args if isinstance(args, str) else args["command"], params))
+        elif name in commands:
+            specs = commands[name].get("parameters") or {}
+            given = {k: (v or {}).get("default") for k, v in specs.items()}
+            given |= {k: _substitute(str(v), params) for k, v in args.items()}
+            out += _expanded_runs(commands[name]["steps"], commands, given)
+    return out
+
+
+def _substitute(text: str, params: dict | None) -> str:
+    for key, value in (params or {}).items():
+        text = re.sub(rf"<<\s*parameters\.{re.escape(key)}\s*>>", str(value), text)
+    return text
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.replace("\\\n", " ").split())
 
 
 def _workflows_by_name() -> dict[str, tuple[Path, dict]]:
@@ -60,13 +124,23 @@ def test_map_is_not_empty():
     assert _entries()
 
 
-@pytest.mark.parametrize("entry", _entries(), ids=lambda e: e["circleci_job"])
-def test_circleci_job_runs_in_the_pull_request_workflow(entry):
+@pytest.mark.parametrize("circleci_job", _circleci_jobs())
+def test_circleci_job_runs_in_the_pull_request_workflow(circleci_job):
     doc = _circle()
-    assert entry["circleci_job"] in doc["jobs"]
+    assert circleci_job in doc["jobs"]
     workflow = doc["workflows"]["pr-offload"]
     names = [j if isinstance(j, str) else next(iter(j)) for j in workflow["jobs"]]
-    assert entry["circleci_job"] in names
+    assert circleci_job in names
+
+
+def test_map_lists_each_actions_job_once():
+    pairs = [(e["workflow"], e["gha_job"]) for e in _entries()]
+    assert len(pairs) == len(set(pairs))
+
+
+def test_map_has_bundles_and_single_jobs():
+    """Both kinds are in the map, so the checks of both run."""
+    assert _bundle_jobs() and _single_jobs()
 
 
 def test_circleci_workflow_runs_on_pull_request_events_only():
@@ -103,7 +177,7 @@ def _pull_request_jobs_without_offload() -> dict[str, set[str]]:
     return found
 
 
-@pytest.mark.parametrize("entry", _entries(), ids=lambda e: e["circleci_job"])
+@pytest.mark.parametrize("entry", _entries(), ids=_entry_id)
 def test_actions_job_exists_under_the_mapped_name(entry):
     workflows = _workflows_by_name()
     assert entry["workflow"] in workflows, f"no workflow named {entry['workflow']!r}"
@@ -117,7 +191,7 @@ def test_actions_job_exists_under_the_mapped_name(entry):
     )
 
 
-@pytest.mark.parametrize("entry", _entries(), ids=lambda e: e["circleci_job"])
+@pytest.mark.parametrize("entry", _entries(), ids=_entry_id)
 def test_offload_leaves_exactly_the_mapped_job_out(entry):
     """With the offload on, the same-repository pull request no longer runs
     the mapped Actions job, and every other job of the workflow still runs
@@ -132,7 +206,7 @@ def test_offload_leaves_exactly_the_mapped_job_out(entry):
     assert off - on == offloaded & off
 
 
-@pytest.mark.parametrize("entry", _entries(), ids=lambda e: e["circleci_job"])
+@pytest.mark.parametrize("entry", _entries(), ids=_entry_id)
 def test_actions_workflow_leaves_the_job_out_behind_the_switch(entry):
     path, _ = _workflows_by_name()[entry["workflow"]]
     text = path.read_text(encoding="utf-8")
@@ -207,3 +281,101 @@ def test_cpp_abi_check_pull_request_paths_are_within_the_dev_push_paths():
     assert "src/cpp/piper_plus.h" in on["pull_request"]["paths"]
     assert "src/cpp/**" in on["push"]["paths"]
     assert on["push"]["branches"] == ["dev"]
+
+
+# ---------------------------------------------------------------------------
+# Bundles
+# ---------------------------------------------------------------------------
+
+
+def _display_name(doc: dict, job_id: str, leg: dict) -> str:
+    """The name a same-repository pull request run shows for ``job_id`` and
+    the matrix ``leg`` while the offload is off (as ci_job_matrix names it);
+    a reusable-workflow caller's own part (``<caller> / <callee>``)."""
+    job = doc["jobs"][job_id]
+    ctx = ci_job_matrix._context(
+        "pull_request", {}, leg, {"CIRCLECI_PR_OFFLOAD": "false"}
+    )
+    raw = str(job.get("name") or "")
+    shown = ci_job_matrix.evaluate(raw, ctx) if raw else job_id
+    suffix = f" ({', '.join(ci_job_matrix._shown(v) for v in leg.values())})" if leg else ""
+    return f"{shown}{'' if 'matrix.' in raw else suffix}"
+
+
+@pytest.mark.parametrize("entry", _bundle_entries(), ids=_entry_id)
+def test_bundle_entry_names_the_job_and_leg_of_gha_job(entry):
+    """scripts/run_offload_bundle.py runs the job by `job` and `matrix`; the
+    gate looks the result up by `gha_job`. They must be one Actions job."""
+    workflows = _workflows_by_name()
+    assert entry["workflow"] in workflows, f"no workflow named {entry['workflow']!r}"
+    path, doc = workflows[entry["workflow"]]
+    assert entry["job"] in (doc.get("jobs") or {}), (
+        f"{path.name} has no job {entry['job']!r}"
+    )
+    job = doc["jobs"][entry["job"]]
+    given = dict(entry.get("matrix") or {})
+    if "strategy" in job:
+        assert given, f"{path.name}:{entry['job']} is a matrix job; the entry needs `matrix`"
+    # The leg among those the pull request runs with the offload off, as the
+    # step runner picks it (exactly one, or it raises).
+    leg = run_workflow_job_steps.select_matrix(job, given)
+    name = _display_name(doc, entry["job"], leg)
+    if "uses" in job:
+        assert entry["gha_job"].startswith(f"{name} / "), (entry["gha_job"], name)
+    else:
+        assert name == entry["gha_job"], (
+            f"{path.name}:{entry['job']} {given} shows as {name!r}, not {entry['gha_job']!r}"
+        )
+    expanded = [
+        j
+        for j in ci_job_matrix.expand("pull_request", vars={"CIRCLECI_PR_OFFLOAD": "false"})[0]
+        if j.workflow == path.name and j.name == entry["gha_job"]
+    ]
+    assert [j.job.split(" / ")[0] for j in expanded] == [entry["job"]], expanded
+
+
+def _job_runs(name: str) -> list[str]:
+    doc = _circle()
+    return [_flat(t) for t in _expanded_runs(doc["jobs"][name]["steps"], doc["commands"])]
+
+
+@pytest.mark.parametrize("circleci_job", _bundle_jobs())
+def test_bundle_job_runs_its_own_entries_and_stops_when_none_is_selected(circleci_job):
+    call = (
+        "python scripts/run_offload_bundle.py --map .circleci/offload.toml "
+        f"--circleci-job {circleci_job} "
+    )
+    runs = _job_runs(circleci_job)
+    calls = [i for i, t in enumerate(runs) if call in t]
+    select = [i for i in calls if "--select-only" in runs[i]]
+    execute = [i for i in calls if "--select-only" not in runs[i]]
+    assert len(select) == 1 and len(execute) == 1, runs
+    # Nothing selected (exit 3) ends the job green before anything is installed.
+    stop = runs[select[0]]
+    assert '"$rc" -eq 3' in stop and "circleci-agent step halt" in stop
+    assert select[0] < execute[0]
+    assert re.search(r"--cpus \d+", runs[execute[0]]), runs[execute[0]]
+    for text in (runs[select[0]], runs[execute[0]]):
+        assert '--base-sha "$(git rev-parse origin/dev)"' in text
+        assert '--pr-head-sha "$(cat /tmp/pr-head-sha)"' in text
+        assert "--out-dir /tmp/run-steps" in text
+
+
+@pytest.mark.parametrize("circleci_job", _bundle_jobs())
+def test_bundle_job_selects_before_installing(circleci_job):
+    """A pull request that starts none of the bundle's jobs pays for the
+    checkout and the step runner only: the selection comes before the apt
+    install and the cache restore."""
+    doc = _circle()
+    steps = doc["jobs"][circleci_job]["steps"]
+    names = [s if isinstance(s, str) else next(iter(s)) for s in steps]
+    assert names[:3] == ["checkout-merged-with-dev", "setup-step-runner", "bundle-select"]
+    assert names.index("bundle-select") < names.index("restore_cache")
+    assert steps[2]["bundle-select"]["circleci_job"] == circleci_job
+
+
+@pytest.mark.parametrize("circleci_job", _single_jobs())
+def test_single_job_does_not_run_a_bundle(circleci_job):
+    """An entry without `job` is a CircleCI job written out in
+    pr-offload.yml; it does not go through run_offload_bundle.py."""
+    assert not any("run_offload_bundle.py" in t for t in _job_runs(circleci_job))

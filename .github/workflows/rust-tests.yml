@@ -131,6 +131,15 @@ jobs:
   # g2p-rust-ci.yml matrix owns G2P's 1.88/stable coverage on all three OSes.
   msrv:
     name: MSRV (ORT crates, Rust 1.92)
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -305,6 +314,15 @@ jobs:
 
   wasm-test:
     name: piper-wasm wasm-bindgen tests (wasm32)
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -340,6 +358,15 @@ jobs:
 
   fmt:
     name: rustfmt
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
@@ -354,6 +381,15 @@ jobs:
 
   clippy:
     name: clippy
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
@@ -450,7 +486,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+        # same-repository pull request to dev runs the Ubuntu legs on CircleCI
+        # instead (`bundle-rust` of .circleci/offload.toml;
+        # docs/ci/circleci-pilot.md). A push to dev and a forked pull request
+        # run them here.
+        os: >-
+          ${{ fromJSON(
+            github.event_name == 'pull_request' &&
+            github.event.pull_request.base.ref == 'dev' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            vars.CIRCLECI_PR_OFFLOAD != 'false' &&
+            '["windows-latest","macos-latest"]' ||
+            '["ubuntu-24.04","windows-latest","macos-latest"]'
+          ) }}
         python: ['3.11', '3.12', '3.13', '3.14', '3.15']
         # A pull request runs macOS and Windows on 3.13 only and Ubuntu on the
         # oldest, 3.13 (the status-gate name above) and the newest version. A
@@ -514,6 +563,15 @@ jobs:
     name: build (${{ matrix.target }})
     # clippy covers `cargo check` (which a pull request skips).
     needs: [clippy, test]
+    # A same-repository pull request to dev runs clippy on CircleCI
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md), so
+    # it is skipped here, and a skipped need would skip this job too. Run when
+    # the needs succeeded or were skipped, not after a failed or cancelled one
+    # (tests/scripts/test_circleci_offload_needs.py).
+    if: >-
+      ${{ !cancelled() &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:

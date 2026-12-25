@@ -260,7 +260,18 @@ def test_every_file_that_starts_a_selecting_workflow_selects_a_job(workflow: str
         if not ci_job_matrix.path_filter_passes(trigger, [name]):
             continue
         warnings: list[str] = []
-        jobs = ci_job_matrix._jobs_of(path, doc, "pull_request", {}, "", warnings, [name])
+        # With the PR offload off: the selected job may run on CircleCI
+        # instead (.circleci/offload.toml), which is not a missing path.
+        jobs = ci_job_matrix._jobs_of(
+            path,
+            doc,
+            "pull_request",
+            {},
+            "",
+            warnings,
+            [name],
+            vars={"CIRCLECI_PR_OFFLOAD": "false"},
+        )
         assert not warnings, warnings
         if not {j.job for j in jobs} - SELECTING[workflow]:
             idle.append(name)

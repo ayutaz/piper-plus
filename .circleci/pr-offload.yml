@@ -199,6 +199,132 @@ commands:
             - /home/circleci/go/pkg/mod
             - /home/circleci/.cache/go-build
 
+  bundle-select:
+    description: >-
+      End the job green when the pull request starts none of the bundle's
+      Actions jobs (scripts/run_offload_bundle.py --select-only).
+    parameters:
+      circleci_job:
+        type: string
+    steps:
+      - run:
+          # A bundle replaces jobs of several workflows (.circleci/offload.toml).
+          # The script reads each workflow's `pull_request` paths, its
+          # dorny/paths-filter outputs and the job's `if:` and lists the jobs
+          # the pull request would start on Actions with the offload off;
+          # none (exit 3) is the result a pull request without those runs has
+          # today. It runs nothing here.
+          name: Select the << parameters.circleci_job >> jobs the pull request starts
+          command: |
+            set +e
+            python scripts/run_offload_bundle.py --map .circleci/offload.toml \
+              --circleci-job << parameters.circleci_job >> \
+              --base-sha "$(git rev-parse origin/dev)" \
+              --pr-head-sha "$(cat /tmp/pr-head-sha)" \
+              --out-dir /tmp/run-steps --select-only
+            rc=$?
+            set -e
+            if [ "$rc" -eq 3 ]; then
+              echo "The pull request starts none of the << parameters.circleci_job >> jobs; nothing to test."
+              circleci-agent step halt
+            elif [ "$rc" -ne 0 ]; then
+              exit "$rc"
+            fi
+
+  bundle-prepare:
+    description: >-
+      The tools of the Actions runner image the bundle's steps use and
+      cimg/base lacks, and the ISO week the cache keys change with.
+    parameters:
+      apt:
+        description: apt packages (space separated); none when empty
+        type: string
+        default: ""
+    steps:
+      - run:
+          name: Install the Actions runner tools (<< parameters.apt >>) and record the cache week
+          command: |
+            # A new cache entry each ISO week; the prefix key restores the
+            # newest one in between (as go-prepare).
+            date -u +%G-%V > /tmp/bundle-cache-week
+            packages="<< parameters.apt >>"
+            if [ -n "$packages" ]; then
+              sudo apt-get -o Acquire::Retries=3 update
+              # shellcheck disable=SC2086 # one word per package
+              sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends $packages
+            fi
+
+  run-bundle:
+    description: >-
+      Run the Actions jobs of the bundle the pull request starts, one after
+      another in `needs` order in this container
+      (scripts/run_offload_bundle.py; RUNNER_TEMP is /tmp/run-steps/tmp).
+    parameters:
+      circleci_job:
+        type: string
+      cpus:
+        description: the vCPUs of the resource class (`nproc` in the steps)
+        type: integer
+    steps:
+      - run:
+          name: Run the << parameters.circleci_job >> jobs
+          no_output_timeout: 30m
+          command: |
+            # github.event.pull_request.base.sha: the dev the head was merged
+            # with, as Actions compares refs/pull/N/merge with it.
+            python scripts/run_offload_bundle.py --map .circleci/offload.toml \
+              --circleci-job << parameters.circleci_job >> \
+              --base-sha "$(git rev-parse origin/dev)" \
+              --pr-head-sha "$(cat /tmp/pr-head-sha)" \
+              --out-dir /tmp/run-steps --cpus << parameters.cpus >>
+      - store_test_results:
+          path: /tmp/run-steps/test-results
+      - store_artifacts:
+          path: /tmp/run-steps/artifacts
+
+  trim-cargo-target:
+    description: >-
+      Keep the dependencies in src/rust/target, as Swatinem/rust-cache does:
+      drop the workspace crates, test binaries, incremental data, docs and
+      wheels so the cache entry stays small.
+    steps:
+      - run:
+          name: Trim the target directory before saving the cache
+          # Best effort (as rust-tests-ubuntu): the trim only keeps the cache
+          # entry small, so a layout it does not expect must not fail a job
+          # whose tests passed. Every profile (debug, release) of every
+          # target (host, wasm32-unknown-unknown, ...).
+          command: |
+            cd src/rust/target 2>/dev/null || { echo "no src/rust/target"; exit 0; }
+            rm -rf doc wheels package tmp 2>/dev/null || true
+            for prof in debug release */debug */release; do
+              [ -d "$prof" ] || continue
+              (
+                cd "$prof" || exit 0
+                rm -rf incremental examples
+                find . -maxdepth 1 -type f ! -name '*.so*' -delete 2>/dev/null || true
+                for d in deps .fingerprint build; do
+                  [ -d "$d" ] || continue
+                  find "$d" -maxdepth 1 \( -name 'piper*' -o -name 'libpiper*' -o -name 'test_*' \) \
+                    -exec rm -rf {} + 2>/dev/null || true
+                done
+                [ -d deps ] && find deps -maxdepth 1 -type f -perm -u+x ! -name '*.so' -delete 2>/dev/null
+                true
+              )
+            done
+            du -sh . ~/.cargo/registry ~/.rustup ~/.cache/ort.pyke.io 2>/dev/null || true
+
+  prune-uv-cache:
+    description: >-
+      Drop the wheels uv downloaded (torch and the CUDA wheels are GBs) and
+      keep the ones it built, as uv recommends for a CI cache.
+    steps:
+      - run:
+          name: Prune the uv cache for saving (uv cache prune --ci)
+          command: |
+            uv cache prune --ci || true
+            du -sh ~/.cache/uv ~/.cache/pip 2>/dev/null || true
+
 jobs:
   scripts-tests-ubuntu:
     # The Ubuntu axis of scripts-tests.yml (`tests/scripts (ubuntu-latest)`).
@@ -737,6 +863,198 @@ jobs:
           paths:
             - /tmp/run-steps/tmp/openjtalk
 
+  bundle-python:
+    # The short Python jobs of several workflows, the `bundle-python` entries
+    # of .circleci/offload.toml (co-install smoke, consumer environments,
+    # contract checks, Parity Hub, doctest, license / wheel consumers, the
+    # memory regression, pip-audit). scripts/run_offload_bundle.py runs the
+    # ones the pull request starts, from the workflows.
+    executor: ubuntu
+    # medium (2 vCPU / 4 GB) with `--cpus 2`: the jobs mostly install
+    # packages and run pytest, a few minutes each on a 4 vCPU Actions runner.
+    resource_class: medium
+    steps:
+      - checkout-merged-with-dev
+      - setup-step-runner
+      - bundle-select: { circleci_job: bundle-python }
+      # build-essential: the C compiler of the Actions runner image, for a
+      # dependency without a wheel for the Python a step asks for.
+      - bundle-prepare: { apt: build-essential }
+      - restore_cache:
+          keys:
+            - v1-bundle-python-{{ arch }}-{{ checksum "uv.lock" }}-{{ checksum "/tmp/bundle-cache-week" }}
+            - v1-bundle-python-{{ arch }}-
+      - run-bundle: { circleci_job: bundle-python, cpus: 2 }
+      - prune-uv-cache
+      - save_cache:
+          key: v1-bundle-python-{{ arch }}-{{ checksum "uv.lock" }}-{{ checksum "/tmp/bundle-cache-week" }}
+          paths:
+            - /home/circleci/.cache/pip
+            - /home/circleci/.cache/uv
+            - /home/circleci/.cache/run-workflow-job-steps
+
+  bundle-go-dotnet-node:
+    # The short Go, .NET and Node jobs, the `bundle-go-dotnet-node` entries of
+    # .circleci/offload.toml (Go build / lint / CLI / public API /
+    # govulncheck, C# CLI / public API / NuGet audit / cwd regression, the
+    # G2P WASM jobs, npm audit).
+    executor: ubuntu
+    # medium (2 vCPU / 4 GB) with `--cpus 2`: builds and tests of single
+    # modules / projects, no native build.
+    resource_class: medium
+    steps:
+      - checkout-merged-with-dev
+      - setup-step-runner
+      - bundle-select: { circleci_job: bundle-go-dotnet-node }
+      # build-essential: cgo (onnxruntime_go imports "C"; without a C
+      # compiler Go turns cgo off and the package does not build).
+      # libicu74: .NET needs ICU (no invariant globalization in src/csharp).
+      # Both are on the Actions runner image.
+      - bundle-prepare: { apt: build-essential libicu74 }
+      - restore_cache:
+          keys:
+            - v1-bundle-go-dotnet-node-{{ arch }}-{{ checksum "src/go/go.sum" }}-{{ checksum "/tmp/bundle-cache-week" }}
+            - v1-bundle-go-dotnet-node-{{ arch }}-
+      - run-bundle: { circleci_job: bundle-go-dotnet-node, cpus: 2 }
+      - save_cache:
+          key: v1-bundle-go-dotnet-node-{{ arch }}-{{ checksum "src/go/go.sum" }}-{{ checksum "/tmp/bundle-cache-week" }}
+          paths:
+            # Go / .NET SDK / Node / golangci-lint (the tool cache).
+            - /home/circleci/.cache/run-workflow-job-steps
+            - /home/circleci/go/pkg/mod
+            - /home/circleci/.cache/go-build
+            - /home/circleci/.nuget/packages
+            - /home/circleci/.npm
+
+  bundle-rust:
+    # The short Linux jobs of the Rust workflows, the `bundle-rust` entries
+    # of .circleci/offload.toml (G2P Rust tests / features / build, MSRV,
+    # rustfmt, clippy, the wasm32 tests, the piper-plus-python builds, the
+    # public API diff, cargo-audit, the Rust CLI). The long `tests
+    # (ubuntu-24.04)` job is rust-tests-ubuntu.
+    executor: ubuntu
+    # large (4 vCPU / 8 GB) with `--cpus 4`, as rust-tests-ubuntu: several
+    # toolchains and feature sets are built one after another, and the onnx
+    # builds link a static ONNX Runtime (medium, 4 GB, risks an OOM kill).
+    resource_class: large
+    environment:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+    steps:
+      - checkout-merged-with-dev
+      - setup-step-runner
+      - bundle-select: { circleci_job: bundle-rust }
+      # build-essential: the linker and the C code of the build scripts
+      # (ring, ...). pkg-config: alsa-sys (the `playback` feature; the steps
+      # install libasound2-dev themselves). cmake: an sdist build (onnx) for
+      # a Python without wheels. All on the Actions runner image.
+      - bundle-prepare: { apt: build-essential pkg-config cmake }
+      - restore_cache:
+          # The toolchains (rustup installs them when the step asks), the
+          # registry, the dependency build, the ONNX Runtime download of
+          # ort-sys and the tools cargo / install-action install.
+          keys:
+            - v1-bundle-rust-{{ arch }}-{{ checksum "src/rust/Cargo.lock" }}-{{ checksum "/tmp/bundle-cache-week" }}
+            - v1-bundle-rust-{{ arch }}-
+      - run-bundle: { circleci_job: bundle-rust, cpus: 4 }
+      - trim-cargo-target
+      - save_cache:
+          key: v1-bundle-rust-{{ arch }}-{{ checksum "src/rust/Cargo.lock" }}-{{ checksum "/tmp/bundle-cache-week" }}
+          paths:
+            - /home/circleci/.cargo/bin
+            - /home/circleci/.cargo/registry/index
+            - /home/circleci/.cargo/registry/cache
+            - /home/circleci/.cargo/git/db
+            - /home/circleci/.rustup
+            - /home/circleci/.cache/ort.pyke.io
+            - /home/circleci/.cache/run-workflow-job-steps
+            - src/rust/target
+
+  bundle-cross-runtime:
+    # Every job of Runtime Parity Deep and Integration Tests (Issue #426),
+    # the `bundle-cross-runtime` entries of .circleci/offload.toml: the later
+    # jobs download what the earlier ones upload, so the chain runs in one
+    # container.
+    executor: ubuntu
+    # medium (2 vCPU / 4 GB) with `--cpus 2`, as multilingual-tts-ubuntu
+    # for the C++ builds; ccache keeps the rebuilds short.
+    resource_class: medium
+    environment:
+      CCACHE_DIR: /home/circleci/.ccache
+      CCACHE_MAXSIZE: 1G
+      CCACHE_COMPRESS: "1"
+      # `cmake --build` of the Ninja build (cpp-integration) passes no -j,
+      # and Ninja counts the host's CPUs here; 2 is the vCPUs of medium.
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+    steps:
+      - checkout-merged-with-dev
+      - setup-step-runner
+      - bundle-select: { circleci_job: bundle-cross-runtime }
+      # build-essential: cargo and cgo (dump-rust, dump-go, rust-integration).
+      # cmake: `cmake -E tar` of the ONNX Runtime NuGet install (ort-cache).
+      # libicu74: .NET (dump-csharp, csharp-integration). ccache: below. The
+      # C++ jobs install their own build tools.
+      - bundle-prepare: { apt: build-essential cmake libicu74 ccache }
+      - run:
+          name: Put ccache first on the PATH and record the ccache key
+          command: |
+            # As multilingual-tts-ubuntu: /usr/lib/ccache wraps every gcc /
+            # g++ the builds start, the build trees are at the same paths
+            # every run, and the key changes each ISO week and on a CMake
+            # change.
+            echo 'export PATH="/usr/lib/ccache:$PATH"' >> "$BASH_ENV"
+            { cat /tmp/bundle-cache-week CMakeLists.txt cmake/*.cmake; } | sha256sum > /tmp/bundle-ccache-key
+            cat src/rust/Cargo.lock src/go/go.sum uv.lock .github/actions/ort-cache/action.yml \
+              .github/workflows/runtime-parity-deep.yml .github/workflows/integration-tests-issue-426.yml \
+              /tmp/bundle-cache-week | sha256sum > /tmp/bundle-deps-key
+      - restore_cache:
+          keys:
+            - v1-bundle-cross-runtime-ccache-{{ arch }}-{{ checksum "/tmp/bundle-ccache-key" }}
+            - v1-bundle-cross-runtime-ccache-{{ arch }}-
+      - restore_cache:
+          keys:
+            - v1-bundle-cross-runtime-deps-{{ arch }}-{{ checksum "/tmp/bundle-deps-key" }}
+            - v1-bundle-cross-runtime-deps-{{ arch }}-
+      - run:
+          name: Reset the ccache statistics
+          command: ccache -z
+      - run-bundle: { circleci_job: bundle-cross-runtime, cpus: 2 }
+      - run:
+          name: ccache statistics
+          when: always
+          command: ccache -s || true
+      - trim-cargo-target
+      - prune-uv-cache
+      - save_cache:
+          key: v1-bundle-cross-runtime-ccache-{{ arch }}-{{ checksum "/tmp/bundle-ccache-key" }}
+          paths:
+            - /home/circleci/.ccache
+      - save_cache:
+          key: v1-bundle-cross-runtime-deps-{{ arch }}-{{ checksum "/tmp/bundle-deps-key" }}
+          paths:
+            # cargo (toolchains, registry, dependency build, ort-sys's ORT)
+            - /home/circleci/.cargo/bin
+            - /home/circleci/.cargo/registry/index
+            - /home/circleci/.cargo/registry/cache
+            - /home/circleci/.cargo/git/db
+            - /home/circleci/.rustup
+            - /home/circleci/.cache/ort.pyke.io
+            - src/rust/target
+            # Go modules and build cache
+            - /home/circleci/go/pkg/mod
+            - /home/circleci/.cache/go-build
+            # Go / .NET SDK / Node / uv (the tool cache), the NuGet / npm /
+            # uv downloads and the ort-cache entries (RUNNER_TEMP/ort-cache)
+            - /home/circleci/.cache/run-workflow-job-steps
+            - /home/circleci/.nuget/packages
+            - /home/circleci/.npm
+            - /home/circleci/.cache/uv
+            - /tmp/run-steps/tmp/ort-cache
+
 workflows:
   pr-offload:
     # Pull request events only (opened / synchronize / reopened ...). The
@@ -751,3 +1069,7 @@ workflows:
       - multilingual-tts-ubuntu
       - go-unit-test-ubuntu
       - go-openjtalk
+      - bundle-python
+      - bundle-go-dotnet-node
+      - bundle-rust
+      - bundle-cross-runtime

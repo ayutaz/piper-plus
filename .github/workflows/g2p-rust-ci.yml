@@ -94,6 +94,16 @@ jobs:
             toolchain: "1.88"
           - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
             toolchain: "1.88"
+          # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+          # same-repository pull request to dev runs both Ubuntu entries on
+          # CircleCI instead (`bundle-rust` of .circleci/offload.toml;
+          # docs/ci/circleci-pilot.md). A push to dev and a forked pull
+          # request run them here.
+          - os: >-
+              ${{ github.event_name == 'pull_request' &&
+              github.event.pull_request.base.ref == 'dev' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              vars.CIRCLECI_PR_OFFLOAD != 'false' && 'ubuntu-24.04' || '' }}
     steps:
       - uses: actions/checkout@v6.1.0
 
@@ -117,6 +127,15 @@ jobs:
 
   test-features:
     name: feature flags
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
@@ -141,6 +160,15 @@ jobs:
 
   build:
     name: build
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-latest
     needs: [test]
     timeout-minutes: 10

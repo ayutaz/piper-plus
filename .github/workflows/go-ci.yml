@@ -391,6 +391,17 @@ jobs:
           files: ${{ runner.temp }}/go-test.log
 
   build:
+    # A pull request builds the Linux entry only. Unless the repository
+    # variable CIRCLECI_PR_OFFLOAD is `false`, a same-repository pull request
+    # to dev builds it on CircleCI instead (`bundle-go-dotnet-node` of
+    # .circleci/offload.toml; docs/ci/circleci-pilot.md), so the job is left
+    # out here: the matrix would be empty. A push to dev and a forked pull
+    # request build here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -441,6 +452,15 @@ jobs:
           retention-days: 7
 
   lint:
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-go-dotnet-node` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

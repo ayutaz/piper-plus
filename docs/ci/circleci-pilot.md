@@ -418,10 +418,11 @@ gate が対応表の job について CircleCI の結果も読む。
 | 部品 | 役割 |
 |---|---|
 | `.circleci/pr-offload.yml` | GitHub App pipeline が読む config。trigger は「PR opened or pushed to, default branch and tag pushes」。workflow `pr-offload` は `pipeline.event.name == "pull_request"` のときだけ動く (同じ trigger で起動する `dev` への push の pipeline では job を作らない)。各 job は head に `origin/dev` を merge してから検査し、Actions が checkout する merge ref (`refs/pull/<N>/merge`) と同じ中身を見る。結果は commit status `ci/circleci: <job>` として PR の head に付く |
-| `.circleci/offload.toml` | CircleCI の job と、それが置き換える Actions の job (workflow 名 `workflow` / PR の run での job 表示名 `gha_job`) の対応表。載っている job だけが offload の対象 |
+| `.circleci/offload.toml` | CircleCI の job と、それが置き換える Actions の job (workflow 名 `workflow` / PR の run での job 表示名 `gha_job`) の対応表。載っている job だけが offload の対象。1 つの CircleCI job が複数の Actions job を置き換える **bundle** は、同じ `circleci_job` の entry を並べ、各 entry に job id `job` と、matrix の job なら leg の値 `matrix` を書く (`workflow` / `gha_job` の組は 1 回だけ) |
 | repo 変数 `CIRCLECI_PR_OFFLOAD` | `false` でないとき (未設定を含む)、対応表に載った Actions の job は、同じリポジトリから `dev` への PR で外れる (例: `scripts-tests.yml` の matrix)。fork の PR、`dev`・`main` への push では外れない |
 | `scripts/check_circleci_offload.py` | required gate の中で、対応表の job ごとに「Actions の job が success」か「CircleCI の status が success」のどちらかを求める |
-| `scripts/run_workflow_job_steps.py` | Actions の job の step を workflow から読み、Actions と同じ規則 (`if:`、`env:`、`$GITHUB_OUTPUT` などの受け渡し、shell (`bash -e {0}` のような指定も)、`defaults.run`、`timeout-minutes`、`hashFiles()`) で実行する。matrix の job は `--matrix KEY=VALUE` で 1 本を選び (offload を off にしたときに PR が回す leg の中から。無ければ失敗)、reusable workflow を呼ぶ job は `with:` を型どおりに評価して callee の job を回す。ローカルの composite action (`./.github/actions/...`) は step ごとに `inputs` / `outputs` 付きで回す。CircleCI の `lint-gates`・`multilingual-tts-ubuntu`・`go-unit-test-ubuntu`・`go-openjtalk` がこれで回るので、step を写さず、workflow に足した step は CircleCI でも回る。action は代わりの実装がある分だけ (markdownlint-cli2・gitleaks・lychee・Go・.NET SDK・uv のバイナリ、setup-python は版が違えば uv の venv、checkout・upload-artifact、`actions/cache` は path が全部あれば hit (CircleCI の `restore_cache` が置いたもの)・save はしない、PR へのコメントと Codecov は skip、`dorny/test-reporter` の dotnet-trx は JUnit XML にして CircleCI の test results へ)。`--cpus N` は N を返す `nproc` を PATH の先頭に置く。代わりの無い action と、token・`secrets.*`・PR の label / 番号を読む `run:` step は、CircleCI の job を失敗させる (`tests/scripts/test_run_workflow_job_steps.py` が PR の時点で検出する)。例外は `github.token` を `GITHUB_TOKEN` / `GH_TOKEN` の env に渡すだけの値で、空で回す (ort-cache の Download step。使い道は android の fallback だけ) |
+| `scripts/run_offload_bundle.py` | bundle の CircleCI job が呼ぶ。対応表から自分の `circleci_job` の entry (`job` を持つもの) を読み、PR の変更ファイル (fork 点から head まで) で `scripts/ci_job_matrix.py` の `expand()` を offload を off にして評価し、Actions がこの PR で回す job だけを選ぶ (workflow の paths、dorny/paths-filter の outputs、job の `if:` が反映される。`.circleci/` か runner が変わったら全部)。選んだ job を同じ container で workflow の `needs` の順に 1 つずつ `run_workflow_job_steps.py` で回す。前の job の `outputs` と結果は後の job の `needs.<id>` に渡し (bundle に無い dorny/paths-filter の job は変更ファイルから outputs を作る)、job の `if:` は Actions の規則 (status 関数が無ければ `success()`) で判定し、upload-artifact したものは同じ container の download-artifact で受け取れる。Actions の job は毎回きれいな checkout から始まるので、2 つ目以降の job の前に `git checkout -- .` と `git clean -fdq` で戻す (ignored の build cache は残す)。`--select-only` は選ぶだけで、1 件も無ければ exit 3 (CircleCI の job はそこで緑で止まる)。1 つでも失敗すれば exit 1 |
+| `scripts/run_workflow_job_steps.py` | Actions の job の step を workflow から読み、Actions と同じ規則 (`if:`、`env:`、`$GITHUB_OUTPUT` などの受け渡し、shell (`bash -e {0}` のような指定も)、`defaults.run`、`timeout-minutes`、`hashFiles()`) で実行する。matrix の job は `--matrix KEY=VALUE` で 1 本を選び (offload を off にしたときに PR が回す leg の中から。無ければ失敗)、reusable workflow を呼ぶ job は `with:` を型どおりに評価して callee の job を回す。ローカルの composite action (`./.github/actions/...`) は step ごとに `inputs` / `outputs` 付きで回す。CircleCI の `lint-gates`・`multilingual-tts-ubuntu`・`go-unit-test-ubuntu`・`go-openjtalk` がこれで回るので、step を写さず、workflow に足した step は CircleCI でも回る。action は代わりの実装がある分だけ (markdownlint-cli2・gitleaks・lychee・Go・.NET SDK・uv のバイナリ、setup-python は版が違えば uv の venv、checkout・upload-artifact、`actions/cache` は path が全部あれば hit (CircleCI の `restore_cache` が置いたもの)・save はしない、PR へのコメントと Codecov は skip、`dorny/test-reporter` の dotnet-trx は JUnit XML にして CircleCI の test results へ、setup-node は nodejs.org の tarball を `SHASUMS256.txt` で照合して入れる、download-artifact は同じ CircleCI job の前の job が upload-artifact で置いたものを copy、dtolnay/rust-toolchain は rustup で toolchain・component・target を入れて `rustup default`、Swatinem/rust-cache は何もしない (CircleCI の `save_cache` が target を持つ)、taiki-e/install-action は action 自身の manifest (その ref の版・URL・sha256) の prebuilt を入れ、無ければ `cargo install --locked`、golangci-lint-action は release の binary を checksum で照合して `golangci-lint run`、dorny/paths-filter は fork 点から head までの変更ファイルに filter を当てて outputs を作る)。`--cpus N` は N を返す `nproc` を PATH の先頭に置く。代わりの無い action と、token・`secrets.*`・PR の label / 番号を読む `run:` step は、CircleCI の job を失敗させる (`tests/scripts/test_run_workflow_job_steps.py` が PR の時点で検出する)。例外は `github.token` を `GITHUB_TOKEN` / `GH_TOKEN` の env に渡すだけの値で、空で回す (ort-cache の Download step。使い道は android の fallback だけ) |
 | `scripts/report_circleci_usage.py` | 公開 API (token 不要) から、期間の job ごとの回数・分・credit・月換算を表にする ([月の使用量の確かめ方](#月の使用量の確かめ方)) |
 | `.github/workflows/required_status_check_gate.yml` | `workflow_run` に加えて `status` イベント (context が `ci/circleci: <job>` の形で、state が pending でないもの) でも起動し、CircleCI の結果が届いたときに判定し直す。offload の検査結果は `--circleci-offload-report` で集計に入る。対応表と検査スクリプトは protected `dev` から読む |
 | `scripts/check_circleci_required_route.py` | 手動 pilot の経路 (merge SHA の allowlist `CIRCLECI_TRUSTED_MERGE_SHAS`)。対応表に Ubuntu 軸があり allowlist が空なら、Ubuntu の job が無いことを失敗にせず offload の検査に任せる |
@@ -429,6 +430,8 @@ gate が対応表の job について CircleCI の結果も読む。
 テスト: `tests/scripts/test_check_circleci_offload.py` (判定)、
 `tests/scripts/test_circleci_offload_contract.py` (対応表の両側の job が実在し、名前が一致すること。名前は `scripts/ci_job_matrix.py` で offload を off にした PR の job 一覧 (matrix を展開し、reusable workflow は `<caller> / <callee>`) と照らし、offload を on にしたとき対応表の job だけが消えることも確かめる)、
 `tests/scripts/test_run_workflow_job_steps.py` (step の runner と、offload した job の step がすべて CircleCI で回せること)、
+`tests/scripts/test_run_offload_bundle.py` (bundle の選び方・`needs` の順と outputs・artifact の受け渡し・job 間の掃除と、対応表の bundle の全 entry が解決でき plan に回せない step が無いこと)、
+`tests/scripts/test_circleci_offload_needs.py` (job ごと offload した job を `needs` に持つ、Actions に残る job が skipped で黙って止まらないこと)、
 `tests/scripts/test_report_circleci_usage.py` (使用量の集計)、
 `tests/scripts/test_check_circleci_required_route.py`、
 `tests/scripts/test_required_gate_workflow_contract.py`。
@@ -445,6 +448,8 @@ gate が対応表の job について CircleCI の結果も読む。
 | Actions の job が無く、CircleCI の status が success | ok |
 | Actions の job が無く、CircleCI の status が無い・pending | pending |
 | Actions の job が無く、CircleCI の status が failure / error | failure |
+
+bundle の entry は、どれも同じ status `ci/circleci: <bundle>` を見る。bundle は PR が回す job だけを実行し、1 つでも失敗すれば status が failure になるので、entry ごとの判定でも bundle 全体でも同じ結論になる。
 
 判断は repo 変数ではなく、実際に走った結果で行う。PR が開いている途中で変数を切り替えても、
 Actions でも CircleCI でも走っていない job は pending のまま残り、緑にはならない。
@@ -513,6 +518,7 @@ CircleCI の status も来ないので、gate は pending のまま止まる (�
   だけ、その job を外す。fork の PR と push では外さない。
 - `tests/scripts/test_circleci_offload_contract.py` が、両側の job の実在と名前の一致を検査する。
   名前がずれると、同じリポジトリの PR は全部 pending のままになる。
+- 短い job は bundle にまとめる。`.circleci/offload.toml` に同じ `circleci_job` の entry を足し、`job` (job id) と、matrix の job なら `matrix` (leg の値) を書く。CircleCI 側は既存の bundle job (`bundle-python` など) なら何も足さなくてよい (`scripts/run_offload_bundle.py` が対応表から読む)。新しい bundle は `bundle-select` → `bundle-prepare` → `run-bundle` の command で書く。artifact を後の job が download する workflow は、渡し先の job も同じ bundle に入れる (`bundle-cross-runtime`)。job ごと外した job を Actions に残る job が `needs` に持つと、その job は skipped になって黙って回らなくなるので、残る job の `if:` を `!cancelled() && !contains(needs.*.result, 'failure')` の形にする (`tests/scripts/test_circleci_offload_needs.py` が検出する)。
 - step の多い job は、step を写さずに `scripts/run_workflow_job_steps.py` で workflow から読んで回す
   (`lint-gates`)。GitHub の token や PR の label を読む step は、Actions に残す job に分ける
   (`lint-gates.yml` の `lint-github`)。
@@ -542,6 +548,10 @@ CircleCI の status も来ないので、gate は pending のまま止まる (�
 | `go-unit-test-ubuntu` | `unit-test (ubuntu-24.04)` (Go CI) | step は runner が `go-ci.yml` から読む。setup-go は `src/go/.go-version` の最新 patch を go.dev から入れ、Go と module / build cache を週ごとの key で持つ。Codecov の upload は skip (Actions でも `continue-on-error` で、判定に使う check は無い)。sparse checkout ではなく全体を checkout する |
 | `go-openjtalk` | `openjtalk` (Go CI) | 同上。OpenJTalk の build は `restore_cache` (key は `src/go/scripts/build-openjtalk.sh`) で持ち、runner の `actions/cache/restore` が hit にする。Actions 側は PR で pinned の 1 本しか回らないので job の `if:` で外す |
 | `cpp-abi-check` | `ABI diff (libpiper_plus.so head vs base)` (C++ ABI Compliance Check) | apt の道具・configure の flag は同じ (契約テストで揃える)。base は `origin/dev` (Actions の `pull_request.base.sha` に当たる。head は dev と merge 済みなので、fork 点と比べると dev 側の ABI 変更まで PR の差分に入る)。build は `-j2`。ccache は `restore_cache` / `save_cache` (key は ORT の版・`CMakeLists.txt`・`cmake/*.cmake` の checksum、前方一致で直近を拾う)。report は artifact `abi-compat-report` |
+| `bundle-python` (bundle) | `piper-tts + piper-plus in clean venv (Python 3.13)` (Co-install Smoke)、`python-environments` (CLI and Python consumer contracts)、`contract-checks (ubuntu-latest)` (Extended contract gates)、`parity` (Parity Hub)、`pytest --doctest-modules` (Python Doctest)、`gates`・`Wheels (ubuntu-24.04, Python 3.11 / 3.13 / 3.14)` (Python license and wheel consumers)、`Peak RSS per language (Ubuntu)` (Memory regression)、`pip-audit (Python)` (Security Audit) | medium・`--cpus 2`。PR へのコメント (memory の github-script) は付かない。pip / uv の cache と tool cache を週ごとの key で持つ。`python-license.yml` の `changes` は Windows / macOS の Wheels が使うので Actions に残し、bundle では同じ filter を変更ファイルに当てる |
+| `bundle-go-dotnet-node` (bundle) | `build (ubuntu-24.04, linux, amd64, piper-plus-linux-amd64)`・`lint` (Go CI)、`cli (go)`・`cli (csharp)` (CLI and Python consumer contracts)、`go-public-api`・`csharp-public-api` (public-api-diff)、`govulncheck (Go)`・`nuget-audit (.NET)`・`npm audit (src/wasm/openjtalk-web)`・`npm audit (src/wasm/g2p)` (Security Audit)、`regression` (CSharp deleted working directory regression)、`lint`・`test (ubuntu-latest, node 24.x)`・`size-check` (G2P WASM CI) | medium・`--cpus 2`。apt で build-essential (cgo) と libicu74 (.NET) を入れる。Go の module / build cache、NuGet・npm の cache、tool cache (Go・.NET SDK・Node・golangci-lint) を持つ。Go CI の `docker-build` は Docker の build なので Actions に残す |
+| `bundle-rust` (bundle) | `test (ubuntu-24.04, stable / 1.88)`・`feature flags`・`build` (G2P Rust CI)、`MSRV (ORT crates, Rust 1.92)`・`rustfmt`・`clippy`・`piper-wasm wasm-bindgen tests (wasm32)`・`piper-plus-python build` の Ubuntu 3 本 (rust-tests)、`rust-public-api` (public-api-diff)、`cargo-audit (Rust)` (Security Audit)、`cli (rust)` (CLI and Python consumer contracts) | large・`--cpus 4` (onnx の build は ORT を静的に link する。`rust-tests-ubuntu` と同じ理由)。toolchain (`~/.rustup`)、registry、`src/rust/target` (workspace crate の成果物は保存前に消す)、ort-sys の ORT、install-action の道具を週ごとの key で持つ。rust-tests の `build (x86_64-unknown-linux-gnu)` は clippy を `needs` に持つので、clippy が skipped でも回る `if:` にした |
+| `bundle-cross-runtime` (bundle) | Runtime Parity Deep の全 job (`dump-python` / `dump-rust` / `dump-go` / `dump-csharp` / `dump-cpp` / `dump-wasm` → `compare`)、Integration Tests (Issue #426) の全 job (`Build fixture (Python + torch)` → Python / Rust / C++ / C# の integration) | medium・`--cpus 2`、`CMAKE_BUILD_PARALLEL_LEVEL=2`。後の job が前の job の artifact を download するので、workflow の全 job を 1 つの container で回す (段が無くなる)。ccache と cargo・Go・tool cache・ort-cache を持つ。compare の sticky comment は付かず、差分の表は artifact と log に残る |
 
 `cpp-abi-check.yml` の PR の paths は、C ABI を決めるファイル (`src/cpp/piper_plus.h`、
 `src/cpp/piper_plus_c_api.cpp`、共有ライブラリの flag を決める `CMakeLists.txt` と
@@ -610,6 +620,52 @@ Actions に残したもの:
 Rust を large にしたのは、2 CPU / 4 GB では onnx の test binary のリンクがメモリ不足で落ちたため
 (手元の再現)。`dev` への push でも pipeline は起動するが、workflow `pr-offload` は job を作らない。
 job を足すときは、`report_circleci_usage.py` で 1 回の credit を確かめてこの表を書き直す。
+
+#### bundle の見積もり (2026-12-25、まだ CircleCI で回していない)
+
+bundle は、短い Linux の job を道具ごとに 4 本の CircleCI の job にまとめ、Actions の job の本数と
+`needs` の段を減らすためのもの。1 回の時間は、元の job の Actions の実測 (4 vCPU、cache あり) の和に、
+checkout・apt・cache の restore の約 1 分を足した見込み。PR が回す job だけを実行するので、paths に
+当たる job が少ない push ほど短い。
+
+| CircleCI の job | resource class | 置き換える Actions の job | 全部回すとき (見込み) | 何も選ばれないとき |
+|---|---|---|---|---|
+| `bundle-python` | medium (10/分) | 11 本 | Actions の和 5.1 分 → 約 7 分・約 70 | 10 |
+| `bundle-go-dotnet-node` | medium (10/分) | 14 本 | Actions の和 8.3 分 → 約 11 分・約 110 | 10 |
+| `bundle-rust` | large (20/分) | 14 本 | Actions の和 16 分 → 約 14〜16 分・約 280〜320 | 20 |
+| `bundle-cross-runtime` | medium (10/分) | 12 本 | Actions の和 11 分 (4 vCPU) → 2 vCPU で約 15 分・約 150 | 10 |
+
+- 1 回の push で、全部の bundle が全部の job を回すと約 630 credit、何も選ばれないと 50 credit。
+  ふつうの PR は 1〜2 の領域しか変えないので、約 100〜300 credit と見込む。
+- 普段のペース (月約 1,340 回の push) に当てると、月約 25〜37 万の追加になる (`bundle-rust` が
+  約半分)。今までの job (月約 32 万) と合わせると目安を超えるので、有効にした後
+  `report_circleci_usage.py` で実測し、超えるなら「対応表から外す候補」の上から外す。外す順の目安は
+  `bundle-rust` (1 回が最も高い)、`bundle-cross-runtime`。bundle の一部の job だけを外すときは、
+  対応表の entry とその job の Actions 側の条件を消す。
+- Actions の Linux の job (paths を無視した最大の場合) は 174 本から 123 本に減る。`needs` の段は、
+  G2P Rust CI・G2P WASM CI が 2 段から 1 段に、Runtime Parity Deep・Integration Tests (Issue #426)
+  は Actions から消える (CircleCI の 1 本の job の中で順に回る)。
+
+bundle に入れなかった job と理由:
+
+- `ci.yml` の `release-contract`・`wasm-onnx-contract`: ruleset の必須 check `ci-required` が
+  `--always-run` で成功を求めている (skipped を失敗とする)。外すには `ci-required` の判定を変える
+  必要があり、名前と存在を変えない約束の check に手を入れることになるので見送った。
+- `cli-help-extract.yml` (`select` → `extract (*)` → `drift-check`): `extract` は Actions の cache
+  (dev で保存した build 済みの CLI、`./.github/actions/build-cli`) に頼っており、CircleCI では毎回
+  source から build する (C++ の CLI は Actions でも timeout 30 分)。matrix も前段の outputs で決まる。
+- `public-base-runtime.yml` (`prepare` → `infer (*)` → `summarize`): 6 つのランタイムの推論と
+  公開 model の download を 1 本に並べると長く、`infer` の matrix も前段の outputs で決まる。
+- `wasm-build.yml` の `wasm-build / build (*)` と `wasm-test`: reusable workflow の中の matrix
+  (runner が未対応) と emscripten の build。
+- `test-webassembly.yml`: emscripten-core/setup-emsdk の代わりが無い。
+- `kotlin-g2p-ci.yml` の `Native x86_64`: setup-java と Android NDK、artifact を後段の Gradle の
+  job (Actions に残る) へ渡す。
+- `release-shared-lib.yml` の `Build linux-x64`: C++ の build で短くなく、bundle にまとめる相手がいない。
+- `go-ci.yml` の `docker-build`、`security-audit.yml` の `trivy-docker (*)`: Docker の build。
+- `pr-metadata.yml`、`security-audit.yml` の `Dependency Review (PR)`・`changes`、CodeQL: GitHub の
+  API・token や PR の本文を使う (`changes` は Actions に残る trivy が使う)。
+- `python-license.yml` の `changes`: Windows / macOS の Wheels が使う。
 
 ### 月の使用量の確かめ方
 

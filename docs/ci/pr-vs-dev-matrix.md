@@ -408,6 +408,14 @@ credit、同時 30 本)、macOS / Windows は小さいので、Linux の job だ
   E2E (`Build and test multilingual TTS (ubuntu-latest) / Build on ubuntu-latest`。PR ではこの 1 本しか回らない
   ので job の `if:` で外す)、Go CI の `unit-test (ubuntu-24.04)` と `openjtalk`。`python-tests` の Ubuntu、
   C# の Ubuntu、Go の `integration-test` は credit の予算で Actions に残した。
+- 短い Linux の job は、道具ごとの 4 本の bundle (`bundle-python`・`bundle-go-dotnet-node`・`bundle-rust`・
+  `bundle-cross-runtime`) にまとめて CircleCI で回す。1 本の CircleCI の job が、対応表の複数の entry
+  (同じ `circleci_job`) の Actions の job を、PR が Actions で回すものだけ `needs` の順に同じ container で
+  実行する (`scripts/run_offload_bundle.py`)。Runtime Parity Deep と Integration Tests (Issue #426) は
+  artifact を後の job へ渡すので workflow の全 job を bundle に入れ、Actions の段が無くなる。job ごと外した
+  job を `needs` に持つ Actions の job は、`!cancelled() && !contains(needs.*.result, 'failure')` の形の
+  `if:` にして、skipped の need で止まらないようにする。一覧・外した job と理由・credit の見積もりは
+  [`circleci-pilot.md`](circleci-pilot.md) の「移した job」と「bundle の見積もり」。
 - `cpp-abi-check.yml` は PR では C ABI を決めるファイル (`src/cpp/piper_plus.h`、
   `src/cpp/piper_plus_c_api.cpp`、共有ライブラリの CMake) だけで起動し、dev への push では
   `src/cpp/**`・`cmake/**`・`CMakeLists.txt` の全部で起動する。
