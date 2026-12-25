@@ -21,6 +21,17 @@ start only on a C++ build input (docs/ci/pr-vs-dev-matrix.md):
 * ``scripts-tests.yml``: a pull request runs macOS (bash 3.2, BSD tools) only
   when a shell input changes; the skipped job keeps its name, which the
   CircleCI route of the required gate accepts. Windows runs every time.
+* ``python-tests.yml``, ``rust-tests.yml`` (``test`` and ``python-bindings``),
+  ``csharp-ci.yml``, ``ci.yml`` (``cpp-tests``) and ``test-japanese-tts.yml``:
+  a pull request runs the macOS entry only when a macOS input changes (the
+  workflow, the dependency manifests and locks, the sources with a macOS
+  branch, the Apple build files). The entry is left out of the matrix; a push
+  to dev runs it. ``MACOS_BRANCH_SOURCES`` below checks that every source
+  with a macOS branch is in the filter of the workflow that tests it.
+* ``release-shared-lib.yml``: the G2P xcframework jobs run on a G2P FFI /
+  Swift input, the macOS shared-library build on a CMake file with an
+  ``APPLE`` branch. ``swift-g2p-ci.yml`` starts on the Swift sources, the
+  FFI surface and the fixtures its tests open, not on any G2P crate change.
 
 Each case names changed files, the jobs a pull request starts (``runs``) and
 does not start (``skips``). ``dev`` lists the skipped jobs a push to dev with
@@ -30,7 +41,9 @@ the same files must start. Keys are ``workflow::name`` of
 
 from __future__ import annotations
 
+import functools
 import importlib.util
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -60,6 +73,24 @@ ARM64_ML = "test-arm64-multilingual.yml::Test Multilingual TTS on ARM64"
 WASM = "g2p-wasm-ci.yml::test ({os}, node 24.x)"
 SCRIPTS_MAC = "scripts-tests.yml::tests/scripts (macos-latest)"
 SCRIPTS_WIN = "scripts-tests.yml::tests/scripts (windows-latest)"
+PY_MAC = "python-tests.yml::python-tests (macos-latest, 3.13)"
+PY_WIN = "python-tests.yml::python-tests (windows-latest, 3.13)"
+RUST_MAC = "rust-tests.yml::tests (macos-latest)"
+RUST_WIN = "rust-tests.yml::tests (windows-latest)"
+BIND_MAC = "rust-tests.yml::piper-plus-python build (macos-latest, 3.13)"
+BIND_WIN = "rust-tests.yml::piper-plus-python build (windows-latest, 3.13)"
+CS_MAC = "csharp-ci.yml::build-and-test (macos-15)"
+CS_MAC_LATEST = "csharp-ci.yml::build-and-test (macos-latest)"
+CS_WIN = "csharp-ci.yml::build-and-test (windows-latest)"
+CPP_MAC = "ci.yml::cpp-tests / C++ Release on macos-latest"
+CPP_WIN = "ci.yml::cpp-tests / C++ Debug on windows-2022"
+JA_WIN = "test-japanese-tts.yml::Build and test Japanese TTS (windows-latest) / Build on windows-latest"
+SHARED_MAC = "release-shared-lib.yml::Build macos-arm64"
+SHARED_LINUX = "release-shared-lib.yml::Build linux-x64"
+G2P_APPLE = "release-shared-lib.yml::Build piper-plus-g2p Apple ios-arm64"
+G2P_ASSEMBLE = "release-shared-lib.yml::Assemble piper_plus_g2p.xcframework"
+SWIFT = "swift-g2p-ci.yml::swift test (PiperPlusG2PTests, macOS, Xcode 16.4)"
+G2P_RUST_MAC = "g2p-rust-ci.yml::test (macos-latest, stable)"
 
 CASES = {
     "python-runtime-source": {
@@ -94,20 +125,21 @@ CASES = {
     },
     "uv-lock": {
         "files": ["uv.lock"],
-        "runs": {WHEEL_MAC, WHEEL_WIN},
+        "runs": {WHEEL_MAC, WHEEL_WIN, PY_MAC},
         "skips": set(),
         "dev": set(),
     },
     "cpp-source": {
+        # piper.cpp has an `__APPLE__` branch.
         "files": ["src/cpp/piper.cpp"],
-        "runs": {JA_MAC, ML_LINUX, BUILD_ALL_LINUX, ARM64_ML},
+        "runs": {JA_MAC, CPP_MAC, ML_LINUX, BUILD_ALL_LINUX, ARM64_ML},
         "skips": {IOS_SMOKE, CAPI},
         "dev": set(),
     },
     "cmake": {
         "files": ["CMakeLists.txt"],
-        "runs": {JA_MAC, ML_LINUX, BUILD_ALL_LINUX, ARM64_ML},
-        "skips": {IOS_SMOKE, CAPI},
+        "runs": {JA_MAC, CPP_MAC, SHARED_MAC, ML_LINUX, BUILD_ALL_LINUX, ARM64_ML},
+        "skips": {IOS_SMOKE, CAPI, G2P_APPLE, G2P_ASSEMBLE},
         "dev": set(),
     },
     "ios-stub": {
@@ -124,15 +156,116 @@ CASES = {
     },
     "c-api-header": {
         "files": ["src/cpp/piper_plus.h"],
-        "runs": {CAPI},
-        "skips": {IOS_SMOKE},
-        "dev": set(),
+        "runs": {CAPI, SHARED_LINUX, CPP_WIN, JA_WIN},
+        "skips": {IOS_SMOKE, SHARED_MAC, G2P_APPLE, G2P_ASSEMBLE, CPP_MAC, JA_MAC},
+        "dev": {SHARED_MAC, G2P_APPLE, G2P_ASSEMBLE, CPP_MAC, JA_MAC},
     },
     "rust-source": {
         "files": ["src/rust/piper-core/src/lib.rs"],
-        "runs": set(),
-        "skips": {BUILD_ALL_LINUX, ARM64_ML, JA_MAC, ML_LINUX},
+        "runs": {RUST_WIN, BIND_WIN},
+        "skips": {BUILD_ALL_LINUX, ARM64_ML, JA_MAC, ML_LINUX, RUST_MAC, BIND_MAC},
+        "dev": {RUST_MAC, BIND_MAC},
+    },
+    "python-source": {
+        "files": ["src/python_run/piper_plus/text_splitter.py"],
+        "runs": {PY_WIN},
+        "skips": {PY_MAC},
+        "dev": {PY_MAC},
+    },
+    "python-darwin-branch": {
+        "files": ["src/python/piper_train/ort_utils.py"],
+        "runs": {PY_MAC, PY_WIN},
+        "skips": set(),
         "dev": set(),
+    },
+    "rust-macos-branch": {
+        "files": ["src/rust/piper-core/src/device.rs"],
+        "runs": {RUST_MAC, BIND_MAC},
+        "skips": set(),
+        "dev": set(),
+    },
+    "cargo-lock": {
+        "files": ["src/rust/Cargo.lock"],
+        "runs": {RUST_MAC, BIND_MAC},
+        "skips": set(),
+        "dev": set(),
+    },
+    "csharp-source": {
+        "files": ["src/csharp/PiperPlus.Core/Ssml/SsmlParser.cs"],
+        "runs": {CS_WIN},
+        "skips": {CS_MAC, CS_MAC_LATEST},
+        "dev": {CS_MAC, CS_MAC_LATEST},
+    },
+    "csharp-lock": {
+        "files": ["src/csharp/PiperPlus.Core/packages.lock.json"],
+        "runs": {CS_MAC, CS_WIN},
+        "skips": {CS_MAC_LATEST},
+        "dev": {CS_MAC_LATEST},
+    },
+    "cpp-portable-source": {
+        # No `__APPLE__` branch: Linux / Windows on the pull request.
+        "files": ["src/cpp/ssml.cpp"],
+        "runs": {CPP_WIN, JA_WIN, BUILD_ALL_LINUX},
+        "skips": {CPP_MAC, JA_MAC},
+        "dev": {CPP_MAC, JA_MAC},
+    },
+    "g2p-ffi": {
+        "files": ["src/rust/piper-plus-g2p/src/ffi.rs"],
+        "runs": {G2P_APPLE, G2P_ASSEMBLE, SWIFT, G2P_RUST_MAC},
+        "skips": {SHARED_MAC},
+        "dev": set(),
+    },
+    "swift-source": {
+        "files": ["Sources/PiperPlusG2P/Phonemizer.swift"],
+        "runs": {SWIFT, G2P_APPLE, G2P_ASSEMBLE},
+        "skips": {SHARED_MAC},
+        "dev": set(),
+    },
+    "g2p-rust-source": {
+        # g2p-rust-ci.yml tests the crate (FFI included) on macOS.
+        "files": ["src/rust/piper-plus-g2p/src/japanese.rs"],
+        "runs": {G2P_RUST_MAC},
+        "skips": {SWIFT, G2P_APPLE},
+        "dev": {SWIFT, G2P_APPLE},
+    },
+    "g2p-fixture": {
+        # The Swift tests open it (scripts/check_helper_fixture_triggers.py).
+        "files": ["tests/fixtures/g2p/pt_dialect_parity.json"],
+        "runs": {SWIFT},
+        "skips": set(),
+        "dev": set(),
+    },
+    # A change to the workflow alone (most add a path to `paths:`) runs
+    # macOS on the push to dev, not on the pull request.
+    "python-workflow": {
+        "files": [".github/workflows/python-tests.yml"],
+        "runs": {PY_WIN},
+        "skips": {PY_MAC},
+        "dev": {PY_MAC},
+    },
+    "cpp-reusable-workflow": {
+        "files": [".github/workflows/_build-test-cpp.yml"],
+        "runs": {CPP_WIN},
+        "skips": {CPP_MAC},
+        "dev": {CPP_MAC},
+    },
+    "japanese-tts-reusable-workflow": {
+        "files": [".github/workflows/build-piper.yml"],
+        "runs": {JA_WIN},
+        "skips": {JA_MAC},
+        "dev": {JA_MAC},
+    },
+    "release-workflow": {
+        "files": [".github/workflows/release-shared-lib.yml"],
+        "runs": {SHARED_LINUX},
+        "skips": {SHARED_MAC, G2P_APPLE, G2P_ASSEMBLE},
+        "dev": {SHARED_MAC, G2P_APPLE, G2P_ASSEMBLE},
+    },
+    "swift-workflow": {
+        "files": [".github/workflows/swift-g2p-ci.yml"],
+        "runs": set(),
+        "skips": {SWIFT},
+        "dev": {SWIFT},
     },
     "wasm-g2p": {
         "files": ["src/wasm/g2p/src/index.js"],
@@ -144,9 +277,15 @@ CASES = {
 
 
 def _keys(event: str, files: list[str] | None) -> set[str]:
-    jobs, warnings = ci_job_matrix.expand(event, files=files)
+    return set(_cached_keys(event, None if files is None else tuple(files)))
+
+
+@functools.cache
+def _cached_keys(event: str, files: tuple[str, ...] | None) -> frozenset[str]:
+    # Each expansion parses every workflow; the cases share the static ones.
+    jobs, warnings = ci_job_matrix.expand(event, files=None if files is None else list(files))
     assert not warnings, warnings
-    return {j.key for j in jobs}
+    return frozenset(j.key for j in jobs)
 
 
 @pytest.mark.parametrize("case", sorted(CASES))
@@ -182,22 +321,161 @@ def _filters(workflow: str, job: str) -> dict[str, list[str]]:
     raise AssertionError(f"{workflow}:{job} has no dorny/paths-filter step")
 
 
-@pytest.mark.parametrize(
-    ("workflow", "job"),
-    [("python-license.yml", "changes"), ("cpp-tests.yml", "changes"), ("scripts-tests.yml", "changes")],
-)
-def test_every_filter_pattern_matches_a_tracked_file(workflow: str, job: str) -> None:
-    """A renamed input would silently stop starting its check."""
-    tracked = subprocess.run(
+def _tracked() -> list[str]:
+    return subprocess.run(
         ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
     ).stdout.split()
+
+
+# (workflow, job, filter) of each filter that decides whether a pull request
+# runs a macOS job.
+MACOS_FILTERS = [
+    ("python-tests.yml", "changes", "macos"),
+    ("rust-tests.yml", "changes", "macos"),
+    ("csharp-ci.yml", "changes", "macos"),
+    ("ci.yml", "changes", "macos-cpp"),
+    ("test-japanese-tts.yml", "changes", "macos"),
+    ("release-shared-lib.yml", "changes", "apple-g2p"),
+    ("release-shared-lib.yml", "changes", "macos-shared"),
+]
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job", "name"),
+    [
+        ("python-license.yml", "changes", None),
+        ("cpp-tests.yml", "changes", None),
+        ("scripts-tests.yml", "changes", None),
+        *MACOS_FILTERS,
+    ],
+)
+def test_every_filter_pattern_matches_a_tracked_file(workflow: str, job: str, name: str | None) -> None:
+    """A renamed input would silently stop starting its check."""
+    tracked = _tracked()
     stale = [
-        f"{name}: {pattern}"
-        for name, patterns in _filters(workflow, job).items()
+        f"{filter_name}: {pattern}"
+        for filter_name, patterns in _filters(workflow, job).items()
+        if name is None or filter_name == name
         for pattern in patterns
         if not any(ci_job_matrix.paths_match([pattern], [f]) for f in tracked)
     ]
     assert stale == [], f"{workflow} filters name no tracked file"
+
+
+@pytest.mark.parametrize(("workflow", "job", "name"), MACOS_FILTERS)
+def test_macos_filters_leave_out_the_workflow_files(workflow: str, job: str, name: str) -> None:
+    """A change to a workflow alone runs macOS on the push to dev.
+
+    Most changes to these workflows add a path to `paths:`; before, each one
+    started the macOS jobs on the pull request.
+    """
+    listed = [p for p in _filters(workflow, job)[name] if p.startswith(".github/workflows/")]
+    assert listed == []
+
+
+@pytest.mark.parametrize(("workflow", "job", "name"), MACOS_FILTERS)
+def test_macos_filter_files_start_the_workflow(workflow: str, job: str, name: str) -> None:
+    """A macOS input outside the workflow's own paths would never run the job."""
+    trigger = ci_job_matrix._triggers(_workflow(workflow))["pull_request"]
+    patterns = _filters(workflow, job)[name]
+    outside = [
+        f
+        for f in _tracked()
+        if ci_job_matrix.paths_match(patterns, [f])
+        and not ci_job_matrix.path_filter_passes(trigger, [f])
+    ]
+    assert outside == []
+
+
+# Sources with a macOS branch, and the macOS filter of the workflow that
+# tests them. A new branch in another file must be added to the filter, or
+# the pull request that adds it runs no macOS job.
+_PY_DARWIN = r"""sys\.platform\s*==\s*["']darwin["']|==\s*["']Darwin["']"""
+_CPP_APPLE = r"__APPLE__|__MACH__|TARGET_OS_"
+_CMAKE_APPLE = r"\bAPPLE\b|PIPER_APPLE_EMBEDDED|CMAKE_OSX|Darwin"
+MACOS_BRANCH_SOURCES = [
+    # (workflow, filter, file globs, regex, files left out with a reason)
+    (
+        "python-tests.yml",
+        "macos",
+        ["src/python/**/*.py", "src/python_run/**/*.py"],
+        _PY_DARWIN,
+        # A benchmark script no test runs.
+        {"src/python/g2p/benchmarks/bench_g2p.py"},
+    ),
+    (
+        "rust-tests.yml",
+        "macos",
+        ["src/rust/piper-core/**/*.rs", "src/rust/piper-cli/**/*.rs", "src/rust/piper-python/**/*.rs"],
+        r'target_os\s*=\s*"(macos|ios)"|target_vendor\s*=\s*"apple"',
+        set(),
+    ),
+    (
+        "csharp-ci.yml",
+        "macos",
+        ["src/csharp/**/*.cs"],
+        r"OSPlatform\.OSX|IsMacOS\(",
+        set(),
+    ),
+    ("ci.yml", "macos-cpp", ["src/cpp/**/*.c", "src/cpp/**/*.cpp", "src/cpp/**/*.h", "src/cpp/**/*.hpp"], _CPP_APPLE, set()),
+    (
+        "ci.yml",
+        "macos-cpp",
+        ["CMakeLists.txt", "cmake/**/*.cmake", "src/cpp/**/CMakeLists.txt"],
+        _CMAKE_APPLE,
+        # Its `APPLE` branches only skip `-ldl` on macOS; it changes with
+        # almost every new C++ test.
+        {"src/cpp/tests/CMakeLists.txt"},
+    ),
+    ("test-japanese-tts.yml", "macos", ["src/cpp/**/*.c", "src/cpp/**/*.cpp", "src/cpp/**/*.h", "src/cpp/**/*.hpp"], _CPP_APPLE, set()),
+    ("test-japanese-tts.yml", "macos", ["CMakeLists.txt", "cmake/**/*.cmake"], _CMAKE_APPLE, set()),
+]
+
+
+@pytest.mark.parametrize(
+    ("workflow", "name", "globs", "pattern", "left_out"),
+    MACOS_BRANCH_SOURCES,
+    ids=[f"{w}:{','.join(g)}" for w, _, g, _, _ in MACOS_BRANCH_SOURCES],
+)
+def test_sources_with_a_macos_branch_are_macos_inputs(
+    workflow: str, name: str, globs: list[str], pattern: str, left_out: set[str]
+) -> None:
+    regex = re.compile(pattern)
+    filt = _filters(workflow, "changes")[name]
+    branching = [
+        f
+        for f in _tracked()
+        if ci_job_matrix.paths_match(globs, [f])
+        and regex.search((ROOT / f).read_text("utf-8", errors="replace"))
+    ]
+    assert branching, "the pattern finds no source; it no longer checks anything"
+    missing = sorted(f for f in branching if f not in left_out and not ci_job_matrix.paths_match(filt, [f]))
+    assert missing == [], f"{workflow} filter {name!r} misses sources with a macOS branch"
+    stale = sorted(f for f in left_out if f not in branching)
+    assert stale == [], "a left-out file no longer has a macOS branch"
+
+
+def test_cpp_macos_lists_are_the_same() -> None:
+    """ci.yml (cpp-tests) and test-japanese-tts.yml build the same C++ sources."""
+
+    def cpp(patterns: list[str]) -> set[str]:
+        return {p for p in patterns if p == "CMakeLists.txt" or p.startswith(("cmake/", "src/cpp/"))}
+
+    assert cpp(_filters("ci.yml", "changes")["macos-cpp"]) == cpp(
+        _filters("test-japanese-tts.yml", "changes")["macos"]
+    )
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    ["python-tests.yml", "rust-tests.yml", "test-japanese-tts.yml"],
+)
+def test_macos_filters_of_called_workflows_ask_for_no_permission(workflow: str) -> None:
+    """These workflows are `workflow_call` targets too (see python-license.yml)."""
+    job = _workflow(workflow)["jobs"]["changes"]
+    assert "permissions" not in job
+    step = next(s for s in job["steps"] if "dorny/paths-filter" in str(s.get("uses", "")))
+    assert step["with"].get("token") == ""
 
 
 def test_cpp_tests_filters_start_the_workflow() -> None:
