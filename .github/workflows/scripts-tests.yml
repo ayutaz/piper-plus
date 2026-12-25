@@ -64,6 +64,7 @@ jobs:
               - '.claude/hooks/**'
               - '.claude/skills/**'
               - '.github/actions/**'
+              - 'scripts/fetch_nltk_data.py'
               - 'scripts/platform_utils.py'
               - 'scripts/requirements_scripts_tests.txt'
               - '.github/workflows/scripts-tests.yml'
@@ -132,6 +133,16 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r scripts/requirements_scripts_tests.txt
+
+      # Pinned nltk_data commit with sha256 checks and retries (#1076). The
+      # English G2P tests otherwise call nltk.download at import time, which
+      # fetches from raw.githubusercontent.com with no retry and fails the
+      # job on a 503 (Backend.max_conn reached).
+      - name: Fetch pinned NLTK data (for the English G2P)
+        shell: bash
+        run: |
+          python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
+          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
 
       - name: Save the pip cache (dev only)
         if: github.ref == 'refs/heads/dev' && steps.pip-cache.outputs.cache-hit != 'true'
@@ -202,6 +213,16 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r scripts/requirements_scripts_tests.txt
+
+      # Pinned nltk_data commit with sha256 checks and retries (#1076). The
+      # English G2P tests otherwise call nltk.download at import time, which
+      # fetches from raw.githubusercontent.com with no retry and fails the
+      # job on a 503 (Backend.max_conn reached).
+      - name: Fetch pinned NLTK data (for the English G2P)
+        shell: bash
+        run: |
+          python scripts/fetch_nltk_data.py --dest "$RUNNER_TEMP/nltk_data"
+          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
 
       - name: Save the pip cache (dev only)
         if: github.ref == 'refs/heads/dev' && steps.pip-cache.outputs.cache-hit != 'true'
