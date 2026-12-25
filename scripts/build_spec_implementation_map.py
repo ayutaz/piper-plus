@@ -19,10 +19,17 @@ text scan の対象パターン:
 このスクリプトは informative dump で enforce には使わない。 spec 編集時の
 「影響範囲確認」 用 reference として利用。
 
+出力は commit しない (``.gitignore`` 済み)。 以前は commit して pre-commit で
+鮮度を検査していたが、 spec を触る PR がそれぞれ再生成して commit するため、
+dev を取り込むたびにこの 1 ファイルが衝突していた (直近 3 日で衝突した
+``Merge origin/dev`` 27 件のうち 20 件)。 読む script / test / CI は無いので、
+必要なときに手元で生成する。
+
 Usage:
-  uv run python scripts/build_spec_implementation_map.py
-  uv run python scripts/build_spec_implementation_map.py --check
-  # 出力: docs/spec/_implementation-map.auto.toml (generated)
+  uv run python scripts/build_spec_implementation_map.py           # 書き出す
+  uv run python scripts/build_spec_implementation_map.py --stdout  # 標準出力へ
+  uv run python scripts/build_spec_implementation_map.py --check   # 生成できるかだけ確認
+  # 出力: docs/spec/_implementation-map.auto.toml (generated, untracked)
 """
 
 from __future__ import annotations
@@ -124,24 +131,29 @@ def render_map(spec_dir: Path | None = None) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument(
-        "--check", action="store_true", help="fail on stale output without writing"
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--check",
+        action="store_true",
+        help="render the map without writing it; fail only if it cannot be rendered",
+    )
+    mode.add_argument(
+        "--stdout", action="store_true", help="print the map instead of writing it"
     )
     args = parser.parse_args(argv)
     try:
         rendered = render_map()
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, UnicodeDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     if args.check:
-        if not OUT_PATH.exists() or OUT_PATH.read_text(encoding="utf-8") != rendered:
-            print(
-                f"stale generated map: {_display_path(OUT_PATH)}; "
-                "run scripts/build_spec_implementation_map.py",
-                file=sys.stderr,
-            )
-            return 1
-        print(f"OK: {_display_path(OUT_PATH)} is current")
+        spec_count, path_count = (len(m) for m in _collect_map(SPEC_DIR))
+        print(
+            f"OK: the map renders ({spec_count} specs, {path_count} unique paths); not written"
+        )
+        return 0
+    if args.stdout:
+        sys.stdout.write(rendered)
         return 0
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(rendered, encoding="utf-8")

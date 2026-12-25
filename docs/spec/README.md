@@ -71,7 +71,7 @@ piper-plus の **ランタイム横断の仕様・整合契約** の目次。`.t
 | Doc examples | [`doc-examples-contract.toml`](doc-examples-contract.toml) | `docs/` の fenced code block の分類・実行方針 |
 | Deferred proposals | [`wave3-deferred-proposals.toml`](wave3-deferred-proposals.toml) | Wave 3/5/6 で個別 PR に回した提案の集約 (多くは未実装。記載パスは予定のものを含む) |
 | 機能 × ランタイム台帳 | [`feature-matrix.toml`](feature-matrix.toml) | 利用者から見える振る舞いごとに、全ランタイムのセル (implemented / n/a / gap)。env 変数・CLI フラグ・言語コードの在庫も照合 (下の「機能 × ランタイム台帳の書き方」) |
-| 実装逆引きマップ | [`_implementation-map.auto.toml`](_implementation-map.auto.toml) | 各 toml が参照する実装パスの自動生成 dump (`scripts/build_spec_implementation_map.py`、手編集しない・enforce しない) |
+| 実装逆引きマップ | `_implementation-map.auto.toml` (commit しない) | 各 toml が参照する実装パスの自動生成 dump。必要なときに `uv run python scripts/build_spec_implementation_map.py` (または `--stdout`) で手元に作る。spec を触る PR ごとに作り直して commit すると衝突するため `.gitignore` 済み。enforce しない |
 
 ## 機能 × ランタイム台帳の書き方
 
