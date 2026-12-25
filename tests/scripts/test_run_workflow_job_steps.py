@@ -1695,26 +1695,31 @@ def test_setup_python_exports_the_base_python_like_actions(tmp_path):
     assert got[5].split(os.pathsep)[0] == f"{base}/lib"
 
 
+def _fake_python(path: Path, info: dict) -> Path:
+    return _script(path, f"echo '{json.dumps(info)}'\n")
+
+
 @pytest.mark.skipif(
     sys.platform == "win32",
     reason="runs a sh script as the Python; the runner is Linux-only",
 )
-def test_python_base_env_needs_a_shared_libpython(tmp_path):
+def test_python_base_env_finds_libpython_in_libdir_or_multiarch(tmp_path):
+    # A python-build-standalone base: libpython in <base>/lib, whatever its
+    # build-time LIBDIR says.
     base = tmp_path / "base"
     (base / "lib").mkdir(parents=True)
+    (base / "lib" / "libpython3.11.so.1.0").write_bytes(b"")
     info = {
         "base_prefix": str(base),
         "version": "3.11",
         "shared": 1,
         "ldlibrary": "libpython3.11.so",
+        "libdir": "/install/lib",
+        "multiarch": "",
     }
-    fake = _script(tmp_path / "python", f"echo '{json.dumps(info)}'\n")
-    # A Python built without libpython3.11.so: a clear error, not a
-    # `cannot open shared object file` from the test binary later.
-    with pytest.raises(ValueError, match=r"libpython3\.11\.so"):
-        runner._python_base_env(fake, {"LD_LIBRARY_PATH": "/old"})
-    (base / "lib" / "libpython3.11.so").write_bytes(b"")
-    env = runner._python_base_env(fake, {"LD_LIBRARY_PATH": "/old"})
+    fake = _fake_python(tmp_path / "python", info)
+    env, warning = runner._python_base_env(fake, {"LD_LIBRARY_PATH": "/old"})
+    assert warning is None
     assert env == {
         "pythonLocation": str(base),
         "Python_ROOT_DIR": str(base),
@@ -1723,7 +1728,61 @@ def test_python_base_env_needs_a_shared_libpython(tmp_path):
         "PKG_CONFIG_PATH": f"{base}/lib/pkgconfig",
         "LD_LIBRARY_PATH": f"{base}/lib{os.pathsep}/old",
     }
-    info["shared"] = 0
-    _script(tmp_path / "python", f"echo '{json.dumps(info)}'\n")
-    with pytest.raises(ValueError, match="shared"):
-        runner._python_base_env(fake, {})
+    # Debian / Ubuntu's system Python (cimg): LIBDIR /usr/lib, the library
+    # in LIBDIR/MULTIARCH (/usr/lib/x86_64-linux-gnu), nothing in <base>/lib.
+    usr = tmp_path / "usr"
+    (usr / "lib" / "x86_64-linux-gnu").mkdir(parents=True)
+    (usr / "lib" / "x86_64-linux-gnu" / "libpython3.12.so.1.0").write_bytes(b"")
+    info = {
+        "base_prefix": str(usr),
+        "version": "3.12",
+        "shared": 1,
+        "ldlibrary": "libpython3.12.so",
+        "libdir": f"{usr}/lib",
+        "multiarch": "x86_64-linux-gnu",
+    }
+    fake = _fake_python(tmp_path / "python", info)
+    env, warning = runner._python_base_env(fake, {})
+    assert warning is None
+    assert env["pythonLocation"] == str(usr)
+    assert env["LD_LIBRARY_PATH"] == f"{usr}/lib/x86_64-linux-gnu"
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs a sh script as the Python; the runner is Linux-only",
+)
+def test_setup_python_only_warns_without_libpython(tmp_path, monkeypatch):
+    # actions/setup-python does not fail for a Python without a shared
+    # libpython; only what links to it (Rust pyo3 tests) needs it, and that
+    # fails on its own. The step warns and the job goes on.
+    base = tmp_path / "base"
+    (base / "lib").mkdir(parents=True)
+    info = {
+        "base_prefix": str(base),
+        "version": "3.12",
+        "shared": 0,
+        "ldlibrary": "libpython3.12.a",
+        "libdir": f"{base}/lib",
+        "multiarch": "",
+    }
+    fake = _fake_python(tmp_path / "python", info)
+    env, warning = runner._python_base_env(fake, {})
+    assert warning and "libpython3.12.so" in warning
+    assert env["pythonLocation"] == str(base)
+    assert env["LD_LIBRARY_PATH"] == f"{base}/lib"
+    monkeypatch.setattr(
+        runner, "_python_base_env", lambda exe, env: ({}, "no libpython3.12.so")
+    )
+    if shutil.which("uv") is None:
+        return
+    want = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    rc = _job(
+        tmp_path,
+        [
+            {"uses": "actions/setup-python@v6.3.0", "with": {"python-version": want}},
+            {"run": "echo after > after.txt"},
+        ],
+    )
+    assert rc == 0
+    assert (tmp_path / "after.txt").read_text().strip() == "after"

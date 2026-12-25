@@ -401,20 +401,30 @@ def act_checkout(run, step, ctx, env):
 
 
 _PYTHON_BASE_PROBE = (
-    "import json, sys, sysconfig; print(json.dumps({"
+    "import json, sys, sysconfig; v = sysconfig.get_config_var; "
+    "print(json.dumps({"
     "'base_prefix': sys.base_prefix, "
     "'version': '%d.%d' % sys.version_info[:2], "
-    "'shared': sysconfig.get_config_var('Py_ENABLE_SHARED') or 0, "
-    "'ldlibrary': sysconfig.get_config_var('LDLIBRARY') or ''}))"
+    "'shared': v('Py_ENABLE_SHARED') or 0, "
+    "'ldlibrary': v('LDLIBRARY') or '', "
+    "'libdir': v('LIBDIR') or '', "
+    "'multiarch': v('MULTIARCH') or ''}))"
 )
 
 
-def _python_base_env(exe: Path | str, env: dict[str, str]) -> dict[str, str]:
+def _python_base_env(
+    exe: Path | str, env: dict[str, str]
+) -> tuple[dict[str, str], str | None]:
     """What actions/setup-python exports on Linux, for the base Python of
     ``exe`` (``sys.base_prefix``, not a venv): pythonLocation, the CMake
-    ``Python*_ROOT_DIR``, PKG_CONFIG_PATH and LD_LIBRARY_PATH (its ``lib``
-    first). ValueError when the base has no shared libpython (a binary
-    linked to it, as ``cargo test -p piper-plus-python``, cannot start)."""
+    ``Python*_ROOT_DIR``, PKG_CONFIG_PATH and LD_LIBRARY_PATH, and a warning
+    when no shared libpython is found (Actions does not fail either; only
+    what links to it, as ``cargo test -p piper-plus-python``, needs it).
+
+    LD_LIBRARY_PATH gets the directory that has libpython: sysconfig's
+    LIBDIR, LIBDIR/MULTIARCH (Debian's system Python:
+    /usr/lib/x86_64-linux-gnu) or <base>/lib (python-build-standalone,
+    whose LIBDIR is a build-time path); <base>/lib when none has it."""
     out = subprocess.run(
         [str(exe), "-c", _PYTHON_BASE_PROBE],
         capture_output=True,
@@ -423,26 +433,42 @@ def _python_base_env(exe: Path | str, env: dict[str, str]) -> dict[str, str]:
     ).stdout
     info = json.loads(out.strip().splitlines()[-1])
     base = info["base_prefix"]
-    lib = f"{base}/lib"
     want = f"libpython{info['version']}.so"
+    names = [n for n in (info.get("ldlibrary"), want) if n]
+    libdir = info.get("libdir") or ""
+    candidates = [
+        d
+        for d in (
+            libdir,
+            f"{libdir}/{info['multiarch']}" if libdir and info.get("multiarch") else "",
+            f"{base}/lib",
+        )
+        if d
+    ]
+
+    def has_lib(d: str) -> bool:
+        # LDLIBRARY (libpython3.11.so), or the soname (libpython3.11.so.1.0).
+        return any(Path(d, n).exists() for n in names) or any(Path(d).glob(f"{want}.*"))
+
+    found = next((d for d in candidates if has_lib(d)), None)
+    warning = None
     if not int(info.get("shared") or 0):
-        raise ValueError(
+        warning = (
             f"the Python in {base} is not a shared build (Py_ENABLE_SHARED=0): "
             f"no {want} for what links to libpython"
         )
-    name = info.get("ldlibrary") or want
-    # LDLIBRARY (libpython3.11.so), or its soname (libpython3.11.so.1.0).
-    if not Path(lib, name).exists() and not any(Path(lib).glob(f"{want}.*")):
-        raise ValueError(f"{want} ({name}) is not in {lib}")
+    elif found is None:
+        warning = f"{want} is in none of {', '.join(dict.fromkeys(candidates))}"
+    lib = found or f"{base}/lib"
     old = env.get("LD_LIBRARY_PATH", "")
     return {
         "pythonLocation": base,
         "Python_ROOT_DIR": base,
         "Python2_ROOT_DIR": base,
         "Python3_ROOT_DIR": base,
-        "PKG_CONFIG_PATH": f"{lib}/pkgconfig",
+        "PKG_CONFIG_PATH": f"{base}/lib/pkgconfig",
         "LD_LIBRARY_PATH": f"{lib}{os.pathsep}{old}" if old else lib,
-    }
+    }, warning
 
 
 def act_setup_python(run, step, ctx, env):
@@ -495,10 +521,12 @@ def act_setup_python(run, step, ctx, env):
         if not link.exists() and (venv_dir / "bin" / target).exists():
             link.symlink_to(target)
     try:
-        base_env = _python_base_env(exe, {**env, **_STATE.env})
+        base_env, warning = _python_base_env(exe, {**env, **_STATE.env})
     except (ValueError, KeyError, subprocess.CalledProcessError) as exc:
         print(f"::error::setup-python: {exc}")
         return 1, {}
+    if warning:
+        print(f"::warning::setup-python: {warning}")
     _STATE.path.append(str(venv_dir / "bin"))
     _STATE.env.update(base_env)
     _STATE.env["UV_PYTHON"] = str(exe)
