@@ -110,9 +110,15 @@ on:
       - Wyoming Protocol Smoke Test
     types: [completed]
     branches-ignore: [dev, main]
+  # A Linux job that a same-repository pull request runs on CircleCI
+  # (.circleci/offload.toml) reports a commit status, not a workflow run, so
+  # its result fires no workflow_run. A final CircleCI status re-evaluates
+  # the head; the status this gate publishes itself fires nothing
+  # (GITHUB_TOKEN events start no workflow).
+  status:
 
 concurrency:
-  group: required-gate-${{ github.event.workflow_run.head_sha }}
+  group: required-gate-${{ github.event.workflow_run.head_sha || github.event.sha }}
   cancel-in-progress: false
 
 permissions:
@@ -131,9 +137,16 @@ jobs:
     # every run completed, the status stays pending, which blocks the merge.
     # Re-running the cancelled workflow fires the gate again. Skipping here
     # costs no runner.
+    # A status firing counts only for a final CircleCI result; the
+    # offload check reads the head's pull_request runs, so a commit that is
+    # no pull request head gets a pending verdict that nothing requires.
     if: >-
-      github.event.workflow_run.event == 'pull_request'
-      && github.event.workflow_run.conclusion != 'cancelled'
+      (github.event_name == 'workflow_run'
+      && github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.conclusion != 'cancelled')
+      || (github.event_name == 'status'
+      && startsWith(github.event.context, 'ci/circleci: ')
+      && github.event.state != 'pending')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -153,25 +166,40 @@ jobs:
             scripts/check_circleci_required_route.py
             scripts/decide_circleci_cutover.py
             scripts/verify_circleci_shadow_api.py
+            scripts/check_circleci_offload.py
+            .circleci/offload.toml
           sparse-checkout-cone-mode: false
 
       - name: Verify enrolled CircleCI Linux replacement
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CIRCLECI_TRUSTED_MERGE_SHAS: ${{ vars.CIRCLECI_TRUSTED_MERGE_SHAS }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.sha }}
           REPORT: ${{ runner.temp }}/circleci-route.json
         run: |
           python3 -m scripts.check_circleci_required_route \
             --repo "${GITHUB_REPOSITORY}" \
             --head-sha "${HEAD_SHA}" \
             --config .circleci/config.yml \
+            --offload-map .circleci/offload.toml \
+            --report "${REPORT}"
+
+      - name: Check the jobs a pull request runs on CircleCI
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.sha }}
+          REPORT: ${{ runner.temp }}/circleci-offload.json
+        run: |
+          python3 scripts/check_circleci_offload.py \
+            --repo "${GITHUB_REPOSITORY}" \
+            --head-sha "${HEAD_SHA}" \
+            --map .circleci/offload.toml \
             --report "${REPORT}"
 
       - name: Aggregate every workflow at the PR head
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 scripts/check_required_gate.py \
@@ -182,6 +210,7 @@ jobs:
             --exclude "Required Status Check Gate" \
             --require-present "CI,Scripts Tests" \
             --circleci-route-report "${RUNNER_TEMP}/circleci-route.json" \
+            --circleci-offload-report "${RUNNER_TEMP}/circleci-offload.json" \
             --on-cancelled fail \
             --status-context "required-gate/all-workflows" \
             --target-url "${RUN_URL}"

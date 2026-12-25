@@ -608,7 +608,8 @@ NO_DEV_PROVIDER = {
         "ort-armv7-",
     ): (
         "a cache miss on a PR downloads the verified first-party ORT armv7 "
-        "asset, not a source build; the source build is saved only when "
+        "asset, not a source build; the source build is saved by a "
+        "paths-filtered dev push (src/cpp, CMake, the SDK script) and when "
         "dev-build-all runs on dev (workflow_dispatch)"
     ),
     (

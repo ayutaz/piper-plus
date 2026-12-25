@@ -70,11 +70,22 @@ gh pr checks "$PR_NUM" --json name,state,bucket,link,workflow --jq '.[]'
 
 pending があると `gh pr checks` は exit code 8 で終わる (失敗ではない)。
 
-CircleCI の Linux pilot は GitHub Checks に必ず現れる status ではないため、
-`gh pr checks` の件数に含めず、起動済みと明示された場合だけ
-[`docs/ci/circleci-pilot.md`](../../../docs/ci/circleci-pilot.md) の runbook に沿って
-別集計する。CircleCI の status から review reply、approve、required context の
-変更を自動実行しない。
+同じリポジトリから dev への PR では、対応表 `.circleci/offload.toml` に載った Linux の job が
+CircleCI で回る (PR offload、[`docs/ci/circleci-pilot.md`](../../../docs/ci/circleci-pilot.md))。
+CircleCI は GitHub App pipeline の trigger で自動で起動し、結果は commit status
+`ci/circleci: <job>` として `gh pr checks` に出る (`workflow` は空、`link` は CircleCI の job)。
+これもほかの check と同じく bucket で集計する。
+
+- 失敗の分類に使うログは GitHub Actions ではなく CircleCI 側 (`link` の先) にある。`gh run view` では
+  取れないので、`link` を示して CircleCI の画面で確かめる。
+- `required-gate/all-workflows` は、対応表の job について Actions か CircleCI のどちらかの success を
+  待つ。CircleCI の status がいつまでも来ないときは pending のまま止まる (緑にはならない)。原因
+  (trigger の設定・credit・CircleCI の障害) と戻し方は同文書の「止める」を参照する。
+- fork の PR では CircleCI は起動せず、対応表の job も Actions で回る。
+
+手動 pilot (manual parameter の pipeline) は PR offload と別物で、`gh pr checks` に必ず現れる
+status ではない。起動済みと明示された場合だけ同文書の runbook に沿って別集計する。CircleCI の
+status から review reply、approve、required context の変更を自動実行しない。
 
 ### フェーズ 3: 集計とサマリ
 
@@ -106,7 +117,7 @@ Total: <total> checks
 
 各失敗 / cancel の job について:
 
-1. job 名と link を表示。 link (`.../actions/runs/<run-id>/job/<job-id>`) から run id を取る
+1. job 名と link を表示。 link (`.../actions/runs/<run-id>/job/<job-id>`) から run id を取る。 名前が `ci/circleci: <job>` の形の check (PR offload) は link が CircleCI の job で run id を持たないので、 2〜3 と下の `gh run rerun` は使わない。 link の先 (CircleCI の画面) でログを読んで 4 の pattern で分類し、 一時的な失敗ならユーザーの了承を得て CircleCI の画面の「Rerun workflow from failed」か、 新しい commit の push で再実行する
 2. 失敗 step のログ (最大 200 行) と annotation をまとめて fetch する。 `The job was not acquired by Runner` はログではなく annotation (`gh run view <run-id>` の ANNOTATIONS) にだけ出る
 3. cancel の job は、 runner が付いたかを確かめる。 `runner_name` が null なら runner が割り当てられないまま cancel された (Flake)
 
