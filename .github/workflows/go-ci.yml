@@ -144,12 +144,16 @@ jobs:
   # the Go version file, the module and workspace files and sums, and the
   # sources with a `GOOS == "windows"` branch (the %APPDATA% model cache,
   # the `.exe` the version test builds) or Windows signal handling (serve).
-  # Other Go changes run Ubuntu and macOS on the pull request and Windows on
-  # the push to dev (docs/ci/pr-vs-dev-matrix.md). The entry is left out of
-  # the matrix (a matrix entry cannot be skipped by `if:`); Ubuntu stays, so
-  # the matrix is never empty. tests/scripts/test_pr_windows_job_selection.py
-  # checks that every source with a Windows branch is in the filter. A change
-  # to this workflow alone (most add a path) runs Windows on the push to dev.
+  # The macOS entry likewise (the `macos` filter): the same actions, version,
+  # module and workspace files, and the sources with a `darwin` branch (the
+  # ~/Library/Caches model cache). Other Go changes run Ubuntu on the pull
+  # request and macOS / Windows on the push to dev
+  # (docs/ci/pr-vs-dev-matrix.md). The entries are left out of the matrix (a
+  # matrix entry cannot be skipped by `if:`); Ubuntu stays, so the matrix is
+  # never empty. tests/scripts/test_pr_windows_job_selection.py and
+  # test_pr_macos_job_selection.py check that every source with a Windows /
+  # macOS branch is in its filter. A change to this workflow alone (most add
+  # a path) runs macOS and Windows on the push to dev.
   #
   # No `pull-requests: read`: the workflow is also a `workflow_call` target,
   # and a called job that asks for more than its caller grants fails the run.
@@ -158,6 +162,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
       windows: ${{ github.event_name != 'pull_request' || steps.filter.outputs.windows == 'true' }}
     steps:
       - uses: actions/checkout@v6.1.0
@@ -168,6 +173,18 @@ jobs:
         with:
           token: ''
           filters: |
+            macos:
+              - '.github/actions/go-cache/**'
+              - '.github/actions/check-test-skips/**'
+              - 'src/go/.go-version'
+              - 'src/go/go.mod'
+              - 'src/go/go.sum'
+              - 'src/go/go.work'
+              - 'src/go/go.work.sum'
+              - 'src/go/phonemize/go.mod'
+              - 'src/go/phonemize/go.sum'
+              # `case "darwin"`: the model cache under ~/Library/Caches.
+              - 'src/go/piperplus/model_manager.go'
             windows:
               - '.github/actions/go-cache/**'
               - '.github/actions/check-test-skips/**'
@@ -193,9 +210,11 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-latest, windows-latest]
         go: [pinned]
-        # Windows on a pull request only when a Windows input changes (the
-        # `changes` job above). Off a pull request `changes` reads `true`.
+        # macOS / Windows on a pull request only when a macOS / Windows input
+        # changes (the `changes` job above). Off a pull request `changes`
+        # reads `true`.
         exclude:
+          - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
           - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
         # go.mod's `go 1.26.0` is a minimum, so a newer Go is in range too. A
         # push to dev adds a Linux job on Go `stable`; pull requests run the

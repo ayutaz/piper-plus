@@ -28,6 +28,12 @@ start only on a C++ build input (docs/ci/pr-vs-dev-matrix.md):
   branch, the Apple build files). The entry is left out of the matrix; a push
   to dev runs it. ``MACOS_BRANCH_SOURCES`` below checks that every source
   with a macOS branch is in the filter of the workflow that tests it.
+* ``go-ci.yml`` (``unit-test``), ``g2p-python-ci.yml`` (``test``) and
+  ``g2p-rust-ci.yml`` (``test``): the same, with the language's manifests and
+  locks, the actions and scripts the job runs and the sources with a macOS
+  branch. The G2P crate has no macOS branch, so its filter is the manifest
+  and the FFI surface Swift G2P binds (the files that start
+  ``swift-g2p-ci.yml``).
 * ``release-shared-lib.yml``: the G2P xcframework jobs run on a G2P FFI /
   Swift input, the macOS shared-library build on a CMake file with an
   ``APPLE`` branch. ``swift-g2p-ci.yml`` starts on the Swift sources, the
@@ -95,6 +101,13 @@ G2P_APPLE = "release-shared-lib.yml::Build piper-plus-g2p Apple ios-arm64"
 G2P_ASSEMBLE = "release-shared-lib.yml::Assemble piper_plus_g2p.xcframework"
 SWIFT = "swift-g2p-ci.yml::swift test (PiperPlusG2PTests, macOS, Xcode 16.4)"
 G2P_RUST_MAC = "g2p-rust-ci.yml::test (macos-latest, stable)"
+G2P_RUST_WIN = "g2p-rust-ci.yml::test (windows-latest, stable)"
+G2P_RUST_LINUX = "g2p-rust-ci.yml::test (ubuntu-24.04, stable)"
+GO_MAC = "go-ci.yml::unit-test (macos-latest)"
+GO_WIN = "go-ci.yml::unit-test (windows-latest)"
+GO_LINUX = "go-ci.yml::unit-test (ubuntu-24.04)"
+G2P_PY_MAC = "g2p-python-ci.yml::test (macos-latest, 3.13)"
+G2P_PY_LINUX = "g2p-python-ci.yml::test (ubuntu-latest, 3.13)"
 
 CASES = {
     "python-runtime-source": {
@@ -226,11 +239,93 @@ CASES = {
         "dev": set(),
     },
     "g2p-rust-source": {
-        # g2p-rust-ci.yml tests the crate (FFI included) on macOS.
+        # The crate has no macOS branch: Linux (--all-features, the FFI
+        # included) on the pull request, macOS on the push to dev.
         "files": ["src/rust/piper-plus-g2p/src/japanese.rs"],
-        "runs": {G2P_RUST_MAC},
-        "skips": {SWIFT, G2P_APPLE},
-        "dev": {SWIFT, G2P_APPLE},
+        "runs": {G2P_RUST_LINUX},
+        "skips": {G2P_RUST_MAC, SWIFT, G2P_APPLE},
+        "dev": {G2P_RUST_MAC, SWIFT, G2P_APPLE},
+    },
+    "g2p-rust-manifest": {
+        "files": ["src/rust/piper-plus-g2p/Cargo.toml"],
+        "runs": {G2P_RUST_MAC, G2P_RUST_WIN, SWIFT},
+        "skips": set(),
+        "dev": set(),
+    },
+    "g2p-rust-cbindgen": {
+        # The FFI surface Swift G2P binds.
+        "files": ["src/rust/piper-plus-g2p/cbindgen.toml"],
+        "runs": {G2P_RUST_MAC, SWIFT},
+        "skips": {G2P_RUST_WIN},
+        "dev": {G2P_RUST_WIN},
+    },
+    "g2p-rust-workflow": {
+        "files": [".github/workflows/g2p-rust-ci.yml"],
+        "runs": {G2P_RUST_LINUX},
+        "skips": {G2P_RUST_MAC},
+        "dev": {G2P_RUST_MAC},
+    },
+    "go-source": {
+        "files": ["src/go/phonemize/japanese.go"],
+        "runs": {GO_LINUX},
+        "skips": {GO_MAC, GO_WIN},
+        "dev": {GO_MAC, GO_WIN},
+    },
+    "go-darwin-branch": {
+        # `case "darwin"`: the model cache under ~/Library/Caches.
+        "files": ["src/go/piperplus/model_manager.go"],
+        "runs": {GO_MAC, GO_WIN},
+        "skips": set(),
+        "dev": set(),
+    },
+    "go-module": {
+        "files": ["src/go/go.sum"],
+        "runs": {GO_MAC, GO_WIN},
+        "skips": set(),
+        "dev": set(),
+    },
+    "go-version": {
+        "files": ["src/go/.go-version"],
+        "runs": {GO_MAC, GO_WIN},
+        "skips": set(),
+        "dev": set(),
+    },
+    "go-workflow": {
+        "files": [".github/workflows/go-ci.yml"],
+        "runs": {GO_LINUX},
+        "skips": {GO_MAC, GO_WIN},
+        "dev": {GO_MAC, GO_WIN},
+    },
+    "g2p-python-source": {
+        "files": ["src/python/g2p/piper_plus_g2p/spanish.py"],
+        "runs": {G2P_PY_LINUX},
+        "skips": {G2P_PY_MAC},
+        "dev": {G2P_PY_MAC},
+    },
+    "g2p-python-lock": {
+        "files": ["src/python/g2p/uv.lock"],
+        "runs": {G2P_PY_MAC, PY_MAC},
+        "skips": set(),
+        "dev": set(),
+    },
+    "g2p-python-korean": {
+        # python-mecab-ko (the ko extra) installs on Linux / macOS only.
+        "files": ["src/python/g2p/piper_plus_g2p/korean.py"],
+        "runs": {G2P_PY_MAC, PY_MAC},
+        "skips": set(),
+        "dev": set(),
+    },
+    "g2p-python-nltk": {
+        "files": ["scripts/fetch_nltk_data.py"],
+        "runs": {G2P_PY_MAC},
+        "skips": set(),
+        "dev": set(),
+    },
+    "g2p-python-workflow": {
+        "files": [".github/workflows/g2p-python-ci.yml"],
+        "runs": {G2P_PY_LINUX},
+        "skips": {G2P_PY_MAC},
+        "dev": {G2P_PY_MAC},
     },
     "g2p-fixture": {
         # The Swift tests open it (scripts/check_helper_fixture_triggers.py).
@@ -341,6 +436,9 @@ MACOS_FILTERS = [
     ("test-japanese-tts.yml", "changes", "macos"),
     ("release-shared-lib.yml", "changes", "apple-g2p"),
     ("release-shared-lib.yml", "changes", "macos-shared"),
+    ("go-ci.yml", "changes", "macos"),
+    ("g2p-python-ci.yml", "changes", "macos"),
+    ("g2p-rust-ci.yml", "changes", "macos"),
 ]
 
 
@@ -433,6 +531,22 @@ MACOS_BRANCH_SOURCES = [
     ),
     ("test-japanese-tts.yml", "macos", ["src/cpp/**/*.c", "src/cpp/**/*.cpp", "src/cpp/**/*.h", "src/cpp/**/*.hpp"], _CPP_APPLE, set()),
     ("test-japanese-tts.yml", "macos", ["CMakeLists.txt", "cmake/**/*.cmake"], _CMAKE_APPLE, set()),
+    (
+        "go-ci.yml",
+        "macos",
+        ["src/go/**/*.go"],
+        r'GOOS\s*[!=]=\s*"darwin"|case\s+"darwin"|go:build.*\b(darwin|unix)\b',
+        set(),
+    ),
+    (
+        "g2p-python-ci.yml",
+        "macos",
+        ["src/python/g2p/**/*.py"],
+        # Any platform branch: a `!= "win32"` branch is the macOS one too.
+        r"sys\.platform|platform\.(system|mac_ver)\(",
+        # A benchmark script no test runs.
+        {"src/python/g2p/benchmarks/bench_g2p.py"},
+    ),
 ]
 
 
@@ -459,6 +573,40 @@ def test_sources_with_a_macos_branch_are_macos_inputs(
     assert stale == [], "a left-out file no longer has a macOS branch"
 
 
+def test_go_files_built_for_darwin_only_are_macos_inputs() -> None:
+    """A `_darwin.go` file carries its constraint in its name, not its text."""
+    filt = _filters("go-ci.yml", "changes")["macos"]
+    darwin = [
+        f
+        for f in _tracked()
+        if f.startswith("src/go/") and re.search(r"_(darwin|ios)(_[a-z0-9]+)?(_test)?\.go$", f)
+    ]
+    assert [f for f in darwin if not ci_job_matrix.paths_match(filt, [f])] == []
+
+
+_RS_APPLE = r'target_os\s*=\s*"(macos|ios)"|target_vendor\s*=\s*"apple"|target_family|cfg!?\((not\()?(unix|windows)\)'
+
+
+def test_g2p_crate_has_no_macos_branch() -> None:
+    """g2p-rust-ci.yml's `macos` filter lists the manifest and the FFI surface only."""
+    regex = re.compile(_RS_APPLE)
+    branching = [
+        f
+        for f in _tracked()
+        if ci_job_matrix.paths_match(["src/rust/piper-plus-g2p/**/*.rs"], [f])
+        and regex.search((ROOT / f).read_text("utf-8", errors="replace"))
+    ]
+    assert branching == [], "add these sources to g2p-rust-ci.yml's `macos` filter"
+
+
+def test_g2p_rust_macos_filter_covers_the_swift_ffi_surface() -> None:
+    """The FFI files that start swift-g2p-ci.yml also start the crate's macOS test."""
+    swift = ci_job_matrix._triggers(_workflow("swift-g2p-ci.yml"))["pull_request"]["paths"]
+    ffi = [p for p in swift if p.startswith("src/rust/piper-plus-g2p/")]
+    assert ffi, "swift-g2p-ci.yml no longer names the FFI surface"
+    assert set(ffi) <= set(_filters("g2p-rust-ci.yml", "changes")["macos"])
+
+
 def test_cpp_macos_lists_are_the_same() -> None:
     """ci.yml (cpp-tests) and test-japanese-tts.yml build the same C++ sources."""
 
@@ -472,10 +620,10 @@ def test_cpp_macos_lists_are_the_same() -> None:
 
 @pytest.mark.parametrize(
     "workflow",
-    ["python-tests.yml", "rust-tests.yml", "test-japanese-tts.yml"],
+    ["python-tests.yml", "rust-tests.yml", "test-japanese-tts.yml", "go-ci.yml", "g2p-python-ci.yml", "g2p-rust-ci.yml"],
 )
 def test_macos_filters_of_called_workflows_ask_for_no_permission(workflow: str) -> None:
-    """These workflows are `workflow_call` targets too (see python-license.yml)."""
+    """Some are `workflow_call` targets (see python-license.yml); git diffs the base."""
     job = _workflow(workflow)["jobs"]["changes"]
     assert "permissions" not in job
     step = next(s for s in job["steps"] if "dorny/paths-filter" in str(s.get("uses", "")))

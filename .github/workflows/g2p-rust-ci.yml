@@ -75,16 +75,22 @@ jobs:
   # A pull request runs the Windows entry of `test` only when the crate's
   # manifests or the workspace lock change: the crate has no Windows
   # branch, so the Windows result can differ only through its dependencies.
-  # Other changes run Ubuntu and macOS on the pull request and Windows on the
-  # push to dev (docs/ci/pr-vs-dev-matrix.md). The entry is left out of the
-  # matrix; Ubuntu stays, so the matrix is never empty.
-  # tests/scripts/test_pr_windows_job_selection.py checks that the crate
-  # still has no Windows branch. A change to this workflow alone runs
-  # Windows on the push to dev.
+  # The macOS entry likewise (the `macos` filter): the crate has no macOS
+  # branch either, so it runs on the manifest and on the FFI surface Swift
+  # G2P binds (cbindgen.toml, src/ffi.rs: the files that start
+  # swift-g2p-ci.yml). Other changes run Ubuntu (--all-features, the FFI
+  # included) on the pull request and macOS / Windows on the push to dev
+  # (docs/ci/pr-vs-dev-matrix.md). The entries are left out of the matrix;
+  # Ubuntu stays, so the matrix is never empty.
+  # tests/scripts/test_pr_windows_job_selection.py and
+  # test_pr_macos_job_selection.py check that the crate still has no Windows
+  # / macOS branch. A change to this workflow alone runs macOS and Windows
+  # on the push to dev.
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
       windows: ${{ github.event_name != 'pull_request' || steps.filter.outputs.windows == 'true' }}
     steps:
       - uses: actions/checkout@v6.1.0
@@ -95,6 +101,10 @@ jobs:
         with:
           token: ''
           filters: |
+            macos:
+              - 'src/rust/piper-plus-g2p/Cargo.toml'
+              - 'src/rust/piper-plus-g2p/cbindgen.toml'
+              - 'src/rust/piper-plus-g2p/src/ffi.rs'
             windows:
               - 'src/rust/piper-plus-g2p/Cargo.toml'
 
@@ -113,7 +123,7 @@ jobs:
         os: [ubuntu-24.04, macos-latest, windows-latest]
         toolchain: [stable, "1.88"]
         # A pull request checks the pinned (MSRV) toolchain on Ubuntu only; macOS
-        # and Windows run stable. A push to dev runs every entry, which is what
+        # and Windows run stable (on their inputs, below). A push to dev runs every entry, which is what
         # test_g2p_rust_ci_matrix.py expands (the exclude below matches nothing
         # off a pull request). See docs/ci/pr-vs-dev-matrix.md.
         exclude:
@@ -121,8 +131,10 @@ jobs:
             toolchain: "1.88"
           - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
             toolchain: "1.88"
-          # Windows stable on a pull request only when a Windows input
-          # changes (`changes` above).
+          # macOS / Windows stable on a pull request only when a macOS /
+          # Windows input changes (`changes` above).
+          - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
+            toolchain: stable
           - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
             toolchain: stable
     steps:

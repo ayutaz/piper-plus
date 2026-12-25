@@ -61,16 +61,16 @@ cancel され、PR の CI が赤くなっていました。
 | workflow | job | PR | dev の push |
 |---|---|---|---|
 | `python-tests.yml` | `test` | Ubuntu 3.11 / 3.13 / 3.14。Windows 3.13 と macOS 3.13 は、それぞれ Windows / macOS の入力が変わったときだけ (下記) | 3 OS × 3.11〜3.14 (以前は Ubuntu 3.13 だけだった) |
-| `g2p-python-ci.yml` | `test` | macOS / Windows 3.13 | 3 OS × 3.11〜3.15 |
+| `g2p-python-ci.yml` | `test` | Windows 3.13、macOS 3.13 は macOS の入力が変わったときだけ (下記) | 3 OS × 3.11〜3.15 |
 | `rust-tests.yml` | `test` | Windows と macOS は、それぞれの入力が変わったときだけ (下記。Ubuntu は同じリポジトリの PR では CircleCI) | 3 OS |
 | `rust-tests.yml` | `python-bindings` | Ubuntu 3.11 / 3.13 / 3.15。Windows 3.13 と macOS 3.13 は、それぞれの入力が変わったときだけ (下記) | 3 OS × 3.11〜3.15 |
 | `rust-tests.yml` | `build` (CLI) | Linux だけ (`test` が macOS / Windows を回す) | 3 target |
-| `g2p-rust-ci.yml` | `test` | Ubuntu stable / 1.88、macOS stable、Windows stable は crate の `Cargo.toml` が変わったときだけ (下記) | 3 OS × 2 toolchain |
+| `g2p-rust-ci.yml` | `test` | Ubuntu stable / 1.88。macOS stable は crate の `Cargo.toml` と FFI の面、Windows stable は crate の `Cargo.toml` が変わったときだけ (下記) | 3 OS × 2 toolchain |
 | `python-license.yml` | `wheel-consumer` | Ubuntu 3.11 / 3.13 / 3.14。macOS / Windows 3.13 はパッケージのファイル (下記) が変わったときだけ | Ubuntu 3.11〜3.14、macOS / Windows 3.11 / 3.13 (release の workflow_call も全部) |
 | `csharp-ci.yml` | `build-and-test` | Ubuntu。Windows と `macos-15` は、それぞれの入力が変わったときだけ (下記) | `macos-latest` も足す |
 | `ci.yml` | `cpp-tests` | Ubuntu Release / Debug、Windows Debug、macOS Release は macOS の入力が変わったときだけ (下記) | 3 OS × 2 build type |
 | `csharp-ci.yml` | `build-and-test` の CLI の publish (以前の `ci.yml` の `csharp-build`) | native RID 3 つ (`linux-x64` / `osx-arm64` / `win-x64`。`osx-arm64` / `win-x64` は `macos-15` / Windows が回るときだけ) | cross RID 3 つも足す |
-| `go-ci.yml` | `unit-test` | Ubuntu、macOS、Windows は Windows の入力が変わったときだけ (下記) | 3 OS (Ubuntu は Go `stable` も) |
+| `go-ci.yml` | `unit-test` | Ubuntu。macOS と Windows は、それぞれの入力が変わったときだけ (下記) | 3 OS (Ubuntu は Go `stable` も) |
 | `go-ci.yml` | `build` | Linux だけ (`unit-test` が macOS / Windows を回す) | 3 OS |
 | `build-all-platforms.yml` | `build-matrix` | Linux だけ、C++ の build に入るファイルが変わったとき (下記) | 3 OS、同じ paths (push を新設) |
 | `test-multilingual-tts.yml` | build と E2E の 1 job | Ubuntu だけ (下記) | 全 OS (push を新設) |
@@ -190,7 +190,7 @@ Rust / Python / C# の変更は、PR で Ubuntu と Windows を回し、macOS �
 - Apple の build 設定 (`cmake/ios.toolchain.cmake`、`cmake/PrivacyInfo.xcprivacy`、`Package.swift`、
   `Sources/**` など)。
 - macOS の分岐を持つソース (`sys.platform == "darwin"`、`target_os = "macos"`、`OSPlatform.OSX`、
-  `__APPLE__`、CMake の `APPLE` の条件)。`tests/scripts/test_pr_macos_job_selection.py` が、分岐を
+  `GOOS == "darwin"`・`//go:build darwin`・`_darwin.go`、`__APPLE__`、CMake の `APPLE` の条件)。`tests/scripts/test_pr_macos_job_selection.py` が、分岐を
   持つファイルが filter に無いと落ちる。外すファイル (`src/cpp/tests/CMakeLists.txt` の `APPLE` は
   macOS で `-ldl` を付けないだけ、など) は、そのテストに理由を書く。
 
@@ -203,7 +203,10 @@ Rust / Python / C# の変更は、PR で Ubuntu と Windows を回し、macOS �
 | `test-japanese-tts.yml` | `Build and test Japanese TTS (macos-latest)` | `macos`: `ort-cache`・`tts-e2e-japanese` の action、`build-piper.yml` と action が動かす script、`tools/build-openjtalk-dict-archive.sh`、C++ は `ci.yml` の `macos-cpp` と同じ一覧 (テストが一致を検査する) |
 | `release-shared-lib.yml` | `Build piper-plus-g2p Apple *`、`Assemble piper_plus_g2p.xcframework` | `apple-g2p`: G2P の `Cargo.toml`・`cbindgen.toml`・`src/ffi.rs`、`Sources/PiperPlusG2P/**`、`tests/PiperPlusG2PTests/**`、`Package.swift`、`zip_xcframework.py` とそのテスト |
 | `release-shared-lib.yml` | `Build macos-arm64` | `macos-shared`: `CMakeLists.txt`、`cmake/PiperPlusShared.cmake` (C API の変更は PR で Linux が build する) |
-| `swift-g2p-ci.yml` | `swift test (..., Xcode 16.4)` | workflow の `pull_request` の paths: G2P の `Cargo.toml`・`cbindgen.toml`・`src/ffi.rs`、Swift のソース・テスト・manifest・example、テストが開く fixture (workflow 自身は外した) (`scripts/check_helper_fixture_triggers.py` が要求する)。ほかの G2P の crate の変更は、PR で `g2p-rust-ci.yml` の macOS が `--all-features` (FFI を含む) で試す |
+| `swift-g2p-ci.yml` | `swift test (..., Xcode 16.4)` | workflow の `pull_request` の paths: G2P の `Cargo.toml`・`cbindgen.toml`・`src/ffi.rs`、Swift のソース・テスト・manifest・example、テストが開く fixture (workflow 自身は外した) (`scripts/check_helper_fixture_triggers.py` が要求する)。ほかの G2P の crate の変更は、PR で `g2p-rust-ci.yml` の Ubuntu が `--all-features` (FFI を含む) で試し、macOS は dev の push で回す |
+| `go-ci.yml` | `unit-test (macos-latest)` | `macos`: `go-cache`・`check-test-skips` の action、`.go-version`、`go.mod`・`go.sum`・`go.work`・`go.work.sum` と `phonemize` の `go.mod`・`go.sum`、`darwin` の分岐 (`~/Library/Caches` のモデルのキャッシュ) を持つ `model_manager.go`。`//go:build darwin` と `_darwin.go` のファイルは今は無い (テストが、増えたら filter に入っているかを検査する) |
+| `g2p-python-ci.yml` | `test (macos-latest, 3.13)` | `macos`: `src/python/g2p` の `pyproject.toml`・`uv.lock` (uv はこのパッケージを workspace の lock ではなく自分の lock で解決する)、`fetch_nltk_data.py`、platform の分岐を持つ `korean.py`・`tests/conftest.py` (python-mecab-ko は Linux / macOS だけ)。`benchmarks/bench_g2p.py` の `darwin` の分岐はテストが動かさないので外す |
+| `g2p-rust-ci.yml` | `test (macos-latest, stable)` | `macos`: crate の `Cargo.toml`、Swift G2P が bind する FFI の面 (`cbindgen.toml`・`src/ffi.rs`、`swift-g2p-ci.yml` の PR の paths と同じ。テストが一致を検査する)。crate に macOS の分岐は無い (テストが検査する)。workspace の `Cargo.lock` はこの workflow を起動しない |
 
 書き方:
 
@@ -221,6 +224,10 @@ Rust / Python / C# の変更は、PR で Ubuntu と Windows を回し、macOS �
   にも合わない `include` は新しい組み合わせになり、`macos-15` が戻る)。
 - `release-shared-lib.yml` の G2P の job は matrix ごと job の `if:` で skip し、`build-shared` の
   macOS は `include` の式から外す。
+- `go-ci.yml` / `g2p-rust-ci.yml` は Windows と同じ `changes` job に `macos` の filter を足し、
+  `g2p-python-ci.yml` は `changes` job を新設した (この workflow は `workflow_call` の対象では
+  ないが、権限を足さないよう同じく `token: ''`)。3 つとも Ubuntu の要素が残るので matrix は空に
+  ならない。
 - `changes` job は Linux で数十秒。matrix の job はその後に始まるので、Ubuntu と Windows の開始も
   その分遅れる。
 
@@ -230,6 +237,13 @@ Rust / Python / C# の変更は、PR で Ubuntu と Windows を回し、macOS �
 自身を filter に入れたままだと 101 本 (53% 減) で、差の 45 本は paths の一覧を足すなどの workflow の
 変更だけで回っていた。残りの多くは、`piper.cpp`・`voice.py` のように macOS の分岐を持つ大きな
 ファイルと、依存の宣言と lock の変更による。
+
+`go-ci.yml` の `unit-test (macos-latest)`、`g2p-python-ci.yml` の `test (macos-latest, 3.13)`、
+`g2p-rust-ci.yml` の `test (macos-latest, stable)` は、上の変更の後も言語のコードに触れるだけで
+PR で回っていた。これも同じ書き方にすると、2026-12-25 に open だった PR 13 件の変更ファイルで、
+この 3 つの PR の macOS の job は 20 本から 2 本 (`src/ffi.rs` と `fetch_nltk_data.py` を変えた
+PR)、PR の macOS の job 全体は 50 本から 32 本になる。G2P の crate の一般の変更は、PR では Ubuntu
+の `--all-features` (FFI を含む) で試し、macOS は dev の push で回す。
 
 ## Windows は Windows の入力が変わった PR だけで回す
 

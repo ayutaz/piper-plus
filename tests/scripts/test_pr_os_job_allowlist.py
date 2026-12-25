@@ -45,8 +45,11 @@ PR_JOBS = {
         "cpp-tests.yml::iOS toolchain & PrivacyInfo smoke",
         # macOS input.
         "csharp-ci.yml::build-and-test (macos-15)",
+        # macOS input.
         "g2p-python-ci.yml::test (macos-latest, 3.13)",
+        # macOS input (the crate manifest and the FFI surface Swift G2P binds).
         "g2p-rust-ci.yml::test (macos-latest, stable)",
+        # macOS input.
         "go-ci.yml::unit-test (macos-latest)",
         # Runs only when a packaging input changes (dorny/paths-filter).
         "python-license.yml::Wheels (macos-latest, Python 3.13)",
