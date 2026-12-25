@@ -15,14 +15,33 @@ name: C++ ABI Compliance Check
 # entry points still exists, while ABCC catches the full transitive surface
 # (callbacks, struct sizes, opaque vs. defined types, etc.).
 #
-# Trigger scope (paths) is intentionally narrow: only PRs that touch the C
-# implementation or its build system can change the public ABI in practice.
-# The CMakeLists / cmake/ tree controls compile flags + visibility, and
-# src/cpp/** is the implementation surface. PRs that don't touch either
-# of these never hit this job.
+# Trigger scope (paths). The ABI abi-dumper compares is what
+# src/cpp/piper_plus.h declares (-public-headers): its functions and types,
+# defined in piper_plus_c_api.cpp, and the flags the shared library is
+# built with (CMakeLists.txt and the cmake files that set compile / link
+# options of libpiper_plus). A pull request runs on those files only; a push
+# to dev runs on every C++ and CMake change, so a change these paths miss is
+# still caught on dev (docs/ci/pr-vs-dev-matrix.md).
+#
+# Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+# same-repository pull request to dev runs this check on CircleCI instead
+# (.circleci/offload.toml, job `cpp-abi-check`; docs/ci/circleci-pilot.md),
+# and the job below is skipped. A forked pull request, a push to dev and a
+# manual run run it here.
 
 on:
   pull_request:
+    branches: [ dev ]
+    paths:
+      - 'src/cpp/piper_plus.h'
+      - 'src/cpp/piper_plus_c_api.cpp'
+      - 'cmake/CompilerSettings.cmake'
+      - 'cmake/PiperCommon.cmake'
+      - 'cmake/PiperLink.cmake'
+      - 'cmake/PiperPlusShared.cmake'
+      - 'CMakeLists.txt'
+      - '.github/workflows/cpp-abi-check.yml'
+  push:
     branches: [ dev ]
     paths:
       - 'src/cpp/**'
@@ -33,7 +52,9 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  # A dev run compares the push with the commit before it, so a cancelled
+  # dev run would leave that push unchecked.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 permissions:
   contents: read
@@ -41,6 +62,11 @@ permissions:
 jobs:
   abi-check:
     name: ABI diff (libpiper_plus.so head vs base)
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     # ubuntu-24.04 is the only supported target: abi-dumper/abi-compliance-
     # checker are Linux-only (perl + elfutils) and a single OS is sufficient
     # — ABI compatibility is determined by the ELF format, not the runner.
@@ -140,10 +166,10 @@ jobs:
       - name: Checkout PR base
         uses: actions/checkout@v6.1.0
         with:
-          # workflow_dispatch では pull_request.base.sha が null になるため、
-          # default_branch (= dev) にフォールバックして base としてビルドする。
-          # PR 経由なら従来通り PR の base SHA を使用する。
-          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
+          # PR では PR の base SHA、dev への push では push 前の commit
+          # (github.event.before) を base にする。workflow_dispatch では
+          # どちらも無いので default_branch (= dev) にフォールバックする。
+          ref: ${{ github.event.pull_request.base.sha || github.event.before || github.event.repository.default_branch }}
           fetch-depth: 0
           submodules: recursive
           path: base
@@ -194,7 +220,7 @@ jobs:
         run: |
           abi-dumper "$BASE_LIB" \
             -o abi/base.dump \
-            -lver "base-${{ github.event.pull_request.base.sha }}" \
+            -lver "base-${{ github.event.pull_request.base.sha || github.event.before }}" \
             -public-headers base/src/cpp/piper_plus.h
 
       # ── ABI compliance diff ───────────────────────────────────────────
