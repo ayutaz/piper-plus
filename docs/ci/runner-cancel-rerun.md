@@ -66,8 +66,43 @@ commit がもう `dev` の先頭ではなかったため再実行されずに残
 | job | 権限 | すること |
 |-----|------|---------|
 | `classify` | `contents: read` / `actions: read` / `checks: read` | `dev` の `scripts/classify_runner_cancels.py` だけを sparse checkout して判定し、`rerun` と `handoff` を出力する。新しい dev の run の一覧も `actions: read` で読む。API には書き込まない。 |
-| `rerun` | `actions: write` / `statuses: read` | checkout しない。`run_attempt` がまだ 1 であることを確かめてから `POST /actions/runs/{id}/rerun-failed-jobs` を呼び、再実行の完了を待つ (最大 180 分)。pull request では、そのあと gate の run を再実行する。 |
-| `handoff` | `actions: write` のみ | `dev` への push のときだけ。checkout しない。`dev-failure-notifier.yml` を `workflow_dispatch` で起動し、run id を渡す。 |
+| `rerun` | `actions: write` のみ | checkout しない。`run_attempt` がまだ 1 であることを確かめてから `POST /actions/runs/{id}/rerun-failed-jobs` を呼び、後追い用の目印 (`follow run <id>`) を残して終わる。**再実行の完了は待たない** (timeout 5 分)。 |
+| `handoff` | `actions: write` のみ | `dev` への push のときだけ。checkout しない。後を追うものが無いとき (`classify` の失敗・API エラー、`rerun` の失敗) に、すぐ `dev-failure-notifier.yml` を `workflow_dispatch` で起動し、run id を渡す。 |
+
+### 後追い (`rerun-runner-cancels-followup.yml`)
+
+以前は `rerun` job が再実行の完了を `sleep 60` で最大 180 分待っていました。
+2026-12-25 までの 3 日間の計測で、混む時間帯には常に約 4 本の Linux runner
+(アカウント全体の同時実行 20 枠の約 20%) がこの待ちだけで埋まり、PR の CI が
+1〜2 時間待つ主な原因の一つでした。今は待たずに、5 分ごとの schedule
+(`*/5 * * * *`、workflow 名 `Follow runner-cancel re-runs`) が
+`scripts/follow_runner_reruns.py` で後を追います (ubuntu-24.04、timeout 5 分、
+`actions: write` / `statuses: read` / `contents: read`、concurrency で 1 本ずつ)。
+
+- **自動再実行の見分け方**: `rerun` job は再実行の POST の直後に、この workflow を
+  `workflow_dispatch` (`mark=follow`, `run_id=<id>`) で起動します。run-name が
+  `follow run <id>` になり、唯一の job は `schedule` 以外では skip されるので runner は
+  使いません。後追いは `GET /actions/workflows/rerun-runner-cancels-followup.yml/runs?event=workflow_dispatch&created>=<240 分前>`
+  を 1 回読むだけで、自動再実行した run の id がすべて分かります。目印は
+  `rerun` job だけが書くので、分類をやり直す必要がありません。
+- **二重の処理を防ぐ方法**: 1 つの run について処理を終えたら、後追いは
+  `done run <id>` の目印を同じ方法で残します。次の回からはその run を読みません。
+  dev の run を notifier に二重に渡すことも、gate を二重に再実行することもありません。
+  `done` の目印を書けなかったとき (job は失敗します) も、次の回に notifier へもう一度
+  渡すか、gate がもう再実行後に始まっているのを見て `done` を書くだけです。
+- **pull request**: 再実行 (`run_attempt >= 2`) が `completed` になったら、head の
+  commit status `required-gate/all-workflows` の `target_url` にある gate の run を
+  読みます。`.github/workflows/required_status_check_gate.yml` の run でなければ
+  error。実行中なら次の回に回す。最新の attempt の開始 (`run_started_at`) が再実行の
+  完了 (`updated_at`) より前なら `POST /actions/runs/{id}/rerun`。後なら、その attempt が
+  再実行の結果を読んでいるので何もしない。POST が HTTP 403 で、gate がもう動いて
+  いれば (ほかの誰かが先に再実行した) それで終わりにします。
+- **dev への push**: 再実行が `completed` になったら、`dev-failure-notifier.yml` を
+  `run_id` と `workflow` を渡して `workflow_dispatch` で起動します (以前の `handoff` と同じ入力)。
+- **終わらない再実行**: 目印から 180 分 (以前の待ち時間) を過ぎても終わらないとき、
+  pull request は error の annotation を出してやめ、dev の run は notifier に渡します
+  (notifier は「did not finish」として報告します)。
+- schedule の遅れで 1 回分飛んでも、目印は 240 分読むので次の回で拾えます。
 
 - `workflow_run` は default branch のコードで動き、PR のコードは checkout しない。
   fork からの PR の run も対象になる。
@@ -91,15 +126,15 @@ commit がもう `dev` の先頭ではなかったため再実行されずに残
 - `GITHUB_TOKEN` で起こした再実行の完了では、`workflow_run` は届かないものとして
   扱います。GitHub の文書は「`GITHUB_TOKEN` が起こしたイベントは、
   `workflow_dispatch` と `repository_dispatch` を除き新しい run を作らない」とし、
-  再実行を例外に挙げていません。そこで `rerun` job が再実行の完了を待ち、commit
+  再実行を例外に挙げていません。そこで後追いの schedule が再実行の完了を見て、commit
   status `required-gate/all-workflows` の `target_url` にある gate の run
   (`.github/workflows/required_status_check_gate.yml` のものであることを確かめる)
   を `POST /actions/runs/{id}/rerun` で再実行します。gate はその head commit の
   全 workflow を最新の attempt で評価し直すので、再実行が成功すれば緑、失敗すれば
   赤のまま更新されます。
 - 仮に `workflow_run` が届く場合でも、gate が 2 回評価されるだけで結果は同じです。
-- 待ち時間を過ぎた、status が見つからない、などのときは `rerun` job が失敗し、
-  gate は直前の評価 (失敗) のまま残ります。緑にはなりません。
+- 180 分を過ぎても終わらない、status が見つからない、などのときは後追いが error の
+  annotation を出し、gate は直前の評価 (失敗) のまま残ります。緑にはなりません。
 - ランナー未割り当ての run は `failure` で終わるので、gate はその完了で発火し、
   失敗と「rerun needed」を表示します。結論が `cancelled` の run では gate が
   発火しませんが、計測した範囲 (2026-12-17 時点の直近の cancelled な
@@ -110,17 +145,18 @@ commit がもう `dev` の先頭ではなかったため再実行されずに残
 `Dev failure notifier` (`docs/ci/dev-failure-notifier.md`) は、`dev` への push の
 1 回目の attempt が失敗し、その workflow がこの workflow の一覧にあり、失敗ジョブが
 すべてランナー未割り当てのとき (`scripts/classify_runner_cancels.py` で同じ判定)、
-Issue に載せずにこの workflow に任せます。この workflow は次の場合に `handoff`
-job で notifier を `workflow_dispatch` で起動し、run id を渡します。
+Issue に載せずにこの workflow に任せます。次の場合に notifier を
+`workflow_dispatch` で起動し、run id を渡します。
 
-- 再実行して、その完了を待ったあと (待ち時間切れでも)。
-- `classify` が API エラーなどで判定できなかったとき。
+- 再実行が終わったあと (180 分を過ぎても終わらないときも)。後追いの schedule が渡す。
+- `classify` が API エラーなどで判定できなかったとき、`rerun` job が失敗したとき。
+  `handoff` job がすぐ渡す。
 
 同じ workflow のより新しい `dev` への push の run があるとき (superseded) は
 渡しません。その run が自分の結果を報告します。
 
 notifier は API から run の今の状態を読み、失敗なら従来どおり Issue の表に載せる
-(Issue が無ければ作り、あれば本文を書き換える)。成功なら何も書かない。待ち時間を過ぎても
+(Issue が無ければ作り、あれば本文を書き換える)。成功なら何も書かない。180 分を過ぎても
 終わっていない run は「did not finish」として報告する。本物の失敗が混ざった run
 は、最初から notifier が直接報告する。判定がずれる場合 (片方だけ API エラーなど)
 は、表が二度書き換えられることはあっても、黙って失われることはない。
@@ -130,8 +166,9 @@ notifier は API から run の今の状態を読み、失敗なら従来どお�
 - 2 回目の attempt でもランナーが付かなかったとき。
 - 本物の失敗が混ざっていたとき。
 - `classify` が API エラーなどで判定できなかったとき (Actions の Summary に理由が出る)。
-- `rerun` job が失敗したとき (待ち時間切れ、gate の status が見つからない)。gate の
-  run (status の Details から開ける) を再実行してください。
+- `Follow runner-cancel re-runs` の run に error の annotation が出たとき (180 分を
+  過ぎても終わらない、gate の status が見つからない)。gate の run (status の Details
+  から開ける) を再実行してください。
 
 `gh run rerun <run-id> --failed` で再実行してください。run が完了する前に実行すると
 「already running」で失敗します。
