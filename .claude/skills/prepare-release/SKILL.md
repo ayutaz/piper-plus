@@ -19,7 +19,7 @@ allowed-tools: Bash(cat *) Bash(grep *) Bash(jq *) Bash(rg *) Bash(awk *) Bash(c
 | Version 散在検出 | 9 manifest を一括 bump 案として markdown 出力 |
 | Lockfile 再生成 | uv.lock / Cargo.lock / package-lock.json の更新コマンド提示 |
 | Swift checksum | xcframework artifact 取得後の `swift package compute-checksum` 手順 |
-| CHANGELOG 昇格 | `[Unreleased]` → `[X.Y.Z] - YYYY-MM-DD` の markdown diff |
+| CHANGELOG 昇格 | `changelog.d/` の断片を畳み込み (`build_changelog.py collect`)、 `[Unreleased]` → `[X.Y.Z] - YYYY-MM-DD` (`promote_changelog.py`) |
 | Tag 順序ガイド | 独立パッケージ tag (npm は g2p 先行) → `docker-v` → `v` tag → Manual Release dispatch の順序 |
 | 公開後検証 | 各 registry で publish 完了確認の手順 |
 
@@ -118,23 +118,16 @@ workflow_dispatch build と tag build は deterministic なので checksum は�
 
 ## フェーズ 6: CHANGELOG 昇格 markdown diff
 
+PR は `changelog.d/<name>.<category>.md` の断片で CHANGELOG を書く (`changelog.d/README.md`)。 昇格は 2 段:
+
 ```bash
-awk '/^## \[Unreleased\]/{flag=1; next} /^## /{flag=0} flag' CHANGELOG.md
+uv run --no-sync python scripts/check_changelog_fragments.py                     # 断片の形を検査
+uv run --no-sync python scripts/build_changelog.py preview                       # 畳み込み後の [Unreleased] を表示
+uv run --no-sync python scripts/build_changelog.py collect                       # 断片を [Unreleased] へ、断片を削除
+uv run --no-sync python scripts/promote_changelog.py --version <TARGET_VERSION>  # [Unreleased] → [<TARGET_VERSION>] - <YYYY-MM-DD>
 ```
 
-を抽出し、 以下を提案:
-
-```markdown
-## [<TARGET_VERSION>] - <YYYY-MM-DD>
-
-(Unreleased から移動した内容)
-
-## [Unreleased]
-
-(空 or next-version 着手項目)
-```
-
-`--apply` で直接 Edit、 そうでなければ diff のみ出力。
+`promote_changelog.py` は断片が残っていると止まる。 `--apply` で上を実行、 そうでなければ `preview` と `promote_changelog.py --dry-run` の出力だけを示す。 `collect` と `promote` は同じ release PR に入れる (`collect` だけを入れると `[Unreleased]` の項目が増え、 `check_changelog_fragments.py --base` が落とす)。
 
 ## フェーズ 7: Publish 順序ガイド
 
@@ -196,5 +189,5 @@ target version と一致するまで sleep 30 で polling、 30 分以内に揃�
 - リリース時の **9 manifest 同時 bump** を 1 skill に集約 (現状: 手動 Read + Edit + Lock 再生成 + tag 順序記憶)
 - **npm tag 順序違反** (g2p 先行必須) を強制チェック
 - **Swift checksum 漏れ** の防止 (release-shared-lib.yml で fail する前にガイド)
-- **CHANGELOG `[Unreleased]` 昇格** の規定化 (現状: 手動 markdown 編集)
+- **CHANGELOG `[Unreleased]` 昇格**: `build_changelog.py collect` → `promote_changelog.py` で規定化済み
 - **publish 後検証** の自動化 (target version が registry に届くまで polling)

@@ -173,33 +173,30 @@ def test_executor_set_minus_e_skips_injection(executor_mod):
 # ----- execute CLI integration -----
 
 
-def _make_audit_fixture(
-    tmp_path: Path,
-    blocks: list[dict],
-    executable_count: int | None = None,
-) -> Path:
+def _make_audit_fixture(tmp_path: Path, blocks: list[dict]) -> Path:
     audit_path = tmp_path / "audit.json"
-    totals = {
-        "executable": executable_count
-        if executable_count is not None
-        else sum(1 for b in blocks if b["category"] == "executable"),
-        "needs_placeholder": 0,
-        "skip_warranted": 0,
-        "total": len(blocks),
-    }
     audit_path.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "generated_at": "2026-05-19T00:00:00Z",
-                "totals": totals,
-                "by_language": {},
-                "blocks": blocks,
-            }
-        ),
+        json.dumps({"schema_version": 2, "blocks": blocks}),
         encoding="utf-8",
     )
     return audit_path
+
+
+def _records(blocks) -> list[dict]:
+    return [
+        {
+            "file": b.file,
+            "language_raw": b.language,
+            "language": b.language,
+            "category": "executable",
+            "hash_sha1": b.hash_sha1,
+            "suggested_action": "",
+            "placeholders_detected": [],
+            "directives_detected": [],
+            "env_dependencies": [],
+        }
+        for b in blocks
+    ]
 
 
 def test_cli_execute_runs_executable_blocks(mod, tmp_path: Path):
@@ -213,23 +210,8 @@ def test_cli_execute_runs_executable_blocks(mod, tmp_path: Path):
     from doc_examples.extractor import extract_from_file
 
     blocks = extract_from_file(sample, repo_root=tmp_path)
-    records = [
-        {
-            "file": b.file,
-            "line_start": b.line_start,
-            "line_end": b.line_end,
-            "language_raw": b.language,
-            "language": b.language,
-            "category": "executable",
-            "hash_sha1": b.hash_sha1,
-            "suggested_action": "",
-            "placeholders_detected": [],
-            "directives_detected": [],
-            "env_dependencies": [],
-        }
-        for b in blocks
-    ]
-    audit = _make_audit_fixture(tmp_path, records, executable_count=2)
+    records = _records(blocks)
+    audit = _make_audit_fixture(tmp_path, records)
     report = tmp_path / "report.json"
     rc = mod.main(
         [
@@ -254,11 +236,19 @@ def test_cli_execute_silent_zero_warning_when_dispatch_empty(
     tmp_path: Path,
     capsys: pytest.CaptureFixture,
 ):
-    audit = _make_audit_fixture(
-        tmp_path,
-        blocks=[],
-        executable_count=5,  # audit claims 5 but we have 0 records
-    )
+    # The audit has 5 executable bash blocks, but the runner filter lets
+    # none of them through: expected is counted from the records.
+    records = [
+        {
+            "file": f"docs/missing{i}.md",
+            "language_raw": "bash",
+            "language": "bash",
+            "category": "executable",
+            "hash_sha1": f"{i:040d}",
+        }
+        for i in range(5)
+    ]
+    audit = _make_audit_fixture(tmp_path, records)
     rc = mod.main(
         [
             "execute",
@@ -266,11 +256,14 @@ def test_cli_execute_silent_zero_warning_when_dispatch_empty(
             str(audit),
             "--repo-root",
             str(tmp_path),
+            "--languages",
+            "python",
         ]
     )
     assert rc == 0
     captured = capsys.readouterr()
     assert "Collected executable blocks (N=0)" in captured.err
+    assert "expected=5" in captured.err
     assert "::warning::" in captured.err
 
 
@@ -285,23 +278,8 @@ def test_cli_execute_strict_mode_returns_one_on_fail(mod, tmp_path: Path):
     from doc_examples.extractor import extract_from_file
 
     blocks = extract_from_file(sample, repo_root=tmp_path)
-    records = [
-        {
-            "file": b.file,
-            "line_start": b.line_start,
-            "line_end": b.line_end,
-            "language_raw": b.language,
-            "language": b.language,
-            "category": "executable",
-            "hash_sha1": b.hash_sha1,
-            "suggested_action": "",
-            "placeholders_detected": [],
-            "directives_detected": [],
-            "env_dependencies": [],
-        }
-        for b in blocks
-    ]
-    audit = _make_audit_fixture(tmp_path, records, executable_count=1)
+    records = _records(blocks)
+    audit = _make_audit_fixture(tmp_path, records)
     rc = mod.main(
         [
             "execute",
@@ -331,8 +309,6 @@ def test_cli_execute_detects_stale_audit(
     records = [
         {
             "file": "docs/sample.md",
-            "line_start": 1,
-            "line_end": 3,
             "language_raw": "bash",
             "language": "bash",
             "category": "executable",
@@ -343,7 +319,7 @@ def test_cli_execute_detects_stale_audit(
             "env_dependencies": [],
         }
     ]
-    audit = _make_audit_fixture(tmp_path, records, executable_count=1)
+    audit = _make_audit_fixture(tmp_path, records)
     rc = mod.main(
         [
             "execute",
@@ -381,22 +357,8 @@ def test_cli_execute_writes_sticky_comment(mod, tmp_path: Path):
     from doc_examples.extractor import extract_from_file
 
     [block] = extract_from_file(docs / "x.md", repo_root=tmp_path)
-    records = [
-        {
-            "file": block.file,
-            "line_start": block.line_start,
-            "line_end": block.line_end,
-            "language_raw": block.language,
-            "language": block.language,
-            "category": "executable",
-            "hash_sha1": block.hash_sha1,
-            "suggested_action": "",
-            "placeholders_detected": [],
-            "directives_detected": [],
-            "env_dependencies": [],
-        }
-    ]
-    audit = _make_audit_fixture(tmp_path, records, executable_count=1)
+    records = _records([block])
+    audit = _make_audit_fixture(tmp_path, records)
     sticky = tmp_path / "sticky.md"
     mod.main(
         [
@@ -411,5 +373,83 @@ def test_cli_execute_writes_sticky_comment(mod, tmp_path: Path):
     )
     text = sticky.read_text(encoding="utf-8")
     assert "doc-examples-gate report" in text
-    assert "Expected from audit.totals.executable: **1**" in text
+    assert "Executable blocks in the audit: **1**" in text
     assert "observed: **1**" in text
+
+
+def test_cli_execute_finds_a_moved_block_by_hash(mod, tmp_path: Path):
+    """Lines added above a block move it; the audit still finds it.
+
+    The report gives the line the block is at now, read from the file.
+    """
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    sample = docs / "sample.md"
+    sample.write_text("```bash\necho ok\n```\n", encoding="utf-8")
+    from doc_examples.extractor import extract_from_file
+
+    audit = _make_audit_fixture(
+        tmp_path, _records(extract_from_file(sample, repo_root=tmp_path))
+    )
+    sample.write_text("# Title\n\nprose\n\n```bash\necho ok\n```\n", encoding="utf-8")
+    report = tmp_path / "report.json"
+    rc = mod.main(
+        [
+            "execute",
+            "--audit-input",
+            str(audit),
+            "--repo-root",
+            str(tmp_path),
+            "--report",
+            str(report),
+        ]
+    )
+    assert rc == 0
+    [result] = json.loads(report.read_text(encoding="utf-8"))["results"]
+    assert result["status"] == "pass"
+    assert result["stale_audit"] is False
+    assert result["line_start"] == 5
+
+
+def test_cli_execute_maps_identical_blocks_to_their_own_lines(mod, tmp_path: Path):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    sample = docs / "twice.md"
+    sample.write_text(
+        "```bash\necho same\n```\n\n```bash\necho same\n```\n",
+        encoding="utf-8",
+    )
+    from doc_examples.extractor import extract_from_file
+
+    audit = _make_audit_fixture(
+        tmp_path, _records(extract_from_file(sample, repo_root=tmp_path))
+    )
+    report = tmp_path / "report.json"
+    mod.main(
+        [
+            "execute",
+            "--audit-input",
+            str(audit),
+            "--repo-root",
+            str(tmp_path),
+            "--report",
+            str(report),
+        ]
+    )
+    results = json.loads(report.read_text(encoding="utf-8"))["results"]
+    assert [r["line_start"] for r in results] == [1, 5]
+
+
+def test_cli_execute_rejects_a_schema_1_audit(
+    mod, tmp_path: Path, capsys: pytest.CaptureFixture
+):
+    audit = tmp_path / "audit.json"
+    audit.write_text(
+        json.dumps({"schema_version": 1, "totals": {}, "blocks": []}),
+        encoding="utf-8",
+    )
+    rc = mod.main(
+        ["execute", "--audit-input", str(audit), "--repo-root", str(tmp_path)]
+    )
+    assert rc == 2
+    assert "schema_version 1" in capsys.readouterr().err

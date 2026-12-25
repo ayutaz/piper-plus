@@ -99,10 +99,11 @@ def test_pilot_runs_the_existing_linux_scripts_tests_entrypoint():
     )
     mac_steps = {step.get("name"): step for step in mac["steps"]}
     assert "scripts/requirements_scripts_tests.txt" in mac_steps["Install dependencies"]["run"]
-    assert (
-        mac_steps["Run tests/scripts"]["run"].strip()
-        == "python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider"
-    )
+    pytest_command = "python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider"
+    # The Actions jobs add pytest-xdist: one worker per logical CPU, each
+    # file on one worker. The CircleCI pilot keeps the serial command above.
+    xdist = " -n logical --dist loadfile"
+    assert mac_steps["Run tests/scripts"]["run"].strip() == pytest_command + xdist
     action_steps = actions["jobs"]["scripts-tests"]["steps"]
     action_install = next(
         step["run"] for step in action_steps if step.get("name") == "Install dependencies"
@@ -111,9 +112,9 @@ def test_pilot_runs_the_existing_linux_scripts_tests_entrypoint():
         step["run"] for step in action_steps if step.get("name") == "Run tests/scripts"
     )
     assert "scripts/requirements_scripts_tests.txt" in action_install
-    pytest_command = "python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider"
     assert action_tests == (
         pytest_command
+        + xdist
         + " ${{ runner.os == 'Linux' && format('--junitxml=\"{0}/ubuntu-scripts-tests.xml\"', runner.temp) || '' }}"
     )
 

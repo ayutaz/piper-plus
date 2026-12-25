@@ -105,6 +105,18 @@ jobs:
   # (docs/ci/pr-vs-dev-matrix.md).
   build_and_test:
     name: Build and test multilingual TTS
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs the Ubuntu build (the only leg
+    # a pull request runs) on CircleCI instead (.circleci/offload.toml, job
+    # `multilingual-tts-ubuntu`; docs/ci/circleci-pilot.md):
+    # scripts/run_workflow_job_steps.py runs build-piper.yml's steps there
+    # with this job's inputs. A push to dev, a manual run and a forked pull
+    # request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     strategy:
       fail-fast: false
       matrix:
@@ -122,6 +134,11 @@ jobs:
       # Builds and runs the C++ unit tests (non-blocking) where the dictionary
       # tests run, as the dictionary build did. Windows builds only the
       # `piper` target, so ctest would find no test binaries there.
-      include-tests: ${{ matrix.os != 'windows-latest' }}
+      # Not on a pull request: build-piper.yml ignores a ctest failure
+      # (`|| echo "Some tests failed, but continuing..."`), and ci.yml's
+      # cpp-tests builds the same tests and fails on them (Ubuntu Release /
+      # Debug, macOS Release on a pull request). The E2E steps run the
+      # packaged binaries, not the test build (docs/ci/pr-vs-dev-matrix.md).
+      include-tests: ${{ github.event_name != 'pull_request' && matrix.os != 'windows-latest' }}
       artifact-name: piper-multilingual-${{ matrix.os }}-${{ github.sha }}
       e2e: multilingual

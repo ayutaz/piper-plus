@@ -47,10 +47,12 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
+      # Restore only: `cargo check` artifacts no other job reads
+      # (docs/ci/actions-cache.md).
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust -> target
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          save-if: false
 
       - name: Check piper-plus (no inference, native)
         working-directory: src/rust

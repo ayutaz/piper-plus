@@ -45,11 +45,17 @@ def test_inference_images_require_the_regression_gate():
         for step in action_steps
     )
 
-    regression = data["jobs"]["inference-regression"]
-    assert regression["if"] == "github.event_name == 'pull_request'"
-    assert regression["steps"][-1]["uses"] == (
-        "./.github/actions/docker-inference-regression"
-    )
+    # A pull request runs the regression in build-python-inference, after its
+    # PR checks (it was a separate job that took a runner on every pull
+    # request that started the workflow).
+    assert "inference-regression" not in data["jobs"]
+    pr_steps = [
+        step
+        for step in data["jobs"]["build-python-inference"]["steps"]
+        if step.get("uses") == "./.github/actions/docker-inference-regression"
+        and step.get("if") == "${{ !cancelled() && github.event_name == 'pull_request' }}"
+    ]
+    assert len(pr_steps) == 1
 
     for name in ["build-python-inference", "build-python-inference-cpu", "build-webui"]:
         job = data["jobs"][name]
