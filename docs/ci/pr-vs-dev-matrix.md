@@ -340,5 +340,11 @@ credit、同時 30 本)、macOS / Windows は小さいので、Linux の job だ
 - `required-gate/all-workflows` は、対応表の job ごとに「Actions の job の success」か「CircleCI の
   status の success」のどちらかを求める (`scripts/check_circleci_offload.py`)。どちらも無ければ
   pending、CircleCI が失敗なら failure で、変数を途中で切り替えても緑にはならない。
+- 今の対応表: `tests/scripts (ubuntu-latest)`、rust-tests の `tests (ubuntu-24.04)`、`Lint and gates`
+  (`lint-gates.yml` の `lint`。token や PR の label が要る検査は `lint-github` に分けて Actions に残す)、
+  `ABI diff (libpiper_plus.so head vs base)` (`cpp-abi-check.yml`)。
+- `cpp-abi-check.yml` は PR では C ABI を決めるファイル (`src/cpp/piper_plus.h`、
+  `src/cpp/piper_plus_c_api.cpp`、共有ライブラリの CMake) だけで起動し、dev への push では
+  `src/cpp/**`・`cmake/**`・`CMakeLists.txt` の全部で起動する。
 - job を対応表に足すとき、有効化・停止の手順、判定の細部、credit の見積もりは
   [circleci-pilot.md の「PR offload」](circleci-pilot.md#pr-offload) に従う。
