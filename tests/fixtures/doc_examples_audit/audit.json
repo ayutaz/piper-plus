@@ -213,8 +213,8 @@
     },
     {
       "file": "docs/ci/circleci-pilot.md",
-      "line_start": 677,
-      "line_end": 681,
+      "line_start": 681,
+      "line_end": 685,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -254,8 +254,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 210,
-      "line_end": 217,
+      "line_start": 278,
+      "line_end": 285,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -269,8 +269,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 223,
-      "line_end": 230,
+      "line_start": 291,
+      "line_end": 298,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -284,8 +284,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 261,
-      "line_end": 265,
+      "line_start": 331,
+      "line_end": 335,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",

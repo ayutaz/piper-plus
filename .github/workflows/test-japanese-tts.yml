@@ -68,16 +68,83 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # A pull request builds and tests on macOS only when a file whose behaviour
+  # can differ on macOS changes: the actions / scripts the macOS build runs,
+  # the CMake files with an `APPLE` branch, the Apple build files and the
+  # sources with an `__APPLE__` branch (the same C++ list as the
+  # `macos-cpp` filter of ci.yml). Other C++ changes run Ubuntu
+  # and Windows on the pull request and macOS on the push to dev
+  # (docs/ci/pr-vs-dev-matrix.md). The entry is left out of the matrix (a
+  # matrix entry cannot be skipped by `if:`); the Required Status Check Gate
+  # decides by workflow. tests/scripts/test_pr_macos_job_selection.py checks
+  # that the C++ lists of the two filters stay equal. A change to this
+  # workflow or build-piper.yml alone (most add a path) runs macOS on the
+  # push to dev.
+  #
+  # No `pull-requests: read`: the workflow is also a `workflow_call` target,
+  # and a called job that asks for more than its caller grants fails the run.
+  # With `token: ''` the filter diffs against the base commit with git.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          token: ''
+          filters: |
+            macos:
+              - '.github/actions/ort-cache/**'
+              - '.github/actions/tts-e2e-japanese/**'
+              - 'scripts/prefetch_cmake_deps.py'
+              - 'scripts/organize_audio_artifacts.py'
+              - 'tools/build-openjtalk-dict-archive.sh'
+              - 'CMakeLists.txt'
+              - 'cmake/CompilerSettings.cmake'
+              - 'cmake/ExternalDeps.cmake'
+              - 'cmake/Install.cmake'
+              - 'cmake/OnnxRuntime.cmake'
+              - 'cmake/PiperCommon.cmake'
+              - 'cmake/PiperExecutable.cmake'
+              - 'cmake/PiperLink.cmake'
+              - 'cmake/PiperPlusShared.cmake'
+              - 'cmake/verify_install_layout.cmake'
+              - 'cmake/ios.toolchain.cmake'
+              - 'cmake/PrivacyInfo.xcprivacy'
+              - 'cmake/ort_compat/**'
+              - 'src/cpp/custom_dictionary.cpp'
+              - 'src/cpp/json.hpp'
+              - 'src/cpp/library_path.c'
+              - 'src/cpp/library_path.h'
+              - 'src/cpp/model_manager.cpp'
+              - 'src/cpp/openjtalk_dictionary_manager.c'
+              - 'src/cpp/openjtalk_ios_stub.c'
+              - 'src/cpp/piper.cpp'
+              - 'src/cpp/piper_proc_exec.c'
+              - 'src/cpp/tests/test_c_api.cpp'
+              - 'src/cpp/tests/test_model_manager.cpp'
+              - 'src/cpp/tests/test_piper_proc_exec.cpp'
+
   # Build piper and run the Japanese TTS tests on the package in the same
   # job (build-piper.yml `e2e: japanese`, .github/actions/tts-e2e-japanese).
   # The tests used to be a second job per OS that waited for another runner
   # after the build (docs/ci/pr-vs-dev-matrix.md).
   build:
     name: Build and test Japanese TTS
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS on a pull request only when a macOS input changes (`changes`
+        # above). Off a pull request `changes` reads `true`.
+        exclude:
+          - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
     uses: ./.github/workflows/build-piper.yml
     with:
       os: ${{ matrix.os }}

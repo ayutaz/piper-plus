@@ -21,6 +21,7 @@ allowlist test then sees it).
 from __future__ import annotations
 
 import argparse
+import functools
 import itertools
 import json
 import re
@@ -366,8 +367,12 @@ def starts_on(doc: dict, event: str, branch: str = "dev") -> bool:
     return _branch_ok(trig[event], branch)
 
 
+@functools.cache
 def _glob_re(pattern: str) -> re.Pattern:
-    """A GitHub ``paths`` glob as a regex (``*`` stops at ``/``, ``**`` does not)."""
+    """A GitHub ``paths`` glob as a regex (``*`` stops at ``/``, ``**`` does not).
+
+    Cached: the tests match every tracked file against each filter.
+    """
     out, i = "", 0
     while i < len(pattern):
         if pattern.startswith("**/", i):
