@@ -162,10 +162,47 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 jobs:
+  # A pull request runs macos-15 only when a file whose behaviour can differ
+  # on macOS changes: the actions it runs, the project
+  # files and package locks (the ONNX Runtime native assets and the
+  # osx-arm64 publish resolve from them) and the sources with an
+  # `OSPlatform.OSX` branch. Other C# changes run Ubuntu
+  # and Windows on the pull request and both macOS images on the push to dev
+  # (docs/ci/pr-vs-dev-matrix.md). The entry is left out of the matrix (a
+  # matrix entry cannot be skipped by `if:`); the Required Status Check Gate
+  # decides by workflow. tests/scripts/test_pr_macos_job_selection.py checks
+  # that every source with a macOS branch is in the filter. A change to this
+  # workflow alone (most add a path) runs macOS on the push to dev.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          token: ''
+          filters: |
+            macos:
+              - '.github/actions/fetch-campplus/**'
+              - '.github/actions/check-test-skips/**'
+              - 'src/csharp/Directory.Build.props'
+              - 'src/csharp/Directory.Build.targets'
+              - 'src/csharp/**/*.csproj'
+              - 'src/csharp/**/packages.lock.json'
+              - 'src/csharp/PiperPlus.Core/Config/ModelManager.cs'
+              - 'src/csharp/PiperPlus.Core.Tests/ModelManagerTests.cs'
+              - 'src/csharp/PiperPlus.Cli.Tests/DotNetG2PEngineConcurrencyTests.cs'
+
   build-and-test:
     # The include entries below add rid / cross-rid; name the job by OS only
     # so the check names stay what they were.
     name: build-and-test (${{ matrix.os }})
+    needs: changes
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -173,25 +210,27 @@ jobs:
       matrix:
         # macos-latest was the macOS entry of ci.yml's copy of these tests;
         # both macOS images are kept when the copy moved here. A pull request
-        # runs macos-15 only (release-csharp.yml builds on it); a push to dev
-        # runs both (docs/ci/pr-vs-dev-matrix.md).
+        # runs macos-15 only (release-csharp.yml builds on it), and only when
+        # a macOS input changes (`changes` above); a push to dev runs both
+        # (docs/ci/pr-vs-dev-matrix.md).
         os: [ubuntu-24.04, windows-latest, macos-15, macos-latest]
         exclude:
           - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+          - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-15' || '' }}
         # The self-contained CLI each OS publishes at the end of the job (ci.yml's
         # csharp-build job did this on separate runners): the native RID on
         # every run, the cross-compiled RID on a push to dev. macos-latest
         # publishes nothing; macos-15 is the image release-csharp.yml uses.
-        include:
-          - os: ubuntu-24.04
-            rid: linux-x64
-            cross-rid: linux-arm64
-          - os: windows-latest
-            rid: win-x64
-            cross-rid: win-arm64
-          - os: macos-15
-            rid: osx-arm64
-            cross-rid: osx-x64
+        # The macos-15 entry is dropped from `include` too when `exclude`
+        # removes macos-15: an `include` entry that matches no combination
+        # would add it back as a new one.
+        include: >-
+          ${{ fromJSON(needs.changes.outputs.macos == 'true'
+          && '[{"os": "ubuntu-24.04", "rid": "linux-x64", "cross-rid": "linux-arm64"},
+          {"os": "windows-latest", "rid": "win-x64", "cross-rid": "win-arm64"},
+          {"os": "macos-15", "rid": "osx-arm64", "cross-rid": "osx-x64"}]'
+          || '[{"os": "ubuntu-24.04", "rid": "linux-x64", "cross-rid": "linux-arm64"},
+          {"os": "windows-latest", "rid": "win-x64", "cross-rid": "win-arm64"}]') }}
 
     permissions:
       contents: read

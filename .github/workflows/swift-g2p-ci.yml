@@ -52,9 +52,19 @@ on:
       - '.github/workflows/swift-g2p-ci.yml'
       # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
+  # A pull request runs on the Apple inputs only: the Swift sources, tests,
+  # manifests and example and the FFI surface they bind (the crate manifest,
+  # cbindgen.toml, src/ffi.rs), plus the fixtures the Swift tests open
+  # (scripts/check_helper_fixture_triggers.py). A change to this workflow
+  # alone (most add a path) runs it on the push to dev. Another
+  # change to the G2P crate runs `cargo test --all-features` (the FFI
+  # included) on macOS in g2p-rust-ci.yml on the pull request; this workflow
+  # runs it on the push to dev (docs/ci/pr-vs-dev-matrix.md).
   pull_request:
     paths:
-      - 'src/rust/piper-plus-g2p/**'
+      - 'src/rust/piper-plus-g2p/Cargo.toml'
+      - 'src/rust/piper-plus-g2p/cbindgen.toml'
+      - 'src/rust/piper-plus-g2p/src/ffi.rs'
       - 'Sources/PiperPlusG2P/**'
       - 'tests/PiperPlusG2PTests/**'
       - 'tests/fixtures/g2p/**'
@@ -63,7 +73,6 @@ on:
       - 'Package.swift'
       - 'Package.ci.swift'
       - 'examples/swift-g2p/HelloG2P/**'
-      - '.github/workflows/swift-g2p-ci.yml'
       # Files the tests open (scripts/check_helper_fixture_triggers.py, #1113).
       - 'src/python/g2p/piper_plus_g2p/data/zh_en_loanword.json'
   # Runs the full matrix on any branch: gh workflow run <workflow> --ref <branch>
