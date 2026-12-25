@@ -400,10 +400,57 @@ def act_checkout(run, step, ctx, env):
     return 0, {}
 
 
+_PYTHON_BASE_PROBE = (
+    "import json, sys, sysconfig; print(json.dumps({"
+    "'base_prefix': sys.base_prefix, "
+    "'version': '%d.%d' % sys.version_info[:2], "
+    "'shared': sysconfig.get_config_var('Py_ENABLE_SHARED') or 0, "
+    "'ldlibrary': sysconfig.get_config_var('LDLIBRARY') or ''}))"
+)
+
+
+def _python_base_env(exe: Path | str, env: dict[str, str]) -> dict[str, str]:
+    """What actions/setup-python exports on Linux, for the base Python of
+    ``exe`` (``sys.base_prefix``, not a venv): pythonLocation, the CMake
+    ``Python*_ROOT_DIR``, PKG_CONFIG_PATH and LD_LIBRARY_PATH (its ``lib``
+    first). ValueError when the base has no shared libpython (a binary
+    linked to it, as ``cargo test -p piper-plus-python``, cannot start)."""
+    out = subprocess.run(
+        [str(exe), "-c", _PYTHON_BASE_PROBE],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    info = json.loads(out.strip().splitlines()[-1])
+    base = info["base_prefix"]
+    lib = f"{base}/lib"
+    want = f"libpython{info['version']}.so"
+    if not int(info.get("shared") or 0):
+        raise ValueError(
+            f"the Python in {base} is not a shared build (Py_ENABLE_SHARED=0): "
+            f"no {want} for what links to libpython"
+        )
+    name = info.get("ldlibrary") or want
+    # LDLIBRARY (libpython3.11.so), or its soname (libpython3.11.so.1.0).
+    if not Path(lib, name).exists() and not any(Path(lib).glob(f"{want}.*")):
+        raise ValueError(f"{want} ({name}) is not in {lib}")
+    old = env.get("LD_LIBRARY_PATH", "")
+    return {
+        "pythonLocation": base,
+        "Python_ROOT_DIR": base,
+        "Python2_ROOT_DIR": base,
+        "Python3_ROOT_DIR": base,
+        "PKG_CONFIG_PATH": f"{lib}/pkgconfig",
+        "LD_LIBRARY_PATH": f"{lib}{os.pathsep}{old}" if old else lib,
+    }
+
+
 def act_setup_python(run, step, ctx, env):
     """As actions/setup-python: the wanted Python, with pip, first on the PATH
     for the rest of the job (``pip``, ``pip3``, ``python``, ``python3``), and
-    the interpreter ``uv pip install --system`` installs into.
+    the interpreter ``uv pip install --system`` installs into, and the base
+    Python's pythonLocation / ``Python*_ROOT_DIR`` / PKG_CONFIG_PATH /
+    LD_LIBRARY_PATH (``_python_base_env``).
 
     A uv venv (pip seeded) in RUNNER_TEMP, fresh for each job, also when the
     image's Python has the wanted version: CircleCI's Python is a venv
@@ -447,7 +494,13 @@ def act_setup_python(run, step, ctx, env):
         link = venv_dir / "bin" / alias
         if not link.exists() and (venv_dir / "bin" / target).exists():
             link.symlink_to(target)
+    try:
+        base_env = _python_base_env(exe, {**env, **_STATE.env})
+    except (ValueError, KeyError, subprocess.CalledProcessError) as exc:
+        print(f"::error::setup-python: {exc}")
+        return 1, {}
     _STATE.path.append(str(venv_dir / "bin"))
+    _STATE.env.update(base_env)
     _STATE.env["UV_PYTHON"] = str(exe)
     got = subprocess.run(
         [str(exe), "-c", "import sys; print('%d.%d.%d' % sys.version_info[:3])"],

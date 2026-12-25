@@ -1660,3 +1660,70 @@ def test_setup_python_puts_a_python_with_pip_first_and_uv_installs_into_it(
     assert all(Path(p).parent == prefix / "bin" for p in where), where
     shown = (tmp_path / "uv-show.txt").read_text()
     assert f"setup-python-{want}" in shown and "Name: pip" in shown, shown
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("uv") is None,
+    reason="setup-python makes a uv venv the way the Linux CircleCI job does",
+)
+def test_setup_python_exports_the_base_python_like_actions(tmp_path):
+    # actions/setup-python on Linux exports pythonLocation, Python_ROOT_DIR,
+    # Python2_ROOT_DIR, Python3_ROOT_DIR, PKG_CONFIG_PATH and LD_LIBRARY_PATH
+    # (<pythonLocation>/lib): `cargo test -p piper-plus-python --lib` runs a
+    # binary linked to libpythonX.Y.so. The values are the base Python's
+    # (sys.base_prefix), not the venv's.
+    want = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    rc = _job(
+        tmp_path,
+        [
+            {"uses": "actions/setup-python@v6.3.0", "with": {"python-version": want}},
+            {
+                "run": (
+                    'python -c "import sys; print(sys.base_prefix)" > base.txt\n'
+                    "for v in pythonLocation Python_ROOT_DIR Python2_ROOT_DIR "
+                    "Python3_ROOT_DIR PKG_CONFIG_PATH LD_LIBRARY_PATH; do "
+                    'printenv "$v"; done > got.txt'
+                )
+            },
+        ],
+    )
+    assert rc == 0
+    base = (tmp_path / "base.txt").read_text().strip()
+    got = (tmp_path / "got.txt").read_text().splitlines()
+    assert got[:4] == [base] * 4
+    assert got[4] == f"{base}/lib/pkgconfig"
+    assert got[5].split(os.pathsep)[0] == f"{base}/lib"
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs a sh script as the Python; the runner is Linux-only",
+)
+def test_python_base_env_needs_a_shared_libpython(tmp_path):
+    base = tmp_path / "base"
+    (base / "lib").mkdir(parents=True)
+    info = {
+        "base_prefix": str(base),
+        "version": "3.11",
+        "shared": 1,
+        "ldlibrary": "libpython3.11.so",
+    }
+    fake = _script(tmp_path / "python", f"echo '{json.dumps(info)}'\n")
+    # A Python built without libpython3.11.so: a clear error, not a
+    # `cannot open shared object file` from the test binary later.
+    with pytest.raises(ValueError, match=r"libpython3\.11\.so"):
+        runner._python_base_env(fake, {"LD_LIBRARY_PATH": "/old"})
+    (base / "lib" / "libpython3.11.so").write_bytes(b"")
+    env = runner._python_base_env(fake, {"LD_LIBRARY_PATH": "/old"})
+    assert env == {
+        "pythonLocation": str(base),
+        "Python_ROOT_DIR": str(base),
+        "Python2_ROOT_DIR": str(base),
+        "Python3_ROOT_DIR": str(base),
+        "PKG_CONFIG_PATH": f"{base}/lib/pkgconfig",
+        "LD_LIBRARY_PATH": f"{base}/lib{os.pathsep}/old",
+    }
+    info["shared"] = 0
+    _script(tmp_path / "python", f"echo '{json.dumps(info)}'\n")
+    with pytest.raises(ValueError, match="shared"):
+        runner._python_base_env(fake, {})
