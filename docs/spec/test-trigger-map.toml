@@ -99,6 +99,26 @@ runners = [{ workflow = "swift-g2p-ci.yml" }]
 # ---------------------------------------------------------------------------
 
 [[exemptions]]
+check = "helper"
+workflow = "test-japanese-tts.yml"
+path = ".github/workflows/build-piper.yml"
+source = "build-macos-windows"
+reason = """the macOS / Windows build's `macos` / `windows` filters leave out \
+workflow files, reusable ones included (docs/ci/pr-vs-dev-matrix.md): most \
+changes to them add a path. A pull request that changes build-piper.yml \
+runs it through the Ubuntu `build` job; macOS and Windows run it on the push \
+to dev, which the workflow's paths start."""
+
+[[exemptions]]
+check = "helper"
+workflow = "test-japanese-tts.yml"
+path = "scripts/download_ort_android.sh"
+source = "build-macos-windows"
+reason = """ort-cache runs it for `package: android` only; build-piper.yml \
+asks for the NuGet package on macOS and Windows, so the script never runs in \
+this job."""
+
+[[exemptions]]
 check = "fixture"
 workflow = "python-tests.yml"
 path = "docs/migration/v1.11-to-v1.12.md"

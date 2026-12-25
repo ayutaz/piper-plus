@@ -37,6 +37,9 @@ cancel され、PR の CI が赤くなっていました。
 - OS に依存するコード (ネイティブ build、macOS の依存解決など) を持つランタイムは、各 OS の代表を
   最低 1 つ残す。ただし macOS の代表は、PR では macOS に固有の入力 (その job の挙動が macOS で
   変わりうるファイル) が変わったときだけ回す (下の「[macOS は macOS の入力が変わった PR だけで回す](#macos-は-macos-の入力が変わった-pr-だけで回す)」)。
+  ランタイムのテストの Windows の代表も同じく、Windows に固有の入力が変わったときだけ回す (下の
+  「[Windows は Windows の入力が変わった PR だけで回す](#windows-は-windows-の入力が変わった-pr-だけで回す)」)。
+  C++ の Windows Debug (`ci.yml`) と `tests/scripts` の Windows は毎回回す。
   例: #1263 の「macOS で韓国語 G2P が動かない」は macOS の Python テストでしか見つからないが、
   原因は依存 (python-mecab-ko) なので、依存の宣言と lock を macOS の入力に入れている。
 - リポジトリのファイルを読んで比べるだけの gate は、PR では Ubuntu と Windows で回す。Windows は
@@ -57,16 +60,17 @@ cancel され、PR の CI が赤くなっていました。
 
 | workflow | job | PR | dev の push |
 |---|---|---|---|
-| `python-tests.yml` | `test` | Windows 3.13、macOS 3.13 は macOS の入力が変わったときだけ (下記) | 3 OS × 3.11〜3.14 (以前は Ubuntu 3.13 だけだった) |
-| `g2p-python-ci.yml` | `test` | macOS / Windows 3.13 | 3 OS × 3.11〜3.15 |
-| `rust-tests.yml` | `test` | Windows、macOS は macOS の入力が変わったときだけ (下記) | 3 OS |
-| `rust-tests.yml` | `python-bindings` | Windows 3.13、macOS 3.13 は macOS の入力が変わったときだけ (下記) | 3 OS × 3.11〜3.15 |
+| `python-tests.yml` | `test` | Ubuntu 3.11 / 3.13 / 3.14。Windows 3.13 と macOS 3.13 は、それぞれ Windows / macOS の入力が変わったときだけ (下記) | 3 OS × 3.11〜3.14 (以前は Ubuntu 3.13 だけだった) |
+| `g2p-python-ci.yml` | `test` | Windows 3.13、macOS 3.13 は macOS の入力が変わったときだけ (下記) | 3 OS × 3.11〜3.15 |
+| `rust-tests.yml` | `test` | Windows と macOS は、それぞれの入力が変わったときだけ (下記。Ubuntu は同じリポジトリの PR では CircleCI) | 3 OS |
+| `rust-tests.yml` | `python-bindings` | Ubuntu 3.11 / 3.13 / 3.15。Windows 3.13 と macOS 3.13 は、それぞれの入力が変わったときだけ (下記) | 3 OS × 3.11〜3.15 |
 | `rust-tests.yml` | `build` (CLI) | Linux だけ (`test` が macOS / Windows を回す) | 3 target |
-| `g2p-rust-ci.yml` | `test` | Ubuntu stable / 1.88、macOS / Windows stable | 3 OS × 2 toolchain |
+| `g2p-rust-ci.yml` | `test` | Ubuntu stable / 1.88。macOS stable は crate の `Cargo.toml` と FFI の面、Windows stable は crate の `Cargo.toml` が変わったときだけ (下記) | 3 OS × 2 toolchain |
 | `python-license.yml` | `wheel-consumer` | Ubuntu 3.11 / 3.13 / 3.14。macOS / Windows 3.13 はパッケージのファイル (下記) が変わったときだけ | Ubuntu 3.11〜3.14、macOS / Windows 3.11 / 3.13 (release の workflow_call も全部) |
-| `csharp-ci.yml` | `build-and-test` | Ubuntu、Windows、`macos-15` は macOS の入力が変わったときだけ (下記) | `macos-latest` も足す |
+| `csharp-ci.yml` | `build-and-test` | Ubuntu。Windows と `macos-15` は、それぞれの入力が変わったときだけ (下記) | `macos-latest` も足す |
 | `ci.yml` | `cpp-tests` | Ubuntu Release / Debug、Windows Debug、macOS Release は macOS の入力が変わったときだけ (下記) | 3 OS × 2 build type |
-| `csharp-ci.yml` | `build-and-test` の CLI の publish (以前の `ci.yml` の `csharp-build`) | native RID 3 つ (`linux-x64` / `osx-arm64` / `win-x64`。`osx-arm64` は `macos-15` が回るときだけ) | cross RID 3 つも足す |
+| `csharp-ci.yml` | `build-and-test` の CLI の publish (以前の `ci.yml` の `csharp-build`) | native RID 3 つ (`linux-x64` / `osx-arm64` / `win-x64`。`osx-arm64` / `win-x64` は `macos-15` / Windows が回るときだけ) | cross RID 3 つも足す |
+| `go-ci.yml` | `unit-test` | Ubuntu。macOS と Windows は、それぞれの入力が変わったときだけ (下記) | 3 OS (Ubuntu は Go `stable` も) |
 | `go-ci.yml` | `build` | Linux だけ (`unit-test` が macOS / Windows を回す) | 3 OS |
 | `build-all-platforms.yml` | `build-matrix` | 回さない (下の「PR では回さない workflow」) | 3 OS |
 | `test-multilingual-tts.yml` | build と E2E の 1 job | Ubuntu だけ、C++ の単体テストの build (`include-tests`) なし (下記) | 全 OS (push を新設)、Linux / macOS で `include-tests` |
@@ -108,8 +112,9 @@ Linux の job (PR が変えたファイルで決まる):
 
 - `test-japanese-tts.yml` の OS: `build-piper.yml` の build と合成の E2E を macOS / Windows で
   回す代表として残す (C++ の build に入るファイルが変わった PR で回る。macOS は macOS の入力が
-  変わったときだけ、下記)。`build-all-platforms.yml` を PR から外し、`test-multilingual-tts.yml` の
-  macOS / Windows を PR から外せるのは、この workflow と `ci.yml` の `cpp-tests` が残るため。
+  変わったときだけ、Windows は Windows の入力が変わったときだけ、下記)。`build-all-platforms.yml` を PR
+  から外し、`test-multilingual-tts.yml` の macOS / Windows を PR から外せるのは、この workflow と
+  `ci.yml` の `cpp-tests` が残るため。
 - `ci.yml` の `wasm-onnx-contract` と `release-contract`: `ci-required` が `--always-run` で毎回の
   実行を求める。
 - `runtime-parity-deep.yml` の 6 つの dump: ランタイムどうしを比べるので、1 つのランタイムの
@@ -189,7 +194,7 @@ Rust / Python / C# の変更は、PR で Ubuntu と Windows を回し、macOS �
 - Apple の build 設定 (`cmake/ios.toolchain.cmake`、`cmake/PrivacyInfo.xcprivacy`、`Package.swift`、
   `Sources/**` など)。
 - macOS の分岐を持つソース (`sys.platform == "darwin"`、`target_os = "macos"`、`OSPlatform.OSX`、
-  `__APPLE__`、CMake の `APPLE` の条件)。`tests/scripts/test_pr_macos_job_selection.py` が、分岐を
+  `GOOS == "darwin"`・`//go:build darwin`・`_darwin.go`、`__APPLE__`、CMake の `APPLE` の条件)。`tests/scripts/test_pr_macos_job_selection.py` が、分岐を
   持つファイルが filter に無いと落ちる。外すファイル (`src/cpp/tests/CMakeLists.txt` の `APPLE` は
   macOS で `-ldl` を付けないだけ、など) は、そのテストに理由を書く。
 
@@ -202,7 +207,10 @@ Rust / Python / C# の変更は、PR で Ubuntu と Windows を回し、macOS �
 | `test-japanese-tts.yml` | `Build and test Japanese TTS (macos-latest)` | `macos`: `ort-cache`・`tts-e2e-japanese` の action、`build-piper.yml` と action が動かす script、`tools/build-openjtalk-dict-archive.sh`、C++ は `ci.yml` の `macos-cpp` と同じ一覧 (テストが一致を検査する) |
 | `release-shared-lib.yml` | `Build piper-plus-g2p Apple *`、`Assemble piper_plus_g2p.xcframework` | `apple-g2p`: G2P の `Cargo.toml`・`cbindgen.toml`・`src/ffi.rs`、`Sources/PiperPlusG2P/**`、`tests/PiperPlusG2PTests/**`、`Package.swift`、`zip_xcframework.py` とそのテスト |
 | `release-shared-lib.yml` | `Build macos-arm64` | `macos-shared`: `CMakeLists.txt`、`cmake/PiperPlusShared.cmake` (C API の変更は PR で Linux が build する) |
-| `swift-g2p-ci.yml` | `swift test (..., Xcode 16.4)` | workflow の `pull_request` の paths: G2P の `Cargo.toml`・`cbindgen.toml`・`src/ffi.rs`、Swift のソース・テスト・manifest・example、テストが開く fixture (workflow 自身は外した) (`scripts/check_helper_fixture_triggers.py` が要求する)。ほかの G2P の crate の変更は、PR で `g2p-rust-ci.yml` の macOS が `--all-features` (FFI を含む) で試す |
+| `swift-g2p-ci.yml` | `swift test (..., Xcode 16.4)` | workflow の `pull_request` の paths: G2P の `Cargo.toml`・`cbindgen.toml`・`src/ffi.rs`、Swift のソース・テスト・manifest・example、テストが開く fixture (workflow 自身は外した) (`scripts/check_helper_fixture_triggers.py` が要求する)。ほかの G2P の crate の変更は、PR で `g2p-rust-ci.yml` の Ubuntu が `--all-features` (FFI を含む) で試し、macOS は dev の push で回す |
+| `go-ci.yml` | `unit-test (macos-latest)` | `macos`: `go-cache`・`check-test-skips` の action、`.go-version`、`go.mod`・`go.sum`・`go.work`・`go.work.sum` と `phonemize` の `go.mod`・`go.sum`、`darwin` の分岐 (`~/Library/Caches` のモデルのキャッシュ) を持つ `model_manager.go`。`//go:build darwin` と `_darwin.go` のファイルは今は無い (テストが、増えたら filter に入っているかを検査する) |
+| `g2p-python-ci.yml` | `test (macos-latest, 3.13)` | `macos`: `src/python/g2p` の `pyproject.toml`・`uv.lock` (uv はこのパッケージを workspace の lock ではなく自分の lock で解決する)、`fetch_nltk_data.py`、platform の分岐を持つ `korean.py`・`tests/conftest.py` (python-mecab-ko は Linux / macOS だけ)。`benchmarks/bench_g2p.py` の `darwin` の分岐はテストが動かさないので外す |
+| `g2p-rust-ci.yml` | `test (macos-latest, stable)` | `macos`: crate の `Cargo.toml`、Swift G2P が bind する FFI の面 (`cbindgen.toml`・`src/ffi.rs`、`swift-g2p-ci.yml` の PR の paths と同じ。テストが一致を検査する)。crate に macOS の分岐は無い (テストが検査する)。workspace の `Cargo.lock` はこの workflow を起動しない |
 
 書き方:
 
@@ -220,8 +228,34 @@ Rust / Python / C# の変更は、PR で Ubuntu と Windows を回し、macOS �
   にも合わない `include` は新しい組み合わせになり、`macos-15` が戻る)。
 - `release-shared-lib.yml` の G2P の job は matrix ごと job の `if:` で skip し、`build-shared` の
   macOS は `include` の式から外す。
-- `changes` job は Linux で数十秒。matrix の job はその後に始まるので、Ubuntu と Windows の開始も
-  その分遅れる。
+- Linux の要素は `changes` を待たせない。`changes` を待つと、runner が数本しか付かない時間に
+  Linux の job も 1 段ぶん列に並び直す。そのため macOS / Windows の要素は、`needs: changes` を
+  持つ別の job (`<job>-macos-windows` など) に分け、Linux の要素は `needs` の無い元の job id に
+  残す (CircleCI の対応表と route の検査は表示名、required gate は workflow 名で見るので、表示名を
+  変えなければ判定は変わらない)。
+  - 分けた job は表示名の式、steps (YAML の anchor `&...` / `*...` で共有。reusable workflow の
+    呼び出しは `with:` を共有)、`timeout-minutes`・`permissions`・`defaults` を元の job と同じに
+    する。macOS と Windows の両方の入力が変わらないときは job の `if:` で skip する (要素の無い
+    matrix は run を失敗にする)。
+  - 分けた job を待っていた後段の job (`g2p-rust-ci.yml` と `g2p-python-ci.yml` の `build`、
+    `test-japanese-tts.yml` の `generate_summary`、`release-shared-lib.yml` の
+    `smoke-windows-speaker-embedding` と `release`) は両方を待つ。skip を受け入れる `build` は
+    `!cancelled()` と `success` / `skipped` で判定する。
+  - 対象: `go-ci.yml` の `unit-test`、`g2p-rust-ci.yml` の `test`、`g2p-python-ci.yml` の `test`
+    (Windows の filter は無いので Windows は Ubuntu と同じ job に残し、macOS だけ `test-macos`)、
+    `python-tests.yml` の `test`、`rust-tests.yml` の `python-bindings`、`csharp-ci.yml` の
+    `build-and-test`、`test-japanese-tts.yml` の `build`、`release-shared-lib.yml` の
+    `build-shared`。`tests/scripts/test_pr_macos_job_selection.py` の `SPLIT_JOBS` が、Linux の
+    job に `needs` が無いこと、表示名と steps が同じこと、後段が両方を待つことを検査する。
+  - `rust-tests.yml` の `test` は分けない。同じリポジトリの PR では Ubuntu の要素を CircleCI で
+    回すので、PR では Actions の Linux の job が無い。Linux だけの job を残すには job の `if:` で
+    `head.repo` を読む必要があるが、`scripts/check_fork_pr_comment_guard.py` がそれを拒む (そのため
+    `changes` の出力 `test` で判定している)。dev の push と fork の PR では Ubuntu も `changes` を待つ。
+  - G2P の Apple の build のように、もともと macOS しか無い job は分けない。
+  - 2026-12-25 の時点で、`changes` を待つ Linux の job は、全部のランタイムに触る PR で 12 本から
+    0 本、dev の push で 17 本から 1 本 (`rust-tests` の `tests (ubuntu-24.04)`) になった。PR・dev
+    の push・dispatch で回る job の集合 (`ci_job_matrix.expand`) は分ける前と同じ。
+- `changes` job は Linux で数十秒で、それを待つのは macOS / Windows の job だけ。
 
 直前にマージされた PR 80 件 (2026-12-18〜24) の変更ファイルを `scripts/ci_job_matrix.py
 --changed-files` の方法で当てはめると、上の workflow が PR で回す macOS の job は 217 本から 56 本
@@ -229,6 +263,79 @@ Rust / Python / C# の変更は、PR で Ubuntu と Windows を回し、macOS �
 自身を filter に入れたままだと 101 本 (53% 減) で、差の 45 本は paths の一覧を足すなどの workflow の
 変更だけで回っていた。残りの多くは、`piper.cpp`・`voice.py` のように macOS の分岐を持つ大きな
 ファイルと、依存の宣言と lock の変更による。
+
+`go-ci.yml` の `unit-test (macos-latest)`、`g2p-python-ci.yml` の `test (macos-latest, 3.13)`、
+`g2p-rust-ci.yml` の `test (macos-latest, stable)` は、上の変更の後も言語のコードに触れるだけで
+PR で回っていた。これも同じ書き方にすると、2026-12-25 に open だった PR 13 件の変更ファイルで、
+この 3 つの PR の macOS の job は 20 本から 2 本 (`src/ffi.rs` と `fetch_nltk_data.py` を変えた
+PR)、PR の macOS の job 全体は 50 本から 32 本になる。G2P の crate の一般の変更は、PR では Ubuntu
+の `--all-features` (FFI を含む) で試し、macOS は dev の push で回す。
+
+## Windows は Windows の入力が変わった PR だけで回す
+
+macOS と同じ方式で、ランタイムのテストの Windows の要素も、PR では Windows に固有の入力が
+変わったときだけ回します。2026-12-22〜24 の 3 日間に PR の Windows の job は 6,172 runner 分を
+使い、そのうち `python-tests (windows-latest, 3.13)` 681 分、`rust-tests` の `tests (windows-latest)`
+716 分と `piper-plus-python build (windows-latest, 3.13)` 548 分、`C# CI` の Windows 485 分、
+`Test Japanese TTS` の Windows 402 分、`Go CI` の `unit-test (windows-latest)` 183 分、
+`G2P Rust CI` の Windows 148 分でした。これらの Windows の失敗は、パス・`%APPDATA%`・ファイルの
+ロック・CRLF・MSVC・依存の解決のように、Windows の分岐か依存を持つファイルの変更から来ていました。
+
+Windows の入力は次のものです (macOS の入力と同じ考え方)。
+
+- Windows の job が使う composite action と script。workflow 自身と reusable workflow は入れない
+  (変更の多くは paths の一覧を足すだけ。Windows の部分を壊す変更は dev の push で見つかる)。
+- 依存の宣言と lock (`pyproject.toml`・`uv.lock`・`requirements*.txt`、`Cargo.toml`・`Cargo.lock`、
+  `*.csproj`・`packages.lock.json`・`Directory.Build.*`、`go.mod`・`go.sum`・`go.work`、`.go-version`)。
+- Windows の build 設定 (`setup-msvc` の action、ONNX Runtime を NuGet から入れる `ort-cache` と
+  `install_onnxruntime_nuget.sh`、`WIN32` / `MSVC` の条件やパスの扱いを持つ `cmake/*.cmake`)。
+- Windows の分岐を持つソース (`sys.platform == "win32"`・`os.name == "nt"`・`"Windows"`、
+  `target_os = "windows"`・`cfg(unix)`、`OSPlatform.Windows`、`GOOS == "windows"`、`_WIN32` /
+  `_MSC_VER`) と、分岐は無いが Windows で挙動が変わるファイル (ORT の最適化済みモデルのキャッシュ
+  のロック、C# の timing の改行、Go の serve のシグナル)。`tests/scripts/test_pr_windows_job_selection.py`
+  が、分岐を持つファイルが filter に無いと落ちる。
+
+| workflow | job | PR で Windows を回す入力 (`changes` job の filter) |
+|---|---|---|
+| `python-tests.yml` | `python-tests (windows-latest, 3.13)` | `windows`: Python の manifest と lock (macOS と同じ 8 つ)、`read_pyopenjtalk_locked_version.py`、`fetch_nltk_data.py`、skip の記録と検査 (`check_test_skips.py`・`scripts/pytest_plugins/**`)、`win32` / `Windows` の分岐を持つ `korean.py`・g2p の `conftest.py`・`_compat.py`・`model_manager.py`・`__main__.py` とテスト 3 つ、ORT のキャッシュの `ort_utils.py`・`voice.py` とそのテスト 4 つ、`test_spline_host_sync.py` (Windows の float32 の許容差) |
+| `rust-tests.yml` | `tests (windows-latest)` | `windows`: `fetch-campplus`・`check-test-skips` の action、workspace と crate の `Cargo.toml`・`Cargo.lock`、`target_os = "windows"` / `cfg(unix)` の分岐を持つ `device.rs`・`dictionary_manager.rs`・`model_download.rs`・`test_embedding_dimensions.rs`・`test_model_download.rs` |
+| `rust-tests.yml` | `piper-plus-python build (windows-latest, 3.13)` | `windows-bindings`: `Cargo.toml`・`Cargo.lock`、`piper-python/pyproject.toml`・`tests/check_installed_wheel.py`、上のうちライブラリの 3 ファイル |
+| `csharp-ci.yml` | `build-and-test (windows-latest)` | `windows`: 2 つの action、`Directory.Build.{props,targets}`、`*.csproj`、`packages.lock.json`、`PiperPlus.runsettings`、`OSPlatform.Windows` の分岐を持つ `DictionaryManager.cs`・`ModelManager.cs` とテスト 4 つ、`SessionFactory.cs` (ORT のキャッシュ)、`TimingWriter.cs` (CRLF)、`FatalDiagnostics.cs`、`DotNetG2PEngineConcurrencyTests.cs` |
+| `go-ci.yml` | `unit-test (windows-latest)` | `windows`: `go-cache`・`check-test-skips` の action、`.go-version`、`go.mod`・`go.sum`・`go.work`・`go.work.sum` と `phonemize` の `go.mod`・`go.sum`、`GOOS == "windows"` の分岐を持つ `model_manager.go`・`version_test.go`、`serve.go` |
+| `g2p-rust-ci.yml` | `test (windows-latest, stable)` | `windows`: `src/rust/piper-plus-g2p/Cargo.toml` だけ (crate に Windows の分岐は無い。テストが検査する。workspace の `Cargo.lock` はこの workflow を起動しない) |
+| `test-japanese-tts.yml` | `Build and test Japanese TTS (windows-latest)` | `windows`: `ort-cache`・`setup-msvc`・`tts-e2e-japanese` の action、`prefetch_cmake_deps.py`・`install_onnxruntime_nuget.sh`・`test_japanese_tts.py`・`organize_audio_artifacts.py`・`tools/build-openjtalk-dict-archive.sh`、`CMakeLists.txt` と Windows の条件・パスの扱いを持つ `cmake/*.cmake` 13 個、`_WIN32` / `_MSC_VER` の分岐を持つ `src/cpp` のソース 15 ファイル (`json.hpp` を含む)。C++ のテストはこの workflow では build しないので `src/cpp/tests/` は入れない |
+
+変えていないもの:
+
+- `ci.yml` の `cpp-tests / C++ Debug on windows-2022`: MSVC、Debug の CRT の assert、CMake 3.x、
+  Debug の timeout が、Windows の分岐の無いファイルの変更でも起きた (#948、#1417、#1418、#1423)。
+  C++ の変更のたびに PR で回す。
+- `scripts-tests.yml` の `tests/scripts (windows-latest)`: PR の 74% が gate のコードを触り、
+  CircleCI の経路の検査 (`scripts/check_circleci_required_route.py`) がこの job を名前で求める。
+- 1 分前後の gate (`contract-gates-extended.yml` の `contract-checks`、`sync-gates.yml` の
+  Windows など): `changes` job を足す費用で相殺される。
+
+書き方 (macOS と同じ):
+
+- `changes` job に `windows` の filter を足し (`rust-tests.yml` は job ごとに `windows` と
+  `windows-bindings`)、出力は `github.event_name != 'pull_request' || <filter>`。matrix の
+  `exclude` で Windows の要素を外す。`csharp-ci.yml` は `include` からも外す。
+- 空の matrix: GitHub は要素の無い matrix の job を失敗にする。`rust-tests.yml` の `tests` は、
+  同じリポジトリの PR では Ubuntu が CircleCI に移っているので、macOS と Windows を両方外すと空に
+  なる。そのため job の `if:` で「macOS か Windows の入力が変わった、または CircleCI に移さない
+  PR / dev の push」のときだけ回し、`build` は `tests` の skip を受け入れる (`!cancelled()` と
+  `success` / `skipped`)。ほかの workflow の macOS / Windows の要素は Linux と別の job にあり
+  (上の「Linux の要素は `changes` を待たせない」)、両方の入力が変わらないときはその job ごと
+  `if:` で skip する。
+  `tests/scripts/test_pr_windows_job_selection.py` が、PR で空の matrix のまま `if:` が真になる job
+  が無いことを全 workflow について検査する。
+
+直前にマージされた PR 89 件 (#1299〜#1434) の変更ファイルを `scripts/ci_job_matrix.py` の方法で
+当てはめると、上の 7 つの job が PR で回す Windows の job は 186 本から 42 本になる
+(`python-tests` 44→17、`C# CI` 31→9、`Go CI` 27→2、`piper-plus-python build` 26→2、
+`rust-tests` の `tests` 26→1、`Test Japanese TTS` 24→11、`G2P Rust CI` 8→0。PR の Windows の job
+全体は 425 本から 281 本)。3 日間の runner 分に回らなくなる割合を掛けると、1 日に約 830 runner 分の
+削減になる。
 
 `build-all-platforms.yml` の PR の Linux build は、同じ paths の `test-japanese-tts.yml` の
 Ubuntu の build と同じものだったので、PR から外した (必須ゲートと `rerun-runner-cancels.yml` の workflow 一覧からも外した)。
@@ -314,6 +421,11 @@ workflow を起動するすべての tracked ファイルで、少なくとも 1
 回らない job、filter の path が tracked のファイルに当たり workflow を起動すること、macOS の分岐を
 持つソースが filter に入っていること、`ci.yml` と `test-japanese-tts.yml` の C++ の一覧が同じこと、
 `workflow_call` で呼ばれる workflow の filter が権限を求めないこと) を検査します。
+`tests/scripts/test_pr_windows_job_selection.py` が、「Windows は Windows の入力が変わった PR だけで
+回す」の選び方 (変更したファイルの例ごとの回る / 回らない Windows の job、dev の push で全部回ること、
+Windows の filter に `.github/workflows/` が無いこと、filter の path が workflow を起動すること、
+Windows の分岐を持つソースが filter に入っていること、空の matrix のまま回る job が無いこと) を
+検査します。
 
 `tests/scripts/test_pr_os_job_allowlist.py` が、`scripts/ci_job_matrix.py` で全 workflow を
 静的に展開し (paths は無視)、次を検査します。
