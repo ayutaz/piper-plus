@@ -82,8 +82,12 @@ PACKAGES: dict[str, Package] = {
 
 # Rate limiting and short outages; 403 / 404 are final.
 RETRY_HTTP_CODES = frozenset({408, 429, 500, 502, 503, 504})
-ATTEMPTS = 3
-BACKOFF_SECONDS = 5  # waits 5, then 10 s
+# raw.githubusercontent.com answers 503 "Backend.max_conn reached" for
+# minutes at a time when many jobs start at once; three attempts over 15 s
+# failed CI jobs (PR #1435, 2026-12-25).
+ATTEMPTS = 6
+BACKOFF_SECONDS = 5  # waits 5, 10, 20, 40, then 60 s
+MAX_BACKOFF_SECONDS = 60
 TIMEOUT_SECONDS = 60
 
 
@@ -153,7 +157,7 @@ def _download(name: str, package: Package, target: Path) -> None:
                 raise FetchError(
                     f"{name}: {package.url}: {failure} (gave up after {ATTEMPTS} attempts)"
                 )
-            delay = BACKOFF_SECONDS * 2 ** (attempt - 1)
+            delay = min(BACKOFF_SECONDS * 2 ** (attempt - 1), MAX_BACKOFF_SECONDS)
             _log(f"{name}: {failure}; retrying in {delay} s ({attempt}/{ATTEMPTS})")
             time.sleep(delay)
     finally:

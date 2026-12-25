@@ -96,6 +96,11 @@ jobs:
   # A pull request runs the audit of each ecosystem whose dependency files
   # changed (every audit when a shared input changed). A push to dev and the
   # schedule run every audit (docs/ci/pr-vs-dev-matrix.md).
+  #
+  # Two stages only (changes -> audits). The `Audit Summary` job that waited
+  # for every audit only echoed their results into the job summary and failed
+  # nothing; each audit fails its own job and the run. It was a third runner
+  # wait (45-65 min median on a busy pull request) for a few seconds of work.
   changes:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
@@ -285,7 +290,21 @@ jobs:
   pip-audit:
     name: pip-audit (Python)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.python == 'true') }}
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-python` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here. Otherwise a
+    # pull request runs it only when `changes` matched `python`. The offload
+    # comes first and nothing uses `||`, the form the fork PR comment guard
+    # gate reads as the offload (a fork's pull request still runs the job),
+    # not as a fork guard.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') &&
+      !cancelled() &&
+      !(github.event_name == 'pull_request' && needs.changes.outputs.python != 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -415,7 +434,21 @@ jobs:
   cargo-audit:
     name: cargo-audit (Rust)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true') }}
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here. Otherwise a
+    # pull request runs it only when `changes` matched `rust`. The offload
+    # comes first and nothing uses `||`, the form the fork PR comment guard
+    # gate reads as the offload (a fork's pull request still runs the job),
+    # not as a fork guard.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') &&
+      !cancelled() &&
+      !(github.event_name == 'pull_request' && needs.changes.outputs.rust != 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -447,7 +480,21 @@ jobs:
   npm-audit:
     name: npm audit
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.npm == 'true') }}
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-go-dotnet-node` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here. Otherwise a
+    # pull request runs it only when `changes` matched `npm`. The offload
+    # comes first and nothing uses `||`, the form the fork PR comment guard
+    # gate reads as the offload (a fork's pull request still runs the job),
+    # not as a fork guard.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') &&
+      !cancelled() &&
+      !(github.event_name == 'pull_request' && needs.changes.outputs.npm != 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -486,7 +533,21 @@ jobs:
   govulncheck:
     name: govulncheck (Go)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.go == 'true') }}
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-go-dotnet-node` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here. Otherwise a
+    # pull request runs it only when `changes` matched `go`. The offload
+    # comes first and nothing uses `||`, the form the fork PR comment guard
+    # gate reads as the offload (a fork's pull request still runs the job),
+    # not as a fork guard.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') &&
+      !cancelled() &&
+      !(github.event_name == 'pull_request' && needs.changes.outputs.go != 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -548,7 +609,21 @@ jobs:
   nuget-audit:
     name: nuget-audit (.NET)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.nuget == 'true') }}
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-go-dotnet-node` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here. Otherwise a
+    # pull request runs it only when `changes` matched `nuget`. The offload
+    # comes first and nothing uses `||`, the form the fork PR comment guard
+    # gate reads as the offload (a fork's pull request still runs the job),
+    # not as a fork guard.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') &&
+      !cancelled() &&
+      !(github.event_name == 'pull_request' && needs.changes.outputs.nuget != 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -684,23 +759,3 @@ jobs:
         with:
           path: ${{ github.workspace }}/.cache/trivy
           key: ${{ steps.trivy-db.outputs.cache-primary-key }}
-
-  # 結果サマリ
-  audit-summary:
-    name: Audit Summary
-    if: always()
-    needs: [pip-audit, cargo-audit, npm-audit, govulncheck, nuget-audit, trivy-docker-scan]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Summary
-        run: |
-          {
-            echo "## Security Audit Summary"
-            echo "- pip-audit: ${{ needs.pip-audit.result }}"
-            echo "- cargo-audit: ${{ needs.cargo-audit.result }}"
-            echo "- npm-audit: ${{ needs.npm-audit.result }}"
-            echo "- govulncheck: ${{ needs.govulncheck.result }}"
-            echo "- nuget-audit: ${{ needs.nuget-audit.result }}"
-            echo "- trivy-docker-scan: ${{ needs.trivy-docker-scan.result }}"
-          } >> "$GITHUB_STEP_SUMMARY"

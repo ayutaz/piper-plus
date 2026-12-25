@@ -49,6 +49,14 @@ gradle/wrapper/gradle-wrapper.properties text eol=lf
 
 # CHANGELOG.md: keep BOTH sides of a conflicting hunk instead of failing.
 #
+# NOTE: this only helps LOCAL merges. GitHub's merge / conflict check does not
+# run custom or union merge drivers, so on GitHub the root CHANGELOG.md still
+# conflicted on every `Merge origin/dev` (27 of 27 conflicting merges in three
+# days). The root file is therefore no longer edited by PRs: each PR adds a
+# changelog.d/<name>.<category>.md fragment and scripts/build_changelog.py
+# folds them in at release (changelog.d/README.md). The rule below stays for
+# the package changelogs and for local merges.
+#
 # The file is append-only within `## [Unreleased]`, and every PR adds entries
 # to the same few lines, so any two concurrent PRs conflict there and nothing
 # else. Measured during the timing work: nine open PRs all touching

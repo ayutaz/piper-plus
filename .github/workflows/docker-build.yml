@@ -2,7 +2,8 @@ name: Docker Build and Push
 
 # Multi-arch publishing strategy (Issue: HA Raspberry Pi user, dev audit):
 #
-# A pull request builds every image for linux/amd64 only, pushes nothing and
+# A pull request builds each image whose inputs it changed (see `changes`)
+# for linux/amd64 only, pushes nothing and
 # writes no provenance / SBOM attestation: it checks that the Dockerfiles
 # build, and the attestations of an image nobody pulls were never used. A
 # push to dev, a docker-v* tag and workflow_dispatch build the platforms
@@ -89,17 +90,53 @@ on:
   # に読み込み、 同じ job でイメージの中身を検査し、 python-inference と
   # cpp-dev は同じイメージを Trivy で scan する (以前は docker-test.yml と
   # trivy-container-scan.yml が同じ Dockerfile をもう一度ビルドしていた)。
+  #
+  # A pull request starts on the files some image's filter in `changes`
+  # selects, and no others (tests/scripts/test_pr_linux_job_selection.py):
+  # the files the images copy or install, the files their PR checks read,
+  # this workflow and the Trivy scan. The docker scripts and their tests
+  # (scripts/*docker*.py, tests/scripts/test_docker_*.py) build no image on
+  # a pull request; scripts-tests.yml runs those tests. Two copied trees are
+  # left out on purpose (docs/spec/test-trigger-map.toml, docker-copy):
+  # src/python/tests and src/python/g2p/tests (no image installs or runs
+  # them), and src/cpp (the native C++ CI builds and tests it on a pull
+  # request; a push to dev builds the cpp-inference images).
   pull_request:
     branches: [dev]
     paths:
-      - 'docker/**'
-      - 'Dockerfile'
-      - 'src/python/**'
-      - 'pyproject.toml'
-      - 'CMakeLists.txt'
+      - '.github/workflows/docker-build.yml'
+      - '.github/actions/docker-inference-regression/**'
+      # trivy-container-scan.yml started on these; the scan moved here.
+      - '.github/actions/trivy-image-scan/**'
+      - '.trivyignore.yaml'
+      - 'scripts/check_trivy_sarif.py'
       # Copied by the python-inference / webui / wyoming / python-train /
       # cpp-inference Dockerfiles (tests/scripts/test_docker_workflow_paths.py).
       - 'VERSION'
+      - 'pyproject.toml'
+      - 'docker/python-inference/**'
+      - 'docker/python-train/**'
+      - 'docker/wyoming/**'
+      - 'docker/webui/Dockerfile'
+      - 'docker/webui/Dockerfile.distroless'
+      - 'docker/webui/app.py'
+      - 'docker/webui/entrypoint.sh'
+      - 'docker/webui/entrypoint_distroless.py'
+      - 'docker/cpp-dev/**'
+      - 'docker/cpp-inference/Dockerfile'
+      - 'docker/cpp-inference/Dockerfile.distroless'
+      - 'docker/cpp-inference/entrypoint.sh'
+      - 'docker/cpp-inference/test.sh'
+      # src/python/ minus its two test trees (see above).
+      - 'src/python/*'
+      - 'src/python/piper_train/**'
+      - 'src/python/piper_wyoming/**'
+      - 'src/python/scripts/**'
+      - 'src/python/smoke_tests/**'
+      - 'src/python/g2p/*'
+      - 'src/python/g2p/piper_plus_g2p/**'
+      - 'src/python/g2p/benchmarks/**'
+      - 'src/python/g2p/tools/**'
       - 'src/python_run/requirements_webui.txt'
       - 'src/python_run/overrides_webui.txt'
       # The python-inference images copy the runtime's sentence splitter and
@@ -108,30 +145,15 @@ on:
       - 'tests/fixtures/text_splitter/contract.json'
       # Mounted into the image for the API test's pt dialect cases (#1399).
       - 'tests/fixtures/g2p/pt_dialect_parity.json'
-      # Copied by the cpp-inference Dockerfiles and Dockerfile.test, or read
-      # by their tests; they start the cpp-inference jobs only (`changes`).
-      - 'src/cpp/**'
+      - 'scripts/fetch_nltk_data.py'
+      # Copied by the cpp-inference Dockerfiles, or read by the PR checks of
+      # the images (the test model).
+      - 'CMakeLists.txt'
       - 'cmake/**'
       - 'LICENSE.md'
       - 'src/rust/piper-plus-g2p/data/**'
       - 'src/rust/piper-plus-g2p/THIRD_PARTY_LICENSES.md'
       - 'test/models/multilingual-test-medium.onnx*'
-      - '.github/workflows/docker-build.yml'
-      - 'scripts/fetch_nltk_data.py'
-      - 'tests/scripts/test_docker_release_tags.py'
-      - 'tests/scripts/test_docker_publish_stability.py'
-      - 'scripts/check_docker_manifest.py'
-      - 'tests/scripts/test_check_docker_manifest.py'
-      - 'scripts/check_docker_publish_stability.py'
-      - 'scripts/publish_docker_mirror.py'
-      - 'tests/scripts/test_docker_signature_recovery.py'
-      - 'scripts/resolve_docker_release_images.py'
-      - '.github/workflows/release-docker-signatures.yml'
-      - '.github/actions/docker-inference-regression/**'
-      - '.github/actions/trivy-image-scan/**'
-      # trivy-container-scan.yml started on these; the scan moved here.
-      - '.trivyignore.yaml'
-      - 'scripts/check_trivy_sarif.py'
   workflow_dispatch:
 
 # 同一 PR への連続 push で古い build を cancel。 push to dev は cancel しない
@@ -152,14 +174,21 @@ permissions:
   contents: read
 
 jobs:
-  # A pull request builds the images of the family it changed: the Python
-  # images (python-inference, python-train, wyoming, webui) or the C++ images
-  # (cpp-dev, cpp-inference), and both when a shared input changed. The C++
-  # sources that only the cpp-inference images copy (`cpp_inference`) start
-  # cpp-inference and its tests alone. A push to dev builds every image, as
-  # before, unless it changed only those C++ sources: then it rebuilds and
-  # publishes cpp-inference alone. A tag and workflow_dispatch build every
-  # image (docs/ci/pr-vs-dev-matrix.md).
+  # A pull request builds each image whose inputs it changed: the files the
+  # image copies or installs and the files its PR checks read. The images
+  # with no PR check of the code they ship (python-inference-cpu,
+  # python-train, wyoming and the distroless trials) build only when their
+  # Dockerfile, the files only they copy or a dependency manifest changed;
+  # python-inference and webui build and test the same Python sources on the
+  # pull request. A change to this workflow builds python-inference and
+  # cpp-inference, the two images with the most PR checks. A change to the C++
+  # sources alone (`src/cpp/**`) builds no image on a pull request: the native
+  # C++ CI builds and tests them.
+  #
+  # A push to dev builds every image, as before, unless it changed only the C++
+  # sources the cpp-inference images copy (`push_cpp_sources` without
+  # `push_images`): then it rebuilds and publishes cpp-inference alone. A tag
+  # and workflow_dispatch build every image (docs/ci/pr-vs-dev-matrix.md).
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -169,12 +198,20 @@ jobs:
     env:
       FILTER: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' && github.event_name == 'push' }}
     outputs:
-      # Outside a pull request every family builds unless the change was
-      # only C++ sources; with no filter (a tag, a dispatch) every output
-      # reads 'true'.
-      python: ${{ steps.filter.outputs.python == 'true' || github.event_name != 'pull_request' && !(steps.filter.outputs.python != 'true' && steps.filter.outputs.cpp != 'true' && steps.filter.outputs.cpp_inference == 'true') }}
-      cpp: ${{ steps.filter.outputs.cpp == 'true' || github.event_name != 'pull_request' && !(steps.filter.outputs.python != 'true' && steps.filter.outputs.cpp != 'true' && steps.filter.outputs.cpp_inference == 'true') }}
-      cpp_inference: ${{ steps.filter.outputs.cpp_inference == 'true' || github.event_name != 'pull_request' }}
+      # A pull request reads the image's own filter. Outside a pull request
+      # every image builds unless the push changed only the C++ sources; with
+      # no filter (a tag, a dispatch) every output reads 'true'.
+      python_inference: ${{ github.event_name == 'pull_request' && steps.filter.outputs.python_inference == 'true' || github.event_name != 'pull_request' && !(steps.filter.outputs.push_images != 'true' && steps.filter.outputs.push_cpp_sources == 'true') }}
+      python_inference_cpu: ${{ github.event_name == 'pull_request' && steps.filter.outputs.python_inference_cpu == 'true' || github.event_name != 'pull_request' && !(steps.filter.outputs.push_images != 'true' && steps.filter.outputs.push_cpp_sources == 'true') }}
+      python_train: ${{ github.event_name == 'pull_request' && steps.filter.outputs.python_train == 'true' || github.event_name != 'pull_request' && !(steps.filter.outputs.push_images != 'true' && steps.filter.outputs.push_cpp_sources == 'true') }}
+      wyoming: ${{ github.event_name == 'pull_request' && steps.filter.outputs.wyoming == 'true' || github.event_name != 'pull_request' && !(steps.filter.outputs.push_images != 'true' && steps.filter.outputs.push_cpp_sources == 'true') }}
+      webui: ${{ github.event_name == 'pull_request' && steps.filter.outputs.webui == 'true' || github.event_name != 'pull_request' && !(steps.filter.outputs.push_images != 'true' && steps.filter.outputs.push_cpp_sources == 'true') }}
+      cpp_dev: ${{ github.event_name == 'pull_request' && steps.filter.outputs.cpp_dev == 'true' || github.event_name != 'pull_request' && !(steps.filter.outputs.push_images != 'true' && steps.filter.outputs.push_cpp_sources == 'true') }}
+      trial_python_inference_cpu: ${{ github.event_name == 'pull_request' && steps.filter.outputs.trial_python_inference_cpu == 'true' || github.event_name != 'pull_request' && !(steps.filter.outputs.push_images != 'true' && steps.filter.outputs.push_cpp_sources == 'true') }}
+      trial_cpp_inference: ${{ github.event_name == 'pull_request' && steps.filter.outputs.trial_cpp_inference == 'true' || github.event_name != 'pull_request' && !(steps.filter.outputs.push_images != 'true' && steps.filter.outputs.push_cpp_sources == 'true') }}
+      trial_webui: ${{ github.event_name == 'pull_request' && steps.filter.outputs.trial_webui == 'true' || github.event_name != 'pull_request' && !(steps.filter.outputs.push_images != 'true' && steps.filter.outputs.push_cpp_sources == 'true') }}
+      # A push builds cpp-inference whatever it changed.
+      cpp_inference: ${{ github.event_name == 'pull_request' && steps.filter.outputs.cpp_inference == 'true' || github.event_name != 'pull_request' }}
     steps:
       - uses: actions/checkout@v6.1.0
         if: env.FILTER == 'true'
@@ -182,27 +219,128 @@ jobs:
         id: filter
         if: env.FILTER == 'true'
         with:
-          # `*shared` adds the workflow, its scripts and tests and the files
-          # outside both families to each family (dorny flattens the lists).
+          # One filter per image for a pull request, then the two a push to
+          # dev reads. The anchors share a list between filters (dorny
+          # flattens the nested lists). The pull_request paths above are the
+          # union of the pull request filters.
           filters: |
-            python:
-              - &shared
-                - '.github/workflows/docker-build.yml'
-                - '.github/workflows/release-docker-signatures.yml'
-                - '.github/actions/docker-inference-regression/**'
-                - 'VERSION'
-                - 'docker/*'
-                - 'docker/ollama-stack/**'
-                - 'tests/scripts/test_docker_*.py'
-                - 'tests/scripts/test_check_docker_manifest.py'
-                - 'scripts/*docker*.py'
+            python_inference:
+              - '.github/workflows/docker-build.yml'
+              # PR only: the regression runs in this job (it was its own job).
+              - '.github/actions/docker-inference-regression/**'
+              - &trivy
                 - '.github/actions/trivy-image-scan/**'
                 - '.trivyignore.yaml'
                 - 'scripts/check_trivy_sarif.py'
+              - &python_common
+                - 'VERSION'
+                - 'pyproject.toml'
+                - 'scripts/fetch_nltk_data.py'
               - 'docker/python-inference/**'
-              - 'docker/python-train/**'
+              - 'docker/webui/app.py'
+              - 'src/python_run/piper_plus/text_splitter.py'
+              - 'tests/fixtures/text_splitter/contract.json'
+              # Mounted for the API test's pt dialect cases (#1399).
+              - 'tests/fixtures/g2p/pt_dialect_parity.json'
+              - &test_model 'test/models/multilingual-test-medium.onnx*'
+              # The image copies src/python/ whole; its test trees are left
+              # out (see the pull_request paths).
+              - 'src/python/*'
+              - 'src/python/piper_wyoming/**'
+              - 'src/python/scripts/**'
+              - 'src/python/smoke_tests/**'
+              - 'src/python/g2p/*'
+              - 'src/python/g2p/benchmarks/**'
+              - 'src/python/g2p/tools/**'
+              - &python_packages
+                - 'src/python/pyproject.toml'
+                - 'src/python/piper_train/**'
+                - 'src/python/g2p/pyproject.toml'
+                - 'src/python/g2p/piper_plus_g2p/**'
+                - 'src/python/g2p/LICENSE'
+                - 'src/python/g2p/THIRD_PARTY_LICENSES.md'
+                - 'src/python/g2p/README.md'
+              - &webui_requirements
+                - 'src/python_run/requirements_webui.txt'
+                - 'src/python_run/overrides_webui.txt'
+            webui:
+              - *python_common
+              - *python_packages
+              - *webui_requirements
+              - *test_model
+              - 'docker/webui/Dockerfile'
+              - 'docker/webui/app.py'
+              - 'docker/webui/entrypoint.sh'
+            # Build only: the Dockerfile, the files only it copies and the
+            # dependency manifests.
+            python_inference_cpu:
+              - *python_common
+              - &python_manifests
+                - 'src/python/pyproject.toml'
+                - 'src/python/g2p/pyproject.toml'
+              - *webui_requirements
+              - 'docker/python-inference/Dockerfile.cpu'
+              - &python_inference_app
+                - 'docker/python-inference/inference.py'
+                - 'docker/python-inference/test.py'
+                - 'docker/webui/app.py'
+                - 'src/python_run/piper_plus/text_splitter.py'
+            trial_python_inference_cpu:
+              - *python_common
+              - *python_manifests
+              - *webui_requirements
+              - *python_inference_app
+              - 'docker/python-inference/Dockerfile.cpu.distroless'
+            trial_webui:
+              - *python_common
+              - *python_manifests
+              - *webui_requirements
+              - 'docker/webui/Dockerfile.distroless'
+              - 'docker/webui/app.py'
+              - 'docker/webui/entrypoint_distroless.py'
+            wyoming:
+              - *python_common
+              - *python_manifests
               - 'docker/wyoming/**'
-              - 'docker/webui/**'
+              - 'src/python/piper_wyoming/**'
+            python_train:
+              - 'VERSION'
+              - 'scripts/fetch_nltk_data.py'
+              - *python_manifests
+              - 'docker/python-train/**'
+            cpp_dev:
+              - *trivy
+              - 'docker/cpp-dev/**'
+            cpp_inference:
+              - '.github/workflows/docker-build.yml'
+              - 'docker/cpp-inference/Dockerfile'
+              - 'docker/cpp-inference/entrypoint.sh'
+              - 'docker/cpp-inference/test.sh'
+              - &cpp_build
+                - 'CMakeLists.txt'
+                - 'VERSION'
+              - 'LICENSE.md'
+              - 'cmake/**'
+              - 'src/rust/piper-plus-g2p/data/**'
+              - 'src/rust/piper-plus-g2p/THIRD_PARTY_LICENSES.md'
+              - *test_model
+            trial_cpp_inference:
+              - *cpp_build
+              - 'docker/cpp-inference/Dockerfile.distroless'
+            # Push to dev: every path the push trigger lists, apart from the
+            # C++ sources only the cpp-inference images copy.
+            push_images:
+              - '.github/workflows/docker-build.yml'
+              - '.github/workflows/release-docker-signatures.yml'
+              - '.github/actions/docker-inference-regression/**'
+              - *trivy
+              - 'VERSION'
+              - 'docker/**'
+              - 'Dockerfile'
+              - 'CMakeLists.txt'
+              - 'tests/scripts/test_docker_*.py'
+              - 'tests/scripts/test_check_docker_manifest.py'
+              - 'scripts/*docker*.py'
               - 'src/python/**'
               - 'pyproject.toml'
               - 'src/python_run/requirements_webui.txt'
@@ -211,14 +349,7 @@ jobs:
               - 'tests/fixtures/text_splitter/contract.json'
               - 'tests/fixtures/g2p/pt_dialect_parity.json'
               - 'scripts/fetch_nltk_data.py'
-            cpp: &cpp
-              - *shared
-              - 'docker/cpp-dev/**'
-              - 'docker/cpp-inference/**'
-              - 'Dockerfile'
-              - 'CMakeLists.txt'
-            cpp_inference:
-              - *cpp
+            push_cpp_sources:
               - 'src/cpp/**'
               - 'cmake/**'
               - 'LICENSE.md'
@@ -226,18 +357,9 @@ jobs:
               - 'src/rust/piper-plus-g2p/THIRD_PARTY_LICENSES.md'
               - 'test/models/multilingual-test-medium.onnx*'
 
-  inference-regression:
-    name: Docker inference PUA regression
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v6.1.0
-      - uses: ./.github/actions/docker-inference-regression
-
   build-python-inference:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.python_inference == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -502,6 +624,14 @@ jobs:
           fi
           echo "Python config not found error test passed"
 
+      # PR only: the regression that gates a publication above. It was the
+      # separate "Docker inference PUA regression" job, which took a runner on
+      # every pull request that started this workflow. It runs after the PR
+      # checks so a regression failure does not hide their results.
+      - name: Run Docker inference regression
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        uses: ./.github/actions/docker-inference-regression
+
       - name: Install Cosign
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/docker-v')
         uses: sigstore/cosign-installer@v3.10.1
@@ -646,7 +776,7 @@ jobs:
   #   ghcr.io/.../python-inference:dev-cpu
   build-python-inference-cpu:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.python_inference_cpu == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -751,66 +881,56 @@ jobs:
   # tests moved here; trivy-container-scan.yml scans the trials on its
   # schedule only (its scan-trials job).
   #
-  # A pull request builds the trials of the family it changed (see
-  # `changes`) for amd64, loads each into docker, runs its smoke test and
-  # writes its size to the job summary. A push to dev, a tag and
-  # workflow_dispatch build every trial for amd64 and arm64, each on a native
-  # runner (no QEMU). Steps are skipped, not the job, when the family did
-  # not change: a job `if:` cannot read the matrix.
-  build-distroless-trials:
+  # A pull request builds a trial when its own inputs changed (see
+  # `changes`: its Dockerfile, the files only it copies, the dependency
+  # manifests; nothing else in the image is tested by its smoke test that
+  # python-inference, webui or cpp-inference does not test on the same pull
+  # request) for amd64, loads it into docker, runs its smoke test and writes
+  # its size to the job summary. A push to dev, a tag and workflow_dispatch
+  # build every trial for amd64 and arm64, each on a native runner (no QEMU).
+  #
+  # One job per trial, so the job `if:` skips an unchanged trial without
+  # taking a runner (a matrix job cannot read its matrix in `if:`; the one
+  # matrix job skipped its steps instead and still started one runner per
+  # trial on every pull request). The three jobs share their env and steps
+  # through YAML anchors and keep the check names of the matrix job.
+  build-distroless-trial-python-inference-cpu:
     name: build-distroless-trials (${{ matrix.target.name }}, ${{ matrix.arch }})
     needs: changes
+    if: needs.changes.outputs.trial_python_inference_cpu == 'true'
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
+        # The target stays literal so test_docker_workflow_paths.py reads
+        # its Dockerfile; the architectures are chosen by event.
         target:
           - name: python-inference-cpu
-            family: python
             dockerfile: docker/python-inference/Dockerfile.cpu.distroless
             cache_scope: ''
-          - name: cpp-inference
-            # `cpp`, not `cpp_inference`: a change to the C++ sources alone
-            # builds the published cpp-inference image and its tests, not
-            # this trial (as before, when docker-test.yml built them).
-            family: cpp
-            dockerfile: docker/cpp-inference/Dockerfile.distroless
-            cache_scope: cpp-inference-distroless
-          - name: webui
-            family: python
-            dockerfile: docker/webui/Dockerfile.distroless
-            cache_scope: ''
-        # The target list stays literal so test_docker_workflow_paths.py
-        # reads its Dockerfiles; the architectures are chosen by event.
-        arch: >-
+        arch: &distroless-trial-arch >-
           ${{ fromJSON(github.event_name == 'pull_request'
           && '["amd64"]' || '["amd64", "arm64"]') }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 90
-    env:
-      # `changes` outputs 'true' for every family outside a pull request.
-      BUILD_TRIAL: ${{ needs.changes.outputs[matrix.target.family] }}
+    env: &distroless-trial-env
       # The C++ trial keeps one scope per architecture (amd64 keeps the name
       # trivy-container-scan.yml reads); the Python trials use no build
       # cache (see build-python-inference).
       CACHE_SCOPE: ${{ matrix.target.cache_scope && (matrix.arch == 'amd64' && matrix.target.cache_scope || format('{0}-{1}', matrix.target.cache_scope, matrix.arch)) || '' }}
       TRIAL_IMAGE: piper-plus-${{ matrix.target.name }}:distroless-trial
-    steps:
+    steps: &distroless-trial-steps
       - name: Free disk space
-        if: env.BUILD_TRIAL == 'true'
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" /usr/local/lib/android /opt/hostedtoolcache/CodeQL
           sudo docker image prune --all --force
           sudo apt-get clean
 
       - uses: actions/checkout@v6.1.0
-        if: env.BUILD_TRIAL == 'true'
       - uses: docker/setup-buildx-action@v4.4.1
-        if: env.BUILD_TRIAL == 'true'
 
       - name: Build distroless trial image (no push)
-        if: env.BUILD_TRIAL == 'true'
         uses: docker/build-push-action@v7.4.0
         with:
           context: .
@@ -835,7 +955,7 @@ jobs:
       # C++: `piper-plus --version` exercises the libonnxruntime / libstdc++ /
       # libgomp dlopen path without a model.
       - name: Smoke test
-        if: env.BUILD_TRIAL == 'true' && github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request'
         env:
           TARGET: ${{ matrix.target.name }}
         run: |
@@ -877,7 +997,7 @@ jobs:
           esac
 
       - name: Report the trial image size
-        if: env.BUILD_TRIAL == 'true' && github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request'
         env:
           DOCKERFILE: ${{ matrix.target.dockerfile }}
         run: |
@@ -889,9 +1009,50 @@ jobs:
             echo "Size (linux/amd64): $(numfmt --to=iec --suffix=B "$bytes") ($bytes bytes). The canonical Dockerfile beside it is unchanged; compare with its published \`:dev\` image."
           } >> "$GITHUB_STEP_SUMMARY"
 
+  build-distroless-trial-cpp-inference:
+    name: build-distroless-trials (${{ matrix.target.name }}, ${{ matrix.arch }})
+    needs: changes
+    # `trial_cpp_inference`, not `cpp_inference`: a change to the C++ sources
+    # alone builds no trial on a pull request, and on a push to dev it
+    # rebuilds the published cpp-inference image alone (see `changes`).
+    if: needs.changes.outputs.trial_cpp_inference == 'true'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - name: cpp-inference
+            dockerfile: docker/cpp-inference/Dockerfile.distroless
+            cache_scope: cpp-inference-distroless
+        arch: *distroless-trial-arch
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 90
+    env: *distroless-trial-env
+    steps: *distroless-trial-steps
+
+  build-distroless-trial-webui:
+    name: build-distroless-trials (${{ matrix.target.name }}, ${{ matrix.arch }})
+    needs: changes
+    if: needs.changes.outputs.trial_webui == 'true'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - name: webui
+            dockerfile: docker/webui/Dockerfile.distroless
+            cache_scope: ''
+        arch: *distroless-trial-arch
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 90
+    env: *distroless-trial-env
+    steps: *distroless-trial-steps
+
   build-python-train:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.python_train == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1066,7 +1227,7 @@ jobs:
 
   build-cpp-dev:
     needs: changes
-    if: needs.changes.outputs.cpp == 'true'
+    if: needs.changes.outputs.cpp_dev == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1535,47 +1696,19 @@ jobs:
               --certificate-github-workflow-sha "${GITHUB_SHA}" "${image}"
           done
 
-  # The C++ unit tests run inside `docker build` of Dockerfile.test (moved
-  # here from docker-test.yml). A different Dockerfile from the published
-  # images, so nothing is reused; pull requests only, as before.
-  test-cpp-unit-tests:
-    needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.cpp_inference == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    timeout-minutes: 30
-    steps:
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" /usr/local/lib/android /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force
-          sudo apt-get clean
-
-      - uses: actions/checkout@v6.1.0
-      - uses: docker/setup-buildx-action@v4.4.1
-
-      - name: Build C++ test image
-        uses: docker/build-push-action@v7.4.0
-        with:
-          context: .
-          file: ./docker/cpp-inference/Dockerfile.test
-          platforms: linux/amd64
-          push: false
-          # The build runs the tests; nothing reads the image afterwards.
-          load: false
-          tags: piper-cpp-tests:test
-          # No build cache: only dev writes the cache (Issue #1099), and no
-          # dev job builds Dockerfile.test.
-          provenance: false
-          sbom: false
+  # No job builds docker/cpp-inference/Dockerfile.test any more. The
+  # test-cpp-unit-tests job (pull requests only, moved from docker-test.yml)
+  # ran the C++ unit tests inside its `docker build`, but the Dockerfile ends
+  # the build and the ctest run with `; echo`, so the job passed whatever
+  # failed. ci.yml's cpp-tests job builds and runs the same ctest suite on a
+  # pull request and fails on a failure.
 
   # Multi-arch is critical here: Home Assistant ships on Raspberry Pi
   # (arm64) and the docker-build job is the only path users have to a
   # working wyoming-piper-plus tag. CPU-only image, no CUDA pinning.
   build-wyoming:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.wyoming == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1750,7 +1883,7 @@ jobs:
 
   build-webui:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.webui == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -2005,8 +2138,12 @@ jobs:
   # nothing. It reads only SARIF files, so a fork's pull request needs no
   # registry write. The SARIF categories are the ones
   # trivy-container-scan.yml used, which still uploads them on its schedule.
+  #
+  # One job for both images: it was a matrix of two jobs that each ran for
+  # seconds, and both started (and took a runner) whenever either image was
+  # built.
   trivy-image-scan:
-    name: trivy-image-scan (${{ matrix.image }})
+    name: trivy-image-scan
     needs: [build-python-inference, build-cpp-dev]
     # The build jobs scan on a pull request and on dev (not on a tag).
     if: >-
@@ -2018,31 +2155,43 @@ jobs:
     permissions:
       contents: read
       security-events: write  # github/codeql-action/upload-sarif
-    strategy:
-      fail-fast: false
-      matrix:
-        image: [python-inference, cpp-dev]
     steps:
       - uses: actions/checkout@v6.1.0
         with:
           sparse-checkout: scripts
-      # Absent when the image was not built (the other family changed) or
-      # its build failed before the scan.
-      - name: Download the SARIF
+      # A SARIF is absent when its image was not built (its inputs did not
+      # change) or its build failed before the scan.
+      - name: Download the SARIFs
         uses: actions/download-artifact@v8.0.2
         with:
-          pattern: trivy-sarif-${{ matrix.image }}
+          pattern: trivy-sarif-*
           merge-multiple: true
 
-      - name: Upload SARIF to GitHub Security tab
-        if: hashFiles(format('trivy-{0}.sarif', matrix.image)) != ''
+      - name: Upload the python-inference SARIF to GitHub Security tab
+        if: ${{ !cancelled() && hashFiles('trivy-python-inference.sarif') != '' }}
         uses: github/codeql-action/upload-sarif@v4.39.6
         with:
-          sarif_file: trivy-${{ matrix.image }}.sarif
-          category: trivy-${{ matrix.image }}
+          sarif_file: trivy-python-inference.sarif
+          category: trivy-python-inference
 
+      - name: Upload the cpp-dev SARIF to GitHub Security tab
+        if: ${{ !cancelled() && hashFiles('trivy-cpp-dev.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v4.39.6
+        with:
+          sarif_file: trivy-cpp-dev.sarif
+          category: trivy-cpp-dev
+
+      # Every SARIF present is checked, so a CRITICAL finding in one image
+      # does not hide the result of the other.
       - name: Fail on CRITICAL findings only
-        if: hashFiles(format('trivy-{0}.sarif', matrix.image)) != ''
-        env:
-          SARIF: trivy-${{ matrix.image }}.sarif
-        run: python3 scripts/check_trivy_sarif.py "$SARIF"
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          for sarif in trivy-python-inference.sarif trivy-cpp-dev.sarif; do
+            if [ -f "$sarif" ]; then
+              echo "::group::$sarif"
+              python3 scripts/check_trivy_sarif.py "$sarif" || status=1
+              echo "::endgroup::"
+            fi
+          done
+          exit "$status"

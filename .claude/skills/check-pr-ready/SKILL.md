@@ -75,9 +75,10 @@ PR を出す前にすべての品質チェックを実行し、問題があれ�
    - 同様に、README.md / src/python_run/README.md / src/wasm/openjtalk-web/README.npm.md を確認
    - 機能名や API が変わっている場合は更新を促す
 
-3. **CHANGELOG 更新確認**:
-   - `CHANGELOG.md` の Unreleased セクションが更新されているか確認
-   - 大きな機能追加なら未更新を警告
+3. **CHANGELOG 断片の確認**:
+   - `git diff --name-only --diff-filter=A origin/dev...HEAD -- changelog.d/` で断片 (`changelog.d/<name>.<category>.md`) が足されているか確認
+   - 利用者に見える変更なのに断片が無ければ警告 (書き方は `changelog.d/README.md`)
+   - `CHANGELOG.md` の `[Unreleased]` に項目を足していたら、断片へ移すよう警告 (`uv run --no-sync python scripts/check_changelog_fragments.py --base auto` が落とす)
 
 4. **docstring カバレッジ確認** (Python の場合):
    - `git diff --name-only origin/dev...HEAD -- 'src/python_run/piper_plus/*.py' 'src/python/g2p/*.py'`
@@ -128,7 +129,7 @@ contexts の代替ではない。起動されていない場合は未計画と�
 ### Phase 3: ドキュメント
 - [x] CLAUDE.md 更新済み
 - [x] README 更新済み
-- [ ] ⚠️ CHANGELOG.md Unreleased 未更新
+- [ ] ⚠️ changelog.d/ に断片が無い
 
 ### Phase 4: PR 本文ドラフト
 (生成された PR 本文)
@@ -141,5 +142,5 @@ contexts の代替ではない。起動されていない場合は未計画と�
 
 - ユーザーが `skip-tests` 引数を渡した場合は Phase 2 のみスキップ (緊急修正用)
 - pytest.ini の `--cov` に注意: `-o addopts=""` で上書き
-- 大規模機能 (>100 行) では CLAUDE.md / CHANGELOG / docs/features の更新を必須とする
+- 大規模機能 (>100 行) では CLAUDE.md / `changelog.d/` の断片 / docs/features の更新を必須とする
 - PR 作成自体は Phase 5 の **提案だけ** で、実行はユーザーに任せる (作成は `/create-pr` 経由)
