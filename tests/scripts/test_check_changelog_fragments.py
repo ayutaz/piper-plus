@@ -114,6 +114,29 @@ def test_main_fails_on_a_malformed_fragment(frag, tmp_path, monkeypatch):
     assert frag.main([]) == 1
 
 
+def test_a_fragment_link_resolves_from_the_repository_root(frag, tmp_path):
+    (tmp_path / "docs" / "ci").mkdir(parents=True)
+    (tmp_path / "docs" / "ci" / "matrix.md").write_text("# m\n", encoding="utf-8")
+    d = _write(
+        tmp_path / "changelog.d",
+        {
+            "12.changed.md": "- see [the matrix](docs/ci/matrix.md#pr), "
+            "[#12](https://example.invalid/12) and [here](#top).\n"
+        },
+    )
+    fragments, errors = frag.load_fragments(d)
+    assert errors == [] and len(fragments) == 1
+
+
+def test_a_fragment_link_written_from_changelog_d_is_reported(frag, tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.md").write_text("# a\n", encoding="utf-8")
+    d = _write(tmp_path / "changelog.d", {"12.fixed.md": "- see [a](../docs/a.md) and [b](docs/missing.md).\n"})
+    _, errors = frag.load_fragments(d)
+    assert len(errors) == 2
+    assert all("does not exist from the repository root" in e for e in errors)
+
+
 def test_fragments_sort_by_category_then_pr_number_then_name(frag, tmp_path):
     d = _write(
         tmp_path / "changelog.d",

@@ -123,6 +123,32 @@ def validate_body(text: str) -> list[str]:
     return errors
 
 
+LINK_RE = re.compile(r"\]\(([^()\s]+)\)")
+SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+
+
+def validate_links(text: str, root: Path) -> list[str]:
+    """Relative links that do not resolve from the repository root.
+
+    A fragment is folded into the root ``CHANGELOG.md`` at release time, so its
+    relative links are written from the root (``docs/...``), not from
+    ``changelog.d/``. The link checker skips ``changelog.d/`` (it would resolve
+    them from the wrong directory), so this gate checks them instead.
+    """
+    errors: list[str] = []
+    for no, line in enumerate(text.splitlines(), start=1):
+        for target in LINK_RE.findall(line):
+            if SCHEME_RE.match(target) or target.startswith(("#", "/")):
+                continue
+            file_part = target.split("#", 1)[0]
+            if file_part and not (root / file_part).exists():
+                errors.append(
+                    f"line {no}: link {target!r} does not exist from the "
+                    "repository root (write links as seen from CHANGELOG.md)"
+                )
+    return errors
+
+
 def load_fragments(fragment_dir: Path | None = None) -> tuple[list[Fragment], list[str]]:
     """Fragments in release order, and the problems found."""
     if fragment_dir is None:
@@ -153,7 +179,7 @@ def load_fragments(fragment_dir: Path | None = None) -> tuple[list[Fragment], li
             )
             continue
         text = path.read_text(encoding="utf-8")
-        body_errors = validate_body(text)
+        body_errors = validate_body(text) + validate_links(text, fragment_dir.parent)
         errors.extend(f"{rel}: {e}" for e in body_errors)
         if not body_errors:
             fragments.append(
