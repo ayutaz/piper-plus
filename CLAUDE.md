@@ -70,8 +70,8 @@ drift があれば commit がブロックされます (auto-fix も適用)。手
 pre-commit install --hook-type pre-push   # .git/hooks/pre-push を追加生成
 ```
 
-`git push` 直前に 4 つの contract gate (loanword / PUA / language parity /
-CHANGELOG unreleased) を full-repo で実行 (~20-30 秒)。`SKIP=...` で commit
+`git push` 直前に contract gate (loanword / PUA / language parity /
+CHANGELOG unreleased / changelog.d 断片) を full-repo で実行 (~20-30 秒)。`SKIP=...` で commit
 時に gate を bypass した場合でも push 前に drift を検出できる。bypass は
 `git push --no-verify`。
 
@@ -411,7 +411,13 @@ cat test.jsonl | uv run python -m piper_train.infer_onnx --model <model.onnx> --
 - 台帳 (`docs/spec/feature-matrix.toml`) と PR 本文の `## Runtime Coverage` を更新する。
 - dev だけで回る CI の組み合わせやローカルで回せないテストを、未確認のまま merge しない。
 
-pre-commit / pre-push gate は `.pre-commit-config.yaml` に集約 (129 hook、 うち id に `contract` を含む gate 22、 cross-language formatter 6 言語)。 各 hook の trigger 条件と既知パターンは [.claude/README.md](.claude/README.md) を参照。
+pre-commit / pre-push gate は `.pre-commit-config.yaml` に集約 (cross-language formatter 6 言語)。 hook の数は文書に書かない (hook を足す PR どうしが同じ行で衝突するため。`python scripts/check_doc_hook_count.py --print` で表示、 数を書くと同 script が落とす)。 各 hook の trigger 条件と既知パターンは [.claude/README.md](.claude/README.md) を参照。
+
+### CHANGELOG は `changelog.d/` の断片で書く
+
+利用者に見える変更をする PR は `CHANGELOG.md` を編集せず、 `changelog.d/<PR 番号か短い名前>.<category>.md` を 1 つ足す (category は `breaking` / `added` / `changed` / `deprecated` / `removed` / `fixed` / `security`、 中身は今の CHANGELOG の 1 項目と同じ英語の箇条書き)。 全 PR が `[Unreleased]` の同じ節に追記すると dev の取り込みで毎回衝突していたため (GitHub では `merge=union` が効かない)。 `[Unreleased]` に既にある項目はそのまま残し、 項目を増やす PR は `scripts/check_changelog_fragments.py` (pre-commit `changelog-fragments` / `lint-gates.yml`) が落とす。 `breaking` の断片にも移行ガイドへのリンクが要る (`check_migration_xref.py`)。 リリース時は `python scripts/build_changelog.py collect` で断片を `[Unreleased]` に畳み込んでから `promote_changelog.py --version X.Y.Z`。 書き方: [changelog.d/README.md](changelog.d/README.md)。
+
+生成物を commit して PR ごとに作り直す形も衝突のもとなので避ける。 `docs/spec/_implementation-map.auto.toml` は commit せず `scripts/build_spec_implementation_map.py` で必要なときに作る。 `tests/fixtures/doc_examples_audit/audit.json` は docs の行番号を持たない (schema 2、 block の hash で引く) ので、 docs の block 自体を足す・消す・変えるときだけ `python scripts/check_doc_examples.py audit --output tests/fixtures/doc_examples_audit/audit.json` で作り直す。
 
 ### PR と dev の CI matrix
 
@@ -425,6 +431,9 @@ macOS の代表も、PR では macOS に固有の入力 (macOS の job が使う
 Apple の build 設定、`darwin` / `__APPLE__` などの分岐を持つソース。workflow 自身は入れない) が
 変わったときだけ回す。分岐を足したファイルは、その workflow の `changes` job の macOS の filter に
 入れる (`tests/scripts/test_pr_macos_job_selection.py`)。
+ランタイムのテストの Windows の代表も同じで、`win32` / `_WIN32` / `OSPlatform.Windows` などの分岐を
+足したファイルは `changes` job の `windows` の filter に入れる (`tests/scripts/test_pr_windows_job_selection.py`。
+C++ の Windows Debug と `tests/scripts` の Windows は毎回回す)。
 workflow が呼ぶ composite action・reusable workflow・スクリプトと、テストが開く fixture は、その
 workflow の paths に入れる (`scripts/check_helper_fixture_triggers.py`、対応表と例外は
 `docs/spec/test-trigger-map.toml`、[`docs/ci/dev-push-triggers.md`](docs/ci/dev-push-triggers.md))。

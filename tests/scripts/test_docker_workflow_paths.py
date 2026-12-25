@@ -39,7 +39,9 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import check_helper_fixture_triggers as triggers  # noqa: E402
 
 # (workflow, Dockerfile, source prefix) -> why a change there may build no
-# image in that workflow.
+# image in that workflow. The Dockerfile may be a paths:-style glob of
+# Dockerfiles, and the source a paths:-style glob of the files under a COPY
+# source (src/python/tests/** of `COPY src/python/`).
 KNOWN_GAPS = triggers.docker_exemptions(triggers.Repo.at(REPO_ROOT))
 
 DOCKERFILE_RE = re.compile(r"^\s*(?:file|dockerfile):\s*\.?/?(\S*Dockerfile[^\s'\"]*)\s*$", re.M)
@@ -64,6 +66,16 @@ def _glob_re(pattern: str) -> re.Pattern[str]:
     return re.compile(out + "$")
 
 
+def _paths_match(patterns: list[str], file: str) -> bool:
+    """GitHub ``paths``: the last pattern that matches decides (``!`` drops)."""
+    keep = False
+    for pattern in patterns:
+        negated = pattern.startswith("!")
+        if _glob_re(pattern.removeprefix("!")).match(file):
+            keep = not negated
+    return keep
+
+
 def _tracked_files() -> list[str]:
     out = subprocess.run(
         ["git", "ls-files"], cwd=REPO_ROOT, capture_output=True, text=True, check=True
@@ -84,6 +96,16 @@ def _dockerfiles(workflow: str) -> list[str]:
     return sorted(set(DOCKERFILE_RE.findall(text)))
 
 
+def _exempt(workflow: str, dockerfile: str, src: str, file: str) -> bool:
+    """A KNOWN_GAPS entry names the COPY source, or the file under it."""
+    return any(
+        w == workflow
+        and _glob_re(d).match(dockerfile)
+        and (path == src or _glob_re(path).match(file))
+        for w, d, path in KNOWN_GAPS
+    )
+
+
 WORKFLOWS_UNDER_TEST = ("docker-build.yml",)
 
 
@@ -98,17 +120,16 @@ def test_workflow_builds_some_dockerfiles(workflow):
 @pytest.mark.parametrize("workflow", WORKFLOWS_UNDER_TEST)
 def test_pull_request_paths_cover_every_copied_file(workflow):
     config = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding="utf-8"))
-    paths = [_glob_re(p) for p in config[True]["pull_request"]["paths"]]
+    paths = config[True]["pull_request"]["paths"]
     tracked = _tracked_files()
     missing = []
     for dockerfile in _dockerfiles(workflow):
         text = (REPO_ROOT / dockerfile).read_text(encoding="utf-8")
         for src in copy_sources(text):
-            key = (workflow, dockerfile, src.removeprefix("./").rstrip("/"))
-            if key in KNOWN_GAPS:
-                continue
             for f in _files_read_by(src, tracked):
-                if not any(p.match(f) for p in paths):
+                if _exempt(workflow, dockerfile, src.removeprefix("./").rstrip("/"), f):
+                    continue
+                if not _paths_match(paths, f):
                     missing.append(f"{dockerfile}: COPY {src} reads {f}")
     assert not missing, (
         f"{workflow}: a pull request changing these files builds no image. Add "
@@ -125,13 +146,42 @@ def test_known_gaps_come_from_the_shared_table():
 
 
 def test_known_gaps_are_still_copied():
-    for workflow, dockerfile, src in KNOWN_GAPS:
-        assert dockerfile in _dockerfiles(workflow), (workflow, dockerfile)
-        sources = {
-            s.removeprefix("./").rstrip("/")
-            for s in copy_sources((REPO_ROOT / dockerfile).read_text(encoding="utf-8"))
-        }
-        assert src in sources, f"{dockerfile} no longer copies {src}; remove the entry"
+    tracked = _tracked_files()
+    for workflow, pattern, path in KNOWN_GAPS:
+        dockerfiles = [d for d in _dockerfiles(workflow) if _glob_re(pattern).match(d)]
+        assert dockerfiles, f"{workflow} builds no Dockerfile matching {pattern}"
+        copied = set()
+        for dockerfile in dockerfiles:
+            for src in copy_sources((REPO_ROOT / dockerfile).read_text(encoding="utf-8")):
+                src = src.removeprefix("./").rstrip("/")
+                if src == path:
+                    copied.add(src)
+                copied.update(
+                    f for f in _files_read_by(src, tracked) if _glob_re(path).match(f)
+                )
+        assert copied, f"no {pattern} copies {path} any more; remove the entry"
+
+
+def test_python_test_trees_stay_out_of_the_pull_request_trigger():
+    """The narrowed trigger still lists every file the Python packages ship.
+
+    The Python images copy src/python/ whole; the pull request paths leave
+    out its two test trees only (KNOWN_GAPS). Anti-vacuity for that split:
+    the package sources and their manifests start the workflow, the tests do
+    not.
+    """
+    config = yaml.safe_load((WORKFLOWS / "docker-build.yml").read_text(encoding="utf-8"))
+    paths = config[True]["pull_request"]["paths"]
+    for file in (
+        "src/python/pyproject.toml",
+        "src/python/piper_train/__main__.py",
+        "src/python/g2p/pyproject.toml",
+        "src/python/g2p/piper_plus_g2p/base.py",
+        "src/python/piper_wyoming/__main__.py",
+    ):
+        assert _paths_match(paths, file), file
+    for file in ("src/python/tests/test_freeze_dp.py", "src/python/g2p/tests/test_base.py"):
+        assert not _paths_match(paths, file), file
 
 
 def test_cpp_distroless_trial_pins_matching_debian13_base_indexes():
@@ -155,12 +205,8 @@ def test_cpp_distroless_trial_uses_native_arm64_runner():
     config = yaml.safe_load(
         (WORKFLOWS / "docker-build.yml").read_text(encoding="utf-8")
     )
-    job = config["jobs"]["build-distroless-trials"]
-    entries = [
-        entry
-        for entry in matrix_entries(job, "push")
-        if entry["target"]["name"] == "cpp-inference"
-    ]
+    job = config["jobs"]["build-distroless-trial-cpp-inference"]
+    entries = matrix_entries(job, "push")
     assert {entry["target"]["dockerfile"] for entry in entries} == {
         "docker/cpp-inference/Dockerfile.distroless"
     }
@@ -178,3 +224,73 @@ def test_cpp_distroless_trial_uses_native_arm64_runner():
         step.get("uses", "").startswith("docker/setup-qemu-action@")
         for step in job["steps"]
     )
+
+
+def _flat(items) -> list[str]:
+    if isinstance(items, list):
+        return [p for item in items for p in _flat(item)]
+    return [str(items)]
+
+
+def _pull_request_filters() -> tuple[dict, dict[str, list[str]]]:
+    """docker-build.yml's jobs and its dorny/paths-filter lists by name."""
+    config = yaml.safe_load((WORKFLOWS / "docker-build.yml").read_text(encoding="utf-8"))
+    step = next(
+        s
+        for s in config["jobs"]["changes"]["steps"]
+        if str(s.get("uses", "")).startswith("dorny/paths-filter@")
+    )
+    filters = yaml.safe_load(step["with"]["filters"])
+    return config["jobs"], {name: _flat(pats) for name, pats in filters.items()}
+
+
+def _job_dockerfiles(job: dict) -> set[str]:
+    files = set()
+    for step in job["steps"]:
+        file = (step.get("with") or {}).get("file", "")
+        if str(step.get("uses", "")).startswith("docker/build-push-action@") and file:
+            files.add(str(file).removeprefix("./"))
+    targets = ((job.get("strategy") or {}).get("matrix") or {}).get("target") or []
+    files |= {t["dockerfile"] for t in targets if isinstance(t, dict)}
+    return {f for f in files if "${{" not in f}
+
+
+IF_RE = re.compile(r"^needs\.changes\.outputs\.(\w+) == 'true'$")
+
+# The images whose job runs PR checks of what the image ships: each change to
+# a file they copy builds them on a pull request (apart from KNOWN_GAPS). The
+# build-only images build on their Dockerfile, the files only they copy and
+# the dependency manifests (docs/ci/pr-vs-dev-matrix.md).
+TESTED_IMAGES = ("build-python-inference", "build-cpp-inference-platform", "build-cpp-dev")
+
+
+def test_each_image_builds_on_a_pull_request_that_changes_its_dockerfile():
+    jobs, filters = _pull_request_filters()
+    checked = set()
+    for name, job in jobs.items():
+        match = IF_RE.match(str(job.get("if", "")))
+        if not match:
+            continue
+        for dockerfile in _job_dockerfiles(job):
+            assert _paths_match(filters[match.group(1)], dockerfile), (name, dockerfile)
+            checked.add(name)
+    assert set(TESTED_IMAGES) <= checked
+    assert len(checked) >= 10
+
+
+@pytest.mark.parametrize("job_name", TESTED_IMAGES)
+def test_a_tested_image_builds_on_every_file_it_copies(job_name):
+    jobs, filters = _pull_request_filters()
+    job = jobs[job_name]
+    patterns = filters[IF_RE.match(job["if"]).group(1)]
+    tracked = _tracked_files()
+    missing = []
+    for dockerfile in _job_dockerfiles(job):
+        text = (REPO_ROOT / dockerfile).read_text(encoding="utf-8")
+        for src in copy_sources(text):
+            for f in _files_read_by(src, tracked):
+                if _exempt("docker-build.yml", dockerfile, src.removeprefix("./").rstrip("/"), f):
+                    continue
+                if not _paths_match(patterns, f):
+                    missing.append(f"{dockerfile}: COPY {src} reads {f}")
+    assert not missing, "\n  ".join([f"{job_name}'s filter misses:", *sorted(set(missing))])

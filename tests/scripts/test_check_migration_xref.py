@@ -173,3 +173,52 @@ def test_parse_accepts_star_and_plus_breaking_bullets(xref):
 def test_malformed_breaking_heading_is_reported(xref):
     text = "## [Unreleased]\n\n### ⚠ Breaking\n- missing link\n"
     assert xref.find_malformed_breaking_headings(text) == [3]
+
+
+# ------------------------------------------------- changelog.d/*.breaking.md
+
+
+def _fragment(root: Path, name: str, body: str) -> Path:
+    d = root / "changelog.d"
+    d.mkdir(exist_ok=True)
+    (d / name).write_text(body, encoding="utf-8")
+    return d
+
+
+def test_a_breaking_fragment_without_a_migration_link_fails(xref, stage, tmp_path, capsys):
+    cl = stage("changelog_no_breaking.md", ["doc_v1.12-to-v1.13.md"])
+    _fragment(tmp_path, "99.breaking.md", "- Removed `--foo` with no guide.\n")
+    rc = _run(xref, cl, tmp_path)
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "changelog.d/99.breaking.md:1" in err and "no docs/migration" in err
+
+
+def test_a_breaking_fragment_with_a_resolvable_link_passes(xref, stage, tmp_path, capsys):
+    cl = stage("changelog_no_breaking.md", ["doc_v1.12-to-v1.13.md"])
+    _fragment(
+        tmp_path,
+        "99.breaking.md",
+        "- Removed `--foo`. See [guide](docs/migration/v1.12-to-v1.13.md).\n"
+        "  Continued on a second line.\n",
+    )
+    assert _run(xref, cl, tmp_path) == 0
+    assert "1 breaking entries OK" in capsys.readouterr().out
+
+
+def test_a_breaking_fragment_with_a_missing_anchor_fails(xref, stage, tmp_path, capsys):
+    cl = stage("changelog_no_breaking.md", ["doc_v1.12-to-v1.13.md"])
+    _fragment(
+        tmp_path,
+        "99.breaking.md",
+        "- ok [g](docs/migration/v1.12-to-v1.13.md)\n"
+        "- bad [g](docs/migration/v1.12-to-v1.13.md#no-such-heading)\n",
+    )
+    assert _run(xref, cl, tmp_path) == 1
+    assert "changelog.d/99.breaking.md:2: anchor not found" in capsys.readouterr().err
+
+
+def test_non_breaking_fragments_are_not_checked(xref, stage, tmp_path):
+    cl = stage("changelog_no_breaking.md", ["doc_v1.12-to-v1.13.md"])
+    _fragment(tmp_path, "99.fixed.md", "- A fix with no guide.\n")
+    assert _run(xref, cl, tmp_path) == 0

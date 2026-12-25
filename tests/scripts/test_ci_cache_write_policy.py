@@ -20,7 +20,11 @@ This module pins the fix in place:
 * every third-party action is classified, so a new action that writes the
   cache on its own fails here until it is reviewed;
 * every ``Swatinem/rust-cache`` step only *saves* on ``refs/heads/dev``
-  (PRs restore only);
+  (PRs restore only), and only the jobs in ``RUST_CACHE_WRITERS`` (whose
+  entry pull requests restore) save at all; every shared-key reader has a
+  writer with the same key environment;
+* a saved ccache has ``CCACHE_MAXSIZE``, and a job that caches ``.venv``
+  does not also cache uv's package directory;
 * Rust cache keys are not split per Python interpreter, and matrix jobs that
   fan out over Python versions save from a single interpreter;
 * every job that runs Gradle sets up ``gradle/actions/setup-gradle`` (cache +
@@ -181,6 +185,214 @@ def test_python_matrix_rust_cache_saves_from_one_interpreter():
         "Jobs that fan out over Python versions share one Rust cache key; "
         "save it from exactly one interpreter so the dev entry is "
         "deterministic:\n" + "\n".join(offenders)
+    )
+
+
+# The only Swatinem/rust-cache steps that write, with their exact save-if.
+# On 2026-12-25 the Actions cache held 50 entries, all on refs/heads/dev,
+# 10.48 GB against the 10 GB quota; the Rust entries were 6.91 GB of it and
+# the ccache entries were already evicted (docs/ci/actions-cache.md). A dev
+# entry is worth its space only when pull requests restore it, so a job a
+# pull request does not run (or runs on fewer OSes) does not write. Add an
+# entry here only with that reason.
+RUST_CACHE_WRITERS = {
+    # Debug-test build per OS; pull requests run macOS / Windows here and
+    # g2p-rust-ci / consumer-contracts / integration-tests restore Linux.
+    (
+        ".github/workflows/rust-tests.yml",
+        "test",
+    ): "${{ github.ref == 'refs/heads/dev' }}",
+    # `--workspace --all-features` check build; `check` restores it.
+    (
+        ".github/workflows/rust-tests.yml",
+        "clippy",
+    ): "${{ github.ref == 'refs/heads/dev' }}",
+    # A pull request runs three Ubuntu legs but one macOS and one Windows
+    # leg; the macOS / Windows entries were ~0.9 GB each.
+    (".github/workflows/rust-tests.yml", "python-bindings"): (
+        "${{ github.ref == 'refs/heads/dev' && matrix.python == '3.13' "
+        "&& matrix.os == 'ubuntu-24.04' }}"
+    ),
+    # The macOS / Windows legs share python-bindings' steps (a YAML anchor),
+    # so they carry its condition; it never holds there (no Ubuntu leg).
+    (".github/workflows/rust-tests.yml", "python-bindings-windows-macos"): (
+        "${{ github.ref == 'refs/heads/dev' && matrix.python == '3.13' "
+        "&& matrix.os == 'ubuntu-24.04' }}"
+    ),
+    # A pull request builds the Linux target only.
+    (".github/workflows/rust-tests.yml", "build"): (
+        "${{ github.ref == 'refs/heads/dev' && matrix.os == 'ubuntu-24.04' }}"
+    ),
+    # The 1.88 toolchain hashes to its own key; a pull request runs Ubuntu.
+    (".github/workflows/g2p-rust-ci.yml", "test"): (
+        "${{ github.ref == 'refs/heads/dev' && matrix.toolchain == '1.88' "
+        "&& matrix.os == 'ubuntu-24.04' }}"
+    ),
+    # Shares test's steps (a YAML anchor); the Ubuntu condition never holds
+    # in this macOS / Windows job, so it does not save.
+    (".github/workflows/g2p-rust-ci.yml", "test-macos-windows"): (
+        "${{ github.ref == 'refs/heads/dev' && matrix.toolchain == '1.88' "
+        "&& matrix.os == 'ubuntu-24.04' }}"
+    ),
+    (
+        ".github/workflows/g2p-rust-ci.yml",
+        "build",
+    ): "${{ github.ref == 'refs/heads/dev' }}",
+    # One entry for the four wasm variants (shared-key wasm-release).
+    (".github/workflows/build-wasm-reusable.yml", "build"): (
+        "${{ github.ref == 'refs/heads/dev' && matrix.name == 'multilingual' }}"
+    ),
+    # piper-plus-cli release build (shared-key piper-plus-cli-release);
+    # runtime-parity-deep's dump-rust restores it.
+    (
+        ".github/actions/build-cli/action.yml",
+        "<composite>",
+    ): "${{ github.ref == 'refs/heads/dev' }}",
+}
+
+
+def _save_if(step: dict[str, Any]) -> Any:
+    return (step.get("with") or {}).get("save-if")
+
+
+def test_rust_cache_writers_are_the_pinned_set():
+    writers = {}
+    for rel, job_id, _job, step in _rust_cache_steps():
+        raw = _save_if(step)
+        if raw is not False:
+            writers[(rel, job_id)] = re.sub(r"\s+", " ", str(raw).strip())
+    unexpected = {k: v for k, v in writers.items() if RUST_CACHE_WRITERS.get(k) != v}
+    stale = [
+        k for k in RUST_CACHE_WRITERS if k not in writers and (ROOT / k[0]).exists()
+    ]
+    assert not unexpected, (
+        "A new or changed Rust cache writer. Each dev entry is ~0.2-1.6 GB of "
+        "the 10 GB quota; write only from jobs whose entry pull requests "
+        "restore, use `save-if: false` (or a shared-key reader) elsewhere, and "
+        "add the job to RUST_CACHE_WRITERS with the reason "
+        "(docs/ci/actions-cache.md):\n"
+        + "\n".join(
+            f"{rel}:{job}: save-if={v!r}" for (rel, job), v in unexpected.items()
+        )
+    )
+    assert not stale, f"RUST_CACHE_WRITERS entries match no writer: {stale}"
+
+
+# rust-cache hashes every variable with these prefixes into its key
+# (Swatinem/rust-cache src/config.ts), so a shared-key reader matches the
+# writer's entry only when these are equal.
+_RUST_CACHE_ENV_PREFIXES = ("CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST")
+
+
+def _rust_cache_env(
+    rel: str, job: dict[str, Any], step: dict[str, Any]
+) -> dict[str, str]:
+    workflow_env = (
+        (_load(ROOT / rel).get("env") or {})
+        if rel.startswith(".github/workflows/")
+        else {}
+    )
+    merged = {**workflow_env, **(job.get("env") or {}), **(step.get("env") or {})}
+    return {
+        k: str(v) for k, v in merged.items() if k.startswith(_RUST_CACHE_ENV_PREFIXES)
+    }
+
+
+def test_shared_key_readers_have_a_writer_with_the_same_key_env():
+    writers: dict[str, list[tuple[str, dict[str, str]]]] = {}
+    readers = []
+    for rel, job_id, job, step in _rust_cache_steps():
+        shared = (step.get("with") or {}).get("shared-key")
+        if not shared:
+            continue
+        env = _rust_cache_env(rel, job, step)
+        if _save_if(step) is False:
+            readers.append((rel, job_id, str(shared), env))
+        else:
+            writers.setdefault(str(shared), []).append((f"{rel}:{job_id}", env))
+    # rust-tests check, g2p-rust-ci test-features, consumer-contracts,
+    # integration-tests-issue-426, runtime-parity-deep at least.
+    assert len(readers) >= 5
+    offenders = []
+    for rel, job_id, shared, env in readers:
+        found = writers.get(shared)
+        if not found:
+            offenders.append(f"{rel}:{job_id}: no job writes shared-key {shared!r}")
+        elif not any(w_env == env for _w, w_env in found):
+            offenders.append(
+                f"{rel}:{job_id}: shared-key {shared!r} env {env} matches no writer "
+                f"{[(w, e) for w, e in found]}"
+            )
+    assert not offenders, (
+        "A `save-if: false` reader restores another job's entry only if that "
+        "job writes the same shared-key with the same CARGO*/RUST*/CC* "
+        "environment (set it on the rust-cache step):\n" + "\n".join(offenders)
+    )
+
+
+# -- ccache and duplicated Python caches ------------------------------------
+
+_SIZE = re.compile(r"^(\d+(?:\.\d+)?)\s*([KMGT]?)i?B?$", re.I)
+CCACHE_MAX_BYTES = 1 << 30
+
+
+def _bytes(value: Any) -> int | None:
+    match = _SIZE.match(str(value).strip())
+    if not match:
+        return None
+    scale = {"": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
+    return int(float(match.group(1)) * scale[match.group(2).upper()])
+
+
+def test_saved_ccache_has_a_size_limit():
+    """ccache keeps up to 5 GB by default; a saved entry restored through
+    restore-keys and saved again grows toward that (docs/ci/actions-cache.md)."""
+    checked = 0
+    offenders = []
+    for path in _workflow_files():
+        rel = path.relative_to(ROOT).as_posix()
+        data = _load(path)
+        for job_id, job in (data.get("jobs") or {}).items():
+            for step in (job or {}).get("steps") or []:
+                if not (isinstance(step, dict) and _uses(step, CACHE_SAVE)):
+                    continue
+                if "ccache" not in str(_with(step).get("path", "")):
+                    continue
+                checked += 1
+                env = {**(data.get("env") or {}), **(job.get("env") or {})}
+                size = _bytes(env.get("CCACHE_MAXSIZE", ""))
+                if size is None or size > CCACHE_MAX_BYTES:
+                    offenders.append(
+                        f"{rel}:{job_id}: CCACHE_MAXSIZE={env.get('CCACHE_MAXSIZE')!r}"
+                    )
+    assert checked >= 1  # _build-test-cpp.yml
+    assert not offenders, (
+        "Set CCACHE_MAXSIZE (at most 1G) on the job that saves ccache:\n"
+        + "\n".join(offenders)
+    )
+
+
+def test_jobs_caching_a_venv_do_not_also_cache_uv_packages():
+    """The materialised .venv already holds the packages; setup-uv's package
+    cache (pre-commit: ~300 MB) is restored on exact uv.lock matches only, so
+    it is read only when the venv cache hits too (docs/ci/actions-cache.md)."""
+    offenders = []
+    for rel, job_id, job in _jobs():
+        steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
+        caches_venv = any(
+            _uses(s, CACHE_RESTORE) and str(_with(s).get("path", "")).strip() == ".venv"
+            for s in steps
+        )
+        if not caches_venv:
+            continue
+        for step in steps:
+            if _uses(step, "astral-sh/setup-uv@") and not _is_false(
+                _with(step).get("enable-cache", "auto")
+            ):
+                offenders.append(f"{rel}:{job_id}")
+    assert not offenders, (
+        "These jobs cache .venv and the uv package cache; set setup-uv's "
+        "enable-cache: false:\n" + "\n".join(offenders)
     )
 
 
@@ -369,7 +581,9 @@ def _check_trivy(step: dict[str, Any]) -> str | None:
     # trivy-action restores and saves the DB through actions/cache.
     if _is_false(_with(step).get("cache")):
         return None
-    return "cache defaults to true and saves on every ref; restore/save the DB explicitly"
+    return (
+        "cache defaults to true and saves on every ref; restore/save the DB explicitly"
+    )
 
 
 def _check_golangci(step: dict[str, Any]) -> str | None:
@@ -431,7 +645,7 @@ CACHE_WRITERS = {
     "github/codeql-action/init": _check_codeql_init,
     "nttld/setup-ndk": _check_setup_ndk,
     "emscripten-core/setup-emsdk": _check_setup_emsdk,
-    **{name: _covered_elsewhere for name in UNCONTROLLED_WRITERS},
+    **dict.fromkeys(UNCONTROLLED_WRITERS, _covered_elsewhere),
 }
 
 
@@ -531,9 +745,13 @@ def test_cache_saves_reuse_the_restore_key_and_path():
                 paired = [r for r in restores if r.get("id") == match.group(1)]
             else:
                 paired = [r for r in restores if str(_with(r).get("key", "")) == key]
-            paired = [r for r in paired if str(_with(r).get("path", "")).strip() == path]
+            paired = [
+                r for r in paired if str(_with(r).get("path", "")).strip() == path
+            ]
             if not paired:
-                offenders.append(f"{rel}:{job_id}: save key={key!r} has no matching restore")
+                offenders.append(
+                    f"{rel}:{job_id}: save key={key!r} has no matching restore"
+                )
     assert not offenders, (
         "Save the key and path a restore step reads, so the next run (and every "
         "PR) finds the dev entry:\n" + "\n".join(offenders)
@@ -562,7 +780,9 @@ def test_scheduled_workflows_save_on_their_dev_schedule_too():
                 if not isinstance(step, dict) or not _uses(step, CACHE_SAVE):
                     continue
                 if _PUSH_ONLY.search(str(step.get("if", ""))):
-                    offenders.append(f"{rel}:{job_id}: {step.get('name', step.get('uses'))}")
+                    offenders.append(
+                        f"{rel}:{job_id}: {step.get('name', step.get('uses'))}"
+                    )
     assert not offenders, (
         "These saves run on a dev push but not on the workflow's dev schedule. "
         "Gate them on `github.ref == 'refs/heads/dev'` alone:\n" + "\n".join(offenders)
@@ -640,6 +860,7 @@ def _excepted(rel: str, role: str, entry: tuple[str, ...]) -> bool:
         for r, what in NO_DEV_PROVIDER
     )
 
+
 OS_FAMILIES = (("ubuntu", "Linux"), ("macos", "macOS"), ("windows", "Windows"))
 
 
@@ -704,13 +925,19 @@ def _matrix_combos(job: dict[str, Any]) -> list[dict[str, Any]]:
         if axis in ("include", "exclude") or not isinstance(values, list):
             continue
         combos = [{**c, axis: v} for c in combos for v in values]
-    if all(not isinstance(v, list) for k, v in matrix.items() if k not in ("include", "exclude")):
+    if all(
+        not isinstance(v, list)
+        for k, v in matrix.items()
+        if k not in ("include", "exclude")
+    ):
         combos = []
     for extra in matrix.get("include") or []:
         if not isinstance(extra, dict):
             continue
         hits = [
-            c for c in combos if all(c.get(k, v) == v for k, v in extra.items() if k in c)
+            c
+            for c in combos
+            if all(c.get(k, v) == v for k, v in extra.items() if k in c)
         ]
         if hits and any(k in hits[0] for k in extra):
             for c in hits:
@@ -776,15 +1003,22 @@ def _cache_entries() -> Iterator[tuple[str, str, str, tuple[str, ...], str]]:
                         if ref and ref.group(1) in by_id:
                             key = _with(by_id[ref.group(1)]).get("key")
                         role = "restore" if _uses(step, CACHE_RESTORE) else "save"
-                        entry = (_expand(key, env, combo), _expand(with_.get("path"), env, combo))
+                        entry = (
+                            _expand(key, env, combo),
+                            _expand(with_.get("path"), env, combo),
+                        )
                         yield rel, job_id, role, entry, os_family
                     elif uses in COMPOSITE_CACHES:
                         save_mode, fields = COMPOSITE_CACHES[uses]
                         mode = str(with_.get("mode", ""))
                         role = f"{uses}:" + (
-                            "save" if save_mode is None or mode == save_mode else "restore"
+                            "save"
+                            if save_mode is None or mode == save_mode
+                            else "restore"
                         )
-                        entry = tuple(_expand(with_.get(f, ""), env, combo) for f in fields)
+                        entry = tuple(
+                            _expand(with_.get(f, ""), env, combo) for f in fields
+                        )
                         yield rel, job_id, role, entry, os_family
                         if save_mode is None:
                             yield rel, job_id, f"{uses}:restore", entry, os_family
@@ -808,9 +1042,9 @@ def test_restores_outside_dev_have_a_dev_provider():
         if rel in dev or not role.endswith("restore"):
             continue
         checked += 1
-        if any(
-            (role, entry, family) in provided for family in {os_family, "*"}
-        ) or (os_family == "*" and any(p[:2] == (role, entry) for p in provided)):
+        if any((role, entry, family) in provided for family in {os_family, "*"}) or (
+            os_family == "*" and any(p[:2] == (role, entry) for p in provided)
+        ):
             continue
         if _excepted(rel, role, entry):
             continue
@@ -836,7 +1070,11 @@ def test_no_dev_provider_exceptions_are_live():
         if not any(
             rel == key[0]
             and role.endswith("restore")
-            and (entry[0].startswith(key[1]) if role == "restore" else role.startswith(key[1]))
+            and (
+                entry[0].startswith(key[1])
+                if role == "restore"
+                else role.startswith(key[1])
+            )
             for rel, _job, role, entry, _os in entries
         )
     ]
@@ -856,25 +1094,39 @@ def test_no_dev_provider_exceptions_are_live():
             False,
         ),
         ("astral-sh/setup-uv@v8", {}, None, False),
-        ("astral-sh/setup-uv@v8", {"save-cache": "${{ github.ref == 'refs/heads/dev' }}"}, None, True),
+        (
+            "astral-sh/setup-uv@v8",
+            {"save-cache": "${{ github.ref == 'refs/heads/dev' }}"},
+            None,
+            True,
+        ),
         ("astral-sh/setup-uv@v8", {"enable-cache": False}, None, True),
         ("actions/setup-go@v6", {}, None, False),
         ("actions/setup-go@v6", {"cache": False}, None, True),
         ("actions/setup-node@v6", {"package-manager-cache": False}, None, True),
-        ("actions/setup-node@v6", {"cache": "npm", "package-manager-cache": False}, None, False),
+        (
+            "actions/setup-node@v6",
+            {"cache": "npm", "package-manager-cache": False},
+            None,
+            False,
+        ),
         ("actions/setup-node@v6", {}, None, False),
         ("actions/setup-python@v6", {"cache": "pip"}, None, False),
         ("docker/setup-qemu-action@v4", {}, None, False),
         ("docker/build-push-action@v7", {"cache-to": "type=gha,mode=max"}, None, False),
         (
             "docker/build-push-action@v7",
-            {"cache-to": "${{ github.event_name != 'pull_request' && 'type=gha' || '' }}"},
+            {
+                "cache-to": "${{ github.event_name != 'pull_request' && 'type=gha' || '' }}"
+            },
             None,
             False,
         ),
         (
             "docker/build-push-action@v7",
-            {"cache-to": "${{ github.ref == 'refs/heads/dev' && 'type=gha,mode=max' || '' }}"},
+            {
+                "cache-to": "${{ github.ref == 'refs/heads/dev' && 'type=gha,mode=max' || '' }}"
+            },
             None,
             True,
         ),

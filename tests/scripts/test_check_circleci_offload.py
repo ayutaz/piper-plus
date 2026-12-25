@@ -165,13 +165,104 @@ def test_map_in_the_repository_loads(offload):
     assert entries, ".circleci/offload.toml lists no job"
 
 
+def _bundle_entries(offload):
+    return [
+        offload.Entry("bundle-python", "Parity Hub", "parity"),
+        offload.Entry("bundle-python", "Python Doctest", "pytest --doctest-modules"),
+    ]
+
+
+def test_bundle_entries_share_the_circleci_status(offload):
+    """Every entry of a bundle reads the one status of its CircleCI job."""
+    runs = [_run(1, "Parity Hub"), _run(2, "Python Doctest")]
+    statuses = [_status("success", "ci/circleci: bundle-python")]
+    state, items = offload.evaluate(_bundle_entries(offload), runs, lambda _rid: [], statuses, REPO)
+    assert state == "ok"
+    assert [i["gha_job"] for i in items] == ["parity", "pytest --doctest-modules"]
+    assert all(i["circleci_job"] == "bundle-python" for i in items)
+    assert all(i["reason"] == "CircleCI succeeded" for i in items)
+
+
+def test_bundle_failure_fails_every_entry(offload):
+    runs = [_run(1, "Parity Hub"), _run(2, "Python Doctest")]
+    statuses = [_status("failure", "ci/circleci: bundle-python")]
+    state, items = offload.evaluate(_bundle_entries(offload), runs, lambda _rid: [], statuses, REPO)
+    assert state == "failure"
+    assert [i["state"] for i in items] == ["failure", "failure"]
+
+
+def test_bundle_entry_with_its_actions_job_is_decided_by_actions(offload):
+    """One workflow still ran its job on Actions (the switch was off when it
+    started): that entry is decided by Actions, the other waits for CircleCI."""
+    runs = [_run(1, "Parity Hub"), _run(2, "Python Doctest")]
+
+    def jobs(run_id):
+        return [_job("parity")] if run_id == 1 else []
+
+    state, items = offload.evaluate(_bundle_entries(offload), runs, jobs, [], REPO)
+    assert state == "pending"
+    assert items[0] == {
+        "circleci_job": "bundle-python",
+        "gha_job": "parity",
+        "state": "ok",
+        "reason": "Actions job succeeded",
+    }
+    assert items[1]["state"] == "pending"
+    assert items[1]["reason"] == "no CircleCI status yet"
+
+
+def test_bundle_map_loads_with_job_and_matrix(offload, tmp_path):
+    path = tmp_path / "offload.toml"
+    path.write_text(
+        'schema_version = 1\n'
+        '[[job]]\ncircleci_job = "solo"\nworkflow = "W"\ngha_job = "a"\n'
+        '[[job]]\ncircleci_job = "b"\nworkflow = "W"\ngha_job = "x (1)"\n'
+        'job = "x"\nmatrix = { v = "1" }\n'
+        '[[job]]\ncircleci_job = "b"\nworkflow = "W"\ngha_job = "x (2)"\n'
+        'job = "x"\nmatrix = { v = "2" }\n'
+        '[[job]]\ncircleci_job = "b"\nworkflow = "V"\ngha_job = "a"\njob = "a"\n'
+    )
+    entries = offload.load_map(path)
+    assert [(e.circleci_job, e.workflow, e.gha_job) for e in entries] == [
+        ("solo", "W", "a"),
+        ("b", "W", "x (1)"),
+        ("b", "W", "x (2)"),
+        ("b", "V", "a"),
+    ]
+    assert entries[0].job is None and entries[0].matrix is None
+    assert entries[1].job == "x" and entries[1].matrix == {"v": "1"}
+    assert entries[3].job == "a" and entries[3].matrix is None
+    # The status context is the CircleCI job's, shared by the bundle.
+    assert {e.context for e in entries[1:]} == {"ci/circleci: b"}
+
+
+def test_map_in_the_repository_has_no_duplicate_actions_job(offload):
+    entries = offload.load_map(REPO_ROOT / ".circleci" / "offload.toml")
+    pairs = [(e.workflow, e.gha_job) for e in entries]
+    assert len(pairs) == len(set(pairs))
+
+
+_HEAD = 'schema_version = 1\n[[job]]\ncircleci_job = "x"\nworkflow = "W"\ngha_job = "j"\n'
+
+
 @pytest.mark.parametrize(
     "text",
     [
         "schema_version = 2\n",
         'schema_version = 1\n[[job]]\ncircleci_job = "x"\nworkflow = "W"\n',
-        'schema_version = 1\n[[job]]\ncircleci_job = "x"\nworkflow = "W"\ngha_job = "j"\n'
-        '[[job]]\ncircleci_job = "x"\nworkflow = "W"\ngha_job = "k"\n',
+        # The same Actions job twice, from one CircleCI job or two.
+        _HEAD + '[[job]]\ncircleci_job = "x"\nworkflow = "W"\ngha_job = "j"\n',
+        _HEAD + '[[job]]\ncircleci_job = "y"\nworkflow = "W"\ngha_job = "j"\n',
+        # `job` must be a non-empty string.
+        _HEAD + 'job = ""\n',
+        _HEAD + 'job = "  "\n',
+        _HEAD + "job = 3\n",
+        # `matrix` must be a table of strings, and only with `job`.
+        _HEAD + 'matrix = { os = "ubuntu-latest" }\n',
+        _HEAD + 'job = "j"\nmatrix = "os=ubuntu-latest"\n',
+        _HEAD + 'job = "j"\nmatrix = { python = 3.13 }\n',
+        _HEAD + 'job = "j"\nmatrix = { os = ["a"] }\n',
+        _HEAD + 'job = "j"\nmatrix = {}\n',
     ],
 )
 def test_malformed_map_is_rejected(offload, tmp_path, text):
@@ -179,6 +270,12 @@ def test_malformed_map_is_rejected(offload, tmp_path, text):
     path.write_text(text)
     with pytest.raises(ValueError):
         offload.load_map(path)
+
+
+def test_one_circleci_job_may_replace_several_actions_jobs(offload, tmp_path):
+    path = tmp_path / "offload.toml"
+    path.write_text(_HEAD + '[[job]]\ncircleci_job = "x"\nworkflow = "W"\ngha_job = "k"\n')
+    assert [e.gha_job for e in offload.load_map(path)] == ["j", "k"]
 
 
 def _gate(gate, tmp_path, report):
