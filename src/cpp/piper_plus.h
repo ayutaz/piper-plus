@@ -90,8 +90,23 @@ typedef struct PiperPlusConfig {
     int32_t     _reserved[7];     /* Must be zero */
 } PiperPlusConfig;
 
-/** @note Zero-init safe: length_scale が 0.0 の場合のみデフォルト値 (1.0) に
- *        自動置換されます。noise_scale=0 および noise_w=0 は deterministic 推論として有効です。 */
+/** 合成のオプション。piper_plus_default_options() で既定値を得るか、
+ *  memset で 0 にしてから必要な欄を設定します。
+ *
+ *  @note Scale の範囲 (docs/spec/inference-input-contract.toml [scales]):
+ *        noise_scale と noise_w は [0, 5]、length_scale は (0, 5]。NaN と ±Inf は範囲外です。
+ *        - noise_scale = 0 と noise_w = 0 は有効で、決定的な推論になります。
+ *        - zero-init の決まり: length_scale が 0.0 のときだけ 1.0 に置き換えます
+ *          (0 で初期化した構造体でも合成できるようにするため)。置き換えた後に範囲を
+ *          検査するので、length_scale = 0 はエラーになりません。
+ *        - それ以外の範囲外 (負の値、5 を超える値、NaN、±Inf) は推論の前に拒否し、
+ *          piper_plus_synthesize / piper_plus_synth_start /
+ *          piper_plus_synthesize_streaming / piper_plus_synthesize_streaming_ex は
+ *          PIPER_PLUS_ERR_TEXT を返します。piper_plus_get_last_error() の文は
+ *          "piper-plus: scales: <code> (<name>=<value>, expected <range>)" で、
+ *          code は noise-scale-out-of-range / length-scale-out-of-range /
+ *          noise-w-out-of-range です。範囲外が複数あるときは noise_scale、length_scale、
+ *          noise_w の順で最初のものを返します。 */
 typedef struct PiperPlusSynthOptions {
     int32_t speaker_id;                 /* Speaker index (default: 0) */
     int32_t language_id;                /* Language index (-1 = auto-detect, default: -1) */
@@ -189,8 +204,8 @@ PIPER_PLUS_API int32_t piper_plus_is_zh_en_dispatch_enabled(
  * Audio data returned by iterator/streaming synthesis.
  *
  * @lifetime The samples pointer is BORROWED from the engine's internal buffer.
- *   - For synth_next(): valid until the next synth_next() or synth_start() call
- *     on the same engine.
+ *   - For synth_next(): valid until the next synth_next(), synth_start() or
+ *     synth_cancel() call on the same engine.
  *   - For streaming callback (PiperPlusAudioCallback / PiperPlusAudioCallbackEx):
  *     valid only during the callback invocation.
  *   - Caller MUST copy the data if retention is needed beyond these boundaries.
@@ -211,7 +226,9 @@ typedef struct PiperPlusAudioChunk {
  *
  * @note One engine = one synthesis at a time (NOT thread-safe).
  * @note out_chunk->samples points to internal buffer;
- *       valid until next synth_next() or synth_start() call.
+ *       valid until next synth_next(), synth_start() or synth_cancel() call.
+ * @note A caller that stops before the last chunk calls
+ *       piper_plus_synth_cancel(); otherwise the engine stays busy.
  */
 PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
     PiperPlusEngine              *engine,
@@ -234,6 +251,29 @@ PIPER_PLUS_API PiperPlusStatus piper_plus_synth_start(
 PIPER_PLUS_API PiperPlusStatus piper_plus_synth_next(
     PiperPlusEngine      *engine,
     PiperPlusAudioChunk  *out_chunk);
+
+/**
+ * Stop the iterator of piper_plus_synth_start() before its last chunk.
+ *
+ * The engine stays busy from synth_start() until the synth_next() that
+ * returns PIPER_PLUS_DONE (or an error). A caller that stops earlier -- a
+ * cancelled coroutine, a loop that breaks -- calls this to free it: the
+ * remaining sentences are dropped without being synthesized, the options
+ * given to synth_start() are undone, and the engine is ready for the next
+ * synth_start() / piper_plus_synthesize(). No final chunk is produced; a
+ * later synth_next() returns PIPER_PLUS_ERR. The samples of the last chunk
+ * become invalid.
+ *
+ * With no iterator running (never started, already finished, or cancelled
+ * before) it does nothing and returns PIPER_PLUS_OK, so it is safe to call
+ * on every exit path. It does not touch a piper_plus_synthesize() in
+ * progress.
+ *
+ * @note Same threading rule as synth_next(): do not call it concurrently
+ *       with another call on the same engine.
+ * @return PIPER_PLUS_OK, or PIPER_PLUS_ERR for a NULL engine.
+ */
+PIPER_PLUS_API PiperPlusStatus piper_plus_synth_cancel(PiperPlusEngine* engine);
 
 /* ===== Streaming callback synthesis ===== */
 

@@ -55,6 +55,20 @@ Checks:
     a [[inference_count.tests]] entry whose test calls a streaming ``entry``
     and reads the shared split cases of ``fixture`` (or says why not with
     ``uses_fixture = false`` and ``reason``).
+12. [iterator_cancel] (issue #1416): the C API function that ends the
+    piper_plus_synth_start / _next iterator early (``api``) is declared in
+    ``declared_in`` and defined in ``defined_in``; ``final_chunk`` is false;
+    ``test`` calls ``api`` and has a ``TEST`` / ``TEST_F`` named after each of
+    ``test_cases``; and every [[iterator_cancel.callers]] ``source`` calls
+    ``calls`` (all outside comments and strings). Empty ``test_cases`` or
+    ``callers`` fail. Before #1416 the iterator had no cancel, and a Kotlin
+    Flow cancelled mid-stream left the engine BUSY.
+    [[iterator_cancel.runtimes]] covers every other runtime of
+    [meta].applies_to: each entry's ``test`` calls ``entry`` outside comments
+    and strings and declares each of ``test_cases`` (a def / fn / func /
+    C# method / TEST_F / JS it("...") / test("...")). A runtime without an
+    entry fails: before #1416 WASM had no way to stop a stream and Python /
+    Rust / Go had no test that stopping one runs no more inference.
 
 Symbol forms (the owner part is optional):
 
@@ -82,7 +96,7 @@ from pathlib import Path
 
 from contract_consumers import check_consumers, read_registry
 from contract_runtime_labels import normalize_key, runtime_label_errors
-from gate_source import strip_comments_and_strings
+from gate_source import strip_comments, strip_comments_and_strings
 from platform_utils import force_utf8_output
 
 
@@ -610,6 +624,183 @@ def inference_count_errors(contract: dict, applies_to: list, repo_root: Path) ->
     return errors, checked
 
 
+# --- [iterator_cancel]: ending the C API iterator early (issue #1416) -------
+
+
+def _test_case_defined(code: str, name: str) -> bool:
+    """True when ``code`` has ``TEST(<suite>, name)`` / ``TEST_F`` / ``TEST_P``."""
+    pattern = rf"\bTEST(?:_F|_P)?\s*\(\s*\w+\s*,\s*{re.escape(name)}\s*\)"
+    return re.search(pattern, code) is not None
+
+
+def _calls(code: str, name: str) -> bool:
+    return re.search(rf"\b{re.escape(name)}\s*\(", code) is not None
+
+
+def iterator_cancel_errors(
+    contract: dict, repo_root: Path, applies_to: list | None = None
+) -> tuple[list[str], int]:
+    """Check [iterator_cancel]: the C API iterator can be stopped before its end.
+
+    ``api`` must be declared in ``declared_in`` and defined in ``defined_in``,
+    ``final_chunk`` must be false, ``test`` must call ``api`` and have a test
+    for each of ``test_cases``, and each [[iterator_cancel.callers]] ``source``
+    must call ``calls``. Comments and string literals do not count. Before
+    issue #1416 piper_plus_synth_start / _next had no cancel: a caller that
+    stopped early (the Kotlin Flow of synthesizeStream) left the engine BUSY.
+    Returns the errors and the number of checks made.
+    """
+    if applies_to is None:
+        applies_to = contract.get("meta", {}).get("applies_to", [])
+    section = contract.get("iterator_cancel", {})
+    if not isinstance(section, dict) or not section:
+        return ["[iterator_cancel] is empty -- name the C API iterator cancel"], 0
+    errors: list[str] = []
+    checked = 0
+    api = str(section.get("api", "")).strip()
+    if not api:
+        return ["[iterator_cancel].api is empty -- name the cancel function"], 0
+    if not str(section.get("signature", "")).strip():
+        errors.append("[iterator_cancel].signature is empty")
+
+    for field in ("declared_in", "defined_in"):
+        rel = str(section.get(field, "")).strip()
+        path = repo_root / rel
+        if not rel or not path.is_file():
+            errors.append(f"[iterator_cancel].{field} missing or not a file: {rel!r}")
+            continue
+        checked += 1
+        if not symbol_defined(path.read_text(encoding="utf-8"), path.suffix, api):
+            errors.append(
+                f"[iterator_cancel].{field}: {api!r} is not declared in {rel} "
+                "(comments and string literals are ignored)"
+            )
+
+    if section.get("final_chunk") is not False:
+        errors.append(
+            f"[iterator_cancel].final_chunk must be false (got {section.get('final_chunk')!r}) "
+            "-- cancel hands over no chunk ([error_handling.cancellation])"
+        )
+
+    test = str(section.get("test", "")).strip()
+    test_path = repo_root / test
+    cases = section.get("test_cases", [])
+    if not isinstance(cases, list) or not cases:
+        errors.append("[iterator_cancel].test_cases is empty -- list the tests of the cancel")
+        cases = []
+    if not test or not test_path.is_file():
+        errors.append(f"[iterator_cancel].test missing or not a file: {test!r}")
+    else:
+        checked += 1
+        code = strip_comments_and_strings(test_path.read_text(encoding="utf-8"), test_path.suffix)
+        if not _calls(code, api):
+            errors.append(f"[iterator_cancel].test: {test} never calls {api!r}")
+        for name in cases:
+            checked += 1
+            if not _test_case_defined(code, str(name)):
+                errors.append(
+                    f"[iterator_cancel].test_cases: no TEST / TEST_F named {name!r} in {test}"
+                )
+
+    callers = section.get("callers", [])
+    if not isinstance(callers, list) or not callers:
+        errors.append(
+            "[iterator_cancel].callers is empty -- name the wrappers that stop the iterator early"
+        )
+        callers = []
+    for idx, caller in enumerate(callers):
+        where = f"[[iterator_cancel.callers]][{idx}]"
+        name = str(caller.get("name", "")).strip()
+        source = str(caller.get("source", "")).strip()
+        calls = str(caller.get("calls", "")).strip()
+        if not name or not source or not calls:
+            errors.append(f"{where} needs 'name', 'source' and 'calls'")
+            continue
+        path = repo_root / source
+        if not path.is_file():
+            errors.append(f"{where} ({name}): source file missing: {source}")
+            continue
+        checked += 1
+        code = strip_comments_and_strings(path.read_text(encoding="utf-8"), path.suffix)
+        if not _calls(code, calls):
+            errors.append(
+                f"{where} ({name}): {source} never calls {calls!r} "
+                "(comments and string literals are ignored)"
+            )
+    runtime_errs, runtime_checked = _runtime_cancel_errors(section, applies_to, repo_root)
+    return errors + runtime_errs, checked + runtime_checked
+
+
+def _declares_test(text: str, suffix: str, name: str) -> bool:
+    """True when ``text`` (comments already removed) declares the test ``name``."""
+    n = re.escape(name)
+    if suffix in {".js", ".mjs", ".cjs", ".ts"}:
+        pattern = rf"\b(?:it|test)\s*\(\s*([\"'`]){n}\1"
+    elif suffix == ".py":
+        pattern = rf"\bdef\s+{n}\s*\("
+    elif suffix == ".rs":
+        pattern = rf"\bfn\s+{n}\s*\("
+    elif suffix == ".go":
+        pattern = rf"\bfunc\s+{n}\s*\("
+    elif suffix in {".c", ".cc", ".cpp", ".h", ".hpp"}:
+        return _test_case_defined(text, name)
+    else:  # C#: a method declaration
+        pattern = rf"\b(?:public|private|internal|protected)\b[^;{{}}=]*\b{n}\s*\("
+    return re.search(pattern, text) is not None
+
+
+def _runtime_cancel_errors(section: dict, applies_to: list, repo_root: Path) -> tuple[list[str], int]:
+    """Check [[iterator_cancel.runtimes]]: every non-C-API runtime has a cancel test."""
+    errors: list[str] = []
+    checked = 0
+    covered: set[str] = set()
+    entries = section.get("runtimes", [])
+    if not isinstance(entries, list):
+        return ["[[iterator_cancel.runtimes]] must be an array of tables"], 0
+    for idx, entry in enumerate(entries):
+        where = f"[[iterator_cancel.runtimes]][{idx}]"
+        runtime = str(entry.get("runtime", "")).strip()
+        symbol = str(entry.get("entry", "")).strip()
+        rel = str(entry.get("test", "")).strip()
+        cases = entry.get("test_cases", [])
+        if runtime not in applies_to:
+            errors.append(
+                f"{where}: runtime {runtime!r} is not in [meta].applies_to "
+                "(the runtimes come from [runtime_labels] and scripts/runtime_registry.py)"
+            )
+            continue
+        if not symbol or not rel or not str(entry.get("how", "")).strip():
+            errors.append(f"{where} ({runtime}) needs 'entry', 'how' and 'test'")
+            continue
+        if not isinstance(cases, list) or not cases:
+            errors.append(f"{where} ({runtime}): test_cases is empty")
+            continue
+        path = repo_root / rel
+        if not path.is_file():
+            errors.append(f"{where} ({runtime}): test file missing: {rel}")
+            continue
+        text = path.read_text(encoding="utf-8")
+        checked += 1
+        if not _calls(strip_comments_and_strings(text, path.suffix), _split_symbol(symbol)[1]):
+            errors.append(f"{where} ({runtime}): {rel} never calls {symbol!r}")
+            continue
+        uncommented = strip_comments(text, path.suffix)
+        missing = [str(c) for c in cases if not _declares_test(uncommented, path.suffix, str(c))]
+        checked += len(cases)
+        if missing:
+            errors.append(f"{where} ({runtime}): {rel} declares no test named {missing}")
+            continue
+        covered.add(runtime)
+    for runtime in applies_to:
+        if runtime != "c-api" and runtime not in covered:
+            errors.append(
+                f"[[iterator_cancel.runtimes]] has no valid entry for {runtime!r} -- every "
+                "streaming runtime must let the caller stop early and test that the rest "
+                "is not inferred"
+            )
+    return errors, checked
+
+
 def main() -> int:
     if not CONTRACT_PATH.exists():
         print(f"ERROR: contract missing: {CONTRACT_PATH}", file=sys.stderr)
@@ -627,6 +818,7 @@ def main() -> int:
         "error_handling",
         "cli",
         "inference_count",
+        "iterator_cancel",
     ):
         if table not in contract:
             errors.append(f"missing required table [{table}]")
@@ -690,6 +882,8 @@ def main() -> int:
     errors.extend(cli_errs)
     count_errs, count_tests = inference_count_errors(contract, applies_to, REPO_ROOT)
     errors.extend(count_errs)
+    cancel_errs, cancel_checked = iterator_cancel_errors(contract, REPO_ROOT, applies_to)
+    errors.extend(cancel_errs)
 
     if errors:
         for msg in errors:
@@ -700,7 +894,8 @@ def main() -> int:
         f"OK: streaming-api-contract.toml — "
         f"{len(applies_to)} runtimes' streaming entry points and "
         f"{names_checked} chunk type / field names found in source, "
-        f"{cli_checked} CLI --streaming checks, {count_tests} inference-count tests"
+        f"{cli_checked} CLI --streaming checks, {count_tests} inference-count tests, "
+        f"{cancel_checked} iterator-cancel checks"
     )
     return 0
 

@@ -15,6 +15,8 @@ func newLanguageTestVoice(t *testing.T) *Voice {
 		NumLanguages:  2,
 		LanguageIDMap: map[string]int64{"en": 0, "es": 1},
 		PhonemeIDMap:  map[string][]int64{"_": {0}, "^": {1}, "$": {2}, " ": {3}},
+		// The LoadConfig defaults; a zero length_scale is rejected (#1084).
+		Inference: InferenceConfig{NoiseScale: 0.4, LengthScale: 1.0, NoiseW: 0.5},
 	}
 	next := int64(4)
 	for _, tok := range []string{"p", "e", "r", "o", "ɾ", "ˈ", phonemize.RegisterToken("rr")} {

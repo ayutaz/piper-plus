@@ -79,6 +79,9 @@ var streamSentenceSynthesize = (*Voice).synthesizeRequest
 // runtimes ([buffering] ssml_emit_unit). An SSML input over the size limit is
 // an error before any inference, as in Synthesize.
 //
+// The scales are checked with [SynthesisOptions.Validate] first; an
+// out-of-range value returns an error starting with "piper-plus: scales: ".
+//
 // Phase 1 of issue #383: G2P for every sentence is run in parallel up front
 // (via parallelism.Map), then ORT inference is invoked sequentially in input
 // order. The ORT session itself is not cloned per-sentence, so concurrent
@@ -98,16 +101,15 @@ func (v *Voice) SynthesizeStream(
 	// (docs/spec/input-sanitize-contract.toml).
 	text = phonemize.StripControlChars(text)
 
-	// Resolve options once. defaultSynthesisOptions() does not pull from
-	// config.Inference — we mirror Synthesize()'s preference for those
-	// defaults so streaming behaves identically to synthesizing each
-	// sentence independently.
-	so := defaultSynthesisOptions()
-	so.NoiseScale = v.config.Inference.NoiseScale
-	so.LengthScale = v.config.Inference.LengthScale
-	so.NoiseW = v.config.Inference.NoiseW
-	for _, fn := range opts {
-		fn(&so)
+	// Resolve options once, with the same config.Inference defaults as
+	// Synthesize, so streaming behaves identically to synthesizing each
+	// sentence independently. Out-of-range scales are rejected before any
+	// G2P, inference or WriteAudio, and before the SSML path below; the sink
+	// is still closed, as on the other error paths.
+	so := v.resolveSynthesisOptions(opts)
+	if err := so.Validate(); err != nil {
+		_ = sink.Close()
+		return err
 	}
 
 	if ssml.IsSSML(text) {

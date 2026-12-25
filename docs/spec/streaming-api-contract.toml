@@ -38,6 +38,7 @@
 #   WASM:     src/wasm/openjtalk-web/src/index.js       PiperPlus.synthesizeStreaming
 #             src/wasm/openjtalk-web/src/streaming-pipeline.js  StreamingTTSPipeline.synthesizeAndPlay
 #   C API:    src/cpp/piper_plus.h, piper_plus_c_api.cpp  piper_plus_synthesize_streaming(_ex)
+#             (iterator: piper_plus_synth_start / _next, stopped by piper_plus_synth_cancel)
 #   Docker python-inference: docker/python-inference/inference.py
 #             PiperInferenceEngine.synthesize_stream_pcm (POST /v1/audio/speech
 #             with stream = true). The image runs its own engine, not the
@@ -247,7 +248,9 @@ short-text Strategy A / B and post-trims of synthesize()
 sentence_silence). It waits for the warm-up and checks speakerEmbedding as
 synthesize() does. An SSML text (unless options.ssml is false) is one chunk,
 the audio of synthesizeSsml() with its trailing sentence silence, as
-Python's synthesize_stream_raw yields it.
+Python's synthesize_stream_raw yields it. options.signal (an AbortSignal,
+#1416) stops the stream at the next sentence boundary and rejects the Promise
+with signal.reason ([iterator_cancel.runtimes]).
 """
 
 [[api_signatures.wasm_js.entry_points]]
@@ -329,7 +332,9 @@ symbol = "create_app"
 #
 # error_code and the empty final chunk on cancellation were removed (#1127):
 # no runtime ever had them. Errors surface as each runtime's own error (see
-# [error_handling]); a cancelled stream just ends.
+# [error_handling]); a cancelled stream just ends. The C API iterator
+# (piper_plus_synth_start / _next) is ended early with piper_plus_synth_cancel,
+# which hands over no final chunk either ([iterator_cancel]).
 
 [chunk]
 unit        = "sentence"
@@ -744,8 +749,10 @@ empty_chunk_test = "src/cpp/tests/test_c_api_streaming_inference_count.cpp"
 description = """
 Cancellation can be initiated by the consumer (close the Python generator,
 drop the Rust SentenceStream, cancel the C# token or stop enumerating, cancel
-the Go ctx, return non-zero from the PiperPlusAudioCallbackEx of
-piper_plus_synthesize_streaming_ex). The producer stops at the next sentence
+the Go ctx, abort the AbortSignal given to WASM synthesizeStreaming as
+options.signal, return non-zero from the PiperPlusAudioCallbackEx of
+piper_plus_synthesize_streaming_ex, call piper_plus_synth_cancel between two
+piper_plus_synth_next calls). The producer stops at the next sentence
 boundary and hands over nothing more: no final chunk.
 """
 mid_sentence_abort = false  # never mid-sentence — always at boundary
@@ -757,6 +764,133 @@ raises, Rust yields Err(PiperError) and then ends, C# throws, Go returns the
 error from SynthesizeStream (after closing the sink), WASM rejects the
 Promise, and the C API returns a non-OK PiperPlusStatus.
 """
+
+# ============================================================================
+# C API iterator cancel (Issue #1416)
+# ============================================================================
+# piper_plus_synth_start / piper_plus_synth_next had no way to stop early: a
+# caller that stopped calling synth_next left the engine BUSY with the rest of
+# the text and the options of synth_start, so the next synth_start /
+# piper_plus_synthesize failed. The Kotlin Flow of synthesizeStream stops when
+# its collector is cancelled, and hit exactly this. piper_plus_synth_cancel
+# ends the iterator. The gate checks that `api` is declared in `declared_in`
+# and defined in `defined_in`, that `test` calls it and has every TEST /
+# TEST_F of `test_cases`, and that every caller's `source` calls `calls`
+# outside comments and strings.
+
+[iterator_cancel]
+api = "piper_plus_synth_cancel"
+signature = "PiperPlusStatus piper_plus_synth_cancel(PiperPlusEngine *engine)"
+declared_in = "src/cpp/piper_plus.h"
+defined_in = "src/cpp/piper_plus_c_api.cpp"
+mid_stream = """
+After piper_plus_synth_start and before the last chunk: drops the sentences
+left, the crossfade tail and the chunk buffer, restores the options that
+synth_start applied, and puts the engine back to IDLE. Returns PIPER_PLUS_OK.
+A later piper_plus_synth_next returns PIPER_PLUS_ERR; piper_plus_synth_start
+and piper_plus_synthesize work again.
+"""
+idle = """
+No iterator (before synth_start, after PIPER_PLUS_DONE, a second cancel):
+does nothing and returns PIPER_PLUS_OK. It does not free an engine that is
+BUSY inside piper_plus_synthesize; it only ends an active iterator.
+"""
+null_engine = "does nothing; returns PIPER_PLUS_ERR with the last error \"engine is NULL\", as the other C API calls do"
+final_chunk = false  # cancel hands over no chunk
+threading = "as piper_plus_synth_next: do not call it at the same time as another call on the same engine"
+test = "src/cpp/tests/test_c_api_synth_cancel.cpp"
+test_cases = [
+    "CancelMidStreamFreesTheEngine",
+    "CancelRestoresTheEngineOptions",
+    "CancelBeforeTheFirstChunkFreesTheEngine",
+    "CancelTwiceIsSafe",
+    "CancelWhenIdleIsANoOp",
+    "CancelAfterDoneIsANoOp",
+    "CancelNullEngineIsSafe",
+]
+
+# Wrappers that run the iterator and can stop before the last chunk.
+
+[[iterator_cancel.callers]]
+name = "kotlin"
+source = "android/piper-plus/src/main/java/com/piperplus/PiperPlus.kt"
+calls = "nativeSynthCancel"  # synthesizeStream's finally, when the Flow stops before the last chunk
+# JVM test with a fake engine that keeps the C API busy rule:
+# android/piper-plus/src/test/java/com/piperplus/PiperPlusStreamCancelTest.kt
+
+[[iterator_cancel.callers]]
+name = "jni"
+source = "android/piper-plus/src/main/cpp/piper_plus_jni.cpp"
+calls = "piper_plus_synth_cancel"  # Java_com_piperplus_PiperPlusNative_nativeSynthCancel
+
+# How every other runtime stops its stream before the last chunk, and the
+# test that shows the sentences left are not inferred. The gate requires an
+# entry for every runtime of [meta].applies_to but the C API (covered above):
+# `test` exists, calls `entry` outside comments and strings, and declares
+# each of `test_cases` (a def / fn / func / method / TEST_F / it("...")).
+
+[[iterator_cancel.runtimes]]
+runtime = "python"
+entry = "PiperPlus.synthesize_stream"
+how = "close the generator (or stop iterating); the next sentence is not inferred"
+test = "src/python_run/tests/test_piper_plus_api.py"
+test_cases = ["test_synthesize_stream_close_runs_no_more_inference"]
+
+[[iterator_cancel.runtimes]]
+runtime = "python"
+entry = "PiperVoice.synthesize_stream_raw"
+how = "close the generator"
+test = "src/python_run/tests/test_voice_streaming.py"
+test_cases = ["test_close_after_first_chunk_runs_no_more_inference"]
+
+[[iterator_cancel.runtimes]]
+runtime = "rust"
+entry = "PiperVoice::synthesize_stream"
+how = "drop the SentenceStream (or take(n)); nothing is synthesized on drop"
+test = "src/rust/piper-core/tests/test_streaming_api.rs"
+test_cases = [
+    "dropping_the_stream_synthesizes_no_remaining_sentence",
+    "take_one_synthesizes_only_the_first_sentence",
+    "dropping_the_stream_runs_no_more_inference",
+]
+
+[[iterator_cancel.runtimes]]
+runtime = "csharp"
+entry = "SentenceStreamSynthesizer.SynthesizeAsync"
+how = "cancel the CancellationToken (OperationCanceledException at the next sentence boundary) or stop enumerating"
+test = "src/csharp/PiperPlus.Core.Tests/SentenceStreamSynthesizerTests.cs"
+test_cases = ["Cancellation_StopsAtTheNextSentenceBoundary"]
+
+[[iterator_cancel.runtimes]]
+runtime = "go"
+entry = "Voice.SynthesizeStream"
+how = "cancel the ctx (SynthesizeStream returns ctx.Err() after closing the sink); an error from WriteAudio stops it too"
+test = "src/go/piperplus/streaming_cancel_test.go"
+test_cases = [
+    "TestSynthesizeStreamContextCancelStopsInference",
+    "TestSynthesizeStreamSinkErrorStopsInference",
+]
+
+[[iterator_cancel.runtimes]]
+runtime = "wasm-js"
+entry = "PiperPlus.synthesizeStreaming"
+how = "abort options.signal (AbortSignal, #1416): checked at sentence boundaries, the Promise rejects with signal.reason, an aborted signal rejects before any inference"
+test = "src/wasm/openjtalk-web/test/js/test-piper-plus-sentence-paths.js"
+test_cases = [
+    "synthesizeStreaming stops before the next sentence when the signal aborts",
+    "rejects without any inference when the signal is already aborted",
+]
+
+[[iterator_cancel.runtimes]]
+runtime = "docker-python-inference"
+entry = "PiperInferenceEngine.synthesize_stream_pcm"
+how = "close the generator that POST /v1/audio/speech (stream = true) iterates; the next sentence is not inferred. The HTTP API has no cancel request of its own (feature-matrix.toml streaming_cancel: n/a)"
+test = "docker/python-inference/test_openai_api.py"
+test_cases = ["test_close_after_first_chunk_runs_no_more_inference"]
+
+[iterator_cancel.no_caller]
+swift = "Sources/PiperPlus/PiperPlus.swift only re-exports piper_plus.h (@_exported import PiperPlusBinary); it has no iterator wrapper, and the new function is visible as is"
+godot = "examples/godot/src/piper_tts_node.cpp runs the iterator to the last chunk or to an error, which ends the iterator"
 
 # ============================================================================
 # onChunk callback signature stability
@@ -817,7 +951,7 @@ note = "Callers wanting non-blocking streams should call from a dedicated thread
 # ============================================================================
 
 [implementation_status]
-# What each runtime does today (checked against source, 2026-12-19).
+# What each runtime does today (checked against source, 2026-12-23).
 # ✓ = implemented, CLI = only through the CLI, - = not implemented.
 #
 #                              Python   Rust    C#      Go      WASM    C API
@@ -825,14 +959,16 @@ note = "Callers wanting non-blocking streams should call from a dedicated thread
 # Per-sentence output          ✓        ✓       ✓       ✓       ✓ (1)   ✓
 # Sentence index on the chunk  -        ✓       ✓       -       -       -
 # Last-chunk flag (is_final)   -        -       -       - (7)   -       ✓ (8)
-# Consumer cancellation        ✓ (2)    ✓ (5)   ✓ (6)   ✓ (3)   -       ✓ (4)
+# Consumer cancellation        ✓ (2)    ✓ (5)   ✓ (6)   ✓ (3)   ✓ (9)   ✓ (4)
 # Sub-sentence chunks          N/A      N/A     N/A     N/A     N/A     N/A
 #
 # (1) chunks come from TextChunker.split, which follows the text-splitter
 #     contract since Issue #1079.
 # (2) generator close().
 # (3) ctx cancellation.
-# (4) piper_plus_synthesize_streaming_ex, callback returns non-zero.
+# (4) piper_plus_synthesize_streaming_ex, callback returns non-zero; the
+#     synth_start / synth_next iterator stops with piper_plus_synth_cancel
+#     (no final chunk; [iterator_cancel], #1416).
 # (5) drop the SentenceStream (stops at the next sentence boundary; no final
 #     chunk is emitted).
 # (6) CancellationToken on SynthesizeStreamAsync (OperationCanceledException
@@ -840,21 +976,8 @@ note = "Callers wanting non-blocking streams should call from a dedicated thread
 # (7) no flag; AudioSink.Close is called after the last WriteAudio.
 # (8) PiperPlusAudioChunk.is_last through piper_plus_synth_next; the
 #     callback of piper_plus_synthesize_streaming does not receive it.
-
-# ============================================================================
-# Known differences
-# ============================================================================
-
-[[known_differences]]
-runtime = "WASM npm (TTS)"
-what = "synthesizeStreaming splits with TextChunker.split, not the text-splitter contract's splitter"
-reason = "The streaming pipeline has its own chunker; its sentences differ from text-splitter-contract.toml on some inputs."
-issue = 1079
-
-[[known_differences]]
-runtime = "WASM npm (TTS)"
-what = "synthesizeStreaming has no consumer cancellation (no AbortSignal / return value of onChunk)"
-reason = "every other runtime stops at a sentence boundary when the consumer cancels; the WASM Promise runs to the end."
+# (9) options.signal (AbortSignal) of synthesizeStreaming, checked at
+#     sentence boundaries; rejects with signal.reason (#1416).
 
 # ============================================================================
 # Consumers: the tests that call each runtime's streaming entry point
@@ -918,8 +1041,8 @@ entry_points = ["synthesizeStreaming"]
 [[consumers]]
 runtime = "C API"
 status = "covered"
-test = ["src/cpp/tests/test_c_api_integration.cpp", "src/cpp/tests/test_c_api_streaming_inference_count.cpp", "src/cpp/tests/test_cli_streaming.cpp"]
-entry_points = ["piper_plus_synthesize_streaming", "piper_plus_synthesize_streaming_ex", "piper_plus_synth_next", "cliStreamingSelectsRawStdout"]
+test = ["src/cpp/tests/test_c_api_integration.cpp", "src/cpp/tests/test_c_api_streaming_inference_count.cpp", "src/cpp/tests/test_c_api_synth_cancel.cpp", "src/cpp/tests/test_cli_streaming.cpp"]
+entry_points = ["piper_plus_synthesize_streaming", "piper_plus_synthesize_streaming_ex", "piper_plus_synth_next", "piper_plus_synth_cancel", "cliStreamingSelectsRawStdout"]
 
 [[consumers]]
 runtime = "Docker python-inference"

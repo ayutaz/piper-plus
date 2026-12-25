@@ -27,8 +27,10 @@ Checks:
 2. with ``--base REF``, the number of top-level bullets in
    ``CHANGELOG.md`` ``[Unreleased]`` did not grow compared with ``REF``: a new
    entry belongs in a fragment. Editing or removing an existing bullet is
-   fine. ``--base auto`` uses ``git merge-base HEAD origin/dev`` and skips this
-   check when that cannot be resolved (shallow clone, no remote).
+   fine. ``--base auto`` uses ``git merge-base HEAD origin/dev`` (during a
+   merge, the merge-base of origin/dev and ``HEAD`` + ``MERGE_HEAD``, so the
+   entries dev brings in are not counted) and skips this check when that
+   cannot be resolved (shallow clone, no remote).
 
 Usage:
     python scripts/check_changelog_fragments.py
@@ -121,6 +123,32 @@ def validate_body(text: str) -> list[str]:
     return errors
 
 
+LINK_RE = re.compile(r"\]\(([^()\s]+)\)")
+SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+
+
+def validate_links(text: str, root: Path) -> list[str]:
+    """Relative links that do not resolve from the repository root.
+
+    A fragment is folded into the root ``CHANGELOG.md`` at release time, so its
+    relative links are written from the root (``docs/...``), not from
+    ``changelog.d/``. The link checker skips ``changelog.d/`` (it would resolve
+    them from the wrong directory), so this gate checks them instead.
+    """
+    errors: list[str] = []
+    for no, line in enumerate(text.splitlines(), start=1):
+        for target in LINK_RE.findall(line):
+            if SCHEME_RE.match(target) or target.startswith(("#", "/")):
+                continue
+            file_part = target.split("#", 1)[0]
+            if file_part and not (root / file_part).exists():
+                errors.append(
+                    f"line {no}: link {target!r} does not exist from the "
+                    "repository root (write links as seen from CHANGELOG.md)"
+                )
+    return errors
+
+
 def load_fragments(fragment_dir: Path | None = None) -> tuple[list[Fragment], list[str]]:
     """Fragments in release order, and the problems found."""
     if fragment_dir is None:
@@ -151,7 +179,7 @@ def load_fragments(fragment_dir: Path | None = None) -> tuple[list[Fragment], li
             )
             continue
         text = path.read_text(encoding="utf-8")
-        body_errors = validate_body(text)
+        body_errors = validate_body(text) + validate_links(text, fragment_dir.parent)
         errors.extend(f"{rel}: {e}" for e in body_errors)
         if not body_errors:
             fragments.append(
@@ -198,7 +226,13 @@ def resolve_base(base: str) -> str | None:
     """The commit to compare against; ``None`` when ``auto`` cannot resolve."""
     if base != "auto":
         return base
-    proc = _git("merge-base", "HEAD", "origin/dev")
+    # While a merge is being committed (the pre-commit hook), HEAD is still the
+    # branch tip, so its merge-base alone is the old branch point and every
+    # bullet dev gained since then would count as this branch's growth. Three
+    # arguments give the merge-base of origin/dev and the commit being made.
+    merging = _git("rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0
+    heads = ["HEAD", "MERGE_HEAD"] if merging else ["HEAD"]
+    proc = _git("merge-base", "origin/dev", *heads)
     if proc.returncode != 0 or not proc.stdout.strip():
         return None
     return proc.stdout.strip()
