@@ -115,7 +115,8 @@ jobs:
 
   license-summary:
     name: License Check Summary
-    if: always()
+    # Not after a cancelled run (a newer push replaced it).
+    if: ${{ !cancelled() }}
     needs: [cargo-deny-licenses, go-licenses-report]
     runs-on: ubuntu-24.04
     timeout-minutes: 5

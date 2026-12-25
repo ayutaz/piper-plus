@@ -28,6 +28,8 @@ on:
       - 'android/**'
       - 'scripts/check_bundle_size.py'
       - 'scripts/download_ort_android.sh'
+      - '.github/actions/ort-cache/**'
+      - 'scripts/install_onnxruntime_nuget.sh'
       - '.github/actions/android-ndk/**'
       - 'tests/fixtures/bundle-size-baseline.json'
       - '.github/workflows/bundle-size-gate.yml'
@@ -52,30 +54,6 @@ env:
   ANDROID_NDK_VERSION: "27.3.13750724"
 
 jobs:
-  download-ort-android:
-    name: Download Android ONNX Runtime once
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@v6.1.0
-      - name: Download and verify official Maven Central AAR
-        env:
-          GITHUB_TOKEN: ${{ github.event_name == 'pull_request' && github.token || '' }}
-          GITHUB_EVENT_NAME: ${{ github.event_name }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-        run: |
-          bash scripts/download_ort_android.sh "${ONNXRUNTIME_VERSION}" onnxruntime-android.aar
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: ort-android-aar-${{ env.ONNXRUNTIME_VERSION }}
-          path: onnxruntime-android.aar
-          if-no-files-found: error
-          # Read by a later job of the same run: keep the [handoff] minimum (#1223).
-          retention-days: 7
-
   # Issue #494: the piper-plus-g2p AAR's JNI wrapper (libpiper_plus_g2p_jni.so)
   # has libpiper_plus.so as an IMPORTED dependency under
   # `android/piper-plus-g2p/src/main/jniLibs/<ABI>/`. Without this job, the
@@ -86,9 +64,13 @@ jobs:
   # matches the one Maven Central will ship.
   build-android-shared-libs:
     name: Build libpiper_plus.so (${{ matrix.abi }})
-    needs: download-ort-android
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # ort-cache passes the token to download_ort_android.sh for its pinned
+    # same-repository artifact fallback on a cache miss.
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -108,29 +90,21 @@ jobs:
         with:
           version: ${{ env.ANDROID_NDK_VERSION }}
 
-      - name: Download ONNX Runtime Android
-        uses: actions/download-artifact@v8.0.2
+      # The same cache entry kotlin-g2p-ci.yml and release-kotlin-g2p.yml
+      # read, saved on dev by cache-warm.yml (Issue #1099); a miss downloads
+      # through download_ort_android.sh (backoff + pinned fallback). This was
+      # a separate job that downloaded the AAR once and handed it over as an
+      # artifact, which put one more runner wait in front of the build.
+      - name: ONNX Runtime Android
+        uses: ./.github/actions/ort-cache
         with:
-          name: ort-android-aar-${{ env.ONNXRUNTIME_VERSION }}
-          path: ort-aar
+          package: android
+          version: ${{ env.ONNXRUNTIME_VERSION }}
+          platform: ${{ matrix.abi }}
+          dest: ort-android
 
-      - name: Extract ONNX Runtime Android
+      - name: Point CMake at ONNX Runtime Android
         run: |
-          # One verified download is shared by all ABI matrix jobs; this avoids
-          # concurrent Maven Central requests triggering HTTP 429 responses.
-          cp ort-aar/onnxruntime-android.aar .
-          unzip -q onnxruntime-android.aar -d onnxruntime-android
-          mkdir -p ort-android/lib ort-android/include
-          cp "onnxruntime-android/jni/${{ matrix.abi }}/libonnxruntime.so" ort-android/lib/
-          HEADER_DIR=$(find onnxruntime-android -name "onnxruntime_cxx_api.h" -exec dirname {} \; | head -1)
-          if [ -n "${HEADER_DIR}" ]; then
-            cp -R "${HEADER_DIR}/"* ort-android/include/
-          else
-            HEADER_DIR2=$(find onnxruntime-android -type d -name "headers" | head -1)
-            if [ -n "${HEADER_DIR2}" ]; then
-              cp -R "${HEADER_DIR2}/"* ort-android/include/
-            fi
-          fi
           echo "ORT_ANDROID_DIR=${{ github.workspace }}/ort-android" >> "$GITHUB_ENV"
           echo "ORT_ANDROID_LIB=${{ github.workspace }}/ort-android/lib/libonnxruntime.so" >> "$GITHUB_ENV"
 

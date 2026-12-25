@@ -178,6 +178,41 @@ jobs:
         working-directory: src/python/g2p
         run: uv run mypy --ignore-missing-imports piper_plus_g2p/
 
+  # A pull request runs `test-macos` only when a file whose behaviour can
+  # differ on macOS changes: the package's manifest and lock
+  # (src/python/g2p/uv.lock: uv resolves this package on its own, not from
+  # the workspace lock), the NLTK fetch script the job runs, and the sources
+  # with a platform branch (python-mecab-ko, the ko extra, installs on Linux
+  # and macOS only). Other changes run Ubuntu and Windows on the pull request
+  # and macOS on the push to dev (docs/ci/pr-vs-dev-matrix.md). Only
+  # `test-macos` waits for this job, as scripts-tests.yml's macOS job does:
+  # a `needs` on the `test` matrix made Ubuntu and Windows queue again behind
+  # it. tests/scripts/test_pr_macos_job_selection.py checks that every source
+  # with a platform branch is in the filter. A change to this workflow alone
+  # runs macOS on the push to dev. Off a pull request (push, tag, dispatch)
+  # the output reads `true`.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          token: ''
+          filters: |
+            macos:
+              - 'src/python/g2p/pyproject.toml'
+              - 'src/python/g2p/uv.lock'
+              - 'scripts/fetch_nltk_data.py'
+              # python-mecab-ko (the ko extra) installs on Linux / macOS only.
+              - 'src/python/g2p/piper_plus_g2p/korean.py'
+              - 'src/python/g2p/tests/conftest.py'
+
   test:
     name: test (${{ matrix.os }}, ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
@@ -185,21 +220,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS is the `test-macos` job below (it waits for `changes`).
+        os: [ubuntu-latest, windows-latest]
+        # test-macos runs this list on a push to dev; keep them the same.
         python-version: ['3.11', '3.12', '3.13', '3.14', '3.15']
-        # A pull request runs macOS and Windows on 3.13 only and Ubuntu on the
-        # oldest, 3.13 (coverage upload) and the newest version. A push to dev
-        # runs every entry (docs/ci/pr-vs-dev-matrix.md).
+        # A pull request runs Windows on 3.13 only and Ubuntu on the oldest,
+        # 3.13 (coverage upload) and the newest version. A push to dev runs
+        # every entry (docs/ci/pr-vs-dev-matrix.md).
         # Off a pull request the expression yields '', which matches no entry.
         exclude:
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
-            python-version: '3.11'
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
-            python-version: '3.12'
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
-            python-version: '3.14'
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
-            python-version: '3.15'
           - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
             python-version: '3.11'
           - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
@@ -212,7 +241,7 @@ jobs:
             python-version: '3.12'
           - os: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || '' }}
             python-version: '3.14'
-    steps:
+    steps: &g2p-python-test-steps
       - uses: actions/checkout@v6.1.0
 
       - uses: astral-sh/setup-uv@v8.3.2
@@ -244,6 +273,24 @@ jobs:
           path: src/python/g2p/.coverage
           retention-days: 7
 
+  # The macOS entries of `test` (same name). A pull request runs 3.13 when
+  # a macOS input changes (`changes` above); a push to dev, a tag and a
+  # dispatch run every version of `test`.
+  test-macos:
+    name: test (${{ matrix.os }}, ${{ matrix.python-version }})
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+        python-version: >-
+          ${{ fromJSON(github.event_name == 'pull_request' && '["3.13"]'
+          || '["3.11", "3.12", "3.13", "3.14", "3.15"]') }}
+    steps: *g2p-python-test-steps
+
   # No Rust check here: piper-plus-g2p reads only pua.json from the Python
   # package, and a change to it runs rust-tests.yml (clippy --workspace
   # --all-features) and g2p-rust-ci.yml. `cargo check -p piper-plus-g2p
@@ -251,7 +298,12 @@ jobs:
   build:
     name: build
     runs-on: ubuntu-latest
-    needs: [lint, test]
+    # Waits for every test entry, as before the macOS split; a skipped
+    # test-macos (no macOS input) does not block it.
+    needs: [lint, test, test-macos]
+    if: >-
+      ${{ !cancelled() && needs.lint.result == 'success' && needs.test.result == 'success'
+      && (needs.test-macos.result == 'success' || needs.test-macos.result == 'skipped') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0

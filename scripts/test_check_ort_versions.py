@@ -520,6 +520,7 @@ _ENV_PIN = re.compile(r'(ONNXRUNTIME_VERSION:\s*")1\.20\.0(")')
 ORT_CACHE_WORKFLOWS = [
     ".github/workflows/_build-test-cpp.yml",
     ".github/workflows/build-piper.yml",
+    ".github/workflows/bundle-size-gate.yml",
     ".github/workflows/cache-warm.yml",
     ".github/workflows/cpp-abi-check.yml",
     ".github/workflows/kotlin-g2p-ci.yml",

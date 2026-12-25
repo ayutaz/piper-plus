@@ -200,14 +200,19 @@ def test_audit_fixture_run_produces_expected_categories(
             str(tmp_path),
             "--output",
             str(out),
-            "--generated-at",
-            "2026-05-19T00:00:00Z",
         ]
     )
     assert rc == 0
     payload = json.loads(out.read_text(encoding="utf-8"))
-    assert payload["schema_version"] == 1
-    totals = payload["totals"]
+    assert payload["schema_version"] == 2
+    # The snapshot holds only what a docs reviewer has to look at: one
+    # record per block, keyed by its body hash. Totals and line numbers
+    # change with every unrelated docs edit, so they are not committed.
+    assert set(payload) == {"schema_version", "blocks"}
+    for rec in payload["blocks"]:
+        assert "line_start" not in rec
+        assert "line_end" not in rec
+    totals = mod.summarise(payload["blocks"])["totals"]
     # executable.md: 1 bash + 1 python (both clean) → 2 executable
     # placeholder.md: 1 bash (<HA_TOKEN>) + 1 python (YOUR_API_KEY) → 2 placeholder
     # skip.md: 1 bash (doctest:skip) + 1 python (noexec) + 1 text (unknown lang) → 3 skip
@@ -215,6 +220,93 @@ def test_audit_fixture_run_produces_expected_categories(
     assert totals["needs_placeholder"] == 2
     assert totals["skip_warranted"] == 3
     assert totals["total"] == 7
+
+
+def _audit(mod, docs_root: Path, repo_root: Path, *extra: str) -> int:
+    return mod.main(
+        [
+            "audit",
+            "--config",
+            str(CONTRACT),
+            "--docs-root",
+            str(docs_root),
+            "--repo-root",
+            str(repo_root),
+            *extra,
+        ]
+    )
+
+
+def test_lines_added_above_a_block_leave_the_snapshot_unchanged(
+    mod,
+    tmp_path: Path,
+):
+    """Editing prose around a block must not make the snapshot drift.
+
+    Every PR that touched docs used to rewrite audit.json (the line
+    numbers moved), so two such PRs conflicted on it. The snapshot is
+    keyed by the block body, so only a change to a block itself drifts.
+    """
+    docs_root = tmp_path / "docs"
+    docs_root.mkdir()
+    page = docs_root / "guide.md"
+    page.write_text("# Guide\n\n```bash\necho ok\n```\n", encoding="utf-8")
+    snapshot = tmp_path / "snapshot.json"
+    assert _audit(mod, docs_root, tmp_path, "--output", str(snapshot)) == 0
+    before = snapshot.read_text(encoding="utf-8")
+
+    page.write_text(
+        "# Guide\n\nA new paragraph.\n\nAnother one.\n\n```bash\necho ok\n```\n",
+        encoding="utf-8",
+    )
+    assert _audit(mod, docs_root, tmp_path, "--check-snapshot", str(snapshot)) == 0
+    regenerated = tmp_path / "regenerated.json"
+    assert _audit(mod, docs_root, tmp_path, "--output", str(regenerated)) == 0
+    assert regenerated.read_text(encoding="utf-8") == before
+
+
+def test_changing_a_block_body_drifts_the_snapshot(mod, tmp_path: Path):
+    docs_root = tmp_path / "docs"
+    docs_root.mkdir()
+    page = docs_root / "guide.md"
+    page.write_text("```bash\necho ok\n```\n", encoding="utf-8")
+    snapshot = tmp_path / "snapshot.json"
+    assert _audit(mod, docs_root, tmp_path, "--output", str(snapshot)) == 0
+    page.write_text("```bash\necho changed\n```\n", encoding="utf-8")
+    assert _audit(mod, docs_root, tmp_path, "--check-snapshot", str(snapshot)) == 1
+
+
+def test_a_schema_1_snapshot_is_rejected_with_a_regenerate_hint(
+    mod,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture,
+):
+    docs_root = tmp_path / "docs"
+    docs_root.mkdir()
+    (docs_root / "guide.md").write_text("```bash\necho ok\n```\n", encoding="utf-8")
+    old = tmp_path / "old.json"
+    old.write_text(
+        json.dumps({"schema_version": 1, "totals": {}, "blocks": []}),
+        encoding="utf-8",
+    )
+    assert _audit(mod, docs_root, tmp_path, "--check-snapshot", str(old)) == 1
+    err = capsys.readouterr().err
+    assert "schema_version 1" in err
+    assert "--output" in err
+
+
+def test_contract_pins_the_script_schema_version(mod):
+    import tomllib
+
+    output = tomllib.loads(CONTRACT.read_text(encoding="utf-8"))["output"]
+    assert output["schema_version"] == mod.SCHEMA_VERSION == 2
+    snapshot = json.loads(
+        (REPO_ROOT / output["audit_json_path"]).read_text(encoding="utf-8")
+    )
+    assert list(snapshot) == output["snapshot_fields"]
+    assert snapshot["blocks"], "anti-vacuity: the repo docs have blocks"
+    for rec in snapshot["blocks"]:
+        assert list(rec) == output["block_fields"]
 
 
 def test_check_snapshot_drift_returns_one(
@@ -239,8 +331,6 @@ def test_check_snapshot_drift_returns_one(
             str(tmp_path),
             "--output",
             str(out),
-            "--generated-at",
-            "2026-05-19T00:00:00Z",
         ]
     )
     # Mutate the docs and re-run with --check-snapshot.
@@ -283,8 +373,6 @@ def test_committed_snapshot_matches_repo_docs(mod):
             str(REPO_ROOT),
             "--check-snapshot",
             str(snapshot),
-            "--generated-at",
-            "2026-05-19T00:00:00Z",
         ]
     )
     assert rc == 0, (
