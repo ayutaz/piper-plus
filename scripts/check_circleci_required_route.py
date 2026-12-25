@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -299,7 +300,11 @@ def verify_route(
     config_path: Path,
     token: str,
     client: CircleCIClient | None = None,
+    ubuntu_offloaded: bool = False,
 ) -> dict[str, Any]:
+    """``ubuntu_offloaded``: .circleci/offload.toml lists the Ubuntu axis, so
+    a left-out Ubuntu job is checked by scripts/check_circleci_offload.py
+    (which needs its CircleCI status) rather than failed here."""
     allowlist = _parse_allowlist(allowlist_value)
     report: dict[str, Any] = {
         "version": REPORT_VERSION,
@@ -312,6 +317,12 @@ def verify_route(
         return report
     if actions_state == "failure":
         report.update({"state": "invalid", "reason": actions_reason})
+        return report
+    if actions_state == "absent" and ubuntu_offloaded and not allowlist:
+        report["reason"] = (
+            "Ubuntu Scripts Tests left out; its CircleCI status is checked by "
+            "the PR offload check"
+        )
         return report
     if not allowlist:
         if actions_state == "absent":
@@ -326,7 +337,12 @@ def verify_route(
     report["pr_number"] = github.pr_number
     report["merge_sha"] = github.merge_sha
     if github.merge_sha not in allowlist:
-        if actions_state == "absent":
+        if actions_state == "absent" and ubuntu_offloaded:
+            report["reason"] = (
+                "Ubuntu Scripts Tests left out; its CircleCI status is checked "
+                "by the PR offload check"
+            )
+        elif actions_state == "absent":
             report.update({"state": "invalid", "reason": actions_reason})
         else:
             report["reason"] = "current PR merge SHA is not enrolled"
@@ -391,6 +407,19 @@ def verify_route(
     return report
 
 
+def _ubuntu_offloaded(path: Path | None) -> bool:
+    if path is None:
+        return False
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    jobs = data.get("job", [])
+    return any(
+        isinstance(job, dict)
+        and job.get("workflow") == "Scripts Tests"
+        and job.get("gha_job") == "tests/scripts (ubuntu-latest)"
+        for job in jobs
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", required=True)
@@ -398,9 +427,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allowlist", default=os.environ.get("CIRCLECI_TRUSTED_MERGE_SHAS", ""))
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument(
+        "--offload-map",
+        type=Path,
+        default=None,
+        help=".circleci/offload.toml; the Ubuntu axis listed there is left to the offload check",
+    )
     args = parser.parse_args(argv)
     try:
         report = verify_route(
+            ubuntu_offloaded=_ubuntu_offloaded(args.offload_map),
             repo=args.repo,
             head_sha=args.head_sha,
             allowlist_value=args.allowlist,

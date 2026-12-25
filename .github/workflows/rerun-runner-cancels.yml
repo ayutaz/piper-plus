@@ -26,23 +26,30 @@
 #     (G2P WASM CI, Cache Warm, ...) -- the run is re-run. Measured on
 #     2026-12-24: 15 of the 16 table rows were runner cancels of a commit
 #     that was no longer the dev head and so were never re-run.
-#   * `rerun` checks the attempt again, calls `rerun-failed-jobs` and then
-#     WAITS for the re-run to finish. A re-run started with GITHUB_TOKEN
-#     fires no workflow_run event ("events triggered by the GITHUB_TOKEN,
-#     with the exception of workflow_dispatch and repository_dispatch, will
-#     not create a new workflow run"), so neither the gate nor the notifier
-#     would ever see its result. On a pull request it then re-runs the gate
-#     run behind `required-gate/all-workflows`, which evaluates the head
-#     commit again. Attempt 2 is never re-run, so a runner shortage that
-#     persists stays red for a human. When someone else re-runs the run (or
-#     the gate) between the check and the POST, GitHub answers HTTP 403
-#     "already running"; the job then follows that re-run instead of failing.
+#   * `rerun` checks the attempt again, calls `rerun-failed-jobs` and
+#     dispatches rerun-runner-cancels-followup.yml as a `follow run <id>`
+#     marker, then ends. It does NOT wait for the re-run. A re-run started
+#     with GITHUB_TOKEN fires no workflow_run event ("events triggered by the
+#     GITHUB_TOKEN, with the exception of workflow_dispatch and
+#     repository_dispatch, will not create a new workflow run"), so neither
+#     the gate nor the notifier would see its result; this job used to wait
+#     for it in `sleep 60` for up to 180 minutes. Measured over three days up
+#     to 2026-12-25, those waits held about 4 Linux runners (about 20% of the
+#     account's 20 concurrent jobs) at every busy hour, a main reason pull
+#     request CI queued for 1-2 hours. The follow-up workflow now looks every
+#     5 minutes (scripts/follow_runner_reruns.py): once the re-run finished it
+#     re-runs the gate run behind `required-gate/all-workflows` (pull
+#     requests) or dispatches dev-failure-notifier.yml with the run id (dev
+#     pushes). Attempt 2 is never re-run, so a runner shortage that persists
+#     stays red for a human. When someone else re-runs the run between the
+#     check and the POST, GitHub answers HTTP 403 "already running"; the job
+#     then marks that re-run for the follow-up instead of failing.
 #   * `handoff` (dev pushes) dispatches dev-failure-notifier.yml with the run
-#     id. The notifier stands down for a runner-only first attempt; this
-#     hands the run back once the re-run settled (or right away when
-#     classification failed), and the notifier reports a failure as usual.
-#     A superseded run is not handed back. workflow_dispatch is the one way
-#     GITHUB_TOKEN can start that workflow.
+#     id right away when there is nothing to follow: classification failed,
+#     or `rerun` failed. The notifier stands down for a runner-only first
+#     attempt and reports the run it is handed as usual. A superseded run is
+#     not handed back. workflow_dispatch is the one way GITHUB_TOKEN can
+#     start that workflow.
 #
 # The required gate is not loosened: the cancelled run stays a failure in
 # check_required_gate.py until the gate evaluates the finished re-run.
@@ -170,43 +177,18 @@ jobs:
     needs: classify
     if: needs.classify.outputs.rerun == 'true'
     runs-on: ubuntu-24.04
-    # WAIT_MINUTES plus room for the API calls around the wait.
-    timeout-minutes: 200
+    # A few API calls; the follow-up workflow does the waiting.
+    timeout-minutes: 5
     permissions:
       actions: write
-      # Reads the commit status to find the gate run to re-run.
-      statuses: read
     steps:
-      - name: Re-run the failed jobs once and follow the result
+      - name: Re-run the failed jobs once and mark the run for the follow-up
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_ID: ${{ github.event.workflow_run.id }}
-          EVENT: ${{ github.event.workflow_run.event }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          WAIT_MINUTES: 180
         run: |
           set -euo pipefail
           api="repos/${GITHUB_REPOSITORY}/actions/runs"
-          deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
-
-          # wait_for_run ID MIN_ATTEMPT: until attempt >= MIN_ATTEMPT has completed.
-          wait_for_run() {
-            local id="$1" min_attempt="$2" state
-            while :; do
-              # A transient API error is one more poll, not the end of the wait.
-              if ! state="$(gh api "${api}/${id}" --jq '"\(.run_attempt) \(.status)"')"; then
-                state="0 unknown"
-              fi
-              if [ "${state% *}" -ge "${min_attempt}" ] && [ "${state#* }" = "completed" ]; then
-                return 0
-              fi
-              if [ "$(date +%s)" -ge "${deadline}" ]; then
-                echo "::error::run ${id} is still '${state#* }' after ${WAIT_MINUTES} minutes"
-                return 1
-              fi
-              sleep 60
-            done
-          }
 
           # Someone may have re-run it by hand since the classification.
           attempt="$(gh api "${api}/${RUN_ID}" --jq '.run_attempt')"
@@ -228,48 +210,27 @@ jobs:
             echo "::notice::run_attempt is ${attempt}; not re-running again"
           fi
 
-          # The re-run fires no workflow_run event (GITHUB_TOKEN), so follow
-          # it here. On dev the handoff job reports it after this step.
-          wait_for_run "${RUN_ID}" 2
-          if [ "${EVENT}" != "pull_request" ]; then
-            exit 0
-          fi
-
-          # Re-run the gate run that published required-gate/all-workflows
-          # for this commit; it evaluates every workflow at the head again.
-          target="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/statuses?per_page=100" \
-            --jq '[.[] | select(.context == "required-gate/all-workflows")][0].target_url // ""')"
-          gate_id="${target#"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/"}"
-          if ! [[ "${gate_id}" =~ ^[0-9]+$ ]]; then
-            echo "::error::no gate run behind required-gate/all-workflows (target '${target}'); re-run the gate by hand"
-            exit 1
-          fi
-          gate_path="$(gh api "${api}/${gate_id}" --jq '.path')"
-          if [ "${gate_path}" != ".github/workflows/required_status_check_gate.yml" ]; then
-            echo "::error::status target ${gate_id} is not a gate run (${gate_path})"
-            exit 1
-          fi
-          wait_for_run "${gate_id}" 1
-          if gh api --method POST "${api}/${gate_id}/rerun" --silent; then
-            echo "::notice::Re-ran gate run ${gate_id} so required-gate/all-workflows reflects the re-run"
-          elif [ "$(gh api "${api}/${gate_id}" --jq '.status')" != "completed" ]; then
-            # Someone else re-ran the gate first; that run reads the re-run too.
-            echo "::notice::gate run ${gate_id} is already running again"
-          else
-            echo "::error::could not re-run gate run ${gate_id}"
-            exit 1
-          fi
+          # The re-run fires no workflow_run event (GITHUB_TOKEN). Do not wait
+          # here: the `follow run <id>` marker makes the scheduled follow-up
+          # re-run the gate (pull requests) or hand the run to the notifier
+          # (dev pushes) once the re-run finished.
+          gh workflow run rerun-runner-cancels-followup.yml --repo "${GITHUB_REPOSITORY}" --ref dev \
+            -f mark=follow -f run_id="${RUN_ID}"
+          echo "::notice::Marked run ${RUN_ID} for Follow runner-cancel re-runs"
 
   handoff:
-    # dev pushes only: the notifier stood down for this run (runner-only) or
-    # may have (classification failed). Runs after `rerun` waited, or right
-    # away when there was no re-run. A superseded run writes handoff=false:
-    # the newer dev run of the workflow reports for it.
+    # dev pushes only, when nothing will follow the run: classification
+    # failed (or wrote handoff=true without a re-run, an API error), or
+    # `rerun` failed. A re-run that was marked is handed back by the
+    # follow-up workflow once it finished. A superseded run writes
+    # handoff=false: the newer dev run of the workflow reports for it.
     needs: [classify, rerun]
     if: >-
       always()
       && github.event.workflow_run.event == 'push'
-      && (needs.classify.outputs.handoff == 'true' || needs.classify.result == 'failure')
+      && ((needs.classify.outputs.handoff == 'true' && needs.classify.outputs.rerun != 'true')
+          || needs.classify.result == 'failure'
+          || needs.rerun.result == 'failure')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

@@ -2,17 +2,19 @@
 
 Pillow 13.0.0 fixes 40+ advisories (5 CRITICAL, e.g. CVE-2026-112393 heap
 overflow in the libtiff writer, CVE-2026-112900 Ghostscript argument
-injection). gradio 6.26.0 (and 6.31.0, the latest) still declares
-`pillow<13.0,>=8.0`, so a plain install resolves the vulnerable 12.3.0 and the
-Trivy container scan fails. Every place that installs gradio overrides the cap:
+injection). gradio 6.26.0 through 6.31.0 declared `pillow<13.0,>=8.0`, so a
+plain install resolved the vulnerable 12.3.0 and the Trivy container scan
+failed. gradio 6.32.0 and later (the pin is 6.34.0) declare `pillow<14.0`, so
+the override now only keeps the 13.0.0 floor. Every place that installs gradio
+keeps the override:
 
   - Docker images install `src/python_run/requirements_webui.txt` with
     `uv pip install --override src/python_run/overrides_webui.txt`.
   - `environments/webui` (the documented WebUI install) declares the same
     override in `[tool.uv] override-dependencies`.
 
-Remove the override (file, Dockerfile flags, pyproject entry, this test) once
-gradio allows Pillow 13.
+The override (file, Dockerfile flags, pyproject entry, this test) can be
+removed now that gradio allows Pillow 13.
 """
 
 from __future__ import annotations
