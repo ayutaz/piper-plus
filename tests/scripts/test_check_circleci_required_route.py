@@ -153,6 +153,44 @@ def test_missing_ubuntu_without_allowlist_is_not_a_success(monkeypatch):
     assert report["state"] == "invalid"
 
 
+def test_offloaded_ubuntu_is_left_to_the_offload_check(monkeypatch):
+    """.circleci/offload.toml lists the Ubuntu axis: a left-out Ubuntu job is
+    checked by scripts/check_circleci_offload.py, which needs CircleCI."""
+    monkeypatch.setattr(
+        route, "_scripts_tests_state", lambda *args: ("absent", "Ubuntu job absent")
+    )
+    report = route.verify_route(
+        repo=route.PROJECT,
+        head_sha=HEAD,
+        allowlist_value="",
+        config_path=Path("missing-config"),
+        token="unused",
+        ubuntu_offloaded=True,
+    )
+    assert report["state"] == "not_enrolled"
+    assert "offload" in report["reason"]
+
+
+@pytest.mark.parametrize("state", ["failure", "pending"])
+def test_offload_does_not_hide_a_native_result(monkeypatch, state):
+    monkeypatch.setattr(route, "_scripts_tests_state", lambda *args: (state, "x"))
+    report = route.verify_route(
+        repo=route.PROJECT,
+        head_sha=HEAD,
+        allowlist_value="",
+        config_path=Path("missing-config"),
+        token="unused",
+        ubuntu_offloaded=True,
+    )
+    assert report["state"] == {"failure": "invalid", "pending": "pending"}[state]
+
+
+def test_repository_offload_map_lists_the_ubuntu_axis():
+    root = Path(__file__).resolve().parents[2]
+    assert route._ubuntu_offloaded(root / ".circleci" / "offload.toml")
+    assert not route._ubuntu_offloaded(None)
+
+
 def test_allowlisted_route_requires_a_verified_receipt(monkeypatch, tmp_path):
     github = GitHubPRContext(
         project=route.PROJECT,

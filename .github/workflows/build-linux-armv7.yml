@@ -7,14 +7,41 @@ on:
         required: false
         type: string
   workflow_dispatch:
-  pull_request:
+  # A push to dev runs the build on every change that reaches the ARMv7
+  # binary: the C++ sources, every CMake file, VERSION (the --version string)
+  # and the helpers below. A pull request runs it only for the ARMv7-specific
+  # files (docs/ci/pr-vs-dev-matrix.md); dev-failure-notifier files the issue
+  # when a dev run fails. A PR's other C++ / CMake changes are built by
+  # ci.yml (cpp-tests) and the ARM64 / multilingual TTS workflows.
+  push:
+    branches: [dev]
     paths:
       - '.github/workflows/build-linux-armv7.yml'
-      - '.github/workflows/dev-build-all.yml'
       - '.github/actions/retry-upload/**'
       - 'cmake/**'
       - 'CMakeLists.txt'
       - 'src/cpp/**'
+      - 'VERSION'
+      - 'scripts/build_ort_armv7.sh'
+      - 'scripts/check_no_espeak_artifacts.py'
+      - 'scripts/check_wav_outputs.py'
+      - 'scripts/check_arm64_runtime.py'
+      - 'scripts/fix_config_pua.py'
+      - 'src/python/g2p/piper_plus_g2p/data/pua.json'
+      - 'src/wasm/openjtalk-web/test/browser/models.json'
+      - 'tests/scripts/test_armv7_release.py'
+  pull_request:
+    # Only what is ARMv7-specific: the cross toolchain, the ARMv7 ORT SDK
+    # (its build script, the CMake that picks and checks it, the cache key),
+    # the top-level CMakeLists.txt, and this workflow with the helpers and
+    # data it runs. src/cpp/** and the rest of cmake/** build on dev.
+    paths:
+      - '.github/workflows/build-linux-armv7.yml'
+      - '.github/actions/retry-upload/**'
+      - 'cmake/linux-armv7-toolchain.cmake'
+      - 'cmake/OnnxRuntime.cmake'
+      - 'cmake/OnnxRuntimeArmv7.cmake'
+      - 'CMakeLists.txt'
       - 'scripts/build_ort_armv7.sh'
       - 'scripts/check_no_espeak_artifacts.py'
       - 'scripts/check_wav_outputs.py'
@@ -24,13 +51,16 @@ on:
       - 'src/wasm/openjtalk-web/test/browser/models.json'
       - 'tests/scripts/test_armv7_release.py'
 
-# A newer push to a pull request cancels the older run. Other runs get a
-# group of their own (the run id), so a release build called through
-# workflow_call is never cancelled. The literal prefix keeps the group apart
-# from a caller's: under workflow_call, github.workflow is the caller's name.
+# A newer push to a pull request cancels the older run. A push to dev gets
+# one group, so a queued dev run is replaced by the newer one, but the
+# running one is not cancelled: it saves the ORT SDK cache that pull requests
+# restore (docs/ci/dev-push-triggers.md). Other runs get a group of their own
+# (the run id), so a release build called through workflow_call is never
+# cancelled. The literal prefix keeps the group apart from a caller's: under
+# workflow_call, github.workflow is the caller's name.
 concurrency:
-  group: linux-armv7-${{ github.event_name == 'pull_request' && github.head_ref || github.run_id }}
-  cancel-in-progress: true
+  group: linux-armv7-${{ github.event_name == 'pull_request' && github.head_ref || (github.event_name == 'push' && github.ref == 'refs/heads/dev') && 'dev' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

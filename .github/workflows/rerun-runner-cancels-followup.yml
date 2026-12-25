@@ -1,0 +1,85 @@
+# Follow the automatic re-runs of runner-unassigned cancels (Issue #1100)
+# =========================================================================
+# rerun-runner-cancels.yml re-runs the failed jobs of a run whose every
+# failed job never got a runner. A re-run started with GITHUB_TOKEN fires no
+# workflow_run event, so neither the required gate nor the dev failure
+# notifier sees its result; someone has to look once it finished. The rerun
+# job used to do that itself, holding a runner in `sleep 60` for up to 180
+# minutes. Measured over three days up to 2026-12-25: at busy hours it always
+# held about 4 Linux runners (about 20% of the account's 20 concurrent jobs)
+# just waiting, one of the main reasons pull request CI queued for 1-2 hours.
+#
+# Now the rerun job only posts the re-run and dispatches this workflow as a
+# marker, and the scheduled run below finishes the job every 5 minutes with
+# scripts/follow_runner_reruns.py (a few API reads, no waiting):
+#   * a finished pull_request re-run: re-run the gate run behind
+#     `required-gate/all-workflows` unless its latest attempt already
+#     started after the re-run finished (or is still running);
+#   * a finished dev push re-run: dispatch dev-failure-notifier.yml with the
+#     run id, as the old `handoff` job did after waiting;
+#   * after 180 minutes unfinished (the old wait limit): an error annotation
+#     on a pull request, a "did not finish" hand-back on dev.
+#
+# Markers are workflow_dispatch runs of this workflow; their only job is
+# skipped, so they take no runner. The run-name holds the target run id:
+#   `follow run <id>` -- the rerun job re-ran run <id> (written only there);
+#   `done run <id>`   -- this workflow finished with run <id>; later ticks
+#                        skip it, so nothing is handed back or re-run twice.
+# One list request per tick reads both. tests/scripts/test_follow_runner_reruns.py
+# and tests/scripts/test_rerun_runner_cancels_workflow.py pin the contract.
+
+name: Follow runner-cancel re-runs
+
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch'
+      && format('{0} run {1}', inputs.mark, inputs.run_id)
+      || 'Follow runner-cancel re-runs' }}
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      mark:
+        description: 'follow (written by rerun-runner-cancels.yml) or done (written by the scheduled run)'
+        required: true
+        type: choice
+        options: [follow, done]
+      run_id:
+        description: 'Id of the re-run run the marker is about'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  follow:
+    # A dispatch is only a marker: skipped, so it takes no runner.
+    if: github.event_name == 'schedule' && github.repository == 'ayutaz/piper-plus'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # One tick at a time; a tick never cancels another mid-write.
+    concurrency:
+      group: rerun-runner-cancels-followup
+      cancel-in-progress: false
+    permissions:
+      # Reads the re-run runs and markers, re-runs gate runs, dispatches the
+      # notifier and the `done` markers.
+      actions: write
+      # Reads the commit status to find the gate run to re-run.
+      statuses: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          # Schedules run on the default branch; pin it anyway.
+          ref: dev
+          persist-credentials: false
+          sparse-checkout: scripts/follow_runner_reruns.py
+          sparse-checkout-cone-mode: false
+
+      - name: Follow the re-runs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/follow_runner_reruns.py --repo "${GITHUB_REPOSITORY}"
