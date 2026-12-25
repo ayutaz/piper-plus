@@ -339,8 +339,18 @@ public sealed class CliIntegrationTests
 
         if (stdin is not null)
         {
-            await process.StandardInput.WriteAsync(stdin);
-            process.StandardInput.Close();
+            try
+            {
+                await process.StandardInput.WriteAsync(stdin);
+                process.StandardInput.Close();
+            }
+            catch (IOException)
+            {
+                // The CLI may exit before it reads stdin (an argument it
+                // refuses stops it first); the write then fails with
+                // "Broken pipe", and the exit code and output are what the
+                // test checks.
+            }
         }
 
         // Read stdout and stderr concurrently to avoid deadlocks
