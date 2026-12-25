@@ -66,7 +66,7 @@ allowed-tools: Agent Bash(git fetch *) Bash(git diff *) Bash(git log *) Bash(git
 ### Agent 4: CHANGELOG 監査
 
 **subagent_type**: `Explore`
-**task**: `CHANGELOG.md` と `src/wasm/openjtalk-web/CHANGELOG.md` の `[Unreleased]` セクションが、コード変更 (新機能/バグ修正/破壊的変更) を反映しているか確認。未反映なら具体的な markdown を提案。
+**task**: コード変更 (新機能/バグ修正/破壊的変更) が `changelog.d/<name>.<category>.md` の断片に書かれているか確認 (書き方は `changelog.d/README.md`)。 未反映なら断片のファイル名と中身を提案する。 ルート `CHANGELOG.md` の `[Unreleased]` には項目を足さない (足すと `scripts/check_changelog_fragments.py` が落とす)。 パッケージ別の `src/wasm/openjtalk-web/CHANGELOG.md` などは従来どおり `[Unreleased]` を直接確認する。
 
 ### Agent 5: docs/features・docs/spec 監査
 

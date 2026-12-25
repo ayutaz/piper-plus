@@ -141,7 +141,7 @@ Linux ARM64 の glibc 2.31 互換修正は **v2.0.2** に収録されていま�
 
 - [Contributing](../CONTRIBUTING.md) — Contribution guidelines
 - [Contributing models](../CONTRIBUTING_MODELS.md) — モデル投稿ガイド
-- [Changelog](../CHANGELOG.md) (v1.5.1 以降) / [archive](../CHANGELOG-archive.md) (v1.5.0 以前)
+- [Changelog](../CHANGELOG.md) (v1.5.1 以降) / [archive](../CHANGELOG-archive.md) (v1.5.0 以前) / 未リリースの断片は [changelog.d/](../changelog.d/README.md) (PR は `CHANGELOG.md` を編集せず断片を足す)
 - [Security](../SECURITY.md) — サポート対象とセキュリティ報告
 - [License](../LICENSE.md) — MIT
 

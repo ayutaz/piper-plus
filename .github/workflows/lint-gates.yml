@@ -511,6 +511,25 @@ jobs:
         if: ${{ !cancelled() }}
         run: python scripts/check_changelog_format.py CHANGELOG.md
 
+      # ------------------------------------------------------- changelog-fragments
+      # A pull request adds changelog.d/<name>.<category>.md instead of
+      # appending to CHANGELOG.md [Unreleased] (all PRs appending to one
+      # section made every `Merge origin/dev` conflict). On a pull request it
+      # also fails when [Unreleased] has more bullets than the base.
+      - name: "changelog-fragments: changelog.d fragments, [Unreleased] not grown"
+        id: changelog-fragments
+        if: ${{ !cancelled() }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "$BASE_SHA" ]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA" 2>/dev/null || true
+            python scripts/check_changelog_fragments.py --base "$BASE_SHA"
+          else
+            python scripts/check_changelog_fragments.py
+          fi
+
       # --------------------------------------------------------- dependency-review
       # Only a pull request has a dependency diff to review.
       - name: "dependency-review: review the pull request's dependency changes"
@@ -557,8 +576,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           python scripts/check_doc_examples.py audit \
-            --check-snapshot tests/fixtures/doc_examples_audit/audit.json \
-            --generated-at 2026-05-19T00:00:00Z
+            --check-snapshot tests/fixtures/doc_examples_audit/audit.json
 
       - name: "doc-examples-gate: syntax-validate executable docs blocks"
         id: doc-examples-execute
@@ -637,7 +655,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: python -m pytest tests/scripts/test_check_doc_hook_count.py -q -o addopts=
 
-      - name: "doc-hook-count: hook counts in CLAUDE.md and .claude/README.md"
+      - name: "doc-hook-count: CLAUDE.md and .claude/README.md hard-code no hook count"
         id: doc-hook-count
         if: ${{ !cancelled() }}
         run: python scripts/check_doc_hook_count.py
@@ -729,8 +747,8 @@ jobs:
 
       # ------------------------------------------------------ migration-guide-lint
       # The cross-reference lint runs when the pull request carries the
-      # `breaking` label or adds a `### Breaking` heading to CHANGELOG.md, and on
-      # a manual run.
+      # `breaking` label, adds a `### Breaking` heading to CHANGELOG.md or adds a
+      # changelog.d/*.breaking.md fragment, and on a manual run.
       - name: "migration-guide-lint: detect breaking-change signal"
         id: migration-signal
         if: ${{ !cancelled() }}
@@ -749,6 +767,9 @@ jobs:
           if [ -n "$BASE_SHA" ]; then
             git fetch --no-tags --depth=1 origin "$BASE_SHA" 2>/dev/null || true
             if git diff "$BASE_SHA"...HEAD -- CHANGELOG.md 2>/dev/null | grep -E "^\+### Breaking" >/dev/null; then
+              has_diff=true
+            fi
+            if [ -n "$(git diff --name-only --diff-filter=AM "$BASE_SHA" HEAD -- 'changelog.d/*.breaking.md' 2>/dev/null)" ]; then
               has_diff=true
             fi
           fi

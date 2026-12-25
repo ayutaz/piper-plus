@@ -123,7 +123,7 @@ grep -rnE "$SYMBOL" src android Sources docker --include='*.py' --include='*.rs'
 4. 新しいデータファイル (JSON / TOML / TSV) を足すときは `/check-new-runtime-asset` の手順で
    各ランタイムの配布物に入れる。
 
-共有ファイル (契約・fixture・台帳・CHANGELOG) は親が書き、③ の担当には触らせない
+共有ファイル (契約・fixture・台帳・`changelog.d/` の断片) は親が書き、③ の担当には触らせない
 (同じファイルを 2 人で書き換えると衝突する)。
 
 ### ③ ランタイムごとの担当を並列に起動する

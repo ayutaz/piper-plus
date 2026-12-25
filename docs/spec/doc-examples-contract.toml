@@ -26,7 +26,7 @@
 
 [meta]
 spec_version = 1
-last_updated = "2026-05-21"
+last_updated = "2026-12-25"
 applies_to = ["docs"]
 canonical_reference = "scripts/check_doc_examples.py"
 forward_compat_policy = "strict"
@@ -156,11 +156,31 @@ audit_json_path = "tests/fixtures/doc_examples_audit/audit.json"
 # an existing fixture until the schema artifact is added.
 schema_path = "tests/fixtures/doc_examples_audit/audit.schema.json"
 schema_status = "proposed_missing"
-schema_version = 1
+schema_version = 2
 # `hash_sha1` of the raw block body is the primary key the execution
-# gate uses to detect "audit went stale". Line numbers shift as docs
-# get edited; the hash does not.
+# gate uses to find each block and to detect "audit went stale". Line
+# numbers shift as docs get edited; the hash does not.
 block_primary_key = "hash_sha1"
+# Schema 2: the committed snapshot is `{"schema_version": 2, "blocks":
+# [...]}` with one record per block, in file order and in the order the
+# blocks appear in each file. It has NO line numbers, NO totals /
+# by_language and NO generated_at: those change with every docs edit, so
+# every PR that touched docs rewrote the snapshot and two such PRs
+# conflicted on it. The gate works out totals from the records and the
+# current line of each block from the docs (looked up by hash) when it
+# runs. Only adding, removing or changing a block changes the snapshot.
+snapshot_fields = ["schema_version", "blocks"]
+block_fields = [
+    "file",
+    "language_raw",
+    "language",
+    "category",
+    "suggested_action",
+    "placeholders_detected",
+    "directives_detected",
+    "env_dependencies",
+    "hash_sha1",
+]
 
 # ---------------------------------------------------------------------
 # Silent-zero defence — the "Collected blocks (N): ..." stderr echo
