@@ -13,6 +13,10 @@ v1.12 で `Generator` 削除 + `phonemize()` 戻り値型変更を入れた際�
 * 各 entry に少なくとも 1 つ ``[text](docs/migration/v<X>-to-v<Y>.md#anchor)``
   形式の link を要求 (anchor 省略は許可)。
 * link 先 file の存在を確認、 anchor 付きなら見出し slug と照合。
+* ``changelog.d/*.breaking.md`` の断片 (形式は changelog.d/README.md) も
+  同じ規則で検査する。 断片の top-level bullet 1 つを 1 entry とみなす。
+  リリース時に build_changelog の ``collect`` が断片を
+  ``[Unreleased] > ### Breaking`` へ移すので、 PR の時点で同じ規則を満たさせる。
 
 slug 規約は GitHub Markdown 互換: lower-case ASCII alpha-num + hyphen、
 複数空白は単一 hyphen、 非単語文字は drop。 全角・絵文字も lowercase 後に
@@ -54,6 +58,7 @@ MALFORMED_BREAKING_HEADING_RE = re.compile(
 class BreakingEntry:
     line_no: int
     body: str
+    source: str = "CHANGELOG.md"
 
 
 @dataclass
@@ -177,6 +182,28 @@ def parse_unreleased_breaking(text: str) -> list[BreakingEntry]:
     return entries
 
 
+def parse_breaking_fragments(fragment_dir: Path) -> list[BreakingEntry]:
+    """Top-level bullets of every ``changelog.d/*.breaking.md`` fragment."""
+    entries: list[BreakingEntry] = []
+    if not fragment_dir.is_dir():
+        return entries
+    for path in sorted(fragment_dir.glob("*.breaking.md")):
+        source = f"{fragment_dir.name}/{path.name}"
+        start: int | None = None
+        buf: list[str] = []
+        for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            bullet = re.match(r"^[-*+]\s+(.+?)\s*$", line)
+            if bullet:
+                if start is not None:
+                    entries.append(BreakingEntry(start, "\n".join(buf).rstrip(), source))
+                start, buf = i, [bullet.group(1).rstrip()]
+            elif start is not None:
+                buf.append(line.rstrip())
+        if start is not None:
+            entries.append(BreakingEntry(start, "\n".join(buf).rstrip(), source))
+    return entries
+
+
 def validate_entries(
     entries: list[BreakingEntry],
     root: Path,
@@ -188,7 +215,7 @@ def validate_entries(
         links = ANCHOR_LINK_RE.findall(entry.body)
         if not links:
             errors.append(
-                f"CHANGELOG.md:{entry.line_no}: breaking entry has no "
+                f"{entry.source}:{entry.line_no}: breaking entry has no "
                 f"docs/migration/v*-to-v*.md link: {entry.body.splitlines()[0][:80]!r}"
             )
             continue
@@ -196,13 +223,13 @@ def validate_entries(
             full = root / doc_path
             if not full.exists():
                 errors.append(
-                    f"CHANGELOG.md:{entry.line_no}: migration doc not found: {doc_path}"
+                    f"{entry.source}:{entry.line_no}: migration doc not found: {doc_path}"
                 )
                 continue
             if not anchor:
                 if strict_anchor:
                     errors.append(
-                        f"CHANGELOG.md:{entry.line_no}: --strict-anchor: link to "
+                        f"{entry.source}:{entry.line_no}: --strict-anchor: link to "
                         f"{doc_path} has no #anchor"
                     )
                 continue
@@ -210,7 +237,7 @@ def validate_entries(
             headings = extract_headings(full)
             if anchor_slug not in headings:
                 errors.append(
-                    f"CHANGELOG.md:{entry.line_no}: anchor not found in "
+                    f"{entry.source}:{entry.line_no}: anchor not found in "
                     f"{doc_path}: #{anchor_slug}"
                 )
     return errors
@@ -230,6 +257,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Treat missing #anchor as an error (default: allow plain file link).",
     )
+    p.add_argument(
+        "--fragments",
+        type=Path,
+        default=None,
+        help="changelog.d/ fragment directory (default: <root>/changelog.d).",
+    )
     return p
 
 
@@ -248,8 +281,13 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
         return 1
+    fragment_dir = args.fragments if args.fragments is not None else args.root / "changelog.d"
+    entries += parse_breaking_fragments(fragment_dir)
     if not entries:
-        print(f"{args.changelog.name}: no [Unreleased] > ### Breaking entries; skip.")
+        print(
+            f"{args.changelog.name}: no [Unreleased] > ### Breaking entries and no "
+            f"{fragment_dir.name}/*.breaking.md fragments; skip."
+        )
         return 0
     errors = validate_entries(entries, args.root, strict_anchor=args.strict_anchor)
     if errors:

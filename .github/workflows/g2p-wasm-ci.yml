@@ -93,6 +93,15 @@ env:
 jobs:
   lint:
     name: lint
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-go-dotnet-node` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -145,7 +154,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+        # same-repository pull request to dev runs the Ubuntu leg on CircleCI
+        # instead (`bundle-go-dotnet-node` of .circleci/offload.toml;
+        # docs/ci/circleci-pilot.md). A push to dev and a forked pull request
+        # run it here.
+        os: >-
+          ${{ fromJSON(
+            github.event_name == 'pull_request' &&
+            github.event.pull_request.base.ref == 'dev' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            vars.CIRCLECI_PR_OFFLOAD != 'false' &&
+            '["macos-latest","windows-latest"]' ||
+            '["ubuntu-latest","macos-latest","windows-latest"]'
+          ) }}
         # 24.x is the engines floor (>=24.0.0, no upper bound); 26.x is the
         # newest LTS, run on a push to dev only (#1105).
         node-version: ['24.x', '26.x']
@@ -199,6 +221,15 @@ jobs:
 
   size-check:
     name: size-check
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-go-dotnet-node` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-latest
     needs: test
     timeout-minutes: 10

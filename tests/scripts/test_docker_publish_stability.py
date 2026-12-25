@@ -36,6 +36,23 @@ def test_real_workflow_has_bounded_independent_caches_and_no_hub_rebuild():
     assert load("check_docker_publish_stability").check(workflow()) == []
 
 
+def test_jobs_sharing_their_steps_by_alias_are_checked_once():
+    """The distroless trial jobs share one `steps:` list (a YAML alias).
+
+    Their cache scope comes from each job's matrix, so the shared build step
+    is one step, not three exports of one scope. A copy of the steps (not an
+    alias) is still reported.
+    """
+    module = load("check_docker_publish_stability")
+    data = workflow()
+    trials = [name for name in data["jobs"] if name.startswith("build-distroless-trial-")]
+    assert len(trials) == 3
+    assert len({id(data["jobs"][name]["steps"]) for name in trials}) == 1
+    copied = copy.deepcopy(data)
+    copied["jobs"][trials[2]]["steps"] = copy.deepcopy(copied["jobs"][trials[0]]["steps"])
+    assert f"{trials[2]}: cache scope missing or shared" in module.check(copied)
+
+
 def test_dev_only_export_keeps_the_matrix_scope():
     module = load("check_docker_publish_stability")
     value = (

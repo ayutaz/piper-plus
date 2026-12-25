@@ -89,9 +89,17 @@ RUNTIME_JOBS = [
 
 
 def _combos(workflow: str, job: str, event: str) -> list[dict]:
-    """The matrix entries ``event`` starts, with ``exclude`` applied."""
+    """The matrix entries ``event`` starts, with ``exclude`` applied.
+
+    Read with the CircleCI PR offload off: an entry a same-repository pull
+    request runs on CircleCI instead (.circleci/offload.toml, e.g. the Ubuntu
+    `wheel-consumer` entries in `bundle-python`) is still tested on the pull
+    request, only not by an Actions runner."""
     matrix = _workflow(workflow)["jobs"][job]["strategy"]["matrix"]
-    ctx = {**ci_job_matrix._context(event, {}), "needs": ci_job_matrix._Needs()}
+    ctx = {
+        **ci_job_matrix._context(event, {}, vars={"CIRCLECI_PR_OFFLOAD": "false"}),
+        "needs": ci_job_matrix._Needs(),
+    }
     return ci_job_matrix.expand_matrix(matrix, ctx)
 
 
