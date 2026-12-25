@@ -89,10 +89,24 @@ reason = "Cache restore; a miss only makes the restore slower."
 
 [[entry]]
 workflow = "csharp-ci.yml"
+job = "build-and-test-windows-macos"
+step = "Cache NuGet packages"
+kind = "harmless"
+reason = "The macOS / Windows entries of `build-and-test` (the same steps, by YAML anchor). Cache restore; a miss only makes the restore slower."
+
+[[entry]]
+workflow = "csharp-ci.yml"
 job = "build-and-test"
 step = "Publish test results to GitHub Checks tab"
 kind = "harmless"
 reason = "Display only (fail-on-error: false); dotnet test's exit code fails the job."
+
+[[entry]]
+workflow = "csharp-ci.yml"
+job = "build-and-test-windows-macos"
+step = "Publish test results to GitHub Checks tab"
+kind = "harmless"
+reason = "The macOS / Windows entries of `build-and-test` (the same steps, by YAML anchor). Display only (fail-on-error: false); dotnet test's exit code fails the job."
 
 [[entry]]
 workflow = "csharp-ci.yml"
@@ -102,11 +116,25 @@ kind = "harmless"
 reason = "Upload to an external service (fail_ci_if_error: false)."
 
 [[entry]]
+workflow = "csharp-ci.yml"
+job = "build-and-test-windows-macos"
+step = "Upload coverage to Codecov"
+kind = "harmless"
+reason = "The macOS / Windows entries of `build-and-test` (the same steps, by YAML anchor). Upload to an external service (fail_ci_if_error: false)."
+
+[[entry]]
 workflow = "go-ci.yml"
 job = "unit-test"
 step = "Upload coverage to Codecov"
 kind = "harmless"
 reason = "Upload to an external service; go test ran in an earlier step."
+
+[[entry]]
+workflow = "go-ci.yml"
+job = "unit-test-macos-windows"
+step = "Upload coverage to Codecov"
+kind = "harmless"
+reason = "The macOS / Windows entries of `unit-test` (the same steps, by YAML anchor). Upload to an external service; go test ran in an earlier step."
 
 [[entry]]
 workflow = "mutation-testing.yml"
@@ -121,6 +149,13 @@ job = "test"
 step = "Upload coverage to Codecov (runtime + g2p)"
 kind = "harmless"
 reason = "Upload to an external service (fail_ci_if_error: false)."
+
+[[entry]]
+workflow = "python-tests.yml"
+job = "test-windows-macos"
+step = "Upload coverage to Codecov (runtime + g2p)"
+kind = "harmless"
+reason = "The macOS / Windows entries of `test` (the same steps, by YAML anchor). Upload to an external service (fail_ci_if_error: false)."
 
 [[entry]]
 workflow = "rust-tests.yml"

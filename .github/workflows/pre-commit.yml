@@ -84,17 +84,18 @@ jobs:
       - name: Install uv
         # Official astral-sh/setup-uv action — faster than `curl | sh`
         # (downloads pre-built binary from action's CDN, no shell exec).
-        # `enable-cache: true` caches `~/.cache/uv` (package download
-        # cache) keyed on `uv.lock` by default → restored on subsequent
-        # runs so `uv sync` doesn't re-fetch wheels.
+        # The uv package cache (`~/.cache/uv`, ~300 MB) is off: the `.venv`
+        # cache below already holds the installed packages. setup-uv keys
+        # its entry on `uv.lock` and restores exact matches only, so when
+        # uv.lock changes both miss, and when it does not the venv hits and
+        # `uv sync` reads nothing from the package cache (docs/ci/actions-cache.md).
         #
         # Several sync-gate hooks (loanword-consistency, ort-version-sync, etc.)
         # invoke `uv run --no-sync python scripts/check_*.py` and need uv on
         # PATH (feedback_use_uv.md). setup-uv handles PATH automatically.
         uses: astral-sh/setup-uv@v8.3.2
         with:
-          enable-cache: true
-          save-cache: ${{ github.ref == 'refs/heads/dev' }}
+          enable-cache: false
 
       - name: Restore uv venv
         id: uv-venv-cache

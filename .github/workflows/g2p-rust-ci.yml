@@ -75,8 +75,53 @@ env:
 # --all-features on three OSes, the 1.88 MSRV, the feature combinations and the
 # release build.
 jobs:
+  # A pull request runs the Windows entry of `test` only when the crate's
+  # manifests or the workspace lock change: the crate has no Windows
+  # branch, so the Windows result can differ only through its dependencies.
+  # The macOS entry likewise (the `macos` filter): the crate has no macOS
+  # branch either, so it runs on the manifest and on the FFI surface Swift
+  # G2P binds (cbindgen.toml, src/ffi.rs: the files that start
+  # swift-g2p-ci.yml). Other changes run Ubuntu (--all-features, the FFI
+  # included) on the pull request and macOS / Windows on the push to dev
+  # (docs/ci/pr-vs-dev-matrix.md). The entries are left out of the matrix;
+  # Ubuntu stays, so the matrix is never empty.
+  # tests/scripts/test_pr_windows_job_selection.py and
+  # test_pr_macos_job_selection.py check that the crate still has no Windows
+  # / macOS branch. A change to this workflow alone runs macOS and Windows
+  # on the push to dev.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
+      windows: ${{ github.event_name != 'pull_request' || steps.filter.outputs.windows == 'true' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          token: ''
+          filters: |
+            macos:
+              - 'src/rust/piper-plus-g2p/Cargo.toml'
+              - 'src/rust/piper-plus-g2p/cbindgen.toml'
+              - 'src/rust/piper-plus-g2p/src/ffi.rs'
+            windows:
+              - 'src/rust/piper-plus-g2p/Cargo.toml'
+
   test:
     name: test (${{ matrix.os }}, ${{ matrix.toolchain }})
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml, both toolchains; docs/ci/circleci-pilot.md). A push to dev and a forked pull
+    # request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -84,20 +129,15 @@ jobs:
       # `toolchain` must be an axis. As `include` entries it was not crossed
       # with `os`: the "1.88" entry overwrote the stable one on every OS, and
       # stable never ran (#1103). tests/scripts/test_g2p_rust_ci_matrix.py
-      # expands this matrix and checks that every OS runs both toolchains.
+      # expands this matrix and `test-macos-windows`' and checks that every
+      # OS runs both toolchains.
+      # Ubuntu runs both toolchains on every event. macOS and Windows are
+      # `test-macos-windows` below, which shares these steps: only it waits
+      # for `changes`, so Ubuntu starts without that stage.
       matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest]
+        os: [ubuntu-24.04]
         toolchain: [stable, "1.88"]
-        # A pull request checks the pinned (MSRV) toolchain on Ubuntu only; macOS
-        # and Windows run stable. A push to dev runs every entry, which is what
-        # test_g2p_rust_ci_matrix.py expands (the exclude below matches nothing
-        # off a pull request). See docs/ci/pr-vs-dev-matrix.md.
-        exclude:
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
-            toolchain: "1.88"
-          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
-            toolchain: "1.88"
-    steps:
+    steps: &g2p-rust-test-steps
       - uses: actions/checkout@v6.1.0
 
       - uses: dtolnay/rust-toolchain@stable
@@ -118,8 +158,49 @@ jobs:
         working-directory: src/rust
         run: cargo test -p piper-plus-g2p --all-features
 
+  test-macos-windows:
+    name: test (${{ matrix.os }}, ${{ matrix.toolchain }})
+    needs: changes
+    # The job is skipped when neither input changed (an empty matrix fails
+    # the run); off a pull request both outputs read `true`.
+    if: needs.changes.outputs.macos == 'true' || needs.changes.outputs.windows == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        toolchain: [stable, "1.88"]
+        # A pull request checks the pinned (MSRV) toolchain on Ubuntu only; macOS
+        # and Windows run stable, on their inputs. A push to dev runs every
+        # entry, which is what test_g2p_rust_ci_matrix.py expands (the exclude
+        # below matches nothing off a pull request). See
+        # docs/ci/pr-vs-dev-matrix.md.
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            toolchain: "1.88"
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            toolchain: "1.88"
+          # macOS / Windows stable on a pull request only when a macOS /
+          # Windows input changes (`changes` above).
+          - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
+            toolchain: stable
+          - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
+            toolchain: stable
+    steps: *g2p-rust-test-steps
+
+
   test-features:
     name: feature flags
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
@@ -145,7 +226,25 @@ jobs:
   build:
     name: build
     runs-on: ubuntu-latest
-    needs: [test]
+    # Waits for every test entry, as before the macOS / Windows split; a
+    # skipped test-macos-windows (no macOS / Windows input) does not block it.
+    needs: [test, test-macos-windows]
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job and `test` on
+    # CircleCI instead (`bundle-rust` of .circleci/offload.toml;
+    # docs/ci/circleci-pilot.md). A push to dev and a forked pull request run
+    # it here, after `test` succeeded and test-macos-windows succeeded or was
+    # skipped. The offload comes first and nothing uses `||`, the form the
+    # fork PR comment guard gate reads as the offload, not as a fork guard.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') &&
+      !cancelled() &&
+      (needs.test.result == 'success' &&
+      needs.test-macos-windows.result != 'failure' &&
+      needs.test-macos-windows.result != 'cancelled') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0

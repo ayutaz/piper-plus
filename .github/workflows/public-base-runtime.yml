@@ -243,7 +243,9 @@ jobs:
 
   summarize:
     needs: [prepare, infer]
-    if: always()
+    # Not after a cancelled run (a newer push replaced it); a failed
+    # runtime still gets its verdict.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

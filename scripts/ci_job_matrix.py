@@ -462,7 +462,9 @@ _REF = {"push": "refs/heads/dev", "workflow_dispatch": "refs/heads/feature"}
 _REF_NAME = {"push": "dev", "workflow_dispatch": "feature"}
 
 
-def _context(event: str, inputs: dict, matrix: dict | None = None) -> dict:
+def _context(
+    event: str, inputs: dict, matrix: dict | None = None, vars: dict | None = None
+) -> dict:
     ref = _REF.get(event, "refs/pull/1/merge")
     pr = {
         "number": 1,
@@ -487,7 +489,7 @@ def _context(event: str, inputs: dict, matrix: dict | None = None) -> dict:
         "inputs": inputs,
         "needs": _Any({"outputs": _Any("true"), "result": "success"}),
         "matrix": matrix or {},
-        "vars": _Any(""),
+        "vars": _Any("") if vars is None else vars,
         "secrets": _Any(""),
         "env": _Any(""),
         "runner": {"os": "Linux", "temp": "/tmp"},
@@ -527,6 +529,7 @@ def _jobs_of(
     prefix: str,
     warnings: list,
     files: list[str] | None = None,
+    vars: dict | None = None,
 ) -> list[Job]:
     jobs: list[Job] = []
     all_jobs = doc.get("jobs") or {}
@@ -536,7 +539,7 @@ def _jobs_of(
         if outs is not None:
             needs[jid] = {"outputs": outs, "result": "success"}
     for job_id, job in all_jobs.items():
-        base_ctx = {**_context(event, inputs), "needs": needs}
+        base_ctx = {**_context(event, inputs, vars=vars), "needs": needs}
         try:
             combos = expand_matrix((job.get("strategy") or {}).get("matrix"), base_ctx)
         except (ExprError, json.JSONDecodeError, TypeError) as exc:
@@ -545,7 +548,7 @@ def _jobs_of(
             )
             combos = [{}]
         for combo in combos:
-            ctx = {**_context(event, inputs, combo), "needs": needs}
+            ctx = {**_context(event, inputs, combo, vars), "needs": needs}
             try:
                 if not evaluate_if(job.get("if"), ctx):
                     continue
@@ -582,6 +585,7 @@ def _jobs_of(
                     f"{label} / ",
                     warnings,
                     files,
+                    vars,
                 )
                 jobs.extend(
                     Job(path.name, f"{job_id} / {j.job}", j.name, j.os, j.runs_on)
@@ -599,12 +603,16 @@ def _jobs_of(
 
 
 def expand(
-    event: str, workflows: Path = WORKFLOWS, files: list[str] | None = None
+    event: str,
+    workflows: Path = WORKFLOWS,
+    files: list[str] | None = None,
+    vars: dict | None = None,
 ) -> tuple[list[Job], list[str]]:
     """Every job one ``event`` to dev starts.
 
     ``files`` (the changed files) applies each workflow's ``paths`` /
     ``paths-ignore`` and dorny/paths-filter steps; ``None`` ignores paths.
+    ``vars`` are the repository variables (``None``: every one reads ``''``).
     """
     jobs: list[Job] = []
     warnings: list[str] = []
@@ -619,7 +627,7 @@ def expand(
             # A dispatch from the UI or ``gh workflow run`` without ``-f``.
             spec = _triggers(doc)[event].get("inputs") or {}
             inputs = {k: (v or {}).get("default") for k, v in spec.items()}
-        jobs.extend(_jobs_of(path, doc, event, inputs, "", warnings, files))
+        jobs.extend(_jobs_of(path, doc, event, inputs, "", warnings, files, vars))
     return jobs, warnings
 
 

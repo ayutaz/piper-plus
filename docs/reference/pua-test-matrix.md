@@ -10,8 +10,12 @@ multi-codepoint keys in the distributed `tsukuyomi` config).
 
 - [`.github/workflows/sync-gates.yml`](../../.github/workflows/sync-gates.yml)
   — the pua steps run on every PR touching PUA-related files
-- [`.github/workflows/g2p-cross-platform-ci.yml`](../../.github/workflows/g2p-cross-platform-ci.yml)
-  — runs on every G2P PR, includes the consistency check
+- [`.github/workflows/g2p-python-ci.yml`](../../.github/workflows/g2p-python-ci.yml),
+  [`g2p-rust-ci.yml`](../../.github/workflows/g2p-rust-ci.yml) and
+  [`g2p-wasm-ci.yml`](../../.github/workflows/g2p-wasm-ci.yml) — each runs its
+  G2P package's tests against the shared fixtures (the former
+  `g2p-cross-platform-ci.yml` ran a subset of these and the pua step, and was
+  removed)
 
 ---
 
@@ -94,7 +98,7 @@ these guards refuse to ship a config with multi-codepoint keys.
 | ID | Test | Where | Status |
 |----|------|-------|--------|
 | L6.1 | C++ binary loads `tsukuyomi` config without errors | Manual / nightly | ⚠ deferred |
-| L6.2 | All 7 runtimes produce identical phoneme IDs for the same input text | `g2p-cross-platform-ci.yml` (existing) | ✅ partial |
+| L6.2 | All 7 runtimes produce identical phoneme IDs for the same input text | `g2p-python-ci.yml` / `g2p-rust-ci.yml` / `g2p-wasm-ci.yml` (shared fixtures) | ✅ partial |
 | L6.3 | All 7 runtimes synthesize a short sample WAV (golden test) | future | ⚠ deferred |
 
 ### L7 — Repository and release pipeline gates

@@ -37,7 +37,6 @@ CASES = {
     "go-source": {
         "files": ["src/go/piperplus/voice.go"],
         "runs": {
-            "multi-runtime-rtf.yml::bench (go)",
             "public-base-runtime.yml::infer (go)",
             "codeql.yml::Analyze (go)",
             "go-ci.yml::docker-build (linux/amd64, amd64)",
@@ -49,6 +48,9 @@ CASES = {
         # event but the schedule; now it starts no runner for it.
         "idle": {"codeql.yml::Analyze (python)", "codeql.yml::Analyze (csharp)"},
         "skips": {
+            # The RTF benchmark is warn-only: a push to dev measures all six
+            # runtimes, pull requests none.
+            "multi-runtime-rtf.yml::bench (go)",
             "multi-runtime-rtf.yml::bench (python)",
             "multi-runtime-rtf.yml::bench (rust)",
             "public-base-runtime.yml::infer (python)",
@@ -119,8 +121,9 @@ CASES = {
     "python-training": {
         "files": ["src/python/piper_train/vits/lightning.py"],
         "runs": {
-            "docker-build.yml::build-python-train",
+            # The two Python images whose PR checks run the training code.
             "docker-build.yml::build-python-inference",
+            "docker-build.yml::build-webui",
             "python-tests.yml::python-tests (ubuntu-24.04, 3.11)",
             "python-tests.yml::python-tests (ubuntu-24.04, 3.13)",
             "python-tests.yml::python-tests (ubuntu-24.04, 3.14)",
@@ -128,6 +131,13 @@ CASES = {
         "skips": {
             "docker-build.yml::build-cpp-dev",
             "docker-build.yml::build-cpp-inference (amd64)",
+            # Build-only images: on a pull request only when their Dockerfile
+            # or a dependency manifest changes.
+            "docker-build.yml::build-python-train",
+            "docker-build.yml::build-python-inference-cpu",
+            "docker-build.yml::build-wyoming",
+            "docker-build.yml::build-distroless-trials (python-inference-cpu, amd64)",
+            "docker-build.yml::build-distroless-trials (webui, amd64)",
             "python-tests.yml::python-tests (ubuntu-24.04, 3.12)",
         },
         # The audio parity dumps run python_run, not the training code.
@@ -165,12 +175,12 @@ CASES = {
             "test-arm64-tts.yml::build-and-test / ARM64 archive on Debian trixie (QEMU)",
             "parity-hub.yml::parity",
             "runtime-parity-deep.yml::dump-cpp",
-            # The C++ inference image and its tests (docker-test.yml before;
-            # its Dockerfile.test job stays pull-request-only).
-            "docker-build.yml::build-cpp-inference (amd64)",
         },
         "skips": {
             "test-arm64-tts.yml::build-and-test / ARM64 archive on Debian bookworm (QEMU)",
+            # The native C++ builds above test the sources on a pull request;
+            # a push to dev rebuilds and publishes the cpp-inference image.
+            "docker-build.yml::build-cpp-inference (amd64)",
         },
         # One job runs every contract check (parity-hub.yml). The other
         # images do not copy src/cpp/, on a pull request or a push to dev.
@@ -178,6 +188,35 @@ CASES = {
             "parity-hub.yml::parity (cli-flag)",
             "docker-build.yml::build-cpp-dev",
             "docker-build.yml::build-python-train",
+            "docker-build.yml::build-webui",
+        },
+    },
+    "docker-build-workflow": {
+        "files": [".github/workflows/docker-build.yml"],
+        # The two images with the most PR checks of their build.
+        "runs": {
+            "docker-build.yml::build-python-inference",
+            "docker-build.yml::build-cpp-inference (amd64)",
+            "docker-build.yml::trivy-image-scan",
+        },
+        "skips": {
+            "docker-build.yml::build-python-train",
+            "docker-build.yml::build-python-inference-cpu",
+            "docker-build.yml::build-wyoming",
+            "docker-build.yml::build-webui",
+            "docker-build.yml::build-cpp-dev",
+            "docker-build.yml::build-distroless-trials (python-inference-cpu, amd64)",
+            "docker-build.yml::build-distroless-trials (cpp-inference, amd64)",
+            "docker-build.yml::build-distroless-trials (webui, amd64)",
+        },
+    },
+    "python-tests-only": {
+        "files": ["src/python/tests/test_freeze_dp.py"],
+        "runs": {"python-tests.yml::python-tests (ubuntu-24.04, 3.13)"},
+        # No image installs or runs the Python tests (they are copied with
+        # src/python/); a push to dev builds every image.
+        "skips": {
+            "docker-build.yml::build-python-inference",
             "docker-build.yml::build-webui",
         },
     },
@@ -227,9 +266,8 @@ def test_push_to_dev_still_starts_what_pull_requests_skip(case: str) -> None:
 # Workflows that pick their jobs from the changed files, and the jobs that run
 # whatever changed (the selector, checks of the workflow itself, the summary).
 SELECTING = {
-    "docker-build.yml": {"changes", "inference-regression", "trivy-image-scan"},
-    "security-audit.yml": {"changes", "dependency-review", "audit-summary"},
-    "multi-runtime-rtf.yml": {"select", "aggregate"},
+    "docker-build.yml": {"changes", "trivy-image-scan"},
+    "security-audit.yml": {"changes", "dependency-review"},
     "public-base-runtime.yml": {"prepare", "summarize"},
     "cli-help-extract.yml": {"select", "drift-check"},
 }
@@ -253,7 +291,18 @@ def test_every_file_that_starts_a_selecting_workflow_selects_a_job(workflow: str
         if not ci_job_matrix.path_filter_passes(trigger, [name]):
             continue
         warnings: list[str] = []
-        jobs = ci_job_matrix._jobs_of(path, doc, "pull_request", {}, "", warnings, [name])
+        # With the PR offload off: the selected job may run on CircleCI
+        # instead (.circleci/offload.toml), which is not a missing path.
+        jobs = ci_job_matrix._jobs_of(
+            path,
+            doc,
+            "pull_request",
+            {},
+            "",
+            warnings,
+            [name],
+            vars={"CIRCLECI_PR_OFFLOAD": "false"},
+        )
         assert not warnings, warnings
         if not {j.job for j in jobs} - SELECTING[workflow]:
             idle.append(name)

@@ -49,11 +49,8 @@ NOT_ON_DISPATCH = {
     ("audio-mos-proxy.yml", "contract"): (
         "a dispatch runs the real audio report (audio-mos) instead; the contract tests run on every pull request"
     ),
-    ("docker-build.yml", "trivy-image-scan (cpp-dev)"): (
-        "scans the image a pull request loads or dev publishes; a dispatch on a branch does neither scan"
-    ),
-    ("docker-build.yml", "trivy-image-scan (python-inference)"): (
-        "scans the image a pull request loads or dev publishes; a dispatch on a branch does neither scan"
+    ("docker-build.yml", "trivy-image-scan"): (
+        "scans the images a pull request loads or dev publishes; a dispatch on a branch does neither scan"
     ),
     ("security-audit.yml", "Dependency Review (PR)"): (
         "actions/dependency-review-action compares the pull request's base and head"

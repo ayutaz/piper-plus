@@ -65,15 +65,16 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
+      # 4 variant で 1 つの entry を共有し、書くのは dev の multilingual だけ。
+      # variant ごとの entry (以前の key: wasm-<name>) は 4 本が 10 GB の枠を
+      # 使っていた。ほかの variant は multilingual の依存を復元し、feature が
+      # 違う crate だけを build する。書く job が 1 つなので、variant 間で
+      # target が混ざった entry は保存されない (docs/ci/actions-cache.md)。
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust -> target
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
-          # variant 別に cache を分けることで feature combination の
-          # incremental build が cross-pollination で壊れるのを防ぐ
-          # (以前の単一 job では順次ビルドで cargo target が共有され
-          # た副作用で再ビルドが発生していた)。
-          key: wasm-${{ matrix.name }}
+          shared-key: wasm-release
+          save-if: ${{ github.ref == 'refs/heads/dev' && matrix.name == 'multilingual' }}
 
       - name: Install wasm-pack
         # prebuilt binary を取得 (cargo install wasm-pack --locked は

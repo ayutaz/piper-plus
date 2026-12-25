@@ -239,6 +239,23 @@ def test_gives_up_after_the_retries(monkeypatch, tmp_path, capsys):
     assert not (tmp_path / "corpora/cmudict").exists()
 
 
+def test_waits_grow_to_a_cap_across_a_503_spell(monkeypatch, tmp_path):
+    """raw.githubusercontent.com answered 503 for longer than the old 15 s."""
+    archives = {"corpora/cmudict": _archives()["corpora/cmudict"]}
+    _fake_source(monkeypatch, archives)
+    waits: list[float] = []
+    monkeypatch.setattr(fetch.time, "sleep", waits.append)
+
+    def down(url: str, target: Path) -> None:
+        raise fetch.urllib.error.HTTPError(url, 503, "Backend.max_conn reached", {}, None)
+
+    monkeypatch.setattr(fetch, "_fetch_once", down)
+
+    assert fetch.main(["--dest", str(tmp_path)]) == 1
+    assert fetch.ATTEMPTS >= 6
+    assert waits == [5, 10, 20, 40, 60][: fetch.ATTEMPTS - 1]
+
+
 def test_dest_is_required():
     with pytest.raises(SystemExit) as excinfo:
         fetch.main([])
