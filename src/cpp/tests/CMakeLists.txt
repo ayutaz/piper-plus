@@ -1286,6 +1286,7 @@ add_executable(test_c_api
     test_c_api_g2p_golden.cpp
     test_cjk_punctuation_contract.cpp
     test_input_sanitize_contract.cpp
+    test_c_api_scale_range.cpp
     test_pt_dialect_parity.cpp
     ../piper_plus_c_api.cpp
 )
@@ -1399,6 +1400,8 @@ add_executable(test_c_api_integration
     # Issue #1089: inferences per streaming chunk, over the split_cases of
     # tests/fixtures/text_splitter/contract.json.
     test_c_api_streaming_inference_count.cpp
+    # Issue #1416: piper_plus_synth_cancel stops the iterator part-way.
+    test_c_api_synth_cancel.cpp
     # Issue #1421: a sentence's chunk length does not depend on its position,
     # over the stream_cases of tests/fixtures/short_text/contract.json.
     test_c_api_short_text_stream_cases.cpp
@@ -1767,3 +1770,52 @@ set_tests_properties(test_zero_shot_e2e PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     TIMEOUT 300
 )
+
+# ---- CLI scale range (docs/spec/inference-input-contract.toml [scales]) ----
+# The CLI stops with "piper-plus: scales: <code> ..." and exit code 1 when a
+# --noise-scale / --length-scale / --noise-w value is out of range. The range
+# itself is tested against tests/fixtures/phoneme_input/scale_range_cases.json
+# in test_c_api_scale_range.cpp; these only check that the CLI is wired to it.
+# The rejection happens while the arguments are read, before the model loads.
+if(TARGET piper)
+    set(_scale_cli_cases
+        "length_scale_5_01|--length-scale|5.01|length-scale-out-of-range"
+        "length_scale_0|--length-scale|0|length-scale-out-of-range"
+        "noise_scale_nan|--noise-scale|nan|noise-scale-out-of-range"
+        "noise_scale_neg|--noise_scale|-0.1|noise-scale-out-of-range"
+        "noise_w_inf|--noise-w|inf|noise-w-out-of-range"
+        "noise_w_5_01|--noise_w|5.01|noise-w-out-of-range"
+    )
+    foreach(_case IN LISTS _scale_cli_cases)
+        string(REPLACE "|" ";" _parts "${_case}")
+        list(GET _parts 0 _name)
+        list(GET _parts 1 _flag)
+        list(GET _parts 2 _value)
+        list(GET _parts 3 _code)
+        add_test(NAME test_cli_scale_range_${_name}
+            COMMAND $<TARGET_FILE:piper> ${_flag} ${_value} --text x)
+        set_tests_properties(test_cli_scale_range_${_name} PROPERTIES
+            PASS_REGULAR_EXPRESSION "piper-plus: scales: ${_code} \\("
+            TIMEOUT 60
+        )
+        # --streaming (#1089) reads the same flags and stops at the same check.
+        add_test(NAME test_cli_scale_range_streaming_${_name}
+            COMMAND $<TARGET_FILE:piper> --streaming ${_flag} ${_value} --text x)
+        set_tests_properties(test_cli_scale_range_streaming_${_name} PROPERTIES
+            PASS_REGULAR_EXPRESSION "piper-plus: scales: ${_code} \\("
+            TIMEOUT 60
+        )
+    endforeach()
+
+    # The boundary values are accepted and synthesize.
+    add_test(NAME test_cli_scale_range_boundaries_accepted
+        COMMAND $<TARGET_FILE:piper>
+            --model ${CMAKE_SOURCE_DIR}/test/models/multilingual-test-medium.onnx
+            --language es --text "Hola." --no-warmup
+            --noise-scale 0 --length-scale 5 --noise-w 5
+            --output_file ${CMAKE_CURRENT_BINARY_DIR}/cli_scale_range_boundaries.wav)
+    set_tests_properties(test_cli_scale_range_boundaries_accepted PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        TIMEOUT 300
+    )
+endif()

@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "description": "Acceptance range cases for the three synthesis scales (Issue #1084). Spec: docs/spec/inference-input-contract.toml [scales] (noise_scale and noise_w in [0, 5], length_scale in (0, 5]). Each case sets one scale to `value` and leaves the other two at the defaults (noise_scale 0.4, length_scale 1.0, noise_w 0.5). A valid case must be accepted; an invalid case must be rejected before inference with an error message that contains `error_code`. NaN and infinities are rejected too but are not representable in JSON.",
+  "defaults": {
+    "noise_scale": 0.4,
+    "length_scale": 1.0,
+    "noise_w": 0.5
+  },
+  "cases": [
+    {
+      "name": "noise_scale_neg0_1",
+      "scale": "noise_scale",
+      "value": -0.1,
+      "valid": false,
+      "error_code": "noise-scale-out-of-range"
+    },
+    {
+      "name": "noise_scale_0_0",
+      "scale": "noise_scale",
+      "value": 0.0,
+      "valid": true
+    },
+    {
+      "name": "noise_scale_2_5",
+      "scale": "noise_scale",
+      "value": 2.5,
+      "valid": true
+    },
+    {
+      "name": "noise_scale_5_0",
+      "scale": "noise_scale",
+      "value": 5.0,
+      "valid": true
+    },
+    {
+      "name": "noise_scale_5_01",
+      "scale": "noise_scale",
+      "value": 5.01,
+      "valid": false,
+      "error_code": "noise-scale-out-of-range"
+    },
+    {
+      "name": "length_scale_neg0_1",
+      "scale": "length_scale",
+      "value": -0.1,
+      "valid": false,
+      "error_code": "length-scale-out-of-range"
+    },
+    {
+      "name": "length_scale_0_0",
+      "scale": "length_scale",
+      "value": 0.0,
+      "valid": false,
+      "error_code": "length-scale-out-of-range"
+    },
+    {
+      "name": "length_scale_2_5",
+      "scale": "length_scale",
+      "value": 2.5,
+      "valid": true
+    },
+    {
+      "name": "length_scale_5_0",
+      "scale": "length_scale",
+      "value": 5.0,
+      "valid": true
+    },
+    {
+      "name": "length_scale_5_01",
+      "scale": "length_scale",
+      "value": 5.01,
+      "valid": false,
+      "error_code": "length-scale-out-of-range"
+    },
+    {
+      "name": "noise_w_neg0_1",
+      "scale": "noise_w",
+      "value": -0.1,
+      "valid": false,
+      "error_code": "noise-w-out-of-range"
+    },
+    {
+      "name": "noise_w_0_0",
+      "scale": "noise_w",
+      "value": 0.0,
+      "valid": true
+    },
+    {
+      "name": "noise_w_2_5",
+      "scale": "noise_w",
+      "value": 2.5,
+      "valid": true
+    },
+    {
+      "name": "noise_w_5_0",
+      "scale": "noise_w",
+      "value": 5.0,
+      "valid": true
+    },
+    {
+      "name": "noise_w_5_01",
+      "scale": "noise_w",
+      "value": 5.01,
+      "valid": false,
+      "error_code": "noise-w-out-of-range"
+    }
+  ]
+}

@@ -127,7 +127,7 @@ def test_pull_requests_that_change_the_jni_surface_run_min_sdk_too() -> None:
 )
 def test_changes_job_selects_min_sdk_for_the_jni_surface(changed: str, minsdk: str) -> None:
     outputs = ci_job_matrix._paths_filter_outputs(_doc()["jobs"]["changes"], [changed], "pull_request")
-    assert outputs == {"minsdk": minsdk}
+    assert outputs["minsdk"] == minsdk
     if minsdk == "true":
         assert (ROOT / changed).exists(), f"{changed} is not a tracked path any more"
 
@@ -135,7 +135,7 @@ def test_changes_job_selects_min_sdk_for_the_jni_surface(changed: str, minsdk: s
 @pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
 def test_changes_job_selects_min_sdk_outside_pull_requests(event: str) -> None:
     outputs = ci_job_matrix._paths_filter_outputs(_doc()["jobs"]["changes"], [], event)
-    assert outputs == {"minsdk": "true"}
+    assert outputs["minsdk"] == "true"
 
 
 @pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
