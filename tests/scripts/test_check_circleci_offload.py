@@ -109,8 +109,25 @@ def test_failed_actions_job_is_left_to_its_workflow(offload):
     assert state == "ok"
 
 
-def test_missing_workflow_run_needs_circleci(offload):
-    state, _ = _eval(offload, [_run(name="CI")], [], [])
+def test_missing_workflow_run_is_not_needed(offload):
+    # GitHub creates every workflow run of a pull_request event at once: no
+    # run of the entry's workflow means its paths did not match, so the job
+    # is not needed. A pull request opened before the entry was added to the
+    # map has no CircleCI job for it and would otherwise wait forever.
+    state, items = _eval(offload, [_run(name="CI")], [], [])
+    assert state == "ok"
+    assert "did not run" in items[0]["reason"]
+
+
+def test_missing_workflow_run_still_fails_on_a_circleci_failure(offload):
+    state, _ = _eval(offload, [_run(name="CI")], [], [_status("failure")])
+    assert state == "failure"
+
+
+def test_workflow_run_without_the_job_needs_circleci(offload):
+    # The workflow ran but the job is not in it (a matrix leg left out for
+    # CircleCI): CircleCI must still report success.
+    state, _ = _eval(offload, [_run()], [_job(name="other")], [])
     assert state == "pending"
 
 

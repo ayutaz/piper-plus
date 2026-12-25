@@ -1,0 +1,4 @@
+# The manual G2P job uses GetMac's macOS 15 image with Xcode 16.4.
+self-hosted-runner:
+  labels:
+    - getmac-sequoia
