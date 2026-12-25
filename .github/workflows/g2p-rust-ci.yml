@@ -110,6 +110,15 @@ jobs:
 
   test:
     name: test (${{ matrix.os }}, ${{ matrix.toolchain }})
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml, both toolchains; docs/ci/circleci-pilot.md). A push to dev and a forked pull
+    # request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -180,6 +189,15 @@ jobs:
 
   test-features:
     name: feature flags
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
@@ -208,9 +226,22 @@ jobs:
     # Waits for every test entry, as before the macOS / Windows split; a
     # skipped test-macos-windows (no macOS / Windows input) does not block it.
     needs: [test, test-macos-windows]
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job and `test` on
+    # CircleCI instead (`bundle-rust` of .circleci/offload.toml;
+    # docs/ci/circleci-pilot.md). A push to dev and a forked pull request run
+    # it here, after `test` succeeded and test-macos-windows succeeded or was
+    # skipped. The offload comes first and nothing uses `||`, the form the
+    # fork PR comment guard gate reads as the offload, not as a fork guard.
     if: >-
-      ${{ !cancelled() && needs.test.result == 'success'
-      && (needs.test-macos-windows.result == 'success' || needs.test-macos-windows.result == 'skipped') }}
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') &&
+      !cancelled() &&
+      (needs.test.result == 'success' &&
+      needs.test-macos-windows.result != 'failure' &&
+      needs.test-macos-windows.result != 'cancelled') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.1.0

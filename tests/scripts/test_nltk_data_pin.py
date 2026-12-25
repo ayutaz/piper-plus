@@ -134,7 +134,6 @@ def test_ci_fetches_the_pinned_data_where_it_used_to_download() -> None:
     for name in (
         "audio-mos-proxy.yml",
         "dev-build-all.yml",
-        "g2p-cross-platform-ci.yml",
         "multi-runtime-rtf.yml",
         "public-base-runtime.yml",
         "python-doctest.yml",

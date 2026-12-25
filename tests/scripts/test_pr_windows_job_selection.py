@@ -252,7 +252,15 @@ CASES = {
 
 @functools.cache
 def _cached_keys(event: str, files: tuple[str, ...] | None) -> frozenset[str]:
-    jobs, warnings = ci_job_matrix.expand(event, files=None if files is None else list(files))
+    # With the CircleCI PR offload off: an offloaded Linux job (the Ubuntu
+    # entries of Go / Rust / G2P Rust) still starts for the pull request, on
+    # CircleCI instead of Actions (.circleci/offload.toml,
+    # docs/ci/circleci-pilot.md).
+    jobs, warnings = ci_job_matrix.expand(
+        event,
+        files=None if files is None else list(files),
+        vars={"CIRCLECI_PR_OFFLOAD": "false"},
+    )
     assert not warnings, warnings
     return frozenset(j.key for j in jobs)
 

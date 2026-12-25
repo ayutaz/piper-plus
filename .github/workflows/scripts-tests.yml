@@ -159,8 +159,15 @@ jobs:
       - name: Run tests/scripts
         # pytest.ini's addopts add coverage flags for src/python; tests/scripts
         # is not in its testpaths, so override them.
+        # pytest-xdist (from src/python[test]) runs one worker per logical CPU
+        # (4 on the Ubuntu and Windows runners, 3 on macOS). `-n auto` would
+        # count physical cores (psutil is installed), which can be half the
+        # vCPUs.
+        # `--dist loadfile` keeps each file on one worker, so a module-scoped
+        # fixture is built once.
         run: >-
           python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider
+          -n logical --dist loadfile
           ${{ runner.os == 'Linux' && format('--junitxml="{0}/ubuntu-scripts-tests.xml"', runner.temp) || '' }}
 
       - name: Upload Ubuntu scripts JUnit report
@@ -238,5 +245,8 @@ jobs:
 
       - name: Run tests/scripts
         # pytest.ini's addopts add coverage flags for src/python; tests/scripts
-        # is not in its testpaths, so override them.
-        run: python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider
+        # is not in its testpaths, so override them. One xdist worker per
+        # logical CPU, each file on one worker (see `scripts-tests` above).
+        run: >-
+          python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider
+          -n logical --dist loadfile

@@ -1,15 +1,15 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-25T09:25:15Z",
+  "generated_at": "2026-05-19T00:00:00Z",
   "totals": {
-    "executable": 254,
+    "executable": 255,
     "needs_placeholder": 7,
     "skip_warranted": 245,
-    "total": 506
+    "total": 507
   },
   "by_language": {
     "bash": {
-      "executable": 191,
+      "executable": 192,
       "needs_placeholder": 7,
       "skip_warranted": 44
     },
@@ -212,6 +212,19 @@
       "hash_sha1": "5eaa9a3bb62c0ed751915d5c9112458f3d9820a2"
     },
     {
+      "file": "docs/ci/circleci-pilot.md",
+      "line_start": 681,
+      "line_end": 685,
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "3fd0747ee595cd09471bd361138a5a0917250890"
+    },
+    {
       "file": "docs/ci/dev-failure-notifier.md",
       "line_start": 112,
       "line_end": 116,
@@ -241,8 +254,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 360,
-      "line_end": 367,
+      "line_start": 385,
+      "line_end": 392,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -256,8 +269,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 373,
-      "line_end": 380,
+      "line_start": 398,
+      "line_end": 405,
       "language_raw": "yaml",
       "language": "unknown",
       "category": "skip_warranted",
@@ -271,8 +284,8 @@
     },
     {
       "file": "docs/ci/pr-vs-dev-matrix.md",
-      "line_start": 418,
-      "line_end": 422,
+      "line_start": 443,
+      "line_end": 447,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
@@ -5961,8 +5974,8 @@
     },
     {
       "file": "docs/reference/pua-test-matrix.md",
-      "line_start": 133,
-      "line_end": 136,
+      "line_start": 137,
+      "line_end": 140,
       "language_raw": "bash",
       "language": "bash",
       "category": "executable",
