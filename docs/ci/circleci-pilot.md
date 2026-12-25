@@ -437,6 +437,7 @@ gate が対応表の job について CircleCI の結果も読む。
 
 | 状態 | 判定 |
 |---|---|
+| その commit に、対応表の workflow の `pull_request` の run が無い (paths に当たらず起動しなかった) | ok (CircleCI の status が failure / error なら failure) |
 | Actions の job が実行中 | pending |
 | Actions の job が success | ok |
 | Actions の job が失敗・cancelled など | ok (その workflow 自身の結論が集計で gate を落とす) |
@@ -446,6 +447,9 @@ gate が対応表の job について CircleCI の結果も読む。
 
 判断は repo 変数ではなく、実際に走った結果で行う。PR が開いている途中で変数を切り替えても、
 Actions でも CircleCI でも走っていない job は pending のまま残り、緑にはならない。
+ただし workflow 自体が起動しなかった (run が無い) job は要らない。GitHub は 1 つの event の run を一度に作るので、
+run が無いのは paths に当たらなかったときで、CircleCI も同じ paths で緑で止まる。これが無いと、対応表に
+job が加わる前に開いた PR (CircleCI の config にその job が無い) が、gate で止まったままになる (#1438 の後に起きた)。
 `pull_request` の run が無い commit と fork の PR は、この検査の対象外 (ok) とする。fork の PR では
 GitHub App pipeline が起動せず (CircleCI の仕様)、workflow も job を外さないので、今までどおり
 Actions だけで回り、集計がその job を見る。
