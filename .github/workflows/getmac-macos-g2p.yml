@@ -1,0 +1,34 @@
+name: GetMac macOS G2P
+
+# Keep the GetMac allocation opt-in and separate from required PR checks.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: getmac-macos-g2p
+  cancel-in-progress: false
+
+jobs:
+  g2p:
+    if: github.repository == 'ayutaz/piper-plus' && github.ref == 'refs/heads/dev'
+    runs-on: getmac-sequoia
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Check the Apple toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          rustc -Vv
+
+      - name: Test the native G2P library
+        working-directory: src/rust
+        run: cargo test --locked -p piper-plus-g2p --all-features

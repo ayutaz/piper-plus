@@ -176,8 +176,54 @@ jobs:
         save-if: false
     - run: cargo check --workspace --all-features
 
+  # A pull request runs the macOS entries of `test` and `python-bindings`
+  # only when a file whose behaviour can differ on macOS changes: the
+  # actions it runs, the workspace manifests and lock (the
+  # ORT binaries and native dependencies resolve per platform), the
+  # piper-python build configuration (pyo3 links differently on macOS) and
+  # the sources with a `target_os = "macos"` branch. Other
+  # Rust changes run Ubuntu and Windows on the pull request and macOS on the
+  # push to dev (docs/ci/pr-vs-dev-matrix.md). The entries are left out of
+  # the matrix (a matrix entry cannot be skipped by `if:`); the Required
+  # Status Check Gate decides by workflow.
+  # tests/scripts/test_pr_macos_job_selection.py checks that every source
+  # with a macOS branch is in the filter. A change to this workflow alone
+  # (most add a path) runs macOS on the push to dev.
+  #
+  # No `pull-requests: read`: the workflow is also a `workflow_call` target,
+  # and a called job that asks for more than its caller grants fails the run.
+  # With `token: ''` the filter diffs against the base commit with git.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          token: ''
+          filters: |
+            macos:
+              - '.github/actions/fetch-campplus/**'
+              - '.github/actions/check-test-skips/**'
+              - 'src/rust/Cargo.toml'
+              - 'src/rust/Cargo.lock'
+              - 'src/rust/piper-core/Cargo.toml'
+              - 'src/rust/piper-cli/Cargo.toml'
+              - 'src/rust/piper-plus-g2p/Cargo.toml'
+              - 'src/rust/piper-python/Cargo.toml'
+              - 'src/rust/piper-python/pyproject.toml'
+              - 'src/rust/piper-core/src/device.rs'
+              - 'src/rust/piper-core/src/model_download.rs'
+              - 'src/rust/piper-core/tests/test_model_download.rs'
+
   test:
     name: tests (${{ matrix.os }})
+    needs: changes
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -198,6 +244,10 @@ jobs:
             '["macos-latest","windows-latest"]' ||
             '["ubuntu-24.04","macos-latest","windows-latest"]'
           ) }}
+        # macOS on a pull request only when a macOS input changes (the
+        # `changes` job above). Off a pull request `changes` reads `true`.
+        exclude:
+          - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
     defaults:
       run:
         working-directory: src/rust
@@ -448,6 +498,7 @@ jobs:
   python-bindings:
     # Retain the original Ubuntu / 3.13 check name for existing status gates.
     name: ${{ matrix.os == 'ubuntu-24.04' && matrix.python == '3.13' && 'piper-plus-python build' || format('piper-plus-python build ({0}, {1})', matrix.os, matrix.python) }}
+    needs: changes
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -480,6 +531,10 @@ jobs:
             python: '3.12'
           - os: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || '' }}
             python: '3.14'
+          # macOS 3.13 on a pull request only when a macOS input changes
+          # (the `changes` job above).
+          - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
+            python: '3.13'
     defaults:
       run:
         working-directory: src/rust/piper-python
