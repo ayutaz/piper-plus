@@ -10,7 +10,7 @@ cancel され、PR の CI が赤くなっていました。
 回します。dev の push で回る組み合わせが失敗すると、
 [dev-failure-notifier](dev-failure-notifier.md) が 1 件の Issue (`[ci-failure] dev CI failures`)
 の表に載せます。PR で見えなかった組み合わせの失敗は、マージ後にこの Issue で気づく、
-という前提です。
+という前提です。同じリポジトリから dev への PR では、Linux の job の一部を GitHub Actions ではなく CircleCI で回します (下の「[Linux の job の一部を CircleCI で回す](#linux-の-job-の一部を-circleci-で回す)」)。
 
 ## 決まり
 
@@ -126,6 +126,7 @@ Linux の job (PR が変えたファイルで決まる):
 | `csharp-ci.yml` (`culture-de-de`) | Ubuntu で 1 job、de-DE (毎回) | 同じ | ほかの job は en-US か invariant culture で動き、`CultureInfo.InvariantCulture` を渡し忘れた数値の解析や書式 ("0.8" が 8 になる、#1236) を見つけられない。`LANG` / `LC_ALL` で `CurrentCulture` を de-DE にし、テストが起動する CLI のプロセスにも渡る。`PIPER_PLUS_EXPECT_CULTURE` で `CultureEnvironmentTests` が culture の効いていない runner を落とす。culture の不具合は OS に依存しないので Linux の 1 job だけ |
 | `test-webassembly.yml` (`test-openjtalk-web`) | Node 24 (engines の下限) | Node 26 も足す | npm の本体 `piper-plus` も G2P パッケージと同じく新しい LTS で試す。coverage と build の artifact は Node 24 の job だけが上げる |
 | `_build-linux-arm64.yml` (`test-arm64-tts` から呼ぶ) | Debian bullseye / trixie | bookworm も足す (release の `dev-build-all.yml` も全部) | glibc の下限と最新を PR で見る |
+| `build-linux-armv7.yml` (`Build Linux ARMv7`、QEMU) | ARMv7 に固有のファイル (`cmake/linux-armv7-toolchain.cmake`、`cmake/OnnxRuntime.cmake`、`cmake/OnnxRuntimeArmv7.cmake`、`CMakeLists.txt`、`scripts/build_ort_armv7.sh`、workflow 自身と、それが動かす action・script・data) が変わったときだけ (以前は `src/cpp/**` と `cmake/**` の全部でも回っていた) | `src/cpp/**`、`cmake/**`、`VERSION` を足した paths (push を新設。以前は dev では `dev-build-all.yml` の dispatch と release でしか回らなかった)。release の `dev-build-all.yml` も全部 | 1 回 40 分超の QEMU の build で、2026-12-22〜24 の PR の Linux runner 分の 12.7% を占めていた。一般の C++ の変更は PR で `ci.yml` の `cpp-tests` と ARM64 / multilingual の TTS が build し、ARMv7 は dev の push で見る。dev の run は取り消さず (SDK のキャッシュを保存する)、待っている run だけを新しい push と入れ替える |
 | `test-multilingual-tts.yml` / `test-japanese-tts.yml` / `test-arm64-tts.yml` | C++ の build に入るファイル (`src/cpp/**`、`CMakeLists.txt`、`cmake/**`、`VERSION`、`voices.json`、G2P の data、`build-piper.yml` が使う action と script) が変わったとき | 以前の PR と同じ `src/**` に CMake などを足したもの (`test-japanese-tts` は push を新設) | ほかのランタイムのファイルは C++ の CLI に入らない。CMake だけの変更は以前は PR で回っていなかった |
 | `build-all-platforms.yml` | 同上 (以前は文書以外の全部の変更) | 同上 (以前は文書以外の全部の push) | 同上 |
 | `test-arm64-multilingual.yml` (PR だけ) | C++ の build に入るファイル (以前は `src/**`) | (PR だけの workflow) | Dockerfile の builder は全部のファイルを copy するが、build するのは CMake だけ |
@@ -189,7 +190,7 @@ Linux の job (PR が変えたファイルで決まる):
   だけ回す。それ以外の PR では job の `if:` で skipped になる。必須ゲートの CircleCI 経路の検査
   (`scripts/check_circleci_required_route.py` の `_scripts_tests_state`) は、Windows / macOS の
   job が skipped なら通し、無い・失敗・cancelled なら失敗にする。matrix の要素は外すと job が
-  無くなり、skip と区別できないので、job を分けた。
+  無くなり、skip と区別できないので、job を分けた。repo 変数 `CIRCLECI_PR_OFFLOAD` が `false` でないあいだ (未設定を含む)、同じリポジトリから dev への PR では Ubuntu の軸 (`tests/scripts (ubuntu-latest)`) も外れ、CircleCI の `scripts-tests-ubuntu` が代わりに回る (下の「Linux の job の一部を CircleCI で回す」)。
 - `python-license.yml`: macOS / Windows の wheel consumer は、パッケージのファイル (`pyproject.toml`、
   `uv.lock`、`VERSION`、`setup.py` / `setup.cfg` / `MANIFEST.in`、`requirements*.txt`、ライセンスの
   ファイル、consumer の script、workflow 自身) が変わった PR だけで回す。dev の push と release の
@@ -376,3 +377,20 @@ build する場所を 1 つにした (`tests/scripts/test_docker_pr_amd64_only.p
 - `e2e-issue-426.yml` も python-inference の Dockerfile を build するが、残す。起動する
   `src/python_run/**` や fixture の変更では `docker-build.yml` は起動しない (起動させると、Python の
   ランタイムの変更のたびに Python 系の image を全部 build する)。
+
+## Linux の job の一部を CircleCI で回す
+
+GitHub Actions の同時実行の枠 (全体 20 本) はアカウントの全リポジトリで共有なので、PR が並ぶと
+Linux の job が長く待ちます。CircleCI の公開リポジトリ向けの無料枠は Linux が大きく (月 400,000
+credit、同時 30 本)、macOS / Windows は小さいので、Linux の job だけを分けます。
+
+- 同じリポジトリから dev への PR では、対応表 [`.circleci/offload.toml`](../../.circleci/offload.toml)
+  に載った Linux の job を CircleCI (`.circleci/pr-offload.yml`) で回す。CircleCI は GitHub App
+  pipeline の trigger で PR ごとに自動で起動し、結果は commit status `ci/circleci: <job>` になる。
+- repo 変数 `CIRCLECI_PR_OFFLOAD` が `false` でないあいだ (未設定を含む)、対応表の Actions の job は PR の run から外れる。
+  fork の PR (CircleCI が起動しない) と dev への push では外れず、Actions で回る。
+- `required-gate/all-workflows` は、対応表の job ごとに「Actions の job の success」か「CircleCI の
+  status の success」のどちらかを求める (`scripts/check_circleci_offload.py`)。どちらも無ければ
+  pending、CircleCI が失敗なら failure で、変数を途中で切り替えても緑にはならない。
+- job を対応表に足すとき、有効化・停止の手順、判定の細部、credit の見積もりは
+  [circleci-pilot.md の「PR offload」](circleci-pilot.md#pr-offload) に従う。
