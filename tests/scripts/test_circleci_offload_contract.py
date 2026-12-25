@@ -111,3 +111,52 @@ def test_path_check_reads_the_head_recorded_before_the_merge():
     stop = doc["commands"]["stop-unless-workflow-paths"]["steps"][0]["run"]["command"]
     assert "/tmp/pr-head-sha" in stop
     assert "\"HEAD^1\"" not in stop  # not passed to git
+
+
+def _apt_packages(script: str) -> set[str]:
+    """The package names of the `apt-get install` lines in ``script``."""
+    joined = script.replace("\\\n", " ")
+    found: set[str] = set()
+    for line in joined.splitlines():
+        if "apt-get" in line and " install " in line:
+            words = line.split(" install ", 1)[1].split()
+            found |= {w for w in words if not w.startswith("-")}
+    return found
+
+
+def test_cpp_abi_check_installs_the_workflow_tools():
+    """The CircleCI job builds and compares with the same tools as Actions."""
+    wf = yaml.safe_load((WORKFLOWS / "cpp-abi-check.yml").read_text(encoding="utf-8"))
+    step = next(
+        s
+        for s in wf["jobs"]["abi-check"]["steps"]
+        if str(s.get("name", "")).startswith("Install abi-dumper")
+    )
+    want = _apt_packages(step["run"])
+    job = _circle()["jobs"]["cpp-abi-check"]
+    text = "\n".join(
+        s["run"]["command"] for s in job["steps"] if isinstance(s, dict) and "run" in s
+    )
+    assert want and want <= _apt_packages(text), sorted(want - _apt_packages(text))
+
+
+def test_cpp_abi_check_configures_like_the_workflow_and_builds_with_two_jobs():
+    wf_text = (WORKFLOWS / "cpp-abi-check.yml").read_text(encoding="utf-8")
+    job = yaml.safe_dump(_circle()["jobs"]["cpp-abi-check"])
+    for flag in re.findall(r"-D[A-Z_]+=\w+", wf_text):
+        assert flag in job, flag
+    # `nproc` is the host's CPU count in a CircleCI Docker job.
+    assert "nproc" not in job
+    assert job.count("-j2") == 2
+    assert _circle()["jobs"]["cpp-abi-check"]["resource_class"] == "medium"
+
+
+def test_cpp_abi_check_pull_request_paths_are_within_the_dev_push_paths():
+    """A pull request checks only the files that decide the C ABI; a push to
+    dev checks every C++ / CMake change, so the narrow paths miss nothing on
+    dev (tests/scripts/test_dev_push_triggers.py checks the general rule)."""
+    wf = yaml.safe_load((WORKFLOWS / "cpp-abi-check.yml").read_text(encoding="utf-8"))
+    on = wf.get("on", wf.get(True))
+    assert "src/cpp/piper_plus.h" in on["pull_request"]["paths"]
+    assert "src/cpp/**" in on["push"]["paths"]
+    assert on["push"]["branches"] == ["dev"]
