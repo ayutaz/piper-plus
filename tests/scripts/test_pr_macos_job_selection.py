@@ -12,10 +12,10 @@ start only on a C++ build input (docs/ci/pr-vs-dev-matrix.md):
   run when one of the files they read changes. Their result cannot change
   while those files do not, so the workflow (pull requests only) needs no
   push to dev for them.
-* ``build-all-platforms.yml``, ``test-arm64-multilingual.yml``,
-  ``test-japanese-tts.yml``, ``test-multilingual-tts.yml``: start on a C++
-  build input (CMake, ``src/cpp``, the data CMake reads), not on another
-  runtime's sources.
+* ``test-arm64-multilingual.yml``, ``test-japanese-tts.yml``,
+  ``test-multilingual-tts.yml``: start on a C++ build input (CMake,
+  ``src/cpp``, the data CMake reads), not on another runtime's sources.
+  ``build-all-platforms.yml`` builds the same on a push to dev only.
 * ``g2p-wasm-ci.yml``: a pull request runs Ubuntu and Windows; a push to dev
   adds macOS.
 * ``scripts-tests.yml``: a pull request runs macOS (bash 3.2, BSD tools) only
@@ -100,15 +100,21 @@ CASES = {
     },
     "cpp-source": {
         "files": ["src/cpp/piper.cpp"],
-        "runs": {JA_MAC, ML_LINUX, BUILD_ALL_LINUX, ARM64_ML},
-        "skips": {IOS_SMOKE, CAPI},
-        "dev": set(),
+        "runs": {JA_MAC, ML_LINUX, ARM64_ML},
+        # The Linux build-all-platforms build is the build-piper.yml Release
+        # build the Japanese / multilingual TTS jobs already run on Ubuntu,
+        # so it runs on a push to dev only.
+        "skips": {IOS_SMOKE, CAPI, BUILD_ALL_LINUX},
+        "dev": {BUILD_ALL_LINUX},
     },
     "cmake": {
         "files": ["CMakeLists.txt"],
-        "runs": {JA_MAC, ML_LINUX, BUILD_ALL_LINUX, ARM64_ML},
-        "skips": {IOS_SMOKE, CAPI},
-        "dev": set(),
+        "runs": {JA_MAC, ML_LINUX, ARM64_ML},
+        # The Linux build-all-platforms build is the build-piper.yml Release
+        # build the Japanese / multilingual TTS jobs already run on Ubuntu,
+        # so it runs on a push to dev only.
+        "skips": {IOS_SMOKE, CAPI, BUILD_ALL_LINUX},
+        "dev": {BUILD_ALL_LINUX},
     },
     "ios-stub": {
         "files": ["src/cpp/openjtalk_ios_stub.c"],

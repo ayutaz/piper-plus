@@ -93,11 +93,18 @@ jobs:
       - run: python tests/fixtures/cli_consumer/build_fixture.py /tmp/cli-fixture
       - uses: dtolnay/rust-toolchain@stable
         if: matrix.runtime == 'rust'
+      # Restores the Linux debug-test entry rust-tests.yml's `test` job saves
+      # (shared-key "test") and writes none of its own. rust-cache hashes every
+      # CARGO* variable into the key, so CARGO_TERM_COLOR matches
+      # rust-tests.yml's (docs/ci/actions-cache.md).
       - uses: Swatinem/rust-cache@v2
         if: matrix.runtime == 'rust'
+        env:
+          CARGO_TERM_COLOR: always
         with:
           workspaces: src/rust -> target
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          shared-key: test
+          save-if: false
       - name: Build and test Rust composition
         if: matrix.runtime == 'rust'
         run: |

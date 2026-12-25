@@ -34,7 +34,7 @@ paths があると push が何週間も来ないことがあり、schedule の r
 | 書き込み元 | 書き方 |
 |---|---|
 | `actions/cache` | 使わない。`actions/cache/restore` (`id` を付ける) と、`if: github.ref == 'refs/heads/dev' && steps.<id>.outputs.cache-hit != 'true'` を付けた `actions/cache/save` (`key: ${{ steps.<id>.outputs.cache-primary-key }}`) に分ける。restore に `if:` があるときは、save の `if:` にも同じ条件を入れる |
-| `Swatinem/rust-cache` | `save-if: ${{ github.ref == 'refs/heads/dev' }}`。`shared-key` で別の job の entry を読むだけの job は `save-if: false` (下記) |
+| `Swatinem/rust-cache` | 書くのは [決まった job だけ](#rust-の-entry-を書く-job-を絞る)。その job は `save-if: ${{ github.ref == 'refs/heads/dev' }}` (matrix は `&&` で 1 つに絞る)。ほかはすべて `save-if: false` で、`shared-key` で別の job の entry を読むか、何も読まない |
 | `astral-sh/setup-uv` | `save-cache: ${{ github.ref == 'refs/heads/dev' }}` |
 | `actions/setup-go` | `cache: false` にする。`./.github/actions/go-cache` の `mode: restore` を setup-go の直後に、`mode: save` を job の最後に置く |
 | `actions/setup-node` | `cache:` は使わず、`package-manager-cache: false` にする。npm のキャッシュが要るなら `./.github/actions/npm-cache` を使う (置き方は go-cache と同じ) |
@@ -73,10 +73,11 @@ dev で動かない workflow にある `actions/cache/restore` と、cache 用�
 | release-shared-lib と swift-g2p-ci の cbindgen | Actions キャッシュをやめた。`cargo binstall` でビルド済みを入れる ([cargo のツール](#cargo-のツールはビルド済みを入れる)) |
 | g2p-go-publish の go-cache | 例外。Linux の entry は codeql.yml (schedule) が保存する。無いときは、module proxy からダウンロードするだけ |
 
-`Swatinem/rust-cache` の key には job id が入ります。このため、PR だけで動く job
-(integration-tests-issue-426、public-api-diff) と、
-tag や dispatch で動く release 系の job は、dev の entry を見つけられません。
-これらは保存もしないので、キャッシュは効いていません (容量も使いません)。
+`Swatinem/rust-cache` の key には job id が入ります。このため、PR だけで動く
+public-api-diff と、tag や dispatch で動く release 系の job (release-rust、g2p-rust-publish)
+は、dev の entry を見つけられません。これらは `save-if: false` で保存もしないので、
+キャッシュは効いていません (容量も使いません)。PR だけで動く integration-tests-issue-426 は、
+`shared-key: test` で rust-tests.yml の `test` が保存する Linux の entry を読みます。
 
 例外として、`piper-plus-cli` の release build (`cargo build --release -p piper-plus-cli`) は、
 `shared-key: piper-plus-cli-release` と `workspaces: src/rust -> target` で 1 つの entry を使います。
@@ -84,7 +85,9 @@ tag や dispatch で動く release 系の job は、dev の entry を見つけ�
 `public-base-runtime.yml`、`cli-help-extract.yml` の 3 本から呼ばれます。shared-key を付けると
 key から job id が外れるので、呼ぶ job が違っても同じ entry を読みます。以前は 3 本が
 別々の key (`multi-runtime-rtf-rust-*`、`cargo-cli-help-*`、rust-cache の既定) で同じ build を
-保存していました。`tests/scripts/test_build_cli_action.py` が、rust-cache がこの 1 か所だけにあることを検査します。
+保存していました。`tests/scripts/test_build_cli_action.py` が、呼ぶ 3 本の workflow に rust-cache が無いことと、composite の中の rust-cache が 1 つであることを検査します。
+`runtime-parity-deep.yml` の `dump-rust` も同じ `cargo build --release -p piper-plus-cli` をするので、
+この entry を `save-if: false` で読みます。
 `setup-uv` の key には workflow や job が入らないので、同じ Python の版であれば、
 PR だけで動く job も dev の entry を読めます。
 `setup-gradle` の Gradle User Home の key (`gradle-home-v2|<OS>|<job id>[...]`) には
@@ -215,6 +218,61 @@ googletest の取得が CRYPT_E_REVOCATION_OFFLINE で落ちました。
 ExternalProject_Add に `DOWNLOAD_TRIES` という option はありません
 (書くと直前の `TLS_VERIFY` の値に混ざり、TLS の検証が無効になっていました)。
 
+## Rust の entry を書く job を絞る
+
+dev だけが書くようにしても、dev 自身が書く量が 10 GB を超えていました。2026-12-25 の
+内訳 (`gh api repos/<owner>/<repo>/actions/caches`) は次のとおりです。50 本、10.48 GB で、
+すべて `refs/heads/dev` の entry でした。一番古い entry も前日 (2026-12-24) に作られたもので、
+1 日もたたずに入れ替わっていました。
+
+| 接頭辞 | 本数 | 大きさ |
+|---|---|---|
+| `v0-rust-` (rust-cache) | 9 | 6.91 GB |
+| `*-nuget-` (csharp-ci) | 2 | 1.10 GB |
+| `pip-` (scripts-tests) | 3 | 0.60 GB |
+| `setup-uv-` | 8 | 0.41 GB |
+| `buildkit-blob-` / `index-` (docker-build) | 12 | 0.35 GB |
+| `uv-venv-precommit-` | 1 | 0.29 GB |
+| `wavlm-base-plus-` (python-tests) | 1 | 0.22 GB |
+| `go-` / `npm-` / `pre-commit-` / campplus / ORT / gitleaks / lychee | 14 | 0.61 GB |
+
+Rust の 9 本は、`test` の Linux (1.60 GB) と Windows (1.09 GB)、`python-bindings` の
+Windows / Linux / macOS (0.96 / 0.88 / 0.88 GB)、`coverage` (0.55 GB)、
+`workspace-all-features-check` (0.37 GB)、`msrv` (0.36 GB)、`wasm-test` (0.22 GB) でした。
+`test` の macOS、`build` の 3 target、wasm の 4 variant、build-cli の release build、
+ccache の entry は、どれも追い出されて残っていませんでした。
+
+PR は dev の entry を読むだけです。PR が読まない dev の entry は、次の dev の run にしか
+効かないのに、PR が読む entry を押し出します。このため、rust-cache を書くのは、PR が
+同じ entry を読む job だけにします。書く job と式は `test_ci_cache_write_policy.py` の
+`RUST_CACHE_WRITERS` に固定し、ほかの rust-cache はすべて `save-if: false` にします。
+
+| job | 扱い | 理由 |
+|---|---|---|
+| `rust-tests.yml` の `test` (3 OS)、`clippy` | 書く | PR が同じ OS で回す。Linux の `test` は shared-key `test` で 4 つの job が読む |
+| `rust-tests.yml` の `python-bindings` | Ubuntu の 3.13 だけが書く | PR は Ubuntu で 3 つの版、macOS と Windows で 1 つずつを回す。macOS / Windows の 2 本 (1.84 GB) をやめる |
+| `rust-tests.yml` の `build` | Linux だけが書く | PR は Linux の target だけを build する |
+| `rust-tests.yml` の `msrv`、`coverage`、`wasm-test`、`wasm-build.yml` の `wasm-test` | 書かない | ほかの job が読まない entry (合わせて 1.13 GB と wasm-build の分)。PR では毎回 cold build になる |
+| `build-wasm-reusable.yml` の `build` | multilingual だけが書く (shared-key `wasm-release`) | 4 variant が 4 本書いていた |
+| `consumer-contracts.yml`、`integration-tests-issue-426.yml` | 書かない。shared-key `test` を読む | 依存の大半が `test` の build と同じ |
+| `runtime-parity-deep.yml` の `dump-rust` | 書かない。shared-key `piper-plus-cli-release` を読む | build-cli と同じ build |
+| `public-api-diff.yml`、`mutation-testing.yml`、`release-rust.yml`、`g2p-rust-publish.yml` | 書かない | dev で動かないか、週 1 回の schedule だけが読む (7 日読まれない entry は消える) |
+
+これで dev が書く Rust の entry は、`test` 3 本、`python-bindings` 1 本、`clippy` 1 本、
+`build` 1 本、g2p-rust-ci の 2 本、wasm 1 本、build-cli 1 本の 10 本になります。
+2026-12-25 に残っていた 9 本のうち 2.97 GB (python-bindings の macOS / Windows、coverage、msrv、wasm-test)
+は書かれなくなります。
+
+### ccache の上限
+
+ccache は既定で 5 GB まで溜めます。`_build-test-cpp.yml` の ccache は `restore-keys` で
+前の entry を復元し、key (CMakeLists.txt の hash) が変わると保存し直すので、entry が
+少しずつ大きくなります。job の `env:` に `CCACHE_MAXSIZE: 500M` を置き、古い object から
+捨てさせます (2026-12-25 には ccache の entry が追い出されていて、実際の大きさは測れていません)。`test_saved_ccache_has_a_size_limit`
+が、ccache を保存する job に 1G 以下の `CCACHE_MAXSIZE` があることを検査します。
+build-linux-armv7 と pre-commit は、ccache を Actions キャッシュに保存していません
+(armv7 は job の中で使うだけ)。
+
 ## Rust と NuGet の entry を job の間で共有する
 
 `Swatinem/rust-cache` は、既定では job ごとに別の entry を作ります。2026-12-17 には
@@ -224,13 +282,21 @@ ExternalProject_Add に `DOWNLOAD_TRIES` という option はありません
 
 | shared-key | 書く job (dev だけ) | 読むだけの job |
 |---|---|---|
-| `test` (debug の test build、OS ごと) | `rust-tests.yml` の `test` | `g2p-rust-ci.yml` の `test` (stable) と `test-features` |
+| `test` (debug の test build、OS ごと) | `rust-tests.yml` の `test` | `g2p-rust-ci.yml` の `test` (stable) と `test-features`、`consumer-contracts.yml` の `cli` (rust)、`integration-tests-issue-426.yml` の `rust-integration` |
 | `workspace-all-features-check` (`--workspace --all-features` の check / clippy) | `rust-tests.yml` の `clippy` | `rust-tests.yml` の `check` |
+| `piper-plus-cli-release` (`cargo build --release -p piper-plus-cli`) | `./.github/actions/build-cli` | `runtime-parity-deep.yml` の `dump-rust` |
+| `wasm-release` (wasm-pack の release build) | `build-wasm-reusable.yml` の `build` (variant `multilingual`) | 同じ job のほかの 3 variant |
 
 - key には OS、CPU、rustc の版、`CARGO*` などの環境変数が入ります。このため、
-  共有する workflow どうしで `CARGO_TERM_COLOR` などをそろえます。
+  共有する workflow どうしで `CARGO_TERM_COLOR` などをそろえます。workflow の `env:` に
+  無いときは、rust-cache の step の `env:` に書きます (consumer-contracts、integration-tests-issue-426)。
+  `test_shared_key_readers_have_a_writer_with_the_same_key_env` が、読む job ごとに同じ
+  shared-key と同じ環境変数で書く job があることを検査します。
   `g2p-rust-ci.yml` の MSRV (1.88) は rustc が違うので別の entry になります。
   書くのは PR でも回る Ubuntu の 1.88 だけです。
+- wasm の 4 variant は、以前は variant ごとの key (`wasm-<name>`) で 4 本を書いていました。
+  今は multilingual の依存を復元し、feature が違う crate だけを build します。
+  書く job が 1 つなので、variant 間で target が混ざった entry は保存されません。
 - NuGet (`~/.nuget/packages`) の key は `packages.lock.json` のハッシュです
   (`RestorePackagesWithLockFile`)。`csharp-ci.yml` と `mutation-testing.yml` は
   同じ key を使います。`csharp-ci.yml` は CLI の publish の後に保存するので、
@@ -249,6 +315,12 @@ ExternalProject_Add に `DOWNLOAD_TRIES` という option はありません
 - 以前は workspace 全体を `uv sync --frozen` で入れていて、CUDA 版の torch を含む
   3.7 GB の venv でした。Rust、ccache、ORT、Gradle のキャッシュが 10 GB の枠から
   追い出されていました。今は disk で約 1.1 GB、キャッシュでは約 0.3 GB です。
+- `astral-sh/setup-uv` のパッケージキャッシュ (`~/.cache/uv`) は使いません (`enable-cache: false`)。
+  2026-12-25 には、venv (289 MB) とは別に 303 MB の entry を dev に書いていました。
+  setup-uv は `uv.lock` の hash の key と完全に一致する entry しか復元しません。
+  `uv.lock` が変わると両方が外れ、変わらなければ venv が当たって `uv sync` は何も取りに行きません。
+  どちらの場合も、パッケージキャッシュは読まれません。`.venv` をキャッシュする job で
+  setup-uv のキャッシュを有効にすると、`test_jobs_caching_a_venv_do_not_also_cache_uv_packages` が落ちます。
 - hook は `UV_NO_SYNC=1` で動かします。`--no-sync` を付けずに `uv run` する hook
   (pre-push-contract-gates) が、workspace 全体を同期しないようにするためです。
   `src/python/g2p` は自分の `uv.lock` を持つので、その `.venv` も sync step で作ります。

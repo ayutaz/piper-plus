@@ -15,7 +15,7 @@ gate、release check、helper のテストを `tests/scripts` 全体で実行し
 | 起動 | PR / `dev`・`main` push | 手動 parameter のみ、default off |
 | OS / Python | Ubuntu runner / Python 3.13 | `cimg/python:3.13` |
 | install | `scripts/requirements_scripts_tests.txt` | 同じ requirements file |
-| test | `pytest tests/scripts -q -o addopts= -p no:cacheprovider` + Linux の orphan gate | 同じ test command + JUnit XML + orphan gate |
+| test | `pytest tests/scripts -q -o addopts= -p no:cacheprovider -n logical --dist loadfile` (pytest-xdist で論理 CPU 数の worker、ファイル単位に配る) + Linux の orphan gate | xdist を付けない同じ test command (`small` は 1 vCPU) + JUnit XML + orphan gate |
 | resources | Actions の既存設定 | CircleCI `small` |
 | upload | Actions の既存挙動 | test results のみ。artifact、secret、context は無し |
 | required status | `ci-required` / `required-gate/all-workflows` | 追加しない |

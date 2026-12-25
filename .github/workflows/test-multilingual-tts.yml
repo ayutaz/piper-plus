@@ -122,6 +122,11 @@ jobs:
       # Builds and runs the C++ unit tests (non-blocking) where the dictionary
       # tests run, as the dictionary build did. Windows builds only the
       # `piper` target, so ctest would find no test binaries there.
-      include-tests: ${{ matrix.os != 'windows-latest' }}
+      # Not on a pull request: build-piper.yml ignores a ctest failure
+      # (`|| echo "Some tests failed, but continuing..."`), and ci.yml's
+      # cpp-tests builds the same tests and fails on them (Ubuntu Release /
+      # Debug, macOS Release on a pull request). The E2E steps run the
+      # packaged binaries, not the test build (docs/ci/pr-vs-dev-matrix.md).
+      include-tests: ${{ github.event_name != 'pull_request' && matrix.os != 'windows-latest' }}
       artifact-name: piper-multilingual-${{ matrix.os }}-${{ github.sha }}
       e2e: multilingual

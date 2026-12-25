@@ -38,7 +38,6 @@
 | `build-piper.yml` の `build` (`inputs.timeout-minutes` の既定値) | 12.7 / 13.2 (辞書テスト用) | 45 |
 | `trivy-container-scan` の `scan` / `scan-trials` | 20.0 / 22.9 (python-inference) | 60 |
 | `trivy-container-scan` の `scan-heavy` | 6.8 / 6.8 | 30 |
-| `docker-build` の `test-cpp-unit-tests` (`docker-test` から移した) | 9.9 / 10.2 | 30 |
 | `security-audit` の `trivy-docker-scan` | 6.5 / 8.9 | 30 |
 | `security-audit` の `cargo-audit` (計測はキャッシュ miss で cargo install していたとき。今はビルド済みを入れる) | 3.3 / 3.4 | 20 |
 | `deploy-webassembly-demo` の `build` / `deploy` | 3.6 / 2.3 | 30 / 15 |

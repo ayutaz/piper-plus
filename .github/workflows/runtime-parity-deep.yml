@@ -152,10 +152,14 @@ jobs:
     steps:
       - uses: actions/checkout@v6.1.0
       - uses: dtolnay/rust-toolchain@stable
+      # The same `cargo build --release -p piper-plus-cli` as
+      # ./.github/actions/build-cli: restore its entry (shared-key
+      # piper-plus-cli-release) and leave the write to it (docs/ci/actions-cache.md).
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust -> target
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          shared-key: piper-plus-cli-release
+          save-if: false
 
       - name: Build piper-plus-cli (release)
         run: cargo build --release -p piper-plus-cli
@@ -371,7 +375,9 @@ jobs:
 
   compare:
     needs: [dump-python, dump-rust, dump-go, dump-csharp, dump-cpp, dump-wasm]
-    if: always()
+    # Not after a cancelled run (a newer push replaced it); a failed dump
+    # still gets its comparison.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
