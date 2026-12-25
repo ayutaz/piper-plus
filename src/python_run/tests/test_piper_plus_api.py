@@ -350,25 +350,29 @@ class TestPiperPlusSynthesize:
 
 @pytest.mark.unit
 class TestPiperPlusSynthesizeValidation:
-    """PiperPlus.synthesize raises ValueError for invalid scale parameters."""
+    """PiperPlus.synthesize raises ValueError for invalid scale parameters.
 
-    def test_raises_when_noise_scale_is_zero(self, tmp_path):
+    Ranges: docs/spec/inference-input-contract.toml [scales]; the shared
+    boundary cases are in test_scale_range.py.
+    """
+
+    def test_raises_when_noise_scale_is_negative(self, tmp_path):
         tts = _build_tts(tmp_path)
-        tts.noise_scale = 0.0
+        tts.noise_scale = -0.1
 
         with pytest.raises(ValueError, match="noise_scale"):
             tts.synthesize("hello")
 
     def test_raises_when_noise_scale_exceeds_upper_bound(self, tmp_path):
         tts = _build_tts(tmp_path)
-        tts.noise_scale = 2.1
+        tts.noise_scale = 5.1
 
         with pytest.raises(ValueError, match="noise_scale"):
             tts.synthesize("hello")
 
-    def test_raises_when_length_scale_below_lower_bound(self, tmp_path):
+    def test_raises_when_length_scale_is_zero(self, tmp_path):
         tts = _build_tts(tmp_path)
-        tts.length_scale = 0.05
+        tts.length_scale = 0.0
 
         with pytest.raises(ValueError, match="length_scale"):
             tts.synthesize("hello")
@@ -389,15 +393,15 @@ class TestPiperPlusSynthesizeValidation:
 
     def test_raises_when_noise_w_exceeds_upper_bound(self, tmp_path):
         tts = _build_tts(tmp_path)
-        tts.noise_scale_w = 2.1
+        tts.noise_scale_w = 5.1
 
         with pytest.raises(ValueError, match="noise_w"):
             tts.synthesize("hello")
 
     def test_valid_boundary_noise_scale_does_not_raise(self, tmp_path):
-        """noise_scale=2.0 (upper boundary) should not raise."""
+        """noise_scale=5.0 (upper boundary) should not raise."""
         tts = _build_tts(tmp_path)
-        tts.noise_scale = 2.0
+        tts.noise_scale = 5.0
         tts._phonemize = MagicMock(return_value=([1, 2], [None, None], None))
 
         # Should not raise
@@ -405,7 +409,7 @@ class TestPiperPlusSynthesizeValidation:
         assert isinstance(result, AudioResult)
 
     def test_valid_boundary_length_scale_lower(self, tmp_path):
-        """length_scale=0.1 (lower boundary) should not raise."""
+        """length_scale=0.1 (near the exclusive lower bound) should not raise."""
         tts = _build_tts(tmp_path)
         tts.length_scale = 0.1
         tts._phonemize = MagicMock(return_value=([1, 2], [None, None], None))
