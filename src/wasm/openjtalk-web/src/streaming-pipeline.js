@@ -3,6 +3,8 @@
  * Phase 3: ストリーミング再生
  */
 
+import { throwIfAborted, validateAbortSignal } from "./abort.js";
+
 // --- TextChunker ---
 
 // The rules below are the ones of docs/spec/text-splitter-contract.toml, the
@@ -328,10 +330,22 @@ export class StreamingTTSPipeline {
 
   /**
    * Split text, then pipeline: phonemize chunk N+1 while synthesizing chunk N.
+   *
+   * `options.signal` is checked at chunk boundaries only: before the first
+   * chunk, before each inference and before each chunk is handed over. An
+   * inference that has started runs to its end. Once the signal aborts, no
+   * further chunk is inferred or handed over (the one phonemized ahead is
+   * dropped) and the Promise rejects with `signal.reason`, as fetch() does
+   * (docs/spec/streaming-api-contract.toml `[error_handling.cancellation]`).
+   *
    * @param {string} text
    * @param {string} lang
+   * @param {Object} [options]
+   * @param {AbortSignal} [options.signal]
    */
-  async synthesizeAndPlay(text, lang) {
+  async synthesizeAndPlay(text, lang, options = {}) {
+    const signal = validateAbortSignal(options.signal, "options.signal");
+    throwIfAborted(signal);
     const chunks = TextChunker.split(text, lang);
     if (chunks.length === 0) {
       return;
@@ -342,6 +356,7 @@ export class StreamingTTSPipeline {
 
     for (let i = 0; i < chunks.length; i++) {
       const currentIds = nextPhonemeIds;
+      throwIfAborted(signal);
 
       // Pipeline: synthesize current chunk while phonemizing next chunk
       const synthesizePromise = this._synthesize(currentIds);
@@ -350,6 +365,7 @@ export class StreamingTTSPipeline {
 
       const [audio, nextIds] = await Promise.all([synthesizePromise, phonemizePromise]);
 
+      throwIfAborted(signal);
       this._onAudioChunk(audio);
       nextPhonemeIds = nextIds;
     }

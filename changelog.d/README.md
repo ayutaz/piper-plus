@@ -36,6 +36,9 @@ GitHub 上で衝突するため (`merge=union` は GitHub では効かない)。
 
 - `breaking` の各項目には `docs/migration/v*-to-v*.md` へのリンクを 1 つ以上入れる
   (`scripts/check_migration_xref.py` が検査する。規則は [docs/migration/README.md](../docs/migration/README.md))。
+- 相対リンクは、断片が畳み込まれる先の `CHANGELOG.md` (リポジトリのルート) から見た形で書く
+  (例: `docs/ci/pr-vs-dev-matrix.md`。`../docs/...` ではない)。link-check (lychee) は `changelog.d/` を見ず、
+  `scripts/check_changelog_fragments.py` がルートから見てリンク先があるかを検査する。
 - パッケージ別の changelog (`src/python/g2p/CHANGELOG.md`、`src/wasm/g2p/CHANGELOG.md`、
   `src/wasm/openjtalk-web/CHANGELOG.md`) は、これまでどおり直接編集する。
 
