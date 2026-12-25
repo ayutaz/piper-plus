@@ -31,3 +31,18 @@ gha_job = "Lint and gates"
 circleci_job = "cpp-abi-check"
 workflow = "C++ ABI Compliance Check"
 gha_job = "ABI diff (libpiper_plus.so head vs base)"
+
+[[job]]
+circleci_job = "multilingual-tts-ubuntu"
+workflow = "Test Multilingual TTS"
+gha_job = "Build and test multilingual TTS (ubuntu-latest) / Build on ubuntu-latest"
+
+[[job]]
+circleci_job = "go-unit-test-ubuntu"
+workflow = "Go CI"
+gha_job = "unit-test (ubuntu-24.04)"
+
+[[job]]
+circleci_job = "go-openjtalk"
+workflow = "Go CI"
+gha_job = "openjtalk"

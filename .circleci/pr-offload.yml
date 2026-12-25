@@ -25,6 +25,17 @@ executors:
     working_directory: ~/piper-plus
     environment:
       PYTHONUTF8: "1"
+  ubuntu:
+    # Ubuntu 24.04, the OS of the Actions runner. The cimg images on 22.04
+    # (cimg/go, cimg/rust) have a glibc / libstdc++ too old for the prebuilt
+    # ONNX Runtime and lychee (rust-tests-ubuntu, PR #1438).
+    docker:
+      - image: cimg/base:2026.11-24.04
+    working_directory: ~/piper-plus
+    environment:
+      # Go / uv that scripts/run_workflow_job_steps.py installs; kept with
+      # save_cache.
+      RUN_STEPS_TOOL_CACHE: /home/circleci/.cache/run-workflow-job-steps
 
 commands:
   checkout-merged-with-dev:
@@ -57,7 +68,7 @@ commands:
           # its `pull_request` paths. Read that list from the workflow (no
           # second copy) and end the job green when nothing matches, the
           # result a pull request without that workflow's run has today.
-          # A change to .circleci/ always runs the job.
+          # A change to .circleci/ or to the step runner always runs the job.
           name: Stop unless the pull request changes a << parameters.workflow >> path
           environment:
             OFFLOAD_WORKFLOW: << parameters.workflow >>
@@ -90,7 +101,10 @@ commands:
                 ["git", "diff", "--name-only", base, head], text=True
             ).split()
             print(f"{len(files)} file(s) changed since {base[:12]}")
-            own = any(f.startswith(".circleci/") for f in files)
+            # The step runner and the expression evaluator it uses run every
+            # offloaded job's steps, so a change to them runs every job too.
+            runner_files = {"scripts/run_workflow_job_steps.py", "scripts/ci_job_matrix.py"}
+            own = any(f.startswith(".circleci/") or f in runner_files for f in files)
             sys.exit(0 if own or m.path_filter_passes(spec, files) else 3)
             PY
             rc=$?
@@ -102,10 +116,98 @@ commands:
               exit "$rc"
             fi
 
+  setup-step-runner:
+    description: >-
+      uv and Python 3.13 with PyYAML first on the PATH, for
+      scripts/run_workflow_job_steps.py and the path check (both read the
+      workflow). uv also lets the runner give actions/setup-python the
+      version a step asks for.
+    steps:
+      - run:
+          name: Install uv and Python 3.13 (PyYAML)
+          command: |
+            curl --fail --silent --show-error --location --retry 3 --retry-delay 5 \
+              https://astral.sh/uv/install.sh --output /tmp/uv-install.sh
+            sh /tmp/uv-install.sh
+            export PATH="$HOME/.local/bin:$PATH"
+            uv venv --python 3.13 "$HOME/py313"
+            uv pip install --python "$HOME/py313/bin/python" pyyaml
+            echo 'export PATH="$HOME/py313/bin:$HOME/.local/bin:$PATH"' >> "$BASH_ENV"
+
+  run-workflow-job:
+    description: >-
+      Run one Actions job's steps, read from the workflow at run time, with
+      scripts/run_workflow_job_steps.py (RUNNER_TEMP is /tmp/run-steps/tmp).
+    parameters:
+      workflow:
+        type: string
+      job:
+        type: string
+      args:
+        description: --matrix KEY=VALUE (the leg) and --cpus N (the vCPUs of the resource class)
+        type: string
+        default: ""
+    steps:
+      - run:
+          name: Run the steps of << parameters.workflow >> (job << parameters.job >>)
+          no_output_timeout: 30m
+          command: |
+            # github.event.pull_request.base.sha: the dev the head was merged
+            # with, as Actions compares refs/pull/N/merge with it.
+            python scripts/run_workflow_job_steps.py \
+              --workflow .github/workflows/<< parameters.workflow >> \
+              --job << parameters.job >> << parameters.args >> \
+              --base-sha "$(git rev-parse origin/dev)" \
+              --pr-head-sha "$(cat /tmp/pr-head-sha)" \
+              --out-dir /tmp/run-steps
+      - store_test_results:
+          path: /tmp/run-steps/test-results
+      - store_artifacts:
+          path: /tmp/run-steps/artifacts
+
+  go-prepare:
+    description: >-
+      The build tools of the Actions runner image (cgo for -race, CMake for
+      the OpenJTalk build), and the Go toolchain / module and build caches.
+    parameters:
+      job:
+        type: string
+    steps:
+      - run:
+          name: Install build-essential, CMake and wget (on the Actions runner image)
+          command: |
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+              build-essential cmake wget
+            # A new cache entry each ISO week; the prefix key restores the
+            # newest one in between.
+            date -u +%G-%V > /tmp/go-cache-week
+      - restore_cache:
+          keys:
+            - v1-go-<< parameters.job >>-{{ checksum "src/go/.go-version" }}-{{ checksum "src/go/go.sum" }}-{{ checksum "/tmp/go-cache-week" }}
+            - v1-go-<< parameters.job >>-{{ checksum "src/go/.go-version" }}-
+
+  go-save:
+    parameters:
+      job:
+        type: string
+    steps:
+      - save_cache:
+          key: v1-go-<< parameters.job >>-{{ checksum "src/go/.go-version" }}-{{ checksum "src/go/go.sum" }}-{{ checksum "/tmp/go-cache-week" }}
+          paths:
+            - /home/circleci/.cache/run-workflow-job-steps/go
+            - /home/circleci/go/pkg/mod
+            - /home/circleci/.cache/go-build
+
 jobs:
   scripts-tests-ubuntu:
     # The Ubuntu axis of scripts-tests.yml (`tests/scripts (ubuntu-latest)`).
+    # medium (2 vCPU) with two xdist workers: small (1 vCPU) took 14.6 min
+    # (about 75 credits); two workers on medium take about half the time for
+    # about the same credits. Not `-n auto` / `logical`: in a CircleCI Docker
+    # job the CPU count is the host's.
     executor: python
+    resource_class: medium
     steps:
       - checkout-merged-with-dev
       - run:
@@ -125,6 +227,7 @@ jobs:
           command: |
             mkdir -p test-results/scripts-tests
             python -m pytest tests/scripts -q -o addopts= -p no:cacheprovider \
+              -n 2 --dist loadfile \
               --junitxml=test-results/scripts-tests/junit.xml
       - run:
           name: Check every test file is run by a workflow
@@ -531,6 +634,109 @@ jobs:
               exit 1
             fi
 
+  multilingual-tts-ubuntu:
+    # `Build and test multilingual TTS (ubuntu-latest) / Build on ubuntu-latest`
+    # (test-multilingual-tts.yml calling build-piper.yml, `e2e: multilingual`).
+    # The steps are not copied: scripts/run_workflow_job_steps.py resolves the
+    # caller's matrix leg and `with:` and runs build-piper.yml's steps,
+    # composite actions (ort-cache, tts-e2e-multilingual) included.
+    executor: ubuntu
+    # medium (2 vCPU / 4 GB); `--cpus 2` makes the workflow's
+    # `make -j"$(nproc)"` a -j2 (nproc is the host's CPU count here).
+    resource_class: medium
+    environment:
+      CCACHE_DIR: /home/circleci/.ccache
+      CCACHE_MAXSIZE: 1G
+      CCACHE_COMPRESS: "1"
+    steps:
+      - checkout-merged-with-dev
+      - setup-step-runner
+      - stop-unless-workflow-paths: { workflow: test-multilingual-tts.yml }
+      - run:
+          name: Install ccache and record the cache keys
+          command: |
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends ccache
+            # /usr/lib/ccache first on the PATH wraps every gcc / g++ the
+            # build starts (CMake, the OpenJTalk ExternalProject), without a
+            # change to the workflow's CMake flags. The build tree is at the
+            # same path every run, so ccache hits across runs.
+            echo 'export PATH="/usr/lib/ccache:$PATH"' >> "$BASH_ENV"
+            # A new ccache entry each ISO week and on a CMake change; the
+            # prefix key restores the newest one in between.
+            { date -u +%G-%V; cat CMakeLists.txt cmake/*.cmake; } | sha256sum > /tmp/tts-ccache-key
+            cat .github/workflows/build-piper.yml scripts/prefetch_cmake_deps.py | sha256sum > /tmp/tts-deps-key
+      - restore_cache:
+          keys:
+            - v1-tts-ccache-{{ arch }}-{{ checksum "/tmp/tts-ccache-key" }}
+            - v1-tts-ccache-{{ arch }}-
+      - restore_cache:
+          # The ort-cache entry (RUNNER_TEMP/ort-cache/<package>, a hit for the
+          # runner when present) and the prefetched CMake downloads.
+          keys:
+            - v1-tts-deps-{{ checksum "/tmp/tts-deps-key" }}
+      - run:
+          name: Reset the ccache statistics
+          command: ccache -z
+      - run-workflow-job:
+          workflow: test-multilingual-tts.yml
+          job: build_and_test
+          args: --matrix os=ubuntu-latest --cpus 2
+      - run:
+          name: ccache statistics
+          when: always
+          command: ccache -s || true
+      - save_cache:
+          key: v1-tts-ccache-{{ arch }}-{{ checksum "/tmp/tts-ccache-key" }}
+          paths:
+            - /home/circleci/.ccache
+      - save_cache:
+          key: v1-tts-deps-{{ checksum "/tmp/tts-deps-key" }}
+          paths:
+            - /tmp/run-steps/tmp/ort-cache
+            - /tmp/run-steps/tmp/cmake-deps
+
+  go-unit-test-ubuntu:
+    # `unit-test (ubuntu-24.04)` of go-ci.yml, run from the workflow by
+    # scripts/run_workflow_job_steps.py (setup-go installs src/go/.go-version,
+    # the Codecov upload is skipped: continue-on-error on Actions, no check
+    # reads it).
+    executor: ubuntu
+    resource_class: small
+    steps:
+      - checkout-merged-with-dev
+      - setup-step-runner
+      - stop-unless-workflow-paths: { workflow: go-ci.yml }
+      - go-prepare: { job: unit-test }
+      - run-workflow-job:
+          workflow: go-ci.yml
+          job: unit-test
+          args: --matrix os=ubuntu-24.04 --cpus 1
+      - go-save: { job: unit-test }
+
+  go-openjtalk:
+    # `openjtalk` of go-ci.yml (the pinned Go). The OpenJTalk build is kept
+    # with save_cache, keyed like the workflow's cache (the build script).
+    executor: ubuntu
+    resource_class: small
+    steps:
+      - checkout-merged-with-dev
+      - setup-step-runner
+      - stop-unless-workflow-paths: { workflow: go-ci.yml }
+      - go-prepare: { job: openjtalk }
+      - restore_cache:
+          keys:
+            - v1-go-openjtalk-{{ checksum "src/go/scripts/build-openjtalk.sh" }}
+      - run-workflow-job:
+          workflow: go-ci.yml
+          job: openjtalk
+          args: --matrix go=pinned --cpus 1
+      - go-save: { job: openjtalk }
+      - save_cache:
+          key: v1-go-openjtalk-{{ checksum "src/go/scripts/build-openjtalk.sh" }}
+          paths:
+            - /tmp/run-steps/tmp/openjtalk
+
 workflows:
   pr-offload:
     # Pull request events only (opened / synchronize / reopened ...). The
@@ -542,3 +748,6 @@ workflows:
       - rust-tests-ubuntu
       - lint-gates
       - cpp-abi-check
+      - multilingual-tts-ubuntu
+      - go-unit-test-ubuntu
+      - go-openjtalk

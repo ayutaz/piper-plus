@@ -404,7 +404,10 @@ credit、同時 30 本)、macOS / Windows は小さいので、Linux の job だ
   pending、CircleCI が失敗なら failure で、変数を途中で切り替えても緑にはならない。
 - 今の対応表: `tests/scripts (ubuntu-latest)`、rust-tests の `tests (ubuntu-24.04)`、`Lint and gates`
   (`lint-gates.yml` の `lint`。token や PR の label が要る検査は `lint-github` に分けて Actions に残す)、
-  `ABI diff (libpiper_plus.so head vs base)` (`cpp-abi-check.yml`)。
+  `ABI diff (libpiper_plus.so head vs base)` (`cpp-abi-check.yml`)、Multilingual TTS の Ubuntu の build と
+  E2E (`Build and test multilingual TTS (ubuntu-latest) / Build on ubuntu-latest`。PR ではこの 1 本しか回らない
+  ので job の `if:` で外す)、Go CI の `unit-test (ubuntu-24.04)` と `openjtalk`。`python-tests` の Ubuntu、
+  C# の Ubuntu、Go の `integration-test` は credit の予算で Actions に残した。
 - `cpp-abi-check.yml` は PR では C ABI を決めるファイル (`src/cpp/piper_plus.h`、
   `src/cpp/piper_plus_c_api.cpp`、共有ライブラリの CMake) だけで起動し、dev への push では
   `src/cpp/**`・`cmake/**`・`CMakeLists.txt` の全部で起動する。

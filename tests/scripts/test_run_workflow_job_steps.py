@@ -347,3 +347,348 @@ def test_lychee_is_the_static_musl_build():
     assert "x86_64-unknown-linux-musl" in source
     assert "linux-gnu" not in source
     assert ".sha256" in source
+
+
+# --------------------------------------------------------------------------
+# Matrix legs, reusable workflows and composite actions (the build of
+# test-multilingual-tts.yml and the Go CI jobs)
+# --------------------------------------------------------------------------
+
+
+def _write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs bash steps the way the Linux CircleCI job does; the runner is Linux-only",
+)
+def test_composite_action_gets_inputs_and_returns_outputs(tmp_path):
+    _write(
+        tmp_path / ".github/actions/demo/action.yml",
+        """
+name: demo
+inputs:
+  who: {required: true}
+  greeting: {default: hello}
+outputs:
+  said:
+    value: ${{ steps.say.outputs.text }}
+runs:
+  using: composite
+  steps:
+    - id: say
+      shell: bash
+      run: echo "text=${{ inputs.greeting }} ${{ inputs.who }}" >> "$GITHUB_OUTPUT"
+    - if: inputs.who == 'nobody'
+      shell: bash
+      run: touch should-not-exist
+""",
+    )
+    rc = _job(
+        tmp_path,
+        [
+            {"id": "d", "uses": "./.github/actions/demo", "with": {"who": "ci"}},
+            {"run": 'printf "%s" "${{ steps.d.outputs.said }}" > got.txt'},
+        ],
+    )
+    assert rc == 0
+    assert (tmp_path / "got.txt").read_text() == "hello ci"
+    assert not (tmp_path / "should-not-exist").exists()
+    # The composite's own step ids do not leak into the job's `steps`.
+    assert "say" not in runner._STATE.steps
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs bash steps the way the Linux CircleCI job does; the runner is Linux-only",
+)
+def test_a_failing_composite_fails_its_step_unless_continue_on_error(tmp_path):
+    _write(
+        tmp_path / ".github/actions/bad/action.yml",
+        "runs:\n  using: composite\n  steps:\n    - shell: bash\n      run: exit 4\n",
+    )
+    assert (
+        _job(tmp_path, [{"uses": "./.github/actions/bad"}, {"run": "touch after"}]) == 1
+    )
+    assert not (tmp_path / "after").exists()
+    rc = _job(
+        tmp_path,
+        [
+            {"id": "b", "uses": "./.github/actions/bad", "continue-on-error": True},
+            {"if": "steps.b.outcome == 'failure'", "run": "touch after"},
+        ],
+    )
+    assert rc == 0
+    assert (tmp_path / "after").exists()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs bash steps the way the Linux CircleCI job does; the runner is Linux-only",
+)
+def test_job_defaults_custom_shells_and_hash_files(tmp_path):
+    _write(tmp_path / "sub" / "a.txt", "a")
+    doc = {
+        "jobs": {
+            "j": {
+                "defaults": {"run": {"working-directory": "sub"}},
+                "steps": [
+                    {"shell": "bash -e {0}", "run": "false | true; pwd > here.txt"},
+                    {
+                        "env": {
+                            "H": "${{ hashFiles('sub/a*') }}|${{ hashFiles('none/*') }}"
+                        },
+                        "run": 'printf "%s" "$H" > hash.txt',
+                    },
+                ],
+            }
+        }
+    }
+    assert runner.run_job(_run(tmp_path), doc, "j") == 0
+    assert (tmp_path / "sub" / "here.txt").read_text().strip() == str(tmp_path / "sub")
+    import hashlib
+
+    want = hashlib.sha256(hashlib.sha256(b"a").digest()).hexdigest()
+    assert (tmp_path / "sub" / "hash.txt").read_text() == f"{want}|"
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs bash steps the way the Linux CircleCI job does; the runner is Linux-only",
+)
+def test_cache_restore_hits_only_when_every_path_is_there(tmp_path):
+    (tmp_path / "have").mkdir()
+    (tmp_path / "have" / "f").write_text("x")
+    rc = _job(
+        tmp_path,
+        [
+            {
+                "id": "hit",
+                "uses": "actions/cache/restore@v5",
+                "with": {"path": "have", "key": "k"},
+            },
+            {
+                "id": "miss",
+                "uses": "actions/cache/restore@v5",
+                "with": {"path": "have\nmissing", "key": "k"},
+            },
+            {
+                "run": 'printf "%s %s" "${{ steps.hit.outputs.cache-hit }}" "${{ steps.miss.outputs.cache-hit }}" > got.txt'
+            },
+        ],
+    )
+    assert rc == 0
+    assert (tmp_path / "got.txt").read_text() == "true false"
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs bash steps the way the Linux CircleCI job does; the runner is Linux-only",
+)
+def test_cpus_puts_an_nproc_first_on_the_path(tmp_path):
+    run = _run(tmp_path)
+    run.cpus = 2
+    doc = {"jobs": {"j": {"steps": [{"run": "nproc > n.txt"}]}}}
+    assert runner.run_job(run, doc, "j") == 0
+    assert (tmp_path / "n.txt").read_text().strip() == "2"
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs bash steps the way the Linux CircleCI job does; the runner is Linux-only",
+)
+def test_an_optional_github_token_env_runs_empty(tmp_path):
+    step = {
+        "env": {
+            "GITHUB_TOKEN": "${{ github.event_name == 'pull_request' && github.token || '' }}"
+        },
+        "run": 'printf "[%s]" "$GITHUB_TOKEN" > got.txt',
+    }
+    assert _job(tmp_path, [step]) == 0
+    assert (tmp_path / "got.txt").read_text() == "[]"
+    secret = {"env": {"GITHUB_TOKEN": "${{ secrets.PAT }}"}, "run": "true"}
+    assert _job(tmp_path, [secret]) == 1
+
+
+def test_select_matrix_picks_the_pull_request_leg_with_the_offload_off():
+    job = {
+        "strategy": {
+            "matrix": {
+                "os": "${{ fromJSON(vars.CIRCLECI_PR_OFFLOAD != 'false' && '[\"mac\"]' || '[\"linux\",\"mac\"]') }}",
+                "include": [{"os": "linux", "rid": "linux-x64"}],
+                "exclude": [
+                    {"os": "${{ github.event_name == 'pull_request' && 'win' || '' }}"}
+                ],
+            }
+        }
+    }
+    assert runner.select_matrix(job, {"os": "linux"}) == {
+        "os": "linux",
+        "rid": "linux-x64",
+    }
+    with pytest.raises(ValueError):
+        runner.select_matrix(job, {"os": "win"})
+    with pytest.raises(ValueError):
+        runner.select_matrix({}, {"os": "linux"})
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs bash steps the way the Linux CircleCI job does; the runner is Linux-only",
+)
+def test_resolve_job_runs_the_callee_with_typed_inputs(tmp_path):
+    _write(
+        tmp_path / ".github/workflows/callee.yml",
+        """
+on:
+  workflow_call:
+    inputs:
+      os: {type: string, required: true}
+      tests: {type: boolean, default: true}
+      e2e: {type: string, default: none}
+jobs:
+  build:
+    runs-on: ${{ inputs.os }}
+    steps:
+      - run: printf "%s %s %s" "${{ inputs.os }}" "${{ inputs.tests }}" "${{ inputs.e2e }}" > got.txt
+""",
+    )
+    caller = {
+        "jobs": {
+            "b": {
+                "strategy": {"matrix": {"os": ["ubuntu-latest", "macos-latest"]}},
+                "uses": "./.github/workflows/callee.yml",
+                "with": {
+                    "os": "${{ matrix.os }}",
+                    "tests": "${{ github.event_name != 'pull_request' }}",
+                },
+            }
+        }
+    }
+    run = _run(tmp_path)
+    doc, job_id, inputs, matrix = runner.resolve_job(
+        run, caller, "b", {"os": "ubuntu-latest"}
+    )
+    assert job_id == "build"
+    assert inputs == {"os": "ubuntu-latest", "tests": False, "e2e": "none"}
+    assert runner.run_job(run, doc, job_id, inputs, matrix) == 0
+    assert (tmp_path / "got.txt").read_text() == "ubuntu-latest false none"
+
+
+def test_trx_becomes_junit(tmp_path):
+    trx = _write(
+        tmp_path / "Proj.Tests" / "TestResults" / "test-results.xml",
+        """<?xml version="1.0"?>
+<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>
+    <UnitTestResult testId="1" testName="Ok" outcome="Passed" duration="00:00:01.5000000"/>
+    <UnitTestResult testId="2" testName="Bad" outcome="Failed" duration="00:00:00.1">
+      <Output><ErrorInfo><Message>boom</Message><StackTrace>at X</StackTrace></ErrorInfo></Output>
+    </UnitTestResult>
+    <UnitTestResult testId="3" testName="Skip" outcome="NotExecuted"/>
+  </Results>
+  <TestDefinitions>
+    <UnitTest id="1"><TestMethod className="A.B" name="Ok"/></UnitTest>
+  </TestDefinitions>
+</TestRun>
+""",
+    )
+    import xml.etree.ElementTree as ET
+
+    suite = ET.fromstring(runner.trx_to_junit(trx))
+    assert suite.get("name") == "Proj.Tests"
+    assert (suite.get("tests"), suite.get("failures"), suite.get("skipped")) == (
+        "3",
+        "1",
+        "1",
+    )
+    first = suite.find("testcase")
+    assert (first.get("classname"), first.get("time")) == ("A.B", "1.500")
+    assert "boom" in suite.find("testcase/failure").text
+
+
+# The Actions jobs .circleci/pr-offload.yml runs with this runner besides
+# lint-gates: (CircleCI job, workflow, Actions job id, --matrix values).
+OFFLOADED_RUNS = [
+    (
+        "multilingual-tts-ubuntu",
+        "test-multilingual-tts.yml",
+        "build_and_test",
+        {"os": "ubuntu-latest"},
+    ),
+    ("go-unit-test-ubuntu", "go-ci.yml", "unit-test", {"os": "ubuntu-24.04"}),
+    ("go-openjtalk", "go-ci.yml", "openjtalk", {"go": "pinned"}),
+]
+
+
+@pytest.mark.parametrize(
+    "circle_job,workflow,job,matrix", OFFLOADED_RUNS, ids=[r[0] for r in OFFLOADED_RUNS]
+)
+def test_every_step_of_an_offloaded_job_can_run_on_circleci(
+    tmp_path, circle_job, workflow, job, matrix
+):
+    run = _run(tmp_path)
+    run.workspace = ROOT
+    doc = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+    )
+    doc, job_id, inputs, leg = runner.resolve_job(run, doc, job, matrix)
+    steps = runner.plan(run, doc, job_id, inputs, leg)
+    problems = [
+        (label, what)
+        for label, what in steps
+        if what.startswith(("unsupported", "github-only"))
+    ]
+    assert not problems, (
+        f"These steps of {workflow} (job {job}) cannot run on CircleCI (job "
+        f"`{circle_job}`): give the action a replacement in "
+        f"scripts/run_workflow_job_steps.py HANDLERS, or keep the job on Actions: {problems}"
+    )
+    assert any(what == "run" for _, what in steps)
+
+
+@pytest.mark.parametrize(
+    "circle_job,workflow,job,matrix", OFFLOADED_RUNS, ids=[r[0] for r in OFFLOADED_RUNS]
+)
+def test_circleci_runs_the_offloaded_job_with_the_runner(
+    circle_job, workflow, job, matrix
+):
+    doc = yaml.safe_load(CIRCLE.read_text(encoding="utf-8"))
+    calls = [
+        s["run-workflow-job"]
+        for s in doc["jobs"][circle_job]["steps"]
+        if isinstance(s, dict) and "run-workflow-job" in s
+    ]
+    assert len(calls) == 1
+    call = calls[0]
+    assert (call["workflow"], call["job"]) == (workflow, job)
+    args = call.get("args", "").split()
+    for key, value in matrix.items():
+        assert f"{key}={value}" in args
+    # nproc reports the host's CPUs in a CircleCI Docker job.
+    vcpus = {"small": "1", "medium": "2", "large": "4"}[
+        doc["jobs"][circle_job]["resource_class"]
+    ]
+    assert args[args.index("--cpus") + 1] == vcpus
+
+
+def test_tts_build_uses_the_test_multilingual_inputs(tmp_path):
+    """The CircleCI job builds what a pull request builds: no C++ test build
+    (include-tests is false on a pull request, #1439) and the E2E tests."""
+    run = _run(tmp_path)
+    run.workspace = ROOT
+    doc = yaml.safe_load(
+        (ROOT / ".github/workflows/test-multilingual-tts.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    _, job_id, inputs, _ = runner.resolve_job(
+        run, doc, "build_and_test", {"os": "ubuntu-latest"}
+    )
+    assert job_id == "build"
+    assert inputs["include-tests"] is False
+    assert inputs["e2e"] == "multilingual"
+    assert inputs["os"] == "ubuntu-latest"

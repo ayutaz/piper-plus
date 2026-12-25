@@ -9,14 +9,25 @@ pull request pending (no result found), so the names are pinned here.
 
 from __future__ import annotations
 
+import importlib.util
 import re
+import sys
 import tomllib
+from functools import cache
 from pathlib import Path
 
 import pytest
 import yaml
 
+
 ROOT = Path(__file__).resolve().parents[2]
+_SPEC = importlib.util.spec_from_file_location(
+    "ci_job_matrix", ROOT / "scripts" / "ci_job_matrix.py"
+)
+assert _SPEC and _SPEC.loader
+ci_job_matrix = importlib.util.module_from_spec(_SPEC)
+sys.modules[_SPEC.name] = ci_job_matrix
+_SPEC.loader.exec_module(ci_job_matrix)
 MAP = ROOT / ".circleci" / "offload.toml"
 CIRCLE = ROOT / ".circleci" / "pr-offload.yml"
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -59,7 +70,10 @@ def test_circleci_job_runs_in_the_pull_request_workflow(entry):
 
 
 def test_circleci_workflow_runs_on_pull_request_events_only():
-    assert _circle()["workflows"]["pr-offload"]["when"] == 'pipeline.event.name == "pull_request"'
+    assert (
+        _circle()["workflows"]["pr-offload"]["when"]
+        == 'pipeline.event.name == "pull_request"'
+    )
 
 
 def test_circleci_steps_read_no_pull_request_pipeline_value():
@@ -74,15 +88,48 @@ def test_circleci_jobs_test_the_head_merged_into_dev():
         assert job["steps"][0] == "checkout-merged-with-dev", name
 
 
+@cache
+def _pull_request_jobs_without_offload() -> dict[str, set[str]]:
+    """Display names of the jobs a same-repository pull request to dev runs
+    while the offload is off, by workflow file: matrix legs expanded and a
+    reusable workflow's jobs as ``<caller> / <callee>``, the names the
+    required gate looks up."""
+    jobs, _ = ci_job_matrix.expand(
+        "pull_request", vars={"CIRCLECI_PR_OFFLOAD": "false"}
+    )
+    found: dict[str, set[str]] = {}
+    for job in jobs:
+        found.setdefault(job.workflow, set()).add(job.name)
+    return found
+
+
 @pytest.mark.parametrize("entry", _entries(), ids=lambda e: e["circleci_job"])
 def test_actions_job_exists_under_the_mapped_name(entry):
     workflows = _workflows_by_name()
     assert entry["workflow"] in workflows, f"no workflow named {entry['workflow']!r}"
-    _, doc = workflows[entry["workflow"]]
+    path, doc = workflows[entry["workflow"]]
     templates = [str(job.get("name", key)) for key, job in doc["jobs"].items()]
-    assert any(_name_pattern(t).fullmatch(entry["gha_job"]) for t in templates), (
-        f"{entry['workflow']} has no job that renders as {entry['gha_job']!r}"
+    names = _pull_request_jobs_without_offload().get(path.name, set())
+    assert entry["gha_job"] in names or any(
+        _name_pattern(t).fullmatch(entry["gha_job"]) for t in templates
+    ), (
+        f"{entry['workflow']} has no job that renders as {entry['gha_job']!r}: {sorted(names)}"
     )
+
+
+@pytest.mark.parametrize("entry", _entries(), ids=lambda e: e["circleci_job"])
+def test_offload_leaves_exactly_the_mapped_job_out(entry):
+    """With the offload on, the same-repository pull request no longer runs
+    the mapped Actions job, and every other job of the workflow still runs
+    (a matrix leg left out with its neighbours, or an `include` entry that
+    adds the leg back, shows here)."""
+    path, _ = _workflows_by_name()[entry["workflow"]]
+    off = _pull_request_jobs_without_offload().get(path.name, set())
+    on_jobs, _ = ci_job_matrix.expand("pull_request", vars={})
+    on = {j.name for j in on_jobs if j.workflow == path.name}
+    offloaded = {e["gha_job"] for e in _entries() if e["workflow"] == entry["workflow"]}
+    assert entry["gha_job"] not in on
+    assert off - on == offloaded & off
 
 
 @pytest.mark.parametrize("entry", _entries(), ids=lambda e: e["circleci_job"])
@@ -110,7 +157,7 @@ def test_path_check_reads_the_head_recorded_before_the_merge():
     assert checkout.index("/tmp/pr-head-sha") < checkout.index("merge --no-edit")
     stop = doc["commands"]["stop-unless-workflow-paths"]["steps"][0]["run"]["command"]
     assert "/tmp/pr-head-sha" in stop
-    assert "\"HEAD^1\"" not in stop  # not passed to git
+    assert '"HEAD^1"' not in stop  # not passed to git
 
 
 def _apt_packages(script: str) -> set[str]:

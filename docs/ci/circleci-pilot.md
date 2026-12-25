@@ -421,13 +421,15 @@ gate が対応表の job について CircleCI の結果も読む。
 | `.circleci/offload.toml` | CircleCI の job と、それが置き換える Actions の job (workflow 名 `workflow` / PR の run での job 表示名 `gha_job`) の対応表。載っている job だけが offload の対象 |
 | repo 変数 `CIRCLECI_PR_OFFLOAD` | `false` でないとき (未設定を含む)、対応表に載った Actions の job は、同じリポジトリから `dev` への PR で外れる (例: `scripts-tests.yml` の matrix)。fork の PR、`dev`・`main` への push では外れない |
 | `scripts/check_circleci_offload.py` | required gate の中で、対応表の job ごとに「Actions の job が success」か「CircleCI の status が success」のどちらかを求める |
-| `scripts/run_workflow_job_steps.py` | Actions の job の step を workflow から読み、Actions と同じ規則 (`if:`、`env:`、`$GITHUB_OUTPUT` などの受け渡し、shell、`timeout-minutes`) で実行する。CircleCI の `lint-gates` が `lint-gates.yml` の `lint` job をこれで回すので、step を写さず、workflow に足した検査は CircleCI でも回る。action は代わりの実装がある分だけ (markdownlint-cli2・gitleaks・lychee のバイナリ、checkout・setup-python・cache・upload-artifact、PR へのコメントは skip)。代わりの無い action と、token・`secrets.*`・PR の label / 番号を読む `run:` step は、CircleCI の job を失敗させる (`tests/scripts/test_run_workflow_job_steps.py` が PR の時点で検出する) |
+| `scripts/run_workflow_job_steps.py` | Actions の job の step を workflow から読み、Actions と同じ規則 (`if:`、`env:`、`$GITHUB_OUTPUT` などの受け渡し、shell (`bash -e {0}` のような指定も)、`defaults.run`、`timeout-minutes`、`hashFiles()`) で実行する。matrix の job は `--matrix KEY=VALUE` で 1 本を選び (offload を off にしたときに PR が回す leg の中から。無ければ失敗)、reusable workflow を呼ぶ job は `with:` を型どおりに評価して callee の job を回す。ローカルの composite action (`./.github/actions/...`) は step ごとに `inputs` / `outputs` 付きで回す。CircleCI の `lint-gates`・`multilingual-tts-ubuntu`・`go-unit-test-ubuntu`・`go-openjtalk` がこれで回るので、step を写さず、workflow に足した step は CircleCI でも回る。action は代わりの実装がある分だけ (markdownlint-cli2・gitleaks・lychee・Go・.NET SDK・uv のバイナリ、setup-python は版が違えば uv の venv、checkout・upload-artifact、`actions/cache` は path が全部あれば hit (CircleCI の `restore_cache` が置いたもの)・save はしない、PR へのコメントと Codecov は skip、`dorny/test-reporter` の dotnet-trx は JUnit XML にして CircleCI の test results へ)。`--cpus N` は N を返す `nproc` を PATH の先頭に置く。代わりの無い action と、token・`secrets.*`・PR の label / 番号を読む `run:` step は、CircleCI の job を失敗させる (`tests/scripts/test_run_workflow_job_steps.py` が PR の時点で検出する)。例外は `github.token` を `GITHUB_TOKEN` / `GH_TOKEN` の env に渡すだけの値で、空で回す (ort-cache の Download step。使い道は android の fallback だけ) |
+| `scripts/report_circleci_usage.py` | 公開 API (token 不要) から、期間の job ごとの回数・分・credit・月換算を表にする ([月の使用量の確かめ方](#月の使用量の確かめ方)) |
 | `.github/workflows/required_status_check_gate.yml` | `workflow_run` に加えて `status` イベント (context が `ci/circleci: <job>` の形で、state が pending でないもの) でも起動し、CircleCI の結果が届いたときに判定し直す。offload の検査結果は `--circleci-offload-report` で集計に入る。対応表と検査スクリプトは protected `dev` から読む |
 | `scripts/check_circleci_required_route.py` | 手動 pilot の経路 (merge SHA の allowlist `CIRCLECI_TRUSTED_MERGE_SHAS`)。対応表に Ubuntu 軸があり allowlist が空なら、Ubuntu の job が無いことを失敗にせず offload の検査に任せる |
 
 テスト: `tests/scripts/test_check_circleci_offload.py` (判定)、
-`tests/scripts/test_circleci_offload_contract.py` (対応表の両側の job が実在し、名前が一致すること)、
-`tests/scripts/test_run_workflow_job_steps.py` (step の runner と、`lint` job の step が CircleCI で回せること)、
+`tests/scripts/test_circleci_offload_contract.py` (対応表の両側の job が実在し、名前が一致すること。名前は `scripts/ci_job_matrix.py` で offload を off にした PR の job 一覧 (matrix を展開し、reusable workflow は `<caller> / <callee>`) と照らし、offload を on にしたとき対応表の job だけが消えることも確かめる)、
+`tests/scripts/test_run_workflow_job_steps.py` (step の runner と、offload した job の step がすべて CircleCI で回せること)、
+`tests/scripts/test_report_circleci_usage.py` (使用量の集計)、
 `tests/scripts/test_check_circleci_required_route.py`、
 `tests/scripts/test_required_gate_workflow_contract.py`。
 
@@ -514,16 +516,31 @@ CircleCI の status も来ないので、gate は pending のまま止まる (�
 - step の多い job は、step を写さずに `scripts/run_workflow_job_steps.py` で workflow から読んで回す
   (`lint-gates`)。GitHub の token や PR の label を読む step は、Actions に残す job に分ける
   (`lint-gates.yml` の `lint-github`)。
+- matrix の job は `run-workflow-job` の `args` に `--matrix KEY=VALUE` を書き、Actions 側では
+  その leg を外す。`include` の entry が付く matrix (`csharp-ci.yml` など) は、軸から leg を外しても
+  その leg の `include` が新しい leg として足し戻されるので、`include` も同じ条件で外す
+  (`go-ci.yml` の `build` の書き方)。PR で 1 本しか残らない matrix は job の `if:` で外す
+  (空の matrix は GitHub がエラーにする)。
+- reusable workflow を呼ぶ job の表示名は `<caller の名前> (<matrix>) / <callee の job 名>` になる
+  (`Build and test multilingual TTS (ubuntu-latest) / Build on ubuntu-latest`)。
 - CircleCI の Docker の job では `nproc` が host の CPU 数を返すので、`-j$(nproc)` は使わず、
-  resource class の vCPU 数で固定する (`cpp-abi-check` は medium で `-j2`)。
+  resource class の vCPU 数で固定する (`cpp-abi-check` は medium で `-j2`、runner で回す job は
+  `--cpus` に small = 1 / medium = 2 / large = 4)。pytest-xdist も `-n auto` / `logical` を使わず
+  数で固定する (`scripts-tests-ubuntu` は medium で `-n 2`)。
+- path の検査 (`stop-unless-workflow-paths`) に当たらず止まる job も、CircleCI は 1 分に切り上げて
+  数える (small 5・medium 10・large 20 credit)。PR の push ごとに全部の job が起動するので、
+  足す job の数だけこの分が増える。
 
 ### 移した job と、CircleCI 側での違い
 
 | CircleCI の job | Actions の job (workflow) | CircleCI 側での違い |
 |---|---|---|
-| `scripts-tests-ubuntu` | `tests/scripts (ubuntu-latest)` (Scripts Tests) | 無し |
+| `scripts-tests-ubuntu` | `tests/scripts (ubuntu-latest)` (Scripts Tests) | medium で `-n 2 --dist loadfile` (Actions は 4 vCPU で `-n logical`) |
 | `rust-tests-ubuntu` | `tests (ubuntu-24.04)` (rust-tests) | 無し (toolchain は同じ rolling stable) |
 | `lint-gates` | `Lint and gates` (Lint and gates の `lint`) | step は `run_workflow_job_steps.py` が workflow から読む。markdownlint-cli2-action は同梱の markdownlint-cli2 (v25.1.0 は 0.24.2)、gitleaks-action は既定の gitleaks (v3.0.0 は 8.24.3) をバイナリで回し、PR の commit は「fork 点から head まで」で選ぶ (action は API で PR の最初の commit を引く)。lychee は `lycheeVersion` のバイナリで同じ引数・`.lychee.toml` を使うが、GitHub の token が無いので github.com への link は rate limit に当たりやすい (外部 link を見るのは PR で変えた Markdown だけ)。lychee の cache は使わない。PR へのコメント (public-abi-snapshot の sticky、cli-help の drift) は付かず、内容は log と artifact に残る。token や label が要る action-sha-drift・dependency-review・migration-guide-lint は `lint-github` (Actions) に分けた |
+| `multilingual-tts-ubuntu` | `Build and test multilingual TTS (ubuntu-latest) / Build on ubuntu-latest` (Test Multilingual TTS → `build-piper.yml`) | step は runner が `build-piper.yml` から読み、`test-multilingual-tts.yml` の `with:` (PR では `include-tests: false`、`e2e: multilingual`) で回す。build は `--cpus 2` で `make -j2`。`/usr/lib/ccache` を PATH の先頭に置き、ccache を `restore_cache` / `save_cache` で持つ (key は ISO 週と `CMakeLists.txt`・`cmake/*.cmake`)。ORT (ort-cache) と CMake の事前 download も `restore_cache` で持つ。artifact は CircleCI の artifacts に残る (後の job へ渡す Actions の artifact は無い)。Actions 側は PR で Ubuntu しか回らないので job の `if:` で外す |
+| `go-unit-test-ubuntu` | `unit-test (ubuntu-24.04)` (Go CI) | step は runner が `go-ci.yml` から読む。setup-go は `src/go/.go-version` の最新 patch を go.dev から入れ、Go と module / build cache を週ごとの key で持つ。Codecov の upload は skip (Actions でも `continue-on-error` で、判定に使う check は無い)。sparse checkout ではなく全体を checkout する |
+| `go-openjtalk` | `openjtalk` (Go CI) | 同上。OpenJTalk の build は `restore_cache` (key は `src/go/scripts/build-openjtalk.sh`) で持ち、runner の `actions/cache/restore` が hit にする。Actions 側は PR で pinned の 1 本しか回らないので job の `if:` で外す |
 | `cpp-abi-check` | `ABI diff (libpiper_plus.so head vs base)` (C++ ABI Compliance Check) | apt の道具・configure の flag は同じ (契約テストで揃える)。base は `origin/dev` (Actions の `pull_request.base.sha` に当たる。head は dev と merge 済みなので、fork 点と比べると dev 側の ABI 変更まで PR の差分に入る)。build は `-j2`。ccache は `restore_cache` / `save_cache` (key は ORT の版・`CMakeLists.txt`・`cmake/*.cmake` の checksum、前方一致で直近を拾う)。report は artifact `abi-compat-report` |
 
 `cpp-abi-check.yml` の PR の paths は、C ABI を決めるファイル (`src/cpp/piper_plus.h`、
@@ -537,35 +554,94 @@ abi-dumper は `-public-headers src/cpp/piper_plus.h` で宣言された関数�
 
 ### credit の見積もり
 
-見積もり (2026-12-25)。1 回の時間は CircleCI の実測 (`lint-gates` と `cpp-abi-check` は見込み。
-PR を出したあと Insights で確かめて書き直す)、回数は Actions の PR の run の実績から:
+見積もり (2026-12-25)。単価は Docker の small 5・medium 10・large 20 credit/分で、job ごとに分を
+切り上げる。1 回の時間は CircleCI の実測 (`report_circleci_usage.py`)、まだ回していない job は
+Actions の実測からの見込み。回数は 2 つのペースで出す。
 
-| job | resource class | 1 回 | 回数 (月) | credit (月) |
-|---|---|---|---|---|
-| `scripts-tests-ubuntu` | small (5/分) | 約 14 分・約 72 (実測) | 同じリポジトリの PR の push ごと (約 1,340) | 約 96,000 |
-| `rust-tests-ubuntu` | large (20/分) | cache ありで約 3.6 分・約 72 (実測。paths に当たらなければ数秒で止まる) | `rust-tests.yml` の paths に当たる push (約 840) | 約 60,000 |
-| `lint-gates` | small (5/分) | 3〜5 分・15〜25 (見込み) | PR の push ごと (直近 7 日で 355 回 → 月約 1,500) | 約 25,000〜38,000 |
-| `cpp-abi-check` | medium (10/分) | ccache ありで 4〜5 分・約 45 (見込み。paths に当たらなければ数秒で止まる) | 絞った paths に当たる push (直近 7 日の 203 回 → 月約 870 を、絞った割合で約 500 に) | 約 23,000 |
+- **普段のペース**: 直近 3 日の Actions の PR の run の回数から。同じリポジトリの PR の push が月約
+  1,340 回、そのうち workflow の paths に当たるのが rust 約 840・Multilingual TTS 約 900・Go 約 900・
+  ABI 約 500 回。当たらない push でも job は起動して 1 分ぶん数える (表の「止まる」)。
+- **一斉に push したペース**: 2026-12-25 04:04Z〜07:00Z (14 本の PR に一斉に dev を取り込んだ) の
+  実測で、2.9 時間に 21 回の push・3,150 credit (`scripts-tests-ubuntu` 1,605、`rust-tests-ubuntu`
+  1,380)。1 時間あたり約 7 回の push で、普段 (1 時間あたり約 1.9 回) の約 4 倍になる。
 
-合計は月約 20〜22 万 credit (今までの 2 job の実測は月約 17 万)。公開リポジトリの Linux の枠
-(月 400,000) を超えたときの挙動 (止まるか) は公式の文書に無く、残りも web app に表示されないので、
-2 割の余裕を残して月 32 万を上限にする。
+| job | resource class | 1 回 (paths に当たる) | 止まる | 普段の回数 (月) | 普段の credit (月) |
+|---|---|---|---|---|---|
+| `scripts-tests-ubuntu` | medium (10/分) | 約 7.5 分・約 80 (見込み。small の実測は 14.7 分・約 75) | — | 約 1,340 | 約 107,000 |
+| `rust-tests-ubuntu` | large (20/分) | 2.8 分・約 60 (実測) | 20 | 約 840 + 止まる 500 | 約 60,000 |
+| `lint-gates` | small (5/分) | 3.0 分・約 15 (実測) | — | 約 1,340 | 約 20,000〜27,000 |
+| `cpp-abi-check` | medium (10/分) | 3〜9 分・平均約 60 (実測 2 回) | 10 | 約 500 + 止まる 840 | 約 38,000 |
+| `multilingual-tts-ubuntu` (追加) | medium (10/分) | ccache ありで約 6 分・約 60 (見込み。Actions は 4 vCPU で 11.6 分、C++ テストの build を含む) | 10 | 約 900 + 止まる 440 | 約 58,000 |
+| `go-unit-test-ubuntu` (追加) | small (5/分) | 約 3 分・約 15 (見込み。Actions は 1.3 分) | 5 | 約 900 + 止まる 440 | 約 16,000 |
+| `go-openjtalk` (追加) | small (5/分) | OpenJTalk の cache ありで約 3 分・約 15 (見込み。Actions は 0.8 分) | 5 | 約 900 + 止まる 440 | 約 16,000 |
+
+合計は、普段のペースで月約 32 万 (今までの 4 job が約 23 万、追加の 3 job が約 9 万)。開発の
+ペースが落ちて push が半分になれば月約 16 万になる。一斉に push したペースでは 1 時間に約 1,700
+credit (追加分を含む) を使い、それが続けば月 100 万を超える。公開リポジトリの Linux の枠
+(月 400,000) を超えたときの挙動 (止まるか) は公式の文書に無いので、普段のペースで月 32 万を上限の
+目安にし、一斉に push する日は次のように運用する。
+
+- 多数の PR に一斉に dev を取り込む前に、repo 変数 `CIRCLECI_PR_OFFLOAD` を一時的に `false` にする
+  (その間の push は全部 Actions で回る。終わったら変数を消す)。
+- 月の途中で `report_circleci_usage.py` の月換算が 32 万を超えたら、出力の「対応表から外す候補」の
+  上から job を外す ([枠を超えそうなときに job を外す](#枠を超えそうなときに-job-を外す))。
+
+Actions の runner の削減 (普段のペース、1 日あたり): `multilingual-tts-ubuntu` で約 30 job・約 350 分、
+`go-unit-test-ubuntu` で約 30 job・約 40 分、`go-openjtalk` で約 30 job・約 25 分。どれも同時実行の
+枠 (全体 20 本) を待つ Linux の job である。
 
 Actions に残したもの:
 
-- `python-tests` の Ubuntu 3.13: large で約 20 分 (約 440 credit) かかり、月約 43 万でこれだけで枠を超える。
+- `python-tests` の Ubuntu 3.13: CircleCI の実測で large・平均 14.2 分、1 回約 300 credit。普段の
+  ペース (月約 1,050 回) で月約 31 万になり、これだけで上限に届く。
+- `C# CI` の `build-and-test (ubuntu-24.04)`: Actions で 5 分 (4 vCPU)。medium で約 7 分・約 70
+  credit、月約 930 回で約 7 万になり、上の 3 job と合わせると普段のペースで 32 万を超える。runner は
+  setup-dotnet と dorny/test-reporter (dotnet-trx → JUnit) の代わりを持つので、予算が空けば
+  `.github/workflows/csharp-ci.yml` の os 軸と `include` を外す条件を足すだけで移せる
+  (`include` も外す。上の「対応表に job を足す」)。
+- `Go CI` の `integration-test`: ORT の推論を `-race` で回すので medium にしたく、1 回約 30〜40
+  credit・月約 3 万。追加の 3 job で上限に届くので見送った。runner では全 step が回る (plan で確認)。
 - `cpp-tests / C++ Release on ubuntu-24.04` (`ci.yml` → `_build-test-cpp.yml`): medium で約 95 credit/回。
   `ci.yml` の `changes` (dorny/paths-filter) で選ばれる job なので、workflow の paths で止める今の step
   では足りず、`scripts/ci_job_matrix.py` の `expand("pull_request", files)` を offload の変数を off と
-  して評価する選別の step が要る。reusable workflow の約 450 行の step (統合テスト、C API の example、
-  skip の許可リスト) を移すか runner で回す必要もある。回数は C++ 以外 (zh-en・swedish の data、
-  g2p golden) でも選ばれるので `cpp-abi-check` の今までの回数 (月約 870) より多く、月 8 万を超えると
-  32 万の上限に近づく。上の 2 job の実測を見てから判断する。
+  して評価する選別の step が要る。
 - `Lint and gates (GitHub API)` (`lint-gates.yml` の `lint-github`): GitHub の token と PR の label が要る。
 
 Rust を large にしたのは、2 CPU / 4 GB では onnx の test binary のリンクがメモリ不足で落ちたため
 (手元の再現)。`dev` への push でも pipeline は起動するが、workflow `pr-offload` は job を作らない。
-job を足すときは、CircleCI の Insights で 1 回の credit を確かめてこの表を書き直す。
+job を足すときは、`report_circleci_usage.py` で 1 回の credit を確かめてこの表を書き直す。
+
+### 月の使用量の確かめ方
+
+`scripts/report_circleci_usage.py` (stdlib のみ) が、公開プロジェクトの CircleCI API v2 を token なしで
+読み (pipeline → workflow → job、job の詳細から実際の resource class と時間)、job ごとの回数・分・
+credit・月換算を表にする。credit は job ごとに `ceil(分) × 単価` (CircleCI は job を分単位で切り上げる)。
+
+```bash
+python3 scripts/report_circleci_usage.py                # 直近 7 日
+python3 scripts/report_circleci_usage.py --since 2026-12-25T04:04:00Z --until 2026-12-25T07:00:00Z
+python3 scripts/report_circleci_usage.py --format json --fail-over-budget   # 月 400,000 を超えたら exit 1
+```
+
+- 測るのは PR offload の開始 (2026-12-25 04:04Z、#1434 のマージ) より後の期間にする。月換算は
+  「期間の中で最初に job が走った時刻から期間の終わりまで」の実効の長さで割り、表にもその長さを出す
+  (24 時間未満なら、短い期間からの換算で幅が大きいと注が付く)。
+- 多数の PR に一斉に dev を取り込んだ日は普段より数倍多い (2026-12-25 は 14 本の PR に一斉に dev を
+  取り込み、04:00Z〜06:30Z の約 2.5 時間で約 2,700 credit)。普段の見積もりには、そうした時間帯を
+  含まない期間 (数日〜1 週間) を使う。
+- 月換算が `--target` (既定 320,000) を超えると、外す候補を月の credit の大きい順に出す。
+
+### 枠を超えそうなときに job を外す
+
+1. `report_circleci_usage.py` の「対応表から外す候補」で、月換算の credit が大きい job を選ぶ。
+2. `.circleci/offload.toml` からその `[[job]]` を消し、`.circleci/pr-offload.yml` の workflow
+   `pr-offload` の `jobs:` からその job を消す (job の定義は残してよい)。
+3. Actions 側で、その job を外していた条件 (job の `if:`、matrix の `fromJSON(...)` / `exclude`) を
+   元に戻す。`tests/scripts/test_circleci_offload_contract.py` と
+   `tests/scripts/test_run_workflow_job_steps.py` の `OFFLOADED_RUNS` も合わせる。
+4. 対応表と検査スクリプトは gate が `dev` から読むので、この PR 自身は外す前の対応表で判定される。
+   すぐに止めたいときは、PR を待たずに repo 変数 `CIRCLECI_PR_OFFLOAD` を `false` にする (全部の
+   job が Actions に戻る)。
 
 ## Skills / entrypoints
 

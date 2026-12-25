@@ -150,7 +150,12 @@ CASES = {
 
 
 def _keys(event: str, files: list[str] | None) -> set[str]:
-    jobs, warnings = ci_job_matrix.expand(event, files=files)
+    # With the CircleCI PR offload off: an offloaded Linux job (ML_LINUX)
+    # still starts for the pull request, on CircleCI instead of Actions
+    # (.circleci/offload.toml, docs/ci/circleci-pilot.md).
+    jobs, warnings = ci_job_matrix.expand(
+        event, files=files, vars={"CIRCLECI_PR_OFFLOAD": "false"}
+    )
     assert not warnings, warnings
     return {j.key for j in jobs}
 

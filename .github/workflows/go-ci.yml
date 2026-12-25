@@ -147,7 +147,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest]
+        # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+        # same-repository pull request to dev runs the Ubuntu leg on CircleCI
+        # instead (.circleci/offload.toml, job `go-unit-test-ubuntu`;
+        # docs/ci/circleci-pilot.md): scripts/run_workflow_job_steps.py runs
+        # these steps there. A push to dev and a forked pull request run every
+        # OS here.
+        os: >-
+          ${{ fromJSON(
+            github.event_name == 'pull_request' &&
+            github.event.pull_request.base.ref == 'dev' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            vars.CIRCLECI_PR_OFFLOAD != 'false' &&
+            '["macos-latest","windows-latest"]' ||
+            '["ubuntu-24.04","macos-latest","windows-latest"]'
+          ) }}
         go: [pinned]
         # go.mod's `go 1.26.0` is a minimum, so a newer Go is in range too. A
         # push to dev adds a Linux job on Go `stable`; pull requests run the
@@ -294,6 +308,17 @@ jobs:
   # instead of skipping when CI is set and the dictionary is missing.
   openjtalk:
     name: openjtalk${{ matrix.go == 'stable' && ' (go stable)' || '' }}
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev (which runs the pinned Go only)
+    # runs this job on CircleCI instead (.circleci/offload.toml, job
+    # `go-openjtalk`; docs/ci/circleci-pilot.md), with these steps
+    # (scripts/run_workflow_job_steps.py). A push to dev and a forked pull
+    # request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
