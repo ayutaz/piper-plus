@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798064919143,
+  "lastUpdate": 1798231411455,
   "repoUrl": "https://github.com/ayutaz/piper-plus",
   "entries": {
     "Python inference benchmark": [
@@ -4260,6 +4260,60 @@ window.BENCHMARK_DATA = {
           {
             "name": "Peak Memory (en)",
             "value": 230.8,
+            "unit": "MB"
+          },
+          {
+            "name": "Model Size (en)",
+            "value": 37.6,
+            "unit": "MB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "41669061+ayutaz@users.noreply.github.com",
+            "name": "yousan",
+            "username": "ayutaz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "84378ec9472b0cb31bc816aefb1e90d3d5f34daa",
+          "message": "fix(scales): check synthesis scale ranges in every runtime (#1367)\n\n* docs(cmudict): name the bundled CMU dictionary release 0.7a\n\n同梱の cmudict_data.json は NLTK の cmudict コーパス（cmudict.0.7a、1993-2008、123,455 語）と語の集合が一致するのに、仕様と許諾文は 0.7b と書いていたため、版・著作権年・引用する許諾文を 0.7a にそろえ、テストで固定する (Refs #1084)。\n\n* test(fixtures): add shared scale range boundary cases\n\n各ランタイムが同じ境界値（-0.1、0、2.5、5、5.01）で scale の範囲検査を確かめられるよう、共通の fixture を足す (Refs #1084)。\n\n* fix(python): check synthesis scale ranges at every entry point\n\nPiperPlus API だけが独自の範囲（noise_scale (0, 2] など）で検査し、PiperVoice と CLI は検査していなかったため、仕様の範囲（noise は [0, 5]、length_scale は (0, 5]）を piper_plus.scales に置き、PiperPlus・PiperVoice のテキスト入口・2 つの CLI で呼び出し側の値を 1 回検査する (Refs #1084)。\n\n* fix(wasm): refuse out-of-range synthesis scales before inference\n\nnpm の piper-plus は scale を検査せずにモデルへ渡し、length_scale が 0 なら無音になっていたため、合成メソッドと Node CLI で config の既定を埋めた後の値を仕様の範囲（noise は [0, 5]、length_scale は (0, 5]）で検査して RangeError で拒む (Refs #1084)。\n\n* fix(rust): check synthesis scale ranges before inference\n\nRust は scale を検査せずにモデルへ渡していたため、piper_plus::scales に仕様の範囲（noise は [0, 5]、length_scale は (0, 5]）を置き、PiperVoice・OnnxEngine::synthesize・CLI・Python と WASM のバインディングで呼び出し側の値を検査する。SSML の rate を掛けた値は内部の経路で検査しない (Refs #1084)。\n\n* fix(go): reject out-of-range synthesis scales\n\nGo は NaN と Inf を黙って捨てるだけで範囲外の scale をモデルへ渡していたため、SynthesisOptions.Validate で仕様の範囲（noise は [0, 5]、length_scale は (0, 5]）を検査し、Synthesize・SynthesizeStream・SynthesizeFromIDs・CLI で使い、HTTP ハンドラは 400 を返す (Refs #1084)。\n\n* fix(csharp): validate synthesis scale ranges in SynthesisInput\n\nC# は scale を検査せずにモデルへ渡していたため、SynthesisInput.Validate で仕様の範囲（noise は [0, 5]、length_scale は (0, 5]）を検査し、CLI もモデルを読む前に同じ検査で止める (Refs #1084)。\n\n* fix(cpp): reject out-of-range scales in the CLI and the C API\n\nC++ の CLI と C API は scale を検査せずにモデルへ渡していたため、scale_range.hpp に仕様の範囲（noise は [0, 5]、length_scale は (0, 5]）を置き、CLI は引数を読んだ時点で、C API は zero-init の置き換えの後に PIPER_PLUS_ERR_TEXT で拒む (Refs #1084)。\n\n* docs(spec): accept noise 0 and gate the shared scale range cases\n\n仕様は 0 を除く (0, 5] としていたが、noise_scale と noise_w の 0 は決定的な推論として audio parity などで使われているため [0, 5] とし、検査の場所・エラー文・C API の zero-init の例外を書き、fixture と各ランタイムのテストを照らす gate を足す (Refs #1084)。\n\n* docs(changelog): note the synthesis scale range check\n\n全ランタイムで scale の範囲検査をそろえた変更を CHANGELOG の Fixed に記す (Refs #1084)。\n\n* docs(changelog): split the scale range entry into Changed and Fixed\n\n新しく範囲を検査する Rust・Go・C#・C++ CLI・npm では、これまで通っていた値がエラーに変わるため Changed に移し、Fixed には Python API と C API の分だけを残す (Refs #1084)。\n\n* docs(spec): state the scale error message and status in the contract\n\nscale の範囲エラーの文の形と例を [scales.error_codes] のキーにし、C API の zero-init と検査の順番、古い例文、実装状況の表（全ランタイムで検査済み）を新しい仕様に合わせる (Refs #1084)。\n\n* docs(cpp): describe the scale range and zero-init rule in piper_plus.h\n\nPiperPlusSynthOptions の説明が zero-init の注記と範囲の注記に分かれていて、length_scale=0 が置き換えの後に検査される関係が読み取りにくかったため、範囲・zero-init・エラーの返し方を 1 つの説明にまとめる (Refs #1084)。\n\n* ci(rust): run the onnx scale range tests\n\ntest_scale_range.rs の入り口のテスト 6 件は onnx feature が要り、CI は onnx の integration test を 1 つずつ指定して回すため実行されていなかったので、手順を足す (Refs #1084)。\n\n* docs(cli): refresh the npm CLI help snapshot with the scale ranges\n\nbin/piper-cli.js now prints the accepted range of each scale, so the captured help differs from the stored copy.\n\n* ci(bundle): set the piper-plus crate baseline to the current dev size\n\nThe crate grew 4.3% over the old baseline as tests and fixtures landed, so any PR adding a little more failed the 5% gate.\n\n* style(cs): explain the empty await-foreach body in the scale range test\n\nThe loop only drives the enumeration until the first sentence throws, so the empty body is intentional.\n\n* test(bundle-size): pin PiperPlus.Core at the size the scale range checks give\n\n- ScaleRange.cs and its callers grow the nupkg to 150026 bytes (+5.01%),\n  past the 5% tolerance; the value is observed_bytes from the CI job's\n  bundle-size-report.json\n\n* test(go): give the Strategy C stream test voice the default scales\n\n- SynthesizeStream now validates the scales like Synthesize, and the\n  #1421 stream_cases test built a VoiceConfig with a zero length_scale,\n  so every case failed with length-scale-out-of-range\n- the stub config takes the defaults a loaded config gets (0.4 / 1.0 / 0.5)\n\n* test(ci): use the shared bundle size baselines of the open PRs\n\n- dev's piper-plus crate already measures about 370 KB, 5% over the\n  351988 baseline, and five open PRs each raise the crate and\n  PiperPlus.Core rows to their own measurement; different values on the\n  same JSON line would conflict as soon as one of them merges\n- every open PR now writes the same values, the largest measurement:\n  cargo::piper-plus 375170 and nuget::PiperPlus.Core 152563, both within\n  the 5% tolerance of each PR's CI measurement\n\n* test(ci): use the shared piper-plus crate size baseline here too\n\n- this PR measured the crate at 371147 bytes, +5.44% over the 351988\n  baseline (tolerance 5%); the other open PRs already write 375170 on\n  that row, so the same value keeps the JSON line free of conflicts\n\n* chore(changelog): move this PR's [Unreleased] entries to changelog.d\n\n- dev now takes CHANGELOG entries as changelog.d/<name>.<category>.md fragments, so pull requests no longer conflict on CHANGELOG.md [Unreleased].\n- The entries move unchanged, one fragment per section.",
+          "timestamp": "2026-12-25T15:24:08-05:00",
+          "tree_id": "74c073f74d08369316f524340a452fa8a6f6c68f",
+          "url": "https://github.com/ayutaz/piper-plus/commit/84378ec9472b0cb31bc816aefb1e90d3d5f34daa"
+        },
+        "date": 1798231409657,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "RTF (en)",
+            "value": 0.0836,
+            "unit": "ratio"
+          },
+          {
+            "name": "Latency P50 (en)",
+            "value": 21.4,
+            "unit": "ms"
+          },
+          {
+            "name": "Latency P95 (en)",
+            "value": 21.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Cold Start (en)",
+            "value": 509.5,
+            "unit": "ms"
+          },
+          {
+            "name": "Peak Memory (en)",
+            "value": 231.4,
             "unit": "MB"
           },
           {
