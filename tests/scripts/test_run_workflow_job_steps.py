@@ -306,3 +306,16 @@ def test_plan_cli_exits_zero_for_lint_gates(tmp_path):
         check=False,
     )
     assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_lychee_is_the_static_musl_build():
+    """The gnu build needs GLIBC_2.38+, missing on the CircleCI image, and
+    every lychee step failed to start there (PR #1438)."""
+    import inspect
+
+    import run_workflow_job_steps as runner
+
+    source = inspect.getsource(runner._lychee)
+    assert "x86_64-unknown-linux-musl" in source
+    assert "linux-gnu" not in source
+    assert ".sha256" in source

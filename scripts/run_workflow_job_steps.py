@@ -32,6 +32,7 @@ Exit status: 1 when a step concluded ``failure``, else 0.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -447,11 +448,17 @@ def _lychee(run: Run, version: str) -> None:
         return
     work = run.temp / "lychee-download"
     work.mkdir(parents=True, exist_ok=True)
-    name = "lychee-x86_64-unknown-linux-gnu.tar.gz"
-    _download(
-        f"https://github.com/lycheeverse/lychee/releases/download/lychee-{version}/{name}",
-        work / name,
-    )
+    # The musl build is static: the gnu build needs GLIBC_2.38+, which the
+    # CircleCI image (Ubuntu 22.04) does not have, and every lychee step then
+    # failed to start (PR #1438).
+    name = "lychee-x86_64-unknown-linux-musl.tar.gz"
+    base = f"https://github.com/lycheeverse/lychee/releases/download/lychee-{version}"
+    _download(f"{base}/{name}", work / name)
+    _download(f"{base}/{name}.sha256", work / f"{name}.sha256")
+    want = (work / f"{name}.sha256").read_text(encoding="utf-8").split()[0].lower()
+    got = hashlib.sha256((work / name).read_bytes()).hexdigest()
+    if got != want:
+        raise ValueError(f"{name}: sha256 {got}, release says {want}")
     subprocess.run(["tar", "-xzf", name], cwd=work, check=True)
     found = next((p for p in work.rglob("lychee") if p.is_file()), None)
     if found is None:
