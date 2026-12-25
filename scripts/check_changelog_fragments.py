@@ -27,8 +27,10 @@ Checks:
 2. with ``--base REF``, the number of top-level bullets in
    ``CHANGELOG.md`` ``[Unreleased]`` did not grow compared with ``REF``: a new
    entry belongs in a fragment. Editing or removing an existing bullet is
-   fine. ``--base auto`` uses ``git merge-base HEAD origin/dev`` and skips this
-   check when that cannot be resolved (shallow clone, no remote).
+   fine. ``--base auto`` uses ``git merge-base HEAD origin/dev`` (during a
+   merge, the merge-base of origin/dev and ``HEAD`` + ``MERGE_HEAD``, so the
+   entries dev brings in are not counted) and skips this check when that
+   cannot be resolved (shallow clone, no remote).
 
 Usage:
     python scripts/check_changelog_fragments.py
@@ -198,7 +200,13 @@ def resolve_base(base: str) -> str | None:
     """The commit to compare against; ``None`` when ``auto`` cannot resolve."""
     if base != "auto":
         return base
-    proc = _git("merge-base", "HEAD", "origin/dev")
+    # While a merge is being committed (the pre-commit hook), HEAD is still the
+    # branch tip, so its merge-base alone is the old branch point and every
+    # bullet dev gained since then would count as this branch's growth. Three
+    # arguments give the merge-base of origin/dev and the commit being made.
+    merging = _git("rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0
+    heads = ["HEAD", "MERGE_HEAD"] if merging else ["HEAD"]
+    proc = _git("merge-base", "origin/dev", *heads)
     if proc.returncode != 0 or not proc.stdout.strip():
         return None
     return proc.stdout.strip()

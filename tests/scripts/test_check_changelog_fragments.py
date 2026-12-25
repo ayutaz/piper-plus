@@ -216,6 +216,44 @@ def test_base_auto_skips_without_origin_dev(frag, repo, capsys):
     assert "skipped" in capsys.readouterr().out
 
 
+def _merge_dev_in_progress(repo: Path, branch_entry: str | None = None) -> None:
+    """dev gains a bullet after the branch point; the branch merges dev without committing."""
+    _git(repo, "checkout", "-q", "-b", "feature")
+    (repo / "notes.txt").write_text("feature\n", encoding="utf-8")
+    _git(repo, "add", "notes.txt")
+    _git(repo, "commit", "-q", "-m", "feature")
+    _git(repo, "checkout", "-q", "-b", "devline", "HEAD~1")
+    (repo / "CHANGELOG.md").write_text(
+        CHANGELOG.replace("- old fixed (#3).", "- old fixed (#3).\n- merged on dev (#5)."),
+        encoding="utf-8",
+    )
+    _git(repo, "commit", "-q", "-am", "dev entry")
+    _git(repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
+    _git(repo, "checkout", "-q", "feature")
+    _git(repo, "merge", "-q", "--no-commit", "--no-ff", "origin/dev")
+    if branch_entry is not None:
+        text = (repo / "CHANGELOG.md").read_text(encoding="utf-8")
+        (repo / "CHANGELOG.md").write_text(
+            text.replace("- merged on dev (#5).", f"- merged on dev (#5).\n{branch_entry}"),
+            encoding="utf-8",
+        )
+
+
+def test_base_auto_during_a_dev_merge_ignores_entries_that_came_from_dev(frag, repo):
+    # The pre-commit hook runs before the merge commit exists, so HEAD is still
+    # the branch tip: the merge-base of HEAD alone is the old branch point and
+    # every bullet dev gained since then looked like this branch's growth.
+    _merge_dev_in_progress(repo)
+    assert frag.main(["--base", "auto"]) == 0
+
+
+def test_base_auto_during_a_dev_merge_still_catches_a_bullet_the_branch_adds(frag, repo, capsys):
+    _merge_dev_in_progress(repo, branch_entry="- added by the branch (#6).")
+    assert frag.main(["--base", "auto"]) == 1
+    err = capsys.readouterr().err
+    assert "- added by the branch (#6)." in err and "merged on dev (#5)" not in err
+
+
 # ------------------------------------------------------------------- collect
 
 
