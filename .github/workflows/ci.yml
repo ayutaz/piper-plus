@@ -190,6 +190,9 @@ jobs:
               # Read by test_text_prosody_parity (the multilingual text path
               # against the training side's IDs and prosody rows).
               - 'tests/fixtures/g2p/text_prosody_cases.json'
+              # Read by test_encode_training_layout (tokens -> IDs against
+              # the training side, #1066).
+              - 'tests/fixtures/g2p/encode_training_layout.json'
               - 'tests/fixtures/cli/phoneme_silence_args.json'
               # [[ ]] notation / --raw-phonemes rules read by
               # test_inline_phoneme_contract (#1087).

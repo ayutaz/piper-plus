@@ -163,6 +163,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+
 - CI (CircleCI PR offload): the required gate no longer waits for a CircleCI job when the offloaded job's workflow did not run for the commit (its paths did not match). A pull request opened before #1438 added `cpp-abi-check` to the map had no CircleCI job for it and stayed pending.
 - Python runtime CLI (`--json-input`, #1089): a JSONL line without `speaker_embedding` now uses `--speaker-embedding`, as the `--streaming` JSONL path does; it used to ignore the flag, so the same input gave a different voice depending on `--streaming`.
 - C++ CLI (`--output-raw`, #1089): `--ssml` or a `<speak>` input written with `--output-raw` went through plain-text synthesis (the tags read as text); it now goes through the SSML path as `-f` does.

@@ -1,0 +1,1 @@
+- C# CLI (`--noise-scale`, `--length-scale`, `--noise-w`, `--sentence-silence`): the float flags are read with the invariant culture, like the other runtimes. They followed the current culture, so under de-DE, where "." groups digits, `--noise-scale 2.5` became 25 and failed the scale range check (#1367), and `--sentence-silence 0.5` became five seconds.
