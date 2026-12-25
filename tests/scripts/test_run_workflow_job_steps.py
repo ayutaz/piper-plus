@@ -58,6 +58,10 @@ def _job(tmp_path: Path, steps: list[dict], env: dict | None = None) -> int:
     return runner.run_job(_run(tmp_path), doc, "j")
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs bash steps the way the Linux CircleCI job does; the runner is Linux-only",
+)
 def test_outputs_env_and_path_carry_between_steps(tmp_path):
     rc = _job(
         tmp_path,
@@ -85,6 +89,10 @@ def test_outputs_env_and_path_carry_between_steps(tmp_path):
     assert (tmp_path / "got.txt").read_text() == f"1|one\ntwo|bar-{'b' * 40}|tool"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs bash steps the way the Linux CircleCI job does; the runner is Linux-only",
+)
 def test_a_failure_skips_default_steps_and_runs_not_cancelled_ones(tmp_path):
     rc = _job(
         tmp_path,
@@ -114,6 +122,10 @@ def test_a_failure_skips_default_steps_and_runs_not_cancelled_ones(tmp_path):
     assert steps["default"]["outcome"] == "skipped"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs bash steps the way the Linux CircleCI job does; the runner is Linux-only",
+)
 def test_continue_on_error_keeps_the_job_green(tmp_path):
     rc = _job(
         tmp_path,
@@ -126,11 +138,19 @@ def test_continue_on_error_keeps_the_job_green(tmp_path):
     assert (tmp_path / "after").exists()
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs bash steps the way the Linux CircleCI job does; the runner is Linux-only",
+)
 def test_shell_bash_uses_pipefail_and_the_default_does_not(tmp_path):
     assert _job(tmp_path, [{"run": "false | true"}]) == 0
     assert _job(tmp_path, [{"shell": "bash", "run": "false | true"}]) == 1
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs bash steps the way the Linux CircleCI job does; the runner is Linux-only",
+)
 def test_null_renders_as_empty_and_job_env_is_set(tmp_path):
     rc = _job(
         tmp_path,
@@ -146,6 +166,10 @@ def test_null_renders_as_empty_and_job_env_is_set(tmp_path):
     assert (tmp_path / "got.txt").read_text() == "[][v]"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs bash steps the way the Linux CircleCI job does; the runner is Linux-only",
+)
 def test_an_action_without_a_replacement_fails_the_job(tmp_path):
     assert (
         _job(
@@ -178,6 +202,10 @@ def test_a_skipped_step_may_read_a_github_only_value(tmp_path):
     assert _job(tmp_path, [step]) == 0
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs bash steps the way the Linux CircleCI job does; the runner is Linux-only",
+)
 def test_comment_steps_are_skipped_and_uploads_are_kept(tmp_path):
     (tmp_path / "report.md").write_text("r")
     rc = _job(
