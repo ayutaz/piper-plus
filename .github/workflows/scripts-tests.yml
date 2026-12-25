@@ -91,13 +91,18 @@ jobs:
         # `scripts-tests-macos` job below. The value is lowercase SHAs joined
         # by `,` alone: this substring test misses a SHA after a space or a
         # newline, and the required-gate route rejects such a value
-        # (docs/ci/circleci-pilot.md, Issue #1226).
+        # (docs/ci/circleci-pilot.md, Issue #1226). While the repository
+        # variable CIRCLECI_PR_OFFLOAD is not `false`, every same-repository pull
+        # request to dev runs the Ubuntu axis on CircleCI instead
+        # (.circleci/offload.toml, job `scripts-tests-ubuntu`); the required
+        # gate then needs its CircleCI status (the gate's offload check).
         os: >-
           ${{ fromJSON(
             github.event_name == 'pull_request' &&
             github.event.pull_request.base.ref == 'dev' &&
             github.event.pull_request.head.repo.full_name == github.repository &&
-            contains(format(',{0},', vars.CIRCLECI_TRUSTED_MERGE_SHAS), format(',{0},', github.sha)) &&
+            (vars.CIRCLECI_PR_OFFLOAD != 'false' ||
+            contains(format(',{0},', vars.CIRCLECI_TRUSTED_MERGE_SHAS), format(',{0},', github.sha))) &&
             '["windows-latest"]' ||
             '["ubuntu-latest","windows-latest"]'
           ) }}

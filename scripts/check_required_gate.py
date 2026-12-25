@@ -911,6 +911,16 @@ def build_parser() -> argparse.ArgumentParser:
             "evidence fails the aggregate gate."
         ),
     )
+    p.add_argument(
+        "--circleci-offload-report",
+        type=Path,
+        default=None,
+        help=(
+            "Read the report of scripts/check_circleci_offload.py: every Linux "
+            "job a same-repository pull request runs on CircleCI must have "
+            "succeeded on CircleCI or on Actions."
+        ),
+    )
     return p
 
 
@@ -974,6 +984,39 @@ def _circleci_route_status(path: Path | None, head_sha: str) -> tuple[str, str |
     return "failure", str(report.get("reason") or "CircleCI route receipt was not verified")
 
 
+def _circleci_offload_status(
+    path: Path | None, head_sha: str
+) -> list[tuple[str, str, str]]:
+    """Return ``(state, name, reason)`` for the offload report's open items."""
+    if path is None:
+        return []
+    name = "CircleCI offloaded jobs"
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return [("failure", name, f"offload report is unavailable or malformed: {exc}")]
+    if not isinstance(report, dict) or report.get("head_sha") != head_sha:
+        return [("failure", name, "offload report does not match the gated head")]
+    state = report.get("state")
+    if state == "ok":
+        return []
+    items = report.get("items")
+    out: list[tuple[str, str, str]] = []
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, dict) and item.get("state") in {"pending", "failure"}:
+                out.append((
+                    str(item["state"]),
+                    f"CircleCI {item.get('circleci_job', '?')}",
+                    str(item.get("reason") or ""),
+                ))
+    if state in {"pending", "failure"} and not any(s == state for s, _, _ in out):
+        out.append((state, name, str(report.get("reason") or state)))
+    if state not in {"pending", "failure"}:
+        out.append(("failure", name, f"offload report state {state!r} is unknown"))
+    return out
+
+
 def _evaluate_all_workflows(
     args: argparse.Namespace,
     runs: list[dict],
@@ -1026,6 +1069,10 @@ def _evaluate_all_workflows(
         bad.append(("CircleCI Linux replacement", route_reason or "invalid route"))
     elif route_state == "pending":
         pending.append(("CircleCI Linux replacement", route_reason or "pending route"))
+    for state, name, reason in _circleci_offload_status(
+        args.circleci_offload_report, args.head_sha
+    ):
+        (bad if state == "failure" else pending).append((name, reason))
     absent = [n for n in parse_monitored(args.require_present) if n not in spokes]
     pending = pending + [(name, "no run yet") for name in absent]
     body = format_diagnostic(
