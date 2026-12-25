@@ -144,6 +144,17 @@
       "hash_sha1": "5eaa9a3bb62c0ed751915d5c9112458f3d9820a2"
     },
     {
+      "file": "docs/ci/circleci-pilot.md",
+      "language_raw": "bash",
+      "language": "bash",
+      "category": "executable",
+      "suggested_action": "execution_gate_candidate",
+      "placeholders_detected": [],
+      "directives_detected": [],
+      "env_dependencies": [],
+      "hash_sha1": "3fd0747ee595cd09471bd361138a5a0917250890"
+    },
+    {
       "file": "docs/ci/dev-failure-notifier.md",
       "language_raw": "bash",
       "language": "bash",

@@ -131,6 +131,15 @@ jobs:
   # g2p-rust-ci.yml matrix owns G2P's 1.88/stable coverage on all three OSes.
   msrv:
     name: MSRV (ORT crates, Rust 1.92)
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -138,10 +147,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.92"
+      # Restore only: a `cargo check` on its own toolchain, whose entry
+      # (~360 MB) no other job reads (docs/ci/actions-cache.md).
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust -> target
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          save-if: false
       - name: Cargo check at declared MSRV
         working-directory: src/rust
         run: cargo check --locked -p piper-plus -p piper-plus-cli
@@ -403,6 +414,15 @@ jobs:
 
   wasm-test:
     name: piper-wasm wasm-bindgen tests (wasm32)
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -413,10 +433,11 @@ jobs:
     - uses: dtolnay/rust-toolchain@stable
       with:
         targets: wasm32-unknown-unknown
+    # Restore only (~220 MB entry no other job reads; docs/ci/actions-cache.md).
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
-        save-if: ${{ github.ref == 'refs/heads/dev' }}
+        save-if: false
     - uses: actions/setup-node@v6.5.0
       with:
         node-version: '24'
@@ -437,6 +458,15 @@ jobs:
 
   fmt:
     name: rustfmt
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
@@ -451,6 +481,15 @@ jobs:
 
   clippy:
     name: clippy
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
@@ -493,10 +532,12 @@ jobs:
     - uses: dtolnay/rust-toolchain@stable
       with:
         components: llvm-tools-preview
+    # Restore only: the instrumented build (~550 MB entry) is read by this
+    # job alone (docs/ci/actions-cache.md).
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
-        save-if: ${{ github.ref == 'refs/heads/dev' }}
+        save-if: false
         key: coverage
     - name: Install cargo-llvm-cov
       uses: taiki-e/install-action@v2.91.1
@@ -543,6 +584,15 @@ jobs:
     # below, which shares these steps; only it waits for `changes`, so Ubuntu
     # starts without that stage.
     name: ${{ matrix.os == 'ubuntu-24.04' && matrix.python == '3.13' && 'piper-plus-python build' || format('piper-plus-python build ({0}, {1})', matrix.os, matrix.python) }}
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md). A push to dev and a forked pull
+    # request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -571,10 +621,13 @@ jobs:
     # other dev caches. All versions restore it (pyo3 rebuilds for the
     # running interpreter; the rest of the dependency graph is reused), and
     # only the 3.13 leg writes it on dev so the saved entry is deterministic.
+    # Only Ubuntu writes: a pull request runs three Ubuntu legs but one macOS
+    # and one Windows leg, and the macOS / Windows entries (~0.9 GB each)
+    # pushed the other dev caches out (docs/ci/actions-cache.md).
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
-        save-if: ${{ github.ref == 'refs/heads/dev' && matrix.python == '3.13' }}
+        save-if: ${{ github.ref == 'refs/heads/dev' && matrix.python == '3.13' && matrix.os == 'ubuntu-24.04' }}
         key: python-bindings
     - uses: actions/setup-python@v6.3.0
       with:
@@ -639,12 +692,16 @@ jobs:
     name: build (${{ matrix.target }})
     # clippy covers `cargo check` (which a pull request skips).
     needs: [clippy, test]
-    # `test` is skipped on a pull request that leaves it no OS; build the
-    # Linux CLI then too, and not after a failed or cancelled test.
+    # A same-repository pull request to dev runs clippy on CircleCI
+    # (`bundle-rust` of .circleci/offload.toml; docs/ci/circleci-pilot.md), so
+    # it is skipped here, and a skipped need would skip this job too. Run when
+    # the needs succeeded or were skipped, not after a failed or cancelled one
+    # (tests/scripts/test_circleci_offload_needs.py). `test` is skipped too
+    # on a pull request that leaves it no OS.
     if: >-
       ${{ !cancelled()
-      && needs.clippy.result == 'success'
-      && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+      && needs.clippy.result != 'failure' && needs.clippy.result != 'cancelled'
+      && needs.test.result != 'failure' && needs.test.result != 'cancelled' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -668,10 +725,12 @@ jobs:
     - uses: dtolnay/rust-toolchain@stable
       with:
         targets: ${{ matrix.target }}
+    # Only the Linux target writes: a pull request builds it alone, so the
+    # macOS / Windows entries would be read by the next dev push only.
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
-        save-if: ${{ github.ref == 'refs/heads/dev' }}
+        save-if: ${{ github.ref == 'refs/heads/dev' && matrix.os == 'ubuntu-24.04' }}
 
     - name: Build release binary
       run: cargo build --release -p piper-plus-cli --target ${{ matrix.target }}

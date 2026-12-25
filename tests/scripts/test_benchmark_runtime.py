@@ -230,19 +230,36 @@ def test_a_failed_cell_fails_the_job(workflow):
 
 def test_rtf_triggers_cover_runtime_inputs_and_schedule(workflow):
     triggers = _workflow_triggers(workflow)
-    assert triggers["pull_request"]["branches"] == ["dev"]
+    # Warn-only, so it decides no merge: a push to dev, the schedule and
+    # workflow_dispatch measure; pull requests do not
+    # (docs/ci/pr-vs-dev-matrix.md, "PR では回さない workflow").
+    assert "pull_request" not in triggers
     assert triggers["push"]["branches"] == ["dev"]
     assert triggers["schedule"] == [{"cron": "30 1 * * 1"}]
+    assert "workflow_dispatch" in triggers
 
-    for event in ("pull_request", "push"):
-        filters = triggers[event]["paths"]
-        missing = [
-            path
-            for path in RTF_TRIGGER_PATHS
-            if not _path_filter_covers(path, filters)
-        ]
-        assert not missing, f"{event} path filter misses {missing}"
-        assert not _path_filter_covers("README.md", filters)
+    filters = triggers["push"]["paths"]
+    missing = [
+        path
+        for path in RTF_TRIGGER_PATHS
+        if not _path_filter_covers(path, filters)
+    ]
+    assert not missing, f"push path filter misses {missing}"
+    assert not _path_filter_covers("README.md", filters)
+
+
+def test_rtf_measures_every_runtime_on_every_run(workflow):
+    """No pull request run picks runtimes any more: every run measures all
+    six, and the aggregate requires the four non-best-effort ones."""
+    matrix = workflow["jobs"]["benchmark"]["strategy"]["matrix"]["runtime"]
+    assert matrix == ["python", "rust", "go", "csharp", "cpp", "wasm"]
+    assert "select" not in workflow["jobs"]
+    aggregate = workflow["jobs"]["aggregate"]
+    assert aggregate["if"] == "${{ !cancelled() }}"
+    check = next(
+        s for s in aggregate["steps"] if s.get("name") == "Check required runtime measurements"
+    )
+    assert 'REQUIRED = ["python", "rust", "go", "csharp"]' in check["run"]
 
 
 def test_rtf_measurement_inputs_remain_fixed(workflow):

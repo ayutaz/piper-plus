@@ -272,7 +272,7 @@ PIPER_PLUS_API const char* piper_plus_get_last_error(void);
 - `tests/fixtures/g2p/phoneme_test_cases.json` — Python/Rust/JS 共有 fixture (15+ ケース実例あり)
 - `docs/spec/pua-contract.toml` — cross-runtime PUA mapping spec
 - `scripts/check_pua_consistency.py` — entry-by-entry 比較
-- `.github/workflows/g2p-cross-platform-ci.yml` — 全ランタイム同時実行
+- `.github/workflows/g2p-cross-platform-ci.yml` — 全ランタイム同時実行 (設計時の記録。その後、`g2p-python-ci.yml` / `g2p-rust-ci.yml` / `g2p-wasm-ci.yml` と `sync-gates.yml` の pua の step の部分集合だったため削除した)
 
 **推奨 (設計時の提案)**: **共有 JSON fixture + 各ランタイム loader (案 B+D ハイブリッド)** — PUA で実証済みのパターンを踏襲
 

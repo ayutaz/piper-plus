@@ -204,6 +204,17 @@ jobs:
     # are `unit-test-macos-windows` below, which shares these steps: only it
     # waits for `changes`, so Ubuntu starts without that stage.
     name: unit-test (${{ matrix.os }}${{ matrix.go == 'stable' && ', go stable' || '' }})
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (job `go-unit-test-ubuntu` of .circleci/offload.toml, where
+    # scripts/run_workflow_job_steps.py runs these steps;
+    # docs/ci/circleci-pilot.md). A push to dev (with the Go `stable` leg)
+    # and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -381,6 +392,17 @@ jobs:
   # instead of skipping when CI is set and the dictionary is missing.
   openjtalk:
     name: openjtalk${{ matrix.go == 'stable' && ' (go stable)' || '' }}
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev (which runs the pinned Go only)
+    # runs this job on CircleCI instead (.circleci/offload.toml, job
+    # `go-openjtalk`; docs/ci/circleci-pilot.md), with these steps
+    # (scripts/run_workflow_job_steps.py). A push to dev and a forked pull
+    # request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -453,6 +475,17 @@ jobs:
           files: ${{ runner.temp }}/go-test.log
 
   build:
+    # A pull request builds the Linux entry only. Unless the repository
+    # variable CIRCLECI_PR_OFFLOAD is `false`, a same-repository pull request
+    # to dev builds it on CircleCI instead (`bundle-go-dotnet-node` of
+    # .circleci/offload.toml; docs/ci/circleci-pilot.md), so the job is left
+    # out here: the matrix would be empty. A push to dev and a forked pull
+    # request build here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -503,6 +536,15 @@ jobs:
           retention-days: 7
 
   lint:
+    # Unless the repository variable CIRCLECI_PR_OFFLOAD is `false`, a
+    # same-repository pull request to dev runs this job on CircleCI instead
+    # (`bundle-go-dotnet-node` of .circleci/offload.toml; docs/ci/circleci-pilot.md).
+    # A push to dev and a forked pull request run it here.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.CIRCLECI_PR_OFFLOAD != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
