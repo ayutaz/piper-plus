@@ -96,6 +96,11 @@ jobs:
   # A pull request runs the audit of each ecosystem whose dependency files
   # changed (every audit when a shared input changed). A push to dev and the
   # schedule run every audit (docs/ci/pr-vs-dev-matrix.md).
+  #
+  # Two stages only (changes -> audits). The `Audit Summary` job that waited
+  # for every audit only echoed their results into the job summary and failed
+  # nothing; each audit fails its own job and the run. It was a third runner
+  # wait (45-65 min median on a busy pull request) for a few seconds of work.
   changes:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
@@ -684,23 +689,3 @@ jobs:
         with:
           path: ${{ github.workspace }}/.cache/trivy
           key: ${{ steps.trivy-db.outputs.cache-primary-key }}
-
-  # 結果サマリ
-  audit-summary:
-    name: Audit Summary
-    if: always()
-    needs: [pip-audit, cargo-audit, npm-audit, govulncheck, nuget-audit, trivy-docker-scan]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Summary
-        run: |
-          {
-            echo "## Security Audit Summary"
-            echo "- pip-audit: ${{ needs.pip-audit.result }}"
-            echo "- cargo-audit: ${{ needs.cargo-audit.result }}"
-            echo "- npm-audit: ${{ needs.npm-audit.result }}"
-            echo "- govulncheck: ${{ needs.govulncheck.result }}"
-            echo "- nuget-audit: ${{ needs.nuget-audit.result }}"
-            echo "- trivy-docker-scan: ${{ needs.trivy-docker-scan.result }}"
-          } >> "$GITHUB_STEP_SUMMARY"

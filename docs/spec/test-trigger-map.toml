@@ -13,8 +13,10 @@
 #   check     "helper"      a file a workflow calls (`uses: ./...`, a `*.sh`,
 #                           `tools/*.py` or `scripts/*.py` in a `run:` step)
 #             "fixture"     a file a test source under a root names
-#             "docker-copy" a file a Dockerfile copies (source = Dockerfile,
-#                           path = the COPY source as written)
+#             "docker-copy" a file a Dockerfile copies (source = Dockerfile
+#                           or a paths:-style glob of Dockerfiles, path =
+#                           the COPY source as written or a paths:-style
+#                           glob of the files under it)
 #   workflow  the workflow file name whose trigger misses the path
 #   path      the file, or a paths:-style glob
 #   source    optional: the test file / job id / Dockerfile it applies to
@@ -122,3 +124,41 @@ source = "docker/wyoming/Dockerfile"
 reason = """python-tests.yml runs the wyoming tests on these files; adding \
 src/python_run/** here would build all nine images on most Python runtime \
 pull requests"""
+
+[[exemptions]]
+check = "docker-copy"
+workflow = "docker-build.yml"
+path = "src/python/tests/**"
+source = "docker/**/Dockerfile*"
+reason = """the Python images copy src/python/ whole but install only the \
+piper_train and piper_plus_g2p packages and never run these tests; \
+python-tests.yml runs them on a pull request, and a push to dev builds \
+every image"""
+
+[[exemptions]]
+check = "docker-copy"
+workflow = "docker-build.yml"
+path = "src/python/g2p/tests/**"
+source = "docker/**/Dockerfile*"
+reason = """the Python images copy src/python/ whole but install only the \
+piper_plus_g2p package and never run these tests; g2p-python-ci.yml runs \
+them on a pull request, and a push to dev builds every image"""
+
+[[exemptions]]
+check = "docker-copy"
+workflow = "docker-build.yml"
+path = "src/cpp"
+source = "docker/cpp-inference/Dockerfile*"
+reason = """the native C++ CI (ci.yml cpp-tests, test-*-tts.yml) builds and \
+tests src/cpp on a pull request; building the cpp-inference images as well \
+repeated that build in Docker. A push to dev that changes only the C++ \
+sources rebuilds and publishes cpp-inference"""
+
+[[exemptions]]
+check = "helper"
+workflow = "docker-build.yml"
+path = "scripts/publish_docker_mirror.py"
+reason = """called only by the Docker Hub mirror steps, which run on a \
+docker-v* / v* tag or workflow_dispatch (their `if:` has parentheses the \
+gate reads as "may run"); the push paths list it and scripts-tests.yml \
+runs its tests on a pull request"""

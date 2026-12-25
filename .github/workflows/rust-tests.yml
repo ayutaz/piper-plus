@@ -138,10 +138,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.92"
+      # Restore only: a `cargo check` on its own toolchain, whose entry
+      # (~360 MB) no other job reads (docs/ci/actions-cache.md).
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust -> target
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          save-if: false
       - name: Cargo check at declared MSRV
         working-directory: src/rust
         run: cargo check --locked -p piper-plus -p piper-plus-cli
@@ -313,10 +315,11 @@ jobs:
     - uses: dtolnay/rust-toolchain@stable
       with:
         targets: wasm32-unknown-unknown
+    # Restore only (~220 MB entry no other job reads; docs/ci/actions-cache.md).
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
-        save-if: ${{ github.ref == 'refs/heads/dev' }}
+        save-if: false
     - uses: actions/setup-node@v6.5.0
       with:
         node-version: '24'
@@ -393,10 +396,12 @@ jobs:
     - uses: dtolnay/rust-toolchain@stable
       with:
         components: llvm-tools-preview
+    # Restore only: the instrumented build (~550 MB entry) is read by this
+    # job alone (docs/ci/actions-cache.md).
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
-        save-if: ${{ github.ref == 'refs/heads/dev' }}
+        save-if: false
         key: coverage
     - name: Install cargo-llvm-cov
       uses: taiki-e/install-action@v2.91.1
@@ -483,10 +488,13 @@ jobs:
     # other dev caches. All versions restore it (pyo3 rebuilds for the
     # running interpreter; the rest of the dependency graph is reused), and
     # only the 3.13 leg writes it on dev so the saved entry is deterministic.
+    # Only Ubuntu writes: a pull request runs three Ubuntu legs but one macOS
+    # and one Windows leg, and the macOS / Windows entries (~0.9 GB each)
+    # pushed the other dev caches out (docs/ci/actions-cache.md).
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
-        save-if: ${{ github.ref == 'refs/heads/dev' && matrix.python == '3.13' }}
+        save-if: ${{ github.ref == 'refs/heads/dev' && matrix.python == '3.13' && matrix.os == 'ubuntu-24.04' }}
         key: python-bindings
     - uses: actions/setup-python@v6.3.0
       with:
@@ -529,10 +537,12 @@ jobs:
     - uses: dtolnay/rust-toolchain@stable
       with:
         targets: ${{ matrix.target }}
+    # Only the Linux target writes: a pull request builds it alone, so the
+    # macOS / Windows entries would be read by the next dev push only.
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: src/rust -> target
-        save-if: ${{ github.ref == 'refs/heads/dev' }}
+        save-if: ${{ github.ref == 'refs/heads/dev' && matrix.os == 'ubuntu-24.04' }}
 
     - name: Build release binary
       run: cargo build --release -p piper-plus-cli --target ${{ matrix.target }}

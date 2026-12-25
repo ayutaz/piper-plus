@@ -151,10 +151,17 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # This workflow does not run on dev, so it saves nothing. It restores
+      # the Linux debug-test entry rust-tests.yml's `test` job saves
+      # (shared-key "test"). rust-cache hashes every CARGO* variable into the
+      # key, so CARGO_TERM_COLOR matches rust-tests.yml's (docs/ci/actions-cache.md).
       - uses: Swatinem/rust-cache@v2
+        env:
+          CARGO_TERM_COLOR: always
         with:
-          workspaces: src/rust
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          workspaces: src/rust -> target
+          shared-key: test
+          save-if: false
 
       - uses: actions/download-artifact@v8.0.2
         id: download-fixture

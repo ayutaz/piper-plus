@@ -6,7 +6,7 @@
 generator = "scripts/build_spec_implementation_map.py"
 forward_compat_policy = "accept_unknown_fields"
 spec_count = 44
-unique_paths = 770
+unique_paths = 772
 
 # Forward index: spec → paths
 
@@ -1214,6 +1214,8 @@ paths = [
 paths = [
     "docker/wyoming/Dockerfile",
     "scripts/check_helper_fixture_triggers.py",
+    "scripts/publish_docker_mirror.py",
+    "src/cpp",
     "src/python/g2p/tests/test_ja_golden.py",
     "src/python/tests/test_hifigan_ckpt_rejection.py",
     "src/python_run/piper_plus",
@@ -1534,6 +1536,11 @@ specs = [
     "test-skip-allowlist.toml",
 ]
 
+[path."scripts/publish_docker_mirror.py"]
+specs = [
+    "test-trigger-map.toml",
+]
+
 [path."scripts/regenerate_text_prosody_fixture.py"]
 specs = [
     "inference-input-contract.toml",
@@ -1547,6 +1554,11 @@ specs = [
 [path."scripts/test_cpp_cli_input_sanitize.py"]
 specs = [
     "input-sanitize-contract.toml",
+]
+
+[path."src/cpp"]
+specs = [
+    "test-trigger-map.toml",
 ]
 
 [path."src/cpp/"]

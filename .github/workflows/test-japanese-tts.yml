@@ -94,7 +94,9 @@ jobs:
   generate_summary:
     name: Generate Combined Summary
     needs: build
-    if: always()
+    # Not after a cancelled run (a newer push replaced it); a failed build
+    # still gets its summary.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
