@@ -89,26 +89,66 @@ env:
   ANDROID_NDK_VERSION: "27.3.13750724"
 
 jobs:
+  # Which macOS jobs a pull request runs. The workflow starts on a pull
+  # request when a release file changes (the `paths` above), but most of
+  # those files do not change what the macOS jobs build:
+  #   - `apple-g2p`: the G2P xcframework jobs (build-g2p-apple and
+  #     assemble-g2p-xcframework) read the G2P FFI, the Swift sources and
+  #     manifest and the xcframework zip script, not the C API or CMake.
+  #   - `macos-shared`: the macOS entry of build-shared differs from the
+  #     Linux one only through the CMake files with an `APPLE` branch that
+  #     the paths list (CMakeLists.txt, cmake/PiperPlusShared.cmake). A C
+  #     API change builds on Linux on the pull request and on macOS on the
+  #     push to dev.
+  # A change to this workflow alone builds Linux on the pull request and
+  # macOS on the push to dev.
+  # A push to dev, a tag and workflow_dispatch run every job (the outputs
+  # read `true`; docs/ci/pr-vs-dev-matrix.md). The G2P jobs are skipped by
+  # `if:`; the build-shared entry is left out of `include`.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      apple-g2p: ${{ github.event_name != 'pull_request' || steps.filter.outputs.apple-g2p == 'true' }}
+      macos-shared: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos-shared == 'true' }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          token: ''
+          filters: |
+            apple-g2p:
+              - 'src/rust/piper-plus-g2p/Cargo.toml'
+              - 'src/rust/piper-plus-g2p/cbindgen.toml'
+              - 'src/rust/piper-plus-g2p/src/ffi.rs'
+              - 'Sources/PiperPlusG2P/**'
+              - 'tests/PiperPlusG2PTests/**'
+              - 'Package.swift'
+              - 'scripts/zip_xcframework.py'
+              - 'tests/scripts/test_xcframework_archive.py'
+            macos-shared:
+              - 'CMakeLists.txt'
+              - 'cmake/PiperPlusShared.cmake'
+
   build-shared:
     name: Build ${{ matrix.name }}
-    # A pull request builds Linux + macOS; a push to dev, a tag and
-    # workflow_dispatch build all 3 OS. The Windows entry is left out of
-    # `include` on a pull request (an `exclude` cannot remove an `include`
-    # entry), so no Windows runner is taken for a job that would only skip.
+    # Linux, on every event. macOS and Windows are `build-shared-macos-windows`
+    # below, which shares these steps: only it waits for `changes`, so the
+    # Linux build starts without that stage.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include: >-
-          ${{ fromJSON(github.event_name == 'pull_request'
-          && '[{"os": "ubuntu-24.04", "name": "linux-x64", "artifact": "piper-plus-shared-linux-x64", "archive_ext": "tar.gz"},
-          {"os": "macos-15", "name": "macos-arm64", "artifact": "piper-plus-shared-macos-arm64", "archive_ext": "tar.gz"}]'
-          || '[{"os": "ubuntu-24.04", "name": "linux-x64", "artifact": "piper-plus-shared-linux-x64", "archive_ext": "tar.gz"},
-          {"os": "macos-15", "name": "macos-arm64", "artifact": "piper-plus-shared-macos-arm64", "archive_ext": "tar.gz"},
-          {"os": "windows-2022", "name": "windows-x64", "artifact": "piper-plus-shared-windows-x64", "archive_ext": "zip"}]') }}
-
-    steps:
+        include:
+          - os: ubuntu-24.04
+            name: linux-x64
+            artifact: piper-plus-shared-linux-x64
+            archive_ext: tar.gz
+    steps: &build-shared-steps
       - uses: actions/checkout@v6.1.0
         with:
           submodules: true
@@ -212,6 +252,28 @@ jobs:
           # Release recovery reads it from this run later: keep release-publish (#1051).
           retention-days: 90
 
+  build-shared-macos-windows:
+    name: Build ${{ matrix.name }}
+    # A pull request builds macOS when a macOS input changes (`changes`
+    # above); a push to dev, a tag and workflow_dispatch build macOS and
+    # Windows (the output reads `true` off a pull request). The left-out
+    # entries are left out of `include` (an `exclude` cannot remove an
+    # `include` entry), so no runner is taken for a job that would only skip.
+    needs: changes
+    if: needs.changes.outputs.macos-shared == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"os": "macos-15", "name": "macos-arm64", "artifact": "piper-plus-shared-macos-arm64", "archive_ext": "tar.gz"}]'
+          || '[{"os": "macos-15", "name": "macos-arm64", "artifact": "piper-plus-shared-macos-arm64", "archive_ext": "tar.gz"},
+          {"os": "windows-2022", "name": "windows-x64", "artifact": "piper-plus-shared-windows-x64", "archive_ext": "zip"}]') }}
+    steps: *build-shared-steps
+
+
   # ---------------------------------------------------------------------
   # Issue #426 release smoke: confirm the released Windows piper-plus.exe feeds
   # speaker_embedding / speaker_embedding_mask for MB-iSTFT-VITS2 models.
@@ -259,7 +321,8 @@ jobs:
 
   smoke-windows-speaker-embedding:
     name: Smoke test Windows binary (speaker_embedding / Issue #426)
-    needs: [build-shared, build-fixture]
+    # The Windows library comes from build-shared-macos-windows.
+    needs: [build-shared, build-shared-macos-windows, build-fixture]
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: windows-2022
     timeout-minutes: 15
@@ -726,6 +789,9 @@ jobs:
   # has its own macOS distribution path.
   build-g2p-apple:
     name: Build piper-plus-g2p Apple ${{ matrix.slice }}
+    # On a pull request only when a G2P xcframework input changes (`changes`).
+    needs: changes
+    if: needs.changes.outputs.apple-g2p == 'true'
     runs-on: macos-15
     timeout-minutes: 25
     strategy:
@@ -887,7 +953,9 @@ jobs:
 
   assemble-g2p-xcframework:
     name: Assemble piper_plus_g2p.xcframework
-    needs: build-g2p-apple
+    # Skipped with build-g2p-apple; the `if:` says so where the job is read.
+    needs: [changes, build-g2p-apple]
+    if: needs.changes.outputs.apple-g2p == 'true'
     runs-on: macos-15
     timeout-minutes: 10
 
@@ -1158,7 +1226,7 @@ jobs:
 
   release:
     name: Create Release
-    needs: [build-shared, build-ios, build-android, assemble-xcframework, assemble-g2p-xcframework, smoke-windows-speaker-embedding]
+    needs: [build-shared, build-shared-macos-windows, build-ios, build-android, assemble-xcframework, assemble-g2p-xcframework, smoke-windows-speaker-embedding]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     timeout-minutes: 30

@@ -174,8 +174,102 @@ jobs:
         save-if: false
     - run: cargo check --workspace --all-features
 
+  # A pull request runs the macOS entries of `test` and `python-bindings`
+  # only when a file whose behaviour can differ on macOS changes: the
+  # actions it runs, the workspace manifests and lock (the
+  # ORT binaries and native dependencies resolve per platform), the
+  # piper-python build configuration (pyo3 links differently on macOS) and
+  # the sources with a `target_os = "macos"` branch. Other
+  # Rust changes run Ubuntu and Windows on the pull request and macOS on the
+  # push to dev (docs/ci/pr-vs-dev-matrix.md). The entries are left out of
+  # the matrix (a matrix entry cannot be skipped by `if:`); the Required
+  # Status Check Gate decides by workflow.
+  # tests/scripts/test_pr_macos_job_selection.py checks that every source
+  # with a macOS branch is in the filter. A change to this workflow alone
+  # (most add a path) runs macOS on the push to dev.
+  #
+  # The Windows entries are chosen the same way, one filter per job:
+  # `windows` (test) reads the actions the job runs, the workspace manifests
+  # and lock and the sources with a `target_os = "windows"` / `cfg(unix)`
+  # branch (%APPDATA% caches, DirectML, file permissions); `windows-bindings`
+  # (python-bindings) reads the manifests and lock, the piper-python build
+  # configuration and wheel check and the library sources among those.
+  # tests/scripts/test_pr_windows_job_selection.py checks that every source
+  # with a Windows branch is in the filters.
+  #
+  # No `pull-requests: read`: the workflow is also a `workflow_call` target,
+  # and a called job that asks for more than its caller grants fails the run.
+  # With `token: ''` the filter diffs against the base commit with git.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ github.event_name != 'pull_request' || steps.filter.outputs.macos == 'true' }}
+      windows: ${{ github.event_name != 'pull_request' || steps.filter.outputs.windows == 'true' }}
+      windows-bindings: ${{ github.event_name != 'pull_request' || steps.filter.outputs.windows-bindings == 'true' }}
+      # Whether `test` keeps an OS: a same-repository pull request runs its
+      # Ubuntu entry on CircleCI (the same condition as `test`'s `os`), so
+      # it keeps one only when macOS or Windows runs. Read here, not in the
+      # job `if:`: the fork-PR comment guard gate reports a job `if:` that
+      # reads `head.repo` (this is not a fork guard: a fork runs every OS).
+      test: >-
+        ${{ github.event_name != 'pull_request'
+        || steps.filter.outputs.macos == 'true'
+        || steps.filter.outputs.windows == 'true'
+        || !(github.event.pull_request.base.ref == 'dev'
+        && github.event.pull_request.head.repo.full_name == github.repository
+        && vars.CIRCLECI_PR_OFFLOAD != 'false') }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          token: ''
+          filters: |
+            macos:
+              - '.github/actions/fetch-campplus/**'
+              - '.github/actions/check-test-skips/**'
+              - 'src/rust/Cargo.toml'
+              - 'src/rust/Cargo.lock'
+              - 'src/rust/piper-core/Cargo.toml'
+              - 'src/rust/piper-cli/Cargo.toml'
+              - 'src/rust/piper-plus-g2p/Cargo.toml'
+              - 'src/rust/piper-python/Cargo.toml'
+              - 'src/rust/piper-python/pyproject.toml'
+              - 'src/rust/piper-core/src/device.rs'
+              - 'src/rust/piper-core/src/model_download.rs'
+              - 'src/rust/piper-core/tests/test_model_download.rs'
+            windows:
+              - '.github/actions/fetch-campplus/**'
+              - '.github/actions/check-test-skips/**'
+              - 'src/rust/Cargo.toml'
+              - 'src/rust/Cargo.lock'
+              - 'src/rust/*/Cargo.toml'
+              - 'src/rust/piper-core/src/device.rs'
+              - 'src/rust/piper-core/src/dictionary_manager.rs'
+              - 'src/rust/piper-core/src/model_download.rs'
+              - 'src/rust/piper-core/tests/test_embedding_dimensions.rs'
+              - 'src/rust/piper-core/tests/test_model_download.rs'
+            windows-bindings:
+              - 'src/rust/Cargo.toml'
+              - 'src/rust/Cargo.lock'
+              - 'src/rust/*/Cargo.toml'
+              - 'src/rust/piper-python/pyproject.toml'
+              - 'src/rust/piper-python/tests/check_installed_wheel.py'
+              - 'src/rust/piper-core/src/device.rs'
+              - 'src/rust/piper-core/src/dictionary_manager.rs'
+              - 'src/rust/piper-core/src/model_download.rs'
+
   test:
     name: tests (${{ matrix.os }})
+    needs: changes
+    # Skipped when no OS is left (`changes.outputs.test`), since an empty
+    # matrix fails the run: a same-repository pull request runs Ubuntu on
+    # CircleCI, and macOS / Windows only when their inputs change. `build`
+    # accepts the skip.
+    if: needs.changes.outputs.test == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -196,6 +290,12 @@ jobs:
             '["macos-latest","windows-latest"]' ||
             '["ubuntu-24.04","macos-latest","windows-latest"]'
           ) }}
+        # macOS on a pull request only when a macOS input changes (the
+        # `changes` job above). Off a pull request `changes` reads `true`.
+        exclude:
+          - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
+          # Windows likewise, when a Windows input changes.
+          - os: ${{ needs.changes.outputs.windows != 'true' && 'windows-latest' || '' }}
     defaults:
       run:
         working-directory: src/rust
@@ -439,35 +539,23 @@ jobs:
 
   python-bindings:
     # Retain the original Ubuntu / 3.13 check name for existing status gates.
+    # Ubuntu only: Windows and macOS are `python-bindings-windows-macos`
+    # below, which shares these steps; only it waits for `changes`, so Ubuntu
+    # starts without that stage.
     name: ${{ matrix.os == 'ubuntu-24.04' && matrix.python == '3.13' && 'piper-plus-python build' || format('piper-plus-python build ({0}, {1})', matrix.os, matrix.python) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        os: [ubuntu-24.04]
+        # python-bindings-windows-macos runs the same list; keep them the same.
         python: ['3.11', '3.12', '3.13', '3.14', '3.15']
-        # A pull request runs macOS and Windows on 3.13 only and Ubuntu on the
-        # oldest, 3.13 (the status-gate name above) and the newest version. A
-        # push to dev runs every entry (docs/ci/pr-vs-dev-matrix.md).
+        # A pull request runs Ubuntu on the oldest, 3.13 (the status-gate name
+        # above) and the newest version. A push to dev runs every entry
+        # (docs/ci/pr-vs-dev-matrix.md).
         # Off a pull request the expression yields '', which matches no entry.
         exclude:
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
-            python: '3.11'
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
-            python: '3.12'
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
-            python: '3.14'
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
-            python: '3.15'
-          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
-            python: '3.11'
-          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
-            python: '3.12'
-          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
-            python: '3.14'
-          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
-            python: '3.15'
           - os: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || '' }}
             python: '3.12'
           - os: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || '' }}
@@ -475,7 +563,7 @@ jobs:
     defaults:
       run:
         working-directory: src/rust/piper-python
-    steps:
+    steps: &python-bindings-steps
     - uses: actions/checkout@v6.1.0
     - uses: dtolnay/rust-toolchain@stable
     # One Rust cache per OS, not per Python version (Issue #1099): each
@@ -502,10 +590,61 @@ jobs:
     - name: Rust binding unit tests
       run: cargo test --locked -p piper-plus-python --lib
 
+  python-bindings-windows-macos:
+    name: ${{ matrix.os == 'ubuntu-24.04' && matrix.python == '3.13' && 'piper-plus-python build' || format('piper-plus-python build ({0}, {1})', matrix.os, matrix.python) }}
+    needs: changes
+    # Skipped when neither input changed (an empty matrix fails the run);
+    # off a pull request both outputs read `true`.
+    if: needs.changes.outputs.windows-bindings == 'true' || needs.changes.outputs.macos == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+        python: ['3.11', '3.12', '3.13', '3.14', '3.15']
+        # A pull request runs macOS and Windows on 3.13 only; a push to dev
+        # runs every entry.
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            python: '3.11'
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            python: '3.12'
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            python: '3.14'
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+            python: '3.15'
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            python: '3.11'
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            python: '3.12'
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            python: '3.14'
+          - os: ${{ github.event_name == 'pull_request' && 'windows-latest' || '' }}
+            python: '3.15'
+          # macOS 3.13 on a pull request only when a macOS input changes
+          # (the `changes` job above).
+          - os: ${{ needs.changes.outputs.macos != 'true' && 'macos-latest' || '' }}
+            python: '3.13'
+          # Windows 3.13 likewise (`windows-bindings`).
+          - os: ${{ needs.changes.outputs.windows-bindings != 'true' && 'windows-latest' || '' }}
+            python: '3.13'
+    defaults:
+      run:
+        working-directory: src/rust/piper-python
+    steps: *python-bindings-steps
+
+
   build:
     name: build (${{ matrix.target }})
     # clippy covers `cargo check` (which a pull request skips).
     needs: [clippy, test]
+    # `test` is skipped on a pull request that leaves it no OS; build the
+    # Linux CLI then too, and not after a failed or cancelled test.
+    if: >-
+      ${{ !cancelled()
+      && needs.clippy.result == 'success'
+      && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:

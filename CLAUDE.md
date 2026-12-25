@@ -427,6 +427,13 @@ job だけを回し、全部の組み合わせは dev への push で回す (無
 ときは [`docs/ci/pr-vs-dev-matrix.md`](docs/ci/pr-vs-dev-matrix.md) の書き方に従う。PR で回る
 macOS / Windows の job は `tests/scripts/test_pr_os_job_allowlist.py` の許可リストと、Linux の選択は
 `tests/scripts/test_pr_linux_job_selection.py` と一致しないと落ちる。
+macOS の代表も、PR では macOS に固有の入力 (macOS の job が使う action・script、依存の宣言と lock、
+Apple の build 設定、`darwin` / `__APPLE__` などの分岐を持つソース。workflow 自身は入れない) が
+変わったときだけ回す。分岐を足したファイルは、その workflow の `changes` job の macOS の filter に
+入れる (`tests/scripts/test_pr_macos_job_selection.py`)。
+ランタイムのテストの Windows の代表も同じで、`win32` / `_WIN32` / `OSPlatform.Windows` などの分岐を
+足したファイルは `changes` job の `windows` の filter に入れる (`tests/scripts/test_pr_windows_job_selection.py`。
+C++ の Windows Debug と `tests/scripts` の Windows は毎回回す)。
 workflow が呼ぶ composite action・reusable workflow・スクリプトと、テストが開く fixture は、その
 workflow の paths に入れる (`scripts/check_helper_fixture_triggers.py`、対応表と例外は
 `docs/spec/test-trigger-map.toml`、[`docs/ci/dev-push-triggers.md`](docs/ci/dev-push-triggers.md))。
