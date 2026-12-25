@@ -28,6 +28,9 @@ on:
       # Read by phonemize/golden_parity_test.go.
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
       - 'tests/fixtures/g2p/known_divergences.json'
+      # Read by encode_training_layout_test.go in phonemize and piperplus (#1066).
+      - 'tests/fixtures/g2p/encode_training_layout.json'
+      - 'test/models/multilingual-test-medium.onnx.json'
       # Read by the CJK punctuation contract tests (#823).
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
       # Read by the Portuguese BR / EU dialect parity test.
@@ -93,6 +96,9 @@ on:
       # Read by phonemize/golden_parity_test.go.
       - 'tests/fixtures/g2p/phoneme_test_cases_golden.json'
       - 'tests/fixtures/g2p/known_divergences.json'
+      # Read by encode_training_layout_test.go in phonemize and piperplus (#1066).
+      - 'tests/fixtures/g2p/encode_training_layout.json'
+      - 'test/models/multilingual-test-medium.onnx.json'
       # Read by the CJK punctuation contract tests (#823).
       - 'tests/fixtures/g2p/cjk_punctuation_cases.json'
       # Read by the Portuguese BR / EU dialect parity test.
@@ -244,9 +250,12 @@ jobs:
           # does a full checkout.
           # phonemize/golden_parity_test.go also reads pua.json and the
           # canonical cmudict / pinyin dictionaries (see the paths filter).
+          # piperplus/encode_training_layout_test.go reads the phoneme_id_map
+          # of test/models/multilingual-test-medium.onnx.json.
           sparse-checkout: |
             src/go
             test/fixtures
+            test/models
             tests/fixtures
             src/python/g2p/piper_plus_g2p/data
             src/rust/piper-plus-g2p/data
@@ -420,9 +429,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6.1.0
         with:
+          # test/models: piperplus/encode_training_layout_test.go reads the
+          # phoneme_id_map of test/models/multilingual-test-medium.onnx.json.
           sparse-checkout: |
             src/go
             test/fixtures
+            test/models
             tests/fixtures
             src/python/g2p/piper_plus_g2p/data
             src/rust/piper-plus-g2p/data

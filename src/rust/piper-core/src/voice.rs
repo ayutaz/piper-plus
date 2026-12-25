@@ -883,15 +883,35 @@ pub fn text_to_ids_and_prosody(
     // 1. Phonemize: テキストをトークン列 + プロソディ情報 + 文末トークンに変換
     let (tokens, prosody, eos) = phonemizer.phonemize_with_eos(text, language)?;
 
+    // 2-4. IDs (BOS/EOS/PAD 込み) と ID ごとの prosody 行にする
+    tokens_to_ids_and_prosody(phonemizer, config, &tokens, &prosody, &eos)
+}
+
+/// [`text_to_ids_and_prosody`] の音素化より後: `phonemizer` が返したトークン列・
+/// prosody・文末トークン (`Phonemizer::phonemize_with_eos` の戻り値) を、モデルに
+/// 渡す phoneme IDs と `prosody_features` 行にする。
+///
+/// IDs は学習データの並び (`piper_train.tools.prepare_multilingual_dataset` の
+/// `_post_process_ids`): `BOS, PAD, (id, PAD)..., EOS`。トークンは phonemizer が
+/// 返す形 (多文字トークンは PUA 1 文字) で `phoneme_id_map` を引く。
+/// `tests/fixtures/g2p/encode_training_layout.json` の golden で検査する
+/// (`tests/test_encode_training_layout.rs`、Issue #1066)。
+pub fn tokens_to_ids_and_prosody(
+    phonemizer: &dyn Phonemizer,
+    config: &VoiceConfig,
+    tokens: &[String],
+    prosody: &[Option<crate::phonemize::ProsodyInfo>],
+    eos: &str,
+) -> Result<(Vec<i64>, Option<Vec<crate::phonemize::ProsodyFeature>>), PiperError> {
     // 2. Convert tokens to IDs using phoneme_id_map (ID ごとに 1 行)
     let phoneme_id_map = phonemizer
         .get_phoneme_id_map()
         .unwrap_or(&config.phoneme_id_map);
-    let (ids, prosody_feats) = tokens_to_ids_and_rows(&tokens, &prosody, phoneme_id_map)?;
+    let (ids, prosody_feats) = tokens_to_ids_and_rows(tokens, prosody, phoneme_id_map);
 
     // 3. Post-process IDs (BOS/EOS/padding insertion, language-specific)
     let (ids, prosody_feats) =
-        phonemizer.post_process_ids_with_eos(ids, prosody_feats, phoneme_id_map, &eos);
+        phonemizer.post_process_ids_with_eos(ids, prosody_feats, phoneme_id_map, eos);
 
     // 4. Build prosody tensor from post-processed features
     Ok((ids, build_prosody_tensor(&prosody_feats)))
@@ -902,26 +922,26 @@ pub fn text_to_ids_and_prosody(
 /// 1 トークンが複数 ID になるときは、その全 ID に同じ行を付ける。学習データ
 /// (`piper_train.tools.prepare_multilingual_dataset` の `_phonemize_single`) と
 /// Python ランタイム (`_lookup_phoneme_ids_and_rows`) の並べ方。map に無い
-/// トークンはエラー ([`piper_plus_g2p::encode::tokens_to_ids`] と同じ)。
+/// トークンは、その prosody 行ごと捨てて警告を出す (学習データ・Python / C++ /
+/// C# ランタイムと同じ。捨てたトークンの後に PAD は付かない。Issue #1066)。
 fn tokens_to_ids_and_rows(
     tokens: &[String],
     prosody: &[Option<crate::phonemize::ProsodyInfo>],
     phoneme_id_map: &crate::config::PhonemeIdMap,
-) -> Result<(Vec<i64>, Vec<Option<crate::phonemize::ProsodyFeature>>), PiperError> {
+) -> (Vec<i64>, Vec<Option<crate::phonemize::ProsodyFeature>>) {
     let features = prosody_to_optional_features(prosody);
     let mut ids = Vec::with_capacity(tokens.len());
     let mut rows = Vec::with_capacity(tokens.len());
     for (i, token) in tokens.iter().enumerate() {
-        let id_list = phoneme_id_map.get(token).ok_or_else(|| {
-            PiperError::from(piper_plus_g2p::G2pError::PhonemeIdNotFound {
-                phoneme: token.clone(),
-            })
-        })?;
+        let Some(id_list) = phoneme_id_map.get(token) else {
+            tracing::warn!("Missing phoneme from id map: {token}");
+            continue;
+        };
         let row = features.get(i).copied().flatten();
         ids.extend_from_slice(id_list);
         rows.extend(std::iter::repeat_n(row, id_list.len()));
     }
-    Ok((ids, rows))
+    (ids, rows)
 }
 
 /// ProsodyInfo 列を Option<ProsodyFeature> 列に変換する。

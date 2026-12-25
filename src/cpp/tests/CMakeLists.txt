@@ -106,6 +106,10 @@ if(TARGET piper_common)
     # `piper.hpp` + exercises parsePhonemizeConfig() / isSingleCodepoint() from
     # piper.cpp, so it links the full library like test_speaker_embedding_inference.
     list(APPEND TEST_SOURCES test_phonemize_config.cpp)
+    # Issue #1066: phoneme tokens -> IDs against the training-side golden
+    # (tests/fixtures/g2p/encode_training_layout.json) with the functions the
+    # multilingual text path uses. No model or dictionary is needed.
+    list(APPEND TEST_SOURCES test_encode_training_layout.cpp)
     # Issue #1011: the phoneme type passed to parsePhonemeString() by the
     # [[ ]] notation (piper.cpp) and the raw phoneme input (main.cpp) is the
     # piper.hpp PhonemeType enum. Calls phonemizeText(), so it links the full
@@ -439,6 +443,7 @@ foreach(test_source ${TEST_SOURCES})
     # in-tree fixture model.
     if(${test_name} STREQUAL "test_speaker_embedding_inference" OR
         ${test_name} STREQUAL "test_phonemize_config" OR
+        ${test_name} STREQUAL "test_encode_training_layout" OR
         ${test_name} STREQUAL "test_phoneme_type_contract" OR
         ${test_name} STREQUAL "test_openjtalk_runtime_ids" OR
         ${test_name} STREQUAL "test_text_prosody_parity" OR
@@ -543,6 +548,14 @@ foreach(test_source ${TEST_SOURCES})
         # 経由で download するため target が存在しない (条件分岐で skip)。
         if(TARGET onnxruntime_external)
             add_dependencies(${test_name} onnxruntime_external)
+        endif()
+
+        # Reads tests/fixtures/g2p/encode_training_layout.json and the config
+        # it names from the repository root (Issue #1066).
+        if(${test_name} STREQUAL "test_encode_training_layout")
+            target_compile_definitions(${test_name} PRIVATE
+                PIPER_PLUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+            )
         endif()
 
         if(${test_name} STREQUAL "test_openjtalk_runtime_ids" OR
