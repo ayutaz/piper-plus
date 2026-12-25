@@ -64,7 +64,7 @@ canonical Python ではなく 1 つのランタイムだけを直したとき (�
 - ONNX 入出力名 / 形状 / dtype の追加・改名 → `/check-runtime-parity`
 - 新規 JSON/TOML データファイル追加 → `/check-new-runtime-asset`
 - ruff format / type stub のみ → 何もしない
-- `tests/`, `docs/`, `.github/workflows/`, `CHANGELOG.md` のみ → 何もしない
+- `tests/`, `docs/`, `.github/workflows/`, `CHANGELOG.md`, `changelog.d/` のみ → 何もしない
 
 ## 影響度の 3 段階分類
 

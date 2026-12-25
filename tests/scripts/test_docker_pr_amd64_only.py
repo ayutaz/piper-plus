@@ -62,6 +62,21 @@ def docker_build() -> dict:
     return yaml.safe_load((WORKFLOWS / "docker-build.yml").read_text(encoding="utf-8"))
 
 
+# One job per distroless trial (a job `if:` cannot read a matrix, and the one
+# matrix job started a runner per trial on every pull request to skip its
+# steps). They keep the matrix job's check names.
+TRIAL_JOBS = (
+    "build-distroless-trial-python-inference-cpu",
+    "build-distroless-trial-cpp-inference",
+    "build-distroless-trial-webui",
+)
+
+
+def trial_targets() -> list[dict]:
+    jobs = docker_build()["jobs"]
+    return [t for name in TRIAL_JOBS for t in jobs[name]["strategy"]["matrix"]["target"]]
+
+
 def build_steps(event: str):
     """(job, matrix entry, build step) for every image build that runs on ``event``."""
     for name, job in docker_build()["jobs"].items():
@@ -89,8 +104,7 @@ def test_a_pull_request_builds_amd64_only_and_publishes_nothing():
         "build-cpp-inference-platform",
         "build-wyoming",
         "build-webui",
-        "build-distroless-trials",
-        "test-cpp-unit-tests",
+        *TRIAL_JOBS,
     } <= seen
 
 
@@ -104,7 +118,7 @@ def test_a_pull_request_sets_up_no_qemu():
 
 def test_a_pull_request_starts_no_arm64_runner():
     jobs = docker_build()["jobs"]
-    for name in ("build-cpp-inference-platform", "build-distroless-trials"):
+    for name in ("build-cpp-inference-platform", *TRIAL_JOBS):
         for entry in matrix_entries(jobs[name], "pull_request"):
             assert evaluate(jobs[name]["runs-on"], "pull_request", entry) == "ubuntu-latest", name
 
@@ -124,7 +138,7 @@ RELEASE_PLATFORMS = {
 def test_a_push_builds_the_release_platforms_with_attestations():
     platforms: dict[str, set] = {}
     for name, entry, step in build_steps("push"):
-        if name in ("build-distroless-trials", "test-cpp-unit-tests"):
+        if name in TRIAL_JOBS:
             continue
         options = {k: evaluate(v, "push", entry) for k, v in step["with"].items()}
         platforms.setdefault(name, set()).add(options["platforms"])
@@ -134,15 +148,41 @@ def test_a_push_builds_the_release_platforms_with_attestations():
 
 
 def test_a_push_builds_every_distroless_trial_natively_for_both_architectures():
-    job = docker_build()["jobs"]["build-distroless-trials"]
+    jobs = docker_build()["jobs"]
     built = set()
-    for entry in matrix_entries(job, "push"):
-        runner = evaluate(job["runs-on"], "push", entry)
-        assert runner == {"amd64": "ubuntu-latest", "arm64": "ubuntu-24.04-arm"}[entry["arch"]]
-        built.add((entry["target"]["dockerfile"], entry["arch"]))
-    dockerfiles = {target["dockerfile"] for target in job["strategy"]["matrix"]["target"]}
+    for name in TRIAL_JOBS:
+        job = jobs[name]
+        assert len(job["strategy"]["matrix"]["target"]) == 1, name
+        for entry in matrix_entries(job, "push"):
+            runner = evaluate(job["runs-on"], "push", entry)
+            assert runner == {"amd64": "ubuntu-latest", "arm64": "ubuntu-24.04-arm"}[entry["arch"]]
+            built.add((entry["target"]["dockerfile"], entry["arch"]))
+        assert not any(s.get("uses", "").startswith(QEMU_ACTION) for s in job["steps"])
+    dockerfiles = {target["dockerfile"] for target in trial_targets()}
+    assert dockerfiles == {
+        "docker/python-inference/Dockerfile.cpu.distroless",
+        "docker/cpp-inference/Dockerfile.distroless",
+        "docker/webui/Dockerfile.distroless",
+    }
     assert built == {(d, a) for d in dockerfiles for a in ("amd64", "arm64")}
-    assert not any(s.get("uses", "").startswith(QEMU_ACTION) for s in job["steps"])
+
+
+def test_each_distroless_trial_is_skipped_by_its_job_if():
+    """The trial jobs skip on ``if:``, so an unchanged trial takes no runner.
+
+    The steps carry no condition on the changed files any more (the matrix
+    job skipped its steps and still started a runner), and the check names
+    stay the matrix job's: ``build-distroless-trials (<target>, <arch>)``.
+    """
+    jobs = docker_build()["jobs"]
+    outputs = jobs["changes"]["outputs"]
+    for name in TRIAL_JOBS:
+        job = jobs[name]
+        key = "trial_" + name.removeprefix("build-distroless-trial-").replace("-", "_")
+        assert job["if"] == f"needs.changes.outputs.{key} == 'true'", name
+        assert key in outputs, key
+        assert job["name"] == "build-distroless-trials (${{ matrix.target.name }}, ${{ matrix.arch }})"
+        assert not any("changes" in str(s.get("if", "")) for s in job["steps"]), name
 
 
 @pytest.mark.parametrize(
@@ -154,12 +194,14 @@ def test_the_trial_workflows_stay_folded_into_docker_build(workflow):
 
 
 def test_a_pull_request_smoke_tests_every_distroless_trial():
-    job = docker_build()["jobs"]["build-distroless-trials"]
-    smoke = next(s for s in job["steps"] if s.get("name") == "Smoke test")
-    build = next(s for s in job["steps"] if s.get("uses", "").startswith(BUILD_ACTION))
-    assert evaluate(build["with"]["load"], "pull_request") is True
-    for target in job["strategy"]["matrix"]["target"]:
-        assert f"{target['name']})" in smoke["run"], target["name"]
+    jobs = docker_build()["jobs"]
+    for name in TRIAL_JOBS:
+        job = jobs[name]
+        smoke = next(s for s in job["steps"] if s.get("name") == "Smoke test")
+        build = next(s for s in job["steps"] if s.get("uses", "").startswith(BUILD_ACTION))
+        assert evaluate(build["with"]["load"], "pull_request") is True
+        for target in job["strategy"]["matrix"]["target"]:
+            assert f"{target['name']})" in smoke["run"], target["name"]
 
 
 def test_security_audit_builds_images_on_the_schedule_only():
@@ -211,15 +253,24 @@ def test_trivy_scans_the_images_docker_build_built():
         assert "steps.build.outputs.digest" in scan["with"]["image-ref"]
         assert scan["with"]["sarif"] == f"trivy-{image}.sarif"
         assert "security-events" not in jobs[job]["permissions"], job
+    # One job uploads both SARIFs (it was a matrix of two seconds-long jobs).
     upload = jobs["trivy-image-scan"]
     assert upload["permissions"] == {"contents": "read", "security-events": "write"}
     assert set(upload["needs"]) == {"build-python-inference", "build-cpp-dev"}
-    assert upload["strategy"]["matrix"]["image"] == ["python-inference", "cpp-dev"]
+    assert "strategy" not in upload
     assert not any("build-push-action" in s.get("uses", "") for s in upload["steps"])
-    sarif = next(s for s in upload["steps"] if "upload-sarif" in s.get("uses", ""))
-    assert sarif["with"]["category"] == "trivy-${{ matrix.image }}"
+    sarifs = [s for s in upload["steps"] if "upload-sarif" in s.get("uses", "")]
+    assert {(s["with"]["sarif_file"], s["with"]["category"]) for s in sarifs} == {
+        ("trivy-python-inference.sarif", "trivy-python-inference"),
+        ("trivy-cpp-dev.sarif", "trivy-cpp-dev"),
+    }
+    # Each upload and the gate still run when an earlier step failed.
+    assert all("!cancelled()" in s["if"] for s in sarifs)
     gate = next(s for s in upload["steps"] if s.get("name") == "Fail on CRITICAL findings only")
+    assert "!cancelled()" in gate["if"]
     assert "scripts/check_trivy_sarif.py" in gate["run"]
+    for image in ("python-inference", "cpp-dev"):
+        assert f"trivy-{image}.sarif" in gate["run"], image
 
 
 def test_trivy_container_scan_builds_its_images_on_the_schedule_only():
@@ -239,8 +290,21 @@ def test_docker_test_stays_folded_into_docker_build():
     tests = [s for s in platform["steps"] if "piper-cpp-inference:test" in s.get("run", "")]
     assert len(tests) >= 5
     assert all(s["if"] == "github.event_name == 'pull_request'" for s in tests)
-    unit = jobs["test-cpp-unit-tests"]
-    assert unit["if"] == "github.event_name == 'pull_request' && needs.changes.outputs.cpp_inference == 'true'"
-    assert any(
-        s.get("with", {}).get("file") == "./docker/cpp-inference/Dockerfile.test" for s in unit["steps"]
-    )
+
+
+def test_no_job_builds_the_cpp_unit_test_dockerfile():
+    """Dockerfile.test ends its build and its ctest run with ``; echo``.
+
+    The test-cpp-unit-tests job (pull requests only) built it and passed
+    whatever failed. ci.yml's cpp-tests job builds and runs the same ctest
+    suite on a pull request and fails on a failure.
+    """
+    jobs = docker_build()["jobs"]
+    assert "test-cpp-unit-tests" not in jobs
+    files = {
+        step.get("with", {}).get("file")
+        for job in jobs.values()
+        for step in job["steps"]
+        if step.get("uses", "").startswith(BUILD_ACTION)
+    }
+    assert "./docker/cpp-inference/Dockerfile.test" not in files

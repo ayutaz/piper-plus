@@ -134,11 +134,11 @@ def test_ci_fetches_the_pinned_data_where_it_used_to_download() -> None:
     for name in (
         "audio-mos-proxy.yml",
         "dev-build-all.yml",
-        "g2p-cross-platform-ci.yml",
         "multi-runtime-rtf.yml",
         "public-base-runtime.yml",
         "python-doctest.yml",
         "python-tests.yml",
+        "scripts-tests.yml",
         "test-hf-space.yml",
     ):
         assert name in running, f"{name} no longer fetches the NLTK data"

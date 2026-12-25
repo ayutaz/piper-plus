@@ -39,37 +39,12 @@ name: Multi-Runtime RTF Benchmark
 # timed command is the runtime's own CLI either way.
 
 on:
-  pull_request:
-    branches: [dev]
-    paths:
-      # Runtime sources and their shared build/dependency inputs.
-      - 'pyproject.toml'
-      - 'uv.lock'
-      - 'src/python/**'
-      - 'src/python_run/**'
-      - 'src/rust/**'
-      - 'src/go/**'
-      - 'src/csharp/**'
-      - 'src/cpp/**'
-      - 'src/wasm/**'
-      - 'CMakeLists.txt'
-      - 'VERSION'
-      - 'cmake/**'
-      # Benchmark harness setup, actual inputs, and the comparison baseline.
-      - 'scripts/benchmark_runtime.py'
-      - 'scripts/install_onnxruntime_nuget.sh'
-      - 'tests/fixtures/benchmark-texts.json'
-      - 'tests/fixtures/multi-runtime-rtf-baseline.json'
-      - 'test/models/multilingual-test-medium.onnx*'
-      - '.github/workflows/multi-runtime-rtf.yml'
-      - 'scripts/fetch_nltk_data.py'
-      # Helpers the jobs call (scripts/check_helper_fixture_triggers.py, #1113).
-      - '.github/actions/npm-cache/**'
-      - '.github/actions/ort-cache/**'
-      - 'scripts/download_ort_android.sh'
-      - 'scripts/prefetch_cmake_deps.py'
-      # Builds the rust / go / csharp / cpp CLIs.
-      - '.github/actions/build-cli/**'
+  # Not on pull requests: the comparison against the baseline is warn-only
+  # and decides no merge, and the CLI build and run of every runtime are
+  # already checked on pull requests by public-base-runtime.yml,
+  # consumer-contracts.yml and cli-help-extract.yml. A push to dev, the weekly
+  # schedule and workflow_dispatch measure all six runtimes
+  # (docs/ci/pr-vs-dev-matrix.md, "PR では回さない workflow").
   push:
     branches: [dev]
     # Measure and publish when a runtime, shared setup, benchmark input, or
@@ -122,85 +97,14 @@ permissions:
   contents: read
 
 jobs:
-  # A pull request benchmarks only the runtimes whose sources changed, and
-  # every runtime when a shared input (the harness, fixtures, baseline, model,
-  # Python lock, this workflow) changed. A push to dev, the schedule and
-  # workflow_dispatch benchmark all six (docs/ci/pr-vs-dev-matrix.md).
-  select:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      runtimes: >-
-        ${{ github.event_name == 'pull_request'
-        && steps.filter.outputs.changes
-        || '["python", "rust", "go", "csharp", "cpp", "wasm"]' }}
-    steps:
-      - uses: actions/checkout@v6.1.0
-        if: github.event_name == 'pull_request'
-      - uses: dorny/paths-filter@v4.0.3
-        if: github.event_name == 'pull_request'
-        id: filter
-        with:
-          # Each filter is one runtime; `*shared` adds the shared inputs to
-          # every runtime (dorny flattens the nested list).
-          filters: |
-            python:
-              - &shared
-                - 'pyproject.toml'
-                - 'uv.lock'
-                - 'VERSION'
-                - 'scripts/benchmark_runtime.py'
-                - 'scripts/install_onnxruntime_nuget.sh'
-                - 'tests/fixtures/benchmark-texts.json'
-                - 'tests/fixtures/multi-runtime-rtf-baseline.json'
-                - 'test/models/multilingual-test-medium.onnx*'
-                - '.github/workflows/multi-runtime-rtf.yml'
-              - 'src/python/**'
-              - 'src/python_run/**'
-              - 'scripts/fetch_nltk_data.py'
-            rust:
-              - *shared
-              # build-cli and what it calls (#1113).
-              - &build-cli
-                - '.github/actions/build-cli/**'
-                - '.github/actions/ort-cache/**'
-                - 'scripts/prefetch_cmake_deps.py'
-                - 'scripts/download_ort_android.sh'
-                - 'scripts/install_onnxruntime_nuget.sh'
-              - 'src/rust/**'
-            go:
-              - *shared
-              - *build-cli
-              - 'src/go/**'
-            csharp:
-              - *shared
-              - *build-cli
-              - 'src/csharp/**'
-            cpp:
-              - *shared
-              - *build-cli
-              - 'src/cpp/**'
-              - 'CMakeLists.txt'
-              - 'cmake/**'
-            wasm:
-              - *shared
-              - 'src/wasm/**'
-              - '.github/actions/npm-cache/**'
-              - 'scripts/fetch_nltk_data.py'
-
   benchmark:
     name: bench (${{ matrix.runtime }})
-    needs: select
-    if: needs.select.outputs.runtimes != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        runtime: ${{ fromJSON(needs.select.outputs.runtimes) }}
+        runtime: [python, rust, go, csharp, cpp, wasm]
     steps:
       - uses: actions/checkout@v6.1.0
 
@@ -388,13 +292,14 @@ jobs:
 
   aggregate:
     name: Aggregate & compare baseline
-    needs: [select, benchmark]
+    needs: [benchmark]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    if: always()
+    # Not after a cancelled run (a newer push replaced it); a failed cell
+    # still gets its report.
+    if: ${{ !cancelled() }}
     permissions:
       contents: write  # read normally; write needed for initialize_baseline commit
-      pull-requests: write  # sticky comment via actions/github-script
     steps:
       - uses: actions/checkout@v6.1.0
 
@@ -549,17 +454,13 @@ jobs:
           PY
 
       - name: Check required runtime measurements
-        env:
-          SELECTED_RUNTIMES: ${{ needs.select.outputs.runtimes }}
         run: |
           uv run python - <<'PY'
           import json, os, pathlib, sys
 
           # Python / Rust / Go / C# are required to have at least one measurement.
-          # C++ and WASM are best-effort (complex build dependencies). A pull
-          # request benchmarks only the runtimes `select` picked.
-          selected = json.loads(os.environ.get("SELECTED_RUNTIMES") or "[]")
-          REQUIRED = [r for r in ["python", "rust", "go", "csharp"] if r in selected]
+          # C++ and WASM are best-effort (complex build dependencies).
+          REQUIRED = ["python", "rust", "go", "csharp"]
           texts = ["short", "medium", "long"]
 
           art_dir = pathlib.Path("bench-artifacts")
@@ -592,37 +493,7 @@ jobs:
           retention-days: 30
 
       - name: Write report to job summary
-        if: github.event_name == 'pull_request'
         run: if [ -f multi-runtime-rtf-report.md ]; then cat multi-runtime-rtf-report.md >> "$GITHUB_STEP_SUMMARY"; fi
-
-      # Fork PRs get a read-only GITHUB_TOKEN, so the comment would fail there:
-      # it is skipped on forks, and the report is in the job summary
-      # (pre-commit hook fork-pr-comment-guard). The check itself runs on forks.
-      - name: Upsert sticky PR comment
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/github-script@v8.0.0
-        with:
-          script: |
-            const fs = require('fs');
-            const body = fs.readFileSync('multi-runtime-rtf-report.md', 'utf8');
-            const marker = '<!-- piper-plus:multi-runtime-rtf -->';
-            const payload = `${marker}\n${body}`;
-
-            const { owner, repo } = context.repo;
-            const issue_number = context.issue.number;
-            const { data: comments } = await github.rest.issues.listComments({
-              owner, repo, issue_number, per_page: 100,
-            });
-            const existing = comments.find(c => c.body && c.body.startsWith(marker));
-            if (existing) {
-              await github.rest.issues.updateComment({
-                owner, repo, comment_id: existing.id, body: payload,
-              });
-            } else {
-              await github.rest.issues.createComment({
-                owner, repo, issue_number, body: payload,
-              });
-            }
 
       - name: Initialize baseline (workflow_dispatch only)
         if: github.event_name == 'workflow_dispatch' && inputs.initialize_baseline == true
