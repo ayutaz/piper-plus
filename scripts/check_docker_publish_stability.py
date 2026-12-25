@@ -57,7 +57,14 @@ def pr_load(step):
 def check(data):
     errors = []
     scopes = set()
+    # Jobs that share one `steps:` list through a YAML alias (the distroless
+    # trial jobs) have one build step; its cache scope comes from each job's
+    # matrix, so the shared step is checked once, not reported as shared.
+    seen_steps = set()
     for name, job in data["jobs"].items():
+        if id(job["steps"]) in seen_steps:
+            continue
+        seen_steps.add(id(job["steps"]))
         steps = [
             s
             for s in job["steps"]

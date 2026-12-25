@@ -48,6 +48,10 @@ jobs:
       # Read by scripts/check_ort_versions.py (ORT pin sync) and by
       # cache-warm.yml's matrix through test_ci_cache_write_policy.py.
       ONNXRUNTIME_VERSION: "1.20.0"
+      # ccache's default limit is 5 GB, and the entry saved below grows with
+      # every restore-keys fallback. ccache drops the oldest objects past
+      # this limit, so the saved entry stays under it (docs/ci/actions-cache.md).
+      CCACHE_MAXSIZE: 500M
     strategy:
       fail-fast: false
       matrix:

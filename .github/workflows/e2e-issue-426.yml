@@ -16,14 +16,33 @@
 name: "E2E Issue #426 (speaker_embedding)"
 
 on:
+  # The files docker/python-inference/Dockerfile copies (the image the test
+  # runs), the fixture and this workflow. src/python_run/** is not here: the
+  # image copies only the sentence splitter from it, and python-tests.yml
+  # tests the rest. The image does not copy docker/webui/ beyond app.py, nor
+  # read scripts/check_onnx_inputs.py (integration-tests-issue-426.yml runs
+  # it on the same fixture). The fixture build runs the training code on the
+  # runner after `uv sync`; python-tests.yml tests that environment.
   pull_request:
     branches: [dev]
     paths:
-      - 'docker/python-inference/**'
-      - 'docker/webui/**'
+      - 'docker/python-inference/Dockerfile'
+      - 'docker/python-inference/inference.py'
+      - 'docker/python-inference/test.py'
+      - 'docker/webui/app.py'
+      - 'VERSION'
+      - 'pyproject.toml'
+      - 'src/python/pyproject.toml'
       - 'src/python/piper_train/**'
-      - 'src/python_run/**'
-      - 'scripts/check_onnx_inputs.py'
+      - 'src/python/g2p/pyproject.toml'
+      - 'src/python/g2p/piper_plus_g2p/**'
+      - 'src/python/g2p/LICENSE'
+      - 'src/python/g2p/THIRD_PARTY_LICENSES.md'
+      - 'src/python/g2p/README.md'
+      - 'src/python_run/requirements_webui.txt'
+      - 'src/python_run/overrides_webui.txt'
+      - 'src/python_run/piper_plus/text_splitter.py'
+      - 'scripts/fetch_nltk_data.py'
       - 'tests/fixtures/mb_istft_speaker_embedding/**'
       - '.github/workflows/e2e-issue-426.yml'
   workflow_dispatch:

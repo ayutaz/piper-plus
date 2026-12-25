@@ -43,7 +43,7 @@ H2 anchor slug の算出:
 
 ## CHANGELOG との cross-ref
 
-`CHANGELOG.md` の `## [Unreleased]` セクションに `### Breaking` 節を追加するとき、 各 entry には **少なくとも 1 つ** の `docs/migration/v*-to-v*.md` リンクを含めてください。 `scripts/check_migration_xref.py` (CI workflow `Migration Guide Lint` + pre-commit `migration-guide-lint`) が自動検査します。
+破壊的変更の CHANGELOG 項目は `changelog.d/<name>.breaking.md` の断片に書きます ([changelog.d/README.md](../../changelog.d/README.md))。 断片の各 entry (と、 既に `CHANGELOG.md` の `## [Unreleased]` > `### Breaking` にある entry) には **少なくとも 1 つ** の `docs/migration/v*-to-v*.md` リンクを含めてください。 `scripts/check_migration_xref.py` (CI `lint-gates.yml` の `migration-guide-lint` step + pre-commit `migration-guide-lint`) が自動検査します。 リリース時に断片は `### Breaking` に畳み込まれます。
 
 書式例:
 

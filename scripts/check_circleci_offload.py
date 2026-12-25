@@ -11,6 +11,13 @@ accepts either of:
 * the GitHub Actions job (``workflow`` / ``gha_job``) concluded ``success``;
 * the CircleCI commit status ``ci/circleci: <circleci_job>`` is ``success``.
 
+One CircleCI job may replace several Actions jobs (a bundle: several
+entries with the same ``circleci_job``, each with ``job`` and, for a matrix
+leg, ``matrix``; scripts/run_offload_bundle.py runs them). Every entry is
+still decided on its own, so a bundle's entries all read the one status of
+their CircleCI job, and an entry whose Actions job ran is decided by it.
+An Actions job (``workflow`` / ``gha_job``) is listed once.
+
 An entry whose workflow has no pull_request run for the commit is not
 needed: GitHub creates every run of the event at once, so its paths did not
 match (CircleCI applies the same paths and stops green). This also keeps a
@@ -42,7 +49,7 @@ import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 GITHUB_API = "https://api.github.com"
@@ -57,10 +64,40 @@ class Entry:
     circleci_job: str
     workflow: str
     gha_job: str
+    # A bundle entry: the job id in the workflow and the matrix leg's values.
+    # Read by scripts/run_offload_bundle.py, not by the decision here.
+    job: str | None = None
+    matrix: dict[str, str] | None = field(default=None, hash=False)
 
     @property
     def context(self) -> str:
         return f"{STATUS_PREFIX}{self.circleci_job}"
+
+
+def _nonempty(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _entry(path: Path, raw: object) -> Entry:
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path}: [[job]] must be a table")
+    values = [raw.get(k) for k in ("circleci_job", "workflow", "gha_job")]
+    if not all(_nonempty(v) for v in values):
+        raise ValueError(f"{path}: every [[job]] needs circleci_job, workflow and gha_job")
+    where = f"{path}: [[job]] {values[1]!r} / {values[2]!r}"
+    job = raw.get("job")
+    if job is not None and not _nonempty(job):
+        raise ValueError(f"{where}: job must be a non-empty string")
+    matrix = raw.get("matrix")
+    if matrix is not None:
+        if job is None:
+            raise ValueError(f"{where}: matrix needs job")
+        if not isinstance(matrix, dict) or not matrix:
+            raise ValueError(f"{where}: matrix must be a non-empty table")
+        if not all(isinstance(k, str) and isinstance(v, str) for k, v in matrix.items()):
+            raise ValueError(f"{where}: matrix values must be strings")
+        matrix = dict(matrix)
+    return Entry(*values, job=job, matrix=matrix)
 
 
 def load_map(path: Path) -> list[Entry]:
@@ -68,17 +105,15 @@ def load_map(path: Path) -> list[Entry]:
     if data.get("schema_version") != 1:
         raise ValueError(f"{path}: schema_version must be 1")
     entries: list[Entry] = []
-    seen: set[str] = set()
+    seen: set[tuple[str, str]] = set()
     for raw in data.get("job", []):
-        if not isinstance(raw, dict):
-            raise ValueError(f"{path}: [[job]] must be a table")
-        values = [raw.get(k) for k in ("circleci_job", "workflow", "gha_job")]
-        if not all(isinstance(v, str) and v.strip() for v in values):
-            raise ValueError(f"{path}: every [[job]] needs circleci_job, workflow and gha_job")
-        entry = Entry(*values)
-        if entry.circleci_job in seen:
-            raise ValueError(f"{path}: duplicate circleci_job {entry.circleci_job!r}")
-        seen.add(entry.circleci_job)
+        entry = _entry(path, raw)
+        # Several entries may name one CircleCI job (a bundle), but an
+        # Actions job is replaced by one entry only.
+        pair = (entry.workflow, entry.gha_job)
+        if pair in seen:
+            raise ValueError(f"{path}: duplicate Actions job {entry.workflow!r} / {entry.gha_job!r}")
+        seen.add(pair)
         entries.append(entry)
     return entries
 

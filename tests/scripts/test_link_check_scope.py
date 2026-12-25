@@ -51,6 +51,15 @@ def test_only_changed_markdown_is_selected(tmp_path):
     assert mod.changed_markdown(repo, base, head) == ["page.md"]
 
 
+def test_changelog_fragments_are_left_to_their_own_gate(tmp_path):
+    mod = _load()
+    repo, base, _ = _repo(tmp_path)
+    (repo / "changelog.d").mkdir()
+    (repo / "changelog.d" / "12.fixed.md").write_text("- see [m](docs/m.md).\n")
+    head = _commit(repo, "fragment")
+    assert mod.changed_markdown(repo, base, head) == ["page.md"]
+
+
 def test_missing_git_context_fails_closed(tmp_path):
     mod = _load()
     try:
